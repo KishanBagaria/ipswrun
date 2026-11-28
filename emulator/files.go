@@ -27,9 +27,11 @@ const (
 	eBADF     = 9
 	eNOMEM    = 12
 	eACCES    = 13
+	e2BIG     = 7
 	eFAULT    = 14
 	eEXIST    = 17
 	eMFILE    = 24
+	eNOSPC    = 28
 	eXDEV     = 18
 	eNOTDIR   = 20
 	eISDIR    = 21
@@ -44,6 +46,7 @@ const (
 	eNOTSUP   = 45
 	eTIMEDOUT = 60
 	eNOSYS    = 78
+	eIDRM     = 90
 	eNOATTR   = 93
 )
 

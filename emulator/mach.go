@@ -115,21 +115,28 @@ const vmProtDefault = 3 // VM_PROT_DEFAULT: read and write
 
 func machVMDeallocate(p *Process, a []uint64) int64 { return sysMunmap(p, a[1:]) }
 
-// machVMProtect is mprotect by the Mach name, of whole pages. Setting the maximum protection,
-// which nothing here keeps, can only take away from the current one.
+// machVMProtect is mprotect by the Mach name, of whole pages. Setting the maximum protection
+// takes away from the current one, and what it leaves out of writing and running the memory
+// may never be used for again; a maximum of more than the memory has is refused. Measured of
+// System V shared memory.
 func machVMProtect(p *Process, a []uint64) int64 {
 	start, prot := a[1]&tbiMask&^(pageSize-1), uint32(a[4]&protAll)
 	end := align(a[1]&tbiMask+a[2], pageSize)
-	if a[3] != 0 { // set_maximum
-		if r := p.findRegion(start); r != nil {
-			prot &= r.prot()
-		}
-	}
-	if prot&2 != 0 && slices.ContainsFunc(p.overlaps(start, end), func(r *region) bool { return r.readOnly }) {
+	switch p.forbidden(start, end, prot) {
+	case 1:
+		return kernInvalidAddress
+	case 2:
 		return 2 // KERN_PROTECTION_FAILURE: what was opened to read only is not made writable, as measured
 	}
-	if !p.protect(start, end, prot) {
-		return kernInvalidAddress
+	if a[3] == 0 {
+		p.protect(start, end, prot)
+		return 0
+	}
+	p.split(start)
+	p.split(end)
+	for _, r := range p.overlaps(start, end) {
+		r.readOnly, r.noRun = r.readOnly || prot&2 == 0, r.noRun || prot&4 == 0
+		p.protect(r.start, r.end, prot&r.prot())
 	}
 	return 0
 }
@@ -609,12 +616,33 @@ func migVMRemap(p *Process, body []byte) migReply {
 	} else {
 		return migCode(kernInvalidArg)
 	}
+	limited := !copied && (r.readOnly || r.noRun) // memory that may never be written or run is so by its second mapping too, as measured
+	if limited {
+		what.deny = r.deny
+	}
 	start, ok := p.vmMap(addr, size, mask, flags, what)
 	if !ok {
 		return migCode(kernNoSpace)
 	}
 	p.note("  mach_vm_remap(%#x, %#x) = %#x", source, size, start)
-	return migData(append(le64(start), le32(5, 7)...)) // current and maximum protection
+	now, most := uint32(5), uint32(7) // current and maximum protection
+	if second := p.findRegion(start); second != nil && what.kind == sharedRegion {
+		for _, first := range p.overlaps(source&^(pageSize-1), align(source+size, pageSize)) {
+			first.copied = true // mach_vm_region says of both that they are shared: measured of System V shared memory
+		}
+		second.copied = true
+		if limited {
+			second.readOnly, second.noRun = r.readOnly, r.noRun
+			now, most = second.prot(), 7
+			if second.readOnly {
+				most &^= 2
+			}
+			if second.noRun {
+				most &^= 4
+			}
+		}
+	}
+	return migData(append(le64(start), le32(now, most)...))
 }
 
 func migClockGetTime(p *Process, _ []byte) migReply {

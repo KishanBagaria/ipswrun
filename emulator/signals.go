@@ -533,7 +533,7 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 			again = false
 		}
 	case waitChild, waitResolver, waitRange: // a lock on part of a file as measured (EINTR); // the last from the source (the worker sleeps so that a signal ends it), not measured
-	case waitSelect, waitKevent, waitSleep, waitNamed:
+	case waitSelect, waitKevent, waitSleep, waitNamed, waitSysV: // the last as measured of a handler that says calls are to be made again
 		again = false
 	case waitSemaphore:
 		if !t.sleeping { // a semaphore of Mach's, which is not a call a signal's handler is run from here

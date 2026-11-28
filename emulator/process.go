@@ -142,6 +142,8 @@ const (
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
 	readOnly   bool // it may never be written: shared memory with a name that was opened to read only
+	noRun      bool // it may never be run: System V shared memory
+	copied     bool // a copy of the process was made that shares it, which mach_vm_region says of both from then on
 	start, end uint64
 	kind       regionKind
 	data       []byte
@@ -406,6 +408,8 @@ type Process struct {
 	restartable []restartable         // the stretches of its code a thread is put back in, once registered
 	ring        *reclaimRing          // the ring for memory to be given back later, if it has asked for one (see reclaim.go)
 	clofork     map[uint64]bool       // the descriptors a copy of it, and a program it starts, are not to have (O_CLOFORK; see noFork)
+	attached    [shmEach]attachment   // where it has System V shared memory in (see sysvshm.go)
+	semUndo     []semUndo             // what is to be undone of System V semaphores when it ends (see sysvsem.go)
 
 	cacheDir   string
 	cachePaths map[string]dyldcache.File
@@ -746,6 +750,23 @@ func (p *Process) split(at uint64) {
 		r.end = at
 		p.addRegion(&tail)
 	}
+}
+
+// forbidden says what stands in the way of the pages of [start, end) being used as prot, by the
+// first that does in the order of their addresses, as measured: 0 for nothing, 1 for a page
+// that is no memory, 2 for memory that may never be used so.
+func (p *Process) forbidden(start, end uint64, prot uint32) int {
+	for a := start; a < end; {
+		r := p.findRegion(a)
+		switch {
+		case r == nil:
+			return 1
+		case prot&2 != 0 && r.readOnly || prot&4 != 0 && r.noRun:
+			return 2
+		}
+		a = r.end
+	}
+	return 0
 }
 
 // protect gives the pages of [start, end) the protection prot (of protAll), as mprotect does;

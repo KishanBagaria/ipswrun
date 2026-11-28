@@ -1,0 +1,62 @@
+the size of what is said of one: 76
+5000 bytes made: done
+as made: mode 4640, 5000 bytes, in 0 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 0, by none: 1; times put in, taken out, changed: 0 0 1
+put in: done; at a whole page: 1; 1 pages used as 3 of 3, inherited as 0, shared 0; it begins with 0 and its page ends with 0
+put in once: mode 4640, 5000 bytes, in 1 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 1, by none: 0; times put in, taken out, changed: 1 0 1
+put in again: done; at another place: 1; it reads "written"; in 2 places
+put in to be read only: done; 1 pages used as 1 of 1, inherited as 0, shared 0; it reads "written"; made writable: Permission denied; made to run: Permission denied
+the first made to run: Permission denied; and then 1 pages used as 3 of 3, inherited as 0, shared 0
+made writable again: done
+taken out by an address inside it: Invalid argument; by an address of nothing: Invalid argument; by none: Invalid argument
+the second taken out: done; there is then no memory; in 2 places; again: Invalid argument
+after one was taken out: mode 4640, 5000 bytes, in 2 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 1, by none: 0; times put in, taken out, changed: 1 1 1
+the one to be read taken out: done; the first: done; in 0 places
+put in anew it reads "written"
+unmapped by munmap: done; in 1 places; then taken out: done; in 0 places
+put where it is asked: done; there: 1; taken out by the page before it: Invalid argument; by the page after: Invalid argument
+put where it is already: Cannot allocate memory
+put inside a page: Invalid argument
+the same, rounded: done; at the page's start: 1
+put at byte 100 of all addresses, rounded: Cannot allocate memory; past the end of them: Cannot allocate memory
+put where other memory is: Cannot allocate memory; which still reads h
+put low in all addresses (at 0x4000, at 0xffffc000): Cannot allocate memory, Cannot allocate memory; at an address with a mark in its top byte: Cannot allocate memory; in 2 places
+both taken out: done done
+with nothing before it, it and what is before made to run: Cannot allocate memory; it and what is after: Permission denied
+the most it may be used as set to all: 2; then 1 pages used as 3 of 3, inherited as 0, shared 0; set to reading: 0; then 1 pages used as 1 of 1, inherited as 0, shared 0; made writable: Permission denied
+one to be read only mapped a second time: 0, as 1 of 1; the second is 1 pages used as 1 of 1, inherited as 0, shared 1; the first 1 pages used as 1 of 1, inherited as 0, shared 1; the second made writable: Permission denied; it reads "written"; in 1 places
+the first taken out: done; the second still reads "written"
+a program started beside the process: 0; in 1 places before and 1 after; a time it was taken out before and after: 0 1; last used by the process: 1
+a number there is not, put in: Invalid argument; one below nothing: Invalid argument; said of: Invalid argument; removed: Invalid argument
+asked what is not asked of one (99): Invalid argument; to be kept in memory (3): Invalid argument; said into no memory: Bad address
+put in until no more: 8 times, then Too many open files; in 8 places
+all taken out: in 0 places
+the copy reads "parent"; in 2 places; 1 pages used as 3 of 3, inherited as 0, shared 1
+the copy puts it in once more: done; in 3 places; takes the first out: done; in 2 places
+the copy has become another program: in 1 places; the parent reads "copy", and has 1 pages used as 3 of 3, inherited as 0, shared 1
+it has ended: in 1 places
+then: mode 4640, 5000 bytes, in 1 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 0, by none: 0; times put in, taken out, changed: 1 1 1
+removed while it is in: done; it still reads "copy"; said of: Invalid argument; put in again: Invalid argument; removed again: Invalid argument
+a copy made then reads it: 1; taken out: done; there is then no memory
+the next made has the number one turn on: 1; one byte is 1 pages used as 3 of 3, inherited as 0, shared 0
+which, put in and not taken out: mode 4600, 1 bytes, in 1 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 1, by none: 0; times put in, taken out, changed: 1 0 1
+a copy of the process that ends says it is in 2 places, and after it is in 1
+made by a key: done; made again to be the only: File exists; found: 1; found asking to make it: 1; found of no size: 1; of a smaller: 1; of a larger: Invalid argument
+found with the mode it has: 1; with less: 1; with more (0660): Permission denied; with others' (0644): Permission denied; with a larger size and more: Permission denied; to be the only, with more: Permission denied
+a key nothing has: No such file or directory; of no size, to be made: Invalid argument
+it says its key: 1
+removed while in: done; its key then finds: No such file or directory; and makes another: 1
+its mode set to 7400: done
+then: mode 4400, 16384 bytes, in 0 places; the owner is who made it: 1, and is the user: 1; its group likewise: 1 1; its key is none: 1; made by this process: 1; last used by it: 0, by none: 1; times put in, taken out, changed: 0 0 1
+put in: Permission denied; to be read only: done
+with a mode of 200: said of: Permission denied; put in: Permission denied; to be read only: Permission denied
+its mode set to none: done; said of: Permission denied; set from no memory: Bad address
+given to another user and group, by the one who made it: done
+it then says the owner 12345 and group 54321, and who made it is still the user: 1; put in: done; given back: done; removed: done
+of no size: Invalid argument; of 4 MB and a byte: Invalid argument; of a size below nothing: Invalid argument
+of 4 MB: 1 made, then Cannot allocate memory
+the first, put in, is 256 pages used as 3 of 3, inherited as 0, shared 0
+with them, one of a byte: Cannot allocate memory
+of 256 KB: 16 made, then Cannot allocate memory
+of 256 KB and a byte: 15 made, then Cannot allocate memory
+of a byte: 32 made, then No space left on device; each number another: 1
+all removed, one more: done

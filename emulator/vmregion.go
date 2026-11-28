@@ -40,13 +40,20 @@ func migVMRegion(p *Process, body []byte) migReply {
 	}
 	most, inherit := uint32(protAll), at.inheritance()
 	if at.readOnly {
-		most = 5
+		most &^= 2
+	}
+	if at.noRun {
+		most &^= 4
+	}
+	shared := uint32(0)
+	if at.copied {
+		shared = 1
 	}
 	into := at.into
 	if at.shared != nil {
 		into = at.off
 	}
-	info := slices.Concat(le32(at.prot(), most, inherit, 0, 0), le64(into), le32(at.behavior, 0))
+	info := slices.Concat(le32(at.prot(), most, inherit, shared, 0), le64(into), le32(at.behavior, 0))
 	return migReply{
 		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(9), info[:36]),
 		complex: true,

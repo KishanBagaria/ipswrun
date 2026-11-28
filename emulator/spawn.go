@@ -249,6 +249,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	if err != nil {
 		stopf("posix_spawn of %s: %v", abs, err)
 	}
+	p.shmSpawned()
 	child.parent, child.ppid, child.execed = p, p.pid, true
 	child.lineage = p.m.descend(p.lineage, child.uuid)
 	child.cwd = cwd // the directory of the thread that started it
@@ -591,6 +592,8 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	// From here it is the new program's: the descriptors that are to be kept, the children,
 	// the services. The old one's ports end, as a task's do, and its memory with its engine.
 	p.becoming = true
+	p.shmEnds()
+	p.semEnds()
 	for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
 		p.closeFD(n)
 	}
@@ -863,6 +866,7 @@ func (p *Process) fork() *Process {
 	child.sigactions = p.sigactions
 	child.threadStart, child.wqThread, child.pthreadSize, child.tsdOffset, child.portOffset = p.threadStart, p.wqThread, p.pthreadSize, p.tsdOffset, p.portOffset
 	child.inodes = maps.Clone(p.inodes)
+	p.shmCopied(child)
 	child.slide, child.slideSet, child.imageInfo, child.dit = p.slide, p.slideSet, p.imageInfo, p.dit
 
 	// Its memory: what a new process has that is the kernel's (the commpage, the tables that
@@ -876,6 +880,9 @@ func (p *Process) fork() *Process {
 	}
 	for _, r := range p.regions {
 		if !kernels(r) {
+			if r.inheritance() == inheritShare {
+				r.copied = true // as measured of System V shared memory
+			}
 			if copied := r.inherited(); copied != nil { // what the process said a copy is to have of it (see inherit.go)
 				child.addRegion(copied)
 			}
