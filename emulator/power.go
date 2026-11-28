@@ -65,6 +65,35 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	switch id {
 	case 2810: // io_registry_entry_get_name
 		return migName(powerClass), true
+	case 2828: // io_registry_entry_set_properties
+		// Its settings are for those with the entitlement for it: anyone else is refused
+		// whatever it sets (kIOReturnNotPermitted), as measured. Of one who has it, what powerd sets as
+		// it starts is taken, as the source has it (iokit/Kernel/IOPMrootDomain.cpp), not
+		// measured: the kernel hands the time zone on to the drivers that asked to be told
+		// of it, and nothing here asked. Any other setting is not answered.
+		if !strings.Contains(p.entitlements, "<key>com.apple.private.iokit.rootdomain-set-property</key>") {
+			return migData(le32(0xe00002e2)), true
+		}
+		if len(body) < 44 {
+			return migReply{}, false
+		}
+		set := p.read(le.Uint64(body[28:]), uint64(min(le.Uint32(body[40:]), 4096)))
+		// A dictionary of one thing, written the kernel's own short way: its name and what it
+		// is. Two are taken, which powerd sets as it starts: how far the time zone is from
+		// UTC, a number; and that the system is not shutting down, which is so.
+		const (
+			zone     = "\xd3\x00\x00\x00\x01\x00\x00\x81\x16\x00\x00\x08TimeZoneOffsetSeconds\x00\x00\x00"
+			shutdown = "\xd3\x00\x00\x00\x01\x00\x00\x81\x10\x00\x00\x08System Shutdown\x00\x00\x00\x00\x8b" // and no: a yes ends in a one before the \x8b
+		)
+		switch {
+		case len(set) == len(zone)+12 && string(set[:len(zone)]) == zone && le.Uint32(set[len(zone):])&^0x7f == 0x84000000:
+			p.m.zoneOffset = int64(le.Uint64(set[len(zone)+4:]))
+		case string(set) == shutdown:
+		default:
+			p.note("  a setting of the system's power that is not answered: %q", set)
+			return migReply{}, false
+		}
+		return migData(le32(0)), true
 	case 2800: // io_object_get_class
 		return migName(powerClass), true
 	case 2801: // io_object_conforms_to
