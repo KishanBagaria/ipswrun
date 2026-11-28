@@ -149,3 +149,4 @@ workloops	tests/kernel/mach	macos,ios
 sysvshm	tests/kernel/memory	macos
 sysvsem	tests/kernel/memory	macos
 cputimers	tests/kernel/signals	macos,ios
+sysvmsg	tests/kernel/memory	macos
