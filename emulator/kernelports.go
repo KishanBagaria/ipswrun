@@ -61,6 +61,9 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		}
 		return migRoutines[id](p, body), true
 	}
+	if id == 425 && k.kind == kindHost {
+		return p.kextRequest(body)
+	}
 	if id == 412 && k.kind == kindHost && len(body) >= 40 {
 		// host_get_special_port(host, node, which): the ports the host keeps for root. A user is
 		// refused them all (KERN_INVALID_ARGUMENT), as measured. Root gets the host's port for

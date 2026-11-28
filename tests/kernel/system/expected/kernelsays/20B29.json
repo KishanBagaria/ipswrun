@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "the kernel's own number: asked for 0, of 37 bytes with its end, written as such a number is, in capitals: 1\nwhich extensions are loaded, by each one's number: sent 0, it went 0; what the kernel logged meanwhile: \"<array ID=\"0\"></array>\"; the answer ends in a zero byte: 1, and has no other: 1\nit begins with the kernel itself: 1, named __kernel__, whose number is 24 letters of 16 bytes: 1\nwhat has the kernel's own number, by where it is kept, what its messages are written from, and its number: sent 0, it went 0; what the kernel logged meanwhile: \"<array ID=\"0\"></array>\"; the answer ends in a zero byte: 1, and has no other: 1\nit is one thing, under that number: 1; what its messages are written from begins with a 1 and a 3: 1, and is long: 1, in one line: 1\nafter it: <key>CFBundleIdentifier</key><string ID=\"3\">__kernel__</string><key>OSBundleTextUUID</key><data ID=\"4\">(the kernel's number)   </data></dict></dict>\nthe same of a number nothing has: sent 0, it went 0; what the kernel logged meanwhile: \"<array ID=\"0\"></array>\"; the answer ends in a zero byte: 1, and has no other: 1\nit says: <dict ID=\"0\"></dict>\n",
+  "version": "11.0.1"
+}

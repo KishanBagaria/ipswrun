@@ -1598,6 +1598,7 @@ var sysctlFormats = map[string]struct {
 	"kern.hv_vmm_present":              {0x11e00002, "I"},
 	"kern.memorystatus_level":          {0x80e00002, "I"},
 	"kern.ngroups":                     {0x81e00002, "I"},
+	"kern.uuid":                        {0x81e00003, "A"},
 	"kern.sysv.shmmax":                 {0xc0e00004, "Q"},
 	"kern.sysv.shmmin":                 {0xc0e00004, "Q"},
 	"kern.sysv.shmmni":                 {0xc0e00004, "Q"},
@@ -1775,6 +1776,15 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			return line, true
 		}
 		p.note("  the kernel's version could not be read: %v", p.m.versionErr)
+	}
+	if name == "kern.uuid" && p.m != nil {
+		// The kernel's own number, read from the release's kernelcache: left out where it
+		// cannot be.
+		if text, ok := p.m.kernelUUIDText(); ok {
+			return text, true
+		}
+		p.note("  the kernel's number could not be read: %v", p.m.uuidErr)
+		return nil, false
 	}
 	if v, ok := p.sysctls[name]; ok {
 		return v, true
