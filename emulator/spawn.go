@@ -640,6 +640,7 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 func (p *Process) handOn(to *Process, threads bool) {
 	to.uid, to.gid, to.stdio, to.session = p.uid, p.gid, p.stdio, p.sessionOf()
 	to.others = p.others
+	to.extensions = p.extensions
 	// The session's terminal is the newcomer's to use if it is p's and the session has one
 	// now (the source's fork; measured of a copy made before the terminal was taken, and of
 	// one made after it was let go).

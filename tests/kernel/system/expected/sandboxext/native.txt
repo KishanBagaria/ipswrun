@@ -1,0 +1,57 @@
+a file, to read and write: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 0000000000000020 and the class "com.apple.app-sandbox.read-write"; there 01; the device and number are those of what it names: 1 1; then 01; and the path, links followed and in small letters: 1
+to read: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 000000000000001a and the class "com.apple.app-sandbox.read"; there 01; the device and number are those of what it names: 1 1; then 01; and the path, links followed and in small letters: 1
+with a class nothing has: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 000000000000000d and the class "no.such.class"; there 01; the device and number are those of what it names: 1 1; then 01; and the path, links followed and in small letters: 1
+with no class: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 0000000000000000 and the class ""; there 01; the device and number are those of what it names: 1 1; then 01; and the path, links followed and in small letters: 1
+a file that is not there: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 000000000000001a and the class "com.apple.app-sandbox.read"; there 00; the device and number are those of nothing: 0 0; then 01; and the path, links followed and in small letters: 1
+  its number is that of the directory it would be in: 1
+a directory: a signature of 64 small hex digits: 1; then 00, 00000000, 00000000, 00000000; the class's length 000000000000001a and the class "com.apple.app-sandbox.read"; there 01; the device and number are those of what it names: 1 1; then 01; and the path, links followed and in small letters: 1
+a file in a directory that is not there: No such file or directory
+no path: No such file or directory
+asked again it is the same token: 1; by its name from the directory: 1; by a path with a step in place: 1
+with the flag 1 the library asks nothing and says: invalid
+with the flag 4: Operation not supported
+the call itself: done, and what it wrote is the token the library gives: 1
+of a kind there is not (9): Invalid argument; with no class: Invalid argument; with no path: Invalid argument; with nowhere to write it: Bad address; with no arguments: Bad address
+with nowhere to write it, of a file in a directory that is not there: No such file or directory; a name that is not there, written as a directory: No such file or directory; with a class of 254 letters: done, of 255: File name too long; of a path of more than 1100 letters that names the file: File name too long
+a process that is not confined:
+  takes a token: 0
+  again: 0
+  one whose last letter was changed: -1, Invalid argument
+  one whose first was: -1, Invalid argument
+  one cut short: -1, Invalid argument
+  an empty one: -1, Invalid argument
+  one made up: -1, Invalid argument
+  the library's "invalid": 0
+  the call itself, given a length that leaves out the byte that ends it: File name too long, and the number is left as it was: 1
+  given the whole length: done, and the number is 0; with no arguments: Bad address
+  given a length past its end: done; no length: Invalid argument; one of 1<<27: Invalid argument; of 1<<31: Cannot allocate memory; with nowhere for the number: Bad address, and so of one made up: Invalid argument
+  let go of 0: done
+  let go of 1: done
+  let go of 123456: done
+  the call itself with no arguments: Bad address
+  a token whose file has since gone: 0
+a process that puts a profile on, one that allows everything: done
+  takes a token: 1
+  let go of 1: done
+  let go of 1: Invalid argument
+  the same again, let go of: 2
+  another: 3
+  the first, which it holds: 2
+  let go of 2: done
+  the first, let go of once and taken twice: 2
+  another it holds: 3
+  one of a file that is not there: 4
+  one made up: -1, Invalid argument
+  let go of 0: done
+  let go of 99: Invalid argument
+  let go of -1: Invalid argument
+  a copy of it takes the first: 2
+  and the second: 3
+  let go of 3: done
+  let go of 3: done
+  let go of 3: done
+  let go of 3: Invalid argument
+  the program it becomes takes the first: 2
+  and the one of a file that is not there: 4
+  after its copy let go of the second, it takes it: 5
+  the process that made it, still not confined, takes a token: 0

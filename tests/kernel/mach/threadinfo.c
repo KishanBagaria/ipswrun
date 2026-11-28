@@ -25,6 +25,30 @@ static void *waits(void *unused) {
 
 static long micros(time_value_t t) { return t.seconds * 1000000L + t.microseconds; }
 
+// scheduled asks how a thread is scheduled, in each of the three ways there are, with room
+// for the record, for a word more and for a word less.
+static void scheduled(const char *what, thread_t thread) {
+	static const struct {
+		const char *name;
+		int kind, words;
+	} ways[] = {{"sharing time", THREAD_SCHED_TIMESHARE_INFO, POLICY_TIMESHARE_INFO_COUNT}, {"in turns", THREAD_SCHED_RR_INFO, POLICY_RR_INFO_COUNT}, {"first come first served", THREAD_SCHED_FIFO_INFO, POLICY_FIFO_INFO_COUNT}};
+	printf("how %s is scheduled:", what);
+	for (int i = 0; i < 3; i++) {
+		printf("%s as one %s,", i ? ";" : "", ways[i].name);
+		for (int room = ways[i].words; room >= ways[i].words - 1; room -= room == ways[i].words ? -1 : 2) {
+			integer_t info[8] = {-7, -7, -7, -7, -7, -7, -7, -7};
+			mach_msg_type_number_t count = room;
+			kern_return_t r = thread_info(thread, ways[i].kind, info, &count);
+			printf(" with room for %d words: %d", room, r);
+			if (!r)
+				printf(", %u words: at most %d, set to %d, now %d, held down %d, from %d, and the next word is left: %d", count, info[0], info[1], info[2], info[3], info[4], info[5] == -7);
+			if (room > ways[i].words)
+				room = ways[i].words + 1; // then one less than the record
+		}
+	}
+	printf("\n");
+}
+
 int main(void) {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	mach_port_t self = mach_thread_self();
@@ -62,6 +86,8 @@ int main(void) {
 	count = THREAD_EXTENDED_INFO_COUNT;
 	r = thread_info(other, THREAD_EXTENDED_INFO, (thread_info_t)&more, &count);
 	printf("; at length: %d, its name \"%s\", its state %d\n", r, more.pth_name, more.pth_run_state);
+	scheduled("it", self);
+	scheduled("the one that waits", other);
 	pthread_mutex_lock(&lock);
 	done = 1;
 	pthread_cond_broadcast(&told);

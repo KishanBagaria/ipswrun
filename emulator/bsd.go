@@ -952,7 +952,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		p.write(p.u64(a[2]+8), le64(0x1df))
 		return 0
 	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice
+		p.confine()
 		return 0
+	case "Sandbox 5":
+		return p.sandboxIssue(a)
+	case "Sandbox 6":
+		return p.sandboxConsume(a)
+	case "Sandbox 7":
+		return p.sandboxRelease(a)
 	case "Sandbox 2":
 		return p.sandboxCheck(a)
 	case "Sandbox 4":
@@ -966,6 +973,7 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 			p.unimplemented("putting on a sandbox profile by a name the kernel has none for", a)
 			return -eNOENT
 		}
+		p.confine()
 		return 0
 	case "Sandbox 22": // a profile the kernel has by name; of any other ENOENT, and libsandbox compiles it from its file
 		if p.kernelHasProfile(p.cstr(p.u64(a[2])), a) {

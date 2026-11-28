@@ -152,3 +152,4 @@ cputimers	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
 preempt	tests/kernel/proc	macos,ios
 kernelsays	tests/kernel/system	macos
+sandboxext	tests/kernel/system	macos

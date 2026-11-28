@@ -412,6 +412,7 @@ type Process struct {
 	semUndo     []semUndo             // what is to be undone of System V semaphores when it ends (see sysvsem.go)
 	cpu         cpuTimes              // its timers of the time it runs, and the limit on that (see cputimers.go)
 	others      *otherIDs             // the user and group it really is and has saved, where they are not the ones it acts as (see bsd.go)
+	extensions  *extensions           // the sandbox extensions it holds, if it has put a profile on (see sandboxext.go)
 
 	cacheDir   string
 	cachePaths map[string]dyldcache.File

@@ -306,6 +306,12 @@ func (p *Process) inheritRegistered(from *Process) {
 // is not how threads take turns here. Its share of the processor, which a Mac works out over
 // time, is not worked out here and is said to be none. Room for less than the record, and a
 // kind there is none of, are KERN_INVALID_ARGUMENT; the other kinds stop.
+//
+// How it is scheduled is also asked in each of the three ways there are (kinds 10, 11 and 12),
+// of which a thread is scheduled in one: by sharing time, at most at 63, set to 31 and now
+// at 31, not held down (which says -1 for where from), as measured of a thread that runs, one
+// that has computed, one that waits and one made to be of less use; the other two ways are
+// KERN_INVALID_POLICY, and room for less than a way's record KERN_INVALID_ARGUMENT.
 func migThreadInfo(p *Process, body []byte) migReply {
 	const basic, identifier, extended, basicWords, extendedWords = 3, 4, 5, 10, 28
 	const running, waitingState, swapped, timeshare, priority, highest = 1, 3, 1, 1, 31, 63
@@ -313,6 +319,16 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		return migReply{none: true}
 	}
 	t, kind, room := p.target, le.Uint32(body[32:]), le.Uint32(body[36:])
+	p.note("  thread_info kind %d, room for %d words", kind, room)
+	const timeshareInfo, roundRobinInfo, fifoInfo, kernInvalidPolicy = 10, 11, 12, 28
+	switch {
+	case kind == timeshareInfo && room < 5, kind == roundRobinInfo && room < 5, kind == fifoInfo && room < 4:
+		return migCode(kernInvalidArg)
+	case kind == timeshareInfo:
+		return counted(le32(highest, priority, priority, 0, 0xffffffff))
+	case kind == roundRobinInfo, kind == fifoInfo:
+		return migCode(kernInvalidPolicy)
+	}
 	state, flags := uint32(running), uint32(0)
 	switch {
 	case t.state == waiting && t.kind == waitCond: // as measured of one that waits for a condition
@@ -329,7 +345,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		return counted(slices.Concat(le64(micros(t.user), micros(t.system)), le32(0, timeshare, state, flags, 0, priority, priority, highest), fixed(t.name, 64)))
 	case kind == basic, kind == extended:
 		return migCode(kernInvalidArg)
-	case kind != identifier && kind != 6 && kind != 10 && kind != 11 && kind != 12: // the source lists no other
+	case kind != identifier && kind != 6: // the source lists no other
 		return migCode(kernInvalidArg)
 	}
 	return migReply{none: true}
