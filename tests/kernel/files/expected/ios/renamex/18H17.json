@@ -1,0 +1,7 @@
+{
+  "build": "18H17",
+  "cache_uuid": "3C01FCEA-4C63-3553-8C06-31731FDB76A7",
+  "exit_code": 0,
+  "output": "only if nothing is there, onto a file: File exists; a holds A, b holds B\nonto nothing: done; a holds nothing, b holds A\neach for the other: done; a holds A, b holds A2\neach for the other, the second not there: No such file or directory; a holds A, b holds nothing\nthe first not there: No such file or directory; a holds A, b holds nothing\nboth ways of saying how at once: Invalid argument; a holds A, b holds B\nthe flag 8: Invalid argument; a holds A, b holds B\nthe flag 0x100: Invalid argument; a holds A, b holds B\na file for itself: done; a holds A, b holds B\na file onto itself, only if nothing is there: done; a holds A, b holds B\nwith no flag: done; a holds nothing, b holds A\na file for a directory: done; a holds a directory, b holds A3\nonly if nothing is there, a file onto a directory: File exists; a holds a directory, b holds A3\na link for a file: done; a holds A, b holds a link to a\n  and the link's name holds B\n",
+  "version": "14.8"
+}

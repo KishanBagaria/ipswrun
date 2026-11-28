@@ -48,6 +48,9 @@ the directory renamed: [3 "dir" device number mode 40755 uid 0 then 0 to "dir2" 
 the file unlinked and the directory removed: [1 "dir2/in" device number mode 100644 uid 0 then 0 and a time] [1 "dir2" device number mode 40755 uid 0 then 0 and a time]
 a file copied so as to share its content (clonefile): [14 "e" device as stat's number as stat's mode 100600 uid 0 then 0 to "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [0 "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
 and the copy unlinked: [1 "cloned" device number mode 100600 uid 0 then 0 and a time]
+another made, and each renamed for the other: [0 "x" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "e" device as stat's number not stat's mode 100600 uid 0 then 0 to "x" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "x" device as stat's number not stat's mode 100640 uid 0 then 0 to "e" device as stat's number not stat's mode 100600 uid 0 then 0 and a time]
+again, and the other renamed only if nothing is there: [3 "e" device as stat's number not stat's mode 100640 uid 0 then 0 to "x" device number mode 100600 uid 0 then 0 and a time] [3 "x" device number mode 100600 uid 0 then 0 to "e" device as stat's number not stat's mode 100640 uid 0 then 0 and a time] [3 "x" device number mode 100640 uid 0 then 0 to "x2" and a time]
+which is unlinked: [1 "x2" device number mode 100640 uid 0 then 0 and a time]
 a pipe with a name made: nothing
 and unlinked: [1 "fifo" device number mode 10644 uid 0 then 0 and a time]
 flags set three times unread: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]

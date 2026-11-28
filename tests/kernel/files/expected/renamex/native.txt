@@ -1,0 +1,15 @@
+only if nothing is there, onto a file: File exists; a holds A, b holds B
+onto nothing: done; a holds nothing, b holds A
+each for the other: done; a holds A, b holds A2
+each for the other, the second not there: No such file or directory; a holds A, b holds nothing
+the first not there: No such file or directory; a holds A, b holds nothing
+both ways of saying how at once: Invalid argument; a holds A, b holds B
+the flag 8: Invalid argument; a holds A, b holds B
+the flag 0x100: Invalid argument; a holds A, b holds B
+a file for itself: done; a holds A, b holds B
+a file onto itself, only if nothing is there: done; a holds A, b holds B
+with no flag: done; a holds nothing, b holds A
+a file for a directory: done; a holds a directory, b holds A3
+only if nothing is there, a file onto a directory: File exists; a holds a directory, b holds A3
+a link for a file: done; a holds A, b holds a link to a
+  and the link's name holds B

@@ -350,6 +350,14 @@ int main(void) {
 	after("a file copied so as to share its content (clonefile)");
 	unlink(P("cloned"));
 	after("and the copy unlinked");
+	close(open(P("x"), O_CREAT | O_WRONLY, 0640));
+	renamex_np(P("e"), P("x"), RENAME_SWAP);
+	after("another made, and each renamed for the other");
+	renamex_np(P("e"), P("x"), RENAME_SWAP);
+	renamex_np(P("x"), P("x2"), RENAME_EXCL);
+	after("again, and the other renamed only if nothing is there");
+	unlink(P("x2"));
+	after("which is unlinked");
 	mkfifo(P("fifo"), 0644);
 	after("a pipe with a name made");
 	unlink(P("fifo"));

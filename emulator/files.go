@@ -2391,12 +2391,59 @@ func sysRenameat(p *Process, a []uint64) int64 {
 	return p.doRename(from, to)
 }
 
-// sysRenameatx is renameat with flags (swap, exclusive), which nothing has needed yet.
+// sysRenameatx is renameatx_np, renameat that says how (renamex_np is it too): only if nothing
+// has the new name (RENAME_EXCL: EEXIST if something has, whatever it is), or each of two
+// that are there for the other (RENAME_SWAP: ENOENT if either is not; a file for a directory
+// and a link for a file as well, the link itself). Both at once is EINVAL, as are the flags 8
+// and 0x100; a file for itself is done. As measured (tests/kernel/files/renamex.c). The flags
+// that say how names are to be followed (1, 0x10, 0x20) renamed as plainly as with none where
+// measured, with nothing in the way for them to show, and stop.
 func sysRenameatx(p *Process, a []uint64) int64 {
-	if a[4] != 0 {
-		return -eNOTSUP
+	const swap, exclusive = 2, 4
+	flags := uint32(a[4])
+	if flags == 0 {
+		return sysRenameat(p, a)
 	}
-	return sysRenameat(p, a)
+	from, errno := p.at(a[0], a[1])
+	if errno != 0 {
+		return errno
+	}
+	to, errno := p.at(a[2], a[3])
+	if errno != 0 {
+		return errno
+	}
+	_, _, there := p.describePath("lstat", to, false)
+	switch {
+	case flags == swap|exclusive, flags == 8, flags == 0x100:
+		return -eINVAL
+	case flags == exclusive:
+		if there == 0 && p.absolute(from) != p.absolute(to) {
+			return -eEXIST
+		}
+		return p.doRename(from, to)
+	case flags != swap:
+		p.unimplemented(fmt.Sprintf("renameatx_np with flags %#x", flags), a)
+		return -eNOSYS
+	}
+	if _, _, errno := p.describePath("lstat", from, false); errno != 0 {
+		return errno
+	}
+	if there != 0 {
+		return there
+	}
+	if p.absolute(from) == p.absolute(to) {
+		return 0
+	}
+	// Each for the other, by way of a name nothing has: no call of a guest's comes between.
+	aside := pathpkg.Dir(p.absolute(to)) + "/.ipswrun-swapping"
+	if r := p.doRename(from, aside); r != 0 {
+		return r
+	}
+	if r := p.doRename(to, from); r != 0 {
+		p.doRename(aside, from)
+		return r
+	}
+	return p.doRename(aside, to)
 }
 
 func sysTruncate(p *Process, a []uint64) int64 {

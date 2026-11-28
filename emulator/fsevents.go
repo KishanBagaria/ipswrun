@@ -459,6 +459,16 @@ func (p *Process) partFD(n uint64) (fsePart, bool) {
 // has been, if anything. A call that changes a file and is not among them, or is in a way
 // that was not measured, stops the run while anything watches (see unmeasuredChanges).
 var changes = map[string]func(p *Process, a []uint64) func(r int64){
+	"renameatx_np": func(p *Process, a []uint64) func(int64) { // a rename that says how: only if nothing is there, told as any; or each for the other, told each way
+		from, to := p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3])
+		switch a[4] {
+		case 0, 4:
+			return p.renaming(from, to)
+		case 2:
+			return p.swapping(from, to)
+		}
+		return nil
+	},
 	"clonefileat": func(p *Process, a []uint64) func(int64) { // a copy that shares its content: told as that (14), of both, and then as a file made
 		from, to := p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3])
 		source, ok := p.part(from, a[4]&1 == 0)
@@ -530,7 +540,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
-var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "renameatx_np", "renamex_np", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
+var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
 	"guarded_open_np", "guarded_open_dprotected_np", "open_dprotected_np", "open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
 
 // changing is a call about to be made while something watches the files' changes: what is
@@ -584,7 +594,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 // alwaysNoted are the calls of changes that leave something to be told later, when the file
 // is closed, whether or not anything watches yet: that a file was written to, what it is
 // called now, what it was when it lost its name.
-var alwaysNoted = []string{"open", "openat", "write", "pwrite", "writev", "ftruncate", "rename", "renameat", "unlink", "unlinkat"}
+var alwaysNoted = []string{"open", "openat", "write", "pwrite", "writev", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
 
 func (p *Process) pathAt(dirfd, path uint64) string {
 	s, errno := p.at(dirfd, path)
@@ -705,6 +715,44 @@ func (p *Process) renaming(from, to string) func(int64) {
 			}
 		}
 		p.tell(fseRename, old, there)
+	}
+}
+
+// swapping is two files renamed each for the other: told as two renames (3), one each way,
+// each with what the two were before, as measured. The descriptors open of either are of
+// the other name from then on.
+func (p *Process) swapping(from, to string) func(int64) {
+	if from == "" || to == "" {
+		return nil
+	}
+	one, two := p.absolute(from), p.absolute(to)
+	var first, second fsePart
+	var ok bool
+	if p.m.filesWatched() {
+		var both bool
+		first, ok = p.part(from, false)
+		second, both = p.part(to, false)
+		ok = ok && both
+	}
+	return func(r int64) {
+		if r != 0 || one == two {
+			return
+		}
+		for _, q := range p.m.procs {
+			for _, f := range q.fds {
+				switch {
+				case f.kind != hostFD:
+				case under(f.path, one):
+					f.path = two + f.path[len(one):]
+				case under(f.path, two):
+					f.path = one + f.path[len(two):]
+				}
+			}
+		}
+		if ok {
+			p.tell(fseRename, first, second)
+			p.tell(fseRename, second, first)
+		}
 	}
 }
 
