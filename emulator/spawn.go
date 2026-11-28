@@ -250,6 +250,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 		stopf("posix_spawn of %s: %v", abs, err)
 	}
 	p.shmSpawned()
+	p.cpuCopied(child)
 	child.parent, child.ppid, child.execed = p, p.pid, true
 	child.lineage = p.m.descend(p.lineage, child.uuid)
 	child.cwd = cwd // the directory of the thread that started it
@@ -579,6 +580,7 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	next.controlt = p.controlt // the same process
 	p.keepIgnored(next, 0)
 	next.current.sigmask, next.itimer, next.execed = p.current.sigmask, p.itimer, true
+	p.cpuLook()                   // a timer that ran out as it came here has its signal wait with the others
 	for _, s := range p.pending { // a signal that waits goes on waiting, for the one thread there now is
 		if s.forThread(p.current) {
 			s.to = nil
@@ -592,6 +594,7 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	// From here it is the new program's: the descriptors that are to be kept, the children,
 	// the services. The old one's ports end, as a task's do, and its memory with its engine.
 	p.becoming = true
+	p.cpuBecomes(next)
 	p.shmEnds()
 	p.semEnds()
 	for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
@@ -867,6 +870,7 @@ func (p *Process) fork() *Process {
 	child.threadStart, child.wqThread, child.pthreadSize, child.tsdOffset, child.portOffset = p.threadStart, p.wqThread, p.pthreadSize, p.tsdOffset, p.portOffset
 	child.inodes = maps.Clone(p.inodes)
 	p.shmCopied(child)
+	p.cpuCopied(child)
 	child.slide, child.slideSet, child.imageInfo, child.dit = p.slide, p.slideSet, p.imageInfo, p.dit
 
 	// Its memory: what a new process has that is the kernel's (the commpage, the tables that

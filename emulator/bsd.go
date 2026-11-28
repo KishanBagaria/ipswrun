@@ -848,6 +848,9 @@ func sysSetrlimit(p *Process, a []uint64) int64 {
 		p.rlimits = map[uint64][2]uint64{}
 	}
 	p.rlimits[resource] = [2]uint64{soft, hard}
+	if resource == 0 { // RLIMIT_CPU
+		p.limitCPU(soft)
+	}
 	return 0
 }
 

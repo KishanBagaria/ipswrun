@@ -109,35 +109,35 @@ type intervalTimer struct {
 }
 
 // sysSetitimer is setitimer(which, &new, &old): the timer that sends SIGALRM when the time it
-// was given has passed, and again after every interval, if it has one. The two that count the
-// process's own time on the CPU are read as not running, and starting one is not implemented.
+// was given has passed, and again after every interval, if it has one; and the two that count
+// the time the process runs (see cputimers.go).
 func sysSetitimer(p *Process, a []uint64) int64 {
 	which, set, old := a[0], a[1], a[2]
 	if which > 2 {
 		return -eINVAL
 	}
-	var next intervalTimer
+	var interval, value time.Duration
+	var b []byte
 	if set != 0 {
-		b := p.read(set, 32)
-		interval, value, ok := timevalOf(b), timevalOf(b[16:]), true
-		for _, at := range []int{0, 16} {
-			ok = ok && int64(le.Uint64(b[at:])) >= 0 && le.Uint32(b[at+8:]) < 1000000
-		}
-		switch {
-		case !ok:
-			return -eINVAL
-		case which != 0 && value != 0:
-			p.unimplemented("setitimer that starts a timer of the process's own time", a)
-			return -eNOSYS
-		case value != 0:
-			next = intervalTimer{due: p.m.clock.now().Add(value), interval: interval}
-		}
+		b = p.read(set, 32)
+		interval, value = timevalOf(b), timevalOf(b[16:])
 	}
-	if old != 0 {
+	if old != 0 { // said before what is set is looked at, as measured
 		p.write(old, p.timerLeft(which))
 	}
-	if set != 0 && which == 0 {
-		p.itimer = next
+	for at := 0; at < len(b); at += 16 { // a time of more than a hundred million seconds is none, as measured
+		if seconds := int64(le.Uint64(b[at:])); seconds < 0 || seconds > 100000000 || le.Uint32(b[at+8:]) >= 1000000 {
+			return -eINVAL
+		}
+	}
+	switch {
+	case set == 0:
+	case which != 0:
+		p.setCPUTimer(int(which-1), value, interval)
+	case value != 0:
+		p.itimer = intervalTimer{due: p.m.clock.now().Add(value), interval: interval}
+	default:
+		p.itimer = intervalTimer{interval: interval} // not running, and its interval kept to be said
 	}
 	return 0
 }
@@ -157,14 +157,19 @@ func timevalOf(b []byte) time.Duration {
 // timerLeft is a timer as getitimer reads it: its interval, and how long until it is next due.
 func (p *Process) timerLeft(which uint64) []byte {
 	out := make([]byte, 32)
-	if which != 0 || p.itimer.due.IsZero() {
-		return out
-	}
 	timeval := func(at int, d time.Duration) {
 		le.PutUint64(out[at:], uint64(d/time.Second))
 		le.PutUint32(out[at+8:], uint32(d%time.Second/time.Microsecond))
 	}
+	if which != 0 { // as it stood when the process was last looked at
+		timeval(0, p.cpu.timers[which-1].interval)
+		timeval(16, p.cpu.timers[which-1].left)
+		return out
+	}
 	timeval(0, p.itimer.interval)
+	if p.itimer.due.IsZero() {
+		return out
+	}
 	timeval(16, max(p.itimer.due.Sub(p.m.clock.now()), time.Microsecond))
 	return out
 }

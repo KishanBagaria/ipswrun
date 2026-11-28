@@ -155,6 +155,7 @@ func (p *Process) launch(t *thread, pc, sp uint64, args ...uint64) {
 		p.uc.setContextReg(t.ctx, regX0+i, a)
 	}
 	p.uc.setContextReg(t.ctx, regSP, sp)
+	p.uc.setContextReg(t.ctx, regPC, pc) // for a signal it takes before it has run: where it was is where it starts
 	p.uc.setContextReg(t.ctx, regTPIDRRO, t.tsd)
 	t.pc, t.state, t.answer, t.relaunched = pc, runnable, nil, true
 }

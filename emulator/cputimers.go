@@ -1,0 +1,144 @@
+package emulator
+
+import "time"
+
+// The timers of the time a process runs (setitimer's ITIMER_VIRTUAL and ITIMER_PROF) and the
+// limit on that time (RLIMIT_CPU). Each counts down by what the process has used since it was
+// last looked at: the first by its time as itself, the other two by that and its time in the
+// kernel. At nothing a timer sends its signal and starts again from its interval, if it has
+// one, and the limit sends SIGXCPU once and counts no more. As the kernel's source has it
+// (bsd_ast in bsd/kern/kern_sig.c, kern_time.c, kern_resource.c) and as measured on a Mac
+// (tests/kernel/signals/cputimers.c).
+//
+// A process that has one of them, or a timer of the clock's time, is run so many instructions
+// at a time, and looked at in between: nothing else reaches a thread that computes and asks
+// the kernel nothing (see step). Counting instructions makes computing about 2.2 times as
+// slow, so it is done for no other process.
+
+const (
+	sigXCPU   = 24
+	sigVTAlrm = 26
+	sigProf   = 27
+	// quantum is how many instructions a process that is counted runs at a time.
+	quantum = 200000
+	// look is how long such a process goes on at most before it is looked at, when it stops
+	// often of itself and so never runs its instructions out.
+	look = time.Millisecond
+)
+
+// cpuTimer is one of the two timers: what is left of it, none if it is not set.
+type cpuTimer struct {
+	left, interval time.Duration
+}
+
+// cpuTimes is what a process has of them.
+type cpuTimes struct {
+	timers  [2]cpuTimer      // ITIMER_VIRTUAL and ITIMER_PROF
+	limit   time.Duration    // what is left before SIGXCPU, while limited
+	limited bool             // the limit still counts
+	seen    [3]time.Duration // what it had used when each of the three was last counted down: as itself for the first, in all for the others
+	looked  time.Time        // when its turn was last ended for it to be looked at
+	// The stretch it is running was started to run so many instructions; and until when it
+	// goes on being run so after the last thing that asked for it is gone, since to change
+	// from one way to the other has the engine translate all its code again.
+	counting bool
+	until    time.Time
+}
+
+// linger is how long a process goes on being counted after it has no more need to be: one
+// that sets a timer and takes it off around each thing it does would otherwise pay for the
+// change every time, some thousandths of a second, as measured.
+const linger = 100 * time.Millisecond
+
+// counted says whether the process is run so many instructions at a time.
+func (p *Process) counted() bool {
+	c := &p.cpu
+	if c.timers[0].left > 0 || c.timers[1].left > 0 || c.limited || !p.itimer.due.IsZero() {
+		c.until = p.m.clock.now().Add(linger)
+		return true
+	}
+	return !c.until.IsZero() && p.m.clock.now().Before(c.until)
+}
+
+// cpuUsed is what the process has used up to now, as itself and in all.
+func (p *Process) cpuUsed() [2]time.Duration {
+	u := p.usage
+	u.enter(p.m.clock, u.kernel) // up to now, if it is the one running
+	return [2]time.Duration{u.user, u.user + u.system}
+}
+
+// cpuLook counts down by what the process has used since it was last looked at, in whole
+// millionths of a second, and sends the signals that are due. It is done when the process's
+// turn ends, as the kernel does it when a thread comes back from an interruption: what
+// getitimer says is what was left then.
+func (p *Process) cpuLook() {
+	c := &p.cpu
+	used := p.cpuUsed()
+	spent := func(i int) time.Duration {
+		d := (used[min(i, 1)] - c.seen[i]).Truncate(time.Microsecond)
+		c.seen[i] += d
+		return d
+	}
+	for i, sig := range []uint64{sigVTAlrm, sigProf} {
+		t, d := &c.timers[i], spent(i)
+		switch {
+		case t.left == 0:
+		case t.left > d:
+			t.left -= d
+		default:
+			over := d - t.left
+			t.left = t.interval
+			if t.interval >= time.Second { // only then is what it ran past taken from the next, as the source has it
+				t.left -= min(over, t.interval-time.Microsecond)
+			}
+			p.sendSignal(pendingSignal{sig: sig, status: int32(sig)})
+		}
+	}
+	if d := spent(2); c.limited {
+		if c.limit -= d; c.limit <= 0 {
+			c.limit, c.limited = 0, false
+			p.sendSignal(pendingSignal{sig: sigXCPU, status: sigXCPU})
+		}
+	}
+}
+
+// setCPUTimer is setitimer of one of the two: it counts from now, and is not counted down
+// for being set.
+func (p *Process) setCPUTimer(which int, value, interval time.Duration) {
+	p.cpu.seen[which] = p.cpuUsed()[which]
+	p.cpu.timers[which] = cpuTimer{value, interval}
+}
+
+// limitCPU is setrlimit of RLIMIT_CPU: what is left is the limit less what the process has
+// used, and a process already past it is told at once.
+func (p *Process) limitCPU(soft uint64) {
+	c := &p.cpu
+	c.limit, c.limited = 0, false
+	if soft == rlimInfinity {
+		return
+	}
+	used := p.cpuUsed()[1]
+	c.seen[2] = used
+	left := time.Duration(min(soft, 1<<31-1))*time.Second - used
+	if left > 0 {
+		c.limit, c.limited = left, true
+		return
+	}
+	p.sendSignal(pendingSignal{sig: sigXCPU, status: sigXCPU})
+}
+
+// cpuCopied is what a process made of this one has, be it a copy or a program started beside
+// it: no timer, and all of the limit to use, as measured.
+func (p *Process) cpuCopied(child *Process) {
+	if soft := p.rlimit(0)[0]; soft != rlimInfinity {
+		child.cpu.limit, child.cpu.limited = time.Duration(min(soft, 1<<31-1))*time.Second, soft > 0
+	}
+}
+
+// cpuBecomes is what a program the process becomes has: its timers, as measured, and all of
+// the limit again, from the source.
+func (p *Process) cpuBecomes(next *Process) {
+	used := next.cpuUsed()
+	next.cpu.timers, next.cpu.seen = p.cpu.timers, [3]time.Duration{used[0], used[1], used[1]}
+	p.cpuCopied(next)
+}

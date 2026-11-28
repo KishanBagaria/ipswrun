@@ -410,6 +410,7 @@ type Process struct {
 	clofork     map[uint64]bool       // the descriptors a copy of it, and a program it starts, are not to have (O_CLOFORK; see noFork)
 	attached    [shmEach]attachment   // where it has System V shared memory in (see sysvshm.go)
 	semUndo     []semUndo             // what is to be undone of System V semaphores when it ends (see sysvsem.go)
+	cpu         cpuTimes              // its timers of the time it runs, and the limit on that (see cputimers.go)
 
 	cacheDir   string
 	cachePaths map[string]dyldcache.File
@@ -1332,7 +1333,19 @@ func (p *Process) step() bool {
 	off := p.m.clock.alarm(limit, p.uc.stop)
 	p.usage.start(p.m.clock)
 	p.m.stepping = true
-	err := p.uc.start(p.current.pc, 0, 0)
+	// A process with a timer or a limit of its own to be told of is run so many instructions
+	// at a time (see cputimers.go): a stop the engine makes itself, which it resumes from.
+	counted := p.counted()
+	if counted && !p.cpu.counting {
+		p.uc.forgetCode()
+	}
+	p.cpu.counting = counted
+	var err error
+	if counted {
+		err = p.uc.startFor(p.current.pc, quantum)
+	} else {
+		err = p.uc.start(p.current.pc, 0, 0)
+	}
 	p.m.stepping = false
 	p.usage.stop(p.m.clock)
 	timedOut := off()
@@ -1360,6 +1373,11 @@ func (p *Process) step() bool {
 	}
 	if p.fault != "" {
 		stopKind(p.faultKind, "%s", p.fault)
+	}
+	if counted && !p.exited && !p.resume { // it has run its instructions: its turn is up, and its timers are looked at
+		p.current.pc = pc
+		p.yield, p.cpu.looked = true, p.m.clock.now()
+		return true
 	}
 	if !p.exited && !p.resume {
 		stopf("emulation stopped without a cause at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR)))
@@ -1415,7 +1433,14 @@ func (p *Process) interrupt(number uint32) {
 	if !p.exited && !p.reschedule() {
 		p.takeSignals()
 	}
-	if p.exited || p.reschedule() {
+	// A process that is counted and asks the kernel things often never runs its instructions
+	// out: its turn ends here once it has gone on long enough. And one that has just come to
+	// be counted, or to be so no longer, is started again as it now is to be run.
+	counted := p.counted()
+	if now := p.m.clock.now(); counted && p.cpu.counting && now.Sub(p.cpu.looked) >= look {
+		p.yield, p.cpu.looked = true, now
+	}
+	if p.exited || p.reschedule() || counted != p.cpu.counting {
 		p.resume = true
 		p.uc.stop()
 	}

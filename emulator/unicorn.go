@@ -34,6 +34,7 @@ const (
 	modeARM       = 0
 	protAll       = 7
 	ctlCPUModel   = 7 | 1<<26 // UC_CTL_CPU_MODEL with one argument
+	ctlTBFlush    = 10        // UC_CTL_TB_FLUSH, with none
 	ctlTLBFlush   = 11        // UC_CTL_TLB_FLUSH, with none
 	ctlWrite      = 1 << 30
 	ctlRead       = 2 << 30
@@ -313,6 +314,12 @@ func (e *engine) forgetTranslations() {
 	must(ctlSet(e.uc, ctlTLBFlush|ctlWrite, 0), "tlb_flush")
 }
 
+// forgetCode has the engine translate all code again: what it translated before it was asked
+// to count instructions does not count them, and would run on past the count.
+func (e *engine) forgetCode() {
+	must(ctlSet(e.uc, ctlTBFlush|ctlWrite, 0), "tb_flush")
+}
+
 func (e *engine) memUnmap(addr, size uint64) {
 	must(api.memUnmap(e.uc, addr, size), "mem_unmap %#x+%#x", addr, size)
 }
@@ -344,3 +351,8 @@ func (e *engine) start(begin, until, timeoutMicros uint64) error {
 }
 
 func (e *engine) stop() { api.emuStop(e.uc) }
+
+// startFor is start for so many instructions at most.
+func (e *engine) startFor(begin, count uint64) error {
+	return check(api.emuStart(e.uc, begin, 0, 0, count))
+}
