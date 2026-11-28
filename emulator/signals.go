@@ -445,6 +445,9 @@ func (p *Process) sendSignal(s pendingSignal) {
 		return
 	}
 	p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
+	if s.sig != sigKill && s.sig != sigCont && !signalsStop[s.sig] && p.handed(s) {
+		return // a thread that waited for it in sigwait has it, and nothing else is done with it
+	}
 	handler := p.sigactions[s.sig].handler
 	if s.sig == sigCont {
 		// A stop that waited is let go. One that is stopped goes on, whatever it then does

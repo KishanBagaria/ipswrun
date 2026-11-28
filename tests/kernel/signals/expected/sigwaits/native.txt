@@ -1,0 +1,9 @@
+blocked, with a handler, after alarm(1): sigwait is handed 14; the handler ran: 0; still pending: 0
+after setitimer of a twentieth of a second: handed 14
+of a timer that comes again and again, three waits: 14 14 14
+raised before the wait: pending 1, handed 30, pending after 0, the handler ran: 0
+sent by a copy of the process: handed 30
+two raised, waited for together: 14 then 30
+a wait for no signal at all: Invalid argument
+a thread waits, and the process is sent the signal: the thread is handed 31; still pending: 0
+not blocked, with a handler, after alarm(1): done, handed 14, the handler ran: 0

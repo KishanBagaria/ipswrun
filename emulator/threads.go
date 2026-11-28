@@ -57,6 +57,8 @@ type thread struct {
 	port         uint32 // what mach_thread_self names it
 	name         string // what it named itself (see procctl.go)
 	importance   int32  // how much it said it matters beside the task's other threads (see threadpolicy.go)
+	sigwait      uint32 // the signals it waits to be handed, in sigwait
+	sigwaitOut   uint64 // and where the one it is handed is to be written
 	fixed        bool   // it said it does not share time
 	self         *port  // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
@@ -425,9 +427,41 @@ func sysSigsuspend(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// sysSigwait is sigwait(set, &which): the thread waits to be handed one of a set of signals,
+// and is: with no handler run, whether or not it blocks the signal and whatever is to be done
+// with it otherwise, as measured (tests/kernel/signals/sigwaits.c) and as the source has it
+// (psignal looks for a thread that waits for the signal before anything else). One that
+// already waits to be taken is handed over at once. A set of no signals is EINVAL.
 func sysSigwait(p *Process, a []uint64) int64 {
+	t := p.current
+	set := p.u32(a[0]) &^ (1<<(sigKill-1) | 1<<(sigStop-1))
+	if set == 0 {
+		return -eINVAL
+	}
+	for i, s := range p.pending {
+		if set>>(s.sig-1)&1 != 0 && (s.to == nil || s.to == t) {
+			p.pending = slices.Delete(p.pending, i, i+1)
+			p.write(a[1], le32(uint32(s.sig)))
+			return 0
+		}
+	}
+	t.sigwait, t.sigwaitOut = set, a[1]
 	p.wait(waitSignal, 0, time.Time{}, result{})
 	return 0
+}
+
+// handed gives a signal to a thread that waits for it in sigwait, if one does.
+func (p *Process) handed(s pendingSignal) bool {
+	for _, t := range p.threads {
+		if t.state != waiting || t.kind != waitSignal || t.sigwait>>(s.sig-1)&1 == 0 || s.to != nil && s.to != t {
+			continue
+		}
+		p.write(t.sigwaitOut, le32(uint32(s.sig)))
+		t.sigwait, t.answer = 0, &result{}
+		t.wake()
+		return true
+	}
+	return false
 }
 
 // sysSemwaitSignal is how libc sleeps: a wait on no semaphore, with a relative timeout.
