@@ -6,6 +6,7 @@
 // ipswrun.
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/clonefile.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <stdint.h>
@@ -345,6 +346,10 @@ int main(void) {
 	unlink(P("dir2/in"));
 	rmdir(P("dir2"));
 	after("the file unlinked and the directory removed");
+	r = clonefile(P("e"), P("cloned"), 0);
+	after("a file copied so as to share its content (clonefile)");
+	unlink(P("cloned"));
+	after("and the copy unlinked");
 	mkfifo(P("fifo"), 0644);
 	after("a pipe with a name made");
 	unlink(P("fifo"));

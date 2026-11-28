@@ -24,7 +24,7 @@ const fseventsDevice = "/dev/fsevents"
 const (
 	fseCreateFile, fseDelete, fseStatChanged, fseRename, fseContentModified = 0, 1, 2, 3, 4
 	fseCreateDir, fseChown, fseXattrModified, fseXattrRemoved               = 7, 8, 9, 10
-	fseKinds, fseDropped                                                    = 16, 999
+	fseCloned, fseKinds, fseDropped                                         = 14, 16, 999
 
 	fseString, fseInt64, fseIno, fseUID, fseDev, fseMode, fseGID, fseFinfo, fseDone = 2, 5, 7, 8, 9, 0xa, 0xb, 0xc, 0xb33f
 
@@ -459,6 +459,16 @@ func (p *Process) partFD(n uint64) (fsePart, bool) {
 // has been, if anything. A call that changes a file and is not among them, or is in a way
 // that was not measured, stops the run while anything watches (see unmeasuredChanges).
 var changes = map[string]func(p *Process, a []uint64) func(r int64){
+	"clonefileat": func(p *Process, a []uint64) func(int64) { // a copy that shares its content: told as that (14), of both, and then as a file made
+		from, to := p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3])
+		source, ok := p.part(from, a[4]&1 == 0)
+		return func(r int64) {
+			if made, there := p.part(to, false); ok && there && r == 0 {
+				p.tell(fseCloned, source, made)
+				p.tell(fseCreateFile, made)
+			}
+		}
+	},
 	"open":   func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[1]) },
 	"openat": func(p *Process, a []uint64) func(int64) { return p.opening(p.pathAt(a[0], a[1]), a[2]) },
 	"mkdir":  func(p *Process, a []uint64) func(int64) { return p.making(p.cstr(a[0]), fseCreateDir) },
@@ -520,7 +530,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
-var unmeasuredChanges = []string{"link", "linkat", "clonefileat", "fclonefileat", "renameatx_np", "renamex_np", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
+var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "renameatx_np", "renamex_np", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
 	"guarded_open_np", "guarded_open_dprotected_np", "open_dprotected_np", "open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
 
 // changing is a call about to be made while something watches the files' changes: what is

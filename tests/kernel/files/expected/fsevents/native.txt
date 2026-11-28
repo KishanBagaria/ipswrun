@@ -46,6 +46,8 @@ the link unlinked: [1 "s" device number mode 120755 uid 501 then 0 and a time]
 a directory made and a file in it: [7 "dir" device as stat's number as stat's mode 40755 uid 0 then 0 and a time] [0 "dir/in" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
 the directory renamed: [3 "dir" device number mode 40755 uid 0 then 0 to "dir2" and a time]
 the file unlinked and the directory removed: [1 "dir2/in" device number mode 100644 uid 0 then 0 and a time] [1 "dir2" device number mode 40755 uid 0 then 0 and a time]
+a file copied so as to share its content (clonefile): [14 "e" device as stat's number as stat's mode 100600 uid 0 then 0 to "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [0 "cloned" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+and the copy unlinked: [1 "cloned" device number mode 100600 uid 0 then 0 and a time]
 a pipe with a name made: nothing
 and unlinked: [1 "fifo" device number mode 10644 uid 0 then 0 and a time]
 flags set three times unread: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
