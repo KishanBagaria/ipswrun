@@ -1,0 +1,6 @@
+a copy that computes for good, sent SIGTERM by its parent after a sleep: ended by signal 15
+one that asks the kernel something every time round: ended by signal 15
+one that catches a signal: its handler says "told"; it ended with 0
+a thread that spins on what another sets after a sleep: it spun and came back: 1
+spinning on what a thread sets once a kqueue's timer has come: it came back: 1
+beside one that computes for good, another sleeps, sums and says: 2000001000000; it ended with 0; the first is then ended by signal 9

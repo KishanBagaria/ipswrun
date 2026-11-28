@@ -150,8 +150,8 @@ int main(int argc, char **argv) {
 	n = kevent(kq, NULL, 0, &t, 1, NULL);
 	printf("waited for again: %d, due at least once: %d\n", n, t.data >= 1);
 	printf("delete it: %s\n", change(2, EVFILT_TIMER, EV_DELETE, 0, 0, NULL));
+	began = now(); // before it is set: it runs from then, and saying so takes a while
 	printf("a timer in microseconds, 15000 of them, for once: %s\n", change(3, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_USECONDS, 15000, NULL));
-	began = now();
 	events("waited for", NULL);
 	printf("it took at least 15 ms: %d\n", now() - began >= 0.014);
 

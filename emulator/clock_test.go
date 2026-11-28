@@ -168,7 +168,9 @@ func TestFetchTakesNoneOfTheTimeout(t *testing.T) {
 				}
 			}()
 			defer guard(&err)
-			return in.step(), nil
+			for in.step() { // a process is run so many instructions at a time while another could use its turn
+			}
+			return false, nil
 		}
 
 		p.m.deadline = p.m.clock.now().Add(limit)

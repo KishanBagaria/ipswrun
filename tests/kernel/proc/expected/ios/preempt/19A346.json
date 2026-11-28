@@ -1,0 +1,7 @@
+{
+  "build": "19A346",
+  "cache_uuid": "6F028D68-85D6-300F-929A-AA58CA8327AA",
+  "exit_code": 0,
+  "output": "a copy that computes for good, sent SIGTERM by its parent after a sleep: ended by signal 15\none that asks the kernel something every time round: ended by signal 15\none that catches a signal: its handler says \"told\"; it ended with 0\na thread that spins on what another sets after a sleep: it spun and came back: 1\nspinning on what a thread sets once a kqueue's timer has come: it came back: 1\nbeside one that computes for good, another sleeps, sums and says: 2000001000000; it ended with 0; the first is then ended by signal 9\n",
+  "version": "15.0"
+}

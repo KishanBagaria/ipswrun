@@ -1374,9 +1374,15 @@ func (p *Process) step() bool {
 	if p.fault != "" {
 		stopKind(p.faultKind, "%s", p.fault)
 	}
-	if counted && !p.exited && !p.resume { // it has run its instructions: its turn is up, and its timers are looked at
+	if counted && !p.exited && !p.resume {
+		// It has run its instructions. With a timer of its own it is looked at now; with
+		// none, its turn ends for the others once it has done so often enough on end to
+		// be taken to compute (see spins).
 		p.current.pc = pc
-		p.yield, p.cpu.looked = true, p.m.clock.now()
+		if p.cpu.spun++; p.timed() || p.cpu.spun >= spins || p.turnUp() {
+			p.yield, p.cpu.looked, p.cpu.spun = true, p.m.clock.now(), 0
+			p.m.turnOf = nil
+		}
 		return true
 	}
 	if !p.exited && !p.resume {
@@ -1437,8 +1443,11 @@ func (p *Process) interrupt(number uint32) {
 	// out: its turn ends here once it has gone on long enough. And one that has just come to
 	// be counted, or to be so no longer, is started again as it now is to be run.
 	counted := p.counted()
-	if now := p.m.clock.now(); counted && p.cpu.counting && now.Sub(p.cpu.looked) >= look {
+	p.cpu.spun = 0
+	if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
 		p.yield, p.cpu.looked = true, now
+	} else if counted && p.cpu.counting && p.turnUp() {
+		p.yield, p.m.turnOf = true, nil
 	}
 	if p.exited || p.reschedule() || counted != p.cpu.counting {
 		p.resume = true

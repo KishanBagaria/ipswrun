@@ -27,13 +27,15 @@ type Machine struct {
 	// exceptions is the port launchd gives a process it moves to another session, to send
 	// what goes wrong in it to.
 	exceptions *port
-	running    *Process                       // the process whose thread has, or last had, the turn
-	services   map[string]*service            // what launchd knows (see launchd.go)
-	shared     []*sharedMemory                // every memory of the host's that mappings share (see shared.go)
-	named      map[string]*sharedMemory       // those shm_open knows by a name
-	shm        sysvShm                        // those of System V, kept by a number (see sysvshm.go)
-	sem        sysvSem                        // System V semaphores (see sysvsem.go)
-	msg        sysvMsg                        // System V message queues (see sysvmsg.go)
+	running    *Process                 // the process whose thread has, or last had, the turn
+	services   map[string]*service      // what launchd knows (see launchd.go)
+	shared     []*sharedMemory          // every memory of the host's that mappings share (see shared.go)
+	named      map[string]*sharedMemory // those shm_open knows by a name
+	shm        sysvShm                  // those of System V, kept by a number (see sysvshm.go)
+	sem        sysvSem                  // System V semaphores (see sysvsem.go)
+	msg        sysvMsg                  // System V message queues (see sysvmsg.go)
+	turnOf     *thread                  // the thread that has the engine, and since when: see turn in cputimers.go
+	turnSince  time.Time
 	xattrs     map[hostFile]map[string][]byte // the extended attributes of the home's and mounts' files (see metadata.go)
 	ioMain     *port                          // what IOKit's searches are sent to, once a process has asked for it
 	ioPower    *port                          // the port of the kernel's service for the system's power, once a process has it (power.go)

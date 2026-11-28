@@ -1,6 +1,9 @@
 package emulator
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // The timers of the time a process runs (setitimer's ITIMER_VIRTUAL and ITIMER_PROF) and the
 // limit on that time (RLIMIT_CPU). Each counts down by what the process has used since it was
@@ -38,6 +41,7 @@ type cpuTimes struct {
 	limited bool             // the limit still counts
 	seen    [3]time.Duration // what it had used when each of the three was last counted down: as itself for the first, in all for the others
 	looked  time.Time        // when its turn was last ended for it to be looked at
+	spun    int              // how many times on end it has run its instructions out
 	// The stretch it is running was started to run so many instructions; and until when it
 	// goes on being run so after the last thing that asked for it is gone, since to change
 	// from one way to the other has the engine translate all its code again.
@@ -53,11 +57,81 @@ const linger = 100 * time.Millisecond
 // counted says whether the process is run so many instructions at a time.
 func (p *Process) counted() bool {
 	c := &p.cpu
-	if c.timers[0].left > 0 || c.timers[1].left > 0 || c.limited || !p.itimer.due.IsZero() {
+	if p.timed() {
+		c.until = p.m.clock.now().Add(linger)
+		return true
+	}
+	if p.m.wanted(p) {
 		c.until = p.m.clock.now().Add(linger)
 		return true
 	}
 	return !c.until.IsZero() && p.m.clock.now().Before(c.until)
+}
+
+// timed says whether the process has a timer or a limit of its own to be told of.
+func (p *Process) timed() bool {
+	c := &p.cpu
+	return c.timers[0].left > 0 || c.timers[1].left > 0 || c.limited || !p.itimer.due.IsZero()
+}
+
+// spins is how many times running its instructions out, with nothing asked of the kernel in
+// between, a thread is taken to compute and no more: its turn is then ended for another that
+// could use it. A program that starts, or does its work, asks the kernel things far oftener,
+// and keeps its turn until it waits, as it always has here: a turn ended sooner would have
+// what is slow here and quick on a Mac, a program's start above all, lose to a short sleep
+// of another's that it wins on a Mac.
+const spins = 25
+
+// turn is how long a thread that never waits keeps the engine while another could use it,
+// whatever it asks the kernel meanwhile: a shell's loop asks something every time round. It
+// is long, for the same reason: a second is more than a program takes to start here.
+const turn = time.Second
+
+// turnUp says whether the thread that runs in p has had its turn, another wanting one.
+func (p *Process) turnUp() bool {
+	m := p.m
+	return m.turnOf == p.current && m.clock.now().Sub(m.turnSince) >= turn && m.wanted(p)
+}
+
+// wanted says whether anyone else could use the turn of the thread that runs in p: another
+// thread, of any process, that can run, or that waits for a time to come; a kqueue with work,
+// events or a timer to bring a thread for; or another process with a timer of the clock's
+// time. One that waits for good has nothing to gain by it. Not seen: a message sent to a
+// port a kqueue watches, by a thread that then computes.
+func (m *Machine) wanted(p *Process) bool {
+	for _, q := range m.procs {
+		if q.exited || q.stopped {
+			continue
+		}
+		if q != p && !q.itimer.due.IsZero() {
+			return true
+		}
+		// What a kqueue is to bring a thread for: work asked of the work queue, events that
+		// are ready, a timer; and a port a timer will send to (mk_timer).
+		for _, k := range q.kqueues {
+			if k.request != nil || len(k.ready) > 0 || len(k.timers) > 0 {
+				return true
+			}
+		}
+		for _, r := range q.names {
+			if r.receive && !r.port.due.IsZero() {
+				return true
+			}
+		}
+		for _, t := range q.threads {
+			if t == p.current && q == p {
+				continue
+			}
+			if t.state == runnable || t.state == waiting && !t.deadline.IsZero() {
+				return true
+			}
+			if w := t.kevent; t.state == waiting && t.kind == waitKevent && w != nil && // in kevent, with a timer among what it waits for
+				slices.ContainsFunc(w.q.notes, func(n *knote) bool { return n.event.filter == filterTimer && !n.disabled && !n.once }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // cpuUsed is what the process has used up to now, as itself and in all.

@@ -46,7 +46,7 @@ const (
 	waitSysV  // in semop, for a System V semaphore (see sysvsem.go)
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a file lock", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message"}
 
 // thread is one guest thread. Its registers are in ctx whenever it is not the one running.
 type thread struct {
@@ -226,6 +226,9 @@ func (p *Process) charge() {
 // switchTo gives a thread of the process the engine: the registers of the one that had it are
 // put away, unless they are still its own, and the answer the thread was waiting for is delivered.
 func (p *Process) switchTo(t *thread) {
+	if p.m.turnOf != t {
+		p.m.turnOf, p.m.turnSince = t, p.m.clock.now()
+	}
 	p.charge()
 	if cur := p.current; t != cur || t.relaunched {
 		if t != cur && cur.state != dead && !cur.relaunched {
