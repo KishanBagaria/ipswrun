@@ -137,6 +137,7 @@ taskname	tests/kernel/mach	macos,ios
 taskpolicy	tests/kernel/mach	macos
 taskport	tests/kernel/mach	macos,ios
 threadinfo	tests/kernel/mach	macos,ios
+tasktoken	tests/kernel/mach	macos,ios
 threads	tests/kernel/mach	macos,ios
 trailing	tests/kernel/files	macos,ios
 unique	tests/kernel/proc	macos,ios

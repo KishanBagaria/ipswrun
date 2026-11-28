@@ -1,0 +1,13 @@
+a token of the task: 0, rights 0x10000; another: 0, rights 0x10000, another name 1
+by the token: the port to control it: 0, rights 0x10000, the task's own port 1, the process by it: 0 its own 1, asked again the same name 1; the port to read it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to look at it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to name it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port of a kind there is not (4): 4
+a token asked of the host's port: 4; of a port of the task's own making: 0x10000003; of the token: 4; of no port: 0x10000003
+a port asked for by the task's port: 4; by the host's: 4
+the second let go of: 0, then no right (15); a port asked for by it: 0x10000003
+rights to send to the first: 1
+in a copy of the process, the token: no right (15)
+a token of its own: 0
+by its token: the port to control it: 0, rights 0x10000, the task's own port 1, the process by it: 0 its own 1, asked again the same name 1; the port to read it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to look at it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to name it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port of a kind there is not (4): 4
+by the first token still: the port to control it: 0, rights 0x10000, the task's own port 1, the process by it: 0 its own 1, asked again the same name 1; the port to read it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to look at it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port to name it: 0, rights 0x10000, the task's own port 0, the process by it: 0 its own 1, asked again the same name 1; the port of a kind there is not (4): 4
+another process's token, as it sent it: 0, rights 0x10000
+by it, as a user: the port to control it: 53; the port to read it: 53; the port to look at it: 53; the port to name it: 0, rights 0x10000, the task's own port 0, the process by it: 0 the other's 1, asked again the same name 1; the port of a kind there is not (4): 4
+by it once that process has ended: the port to control it: 56; the port to read it: 56; the port to look at it: 56; the port to name it: 56; the port of a kind there is not (4): 4

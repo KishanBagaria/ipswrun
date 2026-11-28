@@ -309,10 +309,11 @@ type Process struct {
 	fds      map[uint64]*fd
 	nextPort uint32
 
-	exited   bool
-	early    bool  // it exited while the guest the run is for was still running
-	taskName *port // its task as those who may only name it have it (see machTaskNameForPid)
-	becoming bool  // it is becoming another program, and closing what that one is not to have
+	exited      bool
+	early       bool  // it exited while the guest the run is for was still running
+	taskName    *port // its task as those who may only name it have it (see machTaskNameForPid)
+	taskInspect *port // and as those who may look at it have it (see tasktoken.go)
+	becoming    bool  // it is becoming another program, and closing what that one is not to have
 	// Stopped by a signal until SIGCONT comes (see stops.go): by which, whether its parent has
 	// been told by wait4, and that SIGCONT was sent it and its parent not told.
 	stopped, stopTold, continued bool

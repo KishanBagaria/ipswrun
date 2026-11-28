@@ -192,7 +192,7 @@ func machGenerateActivityID(p *Process, a []uint64) int64 {
 func machPidForTask(p *Process, a []uint64) int64 {
 	name := uint32(a[0])
 	if r := p.names[name]; r != nil { // a task named and no more says whose it is too, as measured
-		if k, ok := r.port.object.(kernelPort); ok && k.kind == kindTaskName && !k.of.exited {
+		if k, ok := r.port.object.(kernelPort); ok && (k.kind == kindTaskName || k.kind == kindTaskInspect) && !k.of.exited {
 			p.write(a[1], le32(k.of.pid))
 			return 0
 		}
@@ -466,6 +466,8 @@ func init() {
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
 		3612: migThreadInfo,
+		3457: migTaskCreateIdentityToken,
+		3458: func(*Process, []byte) migReply { return migCode(kernInvalidArg) }, // task_identity_token_get_task_port, asked of a task and not of a token: as measured
 		3205: migPortDestroy,
 		3207: migPortGetRefs,
 		3218: migPortSetAttributes,

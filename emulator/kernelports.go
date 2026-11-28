@@ -20,7 +20,8 @@ const (
 	kindClock
 	kindThread
 	kindVoucher
-	kindTaskName // a task's port to those who may only name it (task_name_for_pid)
+	kindTaskName    // a task's port to those who may only name it (task_name_for_pid)
+	kindTaskInspect // a task's port to those who may look at it and no more (see tasktoken.go)
 )
 
 // kernelPort is what such a port stands for: its kind, whose it is, for a task's or a thread's,
@@ -51,6 +52,9 @@ func routineKind(id uint32) portKind {
 
 func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	kind := routineKind(id)
+	if k.kind == kindTaskInspect { // what it answers was not measured
+		return migReply{}, false
+	}
 	if k.kind == kindTaskName {
 		// What a task says to one who may only name it: of the process's own, what it is in
 		// short (task_info's TASK_BASIC_INFO_64), as measured. Any other question, and any
