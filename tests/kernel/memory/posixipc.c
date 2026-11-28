@@ -206,6 +206,16 @@ int main(void) {
 	kill(child, SIGUSR1);
 	waitpid(child, &status, 0);
 	printf("a wait broken off by a signal that is caught: the copy ends with %d\n", WEXITSTATUS(status));
+	// One that waits, and is ended: what is given after is not its.
+	child = fork();
+	if (child == 0) {
+		sem_wait(s);
+		_exit(11);
+	}
+	usleep(100000);
+	kill(child, SIGKILL);
+	waitpid(child, &status, 0);
+	printf("a copy that waits is ended by signal %d; given after that: %s; tried: %s; and again: %s\n", WTERMSIG(status), said(sem_post(s)), said(sem_trywait(s)), said(sem_trywait(s)));
 	sem_t *second = sem_open(sname, 0);
 	printf("opened again by its name: %s; the same one %d", opened(second), second == s);
 	printf("; its name taken away: %s; again: %s; opened by it: %s", said(sem_unlink(sname)), said(sem_unlink(sname)), opened(sem_open(sname, 0)));

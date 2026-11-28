@@ -1,0 +1,15 @@
+# What reaches a program as it computes and asks the kernel nothing: alarms and timers around loops, and the limits of System V as the kernel says them. See run.sh.
+perl -e '$SIG{ALRM} = sub { print "timed out\n"; exit 0 }; alarm 1; 1 while 1'
+perl -e 'eval { local $SIG{ALRM} = sub { die "alarm\n" }; alarm 1; $x++ while 1; }; print "left the loop: $@"'
+perl -e 'if (!fork) { alarm 1; 1 while 1 } wait; print "ended by signal ", $? & 127, "\n"'
+perl -MTime::HiRes=ualarm -e '$SIG{ALRM} = sub { $n++ }; ualarm(20000, 20000); 1 while $n < 5; print "five ticks\n"'
+perl -e '$SIG{ALRM} = sub { $done = 1 }; alarm 1; until ($done) { $x++ } print "counted until told\n"'
+perl -MTime::HiRes=setitimer,ITIMER_VIRTUAL -e '$SIG{VTALRM} = sub { $t++ }; setitimer(ITIMER_VIRTUAL, 0.02, 0.02); 1 while $t < 3; setitimer(ITIMER_VIRTUAL, 0); print "three\n"'
+perl -e '$SIG{ALRM} = sub { die "too long\n" }; alarm 1; eval { open(F, "/dev/zero"); 1 while read(F, $b, 4096) }; print $@'
+out=$(perl -e 'alarm 1; exec "awk", "BEGIN { while (1) x++ }"' 2>&1); echo "awk ended with $?"
+perl -e '$SIG{ALRM} = sub { print "first\n"; alarm 1; $SIG{ALRM} = sub { print "second\n"; exit } }; alarm 1; 1 while 1'
+perl -e 'pipe(R, W); if (!fork) { close R; $SIG{ALRM} = sub { syswrite(W, "the copy was told\n"); exit }; alarm 1; 1 while 1 } close W; print scalar <R>; wait'
+perl -e 'alarm 1; alarm 0; $x++ for 1 .. 3000000; print "no alarm came\n"'
+sysctl kern.sysv.shmmax kern.sysv.shmmin kern.sysv.shmmni kern.sysv.shmseg kern.sysv.shmall
+sysctl kern.sysv.semmni kern.sysv.semmns kern.sysv.semmnu kern.sysv.semmsl kern.sysv.semume
+sysctl kern.sysv.msgmax 2>&1

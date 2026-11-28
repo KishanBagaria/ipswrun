@@ -1,0 +1,5 @@
+kern.sysv.semmni: 87381
+kern.sysv.semmns: 87381
+kern.sysv.semmnu: 87381
+kern.sysv.semmsl: 87381
+kern.sysv.semume: 10

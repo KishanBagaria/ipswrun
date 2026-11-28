@@ -1521,6 +1521,16 @@ var sysctlFormats = map[string]struct {
 	"kern.hv_vmm_present":              {0x11e00002, "I"},
 	"kern.memorystatus_level":          {0x80e00002, "I"},
 	"kern.ngroups":                     {0x81e00002, "I"},
+	"kern.sysv.shmmax":                 {0xc0e00004, "Q"},
+	"kern.sysv.shmmin":                 {0xc0e00004, "Q"},
+	"kern.sysv.shmmni":                 {0xc0e00004, "Q"},
+	"kern.sysv.shmseg":                 {0xc0e00004, "Q"},
+	"kern.sysv.shmall":                 {0xc0e00004, "Q"},
+	"kern.sysv.semmni":                 {0xc0e00002, "I"},
+	"kern.sysv.semmns":                 {0xc0e00002, "I"},
+	"kern.sysv.semmnu":                 {0xc0e00002, "I"},
+	"kern.sysv.semmsl":                 {0xc0e00002, "I"},
+	"kern.sysv.semume":                 {0xc0e00002, "I"},
 	"kern.osproductversion":            {0xc1e00003, "A"},
 	"kern.osrelease":                   {0x81e00003, "A"},
 	"kern.ostype":                      {0x81e00003, "A"},
@@ -1654,6 +1664,14 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			// names its product.
 			p.sysctls["hw.machine"], p.sysctls["hw.model"] = os("model", "iPhone"), board
 			p.sysctls["kern.osvariant_status"] = n(osVariantIOS)
+		} else {
+			// The limits of System V's shared memory and semaphores, which only a Mac's kernel
+			// has (see sysvshm.go, sysvsem.go), as a Mac says them. It has no such names for
+			// its message queues.
+			for name, v := range map[string]uint64{"shmmax": shmLargest, "shmmin": 1, "shmmni": shmMost, "shmseg": shmEach, "shmall": shmAll,
+				"semmni": semMost, "semmns": semMost, "semmnu": semMost, "semmsl": semMost, "semume": semUndos} {
+				p.sysctls["kern.sysv."+name] = n(v)
+			}
 		}
 		family := chipFamily(os("model", "Macmini9,1"))
 		if family != 0 {

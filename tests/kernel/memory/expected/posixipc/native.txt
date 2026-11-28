@@ -11,6 +11,7 @@ taken: 0, 0; tried a third time: -1 (Resource temporarily unavailable); given ba
 its value asked: -1 (Function not implemented); one without a name: -1 (Function not implemented)
 a copy of the process waits for it: still waiting 1; given, the copy ends with 7
 a wait broken off by a signal that is caught: the copy ends with 9
+a copy that waits is ended by signal 9; given after that: 0; tried: 0; and again: -1 (Resource temporarily unavailable)
 opened again by its name: opened; the same one 0; its name taken away: 0; again: -1 (No such file or directory); opened by it: failed (No such file or directory); still given and taken: 0 0
 closed: 0; closed again: -1 (Bad file descriptor); given after that: -1 (Bad file descriptor)
 sem name of 31: failed (File name too long); of 30: opened; shm name of 31: 10; of 32: -1 (File name too long)

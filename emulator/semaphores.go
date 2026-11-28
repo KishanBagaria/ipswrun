@@ -13,7 +13,16 @@ type namedSemaphore struct {
 	value    int
 	mode     uint16 // what it was made with, and whose it is
 	uid, gid uint32
-	waiters  []*thread // in the order they came, which is the order they are let through, as measured
+	waiters  []namedWaiter // in the order they came, which is the order they are let through, as measured
+}
+
+// namedWaiter is a thread that waits for a semaphore: of which process, and which wait of the
+// thread's it is, since what is given is not for a process that has ended, nor for a wait a
+// signal broke off, as measured.
+type namedWaiter struct {
+	p     *Process
+	t     *thread
+	order uint64
 }
 
 const (
@@ -99,8 +108,8 @@ func sysSemWait(p *Process, a []uint64) int64 {
 		s.value--
 		return 0
 	}
-	s.waiters = append(s.waiters, p.current)
 	p.wait(waitNamed, s.id, time.Time{}, result{})
+	s.waiters = append(s.waiters, namedWaiter{p, p.current, p.current.order})
 	return 0
 }
 
@@ -125,9 +134,9 @@ func sysSemPost(p *Process, a []uint64) int64 {
 		return -eBADF
 	}
 	for len(s.waiters) > 0 {
-		t := s.waiters[0]
+		w := s.waiters[0]
 		s.waiters = s.waiters[1:]
-		if t.state == waiting && t.kind == waitNamed && t.key == s.id { // not one a signal brought back, or that ended
+		if t := w.t; !w.p.exited && !w.p.becoming && t.state == waiting && t.kind == waitNamed && t.key == s.id && t.order == w.order { // not one a signal brought back, or that ended
 			t.answer = &result{}
 			t.wake()
 			return 0
