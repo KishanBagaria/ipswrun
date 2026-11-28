@@ -6,6 +6,8 @@
 // ipswrun.
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/select.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,6 +215,16 @@ int main(void) {
 		return 1;
 	after("a directory made");
 	int h = open(P("a"), O_CREAT | O_WRONLY | O_EXCL, 0644);
+	fd_set reading;
+	FD_ZERO(&reading);
+	FD_SET(watcher, &reading);
+	FD_SET(device, &reading);
+	struct timeval none = {0, 0};
+	struct pollfd asked = {watcher, POLLIN, 0};
+	r = select(watcher + 1, &reading, NULL, NULL, &none);
+	printf("with a change unread, select says can be read: %d, the watcher %d, the device %d", r, FD_ISSET(watcher, &reading) != 0, FD_ISSET(device, &reading) != 0);
+	r = poll(&asked, 1, 0);
+	printf("; poll: %d, %#x\n", r, asked.revents);
 	after("a file made");
 	write(h, "hi", 2);
 	after("written to");

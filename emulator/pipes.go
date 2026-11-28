@@ -476,8 +476,11 @@ func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
 		s.asked[i] = p.read(set, size)
 		for n := range a[0] {
 			if f := p.fds[n]; s.asked[i][n/8]>>(n%8)&1 != 0 && f != nil && (f.fse != nil || f.fseDevice) {
-				p.unimplemented("select of /dev/fsevents or a watcher of the files' changes", a)
-				return -eNOSYS, true
+				if i != 0 { // only whether it can be read was measured
+					p.unimplemented("select of /dev/fsevents or a watcher of the files' changes for anything but reading", a)
+					return -eNOSYS, true
+				}
+				found = true
 			}
 			if f := p.fds[n]; s.asked[i][n/8]>>(n%8)&1 != 0 && f != nil && (f.streams() || f.isFile() || f.kind == ttyFD && !f.own || f.input() != inputOther) {
 				found = true
@@ -515,7 +518,7 @@ func (p *Process) selected(s *selecting) int64 {
 		out[i] = make([]byte, len(asked))
 		for n := range uint64(len(asked) * 8) {
 			f := p.fds[n]
-			if asked[n/8]>>(n%8)&1 == 0 || f == nil || i == 2 || !(f.streams() && f.pipeReady(i == 1) || f.isFile() || f.kind == ttyFD && !f.own && f.terminalReady(i == 1) || f.inputReady(i == 1)) {
+			if asked[n/8]>>(n%8)&1 == 0 || f == nil || i == 2 || !(f.fseReady() && i == 0 || f.streams() && f.pipeReady(i == 1) || f.isFile() || f.kind == ttyFD && !f.own && f.terminalReady(i == 1) || f.inputReady(i == 1)) {
 				continue
 			}
 			out[i][n/8] |= 1 << (n % 8)
@@ -705,6 +708,11 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 		return 0, true
 	case f == nil, f.isDirectory():
 		return pollInvalid, true
+	case f.fse != nil: // readable once a change is queued, as measured
+		if f.fseReady() {
+			return events & pollIn, true
+		}
+		return 0, true
 	case f.isFile():
 		return events & (pollReading | pollWriting), true
 	case f.kind == socketFD:
@@ -763,8 +771,8 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 	known = true
 	out := p.read(w.fds, w.count*8)
 	for i := uint64(0); i < w.count; i++ {
-		if f := p.fds[uint64(int32(le.Uint32(out[8*i:])))]; f != nil && (f.fse != nil || f.fseDevice) {
-			p.unimplemented("poll of /dev/fsevents or a watcher of the files' changes", nil)
+		if f := p.fds[uint64(int32(le.Uint32(out[8*i:])))]; f != nil && (f.fseDevice || f.fse != nil && le.Uint16(out[8*i+4:])&^pollReading != 0) {
+			p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
 		}
 		answer, ok := p.polled(int32(le.Uint32(out[8*i:])), le.Uint16(out[8*i+4:]))
 		known = known && ok

@@ -208,6 +208,12 @@ func (p *Process) fseventsClosed(f *fd) {
 	w.reader = nil
 }
 
+// fseReady says whether a descriptor of the device's is one select and poll say can be read:
+// the device itself always, a watcher once a change is queued for it, as measured.
+func (f *fd) fseReady() bool {
+	return f.fseDevice || f.fse != nil && len(f.fse.queue) > 0
+}
+
 // waiting is the thread that waits in read for the watcher's changes, if it still does.
 func (w *fseWatcher) waiting() *fseReader {
 	r := w.reader
@@ -354,6 +360,7 @@ func (p *Process) tell(kind int32, parts ...fsePart) {
 			}
 		}
 	}
+	m.streamChanged(0) // those who wait in select or poll for a watcher look again
 	if !slices.ContainsFunc(m.fse.watchers, func(w *fseWatcher) bool { return slices.Contains(w.queue, s.event) }) {
 		s.event, s.kind, s.time = nil, -1, time.Time{} // nobody holds the last change told: none stands for one like it
 	}
