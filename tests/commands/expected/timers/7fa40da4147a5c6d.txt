@@ -1,0 +1,15 @@
+shminfo:
+	shmmax: 4194304	(max shared memory segment size)
+	shmmin:       1	(min shared memory segment size)
+	shmmni:      32	(max number of shared memory identifiers)
+	shmseg:       8	(max shared memory segments per process)
+	shmall:    1024	(max amount of shared memory in pages)
+
+msginfo:
+	msgmax:  16384	(max characters in a message)
+	msgmni:     40	(# of message queues)
+	msgmnb:   2048	(max characters in a message queue)
+	msgtql:     40	(max # of messages in system)
+	msgssz:      8	(size of a message segment)
+	msgseg:   2048	(# of message segments in system)
+

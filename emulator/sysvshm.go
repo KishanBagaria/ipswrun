@@ -291,6 +291,100 @@ func (p *Process) shmCopied(child *Process) {
 	}
 }
 
+// said is what is said of a segment (struct shmid_ds, 76 bytes packed to four). The last
+// eight are the kernel's own, which a Mac fills with a word of its own that is not known
+// here: they are left as zeros, as the source has them.
+func (seg *segment) said() []byte {
+	d := make([]byte, 76)
+	copy(d, le32(seg.uid, seg.gid, seg.cuid, seg.cgid, uint32(seg.mode)|uint32(seg.seq)<<16, uint32(seg.key)))
+	copy(d[24:], le64(seg.size))
+	copy(d[32:], le32(uint32(seg.lpid), uint32(seg.cpid), uint32(uint16(seg.places))))
+	copy(d[44:], le64(uint64(seg.atime), uint64(seg.dtime), uint64(seg.ctime)))
+	return d
+}
+
+// ipcsSysctl answers what ipcs asks by the names kern.sysv.ipcs.shm and .msg, which are
+// written to with a command (struct IPCS_command) and answer into the memory it names: the
+// limits, or the next segment or queue there is from a place on, with the command handed
+// back saying where to go on from. As the source has it and as measured, the two differing
+// in what they say of a command that is wrong. Of semaphores (.sem) the limits a Mac says
+// are how much it has made room for so far, which is not kept here: asked, it stops.
+func (p *Process) ipcsSysctl(name string, oldp, oldlenp, newp, newlen uint64, a []uint64) int64 {
+	if name == "kern.sysv.ipcs.sem" {
+		p.unimplemented("what ipcs asks of System V semaphores (kern.sysv.ipcs.sem)", a)
+		return -eNOSYS
+	}
+	if newp == 0 || newlen < 24 {
+		return -eINVAL
+	}
+	c := p.read(newp, 24)
+	magic, op, cursor, datalen, data := le.Uint32(c), le.Uint32(c[4:]), int32(le.Uint32(c[8:])), le.Uint32(c[12:]), le.Uint64(c[16:])
+	if magic != 1 {
+		return -eINVAL
+	}
+	// What each kind has: its two commands, its limits as they are written, how many places
+	// it has, how long what is said of one is, and what is said of the next from a place.
+	shm := name == "kern.sysv.ipcs.shm"
+	limits, places, length := le64(shmLargest, 1, shmMost, shmEach, shmAll), int32(shmMost), uint32(76)
+	if !shm {
+		op >>= 8
+		limits, places, length = le32(msgSegments*8, msgQueues, msgRoom, msgHeaders, 8, msgSegments), msgQueues, 116
+	}
+	next := func(from int32) []byte {
+		for ; from < places; from++ {
+			if shm && p.m.shm.segments[from].mode&shmAllocated != 0 {
+				cursor = from
+				return p.m.shm.segments[from].said()
+			}
+			if !shm && p.m.msg.queues[from].room != 0 {
+				cursor = from
+				return p.m.msg.queues[from].said()
+			}
+		}
+		return nil
+	}
+	switch {
+	case op == 1 && datalen != uint32(len(limits)) && shm && cursor != 0:
+		return -eNOMEM
+	case op == 1 && datalen != uint32(len(limits)):
+		return -eRANGE
+	case op == 1 && !shm && cursor != 0:
+		return -eINVAL
+	case op == 1:
+		p.write(data, limits)
+		if oldlenp != 0 { // nothing is handed back
+			p.write(oldlenp, le64(0))
+		}
+		return 0
+	case op != 2:
+		return -eINVAL
+	case cursor < 0 || cursor >= places:
+		return -eRANGE
+	case datalen != length:
+		return -eINVAL
+	}
+	said := next(cursor)
+	if said == nil {
+		return -eNOENT
+	}
+	p.write(data, said)
+	if oldp == 0 {
+		return 0
+	}
+	if oldlenp == 0 || p.u64(oldlenp) < 24 {
+		return -eNOMEM
+	}
+	le.PutUint32(c[8:], uint32(cursor+1))
+	p.write(oldp, c)
+	p.write(oldlenp, le64(24))
+	return 0
+}
+
+// ipcsName says whether a name is one of those ipcs asks by, which only a Mac has.
+func (p *Process) ipcsName(name string) bool {
+	return p.cache.Platform != dyldcache.IOS && (name == "kern.sysv.ipcs.shm" || name == "kern.sysv.ipcs.sem" || name == "kern.sysv.ipcs.msg")
+}
+
 // sysShmctl is shmctl(number, what, buffer): what is said of a segment (IPC_STAT), its owner
 // and mode set (IPC_SET), or the segment removed (IPC_RMID): gone at once if nobody has it in,
 // and otherwise no longer found, by its key or its number, and gone with the last.
@@ -314,14 +408,7 @@ func sysShmctl(p *Process, a []uint64) int64 {
 		if errno := p.shmPermits(seg, ipcRead); errno != 0 {
 			return errno
 		}
-		// The last eight bytes are the kernel's own, which a Mac fills with a word of its
-		// own that is not known here: they are left as zeros, as the source has them.
-		d := make([]byte, length)
-		copy(d, le32(seg.uid, seg.gid, seg.cuid, seg.cgid, uint32(seg.mode)|uint32(seg.seq)<<16, uint32(seg.key)))
-		copy(d[24:], le64(seg.size))
-		copy(d[32:], le32(uint32(seg.lpid), uint32(seg.cpid), uint32(uint16(seg.places))))
-		copy(d[44:], le64(uint64(seg.atime), uint64(seg.dtime), uint64(seg.ctime)))
-		p.write(a[2], d)
+		p.write(a[2], seg.said())
 	case set:
 		if errno := p.shmPermits(seg, ipcControl); errno != 0 {
 			return errno

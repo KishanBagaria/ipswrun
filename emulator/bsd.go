@@ -52,8 +52,8 @@ func init() {
 		"shared_region_map_and_slide_2_np": {4, sysSharedRegionMap}, "map_with_linking_np": {4, constant(-eNOTSUP)},
 		// process
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
-		"geteuid": {0, sysGetuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetgid}, "gettid": {2, constant(-eSRCH)},
-		"setuid": {1, sysSetuid}, "seteuid": {1, sysSetuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetgid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
+		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "gettid": {2, constant(-eSRCH)},
+		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, constant(0)}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
@@ -382,8 +382,6 @@ func sysExit(p *Process, a []uint64) int64 {
 }
 
 func sysGetpid(p *Process, a []uint64) int64 { return int64(p.pid) }
-func sysGetuid(p *Process, a []uint64) int64 { return int64(p.uid) }
-func sysGetgid(p *Process, a []uint64) int64 { return int64(p.gid) }
 
 // sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first. A process
 // here is in its own and no other: none has been put in more, which is done at a login.
@@ -398,40 +396,116 @@ func sysGetgroups(p *Process, a []uint64) int64 {
 	return 1
 }
 
-// sysSetuid is setuid and seteuid, and sysSetgid the same of the group. A process has one user
-// and one group here, real, effective and saved alike, so becoming itself changes nothing, and
-// becoming another is not permitted to anyone but root. Root becoming another, which would
-// leave it with two, is not implemented.
-func sysSetuid(p *Process, a []uint64) int64 { return p.become(a, p.uid, "user") }
-func sysSetgid(p *Process, a []uint64) int64 { return p.become(a, p.gid, "group") }
+// A process has a user and a group it acts as (uid, gid), which is what it is held to
+// everywhere, and beside each the one it really is and the one it has saved to go back to.
+// They are the same unless it has set them apart, which is kept only then (others). The
+// rules for setting them are the kernel's (bsd/kern/kern_prot.c), measured as a user on a Mac
+// and as root in a virtual machine: anyone may act as what it really is or has saved, and
+// root as anything; root that becomes another by setuid or setgid is that one wholly.
+type otherIDs struct {
+	ruid, svuid, rgid, svgid uint32
+}
 
-// sysSetreuid and sysSetregid set the real and the effective one together, either left as it
-// is by -1: to what the process is already, they change nothing; to another, a user is refused
-// (EPERM, as measured of perl's $< = 0), and root is as for setuid.
-func sysSetreuid(p *Process, a []uint64) int64 { return p.becomeBoth(a, p.uid, "user") }
-func sysSetregid(p *Process, a []uint64) int64 { return p.becomeBoth(a, p.gid, "group") }
+// ids are the user and the group the process really is and has saved.
+func (p *Process) ids() otherIDs {
+	if p.others != nil {
+		return *p.others
+	}
+	return otherIDs{p.uid, p.uid, p.gid, p.gid}
+}
 
-func (p *Process) becomeBoth(a []uint64, own uint32, what string) int64 {
-	for _, id := range a[:2] {
-		if uint32(id) == ^uint32(0) {
-			continue
-		}
-		if errno := p.become([]uint64{id}, own, what); errno != 0 {
-			return errno
-		}
+// setIDs makes the process what it is to be: whom it acts as, and the others.
+func (p *Process) setIDs(uid, gid uint32, o otherIDs) {
+	p.uid, p.gid, p.others = uid, gid, nil
+	if o != (otherIDs{uid, uid, gid, gid}) {
+		p.others = &o
+	}
+}
+
+func sysGetuid(p *Process, a []uint64) int64  { return int64(p.ids().ruid) }
+func sysGetgid(p *Process, a []uint64) int64  { return int64(p.ids().rgid) }
+func sysGeteuid(p *Process, a []uint64) int64 { return int64(p.uid) }
+func sysGetegid(p *Process, a []uint64) int64 { return int64(p.gid) }
+
+func sysSetuid(p *Process, a []uint64) int64 {
+	id, o := uint32(a[0]), p.ids()
+	switch {
+	case p.uid == 0:
+		o.ruid, o.svuid = id, id
+	case id != o.ruid && id != o.svuid:
+		return -ePERM
+	}
+	p.setIDs(id, p.gid, o)
+	return 0
+}
+
+func sysSeteuid(p *Process, a []uint64) int64 {
+	id, o := uint32(a[0]), p.ids()
+	if p.uid != 0 && id != o.ruid && id != o.svuid {
+		return -ePERM
+	}
+	p.setIDs(id, p.gid, o)
+	return 0
+}
+
+func sysSetgid(p *Process, a []uint64) int64 {
+	id, o := uint32(a[0]), p.ids()
+	switch {
+	case p.uid == 0:
+		o.rgid, o.svgid = id, id
+	case id != o.rgid && id != o.svgid:
+		return -ePERM
+	}
+	p.setIDs(p.uid, id, o)
+	return 0
+}
+
+func sysSetegid(p *Process, a []uint64) int64 {
+	id, o := uint32(a[0]), p.ids()
+	if p.uid != 0 && id != o.rgid && id != o.svgid {
+		return -ePERM
+	}
+	p.setIDs(p.uid, id, o)
+	return 0
+}
+
+// bothIDs is the rule setreuid and setregid share: either may be what the process is, acts as
+// or has saved, and root's may be anything; what it has saved becomes what it now acts as,
+// unless it was named. none is -1, for one that is left as it is.
+func (p *Process) bothIDs(real, acting, saved *uint32, wantReal, wantActing uint32) int64 {
+	const none = ^uint32(0)
+	known := func(id uint32) bool { return id == none || id == *real || id == *acting || id == *saved }
+	if (!known(wantReal) || !known(wantActing)) && p.uid != 0 {
+		return -ePERM
+	}
+	if wantActing != none {
+		*acting = wantActing
+	}
+	if *saved != wantReal && *saved != wantActing {
+		*saved = *acting
+	}
+	if wantReal != none {
+		*real = wantReal
 	}
 	return 0
 }
 
-func (p *Process) become(a []uint64, own uint32, what string) int64 {
-	switch id := uint32(a[0]); {
-	case id == own:
-		return 0
-	case p.uid != 0:
-		return -ePERM
+func sysSetreuid(p *Process, a []uint64) int64 {
+	uid, o := p.uid, p.ids()
+	if errno := p.bothIDs(&o.ruid, &uid, &o.svuid, uint32(a[0]), uint32(a[1])); errno != 0 {
+		return errno
 	}
-	p.unimplemented("root becoming another "+what, a)
-	return -ePERM
+	p.setIDs(uid, p.gid, o)
+	return 0
+}
+
+func sysSetregid(p *Process, a []uint64) int64 {
+	gid, o := p.gid, p.ids()
+	if errno := p.bothIDs(&o.rgid, &gid, &o.svgid, uint32(a[0]), uint32(a[1])); errno != 0 {
+		return errno
+	}
+	p.setIDs(p.uid, gid, o)
+	return 0
 }
 
 // maxLogName is MAXLOGNAME: how long the kernel keeps a login name, with the zero that ends it.
@@ -1393,7 +1467,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	}
 	if len(mib) >= 2 && mib[0] == 0 && mib[1] == 3 { // name2oid
 		s := strings.TrimRight(string(p.read(newp, newlen)), "\x00")
-		if _, ok := p.sysctlValue(s); !ok {
+		if _, ok := p.sysctlValue(s); !ok && !p.ipcsName(s) {
 			p.note("  sysctl name2oid ENOENT %s", s)
 			return -eNOENT
 		}
@@ -1423,6 +1497,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	default:
 		p.note("  sysctl mib ENOENT %v", asked)
 		return -eNOENT
+	}
+	if about < 0 && p.ipcsName(s) {
+		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
 	}
 	switch about {
 	case 1:
@@ -1548,7 +1625,11 @@ var sysctlFormats = map[string]struct {
 }
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {
-	return p.sysctlOut(strings.TrimRight(string(p.read(a[0], a[1])), "\x00"), a[2], a[3])
+	name := strings.TrimRight(string(p.read(a[0], a[1])), "\x00")
+	if p.ipcsName(name) {
+		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
+	}
+	return p.sysctlOut(name, a[2], a[3])
 }
 
 // kern.osvariant_status is what libsystem_darwin's os_variant knows of the system without looking:

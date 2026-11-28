@@ -15,3 +15,6 @@ sysctl kern.sysv.semmni kern.sysv.semmns kern.sysv.semmnu kern.sysv.semmsl kern.
 sysctl kern.sysv.msgmax 2>&1
 sh -c "while :; do :; done" & p=$!; sleep 1; kill $p; wait $p 2>/dev/null; echo "ended $?"
 perl -e '$pid = fork; if (!$pid) { 1 while 1 } sleep 1; kill "TERM", $pid; wait; print "the copy that computed ended by signal ", $? & 127, "\n"'
+ipcs -M | tail -n +2; ipcs -Q | tail -n +2
+ipcs -m | tail -n +2; ipcs -q | tail -n +2
+perl -MIPC::SysV=IPC_PRIVATE,IPC_CREAT -e '$id = shmget(IPC_PRIVATE, 5000, IPC_CREAT | 0640) // die; $q = msgget(IPC_PRIVATE, IPC_CREAT | 0620) // die; msgsnd($q, pack("l! a*", 1, "hello"), 0); for (grep { /^[mq] / } `ipcs -m -q -b`) { @f = split; print "$f[0] mode $f[3], $f[-1]\n" } system("ipcrm", "-m", $id, "-q", $q) == 0 or print "ipcrm failed\n"; print scalar(grep { /^[mq] / } `ipcs -m -q`), " after ipcrm\n"'

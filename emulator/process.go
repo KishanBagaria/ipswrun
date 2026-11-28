@@ -411,6 +411,7 @@ type Process struct {
 	attached    [shmEach]attachment   // where it has System V shared memory in (see sysvshm.go)
 	semUndo     []semUndo             // what is to be undone of System V semaphores when it ends (see sysvsem.go)
 	cpu         cpuTimes              // its timers of the time it runs, and the limit on that (see cputimers.go)
+	others      *otherIDs             // the user and group it really is and has saved, where they are not the ones it acts as (see bsd.go)
 
 	cacheDir   string
 	cachePaths map[string]dyldcache.File

@@ -182,25 +182,29 @@ func sysMsgctl(p *Process, a []uint64) int64 {
 		if errno := p.msgPermits(q, ipcRead); errno != 0 {
 			return errno
 		}
-		// After its owners and mode come eight bytes of the kernel's own, which a Mac was
-		// measured to leave as zeros. The mode says besides that the queue is closed for one
-		// that waits to put a message.
-		mode := uint32(q.mode)
-		if q.closed() {
-			mode |= 0o1000
-		}
-		d := make([]byte, length)
-		copy(d, le32(q.uid, q.gid, q.cuid, q.cgid, mode|uint32(q.seq)<<16, uint32(q.key)))
-		copy(d[32:], le64(q.bytes, uint64(len(q.messages)), q.room))
-		copy(d[56:], le32(uint32(q.lspid), uint32(q.lrpid)))
-		copy(d[64:], le64(uint64(q.stime)))
-		copy(d[76:], le64(uint64(q.rtime)))
-		copy(d[88:], le64(uint64(q.ctime)))
-		p.write(a[2], d)
+		p.write(a[2], q.said())
 	default:
 		return -eINVAL
 	}
 	return 0
+}
+
+// said is what is said of a queue (struct msqid_ds, 116 bytes packed to four). After its
+// owners and mode come eight bytes of the kernel's own, which a Mac was measured to leave as
+// zeros. The mode says besides that the queue is closed for one that waits to put a message.
+func (q *msgQueue) said() []byte {
+	mode := uint32(q.mode)
+	if q.closed() {
+		mode |= 0o1000
+	}
+	d := make([]byte, 116)
+	copy(d, le32(q.uid, q.gid, q.cuid, q.cgid, mode|uint32(q.seq)<<16, uint32(q.key)))
+	copy(d[32:], le64(q.bytes, uint64(len(q.messages)), q.room))
+	copy(d[56:], le32(uint32(q.lspid), uint32(q.lrpid)))
+	copy(d[64:], le64(uint64(q.stime)))
+	copy(d[76:], le64(uint64(q.rtime)))
+	copy(d[88:], le64(uint64(q.ctime)))
+	return d
 }
 
 // faultedIn runs something that reads or writes a process's memory, and says whether it could

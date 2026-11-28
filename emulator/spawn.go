@@ -577,6 +577,10 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = p.cwd, p.usage, p.early, p.pgroup, p.childrenUsed
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
+	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
+		o.svuid, o.svgid = next.uid, next.gid
+		next.setIDs(next.uid, next.gid, o)
+	}
 	next.controlt = p.controlt // the same process
 	p.keepIgnored(next, 0)
 	next.current.sigmask, next.itimer, next.execed = p.current.sigmask, p.itimer, true
@@ -635,6 +639,7 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 // threads go with them only to a copy, which has the thread.
 func (p *Process) handOn(to *Process, threads bool) {
 	to.uid, to.gid, to.stdio, to.session = p.uid, p.gid, p.stdio, p.sessionOf()
+	to.others = p.others
 	// The session's terminal is the newcomer's to use if it is p's and the session has one
 	// now (the source's fork; measured of a copy made before the terminal was taken, and of
 	// one made after it was let go).

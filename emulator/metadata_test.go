@@ -544,10 +544,20 @@ func TestIdentityCalls(t *testing.T) {
 				t.Errorf("%s to itself %d, to wheel %d, to another %d", call, own, wheel, other)
 			}
 		}
-		// Root becoming another user would have two, which a process here has not.
+		// Root acts as another user and is still root, to go back to; by setuid it is that
+		// user wholly, and cannot.
 		p.uid = 0
-		if _, _, stopped := p.trap(number(t, "seteuid"), 501); stopped == "" {
-			t.Errorf("root became another user")
+		if got := p.result(t, "seteuid", 501); got != 0 || p.result(t, "geteuid") != 501 || p.result(t, "getuid") != 0 {
+			t.Errorf("root acting as 501: %d, and is %d acting as %d", got, p.result(t, "getuid"), p.result(t, "geteuid"))
+		}
+		if refused, back := p.result(t, "setgid", 88), p.result(t, "seteuid", 0); refused != -ePERM || back != 0 || p.others != nil {
+			t.Errorf("acting as 501: setgid %d, back to root %d, and it has others kept: %v", refused, back, p.others != nil)
+		}
+		if acting := p.result(t, "setegid", 88); acting != 0 || p.result(t, "getegid") != 88 || p.result(t, "getgid") != int64(p.ids().rgid) || p.ids().rgid == 88 {
+			t.Errorf("root acting as group 88: %d, and is %d acting as %d", acting, p.result(t, "getgid"), p.result(t, "getegid"))
+		}
+		if wholly, back := p.result(t, "setuid", 501), p.result(t, "setuid", 0); wholly != 0 || back != -ePERM || p.result(t, "getuid") != 501 {
+			t.Errorf("root become 501: %d, back %d, and is %d", wholly, back, p.result(t, "getuid"))
 		}
 	})
 }

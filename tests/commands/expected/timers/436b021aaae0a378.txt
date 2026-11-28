@@ -1,0 +1,6 @@
+T     ID     KEY        MODE       OWNER    GROUP
+Shared Memory:
+
+T     ID     KEY        MODE       OWNER    GROUP
+Message Queues:
+
