@@ -34,6 +34,7 @@ type Machine struct {
 	shm        sysvShm                  // those of System V, kept by a number (see sysvshm.go)
 	sem        sysvSem                  // System V semaphores (see sysvsem.go)
 	msg        sysvMsg                  // System V message queues (see sysvmsg.go)
+	fse        fsEvents                 // who watches the files' changes (see fsevents.go)
 	turnOf     *thread                  // the thread that has the engine, and since when: see turn in cputimers.go
 	turnSince  time.Time
 	xattrs     map[hostFile]map[string][]byte // the extended attributes of the home's and mounts' files (see metadata.go)

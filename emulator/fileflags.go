@@ -13,7 +13,8 @@ import (
 // (tests/kernel/files/fileflags.c). A pipe's and a socket's are their own (see pipes.go).
 type status struct {
 	flags       uint32
-	descriptors int // of a file of the host's: how many descriptors it has, in every process (see rangelocks.go)
+	descriptors int  // of a file of the host's: how many descriptors it has, in every process (see rangelocks.go)
+	written     bool // it was written through, which is told when its last descriptor is closed (see fsevents.go)
 }
 
 const (
@@ -87,14 +88,19 @@ func (f *fd) hostDup() (*fd, error) {
 	}
 	syscall.CloseOnExec(h)
 	f.status().descriptors++
-	return &fd{kind: hostFD, host: h, path: f.path, state: f.state}, nil
+	return &fd{kind: hostFD, host: h, path: f.path, state: f.state, fseGone: f.fseGone}, nil
 }
 
 // hostClose closes a descriptor of the host's that hostDup or an open made. The locks the open
 // file holds on parts of files go with its last descriptor.
 func (p *Process) hostClose(f *fd) {
-	closeHost(f.host)
 	s := f.status()
+	if s.descriptors == 1 && s.written {
+		if info, errno := p.describeFD(f); errno == 0 {
+			p.fseventsWritten(f, info)
+		}
+	}
+	closeHost(f.host)
 	if s.descriptors--; s.descriptors == 0 {
 		p.m.unlockRanges(s)
 	}

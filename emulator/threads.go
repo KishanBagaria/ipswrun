@@ -42,11 +42,12 @@ const (
 	waitKevent
 	waitResolver
 	waitRange
-	waitNamed // for a semaphore that has a name (see semaphores.go)
-	waitSysV  // in semop, for a System V semaphore (see sysvsem.go)
+	waitNamed    // for a semaphore that has a name (see semaphores.go)
+	waitSysV     // in semop, for a System V semaphore (see sysvsem.go)
+	waitFsevents // in read, for a change to a file (see fsevents.go)
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file"}
 
 // thread is one guest thread. Its registers are in ctx whenever it is not the one running.
 type thread struct {

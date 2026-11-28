@@ -412,7 +412,7 @@ type runOptions struct {
 	Mounts                 []emulator.Mount // the host side may contain {build} and {version}
 	Stream, Trace, Missing bool
 	OnDemand               []string
-	NoData                 bool
+	NoData, Root           bool
 	Timeout                float64
 }
 
@@ -481,7 +481,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	}
 	status.set(label+out.name, stats, stream)
 	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
-		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, OnDemand: o.OnDemand, Notes: status,
+		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr)})
 	status.stop()
 	pages := 0
@@ -888,6 +888,7 @@ releases of iOS for it.`)
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
+	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone11,2) runs iOS")
 	cache := flag.String("cache", "", "directory that keeps what was downloaded between runs (default: the user cache directory)")
@@ -1029,7 +1030,7 @@ releases of iOS for it.`)
 		}
 	}
 	o := &options{runOptions: runOptions{Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
-		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, OnDemand: onDemand, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, OnDemand: onDemand, Root: *root, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
 }

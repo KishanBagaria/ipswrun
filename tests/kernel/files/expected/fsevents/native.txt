@@ -1,0 +1,65 @@
+the device: done, mode 20644, root's 1, of kind 14
+it is read: Input/output error; written to, opened to read: Bad file descriptor; an ioctl it has not: Invalid argument; fstat: done, mode 20644; lseek: done
+a watcher of no kinds: Invalid argument; of 4097: Invalid argument; with a list that is nowhere: Bad address; with nowhere for its descriptor: Bad address; with a queue of -1: done, and its descriptor is the device's and 2, the one before being that of the watcher there was nowhere to say
+a watcher: fstat: Bad file descriptor; its flags 0x2; lseek: Illegal seek; written to: Device not configured; read into 2047 bytes: Invalid argument
+its ioctls: the latest change's time: done, none yet 1; one it has not: Invalid argument; the device's own: Invalid argument; 257 devices not to be told of: Invalid argument; a list that is nowhere: Bad address; two: done; none: done; more to be said of a kind: done
+a directory made: [7 "." device as stat's number as stat's mode 40700 uid 0 then 0 and a time]
+a file made: [0 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+written to: nothing
+and closed: [4 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+opened to write, nothing written, closed: nothing
+opened, read, closed: nothing
+opened and emptied: [2 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+and closed: [4 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+written to at a place, closed: [4 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+written to from a list, closed: [4 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+cut to a length: [2 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+cut to a length by its descriptor: [2 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+then synced and closed: [4 "a" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+its mode set: [8 "a" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+its owner set: [8 "a" device as stat's number as stat's mode 100600 uid 501 then 0 and a time]
+its times set: [2 "a" device as stat's number as stat's mode 100600 uid 501 then 0 and a time]
+its flags set: [2 "a" device as stat's number as stat's mode 100600 uid 501 then 0 and a time]
+an attribute set: [9 "a" device as stat's number as stat's mode 100600 uid 501 then 0 and a time]
+and taken off: [10 "a" device as stat's number as stat's mode 100600 uid 501 then 0 and a time]
+by its descriptor: its mode set: [8 "a" device as stat's number as stat's mode 100640 uid 501 then 0 and a time]
+its owner: [8 "a" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+its times: [2 "a" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+its flags: [2 "a" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+an attribute: [9 "a" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+which is taken off: [10 "a" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+and it is closed: nothing
+renamed: [3 "a" device number mode 100640 uid 0 then 0 to "b" and a time]
+another made, and the first renamed over it: [0 "c" device as stat's number not stat's mode 100644 uid 0 then 0 and a time] [3 "b" device number mode 100640 uid 0 then 0 to "c" device as stat's number not stat's mode 100644 uid 0 then 0 and a time]
+written to, its descriptor copied, the first closed: nothing
+the second closed: [4 "c" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+written to, renamed while open, closed: [3 "c" device number mode 100640 uid 0 then 0 to "d" and a time] [4 "d" device as stat's number as stat's mode 100640 uid 0 then 0 and a time]
+written to, unlinked while open, closed: [1 "d" device number mode 100640 uid 0 then 0 and a time] [4 "d" device number mode 100640 uid 0 then 0 and a time]
+made and written to, a copy of the process writes and closes its own: [0 "e" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the process closes: [4 "e" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+a copy makes a file, writes to it and ends: [0 by another "child" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [4 by another "child" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+a link by a name made: [0 "s" device as stat's number as stat's mode 120755 uid 0 then 0 and a time]
+the mode set of what it leads to: [8 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the owner set of the link: [8 "s" device as stat's number as stat's mode 120755 uid 501 then 0 and a time]
+the link unlinked: [1 "s" device number mode 120755 uid 501 then 0 and a time]
+a directory made and a file in it: [7 "dir" device as stat's number as stat's mode 40755 uid 0 then 0 and a time] [0 "dir/in" device as stat's number as stat's mode 100644 uid 0 then 0 and a time]
+the directory renamed: [3 "dir" device number mode 40755 uid 0 then 0 to "dir2" and a time]
+the file unlinked and the directory removed: [1 "dir2/in" device number mode 100644 uid 0 then 0 and a time] [1 "dir2" device number mode 40755 uid 0 then 0 and a time]
+a pipe with a name made: nothing
+and unlinked: [1 "fifo" device number mode 10644 uid 0 then 0 and a time]
+flags set three times unread: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+times, an attribute, times, the attribute: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [9 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [9 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+the mode set twice: [8 "e" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [8 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+times of one, of another, of the first: [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time] [2 "child" device as stat's number as stat's mode 100644 uid 0 then 0 and a time] [2 "e" device as stat's number as stat's mode 100600 uid 0 then 0 and a time]
+a watcher of what is removed and of directories made (1 and 7), of a directory and a file in it made, written, its mode set, and both removed: [7 "f" device number mode 40755 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
+a watcher with a list of the first three kinds: [0 "f/g" device number mode 100644 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
+and the first watcher: [7 "f" device number mode 40755 uid 0 then 0 and a time] [0 "f/g" device number mode 100644 uid 0 then 0 and a time] [4 "f/g" device number mode 100644 uid 0 then 0 and a time] [8 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f/g" device number mode 100600 uid 0 then 0 and a time] [1 "f" device number mode 40755 uid 0 then 0 and a time]
+one that asked to be told in short, of a directory made: [7 "h" in one, of 24 bytes: number as stat's, device as stat's, mode 40750, uid 0, then 0 and a time]
+and removed: [1 "h" in one, of 24 bytes: number, device, mode 40750, uid 0, then 0 and a time]
+the first watcher: [7 "h" device number mode 40750 uid 0 then 0 and a time] [1 "h" device number mode 40750 uid 0 then 0 and a time]
+a watcher with a queue of 4, of six files made (and of what else is made meanwhile, on a Mac): told that changes were lost: 1
+and unlinked: told that changes were lost: 1
+the first watcher: [0 "o0" device number mode 100644 uid 0 then 0 and a time] [0 "o1" device number mode 100644 uid 0 then 0 and a time] [0 "o2" device number mode 100644 uid 0 then 0 and a time] [0 "o3" device number mode 100644 uid 0 then 0 and a time] [0 "o4" device number mode 100644 uid 0 then 0 and a time] [0 "o5" device number mode 100644 uid 0 then 0 and a time] [1 "o0" device number mode 100644 uid 0 then 0 and a time] [1 "o1" device number mode 100644 uid 0 then 0 and a time] [1 "o2" device number mode 100644 uid 0 then 0 and a time] [1 "o3" device number mode 100644 uid 0 then 0 and a time] [1 "o4" device number mode 100644 uid 0 then 0 and a time] [1 "o5" device number mode 100644 uid 0 then 0 and a time]
+which was told of no changes lost: 1
+the latest change's time is now something: 1
+closed: the watcher: done, the device: done

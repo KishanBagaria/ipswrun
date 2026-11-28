@@ -85,6 +85,9 @@ type fd struct {
 	noSigpipe bool
 	kq        *userKqueue     // of a kqueue: what it watches (see kqueue.go)
 	necp      *necpSession    // of a session with the kernel's network policy (see necp.go)
+	fse       *fseWatcher     // of a watcher of the files' changes (see fsevents.go)
+	fseDevice bool            // of /dev/fsevents itself
+	fseGone   *fsePart        // of a file unlinked while it was open and its changes watched: what it was
 	state     *status         // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
 	refs      int             // the descriptors it is, in every process: a duplicate and a child's are the same end
 	both      bool            // of a named pipe's: it was opened to read and to write
@@ -954,6 +957,10 @@ func (p *Process) doStat(path string, buf uint64, follow bool) int64 {
 		p.write(buf, ownTerminalStat())
 		return 0
 	}
+	if p.fseventsNamed(path) {
+		p.write(buf, fseventsStat())
+		return 0
+	}
 	if t := p.terminalNamed(path); t != nil {
 		p.write(buf, p.terminalStat(t, false))
 		return 0
@@ -1042,6 +1049,13 @@ func sysFstat64(p *Process, a []uint64) (r int64) {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
+	if f.fseDevice {
+		p.write(a[1], fseventsStat())
+		return 0
+	}
+	if f.fse != nil { // as measured
+		return -eBADF
+	}
 	if q := f.pipe; f.kind == pipeFD && q.fifo && p.m.fifoPipes[q.named] == q {
 		return p.doStat(q.path, a[1], true) // a named pipe is its file, as measured, while it has the name
 	}
@@ -1108,6 +1122,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 	}
 	if n, ok := p.descriptorAt(path); ok {
 		return p.openDescriptor(n, flags)
+	}
+	if n, ok := p.openFsevents(path, flags); ok {
+		return n
 	}
 	if n, ok := p.openTerminal(path, flags); ok {
 		return n
@@ -1473,6 +1490,9 @@ func (p *Process) dropFD(f *fd) {
 	if f.kind == ttyFD {
 		p.terminalClosed(f)
 	}
+	if f.fse != nil || f.fseDevice {
+		p.fseventsClosed(f)
+	}
 }
 
 func sysClose(p *Process, a []uint64) int64 {
@@ -1497,6 +1517,9 @@ func sysRead(p *Process, a []uint64) int64 {
 	}
 	if f.necp != nil {
 		return p.sessionOnly(a)
+	}
+	if f.fse != nil || f.fseDevice {
+		return p.fseventsRead(f, a[1], a[2])
 	}
 	if f.kind == dataFD && f.shared != nil || f.kind == semFD { // shared memory is mapped, not read or written, as measured; a semaphore likewise
 		return -eNXIO
@@ -1557,6 +1580,16 @@ func sysWrite(p *Process, a []uint64) int64 {
 	}
 	if f.necp != nil {
 		return p.sessionOnly(a)
+	}
+	if f.fse != nil { // as measured
+		return -eNXIO
+	}
+	if f.fseDevice {
+		if f.flags&3 == 0 {
+			return -eBADF
+		}
+		p.unimplemented("a write to /dev/fsevents, which tells the kernel of changes it is to tell of", a)
+		return -eNOSYS
 	}
 	if f.kind == dataFD && f.shared != nil {
 		return -eNXIO
@@ -1747,6 +1780,15 @@ func sysLseek(p *Process, a []uint64) int64 {
 	}
 	if f.necp != nil {
 		return p.sessionOnly(a)
+	}
+	if f.fse != nil { // as measured
+		return -eSPIPE
+	}
+	if f.fseDevice {
+		if a[1] != 0 || a[2] != 1 {
+			p.unimplemented("lseek of /dev/fsevents to anywhere but where it is", a)
+		}
+		return 0
 	}
 	off := int64(a[1])
 	if f.kind == dataFD && f.shared != nil || f.kind == semFD { // as measured

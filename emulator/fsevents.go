@@ -1,0 +1,737 @@
+package emulator
+
+import (
+	"os"
+	pathpkg "path"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+	"time"
+)
+
+// /dev/fsevents is the device by which the kernel tells of every change to a file: root opens
+// it and asks it for a descriptor of its own (FSEVENTS_CLONE), from which it then reads a
+// record for each change, of whichever process. fseventsd, coreservicesd and mds read it. It
+// is here as bsd/vfs/vfs_fsevents.c has it and as measured as root on macOS 27.2
+// (tests/kernel/files/fsevents.c). Which calls tell what is measured, since it is the file
+// system's to say as much as the kernel's: see changes. An iPhone's could not be measured,
+// and there is none on one here.
+const fseventsDevice = "/dev/fsevents"
+
+// The kinds of change, and the kinds of what a record says of one.
+const (
+	fseCreateFile, fseDelete, fseStatChanged, fseRename, fseContentModified = 0, 1, 2, 3, 4
+	fseCreateDir, fseChown, fseXattrModified, fseXattrRemoved               = 7, 8, 9, 10
+	fseKinds, fseDropped                                                    = 16, 999
+
+	fseString, fseInt64, fseIno, fseUID, fseDev, fseMode, fseGID, fseFinfo, fseDone = 2, 5, 7, 8, 9, 0xa, 0xb, 0xc, 0xb33f
+
+	fseClone, fseDeviceFilter, fseCompact, fseExtended, fseCurrentID = 0x80187301, 0x800c7364, 0x20007365, 0x20007366, 0x40087367
+	fseWatchers, fseDefaultDepth, fseLeastRoom                       = 8, 4096, 2048
+)
+
+// fseInfo is what a record says of a file beside its path.
+type fseInfo struct {
+	dev  uint32
+	ino  uint64
+	mode uint32
+	uid  uint32
+}
+
+// fsePart is a file a change is of: a rename is of two, and what it is renamed to has nothing
+// said of it if nothing was there.
+type fsePart struct {
+	path string
+	info *fseInfo
+}
+
+type fsEvent struct {
+	kind  int32
+	pid   int32
+	parts []fsePart
+	time  uint64
+}
+
+// fseWatcher is a descriptor of the device's giving: the kinds it wants, and the changes
+// that it has not read yet.
+type fseWatcher struct {
+	want     []int8
+	depth    int
+	queue    []*fsEvent
+	dropped  bool
+	compact  bool
+	entitled bool // an Apple service, which is not held to keeping up and is told of every directory
+	skip     []uint32
+	latest   uint64
+	reader   *fseReader
+}
+
+// fseReader is a thread that waits in read for a change.
+type fseReader struct {
+	p     *Process
+	t     *thread
+	order uint64
+	buf   uint64
+	room  uint64
+}
+
+// fsEvents is what the machine keeps of the device: who watches, and the last change that
+// may stand for one like it that follows (see tell).
+type fsEvents struct {
+	watchers []*fseWatcher
+	last     struct {
+		kind  int32
+		pid   int32
+		path  string
+		time  time.Time
+		event *fsEvent
+	}
+	mapped bool // a file open to be written to was mapped shared before anything watched
+}
+
+func (m *Machine) filesWatched() bool { return len(m.fse.watchers) != 0 }
+
+// fseventsStat is the struct stat64 of the device: a device of characters, root's, for
+// anybody to read, of kind 14, as measured on macOS 27.2 (the kernel gives the kinds out as it
+// starts, so another release may have another).
+func fseventsStat() []byte {
+	b := make([]byte, 144)
+	le.PutUint16(b[4:], syscall.S_IFCHR|0o644)
+	le.PutUint16(b[6:], 1)
+	le.PutUint32(b[24:], 14<<24)
+	return b
+}
+
+// fseventsNamed says whether a path names the device, which only a Mac has here.
+func (p *Process) fseventsNamed(path string) bool {
+	return p.cache.Platform != dyldcache.IOS && p.absolute(path) == fseventsDevice
+}
+
+// openFsevents opens the device: root's alone, as its driver has it (EPERM), after the file's
+// own mode has refused a user who would write (EACCES), as measured.
+func (p *Process) openFsevents(path string, flags uint64) (int64, bool) {
+	if !p.fseventsNamed(path) {
+		return 0, false
+	}
+	switch {
+	case p.uid != 0 && flags&3 != 0:
+		return -eACCES, true
+	case p.uid != 0:
+		return -ePERM, true
+	}
+	n := p.newFD(&fd{kind: dataFD, path: fseventsDevice, fseDevice: true, flags: uint32(flags) & 3, refs: 1})
+	if flags&0x1000000 != 0 { // O_CLOEXEC
+		p.cloexec[n] = true
+	}
+	return int64(n), true
+}
+
+// fseventsIoctl is ioctl of the device and of a watcher's descriptor.
+func (p *Process) fseventsIoctl(f *fd, a []uint64) int64 {
+	cmd, arg := uint32(a[1]), a[2]
+	if f.fseDevice {
+		if cmd != fseClone {
+			return -eINVAL
+		}
+		return p.fseventsClone(arg)
+	}
+	w := f.fse
+	switch cmd {
+	case 0x8004667e, 0x8004667d: // FIONBIO, FIOASYNC: taken, by the source
+	case fseCompact:
+		w.compact = true
+	case fseExtended: // what kind a record says then has, above it, whether changes were put together or lost: neither happens to one here
+	case fseCurrentID:
+		p.write(arg, le64(w.latest))
+	case fseDeviceFilter:
+		b := p.read(arg, 12)
+		count, list := le.Uint32(b), le.Uint64(b[4:])
+		if count > 256 {
+			return -eINVAL
+		}
+		w.skip = nil
+		for i := uint64(0); i < uint64(count); i++ {
+			w.skip = append(w.skip, p.u32(list+4*i))
+		}
+	default:
+		return -eINVAL
+	}
+	return 0
+}
+
+// fseventsClone is FSEVENTS_CLONE, {a list of bytes, one for each kind of change: whether it
+// is wanted; how many; how deep the queue is; where the descriptor goes}. With nowhere for the
+// descriptor to go the call fails (EFAULT) and the watcher and its descriptor are there all
+// the same, as measured by the number of the next.
+func (p *Process) fseventsClone(arg uint64) int64 {
+	b := p.read(arg, 24)
+	list, count, depth, out := le.Uint64(b), int32(le.Uint32(b[8:])), int32(le.Uint32(b[12:])), le.Uint64(b[16:])
+	if count <= 0 || count > 4096 {
+		return -eINVAL
+	}
+	want := p.read(list, uint64(count))
+	if depth <= 0 || depth > 100*fseDefaultDepth {
+		depth = fseDefaultDepth
+	}
+	if p.m.fse.mapped {
+		p.unimplemented("a watcher of the files' changes (/dev/fsevents) after a file open to be written to was mapped shared, whose unmapping a Mac tells of", nil)
+		return -eNOSYS
+	}
+	if len(p.m.fse.watchers) >= fseWatchers { // by the source: a Mac's own daemons hold some of them
+		return -eNOSPC
+	}
+	w := &fseWatcher{depth: int(depth), entitled: strings.Contains(p.entitlements, "<key>com.apple.private.vfs.fsevents-")}
+	for _, wanted := range want {
+		w.want = append(w.want, int8(wanted))
+	}
+	p.m.fse.watchers = append(p.m.fse.watchers, w)
+	n := p.newFD(&fd{kind: dataFD, fse: w, flags: 2, state: &status{flags: 2}, refs: 1})
+	p.write(out, le32(uint32(n)))
+	p.note("  a watcher of the files' changes, as descriptor %d", n)
+	return 0
+}
+
+// fseventsClosed is the last descriptor of a watcher closed: it watches no more, and a read
+// that waits on it ends with nothing, by the source.
+func (p *Process) fseventsClosed(f *fd) {
+	if f.refs--; f.refs > 0 || f.fse == nil {
+		return
+	}
+	w := f.fse
+	p.m.fse.watchers = slices.DeleteFunc(p.m.fse.watchers, func(o *fseWatcher) bool { return o == w })
+	if r := w.waiting(); r != nil {
+		r.t.answer = &result{}
+		r.t.wake()
+	}
+	w.reader = nil
+}
+
+// waiting is the thread that waits in read for the watcher's changes, if it still does.
+func (w *fseWatcher) waiting() *fseReader {
+	r := w.reader
+	if r == nil || r.p.exited || r.p.becoming || r.t.state != waiting || r.t.kind != waitFsevents || r.t.order != r.order {
+		return nil
+	}
+	return r
+}
+
+// fseventsRead is read of a watcher's descriptor: the records of the changes it has not read,
+// as many as fit whole; it waits if there are none. Room for less than 2048 bytes is EINVAL
+// (measured), and a second read while one waits EAGAIN (by the source).
+func (p *Process) fseventsRead(f *fd, buf, room uint64) int64 {
+	if f.fseDevice {
+		return -eIO
+	}
+	w := f.fse
+	switch {
+	case room < fseLeastRoom:
+		return -eINVAL
+	case w.waiting() != nil:
+		return -eAGAIN
+	}
+	if len(w.queue) > 0 { // changes that were lost are told with the next there is, by the source
+		out := p.m.fse.records(w, room)
+		if len(out) > 0 || len(w.queue) > 0 { // none fits: nothing is read, by the source
+			p.write(buf, out)
+			return int64(len(out))
+		}
+	}
+	if f.status().flags&flagNonblock != 0 {
+		p.unimplemented("a read of the files' changes that is not to wait, with none to read", nil)
+		return -eNOSYS
+	}
+	p.wait(waitFsevents, 0, time.Time{}, result{})
+	w.reader = &fseReader{p, p.current, p.current.order, buf, room}
+	return 0
+}
+
+// records takes from a watcher's queue the records that fit in so much room.
+func (s *fsEvents) records(w *fseWatcher, room uint64) []byte {
+	var out []byte
+	if w.dropped && len(w.queue) > 0 { // changes were lost: a record of a kind of its own, of no process, says so first
+		out, w.dropped = append(le32(fseDropped, 0), le16(fseDone)...), false
+	}
+	for len(w.queue) > 0 {
+		e := w.queue[0]
+		record := e.record(w.compact)
+		if uint64(len(out)+len(record)) > room {
+			break
+		}
+		w.queue = w.queue[1:]
+		if s.last.event == e { // once the last change told is read, none stands for a change like it
+			s.last.event, s.last.kind, s.last.time = nil, -1, time.Time{}
+		}
+		if !w.entitled && e.hidden() {
+			continue
+		}
+		out = append(out, record...)
+	}
+	return out
+}
+
+// hidden says whether a change is under one of the directories that only Apple's services
+// are told of, by the source.
+func (e *fsEvent) hidden() bool {
+	return slices.ContainsFunc([]string{"/.Spotlight-V100/", "/.MobileBackups/", "/Backups.backupdb/"}, func(dir string) bool { return strings.Contains(e.parts[0].path, dir) })
+}
+
+// record is a change as read: its kind, the process, then of each file its path and what it
+// was (as five things, or in one if the watcher asked for that), a time, and the end.
+func (e *fsEvent) record(compact bool) []byte {
+	out := le32(uint32(e.kind), uint32(e.pid))
+	arg := func(kind uint16, value []byte) {
+		out = append(append(append(out, le16(kind)...), le16(uint16(len(value)))...), value...)
+	}
+	for _, part := range e.parts {
+		arg(fseString, str(part.path))
+		switch i := part.info; {
+		case i == nil:
+		case compact:
+			arg(fseFinfo, slices.Concat(le64(i.ino), le32(i.dev, i.mode, i.uid, 0)))
+		default:
+			arg(fseDev, le32(i.dev))
+			arg(fseIno, le64(i.ino))
+			arg(fseMode, le32(i.mode))
+			arg(fseUID, le32(i.uid))
+			arg(fseGID, le32(0)) // not the group: a number of the document's, which no file here has
+		}
+	}
+	arg(fseInt64, le64(e.time))
+	return append(out, le16(fseDone)...)
+}
+
+// alike are the kinds of change of which one may stand for the next.
+var alike = []int32{fseStatChanged, fseContentModified, 6, fseCreateDir, fseXattrModified, fseXattrRemoved}
+
+// tell puts a change before those who watch for its kind; one that nobody watches for is as
+// if it had not been. A change of the kinds that can be alike (a file's status, its content,
+// its attributes, a directory made) is not told again if the last of those kinds was the same,
+// of the same file and process, less than a second ago, and the last change told has not
+// been read, as the source has it and as measured. The file is known here by its path, so
+// that its removal or renaming ends that: what has the name next is another file. A watcher
+// whose queue is full is told that changes were lost; one that is no service of Apple's and
+// has three quarters of its queue unread loses all of it, by the source.
+func (p *Process) tell(kind int32, parts ...fsePart) {
+	m := p.m
+	if !slices.ContainsFunc(m.fse.watchers, func(w *fseWatcher) bool { return int(kind) < len(w.want) && w.want[kind] == 1 }) {
+		return
+	}
+	now, s := m.clock.now(), &m.fse.last
+	if slices.Contains(alike, kind) {
+		if s.kind == kind && s.pid == int32(p.pid) && s.path == parts[0].path && now.Sub(s.time) < time.Second {
+			return
+		}
+		s.kind, s.pid, s.path, s.time = kind, int32(p.pid), parts[0].path, now
+	} else if (kind == fseDelete || kind == fseRename) && under(s.path, parts[0].path) {
+		s.kind, s.path, s.time = -1, "", time.Time{}
+	}
+	e := &fsEvent{kind: kind, pid: int32(p.pid), parts: parts, time: m.clock.ticks()}
+	s.event = e
+	p.note("  a change of kind %d to %s is told", kind, parts[0].path)
+	for _, w := range m.fse.watchers {
+		if int(kind) >= len(w.want) || w.want[kind] != 1 {
+			continue
+		}
+		if i := parts[0].info; i != nil && slices.Contains(w.skip, i.dev) {
+			continue
+		}
+		w.latest = max(w.latest, e.time)
+		if len(w.queue)+1 >= w.depth {
+			w.dropped = true
+		} else if w.queue = append(w.queue, e); len(w.queue) > w.depth*3/4 && !w.entitled {
+			w.queue, w.dropped = nil, true
+		}
+		if r := w.waiting(); r != nil && len(w.queue) > 0 {
+			if out := m.fse.records(w, r.room); len(out) > 0 || len(w.queue) > 0 {
+				r.t.answer = &result{x0: uint64(len(out))}
+				if !r.p.wrote(r.buf, out) {
+					r.t.answer = &result{x0: eFAULT, carry: true}
+				}
+				r.t.wake()
+				w.reader = nil
+			}
+		}
+	}
+	if !slices.ContainsFunc(m.fse.watchers, func(w *fseWatcher) bool { return slices.Contains(w.queue, s.event) }) {
+		s.event, s.kind, s.time = nil, -1, time.Time{} // nobody holds the last change told: none stands for one like it
+	}
+}
+
+// wrote writes to a process's memory and says whether it could.
+func (p *Process) wrote(addr uint64, data []byte) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, is := r.(fault); !is {
+				panic(r)
+			}
+			ok = false
+		}
+	}()
+	p.write(addr, data)
+	return true
+}
+
+// part is a file as a change tells of it: its path on its volume, and what it is now.
+func (p *Process) part(path string, follow bool) (fsePart, bool) {
+	for links := 0; ; links++ {
+		t, info, errno := p.describePath("lstat", path, false)
+		if errno != 0 || t.root == nil {
+			return fsePart{}, false
+		}
+		path = p.absolute(path)
+		if !follow || info.mode&syscall.S_IFMT != syscall.S_IFLNK || links == 8 {
+			if p.m.filesWatched() && !spelled(t) {
+				p.unimplemented("a change to a file named by way of a link or in other letters than its name has, while the files' changes are watched (/dev/fsevents): a Mac tells it by the file's own path: "+path, nil)
+			}
+			return p.partOf(path, info), true
+		}
+		to, err := t.root.Readlink(t.rel) // it is what the link leads to that is told of, by its own name
+		if err != nil {
+			return fsePart{}, false
+		}
+		if !strings.HasPrefix(to, "/") {
+			to = pathpkg.Dir(path) + "/" + to
+		}
+		path = to
+	}
+}
+
+// spelled says whether a file under the home or a mount is named as it is: by no link on the
+// way to it, and each step in the very letters the directory has for it.
+func spelled(t target) bool {
+	for step := t.rel; step != "." && step != "/" && step != ""; step = pathpkg.Dir(step) {
+		if step != t.rel {
+			if fi, err := t.root.Lstat(step); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+		}
+		dir, err := t.root.Open(pathpkg.Dir(step))
+		if err != nil {
+			return false
+		}
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil || !slices.Contains(names, pathpkg.Base(step)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Process) partOf(path string, info fileInfo) fsePart {
+	if info.links > 1 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && p.m.filesWatched() {
+		p.unimplemented("a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: "+path, nil)
+	}
+	uid := p.m.user.uid
+	if info.owner != nil {
+		uid = info.owner.UID
+	}
+	if v := p.volumeAt(path); v.mount != "/" {
+		path = v.mount + path
+	}
+	return fsePart{path, &fseInfo{info.dev, info.ino, uint32(info.mode), uid}}
+}
+
+// partFD is the file of a descriptor, by the name it was opened by or has been given since.
+func (p *Process) partFD(n uint64) (fsePart, bool) {
+	f := p.fds[n]
+	if f == nil || f.kind != hostFD || f.path == "" || under(f.path, "/dev") {
+		return fsePart{}, false
+	}
+	info, errno := p.describeFD(f)
+	if errno != 0 || info.mode&syscall.S_IFMT == syscall.S_IFCHR {
+		return fsePart{}, false
+	}
+	return p.partOf(f.path, info), true
+}
+
+// changes are the calls that change a file, and what each tells those who watch, as measured:
+// each is given the call's arguments before it is made and answers with what to do once it
+// has been, if anything. A call that changes a file and is not among them, or is in a way
+// that was not measured, stops the run while anything watches (see unmeasuredChanges).
+var changes = map[string]func(p *Process, a []uint64) func(r int64){
+	"open":   func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[1]) },
+	"openat": func(p *Process, a []uint64) func(int64) { return p.opening(p.pathAt(a[0], a[1]), a[2]) },
+	"mkdir":  func(p *Process, a []uint64) func(int64) { return p.making(p.cstr(a[0]), fseCreateDir) },
+	"mkdirat": func(p *Process, a []uint64) func(int64) {
+		return p.making(p.pathAt(a[0], a[1]), fseCreateDir)
+	},
+	"symlink":   func(p *Process, a []uint64) func(int64) { return p.making(p.cstr(a[1]), fseCreateFile) },
+	"symlinkat": func(p *Process, a []uint64) func(int64) { return p.making(p.pathAt(a[1], a[2]), fseCreateFile) },
+	"unlink":    func(p *Process, a []uint64) func(int64) { return p.removing(p.cstr(a[0])) },
+	"rmdir":     func(p *Process, a []uint64) func(int64) { return p.removing(p.cstr(a[0])) },
+	"unlinkat":  func(p *Process, a []uint64) func(int64) { return p.removing(p.pathAt(a[0], a[1])) },
+	"rename":    func(p *Process, a []uint64) func(int64) { return p.renaming(p.cstr(a[0]), p.cstr(a[1])) },
+	"renameat": func(p *Process, a []uint64) func(int64) {
+		return p.renaming(p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3]))
+	},
+	"chmod": func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseChown) },
+	"fchmodat": func(p *Process, a []uint64) func(int64) {
+		return p.touching(p.pathAt(a[0], a[1]), a[3]&0x20 == 0, fseChown)
+	},
+	"chown":  func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseChown) },
+	"lchown": func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), false, fseChown) },
+	"fchownat": func(p *Process, a []uint64) func(int64) {
+		return p.touching(p.pathAt(a[0], a[1]), a[4]&0x20 == 0, fseChown)
+	},
+	"truncate": func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseStatChanged) },
+	"utimes":   func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseStatChanged) },
+	"chflags":  func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseStatChanged) },
+	"setxattr": func(p *Process, a []uint64) func(int64) {
+		return p.touching(p.cstr(a[0]), a[5]&1 == 0, fseXattrModified)
+	},
+	"removexattr": func(p *Process, a []uint64) func(int64) {
+		return p.touching(p.cstr(a[0]), a[2]&1 == 0, fseXattrRemoved)
+	},
+	"fchmod":       func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
+	"fchown":       func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
+	"futimes":      func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
+	"fchflags":     func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
+	"fsetxattr":    func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseXattrModified) },
+	"fremovexattr": func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseXattrRemoved) },
+	"ftruncate": func(p *Process, a []uint64) func(int64) { // and its content is other, which is told when it is closed
+		return func(r int64) {
+			f := p.fds[a[0]]
+			if r != 0 || f == nil || f.kind != hostFD {
+				return
+			}
+			f.status().written = true
+			if part, ok := p.partFD(a[0]); ok && p.m.filesWatched() {
+				p.tell(fseStatChanged, part)
+			}
+		}
+	},
+	"write":  func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"pwrite": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"writev": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"mkfifo": func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
+}
+
+// unmeasuredChanges are calls that change a file in ways that were not measured, or that
+// were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
+// that shares its content, a rename that says how, attributes set together, a file written
+// through memory.
+var unmeasuredChanges = []string{"link", "linkat", "clonefileat", "fclonefileat", "renameatx_np", "renamex_np", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
+	"guarded_open_np", "guarded_open_dprotected_np", "open_dprotected_np", "open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
+
+// changing is a call about to be made while something watches the files' changes: what is
+// to be done once it has been.
+func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
+	defer func() { // an argument that is nowhere is the call's to refuse
+		if r := recover(); r != nil {
+			if _, is := r.(fault); !is {
+				panic(r)
+			}
+			after = nil
+		}
+	}()
+	watched := p.m.filesWatched()
+	if before := changes[name]; before != nil && (watched || slices.Contains(alwaysNoted, name)) {
+		return before(p, a)
+	}
+	if name == "mmap" && a[3]&1 != 0 { // shared: what is written through it is the file's, which is told when it is unmapped
+		if f := p.fds[a[4]]; f != nil && f.kind == hostFD && f.status().flags&3 != 0 && !under(f.path, "/dev") {
+			if watched {
+				return func(r int64) {
+					if r >= 0 {
+						p.unimplemented("a file open to be written to mapped shared while the files' changes are watched (/dev/fsevents)", a)
+					}
+				}
+			}
+			p.m.fse.mapped = true
+		}
+		return nil
+	}
+	if !watched {
+		return nil
+	}
+	if name == "fcntl" && a[1] == 42 { // F_PREALLOCATE, which changes a file's status by the source
+		return func(r int64) {
+			if r >= 0 {
+				p.unimplemented("room set aside for a file (F_PREALLOCATE) while the files' changes are watched (/dev/fsevents)", a)
+			}
+		}
+	}
+	if slices.Contains(unmeasuredChanges, name) {
+		return func(r int64) {
+			if r >= 0 {
+				p.unimplemented(name+" while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built", a)
+			}
+		}
+	}
+	return nil
+}
+
+// alwaysNoted are the calls of changes that leave something to be told later, when the file
+// is closed, whether or not anything watches yet: that a file was written to, what it is
+// called now, what it was when it lost its name.
+var alwaysNoted = []string{"open", "openat", "write", "pwrite", "writev", "ftruncate", "rename", "renameat", "unlink", "unlinkat"}
+
+func (p *Process) pathAt(dirfd, path uint64) string {
+	s, errno := p.at(dirfd, path)
+	if errno != 0 {
+		return ""
+	}
+	return s
+}
+
+// opening is open: a file it makes is told of (0); one that is there and that it empties has
+// its status told as changed (2), and its content when it is closed (4).
+func (p *Process) opening(path string, flags uint64) func(int64) {
+	watched := p.m.filesWatched()
+	if !watched && flags&0x400 == 0 {
+		return nil
+	}
+	_, _, errno := p.describePath("lstat", path, true)
+	there := errno == 0
+	return func(r int64) {
+		if r < 0 {
+			return
+		}
+		f := p.fds[uint64(r)]
+		if f == nil || f.kind != hostFD || under(f.path, "/dev") {
+			return
+		}
+		if there && flags&0x400 != 0 && flags&3 == 0 && watched {
+			p.unimplemented("a file emptied by an open that is only to read, while the files' changes are watched (/dev/fsevents)", nil)
+		}
+		if there && flags&0x400 != 0 && flags&3 != 0 {
+			f.status().written = true
+		}
+		part, ok := p.partFD(uint64(r))
+		switch {
+		case !ok || !watched:
+		case !there && flags&0x200 != 0:
+			p.tell(fseCreateFile, part)
+		case there && flags&0x400 != 0 && flags&3 != 0:
+			p.tell(fseStatChanged, part)
+		}
+	}
+}
+
+// making is a directory (7) or a link by a name (0) made.
+func (p *Process) making(path string, kind int32) func(int64) {
+	return func(r int64) {
+		if part, ok := p.part(path, false); ok && r == 0 {
+			p.tell(kind, part)
+		}
+	}
+}
+
+// removing is unlink and rmdir: what was there is told as gone (1), with what it was.
+func (p *Process) removing(path string) func(int64) {
+	if path == "" {
+		return nil
+	}
+	whole := p.absolute(path)
+	var open []*fd // one that is open and written to is told of by this name when it is closed, as it was
+	for _, q := range p.m.procs {
+		for _, f := range q.fds {
+			if f.kind == hostFD && f.path == whole && f.fseGone == nil {
+				open = append(open, f)
+			}
+		}
+	}
+	if !p.m.filesWatched() && len(open) == 0 {
+		return nil
+	}
+	part, ok := p.part(path, false)
+	return func(r int64) {
+		if !ok || r != 0 {
+			return
+		}
+		for _, f := range open {
+			f.fseGone = &part
+		}
+		p.tell(fseDelete, part)
+	}
+}
+
+// renaming is rename (3): what was renamed, as it was, and the new path, with what was there
+// if anything was. The descriptors that are open of it are of the new name from then on,
+// which is the name the close of one written to tells.
+func (p *Process) renaming(from, to string) func(int64) {
+	if from == "" || to == "" {
+		return nil
+	}
+	watched := p.m.filesWatched()
+	was, now := p.absolute(from), p.absolute(to)
+	var old, there fsePart
+	var ok, replaced bool
+	if watched {
+		old, ok = p.part(from, false)
+		there, replaced = p.part(to, false)
+	}
+	return func(r int64) {
+		if r != 0 || was == now { // a file renamed to itself is not told of, by the source
+			return
+		}
+		for _, q := range p.m.procs {
+			for _, f := range q.fds {
+				if f.kind == hostFD && f.path == now && f.status().written {
+					p.unimplemented("a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents)", nil)
+				}
+				if f.kind == hostFD && under(f.path, was) {
+					f.path = now + f.path[len(was):]
+				}
+			}
+		}
+		if !ok {
+			return
+		}
+		if !replaced {
+			there = fsePart{path: strings.TrimSuffix(old.path, was) + now}
+			if v := p.volumeAt(now); v.mount != "/" {
+				there.path = v.mount + now
+			}
+		}
+		p.tell(fseRename, old, there)
+	}
+}
+
+// touching is a change to what is said of a file by its path: who may use it and whose it is
+// (8), its size, times and flags (2), an attribute it is given (9) or loses (10).
+func (p *Process) touching(path string, follow bool, kind int32) func(int64) {
+	return func(r int64) {
+		if part, ok := p.part(path, follow); ok && r == 0 {
+			p.tell(kind, part)
+		}
+	}
+}
+
+func (p *Process) touchingFD(n uint64, kind int32) func(int64) {
+	return func(r int64) {
+		if part, ok := p.partFD(n); ok && r == 0 {
+			p.tell(kind, part)
+		}
+	}
+}
+
+// writing is a write to a file, of at least a byte: its content is other, which is told when
+// the last descriptor of that opening is closed (see fseventsWritten).
+func (p *Process) writing(n uint64) func(int64) {
+	f := p.fds[n]
+	if f == nil || f.kind != hostFD || f.status().written || under(f.path, "/dev") {
+		return nil
+	}
+	return func(r int64) {
+		if r > 0 {
+			f.status().written = true
+		}
+	}
+}
+
+// fseventsWritten is the last descriptor of an opening closed, of a file that was written
+// through it: its content is told as changed (4), by the name it has now, or had when it lost it.
+func (p *Process) fseventsWritten(f *fd, info fileInfo) {
+	if !p.m.filesWatched() {
+		return
+	}
+	if f.fseGone != nil {
+		p.tell(fseContentModified, *f.fseGone)
+		return
+	}
+	p.tell(fseContentModified, p.partOf(f.path, info))
+}

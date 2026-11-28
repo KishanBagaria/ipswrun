@@ -153,6 +153,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--on-demand <service>` | have the release's own daemon or agent for a Mach service started when the service is first looked up, as its launchd plist says to (repeatable). A pattern names several (`com.apple.cfprefsd.*`), and `*` every one, with which a shell gets its user from opendirectoryd, a minute or so later ([`limits.md`](limits.md#daemons-on-demand)). What such a daemon writes to its own output, and that it ended, is shown with `--trace` only |
 | `--env KEY=VALUE` | added to the environment of every guest (repeatable). `--env KEY` takes a variable out of it |
 | `--system <path>` | system-volume file, or directory ending in `/`, the guest may read (repeatable). The default is all of it; giving any closes the rest |
+| `--root` | run the guest as root, as `sudo` does |
 | `--closed-system` | close the system volume but for what a program needs to start: feature flags, `SystemVersion.plist`, ICU data in `/usr/share/icu/`, `/usr/lib/libobjc-trampolines.dylib`, the sandbox profiles and the programs (`/bin/`, `/sbin/`, `/usr/bin/`, `/usr/sbin/`, `/usr/libexec/`); `--system` then adds to that |
 | `--cache <dir>` | where downloads are kept between runs (default: `ipswrun/cache` in the user cache directory) |
 | `--prune-cache` | remove cached restore image downloads from `--cache`, skipping any a running ipswrun has open, then exit |

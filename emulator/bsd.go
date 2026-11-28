@@ -141,7 +141,11 @@ func (p *Process) bsd(n int64) {
 	}
 	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again
 	p.blocked, p.starts, p.refusals, p.walks = 0, nil, nil, nil
+	changed := p.changing(base, args)
 	r := p.call(h, args, -eFAULT)
+	if changed != nil {
+		changed(r)
+	}
 	if r < 0 && p.blocked != 0 { // a directory on the way to a name it was given may not be searched, or a step up in it not taken (see blockedAt, upward)
 		r = -p.blocked
 	}

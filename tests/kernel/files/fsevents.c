@@ -1,0 +1,400 @@
+// /dev/fsevents, the device by which the kernel tells of every change to a file: what it and
+// the descriptor it gives a watcher answer, and what is told of each kind of change, read
+// back by the process that made it. It is root's, so this is run as root. Of a change it says
+// the kind, the file's name, its mode and owner and whether its numbers are those stat says,
+// and never a pid, a time or a number of the file's. It prints the same on a Mac as under
+// ipswrun.
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+
+typedef struct {
+	int8_t *event_list;
+	int32_t num_events;
+	int32_t event_queue_depth;
+	int32_t *fd;
+} clone_args;
+#pragma pack(push, 4)
+typedef struct {
+	uint32_t num_devices;
+	dev_t *devices;
+} filter_args;
+#pragma pack(pop)
+#define FSEVENTS_CLONE _IOW('s', 1, clone_args)
+#define FSEVENTS_DEVICE_FILTER _IOW('s', 100, filter_args)
+#define FSEVENTS_WANT_COMPACT_EVENTS _IO('s', 101)
+#define FSEVENTS_WANT_EXTENDED_INFO _IO('s', 102)
+#define FSEVENTS_GET_CURRENT_ID _IOR('s', 103, uint64_t)
+
+static char dir[1024], real[1100], path[2][1300];
+static int device, watcher, marks;
+static pid_t me;
+
+static const char *said(long r) {
+	static char text[8][64];
+	static int next;
+	char *t = text[next++ % 8];
+	snprintf(t, 64, "%s", r < 0 ? strerror(errno) : "done");
+	return t;
+}
+
+static char *P(const char *name) {
+	static int next;
+	char *p = path[next++ % 2];
+	snprintf(p, sizeof path[0], "%s/%s", dir, name);
+	return p;
+}
+
+static int watch(int8_t *list, int count, int depth) {
+	int32_t out = -1;
+	clone_args a = {list, count, depth, &out};
+	if (ioctl(device, FSEVENTS_CLONE, &a))
+		printf("  no watcher: %s\n", strerror(errno));
+	return out;
+}
+
+// told reads what a watcher is told until it has been told of a directory made as a mark
+// after the changes asked about, and says each change to a file of this program's own.
+static int lost;
+
+static void told(int fd, const char *what, int marked) {
+	static unsigned char buf[65536];
+	char mark[32];
+	int seen = marked <= 0, any = 0;
+	if (marked > 0) {
+		snprintf(mark, sizeof mark, "/mark.%d", ++marks);
+		mkdir(P(mark + 1), 0700);
+	}
+	printf("%s:", what);
+	do {
+		ssize_t n = read(fd, buf, sizeof buf);
+		if (n <= 0) {
+			printf(" read: %s", n ? strerror(errno) : "nothing");
+			break;
+		}
+		for (ssize_t i = 0; i + 8 <= n;) {
+			int32_t kind, pid;
+			memcpy(&kind, buf + i, 4), memcpy(&pid, buf + i + 4, 4);
+			i += 8;
+			char line[4096];
+			int o = snprintf(line, sizeof line, " [%d%s", kind, kind == 999 ? " of no process" : pid == me ? "" : " by another"), ours = kind == 999, files = 0;
+			for (;;) {
+				uint16_t arg, len;
+				memcpy(&arg, buf + i, 2);
+				i += 2;
+				if (arg == 0xb33f)
+					break;
+				memcpy(&len, buf + i, 2);
+				i += 2;
+				const char *s = (const char *)buf + i;
+				uint32_t v32 = 0;
+				uint64_t v64 = 0;
+				memcpy(&v32, buf + i, len < 4 ? len : 4), memcpy(&v64, buf + i, len < 8 ? len : 8);
+				static struct stat st;
+				static int there;
+				switch (arg) {
+				case 2: {
+					size_t lead = strlen("/System/Volumes/Data") + strlen(real);
+					int under = !strncmp(s, "/System/Volumes/Data", 20) && !strncmp(s + 20, real, strlen(real)) && len == strlen(s) + 1;
+					if (under && marked > 0 && !strcmp(s + lead, mark))
+						seen = 1;
+					else if (under && strncmp(s + lead, "/mark.", 6))
+						ours = 1;
+					o += snprintf(line + o, sizeof line - o, "%s \"%s\"", files++ ? " to" : "", under ? s[lead] ? s + lead + 1 : "." : s);
+					char at[1300];
+					snprintf(at, sizeof at, "%s%s", dir, under ? s + lead : "/?");
+					there = !lstat(at, &st);
+					break;
+				}
+				case 9:
+					o += snprintf(line + o, sizeof line - o, " device%s", !there ? "" : v32 == (uint32_t)st.st_dev ? " as stat's" : " not stat's");
+					break;
+				case 7:
+					o += snprintf(line + o, sizeof line - o, " number%s", !there ? "" : v64 == st.st_ino ? " as stat's" : " not stat's");
+					break;
+				case 0xa:
+					o += snprintf(line + o, sizeof line - o, " mode %o", v32);
+					break;
+				case 8:
+					o += snprintf(line + o, sizeof line - o, " uid %u", v32);
+					break;
+				case 0xb:
+					o += snprintf(line + o, sizeof line - o, " then %u", v32);
+					break;
+				case 0xc: {
+					uint32_t w[4];
+					memcpy(w, buf + i + 8, 16);
+					o += snprintf(line + o, sizeof line - o, " in one, of %d bytes: number%s, device%s, mode %o, uid %u, then %u", len, !there ? "" : v64 == st.st_ino ? " as stat's" : " not stat's",
+					              !there ? "" : w[0] == (uint32_t)st.st_dev ? " as stat's" : " not stat's", w[1], w[2], w[3]);
+					break;
+				}
+				case 5:
+					o += snprintf(line + o, sizeof line - o, " and a time");
+					break;
+				default:
+					o += snprintf(line + o, sizeof line - o, " (%#x, %d bytes)", arg, len);
+				}
+				i += len;
+			}
+			lost += kind == 999;
+			if (ours && marked >= 0)
+				printf("%s]", line), any = 1;
+		}
+	} while (!seen);
+	if (marked < 0)
+		printf(" told that changes were lost: %d\n", lost > 0), lost = 0;
+	else
+		printf("%s\n", any ? "" : " nothing");
+	if (marked > 0)
+		rmdir(P(mark + 1));
+}
+
+static void after(const char *what) { told(watcher, what, 1); }
+
+int main(void) {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	me = getpid();
+	struct stat st;
+	int r = stat("/dev/fsevents", &st);
+	printf("the device: %s, mode %o, root's %d, of kind %d\n", said(r), st.st_mode, st.st_uid == 0 && st.st_gid == 0, major(st.st_rdev));
+	if (geteuid()) {
+		printf("as a user: opened to read: %s", said(open("/dev/fsevents", O_RDONLY)));
+		printf("; to read and write: %s\n", said(open("/dev/fsevents", O_RDWR)));
+		return 0;
+	}
+	device = open("/dev/fsevents", O_RDONLY);
+	if (device < 0)
+		return 1;
+	static char b[4096];
+	int8_t all[16];
+	memset(all, 1, sizeof all);
+	int32_t out = -5;
+	clone_args a = {all, 0, 100, &out};
+	printf("it is read: %s; written to, opened to read: %s; an ioctl it has not: %s; fstat: %s, mode %o; lseek: %s\n", said(read(device, b, sizeof b)), said(write(device, b, 0)), said(ioctl(device, _IO('s', 9))),
+	       said(fstat(device, &st)), st.st_mode, said(lseek(device, 0, SEEK_CUR)));
+	printf("a watcher of no kinds: %s", said(ioctl(device, FSEVENTS_CLONE, &a)));
+	a.num_events = 4097;
+	printf("; of 4097: %s", said(ioctl(device, FSEVENTS_CLONE, &a)));
+	a.num_events = 16, a.event_list = (int8_t *)8;
+	printf("; with a list that is nowhere: %s", said(ioctl(device, FSEVENTS_CLONE, &a)));
+	a.event_list = all, a.fd = (int32_t *)8;
+	printf("; with nowhere for its descriptor: %s", said(ioctl(device, FSEVENTS_CLONE, &a)));
+	a.fd = &out, a.event_queue_depth = -1;
+	printf("; with a queue of -1: %s, and its descriptor is the device's and %d, the one before being that of the watcher there was nowhere to say\n", said(ioctl(device, FSEVENTS_CLONE, &a)), out - device);
+	close(out), close(out - 1);
+	watcher = watch(all, 16, 4096);
+	uint64_t id = 99;
+	dev_t devices[2] = {1, 2};
+	filter_args f = {257, devices};
+	printf("a watcher: fstat: %s; its flags %#x; lseek: %s; written to: %s; read into 2047 bytes: %s\n", said(fstat(watcher, &st)), fcntl(watcher, F_GETFL), said(lseek(watcher, 0, SEEK_CUR)), said(write(watcher, b, 1)),
+	       said(read(watcher, b, 2047)));
+	printf("its ioctls: the latest change's time: %s, none yet %d; one it has not: %s; the device's own: %s; 257 devices not to be told of: %s", said(ioctl(watcher, FSEVENTS_GET_CURRENT_ID, &id)), id == 0,
+	       said(ioctl(watcher, _IO('s', 9))), said(ioctl(watcher, FSEVENTS_CLONE, &a)), said(ioctl(watcher, FSEVENTS_DEVICE_FILTER, &f)));
+	f.num_devices = 2, f.devices = (dev_t *)8;
+	printf("; a list that is nowhere: %s", said(ioctl(watcher, FSEVENTS_DEVICE_FILTER, &f)));
+	f.devices = devices;
+	printf("; two: %s", said(ioctl(watcher, FSEVENTS_DEVICE_FILTER, &f)));
+	f.num_devices = 0;
+	printf("; none: %s; more to be said of a kind: %s\n", said(ioctl(watcher, FSEVENTS_DEVICE_FILTER, &f)), said(ioctl(watcher, FSEVENTS_WANT_EXTENDED_INFO)));
+
+	const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+	snprintf(dir, sizeof dir, "%s%sfsevents.XXXXXX", tmp, tmp[strlen(tmp) - 1] == '/' ? "" : "/");
+	if (!mkdtemp(dir) || !realpath(dir, real))
+		return 1;
+	after("a directory made");
+	int h = open(P("a"), O_CREAT | O_WRONLY | O_EXCL, 0644);
+	after("a file made");
+	write(h, "hi", 2);
+	after("written to");
+	close(h);
+	after("and closed");
+	h = open(P("a"), O_WRONLY);
+	write(h, "", 0);
+	close(h);
+	after("opened to write, nothing written, closed");
+	h = open(P("a"), O_RDONLY);
+	read(h, b, 2);
+	close(h);
+	after("opened, read, closed");
+	h = open(P("a"), O_WRONLY | O_TRUNC);
+	after("opened and emptied");
+	close(h);
+	after("and closed");
+	h = open(P("a"), O_WRONLY);
+	pwrite(h, "x", 1, 0);
+	close(h);
+	after("written to at a place, closed");
+	h = open(P("a"), O_WRONLY);
+	struct iovec iv = {"y", 1};
+	writev(h, &iv, 1);
+	close(h);
+	after("written to from a list, closed");
+	truncate(P("a"), 10);
+	after("cut to a length");
+	h = open(P("a"), O_RDWR);
+	ftruncate(h, 100);
+	after("cut to a length by its descriptor");
+	fsync(h);
+	close(h);
+	after("then synced and closed");
+	chmod(P("a"), 0600);
+	after("its mode set");
+	chown(P("a"), 501, 20);
+	after("its owner set");
+	struct timeval tv[2] = {{1, 0}, {2, 0}};
+	utimes(P("a"), tv);
+	after("its times set");
+	chflags(P("a"), UF_HIDDEN);
+	after("its flags set");
+	setxattr(P("a"), "user.x", "v", 1, 0, 0);
+	after("an attribute set");
+	removexattr(P("a"), "user.x", 0);
+	after("and taken off");
+	h = open(P("a"), O_RDWR);
+	fchmod(h, 0640);
+	after("by its descriptor: its mode set");
+	fchown(h, 0, 0);
+	after("its owner");
+	futimes(h, tv);
+	after("its times");
+	fchflags(h, 0);
+	after("its flags");
+	fsetxattr(h, "user.x", "v", 1, 0, 0);
+	after("an attribute");
+	fremovexattr(h, "user.x", 0);
+	after("which is taken off");
+	close(h);
+	after("and it is closed");
+	rename(P("a"), P("b"));
+	after("renamed");
+	close(open(P("c"), O_CREAT | O_WRONLY, 0644));
+	rename(P("b"), P("c"));
+	after("another made, and the first renamed over it");
+	h = open(P("c"), O_WRONLY);
+	write(h, "1", 1);
+	int h2 = dup(h);
+	close(h);
+	after("written to, its descriptor copied, the first closed");
+	close(h2);
+	after("the second closed");
+	h = open(P("c"), O_WRONLY);
+	write(h, "1", 1);
+	rename(P("c"), P("d"));
+	close(h);
+	after("written to, renamed while open, closed");
+	h = open(P("d"), O_WRONLY);
+	write(h, "1", 1);
+	unlink(P("d"));
+	close(h);
+	after("written to, unlinked while open, closed");
+	h = open(P("e"), O_CREAT | O_WRONLY, 0644);
+	write(h, "1", 1);
+	pid_t child = fork();
+	if (!child) {
+		write(h, "2", 1);
+		close(h);
+		_exit(0);
+	}
+	waitpid(child, NULL, 0);
+	after("made and written to, a copy of the process writes and closes its own");
+	close(h);
+	after("the process closes");
+	child = fork();
+	if (!child) {
+		h = open(P("child"), O_CREAT | O_WRONLY, 0644);
+		write(h, "1", 1);
+		_exit(0);
+	}
+	waitpid(child, NULL, 0);
+	after("a copy makes a file, writes to it and ends");
+	symlink("e", P("s"));
+	after("a link by a name made");
+	chmod(P("s"), 0600);
+	after("the mode set of what it leads to");
+	lchown(P("s"), 501, 20);
+	after("the owner set of the link");
+	unlink(P("s"));
+	after("the link unlinked");
+	mkdir(P("dir"), 0755);
+	close(open(P("dir/in"), O_CREAT | O_WRONLY, 0644));
+	after("a directory made and a file in it");
+	rename(P("dir"), P("dir2"));
+	after("the directory renamed");
+	unlink(P("dir2/in"));
+	rmdir(P("dir2"));
+	after("the file unlinked and the directory removed");
+	mkfifo(P("fifo"), 0644);
+	after("a pipe with a name made");
+	unlink(P("fifo"));
+	after("and unlinked");
+
+	// The same kind of change again, before the first was read.
+	chflags(P("e"), UF_HIDDEN), chflags(P("e"), 0), chflags(P("e"), UF_HIDDEN);
+	after("flags set three times unread");
+	utimes(P("e"), tv), setxattr(P("e"), "user.x", "v", 1, 0, 0), utimes(P("e"), tv), setxattr(P("e"), "user.x", "w", 1, 0, 0);
+	after("times, an attribute, times, the attribute");
+	chmod(P("e"), 0644), chmod(P("e"), 0600);
+	after("the mode set twice");
+	utimes(P("e"), tv), utimes(P("child"), tv), utimes(P("e"), tv);
+	after("times of one, of another, of the first");
+
+	// Watchers of some kinds, and one told in short.
+	int8_t some[16] = {0}, few[3] = {1, 1, 1};
+	some[1] = some[7] = 1;
+	int second = watch(some, 16, 100), third = watch(few, 3, 100);
+	mkdir(P("f"), 0755);
+	h = open(P("f/g"), O_CREAT | O_WRONLY, 0644);
+	write(h, "1", 1);
+	close(h);
+	chmod(P("f/g"), 0600);
+	unlink(P("f/g"));
+	rmdir(P("f"));
+	mkdir(P("mark.end"), 0700), close(open(P("mark.end/x"), O_CREAT | O_WRONLY, 0600)), unlink(P("mark.end/x"));
+	told(second, "a watcher of what is removed and of directories made (1 and 7), of a directory and a file in it made, written, its mode set, and both removed", 0);
+	told(third, "a watcher with a list of the first three kinds", 0);
+	rmdir(P("mark.end"));
+	after("and the first watcher");
+	close(third);
+	ioctl(second, FSEVENTS_WANT_COMPACT_EVENTS);
+	mkdir(P("h"), 0750);
+	told(second, "one that asked to be told in short, of a directory made", 0);
+	rmdir(P("h"));
+	told(second, "and removed", 0);
+	close(second);
+	after("the first watcher");
+
+	// A queue that fills.
+	int small = watch(all, 16, 4);
+	for (int i = 0; i < 6; i++) {
+		char name[16];
+		snprintf(name, sizeof name, "o%d", i);
+		close(open(P(name), O_CREAT | O_WRONLY, 0644));
+	}
+	told(small, "a watcher with a queue of 4, of six files made (and of what else is made meanwhile, on a Mac)", -1);
+	for (int i = 0; i < 6; i++) {
+		char name[16];
+		snprintf(name, sizeof name, "o%d", i);
+		unlink(P(name));
+	}
+	told(small, "and unlinked", -1);
+	close(small);
+	lost = 0;
+	after("the first watcher");
+	printf("which was told of no changes lost: %d\n", lost == 0);
+	ioctl(watcher, FSEVENTS_GET_CURRENT_ID, &id);
+	printf("the latest change's time is now something: %d\n", id != 0);
+	unlink(P("e")), unlink(P("child"));
+	rmdir(dir);
+	printf("closed: the watcher: %s, the device: %s\n", said(close(watcher)), said(close(device)));
+	return 0;
+}

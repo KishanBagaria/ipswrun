@@ -62,6 +62,7 @@ type Run struct {
 	Services   []string // the Mach services the guest provides: the names it may check in with launchd
 	Executable string   // host path of the guest Mach-O (arm64, linked against the cache), or with SystemPrefix its path in the build
 	Args       []string // guest arguments after argv[0]
+	Root       bool     // the guest runs as root, as one started with sudo does
 	// Daemons are more guests, started beside it to provide services: as root, as a daemon of
 	// launchd's is, or as the guest's user, as an agent. Their environment is the guest's.
 	Daemons []Guest
@@ -446,7 +447,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	if err != nil {
 		return nil, cache, err
 	}
-	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: env, Services: run.Services}}
+	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: env, Services: run.Services, Root: run.Root}}
 	for _, d := range run.Daemons {
 		d.Env = env
 		guests = append(guests, d)

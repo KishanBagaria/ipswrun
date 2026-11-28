@@ -284,7 +284,7 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 			if f, err = f.hostDup(); err != nil {
 				return hostErrno(err)
 			}
-		case f.streams(), f.kind == ttyFD, f.kind == semFD:
+		case f.streams(), f.kind == ttyFD, f.kind == semFD, f.fse != nil, f.fseDevice:
 			f.refs++
 		case f.shared != nil:
 			f.shared.retain()
@@ -303,7 +303,11 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 		case open:
 			flags, mode := uint64(le.Uint32(action[8:])), uint64(le.Uint16(action[12:]))
 			path, _, _ := bytes.Cut(action[14:], []byte{0})
+			told := p.opening(string(path), flags) // a file it makes or empties is told of as of any open
 			opened := p.doOpen(string(path), flags, mode)
+			if told != nil {
+				told(opened)
+			}
 			if errno = min(opened, 0); errno == 0 && uint64(opened) != n {
 				errno = min(p.dupFD(uint64(opened), n, true), 0)
 				p.closeFD(uint64(opened))
@@ -959,7 +963,7 @@ func (p *Process) fork() *Process {
 			if f, err = f.hostDup(); err != nil {
 				stopf("fork: %v", err)
 			}
-		case f.streams(), f.kind == ttyFD, f.kind == semFD:
+		case f.streams(), f.kind == ttyFD, f.kind == semFD, f.fse != nil, f.fseDevice:
 			f.refs++
 		case f.shared != nil:
 			f.shared.retain()

@@ -263,6 +263,9 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 		case filterMachport:
 			p.changeMachport(q, c)
 		case filterRead, filterWrite:
+			if f := p.fds[c.ident]; f != nil && (f.fse != nil || f.fseDevice) {
+				p.unimplemented("kevent of /dev/fsevents or a watcher of the files' changes", nil)
+			}
 			if !p.changePipe(q, c) { // of a descriptor that is no pipe's: nothing here says when
 				p.ignored[int(c.filter)]++
 			}
