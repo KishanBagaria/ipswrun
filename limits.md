@@ -312,6 +312,7 @@ Each of these needs a kernel driver, so with no kext emulation they stay out. Of
 
 These come from reading the code and are the ones most worth a run on a Mac.
 
+- **A run that sometimes never ends.** The `oslog` guest on macOS 15.0 once ran out its whole time with every thread waiting, in a run of every guest on every release, and ended as it should three times out of three when run again by itself: something in how threads are woken there depends on how the turns fall. Not found.
 - **JavaScriptCore's JIT.** `MAP_JIT` and `pthread_jit_write_protect_np` use system registers that only Apple's cores have, which is probably an undefined instruction here. `JSC_useJIT=0` should still run JavaScriptCore as an interpreter.
 - **SQLite WAL and Core Data.** Core Data opens WAL stores and may hold two connections to one. Two connections to one database kept with a write-ahead log see each other's writes, and a copy of the process that opens it is refused as on a Mac ("locking protocol": SQLite's files are not a copy's), the same natively, on the oldest macOS here and on iOS ([tests/kernel/workloads/sqlitewal.c](tests/kernel/workloads/sqlitewal.c)).
 - **os_log output.** Without logd, logs go nowhere; with it ([above](#daemons-on-demand)) they are in its files, which nothing here reads back. `os_log_type_enabled` says debug messages are logged, with logd or without, where a Mac says they are not; why was not looked for. `--env OS_ACTIVITY_DT_MODE=1` may copy them to standard error, which would help when debugging daemons.
