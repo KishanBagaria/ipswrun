@@ -1,0 +1,30 @@
+4 pages made 8, anywhere: 0; it begins with a and what was there ends with a; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1
+the first 4 of 8 made 8, which cannot stay: 0; it is elsewhere; it begins with b and what was there ends with b; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; the old place is no memory
+the middle 4 of 8 made 8: 0; it is elsewhere; it begins with c and what was there ends with c; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; the old place is no memory
+the same, the old place kept: 0; it is elsewhere; it begins with d and what was there ends with d; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; the old place is memory used as 3 of 7, inherited as 1, and reads 0; written, the new still reads d
+with room after it, the old place kept: 0; it begins with e and what was there ends with e; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1
+with a mask of 4 MB less one: 0; it begins with f and what was there ends with f; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; it is where the mask lets it be: 1
+with malloc's flags (anywhere, and for its large blocks): 0; it begins with g and what was there ends with g; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; it is where the mask lets it be: 1
+memory that may only be read, which cannot stay: 0; it is elsewhere; it begins with h and what was there ends with h; the rest begins with 0 and ends with 0; what was there is now memory used as 1 of 7, inherited as 1, and the rest memory used as 1 of 7, inherited as 1; the old place is no memory
+memory a copy of the process is not given, which cannot stay: 0; it is elsewhere; it begins with i and what was there ends with i; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 2, and the rest memory used as 3 of 7, inherited as 2; the old place is no memory
+2 pages that may be written and 2 that may only be read, which cannot stay: 0; it is elsewhere; it begins with w and what was there ends with w; the rest begins with 0 and ends with 0; what was there is now memory used as 3 of 7, inherited as 1, and the rest memory used as 3 of 7, inherited as 1; the old place is no memory
+2 that may only be read and 2 that may be written, which cannot stay: 0; it is elsewhere; it begins with x and what was there ends with x; the rest begins with 0 and ends with 0; what was there is now memory used as 1 of 7, inherited as 1, and the rest memory used as 1 of 7, inherited as 1; the old place is no memory
+memory that may only be read and a copy is not given, the old place kept: 0; it is elsewhere; what was there is now memory used as 1 of 7, inherited as 2, and the rest memory used as 1 of 7, inherited as 2; the old place is memory used as 1 of 7, inherited as 2
+to the size it is: 0; it is where it was; it begins with j and what was there ends with j; what was there is now memory used as 3 of 7, inherited as 1
+memory that may not be touched, to the size it is: 0; it is where it was; what was there is now memory used as 0 of 7, inherited as 1
+not anywhere (flags 0): 3; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+not anywhere, with room after it: 3; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+made smaller: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+made nothing: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+of no size: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+to a size that is no whole page: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+from inside a page: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+of what is no memory: 1; the address it gave is as it was; what was there: no memory
+of 4 pages of which 2 are memory: 1; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+of a size that goes past the end of all addresses: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+of a size that goes past the end of all addresses, to more: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+to a size of 2 to the 50th: 3; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+to a size of 2 to the 62nd: 3; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+of an address with a mark in its top byte: 1; the address it gave is as it was; what was there: no memory
+the old place kept, said as 2: 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1
+with a flag there is not (0x80): 4; the address it gave is as it was; what was there: memory used as 3 of 7, inherited as 1

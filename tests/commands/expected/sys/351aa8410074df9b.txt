@@ -1,0 +1,7 @@
+0
+set
+5
+not raised: Permission denied
+5
+of the first process
+another: Operation not permitted

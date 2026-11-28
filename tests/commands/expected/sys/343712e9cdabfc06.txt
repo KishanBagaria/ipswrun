@@ -1,0 +1,5 @@
+lowered
+50/100
+not past the most: Invalid argument
+the most is not raised: Operation not permitted
+before sixty more are opened one is refused: Too many open files

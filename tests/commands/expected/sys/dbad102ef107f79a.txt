@@ -1,0 +1,4 @@
+connected at once
+accepted
+no other: Resource temporarily unavailable
+it knows its peer

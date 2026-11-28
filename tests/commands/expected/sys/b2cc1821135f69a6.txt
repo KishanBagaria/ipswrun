@@ -1,0 +1,2 @@
+would wait: Resource temporarily unavailable
+waited and took it

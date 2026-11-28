@@ -53,7 +53,7 @@ func init() {
 		// process
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
 		"geteuid": {0, sysGetuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetgid}, "gettid": {2, constant(-eSRCH)},
-		"setuid": {1, sysSetuid}, "seteuid": {1, sysSetuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetgid},
+		"setuid": {1, sysSetuid}, "seteuid": {1, sysSetuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetgid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, constant(0)}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
@@ -404,6 +404,24 @@ func sysGetgroups(p *Process, a []uint64) int64 {
 func sysSetuid(p *Process, a []uint64) int64 { return p.become(a, p.uid, "user") }
 func sysSetgid(p *Process, a []uint64) int64 { return p.become(a, p.gid, "group") }
 
+// sysSetreuid and sysSetregid set the real and the effective one together, either left as it
+// is by -1: to what the process is already, they change nothing; to another, a user is refused
+// (EPERM, as measured of perl's $< = 0), and root is as for setuid.
+func sysSetreuid(p *Process, a []uint64) int64 { return p.becomeBoth(a, p.uid, "user") }
+func sysSetregid(p *Process, a []uint64) int64 { return p.becomeBoth(a, p.gid, "group") }
+
+func (p *Process) becomeBoth(a []uint64, own uint32, what string) int64 {
+	for _, id := range a[:2] {
+		if uint32(id) == ^uint32(0) {
+			continue
+		}
+		if errno := p.become([]uint64{id}, own, what); errno != 0 {
+			return errno
+		}
+	}
+	return 0
+}
+
 func (p *Process) become(a []uint64, own uint32, what string) int64 {
 	switch id := uint32(a[0]); {
 	case id == own:
@@ -745,6 +763,17 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 }
 
 func sysSetpriority(p *Process, a []uint64) int64 {
+	// Of another process that is there: one that is not the caller's own is not its to set
+	// (EPERM, as measured of the first process); one that is stops, not being measured.
+	if which, who := a[0], uint32(a[1]); which == 0 && who != 0 && who != p.pid && p.uid != 0 {
+		switch q := p.m.process(who); {
+		case who == launchdPID, q != nil && q.uid != p.uid:
+			return -ePERM
+		case q != nil:
+			p.unimplemented("setpriority of another process of the caller's own", a)
+			return -eNOSYS
+		}
+	}
 	if errno := p.priorityOf(a); errno != 0 {
 		return errno
 	}
@@ -807,6 +836,12 @@ func sysSetrlimit(p *Process, a []uint64) int64 {
 	}
 	if hard > p.rlimit(resource)[1] && p.uid != 0 {
 		return -ePERM
+	}
+	if (resource == 2 || resource == 5) && soft < rlimInfinity { // RLIMIT_DATA, RLIMIT_RSS
+		// A Mac refuses these a size up to 6 GB (EINVAL) and takes 1 TB, as measured, by a
+		// rule that was not found, and that may be the machine's own.
+		p.unimplemented("setrlimit of how much memory a process may have, to a size", a)
+		return -eNOSYS
 	}
 	if p.rlimits == nil {
 		p.rlimits = map[uint64][2]uint64{}
@@ -1327,7 +1362,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 
 var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
-	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 24}: "kern.ngroups",
+	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }

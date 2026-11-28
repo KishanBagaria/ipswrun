@@ -1,0 +1,8 @@
+uid
+gid
+group
+parent
+set to oneself
+not root: Operation not permitted
+group set to its own
+not wheel: Operation not permitted

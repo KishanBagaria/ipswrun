@@ -1,0 +1,2 @@
+the time it ran was counted
+and profiled

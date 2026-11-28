@@ -1,0 +1,5 @@
+C
+en_US.UTF-8
+350 -3 1
+no such place
+1234.568 No such file or directory

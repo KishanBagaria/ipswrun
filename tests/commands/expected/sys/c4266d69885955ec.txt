@@ -1,0 +1,4 @@
+0 ready of a hundred
+3 ready
+7 42 99
+100 may be written

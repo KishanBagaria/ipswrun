@@ -76,6 +76,8 @@ localsock	tests/kernel/sockets	macos,ios
 locks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 inheritmem	tests/kernel/memory	macos,ios
+reallocate	tests/kernel/memory	macos,ios
+regrow	tests/kernel/memory	macos,ios
 mapfile	tests/kernel/memory	macos,ios
 # notify asks the release's own notifyd, started when it is first looked up.
 notify	tests/kernel/system	macos,ios	--on-demand com.apple.system.notification_center

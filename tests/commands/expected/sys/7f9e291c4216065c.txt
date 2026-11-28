@@ -1,0 +1,6 @@
+one user
+not root
+did not become root
+in a group at least
+named both ways
+a stranger has no name

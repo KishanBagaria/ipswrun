@@ -20,7 +20,9 @@ import "slices"
 // A Mac's kernel makes one region of neighbours that are alike, and here each mapping is its
 // own: a program that maps side by side finds more regions here.
 func migVMRegion(p *Process, body []byte) migReply {
-	addr, flavor, count := le.Uint64(body[32:])&tbiMask, le.Uint32(body[40:]), le.Uint32(body[44:])
+	// The address as it is given: one with a mark in its top byte is past all memory, as
+	// measured (tests/kernel/memory/reallocate.c), where a program's own use of it is not.
+	addr, flavor, count := le.Uint64(body[32:]), le.Uint32(body[40:]), le.Uint32(body[44:])
 	switch {
 	case flavor == 10 || flavor == 11 || flavor == 12 || flavor == 13: // the other kinds there are, which were not measured
 		return migReply{none: true}

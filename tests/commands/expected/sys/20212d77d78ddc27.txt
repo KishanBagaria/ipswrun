@@ -1,0 +1,4 @@
+once: File exists
+found by its key
+no larger: Invalid argument
+gone: No such file or directory

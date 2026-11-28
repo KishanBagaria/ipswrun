@@ -722,7 +722,16 @@ func (p *Process) alloc(size uint64, a allocation) (uint64, bool) {
 		}
 		p.unmap(start, start+size)
 	} else {
+		// Past all that was placed anywhere before, and past what was since put at a place of
+		// its own choosing beyond that (memory mapped where it was asked to be, or grown where
+		// it is), which nothing placed anywhere may lie on.
 		start = align(p.brk, max(a.mask+1, pageSize))
+		for taken := p.overlaps(start, start+size+pageSize); len(taken) != 0; taken = p.overlaps(start, start+size+pageSize) {
+			start = align(taken[len(taken)-1].end+pageSize, max(a.mask+1, pageSize))
+		}
+		if start+size+pageSize > vaLimit || start+size < start { // more than there are addresses for: none is had, and what is had after is not put past them
+			return 0, false
+		}
 		p.brk = start + size + pageSize
 	}
 	p.addRegion(&region{start: start, end: start + size, kind: a.kind, data: a.data, file: a.file, shared: a.shared, off: a.off, name: a.name, deny: a.deny})

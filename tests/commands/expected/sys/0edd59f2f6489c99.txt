@@ -1,0 +1,5 @@
+once: File exists
+0123456789AB
+0
+Not a directory
+Is a directory

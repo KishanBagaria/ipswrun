@@ -1,0 +1,2 @@
+inf/inf inf/inf inf/inf set/set 0/inf inf/inf inf/inf set/inf 
+no tenth: Invalid argument
