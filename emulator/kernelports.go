@@ -318,19 +318,24 @@ func (p *Process) inheritRegistered(from *Process) {
 // KERN_INVALID_POLICY, and room for less than a way's record KERN_INVALID_ARGUMENT.
 func migThreadInfo(p *Process, body []byte) migReply {
 	const basic, identifier, extended, basicWords, extendedWords = 3, 4, 5, 10, 28
-	const running, waitingState, swapped, timeshare, priority, highest = 1, 3, 1, 1, 31, 63
+	const running, waitingState, swapped, highest = 1, 3, 1, 63
 	if len(body) < 40 {
 		return migReply{none: true}
 	}
 	t, kind, room := p.target, le.Uint32(body[32:]), le.Uint32(body[36:])
+	timeshare, priority := t.policy(), t.priority()
 	p.note("  thread_info kind %d, room for %d words", kind, room)
 	const timeshareInfo, roundRobinInfo, fifoInfo, kernInvalidPolicy = 10, 11, 12, 28
 	switch {
 	case kind == timeshareInfo && room < 5, kind == roundRobinInfo && room < 5, kind == fifoInfo && room < 4:
 		return migCode(kernInvalidArg)
+	case kind == timeshareInfo && t.fixed, kind == fifoInfo:
+		return migCode(kernInvalidPolicy)
 	case kind == timeshareInfo:
 		return counted(le32(highest, priority, priority, 0, 0xffffffff))
-	case kind == roundRobinInfo, kind == fifoInfo:
+	case kind == roundRobinInfo && t.fixed: // what it says of a thread that does not share time was not measured
+		return migReply{none: true}
+	case kind == roundRobinInfo:
 		return migCode(kernInvalidPolicy)
 	}
 	state, flags := uint32(running), uint32(0)

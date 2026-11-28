@@ -56,6 +56,8 @@ type thread struct {
 	user, system time.Duration
 	port         uint32 // what mach_thread_self names it
 	name         string // what it named itself (see procctl.go)
+	importance   int32  // how much it said it matters beside the task's other threads (see threadpolicy.go)
+	fixed        bool   // it said it does not share time
 	self         *port  // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
 	pc           uint64

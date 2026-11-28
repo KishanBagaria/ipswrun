@@ -466,6 +466,8 @@ func init() {
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
 		3612: migThreadInfo,
+		3617: migThreadPolicySet,
+		3618: migThreadPolicyGet,
 		3457: migTaskCreateIdentityToken,
 		3458: func(*Process, []byte) migReply { return migCode(kernInvalidArg) }, // task_identity_token_get_task_port, asked of a task and not of a token: as measured
 		3205: migPortDestroy,

@@ -1,0 +1,86 @@
+package emulator
+
+// A thread says how it is to be scheduled with thread_policy_set and is asked with
+// thread_policy_get. As the source has them (osfmk/kern/thread_policy.c) and as measured
+// (tests/kernel/mach/threadpolicy.c), of two of the kinds of saying there are: how much the
+// thread matters beside the task's other threads (THREAD_PRECEDENCE_POLICY), which is added
+// to the priority it is set to, 31, and held between 0 and 63; and whether it shares time
+// (THREAD_EXTENDED_POLICY) or is scheduled at a fixed priority, which thread_info then says
+// as policy 2. Both are kept and said back, and neither changes how threads take turns here
+// (limits.md). The other kinds (a time constraint, an affinity, a quality of service and the
+// rest) stop, as does a thread that speaks of another's.
+const (
+	threadExtendedPolicy   = 1
+	threadPrecedencePolicy = 3
+)
+
+// priority is the priority a thread is set to: 31 and how much it said it matters.
+func (t *thread) priority() uint32 { return uint32(min(max(31+int64(t.importance), 0), 63)) }
+
+// policy is how a thread is scheduled, as thread_info says it: sharing time (1) or not (2).
+func (t *thread) policy() uint32 {
+	if t.fixed {
+		return 2
+	}
+	return 1
+}
+
+// migThreadPolicySet is thread_policy_set(thread, kind, words, how many). No word at all
+// says nothing of how much a thread matters (KERN_INVALID_ARGUMENT) and, of sharing time,
+// that it does; more words than the kind has are taken. A kind there is not is
+// KERN_INVALID_ARGUMENT.
+func migThreadPolicySet(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migReply{none: true}
+	}
+	t, kind, count := p.target, le.Uint32(body[32:]), le.Uint32(body[36:])
+	var words []uint32
+	for i := uint32(0); i < count && 44+4*int(i) <= len(body); i++ {
+		words = append(words, le.Uint32(body[40+4*i:]))
+	}
+	p.note("  thread_policy_set of kind %d: %v", kind, words)
+	switch {
+	case kind == 99:
+		return migCode(kernInvalidArg)
+	case t == nil || kind != threadExtendedPolicy && kind != threadPrecedencePolicy:
+		return migReply{none: true}
+	case kind == threadPrecedencePolicy && len(words) == 0:
+		return migCode(kernInvalidArg)
+	case kind == threadPrecedencePolicy:
+		t.importance = int32(words[0])
+	default:
+		t.fixed = len(words) > 0 && words[0] != 1
+	}
+	return migCode(0)
+}
+
+// migThreadPolicyGet is thread_policy_get(thread, kind, &words, &how many, &the usual): what
+// the thread said, or what is usual if that is asked for (it matters as much as any, and
+// shares time). Room for no word is KERN_INVALID_ARGUMENT.
+func migThreadPolicyGet(p *Process, body []byte) migReply {
+	if len(body) < 44 {
+		return migReply{none: true}
+	}
+	t, kind, count, usual := p.target, le.Uint32(body[32:]), le.Uint32(body[36:]), le.Uint32(body[40:])
+	switch {
+	case kind == 99:
+		return migCode(kernInvalidArg)
+	case t == nil || kind != threadExtendedPolicy && kind != threadPrecedencePolicy:
+		return migReply{none: true}
+	case count == 0 && kind == threadPrecedencePolicy:
+		return migCode(kernInvalidArg)
+	case count == 0: // not measured of sharing time
+		return migReply{none: true}
+	}
+	word := uint32(t.importance)
+	if kind == threadExtendedPolicy {
+		word = 2 - t.policy()
+	}
+	if usual != 0 {
+		word = 0
+		if kind == threadExtendedPolicy {
+			word = 1
+		}
+	}
+	return migData(le32(1, word, usual))
+}
