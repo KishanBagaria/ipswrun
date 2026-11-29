@@ -51,6 +51,8 @@ const (
 	outputMost      = 1024
 	outputWritable  = 256
 	ioctlDeviceType = 0x4004667a // FIODTYPE
+	ioctlFlush      = 0x80047410 // TIOCFLUSH
+	ioctlGetDisc    = 0x4004741a // TIOCGETD
 	ioctlGetTerm    = 0x40487413 // TIOCGETA
 	ioctlSetTerm    = 0x80487414 // TIOCSETA; the next two are TIOCSETAW and TIOCSETAF
 	ioctlGetSize    = 0x40087468 // TIOCGWINSZ
@@ -260,6 +262,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 }
 
 func (p *Process) terminalChanged(t *terminal) {
+	p.m.flushHostTTY(t)
 	t.changes++
 	p.m.streamChanged(t.id)
 }
@@ -373,9 +376,15 @@ func (p *Process) terminalPut(t *terminal, c byte) bool {
 		p.unimplemented("a tab written to a terminal set to make tabs spaces", nil)
 	case c == '\n' && t.output&termNewlineBoth != 0:
 		if len(t.shown) == outputMost {
+			p.m.flushHostTTY(t)
+		}
+		if len(t.shown) == outputMost {
 			return false
 		}
 		t.shown = append(t.shown, '\r')
+	}
+	if len(t.shown) == outputMost {
+		p.m.flushHostTTY(t)
 	}
 	if len(t.shown) == outputMost {
 		return false
@@ -844,13 +853,13 @@ func (p *Process) terminalIoctl(f *fd, a []uint64) int64 {
 		return -eNOSYS
 	}
 	switch request {
-	case ioctlGetTerm, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlGetSize, ioctlSetSize, ioctlAvailable:
+	case ioctlFlush, ioctlGetDisc, ioctlGetTerm, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlGetSize, ioctlSetSize, ioctlAvailable:
 		if f.first && !t.was {
 			return -eNOTTY
 		}
 	}
 	switch request {
-	case ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlSetSize, ioctlSetFront:
+	case ioctlFlush, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlSetSize, ioctlSetFront:
 		if r := p.terminalBehind(t, sigTerminalOut, false); r != 0 {
 			return r
 		}
@@ -902,6 +911,22 @@ func (p *Process) terminalIoctl(f *fd, a []uint64) int64 {
 			return -ePERM
 		}
 		t.front = group
+	case ioctlFlush:
+		// TIOCFLUSH (tcflush): flags == 0 flushes both input and output; FREAD (1) flushes input,
+		// FWRITE (2) flushes output, other bits are ignored. As measured on macOS 27.2.1.
+		flags := p.u32(a[2])
+		if flags == 0 {
+			flags = 3
+		}
+		if flags&1 != 0 {
+			t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
+		}
+		if flags&2 != 0 {
+			t.shown = nil
+		}
+		p.terminalChanged(t)
+	case ioctlGetDisc: // TIOCGETD: line discipline (TTYDISC = 0), as measured on macOS 27.2.1
+		p.write(a[2], le32(0))
 	case ioctlGetTerm:
 		b := le64(t.input, t.output, t.control, t.local)
 		b = append(append(b, t.characters[:]...), 0, 0, 0, 0)

@@ -281,6 +281,9 @@ type Config struct {
 	// outbound.go). Without it the machine is one with no network: there is no way to any address
 	// but its own, as a Mac with no interface but the loopback says (see tcpNowhere).
 	Network bool
+	// Terminal, if non-nil, attaches the main guest's controlling terminal (/dev/ttys000) to the
+	// host terminal (see hosttty.go).
+	Terminal *HostTerminal
 }
 
 // Process is one emulated process.

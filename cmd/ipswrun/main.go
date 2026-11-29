@@ -189,6 +189,28 @@ func killWorkers(sig syscall.Signal) {
 	}
 }
 
+// terminalRestore holds the active raw-mode restore callback so SIGTERM restores the terminal.
+var terminalRestore struct {
+	sync.Mutex
+	fn func()
+}
+
+func setTerminalRestore(fn func()) {
+	terminalRestore.Lock()
+	terminalRestore.fn = fn
+	terminalRestore.Unlock()
+}
+
+func restoreHostTerminal() {
+	terminalRestore.Lock()
+	fn := terminalRestore.fn
+	terminalRestore.fn = nil
+	terminalRestore.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // dieOnSignal ends the process at Ctrl-C or a request to terminate, as the signal alone would,
 // but leaving no temporary directory behind.
 func dieOnSignal() {
@@ -196,6 +218,7 @@ func dieOnSignal() {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		received := (<-signals).(syscall.Signal)
+		restoreHostTerminal()
 		killWorkers(received)
 		removeTemps()
 		// To die of the signal is what tells a shell to stop its loop. The exit is for a
@@ -394,8 +417,8 @@ func (p *progress) stop() {
 // options is what every release of a command line is run with.
 type options struct {
 	runOptions
-	showStatus, bisect bool
-	jobs               int
+	showStatus, bisect, interactive bool
+	jobs                            int
 	// Where the guest's output goes as it is written, for the one run of a command line that
 	// has one; nil for output that is kept until the run ends.
 	liveStdout, liveStderr io.Writer
@@ -482,9 +505,23 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		stats, stream = image.Stats, image.StreamProgress
 	}
 	status.set(label+out.name, stats, stream)
+	runEnv := o.Env
+	var hostTerm *emulator.HostTerminal
+	if o.interactive {
+		hostTerm = &emulator.HostTerminal{
+			In:          os.Stdin,
+			Out:         os.Stdout,
+			ErrIsTTY:    term.IsTerminal(int(os.Stderr.Fd())),
+			BeforeStart: status.stop,
+			OnRestore:   setTerminalRestore,
+		}
+		if hostTermName := os.Getenv("TERM"); hostTermName != "" {
+			runEnv = append([]string{"TERM=" + hostTermName}, runEnv...)
+		}
+	}
 	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
-		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
-		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr)})
+		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
+		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm})
 	status.stop()
 	pages := 0
 	if machine != nil {
@@ -613,6 +650,7 @@ func (o *options) runAll(releases []release) (int, error) {
 		// One run: what the guest writes is passed on as it writes it. A trace already echoes it.
 		if !o.Trace {
 			o.liveStdout, o.liveStderr = os.Stdout, os.Stderr
+			o.interactive = term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 		}
 		out := o.runOne(releases[0], "")
 		os.Stdout.WriteString(out.stdout)

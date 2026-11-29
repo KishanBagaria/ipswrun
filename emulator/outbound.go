@@ -49,6 +49,17 @@ type outbound struct {
 // hostChunk is the most read from the host, or written to it, at once.
 const hostChunk = 65536
 
+// ensureEvents allocates the host-event channel and quit channel used by outbound sockets and
+// interactive host terminals.
+func (m *Machine) ensureEvents() {
+	if m.events == nil {
+		m.events, m.quit = make(chan func(), 64), make(chan struct{})
+	}
+	if m.hosts == nil {
+		m.hosts = map[*outbound]bool{}
+	}
+}
+
 // post gives the machine something to do that a goroutine found out.
 func (m *Machine) post(f func()) {
 	select {
@@ -88,8 +99,12 @@ func (m *Machine) hostWait(limit time.Time) bool {
 }
 
 // hostLive says whether the host may yet bring something for a thread that waits: a
-// connection is on its way, or one is there that has not ended, or has more to take.
+// connection is on its way, or one is there that has not ended, or has more to take, or an
+// interactive host terminal is still open.
 func (m *Machine) hostLive() bool {
+	if m.hostTTY != nil && !m.hostTTY.eof {
+		return true
+	}
 	for o := range m.hosts {
 		if o.connecting || o.remote != nil && (!o.ended || o.writing || len(o.remote.data) > 0) {
 			return true
@@ -109,8 +124,11 @@ func (m *Machine) hostOwes() bool {
 	return false
 }
 
-// hostClose closes every socket of the host's a run had.
+// hostClose closes every socket of the host's a run had and stops any host terminal bridge.
 func (m *Machine) hostClose() {
+	if m.hostTTY != nil {
+		m.hostTTY.close()
+	}
 	for o := range m.hosts {
 		o.close()
 	}
@@ -187,9 +205,7 @@ func (p *Process) tcpOutbound(f *fd, to unix.Sockaddr, a []uint64) int64 {
 		if err != nil {
 			stopf("the host's socket for a TCP connection beyond this machine: %v", err)
 		}
-		if m.events == nil {
-			m.events, m.quit, m.hosts = make(chan func(), 64), make(chan struct{}), map[*outbound]bool{}
-		}
+		m.ensureEvents()
 		o = &outbound{m: m, s: s, file: file, raw: raw, taken: make(chan struct{}, 1), done: make(chan struct{})}
 		t.host, m.hosts[o] = o, true
 		o.options()

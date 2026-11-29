@@ -102,6 +102,9 @@ type Machine struct {
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
 	hosts map[*outbound]bool
+	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
+	// terminal (see hosttty.go).
+	hostTTY *hostTTY
 	// jobStarts is how often a job was started from its plist, by its label.
 	jobStarts map[string]int
 	events    chan func()
@@ -199,6 +202,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if p, err = m.newProcess(g.Executable, image, path); err != nil {
 		return nil, err
 	}
+	if len(m.procs) == 1 && m.cfg.Terminal != nil {
+		m.attachHostTTY(p, m.cfg.Terminal)
+	}
 	p.lineage = m.descend(launchdLineage, p.uuid)
 	if g.Root {
 		p.uid, p.gid = 0, 0
@@ -251,6 +257,12 @@ func (m *Machine) Close() {
 // clock).
 func (m *Machine) Run(timeout time.Duration) (err error) {
 	defer guard(&err)
+	if m.hostTTY != nil {
+		if err := m.hostTTY.start(); err != nil {
+			return fmt.Errorf("terminal: %w", err)
+		}
+		defer m.hostTTY.close()
+	}
 	m.deadline = m.clock.now().Add(timeout)
 	m.running = m.procs[0]
 	for {

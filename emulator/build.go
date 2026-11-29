@@ -80,7 +80,8 @@ type Run struct {
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
-	Notes          io.Writer // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
+	Notes          io.Writer     // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
+	Terminal       *HostTerminal // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
 }
 
 var leadingDigits = regexp.MustCompile(`^\d+`)
@@ -444,7 +445,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	}
 
 	build := image.Build()
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network,
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}})
 	if err != nil {
 		return nil, cache, err
