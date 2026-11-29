@@ -1,0 +1,7 @@
+{
+  "build": "24A335",
+  "cache_uuid": "D997B0E9-E31B-35FE-B129-3171B279B087",
+  "exit_code": 0,
+  "output": "asked of nothing in particular: 0; its receipt: flags 4041 data 0; then 0 waiting\nwith every kind of change: 0; its receipt: flags 4041 data 0; then 0 waiting\nmounts and unmounts: 0; its receipt: flags 4041 data 0; then 0 waiting\na volume low on room: 0; its receipt: flags 4041 data 0; then 0 waiting\ntold once what is new: 0; its receipt: flags 4061 data 0; then 0 waiting\nof the number 5: 0; its receipt: flags 4041 data 0; then 0 waiting\nof the number 1: 0; its receipt: flags 4041 data 0; then 0 waiting\nonly once: 0; its receipt: flags 4051 data 0; then 0 waiting\ntaken away when it is not there: No such file or directory; its receipt: flags 4042 data 2; then 0 waiting\ndisabled: 0; its receipt: flags 4049 data 0; then 0 waiting\nasked twice in one kqueue: 0; taken away: 0; again: No such file or directory\n",
+  "version": "15.0"
+}

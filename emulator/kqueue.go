@@ -261,10 +261,15 @@ func (p *Process) newNote(n *knote) int64 {
 		n.vnode = w
 	case filterSignal, filterMachport: // signals and ports: accepted, as they were
 		n.never = true
+	case filterFS:
+		// The file systems themselves: a mount, an unmount, a volume low on room. A watch is
+		// taken of any number and any kinds of change, as measured, and is told nothing: nothing
+		// here mounts or unmounts a volume or fills one, so that is no gap.
+		n.never = true
 	default:
 		return -eINVAL
 	}
-	if n.never {
+	if n.never && c.filter != filterFS {
 		p.ignored[int(c.filter)]++
 	}
 	return 0

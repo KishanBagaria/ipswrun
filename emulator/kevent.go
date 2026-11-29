@@ -30,6 +30,7 @@ const (
 
 	filterRead     = -1
 	filterVnode    = -4 // a file's changes (see kqvnode.go)
+	filterFS       = -9 // the file systems themselves: mounts, unmounts, a volume low on room
 	filterWrite    = -2
 	filterProc     = -5
 	filterSignal   = -6
@@ -276,6 +277,7 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 		case filterVnode:
 			p.changeVnode(q, c)
 		case filterMemory:
+		case filterFS: // nothing here mounts, unmounts or fills a volume: see newNote
 		default:
 			p.ignored[int(c.filter)]++
 		}

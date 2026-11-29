@@ -1,0 +1,11 @@
+asked of nothing in particular: 0; its receipt: flags 4041 data 0; then 0 waiting
+with every kind of change: 0; its receipt: flags 4041 data 0; then 0 waiting
+mounts and unmounts: 0; its receipt: flags 4041 data 0; then 0 waiting
+a volume low on room: 0; its receipt: flags 4041 data 0; then 0 waiting
+told once what is new: 0; its receipt: flags 4061 data 0; then 0 waiting
+of the number 5: 0; its receipt: flags 4041 data 0; then 0 waiting
+of the number 1: 0; its receipt: flags 4041 data 0; then 0 waiting
+only once: 0; its receipt: flags 4051 data 0; then 0 waiting
+taken away when it is not there: No such file or directory; its receipt: flags 4042 data 2; then 0 waiting
+disabled: 0; its receipt: flags 4049 data 0; then 0 waiting
+asked twice in one kqueue: 0; taken away: 0; again: No such file or directory
