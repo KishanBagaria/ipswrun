@@ -1,0 +1,2 @@
+rpcinfo: can't contact portmapper: rpcinfo: RPC: Unable to send; errno = Broken pipe
+rpcinfo: 0

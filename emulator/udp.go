@@ -162,6 +162,10 @@ func (p *Process) udpPlaced(s *socket) bool {
 	if s.udp.port != 0 {
 		return true
 	}
+	if s.udp.kept[[2]uint64{0, 19}] == 2 || s.udp.kept[[2]uint64{levelSix, 14}] == 2 {
+		p.udpStops(s, "a port of the kernel's choosing below 1024 for one that sends or connects", nil)
+		return false
+	}
 	port := p.m.udpChosen()
 	if port == 0 {
 		return false
@@ -283,6 +287,11 @@ func (p *Process) udpBind(s *socket, a []uint64) int64 {
 		return -eADDRNOTAVAIL
 	case where == toMapped && u.only:
 		p.udpStops(s, "bind to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain", a)
+		return -eNOSYS
+	case port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2) && p.uid != 0: // a port below 1024 is root's to have: as measured
+		return -ePERM
+	case port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2):
+		p.udpStops(s, "bind to a port of the kernel's choosing below 1024, by root", a)
 		return -eNOSYS
 	case port == 0:
 		if port = p.m.udpChosen(); port == 0 {
@@ -520,7 +529,7 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 			return -eNOSYS
 		}
 	}
-	wants := r.udp.kept[[2]uint64{levelSocket, optionStamp}] != 0 || r.udp.kept[[2]uint64{0, 27}] != 0 || r.udp.kept[[2]uint64{levelSix, 35}] != 0
+	wants := r.udp.kept[[2]uint64{levelSocket, optionStamp}] != 0 || r.udp.kept[[2]uint64{0, 27}] != 0 || r.udp.kept[[2]uint64{levelSix, 35}] != 0 || r.udp.kept[[2]uint64{levelSix, 61}] != 0
 	if wants && r.udp.six != u.six || wants && older != !r.udp.six {
 		p.udpStops(s, "a datagram between the two Internet domains to a socket that asked to be told more beside it", nil)
 		return -eNOSYS
@@ -699,9 +708,9 @@ func udpKept(u *udp, level, option uint64) bool {
 	case level == levelSocket:
 		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP
 	case level == 0:
-		return !u.six && (option == 3 || option == 4 || option == 27 || option == 28) // IP_TOS, IP_TTL, IP_RECVTOS, IP_DONTFRAG
+		return !u.six && (option == 3 || option == 4 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
 	case level == levelSix:
-		return u.six && (option == 4 || option == 36 || option == 35 || option == 62) // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG
+		return u.six && (option == 4 || option == 36 || option == 35 || option == 62 || option == 61 || option == 14) // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG, IPV6_RECVPKTINFO, IPV6_PORTRANGE
 	}
 	return false
 }
@@ -715,20 +724,20 @@ func (u *udp) told(level, option uint64) bool {
 const optionStamp = 0x400 // SO_TIMESTAMP: when a datagram came is told beside it
 
 // udpNever are options to be told more beside a datagram that were measured only as not set:
-// IP_RECVDSTADDR, IP_RECVTTL and IP_PKTINFO of the older domain, IPV6_RECVPKTINFO and
-// IPV6_RECVHOPLIMIT of the newer. To set one stops.
+// IP_RECVDSTADDR, IP_RECVTTL and IP_PKTINFO of the older domain, IPV6_RECVHOPLIMIT of the newer. To set one stops.
 func udpNever(u *udp, level, option uint64) bool {
 	if level == 0 {
 		return !u.six && (option == 7 || option == 24 || option == 26)
 	}
-	return level == levelSix && u.six && (option == 61 || option == 37)
+	return level == levelSix && u.six && option == 37
 }
 
 // udpBeside is what comes beside a datagram for a recvmsg, by what the socket it comes to has
 // asked for, as measured: when it came (SO_TIMESTAMP: a timeval, at the socket's level, of the
 // kind 2), and its kind of service (IP_RECVTOS: one byte, of the kind 27) or its class
-// (IPV6_RECVTCLASS: four bytes, of the kind 36), each headed by its length, level and kind and
-// begun at a multiple of four. Service is what the sender's socket was told (IP_TOS,
+// (IPV6_RECVTCLASS: four bytes, of the kind 36), and before that where it was sent to
+// (IPV6_RECVPKTINFO: an address and an interface's number, of the kind 46), each headed by its
+// length, level and kind and begun at a multiple of four. Service is what the sender's socket was told (IP_TOS,
 // IPV6_TCLASS) or what was beside the send.
 func (m *Machine) udpBeside(u *udp, service uint32) (stamp, rest []byte) {
 	var out []byte
@@ -743,6 +752,9 @@ func (m *Machine) udpBeside(u *udp, service uint32) (stamp, rest []byte) {
 		now := m.clock.now()
 		add(levelSocket, 2, le64(uint64(now.Unix()), uint64(now.Nanosecond()/1000)))
 		stamp, out = out, nil
+	}
+	if u.six && u.kept[[2]uint64{levelSix, 61}] != 0 { // where it was sent to, ::1, and by which interface, the loopback's: of the kind 46
+		add(levelSix, 46, append(append(make([]byte, 15), 1), le32(1)...))
 	}
 	if !u.six && u.kept[[2]uint64{0, 27}] != 0 {
 		add(0, 27, []byte{byte(service)})
@@ -797,7 +809,7 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		}
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
-	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 27) && u.six, a[1] == levelSix && a[2] == 35 && !u.six, a[1] == levelTCP && a[2] == 1:
+	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
 	case udpNever(u, a[1], a[2]):
 		return le32(0), 0, true
@@ -851,7 +863,16 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 	case a[1] == 0 && (a[2] == 3 || a[2] == 27) && u.six, a[1] == levelSix && a[2] == 35 && !u.six: // of the other domain: as measured
 		return -eINVAL
 	case udpNever(u, a[1], a[2]) && value == 0: // not to be told, which it is not: as measured
-	case (a[1] == 0 && (a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 62)) && udpKept(u, a[1], a[2]): // said back as 1
+	case (a[1] == 0 && a[2] == 19 || a[1] == levelSix && a[2] == 14) && udpKept(u, a[1], a[2]): // the range a port is chosen from: 0, 1 or 2
+		switch {
+		case value == 3:
+			return -eINVAL
+		case value > 3 || u.port != 0:
+			p.udpStops(s, "setsockopt of the range a port is chosen from, in a way that was not measured", a)
+			return -eNOSYS
+		}
+		u.kept[[2]uint64{a[1], a[2]}] = value
+	case (a[1] == 0 && (a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value

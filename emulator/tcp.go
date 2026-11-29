@@ -79,6 +79,10 @@ type tcp struct {
 	// stamps and service are SO_TIMESTAMP and IP_RECVTOS, kept and said back; what a recvmsg
 	// is then told beside the bytes was not measured, and stops.
 	stamps, service bool
+	// ports is the range a port of the kernel's choosing is to be from (IP_PORTRANGE,
+	// IPV6_PORTRANGE): 0 as usual, 1 high, which is the same here, and 2 low, below 1024, which
+	// only root may have.
+	ports uint32
 	// Its name: a port of this machine, 0 while it has none, and whether it is at every
 	// address of the machine (0.0.0.0) and not at 127.0.0.1.
 	port uint16
@@ -456,6 +460,11 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eAFNOSUPPORT
 	case where == toElse, where == toMapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
 		return -eADDRNOTAVAIL
+	case port == 0 && t.ports == 2 && p.uid != 0: // a port below 1024 is root's to have: as measured
+		return -ePERM
+	case port == 0 && t.ports == 2:
+		p.unimplemented("bind of a TCP socket to a port of the kernel's choosing below 1024, by root", a)
+		return -eNOSYS
 	case port == 0:
 		if port = p.m.tcpChosen(); port == 0 {
 			return -eADDRNOTAVAIL // every one is taken: from the source
@@ -489,6 +498,9 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 		return -eNOSYS
 	case t.mapped, t.lone == loneOlder, t.lone == loneWhich:
 		p.unimplemented("listen on a TCP socket of the newer Internet domain bound to an address of the older, or with a port from a connection to one, or to one of no family, that failed", a)
+		return -eNOSYS
+	case t.port == 0 && t.ports == 2:
+		p.unimplemented("listen on a TCP socket with no name that is to have a port below 1024", a)
 		return -eNOSYS
 	case t.port == 0:
 		port := p.m.tcpChosen()
@@ -620,6 +632,10 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		tried, made = &p.m.tcpTried6, &p.m.tcpMade6
 	}
 	if t.port == 0 {
+		if t.ports == 2 {
+			p.unimplemented("a TCP connection from a socket with no name that is to have a port below 1024", a)
+			return -eNOSYS
+		}
 		chosen := p.m.tcpChosen()
 		if chosen == 0 {
 			return -eADDRNOTAVAIL
@@ -1056,9 +1072,8 @@ func (p *Process) tcpShutdown(s *socket, a []uint64) int64 {
 		return -eINVAL
 	case t.state == tcpFresh, t.state == tcpListening:
 		return -eNOTCONN
-	case t.state == tcpRefused:
-		p.unimplemented("shutdown of a TCP socket whose connection was refused", a)
-		return -eNOSYS
+	case t.state == tcpRefused: // whichever way, and again: as measured
+		return -eNOTCONN
 	case a[1] != sending && s.cantReceive, a[1] == sending && s.cantSend:
 		return -eNOTCONN
 	case a[1] != sending && len(s.peer.tcp.out) > 0:
@@ -1268,6 +1283,10 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return 0, 0
 	case live && a[1] == 0 && a[2] == 3: // IP_TOS
 		return t.tos, 0
+	case t.state == tcpFresh && (a[1] == 0 && a[2] == 19 && !t.six || a[1] == levelSix && a[2] == 14 && t.six): // IP_PORTRANGE, IPV6_PORTRANGE
+		return t.ports, 0
+	case t.state == tcpFresh && (a[1] == 0 && a[2] == 19 || a[1] == levelSix && a[2] == 14): // the other domain's: as measured
+		return 0, -eINVAL
 	case t.state == tcpFresh && a[1] == 0 && a[2] == 27 && !t.six: // IP_RECVTOS
 		return uint32(truth(t.service)), 0
 	case t.state == tcpFresh && a[1] == levelSocket && a[2] == optionStamp: // SO_TIMESTAMP, said as its own number
@@ -1422,6 +1441,12 @@ func (p *Process) tcpSetsockopt(f *fd, a []uint64) int64 {
 		return 0
 	case a[4] == 4 && a[1] == levelSix && a[2] == optionOnlySix:
 		t.only = p.u32(a[3]) != 0
+		return 0
+	case a[4] == 4 && t.state == tcpFresh && (a[1] == 0 && a[2] == 19 && !t.six || a[1] == levelSix && a[2] == 14 && t.six) && p.u32(a[3]) <= 3: // the range a port is chosen from: 3 is none there is
+		if p.u32(a[3]) == 3 {
+			return -eINVAL
+		}
+		t.ports = p.u32(a[3])
 		return 0
 	case a[4] == 4 && a[1] == 0 && a[2] == 27 && !t.six && t.state == tcpFresh: // IP_RECVTOS, as measured of a fresh one
 		t.service = p.u32(a[3]) != 0

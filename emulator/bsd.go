@@ -55,7 +55,7 @@ func init() {
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "gettid": {2, constant(-eSRCH)},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getdtablesize": {0, sysGetdtablesize},
-		"issetugid": {0, constant(0)}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
+		"issetugid": {0, constant(0)}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
 		"bsdthread_register": {6, sysBsdthreadRegister}, "bsdthread_create": {5, sysBsdthreadCreate},
@@ -83,7 +83,7 @@ func init() {
 var trivial = map[string]int64{
 	"work_interval_ctl": -eNOTSUP, "crossarch_trap": -eNOTSUP, "objc_bp_assist_cfg_np": -eNOTSUP,
 	"necp_open":     -eNOSYS,
-	"getaudit_addr": -eNOSYS, "coalition_info": -eNOSYS, "persona": -eNOSYS,
+	"getaudit_addr": -eNOSYS, "coalition_info": -eNOSYS,
 }
 
 // call runs a handler; touching unmapped guest memory yields onFault instead of ending the run.
@@ -1869,6 +1869,30 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // sysMadvise is madvise(address, length, advice): advice the emulator has no use for, taken of
 // memory that is mapped and of the kinds a Mac's kernel knows (the source's list, 0 to 11); any
 // other advice, and memory that is not mapped, is EINVAL, as measured of one of each.
+// sysPersona is persona(what, flags, where its answer goes, of whom, ...): which persona a
+// process has, which the system's own code asks of itself as it looks a name up (request 6). No
+// process here has one, so, as measured of a user: of itself ESRCH, whatever version of the
+// answer it asks for; of another process, or of none there is, EPERM; with no word of whom
+// EFAULT. Which persona the caller has (request 4, which CoreFoundation's preferences ask) is
+// ESRCH too. Of root asking about another, and every other request, it stops.
+func sysPersona(p *Process, a []uint64) int64 {
+	if a[0] == 4 { // which persona the caller itself has: none, as measured
+		return -eSRCH
+	}
+	if a[0] != 6 {
+		p.unimplemented(fmt.Sprintf("persona request %d", a[0]), a)
+		return -eNOSYS
+	}
+	switch pid := p.u32(a[3]); {
+	case pid == p.pid:
+		return -eSRCH
+	case p.uid != 0:
+		return -ePERM
+	}
+	p.unimplemented("persona of another process, asked by root", a)
+	return -eNOSYS
+}
+
 // zeroPages is madvise(MADV_ZERO): the pages are zeroed, which is not advice: malloc counts on it
 // for memory it gives out as zeroed. As measured: every page any of the range is in, of memory of
 // no file, private or shared; of no length nothing; memory that may not be written, and a file
