@@ -361,8 +361,8 @@ func TestFsync(t *testing.T) {
 			t.Errorf("sync: %d", got)
 		}
 		kq, _, _ := p.trap(number(t, "kqueue"))
-		if _, _, stopped := p.trap(number(t, "fsync"), kq); !strings.Contains(stopped, "fsync of shared memory or a kqueue") {
-			t.Errorf("fsync of a kqueue stopped with %q", stopped)
+		if got := p.result(t, "fsync", kq); got != -eINVAL { // as measured on a Mac
+			t.Errorf("fsync of a kqueue: %d", got)
 		}
 	})
 }

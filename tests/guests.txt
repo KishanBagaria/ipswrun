@@ -67,6 +67,7 @@ ipc	tests/kernel/mach	macos,ios
 jobs	tests/kernel/tty	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
+nofile	tests/kernel/io	macos,ios
 kqueue	tests/kernel/io	macos,ios
 links	tests/kernel/files	macos,ios
 listpids	tests/kernel/proc	macos,ios

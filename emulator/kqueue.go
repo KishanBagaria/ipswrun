@@ -201,12 +201,24 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 // newNote sets up a note that was just asked for.
 func (p *Process) newNote(n *knote) int64 {
 	c := n.event
-	if f := p.fds[c.ident]; f != nil && f.kind == socketFD && f.sock.udp != nil && c.filter != filterRead && c.filter != filterWrite && c.filter != filterUser && c.filter != filterTimer && c.filter != filterProc && c.filter != filterSignal && c.filter != filterMachport {
-		if c.filter == -4 { // EVFILT_VNODE: it is no file, as measured
+	// The watches that are of a descriptor and not for reading or writing, as measured of
+	// fifteen kinds: of a file's changes (EVFILT_VNODE), a pipe, a socket and a kqueue are none
+	// (EINVAL); for what is out of the ordinary (EVFILT_EXCEPT) a socket is watched and nothing
+	// is told, there being nothing sent out of band here; of a socket's own events
+	// (EVFILT_SOCK) a Mac tells at once, and that stops.
+	if f := p.fds[c.ident]; f != nil && f.noFile() && (c.filter == -4 || c.filter == -13 || c.filter == -15) {
+		switch {
+		case c.filter == -4:
 			return -eINVAL
+		case f.kind != socketFD: // by the last case below
+		case c.filter == -13, f.sock.control != nil:
+			p.unimplemented("a kqueue's watch of a socket's own events (EVFILT_SOCK), or of a control socket for what is out of the ordinary", nil)
+			return -eNOSYS
+		default:
+			n.never = true
+			p.ignored[int(c.filter)]++
+			return 0
 		}
-		p.udpStops(f.sock, "a kqueue's watch of another kind than for reading and writing", nil)
-		return -eNOSYS
 	}
 	switch c.filter {
 	case filterUser:

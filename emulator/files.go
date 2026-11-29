@@ -1315,7 +1315,8 @@ func sysUmask(p *Process, a []uint64) int64 {
 
 // sysFsync writes a host file's data out, through the host's fsync, which also answers for the
 // standard descriptors (EINVAL for a pipe, as here). What is read from the system volume has
-// nothing to write. Of shared memory and kqueues, what a kernel answers is not known here.
+// nothing to write. Of a pipe, a socket and a kqueue it is EINVAL, as measured; of shared memory, what a
+// kernel answers is not known here.
 func sysFsync(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	switch {
@@ -1328,10 +1329,10 @@ func sysFsync(p *Process, a []uint64) int64 {
 		return 0
 	case f.shared == nil && f.path != "":
 		return 0
-	case f.kind == socketFD && (f.sock.udp != nil || f.sock.control != nil): // as measured of these two kinds of socket
+	case f.noFile(): // as measured
 		return -eINVAL
 	}
-	p.unimplemented("fsync of shared memory or a kqueue", a)
+	p.unimplemented("fsync of shared memory", a)
 	return -eNOSYS
 }
 
@@ -1523,7 +1524,7 @@ func sysRead(p *Process, a []uint64) int64 {
 	if f.fse != nil || f.fseDevice {
 		return p.fseventsRead(f, a[1], a[2])
 	}
-	if f.kind == dataFD && f.shared != nil || f.kind == semFD { // shared memory is mapped, not read or written, as measured; a semaphore likewise
+	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
 		return -eNXIO
 	}
 	var data []byte
@@ -1602,6 +1603,34 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f.kind == semFD { // as measured
 		return -eBADF
 	}
+	if f.kq != nil { // as measured
+		return -eNXIO
+	}
+	if f.streams() && a[2] != 0 && !p.mappedAll(a[1], a[1]+a[2]) {
+		// What cannot be written there at all is said before what was to be written is looked
+		// for, as measured: the end of a pipe that is read from, a socket that is not
+		// connected, one that takes no writes. Otherwise it is EFAULT.
+		var r int64
+		switch k := f.sock; {
+		case f.kind == pipeFD:
+			r = p.pipeWrite(f, nil)
+		case k.tcp != nil || k.udp != nil || k.control != nil:
+			r = p.socketSend(f, nil, 0, true)
+		case k.events != nil:
+			r = -eOPNOTSUPP
+		case k.lone:
+			r = -eNOTCONN
+		case k.datagram != nil && k.datagram.to == nil:
+			r = -eDESTADDRREQ
+		case k.cantSend:
+			p.unimplemented("a write from memory that is not there to a socket of the local domain that sends no more", a)
+			return -eNOSYS
+		}
+		if r < 0 && r != -eAGAIN {
+			return r
+		}
+		return -eFAULT
+	}
 	if f.kind == pipeFD {
 		return p.pipeWrite(f, p.read(a[1], a[2]))
 	}
@@ -1674,7 +1703,7 @@ func sysReadv(p *Process, a []uint64) int64 {
 	if a[2] > 1024 {
 		return -eINVAL
 	}
-	if f := p.fds[a[0]]; a[2] == 0 && f != nil && f.kind == socketFD && f.sock.udp != nil { // no pieces: as measured of this kind of socket
+	if a[2] == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
 	var into []stretch
@@ -1708,7 +1737,7 @@ func sysWritev(p *Process, a []uint64) int64 {
 	if a[2] > 1024 {
 		return -eINVAL
 	}
-	if f := p.fds[a[0]]; a[2] == 0 && f != nil && f.kind == socketFD && f.sock.udp != nil { // no pieces: as measured of this kind of socket
+	if a[2] == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
 	if f := p.fds[a[0]]; f != nil && f.streams() { // one write, which may wait
@@ -1792,7 +1821,7 @@ func sysLseek(p *Process, a []uint64) int64 {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
-	if f.fse != nil { // as measured
+	if f.fse != nil || f.kq != nil { // as measured
 		return -eSPIPE
 	}
 	if f.fseDevice {
@@ -1848,7 +1877,7 @@ func sysFtruncate(p *Process, a []uint64) int64 {
 		return errno
 	}
 	f := p.fds[a[0]]
-	if f != nil && (f.kind == semFD || f.kind == socketFD) { // as measured, of a semaphore and of a socket of any kind
+	if f != nil && (f.kind == semFD || f.noFile()) { // as measured, of a semaphore, a pipe, a kqueue and a socket of any kind
 		return -eINVAL
 	}
 	if f != nil && f.shared != nil {
@@ -2146,7 +2175,7 @@ func (p *Process) descriptorDirectory(n uint64) (string, int64) {
 	if f == nil {
 		return "", -eBADF
 	}
-	if f.kind == socketFD && f.sock.udp != nil { // as measured of fchdir
+	if f.noFile() { // as measured of fchdir
 		return "", -eINVAL
 	}
 	if f.path == "" {
@@ -2762,7 +2791,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	}
 	switch cmd, arg := a[1], a[2]; cmd {
 	case 50: // F_GETPATH
-		if f.kind == socketFD && f.sock.udp != nil { // it has none, as measured
+		if f.noFile() { // it has none, as measured
 			return -eBADF
 		}
 		path := devFDs
@@ -3083,7 +3112,7 @@ func sysFstatfs64(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.kind == socketFD && f.sock.udp != nil { // it is on no volume, as measured
+	if f.noFile() { // it is on no volume, as measured
 		return -eINVAL
 	}
 	return p.statfs(f.path, a[1])
@@ -3093,17 +3122,18 @@ func sysFstatfs64(p *Process, a []uint64) int64 {
 // that preserves case without being sensitive to it.
 var pathLimits = map[uint64]int64{1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 8: 200112, 10: 255, 11: 0, 12: 1, 18: 64, 24: 1024, 26: 64, 27: 4096}
 
-// sysFpathconf is fpathconf. Of a datagram socket of the Internet, as measured: how much is
-// written at once (_PC_PIPE_BUF) is said, and how long a name may be is EINVAL.
+// sysFpathconf is fpathconf. Of a pipe or a socket, as measured: how much is written at once
+// (_PC_PIPE_BUF) is said, and how long a name may be or how many links there may be is EINVAL;
+// of a kqueue all three are.
 func sysFpathconf(p *Process, a []uint64) int64 {
-	if f := p.fds[a[0]]; f != nil && f.kind == socketFD && f.sock.udp != nil {
-		switch a[1] {
-		case 6:
+	if f := p.fds[a[0]]; f != nil && f.noFile() {
+		switch {
+		case a[1] == 6 && f.kq == nil:
 			return 512
-		case 4:
+		case a[1] == 6, a[1] == 4, a[1] == 1: // and how many links
 			return -eINVAL
 		}
-		p.udpStops(f.sock, "fpathconf of a limit that was not measured", a)
+		p.unimplemented("fpathconf of a pipe, a socket or a kqueue, of a limit that was not measured", a)
 		return -eNOSYS
 	}
 	return sysPathconf(p, a)

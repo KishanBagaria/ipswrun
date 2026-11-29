@@ -113,6 +113,13 @@ func (p *Process) put(op *pipeOp, data []byte) {
 // in order, and waited for.
 func (f *fd) streams() bool { return f.kind == pipeFD || f.kind == socketFD }
 
+// noFile says a descriptor is of a pipe, a socket of any kind or a kqueue: nothing on a volume,
+// which the calls that are a file's say alike of all three, as measured of fifteen kinds (fchdir,
+// fchmod, fstatfs, fsync and ftruncate EINVAL; F_GETPATH EBADF; a kqueue's watch of a file
+// EINVAL; fpathconf of a name's or a link's limit EINVAL; four bits poll has no name for
+// POLLNVAL; readv and writev of no pieces EINVAL).
+func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
+
 // watchable says whether a kqueue can be told when the descriptor can be read or written: of
 // those, and of an end of a terminal.
 func (f *fd) watchable() bool { return f.streams() || f.kind == ttyFD && !f.own }
@@ -738,6 +745,8 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 	case n < 0:
 		return 0, true
 	case f == nil, f.isDirectory():
+		return pollInvalid, true
+	case f.noFile() && events&0x1E00 != 0: // four bits poll has no name for: as measured
 		return pollInvalid, true
 	case f.fse != nil: // readable once a change is queued, as measured
 		if f.fseReady() {

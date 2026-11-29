@@ -146,7 +146,7 @@ func (p *Process) changeableFD(n uint64) (*fd, hostFile, int64) {
 		p.from(f.path) // it is the file itself, whatever leads to it now (see blockedAt)
 	}
 	switch _, writable := p.writableTarget(f.path); {
-	case f.streams(): // a pipe or a socket is no file, as measured of fchmod and fchmod_extended
+	case f.noFile(): // a pipe, a socket or a kqueue is no file, as measured of fchmod and fchmod_extended
 		return f, hostFile{}, -eINVAL
 	case f.kind == hostFD && f.path != "" && writable:
 	case f.kind == hostFD || f.kind == stdioFD:
