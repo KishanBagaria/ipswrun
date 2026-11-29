@@ -687,17 +687,25 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		return int64(f.pipe.size - len(f.pipe.data)), false, 1, true
 	case filter == filterRead && f.reads():
 		return int64(len(f.pipe.data)), f.pipe.writers == 0, least, true
+	case filter == filterWrite && f.writes() && f.pipe.readers == 0: // no room is said with the end, as measured
+		return 0, true, pipeBuf, true
 	case filter == filterWrite && f.writes():
-		return int64(f.pipe.size - len(f.pipe.data)), f.pipe.readers == 0, pipeBuf, true
+		return int64(f.pipe.size - len(f.pipe.data)), false, pipeBuf, true
 	}
 	return 0, false, 0, false
 }
 
-// changes is how often something has happened to the pipe or the pair of sockets a descriptor
-// is of.
-func (f *fd) changes() uint64 {
+// told is how often something has happened to what a descriptor is of that a kqueue's filter
+// for reading, or for writing, tells of where it is watched for what is new (EV_CLEAR). As
+// measured: of a pipe anything, its own reads and writes too; of a stream socket, to read,
+// that more has come, that no more will or that something went wrong, and to write, what
+// frees room (see socket.tell). Of a pseudo-terminal it is anything, which is not a Mac's.
+func (f *fd) told(filter int16) uint64 {
 	switch f.kind {
 	case socketFD:
+		if s := f.sock; s.datagram == nil && s.events == nil {
+			return s.told[truth(filter == filterWrite)]
+		}
 		return f.sock.pair.changes
 	case ttyFD:
 		return f.tty.changes

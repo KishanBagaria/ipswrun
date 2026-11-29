@@ -229,6 +229,8 @@ func sysConnect(p *Process, a []uint64) int64 {
 	end := &socket{pair: s.pair, second: true, name: to.name, peer: s, sends: to.sends, takes: to.takes} // with the sizes of the one that listens, as measured
 	s.peer, s.lone = end, false
 	to.pending = append(to.pending, end)
+	to.tell(true, false)
+	s.tell(false, true)
 	p.socketChanged(to)
 	p.socketChanged(s) // it can be written now, to who watches for that
 	return 0
@@ -286,6 +288,7 @@ func (p *Process) tryAccept(op *pipeOp) (int64, bool) {
 		// connected finds the other end gone.
 		end.cantSend, end.cantReceive = true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
+		end.peer.tell(true, true)
 		p.socketChanged(end)
 		return -eMFILE, true
 	}

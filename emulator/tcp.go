@@ -294,6 +294,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
 	waits := f.flags&flagNonblock == 0
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
+		s.tell(true, true)
 		p.tcpChanged(s)
 		if !waits {
 			t.failed = eCONNREFUSED
@@ -306,6 +307,8 @@ func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
 	end.tcp.state, end.tcp.far, end.peer = tcpConnected, t.port, s
 	t.state, t.far, s.peer = tcpConnected, port, end
 	to.pending = append(to.pending, end)
+	to.tell(true, false)
+	s.tell(false, true)
 	p.socketChanged(to)
 	p.tcpChanged(s)
 	if !waits {
@@ -346,6 +349,7 @@ func (p *Process) tcpReset(s *socket, errno int64) {
 	t := s.tcp
 	t.state, t.failed, t.out, t.ending = tcpDropped, errno, nil, false
 	s.cantSend, s.cantReceive = true, true
+	s.tell(true, true)
 	p.socketChanged(s)
 }
 
@@ -370,6 +374,7 @@ func (p *Process) tcpAbort(s *socket) {
 func (p *Process) tcpEnds(s *socket) {
 	t := s.tcp
 	s.cantSend, t.ending, t.first = true, true, !s.cantReceive
+	s.tell(false, true)
 	p.tcpFlush(s)
 }
 
@@ -389,9 +394,12 @@ func (p *Process) tcpFlush(s *socket) {
 		}
 		n := min(room, len(t.out))
 		peer.data = append(peer.data, t.out[:n]...)
+		peer.tell(true, false) // more has come to the one
+		s.tell(false, true)    // and the other has room again: its own write tells it so, as measured
 		t.out = t.out[n:]
 	}
 	if len(t.out) == 0 && t.ending && !peer.cantReceive {
+		peer.tell(true, false)
 		if peer.cantReceive = true; !t.first {
 			t.state = tcpDropped
 			peer.tcp.waits = p.m.clock.now().Add(tcpLingers)

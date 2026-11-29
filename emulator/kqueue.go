@@ -40,6 +40,7 @@ type knote struct {
 	period   time.Duration // how far apart, and
 	once     bool          // whether it is due only once, which it then was
 	seen     uint64        // of a pipe watched for what is new: how much had happened to it when last told
+	fresh    bool          // and that it was just watched, or watched again: what is ready then is told, as measured
 	never    bool          // nothing here says when it happens (see sysKevent)
 	version  uint32        // of a watched process: which of its programs it was when last looked at
 }
@@ -189,6 +190,10 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
 			p.armNote(n)
 		}
+	case filterRead, filterWrite:
+		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
+			n.fresh = true
+		}
 	}
 	return 0
 }
@@ -217,7 +222,7 @@ func (p *Process) newNote(n *knote) int64 {
 			if _, _, _, applies := f.filtered(c.filter, c); !applies {
 				n.never = true
 			} else {
-				n.seen = f.changes()
+				n.fresh = true
 			}
 		}
 	case filterProc:
@@ -289,13 +294,18 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 				break
 			}
 			data, ended, least, _ := f.filtered(n.event.filter, n.event)
+			// One watched for what is new is told when it is first watched and when
+			// something has since happened that could make it ready; what happened while
+			// it was not ready is not told later, as measured.
+			told := f.told(n.event.filter)
+			fresh := n.fresh || n.seen != told
+			n.fresh, n.seen = false, told
 			if event.data = data; !ended && data < least {
 				continue
 			}
-			if edge && n.seen == f.changes() {
+			if edge && !fresh {
 				continue // nothing new
 			}
-			n.seen = f.changes()
 			if ended {
 				event.flags |= evEOF
 				event.fflags |= f.wrong()

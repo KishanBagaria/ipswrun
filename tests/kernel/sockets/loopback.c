@@ -143,6 +143,19 @@ static const char *seen(int s, int filter) {
 	return t;
 }
 
+// news is how many events a kqueue has, waiting for one for as long as it is told to, and
+// whether the first is the end.
+static const char *news(int kq, int wait) {
+	static char text[4][32];
+	static int next;
+	char *t = text[next++ % 4];
+	struct kevent o[2];
+	struct timespec limit = {wait, 0};
+	int r = kevent(kq, NULL, 0, o, 2, &limit);
+	snprintf(t, 32, "%d%s", r, r > 0 && o[0].flags & EV_EOF ? " and the end" : "");
+	return t;
+}
+
 // more is what a connection does when an end of it is closed, sends no more or is reset, what
 // a socket whose connection was refused is, and what ports stay taken.
 static void more(void) {
@@ -493,6 +506,26 @@ static void more(void) {
 	int how;
 	waitpid(writer, &how, 0);
 	printf("a process waiting to write 4 MB, when the other closes with what came of it unread, ends by the signal %d\n", WIFSIGNALED(how) ? WTERMSIG(how) : -WEXITSTATUS(how));
+
+	// A kqueue told only what is new: what is ready when the watch is made, and then what
+	// comes, and that there is room again once what the socket wrote has gone over.
+	connection();
+	int towrite = kqueue(), toread = kqueue();
+	struct kevent watch;
+	EV_SET(&watch, near, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	kevent(towrite, &watch, 1, NULL, 0, NULL);
+	EV_SET(&watch, near, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	kevent(toread, &watch, 1, NULL, 0, NULL);
+	printf("a kqueue told only what is new of a connected socket, to write: %s; again: %s; to read: %s", news(towrite, 5), news(towrite, 0), news(toread, 0));
+	write(near, "x", 1);
+	printf("; it writes 1, to write: %s", news(towrite, 5));
+	write(served, "abc", 3);
+	printf("; 3 written to it, to read: %s; again: %s", news(toread, 5), news(toread, 0));
+	read(near, buf, 1);
+	printf("; 1 of them read: %s", news(toread, 0));
+	close(served);
+	printf("; the other closed with 1 unread, to read: %s, to write: %s\n", news(toread, 5), news(towrite, 5));
+	close(near), close(towrite), close(toread);
 
 	// Ends that were never accepted.
 	near = socket(AF_INET, SOCK_STREAM, 0);

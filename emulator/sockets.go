@@ -65,8 +65,11 @@ type socket struct {
 	rights []*rights
 	// datagram, of a datagram socket, is what it has that a stream socket has not (see
 	// datagrams.go).
-	datagram  *datagrams
-	tcp       *tcp // of a TCP socket (see tcp.go), which answers for itself in everything
+	datagram *datagrams
+	tcp      *tcp // of a TCP socket (see tcp.go), which answers for itself in everything
+	// told is how often something has happened that a kqueue watching for what is new is
+	// told of: to read, and to write (see fd.told).
+	told      [2]uint64
 	lone      bool
 	name      []byte
 	bound     bool // the name is its own, and not that of the one that accepted it
@@ -225,6 +228,17 @@ func sysSocketpair(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// tell notes that something has happened to a socket that a kqueue watching it for what is
+// new is told of, to read or to write. As measured of a pair of the local domain: to read,
+// what the other sent arriving and the other sending no more or closing, and not a read or a
+// write of its own; to write, the other reading what it sent or closing, and not a write of
+// its own. From the source, not measured: to write, its own saying it sends no more, and its
+// being connected.
+func (s *socket) tell(read, write bool) {
+	s.told[0] += uint64(truth(read))
+	s.told[1] += uint64(truth(write))
+}
+
 func (p *Process) socketChanged(s *socket) {
 	s.pair.changes++
 	p.m.streamChanged(s.pair.id)
@@ -253,10 +267,12 @@ func (p *Process) socketClosed(f *fd) {
 	s.rights = nil
 	s.cantSend, s.cantReceive = true, true
 	s.peer.cantSend, s.peer.cantReceive = true, true
+	s.peer.tell(true, true)
 	// Those who connected to one that listened and were never accepted have nobody now.
 	for _, end := range s.pending {
 		end.cantSend, end.cantReceive = true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
+		end.peer.tell(true, true)
 		p.socketChanged(end)
 	}
 	s.pending, s.listening = nil, false
@@ -353,6 +369,7 @@ func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 			return int64(n), true
 		}
 		s.data = s.data[n:]
+		s.peer.tell(false, true)
 		if with != nil {
 			s.rights = s.rights[1:]
 			p.takeRights(op, with)
@@ -476,6 +493,7 @@ func (p *Process) trySend(op *pipeOp) (int64, bool) {
 		}
 		n := min(space, len(op.data))
 		s.peer.data = append(s.peer.data, op.data[:n]...)
+		s.peer.tell(true, false)
 		op.data, op.done = op.data[n:], op.done+int64(n)
 		p.socketChanged(s)
 		if s.cantSend { // whoever that woke has closed the other
@@ -646,6 +664,8 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	}
 	s.cantSend, s.peer.cantReceive = true, true
+	s.tell(false, true)
+	s.peer.tell(true, false)
 	p.socketChanged(s)
 	return 0
 }
