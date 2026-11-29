@@ -74,6 +74,31 @@ var darwinErrno = map[syscall.Errno]int64{
 	syscall.ENOTSUP: eNOTSUP, syscall.ENOBUFS: 55, syscall.ETIMEDOUT: 60, syscall.ESTALE: 70, syscall.EDQUOT: 69,
 }
 
+// socketErrno is what Linux says went wrong with a socket of the Internet's, by what it
+// means, as the number a Mac has for it.
+var socketErrno = map[syscall.Errno]int64{
+	syscall.EPERM: 1, syscall.EINTR: eINTR, syscall.EACCES: eACCES, syscall.EINVAL: eINVAL, syscall.EPIPE: ePIPE,
+	syscall.EADDRINUSE: eADDRINUSE, syscall.EADDRNOTAVAIL: eADDRNOTAVAIL, syscall.ENETDOWN: 50, syscall.ENETUNREACH: 51,
+	syscall.ENETRESET: 52, syscall.ECONNABORTED: eCONNABORTED, syscall.ECONNRESET: eCONNRESET, syscall.ENOBUFS: 55,
+	syscall.ENOTCONN: eNOTCONN, syscall.ETIMEDOUT: eTIMEDOUT, syscall.ECONNREFUSED: eCONNREFUSED, syscall.EHOSTDOWN: 64,
+	syscall.EHOSTUNREACH: eHOSTUNREACH, syscall.EAFNOSUPPORT: eAFNOSUPPORT,
+}
+
+// hostSocketErrno is what the host's kernel says went wrong with a socket as a Mac says it.
+// False for what there is no word of here.
+func hostSocketErrno(errno syscall.Errno) (int64, bool) {
+	said, ok := socketErrno[errno]
+	return said, ok
+}
+
+// hostKeepIdle is the host's option for after how long a connection that is quiet is asked
+// whether the other is still there.
+const hostKeepIdle = unix.TCP_KEEPIDLE
+
+// hostConnectTime tells a socket of the host's for how many seconds at most a connection may be
+// on its way, which Linux has no option for that gives up as a Mac's kernel does: false.
+func hostConnectTime(fd, seconds int) bool { return false }
+
 func guestErrno(errno syscall.Errno) int64 {
 	if mapped, ok := darwinErrno[errno]; ok {
 		return mapped

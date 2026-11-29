@@ -1,0 +1,147 @@
+a connection that waits
+  told to send at once: done
+  told to ask whether the other is there: done
+  connect: done
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: done, 16 bytes, of length 16 and family 2, at the server's address 1 and port 1
+  what went wrong: done, nothing
+  connect again: Socket is already connected
+  send: done
+  receive: 5 bytes, "hello"
+  poll: 1, to write
+  to send no more: done
+  receive: the end
+  poll: 1, to read hung up
+  kqueue: 2, to read at its end, to write at its end
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: Invalid argument
+  close: done
+a connection that does not wait
+  connect: Operation now in progress
+  poll for writing: 1, to write
+  what went wrong: done, nothing
+  connect again: Socket is already connected
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: done, 16 bytes, of length 16 and family 2, at the server's address 1 and port 1
+  send: done
+  receive: 5 bytes, "hello"
+  receive again: Resource temporarily unavailable
+a connection that does not wait, to where nothing answers
+  connect: Operation now in progress
+  poll: 0,
+  kqueue: 0
+  what went wrong: done, nothing
+  connect again: Operation already in progress
+  connect elsewhere: Operation already in progress
+  send: Socket is not connected
+  receive: Resource temporarily unavailable
+  its own name: done, with an address 1 and a port 1
+  the other's name: Socket is not connected
+  to send no more: done
+  close: done
+a connection that waits, to where nothing answers, until a signal
+  told to wait no longer than a while to send: done
+  connect: Interrupted system call, after its own time 0 and at the signal 1
+  what went wrong: done, nothing
+  connect again: Socket is already connected
+  send: Socket is not connected
+a connection that waits, to where nothing answers, for as long as it was told
+  how long a connection may take: done, 0
+  told -1: Invalid argument, and then 0
+  told 75: done, and then 75
+  told 0: done, and then 0
+  told 100000: done, and then 100000
+  told 1: done, and then 1
+  connect: Operation timed out, after about that long 1
+  what went wrong: done, nothing
+  poll: 1, to read hung up
+  kqueue: 2, to read at its end, to write at its end
+  connect again: Socket is already connected
+  send: Broken pipe
+  receive: the end
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: Invalid argument
+  to send no more: Socket is not connected
+a connection that does not wait, to where nothing answers, for as long as it was told
+  told 1: done
+  connect: Operation now in progress
+  poll for writing: 1, hung up
+  poll: 1, to read hung up
+  kqueue: 2, to read at its end with something wrong, to write at its end with something wrong
+  what went wrong: done, Operation timed out
+  what went wrong: done, nothing
+  connect again: Socket is already connected
+  send: Broken pipe
+  receive: the end
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: Invalid argument
+a connection of the newer domain to where there is no way
+  connect: No route to host
+  what went wrong: done, nothing
+  its own name: done, with a port 1
+  poll: 0,
+  send: Socket is not connected
+  connect again: No route to host
+  connect of one that does not wait: No route to host
+  what went wrong: done, nothing
+much sent to one that reads slowly
+  a write of 750000 bytes: 750000
+  the rest without waiting: 1500000 bytes in all, told to wait at least once 1
+  what the server made of it: 37 bytes, "1500000 bytes that come to 2622405460"
+  which is right: 2622405460
+  receive: the end
+much sent by the server, read slowly
+  read: 1500000 bytes, right 1, and then the end
+  poll: 1, to read hung up
+the server closes
+  poll: 1, to read hung up
+  kqueue: 2, to read at its end, to write
+  receive: 3 bytes, "bye"
+  receive: the end
+  poll: 1, to read hung up
+  send: done
+  send again: Broken pipe
+  what went wrong: done, Connection reset by peer
+  what went wrong: done, nothing
+  receive: the end
+  poll: 1, to read hung up
+the server closes, and what went wrong is not asked for
+  receive: 3 bytes, "bye"
+  send: done
+  send again: Broken pipe
+  receive: Connection reset by peer
+  receive: the end
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: Invalid argument
+the server resets
+  poll: 1, to read hung up
+  kqueue: 2, to read at its end with something wrong, to write at its end with something wrong
+  receive: Connection reset by peer
+  receive: the end
+  send: Broken pipe
+  what went wrong: done, nothing
+  its own name: done, 16 bytes, of length 16 and family 2, at the server's address 1, with a port 1
+  the other's name: Invalid argument
+the server resets one that waits to receive
+  receive: Connection reset by peer
+to send no more, and then read the rest
+  a write of 100000 bytes: 100000
+  to send no more: done
+  send: Broken pipe
+  read: "100000 bytes and then the end; " and 200000 bytes, right 1, and then the end
+closed with something unread
+  close: done
+  what the server had of it: 41 bytes, "0 bytes and then Connection reset by peer"
+closed with nothing unread
+  send: done
+  close: done
+  what the server had of it: 24 bytes, "3 bytes and then the end"
+closed and told to linger for no time
+  told so: done
+  send: done
+  close: done
+  what the server had of it: 41 bytes, "3 bytes and then Connection reset by peer"
+much sent, and closed at once
+  a write of 1500000 bytes: 1500000
+  close: done
+  what the server had of it: 30 bytes, "1500000 bytes and then the end"

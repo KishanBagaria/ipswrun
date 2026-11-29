@@ -63,6 +63,20 @@ func uptimeNanos() uint64 { return host.uptimeNsec(clockUptimeRaw) }
 // The host is the guest's own kind of system: its errno numbers and lseek's whence are the guest's.
 func guestErrno(errno syscall.Errno) int64 { return int64(errno) }
 
+// hostSocketErrno is what the host's kernel says went wrong with a socket as a Mac says it:
+// it is one.
+func hostSocketErrno(errno syscall.Errno) (int64, bool) { return int64(errno), true }
+
+// hostKeepIdle is the host's option for after how long a connection that is quiet is asked
+// whether the other is still there.
+const hostKeepIdle = syscall.TCP_KEEPALIVE
+
+// hostConnectTime tells a socket of the host's for how many seconds at most a connection may be
+// on its way (TCP_CONNECTIONTIMEOUT). False if the host cannot be told.
+func hostConnectTime(fd, seconds int) bool {
+	return syscall.SetsockoptInt(fd, syscall.IPPROTO_TCP, 0x20, seconds) == nil
+}
+
 func hostWhence(whence int) int { return whence }
 
 func mtimeSeconds(st *syscall.Stat_t) int64 { return st.Mtimespec.Sec }

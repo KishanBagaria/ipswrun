@@ -277,6 +277,9 @@ type Config struct {
 	// Survey answers a system call or Mach trap nothing implements with an error (ENOSYS,
 	// KERN_INVALID_ARGUMENT) instead of stopping the run, so that one run finds them all.
 	Survey bool
+	// Network lets a guest connect beyond the machine, by sockets of the host's (see
+	// outbound.go). Without it a connection to any address but the machine's own stops the run.
+	Network bool
 }
 
 // Process is one emulated process.

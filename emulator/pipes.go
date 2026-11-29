@@ -69,6 +69,7 @@ type pipeOp struct {
 	// Of an accept: that it is one, and where the address of who connected is wanted.
 	accepting       bool
 	address, length uint64
+	connecting      bool // of a connect beyond the machine, which waits for the host (see outbound.go)
 	// Of a named pipe being opened (see fifos.go): that it waits for the other end, and the
 	// descriptor it will be.
 	opening bool
@@ -311,6 +312,8 @@ func (m *Machine) streamChanged(id uint64) {
 				try = owner.tryTerminal
 			case op.f.kind == socketFD && op.accepting:
 				try = owner.tryAccept
+			case op.f.kind == socketFD && op.connecting:
+				try = owner.tryConnect
 			case op.f.kind == socketFD && op.sending:
 				try = owner.trySend
 			case op.f.kind == socketFD:

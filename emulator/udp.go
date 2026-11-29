@@ -334,7 +334,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 		case family != domainInternet:
 			return stop("with an address that says another family of itself")
 		case where == toElse:
-			return stop("to an address beyond this machine: there is no network")
+			return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
 		case where == toAny && what != "connect": // a Mac said there was no way there, which is its network's to say
 			return stop("to no address")
 		case port == 0 && what != "connect":
@@ -355,7 +355,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 	case family != domainSix:
 		return stop("with an address that says another family of itself")
 	case where == toElse:
-		return stop("to an address beyond this machine: there is no network")
+		return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
 	case where == toAny && what != "connect":
 		return stop("to no address")
 	case where == toMapped && u.only:

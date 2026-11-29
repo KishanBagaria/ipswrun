@@ -10,8 +10,8 @@ import (
 // them each way: what is sent into one waits to be received from the other. A receiver with
 // nothing to receive waits for a sender, and a sender with no room for a receiver, as with a
 // pipe, and either can say that it will send no more. What a Mac's kernel does was measured with
-// tests/kernel/sockets/socketpair.c, for a pair of stream sockets of the local domain. There is no other
-// socket here: no datagrams, no names to connect to, no network.
+// tests/kernel/sockets/socketpair.c, for a pair of stream sockets of the local domain. The other
+// kinds of socket are in localsockets.go, datagrams.go, tcp.go, udp.go and control.go.
 
 const (
 	socketSize  = 8192 // what waits to be received at most (SO_SNDBUF and SO_RCVBUF)
@@ -134,9 +134,10 @@ const (
 	ioctlNonblocking = 0x8004667e // FIONBIO
 )
 
-// sysSocket is socket(domain, type, protocol). There is no network here, and a socket of the
-// network or of the local domain's names is refused (EACCES), which a program takes as a machine
-// that lets it reach nobody. The kernel's own socket is another matter: on one of the system's
+// sysSocket is socket(domain, type, protocol). The network is the machine itself, but for TCP in
+// a run that was given more (see outbound.go), and a socket of a kind that is not here is
+// refused (EACCES), which a program takes as a machine that lets it reach nobody. The kernel's
+// own socket is another matter: on one of the system's
 // domain, raw, of the events protocol, the kernel tells a program what happens to the machine (a
 // network interface coming up, a volume mounted), and configd, which opens one as it starts, has
 // no way on without it. It is given as measured on macOS 27.2.1 (tests/kernel/sockets/kernevents.c): a
@@ -151,7 +152,7 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return p.localSocket(false)
 	case domain == domainLocal && kind == socketDatagram && protocol == 0:
 		return p.localSocket(true)
-	case domain == domainInternet && kind == socketStream && (protocol == 0 || protocol == levelTCP): // TCP, which reaches this machine only (see tcp.go)
+	case domain == domainInternet && kind == socketStream && (protocol == 0 || protocol == levelTCP): // TCP (see tcp.go)
 		return p.tcpSocket(false)
 	case domain == domainSix && kind == socketStream && (protocol == 0 || protocol == levelTCP): // and by the newer domain, to ::1
 		return p.tcpSocket(true)
@@ -274,6 +275,9 @@ func (s *socket) tell(read, write bool) {
 func (p *Process) socketChanged(s *socket) {
 	s.pair.changes++
 	p.m.streamChanged(s.pair.id)
+	if s.tcp != nil && s.tcp.host != nil { // what has become due for the host's socket (see outbound.go)
+		s.tcp.host.settle()
+	}
 }
 
 // socketClosed is the last descriptor of a socket closing: what waited in it to be received is
@@ -1021,6 +1025,9 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 	}
 	if f.sock.udp != nil {
 		return p.socketName(a, f.sock.udp.name())
+	}
+	if t := f.sock.tcp; t != nil && t.local != nil { // as the host says it, of one that has tried to connect beyond the machine
+		return p.socketName(a, t.local)
 	}
 	if t := f.sock.tcp; t != nil { // one with no name yet is nowhere, as measured
 		return p.socketName(a, t.named(t.port, t.any || t.port == 0, p.m.tcpOver(t)))

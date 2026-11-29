@@ -98,6 +98,13 @@ type Machine struct {
 	clock               *clock
 	deadline            time.Time // of the run, as every time here by the machine's clock
 	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for
+	// What the host does for connections beyond the machine (see outbound.go): its sockets
+	// that are open, what goroutines that wait on them post for the machine to do, and what is
+	// closed when the run is over.
+	hosts   map[*outbound]bool
+	events  chan func()
+	quit    chan struct{}
+	quitted bool
 }
 
 // Guest is one program to run as a process.
@@ -203,6 +210,7 @@ func (m *Machine) Processes() []*Process { return m.procs }
 // Close releases every process, the memory they shared, and the mount roots.
 func (m *Machine) Close() {
 	vmReport()
+	m.hostClose()
 	for _, p := range append(m.procs, m.replaced...) {
 		p.Close()
 	}
@@ -345,6 +353,7 @@ func (m *Machine) schedule() bool {
 	m.running.yield = false
 	main := m.procs[0]
 	for {
+		m.hostEvents() // what the host has brought meanwhile
 		// What a system call left to be done. The thread that made it has not given up its
 		// turn for that: it goes on, as a parent does before the child it started first runs.
 		did := len(m.deferred) > 0
@@ -395,13 +404,30 @@ func (m *Machine) schedule() bool {
 		if len(m.deferred) > 0 {
 			continue // what serving the processes left to be done, such as the end of one a timer's signal ended
 		}
-		if main.exited && (!live || !now.Before(m.settling)) {
+		// What a guest sent beyond the machine and the host has not taken yet is waited for, for
+		// as long as the daemons are, as a kernel goes on sending what a program that exited
+		// had sent.
+		owed := main.exited && now.Before(m.settling) && m.hostOwes()
+		if main.exited && (!live || !now.Before(m.settling)) && !owed {
 			return false
 		}
 		if p, t := m.next(); t != nil {
 			p.switchTo(t)
 			m.running = p
 			return true
+		}
+		// A thread that waits for what the host may yet bring from beyond the machine is not
+		// one that nothing can wake: the host is waited for, until a thread's time is up or
+		// the run's.
+		if owed || !main.exited && m.hostLive() {
+			limit := earlier(until, m.deadline)
+			if main.exited {
+				limit = earlier(limit, m.settling)
+			}
+			if !m.hostWait(limit) && !main.exited && !m.clock.now().Before(m.deadline) {
+				stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
+			}
+			continue
 		}
 		switch {
 		case main.exited && (until.IsZero() || until.After(m.settling)):
@@ -415,7 +441,7 @@ func (m *Machine) schedule() bool {
 		case !until.Before(m.deadline):
 			stopKind(StopTimeout, "timed out with every thread waiting")
 		}
-		time.Sleep(until.Sub(m.clock.now()))
+		m.hostWait(until) // or for what the host brings sooner
 	}
 }
 

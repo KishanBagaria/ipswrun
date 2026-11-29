@@ -528,7 +528,8 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	again := p.sigactions[sig].flags&saRestart != 0
 	switch t.kind {
 	case waitPipe:
-		again = again && t.pipeOp != nil && t.pipeOp.done == 0
+		// A connect beyond the machine is not made again, as measured.
+		again = again && t.pipeOp != nil && t.pipeOp.done == 0 && !t.pipeOp.connecting
 		if t.pipeOp != nil && t.pipeOp.done > 0 { // what went in before the signal is the call's answer
 			t.answer = &result{x0: uint64(t.pipeOp.done)}
 			again = false

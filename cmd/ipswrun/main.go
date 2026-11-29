@@ -412,6 +412,7 @@ type runOptions struct {
 	Daemons                []emulator.Guest
 	Mounts                 []emulator.Mount // the host side may contain {build} and {version}
 	Stream, Trace, Missing bool
+	Network                bool
 	OnDemand               []string
 	NoData, Root           bool
 	Timeout                float64
@@ -482,7 +483,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	}
 	status.set(label+out.name, stats, stream)
 	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
-		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
+		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr)})
 	status.stop()
 	pages := 0
@@ -897,6 +898,7 @@ releases of iOS for it.`)
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
 	timeout := flag.Float64("timeout", 900, "seconds the guest may run on each release, counted from when it starts (opening the image and fetching its pages are not counted)")
 	trace := flag.Bool("trace", false, "print every emulated system call")
+	network := flag.Bool("network", false, "let the guests make TCP connections beyond the emulated machine, by sockets of this computer's: without it a connection to any address but the machine's own (127.0.0.1, ::1) stops the run")
 	missing := flag.Bool("missing", false, "answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all when the guest ends")
 	bisect := flag.Bool("bisect", false, "binary-search the selected releases for where the guest's output or exit status changed")
 	jobs := flag.Int("jobs", 1, "releases to run at once when running several")
@@ -1046,7 +1048,7 @@ releases of iOS for it.`)
 		}
 	}
 	o := &options{runOptions: runOptions{Backend: backend, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
-		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, OnDemand: onDemand, Root: *root, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
 }

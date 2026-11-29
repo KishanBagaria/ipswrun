@@ -12,7 +12,7 @@ import (
 // them (unp_bind, unp_connect and unp_listen in bsd/kern/uipc_usrreq.c; solisten and sonewconn
 // in uipc_socket.c and uipc_socket2.c) and as measured on macOS 27.2.1 (tests/kernel/sockets/localsock.c).
 // Stream sockets only: a datagram socket, and a socket of any other domain but the system's
-// one for events, is refused as before, there being no network. The name is a file of the
+// one for events, is not of this file. The name is a file of the
 // host's under the home or a mount that the machine knows to be a socket, as a named pipe's
 // is (see sysMkfifo).
 

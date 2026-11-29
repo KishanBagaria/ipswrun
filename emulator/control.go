@@ -124,8 +124,8 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 // the interface 1, directly, with the label and the precedence a Mac gives each, and with how
 // often a connection there was tried and made (two for each made, as measured) and the least
 // time one took, which is 0 until one was made and 32 after, on the two machines measured.
-// Any other destination stops: there is no network, and what a Mac with none answers was not
-// measured.
+// Any other destination stops: from which of the host's addresses it would be reached, for a
+// run that was given the network (see outbound.go), is not built.
 func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 	c := f.sock.control
 	switch {
@@ -170,7 +170,7 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 	case family != domainInternet && family != 30:
 		return -eINVAL
 	default:
-		p.controlStops(f.sock, "a request about a destination that is not this machine's (there is no network)", nil)
+		p.controlStops(f.sock, "a request about a destination that is not this machine's, which is not built: from which address it would be reached is the host's to say", nil)
 		return -eNOSYS
 	}
 	const reached = 0x60 // NETSRC_FLAG_ROUTEABLE | NETSRC_FLAG_DIRECT
