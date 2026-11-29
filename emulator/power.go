@@ -60,6 +60,73 @@ func (powerRoot) found(p *Process) migReply {
 	return migPort(p.sendRight(p.m.ioPower))
 }
 
+// powerProperties returns the boot-time properties initialized by XNU IOPMrootDomain::start()
+// (iokit/Kernel/IOPMrootDomain.cpp) together with properties set via io_registry_entry_set_properties.
+// Hardware-dependent state not present on an emulated machine (battery, wake reason, lid) is omitted.
+func (p *Process) powerProperties() []powerProp {
+	defaults := []powerProp{
+		{"IOUserClientClass", "RootDomainUserClient"},
+		{"IOSleepSupported", true},
+		{"IOPMUserIsActive", true},
+		{"System Capabilities", uint64(0x0f)}, // kIOPMSystemCapabilityCPU|Graphics|Audio|Network
+		{"Supported Features", powerEmptyDict{}},
+		{"SystemPowerProfileOverrideDict", powerEmptyDict{}},
+		{"System Shutdown", false},
+	}
+	seen := map[string]int{}
+	props := make([]powerProp, 0, len(defaults)+len(p.m.powerPropOrder))
+	for _, prop := range defaults {
+		seen[prop.name] = len(props)
+		props = append(props, prop)
+	}
+	for _, name := range p.m.powerPropOrder {
+		val := p.m.powerProps[name]
+		if idx, ok := seen[name]; ok {
+			props[idx].val = val
+		} else {
+			seen[name] = len(props)
+			props = append(props, powerProp{name, val})
+		}
+	}
+	return props
+}
+
+type powerEmptyDict struct{}
+type powerProp struct {
+	name string
+	val  any
+}
+
+func serializePowerVal(v any, last bool) []byte {
+	var flag uint32
+	if last {
+		flag = ioLast
+	}
+	switch x := v.(type) {
+	case bool:
+		return le32(flag | ioBooleanType<<24 | uint32(truth(x)))
+	case uint64:
+		return append(le32(flag|ioNumberType<<24|64), le64(x)...)
+	case string:
+		return append(le32(flag|ioStringType<<24|uint32(len(x))), xpcPadded([]byte(x))...)
+	case []byte:
+		return serializedData(x, last)
+	case powerEmptyDict:
+		return le32(flag | ioDictionaryType<<24)
+	}
+	return nil
+}
+
+func serializePowerDict(props []powerProp) []byte {
+	out := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|uint32(len(props)))
+	for i, prop := range props {
+		out = append(out, le32(ioSymbolType<<24|uint32(len(prop.name)+1))...)
+		out = xpcPadded(append(out, str(prop.name)...))
+		out = append(out, serializePowerVal(prop.val, i == len(props)-1)...)
+	}
+	return out
+}
+
 func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
@@ -78,20 +145,25 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migReply{}, false
 		}
 		set := p.read(le.Uint64(body[28:]), uint64(min(le.Uint32(body[40:]), 4096)))
-		// A dictionary of one thing, written the kernel's own short way: its name and what it
-		// is. Two are taken, which powerd sets as it starts: how far the time zone is from
-		// UTC, a number; and that the system is not shutting down, which is so.
-		const (
-			zone     = "\xd3\x00\x00\x00\x01\x00\x00\x81\x16\x00\x00\x08TimeZoneOffsetSeconds\x00\x00\x00"
-			shutdown = "\xd3\x00\x00\x00\x01\x00\x00\x81\x10\x00\x00\x08System Shutdown\x00\x00\x00\x00\x8b" // and no: a yes ends in a one before the \x8b
-		)
-		switch {
-		case len(set) == len(zone)+12 && string(set[:len(zone)]) == zone && le.Uint32(set[len(zone):])&^0x7f == 0x84000000:
-			p.m.zoneOffset = int64(le.Uint64(set[len(zone)+4:]))
-		case string(set) == shutdown:
-		default:
-			p.note("  a setting of the system's power that is not answered: %q", set)
+		dict, ok := ioDictionary(set)
+		if !ok {
+			p.note("  a setting of the system's power that could not be parsed: %q", set)
 			return migReply{}, false
+		}
+		if p.m.powerProps == nil {
+			p.m.powerProps = map[string]any{}
+		}
+		for k, v := range dict {
+			if k == "TimeZoneOffsetSeconds" {
+				if n, ok := v.(uint64); ok {
+					p.m.zoneOffset = int64(n)
+					p.m.zoneOffsetSet = true
+				}
+			}
+			if _, exists := p.m.powerProps[k]; !exists {
+				p.m.powerPropOrder = append(p.m.powerPropOrder, k)
+			}
+			p.m.powerProps[k] = v
 		}
 		return migData(le32(0)), true
 	case 2800: // io_object_get_class
@@ -120,6 +192,12 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		case plane == dtPlane:
 			return migData(le32(0)), true
 		}
+	case 2888: // io_registry_entry_get_properties_bin_buf
+		buf, room := r.u64(), r.u64()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return p.migSerialized(serializePowerDict(p.powerProperties()), buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
 		_, name := r.text(), r.text()
 		options := r.u32()
@@ -132,10 +210,15 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migReply{}, false
 		}
 		if slices.Contains(powerAbsent, name) {
+			if v, ok := p.m.powerProps[name]; ok {
+				return p.migSerialized(append(le32(ioSerializeMagic), serializePowerVal(v, true)...), buf, room), true
+			}
 			return migCode(ioReturnNotFound), true
 		}
-		if slices.Contains(powerEmpty, name) {
-			return p.migSerialized(le32(ioSerializeMagic, ioLast|ioDictionaryType<<24), buf, room), true
+		for _, prop := range p.powerProperties() {
+			if prop.name == name {
+				return p.migSerialized(append(le32(ioSerializeMagic), serializePowerVal(prop.val, true)...), buf, room), true
+			}
 		}
 		if (name == "AppleClamshellState" || name == "AppleClamshellCausesSleep") && p.m.lidless() {
 			// Whether the lid is shut, and whether shutting it sleeps the machine: the kernel's
@@ -199,10 +282,71 @@ type powerConnection struct{}
 func (powerConnection) released() {}
 
 func (powerConnection) request(p *Process, id uint32, body []byte) (migReply, bool) {
-	if id == 2816 { // io_service_close
+	switch id {
+	case 2816: // io_service_close
 		return migCode(0), true
+	case 2865: // io_connect_method (RootDomainUserClient::externalMethod)
+		r := ioReader{data: body, at: 32}
+		sel := r.u32()
+		nScalar := min(r.u32(), ioScalarMax)
+		scalars := make([]uint64, nScalar)
+		for i := range scalars {
+			scalars[i] = r.u64()
+		}
+		_ = r.bytes(int(r.u32()))
+		_, _ = r.u64(), r.u64()
+		_, scalarRoom := r.u32(), r.u32()
+		_, _ = r.u64(), r.u64()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		p.note("  RootDomainUserClient externalMethod selector=%d scalars=%v scalarRoom=%d", sel, scalars, scalarRoom)
+		switch sel {
+		case 0: // kPMSetAggressiveness(type, value) -> [0] = kIOReturnSuccess
+			if len(scalars) != 2 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if p.m.powerAggressiveness == nil {
+				p.m.powerAggressiveness = map[uint32]uint32{}
+			}
+			p.m.powerAggressiveness[uint32(scalars[0])] = uint32(scalars[1])
+			return ioConnectReply(0, []uint64{0}, scalarRoom), true
+		case 1: // kPMGetAggressiveness(type) -> [0] = value
+			if len(scalars) != 1 {
+				return migCode(ioReturnBadArgument), true
+			}
+			val := uint64(p.m.powerAggressiveness[uint32(scalars[0])])
+			return ioConnectReply(0, []uint64{val}, scalarRoom), true
+		case 9: // kPMSetUserAssertionLevels(levels)
+			if len(scalars) != 1 {
+				return migCode(ioReturnBadArgument), true
+			}
+			return ioConnectReply(0, nil, scalarRoom), true
+		case 10: // kPMActivityTickle
+			return ioConnectReply(0, nil, scalarRoom), true
+		case 12: // kPMGetSystemSleepType -> [0] = kIOPMSleepTypeNormalSleep (2), [1] = 0
+			return ioConnectReply(0, []uint64{2, 0}, scalarRoom), true
+		case 13: // kPMSleepWakeWatchdogEnable (root only, 0 scalars in/out, XNU RootDomainUserClient.cpp)
+			if p.uid != 0 {
+				return migCode(0xe00002e2), true // kIOReturnNotPrivileged
+			}
+			return ioConnectReply(0, nil, scalarRoom), true
+		}
+		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
+		return migReply{}, false
 	}
 	return migReply{}, false
+}
+
+func ioConnectReply(code uint32, scalars []uint64, scalarRoom uint32) migReply {
+	if code != 0 {
+		return migCode(code)
+	}
+	if uint32(len(scalars)) > scalarRoom {
+		scalars = scalars[:scalarRoom]
+	}
+	out := append(le32(0, uint32(len(scalars))), le64(scalars...)...)
+	return migData(append(out, le64(0)...))
 }
 
 // lidless says whether the device is a Mac of a kind that has no lid: a Mac mini, an iMac or a

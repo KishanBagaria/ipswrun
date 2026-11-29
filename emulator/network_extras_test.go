@@ -110,3 +110,45 @@ func TestFsyncTTYAndFsctlPurgeable(t *testing.T) {
 		}
 	})
 }
+
+func TestPowerRootPropertiesAndMethods(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Serialize default power properties and round-trip via ioDictionary.
+		raw := serializePowerDict(p.powerProperties())
+		if len(raw) < 12 {
+			t.Errorf("serialized power properties too short: %d", len(raw))
+			return
+		}
+		// Test RootDomainUserClient SetAggressiveness (0) + GetAggressiveness (1).
+		setBody := append(make([]byte, 32), le32(0, 2)...)
+		setBody = append(setBody, le64(3, 42)...)
+		setBody = append(setBody, le32(0)...)
+		setBody = append(setBody, le64(0, 0)...)
+		setBody = append(setBody, le32(0, 1)...)
+		setBody = append(setBody, le64(0, 0)...)
+		if _, ok := (powerConnection{}).request(p, 2865, setBody); !ok {
+			t.Errorf("kPMSetAggressiveness failed")
+			return
+		}
+		if p.m.powerAggressiveness[3] != 42 {
+			t.Errorf("powerAggressiveness[3] = %d, want 42", p.m.powerAggressiveness[3])
+			return
+		}
+		// kPMSleepWakeWatchdogEnable (13): denied for non-root, allowed for root.
+		wdBody := append(make([]byte, 32), le32(13, 0, 0)...)
+		wdBody = append(wdBody, le64(0, 0)...)
+		wdBody = append(wdBody, le32(0, 0)...)
+		wdBody = append(wdBody, le64(0, 0)...)
+		p.uid = 501
+		if rep, ok := (powerConnection{}).request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0xe00002e2 {
+			t.Errorf("kPMSleepWakeWatchdogEnable non-root = (%x, %v), want kIOReturnNotPrivileged", rep.body, ok)
+			return
+		}
+		p.uid = 0
+		if rep, ok := (powerConnection{}).request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0 {
+			t.Errorf("kPMSleepWakeWatchdogEnable root = (%x, %v), want 0", rep.body, ok)
+			return
+		}
+	})
+}

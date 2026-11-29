@@ -371,6 +371,8 @@ func ioDictionary(data []byte) (map[string]any, bool) {
 			return r.u64(), !r.failed
 		case ioBooleanType:
 			return length != 0, !r.failed
+		case ioSerializeData:
+			return append([]byte(nil), r.bytes(length)...), !r.failed
 		}
 		return nil, false
 	}
