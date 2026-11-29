@@ -134,7 +134,16 @@ func (p *Process) getClass(f *fd, a []uint64) int64 {
 	if f.kind == dirFD && f.path == dataMount { // the data volume's own directory
 		return 0
 	}
-	p.unimplemented("fcntl request 63 of this kind of descriptor", a)
+	// The release's own files that are no file of the system volume's here: the shared cache's
+	// (in the cryptex, /System/Cryptexes/OS) and dyld's. Of the system's, as that is: as
+	// measured of them on a Mac.
+	if (f.kind == cacheFD || f.kind == dataFD) && f.path != "" && f.shared == nil && f.kq == nil && f.necp == nil {
+		return 3
+	}
+	if f.path != "" && f.shared == nil && f.kq == nil && f.necp == nil && !f.streams() && (under(f.path, "/System/Cryptexes") || under(f.path, "/System/Volumes/Preboot/Cryptexes") || f.path == "/usr/lib/dyld") { // files and folders of the cryptex, as measured
+		return 3
+	}
+	p.unimplemented(fmt.Sprintf("fcntl request 63 of this kind of descriptor (%s)", f.path), a)
 	return -eINVAL
 }
 
