@@ -315,7 +315,7 @@ What was measured: a connect that waits, and one that does not (EINPROGRESS, the
 - How many packets and bytes have passed is said as none: nothing here counts packets.
 - The groups it listens to are the five the kernel joins by itself; the two mDNSResponder adds (224.0.0.251, ff02::fb) are not there.
 - A run given `--network` has no interface for the host's address, which its sockets nevertheless have as their own.
-- The release's `ifconfig lo0` prints the flags and the IPv4 address and no more: the `ioctl`s it asks the rest by (the MTU, the options, each IPv6 address's flags, nd6) are of a datagram socket and stop.
+- What a datagram socket is asked of an interface by its name is there for what the release's `ifconfig` asks of `lo0` (its flags, MTU, metric, options, address and mask, each IPv6 address's flags and lifetime, nd6, and the requests a loopback refuses), so `ifconfig lo0` prints what a Mac that has just started prints; any other such `ioctl`, and all of them of a TCP socket, stop. For how long a neighbour is taken to be there, which a kernel draws between 14 and 44 seconds when the interface comes up, is from the source and drawn once for all runs.
 - The other lists of that sysctl (the routes, `NET_RT_DUMP` and the rest) answer ENOENT, where a Mac answers them.
 - Not measured: the list written to as root, which stops; and anything of it on an iPhone, where it is taken to be a Mac's.
 

@@ -17,3 +17,4 @@ perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(Proto => "udp", LocalAddr
 perl -MIO::Socket::INET -e 'alarm 20; $s = IO::Socket::INET->new(Proto => "udp", LocalAddr => "127.0.0.1", LocalPort => 0) or die "server: $!"; $port = $s->sockport; if (!fork) { exec "dig", "+short", "+time=3", "+tries=1", "\@127.0.0.1", "-p", $port, "example.test" } $s->recv($q, 512); $name = join(".", unpack("x12 (C/a)*", $q)); $name =~ s/\.\x00.*//s; print "dig asks for $name\n"; ($n) = $q =~ /^.{12}((?:[^\x00]+)\x00.{4})/s; $s->send(substr($q, 0, 2) . pack("n5", 0x8180, 1, 1, 0, 0) . $n . pack("nnnNnC4", 0xc00c, 1, 1, 60, 4, 192, 0, 2, 7)); wait; print "dig ends with $?\n"' 2>&1
 ldapsearch -x -H ldap://127.0.0.1:9 2>&1 | tail -2; echo "ldapsearch: $?"
 rpcinfo -p 127.0.0.1 2>&1 | tail -2; echo "rpcinfo: $?"
+ifconfig lo0 | head -3; ifconfig lo0 inet6; ifconfig nope0; echo "ifconfig: $?"

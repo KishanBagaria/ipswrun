@@ -50,3 +50,60 @@ the list 3 of the family 0 and the interface 9999: sized, read: 0, all of what w
 the list 6 of the family 0 and the interface 9999: sized, read: 0, all of what was sized: 1
 the list 3 of the family 0 and the interface -1: sized, read: 0, all of what was sized: 1
 asked by five numbers: Invalid argument; by seven: Invalid argument; with another third number: 0, as long: 1; written to: Operation not permitted; asked with nowhere for the length: 0
+asked of an interface by its name:
+  the flags of "lo0" by a socket of the older domain: 0; 4980
+  the flags of "lo0" by a socket of the newer domain: 0; 4980
+  the flags of "nope0" by a socket of the older domain: Device not configured;
+  the most it sends of "lo0" by a socket of the older domain: 0; 0040
+  the most it sends of "lo0" by a socket of the newer domain: 0; 0040
+  the most it sends of "nope0" by a socket of the older domain: Device not configured;
+  the metric of "lo0" by a socket of the older domain: 0;
+  the metric of "lo0" by a socket of the newer domain: 0;
+  the metric of "nope0" by a socket of the older domain: Device not configured;
+  whether it is constrained of "lo0" by a socket of the older domain: 0;
+  whether it is constrained of "lo0" by a socket of the newer domain: 0;
+  whether it is constrained of "nope0" by a socket of the older domain: Device not configured;
+  what it can do of "lo0" by a socket of the older domain: 0; 03120000 0312
+  what it can do of "lo0" by a socket of the newer domain: 0; 03120000 0312
+  what it can do of "nope0" by a socket of the older domain: Device not configured;
+  the address of "lo0" by a socket of the older domain: 0; 10020000 7f000001
+  the address of "lo0" by a socket of the newer domain: Invalid argument;
+  the address of "nope0" by a socket of the older domain: Device not configured;
+  the broadcast address of "lo0" by a socket of the older domain: Invalid argument;
+  the broadcast address of "lo0" by a socket of the newer domain: Invalid argument;
+  the broadcast address of "nope0" by a socket of the older domain: Device not configured;
+  the mask of "lo0" by a socket of the older domain: 0; 05020000 ff
+  the mask of "lo0" by a socket of the newer domain: Invalid argument;
+  the mask of "nope0" by a socket of the older domain: Device not configured;
+  a tunnel's source of "lo0" by a socket of the older domain: Operation not supported on socket;
+  a tunnel's source of "lo0" by a socket of the newer domain: Operation not supported on socket;
+  a tunnel's source of "nope0" by a socket of the older domain: Device not configured;
+  a tunnel's source of the newer domain of "lo0" by a socket of the older domain: Operation not supported on socket;
+  a tunnel's source of the newer domain of "lo0" by a socket of the newer domain: Operation not supported on socket;
+  a tunnel's source of the newer domain of "nope0" by a socket of the older domain: Device not configured;
+  the medium of "lo0" by a socket of the older domain: Operation not supported on socket;
+  the medium of "lo0" by a socket of the newer domain: Operation not supported on socket;
+  the medium of "nope0" by a socket of the older domain: Device not configured;
+  the driver's status of "lo0" by a socket of the older domain: Operation not supported on socket;
+  the driver's status of "lo0" by a socket of the newer domain: Operation not supported on socket;
+  the driver's status of "nope0" by a socket of the older domain: Device not configured;
+  the address translated to of "lo0" by a socket of the older domain: No such file or directory;
+  the address translated to of "lo0" by a socket of the newer domain: No such file or directory;
+  the address translated to of "nope0" by a socket of the older domain: Device not configured;
+  the prefix translated by of "lo0" by a socket of the older domain: No such file or directory;
+  the prefix translated by of "lo0" by a socket of the newer domain: No such file or directory;
+  the prefix translated by of "nope0" by a socket of the older domain: Device not configured;
+  how it finds its neighbours of "lo0" by a socket of the older domain: Operation not supported on socket;
+  how it finds its neighbours of "lo0" by a socket of the newer domain: 0; 00400000 00400000 30750000 00000000 e8030000 01020000 100e0000 40
+  how it finds its neighbours of "nope0" by a socket of the older domain: Device not configured;
+  the flags of "" by a socket of the newer domain: Device not configured;
+  the flags of an address of "lo0" and ::1 by a socket of the newer domain: 0; 00000000 00000000 00000000 00000000 00000000 00000001
+  the flags of an address of "lo0" and fe80::1 by a socket of the newer domain: 0; 00000000 00000000 fe800000 00000000 00000000 00000001 01
+  the flags of an address of "lo0" and ::2 by a socket of the newer domain: Can't assign requested address; 1c1e0000 00000000 00000000 00000000 00000000 00000002
+  the flags of an address of "lo0" and ::1 by a socket of the older domain: Operation not supported on socket; 1c1e0000 00000000 00000000 00000000 00000000 00000001
+  the flags of an address of "nope0" and ::1 by a socket of the newer domain: Device not configured; 1c1e0000 00000000 00000000 00000000 00000000 00000001
+  for how long an address is its of "lo0" and ::1 by a socket of the newer domain: 0; 00000000 00000000 00000000 00000000 ffffffff ffffffff
+  for how long an address is its of "lo0" and fe80::1 by a socket of the newer domain: 0; 00000000 00000000 00000000 00000000 ffffffff ffffffff 01
+  for how long an address is its of "lo0" and ::2 by a socket of the newer domain: Can't assign requested address; 1c1e0000 00000000 00000000 00000000 00000000 00000002
+  for how long an address is its of "lo0" and ::1 by a socket of the older domain: Operation not supported on socket; 1c1e0000 00000000 00000000 00000000 00000000 00000001
+  for how long an address is its of "nope0" and ::1 by a socket of the newer domain: Device not configured; 1c1e0000 00000000 00000000 00000000 00000000 00000001

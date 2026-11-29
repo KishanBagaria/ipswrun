@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 )
@@ -117,4 +118,98 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 	p.write(oldp, list)
 	p.write(oldlenp, le64(uint64(len(list))))
 	return 0
+}
+
+// interfaceIoctl is what a datagram socket of the Internet is asked of an interface by its
+// name, of what the release's ifconfig asks and a little more, as measured on macOS 27.2.1 of
+// the loopback (scratchpad probe io.c, and tests/kernel/sockets/ifaces.c). False is a request
+// that is not of these. A name there is no interface of, the empty one too, is ENXIO whatever
+// is asked. Of lo0:
+//
+//   - its flags (SIOCGIFFLAGS), the most it sends (SIOCGIFMTU), its metric (SIOCGIFMETRIC, 0),
+//     whether it is constrained (SIOCGIFCONSTRAINED, no) and what it can do and does
+//     (SIOCGIFCAP), of a socket of either domain;
+//   - its address and mask (SIOCGIFADDR, SIOCGIFNETMASK) of a socket of the older domain, the
+//     mask as the kernel keeps it, cut short; of the newer, EINVAL, as its broadcast address
+//     (SIOCGIFBRDADDR) is of both;
+//   - what a tunnel, a medium or a driver would say (SIOCGIFPSRCADDR in both its sizes,
+//     SIOCGIFXMEDIA, SIOCGIFSTATUS): EOPNOTSUPP; an address or prefix to translate by
+//     (SIOCGIFCLAT46ADDR, SIOCGIFNAT64PREFIX): ENOENT;
+//   - of a socket of the newer domain, the flags of one of its addresses (SIOCGIFAFLAG_IN6):
+//     none of ::1 and of fe80::1 with the interface's number as its scope, for how long each
+//     is its (SIOCGIFALIFETIME_IN6: for good), and EADDRNOTAVAIL of an address it has not; and how it finds its neighbours (SIOCGIFINFO_IN6). Of the older
+//     domain both are EOPNOTSUPP.
+//
+// From the source, not measured: how long a neighbour is taken to be there (the fourth number
+// of SIOCGIFINFO_IN6), which the kernel draws when the interface comes up (ND_COMPUTE_RTIME
+// in bsd/netinet6/nd6.h: between 14 and 44 seconds of a base of 30) and which was 43 on the
+// Mac measured; here it is drawn once for all runs. fe80::1 given with another scope stops.
+func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bool) {
+	const (
+		getFlags, getMTU, getMetric, getConstrained, getCap = 0xc0206911, 0xc0206933, 0xc0206917, 0xc02069cc, 0xc020695b
+		getAddress, getBroadcast, getMask                   = 0xc0206921, 0xc0206923, 0xc0206925
+		getTunnel, getTunnel6, getMedia, getStatus          = 0xc020693f, 0xc120693f, 0xc02c6948, 0xc331693d
+		getClat, getNat                                     = 0xc02469c9, 0xc06069c1
+		getAddressFlags6, getNeighbours6, getLifetime6      = 0xc1206949, 0xc030694c, 0xc1206951
+	)
+	switch request {
+	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask, getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6:
+	default:
+		return 0, false
+	}
+	if name := p.read(at, 16); string(name[:4]) != "lo0\x00" {
+		return -eNXIO, true
+	}
+	value := at + 16
+	switch request {
+	case getFlags:
+		p.write(value, le16(0x8049))
+	case getMTU:
+		p.write(value, le32(16384))
+	case getMetric, getConstrained:
+		p.write(value, le32(0))
+	case getCap:
+		p.write(value, le32(0x1203, 0x1203))
+	case getBroadcast:
+		return -eINVAL, true
+	case getAddress, getMask:
+		if six {
+			return -eINVAL, true
+		}
+		if request == getAddress {
+			p.write(value, []byte{16, domainInternet, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+		} else {
+			p.write(value, []byte{5, domainInternet, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+		}
+	case getTunnel, getTunnel6, getMedia, getStatus:
+		return -eOPNOTSUPP, true
+	case getClat, getNat:
+		return -eNOENT, true
+	case getAddressFlags6, getLifetime6:
+		if !six {
+			return -eOPNOTSUPP, true
+		}
+		address, scope := [16]byte(p.read(value+8, 16)), p.u32(value+24)
+		switch {
+		case address == [16]byte{15: 1}, address == [16]byte{0: 0xfe, 1: 0x80, 15: 1} && scope == 1:
+			if request == getLifetime6 {
+				p.write(value, append(make([]byte, 16), le32(0xffffffff, 0xffffffff)...))
+			} else {
+				p.write(value, le32(0))
+			}
+		case address == [16]byte{0: 0xfe, 1: 0x80, 15: 1}:
+			p.unimplemented("the flags or the lifetime of fe80::1 asked with a scope that is not the loopback's", []uint64{uint64(scope)})
+			return -eNOSYS, true
+		default:
+			return -eADDRNOTAVAIL, true
+		}
+	case getNeighbours6:
+		if !six {
+			return -eOPNOTSUPP, true
+		}
+		drawn := sha256.Sum256([]byte("ipswrun: how long a neighbour of the loopback is taken to be there"))
+		reachable := (512*(30000>>10) + le.Uint32(drawn[:])&(1024*(30000>>10))) / 1000
+		p.write(value, append(le32(16384, 16384, 30000, reachable, 1000, 0x201, 3600), 64, 0, 0, 0))
+	}
+	return 0, true
 }

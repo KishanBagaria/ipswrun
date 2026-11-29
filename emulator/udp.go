@@ -686,6 +686,9 @@ func (p *Process) udpIoctl(f *fd, a []uint64) int64 {
 	case 0:
 		return -eNXIO
 	}
+	if answer, ok := p.interfaceIoctl(f.sock.udp.six, uint32(a[1]), a[2]); ok {
+		return answer
+	}
 	p.udpStops(f.sock, "an ioctl", a)
 	return -eNOSYS
 }

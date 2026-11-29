@@ -1,5 +1,6 @@
 // The machine's network interfaces as the kernel lists them (sysctl CTL_NET, PF_ROUTE,
-// NET_RT_IFLIST and NET_RT_IFLIST2), and what getifaddrs and if_nametoindex make of the list:
+// NET_RT_IFLIST and NET_RT_IFLIST2), what getifaddrs and if_nametoindex make of the list, and
+// what a datagram socket is told of one asked about by its name, as ifconfig asks:
 // of the loopback, lo0, which every machine has as its first. What a machine has more is left
 // out, so that it prints the same natively on a Mac as under ipswrun: other interfaces,
 // addresses on the loopback other than the three it starts with, and the two groups
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -83,6 +85,29 @@ static void list(int op, int family, int index) {
 	free(b);
 }
 
+// One request about an interface by its name, of a datagram socket: what it comes to and what
+// it leaves after the name. With an address of the newer domain where one is asked about.
+static void asked(int fd, const char *on, unsigned long request, const char *what, const char *name, const char *six) {
+	unsigned char b[1024];
+	int size = (request >> 16) & 0x1fff, last = 16;
+	memset(b, 0, sizeof b);
+	strcpy((char *)b, name);
+	if (six) {
+		struct sockaddr_in6 *a = (void *)(b + 16);
+		a->sin6_len = sizeof *a;
+		a->sin6_family = AF_INET6;
+		inet_pton(AF_INET6, six, &a->sin6_addr);
+		if (a->sin6_addr.s6_addr[0] == 0xfe) a->sin6_scope_id = 1;
+	}
+	int r = ioctl(fd, request, b);
+	printf("  %s of \"%s\"%s%s by a socket of %s: %s;", what, name, six ? " and " : "", six ? six : "", on, r ? strerror(errno) : "0");
+	if (request == 0xc030694c && !r) memset(b + 16 + 12, 0, 4); // for how long a neighbour is taken to be there: the kernel draws it
+	for (int i = 16; i < size; i++)
+		if (b[i]) last = i + 1;
+	hex(b, 16, last);
+	printf("\n");
+}
+
 int main(void) {
 	char name[IF_NAMESIZE + 1] = "";
 	printf("the number of lo0: %u; of one there is not: %u", if_nametoindex("lo0"), if_nametoindex("nope"));
@@ -129,5 +154,27 @@ int main(void) {
 	printf("; with another third number: %s", sysctl(other, 6, NULL, &with, NULL, 0) ? strerror(errno) : "0");
 	printf(", as long: %d; written to: %s", with == n, sysctl(six, 6, NULL, NULL, &one, sizeof one) ? strerror(errno) : "0");
 	printf("; asked with nowhere for the length: %s\n", sysctl(six, 6, NULL, NULL, NULL, 0) ? strerror(errno) : "0");
+
+	int older = socket(AF_INET, SOCK_DGRAM, 0), newer = socket(AF_INET6, SOCK_DGRAM, 0);
+	static const struct {
+		unsigned long request;
+		const char *what;
+	} plain[] = {{0xc0206911, "the flags"}, {0xc0206933, "the most it sends"}, {0xc0206917, "the metric"}, {0xc02069cc, "whether it is constrained"}, {0xc020695b, "what it can do"}, {0xc0206921, "the address"}, {0xc0206923, "the broadcast address"}, {0xc0206925, "the mask"}, {0xc020693f, "a tunnel's source"}, {0xc120693f, "a tunnel's source of the newer domain"}, {0xc02c6948, "the medium"}, {0xc331693d, "the driver's status"}, {0xc02469c9, "the address translated to"}, {0xc06069c1, "the prefix translated by"}, {0xc030694c, "how it finds its neighbours"}};
+	printf("asked of an interface by its name:\n");
+	for (int i = 0; i < 15; i++) {
+		asked(older, "the older domain", plain[i].request, plain[i].what, "lo0", NULL);
+		asked(newer, "the newer domain", plain[i].request, plain[i].what, "lo0", NULL);
+		asked(older, "the older domain", plain[i].request, plain[i].what, "nope0", NULL);
+	}
+	asked(newer, "the newer domain", 0xc0206911, "the flags", "", NULL);
+	for (int i = 0; i < 2; i++) {
+		unsigned long request = i ? 0xc1206951 : 0xc1206949;
+		const char *what = i ? "for how long an address is its" : "the flags of an address";
+		asked(newer, "the newer domain", request, what, "lo0", "::1");
+		asked(newer, "the newer domain", request, what, "lo0", "fe80::1");
+		asked(newer, "the newer domain", request, what, "lo0", "::2");
+		asked(older, "the older domain", request, what, "lo0", "::1");
+		asked(newer, "the newer domain", request, what, "nope0", "::1");
+	}
 	return 0;
 }
