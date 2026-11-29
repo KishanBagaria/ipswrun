@@ -157,7 +157,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--env KEY=VALUE` | added to the environment of every guest (repeatable). `--env KEY` takes a variable out of it |
 | `--system <path>` | system-volume file, or directory ending in `/`, the guest may read (repeatable). The default is all of it; giving any closes the rest |
 | `--root` | run the guest as root, as `sudo` does |
-| `--network` | let the guests make TCP connections beyond the emulated machine, by sockets of this computer's ([`limits.md`](limits.md#tcp-beyond-the-machine)). Without it the network is the machine itself (127.0.0.1 and ::1), and a connection to any other address stops the run |
+| `--network` | let the guests make TCP connections beyond the emulated machine, by sockets of this computer's ([`limits.md`](limits.md#tcp-beyond-the-machine)). Without it the machine has no network but itself (127.0.0.1 and ::1), and is told there is no way to any other address, as a Mac with no network is |
 | `--closed-system` | close the system volume but for what a program needs to start: feature flags, `SystemVersion.plist`, ICU data in `/usr/share/icu/`, `/usr/lib/libobjc-trampolines.dylib`, the sandbox profiles and the programs (`/bin/`, `/sbin/`, `/usr/bin/`, `/usr/sbin/`, `/usr/libexec/`); `--system` then adds to that |
 | `--cache <dir>` | where downloads are kept between runs (default: `ipswrun/cache` in the user cache directory) |
 | `--prune-cache` | remove cached restore image downloads from `--cache`, skipping any a running ipswrun has open, then exit |

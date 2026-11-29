@@ -53,6 +53,7 @@ type udp struct {
 // datagram there is: as measured.
 const (
 	eHOSTUNREACH = 65
+	eNETUNREACH  = 51
 	udpSends     = 9216
 	udpTakes     = 786896
 	udpMost      = 8 << 20
@@ -311,6 +312,44 @@ func (p *Process) udpBind(s *socket, a []uint64) int64 {
 	return 0
 }
 
+// udpNowhere is a datagram sent, or a socket connected, to an address that is not the
+// machine's own. In a run that was given the network it stops, only TCP going there. In one
+// that was not the machine is a Mac with no interface but the loopback and answers as one, as
+// measured on macOS 27.2 with its addresses taken away (and on 27.2.1 for the newer domain):
+// there is no way there, ENETUNREACH of an address of the older domain, also said in the
+// newer, and EHOSTUNREACH of one of the newer, those for many too (ff00::/8); the socket is
+// left with the port it had or none, and one that was to be connected is not. Stopping, a
+// Mac doing more than refuse: a socket that is connected, which is then connected no more, or
+// bound to 127.0.0.1, which is connected and fails as it sends; the rest of 127.0.0.0/8; an address with a scope;
+// and 224.0.0.0 to 239.255.255.255, which a Mac with no network sends by its loopback.
+func (p *Process) udpNowhere(s *socket, addr uint64, what string, stop func(string) (uint16, bool, int64, bool)) (uint16, bool, int64, bool) {
+	u := s.udp
+	if p.m.cfg.Network {
+		return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
+	}
+	older, errno := p.read(addr+4, 4), int64(-eNETUNREACH)
+	if u.six {
+		b := p.read(addr, 28)
+		switch at := [16]byte(b[8:24]); {
+		case le.Uint32(b[24:]) != 0:
+			return stop("to an address with a scope that is not this machine's")
+		case [12]byte(at[:12]) == [12]byte{10: 0xFF, 11: 0xFF} && u.only:
+			return stop("to an address of the older domain by one told to have nothing to do with it")
+		case [12]byte(at[:12]) == [12]byte{10: 0xFF, 11: 0xFF}:
+			older = at[12:]
+		default:
+			older, errno = nil, -eHOSTUNREACH
+		}
+	}
+	switch {
+	case u.connected, u.port != 0 && !u.any:
+		return stop("to an address that is not this machine's, by one that is connected or bound to an address,")
+	case older != nil && (older[0] == 127 || older[0] >= 224 && older[0] < 240):
+		return stop("to an address of 127.0.0.0/8 that is not 127.0.0.1 or to one for many (a Mac with no network sends these by its loopback)")
+	}
+	return 0, false, errno, false
+}
+
 // udpTo reads where a datagram is to go, or a socket to be connected: the port, and whether by
 // the older domain. Errno is what a Mac says of an address it does not take, as measured, and
 // stopped says the run stopped at one that was not.
@@ -334,7 +373,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 		case family != domainInternet:
 			return stop("with an address that says another family of itself")
 		case where == toElse:
-			return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
+			return p.udpNowhere(s, addr, what, stop)
 		case where == toAny && what != "connect": // a Mac said there was no way there, which is its network's to say
 			return stop("to no address")
 		case port == 0 && what != "connect":
@@ -355,7 +394,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 	case family != domainSix:
 		return stop("with an address that says another family of itself")
 	case where == toElse:
-		return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
+		return p.udpNowhere(s, addr, what, stop)
 	case where == toAny && what != "connect":
 		return stop("to no address")
 	case where == toMapped && u.only:

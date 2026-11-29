@@ -104,6 +104,7 @@ oslog	tests/kernel/system	macos	--data "$out/data-{build}" --on-demand 'com.appl
 owners	tests/kernel/files	macos,ios
 netsrc	tests/kernel/sockets	macos,ios
 ifaces	tests/kernel/sockets	macos,ios
+nowhere	tests/kernel/sockets	macos,ios
 passfd	tests/kernel/sockets	macos,ios
 pipeevents	tests/kernel/io	macos,ios
 pipes	tests/kernel/io	macos,ios

@@ -607,8 +607,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	case port == 0:
 		return p.tcpUnplaced(s, -eADDRNOTAVAIL, loneNewer)
 	case where == toElse && !p.m.cfg.Network: // to no address is to this machine, as measured
-		p.unimplemented("a TCP connection to "+said+", which is not this machine (127.0.0.1 and ::1): the run was not given the network (--network)", a)
-		return -eNOSYS
+		return p.tcpNowhere(s, a, familyless, said)
 	case where == toElse && familyless:
 		p.unimplemented("a TCP connection beyond this machine to an address of no family", a)
 		return -eNOSYS
@@ -717,6 +716,32 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		return -eINPROGRESS
 	}
 	return 0
+}
+
+// tcpNowhere is connect, or connectx, to an address that is not the machine's own in a run that
+// was not given the network: the machine is a Mac with no interface but the loopback, and
+// answers as one, as measured on macOS 27.2 with its addresses taken away (and on 27.2.1 for
+// the newer domain, which it has no way out by). There is no way there, at once, whether the
+// socket waits or not: ENETUNREACH of an address of the older domain and EHOSTUNREACH of one
+// of the newer, and of the older too from a socket bound to 127.0.0.1. A socket with no port
+// has one by then, at every address; it has nothing wrong to be asked for, and may be
+// connected again, to the same end. To an address for many (224.0.0.0 to 239.255.255.255,
+// 255.255.255.255, ff00::/8) it is EAFNOSUPPORT, which leaves a socket as it was. Not
+// measured, and stopping: the rest of 127.0.0.0/8, which a Mac sends to its loopback and
+// waits; an address of no family; and a socket bound by the older domain said in the newer.
+func (p *Process) tcpNowhere(s *socket, a []uint64, familyless bool, said string) int64 {
+	t, b := s.tcp, p.read(a[1], a[2])
+	many := !t.six && (b[4] >= 224 && b[4] < 240 || [4]byte(b[4:8]) == [4]byte{255, 255, 255, 255}) || t.six && b[8] == 0xFF
+	switch {
+	case familyless, !t.six && b[4] == 127, t.mapped:
+		p.unimplemented("a TCP connection to "+said+", which is not this machine (127.0.0.1 and ::1), of a kind that was not measured of a Mac with no network: the run was not given the network (--network)", a)
+		return -eNOSYS
+	case many:
+		return -eAFNOSUPPORT
+	case t.six, t.port != 0 && !t.any:
+		return p.tcpUnplaced(s, -eHOSTUNREACH, loneNewer)
+	}
+	return p.tcpUnplaced(s, -eNETUNREACH, loneNewer)
 }
 
 // tcpUnplaced is a connection that fails for where it is to go: an address of the wrong size

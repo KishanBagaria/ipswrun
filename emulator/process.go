@@ -278,7 +278,8 @@ type Config struct {
 	// KERN_INVALID_ARGUMENT) instead of stopping the run, so that one run finds them all.
 	Survey bool
 	// Network lets a guest connect beyond the machine, by sockets of the host's (see
-	// outbound.go). Without it a connection to any address but the machine's own stops the run.
+	// outbound.go). Without it the machine is one with no network: there is no way to any address
+	// but its own, as a Mac with no interface but the loopback says (see tcpNowhere).
 	Network bool
 }
 

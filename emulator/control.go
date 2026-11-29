@@ -124,8 +124,13 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 // the interface 1, directly, with the label and the precedence a Mac gives each, and with how
 // often a connection there was tried and made (two for each made, as measured) and the least
 // time one took, which is 0 until one was made and 32 after, on the two machines measured.
-// Any other destination stops: from which of the host's addresses it would be reached, for a
-// run that was given the network (see outbound.go), is not built.
+// Any other destination is, in a run that was not given the network, as of a Mac with no
+// interface but the loopback, as measured on macOS 27.2 with its addresses taken away (and on
+// 27.2.1 for the newer domain): there is no way there, which the first version says as
+// EHOSTUNREACH and the second as an answer from nowhere by no interface, with the destination's
+// label and precedence; 224.0.0.0 to 239.255.255.255 is reached by the loopback. In a run that
+// was given the network (see outbound.go) it stops: from which of the host's addresses it
+// would be reached is not built.
 func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 	c := f.sock.control
 	switch {
@@ -169,9 +174,50 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 		}
 	case family != domainInternet && family != 30:
 		return -eINVAL
-	default:
-		p.controlStops(f.sock, "a request about a destination that is not this machine's, which is not built: from which address it would be reached is the host's to say", nil)
+	case p.m.cfg.Network, scope != 0:
+		p.controlStops(f.sock, "a request about a destination that is not this machine's in a run that was given the network, or by an interface: from which address it would be reached is the host's to say, which is not built", nil)
 		return -eNOSYS
+	case family == domainInternet && data[12] >= 224 && data[12] < 240: // to many: by the loopback, as measured of 224.0.0.251
+		from = append([]byte{16, domainInternet, 0, 0, 127, 0, 0, 1}, make([]byte, 20)...)
+		label, precedence = 4, 35
+	case version == 1: // there is no way there
+		return -eHOSTUNREACH
+	default:
+		// From nowhere, by no interface, with nothing known of the way: and the label and the
+		// precedence of the destination, which are the kernel's table's (RFC 6724, as
+		// measured of each row), with those of no address for where it would be from.
+		answer := make([]byte, 28+16)
+		toLabel, toPrecedence := uint16(4), uint16(35)
+		if family == 30 {
+			answer[0], answer[1] = 28, 30
+			at := [16]byte(data[16:32])
+			switch {
+			case [12]byte(at[:12]) == [12]byte{10: 0xFF, 11: 0xFF}:
+			case at[0] == 0x20 && at[1] == 0x02:
+				toLabel, toPrecedence = 2, 30
+			case [4]byte(at[:4]) == [4]byte{0x20, 0x01, 0, 0}:
+				toLabel, toPrecedence = 5, 5
+			case at[0]&0xFE == 0xFC:
+				toLabel, toPrecedence = 13, 3
+			case at[0] == 0xFE && at[1]&0xC0 == 0xC0:
+				toLabel, toPrecedence = 11, 1
+			case at[0] == 0x3F && at[1] == 0xFE:
+				toLabel, toPrecedence = 12, 1
+			case [12]byte(at[:12]) == [12]byte{}:
+				toLabel, toPrecedence = 3, 1
+			default:
+				toLabel, toPrecedence = 1, 40
+			}
+			answer = append(answer, le16(3, 1, toLabel, toPrecedence, 0, 0)...)
+		} else {
+			answer = append(answer, le16(0, 0, toLabel, toPrecedence, 0, 0)...)
+		}
+		if waiting := c.waiting(); waiting+len(answer) > int(c.holds) {
+			return -eNOBUFS
+		}
+		c.answers = append(c.answers, answer)
+		p.socketChanged(f.sock)
+		return int64(len(data))
 	}
 	const reached = 0x60 // NETSRC_FLAG_ROUTEABLE | NETSRC_FLAG_DIRECT
 	answer := from
