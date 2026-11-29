@@ -329,6 +329,9 @@ func (p *Process) send(m message) int64 {
 		}
 		return 0
 	}
+	if q != nil && q.dnssd != nil {
+		return p.dnssdSend(q, m, body)
+	}
 	if q != nil {
 		said := ""
 		if p.trace { // what the message says, read before its rights are taken out of it

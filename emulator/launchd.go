@@ -99,6 +99,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	reply := &xpcDictionary{}
 	if name := request.string("name"); m.services[name] == nil && (routine == routineLookUp || routine == routineLookUpLegacy) {
 		m.onDemand(p, name)
+		if m.services[name] == nil && name == dnssdServiceName && m.cfg.Network {
+			m.services[name] = &service{port: &port{m: m, dnssd: &dnssdPort{listener: true}}}
+		}
 	}
 	s := m.services[request.string("name")]
 	if s != nil && s.port == nil {

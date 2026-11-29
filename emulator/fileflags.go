@@ -56,7 +56,7 @@ func (f *fd) fileFlags() int64 {
 // file of the host's; the rest is only kept, a file being always ready and never signalling.
 // What the run itself was given to read and write may wait, and not waiting on it stops the run.
 func (p *Process) setFileFlags(f *fd, arg uint64) int64 {
-	if f.kind == stdioFD && arg&flagNonblock != 0 {
+	if f.kind == stdioFD && arg&flagNonblock != 0 && f.host == 0 && f.input() == inputOther {
 		p.unimplemented("not waiting (O_NONBLOCK) on what the run was given to read and write", nil)
 		return -eINVAL
 	}

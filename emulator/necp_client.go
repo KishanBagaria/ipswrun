@@ -1,0 +1,380 @@
+package emulator
+
+import (
+	"fmt"
+	"net"
+)
+
+// NECP client descriptors (necp_open, necp_client_action), as Network.framework (used by
+// Apple's /usr/bin/ssh and other system programs) asks the kernel for network path evaluation
+// and interface details. Wire formats and return values are from XNU bsd/net/necp.h and
+// bsd/net/necp_client.c, measured on macOS 27.2.1.
+
+const (
+	necpOpenFlagObserver     = 0x01
+	necpOpenFlagPushObserver = 0x04
+
+	necpClientActionAdd                    = 1
+	necpClientActionRemove                 = 2
+	necpClientActionCopyParameters         = 3
+	necpClientActionCopyResult             = 4
+	necpClientActionCopyInterface          = 9
+	necpClientActionCopyRouteStats         = 11
+	necpClientActionMapSysctls             = 13
+	necpClientActionCopyUpdatedResult      = 16
+	necpClientActionAddFlow                = 17
+	necpClientActionRemoveFlow             = 18
+	necpClientActionCopyUpdatedResultFinal = 26
+
+	necpClientParamRemoteAddr = 13
+
+	necpClientResultClientID       = 1
+	necpClientResultPolicyResult   = 2
+	necpClientResultPolicyParam    = 3
+	necpClientResultInterfaceIndex = 5
+	necpClientResultFlags          = 7
+	necpClientResultInterface      = 8
+	necpClientResultEffectiveMTU   = 10
+
+	necpClientResultFlagIsLocal          = 0x0001
+	necpClientResultFlagHasIPv4          = 0x0004
+	necpClientResultFlagHasIPv6          = 0x0008
+	necpClientResultFlagSatisfied        = 0x0020
+	necpClientResultFlagIsGlobalInternet = 0x100000
+
+	necpPolicyResultPass = 1
+	necpPolicyResultDrop = 3
+
+	necpIfFlagTxStart           = 0x0002
+	necpIfFlagNoAckPri          = 0x0004
+	necpIfFlagHasNetmask        = 0x0080
+	necpIfFlagHasBroadcast      = 0x0100
+	necpIfFlagSupportsMulticast = 0x0200
+	necpIfFlagHasDNS            = 0x0400
+	necpIfFlagIPv4Routable      = 0x1000
+	necpIfFlagIPv6Routable      = 0x2000
+
+	necpIfDetailsSize = 116 // sizeof(struct necp_interface_details), measured on macOS 27.2.1
+	necpMaxParamsSize = 16384
+)
+
+type necpClientEntry struct {
+	id         [16]byte
+	params     []byte
+	result     []byte
+	resultRead bool
+}
+
+type necpClientFD struct {
+	flags       uint32
+	nextID      uint64
+	clients     map[[16]byte]*necpClientEntry
+	flows       map[[16]byte]*necpClientEntry
+	order       [][16]byte
+	changes     uint64
+	sysctlsAddr uint64
+}
+
+func (nc *necpClientFD) newUUID(pid uint32, isFlow bool) [16]byte {
+	nc.nextID++
+	var id [16]byte
+	copy(id[0:8], le64(uint64(pid)<<32|nc.nextID))
+	id[6] = (id[6] & 0x0f) | 0x40
+	id[8] = (id[8] & 0x3f) | 0x80
+	copy(id[9:16], le64(nc.nextID)[0:7])
+	// XNU necp_generate_client_id marks flows with bit 0 of byte 9.
+	if isFlow {
+		id[9] |= 0x01
+	} else {
+		id[9] &^= 0x01
+	}
+	return id
+}
+
+func (nc *necpClientFD) unread() int {
+	n := 0
+	for _, c := range nc.clients {
+		if !c.resultRead {
+			n++
+		}
+	}
+	return n
+}
+
+func appendNecpTLV(dst []byte, kind byte, val []byte) []byte {
+	dst = append(dst, kind)
+	dst = append(dst, le32(uint32(len(val)))...)
+	return append(dst, val...)
+}
+
+// necpParamsAreLoopback reports whether the client's parameters name a loopback remote address.
+func necpParamsAreLoopback(params []byte) bool {
+	for at := 0; at+5 <= len(params); {
+		kind := params[at]
+		size := int(le.Uint32(params[at+1:]))
+		if size < 0 || size > len(params)-(at+5) {
+			break
+		}
+		val := params[at+5 : at+5+size]
+		at += 5 + size
+		if kind == necpClientParamRemoteAddr && len(val) >= 2 {
+			// struct necp_policy_condition_addr: uint8 prefix + sockaddr (or union)
+			// In NECP_CLIENT_PARAMETER_REMOTE_ADDRESS, XNU stores struct necp_client_endpoint
+			// (sockaddr starting at offset 0) or prefix+sockaddr; check sockaddr at offset 0.
+			fam := val[1]
+			if fam == 2 && len(val) >= 8 { // AF_INET
+				return val[4] == 127
+			}
+			if fam == 30 && len(val) >= 24 { // AF_INET6
+				ip := net.IP(val[8:24])
+				return ip.IsLoopback()
+			}
+		}
+	}
+	return false
+}
+
+func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
+	loopback := necpParamsAreLoopback(params)
+	var flags uint32
+	var policy uint32 = necpPolicyResultDrop
+	var ifIndex, mtu uint32
+	switch {
+	case loopback:
+		flags = necpClientResultFlagSatisfied | necpClientResultFlagIsLocal | necpClientResultFlagHasIPv4 | necpClientResultFlagHasIPv6
+		policy = necpPolicyResultPass
+		ifIndex, mtu = 1, 16384
+	case p.m.cfg.Network:
+		flags = necpClientResultFlagSatisfied | necpClientResultFlagHasIPv4 | necpClientResultFlagHasIPv6 | necpClientResultFlagIsGlobalInternet
+		policy = necpPolicyResultPass
+		ifIndex, mtu = 2, 1500
+	}
+	var out []byte
+	out = appendNecpTLV(out, necpClientResultFlags, le32(flags))
+	out = appendNecpTLV(out, necpClientResultClientID, cid[:])
+	out = appendNecpTLV(out, necpClientResultPolicyResult, le32(policy))
+	out = appendNecpTLV(out, necpClientResultPolicyParam, le32(1))
+	if ifIndex != 0 {
+		out = appendNecpTLV(out, necpClientResultInterfaceIndex, le32(ifIndex))
+		out = appendNecpTLV(out, necpClientResultEffectiveMTU, le32(mtu))
+		out = appendNecpTLV(out, necpClientResultInterface, le32(1, ifIndex))
+	}
+	return out
+}
+
+func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
+	var b [necpIfDetailsSize]byte
+	switch ifIndex {
+	case 1:
+		copy(b[0:24], "lo0")
+		copy(b[24:28], le32(1))                                                                          // index
+		copy(b[28:32], le32(1))                                                                          // generation
+		copy(b[32:36], le32(1))                                                                          // IFRTYPE_FUNCTIONAL_LOOPBACK
+		copy(b[40:44], le32(necpIfFlagSupportsMulticast|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable)) // flags
+		copy(b[44:48], le32(16384))                                                                      // mtu
+		return b[:], true
+	case 2:
+		if !p.m.cfg.Network {
+			return nil, false
+		}
+		copy(b[0:24], "en0")
+		copy(b[24:28], le32(2)) // index
+		copy(b[28:32], le32(1)) // generation
+		copy(b[32:36], le32(2)) // IFRTYPE_FUNCTIONAL_WIRED
+		copy(b[40:44], le32(necpIfFlagTxStart|necpIfFlagNoAckPri|necpIfFlagHasNetmask|necpIfFlagHasBroadcast|necpIfFlagSupportsMulticast|necpIfFlagHasDNS|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable))
+		copy(b[44:48], le32(1500))  // mtu
+		copy(b[100:104], le32(16384))
+		copy(b[104:108], le32(16384))
+		return b[:], true
+	}
+	return nil, false
+}
+
+// sysNecpOpen is necp_open(flags). Opens a NECP client descriptor with CLOEXEC and CLOFORK,
+// as XNU bsd/net/necp_client.c does. Observer flags require privilege (EACCES).
+func sysNecpOpen(p *Process, a []uint64) int64 {
+	flags := uint32(a[0])
+	if flags&(necpOpenFlagObserver|necpOpenFlagPushObserver) != 0 && p.uid != 0 {
+		return -eACCES
+	}
+	if p.full() {
+		return -eMFILE
+	}
+	n := p.newFD(&fd{kind: dataFD, necpClient: &necpClientFD{
+		flags:   flags,
+		clients: map[[16]byte]*necpClientEntry{},
+		flows:   map[[16]byte]*necpClientEntry{},
+	}})
+	p.cloexec[n] = true
+	if p.clofork == nil {
+		p.clofork = map[uint64]bool{}
+	}
+	p.clofork[n] = true
+	return int64(n)
+}
+
+// sysNecpClientAction is necp_client_action(necp_fd, action, client_id, client_id_len, buffer, buffer_size).
+// Invalid fd returns EBADF and an open non-NECP-client fd returns ENODEV, as measured on macOS 27.2.1.
+func sysNecpClientAction(p *Process, a []uint64) int64 {
+	f := p.fds[a[0]]
+	switch {
+	case f == nil:
+		return -eBADF
+	case f.necpClient == nil:
+		return -eNODEV
+	}
+	nc := f.necpClient
+	action := uint32(a[1])
+	cidAddr, cidLen, bufAddr, bufLen := a[2], a[3], a[4], a[5]
+
+	switch action {
+	case necpClientActionAdd:
+		if nc.flags&necpOpenFlagPushObserver != 0 || cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen == 0 || bufLen > necpMaxParamsSize {
+			return -eINVAL
+		}
+		params := append([]byte(nil), p.read(bufAddr, bufLen)...)
+		cid := nc.newUUID(p.pid, false)
+		entry := &necpClientEntry{
+			id:     cid,
+			params: params,
+			result: p.necpBuildResult(cid, params),
+		}
+		nc.clients[cid] = entry
+		nc.order = append(nc.order, cid)
+		nc.changes++
+		p.write(cidAddr, cid[:])
+		p.m.streamChanged(0)
+		return 0
+
+	case necpClientActionAddFlow:
+		if cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen < 36 || bufLen > 4096 {
+			return -eINVAL
+		}
+		var cid [16]byte
+		copy(cid[:], p.read(cidAddr, 16))
+		entry := nc.clients[cid]
+		if entry == nil {
+			return -eNOENT
+		}
+		req := append([]byte(nil), p.read(bufAddr, bufLen)...)
+		fid := nc.newUUID(p.pid, true)
+		copy(req[16:32], fid[:])
+		nc.flows[fid] = entry
+		p.write(bufAddr, req)
+		return 0
+
+	case necpClientActionRemoveFlow:
+		if cidAddr == 0 || cidLen != 16 {
+			return -eINVAL
+		}
+		var fid [16]byte
+		copy(fid[:], p.read(cidAddr, 16))
+		delete(nc.flows, fid)
+		return 0
+
+	case necpClientActionRemove:
+		if cidAddr == 0 || cidLen != 16 {
+			return -eINVAL
+		}
+		var cid [16]byte
+		copy(cid[:], p.read(cidAddr, 16))
+		if _, ok := nc.clients[cid]; !ok {
+			return -eNOENT
+		}
+		delete(nc.clients, cid)
+		nc.changes++
+		return 0
+
+	case necpClientActionCopyParameters, necpClientActionCopyResult, necpClientActionCopyUpdatedResult, necpClientActionCopyUpdatedResultFinal:
+		if bufAddr == 0 || bufLen == 0 {
+			return -eINVAL
+		}
+		var cid [16]byte
+		if cidAddr != 0 {
+			if cidLen != 16 {
+				return -eRANGE
+			}
+			copy(cid[:], p.read(cidAddr, 16))
+		}
+		var entry *necpClientEntry
+		if cid == ([16]byte{}) {
+			if action != necpClientActionCopyParameters {
+				for _, id := range nc.order {
+					if c := nc.clients[id]; c != nil && !c.resultRead {
+						entry = c
+						break
+					}
+				}
+			}
+		} else {
+			entry = nc.clients[cid]
+		}
+		if entry == nil {
+			return -eNOENT
+		}
+		if action == necpClientActionCopyParameters {
+			if bufLen < uint64(len(entry.params)) {
+				return -eINVAL
+			}
+			p.write(bufAddr, entry.params)
+			return int64(len(entry.params))
+		}
+		if (action == necpClientActionCopyUpdatedResult || action == necpClientActionCopyUpdatedResultFinal) && entry.resultRead {
+			return 0
+		}
+		if bufLen < uint64(len(entry.result)) {
+			if action == necpClientActionCopyUpdatedResultFinal {
+				entry.resultRead = true
+			}
+			return -eINVAL
+		}
+		p.write(bufAddr, entry.result)
+		entry.resultRead = true
+		return int64(len(entry.result))
+
+	case necpClientActionCopyInterface:
+		if cidAddr == 0 || cidLen != 4 || bufAddr == 0 || bufLen == 0 {
+			return -eINVAL
+		}
+		ifIndex := le.Uint32(p.read(cidAddr, 4))
+		if ifIndex == 0 {
+			return -eNOENT
+		}
+		details, ok := p.necpInterfaceDetails(ifIndex)
+		if !ok {
+			return -eNOENT
+		}
+		n := min(int(bufLen), len(details))
+		p.write(bufAddr, details[:n])
+		return 0
+
+	case necpClientActionCopyRouteStats:
+		if cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen < 72 {
+			return -eINVAL
+		}
+		var cid [16]byte
+		copy(cid[:], p.read(cidAddr, 16))
+		if nc.clients[cid] == nil {
+			return -eNOENT
+		}
+		p.write(bufAddr, make([]byte, 72))
+		return 0
+
+	case necpClientActionMapSysctls:
+		if bufAddr == 0 || bufLen != 8 {
+			return -eINVAL
+		}
+		if nc.sysctlsAddr == 0 {
+			addr, ok := p.alloc(pageSize, allocation{deny: denied(1), name: "necp-sysctls"})
+			if !ok {
+				return -eNOMEM
+			}
+			nc.sysctlsAddr = addr
+		}
+		p.write(bufAddr, le64(nc.sysctlsAddr))
+		return 0
+	}
+
+	p.unimplemented(fmt.Sprintf("necp_client_action(%d)", action), a)
+	return -eNOSYS
+}

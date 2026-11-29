@@ -104,7 +104,8 @@ type Machine struct {
 	hosts map[*outbound]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
 	// terminal (see hosttty.go).
-	hostTTY *hostTTY
+	hostTTY   *hostTTY
+	dnsActive int // in-flight host DNS lookups under --network (see dns.go)
 	// jobStarts is how often a job was started from its plist, by its label.
 	jobStarts map[string]int
 	events    chan func()

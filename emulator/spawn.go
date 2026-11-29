@@ -966,7 +966,7 @@ func (p *Process) fork() *Process {
 	child.fds = map[uint64]*fd{}
 	for n, f := range p.fds {
 		switch {
-		case f.kq != nil, f.necp != nil, p.clofork[n]: // nor is a session with the network's policy, by the source, nor what is marked not to be a copy's
+		case f.kq != nil, f.necp != nil, f.necpClient != nil, p.clofork[n]: // nor is a session with the network's policy, by the source, nor what is marked not to be a copy's
 			continue
 		case f.kind == hostFD:
 			var err error

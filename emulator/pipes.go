@@ -123,7 +123,7 @@ func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
 
 // watchable says whether a kqueue can be told when the descriptor can be read or written: of
 // those, and of an end of a terminal.
-func (f *fd) watchable() bool { return f.streams() || f.kind == ttyFD && !f.own }
+func (f *fd) watchable() bool { return f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil }
 
 // selecting is a select that waits: the descriptors it asked about, and where to say which are
 // ready.
@@ -568,6 +568,16 @@ type pipeWatch struct {
 	ident, udata uint64
 }
 
+const (
+	filterSock = -13 // EVFILT_SOCK
+
+	noteConnReset    = 0x0001
+	noteReadClosed   = 0x0002
+	noteWriteClosed  = 0x0004
+	noteConnected    = 0x0800
+	noteDisconnected = 0x1000
+)
+
 // changePipe takes a change to a kqueue's interest in a descriptor; false if it is no pipe's.
 func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	key := pipeWatch{c.filter, c.ident, c.udata}
@@ -584,10 +594,41 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 		q.pipes[key] = w
 	case f == nil || !f.watchable():
 		return ok
+	case c.filter == filterSock && (f.kind != socketFD || f.sock.tcp == nil):
+		return ok
 	case c.flags&evAdd != 0:
+		c.ext[0] = 0
 		q.pipes[key] = c
 	}
 	return true
+}
+
+// tcpSockEvents returns the EVFILT_SOCK note bits currently true of a TCP socket, whether it has
+// ended (EV_EOF), and the event data, as measured on macOS 27.2.1.
+func tcpSockEvents(s *socket) (bits uint32, eof bool, data int64) {
+	t := s.tcp
+	switch t.state {
+	case tcpConnected:
+		bits |= noteConnected
+		data = 1
+	case tcpRefused, tcpDropped:
+		bits |= noteConnected | noteDisconnected | noteConnReset | noteReadClosed | noteWriteClosed
+		eof = true
+		if t.failed != 0 {
+			data = t.failed
+		} else if t.state == tcpRefused {
+			data = eCONNREFUSED
+		} else {
+			data = eCONNRESET
+		}
+	}
+	if s.cantReceive {
+		bits |= noteReadClosed
+	}
+	if s.cantSend {
+		bits |= noteWriteClosed
+	}
+	return bits, eof, data
 }
 
 // watchedPipes makes an event of every end of a pipe a kqueue watches that can be read, or
@@ -609,6 +650,39 @@ func (p *Process) watchedPipes(q *kqueue) {
 		event := w
 		event.flags &^= evAdd | evEnable | evVanished // what was asked for, not what happened
 		event.fflags = 0
+		if key.filter == filterSock {
+			if f.kind != socketFD || f.sock.tcp == nil {
+				delete(q.pipes, key)
+				continue
+			}
+			bits, eof, data := tcpSockEvents(f.sock)
+			mask := w.fflags
+			if mask == 0 {
+				mask = ^uint32(0)
+			}
+			matched := bits & mask
+			prev := uint32(w.ext[0])
+			newly := matched &^ prev
+			if newly == 0 {
+				continue
+			}
+			w.ext[0] = uint64(prev | newly)
+			q.pipes[key] = w
+			event.fflags = newly
+			event.data = data
+			if eof {
+				event.flags |= evEOF
+			}
+			q.ready = append(q.ready, event)
+			switch {
+			case w.flags&evOneshot != 0:
+				delete(q.pipes, key)
+			case w.flags&evDispatch != 0:
+				w.flags |= evDisable
+				q.pipes[key] = w
+			}
+			continue
+		}
 		data, ended, least, applies := f.filtered(key.filter, w)
 		if !applies {
 			// The end that is not read, or not written: what a Mac's kernel says of it to a
@@ -682,6 +756,12 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 	if filter == filterRead && asked.fflags&noteLowWater != 0 {
 		least = max(asked.data, 1)
 	}
+	if f.necpClient != nil {
+		if filter == filterRead {
+			return int64(f.necpClient.unread()), false, 1, true
+		}
+		return 0, false, 0, false
+	}
 	if f.kind == ttyFD { // it says for itself whether there is an event, whatever the count
 		data, ended, ready := f.terminalFiltered(filter)
 		if ready {
@@ -728,6 +808,9 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 // that more has come, that no more will or that something went wrong, and to write, what
 // frees room (see socket.tell). Of a pseudo-terminal it is anything, which is not a Mac's.
 func (f *fd) told(filter int16) uint64 {
+	if f.necpClient != nil {
+		return f.necpClient.changes
+	}
 	switch f.kind {
 	case socketFD:
 		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil {

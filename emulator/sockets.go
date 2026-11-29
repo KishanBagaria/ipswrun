@@ -70,6 +70,7 @@ type socket struct {
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
 	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
+	dns      *dnsConn     // virtual /var/run/mDNSResponder server end under --network (see dns.go)
 	defunct  bool         // SO_DEFUNCTOK was set
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
@@ -277,6 +278,9 @@ func (p *Process) socketChanged(s *socket) {
 	p.m.streamChanged(s.pair.id)
 	if s.tcp != nil && s.tcp.host != nil { // what has become due for the host's socket (see outbound.go)
 		s.tcp.host.settle()
+	}
+	if s.peer != nil && s.peer.dns != nil {
+		p.dnsFeed(s.peer)
 	}
 }
 

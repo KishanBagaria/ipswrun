@@ -102,7 +102,7 @@ func (m *Machine) hostWait(limit time.Time) bool {
 // connection is on its way, or one is there that has not ended, or has more to take, or an
 // interactive host terminal is still open.
 func (m *Machine) hostLive() bool {
-	if m.hostTTY != nil && !m.hostTTY.eof {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 {
 		return true
 	}
 	for o := range m.hosts {

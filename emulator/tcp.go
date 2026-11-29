@@ -132,7 +132,8 @@ type tcp struct {
 	// patience is for how many seconds at most a connection may be on its way
 	// (TCP_CONNECTIONTIMEOUT), 0 for as long as the kernel tries: kept and said back, and told
 	// to the host for a connection beyond the machine, none within it being on its way.
-	patience uint32
+	patience     uint32
+	notSentLowat uint32 // TCP_NOTSENT_LOWAT
 }
 
 // tcpPort is who has a port: the sockets that are open, and the closed ends of connections
@@ -1342,6 +1343,43 @@ func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 		}
 	case ioctlAtMark:
 		p.write(a[2], le32(0))
+	case 0xc0407398: // SIOCGCONNINFO (struct so_cinforeq64), as measured on macOS 27.2.1
+		t := f.sock.tcp
+		b := append([]byte(nil), p.read(a[2], 64)...)
+		ifIndex := uint32(1)
+		if t.host != nil {
+			ifIndex = 2
+		}
+		var flags uint32
+		if t.state == tcpConnected {
+			flags = 0x82 // CIF_CONNECTED | CIF_PREFERRED
+		}
+		src := t.local
+		if src == nil {
+			src = t.named(t.port, t.any, false)
+		}
+		dst := t.distant
+		if dst == nil && t.state == tcpConnected {
+			dst = t.named(t.far, false, false)
+		}
+		le.PutUint32(b[4:], flags)
+		le.PutUint32(b[8:], ifIndex)
+		le.PutUint32(b[12:], uint32(t.failed))
+		if srcPtr, srcLen := le.Uint64(b[16:]), le.Uint32(b[24:]); srcPtr != 0 && int(srcLen) >= len(src) {
+			p.write(srcPtr, src)
+		}
+		le.PutUint32(b[24:], uint32(len(src)))
+		if dstPtr, dstLen := le.Uint64(b[32:]), le.Uint32(b[40:]); dstPtr != 0 && int(dstLen) >= len(dst) {
+			p.write(dstPtr, dst)
+		}
+		le.PutUint32(b[40:], uint32(len(dst)))
+		le.PutUint32(b[44:], 1) // CIAUX_TCP
+		info := tcpInfoBytes(t)
+		if auxPtr, auxLen := le.Uint64(b[48:]), le.Uint32(b[56:]); auxPtr != 0 && int(auxLen) >= len(info) {
+			p.write(auxPtr, info)
+		}
+		le.PutUint32(b[56:], uint32(len(info)))
+		p.write(a[2], b)
 	default:
 		p.unimplemented("ioctl of a TCP socket that was not measured", a)
 		return -eNOSYS
@@ -1378,6 +1416,13 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return 0, 0
 	case live && a[1] == levelTCP && a[2] == optionPatience: // as measured of a fresh one; that it stays once connected is from the source
 		return t.patience, 0
+	case live && a[1] == levelTCP && a[2] == 0x201: // TCP_NOTSENT_LOWAT, as measured on macOS 27.2.1
+		return t.notSentLowat, 0
+	case live && a[1] == 0 && a[2] == 0x25e0: // IP_OUT_IF (outbound interface index), as measured on macOS 27.2.1
+		if t.host != nil {
+			return 2, 0
+		}
+		return 1, 0
 	case live && a[1] == 0 && a[2] == 3: // IP_TOS
 		return t.tos, 0
 	case t.state == tcpFresh && (a[1] == 0 && a[2] == 19 && !t.six || a[1] == levelSix && a[2] == 14 && t.six): // IP_PORTRANGE, IPV6_PORTRANGE
@@ -1442,6 +1487,19 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
+func tcpInfoBytes(t *tcp) []byte {
+	b := make([]byte, 424) // sizeof(struct tcp_info) on macOS 27.2.1
+	switch t.state {
+	case tcpListening:
+		b[0] = 1 // TCPS_LISTEN
+	case tcpConnecting:
+		b[0] = 2 // TCPS_SYN_SENT
+	case tcpConnected:
+		b[0] = 4 // TCPS_ESTABLISHED
+	}
+	return b
+}
+
 // tcpOption is what getsockopt says of an option that is more than a number, and whether it
 // is one: SO_LINGER's two numbers, the two times a socket waits at most as seconds and
 // millionths in 16 bytes, and the options of its packets (IP_OPTIONS), of which there are
@@ -1456,6 +1514,8 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 		return append(le64(uint64(gives/time.Second)), le64(uint64(gives%time.Second/time.Microsecond))...), true
 	case a[1] == 0 && a[2] == 1 && t.state == tcpConnected && !t.six: // IP_OPTIONS
 		return []byte{}, true
+	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO, as measured on macOS 27.2.1
+		return tcpInfoBytes(t), true
 	}
 	return nil, false
 }
@@ -1577,6 +1637,21 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 		return -eINVAL
 	case a[4] == 4 && a[1] == 0 && a[2] == 3 && p.u32(a[3]) <= 255 && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected): // IP_TOS
 		t.tos = p.u32(a[3])
+		return 0
+	case a[4] == 4 && a[1] == levelTCP && a[2] == 0x201 && (t.state == tcpFresh || t.state == tcpConnected): // TCP_NOTSENT_LOWAT, as measured on macOS 27.2.1
+		t.notSentLowat = p.u32(a[3])
+		return 0
+	case a[4] == 16 && a[1] == levelSocket && a[2] == 0x1111 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_CLIENTUUID, as measured on macOS 27.2.1
+		var zero [16]byte
+		if [16]byte(p.read(a[3], 16)) == zero {
+			return -eINVAL
+		}
+		return 0
+	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
+		_ = p.read(a[3], a[4])
+		return 0
+	case a[4] == 4 && a[1] == levelSocket && a[2] == 0x20000 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK, as measured on macOS 27.2.1
+		_ = p.u32(a[3])
 		return 0
 	case a[4] != 4, t.state == tcpRefused, t.state == tcpDropped:
 	case a[1] == levelTCP && a[2] == 1:

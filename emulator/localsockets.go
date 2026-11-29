@@ -220,6 +220,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 	case !s.lone:
 		return -eISCONN
 	}
+	if p.m.cfg.Network && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
+		return p.dnsConnect(s)
+	}
 	t, ok := p.writableTarget(path)
 	if !ok {
 		if _, there := p.resolve(path); there {

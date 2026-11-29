@@ -174,9 +174,46 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 		}
 	case family != domainInternet && family != 30:
 		return -eINVAL
-	case p.m.cfg.Network, scope != 0:
-		p.controlStops(f.sock, "a request about a destination that is not this machine's in a run that was given the network, or by an interface: from which address it would be reached is the host's to say, which is not built", nil)
+	case scope != 0:
+		p.controlStops(f.sock, "a request about a destination that is not this machine's by an interface: from which address it would be reached is the host's to say, which is not built", nil)
 		return -eNOSYS
+	case p.m.cfg.Network:
+		var dst []byte
+		if family == domainInternet {
+			dst = data[12:16]
+		} else {
+			dst = data[16:32]
+		}
+		if src := hostSourceIP(family, dst); src != nil {
+			if family == domainInternet {
+				from = append([]byte{16, domainInternet, 0, 0, src[0], src[1], src[2], src[3]}, make([]byte, 20)...)
+				label, precedence = 4, 35
+			} else {
+				from = make([]byte, 28)
+				from[0], from[1] = 28, 30
+				copy(from[8:24], src)
+				label, precedence = 1, 40
+			}
+			break
+		}
+		if version == 1 {
+			return -eHOSTUNREACH
+		}
+		answer := make([]byte, 28+16)
+		toLabel, toPrecedence := uint16(4), uint16(35)
+		if family == 30 {
+			answer[0], answer[1] = 28, 30
+			toLabel, toPrecedence = 1, 40
+			answer = append(answer, le16(3, 1, toLabel, toPrecedence, 0, 0)...)
+		} else {
+			answer = append(answer, le16(0, 0, toLabel, toPrecedence, 0, 0)...)
+		}
+		if waiting := c.waiting(); waiting+len(answer) > int(c.holds) {
+			return -eNOBUFS
+		}
+		c.answers = append(c.answers, answer)
+		p.socketChanged(f.sock)
+		return int64(len(data))
 	case family == domainInternet && data[12] >= 224 && data[12] < 240: // to many: by the loopback, as measured of 224.0.0.251
 		from = append([]byte{16, domainInternet, 0, 0, 127, 0, 0, 1}, make([]byte, 20)...)
 		label, precedence = 4, 35

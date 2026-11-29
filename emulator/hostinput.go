@@ -5,6 +5,7 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 // The standard input a run was started with is the host's, and where it is no terminal the host
@@ -17,10 +18,12 @@ import (
 type hostInput int
 
 const (
-	inputOther hostInput = iota // a terminal, or what was not measured
+	inputOther hostInput = iota // what was not measured
 	inputFile
 	inputNothing
 	inputPipe
+	inputStream  // host socket or non-bridged terminal on stdio (readable via poll, writable)
+	inputOutPipe // host stdout or stderr pipe/socket (writable, not readable)
 )
 
 // nothingDevices are the host's /dev/null and /dev/zero, which poll, select and mmap were
@@ -36,14 +39,17 @@ var nothingDevices = sync.OnceValue(func() map[uint64]bool {
 	return are
 })
 
-// input says what kind of thing the run's own standard input is, for a descriptor of it; and
+// input says what kind of thing the run's own standard I/O is, for a descriptor of it; and
 // that a descriptor is of /dev/null or /dev/zero, however it was come by.
 func (f *fd) input() hostInput {
-	if f.kind != hostFD && (f.kind != stdioFD || f.host != 0) {
+	if f.kind != hostFD && f.kind != stdioFD {
 		return inputOther
 	}
 	var st syscall.Stat_t
 	if syscall.Fstat(f.host, &st) != nil {
+		if f.kind == stdioFD && (f.host == 1 || f.host == 2) {
+			return inputOutPipe
+		}
 		return inputOther
 	}
 	switch st.Mode & syscall.S_IFMT {
@@ -55,9 +61,18 @@ func (f *fd) input() hostInput {
 		if nothingDevices()[uint64(st.Rdev)] {
 			return inputNothing
 		}
-	case syscall.S_IFIFO:
+		if f.kind == stdioFD && term.IsTerminal(f.host) {
+			return inputStream
+		}
+	case syscall.S_IFIFO, syscall.S_IFSOCK:
 		if f.kind == stdioFD {
-			return inputPipe
+			if f.host == 0 {
+				if st.Mode&syscall.S_IFMT == syscall.S_IFIFO {
+					return inputPipe
+				}
+				return inputStream
+			}
+			return inputOutPipe
 		}
 	}
 	return inputOther
@@ -91,23 +106,39 @@ func (f *fd) inputPolled(events uint16) (uint16, bool) {
 		case readable:
 			return events & pollReading, true
 		}
+	case inputStream:
+		readable, ended := f.hostReadable()
+		var out uint16
+		if events&pollWriting != 0 {
+			out |= events & pollWriting
+		}
+		if ended {
+			out |= events&pollReading | pollHangup
+		} else if readable {
+			out |= events & pollReading
+		}
+		return out, true
+	case inputOutPipe:
+		return events & pollWriting, true
 	}
 	return 0, false
 }
 
-// inputSelected says whether select finds the run's standard input, or /dev/null, ready to be
-// read or written, and whether anything here says: a pipe is found writable though it is the
-// end that is read, as measured.
+// inputSelected says whether select finds the run's standard I/O, or /dev/null, ready to be
+// read or written, and whether anything here says: a read-end pipe is found writable too, and a
+// write-end pipe is writable only, as measured on macOS 27.2.1.
 func (f *fd) inputSelected(writing bool) (ready, known bool) {
 	switch f.input() {
 	case inputFile, inputNothing:
 		return true, true
-	case inputPipe:
+	case inputPipe, inputStream:
 		if writing {
 			return true, true
 		}
 		readable, _ := f.hostReadable()
 		return readable, true
+	case inputOutPipe:
+		return writing, true
 	}
 	return false, false
 }

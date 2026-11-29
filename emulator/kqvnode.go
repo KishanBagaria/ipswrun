@@ -63,7 +63,7 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 	}
 	w := &vnodeWatch{ident: c.ident, want: c.fflags}
 	switch {
-	case f.fse != nil || f.fseDevice || f.necp != nil || f.shared != nil:
+	case f.fse != nil || f.fseDevice || f.necp != nil || f.necpClient != nil || f.shared != nil:
 	case f.kind == hostFD:
 		var st syscall.Stat_t
 		if err := syscall.Fstat(f.host, &st); err != nil {

@@ -83,8 +83,9 @@ type fd struct {
 	sock      *socket // of a socket: the socket, with the same flags
 	flags     uint32
 	noSigpipe bool
-	kq        *userKqueue     // of a kqueue: what it watches (see kqueue.go)
-	necp      *necpSession    // of a session with the kernel's network policy (see necp.go)
+	kq         *userKqueue     // of a kqueue: what it watches (see kqueue.go)
+	necp       *necpSession    // of a session with the kernel's network policy (see necp.go)
+	necpClient *necpClientFD   // of an NECP client descriptor (see necp_client.go)
 	fse       *fseWatcher     // of a watcher of the files' changes (see fsevents.go)
 	fseDevice bool            // of /dev/fsevents itself
 	fseGone   *fsePart        // of a file unlinked while it was open and its changes watched: what it was
@@ -1447,6 +1448,47 @@ func sysGuardedPwrite(p *Process, a []uint64) int64 {
 	return sysPwrite(p, []uint64{a[0], a[2], a[3], a[4]})
 }
 
+// sysChangeFdguard is change_fdguard_np(fd, guard, guardflags, nguard, nguardflags, fdflagsp),
+// as measured on macOS 27.2.1: validates fd and flag combinations, sets FD_CLOEXEC|FD_CLOFORK
+// when guarding, and reports previous fd flags in fdflagsp when requested.
+func sysChangeFdguard(p *Process, a []uint64) int64 {
+	n := a[0]
+	if p.fds[n] == nil {
+		return -eBADF
+	}
+	guardAddr, guardFlags, nguardAddr, nguardFlags, fdFlagsAddr := a[1], uint32(a[2]), a[3], uint32(a[4]), a[5]
+	if (guardAddr != 0 && guardFlags == 0) || (nguardAddr != 0 && nguardFlags == 0) {
+		return -eINVAL
+	}
+	if (guardAddr == 0 && guardFlags != 0) || (nguardAddr == 0 && nguardFlags != 0) {
+		return -eINVAL
+	}
+	if guardAddr != 0 {
+		_ = p.u64(guardAddr)
+	}
+	if nguardAddr != 0 {
+		_ = p.u64(nguardAddr)
+	}
+	var oldFlags uint32
+	if p.cloexec[n] {
+		oldFlags |= 1 // FD_CLOEXEC
+	}
+	if p.clofork[n] {
+		oldFlags |= 2 // FD_CLOFORK
+	}
+	if nguardAddr != 0 {
+		p.cloexec[n] = true
+		if p.clofork == nil {
+			p.clofork = map[uint64]bool{}
+		}
+		p.clofork[n] = true
+	}
+	if fdFlagsAddr != 0 {
+		p.write(fdFlagsAddr, le32(oldFlags))
+	}
+	return 0
+}
+
 func (p *Process) closeFD(n uint64) int64 {
 	f := p.fds[n]
 	if f == nil {
@@ -1538,7 +1580,7 @@ func sysRead(p *Process, a []uint64) int64 {
 	if f.fse != nil || f.fseDevice {
 		return p.fseventsRead(f, a[1], a[2])
 	}
-	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
+	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil || f.necpClient != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
 		return -eNXIO
 	}
 	var data []byte
@@ -1550,6 +1592,13 @@ func sysRead(p *Process, a []uint64) int64 {
 	case f.kind == ttyFD:
 		return p.terminalRead(f, []stretch{{a[1], a[2]}})
 	case f.kind == hostFD || (f.kind == stdioFD && f.host == 0): // the host keeps the position
+		if f.kind == stdioFD && f.status().flags&flagNonblock != 0 {
+			if k := f.input(); k == inputPipe || k == inputStream {
+				if readable, _ := f.hostReadable(); !readable {
+					return -eAGAIN
+				}
+			}
+		}
 		p.m.beforeRead(f.host)
 		data = hostBuffer(a[2])
 		n, err := syscall.Read(f.host, data)
@@ -1598,7 +1647,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
-	if f.fse != nil { // as measured
+	if f.fse != nil || f.necpClient != nil { // as measured
 		return -eNXIO
 	}
 	if f.fseDevice {
@@ -1835,7 +1884,7 @@ func sysLseek(p *Process, a []uint64) int64 {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
-	if f.fse != nil || f.kq != nil { // as measured
+	if f.fse != nil || f.kq != nil || f.necpClient != nil { // as measured
 		return -eSPIPE
 	}
 	if f.fseDevice {
@@ -2909,7 +2958,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 // plain is whether a descriptor is of a file and nothing else: one of the host's or of the
 // build, and no directory, pipe, socket, kqueue or shared memory.
 func (f *fd) plain() bool {
-	return f.kind == hostFD || f.kind == cacheFD || f.kind == dataFD && f.kq == nil && f.shared == nil && f.necp == nil
+	return f.kind == hostFD || f.kind == cacheFD || f.kind == dataFD && f.kq == nil && f.shared == nil && f.necp == nil && f.necpClient == nil
 }
 
 // fcntlCaching answers what is asked of how a file is read and written out, which a shell asks

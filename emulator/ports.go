@@ -30,6 +30,7 @@ type port struct {
 	dead    bool          // its receive right is gone
 	memory  *span         // of a port that names memory (see migMakeMemoryEntry): which
 	object  kernelObject  // of a port the kernel receives on: what it stands for (see iokit.go)
+	dnssd   *dnssdPort    // of built-in com.apple.dnssd.service when --network is enabled (see dns.go)
 
 	sends     int    // send rights there are, in every process and in messages not yet received
 	made      uint32 // send rights ever made from the receive right

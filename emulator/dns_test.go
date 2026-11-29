@@ -1,0 +1,282 @@
+package emulator
+
+import (
+	"encoding/binary"
+	"os"
+	"syscall"
+	"testing"
+)
+
+func TestNecpClient(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.m.cfg.Network = true
+		const cidAddr, bufAddr, outAddr = dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x400
+
+		// Bad fd -> EBADF; open non-NECP fd -> ENODEV (measured on macOS 27.2.1).
+		if got := sysNecpClientAction(p, []uint64{99, necpClientActionAdd, cidAddr, 16, bufAddr, 6}); got != -eBADF {
+			t.Fatalf("necp_client_action(bad fd) = %d, want %d", got, -eBADF)
+		}
+		if got := sysNecpClientAction(p, []uint64{0, necpClientActionAdd, cidAddr, 16, bufAddr, 6}); got != -eNODEV {
+			t.Fatalf("necp_client_action(stdio fd) = %d, want %d", got, -eNODEV)
+		}
+		// Observer flag without root -> EACCES.
+		p.uid = 501
+		if got := sysNecpOpen(p, []uint64{necpOpenFlagObserver}); got != -eACCES {
+			t.Fatalf("necp_open(OBSERVER) as non-root = %d, want %d", got, -eACCES)
+		}
+
+		// Open NECP client fd.
+		fdNum := sysNecpOpen(p, []uint64{0})
+		if fdNum < 0 {
+			t.Fatalf("necp_open(0) = %d", fdNum)
+		}
+		if !p.cloexec[uint64(fdNum)] || !p.clofork[uint64(fdNum)] {
+			t.Fatalf("necp_open did not set CLOEXEC|CLOFORK")
+		}
+
+		// ADD with TCP protocol TLV.
+		p.write(bufAddr, []byte{7, 1, 0, 0, 0, 6})
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionAdd, cidAddr, 16, bufAddr, 6}); got != 0 {
+			t.Fatalf("ADD = %d, want 0", got)
+		}
+		cid := p.read(cidAddr, 16)
+		if cid[9]&0x01 != 0 {
+			t.Fatalf("client UUID has flow bit set: %x", cid)
+		}
+
+		// COPY_RESULT returns TLV buffer; COPY_UPDATED_RESULT right after returns 0.
+		n := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyResult, cidAddr, 16, outAddr, 512})
+		if n <= 0 {
+			t.Fatalf("COPY_RESULT = %d, want > 0", n)
+		}
+		res := p.read(outAddr, uint64(n))
+		if res[0] != necpClientResultFlags {
+			t.Fatalf("first result TLV = %d, want %d", res[0], necpClientResultFlags)
+		}
+		flags := le.Uint32(res[5:9])
+		if flags&necpClientResultFlagSatisfied == 0 || flags&necpClientResultFlagIsGlobalInternet == 0 {
+			t.Fatalf("unexpected NECP flags %#x under --network", flags)
+		}
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyUpdatedResult, cidAddr, 16, outAddr, 512}); got != 0 {
+			t.Fatalf("second COPY_UPDATED_RESULT = %d, want 0", got)
+		}
+
+		// COPY_INTERFACE for lo0 (1) and en0 (2).
+		p.write(bufAddr, le32(1))
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyInterface, bufAddr, 4, outAddr, necpIfDetailsSize}); got != 0 {
+			t.Fatalf("COPY_INTERFACE(1) = %d", got)
+		}
+		if name := string(p.read(outAddr, 3)); name != "lo0" {
+			t.Fatalf("interface 1 name = %q, want lo0", name)
+		}
+		p.write(bufAddr, le32(2))
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyInterface, bufAddr, 4, outAddr, necpIfDetailsSize}); got != 0 {
+			t.Fatalf("COPY_INTERFACE(2) = %d", got)
+		}
+		if name := string(p.read(outAddr, 3)); name != "en0" {
+			t.Fatalf("interface 2 name = %q, want en0", name)
+		}
+
+		// ADD_FLOW assigns a flow UUID with bit 0 of byte 9 set, and REMOVE_FLOW succeeds.
+		p.write(outAddr, make([]byte, 36))
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionAddFlow, cidAddr, 16, outAddr, 36}); got != 0 {
+			t.Fatalf("ADD_FLOW = %d", got)
+		}
+		fid := p.read(outAddr+16, 16)
+		if fid[9]&0x01 == 0 {
+			t.Fatalf("flow UUID missing flow bit: %x", fid)
+		}
+		p.write(bufAddr, fid)
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionRemoveFlow, bufAddr, 16, 0, 0}); got != 0 {
+			t.Fatalf("REMOVE_FLOW = %d", got)
+		}
+
+		// COPY_ROUTE_STATISTICS and MAP_SYSCTLS.
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyRouteStats, cidAddr, 16, outAddr, 72}); got != 0 {
+			t.Fatalf("COPY_ROUTE_STATISTICS = %d", got)
+		}
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionMapSysctls, 0, 0, outAddr, 8}); got != 0 {
+			t.Fatalf("MAP_SYSCTLS = %d", got)
+		}
+		if p.u64(outAddr) == 0 {
+			t.Fatalf("MAP_SYSCTLS returned 0 address")
+		}
+
+		// REMOVE removes client; subsequent REMOVE returns ENOENT.
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionRemove, cidAddr, 16, 0, 0}); got != 0 {
+			t.Fatalf("REMOVE = %d", got)
+		}
+		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionRemove, cidAddr, 16, 0, 0}); got != -eNOENT {
+			t.Fatalf("second REMOVE = %d, want %d", got, -eNOENT)
+		}
+	})
+}
+
+func TestChangeFdguard(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const g1Addr, g2Addr, flAddr = dataAddr + 0x100, dataAddr + 0x110, dataAddr + 0x120
+		p.write(g1Addr, le64(0x123456789abcdef0))
+		p.write(g2Addr, le64(0x1111222233334444))
+
+		if got := sysChangeFdguard(p, []uint64{99, 0, 0, g1Addr, 0x1f, 0}); got != -eBADF {
+			t.Fatalf("bad fd = %d, want %d", got, -eBADF)
+		}
+		if got := sysChangeFdguard(p, []uint64{0, 0, 0, g1Addr, 0, 0}); got != -eINVAL {
+			t.Fatalf("zero nguardflags = %d, want %d", got, -eINVAL)
+		}
+		if got := sysChangeFdguard(p, []uint64{0, 0, 0, g1Addr, 0x1f, flAddr}); got != 0 {
+			t.Fatalf("guard = %d", got)
+		}
+		if fl := p.u32(flAddr); fl != 0 {
+			t.Fatalf("old flags before guard = %#x, want 0", fl)
+		}
+		if !p.cloexec[0] || !p.clofork[0] {
+			t.Fatalf("guard did not set CLOEXEC|CLOFORK")
+		}
+		if got := sysChangeFdguard(p, []uint64{0, g1Addr, 0x1f, g2Addr, 0x3, flAddr}); got != 0 {
+			t.Fatalf("change guard = %d", got)
+		}
+		if fl := p.u32(flAddr); fl != 0x3 {
+			t.Fatalf("old flags on second change = %#x, want 0x3", fl)
+		}
+		if got := sysChangeFdguard(p, []uint64{0, g2Addr, 0x3, 0, 0, 0}); got != 0 {
+			t.Fatalf("unguard = %d", got)
+		}
+	})
+}
+
+func TestStdioNonblockAndReadiness(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	// Write-end pipe as stdioFD (stdout): writable, not readable, allows O_NONBLOCK.
+	outFD := &fd{kind: stdioFD, host: int(w.Fd())}
+	if got := outFD.input(); got != inputOutPipe {
+		t.Fatalf("pipe write-end input() = %v, want inputOutPipe", got)
+	}
+	if ready, known := outFD.inputSelected(false); !known || ready {
+		t.Fatalf("outPipe select(read) = (%v, %v), want (false, true)", ready, known)
+	}
+	if ready, known := outFD.inputSelected(true); !known || !ready {
+		t.Fatalf("outPipe select(write) = (%v, %v), want (true, true)", ready, known)
+	}
+	if rev, ok := outFD.inputPolled(pollIn | pollOut); !ok || rev != pollOut {
+		t.Fatalf("outPipe poll = (%#x, %v), want (%#x, true)", rev, ok, pollOut)
+	}
+
+	// Socketpair as stdioFD: behaves as inputStream (writable, readable when data arrives).
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pair[0])
+	defer syscall.Close(pair[1])
+	sockOut := &fd{kind: stdioFD, host: pair[0]}
+	if got := sockOut.input(); got != inputOutPipe {
+		t.Fatalf("socketpair non-zero stdio input() = %v, want inputOutPipe", got)
+	}
+
+	p := newProcess(t)
+	onMain(func() {
+		p.fds[5] = outFD
+		if got := p.setFileFlags(outFD, flagNonblock); got != 0 {
+			t.Fatalf("setFileFlags(O_NONBLOCK) on outPipe = %d, want 0", got)
+		}
+		if outFD.status().flags&flagNonblock == 0 {
+			t.Fatalf("O_NONBLOCK not stored on stdioFD")
+		}
+	})
+}
+
+func TestDNSSDFraming(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Create client socket connected to virtual /var/run/mDNSResponder.
+		client := &socket{pair: &socketPair{id: 1}, sends: socketSize, takes: socketSize}
+		if rc := p.dnsConnect(client); rc != 0 {
+			t.Fatalf("dnsConnect = %d", rc)
+		}
+		end := client.peer
+
+		// 1. connection_request (op=1) -> 4-byte 0x00000000 reply on client socket.
+		var connHdr [dnssdHdrSize]byte
+		binary.BigEndian.PutUint32(connHdr[0:4], dnssdVersion)
+		binary.BigEndian.PutUint32(connHdr[12:16], dnssdOpConnection)
+		end.data = append(end.data, connHdr[:]...)
+		p.dnsFeed(end)
+		if len(client.data) != 4 || binary.BigEndian.Uint32(client.data) != 0 {
+			t.Fatalf("connection_request reply = %x, want 00000000", client.data)
+		}
+		client.data = nil
+
+		// 2. query_request (op=8) for unsupported RR type (e.g. SRV=33) with SCM_RIGHTS err socket.
+		// Replies synchronously without network access: init err 0 on errPeer, query_reply_op (68) with
+		// cb_flags=0x2 (dnssdFlagAdd) and cb_err=-65554 (NoSuchRecord) on client.
+		errPeer := &socket{pair: &socketPair{id: 2}, sends: socketSize, takes: socketSize}
+		errEnd := &socket{pair: errPeer.pair, peer: errPeer, sends: socketSize, takes: socketSize}
+		errPeer.peer = errEnd
+
+		var body []byte
+		body = append(body, 0) // empty control path string
+		body = binary.BigEndian.AppendUint32(body, 0x1000)
+		body = binary.BigEndian.AppendUint32(body, 0)
+		body = append(body, "example.invalid\x00"...)
+		body = binary.BigEndian.AppendUint16(body, 33) // SRV
+		body = binary.BigEndian.AppendUint16(body, dnssdClassIN)
+
+		var qHdr [dnssdHdrSize]byte
+		binary.BigEndian.PutUint32(qHdr[0:4], dnssdVersion)
+		binary.BigEndian.PutUint32(qHdr[4:8], uint32(len(body)))
+		binary.BigEndian.PutUint32(qHdr[12:16], dnssdOpQuery)
+		binary.BigEndian.PutUint64(qHdr[16:24], 0xdeadbeef)
+
+		// Split like dnssd_clientstub: total-1 bytes first, then final byte with SCM_RIGHTS.
+		full := append(qHdr[:], body...)
+		end.data = append(end.data, full[:len(full)-1]...)
+		p.dnsFeed(end)
+		if len(errPeer.data) != 0 || len(client.data) != 0 {
+			t.Fatalf("dnsFeed processed incomplete message before SCM_RIGHTS")
+		}
+		end.rights = append(end.rights, &rights{at: len(full) - 1, files: []*fd{{kind: socketFD, sock: errEnd, refs: 1}}})
+		end.data = append(end.data, full[len(full)-1])
+		p.dnsFeed(end)
+
+		if len(errPeer.data) != 4 || binary.BigEndian.Uint32(errPeer.data) != 0 {
+			t.Fatalf("query_request init err = %x, want 00000000", errPeer.data)
+		}
+		if len(client.data) < dnssdHdrSize+12 {
+			t.Fatalf("short query_reply_op: %d bytes", len(client.data))
+		}
+		if op := binary.BigEndian.Uint32(client.data[12:16]); op != dnssdReplyQuery {
+			t.Fatalf("reply op = %d, want %d", op, dnssdReplyQuery)
+		}
+		rbody := client.data[dnssdHdrSize:]
+		cbFlags := binary.BigEndian.Uint32(rbody[0:4])
+		cbErr := int32(binary.BigEndian.Uint32(rbody[8:12]))
+		if cbFlags != dnssdFlagAdd || cbErr != dnssdErrNoSuchRecord {
+			t.Fatalf("reply cbFlags=%#x cbErr=%d, want %#x %d", cbFlags, cbErr, dnssdFlagAdd, dnssdErrNoSuchRecord)
+		}
+	})
+}
+
+func TestTCPSockEvents(t *testing.T) {
+	s := &socket{tcp: &tcp{state: tcpFresh}}
+	if bits, eof, _ := tcpSockEvents(s); bits != 0 || eof {
+		t.Fatalf("fresh TCP socket events = (%#x, %v), want (0, false)", bits, eof)
+	}
+	s.tcp.state = tcpConnected
+	if bits, eof, data := tcpSockEvents(s); bits != noteConnected || eof || data != 1 {
+		t.Fatalf("connected TCP socket events = (%#x, %v, %d), want (%#x, false, 1)", bits, eof, data, noteConnected)
+	}
+	s.tcp.state = tcpRefused
+	s.tcp.failed = eCONNREFUSED
+	if bits, eof, data := tcpSockEvents(s); bits&noteDisconnected == 0 || !eof || data != eCONNREFUSED {
+		t.Fatalf("refused TCP socket events = (%#x, %v, %d)", bits, eof, data)
+	}
+}
