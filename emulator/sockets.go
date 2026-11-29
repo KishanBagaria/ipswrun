@@ -283,7 +283,11 @@ func (p *Process) socketClosed(f *fd) {
 		return // a duplicate is still open, or another process's
 	}
 	s := f.sock
-	if s.control != nil || s.udp != nil { // nothing is left of it
+	if s.control != nil { // nothing is left of it
+		return
+	}
+	if s.udp != nil {
+		p.udpClosed(s)
 		return
 	}
 	if s.tcp != nil {
@@ -379,7 +383,10 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 
 func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.sock
-	if p.udpStops(s, "a receive that waited", nil) || p.controlStops(s, "a receive that waited", nil) {
+	if s.udp != nil {
+		return p.udpTryReceive(op)
+	}
+	if p.controlStops(s, "a receive that waited", nil) {
 		return -eNOSYS, true
 	}
 	if s.tcp != nil {
@@ -441,10 +448,8 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 	switch {
 	case f.sock.control != nil:
 		return p.controlSend(f, data, flags)
-	case f.sock.udp != nil && flags == 0: // it is connected to nobody: as measured of a write and a send, of nothing too
-		return -eDESTADDRREQ
-	case p.udpStops(f.sock, "a send with flags", []uint64{flags}):
-		return -eNOSYS
+	case f.sock.udp != nil:
+		return p.udpSend(f, data, flags, 0, 0)
 	case f.sock.tcp != nil:
 		return p.tcpSend(f, data, flags, written)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
@@ -559,8 +564,8 @@ func (p *Process) trySend(op *pipeOp) (int64, bool) {
 // ready says whether a socket can be received from, or sent to, without waiting, as select has
 // it: also when it never will be again, which a receive or a send says at once.
 func (s *socket) ready(sending bool) bool {
-	if s.udp != nil { // it can be sent from, and nothing has come: as measured of select
-		return sending
+	if s.udp != nil { // it can always be sent from, as measured of select, and received from when something waits
+		return sending || len(s.udp.waiting) > 0 || s.udp.failed != 0 || s.cantReceive
 	}
 	if s.control != nil { // as poll has it
 		return sending == (s.control.unit != 0) || !sending && len(s.control.answers) > 0
@@ -597,7 +602,17 @@ func (s *socket) polled(events uint16) uint16 {
 		if events&0x1E00 != 0 {
 			return pollInvalid
 		}
-		return events & pollWriting
+		if s.cantSend { // it hung up, and that is all: as measured
+			return pollHangup
+		}
+		if s.cantReceive {
+			return events&(pollIn|pollRdNorm) | pollHangup
+		}
+		answer := events & pollWriting
+		if len(s.udp.waiting) > 0 || s.udp.failed != 0 {
+			answer |= events & (pollIn | pollRdNorm)
+		}
+		return answer
 	}
 	if s.tcp != nil {
 		return s.tcpPolled(events)
@@ -633,7 +648,7 @@ func (p *Process) socketStat(f *fd) []byte {
 		return p.controlStat(s.control)
 	}
 	if s.udp != nil {
-		return p.udpStat()
+		return p.udpStat(s.udp)
 	}
 	if s.tcp != nil {
 		return p.tcpStat(f)
@@ -684,8 +699,8 @@ func sysSendto(p *Process, a []uint64) int64 {
 		return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5])
 	}
 	switch {
-	case a[4] != 0 && p.udpStops(f.sock, "sendto with an address", a):
-		return -eNOSYS
+	case a[4] != 0 && f.sock.udp != nil:
+		return p.udpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])))
 	case a[4] == 0:
 	case f.sock.tcp == nil:
 		p.unimplemented("sendto with an address, on a stream socket", a)
@@ -732,6 +747,8 @@ func sysShutdown(p *Process, a []uint64) int64 {
 	s := f.sock
 	const sending = 1 // SHUT_WR
 	switch {
+	case s.udp != nil && s.udp.connected:
+		return p.udpShutdown(s, a)
 	case s.udp != nil && uint32(a[1]) > 2: // a way there is not: as measured
 		return -eINVAL
 	case s.udp != nil: // connected to nobody, whichever way: as measured
@@ -902,7 +919,9 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.control != nil && a[1] == levelSocket && a[2] == optionNoSignal && a[4] == 4: // as measured
 		f.noSigpipe = p.u32(a[3]) != 0
 		return 0
-	case p.udpStops(f.sock, "setsockopt", a), p.controlStops(f.sock, "setsockopt", a):
+	case f.sock.udp != nil:
+		return p.udpSetsockopt(f, a)
+	case p.controlStops(f.sock, "setsockopt", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSetsockopt(f, a)
@@ -1018,6 +1037,8 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 		return errno
 	case f.sock.control != nil:
 		return p.controlPeer(f.sock, a)
+	case f.sock.udp != nil && f.sock.udp.connected:
+		return p.socketName(a, f.sock.udp.address(f.sock.udp.far, false, f.sock.udp.farOlder))
 	case f.sock.udp != nil: // as measured
 		return -eNOTCONN
 	case f.sock.tcp != nil:

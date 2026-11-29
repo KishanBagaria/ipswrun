@@ -1593,7 +1593,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 		p.unimplemented("a write to /dev/fsevents, which tells the kernel of changes it is to tell of", a)
 		return -eNOSYS
 	}
-	if f.kind == socketFD && f.sock.udp != nil { // it is connected to nobody, which is said before what is written is looked at: as measured
+	if f.kind == socketFD && f.sock.udp != nil && !f.sock.udp.connected && !f.sock.cantSend && f.sock.udp.failed == 0 { // it is connected to nobody, which is said before what is written is looked at: as measured
 		return -eDESTADDRREQ
 	}
 	if f.kind == dataFD && f.shared != nil {

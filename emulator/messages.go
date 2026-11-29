@@ -63,7 +63,17 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
-	case p.udpStops(f.sock, "sendmsg", a), p.controlStops(f.sock, "sendmsg", a):
+	case f.sock.udp != nil: // with the address it names, if any; anything beside the bytes was not measured
+		if h.beside != 0 || h.name != 0 && h.nameSize == 0 {
+			p.udpStops(f.sock, "sendmsg with something beside the bytes, or an address of no length", a)
+			return -eNOSYS
+		}
+		var data []byte
+		for _, part := range p.stretches(h) {
+			data = append(data, p.read(part.addr, part.size)...)
+		}
+		return p.udpSend(f, data, a[2], h.name, uint64(h.nameSize))
+	case p.controlStops(f.sock, "sendmsg", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSendmsg(f, h, a)

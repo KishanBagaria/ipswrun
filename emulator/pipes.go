@@ -682,10 +682,8 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 	switch {
 	case f.kind == socketFD && f.sock.control != nil:
 		return f.sock.control.filtered(filter)
-	case f.kind == socketFD && f.sock.udp != nil && filter == filterRead: // nothing has come, and all it sends can be written: as measured
-		return 0, false, 1, true
 	case f.kind == socketFD && f.sock.udp != nil:
-		return udpSends, false, 1, true
+		return f.sock.udpFiltered(filter)
 	case f.kind == socketFD && f.sock.tcp != nil:
 		return f.sock.tcpFiltered(filter, least)
 	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source

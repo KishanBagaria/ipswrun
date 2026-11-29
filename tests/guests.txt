@@ -76,6 +76,7 @@ localsock	tests/kernel/sockets	macos,ios
 loopback	tests/kernel/sockets	macos,ios
 loopback6	tests/kernel/sockets	macos,ios
 udpfresh	tests/kernel/sockets	macos,ios
+udploop	tests/kernel/sockets	macos,ios
 lookup	tests/kernel/sockets	macos,ios
 # locks is rangelocks, proclocks and locklist, each a part of it (tests/suite.h).
 locks	tests/kernel/locks	macos,ios

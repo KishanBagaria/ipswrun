@@ -691,8 +691,8 @@ func sysConnectx(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
-	case f.sock.tcp == nil:
-		p.unimplemented("connectx of a socket that is not TCP's", a)
+	case f.sock.tcp == nil && f.sock.udp == nil:
+		p.unimplemented("connectx of a socket that is not of the Internet", a)
 		return -eNOSYS
 	case a[1] == 0 && a[7] != 0:
 		p.unimplemented("connectx with no word of where and a place to say which connection", a)
@@ -712,6 +712,22 @@ func sysConnectx(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	case to == 0:
 		return -eINVAL
+	}
+	if f.sock.udp != nil { // of a datagram socket it is connect, and the connection is said to be the first: as measured
+		size := uint64(le.Uint32(ends[32:]))
+		if size >= 2 && p.read(to, 2)[1] == 0 {
+			p.udpStops(f.sock, "connectx to an address of no family", a)
+			return -eNOSYS
+		}
+		r := p.udpConnect(f.sock, []uint64{a[0], to, size})
+		switch {
+		case r != 0 && r != -eNOSYS && a[7] != 0:
+			p.udpStops(f.sock, "connectx that fails, with a place to say which connection", a)
+			return -eNOSYS
+		case r == 0 && a[7] != 0:
+			p.write(a[7], le32(1))
+		}
+		return r
 	}
 	r := p.tcpConnect(f, []uint64{a[0], to, uint64(le.Uint32(ends[32:]))}, true)
 	if a[7] != 0 && r != -eNOSYS { // which connection is said whatever came of it: the first if it got as far as trying, as measured

@@ -82,7 +82,10 @@ func sysBind(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
-	if p.udpStops(s, "bind", a) || p.controlStops(s, "bind", a) {
+	if s.udp != nil {
+		return p.udpBind(s, a)
+	}
+	if p.controlStops(s, "bind", a) {
 		return -eNOSYS
 	}
 	if s.tcp != nil {
@@ -174,8 +177,8 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
-	if p.udpStops(s, "connect", a) {
-		return -eNOSYS
+	if s.udp != nil {
+		return p.udpConnect(s, a)
 	}
 	if s.control != nil {
 		return p.controlConnect(s, a)

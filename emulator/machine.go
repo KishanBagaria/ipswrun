@@ -55,6 +55,8 @@ type Machine struct {
 	controlUnits        uint32                     // how many connections to a part of the kernel were made (see control.go)
 	tcpTried6, tcpMade6 uint32                     // and to ::1
 	tcpTried, tcpMade   uint32                     // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
+	udpPorts            map[uint16][]*socket       // who has each UDP port of this machine (see udp.go)
+	udpLast             uint16                     // the last port the kernel chose for one
 	tcpLast             uint16                     // the last port the kernel chose
 	fifoPipes           map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles         map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
