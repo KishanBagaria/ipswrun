@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "with no link on the way: 0; then a is not there and c a file\nfrom under a link to a folder: Too many levels of symbolic links; d/b is a file\nto under a link to a folder: Too many levels of symbolic links; c is a file\na link itself, the last name: 0; la is not there and lb a link\nonto a link, the last name: 0; lb is a file, c not there\na folder under a folder: 0; d/e is not there, d/f a folder\nby whole paths with no link: 0; g is a file\nby whole paths through a link of the system's (/tmp): Too many levels of symbolic links; the file is a file\nwith the name that is to be new only (0x14), free: 0; taken: File exists\neach for the other (0x12): 0; under a link: Too many levels of symbolic links\nfrom a folder's descriptor: 0; from one opened by a link: 0; a name with a link under it: Too many levels of symbolic links\na name that is not there: No such file or directory; with .. in it and no link: 0\nat the end: not there a file a file not there\n",
+  "version": "27.2.1"
+}

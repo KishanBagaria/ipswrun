@@ -168,4 +168,5 @@ kernelsays	tests/kernel/system	macos
 sandboxext	tests/kernel/system	macos
 fsevents	tests/kernel/files	macos	--root
 renamex	tests/kernel/files	macos,ios
+renamelinks	tests/kernel/files	macos,ios
 accessids	tests/kernel/files	macos	--root

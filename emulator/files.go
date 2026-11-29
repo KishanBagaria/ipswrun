@@ -2459,11 +2459,53 @@ func sysRenameat(p *Process, a []uint64) int64 {
 // that are there for the other (RENAME_SWAP: ENOENT if either is not; a file for a directory
 // and a link for a file as well, the link itself). Both at once is EINVAL, as are the flags 8
 // and 0x100; a file for itself is done. As measured (tests/kernel/files/renamex.c). The flags
-// that say how names are to be followed (1, 0x10, 0x20) renamed as plainly as with none where
-// measured, with nothing in the way for them to show, and stop.
+// that say how names are to be followed: with 0x10 (RENAME_NOFOLLOW_ANY) no name on the way may
+// be a link (see linkOnTheWay); 1 and 0x20 renamed as plainly as with none where measured, with
+// nothing in the way for them to show, and stop.
+// linkOnTheWay says whether a name of a path, as it was given, is a symbolic link, other than
+// the last: the names a folder's descriptor or the working directory were come to by do not
+// count, and a whole path counts from the root, so that one through /tmp or /var does. As
+// measured of renamex_np and renameatx_np with RENAME_NOFOLLOW_ANY.
+func (p *Process) linkOnTheWay(dirfd, path uint64) bool {
+	s := p.cstr(path)
+	walk := ""
+	if !strings.HasPrefix(s, "/") {
+		walk = p.workingDirectory()
+		if int32(dirfd) != atFDCWD {
+			dir, errno := p.descriptorDirectory(dirfd & 0xFFFFFFFF)
+			if errno != 0 {
+				return false
+			}
+			walk = dir
+		}
+	}
+	names := strings.Split(strings.TrimRight(s, "/"), "/")
+	for _, name := range names[:max(len(names)-1, 0)] {
+		if name == "" || name == "." {
+			continue
+		}
+		walk += "/" + name
+		if _, info, errno := p.describePath("lstat", walk, false); errno == 0 && info.mode&syscall.S_IFMT == syscall.S_IFLNK {
+			return true
+		}
+	}
+	return false
+}
+
 func sysRenameatx(p *Process, a []uint64) int64 {
-	const swap, exclusive = 2, 4
+	const swap, exclusive, noLinks = 2, 4, 0x10
 	flags := uint32(a[4])
+	// With RENAME_NOFOLLOW_ANY no name on the way may be a link (ELOOP, and nothing is
+	// renamed); otherwise it is the same flags without it. As measured, with none, with the new
+	// name only and with each for the other.
+	if flags&noLinks != 0 && (flags&^noLinks == 0 || flags&^noLinks == swap || flags&^noLinks == exclusive) {
+		if p.linkOnTheWay(a[0], a[1]) || p.linkOnTheWay(a[2], a[3]) {
+			return -eLOOP
+		}
+		flags &^= noLinks
+		a = append([]uint64(nil), a...)
+		a[4] = uint64(flags)
+	}
 	if flags == 0 {
 		return sysRenameat(p, a)
 	}
