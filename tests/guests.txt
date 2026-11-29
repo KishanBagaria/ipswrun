@@ -134,6 +134,7 @@ socksize	tests/kernel/sockets	macos,ios
 spawn	tests/kernel/proc	macos,ios
 spawngroup	tests/kernel/proc	macos,ios
 sqlitewal	tests/kernel/workloads	macos,ios
+accelerate	tests/kernel/workloads	macos,ios
 stacktop	tests/kernel/proc	macos,ios
 stops	tests/kernel/signals	macos,ios
 sysdirs	tests/kernel/files	macos,ios

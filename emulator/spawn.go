@@ -869,6 +869,10 @@ func (p *Process) fork() *Process {
 		ring := *p.ring
 		child.ring = &ring
 	}
+	if p.current.amx != nil {
+		amxCopy := *p.current.amx
+		child.current.amx = &amxCopy
+	}
 	child.identity, child.entitlements, child.entitlementsDER = p.identity, p.entitlements, p.entitlementsDER
 	child.started, child.argc = p.started, p.argc // a copy has its parent's stack
 	p.handOn(child, true)

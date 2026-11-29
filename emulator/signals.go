@@ -55,11 +55,13 @@ type pendingSignal struct {
 
 // The signals a fault makes, and what their handlers are told of them, as a Mac's kernel says it.
 const (
+	sigIll   = 4
 	sigTrap  = 5
 	sigBus   = 10
 	sigSegv  = 11
 	sigAlarm = 14
 
+	codeIllOpc     = 1 // of SIGILL: illegal opcode
 	codeNotMapped  = 2 // of SIGSEGV: memory that is not there
 	codeNoAccess   = 1 // of SIGBUS: memory that may not be touched this way
 	codeBreakpoint = 2 // of SIGTRAP: a trap instruction
@@ -91,6 +93,8 @@ func (p *Process) faulted(s pendingSignal, pc uint64) {
 
 func (p *Process) faultText(s pendingSignal) string {
 	switch s.sig {
+	case sigIll:
+		return fmt.Sprintf("an illegal instruction at %#x", s.addr)
 	case sigSegv:
 		return fmt.Sprintf("a touch of memory that is not there, at %#x", s.addr)
 	case sigBus:

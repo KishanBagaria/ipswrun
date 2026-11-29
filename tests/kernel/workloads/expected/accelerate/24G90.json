@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "sgemm 37x41x35: ok=1 sum=24.391\ndgemm 33x29x31: ok=1 sum=12.906250\ndgemv 40x36: ok=1 y[0]=24.8438 y[39]=-4.9250\nvDSP_mmul 24x24x24: ok=1 sum=9.250\ndgesv 20x20: info=0 ok=1 x[0]=0.057033\nthreaded dgemm: ok=1,1\n",
+  "version": "15.6.1"
+}

@@ -1,0 +1,6 @@
+sgemm 37x41x35: ok=1 sum=24.391
+dgemm 33x29x31: ok=1 sum=12.906250
+dgemv 40x36: ok=1 y[0]=24.8438 y[39]=-4.9250
+vDSP_mmul 24x24x24: ok=1 sum=9.250
+dgesv 20x20: info=0 ok=1 x[0]=0.057033
+threaded dgemm: ok=1,1

@@ -1405,13 +1405,15 @@ func (p *Process) step() bool {
 
 func (p *Process) interrupt(number uint32) {
 	defer p.hookGuard(nil)
-	p.usage.enter(p.m.clock, true)
-	defer p.usage.enter(p.m.clock, false)
 	if number == 1 && p.undefined() {
-		p.resume = true
-		p.uc.stop()
+		if !p.uc.nativeMMU() && p.guestFault == nil {
+			p.resume = true
+			p.uc.stop()
+		}
 		return
 	}
+	p.usage.enter(p.m.clock, true)
+	defer p.usage.enter(p.m.clock, false)
 	if number != 2 {
 		pc := p.uc.reg(regPC)
 		words, instruction := "?", uint32(0)
@@ -1426,8 +1428,7 @@ func (p *Process) interrupt(number uint32) {
 			p.guestFault = &pendingSignal{sig: sigTrap, code: codeBreakpoint, addr: pc, fault: true}
 		}
 		if number == 1 && amx(instruction) {
-			p.fault = fmt.Sprintf("AMX instruction %08x at %s: Accelerate's BLAS and LAPACK need Apple's matrix coprocessor, which is not emulated",
-				instruction, p.where(pc))
+			p.fault = fmt.Sprintf("unknown AMX instruction %08x at %s", instruction, p.where(pc))
 			p.faultKind = StopUnimplemented
 		}
 		p.uc.stop()
@@ -1470,6 +1471,9 @@ func (p *Process) interrupt(number uint32) {
 func (p *Process) undefined() bool {
 	pc := p.uc.reg(regPC)
 	insn := p.u32(pc)
+	if amx(insn) {
+		return p.emulateAMX(pc, insn)
+	}
 	rt := insn & 31
 	switch {
 	case insn&0xFFE0FC00 == 0x9AC03000: // pacga xd, xn, xm|sp

@@ -5,3 +5,4 @@ ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
 $(BIN)/sqlitewal: LIBS = -lsqlite3
+$(BIN)/accelerate: LIBS = -framework Accelerate -Wno-deprecated-declarations

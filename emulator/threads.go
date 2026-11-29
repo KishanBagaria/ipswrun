@@ -64,6 +64,7 @@ type thread struct {
 	ctx          uintptr
 	pc           uint64
 	tsd          uint64
+	amx          *amxState // non-nil while AMX is enabled on this thread (AMX_SET .. AMX_CLR)
 	state        threadState
 
 	kind     waitKind
