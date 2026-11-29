@@ -82,7 +82,7 @@ func sysBind(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
-	if p.controlStops(s, "bind", a) {
+	if p.udpStops(s, "bind", a) || p.controlStops(s, "bind", a) {
 		return -eNOSYS
 	}
 	if s.tcp != nil {
@@ -140,6 +140,8 @@ func sysListen(p *Process, a []uint64) int64 {
 	}
 	s := f.sock
 	switch {
+	case s.udp != nil: // as measured
+		return -eOPNOTSUPP
 	case p.controlStops(s, "listen", a):
 		return -eNOSYS
 	case s.tcp != nil:
@@ -172,6 +174,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	if p.udpStops(s, "connect", a) {
+		return -eNOSYS
+	}
 	if s.control != nil {
 		return p.controlConnect(s, a)
 	}
@@ -258,6 +263,8 @@ func sysAccept(p *Process, a []uint64) int64 {
 		p.u32(a[2]) // where the address's size is said is read before anything else, by the source
 	}
 	switch {
+	case f.sock.udp != nil: // as measured
+		return -eOPNOTSUPP
 	case p.controlStops(f.sock, "accept", a):
 		return -eNOSYS
 	case f.sock.events != nil: // the kernel's own takes nobody, by the source

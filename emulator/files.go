@@ -1328,6 +1328,8 @@ func sysFsync(p *Process, a []uint64) int64 {
 		return 0
 	case f.shared == nil && f.path != "":
 		return 0
+	case f.kind == socketFD && (f.sock.udp != nil || f.sock.control != nil): // as measured of these two kinds of socket
+		return -eINVAL
 	}
 	p.unimplemented("fsync of shared memory or a kqueue", a)
 	return -eNOSYS
@@ -1591,6 +1593,9 @@ func sysWrite(p *Process, a []uint64) int64 {
 		p.unimplemented("a write to /dev/fsevents, which tells the kernel of changes it is to tell of", a)
 		return -eNOSYS
 	}
+	if f.kind == socketFD && f.sock.udp != nil { // it is connected to nobody, which is said before what is written is looked at: as measured
+		return -eDESTADDRREQ
+	}
 	if f.kind == dataFD && f.shared != nil {
 		return -eNXIO
 	}
@@ -1669,6 +1674,9 @@ func sysReadv(p *Process, a []uint64) int64 {
 	if a[2] > 1024 {
 		return -eINVAL
 	}
+	if f := p.fds[a[0]]; a[2] == 0 && f != nil && f.kind == socketFD && f.sock.udp != nil { // no pieces: as measured of this kind of socket
+		return -eINVAL
+	}
 	var into []stretch
 	for i := uint64(0); i < a[2]; i++ {
 		into = append(into, stretch{p.u64(a[1] + 16*i), p.u64(a[1] + 16*i + 8)})
@@ -1698,6 +1706,9 @@ func sysReadv(p *Process, a []uint64) int64 {
 // sysWritev writes the pieces it is given one after another, and stops at one that is cut short.
 func sysWritev(p *Process, a []uint64) int64 {
 	if a[2] > 1024 {
+		return -eINVAL
+	}
+	if f := p.fds[a[0]]; a[2] == 0 && f != nil && f.kind == socketFD && f.sock.udp != nil { // no pieces: as measured of this kind of socket
 		return -eINVAL
 	}
 	if f := p.fds[a[0]]; f != nil && f.streams() { // one write, which may wait
@@ -2134,6 +2145,9 @@ func (p *Process) descriptorDirectory(n uint64) (string, int64) {
 	f := p.fds[n]
 	if f == nil {
 		return "", -eBADF
+	}
+	if f.kind == socketFD && f.sock.udp != nil { // as measured of fchdir
+		return "", -eINVAL
 	}
 	if f.path == "" {
 		return "", -eNOTDIR
@@ -2748,6 +2762,9 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	}
 	switch cmd, arg := a[1], a[2]; cmd {
 	case 50: // F_GETPATH
+		if f.kind == socketFD && f.sock.udp != nil { // it has none, as measured
+			return -eBADF
+		}
 		path := devFDs
 		if f.path != "" {
 			path = f.path
@@ -3066,12 +3083,31 @@ func sysFstatfs64(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
+	if f.kind == socketFD && f.sock.udp != nil { // it is on no volume, as measured
+		return -eINVAL
+	}
 	return p.statfs(f.path, a[1])
 }
 
 // pathLimits are the answers of pathconf and fpathconf, the same for every file: an APFS volume
 // that preserves case without being sensitive to it.
 var pathLimits = map[uint64]int64{1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 8: 200112, 10: 255, 11: 0, 12: 1, 18: 64, 24: 1024, 26: 64, 27: 4096}
+
+// sysFpathconf is fpathconf. Of a datagram socket of the Internet, as measured: how much is
+// written at once (_PC_PIPE_BUF) is said, and how long a name may be is EINVAL.
+func sysFpathconf(p *Process, a []uint64) int64 {
+	if f := p.fds[a[0]]; f != nil && f.kind == socketFD && f.sock.udp != nil {
+		switch a[1] {
+		case 6:
+			return 512
+		case 4:
+			return -eINVAL
+		}
+		p.udpStops(f.sock, "fpathconf of a limit that was not measured", a)
+		return -eNOSYS
+	}
+	return sysPathconf(p, a)
+}
 
 func sysPathconf(p *Process, a []uint64) int64 {
 	if v, ok := pathLimits[a[1]]; ok {

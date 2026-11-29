@@ -1,0 +1,43 @@
+== family 2
+protocol 0: made
+protocol 2: Protocol wrong type for socket
+protocol 4: Protocol wrong type for socket
+protocol 6: Protocol wrong type for socket
+protocol 17: made
+protocol 41: Protocol wrong type for socket
+protocol 47: Protocol wrong type for socket
+protocol 50: Protocol wrong type for socket
+protocol 51: Protocol wrong type for socket
+protocol 255: Protocol wrong type for socket
+of the kind raw, protocol 0: Operation not permitted; 17: Operation not permitted; 255: Operation not permitted; a pair: Operation not supported on socket
+name: 0, 16 bytes: 10 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+peer: Socket is not connected
+fstat: mode 140666, size 0, blocks of 9216, links 0
+poll: 1, events 104
+select: 1, read 0 write 8 except 0
+kqueue: 1; filter -2 flags 1 fflags 0 data 9216;
+options: type: 4 bytes 02 00 00 00; error: 4 bytes 00 00 00 00; sndbuf: 4 bytes 00 24 00 00; rcvbuf: 4 bytes d0 01 0c 00; nread: 4 bytes 00 00 00 00; nwrite: 4 bytes 00 00 00 00; reuseaddr: 4 bytes 00 00 00 00; reuseport: 4 bytes 00 00 00 00; broadcast: 4 bytes 00 00 00 00; nosigpipe: 4 bytes 00 00 00 00; acceptconn: Protocol not available; linger: 8 bytes 00 00 00 00 00 00 00 00; rcvtimeo: 16 bytes 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; sndtimeo: 16 bytes 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; keepalive: 4 bytes 00 00 00 00; v6only: Invalid argument; tos: 4 bytes 00 00 00 00; ttl: 4 bytes 40 00 00 00; nodelay: Invalid argument;
+ioctl FIONREAD: 0, 0; FIONBIO 0: 0; FIODTYPE: Device not configured; TIOCGETA: Device not configured; TIOCGWINSZ: Device not configured
+flags: 2; listen: Operation not supported on socket; accept: Operation not supported on socket; write: Destination address required; send: Destination address required; write of nothing: Destination address required; recv not waiting: Resource temporarily unavailable; flags then: 6; read: Resource temporarily unavailable; shutdown to read: Socket is not connected; to write: Socket is not connected; both: Socket is not connected; name after all that: 0, port 0; lseek: Illegal seek; ftruncate: Invalid argument; fsync: Invalid argument; close: 0; close again: Bad file descriptor
+== family 30
+protocol 0: made
+protocol 4: Protocol wrong type for socket
+protocol 6: Protocol wrong type for socket
+protocol 17: made
+protocol 41: Protocol wrong type for socket
+protocol 43: Protocol wrong type for socket
+protocol 44: Protocol wrong type for socket
+protocol 50: Protocol wrong type for socket
+protocol 51: Protocol wrong type for socket
+protocol 60: Protocol wrong type for socket
+protocol 255: Protocol wrong type for socket
+of the kind raw, protocol 0: Operation not permitted; 17: Operation not permitted; 255: Operation not permitted; a pair: Operation not supported on socket
+name: 0, 28 bytes: 1c 1e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+peer: Socket is not connected
+fstat: mode 140666, size 0, blocks of 9216, links 0
+poll: 1, events 104
+select: 1, read 0 write 8 except 0
+kqueue: 1; filter -2 flags 1 fflags 0 data 9216;
+options: type: 4 bytes 02 00 00 00; error: 4 bytes 00 00 00 00; sndbuf: 4 bytes 00 24 00 00; rcvbuf: 4 bytes d0 01 0c 00; nread: 4 bytes 00 00 00 00; nwrite: 4 bytes 00 00 00 00; reuseaddr: 4 bytes 00 00 00 00; reuseport: 4 bytes 00 00 00 00; broadcast: 4 bytes 00 00 00 00; nosigpipe: 4 bytes 00 00 00 00; acceptconn: Protocol not available; linger: 8 bytes 00 00 00 00 00 00 00 00; rcvtimeo: 16 bytes 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; sndtimeo: 16 bytes 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00; keepalive: 4 bytes 00 00 00 00; v6only: 4 bytes 00 00 00 00; tos: Invalid argument; ttl: Invalid argument; nodelay: Invalid argument;
+ioctl FIONREAD: 0, 0; FIONBIO 0: 0; FIODTYPE: Device not configured; TIOCGETA: Device not configured; TIOCGWINSZ: Device not configured
+flags: 2; listen: Operation not supported on socket; accept: Operation not supported on socket; write: Destination address required; send: Destination address required; write of nothing: Destination address required; recv not waiting: Resource temporarily unavailable; flags then: 6; read: Resource temporarily unavailable; shutdown to read: Socket is not connected; to write: Socket is not connected; both: Socket is not connected; name after all that: 0, port 0; lseek: Illegal seek; ftruncate: Invalid argument; fsync: Invalid argument; close: 0; close again: Bad file descriptor

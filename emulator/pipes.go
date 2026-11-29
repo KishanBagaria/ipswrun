@@ -444,6 +444,9 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	if f.kind == socketFD && f.sock.control != nil {
 		return p.controlIoctl(f, a)
 	}
+	if f.kind == socketFD && f.sock.udp != nil {
+		return p.udpIoctl(f, a)
+	}
 	if f.kind == socketFD && f.sock.tcp != nil {
 		return p.tcpIoctl(f, a)
 	}
@@ -679,6 +682,10 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 	switch {
 	case f.kind == socketFD && f.sock.control != nil:
 		return f.sock.control.filtered(filter)
+	case f.kind == socketFD && f.sock.udp != nil && filter == filterRead: // nothing has come, and all it sends can be written: as measured
+		return 0, false, 1, true
+	case f.kind == socketFD && f.sock.udp != nil:
+		return udpSends, false, 1, true
 	case f.kind == socketFD && f.sock.tcp != nil:
 		return f.sock.tcpFiltered(filter, least)
 	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source
@@ -715,7 +722,7 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 func (f *fd) told(filter int16) uint64 {
 	switch f.kind {
 	case socketFD:
-		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil {
+		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil {
 			return s.told[truth(filter == filterWrite)]
 		}
 		return f.sock.pair.changes

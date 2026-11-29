@@ -201,6 +201,13 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 // newNote sets up a note that was just asked for.
 func (p *Process) newNote(n *knote) int64 {
 	c := n.event
+	if f := p.fds[c.ident]; f != nil && f.kind == socketFD && f.sock.udp != nil && c.filter != filterRead && c.filter != filterWrite && c.filter != filterUser && c.filter != filterTimer && c.filter != filterProc && c.filter != filterSignal && c.filter != filterMachport {
+		if c.filter == -4 { // EVFILT_VNODE: it is no file, as measured
+			return -eINVAL
+		}
+		p.udpStops(f.sock, "a kqueue's watch of another kind than for reading and writing", nil)
+		return -eNOSYS
+	}
 	switch c.filter {
 	case filterUser:
 		n.active = c.fflags&noteTrigger != 0

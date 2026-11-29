@@ -69,6 +69,7 @@ type socket struct {
 	datagram *datagrams
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
+	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
 	defunct  bool         // SO_DEFUNCTOK was set
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
@@ -158,11 +159,22 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return -ePROTOTYPE
 	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{1, 2, 4, 17, 41, 255}, protocol): // a protocol there is, and no stream's: as measured
 		return -ePROTOTYPE
-	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{58, 256, 0xFFFFFFFF}, protocol&0xFFFFFFFF): // one there is not, as measured
+	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{58, 132, 256, 0xFFFFFFFF}, protocol&0xFFFFFFFF): // one there is not, as measured
 		return -ePROTONOSUPPORT
+	case domain == domainSix && kind == socketStream && protocol == 132: // as measured
+		return -ePROTONOSUPPORT
+	case domain == domainSix && kind == socketStream:
+		p.unimplemented("a stream socket of the newer Internet domain of a protocol that was not measured", a)
+		return -eNOSYS
 	case domain == domainInternet && kind == socketStream:
 		p.unimplemented("a stream socket of the Internet's domain of a protocol that was not measured", a)
 		return -eNOSYS
+	case (domain == domainInternet || domain == domainSix) && kind == socketDatagram: // UDP, of which only the socket is there (see udp.go)
+		return p.udpSocket(domain == domainSix, a)
+	case (domain == domainInternet || domain == domainSix) && kind == socketRaw && p.uid != 0: // whatever the protocol: as measured of one who is not root
+		return -ePERM
+	case (domain == domainInternet || domain == domainSix) && protocol == 0 && containsU64([]uint64{0, 4, 5, 6, 258, 65538}, kind): // a kind of socket there is not, as measured
+		return -ePROTONOSUPPORT
 	case domain != domainSystem:
 		return -eACCES
 	case kind == socketStream && protocol == protocolEvent:
@@ -224,7 +236,9 @@ func (p *Process) eventIoctl(f *fd, a []uint64) int64 {
 // sysSocketpair is socketpair(domain, type, protocol, where the two descriptors go).
 func sysSocketpair(p *Process, a []uint64) int64 {
 	switch {
-	case a[0] == domainInternet:
+	case (a[0] == domainInternet || a[0] == domainSix) && a[1] == socketRaw && a[2] == 0 && p.uid != 0: // as measured of one who is not root
+		return -ePERM
+	case a[0] == domainInternet, a[0] == domainSix && a[1] == socketDatagram && a[2] == 0: // as measured
 		return -eOPNOTSUPP
 	case a[0] != domainLocal || a[1] != socketStream && a[1] != socketDatagram || a[2] != 0:
 		p.unimplemented("socketpair of anything but stream or datagram sockets of the local domain", a)
@@ -269,7 +283,7 @@ func (p *Process) socketClosed(f *fd) {
 		return // a duplicate is still open, or another process's
 	}
 	s := f.sock
-	if s.control != nil { // nothing is left of it
+	if s.control != nil || s.udp != nil { // nothing is left of it
 		return
 	}
 	if s.tcp != nil {
@@ -310,6 +324,9 @@ func (p *Process) socketReceive(f *fd, into []stretch, flags uint64) int64 {
 func (p *Process) socketReceiveInto(f *fd, op *pipeOp) int64 {
 	if f.sock.control != nil {
 		return p.controlReceive(f, op)
+	}
+	if f.sock.udp != nil {
+		return p.udpReceive(f, op)
 	}
 	if f.sock.tcp != nil {
 		return p.tcpReceive(f, op)
@@ -362,7 +379,7 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 
 func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.sock
-	if p.controlStops(s, "a receive that waited", nil) {
+	if p.udpStops(s, "a receive that waited", nil) || p.controlStops(s, "a receive that waited", nil) {
 		return -eNOSYS, true
 	}
 	if s.tcp != nil {
@@ -424,6 +441,10 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 	switch {
 	case f.sock.control != nil:
 		return p.controlSend(f, data, flags)
+	case f.sock.udp != nil && flags == 0: // it is connected to nobody: as measured of a write and a send, of nothing too
+		return -eDESTADDRREQ
+	case p.udpStops(f.sock, "a send with flags", []uint64{flags}):
+		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSend(f, data, flags, written)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
@@ -494,7 +515,7 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 // part of what is sent goes in only where there is room for the least a socket takes.
 func (p *Process) trySend(op *pipeOp) (int64, bool) {
 	s := op.f.sock
-	if p.controlStops(s, "a send that waited", nil) {
+	if p.udpStops(s, "a send that waited", nil) || p.controlStops(s, "a send that waited", nil) {
 		return -eNOSYS, true
 	}
 	if s.tcp != nil {
@@ -538,6 +559,9 @@ func (p *Process) trySend(op *pipeOp) (int64, bool) {
 // ready says whether a socket can be received from, or sent to, without waiting, as select has
 // it: also when it never will be again, which a receive or a send says at once.
 func (s *socket) ready(sending bool) bool {
+	if s.udp != nil { // it can be sent from, and nothing has come: as measured of select
+		return sending
+	}
 	if s.control != nil { // as poll has it
 		return sending == (s.control.unit != 0) || !sending && len(s.control.answers) > 0
 	}
@@ -568,6 +592,12 @@ func (s *socket) ready(sending bool) bool {
 func (s *socket) polled(events uint16) uint16 {
 	if s.control != nil {
 		return s.controlPolled(events)
+	}
+	if s.udp != nil { // as measured: that it can be written; and of four bits poll has no name for, that the descriptor is none
+		if events&0x1E00 != 0 {
+			return pollInvalid
+		}
+		return events & pollWriting
 	}
 	if s.tcp != nil {
 		return s.tcpPolled(events)
@@ -601,6 +631,9 @@ func (p *Process) socketStat(f *fd) []byte {
 	s := f.sock
 	if s.control != nil {
 		return p.controlStat(s.control)
+	}
+	if s.udp != nil {
+		return p.udpStat()
 	}
 	if s.tcp != nil {
 		return p.tcpStat(f)
@@ -651,6 +684,8 @@ func sysSendto(p *Process, a []uint64) int64 {
 		return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5])
 	}
 	switch {
+	case a[4] != 0 && p.udpStops(f.sock, "sendto with an address", a):
+		return -eNOSYS
 	case a[4] == 0:
 	case f.sock.tcp == nil:
 		p.unimplemented("sendto with an address, on a stream socket", a)
@@ -676,7 +711,7 @@ func sysRecvfrom(p *Process, a []uint64) int64 {
 	if f.sock.datagram != nil {
 		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 	}
-	if f.sock.tcp != nil {
+	if f.sock.tcp != nil || f.sock.udp != nil {
 		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 	}
 	if a[4] != 0 {
@@ -697,6 +732,10 @@ func sysShutdown(p *Process, a []uint64) int64 {
 	s := f.sock
 	const sending = 1 // SHUT_WR
 	switch {
+	case s.udp != nil && uint32(a[1]) > 2: // a way there is not: as measured
+		return -eINVAL
+	case s.udp != nil: // connected to nobody, whichever way: as measured
+		return -eNOTCONN
 	case p.controlStops(s, "shutdown", a):
 		return -eNOSYS
 	case s.tcp != nil:
@@ -748,6 +787,23 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		return errno
 	}
 	var value uint32
+	if f.sock.udp != nil {
+		said, errno, measured := p.udpOption(f, a)
+		if !measured {
+			p.udpStops(f.sock, "getsockopt of an option", a)
+			return -eNOSYS
+		}
+		room := min(int(p.u32(a[4])), len(said)) // how much room there is is read first: EFAULT of nowhere, as measured
+		if errno != 0 {
+			return errno
+		}
+		if a[3] == 0 {
+			room = 0
+		}
+		p.write(a[3], said[:room])
+		p.write(a[4], le32(uint32(room)))
+		return 0
+	}
 	if f.sock.control != nil {
 		said, measured := p.controlOption(f.sock, a)
 		if a[1] == levelSocket && a[2] == optionNoSignal {
@@ -846,7 +902,7 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.control != nil && a[1] == levelSocket && a[2] == optionNoSignal && a[4] == 4: // as measured
 		f.noSigpipe = p.u32(a[3]) != 0
 		return 0
-	case p.controlStops(f.sock, "setsockopt", a):
+	case p.udpStops(f.sock, "setsockopt", a), p.controlStops(f.sock, "setsockopt", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSetsockopt(f, a)
@@ -944,6 +1000,9 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 	if f.sock.control != nil { // it has none, as measured
 		return -eOPNOTSUPP
 	}
+	if f.sock.udp != nil {
+		return p.socketName(a, f.sock.udp.name())
+	}
 	if t := f.sock.tcp; t != nil { // one with no name yet is nowhere, as measured
 		return p.socketName(a, t.named(t.port, t.any || t.port == 0, p.m.tcpOver(t)))
 	}
@@ -959,6 +1018,8 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 		return errno
 	case f.sock.control != nil:
 		return p.controlPeer(f.sock, a)
+	case f.sock.udp != nil: // as measured
+		return -eNOTCONN
 	case f.sock.tcp != nil:
 		return p.tcpPeer(f.sock, a)
 	case f.sock.events != nil:
