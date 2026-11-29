@@ -1613,6 +1613,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		p.unimplemented("sysctl kern.procargs, the arguments a process was started with", a)
 		return -eNOSYS
 	}
+	if len(mib) >= 5 && mib[0] == 4 && mib[1] == 17 && (mib[4] == netRouteList || mib[4] == netRouteList2) { // CTL_NET, PF_ROUTE: the interfaces there are
+		return p.sysctlInterfaces(mib, oldp, oldlenp, newp, a)
+	}
 	if len(mib) >= 2 && mib[0] == 0 && mib[1] == 3 { // name2oid
 		s := strings.TrimRight(string(p.read(newp, newlen)), "\x00")
 		if _, ok := p.sysctlValue(s); !ok && !p.ipcsName(s) {
