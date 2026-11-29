@@ -69,6 +69,7 @@ type socket struct {
 	datagram *datagrams
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
+	defunct  bool         // SO_DEFUNCTOK was set
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told      [2]uint64
@@ -731,6 +732,7 @@ const (
 	optionType         = 0x1008 // SO_TYPE
 	optionToRead       = 0x1020 // SO_NREAD
 	optionNoSignal     = 0x1022 // SO_NOSIGPIPE
+	optionDefunct      = 0x1100 // SO_DEFUNCTOK
 	optionToSend       = 0x1024 // SO_NWRITE
 )
 
@@ -805,6 +807,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case a[2] == optionToRead:
 		value = uint32(len(f.sock.data))
 	case a[2] == optionToSend: // what was sent waits in the other, not in this one
+	case a[2] == optionDefunct && f.sock.datagram == nil && f.sock.events == nil:
+		value = uint32(truth(f.sock.defunct))
 	case a[2] == optionNoSignal:
 		value = uint32(truth(f.noSigpipe))
 	default:
@@ -895,6 +899,12 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		default:
 			f.sock.takes = int(size)
 		}
+		return 0
+	case a[1] == levelSocket && a[2] == optionDefunct && a[4] == 4 && f.sock.datagram == nil && f.sock.events == nil:
+		// That the kernel may take the socket from a process it puts to sleep (SO_DEFUNCTOK),
+		// which libsystem_dnssd says of its own: kept and said back, as measured; nothing here
+		// puts a process to sleep.
+		f.sock.defunct = p.u32(a[3]) != 0
 		return 0
 	case a[1] != levelSocket || a[2] != optionNoSignal || a[4] != 4 && a[4] != 8: // of 8 bytes the first 4 are looked at, as measured (libsystem_dnssd asks so)
 		p.unimplemented("setsockopt of an option that was not measured", a)

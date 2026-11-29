@@ -1057,6 +1057,18 @@ func (p *Process) quarantineOf(a []uint64, byPath bool) int64 {
 	return 0
 }
 
+// sandboxOperations are names the sandbox was measured to have an operation for, on macOS
+// 27.2.1, and sandboxNotOperations names it was measured to have none for.
+var (
+	sandboxOperations = []string{"file-read-data", "mach-lookup", "network-outbound", "system-socket",
+		"process-fork", "process-exec*", "process-info*", "process-info-pidinfo", "signal", "sysctl-read", "sysctl-write",
+		"file-read*", "file-read-metadata", "file-write*", "file-write-data", "file-write-create", "file-ioctl",
+		"network*", "network-inbound", "network-bind", "mach-register", "mach-priv-host-port", "user-preference-read",
+		"system-fsctl", "system-info", "authorization-right-obtain", "distributed-notification-post", "job-creation",
+		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "default"}
+	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*"}
+)
+
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
 // process, even one that is not there: allowed, with a result of 0, for the filter types the
 // guests use (none, 5, 6, 0x1c, 0x41). A path (type 1) that is not there has a result of 2,
@@ -1075,13 +1087,13 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		}
 	case kind == 0 && le.Uint64(w[16:]) != 0:
 		// An operation by its name, of anything: no process here is confined, and a Mac's kernel
-		// allows one that is not confined every operation it has (measured of the four named
-		// here, with and without the flag not to report), and says of a name it has no
+		// allows one that is not confined every operation it has (measured of those named
+		// in sandboxOperations, four of them with and without the flag not to report), and says of a name it has no
 		// operation for that it is no argument (EINVAL). Its list of names is the sandbox
 		// extension's and in no source, so any other name stops.
 		switch name := p.cstr(le.Uint64(w[16:])); {
-		case slices.Contains([]string{"file-read-data", "mach-lookup", "network-outbound", "system-socket"}, name):
-		case name == "no-such-operation":
+		case slices.Contains(sandboxOperations, name):
+		case slices.Contains(sandboxNotOperations, name):
 			return -eINVAL
 		default:
 			p.unimplemented("sandbox check of the operation "+name+", which was not measured to be one", a)

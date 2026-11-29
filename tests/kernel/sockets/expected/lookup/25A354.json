@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "the sandbox, asked whether this process may: \"process-fork\" yes; \"process-exec*\" yes; \"process-exec\" is no operation; \"process-info*\" yes; \"signal\" yes; \"sysctl-read\" yes; \"file-read*\" yes; \"file-read-metadata\" yes; \"file-write-data\" yes; \"file-ioctl\" yes; \"network*\" yes; \"network-inbound\" yes; \"network-bind\" yes; \"network-outbound\" yes; \"network-outbound*\" is no operation; \"mach-lookup\" yes; \"mach-register\" yes; \"ipc-posix-shm\" is no operation; \"user-preference-read\" yes; \"system-info\" yes; \"system-socket\" yes; \"pseudo-tty\" yes; \"default\" yes; \"Process-Fork\" is no operation; \"process-fork \" is no operation; \"file\" is no operation; \"\" is no operation;\na socket of the local domain may be taken from a sleeping process at first: 0 (said); told so: done, then 1; told to make no signal in 8 bytes: done\nfound by getaddrinfo: localhost: 127.0.0.1 and ::1, and 0 more; localhost of the family 2: 127.0.0.1, and 0 more; 127.0.0.1: 127.0.0.1, and 0 more; 127.0.0.2: 127.0.0.2, and 0 more; ::1: ::1, and 0 more; no name of the family 2: 0.0.0.0, and 0 more; 0.0.0.0: 0.0.0.0, and 0 more; \n127.0.0.1 at the port 80 is named: done, localhost and http; gethostbyname of localhost: 127.0.0.1\n",
+  "version": "26.0"
+}
