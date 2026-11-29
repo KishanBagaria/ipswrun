@@ -50,6 +50,9 @@ type Machine struct {
 	profilesErr      error
 	fifos            map[hostFile]bool          // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	sockets          map[hostFile]*socket       // the sockets guests have bound to names there (see sysBind)
+	tcpPorts         map[uint16]*tcpPort        // who has each TCP port of this machine (see tcp.go)
+	tcpListeners     map[uint16]*socket         // the TCP sockets that listen, by port
+	tcpLast          uint16                     // the last port the kernel chose
 	fifoPipes        map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles      map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
 	semaphores       map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)

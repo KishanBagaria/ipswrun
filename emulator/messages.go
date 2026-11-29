@@ -63,6 +63,8 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
+	case f.sock.tcp != nil:
+		return p.tcpSendmsg(f, h, a)
 	case f.sock.datagram != nil:
 		if h.beside != 0 {
 			p.unimplemented("something beside the bytes of a message sent over a datagram socket", a)

@@ -66,6 +66,7 @@ type socket struct {
 	// datagram, of a datagram socket, is what it has that a stream socket has not (see
 	// datagrams.go).
 	datagram  *datagrams
+	tcp       *tcp // of a TCP socket (see tcp.go), which answers for itself in everything
 	lone      bool
 	name      []byte
 	bound     bool // the name is its own, and not that of the one that accepted it
@@ -143,6 +144,8 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return p.localSocket(false)
 	case domain == domainLocal && kind == socketDatagram && protocol == 0:
 		return p.localSocket(true)
+	case domain == domainInternet && kind == socketStream && (protocol == 0 || protocol == levelTCP): // TCP, which reaches this machine only (see tcp.go)
+		return p.tcpSocket()
 	case domain != domainSystem:
 		return -eACCES
 	case kind == socketStream && protocol == protocolEvent:
@@ -234,6 +237,10 @@ func (p *Process) socketClosed(f *fd) {
 		return // a duplicate is still open, or another process's
 	}
 	s := f.sock
+	if s.tcp != nil {
+		p.tcpClosed(s)
+		return
+	}
 	if s.datagram != nil {
 		p.datagramClosed(s)
 	}
@@ -264,6 +271,9 @@ func (p *Process) socketReceive(f *fd, into []stretch, flags uint64) int64 {
 
 // socketReceiveInto is socketReceive for an operation made already, which a recvmsg's is.
 func (p *Process) socketReceiveInto(f *fd, op *pipeOp) int64 {
+	if f.sock.tcp != nil {
+		return p.tcpReceive(f, op)
+	}
 	if f.sock.datagram != nil {
 		return p.datagramReceive(f, op)
 	}
@@ -312,6 +322,9 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 
 func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.sock
+	if s.tcp != nil {
+		return p.tcpTryReceive(op)
+	}
 	if s.datagram != nil {
 		return p.tryDatagram(op)
 	}
@@ -365,6 +378,8 @@ func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 // a signal. Written says that it came by write, which is remembered of the descriptor.
 func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int64 {
 	switch {
+	case f.sock.tcp != nil:
+		return p.tcpSend(f, data, flags, written)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
 		return -eOPNOTSUPP
 	case f.sock.lone: // connected to nobody, as measured
@@ -433,6 +448,9 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 // part of what is sent goes in only where there is room for the least a socket takes.
 func (p *Process) trySend(op *pipeOp) (int64, bool) {
 	s := op.f.sock
+	if s.tcp != nil {
+		return p.tcpTrySend(op)
+	}
 	if s.cantSend {
 		for _, file := range op.files { // they go nowhere
 			p.dropFD(file)
@@ -470,6 +488,9 @@ func (p *Process) trySend(op *pipeOp) (int64, bool) {
 // ready says whether a socket can be received from, or sent to, without waiting, as select has
 // it: also when it never will be again, which a receive or a send says at once.
 func (s *socket) ready(sending bool) bool {
+	if s.tcp != nil {
+		return s.tcpReady(sending)
+	}
 	if d := s.datagram; d != nil {
 		// It can always be sent on, as measured, and received from when a message waits, or
 		// (from the source) when it has something gone wrong to say.
@@ -492,6 +513,9 @@ func (s *socket) ready(sending bool) bool {
 // gone makes it a hangup, after which everything asked about reading is answered and nothing
 // about writing.
 func (s *socket) polled(events uint16) uint16 {
+	if s.tcp != nil {
+		return s.tcpPolled(events)
+	}
 	var answer uint16
 	if s.datagram != nil {
 		if s.ready(false) {
@@ -519,6 +543,9 @@ func (s *socket) polled(events uint16) uint16 {
 // is there, and written while it can send.
 func (p *Process) socketStat(f *fd) []byte {
 	s := f.sock
+	if s.tcp != nil {
+		return p.tcpStat(f)
+	}
 	mode := uint16(syscall.S_IFSOCK)
 	if !s.cantReceive || len(s.data) > 0 {
 		mode |= 0o444
@@ -598,6 +625,8 @@ func sysShutdown(p *Process, a []uint64) int64 {
 	s := f.sock
 	const sending = 1 // SHUT_WR
 	switch {
+	case s.tcp != nil:
+		return p.tcpShutdown(s, a)
 	case s.events != nil:
 		p.unimplemented("shutdown of the kernel's event socket, which was not measured", a)
 		return -eNOSYS
@@ -642,7 +671,14 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		return errno
 	}
 	var value uint32
+	if f.sock.tcp != nil {
+		if value, errno = p.tcpGetsockopt(f.sock, a); errno != 0 {
+			return errno
+		}
+		a[1], a[2] = levelSocket, optionType // answered: what follows writes it
+	}
 	switch {
+	case f.sock.tcp != nil:
 	case a[1] != levelSocket:
 	case a[2] == optionType && f.sock.events != nil:
 		value = socketRaw
@@ -701,6 +737,8 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
+	case f.sock.tcp != nil:
+		return p.tcpSetsockopt(f, a)
 	case f.sock.cantSend && f.sock.cantReceive:
 		return -eINVAL
 	case f.sock.events != nil:
@@ -786,6 +824,9 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 		p.unimplemented("the name of the kernel's event socket, which was not measured", a)
 		return -eNOSYS
 	}
+	if t := f.sock.tcp; t != nil { // one with no name yet is nowhere, as measured
+		return p.socketName(a, tcpName(t.any || t.port == 0, t.port))
+	}
 	return p.socketName(a, f.sock.name)
 }
 
@@ -796,6 +837,8 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
+	case f.sock.tcp != nil:
+		return p.tcpPeer(f.sock, a)
 	case f.sock.events != nil:
 		p.unimplemented("the name of what the kernel's event socket is connected to, which was not measured", a)
 		return -eNOSYS

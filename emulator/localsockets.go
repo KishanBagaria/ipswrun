@@ -82,6 +82,9 @@ func sysBind(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	if s.tcp != nil {
+		return p.tcpBind(s, a)
+	}
 	if s.events != nil || !s.lone && s.datagram == nil && s.name == nil {
 		p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
 		return -eNOSYS
@@ -134,6 +137,8 @@ func sysListen(p *Process, a []uint64) int64 {
 	}
 	s := f.sock
 	switch {
+	case s.tcp != nil:
+		return p.tcpListen(s, a)
 	case s.datagram != nil: // nobody connects to one of these to be accepted, as measured
 		return -eOPNOTSUPP
 	case s.events != nil || !s.lone:
@@ -162,6 +167,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	if s.tcp != nil {
+		return p.tcpConnect(f, a)
+	}
 	if s.events != nil {
 		p.unimplemented("connect of the kernel's event socket", a)
 		return -eNOSYS
@@ -262,6 +270,9 @@ func sysAccept(p *Process, a []uint64) int64 {
 // tryAccept gives the first that waits a descriptor, if any does.
 func (p *Process) tryAccept(op *pipeOp) (int64, bool) {
 	s := op.f.sock
+	if s.tcp != nil {
+		return p.tcpTryAccept(op)
+	}
 	switch {
 	case !s.listening: // closed by another thread meanwhile: from the source, not measured
 		return -eCONNABORTED, true

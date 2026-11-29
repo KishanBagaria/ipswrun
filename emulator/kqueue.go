@@ -298,6 +298,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			n.seen = f.changes()
 			if ended {
 				event.flags |= evEOF
+				event.fflags |= f.wrong()
 			}
 		case filterProc:
 			ended := p.m.ended(uint32(n.event.ident))

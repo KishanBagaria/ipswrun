@@ -437,6 +437,9 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	if !f.streams() {
 		return -eNOTTY
 	}
+	if f.kind == socketFD && f.sock.tcp != nil {
+		return p.tcpIoctl(f, a)
+	}
 	if f.kind == socketFD && f.sock.events != nil {
 		return p.eventIoctl(f, a)
 	}
@@ -593,6 +596,7 @@ func (p *Process) watchedPipes(q *kqueue) {
 		}
 		if event.data = data; ended {
 			event.flags |= evEOF
+			event.fflags |= f.wrong()
 		} else if data < least {
 			continue
 		}
@@ -663,6 +667,8 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		return data, false, data + 1, true
 	}
 	switch {
+	case f.kind == socketFD && f.sock.tcp != nil:
+		return f.sock.tcpFiltered(filter, least)
 	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source
 		return int64(f.sock.datagram.bytes), false, least, true
 	case f.kind == socketFD && f.sock.datagram != nil:
