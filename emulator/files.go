@@ -1891,6 +1891,26 @@ func (p *Process) doAccess(path string) int64 {
 // what is on the system volume is EPERM, and the root itself EROFS. As measured on macOS 27.2.1
 // (tests/kernel/files/accessfor.c). From the source and not measured: root may read and write anything,
 // and run what anyone may run and any directory.
+//
+// access asks as the user and group the process really is, of the file and of the directories
+// on the way to it, and faccessat with AT_EACCESS as the ones it acts as; and root, asked
+// whether it may run a file nobody may run, is EPERM. As measured as root
+// (tests/kernel/files/accessids.c).
+func (p *Process) accessAs(acting bool, path string, mode uint64, follow bool) int64 {
+	if o := p.ids(); !acting && (o.ruid != p.uid || o.rgid != p.gid) {
+		uid, gid := p.uid, p.gid
+		p.uid, p.gid = o.ruid, o.rgid
+		defer func() { p.uid, p.gid = uid, gid }()
+	}
+	r := p.accessFor(path, mode, follow)
+	if r == -eACCES && p.uid == 0 && mode&1 != 0 {
+		if p.accessFor(path, mode&^1, follow) == 0 {
+			return -ePERM
+		}
+	}
+	return r
+}
+
 func (p *Process) accessFor(path string, mode uint64, follow bool) int64 {
 	if n, ok := p.descriptorAt(path); ok && p.fds[n] != nil && mode&1 != 0 {
 		return -eACCES
@@ -2020,12 +2040,12 @@ func (p *Process) mayOpen(t target, flags uint64) int64 {
 	return 0
 }
 
-func sysAccess(p *Process, a []uint64) int64 { return p.accessFor(p.cstr(a[0]), a[1], true) }
+func sysAccess(p *Process, a []uint64) int64 { return p.accessAs(false, p.cstr(a[0]), a[1], true) }
 
 // sysFaccessat is faccessat(directory, path, purpose, flags): of the link itself if told so
 // (AT_SYMLINK_NOFOLLOW).
 func sysFaccessat(p *Process, a []uint64) int64 {
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.accessFor(path, a[2], a[3]&0x20 == 0) })
+	return p.atPath(a[0], a[1], func(path string) int64 { return p.accessAs(a[3]&0x10 != 0, path, a[2], a[3]&0x20 == 0) })
 }
 
 func sysChdir(p *Process, a []uint64) int64 { return p.changeDirectory(p.cstr(a[0])) }
