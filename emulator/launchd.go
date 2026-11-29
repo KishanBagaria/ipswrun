@@ -1,6 +1,11 @@
 package emulator
 
-import "github.com/KishanBagaria/ipswrun/dyldcache"
+import (
+	"maps"
+	"slices"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
 // its own port from. There is none here: these are launchd's answers for the services the guests
@@ -33,6 +38,7 @@ const (
 	routineLookUpLegacy = 804 // the same question, as bootstrap_look_up asks it
 	routineCheckIn      = 805
 	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
+	routineOldCheckIn   = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
 	routineEventCopy    = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
 	routineEventStream  = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
 	routineEventPoll    = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
@@ -59,6 +65,7 @@ const (
 type service struct {
 	provider *Process
 	port     *port
+	given    bool // its right to receive went to the job that checked in the old way (see launchdCheckIn)
 }
 
 // launchd answers a message a process sent to its bootstrap port; false if it has no answer.
@@ -148,6 +155,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.detached = true
 			reply.set("exc-port", xpcPort{xpcSend, p.sendRight(m.exceptions)})
 		}
+	case routine == routineOldCheckIn:
+		if !m.launchdCheckIn(p, request, reply) {
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return false
+		}
 	case routine == routineEventCopy && !p.demanded:
 		// A process launchd did not start asks for the event of a name in a stream
 		// (xpc_copy_event, which a daemon does of the events its plist would give it): launchd
@@ -201,6 +213,70 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		body = append(descriptors, body...)
 	}
 	p.answer(msg, xpcReply, migReply{body: body, complex: len(rights) > 0}, launchdPID)
+	return true
+}
+
+// launchdCheckIn is launch_msg, by which a daemon checked in with launchd before XPC and some
+// still do (dirhelper of macOS 11, syslogd, nfsd): the request "CheckIn", answered with what
+// launchd has of the job. As measured on macOS 27.2 (26B123, in a virtual machine, of daemons
+// loaded there from plists shaped as the release's own, and of a program no plist started):
+//
+//   - A request that is not "CheckIn", or none, is 22.
+//   - A process launchd did not start is told there is no such process (3), as measured on
+//     macOS 27.2.1 of a user's program in the session of the screen
+//     (tests/kernel/system/oldcheckin.c); one that came in over the network, which is in the
+//     background's session, was refused (1) in the virtual machine, and that, and root's, are
+//     not answered here.
+//   - A daemon is answered with a response of its label, its program (the plist's, or the first
+//     of its arguments) and its arguments as the plist has them, its pid, 0 for how it last
+//     ended, "System" for the session it is limited to, that it runs on demand unless the plist
+//     keeps it alive whatever happens (KeepAlive true; a dictionary of conditions is on demand),
+//     that it has transactions where the plist says it does (and no word where it says not or
+//     nothing), its sockets (none) and its Mach services, each by its name with the right to
+//     receive, which it has from then on: asked again, there are none left.
+//   - What else the plist says is not said back (its environment, when it runs, its type of
+//     process, the user it runs as).
+//
+// Not measured, and not answered: an agent, a daemon limited to another session, one with
+// sockets launchd listens at, one that was started before and ended, a request in another of
+// launchd's domains than the caller's own (type 7), and a job the run was given by a flag,
+// whose plist was not read.
+func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool {
+	job := p.plist
+	switch {
+	case request.uint("type") != 7:
+		return false
+	case request.string("request") != "CheckIn":
+		reply.set("error", int64(eINVAL))
+		return true
+	case !m.job(p) && job == nil && p.uid != 0 && !p.detached:
+		reply.set("error", int64(noSuchService))
+		return true
+	case job == nil || job.Agent || job.Sockets || job.Session != "" && job.Session != "System" || m.jobStarts[job.Label] > 1:
+		return false
+	}
+	services := &xpcDictionary{}
+	for _, name := range slices.Sorted(maps.Keys(m.services)) {
+		if s := m.services[name]; s.provider == p && !s.given {
+			if s.port == nil {
+				s.port = &port{m: m}
+			}
+			s.given = true
+			services.set(name, xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
+		}
+	}
+	arguments := make([]any, len(job.Arguments))
+	for i, argument := range job.Arguments {
+		arguments[i] = argument
+	}
+	response := &xpcDictionary{}
+	if job.Transactions {
+		response.set("EnableTransactions", true)
+	}
+	response.set("Sockets", &xpcDictionary{}).set("LimitLoadToSessionType", "System").set("MachServices", services)
+	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0)).set("PID", int64(p.pid))
+	response.set("Program", job.Program).set("ProgramArguments", arguments)
+	reply.set("response", response)
 	return true
 }
 

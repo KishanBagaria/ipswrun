@@ -546,6 +546,9 @@ type launchdJob struct {
 	UserName               string            `plist:"UserName"`
 	LimitLoadToSessionType any               `plist:"LimitLoadToSessionType"`
 	Disabled               bool              `plist:"Disabled"`
+	EnableTransactions     bool              `plist:"EnableTransactions"`
+	KeepAlive              any               `plist:"KeepAlive"`
+	Sockets                map[string]any    `plist:"Sockets"`
 	agent                  bool
 }
 
@@ -635,6 +638,9 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			args = args[1:]
 		}
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
+		always, _ := job.KeepAlive.(bool)
+		session, _ := job.LimitLoadToSessionType.(string)
+		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session}
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {

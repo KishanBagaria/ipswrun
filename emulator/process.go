@@ -334,6 +334,7 @@ type Process struct {
 	controlt                     bool // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
 	detached                     bool // it had launchd move it to the background's session (see routineSession)
 	demanded                     bool // launchd started it when a service of its was first looked up (see onDemand)
+	plist                        *Job // what its launchd plist says of it, of a job started from one
 	systemSession                bool // launchd started it in the System session rather than a user's (see routineUserSessions)
 	exitCode                     int
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte

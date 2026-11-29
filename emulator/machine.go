@@ -101,10 +101,12 @@ type Machine struct {
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
-	hosts   map[*outbound]bool
-	events  chan func()
-	quit    chan struct{}
-	quitted bool
+	hosts map[*outbound]bool
+	// jobStarts is how often a job was started from its plist, by its label.
+	jobStarts map[string]int
+	events    chan func()
+	quit      chan struct{}
+	quitted   bool
 }
 
 // Guest is one program to run as a process.
@@ -120,6 +122,21 @@ type Guest struct {
 	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
 	Owner *Owner
+	// Job, if not nil, is what its launchd plist says of it that launchd says back to a job that
+	// checks in the old way (see launchdCheckIn).
+	Job *Job
+}
+
+// Job is what a launchd plist says of a daemon, of what launchd says back to it.
+type Job struct {
+	Label        string
+	Program      string   // the plist's, or the first of its arguments
+	Arguments    []string // ProgramArguments as the plist has them
+	Transactions bool     // EnableTransactions is true
+	KeepAlive    bool     // KeepAlive is true (not a dictionary of conditions)
+	Sockets      bool     // it has sockets launchd is to listen at
+	Agent        bool     // it is an agent's plist
+	Session      string   // LimitLoadToSessionType, where it is one name
 }
 
 // Owner is a user and its group, by their numbers.
@@ -189,7 +206,13 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Owner != nil {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
-	p.systemSession = g.SystemSession
+	p.systemSession, p.plist = g.SystemSession, g.Job
+	if g.Job != nil {
+		if m.jobStarts == nil {
+			m.jobStarts = map[string]int{}
+		}
+		m.jobStarts[g.Job.Label]++
+	}
 	for _, name := range g.Services {
 		if s := m.services[name]; s != nil { // looked up already, and waited for (see onDemand)
 			s.provider = p

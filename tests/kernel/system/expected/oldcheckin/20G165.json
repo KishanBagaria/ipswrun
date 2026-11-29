@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "launch_msg \"CheckIn\": answered that it is not to be: No such process\nlaunch_msg \"CheckIn\": answered that it is not to be: No such process\nlaunch_msg \"NoSuchRequest\": answered that it is not to be: Invalid argument\n",
+  "version": "11.6"
+}
