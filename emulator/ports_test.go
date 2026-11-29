@@ -3,6 +3,8 @@ package emulator
 import (
 	"bytes"
 	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 func TestXPCRoundTrip(t *testing.T) {
@@ -182,6 +184,31 @@ func TestPorts(t *testing.T) {
 			t.Errorf("bootstrap_check_in of a service the guest does not provide: %v", d)
 		}
 
+		// User sessions (routine 904): ENOTSUP on macOS, enabled with the caller's session uid on iOS.
+		userSessions := func() *xpcDictionary {
+			reply := allocate()
+			request, _ := xpcEncode(&xpcDictionary{})
+			if !p.m.launchd(p, message{bits: makeSendOnce << 8, id: 0x40000000 | routineUserSessions, local: reply}, append(header(0, 0, bootstrapPort, 0), request...)) {
+				t.Fatalf("launchd has no answer to routine %d", routineUserSessions)
+			}
+			answer := p.owned(reply).queue[0]
+			ports, payload, _ := xpcBody(le.Uint32(answer.data), answer.data)
+			d, _ := xpcDecode(payload, ports)
+			return d
+		}
+		if d := userSessions(); d.values["error"] != int64(eNOTSUP) {
+			t.Errorf("user sessions on macOS: %v, want ENOTSUP", d)
+		}
+		p.cache.Platform = dyldcache.IOS
+		if d := userSessions(); !d.bool("enabled") || d.uint("foreground_uid") != guestUID || d.uint("session_uid") != guestUID {
+			t.Errorf("user sessions on iOS (user session): %v", d)
+		}
+		p.systemSession = true
+		if d := userSessions(); !d.bool("enabled") || d.uint("foreground_uid") != guestUID || d.uint("session_uid") != 0 {
+			t.Errorf("user sessions on iOS (system session): %v", d)
+		}
+		p.cache.Platform, p.systemSession = dyldcache.MacOS, false
+
 		// A receive whose aux buffer is unmapped faults cleanly without dropping the queued message.
 		auxPort := allocate()
 		post(p.owned(auxPort), machMessage{data: header(0, 24, 0, 99), aux: []byte("0123456789abcdef")})
@@ -203,4 +230,22 @@ func TestPorts(t *testing.T) {
 			t.Errorf("aux data = %q", got)
 		}
 	})
+}
+
+func TestIsSystemSession(t *testing.T) {
+	for _, tc := range []struct {
+		v    any
+		want bool
+	}{
+		{nil, false},
+		{"System", true},
+		{"Aqua", false},
+		{[]any{"System"}, true},
+		{[]any{"System", "Aqua"}, false},
+		{[]any{"Aqua"}, false},
+	} {
+		if got := isSystemSession(tc.v); got != tc.want {
+			t.Errorf("isSystemSession(%#v) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
 }

@@ -106,7 +106,8 @@ type Guest struct {
 	// Services are the Mach services it provides: the names it may check in with launchd, which
 	// keeps what is sent to them until it does.
 	Services []string
-	Root     bool // it runs as root, not as the guests' user
+	Root          bool // it runs as root, not as the guests' user
+	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
 	Owner *Owner
 }
@@ -172,6 +173,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Owner != nil {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
+	p.systemSession = g.SystemSession
 	for _, name := range g.Services {
 		if s := m.services[name]; s != nil { // looked up already, and waited for (see onDemand)
 			s.provider = p

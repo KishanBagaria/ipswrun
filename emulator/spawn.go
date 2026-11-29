@@ -638,7 +638,7 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 // Mac's kernel was measured to hand them on (tests/kernel/proc/inherit.c). The policies of single
 // threads go with them only to a copy, which has the thread.
 func (p *Process) handOn(to *Process, threads bool) {
-	to.uid, to.gid, to.stdio, to.session = p.uid, p.gid, p.stdio, p.sessionOf()
+	to.uid, to.gid, to.stdio, to.session, to.systemSession = p.uid, p.gid, p.stdio, p.sessionOf(), p.systemSession
 	to.others = p.others
 	to.extensions = p.extensions
 	// The session's terminal is the newcomer's to use if it is p's and the session has one

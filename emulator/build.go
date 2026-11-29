@@ -536,14 +536,26 @@ func dataVolume(image *rangefs.Image, host string) ([]Mount, error) {
 
 // launchdJob is what a launchd plist says of a daemon or an agent, of what is read here.
 type launchdJob struct {
-	Label                string            `plist:"Label"`
-	Program              string            `plist:"Program"`
-	ProgramArguments     []string          `plist:"ProgramArguments"`
-	MachServices         map[string]any    `plist:"MachServices"`
-	EnvironmentVariables map[string]string `plist:"EnvironmentVariables"`
-	UserName             string            `plist:"UserName"`
-	Disabled             bool              `plist:"Disabled"`
-	agent                bool
+	Label                  string            `plist:"Label"`
+	Program                string            `plist:"Program"`
+	ProgramArguments       []string          `plist:"ProgramArguments"`
+	MachServices           map[string]any    `plist:"MachServices"`
+	EnvironmentVariables   map[string]string `plist:"EnvironmentVariables"`
+	UserName               string            `plist:"UserName"`
+	LimitLoadToSessionType any               `plist:"LimitLoadToSessionType"`
+	Disabled               bool              `plist:"Disabled"`
+	agent                  bool
+}
+
+// isSystemSession says whether a plist's LimitLoadToSessionType limits the job to the System session.
+func isSystemSession(v any) bool {
+	switch s := v.(type) {
+	case string:
+		return s == "System"
+	case []any:
+		return len(s) == 1 && s[0] == "System"
+	}
+	return false
 }
 
 // launcher finds the build's provider of a Mach service among its launchd plists, which are read
@@ -620,7 +632,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if len(args) > 0 {
 			args = args[1:]
 		}
-		g := &Guest{Executable: path, Args: args, Root: !job.agent, Services: slices.Sorted(maps.Keys(job.MachServices))}
+		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {

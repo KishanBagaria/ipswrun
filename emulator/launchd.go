@@ -1,5 +1,7 @@
 package emulator
 
+import "github.com/KishanBagaria/ipswrun/dyldcache"
+
 // launchd is what a process asks for the port of a service by its name, and what a service gets
 // its own port from. There is none here: these are launchd's answers for the services the guests
 // were started as the providers of (Guest.Services). The guest that provides a service can check
@@ -37,6 +39,7 @@ const (
 	routineStarted      = 802 // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
 	routineUncork       = 803 // and then that launchd may start the services the process declares (_xpc_uncork_domain)
 	routineSession      = 824 // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
+	routineUserSessions = 904 // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
 	routineImages       = 800 // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 
 	// The values a process asks for.
@@ -143,6 +146,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			}
 			p.detached = true
 			reply.set("exc-port", xpcPort{xpcSend, p.sendRight(m.exceptions)})
+		}
+	case routine == routineUserSessions:
+		// As in launchd's own code: macOS refuses (ENOTSUP), and iOS 16 and later say user
+		// sessions are on with the foreground user's uid and the caller's session's uid (0 for
+		// a daemon limited to the System session, else the foreground user's). Without an
+		// answer, libxpc treats the send error on the bootstrap port as launchd having gone
+		// away and stops looking up or checking in any service for the rest of the process's
+		// life.
+		if p.cache.Platform == dyldcache.IOS {
+			session := uint64(guestUID)
+			if p.systemSession {
+				session = 0
+			}
+			reply.set("enabled", true).set("foreground_uid", uint64(guestUID)).set("session_uid", session)
+		} else {
+			reply.set("error", int64(eNOTSUP))
 		}
 	case !checkIn && routine != routineLookUp && routine != routineLookUpLegacy:
 		p.note("  to launchd, routine %d: %v", routine, request)

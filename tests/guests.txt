@@ -22,9 +22,8 @@ foundation	examples	macos,ios
 guest	examples	macos,ios
 # objcinfo describes the frameworks it is given: one that only exists as a private framework.
 objcinfo	examples	macos,ios	-- /System/Library/PrivateFrameworks/IMCore.framework/IMCore
-# prefs is run beside the release's own cfprefsd, in both of its roles. Two variables of ipswrun's keep CoreFoundation from asking for cfprefsd, and go. On macOS cfprefsd is started when it is first looked up, as its launchd plists say; on iOS, where the agent has no plist of its own, both are started by hand.
-prefs	examples	macos	--env __CFPREFERENCES_AVOID_DAEMON --env CFFIXED_USER_HOME --on-demand 'com.apple.cfprefsd.*'
-prefs	examples	ios	--env __CFPREFERENCES_AVOID_DAEMON --env CFFIXED_USER_HOME --agent 'com.apple.cfprefsd.agent=system:/usr/sbin/cfprefsd agent' --daemon 'com.apple.cfprefsd.daemon=system:/usr/sbin/cfprefsd daemon'
+# prefs is run beside the release's own cfprefsd, started when it is first looked up as its launchd plists say. Two variables of ipswrun's keep CoreFoundation from asking for cfprefsd, and go.
+prefs	examples	macos,ios	--env __CFPREFERENCES_AVOID_DAEMON --env CFFIXED_USER_HOME --on-demand 'com.apple.cfprefsd.*'
 # server gives client its services.
 server	examples	macos,ios	beside
 # service is run as the process that provides the service it then uses.

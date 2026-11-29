@@ -2,12 +2,11 @@
 // it found there. Preferences are kept by a daemon, cfprefsd, which is another process: without
 // one nothing is remembered.
 //
-// Under ipswrun the release's own cfprefsd is started beside it, as the user's agent and as the
-// system's daemon, and the two variables are taken away by which ipswrun otherwise has
-// CoreFoundation keep preferences in the process itself:
+// Under ipswrun the release's own cfprefsd is started on demand from its launchd plists, and the
+// two variables are taken away by which ipswrun otherwise has CoreFoundation keep preferences in
+// the process itself:
 //
-//   ipswrun --agent 'com.apple.cfprefsd.agent=system:/usr/sbin/cfprefsd agent' \
-//           --daemon 'com.apple.cfprefsd.daemon=system:/usr/sbin/cfprefsd daemon' \
+//   ipswrun --on-demand 'com.apple.cfprefsd.*' \
 //           --env __CFPREFERENCES_AVOID_DAEMON --env CFFIXED_USER_HOME <release> examples/bin/prefs
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
