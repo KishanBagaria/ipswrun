@@ -26,16 +26,19 @@ set -u
 cd "$(dirname "$0")/../.."
 here=tests/commands
 
-record= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) lists=()
+record= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) lists=()
 for arg; do
 	case $arg in
 	--record) record=1 ;;
+	--backend=*) backend=${arg#--backend=} ;;
 	--jobs=*) jobs=${arg#--jobs=} ;;
-	-*) sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	-*) sed -n '2,25s/^# \{0,1\}//p' "$0"; exit 2 ;;
 	*) lists+=("$arg") ;;
 	esac
 done
 [ ${#lists[@]} -gt 0 ] || for f in $here/*.list; do lists+=("$(basename "$f" .list)"); done
+backend_flags=()
+[ -z "$backend" ] || backend_flags=(--backend "$backend")
 read -r version build < $here/release || exit
 
 cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
@@ -52,6 +55,9 @@ if [ -n "$record" ]; then
 	[ "$(sw_vers -buildVersion 2>/dev/null)" = "$build" ] || { echo "this is not a Mac running $version ($build): what it prints would not be that release's" >&2; exit 1; }
 else
 	go build -o "$results/bin/ipswrun" ./cmd/ipswrun || exit
+	if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
+		codesign --force --sign - --entitlements hypervisor.entitlements "$results/bin/ipswrun" >/dev/null 2>&1 || true
+	fi
 fi
 
 # one runs a command of a list, natively or under ipswrun, and leaves what it printed in
@@ -64,7 +70,7 @@ one() {
 		(cd "$work" && perl -e 'alarm 20; exec @ARGV' /bin/sh -c "$setup$line" < /dev/null 2>&1 | head -c 3000) > "$out"
 	else
 		mkdir -p "$work/w" "$work/tmp"
-		"$results/bin/ipswrun" --timeout 60 --cache "$cache/$build" --home "$work" "$build" system:/bin/sh -c "cd \$HOME/w; $setup$line" < /dev/null 2>&1 | head -c 3000 > "$out"
+		"$results/bin/ipswrun" ${backend_flags[@]+"${backend_flags[@]}"} --timeout 60 --cache "$cache/$build" --home "$work" "$build" system:/bin/sh -c "cd \$HOME/w; $setup$line" < /dev/null 2>&1 | head -c 3000 > "$out"
 	fi
 }
 
