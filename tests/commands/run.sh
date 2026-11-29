@@ -2,16 +2,17 @@
 # Runs lists of shell commands under ipswrun, by the release's own /bin/sh, and holds what each
 # prints against what a Mac printed for it.
 #
-#   tests/commands/run.sh [--record] [--jobs=N] [list...]
+#   tests/commands/run.sh [--record] [--backend=NAME] [--jobs=N] [list...]
 #
-#   list        of tests/commands/*.list, by name (default: every one). Each line is a command,
-#               run in a new directory that has a.txt ("hello"), a copy of it c.txt and a
-#               directory d/e, with what it prints and what it says of errors taken together,
-#               the first 3000 bytes of it.
-#   --record    run the commands on this Mac instead, and keep what they print as what is
-#               expected (tests/commands/expected/<list>/<hash of the command>.txt). Only on a
-#               Mac that runs the release named in tests/commands/release.
-#   --jobs=N    commands at once (default: one per processor)
+#   list            of tests/commands/*.list, by name (default: every one). Each line is a command,
+#                   run in a new directory that has a.txt ("hello"), a copy of it c.txt and a
+#                   directory d/e, with what it prints and what it says of errors taken together,
+#                   the first 3000 bytes of it.
+#   --record        run the commands on this Mac instead, and keep what they print as what is
+#                   expected (tests/commands/expected/<list>/<hash of the command>.txt). Only on a
+#                   Mac that runs the release named in tests/commands/release.
+#   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn (default: auto)
+#   --jobs=N        commands at once (default: one per processor)
 #
 # What a Mac printed is right only for the release it ran, so the commands are run against that
 # one release: tests/commands/release names it, by version and build. A command that is known

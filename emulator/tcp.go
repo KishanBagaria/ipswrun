@@ -76,6 +76,9 @@ type tcp struct {
 	// said back; hopped says hops was told.
 	hops, class uint32
 	hopped      bool
+	// stamps and service are SO_TIMESTAMP and IP_RECVTOS, kept and said back; what a recvmsg
+	// is then told beside the bytes was not measured, and stops.
+	stamps, service bool
 	// Its name: a port of this machine, 0 while it has none, and whether it is at every
 	// address of the machine (0.0.0.0) and not at 127.0.0.1.
 	port uint16
@@ -972,6 +975,9 @@ func (p *Process) tcpReceive(f *fd, op *pipeOp) int64 {
 		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits):
 		p.unimplemented("a receive from a TCP socket asked for in a way that was not measured", []uint64{flags})
 		return -eNOSYS
+	case op.message != 0 && (t.stamps || t.service) && p.messageHeader(op.message).beside != 0:
+		p.unimplemented("a recvmsg with room for what comes beside, on a TCP socket told to say when bytes came or their kind of service", nil)
+		return -eNOSYS
 	case op.room == 0 && t.failed != 0:
 		p.unimplemented("a receive of nothing from a TCP socket with something gone wrong to say", nil)
 		return -eNOSYS
@@ -1262,6 +1268,10 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return 0, 0
 	case live && a[1] == 0 && a[2] == 3: // IP_TOS
 		return t.tos, 0
+	case t.state == tcpFresh && a[1] == 0 && a[2] == 27 && !t.six: // IP_RECVTOS
+		return uint32(truth(t.service)), 0
+	case t.state == tcpFresh && a[1] == levelSocket && a[2] == optionStamp: // SO_TIMESTAMP, said as its own number
+		return optionStamp * uint32(truth(t.stamps)), 0
 	case live && a[1] == 0 && a[2] == 4: // IP_TTL
 		return 64, 0
 	case a[1] == levelTCP && a[2] == 1: // TCP_NODELAY: said back as the flag it sets, as measured
@@ -1412,6 +1422,12 @@ func (p *Process) tcpSetsockopt(f *fd, a []uint64) int64 {
 		return 0
 	case a[4] == 4 && a[1] == levelSix && a[2] == optionOnlySix:
 		t.only = p.u32(a[3]) != 0
+		return 0
+	case a[4] == 4 && a[1] == 0 && a[2] == 27 && !t.six && t.state == tcpFresh: // IP_RECVTOS, as measured of a fresh one
+		t.service = p.u32(a[3]) != 0
+		return 0
+	case a[4] == 4 && a[1] == levelSocket && a[2] == optionStamp && t.state == tcpFresh: // SO_TIMESTAMP
+		t.stamps = p.u32(a[3]) != 0
 		return 0
 	case a[4] == 4 && a[1] == 0 && a[2] == 3 && p.u32(a[3]) == 256: // IP_TOS, as measured
 		return -eINVAL

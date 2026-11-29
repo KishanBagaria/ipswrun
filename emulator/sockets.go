@@ -449,7 +449,7 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 	case f.sock.control != nil:
 		return p.controlSend(f, data, flags)
 	case f.sock.udp != nil:
-		return p.udpSend(f, data, flags, 0, 0)
+		return p.udpSend(f, data, flags, 0, 0, nil)
 	case f.sock.tcp != nil:
 		return p.tcpSend(f, data, flags, written)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
@@ -700,7 +700,7 @@ func sysSendto(p *Process, a []uint64) int64 {
 	}
 	switch {
 	case a[4] != 0 && f.sock.udp != nil:
-		return p.udpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])))
+		return p.udpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])), nil)
 	case a[4] == 0:
 	case f.sock.tcp == nil:
 		p.unimplemented("sendto with an address, on a stream socket", a)

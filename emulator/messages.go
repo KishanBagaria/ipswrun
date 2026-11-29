@@ -64,15 +64,19 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	case errno != 0:
 		return errno
 	case f.sock.udp != nil: // with the address it names, if any; anything beside the bytes was not measured
-		if h.beside != 0 {
-			p.udpStops(f.sock, "sendmsg with something beside the bytes", a)
-			return -eNOSYS
+		var beside []byte
+		if h.beside != 0 && h.room != 0 {
+			if h.room != 16 {
+				p.udpStops(f.sock, "sendmsg with something beside the bytes that is not one number", a)
+				return -eNOSYS
+			}
+			beside = p.read(h.beside, 16)
 		}
 		var data []byte
 		for _, part := range p.stretches(h) {
 			data = append(data, p.read(part.addr, part.size)...)
 		}
-		return p.udpSend(f, data, a[2], h.name, uint64(h.nameSize))
+		return p.udpSend(f, data, a[2], h.name, uint64(h.nameSize), beside)
 	case p.controlStops(f.sock, "sendmsg", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:
