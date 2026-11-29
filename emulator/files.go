@@ -1445,6 +1445,7 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.fds, n)
 	delete(p.cloexec, n)
 	delete(p.clofork, n)
+	p.vnodeClosed(n)
 	if f.kind == hostFD && len(p.m.ranges) != 0 {
 		// The process's own locks on the file go with any descriptor of it that it closes.
 		var st syscall.Stat_t
@@ -1479,6 +1480,9 @@ func (p *Process) dropFD(f *fd) {
 		p.hostClose(f)
 	}
 	if f.kind != hostFD && f.state != nil {
+		if f.state.locked {
+			p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
+		}
 		p.m.unlockRanges(f.state) // a lock on the whole of it goes with its last descriptor
 	}
 	if f.shared != nil {

@@ -15,6 +15,7 @@ type status struct {
 	flags       uint32
 	descriptors int  // of a file of the host's: how many descriptors it has, in every process (see rangelocks.go)
 	written     bool // it was written through, which is told when its last descriptor is closed (see fsevents.go)
+	locked      bool // it has had a lock on the whole of its file, or its own on a part: given up or not, a watch of the file is told of an unlock when its last descriptor is closed (see kqvnode.go)
 }
 
 const (
@@ -99,6 +100,10 @@ func (p *Process) hostClose(f *fd) {
 		if info, errno := p.describeFD(f); errno == 0 {
 			p.fseventsWritten(f, info)
 		}
+	}
+	if id, _, ok := p.vnodeOf(f); ok && s.descriptors == 1 && s.locked {
+		// As vn_closefile unlocks for an open file that ever had a lock, and as measured.
+		p.m.vnodeTold(id, noteFunlock)
 	}
 	closeHost(f.host)
 	if s.descriptors--; s.descriptors == 0 {

@@ -29,6 +29,7 @@ const (
 	keventSize = 72
 
 	filterRead     = -1
+	filterVnode    = -4 // a file's changes (see kqvnode.go)
 	filterWrite    = -2
 	filterProc     = -5
 	filterSignal   = -6
@@ -106,13 +107,14 @@ func (k kevent) bytes() []byte {
 type kqueue struct {
 	id      uint64
 	timers  map[uint64]*timer
-	users   map[uint64]kevent    // events that happen when the guest says so
-	signals map[uint64]kevent    // the signals it is to be told of, by number
-	ports   map[watchKey]kevent  // the ports and sets it watches (see ports.go)
-	pipes   map[pipeWatch]kevent // the ends of pipes it watches, to read or to write (see pipes.go)
-	procs   map[watchKey]kevent  // the processes it is to be told the end of, by pid (see spawn.go)
-	errors  []kevent             // changes that were refused, to be answered with the next events asked for
-	ready   []kevent             // events that happened and have not been handed to a thread yet
+	users   map[uint64]kevent          // events that happen when the guest says so
+	signals map[uint64]kevent          // the signals it is to be told of, by number
+	ports   map[watchKey]kevent        // the ports and sets it watches (see ports.go)
+	pipes   map[pipeWatch]kevent       // the ends of pipes it watches, to read or to write (see pipes.go)
+	vnodes  map[pipeWatch]*vnodeSource // the files it watches for their changes (see kqvnode.go)
+	procs   map[watchKey]kevent        // the processes it is to be told the end of, by pid (see spawn.go)
+	errors  []kevent                   // changes that were refused, to be answered with the next events asked for
+	ready   []kevent                   // events that happened and have not been handed to a thread yet
 
 	// Of a workloop: its request for a thread while that waits to be answered, the thread that
 	// answered the last one, and the turns given to threads that had not asked yet.
@@ -129,7 +131,7 @@ type kqueue struct {
 // idle is whether a kqueue holds nothing: no event to watch for, none that has happened or was
 // refused, and no thread asked for or given.
 func (q *kqueue) idle() bool {
-	return len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
+	return len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.vnodes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
 }
 
 type timer struct {
@@ -271,6 +273,8 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 			}
 		case filterProc:
 			p.changeProc(q, c)
+		case filterVnode:
+			p.changeVnode(q, c)
 		case filterMemory:
 		default:
 			p.ignored[int(c.filter)]++
@@ -468,6 +472,7 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		}
 		p.watched(q)
 		p.watchedPipes(q)
+		p.watchedVnodes(q)
 		if q.servicer != nil || q.owner != nil || q.request == nil && len(q.ready) == 0 {
 			continue
 		}

@@ -1,0 +1,662 @@
+package emulator
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	pathpkg "path"
+	"slices"
+	"syscall"
+)
+
+// A kqueue's watch of a file for its changes (EVFILT_VNODE): of the file a descriptor is of,
+// whatever it is called, for as long as the descriptor is open. Each change is told to the
+// file's watches as the bits that say what happened (bsd/vfs/vfs_vnops.c, filt_vnode_common):
+// a watch that asked for any of them is given all of them, and keeps what it was given until it
+// is taken, for good if it is not only for what is new (EV_CLEAR). Which call tells what is
+// the file system's to say as much as the kernel's, and is as measured on macOS 27.2.1
+// (tests/kernel/io/kqvnode.c); a call that changes a watched file and was not measured stops
+// the run. The files a guest can change are those under the home or a mount, which the host
+// knows by a number of its own; the rest are watched and never change.
+
+const (
+	noteDelete  = 0x1   // it lost a name
+	noteWrite   = 0x2   // it was written, or a directory had a name made or removed in it
+	noteExtend  = 0x4   // it grew
+	noteAttrib  = 0x8   // what is said of it changed
+	noteLink    = 0x10  // how many names it has changed, or a directory's directories
+	noteRename  = 0x20  // it was renamed
+	noteRevoke  = 0x40  // it was taken from those who had it open, which nothing here does
+	noteFunlock = 0x100 // a lock on the whole of it, or an open file's on a part, was given up
+
+	vnodeMeasured = noteDelete | noteWrite | noteExtend | noteAttrib | noteLink | noteRename | noteRevoke | noteFunlock
+)
+
+// vnodeWatch is a watch of a file: which file, what it is to be told of, and what has happened
+// that it has not been given yet.
+type vnodeWatch struct {
+	file      hostFile // of a file under the home or a mount, or /dev/null
+	path      string   // of any other: nothing here changes it
+	ident     uint64   // the descriptor it was asked by, with which it goes
+	want, got uint32
+}
+
+// vnodeSource is such a watch in a kqueue of the work queue's or a workloop's, kept with the
+// event that asked for it.
+type vnodeSource struct {
+	event kevent
+	watch *vnodeWatch
+}
+
+// watchVnode makes the watch an event asks for, or says why not: of what is no descriptor EBADF,
+// and of a pipe, a socket and a kqueue EINVAL, as measured.
+func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
+	f := p.fds[c.ident]
+	switch {
+	case f == nil:
+		return nil, -eBADF
+	case f.noFile():
+		return nil, -eINVAL
+	case c.fflags&^vnodeMeasured != 0:
+		p.unimplemented(fmt.Sprintf("a kqueue's watch of a file for changes that were not measured (fflags %#x)", c.fflags), nil)
+		return nil, -eNOSYS
+	}
+	w := &vnodeWatch{ident: c.ident, want: c.fflags}
+	switch {
+	case f.fse != nil || f.fseDevice || f.necp != nil || f.shared != nil:
+	case f.kind == hostFD:
+		var st syscall.Stat_t
+		if err := syscall.Fstat(f.host, &st); err != nil {
+			return nil, hostErrno(err)
+		}
+		kind := st.Mode & syscall.S_IFMT
+		if kind == syscall.S_IFREG && !p.m.fifos[hostFileOf(&st)] || kind == syscall.S_IFDIR || f.path == "/dev/null" {
+			w.file = hostFileOf(&st)
+			p.m.vnodeWatched = true
+			return w, 0
+		}
+	case (f.kind == dirFD || f.kind == cacheFD || f.kind == dataFD) && f.path != "":
+		w.path = f.path
+		p.m.vnodeWatched = true
+		return w, 0
+	}
+	p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of what is no file or directory of the home, a mount or the system volume: "+f.path, nil)
+	return nil, -eNOSYS
+}
+
+// touchVnode is a change to a watch that is there: what it is to be told of is what the change
+// says, whatever else the change is for, and what it has not been given yet it keeps, as measured.
+func (p *Process) touchVnode(w *vnodeWatch, c kevent) {
+	if c.fflags&^vnodeMeasured != 0 {
+		p.unimplemented(fmt.Sprintf("a kqueue's watch of a file for changes that were not measured (fflags %#x)", c.fflags), nil)
+	}
+	w.want = c.fflags
+}
+
+// vnodeWatches calls each for every watch there is, of every process that runs.
+func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
+	if !m.vnodeWatched {
+		return
+	}
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		for _, f := range p.fds {
+			if f.kq == nil {
+				continue
+			}
+			for _, n := range f.kq.notes {
+				if n.vnode != nil {
+					each(n.vnode)
+				}
+			}
+		}
+		for _, q := range p.kqueues {
+			for _, s := range q.vnodes {
+				each(s.watch)
+			}
+		}
+	}
+}
+
+// vnodeTold tells the watches of a file what happened to it.
+func (m *Machine) vnodeTold(id hostFile, hint uint32) {
+	m.vnodeWatches(func(w *vnodeWatch) {
+		if w.path == "" && w.file == id && w.want&hint != 0 {
+			w.got |= hint
+		}
+	})
+}
+
+// vnodeWatching says whether a file under the home or a mount is watched.
+func (m *Machine) vnodeWatching(id hostFile) (is bool) {
+	m.vnodeWatches(func(w *vnodeWatch) { is = is || w.path == "" && w.file == id })
+	return is
+}
+
+// vnodeUnmeasured stops the run if a descriptor's file is watched, for something that happened
+// to it that a watch would be told of in a way that was not measured.
+func (p *Process) vnodeUnmeasured(f *fd, what string) {
+	if f == nil || !p.m.vnodeWatched {
+		return
+	}
+	watched := false
+	if id, _, ok := p.vnodeOf(f); ok {
+		watched = p.m.vnodeWatching(id)
+	} else if f.path != "" && f.kind != hostFD {
+		p.m.vnodeWatches(func(w *vnodeWatch) { watched = watched || w.path == f.path })
+	}
+	if watched {
+		p.unimplemented(what+", of a file a kqueue watches for its changes (EVFILT_VNODE): what the watch is told was not measured", nil)
+	}
+}
+
+// vnodeOf is the host's file of a descriptor, and how long it is.
+func (p *Process) vnodeOf(f *fd) (hostFile, int64, bool) {
+	var st syscall.Stat_t
+	if f == nil || f.kind != hostFD || syscall.Fstat(f.host, &st) != nil {
+		return hostFile{}, 0, false
+	}
+	return hostFileOf(&st), st.Size, true
+}
+
+// vnodeClosed is a descriptor of a process closed: the watches that were asked by it go with
+// it, even where another descriptor of the same open file stays, as measured.
+func (p *Process) vnodeClosed(n uint64) {
+	if !p.m.vnodeWatched {
+		return
+	}
+	for _, f := range p.fds {
+		if f.kq != nil {
+			f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool { return note.vnode != nil && note.event.ident == n })
+		}
+	}
+	for _, q := range p.kqueues {
+		for key := range q.vnodes {
+			if key.ident == n && !p.exited {
+				p.unimplemented("a descriptor closed while a kqueue of libdispatch's watches its file for changes (EVFILT_VNODE): what the kqueue is told then was not measured", nil)
+				delete(q.vnodes, key)
+			}
+		}
+	}
+}
+
+// changeVnode takes a change to a watch of a file in a kqueue of the work queue's or a
+// workloop's, where libdispatch keeps the watches of its sources: it is the same watch as in a
+// kqueue with a descriptor, whose answers to a change that cannot be made were not measured here.
+func (p *Process) changeVnode(q *kqueue, c kevent) {
+	key := pipeWatch{c.filter, c.ident, c.udata}
+	s := q.vnodes[key]
+	switch {
+	case s != nil && c.flags&evDelete != 0:
+		delete(q.vnodes, key)
+	case s == nil && c.flags&(evDelete|evAdd) != evAdd:
+		p.unimplemented("a change to a watch of a file's changes (EVFILT_VNODE) that a kqueue of libdispatch's does not have", nil)
+	case s == nil:
+		w, errno := p.watchVnode(c)
+		if errno != 0 {
+			if errno != -eNOSYS {
+				p.unimplemented(fmt.Sprintf("a watch of a file's changes (EVFILT_VNODE) that a kqueue of libdispatch's is refused (errno %d)", -errno), nil)
+			}
+			return
+		}
+		if q.vnodes == nil {
+			q.vnodes = map[pipeWatch]*vnodeSource{}
+		}
+		q.vnodes[key] = &vnodeSource{event: c, watch: w}
+	default:
+		p.touchVnode(s.watch, c)
+		switch {
+		case c.flags&evEnable != 0:
+			s.event.flags &^= evDisable
+		case c.flags&evDisable != 0:
+			s.event.flags |= evDisable
+		}
+	}
+}
+
+// watchedVnodes makes an event of every file a kqueue watches that something has happened to.
+func (p *Process) watchedVnodes(q *kqueue) {
+	keys := slices.SortedFunc(maps.Keys(q.vnodes), func(a, b pipeWatch) int {
+		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
+	})
+	for _, key := range keys {
+		s := q.vnodes[key]
+		if s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
+			continue
+		}
+		event := s.event
+		event.flags &^= evAdd | evEnable | evVanished // what was asked for, not what happened
+		event.fflags, event.data = s.watch.got, 0
+		if s.event.flags&evClear != 0 {
+			s.watch.got = 0
+		}
+		q.ready = append(q.ready, event)
+		switch {
+		case s.event.flags&evOneshot != 0:
+			delete(q.vnodes, key)
+		case s.event.flags&evDispatch != 0:
+			s.event.flags |= evDisable
+		}
+	}
+}
+
+// vnodeTeller tells the watches of what a call did, or, for a call that was not measured,
+// stops the run if a watch would be told of it.
+type vnodeTeller struct {
+	p          *Process
+	unmeasured string // the call, if what it tells was not measured
+}
+
+func (v vnodeTeller) told(id hostFile, hint uint32) {
+	if v.unmeasured == "" {
+		v.p.m.vnodeTold(id, hint)
+	} else if v.p.m.vnodeWatching(id) {
+		v.stop()
+	}
+}
+
+func (v vnodeTeller) stop() {
+	what := v.unmeasured
+	if what == "" {
+		what = "a change"
+	}
+	v.p.unimplemented(what+" to a file or a directory that a kqueue watches for its changes (EVFILT_VNODE), in a way that was not measured", nil)
+}
+
+// stopIfWatched stops for a change of a kind that was not measured, if it is to a watched file.
+func (v vnodeTeller) stopIfWatched(ids ...hostFile) bool {
+	if slices.ContainsFunc(ids, v.p.m.vnodeWatching) {
+		v.stop()
+		return true
+	}
+	return false
+}
+
+// vnodeNamed is what a path names under the home or a mount, as the host has it.
+func (p *Process) vnodeNamed(path string, follow bool) (syscall.Stat_t, hostFile, bool) {
+	var st syscall.Stat_t
+	if path == "" {
+		return st, hostFile{}, false
+	}
+	t, id, errno := p.changeable(path, follow)
+	if errno != 0 || statInRoot(t.root, t.rel, follow, &st) != nil {
+		return st, hostFile{}, false
+	}
+	return st, id, true
+}
+
+// vnodeParent is the directory a path's last name is in, if that is under the home or a mount.
+func (p *Process) vnodeParent(path string) (hostFile, bool) {
+	if path == "" {
+		return hostFile{}, false
+	}
+	_, id, ok := p.vnodeNamed(pathpkg.Dir(p.absolute(path)), true)
+	return id, ok
+}
+
+func isDir(st *syscall.Stat_t) bool { return st.Mode&syscall.S_IFMT == syscall.S_IFDIR }
+
+// vnodeChanging is a call about to be made while a kqueue watches a file: what is to be done
+// once it has been, to tell the watches of what it did. What looking at the names costs the
+// call (see blockedAt) is put back as it was.
+func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
+	if !p.m.vnodeWatched {
+		return nil
+	}
+	any := false
+	p.m.vnodeWatches(func(*vnodeWatch) { any = true })
+	if !any {
+		return nil
+	}
+	blocked, starts, refusals, walks := p.blocked, p.starts, p.refusals, p.walks
+	restore := func() { p.blocked, p.starts, p.refusals, p.walks = blocked, starts, refusals, walks }
+	defer restore()
+	defer func() { // an argument that is nowhere is the call's to refuse
+		if r := recover(); r != nil {
+			if _, is := r.(fault); !is {
+				panic(r)
+			}
+			after = nil
+		}
+	}()
+	then := p.vnodeChanges(name, a)
+	if then == nil {
+		return nil
+	}
+	return func(r int64) {
+		blocked, starts, refusals, walks = p.blocked, p.starts, p.refusals, p.walks
+		defer restore()
+		then(r)
+	}
+}
+
+// vnodeChanges is what each call that changes a file tells the watches, as measured. The calls
+// that do the same by another way and were not measured stop if a watch would be told.
+func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
+	v := vnodeTeller{p: p}
+	other := vnodeTeller{p: p, unmeasured: name}
+	path := func(i int) string { return p.cstr(a[i]) }
+	at := func(i int) string { return p.pathAt(a[i], a[i+1]) }
+	const noFollow, removeDir = 0x20, 0x80 // AT_SYMLINK_NOFOLLOW, AT_REMOVEDIR
+	switch name {
+	case "write", "pwrite", "writev":
+		return v.written(a[0], noteWrite)
+	case "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np":
+		return other.written(a[0], noteWrite)
+	case "ftruncate":
+		return v.written(a[0], noteAttrib)
+	case "truncate":
+		return v.resized(path(0))
+	case "open":
+		return v.opened(path(0), a[1])
+	case "openat":
+		return v.opened(at(0), a[2])
+	case "guarded_open_np", "guarded_open_dprotected_np":
+		return other.opened(path(0), a[3])
+	case "open_dprotected_np", "open_extended":
+		return other.opened(path(0), a[1])
+	case "openat_dprotected_np":
+		return other.opened(at(0), a[2])
+	case "chmod", "chown", "utimes", "chflags":
+		return v.touched(path(0), true)
+	case "lchown":
+		return v.touched(path(0), false)
+	case "fchmodat":
+		return v.touched(at(0), a[3]&noFollow == 0)
+	case "fchownat":
+		return v.touched(at(0), a[4]&noFollow == 0)
+	case "setxattr":
+		return v.touched(path(0), a[5]&1 == 0)
+	case "removexattr":
+		return v.touched(path(0), a[2]&1 == 0)
+	case "setattrlist":
+		return v.touched(path(0), a[4]&1 == 0)
+	case "setattrlistat":
+		return v.touched(at(0), a[5]&1 == 0)
+	case "chmod_extended":
+		return other.touched(path(0), true)
+	case "fchmod", "fchown", "futimes", "fchflags", "fsetxattr", "fremovexattr", "fsetattrlist":
+		return v.touchedFD(a[0])
+	case "fchmod_extended", "ffsctl", "fcopyfile":
+		return other.touchedFD(a[0])
+	case "fsctl":
+		return other.touched(path(0), a[3]&1 == 0)
+	case "exchangedata":
+		one, two := other.touched(path(0), true), other.touched(path(1), true)
+		return func(r int64) { one(r); two(r) }
+	case "fcntl":
+		if a[1] == 42 || a[1] == 43 || a[1] == 99 || a[1] == 100 { // F_PREALLOCATE, F_SETSIZE, F_PUNCHHOLE, F_TRIM_ACTIVE_FILE
+			return vnodeTeller{p: p, unmeasured: fmt.Sprintf("fcntl %d", a[1])}.touchedFD(a[0])
+		}
+	case "mmap":
+		if a[3]&0x1000 == 0 { // of a file
+			return v.mapped(a[4], a[3]&1 != 0)
+		}
+	case "unlink":
+		return v.removed(path(0), false)
+	case "rmdir":
+		return v.removed(path(0), true)
+	case "unlinkat":
+		return v.removed(at(0), a[2]&removeDir != 0)
+	case "mkdir":
+		return v.made(path(0), noteWrite|noteLink)
+	case "mkdirat":
+		return v.made(at(0), noteWrite|noteLink)
+	case "symlink":
+		return v.made(path(1), noteWrite)
+	case "symlinkat":
+		return v.made(at(1), noteWrite)
+	case "mkfifo":
+		return v.made(path(0), noteWrite)
+	case "clonefileat":
+		return v.made(at(2), noteWrite)
+	case "fclonefileat":
+		return other.made(at(1), noteWrite)
+	case "mknod", "mkdir_extended", "mkfifo_extended":
+		return other.made(path(0), noteWrite)
+	case "bind":
+		if f := p.fds[a[0]]; f != nil && f.kind == socketFD && a[2] > 2 && a[2] <= 256 {
+			if name := p.read(a[1], a[2]); name[1] == 1 { // of the local domain: a name in a directory
+				at, _, _ := bytesCut(name[2:])
+				return v.made(at, noteWrite)
+			}
+		}
+	case "link":
+		return v.linked(path(0), path(1))
+	case "linkat":
+		return v.linked(at(0), at(2))
+	case "rename":
+		return v.renamed(path(0), path(1), 0)
+	case "renameat":
+		return v.renamed(at(0), at(2), 0)
+	case "renameatx_np":
+		return v.renamed(at(0), at(2), a[4])
+	case "copyfile", "openbyid_np":
+		return func(r int64) {
+			if r >= 0 {
+				other.stop()
+			}
+		}
+	}
+	return nil
+}
+
+// bytesCut is the string before the first zero byte.
+func bytesCut(b []byte) (string, []byte, bool) {
+	if at := slices.Index(b, 0); at >= 0 {
+		return string(b[:at]), b[at+1:], true
+	}
+	return string(b), nil, false
+}
+
+// written is a write through a descriptor, of however many bytes and of none (write), or its
+// file cut or grown (attrib): and if the file is longer for it, that it grew, which is told
+// apart, as measured.
+func (v vnodeTeller) written(n uint64, hint uint32) func(int64) {
+	f := v.p.fds[n]
+	id, before, ok := v.p.vnodeOf(f)
+	if !ok {
+		return nil
+	}
+	return func(r int64) {
+		if r < 0 {
+			return
+		}
+		v.told(id, hint)
+		if _, now, ok := v.p.vnodeOf(f); ok && now > before {
+			v.told(id, noteExtend)
+		}
+	}
+}
+
+// resized is a file cut or grown by its name.
+func (v vnodeTeller) resized(path string) func(int64) {
+	st, id, ok := v.p.vnodeNamed(path, true)
+	if !ok {
+		return nil
+	}
+	return func(r int64) {
+		if r != 0 {
+			return
+		}
+		v.told(id, noteAttrib)
+		if now, _, ok := v.p.vnodeNamed(path, true); ok && now.Size > st.Size {
+			v.told(id, noteExtend)
+		}
+	}
+}
+
+// opened is an open: of a file it makes, the directory is told that it was written; of a file
+// that is there and that it empties, the file that what is said of it changed, emptied or not.
+func (v vnodeTeller) opened(path string, flags uint64) func(int64) {
+	const create, truncate, noFollow, symlink = 0x200, 0x400, 0x100, 0x200000
+	if flags&(create|truncate) == 0 || path == "" {
+		return nil
+	}
+	st, id, there := v.p.vnodeNamed(path, flags&(noFollow|symlink) == 0)
+	_, _, link := v.p.vnodeNamed(path, false)
+	parent, ok := v.p.vnodeParent(path)
+	return func(r int64) {
+		switch {
+		case r < 0:
+		case !there && link: // made where a link leads, in a directory that was not looked for
+			v.stop()
+		case !there && ok && flags&create != 0:
+			v.told(parent, noteWrite)
+		case there && flags&truncate != 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG:
+			if flags&3 == 0 {
+				vnodeTeller{v.p, "an open that empties a file it is only to read"}.told(id, noteAttrib)
+				return
+			}
+			v.told(id, noteAttrib)
+		}
+	}
+}
+
+// touched is a change to what is said of a file, by its name: who may use it, whose it is, its
+// times, its flags and its attributes, whether or not it is other for it.
+func (v vnodeTeller) touched(path string, follow bool) func(int64) {
+	_, id, ok := v.p.vnodeNamed(path, follow)
+	if !ok {
+		return nil
+	}
+	return func(r int64) {
+		if r >= 0 {
+			v.told(id, noteAttrib)
+		}
+	}
+}
+
+func (v vnodeTeller) touchedFD(n uint64) func(int64) {
+	id, _, ok := v.p.vnodeOf(v.p.fds[n])
+	if !ok {
+		return nil
+	}
+	return func(r int64) {
+		if r >= 0 {
+			v.told(id, noteAttrib)
+		}
+	}
+}
+
+// mapped is a file mapped into memory, which says that what is said of it changed, as
+// measured of mappings to read and of one to write for the process alone. What is written
+// through a shared mapping a Mac tells of when it writes it out (msync was measured to), which
+// is no moment that there is here.
+func (v vnodeTeller) mapped(n uint64, shared bool) func(int64) {
+	f := v.p.fds[n]
+	if f == nil {
+		return nil
+	}
+	return func(r int64) {
+		if r < 0 {
+			return
+		}
+		id, _, ok := v.p.vnodeOf(f)
+		switch {
+		case !ok || f.path == "/dev/null":
+			v.p.vnodeUnmeasured(f, "mmap")
+		case shared && f.accessMode() != 0:
+			vnodeTeller{v.p, "a mapping shared with the file, through which it can be written,"}.told(id, noteAttrib)
+		default:
+			v.told(id, noteAttrib)
+		}
+	}
+}
+
+// removed is a name removed: the file is told that it lost a name, the last or not, and the
+// directory that it was written, and that it has a directory less if that is what went.
+func (v vnodeTeller) removed(path string, directory bool) func(int64) {
+	_, id, ok := v.p.vnodeNamed(path, false)
+	parent, in := v.p.vnodeParent(path)
+	return func(r int64) {
+		if r != 0 {
+			return
+		}
+		if ok {
+			v.told(id, noteDelete|noteLink)
+		}
+		if in && directory {
+			v.told(parent, noteWrite|noteLink)
+		} else if in {
+			v.told(parent, noteWrite)
+		}
+	}
+}
+
+// made is a name made in a directory: a directory (which is one more for the directory it is
+// in), a link by name, a named pipe, a socket's name, a copy that shares its content.
+func (v vnodeTeller) made(path string, hint uint32) func(int64) {
+	parent, ok := v.p.vnodeParent(path)
+	if !ok {
+		return nil
+	}
+	return func(r int64) {
+		if r == 0 {
+			v.told(parent, hint)
+		}
+	}
+}
+
+// linked is one more name for a file.
+func (v vnodeTeller) linked(from, to string) func(int64) {
+	st, id, ok := v.p.vnodeNamed(from, false)
+	parent, in := v.p.vnodeParent(to)
+	return func(r int64) {
+		switch {
+		case r != 0:
+		case ok && st.Mode&syscall.S_IFMT == syscall.S_IFLNK: // which of the link and what it leads to has the name was not measured
+			v.stop()
+		default:
+			if ok {
+				v.told(id, noteLink)
+			}
+			if in {
+				v.told(parent, noteWrite)
+			}
+		}
+	}
+}
+
+// renamed is a rename. What was renamed is told so; the directories it left and came to are
+// told that they were written, and, where a directory went from one to another, that they have
+// one less and one more; what was at the new name is told that it lost a name, and no more
+// than that. Two files of one directory renamed each for the other are told of as the first
+// renamed over the second. All as measured, and as post_rename has it in bsd/vfs/kpi_vfs.c.
+// Not measured, and stopping if any of them is watched: a directory renamed over another, a
+// file renamed over one with other names, two exchanged that are directories or in two
+// directories, and a rename told how in any other way.
+func (v vnodeTeller) renamed(from, to string, how uint64) func(int64) {
+	const swap, exclusive = 2, 4
+	fst, fid, fok := v.p.vnodeNamed(from, false)
+	tst, tid, tok := v.p.vnodeNamed(to, false)
+	fp, fin := v.p.vnodeParent(from)
+	tp, tin := v.p.vnodeParent(to)
+	return func(r int64) {
+		if r != 0 || !fok || !fin || !tin || tok && tid == fid {
+			return
+		}
+		hint := uint32(noteWrite)
+		switch {
+		case how != 0 && how != swap && how != exclusive,
+			how == swap && (!tok || isDir(&fst) || isDir(&tst) || fp != tp || fst.Nlink > 1 || tst.Nlink > 1),
+			tok && (isDir(&fst) || isDir(&tst) || tst.Nlink > 1):
+			if !v.stopIfWatched(fid, fp, tp) && tok {
+				v.stopIfWatched(tid)
+			}
+			return
+		case isDir(&fst) && fp != tp:
+			hint |= noteLink
+		}
+		v.told(fp, hint)
+		if tp != fp {
+			v.told(tp, hint)
+		}
+		if tok {
+			v.told(tid, noteDelete)
+		}
+		v.told(fid, noteRename)
+	}
+}

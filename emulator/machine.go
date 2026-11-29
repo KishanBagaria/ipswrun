@@ -61,6 +61,7 @@ type Machine struct {
 	tcpLast             uint16                     // the last port the kernel chose
 	fifoPipes           map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles         map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
+	vnodeWatched        bool                       // a kqueue has watched a file for its changes (see kqvnode.go)
 	semaphores          map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
 	sessionTerminals    map[uint32]*terminal       // the terminal each session has for its own, by the session's number
 	terminals           []*terminal                // the terminals there have been, by the number in each one's name (see terminals.go)

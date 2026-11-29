@@ -304,9 +304,16 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 			flags, mode := uint64(le.Uint32(action[8:])), uint64(le.Uint16(action[12:]))
 			path, _, _ := bytes.Cut(action[14:], []byte{0})
 			told := p.opening(string(path), flags) // a file it makes or empties is told of as of any open
+			var watched func(int64)
+			if p.m.vnodeWatched {
+				watched = vnodeTeller{p: p}.opened(string(path), flags)
+			}
 			opened := p.doOpen(string(path), flags, mode)
 			if told != nil {
 				told(opened)
+			}
+			if watched != nil {
+				watched(opened)
 			}
 			if errno = min(opened, 0); errno == 0 && uint64(opened) != n {
 				errno = min(p.dupFD(uint64(opened), n, true), 0)

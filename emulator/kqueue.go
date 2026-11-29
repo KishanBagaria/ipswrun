@@ -7,8 +7,8 @@ import (
 )
 
 // A kqueue of a guest's own, made with kqueue and asked with kevent: events it makes happen
-// itself, timers, the ends of pipes, and processes ending. Each thing watched is a note, kept
-// as it was asked for; kevent takes changes to the notes and returns the ones that have
+// itself, timers, the ends of pipes, processes ending, and the changes of files (see
+// kqvnode.go). Each thing watched is a note, kept as it was asked for; kevent takes changes to the notes and returns the ones that have
 // something to say, waiting for one if it is told to. libdispatch's kqueues, which have no
 // descriptor and hand their events to threads of the work queue, are in kevent.go. What a Mac's
 // kernel does was measured with tests/kernel/io/kqueue.c.
@@ -43,6 +43,7 @@ type knote struct {
 	fresh    bool          // and that it was just watched, or watched again: what is ready then is told, as measured
 	never    bool          // nothing here says when it happens (see sysKevent)
 	version  uint32        // of a watched process: which of its programs it was when last looked at
+	vnode    *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
 }
 
 func sysKqueue(p *Process, a []uint64) int64 {
@@ -194,6 +195,8 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
 			n.fresh = true
 		}
+	case filterVnode:
+		p.touchVnode(n.vnode, c)
 	}
 	return 0
 }
@@ -206,9 +209,9 @@ func (p *Process) newNote(n *knote) int64 {
 	// (EINVAL); for what is out of the ordinary (EVFILT_EXCEPT) a socket is watched and nothing
 	// is told, there being nothing sent out of band here; of a socket's own events
 	// (EVFILT_SOCK) a Mac tells at once, and that stops.
-	if f := p.fds[c.ident]; f != nil && f.noFile() && (c.filter == -4 || c.filter == -13 || c.filter == -15) {
+	if f := p.fds[c.ident]; f != nil && f.noFile() && (c.filter == filterVnode || c.filter == -13 || c.filter == -15) {
 		switch {
-		case c.filter == -4:
+		case c.filter == filterVnode:
 			return -eINVAL
 		case f.kind != socketFD: // by the last case below
 		case c.filter == -13, f.sock.control != nil:
@@ -250,7 +253,13 @@ func (p *Process) newNote(n *knote) int64 {
 		}
 		n.never = c.fflags&^(noteExit|noteExitStatus|noteExec) != 0 || c.fflags&noteExit == 0
 		n.version = p.m.process(uint32(c.ident)).version
-	case filterSignal, -4, filterMachport: // signals, files and ports: accepted, as they were
+	case filterVnode:
+		w, errno := p.watchVnode(c)
+		if errno != 0 {
+			return errno
+		}
+		n.vnode = w
+	case filterSignal, filterMachport: // signals and ports: accepted, as they were
 		n.never = true
 	default:
 		return -eINVAL
@@ -328,6 +337,15 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			if ended {
 				event.flags |= evEOF
 				event.fflags |= f.wrong()
+			}
+		case filterVnode:
+			// What has happened to the file since it was last told, or, of a watch that is not
+			// only for what is new, ever: with nothing counted, as measured.
+			if n.vnode.got == 0 {
+				continue
+			}
+			if event.fflags = n.vnode.got; edge {
+				n.vnode.got = 0
 			}
 		case filterProc:
 			ended := p.m.ended(uint32(n.event.ident))

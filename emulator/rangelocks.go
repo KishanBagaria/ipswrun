@@ -153,6 +153,9 @@ func (p *Process) setRange(f *fd, arg uint64, wait, ofProcess bool, a []uint64) 
 	}
 	m.takeRange(id, owner, from, to, kind)
 	m.retryRanges()
+	if kind == lockNone && !ofProcess { // an open file's unlock is told to a watch of the file, a process's is not, as measured
+		m.vnodeTold(id, noteFunlock)
+	}
 	return 0
 }
 
@@ -203,6 +206,9 @@ func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind 
 		}
 	}
 	if kind != lockNone {
+		if owner.file != nil {
+			owner.file.locked = true // which a watch of the file is told of when the open file is closed (see kqvnode.go)
+		}
 		mine := rangeLock{owner, from, to, kind == lockWrite}
 		kept = slices.DeleteFunc(kept, func(l rangeLock) bool {
 			if l.owner != owner || l.write != mine.write || l.to < mine.from || mine.to < l.from {
@@ -513,6 +519,12 @@ func sysFlock(p *Process, a []uint64) int64 {
 	case how&lockUnlock != 0:
 		m.takeRange(id, owner, 0, toTheEnd, lockNone)
 		m.retryRanges()
+		// A watch of the file is told, whether or not there was a lock, as measured.
+		if f.kind == hostFD {
+			m.vnodeTold(id, noteFunlock)
+		} else {
+			p.vnodeUnmeasured(f, "an unlock (flock)")
+		}
 		return 0
 	case how&lockExclusive != 0:
 		kind = lockWrite

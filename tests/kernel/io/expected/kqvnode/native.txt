@@ -1,0 +1,133 @@
+a file, its directory and a directory in that, watched for everything new, at first: nothing
+4 bytes read: nothing
+3 bytes written over its first: file write
+the same again: file write
+3 written over its last, 2 more than it had: file write+extend
+3 written far after its end: file write+extend
+a write of nothing: file write
+4 written from two places: file write
+opened once more, to add to it: nothing
+3 added at its end: file write+extend
+made sure of (fsync): nothing
+that descriptor closed: nothing
+3 added by another process: file write+extend
+cut to 4 bytes (ftruncate): file attrib
+to 4 again: file attrib
+made 40 long: file extend+attrib
+cut to 2 by its name (truncate): file attrib
+made 20 long by its name: file extend+attrib
+emptied by an open (O_TRUNC): file attrib
+emptied again, being empty: file attrib
+opened to be made, being there: nothing
+its mode changed (chmod): file attrib
+to the same again: file attrib
+by a descriptor (fchmod): file attrib
+given to its owner (chown): file attrib
+given to nobody else (fchown of -1): file attrib
+its times set (utimes): file attrib
+by a descriptor (futimes): file attrib
+a flag set (chflags): file attrib
+and cleared (fchflags): file attrib
+to the billionth of a second (futimens): file attrib
+and by its name (utimensat): file attrib
+an attribute given (setxattr): file attrib
+and changed (fsetxattr): file attrib
+and removed (removexattr): file attrib
+the directory's mode changed: directory attrib
+the inner directory's times set: inner attrib
+a second name in the directory (link): file link directory write
+the second name removed: file delete+link directory write
+a second name in the inner directory: file link inner write
+its first name removed: file delete+link directory write
+its last name removed, it being open: file delete+link inner write
+its mode changed, it having no name: file attrib
+and written: file write
+renamed in its directory: file rename directory write
+written under its new name, 2 more than it had: file write+extend
+renamed into the inner directory: file rename directory write inner write
+renamed to itself: nothing
+another file made in the directory: directory write
+the other renamed over it: file delete directory write
+another made and renamed into the inner directory: directory write inner write
+renamed by another process: file rename directory write
+another made and watched: directory write
+the two each renamed for the other (RENAME_SWAP): file rename directory write another delete
+the other renamed only if nothing is there (RENAME_EXCL): directory write inner write
+a directory made in the directory: directory write+link
+a link by name made: directory write
+a named pipe made: directory write
+a file made in the new directory: nothing
+the new directory renamed: directory write
+its file removed, and it (rmdir): directory write+link
+the link removed: directory write
+a file made in the inner directory: inner write
+a directory made in the inner directory: inner write+link
+the inner directory renamed out of the directory: directory write+link inner rename
+and back: directory write+link inner rename
+the file in the inner directory removed: inner write
+the directory in it removed: inner write+link
+the inner directory removed: directory write+link inner delete+link
+mapped to be read, for the process alone: file attrib
+mapped to be read, shared: file attrib
+mapped to be written for the process alone, and written: file attrib
+a copy that shares its content made beside it (clonefile): directory write
+locked whole (flock): nothing
+unlocked: file funlock
+unlocked again: file funlock
+a part of it locked for the open file (F_OFD_SETLK): nothing
+and unlocked: file funlock
+a part of it locked for the process (F_SETLK) and unlocked: nothing
+when it was written set (setattrlist): file attrib
+a socket named in the directory (bind): directory write
+locked whole and unlocked by another descriptor: file funlock
+which is closed: file funlock
+a part locked for another open file, which is closed: file funlock
+locked and the descriptor closed: file funlock
+the watched descriptor closed, a duplicate of it kept: nothing
+its mode changed after that: nothing
+another descriptor put in the place of the directory's (dup2), and a file made in the directory: nothing
+a watch for all that happens, new or not: 0
+written: file write (filter -4, flags 0x1, data 0)
+asked again: file write (filter -4, flags 0x1, data 0)
+its mode changed: file write+attrib (filter -4, flags 0x1, data 0)
+the watch made again for its removal and its mode only: 0
+then: file write+attrib (filter -4, flags 0x1, data 0)
+written and renamed: file write+attrib (filter -4, flags 0x1, data 0)
+made again, for what is new: 0
+then: file write+attrib (filter -4, flags 0x1, data 0)
+asked again: file write+attrib (filter -4, flags 0x1, data 0)
+its mode changed: file write+attrib (filter -4, flags 0x1, data 0)
+asked again: file write+attrib (filter -4, flags 0x1, data 0)
+removed: file delete+write+attrib+link (filter -4, flags 0x1, data 0)
+a watch for once (EV_ONESHOT), for a write: 0
+its mode changed: nothing
+written: file write (filter -4, flags 0x11, data 0)
+written again: nothing
+the watch removed, being gone: 2
+a watch that is off after each time (EV_DISPATCH), for what is new: 0
+written: file write (filter -4, flags 0xa1, data 0)
+its mode changed: nothing
+turned on again: 0
+then: file attrib (filter -4, flags 0xa1, data 0)
+turned off: 0
+written, 13 more than it had: nothing
+turned on: 0
+then: nothing
+a watch for nothing: 0
+a file made in it: nothing
+two watches of one file, by two descriptors: 0
+its mode changed: other attrib
+each watched for one thing: the file written, 13 more than it had: file for a write write file for growing extend
+the file watched for what is said of it and for growing, and made 40 long: file for growing extend file for what is said of it attrib
+the file watched for its links, and a directory made in the directory: directory for its links write+link
+a file made in the directory: nothing
+the file removed: file for its links delete+link
+a wait for what another process does to the file in a fifth of a second: 1, write+extend
+a watch of /dev/null: 0; of /usr/lib: 0; of /usr/lib/dyld: 0
+3 bytes written to /dev/null: /dev/null write
+a watch of what is no descriptor: 9; of a pipe: 22; of a socket: 22; of a kqueue: 22
+a source of libdispatch's for the file, written, 2 more than it had: write+extend
+a source of libdispatch's for the file, its mode changed: attrib
+a source of libdispatch's for the file, renamed: rename
+a source of libdispatch's for the file, removed: delete
+the source cancelled: told
