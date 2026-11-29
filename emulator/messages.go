@@ -64,8 +64,8 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	case errno != 0:
 		return errno
 	case f.sock.udp != nil: // with the address it names, if any; anything beside the bytes was not measured
-		if h.beside != 0 || h.name != 0 && h.nameSize == 0 {
-			p.udpStops(f.sock, "sendmsg with something beside the bytes, or an address of no length", a)
+		if h.beside != 0 {
+			p.udpStops(f.sock, "sendmsg with something beside the bytes", a)
 			return -eNOSYS
 		}
 		var data []byte

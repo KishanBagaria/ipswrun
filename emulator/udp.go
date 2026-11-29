@@ -526,10 +526,10 @@ func (p *Process) udpReceive(f *fd, op *pipeOp) int64 {
 			p.write(op.message+44, le32(0))
 		}
 		return 0
-	case op.room == 0:
-		p.udpStops(s, "a receive with room for nothing while something waits", nil)
+	case op.room == 0 && u.failed != 0:
+		p.udpStops(s, "a receive with room for nothing while something gone wrong waits", nil)
 		return -eNOSYS
-	}
+	} // with room for nothing a datagram that waits is taken all the same, and said to be cut short: as measured
 	if r, ok := p.udpTryReceive(op); ok {
 		return r
 	}
@@ -600,7 +600,8 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 }
 
 // udpIoctl is ioctl, as measured: nothing waits (FIONREAD), whether it waits is set (FIONBIO),
-// and what is asked of a terminal or a device is ENXIO. How much waits, where something does,
+// what is asked of a terminal or a device is ENXIO, FIOCLEX and FIONCLEX are taken, it is at
+// no mark (SIOCATMARK), and the request 0 is ENXIO too. How much waits, where something does,
 // is by what a Mac's kernel keeps a datagram in, and stops.
 func (p *Process) udpIoctl(f *fd, a []uint64) int64 {
 	switch uint32(a[1]) {
@@ -618,6 +619,16 @@ func (p *Process) udpIoctl(f *fd, a []uint64) int64 {
 		}
 		return 0
 	case ioctlDeviceKind, ioctlGetTerm, ioctlGetSize:
+		return -eNXIO
+	case 0x20006601, 0x20006602: // FIOCLEX, FIONCLEX: whether it is closed when a program is run, as fcntl then says
+		if p.cloexec[a[0]] = true; uint32(a[1]) == 0x20006602 {
+			delete(p.cloexec, a[0])
+		}
+		return 0
+	case 0x40047307: // SIOCATMARK: it is not at a mark
+		p.write(a[2], le32(0))
+		return 0
+	case 0:
 		return -eNXIO
 	}
 	p.udpStops(f.sock, "an ioctl", a)
@@ -647,6 +658,12 @@ func udpKept(u *udp, level, option uint64) bool {
 		return u.six && (option == 4 || option == 36) // IPV6_UNICAST_HOPS, IPV6_TCLASS
 	}
 	return false
+}
+
+// told says an option that is kept was set.
+func (u *udp) told(level, option uint64) bool {
+	_, ok := u.kept[[2]uint64{level, option}]
+	return ok
 }
 
 // udpOption is getsockopt, as measured; measured says the option is one of those.
@@ -695,7 +712,7 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		return le32(uint32(truth(u.only))), 0, true
 	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4) && u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
-	case a[1] == levelSix && a[2] == 4 && u.six && u.kept[[2]uint64{levelSix, 4}] == 0: // not told how far a packet goes: not measured of this kind
+	case a[1] == levelSix && a[2] == 4 && u.six && !u.told(levelSix, 4): // not told how far a packet goes: not measured of this kind
 	case udpKept(u, a[1], a[2]):
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 	}
@@ -717,6 +734,9 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		u.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
 		return 0
 	}
+	if a[4] < 4 && a[1] == levelSocket { // of one byte as measured, of two and three by the source
+		return -eINVAL
+	}
 	if a[4] != 4 {
 		p.udpStops(s, "setsockopt with a value that is not four bytes", a)
 		return -eNOSYS
@@ -729,7 +749,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		u.share = value != 0
 	case a[1] == levelSocket && a[2] == optionNoSignal:
 		f.noSigpipe = value != 0
-	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize) && value == 0:
+	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize) && value == 0, a[1] == levelSocket && a[2] == optionSendSize && int32(value) < 0: // 0 of both and -1 of the first were measured
 		return -eINVAL
 	case a[1] == levelSocket && a[2] == optionSendSize && int32(value) > 0:
 		u.sends = min(value, udpMost)
@@ -743,6 +763,10 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		return -eINVAL
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value
+	case a[1] == levelSix && a[2] == 4 && u.six && value == 0xFFFFFFFF: // -1: whatever the machine's is, and said back as -1
+		u.kept[[2]uint64{a[1], a[2]}] = value
+	case a[1] == levelSix && a[2] == 36 && u.six && value == 0xFFFFFFFF: // and of the class, said back as 0
+		u.kept[[2]uint64{a[1], a[2]}] = 0
 	default:
 		p.udpStops(s, "setsockopt", a)
 		return -eNOSYS
@@ -759,7 +783,7 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 	switch how := uint32(a[1]); {
 	case how == 2 && s.cantReceive && !s.cantSend:
 		return -eNOTCONN
-	case how > 1, s.cantSend, s.cantReceive, len(s.udp.waiting) > 0, s.udp.failed != 0:
+	case how > 1, s.cantSend, s.cantReceive, len(s.udp.waiting) > 0, s.udp.failed != 0 && how != 1: // to send no more with something gone wrong waiting is taken, as measured
 		p.udpStops(s, "shutdown of one that is connected, in a way that was not measured", a)
 		return -eNOSYS
 	case how == 1:

@@ -105,7 +105,7 @@ type Guest struct {
 	Env        []string // its whole environment
 	// Services are the Mach services it provides: the names it may check in with launchd, which
 	// keeps what is sent to them until it does.
-	Services []string
+	Services      []string
 	Root          bool // it runs as root, not as the guests' user
 	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
