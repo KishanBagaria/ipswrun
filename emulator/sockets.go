@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"slices"
 	"syscall"
 	"time"
 )
@@ -149,6 +150,13 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return p.localSocket(true)
 	case domain == domainInternet && kind == socketStream && (protocol == 0 || protocol == levelTCP): // TCP, which reaches this machine only (see tcp.go)
 		return p.tcpSocket()
+	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{1, 2, 4, 17, 41, 255}, protocol): // a protocol there is, and no stream's: as measured
+		return -ePROTOTYPE
+	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{58, 256, 0xFFFFFFFF}, protocol&0xFFFFFFFF): // one there is not, as measured
+		return -ePROTONOSUPPORT
+	case domain == domainInternet && kind == socketStream:
+		p.unimplemented("a stream socket of the Internet's domain of a protocol that was not measured", a)
+		return -eNOSYS
 	case domain != domainSystem:
 		return -eACCES
 	case kind == socketStream && protocol == protocolEvent:
@@ -609,9 +617,19 @@ func sysSendto(p *Process, a []uint64) int64 {
 		}
 		return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5])
 	}
-	if a[4] != 0 {
+	switch {
+	case a[4] == 0:
+	case f.sock.tcp == nil:
 		p.unimplemented("sendto with an address, on a stream socket", a)
 		return -eNOSYS
+	// Of TCP the address is read and then not looked at, as measured: one of less than two
+	// bytes is EINVAL and one of more than 255 ENAMETOOLONG, whatever the socket is.
+	case uint32(a[5]) < 2:
+		return -eINVAL
+	case uint32(a[5]) > mostOfAddress:
+		return -eNAMETOOLONG
+	case !p.mappedAll(a[4], a[4]+uint64(uint32(a[5]))): // and one that is nowhere EFAULT
+		return -eFAULT
 	}
 	return p.socketSend(f, p.read(a[1], a[2]), a[3], false)
 }
@@ -623,6 +641,9 @@ func sysRecvfrom(p *Process, a []uint64) int64 {
 		return errno
 	}
 	if f.sock.datagram != nil {
+		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
+	}
+	if f.sock.tcp != nil {
 		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 	}
 	if a[4] != 0 {
@@ -692,7 +713,9 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	}
 	var value uint32
 	if f.sock.tcp != nil {
-		if value, errno = p.tcpGetsockopt(f.sock, a); errno != 0 {
+		if a[1] == levelSocket && a[2] == optionNoSignal {
+			value = uint32(truth(f.noSigpipe))
+		} else if value, errno = p.tcpGetsockopt(f.sock, a); errno != 0 {
 			return errno
 		}
 		a[1], a[2] = levelSocket, optionType // answered: what follows writes it

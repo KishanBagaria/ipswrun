@@ -156,6 +156,222 @@ static const char *news(int kq, int wait) {
 	return t;
 }
 
+static struct sockaddr_in every(int port) {
+	struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+	return a;
+}
+
+// whose says a socket's own name, or that of the one it is connected to, and whether its
+// port is the one given.
+static const char *whose(int s, int other, int port) {
+	static char text[4][64];
+	static int next;
+	char *t = text[next++ % 4];
+	struct sockaddr_in a;
+	socklen_t len = sizeof a;
+	memset(&a, 0x55, sizeof a);
+	if (other ? getpeername(s, (struct sockaddr *)&a, &len) : getsockname(s, (struct sockaddr *)&a, &len))
+		snprintf(t, 64, "%s", strerror(errno));
+	else
+		snprintf(t, 64, "%s at %s port", inet_ntoa(a.sin_addr), ntohs(a.sin_port) == port ? "the" : "another");
+	return t;
+}
+
+static int level_option(int s, int level, int which) {
+	int v = -1;
+	socklen_t len = sizeof v;
+	if (getsockopt(s, level, which, &v, &len))
+		return -errno;
+	return v;
+}
+
+// connection_to makes a connection through a listener at a port.
+static void connection_to(int listener, int port, int *one_end, int *other_end) {
+	struct sockaddr_in a = here(port);
+	*one_end = socket(AF_INET, SOCK_STREAM, 0);
+	connect(*one_end, (struct sockaddr *)&a, sizeof a);
+	*other_end = accept(listener, NULL, NULL);
+}
+
+// further is binding to every address of the machine, which sockets may be bound to a port
+// that one has already, the options a program sets before it connects, and the calls that
+// take an address a connection has no use for.
+static void further(void) {
+	char buf[64];
+	struct sockaddr_in a;
+	int one = 1;
+	int wide = socket(AF_INET, SOCK_STREAM, 0);
+	a = every(0);
+	printf("bound to every address of the machine: %s", said(bind(wide, (struct sockaddr *)&a, sizeof a)));
+	int port = port_of(wide);
+	printf("; its name: %s; it listens: %s", whose(wide, 0, port), said(listen(wide, 4)));
+	int in = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(port);
+	printf("; connected to at 127.0.0.1: %s", said(connect(in, (struct sockaddr *)&a, sizeof a)));
+	int got = accept(wide, NULL, NULL);
+	printf("; the accepted end: %s, connected to %s", whose(got, 0, port), whose(got, 1, port));
+	close(in), close(got);
+	in = socket(AF_INET, SOCK_STREAM, 0);
+	a = every(port);
+	printf("; connected to at no address: %s, as %s to %s", said(connect(in, (struct sockaddr *)&a, sizeof a)), whose(in, 0, port), whose(in, 1, port));
+	got = accept(wide, NULL, NULL);
+	printf("; the accepted end: %s", whose(got, 0, port));
+	close(in), close(got), close(wide);
+	in = socket(AF_INET, SOCK_STREAM, 0);
+	a = every(0);
+	printf("; to no address and no port: %s\n", said(connect(in, (struct sockaddr *)&a, sizeof a)));
+	close(in);
+
+	// A second socket bound to a port a first has, each at every address or at 127.0.0.1, the
+	// first listening or not: told nothing, the second told the address may be used again,
+	// the second told the port may, and both told the port may.
+	static const char *told[] = {"neither told anything", "the second told the address may be used again", "the second told the port may be used again", "both told the port may be used again"};
+	for (int how = 0; how < 4; how++) {
+		printf("%s:", told[how]);
+		for (int listens = 0; listens < 2; listens++)
+			for (int first = 0; first < 2; first++)
+				for (int second = 0; second < 2; second++) {
+					int x = socket(AF_INET, SOCK_STREAM, 0), y = socket(AF_INET, SOCK_STREAM, 0);
+					if (how == 3)
+						setsockopt(x, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+					if (how)
+						setsockopt(y, SOL_SOCKET, how == 1 ? SO_REUSEADDR : SO_REUSEPORT, &one, sizeof one);
+					a = first ? here(0) : every(0);
+					bind(x, (struct sockaddr *)&a, sizeof a);
+					if (listens)
+						listen(x, 4);
+					a = second ? here(port_of(x)) : every(port_of(x));
+					printf(" %s%s then %s %s;", first ? "one" : "all", listens ? ", listening," : "", second ? "one" : "all", bind(y, (struct sockaddr *)&a, sizeof a) ? "no" : "yes");
+					close(x), close(y);
+				}
+		printf("\n");
+	}
+
+	int s = socket(AF_INET, SOCK_STREAM, 0);
+	printf("a socket's options at first: kept alive %d, after %d, every %d, %d times; the address used again %d, the port %d; no signal %d; sent at once %d; a segment of %d; whether it listens: %s", level_option(s, SOL_SOCKET, SO_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_KEEPINTVL), level_option(s, IPPROTO_TCP, TCP_KEEPCNT), level_option(s, SOL_SOCKET, SO_REUSEADDR), level_option(s, SOL_SOCKET, SO_REUSEPORT), level_option(s, SOL_SOCKET, SO_NOSIGPIPE), level_option(s, IPPROTO_TCP, TCP_NODELAY), level_option(s, IPPROTO_TCP, TCP_MAXSEG), level_option(s, SOL_SOCKET, SO_ACCEPTCONN) < 0 ? "not said" : "said");
+	int sixty = 60, three = 3, five = 5;
+	printf("; set: %s %s %s %s %s %s %s %s", said(setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &five, sizeof five)), said(setsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &sixty, sizeof sixty)), said(setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &sixty, sizeof sixty)), said(setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &three, sizeof three)), said(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &five, sizeof five)), said(setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &five, sizeof five)), said(setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &five, sizeof five)), said(setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &five, sizeof five)));
+	printf("; then: kept alive %d, after %d, every %d, %d times; the address used again %d, the port %d; no signal %d; sent at once %d", level_option(s, SOL_SOCKET, SO_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_KEEPINTVL), level_option(s, IPPROTO_TCP, TCP_KEEPCNT), level_option(s, SOL_SOCKET, SO_REUSEADDR), level_option(s, SOL_SOCKET, SO_REUSEPORT), level_option(s, SOL_SOCKET, SO_NOSIGPIPE), level_option(s, IPPROTO_TCP, TCP_NODELAY));
+	int lis = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(0);
+	bind(lis, (struct sockaddr *)&a, sizeof a);
+	listen(lis, 4);
+	port = port_of(lis);
+	a = here(port);
+	connect(s, (struct sockaddr *)&a, sizeof a);
+	got = accept(lis, NULL, NULL);
+	printf("; connected: kept alive %d, after %d, a segment of %d, %d waits to be sent; the accepted end kept alive: %s, %d\n", level_option(s, SOL_SOCKET, SO_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_KEEPALIVE), level_option(s, IPPROTO_TCP, TCP_MAXSEG), level_option(s, SOL_SOCKET, SO_NWRITE), said(setsockopt(got, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one)), level_option(got, SOL_SOCKET, SO_KEEPALIVE));
+
+	// An address where a connection has no use for one, and reads and writes of nothing.
+	printf("a read of nothing with nothing there: %ld", (long)read(s, buf, 0));
+	write(got, "hello", 5);
+	arrived(s);
+	struct sockaddr_in from;
+	socklen_t len = sizeof from;
+	memset(&from, 0x55, sizeof from);
+	long r = recvfrom(s, buf, 2, 0, (struct sockaddr *)&from, &len);
+	printf("; with 5 there: %ld, a receive of nothing: %ld; received asking from whom: %ld, told in %u bytes, of family %d", (long)read(s, buf, 0), (long)recv(s, buf, 0, MSG_PEEK), r, len, from.sin_family);
+	len = sizeof from;
+	r = recvfrom(s, buf, 2, MSG_PEEK, (struct sockaddr *)&from, &len);
+	printf("; looked at: %ld, in %u", r, len);
+	a = here(1);
+	printf("; sent to an address that is not the other's: %s; to one of 8 bytes: %s; nothing written: %ld", num(sendto(s, "x", 1, 0, (struct sockaddr *)&a, sizeof a)), num(sendto(s, "y", 1, 0, (struct sockaddr *)&a, 8)), (long)write(s, buf, 0));
+	arrived(got);
+	int fresh = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(port);
+	printf("; which the other reads: %s; one connected to nobody: sent to an address: %s, a read of nothing: %s, a write of nothing: %s\n", num(read(got, buf, sizeof buf)), num(sendto(fresh, "x", 1, 0, (struct sockaddr *)&a, sizeof a)), num(read(fresh, buf, 0)), num(write(fresh, buf, 0)));
+	close(s), close(got);
+
+	// connectx, with nowhere to come from and nothing to send, is connect.
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(port);
+	sa_endpoints_t ends = {.sae_dstaddr = (struct sockaddr *)&a, .sae_dstaddrlen = sizeof a}, none = {0};
+	sae_connid_t which = 77;
+	printf("connectx: %s, to %s", said(connectx(s, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, &which)), whose(s, 1, port));
+	printf(", the connection %u; again: %s", which, said(connectx(s, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)));
+	close(accept(lis, NULL, NULL));
+	a = here(0);
+	bind(fresh, (struct sockaddr *)&a, sizeof a);
+	int nowhere = port_of(fresh);
+	close(fresh), close(s);
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(nowhere);
+	printf("; to a port nothing listens at: %s", said(connectx(s, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)));
+	close(s), s = socket(AF_INET, SOCK_STREAM, 0);
+	printf("; with nowhere to go: %s; with no word of where: %s", said(connectx(s, &none, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)), said(connectx(s, NULL, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)));
+	fcntl(s, F_SETFL, O_NONBLOCK);
+	a = here(port);
+	printf("; not waiting: %s; of what is no socket: %s\n", said(connectx(s, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)), said(connectx(1, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL)));
+	arrived(lis);
+	close(accept(lis, NULL, NULL));
+	close(s);
+
+	// What the end a listener is given has of the listener's options.
+	int nine = 9;
+	setsockopt(lis, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one), setsockopt(lis, IPPROTO_TCP, TCP_KEEPALIVE, &sixty, sizeof sixty), setsockopt(lis, IPPROTO_TCP, TCP_KEEPINTVL, &nine, sizeof nine), setsockopt(lis, IPPROTO_TCP, TCP_KEEPCNT, &three, sizeof three);
+	setsockopt(lis, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one), setsockopt(lis, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one), setsockopt(lis, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+	s = socket(AF_INET, SOCK_STREAM, 0);
+	a = every(0);
+	bind(s, (struct sockaddr *)&a, sizeof a);
+	int mine = port_of(s);
+	a = here(port);
+	connect(s, (struct sockaddr *)&a, sizeof a);
+	got = accept(lis, NULL, NULL);
+	printf("an end accepted by one that listens with options set: kept alive %d, after %d, every %d, %d times; the address used again %d, the port %d; sent at once %d", level_option(got, SOL_SOCKET, SO_KEEPALIVE), level_option(got, IPPROTO_TCP, TCP_KEEPALIVE), level_option(got, IPPROTO_TCP, TCP_KEEPINTVL), level_option(got, IPPROTO_TCP, TCP_KEEPCNT), level_option(got, SOL_SOCKET, SO_REUSEADDR), level_option(got, SOL_SOCKET, SO_REUSEPORT), level_option(got, IPPROTO_TCP, TCP_NODELAY));
+	printf("; one bound to every address, once connected: %s", whose(s, 0, mine));
+
+	// A second connection between the same two ports, a socket's own port, and what is
+	// looked at first.
+	int twin = socket(AF_INET, SOCK_STREAM, 0);
+	setsockopt(twin, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	a = here(mine);
+	printf("; another bound to its port, told the address may be used again: %s", said(bind(twin, (struct sockaddr *)&a, sizeof a)));
+	a = here(port);
+	printf(", and connected where it is: %s; whom that is then connected to: %s", said(connect(twin, (struct sockaddr *)&a, sizeof a)), whose(twin, 1, port));
+	a = here(mine);
+	printf("; to its own port: %s; a connected one connected again with an address of 8 bytes: %s", said(connect(twin, (struct sockaddr *)&a, sizeof a)), said(connect(s, (struct sockaddr *)&a, 8)));
+	a = here(port);
+	printf("; one that listens connected: %s; a connected one told to listen: %s\n", said(connect(lis, (struct sockaddr *)&a, sizeof a)), said(listen(s, 1)));
+	close(twin);
+
+	// A socket whose connection is no more has its port no longer, and takes no options.
+	write(s, "x", 1);
+	arrived(got);
+	close(got);
+	dropped(s);
+	int after = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(mine);
+	printf("one bound to the port of an open socket that was reset: %s", said(bind(after, (struct sockaddr *)&a, sizeof a)));
+	close(after), close(s);
+	connection_to(lis, port, &s, &got);
+	shutdown(s, SHUT_WR);
+	arrived(got);
+	shutdown(got, SHUT_WR);
+	arrived(s);
+	printf("; one that has ended both ways told to keep alive: %s, to send at once: %s, to make no signal: %s; it is still kept alive %d\n", said(setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one)), said(setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one)), said(setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)), level_option(s, SOL_SOCKET, SO_KEEPALIVE));
+	close(s), close(got);
+
+	// An address to send to is read, though it is not used; and connectx says which
+	// connection whatever comes of it.
+	connection_to(lis, port, &s, &got);
+	a = here(port);
+	printf("sent to an address of 1 byte: %s; of 300: %s; that is nowhere: %s; of 15: %s", num(sendto(s, "x", 1, 0, (struct sockaddr *)&a, 1)), num(sendto(s, "x", 1, 0, (struct sockaddr *)&a, 300)), num(sendto(s, "x", 1, 0, (struct sockaddr *)8, sizeof a)), num(sendto(s, "x", 1, 0, (struct sockaddr *)&a, 15)));
+	fresh = socket(AF_INET, SOCK_STREAM, 0);
+	printf("; by one connected to nobody, of 300: %s", num(sendto(fresh, "x", 1, 0, (struct sockaddr *)&a, 300)));
+	which = 77;
+	long r2 = connectx(s, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, &which);
+	printf("; connectx of a connected one: %s, the connection %u", said(r2), which);
+	a = here(nowhere), which = 77;
+	r2 = connectx(fresh, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, &which);
+	printf("; to a port nothing listens at: %s, the connection %u", said(r2), which);
+	close(fresh), fresh = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(port), a.sin_family = 0, which = 77;
+	r2 = connectx(fresh, &ends, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, &which);
+	printf("; to an address of no family: %s, the connection %u", said(r2), which);
+	printf("; a stream of a protocol that is no stream's: %s; of one there is not: %s\n", said(socket(AF_INET, SOCK_STREAM, IPPROTO_UDP)), said(socket(AF_INET, SOCK_STREAM, 256)));
+	close(fresh), close(s), close(got), close(lis);
+}
+
 // more is what a connection does when an end of it is closed, sends no more or is reset, what
 // a socket whose connection was refused is, and what ports stay taken.
 static void more(void) {
@@ -656,5 +872,6 @@ int main(void) {
 	printf("; one that listens with no name of its own: %s, with a port %d\n", said(listen(other, 1)), port_of(other) != 0);
 	close(other);
 	more();
+	further();
 	return 0;
 }

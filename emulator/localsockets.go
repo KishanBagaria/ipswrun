@@ -168,7 +168,7 @@ func sysConnect(p *Process, a []uint64) int64 {
 	}
 	s := f.sock
 	if s.tcp != nil {
-		return p.tcpConnect(f, a)
+		return p.tcpConnect(f, a, false)
 	}
 	if s.events != nil {
 		p.unimplemented("connect of the kernel's event socket", a)

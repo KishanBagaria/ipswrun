@@ -29,6 +29,7 @@ const (
 
 const (
 	eADDRNOTAVAIL = 49
+	eNOPROTOOPT   = 42
 	eINPROGRESS   = 36
 
 	// What a connected socket says it holds of what it sends and of what it receives
@@ -54,6 +55,8 @@ const (
 	ioctlAtMark = 0x40047307 // SIOCATMARK
 	levelTCP    = 6          // IPPROTO_TCP
 	optionReuse = 0x4        // SO_REUSEADDR
+	optionAlive = 0x8        // SO_KEEPALIVE
+	optionShare = 0x200      // SO_REUSEPORT
 )
 
 type tcp struct {
@@ -72,12 +75,19 @@ type tcp struct {
 	waits         time.Time // of the end that ended first: until when its port stays taken once it is closed
 	nodelay       bool      // TCP_NODELAY, which changes nothing here: nothing waits to be sent
 	reuse         bool      // SO_REUSEADDR
+	share         bool      // SO_REUSEPORT
+	// Whether it asks the other now and then if it is still there (SO_KEEPALIVE), after how
+	// long, how often and how many times (TCP_KEEPALIVE, TCP_KEEPINTVL, TCP_KEEPCNT; 0 is
+	// what a socket has at first: 7200, 75 and 8): kept and said back, and nothing more,
+	// since the other end is of this machine and is there while it is open.
+	alive bool
+	keep  [3]uint32
 }
 
-// tcpPort is who has a port: how many sockets that are open, and the closed ends of
-// connections it stays taken for a while for.
+// tcpPort is who has a port: the sockets that are open, and the closed ends of connections
+// it stays taken for a while for.
 type tcpPort struct {
-	held    int
+	held    map[*socket]bool
 	lingers map[*socket]time.Time
 }
 
@@ -136,9 +146,15 @@ func (p *Process) tcpAddress(a []uint64, what string) (port uint16, ip [4]byte, 
 // or one a connection that ended had, for a while. A socket told that an address may be used
 // again (SO_REUSEADDR) is not held up by the second.
 func (m *Machine) tcpTaken(port uint16, reuse bool) bool {
+	held, lingers := m.tcpUse(port)
+	return held > 0 || !reuse && lingers > 0
+}
+
+// tcpUse is how many open sockets have a port, and how many closed ends it is still held for.
+func (m *Machine) tcpUse(port uint16) (held, lingers int) {
 	use := m.tcpPorts[port]
 	if use == nil {
-		return false
+		return 0, 0
 	}
 	now := m.clock.now()
 	for end, until := range use.lingers {
@@ -146,11 +162,45 @@ func (m *Machine) tcpTaken(port uint16, reuse bool) bool {
 			delete(use.lingers, end)
 		}
 	}
-	if use.held == 0 && len(use.lingers) == 0 {
+	if len(use.held) == 0 && len(use.lingers) == 0 {
 		delete(m.tcpPorts, port)
-		return false
 	}
-	return use.held > 0 || !reuse && len(use.lingers) > 0
+	return len(use.held), len(use.lingers)
+}
+
+// tcpBindable says whether a socket may be bound to a port at every address of the machine
+// (any) or at 127.0.0.1, by who has the port already. As measured: a socket that was told
+// nothing is held up by any that has it, open or lingering; one told that the address may be
+// used again (SO_REUSEADDR), or the port (SO_REUSEPORT), is held up only by one bound at the
+// same address and not connected, and not even by that if both were told the port may be
+// used again. Not measured, and false with a word of what: one told only that the port may
+// be used again, where a connected or a closed end has it.
+func (m *Machine) tcpBindable(s *socket, port uint16, any bool) (bool, string) {
+	t := s.tcp
+	held, lingers := m.tcpUse(port)
+	switch {
+	case held == 0 && lingers == 0:
+		return true, ""
+	case !t.reuse && !t.share:
+		return false, ""
+	case lingers > 0 && !t.reuse:
+		return false, "a port a closed connection still has, bound to by a socket told only that the port may be used again (SO_REUSEPORT)"
+	}
+	for other := range m.tcpPorts[port].held {
+		o := other.tcp
+		switch {
+		case o.state == tcpConnected || o.state == tcpDropped:
+			if !t.reuse {
+				return false, "a port a connected socket has, bound to by a socket told only that the port may be used again (SO_REUSEPORT)"
+			}
+		case o.state == tcpRefused:
+			return false, "a port bound to that a socket whose connection was refused has"
+		case t.share && o.share, o.any != any:
+		default:
+			return false, ""
+		}
+	}
+	return true, ""
 }
 
 // tcpChosen is a port nothing has, for a socket that asked for none: the next one up from the
@@ -172,10 +222,18 @@ func (m *Machine) tcpHold(s *socket, port uint16, any bool) {
 		m.tcpPorts = map[uint16]*tcpPort{}
 	}
 	if m.tcpPorts[port] == nil {
-		m.tcpPorts[port] = &tcpPort{lingers: map[*socket]time.Time{}}
+		m.tcpPorts[port] = &tcpPort{held: map[*socket]bool{}, lingers: map[*socket]time.Time{}}
 	}
-	m.tcpPorts[port].held++
+	m.tcpPorts[port].held[s] = true
 	s.tcp.port, s.tcp.any = port, any
+}
+
+// tcpFree is a socket whose connection is no more having its port no longer, open though it
+// is and named as before: as measured, another can then be bound to it.
+func (m *Machine) tcpFree(s *socket) {
+	if use := m.tcpPorts[s.tcp.port]; use != nil {
+		delete(use.held, s)
+	}
 }
 
 // tcpLetGo is a closed socket having its port no more; until is when the port is free of it,
@@ -185,7 +243,7 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 	if use == nil {
 		return
 	}
-	use.held--
+	delete(use.held, s)
 	if !until.IsZero() {
 		use.lingers[s] = until
 	}
@@ -194,9 +252,10 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 	}
 }
 
-// tcpBind is bind: to this machine at a port, or at one of the kernel's choosing (0). As
-// measured: a socket that has a name already is EINVAL, a port that is taken EADDRINUSE, and
-// an address that is not the machine's EADDRNOTAVAIL.
+// tcpBind is bind: to 127.0.0.1 or to every address of the machine (0.0.0.0), at a port or at
+// one of the kernel's choosing (0). As measured: a socket that has a name already is EINVAL,
+// a port that is taken EADDRINUSE (see tcpBindable), and an address that is not the
+// machine's EADDRNOTAVAIL.
 func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 	port, ip, errno := p.tcpAddress(a, "bind")
 	t := s.tcp
@@ -205,22 +264,25 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return errno
 	case t.port != 0:
 		return -eINVAL
-	case ip == [4]byte{} || port != 0 && port < 1024:
-		p.unimplemented(fmt.Sprintf("bind of a TCP socket to every address of the machine, or to the port %d", port), a)
+	case port != 0 && port < 1024:
+		p.unimplemented(fmt.Sprintf("bind of a TCP socket to the port %d", port), a)
 		return -eNOSYS
-	case ip != [4]byte{127, 0, 0, 1}:
+	case ip != [4]byte{127, 0, 0, 1} && ip != [4]byte{}:
 		return -eADDRNOTAVAIL
-	case port != 0 && t.reuse && p.m.tcpPorts[port] != nil && p.m.tcpPorts[port].held > 0:
-		p.unimplemented("bind of a TCP socket that may use an address again (SO_REUSEADDR) to a port a socket has", a)
-		return -eNOSYS
-	case port != 0 && p.m.tcpTaken(port, t.reuse):
-		return -eADDRINUSE
 	case port == 0:
 		if port = p.m.tcpChosen(); port == 0 {
 			return -eADDRNOTAVAIL // every one is taken: from the source
 		}
+	default:
+		switch may, unmeasured := p.m.tcpBindable(s, port, ip == [4]byte{}); {
+		case unmeasured != "":
+			p.unimplemented(unmeasured, a)
+			return -eNOSYS
+		case !may:
+			return -eADDRINUSE
+		}
 	}
-	p.m.tcpHold(s, port, false)
+	p.m.tcpHold(s, port, ip == [4]byte{})
 	return 0
 }
 
@@ -232,8 +294,10 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 	switch {
 	case t.state == tcpRefused:
 		return -eINVAL
+	case t.state == tcpConnected: // as measured
+		return -eINVAL
 	case t.state != tcpFresh && t.state != tcpListening:
-		p.unimplemented("listen on a TCP socket that is or was connected", a)
+		p.unimplemented("listen on a TCP socket that was connected", a)
 		return -eNOSYS
 	case t.port == 0:
 		port := p.m.tcpChosen()
@@ -244,6 +308,10 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 	}
 	if p.m.tcpListeners == nil {
 		p.m.tcpListeners = map[uint16]*socket{}
+	}
+	if other := p.m.tcpListeners[t.port]; other != nil && other != s {
+		p.unimplemented("two TCP sockets that listen at one port: which of them a connection goes to was not measured", a)
+		return -eNOSYS
 	}
 	p.m.tcpListeners[t.port] = s
 	t.state, s.listening, s.backlog = tcpListening, true, int(int32(a[1]))
@@ -260,26 +328,59 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 // given a port, and one with a name keeps it. One that does not wait is told the connection
 // is on its way (EINPROGRESS), and is connected, or finds in its error (SO_ERROR) that it
 // was refused.
-func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
+//
+// Also as measured: what the socket is is looked at before where it is to go, so that one
+// connected already is EISCONN whatever the address, and one that listens EOPNOTSUPP; a
+// socket's own port is EINVAL, and it stays as it was; and where another connection, open or
+// just closed, has the same two ports already, it is EADDRINUSE. Strict is connectx, which
+// unlike connect takes no address of no family (EAFNOSUPPORT).
+func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	s, t := f.sock, f.sock.tcp
+	switch {
+	case t.state == tcpListening:
+		return -eOPNOTSUPP
+	case t.state != tcpFresh:
+		return -eISCONN
+	}
 	port, ip, errno := p.tcpAddress(a, "connect")
 	switch {
 	case errno != 0:
 		return errno
-	case t.state == tcpListening:
-		p.unimplemented("connect of a TCP socket that listens", a)
-		return -eNOSYS
-	case t.state != tcpFresh:
-		return -eISCONN
+	case strict && p.read(a[1], 2)[1] == 0:
+		return -eAFNOSUPPORT
 	case port == 0:
 		return -eADDRNOTAVAIL
-	case ip != [4]byte{127, 0, 0, 1}:
+	case ip != [4]byte{127, 0, 0, 1} && ip != [4]byte{}: // to no address is to this machine, as measured
 		p.unimplemented(fmt.Sprintf("a TCP connection to %d.%d.%d.%d: there is no network beyond this machine (127.0.0.1)", ip[0], ip[1], ip[2], ip[3]), a)
 		return -eNOSYS
+	case t.port == port:
+		return -eINVAL
+	}
+	if t.port != 0 {
+		p.m.tcpUse(t.port) // forgets the closed ends whose time is over
+		use := p.m.tcpPorts[t.port]
+		for other := range use.held {
+			if other != s && other.tcp.state == tcpConnected && other.tcp.far == port {
+				return -eADDRINUSE
+			}
+		}
+		for other := range use.lingers {
+			if other.tcp.far == port {
+				return -eADDRINUSE
+			}
+		}
 	}
 	to := p.m.tcpListeners[port]
+	unconnected := 0
+	if use := p.m.tcpPorts[port]; use != nil {
+		for other := range use.held {
+			if other != to && other != s && (other.tcp.state == tcpFresh || other.tcp.state == tcpRefused) {
+				unconnected++
+			}
+		}
+	}
 	switch {
-	case to == nil && p.m.tcpPorts[port] != nil && p.m.tcpPorts[port].held > 0, to != nil && len(to.pending) >= to.backlog:
+	case unconnected > 0, to != nil && len(to.pending) >= to.backlog:
 		// A Mac was seen to wait and then give up (ETIMEDOUT); for how long was not measured.
 		p.unimplemented("a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes", a)
 		return -eNOSYS
@@ -292,6 +393,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
 		p.m.tcpHold(s, chosen, false)
 	}
 	waits := f.flags&flagNonblock == 0
+	t.any = false // it is at 127.0.0.1 from now on, as measured, refused or not
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
 		s.tell(true, true)
@@ -305,6 +407,10 @@ func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
 	end := p.m.tcpEnd()
 	p.m.tcpHold(end, port, false)
 	end.tcp.state, end.tcp.far, end.peer = tcpConnected, t.port, s
+	// The end made for the one that listens has its options, as measured, but for after how
+	// long it asks whether the other is still there.
+	with := to.tcp
+	end.tcp.alive, end.tcp.reuse, end.tcp.share, end.tcp.nodelay, end.tcp.keep[1], end.tcp.keep[2] = with.alive, with.reuse, with.share, with.nodelay, with.keep[1], with.keep[2]
 	t.state, t.far, s.peer = tcpConnected, port, end
 	to.pending = append(to.pending, end)
 	to.tell(true, false)
@@ -315,6 +421,45 @@ func (p *Process) tcpConnect(f *fd, a []uint64) int64 {
 		return -eINPROGRESS
 	}
 	return 0
+}
+
+// sysConnectx is connectx(socket, where from and where to, which association, how, what to
+// send with it, how much of that, where to say how much went, where to say which connection):
+// of a TCP socket, with nowhere to come from and nothing to send, it is connect to where it
+// says, and the connection is said to be the first, as measured. No word of where to, or no
+// address there, is EINVAL. Anything else it can be asked stops.
+func sysConnectx(p *Process, a []uint64) int64 {
+	f, errno := p.socketOf(a[0])
+	switch {
+	case errno != 0:
+		return errno
+	case f.sock.tcp == nil:
+		p.unimplemented("connectx of a socket that is not TCP's", a)
+		return -eNOSYS
+	case a[1] == 0 && a[7] != 0:
+		p.unimplemented("connectx with no word of where and a place to say which connection", a)
+		return -eNOSYS
+	case a[1] == 0:
+		return -eINVAL
+	}
+	ends := p.read(a[1], 40)
+	from, to := le.Uint64(ends[8:]), le.Uint64(ends[24:])
+	switch {
+	case le.Uint32(ends) != 0 || from != 0 || a[2] != 0 || a[3] != 0 || a[4] != 0 || a[5] != 0 || a[6] != 0,
+		a[7] != 0 && f.flags&flagNonblock != 0:
+		p.unimplemented("connectx from somewhere, with something to send, or asked for in a way that was not measured", a)
+		return -eNOSYS
+	case to == 0 && a[7] != 0:
+		p.unimplemented("connectx with nowhere to go and a place to say which connection", a)
+		return -eNOSYS
+	case to == 0:
+		return -eINVAL
+	}
+	r := p.tcpConnect(f, []uint64{a[0], to, uint64(le.Uint32(ends[32:]))}, true)
+	if a[7] != 0 && r != -eNOSYS { // which connection is said whatever came of it: the first if it got as far as trying, as measured
+		p.write(a[7], le32(uint32(truth(r == 0 || r == -eCONNREFUSED))))
+	}
+	return r
 }
 
 // tcpTryAccept gives the first that waits a descriptor, if any does: one that waits or not as
@@ -348,6 +493,7 @@ func (p *Process) tcpTryAccept(op *pipeOp) (int64, bool) {
 func (p *Process) tcpReset(s *socket, errno int64) {
 	t := s.tcp
 	t.state, t.failed, t.out, t.ending = tcpDropped, errno, nil, false
+	p.m.tcpFree(s)
 	s.cantSend, s.cantReceive = true, true
 	s.tell(true, true)
 	p.socketChanged(s)
@@ -402,6 +548,7 @@ func (p *Process) tcpFlush(s *socket) {
 		peer.tell(true, false)
 		if peer.cantReceive = true; !t.first {
 			t.state = tcpDropped
+			p.m.tcpFree(s)
 			peer.tcp.waits = p.m.clock.now().Add(tcpLingers)
 			if use := p.m.tcpPorts[peer.tcp.port]; peer.tcp.closed && use != nil {
 				use.lingers[peer] = peer.tcp.waits
@@ -532,9 +679,11 @@ func (p *Process) tcpReceive(f *fd, op *pipeOp) int64 {
 		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits):
 		p.unimplemented("a receive from a TCP socket asked for in a way that was not measured", []uint64{flags})
 		return -eNOSYS
-	case op.room == 0:
-		p.unimplemented("a receive of nothing from a TCP socket", nil)
+	case op.room == 0 && t.failed != 0:
+		p.unimplemented("a receive of nothing from a TCP socket with something gone wrong to say", nil)
 		return -eNOSYS
+	case op.room == 0: // nothing, whatever waits and whether more can come, as measured
+		return p.tcpReceived(op)
 	}
 	if r, ok := p.tcpTryReceive(op); ok {
 		return r
@@ -547,13 +696,22 @@ func (p *Process) tcpReceive(f *fd, op *pipeOp) int64 {
 	return 0
 }
 
+// tcpReceived ends a receive. One that asked whom it is from (recvfrom) is told nobody, in
+// the length alone, as measured.
+func (p *Process) tcpReceived(op *pipeOp) int64 {
+	if op.message == 0 && op.address != 0 && op.length != 0 {
+		p.write(op.length, le32(0))
+	}
+	return p.received(op)
+}
+
 func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 	s, t := op.f.sock, op.f.sock.tcp
 	if n := min(uint64(len(s.data)), op.room-uint64(op.done)); n > 0 {
 		p.put(op, s.data[:n])
 		if op.flags&messagePeek != 0 {
 			op.done += int64(n)
-			return p.received(op), true
+			return p.tcpReceived(op), true
 		}
 		s.data = s.data[n:]
 		op.done += int64(n)
@@ -564,7 +722,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 	}
 	switch {
 	case uint64(op.done) == op.room, op.done > 0 && op.flags&messageWaitAll == 0, op.done > 0 && s.cantReceive:
-		return p.received(op), true
+		return p.tcpReceived(op), true
 	case t.failed != 0: // a look (MSG_PEEK) leaves it to be said again, as measured
 		errno := t.failed
 		if op.flags&messagePeek == 0 {
@@ -572,7 +730,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 		}
 		return -errno, true
 	case s.cantReceive:
-		return p.received(op), true
+		return p.tcpReceived(op), true
 	}
 	return 0, false
 }
@@ -729,9 +887,28 @@ func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 // it sends at once.
 func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	t := s.tcp
+	live := t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected
 	switch {
-	case a[1] == levelTCP && a[2] == 1: // TCP_NODELAY
-		return uint32(truth(t.nodelay)), 0
+	case live && a[1] == levelTCP && (a[2] == 4 || a[2] == 0x20): // TCP_NOPUSH, TCP_CONNECTIONTIMEOUT: nothing here sets them
+		return 0, 0
+	case live && a[1] == 0 && a[2] == 3: // IP_TOS
+		return 0, 0
+	case live && a[1] == 0 && a[2] == 4: // IP_TTL
+		return 64, 0
+	case a[1] == levelTCP && a[2] == 1: // TCP_NODELAY: said back as the flag it sets, as measured
+		return uint32(truth(t.nodelay)) * 4, 0
+	case a[1] == levelTCP && a[2] == 2: // TCP_MAXSEG
+		if t.state == tcpFresh || t.state == tcpListening {
+			return 512, 0
+		}
+		if t.state == tcpConnected {
+			return tcpSegment, 0
+		}
+	case a[1] == levelTCP && tcpKeeps(a[2]) >= 0:
+		if kept := t.keep[tcpKeeps(a[2])]; kept != 0 {
+			return kept, 0
+		}
+		return [3]uint32{7200, 75, 8}[tcpKeeps(a[2])], 0
 	case a[1] != levelSocket:
 	case a[2] == optionType:
 		return socketStream, 0
@@ -745,6 +922,18 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return s.tcpSize(false), 0
 	case a[2] == optionToRead:
 		return uint32(len(s.data)), 0
+	case a[2] == optionToSend && t.state != tcpRefused && t.state != tcpDropped:
+		return uint32(len(t.out)), 0
+	case a[2] == optionReuse:
+		return uint32(truth(t.reuse)) * optionReuse, 0
+	case a[2] == 0x2: // SO_ACCEPTCONN, which a Mac does not say, of one that listens either: as measured
+		return 0, -eNOPROTOOPT
+	case live && (a[2] == 0x1 || a[2] == 0x10 || a[2] == 0x20 || a[2] == 0x100): // SO_DEBUG, SO_DONTROUTE, SO_BROADCAST, SO_OOBINLINE: nothing here sets them
+		return 0, 0
+	case a[2] == optionShare:
+		return uint32(truth(t.share)) * optionShare, 0
+	case a[2] == optionAlive:
+		return uint32(truth(t.alive)) * optionAlive, 0
 	case a[2] == optionSendLeast:
 		return tcpLeast, 0
 	case a[2] == optionReceiveLeast:
@@ -754,6 +943,20 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
+// tcpKeeps is which of the three numbers of asking whether the other is still there an
+// option of TCP's is (TCP_KEEPALIVE, TCP_KEEPINTVL, TCP_KEEPCNT), or -1.
+func tcpKeeps(option uint64) int {
+	switch option {
+	case 0x10:
+		return 0
+	case 0x101:
+		return 1
+	case 0x102:
+		return 2
+	}
+	return -1
+}
+
 // tcpSetsockopt is setsockopt, of what was measured: to send at once, which is kept and
 // taken even once the other has closed; that its address may be used again, which is
 // looked at when it is bound; and that a write to it when it can send no more makes no
@@ -761,8 +964,19 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 func (p *Process) tcpSetsockopt(f *fd, a []uint64) int64 {
 	t := f.sock.tcp
 	switch {
-	case a[4] == 4 && a[1] == levelSocket && a[2] == optionReuse && t.state == tcpDropped: // as measured
+	case f.sock.cantSend && f.sock.cantReceive:
+		// A socket that can neither send nor receive takes none, as measured of one that has
+		// ended both ways and of one that was reset; of one refused, from the source.
 		return -eINVAL
+	case a[4] == 4 && a[1] == levelSocket && a[2] == optionAlive && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected):
+		t.alive = p.u32(a[3]) != 0
+		return 0
+	case a[4] == 4 && a[1] == levelSocket && a[2] == optionShare && (t.state == tcpFresh || t.state == tcpListening):
+		t.share = p.u32(a[3]) != 0
+		return 0
+	case a[4] == 4 && a[1] == levelTCP && tcpKeeps(a[2]) >= 0 && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected) && int32(p.u32(a[3])) > 0 && p.u32(a[3]) <= 7200:
+		t.keep[tcpKeeps(a[2])] = p.u32(a[3])
+		return 0
 	case a[4] != 4, t.state == tcpRefused, t.state == tcpDropped:
 	case a[1] == levelTCP && a[2] == 1:
 		t.nodelay = p.u32(a[3]) != 0
