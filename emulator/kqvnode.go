@@ -341,10 +341,18 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 	at := func(i int) string { return p.pathAt(a[i], a[i+1]) }
 	const noFollow, removeDir = 0x20, 0x80 // AT_SYMLINK_NOFOLLOW, AT_REMOVEDIR
 	switch name {
-	case "write", "pwrite", "writev":
+	case "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np": // a guarded write is told of as a write is: as measured
 		return v.written(a[0], noteWrite)
-	case "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np":
+	case "pwritev":
 		return other.written(a[0], noteWrite)
+	case "msync":
+		// A Mac tells of a write when msync writes out a page that was written through a mapping
+		// shared with the file, and of nothing when none was: as measured. Which pages were
+		// written is not kept here.
+		if r := p.findRegion(a[0] & tbiMask); r != nil && r.kind == sharedRegion && r.name == "mapped file" {
+			p.unimplemented("msync of a file mapped to be shared while a kqueue watches files for their changes (EVFILT_VNODE): whether it is told of a write is by whether a page was written", a)
+		}
+		return nil
 	case "ftruncate":
 		return v.written(a[0], noteAttrib)
 	case "truncate":
@@ -542,9 +550,9 @@ func (v vnodeTeller) touchedFD(n uint64) func(int64) {
 }
 
 // mapped is a file mapped into memory, which says that what is said of it changed, as
-// measured of mappings to read and of one to write for the process alone. What is written
-// through a shared mapping a Mac tells of when it writes it out (msync was measured to), which
-// is no moment that there is here.
+// measured of mappings to read, of one to write for the process alone and of one shared with
+// the file to be written through. What is written through a shared mapping a Mac tells of
+// nothing until it writes it out (msync was measured to; when else it does was not).
 func (v vnodeTeller) mapped(n uint64, shared bool) func(int64) {
 	f := v.p.fds[n]
 	if f == nil {
@@ -558,9 +566,7 @@ func (v vnodeTeller) mapped(n uint64, shared bool) func(int64) {
 		switch {
 		case !ok || f.path == "/dev/null":
 			v.p.vnodeUnmeasured(f, "mmap")
-		case shared && f.accessMode() != 0:
-			vnodeTeller{v.p, "a mapping shared with the file, through which it can be written,"}.told(id, noteAttrib)
-		default:
+		default: // one shared with the file to be written through too, as measured; what is written through it is told of at msync
 			v.told(id, noteAttrib)
 		}
 	}
