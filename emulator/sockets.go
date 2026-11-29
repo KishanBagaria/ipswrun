@@ -151,7 +151,11 @@ func sysSocket(p *Process, a []uint64) int64 {
 	case domain == domainLocal && kind == socketDatagram && protocol == 0:
 		return p.localSocket(true)
 	case domain == domainInternet && kind == socketStream && (protocol == 0 || protocol == levelTCP): // TCP, which reaches this machine only (see tcp.go)
-		return p.tcpSocket()
+		return p.tcpSocket(false)
+	case domain == domainSix && kind == socketStream && (protocol == 0 || protocol == levelTCP): // and by the newer domain, to ::1
+		return p.tcpSocket(true)
+	case domain == domainSix && kind == socketStream && (protocol == 17 || protocol == 58): // as measured
+		return -ePROTOTYPE
 	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{1, 2, 4, 17, 41, 255}, protocol): // a protocol there is, and no stream's: as measured
 		return -ePROTOTYPE
 	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{58, 256, 0xFFFFFFFF}, protocol&0xFFFFFFFF): // one there is not, as measured
@@ -941,7 +945,7 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 		return -eOPNOTSUPP
 	}
 	if t := f.sock.tcp; t != nil { // one with no name yet is nowhere, as measured
-		return p.socketName(a, tcpName(t.any || t.port == 0, t.port))
+		return p.socketName(a, t.named(t.port, t.any || t.port == 0, p.m.tcpOver(t)))
 	}
 	return p.socketName(a, f.sock.name)
 }

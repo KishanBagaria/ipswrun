@@ -108,7 +108,7 @@ curl --version | head -1 | wc -l
 ssh -V 2>&1 | wc -l
 nc -h 2>&1 | head -1 | wc -l
 ping -c 1 127.0.0.1 2>&1 | tail -1 | wc -l
-host localhost 2>&1 | wc -l
+host localhost 2>&1 | grep -c "has address"
 scutil --get ComputerName 2>&1 | wc -l
 sw_vers -productVersion | wc -l
 system_profiler -listDataTypes 2>&1 | head -1 | wc -l

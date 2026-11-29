@@ -164,6 +164,9 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 		from = make([]byte, 28)
 		from[0], from[1], from[23] = 28, 30, 1
 		label, precedence = 0, 50
+		if tried, made = p.m.tcpTried6, p.m.tcpMade6; made > 0 {
+			least = 32
+		}
 	case family != domainInternet && family != 30:
 		return -eINVAL
 	default:

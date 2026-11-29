@@ -1,0 +1,2 @@
+nc sends: hello
+nc ends with 0

@@ -1,0 +1,4 @@
+to 127.0.0.1, from ::ffff:127.0.0.1, nc sends: hello
+to ::1, from ::1, nc sends: hello
+to localhost, nc sends: hello
+done

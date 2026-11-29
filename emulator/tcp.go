@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -36,14 +37,8 @@ const (
 	// (SO_SNDBUF, SO_RCVBUF), and what one that is not connected says of both. A Mac's
 	// grow as a connection is used, by how fast it is read: how much is taken before a sender
 	// waits differs there from one run to the next, and here it is these two together.
-	tcpSends       = 146988
-	tcpTakes       = 408300
 	tcpUnconnected = 131072
 	tcpLeast       = 2048 // SO_SNDLOWAT
-	// tcpSegment is the most that goes over at once, and the room a receiver has to have
-	// before it takes more of what waits than all of it: with less, the one that sent was
-	// not told there was room, as measured.
-	tcpSegment = 16332
 
 	firstChosenPort = 49152 // where the ports the kernel chooses begin (net.inet.ip.portrange.first)
 	// How long a port stays taken after the connection that had it has ended, for the end
@@ -54,6 +49,9 @@ const (
 
 	ioctlDeviceKind   = 0x4004667a // FIODTYPE
 	ioctlAtMark       = 0x40047307 // SIOCATMARK
+	levelSix          = 41         // IPPROTO_IPV6
+	optionOnlySix     = 27         // IPV6_V6ONLY
+	domainSix         = 30         // AF_INET6
 	levelTCP          = 6          // IPPROTO_TCP
 	optionReuse       = 0x4        // SO_REUSEADDR
 	optionAlive       = 0x8        // SO_KEEPALIVE
@@ -66,6 +64,18 @@ const (
 
 type tcp struct {
 	state tcpState
+	// six is a socket of the newer Internet's domain (AF_INET6), only one told to have nothing
+	// to do with the older (IPV6_V6ONLY), and mapped one of the newer domain whose name or
+	// connection is of the older, which it then says as ::ffff:127.0.0.1.
+	six, only, mapped bool
+	// lone is of a socket of the newer domain that has its port from a connection that failed
+	// for where it was to go (tcpUnplaced): which domain it then is of, though it names itself
+	// as at every address and says it has to do with both.
+	lone int
+	// hops and class are IPV6_UNICAST_HOPS and IPV6_TCLASS as the socket was told them, kept and
+	// said back; hopped says hops was told.
+	hops, class uint32
+	hopped      bool
 	// Its name: a port of this machine, 0 while it has none, and whether it is at every
 	// address of the machine (0.0.0.0) and not at 127.0.0.1.
 	port uint16
@@ -105,12 +115,148 @@ type tcpPort struct {
 	lingers map[*socket]time.Time
 }
 
-func (p *Process) tcpSocket() int64 {
+func (p *Process) tcpSocket(six bool) int64 {
 	if p.full() {
 		return -eMFILE
 	}
 	const readWrite = 2 // O_RDWR
-	return int64(p.newFD(&fd{kind: socketFD, sock: p.m.tcpEnd(), flags: readWrite, refs: 1}))
+	end := p.m.tcpEnd()
+	end.tcp.six = six
+	return int64(p.newFD(&fd{kind: socketFD, sock: end, flags: readWrite, refs: 1}))
+}
+
+// segment is the most that goes over a connection at once, and the room a receiver has to have
+// before it takes more of what waits than all of it: with less, the one that sent was not told
+// there was room. sends and takes are what a connected socket says it holds of what it sends
+// and of what it receives (SO_SNDBUF, SO_RCVBUF), nine and twenty-five segments. As measured of
+// both domains; a Mac's grow as a connection is used, by how fast it is read, so that how much
+// is taken before a sender waits differs there from one run to the next, and here it is the
+// two together.
+func (t *tcp) segment() int {
+	if t.six && !t.mapped {
+		return 16312
+	}
+	return 16332
+}
+
+func (t *tcp) sends() int { return 9 * t.segment() }
+func (t *tcp) takes() int { return 25 * t.segment() }
+
+// named is an address as a program reads it of a socket: a sockaddr_in of 16 bytes or a
+// sockaddr_in6 of 28, at this machine or at every address of it.
+func (t *tcp) named(port uint16, any, over bool) []byte {
+	if !t.six {
+		return tcpName(any, port)
+	}
+	name := make([]byte, 28)
+	name[0], name[1], name[2], name[3] = 28, domainSix, byte(port>>8), byte(port)
+	switch {
+	case any:
+	case t.mapped && over: // as measured: not ::ffff:127.0.0.1 once it was refused there, or the connection is no more
+		copy(name[20:], []byte{127, 0, 0, 1})
+	case t.mapped:
+		copy(name[18:], []byte{0xFF, 0xFF, 127, 0, 0, 1})
+	default:
+		name[23] = 1
+	}
+	return name
+}
+
+// over says that a socket's connection is no more, for what one of the newer domain connected by
+// the older is then named: refused, reset, ended both ways with this end the second to say so,
+// or the first and the time its port is held for after that is up. As measured.
+func (m *Machine) tcpOver(t *tcp) bool {
+	return t.state == tcpRefused || t.state == tcpDropped || !t.waits.IsZero() && !m.clock.now().Before(t.waits)
+}
+
+// tcpSlot is where a socket listens: a port, of the older domain or of the newer. One of the
+// newer bound to every address, and not told otherwise, listens at both.
+type tcpSlot struct {
+	port uint16
+	six  bool
+}
+
+// What a socket that has its port from a connection that failed is of (tcp.lone).
+const (
+	loneNot   = iota
+	loneNewer // the newer domain alone: it was to go to an address of the newer
+	loneOlder // the older alone: it was to go to ::ffff:127.0.0.1
+	loneWhich // not measured: its address said it was of no family
+)
+
+// Where an address a program gives is.
+const (
+	toLoop   = iota // this machine: 127.0.0.1, or ::1
+	toAny           // no address, or every one: 0.0.0.0, or ::
+	toMapped        // this machine by its older address, said in the newer domain: ::ffff:127.0.0.1
+	toElse          // anywhere else
+)
+
+// tcpWhere reads an address a program gives a socket. As measured, of a socket of the older
+// domain: an address of 8 bytes or of 32 is EINVAL, the length it says of itself is not looked
+// at, a family of 0 is taken as the Internet's, and one of the newer domain is EAFNOSUPPORT.
+// Of a socket of the newer: an address of 256 bytes or more is ENAMETOOLONG, any family but its
+// own EAFNOSUPPORT, and any size but 28 EINVAL; what flow it says is not looked at, nor a scope
+// that is the loopback's. An address of no family is EAFNOSUPPORT to bind; what connect makes
+// of it is tcpConnect's.
+func (p *Process) tcpWhere(t *tcp, a []uint64, what string) (port uint16, where int, said string, errno int64) {
+	if a[1] == 0 || a[2] < 2 {
+		p.unimplemented(what+" of a TCP socket with no address", a)
+		return 0, 0, "", -eNOSYS
+	}
+	family := p.read(a[1], 2)[1]
+	if t.six {
+		switch {
+		case a[2] >= 256: // whatever it says it is: as measured
+			return 0, 0, "", -eNAMETOOLONG
+		case family == 0 && what == "connect" && a[2] != 28: // one of no family and the wrong size is of the wrong size
+			return 0, 0, "", -eINVAL
+		case family == 0 && what != "connect" && a[2] != 28:
+			p.unimplemented(what+" of a TCP socket of the newer Internet domain with an address of no family and another size", a)
+			return 0, 0, "", -eNOSYS
+		case family == 0 && what != "connect", family != 0 && family != domainSix:
+			return 0, 0, "", -eAFNOSUPPORT
+		case a[2] != 28:
+			return 0, 0, "", -eINVAL
+		}
+		b := p.read(a[1], 28)
+		at, scope := [16]byte(b[8:24]), le.Uint32(b[24:])
+		port = uint16(b[2])<<8 | uint16(b[3])
+		switch {
+		case at == [16]byte{15: 1} && scope <= 1:
+			return port, toLoop, "::1", 0
+		case at == [16]byte{} && scope == 0:
+			return port, toAny, "::", 0
+		case at == [16]byte{10: 0xFF, 11: 0xFF, 12: 127, 15: 1} && scope == 0:
+			return port, toMapped, "::ffff:127.0.0.1", 0
+		case [12]byte(at[:12]) == [12]byte{10: 0xFF, 11: 0xFF}, scope != 0:
+			p.unimplemented(what+" of a TCP socket with an address of the older domain said in the newer that is not 127.0.0.1, or with a scope", a)
+			return 0, 0, "", -eNOSYS
+		}
+		return port, toElse, fmt.Sprintf("%x", at), 0
+	}
+	switch {
+	case a[2] == 28 && family == domainSix:
+		return 0, 0, "", -eAFNOSUPPORT
+	case a[2] > 16 && a[2] != 32 || a[2] < 16 && a[2] != 8:
+		p.unimplemented(what+" of a TCP socket with an address of a size that was not measured", a)
+		return 0, 0, "", -eNOSYS
+	case a[2] != 16:
+		return 0, 0, "", -eINVAL
+	}
+	b := p.read(a[1], 16)
+	if b[1] != domainInternet && b[1] != 0 {
+		p.unimplemented(what+" of a TCP socket with an address of another family", a)
+		return 0, 0, "", -eNOSYS
+	}
+	port, said = uint16(b[2])<<8|uint16(b[3]), fmt.Sprintf("%d.%d.%d.%d", b[4], b[5], b[6], b[7])
+	switch [4]byte(b[4:8]) {
+	case [4]byte{127, 0, 0, 1}:
+		return port, toLoop, said, 0
+	case [4]byte{}:
+		return port, toAny, said, 0
+	}
+	return port, toElse, said, 0
 }
 
 func (m *Machine) tcpEnd() *socket {
@@ -135,25 +281,6 @@ func tcpName(any bool, port uint16) []byte {
 		name[4], name[7] = 127, 1
 	}
 	return name
-}
-
-// tcpAddress reads an address a program gives. As measured: one of 8 bytes or of 32 is
-// EINVAL, the length it says of itself is not looked at, and a family of 0 is taken as the
-// Internet's.
-func (p *Process) tcpAddress(a []uint64, what string) (port uint16, ip [4]byte, errno int64) {
-	switch {
-	case a[1] == 0 || a[2] > 16 && a[2] != 32 || a[2] < 16 && a[2] != 8:
-		p.unimplemented(what+" of a TCP socket with an address of a size that was not measured", a)
-		return 0, ip, -eNOSYS
-	case a[2] != 16:
-		return 0, ip, -eINVAL
-	}
-	b := p.read(a[1], 16)
-	if b[1] != domainInternet && b[1] != 0 {
-		p.unimplemented(what+" of a TCP socket with an address of another family", a)
-		return 0, ip, -eNOSYS
-	}
-	return uint16(b[2])<<8 | uint16(b[3]), [4]byte(b[4:8]), 0
 }
 
 // tcpTaken says whether a port is one a socket cannot be bound to: one an open socket has,
@@ -183,27 +310,66 @@ func (m *Machine) tcpUse(port uint16) (held, lingers int) {
 }
 
 // tcpBindable says whether a socket may be bound to a port at every address of the machine
-// (any) or at 127.0.0.1, by who has the port already. As measured: a socket that was told
-// nothing is held up by any that has it, open or lingering; one told that the address may be
-// used again (SO_REUSEADDR), or the port (SO_REUSEPORT), is held up only by one bound at the
-// same address and not connected, and not even by that if both were told the port may be
-// used again. Not measured, and false with a word of what: one told only that the port may
-// be used again, where a connected or a closed end has it.
-func (m *Machine) tcpBindable(s *socket, port uint16, any bool) (bool, string) {
+// (any) or at this machine's own, by who has the port already. As measured of two sockets of
+// one domain: a socket that was told nothing is held up by any that has the port, open or
+// lingering; one of the older domain told that the address may be used again (SO_REUSEADDR),
+// or the port (SO_REUSEPORT), is held up only by one bound at the same address and not
+// connected, and not even by that if both were told the port may be used again. As measured of
+// one of each domain, neither told anything: one of the newer told to have nothing to do with
+// the older (IPV6_V6ONLY) and one of the older do not hold each other up; otherwise one of the
+// newer at every address holds up one of the older that comes after it, and is held up by
+// one of the older that has the port at 127.0.0.1, and that is all. Not measured, and false
+// with a word of what: the rest.
+func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, string) {
 	t := s.tcp
-	held, lingers := m.tcpUse(port)
-	switch {
-	case held == 0 && lingers == 0:
+	if held, lingers := m.tcpUse(port); held == 0 && lingers == 0 {
 		return true, ""
-	case !t.reuse && !t.share:
-		return false, ""
-	case lingers > 0 && !t.reuse:
-		return false, "a port a closed connection still has, bound to by a socket told only that the port may be used again (SO_REUSEPORT)"
 	}
-	for other := range m.tcpPorts[port].held {
-		o := other.tcp
+	use, told := m.tcpPorts[port], t.reuse || t.share
+	for other := range use.lingers {
 		switch {
-		case o.state == tcpConnected || o.state == tcpDropped:
+		case other.tcp.six != t.six || other.tcp.mapped || mapped:
+			return false, "a port a closed connection of the other Internet domain still has"
+		case !told:
+			return false, ""
+		case !t.reuse:
+			return false, "a port a closed connection still has, bound to by a socket told only that the port may be used again (SO_REUSEPORT)"
+		}
+	}
+	for other := range use.held {
+		o := other.tcp
+		joined := o.state == tcpConnected || o.state == tcpDropped
+		switch {
+		case o.lone == loneWhich:
+			return false, "a port that a socket has from a connection to an address of no family"
+		case o.lone == loneOlder && t.six && (any || mapped || t.only || told):
+			return false, "a port that a socket of the newer Internet domain has from a connection to ::ffff:127.0.0.1 that failed, bound to by another of the newer that is not at ::1"
+		case o.lone == loneOlder && t.six: // as measured
+		case o.lone == loneOlder && told:
+			return false, "a port that a socket of the newer Internet domain has from a connection to ::ffff:127.0.0.1 that failed, bound to by one told an address or a port may be used again"
+		case o.lone == loneOlder: // it holds up one of the older, as measured
+			return false, ""
+		case o.lone == loneNewer && !t.six && (any || told):
+			return false, "a port that a socket of the newer Internet domain has from a connection that failed, bound to by one of the older at every address, or told an address or a port may be used again"
+		case o.lone == loneNewer && !t.six: // as measured
+		case o.mapped || mapped:
+			return false, "a port shared with a socket of the newer Internet domain that has an address of the older"
+		case o.six != t.six && (joined || o.state == tcpRefused || told || o.reuse || o.share):
+			return false, "a port shared between the two Internet domains by sockets that are connected, or were told an address or a port may be used again"
+		case o.six != t.six && (o.six && o.only || t.six && t.only):
+		case o.six != t.six && o.six:
+			if o.any {
+				return false, ""
+			}
+		case o.six != t.six:
+			if !o.any && any {
+				return false, ""
+			}
+		case !told:
+			return false, ""
+		case t.six:
+			return false, "a port shared by two sockets of the newer Internet domain, one told an address or a port may be used again"
+		case joined:
 			if !t.reuse {
 				return false, "a port a connected socket has, bound to by a socket told only that the port may be used again (SO_REUSEPORT)"
 			}
@@ -261,8 +427,10 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 	if !until.IsZero() {
 		use.lingers[s] = until
 	}
-	if m.tcpListeners[s.tcp.port] == s {
-		delete(m.tcpListeners, s.tcp.port)
+	for _, six := range []bool{false, true} {
+		if slot := (tcpSlot{s.tcp.port, six}); m.tcpListeners[slot] == s {
+			delete(m.tcpListeners, slot)
+		}
 	}
 }
 
@@ -271,8 +439,8 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 // a port that is taken EADDRINUSE (see tcpBindable), and an address that is not the
 // machine's EADDRNOTAVAIL.
 func (p *Process) tcpBind(s *socket, a []uint64) int64 {
-	port, ip, errno := p.tcpAddress(a, "bind")
 	t := s.tcp
+	port, where, said, errno := p.tcpWhere(t, a, "bind")
 	switch {
 	case errno != 0:
 		return errno
@@ -281,22 +449,25 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 	case port != 0 && port < 1024:
 		p.unimplemented(fmt.Sprintf("bind of a TCP socket to the port %d", port), a)
 		return -eNOSYS
-	case ip != [4]byte{127, 0, 0, 1} && ip != [4]byte{}:
+	case where == toElse && t.six && strings.HasPrefix(said, "ff"): // one that many have (ff02::1 was measured)
+		return -eAFNOSUPPORT
+	case where == toElse, where == toMapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
 		return -eADDRNOTAVAIL
 	case port == 0:
 		if port = p.m.tcpChosen(); port == 0 {
 			return -eADDRNOTAVAIL // every one is taken: from the source
 		}
 	default:
-		switch may, unmeasured := p.m.tcpBindable(s, port, ip == [4]byte{}); {
+		switch may, unmeasured := p.m.tcpBindable(s, port, where == toAny, where == toMapped); {
 		case unmeasured != "":
-			p.unimplemented(unmeasured, a)
+			p.unimplemented("bind of a TCP socket to "+unmeasured, a)
 			return -eNOSYS
 		case !may:
 			return -eADDRINUSE
 		}
 	}
-	p.m.tcpHold(s, port, ip == [4]byte{})
+	t.mapped = where == toMapped
+	p.m.tcpHold(s, port, where == toAny)
 	return 0
 }
 
@@ -313,6 +484,9 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 	case t.state != tcpFresh && t.state != tcpListening:
 		p.unimplemented("listen on a TCP socket that was connected", a)
 		return -eNOSYS
+	case t.mapped, t.lone == loneOlder, t.lone == loneWhich:
+		p.unimplemented("listen on a TCP socket of the newer Internet domain bound to an address of the older, or with a port from a connection to one, or to one of no family, that failed", a)
+		return -eNOSYS
 	case t.port == 0:
 		port := p.m.tcpChosen()
 		if port == 0 {
@@ -321,13 +495,23 @@ func (p *Process) tcpListen(s *socket, a []uint64) int64 {
 		p.m.tcpHold(s, port, true)
 	}
 	if p.m.tcpListeners == nil {
-		p.m.tcpListeners = map[uint16]*socket{}
+		p.m.tcpListeners = map[tcpSlot]*socket{}
 	}
-	if other := p.m.tcpListeners[t.port]; other != nil && other != s {
-		p.unimplemented("two TCP sockets that listen at one port: which of them a connection goes to was not measured", a)
-		return -eNOSYS
+	// One of the newer domain at every address, not told otherwise, takes those who connect
+	// by the older too: as measured.
+	at := []tcpSlot{{t.port, t.six}}
+	if t.six && t.any && !t.only && t.lone == loneNot {
+		at = append(at, tcpSlot{t.port, false})
 	}
-	p.m.tcpListeners[t.port] = s
+	for _, slot := range at {
+		if other := p.m.tcpListeners[slot]; other != nil && other != s {
+			p.unimplemented("two TCP sockets that listen at one port: which of them a connection goes to was not measured", a)
+			return -eNOSYS
+		}
+	}
+	for _, slot := range at {
+		p.m.tcpListeners[slot] = s
+	}
 	t.state, s.listening, s.backlog = tcpListening, true, int(int32(a[1]))
 	if s.backlog <= 0 || s.backlog > mostWaiting {
 		s.backlog = mostWaiting
@@ -356,19 +540,44 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	case t.state != tcpFresh:
 		return -eISCONN
 	}
-	port, ip, errno := p.tcpAddress(a, "connect")
+	port, where, said, errno := p.tcpWhere(t, a, "connect")
+	older := !t.six || where == toMapped // it goes by the older domain
+	familyless := errno == 0 && p.read(a[1], 2)[1] == 0
 	switch {
+	case errno == -eINVAL && t.six && p.read(a[1], 2)[1] == 0:
+		return p.tcpUnplaced(s, errno, loneWhich)
+	case errno == -eINVAL:
+		return p.tcpUnplaced(s, errno, loneNewer)
 	case errno != 0:
 		return errno
-	case strict && p.read(a[1], 2)[1] == 0:
-		return -eAFNOSUPPORT
-	case port == 0:
-		return -eADDRNOTAVAIL
-	case ip != [4]byte{127, 0, 0, 1} && ip != [4]byte{}: // to no address is to this machine, as measured
-		p.unimplemented(fmt.Sprintf("a TCP connection to %d.%d.%d.%d: there is no network beyond this machine (127.0.0.1)", ip[0], ip[1], ip[2], ip[3]), a)
+	case familyless && t.six && where == toLoop: // as measured, of connect and of connectx: and it has a port by then
+		return p.tcpUnplaced(s, -eAFNOSUPPORT, loneWhich)
+	case familyless && t.six && (where != toMapped || strict || t.only || port == 0):
+		p.unimplemented("a TCP socket of the newer Internet domain connected to an address of no family that is not ::1 or ::ffff:127.0.0.1", a)
 		return -eNOSYS
-	case t.port == port:
+	case strict && familyless:
+		return -eAFNOSUPPORT
+	case where == toMapped && t.only: // as measured
+		return -eAFNOSUPPORT
+	case port == 0 && where == toMapped:
+		return p.tcpUnplaced(s, -eADDRNOTAVAIL, loneOlder)
+	case port == 0:
+		return p.tcpUnplaced(s, -eADDRNOTAVAIL, loneNewer)
+	case where == toElse: // to no address is to this machine, as measured
+		p.unimplemented("a TCP connection to "+said+": there is no network beyond this machine (127.0.0.1 and ::1)", a)
+		return -eNOSYS
+	case t.port == port && !t.six:
 		return -eINVAL
+	case t.port == port:
+		p.unimplemented("a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself", a)
+		return -eNOSYS
+	case t.lone == loneOlder && where != toMapped, t.lone == loneNewer && where == toMapped, t.lone == loneWhich && where != toLoop:
+		p.unimplemented("a TCP socket of the newer Internet domain with a port from a connection that failed, connected in the other domain", a)
+		return -eNOSYS
+	case t.lone != loneNot:
+	case t.mapped && where != toMapped, t.port != 0 && !t.mapped && where == toMapped:
+		p.unimplemented("a TCP socket bound in one Internet domain and connected in the other", a)
+		return -eNOSYS
 	}
 	if t.port != 0 {
 		p.m.tcpUse(t.port) // forgets the closed ends whose time is over
@@ -384,7 +593,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 			}
 		}
 	}
-	to := p.m.tcpListeners[port]
+	to := p.m.tcpListeners[tcpSlot{port, !older}]
 	unconnected := 0
 	if use := p.m.tcpPorts[port]; use != nil {
 		for other := range use.held {
@@ -403,6 +612,10 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	// connection as tried when the way there is looked up for it, which it is not for a socket
 	// bound to 127.0.0.1 already: as measured.
 	placed := t.port != 0 && !t.any
+	tried, made := &p.m.tcpTried, &p.m.tcpMade
+	if !older {
+		tried, made = &p.m.tcpTried6, &p.m.tcpMade6
+	}
 	if t.port == 0 {
 		chosen := p.m.tcpChosen()
 		if chosen == 0 {
@@ -411,10 +624,11 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		p.m.tcpHold(s, chosen, false)
 	}
 	waits := f.flags&flagNonblock == 0
-	t.any = false // it is at 127.0.0.1 from now on, as measured, refused or not
+	t.lone = loneNot
+	t.any, t.mapped = false, t.six && older // it is at this machine's own address from now on, as measured, refused or not
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
-		p.m.tcpTried += uint32(truth(!placed))
+		*tried += uint32(truth(!placed))
 		s.tell(true, true)
 		p.tcpChanged(s)
 		if !waits {
@@ -426,17 +640,19 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	end := p.m.tcpEnd()
 	p.m.tcpHold(end, port, false)
 	end.tcp.state, end.tcp.far, end.peer = tcpConnected, t.port, s
+	end.tcp.six, end.tcp.mapped = to.tcp.six, to.tcp.six && older // one that came by the older domain to one of the newer is named in the newer's way: as measured
 	// The end made for the one that listens has its options, as measured, but for after how
 	// long it asks whether the other is still there.
 	with := to.tcp
 	end.tcp.alive, end.tcp.reuse, end.tcp.share, end.tcp.nodelay, end.tcp.keep[1], end.tcp.keep[2] = with.alive, with.reuse, with.share, with.nodelay, with.keep[1], with.keep[2]
 	// And how it lingers and its kind of service, but not how long it waits at most. One whose
 	// listener lingers for no time lingers for 12000 hundredths of a second: as measured.
+	end.tcp.class = with.class // and its class, but not how far a packet goes: as measured
 	if end.tcp.linger, end.tcp.tos = with.linger, with.tos; with.linger == [2]uint32{1, 0} {
 		end.tcp.linger[1] = 12000
 	}
 	t.state, t.far, s.peer = tcpConnected, port, end
-	p.m.tcpTried, p.m.tcpMade = p.m.tcpTried+uint32(truth(!placed)), p.m.tcpMade+2
+	*tried, *made = *tried+uint32(truth(!placed)), *made+2
 	to.pending = append(to.pending, end)
 	to.tell(true, false)
 	s.tell(false, true)
@@ -446,6 +662,23 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		return -eINPROGRESS
 	}
 	return 0
+}
+
+// tcpUnplaced is a connection that fails for where it is to go: an address of the wrong size
+// (EINVAL) or the port 0 (EADDRNOTAVAIL). As measured, a socket with no port has one by then, at
+// every address, and keeps it; an address of the wrong family is found sooner and leaves it none.
+// One of the newer domain names itself as at every address then, and is of one domain only:
+// lone says which.
+func (p *Process) tcpUnplaced(s *socket, errno int64, lone int) int64 {
+	if s.tcp.port == 0 {
+		if chosen := p.m.tcpChosen(); chosen != 0 {
+			p.m.tcpHold(s, chosen, true)
+			if s.tcp.six {
+				s.tcp.lone = lone
+			}
+		}
+	}
+	return errno
 }
 
 // sysConnectx is connectx(socket, where from and where to, which association, how, what to
@@ -506,7 +739,7 @@ func (p *Process) tcpTryAccept(op *pipeOp) (int64, bool) {
 	const readWrite = 2 // O_RDWR
 	n := p.newFD(&fd{kind: socketFD, sock: end, flags: readWrite | op.f.flags&flagNonblock, refs: 1, noSigpipe: op.f.noSigpipe})
 	if op.address != 0 && op.length != 0 {
-		p.socketName([]uint64{0, op.address, op.length}, tcpName(false, end.tcp.far))
+		p.socketName([]uint64{0, op.address, op.length}, end.tcp.named(end.tcp.far, false, false))
 	}
 	p.socketChanged(s)
 	return int64(n), true
@@ -566,8 +799,8 @@ func (p *Process) tcpFlush(s *socket) {
 		return
 	}
 	for len(t.out) > 0 && !peer.tcp.closed {
-		room := tcpTakes - len(peer.data)
-		if room < min(len(t.out), tcpSegment) {
+		room := peer.tcp.takes() - len(peer.data)
+		if room < min(len(t.out), t.segment()) {
 			break
 		}
 		n := min(room, len(t.out))
@@ -682,7 +915,7 @@ func (p *Process) tcpTrySend(op *pipeOp) (int64, bool) {
 		if s.cantSend { // also of a write that had waited and of which some had gone, as measured
 			return p.brokenPipe(op.f, quiet), true
 		}
-		space := tcpSends - len(t.out)
+		space := t.sends() - len(t.out)
 		if s.peer.tcp.closed {
 			if len(op.data) > space {
 				p.unimplemented("a send of more than a TCP socket holds to one that is closed", nil)
@@ -757,7 +990,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 	// holds, takes nothing until all of it is there or no more can come: what is there
 	// stays to be read if the wait is cut short by its time or by a signal, as measured.
 	// Of more than the socket holds it takes what comes as it comes.
-	if op.flags&messageWaitAll != 0 && op.room <= tcpTakes && uint64(len(s.data)) < op.room-uint64(op.done) && !s.cantReceive && t.failed == 0 {
+	if op.flags&messageWaitAll != 0 && op.room <= uint64(t.takes()) && uint64(len(s.data)) < op.room-uint64(op.done) && !s.cantReceive && t.failed == 0 {
 		p.tcpAgain(op, len(s.data))
 		return 0, false
 	}
@@ -872,7 +1105,7 @@ func (s *socket) tcpReady(sending bool) bool {
 	case t.state == tcpFresh, t.state == tcpListening:
 		return !sending && len(s.pending) > 0
 	case sending:
-		return s.cantSend || tcpSends-len(t.out) >= tcpLeast
+		return s.cantSend || t.sends()-len(t.out) >= tcpLeast
 	}
 	return len(s.data) > 0 || s.cantReceive
 }
@@ -924,7 +1157,7 @@ func (s *socket) tcpFiltered(filter int16, least int64) (data int64, ended bool,
 	case filter == filterRead:
 		return int64(len(s.data)), s.cantReceive, least, true
 	}
-	return int64(tcpSends - len(t.out)), s.cantSend, tcpLeast, true
+	return int64(t.sends() - len(t.out)), s.cantSend, tcpLeast, true
 }
 
 // wrong is what a kqueue says beside the end of a socket: what went wrong with a TCP
@@ -943,9 +1176,9 @@ func (s *socket) tcpSize(sends bool) uint32 {
 	case s.tcp.state == tcpFresh, s.tcp.state == tcpListening, s.tcp.state == tcpRefused:
 		return tcpUnconnected
 	case sends:
-		return tcpSends
+		return uint32(s.tcp.sends())
 	}
-	return tcpTakes
+	return uint32(s.tcp.takes())
 }
 
 // tcpStat is the struct stat64 of a TCP socket, as measured: of no device and no number, read
@@ -997,6 +1230,18 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	t := s.tcp
 	live := t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected
 	switch {
+	case a[1] == levelSix && a[2] == optionOnlySix && !t.six, t.six && a[1] == 0 && (a[2] == 3 || a[2] == 4):
+		// Whether it has to do with the older domain, of a socket that is of it; and the older
+		// domain's kind of service and how far a packet goes, of one of the newer: as measured.
+		return 0, -eINVAL
+	case a[1] == levelSix && a[2] == optionOnlySix:
+		return uint32(truth(t.only)), 0
+	case live && a[1] == levelSix && a[2] == 4 && t.hopped:
+		return t.hops, 0
+	case live && a[1] == levelSix && a[2] == 4: // IPV6_UNICAST_HOPS: whatever the machine's is, as measured
+		return 0xFFFFFFFF, 0
+	case live && a[1] == levelSix && a[2] == 36: // IPV6_TCLASS
+		return t.class, 0
 	case live && a[1] == levelTCP && (a[2] == 4 || a[2] == 0x20): // TCP_NOPUSH, TCP_CONNECTIONTIMEOUT: nothing here sets them
 		return 0, 0
 	case live && a[1] == 0 && a[2] == 3: // IP_TOS
@@ -1006,11 +1251,11 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	case a[1] == levelTCP && a[2] == 1: // TCP_NODELAY: said back as the flag it sets, as measured
 		return uint32(truth(t.nodelay)) * 4, 0
 	case a[1] == levelTCP && a[2] == 2: // TCP_MAXSEG
-		if t.state == tcpFresh || t.state == tcpListening {
-			return 512, 0
+		if t.state == tcpFresh || t.state == tcpListening { // as measured of each family
+			return 512 * uint32(1+truth(t.six)), 0
 		}
 		if t.state == tcpConnected {
-			return tcpSegment, 0
+			return uint32(t.segment()), 0
 		}
 	case a[1] == levelTCP && tcpKeeps(a[2]) >= 0:
 		if kept := t.keep[tcpKeeps(a[2])]; kept != 0 {
@@ -1063,7 +1308,7 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 	case a[1] == levelSocket && (a[2] == optionSendTime || a[2] == optionReceiveTime):
 		gives := t.gives[truth(a[2] == optionReceiveTime)]
 		return append(le64(uint64(gives/time.Second)), le64(uint64(gives%time.Second/time.Microsecond))...), true
-	case a[1] == 0 && a[2] == 1 && t.state == tcpConnected: // IP_OPTIONS
+	case a[1] == 0 && a[2] == 1 && t.state == tcpConnected && !t.six: // IP_OPTIONS
 		return []byte{}, true
 	}
 	return nil, false
@@ -1135,6 +1380,23 @@ func (p *Process) tcpSetsockopt(f *fd, a []uint64) int64 {
 		}
 		t.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
 		return 0
+	case a[4] == 4 && a[1] == levelSix && a[2] == optionOnlySix && (!t.six || t.port != 0), a[4] == 4 && a[1] == 0 && (a[2] == 3 || a[2] == 4) && t.six, a[4] < 4 && a[1] == levelSix && a[2] == optionOnlySix && t.six && t.state == tcpFresh:
+		// Of a socket of the older domain, or of one that has a name already; the older domain's
+		// kind of service, and how far a packet goes, of a socket of the newer; and told in
+		// fewer than four bytes: as measured.
+		return -eINVAL
+	case a[4] == 4 && a[1] == levelSix && (a[2] == 4 || a[2] == 36) && t.six && !t.mapped && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected) && p.u32(a[3]) <= 255:
+		// IPV6_UNICAST_HOPS and IPV6_TCLASS, kept and said back, of a socket fresh, listening or
+		// connected: as measured with a few numbers; that 0 to 255 are taken is from the source.
+		if a[2] == 4 {
+			t.hops, t.hopped = p.u32(a[3]), true
+		} else {
+			t.class = p.u32(a[3])
+		}
+		return 0
+	case a[4] == 4 && a[1] == levelSix && a[2] == optionOnlySix:
+		t.only = p.u32(a[3]) != 0
+		return 0
 	case a[4] == 4 && a[1] == 0 && a[2] == 3 && p.u32(a[3]) == 256: // IP_TOS, as measured
 		return -eINVAL
 	case a[4] == 4 && a[1] == 0 && a[2] == 3 && p.u32(a[3]) <= 255 && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected): // IP_TOS
@@ -1165,7 +1427,7 @@ func (p *Process) tcpPeer(s *socket, a []uint64) int64 {
 	case t.state != tcpConnected, s.cantSend && s.cantReceive:
 		return -eINVAL
 	}
-	return p.socketName(a, tcpName(false, s.tcp.far))
+	return p.socketName(a, s.tcp.named(s.tcp.far, false, false))
 }
 
 // tcpSendmsg is sendmsg. Descriptors sent beside the bytes go nowhere, as measured: the

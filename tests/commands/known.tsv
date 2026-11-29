@@ -1,7 +1,7 @@
 # list	how it ends (differs or stops)	why	command
 everyday	differs	defaults of a file by its path asks cfprefsd, which is not started by default (with cfprefsd and dirhelper started on demand, and the two variables that keep CoreFoundation from asking taken off, it prints the same)	defaults write "$PWD/dw" k -string v && defaults read "$PWD/dw" k
 everyday	differs	ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells	ps | wc -l
-everyday	differs	host opens a socket to the network, and there is none	host localhost 2>&1 | wc -l
+everyday	differs	host opens a socket to the network, and there is none	host localhost 2>&1 | grep -c "has address"
 everyday	differs	osascript asks coreservicesd, which is not started, and started asks as root for osascript's task by its token, which could not be measured as root with System Integrity Protection on	osascript -e '1+1' 2>&1
 everyday	stops	say looks in the I/O Registry for IOResources and asks for all the properties of the entry it is given, which are not known	say -v '?' 2>&1 | head -1 | wc -l
 everyday	differs	mdfind asks mds, which is not started, and started ends itself for want of other daemons	mdfind -name nothing-like-this 2>&1 | wc -l

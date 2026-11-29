@@ -1,0 +1,4 @@
+listening at ::1
+the client is answered: and back
+from ::1, the server is told: hello
+the client ends with 0
