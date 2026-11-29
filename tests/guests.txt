@@ -160,6 +160,7 @@ sysvsem	tests/kernel/memory	macos
 cputimers	tests/kernel/signals	macos,ios
 sigwaits	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
+madvzero	tests/kernel/memory	macos,ios
 preempt	tests/kernel/proc	macos,ios
 threadexec	tests/kernel/proc	macos,ios
 kernelsays	tests/kernel/system	macos

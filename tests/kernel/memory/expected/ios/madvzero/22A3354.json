@@ -1,0 +1,7 @@
+{
+  "build": "22A3354",
+  "cache_uuid": "4D95BD3E-6831-3A99-A66C-B4DDB316E2E0",
+  "exit_code": 0,
+  "output": "private memory, all of it: 0; then all zero\nthe two pages in the middle: 0; then 32768 zero and 32768 as written of 65536\nfrom the middle of a page for a page: 0; then 32768 zero and 32768 as written of 65536\na page and a half from a page's start: 0; then 32768 zero and 32768 as written of 65536\nof no length: 0; then as written\nnever written: 0; then all zero\nmade read-only: Operation not permitted; then as written\nwith a hole in it: Invalid argument; the first page then all zero\nshared memory: 0; then all zero\na file mapped privately and written: Operation not supported; then as written\na file mapped shared: Operation not permitted; then as written\nin a child, of memory it has from its parent: Operation not supported; then as written\nin the parent after it: Operation not supported; then as written\nan address that is nothing: Invalid argument; then all zero\n",
+  "version": "18.0"
+}

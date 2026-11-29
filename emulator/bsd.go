@@ -1869,9 +1869,45 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // sysMadvise is madvise(address, length, advice): advice the emulator has no use for, taken of
 // memory that is mapped and of the kinds a Mac's kernel knows (the source's list, 0 to 11); any
 // other advice, and memory that is not mapped, is EINVAL, as measured of one of each.
+// zeroPages is madvise(MADV_ZERO): the pages are zeroed, which is not advice: malloc counts on it
+// for memory it gives out as zeroed. As measured: every page any of the range is in, of memory of
+// no file, private or shared; of no length nothing; memory that may not be written, and a file
+// mapped to be shared, EPERM; a file mapped privately, and memory a copy of the process has or
+// came with (fork), ENOTSUP, of the parent as of the child; a range with nothing in part of it
+// EINVAL, what comes before the gap being zeroed all the same. From the source, not measured:
+// memory that may be run is EPERM, and memory inherited at a fork stays ENOTSUP whatever is
+// written to it since. Memory of the shared cache, or shared by another name, stops.
+func (p *Process) zeroPages(a []uint64) int64 {
+	start, end := a[0]&tbiMask&^(pageSize-1), align(a[0]&tbiMask+a[1], pageSize)
+	if a[1] == 0 {
+		return 0
+	}
+	for at := start; at < end; {
+		r := p.findRegion(at)
+		switch {
+		case r == nil:
+			return -eINVAL
+		case r.deny&2 != 0, r.readOnly, r.deny&4 == 0, r.kind == sharedRegion && r.name == "mapped file": // not to be written, or to be run
+			return -ePERM
+		case r.forked, r.kind == fileRegion:
+			return -eNOTSUP
+		case r.kind != zeroRegion && !(r.kind == sharedRegion && r.name == "shared memory"), r.purgeable:
+			p.unimplemented("madvise to zero pages (MADV_ZERO) of memory of a kind that was not measured: "+r.name, a)
+			return -eNOSYS
+		}
+		upTo := min(end, r.end)
+		p.write(at, make([]byte, upTo-at))
+		at = upTo
+	}
+	return 0
+}
+
 func sysMadvise(p *Process, a []uint64) int64 {
 	if a[2] > 11 || p.findRegion(a[0]&tbiMask) == nil {
 		return -eINVAL
+	}
+	if a[2] == 11 {
+		return p.zeroPages(a)
 	}
 	if start, end := a[0]&tbiMask&^(pageSize-1), align(a[0]&tbiMask+a[1], pageSize); a[2] <= 2 && end > start { // to be read as usual, at random or in order: the region is said to be so
 		p.split(start)

@@ -1,0 +1,14 @@
+private memory, all of it: 0; then all zero
+the two pages in the middle: 0; then 32768 zero and 32768 as written of 65536
+from the middle of a page for a page: 0; then 32768 zero and 32768 as written of 65536
+a page and a half from a page's start: 0; then 32768 zero and 32768 as written of 65536
+of no length: 0; then as written
+never written: 0; then all zero
+made read-only: Operation not permitted; then as written
+with a hole in it: Invalid argument; the first page then all zero
+shared memory: 0; then all zero
+a file mapped privately and written: Operation not supported; then as written
+a file mapped shared: Operation not permitted; then as written
+in a child, of memory it has from its parent: Operation not supported; then as written
+in the parent after it: Operation not supported; then as written
+an address that is nothing: Invalid argument; then all zero

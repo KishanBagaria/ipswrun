@@ -892,6 +892,8 @@ func (p *Process) fork() *Process {
 		if !kernels(r) {
 			if r.inheritance() == inheritShare {
 				r.copied = true // as measured of System V shared memory
+			} else if r.inheritance() != inheritNone {
+				r.forked = true
 			}
 			if copied := r.inherited(); copied != nil { // what the process said a copy is to have of it (see inherit.go)
 				child.addRegion(copied)

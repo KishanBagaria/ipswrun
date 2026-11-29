@@ -144,6 +144,7 @@ type region struct {
 	readOnly   bool // it may never be written: shared memory with a name that was opened to read only
 	noRun      bool // it may never be run: System V shared memory
 	copied     bool // a copy of the process was made that shares it, which mach_vm_region says of both from then on
+	forked     bool // a copy of the process was made that has a copy of it, or it is that copy: to be copied when written, which madvise(MADV_ZERO) is refused for
 	start, end uint64
 	kind       regionKind
 	data       []byte
