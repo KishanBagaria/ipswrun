@@ -735,8 +735,11 @@ func migHostStatistics64(p *Process, body []byte) migReply {
 // group twice over, effective and real, its pid, its audit session, and which of its executions
 // this is.
 func auditToken(uid, gid, pid, version uint32) []byte {
-	return le32(0, uid, gid, uid, gid, pid, 100000, version)
+	return le32(0, uid, gid, uid, gid, pid, auditSession, version)
 }
+
+// auditSession is the audit session every process is in: the first number a Mac gives one.
+const auditSession = 100000
 
 func migTaskInfo(p *Process, body []byte) migReply {
 	flavor := int32(le.Uint32(body[32:]))

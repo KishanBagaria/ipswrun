@@ -3,7 +3,9 @@ package emulator
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,7 +56,7 @@ func init() {
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "gettid": {2, constant(-eSRCH)},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
-		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getdtablesize": {0, sysGetdtablesize},
+		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, constant(0)}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
@@ -82,8 +84,8 @@ func init() {
 // core without the hardware that assists Objective-C breakpoints, which the emulated one is.
 var trivial = map[string]int64{
 	"work_interval_ctl": -eNOTSUP, "crossarch_trap": -eNOTSUP, "objc_bp_assist_cfg_np": -eNOTSUP,
-	"necp_open":     -eNOSYS,
-	"getaudit_addr": -eNOSYS, "coalition_info": -eNOSYS,
+	"necp_open":      -eNOSYS,
+	"coalition_info": -eNOSYS,
 }
 
 // call runs a handler; touching unmapped guest memory yields onFault instead of ending the run.
@@ -515,6 +517,28 @@ func sysSetregid(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// sysGetauditAddr is getaudit_addr(info, length): what the kernel's audit knows of the session a
+// process is in, as much of the 48 bytes as there is said to be room for. A program a user runs
+// by hand on a Mac is in the session the user logged in to, and is told (macOS 27.2.1, in a
+// terminal of a login at the screen; tests/kernel/system/codesigned.c): the user, as who is
+// audited; all of both masks, which hide the real ones from anyone but root; a terminal of
+// port 0x3000002 and an IPv4 address of zeros; the session its audit token names; and that the
+// session has the screen, a terminal, the console and has logged in (0x6030). What root and a
+// daemon are told was not measured. An iPhone's kernel is built without audit and by Apple's
+// source says ENOSYS, which was not measured either.
+func sysGetauditAddr(p *Process, a []uint64) int64 {
+	if p.cache.Platform == dyldcache.IOS {
+		return -eNOSYS
+	}
+	if p.uid == 0 || p.uid != p.m.user.uid {
+		p.unimplemented("getaudit_addr of root or a daemon", a)
+		return -eNOSYS
+	}
+	info := append(le32(p.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
+	p.write(a[0], info[:min(a[1], uint64(len(info)))])
+	return 0
+}
+
 // maxLogName is MAXLOGNAME: how long the kernel keeps a login name, with the zero that ends it.
 const maxLogName = 255
 
@@ -697,15 +721,15 @@ func sysCsops(p *Process, a []uint64) int64 {
 		return -eSRCH
 	}
 	// blob is how a string or a property list is returned: under a header of a magic number and
-	// the whole length, both big-endian. A caller with too little room gets the header, to come
-	// back with enough.
+	// the whole length, both big-endian. A caller with too little room gets the length under a
+	// magic number of zero, to come back with enough.
 	blob := func(magic uint32, data []byte) int64 {
 		header := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, magic), uint32(8+len(data)))
 		if size < 8 {
 			return -eRANGE
 		}
 		if size < uint64(8+len(data)) {
-			p.write(addr, header)
+			p.write(addr, append(make([]byte, 4), header[4:]...)) // the length, under no magic number
 			return -eRANGE
 		}
 		p.write(addr, append(header, data...))
@@ -713,7 +737,22 @@ func sysCsops(p *Process, a []uint64) int64 {
 	}
 	switch op {
 	case csOpsStatus:
-		p.write(addr, le32(0x20000005|2))
+		flags, ok := about.signatureStatus()
+		if !ok {
+			p.unimplemented("csops status of a signature of a kind that was not measured", a)
+			return -eINVAL
+		}
+		p.write(addr, le32(flags))
+		return 0
+	case csOpsCDHash: // the 20 bytes, into room for exactly as many
+		hash, err := hex.DecodeString(about.cdhash)
+		if p.cache.Platform == dyldcache.IOS || err != nil || len(hash) != 20 {
+			break
+		}
+		if size != 20 {
+			return -eINVAL
+		}
+		p.write(addr, hash)
 		return 0
 	case csOpsEntitlements:
 		if about.entitlements == "" {
@@ -733,16 +772,95 @@ func sysCsops(p *Process, a []uint64) int64 {
 			return -eNOENT
 		}
 		return blob(0, str(about.identity))
+	case csOpsTeamID: // none, of a program signed by no team: the system's own and one signed by nobody
+		if p.cache.Platform == dyldcache.IOS || !about.signed || about.team != "" {
+			break
+		}
+		if size < 8 {
+			return -eRANGE
+		}
+		return -eNOENT
+	case csOpsValidationCategory: // what vouches for the signature, written whatever room is said to be there
+		if p.cache.Platform == dyldcache.IOS {
+			break
+		}
+		if _, ok := about.signatureStatus(); !ok {
+			break
+		}
+		category := uint32(10) // nothing does: it is signed by nobody, on this machine
+		if about.platform {
+			category = 1 // the system's own
+		}
+		p.write(addr, le32(category))
+		return 0
 	}
-	return -eINVAL // no hash or team to report
+	p.unimplemented(fmt.Sprintf("csops operation %d", op), a)
+	return -eINVAL
 }
 
 const (
-	csOpsStatus          = 0
-	csOpsEntitlements    = 7  // as a property list
-	csOpsIdentity        = 11 // the name the code was signed under
-	csOpsEntitlementsDER = 16 // as DER, which is what Security reads
+	csOpsStatus             = 0
+	csOpsCDHash             = 5
+	csOpsEntitlements       = 7  // as a property list
+	csOpsIdentity           = 11 // the name the code was signed under
+	csOpsTeamID             = 14
+	csOpsEntitlementsDER    = 16 // as DER, which is what Security reads
+	csOpsValidationCategory = 17
 )
+
+// getTaskAllow finds the entitlement that lets a debugger have the task, set to true.
+var getTaskAllow = regexp.MustCompile(`get-task-allow</key>\s*<true/>`)
+
+// signatureStatus is what the kernel says of a process's code signature (csops, CS_OPS_STATUS),
+// as a Mac of macOS 27.2.1 with its protections on says it of a program a user starts
+// (tests/kernel/system/codesigned.c). Of every one: that it has a signature and is valid, that
+// it is ended should it stop being so, and that no helper it was loaded by was untrusted.
+//
+// Of one of the system's own: that it is, that it is restricted and under the hardened runtime
+// whether or not it was signed for it, and that pages that are not valid are not loaded. Those
+// are the bits all 1,001 programs of /bin, /usr/bin, /usr/sbin and /usr/libexec had, each
+// started and asked of. The rest differ from one to the next by rules that are AMFI's and in no
+// source (enforcement and library validation, which the shells and interpreters lack; validated
+// entitlements; the entitlements that are flags; a bit launchd's daemons have), and are left out.
+//
+// Of one signed by nobody: that the linker signed it, where it did, the hardened runtime if it
+// was signed for it, and the entitlement to be debugged. That it is signed by nobody (CS_ADHOC)
+// is not said. A team's signature, the other flags a signature may ask for and the other
+// entitlements that are flags were not measured. Of iOS nothing was: there every program is said
+// to be valid, signed by nobody and debuggable, as before.
+func (p *Process) signatureStatus() (uint32, bool) {
+	const (
+		valid, adhoc, taskAllow, forcedLV, hard, kill, restrict, enforcement = 0x1, 0x2, 0x4, 0x10, 0x100, 0x200, 0x800, 0x1000
+		runtime, linkerSigned, trustedHelpers, platformBinary, signed        = 0x10000, 0x20000, 0x02000000, 0x04000000, 0x20000000
+		hardened                                                             = runtime | enforcement | hard | forcedLV
+	)
+	if p.cache.Platform == dyldcache.IOS {
+		return signed | valid | adhoc | taskAllow, true
+	}
+	if !p.signed {
+		return 0, false
+	}
+	flags := uint32(signed | trustedHelpers | kill | valid)
+	if p.platform {
+		return flags | platformBinary | runtime | restrict | hard, true
+	}
+	for _, own := range []string{"com.apple.rootless.install", "com.apple.private.rootless.datavault.controller", "com.apple.rootless.restricted-nvram-variables"} {
+		if strings.Contains(p.entitlements, own) {
+			return 0, false
+		}
+	}
+	if p.signedFlags&^(adhoc|runtime|linkerSigned) != 0 || p.signedFlags&adhoc == 0 || p.team != "" {
+		return 0, false
+	}
+	flags |= p.signedFlags & linkerSigned
+	if p.signedFlags&runtime != 0 {
+		flags |= hardened
+	}
+	if getTaskAllow.MatchString(p.entitlements) {
+		flags |= taskAllow
+	}
+	return flags, true
+}
 
 // selectNothing is select on descriptors nothing ever happens to: none is ready, once the time
 // the caller would wait has passed. It never passes for a caller that set none.

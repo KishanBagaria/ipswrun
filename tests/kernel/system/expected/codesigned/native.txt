@@ -1,0 +1,79 @@
+getaudit_addr of 48 bytes: 0, errno 0
+  the user audited is this one: 1; masks 0xffffffff and 0xffffffff; a terminal of port 0x3000002, type 4, address 0 0 0 0; the session is the one its token names: 1; flags 0x6030
+getaudit_addr of 8 bytes: 0, errno 0; the user audited is this one: 1; the first mask 0xffffffff; the second is untouched: 1
+getaudit_addr of nowhere: -1, errno 14
+this program: status 0, errno 0, flags 0x22020201 of 0xffffffff
+  operation 5 with room for 8: -1, errno 22, wrote 0
+  operation 5 with room for 20: 0, errno 0, wrote 20
+  operation 5 with room for 4096: -1, errno 22, wrote 0
+  operation 11 with room for 4: -1, errno 34, wrote 0
+  operation 11 with room for 8: -1, errno 34, wrote 8
+    a length of 19
+  operation 11 with room for 4096: 0, errno 0, wrote 19
+    codesigned
+  operation 14 with room for 4: -1, errno 34, wrote 0
+  operation 14 with room for 8: -1, errno 2, wrote 0
+  operation 14 with room for 4096: -1, errno 2, wrote 0
+  operation 17 with room for 0: 0, errno 0, wrote 4
+    category 10
+  operation 17 with room for 4: 0, errno 0, wrote 4
+    category 10
+  operation 7 with room for 8: 0, errno 0, wrote 0
+  operation 16 with room for 8: 0, errno 0, wrote 0
+this program, as process 0: status 0, errno 0, flags 0x22020201 of 0xffffffff
+  operation 5 with room for 8: -1, errno 22, wrote 0
+  operation 5 with room for 20: 0, errno 0, wrote 20
+  operation 5 with room for 4096: -1, errno 22, wrote 0
+  operation 11 with room for 4: -1, errno 34, wrote 0
+  operation 11 with room for 8: -1, errno 34, wrote 8
+    a length of 19
+  operation 11 with room for 4096: 0, errno 0, wrote 19
+    codesigned
+  operation 14 with room for 4: -1, errno 34, wrote 0
+  operation 14 with room for 8: -1, errno 2, wrote 0
+  operation 14 with room for 4096: -1, errno 2, wrote 0
+  operation 17 with room for 0: 0, errno 0, wrote 4
+    category 10
+  operation 17 with room for 4: 0, errno 0, wrote 4
+    category 10
+  operation 7 with room for 8: 0, errno 0, wrote 0
+  operation 16 with room for 8: 0, errno 0, wrote 0
+/bin/cat: status 0, errno 0, flags 0x26010b01 of 0x26010b01
+  operation 5 with room for 8: -1, errno 22, wrote 0
+  operation 5 with room for 20: 0, errno 0, wrote 20
+  operation 5 with room for 4096: -1, errno 22, wrote 0
+  operation 11 with room for 4: -1, errno 34, wrote 0
+  operation 11 with room for 8: -1, errno 34, wrote 8
+    a length of 22
+  operation 11 with room for 4096: 0, errno 0, wrote 22
+    com.apple.cat
+  operation 14 with room for 4: -1, errno 34, wrote 0
+  operation 14 with room for 8: -1, errno 2, wrote 0
+  operation 14 with room for 4096: -1, errno 2, wrote 0
+  operation 17 with room for 0: 0, errno 0, wrote 4
+    category 1
+  operation 17 with room for 4: 0, errno 0, wrote 4
+    category 1
+  operation 7 with room for 8: 0, errno 0, wrote 0
+  operation 16 with room for 8: 0, errno 0, wrote 0
+/usr/bin/plutil: status 0, errno 0, flags 0x26010b01 of 0x26010b01
+  operation 5 with room for 8: -1, errno 22, wrote 0
+  operation 5 with room for 20: 0, errno 0, wrote 20
+  operation 5 with room for 4096: -1, errno 22, wrote 0
+  operation 11 with room for 4: -1, errno 34, wrote 0
+  operation 11 with room for 8: -1, errno 34, wrote 8
+    a length of 36
+  operation 11 with room for 4096: 0, errno 0, wrote 36
+    com.apple.Foundation.plutil
+  operation 14 with room for 4: -1, errno 34, wrote 0
+  operation 14 with room for 8: -1, errno 2, wrote 0
+  operation 14 with room for 4096: -1, errno 2, wrote 0
+  operation 17 with room for 0: 0, errno 0, wrote 4
+    category 1
+  operation 17 with room for 4: 0, errno 0, wrote 4
+    category 1
+  operation 7 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00
+  operation 16 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00
+a process there is none of: -1, errno 3

@@ -299,10 +299,16 @@ type Process struct {
 	// under, and the entitlements it was signed with, as a property list and as DER.
 	identity, entitlements string
 	entitlementsDER        []byte
-	system                 func(path string) (SystemFile, error)
-	os                     map[string]string
-	trace                  bool
-	survey                 bool
+	// And what the kernel keeps of the signature: that there is one, its code directory's flags,
+	// its team, whether it is one of the system's own (its code directory names a platform) and
+	// the hash of the code directory, in hexadecimal.
+	signed, platform bool
+	signedFlags      uint32
+	team, cdhash     string
+	system           func(path string) (SystemFile, error)
+	os               map[string]string
+	trace            bool
+	survey           bool
 
 	regions []*region // sorted by start
 	mapped  map[uint64]struct{}
@@ -1257,8 +1263,10 @@ func (p *Process) load(argv, env []string) error {
 	if image.CodeSignature() != nil {
 		signed := image.CodeSignature()
 		rank := -1
+		p.signed = len(signed.CodeDirectories) > 0
 		for _, directory := range signed.CodeDirectories {
-			p.identity = directory.ID
+			p.identity, p.team = directory.ID, directory.TeamID
+			p.signedFlags, p.platform = uint32(directory.Header.Flags), directory.Header.Platform != 0
 			// The kernel's hash of the executable is that of its code directory of the strongest
 			// hash it knows, cut to 20 bytes. dyld checks it against the launch closures the
 			// shared cache has for the system's own executables, and uses one only if it matches.
@@ -1268,7 +1276,7 @@ func (p *Process) load(argv, env []string) error {
 				}
 			}
 		}
-		p.entitlements, p.entitlementsDER = signed.Entitlements, signed.EntitlementsDER
+		p.entitlements, p.entitlementsDER, p.cdhash = signed.Entitlements, signed.EntitlementsDER, cdhash
 	}
 	// The kernel's own strings, in a Mac's order where it has them: those the libraries erase
 	// once read (the guard, the entropy, and the first thread's port) before others that stay.
