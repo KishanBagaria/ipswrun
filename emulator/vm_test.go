@@ -1,0 +1,264 @@
+//go:build (darwin && arm64) || (linux && arm64)
+
+package emulator
+
+import (
+	"bytes"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+func requireNative(t *testing.T) Backend {
+	t.Helper()
+	b := NativeBackend()
+	if b == "" {
+		t.Skip("no native backend on this host")
+	}
+	if err := vmSetup(); err != nil {
+		t.Skipf("native backend %s unavailable: %v", b, err)
+	}
+	return b
+}
+
+func newNativeProcess(t *testing.T) *Process {
+	t.Helper()
+	backend := requireNative(t)
+	exe := t.TempDir() + "/guest"
+	var p *Process
+	var err error
+	m, err := NewMachine(Config{
+		Backend: backend,
+		Cache:   &dyldcache.Cache{},
+		Home:    t.TempDir(),
+		Dyld:    le32(0xFEEDFACF, cpuARM64, 0, 0, 0, 0, 0, 0),
+		OS:      map[string]string{"build": "24G90", "version": "15.6.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = m.newProcess(exe, []byte("not run"), GuestExe)
+	if err != nil {
+		m.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	p.m.deadline = p.m.clock.now().Add(time.Minute)
+	p.uc.memMap(codeAddr, pageSize, protAll)
+	p.uc.memMap(dataAddr, pageSize, protAll)
+	p.mapped[codeAddr/pageSize] = struct{}{}
+	p.mapped[dataAddr/pageSize] = struct{}{}
+	p.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "code"})
+	p.addRegion(&region{start: dataAddr, end: dataAddr + pageSize, name: "data"})
+	return p
+}
+
+func TestNativeBasicSyscallsAndUntil(t *testing.T) {
+	p := newNativeProcess(t)
+	// Execute mov x0, #42; add x0, x0, #7; stopping at until.
+	code := le32(0xD2800540, 0x91001C00)
+	p.write(codeAddr, code)
+	if err := p.uc.start(codeAddr, codeAddr+uint64(len(code)), 5_000_000); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if got := p.x(0); got != 49 {
+		t.Errorf("x0 = %d, want 49", got)
+	}
+	if got := p.uc.reg(regPC); got != codeAddr+8 {
+		t.Errorf("pc = %#x, want %#x", got, codeAddr+8)
+	}
+	// Verify svc #0x80 (getpid) works identically via p.trap().
+	x0, carry, stopped := p.trap(number(t, "getpid"))
+	if stopped != "" || carry || x0 != guestPID {
+		t.Errorf("getpid: x0=%d carry=%v stopped=%q", x0, carry, stopped)
+	}
+}
+
+func TestNativeBreakpointsAndProtectionFaults(t *testing.T) {
+	p := newNativeProcess(t)
+	// EL0 brk #0 should raise SIGTRAP via interrupt(7).
+	p.write(codeAddr, le32(0xD4200000))
+	p.fault, p.guestFault = "", nil
+	_ = p.uc.start(codeAddr, codeAddr+4, 1_000_000)
+	if p.guestFault == nil || p.guestFault.sig != sigTrap {
+		t.Errorf("brk #0: guestFault=%+v fault=%q", p.guestFault, p.fault)
+	}
+
+	// Write to read-only page should trigger protected(write=22) -> SIGBUS.
+	p.uc.memProtect(dataAddr, pageSize, 1) // R--
+	p.setX(0, dataAddr)
+	p.setX(1, 0x1234)
+	p.write(codeAddr, le32(0xF9000001)) // str x1, [x0]
+	p.fault, p.guestFault = "", nil
+	err := p.uc.start(codeAddr, codeAddr+4, 1_000_000)
+	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus {
+		t.Errorf("write to RO page: err=%v guestFault=%+v fault=%q", err, p.guestFault, p.fault)
+	}
+
+	// Execute from non-executable page should trigger protected(fetch=24) -> SIGBUS.
+	p.uc.memProtect(dataAddr, pageSize, 3) // RW-
+	p.write(dataAddr, le32(0xD503201F))    // nop
+	p.fault, p.guestFault = "", nil
+	err = p.uc.start(dataAddr, dataAddr+4, 1_000_000)
+	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus {
+		t.Errorf("exec from NX page: err=%v guestFault=%+v fault=%q", err, p.guestFault, p.fault)
+	}
+
+	// Execute-only page (--X) should execute code cleanly and fault on data read.
+	p.uc.memProtect(dataAddr, pageSize, 4) // --X
+	p.fault, p.guestFault = "", nil
+	if err := p.uc.start(dataAddr, dataAddr+4, 1_000_000); err != nil {
+		t.Errorf("exec from --X page failed: %v", err)
+	}
+	p.setX(0, dataAddr)
+	p.write(codeAddr, le32(0xF9400001)) // ldr x1, [x0]
+	p.fault, p.guestFault = "", nil
+	err = p.uc.start(codeAddr, codeAddr+4, 1_000_000)
+	if err == nil || p.guestFault == nil || p.guestFault.sig != sigBus {
+		t.Errorf("read from --X page: err=%v guestFault=%+v fault=%q", err, p.guestFault, p.fault)
+	}
+}
+
+func TestNativeDeadlineAndStartForPreemption(t *testing.T) {
+	p := newNativeProcess(t)
+	// Infinite loop: b .
+	p.write(codeAddr, le32(0x14000000))
+	t0 := time.Now()
+	if err := p.uc.start(codeAddr, 0, 15_000); err != nil {
+		t.Fatalf("start with 15ms timeout: %v", err)
+	}
+	elapsed := time.Since(t0)
+	if elapsed < 5*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Errorf("15ms timeout took %v", elapsed)
+	}
+	// startFor should exit after ~1 ms hardware timer quantum.
+	t0 = time.Now()
+	if err := p.uc.startFor(codeAddr, quantum); err != nil {
+		t.Fatalf("startFor: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+		t.Errorf("startFor quantum took %v", elapsed)
+	}
+}
+
+func TestNativeSIMDAndMultiEngineASID(t *testing.T) {
+	p1 := newNativeProcess(t)
+	p2 := newNativeProcess(t)
+
+	// Set distinct SIMD values in p1 and p2 and switch between them.
+	v1 := append(le64(0x1122334455667788), le64(0x99aabbccddeeff00)...)
+	v2 := append(le64(0xdeadbeefcafebabe), le64(0x0123456789abcdef)...)
+	p1.uc.setRegBytes(regV0, v1)
+	p2.uc.setRegBytes(regV0, v2)
+	p1.write(codeAddr, le32(0xD503201F)) // nop
+	p2.write(codeAddr, le32(0xD503201F)) // nop
+	p1.write(dataAddr, le64(0xAAAA))
+	p2.write(dataAddr, le64(0xBBBB))
+	// Both read [dataAddr] into x0 to confirm separate address spaces (distinct ASIDs).
+	p1.setX(1, dataAddr)
+	p2.setX(1, dataAddr)
+	p1.write(codeAddr, le32(0xF9400020)) // ldr x0, [x1]
+	p2.write(codeAddr, le32(0xF9400020)) // ldr x0, [x1]
+	if err := p1.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if p1.x(0) != 0xAAAA || p2.x(0) != 0xBBBB {
+		t.Errorf("ASID isolation failed: p1.x0=%#x p2.x0=%#x", p1.x(0), p2.x(0))
+	}
+	got1, got2 := make([]byte, 16), make([]byte, 16)
+	p1.uc.regBytes(regV0, got1)
+	p2.uc.regBytes(regV0, got2)
+	if !bytes.Equal(got1, v1) || !bytes.Equal(got2, v2) {
+		t.Errorf("SIMD state corrupted across switch: got1=%x got2=%x", got1, got2)
+	}
+}
+
+func TestNativeSharedMemoryReclaim(t *testing.T) {
+	requireNative(t)
+	var before uint64
+	vmDo(func() { before = vm.sharedIPA.allocatedBytes() })
+
+	p1 := newNativeProcess(t)
+	p2 := newNativeProcess(t)
+	mem, err := syscall.Mmap(-1, 0, pageSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(mem)
+
+	const sharedVA = dataAddr + 0x10000
+	p1.uc.memMapHost(sharedVA, mem, 0, pageSize, protAll)
+	p2.uc.memMapHost(sharedVA, mem, 0, pageSize, protAll)
+
+	// p1 writes 0xCAFEBABE via guest store; p2 reads it back via guest load.
+	p1.setX(0, sharedVA)
+	p1.setX(1, 0xCAFEBABE)
+	p1.write(codeAddr, le32(0xF9000001)) // str x1, [x0]
+	if err := p1.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	p2.setX(0, sharedVA)
+	p2.write(codeAddr, le32(0xF9400001)) // ldr x1, [x0]
+	if err := p2.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := p2.x(1); got != 0xCAFEBABE {
+		t.Errorf("shared write not visible to p2: got %#x", got)
+	}
+
+	// Unmap from both engines and verify the shared IPA chunk is unmapped and reclaimed.
+	p1.uc.memUnmap(sharedVA, pageSize)
+	p2.uc.memUnmap(sharedVA, pageSize)
+	var after uint64
+	vmDo(func() { after = vm.sharedIPA.allocatedBytes() })
+	if after != before {
+		t.Errorf("shared IPA leaked: before=%d after=%d", before, after)
+	}
+}
+
+type testVMHooks struct {
+	onInterrupt func(uint32)
+}
+
+func (h testVMHooks) interrupt(n uint32) {
+	if h.onInterrupt != nil {
+		h.onInterrupt(n)
+	}
+}
+func (testVMHooks) unmapped(uint64, int) bool         { return false }
+func (testVMHooks) protected(int32, uint64, int) bool { return false }
+func (testVMHooks) invalid() bool                     { return false }
+
+func TestNativeRoutineAfterExpiredDeadline(t *testing.T) {
+	requireNative(t)
+	var called bool
+	var e engine
+	var err error
+	e, err = newVMEngine(testVMHooks{
+		onInterrupt: func(n uint32) {
+			called = true
+			// Wait past the 1ms deadline, then invoke an EL1 SIMD helper routine while deadline is still armed.
+			time.Sleep(5 * time.Millisecond)
+			got := make([]byte, 16)
+			e.regBytes(regV0, got)
+			e.stop()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
+	e.memMap(codeAddr, pageSize, protAll)
+	e.memWrite(codeAddr, le32(0xD4001001)) // svc #0x80
+	if err := e.start(codeAddr, 0, 1_000); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if !called {
+		t.Fatal("interrupt hook did not run")
+	}
+}

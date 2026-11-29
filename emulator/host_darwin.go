@@ -33,9 +33,21 @@ var host struct {
 	futimens   func(fd int32, times *[2]syscall.Timespec) int32
 }
 
-func hostSymbols() []symbol {
-	return []symbol{{purego.RTLD_DEFAULT, "memcpy", &host.memcpy}, {purego.RTLD_DEFAULT, "clock_gettime_nsec_np", &host.uptimeNsec}, {purego.RTLD_DEFAULT, "futimens", &host.futimens}}
+func init() {
+	for _, s := range []symbol{
+		{purego.RTLD_DEFAULT, "memcpy", &host.memcpy},
+		{purego.RTLD_DEFAULT, "clock_gettime_nsec_np", &host.uptimeNsec},
+		{purego.RTLD_DEFAULT, "futimens", &host.futimens},
+	} {
+		addr, err := purego.Dlsym(s.library, s.name)
+		if err != nil {
+			panic("libSystem has no " + s.name)
+		}
+		purego.RegisterFunc(s.function, addr)
+	}
 }
+
+func hostSymbols() []symbol { return nil }
 
 // hostPage copies memory of this process: the host's own commpage, which the guest's libsystem
 // expects at the same address.

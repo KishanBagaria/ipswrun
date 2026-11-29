@@ -172,8 +172,8 @@ func hooksFor(id uintptr) hooks {
 	return targets.hooks[id]
 }
 
-// engine is one Unicorn arm64 instance.
-type engine struct {
+// unicornEngine is one Unicorn arm64 instance.
+type unicornEngine struct {
 	uc, id uintptr
 }
 
@@ -196,8 +196,8 @@ func must(err int32, what string, args ...any) {
 	}
 }
 
-func newEngine(h hooks) (*engine, error) {
-	e := &engine{}
+func newUnicornEngine(h hooks) (*unicornEngine, error) {
+	e := &unicornEngine{}
 	if err := check(api.open(archARM64, modeARM, &e.uc)); err != nil {
 		return nil, fmt.Errorf("unicorn open: %w", err)
 	}
@@ -216,7 +216,9 @@ func newEngine(h hooks) (*engine, error) {
 	return e, nil
 }
 
-func (e *engine) setup() error {
+func (e *unicornEngine) nativeMMU() bool { return false }
+
+func (e *unicornEngine) setup() error {
 	// The model has to be chosen before anything else touches the engine. Reading it back is what
 	// shows the variadic call above really delivered it; a default core lacks what dyld needs.
 	model := int32(-1)
@@ -234,7 +236,7 @@ func (e *engine) setup() error {
 		check(api.hookAdd(e.uc, &hook, hookInvalid, api.onInvalid, e.id, 1, 0)))
 }
 
-func (e *engine) close() {
+func (e *unicornEngine) close() {
 	if e.uc != 0 {
 		api.close(e.uc)
 		targets.Lock()
@@ -244,46 +246,48 @@ func (e *engine) close() {
 	}
 }
 
-func (e *engine) reg(id int) uint64 {
+func (e *unicornEngine) reg(id int) uint64 {
 	var v uint64
 	must(api.regRead(e.uc, int32(id), unsafe.Pointer(&v)), "reg_read")
 	return v
 }
 
-func (e *engine) setReg(id int, v uint64) {
+func (e *unicornEngine) setReg(id int, v uint64) {
 	must(api.regWrite(e.uc, int32(id), unsafe.Pointer(&v)), "reg_write")
 }
 
 // regBytes reads a register that is wider than a word, and setRegBytes writes one.
-func (e *engine) regBytes(id int, v []byte) {
+func (e *unicornEngine) regBytes(id int, v []byte) {
 	must(api.regRead(e.uc, int32(id), unsafe.Pointer(&v[0])), "reg_read")
 }
 
-func (e *engine) setRegBytes(id int, v []byte) {
+func (e *unicornEngine) setRegBytes(id int, v []byte) {
 	must(api.regWrite(e.uc, int32(id), unsafe.Pointer(&v[0])), "reg_write")
 }
 
-func (e *engine) newContext() uintptr {
+func (e *unicornEngine) newContext() uintptr {
 	var context uintptr
 	must(api.contextAlloc(e.uc, &context), "context_alloc")
 	return context
 }
 
-func (e *engine) save(context uintptr)        { must(api.contextSave(e.uc, context), "context_save") }
-func (e *engine) restore(context uintptr)     { must(api.contextRestore(e.uc, context), "context_restore") }
-func (e *engine) freeContext(context uintptr) { api.contextFree(context) }
+func (e *unicornEngine) save(context uintptr) { must(api.contextSave(e.uc, context), "context_save") }
+func (e *unicornEngine) restore(context uintptr) {
+	must(api.contextRestore(e.uc, context), "context_restore")
+}
+func (e *unicornEngine) freeContext(context uintptr) { api.contextFree(context) }
 
-func (e *engine) contextReg(context uintptr, id int) uint64 {
+func (e *unicornEngine) contextReg(context uintptr, id int) uint64 {
 	var v uint64
 	must(api.contextRegRead(context, int32(id), unsafe.Pointer(&v)), "context_reg_read")
 	return v
 }
 
-func (e *engine) setContextReg(context uintptr, id int, v uint64) {
+func (e *unicornEngine) setContextReg(context uintptr, id int, v uint64) {
 	must(api.contextRegWrite(context, int32(id), unsafe.Pointer(&v)), "context_reg_write")
 }
 
-func (e *engine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
+func (e *unicornEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	// uc_arm64_cp_reg
 	reg := struct {
 		crn, crm, op0, op1, op2 uint32
@@ -293,50 +297,51 @@ func (e *engine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	must(api.regWrite(e.uc, regCPReg, unsafe.Pointer(&reg)), "reg_write")
 }
 
-func (e *engine) memMap(addr, size uint64, prot uint32) {
+func (e *unicornEngine) memMap(addr, size uint64, prot uint32) {
 	must(api.memMap(e.uc, addr, size, prot), "mem_map %#x+%#x", addr, size)
 }
 
 // memMapHost maps host memory, which every engine that maps it then shares. Its length is a
 // whole number of pages.
-func (e *engine) memMapHost(addr uint64, memory []byte, prot uint32) {
+func (e *unicornEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
+	memory := backing[off : off+size]
 	must(api.memPtr(e.uc, addr, uint64(len(memory)), prot, unsafe.Pointer(&memory[0])), "mem_map_ptr %#x+%#x", addr, len(memory))
 }
 
-func (e *engine) memProtect(addr, size uint64, prot uint32) {
+func (e *unicornEngine) memProtect(addr, size uint64, prot uint32) {
 	must(api.memProt(e.uc, addr, size, prot), "mem_protect %#x+%#x", addr, size)
 }
 
 // forgetTranslations has the engine look every address up again: it remembers what an address
 // may be touched for from the last time it was, and a page that may no longer be read would go
 // on being read.
-func (e *engine) forgetTranslations() {
+func (e *unicornEngine) forgetTranslations() {
 	must(ctlSet(e.uc, ctlTLBFlush|ctlWrite, 0), "tlb_flush")
 }
 
 // forgetCode has the engine translate all code again: what it translated before it was asked
 // to count instructions does not count them, and would run on past the count.
-func (e *engine) forgetCode() {
+func (e *unicornEngine) forgetCode() {
 	must(ctlSet(e.uc, ctlTBFlush|ctlWrite, 0), "tb_flush")
 }
 
-func (e *engine) memUnmap(addr, size uint64) {
+func (e *unicornEngine) memUnmap(addr, size uint64) {
 	must(api.memUnmap(e.uc, addr, size), "mem_unmap %#x+%#x", addr, size)
 }
 
-func (e *engine) memRead(addr uint64, n int) ([]byte, error) {
+func (e *unicornEngine) memRead(addr uint64, n int) ([]byte, error) {
 	out := make([]byte, n)
 	return out, e.memReadInto(addr, out)
 }
 
-func (e *engine) memReadInto(addr uint64, out []byte) error {
+func (e *unicornEngine) memReadInto(addr uint64, out []byte) error {
 	if len(out) == 0 {
 		return nil
 	}
 	return check(api.memRead(e.uc, addr, unsafe.Pointer(&out[0]), uint64(len(out))))
 }
 
-func (e *engine) memWrite(addr uint64, data []byte) {
+func (e *unicornEngine) memWrite(addr uint64, data []byte) {
 	if len(data) > 0 {
 		must(api.memWrite(e.uc, addr, unsafe.Pointer(&data[0]), uint64(len(data))), "mem_write %#x+%#x", addr, len(data))
 	}
@@ -346,13 +351,13 @@ func (e *engine) memWrite(addr uint64, data []byte) {
 // CPU faults (the only case that is an error), or timeoutMicros of the host's time pass, if that
 // is not zero. After a stop that no hook asked for (the timeout's, or one from another goroutine)
 // the engine's state is not reliable and it must not be started again.
-func (e *engine) start(begin, until, timeoutMicros uint64) error {
+func (e *unicornEngine) start(begin, until, timeoutMicros uint64) error {
 	return check(api.emuStart(e.uc, begin, until, timeoutMicros, 0))
 }
 
-func (e *engine) stop() { api.emuStop(e.uc) }
+func (e *unicornEngine) stop() { api.emuStop(e.uc) }
 
 // startFor is start for so many instructions at most.
-func (e *engine) startFor(begin, count uint64) error {
+func (e *unicornEngine) startFor(begin, count uint64) error {
 	return check(api.emuStart(e.uc, begin, 0, 0, count))
 }

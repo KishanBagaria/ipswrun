@@ -16,11 +16,12 @@ import (
 // are there to serve it, as the daemons of a real system are, and the run ends when the first
 // exits.
 type Machine struct {
-	cfg    Config
-	user   user      // whom the guests run as, and who owns the home: the platform's (see userOf)
-	dyld   []byte    // the build's dyld, as the emulated CPU runs it
-	mounts []mounted // the home among them; longest guest path first
-	procs  []*Process
+	cfg     Config
+	backend Backend   // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
+	user    user      // whom the guests run as, and who owns the home: the platform's (see userOf)
+	dyld    []byte    // the build's dyld, as the emulated CPU runs it
+	mounts  []mounted // the home among them; longest guest path first
+	procs   []*Process
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is the host's.
 	diagnostic *uint32
@@ -117,8 +118,14 @@ type Owner struct{ UID, GID uint32 }
 
 // NewMachine makes a machine with no process yet.
 func NewMachine(cfg Config) (*Machine, error) {
-	if err := loadUnicorn(cfg.Unicorn); err != nil {
+	backend, err := ResolveBackend(cfg.Backend)
+	if err != nil {
 		return nil, err
+	}
+	if backend == BackendUnicorn {
+		if err := loadUnicorn(cfg.Unicorn); err != nil {
+			return nil, err
+		}
 	}
 	dyld, err := thin(cfg.Dyld, cpuSubtypeARM64E)
 	if err != nil {
@@ -132,7 +139,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Machine{cfg: cfg, user: u, dyld: dyld, mounts: mounts, services: map[string]*service{}, asked: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, services: map[string]*service{}, asked: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
 		m.claim(&m.mounts[i])
 		m.boot(&m.mounts[i])
@@ -193,6 +200,7 @@ func (m *Machine) Processes() []*Process { return m.procs }
 
 // Close releases every process, the memory they shared, and the mount roots.
 func (m *Machine) Close() {
+	vmReport()
 	for _, p := range append(m.procs, m.replaced...) {
 		p.Close()
 	}

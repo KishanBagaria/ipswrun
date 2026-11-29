@@ -10,10 +10,13 @@ On an Apple silicon Mac with Go 1.27+:
 
 ```sh
 go build -o ipswrun ./cmd/ipswrun
+codesign --force --sign - --entitlements hypervisor.entitlements ipswrun
 make -C examples bin/guest
 
 ./ipswrun 11.0.1,27.2.1 examples/bin/guest
 ```
+
+Signing with [`hypervisor.entitlements`](hypervisor.entitlements) enables native execution via Apple's Hypervisor.framework (without downloading `libunicorn`); an unsigned binary falls back to Unicorn automatically.
 
 The same executable, [`examples/guest.c`](examples/guest.c), reports the system it found itself in, six years apart:
 
@@ -165,7 +168,8 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--trace` | print every emulated system call |
 | `--missing` | answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all, with how often each was made and from where, when the guest ends |
 | `--device <product>` | the device whose releases run (default `Macmini9,1`): a Mac runs macOS, an iPhone or iPad (from the A12: `iPhone11,2`, `iPad8,1` and later) runs iOS |
-| `--unicorn <dir>` | where the pinned `libunicorn` is kept (default: the user cache directory) |
+| `--backend <name>` | CPU execution backend: `auto` (default), `hypervisor` (Apple silicon macOS), `kvm` (arm64 Linux), or `unicorn`. `auto` uses the native hypervisor when available and falls back to Unicorn; `IPSWRUN_ENGINE` overrides `auto` |
+| `--unicorn <dir>` | where the pinned `libunicorn` is kept when using the Unicorn backend (default: the user cache directory) |
 | `--releases` | print the releases `all` stands for (version, build, URL), then exit |
 | `--setup` | only fetch and verify `libunicorn`, then exit |
 
@@ -174,7 +178,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 - **Host:** macOS on Apple silicon, or Linux on arm64 or x86-64 with glibc.
 - **To build:** Go and a C compiler, since dependencies use cgo.
 - **On Linux:** bring a guest built on a Mac. It is given a commpage recorded on an Apple silicon Mac.
-- **Network:** the first run downloads a pinned, hash-verified `libunicorn` into the user cache directory. macOS 15 and later and iOS 18 and later images are encrypted, and their key comes from Apple's key service.
+- **Network:** when using the Unicorn backend, the first run downloads a pinned, hash-verified `libunicorn` into the user cache directory (skipped when running natively on Hypervisor.framework or `/dev/kvm`). macOS 15 and later and iOS 18 and later images are encrypted, and their key comes from Apple's key service.
 
 ## What does not work
 
@@ -205,4 +209,4 @@ Three packages, one per layer:
 
 - [`rangefs`](rangefs) opens the restore image over HTTP ranges or from disk: ZIP directory → disk image (AEA-encrypted or UDIF) → GPT → APFS → file. A read fetches exactly the bytes it needs, and any response that is not exactly the requested range is refused.
 - [`dyldcache`](dyldcache) parses the shared cache and produces pages rebased the way the kernel's shared-region pager would (slide info v2, v3, v5). It also reads which platform the cache was built for.
-- [`emulator`](emulator) is a small user-mode Darwin "kernel" on [Unicorn](https://www.unicorn-engine.org), with an engine for each guest. It starts the release's `/usr/lib/dyld` the way XNU does, lets it map its own shared cache, and pages contents in on first touch. What macOS and iOS expect differently of it (where memory goes, what the system says it is) follows the cache's platform. BSD system calls, Mach traps and a few MIG routines are implemented just far enough for libSystem, CoreFoundation, Foundation, the Objective-C and Swift runtimes, Security and SQLite.
+- [`emulator`](emulator) is a small user-mode Darwin "kernel" that runs guest arm64 code natively via Apple's Hypervisor.framework (Apple silicon macOS) or Linux `/dev/kvm` (arm64 Linux), or on [Unicorn](https://www.unicorn-engine.org) as a portable fallback, with an address space for each guest. Run Go tests under Hypervisor.framework with [`tests/test-hypervisor.sh`](tests/test-hypervisor.sh). It starts the release's `/usr/lib/dyld` the way XNU does, lets it map its own shared cache, and pages contents in on first touch. What macOS and iOS expect differently of it (where memory goes, what the system says it is) follows the cache's platform. BSD system calls, Mach traps and a few MIG routines are implemented just far enough for libSystem, CoreFoundation, Foundation, the Objective-C and Swift runtimes, Security and SQLite.

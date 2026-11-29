@@ -3,11 +3,12 @@
 # against what is recorded for it in <where>/expected/<guest>/<build>.json, <where> being the folder
 # tests/guests.txt says the guest is in.
 #
-#   tests/matrix.sh [--guest=NAME,...] [--device=PRODUCT] [--jobs=N] [--stream-compressed] [--update] [version prefix...]
+#   tests/matrix.sh [--guest=NAME,...] [--device=PRODUCT] [--backend=NAME] [--jobs=N] [--stream-compressed] [--update] [version prefix...]
 #
 #   --guest=NAME,...     of tests/guests.txt, instead of guest; all for every one
 #   --device=PRODUCT     an iPhone or iPad (iPhone11,2) to run the iOS guests (<where>/bin/ios)
 #                        against its releases, recorded in <where>/expected/ios (default: macOS)
+#   --backend=NAME       CPU backend: auto, hypervisor, kvm, or unicorn (default: auto)
 #   --jobs=N             runs at once, of any guest and release (default: one per processor)
 #   --stream-compressed  also run macOS 13 and 14, or iOS 16 and 17, which download a 1.1–4.5 GB member each
 #   --update             write the results to <where>/expected instead of diffing against it
@@ -21,11 +22,12 @@ set -u
 cd "$(dirname "$0")/.."
 list=tests/guests.txt
 
-guests=guest device= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) stream= update= prefixes=()
+guests=guest device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) stream= update= prefixes=()
 for arg; do
 	case $arg in
 	--guest=*) guests=${arg#--guest=} ;;
 	--device=*) device=${arg#--device=} ;;
+	--backend=*) backend=${arg#--backend=} ;;
 	--jobs=*) jobs=${arg#--jobs=} ;;
 	--stream-compressed) stream=1 ;;
 	--update) update=1 ;;
@@ -38,6 +40,9 @@ cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
 results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-matrix.XXXXXX")} || exit
 mkdir -p "$results/bin" || exit
 go build -o "$results/bin/ipswrun" ./cmd/ipswrun || exit
+if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
+	codesign --force --sign - --entitlements hypervisor.entitlements "$results/bin/ipswrun" >/dev/null 2>&1 || true
+fi
 # all is every guest of the list that is run by itself.
 [ "$guests" != all ] || guests=$(awk -F'\t' '$2 != "" && $1 !~ /^#/ && $4 != "beside" { print $1 }' $list | sort -u | tr '\n' ' ')
 
@@ -45,6 +50,8 @@ go build -o "$results/bin/ipswrun" ./cmd/ipswrun || exit
 platform=macos sub= device_flags=()
 case $device in iPhone* | iPad* | iPod*) platform=ios sub=/ios ;; esac
 [ -z "$device" ] || device_flags=(--device "$device")
+backend_flags=()
+[ -z "$backend" ] || backend_flags=(--backend "$backend")
 
 # compressed says whether a version keeps its shared cache in a deflated member, which only
 # --stream-compressed reads: macOS 13 and 14, iOS 16 and 17.
@@ -75,7 +82,7 @@ done < <("$results/bin/ipswrun" ${device_flags[@]+"${device_flags[@]}"} --releas
 run_one() {
 	local version=$1 build=$2 flags=() verdict status
 	! compressed "$version" || flags=(--stream-compressed)
-	flags+=(${device_flags[@]+"${device_flags[@]}"})
+	flags+=(${device_flags[@]+"${device_flags[@]}"} ${backend_flags[@]+"${backend_flags[@]}"})
 	local home=$out/$build.home report=$out/$build.report.json
 	rm -rf "$home" "$report"
 	mkdir -p "$home" "$cache/$build"

@@ -241,7 +241,8 @@ type Inode struct {
 
 // Config describes the machine the guests run on.
 type Config struct {
-	Unicorn  string           // path of the verified libunicorn (see EnsureUnicorn)
+	Backend  Backend          // CPU backend (default BackendAuto: Hypervisor.framework / KVM when available, else Unicorn)
+	Unicorn  string           // path of the verified libunicorn (see EnsureUnicorn), used when Backend resolves to BackendUnicorn
 	Cache    *dyldcache.Cache // the build's dyld shared cache
 	CacheDir string           // guest directory the cache files appear in
 	Home     string           // host directory behind the guest's home (see HomeOf)
@@ -285,7 +286,7 @@ type Process struct {
 	gid     uint32
 	name    string // of its executable, which is what the process is called
 	label   string // what it is called in traces and diagnostics: its name, with its pid if another has the name
-	uc      *engine
+	uc      engine
 	cache   *dyldcache.Cache
 	dyld    []byte
 	mounts  []mounted // the home among them; longest guest path first
@@ -536,7 +537,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	for i, path := range slices.Sorted(maps.Keys(p.cachePaths)) {
 		p.inodes[path] = cacheInode + uint64(i)
 	}
-	if p.uc, err = newEngine(p); err != nil {
+	if p.uc, err = newEngine(m.backend, p); err != nil {
 		return nil, err
 	}
 	p.current = &thread{port: mainThreadPort, ctx: p.uc.newContext()}
@@ -849,7 +850,7 @@ func (p *Process) materialize(addr uint64) bool {
 		}
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
-			p.uc.memMapHost(a, r.shared.data[o:o+(b-a)], r.prot())
+			p.uc.memMapHost(a, r.shared.data, o, b-a, r.prot())
 			a = b
 			continue
 		}
@@ -1003,6 +1004,9 @@ func (p *Process) u64(addr uint64) uint64 { return le.Uint64(p.read(addr, 8)) }
 // setupMMU identity-maps the low 16 TB with 1 GB blocks so the core applies top-byte-ignore like
 // a real user process; pages still fault in lazily underneath.
 func (p *Process) setupMMU() error {
+	if p.uc.nativeMMU() {
+		return nil // the hardware-virtualization engine keeps its own Stage-1 tables
+	}
 	const l0, n = uint64(pageTables), uint64(vaLimit >> 39)
 	size := align((n+2)*4096, pageSize)
 	p.uc.memMap(l0, size, protAll)
@@ -1492,11 +1496,192 @@ func (p *Process) undefined() bool {
 		}
 	case insn&0xFFFFF0FF == 0xD503405F: // msr dit, #imm
 		p.dit = uint64(insn >> 8 & 1)
+	// ARMv8.2 SHA3 EOR3 (0xCE000000) / BCAX (0xCE200000) on hosts without FEAT_SHA3.
+	case insn&0xFFE08000 == 0xCE000000, insn&0xFFE08000 == 0xCE200000:
+		isEOR3 := insn&0xFFE08000 == 0xCE000000
+		var v1, v2, v3, out [16]byte
+		p.uc.regBytes(regV0+int((insn>>5)&31), v1[:])
+		p.uc.regBytes(regV0+int((insn>>16)&31), v2[:])
+		p.uc.regBytes(regV0+int((insn>>10)&31), v3[:])
+		for i := range 16 {
+			if isEOR3 {
+				out[i] = v1[i] ^ v2[i] ^ v3[i]
+			} else {
+				out[i] = v1[i] ^ (v2[i] &^ v3[i])
+			}
+		}
+		p.uc.setRegBytes(regV0+int(rt), out[:])
+	// ARMv8.3 PAuth data-processing instructions on hosts without FEAT_PAuth (keys are off).
+	case insn&0xFFFFE000 == 0xDAC10000, // pacia/pacib/pacda/pacdb/autia/autib/autda/autdb
+		insn&0xFFFFE3E0 == 0xDAC123E0: // paciza/pacizb/pacdza/pacdzb/autiza/autizb/autdza/autdzb
+		// Keys are off: no-op.
+	case insn&0xFFFFFBE0 == 0xDAC143E0: // xpaci/xpacd xd
+		if rt != 31 {
+			v := p.xr(rt)
+			if v&(1<<55) == 0 {
+				v &^= 0x007F_0000_0000_0000
+			} else {
+				v |= 0x007F_0000_0000_0000
+			}
+			p.setXR(rt, v)
+		}
+	// ARMv8.3 PAuth branches/returns on hosts without FEAT_PAuth (keys are off).
+	case insn&0xFFFFFBFF == 0xD65F0BFF: // retaa/retab
+		p.uc.setReg(regPC, p.uc.reg(regLR))
+		return true
+	case insn&0xFFDFF81F == 0xD61F081F, // braaz/brabz/blraaz/blrabz xn
+		insn&0xFFDFF800 == 0xD71F0800: // braa/brab/blraa/blrab xn, xm|sp
+		rn := (insn >> 5) & 31
+		var target uint64
+		if rn != 31 {
+			target = p.xr(rn)
+		}
+		if insn&(1<<21) != 0 {
+			p.uc.setReg(regLR, pc+4)
+		}
+		p.uc.setReg(regPC, target)
+		return true
+	// ARMv8.3 PAuth LDRAA/LDRAB on hosts without FEAT_PAuth (keys are off, so authenticate is a no-op).
+	case insn&0xFF200400 == 0xF8200400:
+		s := (insn >> 22) & 1
+		imm9 := (insn >> 12) & 0x1FF
+		signed10 := int64((s<<9)|imm9) << 54 >> 54
+		rn := (insn >> 5) & 31
+		base := p.uc.reg(regSP)
+		if rn != 31 {
+			base = p.xr(rn)
+		}
+		addr := uint64(int64(base) + signed10*8)
+		val := p.u64(addr)
+		if insn&(1<<11) != 0 {
+			if rn == 31 {
+				p.uc.setReg(regSP, addr)
+			} else {
+				p.setXR(rn, addr)
+			}
+		}
+		if rt != 31 {
+			p.setXR(rt, val)
+		}
+	// ARMv8.3 LRCPC LDAPRB/LDAPRH/LDAPR on hosts without FEAT_LRCPC.
+	case insn&0x3FFFFC00 == 0x38BFC000:
+		width := uint64(1) << ((insn >> 30) & 3)
+		rn := (insn >> 5) & 31
+		addr := p.uc.reg(regSP)
+		if rn != 31 {
+			addr = p.xr(rn)
+		}
+		val := p.readWidth(addr, width)
+		if rt != 31 {
+			p.setXR(rt, val)
+		}
+	// ARMv8.1 LSE atomics (CAS, SWP, LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN) on hosts without FEAT_LSE.
+	case insn&0x3FA07C00 == 0x08A07C00, insn&0x3F20FC00 == 0x38208000, insn&0x3F208C00 == 0x38200000:
+		p.emulateLSE(insn)
 	default:
 		return false
 	}
 	p.uc.setReg(regPC, pc+4)
 	return true
+}
+
+func (p *Process) readWidth(addr, width uint64) uint64 {
+	b := p.read(addr, width)
+	switch width {
+	case 1:
+		return uint64(b[0])
+	case 2:
+		return uint64(le.Uint16(b))
+	case 4:
+		return uint64(le.Uint32(b))
+	default:
+		return le.Uint64(b)
+	}
+}
+
+func (p *Process) writeWidth(addr, width, val uint64) {
+	switch width {
+	case 1:
+		p.write(addr, []byte{byte(val)})
+	case 2:
+		p.write(addr, le16(uint16(val)))
+	case 4:
+		p.write(addr, le32(uint32(val)))
+	default:
+		p.write(addr, le64(val))
+	}
+}
+
+func (p *Process) emulateLSE(insn uint32) {
+	isCAS := insn&0x3FA07C00 == 0x08A07C00
+	isSWP := insn&0x3F20FC00 == 0x38208000
+	width := uint64(1) << ((insn >> 30) & 3)
+	mask := ^uint64(0)
+	if width < 8 {
+		mask = (uint64(1) << (width * 8)) - 1
+	}
+	rs := (insn >> 16) & 31
+	rn := (insn >> 5) & 31
+	rt := insn & 31
+	addr := p.uc.reg(regSP)
+	if rn != 31 {
+		addr = p.xr(rn)
+	}
+	old := p.readWidth(addr, width)
+	var src uint64
+	if rs != 31 {
+		src = p.xr(rs) & mask
+	}
+	if isCAS {
+		if old == src {
+			var dst uint64
+			if rt != 31 {
+				dst = p.xr(rt) & mask
+			}
+			p.writeWidth(addr, width, dst)
+		}
+		if rs != 31 {
+			p.setXR(rs, old)
+		}
+		return
+	}
+	updated := src
+	if !isSWP {
+		signed := func(raw uint64) int64 {
+			shift := 64 - width*8
+			return int64(raw<<shift) >> shift
+		}
+		switch (insn >> 12) & 7 {
+		case 0:
+			updated = (old + src) & mask
+		case 1:
+			updated = (old &^ src) & mask
+		case 2:
+			updated = (old ^ src) & mask
+		case 3:
+			updated = (old | src) & mask
+		case 4:
+			if signed(old) >= signed(src) {
+				updated = old
+			}
+		case 5:
+			if signed(old) <= signed(src) {
+				updated = old
+			}
+		case 6:
+			if old >= src {
+				updated = old
+			}
+		case 7:
+			if old <= src {
+				updated = old
+			}
+		}
+	}
+	p.writeWidth(addr, width, updated)
+	if rt != 31 {
+		p.setXR(rt, old)
+	}
 }
 
 func (p *Process) machdep() {

@@ -403,6 +403,7 @@ type options struct {
 
 // runOptions is what one release is run with: all a worker is sent.
 type runOptions struct {
+	Backend                emulator.Backend
 	Unicorn, Cache, Device string
 	Home, Report, Data     string // may contain {build} and {version}
 	Guest                  string
@@ -480,7 +481,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		stats, stream = image.Stats, image.StreamProgress
 	}
 	status.set(label+out.name, stats, stream)
-	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
+	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
 		Daemons: o.Daemons, Env: o.Env, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr)})
 	status.stop()
@@ -900,6 +901,7 @@ releases of iOS for it.`)
 	bisect := flag.Bool("bisect", false, "binary-search the selected releases for where the guest's output or exit status changed")
 	jobs := flag.Int("jobs", 1, "releases to run at once when running several")
 	reportPath := flag.String("report", "", "write a JSON summary of the run (build, cache UUID, exit code, transfer) to this file; {build} and {version} in it become the release's")
+	backendFlag := flag.String("backend", "auto", "CPU execution backend: auto (Hypervisor.framework on macOS arm64 or /dev/kvm on Linux arm64 when available, else unicorn), hypervisor, kvm, or unicorn")
 	unicornDir := flag.String("unicorn", "", "directory the pinned libunicorn is kept in (default: the user cache directory)")
 	setup := flag.Bool("setup", false, "only fetch and verify libunicorn")
 	listReleases := flag.Bool("releases", false, "print the releases all stands for (version, build, URL): the first and last of each major version, and the one Apple currently offers")
@@ -949,6 +951,11 @@ releases of iOS for it.`)
 			fmt.Printf("left %d image(s) in use by a running ipswrun\n", inUse)
 		}
 		return 0, nil
+	}
+	backend, err := emulator.ParseBackend(*backendFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ipswrun: --backend: %v\nusage: %s (--help lists the flags)\n", err, usage)
+		return 2, nil
 	}
 	// Nothing is fetched for a command line that cannot run. --setup takes no arguments.
 	var releases []release
@@ -1010,26 +1017,35 @@ releases of iOS for it.`)
 	// not under --trace, which writes there throughout.
 	showStatus := !*trace && term.IsTerminal(int(os.Stderr.Fd()))
 
-	if *unicornDir == "" {
-		base, err := os.UserCacheDir()
-		if err != nil {
+	if !*setup {
+		if backend, err = emulator.ResolveBackend(backend); err != nil {
 			return 0, err
 		}
-		*unicornDir = filepath.Join(base, "ipswrun")
 	}
-	status := newProgress(os.Stderr, showStatus)
-	status.set("preparing libunicorn", nil, nil)
-	unicorn, err := emulator.EnsureUnicorn(*unicornDir)
-	status.stop()
-	if err != nil || *setup {
-		return 0, err
+
+	var unicorn string
+	if *setup || backend == emulator.BackendUnicorn {
+		if *unicornDir == "" {
+			base, err := os.UserCacheDir()
+			if err != nil {
+				return 0, err
+			}
+			*unicornDir = filepath.Join(base, "ipswrun")
+		}
+		status := newProgress(os.Stderr, showStatus)
+		status.set("preparing libunicorn", nil, nil)
+		unicorn, err = emulator.EnsureUnicorn(*unicornDir)
+		status.stop()
+		if err != nil || *setup {
+			return 0, err
+		}
 	}
 	if defaultCache {
 		if err := os.MkdirAll(*cache, 0o700); err != nil {
 			return 0, err
 		}
 	}
-	o := &options{runOptions: runOptions{Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
+	o := &options{runOptions: runOptions{Backend: backend, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
 		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, OnDemand: onDemand, Root: *root, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)

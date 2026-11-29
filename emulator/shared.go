@@ -1,6 +1,9 @@
 package emulator
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
 
 // Memory that is shared is the host's: each mapping of it, in one process or in several, is
 // given the same pages, so what is written through one is read through the others. It is what
@@ -41,7 +44,7 @@ func (m *Machine) newShared(size uint64) *sharedMemory {
 
 // resize is ftruncate: it gives the memory its size, once.
 func (s *sharedMemory) resize(size uint64) int64 {
-	size = align(size, pageSize)
+	size = align(size, max(pageSize, uint64(os.Getpagesize())))
 	switch {
 	case s.sized: // once only, even to the size it has or from none: as measured
 		return -eINVAL
