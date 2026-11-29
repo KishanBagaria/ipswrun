@@ -107,13 +107,13 @@ Not known to hold on an iPhone: the rule for zeros and the device's name (the fi
 
 Every Mach-O executable directly in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` and `/usr/libexec` of macOS 27.2.1 (26B131), 1,293 of them, was run once with no arguments under `--missing` and a 60-second limit, each in a home of its own, on the Hypervisor.framework backend (commit `175f241`). With no arguments most only start up, or print their usage, so this counts what a program needs to start, not to do its work. The 279 that asked for something not there, ended other than by their own doing, or ran long were run again on Unicorn: 276 ended the same way and asked for the same things, and the other three differed in nothing that is a call. iOS 27.2.1 (`iPhone15,2`) is [below](#ios-2721-iphone152).
 
-1,227 made no call that was not implemented, and 66 at least one, of 68 kinds. By how many programs ask, less what has been built since (what a persona is by its number, `persona` request 5, which four daemons asked):
+1,227 made no call that was not implemented, and 66 at least one, of 68 kinds. By how many programs ask, less what has been built since (what a persona is by its number, `persona` request 5, which four daemons asked; `memorystatus_control` commands 14 and 15 of a user's program that has the entitlement, which containermanagerd and dasd are):
 
 | Programs | What is not there | What it is |
 | --- | --- | --- |
 | 8 | the properties of the registry's root | the kext tools, `say` and coreaudiod |
 | 4 | an `ioctl` of a UDP socket that is not one of an interface's (tcpdump, bootpd, rpcsvchost, snmpd) | |
-| 3 each | `necp_client_action`; `memorystatus_control` command 14; the properties of the registry's `memory-map`; launchd's routine 203, the port of the domain above (auditd, GamePolicyAgent, sysdiagnose_helper) | |
+| 3 each | `necp_client_action`; the properties of the registry's `memory-map`; launchd's routine 203, the port of the domain above (auditd, GamePolicyAgent, sysdiagnose_helper) | |
 | 2 each | `nfssvc`; a datagram socket for ICMP (`ping`, `fping`); host requests 227 and 425 (meminfo, zprint; kextstat, avbdiagnose); the part `com.apple.network.statistics` of a control socket (nettop, symptomsd); `setsockopt` of a UDP socket, of options not measured (mDNSResponder, snmpd); `__mac_syscall` AMFI 102 and Quarantine 84; thread request 3616; `fsctl` requests of APFS's own; `proc_pid_rusage` flavour 6 (secd, securityd_system) | |
 | 1 each | `acct`, `vfs_purge`, `quotactl`, `auditon`, `proc_info` call 4 (dmesg), what `ipcs` asks of semaphores, `lsof`'s two requests of a process, a sandbox check of `forbidden-tcc-manage`, six IOKit requests and the plane IOService (all `ioreg`), host requests 201 and 213, thread request 3624, `getpriority` of a Darwin kind, `csops` operations 6 and 9, `kevent64` with flags, a bind to a port below 1024 (rpcbind, slapd), and a few more of one daemon each | |
 

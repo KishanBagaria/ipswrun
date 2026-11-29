@@ -201,25 +201,24 @@ func sysInitgroups(p *Process, a []uint64) int64 {
 // source lets anyone ask (whether a process may be frozen), stop.
 func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	const entitlement = "com.apple.private.memorystatus"
+	may := p.uid == 0 || strings.Contains(p.entitlements, entitlement)
 	switch command := uint32(a[0]); {
-	case (command == 14 || command == 15) && p.uid == 0 && a[4] > 65536:
-		return -eINVAL // more than a buffer may be (MEMORYSTATUS_BUFFERSIZE_MAX): from the source, not measured
-	case (command == 14 || command == 15) && p.uid == 0:
+	case (command == 14 || command == 15) && may:
 		// To be kept longer when idle and short of memory, and that taken back, which
-		// containermanagerd asks of itself. Memory is never short here, so nothing is kept or
-		// ended for it. As measured of root in a virtual machine (macOS 27.2): of itself 0, each
-		// time and whatever the flags; of pid 0 and of launchd EINVAL; of no process ESRCH.
-		// Of another process it was not measured, and stops.
+		// containermanagerd and dasd ask of themselves. Memory is never short here, so nothing
+		// is kept or ended for it. As measured in a virtual machine (macOS 27.2), of root and of
+		// a user's program signed with the entitlement alike: more than a buffer may be
+		// (65536) is EINVAL; of pid 0 and of launchd EINVAL; of no process ESRCH; of itself and
+		// of its parent 0, each time and whatever the flags, with a buffer or without.
 		switch pid := uint32(a[1]); {
+		case a[4] > 65536:
+			return -eINVAL
 		case pid == 0 || pid == launchdPID:
 			return -eINVAL
-		case pid == p.pid:
-			return 0
 		case p.m.process(pid) == nil:
 			return -eSRCH
 		}
-		p.unimplemented(fmt.Sprintf("memorystatus_control command %d of another process", command), a)
-		return -eNOSYS
+		return 0
 	case command == 18 || command == 19 || command == 24, p.uid == 0, strings.Contains(p.entitlements, entitlement):
 		p.unimplemented(fmt.Sprintf("memorystatus_control command %d", command), a)
 		return -eNOSYS
