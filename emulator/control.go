@@ -1,0 +1,294 @@
+package emulator
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+)
+
+// A control socket is one by which a program talks to a part of the kernel that has a name
+// (socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)): it asks for the part's number by its
+// name, connects to that, and sends requests and receives answers. The one part there is here
+// is com.apple.netsrc, which every program that looks a name or an address up asks (libinfo,
+// sorting what getaddrinfo found): from which of the machine's own addresses a destination
+// would be reached, and what is known of the way there. As measured on macOS 27.2.1, on the
+// Mac measured and on a machine just started (scratchpad ns.c, ns2.c). A control socket is a
+// kind of its own: nothing of the other sockets answers for it, and what was not measured
+// stops.
+const (
+	protocolControl = 2          // SYSPROTO_CONTROL
+	ioctlControlID  = 0xc0644e03 // CTLIOCGINFO
+	netsrcName      = "com.apple.netsrc"
+	// netsrcID is the number the part is asked for by: a Mac gives its parts numbers as they
+	// come, and which this one gets is the machine's own.
+	netsrcID = 1
+)
+
+type kernControl struct {
+	unit    uint32   // which of the part's connections this is, once it is one
+	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
+	answers [][]byte // what it was answered and has not received yet
+}
+
+func (p *Process) controlSocket() int64 {
+	if p.full() {
+		return -eMFILE
+	}
+	p.m.pipes++
+	const readWrite = 2 // O_RDWR
+	return int64(p.newFD(&fd{kind: socketFD, sock: &socket{pair: &socketPair{id: p.m.pipes}, control: &kernControl{}}, flags: readWrite, refs: 1}))
+}
+
+// controlStops stops the run for something asked of a control socket that was not measured.
+func (p *Process) controlStops(s *socket, what string, a []uint64) bool {
+	if s.control == nil {
+		return false
+	}
+	p.unimplemented(what+" of a control socket (PF_SYSTEM, SYSPROTO_CONTROL), which was not measured", a)
+	return true
+}
+
+// controlIoctl is ioctl: the number of the part that has a name (CTLIOCGINFO), ENOENT of a
+// name there is not, as measured.
+func (p *Process) controlIoctl(f *fd, a []uint64) int64 {
+	if uint32(a[1]) == ioctlAvailable { // all that waits, as measured
+		p.write(a[2], le32(uint32(f.sock.control.waiting())))
+		return 0
+	}
+	if uint32(a[1]) == ioctlNonblocking {
+		f.flags &^= flagNonblock
+		if p.u32(a[2]) != 0 {
+			f.flags |= flagNonblock
+		}
+		return 0
+	}
+	if n := uint32(a[1]); n == ioctlDeviceKind || n == ioctlGetTerm || n == ioctlGetSize { // as measured
+		return -eNOTSUP
+	}
+	if uint32(a[1]) != ioctlControlID {
+		p.controlStops(f.sock, "an ioctl", a)
+		return -eNOSYS
+	}
+	name := p.read(a[2]+4, 96)
+	ended := bytes.IndexByte(name, 0)
+	switch {
+	case ended <= 0: // no name, or one with no end: as measured
+		return -eINVAL
+	case string(name[:ended]) == netsrcName:
+	case strings.HasPrefix(string(name[:ended]), "com.apple."):
+		// A Mac has other parts with such names (the network's statistics, tunnels, content
+		// filters and more), which are not here.
+		p.controlStops(f.sock, "the number of the part "+string(name[:ended]), a)
+		return -eNOSYS
+	default:
+		return -eNOENT
+	}
+	p.write(a[2], le32(netsrcID))
+	return 0
+}
+
+// controlConnect is connect to a part by its number, at whichever of its connections is free
+// (unit 0): ENOENT of a number there is not and EISCONN of a socket connected already, as
+// measured. The connections are numbered from 1 as they are made, where a Mac's are whichever
+// its own daemons have left free.
+func (p *Process) controlConnect(s *socket, a []uint64) int64 {
+	c := s.control
+	if a[1] == 0 || a[2] != 32 {
+		p.controlStops(s, "a connect with an address of another size", a)
+		return -eNOSYS
+	}
+	to := p.read(a[1], 32)
+	family, system, id, unit := to[1], le.Uint16(to[2:]), le.Uint32(to[4:]), le.Uint32(to[8:])
+	switch {
+	case c.unit != 0:
+		return -eISCONN
+	case family != domainSystem || system != 2 || unit != 0: // AF_SYS_CONTROL
+		p.controlStops(s, "a connect to another kind of address or to a connection of its choosing", a)
+		return -eNOSYS
+	case id != netsrcID && id != 0 && id < 1000: // another of a Mac's parts, which are numbered as they come
+		p.controlStops(s, fmt.Sprintf("a connect to the part numbered %d", id), a)
+		return -eNOSYS
+	case id != netsrcID:
+		return -eNOENT
+	}
+	p.m.controlUnits++
+	c.unit, c.holds = p.m.controlUnits, 8192
+	return 0
+}
+
+// controlSend is a request: of com.apple.netsrc, {a version, an interface, a destination}
+// in 36 bytes, answered at once with where it would be reached from and what is known of the
+// way. As measured: ENOTCONN before the socket is connected; EINVAL of fewer bytes, of a
+// version that is not 1 or 2, of a family that is not the Internet's, and of no address; the
+// destinations of this machine (127.0.0.0/8 and ::1) are reached from 127.0.0.1 and ::1, on
+// the interface 1, directly, with the label and the precedence a Mac gives each, and with how
+// often a connection there was tried and made (two for each made, as measured) and the least
+// time one took, which is 0 until one was made and 32 after, on the two machines measured.
+// Any other destination stops: there is no network, and what a Mac with none answers was not
+// measured.
+func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
+	c := f.sock.control
+	switch {
+	case flags != 0:
+		p.controlStops(f.sock, "a send with flags", []uint64{flags})
+		return -eNOSYS
+	case c.unit == 0:
+		return -eNOTCONN
+	case len(data) < 36:
+		return -eINVAL
+	case len(data) > 36:
+		p.controlStops(f.sock, "a request of more than 36 bytes", nil)
+		return -eNOSYS
+	}
+	version, scope, family := le.Uint32(data), le.Uint32(data[4:]), data[9]
+	var from []byte
+	var label, precedence uint16
+	var tried, made, least uint32
+	switch {
+	case version == 0 || version > 2:
+		return -eINVAL
+	case scope > 1:
+		p.controlStops(f.sock, fmt.Sprintf("a request for the interface %d", scope), nil)
+		return -eNOSYS
+	case family == domainInternet && (data[8] < 16 || [4]byte(data[12:16]) == [4]byte{}), family == 30 && (data[8] < 28 || [16]byte(data[16:32]) == [16]byte{}): // an address shorter than its kind is, or no address: as measured
+		return -eINVAL
+	case family == domainInternet && data[8] >= 16 && data[12] == 127:
+		from = append([]byte{16, domainInternet, 0, 0, 127, 0, 0, 1}, make([]byte, 20)...)
+		label, precedence = 4, 35
+		if [4]byte(data[12:16]) == [4]byte{127, 0, 0, 1} {
+			if tried, made = p.m.tcpTried, p.m.tcpMade; made > 0 {
+				least = 32
+			}
+		}
+	case family == 30 && data[8] >= 28 && [16]byte(data[16:32]) == [16]byte{15: 1}: // AF_INET6, ::1
+		from = make([]byte, 28)
+		from[0], from[1], from[23] = 28, 30, 1
+		label, precedence = 0, 50
+	case family != domainInternet && family != 30:
+		return -eINVAL
+	default:
+		p.controlStops(f.sock, "a request about a destination that is not this machine's (there is no network)", nil)
+		return -eNOSYS
+	}
+	const reached = 0x60 // NETSRC_FLAG_ROUTEABLE | NETSRC_FLAG_DIRECT
+	answer := from
+	if version == 2 {
+		answer = append(answer, le32(least, tried, made, reached)...)
+		answer = append(answer, le16(label, precedence, label, precedence, 1, 0)...)
+	} else {
+		answer = append(answer, le16(0, label, precedence, label, precedence, 0)...)
+	}
+	if waiting := c.waiting(); waiting+len(answer) > int(c.holds) { // no room for the answer: as measured
+		return -eNOBUFS
+	}
+	c.answers = append(c.answers, answer)
+	p.socketChanged(f.sock)
+	return int64(len(data))
+}
+
+// controlReceive is the next answer. With none there a socket that does not wait is EAGAIN,
+// as measured; one that waits would wait for good, nothing here answering but at once.
+func (p *Process) controlReceive(f *fd, op *pipeOp) int64 {
+	c := f.sock.control
+	for _, part := range op.into {
+		op.room += part.size
+	}
+	switch {
+	case c.unit == 0: // as measured
+		return -eNOTCONN
+	case op.flags&^messageDontWait != 0 || op.message != 0 || op.address != 0:
+		p.controlStops(f.sock, "a receive with flags, or as a message, or asking from whom", nil)
+		return -eNOSYS
+	case len(c.answers) == 0 && (f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0):
+		return -eAGAIN
+	case len(c.answers) == 0:
+		p.controlStops(f.sock, "a receive that waits with nothing asked", nil)
+		return -eNOSYS
+	}
+	answer := c.answers[0]
+	c.answers = c.answers[1:]
+	answer = answer[:min(uint64(len(answer)), op.room)] // what there is no room for is lost, as measured
+	p.put(op, answer)
+	p.socketChanged(f.sock)
+	return int64(len(answer))
+}
+
+// waiting is how many bytes of answers wait to be received.
+func (c *kernControl) waiting() int {
+	n := 0
+	for _, answer := range c.answers {
+		n += len(answer)
+	}
+	return n
+}
+
+// controlOption is getsockopt, of what was measured: its kind, how much it holds of what it
+// has not received and of what it sends (nothing before it is connected), and how long the
+// answer is that waits first.
+func (p *Process) controlOption(s *socket, a []uint64) (uint32, bool) {
+	c := s.control
+	switch {
+	case a[1] != levelSocket:
+	case a[2] == optionType:
+		return socketDatagram, true
+	case a[2] == optionReceiveSize:
+		return c.holds, true
+	case a[2] == optionSendSize:
+		return 2048 * uint32(truth(c.unit != 0)), true
+	case a[2] == optionToRead && len(c.answers) > 0:
+		return uint32(len(c.answers[0])), true
+	}
+	return 0, false
+}
+
+// controlPolled is what poll answers, as measured: that it can be written, and read when an
+// answer waits; of one not yet connected, that it can be read, which says it is not.
+func (s *socket) controlPolled(events uint16) uint16 {
+	if s.control.unit == 0 { // one that is not connected is said to be readable, and not writable: as measured
+		return events & (pollIn | pollRdNorm)
+	}
+	answer := events & pollWriting
+	if len(s.control.answers) > 0 {
+		answer |= events & (pollIn | pollRdNorm)
+	}
+	return answer
+}
+
+// controlStat is the struct stat64 of a control socket, as measured: a socket read and written
+// by all, as long as the answers that wait, and once connected with blocks of 2048.
+func (p *Process) controlStat(c *kernControl) []byte {
+	b := make([]byte, 144)
+	le.PutUint16(b[4:], 0o140666)
+	le.PutUint32(b[16:], p.uid)
+	le.PutUint32(b[20:], p.gid)
+	le.PutUint64(b[96:], uint64(c.waiting()))
+	le.PutUint32(b[112:], 2048*uint32(truth(c.unit != 0)))
+	return b
+}
+
+// controlFiltered is what a kqueue's two filters say, as measured: of one that is not connected
+// that it can be read, with nothing to read, and not that it can be written; of a connected
+// one how much waits to be read, and that 2048 can be written. Of more than one answer
+// waiting it is all of them, from the source and not measured.
+func (c *kernControl) filtered(filter int16) (data int64, ended bool, least int64, applies bool) {
+	switch {
+	case c.unit == 0 && filter == filterRead:
+		return 0, false, 0, true
+	case c.unit == 0:
+		return 0, false, 1, true
+	case filter == filterRead:
+		return int64(c.waiting()), false, 1, true
+	}
+	return 2048, false, 1, true
+}
+
+// controlPeer is getpeername: the part and which of its connections, in 32 bytes, as measured.
+func (p *Process) controlPeer(s *socket, a []uint64) int64 {
+	if s.control.unit == 0 {
+		p.controlStops(s, "getpeername before it is connected", a)
+		return -eNOSYS
+	}
+	name := append([]byte{32, domainSystem}, le16(2)...)
+	name = append(name, le32(netsrcID, s.control.unit, 0, 0, 0, 0, 0)...)
+	return p.socketName(a, name)
+}

@@ -63,6 +63,8 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
+	case p.controlStops(f.sock, "sendmsg", a):
+		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSendmsg(f, h, a)
 	case f.sock.datagram != nil:

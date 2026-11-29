@@ -82,6 +82,9 @@ func sysBind(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	if p.controlStops(s, "bind", a) {
+		return -eNOSYS
+	}
 	if s.tcp != nil {
 		return p.tcpBind(s, a)
 	}
@@ -137,6 +140,8 @@ func sysListen(p *Process, a []uint64) int64 {
 	}
 	s := f.sock
 	switch {
+	case p.controlStops(s, "listen", a):
+		return -eNOSYS
 	case s.tcp != nil:
 		return p.tcpListen(s, a)
 	case s.datagram != nil: // nobody connects to one of these to be accepted, as measured
@@ -167,6 +172,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	if s.control != nil {
+		return p.controlConnect(s, a)
+	}
 	if s.tcp != nil {
 		return p.tcpConnect(f, a, false)
 	}
@@ -250,6 +258,8 @@ func sysAccept(p *Process, a []uint64) int64 {
 		p.u32(a[2]) // where the address's size is said is read before anything else, by the source
 	}
 	switch {
+	case p.controlStops(f.sock, "accept", a):
+		return -eNOSYS
 	case f.sock.events != nil: // the kernel's own takes nobody, by the source
 		return -eOPNOTSUPP
 	case f.sock.datagram != nil: // nor does a datagram socket, as measured

@@ -1,0 +1,3 @@
+the client is answered: and back
+the server is told: hello
+the client ends with 0

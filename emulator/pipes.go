@@ -441,11 +441,17 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	if !f.streams() {
 		return -eNOTTY
 	}
+	if f.kind == socketFD && f.sock.control != nil {
+		return p.controlIoctl(f, a)
+	}
 	if f.kind == socketFD && f.sock.tcp != nil {
 		return p.tcpIoctl(f, a)
 	}
 	if f.kind == socketFD && f.sock.events != nil {
 		return p.eventIoctl(f, a)
+	}
+	if n := uint32(a[1]); f.kind == socketFD && (n == ioctlDeviceKind || n == ioctlGetTerm || n == ioctlGetSize) { // what kind of device a socket of the local domain is, and what a terminal is asked (FIODTYPE, TIOCGETA, TIOCGWINSZ): as measured, where a pipe says ENOTTY
+		return -eOPNOTSUPP
 	}
 	switch uint32(a[1]) {
 	case ioctlAvailable: // of its own end: nothing waits to be read from the end that is written
@@ -671,6 +677,8 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		return data, false, data + 1, true
 	}
 	switch {
+	case f.kind == socketFD && f.sock.control != nil:
+		return f.sock.control.filtered(filter)
 	case f.kind == socketFD && f.sock.tcp != nil:
 		return f.sock.tcpFiltered(filter, least)
 	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source
@@ -707,7 +715,7 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 func (f *fd) told(filter int16) uint64 {
 	switch f.kind {
 	case socketFD:
-		if s := f.sock; s.datagram == nil && s.events == nil {
+		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil {
 			return s.told[truth(filter == filterWrite)]
 		}
 		return f.sock.pair.changes

@@ -1837,7 +1837,7 @@ func sysFtruncate(p *Process, a []uint64) int64 {
 		return errno
 	}
 	f := p.fds[a[0]]
-	if f != nil && f.kind == semFD { // as measured
+	if f != nil && (f.kind == semFD || f.kind == socketFD) { // as measured, of a semaphore and of a socket of any kind
 		return -eINVAL
 	}
 	if f != nil && f.shared != nil {

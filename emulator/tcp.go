@@ -52,6 +52,7 @@ const (
 	tcpLingers = 30 * time.Second
 	tcpOrphan  = 60 * time.Second
 
+	ioctlDeviceKind   = 0x4004667a // FIODTYPE
 	ioctlAtMark       = 0x40047307 // SIOCATMARK
 	levelTCP          = 6          // IPPROTO_TCP
 	optionReuse       = 0x4        // SO_REUSEADDR
@@ -398,6 +399,10 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		p.unimplemented("a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes", a)
 		return -eNOSYS
 	}
+	// What the kernel says is known of the way to 127.0.0.1 (see control.go) counts a
+	// connection as tried when the way there is looked up for it, which it is not for a socket
+	// bound to 127.0.0.1 already: as measured.
+	placed := t.port != 0 && !t.any
 	if t.port == 0 {
 		chosen := p.m.tcpChosen()
 		if chosen == 0 {
@@ -409,6 +414,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 	t.any = false // it is at 127.0.0.1 from now on, as measured, refused or not
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
+		p.m.tcpTried += uint32(truth(!placed))
 		s.tell(true, true)
 		p.tcpChanged(s)
 		if !waits {
@@ -430,6 +436,7 @@ func (p *Process) tcpConnect(f *fd, a []uint64, strict bool) int64 {
 		end.tcp.linger[1] = 12000
 	}
 	t.state, t.far, s.peer = tcpConnected, port, end
+	p.m.tcpTried, p.m.tcpMade = p.m.tcpTried+uint32(truth(!placed)), p.m.tcpMade+2
 	to.pending = append(to.pending, end)
 	to.tell(true, false)
 	s.tell(false, true)
@@ -965,6 +972,8 @@ func (p *Process) tcpStat(f *fd) []byte {
 // whether it is at a mark, which with nothing sent out of turn it never is.
 func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 	switch uint32(a[1]) {
+	case ioctlDeviceKind, ioctlGetTerm, ioctlGetSize: // what kind of device it is, and what a terminal is asked (FIODTYPE, TIOCGETA, TIOCGWINSZ): none, as measured
+		return -eNXIO
 	case ioctlAvailable:
 		p.write(a[2], le32(uint32(len(f.sock.data))))
 	case ioctlNonblocking:

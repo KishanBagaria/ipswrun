@@ -1,0 +1,19 @@
+a control socket: made; a raw one: Protocol wrong type for socket; mode 140666, of the kind 2, holding 0 to receive and 0 to send; poll says it can be read 1, written 0; what kind of device: Operation not supported; whether it is a terminal: Operation not supported; a kqueue: 0 to read, nothing to write; with blocks of 0; cut to no length: Invalid argument
+the number of a part with no name: Invalid argument; with a name that does not end: Invalid argument; of com.apple.netsrc: 0, one it has: 1; of a part there is not: No such file or directory; a send before it is connected: Socket is not connected; connected: 0; again: Socket is already connected; whom it is connected to: 0, in 32 bytes, that part 1, at a connection of its own 1; its own name: Operation not supported on socket; holding 8192 to receive and 2048 to send
+connected to a number there is not: No such file or directory
+how 127.0.0.1 is reached: sent 36, answered in 56 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0x60, label 4, precedence 35, the destination's 4 and 35, by the interface 1, tried 0 more and made 0 more
+asked as the older kind: sent 36, answered in 40 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0, label 4, precedence 35, the destination's 4 and 35
+how ::1 is reached: sent 36, answered in 56 bytes: from ::1 (an address of 28 bytes), flags 0x60, label 0, precedence 50, the destination's 0 and 50, by the interface 1
+asked as the older kind: sent 36, answered in 40 bytes: from ::1 (an address of 28 bytes), flags 0, label 0, precedence 50, the destination's 0 and 50
+a kind of request there is not yet: sent Invalid argument
+of no kind: sent Invalid argument
+how no address is reached: sent Invalid argument
+and no address of the longer kind: sent Invalid argument
+about an address that says it is shorter than its kind: Invalid argument
+a request of 4 bytes: Invalid argument; about an address of another family: Invalid argument
+after a connection to 127.0.0.1: sent 36, answered in 56 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0x60, label 4, precedence 35, the destination's 4 and 35, by the interface 1, tried 1 more and made 2 more, and the least time one took is known: 1
+connected it has blocks of 2048 and is 0 long; with two answers waiting it is 96 long, and a kqueue says 96 to read, 2048 to write
+after one to no address: sent 36, answered in 56 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0x60, label 4, precedence 35, the destination's 4 and 35, by the interface 1, tried 1 more and made 2 more, and the least time one took is known: 1
+after one from a socket bound to 127.0.0.1: sent 36, answered in 56 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0x60, label 4, precedence 35, the destination's 4 and 35, by the interface 1, tried 0 more and made 2 more, and the least time one took is known: 1
+after one that was refused: sent 36, answered in 56 bytes: from 127.0.0.1 (an address of 16 bytes), flags 0x60, label 4, precedence 35, the destination's 4 and 35, by the interface 1, tried 1 more and made 0 more
+told to hold 300: 0, and holds 300one that is not connected received from: Socket is not connected; ; requests it takes with no answer received: 5, and then: Socket is not connected; 280 bytes wait, the first answer of 56; received into 20 bytes: 20; then 4 more, and then: Resource temporarily unavailable
