@@ -389,6 +389,7 @@ func (p *Process) created(t target) {
 	owner := Owner{p.uid, p.m.user.gid}
 	if statInRoot(t.root, filepath.Dir(t.rel), true, &dir) == nil {
 		owner.GID = p.m.owned(hostFileOf(&dir)).GID
+		p.inheritClass(&st, &dir)
 	}
 	p.m.own(hostFileOf(&st), owner)
 	p.inheritACL(t, &st)
@@ -816,6 +817,7 @@ func (p *Process) forgetting(t target) func() {
 			delete(p.m.sockets, id)
 			delete(p.m.said, id)
 			delete(p.m.flags, id)
+			delete(p.m.classes, id)
 			delete(p.m.acls, id)
 		}
 	}

@@ -1419,16 +1419,26 @@ func sysOpenat(p *Process, a []uint64) int64 {
 
 func sysGuardedOpen(p *Process, a []uint64) int64 { return p.doOpen(p.cstr(a[0]), a[3], a[4]) }
 
-// sysOpenDprotected (open_dprotected_np) opens a file with a data protection class, which only a
-// device with a passcode enforces: here it is an open. dyld of iOS 15 to 17.0 creates files this
-// way. Its arguments are the path, the flags, the class, flags of its own and the mode.
-func sysOpenDprotected(p *Process, a []uint64) int64 { return p.doOpen(p.cstr(a[0]), a[1], a[4]) }
+// sysOpenDprotected (open_dprotected_np) opens a file with a class of protection, which only a
+// device with a passcode enforces: here the class is kept (see openProtected). dyld of iOS 15
+// to 17.0 creates files this way. Its arguments are the path, the flags, the class, flags of
+// its own and the mode.
+func sysOpenDprotected(p *Process, a []uint64) int64 {
+	return p.openProtected(p.cstr(a[0]), a[1], a[2], a[3], a[4], a)
+}
+
+// sysOpenatDprotected (openat_dprotected_np) is the same from a directory's descriptor: the
+// descriptor, the path, the flags, the class, its flags, the mode, and a descriptor to
+// authenticate the file by, which is for the flag that is refused.
+func sysOpenatDprotected(p *Process, a []uint64) int64 {
+	return p.atPath(a[0], a[1], func(path string) int64 { return p.openProtected(path, a[2], a[3], a[4], a[5], a) })
+}
 
 // sysGuardedOpenDprotected (guarded_open_dprotected_np) is both: the path, the guard and its
 // flags, the open's flags, the class and its flags, and the mode. SQLite opens a database so
-// once it is told how its file is protected (F_GETPROTECTIONCLASS).
+// once it is told how its file is protected (F_GETPROTECTIONCLASS). The guard is not kept.
 func sysGuardedOpenDprotected(p *Process, a []uint64) int64 {
-	return p.doOpen(p.cstr(a[0]), a[3], a[6])
+	return p.openProtected(p.cstr(a[0]), a[3], a[4], a[5], a[6], a)
 }
 
 func sysGuardedClose(p *Process, a []uint64) int64 { return sysClose(p, a[:1]) }
@@ -2879,7 +2889,15 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.fcntlCaching(f, cmd, arg, a)
 	case 44: // F_RDADVISE
 		return p.readAdvise(f, arg, a)
-	case 63, 95, 96, 98, 101:
+	case 93: // F_OFD_SETLKWTIMEOUT
+		return p.setRangeTimed(f, arg, a)
+	case 63: // F_GETPROTECTIONCLASS
+		return p.getClass(f, a)
+	case 64: // F_SETPROTECTIONCLASS
+		return p.setClass(f, arg, a)
+	case 76: // F_SINGLE_WRITER
+		return p.singleWriter(f, arg, a)
+	case 95, 96, 98, 101:
 		return p.fcntlMeasured(f, cmd, arg, a)
 	default:
 		p.unimplemented(fmt.Sprintf("fcntl request %d", cmd), a)
@@ -2994,13 +3012,6 @@ func (p *Process) preallocate(f *fd, arg uint64, a []uint64) int64 {
 func (p *Process) fcntlMeasured(f *fd, cmd, arg uint64, a []uint64) int64 {
 	file := f.plain()
 	switch cmd {
-	case 63: // F_GETPROTECTIONCLASS: how it is protected. An iPhone's files have this class unless given another, as Apple documents, which was not measured.
-		switch {
-		case f.streams():
-			return -eBADF
-		case file || f.kind == dirFD:
-			return 3
-		}
 	case 95: // F_SETCONFINED: keeping it from being moved out
 		switch {
 		case arg != 0: // of a file, a directory and a pipe alike

@@ -172,5 +172,6 @@ sandboxext	tests/kernel/system	macos
 fsevents	tests/kernel/files	macos	--root
 renamex	tests/kernel/files	macos,ios
 renamelinks	tests/kernel/files	macos,ios
+filectl	tests/kernel/files	macos,ios
 accessids	tests/kernel/files	macos	--root
 codesigned	tests/kernel/system	macos

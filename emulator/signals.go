@@ -380,17 +380,6 @@ func sysBsdthreadCtl(p *Process, a []uint64) int64 {
 	return -eINVAL
 }
 
-// sysFsctl is fsctl(path, what, data, options): something asked of the file system a file is
-// on. Of nothing it is ENOENT, as measured; what is asked of a file that is there is not
-// answered here.
-func sysFsctl(p *Process, a []uint64) int64 {
-	if _, _, errno := p.describePath("fsctl", p.cstr(a[0]), a[3]&1 == 0); errno != 0 {
-		return errno
-	}
-	p.unimplemented("fsctl of a file that is there", a)
-	return -eNOSYS
-}
-
 // sysKdebugTypefilter is kdebug_typefilter(&address, &size), which maps the kernel's list of
 // what is being traced: with nowhere to say where it is EINVAL, as measured. The list itself
 // is not there: nothing is traced here, and the library does not ask for it then.

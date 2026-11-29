@@ -106,6 +106,7 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 		}
 	}
 	p.created(t2)
+	p.m.classes[copied] = p.m.classOfFile(id) // the original's, whatever the directory hands down, as measured
 	if flags&cloneNoOwnerCopy == 0 {
 		p.m.own(copied, p.m.owned(id))
 	}

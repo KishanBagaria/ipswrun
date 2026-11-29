@@ -129,6 +129,29 @@ func (p *Process) lockOwnerOf(f *fd, ofProcess bool) lockOwner {
 // is told so instead (EDEADLK), as measured of two, which the source looks for among
 // processes' locks only.
 func (p *Process) setRange(f *fd, arg uint64, wait, ofProcess bool, a []uint64) int64 {
+	return p.setRangeUntil(f, arg, wait, ofProcess, 0, a)
+}
+
+// setRangeTimed is F_OFD_SETLKWTIMEOUT: F_OFD_SETLKW that waits no longer than the time after
+// its flock, and is told ETIMEDOUT then, as measured; see lockTimeout for the times that are
+// no time. With nowhere to read what is asked from it is EFAULT, of a file, and EBADF of a pipe.
+func (p *Process) setRangeTimed(f *fd, arg uint64, a []uint64) int64 {
+	switch {
+	case f.streams():
+		return -eBADF
+	case arg == 0:
+		return -eFAULT
+	}
+	limit, ok := p.lockTimeout(arg)
+	if !ok {
+		p.unimplemented("fcntl request 93 with a time to wait that is partly below zero, or of more than 2^32 seconds", a)
+		return -eINVAL
+	}
+	return p.setRangeUntil(f, arg, true, false, limit, a)
+}
+
+// setRangeUntil is setRange that waits no longer than limit, if that is any time.
+func (p *Process) setRangeUntil(f *fd, arg uint64, wait, ofProcess bool, limit time.Duration, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
 	if errno != 0 {
 		return errno
@@ -147,7 +170,14 @@ func (p *Process) setRange(f *fd, arg uint64, wait, ofProcess bool, a []uint64) 
 			}
 			p.current.rangeWait = &rangeWait{id: id, owner: owner, from: from, to: to, write: kind == lockWrite}
 			m.queue(p.current.rangeWait, held.owner)
-			p.wait(waitRange, 0, time.Time{}, result{})
+			p.wait(waitRange, 0, p.after(limit), timedOut)
+			if t := p.current; limit > 0 { // it waits no more, and those put behind it look for themselves
+				t.expired = func() result {
+					t.rangeWait = nil
+					m.retryRanges()
+					return timedOut
+				}
+			}
 			return 0
 		}
 	}
