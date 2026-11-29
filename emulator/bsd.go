@@ -2003,11 +2003,25 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // process here has one, so, as measured of a user: of itself ESRCH, whatever version of the
 // answer it asks for; of another process, or of none there is, EPERM; with no word of whom
 // EFAULT. Which persona the caller has (request 4, which CoreFoundation's preferences ask) is
-// ESRCH too. Root is told ESRCH of any process, as logd asks of who writes to it. Every other
-// request stops.
+// ESRCH too. Root is told ESRCH of any process, as logd asks of who writes to it. What a persona
+// is by its number (request 5) is, as measured of a user on macOS 27.2.1: ESRCH of the numbers
+// that mean the caller's own (0 and -1), EPERM of any other, whatever else is asked with it, and
+// EFAULT with no number; of root it was not measured and stops. Every other request stops.
 func sysPersona(p *Process, a []uint64) int64 {
 	if a[0] == 4 { // which persona the caller itself has: none, as measured
 		return -eSRCH
+	}
+	if a[0] == 5 { // what a persona is, by its number: as measured of a user
+		switch {
+		case a[3] == 0:
+			return -eFAULT
+		case p.u32(a[3]) == 0 || p.u32(a[3]) == 0xFFFFFFFF: // the caller's own, which it has not
+			return -eSRCH
+		case p.uid != 0:
+			return -ePERM
+		}
+		p.unimplemented("persona request 5 by root of a persona by its number, which was not measured", a)
+		return -eNOSYS
 	}
 	if a[0] != 6 {
 		p.unimplemented(fmt.Sprintf("persona request %d", a[0]), a)

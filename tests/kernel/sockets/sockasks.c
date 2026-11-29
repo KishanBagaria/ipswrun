@@ -50,5 +50,9 @@ int main(void) {
 	  memset(info, 0, sizeof info); *(unsigned *)info = 2; id = 1; printf(" of launchd: %s;", e(syscall(494, 6, 0, info, &id, &idlen, 0)));
 	  id = 999999; printf(" of no process: %s;", e(syscall(494, 6, 0, info, &id, &idlen, 0)));
 	  id = getpid(); printf(" with nowhere to answer: %s; with no word of whom: %s\n", e(syscall(494, 6, 0, 0, &id, &idlen, 0)), e(syscall(494, 6, 0, info, 0, &idlen, 0))); }
+	{ unsigned char info[512]; static const unsigned ids[] = {0, 0xffffffff, 1, 501, 0x7fffffff}; unsigned id; size_t idlen = 1;
+	  printf("what a persona is, by its number:");
+	  for (int i = 0; i < 5; i++) { memset(info, 0, sizeof info); *(unsigned *)info = 2; id = ids[i]; printf(" of %#x: %s;", ids[i], e(syscall(494, 5, 0, info, &id, &idlen, 0))); }
+	  id = 501; printf(" with nowhere to answer: %s; with no number: %s\n", e(syscall(494, 5, 0, 0, &id, &idlen, 0)), e(syscall(494, 5, 0, info, 0, &idlen, 0))); }
 	return 0;
 }
