@@ -87,9 +87,12 @@ var trivial = map[string]int64{
 	"coalition_info": -eNOSYS,
 }
 
-// call runs a handler; touching unmapped guest memory yields onFault instead of ending the run.
+// call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
 func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
+	prev := p.checkProt
+	p.checkProt = true
 	defer func() {
+		p.checkProt = prev
 		if r := recover(); r != nil {
 			if _, ok := r.(fault); !ok {
 				panic(r)

@@ -44,16 +44,41 @@ func TestLocalSocketShutdownReadWrite(t *testing.T) {
 			return
 		}
 
-		// SHUT_RDWR shuts down remaining write side cleanly; a second SHUT_RDWR is ENOTCONN.
-		if got := sysShutdown(p, []uint64{3, 2}); got != 0 {
-			t.Errorf("shutdown(SHUT_RDWR) = %d, want 0", got)
+		// SHUT_RDWR when cantReceive is already set returns ENOTCONN and leaves send open (matching XNU soshutdownlock).
+		if got := sysShutdown(p, []uint64{3, 2}); got != -eNOTCONN {
+			t.Errorf("shutdown(SHUT_RDWR) after SHUT_RD = %d, want %d", got, -eNOTCONN)
+			return
+		}
+		if a.cantSend || b.cantReceive {
+			t.Errorf("failed SHUT_RDWR should not close send: a.cantSend=%v b.cantReceive=%v", a.cantSend, b.cantReceive)
+			return
+		}
+
+		// SHUT_WR after SHUT_RD succeeds and closes send.
+		if got := sysShutdown(p, []uint64{3, 1}); got != 0 {
+			t.Errorf("shutdown(SHUT_WR) after SHUT_RD = %d, want 0", got)
 			return
 		}
 		if !a.cantSend || !b.cantReceive {
-			t.Errorf("after SHUT_RDWR: a.cantSend=%v b.cantReceive=%v", a.cantSend, b.cantReceive)
+			t.Errorf("after SHUT_WR: a.cantSend=%v b.cantReceive=%v", a.cantSend, b.cantReceive)
 			return
 		}
-		if got := sysShutdown(p, []uint64{3, 2}); got != -eNOTCONN {
+
+		// Fresh pair: SHUT_RDWR closes both sides; a second SHUT_RDWR is ENOTCONN.
+		c := &socket{pair: &socketPair{id: 2}, sends: socketSize, takes: socketSize}
+		d := &socket{pair: c.pair, second: true, peer: c, sends: socketSize, takes: socketSize}
+		c.peer = d
+		p.fds[5] = &fd{kind: socketFD, sock: c, flags: 2, refs: 1}
+		p.fds[6] = &fd{kind: socketFD, sock: d, flags: 2, refs: 1}
+		if got := sysShutdown(p, []uint64{5, 2}); got != 0 {
+			t.Errorf("fresh shutdown(SHUT_RDWR) = %d, want 0", got)
+			return
+		}
+		if !c.cantReceive || !c.cantSend || !d.cantReceive {
+			t.Errorf("after fresh SHUT_RDWR: c=(%v,%v) d.cantReceive=%v", c.cantReceive, c.cantSend, d.cantReceive)
+			return
+		}
+		if got := sysShutdown(p, []uint64{5, 2}); got != -eNOTCONN {
 			t.Errorf("second shutdown(SHUT_RDWR) = %d, want %d", got, -eNOTCONN)
 			return
 		}
@@ -148,6 +173,40 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 		p.uid = 0
 		if rep, ok := (powerConnection{}).request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0 {
 			t.Errorf("kPMSleepWakeWatchdogEnable root = (%x, %v), want 0", rep.body, ok)
+			return
+		}
+	})
+}
+
+func TestSyscallEfaultOnProtectedMemory(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		roAddr, ok := p.alloc(pageSize, allocation{deny: denied(protRead), name: "ro-test"})
+		if !ok {
+			t.Errorf("alloc ro page failed")
+			return
+		}
+		noneAddr, ok := p.alloc(pageSize, allocation{deny: denied(0), name: "none-test"})
+		if !ok {
+			t.Errorf("alloc none page failed")
+			return
+		}
+		// Kernel write into PROT_READ via p.call must return -eFAULT.
+		if got := p.call(handler{2, sysGetentropy}, []uint64{roAddr, 4}, -eFAULT); got != -eFAULT {
+			t.Errorf("getentropy(PROT_READ) = %d, want %d", got, -eFAULT)
+			return
+		}
+		// Kernel read from PROT_NONE via p.call must return -eFAULT.
+		if got := p.call(handler{3, sysWrite}, []uint64{1, noneAddr, 4}, -eFAULT); got != -eFAULT {
+			t.Errorf("write(PROT_NONE) = %d, want %d", got, -eFAULT)
+			return
+		}
+		// Kernel read from PROT_READ succeeds (p.readInto allows PROT_READ).
+		if got := p.call(handler{1, func(p *Process, a []uint64) int64 {
+			_ = p.read(a[0], 4)
+			return 0
+		}}, []uint64{roAddr}, -eFAULT); got != 0 {
+			t.Errorf("kernel read(PROT_READ) = %d, want 0", got)
 			return
 		}
 	})

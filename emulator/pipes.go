@@ -324,7 +324,7 @@ func (m *Machine) streamChanged(id uint64) {
 				try = owner.tryWrite
 			}
 			op.trying = true
-			r, ok := try(op)
+			r, ok := owner.tryPipeOp(try, op)
 			if op.trying = false; ok {
 				t.pipeOp = nil
 				t.answer = &result{x0: uint64(max(r, -r)), carry: r < 0}
@@ -350,6 +350,23 @@ func (m *Machine) streamChanged(id uint64) {
 			}
 		}
 	}
+}
+
+// tryPipeOp runs a deferred pipe/socket operation with memory-protection checking enabled,
+// converting a fault on the waiter's buffer into EFAULT.
+func (p *Process) tryPipeOp(try func(*pipeOp) (int64, bool), op *pipeOp) (r int64, ok bool) {
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() {
+		p.checkProt = prev
+		if rec := recover(); rec != nil {
+			if _, isFault := rec.(fault); !isFault {
+				panic(rec)
+			}
+			r, ok = -eFAULT, true
+		}
+	}()
+	return try(op)
 }
 
 // pipeReady says whether a descriptor of a pipe can be read, or written, without waiting, as

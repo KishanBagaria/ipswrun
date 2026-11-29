@@ -349,6 +349,7 @@ type Process struct {
 	itimer                       intervalTimer   // the timer that sends it SIGALRM, if it set one
 	fault                        string
 	faultKind                    StopKind // of the stop that set fault, carried out of the hook it happened in
+	checkProt                    bool     // enforce region read/write protections in Process.read and Process.write during syscalls
 	resume                       bool
 
 	// Threads: see threads.go.
@@ -954,10 +955,29 @@ func (p *Process) hookGuard(after func()) {
 	}
 }
 
+const (
+	protRead  = 1
+	protWrite = 2
+)
+
 func (p *Process) ensure(addr, n uint64) {
+	p.ensureProt(addr, n, false)
+}
+
+func (p *Process) ensureProt(addr, n uint64, writing bool) {
 	for a := addr &^ (pageSize - 1); a < addr+max(n, 1); a += pageSize {
 		if !p.isMapped(a) && !p.materialize(a) {
 			panic(fault{fmt.Sprintf("kernel access to unmapped guest memory %#x", a)})
+		}
+		if p.checkProt {
+			if r := p.findRegion(a); r != nil {
+				if writing && r.deny&protWrite != 0 {
+					panic(fault{fmt.Sprintf("kernel write to read-only guest memory %#x", a)})
+				}
+				if !writing && r.deny&protRead != 0 {
+					panic(fault{fmt.Sprintf("kernel read of inaccessible guest memory %#x", a)})
+				}
+			}
 		}
 	}
 }
@@ -977,11 +997,14 @@ func (p *Process) read(addr, n uint64) []byte {
 
 // readInto fills dst with the guest memory at addr.
 func (p *Process) readInto(dst []byte, addr uint64) {
+	if len(dst) == 0 {
+		return
+	}
 	addr &= tbiMask
 	if n := uint64(len(dst)); n > vaLimit || addr+n > vaLimit {
 		panic(fault{fmt.Sprintf("kernel access to guest memory %#x+%#x", addr, n)})
 	}
-	p.ensure(addr, uint64(len(dst)))
+	p.ensureProt(addr, uint64(len(dst)), false)
 	if err := p.uc.memReadInto(addr, dst); err != nil {
 		panic(fault{fmt.Sprintf("kernel read of guest memory %#x: %v", addr, err)})
 	}
@@ -995,7 +1018,7 @@ func (p *Process) write(addr uint64, data []byte) {
 	if addr+uint64(len(data)) > vaLimit {
 		panic(fault{fmt.Sprintf("kernel access to guest memory %#x+%#x", addr, len(data))})
 	}
-	p.ensure(addr, uint64(len(data)))
+	p.ensureProt(addr, uint64(len(data)), true)
 	p.uc.memWrite(addr, data)
 }
 

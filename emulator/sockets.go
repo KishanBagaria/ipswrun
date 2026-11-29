@@ -777,10 +777,15 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		return -eNOTCONN
 	case a[1] > 2:
 		return -eINVAL
-	case a[1] == 0 && s.cantReceive, a[1] == sending && s.cantSend, a[1] == 2 && s.cantReceive && s.cantSend:
-		return -eNOTCONN
 	}
-	if a[1] == 0 || a[1] == 2 {
+	// Match XNU soshutdownlock: SHUT_RD / SHUT_RDWR checks and flushes receive first,
+	// then SHUT_WR / SHUT_RDWR checks and shuts down send. If either requested direction
+	// was already shut down, return ENOTCONN (after flushing receive in the SHUT_RDWR case
+	// where only send was already shut down, as measured on macOS 27.2.1).
+	if a[1] != sending {
+		if s.cantReceive {
+			return -eNOTCONN
+		}
 		s.data = nil
 		for _, r := range s.rights {
 			for _, rf := range r.files {
@@ -791,7 +796,13 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		s.cantReceive = true
 		s.tell(true, false)
 	}
-	if a[1] == sending || a[1] == 2 {
+	if a[1] != 0 {
+		if s.cantSend {
+			if a[1] == 2 {
+				p.socketChanged(s)
+			}
+			return -eNOTCONN
+		}
 		s.cantSend, s.peer.cantReceive = true, true
 		s.tell(false, true)
 		s.peer.tell(true, false)

@@ -1615,7 +1615,9 @@ func sysRead(p *Process, a []uint64) int64 {
 		if data, errno = p.pread(f, uint64(max(f.pos, 0)), a[2]); errno != 0 {
 			return errno
 		}
+		p.write(a[1], data)
 		f.pos += int64(len(data))
+		return int64(len(data))
 	}
 	p.write(a[1], data)
 	return int64(len(data))
