@@ -550,12 +550,8 @@ func sysExecve(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	if len(p.threads) > 1 && slices.ContainsFunc(p.threads, func(t *thread) bool { return t != p.current && t.state != dead }) {
-		// A Mac's kernel refuses a process with other threads, in some cases, and ends them
-		// in others.
-		p.unimplemented("execve by a process with more than one thread", a)
-		return -eNOTSUP
-	}
+	// Its other threads end with the program they were of, whatever they were doing and
+	// whichever thread asks, as measured (tests/kernel/proc/threadexec.c).
 	env, t := p.strings(a[2]), p.current
 	p.m.deferred = append(p.m.deferred, func() {
 		if errno := p.exec(abs, image, argv, env); errno != 0 {

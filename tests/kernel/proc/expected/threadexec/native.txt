@@ -1,0 +1,12 @@
+  the program it became, with a thread that computes
+a thread that computes: ended with 7
+  the program it became, with a thread that sleeps again and again
+a thread that sleeps again and again: ended with 7
+  the program it became, with a thread that waits for a lock the first holds
+a thread that waits for a lock the first holds: ended with 7
+  the program it became, with a thread that waits to read a pipe
+a thread that waits to read a pipe: ended with 7
+  the program it became, with a thread that waits for a signal
+a thread that waits for a signal: ended with 7
+  the program it became, with all five, and asked by a sixth while the first waits for it to end
+all five and a sixth that asks: ended with 7

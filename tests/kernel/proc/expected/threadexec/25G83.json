@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "  the program it became, with a thread that computes\na thread that computes: ended with 7\n  the program it became, with a thread that sleeps again and again\na thread that sleeps again and again: ended with 7\n  the program it became, with a thread that waits for a lock the first holds\na thread that waits for a lock the first holds: ended with 7\n  the program it became, with a thread that waits to read a pipe\na thread that waits to read a pipe: ended with 7\n  the program it became, with a thread that waits for a signal\na thread that waits for a signal: ended with 7\n  the program it became, with all five, and asked by a sixth while the first waits for it to end\nall five and a sixth that asks: ended with 7\n",
+  "version": "26.6.2"
+}
