@@ -822,7 +822,9 @@ var getTaskAllow = regexp.MustCompile(`get-task-allow</key>\s*<true/>`)
 // Of one of the system's own: that it is, that it is restricted and under the hardened runtime
 // whether or not it was signed for it, and that pages that are not valid are not loaded. Those
 // are the bits all 1,001 programs of /bin, /usr/bin, /usr/sbin and /usr/libexec had, each
-// started and asked of. The rest differ from one to the next by rules that are AMFI's and in no
+// started and asked of. One of the system's own is what its signature says is of the platform, or
+// what Apple signed as its own with no word of that, for no team (tbtdiagnose, assetutil, cryptexd
+// and a few more, which a Mac says the same of: its list of the system's programs has them). The rest differ from one to the next by rules that are AMFI's and in no
 // source (enforcement and library validation, which the shells and interpreters lack; validated
 // entitlements; the entitlements that are flags; a bit launchd's daemons have), and are left out.
 //
@@ -844,7 +846,7 @@ func (p *Process) signatureStatus() (uint32, bool) {
 		return 0, false
 	}
 	flags := uint32(signed | trustedHelpers | kill | valid)
-	if p.platform {
+	if p.platform || p.signedFlags&adhoc == 0 && p.team == "" {
 		return flags | platformBinary | runtime | restrict | hard, true
 	}
 	for _, own := range []string{"com.apple.rootless.install", "com.apple.private.rootless.datavault.controller", "com.apple.rootless.restricted-nvram-variables"} {

@@ -107,12 +107,11 @@ Not known to hold on an iPhone: the rule for zeros and the device's name (the fi
 
 Every Mach-O executable directly in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` and `/usr/libexec` of macOS 27.2.1 (26B131), 1,293 of them, was run once with no arguments under `--missing` and a 60-second limit, each in a home of its own, on the Hypervisor.framework backend (commit `2c26665`). With no arguments most only start up, or print their usage, so this counts what a program needs to start, not to do its work. The 279 that asked for something not there, ended other than by their own doing, or ran long were run again on Unicorn: 276 ended the same way and asked for the same things, and the other three differed in nothing that is a call. iOS 27.2.1 (`iPhone15,2`) is [below](#ios-2721-iphone152).
 
-1,207 made no call that was not implemented, and 86 at least one, of 75 kinds. By how many programs ask, less what has been built since (launchd's old check-in, message 1073741924, which syslogd, nfsd and odproxyd asked):
+1,207 made no call that was not implemented, and 86 at least one, of 75 kinds. By how many programs ask, less what has been built since (the status of the signature of six of Apple's own tools whose signatures do not say they are of the platform, which a Mac takes them to be; launchd's old check-in, message 1073741924, which syslogd, nfsd and odproxyd asked):
 
 | Programs | What is not there | What it is |
 | --- | --- | --- |
 | 8 | the properties of the registry's root | the kext tools, `say` and coreaudiod |
-| 6 | `csops` asked the status of a signature of a kind that was not measured | assetutil, layerutil, tbtdiagnose, update_dyld_shared_cache, aidearlyboot and one more |
 | 5 each | launchd's routines in messages 1073742624 and 1073742224 | not looked into |
 | 4 each | launchd's message 1073742028; an `ioctl` of a UDP socket that is not one of an interface's (tcpdump, bootpd, rpcsvchost, snmpd); `persona` request 5 | |
 | 3 each | `necp_client_action`; `memorystatus_control` command 14; the properties of the registry's `memory-map` | |
