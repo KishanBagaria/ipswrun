@@ -558,8 +558,10 @@ func (p *Process) trySend(op *pipeOp) (int64, bool) {
 			return 0, false
 		}
 		n := min(space, len(op.data))
-		s.peer.data = append(s.peer.data, op.data[:n]...)
-		s.peer.tell(true, false)
+		if !s.peer.cantReceive {
+			s.peer.data = append(s.peer.data, op.data[:n]...)
+			s.peer.tell(true, false)
+		}
 		op.data, op.done = op.data[n:], op.done+int64(n)
 		p.socketChanged(s)
 		if s.cantSend { // whoever that woke has closed the other
@@ -775,17 +777,25 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		return -eNOTCONN
 	case a[1] > 2:
 		return -eINVAL
-	case a[1] == sending && s.cantSend, a[1] != sending && s.cantReceive:
+	case a[1] == 0 && s.cantReceive, a[1] == sending && s.cantSend, a[1] == 2 && s.cantReceive && s.cantSend:
 		return -eNOTCONN
-	case a[1] != sending:
-		// What is sent to a socket that receives no more is taken and lost, on a Mac, and how
-		// much of it before a sender waits for good was not measured.
-		p.unimplemented("shutdown of a socket's receiving", a)
-		return -eNOSYS
 	}
-	s.cantSend, s.peer.cantReceive = true, true
-	s.tell(false, true)
-	s.peer.tell(true, false)
+	if a[1] == 0 || a[1] == 2 {
+		s.data = nil
+		for _, r := range s.rights {
+			for _, rf := range r.files {
+				p.dropFD(rf)
+			}
+		}
+		s.rights = nil
+		s.cantReceive = true
+		s.tell(true, false)
+	}
+	if a[1] == sending || a[1] == 2 {
+		s.cantSend, s.peer.cantReceive = true, true
+		s.tell(false, true)
+		s.peer.tell(true, false)
+	}
 	p.socketChanged(s)
 	return 0
 }
@@ -1049,6 +1059,9 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 	case f.sock.control != nil:
 		return p.controlPeer(f.sock, a)
 	case f.sock.udp != nil && f.sock.udp.connected:
+		if f.sock.udp.distant != nil {
+			return p.socketName(a, f.sock.udp.distant)
+		}
 		return p.socketName(a, f.sock.udp.address(f.sock.udp.far, false, f.sock.udp.farOlder))
 	case f.sock.udp != nil: // as measured
 		return -eNOTCONN

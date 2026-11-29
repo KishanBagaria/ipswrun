@@ -16,6 +16,7 @@ type udpDatagram struct {
 	data  []byte
 	port  uint16
 	older bool
+	from  []byte // exact Darwin sockaddr for datagrams received from beyond the machine
 	// What comes beside it for a recvmsg (see udpBeside): made as it arrives, by what the
 	// socket asks for then; when it came is left out again if the socket asks for that no
 	// longer when it is received, as measured.
@@ -47,6 +48,9 @@ type udp struct {
 	// is kept too, and nothing waits to send).
 	sends, takes uint32
 	gives        [2]time.Duration
+	// For sockets that send or connect beyond the machine under --network (see udp_outbound.go).
+	host           *outboundUDP
+	local, distant []byte
 }
 
 // What one says it holds as it is made, the most either can be set to, and the longest
@@ -129,6 +133,9 @@ func (u *udp) address(port uint16, any, older bool) []byte {
 // by sending is at every address; a connected one is at this machine's, by the domain it is
 // connected in, and at every address again once it is connected no more.
 func (u *udp) name() []byte {
+	if u.local != nil {
+		return u.local
+	}
 	if u.port == 0 {
 		return u.address(0, true, false)
 	}
@@ -429,12 +436,18 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		// Connected no more, and at every address from then on, whatever it was bound to;
 		// what had gone wrong is still to be said: as measured.
 		if u.connected {
-			u.connected, u.any, u.mapped = false, true, false
+			u.connected, u.any, u.mapped, u.distant = false, true, false, nil
 		}
 		return -eAFNOSUPPORT
 	case a[2] == want && p.read(a[1], 2)[1] == 0:
 		p.udpStops(s, "connect with an address of no family, of one of the newer domain that is connected", a)
 		return -eNOSYS
+	}
+	if p.m.cfg.Network && a[2] == want {
+		_, where, family := p.udpWhere(u, a[1], a[2])
+		if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
+			return p.udpOutboundConnect(s, a[1], a[2])
+		}
 	}
 	port, older, errno, stopped := p.udpTo(s, a[1], a[2], "connect")
 	switch {
@@ -493,6 +506,21 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 	case u.six && len(data) > udpSends:
 		p.udpStops(s, "a datagram of more than 9216 bytes by the newer domain", nil)
 		return -eNOSYS
+	}
+	if addr == 0 && u.host != nil && u.connected {
+		return p.udpOutboundSend(s, data, 0, 0)
+	}
+	if addr != 0 && p.m.cfg.Network {
+		want := uint64(16)
+		if u.six {
+			want = 28
+		}
+		if size == want {
+			_, where, family := p.udpWhere(u, addr, size)
+			if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
+				return p.udpOutboundSend(s, data, addr, size)
+			}
+		}
 	}
 	port, older := u.far, u.farOlder
 	if addr != 0 {
@@ -652,9 +680,12 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 		u.waiting = u.waiting[1:]
 		p.socketChanged(s)
 	}
-	from := u.address(d.port, false, d.older)
-	if u.six && u.mapped { // one bound or connected by the older domain is told in the older's way: as measured
-		from = tcpName(false, d.port)
+	from := d.from
+	if from == nil {
+		from = u.address(d.port, false, d.older)
+		if u.six && u.mapped { // one bound or connected by the older domain is told in the older's way: as measured
+			from = tcpName(false, d.port)
+		}
 	}
 	switch {
 	case op.message != 0:
@@ -954,6 +985,10 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 // is gone.
 func (p *Process) udpClosed(s *socket) {
 	u := s.udp
+	if u.host != nil {
+		u.host.close()
+		u.host = nil
+	}
 	held := p.m.udpPorts[u.port]
 	for i, other := range held {
 		if other == s {

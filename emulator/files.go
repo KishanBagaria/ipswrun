@@ -1328,6 +1328,8 @@ func sysFsync(p *Process, a []uint64) int64 {
 			return hostErrno(err)
 		}
 		return 0
+	case f.kind == ttyFD: // as measured on macOS 27.2.1
+		return 0
 	case f.shared == nil && f.path != "":
 		return 0
 	case f.noFile(): // as measured

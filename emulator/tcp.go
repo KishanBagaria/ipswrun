@@ -1516,6 +1516,8 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 		return []byte{}, true
 	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO, as measured on macOS 27.2.1
 		return tcpInfoBytes(t), true
+	case a[1] == levelTCP && a[2] == 0x106: // TCP_CONNECTION_INFO (112 bytes), as measured on macOS 27.2.1
+		return tcpInfoBytes(t)[:112], true
 	}
 	return nil, false
 }
@@ -1650,7 +1652,7 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
 		_ = p.read(a[3], a[4])
 		return 0
-	case a[4] == 4 && a[1] == levelSocket && a[2] == 0x20000 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK, as measured on macOS 27.2.1
+	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_RECV_ANYIF / 0x1137, as measured on macOS 27.2.1
 		_ = p.u32(a[3])
 		return 0
 	case a[4] != 4, t.state == tcpRefused, t.state == tcpDropped:

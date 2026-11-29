@@ -78,6 +78,7 @@ type Machine struct {
 	passSeen            uint64                   // and how many of those pass was found after
 	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
 	flags               map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
+	purgeable           map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
 	classes             map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
 	acls                map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
 	resolver            uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
@@ -101,7 +102,8 @@ type Machine struct {
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
-	hosts map[*outbound]bool
+	hosts    map[*outbound]bool
+	udpHosts map[*outboundUDP]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
 	// terminal (see hosttty.go).
 	hostTTY   *hostTTY

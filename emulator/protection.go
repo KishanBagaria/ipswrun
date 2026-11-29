@@ -376,10 +376,31 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		}
 		p.write(data+8, le32(actual))
 		return 0
+	case 0xc0084a44: // APFSIOC_MARK_PURGEABLE (_IOWR('J', 68, uint64_t)), as measured on macOS 27.2.1
+		if data == 0 {
+			return -eFAULT
+		}
+		file, errno := id()
+		if errno != 0 {
+			return errno
+		}
+		if p.uid != 0 && p.m.owned(file).UID != p.uid {
+			return -eACCES
+		}
+		const purgeableNoChange = 0x400000000 // APFS_PURGEABLE_NOCHANGE
+		req := p.u64(data)
+		if p.m.purgeable == nil {
+			p.m.purgeable = map[hostFile]uint64{}
+		}
+		if req&purgeableNoChange == 0 {
+			p.m.purgeable[file] = req
+		}
+		p.write(data, le64(p.m.purgeable[file]))
+		return 0
 	}
 	// Measured and not built, for what they change was not found: APFS's own requests 2
-	// (0x80084a02, of a directory), 44 (0x80044a2c) and 68 (0xc0084a44), each of which a Mac
-	// answers 0 for a user's own file.
+	// (0x80084a02, of a directory) and 44 (0x80044a2c), each of which a Mac answers 0 for a
+	// user's own file.
 	p.unimplemented(fmt.Sprintf("fsctl request %#x of a file that is there", cmd), a)
 	return -eNOSYS
 }
