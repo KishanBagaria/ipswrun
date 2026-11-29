@@ -330,12 +330,13 @@ type Process struct {
 	// been told by wait4, and that SIGCONT was sent it and its parent not told.
 	stopped, stopTold, continued bool
 	stopSignal                   uint64
-	pastEnd                      bool // the fault being taken is of a page past the end of a mapped file
-	controlt                     bool // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
-	detached                     bool // it had launchd move it to the background's session (see routineSession)
-	demanded                     bool // launchd started it when a service of its was first looked up (see onDemand)
-	plist                        *Job // what its launchd plist says of it, of a job started from one
-	systemSession                bool // launchd started it in the System session rather than a user's (see routineUserSessions)
+	pastEnd                      bool            // the fault being taken is of a page past the end of a mapped file
+	controlt                     bool            // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
+	detached                     bool            // it had launchd move it to the background's session (see routineSession)
+	demanded                     bool            // launchd started it when a service of its was first looked up (see onDemand)
+	plist                        *Job            // what its launchd plist says of it, of a job started from one
+	bootstrapNames               map[string]bool // the names it gave ports of its own with launchd (bootstrap_register)
+	systemSession                bool            // launchd started it in the System session rather than a user's (see routineUserSessions)
 	exitCode                     int
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte
 	endSignal                    int             // the signal that ended it, if one did (see signals.go)

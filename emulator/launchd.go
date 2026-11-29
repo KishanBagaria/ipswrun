@@ -39,6 +39,10 @@ const (
 	routineCheckIn      = 805
 	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
 	routineOldCheckIn   = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
+	routineRegister     = 204 // bootstrap_register: a process gives a port of its own a name
+	routineEventSet     = 400 // xpc_set_event: an event of a stream, set or taken away
+	routineManaged      = 845 // in no source; asked by otherbsd and smd as they start
+	routineNames        = 809 // in no source; asked with the labels of jobs
 	routineEventCopy    = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
 	routineEventStream  = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
 	routineEventPoll    = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
@@ -74,9 +78,18 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	if !ok {
 		return false
 	}
+	if len(payload) == 0 && msg.bits&bitsComplex != 0 {
+		// An object too long for the message is in memory the message points at (libxpc does
+		// so from 16 KB): one descriptor of memory, {where, how, how long}, and nothing after.
+		descriptors(raw, func(at int, kind byte) {
+			if kind == 1 && len(raw) >= at+16 {
+				payload = p.read(le.Uint64(raw[at:]), uint64(le.Uint32(raw[at+12:])))
+			}
+		})
+	}
 	request, err := xpcDecode(payload, ports)
 	if err != nil {
-		p.note("  to launchd: %v", err)
+		p.note("  to launchd: %v (message %d, % x)", err, msg.id, payload[:min(len(payload), 64)])
 		return false
 	}
 	routine := uint64(msg.id & 0xFFFF)
@@ -160,6 +173,35 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
+	case routine == routineRegister && request.uint("type") == 7 && request.uint("handle") == 0 && request.string("name") != "" && request.uint("flags") <= 1:
+		// bootstrap_register, a port of the process's own given a name: as measured on macOS
+		// 27.2 (in a virtual machine, of a user's program, of root's and of a daemon alike),
+		// launchd takes it, whatever the name, one a service of the system's has too, and says
+		// so with nothing; a second time by the same name it says the service is there (1103).
+		// The process that then looks the name up is told there is none (1102), which is what
+		// a lookup of a name nobody provides says here; whether another process finds it was
+		// not measured, and none does.
+		if p.bootstrapNames[request.string("name")] {
+			reply.set("error", int64(1103))
+		} else {
+			if p.bootstrapNames == nil {
+				p.bootstrapNames = map[string]bool{}
+			}
+			p.bootstrapNames[request.string("name")] = true
+		}
+	case routine == routineEventSet && !m.job(p) && p.plist == nil:
+		// xpc_set_event by a process launchd did not start, with an event or with none: it has
+		// no streams (113), as measured there of a user's program and of root's. A daemon is
+		// given a token for the event, and is not answered here.
+		reply.set("error", int64(113))
+	case routine == routineManaged && request.uint("type") == 7 && request.uint("handle") == 0:
+		// What launchd is asked by routine 845 of the caller's own domain, which is in no
+		// source: 144, as measured there of all three.
+		reply.set("error", int64(144))
+	case routine == routineNames && request.uint("type") == 6 && request.uint("handle") == 0:
+		// Routine 809, {names: the labels of jobs}, of launchd's sixth kind of domain: answered
+		// with nothing, as measured there of all three, for a label there is and for one there
+		// is not.
 	case routine == routineEventCopy && !p.demanded:
 		// A process launchd did not start asks for the event of a name in a stream
 		// (xpc_copy_event, which a daemon does of the events its plist would give it): launchd
