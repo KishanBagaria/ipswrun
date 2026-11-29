@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "com.apple.bg.system.task: no event\ncom.apple.notifyd.matching: no event\ncom.apple.iokit.matching: no event\na.stream.there.is.not: no event\n",
+  "version": "26.0"
+}

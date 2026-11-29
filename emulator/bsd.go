@@ -1874,7 +1874,8 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // process here has one, so, as measured of a user: of itself ESRCH, whatever version of the
 // answer it asks for; of another process, or of none there is, EPERM; with no word of whom
 // EFAULT. Which persona the caller has (request 4, which CoreFoundation's preferences ask) is
-// ESRCH too. Of root asking about another, and every other request, it stops.
+// ESRCH too. Root is told ESRCH of any process, as logd asks of who writes to it. Every other
+// request stops.
 func sysPersona(p *Process, a []uint64) int64 {
 	if a[0] == 4 { // which persona the caller itself has: none, as measured
 		return -eSRCH
@@ -1889,8 +1890,7 @@ func sysPersona(p *Process, a []uint64) int64 {
 	case p.uid != 0:
 		return -ePERM
 	}
-	p.unimplemented("persona of another process, asked by root", a)
-	return -eNOSYS
+	return -eSRCH // root may ask of any, and none has one: as measured in a virtual machine, of launchd, of its parent and of no process
 }
 
 // zeroPages is madvise(MADV_ZERO): the pages are zeroed, which is not advice: malloc counts on it

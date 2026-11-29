@@ -33,6 +33,7 @@ const (
 	routineLookUpLegacy = 804 // the same question, as bootstrap_look_up asks it
 	routineCheckIn      = 805
 	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
+	routineEventCopy    = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
 	routineEventStream  = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
 	routineEventPoll    = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
 	routineJobValue     = 301 // a process asking for one of the values launchd keeps about its job, by number
@@ -147,6 +148,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.detached = true
 			reply.set("exc-port", xpcPort{xpcSend, p.sendRight(m.exceptions)})
 		}
+	case routine == routineEventCopy && !p.demanded:
+		// A process launchd did not start asks for the event of a name in a stream
+		// (xpc_copy_event, which a daemon does of the events its plist would give it): launchd
+		// has none for it and says 113, as measured of a plain process on macOS 27.2.1, which
+		// libxpc takes as no event. Of a daemon started from its plist, whose events are in it,
+		// it is not answered.
+		reply.set("error", int64(113))
 	case routine == routineUserSessions:
 		// As in launchd's own code: macOS refuses (ENOTSUP), and iOS 16 and later say user
 		// sessions are on with the foreground user's uid and the caller's session's uid (0 for

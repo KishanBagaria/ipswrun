@@ -38,6 +38,7 @@ accessfor	tests/kernel/files	macos,ios
 acls	tests/kernel/files	macos,ios
 boot	tests/kernel/system	macos,ios
 kernelnames	tests/kernel/system	macos,ios
+eventcopy	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios
 clofork	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios

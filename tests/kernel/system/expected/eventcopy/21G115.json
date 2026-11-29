@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "com.apple.bg.system.task: no event\ncom.apple.notifyd.matching: no event\ncom.apple.iokit.matching: no event\na.stream.there.is.not: no event\n",
+  "version": "12.6"
+}
