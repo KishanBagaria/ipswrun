@@ -627,6 +627,14 @@ func (p *Process) takeSignals() {
 // runHandler puts what the thread was doing on its stack, with what the handler is told, and
 // sends the thread to the trampoline that calls the handler.
 func (p *Process) runHandler(s pendingSignal) {
+	if p.uc.nativeMMU() {
+		vmDo(func() { p.runHandlerLocked(s) })
+		return
+	}
+	p.runHandlerLocked(s)
+}
+
+func (p *Process) runHandlerLocked(s pendingSignal) {
 	t, act := p.current, p.sigactions[s.sig]
 	sp, pc, wasOnStack := p.uc.reg(regSP), p.uc.reg(regPC), t.onstack
 	interrupted := t.sigmask

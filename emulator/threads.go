@@ -235,19 +235,26 @@ func (p *Process) charge() {
 // switchTo gives a thread of the process the engine: the registers of the one that had it are
 // put away, unless they are still its own, and the answer the thread was waiting for is delivered.
 func (p *Process) switchTo(t *thread) {
-	if p.m.turnOf != t {
-		p.m.turnOf, p.m.turnSince = t, p.m.clock.now()
-	}
-	p.charge()
-	if cur := p.current; t != cur || t.relaunched {
-		if t != cur && cur.state != dead && !cur.relaunched {
-			p.uc.save(cur.ctx)
+	run := func() {
+		if p.m.turnOf != t {
+			p.m.turnOf, p.m.turnSince = t, p.m.clock.now()
 		}
-		p.uc.restore(t.ctx)
-		p.current, t.relaunched = t, false
+		p.charge()
+		if cur := p.current; t != cur || t.relaunched {
+			if t != cur && cur.state != dead && !cur.relaunched {
+				p.uc.save(cur.ctx)
+			}
+			p.uc.restore(t.ctx)
+			p.current, t.relaunched = t, false
+		}
+		p.deliver()
+		p.takeSignals()
 	}
-	p.deliver()
-	p.takeSignals()
+	if p.uc.nativeMMU() {
+		vmDo(run)
+	} else {
+		run()
+	}
 }
 
 // threadList describes every thread that has not ended, one per line.

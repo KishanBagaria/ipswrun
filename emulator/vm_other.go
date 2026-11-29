@@ -12,4 +12,6 @@ func newVMEngine(hooks) (engine, error) {
 	return nil, vmSetup()
 }
 
+func vmDo(fn func()) { fn() }
+
 func vmReport() {}

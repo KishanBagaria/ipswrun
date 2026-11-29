@@ -6,6 +6,7 @@ package emulator
 #cgo LDFLAGS: -lrt
 #include "kvm_linux_arm64.h"
 #include <errno.h>
+#include <pthread.h>
 */
 import "C"
 
@@ -14,11 +15,9 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/unix"
 )
 
-func currentThreadID() uint64 { return uint64(unix.Gettid()) }
+func currentThreadID() uint64 { return uint64(C.pthread_self()) }
 
 type kvmBackend struct {
 	kvm        *C.ipswrun_kvm

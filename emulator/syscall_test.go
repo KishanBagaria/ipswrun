@@ -152,16 +152,24 @@ const (
 	carryFlag = 1 << 29
 )
 
-// newProcess is a process with no program: enough to make system calls from. It skips the test
-// unless ipswrun has already fetched its libunicorn (ipswrun --setup); tests do not download.
+// newProcess is a process with no program: enough to make system calls from. When the selected
+// backend is Unicorn, it skips the test unless ipswrun has already fetched its libunicorn
+// (ipswrun --setup); tests do not download.
 func newProcess(t *testing.T) *Process {
-	base, err := os.UserCacheDir()
+	var unicorn string
+	be, err := ResolveBackend(BackendAuto)
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
-	unicorn := unicornPath(filepath.Join(base, "ipswrun"))
-	if library, err := os.ReadFile(unicorn); err != nil || sha256Hex(library) != unicornBuilds[runtime.GOOS+"/"+runtime.GOARCH].librarySHA256 {
-		t.Skip("no verified libunicorn in the user cache directory; run ipswrun --setup")
+	if be == BackendUnicorn {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			t.Skip(err)
+		}
+		unicorn = unicornPath(filepath.Join(base, "ipswrun"))
+		if library, err := os.ReadFile(unicorn); err != nil || sha256Hex(library) != unicornBuilds[runtime.GOOS+"/"+runtime.GOARCH].librarySHA256 {
+			t.Skip("no verified libunicorn in the user cache directory; run ipswrun --setup")
+		}
 	}
 	exe := filepath.Join(t.TempDir(), "guest")
 	if err := os.WriteFile(exe, []byte("not run"), 0o666); err != nil {
