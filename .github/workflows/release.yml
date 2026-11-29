@@ -30,6 +30,9 @@ jobs:
         run: |
           test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
           go build -trimpath -ldflags="-s -w" -o ipswrun ./cmd/ipswrun
+          if [ "$(go env GOOS)" = darwin ]; then
+            codesign --force --sign - --entitlements hypervisor.entitlements ipswrun
+          fi
           tar -czf "ipswrun-$TARGET.tar.gz" ipswrun LICENSE.md
       - uses: actions/upload-artifact@v4
         with:
