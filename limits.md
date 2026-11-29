@@ -136,7 +136,7 @@ Every Mach-O executable directly in `/bin` (2), `/sbin` (7), `/usr/bin` (30), `/
 | 12 | sandbox check of the caller's own pid with filter type `0x22`, flags `0x1` | called by `libMobileGestalt.dylib` (absent from the macOS survey) |
 | 10 each | `fcntl` request 64 (`F_SETPROTECTIONCLASS`) and 93 (`F_OFD_SETLKWTIMEOUT`) | iOS Data Protection class assignment and timed OFD file locks |
 | 9 | launchd's routine in message 1073742624 | not looked into |
-| 8 | sandbox profile by name, blocked because `rangefs` sees two kernelcaches (`kernelcache.release.iphone15`, `kernelcache.research.iphone15`) | `afcd`, `coredatad`, `ftp-proxy`, `nesessionmanager`, `networkserviceproxy` and three more (two of which then also hit unknown named profile) |
+| 8 | a sandbox profile by name: the kernel's collection of profiles is not found in this kernelcache by its shape (the kernelcache is now the device's own; the image also has one for security research, which was in the way) | `afcd`, `coredatad`, `ftp-proxy`, `nesessionmanager`, `networkserviceproxy` and three more (two of which then also ask to put on a profile by a name the kernel has none for) |
 | 7 each | the properties of the registry's `memory-map`; `necp_client_action` | |
 | 6 each | thread request 3616; launchd's message 1073742224 | |
 | 5 | `__mac_syscall` AMFI 102 | `appleaccountd`, `duetexpertd`, `pcapd`, `riskdatad`, `royacaptured` (all five then `abort_with_payload` on `AICMR_MATCH` assertion failure) |

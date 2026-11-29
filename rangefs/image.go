@@ -222,7 +222,11 @@ func (m *Image) firmwareMember(key, what string) (*zip.File, error) {
 	var name string
 	for _, identity := range identities {
 		p := identity.Manifest[key].Info.Path
-		if strings.Contains(identity.Info.Variant, "Recovery") || p == "" {
+		// A restore image has a kernel and the rest for more than one way of installing: what a
+		// device is recovered with, and from iOS 16 or so a variant for security research
+		// ("Research Customer Erase Install"), whose kernel is another. A device as sold runs
+		// neither.
+		if strings.Contains(identity.Info.Variant, "Recovery") || strings.Contains(identity.Info.Variant, "Research") || p == "" {
 			continue
 		}
 		if name != "" && name != p {
