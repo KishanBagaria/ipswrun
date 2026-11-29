@@ -15,6 +15,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -370,6 +371,176 @@ static void further(void) {
 	printf("; to an address of no family: %s, the connection %u", said(r2), which);
 	printf("; a stream of a protocol that is no stream's: %s; of one there is not: %s\n", said(socket(AF_INET, SOCK_STREAM, IPPROTO_UDP)), said(socket(AF_INET, SOCK_STREAM, 256)));
 	close(fresh), close(s), close(got), close(lis);
+}
+
+static double clock_now(void) {
+	struct timeval t;
+	gettimeofday(&t, NULL);
+	return t.tv_sec + t.tv_usec / 1e6;
+}
+
+// third is an end that receives no more by its own word, a close told to linger, sends and
+// receives that wait no longer than they were told, and a few options more.
+static void third(void) {
+	char buf[64];
+	struct sockaddr_in a;
+	struct stat st;
+	int s, got, v;
+	int lis = socket(AF_INET, SOCK_STREAM, 0);
+	a = here(0);
+	bind(lis, (struct sockaddr *)&a, sizeof a);
+	listen(lis, 4);
+	int port = port_of(lis);
+
+	connection_to(lis, port, &s, &got);
+	write(got, "abc", 3);
+	arrived(s);
+	v = -1;
+	printf("an end with 3 unread says it receives no more: %s", said(shutdown(s, SHUT_RD)));
+	ioctl(s, FIONREAD, &v);
+	fstat(s, &st);
+	printf("; %d wait; poll %s; a read: %s; again: %s; mode %o; whom it is connected to: %s; the other: poll %s", v, polled(s), num(read(s, buf, sizeof buf)), said(shutdown(s, SHUT_RD)), st.st_mode, whose(s, 1, port), polled(got));
+	printf("; the other writes: %s", num(write(got, "hello", 5)));
+	dropped(got);
+	printf("; and then: its error %d, poll %s, a write: %s; the first: %d wait, a read: %s, a write: %s\n", wrong(got), polled(got), num(write(got, "x", 1)), (ioctl(s, FIONREAD, &v), v), num(read(s, buf, sizeof buf)), num(write(s, "y", 1)));
+	close(s), close(got);
+
+	connection_to(lis, port, &s, &got);
+	printf("an end says it neither receives nor sends more: %s", said(shutdown(s, SHUT_RDWR)));
+	fstat(s, &st);
+	printf("; poll %s; a read: %s; a write: %s; mode %o; whom it is connected to: %s; again: %s; to send no more: %s", polled(s), num(read(s, buf, sizeof buf)), num(write(s, "x", 1)), st.st_mode, whose(s, 1, port), said(shutdown(s, SHUT_RDWR)), said(shutdown(s, SHUT_WR)));
+	arrived(got);
+	printf("; the other: poll %s, a read: %s, a write: %s", polled(got), num(read(got, buf, sizeof buf)), num(write(got, "hello", 5)));
+	dropped(got);
+	printf("; and then: its error %d, a write: %s\n", wrong(got), num(write(got, "x", 1)));
+	close(s), close(got);
+
+	// A close told to linger for no time resets the other; told to for some, it ends as any.
+	struct linger wait = {1, 0}, said_back = {7, 7};
+	socklen_t len = sizeof said_back;
+	connection_to(lis, port, &s, &got);
+	getsockopt(s, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	printf("a socket lingers at first: %d, %d, said in %u bytes; told to for no time: %s", said_back.l_onoff, said_back.l_linger, len, said(setsockopt(s, SOL_SOCKET, SO_LINGER, &wait, sizeof wait)));
+	len = sizeof said_back;
+	getsockopt(s, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	printf(", then: %d, %d; told in 4 bytes: %s; closed: %s", said_back.l_onoff != 0, said_back.l_linger, said(setsockopt(s, SOL_SOCKET, SO_LINGER, &wait, 4)), said(close(s)));
+	dropped(got);
+	printf("; the other: poll %s, a read: %s, again: %s, a write: %s", polled(got), num(read(got, buf, sizeof buf)), num(read(got, buf, sizeof buf)), num(write(got, "x", 1)));
+	close(got);
+	connection_to(lis, port, &s, &got);
+	wait.l_linger = 5;
+	setsockopt(s, SOL_SOCKET, SO_LINGER, &wait, sizeof wait);
+	write(s, "abc", 3);
+	close(s);
+	arrived(got);
+	printf("; one told to linger 5 seconds, closed with 3 sent: the other reads: %s, again: %s\n", num(read(got, buf, sizeof buf)), num(read(got, buf, sizeof buf)));
+	close(got);
+
+	// Sends and receives that wait no longer than they were told.
+	struct timeval most = {0, 300000}, back = {7, 7};
+	connection_to(lis, port, &s, &got);
+	len = sizeof back;
+	getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &back, &len);
+	printf("a receive waits at first for %ld.%06d, said in %u bytes; told 0.3 seconds: %s", (long)back.tv_sec, (int)back.tv_usec, len, said(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most)));
+	len = sizeof back;
+	getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &back, &len);
+	double began = clock_now();
+	long r = read(s, buf, sizeof buf);
+	double took = clock_now() - began;
+	printf(", then for %ld.%06d; a read with nothing there: %s, having waited %d", (long)back.tv_sec, (int)back.tv_usec, num(r), took > 0.25 && took < 5);
+	write(got, "ab", 2);
+	arrived(s);
+	began = clock_now();
+	r = recv(s, buf, 9, MSG_WAITALL);
+	took = clock_now() - began;
+	printf("; a wait for 9 with 2 there: %s, having waited %d, and then a read: %s", num(r), took > 0.25 && took < 5, num(recv(s, buf, 9, MSG_DONTWAIT)));
+	printf("; a send told 0.3 seconds: %s", said(setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &most, sizeof most)));
+	static char much[1 << 16];
+	fcntl(s, F_SETFL, O_NONBLOCK);
+	for (int quiet = 0; quiet < 50;) { // until nothing more has gone in for a while
+		if (write(s, much, sizeof much) > 0)
+			quiet = 0;
+		else
+			usleep(2000), quiet++;
+	}
+	fcntl(s, F_SETFL, 0);
+	began = clock_now();
+	r = write(s, much, sizeof much);
+	took = clock_now() - began;
+	printf("; a write once no more goes in: %s, having waited %d", num(r), took > 0.25 && took < 5);
+	most.tv_sec = -1;
+	printf("; told a time before now: %s", said(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most)));
+	most.tv_sec = 0, most.tv_usec = 2000000;
+	printf("; with 2000000 millionths: %s; in 8 bytes: %s\n", said(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most)), said(setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, 8)));
+	close(s), close(got);
+
+	// How a socket's lingering is kept, and a wait for more than a socket holds.
+	connection_to(lis, port, &s, &got);
+	struct linger odd = {5, 3};
+	setsockopt(s, SOL_SOCKET, SO_LINGER, &odd, sizeof odd);
+	len = sizeof said_back;
+	getsockopt(s, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	printf("told to linger 5, 3 it says %d, %d", said_back.l_onoff, said_back.l_linger);
+	odd.l_onoff = 1, odd.l_linger = 32768;
+	printf("; for 32768: %s", said(setsockopt(s, SOL_SOCKET, SO_LINGER, &odd, sizeof odd)));
+	odd.l_linger = -1;
+	printf("; for less than none: %s", said(setsockopt(s, SOL_SOCKET, SO_LINGER, &odd, sizeof odd)));
+	odd.l_onoff = 0, odd.l_linger = 65536 + 7;
+	setsockopt(s, SOL_SOCKET, SO_LINGER, &odd, sizeof odd);
+	len = sizeof said_back;
+	getsockopt(s, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	printf("; not to, for 65543: %d, %d", said_back.l_onoff, said_back.l_linger);
+	most.tv_sec = 0, most.tv_usec = 300000;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most);
+	write(got, "ab", 2);
+	arrived(s);
+	static char wide[1 << 20];
+	began = clock_now();
+	r = recv(s, wide, sizeof wide, MSG_WAITALL);
+	took = clock_now() - began;
+	printf("; a wait of 0.3 seconds at most for 1 MB with 2 there: %s, having waited %d, and then a read: %s", num(r), took > 0.25 && took < 5, num(recv(s, buf, 9, MSG_DONTWAIT)));
+	printf("; both ways shut of one that sends no more: %s, %s; then a read: %s", said(shutdown(s, SHUT_WR)), said(shutdown(s, SHUT_RDWR)), num(read(s, buf, sizeof buf)));
+	a = here(1);
+	struct iovec one_byte = {"x", 1};
+	struct msghdr nowhere = {.msg_name = (void *)8, .msg_namelen = sizeof a, .msg_iov = &one_byte, .msg_iovlen = 1}, unsized = {.msg_name = &a, .msg_namelen = 0, .msg_iov = &one_byte, .msg_iovlen = 1};
+	printf("; the other sends a message with a name that is nowhere: %s; of no length: %s\n", num(sendmsg(got, &nowhere, 0)), num(sendmsg(got, &unsized, 0)));
+	close(s), close(got);
+
+	// What the end a listener is given has of these, and a few options more.
+	wait.l_linger = 4, most.tv_usec = 300000;
+	setsockopt(lis, SOL_SOCKET, SO_LINGER, &wait, sizeof wait), setsockopt(lis, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most), setsockopt(lis, SOL_SOCKET, SO_SNDTIMEO, &most, sizeof most);
+	connection_to(lis, port, &s, &got);
+	len = sizeof said_back;
+	getsockopt(got, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	len = sizeof back;
+	getsockopt(got, SOL_SOCKET, SO_RCVTIMEO, &back, &len);
+	printf("an end accepted by one that listens told to linger and to wait no longer: lingers %d, %d; a receive waits for %ld.%06d", said_back.l_onoff != 0, said_back.l_linger, (long)back.tv_sec, (int)back.tv_usec);
+	close(s), close(got);
+	wait.l_linger = 0;
+	setsockopt(lis, SOL_SOCKET, SO_LINGER, &wait, sizeof wait), setsockopt(lis, IPPROTO_IP, IP_TOS, &(int){16}, sizeof(int));
+	connection_to(lis, port, &s, &got);
+	len = sizeof said_back;
+	getsockopt(got, SOL_SOCKET, SO_LINGER, &said_back, &len);
+	int kind = level_option(got, IPPROTO_IP, IP_TOS);
+	close(got);
+	arrived(s);
+	printf("; by one told to linger for no time: lingers %d, %d, of the kind of service %d, and closed, the other reads: %s", said_back.l_onoff, said_back.l_linger, kind, num(read(s, buf, sizeof buf)));
+	close(s);
+	connection_to(lis, port, &s, &got);
+	len = sizeof back;
+	getsockopt(got, SOL_SOCKET, SO_SNDTIMEO, &back, &len);
+	int sixteen = 16, none = 0, more = 7201, less = -5, wrong_kind = 256;
+	char options[44];
+	printf(", a send for %ld.%06d; the kind of service set to 16: %s, said back: %d", (long)back.tv_sec, (int)back.tv_usec, said(setsockopt(s, IPPROTO_IP, IP_TOS, &sixteen, sizeof sixteen)), level_option(s, IPPROTO_IP, IP_TOS));
+	len = sizeof options;
+	r = getsockopt(got, IPPROTO_IP, IP_OPTIONS, options, &len);
+	printf("; the options of its packets: %s, %u bytes of them; asked after 0 seconds whether the other is there: %s, said back: %d", said(r), len, said(setsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &none, sizeof none)), level_option(s, IPPROTO_TCP, TCP_KEEPALIVE));
+	printf("; after 7201: %s, said back: %d; after less than none: %s", said(setsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &more, sizeof more)), level_option(s, IPPROTO_TCP, TCP_KEEPALIVE), said(setsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &less, sizeof less)));
+	a = here(1);
+	struct iovec piece = {"x", 1};
+	struct msghdr named = {.msg_name = &a, .msg_namelen = sizeof a, .msg_iov = &piece, .msg_iovlen = 1};
+	printf("; a message sent with a name: %s; the kind of service set to 256: %s; asked less than no times: %s\n", num(sendmsg(s, &named, 0)), said(setsockopt(s, IPPROTO_IP, IP_TOS, &wrong_kind, sizeof wrong_kind)), said(setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &less, sizeof less)));
+	close(s), close(got), close(lis);
 }
 
 // more is what a connection does when an end of it is closed, sends no more or is reset, what
@@ -873,5 +1044,6 @@ int main(void) {
 	close(other);
 	more();
 	further();
+	third();
 	return 0;
 }

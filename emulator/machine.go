@@ -361,6 +361,9 @@ func (m *Machine) schedule() bool {
 					stuck = stuck || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
 				case !t.deadline.After(now):
 					late := t.late
+					if t.expired != nil {
+						late, t.expired = t.expired(), nil
+					}
 					t.answer = &late
 					t.wake()
 				default:

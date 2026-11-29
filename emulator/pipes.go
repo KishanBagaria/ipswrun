@@ -59,6 +59,10 @@ type pipeOp struct {
 	room uint64    // how much there is room for in all
 	data []byte    // of a write: what is still to go in, and
 	done int64     // how much has
+	// Of a TCP socket's send or receive that waits no longer than it was told (see tcpTimed):
+	// who waits, and how far it had got when its time last began again.
+	timed *thread
+	had   int
 	// Of a socket's (see sockets.go): that it sends, and how it was asked to.
 	sending bool
 	flags   uint64

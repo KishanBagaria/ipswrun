@@ -260,7 +260,7 @@ func (p *Process) socketClosed(f *fd) {
 	}
 	s := f.sock
 	if s.tcp != nil {
-		p.tcpClosed(s)
+		p.tcpClosed(s, f.flags&flagNonblock == 0)
 		return
 	}
 	if s.datagram != nil {
@@ -713,6 +713,15 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	}
 	var value uint32
 	if f.sock.tcp != nil {
+		if said, more := p.tcpOption(f.sock, a); more {
+			room := min(int(p.u32(a[4])), len(said))
+			if a[3] == 0 {
+				room = 0
+			}
+			p.write(a[3], said[:room])
+			p.write(a[4], le32(uint32(room)))
+			return 0
+		}
 		if a[1] == levelSocket && a[2] == optionNoSignal {
 			value = uint32(truth(f.noSigpipe))
 		} else if value, errno = p.tcpGetsockopt(f.sock, a); errno != 0 {

@@ -71,6 +71,9 @@ type thread struct {
 	order    uint64    // waiters on one key are woken in the order they came
 	deadline time.Time // zero: none
 	late     result    // what the wait returns once the deadline passes
+	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
+	// send or receive of a socket), makes that answer then.
+	expired func() result
 
 	// answer, when set, is what the call the thread is in returns instead of its handler's value.
 	// It is put in the registers when the thread next has the engine.
@@ -169,7 +172,7 @@ func (p *Process) launch(t *thread, pc, sp uint64, args ...uint64) {
 func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late result) {
 	p.waits++
 	t := p.current
-	t.state, t.kind, t.key, t.order, t.deadline, t.late = waiting, kind, key, p.waits, deadline, late
+	t.state, t.kind, t.key, t.order, t.deadline, t.late, t.expired = waiting, kind, key, p.waits, deadline, late, nil
 }
 
 // waiters are the threads waiting on key, first come first.
