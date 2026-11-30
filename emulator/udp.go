@@ -222,15 +222,11 @@ func (m *Machine) udpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 		case o.six != u.six && (o.six && o.only || u.six && u.only): // IPV6_V6ONLY separates the two domains, with or without SO_REUSEADDR/SO_REUSEPORT (measured)
 		case o.six != u.six && (u.reuse || u.share || o.reuse || o.share):
 			return false, "a port shared between the two Internet domains by sockets told an address or a port may be used again"
-		case o.six != u.six && o.six && o.only: // the older comes after one that is of the newer alone
 		case o.six != u.six && o.six && o.any:
 			return false, ""
 		case o.six != u.six && o.six && !any: // the newer has ::1, the older comes to 127.0.0.1
 		case o.six != u.six && o.six:
 			return false, "a port one of the newer Internet domain has at ::1, bound to by one of the older at every address"
-		case o.six != u.six && u.only && !any, o.six != u.six && u.only && o.any:
-			return false, "a port one of the older Internet domain has, bound to by one of the newer that is of its domain alone, in a way that was not measured"
-		case o.six != u.six && u.only: // the older has 127.0.0.1, one of the newer alone comes to every address
 		case o.six != u.six && !o.any && any: // the older has 127.0.0.1, the newer comes to every address
 			return false, ""
 		case o.six != u.six && !o.any: // the older has 127.0.0.1, the newer comes to ::1

@@ -384,12 +384,11 @@ func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 			return false, "a port shared with a socket of the newer Internet domain that has an address of the older"
 		case o.six != t.six && !joined && o.state != tcpRefused && !t.share && !o.share && (o.six && o.only || t.six && t.only): // IPV6_V6ONLY separates the two domains, with or without SO_REUSEADDR (measured)
 		case o.six != t.six && !joined && o.state != tcpRefused && !t.share && !o.share && (t.reuse || o.reuse):
-			if o.six && o.any && any { // v6(::, dual, reuse) -> v4(0.0.0.0, reuse): EADDRINUSE (measured)
+			if o.six && o.any && any || !t.reuse && !o.six && !o.any && any { // v6(::,dual)->v4(0.0.0.0) and v4(127,reuse)->v6(::,dual,no): EADDRINUSE (measured)
 				return false, ""
 			}
 		case o.six != t.six && (joined || o.state == tcpRefused || told || o.reuse || o.share):
 			return false, "a port shared between the two Internet domains by sockets that are connected, or were told an address or a port may be used again"
-		case o.six != t.six && (o.six && o.only || t.six && t.only):
 		case o.six != t.six && o.six:
 			if o.any {
 				return false, ""
