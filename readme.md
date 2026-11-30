@@ -1,6 +1,6 @@
 # ipswrun
 
-ipswrun runs an arm64 Mach-O binary against the system libraries of any macOS release since 11 or iOS release since 14, fetching only the parts it needs from Apple's restore image (IPSW) for that release. You don't need a device running that release, a VM, or the multi-gigabyte image downloaded on disk.
+ipswrun runs an arm64 Mach-O binary against the system libraries of any macOS release since 11, iOS/tvOS release since 14, fetching only the parts it needs from Apple's restore image (IPSW) for that release. You don't need a device running that release, a VM, or the multi-gigabyte image downloaded on disk.
 
 Use it to see what a framework does or what a private API returns on every release across history.
 
@@ -31,7 +31,7 @@ loaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking
 sqlite 3.54.0: 1 row(s) in /Users/emu/guest.sqlite
 ```
 
-The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, and an iPhone or iPad runs iOS. The same source built for iOS (this needs Xcode, not only its command line tools):
+The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, an iPhone or iPad runs iOS, and `AppleTV5,3` runs tvOS. The same source built for iOS (this needs Xcode, not only its command line tools):
 
 ```sh
 make -C examples PLATFORM=ios bin/ios/guest
@@ -89,7 +89,7 @@ The first argument chooses the releases, of macOS or iOS as the `--device` runs:
 | `/path/to/UniversalMac_Restore.ipsw` | a local restore image on disk |
 | `11,15.2,27.2.1` | several of the above |
 
-Every macOS release Apple had published when ipswrun was built is built in ([`releases.tsv`](cmd/ipswrun/releases.tsv)), as is every iOS and iPadOS release since 14 for each iPhone and iPad it runs ([`ios.tsv`](cmd/ipswrun/ios.tsv)), and these resolve with nothing looked up. A newer one is the current release in Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)), or, once it has been replaced, is looked up in the [ipsw.me](https://ipsw.me) index of the restore images Apple has published. The index is not Apple's, so ipswrun follows it only to an https URL on Apple's hosts, and refuses an image that turns out not to be the build it was listed as. A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14 and iOS 16 and 17 are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
+Every macOS release Apple had published when ipswrun was built is built in ([`releases.tsv`](cmd/ipswrun/releases.tsv)), as is every iOS and iPadOS release since 14 for each iPhone and iPad it runs ([`ios.tsv`](cmd/ipswrun/ios.tsv)) and every tvOS release since 14 for `AppleTV5,3` ([`tvos.tsv`](cmd/ipswrun/tvos.tsv)), and these resolve with nothing looked up. A newer one is the current release in Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)), or, once it has been replaced, is looked up in the [ipsw.me](https://ipsw.me) index of the restore images Apple has published. The index is not Apple's, so ipswrun follows it only to an https URL on Apple's hosts, and refuses an image that turns out not to be the build it was listed as. A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14 and iOS/tvOS 16 and 17 are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
 
 ## Usage
 
@@ -168,7 +168,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--jobs <n>` | releases to run concurrently when running several (default 1); output is still printed in release order |
 | `--trace` | print every emulated system call |
 | `--missing` | answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all, with how often each was made and from where, when the guest ends |
-| `--device <product>` | the device whose releases run (default `Macmini9,1`): a Mac runs macOS, an iPhone or iPad (from the A12: `iPhone11,2`, `iPad8,1` and later) runs iOS |
+| `--device <product>` | the device whose releases run (default `Macmini9,1`): a Mac runs macOS, an iPhone or iPad (from the A12: `iPhone11,2`, `iPad8,1` and later) runs iOS, and `AppleTV5,3` runs tvOS |
 | `--backend <name>` | CPU execution backend: `auto` (default), `hypervisor` (Apple silicon macOS), `kvm` (arm64 Linux), or `unicorn`. `auto` uses the native hypervisor when available and falls back to Unicorn; `IPSWRUN_ENGINE` overrides `auto` |
 | `--unicorn <dir>` | where the pinned `libunicorn` is kept when using the Unicorn backend (default: the user cache directory) |
 | `--releases` | print the releases `all` stands for (version, build, URL), then exit |

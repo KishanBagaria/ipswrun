@@ -519,7 +519,7 @@ var (
 
 // userOf is the user of a platform's builds.
 func userOf(platform dyldcache.Platform) user {
-	if platform == dyldcache.IOS {
+	if platform.Embedded() {
 		return iosUser
 	}
 	return macUser
@@ -530,7 +530,7 @@ func HomeOf(platform dyldcache.Platform) string { return userOf(platform).home }
 
 // heapStart is where anonymous mappings start for a process of the platform's.
 func heapStart(platform dyldcache.Platform) uint64 {
-	if platform == dyldcache.IOS {
+	if platform.Embedded() {
 		return heapBaseIOS
 	}
 	return heapBase
@@ -548,8 +548,12 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 		fds:      map[uint64]*fd{0: {kind: stdioFD, host: 0}, 1: {kind: stdioFD, host: 1}, 2: {kind: stdioFD, host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
 	p.ppid, p.stdio, p.cloexec, p.began = launchdPID, p, map[uint64]bool{}, m.clock.now()
+	cacheName := cfg.Cache.Name
+	if cacheName == "" {
+		cacheName = CacheName
+	}
 	for suffix, f := range cfg.Cache.Files {
-		p.cachePaths[cfg.CacheDir+"/"+CacheName+suffix] = f
+		p.cachePaths[cfg.CacheDir+"/"+cacheName+suffix] = f
 	}
 	for i, path := range slices.Sorted(maps.Keys(p.cachePaths)) {
 		p.inodes[path] = cacheInode + uint64(i)

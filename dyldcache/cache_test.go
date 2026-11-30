@@ -304,7 +304,7 @@ func TestOpenSubcaches(t *testing.T) {
 func TestOpenRejects(t *testing.T) {
 	good := func() blob { return cacheFile(1, 0x188, testMapping{address: testBase, pages: pages(1)}) }
 	for name, spoil := range map[string]func(b blob) blob{
-		"arm64 cache":      func(b blob) blob { copy(b, "dyld_v1   arm64\x00"); return b },
+		"x86_64 cache":     func(b blob) blob { copy(b, "dyld_v1  x86_64\x00"); return b },
 		"short header":     func(b blob) blob { return b[:0x100] },
 		"no mappings":      func(b blob) blob { le.PutUint32(b[0x13C:], 0); return b },
 		"mapping count":    func(b blob) blob { le.PutUint32(b[0x13C:], 65); return b },
@@ -362,12 +362,26 @@ func TestImage(t *testing.T) {
 }
 
 func TestPlatform(t *testing.T) {
-	for _, want := range []Platform{MacOS, IOS} {
+	for _, want := range []Platform{MacOS, IOS, TVOS} {
 		main := cacheFile(1, 0x188, testMapping{address: testBase, pages: pages(1)})
 		// The platform is the low byte of a bitfield whose other bits say more of the cache.
 		le.PutUint32(main[0xD8:], uint32(want)|1<<8)
-		if got := open(t, map[string]blob{"": main}).Platform; got != want {
-			t.Errorf("platform %v read as %v", want, got)
+		c := open(t, map[string]blob{"": main})
+		if c.Platform != want {
+			t.Errorf("platform %v read as %v", want, c.Platform)
 		}
+		if c.Platform.Embedded() != (want != MacOS) {
+			t.Errorf("platform %v Embedded() = %v", want, c.Platform.Embedded())
+		}
+		if c.Name != "dyld_shared_cache_arm64e" {
+			t.Errorf("arm64e cache Name = %q", c.Name)
+		}
+	}
+	plain := cacheFile(1, 0x188, testMapping{address: testBase, pages: pages(1)})
+	copy(plain, "dyld_v1   arm64\x00")
+	le.PutUint32(plain[0xD8:], uint32(TVOS))
+	c := open(t, map[string]blob{"": plain})
+	if c.Name != "dyld_shared_cache_arm64" || c.Platform != TVOS {
+		t.Errorf("plain arm64 cache: Name=%q Platform=%v", c.Name, c.Platform)
 	}
 }

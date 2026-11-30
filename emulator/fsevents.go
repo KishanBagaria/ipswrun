@@ -7,7 +7,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"time"
 )
 
@@ -106,7 +105,7 @@ func fseventsStat() []byte {
 
 // fseventsNamed says whether a path names the device, which only a Mac has here.
 func (p *Process) fseventsNamed(path string) bool {
-	return p.cache.Platform != dyldcache.IOS && p.absolute(path) == fseventsDevice
+	return !p.cache.Platform.Embedded() && p.absolute(path) == fseventsDevice
 }
 
 // openFsevents opens the device: root's alone, as its driver has it (EPERM), after the file's

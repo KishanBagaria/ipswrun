@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 // handler implements one system call or Mach trap. args is how many registers it takes, which is
@@ -51,6 +50,7 @@ func init() {
 		// memory
 		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise},
 		"shared_region_check_np":           {1, sysSharedRegionCheck},
+		"shared_region_map_and_slide_np":   {6, sysSharedRegionMapLegacy},
 		"shared_region_map_and_slide_2_np": {4, sysSharedRegionMap}, "map_with_linking_np": {4, constant(-eNOTSUP)},
 		// process
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
@@ -316,6 +316,61 @@ func sysSharedRegionCheck(p *Process, a []uint64) int64 {
 
 // sysSharedRegionMap is dyld mapping the cache into the (empty) shared region. Pages stay lazy;
 // the kernel's page-in rebasing happens when a page is first touched.
+func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot uint32) {
+	var backing bool
+	var address uint64
+	if f != nil && f.kind == cacheFD {
+		for _, m := range p.cache.Mappings {
+			if m.File == f.cache && m.Offset == fileOff && m.Size == size {
+				backing, address = true, m.Address
+				break
+			}
+		}
+	}
+	kind := "zero-fill"
+	if backing {
+		kind = "cache"
+	}
+	p.note("  map %#x size %#x off %#x prot %#x %s", addr, size, fileOff, prot, kind)
+	p.unmap(addr, addr+align(size, pageSize))
+	if !backing {
+		// Not file backed: dyld hands over a buffer (its dynamic config) to copy in.
+		r := &region{start: addr, end: addr + align(size, pageSize), name: "shared-region", deny: denied(prot)}
+		if f == nil && p.findRegion(fileOff) != nil {
+			if r.data = p.read(fileOff, size); len(r.data) > 0 {
+				r.kind = fileRegion
+			}
+		}
+		p.addRegion(r)
+		return
+	}
+	slide := addr - address
+	if p.slideSet && p.slide != slide {
+		stopf("inconsistent shared region slide")
+	}
+	p.slide, p.slideSet = slide, true
+	p.addRegion(&region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)})
+}
+
+// sysSharedRegionMapLegacy is shared_region_map_and_slide_np(fd, count, mappings, slide, slide_start, slide_size),
+// used by single-file shared caches (such as tvOS 14 on AppleTV5,3).
+func sysSharedRegionMapLegacy(p *Process, a []uint64) int64 {
+	nmappings, mappings := a[1], a[2]
+	if nmappings > 4096 {
+		return -eINVAL
+	}
+	f := p.fds[uint64(int32(a[0]))]
+	if f == nil {
+		return -eBADF
+	}
+	for i := uint64(0); i < nmappings; i++ {
+		e := p.read(mappings+i*32, 32)
+		addr, size, fileOff, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[28:])
+		p.mapSharedRegionEntry(f, addr, size, fileOff, prot)
+	}
+	return 0
+}
+
 func sysSharedRegionMap(p *Process, a []uint64) int64 {
 	nfiles, files, nmappings, mappings := a[0], a[1], a[2], a[3]
 	if nfiles > 1024 || nmappings > 4096 {
@@ -335,39 +390,7 @@ func sysSharedRegionMap(p *Process, a []uint64) int64 {
 		if i < uint64(len(fds)) {
 			f = p.fds[fds[i]]
 		}
-		var backing bool
-		var address uint64
-		if f != nil && f.kind == cacheFD {
-			for _, m := range p.cache.Mappings {
-				if m.File == f.cache && m.Offset == fileOff && m.Size == size {
-					backing, address = true, m.Address
-					break
-				}
-			}
-		}
-		kind := "zero-fill"
-		if backing {
-			kind = "cache"
-		}
-		p.note("  map %#x size %#x off %#x prot %#x %s", addr, size, fileOff, prot, kind)
-		p.unmap(addr, addr+align(size, pageSize))
-		if !backing {
-			// Not file backed: dyld hands over a buffer (its dynamic config) to copy in.
-			r := &region{start: addr, end: addr + align(size, pageSize), name: "shared-region", deny: denied(prot)}
-			if f == nil && p.findRegion(fileOff) != nil {
-				if r.data = p.read(fileOff, size); len(r.data) > 0 {
-					r.kind = fileRegion
-				}
-			}
-			p.addRegion(r)
-			continue
-		}
-		slide := addr - address
-		if p.slideSet && p.slide != slide {
-			stopf("inconsistent shared region slide")
-		}
-		p.slide, p.slideSet = slide, true
-		p.addRegion(&region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)})
+		p.mapSharedRegionEntry(f, addr, size, fileOff, prot)
 	}
 	return 0
 }
@@ -532,7 +555,7 @@ func sysSetregid(p *Process, a []uint64) int64 {
 // daemon are told was not measured. An iPhone's kernel is built without audit and by Apple's
 // source says ENOSYS, which was not measured either.
 func sysGetauditAddr(p *Process, a []uint64) int64 {
-	if p.cache.Platform == dyldcache.IOS {
+	if p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
 	if p.uid == 0 || p.uid != p.m.user.uid {
@@ -552,7 +575,7 @@ const maxLogName = 255
 // A program run by hand on a Mac is in its user's session. What launchd's own session is called,
 // which a daemon and everything on an iPhone are in, is not known here.
 func sysGetlogin(p *Process, a []uint64) int64 {
-	if p.uid == 0 || p.cache.Platform == dyldcache.IOS {
+	if p.uid == 0 || p.cache.Platform.Embedded() {
 		p.unimplemented("getlogin of a daemon, or on iOS", a)
 		return -eNOENT
 	}
@@ -751,7 +774,7 @@ func sysCsops(p *Process, a []uint64) int64 {
 		return 0
 	case csOpsCDHash: // the 20 bytes, into room for exactly as many
 		hash, err := hex.DecodeString(about.cdhash)
-		if p.cache.Platform == dyldcache.IOS || err != nil || len(hash) != 20 {
+		if p.cache.Platform.Embedded() || err != nil || len(hash) != 20 {
 			break
 		}
 		if size != 20 {
@@ -778,7 +801,7 @@ func sysCsops(p *Process, a []uint64) int64 {
 		}
 		return blob(0, str(about.identity))
 	case csOpsTeamID: // none, of a program signed by no team: the system's own and one signed by nobody
-		if p.cache.Platform == dyldcache.IOS || !about.signed || about.team != "" {
+		if p.cache.Platform.Embedded() || !about.signed || about.team != "" {
 			break
 		}
 		if size < 8 {
@@ -786,7 +809,7 @@ func sysCsops(p *Process, a []uint64) int64 {
 		}
 		return -eNOENT
 	case csOpsValidationCategory: // what vouches for the signature, written whatever room is said to be there
-		if p.cache.Platform == dyldcache.IOS {
+		if p.cache.Platform.Embedded() {
 			break
 		}
 		if _, ok := about.signatureStatus(); !ok {
@@ -841,7 +864,7 @@ func (p *Process) signatureStatus() (uint32, bool) {
 		runtime, linkerSigned, trustedHelpers, platformBinary, signed        = 0x10000, 0x20000, 0x02000000, 0x04000000, 0x20000000
 		hardened                                                             = runtime | enforcement | hard | forcedLV
 	)
-	if p.cache.Platform == dyldcache.IOS {
+	if p.cache.Platform.Embedded() {
 		return signed | valid | adhoc | taskAllow, true
 	}
 	if !p.signed {
@@ -1885,6 +1908,10 @@ var cpuFamilies = map[string]uint64{
 	"iPad16":       0x6f5129ac, // M4 (Donan)
 	"iPad16,1":     0x2876f5b5, // A17 Pro
 	"iPad16,2":     0x2876f5b5,
+	"AppleTV5":     0x2c91a47e, // A8 (Typhoon)
+	"AppleTV6":     0x67ceee93, // A10X (Hurricane)
+	"AppleTV11":    0x07d34b9f, // A12 (Vortex and Tempest)
+	"AppleTV14":    0xda33d83d, // A15 (Avalanche and Blizzard)
 }
 
 // machExclaves is the trap for what runs beside the kernel on the chips that keep such a world
@@ -1950,7 +1977,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			p.sysctls["hw.target"] = board
 			p.sysctls["hw.targettype"] = strings.TrimSuffix(board, "AP")
 		}
-		if p.cache.Platform == dyldcache.IOS {
+		if p.cache.Platform.Embedded() {
 			// An iPhone names its product where a Mac says arm64, and its board where a Mac
 			// names its product; hw.product is always the product identifier on both platforms.
 			product := os("model", "iPhone")
@@ -1969,7 +1996,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		if family != 0 {
 			p.sysctls["hw.cpufamily"] = n(family)
 		}
-		if family == cpuFamilyFirestorm && p.cache.Platform != dyldcache.IOS {
+		if family == cpuFamilyFirestorm && !p.cache.Platform.Embedded() {
 			// What every M1 Mac reports: the efficiency cores' caches.
 			p.sysctls["hw.l1icachesize"], p.sysctls["hw.l1dcachesize"], p.sysctls["hw.l2cachesize"] = n(128<<10), n(64<<10), n(4<<20)
 		}

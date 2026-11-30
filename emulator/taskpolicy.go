@@ -1,6 +1,5 @@
 package emulator
 
-import "github.com/KishanBagaria/ipswrun/dyldcache"
 
 // What a task asks of how it is run, and is told back (task_policy_set and task_policy_get), as
 // the kernel's source has them (xnu's task_policy.c) and as macOS 27.2.1 was measured to answer
@@ -53,7 +52,7 @@ func migTaskPolicySet(p *Process, body []byte) migReply {
 		switch role := word; {
 		case count < 1:
 			return migCode(kernInvalidArg)
-		case p.uid == 0 || p.cache.Platform == dyldcache.IOS:
+		case p.uid == 0 || p.cache.Platform.Embedded():
 			return migReply{none: true}
 		case role(0) == 1 || role(0) == 2 || role(0) == 7:
 			p.policy.role = role(0)

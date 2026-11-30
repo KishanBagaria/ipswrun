@@ -1,6 +1,5 @@
 package emulator
 
-import "github.com/KishanBagaria/ipswrun/dyldcache"
 
 // The kernel's ring for memory to be given back later (deferred reclamation), which the malloc
 // of macOS 26 and later keeps: a process asks for one, writes into it the stretches of memory it
@@ -63,7 +62,7 @@ func migReclaimAllocate(p *Process, body []byte) migReply {
 	switch {
 	case length == 0 || most == 0 || most < length:
 		return migCode(kernInvalidArg)
-	case p.cache.Platform == dyldcache.IOS:
+	case p.cache.Platform.Embedded():
 		return migCode(reclaimNotSupported)
 	}
 	var header uint64

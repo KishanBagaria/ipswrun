@@ -1,5 +1,5 @@
-// Package dyldcache reads an arm64e dyld shared cache: its mappings, and pages with the slide
-// fixups applied the way the kernel's shared-region pager applies them (pointer-auth keys off).
+// Package dyldcache reads an arm64 or arm64e dyld shared cache: its mappings, and pages with the
+// slide fixups applied the way the kernel's shared-region pager applies them (pointer-auth keys off).
 package dyldcache
 
 import (
@@ -30,7 +30,12 @@ type Platform uint8
 const (
 	MacOS Platform = 1
 	IOS   Platform = 2
+	TVOS  Platform = 3
 )
+
+// Embedded reports whether p is an embedded Darwin platform (iOS or tvOS), which shares the
+// mobile userland layout and kernel configuration rather than macOS's.
+func (p Platform) Embedded() bool { return p == IOS || p == TVOS }
 
 func (p Platform) String() string {
 	switch p {
@@ -38,6 +43,8 @@ func (p Platform) String() string {
 		return "macOS"
 	case IOS:
 		return "iOS"
+	case TVOS:
+		return "tvOS"
 	}
 	return fmt.Sprintf("platform %d", uint8(p))
 }
@@ -69,6 +76,7 @@ type Cache struct {
 	UUID     [16]byte
 	Base     uint64
 	Platform Platform // of the system the cache was built for
+	Name     string   // file name of the main cache (dyld_shared_cache_arm64e or dyld_shared_cache_arm64)
 
 	textsOff, textsCount uint64
 	texts                []imageText // sorted by address; read on first use
@@ -90,10 +98,19 @@ func Open(opener func(suffix string) (File, error)) (*Cache, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(h) < 0x200 || string(bytes.TrimRight(h[:16], "\x00")) != "dyld_v1  arm64e" {
-		return nil, errors.New("not an arm64e dyld cache")
+	if len(h) < 0x200 {
+		return nil, errors.New("not an arm64 or arm64e dyld cache")
 	}
-	c := &Cache{Files: map[string]File{"": main}, textsOff: le.Uint64(h[0x88:]), textsCount: le.Uint64(h[0x90:])}
+	var name string
+	switch string(bytes.TrimRight(h[:16], "\x00")) {
+	case "dyld_v1  arm64e":
+		name = "dyld_shared_cache_arm64e"
+	case "dyld_v1   arm64":
+		name = "dyld_shared_cache_arm64"
+	default:
+		return nil, errors.New("not an arm64 or arm64e dyld cache")
+	}
+	c := &Cache{Files: map[string]File{"": main}, Name: name, textsOff: le.Uint64(h[0x88:]), textsCount: le.Uint64(h[0x90:])}
 	headerSize := le.Uint32(h[0x10:])
 	copy(c.UUID[:], h[0x58:0x68])
 	c.Platform = Platform(h[0xD8]) // the low 8 bits of the header's platform bitfield

@@ -110,8 +110,23 @@ func TestCompilerForIOS(t *testing.T) {
 	}
 }
 
+func TestCompilerForTVOS(t *testing.T) {
+	for path, want := range map[string][]string{
+		"guest.c":     {"--sdk", "appletvos", "clang", "-arch", "arm64", "-mtvos-version-min=14.0", "-Wl,-no_fixup_chains"},
+		"guest.swift": {"--sdk", "appletvos", "swiftc", "-target", "arm64-apple-tvos14.0", "-O", "-Xlinker", "-no_fixup_chains"},
+	} {
+		if got := compiler(path, tvOS); !slices.Equal(got, want) {
+			t.Errorf("compiler(%q, tvOS) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestOSOfDevice(t *testing.T) {
-	for device, want := range map[string]string{"Macmini9,1": "", "MacBookPro18,3": "", "VirtualMac2,1": "", "iPhone11,2": iOS, "iPad13,1": iOS, "iPod9,1": iOS} {
+	for device, want := range map[string]string{
+		"Macmini9,1": "", "MacBookPro18,3": "", "VirtualMac2,1": "",
+		"iPhone11,2": iOS, "iPad13,1": iOS, "iPod9,1": iOS,
+		"AppleTV5,3": tvOS, "AppleTV14,1": tvOS,
+	} {
 		if got := osOf(device); got != want {
 			t.Errorf("osOf(%q) = %q, want %q", device, got, want)
 		}
@@ -353,6 +368,24 @@ func TestIOSBuiltIn(t *testing.T) {
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || !onApple(fields[2]) || !supportedIOS(fields[0]) {
 			t.Errorf("ios.tsv: %q", line)
+		}
+	}
+}
+
+func TestTVOSBuiltIn(t *testing.T) {
+	offline := func() ([]release, error) {
+		t.Fatal("a release built in was looked up")
+		return nil, nil
+	}
+	known := parseByDevice(tvosText, "AppleTV5,3")
+	got, _, err := selectReleases(known, nil, "14.0,18.2", offline, offline)
+	if err != nil || len(got) != 2 || got[0].Build != "18J386" || got[1].Build != "22K155" || !strings.Contains(got[1].URL, "AppleTV5,3") {
+		t.Errorf("14.0,18.2 on AppleTV5,3: %v (error %v)", got, err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(tvosText), "\n")[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 || !onApple(fields[2]) || !supportedIOS(fields[0]) {
+			t.Errorf("tvos.tsv: %q", line)
 		}
 	}
 }

@@ -62,7 +62,7 @@ var bsdNames = map[int64]string{
 	422: "__sigwait_nocancel", 423: "__semwait_signal_nocancel", 424: "__mac_mount", 425: "__mac_get_mount",
 	426: "__mac_getfsstat", 427: "fsgetpath", 428: "audit_session_self", 429: "audit_session_join",
 	430: "fileport_makeport", 431: "fileport_makefd", 432: "audit_session_port", 433: "pid_suspend", 434: "pid_resume",
-	435: "pid_hibernate", 436: "pid_shutdown_sockets", 439: "kas_info", 440: "memorystatus_control",
+	435: "pid_hibernate", 436: "pid_shutdown_sockets", 438: "shared_region_map_and_slide_np", 439: "kas_info", 440: "memorystatus_control",
 	441: "guarded_open_np", 442: "guarded_close_np", 443: "guarded_kqueue_np", 444: "change_fdguard_np", 445: "usrctl",
 	446: "proc_rlimit_control", 447: "connectx", 448: "disconnectx", 449: "peeloff", 450: "socket_delegate",
 	451: "telemetry", 452: "proc_uuid_policy", 453: "memorystatus_get_level", 454: "system_override", 455: "vfs_purge",

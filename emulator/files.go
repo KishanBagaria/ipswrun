@@ -878,7 +878,7 @@ func (p *Process) systemFile(path string) SystemFile {
 // measured to have as root's, with that mode (macOS 27.2.1). What an iPhone has is not known,
 // and left out there: the file is the guest's own.
 func (p *Process) madeUp(mode uint16) *Inode {
-	if p.cache.Platform == dyldcache.IOS {
+	if p.cache.Platform.Embedded() {
 		return nil
 	}
 	return &Inode{Mode: mode}
@@ -3323,7 +3323,7 @@ func volumeOf(path string) volume {
 // volume for the home and the paths of the data volume, and otherwise where it is. How an
 // iPhone has its volumes mounted is not known: there it is where the path is, with no flags.
 func (p *Process) volumeAt(path string) volume {
-	if p.cache.Platform == dyldcache.IOS {
+	if p.cache.Platform.Embedded() {
 		v := volumeOf(path)
 		v.flags = 0
 		return v
@@ -3375,7 +3375,7 @@ func (v volume) statfs() []byte {
 // statfs says it there (its dyld asks as it starts).
 func sysGetfsstat64(p *Process, a []uint64) int64 {
 	list := []volume{p.volumeAt("/")}
-	if p.cache.Platform != dyldcache.IOS {
+	if !p.cache.Platform.Embedded() {
 		list = []volume{volumeOf("/"), volumeOf(preboot), dataFiles}
 	}
 	if a[0] == 0 {

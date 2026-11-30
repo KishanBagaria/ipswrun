@@ -1,6 +1,5 @@
 package emulator
 
-import "github.com/KishanBagaria/ipswrun/dyldcache"
 
 // System V shared memory (shmget, shmat, shmdt, shmctl): memory the machine keeps by a number,
 // found by a key, that a process puts into its addresses and takes out again. It is kept until
@@ -61,7 +60,7 @@ type attachment struct {
 }
 
 func (p *Process) noSysV(what string, a []uint64) bool {
-	if p.cache.Platform != dyldcache.IOS {
+	if !p.cache.Platform.Embedded() {
 		return false
 	}
 	p.unimplemented(what+", which an iPhone's kernel is built without", a)
@@ -382,7 +381,7 @@ func (p *Process) ipcsSysctl(name string, oldp, oldlenp, newp, newlen uint64, a 
 
 // ipcsName says whether a name is one of those ipcs asks by, which only a Mac has.
 func (p *Process) ipcsName(name string) bool {
-	return p.cache.Platform != dyldcache.IOS && (name == "kern.sysv.ipcs.shm" || name == "kern.sysv.ipcs.sem" || name == "kern.sysv.ipcs.msg")
+	return !p.cache.Platform.Embedded() && (name == "kern.sysv.ipcs.shm" || name == "kern.sysv.ipcs.sem" || name == "kern.sysv.ipcs.msg")
 }
 
 // sysShmctl is shmctl(number, what, buffer): what is said of a segment (IPC_STAT), its owner

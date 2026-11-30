@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
@@ -232,7 +231,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// answer, libxpc treats the send error on the bootstrap port as launchd having gone
 		// away and stops looking up or checking in any service for the rest of the process's
 		// life.
-		if p.cache.Platform == dyldcache.IOS {
+		if p.cache.Platform.Embedded() {
 			session := uint64(guestUID)
 			if p.systemSession {
 				session = 0

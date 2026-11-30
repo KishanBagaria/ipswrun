@@ -23,6 +23,9 @@ import (
 // CacheName is the file name of the arm64e dyld shared cache; subcaches add a suffix.
 const CacheName = "dyld_shared_cache_arm64e"
 
+// cacheNames are the shared cache file names tried in each directory, arm64e first.
+var cacheNames = []string{CacheName, "dyld_shared_cache_arm64"}
+
 // cacheLocations are where a restore image may keep its dyld shared cache, in the order they are
 // looked in: macOS 13 and later and iOS 16 and later have it in the SystemOS cryptex, earlier
 // releases on the system volume. macOS keeps it in /System/Library/dyld, iOS in the directory
@@ -167,38 +170,43 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		notes = os.Stderr
 	}
 	var main *rangefs.File
-	var volume, dir, guestDir string
+	var volume, dir, guestDir, cacheName string
 	var skipped []error
 	for _, candidate := range cacheLocations {
-		f, err := image.Open(candidate.volume, candidate.dir+"/"+CacheName)
-		if err != nil {
-			// A release from before the cryptex has nothing to say about lacking one, and one
-			// volume's failure is said once, not for each directory looked in there.
-			if !errors.Is(err, rangefs.ErrNoSystemOS) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
-				fmt.Fprintf(notes, "note: %v\n", err)
+		for _, name := range cacheNames {
+			f, err := image.Open(candidate.volume, candidate.dir+"/"+name)
+			if err != nil {
+				// A release from before the cryptex has nothing to say about lacking one, and one
+				// volume's failure is said once, not for each directory looked in there.
+				if !errors.Is(err, rangefs.ErrNoSystemOS) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
+					fmt.Fprintf(notes, "note: %v\n", err)
+				}
+				skipped = append(skipped, err)
+				break
 			}
-			skipped = append(skipped, err)
-			continue
+			if f != nil {
+				main, volume, dir, guestDir, cacheName = f, candidate.volume, candidate.dir, candidate.dir, name
+				if volume == rangefs.SystemOS {
+					guestDir = cryptex + dir
+				}
+				break
+			}
 		}
-		if f != nil {
-			main, volume, dir, guestDir = f, candidate.volume, candidate.dir, candidate.dir
-			if volume == rangefs.SystemOS {
-				guestDir = cryptex + dir
-			}
+		if main != nil {
 			break
 		}
 	}
 	if main == nil {
-		return nil, nil, &StopError{Message: "no arm64e dyld shared cache readable by range in this restore image", Kind: StopNoCache,
+		return nil, nil, &StopError{Message: "no arm64 or arm64e dyld shared cache readable by range in this restore image", Kind: StopNoCache,
 			Cause: errors.Join(skipped...)}
 	}
 	cache, err := dyldcache.Open(func(suffix string) (dyldcache.File, error) {
 		if suffix == "" {
 			return main, nil
 		}
-		f, err := image.Open(volume, dir+"/"+CacheName+suffix)
+		f, err := image.Open(volume, dir+"/"+cacheName+suffix)
 		if err == nil && f == nil {
-			err = fmt.Errorf("%s:%s/%s%s is missing", volume, dir, CacheName, suffix)
+			err = fmt.Errorf("%s:%s/%s%s is missing", volume, dir, cacheName, suffix)
 		}
 		if err != nil {
 			return nil, err

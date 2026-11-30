@@ -14,6 +14,12 @@ TARGET = -arch arm64 -mios-version-min=14.0 -Wl,-no_fixup_chains
 SWIFT_TARGET = arm64-apple-ios14.0
 ASYNC_TARGET = arm64-apple-ios15.0
 BIN = bin/ios
+else ifeq ($(PLATFORM),tvos)
+XCRUN = xcrun --sdk appletvos
+TARGET = -arch arm64 -mtvos-version-min=14.0 -Wl,-no_fixup_chains
+SWIFT_TARGET = arm64-apple-tvos14.0
+ASYNC_TARGET = arm64-apple-tvos15.0
+BIN = bin/tvos
 else
 XCRUN =
 TARGET = -arch arm64 -mmacosx-version-min=11.0 -Wl,-no_fixup_chains

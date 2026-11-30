@@ -37,6 +37,12 @@ var releasesText string
 //go:embed ios.tsv
 var iosText string
 
+// tvos.tsv is the same for tvOS from 14 on, for AppleTV5,3 (the only Apple TV model Apple
+// publishes full restore IPSWs for; Apple TV 4K models are OTA-only).
+//
+//go:embed tvos.tsv
+var tvosText string
+
 // release is a restore image to run against. One given as a bare URL or local file path has no
 // version or build until its image has been opened.
 type release struct {
@@ -58,22 +64,28 @@ func (r release) name() string {
 // compressed reports whether the release keeps its shared cache in a deflated ZIP member, which
 // only --stream-compressed can read: macOS 13 and 14, and iOS 16 and 17.
 func (r release) compressed() bool {
-	if r.OS == iOS {
+	if r.OS == iOS || r.OS == tvOS {
 		return strings.HasPrefix(r.Version, "16.") || strings.HasPrefix(r.Version, "17.")
 	}
 	return strings.HasPrefix(r.Version, "13.") || strings.HasPrefix(r.Version, "14.")
 }
 
-// iOS is the OS of a release for an iPhone, iPad or iPod touch.
-const iOS = "iOS"
+// iOS and tvOS are the non-macOS systems ipswrun runs.
+const (
+	iOS  = "iOS"
+	tvOS = "tvOS"
+)
 
-// osOf is the OS of the releases for a --device: iOS for an iPhone, iPad or iPod touch, and
-// otherwise macOS, written as empty.
+// osOf is the OS of the releases for a --device: iOS for an iPhone, iPad or iPod touch, tvOS for
+// an AppleTV, and otherwise macOS, written as empty.
 func osOf(device string) string {
 	for _, prefix := range []string{"iPhone", "iPad", "iPod"} {
 		if strings.HasPrefix(device, prefix) {
 			return iOS
 		}
+	}
+	if strings.HasPrefix(device, "AppleTV") {
+		return tvOS
 	}
 	return ""
 }
@@ -259,7 +271,7 @@ func get(from string) ([]byte, error) {
 // fetchCurrent asks Apple which release device is currently offered.
 func fetchCurrent(device string) ([]release, error) {
 	from := feedURL
-	if osOf(device) == iOS {
+	if osOf(device) == iOS || osOf(device) == tvOS {
 		from = iosFeedURL
 	}
 	data, err := get(from)

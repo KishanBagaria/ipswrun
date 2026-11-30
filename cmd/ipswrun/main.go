@@ -98,8 +98,11 @@ func compiler(path, system string) []string {
 		return nil
 	}
 	sdk, minimum, target := []string{}, "-mmacosx-version-min=11.0", "arm64-apple-macos11.0"
-	if system == iOS {
+	switch system {
+	case iOS:
 		sdk, minimum, target = []string{"--sdk", "iphoneos"}, "-mios-version-min=14.0", "arm64-apple-ios14.0"
+	case tvOS:
+		sdk, minimum, target = []string{"--sdk", "appletvos"}, "-mtvos-version-min=14.0", "arm64-apple-tvos14.0"
 	}
 	clang := append(sdk, "clang", "-arch", "arm64", minimum, "-Wl,-no_fixup_chains")
 	switch filepath.Ext(path) {
@@ -486,7 +489,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		defer os.RemoveAll(home)
 	}
 	data := perRelease.Replace(o.Data)
-	if data == "" && !o.NoData && r.OS != iOS {
+	if data == "" && !o.NoData && r.OS == "" {
 		// A Mac has a data volume: a new one for the run, as the release has it for a new Mac.
 		if data, err = tempDir("data-"); err != nil {
 			return failed(err)
@@ -914,12 +917,12 @@ func run() (int, error) {
 and last release of each major version), a major version (15, for those of all under it, or 15.* for
 every release of it), a range (15.0..15.6.1), the https URL or local path of any restore image, or
 several of these separated by commas. With an iPhone or iPad --device (iPhone11,2) they are the
-releases of iOS for it.`)
+releases of iOS for it, and with an Apple TV (AppleTV5,3) the releases of tvOS.`)
 		flag.PrintDefaults()
 	}
-	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run of a macOS release; iOS has none yet)")
+	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run of a macOS release; iOS and tvOS have none yet)")
 	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release's template has for a new Mac is not there")
-	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS); {build} and {version} in it become the release's (default: a temporary one)")
+	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS and tvOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
@@ -930,7 +933,7 @@ releases of iOS for it.`)
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
-	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone11,2) runs iOS")
+	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone11,2) runs iOS, an Apple TV (AppleTV5,3) runs tvOS")
 	cache := flag.String("cache", "", "directory that keeps what was downloaded between runs (default: the user cache directory)")
 	pruneCache := flag.Bool("prune-cache", false, "remove cached restore image downloads from --cache (skipping any a running ipswrun has open), then exit")
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
@@ -962,12 +965,16 @@ releases of iOS for it.`)
 	current := func() ([]release, error) { return fetchCurrent(*device) }
 	index := func() ([]release, error) { return fetchIndex(*device) }
 	guestOS := osOf(*device)
-	if guestOS == iOS {
+	if guestOS == iOS || guestOS == tvOS {
 		if err := checkDevice(*device); err != nil {
 			fmt.Fprintf(os.Stderr, "ipswrun: %v\n", err)
 			return 2, nil
 		}
-		known = parseByDevice(iosText, *device)
+		if guestOS == iOS {
+			known = parseByDevice(iosText, *device)
+		} else {
+			known = parseByDevice(tvosText, *device)
+		}
 		index = func() ([]release, error) {
 			every, err := fetchIndex(*device)
 			return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
