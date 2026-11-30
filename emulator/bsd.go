@@ -71,6 +71,7 @@ func init() {
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
 		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
+		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon},
 	}
 	for name, v := range trivial {
 		bsdHandlers[name] = handler{4, constant(v)}
@@ -564,6 +565,99 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 	info := append(le32(p.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
 	p.write(a[0], info[:min(a[1], uint64(len(info)))])
 	return 0
+}
+
+// sysAuditon implements auditon(cmd, data, length) (syscall 351): ENOSYS on iOS (!CONFIG_AUDIT,
+// XNU bsd/security/audit/audit_syscalls.c:1267); on macOS, EINVAL for length outside 1..56
+// (sizeof(union auditon_udata) measured on macOS 27.2.1), EPERM for non-root, and stops for root.
+func sysAuditon(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
+	}
+	length := int32(a[2])
+	if length <= 0 || length > 56 {
+		return -eINVAL
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("auditon as root", a)
+	return -eNOSYS
+}
+
+// sysAcct implements acct(path) (syscall 51): EPERM for non-root (measured on macOS 27.2.1,
+// XNU bsd/kern/kern_acct.c:162); root stops as unimplemented.
+func sysAcct(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("acct as root", a)
+	return -eNOSYS
+}
+
+// sysVfsPurge implements vfs_purge() (syscall 455): EPERM for non-root (measured on macOS 27.2.1,
+// XNU bsd/vfs/vfs_syscalls.c:14583); root stops as unimplemented.
+func sysVfsPurge(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("vfs_purge as root", a)
+	return -eNOSYS
+}
+
+// sysQuotactl implements quotactl(path, cmd, uid, arg) (syscall 165): on iOS (!QUOTA) returns
+// ENOTSUP; on macOS validates path (EFAULT/ENOENT) and returns ENOTSUP on APFS (measured on macOS 27.2.1).
+func sysQuotactl(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eOPNOTSUPP
+	}
+	if a[0] == 0 {
+		return -eFAULT
+	}
+	path := p.cstr(a[0])
+	if _, _, errno := p.describePath("quotactl", path, true); errno != 0 {
+		return errno
+	}
+	return -eOPNOTSUPP
+}
+
+// sysNfssvc implements nfssvc(flag, argp) (syscall 155) as measured on macOS 27.2.1 and XNU
+// bsd/nfs/nfs_syscalls.c. Non-root without com.apple.private.system-nfssvc gets EPERM for all
+// flags; NFSSVC_SRVSTATS (0x100) by an entitled caller or root fills zeroed struct nfsrvstats
+// (488 bytes: 23 v3 RPC counts + 7 server counters + 30 common errors + 1 unknown error).
+func sysNfssvc(p *Process, a []uint64) int64 {
+	const (
+		nfssvcSrvStats = 0x100
+		nfsrvStatsSize = 61 * 8 // sizeof(struct nfsrvstats) from XNU bsd/nfs/nfs.h
+	)
+	entitled := strings.Contains(p.entitlements, "<key>com.apple.private.system-nfssvc</key>")
+	if p.uid != 0 && !entitled {
+		return -ePERM
+	}
+	if uint32(a[0]) == nfssvcSrvStats {
+		if a[1] == 0 {
+			return -eFAULT
+		}
+		iov := p.read(a[1], 32)
+		oldp, oldlen := le.Uint64(iov[0:8]), le.Uint64(iov[8:16])
+		newlenp, newlen := le.Uint64(iov[16:24]), le.Uint64(iov[24:32])
+		if oldp == 0 {
+			if newlenp != 0 && newlen >= 8 {
+				p.write(newlenp, le64(nfsrvStatsSize))
+			}
+			return 0
+		}
+		if oldlen < nfsrvStatsSize {
+			if newlenp != 0 && newlen >= 8 {
+				p.write(newlenp, le64(nfsrvStatsSize))
+			}
+			return -eNOMEM
+		}
+		p.write(oldp, make([]byte, nfsrvStatsSize))
+		return 0
+	}
+	p.unimplemented("nfssvc", a)
+	return -eNOSYS
 }
 
 // maxLogName is MAXLOGNAME: how long the kernel keeps a login name, with the zero that ends it.
@@ -1105,6 +1199,8 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	case "AMFI 90": // amfi_check_dyld_policy_self: {flags in, &flags out}
 		p.write(p.u64(a[2]+8), le64(0x1df))
 		return 0
+	case "AMFI 102": // LWCR evaluation against audit_token_t (see amfi.go)
+		return p.amfiEvalLWCR(a)
 	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice
 		p.confine()
 		return 0

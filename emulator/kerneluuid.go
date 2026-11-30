@@ -198,6 +198,17 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 			`</data><key>CFBundleIdentifier</key><string ID="3">__kernel__</string><key>OSBundleTextUUID</key><data ID="4">` + number + "</data></dict></dict>"
 	case isByUUID && len(asked) == 36+len(ending) && strings.HasSuffix(asked, ending):
 		answer = `<dict ID="0"></dict>`
+	case strings.Contains(question, "<key>Kext Request Predicate</key><string>Get Loaded Kext Info</string>") &&
+		strings.Contains(question, "<key>CFBundleIdentifier</key><array><string>") &&
+		!strings.Contains(question, "<string>__kernel__</string>"):
+		// Measured on macOS 27.2.1 (avbdiagnose): querying specific non-kernel bundle IDs
+		// when no kexts are loaded returns an empty dict.
+		answer = `<dict ID="0"></dict>`
+	case strings.Contains(question, "<key>Kext Request Predicate</key><string>Get Kexts in Collection</string>") &&
+		strings.Contains(question, "<key>Collection Type</key><string>Auxiliary</string>"):
+		// Measured on macOS 27.2.1 (driverkitd): querying Auxiliary collection with no
+		// auxiliary kexts loaded returns an empty dict.
+		answer = `<dict ID="0"></dict>`
 	}
 	if answer == "" {
 		p.note("  kext_request not answered: %q", question)
