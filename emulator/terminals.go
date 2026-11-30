@@ -1008,6 +1008,7 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	if len(recanon) > 0 {
 		p.terminalType(t, recanon)
 		p.m.flushHostTTY(t)
+		p.m.streamChanged(t.id)
 	}
 	t.changes++
 	return 0, true

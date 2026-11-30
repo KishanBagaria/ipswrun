@@ -17,23 +17,22 @@ import (
 // bytes) and wakes the machine when data or EOF arrives.
 
 type hostStdin struct {
-	m       *Machine
-	fd      int
-	wakeR   int
-	wakeW   int
-	armCh   chan struct{}
-	stopCh  chan struct{}
-	armed   bool // main-thread only: background goroutine is actively polling fd
-	changes uint64
-	once    sync.Once
-	wg      sync.WaitGroup
+	m      *Machine
+	fd     int
+	wakeR  int
+	wakeW  int
+	armCh  chan struct{}
+	stopCh chan struct{}
+	armed  bool // main-thread only: background goroutine is actively polling fd
+	once   sync.Once
+	wg     sync.WaitGroup
 }
 
 func (m *Machine) armHostStdin(hostFD int) {
 	if m.hostStdin == nil {
 		var pipeFDs [2]int
 		if err := unix.Pipe(pipeFDs[:]); err != nil {
-			return
+			stopf("hostStdin wake pipe: %v", err)
 		}
 		unix.CloseOnExec(pipeFDs[0])
 		unix.CloseOnExec(pipeFDs[1])
@@ -94,7 +93,7 @@ func (h *hostStdin) loop() {
 			if pfds[0].Revents != 0 {
 				fn := func() {
 					h.armed = false
-					h.changes++
+					h.m.stdinChanges++
 					h.m.streamChanged(0)
 				}
 				select {
@@ -138,9 +137,15 @@ func (f *fd) isWaitableHostStdin() bool {
 	return k == inputPipe || k == inputStream
 }
 
-// stdinWaiterFD returns the host fd (>= 0) of an active waiter on a piped/socket host stdin
-// descriptor, or -1 if no thread or kqueue is currently waiting on host stdin.
-func (m *Machine) stdinWaiterFD() int {
+// checkHostStdin checks parked host-stdin waiters before sleeping in hostWait: if a poll/select
+// waiter's stdin already became readable or EOF since parking, it wakes it via streamChanged(0)
+// and returns true; if any waiter is blocked on a currently-empty stdin, it arms hostStdin.
+func (m *Machine) checkHostStdin() bool {
+	empty := func(hostFD int) bool {
+		readable, _ := (&fd{kind: stdioFD, host: hostFD}).hostReadable()
+		return !readable
+	}
+	armFD := -1
 	for _, p := range m.procs {
 		if p.exited {
 			continue
@@ -150,15 +155,83 @@ func (m *Machine) stdinWaiterFD() int {
 				continue
 			}
 			if t.polling != nil && t.polling.stdinFD >= 0 {
-				return t.polling.stdinFD
+				if !empty(t.polling.stdinFD) {
+					m.stdinChanges++
+					m.streamChanged(0)
+					return true
+				}
+				armFD = t.polling.stdinFD
 			}
 			if t.selecting != nil && t.selecting.stdinFD >= 0 {
-				return t.selecting.stdinFD
+				if !empty(t.selecting.stdinFD) {
+					m.stdinChanges++
+					m.streamChanged(0)
+					return true
+				}
+				armFD = t.selecting.stdinFD
 			}
 			if t.kevent != nil {
 				for _, note := range t.kevent.q.notes {
 					if !note.disabled && note.event.filter == filterRead {
 						if f := p.fds[note.event.ident]; f.isWaitableHostStdin() {
+							if empty(f.host) {
+								if armFD < 0 {
+									armFD = f.host
+								}
+							} else if note.event.flags&evClear == 0 && note.event.fflags&noteLowWater == 0 {
+								m.stdinChanges++
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+		if armFD < 0 {
+			for _, q := range p.kqueues {
+				for key, w := range q.pipes {
+					if w.flags&evDisable == 0 && key.filter == filterRead {
+						if f := p.fds[key.ident]; f.isWaitableHostStdin() && empty(f.host) {
+							armFD = f.host
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if armFD >= 0 {
+		m.armHostStdin(armFD)
+	}
+	return false
+}
+
+// stdinWaiterFD returns the host fd (>= 0) of an active waiter on a currently-empty piped/socket
+// host stdin descriptor, or -1 if no thread or kqueue is waiting or stdin is already readable/EOF
+// (preventing level-triggered unix.Poll busy-spins on EV_CLEAR/EOF or NOTE_LOWAT).
+func (m *Machine) stdinWaiterFD() int {
+	empty := func(hostFD int) bool {
+		readable, _ := (&fd{kind: stdioFD, host: hostFD}).hostReadable()
+		return !readable
+	}
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		for _, t := range p.threads {
+			if t.state != waiting {
+				continue
+			}
+			if t.polling != nil && t.polling.stdinFD >= 0 && empty(t.polling.stdinFD) {
+				return t.polling.stdinFD
+			}
+			if t.selecting != nil && t.selecting.stdinFD >= 0 && empty(t.selecting.stdinFD) {
+				return t.selecting.stdinFD
+			}
+			if t.kevent != nil {
+				for _, note := range t.kevent.q.notes {
+					if !note.disabled && note.event.filter == filterRead {
+						if f := p.fds[note.event.ident]; f.isWaitableHostStdin() && empty(f.host) {
 							return f.host
 						}
 					}
@@ -168,7 +241,7 @@ func (m *Machine) stdinWaiterFD() int {
 		for _, q := range p.kqueues {
 			for key, w := range q.pipes {
 				if w.flags&evDisable == 0 && key.filter == filterRead {
-					if f := p.fds[key.ident]; f.isWaitableHostStdin() {
+					if f := p.fds[key.ident]; f.isWaitableHostStdin() && empty(f.host) {
 						return f.host
 					}
 				}
@@ -327,7 +400,7 @@ func (f *fd) inputPolled(events uint16) (uint16, bool) {
 	case inputPipe:
 		readable, ended := f.hostReadable()
 		switch {
-		case ended:
+		case ended && events != 0:
 			return events&pollReading | pollHangup, true
 		case readable:
 			return events & pollReading, true

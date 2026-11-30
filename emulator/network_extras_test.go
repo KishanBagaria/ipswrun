@@ -328,14 +328,36 @@ func TestHostStdinReadinessAndKqueue(t *testing.T) {
 			t.Errorf("hostWait timed out waiting for hostStdin readiness")
 			return
 		}
-		if p.m.hostStdin.changes == 0 {
-			t.Errorf("hostStdin.changes = 0, want > 0")
+		if p.m.stdinChanges == 0 {
+			t.Errorf("m.stdinChanges = 0, want > 0")
 			return
 		}
 		if avail := (&fd{kind: stdioFD, host: int(r.Fd())}).hostBytesAvailable(); avail != 5 {
 			t.Errorf("hostBytesAvailable = %d, want 5", avail)
 			return
 		}
+		// stdinWaiterFD must return -1 when the waited host fd already has unread bytes or EOF
+		// (prevents level-triggered unix.Poll busy-spins).
+		p.current.state = waiting
+		p.current.polling = &polling{stdinFD: int(r.Fd())}
+		if got := p.m.stdinWaiterFD(); got != -1 {
+			t.Errorf("stdinWaiterFD with unread bytes = %d, want -1", got)
+			return
+		}
+		p.current.polling = nil
+		p.current.state = runnable
+		// Drain r and close w (EOF), then verify stdinWaiterFD still returns -1 on EOF.
+		var sink [16]byte
+		_, _ = r.Read(sink[:])
+		_ = w.Close()
+		p.current.state = waiting
+		p.current.polling = &polling{stdinFD: int(r.Fd())}
+		if got := p.m.stdinWaiterFD(); got != -1 {
+			t.Errorf("stdinWaiterFD at EOF = %d, want -1", got)
+			return
+		}
+		p.current.polling = nil
+		p.current.state = runnable
 		// Verify /dev/null returns EINVAL for kqueue EVFILT_READ (matching macOS 27.2.1).
 		dn, err := syscall.Open("/dev/null", syscall.O_RDWR, 0)
 		if err != nil {

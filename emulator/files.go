@@ -1607,8 +1607,8 @@ func sysRead(p *Process, a []uint64) int64 {
 		if err != nil {
 			return hostErrno(err)
 		}
-		if f.kind == stdioFD && p.m.hostStdin != nil {
-			p.m.hostStdin.changes++
+		if f.kind == stdioFD && f.host == 0 {
+			p.m.stdinChanges++
 		}
 		data = data[:n]
 		if len(data) > 0 && f.kind == hostFD {

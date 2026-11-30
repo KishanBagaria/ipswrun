@@ -846,10 +846,7 @@ func (p *Process) told(f *fd, filter int16) uint64 {
 	}
 	switch f.kind {
 	case stdioFD:
-		if p.m.hostStdin != nil {
-			return p.m.hostStdin.changes
-		}
-		return 0
+		return p.m.stdinChanges
 	case socketFD:
 		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil {
 			return s.told[truth(filter == filterWrite)]

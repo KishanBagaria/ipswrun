@@ -115,6 +115,18 @@ func (p *Process) userKevent(a []uint64, size, timeout uint64) int64 {
 		p.unimplemented(fmt.Sprintf("kevent that waits for events of filter %d", q.notes[at].event.filter), a)
 		return -eNOSYS
 	}
+	// Waiting with EV_CLEAR or NOTE_LOWAT on a host pipe/socket stdin that already has unread
+	// bytes cannot be woken by level-triggered host poll without consuming bytes.
+	for _, n := range q.notes {
+		if !n.disabled && n.event.filter == filterRead {
+			if f := p.fds[n.event.ident]; f.isWaitableHostStdin() {
+				if readable, ended := f.hostReadable(); readable && !ended {
+					p.unimplemented("kevent EV_CLEAR/NOTE_LOWAT waiting on a non-empty host stdin pipe", a)
+					return -eNOSYS
+				}
+			}
+		}
+	}
 	p.current.kevent = &keventWait{q: q, events: a[3], room: uint64(room)}
 	p.wait(waitKevent, 0, deadline, result{})
 	return 0

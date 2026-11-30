@@ -114,8 +114,9 @@ type Machine struct {
 	hostTTY *hostTTY
 	// hostStdin, if non-nil, watches host stdin (fd 0) for readiness when a guest waits on a
 	// piped/socket standard input in poll, select, or kqueue (see hostinput.go).
-	hostStdin *hostStdin
-	dnsActive int // in-flight host DNS lookups under --network (see dns.go)
+	hostStdin    *hostStdin
+	stdinChanges uint64 // monotonic counter bumped on host stdin reads and readiness wakeups
+	dnsActive    int    // in-flight host DNS lookups under --network (see dns.go)
 	// jobStarts is how often a job was started from its plist, by its label.
 	jobStarts map[string]int
 	events    chan func()
@@ -465,10 +466,8 @@ func (m *Machine) schedule() bool {
 		// A thread that waits for what the host may yet bring from beyond the machine is not
 		// one that nothing can wake: the host is waited for, until a thread's time is up or
 		// the run's.
-		if !main.exited {
-			if fd := m.stdinWaiterFD(); fd >= 0 {
-				m.armHostStdin(fd)
-			}
+		if !main.exited && m.checkHostStdin() {
+			continue
 		}
 		if owed || !main.exited && m.hostLive() {
 			limit := earlier(until, m.deadline)
