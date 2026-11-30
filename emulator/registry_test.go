@@ -248,8 +248,8 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("a notification of services arriving: id %d, iterator %#x", p.u32(in_+20), arrivals)
 		}
 
-		// What is not known of a device is not answered: the class of an entry, or what the
-		// kernel shows of an entry it keeps to itself.
+		// What is not known of a device is not answered: the class of a non-device DT entry,
+		// all properties of Root (which include runtime kernel stats), or an unknown property of Root.
 		request = header(copySend|makeSendOnce<<8, 24, answers, 2800)
 		le.PutUint32(request[8:], product)
 		p.write(msg, request)
@@ -257,10 +257,133 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("the class of an entry was answered")
 		}
 		request = append(header(copySend|makeSendOnce<<8, 48, answers, 2888), with(le64(buf, 4096))...)
-		le.PutUint32(request[8:], entry("IODeviceTree:/chosen/memory-map"))
+		le.PutUint32(request[8:], root)
 		p.write(msg, request)
 		if _, _, stopped := p.trap(-31, msg, machSendMsg, 48); stopped == "" {
-			t.Errorf("the properties of an entry the kernel keeps to itself were answered")
+			t.Errorf("all properties of Root were answered")
+		}
+		// kernel-only entries (/chosen/memory-map) serialize every property as 0-byte OSData
+		// (XNU IODeviceTreeSupport disableSerialization), so reading or walking past them works.
+		mm := entry("IODeviceTree:/chosen/memory-map")
+		if code, value := property(mm, "name", 0, 4096); code != 0 || len(value) != 0 {
+			t.Errorf("memory-map name: %#x %q", code, value)
+		}
+		if code, value := property(mm, "base", 0, 4096); code != 0 || len(value) != 0 {
+			t.Errorf("memory-map base: %#x %q", code, value)
+		}
+		if code, _ := property(mm, "nonesuch", 0, 4096); code != ioReturnNotFound {
+			t.Errorf("memory-map missing property: %#x", code)
+		}
+		if mmAll := ask(mm, 2888, with(le64(buf, 4096))); len(mmAll) <= 12 {
+			t.Errorf("memory-map 2888 failed: % x", mmAll)
+		}
+		// Recursive search from device walks past memory-map and finds product-name under /product.
+		if code, value := property(device, "product-name", ioRegistryRecursively, 4096); code != 0 || string(value) != "Test Machine\x00" {
+			t.Errorf("recursive search past memory-map: %#x %q", code, value)
+		}
+
+		// Root class, conformance, service state, and boot-time properties.
+		if class := ask(root, 2800, nil); string(class[20:20+len(rootClass)]) != rootClass {
+			t.Errorf("Root class: % x", class)
+		}
+		for class, want := range map[string]uint32{"IORegistryEntry": 1, "OSObject": 1, "IOService": 0} {
+			if conforms := ask(root, 2801, with(text(class))); le.Uint32(conforms[12:]) != want {
+				t.Errorf("Root conforms to %s: % x", class, conforms)
+			}
+		}
+		if st := ask(root, 2856, nil); le.Uint32(st[8:]) != ioReturnBadArgument {
+			t.Errorf("IOServiceGetState(Root): % x", st)
+		}
+		if st := ask(device, 2856, nil); le.Uint32(st[8:]) != 0 || le.Uint64(st[12:]) != ioServiceStateReady || le.Uint32(st[20:]) != 0 || le.Uint64(st[24:]) != 0 {
+			t.Errorf("IOServiceGetState(device): % x", st)
+		}
+		// Seed kernel CPU/version and OS build to test Root properties via 2889 and 2812.
+		p.m.cpuType = cpuARM64
+		p.m.cpuSubtype = 0xc0000002
+		p.m.cpuRead = true
+		p.m.cfg.KernelReading = func(string, func([]byte) ([]byte, error)) ([]byte, error) { return nil, nil }
+		p.m.version = "Darwin Kernel Version 27.2.0: test"
+		p.os["build"] = "26B131"
+
+		rootRaw := func(name string) (uint32, []byte) {
+			answer := ask(root, 2889, with(text(servicePlane), text(name), le32(0), le64(buf, 4096)))
+			if len(answer) == 12 {
+				return le.Uint32(answer[8:]), nil
+			}
+			return 0, p.read(buf, le.Uint64(answer[28:]))
+		}
+		if code, data := rootRaw("OSKernelCPUType"); code != 0 || le.Uint32(data[4:]) != (ioLast|ioNumberType<<24|32) || le.Uint64(data[8:]) != cpuARM64 {
+			t.Errorf("Root OSKernelCPUType: %#x % x", code, data)
+		}
+		if code, data := rootRaw("OSKernelCPUSubtype"); code != 0 || le.Uint32(data[4:]) != (ioLast|ioNumberType<<24|32) || le.Uint64(data[8:]) != 0xffffffffc0000002 {
+			t.Errorf("Root OSKernelCPUSubtype: %#x % x", code, data)
+		}
+		if code, data := rootRaw("OS Build Version"); code != 0 || string(data[8:14]) != "26B131" {
+			t.Errorf("Root OS Build Version: %#x % x", code, data)
+		}
+		if code, data := rootRaw("IOKitBuildVersion"); code != 0 || string(data[8:8+len(p.m.version)]) != p.m.version {
+			t.Errorf("Root IOKitBuildVersion: %#x % x", code, data)
+		}
+		if code, data := rootRaw("IORegistryPlanes"); code != 0 || le.Uint32(data[4:]) != (ioLast|ioDictionaryType<<24|3) {
+			t.Errorf("Root IORegistryPlanes: %#x % x", code, data)
+		}
+		for _, absent := range []string{"IOConsoleUsers", "IOConsoleLocked", "IOClassNameOverride"} {
+			if code, _ := rootRaw(absent); code != ioReturnNotFound {
+				t.Errorf("Root %s: %#x, want ioReturnNotFound", absent, code)
+			}
+		}
+		// Direct query for unmodeled Root property stops.
+		reqBody := with(text(servicePlane), text("IOKitDiagnostics"), le32(0), le64(buf, 4096))
+		request = append(header(copySend|makeSendOnce<<8, uint32(24+len(reqBody)), answers, 2889), reqBody...)
+		le.PutUint32(request[8:], root)
+		p.write(msg, request)
+		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); stopped == "" {
+			t.Errorf("unknown Root property IOKitDiagnostics did not stop")
+		}
+
+		// Routine 2812 (io_registry_entry_get_property_bytes) on DT entries, memory-map, Root, and powerRoot.
+		propBytes := func(of uint32, prop string, room uint32) (uint32, []byte) {
+			ans := ask(of, 2812, with(text(prop), le32(room)))
+			code := le.Uint32(ans[8:])
+			if code != 0 {
+				return code, nil
+			}
+			n := le.Uint32(ans[12:])
+			return 0, ans[16 : 16+n]
+		}
+		if code, raw := propBytes(product, "product-name", 256); code != 0 || string(raw) != "Test Machine\x00" {
+			t.Errorf("2812 product-name: %#x %q", code, raw)
+		}
+		if code, _ := propBytes(product, "product-name", 3); code != ioReturnIPCError {
+			t.Errorf("2812 short buffer: %#x, want ioReturnIPCError", code)
+		}
+		if code, _ := propBytes(product, "nonesuch", 256); code != ioReturnNoResources {
+			t.Errorf("2812 missing: %#x, want ioReturnNoResources", code)
+		}
+		if code, raw := propBytes(mm, "name", 256); code != 0 || len(raw) != 0 {
+			t.Errorf("2812 memory-map name: %#x %q", code, raw)
+		}
+		if code, raw := propBytes(root, "OS Build Version", 256); code != 0 || string(raw) != "26B131\x00" {
+			t.Errorf("2812 Root OS Build Version: %#x %q", code, raw)
+		}
+		if code, raw := propBytes(root, "OSKernelCPUType", 256); code != 0 || len(raw) != 4 || le.Uint32(raw) != cpuARM64 {
+			t.Errorf("2812 Root OSKernelCPUType: %#x % x", code, raw)
+		}
+		if code, _ := propBytes(root, "IORegistryPlanes", 256); code != ioReturnBadArgument {
+			t.Errorf("2812 Root dict: %#x, want ioReturnBadArgument", code)
+		}
+		if code, _ := propBytes(root, "IOConsoleLocked", 256); code != ioReturnNoResources {
+			t.Errorf("2812 Root absent: %#x, want ioReturnNoResources", code)
+		}
+		pwr := entry(powerPath)
+		if st := ask(pwr, 2856, nil); le.Uint32(st[8:]) != 0 || le.Uint64(st[12:]) != ioServiceStateReady {
+			t.Errorf("IOServiceGetState(powerRoot): % x", st)
+		}
+		if code, raw := propBytes(pwr, "IOSleepSupported", 256); code != 0 || string(raw) != "Yes\x00" {
+			t.Errorf("2812 powerRoot bool true: %#x %q", code, raw)
+		}
+		if code, raw := propBytes(pwr, "System Shutdown", 256); code != 0 || string(raw) != "No\x00" {
+			t.Errorf("2812 powerRoot bool false: %#x %q", code, raw)
 		}
 	})
 }

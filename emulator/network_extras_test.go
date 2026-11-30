@@ -143,7 +143,7 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		// Serialize default power properties and round-trip via ioDictionary.
-		raw := serializePowerDict(p.powerProperties())
+		raw := serializeIODict(p.powerProperties())
 		if len(raw) < 12 {
 			t.Errorf("serialized power properties too short: %d", len(raw))
 			return

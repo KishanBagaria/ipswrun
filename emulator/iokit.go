@@ -59,10 +59,15 @@ type Result struct {
 
 // IOReturn values, and MIG's for a request it cannot read.
 const (
+	ioReturnNoResources = 0xE00002BE
+	ioReturnIPCError    = 0xE00002BF
 	ioReturnNotFound    = 0xE00002F0
 	ioReturnBadArgument = 0xE00002C2
 	ioReturnUnsupported = 0xE00002C7
 	migBadArguments     = 0xFFFFFED0 // -304
+
+	// kIOServiceRegisteredState | Matched | FirstPublish | FirstMatch (measured on macOS 27.2.1).
+	ioServiceStateReady = 0x1e
 
 	ioServerVersion = 20150715 // what the kernel says of its side of the interface
 	ioInbandMax     = 4096     // bytes that travel inside a message: more is left in the caller's memory

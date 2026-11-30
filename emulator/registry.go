@@ -34,9 +34,26 @@ const (
 	// itself makes of the tree, whatever the device, and deviceClasses what that class is a
 	// kind of. No other entry's class is known: each is its driver's.
 	deviceClass = "IOPlatformExpertDevice"
+	rootClass   = "IORegistryEntry"
 )
 
-var deviceClasses = []string{deviceClass, "IOService", "IORegistryEntry", "OSObject"}
+var (
+	deviceClasses = []string{deviceClass, "IOService", "IORegistryEntry", "OSObject"}
+	rootClasses   = []string{rootClass, "OSObject"}
+	// rootAbsent are properties of the registry root that only exist once a GUI session
+	// (WindowServer) sets them, or that IOKit queries before reading a class name (measured
+	// absent on a headless / pre-WindowServer kernel and in XNU source).
+	rootAbsent = []string{"IOClassNameOverride", "IOConsoleUsers", "IOConsoleLocked"}
+)
+
+type (
+	ioNumber32 int32
+	ioProp     struct {
+		name string
+		val  any
+	}
+	ioDict []ioProp
+)
 
 // ioEntry is an entry of the registry: its root, or a node of the device tree.
 type ioEntry struct {
@@ -97,6 +114,13 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 				continue
 			}
 			e.properties = append(e.properties, ioProperty{name, value})
+		}
+		if e.kernelOnly {
+			// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
+			// non-serializable, so userland sees 0-byte OSData for each property (measured on macOS 27.2.1).
+			for i := range e.properties {
+				e.properties[i].value = nil
+			}
 		}
 		for range children {
 			child, err := node(depth + 1)
@@ -298,6 +322,20 @@ func (p *Process) registryIterator(from *ioEntry, plane string, options uint32) 
 
 func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
+	if e.root {
+		switch id {
+		case 2800: // io_object_get_class
+			return migName(rootClass), true
+		case 2801: // io_object_conforms_to
+			class := r.text()
+			if r.failed {
+				return migCode(migBadArguments), true
+			}
+			return migData(le32(uint32(truth(slices.Contains(rootClasses, class))))), true
+		case 2856: // io_service_get_state: Root is an IORegistryEntry, not an IOService (measured)
+			return migCode(ioReturnBadArgument), true
+		}
+	}
 	if e.isDevice() {
 		switch id {
 		case 2810: // io_registry_entry_get_name: for its board, the first thing its tree says it is
@@ -335,6 +373,32 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		return migName(e.name), true
 	case 2829: // io_registry_entry_in_plane: in a plane there is not, as in any
 		return migData(le32(1)), true
+	case 2856: // io_service_get_state (device tree entries are IOService instances in XNU; measured on macOS 27.2.1)
+		return migServiceState(), true
+	case 2812: // io_registry_entry_get_property_bytes
+		name := r.text()
+		room := r.u32()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		if e.root {
+			val, found, known := p.rootProperty(name)
+			p.note("  I/O Registry property bytes %s of Root: found %t", name, found)
+			if !known {
+				p.unimplemented("I/O Registry property "+name+" of Root", nil)
+				return migCode(ioReturnNoResources), true
+			}
+			if !found {
+				return migCode(ioReturnNoResources), true
+			}
+			return migPropertyBytes(val, room), true
+		}
+		raw, found := property(e.properties, name)
+		p.note("  I/O Registry property bytes %s of %s: found %t", name, e.name, found)
+		if !found {
+			return migCode(ioReturnNoResources), true
+		}
+		return migPropertyBytes(raw, room), true
 	case 2813, 2814: // io_registry_entry_get_child_iterator, io_registry_entry_get_parent_iterator
 		plane := r.text()
 		if r.failed {
@@ -373,7 +437,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		if !found {
 			return migCode(ioReturnNotFound), true
 		}
-		return p.migSerialized(append(le32(ioSerializeMagic), serializedData(value, true)...), buf, room), true
+		return p.migSerialized(append(le32(ioSerializeMagic), serializeIOVal(value, true)...), buf, room), true
 	case 2888: // io_registry_entry_get_properties_bin_buf
 		buf, room := r.u64(), r.u64()
 		if r.failed {
@@ -391,11 +455,48 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	return migReply{}, false
 }
 
-// readable are an entry's properties, unless they are not all known: the root's are the
-// kernel's own, and what the kernel shows of an entry it keeps to itself is not what the tree
-// holds.
+// rootProperty returns a boot-time property of the I/O Registry root (IOStartIOKit.cpp,
+// OSKext.cpp, IORegistryEntry.cpp) measured on macOS 27.2.1. known is false for runtime
+// properties not modeled here (such as IOKitDiagnostics or OSPrelinkKextCount).
+func (p *Process) rootProperty(name string) (val any, found, known bool) {
+	switch name {
+	case "OSKernelCPUType":
+		if ct, _, ok := p.m.kernelCPU(); ok {
+			return ioNumber32(ct), true, true
+		}
+		return ioNumber32(cpuARM64), true, true
+	case "OSKernelCPUSubtype":
+		if _, st, ok := p.m.kernelCPU(); ok {
+			return ioNumber32(st), true, true
+		}
+		return nil, false, false
+	case "OS Build Version":
+		if build := p.os["build"]; build != "" {
+			return build, true, true
+		}
+		return nil, false, false
+	case "IOKitBuildVersion":
+		if ver, ok := p.m.kernelVersion(); ok {
+			return ver, true, true
+		}
+		return nil, false, false
+	case "IORegistryPlanes":
+		return ioDict{
+			{dtPlane, dtPlane},
+			{servicePlane, servicePlane},
+			{powerPlane, powerPlane},
+		}, true, true
+	}
+	if slices.Contains(rootAbsent, name) {
+		return nil, false, true
+	}
+	return nil, false, false
+}
+
+// readable are an entry's properties, unless they are not all known: the root's include
+// runtime kernel state (IOKitDiagnostics, OSPrelinkKextCount) not modeled here.
 func (e *ioEntry) readable(p *Process) []ioProperty {
-	if e.root || e.kernelOnly {
+	if e.root {
 		p.unimplemented("I/O Registry properties of "+e.name, nil)
 		return nil
 	}
@@ -404,8 +505,19 @@ func (e *ioEntry) readable(p *Process) []ioProperty {
 
 // search is a property of an entry, or as the options ask of the first entry that has it among
 // those below it in the plane, or above it.
-func (e *ioEntry) search(p *Process, plane, name string, options uint32) ([]byte, bool) {
-	if value, found := property(e.readable(p), name); found || options&ioRegistryRecursively == 0 {
+func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, bool) {
+	if e.root {
+		val, found, known := p.rootProperty(name)
+		if found {
+			return val, true
+		}
+		if options&ioRegistryRecursively == 0 {
+			if !known {
+				p.unimplemented("I/O Registry property "+name+" of Root", nil)
+			}
+			return nil, false
+		}
+	} else if value, found := property(e.properties, name); found || options&ioRegistryRecursively == 0 {
 		return value, found
 	}
 	if !p.knownPlane(e, plane, "search") {
@@ -413,11 +525,91 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) ([]byte
 	}
 	it := newWalk(e, plane, options)
 	for next := it.step(); next != nil; next = it.step() {
-		if value, found := property(next.readable(p), name); found {
+		if next.root {
+			if val, found, _ := p.rootProperty(name); found {
+				return val, true
+			}
+			continue
+		}
+		if value, found := property(next.properties, name); found {
 			return value, true
 		}
 	}
 	return nil, false
+}
+
+// serializeIOVal encodes a property value in XNU's binary IOKit serialization format.
+func serializeIOVal(v any, last bool) []byte {
+	var flag uint32
+	if last {
+		flag = ioLast
+	}
+	switch x := v.(type) {
+	case bool:
+		return le32(flag | ioBooleanType<<24 | uint32(truth(x)))
+	case ioNumber32:
+		// XNU OSKext.cpp casts int32_t cpu_type_t/cpu_subtype_t to uint64_t (sign-extending)
+		// with bit size 32; OSSerializeBinary writes 8 bytes of value (measured on macOS 27.2.1).
+		return append(le32(flag|ioNumberType<<24|32), le64(uint64(int64(x)))...)
+	case uint64:
+		return append(le32(flag|ioNumberType<<24|64), le64(x)...)
+	case string:
+		return append(le32(flag|ioStringType<<24|uint32(len(x))), xpcPadded([]byte(x))...)
+	case []byte:
+		return serializedData(x, last)
+	case ioDict:
+		out := le32(flag | ioDictionaryType<<24 | uint32(len(x)))
+		for i, prop := range x {
+			out = append(out, le32(ioSymbolType<<24|uint32(len(prop.name)+1))...)
+			out = xpcPadded(append(out, str(prop.name)...))
+			out = append(out, serializeIOVal(prop.val, i == len(x)-1)...)
+		}
+		return out
+	}
+	return nil
+}
+
+// serializeIODict encodes a top-level property dictionary in XNU's binary IOKit format.
+func serializeIODict(props []ioProp) []byte {
+	return append(le32(ioSerializeMagic), serializeIOVal(ioDict(props), true)...)
+}
+
+// migPropertyBytes formats a single property value as raw bytes for io_registry_entry_get_property_bytes
+// (routine 2812), matching XNU IOUserClient.cpp is_io_registry_entry_get_property_bytes and macOS 27.2.1.
+func migPropertyBytes(v any, room uint32) migReply {
+	var raw []byte
+	switch x := v.(type) {
+	case []byte:
+		raw = x
+	case string:
+		raw = str(x)
+	case bool:
+		if x {
+			raw = str("Yes")
+		} else {
+			raw = str("No")
+		}
+	case ioNumber32:
+		raw = le32(uint32(x))
+	case uint64:
+		raw = le64(x)
+	default:
+		return migCode(ioReturnBadArgument)
+	}
+	if uint64(len(raw)) > uint64(min(room, ioInbandMax)) {
+		return migCode(ioReturnIPCError)
+	}
+	return migData(append(le32(uint32(len(raw))), xpcPadded(slices.Clone(raw))...))
+}
+
+// migServiceState formats the reply for io_service_get_state (routine 2856):
+// out state (uint64), out busy_state (uint32), out accumulated_busy_time (uint64), packed at 4-byte alignment.
+func migServiceState() migReply {
+	out := make([]byte, 0, 20)
+	out = append(out, le64(ioServiceStateReady)...)
+	out = append(out, le32(0)...)
+	out = append(out, le64(0)...)
+	return migData(out)
 }
 
 // serializedData is bytes in the kernel's binary serialization.

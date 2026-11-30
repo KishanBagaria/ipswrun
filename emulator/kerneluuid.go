@@ -15,7 +15,20 @@ import (
 // kernel says of the extensions it has loaded (kext_request), which is asked of the host's port.
 
 // uuidReading names what kernelUUID makes of a kernelcache, for keeping it between runs.
-const uuidReading = "kernel uuid, 1"
+const (
+	uuidReading = "kernel uuid, 1"
+	cpuReading  = "kernel cpu, 1"
+)
+
+// kernelCPU is the kernel's Mach-O cputype and cpusubtype (8 little-endian bytes), which XNU
+// publishes as OSKernelCPUType and OSKernelCPUSubtype on the I/O Registry root (OSKext.cpp).
+func kernelCPU(kc []byte) ([]byte, error) {
+	f, err := kernelProgram(kc)
+	if err != nil {
+		return nil, err
+	}
+	return le32(uint32(f.FileHeader.CPU), uint32(f.FileHeader.SubCPU)), nil
+}
 
 // kernelUUID is the number of the kernel in a kernelcache, as its 16 bytes.
 func kernelUUID(kc []byte) ([]byte, error) {
@@ -104,6 +117,29 @@ func (m *Machine) kernelUUIDText() (string, bool) {
 		return "", false
 	}
 	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])), true
+}
+
+// kernelCPU is the kernel's Mach-O cputype and cpusubtype, read from the release's kernelcache
+// once. With no kernelcache to read, or none that parses, it is not known.
+func (m *Machine) kernelCPU() (uint32, uint32, bool) {
+	if m.cfg.KernelReading == nil {
+		return 0, 0, false
+	}
+	if !m.cpuRead && m.cpuErr == nil {
+		raw, err := away(m.clock, func() ([]byte, error) {
+			return m.cfg.KernelReading(cpuReading, kernelCPU)
+		})
+		if err != nil {
+			m.cpuErr = err
+		} else if len(raw) != 8 {
+			m.cpuErr = fmt.Errorf("a kernel's cpu header of %d bytes", len(raw))
+		} else {
+			m.cpuType = le.Uint32(raw[0:4])
+			m.cpuSubtype = le.Uint32(raw[4:8])
+			m.cpuRead = true
+		}
+	}
+	return m.cpuType, m.cpuSubtype, m.cpuRead
 }
 
 // kernelLogStrings is that, read from the release's kernelcache once.

@@ -61,18 +61,18 @@ func (powerRoot) found(p *Process) migReply {
 // powerProperties returns the boot-time properties initialized by XNU IOPMrootDomain::start()
 // (iokit/Kernel/IOPMrootDomain.cpp) together with properties set via io_registry_entry_set_properties.
 // Hardware-dependent state not present on an emulated machine (battery, wake reason, lid) is omitted.
-func (p *Process) powerProperties() []powerProp {
-	defaults := []powerProp{
+func (p *Process) powerProperties() []ioProp {
+	defaults := []ioProp{
 		{"IOUserClientClass", "RootDomainUserClient"},
 		{"IOSleepSupported", true},
 		{"IOPMUserIsActive", true},
 		{"System Capabilities", uint64(0x0f)}, // kIOPMSystemCapabilityCPU|Graphics|Audio|Network
-		{"Supported Features", powerEmptyDict{}},
-		{"SystemPowerProfileOverrideDict", powerEmptyDict{}},
+		{"Supported Features", ioDict{}},
+		{"SystemPowerProfileOverrideDict", ioDict{}},
 		{"System Shutdown", false},
 	}
 	seen := map[string]int{}
-	props := make([]powerProp, 0, len(defaults)+len(p.m.powerPropOrder))
+	props := make([]ioProp, 0, len(defaults)+len(p.m.powerPropOrder))
 	for _, prop := range defaults {
 		seen[prop.name] = len(props)
 		props = append(props, prop)
@@ -83,46 +83,10 @@ func (p *Process) powerProperties() []powerProp {
 			props[idx].val = val
 		} else {
 			seen[name] = len(props)
-			props = append(props, powerProp{name, val})
+			props = append(props, ioProp{name, val})
 		}
 	}
 	return props
-}
-
-type powerEmptyDict struct{}
-type powerProp struct {
-	name string
-	val  any
-}
-
-func serializePowerVal(v any, last bool) []byte {
-	var flag uint32
-	if last {
-		flag = ioLast
-	}
-	switch x := v.(type) {
-	case bool:
-		return le32(flag | ioBooleanType<<24 | uint32(truth(x)))
-	case uint64:
-		return append(le32(flag|ioNumberType<<24|64), le64(x)...)
-	case string:
-		return append(le32(flag|ioStringType<<24|uint32(len(x))), xpcPadded([]byte(x))...)
-	case []byte:
-		return serializedData(x, last)
-	case powerEmptyDict:
-		return le32(flag | ioDictionaryType<<24)
-	}
-	return nil
-}
-
-func serializePowerDict(props []powerProp) []byte {
-	out := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|uint32(len(props)))
-	for i, prop := range props {
-		out = append(out, le32(ioSymbolType<<24|uint32(len(prop.name)+1))...)
-		out = xpcPadded(append(out, str(prop.name)...))
-		out = append(out, serializePowerVal(prop.val, i == len(props)-1)...)
-	}
-	return out
 }
 
 func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) {
@@ -130,6 +94,29 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	switch id {
 	case 2810: // io_registry_entry_get_name
 		return migName(powerClass), true
+	case 2812: // io_registry_entry_get_property_bytes
+		name := r.text()
+		room := r.u32()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		if slices.Contains(powerAbsent, name) {
+			if v, ok := p.m.powerProps[name]; ok {
+				return migPropertyBytes(v, room), true
+			}
+			return migCode(ioReturnNoResources), true
+		}
+		for _, prop := range p.powerProperties() {
+			if prop.name == name {
+				return migPropertyBytes(prop.val, room), true
+			}
+		}
+		if (name == "AppleClamshellState" || name == "AppleClamshellCausesSleep") && p.m.lidless() {
+			return migCode(ioReturnNoResources), true
+		}
+		p.unimplemented("I/O Registry property "+name+" of the power root, whose properties are a machine's state", nil)
+	case 2856: // io_service_get_state
+		return migServiceState(), true
 	case 2828: // io_registry_entry_set_properties
 		// Its settings are for those with the entitlement for it: anyone else is refused
 		// whatever it sets (kIOReturnNotPermitted), as measured. Of one who has it, what powerd sets as
@@ -195,7 +182,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		return p.migSerialized(serializePowerDict(p.powerProperties()), buf, room), true
+		return p.migSerialized(serializeIODict(p.powerProperties()), buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
 		_, name := r.text(), r.text()
 		options := r.u32()
@@ -209,13 +196,13 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		}
 		if slices.Contains(powerAbsent, name) {
 			if v, ok := p.m.powerProps[name]; ok {
-				return p.migSerialized(append(le32(ioSerializeMagic), serializePowerVal(v, true)...), buf, room), true
+				return p.migSerialized(append(le32(ioSerializeMagic), serializeIOVal(v, true)...), buf, room), true
 			}
 			return migCode(ioReturnNotFound), true
 		}
 		for _, prop := range p.powerProperties() {
 			if prop.name == name {
-				return p.migSerialized(append(le32(ioSerializeMagic), serializePowerVal(prop.val, true)...), buf, room), true
+				return p.migSerialized(append(le32(ioSerializeMagic), serializeIOVal(prop.val, true)...), buf, room), true
 			}
 		}
 		if (name == "AppleClamshellState" || name == "AppleClamshellCausesSleep") && p.m.lidless() {

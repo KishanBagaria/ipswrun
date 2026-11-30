@@ -74,6 +74,9 @@ type Machine struct {
 	uuidErr             error
 	logStrings          []byte // what the kernel says its messages are written from, likewise
 	logStringsErr       error
+	cpuType, cpuSubtype uint32 // the kernel's Mach-O cputype and cpusubtype, likewise (see kerneluuid.go)
+	cpuRead             bool
+	cpuErr              error
 	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
 	powerProps          map[string]any           // properties set on IOPMrootDomain by entitled daemons (see power.go)
 	powerPropOrder      []string                 // deterministic insertion order for powerProps
