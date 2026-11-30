@@ -37,8 +37,8 @@ var releasesText string
 //go:embed ios.tsv
 var iosText string
 
-// tvos.tsv is the same for tvOS from 14 on, for AppleTV5,3 (the only Apple TV model Apple
-// publishes full restore IPSWs for; Apple TV 4K models are OTA-only).
+// tvos.tsv is the same for tvOS and HomePod (audioOS) from 14 on, for AppleTV5,3, AudioAccessory5,1
+// and AudioAccessory6,1 (the models Apple publishes full restore IPSWs for).
 //
 //go:embed tvos.tsv
 var tvosText string
@@ -98,7 +98,7 @@ func osOf(device string) string {
 		}
 	}
 	switch {
-	case strings.HasPrefix(device, "AppleTV"):
+	case strings.HasPrefix(device, "AppleTV"), strings.HasPrefix(device, "AudioAccessory"):
 		return tvOS
 	case strings.HasPrefix(device, "Watch"):
 		return watchOS

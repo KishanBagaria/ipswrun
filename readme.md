@@ -31,7 +31,7 @@ loaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking
 sqlite 3.54.0: 1 row(s) in /Users/emu/guest.sqlite
 ```
 
-The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, an iPhone or iPad runs iOS, `AppleTV5,3` runs tvOS, `RealityDevice14,1` / `RealityDevice17,1` run visionOS, and `Watch7,1`+ runs watchOS (from a local `.ipsw` or URL). The same source built for iOS (this needs Xcode, not only its command line tools):
+The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, an iPhone (`iPhone8,1`+) or iPad (`iPad5,1`+) runs iOS, `AppleTV5,3` and `AudioAccessory5,1`/`6,1` (HomePod) run tvOS, `RealityDevice14,1`/`17,1` run visionOS, and `Watch7,1`+ runs watchOS (from a local `.ipsw` or URL). The same source built for iOS (this needs Xcode, not only its command line tools):
 
 ```sh
 make -C examples PLATFORM=ios bin/ios/guest
@@ -89,7 +89,7 @@ The first argument chooses the releases, of macOS or iOS as the `--device` runs:
 | `/path/to/UniversalMac_Restore.ipsw` | a local restore image on disk |
 | `11,15.2,27.2.1` | several of the above |
 
-Every macOS release Apple had published when ipswrun was built is built in ([`releases.tsv`](cmd/ipswrun/releases.tsv)), as is every iOS and iPadOS release since 14 for each iPhone and iPad it runs ([`ios.tsv`](cmd/ipswrun/ios.tsv)), every tvOS release since 14 for `AppleTV5,3` ([`tvos.tsv`](cmd/ipswrun/tvos.tsv)), and every visionOS release for `RealityDevice14,1` and `RealityDevice17,1` ([`visionos.tsv`](cmd/ipswrun/visionos.tsv)), and these resolve with nothing looked up. A newer one is the current release in Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)), or, once it has been replaced, is looked up in the [ipsw.me](https://ipsw.me) index of the restore images Apple has published. The index is not Apple's, so ipswrun follows it only to an https URL on Apple's hosts, and refuses an image that turns out not to be the build it was listed as. A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14, iOS/tvOS 16 and 17, and visionOS 1 are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
+Every macOS release Apple had published when ipswrun was built is built in ([`releases.tsv`](cmd/ipswrun/releases.tsv)), as is every iOS and iPadOS release since 14 for A12+ iPhones and iPads ([`ios.tsv`](cmd/ipswrun/ios.tsv); A8–A11 iOS devices look up `ipsw.me`), every tvOS/HomePod release since 14 for `AppleTV5,3` and `AudioAccessory5,1`/`6,1` ([`tvos.tsv`](cmd/ipswrun/tvos.tsv)), and every visionOS release for `RealityDevice14,1` and `RealityDevice17,1` ([`visionos.tsv`](cmd/ipswrun/visionos.tsv)), and these resolve with nothing looked up. A newer one is the current release in Apple's feed ([macOS](https://mesu.apple.com/assets/macos/com_apple_macOSIPSW/com_apple_macOSIPSW.xml), [iOS/tvOS](https://itunes.apple.com/WebObjects/MZStore.woa/wa/com.apple.jingle.appserver.client.MZITunesClientCheck/version)), or, once it has been replaced, is looked up in the [ipsw.me](https://ipsw.me) index of the restore images Apple has published. The index is not Apple's, so ipswrun follows it only to an https URL on Apple's hosts, and refuses an image that turns out not to be the build it was listed as. A version no release has, such as `11.0`, stands for the releases under it (11.0.1). macOS 13 and 14, iOS/tvOS 16 and 17, and visionOS 1 are skipped unless you pass [`--stream-compressed`](#what-does-not-work).
 
 ## Usage
 
@@ -168,7 +168,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--jobs <n>` | releases to run concurrently when running several (default 1); output is still printed in release order |
 | `--trace` | print every emulated system call |
 | `--missing` | answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all, with how often each was made and from where, when the guest ends |
-| `--device <product>` | the device whose releases run (default `Macmini9,1`): a Mac runs macOS, an iPhone or iPad (from the A12: `iPhone11,2`, `iPad8,1` and later) runs iOS, `AppleTV5,3` runs tvOS, `RealityDevice14,1`/`17,1` run visionOS, and `Watch7,1`+ runs watchOS |
+| `--device <product>` | the device whose releases run (default `Macmini9,1`): a Mac runs macOS, an iPhone (`iPhone8,1`+) or iPad (`iPad5,1`+) runs iOS, `AppleTV5,3` or `AudioAccessory5,1`/`6,1` (HomePod) runs tvOS, `RealityDevice14,1`/`17,1` run visionOS, and `Watch7,1`+ runs watchOS |
 | `--backend <name>` | CPU execution backend: `auto` (default), `hypervisor` (Apple silicon macOS), `kvm` (arm64 Linux), or `unicorn`. `auto` uses the native hypervisor when available and falls back to Unicorn; `IPSWRUN_ENGINE` overrides `auto` |
 | `--unicorn <dir>` | where the pinned `libunicorn` is kept when using the Unicorn backend (default: the user cache directory) |
 | `--releases` | print the releases `all` stands for (version, build, URL), then exit |

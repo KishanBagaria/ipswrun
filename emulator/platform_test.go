@@ -48,6 +48,7 @@ func TestSysctlsByPlatform(t *testing.T) {
 // one of the few with another; a device not known has none.
 func TestCPUFamilyByDevice(t *testing.T) {
 	for model, family := range map[string]any{
+		"iPhone8,1": uint64(0x92fb37c8), "iPhone10,3": uint64(0xe81e7ef6), "iPad7,5": uint64(0x67ceee93),
 		"iPhone11,2": uint64(0x07d34b9f), "iPhone12,8": uint64(0x462504d2), "iPhone17,3": uint64(0x204526d0), "iPhone17,1": uint64(0x75d4acb9),
 		"iPad15,7": uint64(0x8765edea), "iPad15,3": uint64(0xfa33415e), "iPad16,1": uint64(0x2876f5b5), "iPad16,3": uint64(0x6f5129ac),
 		"AppleTV5,3": uint64(0x2c91a47e), "AppleTV11,1": uint64(0x07d34b9f), "AppleTV14,1": uint64(0xda33d83d),

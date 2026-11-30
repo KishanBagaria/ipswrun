@@ -1888,7 +1888,10 @@ var cpuFamilies = map[string]uint64{
 	"iMac21":       cpuFamilyFirestorm,
 	"MacBookPro18": cpuFamilyFirestorm, // M1 Pro and M1 Max
 	"Mac13":        cpuFamilyFirestorm, // M1 Max and M1 Ultra (Mac Studio)
-	"iPhone11":     0x07d34b9f,         // A12 (Vortex and Tempest)
+	"iPhone8":         0x92fb37c8,         // A9 (Twister)
+	"iPhone9":         0x67ceee93,         // A10 (Hurricane)
+	"iPhone10":        0xe81e7ef6,         // A11 (Monsoon and Mistral)
+	"iPhone11":        0x07d34b9f,         // A12 (Vortex and Tempest)
 	"iPhone12":     0x462504d2,         // A13 (Lightning and Thunder)
 	"iPhone13":     cpuFamilyFirestorm, // A14 (Firestorm and Icestorm)
 	"iPhone14":     0xda33d83d,         // A15 (Avalanche and Blizzard)
@@ -1897,7 +1900,11 @@ var cpuFamilies = map[string]uint64{
 	"iPhone17":     0x204526d0,         // A18 (Tupai)
 	"iPhone17,1":   0x75d4acb9,         // A18 Pro (Tahiti)
 	"iPhone17,2":   0x75d4acb9,
-	"iPad8":        0x07d34b9f,         // A12X and A12Z
+	"iPad5":           0x2c91a47e,         // A8 and A8X (Typhoon)
+	"iPad6":           0x92fb37c8,         // A9 and A9X (Twister)
+	"iPad7":           0x67ceee93,         // A10 and A10X (Hurricane)
+	"iPad8":           0x07d34b9f,         // A12X and A12Z
+	"iPod9":           0x67ceee93,         // A10 (Hurricane)
 	"iPad11":       0x07d34b9f,         // A12
 	"iPad12":       0x462504d2,         // A13
 	"iPad13":       cpuFamilyFirestorm, // A14 and M1

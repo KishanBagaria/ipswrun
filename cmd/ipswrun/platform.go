@@ -24,18 +24,18 @@ func platformOf(system string) dyldcache.Platform {
 }
 
 // checkDevice refuses devices whose OS has no supported shared cache before anything is looked up:
-// iPhones/iPads before the A12, 32-bit Apple TVs before AppleTV5,3, and Apple Watches before
-// Watch7,1 (armv7k or arm64_32).
+// iPhones/iPads that stopped before iOS 14 (pre-A9 iPhones, pre-A8 iPads), 32-bit Apple TVs before
+// AppleTV5,3, and Apple Watches before Watch7,1 (armv7k or arm64_32).
 func checkDevice(device string) error {
 	product, _, _ := strings.Cut(device, ",")
 	switch {
 	case strings.HasPrefix(product, "iPhone"):
-		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPhone")); err == nil && major < 11 {
-			return fmt.Errorf("--device %s has a chip before the A12, whose iOS has no arm64e shared cache; pass an iPhone from iPhone11,2 on, or an iPad from iPad8,1 on", device)
+		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPhone")); err == nil && major < 8 {
+			return fmt.Errorf("--device %s stopped before iOS 14; pass an iPhone from iPhone8,1 on, or an iPad from iPad5,1 on", device)
 		}
 	case strings.HasPrefix(product, "iPad"):
-		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPad")); err == nil && major < 8 {
-			return fmt.Errorf("--device %s has a chip before the A12, whose iOS has no arm64e shared cache; pass an iPhone from iPhone11,2 on, or an iPad from iPad8,1 on", device)
+		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPad")); err == nil && major < 5 {
+			return fmt.Errorf("--device %s stopped before iOS 14; pass an iPhone from iPhone8,1 on, or an iPad from iPad5,1 on", device)
 		}
 	case strings.HasPrefix(product, "AppleTV"):
 		if major, err := strconv.Atoi(strings.TrimPrefix(product, "AppleTV")); err == nil && major < 5 {

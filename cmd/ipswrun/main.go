@@ -937,7 +937,7 @@ releases of iOS for it, and with an Apple TV (AppleTV5,3) the releases of tvOS.`
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
-	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone11,2) runs iOS, an Apple TV (AppleTV5,3) runs tvOS, a Vision Pro (RealityDevice14,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1) runs watchOS")
+	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1) runs tvOS, a Vision Pro (RealityDevice14,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1) runs watchOS")
 	cache := flag.String("cache", "", "directory that keeps what was downloaded between runs (default: the user cache directory)")
 	pruneCache := flag.Bool("prune-cache", false, "remove cached restore image downloads from --cache (skipping any a running ipswrun has open), then exit")
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
