@@ -1374,7 +1374,7 @@ func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 		}
 		le.PutUint32(b[40:], uint32(len(dst)))
 		le.PutUint32(b[44:], 1) // CIAUX_TCP
-		info := tcpInfoBytes(t)
+		info := tcpInfoBytes(t, 424)
 		if auxPtr, auxLen := le.Uint64(b[48:]), le.Uint32(b[56:]); auxPtr != 0 && int(auxLen) >= len(info) {
 			p.write(auxPtr, info)
 		}
@@ -1487,8 +1487,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
-func tcpInfoBytes(t *tcp) []byte {
-	b := make([]byte, 424) // sizeof(struct tcp_info) on macOS 27.2.1
+func tcpInfoBytes(t *tcp, size int) []byte {
+	b := make([]byte, size)
 	switch t.state {
 	case tcpListening:
 		b[0] = 1 // TCPS_LISTEN
@@ -1514,10 +1514,10 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 		return append(le64(uint64(gives/time.Second)), le64(uint64(gives%time.Second/time.Microsecond))...), true
 	case a[1] == 0 && a[2] == 1 && t.state == tcpConnected && !t.six: // IP_OPTIONS
 		return []byte{}, true
-	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO, as measured on macOS 27.2.1
-		return tcpInfoBytes(t), true
+	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO (424 bytes), as measured on macOS 27.2.1
+		return tcpInfoBytes(t, 424), true
 	case a[1] == levelTCP && a[2] == 0x106: // TCP_CONNECTION_INFO (112 bytes), as measured on macOS 27.2.1
-		return tcpInfoBytes(t)[:112], true
+		return tcpInfoBytes(t, 112), true
 	}
 	return nil, false
 }
@@ -1652,7 +1652,7 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
 		_ = p.read(a[3], a[4])
 		return 0
-	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_RECV_ANYIF / 0x1137, as measured on macOS 27.2.1
+	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_NOWAKEFROMSLEEP / 0x1137, as measured on macOS 27.2.1
 		_ = p.u32(a[3])
 		return 0
 	case a[4] != 4, t.state == tcpRefused, t.state == tcpDropped:

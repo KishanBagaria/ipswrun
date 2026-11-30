@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -11,15 +12,18 @@ import (
 // 27.2.1 (tests/kernel/mach/power.c): found by its path in the plane of power, by where it is among the
 // services and by its class; a service and an entry of the registry; openable; and taking the
 // registration of a program that wants to be told of the system's power or of the service's own
-// state, which it never is, as this machine does not sleep and the service does not change. Its properties are a machine's state (what woke it, whether its
-// lid is shut) and are not given: asking for them, and any request not named here, stops the
-// run. The platform's own entry it hangs from among the services (AppleARMPE) is not here, so
-// a walk of that plane stops as before.
+// state, which it never is, as this machine does not sleep and the service does not change.
+// Boot-time properties from XNU's IOPMrootDomain::start() plus those stored by entitled callers
+// are returned by 2888/2889; hardware-specific state is omitted and unknown single-property
+// queries or requests stop the run. The platform's own entry it hangs from among the services
+// (AppleARMPE) is not here, so a walk of that plane stops as before.
 const (
-	powerClass       = "IOPMrootDomain"
-	powerPath        = "IOPower:/IOPowerConnection/IOPMrootDomain"
-	powerServicePath = "IOService:/AppleARMPE/IOPMrootDomain"
-	powerPlane       = "IOPower"
+	powerClass            = "IOPMrootDomain"
+	powerPath             = "IOPower:/IOPowerConnection/IOPMrootDomain"
+	powerServicePath      = "IOService:/AppleARMPE/IOPMrootDomain"
+	powerPlane            = "IOPower"
+	ioReturnNotPrivileged = 0xe00002c1 // kIOReturnNotPrivileged
+	ioReturnNotPermitted  = 0xe00002e2 // kIOReturnNotPermitted
 )
 
 // powerClasses are what the power root is, from the kernel's source: a service, so an entry of
@@ -41,12 +45,6 @@ var powerAbsent = []string{"IOClassNameOverride", "IOPMBatteryPercentageFactors"
 	// only if there is one: a driver says so of itself, and there is none here. From the
 	// source, not measured (a Mac always has some).
 	"IdleSleepPreventers", "SystemSleepPreventers", "IdleSleepPreventersWithID", "SystemSleepPreventersWithID"}
-
-// powerEmpty are properties the kernel's source has the power root start with as dictionaries
-// that hold nothing: the features its drivers then publish, of which a machine with no driver
-// has none, and the platform's overrides of the power settings, which are none on the two Macs
-// measured.
-var powerEmpty = []string{"Supported Features", "SystemPowerProfileOverrideDict"}
 
 type powerRoot struct{}
 
@@ -139,7 +137,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		// measured: the kernel hands the time zone on to the drivers that asked to be told
 		// of it, and nothing here asked. Any other setting is not answered.
 		if !strings.Contains(p.entitlements, "<key>com.apple.private.iokit.rootdomain-set-property</key>") {
-			return migData(le32(0xe00002e2)), true
+			return migData(le32(ioReturnNotPermitted)), true
 		}
 		if len(body) < 44 {
 			return migReply{}, false
@@ -153,11 +151,11 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		if p.m.powerProps == nil {
 			p.m.powerProps = map[string]any{}
 		}
-		for k, v := range dict {
+		for _, k := range slices.Sorted(maps.Keys(dict)) {
+			v := dict[k]
 			if k == "TimeZoneOffsetSeconds" {
 				if n, ok := v.(uint64); ok {
 					p.m.zoneOffset = int64(n)
-					p.m.zoneOffsetSet = true
 				}
 			}
 			if _, exists := p.m.powerProps[k]; !exists {
@@ -243,7 +241,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migReply{}, false
 		}
 		p.note("  IOKit open of the power root, type %d", kind)
-		return migPortData(p.kernelRight(powerConnection{}), le32(0)), true
+		return migPortData(p.kernelRight(&powerConnection{}), le32(0)), true
 	case 2869: // io_service_add_interest_notification_64
 		// A port to be told on comes first, as a descriptor; then the kind of interest, and what
 		// the program wants handed back with each message. The answer is an object that stands
@@ -275,17 +273,22 @@ func (powerInterest) released() {}
 
 func (powerInterest) request(*Process, uint32, []byte) (migReply, bool) { return migReply{}, false }
 
-// powerConnection is an open connection to the power root. Closing it is all that is asked of
-// one here: what a program does through it (sleeping the machine, saying it may sleep) stops.
-type powerConnection struct{}
+// powerConnection is an open RootDomainUserClient connection to IOPMrootDomain.
+type powerConnection struct {
+	closed bool
+}
 
-func (powerConnection) released() {}
+func (o *powerConnection) released() { o.closed = true }
 
-func (powerConnection) request(p *Process, id uint32, body []byte) (migReply, bool) {
+func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	switch id {
 	case 2816: // io_service_close
+		o.closed = true
 		return migCode(0), true
-	case 2865: // io_connect_method (RootDomainUserClient::externalMethod)
+	case 2865: // io_connect_method (RootDomainUserClient::externalMethod, selectors from IOPMLibDefs.h)
+		if o.closed {
+			return migCode(ioReturnBadArgument), true
+		}
 		r := ioReader{data: body, at: 32}
 		sel := r.u32()
 		nScalar := min(r.u32(), ioScalarMax)
@@ -297,53 +300,69 @@ func (powerConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		_, _ = r.u64(), r.u64()
 		_, scalarRoom := r.u32(), r.u32()
 		_, _ = r.u64(), r.u64()
-		if r.failed {
+		if r.failed || scalarRoom > ioScalarMax {
 			return migCode(migBadArguments), true
 		}
 		p.note("  RootDomainUserClient externalMethod selector=%d scalars=%v scalarRoom=%d", sel, scalars, scalarRoom)
 		switch sel {
-		case 0: // kPMSetAggressiveness(type, value) -> [0] = kIOReturnSuccess
-			if len(scalars) != 2 {
+		case 0: // kPMSetAggressiveness(type, value) -> [0] = kIOReturnSuccess (measured on macOS 27.2.1)
+			if len(scalars) != 2 || scalarRoom < 1 {
 				return migCode(ioReturnBadArgument), true
 			}
 			if p.m.powerAggressiveness == nil {
 				p.m.powerAggressiveness = map[uint32]uint32{}
 			}
 			p.m.powerAggressiveness[uint32(scalars[0])] = uint32(scalars[1])
-			return ioConnectReply(0, []uint64{0}, scalarRoom), true
-		case 1: // kPMGetAggressiveness(type) -> [0] = value
-			if len(scalars) != 1 {
+			return ioConnectReply([]uint64{0}, scalarRoom), true
+		case 1: // kPMGetAggressiveness(type) -> [0] = value (measured on macOS 27.2.1)
+			if len(scalars) != 1 || scalarRoom < 1 {
 				return migCode(ioReturnBadArgument), true
 			}
 			val := uint64(p.m.powerAggressiveness[uint32(scalars[0])])
-			return ioConnectReply(0, []uint64{val}, scalarRoom), true
-		case 9: // kPMSetUserAssertionLevels(levels)
-			if len(scalars) != 1 {
+			return ioConnectReply([]uint64{val}, scalarRoom), true
+		case 9: // kPMSetUserAssertionLevels(levels) (measured on macOS 27.2.1)
+			if len(scalars) != 1 || scalarRoom != 0 {
 				return migCode(ioReturnBadArgument), true
 			}
-			return ioConnectReply(0, nil, scalarRoom), true
-		case 10: // kPMActivityTickle
-			return ioConnectReply(0, nil, scalarRoom), true
-		case 12: // kPMGetSystemSleepType -> [0] = kIOPMSleepTypeNormalSleep (2), [1] = 0
-			return ioConnectReply(0, []uint64{2, 0}, scalarRoom), true
-		case 13: // kPMSleepWakeWatchdogEnable (root only, 0 scalars in/out, XNU RootDomainUserClient.cpp)
-			if p.uid != 0 {
-				return migCode(0xe00002e2), true // kIOReturnNotPrivileged
+			p.m.powerUserAssertions = uint32(scalars[0])
+			return ioConnectReply(nil, scalarRoom), true
+		case 10: // kPMActivityTickle (0 scalars in/out, measured on macOS 27.2.1)
+			if len(scalars) != 0 || scalarRoom != 0 {
+				return migCode(ioReturnBadArgument), true
 			}
-			return ioConnectReply(0, nil, scalarRoom), true
+			return ioConnectReply(nil, scalarRoom), true
+		case 11: // kPMGetSystemSleepType -> [0] = kIOPMSleepTypeNormalSleep (2), [1] = 0 (root-only, measured on macOS 27.2.1)
+			if len(scalars) != 0 || scalarRoom < 2 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if p.uid != 0 {
+				return migCode(ioReturnNotPrivileged), true
+			}
+			return ioConnectReply([]uint64{2, 0}, scalarRoom), true
+		case 12: // kPMSetClamshellSleepState(state) (1 scalar in, 0 out, measured on macOS 27.2.1)
+			if len(scalars) != 1 || scalarRoom != 0 {
+				return migCode(ioReturnBadArgument), true
+			}
+			p.m.powerClamshellState = uint32(scalars[0])
+			return ioConnectReply(nil, scalarRoom), true
+		case 13: // kPMSleepWakeWatchdogEnable (root-only, 0 scalars in/out, XNU RootDomainUserClient.cpp)
+			if len(scalars) != 0 || scalarRoom != 0 {
+				return migCode(ioReturnBadArgument), true
+			}
+			if p.uid != 0 {
+				return migCode(ioReturnNotPrivileged), true
+			}
+			return ioConnectReply(nil, scalarRoom), true
 		}
 		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
-		return migReply{}, false
+		return migReply{refused: sendInvalidDest}, false
 	}
 	return migReply{}, false
 }
 
-func ioConnectReply(code uint32, scalars []uint64, scalarRoom uint32) migReply {
-	if code != 0 {
-		return migCode(code)
-	}
+func ioConnectReply(scalars []uint64, scalarRoom uint32) migReply {
 	if uint32(len(scalars)) > scalarRoom {
-		scalars = scalars[:scalarRoom]
+		return migCode(ioReturnBadArgument)
 	}
 	out := append(le32(0, uint32(len(scalars))), le64(scalars...)...)
 	return migData(append(out, le64(0)...))

@@ -73,10 +73,11 @@ type Machine struct {
 	logStrings          []byte // what the kernel says its messages are written from, likewise
 	logStringsErr       error
 	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
-	zoneOffsetSet       bool                     // whether powerd has set TimeZoneOffsetSeconds
 	powerProps          map[string]any           // properties set on IOPMrootDomain by entitled daemons (see power.go)
 	powerPropOrder      []string                 // deterministic insertion order for powerProps
 	powerAggressiveness map[uint32]uint32        // kPMSetAggressiveness / kPMGetAggressiveness values
+	powerUserAssertions uint32                   // kPMSetUserAssertionLevels bitmask
+	powerClamshellState uint32                   // kPMSetClamshellSleepState state
 	pass                map[passKey]bool         // which directories who may search, as found until something changes (see searchable)
 	passChanges         uint64                   // how many times a mode, an owner or a name has changed
 	passSeen            uint64                   // and how many of those pass was found after

@@ -376,26 +376,32 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		}
 		p.write(data+8, le32(actual))
 		return 0
-	case 0xc0084a44: // APFSIOC_MARK_PURGEABLE (_IOWR('J', 68, uint64_t)), as measured on macOS 27.2.1
+	case 0xc0084a44: // APFS_MARK_PURGEABLE (_IOWR('J', 68, uint64_t)), as measured on macOS 27.2.1
+		if kind == ctlDevDir {
+			return -eNOTSUP
+		}
 		if data == 0 {
 			return -eFAULT
 		}
+		req := p.u64(data)
 		file, errno := id()
 		if errno != 0 {
 			return errno
 		}
 		if p.uid != 0 && p.m.owned(file).UID != p.uid {
-			return -eACCES
+			return -ePERM
 		}
-		const purgeableNoChange = 0x400000000 // APFS_PURGEABLE_NOCHANGE
-		req := p.u64(data)
+		if req&(1<<8) != 0 && p.uid != 0 {
+			return -ePERM
+		}
+		if req&(1<<19|1<<20|1<<23|1<<31) != 0 {
+			return -eINVAL
+		}
+		p.write(data, le64(req))
 		if p.m.purgeable == nil {
 			p.m.purgeable = map[hostFile]uint64{}
 		}
-		if req&purgeableNoChange == 0 {
-			p.m.purgeable[file] = req
-		}
-		p.write(data, le64(p.m.purgeable[file]))
+		p.m.purgeable[file] = req
 		return 0
 	}
 	// Measured and not built, for what they change was not found: APFS's own requests 2

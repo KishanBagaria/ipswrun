@@ -1608,6 +1608,17 @@ func sysRead(p *Process, a []uint64) int64 {
 			return hostErrno(err)
 		}
 		data = data[:n]
+		if len(data) > 0 && f.kind == hostFD {
+			written := false
+			defer func() {
+				if !written {
+					_, _ = syscall.Seek(f.host, -int64(len(data)), 1)
+				}
+			}()
+			p.write(a[1], data)
+			written = true
+			return int64(len(data))
+		}
 	case f.kind == stdioFD:
 		return -eBADF
 	default:
@@ -1673,7 +1684,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f.kq != nil { // as measured
 		return -eNXIO
 	}
-	if f.streams() && a[2] != 0 && !p.mappedAll(a[1], a[1]+a[2]) {
+	if f.streams() && a[2] != 0 && !p.readableAll(a[1], a[2]) {
 		// What cannot be written there at all is said before what was to be written is looked
 		// for, as measured: the end of a pipe that is read from, a socket that is not
 		// connected, one that takes no writes. Otherwise it is EFAULT.

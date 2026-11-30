@@ -116,21 +116,23 @@ func TestFsyncTTYAndFsctlPurgeable(t *testing.T) {
 		const dataAddr2 = dataAddr + 0x200
 		p.write(dataAddr2, le64(0x10001))
 		if got := sysFfsctl(p, []uint64{4, 0xc0084a44, dataAddr2, 0}); got != 0 {
-			t.Errorf("ffsctl(APFSIOC_MARK_PURGEABLE) = %d, want 0", got)
+			t.Errorf("ffsctl(APFS_MARK_PURGEABLE) = %d, want 0", got)
 			return
 		}
 		if got := p.u64(dataAddr2); got != 0x10001 {
 			t.Errorf("purgeable flags = %#x, want 0x10001", got)
 			return
 		}
-		// Read back with APFS_PURGEABLE_NOCHANGE.
-		p.write(dataAddr2, le64(0x400000000))
-		if got := sysFfsctl(p, []uint64{4, 0xc0084a44, dataAddr2, 0}); got != 0 {
-			t.Errorf("ffsctl(NOCHANGE) = %d, want 0", got)
+		// Invalid bit 19 returns EINVAL; root-only bit 8 returns EPERM for non-root.
+		p.uid = 501
+		p.write(dataAddr2, le64(1<<19))
+		if got := sysFfsctl(p, []uint64{4, 0xc0084a44, dataAddr2, 0}); got != -eINVAL {
+			t.Errorf("ffsctl(bit 19) = %d, want %d", got, -eINVAL)
 			return
 		}
-		if got := p.u64(dataAddr2); got != 0x10001 {
-			t.Errorf("readback purgeable flags = %#x, want 0x10001", got)
+		p.write(dataAddr2, le64(1<<8))
+		if got := sysFfsctl(p, []uint64{4, 0xc0084a44, dataAddr2, 0}); got != -ePERM {
+			t.Errorf("ffsctl(bit 8 non-root) = %d, want %d", got, -ePERM)
 			return
 		}
 	})
@@ -145,6 +147,7 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 			t.Errorf("serialized power properties too short: %d", len(raw))
 			return
 		}
+		conn := &powerConnection{}
 		// Test RootDomainUserClient SetAggressiveness (0) + GetAggressiveness (1).
 		setBody := append(make([]byte, 32), le32(0, 2)...)
 		setBody = append(setBody, le64(3, 42)...)
@@ -152,7 +155,7 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 		setBody = append(setBody, le64(0, 0)...)
 		setBody = append(setBody, le32(0, 1)...)
 		setBody = append(setBody, le64(0, 0)...)
-		if _, ok := (powerConnection{}).request(p, 2865, setBody); !ok {
+		if _, ok := conn.request(p, 2865, setBody); !ok {
 			t.Errorf("kPMSetAggressiveness failed")
 			return
 		}
@@ -160,19 +163,54 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 			t.Errorf("powerAggressiveness[3] = %d, want 42", p.m.powerAggressiveness[3])
 			return
 		}
-		// kPMSleepWakeWatchdogEnable (13): denied for non-root, allowed for root.
+		// GetAggressiveness (1) with scalarRoom=0 returns kIOReturnBadArgument (0xe00002c2).
+		getBadBody := append(make([]byte, 32), le32(1, 1)...)
+		getBadBody = append(getBadBody, le64(3)...)
+		getBadBody = append(getBadBody, le32(0)...)
+		getBadBody = append(getBadBody, le64(0, 0)...)
+		getBadBody = append(getBadBody, le32(0, 0)...)
+		getBadBody = append(getBadBody, le64(0, 0)...)
+		if rep, ok := conn.request(p, 2865, getBadBody); !ok || le.Uint32(rep.body[8:]) != ioReturnBadArgument {
+			t.Errorf("kPMGetAggressiveness room=0 = (%x, %v), want kIOReturnBadArgument", rep.body, ok)
+			return
+		}
+		// kPMGetSystemSleepType (11): kIOReturnNotPrivileged for non-root, [2, 0] for root.
+		sleepBody := append(make([]byte, 32), le32(11, 0, 0)...)
+		sleepBody = append(sleepBody, le64(0, 0)...)
+		sleepBody = append(sleepBody, le32(0, 2)...)
+		sleepBody = append(sleepBody, le64(0, 0)...)
+		p.uid = 501
+		if rep, ok := conn.request(p, 2865, sleepBody); !ok || le.Uint32(rep.body[8:]) != ioReturnNotPrivileged {
+			t.Errorf("kPMGetSystemSleepType non-root = (%x, %v), want kIOReturnNotPrivileged", rep.body, ok)
+			return
+		}
+		p.uid = 0
+		if rep, ok := conn.request(p, 2865, sleepBody); !ok || le.Uint32(rep.body[8:]) != 0 {
+			t.Errorf("kPMGetSystemSleepType root = (%x, %v), want 0", rep.body, ok)
+			return
+		}
+		// kPMSleepWakeWatchdogEnable (13): kIOReturnNotPrivileged for non-root, allowed for root.
 		wdBody := append(make([]byte, 32), le32(13, 0, 0)...)
 		wdBody = append(wdBody, le64(0, 0)...)
 		wdBody = append(wdBody, le32(0, 0)...)
 		wdBody = append(wdBody, le64(0, 0)...)
 		p.uid = 501
-		if rep, ok := (powerConnection{}).request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0xe00002e2 {
+		if rep, ok := conn.request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != ioReturnNotPrivileged {
 			t.Errorf("kPMSleepWakeWatchdogEnable non-root = (%x, %v), want kIOReturnNotPrivileged", rep.body, ok)
 			return
 		}
 		p.uid = 0
-		if rep, ok := (powerConnection{}).request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0 {
+		if rep, ok := conn.request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != 0 {
 			t.Errorf("kPMSleepWakeWatchdogEnable root = (%x, %v), want 0", rep.body, ok)
+			return
+		}
+		// Calling after io_service_close (2816) returns kIOReturnBadArgument.
+		if _, ok := conn.request(p, 2816, nil); !ok {
+			t.Errorf("io_service_close failed")
+			return
+		}
+		if rep, ok := conn.request(p, 2865, wdBody); !ok || le.Uint32(rep.body[8:]) != ioReturnBadArgument {
+			t.Errorf("method after close = (%x, %v), want kIOReturnBadArgument", rep.body, ok)
 			return
 		}
 	})
@@ -180,6 +218,17 @@ func TestPowerRootPropertiesAndMethods(t *testing.T) {
 
 func TestSyscallEfaultOnProtectedMemory(t *testing.T) {
 	p := newProcess(t)
+	home := t.TempDir()
+	file := filepath.Join(home, "data.txt")
+	if err := os.WriteFile(file, []byte("abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hfd, err := syscall.Open(file, syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(hfd)
+
 	onMain(func() {
 		roAddr, ok := p.alloc(pageSize, allocation{deny: denied(protRead), name: "ro-test"})
 		if !ok {
@@ -201,12 +250,57 @@ func TestSyscallEfaultOnProtectedMemory(t *testing.T) {
 			t.Errorf("write(PROT_NONE) = %d, want %d", got, -eFAULT)
 			return
 		}
+		// read(hostFD, PROT_READ, 4) must return -eFAULT and NOT advance host file position.
+		p.fds[3] = &fd{kind: hostFD, host: hfd, path: "/Users/emu/data.txt", flags: 0}
+		if got := p.call(handler{3, sysRead}, []uint64{3, roAddr, 4}, -eFAULT); got != -eFAULT {
+			t.Errorf("read(hostFD, PROT_READ) = %d, want %d", got, -eFAULT)
+			return
+		}
+		pos, err := syscall.Seek(hfd, 0, 1)
+		if err != nil || pos != 0 {
+			t.Errorf("hostFD pos after EFAULT = (%d, %v), want (0, nil)", pos, err)
+			return
+		}
+		// write(pipe_read_end, PROT_NONE, 4) must return -eBADF before faulting (matching macOS 27.2.1).
+		q := &pipe{id: 99, readers: 1, writers: 1}
+		p.fds[4] = &fd{kind: pipeFD, pipe: q, flags: 0, refs: 1}
+		if got := p.call(handler{3, sysWrite}, []uint64{4, noneAddr, 4}, -eFAULT); got != -eBADF {
+			t.Errorf("write(pipe_read_end, PROT_NONE) = %d, want %d", got, -eBADF)
+			return
+		}
 		// Kernel read from PROT_READ succeeds (p.readInto allows PROT_READ).
 		if got := p.call(handler{1, func(p *Process, a []uint64) int64 {
 			_ = p.read(a[0], 4)
 			return 0
 		}}, []uint64{roAddr}, -eFAULT); got != 0 {
 			t.Errorf("kernel read(PROT_READ) = %d, want 0", got)
+			return
+		}
+	})
+}
+
+func TestOutboundUDPErrorSignsAndCleanup(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.m.cfg.Network = true
+		// Create an IPv6 UDP socket and attempt to connect to an invalid/zero-port or unreachable addr.
+		fdNum := sysSocket(p, []uint64{domainInternet, 2, 0}) // AF_INET, SOCK_DGRAM
+		if fdNum < 0 {
+			t.Errorf("socket(AF_INET, SOCK_DGRAM) = %d", fdNum)
+			return
+		}
+		s := p.fds[uint64(fdNum)].sock
+		// Port 0 outbound connect returns -eADDRNOTAVAIL and leaves u.host nil.
+		addr := make([]byte, 16)
+		addr[0], addr[1] = 16, domainInternet
+		addr[4], addr[5], addr[6], addr[7] = 1, 1, 1, 1 // 1.1.1.1:0
+		p.write(dataAddr, addr)
+		if got := p.udpConnect(s, []uint64{uint64(fdNum), dataAddr, 16}); got != -eADDRNOTAVAIL {
+			t.Errorf("udpConnect(1.1.1.1:0) = %d, want %d", got, -eADDRNOTAVAIL)
+			return
+		}
+		if s.udp.host != nil || len(p.m.udpHosts) != 0 {
+			t.Errorf("failed connect leaked host socket: host=%v udpHosts=%d", s.udp.host, len(p.m.udpHosts))
 			return
 		}
 	})

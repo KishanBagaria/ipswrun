@@ -966,9 +966,6 @@ func (p *Process) ensure(addr, n uint64) {
 
 func (p *Process) ensureProt(addr, n uint64, writing bool) {
 	for a := addr &^ (pageSize - 1); a < addr+max(n, 1); a += pageSize {
-		if !p.isMapped(a) && !p.materialize(a) {
-			panic(fault{fmt.Sprintf("kernel access to unmapped guest memory %#x", a)})
-		}
 		if p.checkProt {
 			if r := p.findRegion(a); r != nil {
 				if writing && r.deny&protWrite != 0 {
@@ -979,7 +976,30 @@ func (p *Process) ensureProt(addr, n uint64, writing bool) {
 				}
 			}
 		}
+		if !p.isMapped(a) && !p.materialize(a) {
+			panic(fault{fmt.Sprintf("kernel access to unmapped guest memory %#x", a)})
+		}
 	}
+}
+
+// readableAll says whether every page of [addr, addr+n) is mapped and readable (not PROT_NONE).
+func (p *Process) readableAll(addr, n uint64) bool {
+	if n == 0 {
+		return true
+	}
+	addr &= tbiMask
+	if n > vaLimit || addr+n > vaLimit {
+		return false
+	}
+	end := addr + n
+	for at := addr &^ (pageSize - 1); at < end; {
+		r := p.findRegion(at)
+		if r == nil || r.deny&protRead != 0 {
+			return false
+		}
+		at = r.end
+	}
+	return true
 }
 
 func (p *Process) read(addr, n uint64) []byte {

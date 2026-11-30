@@ -12,12 +12,12 @@ import (
 // it opens a non-blocking host UDP socket, forwards sends through the host's kernel, and runs
 // a background reader goroutine that posts incoming datagrams back onto the machine thread.
 type outboundUDP struct {
-	m    *Machine
-	s    *socket
-	file *os.File
-	raw  syscall.RawConn
-	done chan struct{}
-	gone bool
+	m       *Machine
+	s       *socket
+	file    *os.File
+	raw     syscall.RawConn
+	started bool
+	gone    bool
 }
 
 func hostUDPSocket(six, only bool) (*os.File, error) {
@@ -40,15 +40,15 @@ func hostUDPSocket(six, only bool) (*os.File, error) {
 	return os.NewFile(uintptr(fd), "udp"), nil
 }
 
-func (p *Process) udpEnsureHost(s *socket) (*outboundUDP, int64) {
+func (p *Process) udpEnsureHost(s *socket) (*outboundUDP, bool, int64) {
 	u := s.udp
 	if u.host != nil {
-		return u.host, 0
+		return u.host, false, 0
 	}
 	file, err := hostUDPSocket(u.six, u.only)
 	if err != nil {
 		if errno, ok := err.(syscall.Errno); ok {
-			return nil, hostFailure(errno)
+			return nil, false, -hostFailure(errno)
 		}
 		stopf("the host gave no socket for UDP beyond this machine: %v", err)
 	}
@@ -62,10 +62,16 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundUDP, int64) {
 	if m.udpHosts == nil {
 		m.udpHosts = map[*outboundUDP]bool{}
 	}
-	o := &outboundUDP{m: m, s: s, file: file, raw: raw, done: make(chan struct{})}
+	o := &outboundUDP{m: m, s: s, file: file, raw: raw}
 	u.host, m.udpHosts[o] = o, true
-	go o.readLoop()
-	return o, 0
+	return o, true, 0
+}
+
+func (o *outboundUDP) start() {
+	if !o.started && !o.gone {
+		o.started = true
+		go o.readLoop()
+	}
 }
 
 func (o *outboundUDP) refreshLocal() {
@@ -74,6 +80,8 @@ func (o *outboundUDP) refreshLocal() {
 		sa, _ = unix.Getsockname(int(fd))
 	})
 	if name := darwinName(sa); name != nil {
+		o.m.udpDropPort(o.s)
+		o.s.udp.ephemeral = false
 		o.s.udp.local = name
 		o.s.udp.port = uint16(name[2])<<8 | uint16(name[3])
 	}
@@ -111,14 +119,20 @@ func (o *outboundUDP) readLoop() {
 			}
 			mapped, ok := hostSocketErrno(rerr)
 			if !ok {
-				continue
+				e := rerr
+				o.m.post(func() {
+					if o.gone {
+						return
+					}
+					stopf("receiving on the host's UDP socket failed in a way the host says as %d (%v), which has no number of a Mac's here", int(e), e)
+				})
+				return
 			}
-			errnoVal := -mapped
 			o.m.post(func() {
 				if o.gone {
 					return
 				}
-				o.s.udp.failed = errnoVal
+				o.s.udp.failed = mapped
 				o.s.tell(true, false)
 				o.m.streamChanged(o.s.pair.id)
 			})
@@ -131,6 +145,16 @@ func (o *outboundUDP) readLoop() {
 				return
 			}
 			u := o.s.udp
+			// Respect SO_RCVBUF so an unread outbound UDP socket cannot grow without bound.
+			if len(u.waiting) > 0 {
+				queued := uint64(len(payload)) + 16
+				for _, d := range u.waiting {
+					queued += uint64(len(d.data)) + 16
+				}
+				if queued > uint64(u.takes) {
+					return
+				}
+			}
 			if fromName == nil && u.distant != nil {
 				fromName = append([]byte(nil), u.distant...)
 			}
@@ -158,34 +182,62 @@ func (o *outboundUDP) close() {
 		return
 	}
 	o.gone = true
-	close(o.done)
 	o.file.Close()
 	delete(o.m.udpHosts, o)
 }
 
+func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool {
+	u := s.udp
+	if u.six {
+		if le.Uint32(rawAddr[24:]) != 0 {
+			p.udpStops(s, what+" to an address with a scope beyond this machine", nil)
+			return false
+		}
+		if [12]byte(rawAddr[8:20]) == [12]byte{10: 0xFF, 11: 0xFF} {
+			p.udpStops(s, what+" to an address of the older domain said in the newer beyond this machine", nil)
+			return false
+		}
+	}
+	if u.host == nil && u.port != 0 && !(u.any && u.ephemeral) {
+		p.udpStops(s, what+" beyond this machine from a socket that already has a local port", nil)
+		return false
+	}
+	return true
+}
+
 func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 	u := s.udp
-	rawAddr := append([]byte(nil), p.read(addr, size)...)
+	rawAddr := p.read(addr, size)
+	if !p.udpOutboundCheck(s, rawAddr, "connect") {
+		return -eNOSYS
+	}
 	port := uint16(rawAddr[2])<<8 | uint16(rawAddr[3])
 	if port == 0 {
 		return -eADDRNOTAVAIL
 	}
-	o, errno := p.udpEnsureHost(s)
+	o, fresh, errno := p.udpEnsureHost(s)
 	if errno != 0 {
 		return errno
 	}
 	sa := hostAddress(rawAddr, u.six)
 	var cerr error
-	o.raw.Control(func(fd uintptr) {
+	if err := o.raw.Control(func(fd uintptr) {
 		cerr = unix.Connect(int(fd), sa)
-	})
+	}); err != nil {
+		cerr = err
+	}
 	if cerr != nil {
+		if fresh {
+			o.close()
+			u.host = nil
+		}
 		if e, ok := cerr.(syscall.Errno); ok {
-			return hostFailure(e)
+			return -hostFailure(e)
 		}
 		return -eHOSTUNREACH
 	}
 	o.refreshLocal()
+	o.start()
 	u.connected = true
 	u.distant = rawAddr
 	u.far = port
@@ -197,34 +249,44 @@ func (p *Process) udpOutboundConnect(s *socket, addr, size uint64) int64 {
 
 func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int64 {
 	u := s.udp
-	o, errno := p.udpEnsureHost(s)
-	if errno != 0 {
-		return errno
-	}
 	var sa unix.Sockaddr
 	if addr != 0 {
 		rawAddr := p.read(addr, size)
+		if !p.udpOutboundCheck(s, rawAddr, "a send") {
+			return -eNOSYS
+		}
 		if uint16(rawAddr[2])<<8|uint16(rawAddr[3]) == 0 {
 			return -eADDRNOTAVAIL
 		}
 		sa = hostAddress(rawAddr, u.six)
 	}
+	o, fresh, errno := p.udpEnsureHost(s)
+	if errno != 0 {
+		return errno
+	}
 	var serr error
-	o.raw.Control(func(fd uintptr) {
+	if err := o.raw.Control(func(fd uintptr) {
 		if sa != nil {
 			serr = unix.Sendto(int(fd), data, 0, sa)
 		} else {
-			_, serr = unix.Write(int(fd), data)
+			serr = unix.Send(int(fd), data, 0)
 		}
-	})
+	}); err != nil {
+		serr = err
+	}
 	if serr != nil {
+		if fresh {
+			o.close()
+			u.host = nil
+		}
 		if e, ok := serr.(syscall.Errno); ok {
-			return hostFailure(e)
+			return -hostFailure(e)
 		}
 		return -eHOSTUNREACH
 	}
 	if u.local == nil {
 		o.refreshLocal()
 	}
+	o.start()
 	return int64(len(data))
 }

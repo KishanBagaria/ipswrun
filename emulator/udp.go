@@ -51,6 +51,7 @@ type udp struct {
 	// For sockets that send or connect beyond the machine under --network (see udp_outbound.go).
 	host           *outboundUDP
 	local, distant []byte
+	ephemeral      bool // bound to INADDR_ANY / in6addr_any with port 0 (OS-chosen ephemeral port)
 }
 
 // What one says it holds as it is made, the most either can be set to, and the longest
@@ -305,6 +306,7 @@ func (p *Process) udpBind(s *socket, a []uint64) int64 {
 		if port = p.m.udpChosen(); port == 0 {
 			return -eADDRNOTAVAIL
 		}
+		u.ephemeral = where == toAny
 	default:
 		switch may, unmeasured := p.m.udpBindable(s, port, where == toAny, where == toMapped); {
 		case unmeasured != "":
@@ -332,7 +334,7 @@ func (p *Process) udpBind(s *socket, a []uint64) int64 {
 func (p *Process) udpNowhere(s *socket, addr uint64, what string, stop func(string) (uint16, bool, int64, bool)) (uint16, bool, int64, bool) {
 	u := s.udp
 	if p.m.cfg.Network {
-		return stop("to an address beyond this machine, which is not built: only TCP goes there, for a run that was given the network (--network)")
+		return stop("to an address beyond this machine in a way not built for outbound UDP")
 	}
 	older, errno := p.read(addr+4, 4), int64(-eNETUNREACH)
 	if u.six {
@@ -433,6 +435,10 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		p.udpStops(s, "connect with no address", a)
 		return -eNOSYS
 	case a[2] == want && p.read(a[1], 2)[1] == 0 && (!u.six || !u.connected):
+		if u.host != nil {
+			p.udpStops(s, "connect with an address of no family on an outbound UDP socket", a)
+			return -eNOSYS
+		}
 		// Connected no more, and at every address from then on, whatever it was bound to;
 		// what had gone wrong is still to be said: as measured.
 		if u.connected {
@@ -448,6 +454,10 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
 			return p.udpOutboundConnect(s, a[1], a[2])
 		}
+	}
+	if u.host != nil {
+		p.udpStops(s, "connect to a local address on an outbound UDP socket", a)
+		return -eNOSYS
 	}
 	port, older, errno, stopped := p.udpTo(s, a[1], a[2], "connect")
 	switch {
@@ -508,6 +518,10 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 		return -eNOSYS
 	}
 	if addr == 0 && u.host != nil && u.connected {
+		if len(beside) != 0 {
+			p.udpStops(s, "sendmsg with ancillary data on an outbound UDP socket", nil)
+			return -eNOSYS
+		}
 		return p.udpOutboundSend(s, data, 0, 0)
 	}
 	if addr != 0 && p.m.cfg.Network {
@@ -518,6 +532,10 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 		if size == want {
 			_, where, family := p.udpWhere(u, addr, size)
 			if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
+				if len(beside) != 0 {
+					p.udpStops(s, "sendmsg with ancillary data on an outbound UDP socket", nil)
+					return -eNOSYS
+				}
 				return p.udpOutboundSend(s, data, addr, size)
 			}
 		}
@@ -981,6 +999,21 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 	return 0
 }
 
+// udpDropPort removes s from m.udpPorts[u.port] if present.
+func (m *Machine) udpDropPort(s *socket) {
+	u := s.udp
+	held := m.udpPorts[u.port]
+	for i, other := range held {
+		if other == s {
+			m.udpPorts[u.port] = append(held[:i:i], held[i+1:]...)
+			break
+		}
+	}
+	if len(m.udpPorts[u.port]) == 0 {
+		delete(m.udpPorts, u.port)
+	}
+}
+
 // udpClosed is the last descriptor of one closing: its port is free at once, and what waited
 // is gone.
 func (p *Process) udpClosed(s *socket) {
@@ -989,16 +1022,7 @@ func (p *Process) udpClosed(s *socket) {
 		u.host.close()
 		u.host = nil
 	}
-	held := p.m.udpPorts[u.port]
-	for i, other := range held {
-		if other == s {
-			p.m.udpPorts[u.port] = append(held[:i:i], held[i+1:]...)
-			break
-		}
-	}
-	if len(p.m.udpPorts[u.port]) == 0 {
-		delete(p.m.udpPorts, u.port)
-	}
+	p.m.udpDropPort(s)
 	u.waiting = nil
 }
 
