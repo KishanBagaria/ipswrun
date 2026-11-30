@@ -718,6 +718,9 @@ func machPortInsertMember(p *Process, a []uint64) int64 {
 		return kernAlreadyInSet
 	}
 	q.sets = append(q.sets, set)
+	if len(q.queue) > 0 {
+		p.serveKevents()
+	}
 	return 0
 }
 
@@ -732,6 +735,9 @@ func machPortMoveMember(p *Process, a []uint64) int64 {
 		return kernInvalidArg
 	default:
 		q.sets = []*port{set}
+		if len(q.queue) > 0 {
+			p.serveKevents()
+		}
 	}
 	return 0
 }

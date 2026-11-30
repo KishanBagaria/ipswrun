@@ -173,6 +173,9 @@ func (p *Process) writeUserKevents(addr uint64, events []kevent, size uint64) {
 // changeNote makes one change to a kqueue: a note added, deleted, or told something. It returns
 // the error the change fails with.
 func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
+	if c.filter == filterMachport {
+		c.ident = uint64(uint32(c.ident)) // mach_port_name_t is 32-bit, as measured on macOS 27.2.1
+	}
 	at := slices.IndexFunc(q.notes, func(n *knote) bool { return n.event.ident == c.ident && n.event.filter == c.filter })
 	switch {
 	case c.flags&evDelete != 0:

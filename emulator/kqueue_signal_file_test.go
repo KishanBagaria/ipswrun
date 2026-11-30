@@ -302,9 +302,12 @@ func TestUserKqueueMachport(t *testing.T) {
 			t.Fatalf("machPortInsertMember: %d", kr)
 		}
 
-		// Notification mode on direct receive port: level-triggered and EV_CLEAR.
-		if errno := p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, udata: 0x11}); errno != 0 {
-			t.Fatalf("EV_ADD receive port: %d", errno)
+		// Notification mode on direct receive port: high 32 bits are truncated (mach_port_name_t is 32-bit).
+		if errno := p.changeNote(q, kevent{ident: (1 << 32) | rp, filter: filterMachport, flags: evAdd, udata: 0x10}); errno != 0 {
+			t.Fatalf("EV_ADD receive port high32: %d", errno)
+		}
+		if errno := p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, udata: 0x11}); errno != 0 || len(q.notes) != 1 {
+			t.Fatalf("EV_ADD receive port update: errno=%d notes=%d", errno, len(q.notes))
 		}
 		if got := p.pollNotes(q, 4); len(got) != 0 {
 			t.Fatalf("empty port: %+v", got)
