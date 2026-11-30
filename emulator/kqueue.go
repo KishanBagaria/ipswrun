@@ -60,18 +60,18 @@ type keventWait struct {
 	events, room uint64
 }
 
-func sysKevent(p *Process, a []uint64) int64 { return p.userKevent(a, keventSize32, a[5]) }
+func sysKevent(p *Process, a []uint64) int64 { return p.userKevent(a, keventSize32, a[5], 0) }
 
 func sysKevent64(p *Process, a []uint64) int64 {
-	if a[5] != 0 { // KEVENT_FLAG_IMMEDIATE and the like
+	if a[5]&^(keventFlagImmediate|keventFlagErrorEvents) != 0 {
 		p.unimplemented("kevent64 with flags", a)
 		return -eNOSYS
 	}
-	return p.userKevent(a, keventSize64, a[6])
+	return p.userKevent(a, keventSize64, a[6], a[5])
 }
 
-// userKevent is kevent(kqueue, changes, how many, events, room for how many, timeout).
-func (p *Process) userKevent(a []uint64, size, timeout uint64) int64 {
+// userKevent is kevent/kevent64/kevent_qos on a user kqueue descriptor.
+func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
 	f := p.fds[a[0]]
 	if f == nil || f.kq == nil {
 		return -eBADF
@@ -97,13 +97,16 @@ func (p *Process) userKevent(a []uint64, size, timeout uint64) int64 {
 			return errno
 		}
 	}
-	if len(answers) > 0 || room == 0 {
+	if flags&keventFlagErrorEvents != 0 || len(answers) > 0 || room == 0 {
 		p.writeUserKevents(a[3], answers, size)
 		return int64(len(answers))
 	}
 	if events := p.pollNotes(q, room); len(events) > 0 {
 		p.writeUserKevents(a[3], events, size)
 		return int64(len(events))
+	}
+	if flags&keventFlagImmediate != 0 {
+		return 0
 	}
 	var deadline time.Time
 	if timeout != 0 {
@@ -135,6 +138,13 @@ func (p *Process) userKevent(a []uint64, size, timeout uint64) int64 {
 
 func (p *Process) readKevent(addr, size uint64) kevent {
 	b := p.read(addr, size)
+	if size == keventSize {
+		return kevent{
+			ident: le.Uint64(b), filter: int16(le.Uint16(b[8:])), flags: le.Uint16(b[10:]), qos: le.Uint32(b[12:]),
+			udata: le.Uint64(b[16:]), fflags: le.Uint32(b[24:]), xflags: le.Uint32(b[28:]), data: int64(le.Uint64(b[32:])),
+			ext: [4]uint64{le.Uint64(b[40:]), le.Uint64(b[48:]), le.Uint64(b[56:]), le.Uint64(b[64:])},
+		}
+	}
 	c := kevent{ident: le.Uint64(b), filter: int16(le.Uint16(b[8:])), flags: le.Uint16(b[10:]), fflags: le.Uint32(b[12:]), data: int64(le.Uint64(b[16:])), udata: le.Uint64(b[24:])}
 	if size == keventSize64 {
 		c.ext[0], c.ext[1] = le.Uint64(b[32:]), le.Uint64(b[40:])
@@ -145,6 +155,10 @@ func (p *Process) readKevent(addr, size uint64) kevent {
 func (p *Process) writeUserKevents(addr uint64, events []kevent, size uint64) {
 	var out []byte
 	for _, e := range events {
+		if size == keventSize {
+			out = append(out, e.bytes()...)
+			continue
+		}
 		b := le64(e.ident, 0, uint64(e.data), e.udata, e.ext[0], e.ext[1])
 		le.PutUint16(b[8:], uint16(e.filter))
 		le.PutUint16(b[10:], e.flags)
@@ -206,6 +220,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		}
 	case filterRead, filterWrite:
 		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
+			n.fresh = true
+		}
+	case filterMachport:
+		if c.flags&evAdd != 0 {
+			n.event.fflags = c.fflags
 			n.fresh = true
 		}
 	case filterVnode:
@@ -276,8 +295,16 @@ func (p *Process) newNote(n *knote) int64 {
 		n.vnode = w
 	case filterSignal:
 		n.event.flags |= evClear
-	case filterMachport: // ports: accepted, as they were
-		n.never = true
+	case filterMachport:
+		name := uint32(c.ident)
+		r := p.names[name]
+		if name == 0 || r == nil {
+			return -eNOENT
+		}
+		if !r.receive {
+			return -eNOTSUP
+		}
+		n.fresh = true
 	case filterFS:
 		// The file systems themselves: a mount, an unmount, a volume low on room. A watch is
 		// taken of any number and any kinds of change, as measured, and is told nothing: nothing
@@ -375,6 +402,52 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			}
 			event.data = n.signals
 			n.signals = 0
+		case filterMachport:
+			target := p.owned(uint32(n.event.ident))
+			if target == nil {
+				gone = true
+				break
+			}
+			told := p.portEnqueued(target)
+			fresh := n.fresh || n.seen != told
+			n.fresh, n.seen = false, told
+			from := p.readable(target)
+			if from == nil {
+				continue
+			}
+			if edge && !fresh {
+				continue
+			}
+			if n.event.fflags&machRcvMsg != 0 {
+				rcvSize := n.event.ext[1]
+				msgLen := uint64(len(from.queue[0].data))
+				trailer := uint64(trailerSize(uint64(n.event.fflags)))
+				event.ext[0] = n.event.ext[0]
+				if rcvSize == 0 {
+					event.fflags = rcvTooLarge
+					event.data = int64(from.name)
+					event.ext[1] = msgLen
+				} else {
+					into := handler{fn: func(p *Process, _ []uint64) int64 {
+						return p.hand(from, message{
+							option:  uint64(n.event.fflags),
+							rcvMsg:  n.event.ext[0],
+							rcvSize: rcvSize,
+							rcvName: uint32(n.event.ident),
+						})
+					}}
+					kr := p.call(into, nil, rcvInvalidData)
+					event.fflags = uint32(kr)
+					event.data = 0
+					if kr == 0 {
+						event.ext[1] = msgLen + trailer
+					} else {
+						event.ext[1] = msgLen
+					}
+				}
+			} else {
+				event.data = int64(from.name)
+			}
 		case filterProc:
 			ended := p.m.ended(uint32(n.event.ident))
 			if ended == nil {

@@ -269,3 +269,171 @@ func TestUserKqueueRegularFile(t *testing.T) {
 	}
 	_ = fd2
 }
+
+func TestUserKqueueMachport(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		kqFD := uint64(sysKqueue(p, nil))
+		q := p.fds[kqFD].kq
+
+		// Invalid ports -> ENOENT; send-only port -> ENOTSUP.
+		if errno := p.changeNote(q, kevent{ident: 0, filter: filterMachport, flags: evAdd}); errno != -eNOENT {
+			t.Fatalf("port 0: errno=%d, want -ENOENT", errno)
+		}
+		if errno := p.changeNote(q, kevent{ident: 0x9999, filter: filterMachport, flags: evAdd}); errno != -eNOENT {
+			t.Fatalf("invalid port: errno=%d, want -ENOENT", errno)
+		}
+		hostPort := uint64(machHostSelf(p, nil))
+		if errno := p.changeNote(q, kevent{ident: hostPort, filter: filterMachport, flags: evAdd}); errno != -eNOTSUP {
+			t.Fatalf("send-only port: errno=%d, want -ENOTSUP", errno)
+		}
+
+		// Allocate receive port (rightReceive=1) and port set (rightPortSet=3).
+		p.write(dataAddr, le32(0))
+		if kr := machPortAllocate(p, []uint64{0, rightReceive, dataAddr}); kr != 0 {
+			t.Fatalf("machPortAllocate receive: %d", kr)
+		}
+		rp := uint64(p.u32(dataAddr))
+		if kr := machPortAllocate(p, []uint64{0, rightPortSet, dataAddr}); kr != 0 {
+			t.Fatalf("machPortAllocate pset: %d", kr)
+		}
+		ps := uint64(p.u32(dataAddr))
+		if kr := machPortInsertMember(p, []uint64{0, rp, ps}); kr != 0 {
+			t.Fatalf("machPortInsertMember: %d", kr)
+		}
+
+		// Notification mode on direct receive port: level-triggered and EV_CLEAR.
+		if errno := p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, udata: 0x11}); errno != 0 {
+			t.Fatalf("EV_ADD receive port: %d", errno)
+		}
+		if got := p.pollNotes(q, 4); len(got) != 0 {
+			t.Fatalf("empty port: %+v", got)
+		}
+		msgData := make([]byte, 28)
+		le.PutUint32(msgData[4:], 28)
+		le.PutUint32(msgData[20:], 300)
+		le.PutUint32(msgData[24:], 0x12345678)
+		post(p.owned(uint32(rp)), machMessage{data: msgData})
+		got := p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].ident != rp || got[0].data != int64(rp) || got[0].fflags != 0 || got[0].udata != 0x11 {
+			t.Fatalf("direct port notify: %+v", got)
+		}
+		// Repeats while still queued.
+		if got := p.pollNotes(q, 4); len(got) != 1 || got[0].data != int64(rp) {
+			t.Fatalf("direct port repeat: %+v", got)
+		}
+
+		// EV_CLEAR does not repeat until another message arrives.
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evDelete})
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd | evClear, udata: 0x12})
+		if got := p.pollNotes(q, 4); len(got) != 1 || got[0].flags != evAdd|evClear {
+			t.Fatalf("EV_CLEAR 1: %+v", got)
+		}
+		if got := p.pollNotes(q, 4); len(got) != 0 {
+			t.Fatalf("EV_CLEAR 2 while queued: %+v", got)
+		}
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evDelete})
+
+		// Port set reports member receive port name in data.
+		if errno := p.changeNote(q, kevent{ident: ps, filter: filterMachport, flags: evAdd, udata: 0x22}); errno != 0 {
+			t.Fatalf("EV_ADD pset: %d", errno)
+		}
+		got = p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].ident != ps || got[0].data != int64(rp) {
+			t.Fatalf("pset notify: %+v, want ident=%d data=%d", got, ps, rp)
+		}
+		p.changeNote(q, kevent{ident: ps, filter: filterMachport, flags: evDelete})
+
+		// Inline MACH_RCV_MSG: too-small non-zero buffer, zero-length buffer, unmapped buffer, and large buffer.
+		const msgBuf = dataAddr + 0x200
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, fflags: machRcvMsg | machRcvLarge, ext: [4]uint64{msgBuf, 8}})
+		got = p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].fflags != rcvTooLarge || got[0].data != 0 || got[0].ext[0] != msgBuf || got[0].ext[1] != 28 {
+			t.Fatalf("too small inline rcv: %+v", got)
+		}
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, fflags: machRcvMsg | machRcvLarge, ext: [4]uint64{0, 0}})
+		got = p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].fflags != rcvTooLarge || got[0].data != int64(rp) || got[0].ext[1] != 28 {
+			t.Fatalf("zero-len inline rcv: %+v", got)
+		}
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, fflags: machRcvMsg | machRcvLarge, ext: [4]uint64{0xdead0000, 256}})
+		got = p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].fflags != rcvInvalidData || len(p.owned(uint32(rp)).queue) != 1 {
+			t.Fatalf("unmapped inline rcv: %+v queue=%d", got, len(p.owned(uint32(rp)).queue))
+		}
+		p.changeNote(q, kevent{ident: rp, filter: filterMachport, flags: evAdd, fflags: machRcvMsg | machRcvLarge, ext: [4]uint64{msgBuf, 256}})
+		got = p.pollNotes(q, 4)
+		if len(got) != 1 || got[0].fflags != 0 || got[0].data != 0 || got[0].ext[0] != msgBuf || got[0].ext[1] != 36 {
+			t.Fatalf("inline rcv success: %+v", got)
+		}
+		if le.Uint32(p.read(msgBuf+24, 4)) != 0x12345678 || len(p.owned(uint32(rp)).queue) != 0 {
+			t.Fatalf("inline rcv payload mismatch or message not consumed")
+		}
+		// Destroying the watched port removes the note cleanly.
+		destroy(p.owned(uint32(rp)))
+		if got := p.pollNotes(q, 4); len(got) != 0 || len(q.notes) != 0 {
+			t.Fatalf("after port destroy: got=%+v notes=%d", got, len(q.notes))
+		}
+	})
+}
+
+func TestKevent64FlagsAndKeventQosUserKqueue(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. kevent64 with KEVENT_FLAG_IMMEDIATE and KEVENT_FLAG_ERROR_EVENTS.
+		kq64 := uint64(sysKqueue(p, nil))
+		const chAddr, evAddr = dataAddr, dataAddr + 0x200
+		if got := sysKevent64(p, []uint64{kq64, 0, 0, evAddr, 2, keventFlagImmediate, 0}); got != 0 {
+			t.Fatalf("kevent64 IMMEDIATE empty: %d, want 0", got)
+		}
+		// Add a triggered EVFILT_USER.
+		c1 := make([]byte, keventSize64)
+		le.PutUint64(c1[0:], 1)
+		le.PutUint16(c1[8:], uint16(0x10000+filterUser))
+		le.PutUint16(c1[10:], evAdd)
+		le.PutUint32(c1[12:], noteTrigger)
+		p.write(chAddr, c1)
+		if got := sysKevent64(p, []uint64{kq64, chAddr, 1, 0, 0, 0, 0}); got != 0 {
+			t.Fatalf("kevent64 add user: %d", got)
+		}
+		// KEVENT_FLAG_ERROR_EVENTS with a valid add returns 0 (does not return ready user event).
+		le.PutUint64(c1[0:], 2)
+		le.PutUint32(c1[12:], 0)
+		p.write(chAddr, c1)
+		if got := sysKevent64(p, []uint64{kq64, chAddr, 1, evAddr, 2, keventFlagErrorEvents, 0}); got != 0 {
+			t.Fatalf("kevent64 ERROR_EVENTS valid: %d, want 0", got)
+		}
+		// KEVENT_FLAG_ERROR_EVENTS with failing EV_DELETE returns 1 error event (ENOENT).
+		le.PutUint64(c1[0:], 99)
+		le.PutUint16(c1[10:], evDelete)
+		p.write(chAddr, c1)
+		if got := sysKevent64(p, []uint64{kq64, chAddr, 1, evAddr, 2, keventFlagErrorEvents, 0}); got != 1 {
+			t.Fatalf("kevent64 ERROR_EVENTS ENOENT: %d, want 1", got)
+		}
+		if e := p.readKevent(evAddr, keventSize64); e.flags != evDelete|evError || e.data != eNOENT {
+			t.Fatalf("kevent64 ERROR_EVENTS event: %+v", e)
+		}
+		// Normal KEVENT_FLAG_IMMEDIATE now returns ready user event 1.
+		if got := sysKevent64(p, []uint64{kq64, 0, 0, evAddr, 2, keventFlagImmediate, 0}); got != 1 {
+			t.Fatalf("kevent64 IMMEDIATE ready: %d, want 1", got)
+		}
+
+		// 2. kevent_qos on a user kqueue descriptor.
+		kqQos := uint64(sysKqueue(p, nil))
+		qEv := kevent{ident: 7, filter: filterUser, flags: evAdd | evClear, udata: 0x77, fflags: noteTrigger | noteCopy | 5}
+		p.write(chAddr, qEv.bytes())
+		if got := sysKeventQos(p, []uint64{kqQos, chAddr, 1, evAddr, 1, 0, 0, keventFlagImmediate}); got != 1 {
+			t.Fatalf("kevent_qos user kq: %d, want 1", got)
+		}
+		if e := p.readKevent(evAddr, keventSize); e.ident != 7 || e.filter != filterUser || e.flags != evAdd|evClear || e.udata != 0x77 {
+			t.Fatalf("kevent_qos event: %+v", e)
+		}
+		// Mixing 32-byte kevent on the same kqueue returns -EINVAL; fd=-1 without WORKQ returns -EBADF.
+		if got := sysKevent(p, []uint64{kqQos, 0, 0, evAddr, 1, 0}); got != -eINVAL {
+			t.Fatalf("kevent32 after kevent_qos: %d, want -EINVAL", got)
+		}
+		if got := sysKeventQos(p, []uint64{^uint64(0), 0, 0, evAddr, 1, 0, 0, keventFlagImmediate}); got != -eBADF {
+			t.Fatalf("kevent_qos fd=-1 no WORKQ: %d, want -EBADF", got)
+		}
+	})
+}

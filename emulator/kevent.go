@@ -72,7 +72,9 @@ const (
 	noteDiscoverOwner = 0x80
 	noteIgnoreStale   = 0x100
 
-	keventWorkq = 0x20 // KEVENT_FLAG_WORKQ: the changes are for the work queue's kqueue
+	keventFlagImmediate   = 0x1  // KEVENT_FLAG_IMMEDIATE: do not block
+	keventFlagErrorEvents = 0x2  // KEVENT_FLAG_ERROR_EVENTS: output only change errors/receipts
+	keventWorkq           = 0x20 // KEVENT_FLAG_WORKQ: the changes are for the work queue's kqueue
 )
 
 func (p *Process) readKevents(addr, n uint64) []kevent {
@@ -157,13 +159,21 @@ func (p *Process) kqueue(id uint64) *kqueue {
 	return q
 }
 
-// sysKeventQos takes changes for the work queue's kqueue. Other kqueues are not emulated: their
-// changes are accepted, and nothing ever happens on them.
+// sysKeventQos serves both the work queue's kqueue (fd == -1 with KEVENT_FLAG_WORKQ) and user
+// kqueue descriptors (72-byte kevent_qos_s structs), as measured on macOS 27.2.1.
 func sysKeventQos(p *Process, a []uint64) int64 {
-	if int32(a[0]) != -1 || a[7]&keventWorkq == 0 {
-		return 0
+	if int32(a[0]) == -1 && a[7]&keventWorkq != 0 {
+		return p.kevents(p.kqueue(0), a)
 	}
-	return p.kevents(p.kqueue(0), a)
+	if a[7]&^(keventFlagImmediate|keventFlagErrorEvents) != 0 {
+		p.unimplemented("kevent_qos with flags", a)
+		return -eNOSYS
+	}
+	if a[5] != 0 || a[6] != 0 && p.u64(a[6]) != 0 {
+		p.unimplemented("kevent_qos with data_out buffer on a user kqueue", a)
+		return -eNOSYS
+	}
+	return p.userKevent(a, keventSize, 0, a[7])
 }
 
 // sysKqueueWorkloopCtl is kqueue_workloop_ctl(command, options, parameters, their size): a

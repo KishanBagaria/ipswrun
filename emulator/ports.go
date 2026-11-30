@@ -38,9 +38,10 @@ type port struct {
 	destroyed bool   // someone asked to be told of its destruction, which nothing here tells
 
 	// What its owner can ask of it besides (mach_port_get_attributes).
-	onces   int    // rights to send to it once: held, in a message, or kept by the kernel for a notification
-	seqno   uint32 // messages received from it
-	limit   uint32 // how many may wait in its queue, where it was told; nothing here holds a sender to it
+	onces    int    // rights to send to it once: held, in a message, or kept by the kernel for a notification
+	seqno    uint32 // messages received from it
+	enqueued uint64 // monotonic count of messages queued onto this port (for user kqueue EV_CLEAR)
+	limit    uint32 // how many may wait in its queue, where it was told; nothing here holds a sender to it
 	guarded bool   // only the holder of its context may give it up, or
 	strict  bool   // change it at all
 	flags   uint32 // what it was made as, as its status has it
@@ -911,6 +912,7 @@ func post(q *port, m machMessage) {
 		return
 	}
 	q.queue = append(q.queue, m)
+	q.enqueued++
 	owner := q.owner
 	if owner == nil {
 		return // it waits for whoever gets the port
@@ -924,6 +926,24 @@ func post(q *port, m machMessage) {
 			return
 		}
 	}
+	if !owner.exited {
+		owner.serveKevents()
+	}
+}
+
+// portEnqueued returns the cumulative enqueued message count for a receive port or port set, used
+// by user kqueue EVFILT_MACHPORT notes with EV_CLEAR.
+func (p *Process) portEnqueued(target *port) uint64 {
+	if !target.set {
+		return target.enqueued
+	}
+	var sum uint64
+	for _, r := range p.names {
+		if r.receive && !r.port.set && slices.Contains(r.port.sets, target) {
+			sum += r.port.enqueued
+		}
+	}
+	return sum
 }
 
 // taken is a message leaving q's queue, received or lost: the next has the next number, and a
