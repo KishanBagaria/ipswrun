@@ -28,6 +28,11 @@ type ipv6McastKey struct {
 	ifindex uint32
 }
 
+type ipv4McastKey struct {
+	multi [4]byte
+	iface [4]byte
+}
+
 type udp struct {
 	six    bool // of the newer Internet domain (AF_INET6)
 	only   bool // told to have nothing to do with the older (IPV6_V6ONLY)
@@ -49,6 +54,7 @@ type udp struct {
 	// SO_DONTROUTE, SO_KEEPALIVE, SO_NOWAKEFROMSLEEP, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and
 	// IPV6_TCLASS, by level and number.
 	kept   map[[2]uint64]uint32
+	mcast4 map[ipv4McastKey]bool // joined IPv4 multicast groups (IP_ADD_MEMBERSHIP / IP_DROP_MEMBERSHIP)
 	mcast6 map[ipv6McastKey]bool // joined IPv6 multicast groups (IPV6_JOIN_GROUP / IPV6_LEAVE_GROUP)
 	// How much it sends at once and how much it holds of what it has not received
 	// (SO_SNDBUF, SO_RCVBUF), and how long a receive waits at most (SO_RCVTIMEO; SO_SNDTIMEO
@@ -96,7 +102,14 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 	}
 	p.m.pipes++
 	const readWrite = 2 // O_RDWR
-	u := &udp{six: six, sends: udpSends, takes: udpTakes, kept: map[[2]uint64]uint32{{0, 4}: 64}}
+	u := &udp{six: six, sends: udpSends, takes: udpTakes, kept: map[[2]uint64]uint32{
+		{0, 4}:                          64,         // IP_TTL
+		{0, 10}:                         1,          // IP_MULTICAST_TTL
+		{0, 11}:                         1,          // IP_MULTICAST_LOOP
+		{levelSix, 10}:                  1,          // IPV6_MULTICAST_HOPS
+		{levelSix, 11}:                  1,          // IPV6_MULTICAST_LOOP
+		{levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
+	}}
 	return int64(p.newFD(&fd{kind: socketFD, sock: &socket{pair: &socketPair{id: p.m.pipes}, udp: u}, flags: readWrite, refs: 1}))
 }
 
@@ -206,6 +219,7 @@ func (m *Machine) udpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 		switch {
 		case o.mapped || mapped:
 			return false, "a port shared with a socket of the newer Internet domain that has an address of the older"
+		case o.six != u.six && (o.six && o.only || u.six && u.only): // IPV6_V6ONLY separates the two domains, with or without SO_REUSEADDR/SO_REUSEPORT (measured)
 		case o.six != u.six && (u.reuse || u.share || o.reuse || o.share):
 			return false, "a port shared between the two Internet domains by sockets told an address or a port may be used again"
 		case o.six != u.six && o.six && o.only: // the older comes after one that is of the newer alone
@@ -818,9 +832,9 @@ func udpKept(u *udp, level, option uint64) bool {
 	case level == levelSocket:
 		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp || option == optionNoWakeFromSleep || option == optionStampContinuous // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP, SO_NOWAKEFROMSLEEP, SO_TIMESTAMP_CONTINUOUS
 	case level == 0:
-		return !u.six && (option == 3 || option == 4 || option == 7 || option == 20 || option == 24 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVDSTADDR, IP_RECVIF, IP_RECVTTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
+		return !u.six && (option == 3 || option == 4 || option == 7 || option == 9 || option == 10 || option == 11 || option == 20 || option == 24 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVDSTADDR, IP_MULTICAST_IF, IP_MULTICAST_TTL, IP_MULTICAST_LOOP, IP_RECVIF, IP_RECVTTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
 	case level == levelSix:
-		return u.six && (option == 4 || option == 36 || option == 35 || option == 37 || option == 62 || option == 61 || option == 14) // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_RECVHOPLIMIT, IPV6_DONTFRAG, IPV6_RECVPKTINFO, IPV6_PORTRANGE
+		return u.six && (option == 4 || option == 9 || option == 10 || option == 11 || option == 36 || option == 35 || option == 37 || option == optionIPv6UseMinMTU || option == 62 || option == 61 || option == 14) // IPV6_UNICAST_HOPS, IPV6_MULTICAST_IF, IPV6_MULTICAST_HOPS, IPV6_MULTICAST_LOOP, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_RECVHOPLIMIT, IPV6_USE_MIN_MTU, IPV6_DONTFRAG, IPV6_RECVPKTINFO, IPV6_PORTRANGE
 	}
 	return false
 }
@@ -839,9 +853,17 @@ const (
 	optionNecpClientUUID  = 0x1120  // SO_NECP_CLIENTUUID
 	optionNoWakeFromSleep = 0x10000 // SO_NOWAKEFROMSLEEP
 	optionStampContinuous = 0x40000 // SO_TIMESTAMP_CONTINUOUS
-	optionIPv6JoinGroup   = 12      // IPV6_JOIN_GROUP
-	optionIPv6LeaveGroup  = 13      // IPV6_LEAVE_GROUP
-	optionIPv6BoundIf     = 125     // IPV6_BOUND_IF
+	optionIPMulticastIf    = 9       // IP_MULTICAST_IF
+	optionIPMulticastTTL   = 10      // IP_MULTICAST_TTL
+	optionIPMulticastLoop  = 11      // IP_MULTICAST_LOOP
+	optionIPAddMembership  = 12      // IP_ADD_MEMBERSHIP
+	optionIPDropMembership = 13      // IP_DROP_MEMBERSHIP
+	optionIPv6MulticastIf  = 9       // IPV6_MULTICAST_IF
+	optionIPv6MulticastHop = 10      // IPV6_MULTICAST_HOPS
+	optionIPv6MulticastLp  = 11      // IPV6_MULTICAST_LOOP
+	optionIPv6JoinGroup    = 12      // IPV6_JOIN_GROUP
+	optionIPv6LeaveGroup   = 13      // IPV6_LEAVE_GROUP
+	optionIPv6BoundIf      = 125     // IPV6_BOUND_IF
 )
 
 // udpNever are options to be told more beside a datagram that were measured only as not set:
@@ -962,6 +984,11 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		}
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
+	case a[1] == 0 && (a[2] == optionIPAddMembership || a[2] == optionIPDropMembership):
+		if u.six {
+			return nil, -eINVAL, true
+		}
+		return nil, -eNOPROTOOPT, true
 	case a[1] == levelSix && (a[2] == optionIPv6JoinGroup || a[2] == optionIPv6LeaveGroup):
 		if !u.six {
 			return nil, -eINVAL, true
@@ -972,7 +999,7 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return nil, -eINVAL, true
 		}
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
-	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
+	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 7 || a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 35 || a[2] == 37 || a[2] == optionIPv6UseMinMTU || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
 	case udpNever(u, a[1], a[2]):
 		return le32(0), 0, true
@@ -1008,6 +1035,58 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		}
 		p.udpStops(s, "setsockopt SO_DELEGATED_UUID by root", a)
 		return -eNOSYS
+	}
+	if a[1] == 0 && (a[2] == optionIPMulticastTTL || a[2] == optionIPMulticastLoop) {
+		if u.six || (a[4] != 1 && a[4] != 4) {
+			return -eINVAL
+		}
+		var value uint32
+		if a[4] == 1 {
+			value = uint32(p.read(a[3], 1)[0])
+		} else {
+			value = p.u32(a[3])
+		}
+		if a[2] == optionIPMulticastTTL {
+			if value > 255 {
+				return -eINVAL
+			}
+			u.kept[[2]uint64{0, optionIPMulticastTTL}] = value
+			return 0
+		}
+		u.kept[[2]uint64{0, optionIPMulticastLoop}] = uint32(truth(value != 0))
+		return 0
+	}
+	if a[1] == 0 && (a[2] == optionIPAddMembership || a[2] == optionIPDropMembership) {
+		if u.six || a[4] != 8 {
+			return -eINVAL
+		}
+		b := p.read(a[3], 8)
+		var key ipv4McastKey
+		copy(key.multi[:], b[0:4])
+		copy(key.iface[:], b[4:8])
+		if key.multi[0] < 224 || key.multi[0] > 239 {
+			return -eINVAL
+		}
+		if key.iface != ([4]byte{}) && key.iface != ([4]byte{127, 0, 0, 1}) {
+			return -eADDRNOTAVAIL
+		}
+		// Normalize INADDR_ANY to loopback interface key when no external interface exists.
+		norm := ipv4McastKey{multi: key.multi, iface: [4]byte{127, 0, 0, 1}}
+		if a[2] == optionIPAddMembership {
+			if u.mcast4[norm] {
+				return -eADDRINUSE
+			}
+			if u.mcast4 == nil {
+				u.mcast4 = map[ipv4McastKey]bool{}
+			}
+			u.mcast4[norm] = true
+			return 0
+		}
+		if !u.mcast4[norm] {
+			return -eADDRNOTAVAIL
+		}
+		delete(u.mcast4, norm)
+		return 0
 	}
 	if a[1] == levelSix && (a[2] == optionIPv6JoinGroup || a[2] == optionIPv6LeaveGroup) {
 		if !u.six || a[4] != 20 {
@@ -1104,6 +1183,38 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		u.only = value != 0
+	case a[1] == 0 && a[2] == optionIPMulticastIf:
+		if u.six {
+			return -eINVAL
+		}
+		ip := [4]byte(p.read(a[3], 4))
+		if ip != ([4]byte{}) && ip != ([4]byte{127, 0, 0, 1}) {
+			return -eADDRNOTAVAIL
+		}
+		u.kept[[2]uint64{0, optionIPMulticastIf}] = value
+	case a[1] == levelSix && a[2] == optionIPv6MulticastIf:
+		if !u.six || (value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network)) {
+			return -eINVAL
+		}
+		u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}] = value
+	case a[1] == levelSix && a[2] == optionIPv6MulticastHop:
+		if !u.six || (int32(value) < -1 || int32(value) > 255) {
+			return -eINVAL
+		}
+		if int32(value) == -1 {
+			value = 1
+		}
+		u.kept[[2]uint64{levelSix, optionIPv6MulticastHop}] = value
+	case a[1] == levelSix && a[2] == optionIPv6MulticastLp:
+		if !u.six || value > 1 {
+			return -eINVAL
+		}
+		u.kept[[2]uint64{levelSix, optionIPv6MulticastLp}] = value
+	case a[1] == levelSix && a[2] == optionIPv6UseMinMTU:
+		if !u.six || int32(value) < -1 || int32(value) > 1 {
+			return -eINVAL
+		}
+		u.kept[[2]uint64{levelSix, optionIPv6UseMinMTU}] = value
 	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
 		if !u.six {
 			return -eINVAL

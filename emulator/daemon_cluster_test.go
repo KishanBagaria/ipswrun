@@ -506,3 +506,153 @@ func TestUDPExtraOptionsAndCmsgs(t *testing.T) {
 		}
 	})
 }
+
+func TestUDPMulticastOptionsAndDualStackBinds(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		base, ok := p.alloc(0x4000, allocation{name: "test-mcast-dual"})
+		if !ok {
+			t.Errorf("alloc failed")
+			return
+		}
+		valAddr := base
+		lenAddr := base + 0x40
+		mreqAddr := base + 0x80
+		sa4Addr := base + 0x100
+		sa6Addr := base + 0x140
+
+		s4 := p.udpSocket(false, []uint64{domainInternet, socketDatagram, 17})
+		s6 := p.udpSocket(true, []uint64{domainSix, socketDatagram, 17})
+		setU32 := func(fd int64, level, opt uint64, v uint32) int64 {
+			p.write(valAddr, le32(v))
+			return sysSetsockopt(p, []uint64{uint64(fd), level, opt, valAddr, 4})
+		}
+		getU32 := func(fd int64, level, opt uint64) (int64, uint32) {
+			p.write(valAddr, le32(0xdeadbeef))
+			p.write(lenAddr, le32(4))
+			r := sysGetsockopt(p, []uint64{uint64(fd), level, opt, valAddr, lenAddr})
+			return r, p.u32(valAddr)
+		}
+
+		// IP_MULTICAST_TTL: default 1, accepts 1-byte and 4-byte, 0..255 valid.
+		if r, v := getU32(s4, 0, optionIPMulticastTTL); r != 0 || v != 1 {
+			t.Errorf("IP_MULTICAST_TTL default = (%d, %d), want (0, 1)", r, v)
+		}
+		p.write(valAddr, []byte{42})
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastTTL, valAddr, 1}); r != 0 {
+			t.Errorf("IP_MULTICAST_TTL set(42, 1B) = %d, want 0", r)
+		}
+		p.write(lenAddr, le32(1))
+		if r := sysGetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastTTL, valAddr, lenAddr}); r != 0 || p.read(valAddr, 1)[0] != 42 || p.u32(lenAddr) != 1 {
+			t.Errorf("IP_MULTICAST_TTL get(1B) = (%d, %d, len=%d)", r, p.read(valAddr, 1)[0], p.u32(lenAddr))
+		}
+		if r := setU32(s4, 0, optionIPMulticastTTL, 256); r != -eINVAL {
+			t.Errorf("IP_MULTICAST_TTL set(256) = %d, want %d", r, -eINVAL)
+		}
+		if r := setU32(s6, 0, optionIPMulticastTTL, 1); r != -eINVAL {
+			t.Errorf("IP_MULTICAST_TTL on v6 = %d, want %d", r, -eINVAL)
+		}
+
+		// IP_MULTICAST_LOOP: default 1, 1-byte or 4-byte, normalized to 0/1.
+		if r, v := getU32(s4, 0, optionIPMulticastLoop); r != 0 || v != 1 {
+			t.Errorf("IP_MULTICAST_LOOP default = (%d, %d), want (0, 1)", r, v)
+		}
+		if r := setU32(s4, 0, optionIPMulticastLoop, 2); r != 0 {
+			t.Errorf("IP_MULTICAST_LOOP set(2) = %d, want 0", r)
+		}
+		if r, v := getU32(s4, 0, optionIPMulticastLoop); r != 0 || v != 1 {
+			t.Errorf("IP_MULTICAST_LOOP after set(2) = (%d, %d), want (0, 1)", r, v)
+		}
+
+		// IP_MULTICAST_IF: default 0, 127.0.0.1 ok, 8.8.8.8 -> EADDRNOTAVAIL.
+		p.write(valAddr, []byte{127, 0, 0, 1})
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastIf, valAddr, 4}); r != 0 {
+			t.Errorf("IP_MULTICAST_IF(127.0.0.1) = %d, want 0", r)
+		}
+		p.write(valAddr, []byte{8, 8, 8, 8})
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastIf, valAddr, 4}); r != -eADDRNOTAVAIL {
+			t.Errorf("IP_MULTICAST_IF(8.8.8.8) = %d, want %d", r, -eADDRNOTAVAIL)
+		}
+
+		// IP_ADD_MEMBERSHIP / IP_DROP_MEMBERSHIP.
+		p.write(mreqAddr, []byte{224, 0, 0, 251, 127, 0, 0, 1})
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPAddMembership, mreqAddr, 8}); r != 0 {
+			t.Errorf("IP_ADD_MEMBERSHIP = %d, want 0", r)
+		}
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPAddMembership, mreqAddr, 8}); r != -eADDRINUSE {
+			t.Errorf("dup IP_ADD_MEMBERSHIP = %d, want %d", r, -eADDRINUSE)
+		}
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPDropMembership, mreqAddr, 8}); r != 0 {
+			t.Errorf("IP_DROP_MEMBERSHIP = %d, want 0", r)
+		}
+		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPDropMembership, mreqAddr, 8}); r != -eADDRNOTAVAIL {
+			t.Errorf("2nd IP_DROP_MEMBERSHIP = %d, want %d", r, -eADDRNOTAVAIL)
+		}
+		p.write(lenAddr, le32(8))
+		if r := sysGetsockopt(p, []uint64{uint64(s4), 0, optionIPAddMembership, mreqAddr, lenAddr}); r != -eNOPROTOOPT {
+			t.Errorf("getsockopt IP_ADD_MEMBERSHIP v4 = %d, want %d", r, -eNOPROTOOPT)
+		}
+
+		// IPV6_MULTICAST_HOPS, IPV6_MULTICAST_LOOP, IPV6_MULTICAST_IF, IPV6_USE_MIN_MTU.
+		if r, v := getU32(s6, levelSix, optionIPv6MulticastHop); r != 0 || v != 1 {
+			t.Errorf("IPV6_MULTICAST_HOPS default = (%d, %d), want (0, 1)", r, v)
+		}
+		if r := setU32(s6, levelSix, optionIPv6MulticastHop, 255); r != 0 {
+			t.Errorf("IPV6_MULTICAST_HOPS(255) = %d, want 0", r)
+		}
+		if r := setU32(s6, levelSix, optionIPv6MulticastHop, 0xFFFFFFFF); r != 0 {
+			t.Errorf("IPV6_MULTICAST_HOPS(-1) = %d, want 0", r)
+		}
+		if r, v := getU32(s6, levelSix, optionIPv6MulticastHop); r != 0 || v != 1 {
+			t.Errorf("IPV6_MULTICAST_HOPS after -1 = (%d, %d), want (0, 1)", r, v)
+		}
+		if r := setU32(s6, levelSix, optionIPv6MulticastLp, 2); r != -eINVAL {
+			t.Errorf("IPV6_MULTICAST_LOOP(2) = %d, want %d", r, -eINVAL)
+		}
+		if r := setU32(s6, levelSix, optionIPv6MulticastIf, 99); r != -eINVAL {
+			t.Errorf("IPV6_MULTICAST_IF(99) = %d, want %d", r, -eINVAL)
+		}
+		if r, v := getU32(s6, levelSix, optionIPv6UseMinMTU); r != 0 || int32(v) != -1 {
+			t.Errorf("UDP IPV6_USE_MIN_MTU default = (%d, %d), want (0, -1)", r, int32(v))
+		}
+		if r := setU32(s6, levelSix, optionIPv6UseMinMTU, 2); r != -eINVAL {
+			t.Errorf("UDP IPV6_USE_MIN_MTU(2) = %d, want %d", r, -eINVAL)
+		}
+
+		// Dual-stack TCP bind with SO_REUSEADDR + IPV6_V6ONLY (slapd pattern) and dual-stack conflict.
+		t6 := sysSocket(p, []uint64{domainSix, socketStream, 0})
+		t4 := sysSocket(p, []uint64{domainInternet, socketStream, 0})
+		setU32(t6, levelSocket, optionReuse, 1)
+		setU32(t6, levelSix, optionOnlySix, 1)
+		setU32(t4, levelSocket, optionReuse, 1)
+		a6 := make([]byte, 28)
+		a6[0], a6[1], a6[2], a6[3] = 28, domainSix, 0x4e, 0x20 // port 20000
+		a4 := make([]byte, 16)
+		a4[0], a4[1], a4[2], a4[3] = 16, domainInternet, 0x4e, 0x20
+		p.write(sa6Addr, a6)
+		p.write(sa4Addr, a4)
+		if r := sysBind(p, []uint64{uint64(t6), sa6Addr, 28}); r != 0 {
+			t.Errorf("TCP bind v6(::,v6only,reuse) = %d, want 0", r)
+		}
+		if r := sysBind(p, []uint64{uint64(t4), sa4Addr, 16}); r != 0 {
+			t.Errorf("TCP bind v4(0.0.0.0,reuse) beside v6only = %d, want 0", r)
+		}
+
+		// Dual-stack UDP bind with SO_REUSEPORT + IPV6_V6ONLY (mDNSResponder pattern).
+		u6 := p.udpSocket(true, []uint64{domainSix, socketDatagram, 17})
+		u4 := p.udpSocket(false, []uint64{domainInternet, socketDatagram, 17})
+		setU32(u6, levelSocket, optionShare, 1)
+		setU32(u6, levelSix, optionOnlySix, 1)
+		setU32(u4, levelSocket, optionShare, 1)
+		a6[2], a6[3] = 0x14, 0xe9 // port 5353
+		a4[2], a4[3] = 0x14, 0xe9
+		p.write(sa6Addr, a6)
+		p.write(sa4Addr, a4)
+		if r := sysBind(p, []uint64{uint64(u4), sa4Addr, 16}); r != 0 {
+			t.Errorf("UDP bind v4(5353,reuseport) = %d, want 0", r)
+		}
+		if r := sysBind(p, []uint64{uint64(u6), sa6Addr, 28}); r != 0 {
+			t.Errorf("UDP bind v6(5353,v6only,reuseport) = %d, want 0", r)
+		}
+	})
+}
