@@ -469,6 +469,7 @@ func init() {
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
 		3612: migThreadInfo,
+		3616: migThreadPolicy,
 		3617: migThreadPolicySet,
 		3618: migThreadPolicyGet,
 		3457: migTaskCreateIdentityToken,

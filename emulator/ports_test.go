@@ -209,6 +209,70 @@ func TestPorts(t *testing.T) {
 		}
 		p.cache.Platform, p.systemSession = dyldcache.MacOS, false
 
+		// bootstrap_parent (routine 203): returns bootstrapPort under "parent" for bootstrapPort,
+		// sendInvalidDest for MACH_PORT_NULL, and error 112 for any other port.
+		askParent := func(portName uint32) *xpcDictionary {
+			reply := allocate()
+			req := &xpcDictionary{}
+			req.set("type", uint64(7)).set("handle", uint64(0))
+			if portName != 0 {
+				req.set("port", xpcPort{xpcSend, portName})
+			}
+			payload, rights := xpcEncode(req)
+			var body []byte
+			bits := uint32(makeSendOnce << 8)
+			if len(rights) > 0 {
+				bits |= bitsComplex
+				body = append(le32(uint32(len(rights))), portDescriptor(rights[0].name, copySend)...)
+			}
+			body = append(body, payload...)
+			if !p.m.launchd(p, message{bits: bits, id: 0x40000000 | routineParent, local: reply}, append(header(bits, 0, bootstrapPort, 0), body...)) {
+				t.Fatalf("launchd has no answer to routine %d", routineParent)
+			}
+			answer := p.owned(reply).queue[0]
+			ports, rpayload, _ := xpcBody(le.Uint32(answer.data), answer.data)
+			d, _ := xpcDecode(rpayload, ports)
+			return d
+		}
+		if d := askParent(bootstrapPort); d.port("parent") != bootstrapPort || d.uint("error") != 0 {
+			t.Errorf("bootstrap_parent(bootstrapPort): %v", d)
+		}
+		if d := askParent(0); d.uint("error") != sendInvalidDest {
+			t.Errorf("bootstrap_parent(0): %v, want %#x", d, sendInvalidDest)
+		}
+		if d := askParent(allocate()); d.uint("error") != 112 {
+			t.Errorf("bootstrap_parent(other): %v, want 112", d)
+		}
+
+		// thread_policy (Mach routine 3616): TIMESHARE, RR, FIFO, invalid policy, invalid count/priority.
+		callThreadPolicy := func(policy uint32, words ...uint32) uint32 {
+			body := append(append(header(0, 0, 0, 3616), ndr...), le32(policy, uint32(len(words)))...)
+			body = append(body, le32(words...)...)
+			body = append(body, le32(1)...) // set_limit
+			p.target = p.current
+			rep := migThreadPolicy(p, body)
+			return le.Uint32(rep.body[8:])
+		}
+		if got := callThreadPolicy(policyTimeshare, 47); got != 0 || p.current.importance != 16 || p.current.fixed {
+			t.Errorf("thread_policy TIMESHARE(47): code=%d imp=%d fixed=%v", got, p.current.importance, p.current.fixed)
+		}
+		if got := callThreadPolicy(policyRR, 31, 10); got != 0 || p.current.importance != 0 || !p.current.fixed || p.current.policy() != 2 {
+			t.Errorf("thread_policy RR(31,10): code=%d imp=%d fixed=%v pol=%d", got, p.current.importance, p.current.fixed, p.current.policy())
+		}
+		if got := callThreadPolicy(policyFIFO, 35); got != 0 || p.current.importance != 4 || !p.current.fixed {
+			t.Errorf("thread_policy FIFO(35): code=%d imp=%d fixed=%v", got, p.current.importance, p.current.fixed)
+		}
+		if got := callThreadPolicy(99, 31); got != kernInvalidPolicy {
+			t.Errorf("thread_policy invalid(99): %d, want %d", got, kernInvalidPolicy)
+		}
+		if got := callThreadPolicy(policyRR, 31); got != kernInvalidArg {
+			t.Errorf("thread_policy RR wrong count: %d, want %d", got, kernInvalidArg)
+		}
+		if got := callThreadPolicy(policyTimeshare, 128); got != kernInvalidArg {
+			t.Errorf("thread_policy priority 128: %d, want %d", got, kernInvalidArg)
+		}
+		callThreadPolicy(policyTimeshare, 31)
+
 		// A receive whose aux buffer is unmapped faults cleanly without dropping the queued message.
 		auxPort := allocate()
 		post(p.owned(auxPort), machMessage{data: header(0, 24, 0, 99), aux: []byte("0123456789abcdef")})

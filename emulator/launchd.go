@@ -39,6 +39,7 @@ const (
 	routineCheckIn      = 805
 	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
 	routineOldCheckIn   = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
+	routineParent       = 203 // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)
 	routineRegister     = 204 // bootstrap_register: a process gives a port of its own a name
 	routineEventSet     = 400 // xpc_set_event: an event of a stream, set or taken away
 	routineManaged      = 845 // in no source; asked by otherbsd and smd as they start
@@ -175,6 +176,18 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		if !m.launchdCheckIn(p, request, reply) {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
+		}
+	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
+		// bootstrap_parent(bp, &parent): on macOS 27.2.1 walking bootstrap_parent terminates when
+		// the returned port equals the passed port (at the root domain). With one launchd domain
+		// here, return a send right to bootstrapPort under "parent".
+		switch request.port("port") {
+		case bootstrapPort:
+			reply.set("parent", xpcPort{xpcSend, bootstrapPort})
+		case 0:
+			reply.set("error", int64(sendInvalidDest))
+		default:
+			reply.set("error", int64(112)) // unknown domain port, as measured on macOS 27.2.1
 		}
 	case routine == routineRegister && request.uint("type") == 7 && request.uint("handle") == 0 && request.string("name") != "" && request.uint("flags") <= 1:
 		// bootstrap_register, a port of the process's own given a name: as measured on macOS

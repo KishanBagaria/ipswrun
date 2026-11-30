@@ -75,6 +75,11 @@ func (d *xpcDictionary) string(key string) string {
 	return s
 }
 
+func (d *xpcDictionary) port(key string) uint32 {
+	p, _ := d.values[key].(xpcPort)
+	return p.name
+}
+
 func (d *xpcDictionary) String() string {
 	var out []string
 	for _, key := range d.keys {

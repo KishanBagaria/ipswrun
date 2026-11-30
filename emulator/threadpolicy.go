@@ -12,7 +12,49 @@ package emulator
 const (
 	threadExtendedPolicy   = 1
 	threadPrecedencePolicy = 3
+
+	policyTimeshare   = 1
+	policyRR          = 2
+	policyFIFO        = 4
+	kernInvalidPolicy = 28
 )
+
+// migThreadPolicy is thread_policy(thread, policy, base, count, set_limit) (Mach routine 3616,
+// obsolete predecessor of thread_policy_set still called by iOS and macOS daemons). As measured
+// on macOS 27.2.1: POLICY_TIMESHARE (1, count 1), POLICY_RR (2, count 2) and POLICY_FIFO (4,
+// count 1) accept base_priority in 0..127 (setting importance = base_priority - 31, and fixed
+// priority for RR and FIFO so THREAD_BASIC_INFO reports policy 2); any other policy is
+// KERN_INVALID_POLICY (28), and a wrong count or out-of-range priority is KERN_INVALID_ARGUMENT.
+func migThreadPolicy(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migReply{none: true}
+	}
+	t := p.target
+	if t == nil {
+		return migReply{none: true}
+	}
+	policy, count := le.Uint32(body[32:]), le.Uint32(body[36:])
+	p.note("  thread_policy policy=%d count=%d", policy, count)
+	var need uint32
+	switch policy {
+	case policyTimeshare, policyFIFO:
+		need = 1
+	case policyRR:
+		need = 2
+	default:
+		return migCode(kernInvalidPolicy)
+	}
+	if count != need || len(body) < 40+4*int(count) {
+		return migCode(kernInvalidArg)
+	}
+	basePriority := int32(le.Uint32(body[40:]))
+	if basePriority < 0 || basePriority > 127 {
+		return migCode(kernInvalidArg)
+	}
+	t.importance = basePriority - 31
+	t.fixed = policy != policyTimeshare
+	return migCode(0)
+}
 
 // priority is the priority a thread is set to: 31 and how much it said it matters.
 func (t *thread) priority() uint32 { return uint32(min(max(31+int64(t.importance), 0), 63)) }
