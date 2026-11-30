@@ -444,15 +444,29 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 			t.Errorf("SO_RECV_ANYIF get = (%x, %d, %v), want 1", b, errno, ok)
 		}
 
-		// IPV6_BOUND_IF: 0 on v6, EINVAL on v4.
+		// IPV6_BOUND_IF: 0 on v6, EINVAL on v4; setsockopt 0/1 succeeds, 99 -> ENXIO.
 		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSix, optionIPv6BoundIf}); !ok || errno != 0 || le.Uint32(b) != 0 {
 			t.Errorf("IPV6_BOUND_IF v6 = (%x, %d, %v), want 0", b, errno, ok)
 		}
 		if _, errno, ok := p.udpOption(f4, []uint64{uint64(fd4), levelSix, optionIPv6BoundIf}); !ok || errno != -eINVAL {
 			t.Errorf("IPV6_BOUND_IF v4 = (%d, %v), want EINVAL", errno, ok)
 		}
+		p.write(dataAddr, le32(1))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSix, optionIPv6BoundIf, dataAddr, 4}); got != 0 {
+			t.Errorf("setsockopt(IPV6_BOUND_IF, 1) = %d, want 0", got)
+		}
+		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSix, optionIPv6BoundIf}); !ok || errno != 0 || le.Uint32(b) != 1 {
+			t.Errorf("IPV6_BOUND_IF after set 1 = (%x, %d, %v), want 1", b, errno, ok)
+		}
+		p.write(dataAddr, le32(99))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSix, optionIPv6BoundIf, dataAddr, 4}); got != -eNXIO {
+			t.Errorf("setsockopt(IPV6_BOUND_IF, 99) = %d, want ENXIO", got)
+		}
 
-		// SO_NECP_CLIENTUUID: zero -> EINVAL, unknown -> ENOENT, registered NECP client -> 0.
+		// SO_NECP_CLIENTUUID: unset getsockopt -> ENOENT, zero -> EINVAL, unknown -> ENOENT, registered -> 0 & round-trips.
+		if _, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID}); !ok || errno != -eNOENT {
+			t.Errorf("getsockopt(SO_NECP_CLIENTUUID) unset = (%d, %v), want ENOENT", errno, ok)
+		}
 		p.write(dataAddr, make([]byte, 16))
 		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID, dataAddr, 16}); got != -eINVAL {
 			t.Errorf("SO_NECP_CLIENTUUID(zero) = %d, want EINVAL", got)
@@ -466,6 +480,9 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		p.fds[uint64(ncFD)].necpClient.clients[cid] = &necpClientEntry{id: cid}
 		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID, dataAddr, 16}); got != 0 {
 			t.Errorf("SO_NECP_CLIENTUUID(registered) = %d, want 0", got)
+		}
+		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID}); !ok || errno != 0 || string(b) != string(cid[:]) {
+			t.Errorf("getsockopt(SO_NECP_CLIENTUUID) set = (%x, %d, %v), want %x", b, errno, ok, cid)
 		}
 
 		// Interface ioctls: SIOCIFCREATE -> EPERM for non-root, SIOCGIFEFLAGS -> 0x10000000 on lo0, ENXIO on unknown.

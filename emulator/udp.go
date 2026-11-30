@@ -37,8 +37,9 @@ type udp struct {
 	farOlder  bool
 	waiting   []udpDatagram
 	failed    int64 // what went wrong, to be said once: nobody had the port it is connected to
-	reuse     bool  // SO_REUSEADDR
-	share     bool  // SO_REUSEPORT
+	reuse    bool     // SO_REUSEADDR
+	share    bool     // SO_REUSEPORT
+	necpUUID [16]byte // SO_NECP_CLIENTUUID, when attached to an NECP client/flow
 	// The options that are kept and said back and do nothing more here: SO_BROADCAST,
 	// SO_DONTROUTE, SO_KEEPALIVE, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and IPV6_TCLASS, by level
 	// and number.
@@ -898,6 +899,11 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
 		case optionTrafficClass, optionRecvAnyIf:
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
+		case optionNecpClientUUID:
+			if u.necpUUID == ([16]byte{}) {
+				return nil, -eNOENT, true
+			}
+			return append([]byte(nil), u.necpUUID[:]...), 0, true
 		case 2: // SO_ACCEPTCONN
 			return nil, -eNOPROTOOPT, true
 		case optionLinger:
@@ -951,6 +957,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		for _, of := range p.fds {
 			if of != nil && of.necpClient != nil {
 				if of.necpClient.clients[cid] != nil || of.necpClient.flows[cid] != nil {
+					u.necpUUID = cid
 					return 0
 				}
 			}
@@ -1003,6 +1010,14 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		u.only = value != 0
+	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
+		if !u.six {
+			return -eINVAL
+		}
+		if value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network) {
+			return -eNXIO
+		}
+		u.kept[[2]uint64{a[1], a[2]}] = value
 	case a[1] == 0 && (a[2] == 3 || a[2] == 27) && u.six, a[1] == levelSix && a[2] == 35 && !u.six: // of the other domain: as measured
 		return -eINVAL
 	case udpNever(u, a[1], a[2]) && value == 0: // not to be told, which it is not: as measured
