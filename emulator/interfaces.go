@@ -151,9 +151,32 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		getTunnel, getTunnel6, getMedia, getStatus          = 0xc020693f, 0xc120693f, 0xc02c6948, 0xc331693d
 		getClat, getNat                                     = 0xc02469c9, 0xc06069c1
 		getAddressFlags6, getNeighbours6, getLifetime6      = 0xc1206949, 0xc030694c, 0xc1206951
+
+		// Measured on macOS 27.2.1 against lo0 (and non-existent interface -> ENXIO), used by
+		// bootpd, tcpdump, and iOS ifconfig.
+		createIf                                          = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
+		getMediaOld, getOpNotSupp44                       = 0xc02c6938, 0xc0206944
+		getNoSuchC3                                       = 0xc06069c3
+		getEFlags, getIfType, getLinkState, getXFlags     = 0xc020698e, 0xc020699f, 0xc02069aa, 0xc02069ce
+		getFuncType, getVal64                             = 0xc02069d9, 0xc020698a
+		getZero4_89, getZero4_9d, getZero4_a7             = 0xc0206989, 0xc020699d, 0xc02069a7
+		getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7 = 0xc02069b6, 0xc02069b7, 0xc02069ba, 0xc02069c7
+		getZero4_ca, getZero4_e4, getZero4_v4Only         = 0xc02069ca, 0xc02069e4, 0xc02069d1
+		getZero8_a4, getZero16_9c                         = 0xc02069a4, 0xc020699c
+		getZero132_90, getZero96_92, getZero4_v6Only      = 0xc0946990, 0xc1006992, 0xc1206989
 	)
+	if request == createIf {
+		if p.uid != 0 {
+			return -ePERM, true
+		}
+		return 0, false // root not measured; fall through to unimplemented stop
+	}
 	switch request {
-	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask, getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6:
+	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask,
+		getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6,
+		getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64,
+		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4, getZero4_v4Only,
+		getZero8_a4, getZero16_9c, getZero132_90, getZero96_92, getZero4_v6Only:
 	default:
 		return 0, false
 	}
@@ -166,8 +189,42 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, le16(0x8049))
 	case getMTU:
 		p.write(value, le32(16384))
-	case getMetric, getConstrained:
+	case getMetric, getConstrained,
+		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4:
 		p.write(value, le32(0))
+	case getZero4_v4Only:
+		if six {
+			return -eOPNOTSUPP, true
+		}
+		p.write(value, le32(0))
+	case getZero4_v6Only:
+		if !six {
+			return -eOPNOTSUPP, true
+		}
+		p.write(value, le32(0))
+	case getVal64:
+		p.write(value, le32(0x64))
+	case getEFlags:
+		p.write(value, le64(0x10000000))
+	case getIfType:
+		p.write(value, le32(0x18, 1, 0))
+	case getLinkState:
+		p.write(value, []byte{6})
+		p.write(value+2, le16(100))
+	case getXFlags:
+		p.write(value, le64(0x04000004))
+	case getFuncType:
+		p.write(value, le64(1))
+	case getZero8_a4:
+		p.write(value, le64(0))
+	case getZero16_9c:
+		p.write(value, make([]byte, 16))
+	case getZero132_90:
+		p.write(value, make([]byte, 132))
+	case getZero96_92:
+		p.write(value, make([]byte, 96))
+	case getNoSuchC3:
+		return -eNXIO, true
 	case getCap:
 		p.write(value, le32(0x1203, 0x1203))
 	case getBroadcast:
@@ -181,7 +238,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		} else {
 			p.write(value, []byte{5, domainInternet, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
 		}
-	case getTunnel, getTunnel6, getMedia, getStatus:
+	case getTunnel, getTunnel6, getMedia, getMediaOld, getOpNotSupp44, getStatus:
 		return -eOPNOTSUPP, true
 	case getClat, getNat:
 		return -eNOENT, true

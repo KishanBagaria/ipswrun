@@ -812,7 +812,13 @@ func (u *udp) told(level, option uint64) bool {
 	return ok
 }
 
-const optionStamp = 0x400 // SO_TIMESTAMP: when a datagram came is told beside it
+const (
+	optionStamp          = 0x400  // SO_TIMESTAMP: when a datagram came is told beside it
+	optionTrafficClass   = 0x1086 // SO_TRAFFIC_CLASS
+	optionRecvAnyIf      = 0x1104 // SO_RECV_ANYIF
+	optionNecpClientUUID = 0x1120 // SO_NECP_CLIENTUUID
+	optionIPv6BoundIf    = 125    // IPV6_BOUND_IF
+)
 
 // udpNever are options to be told more beside a datagram that were measured only as not set:
 // IP_RECVDSTADDR, IP_RECVTTL and IP_PKTINFO of the older domain, IPV6_RECVHOPLIMIT of the newer. To set one stops.
@@ -890,6 +896,8 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return flag(u.share), 0, true
 		case 0x20, 0x10, optionAlive, optionStamp:
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
+		case optionTrafficClass, optionRecvAnyIf:
+			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 		case 2: // SO_ACCEPTCONN
 			return nil, -eNOPROTOOPT, true
 		case optionLinger:
@@ -900,6 +908,11 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		}
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
+	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
+		if !u.six {
+			return nil, -eINVAL, true
+		}
+		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
 	case udpNever(u, a[1], a[2]):
@@ -926,8 +939,47 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		u.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
 		return 0
 	}
+	if a[1] == levelSocket && a[2] == optionNecpClientUUID {
+		if a[4] != 16 {
+			return -eINVAL
+		}
+		var cid [16]byte
+		copy(cid[:], p.read(a[3], 16))
+		if cid == ([16]byte{}) {
+			return -eINVAL
+		}
+		for _, of := range p.fds {
+			if of != nil && of.necpClient != nil {
+				if of.necpClient.clients[cid] != nil || of.necpClient.flows[cid] != nil {
+					return 0
+				}
+			}
+		}
+		return -eNOENT
+	}
 	if a[4] < 4 && a[1] == levelSocket { // of one byte as measured, of two and three by the source
 		return -eINVAL
+	}
+	if a[1] == levelSocket && (a[2] == optionTrafficClass || a[2] == optionRecvAnyIf) {
+		// Measured on macOS 27.2.1: accepts optlen >= 4, reading the first 4 bytes.
+		value := p.u32(a[3])
+		if a[2] == optionRecvAnyIf {
+			u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
+			return 0
+		}
+		switch int32(value) {
+		case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
+			u.kept[[2]uint64{a[1], a[2]}] = value
+		case 1:
+			u.kept[[2]uint64{a[1], a[2]}] = 200
+		case 2:
+			u.kept[[2]uint64{a[1], a[2]}] = 700
+		case 3:
+			u.kept[[2]uint64{a[1], a[2]}] = 800
+		default:
+			return -eINVAL
+		}
+		return 0
 	}
 	if a[4] != 4 {
 		p.udpStops(s, "setsockopt with a value that is not four bytes", a)

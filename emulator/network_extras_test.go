@@ -411,3 +411,74 @@ func TestTerminalRecanonOnModeSwitch(t *testing.T) {
 		}
 	})
 }
+
+func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		fd6 := sysSocket(p, []uint64{domainSix, 2, 0})
+		fd4 := sysSocket(p, []uint64{domainInternet, 2, 0})
+		if fd6 < 0 || fd4 < 0 {
+			t.Fatalf("socket failed: fd6=%d fd4=%d", fd6, fd4)
+		}
+		f6, f4 := p.fds[uint64(fd6)], p.fds[uint64(fd4)]
+
+		// SO_TRAFFIC_CLASS: legacy 1/2/3 map to 200/700/800, 100..900 kept, invalid -> EINVAL.
+		p.write(dataAddr, le32(1))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionTrafficClass, dataAddr, 8}); got != 0 {
+			t.Errorf("SO_TRAFFIC_CLASS(1, len=8) = %d, want 0", got)
+		}
+		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSocket, optionTrafficClass}); !ok || errno != 0 || le.Uint32(b) != 200 {
+			t.Errorf("SO_TRAFFIC_CLASS get = (%x, %d, %v), want 200", b, errno, ok)
+		}
+		p.write(dataAddr, le32(50))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionTrafficClass, dataAddr, 4}); got != -eINVAL {
+			t.Errorf("SO_TRAFFIC_CLASS(50) = %d, want %d", got, -eINVAL)
+		}
+
+		// SO_RECV_ANYIF: boolean int normalized to 0/1.
+		p.write(dataAddr, le32(42))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionRecvAnyIf, dataAddr, 4}); got != 0 {
+			t.Errorf("SO_RECV_ANYIF(42) = %d, want 0", got)
+		}
+		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSocket, optionRecvAnyIf}); !ok || errno != 0 || le.Uint32(b) != 1 {
+			t.Errorf("SO_RECV_ANYIF get = (%x, %d, %v), want 1", b, errno, ok)
+		}
+
+		// IPV6_BOUND_IF: 0 on v6, EINVAL on v4.
+		if b, errno, ok := p.udpOption(f6, []uint64{uint64(fd6), levelSix, optionIPv6BoundIf}); !ok || errno != 0 || le.Uint32(b) != 0 {
+			t.Errorf("IPV6_BOUND_IF v6 = (%x, %d, %v), want 0", b, errno, ok)
+		}
+		if _, errno, ok := p.udpOption(f4, []uint64{uint64(fd4), levelSix, optionIPv6BoundIf}); !ok || errno != -eINVAL {
+			t.Errorf("IPV6_BOUND_IF v4 = (%d, %v), want EINVAL", errno, ok)
+		}
+
+		// SO_NECP_CLIENTUUID: zero -> EINVAL, unknown -> ENOENT, registered NECP client -> 0.
+		p.write(dataAddr, make([]byte, 16))
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID, dataAddr, 16}); got != -eINVAL {
+			t.Errorf("SO_NECP_CLIENTUUID(zero) = %d, want EINVAL", got)
+		}
+		cid := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+		p.write(dataAddr, cid[:])
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID, dataAddr, 16}); got != -eNOENT {
+			t.Errorf("SO_NECP_CLIENTUUID(unknown) = %d, want ENOENT", got)
+		}
+		ncFD := sysNecpOpen(p, []uint64{0})
+		p.fds[uint64(ncFD)].necpClient.clients[cid] = &necpClientEntry{id: cid}
+		if got := p.udpSetsockopt(f6, []uint64{uint64(fd6), levelSocket, optionNecpClientUUID, dataAddr, 16}); got != 0 {
+			t.Errorf("SO_NECP_CLIENTUUID(registered) = %d, want 0", got)
+		}
+
+		// Interface ioctls: SIOCIFCREATE -> EPERM for non-root, SIOCGIFEFLAGS -> 0x10000000 on lo0, ENXIO on unknown.
+		p.write(dataAddr, append([]byte("nope0\x00"), make([]byte, 26)...))
+		if got, ok := p.interfaceIoctl(false, 0xc0206978, dataAddr); !ok || got != -ePERM {
+			t.Errorf("SIOCIFCREATE non-root = (%d, %v), want EPERM", got, ok)
+		}
+		if got, ok := p.interfaceIoctl(false, 0xc020698e, dataAddr); !ok || got != -eNXIO {
+			t.Errorf("SIOCGIFEFLAGS nope0 = (%d, %v), want ENXIO", got, ok)
+		}
+		p.write(dataAddr, append([]byte("lo0\x00"), make([]byte, 28)...))
+		if got, ok := p.interfaceIoctl(false, 0xc020698e, dataAddr); !ok || got != 0 || le.Uint64(p.read(dataAddr+16, 8)) != 0x10000000 {
+			t.Errorf("SIOCGIFEFLAGS lo0 = (%d, %v, %#x)", got, ok, le.Uint64(p.read(dataAddr+16, 8)))
+		}
+	})
+}
