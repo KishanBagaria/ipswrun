@@ -70,12 +70,13 @@ const (
 
 	// The machine a guest sees, however it asks, the pid of the first process, and the user every
 	// process that is not root's runs as.
-	guestPID         = 4242
-	guestUID         = 501
-	guestGID         = 20
-	guestMemory      = 8 << 30
-	cpuARM64         = 0x100000C
-	cpuSubtypeARM64E = 2
+	guestPID           = 4242
+	guestUID           = 501
+	guestGID           = 20
+	guestMemory        = 8 << 30
+	cpuARM64           = 0x100000C
+	cpuSubtypeARM64All = 0
+	cpuSubtypeARM64E   = 2
 )
 
 var le = binary.LittleEndian
@@ -1140,6 +1141,9 @@ func (p *Process) setupCommpage() {
 			// in one cluster: malloc sizes its per-cluster tables by _COMM_PAGE_CPU_CLUSTERS, and the
 			// host's count with one CPU makes them overlap (cfprefsd faulted in xzone malloc on 26B131).
 			caps := le.Uint64(page[0x10:]) &^ (0x0200000000000000 | 0x100000000 | 0x80000000 | 0x0000100000000000)
+			if !p.hasLSE() {
+				caps &^= 0x02000000 // kHasARMv81Atomics (ARMv8.0 chips: A8, A9, A10)
+			}
 			caps = caps&^0x00FF0000 | 0x00010000
 			le.PutUint64(page[0x10:], caps)
 			le.PutUint32(page[0x20:], uint32(caps))
@@ -1305,9 +1309,14 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 // kernel leaves a new process: at dyld's entry point, with its arguments and environment on the
 // stack.
 func (p *Process) load(argv, env []string) error {
-	// A guest built for this is arm64. What Apple ships has only arm64e, which runs the same
-	// here: the keys are off, as dyld is told below.
-	exe, err := thin(p.exe, 0, cpuSubtypeARM64E)
+	// A guest built for this is arm64. On arm64e devices, what Apple ships has only arm64e,
+	// which runs the same here (the keys are off, as dyld is told below). On plain arm64
+	// devices (A8-A11), only the arm64 slice matches the hardware.
+	subtypes := []types.CPUSubtype{cpuSubtypeARM64All, cpuSubtypeARM64E}
+	if p.cpuSubtype() == cpuSubtypeARM64All {
+		subtypes = []types.CPUSubtype{cpuSubtypeARM64All}
+	}
+	exe, err := thin(p.exe, subtypes...)
 	if err != nil {
 		return fmt.Errorf("guest executable: %w", err)
 	}

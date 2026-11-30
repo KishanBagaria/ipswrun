@@ -112,7 +112,7 @@ type Machine struct {
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
-	hosts    map[*outbound]bool
+	hosts     map[*outbound]bool
 	udpHosts  map[*outboundUDP]bool
 	icmpHosts map[*outboundICMP]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
@@ -174,7 +174,12 @@ func NewMachine(cfg Config) (*Machine, error) {
 			return nil, err
 		}
 	}
-	dyld, err := thin(cfg.Dyld, cpuSubtypeARM64E)
+	var dyld []byte
+	if cfg.Cache.Name == "dyld_shared_cache_arm64" {
+		dyld, err = thin(cfg.Dyld, cpuSubtypeARM64All, cpuSubtypeARM64E)
+	} else {
+		dyld, err = thin(cfg.Dyld, cpuSubtypeARM64E)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dyld: %w", err)
 	}

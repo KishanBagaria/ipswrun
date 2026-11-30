@@ -167,11 +167,11 @@ func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 	switch ifIndex {
 	case 1:
 		copy(b[0:24], "lo0")
-		copy(b[24:28], le32(1))                                                                          // index
-		copy(b[28:32], le32(1))                                                                          // generation
-		copy(b[32:36], le32(1))                                                                          // IFRTYPE_FUNCTIONAL_LOOPBACK
+		copy(b[24:28], le32(1))                                                                         // index
+		copy(b[28:32], le32(1))                                                                         // generation
+		copy(b[32:36], le32(1))                                                                         // IFRTYPE_FUNCTIONAL_LOOPBACK
 		copy(b[40:44], le32(necpIfFlagSupportsMulticast|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable)) // flags
-		copy(b[44:48], le32(16384))                                                                      // mtu
+		copy(b[44:48], le32(16384))                                                                     // mtu
 		return b[:], true
 	case 2:
 		if !p.m.cfg.Network {
@@ -182,7 +182,7 @@ func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 		copy(b[28:32], le32(1)) // generation
 		copy(b[32:36], le32(2)) // IFRTYPE_FUNCTIONAL_WIRED
 		copy(b[40:44], le32(necpIfFlagTxStart|necpIfFlagNoAckPri|necpIfFlagHasNetmask|necpIfFlagHasBroadcast|necpIfFlagSupportsMulticast|necpIfFlagHasDNS|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable))
-		copy(b[44:48], le32(1500))  // mtu
+		copy(b[44:48], le32(1500)) // mtu
 		copy(b[100:104], le32(16384))
 		copy(b[104:108], le32(16384))
 		return b[:], true

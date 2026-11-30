@@ -42,9 +42,9 @@ type port struct {
 	seqno    uint32 // messages received from it
 	enqueued uint64 // monotonic count of messages queued onto this port (for user kqueue EV_CLEAR)
 	limit    uint32 // how many may wait in its queue, where it was told; nothing here holds a sender to it
-	guarded bool   // only the holder of its context may give it up, or
-	strict  bool   // change it at all
-	flags   uint32 // what it was made as, as its status has it
+	guarded  bool   // only the holder of its context may give it up, or
+	strict   bool   // change it at all
+	flags    uint32 // what it was made as, as its status has it
 }
 
 // What a port's status says of how it was made.

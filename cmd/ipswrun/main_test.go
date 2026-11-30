@@ -126,8 +126,8 @@ func TestCompilerForWatchOSAndVisionOS(t *testing.T) {
 		system, path string
 		want         []string
 	}{
-		{watchOS, "guest.c", []string{"--sdk", "watchos", "clang", "-arch", "arm64", "-mwatchos-version-min=10.0", "-Wl,-no_fixup_chains"}},
-		{watchOS, "guest.swift", []string{"--sdk", "watchos", "swiftc", "-target", "arm64-apple-watchos10.0", "-O", "-Xlinker", "-no_fixup_chains"}},
+		{watchOS, "guest.c", []string{"--sdk", "watchos", "clang", "-arch", "arm64", "-mwatchos-version-min=26.0", "-Wl,-no_fixup_chains"}},
+		{watchOS, "guest.swift", []string{"--sdk", "watchos", "swiftc", "-target", "arm64-apple-watchos26.0", "-O", "-Xlinker", "-no_fixup_chains"}},
 		{visionOS, "guest.c", []string{"--sdk", "xros", "clang", "-arch", "arm64", "-target", "arm64-apple-xros1.0", "-Wl,-no_fixup_chains"}},
 		{visionOS, "guest.swift", []string{"--sdk", "xros", "swiftc", "-target", "arm64-apple-xros1.0", "-O", "-Xlinker", "-no_fixup_chains"}},
 	} {
@@ -426,6 +426,39 @@ func TestVisionOSBuiltIn(t *testing.T) {
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || !onApple(fields[2]) {
 			t.Errorf("visionos.tsv: %q", line)
+		}
+	}
+	if (release{Version: "1.0.2", OS: visionOS}).compressed() {
+		t.Errorf("visionOS 1.0.2 reported as compressed")
+	}
+	if (release{Version: "26.0", OS: watchOS}).compressed() {
+		t.Errorf("watchOS 26.0 reported as compressed")
+	}
+}
+
+func TestEmptyKnownFallsBackToIndex(t *testing.T) {
+	indexed := []release{
+		{Version: "14.0", Build: "18A373", URL: "https://updates.cdn-apple.com/a/iPhone8,1_14.0.ipsw"},
+		{Version: "14.8", Build: "18H17", URL: "https://updates.cdn-apple.com/b/iPhone8,1_14.8.ipsw"},
+		{Version: "15.8.3", Build: "19H386", URL: "https://updates.cdn-apple.com/c/iPhone8,1_15.8.3.ipsw"},
+	}
+	current := func() ([]release, error) { return indexed[2:], nil }
+	index := func() ([]release, error) { return indexed, nil }
+	for selector, wantBuilds := range map[string][]string{
+		"all":  {"18A373", "18H17", "19H386"},
+		"14":   {"18A373", "18H17"},
+		"14.*": {"18A373", "18H17"},
+	} {
+		got, _, err := selectReleases(nil, nil, selector, current, index)
+		if err != nil {
+			t.Fatalf("%q: %v", selector, err)
+		}
+		var builds []string
+		for _, r := range got {
+			builds = append(builds, r.Build)
+		}
+		if !slices.Equal(builds, wantBuilds) {
+			t.Errorf("%q = %v, want %v", selector, builds, wantBuilds)
 		}
 	}
 }

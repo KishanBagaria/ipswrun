@@ -67,16 +67,13 @@ func (r release) name() string {
 }
 
 // compressed reports whether the release keeps its shared cache in a deflated ZIP member, which
-// only --stream-compressed can read: macOS 13 and 14, iOS/tvOS 16 and 17, watchOS 9 and 10, and
-// visionOS 1.
+// only --stream-compressed can read: macOS 13 and 14, and iOS/tvOS 16 and 17.
 func (r release) compressed() bool {
 	switch r.OS {
 	case iOS, tvOS:
 		return strings.HasPrefix(r.Version, "16.") || strings.HasPrefix(r.Version, "17.")
-	case watchOS:
-		return strings.HasPrefix(r.Version, "9.") || strings.HasPrefix(r.Version, "10.")
-	case visionOS:
-		return strings.HasPrefix(r.Version, "1.")
+	case watchOS, visionOS:
+		return false
 	}
 	return strings.HasPrefix(r.Version, "13.") || strings.HasPrefix(r.Version, "14.")
 }
@@ -412,11 +409,25 @@ func selectReleases(known, betas []release, selector string, current, index func
 			note = cmp.Or(note, rangeNote)
 		case strings.HasSuffix(part, ".*"):
 			prefix := strings.TrimSuffix(part, "*")
-			pool := withCurrent(known, offered())
+			base := known
+			fromIndex := false
+			if len(base) == 0 {
+				every, indexErr := index()
+				if indexErr != nil {
+					return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w\nfix: pass the https URL of its restore image instead", part, errSource, indexErr)
+				}
+				base, fromIndex = every, true
+			}
+			pool := withCurrent(base, offered())
 			matched = filter(pool, func(r release) bool { return strings.HasPrefix(r.Version, prefix) })
 			note = cmp.Or(note, feedErr)
 			if len(matched) == 0 {
 				return nil, nil, noRelease("the releases known for this --device")
+			}
+			if fromIndex {
+				if err := offApple(matched); err != nil {
+					return nil, nil, err
+				}
 			}
 		case part == "latest":
 			if matched = offered(); feedErr != nil {
@@ -445,8 +456,21 @@ func selectReleases(known, betas []release, selector string, current, index func
 				return nil, nil, err
 			}
 		default: // "all", a major version, or nothing at all: only the releases with the feed's can say
-			if matched = withCurrent(sampled(known), offered()); part != "all" {
+			base := known
+			fromIndex := false
+			if len(base) == 0 {
+				every, indexErr := index()
+				if indexErr == nil {
+					base, fromIndex = every, true
+				}
+			}
+			if matched = withCurrent(sampled(base), offered()); part != "all" {
 				matched = filter(matched, under)
+			}
+			if fromIndex {
+				if err := offApple(matched); err != nil {
+					return nil, nil, err
+				}
 			}
 			note = cmp.Or(note, feedErr)
 		}

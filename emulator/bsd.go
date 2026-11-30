@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-
 )
 
 // handler implements one system call or Mach trap. args is how many registers it takes, which is
@@ -1460,7 +1459,7 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 			p.write(buf, append(r.bsdInfo(), about.uniqueInfo()...))
 			return 192
 		case flavor == pidArchInfo && size >= 8: // the CPU's type and its kind
-			p.write(buf, le32(cpuARM64, cpuSubtypeARM64E))
+			p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 			return 8
 		case flavor == pidRegionPath:
 			return p.regionPath(about, a[3], buf, size)
@@ -1475,14 +1474,14 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 
 // The flavours of proc_pidinfo that are answered.
 const (
-	pidListFDs       = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
-	pidTaskAllInfo   = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
-	pidBSDInfo       = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
-	pidTaskInfo      = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
-	pidPathInfo      = 11 // PROC_PIDPATHINFO: where its program is
-	pidShortBSDInfo  = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
-	pidUniqueInfo    = 17 // PROC_PIDUNIQIDENTIFIERINFO
-	pidBSDInfoUnique = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
+	pidListFDs        = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
+	pidTaskAllInfo    = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
+	pidBSDInfo        = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
+	pidTaskInfo       = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
+	pidPathInfo       = 11 // PROC_PIDPATHINFO: where its program is
+	pidShortBSDInfo   = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
+	pidUniqueInfo     = 17 // PROC_PIDUNIQIDENTIFIERINFO
+	pidBSDInfoUnique  = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
 	pidArchInfo       = 19 // PROC_PIDARCHINFO
 	pidListDynKqueues = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
 	pidRegionPath     = 31 // PROC_PIDREGIONPATH: {address, length, path}
@@ -1609,7 +1608,7 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		p.write(buf, append(full(), info...))
 		return 192
 	case flavor == pidArchInfo && size >= 8:
-		p.write(buf, le32(cpuARM64, cpuSubtypeARM64E))
+		p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 		return 8
 	}
 	p.unimplemented(fmt.Sprintf("proc_pidinfo of launchd, flavor %d", flavor), a)
@@ -1882,44 +1881,75 @@ const cpuFamilyFirestorm = 0x1b588bb3
 // (iPhone14) or, where one generation has two chips, by the product type itself. A product it
 // does not know has no hw.cpufamily, rather than another chip's.
 var cpuFamilies = map[string]uint64{
-	"Macmini9":     cpuFamilyFirestorm, // M1
-	"MacBookAir10": cpuFamilyFirestorm,
-	"MacBookPro17": cpuFamilyFirestorm,
-	"iMac21":       cpuFamilyFirestorm,
-	"MacBookPro18": cpuFamilyFirestorm, // M1 Pro and M1 Max
-	"Mac13":        cpuFamilyFirestorm, // M1 Max and M1 Ultra (Mac Studio)
+	"Macmini9":        cpuFamilyFirestorm, // M1
+	"MacBookAir10":    cpuFamilyFirestorm,
+	"MacBookPro17":    cpuFamilyFirestorm,
+	"iMac21":          cpuFamilyFirestorm,
+	"MacBookPro18":    cpuFamilyFirestorm, // M1 Pro and M1 Max
+	"Mac13":           cpuFamilyFirestorm, // M1 Max and M1 Ultra (Mac Studio)
 	"iPhone8":         0x92fb37c8,         // A9 (Twister)
 	"iPhone9":         0x67ceee93,         // A10 (Hurricane)
 	"iPhone10":        0xe81e7ef6,         // A11 (Monsoon and Mistral)
 	"iPhone11":        0x07d34b9f,         // A12 (Vortex and Tempest)
-	"iPhone12":     0x462504d2,         // A13 (Lightning and Thunder)
-	"iPhone13":     cpuFamilyFirestorm, // A14 (Firestorm and Icestorm)
-	"iPhone14":     0xda33d83d,         // A15 (Avalanche and Blizzard)
-	"iPhone15":     0x8765edea,         // A16 (Everest and Sawtooth)
-	"iPhone16":     0x2876f5b5,         // A17 Pro (Coll)
-	"iPhone17":     0x204526d0,         // A18 (Tupai)
-	"iPhone17,1":   0x75d4acb9,         // A18 Pro (Tahiti)
-	"iPhone17,2":   0x75d4acb9,
+	"iPhone12":        0x462504d2,         // A13 (Lightning and Thunder)
+	"iPhone13":        cpuFamilyFirestorm, // A14 (Firestorm and Icestorm)
+	"iPhone14":        0xda33d83d,         // A15 (Avalanche and Blizzard)
+	"iPhone15":        0x8765edea,         // A16 (Everest and Sawtooth)
+	"iPhone16":        0x2876f5b5,         // A17 Pro (Coll)
+	"iPhone17":        0x204526d0,         // A18 (Tupai)
+	"iPhone17,1":      0x75d4acb9,         // A18 Pro (Tahiti)
+	"iPhone17,2":      0x75d4acb9,
 	"iPad5":           0x2c91a47e,         // A8 and A8X (Typhoon)
 	"iPad6":           0x92fb37c8,         // A9 and A9X (Twister)
 	"iPad7":           0x67ceee93,         // A10 and A10X (Hurricane)
 	"iPad8":           0x07d34b9f,         // A12X and A12Z
-	"iPod9":           0x67ceee93,         // A10 (Hurricane)
-	"iPad11":       0x07d34b9f,         // A12
-	"iPad12":       0x462504d2,         // A13
-	"iPad13":       cpuFamilyFirestorm, // A14 and M1
-	"iPad14":       0xda33d83d,         // A15 and M2
-	"iPad15":       0xfa33415e,         // M3 (Ibiza)
-	"iPad15,7":     0x8765edea,         // A16
-	"iPad15,8":     0x8765edea,
-	"iPad16":       0x6f5129ac, // M4 (Donan)
-	"iPad16,1":     0x2876f5b5, // A17 Pro
-	"iPad16,2":     0x2876f5b5,
+	"iPad11":          0x07d34b9f,         // A12
+	"iPad12":          0x462504d2,         // A13
+	"iPad13":          cpuFamilyFirestorm, // A14 and M1
+	"iPad14":          0xda33d83d,         // A15 and M2
+	"iPad15":          0xfa33415e,         // M3 (Ibiza)
+	"iPad15,7":        0x8765edea,         // A16
+	"iPad15,8":        0x8765edea,
+	"iPad16":          0x6f5129ac, // M4 (Donan)
+	"iPad16,1":        0x2876f5b5, // A17 Pro
+	"iPad16,2":        0x2876f5b5,
+	"iPod9":           0x67ceee93, // A10 (Hurricane)
 	"AppleTV5":        0x2c91a47e, // A8 (Typhoon)
 	"AppleTV6":        0x67ceee93, // A10X (Hurricane)
 	"AppleTV11":       0x07d34b9f, // A12 (Vortex and Tempest)
 	"AppleTV14":       0xda33d83d, // A15 (Avalanche and Blizzard)
 	"RealityDevice14": 0xda33d83d, // M2 (Avalanche and Blizzard)
+}
+
+// cpuSubtype is CPU_SUBTYPE_ARM64_ALL (0) on pre-A12 chips (A8-A11) or plain arm64 caches, and
+// CPU_SUBTYPE_ARM64E (2) on A12+ and Apple silicon Macs.
+func (p *Process) cpuSubtype() uint32 {
+	if p.cache != nil && p.cache.Name == "dyld_shared_cache_arm64" {
+		return cpuSubtypeARM64All
+	}
+	model := "Macmini9,1"
+	if v, ok := p.os["model"]; ok {
+		model = v
+	}
+	switch chipFamily(model) {
+	case 0x2c91a47e, 0x92fb37c8, 0x67ceee93, 0xe81e7ef6: // A8 (Typhoon), A9 (Twister), A10 (Hurricane), A11 (Monsoon/Mistral)
+		return cpuSubtypeARM64All
+	}
+	return cpuSubtypeARM64E
+}
+
+// hasLSE reports whether the guest's chip implements ARMv8.1 LSE atomics: A11 and later do;
+// A8 (Typhoon), A9 (Twister) and A10/A10X (Hurricane) are ARMv8.0 and do not.
+func (p *Process) hasLSE() bool {
+	model := "Macmini9,1"
+	if v, ok := p.os["model"]; ok {
+		model = v
+	}
+	switch chipFamily(model) {
+	case 0x2c91a47e, 0x92fb37c8, 0x67ceee93: // A8, A9, A10
+		return false
+	}
+	return true
 }
 
 // machExclaves is the trap for what runs beside the kernel on the chips that keep such a world
@@ -1961,11 +1991,15 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			return fallback
 		}
 		n := func(v uint64) any { return v }
+		lse := uint64(0)
+		if p.hasLSE() {
+			lse = 1
+		}
 		p.sysctls = map[string]any{
 			"hw.pagesize": n(16384), "hw.pagesize32": n(16384), "vm.pagesize": n(16384), "hw.ncpu": n(1), "hw.activecpu": n(1),
 			"hw.physicalcpu": n(1), "hw.physicalcpu_max": n(1), "hw.logicalcpu": n(1), "hw.logicalcpu_max": n(1),
 			"hw.memsize": n(guestMemory), "hw.physmem": n(guestMemory), "hw.byteorder": n(1234), "hw.cputype": n(cpuARM64),
-			"hw.cpusubtype": n(cpuSubtypeARM64E), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
+			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(1), "hw.perflevel0.physicalcpu": n(1),
 			"hw.perflevel0.logicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
@@ -1974,8 +2008,8 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"kern.hv_vmm_present": n(0), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
 			"kern.osversion": os("build", "22A400"), "kern.osproductversion": os("version", "13.0.1"),
 			"hw.optional.arm64": n(1), "hw.optional.floatingpoint": n(1),
-			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(1), "hw.optional.armv8_crc32": n(1),
-			"hw.optional.arm.FEAT_LSE": n(1), "hw.optional.arm.FEAT_CRC32": n(1), "hw.optional.AdvSIMD": n(1),
+			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(1),
+			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(1), "hw.optional.AdvSIMD": n(1),
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
 			"vm.vm_page_free_target": n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
 		}

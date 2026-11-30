@@ -1,6 +1,5 @@
 package emulator
 
-
 // What a task asks of how it is run, and is told back (task_policy_set and task_policy_get), as
 // the kernel's source has them (xnu's task_policy.c) and as macOS 27.2.1 was measured to answer
 // a user's process (tests/kernel/mach/taskpolicy.c): the kind of program it says it is, and the tiers it

@@ -22,9 +22,9 @@ ASYNC_TARGET = arm64-apple-tvos15.0
 BIN = bin/tvos
 else ifeq ($(PLATFORM),watchos)
 XCRUN = xcrun --sdk watchos
-TARGET = -arch arm64 -mwatchos-version-min=10.0 -Wl,-no_fixup_chains
-SWIFT_TARGET = arm64-apple-watchos10.0
-ASYNC_TARGET = arm64-apple-watchos10.0
+TARGET = -arch arm64 -mwatchos-version-min=26.0 -Wl,-no_fixup_chains
+SWIFT_TARGET = arm64-apple-watchos26.0
+ASYNC_TARGET = arm64-apple-watchos26.0
 BIN = bin/watchos
 else ifeq ($(PLATFORM),visionos)
 XCRUN = xcrun --sdk xros

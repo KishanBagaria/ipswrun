@@ -352,7 +352,7 @@ func TestUDPExtraOptionsAndCmsgs(t *testing.T) {
 		// IPV6_JOIN_GROUP / IPV6_LEAVE_GROUP (41, 12/13).
 		mreq := make([]byte, 20)
 		mreq[0], mreq[1], mreq[14], mreq[15] = 0xff, 0x02, 0x02, 0x02 // ff02::202
-		le.PutUint32(mreq[16:], 0)                                     // if=0 -> EADDRNOTAVAIL
+		le.PutUint32(mreq[16:], 0)                                    // if=0 -> EADDRNOTAVAIL
 		p.write(mreqAddr, mreq)
 		if r := sysSetsockopt(p, []uint64{uint64(s6), levelSix, 12, mreqAddr, 20}); r != -eADDRNOTAVAIL {
 			t.Errorf("IPV6_JOIN_GROUP if=0 = %d, want %d", r, -eADDRNOTAVAIL)

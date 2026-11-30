@@ -1,6 +1,5 @@
 package emulator
 
-
 // The kernel's ring for memory to be given back later (deferred reclamation), which the malloc
 // of macOS 26 and later keeps: a process asks for one, writes into it the stretches of memory it
 // has no use for and may want again, and the kernel takes them when it is asked to, or when it

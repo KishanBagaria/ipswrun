@@ -154,17 +154,17 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 
 		// Measured on macOS 27.2.1 against lo0 (and non-existent interface -> ENXIO), used by
 		// bootpd, tcpdump, rpcsvchost, and iOS ifconfig.
-		getIfConf                                         = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
-		createIf                                          = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
-		getMediaOld, getOpNotSupp44                       = 0xc02c6938, 0xc0206944
-		getNoSuchC3                                       = 0xc06069c3
-		getEFlags, getIfType, getLinkState, getXFlags     = 0xc020698e, 0xc020699f, 0xc02069aa, 0xc02069ce
-		getFuncType, getVal64                             = 0xc02069d9, 0xc020698a
-		getZero4_89, getZero4_9d, getZero4_a7             = 0xc0206989, 0xc020699d, 0xc02069a7
+		getIfConf                                          = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
+		createIf                                           = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
+		getMediaOld, getOpNotSupp44                        = 0xc02c6938, 0xc0206944
+		getNoSuchC3                                        = 0xc06069c3
+		getEFlags, getIfType, getLinkState, getXFlags      = 0xc020698e, 0xc020699f, 0xc02069aa, 0xc02069ce
+		getFuncType, getVal64                              = 0xc02069d9, 0xc020698a
+		getZero4_89, getZero4_9d, getZero4_a7              = 0xc0206989, 0xc020699d, 0xc02069a7
 		getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7 = 0xc02069b6, 0xc02069b7, 0xc02069ba, 0xc02069c7
-		getZero4_ca, getZero4_e4, getZero4_v4Only         = 0xc02069ca, 0xc02069e4, 0xc02069d1
-		getZero8_a4, getZero16_9c                         = 0xc02069a4, 0xc020699c
-		getZero132_90, getZero96_92, getZero4_v6Only      = 0xc0946990, 0xc1006992, 0xc1206989
+		getZero4_ca, getZero4_e4, getZero4_v4Only          = 0xc02069ca, 0xc02069e4, 0xc02069d1
+		getZero8_a4, getZero16_9c                          = 0xc02069a4, 0xc020699c
+		getZero132_90, getZero96_92, getZero4_v6Only       = 0xc0946990, 0xc1006992, 0xc1206989
 	)
 	if request == getIfConf {
 		return p.ifconfIoctl(at), true

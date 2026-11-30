@@ -79,24 +79,24 @@ type fd struct {
 	shared *sharedMemory
 	// Of an end of a pipe: the pipe, the flags fcntl reads of it, the writing end's among them,
 	// and whether a write with nobody to read it is to raise no signal.
-	pipe      *pipe
-	sock      *socket // of a socket: the socket, with the same flags
-	flags     uint32
-	noSigpipe bool
+	pipe       *pipe
+	sock       *socket // of a socket: the socket, with the same flags
+	flags      uint32
+	noSigpipe  bool
 	kq         *userKqueue     // of a kqueue: what it watches (see kqueue.go)
 	necp       *necpSession    // of a session with the kernel's network policy (see necp.go)
 	necpClient *necpClientFD   // of an NECP client descriptor (see necp_client.go)
-	fse       *fseWatcher     // of a watcher of the files' changes (see fsevents.go)
-	fseDevice bool            // of /dev/fsevents itself
-	fseGone   *fsePart        // of a file unlinked while it was open and its changes watched: what it was
-	state     *status         // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
-	refs      int             // the descriptors it is, in every process: a duplicate and a child's are the same end
-	both      bool            // of a named pipe's: it was opened to read and to write
-	sem       *namedSemaphore // of a semaphore's: which
-	own       bool            // of a terminal's: it was opened as /dev/tty, the session's own
-	dead      bool            // of a terminal's: the terminal was taken from it when its session's leader ended
-	tty       *terminal       // of an end of a terminal: which, and
-	first     bool            // that it is the first end, the one that is typed at
+	fse        *fseWatcher     // of a watcher of the files' changes (see fsevents.go)
+	fseDevice  bool            // of /dev/fsevents itself
+	fseGone    *fsePart        // of a file unlinked while it was open and its changes watched: what it was
+	state      *status         // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
+	refs       int             // the descriptors it is, in every process: a duplicate and a child's are the same end
+	both       bool            // of a named pipe's: it was opened to read and to write
+	sem        *namedSemaphore // of a semaphore's: which
+	own        bool            // of a terminal's: it was opened as /dev/tty, the session's own
+	dead       bool            // of a terminal's: the terminal was taken from it when its session's leader ended
+	tty        *terminal       // of an end of a terminal: which, and
+	first      bool            // that it is the first end, the one that is typed at
 }
 
 func (f *fd) size() int64 {
@@ -2192,19 +2192,19 @@ func sysAccess(p *Process, a []uint64) int64 { return p.accessAs(false, p.cstr(a
 //   - each entry writes its positive errno (0 on success) as a 4-byte int32 into results.
 func sysAccessExtended(p *Process, a []uint64) int64 {
 	const (
-		descSize   = 16
-		maxDescs   = 100
-		maxTable   = 16 * 1024
-		extRead    = 1 << 9  // _READ_OK
-		extWrite   = 1 << 10 // _WRITE_OK
-		extExec    = 1 << 11 // _EXECUTE_OK
-		extDelete  = 1 << 12 // _DELETE_OK
-		extAppend  = 1 << 13 // _APPEND_OK
-		extRmfile  = 1 << 14 // _RMFILE_OK
-		extWAttr   = 1 << 16 // _WATTR_OK
-		extWExt    = 1 << 18 // _WEXT_OK
-		extWPerm   = 1 << 20 // _WPERM_OK
-		extChown   = 1 << 21 // _CHOWN_OK
+		descSize  = 16
+		maxDescs  = 100
+		maxTable  = 16 * 1024
+		extRead   = 1 << 9  // _READ_OK
+		extWrite  = 1 << 10 // _WRITE_OK
+		extExec   = 1 << 11 // _EXECUTE_OK
+		extDelete = 1 << 12 // _DELETE_OK
+		extAppend = 1 << 13 // _APPEND_OK
+		extRmfile = 1 << 14 // _RMFILE_OK
+		extWAttr  = 1 << 16 // _WATTR_OK
+		extWExt   = 1 << 18 // _WEXT_OK
+		extWPerm  = 1 << 20 // _WPERM_OK
+		extChown  = 1 << 21 // _CHOWN_OK
 	)
 	size := a[1]
 	if size > maxTable {

@@ -37,13 +37,17 @@ func checkDevice(device string) error {
 		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPad")); err == nil && major < 5 {
 			return fmt.Errorf("--device %s stopped before iOS 14; pass an iPhone from iPhone8,1 on, or an iPad from iPad5,1 on", device)
 		}
+	case strings.HasPrefix(product, "iPod"):
+		if major, err := strconv.Atoi(strings.TrimPrefix(product, "iPod")); err == nil && major < 9 {
+			return fmt.Errorf("--device %s stopped before iOS 14; pass iPod9,1", device)
+		}
 	case strings.HasPrefix(product, "AppleTV"):
 		if major, err := strconv.Atoi(strings.TrimPrefix(product, "AppleTV")); err == nil && major < 5 {
 			return fmt.Errorf("--device %s has a 32-bit chip with no arm64 code; pass AppleTV5,3 or later", device)
 		}
 	case strings.HasPrefix(product, "Watch"):
 		if major, err := strconv.Atoi(strings.TrimPrefix(product, "Watch")); err == nil && major < 7 {
-			return fmt.Errorf("--device %s uses armv7k or arm64_32, not 64-bit arm64; pass Watch7,1 or later", device)
+			return fmt.Errorf("--device %s uses armv7k or arm64_32, not 64-bit arm64; pass Watch7,1 or later (watchOS 26+)", device)
 		}
 	}
 	return nil

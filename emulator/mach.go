@@ -698,7 +698,7 @@ func migHostInfo(p *Process, body []byte) migReply {
 	return hostFlavor(p, body, "host_info", func(flavor int32) []byte {
 		switch flavor {
 		case 1: // HOST_BASIC_INFO
-			return append(le32(1, 1, 0, cpuARM64, cpuSubtypeARM64E, 0x10000, cpuARM64, 0, 0, 1), le64(guestMemory)...)
+			return append(le32(1, 1, 0, cpuARM64, p.cpuSubtype(), 0x10000, cpuARM64, 0, 0, 1), le64(guestMemory)...)
 		case 5: // HOST_PRIORITY_INFO
 			return le32(0, 31, 31, 31, 0, 31, 0, 127)
 		}

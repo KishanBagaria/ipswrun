@@ -46,10 +46,10 @@ type udp struct {
 	far       uint16
 	farOlder  bool
 	waiting   []udpDatagram
-	failed    int64 // what went wrong, to be said once: nobody had the port it is connected to
-	reuse    bool     // SO_REUSEADDR
-	share    bool     // SO_REUSEPORT
-	necpUUID [16]byte // SO_NECP_CLIENTUUID, when attached to an NECP client/flow
+	failed    int64    // what went wrong, to be said once: nobody had the port it is connected to
+	reuse     bool     // SO_REUSEADDR
+	share     bool     // SO_REUSEPORT
+	necpUUID  [16]byte // SO_NECP_CLIENTUUID, when attached to an NECP client/flow
 	// The options that are kept and said back and do nothing more here: SO_BROADCAST,
 	// SO_DONTROUTE, SO_KEEPALIVE, SO_NOWAKEFROMSLEEP, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and
 	// IPV6_TCLASS, by level and number.
@@ -842,13 +842,13 @@ func (u *udp) told(level, option uint64) bool {
 }
 
 const (
-	optionStamp           = 0x400   // SO_TIMESTAMP: when a datagram came is told beside it
-	optionTrafficClass    = 0x1086  // SO_TRAFFIC_CLASS
-	optionRecvAnyIf       = 0x1104  // SO_RECV_ANYIF
-	optionDelegatedUUID   = 0x1108  // SO_DELEGATED_UUID
-	optionNecpClientUUID  = 0x1120  // SO_NECP_CLIENTUUID
-	optionNoWakeFromSleep = 0x10000 // SO_NOWAKEFROMSLEEP
-	optionStampContinuous = 0x40000 // SO_TIMESTAMP_CONTINUOUS
+	optionStamp            = 0x400   // SO_TIMESTAMP: when a datagram came is told beside it
+	optionTrafficClass     = 0x1086  // SO_TRAFFIC_CLASS
+	optionRecvAnyIf        = 0x1104  // SO_RECV_ANYIF
+	optionDelegatedUUID    = 0x1108  // SO_DELEGATED_UUID
+	optionNecpClientUUID   = 0x1120  // SO_NECP_CLIENTUUID
+	optionNoWakeFromSleep  = 0x10000 // SO_NOWAKEFROMSLEEP
+	optionStampContinuous  = 0x40000 // SO_TIMESTAMP_CONTINUOUS
 	optionIPMulticastIf    = 9       // IP_MULTICAST_IF
 	optionIPMulticastTTL   = 10      // IP_MULTICAST_TTL
 	optionIPMulticastLoop  = 11      // IP_MULTICAST_LOOP

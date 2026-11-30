@@ -53,7 +53,7 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		"iPad15,7": uint64(0x8765edea), "iPad15,3": uint64(0xfa33415e), "iPad16,1": uint64(0x2876f5b5), "iPad16,3": uint64(0x6f5129ac),
 		"AppleTV5,3": uint64(0x2c91a47e), "AppleTV11,1": uint64(0x07d34b9f), "AppleTV14,1": uint64(0xda33d83d),
 		"RealityDevice14,1": uint64(0xda33d83d),
-		"iPhone99,1": nil, "Macmini9,1": uint64(cpuFamilyFirestorm), "Mac13,2": uint64(cpuFamilyFirestorm), "Mac14,3": nil,
+		"iPhone99,1":        nil, "Macmini9,1": uint64(cpuFamilyFirestorm), "Mac13,2": uint64(cpuFamilyFirestorm), "Mac14,3": nil,
 	} {
 		platform := dyldcache.MacOS
 		switch {
@@ -67,6 +67,28 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		p := &Process{cache: &dyldcache.Cache{Platform: platform}, os: map[string]string{"model": model}}
 		if got, _ := p.sysctlValue("hw.cpufamily"); got != family {
 			t.Errorf("%s: hw.cpufamily = %#v, want %#v", model, got, family)
+		}
+	}
+	for _, tc := range []struct {
+		model   string
+		subtype uint64
+		lse     uint64
+	}{
+		{"AppleTV5,3", cpuSubtypeARM64All, 0},
+		{"iPhone8,1", cpuSubtypeARM64All, 0},
+		{"iPhone9,1", cpuSubtypeARM64All, 0},
+		{"iPhone10,3", cpuSubtypeARM64All, 1},
+		{"iPhone11,2", cpuSubtypeARM64E, 1},
+		{"Macmini9,1", cpuSubtypeARM64E, 1},
+	} {
+		p := &Process{cache: &dyldcache.Cache{Platform: dyldcache.IOS}, os: map[string]string{"model": tc.model}}
+		if got, _ := p.sysctlValue("hw.cpusubtype"); got != tc.subtype {
+			t.Errorf("%s: hw.cpusubtype = %v, want %v", tc.model, got, tc.subtype)
+		}
+		for _, k := range []string{"hw.optional.armv8_1_atomics", "hw.optional.arm.FEAT_LSE"} {
+			if got, _ := p.sysctlValue(k); got != tc.lse {
+				t.Errorf("%s: %s = %v, want %v", tc.model, k, got, tc.lse)
+			}
 		}
 	}
 }

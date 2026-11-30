@@ -24,11 +24,11 @@ import (
 // asked about, and no other.
 
 const (
-	sandboxExtension   = "com.apple.security.sandbox"
-	collectionMagic    = 0x8000
-	loadFilesetEntry   = 0x80000035 // LC_FILESET_ENTRY
-	machHeader64       = 0xFEEDFACF
-	machFileset        = 0xC // MH_FILESET
+	sandboxExtension        = "com.apple.security.sandbox"
+	collectionMagic         = 0x8000
+	loadFilesetEntry        = 0x80000035 // LC_FILESET_ENTRY
+	machHeader64            = 0xFEEDFACF
+	machFileset             = 0xC // MH_FILESET
 	maxProfiles             = 4096
 	maxProfileRecord        = 8192
 	maxCollectionStart      = 64

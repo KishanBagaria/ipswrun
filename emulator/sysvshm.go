@@ -1,6 +1,5 @@
 package emulator
 
-
 // System V shared memory (shmget, shmat, shmdt, shmctl): memory the machine keeps by a number,
 // found by a key, that a process puts into its addresses and takes out again. It is kept until
 // it is removed and the last process has taken it out. As the kernel's source has it

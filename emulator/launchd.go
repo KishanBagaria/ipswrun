@@ -3,7 +3,6 @@ package emulator
 import (
 	"maps"
 	"slices"
-
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
