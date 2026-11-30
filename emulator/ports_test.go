@@ -316,3 +316,84 @@ func TestIsSystemSession(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskVMInfoTaskNameAndThreadGetExceptionPorts(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		callTaskInfo := func(flavor, count uint32) migReply {
+			body := make([]byte, 40)
+			le.PutUint32(body[32:], flavor)
+			le.PutUint32(body[36:], count)
+			return migTaskInfo(p, body)
+		}
+		// TASK_VM_INFO (22): < 36 -> KERN_INVALID_ARGUMENT, >= 36 rounds down to rev0..rev7.
+		for _, tc := range []struct {
+			in   uint32
+			code uint32
+			out  uint32
+		}{
+			{0, kernInvalidArg, 0},
+			{35, kernInvalidArg, 0},
+			{36, 0, 36},
+			{37, 0, 36},
+			{40, 0, 38},
+			{50, 0, 42},
+			{85, 0, 84},
+			{86, 0, 86},
+			{88, 0, 87},
+			{92, 0, 89},
+			{93, 0, 93},
+			{97, 0, 93},
+		} {
+			rep := callTaskInfo(22, tc.in)
+			if got := le.Uint32(rep.body[8:]); got != tc.code {
+				t.Fatalf("TASK_VM_INFO(in=%d): code=%d, want %d", tc.in, got, tc.code)
+			}
+			if tc.code == 0 {
+				if out := le.Uint32(rep.body[12:]); out != tc.out {
+					t.Errorf("TASK_VM_INFO(in=%d): out=%d, want %d", tc.in, out, tc.out)
+				}
+				payload := rep.body[16:]
+				if le.Uint32(payload[12:]) != pageSize {
+					t.Errorf("TASK_VM_INFO page_size = %d, want %d", le.Uint32(payload[12:]), pageSize)
+				}
+			}
+		}
+
+		// kindTaskName of self answers flavors 3, 10, 15, 18, 20, 22; refuses 17 with KERN_INVALID_ARGUMENT.
+		kp := kernelPort{kind: kindTaskName, of: p}
+		for _, fl := range []uint32{3, 10, 15, 18, 20, 22} {
+			body := make([]byte, 40)
+			le.PutUint32(body[32:], fl)
+			le.PutUint32(body[36:], 128)
+			rep, ok := kp.request(p, 3405, body)
+			if !ok || le.Uint32(rep.body[8:]) != 0 {
+				t.Errorf("kindTaskName flavor %d: ok=%v code=%d", fl, ok, le.Uint32(rep.body[8:]))
+			}
+		}
+		body17 := make([]byte, 40)
+		le.PutUint32(body17[32:], 17)
+		le.PutUint32(body17[36:], 128)
+		if rep, ok := kp.request(p, 3405, body17); !ok || le.Uint32(rep.body[8:]) != kernInvalidArg {
+			t.Errorf("kindTaskName flavor 17: ok=%v body=%x", ok, rep.body)
+		}
+
+		// thread_get_exception_ports (3614): valid masks return complex 400-byte reply; invalid -> KERN_INVALID_ARGUMENT.
+		for _, mask := range []uint32{0, 2, 0x1bfe} {
+			body := make([]byte, 36)
+			le.PutUint32(body[32:], mask)
+			rep := migThreadGetExceptionPorts(p, body)
+			if !rep.complex || len(rep.body) != 400 || le.Uint32(rep.body[0:]) != 32 || le.Uint32(rep.body[396:]) != 0 {
+				t.Errorf("thread_get_exception_ports(%#x): complex=%v len=%d", mask, rep.complex, len(rep.body))
+			}
+		}
+		for _, bad := range []uint32{1, 0x400, 0x2000, 0x5bfe, 0x80000000} {
+			body := make([]byte, 36)
+			le.PutUint32(body[32:], bad)
+			rep := migThreadGetExceptionPorts(p, body)
+			if rep.complex || le.Uint32(rep.body[8:]) != kernInvalidArg {
+				t.Errorf("thread_get_exception_ports(%#x): complex=%v code=%d, want %d", bad, rep.complex, le.Uint32(rep.body[8:]), kernInvalidArg)
+			}
+		}
+	})
+}

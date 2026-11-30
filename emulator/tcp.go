@@ -477,13 +477,15 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eNOSYS
 	case t.port != 0:
 		return -eINVAL
-	case port != 0 && port < 1024:
-		p.unimplemented(fmt.Sprintf("bind of a TCP socket to the port %d", port), a)
-		return -eNOSYS
 	case where == toElse && t.six && strings.HasPrefix(said, "ff"): // one that many have (ff02::1 was measured)
 		return -eAFNOSUPPORT
 	case where == toElse, where == toMapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
 		return -eADDRNOTAVAIL
+	case port != 0 && port < 1024 && p.uid != 0 && where != toAny: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
+		return -eACCES
+	case port != 0 && port < 1024 && p.uid == 0:
+		p.unimplemented(fmt.Sprintf("bind of a TCP socket to the port %d by root", port), a)
+		return -eNOSYS
 	case port == 0 && t.ports == 2 && p.uid != 0: // a port below 1024 is root's to have: as measured
 		return -ePERM
 	case port == 0 && t.ports == 2:

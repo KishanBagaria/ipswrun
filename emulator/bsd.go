@@ -1441,6 +1441,8 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 			return 8
 		case flavor == pidRegionPath:
 			return p.regionPath(about, a[3], buf, size)
+		case flavor == pidListDynKqueues:
+			return p.listDynKqueues(about, buf, size)
 		}
 	}
 	// The process is there, and what was asked of it is not answered here.
@@ -1458,8 +1460,9 @@ const (
 	pidShortBSDInfo  = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
 	pidUniqueInfo    = 17 // PROC_PIDUNIQIDENTIFIERINFO
 	pidBSDInfoUnique = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
-	pidArchInfo      = 19 // PROC_PIDARCHINFO
-	pidRegionPath    = 31 // PROC_PIDREGIONPATH: {address, length, path}
+	pidArchInfo       = 19 // PROC_PIDARCHINFO
+	pidListDynKqueues = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
+	pidRegionPath     = 31 // PROC_PIDREGIONPATH: {address, length, path}
 
 	procInfoLP64 = 0x10       // PROC_FLAG_LP64
 	procInfoExec = 0x4000     // PROC_FLAG_EXEC: it was started as, or has become, a program
@@ -1475,6 +1478,30 @@ func (r procRecord) bsdInfo() []byte {
 	info = append(append(info, fixed(r.name, 16)...), fixed(r.name, 32)...)
 	info = append(info, le32(uint32(r.files), r.group, 0, noTerminal, 0, uint32(int32(r.nice)))...)
 	return append(info, le64(uint64(r.began.Unix()), uint64(r.began.Nanosecond()/1000))...)
+}
+
+// listDynKqueues answers PROC_PIDLISTDYNKQUEUES (flavor 27), returning the count of active
+// dynamic kqueues (workloops) on about and copying up to size/8 uint64 IDs into buf, as measured
+// on macOS 27.2.1 (returning 0 when buf != 0 && size < 8).
+func (p *Process) listDynKqueues(about *Process, buf, size uint64) int64 {
+	var ids []uint64
+	for id, q := range about.kqueues {
+		if id != 0 && (q.made || !q.idle() || slices.ContainsFunc(about.threads, func(t *thread) bool { return t.serving == q })) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	if buf == 0 {
+		return int64(len(ids))
+	}
+	if size < 8 {
+		return 0
+	}
+	n := min(len(ids), int(size/8))
+	if n > 0 {
+		p.write(buf, le64(ids[:n]...))
+	}
+	return int64(len(ids))
 }
 
 // infoFlags are a process's flags as proc_pidinfo has them.

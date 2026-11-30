@@ -153,7 +153,8 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		getAddressFlags6, getNeighbours6, getLifetime6      = 0xc1206949, 0xc030694c, 0xc1206951
 
 		// Measured on macOS 27.2.1 against lo0 (and non-existent interface -> ENXIO), used by
-		// bootpd, tcpdump, and iOS ifconfig.
+		// bootpd, tcpdump, rpcsvchost, and iOS ifconfig.
+		getIfConf                                         = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
 		createIf                                          = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
 		getMediaOld, getOpNotSupp44                       = 0xc02c6938, 0xc0206944
 		getNoSuchC3                                       = 0xc06069c3
@@ -165,6 +166,9 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		getZero8_a4, getZero16_9c                         = 0xc02069a4, 0xc020699c
 		getZero132_90, getZero96_92, getZero4_v6Only      = 0xc0946990, 0xc1006992, 0xc1206989
 	)
+	if request == getIfConf {
+		return p.ifconfIoctl(at), true
+	}
 	if request == createIf {
 		if p.uid != 0 {
 			return -ePERM, true
@@ -269,4 +273,50 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, append(le32(16384, 16384, 30000, reachable, 1000, 0x201, 3600), 64, 0, 0, 0))
 	}
 	return 0, true
+}
+
+// ifconfIoctl answers SIOCGIFCONF (0xc00c6924, #pragma pack(4) struct ifconf {int32 len; uint64 buf})
+// for lo0, matching the 4 sockaddr entries measured on macOS 27.2.1 (AF_LINK, 127.0.0.1, ::1, fe80::1%lo0).
+func (p *Process) ifconfIoctl(at uint64) int64 {
+	ifcLen := int32(p.u32(at))
+	ifcBuf := p.u64(at + 4)
+	var name [16]byte
+	copy(name[:], "lo0")
+	entries := [][]byte{
+		// AF_LINK (18), sdl_len=20, index=1, IFT_LOOP=0x18, nlen=3, "lo0" -> 36 bytes
+		append(name[:], 20, 18, 1, 0, 0x18, 3, 0, 0, 'l', 'o', '0', 0, 0, 0, 0, 0, 0, 0, 0, 0),
+		// AF_INET (2), 127.0.0.1 -> 32 bytes
+		append(name[:], 16, domainInternet, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+		// AF_INET6 (30), ::1 -> 44 bytes
+		append(name[:], 28, domainSix, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+		// AF_INET6 (30), fe80::1%lo0 (embedded scope 1) -> 44 bytes
+		append(name[:], 28, domainSix, 0, 0, 0, 0, 0, 0, 0xfe, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0),
+	}
+	total := 0
+	for _, e := range entries {
+		total += len(e)
+	}
+	if ifcLen < 0 {
+		p.write(at, le32(uint32(total)))
+		return 0
+	}
+	if ifcLen == 0 {
+		p.write(at, le32(0))
+		return 0
+	}
+	if ifcBuf == 0 {
+		return -eFAULT
+	}
+	var out []byte
+	for _, e := range entries {
+		if len(out)+len(e) > int(ifcLen) {
+			break
+		}
+		out = append(out, e...)
+	}
+	if len(out) > 0 {
+		p.write(ifcBuf, out)
+	}
+	p.write(at, le32(uint32(len(out))))
+	return 0
 }

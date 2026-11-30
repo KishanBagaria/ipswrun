@@ -56,14 +56,20 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return migReply{}, false
 	}
 	if k.kind == kindTaskName {
-		// What a task says to one who may only name it: of the process's own, what it is in
-		// short (task_info's TASK_BASIC_INFO_64), as measured. Any other question, and any
-		// of another process, is not answered here.
-		const taskInfo, basic64 = 3405, 18 // on this kind of CPU the 64-bit record is TASK_BASIC_INFO_64_2
-		if k.of != p || id != taskInfo || len(body) < 36 || le.Uint32(body[32:]) != basic64 {
+		// What a task_name_t port answers of the process itself via task_info (3405), as measured
+		// on macOS 27.2.1: flavors 3, 10, 15, 18, 20, and 22 succeed; flavor 17 (TASK_DYLD_INFO)
+		// returns KERN_INVALID_ARGUMENT. Any other request or another process's port stops.
+		const taskInfo = 3405
+		if k.of != p || id != taskInfo || len(body) < 36 {
 			return migReply{}, false
 		}
-		return migRoutines[id](p, body), true
+		switch int32(le.Uint32(body[32:])) {
+		case 3, 10, 15, 18, 20, 22:
+			return migRoutines[id](p, body), true
+		case 17:
+			return migCode(kernInvalidArg), true
+		}
+		return migReply{}, false
 	}
 	if id == 425 && k.kind == kindHost {
 		return p.kextRequest(body)

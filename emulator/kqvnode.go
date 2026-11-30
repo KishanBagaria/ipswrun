@@ -386,7 +386,9 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return v.opened(path(0), a[1])
 	case "openat":
 		return v.opened(at(0), a[2])
-	case "guarded_open_np", "guarded_open_dprotected_np":
+	case "guarded_open_np": // measured identical to open on macOS 27.2.1
+		return v.opened(path(0), a[3])
+	case "guarded_open_dprotected_np":
 		return other.opened(path(0), a[3])
 	case "open_dprotected_np", "open_extended":
 		return other.opened(path(0), a[1])

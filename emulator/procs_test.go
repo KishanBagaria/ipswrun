@@ -113,3 +113,28 @@ func TestVnodeCloseAndModify(t *testing.T) {
 		t.Fatalf("missing watch error = %+v, want EV_ERROR ENOENT", q.errors)
 	}
 }
+
+func TestListDynKqueues(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Workqueue id 0 is excluded; only active dynamic kqueues (id != 0) are counted.
+		p.kqueue(0).made = true
+		if got := p.listDynKqueues(p, 0, 0); got != 0 {
+			t.Fatalf("with only id=0: got %d, want 0", got)
+		}
+		p.kqueue(0x2222).made = true
+		p.kqueue(0x1111).made = true
+		if got := p.listDynKqueues(p, 0, 0); got != 2 {
+			t.Fatalf("NULL/0: got %d, want 2", got)
+		}
+		if got := p.listDynKqueues(p, dataAddr, 4); got != 0 {
+			t.Fatalf("4-byte buf: got %d, want 0", got)
+		}
+		if got := p.listDynKqueues(p, dataAddr, 8); got != 2 || p.u64(dataAddr) != 0x1111 {
+			t.Fatalf("8-byte buf: got %d id0=%#x, want 2 and 0x1111", got, p.u64(dataAddr))
+		}
+		if got := p.listDynKqueues(p, dataAddr, 16); got != 2 || p.u64(dataAddr) != 0x1111 || p.u64(dataAddr+8) != 0x2222 {
+			t.Fatalf("16-byte buf: got %d ids=%#x,%#x", got, p.u64(dataAddr), p.u64(dataAddr+8))
+		}
+	})
+}

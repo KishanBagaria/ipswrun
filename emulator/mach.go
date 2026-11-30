@@ -469,6 +469,7 @@ func init() {
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
 		3612: migThreadInfo,
+		3614: migThreadGetExceptionPorts,
 		3616: migThreadPolicy,
 		3617: migThreadPolicySet,
 		3618: migThreadPolicyGet,
@@ -513,6 +514,26 @@ func migTaskSetExceptionPorts(p *Process, body []byte) migReply {
 		return migReply{none: true}
 	}
 	return migCode(0)
+}
+
+// migThreadGetExceptionPorts is thread_get_exception_ports(thread, mask, ...): as measured on
+// macOS 27.2.1, validates mask against EXC_MASK_ALL (0x1bfe; bit 0, EXC_CRASH, EXC_CORPSE_NOTIFY,
+// and bits >= 14 return KERN_INVALID_ARGUMENT) and replies with a complex MIG message carrying 32
+// empty mach_msg_port_descriptor_t slots and masksCnt = 0 (since no thread exception ports are set).
+func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
+	const excMaskAll = 0x1bfe
+	if len(body) < 36 {
+		return migCode(kernInvalidArg)
+	}
+	if mask := le.Uint32(body[32:]); mask&^excMaskAll != 0 {
+		return migCode(kernInvalidArg)
+	}
+	out := make([]byte, 0, 4+32*12+8+4)
+	out = append(out, le32(32)...)            // msgh_body.msgh_descriptor_count = 32
+	out = append(out, make([]byte, 32*12)...) // 32 null mach_msg_port_descriptor_t (type=0)
+	out = append(out, ndr...)                 // NDR_record_t
+	out = append(out, le32(0)...)             // masksCnt = 0
+	return migReply{body: out, complex: true}
 }
 
 // migVMCopy is mach_vm_copy(task, from, size, to): so many bytes of the task's memory copied to
@@ -788,6 +809,54 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			return counted(slices.Concat(le64(mapped, resident, p.used().most), times(ended), le32(timeshare, 0)))
 		}
 		return migCode(kernInvalidArg)
+	case 22: // TASK_VM_INFO (rev0..rev7, 36..93 words), as measured on macOS 27.2.1
+		room := le.Uint32(body[36:])
+		var words uint32
+		switch {
+		case room < 36:
+			return migCode(kernInvalidArg)
+		case room >= 93:
+			words = 93 // TASK_VM_INFO_REV7_COUNT
+		case room >= 89:
+			words = 89 // TASK_VM_INFO_REV6_COUNT
+		case room >= 87:
+			words = 87 // TASK_VM_INFO_REV5_COUNT
+		case room >= 86:
+			words = 86 // TASK_VM_INFO_REV4_COUNT
+		case room >= 84:
+			words = 84 // TASK_VM_INFO_REV3_COUNT
+		case room >= 42:
+			words = 42 // TASK_VM_INFO_REV2_COUNT
+		case room >= 38:
+			words = 38 // TASK_VM_INFO_REV1_COUNT
+		default:
+			words = 36 // TASK_VM_INFO_REV0_COUNT
+		}
+		var mapped, minAddr, maxAddr uint64
+		for i, r := range p.regions {
+			mapped += r.end - r.start
+			if i == 0 || r.start < minAddr {
+				minAddr = r.start
+			}
+			if r.end > maxAddr {
+				maxAddr = r.end
+			}
+		}
+		resident := uint64(len(p.mapped)) * pageSize
+		peak := max(p.used().most, resident)
+		var out [93 * 4]byte
+		le.PutUint64(out[0:], mapped)                 // virtual_size
+		le.PutUint32(out[8:], uint32(len(p.regions))) // region_count
+		le.PutUint32(out[12:], pageSize)              // page_size
+		le.PutUint64(out[16:], resident)              // resident_size
+		le.PutUint64(out[24:], peak)                  // resident_size_peak
+		le.PutUint64(out[48:], resident)              // internal
+		le.PutUint64(out[56:], peak)                  // internal_peak
+		le.PutUint64(out[144:], resident)             // phys_footprint (rev1)
+		le.PutUint64(out[152:], minAddr)              // min_address (rev2)
+		le.PutUint64(out[160:], maxAddr)              // max_address (rev2)
+		le.PutUint64(out[168:], peak)                 // ledger_phys_footprint_peak (rev3)
+		return counted(out[:words*4])
 	case 0, 8, 9, 14, 24: // no flavours of a Mac's, as measured, and nor is any from 36 on
 		return migCode(kernInvalidArg)
 	}

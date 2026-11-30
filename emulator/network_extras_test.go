@@ -497,5 +497,47 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		if got, ok := p.interfaceIoctl(false, 0xc020698e, dataAddr); !ok || got != 0 || le.Uint64(p.read(dataAddr+16, 8)) != 0x10000000 {
 			t.Errorf("SIOCGIFEFLAGS lo0 = (%d, %v, %#x)", got, ok, le.Uint64(p.read(dataAddr+16, 8)))
 		}
+
+		// SIOCGIFCONF (0xc00c6924): packed struct ifconf {int32 len; uint64 buf}.
+		const ifconfAddr, ifconfBuf = dataAddr + 0x100, dataAddr + 0x200
+		p.write(ifconfAddr, append(le32(0xffffffff), le64(ifconfBuf)...))
+		if got, ok := p.interfaceIoctl(false, 0xc00c6924, ifconfAddr); !ok || got != 0 || p.u32(ifconfAddr) != 156 {
+			t.Errorf("SIOCGIFCONF neg len = (%d, %v, len=%d), want (0, true, 156)", got, ok, p.u32(ifconfAddr))
+		}
+		p.write(ifconfAddr, append(le32(4096), le64(0)...))
+		if got, ok := p.interfaceIoctl(false, 0xc00c6924, ifconfAddr); !ok || got != -eFAULT {
+			t.Errorf("SIOCGIFCONF NULL buf len=4096 = (%d, %v), want EFAULT", got, ok)
+		}
+		p.write(ifconfAddr, append(le32(16), le64(ifconfBuf)...))
+		if got, ok := p.interfaceIoctl(false, 0xc00c6924, ifconfAddr); !ok || got != 0 || p.u32(ifconfAddr) != 0 {
+			t.Errorf("SIOCGIFCONF 16B buf = (%d, %v, len=%d), want (0, true, 0)", got, ok, p.u32(ifconfAddr))
+		}
+		p.write(ifconfAddr, append(le32(68), le64(ifconfBuf)...))
+		if got, ok := p.interfaceIoctl(false, 0xc00c6924, ifconfAddr); !ok || got != 0 || p.u32(ifconfAddr) != 68 {
+			t.Errorf("SIOCGIFCONF 68B buf = (%d, %v, len=%d), want (0, true, 68)", got, ok, p.u32(ifconfAddr))
+		}
+		p.write(ifconfAddr, append(le32(4096), le64(ifconfBuf)...))
+		if got, ok := p.interfaceIoctl(false, 0xc00c6924, ifconfAddr); !ok || got != 0 || p.u32(ifconfAddr) != 156 {
+			t.Errorf("SIOCGIFCONF 4096B buf = (%d, %v, len=%d), want (0, true, 156)", got, ok, p.u32(ifconfAddr))
+		}
+		buf := p.read(ifconfBuf, 156)
+		if string(buf[:4]) != "lo0\x00" || buf[17] != 18 || buf[36+17] != domainInternet || buf[68+17] != domainSix || buf[112+17] != domainSix {
+			t.Errorf("SIOCGIFCONF entries mismatch: fams=%d,%d,%d,%d", buf[17], buf[36+17], buf[68+17], buf[112+17])
+		}
+
+		// TCP bind < 1024 as non-root: non-wildcard -> EACCES, unowned -> EADDRNOTAVAIL, wildcard -> 0.
+		t4 := sysSocket(p, []uint64{domainInternet, 1, 0})
+		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != -eACCES {
+			t.Errorf("TCP bind 127.0.0.1:111 = %d, want EACCES", got)
+		}
+		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != -eADDRNOTAVAIL {
+			t.Errorf("TCP bind 192.0.2.1:111 = %d, want EADDRNOTAVAIL", got)
+		}
+		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != 0 {
+			t.Errorf("TCP bind 0.0.0.0:111 = %d, want 0", got)
+		}
 	})
 }
