@@ -87,6 +87,12 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 		properties, children := le.Uint32(data[at:]), le.Uint32(data[at+4:])
 		at += 8
 		e := &ioEntry{}
+		type rawProp struct {
+			name        string
+			value       []byte
+			placeholder bool
+		}
+		rawProps := make([]rawProp, 0, properties)
 		for range properties {
 			if at+36 > len(data) {
 				return nil, bad
@@ -107,19 +113,20 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 				e.kernelOnly = true
 			}
 			// To be filled in by the boot loader, or holding the place of what it fills in.
-			if name != "kernel-only" && (word>>31 != 0 || len(value) > 0 && !slices.ContainsFunc(value, func(b byte) bool { return b != 0 })) {
-				if depth == 0 && name == "platform-name" && word>>31 == 0 {
-					platformNameLen = length
-				}
-				continue
+			placeholder := word>>31 != 0 || len(value) > 0 && !slices.ContainsFunc(value, func(b byte) bool { return b != 0 })
+			if placeholder && depth == 0 && name == "platform-name" && word>>31 == 0 {
+				platformNameLen = length
 			}
-			e.properties = append(e.properties, ioProperty{name, value})
+			rawProps = append(rawProps, rawProp{name, value, placeholder})
 		}
-		if e.kernelOnly {
-			// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
-			// non-serializable, so userland sees 0-byte OSData for each property (measured on macOS 27.2.1).
-			for i := range e.properties {
-				e.properties[i].value = nil
+		for _, rp := range rawProps {
+			if e.kernelOnly {
+				// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
+				// non-serializable, so userland sees 0-byte OSData for every property (including
+				// placeholders filled by the boot loader) on both 2888/2889 and 2812 (measured on macOS 27.2.1).
+				e.properties = append(e.properties, ioProperty{rp.name, nil})
+			} else if !rp.placeholder {
+				e.properties = append(e.properties, ioProperty{rp.name, rp.value})
 			}
 		}
 		for range children {
@@ -357,6 +364,8 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 				conforms = 1
 			}
 			return migData(le32(conforms)), true
+		case 2856: // io_service_get_state: IOPlatformExpertDevice is registered by the kernel (measured on macOS 27.2.1)
+			return migServiceState(), true
 		}
 	}
 	switch id {
@@ -373,8 +382,6 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		return migName(e.name), true
 	case 2829: // io_registry_entry_in_plane: in a plane there is not, as in any
 		return migData(le32(1)), true
-	case 2856: // io_service_get_state (device tree entries are IOService instances in XNU; measured on macOS 27.2.1)
-		return migServiceState(), true
 	case 2812: // io_registry_entry_get_property_bytes
 		name := r.text()
 		room := r.u32()
@@ -464,7 +471,7 @@ func (p *Process) rootProperty(name string) (val any, found, known bool) {
 		if ct, _, ok := p.m.kernelCPU(); ok {
 			return ioNumber32(ct), true, true
 		}
-		return ioNumber32(cpuARM64), true, true
+		return nil, false, false
 	case "OSKernelCPUSubtype":
 		if _, st, ok := p.m.kernelCPU(); ok {
 			return ioNumber32(st), true, true

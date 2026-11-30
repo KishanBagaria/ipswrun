@@ -873,30 +873,26 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		return errno
 	}
 	var value uint32
-	if f.sock.udp != nil {
-		said, errno, measured := p.udpOption(f, a)
-		if !measured {
-			p.udpStops(f.sock, "getsockopt of an option", a)
-			return -eNOSYS
+	if f.sock.udp != nil || f.sock.icmp != nil {
+		var (
+			said     []byte
+			errno    int64
+			measured bool
+		)
+		if f.sock.udp != nil {
+			said, errno, measured = p.udpOption(f, a)
+			if !measured {
+				p.udpStops(f.sock, "getsockopt of an option", a)
+				return -eNOSYS
+			}
+		} else {
+			said, errno, measured = p.icmpOption(f, a)
+			if !measured {
+				p.icmpStops(f.sock, fmt.Sprintf("getsockopt level %d option %#x", a[1], a[2]), a)
+				return -eNOSYS
+			}
 		}
 		room := min(int(p.u32(a[4])), len(said)) // how much room there is is read first: EFAULT of nowhere, as measured
-		if errno != 0 {
-			return errno
-		}
-		if a[3] == 0 {
-			room = 0
-		}
-		p.write(a[3], said[:room])
-		p.write(a[4], le32(uint32(room)))
-		return 0
-	}
-	if f.sock.icmp != nil {
-		said, errno, measured := p.icmpOption(f, a)
-		if !measured {
-			p.icmpStops(f.sock, fmt.Sprintf("getsockopt level %d option %#x", a[1], a[2]), a)
-			return -eNOSYS
-		}
-		room := min(int(p.u32(a[4])), len(said))
 		if errno != 0 {
 			return errno
 		}

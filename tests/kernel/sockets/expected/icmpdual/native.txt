@@ -1,0 +1,51 @@
+tcp v6(::,only=0,r=0)->v4(127,r=0): Address already in use
+tcp v6(::,only=0,r=1)->v4(127,r=0): Address already in use
+tcp v6(::,only=0,r=0)->v4(127,r=1): ok
+tcp v6(::,only=0,r=1)->v4(127,r=1): ok
+tcp v6(::,only=0,r=1)->v4(0,r=1): Address already in use
+tcp v6(::,only=1,r=0)->v4(0,r=0): ok
+tcp v4(127,r=0)->v6(::,only=0,r=0): Address already in use
+tcp v4(127,r=1)->v6(::,only=0,r=0): Address already in use
+tcp v4(127,r=0)->v6(::,only=0,r=1): ok
+tcp v4(127,r=1)->v6(::,only=0,r=1): ok
+tcp v4(0,r=0)->v6(::,only=1,r=0): ok
+udp v6(::,only=0)->v4(0): Address already in use
+udp v6(::,only=1)->v4(0): ok
+mcast ttl req=0: ok outlen=0 b0=aa b1=aa
+mcast ttl req=1: ok outlen=1 b0=05 b1=aa
+mcast ttl req=2: ok outlen=2 b0=05 b1=00
+mcast ttl req=3: ok outlen=3 b0=05 b1=00
+mcast ttl req=4: ok outlen=4 b0=05 b1=00
+mcast ttl req=5: ok outlen=4 b0=05 b1=00
+mcast4 if lo: ok
+mcast4 if bad: Can't assign requested address
+mcast4 add: ok
+mcast4 add dup: Address already in use
+mcast4 drop: ok
+mcast4 drop again: Can't assign requested address
+mcast6 hops: ok
+mcast6 minmtu: ok
+mcast6 join lo0: ok
+mcast6 join dup: Address already in use
+mcast6 leave: ok
+mcast6 leave again: Can't assign requested address
+icmp4 raw: Operation not permitted
+icmp4 set ttl: ok
+icmp4 get ttl: 42
+icmp4 set recvttl: ok
+icmp4 set recvtos: Invalid argument
+icmp4 bad type: Invalid argument
+icmp4 short: Invalid argument
+icmp4 empty recv: Resource temporarily unavailable
+icmp4 sendto: 16
+icmp6 set hops: ok
+icmp6 get hops: 55
+icmp6 set recvhoplimit: ok
+icmp6 set minmtu: ok
+icmp6 set checksum: Protocol not available
+icmp6 bad type: Operation not permitted
+icmp6 short: No buffer space available
+icmp6 set filter: ok
+icmp6 get filter: ok eq=1
+icmp6 filtered sendto: 16
+icmp6 filtered recv: Resource temporarily unavailable

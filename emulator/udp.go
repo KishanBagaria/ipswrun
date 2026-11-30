@@ -1006,31 +1006,85 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 	return nil, 0, false
 }
 
+// dgramValidIfIndex reports whether idx names an interface on this machine (0 = none, 1 = lo0, 2 = en0 under --network).
+func (p *Process) dgramValidIfIndex(idx uint32) bool {
+	return idx == 0 || idx == 1 || (idx == 2 && p.m.cfg.Network)
+}
+
+// dgramCommonSetsockopt handles SOL_SOCKET and IPv6 options shared identically by UDP and ICMP
+// datagram sockets. handled is false if the caller should proceed with socket-specific options.
+func (p *Process) dgramCommonSetsockopt(six bool, kept map[[2]uint64]uint32, gives *[2]time.Duration, a []uint64, stop func(string, []uint64)) (int64, bool) {
+	switch {
+	case a[1] == levelSocket && (a[2] == optionSendTime || a[2] == optionReceiveTime) && a[4] == 16:
+		seconds, micro := int64(p.u64(a[3])), int32(p.u32(a[3]+8))
+		if seconds < 0 || seconds > 1000000 || micro < 0 || micro >= 1000000 {
+			stop("a time to wait at most that was not measured", a)
+			return -eNOSYS, true
+		}
+		gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
+		return 0, true
+	case a[1] == levelSocket && a[2] == optionDelegatedUUID:
+		if a[4] != 16 {
+			return -eINVAL, true
+		}
+		p.read(a[3], 16) // sooptcopyin copies the UUID before the privilege check (EFAULT on bad pointer)
+		if p.uid != 0 {
+			return -eACCES, true
+		}
+		stop("setsockopt SO_DELEGATED_UUID by root", a)
+		return -eNOSYS, true
+	case a[1] == levelSocket && (a[2] == optionTrafficClass || a[2] == optionRecvAnyIf):
+		if a[4] < 4 {
+			return -eINVAL, true
+		}
+		// Measured on macOS 27.2.1: accepts optlen >= 4, reading the first 4 bytes.
+		value := p.u32(a[3])
+		if a[2] == optionRecvAnyIf {
+			kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
+			return 0, true
+		}
+		switch int32(value) {
+		case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
+			kept[[2]uint64{a[1], a[2]}] = value
+		case 1:
+			kept[[2]uint64{a[1], a[2]}] = 200
+		case 2:
+			kept[[2]uint64{a[1], a[2]}] = 700
+		case 3:
+			kept[[2]uint64{a[1], a[2]}] = 800
+		default:
+			return -eINVAL, true
+		}
+		return 0, true
+	case a[1] == levelSix && a[2] == optionIPv6UseMinMTU && a[4] == 4:
+		value := p.u32(a[3])
+		if !six || int32(value) < -1 || int32(value) > 1 {
+			return -eINVAL, true
+		}
+		kept[[2]uint64{levelSix, optionIPv6UseMinMTU}] = value
+		return 0, true
+	case a[1] == levelSix && a[2] == optionIPv6BoundIf && a[4] == 4:
+		if !six {
+			return -eINVAL, true
+		}
+		value := p.u32(a[3])
+		if !p.dgramValidIfIndex(value) {
+			return -eNXIO, true
+		}
+		kept[[2]uint64{levelSix, optionIPv6BoundIf}] = value
+		return 0, true
+	}
+	return 0, false
+}
+
 // udpSetsockopt is setsockopt, as measured: that an address or a port may be used again; the
 // options that are kept; how much it sends at once and holds (0 is EINVAL, and more than
 // 8 MB is 8 MB); how long a receive waits; IPV6_V6ONLY before it has a port (EINVAL after); and
 // the older domain's kind of service of one of the newer is EINVAL.
 func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 	s, u := f.sock, f.sock.udp
-	if a[1] == levelSocket && (a[2] == optionSendTime || a[2] == optionReceiveTime) && a[4] == 16 {
-		seconds, micro := int64(p.u64(a[3])), int32(p.u32(a[3]+8))
-		if seconds < 0 || seconds > 1000000 || micro < 0 || micro >= 1000000 {
-			p.udpStops(s, "a time to wait at most that was not measured", a)
-			return -eNOSYS
-		}
-		u.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
-		return 0
-	}
-	if a[1] == levelSocket && a[2] == optionDelegatedUUID {
-		if a[4] != 16 {
-			return -eINVAL
-		}
-		p.read(a[3], 16) // sooptcopyin copies the UUID before the privilege check (EFAULT on bad pointer)
-		if p.uid != 0 {
-			return -eACCES
-		}
-		p.udpStops(s, "setsockopt SO_DELEGATED_UUID by root", a)
-		return -eNOSYS
+	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
+		return errno
 	}
 	if a[1] == 0 && (a[2] == optionIPMulticastTTL || a[2] == optionIPMulticastLoop) {
 		if u.six || (a[4] != 1 && a[4] != 4) {
@@ -1063,6 +1117,8 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		if key.multi[0] < 224 || key.multi[0] > 239 {
 			return -eINVAL
 		}
+		// Only lo0 (127.0.0.1) has a guest IPv4 address (en0 under --network has none), so
+		// INADDR_ANY and 127.0.0.1 are the only local IPv4 addresses available.
 		if key.iface != ([4]byte{}) && key.iface != ([4]byte{127, 0, 0, 1}) {
 			return -eADDRNOTAVAIL
 		}
@@ -1136,27 +1192,6 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 	if a[4] < 4 && a[1] == levelSocket { // of one byte as measured, of two and three by the source
 		return -eINVAL
 	}
-	if a[1] == levelSocket && (a[2] == optionTrafficClass || a[2] == optionRecvAnyIf) {
-		// Measured on macOS 27.2.1: accepts optlen >= 4, reading the first 4 bytes.
-		value := p.u32(a[3])
-		if a[2] == optionRecvAnyIf {
-			u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
-			return 0
-		}
-		switch int32(value) {
-		case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
-			u.kept[[2]uint64{a[1], a[2]}] = value
-		case 1:
-			u.kept[[2]uint64{a[1], a[2]}] = 200
-		case 2:
-			u.kept[[2]uint64{a[1], a[2]}] = 700
-		case 3:
-			u.kept[[2]uint64{a[1], a[2]}] = 800
-		default:
-			return -eINVAL
-		}
-		return 0
-	}
 	if a[4] != 4 {
 		p.udpStops(s, "setsockopt with a value that is not four bytes", a)
 		return -eNOSYS
@@ -1183,13 +1218,14 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		if u.six {
 			return -eINVAL
 		}
+		// Only lo0 (127.0.0.1) has a guest IPv4 address (en0 under --network has none).
 		ip := [4]byte(p.read(a[3], 4))
 		if ip != ([4]byte{}) && ip != ([4]byte{127, 0, 0, 1}) {
 			return -eADDRNOTAVAIL
 		}
 		u.kept[[2]uint64{0, optionIPMulticastIf}] = value
 	case a[1] == levelSix && a[2] == optionIPv6MulticastIf:
-		if !u.six || (value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network)) {
+		if !u.six || !p.dgramValidIfIndex(value) {
 			return -eINVAL
 		}
 		u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}] = value
@@ -1206,19 +1242,6 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 			return -eINVAL
 		}
 		u.kept[[2]uint64{levelSix, optionIPv6MulticastLp}] = value
-	case a[1] == levelSix && a[2] == optionIPv6UseMinMTU:
-		if !u.six || int32(value) < -1 || int32(value) > 1 {
-			return -eINVAL
-		}
-		u.kept[[2]uint64{levelSix, optionIPv6UseMinMTU}] = value
-	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
-		if !u.six {
-			return -eINVAL
-		}
-		if value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network) {
-			return -eNXIO
-		}
-		u.kept[[2]uint64{a[1], a[2]}] = value
 	case a[1] == 0 && (a[2] == 3 || a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 37) && !u.six: // of the other domain: as measured
 		return -eINVAL
 	case udpNever(u, a[1], a[2]) && value == 0: // not to be told, which it is not: as measured

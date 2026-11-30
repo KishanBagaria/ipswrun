@@ -213,6 +213,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migCode(ioReturnNotFound), true
 		}
 		p.unimplemented("I/O Registry property "+name+" of the power root, whose properties are a machine's state", nil)
+		return migCode(ioReturnNotFound), true
 	case 2862: // io_service_open_extended
 		given := false // properties to open it with, which the kernel's source has it refuse
 		at, ok := descriptors(body, func(at int, kind byte) { given = given || kind == 1 && le.Uint64(body[at:]) != 0 })

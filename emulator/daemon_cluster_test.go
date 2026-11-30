@@ -542,9 +542,15 @@ func TestUDPMulticastOptionsAndDualStackBinds(t *testing.T) {
 		if r := sysSetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastTTL, valAddr, 1}); r != 0 {
 			t.Errorf("IP_MULTICAST_TTL set(42, 1B) = %d, want 0", r)
 		}
-		p.write(lenAddr, le32(1))
-		if r := sysGetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastTTL, valAddr, lenAddr}); r != 0 || p.read(valAddr, 1)[0] != 42 || p.u32(lenAddr) != 1 {
-			t.Errorf("IP_MULTICAST_TTL get(1B) = (%d, %d, len=%d)", r, p.read(valAddr, 1)[0], p.u32(lenAddr))
+		for _, req := range []uint32{0, 1, 2, 3, 4, 5} {
+			p.write(valAddr, []byte{0xaa, 0xaa, 0xaa, 0xaa})
+			p.write(lenAddr, le32(req))
+			r := sysGetsockopt(p, []uint64{uint64(s4), 0, optionIPMulticastTTL, valAddr, lenAddr})
+			wantLen := min(req, 4)
+			got := p.read(valAddr, 4)
+			if r != 0 || p.u32(lenAddr) != wantLen || (wantLen >= 1 && got[0] != 42) || (wantLen >= 2 && got[1] != 0) {
+				t.Errorf("IP_MULTICAST_TTL get(req=%d) = (r=%d, len=%d, bytes=%x)", req, r, p.u32(lenAddr), got)
+			}
 		}
 		if r := setU32(s4, 0, optionIPMulticastTTL, 256); r != -eINVAL {
 			t.Errorf("IP_MULTICAST_TTL set(256) = %d, want %d", r, -eINVAL)
@@ -652,6 +658,24 @@ func TestUDPMulticastOptionsAndDualStackBinds(t *testing.T) {
 		}
 		if r := sysBind(p, []uint64{uint64(c6), sa6Addr, 28}); r != -eADDRINUSE {
 			t.Errorf("TCP bind v6(::,dual,no reuse) beside v4(127,reuse) = %d, want %d", r, -eADDRINUSE)
+		}
+		// v6(::, dual, reuse) -> v4(127.0.0.1, no reuse) must return EADDRINUSE; with reuse=1 succeeds.
+		d6 := sysSocket(p, []uint64{domainSix, socketStream, 0})
+		d4no := sysSocket(p, []uint64{domainInternet, socketStream, 0})
+		d4yes := sysSocket(p, []uint64{domainInternet, socketStream, 0})
+		setU32(d6, levelSocket, optionReuse, 1)
+		setU32(d4yes, levelSocket, optionReuse, 1)
+		ca6[3], ca4[3] = 0x22, 0x22 // port 20002
+		p.write(sa6Addr, ca6)
+		p.write(sa4Addr, ca4)
+		if r := sysBind(p, []uint64{uint64(d6), sa6Addr, 28}); r != 0 {
+			t.Errorf("TCP bind v6(::,dual,reuse) = %d, want 0", r)
+		}
+		if r := sysBind(p, []uint64{uint64(d4no), sa4Addr, 16}); r != -eADDRINUSE {
+			t.Errorf("TCP bind v4(127,no reuse) beside v6(::,dual,reuse) = %d, want %d", r, -eADDRINUSE)
+		}
+		if r := sysBind(p, []uint64{uint64(d4yes), sa4Addr, 16}); r != 0 {
+			t.Errorf("TCP bind v4(127,reuse) beside v6(::,dual,reuse) = %d, want 0", r)
 		}
 
 		// Dual-stack UDP bind with SO_REUSEPORT + IPV6_V6ONLY (mDNSResponder pattern).

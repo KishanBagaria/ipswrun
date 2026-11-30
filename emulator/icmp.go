@@ -711,48 +711,11 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 		}
 		return 0
 	}
-	if a[1] == levelSocket && (a[2] == optionSendTime || a[2] == optionReceiveTime) && a[4] == 16 {
-		seconds, micro := int64(p.u64(a[3])), int32(p.u32(a[3]+8))
-		if seconds < 0 || seconds > 1000000 || micro < 0 || micro >= 1000000 {
-			p.icmpStops(s, "a timeout that was not measured", a)
-			return -eNOSYS
-		}
-		ic.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
-		return 0
-	}
-	if a[1] == levelSocket && a[2] == optionDelegatedUUID {
-		if a[4] != 16 {
-			return -eINVAL
-		}
-		p.read(a[3], 16)
-		if p.uid != 0 {
-			return -eACCES
-		}
-		p.icmpStops(s, "setsockopt SO_DELEGATED_UUID by root", a)
-		return -eNOSYS
+	if errno, ok := p.dgramCommonSetsockopt(ic.six, ic.kept, &ic.gives, a, func(what string, args []uint64) { p.icmpStops(s, what, args) }); ok {
+		return errno
 	}
 	if a[4] < 4 && a[1] == levelSocket {
 		return -eINVAL
-	}
-	if a[1] == levelSocket && (a[2] == optionTrafficClass || a[2] == optionRecvAnyIf) {
-		value := p.u32(a[3])
-		if a[2] == optionRecvAnyIf {
-			ic.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
-			return 0
-		}
-		switch int32(value) {
-		case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
-			ic.kept[[2]uint64{a[1], a[2]}] = value
-		case 1:
-			ic.kept[[2]uint64{a[1], a[2]}] = 200
-		case 2:
-			ic.kept[[2]uint64{a[1], a[2]}] = 700
-		case 3:
-			ic.kept[[2]uint64{a[1], a[2]}] = 800
-		default:
-			return -eINVAL
-		}
-		return 0
 	}
 	if a[4] != 4 {
 		p.icmpStops(s, "setsockopt with a value that is not four bytes", a)
@@ -775,7 +738,7 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 	case a[1] == 0 && a[2] == 27: // IP_RECVTOS -> EINVAL on ICMP
 		return -eINVAL
 	case a[1] == 0 && a[2] == optionIPBoundIf:
-		if value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network) {
+		if !p.dgramValidIfIndex(value) {
 			return -eNXIO
 		}
 		ic.kept[[2]uint64{0, a[2]}] = value
@@ -790,16 +753,6 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionIPv6Checksum:
 		return -eNOPROTOOPT
-	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
-		if value != 0 && value != 1 && !(value == 2 && p.m.cfg.Network) {
-			return -eNXIO
-		}
-		ic.kept[[2]uint64{levelSix, a[2]}] = value
-	case a[1] == levelSix && a[2] == optionIPv6UseMinMTU:
-		if int32(value) < -1 || int32(value) > 1 {
-			return -eINVAL
-		}
-		ic.kept[[2]uint64{levelSix, optionIPv6UseMinMTU}] = value
 	case a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 61 || a[2] == 62):
 		ic.kept[[2]uint64{levelSix, a[2]}] = uint32(truth(value != 0))
 	case a[1] == levelSix && a[2] == 4 && (value <= 255 || value == 0xFFFFFFFF):

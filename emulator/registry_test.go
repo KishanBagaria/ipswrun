@@ -35,7 +35,7 @@ var testDeviceTree = dtTestNode{
 		"!serial-number", "syscfg/SrNm\x00", "clock-frequency", "\x00\x00\x00\x00"},
 	children: []dtTestNode{
 		{properties: []string{"name", "chosen\x00", "chip-id", "\x00\x00\x00\x00"},
-			children: []dtTestNode{{properties: []string{"name", "memory-map\x00", "kernel-only", "true\x00", "base", "\x01"}}}},
+			children: []dtTestNode{{properties: []string{"name", "memory-map\x00", "!DeviceTree", "\x00\x00\x00\x00", "zero-entry", "\x00\x00\x00\x00", "kernel-only", "true\x00", "base", "\x01"}}}},
 		{properties: []string{"name", "product\x00", "product-name", "Test Machine\x00", "empty", "", "zero", "\x00\x00\x00\x00"},
 			children: []dtTestNode{{properties: []string{"name", "camera\x00"}}, {properties: []string{"name", "audio\x00", "model", "A1\x00"}}}},
 		{properties: []string{"name", "options\x00"}},
@@ -262,14 +262,13 @@ func TestRegistry(t *testing.T) {
 		if _, _, stopped := p.trap(-31, msg, machSendMsg, 48); stopped == "" {
 			t.Errorf("all properties of Root were answered")
 		}
-		// kernel-only entries (/chosen/memory-map) serialize every property as 0-byte OSData
-		// (XNU IODeviceTreeSupport disableSerialization), so reading or walking past them works.
+		// kernel-only entries (/chosen/memory-map) serialize every property (including placeholders
+		// filled by the boot loader) as 0-byte OSData on both 2888/2889 and 2812.
 		mm := entry("IODeviceTree:/chosen/memory-map")
-		if code, value := property(mm, "name", 0, 4096); code != 0 || len(value) != 0 {
-			t.Errorf("memory-map name: %#x %q", code, value)
-		}
-		if code, value := property(mm, "base", 0, 4096); code != 0 || len(value) != 0 {
-			t.Errorf("memory-map base: %#x %q", code, value)
+		for _, k := range []string{"name", "DeviceTree", "zero-entry", "kernel-only", "base"} {
+			if code, value := property(mm, k, 0, 4096); code != 0 || len(value) != 0 {
+				t.Errorf("memory-map %s: %#x %q", k, code, value)
+			}
 		}
 		if code, _ := property(mm, "nonesuch", 0, 4096); code != ioReturnNotFound {
 			t.Errorf("memory-map missing property: %#x", code)
@@ -296,6 +295,21 @@ func TestRegistry(t *testing.T) {
 		}
 		if st := ask(device, 2856, nil); le.Uint32(st[8:]) != 0 || le.Uint64(st[12:]) != ioServiceStateReady || le.Uint32(st[20:]) != 0 || le.Uint64(st[24:]) != 0 {
 			t.Errorf("IOServiceGetState(device): % x", st)
+		}
+		// Non-device DT nodes do not guess driver-registered state on 2856 (stop as unimplemented).
+		request = header(copySend|makeSendOnce<<8, 24, answers, 2856)
+		le.PutUint32(request[8:], product)
+		p.write(msg, request)
+		if _, _, stopped := p.trap(-31, msg, machSendMsg, 24); stopped == "" {
+			t.Errorf("IOServiceGetState(product) did not stop")
+		}
+		// Without a kernelcache, OSKernelCPUType stops rather than inventing a value.
+		reqBody := with(text(servicePlane), text("OSKernelCPUType"), le32(0), le64(buf, 4096))
+		request = append(header(copySend|makeSendOnce<<8, uint32(24+len(reqBody)), answers, 2889), reqBody...)
+		le.PutUint32(request[8:], root)
+		p.write(msg, request)
+		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); stopped == "" {
+			t.Errorf("OSKernelCPUType without kernelcache did not stop")
 		}
 		// Seed kernel CPU/version and OS build to test Root properties via 2889 and 2812.
 		p.m.cpuType = cpuARM64
@@ -333,7 +347,7 @@ func TestRegistry(t *testing.T) {
 			}
 		}
 		// Direct query for unmodeled Root property stops.
-		reqBody := with(text(servicePlane), text("IOKitDiagnostics"), le32(0), le64(buf, 4096))
+		reqBody = with(text(servicePlane), text("IOKitDiagnostics"), le32(0), le64(buf, 4096))
 		request = append(header(copySend|makeSendOnce<<8, uint32(24+len(reqBody)), answers, 2889), reqBody...)
 		le.PutUint32(request[8:], root)
 		p.write(msg, request)
@@ -360,8 +374,10 @@ func TestRegistry(t *testing.T) {
 		if code, _ := propBytes(product, "nonesuch", 256); code != ioReturnNoResources {
 			t.Errorf("2812 missing: %#x, want ioReturnNoResources", code)
 		}
-		if code, raw := propBytes(mm, "name", 256); code != 0 || len(raw) != 0 {
-			t.Errorf("2812 memory-map name: %#x %q", code, raw)
+		for _, k := range []string{"name", "DeviceTree", "zero-entry", "kernel-only"} {
+			if code, raw := propBytes(mm, k, 256); code != 0 || len(raw) != 0 {
+				t.Errorf("2812 memory-map %s: %#x %q", k, code, raw)
+			}
 		}
 		if code, raw := propBytes(root, "OS Build Version", 256); code != 0 || string(raw) != "26B131\x00" {
 			t.Errorf("2812 Root OS Build Version: %#x %q", code, raw)
@@ -406,6 +422,16 @@ func TestRegistry(t *testing.T) {
 		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); stopped == "" {
 			t.Errorf("recursive search for IOKitDiagnostics on Root did not stop")
 		}
+		// Under --missing (survey), powerRoot 2889 unknown property returns ioReturnNotFound cleanly (no fallthrough).
+		p.survey = true
+		before := len(p.missing)
+		if ans := ask(pwr, 2889, with(text(powerPlane), text("UnknownPowerProp"), le32(0), le64(buf, 4096))); len(ans) != 12 || le.Uint32(ans[8:]) != ioReturnNotFound {
+			t.Errorf("powerRoot 2889 unknown under survey: % x", ans)
+		}
+		if len(p.missing) != before+1 {
+			t.Errorf("powerRoot 2889 under survey recorded %d missing entries, want 1", len(p.missing)-before)
+		}
+		p.survey = false
 	})
 }
 

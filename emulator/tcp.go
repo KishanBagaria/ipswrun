@@ -384,7 +384,7 @@ func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 			return false, "a port shared with a socket of the newer Internet domain that has an address of the older"
 		case o.six != t.six && !joined && o.state != tcpRefused && !t.share && !o.share && (o.six && o.only || t.six && t.only): // IPV6_V6ONLY separates the two domains, with or without SO_REUSEADDR (measured)
 		case o.six != t.six && !joined && o.state != tcpRefused && !t.share && !o.share && (t.reuse || o.reuse):
-			if o.six && o.any && any || !t.reuse && !o.six && !o.any && any { // v6(::,dual)->v4(0.0.0.0) and v4(127,reuse)->v6(::,dual,no): EADDRINUSE (measured)
+			if o.six && o.any && (any || !t.reuse) || !t.reuse && !o.six && !o.any && any { // v6(::,dual)->v4(0.0.0.0 or no reuse) and v4(127,reuse)->v6(::,dual,no): EADDRINUSE (measured)
 				return false, ""
 			}
 		case o.six != t.six && (joined || o.state == tcpRefused || told || o.reuse || o.share):
