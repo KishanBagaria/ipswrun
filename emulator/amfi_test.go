@@ -167,6 +167,27 @@ func TestAMFI102LWCR(t *testing.T) {
 		if r, code, _ := call102(p.pid, p.version, ceIntOK, amfiErrBufMin); r != 0 || code != amfiLWCROk {
 			t.Errorf("CEQuery match-int = (%d, %d), want (0, 0)", r, code)
 		}
+		// Backtracking kCEOpSelectKeyWithPrefix (opcode 9) across multiple prefixed keys.
+		p.entitlements = `<plist><dict><key>com.apple.p.a</key><false/><key>com.apple.p.b</key><true/><key>com.apple.bin</key><data>AQID</data></dict></plist>`
+		cePrefixBT := derLWCR(0, derMap(
+			derPair("entitlements", derMap(derPair("$query", derSeq(
+				derSeq(derInt(9), derStr("com.apple.p.")),
+				derSeq(derInt(5), derBool(true)),
+			)))),
+		))
+		if r, code, _ := call102(p.pid, p.version, cePrefixBT, amfiErrBufMin); r != 0 || code != amfiLWCROk {
+			t.Errorf("CEQuery prefix backtracking = (%d, %d), want (0, 0)", r, code)
+		}
+		// XML <data> decoding with kCEOpMatchData (opcode 12).
+		ceDataOK := derLWCR(0, derMap(
+			derPair("entitlements", derMap(derPair("$query", derSeq(
+				derSeq(derInt(1), derStr("com.apple.bin")),
+				derSeq(derInt(12), derTLV(0x04, []byte{1, 2, 3})),
+			)))),
+		))
+		if r, code, _ := call102(p.pid, p.version, ceDataOK, amfiErrBufMin); r != 0 || code != amfiLWCROk {
+			t.Errorf("CEQuery match-data = (%d, %d), want (0, 0)", r, code)
+		}
 	})
 }
 

@@ -634,6 +634,9 @@ func sysNfssvc(p *Process, a []uint64) int64 {
 	if p.uid != 0 && !entitled {
 		return -ePERM
 	}
+	if uint32(a[0]) == 0 {
+		return -eINVAL
+	}
 	if uint32(a[0]) == nfssvcSrvStats {
 		if a[1] == 0 {
 			return -eFAULT

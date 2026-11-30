@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -210,10 +211,10 @@ func (p *Process) amfiEvalLWCR(a []uint64) int64 {
 		}
 	}
 
-	// Locate target process matching (pid, pidversion).
+	// Locate live target process matching (pid, pidversion).
 	var target *Process
 	for _, proc := range p.m.procs {
-		if proc.pid == pid && proc.version == pidver {
+		if !proc.exited && proc.pid == pid && proc.version == pidver {
 			target = proc
 			break
 		}
@@ -311,6 +312,16 @@ func parseXMLEntitlements(src string) (derDict, bool) {
 				return nil, false
 			}
 			return n, true
+		case "data":
+			var s string
+			if err := dec.DecodeElement(&s, &start); err != nil {
+				return nil, false
+			}
+			b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(s), ""))
+			if err != nil {
+				return nil, false
+			}
+			return b, true
 		case "array":
 			var arr []any
 			for {
@@ -712,39 +723,6 @@ func matchEntitlementVal(actual any, present bool, cond any) (bool, string, erro
 				} else {
 					return false, "", nil
 				}
-			case "$query":
-				if !present {
-					return false, "", nil
-				}
-				arr, ok := actual.([]any)
-				if !ok {
-					return false, "", nil
-				}
-				qdict, ok := kv.val.(derDict)
-				if !ok {
-					return false, "", errors.New("invalid $query")
-				}
-				for _, qkv := range qdict {
-					switch qkv.key {
-					case "$in":
-						want, ok := qkv.val.([]any)
-						if !ok {
-							return false, "", errors.New("invalid $query $in")
-						}
-						found := false
-						for _, elem := range arr {
-							if s, ok := elem.(string); ok && slices.ContainsFunc(want, func(w any) bool { ws, ok := w.(string); return ok && ws == s }) {
-								found = true
-								break
-							}
-						}
-						if !found {
-							return false, "", nil
-						}
-					default:
-						return false, qkv.key, errLWCRUnknown
-					}
-				}
 			case "$prefix":
 				if !present {
 					return false, "", nil
@@ -774,8 +752,11 @@ func matchEntitlementVal(actual any, present bool, cond any) (bool, string, erro
 // evalCEQuery executes a CoreEntitlements DERQL query (XNU EXTERNAL_HEADERS/CoreEntitlements/Entitlements.h)
 // encoded as an array of [opcode, param] pairs against a process's entitlements dictionary.
 func evalCEQuery(ents derDict, ops []any) (bool, string, error) {
-	var cur any = ents
-	for _, rawOp := range ops {
+	return evalCEQueryFrom(ents, ops)
+}
+
+func evalCEQueryFrom(cur any, ops []any) (bool, string, error) {
+	for i, rawOp := range ops {
 		pair, ok := rawOp.([]any)
 		if !ok || len(pair) < 1 {
 			return false, "", errors.New("invalid CEQuery operation")
@@ -866,23 +847,24 @@ func evalCEQuery(ents derDict, ops []any) (bool, string, error) {
 			default:
 				return false, "", nil
 			}
-		case 9: // kCEOpSelectKeyWithPrefix
+		case 9: // kCEOpSelectKeyWithPrefix (try every matching key against the remaining query)
 			d, ok := cur.(derDict)
 			pref, ok2 := param.(string)
 			if !ok || !ok2 {
 				return false, "", nil
 			}
-			found := false
 			for _, kv := range d {
 				if strings.HasPrefix(kv.key, pref) {
-					cur = kv.val
-					found = true
-					break
+					m, unk, err := evalCEQueryFrom(kv.val, ops[i+1:])
+					if err != nil {
+						return false, unk, err
+					}
+					if m {
+						return true, "", nil
+					}
 				}
 			}
-			if !found {
-				return false, "", nil
-			}
+			return false, "", nil
 		case 10: // kCEOpIntegerValueAllowed
 			want, ok := param.(int64)
 			if !ok {
