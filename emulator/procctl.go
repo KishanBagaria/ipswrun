@@ -110,13 +110,23 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 	return 0
 }
 
-// sysProcRlimitControl is proc_rlimit_control(pid, kind, argument), by which a daemon asked for
-// a limit on how often it may be woken: the kernel takes that and keeps nothing, its source
-// says, and as measured (tests/kernel/proc/daemonasks.c). The pid is -1 for the caller; another user's
-// process is EACCES, none ESRCH, and a kind there is not EINVAL. The kinds that do something
-// (how much of a processor it may use, and its memory over a time) stop.
+// sysProcRlimitControl is proc_rlimit_control(pid, kind, argument).
+// Kind 1 (RLIMIT_WAKEUPS_MONITOR): the kernel takes it and keeps nothing (tests/kernel/proc/daemonasks.c).
+// Kind 3 (RLIMIT_THREAD_CPULIMITS): per-thread CPU cap packed into uint32(argument) as
+// (ms_refill<<8)|percentage; as measured on macOS 27.2.1, only pid == -1 is accepted (own or child
+// pid is EINVAL), percentage must be 1..99 and ms_refill > 0 (otherwise EINVAL).
+// Kind 4 (RLIMIT_FOOTPRINT_INTERVAL): resets the footprint interval peak; as measured on macOS
+// 27.2.1, accepts pid == -1, self, or another owned process, and requires uint32(argument)&1 != 0
+// (FOOTPRINT_INTERVAL_RESET, otherwise EINVAL).
+// Another user's process is EACCES, none ESRCH, and an unknown kind is EINVAL. Kind 2 (process CPU
+// monitor) stops as unmeasured.
 func sysProcRlimitControl(p *Process, a []uint64) int64 {
-	const wakeups, last = 1, 4
+	const (
+		wakeups           = 1
+		threadCPULimits   = 3
+		footprintInterval = 4
+		last              = 4
+	)
 	pid, kind := int32(a[0]), uint32(a[1])
 	about := p
 	if pid == 0 {
@@ -132,6 +142,21 @@ func sysProcRlimitControl(p *Process, a []uint64) int64 {
 	case p.uid != 0 && (about == nil || about.uid != p.uid): // launchd is root's
 		return -eACCES
 	case kind == wakeups:
+		return 0
+	case kind == threadCPULimits:
+		if pid != -1 {
+			return -eINVAL
+		}
+		packed := uint32(a[2])
+		pct, refill := packed&0xff, packed>>8
+		if pct == 0 || pct >= 100 || refill == 0 {
+			return -eINVAL
+		}
+		return 0
+	case kind == footprintInterval:
+		if uint32(a[2])&1 == 0 { // FOOTPRINT_INTERVAL_RESET
+			return -eINVAL
+		}
 		return 0
 	case kind > wakeups && kind <= last:
 		p.unimplemented(fmt.Sprintf("proc_rlimit_control of kind %d", kind), a)

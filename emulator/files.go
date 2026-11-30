@@ -2178,6 +2178,157 @@ func (p *Process) mayOpen(t target, flags uint64) int64 {
 
 func sysAccess(p *Process, a []uint64) int64 { return p.accessAs(false, p.cstr(a[0]), a[1], true) }
 
+// sysAccessExtended is access_extended(entries, size, results, uid) (syscall 284): bulk permission
+// checks packed as N struct accessx_descriptor entries (16 bytes each: uint32 ad_name_offset,
+// int32 ad_flags, int32 ad_pad[2]) followed by NUL-terminated paths. As measured on macOS 27.2.1:
+//   - size > 16384 (ACCESSX_MAX_TABLESIZE) or descriptor count > 100 (ACCESSX_MAX_DESCRIPTORS) -> ENOMEM
+//   - size < 16, first ad_name_offset < 16 or >= size, later out-of-range offset, or empty path -> EINVAL
+//     (leaving results untouched)
+//   - ad_name_offset == 0 on entry > 0 reuses the previous entry's path
+//   - non-root ignores uid and evaluates against the caller's effective credentials
+//   - each entry writes its positive errno (0 on success) as a 4-byte int32 into results.
+func sysAccessExtended(p *Process, a []uint64) int64 {
+	const (
+		descSize   = 16
+		maxDescs   = 100
+		maxTable   = 16 * 1024
+		extRead    = 1 << 9  // _READ_OK
+		extWrite   = 1 << 10 // _WRITE_OK
+		extExec    = 1 << 11 // _EXECUTE_OK
+		extDelete  = 1 << 12 // _DELETE_OK
+		extAppend  = 1 << 13 // _APPEND_OK
+		extRmfile  = 1 << 14 // _RMFILE_OK
+		extWAttr   = 1 << 16 // _WATTR_OK
+		extWExt    = 1 << 18 // _WEXT_OK
+		extWPerm   = 1 << 20 // _WPERM_OK
+		extChown   = 1 << 21 // _CHOWN_OK
+	)
+	size := a[1]
+	if size > maxTable {
+		return -eNOMEM
+	}
+	if size < descSize {
+		return -eINVAL
+	}
+	if uid := int32(a[3]); p.uid == 0 && uid != -1 && uint32(uid) != 0 {
+		p.unimplemented(fmt.Sprintf("access_extended by root for uid %d", uid), a)
+		return -eNOSYS
+	}
+	buf := p.read(a[0], size)
+	firstOff := le.Uint32(buf[0:4])
+	if firstOff < descSize || uint64(firstOff) >= size {
+		return -eINVAL
+	}
+	count := int(firstOff / descSize)
+	if count > maxDescs {
+		return -eNOMEM
+	}
+	type entry struct {
+		path  string
+		flags uint32
+	}
+	entries := make([]entry, count)
+	var prev string
+	for i := 0; i < count; i++ {
+		off := le.Uint32(buf[i*descSize : i*descSize+4])
+		flags := le.Uint32(buf[i*descSize+4 : i*descSize+8])
+		var path string
+		if off == 0 {
+			path = prev
+		} else {
+			if uint64(off) < uint64(count*descSize) || uint64(off) >= size {
+				return -eINVAL
+			}
+			tail := buf[off:size]
+			if nul := slices.Index(tail, 0); nul >= 0 {
+				tail = tail[:nul]
+			}
+			path = string(tail)
+			if path == "" {
+				return -eINVAL
+			}
+			prev = path
+		}
+		entries[i] = entry{path: path, flags: flags}
+	}
+	out := make([]byte, count*4)
+	for i, e := range entries {
+		p.blocked = 0
+		var want uint64
+		if e.flags&(4|extRead) != 0 {
+			want |= 4
+		}
+		if e.flags&(2|extWrite|extAppend) != 0 {
+			want |= 2
+		}
+		if e.flags&(1|extExec) != 0 {
+			want |= 1
+		}
+		errno := p.accessFor(e.path, want, true)
+		if errno < 0 && p.blocked != 0 {
+			errno = -p.blocked
+		}
+		if errno == -eACCES && p.uid == 0 && want&1 != 0 {
+			p.blocked = 0
+			if p.accessFor(e.path, want&^1, true) == 0 {
+				errno = -ePERM
+			}
+		}
+		if errno == 0 && e.flags&(extDelete|extRmfile|extWAttr|extWExt|extWPerm|extChown) != 0 {
+			p.blocked = 0
+			t, info, derr := p.describePath("access", e.path, true)
+			if derr != 0 {
+				errno = derr
+			} else {
+				infoUID := p.m.user.uid
+				if info.owner != nil {
+					infoUID = info.owner.UID
+				}
+				switch {
+				case e.flags&extChown != 0 && p.uid != 0:
+					errno = -eACCES
+				case e.flags&extChown != 0 && p.onSystem(t):
+					errno = systemRefusal(t)
+				case e.flags&(extWAttr|extWExt|extWPerm) != 0 && p.onSystem(t):
+					errno = systemRefusal(t)
+				case e.flags&(extWAttr|extWExt|extWPerm) != 0 && p.uid != 0 && infoUID != p.uid:
+					errno = -eACCES
+				case e.flags&extRmfile != 0 && p.onSystem(t):
+					errno = systemRefusal(t)
+				case e.flags&extRmfile != 0 && !p.permits(info, 2):
+					errno = -eACCES
+				case e.flags&extDelete != 0 && p.onSystem(t):
+					errno = systemRefusal(t)
+				case e.flags&extDelete != 0:
+					parent := pathpkg.Dir(p.absolute(e.path))
+					p.blocked = 0
+					pt, pinfo, perr := p.describePath("access", parent, true)
+					pinfoUID := p.m.user.uid
+					if pinfo.owner != nil {
+						pinfoUID = pinfo.owner.UID
+					}
+					switch {
+					case perr != 0:
+						errno = perr
+					case p.onSystem(pt):
+						errno = systemRefusal(pt)
+					case !p.permits(pinfo, 2):
+						errno = -eACCES
+					case pinfo.mode&0o1000 != 0 && p.uid != 0 && infoUID != p.uid && pinfoUID != p.uid:
+						errno = -eACCES
+					}
+				}
+			}
+		}
+		if errno < 0 {
+			le.PutUint32(out[i*4:], uint32(-errno))
+		}
+	}
+	p.blocked = 0
+	p.write(a[2], out)
+	return 0
+}
+
 // sysFaccessat is faccessat(directory, path, purpose, flags): of the link itself if told so
 // (AT_SYMLINK_NOFOLLOW).
 func sysFaccessat(p *Process, a []uint64) int64 {

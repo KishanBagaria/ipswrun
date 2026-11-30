@@ -20,7 +20,12 @@ type udpDatagram struct {
 	// What comes beside it for a recvmsg (see udpBeside): made as it arrives, by what the
 	// socket asks for then; when it came is left out again if the socket asks for that no
 	// longer when it is received, as measured.
-	stamp, beside []byte
+	stamp, contStamp, beside []byte
+}
+
+type ipv6McastKey struct {
+	addr    [16]byte
+	ifindex uint32
 }
 
 type udp struct {
@@ -41,9 +46,10 @@ type udp struct {
 	share    bool     // SO_REUSEPORT
 	necpUUID [16]byte // SO_NECP_CLIENTUUID, when attached to an NECP client/flow
 	// The options that are kept and said back and do nothing more here: SO_BROADCAST,
-	// SO_DONTROUTE, SO_KEEPALIVE, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and IPV6_TCLASS, by level
-	// and number.
-	kept map[[2]uint64]uint32
+	// SO_DONTROUTE, SO_KEEPALIVE, SO_NOWAKEFROMSLEEP, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and
+	// IPV6_TCLASS, by level and number.
+	kept   map[[2]uint64]uint32
+	mcast6 map[ipv6McastKey]bool // joined IPv6 multicast groups (IPV6_JOIN_GROUP / IPV6_LEAVE_GROUP)
 	// How much it sends at once and how much it holds of what it has not received
 	// (SO_SNDBUF, SO_RCVBUF), and how long a receive waits at most (SO_RCVTIMEO; SO_SNDTIMEO
 	// is kept too, and nothing waits to send).
@@ -615,13 +621,19 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 			return -eNOSYS
 		}
 	}
-	wants := r.udp.kept[[2]uint64{levelSocket, optionStamp}] != 0 || r.udp.kept[[2]uint64{0, 27}] != 0 || r.udp.kept[[2]uint64{levelSix, 35}] != 0 || r.udp.kept[[2]uint64{levelSix, 61}] != 0
+	wants := r.udp.kept[[2]uint64{levelSocket, optionStamp}] != 0 || r.udp.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 || r.udp.kept[[2]uint64{0, 7}] != 0 || r.udp.kept[[2]uint64{0, 20}] != 0 || r.udp.kept[[2]uint64{0, 24}] != 0 || r.udp.kept[[2]uint64{0, 27}] != 0 || r.udp.kept[[2]uint64{levelSix, 35}] != 0 || r.udp.kept[[2]uint64{levelSix, 37}] != 0 || r.udp.kept[[2]uint64{levelSix, 61}] != 0
 	if wants && r.udp.six != u.six || wants && older != !r.udp.six {
 		p.udpStops(s, "a datagram between the two Internet domains to a socket that asked to be told more beside it", nil)
 		return -eNOSYS
 	}
-	stamp, rest := p.m.udpBeside(r.udp, service)
-	r.udp.waiting = append(r.udp.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, beside: rest})
+	hops := uint32(64)
+	if !u.six {
+		hops = u.kept[[2]uint64{0, 4}]
+	} else if u.told(levelSix, 4) && u.kept[[2]uint64{levelSix, 4}] != 0xFFFFFFFF {
+		hops = u.kept[[2]uint64{levelSix, 4}]
+	}
+	stamp, contStamp, rest := p.m.udpBeside(r.udp, service, hops)
+	r.udp.waiting = append(r.udp.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
 	r.tell(true, false)
 	p.socketChanged(r)
 	return int64(len(data))
@@ -719,6 +731,13 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 			case asks:
 				beside = append(beside, d.stamp...)
 			}
+			switch asks := u.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0; {
+			case asks && d.contStamp == nil:
+				p.udpStops(s, "a recvmsg by a socket that asks for a continuous timestamp, of one that came before it asked", nil)
+				return -eNOSYS, true
+			case asks:
+				beside = append(beside, d.contStamp...)
+			}
 			beside = append(beside, d.beside...)
 			d.beside = beside
 			fits := min(len(d.beside), int(h.room))
@@ -798,11 +817,11 @@ func (p *Process) udpStat(u *udp) []byte {
 func udpKept(u *udp, level, option uint64) bool {
 	switch {
 	case level == levelSocket:
-		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP
+		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp || option == optionNoWakeFromSleep || option == optionStampContinuous // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP, SO_NOWAKEFROMSLEEP, SO_TIMESTAMP_CONTINUOUS
 	case level == 0:
-		return !u.six && (option == 3 || option == 4 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
+		return !u.six && (option == 3 || option == 4 || option == 7 || option == 20 || option == 24 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVDSTADDR, IP_RECVIF, IP_RECVTTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
 	case level == levelSix:
-		return u.six && (option == 4 || option == 36 || option == 35 || option == 62 || option == 61 || option == 14) // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_DONTFRAG, IPV6_RECVPKTINFO, IPV6_PORTRANGE
+		return u.six && (option == 4 || option == 36 || option == 35 || option == 37 || option == 62 || option == 61 || option == 14) // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVTCLASS, IPV6_RECVHOPLIMIT, IPV6_DONTFRAG, IPV6_RECVPKTINFO, IPV6_PORTRANGE
 	}
 	return false
 }
@@ -814,30 +833,35 @@ func (u *udp) told(level, option uint64) bool {
 }
 
 const (
-	optionStamp          = 0x400  // SO_TIMESTAMP: when a datagram came is told beside it
-	optionTrafficClass   = 0x1086 // SO_TRAFFIC_CLASS
-	optionRecvAnyIf      = 0x1104 // SO_RECV_ANYIF
-	optionNecpClientUUID = 0x1120 // SO_NECP_CLIENTUUID
-	optionIPv6BoundIf    = 125    // IPV6_BOUND_IF
+	optionStamp           = 0x400   // SO_TIMESTAMP: when a datagram came is told beside it
+	optionTrafficClass    = 0x1086  // SO_TRAFFIC_CLASS
+	optionRecvAnyIf       = 0x1104  // SO_RECV_ANYIF
+	optionDelegatedUUID   = 0x1108  // SO_DELEGATED_UUID
+	optionNecpClientUUID  = 0x1120  // SO_NECP_CLIENTUUID
+	optionNoWakeFromSleep = 0x10000 // SO_NOWAKEFROMSLEEP
+	optionStampContinuous = 0x40000 // SO_TIMESTAMP_CONTINUOUS
+	optionIPv6JoinGroup   = 12      // IPV6_JOIN_GROUP
+	optionIPv6LeaveGroup  = 13      // IPV6_LEAVE_GROUP
+	optionIPv6BoundIf     = 125     // IPV6_BOUND_IF
 )
 
 // udpNever are options to be told more beside a datagram that were measured only as not set:
-// IP_RECVDSTADDR, IP_RECVTTL and IP_PKTINFO of the older domain, IPV6_RECVHOPLIMIT of the newer. To set one stops.
+// IP_PKTINFO of the older domain. To set one stops.
 func udpNever(u *udp, level, option uint64) bool {
-	if level == 0 {
-		return !u.six && (option == 7 || option == 24 || option == 26)
-	}
-	return level == levelSix && u.six && option == 37
+	return level == 0 && !u.six && option == 26
 }
 
 // udpBeside is what comes beside a datagram for a recvmsg, by what the socket it comes to has
 // asked for, as measured: when it came (SO_TIMESTAMP: a timeval, at the socket's level, of the
-// kind 2), and its kind of service (IP_RECVTOS: one byte, of the kind 27) or its class
-// (IPV6_RECVTCLASS: four bytes, of the kind 36), and before that where it was sent to
-// (IPV6_RECVPKTINFO: an address and an interface's number, of the kind 46), each headed by its
-// length, level and kind and begun at a multiple of four. Service is what the sender's socket was told (IP_TOS,
-// IPV6_TCLASS) or what was beside the send.
-func (m *Machine) udpBeside(u *udp, service uint32) (stamp, rest []byte) {
+// kind 2; SO_TIMESTAMP_CONTINUOUS: uint64 Mach continuous ticks, at the socket's level, of the
+// kind 7), where it was sent to (IP_RECVDSTADDR: four-byte IPv4 address, of the kind 7;
+// IP_RECVIF: 20-byte sockaddr_dl for lo0, of the kind 20; IPV6_RECVPKTINFO: an address and an
+// interface's number, of the kind 46; IPV6_RECVHOPLIMIT: four-byte hop limit, of the kind 47),
+// and its kind of service (IP_RECVTOS: one byte, of the kind 27) or its class (IPV6_RECVTCLASS:
+// four bytes, of the kind 36), each headed by its length, level and kind and begun at a multiple
+// of four. Service is what the sender's socket was told (IP_TOS, IPV6_TCLASS) or what was beside
+// the send.
+func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, rest []byte) {
 	var out []byte
 	add := func(level, kind uint32, data []byte) {
 		out = append(out, le32(uint32(besideHeader+len(data)), level, kind)...)
@@ -851,8 +875,31 @@ func (m *Machine) udpBeside(u *udp, service uint32) (stamp, rest []byte) {
 		add(levelSocket, 2, le64(uint64(now.Unix()), uint64(now.Nanosecond()/1000)))
 		stamp, out = out, nil
 	}
+	if u.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0 {
+		add(levelSocket, 7, le64(m.clock.ticks()))
+		contStamp, out = out, nil
+	}
+	if !u.six && u.kept[[2]uint64{0, 7}] != 0 { // IP_RECVDSTADDR: destination IPv4 address
+		dst := []byte{127, 0, 0, 1}
+		if len(u.local) >= 8 && ([4]byte(u.local[4:8]) != [4]byte{}) {
+			dst = u.local[4:8]
+		}
+		add(0, 7, dst)
+	}
+	if !u.six && u.kept[[2]uint64{0, 20}] != 0 { // IP_RECVIF: 20-byte struct sockaddr_dl for lo0
+		sdl := make([]byte, 20)
+		sdl[0], sdl[1], sdl[2], sdl[4], sdl[5] = 20, 18, 1, 24, 3 // len=20, AF_LINK, index=1, IFT_LOOP, nlen=3
+		copy(sdl[8:], "lo0")
+		add(0, 20, sdl)
+	}
+	if !u.six && u.kept[[2]uint64{0, 24}] != 0 { // IP_RECVTTL: one-byte TTL
+		add(0, 24, []byte{byte(hops)})
+	}
 	if u.six && u.kept[[2]uint64{levelSix, 61}] != 0 { // where it was sent to, ::1, and by which interface, the loopback's: of the kind 46
 		add(levelSix, 46, append(append(make([]byte, 15), 1), le32(1)...))
+	}
+	if u.six && u.kept[[2]uint64{levelSix, 37}] != 0 { // IPV6_RECVHOPLIMIT: cmsg type 47 (IPV6_HOPLIMIT)
+		add(levelSix, 47, le32(hops))
 	}
 	if !u.six && u.kept[[2]uint64{0, 27}] != 0 {
 		add(0, 27, []byte{byte(service)})
@@ -860,7 +907,7 @@ func (m *Machine) udpBeside(u *udp, service uint32) (stamp, rest []byte) {
 	if u.six && u.kept[[2]uint64{levelSix, 35}] != 0 {
 		add(levelSix, 36, le32(service))
 	}
-	return stamp, out
+	return stamp, contStamp, out
 }
 
 // udpOption is getsockopt, as measured; measured says the option is one of those.
@@ -895,10 +942,12 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return flag(u.reuse), 0, true
 		case optionShare:
 			return flag(u.share), 0, true
-		case 0x20, 0x10, optionAlive, optionStamp:
+		case 0x20, 0x10, optionAlive, optionStamp, optionNoWakeFromSleep, optionStampContinuous:
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
 		case optionTrafficClass, optionRecvAnyIf:
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
+		case optionDelegatedUUID:
+			return nil, -eNOPROTOOPT, true
 		case optionNecpClientUUID:
 			if u.necpUUID == ([16]byte{}) {
 				return nil, -eNOENT, true
@@ -914,12 +963,17 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		}
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
+	case a[1] == levelSix && (a[2] == optionIPv6JoinGroup || a[2] == optionIPv6LeaveGroup):
+		if !u.six {
+			return nil, -eINVAL, true
+		}
+		return nil, -eNOPROTOOPT, true
 	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
 		if !u.six {
 			return nil, -eINVAL, true
 		}
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
-	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
+	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
 	case udpNever(u, a[1], a[2]):
 		return le32(0), 0, true
@@ -943,6 +997,46 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 			return -eNOSYS
 		}
 		u.gives[truth(a[2] == optionReceiveTime)] = time.Duration(seconds)*time.Second + time.Duration(micro)*time.Microsecond
+		return 0
+	}
+	if a[1] == levelSocket && a[2] == optionDelegatedUUID {
+		if a[4] != 16 {
+			return -eINVAL
+		}
+		if p.uid != 0 {
+			return -eACCES
+		}
+		p.udpStops(s, "setsockopt SO_DELEGATED_UUID by root", a)
+		return -eNOSYS
+	}
+	if a[1] == levelSix && (a[2] == optionIPv6JoinGroup || a[2] == optionIPv6LeaveGroup) {
+		if !u.six || a[4] != 20 {
+			return -eINVAL
+		}
+		b := p.read(a[3], 20)
+		var key ipv6McastKey
+		copy(key.addr[:], b[:16])
+		key.ifindex = le.Uint32(b[16:20])
+		if key.addr[0] != 0xff {
+			return -eINVAL
+		}
+		if key.ifindex != 1 && !(key.ifindex == 2 && p.m.cfg.Network) {
+			return -eADDRNOTAVAIL
+		}
+		if a[2] == optionIPv6JoinGroup {
+			if u.mcast6[key] {
+				return -eADDRINUSE
+			}
+			if u.mcast6 == nil {
+				u.mcast6 = map[ipv6McastKey]bool{}
+			}
+			u.mcast6[key] = true
+			return 0
+		}
+		if !u.mcast6[key] {
+			return -eADDRNOTAVAIL
+		}
+		delete(u.mcast6, key)
 		return 0
 	}
 	if a[1] == levelSocket && a[2] == optionNecpClientUUID {
@@ -1018,7 +1112,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 			return -eNXIO
 		}
 		u.kept[[2]uint64{a[1], a[2]}] = value
-	case a[1] == 0 && (a[2] == 3 || a[2] == 27) && u.six, a[1] == levelSix && a[2] == 35 && !u.six: // of the other domain: as measured
+	case a[1] == 0 && (a[2] == 3 || a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27) && u.six, a[1] == levelSix && (a[2] == 35 || a[2] == 37) && !u.six: // of the other domain: as measured
 		return -eINVAL
 	case udpNever(u, a[1], a[2]) && value == 0: // not to be told, which it is not: as measured
 	case (a[1] == 0 && a[2] == 19 || a[1] == levelSix && a[2] == 14) && udpKept(u, a[1], a[2]): // the range a port is chosen from: 0, 1 or 2
@@ -1030,7 +1124,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 			return -eNOSYS
 		}
 		u.kept[[2]uint64{a[1], a[2]}] = value
-	case (a[1] == 0 && (a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1
+	case (a[1] == levelSocket && (a[2] == optionNoWakeFromSleep || a[2] == optionStampContinuous) || a[1] == 0 && (a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1 (or option flag for SOL_SOCKET)
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value

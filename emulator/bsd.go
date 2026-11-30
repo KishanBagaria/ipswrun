@@ -34,7 +34,7 @@ func init() {
 		"open": {3, sysOpen}, "openat": {4, sysOpenat}, "guarded_open_np": {5, sysGuardedOpen}, "open_dprotected_np": {5, sysOpenDprotected}, "openat_dprotected_np": {7, sysOpenatDprotected}, "guarded_open_dprotected_np": {7, sysGuardedOpenDprotected}, "guarded_close_np": {2, sysGuardedClose},
 		"guarded_write_np": {4, sysGuardedWrite}, "guarded_pwrite_np": {5, sysGuardedPwrite}, "change_fdguard_np": {6, sysChangeFdguard}, "close": {1, sysClose},
 		"read": {3, sysRead}, "pread": {4, sysPread}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "readv": {3, sysReadv}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
-		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "unlink": {1, sysUnlink},
+		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink},
 		"mkdir": {2, sysMkdir}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat},
 		"mkdirat": {3, sysMkdirat}, "rmdir": {1, sysRmdir}, "unlinkat": {3, sysUnlinkat}, "renameat": {4, sysRenameat},
 		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2},
@@ -1199,11 +1199,11 @@ var (
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
 // process, even one that is not there: allowed, with a result of 0, for the filter types the
-// guests use (none, 5, 6, 0x1c, 0x22, 0x41). A path (type 1) that is not there has a result of 2,
+// guests use (none, 5, 6, 0x13, 0x1c, 0x22, 0x41). A path (type 1) that is not there has a result of 2,
 // which sandbox_check reports as denied even where there is no sandbox. A descriptor (type 0xf0)
-// is EBADF, and the result left as it was, if it is not open. Filter type 0x22 (measured on macOS
-// 27.2.1 with flags 0 and 1) allows any operation with a non-null argument, allows a null
-// operation regardless of argument, and returns EINVAL when an operation is named with a null
+// is EBADF, and the result left as it was, if it is not open. Filter types 0x13 and 0x22 (measured on macOS
+// 27.2.1 with flags 0 and 1) allow any operation with a non-null argument, allow a null
+// operation regardless of argument, and return EINVAL when an operation is named with a null
 // argument. Filter types not measured stop.
 func (p *Process) sandboxCheck(a []uint64) int64 {
 	w := p.read(a[2], 48)
@@ -1230,7 +1230,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			p.unimplemented("sandbox check of the operation "+name+", which was not measured to be one", a)
 			return -eNOSYS
 		}
-	case kind == 0x22:
+	case kind == 0x13, kind == 0x22:
 		if op != 0 && (arg == 0 || slices.Contains(sandboxNotOperations, p.cstr(op))) {
 			return -eINVAL
 		}

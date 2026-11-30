@@ -162,14 +162,15 @@ func (o *outboundUDP) readLoop() {
 			if len(fromName) >= 4 {
 				port = uint16(fromName[2])<<8 | uint16(fromName[3])
 			}
-			stamp, rest := o.m.udpBeside(u, 0)
+			stamp, contStamp, rest := o.m.udpBeside(u, 0, 64)
 			u.waiting = append(u.waiting, udpDatagram{
-				data:   payload,
-				port:   port,
-				older:  !u.six,
-				from:   fromName,
-				stamp:  stamp,
-				beside: rest,
+				data:      payload,
+				port:      port,
+				older:     !u.six,
+				from:      fromName,
+				stamp:     stamp,
+				contStamp: contStamp,
+				beside:    rest,
 			})
 			o.s.tell(true, false)
 			o.m.streamChanged(o.s.pair.id)

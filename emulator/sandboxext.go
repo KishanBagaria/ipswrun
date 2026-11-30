@@ -119,7 +119,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return -eNOSYS
 	case flags == 4:
 		return -eNOTSUP
-	case flags != 0 || pid != 0 || version != 0:
+	case flags != 0 && flags != 0x10 || pid != 0 || version != 0:
 		p.unimplemented(fmt.Sprintf("a sandbox extension with flags %#x for the process %d", flags, int64(pid)), a)
 		return -eNOSYS
 	}
