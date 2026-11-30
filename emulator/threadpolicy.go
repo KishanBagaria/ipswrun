@@ -44,14 +44,14 @@ func migThreadPolicy(p *Process, body []byte) migReply {
 	default:
 		return migCode(kernInvalidPolicy)
 	}
-	if count != need || len(body) < 40+4*int(count) {
+	if count != need || len(body) < 44+4*int(count) {
 		return migCode(kernInvalidArg)
 	}
 	basePriority := int32(le.Uint32(body[40:]))
 	if basePriority < 0 || basePriority > 127 {
 		return migCode(kernInvalidArg)
 	}
-	t.importance = basePriority - 31
+	t.importance = min(basePriority, 63) - 31
 	t.fixed = policy != policyTimeshare
 	return migCode(0)
 }

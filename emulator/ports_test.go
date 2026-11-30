@@ -256,6 +256,9 @@ func TestPorts(t *testing.T) {
 		if got := callThreadPolicy(policyTimeshare, 47); got != 0 || p.current.importance != 16 || p.current.fixed {
 			t.Errorf("thread_policy TIMESHARE(47): code=%d imp=%d fixed=%v", got, p.current.importance, p.current.fixed)
 		}
+		if got := callThreadPolicy(policyTimeshare, 100); got != 0 || p.current.importance != 32 {
+			t.Errorf("thread_policy TIMESHARE(100): code=%d imp=%d, want 32", got, p.current.importance)
+		}
 		if got := callThreadPolicy(policyRR, 31, 10); got != 0 || p.current.importance != 0 || !p.current.fixed || p.current.policy() != 2 {
 			t.Errorf("thread_policy RR(31,10): code=%d imp=%d fixed=%v pol=%d", got, p.current.importance, p.current.fixed, p.current.policy())
 		}
