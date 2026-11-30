@@ -12,8 +12,171 @@ import (
 // is asked whether it can be read: a file always can, a pipe when something is in it or nobody
 // is left to write, and of nothing (/dev/null) poll says it is no descriptor to ask of while
 // select finds it ready both ways. As measured on macOS 27.2.1 (tests/kernel/io/input.c, and by hand
-// of a file and of pipes). A pipe with nothing in it yet is not known to be ready, and a wait
-// for it stops the run: nothing here wakes a thread when the host's input comes.
+// of a file and of pipes). When a guest waits on an empty host pipe/socket stdin in poll, select,
+// or kqueue, hostStdin polls the host descriptor on a background goroutine (without consuming any
+// bytes) and wakes the machine when data or EOF arrives.
+
+type hostStdin struct {
+	m       *Machine
+	fd      int
+	wakeR   int
+	wakeW   int
+	armCh   chan struct{}
+	stopCh  chan struct{}
+	armed   bool // main-thread only: background goroutine is actively polling fd
+	changes uint64
+	once    sync.Once
+	wg      sync.WaitGroup
+}
+
+func (m *Machine) armHostStdin(hostFD int) {
+	if m.hostStdin == nil {
+		var pipeFDs [2]int
+		if err := unix.Pipe(pipeFDs[:]); err != nil {
+			return
+		}
+		unix.CloseOnExec(pipeFDs[0])
+		unix.CloseOnExec(pipeFDs[1])
+		m.ensureEvents()
+		h := &hostStdin{
+			m:      m,
+			fd:     hostFD,
+			wakeR:  pipeFDs[0],
+			wakeW:  pipeFDs[1],
+			armCh:  make(chan struct{}, 1),
+			stopCh: make(chan struct{}),
+		}
+		m.hostStdin = h
+		h.wg.Add(1)
+		go h.loop()
+	}
+	m.hostStdin.arm()
+}
+
+func (h *hostStdin) arm() {
+	if h.armed {
+		return
+	}
+	h.armed = true
+	select {
+	case h.armCh <- struct{}{}:
+	default:
+	}
+}
+
+func (h *hostStdin) loop() {
+	defer h.wg.Done()
+	pfds := []unix.PollFd{
+		{Fd: int32(h.fd), Events: unix.POLLIN},
+		{Fd: int32(h.wakeR), Events: unix.POLLIN},
+	}
+	for {
+		select {
+		case <-h.armCh:
+		case <-h.stopCh:
+			return
+		}
+		for {
+			pfds[0].Revents, pfds[1].Revents = 0, 0
+			n, err := unix.Poll(pfds, -1)
+			if err != nil {
+				if err == unix.EINTR {
+					continue
+				}
+				return
+			}
+			if n == 0 {
+				continue
+			}
+			if pfds[1].Revents != 0 {
+				return
+			}
+			if pfds[0].Revents != 0 {
+				fn := func() {
+					h.armed = false
+					h.changes++
+					h.m.streamChanged(0)
+				}
+				select {
+				case h.m.events <- fn:
+				case <-h.m.quit:
+					return
+				case <-h.stopCh:
+					return
+				}
+				break
+			}
+		}
+	}
+}
+
+func (h *hostStdin) close() {
+	h.once.Do(func() {
+		close(h.stopCh)
+		if h.wakeW >= 0 {
+			_, _ = unix.Write(h.wakeW, []byte{0})
+		}
+		h.wg.Wait()
+		if h.wakeR >= 0 {
+			_ = unix.Close(h.wakeR)
+			h.wakeR = -1
+		}
+		if h.wakeW >= 0 {
+			_ = unix.Close(h.wakeW)
+			h.wakeW = -1
+		}
+	})
+}
+
+// isWaitableHostStdin reports whether f is a host piped/socket stdin descriptor that can become
+// readable later from the host.
+func (f *fd) isWaitableHostStdin() bool {
+	if f == nil || f.kind != stdioFD {
+		return false
+	}
+	k := f.input()
+	return k == inputPipe || k == inputStream
+}
+
+// stdinWaiterFD returns the host fd (>= 0) of an active waiter on a piped/socket host stdin
+// descriptor, or -1 if no thread or kqueue is currently waiting on host stdin.
+func (m *Machine) stdinWaiterFD() int {
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		for _, t := range p.threads {
+			if t.state != waiting {
+				continue
+			}
+			if t.polling != nil && t.polling.stdinFD >= 0 {
+				return t.polling.stdinFD
+			}
+			if t.selecting != nil && t.selecting.stdinFD >= 0 {
+				return t.selecting.stdinFD
+			}
+			if t.kevent != nil {
+				for _, note := range t.kevent.q.notes {
+					if !note.disabled && note.event.filter == filterRead {
+						if f := p.fds[note.event.ident]; f.isWaitableHostStdin() {
+							return f.host
+						}
+					}
+				}
+			}
+		}
+		for _, q := range p.kqueues {
+			for key, w := range q.pipes {
+				if w.flags&evDisable == 0 && key.filter == filterRead {
+					if f := p.fds[key.ident]; f.isWaitableHostStdin() {
+						return f.host
+					}
+				}
+			}
+		}
+	}
+	return -1
+}
 
 type hostInput int
 
@@ -90,6 +253,69 @@ func (f *fd) hostReadable() (readable, ended bool) {
 	return ended || asked[0].Revents&unix.POLLIN != 0, ended
 }
 
+// hostBytesAvailable returns how many bytes are queued to read on a host pipe/socket descriptor.
+func (f *fd) hostBytesAvailable() int64 {
+	if n, err := unix.IoctlGetInt(f.host, hostFIONREAD); err == nil && n > 0 {
+		return int64(n)
+	}
+	return 0
+}
+
+// hostOutEnded returns whether the reader of a host stdout/stderr pipe has closed.
+func (f *fd) hostOutEnded() bool {
+	asked := []unix.PollFd{{Fd: int32(f.host), Events: unix.POLLOUT}}
+	if n, err := unix.Poll(asked, 0); err != nil || n == 0 {
+		return false
+	}
+	return asked[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+}
+
+// inputFiltered returns kqueue EVFILT_READ / EVFILT_WRITE state for a stdioFD, matching macOS 27.2.1.
+func (f *fd) inputFiltered(filter int16, least int64) (data int64, ended bool, minData int64, applies bool) {
+	switch f.input() {
+	case inputPipe:
+		if filter != filterRead {
+			return 0, false, 0, false
+		}
+		readable, eof := f.hostReadable()
+		avail := f.hostBytesAvailable()
+		if avail == 0 && readable && !eof {
+			avail = 1
+		}
+		return avail, eof, least, true
+	case inputStream:
+		if filter == filterWrite {
+			return pipeSize, false, 1, true
+		}
+		readable, eof := f.hostReadable()
+		avail := f.hostBytesAvailable()
+		if avail == 0 && readable && !eof {
+			avail = 1
+		}
+		return avail, eof, least, true
+	case inputFile:
+		if filter == filterWrite {
+			return 1, false, 1, true
+		}
+		var st syscall.Stat_t
+		if syscall.Fstat(f.host, &st) == nil {
+			if pos, err := syscall.Seek(f.host, 0, 1); err == nil {
+				return max(st.Size-pos, 0), false, 1, true
+			}
+		}
+		return 0, false, 1, true
+	case inputOutPipe:
+		if filter != filterWrite {
+			return 0, false, 0, false
+		}
+		if f.hostOutEnded() {
+			return 0, true, pipeBuf, true
+		}
+		return pipeSize, false, pipeBuf, true
+	}
+	return 0, false, 0, false
+}
+
 // inputPolled is what poll answers of the run's standard input, or of /dev/null; false where
 // nothing here says.
 func (f *fd) inputPolled(events uint16) (uint16, bool) {
@@ -106,6 +332,7 @@ func (f *fd) inputPolled(events uint16) (uint16, bool) {
 		case readable:
 			return events & pollReading, true
 		}
+		return 0, true
 	case inputStream:
 		readable, ended := f.hostReadable()
 		var out uint16

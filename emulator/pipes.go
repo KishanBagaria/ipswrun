@@ -122,14 +122,24 @@ func (f *fd) streams() bool { return f.kind == pipeFD || f.kind == socketFD }
 func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
 
 // watchable says whether a kqueue can be told when the descriptor can be read or written: of
-// those, and of an end of a terminal.
-func (f *fd) watchable() bool { return f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil }
+// those, of an end of a terminal, or of host standard I/O (other than /dev/null).
+func (f *fd) watchable() bool {
+	if f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil {
+		return true
+	}
+	if f.kind == stdioFD {
+		k := f.input()
+		return k != inputOther && k != inputNothing
+	}
+	return false
+}
 
 // selecting is a select that waits: the descriptors it asked about, and where to say which are
 // ready.
 type selecting struct {
-	sets  [3]uint64 // to read, to write, and with something out of the ordinary; zero for none
-	asked [3][]byte
+	sets    [3]uint64 // to read, to write, and with something out of the ordinary; zero for none
+	asked   [3][]byte
+	stdinFD int // host fd >= 0 if waiting on readable host stdin, else -1
 }
 
 // sysPipe makes a pipe, and answers with its two descriptors in the two result registers.
@@ -510,7 +520,7 @@ func sysIoctl(p *Process, a []uint64) int64 {
 // told to. Of the other descriptors it is asked about it says what select says here of them all,
 // that they are not ready. False if none is a pipe or a file.
 func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
-	s := &selecting{sets: [3]uint64{a[1], a[2], a[3]}}
+	s := &selecting{sets: [3]uint64{a[1], a[2], a[3]}, stdinFD: -1}
 	size, found := align(a[0], 32)/8, false
 	for i, set := range s.sets {
 		if set == 0 {
@@ -527,6 +537,9 @@ func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
 			}
 			if f := p.fds[n]; s.asked[i][n/8]>>(n%8)&1 != 0 && f != nil && (f.streams() || f.isFile() || f.kind == ttyFD && !f.own || f.input() != inputOther) {
 				found = true
+				if i == 0 && f.isWaitableHostStdin() {
+					s.stdinFD = f.host
+				}
 			}
 		}
 	}
@@ -779,6 +792,9 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		}
 		return 0, false, 0, false
 	}
+	if f.kind == stdioFD {
+		return f.inputFiltered(filter, least)
+	}
 	if f.kind == ttyFD { // it says for itself whether there is an event, whatever the count
 		data, ended, ready := f.terminalFiltered(filter)
 		if ready {
@@ -824,11 +840,16 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 // measured: of a pipe anything, its own reads and writes too; of a stream socket, to read,
 // that more has come, that no more will or that something went wrong, and to write, what
 // frees room (see socket.tell). Of a pseudo-terminal it is anything, which is not a Mac's.
-func (f *fd) told(filter int16) uint64 {
+func (p *Process) told(f *fd, filter int16) uint64 {
 	if f.necpClient != nil {
 		return f.necpClient.changes
 	}
 	switch f.kind {
+	case stdioFD:
+		if p.m.hostStdin != nil {
+			return p.m.hostStdin.changes
+		}
+		return 0
 	case socketFD:
 		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil {
 			return s.told[truth(filter == filterWrite)]
@@ -906,18 +927,29 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 }
 
 // polling is a poll that waits: for which descriptors, and where to answer.
-type polling struct{ fds, count uint64 }
+type polling struct {
+	fds, count uint64
+	stdinFD    int // host fd >= 0 if waiting on readable host stdin, else -1
+}
 
 // pollAll answers a poll's descriptors, and returns how many have something to say; false if
 // one of them is of a kind nothing here answers for.
 func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 	known = true
+	w.stdinFD = -1
 	out := p.read(w.fds, w.count*8)
 	for i := uint64(0); i < w.count; i++ {
-		if f := p.fds[uint64(int32(le.Uint32(out[8*i:])))]; f != nil && (f.fseDevice || f.fse != nil && le.Uint16(out[8*i+4:])&^pollReading != 0) {
-			p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
+		fdNum := int32(le.Uint32(out[8*i:]))
+		events := le.Uint16(out[8*i+4:])
+		if f := p.fds[uint64(fdNum)]; f != nil {
+			if f.fseDevice || f.fse != nil && events&^pollReading != 0 {
+				p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
+			}
+			if fdNum >= 0 && events&pollReading != 0 && f.isWaitableHostStdin() {
+				w.stdinFD = f.host
+			}
 		}
-		answer, ok := p.polled(int32(le.Uint32(out[8*i:])), le.Uint16(out[8*i+4:]))
+		answer, ok := p.polled(fdNum, events)
 		known = known && ok
 		le.PutUint16(out[8*i+6:], answer)
 		if answer != 0 {
@@ -932,7 +964,7 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 
 // sysPoll is poll(descriptors, how many, milliseconds to wait: none, or for good if negative).
 func sysPoll(p *Process, a []uint64) int64 {
-	w := &polling{fds: a[0], count: a[1]}
+	w := &polling{fds: a[0], count: a[1], stdinFD: -1}
 	if w.count > maxFD {
 		return -eINVAL
 	}

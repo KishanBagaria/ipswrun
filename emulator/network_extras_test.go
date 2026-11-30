@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestLocalSocketShutdownReadWrite(t *testing.T) {
@@ -301,6 +302,89 @@ func TestOutboundUDPErrorSignsAndCleanup(t *testing.T) {
 		}
 		if s.udp.host != nil || len(p.m.udpHosts) != 0 {
 			t.Errorf("failed connect leaked host socket: host=%v udpHosts=%d", s.udp.host, len(p.m.udpHosts))
+			return
+		}
+	})
+}
+
+func TestHostStdinReadinessAndKqueue(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	p := newProcess(t)
+	onMain(func() {
+		defer p.m.hostClose()
+		// Arm hostStdin on r and write asynchronously; verify an event is posted without stealing bytes.
+		p.m.armHostStdin(int(r.Fd()))
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			_, _ = w.Write([]byte("hello"))
+		}()
+		if !p.m.hostWait(p.m.clock.now().Add(2 * time.Second)) {
+			t.Errorf("hostWait timed out waiting for hostStdin readiness")
+			return
+		}
+		if p.m.hostStdin.changes == 0 {
+			t.Errorf("hostStdin.changes = 0, want > 0")
+			return
+		}
+		if avail := (&fd{kind: stdioFD, host: int(r.Fd())}).hostBytesAvailable(); avail != 5 {
+			t.Errorf("hostBytesAvailable = %d, want 5", avail)
+			return
+		}
+		// Verify /dev/null returns EINVAL for kqueue EVFILT_READ (matching macOS 27.2.1).
+		dn, err := syscall.Open("/dev/null", syscall.O_RDWR, 0)
+		if err != nil {
+			t.Errorf("open /dev/null: %v", err)
+			return
+		}
+		defer syscall.Close(dn)
+		p.fds[7] = &fd{kind: stdioFD, host: dn}
+		n := &knote{event: kevent{ident: 7, filter: filterRead, flags: evAdd}}
+		if got := p.newNote(n); got != -eINVAL {
+			t.Errorf("newNote(/dev/null, EVFILT_READ) = %d, want %d", got, -eINVAL)
+			return
+		}
+	})
+}
+
+func TestTerminalRecanonOnModeSwitch(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		term := &terminal{id: 1, number: 0, clock: p.m.clock}
+		term.reset()
+		term.firsts, term.seconds = 1, 1
+		// Start in ~ICANON, ~ICRNL, ~ECHO with unread "ab\x7fc\rdef".
+		term.input &^= termReturnNewline
+		term.local &^= termLines | termEcho
+		term.typed = []byte("ab\x7fc\rdef")
+		f := &fd{kind: ttyFD, tty: term, flags: 2, refs: 1}
+
+		// Build canonical termios with ICANON | ICRNL | ECHO.
+		setting := make([]byte, 72)
+		le.PutUint64(setting[0:], term.input|termReturnNewline)
+		le.PutUint64(setting[8:], term.output)
+		le.PutUint64(setting[16:], term.control)
+		le.PutUint64(setting[24:], term.local|termLines|termEcho)
+		copy(setting[32:52], term.characters[:])
+		le.PutUint64(setting[56:], term.inSpeed)
+		le.PutUint64(setting[64:], term.outSpeed)
+
+		op := &pipeOp{f: f, setting: setting, flags: ioctlSetTerm}
+		if r, ok := p.trySetTerminal(op); !ok || r != 0 {
+			t.Errorf("trySetTerminal(~ICANON->ICANON) = (%d, %v), want (0, true)", r, ok)
+			return
+		}
+		if string(term.typed) != "ac\n" {
+			t.Errorf("canonical completed line = %q, want %q", term.typed, "ac\n")
+			return
+		}
+		if string(term.line) != "def" {
+			t.Errorf("incomplete canonical line = %q, want %q", term.line, "def")
 			return
 		}
 	})

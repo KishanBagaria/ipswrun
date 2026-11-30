@@ -69,7 +69,10 @@ func hostSocketErrno(errno syscall.Errno) (int64, bool) { return int64(errno), t
 
 // hostKeepIdle is the host's option for after how long a connection that is quiet is asked
 // whether the other is still there.
-const hostKeepIdle = syscall.TCP_KEEPALIVE
+const (
+	hostKeepIdle = syscall.TCP_KEEPALIVE
+	hostFIONREAD = 0x4004667f // _IOR('f', 127, int)
+)
 
 // hostConnectTime tells a socket of the host's for how many seconds at most a connection may be
 // on its way (TCP_CONNECTIONTIMEOUT). False if the host cannot be told.

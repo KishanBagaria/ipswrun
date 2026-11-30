@@ -236,7 +236,7 @@ func (p *Process) newNote(n *knote) int64 {
 		}
 		// Of a descriptor that is no pipe's, or the end of one that is not the one read, or
 		// written, nothing here says when it can be.
-		if f.kind == ttyFD && f.own { // /dev/tty is nothing a kqueue watches, as measured
+		if f.kind == ttyFD && f.own || f.kind == stdioFD && f.input() == inputNothing { // /dev/tty and /dev/null are nothing a kqueue watches, as measured
 			return -eINVAL
 		}
 		n.never = !f.watchable()
@@ -330,7 +330,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			// One watched for what is new is told when it is first watched and when
 			// something has since happened that could make it ready; what happened while
 			// it was not ready is not told later, as measured.
-			told := f.told(n.event.filter)
+			told := p.told(f, n.event.filter)
 			fresh := n.fresh || n.seen != told
 			n.fresh, n.seen = false, told
 			if event.data = data; !ended && data < least {

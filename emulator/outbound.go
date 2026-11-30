@@ -100,9 +100,9 @@ func (m *Machine) hostWait(limit time.Time) bool {
 
 // hostLive says whether the host may yet bring something for a thread that waits: a
 // connection is on its way, or one is there that has not ended, or has more to take, or an
-// interactive host terminal is still open.
+// interactive host terminal or armed host-stdin waiter is still open.
 func (m *Machine) hostLive() bool {
-	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.udpHosts) > 0 {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.udpHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}
 	for o := range m.hosts {
@@ -124,20 +124,23 @@ func (m *Machine) hostOwes() bool {
 	return false
 }
 
-// hostClose closes every socket of the host's a run had and stops any host terminal bridge.
+// hostClose closes every socket of the host's a run had and stops any host terminal/stdin bridges.
 func (m *Machine) hostClose() {
+	if m.quit != nil && !m.quitted {
+		m.quitted = true
+		close(m.quit)
+	}
 	if m.hostTTY != nil {
 		m.hostTTY.close()
+	}
+	if m.hostStdin != nil {
+		m.hostStdin.close()
 	}
 	for o := range m.hosts {
 		o.close()
 	}
 	for o := range m.udpHosts {
 		o.close()
-	}
-	if m.quit != nil && !m.quitted {
-		m.quitted = true
-		close(m.quit)
 	}
 }
 

@@ -81,7 +81,7 @@ var socketErrno = map[syscall.Errno]int64{
 	syscall.EADDRINUSE: eADDRINUSE, syscall.EADDRNOTAVAIL: eADDRNOTAVAIL, syscall.ENETDOWN: 50, syscall.ENETUNREACH: 51,
 	syscall.ENETRESET: 52, syscall.ECONNABORTED: eCONNABORTED, syscall.ECONNRESET: eCONNRESET, syscall.ENOBUFS: 55,
 	syscall.ENOTCONN: eNOTCONN, syscall.ETIMEDOUT: eTIMEDOUT, syscall.ECONNREFUSED: eCONNREFUSED, syscall.EHOSTDOWN: 64,
-	syscall.EHOSTUNREACH: eHOSTUNREACH, syscall.EAFNOSUPPORT: eAFNOSUPPORT,
+	syscall.EHOSTUNREACH: eHOSTUNREACH, syscall.EAFNOSUPPORT: eAFNOSUPPORT, syscall.EMSGSIZE: eMSGSIZE, syscall.EDESTADDRREQ: eDESTADDRREQ,
 }
 
 // hostSocketErrno is what the host's kernel says went wrong with a socket as a Mac says it.
@@ -93,7 +93,10 @@ func hostSocketErrno(errno syscall.Errno) (int64, bool) {
 
 // hostKeepIdle is the host's option for after how long a connection that is quiet is asked
 // whether the other is still there.
-const hostKeepIdle = unix.TCP_KEEPIDLE
+const (
+	hostKeepIdle = unix.TCP_KEEPIDLE
+	hostFIONREAD = unix.FIONREAD
+)
 
 // hostConnectTime tells a socket of the host's for how many seconds at most a connection may be
 // on its way, which Linux has no option for that gives up as a Mac's kernel does: false.

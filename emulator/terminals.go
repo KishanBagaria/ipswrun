@@ -987,12 +987,15 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	}
 	lines := t.is(termLines)
 	local := le.Uint64(b[24:]) &^ 0x800 // EXTPROC is not set this way, by the source
+	var recanon []byte
 	switch {
 	case request == ioctlSetTerm+2:
 		t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
 	case !lines && local&termLines != 0 && len(t.typed) > 0:
-		p.unimplemented("a terminal told to take lines with something typed and not read", nil)
-		return -eNOSYS, true
+		// Switching from ~ICANON to ICANON with unread bytes re-processes them through
+		// ttyinput under the new settings, as measured on macOS 27.2.1.
+		recanon = t.typed
+		t.typed, t.line, t.lines, t.echoed = nil, nil, nil, 0
 	case lines && local&termLines == 0:
 		t.typed, t.line, t.lines, t.echoed = append(t.typed, t.line...), nil, nil, 0
 	}
@@ -1001,6 +1004,10 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	t.inSpeed, t.outSpeed = le.Uint64(b[56:]), le.Uint64(b[64:])
 	if t.inSpeed == 0 { // by the source
 		t.inSpeed = t.outSpeed
+	}
+	if len(recanon) > 0 {
+		p.terminalType(t, recanon)
+		p.m.flushHostTTY(t)
 	}
 	t.changes++
 	return 0, true

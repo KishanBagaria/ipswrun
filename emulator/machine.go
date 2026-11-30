@@ -111,7 +111,10 @@ type Machine struct {
 	udpHosts map[*outboundUDP]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
 	// terminal (see hosttty.go).
-	hostTTY   *hostTTY
+	hostTTY *hostTTY
+	// hostStdin, if non-nil, watches host stdin (fd 0) for readiness when a guest waits on a
+	// piped/socket standard input in poll, select, or kqueue (see hostinput.go).
+	hostStdin *hostStdin
 	dnsActive int // in-flight host DNS lookups under --network (see dns.go)
 	// jobStarts is how often a job was started from its plist, by its label.
 	jobStarts map[string]int
@@ -462,6 +465,11 @@ func (m *Machine) schedule() bool {
 		// A thread that waits for what the host may yet bring from beyond the machine is not
 		// one that nothing can wake: the host is waited for, until a thread's time is up or
 		// the run's.
+		if !main.exited {
+			if fd := m.stdinWaiterFD(); fd >= 0 {
+				m.armHostStdin(fd)
+			}
+		}
 		if owed || !main.exited && m.hostLive() {
 			limit := earlier(until, m.deadline)
 			if main.exited {
