@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"time"
@@ -109,7 +110,7 @@ type kqueue struct {
 	id      uint64
 	timers  map[uint64]*timer
 	users   map[uint64]kevent          // events that happen when the guest says so
-	signals map[uint64]kevent          // the signals it is to be told of, by number
+	signals map[watchKey]*signalWatch  // the signals it is to be told of, by number and udata
 	ports   map[watchKey]kevent        // the ports and sets it watches (see ports.go)
 	pipes   map[pipeWatch]kevent       // the ends of pipes it watches, to read or to write (see pipes.go)
 	vnodes  map[pipeWatch]*vnodeSource // the files it watches for their changes (see kqvnode.go)
@@ -141,10 +142,16 @@ type timer struct {
 	armed    bool
 }
 
+type signalWatch struct {
+	event    kevent
+	count    int64
+	disabled bool
+}
+
 func (p *Process) kqueue(id uint64) *kqueue {
 	q := p.kqueues[id]
 	if q == nil {
-		q = &kqueue{id: id, timers: map[uint64]*timer{}, users: map[uint64]kevent{}, signals: map[uint64]kevent{}, ports: map[watchKey]kevent{}, pipes: map[pipeWatch]kevent{}, procs: map[watchKey]kevent{}, woken: map[uint64]bool{}}
+		q = &kqueue{id: id, timers: map[uint64]*timer{}, users: map[uint64]kevent{}, signals: map[watchKey]*signalWatch{}, ports: map[watchKey]kevent{}, pipes: map[pipeWatch]kevent{}, procs: map[watchKey]kevent{}, woken: map[uint64]bool{}}
 		p.kqueues[id] = q
 	}
 	return q
@@ -258,11 +265,7 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 				q.ready = append(q.ready, registered)
 			}
 		case filterSignal:
-			if c.flags&evDelete != 0 {
-				delete(q.signals, c.ident)
-			} else if c.flags&evAdd != 0 {
-				q.signals[c.ident] = c
-			}
+			p.changeSignal(q, c)
 		case filterMachport:
 			p.changeMachport(q, c)
 		case filterRead, filterWrite, filterSock:
@@ -429,18 +432,108 @@ func (p *Process) stale(c kevent) bool {
 	return addr != 0 && p.u64(addr)&mask != value&mask
 }
 
-// signalled tells every kqueue of the process that watches for a signal that it was sent, and
-// reports whether any does. The only signal there is anyone to send is the one that asks a
-// process to end (see Machine.exit): nothing is done to a process that does not watch for it.
+func (p *Process) changeSignal(q *kqueue, c kevent) {
+	key := watchKey{c.ident, c.udata}
+	s := q.signals[key]
+	switch {
+	case c.flags&evDelete != 0:
+		delete(q.signals, key)
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata
+		})
+	case c.flags&evAdd != 0:
+		if s == nil {
+			s = &signalWatch{disabled: c.flags&evDisable != 0}
+			q.signals[key] = s
+		} else {
+			if c.flags&evEnable != 0 {
+				s.disabled = false
+			} else if c.flags&evDisable != 0 {
+				s.disabled = true
+			}
+		}
+		s.event = c
+		s.event.flags |= evClear
+		if !s.disabled && s.count > 0 {
+			q.deliverSignal(key, s)
+		}
+	case s != nil && c.flags&evEnable != 0:
+		s.disabled = false
+		if s.count > 0 {
+			q.deliverSignal(key, s)
+		}
+	case s != nil && c.flags&evDisable != 0:
+		s.disabled = true
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			if e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata {
+				s.count += e.data
+				return true
+			}
+			return false
+		})
+	}
+}
+
+func (q *kqueue) deliverSignal(key watchKey, s *signalWatch) {
+	if s.count <= 0 {
+		return
+	}
+	for i := range q.ready {
+		if q.ready[i].filter == filterSignal && q.ready[i].ident == key.ident && q.ready[i].udata == key.udata {
+			q.ready[i].data += s.count
+			s.count = 0
+			return
+		}
+	}
+	if s.disabled {
+		return
+	}
+	event := s.event
+	event.flags &^= evAdd | evEnable
+	event.data = s.count
+	s.count = 0
+	q.ready = append(q.ready, event)
+	switch {
+	case s.event.flags&evOneshot != 0:
+		delete(q.signals, key)
+	case s.event.flags&evDispatch != 0:
+		s.disabled = true
+	}
+}
+
+// signalled tells every kqueue of the process (both libdispatch's and user kqueues) that watches
+// for a signal that it was sent, and reports whether any does.
 func (p *Process) signalled(number uint64) bool {
 	told := false
 	for _, q := range p.kqueues {
-		if event, ok := q.signals[number]; ok {
-			event.flags &^= evAdd | evEnable
-			event.data = 1 // how many times
-			q.ready = append(q.ready, event)
+		keys := slices.SortedFunc(maps.Keys(q.signals), func(a, b watchKey) int {
+			return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
+		})
+		for _, key := range keys {
+			if key.ident != number {
+				continue
+			}
+			s := q.signals[key]
+			s.count++
+			q.deliverSignal(key, s)
 			told = true
 		}
+	}
+	userTold := false
+	for _, f := range p.fds {
+		if f.kq == nil {
+			continue
+		}
+		for _, n := range f.kq.notes {
+			if n.event.filter == filterSignal && n.event.ident == number {
+				n.signals++
+				told = true
+				userTold = true
+			}
+		}
+	}
+	if userTold {
+		p.serveKevents()
 	}
 	return told
 }

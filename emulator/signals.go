@@ -49,6 +49,7 @@ type pendingSignal struct {
 	code, status int32
 	pid, uid     uint32
 	to           *thread
+	threadOnly   bool   // sent by pthread_kill: does not trigger process EVFILT_SIGNAL knotes, as measured
 	addr         uint64 // of a fault: the address that was touched, or the instruction that trapped
 	fault        bool
 }
@@ -405,7 +406,7 @@ func sysPthreadKill(p *Process, a []uint64) int64 {
 	case to == nil, to.deaf: // one that takes no more signals is as one that is not there, as measured
 		return -eSRCH
 	case sig != 0:
-		p.sendSignal(pendingSignal{sig: sig, status: int32(sig), pid: p.pid, uid: p.uid, to: to})
+		p.sendSignal(pendingSignal{sig: sig, status: int32(sig), pid: p.pid, uid: p.uid, to: to, threadOnly: true})
 	}
 	return 0
 }
@@ -437,7 +438,9 @@ func (p *Process) sendSignal(s pendingSignal) {
 	if p.exited {
 		return
 	}
-	p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
+	if !s.threadOnly {
+		p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
+	}
 	if s.sig != sigKill && s.sig != sigCont && !signalsStop[s.sig] && p.handed(s) {
 		return // a thread that waited for it in sigwait has it, and nothing else is done with it
 	}

@@ -1240,6 +1240,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		}
 		opened = &fd{kind: hostFD, host: h, path: t.path}
 		opened.status().descriptors = 1
+		if flags&0x400 != 0 {
+			p.m.fileChangedHost(h)
+		}
 	}
 	if !opened.streams() {
 		opened.opened(flags)
@@ -1500,6 +1503,7 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.cloexec, n)
 	delete(p.clofork, n)
 	p.vnodeClosed(n)
+	p.fdClosedKevents(n)
 	if f.kind == hostFD && len(p.m.ranges) != 0 {
 		// The process's own locks on the file go with any descriptor of it that it closes.
 		var st syscall.Stat_t
@@ -1775,6 +1779,7 @@ func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
 	if n > 0 {
 		f.wrote()
 	}
+	p.m.fileChangedHost(f.host)
 	return int64(n)
 }
 
@@ -1891,6 +1896,7 @@ func sysPwrite(p *Process, a []uint64) int64 {
 	if n > 0 {
 		f.wrote()
 	}
+	p.m.fileChangedHost(f.host)
 	return int64(n)
 }
 
@@ -1937,6 +1943,10 @@ func sysLseek(p *Process, a []uint64) int64 {
 		if err != nil {
 			return hostErrno(err)
 		}
+		f.status().seeks++
+		if p.m.fileWatched {
+			p.serveKevents()
+		}
 		return pos
 	case dataFD, cacheFD:
 		switch a[2] {
@@ -1946,6 +1956,10 @@ func sysLseek(p *Process, a []uint64) int64 {
 			f.pos += off
 		default:
 			f.pos = f.size() + off
+		}
+		f.status().seeks++
+		if p.m.fileWatched {
+			p.serveKevents()
 		}
 		return f.pos
 	}
@@ -1975,6 +1989,7 @@ func sysFtruncate(p *Process, a []uint64) int64 {
 	p.m.afterWrite(f.host)
 	if r == 0 {
 		f.wrote()
+		p.m.fileChangedHost(f.host)
 	}
 	return r
 }
@@ -2655,7 +2670,11 @@ func sysTruncate(p *Process, a []uint64) int64 {
 		mf.store(false)
 		defer p.m.reload(mf)
 	}
-	return hostCall(f.Truncate(int64(a[1])))
+	r := hostCall(f.Truncate(int64(a[1])))
+	if r == 0 {
+		p.m.fileChangedHost(int(f.Fd()))
+	}
+	return r
 }
 
 // doReadlink serves the links a guest makes under its home or a mount; nothing else is a symbolic link.

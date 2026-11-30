@@ -42,6 +42,7 @@ type knote struct {
 	seen     uint64        // of a pipe watched for what is new: how much had happened to it when last told
 	fresh    bool          // and that it was just watched, or watched again: what is ready then is told, as measured
 	never    bool          // nothing here says when it happens (see sysKevent)
+	signals  int64         // of a signal watch: how many times the signal was sent since it was last told
 	version  uint32        // of a watched process: which of its programs it was when last looked at
 	vnode    *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
 }
@@ -246,9 +247,8 @@ func (p *Process) newNote(n *knote) int64 {
 		if f == nil {
 			return -eBADF
 		}
-		// Of a descriptor that is no pipe's, or the end of one that is not the one read, or
-		// written, nothing here says when it can be.
-		if f.kind == ttyFD && f.own || f.kind == stdioFD && f.input() == inputNothing { // /dev/tty and /dev/null are nothing a kqueue watches, as measured
+		// /dev/tty, /dev/null and directories are nothing a kqueue watches for reading or writing, as measured.
+		if f.kind == ttyFD && f.own || f.kind == stdioFD && f.input() == inputNothing || f.kind == hostFD && f.path == "/dev/null" || f.isDirectory() {
 			return -eINVAL
 		}
 		n.never = !f.watchable()
@@ -257,6 +257,9 @@ func (p *Process) newNote(n *knote) int64 {
 				n.never = true
 			} else {
 				n.fresh = true
+				if f.isRegularFile() {
+					p.m.fileWatched = true
+				}
 			}
 		}
 	case filterProc:
@@ -271,7 +274,9 @@ func (p *Process) newNote(n *knote) int64 {
 			return errno
 		}
 		n.vnode = w
-	case filterSignal, filterMachport: // signals and ports: accepted, as they were
+	case filterSignal:
+		n.event.flags |= evClear
+	case filterMachport: // ports: accepted, as they were
 		n.never = true
 	case filterFS:
 		// The file systems themselves: a mount, an unmount, a volume low on room. A watch is
@@ -364,6 +369,12 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			if event.fflags = n.vnode.got; edge {
 				n.vnode.got = 0
 			}
+		case filterSignal:
+			if n.signals == 0 {
+				continue
+			}
+			event.data = n.signals
+			n.signals = 0
 		case filterProc:
 			ended := p.m.ended(uint32(n.event.ident))
 			if ended == nil {
@@ -429,4 +440,27 @@ func (p *Process) serveKevents() (next time.Time) {
 		}
 	}
 	return next
+}
+
+// fdClosedKevents removes descriptor-based read/write/sock watches for a closed descriptor so a
+// later open reusing the same descriptor number does not inherit stale watches, as measured.
+func (p *Process) fdClosedKevents(n uint64) {
+	for _, f := range p.fds {
+		if f.kq == nil {
+			continue
+		}
+		f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool {
+			return (note.event.filter == filterRead || note.event.filter == filterWrite || note.event.filter == filterSock) && note.event.ident == n
+		})
+	}
+	for _, q := range p.kqueues {
+		for key := range q.pipes {
+			if key.ident == n {
+				delete(q.pipes, key)
+			}
+		}
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return (e.filter == filterRead || e.filter == filterWrite || e.filter == filterSock) && e.ident == n
+		})
+	}
 }

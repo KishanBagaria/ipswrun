@@ -121,10 +121,26 @@ func (f *fd) streams() bool { return f.kind == pipeFD || f.kind == socketFD }
 // POLLNVAL; readv and writev of no pieces EINVAL).
 func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
 
+// isRegularFile says whether a descriptor is of a regular file (host regular file, cache file, or
+// plain read-only data file — excluding kqueues, shared memory, NECP, and fsevents descriptors).
+func (f *fd) isRegularFile() bool {
+	if f.kq != nil || f.shared != nil || f.necp != nil || f.necpClient != nil || f.fse != nil || f.fseDevice {
+		return false
+	}
+	switch f.kind {
+	case hostFD:
+		var st syscall.Stat_t
+		return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG
+	case cacheFD, dataFD:
+		return true
+	}
+	return false
+}
+
 // watchable says whether a kqueue can be told when the descriptor can be read or written: of
-// those, of an end of a terminal, or of host standard I/O (other than /dev/null).
+// those, of an end of a terminal, of a regular file, or of host standard I/O (other than /dev/null).
 func (f *fd) watchable() bool {
-	if f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil {
+	if f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil || f.isRegularFile() {
 		return true
 	}
 	if f.kind == stdioFD {
@@ -132,6 +148,27 @@ func (f *fd) watchable() bool {
 		return k != inputOther && k != inputNothing
 	}
 	return false
+}
+
+// fileChangedHost records a write or truncation to a host regular file so EV_CLEAR knotes re-arm
+// and threads blocked in kevent on an empty file wake up, as measured on macOS 27.2.1.
+func (m *Machine) fileChangedHost(host int) {
+	if !m.fileWatched {
+		return
+	}
+	var st syscall.Stat_t
+	if syscall.Fstat(host, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return
+	}
+	if m.fileChanges == nil {
+		m.fileChanges = map[hostFile]uint64{}
+	}
+	m.fileChanges[hostFileOf(&st)]++
+	for _, owner := range m.procs {
+		if !owner.exited {
+			owner.serveKevents()
+		}
+	}
 }
 
 // selecting is a select that waits: the descriptors it asked about, and where to say which are
@@ -287,9 +324,7 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 // said what to do with it. One that has a handler for it, which nothing here would run, is not
 // implemented.
 func (p *Process) brokenPipe(f *fd, quiet bool) int64 {
-	switch handler := p.sigactions[sigPipe].handler; {
-	case f.noSigpipe || quiet || handler == sigIgnore:
-	default:
+	if !f.noSigpipe && !quiet {
 		p.sendSignal(pendingSignal{sig: sigPipe, status: sigPipe, pid: p.pid, uid: p.uid, to: p.current})
 	}
 	return -ePIPE
@@ -629,6 +664,9 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	case c.flags&evAdd != 0:
 		c.ext[0] = 0
 		q.pipes[key] = c
+		if f.isRegularFile() {
+			p.m.fileWatched = true
+		}
 	}
 	return true
 }
@@ -792,6 +830,35 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		}
 		return 0, false, 0, false
 	}
+	if f.isRegularFile() {
+		if filter == filterWrite {
+			return 1, false, 1, true
+		}
+		if filter != filterRead {
+			return 0, false, 0, false
+		}
+		var data int64
+		switch f.kind {
+		case hostFD:
+			var st syscall.Stat_t
+			if syscall.Fstat(f.host, &st) != nil {
+				return 0, false, 1, true
+			}
+			pos, err := syscall.Seek(f.host, 0, 1) // SEEK_CUR
+			if err != nil {
+				return 0, false, 1, true
+			}
+			data = st.Size - pos
+		default:
+			data = f.size() - f.pos
+		}
+		if data != 0 {
+			// Regular files report ready whenever size != offset (even negative when past EOF),
+			// ignoring NOTE_LOWAT, as measured on macOS 27.2.1.
+			return data, false, data, true
+		}
+		return 0, false, 1, true
+	}
 	if f.kind == stdioFD {
 		return f.inputFiltered(filter, least)
 	}
@@ -843,6 +910,20 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 func (p *Process) told(f *fd, filter int16) uint64 {
 	if f.necpClient != nil {
 		return f.necpClient.changes
+	}
+	if f.isRegularFile() {
+		var changes uint64
+		if f.kind == hostFD && p.m.fileChanges != nil {
+			var st syscall.Stat_t
+			if syscall.Fstat(f.host, &st) == nil {
+				changes = p.m.fileChanges[hostFileOf(&st)]
+			}
+		}
+		var seeks uint64
+		if f.state != nil {
+			seeks = f.state.seeks
+		}
+		return changes + seeks
 	}
 	switch f.kind {
 	case stdioFD:
