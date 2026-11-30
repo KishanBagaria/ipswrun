@@ -175,6 +175,12 @@ func TestAccessExtended(t *testing.T) {
 	roGuest := p.m.user.home + "/ro.txt"
 	missGuest := p.m.user.home + "/missing.txt"
 	closedGuest := p.m.user.home + "/closed/sub"
+	p.system = func(path string) (SystemFile, error) {
+		if path == "/sysdir" {
+			return SystemFile{Dir: true, Inode: &Inode{Mode: 0o040755, Flags: 0x80000}}, nil
+		}
+		return SystemFile{}, nil
+	}
 
 	onMain(func() {
 		base, ok := p.alloc(0x8000, allocation{name: "test-accessx"})
@@ -226,15 +232,18 @@ func TestAccessExtended(t *testing.T) {
 			extChown  = 1 << 21
 		)
 		r, out := run([]req{
-			{rwGuest, 6},                 // R_OK|W_OK -> 0
-			{"", 1},                      // reuse rwGuest, X_OK -> EACCES
-			{"", extChown},               // reuse rwGuest, _CHOWN_OK -> EACCES
-			{closedGuest, 0},             // behind 0000 dir -> EACCES (must not leak p.blocked!)
-			{roGuest, extWrite},          // ro file _WRITE_OK -> EACCES
-			{missGuest, 0},               // missing -> ENOENT
+			{rwGuest, 6},                    // R_OK|W_OK -> 0
+			{"", 1},                         // reuse rwGuest, X_OK -> EACCES
+			{"", extChown},                  // reuse rwGuest, _CHOWN_OK -> EACCES
+			{closedGuest, 0},                // behind 0000 dir -> EACCES (must not leak p.blocked!)
+			{roGuest, extWrite},             // ro file _WRITE_OK -> EACCES
+			{missGuest, 0},                  // missing -> ENOENT
 			{rwGuest, extDelete | extWAttr}, // owned writable -> 0
+			{"/sysdir", 2},                  // restricted system volume POSIX W_OK -> EPERM
+			{"/sysdir", extWrite},           // system volume _WRITE_OK -> EROFS
+			{"/sysdir", extChown},           // system volume _CHOWN_OK -> EROFS (checked before non-root EACCES)
 		}, 0) // non-root uid=0 is ignored
-		want := []uint32{0, eACCES, eACCES, eACCES, eACCES, eNOENT, 0}
+		want := []uint32{0, eACCES, eACCES, eACCES, eACCES, eNOENT, 0, ePERM, eROFS, eROFS}
 		if r != 0 {
 			t.Errorf("sysAccessExtended batch = %d, want 0", r)
 			return
@@ -325,9 +334,12 @@ func TestUDPExtraOptionsAndCmsgs(t *testing.T) {
 			}
 		}
 
-		// SO_DELEGATED_UUID (0x1108): 16B -> EACCES non-root, 4B -> EINVAL, getsockopt -> ENOPROTOOPT.
+		// SO_DELEGATED_UUID (0x1108): 16B -> EACCES non-root, NULL/16B -> EFAULT, 4B -> EINVAL, getsockopt -> ENOPROTOOPT.
 		if r := sysSetsockopt(p, []uint64{uint64(s4), levelSocket, 0x1108, mreqAddr, 16}); r != -eACCES {
 			t.Errorf("SO_DELEGATED_UUID set(16) = %d, want %d", r, -eACCES)
+		}
+		if r := p.call(handler{5, sysSetsockopt}, []uint64{uint64(s4), levelSocket, 0x1108, 0, 16}, -eFAULT); r != -eFAULT {
+			t.Errorf("SO_DELEGATED_UUID set(NULL, 16) = %d, want %d", r, -eFAULT)
 		}
 		if r := sysSetsockopt(p, []uint64{uint64(s4), levelSocket, 0x1108, mreqAddr, 4}); r != -eINVAL {
 			t.Errorf("SO_DELEGATED_UUID set(4) = %d, want %d", r, -eINVAL)

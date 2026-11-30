@@ -1003,6 +1003,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		if a[4] != 16 {
 			return -eINVAL
 		}
+		p.read(a[3], 16) // sooptcopyin copies the UUID before the privilege check (EFAULT on bad pointer)
 		if p.uid != 0 {
 			return -eACCES
 		}

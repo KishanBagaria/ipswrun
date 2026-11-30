@@ -2258,7 +2258,7 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 		if e.flags&(4|extRead) != 0 {
 			want |= 4
 		}
-		if e.flags&(2|extWrite|extAppend) != 0 {
+		if e.flags&2 != 0 {
 			want |= 2
 		}
 		if e.flags&(1|extExec) != 0 {
@@ -2274,31 +2274,25 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 				errno = -ePERM
 			}
 		}
-		if errno == 0 && e.flags&(extDelete|extRmfile|extWAttr|extWExt|extWPerm|extChown) != 0 {
+		if errno == 0 && e.flags&(extWrite|extAppend|extDelete|extRmfile|extWAttr|extWExt|extWPerm|extChown) != 0 {
 			p.blocked = 0
 			t, info, derr := p.describePath("access", e.path, true)
 			if derr != 0 {
 				errno = derr
+			} else if p.onSystem(t) {
+				errno = -eROFS
 			} else {
 				infoUID := p.m.user.uid
 				if info.owner != nil {
 					infoUID = info.owner.UID
 				}
 				switch {
+				case e.flags&(extWrite|extAppend|extRmfile) != 0 && !p.permits(info, 2):
+					errno = -eACCES
 				case e.flags&extChown != 0 && p.uid != 0:
 					errno = -eACCES
-				case e.flags&extChown != 0 && p.onSystem(t):
-					errno = systemRefusal(t)
-				case e.flags&(extWAttr|extWExt|extWPerm) != 0 && p.onSystem(t):
-					errno = systemRefusal(t)
 				case e.flags&(extWAttr|extWExt|extWPerm) != 0 && p.uid != 0 && infoUID != p.uid:
 					errno = -eACCES
-				case e.flags&extRmfile != 0 && p.onSystem(t):
-					errno = systemRefusal(t)
-				case e.flags&extRmfile != 0 && !p.permits(info, 2):
-					errno = -eACCES
-				case e.flags&extDelete != 0 && p.onSystem(t):
-					errno = systemRefusal(t)
 				case e.flags&extDelete != 0:
 					parent := pathpkg.Dir(p.absolute(e.path))
 					p.blocked = 0
@@ -2311,7 +2305,7 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 					case perr != 0:
 						errno = perr
 					case p.onSystem(pt):
-						errno = systemRefusal(pt)
+						errno = -eROFS
 					case !p.permits(pinfo, 2):
 						errno = -eACCES
 					case pinfo.mode&0o1000 != 0 && p.uid != 0 && infoUID != p.uid && pinfoUID != p.uid:
