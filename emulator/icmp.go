@@ -229,9 +229,13 @@ func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
 		return -eINVAL
 	}
 	raw := p.read(a[1], min(a[2], want))
-	if raw[1] == 0 { // AF_UNSPEC disconnects
+	if raw[1] == 0 { // AF_UNSPEC disconnects and returns EAFNOSUPPORT on Darwin rip_connect (measured)
+		if ic.host != nil {
+			ic.host.close()
+			ic.host = nil
+		}
 		ic.connected, ic.distant = false, nil
-		return 0
+		return -eAFNOSUPPORT
 	}
 	if a[2] != want {
 		return -eINVAL
@@ -345,6 +349,9 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 	}
 	var dst []byte
 	if addr != 0 {
+		if ic.connected {
+			return -eISCONN
+		}
 		if size != want {
 			return -eINVAL
 		}
@@ -366,7 +373,7 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 		if (data[0] != 8 && data[0] != 13) || data[1] != 0 {
 			return -eINVAL
 		}
-		if len(data) > udpLongest {
+		if len(data) > int(ic.sends) || len(data) > udpLongest {
 			return -eMSGSIZE
 		}
 		if [4]byte(dst[4:8]) == [4]byte{127, 0, 0, 1} {
@@ -376,7 +383,7 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 		if !p.m.cfg.Network {
 			return -eNETUNREACH
 		}
-		return p.icmpOutboundSend(s, data, dst)
+		return p.icmpOutboundSend(s, data, dst, addr == 0)
 	}
 
 	// IPv6 ICMPv6 validation as measured on macOS 27.2.1.
@@ -386,7 +393,7 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 	if (data[0] != 128 || data[1] != 0) && data[0] != 139 {
 		return -ePERM
 	}
-	if len(data) > udpLongest {
+	if len(data) > int(ic.sends) || len(data) > udpLongest {
 		return -eMSGSIZE
 	}
 	if [16]byte(dst[8:24]) == [16]byte{15: 1} && le.Uint32(dst[24:]) == 0 {
@@ -396,7 +403,21 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 	if !p.m.cfg.Network {
 		return -eHOSTUNREACH
 	}
-	return p.icmpOutboundSend(s, data, dst)
+	return p.icmpOutboundSend(s, data, dst, addr == 0)
+}
+
+func (ic *icmp) enqueue(d icmpDatagram) bool {
+	if len(ic.waiting) > 0 {
+		queued := uint64(len(d.data)) + 16
+		for _, w := range ic.waiting {
+			queued += uint64(len(w.data)) + 16
+		}
+		if queued > uint64(ic.takes) {
+			return false
+		}
+	}
+	ic.waiting = append(ic.waiting, d)
+	return true
 }
 
 func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
@@ -451,16 +472,17 @@ func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
 	from[0], from[1] = 16, domainInternet
 	copy(from[4:8], []byte{127, 0, 0, 1})
 	stamp, mono, cont, rest := p.m.icmpBeside(ic, ttl, tos)
-	ic.waiting = append(ic.waiting, icmpDatagram{
+	if ic.enqueue(icmpDatagram{
 		data:      pkt,
 		from:      from,
 		stamp:     stamp,
 		monoStamp: mono,
 		contStamp: cont,
 		beside:    rest,
-	})
-	s.tell(true, false)
-	p.socketChanged(s)
+	}) {
+		s.tell(true, false)
+		p.socketChanged(s)
+	}
 }
 
 func (p *Process) icmpLoopbackV6(s *socket, data []byte, hopsOverride uint32, hasHops bool, tclassOverride uint32, hasTclass bool) {
@@ -490,16 +512,17 @@ func (p *Process) icmpLoopbackV6(s *socket, data []byte, hopsOverride uint32, ha
 		tclass = tclassOverride
 	}
 	stamp, mono, cont, rest := p.m.icmpBeside(ic, hops, tclass)
-	ic.waiting = append(ic.waiting, icmpDatagram{
+	if ic.enqueue(icmpDatagram{
 		data:      reply,
 		from:      from,
 		stamp:     stamp,
 		monoStamp: mono,
 		contStamp: cont,
 		beside:    rest,
-	})
-	s.tell(true, false)
-	p.socketChanged(s)
+	}) {
+		s.tell(true, false)
+		p.socketChanged(s)
+	}
 }
 
 func (p *Process) icmpReceive(f *fd, op *pipeOp) int64 {
@@ -512,6 +535,12 @@ func (p *Process) icmpReceive(f *fd, op *pipeOp) int64 {
 		return -eNOSYS
 	}
 	if s.cantReceive && len(ic.waiting) == 0 && ic.failed == 0 {
+		return 0
+	}
+	if op.room == 0 && len(ic.waiting) == 0 && ic.failed == 0 {
+		if op.message != 0 {
+			p.write(op.message+44, le32(0))
+		}
 		return 0
 	}
 	if r, ok := p.icmpTryReceive(op); ok {
@@ -754,6 +783,9 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 		ic.kept[[2]uint64{0, a[2]}] = uint32(truth(value != 0))
 	case a[1] == 0 && (a[2] == 3 || a[2] == 4) && value <= 255:
 		ic.kept[[2]uint64{0, a[2]}] = value
+		if ic.host != nil {
+			ic.host.applyIPOpts(ic)
+		}
 	case a[1] == levelSix && !ic.six:
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionIPv6Checksum:
@@ -772,10 +804,19 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 		ic.kept[[2]uint64{levelSix, a[2]}] = uint32(truth(value != 0))
 	case a[1] == levelSix && a[2] == 4 && (value <= 255 || value == 0xFFFFFFFF):
 		ic.kept[[2]uint64{levelSix, 4}] = value
+		if ic.host != nil {
+			ic.host.applyIPOpts(ic)
+		}
 	case a[1] == levelSix && a[2] == 36 && value <= 255:
 		ic.kept[[2]uint64{levelSix, 36}] = value
+		if ic.host != nil {
+			ic.host.applyIPOpts(ic)
+		}
 	case a[1] == levelSix && a[2] == 36 && value == 0xFFFFFFFF:
 		ic.kept[[2]uint64{levelSix, 36}] = 0
+		if ic.host != nil {
+			ic.host.applyIPOpts(ic)
+		}
 	default:
 		p.icmpStops(s, fmt.Sprintf("setsockopt level %d option %#x", a[1], a[2]), a)
 		return -eNOSYS

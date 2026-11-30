@@ -161,9 +161,29 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 			t.Errorf("cmsg[2] IP_RECVTTL = %x", cb[52:68])
 		}
 
-		// Connect to 127.0.0.1 and verify getpeername + ICMP_TSTAMP reply (type 14).
+		// Zero-length receive on empty socket returns 0 immediately (blocking or non-blocking).
+		if r := sysRecvfrom(p, []uint64{uint64(s), rxAddr, 0, 0, 0, 0}); r != 0 {
+			t.Errorf("recvfrom(len=0, empty) = %d, want 0", r)
+		}
+		// Send larger than SO_SNDBUF (8192) returns EMSGSIZE.
+		bigAddr, ok := p.alloc(0x4000, allocation{name: "test-icmp4-big"})
+		if !ok {
+			t.Errorf("alloc big failed")
+			return
+		}
+		big := make([]byte, 9000)
+		big[0] = 8
+		p.write(bigAddr, big)
+		if r := sysSendto(p, []uint64{uint64(s), bigAddr, 9000, 0, saAddr, 16}); r != -eMSGSIZE {
+			t.Errorf("sendto(9000B, sndbuf=8192) = %d, want %d", r, -eMSGSIZE)
+		}
+
+		// Connect to 127.0.0.1 and verify getpeername, EISCONN on explicit dest, and ICMP_TSTAMP reply (type 14).
 		if r := sysConnect(p, []uint64{uint64(s), saAddr, 16}); r != 0 {
 			t.Errorf("connect(127.0.0.1) = %d, want 0", r)
+		}
+		if r := sysSendto(p, []uint64{uint64(s), pktAddr, uint64(len(echo)), 0, saAddr, 16}); r != -eISCONN {
+			t.Errorf("connected sendto(non-null) = %d, want %d", r, -eISCONN)
 		}
 		p.write(lenAddr, le32(16))
 		if r := sysGetpeername(p, []uint64{uint64(s), saAddr + 96, lenAddr}); r != 0 {
@@ -182,6 +202,17 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 			t.Errorf("ICMP_TSTAMPREPLY len = %d, want 40", rn)
 		} else if b := p.read(rxAddr+20, 20); b[0] != 14 || b[4] != 0xaa || b[5] != 0xbb || icmpChecksum(b) != 0 {
 			t.Errorf("bad ICMP_TSTAMPREPLY: %x", b)
+		}
+		// Disconnect with AF_UNSPEC returns EAFNOSUPPORT and clears peer.
+		unspec := make([]byte, 16)
+		unspec[0] = 16
+		p.write(saAddr+128, unspec)
+		if r := sysConnect(p, []uint64{uint64(s), saAddr + 128, 16}); r != -eAFNOSUPPORT {
+			t.Errorf("disconnect(AF_UNSPEC) = %d, want %d", r, -eAFNOSUPPORT)
+		}
+		p.write(lenAddr, le32(16))
+		if r := sysGetpeername(p, []uint64{uint64(s), saAddr + 96, lenAddr}); r != -eNOTCONN {
+			t.Errorf("getpeername after disconnect = %d, want %d", r, -eNOTCONN)
 		}
 	})
 }

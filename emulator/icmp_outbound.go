@@ -60,8 +60,29 @@ func (p *Process) icmpEnsureHost(s *socket) (*outboundICMP, bool, int64) {
 		m.icmpHosts = map[*outboundICMP]bool{}
 	}
 	o := &outboundICMP{m: m, s: s, file: file, raw: raw}
+	o.applyIPOpts(ic)
 	ic.host, m.icmpHosts[o] = o, true
 	return o, true, 0
+}
+
+func (o *outboundICMP) applyIPOpts(ic *icmp) {
+	o.raw.Control(func(fd uintptr) {
+		if !ic.six {
+			if ttl := ic.kept[[2]uint64{0, 4}]; ttl != 0 {
+				_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TTL, int(ttl))
+			}
+			if tos, ok := ic.kept[[2]uint64{0, 3}]; ok {
+				_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TOS, int(tos))
+			}
+			return
+		}
+		if hops, ok := ic.kept[[2]uint64{levelSix, 4}]; ok {
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, int(int32(hops)))
+		}
+		if tc, ok := ic.kept[[2]uint64{levelSix, 36}]; ok {
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_TCLASS, int(int32(tc)))
+		}
+	})
 }
 
 func (o *outboundICMP) start() {
@@ -152,16 +173,17 @@ func (o *outboundICMP) readLoop() {
 				return
 			}
 			stamp, mono, cont, rest := o.m.icmpBeside(ic, ttl, 0)
-			ic.waiting = append(ic.waiting, icmpDatagram{
+			if ic.enqueue(icmpDatagram{
 				data:      payload,
 				from:      fromName,
 				stamp:     stamp,
 				monoStamp: mono,
 				contStamp: cont,
 				beside:    rest,
-			})
-			o.s.tell(true, false)
-			o.m.streamChanged(o.s.pair.id)
+			}) {
+				o.s.tell(true, false)
+				o.m.streamChanged(o.s.pair.id)
+			}
 		})
 	}
 }
@@ -207,7 +229,7 @@ func (p *Process) icmpOutboundConnect(s *socket, dst []byte) int64 {
 	return 0
 }
 
-func (p *Process) icmpOutboundSend(s *socket, data, dst []byte) int64 {
+func (p *Process) icmpOutboundSend(s *socket, data, dst []byte, connectedSend bool) int64 {
 	ic := s.icmp
 	o, fresh, errno := p.icmpEnsureHost(s)
 	if errno != 0 {
@@ -216,7 +238,7 @@ func (p *Process) icmpOutboundSend(s *socket, data, dst []byte) int64 {
 	sa := hostAddress(dst, ic.six)
 	var serr error
 	if err := o.raw.Control(func(fd uintptr) {
-		if ic.connected && dst == nil {
+		if connectedSend && ic.connected {
 			_, serr = unix.Write(int(fd), data)
 		} else {
 			serr = unix.Sendto(int(fd), data, 0, sa)
