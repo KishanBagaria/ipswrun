@@ -31,7 +31,7 @@ loaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking
 sqlite 3.54.0: 1 row(s) in /Users/emu/guest.sqlite
 ```
 
-The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, an iPhone (`iPhone8,1`+), iPad (`iPad5,1`+), or `iPod9,1` runs iOS, `AppleTV5,3` and `AudioAccessory5,1`/`6,1` (HomePod) run tvOS, `RealityDevice14,1`/`17,1` run visionOS, and `Watch7,1`+ runs watchOS 26+ (from a local `.ipsw` or URL). The same source built for iOS (this needs Xcode, not only its command line tools):
+The `--device` decides the system. A Mac (the default, `Macmini9,1`) runs macOS, an iPhone (`iPhone8,1`+), iPad (`iPad5,1`+), or `iPod9,1` runs iOS, `AppleTV5,3`, `AudioAccessory5,1`/`6,1` (HomePod), and `HomeAccessory17,1`/`17,2` run tvOS, `RealityDevice14,1`/`17,1` run visionOS, and `Watch7,1`+ runs watchOS 26+ (from a local `.ipsw` or URL). The same source built for iOS (this needs Xcode, not only its command line tools):
 
 ```sh
 make -C examples PLATFORM=ios bin/ios/guest

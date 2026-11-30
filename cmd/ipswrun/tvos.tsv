@@ -110,4 +110,6 @@ version	build	url	devices
 26.6.1	23L781	https://updates.cdn-apple.com/2026SummerFCS/fullrestores/142-23175/686B5890-EE38-4DFD-9A0D-6848A994D337/AppleTV5,3_26.6.1_23L781_Restore.ipsw	AppleTV5,3
 27.0	24J361	https://updates.cdn-apple.com/2026SFallFCS/a595a3b2-2c42-470a-9417-a705aaafa05c/AudioAccessory5,1_27.0_24J361_Restore.ipsw	AudioAccessory5,1
 27.2	24K122	https://updates.cdn-apple.com/2026FallFCS/4ee5d3c9-158b-4ad9-95b4-6cfa9ac0f0d4/AudioAccessory5,1_27.2_24K122_Restore.ipsw	AudioAccessory5,1
+27.2	24V526	https://updates.cdn-apple.com/2026FallFCS/ec218b18-4303-46a2-9bb0-95b159169149/HomeAccessory17,1,HomeAccessory17,2_27.2_24V526_Restore.ipsw	HomeAccessory17,1 HomeAccessory17,2
 27.2.1	24K157	https://updates.cdn-apple.com/2026FallFCS/f952d664-d8fd-46e3-894e-64dbdc4c01f3/AudioAccessory5,1_27.2.1_24K157_Restore.ipsw	AudioAccessory5,1
+27.2.1	24V553	https://updates.cdn-apple.com/2026FallFCS/b1145bc0-f8a3-4685-a573-1b1c2ba18142/HomeAccessory17,1,HomeAccessory17,2_27.2.1_24V553_Restore.ipsw	HomeAccessory17,1 HomeAccessory17,2

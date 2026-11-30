@@ -141,7 +141,7 @@ func TestOSOfDevice(t *testing.T) {
 	for device, want := range map[string]string{
 		"Macmini9,1": "", "MacBookPro18,3": "", "VirtualMac2,1": "",
 		"iPhone11,2": iOS, "iPad13,1": iOS, "iPod9,1": iOS,
-		"AppleTV5,3": tvOS, "AppleTV14,1": tvOS, "AudioAccessory5,1": tvOS,
+		"AppleTV5,3": tvOS, "AppleTV14,1": tvOS, "AudioAccessory5,1": tvOS, "HomeAccessory17,1": tvOS,
 		"Watch7,1": watchOS, "RealityDevice14,1": visionOS,
 	} {
 		if got := osOf(device); got != want {
@@ -403,6 +403,11 @@ func TestTVOSBuiltIn(t *testing.T) {
 	got, _, err = selectReleases(hp, nil, "14.2,27.2.1", offline, offline)
 	if err != nil || len(got) != 2 || got[0].Build != "18K60" || got[1].Build != "24K157" || !strings.Contains(got[1].URL, "AudioAccessory5,1") {
 		t.Errorf("14.2,27.2.1 on AudioAccessory5,1: %v (error %v)", got, err)
+	}
+	ha := parseByDevice(tvosText, "HomeAccessory17,1")
+	got, _, err = selectReleases(ha, nil, "27.2.1", offline, offline)
+	if err != nil || len(got) != 1 || got[0].Build != "24V553" {
+		t.Errorf("27.2.1 on HomeAccessory17,1: %v (error %v)", got, err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(tvosText), "\n")[1:] {
 		fields := strings.Split(line, "\t")
