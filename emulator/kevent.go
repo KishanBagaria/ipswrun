@@ -435,6 +435,15 @@ func (p *Process) stale(c kevent) bool {
 func (p *Process) changeSignal(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
 	s := q.signals[key]
+	pullReady := func(w *signalWatch) {
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			if e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata {
+				w.count += e.data
+				return true
+			}
+			return false
+		})
+	}
 	switch {
 	case c.flags&evDelete != 0:
 		delete(q.signals, key)
@@ -450,6 +459,7 @@ func (p *Process) changeSignal(q *kqueue, c kevent) {
 				s.disabled = false
 			} else if c.flags&evDisable != 0 {
 				s.disabled = true
+				pullReady(s)
 			}
 		}
 		s.event = c
@@ -464,13 +474,7 @@ func (p *Process) changeSignal(q *kqueue, c kevent) {
 		}
 	case s != nil && c.flags&evDisable != 0:
 		s.disabled = true
-		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
-			if e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata {
-				s.count += e.data
-				return true
-			}
-			return false
-		})
+		pullReady(s)
 	}
 }
 

@@ -142,6 +142,15 @@ func TestLibdispatchKqueueSignalCoalescing(t *testing.T) {
 	if len(q.ready) != 1 || q.ready[0].data != 3 {
 		t.Fatalf("after disable+signal+enable, ready = %+v, want data=3", q.ready)
 	}
+	// EV_ADD|EV_DISABLE on an existing watch also pulls any undelivered event out of q.ready.
+	p.change(q, []kevent{{ident: sigUSR1, filter: filterSignal, flags: evAdd | evDisable, udata: 0x10}})
+	if len(q.ready) != 0 {
+		t.Fatalf("after EV_ADD|EV_DISABLE, ready = %+v, want empty", q.ready)
+	}
+	p.change(q, []kevent{{ident: sigUSR1, filter: filterSignal, flags: evEnable, udata: 0x10}})
+	if len(q.ready) != 1 || q.ready[0].data != 3 {
+		t.Fatalf("after re-enable following EV_ADD|EV_DISABLE, ready = %+v, want data=3", q.ready)
+	}
 	// Delete clears both registration and ready queue.
 	p.change(q, []kevent{{ident: sigUSR1, filter: filterSignal, flags: evDelete, udata: 0x10}})
 	if len(q.ready) != 0 || p.signalled(sigUSR1) {
