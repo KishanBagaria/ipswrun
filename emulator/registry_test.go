@@ -280,3 +280,37 @@ func TestParseDeviceTree(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDeviceTreePlatformName(t *testing.T) {
+	// Zeroed 32-byte platform-name placeholder on /device-tree is filled from /arm-io's
+	// compatible string ("arm-io,t8120"), NUL-padded to the placeholder's length.
+	dt := dtTestNode{
+		properties: []string{"name", "device-tree\x00", "platform-name", string(make([]byte, 32))},
+		children: []dtTestNode{
+			{properties: []string{"name", "arm-io\x00", "compatible", "arm-io,t8120\x00"}},
+		},
+	}
+	tree, err := parseDeviceTree(dt.flatten())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := property(tree.properties, "platform-name")
+	want := make([]byte, 32)
+	copy(want, "t8120")
+	if !ok || !bytes.Equal(got, want) {
+		t.Fatalf("platform-name = %q (ok=%v), want %q", got, ok, want)
+	}
+
+	// Without a platform-name placeholder, none is synthesized.
+	noPlaceholder := dtTestNode{
+		properties: []string{"name", "device-tree\x00"},
+		children:   []dtTestNode{{properties: []string{"name", "arm-io\x00", "compatible", "arm-io,t8120\x00"}}},
+	}
+	tree2, err := parseDeviceTree(noPlaceholder.flatten())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := property(tree2.properties, "platform-name"); ok {
+		t.Errorf("synthesized platform-name without placeholder")
+	}
+}

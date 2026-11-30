@@ -29,16 +29,17 @@ const (
 	loadFilesetEntry   = 0x80000035 // LC_FILESET_ENTRY
 	machHeader64       = 0xFEEDFACF
 	machFileset        = 0xC // MH_FILESET
-	maxProfiles        = 4096
-	maxProfileRecord   = 8192
-	maxCollectionStart = 64
-	fewestProfiles     = 2
-	recordHead         = 8 // of a record: its name's place and what else is not a node
+	maxProfiles             = 4096
+	maxProfileRecord        = 8192
+	maxCollectionStart      = 64
+	maxLargeCollectionStart = 8192
+	fewestProfiles          = 2
+	recordHead              = 8 // of a record: its name's place and what else is not a node
 )
 
 // profilesReading names what kernelProfiles makes of a kernelcache, for keeping it between
 // runs: a change to how the names are read is a change to the number here.
-const profilesReading = "sandbox profile names, 1"
+const profilesReading = "sandbox profile names, 2"
 
 var errNoProfiles = errors.New("no collection of sandbox profiles was found in the kernelcache")
 
@@ -111,15 +112,27 @@ func sandboxExtensionRange(kc []byte) (from, to int) {
 // collectionsAt is the names of the profiles of a collection that begins at the start of c, as
 // each way of reading what is there as one gives them: none if it is not one. Every profile's
 // record must lead to a name, and no two to the same.
+//
+// macOS builtin collections have small pre-profile tables (start <= 64); iOS builtin collections
+// carry larger regex, variable, state and entitlement tables before the profile records (e.g.
+// start = 504 on iOS 14.0, start = 730 on iOS 27.2.1), where byte 4 is the per-profile operation
+// count so each record is head + 2*c[4] bytes for a small record header (4..8 bytes across releases).
 func collectionsAt(c []byte) [][]string {
 	var found [][]string
 	nodes := int(le.Uint16(c[2:]))
+	if nodes == 0 {
+		return nil
+	}
+	sbOps := int(c[4])
 	for field := 4; field < 20; field += 2 { // which of the numbers after is how many profiles
 		count := int(le.Uint16(c[field:]))
 		if count < fewestProfiles || count > maxProfiles {
 			continue
 		}
 		for start := field + 2; start <= maxCollectionStart; start += 2 { // where the records begin
+			if start+count*4+nodes*8 >= len(c) {
+				break
+			}
 			for record := 4; record <= maxProfileRecord; record += 2 { // how long each is
 				strings := (start + count*record + nodes*8 + 7) &^ 7
 				if strings >= len(c) {
@@ -130,18 +143,44 @@ func collectionsAt(c []byte) [][]string {
 				}
 			}
 		}
+		if sbOps >= 16 {
+			minRecord := 2 + 2*sbOps
+			for start := maxCollectionStart + 2; start <= maxLargeCollectionStart; start += 2 {
+				if start+count*minRecord+nodes*8 >= len(c) {
+					break
+				}
+				if int(le.Uint16(c[start+recordHead:])) >= nodes {
+					continue
+				}
+				for head := 2; head <= 16; head += 2 {
+					record := head + 2*sbOps
+					strings := (start + count*record + nodes*8 + 7) &^ 7
+					if strings >= len(c) {
+						break
+					}
+					if names := profileNames(c, start, record, count, nodes, strings); names != nil {
+						found = append(found, names)
+					}
+				}
+			}
+		}
 	}
 	return found
 }
 
 func profileNames(c []byte, start, record, count, nodes, strings int) []string {
-	var names []string
+	// Reject non-collections quickly by checking the first profile's name before scanning all records.
+	at0 := strings + 8*int(le.Uint16(c[start:]))
+	if at0+3 > len(c) {
+		return nil
+	}
+	l0 := int(le.Uint16(c[at0:]))
+	if l0 < 2 || at0+2+l0 > len(c) || c[at0+2+l0-1] != 0 {
+		return nil
+	}
+	names := make([]string, 0, count)
+	seen := make(map[string]struct{}, count)
 	for i := range count {
-		for at := start + i*record + recordHead; at < start+(i+1)*record; at += 2 {
-			if int(le.Uint16(c[at:])) >= nodes {
-				return nil
-			}
-		}
 		at := strings + 8*int(le.Uint16(c[start+i*record:]))
 		if at+3 > len(c) {
 			return nil
@@ -156,10 +195,17 @@ func profileNames(c []byte, start, record, count, nodes, strings int) []string {
 				return nil
 			}
 		}
-		if slices.Contains(names, string(name)) {
+		s := string(name)
+		if _, dup := seen[s]; dup {
 			return nil
 		}
-		names = append(names, string(name))
+		seen[s] = struct{}{}
+		for p := start + i*record + recordHead; p < start+(i+1)*record; p += 2 {
+			if int(le.Uint16(c[p:])) >= nodes {
+				return nil
+			}
+		}
+		names = append(names, s)
 	}
 	return names
 }

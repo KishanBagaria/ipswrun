@@ -38,3 +38,78 @@ func TestProcRecords(t *testing.T) {
 		t.Errorf("a long name: %q", long[243:243+17])
 	}
 }
+
+func TestDurationTicksAndTaskInfo(t *testing.T) {
+	// 125 ns = 3 ticks at 24 MHz (125/3 ns per tick), matching clock.ticks().
+	if got := durationTicks(125 * time.Nanosecond); got != 3 {
+		t.Errorf("durationTicks(125ns) = %d, want 3", got)
+	}
+	if got := durationTicks(-time.Second); got != 0 {
+		t.Errorf("durationTicks(-1s) = %d, want 0", got)
+	}
+	if got := durationTicks(time.Second); got != 24_000_000 {
+		t.Errorf("durationTicks(1s) = %d, want 24000000", got)
+	}
+	p := newProcess(t)
+	p.usage.user = 50 * time.Millisecond
+	p.usage.system = 10 * time.Millisecond
+	ti := p.taskInfo()
+	if len(ti) != 96 {
+		t.Fatalf("len(taskInfo) = %d, want 96", len(ti))
+	}
+	if got := le.Uint64(ti[16:]); got != durationTicks(50*time.Millisecond) {
+		t.Errorf("pti_total_user = %d, want %d ticks", got, durationTicks(50*time.Millisecond))
+	}
+	if got := le.Uint64(ti[24:]); got != durationTicks(10*time.Millisecond) {
+		t.Errorf("pti_total_system = %d, want %d ticks", got, durationTicks(10*time.Millisecond))
+	}
+	if got := le.Uint32(ti[84:]); got < 1 {
+		t.Errorf("pti_threadnum = %d, want >= 1", got)
+	}
+}
+
+func TestVnodeCloseAndModify(t *testing.T) {
+	p := newProcess(t)
+	p.m.vnodeWatched = true
+	q := p.kqueue(0)
+	q.vnodes = map[pipeWatch]*vnodeSource{}
+
+	// 1. Enabled EV_VANISHED watch delivers EV_VANISHED|EV_ONESHOT and clears stale ready event.
+	k1 := pipeWatch{filterVnode, 7, 0x111}
+	q.vnodes[k1] = &vnodeSource{
+		event: kevent{ident: 7, filter: filterVnode, flags: evAdd | evEnable | evDispatch | evVanished, fflags: noteWrite, udata: 0x111},
+		watch: &vnodeWatch{ident: 7, want: noteWrite},
+	}
+	q.ready = append(q.ready, kevent{ident: 7, filter: filterVnode, fflags: noteWrite, udata: 0x111})
+	p.vnodeClosed(7)
+	if len(q.vnodes) != 0 {
+		t.Fatalf("watch not removed on close: %v", q.vnodes)
+	}
+	if len(q.ready) != 1 || q.ready[0].flags&evVanished == 0 || q.ready[0].flags&evOneshot == 0 || q.ready[0].fflags != 0 {
+		t.Fatalf("unexpected ready after close of enabled EV_VANISHED watch: %+v", q.ready)
+	}
+
+	// 2. Disabled EV_VANISHED watch is silently removed without delivering EV_VANISHED.
+	q.ready = nil
+	k2 := pipeWatch{filterVnode, 8, 0x222}
+	q.vnodes[k2] = &vnodeSource{
+		event: kevent{ident: 8, filter: filterVnode, flags: evAdd | evDisable | evDispatch | evVanished, fflags: noteWrite, udata: 0x222},
+		watch: &vnodeWatch{ident: 8, want: noteWrite},
+	}
+	p.vnodeClosed(8)
+	if len(q.vnodes) != 0 || len(q.ready) != 0 {
+		t.Fatalf("disabled watch close should deliver nothing: vnodes=%d ready=%+v", len(q.vnodes), q.ready)
+	}
+
+	// 3. Modifying or deleting an unwatched vnode records ENOENT in q.errors when EV_RECEIPT is
+	// set, and is silently ignored without EV_RECEIPT (as libdispatch sends on workq return after
+	// EV_VANISHED).
+	p.changeVnode(q, kevent{ident: 8, filter: filterVnode, flags: evDelete | evDispatch, udata: 0x222})
+	if len(q.errors) != 0 {
+		t.Fatalf("missing watch without EV_RECEIPT recorded errors: %+v", q.errors)
+	}
+	p.changeVnode(q, kevent{ident: 8, filter: filterVnode, flags: evDelete | evReceipt, udata: 0x222})
+	if len(q.errors) != 1 || q.errors[0].flags&evError == 0 || q.errors[0].data != eNOENT {
+		t.Fatalf("missing watch error = %+v, want EV_ERROR ENOENT", q.errors)
+	}
+}

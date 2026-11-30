@@ -61,6 +61,7 @@ func (*ioEntry) released() {}
 func parseDeviceTree(data []byte) (*ioEntry, error) {
 	bad := errors.New("the device tree is cut short")
 	at := 0
+	var platformNameLen int
 	var node func(depth int) (*ioEntry, error)
 	node = func(depth int) (*ioEntry, error) {
 		if at+8 > len(data) || depth > 64 {
@@ -90,6 +91,9 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 			}
 			// To be filled in by the boot loader, or holding the place of what it fills in.
 			if word>>31 != 0 || len(value) > 0 && !slices.ContainsFunc(value, func(b byte) bool { return b != 0 }) {
+				if depth == 0 && name == "platform-name" && word>>31 == 0 {
+					platformNameLen = length
+				}
 				continue
 			}
 			e.properties = append(e.properties, ioProperty{name, value})
@@ -110,6 +114,23 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 	}
 	if at > len(data) {
 		return nil, bad
+	}
+	// The boot loader fills /device-tree's platform-name (32 NUL-padded bytes, e.g. "t6031\0..."
+	// measured on Mac15,9) from the SoC, which the device tree itself names in /arm-io's compatible
+	// string ("arm-io,t6031", "arm-io,t8120", "arm-io,t8103").
+	if platformNameLen > 0 {
+		if _, exists := property(tree.properties, "platform-name"); !exists {
+			if i := slices.IndexFunc(tree.children, func(c *ioEntry) bool { return c.name == "arm-io" }); i >= 0 {
+				if compat, ok := property(tree.children[i].properties, "compatible"); ok {
+					first, _, _ := strings.Cut(string(compat), "\x00")
+					if plat, ok := strings.CutPrefix(first, "arm-io,"); ok && plat != "" && len(plat) < platformNameLen {
+						buf := make([]byte, platformNameLen)
+						copy(buf, plat)
+						tree.properties = append(tree.properties, ioProperty{"platform-name", buf})
+					}
+				}
+			}
+		}
 	}
 	return tree, nil
 }

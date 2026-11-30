@@ -1199,12 +1199,15 @@ var (
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
 // process, even one that is not there: allowed, with a result of 0, for the filter types the
-// guests use (none, 5, 6, 0x1c, 0x41). A path (type 1) that is not there has a result of 2,
+// guests use (none, 5, 6, 0x1c, 0x22, 0x41). A path (type 1) that is not there has a result of 2,
 // which sandbox_check reports as denied even where there is no sandbox. A descriptor (type 0xf0)
-// is EBADF, and the result left as it was, if it is not open. Filter types not measured stop.
+// is EBADF, and the result left as it was, if it is not open. Filter type 0x22 (measured on macOS
+// 27.2.1 with flags 0 and 1) allows any operation with a non-null argument, allows a null
+// operation regardless of argument, and returns EINVAL when an operation is named with a null
+// argument. Filter types not measured stop.
 func (p *Process) sandboxCheck(a []uint64) int64 {
 	w := p.read(a[2], 48)
-	pid, kind, arg, flags := le.Uint64(w[8:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:])
+	pid, op, kind, arg, flags := le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:])
 	result := uint64(0)
 	switch {
 	case kind == 0xf0 && p.fds[arg&0xFFFFFFFF] == nil:
@@ -1213,19 +1216,23 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		if p.doAccess(p.cstr(arg)) != 0 {
 			result = 2
 		}
-	case kind == 0 && le.Uint64(w[16:]) != 0:
+	case kind == 0 && op != 0:
 		// An operation by its name, of anything: no process here is confined, and a Mac's kernel
 		// allows one that is not confined every operation it has (measured of those named
 		// in sandboxOperations, four of them with and without the flag not to report), and says of a name it has no
 		// operation for that it is no argument (EINVAL). Its list of names is the sandbox
 		// extension's and in no source, so any other name stops.
-		switch name := p.cstr(le.Uint64(w[16:])); {
+		switch name := p.cstr(op); {
 		case slices.Contains(sandboxOperations, name):
 		case slices.Contains(sandboxNotOperations, name):
 			return -eINVAL
 		default:
 			p.unimplemented("sandbox check of the operation "+name+", which was not measured to be one", a)
 			return -eNOSYS
+		}
+	case kind == 0x22:
+		if op != 0 && (arg == 0 || slices.Contains(sandboxNotOperations, p.cstr(op))) {
+			return -eINVAL
 		}
 	case kind == 0, kind == 5, kind == 6, kind == 0x1c, kind == 0x41, kind == 0xf0:
 	default:
@@ -1369,6 +1376,8 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		return p.procSetControl(uint32(a[1]), flavor, buf, size, a)
 	case 8:
 		return p.procDirtyControl(uint32(a[1]), flavor, a[3], a)
+	case 9: // PROC_INFO_CALL_PIDRUSAGE (proc_pid_rusage)
+		return p.pidRusage(uint32(a[1]), flavor, buf, a)
 	default:
 		p.unimplemented(fmt.Sprintf("proc_info call %d, flavor %d", callnum, flavor), a)
 		return -eNOSYS
@@ -1401,9 +1410,19 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	}
 	{ // a flavour with too little room for it falls to the stop below, but for those measured
 		switch r := about.record(); {
+		case flavor == pidTaskAllInfo && size < 232:
+			return -eNOMEM
+		case flavor == pidTaskAllInfo:
+			p.write(buf, append(r.bsdInfo(), about.taskInfo()...))
+			return 232
 		case flavor == pidBSDInfo && size >= 136:
 			p.write(buf, r.bsdInfo())
 			return 136
+		case flavor == pidTaskInfo && size < 96:
+			return -eNOMEM
+		case flavor == pidTaskInfo:
+			p.write(buf, about.taskInfo())
+			return 96
 		case flavor == pidShortBSDInfo && size >= 64:
 			p.write(buf, r.shortInfo(r.infoFlags()))
 			return 64
@@ -1432,7 +1451,9 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 // The flavours of proc_pidinfo that are answered.
 const (
 	pidListFDs       = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
+	pidTaskAllInfo   = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
 	pidBSDInfo       = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
+	pidTaskInfo      = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
 	pidPathInfo      = 11 // PROC_PIDPATHINFO: where its program is
 	pidShortBSDInfo  = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
 	pidUniqueInfo    = 17 // PROC_PIDUNIQIDENTIFIERINFO
@@ -1522,7 +1543,7 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		}
 		p.write(buf, info)
 		return 56
-	case (flavor == pidBSDInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs) && p.uid != 0:
+	case (flavor == pidTaskAllInfo || flavor == pidBSDInfo || flavor == pidTaskInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs) && p.uid != 0:
 		return -ePERM
 	case flavor == pidBSDInfo && size >= 136:
 		p.write(buf, full())
@@ -1594,7 +1615,7 @@ var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
-	{6, 25}: "hw.activecpu", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
+	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }
 
 func sysSysctl(p *Process, a []uint64) int64 {
@@ -1741,6 +1762,8 @@ var sysctlFormats = map[string]struct {
 	"hw.physicalcpu":                   {0x81e00002, "I"},
 	"hw.physicalcpu_max":               {0x81e00002, "I"},
 	"hw.physmem":                       {0x84e00002, "IU"},
+	"hw.product":                       {0x84e00003, "A"},
+	"hw.target":                        {0x84e00003, "A"},
 	"hw.targettype":                    {0x81e00003, "A"},
 	"kern.argmax":                      {0x81e00002, "I"},
 	"kern.hostid":                      {0xc1e00002, "I"},
@@ -1879,7 +1902,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.memsize": n(guestMemory), "hw.physmem": n(guestMemory), "hw.byteorder": n(1234), "hw.cputype": n(cpuARM64),
 			"hw.cpusubtype": n(cpuSubtypeARM64E), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(1), "hw.perflevel0.physicalcpu": n(1),
-			"hw.perflevel0.logicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"),
+			"hw.perflevel0.logicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
@@ -1891,15 +1914,17 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
 			"vm.vm_page_free_target": n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
 		}
-		// The board, as the restore image's build manifest names it (J274AP), less its suffix.
+		// The board, as the restore image's build manifest names it (J274AP), and less its suffix.
 		board := os("board", "")
 		if board != "" {
+			p.sysctls["hw.target"] = board
 			p.sysctls["hw.targettype"] = strings.TrimSuffix(board, "AP")
 		}
 		if p.cache.Platform == dyldcache.IOS {
 			// An iPhone names its product where a Mac says arm64, and its board where a Mac
-			// names its product.
-			p.sysctls["hw.machine"], p.sysctls["hw.model"] = os("model", "iPhone"), board
+			// names its product; hw.product is always the product identifier on both platforms.
+			product := os("model", "iPhone")
+			p.sysctls["hw.machine"], p.sysctls["hw.model"], p.sysctls["hw.product"] = product, board, product
 			p.sysctls["kern.osvariant_status"] = n(osVariantIOS)
 		} else {
 			// The limits of System V's shared memory and semaphores, which only a Mac's kernel

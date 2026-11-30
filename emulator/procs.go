@@ -354,3 +354,102 @@ func (p *Process) listPIDs(kind, of uint32, buffer, size uint64, a []uint64) int
 	p.write(buffer, found)
 	return int64(len(found))
 }
+
+// durationTicks converts a duration to 24 MHz mach_absolute_time ticks (timebase 125/3 ns/tick).
+func durationTicks(d time.Duration) uint64 { return uint64(max(d, 0)) * 3 / 125 }
+
+// taskInfo returns struct proc_taskinfo (96 bytes), as measured on macOS 27.2.1.
+// pti_total_user, pti_total_system, pti_threads_user and pti_threads_system are in
+// mach_absolute_time ticks (same units as rusage_info_t ri_user_time/ri_system_time).
+func (p *Process) taskInfo() []byte {
+	var vsize uint64
+	for _, r := range p.regions {
+		vsize += r.end - r.start
+	}
+	rsize := uint64(len(p.mapped)) * pageSize
+	u := p.used()
+	userTicks, sysTicks := durationTicks(u.user), durationTicks(u.system)
+	var nThreads, nRunning int32
+	for _, t := range p.threads {
+		if t.state != dead {
+			nThreads++
+			if t.state == runnable {
+				nRunning++
+			}
+		}
+	}
+	b := make([]byte, 96)
+	le.PutUint64(b[0:], vsize)
+	le.PutUint64(b[8:], rsize)
+	le.PutUint64(b[16:], userTicks)
+	le.PutUint64(b[24:], sysTicks)
+	le.PutUint64(b[32:], userTicks)
+	le.PutUint64(b[40:], sysTicks)
+	le.PutUint32(b[48:], 1) // POLICY_TIMESHARE
+	le.PutUint32(b[52:], uint32(u.minor+u.major))
+	le.PutUint32(b[56:], uint32(u.major))
+	le.PutUint32(b[80:], uint32(u.waits))
+	le.PutUint32(b[84:], uint32(nThreads))
+	le.PutUint32(b[88:], uint32(nRunning))
+	le.PutUint32(b[92:], 31) // BASEPRI_DEFAULT
+	return b
+}
+
+// rusageInfoSizes are sizeof(struct rusage_info_v0..v6) as measured on macOS 27.2.1.
+var rusageInfoSizes = [...]int{96, 144, 160, 232, 296, 304, 464}
+
+// pidRusage implements PROC_INFO_CALL_PIDRUSAGE (call 9, proc_pid_rusage) for RUSAGE_INFO_V0..V6,
+// as measured on macOS 27.2.1.
+func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
+	if flavor >= uint64(len(rusageInfoSizes)) {
+		return -eINVAL
+	}
+	if pid == 0 {
+		if p.mustBe != nil {
+			p.unimplemented("proc_info_extended_id of the kernel, pid 0", a)
+			return -eNOSYS
+		}
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented(fmt.Sprintf("proc_pid_rusage of pid 0 as root, flavor %d", flavor), a)
+		return -eNOSYS
+	}
+	if pid == launchdPID {
+		if p.mustBe.another(launchdLineage) {
+			return -eSRCH
+		}
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented(fmt.Sprintf("proc_pid_rusage of launchd as root, flavor %d", flavor), a)
+		return -eNOSYS
+	}
+	about := p.m.process(pid)
+	if about == nil {
+		about = p.m.ended(pid) // macOS 27.2.1 answers proc_pid_rusage for a zombie child
+	}
+	if about == nil || p.mustBe.another(about.lineage) {
+		return -eSRCH
+	}
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
+	if buf == 0 {
+		return -eFAULT
+	}
+	u := about.used()
+	rsize := uint64(len(about.mapped)) * pageSize
+	full := make([]byte, rusageInfoSizes[6])
+	copy(full[0:16], about.uuid[:])
+	le.PutUint64(full[16:], durationTicks(u.user))
+	le.PutUint64(full[24:], durationTicks(u.system))
+	le.PutUint64(full[48:], u.major)
+	le.PutUint64(full[64:], rsize)
+	le.PutUint64(full[72:], rsize)
+	le.PutUint64(full[80:], durationTicks(about.began.Sub(p.m.clock.boot)))
+	le.PutUint64(full[240:], u.most) // ri_lifetime_max_phys_footprint (V4+)
+	le.PutUint64(full[280:], u.most) // ri_interval_max_phys_footprint (V4+)
+	p.write(buf, full[:rusageInfoSizes[flavor]])
+	return 0
+}

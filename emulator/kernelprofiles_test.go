@@ -57,6 +57,34 @@ func TestKernelProfiles(t *testing.T) {
 		t.Errorf("a collection that names a profile twice: %v", got)
 	}
 
+	// An iOS-shaped builtin collection with large pre-profile tables (start > 64) followed by an
+	// autobox collection: the first (builtin) collection is taken.
+	iosNames := []string{"baseline", "afcd", "ftp-proxy-embedded", "com.apple.networkserviceproxy", "wifiFirmwareLoader"}
+	iosHeader, iosOps := 730, 204
+	iosRecord, iosNodes := 8+2*iosOps, 40862
+	iosCol := make([]byte, iosHeader+len(iosNames)*iosRecord+iosNodes*8)
+	le.PutUint16(iosCol[0:], collectionMagic)
+	le.PutUint16(iosCol[2:], uint16(iosNodes))
+	iosCol[4] = byte(iosOps)
+	le.PutUint16(iosCol[10:], uint16(len(iosNames)))
+	for len(iosCol)%8 != 0 {
+		iosCol = append(iosCol, 0)
+	}
+	pool := len(iosCol)
+	for i, name := range slices.Backward(iosNames) {
+		for len(iosCol)%8 != 0 {
+			iosCol = append(iosCol, 0)
+		}
+		le.PutUint16(iosCol[iosHeader+i*iosRecord:], uint16((len(iosCol)-pool)/8))
+		iosCol = le.AppendUint16(iosCol, uint16(len(name)+1))
+		iosCol = append(append(iosCol, name...), 0)
+	}
+	iosCol = append(iosCol, make([]byte, 64)...)
+	autobox := collection([]string{"AAUIViewService", "coredatad", "ZhuGeService"}, 24, 416, 128)
+	if got, err := kernelProfiles(append(iosCol, autobox...)); err != nil || !slices.Equal(got, iosNames) {
+		t.Errorf("iOS-shaped collection with large pre-profile tables: %v, %v", got, err)
+	}
+
 	// A Mac's own kernelcache, unpacked (ipsw kernel dec), where there is one to read: the 14
 	// names its kernel was measured to have on macOS 27.2.1.
 	path := os.Getenv("IPSWRUN_KERNELCACHE")

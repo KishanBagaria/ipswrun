@@ -173,31 +173,56 @@ func (p *Process) vnodeClosed(n uint64) {
 		}
 	}
 	for _, q := range p.kqueues {
-		for key := range q.vnodes {
-			if key.ident == n && !p.exited {
-				p.unimplemented("a descriptor closed while a kqueue of libdispatch's watches its file for changes (EVFILT_VNODE): what the kqueue is told then was not measured", nil)
-				delete(q.vnodes, key)
+		keys := slices.SortedFunc(maps.Keys(q.vnodes), func(a, b pipeWatch) int {
+			return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
+		})
+		for _, key := range keys {
+			if key.ident != n {
+				continue
+			}
+			s := q.vnodes[key]
+			delete(q.vnodes, key)
+			q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+				return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
+			})
+			if !p.exited && s.event.flags&evVanished != 0 && s.event.flags&evDisable == 0 {
+				// As measured on macOS 27.2.1 (EV_DISPATCH2|EV_VANISHED): closing the watched
+				// descriptor while enabled delivers EV_VANISHED|EV_ONESHOT with fflags=0, data=0;
+				// a disabled watch is silently removed without delivering EV_VANISHED.
+				ev := s.event
+				ev.flags = (ev.flags &^ (evAdd | evEnable | evClear)) | evVanished | evOneshot
+				ev.fflags, ev.data = 0, 0
+				q.ready = append(q.ready, ev)
 			}
 		}
 	}
 }
 
 // changeVnode takes a change to a watch of a file in a kqueue of the work queue's or a
-// workloop's, where libdispatch keeps the watches of its sources: it is the same watch as in a
-// kqueue with a descriptor, whose answers to a change that cannot be made were not measured here.
+// workloop's, where libdispatch keeps the watches of its sources: errors on EV_ADD (EBADF,
+// EINVAL) and missing watches (ENOENT) are reported in q.errors as measured on macOS 27.2.1.
 func (p *Process) changeVnode(q *kqueue, c kevent) {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	s := q.vnodes[key]
 	switch {
 	case s != nil && c.flags&evDelete != 0:
 		delete(q.vnodes, key)
-	case s == nil && c.flags&(evDelete|evAdd) != evAdd:
-		p.unimplemented("a change to a watch of a file's changes (EVFILT_VNODE) that a kqueue of libdispatch's does not have", nil)
+	case s == nil && c.flags&evAdd == 0:
+		// Callers requesting a receipt (EV_RECEIPT) receive EV_ERROR with ENOENT; workqueue
+		// thread return (WQOPS_THREAD_WORKLOOP_RETURN) cleans up vanished sources with EV_DELETE
+		// without EV_RECEIPT and expects no refused-change error.
+		if c.flags&evReceipt != 0 {
+			refused := c
+			refused.flags, refused.data = c.flags|evError, eNOENT
+			q.errors = append(q.errors, refused)
+		}
 	case s == nil:
 		w, errno := p.watchVnode(c)
 		if errno != 0 {
 			if errno != -eNOSYS {
-				p.unimplemented(fmt.Sprintf("a watch of a file's changes (EVFILT_VNODE) that a kqueue of libdispatch's is refused (errno %d)", -errno), nil)
+				refused := c
+				refused.flags, refused.data = c.flags|evError, -errno
+				q.errors = append(q.errors, refused)
 			}
 			return
 		}
