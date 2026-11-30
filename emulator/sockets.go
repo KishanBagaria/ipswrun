@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"slices"
 	"syscall"
 	"time"
@@ -70,6 +71,7 @@ type socket struct {
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
 	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
+	icmp     *icmp        // of an unprivileged ICMP/ICMPv6 datagram socket (see icmp.go)
 	dns      *dnsConn     // virtual /var/run/mDNSResponder server end under --network (see dns.go)
 	defunct  bool         // SO_DEFUNCTOK was set
 	// told is how often something has happened that a kqueue watching for what is new is
@@ -298,6 +300,10 @@ func (p *Process) socketClosed(f *fd) {
 		p.udpClosed(s)
 		return
 	}
+	if s.icmp != nil {
+		p.icmpClosed(s)
+		return
+	}
 	if s.tcp != nil {
 		p.tcpClosed(s, f.flags&flagNonblock == 0)
 		return
@@ -339,6 +345,9 @@ func (p *Process) socketReceiveInto(f *fd, op *pipeOp) int64 {
 	}
 	if f.sock.udp != nil {
 		return p.udpReceive(f, op)
+	}
+	if f.sock.icmp != nil {
+		return p.icmpReceive(f, op)
 	}
 	if f.sock.tcp != nil {
 		return p.tcpReceive(f, op)
@@ -393,6 +402,9 @@ func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.sock
 	if s.udp != nil {
 		return p.udpTryReceive(op)
+	}
+	if s.icmp != nil {
+		return p.icmpTryReceive(op)
 	}
 	if p.controlStops(s, "a receive that waited", nil) {
 		return -eNOSYS, true
@@ -458,6 +470,8 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 		return p.controlSend(f, data, flags)
 	case f.sock.udp != nil:
 		return p.udpSend(f, data, flags, 0, 0, nil)
+	case f.sock.icmp != nil:
+		return p.icmpSend(f, data, flags, 0, 0, nil)
 	case f.sock.tcp != nil:
 		return p.tcpSend(f, data, flags, written)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
@@ -528,7 +542,7 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 // part of what is sent goes in only where there is room for the least a socket takes.
 func (p *Process) trySend(op *pipeOp) (int64, bool) {
 	s := op.f.sock
-	if p.udpStops(s, "a send that waited", nil) || p.controlStops(s, "a send that waited", nil) {
+	if p.udpStops(s, "a send that waited", nil) || p.icmpStops(s, "a send that waited", nil) || p.controlStops(s, "a send that waited", nil) {
 		return -eNOSYS, true
 	}
 	if s.tcp != nil {
@@ -577,6 +591,9 @@ func (s *socket) ready(sending bool) bool {
 	if s.udp != nil { // it can always be sent from, as measured of select, and received from when something waits
 		return sending || len(s.udp.waiting) > 0 || s.udp.failed != 0 || s.cantReceive
 	}
+	if s.icmp != nil {
+		return sending || len(s.icmp.waiting) > 0 || s.icmp.failed != 0 || s.cantReceive
+	}
 	if s.control != nil { // as poll has it
 		return sending == (s.control.unit != 0) || !sending && len(s.control.answers) > 0
 	}
@@ -624,6 +641,22 @@ func (s *socket) polled(events uint16) uint16 {
 		}
 		return answer
 	}
+	if s.icmp != nil {
+		if events&0x1E00 != 0 {
+			return pollInvalid
+		}
+		if s.cantSend {
+			return pollHangup
+		}
+		if s.cantReceive {
+			return events&(pollIn|pollRdNorm) | pollHangup
+		}
+		answer := events & pollWriting
+		if len(s.icmp.waiting) > 0 || s.icmp.failed != 0 {
+			answer |= events & (pollIn | pollRdNorm)
+		}
+		return answer
+	}
 	if s.tcp != nil {
 		return s.tcpPolled(events)
 	}
@@ -659,6 +692,9 @@ func (p *Process) socketStat(f *fd) []byte {
 	}
 	if s.udp != nil {
 		return p.udpStat(s.udp)
+	}
+	if s.icmp != nil {
+		return p.icmpStat(s.icmp)
 	}
 	if s.tcp != nil {
 		return p.tcpStat(f)
@@ -711,6 +747,8 @@ func sysSendto(p *Process, a []uint64) int64 {
 	switch {
 	case a[4] != 0 && f.sock.udp != nil:
 		return p.udpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])), nil)
+	case a[4] != 0 && f.sock.icmp != nil:
+		return p.icmpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])), nil)
 	case a[4] == 0:
 	case f.sock.tcp == nil:
 		p.unimplemented("sendto with an address, on a stream socket", a)
@@ -736,7 +774,7 @@ func sysRecvfrom(p *Process, a []uint64) int64 {
 	if f.sock.datagram != nil {
 		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 	}
-	if f.sock.tcp != nil || f.sock.udp != nil {
+	if f.sock.tcp != nil || f.sock.udp != nil || f.sock.icmp != nil {
 		return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 	}
 	if a[4] != 0 {
@@ -763,6 +801,8 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		return -eINVAL
 	case s.udp != nil: // connected to nobody, whichever way: as measured
 		return -eNOTCONN
+	case s.icmp != nil:
+		return p.icmpShutdown(s, a)
 	case p.controlStops(s, "shutdown", a):
 		return -eNOSYS
 	case s.tcp != nil:
@@ -840,6 +880,23 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 			return -eNOSYS
 		}
 		room := min(int(p.u32(a[4])), len(said)) // how much room there is is read first: EFAULT of nowhere, as measured
+		if errno != 0 {
+			return errno
+		}
+		if a[3] == 0 {
+			room = 0
+		}
+		p.write(a[3], said[:room])
+		p.write(a[4], le32(uint32(room)))
+		return 0
+	}
+	if f.sock.icmp != nil {
+		said, errno, measured := p.icmpOption(f, a)
+		if !measured {
+			p.icmpStops(f.sock, fmt.Sprintf("getsockopt level %d option %#x", a[1], a[2]), a)
+			return -eNOSYS
+		}
+		room := min(int(p.u32(a[4])), len(said))
 		if errno != 0 {
 			return errno
 		}
@@ -950,6 +1007,8 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		return 0
 	case f.sock.udp != nil:
 		return p.udpSetsockopt(f, a)
+	case f.sock.icmp != nil:
+		return p.icmpSetsockopt(f, a)
 	case p.controlStops(f.sock, "setsockopt", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:
@@ -1051,6 +1110,9 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 	if f.sock.udp != nil {
 		return p.socketName(a, f.sock.udp.name())
 	}
+	if f.sock.icmp != nil {
+		return p.socketName(a, f.sock.icmp.name())
+	}
 	if t := f.sock.tcp; t != nil && t.local != nil { // as the host says it, of one that has tried to connect beyond the machine
 		return p.socketName(a, t.local)
 	}
@@ -1075,6 +1137,10 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 		}
 		return p.socketName(a, f.sock.udp.address(f.sock.udp.far, false, f.sock.udp.farOlder))
 	case f.sock.udp != nil: // as measured
+		return -eNOTCONN
+	case f.sock.icmp != nil && f.sock.icmp.connected:
+		return p.socketName(a, f.sock.icmp.distant)
+	case f.sock.icmp != nil:
 		return -eNOTCONN
 	case f.sock.tcp != nil:
 		return p.tcpPeer(f.sock, a)

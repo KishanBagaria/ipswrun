@@ -77,6 +77,16 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 			data = append(data, p.read(part.addr, part.size)...)
 		}
 		return p.udpSend(f, data, a[2], h.name, uint64(h.nameSize), beside)
+	case f.sock.icmp != nil:
+		var beside []byte
+		if h.beside != 0 && h.room != 0 {
+			beside = p.read(h.beside, uint64(h.room))
+		}
+		var data []byte
+		for _, part := range p.stretches(h) {
+			data = append(data, p.read(part.addr, part.size)...)
+		}
+		return p.icmpSend(f, data, a[2], h.name, uint64(h.nameSize), beside)
 	case p.controlStops(f.sock, "sendmsg", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:

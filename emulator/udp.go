@@ -85,8 +85,7 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 	switch {
 	case protocol == 0 || protocol == 17:
 	case protocol == 1 && !six, protocol == 58 && six:
-		p.unimplemented("a datagram socket of the Internet for ICMP", a)
-		return -eNOSYS
+		return p.icmpSocket(six, a)
 	case containsU64(wrong, protocol):
 		return -ePROTOTYPE
 	default: // every other of some eighty that were asked, among them -1, 256 and 65553

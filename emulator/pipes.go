@@ -519,6 +519,9 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	if f.kind == socketFD && f.sock.udp != nil {
 		return p.udpIoctl(f, a)
 	}
+	if f.kind == socketFD && f.sock.icmp != nil {
+		return p.icmpIoctl(f, a)
+	}
 	if f.kind == socketFD && f.sock.tcp != nil {
 		return p.tcpIoctl(f, a)
 	}
@@ -874,6 +877,8 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		return f.sock.control.filtered(filter)
 	case f.kind == socketFD && f.sock.udp != nil:
 		return f.sock.udpFiltered(filter)
+	case f.kind == socketFD && f.sock.icmp != nil:
+		return f.sock.icmpFiltered(filter)
 	case f.kind == socketFD && f.sock.tcp != nil:
 		return f.sock.tcpFiltered(filter, least)
 	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source
@@ -929,7 +934,7 @@ func (p *Process) told(f *fd, filter int16) uint64 {
 	case stdioFD:
 		return p.m.stdinChanges
 	case socketFD:
-		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil {
+		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil && s.icmp == nil {
 			return s.told[truth(filter == filterWrite)]
 		}
 		return f.sock.pair.changes

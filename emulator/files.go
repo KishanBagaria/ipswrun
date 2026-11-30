@@ -1682,6 +1682,9 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f.kind == socketFD && f.sock.udp != nil && !f.sock.udp.connected && !f.sock.cantSend && f.sock.udp.failed == 0 { // it is connected to nobody, which is said before what is written is looked at: as measured
 		return -eDESTADDRREQ
 	}
+	if f.kind == socketFD && f.sock.icmp != nil && !f.sock.icmp.connected && !f.sock.cantSend && f.sock.icmp.failed == 0 {
+		return -eDESTADDRREQ
+	}
 	if f.kind == dataFD && f.shared != nil {
 		return -eNXIO
 	}
@@ -1699,7 +1702,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 		switch k := f.sock; {
 		case f.kind == pipeFD:
 			r = p.pipeWrite(f, nil)
-		case k.tcp != nil || k.udp != nil || k.control != nil:
+		case k.tcp != nil || k.udp != nil || k.icmp != nil || k.control != nil:
 			r = p.socketSend(f, nil, 0, true)
 		case k.events != nil:
 			r = -eOPNOTSUPP

@@ -110,7 +110,8 @@ type Machine struct {
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
 	hosts    map[*outbound]bool
-	udpHosts map[*outboundUDP]bool
+	udpHosts  map[*outboundUDP]bool
+	icmpHosts map[*outboundICMP]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
 	// terminal (see hosttty.go).
 	hostTTY *hostTTY

@@ -102,7 +102,7 @@ func (m *Machine) hostWait(limit time.Time) bool {
 // connection is on its way, or one is there that has not ended, or has more to take, or an
 // interactive host terminal or armed host-stdin waiter is still open.
 func (m *Machine) hostLive() bool {
-	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.udpHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.udpHosts) > 0 || len(m.icmpHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}
 	for o := range m.hosts {
@@ -140,6 +140,9 @@ func (m *Machine) hostClose() {
 		o.close()
 	}
 	for o := range m.udpHosts {
+		o.close()
+	}
+	for o := range m.icmpHosts {
 		o.close()
 	}
 }
