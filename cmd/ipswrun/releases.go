@@ -43,6 +43,11 @@ var iosText string
 //go:embed tvos.tsv
 var tvosText string
 
+// visionos.tsv is the same for visionOS, for RealityDevice14,1 (M2) and RealityDevice17,1 (M5).
+//
+//go:embed visionos.tsv
+var visionosText string
+
 // release is a restore image to run against. One given as a bare URL or local file path has no
 // version or build until its image has been opened.
 type release struct {
@@ -62,30 +67,43 @@ func (r release) name() string {
 }
 
 // compressed reports whether the release keeps its shared cache in a deflated ZIP member, which
-// only --stream-compressed can read: macOS 13 and 14, and iOS 16 and 17.
+// only --stream-compressed can read: macOS 13 and 14, iOS/tvOS 16 and 17, watchOS 9 and 10, and
+// visionOS 1.
 func (r release) compressed() bool {
-	if r.OS == iOS || r.OS == tvOS {
+	switch r.OS {
+	case iOS, tvOS:
 		return strings.HasPrefix(r.Version, "16.") || strings.HasPrefix(r.Version, "17.")
+	case watchOS:
+		return strings.HasPrefix(r.Version, "9.") || strings.HasPrefix(r.Version, "10.")
+	case visionOS:
+		return strings.HasPrefix(r.Version, "1.")
 	}
 	return strings.HasPrefix(r.Version, "13.") || strings.HasPrefix(r.Version, "14.")
 }
 
-// iOS and tvOS are the non-macOS systems ipswrun runs.
+// iOS, tvOS, watchOS and visionOS are the non-macOS systems ipswrun runs.
 const (
-	iOS  = "iOS"
-	tvOS = "tvOS"
+	iOS      = "iOS"
+	tvOS     = "tvOS"
+	watchOS  = "watchOS"
+	visionOS = "visionOS"
 )
 
 // osOf is the OS of the releases for a --device: iOS for an iPhone, iPad or iPod touch, tvOS for
-// an AppleTV, and otherwise macOS, written as empty.
+// an AppleTV, watchOS for a Watch, visionOS for a RealityDevice, and otherwise macOS (empty).
 func osOf(device string) string {
 	for _, prefix := range []string{"iPhone", "iPad", "iPod"} {
 		if strings.HasPrefix(device, prefix) {
 			return iOS
 		}
 	}
-	if strings.HasPrefix(device, "AppleTV") {
+	switch {
+	case strings.HasPrefix(device, "AppleTV"):
 		return tvOS
+	case strings.HasPrefix(device, "Watch"):
+		return watchOS
+	case strings.HasPrefix(device, "RealityDevice"):
+		return visionOS
 	}
 	return ""
 }
@@ -271,7 +289,7 @@ func get(from string) ([]byte, error) {
 // fetchCurrent asks Apple which release device is currently offered.
 func fetchCurrent(device string) ([]release, error) {
 	from := feedURL
-	if osOf(device) == iOS || osOf(device) == tvOS {
+	if osOf(device) != "" {
 		from = iosFeedURL
 	}
 	data, err := get(from)

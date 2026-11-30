@@ -20,6 +20,18 @@ TARGET = -arch arm64 -mtvos-version-min=14.0 -Wl,-no_fixup_chains
 SWIFT_TARGET = arm64-apple-tvos14.0
 ASYNC_TARGET = arm64-apple-tvos15.0
 BIN = bin/tvos
+else ifeq ($(PLATFORM),watchos)
+XCRUN = xcrun --sdk watchos
+TARGET = -arch arm64 -mwatchos-version-min=10.0 -Wl,-no_fixup_chains
+SWIFT_TARGET = arm64-apple-watchos10.0
+ASYNC_TARGET = arm64-apple-watchos10.0
+BIN = bin/watchos
+else ifeq ($(PLATFORM),visionos)
+XCRUN = xcrun --sdk xros
+TARGET = -arch arm64 -target arm64-apple-xros1.0 -Wl,-no_fixup_chains
+SWIFT_TARGET = arm64-apple-xros1.0
+ASYNC_TARGET = arm64-apple-xros1.0
+BIN = bin/visionos
 else
 XCRUN =
 TARGET = -arch arm64 -mmacosx-version-min=11.0 -Wl,-no_fixup_chains

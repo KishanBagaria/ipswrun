@@ -362,7 +362,7 @@ func TestImage(t *testing.T) {
 }
 
 func TestPlatform(t *testing.T) {
-	for _, want := range []Platform{MacOS, IOS, TVOS} {
+	for _, want := range []Platform{MacOS, IOS, TVOS, WatchOS, VisionOS} {
 		main := cacheFile(1, 0x188, testMapping{address: testBase, pages: pages(1)})
 		// The platform is the low byte of a bitfield whose other bits say more of the cache.
 		le.PutUint32(main[0xD8:], uint32(want)|1<<8)

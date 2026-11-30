@@ -20,6 +20,8 @@ func TestSysctlsByPlatform(t *testing.T) {
 		{dyldcache.MacOS, "Macmini9,1", "J274AP", "arm64", "Macmini9,1", "J274", osVariantMac},
 		{dyldcache.IOS, "iPhone11,2", "D321AP", "iPhone11,2", "D321AP", "D321", osVariantIOS},
 		{dyldcache.TVOS, "AppleTV5,3", "J42DAP", "AppleTV5,3", "J42DAP", "J42D", osVariantIOS},
+		{dyldcache.WatchOS, "Watch7,1", "N207sAP", "Watch7,1", "N207sAP", "N207s", osVariantIOS},
+		{dyldcache.VisionOS, "RealityDevice14,1", "N301AP", "RealityDevice14,1", "N301AP", "N301", osVariantIOS},
 	} {
 		p := &Process{cache: &dyldcache.Cache{Platform: c.platform}, os: map[string]string{"model": c.product, "board": c.board}}
 		for name, want := range map[string]any{"hw.machine": c.machine, "hw.model": c.model, "hw.targettype": c.type_, "kern.osvariant_status": c.variant} {
@@ -49,6 +51,7 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		"iPhone11,2": uint64(0x07d34b9f), "iPhone12,8": uint64(0x462504d2), "iPhone17,3": uint64(0x204526d0), "iPhone17,1": uint64(0x75d4acb9),
 		"iPad15,7": uint64(0x8765edea), "iPad15,3": uint64(0xfa33415e), "iPad16,1": uint64(0x2876f5b5), "iPad16,3": uint64(0x6f5129ac),
 		"AppleTV5,3": uint64(0x2c91a47e), "AppleTV11,1": uint64(0x07d34b9f), "AppleTV14,1": uint64(0xda33d83d),
+		"RealityDevice14,1": uint64(0xda33d83d),
 		"iPhone99,1": nil, "Macmini9,1": uint64(cpuFamilyFirestorm), "Mac13,2": uint64(cpuFamilyFirestorm), "Mac14,3": nil,
 	} {
 		platform := dyldcache.MacOS
@@ -57,6 +60,8 @@ func TestCPUFamilyByDevice(t *testing.T) {
 			platform = dyldcache.IOS
 		case strings.HasPrefix(model, "AppleTV"):
 			platform = dyldcache.TVOS
+		case strings.HasPrefix(model, "RealityDevice"):
+			platform = dyldcache.VisionOS
 		}
 		p := &Process{cache: &dyldcache.Cache{Platform: platform}, os: map[string]string{"model": model}}
 		if got, _ := p.sysctlValue("hw.cpufamily"); got != family {
@@ -74,12 +79,15 @@ func TestHeapByPlatform(t *testing.T) {
 	if got := heapStart(dyldcache.IOS); got >= 1<<39 || got < 0x300000000 {
 		t.Errorf("iOS heap at %#x", got)
 	}
-	if got := heapStart(dyldcache.TVOS); got != heapStart(dyldcache.IOS) {
-		t.Errorf("tvOS heap at %#x, want %#x", got, heapStart(dyldcache.IOS))
+	for _, p := range []dyldcache.Platform{dyldcache.TVOS, dyldcache.WatchOS, dyldcache.VisionOS} {
+		if got := heapStart(p); got != heapStart(dyldcache.IOS) {
+			t.Errorf("%v heap at %#x, want %#x", p, got, heapStart(dyldcache.IOS))
+		}
 	}
 }
 
-// An iOS or tvOS guest is the user mobile, with its home in /var/mobile; a macOS one emu.
+// An embedded Darwin guest (iOS, tvOS, watchOS, visionOS) is the user mobile, with its home in
+// /var/mobile; a macOS one emu.
 func TestUserByPlatform(t *testing.T) {
 	for _, c := range []struct {
 		platform dyldcache.Platform
@@ -90,6 +98,8 @@ func TestUserByPlatform(t *testing.T) {
 		{dyldcache.MacOS, "/Users/emu", 20, "emu:*:501:20:emu:/Users/emu:/bin/zsh\n"},
 		{dyldcache.IOS, "/var/mobile", 501, "mobile:*:501:501:mobile:/var/mobile:/bin/sh\n"},
 		{dyldcache.TVOS, "/var/mobile", 501, "mobile:*:501:501:mobile:/var/mobile:/bin/sh\n"},
+		{dyldcache.WatchOS, "/var/mobile", 501, "mobile:*:501:501:mobile:/var/mobile:/bin/sh\n"},
+		{dyldcache.VisionOS, "/var/mobile", 501, "mobile:*:501:501:mobile:/var/mobile:/bin/sh\n"},
 	} {
 		if got := HomeOf(c.platform); got != c.home {
 			t.Errorf("%v: home %s, want %s", c.platform, got, c.home)

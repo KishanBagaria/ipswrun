@@ -28,14 +28,18 @@ type File interface {
 type Platform uint8
 
 const (
-	MacOS Platform = 1
-	IOS   Platform = 2
-	TVOS  Platform = 3
+	MacOS    Platform = 1
+	IOS      Platform = 2
+	TVOS     Platform = 3
+	WatchOS  Platform = 4
+	VisionOS Platform = 11
 )
 
-// Embedded reports whether p is an embedded Darwin platform (iOS or tvOS), which shares the
-// mobile userland layout and kernel configuration rather than macOS's.
-func (p Platform) Embedded() bool { return p == IOS || p == TVOS }
+// Embedded reports whether p is an embedded Darwin platform (iOS, tvOS, watchOS or visionOS), which
+// shares the mobile userland layout and kernel configuration rather than macOS's.
+func (p Platform) Embedded() bool {
+	return p == IOS || p == TVOS || p == WatchOS || p == VisionOS
+}
 
 func (p Platform) String() string {
 	switch p {
@@ -45,6 +49,10 @@ func (p Platform) String() string {
 		return "iOS"
 	case TVOS:
 		return "tvOS"
+	case WatchOS:
+		return "watchOS"
+	case VisionOS:
+		return "visionOS"
 	}
 	return fmt.Sprintf("platform %d", uint8(p))
 }

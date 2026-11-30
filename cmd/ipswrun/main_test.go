@@ -121,11 +121,28 @@ func TestCompilerForTVOS(t *testing.T) {
 	}
 }
 
+func TestCompilerForWatchOSAndVisionOS(t *testing.T) {
+	for _, tc := range []struct {
+		system, path string
+		want         []string
+	}{
+		{watchOS, "guest.c", []string{"--sdk", "watchos", "clang", "-arch", "arm64", "-mwatchos-version-min=10.0", "-Wl,-no_fixup_chains"}},
+		{watchOS, "guest.swift", []string{"--sdk", "watchos", "swiftc", "-target", "arm64-apple-watchos10.0", "-O", "-Xlinker", "-no_fixup_chains"}},
+		{visionOS, "guest.c", []string{"--sdk", "xros", "clang", "-arch", "arm64", "-target", "arm64-apple-xros1.0", "-Wl,-no_fixup_chains"}},
+		{visionOS, "guest.swift", []string{"--sdk", "xros", "swiftc", "-target", "arm64-apple-xros1.0", "-O", "-Xlinker", "-no_fixup_chains"}},
+	} {
+		if got := compiler(tc.path, tc.system); !slices.Equal(got, tc.want) {
+			t.Errorf("compiler(%q, %s) = %q, want %q", tc.path, tc.system, got, tc.want)
+		}
+	}
+}
+
 func TestOSOfDevice(t *testing.T) {
 	for device, want := range map[string]string{
 		"Macmini9,1": "", "MacBookPro18,3": "", "VirtualMac2,1": "",
 		"iPhone11,2": iOS, "iPad13,1": iOS, "iPod9,1": iOS,
 		"AppleTV5,3": tvOS, "AppleTV14,1": tvOS,
+		"Watch7,1": watchOS, "RealityDevice14,1": visionOS,
 	} {
 		if got := osOf(device); got != want {
 			t.Errorf("osOf(%q) = %q, want %q", device, got, want)
@@ -386,6 +403,24 @@ func TestTVOSBuiltIn(t *testing.T) {
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || !onApple(fields[2]) || !supportedIOS(fields[0]) {
 			t.Errorf("tvos.tsv: %q", line)
+		}
+	}
+}
+
+func TestVisionOSBuiltIn(t *testing.T) {
+	offline := func() ([]release, error) {
+		t.Fatal("a release built in was looked up")
+		return nil, nil
+	}
+	known := parseByDevice(visionosText, "RealityDevice14,1")
+	got, _, err := selectReleases(known, nil, "1.0.2,27.2.1", offline, offline)
+	if err != nil || len(got) != 2 || got[0].Build != "21N323" || got[1].Build != "24N124" {
+		t.Errorf("1.0.2,27.2.1 on RealityDevice14,1: %v (error %v)", got, err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(visionosText), "\n")[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 || !onApple(fields[2]) {
+			t.Errorf("visionos.tsv: %q", line)
 		}
 	}
 }

@@ -1908,10 +1908,11 @@ var cpuFamilies = map[string]uint64{
 	"iPad16":       0x6f5129ac, // M4 (Donan)
 	"iPad16,1":     0x2876f5b5, // A17 Pro
 	"iPad16,2":     0x2876f5b5,
-	"AppleTV5":     0x2c91a47e, // A8 (Typhoon)
-	"AppleTV6":     0x67ceee93, // A10X (Hurricane)
-	"AppleTV11":    0x07d34b9f, // A12 (Vortex and Tempest)
-	"AppleTV14":    0xda33d83d, // A15 (Avalanche and Blizzard)
+	"AppleTV5":        0x2c91a47e, // A8 (Typhoon)
+	"AppleTV6":        0x67ceee93, // A10X (Hurricane)
+	"AppleTV11":       0x07d34b9f, // A12 (Vortex and Tempest)
+	"AppleTV14":       0xda33d83d, // A15 (Avalanche and Blizzard)
+	"RealityDevice14": 0xda33d83d, // M2 (Avalanche and Blizzard)
 }
 
 // machExclaves is the trap for what runs beside the kernel on the chips that keep such a world
