@@ -385,6 +385,27 @@ func TestRegistry(t *testing.T) {
 		if code, raw := propBytes(pwr, "System Shutdown", 256); code != 0 || string(raw) != "No\x00" {
 			t.Errorf("2812 powerRoot bool false: %#x %q", code, raw)
 		}
+		// Searching up from product through Root finds Root properties and returns not-found for unknown DT keys.
+		if code, data := func() (uint32, []byte) {
+			ans := ask(product, 2889, with(text(dtPlane), text("OS Build Version"), le32(ioRegistryRecursively|ioRegistryParents), le64(buf, 4096)))
+			if len(ans) == 12 {
+				return le.Uint32(ans[8:]), nil
+			}
+			return 0, p.read(buf, le.Uint64(ans[28:]))
+		}(); code != 0 || string(data[8:14]) != "26B131" {
+			t.Errorf("search up to Root OS Build Version: %#x % x", code, data)
+		}
+		if code, _ := property(product, "com.example.missing", ioRegistryRecursively|ioRegistryParents, 4096); code != ioReturnNotFound {
+			t.Errorf("search up through Root missing key: %#x", code)
+		}
+		// Recursive search for runtime Root stats still stops.
+		reqBody = with(text(servicePlane), text("IOKitDiagnostics"), le32(ioRegistryRecursively), le64(buf, 4096))
+		request = append(header(copySend|makeSendOnce<<8, uint32(24+len(reqBody)), answers, 2889), reqBody...)
+		le.PutUint32(request[8:], root)
+		p.write(msg, request)
+		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); stopped == "" {
+			t.Errorf("recursive search for IOKitDiagnostics on Root did not stop")
+		}
 	})
 }
 

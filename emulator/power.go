@@ -115,6 +115,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migCode(ioReturnNoResources), true
 		}
 		p.unimplemented("I/O Registry property "+name+" of the power root, whose properties are a machine's state", nil)
+		return migCode(ioReturnNoResources), true
 	case 2856: // io_service_get_state
 		return migServiceState(), true
 	case 2828: // io_registry_entry_set_properties

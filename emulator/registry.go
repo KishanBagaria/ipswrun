@@ -107,7 +107,7 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 				e.kernelOnly = true
 			}
 			// To be filled in by the boot loader, or holding the place of what it fills in.
-			if word>>31 != 0 || len(value) > 0 && !slices.ContainsFunc(value, func(b byte) bool { return b != 0 }) {
+			if name != "kernel-only" && (word>>31 != 0 || len(value) > 0 && !slices.ContainsFunc(value, func(b byte) bool { return b != 0 })) {
 				if depth == 0 && name == "platform-name" && word>>31 == 0 {
 					platformNameLen = length
 				}
@@ -517,6 +517,10 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, b
 			}
 			return nil, false
 		}
+		if name == "IOKitDiagnostics" || name == "OSPrelinkKextCount" {
+			p.unimplemented("I/O Registry property "+name+" of Root", nil)
+			return nil, false
+		}
 	} else if value, found := property(e.properties, name); found || options&ioRegistryRecursively == 0 {
 		return value, found
 	}
@@ -528,6 +532,10 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, b
 		if next.root {
 			if val, found, _ := p.rootProperty(name); found {
 				return val, true
+			}
+			if name == "IOKitDiagnostics" || name == "OSPrelinkKextCount" {
+				p.unimplemented("I/O Registry property "+name+" of Root", nil)
+				return nil, false
 			}
 			continue
 		}
