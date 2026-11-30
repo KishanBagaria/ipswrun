@@ -1482,7 +1482,7 @@ func (r procRecord) bsdInfo() []byte {
 
 // listDynKqueues answers PROC_PIDLISTDYNKQUEUES (flavor 27), returning the count of active
 // dynamic kqueues (workloops) on about and copying up to size/8 uint64 IDs into buf, as measured
-// on macOS 27.2.1 (returning 0 when buf != 0 && size < 8).
+// on macOS 27.2.1 (returning -ENOMEM when buf != 0 && size < 8 and any dynamic kqueue exists).
 func (p *Process) listDynKqueues(about *Process, buf, size uint64) int64 {
 	var ids []uint64
 	for id, q := range about.kqueues {
@@ -1495,6 +1495,9 @@ func (p *Process) listDynKqueues(about *Process, buf, size uint64) int64 {
 		return int64(len(ids))
 	}
 	if size < 8 {
+		if len(ids) > 0 {
+			return -eNOMEM
+		}
 		return 0
 	}
 	n := min(len(ids), int(size/8))

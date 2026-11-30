@@ -378,8 +378,8 @@ func TestTaskVMInfoTaskNameAndThreadGetExceptionPorts(t *testing.T) {
 			t.Errorf("kindTaskName flavor 17: ok=%v body=%x", ok, rep.body)
 		}
 
-		// thread_get_exception_ports (3614): valid masks return complex 400-byte reply; invalid -> KERN_INVALID_ARGUMENT.
-		for _, mask := range []uint32{0, 2, 0x1bfe} {
+		// thread_get_exception_ports (3614): valid masks (0..0x3ffe, bits 1..13) return complex 400-byte reply; invalid -> KERN_INVALID_ARGUMENT.
+		for _, mask := range []uint32{0, 2, 0x400, 0x1bfe, 0x2000, 0x3ffe} {
 			body := make([]byte, 36)
 			le.PutUint32(body[32:], mask)
 			rep := migThreadGetExceptionPorts(p, body)
@@ -387,7 +387,7 @@ func TestTaskVMInfoTaskNameAndThreadGetExceptionPorts(t *testing.T) {
 				t.Errorf("thread_get_exception_ports(%#x): complex=%v len=%d", mask, rep.complex, len(rep.body))
 			}
 		}
-		for _, bad := range []uint32{1, 0x400, 0x2000, 0x5bfe, 0x80000000} {
+		for _, bad := range []uint32{1, 0x4000, 0x5bfe, 0x80000000} {
 			body := make([]byte, 36)
 			le.PutUint32(body[32:], bad)
 			rep := migThreadGetExceptionPorts(p, body)

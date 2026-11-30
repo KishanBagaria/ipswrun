@@ -517,15 +517,15 @@ func migTaskSetExceptionPorts(p *Process, body []byte) migReply {
 }
 
 // migThreadGetExceptionPorts is thread_get_exception_ports(thread, mask, ...): as measured on
-// macOS 27.2.1, validates mask against EXC_MASK_ALL (0x1bfe; bit 0, EXC_CRASH, EXC_CORPSE_NOTIFY,
-// and bits >= 14 return KERN_INVALID_ARGUMENT) and replies with a complex MIG message carrying 32
-// empty mach_msg_port_descriptor_t slots and masksCnt = 0 (since no thread exception ports are set).
+// macOS 27.2.1, validates mask against EXC_MASK_VALID (0x3ffe: bits 1..13, including EXC_CRASH
+// and EXC_CORPSE_NOTIFY; bit 0 and bits >= 14 return KERN_INVALID_ARGUMENT) and replies with a
+// complex MIG message carrying 32 empty mach_msg_port_descriptor_t slots and masksCnt = 0.
 func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
-	const excMaskAll = 0x1bfe
+	const excMaskValid = 0x3ffe
 	if len(body) < 36 {
 		return migCode(kernInvalidArg)
 	}
-	if mask := le.Uint32(body[32:]); mask&^excMaskAll != 0 {
+	if mask := le.Uint32(body[32:]); mask&^excMaskValid != 0 {
 		return migCode(kernInvalidArg)
 	}
 	out := make([]byte, 0, 4+32*12+8+4)
@@ -767,6 +767,9 @@ func auditToken(uid, gid, pid, version uint32) []byte {
 const auditSession = 100000
 
 func migTaskInfo(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migCode(kernInvalidArg)
+	}
 	flavor := int32(le.Uint32(body[32:]))
 	p.note("  task_info flavor %d", flavor)
 	switch flavor {
