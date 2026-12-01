@@ -73,7 +73,7 @@ func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []u
 		return p.doSymlink(text, to)
 	case st.Mode&syscall.S_IFMT == syscall.S_IFDIR:
 		return p.cloneDir(t1, t2, from, to, &st, flags, a)
-	case st.Mode&syscall.S_IFMT != syscall.S_IFREG || p.m.fifos[id]:
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG || p.m.fifos[id] || p.m.sockets[id] != nil:
 		p.unimplemented("clonefile of what is not a file, directory, or symbolic link", a)
 		return -eNOSYS
 	}
@@ -158,6 +158,7 @@ func removeTreeInRoot(root *os.Root, rel string) {
 		return
 	}
 	if info.IsDir() {
+		_ = root.Chmod(rel, 0o700)
 		if d, err := root.Open(rel); err == nil {
 			names, _ := d.Readdirnames(-1)
 			d.Close()

@@ -157,5 +157,24 @@ func TestCloneDirAndFlags(t *testing.T) {
 		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath}); r != 0 {
 			t.Errorf("clonefileat(RESOLVE_BENEATH ok) = %d, want 0", r)
 		}
+
+		// Cloning a directory containing a Unix domain socket stops via unimplemented and rolls back cleanly.
+		sockPath := filepath.Join(srcDir, "sock")
+		if err := os.WriteFile(sockPath, nil, 0o600); err != nil {
+			t.Errorf("write sock placeholder: %v", err)
+			return
+		}
+		_, sockID, _ := p.changeable(GuestHome+"/csrc/sock", false)
+		p.m.sockets[sockID] = &socket{}
+		p.survey = true
+		before := len(p.missing)
+		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst_sock", 0, nil); r != -eNOSYS || len(p.missing) == before {
+			t.Errorf("clone dir with socket = %d missing delta %d, want -ENOSYS + unimplemented", r, len(p.missing)-before)
+		}
+		p.survey = false
+		delete(p.m.sockets, sockID)
+		if _, err := os.Lstat(filepath.Join(home, "cdst_sock")); !os.IsNotExist(err) {
+			t.Errorf("failed clone dir was not rolled back: %v", err)
+		}
 	})
 }

@@ -2584,6 +2584,9 @@ func sysSymlinkat(p *Process, a []uint64) int64 {
 // readLinkGuest reads the target of a symbolic link at guest path cur, returning ("", false) if
 // cur is not a symbolic link or does not exist.
 func (p *Process) readLinkGuest(cur string) (string, bool) {
+	if to := p.rootLink(cur); to != "" {
+		return to, true
+	}
 	if to, ok := standardLink(cur); ok {
 		return to, true
 	}
@@ -2954,7 +2957,8 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 					_ = t2.root.Remove(tmpRel)
 					return r
 				}
-				if p.absolute(from) != p.absolute(to) {
+				var after syscall.Stat_t
+				if statInRoot(t1.root, t1.rel, false, &after) == nil && hostFileOf(&after) == hostFileOf(&st) {
 					_ = t1.root.Remove(t1.rel)
 				}
 				return 0
