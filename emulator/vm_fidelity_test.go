@@ -1,0 +1,193 @@
+package emulator
+
+import (
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func TestVMRegionRecurseAndProtections(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Allocate 3 pages with PROT_NONE, protect middle page RW, touch it.
+		addr, ok := p.alloc(3*pageSize, allocation{name: "test", deny: denied(0)})
+		if !ok {
+			t.Fatalf("alloc failed")
+		}
+		p.protect(addr+pageSize, addr+2*pageSize, protRead|protWrite)
+		p.write(addr+pageSize, le32(0x12345678))
+
+		// mach_vm_region_recurse (4815): V3 (21), V2 (19), V1 (17), V0 (16), SHORT (12), <12 error, past end.
+		callRecurse := func(at uint64, depth, cnt uint32) migReply {
+			body := make([]byte, 48)
+			le.PutUint64(body[32:], at)
+			le.PutUint32(body[40:], depth)
+			le.PutUint32(body[44:], cnt)
+			return migVMRegionRecurse(p, body)
+		}
+		for _, tc := range []struct {
+			in, wantErr, wantOut uint32
+		}{
+			{11, kernInvalidArg, 0},
+			{12, 0, 12},
+			{15, 0, 12},
+			{16, 0, 16},
+			{17, 0, 17},
+			{19, 0, 19},
+			{21, 0, 21},
+			{30, 0, 21},
+		} {
+			r := callRecurse(addr+pageSize, 0, tc.in)
+			if got := le.Uint32(r.body[8:12]); got != tc.wantErr {
+				t.Errorf("recurse(cnt=%d) err=%d, want %d", tc.in, got, tc.wantErr)
+				continue
+			}
+			if tc.wantErr == 0 {
+				if outCnt := le.Uint32(r.body[32:36]); outCnt != tc.wantOut {
+					t.Errorf("recurse(cnt=%d) outCnt=%d, want %d", tc.in, outCnt, tc.wantOut)
+				}
+				if gotStart, gotSize := le.Uint64(r.body[12:20]), le.Uint64(r.body[20:28]); gotStart != addr+pageSize || gotSize != pageSize {
+					t.Errorf("recurse(cnt=%d) range=%#x+%#x, want %#x+%#x", tc.in, gotStart, gotSize, addr+pageSize, pageSize)
+				}
+				if gotProt, gotMax := le.Uint32(r.body[36:40]), le.Uint32(r.body[40:44]); gotProt != 3 || gotMax != 7 {
+					t.Errorf("recurse(cnt=%d) prot=%d/%d, want 3/7", tc.in, gotProt, gotMax)
+				}
+			}
+		}
+		if r := callRecurse(^uint64(0)-pageSize, 0, 21); le.Uint32(r.body[8:12]) != kernInvalidAddress {
+			t.Errorf("recurse past end = %d, want KERN_INVALID_ADDRESS", le.Uint32(r.body[8:12]))
+		}
+
+		// mmap MAP_FIXED below 4 GB (__PAGEZERO) is refused with ENOMEM.
+		for _, low := range []uint64{0, pageSize, 0x100000, exeBase - pageSize} {
+			if got := sysMmap(p, []uint64{low, pageSize, protRead | protWrite, 0x1010, ^uint64(0), 0}); got != -eNOMEM {
+				t.Errorf("mmap MAP_FIXED %#x = %d, want -ENOMEM(%d)", low, got, -eNOMEM)
+			}
+		}
+
+		// madvise MADV_PAGEOUT (10) returns ENOTSUP.
+		if got := sysMadvise(p, []uint64{addr + pageSize, pageSize, 10}); got != -eNOTSUP {
+			t.Errorf("madvise(MADV_PAGEOUT) = %d, want -ENOTSUP(%d)", got, -eNOTSUP)
+		}
+
+		// Lower max_protection to R only on middle page, then verify:
+		// 1) mach_make_memory_entry(RW) fails with KERN_PROTECTION_FAILURE (2).
+		// 2) mach_make_memory_entry(R) succeeds, mach_vm_map(RW, RW) fails with KERN_INVALID_RIGHT (17),
+		//    mach_vm_map(R, R) succeeds with prot=1 max=1.
+		// 3) mach_vm_protect(..., VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY) makes it RW with max=3.
+		if kr := p.vmProtect(addr+pageSize, pageSize, true, protRead); kr != 0 {
+			t.Fatalf("vmProtect(max=R) = %d", kr)
+		}
+		mkEntry := func(off, sz uint64, how uint32) migReply {
+			b := make([]byte, 68)
+			le.PutUint64(b[48:], sz)
+			le.PutUint64(b[56:], off)
+			le.PutUint32(b[64:], how)
+			return migMakeMemoryEntry(p, b)
+		}
+		if r := mkEntry(addr+pageSize, pageSize, protRead|protWrite); le.Uint32(r.body[8:12]) != kernProtFailure {
+			t.Errorf("make_memory_entry(ro, RW) = %d, want KERN_PROTECTION_FAILURE(2)", le.Uint32(r.body[8:12]))
+		}
+		rEntry := mkEntry(addr+pageSize, pageSize, protRead)
+		if !rEntry.complex {
+			t.Fatalf("make_memory_entry(ro, R) failed: %x", rEntry.body)
+		}
+		entryPort := le.Uint32(rEntry.body[4:8])
+		mkMap := func(port uint32, cur, maxp uint32) migReply {
+			b := make([]byte, 100)
+			le.PutUint32(b[28:], port)
+			le.PutUint64(b[56:], pageSize)
+			le.PutUint32(b[72:], 1) // VM_FLAGS_ANYWHERE
+			le.PutUint32(b[88:], cur)
+			le.PutUint32(b[92:], maxp)
+			le.PutUint32(b[96:], inheritNone)
+			return migVMMap(p, b)
+		}
+		if r := mkMap(entryPort, protRead|protWrite, protRead|protWrite); le.Uint32(r.body[8:12]) != kernInvalidRight {
+			t.Errorf("vm_map(ro entry, RW/RW) = %d, want KERN_INVALID_RIGHT(17)", le.Uint32(r.body[8:12]))
+		}
+		if r := mkMap(entryPort, protRead, protRead|protWrite); le.Uint32(r.body[8:12]) != kernInvalidRight {
+			t.Errorf("vm_map(ro entry, R/RW) = %d, want KERN_INVALID_RIGHT(17)", le.Uint32(r.body[8:12]))
+		}
+		rOK := mkMap(entryPort, protRead, protRead)
+		if le.Uint32(rOK.body[8:12]) != 0 {
+			t.Fatalf("vm_map(ro entry, R/R) failed: %x", rOK.body)
+		}
+		mappedAddr := le.Uint64(rOK.body[12:20])
+		if reg := p.findRegion(mappedAddr); reg == nil || reg.prot() != protRead || reg.maxProt() != protRead {
+			t.Errorf("mapped ro entry region prot=%d/%d, want 1/1", reg.prot(), reg.maxProt())
+		}
+
+		// VM_PROT_COPY on read-only shared mapping detaches into private writable copy without mutating source.
+		if kr := p.vmProtect(mappedAddr, pageSize, false, protRead|protWrite); kr != kernProtFailure {
+			t.Errorf("vmProtect(ro, RW without COPY) = %d, want 2", kr)
+		}
+		if kr := p.vmProtect(mappedAddr, pageSize, false, protRead|4|vmProtCopy); kr != kernProtFailure {
+			t.Errorf("vmProtect(ro, RX|COPY) = %d, want 2", kr)
+		}
+		if kr := p.vmProtect(mappedAddr, pageSize, false, protRead|protWrite|vmProtCopy); kr != 0 {
+			t.Fatalf("vmProtect(ro, RW|COPY) = %d, want 0", kr)
+		}
+		p.write(mappedAddr, le32(0xdeadbeef))
+		if gotSrc := p.u32(addr + pageSize); gotSrc != 0x12345678 {
+			t.Errorf("VM_PROT_COPY mutated source: got %#x, want 0x12345678", gotSrc)
+		}
+		if gotDst := p.u32(mappedAddr); gotDst != 0xdeadbeef {
+			t.Errorf("VM_PROT_COPY dst = %#x, want 0xdeadbeef", gotDst)
+		}
+	})
+}
+
+func TestMappedFileDynamicGrowth(t *testing.T) {
+	// Exercise mappedFile growth past its initial reservation cleanly without hitting any 1 GiB cap.
+	origRoom := mappedInitialRoom
+	mappedInitialRoom = 2 * pageSize
+	defer func() { mappedInitialRoom = origRoom }()
+
+	p := newProcess(t)
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "grow.bin")
+		host, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_TRUNC, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(host)
+		if err := syscall.Ftruncate(host, pageSize); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syscall.Pwrite(host, []byte("head"), 0); err != nil {
+			t.Fatal(err)
+		}
+		n := p.newFD(&fd{kind: hostFD, host: host, path: path})
+		mapped := sysMmap(p, []uint64{0, 4 * pageSize, protRead | protWrite, mapShared, n, 0})
+		if mapped < 0 {
+			t.Fatalf("mmap shared failed: %d", mapped)
+		}
+		addr := uint64(mapped)
+		if got := string(p.read(addr, 4)); got != "head" {
+			t.Fatalf("initial read = %q, want head", got)
+		}
+		// Grow the file past mappedInitialRoom (2 pages -> 4 pages) and write at page 3.
+		p.m.beforeRead(host)
+		if err := syscall.Ftruncate(host, 4*pageSize); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syscall.Pwrite(host, []byte("tail"), 3*pageSize); err != nil {
+			t.Fatal(err)
+		}
+		p.m.afterWrite(host)
+		if got := string(p.read(addr+3*pageSize, 4)); got != "tail" {
+			t.Fatalf("after growth read page 3 = %q, want tail", got)
+		}
+		if got := string(p.read(addr, 4)); got != "head" {
+			t.Fatalf("after growth read page 0 = %q, want head", got)
+		}
+		p.write(addr+3*pageSize, []byte("DONE"))
+		p.m.beforeRead(host)
+		check := make([]byte, 4)
+		if _, err := syscall.Pread(host, check, 3*pageSize); err != nil || string(check) != "DONE" {
+			t.Fatalf("host file after write through grown mapping = %q (%v), want DONE", string(check), err)
+		}
+		p.closeFD(n)
+	})
+}

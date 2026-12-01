@@ -148,6 +148,7 @@ const (
 
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
+	noRead     bool // it may never be read (max_protection lacks VM_PROT_READ)
 	readOnly   bool // it may never be written: shared memory with a name that was opened to read only
 	noRun      bool // it may never be run: System V shared memory
 	copied     bool // a copy of the process was made that shares it, which mach_vm_region says of both from then on
@@ -175,6 +176,26 @@ type region struct {
 }
 
 func (r *region) prot() uint32 { return protAll &^ r.deny }
+
+func (r *region) maxProt() uint32 {
+	m := uint32(protAll)
+	if r.noRead {
+		m &^= 1
+	}
+	if r.readOnly {
+		m &^= 2
+	}
+	if r.noRun {
+		m &^= 4
+	}
+	return m
+}
+
+func (r *region) setMaxProt(max uint32) {
+	r.noRead = max&1 == 0
+	r.readOnly = max&2 == 0
+	r.noRun = max&4 == 0
+}
 
 // denied is what a protection does not allow, as a region keeps it.
 func denied(prot uint32) uint32 { return protAll &^ (prot & protAll) }
@@ -823,7 +844,7 @@ func (p *Process) forbidden(start, end uint64, prot uint32) int {
 		switch {
 		case r == nil:
 			return 1
-		case prot&2 != 0 && r.readOnly || prot&4 != 0 && r.noRun:
+		case prot&1 != 0 && r.noRead || prot&2 != 0 && r.readOnly || prot&4 != 0 && r.noRun:
 			return 2
 		}
 		a = r.end

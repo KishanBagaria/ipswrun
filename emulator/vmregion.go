@@ -38,13 +38,7 @@ func migVMRegion(p *Process, body []byte) migReply {
 	if at == nil {
 		return migCode(kernInvalidAddress)
 	}
-	most, inherit := uint32(protAll), at.inheritance()
-	if at.readOnly {
-		most &^= 2
-	}
-	if at.noRun {
-		most &^= 4
-	}
+	most, inherit := at.maxProt(), at.inheritance()
 	shared := uint32(0)
 	if at.copied {
 		shared = 1
@@ -58,4 +52,129 @@ func migVMRegion(p *Process, body []byte) migReply {
 		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(9), info[:36]),
 		complex: true,
 	}
+}
+
+// migVMRegionRecurse is mach_vm_region_recurse (4815): returns vm_region_submap_short_info_64
+// (12 words) or vm_region_submap_info_64 (v0=16, v1=17, v2=19, v3=21 words) for the region at
+// or after address, as measured on macOS 27.2.1.
+func migVMRegionRecurse(p *Process, body []byte) migReply {
+	if len(body) < 48 {
+		return migCode(kernInvalidArg)
+	}
+	addr, depth, reqCnt := le.Uint64(body[32:]), le.Uint32(body[40:]), le.Uint32(body[44:])
+	const (
+		shortWords = 12
+		v0Words    = 16
+		v1Words    = 17
+		v2Words    = 19
+		v3Words    = 21
+	)
+	var outWords uint32
+	switch {
+	case reqCnt < shortWords:
+		return migCode(kernInvalidArg)
+	case reqCnt < v0Words:
+		outWords = shortWords
+	case reqCnt < v1Words:
+		outWords = v0Words
+	case reqCnt < v2Words:
+		outWords = v1Words
+	case reqCnt < v3Words:
+		outWords = v2Words
+	default:
+		outWords = v3Words
+	}
+	var at *region
+	for _, r := range p.regions {
+		if r.end > addr && (at == nil || r.start < at.start) {
+			at = r
+		}
+	}
+	if at == nil {
+		return migCode(kernInvalidAddress)
+	}
+	most, inherit := at.maxProt(), at.inheritance()
+	into := at.into
+	if at.shared != nil {
+		into = at.off
+	}
+	var resident uint32
+	for a := at.start; a < at.end; a += pageSize {
+		if p.isMapped(a) {
+			resident++
+		}
+	}
+	refCount := uint32(1)
+	if at.shared != nil && at.shared.refs > 0 {
+		refCount = uint32(at.shared.refs)
+	}
+	var extPager, shareMode byte
+	if at.kind == fileRegion || at.kind == cacheRegion || (at.shared != nil && p.m.mappedOwner(at.shared) != nil) {
+		extPager = 1
+	}
+	const (
+		smCOW        = 1
+		smShared     = 2
+		smEmpty      = 3
+		smPrivate    = 4
+		smTrueShared = 5
+	)
+	switch {
+	case at.shared != nil && at.copied:
+		shareMode = smTrueShared
+	case at.shared != nil:
+		shareMode = smShared
+	case at.forked:
+		shareMode = smCOW
+	case resident == 0 && at.kind == zeroRegion:
+		shareMode = smEmpty
+	default:
+		shareMode = smPrivate
+	}
+
+	var info []byte
+	if outWords == shortWords {
+		// struct vm_region_submap_short_info_64 (48 bytes, #pragma pack(4))
+		info = make([]byte, shortWords*4)
+		le.PutUint32(info[0:], at.prot())
+		le.PutUint32(info[4:], most)
+		le.PutUint32(info[8:], inherit)
+		le.PutUint64(info[12:], into)
+		le.PutUint32(info[20:], 0) // user_tag
+		le.PutUint32(info[24:], refCount)
+		le.PutUint16(info[28:], 0) // shadow_depth
+		info[30] = extPager
+		info[31] = shareMode
+		le.PutUint32(info[32:], 0) // is_submap
+		le.PutUint32(info[36:], at.behavior)
+		le.PutUint32(info[40:], 0) // object_id
+		le.PutUint16(info[44:], 0) // user_wired_count
+		le.PutUint16(info[46:], 0) // flags
+	} else {
+		// struct vm_region_submap_info_64 (up to 84 bytes, #pragma pack(4))
+		full := make([]byte, v3Words*4)
+		le.PutUint32(full[0:], at.prot())
+		le.PutUint32(full[4:], most)
+		le.PutUint32(full[8:], inherit)
+		le.PutUint64(full[12:], into)
+		le.PutUint32(full[20:], 0) // user_tag
+		le.PutUint32(full[24:], resident)
+		le.PutUint32(full[28:], 0) // pages_shared_now_private
+		le.PutUint32(full[32:], 0) // pages_swapped_out
+		le.PutUint32(full[36:], 0) // pages_dirtied
+		le.PutUint32(full[40:], refCount)
+		le.PutUint16(full[44:], 0) // shadow_depth
+		full[46] = extPager
+		full[47] = shareMode
+		le.PutUint32(full[48:], 0) // is_submap
+		le.PutUint32(full[52:], at.behavior)
+		le.PutUint32(full[56:], 0) // object_id
+		le.PutUint16(full[60:], 0) // user_wired_count
+		le.PutUint16(full[62:], 0) // flags
+		// v1 (64..68): pages_reusable = 0
+		// v2 (68..76): object_id_full = 0
+		// v3 (76..84): pages_wired, wire_tag, padding = 0
+		info = full[:outWords*4]
+	}
+	return migData(slices.Concat(le64(at.start, at.end-at.start), le32(depth, outWords), info))
 }

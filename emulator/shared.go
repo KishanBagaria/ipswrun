@@ -87,39 +87,92 @@ func (s *sharedMemory) window(off, length uint64) bool {
 	return off%pageSize == 0 && length > 0 && off <= uint64(len(s.data)) && align(length, pageSize) <= uint64(len(s.data))-off
 }
 
+// newSharedUnbounded is like newShared without the 1 GiB POSIX shm_open cap, used for mapped
+// files backed by MAP_NORESERVE host virtual memory that can grow dynamically.
+func (m *Machine) newSharedUnbounded(size uint64) *sharedMemory {
+	size = align(size, max(pageSize, uint64(os.Getpagesize())))
+	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
+	if err != nil {
+		return nil
+	}
+	s := &sharedMemory{data: data, sized: true}
+	m.shared = append(m.shared, s)
+	return s
+}
+
+// grow replaces s.data with a larger MAP_NORESERVE host reservation after callers have unmapped
+// all live engine mappings to the old backing. If keepOld is true (an exited engine still holds a
+// stale host pointer until Machine.Close), the old backing is kept in m.shared to be freed at Close.
+func (m *Machine) growShared(s *sharedMemory, size uint64, keepOld bool) bool {
+	size = align(size, max(pageSize, uint64(os.Getpagesize())))
+	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
+	if err != nil {
+		return false
+	}
+	old := s.data
+	s.data = data
+	if old != nil {
+		if keepOld {
+			m.shared = append(m.shared, &sharedMemory{data: old})
+		} else {
+			syscall.Munmap(old)
+		}
+	}
+	return true
+}
+
 // span is a stretch of shared memory.
 type span struct {
 	of        *sharedMemory
 	off, size uint64
+	maxProt   uint32 // maximum protection permitted when mapped through a memory entry port
 }
 
 // share makes the pages a stretch of the process's memory is in memory that can be mapped again,
 // and returns it: what the pages hold moves to memory of the host's, which the pages then are.
 // Nil for a stretch that is not all memory the process has, that is of the shared cache, which
 // stays what it is, or that is shared in part already: making it one would cut the part that is
-// shared off from whoever shares it.
+// shared off from whoever shares it. Preserves per-subrange protections and max protections.
 func (p *Process) share(addr, size uint64) *span {
 	start := addr &^ (pageSize - 1)
 	size = align(addr+size, pageSize) - start
 	first := p.findRegion(start)
 	if first != nil && first.kind == sharedRegion && start+size <= first.end {
-		return &span{first.shared, first.off + (start - first.start), size} // it is already
+		return &span{first.shared, first.off + (start - first.start), size, first.maxProt()} // it is already
 	}
-	name := "shared"
+	maxProt := uint32(protAll)
 	for at := start; at < start+size; {
 		r := p.findRegion(at)
 		if r == nil || r.kind == cacheRegion || r.kind == sharedRegion {
 			return nil
 		}
-		at, name = r.end, r.name
+		maxProt &= r.maxProt()
+		at = r.end
 	}
 	s := p.m.newShared(size)
 	if s == nil {
 		return nil
 	}
 	p.readInto(s.data[:size], start)
-	p.alloc(size, allocation{addr: start, fixed: true, kind: sharedRegion, shared: s, name: name})
-	return &span{s, 0, size}
+	p.split(start)
+	p.split(start + size)
+	for _, r := range p.overlaps(start, start+size) {
+		if r.inherits == 0 {
+			r.inherits = uint8(r.inheritance() + 1)
+		}
+		r.kind = sharedRegion
+		r.shared = s.retain()
+		r.off = r.start - start
+		r.data, r.file = nil, nil
+		for a := r.start; a < r.end; a += pageSize {
+			if p.isMapped(a) {
+				p.uc.memUnmap(a, pageSize)
+				p.uc.memMapHost(a, s.data, r.off+(a-r.start), pageSize, r.prot())
+			}
+		}
+	}
+	p.uc.forgetTranslations()
+	return &span{s, 0, size, maxProt}
 }
 
 // sysShmOpen opens memory by name, making it if asked to. Nothing has any before a guest makes it.

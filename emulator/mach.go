@@ -115,34 +115,120 @@ func machVMMap(p *Process, a []uint64) int64 {
 	return p.vmAllocate(a[1], a[2], a[3], a[4], uint32(a[5]&protAll), "vm_map")
 }
 
-const vmProtDefault = 3 // VM_PROT_DEFAULT: read and write
+const (
+	vmProtDefault = 3    // VM_PROT_DEFAULT: read and write
+	vmProtCopy    = 0x10 // VM_PROT_COPY: copy-on-write private copy when raising write protection
+)
 
 func machVMDeallocate(p *Process, a []uint64) int64 { return sysMunmap(p, a[1:]) }
 
-// machVMProtect is mprotect by the Mach name, of whole pages. Setting the maximum protection
-// takes away from the current one, and what it leaves out of writing and running the memory
-// may never be used for again; a maximum of more than the memory has is refused. Measured of
-// System V shared memory.
-func machVMProtect(p *Process, a []uint64) int64 {
-	start, prot := a[1]&tbiMask&^(pageSize-1), uint32(a[4]&protAll)
-	end := align(a[1]&tbiMask+a[2], pageSize)
+// vmProtect implements mach_vm_protect (both Mach trap 14 and MIG 4802) of whole pages. Setting
+// the maximum protection lowers max_protection and clamps current protection; VM_PROT_COPY (0x10)
+// creates a private copy-on-write copy of read-only memory (anonymous, shared, or mapped file)
+// so it can be granted VM_PROT_WRITE without mutating the backing object, as measured on macOS 27.2.1.
+func (p *Process) vmProtect(addr, size uint64, setMax bool, rawProt uint32) int64 {
+	if size == 0 {
+		return 0
+	}
+	base := addr & tbiMask
+	if base+size < base {
+		return kernInvalidAddress
+	}
+	start := base &^ (pageSize - 1)
+	end := align(base+size, pageSize)
+	prot := rawProt & protAll
+	wantCopy := rawProt&vmProtCopy != 0
+
+	if wantCopy {
+		for a := start; a < end; {
+			r := p.findRegion(a)
+			if r == nil {
+				return kernInvalidAddress
+			}
+			// VM_PROT_COPY requires readable max_protection and only lifts the write restriction
+			// (never execute); as measured on macOS 27.2.1.
+			maxP := r.maxProt()
+			if maxP&protRead == 0 || (prot&^protWrite)&^maxP != 0 {
+				return kernProtFailure
+			}
+			a = r.end
+		}
+		p.split(start)
+		p.split(end)
+		for _, r := range p.overlaps(start, end) {
+			if r.readOnly && prot&protWrite != 0 {
+				if r.kind == sharedRegion {
+					data := make([]byte, r.end-r.start)
+					limit := uint64(len(r.shared.data))
+					if mf := p.m.mappedOwner(r.shared); mf != nil {
+						limit = mf.valid()
+					}
+					if r.off < limit {
+						copy(data, r.shared.data[r.off:min(r.off+uint64(len(data)), limit)])
+					}
+					for a := r.start; a < r.end; a += pageSize {
+						if p.isMapped(a) {
+							p.uc.memUnmap(a, pageSize)
+							delete(p.mapped, a/pageSize)
+						}
+					}
+					p.uc.forgetTranslations()
+					r.shared.release()
+					if r.inherits == 0 {
+						r.inherits = inheritShare + 1 // preserve MAP_SHARED inheritance across VM_PROT_COPY, as measured
+					}
+					r.kind = fileRegion
+					r.shared = nil
+					r.data = data
+					r.off = 0
+					r.copied = false
+					r.forked = false
+				}
+				r.readOnly = false
+			}
+			if setMax {
+				newMax := r.maxProt() & prot
+				r.setMaxProt(newMax)
+				p.protect(r.start, r.end, newMax&r.prot())
+			} else {
+				p.protect(r.start, r.end, prot)
+			}
+		}
+		return 0
+	}
+
 	switch p.forbidden(start, end, prot) {
 	case 1:
 		return kernInvalidAddress
 	case 2:
-		return 2 // KERN_PROTECTION_FAILURE: what was opened to read only is not made writable, as measured
+		return kernProtFailure // KERN_PROTECTION_FAILURE: what was opened to read only is not made writable, as measured
 	}
-	if a[3] == 0 {
+	if !setMax {
 		p.protect(start, end, prot)
 		return 0
 	}
 	p.split(start)
 	p.split(end)
 	for _, r := range p.overlaps(start, end) {
-		r.readOnly, r.noRun = r.readOnly || prot&2 == 0, r.noRun || prot&4 == 0
+		r.noRead = r.noRead || prot&1 == 0
+		r.readOnly = r.readOnly || prot&2 == 0
+		r.noRun = r.noRun || prot&4 == 0
 		p.protect(r.start, r.end, prot&r.prot())
 	}
 	return 0
+}
+
+func machVMProtect(p *Process, a []uint64) int64 {
+	return p.vmProtect(a[1], a[2], a[3] != 0, uint32(a[4]))
+}
+
+func migVMProtect(p *Process, body []byte) migReply {
+	if len(body) < 56 {
+		return migCode(kernInvalidArg)
+	}
+	addr, size := le.Uint64(body[32:]), le.Uint64(body[40:])
+	setMax, rawProt := le.Uint32(body[48:]) != 0, le.Uint32(body[52:])
+	return migCode(uint32(p.vmProtect(addr, size, setMax, rawProt)))
 }
 
 // machPortType is mach_port_type(task, name, &type): what rights a name is, as a Mac's kernel
@@ -505,8 +591,10 @@ func init() {
 		3415: migTaskSwapExceptionPorts,
 		3418: migSemaphoreCreate,
 		3419: migSemaphoreDestroy,
+		4802: migVMProtect,
 		4807: migVMCopy,
 		4811: migVMMap,
+		4815: migVMRegionRecurse,
 		4816: migVMRegion,
 		4817: migMakeMemoryEntry,
 		4813: migVMRemap,
@@ -964,18 +1052,77 @@ const (
 // it can be mapped again, here or in a process the port is sent to: how large data is passed
 // along without copying it into a message. Unless a copy is asked for, the port names the
 // caller's memory itself, and a mapping of it that is not a copy is the same memory.
+// Enforces source max_protection (returning KERN_PROTECTION_FAILURE if permission exceeds it)
+// and records maxProt on the entry so mach_vm_map cannot elevate beyond it, as measured on macOS 27.2.1.
 func migMakeMemoryEntry(p *Process, body []byte) migReply {
+	if len(body) < 68 {
+		return migCode(kernInvalidArg)
+	}
 	size, offset, how := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint32(body[64:])
-	start := offset &^ (pageSize - 1)
-	size = align(offset+size, pageSize) - start
-	var entry *span
-	if how&(memNamedCreate|memCopy) == 0 {
-		entry = p.share(start, size)
-	} else if s := p.m.newShared(size); s != nil {
-		if how&memNamedCreate == 0 {
-			p.readInto(s.data[:size], start)
+	if size == 0 {
+		return migCode(kernInvalidArg)
+	}
+	var start uint64
+	if how&memNamedCreate != 0 {
+		size = align(size, pageSize)
+	} else {
+		if offset+size < offset {
+			return migCode(kernInvalidArg)
 		}
-		entry = &span{s, 0, size}
+		start = offset &^ (pageSize - 1)
+		size = align(offset+size, pageSize) - start
+	}
+	reqProt := how & protAll
+	var entry *span
+	switch {
+	case how&(memNamedCreate|memCopy) == 0:
+		srcMax := uint32(protAll)
+		for at := start; at < start+size; {
+			r := p.findRegion(at)
+			if r == nil {
+				return migCode(kernInvalidArg)
+			}
+			srcMax &= r.maxProt()
+			at = r.end
+		}
+		if reqProt&^srcMax != 0 {
+			return migCode(kernProtFailure)
+		}
+		entry = p.share(start, size)
+		if entry != nil {
+			if reqProt != 0 {
+				entry.maxProt = reqProt
+			} else {
+				entry.maxProt = srcMax
+			}
+		}
+	case how&memNamedCreate != 0:
+		if s := p.m.newShared(size); s != nil {
+			maxP := reqProt
+			if maxP == 0 {
+				maxP = protAll
+			}
+			entry = &span{s, 0, size, maxP}
+		}
+	default: // memCopy: copy-on-write snapshot; requires source to be readable, grants reqProt
+		for at := start; at < start+size; {
+			r := p.findRegion(at)
+			if r == nil {
+				return migCode(kernInvalidArg)
+			}
+			if r.prot()&protRead == 0 {
+				return migCode(kernProtFailure)
+			}
+			at = r.end
+		}
+		if s := p.m.newShared(size); s != nil {
+			p.readInto(s.data[:size], start)
+			maxP := reqProt
+			if maxP == 0 {
+				maxP = protAll
+			}
+			entry = &span{s, 0, size, maxP}
+		}
 	}
 	if entry == nil {
 		return migCode(kernInvalidArg)
@@ -987,40 +1134,74 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 }
 
 func migVMMap(p *Process, body []byte) migReply { // mach_vm_map
+	if len(body) < 100 {
+		return migCode(kernInvalidArg)
+	}
 	addr, size, mask, flags := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint64(body[64:]), uint64(le.Uint32(body[72:]))
+	curProt := le.Uint32(body[88:]) & protAll
+	maxProt := le.Uint32(body[92:]) & protAll
+	inherit := le.Uint32(body[96:])
 	what := allocation{name: "vm_map"}
 	if r := p.names[le.Uint32(body[28:])]; r != nil && r.port.memory != nil {
 		entry, from, copied := r.port.memory, le.Uint64(body[76:]), le.Uint32(body[84:]) != 0
 		if from > entry.size || align(size, pageSize) > entry.size-from || !entry.of.window(entry.off+from, size) {
 			return migCode(kernInvalidArg)
 		}
+		if curProt&^entry.maxProt != 0 || maxProt&^entry.maxProt != 0 {
+			return migCode(kernInvalidRight)
+		}
 		what = allocation{kind: sharedRegion, shared: entry.of, off: entry.off + from, name: "memory entry"}
 		if copied {
 			what = allocation{kind: fileRegion, data: slices.Clone(entry.of.data[what.off : what.off+align(size, pageSize)]), name: "memory entry"}
 		}
 	}
+	// XNU vm_map_enter clamps cur_protection to max_protection (measured on macOS 27.2.1).
+	curProt &= maxProt
+	what.deny = denied(curProt)
 	start, ok := p.vmMap(addr, size, mask, flags, what)
 	if !ok {
 		return migCode(kernNoSpace)
 	}
-	p.note("  mach_vm_map(%#x, %#x, flags %#x) = %#x", addr, size, flags, start)
+	if mapped := p.findRegion(start); mapped != nil {
+		mapped.setMaxProt(maxProt)
+		if inherit <= inheritNone {
+			mapped.inherits = uint8(inherit + 1)
+		}
+	}
+	p.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d) = %#x", addr, size, flags, curProt, maxProt, start)
 	return migData(le64(start))
 }
 
-// migVMRemap (mach_vm_remap) gives the caller a second mapping of memory it has. Of memory that
-// is a file's, it is a copy made now, which is the same thing as long as neither mapping is
-// written afterwards: true of code, which is what gets remapped that way (the Objective-C
-// runtime's block trampolines). Of any other memory it is the same memory, unless a copy was
-// asked for.
+// migVMRemap (mach_vm_remap) gives the caller a second mapping of memory it has, preserving exact
+// per-region current and maximum protections and inheritance as measured on macOS 27.2.1.
 func migVMRemap(p *Process, body []byte) migReply {
+	if len(body) < 92 {
+		return migCode(kernInvalidArg)
+	}
 	addr, size, mask, flags := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint64(body[64:]), uint64(le.Uint32(body[72:]))
 	source, copied := le.Uint64(body[76:]), le.Uint32(body[84:]) != 0
+	if size == 0 || source+size < source {
+		return migCode(kernInvalidArg)
+	}
+	srcStart := source &^ (pageSize - 1)
+	srcEnd := align(source+size, pageSize)
 	r := p.findRegion(source)
 	if r == nil {
 		p.note("  mach_vm_remap of %#x size %#x: not memory the process has", source, size)
 		return migCode(kernInvalidArg)
 	}
-	what := allocation{name: "vm_remap:" + r.name}
+	// Compute exact current and maximum protections across the entire source range.
+	curProt, maxProt := uint32(protAll), uint32(protAll)
+	for at := srcStart; at < srcEnd; {
+		sr := p.findRegion(at)
+		if sr == nil {
+			return migCode(kernInvalidArg)
+		}
+		curProt &= sr.prot()
+		maxProt &= sr.maxProt()
+		at = sr.end
+	}
+	what := allocation{name: "vm_remap:" + r.name, deny: denied(curProt)}
 	if copied || r.kind == fileRegion || r.kind == cacheRegion {
 		if r.end < source+size {
 			return migCode(kernInvalidArg)
@@ -1031,33 +1212,24 @@ func migVMRemap(p *Process, body []byte) migReply {
 	} else {
 		return migCode(kernInvalidArg)
 	}
-	limited := !copied && (r.readOnly || r.noRun) // memory that may never be written or run is so by its second mapping too, as measured
-	if limited {
-		what.deny = r.deny
-	}
 	start, ok := p.vmMap(addr, size, mask, flags, what)
 	if !ok {
 		return migCode(kernNoSpace)
 	}
-	p.note("  mach_vm_remap(%#x, %#x) = %#x", source, size, start)
-	now, most := uint32(5), uint32(7) // current and maximum protection
-	if second := p.findRegion(start); second != nil && what.kind == sharedRegion {
-		for _, first := range p.overlaps(source&^(pageSize-1), align(source+size, pageSize)) {
-			first.copied = true // mach_vm_region says of both that they are shared: measured of System V shared memory
+	p.note("  mach_vm_remap(%#x, %#x, prot %d/%d) = %#x", source, size, curProt, maxProt, start)
+	if second := p.findRegion(start); second != nil {
+		second.setMaxProt(maxProt)
+		if inh := le.Uint32(body[88:]); inh <= inheritNone {
+			second.inherits = uint8(inh + 1)
 		}
-		second.copied = true
-		if limited {
-			second.readOnly, second.noRun = r.readOnly, r.noRun
-			now, most = second.prot(), 7
-			if second.readOnly {
-				most &^= 2
+		if what.kind == sharedRegion {
+			for _, first := range p.overlaps(srcStart, srcEnd) {
+				first.copied = true // mach_vm_region says of both that they are shared: measured of System V shared memory
 			}
-			if second.noRun {
-				most &^= 4
-			}
+			second.copied = true
 		}
 	}
-	return migData(append(le64(start), le32(now, most)...))
+	return migData(append(le64(start), le32(curProt, maxProt)...))
 }
 
 func migClockGetTime(p *Process, _ []byte) migReply {

@@ -27,7 +27,13 @@ type mappedFile struct {
 	owed   bool   // what was written through a mapping has reached the file with its time of change left as it was
 }
 
-const mappedRoom = 1 << 30
+// mappedInitialRoom is the starting MAP_NORESERVE host virtual address reservation for a newly
+// mapped file (64 MiB, aligned to Hypervisor's 16 MiB shared-chunk size). Files larger than this
+// reserve their aligned size directly, and files that grow past their current reservation reallocate
+// cleanly after unmapping materialized pages across all live processes.
+var mappedInitialRoom uint64 = 64 << 20
+
+const mappedGrowAlign = 16 << 20
 
 // fileOf is the host file a descriptor is of.
 func fileOf(host int) (hostFile, int64, bool) {
@@ -48,14 +54,12 @@ func (p *Process) mappedFor(f *fd) (*mappedFile, int64) {
 	if mf := p.m.mappedFiles[id]; mf != nil {
 		return mf, 0
 	}
-	if uint64(size) > mappedRoom {
-		stopf("a file of %d bytes mapped to be shared: more than the gigabyte kept for one", size)
-	}
+	room := max(mappedInitialRoom, align(uint64(size), mappedGrowAlign))
 	host, err := syscall.Dup(f.host)
 	if err != nil {
 		return nil, hostErrno(err)
 	}
-	s := p.m.newShared(mappedRoom)
+	s := p.m.newSharedUnbounded(room)
 	if s == nil {
 		syscall.Close(host)
 		return nil, -eNOMEM
@@ -74,7 +78,7 @@ func (mf *mappedFile) load() {
 	data := mf.shared.data
 	_, size, _ := fileOf(mf.host)
 	if uint64(size) > uint64(len(data)) {
-		stopf("a mapped file grown to %d bytes: more than the gigabyte kept for one", size)
+		stopf("a mapped file grown to %d bytes without growing its backing (%d bytes)", size, len(data))
 	}
 	held := uint64(size)
 	if n, err := syscall.Pread(mf.host, data[:held], 0); err != nil || uint64(n) != held {
@@ -164,9 +168,48 @@ func (m *Machine) mappedOwner(s *sharedMemory) *mappedFile {
 	return nil
 }
 
-// reload brings a file's mappings up to the file after it was written, cut or grown, and takes
-// from every process the pages that are now past the file's last: touched again, they fault.
+// reload brings a file's mappings up to the file after it was written, cut or grown, growing
+// its MAP_NORESERVE backing if needed (unmapping live materialized pages first so both Unicorn
+// and Hypervisor cleanly re-fault onto the new backing) and taking from every process the pages
+// that are now past the file's last: touched again, they fault.
 func (m *Machine) reload(mf *mappedFile) {
+	if _, size, ok := fileOf(mf.host); ok && uint64(size) > uint64(len(mf.shared.data)) {
+		// Unmap all materialized pages referencing mf.shared in live processes before replacing
+		// the backing slice. If any exited/replaced process still holds a stale engine mapping
+		// until Machine.Close, keep the old slice alive in m.shared instead of unmapping it now.
+		keepOld := false
+		for _, p := range append(m.procs, m.replaced...) {
+			if p.exited || p.uc == nil {
+				for _, r := range p.regions {
+					if r.kind == sharedRegion && r.shared == mf.shared {
+						keepOld = true
+						break
+					}
+				}
+				continue
+			}
+			taken := false
+			for _, r := range p.regions {
+				if r.kind != sharedRegion || r.shared != mf.shared {
+					continue
+				}
+				for at := r.start; at < r.end; at += pageSize {
+					if p.isMapped(at) {
+						p.uc.memUnmap(at, pageSize)
+						delete(p.mapped, at/pageSize)
+						taken = true
+					}
+				}
+			}
+			if taken {
+				p.uc.forgetTranslations()
+			}
+		}
+		newRoom := max(uint64(len(mf.shared.data))*2, align(uint64(size), mappedGrowAlign))
+		if !m.growShared(mf.shared, newRoom, keepOld) {
+			stopf("a mapped file grown to %d bytes: host could not reserve %d bytes", size, newRoom)
+		}
+	}
 	mf.load()
 	valid := mf.valid()
 	for _, p := range m.procs {

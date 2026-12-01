@@ -184,7 +184,7 @@ func sysMmap(p *Process, a []uint64) int64 {
 	addr, length, flags, fdn, off := a[0], a[1], a[3], a[4], a[5]
 	deny := denied(uint32(a[2]))
 	fixed := flags&0x10 != 0
-	if fixed && addr&tbiMask+length > vaLimit {
+	if fixed && (addr&tbiMask < exeBase || addr&tbiMask+length < addr&tbiMask || addr&tbiMask+length > vaLimit) {
 		return -eNOMEM
 	}
 	if flags&0x1000 != 0 { // MAP_ANON
@@ -2832,6 +2832,9 @@ func (p *Process) zeroPages(a []uint64) int64 {
 func sysMadvise(p *Process, a []uint64) int64 {
 	if a[2] > 11 || p.findRegion(a[0]&tbiMask) == nil {
 		return -eINVAL
+	}
+	if a[2] == 10 { // MADV_PAGEOUT: ENOTSUP on customer macOS 27.2.1 (XNU #if DEVELOPMENT || DEBUG)
+		return -eNOTSUP
 	}
 	if a[2] == 11 {
 		return p.zeroPages(a)
