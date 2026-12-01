@@ -275,9 +275,18 @@ func TestMeasuredExtraSyscalls(t *testing.T) {
 		if x0, carry, stopped := p.trap(499, 4, 0, 0, 0); stopped != "" || !carry || x0 != eINVAL {
 			t.Errorf("work_interval_ctl(CREATE2, NULL) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
 		}
+		if x0, carry, stopped := p.trap(499, 4, 0, nowhere, 48); stopped != "" || !carry || x0 != eFAULT {
+			t.Errorf("work_interval_ctl(CREATE2, bad ptr) = x0:%d carry:%v stopped:%q, want EFAULT", x0, carry, stopped)
+		}
 		if x0, carry, stopped := p.trap(499, 4, 0, dataAddr, 48); stopped != "" || !carry || x0 != ePERM {
 			t.Errorf("work_interval_ctl(CREATE2, unentitled) = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
 		}
+		// XML <false/> entitlement must still be treated as unentitled (EPERM).
+		p.entitlements = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.private.log-data</key><false/></dict></plist>`
+		if x0, carry, stopped := p.trap(533, 0, 0, 0, 0); stopped != "" || !carry || x0 != ePERM {
+			t.Errorf("log_data with <false/> entitlement = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
+		}
+		p.entitlements = ""
 		if x0, carry, stopped := p.trap(499, 5, 0, 0, 0); stopped != "" || carry || x0 != 0 {
 			t.Errorf("work_interval_ctl(JOIN, 0) = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
 		}

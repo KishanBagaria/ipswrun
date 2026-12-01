@@ -51,13 +51,38 @@ func sysDebugSyscallReject(p *Process, a []uint64) int64 {
 	return -eNOTSUP
 }
 
+// hasEntitlementAny reports whether p holds a non-false entitlement (from DER or XML) matching
+// any of the given exact keys.
+func (p *Process) hasEntitlementAny(keys ...string) bool {
+	ents := p.targetEntitlements()
+	for _, key := range keys {
+		if v, ok := ents.get(key); ok {
+			if b, isBool := v.(bool); !isBool || b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasEntitlementPrefix reports whether p holds any non-false entitlement (from DER or XML) whose
+// key begins with prefix.
+func (p *Process) hasEntitlementPrefix(prefix string) bool {
+	for _, kv := range p.targetEntitlements() {
+		if strings.HasPrefix(kv.key, prefix) {
+			if b, isBool := kv.val.(bool); !isBool || b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sysLogData implements log_data(tag, flags, buffer, size) (syscall 533): returns EPERM for
 // unentitled non-root callers before touching user pointers (measured on macOS 27.2.1); root or
 // callers holding the private entitlement stop as unimplemented.
 func sysLogData(p *Process, a []uint64) int64 {
-	entitled := strings.Contains(p.entitlements, "<key>com.apple.private.log-data</key>") ||
-		strings.Contains(p.entitlements, "<key>com.apple.private.oslog.log-data</key>")
-	if p.uid != 0 && !entitled {
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.log-data", "com.apple.private.oslog.log-data") {
 		return -ePERM
 	}
 	p.unimplemented("log_data by root or entitled caller", a)
@@ -68,9 +93,7 @@ func sysLogData(p *Process, a []uint64) int64 {
 // returns EPERM for unentitled non-root callers before touching user pointers (measured on macOS
 // 27.2.1); root or entitled callers stop as unimplemented.
 func sysRecordSystemEvent(p *Process, a []uint64) int64 {
-	entitled := strings.Contains(p.entitlements, "<key>com.apple.private.record_system_event</key>") ||
-		strings.Contains(p.entitlements, "<key>com.apple.private.kernel.record-system-event</key>")
-	if p.uid != 0 && !entitled {
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.record_system_event", "com.apple.private.kernel.record-system-event") {
 		return -ePERM
 	}
 	p.unimplemented("record_system_event by root or entitled caller", a)
@@ -81,9 +104,7 @@ func sysRecordSystemEvent(p *Process, a []uint64) int64 {
 // oslog_coproc (syscall 68): returns EPERM for unentitled non-root callers before touching user
 // pointers (measured on macOS 27.2.1); root or entitled callers stop as unimplemented.
 func (p *Process) oslogCoproc(name string, a []uint64) int64 {
-	entitled := strings.Contains(p.entitlements, "<key>com.apple.private.oslog.coproc</key>") ||
-		strings.Contains(p.entitlements, "<key>com.apple.private.oslog</key>")
-	if p.uid != 0 && !entitled {
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.oslog.coproc", "com.apple.private.oslog") {
 		return -ePERM
 	}
 	p.unimplemented(name+" by root or entitled caller", a)
@@ -124,8 +145,9 @@ func sysWorkIntervalCtl(p *Process, a []uint64) int64 {
 		if arg == 0 || length < 16 {
 			return -eINVAL
 		}
-		entitled := strings.Contains(p.entitlements, "<key>com.apple.private.work-interval")
-		if p.uid != 0 && !entitled {
+		// XNU kern_work_interval.c copies in the create params before checking privilege (EFAULT on bad ptr).
+		p.read(arg, min(length, 48))
+		if p.uid != 0 && !p.hasEntitlementPrefix("com.apple.private.work-interval") {
 			return -ePERM
 		}
 		p.unimplemented("work_interval_ctl CREATE2 by root or entitled caller", a)

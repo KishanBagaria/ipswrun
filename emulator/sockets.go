@@ -216,9 +216,6 @@ func sysSocket(p *Process, a []uint64) int64 {
 			if kind == socketStream {
 				return -eNODEV
 			}
-			if kind == socketDatagram || kind == socketRaw {
-				return -ePROTONOSUPPORT
-			}
 			return -ePROTONOSUPPORT
 		}
 		return -eAFNOSUPPORT
