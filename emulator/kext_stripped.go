@@ -1182,29 +1182,47 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 			case w&0x7F800000 == 0x52800000: // MOVZ Wd/Xd, #imm
 				regs[rd] = uint64((w >> 5) & 0xFFFF)
 				immX1[rd] = true
+			case w&0x7F800000 == 0x72800000: // MOVK Wd/Xd, #imm
+				// Keeps immX1[rd] as-is (still an immediate if it was loaded with MOVZ).
+			case w&0x7F8003E0 == 0x320003E0: // ORR Wd/Xd, WZR/XZR, #imm (logical immediate mov)
+				immX1[rd] = true
 			case w&0xFFE0FFE0 == 0xAA0003E0: // MOV Xd, Xm
 				rm := (w >> 16) & 0x1F
-				regs[rd] = regs[rm]
-				immX1[rd] = (rm == 31) // MOV Xd, XZR -> 0 (flags)
+				if rm == 31 {
+					regs[rd] = 0
+					immX1[rd] = true
+				} else {
+					regs[rd] = regs[rm]
+					immX1[rd] = immX1[rm]
+				}
+			case w&0xFFE0FFE0 == 0x2A0003E0: // MOV Wd, Wm
+				rm := (w >> 16) & 0x1F
+				if rm == 31 {
+					regs[rd] = 0
+					immX1[rd] = true
+				} else {
+					regs[rd] = regs[rm]
+					immX1[rd] = immX1[rm]
+				}
 			case w>>26 == 0x25: // BL
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
 				if dst >= s.kTextStart && dst < s.kTextEnd {
 					x0 := regs[0]
+					nextW := uint32(0)
+					if off+8 <= uint64(len(code)) {
+						nextW = le.Uint32(code[off+4:])
+					}
+					usesRet := nextW&0xFF00001F == 0xB4000000 || nextW&0xFF00001F == 0xB5000000 || // CBZ/CBNZ X0
+						(nextW&0xFFE0FFE0 == 0xAA0003E0 && (nextW>>16)&0x1F == 0) || // MOV Xd, X0
+						(nextW&0xFFC0001F == 0xF9000000) // STR X0, [...]
 					if x0 >= ktRange.lo && x0 < ktRange.hi {
-						if immX1[1] || regs[1] <= 0x10000 {
+						if immX1[1] || usesRet {
 							ktAllocCounts[dst]++
 						} else {
 							ktFreeCounts[dst]++
 						}
 					} else if x0 >= kvRange.lo && x0 < kvRange.hi {
-						nextW := uint32(0)
-						if off+8 <= uint64(len(code)) {
-							nextW = le.Uint32(code[off+4:])
-						}
-						usesRet := nextW&0xFF00001F == 0xB4000000 || nextW&0xFF00001F == 0xB5000000 || // CBZ/CBNZ X0
-							(nextW&0xFFE0FFE0 == 0xAA0003E0 && (nextW>>16)&0x1F == 0) || // MOV Xd, X0
-							(nextW&0xFFC0001F == 0xF9000000) // STR X0, [...]
 						if usesRet {
 							kvAllocCounts[dst]++
 						} else {

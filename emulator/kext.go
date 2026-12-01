@@ -69,6 +69,7 @@ type kextHost struct {
 	kcBase  uint64 // original kernelcache __TEXT vmaddr
 	slide   uint64 // kextImageBase - kcBase (wrapped uint64 arithmetic: el0 = orig + slide)
 	isIOS   bool   // true when kernelcache symbols are stripped (iOS/tvOS/visionOS)
+	booting bool   // true while bootIOSurface is initializing libkern/IOKit/IOSurface
 	trace   bool
 
 	// Mapped EL0 pages (by VPN = addr / pageSize).

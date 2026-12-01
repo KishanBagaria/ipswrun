@@ -268,12 +268,12 @@ func (m *Machine) Processes() []*Process { return m.procs }
 func (m *Machine) Close() {
 	vmReport()
 	m.hostClose()
+	for _, p := range append(m.procs, m.replaced...) {
+		p.Close()
+	}
 	if m.kext != nil {
 		m.kext.close()
 		m.kext = nil
-	}
-	for _, p := range append(m.procs, m.replaced...) {
-		p.Close()
 	}
 	for _, s := range m.shared {
 		s.free()

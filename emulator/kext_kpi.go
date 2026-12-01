@@ -437,9 +437,10 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_semaphore_create"}, kpiSemaphoreCreate)
 	k.patchAny([]string{"_semaphore_destroy", "_semaphore_signal", "_semaphore_signal_all", "_semaphore_wait", "_semaphore_timedwait"}, kpiReturnZero)
 	if ktsPrio := k.firstBranchTarget(k.symByName["_kernel_thread_start"], 16); ktsPrio != 0 {
-		k.patchAddr(ktsPrio, "_kernel_thread_start_priority_internal", kpiReturnZero)
+		k.patchAddr(ktsPrio, "_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
 	}
-	k.patchAny([]string{"_kernel_thread_start", "_kernel_thread_start_priority"}, kpiKernelThreadStart)
+	k.patchSymbol("_kernel_thread_start", kpiKernelThreadStart)
+	k.patchSymbol("_kernel_thread_start_priority", kpiKernelThreadStartPriority)
 	k.patchAny([]string{"_thread_deallocate", "_thread_reference"}, kpiLockNoop)
 	k.patchAny([]string{"_panic", "___stack_chk_fail", "___cxa_pure_virtual"}, kpiPanic)
 
@@ -619,6 +620,9 @@ func (k *kextHost) findPreIOServiceInit(kern *macho.File) uint64 {
 }
 
 func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
+	k.booting = true
+	defer func() { k.booting = false }()
+
 	preModLoad := k.symByName["__ZN11OSMetaClass10preModLoadEPKc"]
 	postModLoad := k.symByName["__ZN11OSMetaClass11postModLoadEPv"]
 
@@ -1003,11 +1007,12 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 }
 
 func (k *kextHost) closeUserClient(p *Process, client uint64) {
-	if client == 0 {
+	if k == nil || k.uc == nil || client == 0 {
 		return
 	}
+	prev := k.caller
 	k.caller = p
-	defer func() { k.caller = nil }()
+	defer func() { k.caller = prev }()
 	if fn, ok := k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"]; ok {
 		k.call(fn, client)
 	}
@@ -1015,7 +1020,7 @@ func (k *kextHost) closeUserClient(p *Process, client uint64) {
 }
 
 func (k *kextHost) releaseOSObject(obj uint64) {
-	if obj == 0 {
+	if k == nil || k.uc == nil || obj == 0 {
 		return
 	}
 	if fn, ok := k.symByName["__ZNK8OSObject7releaseEv"]; ok {
@@ -1024,7 +1029,7 @@ func (k *kextHost) releaseOSObject(obj uint64) {
 }
 
 func (k *kextHost) retainOSObject(obj uint64) {
-	if obj == 0 {
+	if k == nil || k.uc == nil || obj == 0 {
 		return
 	}
 	if fn, ok := k.symByName["__ZNK8OSObject6retainEv"]; ok {
@@ -1742,18 +1747,35 @@ func kpiMDReadBytes(k *kextHost) {
 	// readBytes(this, IOByteCount offset, void *bytes, IOByteCount withLength) -> IOByteCount
 	md := k.memDescs[k.x(0)]
 	offset, dst, length := k.x(1), k.x(2), k.x(3)
-	if md == nil || offset >= md.size {
+	if md == nil || offset >= md.size || length == 0 {
 		k.setX(0, 0)
 		return
 	}
 	n := min(length, md.size-offset)
 	if md.shared != nil {
+		dataLen := uint64(len(md.shared.data))
+		if md.subOffset > dataLen || offset > dataLen-md.subOffset || n > dataLen-md.subOffset-offset {
+			k.setX(0, 0)
+			return
+		}
 		off := md.subOffset + offset
 		k.write(dst, md.shared.data[off:off+n])
 	} else if md.userProc != nil {
-		k.write(dst, md.userProc.read(md.userAddr+offset, n))
+		if offset > ^uint64(0)-md.userAddr {
+			k.setX(0, 0)
+			return
+		}
+		data, ok := guardedGuestRead(md.userProc, md.userAddr+offset, n)
+		if !ok {
+			k.setX(0, 0)
+			return
+		}
+		k.write(dst, data)
 	} else if md.kextAddr != 0 {
 		k.write(dst, k.read(md.kextAddr+offset, n))
+	} else {
+		k.setX(0, 0)
+		return
 	}
 	k.setX(0, n)
 }
@@ -1762,19 +1784,30 @@ func kpiMDWriteBytes(k *kextHost) {
 	// writeBytes(this, IOByteCount offset, const void *bytes, IOByteCount withLength) -> IOByteCount
 	md := k.memDescs[k.x(0)]
 	offset, src, length := k.x(1), k.x(2), k.x(3)
-	if md == nil || offset >= md.size {
+	if md == nil || offset >= md.size || length == 0 {
 		k.setX(0, 0)
 		return
 	}
 	n := min(length, md.size-offset)
 	data := k.read(src, n)
 	if md.shared != nil {
+		dataLen := uint64(len(md.shared.data))
+		if md.subOffset > dataLen || offset > dataLen-md.subOffset || n > dataLen-md.subOffset-offset {
+			k.setX(0, 0)
+			return
+		}
 		off := md.subOffset + offset
 		copy(md.shared.data[off:off+n], data)
 	} else if md.userProc != nil {
-		md.userProc.write(md.userAddr+offset, data)
+		if offset > ^uint64(0)-md.userAddr || !guardedGuestWrite(md.userProc, md.userAddr+offset, data) {
+			k.setX(0, 0)
+			return
+		}
 	} else if md.kextAddr != 0 {
 		k.write(md.kextAddr+offset, data)
+	} else {
+		k.setX(0, 0)
+		return
 	}
 	k.setX(0, n)
 }
@@ -1819,9 +1852,11 @@ func kpiMemMapGetPhysicalAddress(k *kextHost) {
 
 func kpiMemMapUnmap(k *kextHost) {
 	if mm := k.memMaps[k.x(0)]; mm != nil && mm.proc != nil && mm.guestAddr != 0 {
-		start := mm.guestAddr &^ (pageSize - 1)
-		end := align(mm.guestAddr+mm.length, pageSize)
-		mm.proc.unmap(start, end-start)
+		if !mm.proc.exited && mm.proc.uc != nil {
+			start := mm.guestAddr &^ (pageSize - 1)
+			end := align(mm.guestAddr+mm.length, pageSize)
+			mm.proc.unmap(start, end)
+		}
 		mm.guestAddr = 0
 	}
 	k.setX(0, 0)
@@ -1830,10 +1865,13 @@ func kpiMemMapUnmap(k *kextHost) {
 func kpiMemMapFree(k *kextHost) {
 	obj := k.x(0)
 	if mm := k.memMaps[obj]; mm != nil {
-		if mm.proc != nil && mm.guestAddr != 0 && !mm.proc.exited {
-			start := mm.guestAddr &^ (pageSize - 1)
-			end := align(mm.guestAddr+mm.length, pageSize)
-			mm.proc.unmap(start, end-start)
+		if mm.proc != nil && mm.guestAddr != 0 {
+			if !mm.proc.exited && mm.proc.uc != nil {
+				start := mm.guestAddr &^ (pageSize - 1)
+				end := align(mm.guestAddr+mm.length, pageSize)
+				mm.proc.unmap(start, end)
+			}
+			mm.guestAddr = 0
 		}
 		delete(k.memMaps, obj)
 	}
@@ -1928,14 +1966,58 @@ func kpiProcUniqueID(k *kextHost) {
 	k.setX(0, 0)
 }
 
+const copyIOMaxSize = 0x4000000 // XNU COPYIO_MAX_SIZE (64 MiB)
+
+// guardedGuestRead reads guest memory, converting Process.read's fault panic into ok=false so
+// kernel copyin/readBytes can return EFAULT/0 to the kext without unwinding k.call.
+func guardedGuestRead(p *Process, addr, n uint64) (data []byte, ok bool) {
+	if p == nil || p.exited || p.uc == nil {
+		return nil, false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isFault := r.(fault); !isFault {
+				panic(r)
+			}
+			data, ok = nil, false
+		}
+	}()
+	return p.read(addr, n), true
+}
+
+// guardedGuestWrite writes guest memory, converting Process.write's fault panic into false.
+func guardedGuestWrite(p *Process, addr uint64, data []byte) (ok bool) {
+	if p == nil || p.exited || p.uc == nil {
+		return false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, isFault := r.(fault); !isFault {
+				panic(r)
+			}
+			ok = false
+		}
+	}()
+	p.write(addr, data)
+	return true
+}
+
 func kpiCopyin(k *kextHost) {
 	// copyin(user_addr_t uaddr, void *kaddr, size_t len) -> int
 	uaddr, kaddr, length := k.x(0), k.x(1), k.x(2)
-	if k.caller == nil {
+	if length == 0 {
+		k.setX(0, 0)
+		return
+	}
+	if k.caller == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
 		k.setX(0, eFAULT)
 		return
 	}
-	data := k.caller.read(uaddr, length)
+	data, ok := guardedGuestRead(k.caller, uaddr, length)
+	if !ok {
+		k.setX(0, eFAULT)
+		return
+	}
 	k.write(kaddr, data)
 	k.setX(0, 0)
 }
@@ -1943,12 +2025,19 @@ func kpiCopyin(k *kextHost) {
 func kpiCopyout(k *kextHost) {
 	// copyout(const void *kaddr, user_addr_t uaddr, size_t len) -> int
 	kaddr, uaddr, length := k.x(0), k.x(1), k.x(2)
-	if k.caller == nil {
+	if length == 0 {
+		k.setX(0, 0)
+		return
+	}
+	if k.caller == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
 		k.setX(0, eFAULT)
 		return
 	}
 	data := k.read(kaddr, length)
-	k.caller.write(uaddr, data)
+	if !guardedGuestWrite(k.caller, uaddr, data) {
+		k.setX(0, eFAULT)
+		return
+	}
 	k.setX(0, 0)
 }
 
@@ -2132,8 +2221,22 @@ func kpiSemaphoreCreate(k *kextHost) {
 
 func kpiKernelThreadStart(k *kextHost) {
 	// kernel_thread_start(continuation, param, thread_t *new_thread) -> kern_return_t
-	// Used by IOService::initialize for background matching thread; return synthetic thread_t.
+	// Used during kernel/IOKit boot for background service threads; stop if invoked post-boot.
+	if !k.booting {
+		stopKind(StopUnimplemented, "kext kernel_thread_start outside boot (continuation=%s)\n%s", k.describeAddr(k.x(0)), k.backtrace())
+	}
 	if out := k.x(2); out != 0 {
+		k.write(out, le64(k.mallocZero(64)))
+	}
+	k.setX(0, 0)
+}
+
+func kpiKernelThreadStartPriority(k *kextHost) {
+	// kernel_thread_start_priority(continuation, param, priority, thread_t *new_thread) -> kern_return_t
+	if !k.booting {
+		stopKind(StopUnimplemented, "kext kernel_thread_start_priority outside boot (continuation=%s)\n%s", k.describeAddr(k.x(0)), k.backtrace())
+	}
+	if out := k.x(3); out != 0 {
 		k.write(out, le64(k.mallocZero(64)))
 	}
 	k.setX(0, 0)
@@ -2222,7 +2325,9 @@ func (c *kextUserClient) CallVarOutput(call Call) (Result, []byte) {
 }
 
 func (c *kextUserClient) Close() {
-	c.k.closeUserClient(c.proc, c.ptr)
+	if c.k != nil && c.ptr != 0 {
+		c.k.closeUserClient(c.proc, c.ptr)
+	}
 	c.ptr = 0
 }
 
