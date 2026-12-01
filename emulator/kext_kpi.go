@@ -2842,8 +2842,24 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(s.class), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
+	case 2843: // io_registry_entry_get_name_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migName(s.class), true
+	case 2854: // io_registry_entry_get_location_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnNotFound), true
 	case 2856: // io_service_get_state
-		return migServiceState(), true
+		return migServiceState(ioServiceStateReady), true
+	case 2871: // io_registry_entry_get_registry_entry_id
+		return migData(le64(p.m.surfaceRegistryID())), true
 	case 2862: // io_service_open_extended
 		at, ok := descriptors(body, func(int, byte) {})
 		r := ioReader{data: body, at: at + 8}

@@ -108,6 +108,10 @@ type Machine struct {
 	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
 	started             uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
 	ioRoot              *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
+	ioLastID            uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
+	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
+	ioSurfaceID         uint64                   // registry entry ID of IOSurfaceRoot / IOCoreSurfaceRoot
+	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
 	clock               *clock
 	deadline            time.Time // of the run, as every time here by the machine's clock
 	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for

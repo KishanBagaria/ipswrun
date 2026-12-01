@@ -116,8 +116,24 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		}
 		p.unimplemented("I/O Registry property "+name+" of the power root, whose properties are a machine's state", nil)
 		return migCode(ioReturnNoResources), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
+	case 2843: // io_registry_entry_get_name_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migName(powerClass), true
+	case 2854: // io_registry_entry_get_location_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnNotFound), true
 	case 2856: // io_service_get_state
-		return migServiceState(), true
+		return migServiceState(ioServiceStateReady), true
+	case 2871: // io_registry_entry_get_registry_entry_id
+		return migData(le64(p.m.powerRegistryID())), true
 	case 2828: // io_registry_entry_set_properties
 		// Its settings are for those with the entitlement for it: anyone else is refused
 		// whatever it sets (kIOReturnNotPermitted), as measured. Of one who has it, what powerd sets as
@@ -274,6 +290,8 @@ func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply,
 	case 2816: // io_service_close
 		o.closed = true
 		return migCode(0), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
 	case 2865: // io_connect_method (RootDomainUserClient::externalMethod, selectors from IOPMLibDefs.h)
 		if o.closed {
 			return migCode(ioReturnBadArgument), true

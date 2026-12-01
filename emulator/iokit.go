@@ -105,6 +105,16 @@ func migHostGetIOMain(p *Process, _ []byte) migReply {
 
 func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	switch id {
+	case 2860: // io_object_get_superclass
+		r := ioReader{data: body, at: 32}
+		class := r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		if sup, ok := p.m.ioSuperclass(class); ok {
+			return migName(sup), true
+		}
+		return migCode(ioReturnNotFound), true
 	case 2877: // io_server_version
 		return migData(le64(ioServerVersion)), true
 	case 2880, 2881: // io_service_get_matching_service_bin, io_service_get_matching_services_bin
@@ -195,6 +205,59 @@ type ioIterator struct {
 
 func (*ioIterator) released() {}
 
+// ioSuperclasses is the OSMetaClass inheritance of the kernel IOKit classes modeled here
+// (measured via IOObjectCopySuperclassForClass on macOS 27.2.1).
+var ioSuperclasses = map[string]string{
+	"IOPlatformExpertDevice": "IOService",
+	"IOPMrootDomain":         "IOService",
+	"IOSurfaceRoot":          "IOService",
+	"IOService":              "IORegistryEntry",
+	"IORegistryEntry":        "OSObject",
+	"IOUserIterator":         "OSIterator",
+	"OSIterator":             "OSObject",
+}
+
+func (m *Machine) ioSuperclass(class string) (string, bool) {
+	if sup, ok := ioSuperclasses[class]; ok {
+		return sup, true
+	}
+	for _, d := range m.cfg.Drivers {
+		if d.Class() == class {
+			return "IOService", true
+		}
+	}
+	return "", false
+}
+
+// ioIteratorMeta handles the common OSObject/non-IORegistryEntry queries on IOKit iterators
+// (measured on macOS 27.2.1: IOUserIterator conforms to OSIterator/OSObject, retain count 2,
+// and IORegistryEntry/IOService routines return kIOReturnBadArgument).
+func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
+	r := ioReader{data: body, at: 32}
+	switch id {
+	case 2800: // io_object_get_class
+		return migName("IOUserIterator"), true
+	case 2801: // io_object_conforms_to
+		class := r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		conforms := class == "IOUserIterator" || class == "OSIterator" || class == "OSObject"
+		return migData(le32(uint32(truth(conforms)))), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
+	case 2826, 2854: // io_registry_entry_get_path, io_registry_entry_get_location_in_plane: iterator is not an IORegistryEntry
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnBadArgument), true
+	case 2856, 2871: // io_service_get_state, io_registry_entry_get_registry_entry_id
+		return migCode(ioReturnBadArgument), true
+	}
+	return migReply{}, false
+}
+
 func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	switch id {
 	case 2802: // io_iterator_next: nothing, once they have all been given
@@ -209,7 +272,7 @@ func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2834: // io_iterator_is_valid: no service arrives or goes
 		return migData(le32(1)), true
 	}
-	return migReply{}, false
+	return ioIteratorMeta(id, body)
 }
 
 // ioService is a driver as a process holds it.
@@ -220,24 +283,55 @@ func (ioService) released() {}
 func (o ioService) found(p *Process) migReply { return p.migObject(o) }
 
 func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) {
-	if id != 2862 { // io_service_open_extended
-		return migReply{}, false
+	r := ioReader{data: body, at: 32}
+	switch id {
+	case 2800: // io_object_get_class
+		return migName(o.driver.Class()), true
+	case 2801: // io_object_conforms_to
+		class := r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		conforms := class == o.driver.Class() || class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
+		return migData(le32(uint32(truth(conforms)))), true
+	case 2810: // io_registry_entry_get_name
+		return migName(o.driver.Class()), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
+	case 2843: // io_registry_entry_get_name_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migName(o.driver.Class()), true
+	case 2854: // io_registry_entry_get_location_in_plane
+		_ = r.text()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnNotFound), true
+	case 2856: // io_service_get_state
+		return migServiceState(ioServiceStateReady), true
+	case 2871: // io_registry_entry_get_registry_entry_id
+		return migData(le64(p.m.driverRegistryID(o.driver))), true
+	case 2862: // io_service_open_extended
+		// The task that will own the connection and properties for it come first, as descriptors;
+		// then the type of connection asked for.
+		at, ok := descriptors(body, func(int, byte) {})
+		open := ioReader{data: body, at: at + 8}
+		kind := open.u32()
+		if !ok || open.failed {
+			return migCode(migBadArguments), true
+		}
+		client, code := o.driver.Open(p.ioClient(), kind)
+		p.note("  IOKit open of %s, type %d: %#x", o.driver.Class(), kind, code)
+		var connection uint32
+		if code == 0 {
+			connection = p.kernelRight(&ioConnection{client: client})
+		}
+		return migPortData(connection, le32(code)), true
 	}
-	// The task that will own the connection and properties for it come first, as descriptors;
-	// then the type of connection asked for.
-	at, ok := descriptors(body, func(int, byte) {})
-	r := ioReader{data: body, at: at + 8}
-	kind := r.u32()
-	if !ok || r.failed {
-		return migCode(migBadArguments), true
-	}
-	client, code := o.driver.Open(p.ioClient(), kind)
-	p.note("  IOKit open of %s, type %d: %#x", o.driver.Class(), kind, code)
-	var connection uint32
-	if code == 0 {
-		connection = p.kernelRight(&ioConnection{client: client})
-	}
-	return migPortData(connection, le32(code)), true
+	return migReply{}, false
 }
 
 // ioClient is the process as a driver sees it.
@@ -281,6 +375,8 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 	case 2816: // io_service_close
 		o.released()
 		return migCode(0), true
+	case 2830: // io_object_get_retain_count
+		return migData(le32(2)), true
 	case 2864: // io_connect_map_memory_into_task
 		if o.closed {
 			return migCode(ioReturnBadArgument), true

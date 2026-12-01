@@ -94,6 +94,21 @@ func TestIOKit(t *testing.T) {
 		if next := ask(found, 2802, 0, nil); service == 0 || le.Uint32(next[4:]) != 0 {
 			t.Errorf("the search found %#x, and then % x", service, next)
 		}
+		if cls := ask(service, 2800, 0, nil); string(cls[20:20+le.Uint32(cls[16:])-1]) != driver.Class() {
+			t.Errorf("driver service class: % x", cls)
+		}
+		if sup := ask(main, 2860, 0, append(bytes.Clone(ndr), ioText(driver.Class())...)); le.Uint32(sup[8:]) != 0 || string(sup[20:20+le.Uint32(sup[16:])-1]) != "IOService" {
+			t.Errorf("driver superclass: % x", sup)
+		}
+		if eid := ask(service, 2871, 0, nil); le.Uint32(eid[8:]) != 0 || le.Uint64(eid[12:]) <= ioRegistryRootID {
+			t.Errorf("driver entry ID: % x", eid)
+		}
+		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 2 {
+			t.Errorf("driver retain count: % x", rc)
+		}
+		if loc := ask(service, 2854, 0, append(bytes.Clone(ndr), ioText(servicePlane)...)); le.Uint32(loc[8:]) != ioReturnNotFound {
+			t.Errorf("driver location: % x", loc)
+		}
 		// open asks for a connection of a type: the task and no properties, as descriptors, first.
 		open := func(kind uint32) (connection, code uint32) {
 			body := append(le32(2), portDescriptor(0x203, copySend)...)
