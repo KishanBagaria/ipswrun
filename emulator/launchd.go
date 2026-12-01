@@ -216,13 +216,31 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// Routine 809, {names: the labels of jobs}, of launchd's sixth kind of domain: answered
 		// with nothing, as measured there of all three, for a label there is and for one there
 		// is not.
-	case routine == routineEventCopy && !p.demanded:
-		// A process launchd did not start asks for the event of a name in a stream
-		// (xpc_copy_event, which a daemon does of the events its plist would give it): launchd
-		// has none for it and says 113, as measured of a plain process on macOS 27.2.1, which
-		// libxpc takes as no event. Of a daemon started from its plist, whose events are in it,
-		// it is not answered.
-		reply.set("error", int64(113))
+	case routine == routineEventCopy:
+		// xpc_copy_event (routine 401): a process launchd did not start has no streams and is told
+		// 113 (measured on macOS 27.2.1, tests/kernel/system/eventcopy.c). A daemon started from
+		// its plist asks for LaunchEvents[stream][name]: if present, reply with {event: <dict>};
+		// if absent, reply {error: 3} (ESRCH, which libxpc treats as no event).
+		if !p.demanded || p.plist == nil {
+			reply.set("error", int64(113))
+			break
+		}
+		stream, name := request.string("stream"), request.string("name")
+		var ev *xpcDictionary
+		if sm, ok := p.plist.Events[stream].(map[string]any); ok {
+			if rawEv, ok := sm[name].(map[string]any); ok {
+				cv, ok := plistToXPC(rawEv)
+				if !ok {
+					return false
+				}
+				ev, _ = cv.(*xpcDictionary)
+			}
+		}
+		if ev == nil {
+			reply.set("error", int64(noSuchService))
+		} else {
+			reply.set("event", ev)
+		}
 	case routine == routineUserSessions:
 		// As in launchd's own code: macOS refuses (ENOTSUP), and iOS 16 and later say user
 		// sessions are on with the foreground user's uid and the caller's session's uid (0 for

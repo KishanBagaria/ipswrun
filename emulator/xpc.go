@@ -2,6 +2,8 @@ package emulator
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 )
@@ -141,7 +143,9 @@ func (r *xpcReader) object() any {
 		return int64(r.u64())
 	case xpcUint64:
 		return r.u64()
-	case xpcDouble, xpcDate:
+	case xpcDouble:
+		return math.Float64frombits(r.u64())
+	case xpcDate:
 		return r.u64()
 	case xpcData:
 		n := int(r.u32())
@@ -216,6 +220,8 @@ func xpcAppend(out []byte, ports []xpcPort, value any) ([]byte, []xpcPort) {
 		out = append(append(out, le32(xpcInt64)...), le64(uint64(v))...)
 	case uint64:
 		out = append(append(out, le32(xpcUint64)...), le64(v)...)
+	case float64:
+		out = append(append(out, le32(xpcDouble)...), le64(math.Float64bits(v))...)
 	case string:
 		out = append(append(out, le32(xpcString, uint32(len(v)+1))...), xpcPadded(str(v))...)
 	case []byte:
@@ -245,6 +251,43 @@ func xpcAppend(out []byte, ports []xpcPort, value any) ([]byte, []xpcPort) {
 // message carrying it.
 func xpcEncode(d *xpcDictionary) ([]byte, []xpcPort) {
 	return xpcAppend(le32(xpcMagic, xpcVersion), nil, d)
+}
+
+// plistToXPC converts a decoded property-list value (map/slice/scalars/bytes) into an XPC object
+// value suitable for xpcAppend. Returns (nil, false) for unsupported types so callers never panic.
+func plistToXPC(v any) (any, bool) {
+	switch x := v.(type) {
+	case nil:
+		return nil, true
+	case bool, int64, uint64, float64, string, []byte:
+		return x, true
+	case int:
+		return int64(x), true
+	case float32:
+		return float64(x), true
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, elem := range x {
+			cv, ok := plistToXPC(elem)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, cv)
+		}
+		return out, true
+	case map[string]any:
+		d := &xpcDictionary{}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			cv, ok := plistToXPC(x[k])
+			if !ok {
+				return nil, false
+			}
+			d.set(k, cv)
+		}
+		return d, true
+	default:
+		return nil, false
+	}
 }
 
 // logText is what can be read of a message a process sends to be logged (the entryData of what

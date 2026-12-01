@@ -552,19 +552,28 @@ func sysSetregid(p *Process, a []uint64) int64 {
 // terminal of a login at the screen; tests/kernel/system/codesigned.c): the user, as who is
 // audited; all of both masks, which hide the real ones from anyone but root; a terminal of
 // port 0x3000002 and an IPv4 address of zeros; the session its audit token names; and that the
-// session has the screen, a terminal, the console and has logged in (0x6030). What root and a
-// daemon are told was not measured. An iPhone's kernel is built without audit and by Apple's
-// source says ENOSYS, which was not measured either.
+// session has the screen, a terminal, the console and has logged in (0x6030). For root or a system
+// daemon, from XNU source (audit_default_se in bsd/security/audit/audit_session.c and
+// getaudit_addr_internal in audit_syscalls.c, not measured as root/daemon): ai_auid = AU_DEFAUDITID
+// (-1), ai_mask = {0, 0} for root (real mask) or {~0, ~0} for non-root daemons, IPv4 zero terminal,
+// ai_asid = auditSession, ai_flags = 0. An iPhone's kernel is built without audit (ENOSYS).
 func sysGetauditAddr(p *Process, a []uint64) int64 {
 	if p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
+	var info []byte
 	if p.uid == 0 || p.uid != p.m.user.uid {
-		p.unimplemented("getaudit_addr of root or a daemon", a)
-		return -eNOSYS
+		mask := uint32(0)
+		if p.uid != 0 {
+			mask = ^uint32(0)
+		}
+		info = append(le32(^uint32(0), mask, mask, 0, 4, 0, 0, 0, 0, auditSession), le64(0)...)
+	} else {
+		info = append(le32(p.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
 	}
-	info := append(le32(p.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
-	p.write(a[0], info[:min(a[1], uint64(len(info)))])
+	if n := min(a[1], uint64(len(info))); n > 0 {
+		p.write(a[0], info[:n])
+	}
 	return 0
 }
 
@@ -1371,10 +1380,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.sandboxStorageClass(a, true)
 	case "Sandbox 264":
 		return p.sandboxStorageClass(a, false)
+	case "Sandbox 28":
+		return p.sandboxReferenceRetain(a)
 	case "Sandbox 67": // sandbox_get_container_expected: {&expected, &second}
 		p.write(p.u64(a[2]), le64(0))
 		p.write(p.u64(a[2]+8), le64(0))
 		return 0
+	case "Quarantine 182":
+		return p.quarantineResponsibilityGet3(a)
 	case "Quarantine 87": // _qtn_proc_apply_to_self: always applies to calling process (measured on macOS 27.2.1; raw identifier capped at 256 bytes)
 		if a[2] == 0 {
 			return -eFAULT
@@ -1465,6 +1478,86 @@ func (p *Process) readCBytes(addr uint64, maxLen int) []byte {
 		out = append(out, b...)
 	}
 	return out
+}
+
+// quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by
+// responsibility_get_responsible_audit_token_for_audit_token): a 200-byte (25 uint64) struct
+// {pid, pidversion, outTokenAddr, outOptAddr, extra[21]}. As measured on macOS 27.2.1: verifies
+// live target pid and pidversion (ESRCH on mismatch, zombie, or missing process), writes the
+// 32-byte responsible audit_token_t to outTokenAddr if non-null (EFAULT if unmapped; NULL is
+// allowed and returns 0), and returns 0. Since no process disclaims responsibility here, each
+// process is responsible for itself. Nonzero optional input value or extra fields stop as unmeasured.
+func (p *Process) quarantineResponsibilityGet3(a []uint64) int64 {
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 200)
+	pid64, ver64 := le.Uint64(w[0:8]), le.Uint64(w[8:16])
+	outTok, outOpt := le.Uint64(w[16:24]), le.Uint64(w[24:32])
+	for off := 32; off < 200; off += 8 {
+		if le.Uint64(w[off:off+8]) != 0 {
+			p.unimplemented("Quarantine 182 with nonzero extra fields", a)
+			return -eNOSYS
+		}
+	}
+	if pid64>>32 != 0 || ver64>>32 != 0 {
+		return -eSRCH
+	}
+	pid, ver := uint32(pid64), uint32(ver64)
+	var tok []byte
+	if target := p.m.process(pid); target != nil && target.version == ver {
+		tok = auditToken(target.uid, target.gid, target.pid, target.version)
+	} else if pid == launchdPID && ver == launchdLineage.version {
+		tok = auditToken(0, 0, launchdPID, launchdLineage.version)
+	} else {
+		return -eSRCH
+	}
+	if outOpt != 0 {
+		if p.u64(outOpt) != 0 {
+			p.unimplemented("Quarantine 182 with nonzero optional input value", a)
+			return -eNOSYS
+		}
+	}
+	if outTok != 0 {
+		p.write(outTok, tok)
+	}
+	return 0
+}
+
+// hasBoolEntitlement reports whether p holds a boolean true entitlement under key (checking DER
+// entitlements first, then XML, via targetEntitlements).
+func (p *Process) hasBoolEntitlement(key string) bool {
+	v, ok := p.targetEntitlements().get(key)
+	b, _ := v.(bool)
+	return ok && b
+}
+
+// sandboxReferenceRetain is Sandbox 28 (sandbox_reference_retain_by_audit_token): {pid, pidversion,
+// &outRef}. Measured on macOS 27.2.1 for an unentitled caller: returns EPERM before pid lookup.
+// For an entitled caller (com.apple.private.security.sandbox-reference, not measured with the
+// entitlement): validates pid/pidversion (ESRCH) and outRef (EFAULT), then returns ENOENT because
+// no process is confined here (matching Sandbox 4, causing sandbox_reference_retain_by_audit_token
+// to return -1 so daemons such as distnoted treat the client as unconfined).
+func (p *Process) sandboxReferenceRetain(a []uint64) int64 {
+	if !p.hasBoolEntitlement("com.apple.private.security.sandbox-reference") {
+		return -ePERM
+	}
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 24)
+	pid64, ver64, outRef := le.Uint64(w[0:8]), le.Uint64(w[8:16]), le.Uint64(w[16:24])
+	if outRef == 0 {
+		return -eFAULT
+	}
+	if pid64>>32 != 0 || ver64>>32 != 0 {
+		return -eSRCH
+	}
+	pid, ver := uint32(pid64), uint32(ver64)
+	if target := p.m.process(pid); (target == nil || target.version != ver) && (pid != launchdPID || ver != launchdLineage.version) {
+		return -eSRCH
+	}
+	return -eNOENT
 }
 
 // quarantineSelf is Quarantine 84 (_qtn_proc_init_with_self): {out idLen, idBuf, out dataLen,
@@ -1697,6 +1790,10 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	}
 	pid := uint32(a[1])
+	if flavor == pidPlatformInfo && size < 4 {
+		// XNU proc_info.c:2158 checks buffersize < size (ENOMEM) before proc_find(pid).
+		return -eNOMEM
+	}
 	if pid == 0 && p.mustBe != nil {
 		p.unimplemented("proc_info_extended_id of the kernel, pid 0", a)
 		return -eNOSYS
@@ -1711,7 +1808,17 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		p.write(buf, make([]byte, 56))
 		return 56
 	}
+	if pid == 0 && flavor == pidPlatformInfo {
+		if buf == 0 {
+			return -eFAULT
+		}
+		p.write(buf, le32(0)) // PLATFORM_UNKNOWN for kernel_task, measured on macOS 27.2.1
+		return 4
+	}
 	about := p.m.process(pid)
+	if about == nil && flavor == pidPlatformInfo {
+		about = p.m.ended(pid) // PROC_PIDPLATFORMINFO sets findzomb = 1 in XNU proc_info.c:2143
+	}
 	if about == nil || p.mustBe.another(about.lineage) {
 		return -eSRCH
 	}
@@ -1753,6 +1860,14 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		case flavor == pidArchInfo && size >= 8: // the CPU's type and its kind
 			p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 			return 8
+		case flavor == pidPlatformInfo && size < 4:
+			return -eNOMEM
+		case flavor == pidPlatformInfo:
+			if buf == 0 {
+				return -eFAULT
+			}
+			p.write(buf, le32(uint32(about.cache.Platform)))
+			return 4
 		case flavor == pidRegionPath:
 			return p.regionPath(about, a[3], buf, size)
 		case flavor == pidListDynKqueues:
@@ -1776,6 +1891,7 @@ const (
 	pidBSDInfoUnique  = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
 	pidArchInfo       = 19 // PROC_PIDARCHINFO
 	pidListDynKqueues = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
+	pidPlatformInfo   = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)
 	pidRegionPath     = 31 // PROC_PIDREGIONPATH: {address, length, path}
 
 	procInfoLP64 = 0x10       // PROC_FLAG_LP64
@@ -1880,6 +1996,14 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		return 64
 	case flavor == pidPathInfo:
 		return p.pathInfo(launchdPath, buf, size)
+	case flavor == pidPlatformInfo && size < 4:
+		return -eNOMEM
+	case flavor == pidPlatformInfo:
+		if buf == 0 {
+			return -eFAULT
+		}
+		p.write(buf, le32(uint32(p.cache.Platform)))
+		return 4
 	case flavor == pidUniqueInfo && size >= 56:
 		info, ok := unique()
 		if !ok {

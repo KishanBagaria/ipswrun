@@ -558,6 +558,7 @@ type launchdJob struct {
 	EnableTransactions     bool              `plist:"EnableTransactions"`
 	KeepAlive              any               `plist:"KeepAlive"`
 	Sockets                map[string]any    `plist:"Sockets"`
+	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
 }
 
@@ -720,6 +721,9 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	job.KeepAlive = m["KeepAlive"]
 	if socks, ok := m["Sockets"].(map[string]any); ok {
 		job.Sockets = socks
+	}
+	if evs, ok := m["LaunchEvents"].(map[string]any); ok {
+		job.LaunchEvents = evs
 	}
 	return job, nil
 }
@@ -1004,7 +1008,16 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 					return nil, err
 				}
 			}
-			if f, err := image.Open(rangefs.FileSystem, "/private/etc/passwd"); err == nil && f != nil {
+			// On iOS, /private/etc/passwd lives on the system volume; on sealed-system-volume macOS
+			// (11+), it lives in /System/Library/Templates/Data/private/etc/passwd.
+			for _, passwdPath := range []string{"/private/etc/passwd", "/System/Library/Templates/Data/private/etc/passwd"} {
+				f, err := image.Open(rangefs.FileSystem, passwdPath)
+				if err != nil {
+					return nil, err
+				}
+				if f == nil {
+					continue
+				}
 				data, err := f.ReadAll()
 				if err != nil {
 					return nil, err
@@ -1018,6 +1031,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 						}
 					}
 				}
+				break
 			}
 		}
 		job := daemons[service]
@@ -1038,7 +1052,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
 		always, _ := job.KeepAlive.(bool)
 		session, _ := job.LimitLoadToSessionType.(string)
-		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session}
+		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, Events: job.LaunchEvents}
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {

@@ -155,9 +155,10 @@ type Job struct {
 	Arguments    []string // ProgramArguments as the plist has them
 	Transactions bool     // EnableTransactions is true
 	KeepAlive    bool     // KeepAlive is true (not a dictionary of conditions)
-	Sockets      bool     // it has sockets launchd is to listen at
-	Agent        bool     // it is an agent's plist
-	Session      string   // LimitLoadToSessionType, where it is one name
+	Sockets      bool           // it has sockets launchd is to listen at
+	Agent        bool           // it is an agent's plist
+	Session      string         // LimitLoadToSessionType, where it is one name
+	Events       map[string]any // LaunchEvents dictionary from the plist (stream -> name -> event dict)
 }
 
 // Owner is a user and its group, by their numbers.
