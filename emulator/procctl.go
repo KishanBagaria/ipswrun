@@ -219,6 +219,30 @@ func sysInitgroups(p *Process, a []uint64) int64 {
 	return -eNOSYS
 }
 
+// defaultTaskMemlimitMB returns the per-task physical memory footprint limit in MB as XNU's
+// task_convert_phys_footprint_limit(-1) computes it: /defaults/kern.max_task_pmem from the
+// release's device tree (clamped to >= 50 MB if nonzero, per XNU osfmk/kern/task.c:468,1074),
+// or -1 (LEDGER_LIMIT_INFINITY >> 20, unlimited) when absent (macOS).
+func (p *Process) defaultTaskMemlimitMB() int32 {
+	dev := p.m.device()
+	if dev == nil {
+		return -1
+	}
+	for _, child := range dev.children {
+		if child.name != "defaults" {
+			continue
+		}
+		for _, prop := range child.properties {
+			if prop.name == "kern.max_task_pmem" && len(prop.value) >= 4 {
+				if v := int32(le.Uint32(prop.value)); v > 0 {
+					return max(v, 50)
+				}
+			}
+		}
+	}
+	return -1
+}
+
 // sysMemorystatusControl is memorystatus_control(command, pid, flags, buffer, size), by which
 // daemons ask of and set how processes are ended when memory is short. It is root's, or a
 // program's with the entitlement for it: any other is refused (EPERM), as the source has it
@@ -228,6 +252,29 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	const entitlement = "com.apple.private.memorystatus"
 	may := p.uid == 0 || strings.Contains(p.entitlements, entitlement)
 	switch command := uint32(a[0]); {
+	case command == 8 && may:
+		// MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES (8): returns memorystatus_memlimit_properties_t
+		// (16 bytes) or memorystatus_memlimit_properties2_t (24 bytes) for pid, per XNU
+		// bsd/kern/kern_memorystatus.c:8526-8601 (derived from XNU source + device tree;
+		// unentitled EPERM measured on macOS 27.2.1).
+		pid, buf, size := uint32(a[1]), a[3], a[4]
+		if size > 65536 || pid == 0 || buf == 0 || (size != 16 && size != 24) {
+			return -eINVAL
+		}
+		if pid == launchdPID {
+			p.unimplemented("memorystatus_control command 8 of launchd", a)
+			return -eNOSYS
+		}
+		if p.m.process(pid) == nil {
+			return -eSRCH
+		}
+		limit := uint32(p.defaultTaskMemlimitMB())
+		out := make([]byte, size)
+		le.PutUint32(out[0:], limit) // memlimit_active
+		le.PutUint32(out[8:], limit) // memlimit_inactive
+		// memlimit_active_attr, memlimit_inactive_attr, and v2 increase fields stay 0.
+		p.write(buf, out)
+		return 0
 	case (command == 9 || command == 10) && may:
 		// MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or
 		// unregisters the current task as a privileged listener for low-memory pressure
