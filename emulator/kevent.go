@@ -115,6 +115,7 @@ type kqueue struct {
 	signals map[watchKey]*signalWatch  // the signals it is to be told of, by number and udata
 	ports   map[watchKey]kevent        // the ports and sets it watches (see ports.go)
 	pipes   map[pipeWatch]kevent       // the ends of pipes it watches, to read or to write (see pipes.go)
+	kqs     map[pipeWatch]kevent       // user kqueue descriptors watched for readability (EVFILT_READ)
 	vnodes  map[pipeWatch]*vnodeSource // the files it watches for their changes (see kqvnode.go)
 	procs   map[watchKey]kevent        // the processes it is to be told the end of, by pid (see spawn.go)
 	errors  []kevent                   // changes that were refused, to be answered with the next events asked for
@@ -135,7 +136,7 @@ type kqueue struct {
 // idle is whether a kqueue holds nothing: no event to watch for, none that has happened or was
 // refused, and no thread asked for or given.
 func (q *kqueue) idle() bool {
-	return len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.vnodes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
+	return len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.kqs)+len(q.vnodes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
 }
 
 type timer struct {
@@ -153,7 +154,7 @@ type signalWatch struct {
 func (p *Process) kqueue(id uint64) *kqueue {
 	q := p.kqueues[id]
 	if q == nil {
-		q = &kqueue{id: id, timers: map[uint64]*timer{}, users: map[uint64]kevent{}, signals: map[watchKey]*signalWatch{}, ports: map[watchKey]kevent{}, pipes: map[pipeWatch]kevent{}, procs: map[watchKey]kevent{}, woken: map[uint64]bool{}}
+		q = &kqueue{id: id, timers: map[uint64]*timer{}, users: map[uint64]kevent{}, signals: map[watchKey]*signalWatch{}, ports: map[watchKey]kevent{}, pipes: map[pipeWatch]kevent{}, kqs: map[pipeWatch]kevent{}, procs: map[watchKey]kevent{}, woken: map[uint64]bool{}}
 		p.kqueues[id] = q
 	}
 	return q
@@ -282,7 +283,7 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 			if f := p.fds[c.ident]; f != nil && (f.fse != nil || f.fseDevice) {
 				p.unimplemented("kevent of /dev/fsevents or a watcher of the files' changes", nil)
 			}
-			if !p.changePipe(q, c) { // of a descriptor that is no pipe's: nothing here says when
+			if !p.changePipe(q, c) && !p.changeKQ(q, c) { // of a descriptor that is no pipe's or kqueue's: nothing here says when
 				p.ignored[int(c.filter)]++
 			}
 		case filterProc:
@@ -581,6 +582,7 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		}
 		p.watched(q)
 		p.watchedPipes(q)
+		next = earlier(next, p.watchedKQs(q, now))
 		p.watchedVnodes(q)
 		if q.servicer != nil || q.owner != nil || q.request == nil && len(q.ready) == 0 {
 			continue
@@ -599,6 +601,132 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 			if q.id != 0 {
 				q.servicer = t
 			}
+		}
+	}
+	return next
+}
+
+// changeKQ handles EVFILT_READ (and rejects EVFILT_WRITE with EINVAL) on a user kqueue()
+// descriptor watched from a workqueue or workloop kqueue (XNU kqueue_kqfilter in
+// bsd/kern/kern_event.c:5131, as measured on macOS 27.2.1; used by iostat via libdispatch).
+func (p *Process) changeKQ(q *kqueue, c kevent) bool {
+	key := pipeWatch{c.filter, c.ident, c.udata}
+	w, ok := q.kqs[key]
+	f := p.fds[c.ident]
+	switch {
+	case c.flags&evDelete != 0 && ok:
+		delete(q.kqs, key)
+	case ok && c.flags&evAdd == 0 && c.flags&evEnable != 0:
+		w.flags &^= evDisable
+		q.kqs[key] = w
+	case ok && c.flags&evAdd == 0 && c.flags&evDisable != 0:
+		w.flags |= evDisable
+		q.kqs[key] = w
+	case f == nil || f.kq == nil:
+		return ok
+	case c.filter != filterRead:
+		c.flags, c.data = c.flags|evError, eINVAL
+		q.errors = append(q.errors, c)
+	case c.flags&evAdd != 0:
+		q.kqs[key] = c
+	}
+	return true
+}
+
+// userKqueueReadyCount non-destructively counts pending ready events on a user kqueue
+// (matching XNU filt_kqprocess returning kq->kq_count) and returns the earliest timer deadline.
+func (p *Process) userKqueueReadyCount(uq *userKqueue, now time.Time) (count int64, next time.Time) {
+	for _, n := range uq.notes {
+		if n.disabled || n.never {
+			continue
+		}
+		edge := n.event.flags&evClear != 0
+		switch n.event.filter {
+		case filterUser:
+			if n.active {
+				count++
+			}
+		case filterTimer:
+			if n.once {
+				continue
+			}
+			if !n.deadline.After(now) {
+				count++
+			} else {
+				next = earlier(next, n.deadline)
+			}
+		case filterRead, filterWrite:
+			f := p.fds[n.event.ident]
+			if f == nil || !f.watchable() {
+				continue
+			}
+			data, ended, least, _ := f.filtered(n.event.filter, n.event)
+			if !ended && data < least {
+				continue
+			}
+			if edge && !n.fresh && n.seen == p.told(f, n.event.filter) {
+				continue
+			}
+			count++
+		case filterVnode:
+			if n.vnode != nil && n.vnode.got != 0 {
+				count++
+			}
+		case filterSignal:
+			if n.signals > 0 {
+				count++
+			}
+		case filterMachport:
+			target := p.owned(uint32(n.event.ident))
+			if target == nil || p.readable(target) == nil {
+				continue
+			}
+			if edge && !n.fresh && n.seen == p.portEnqueued(target) {
+				continue
+			}
+			count++
+		case filterProc:
+			if p.m.ended(uint32(n.event.ident)) != nil {
+				count++
+			} else if proc := p.m.process(uint32(n.event.ident)); proc != nil && n.flags&noteExec != 0 && proc.version != n.version {
+				count++
+			}
+		}
+	}
+	return count, next
+}
+
+// watchedKQs delivers EVFILT_READ events to q when a watched user kqueue has pending events.
+func (p *Process) watchedKQs(q *kqueue, now time.Time) (next time.Time) {
+	keys := slices.SortedFunc(maps.Keys(q.kqs), func(a, b pipeWatch) int {
+		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(b.filter, a.filter), cmp.Compare(a.udata, b.udata))
+	})
+	for _, key := range keys {
+		w := q.kqs[key]
+		f := p.fds[key.ident]
+		if f == nil || f.kq == nil {
+			delete(q.kqs, key)
+			continue
+		}
+		if w.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
+			continue
+		}
+		count, due := p.userKqueueReadyCount(f.kq, now)
+		next = earlier(next, due)
+		if count == 0 {
+			continue
+		}
+		event := w
+		event.flags &^= evAdd | evEnable | evVanished
+		event.fflags = 0
+		event.data = count
+		q.ready = append(q.ready, event)
+		switch {
+		case w.flags&evOneshot != 0:
+			delete(q.kqs, key)
+		case w.flags&evDispatch != 0:
+			w.flags |= evDisable
+			q.kqs[key] = w
 		}
 	}
 	return next
