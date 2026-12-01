@@ -66,6 +66,7 @@ sigdiscard	tests/kernel/signals	macos,ios
 inherit	tests/kernel/proc	macos,ios
 input	tests/kernel/io	macos,ios
 ipc	tests/kernel/mach	macos,ios
+iosurface	tests/kernel/mach	macos,ios
 jobs	tests/kernel/tty	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios

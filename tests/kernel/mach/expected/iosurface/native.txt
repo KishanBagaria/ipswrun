@@ -1,0 +1,10 @@
+parent: create ok width=64 height=32 bpe=4 bpr=256 alloc>=min=1 pixfmt=0x42475241 id_nonzero=1
+parent: property tag ok=1
+parent: write+unlock kr=0 seed_changed=0
+parent: readonly verify kr=0 p00=0xdeadbeef p31=0xa1b2c3d4 seed_same=1
+parent: create mach port ok=1
+child: lookup ok width=64 height=32 bpe=4 bpr=256 alloc>=min=1 pixfmt=0x42475241
+child: property tag ok=1
+child: read pixels p00=0xdeadbeef p31=0xa1b2c3d4
+child: unlock kr=0 seed_changed=0
+parent: after child kr=0 p01=0xcafebabe p15=0x12345678 child_exit=0

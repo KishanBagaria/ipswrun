@@ -7,5 +7,6 @@ include $(ROOT)/tests/guests.mk
 $(BIN)/ipc: LIBS = -framework CoreFoundation
 $(BIN)/registry: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/power: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface
 $(BIN)/ipc: $(ROOT)/examples/xpc_request.h
 $(BIN)/ipc $(BIN)/machports: $(ROOT)/examples/darwin.h
