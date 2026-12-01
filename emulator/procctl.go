@@ -228,6 +228,14 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	const entitlement = "com.apple.private.memorystatus"
 	may := p.uid == 0 || strings.Contains(p.entitlements, entitlement)
 	switch command := uint32(a[0]); {
+	case (command == 9 || command == 10) && may:
+		// MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or
+		// unregisters the current task as a privileged listener for low-memory pressure
+		// notifications (XNU bsd/kern/kern_memorystatus.c). Memory is never short here.
+		if a[4] > 65536 {
+			return -eINVAL
+		}
+		return 0
 	case (command == 14 || command == 15) && may:
 		// To be kept longer when idle and short of memory, and that taken back, which
 		// containermanagerd and dasd ask of themselves. Memory is never short here, so nothing
@@ -365,6 +373,54 @@ func (m *Machine) mark(id hostFile, class string) {
 		m.xattrs[id] = map[string][]byte{}
 	}
 	m.xattrs[id][rootlessAttribute] = []byte(class)
+}
+
+// sysProcessPolicy implements process_policy(scope, action, policy, subtype, attrp, target_pid,
+// target_threadid) (syscall 323). Currently handles PROC_POLICY_SCOPE_PROCESS (1),
+// PROC_POLICY_ACTION_SET (10), PROC_POLICY_RESOURCE_USAGE (4), PROC_POLICY_RUSAGE_CPU (3)
+// (proc_set_cpumon_params), as in XNU bsd/kern/process_policy.c and measured on macOS 27.2.1:
+// validates target pid (EPERM for launchd or another user's process, ESRCH if absent), reads the
+// 24-byte proc_policy_cpuusage_attr_t (EFAULT if NULL), accepts ppattr_cpu_attr 0 (NONE), 1
+// (THROTTLE) and 5 (NOTIFY_EXC), returns ENOTSUP for 2..4 (SUSPEND/TERMINATE/NOTIFY_KQ), and
+// EINVAL for other action values. Any other scope/action/policy/subtype stops as unimplemented.
+func sysProcessPolicy(p *Process, a []uint64) int64 {
+	const (
+		scopeProcess        = 1
+		actionSet           = 10
+		policyResourceUsage = 4
+		rusageCPU           = 3
+	)
+	scope, action, policy, subtype := int32(a[0]), int32(a[1]), int32(a[2]), int32(a[3])
+	if scope != scopeProcess || action != actionSet || policy != policyResourceUsage || subtype != rusageCPU {
+		p.unimplemented(fmt.Sprintf("process_policy scope %d action %d policy %d subtype %d", scope, action, policy, subtype), a)
+		return -eNOSYS
+	}
+	pid := uint32(a[5])
+	if pid != 0 && pid != p.pid {
+		about := p.m.process(pid)
+		if about == nil && pid != launchdPID {
+			return -eSRCH
+		}
+		if p.uid != 0 && (about == nil || about.uid != p.uid) {
+			return -ePERM
+		}
+		if about == nil {
+			p.unimplemented("process_policy of launchd as root", a)
+			return -eNOSYS
+		}
+	}
+	if a[4] == 0 {
+		return -eFAULT
+	}
+	raw := p.read(a[4], 24)
+	switch le.Uint32(raw[0:4]) {
+	case 0, 1, 5: // PROC_POLICY_RSRCACT_NONE, THROTTLE, NOTIFY_EXC
+		return 0
+	case 2, 3, 4: // SUSPEND, TERMINATE, NOTIFY_KQ
+		return -eNOTSUP
+	default:
+		return -eINVAL
+	}
 }
 
 // isDirectory says whether an open host file is a directory.

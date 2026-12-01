@@ -455,8 +455,11 @@ func init() {
 	ok := func(*Process, []byte) migReply { return migCode(0) }
 	migRoutines = map[uint32]func(*Process, []byte) migReply{
 		200:  migHostInfo,
+		201:  migHostKernelVersion,
 		202:  func(*Process, []byte) migReply { return migData(le64(pageSize)) }, // host_page_size
+		204:  migHostProcessorInfo,
 		205:  migHostGetIOMain,
+		213:  migHostProcessorSetDefault,
 		216:  migHostStatistics,
 		217:  ok, // host_request_notification: of the calendar changing, which it does not
 		219:  migHostStatistics64,
@@ -469,10 +472,14 @@ func init() {
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
 		3612: migThreadInfo,
+		3613: migThreadSetExceptionPorts,
 		3614: migThreadGetExceptionPorts,
 		3616: migThreadPolicy,
 		3617: migThreadPolicySet,
 		3618: migThreadPolicyGet,
+		3624: migThreadSetPolicy,
+		4000: migProcessorSetStatistics,
+		4009: migProcessorSetInfo,
 		3457: migTaskCreateIdentityToken,
 		3458: func(*Process, []byte) migReply { return migCode(kernInvalidArg) }, // task_identity_token_get_task_port, asked of a task and not of a token: as measured
 		3205: migPortDestroy,
@@ -510,6 +517,115 @@ func migTaskSetExceptionPorts(p *Process, body []byte) migReply {
 		return migReply{none: true}
 	}
 	port, kinds := le.Uint32(body[28:]), le.Uint32(body[48:])
+	if port != 0 && kinds&^(resource|guard|corpse) != 0 {
+		return migReply{none: true}
+	}
+	return migCode(0)
+}
+
+// migHostKernelVersion is host_kernel_version (Mach routine 201): returns the release's kernel
+// version string from its kernelcache (identical to kern.version, as measured on macOS 27.2.1),
+// encoded as MIG c_string[*:512] (offset=0, count=len+1, NUL-terminated and 4-byte padded).
+func migHostKernelVersion(p *Process, _ []byte) migReply {
+	ver, ok := p.m.kernelVersion()
+	if !ok {
+		return migReply{none: true}
+	}
+	if len(ver) >= maxVersion {
+		ver = ver[:maxVersion-1]
+	}
+	raw := append([]byte(ver), 0)
+	padded := append(raw, make([]byte, (4-len(raw)&3)&3)...)
+	return migData(append(le32(0, uint32(len(raw))), padded...))
+}
+
+// migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the
+// machine's single CPU as an out-of-line array, as measured on macOS 27.2.1: PROCESSOR_BASIC_INFO
+// (1) returns {cpu_type, cpu_subtype, running=1, slot_num=0, is_master=0}; PROCESSOR_CPU_LOAD_INFO
+// (2) returns {0, 0, 0, 0} (matching HOST_CPU_LOAD_INFO); unknown flavors return KERN_FAILURE.
+func migHostProcessorInfo(p *Process, body []byte) migReply {
+	if len(body) < 36 {
+		return migReply{none: true}
+	}
+	switch int32(le.Uint32(body[32:])) {
+	case 1: // PROCESSOR_BASIC_INFO
+		info := le32(cpuARM64, p.cpuSubtype(), 1, 0, 0)
+		return migMemory(info, le32(1, 5))
+	case 2: // PROCESSOR_CPU_LOAD_INFO
+		info := le32(0, 0, 0, 0)
+		return migMemory(info, le32(1, 4))
+	case 3, 0x10000001, 0x10000002: // counters / PM regs / temperature: not measured
+		return migReply{none: true}
+	default:
+		return migCode(kernFailure)
+	}
+}
+
+// migHostProcessorSetDefault is processor_set_default (Mach routine 213): returns a send right to
+// the host's unprivileged default processor set name port (processor_set_name_t).
+func migHostProcessorSetDefault(p *Process, _ []byte) migReply {
+	return migPort(p.kernelSelf(&p.m.pset, kindPsetName))
+}
+
+// migProcessorSetStatistics is processor_set_statistics (Mach routine 4000) on a
+// processor_set_name_t port, as measured on macOS 27.2.1: PROCESSOR_SET_LOAD_INFO (4) returns
+// {task_count, thread_count, load_average=0, mach_factor=1000} (KERN_FAILURE if count < 4); any
+// other flavor returns KERN_INVALID_ARGUMENT.
+func migProcessorSetStatistics(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migReply{none: true}
+	}
+	flavor, count := int32(le.Uint32(body[32:])), le.Uint32(body[36:])
+	if flavor != 4 { // PROCESSOR_SET_LOAD_INFO
+		return migCode(kernInvalidArg)
+	}
+	if count < 4 {
+		return migCode(kernFailure)
+	}
+	var tasks, threads uint32
+	for _, proc := range p.m.live() {
+		tasks++
+		for _, t := range proc.threads {
+			if t.state != dead {
+				threads++
+			}
+		}
+	}
+	return counted(le32(tasks, threads, 0, 1000))
+}
+
+// migProcessorSetInfo is processor_set_info (Mach routine 4009) on a processor_set_name_t port,
+// as measured on macOS 27.2.1: PROCESSOR_SET_BASIC_INFO (5) returns the host port and
+// {processor_count=1, default_policy=POLICY_TIMESHARE(1)} (KERN_FAILURE if count < 2); any other
+// flavor returns KERN_INVALID_ARGUMENT.
+func migProcessorSetInfo(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migReply{none: true}
+	}
+	flavor, count := int32(le.Uint32(body[32:])), le.Uint32(body[36:])
+	if flavor != 5 { // PROCESSOR_SET_BASIC_INFO
+		return migCode(kernInvalidArg)
+	}
+	if count < 2 {
+		return migCode(kernFailure)
+	}
+	return migPortData(p.kernelSelf(&p.m.host, kindHost), le32(2, 1, 1))
+}
+
+// migThreadSetExceptionPorts is thread_set_exception_ports (Mach routine 3613), mirroring
+// migTaskSetExceptionPorts (3413) as measured on macOS 27.2.1: validates mask against
+// EXC_MASK_VALID (0x3ffe), accepts clearing with MACH_PORT_NULL for any valid mask, accepts
+// setting EXC_MASK_RESOURCE / EXC_MASK_GUARD / EXC_MASK_CORPSE_NOTIFY, and stops for fault masks
+// with a non-null port.
+func migThreadSetExceptionPorts(p *Process, body []byte) migReply {
+	const excMaskValid, resource, guard, corpse = 0x3ffe, 1 << 11, 1 << 12, 1 << 13
+	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 {
+		return migReply{none: true}
+	}
+	port, kinds := le.Uint32(body[28:]), le.Uint32(body[48:])
+	if kinds&^excMaskValid != 0 {
+		return migCode(kernInvalidArg)
+	}
 	if port != 0 && kinds&^(resource|guard|corpse) != 0 {
 		return migReply{none: true}
 	}
@@ -697,8 +813,8 @@ func hostFlavor(p *Process, body []byte, call string, info func(flavor int32) []
 func migHostInfo(p *Process, body []byte) migReply {
 	return hostFlavor(p, body, "host_info", func(flavor int32) []byte {
 		switch flavor {
-		case 1: // HOST_BASIC_INFO
-			return append(le32(1, 1, 0, cpuARM64, p.cpuSubtype(), 0x10000, cpuARM64, 0, 0, 1), le64(guestMemory)...)
+		case 1: // HOST_BASIC_INFO: max_cpus, avail_cpus, memory_size (low 32 bits), cpu_type, cpu_subtype, cpu_threadtype, physical_cpu, physical_cpu_max, logical_cpu, logical_cpu_max, max_mem
+			return append(le32(1, 1, guestMemory&0xffffffff, cpuARM64, p.cpuSubtype(), 0, 1, 1, 1, 1), le64(guestMemory)...)
 		case 5: // HOST_PRIORITY_INFO
 			return le32(0, 31, 31, 31, 0, 31, 0, 127)
 		}

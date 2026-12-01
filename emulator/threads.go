@@ -60,6 +60,7 @@ type thread struct {
 	sigwait      uint32 // the signals it waits to be handed, in sigwait
 	sigwaitOut   uint64 // and where the one it is handed is to be written
 	fixed        bool   // it said it does not share time
+	darwinBG     bool   // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
 	self         *port  // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
 	pc           uint64

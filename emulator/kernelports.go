@@ -22,6 +22,7 @@ const (
 	kindVoucher
 	kindTaskName    // a task's port to those who may only name it (task_name_for_pid)
 	kindTaskInspect // a task's port to those who may look at it and no more (see tasktoken.go)
+	kindPsetName    // the default processor set's unprivileged name port (processor_set_default)
 )
 
 // kernelPort is what such a port stands for: its kind, whose it is, for a task's or a thread's,
@@ -46,6 +47,8 @@ func routineKind(id uint32) portKind {
 		return kindTask
 	case 36:
 		return kindThread
+	case 40:
+		return kindPsetName
 	}
 	return 0
 }

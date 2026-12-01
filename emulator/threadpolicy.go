@@ -56,6 +56,27 @@ func migThreadPolicy(p *Process, body []byte) migReply {
 	return migCode(0)
 }
 
+// migThreadSetPolicy is thread_set_policy(thread, pset, policy, base, limit) (Mach routine 3624,
+// obsolete predecessor of thread_policy_set). As measured on macOS 27.2.1 and in XNU
+// osfmk/kern/thread_policy.c, passing MACH_PORT_NULL or an unprivileged processor_set_name_t
+// port (such as the one returned by processor_set_default, routine 213) returns
+// KERN_INVALID_ARGUMENT; any other processor set port stops as unimplemented.
+func migThreadSetPolicy(p *Process, body []byte) migReply {
+	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 || body[28+10] != copySend {
+		return migReply{none: true}
+	}
+	psetName := le.Uint32(body[28:])
+	if psetName == 0 {
+		return migCode(kernInvalidArg)
+	}
+	if r := p.names[psetName]; r != nil {
+		if k, ok := r.port.object.(kernelPort); ok && k.kind == kindPsetName {
+			return migCode(kernInvalidArg)
+		}
+	}
+	return migReply{none: true}
+}
+
 // priority is the priority a thread is set to: 31 and how much it said it matters.
 func (t *thread) priority() uint32 { return uint32(min(max(31+int64(t.importance), 0), 63)) }
 

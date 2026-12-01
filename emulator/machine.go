@@ -95,7 +95,7 @@ type Machine struct {
 	caches              [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
 	polls               []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
 	pipes               uint64                   // how many pipes were ever made: the next one's number
-	host, clocks        *port                    // the host's port and its clock's, while any process has a right to them (see kernelports.go)
+	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
 	seen                map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
 	ranges              map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
 	lockNames           map[string]uint64        // the files of the system volume that were locked whole, by name

@@ -31,6 +31,7 @@ const (
 	spawnSetPgroup      = 0x2
 	spawnSetSigdef      = 0x4
 	spawnSetSigmask     = 0x8
+	spawnSetExec        = 0x40
 	spawnCloexecDefault = 0x4000
 
 	spawnActionSize = 1040 // of one thing to do with a descriptor (_psfa_action_t)
@@ -191,7 +192,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 			}
 		}
 	}
-	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnCloexecDefault); other != 0 {
+	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
 	}
@@ -223,6 +224,16 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		if flags&spawnSetSigmask != 0 {
 			sigmask = le.Uint32(attr[8:])
 		}
+	}
+	if flags&spawnSetExec != 0 {
+		p.m.deferred = append(p.m.deferred, func() {
+			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, flags&spawnSetPgroup != 0, group, ownGroup); errno != 0 {
+				t.answer = &result{x0: uint64(-errno), carry: true}
+				t.wake()
+			}
+		})
+		p.wait(waitSpawn, 0, time.Time{}, result{})
+		return 0
 	}
 	p.m.deferred = append(p.m.deferred, func() {
 		child, errno := p.spawn(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask)
@@ -272,13 +283,18 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 }
 
 // inherit gives a new process its parent's descriptors, does with them what it was told to, and
-// closes those it is not to have.
+// closes those it is not to have. When forExec is true (POSIX_SPAWN_SETEXEC), O_CLOFORK descriptors
+// are preserved (only kqueues are dropped) and clofork marks carry over.
 func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 {
+	return p.inheritFDs(parent, actions, closeAll, false)
+}
+
+func (p *Process) inheritFDs(parent *Process, actions []byte, closeAll, forExec bool) int64 {
 	p.fds = map[uint64]*fd{}
 	for n, f := range parent.fds {
 		switch {
-		case f.kq != nil, parent.clofork[n]:
-			continue // a kqueue is its process's alone, and so is what is marked not to be handed on
+		case f.kq != nil, !forExec && parent.clofork[n]:
+			continue // a kqueue is its process's alone, and so is what is marked not to be handed on across fork
 		case f.kind == hostFD:
 			var err error
 			if f, err = f.hostDup(); err != nil {
@@ -290,6 +306,9 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 			f.shared.retain()
 		}
 		p.fds[n] = f
+		if forExec && parent.clofork[n] {
+			p.clofork[n] = true
+		}
 		if closeAll || parent.cloexec[n] {
 			p.cloexec[n] = true
 		}
@@ -572,6 +591,12 @@ func sysExecve(p *Process, a []uint64) int64 {
 
 // exec puts a new process in the place of p in the machine.
 func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
+	return p.execWith(abs, p.cwd, image, argv, env, nil, false, 0, p.current.sigmask, false, 0, false)
+}
+
+// execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
+// image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, and pgroup.
+func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup bool) int64 {
 	m := p.m
 	at := slices.Index(m.procs, p)
 	next, err := m.newProcess(abs, image, abs)
@@ -581,7 +606,14 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	m.procs = m.procs[:len(m.procs)-1] // where newProcess put it
 	next.pid, next.parent, next.ppid, next.began = p.pid, p.parent, p.ppid, p.began
 	next.lineage = lineage{uuid: next.uuid, unique: p.unique, parentUnique: p.parentUnique, version: m.moveOn(), parentVersion: p.parentVersion} // the same process, of a later version
-	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = p.cwd, p.usage, p.early, p.pgroup, p.childrenUsed
+	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = cwd, p.usage, p.early, p.pgroup, p.childrenUsed
+	if setPgroup {
+		if ownGroup {
+			next.pgroup = 0
+		} else {
+			next.pgroup = group
+		}
+	}
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
 	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
@@ -589,8 +621,8 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 		next.setIDs(next.uid, next.gid, o)
 	}
 	next.controlt = p.controlt // the same process
-	p.keepIgnored(next, 0)
-	next.current.sigmask, next.itimer, next.execed = p.current.sigmask, p.itimer, true
+	p.keepIgnored(next, sigdefault)
+	next.current.sigmask, next.itimer, next.execed = sigmask, p.itimer, true
 	p.cpuLook()                   // a timer that ran out as it came here has its signal wait with the others
 	for _, s := range p.pending { // a signal that waits goes on waiting, for the one thread there now is
 		if s.forThread(p.current) {
@@ -598,8 +630,15 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 			next.pending = append(next.pending, s)
 		}
 	}
+	customFDs := len(actions) > 0 || closeAll
+	if customFDs {
+		if errno := next.inheritFDs(p, actions, closeAll, true); errno != 0 {
+			m.discard(next)
+			return errno
+		}
+	}
 	if err := next.load(argv, env); err != nil {
-		m.replaced = append(m.replaced, next)
+		m.discard(next)
 		return -eNOEXEC
 	}
 	// From here it is the new program's: the descriptors that are to be kept, the children,
@@ -608,12 +647,18 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	p.cpuBecomes(next)
 	p.shmEnds()
 	p.semEnds()
-	for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
-		p.closeFD(n)
+	if !customFDs {
+		for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
+			p.closeFD(n)
+		}
+		next.fds, p.fds = p.fds, map[uint64]*fd{}
+		next.clofork = p.clofork // the marks go with the descriptors (not measured: what F_GETFD says of one after)
+		next.inherits()
+	} else {
+		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
+			p.closeFD(n)
+		}
 	}
-	next.fds, p.fds = p.fds, map[uint64]*fd{}
-	next.clofork = p.clofork // the marks go with the descriptors (not measured: what F_GETFD says of one after)
-	next.inherits()
 	next.policy.role = p.policy.role // the kind of program it said it was goes with it, and not the tiers
 	for _, q := range m.procs {
 		if q.parent == p {
@@ -652,7 +697,11 @@ func (p *Process) handOn(to *Process, threads bool) {
 	// now (the source's fork; measured of a copy made before the terminal was taken, and of
 	// one made after it was let go).
 	to.controlt = p.ownTerminal() != nil
-	to.cmask, to.cmaskSet, to.nice = p.cmask, p.cmaskSet, p.nice
+	to.cmask, to.cmaskSet, to.nice, to.darwinBG = p.cmask, p.cmaskSet, p.nice, p.darwinBG
+	to.qtnID, to.qtnFlags = p.qtnID, p.qtnFlags
+	if threads {
+		to.extraCSFlags = p.extraCSFlags
+	}
 	to.rlimits = maps.Clone(p.rlimits)
 	to.iopolicies = maps.Clone(p.iopolicies)
 	if !threads {

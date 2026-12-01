@@ -71,7 +71,7 @@ func init() {
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
 		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
-		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon},
+		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon}, "process_policy": {7, sysProcessPolicy},
 	}
 	for name, v := range trivial {
 		bsdHandlers[name] = handler{4, constant(v)}
@@ -839,6 +839,9 @@ func sysCsops(p *Process, a []uint64) int64 {
 	p.note("  csops pid %d op %d size %d", a[0], op, size)
 	about := p
 	if a[0] != 0 {
+		if uint32(a[0]) == launchdPID && op == csOpsSetStatus && p.uid != 0 {
+			return -ePERM
+		}
 		about = p.m.process(uint32(a[0]))
 	}
 	if about == nil {
@@ -877,6 +880,25 @@ func sysCsops(p *Process, a []uint64) int64 {
 			return -eINVAL
 		}
 		p.write(addr, hash)
+		return 0
+	case csOpsPIDOffset: // CS_OPS_PIDOFFSET (6): 8-byte active Mach-O slice offset (ignores size, as in XNU kern_proc.c and measured on macOS 27.2.1)
+		if addr == 0 {
+			return -eFAULT
+		}
+		p.write(addr, le64(about.textOff))
+		return 0
+	case csOpsSetStatus: // CS_OPS_SET_STATUS (9): ORs settable sticky flags into process csflags (measured across all 32 bits on macOS 27.2.1)
+		const settableCSFlags = 0x00703b00 // CS_HARD|CS_KILL|CS_RESTRICT|CS_ENFORCEMENT|CS_REQUIRE_LV|CS_EXEC_SET_HARD|CS_EXEC_SET_KILL|CS_EXEC_SET_ENFORCEMENT
+		if about != p && p.uid != 0 {
+			return -ePERM
+		}
+		if size < 4 {
+			return -eRANGE
+		}
+		if addr == 0 {
+			return -eFAULT
+		}
+		about.extraCSFlags |= p.u32(addr) & settableCSFlags
 		return 0
 	case csOpsEntitlements:
 		if about.entitlements == "" {
@@ -925,7 +947,9 @@ func sysCsops(p *Process, a []uint64) int64 {
 const (
 	csOpsStatus             = 0
 	csOpsCDHash             = 5
+	csOpsPIDOffset          = 6  // off_t byte offset of active Mach-O slice
 	csOpsEntitlements       = 7  // as a property list
+	csOpsSetStatus          = 9  // sticky subset of csflags
 	csOpsIdentity           = 11 // the name the code was signed under
 	csOpsTeamID             = 14
 	csOpsEntitlementsDER    = 16 // as DER, which is what Security reads
@@ -961,14 +985,14 @@ func (p *Process) signatureStatus() (uint32, bool) {
 		hardened                                                             = runtime | enforcement | hard | forcedLV
 	)
 	if p.cache.Platform.Embedded() {
-		return signed | valid | adhoc | taskAllow, true
+		return signed | valid | adhoc | taskAllow | p.extraCSFlags, true
 	}
 	if !p.signed {
 		return 0, false
 	}
 	flags := uint32(signed | trustedHelpers | kill | valid)
 	if p.platform || p.signedFlags&adhoc == 0 && p.team == "" {
-		return flags | platformBinary | runtime | restrict | hard, true
+		return flags | platformBinary | runtime | restrict | hard | p.extraCSFlags, true
 	}
 	for _, own := range []string{"com.apple.rootless.install", "com.apple.private.rootless.datavault.controller", "com.apple.rootless.restricted-nvram-variables"} {
 		if strings.Contains(p.entitlements, own) {
@@ -985,7 +1009,7 @@ func (p *Process) signatureStatus() (uint32, bool) {
 	if getTaskAllow.MatchString(p.entitlements) {
 		flags |= taskAllow
 	}
-	return flags, true
+	return flags | p.extraCSFlags, true
 }
 
 // selectNothing is select on descriptors nothing ever happens to: none is ready, once the time
@@ -1062,9 +1086,36 @@ func sysMemorystatusGetLevel(p *Process, a []uint64) int64 {
 	return 0
 }
 
+const (
+	prioDarwinThread  = 3
+	prioDarwinProcess = 4
+	prioDarwinBG      = 0x1000
+)
+
+// darwinPriorityTarget resolves the target process for PRIO_DARWIN_PROCESS (which == 4),
+// returning (process, errno). Matches XNU bsd/kern/kern_resource.c and macOS 27.2.1 measurements.
+func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64) {
+	if who == 0 || uint32(who) == p.pid {
+		return p, 0
+	}
+	about := p.m.process(uint32(who))
+	if about == nil && uint32(who) != launchdPID {
+		return nil, -eSRCH
+	}
+	if p.uid != 0 && (about == nil || about.uid != p.uid) {
+		return nil, -ePERM
+	}
+	if about == nil {
+		p.unimplemented("PRIO_DARWIN_PROCESS of launchd as root", a)
+		return nil, -eNOSYS
+	}
+	return about, 0
+}
+
 // Priorities are a process's nice value, by PRIO_PROCESS, PRIO_PGRP or PRIO_USER of its own pid,
-// group (its pid) or user, as getpriority and setpriority keep them. A user may raise its nice
-// value but not lower it again. Darwin's own kinds (PRIO_DARWIN_THREAD and the like) stop.
+// group (its pid) or user, plus Darwin's PRIO_DARWIN_THREAD (3) and PRIO_DARWIN_PROCESS (4)
+// background flags (PRIO_DARWIN_BG = 0x1000) as measured on macOS 27.2.1. A user may raise its
+// nice value but not lower it again. Other Darwin kinds (> 4) stop.
 func (p *Process) priorityOf(a []uint64) int64 {
 	which, who := a[0], a[1]
 	switch {
@@ -1078,6 +1129,25 @@ func (p *Process) priorityOf(a []uint64) int64 {
 }
 
 func sysGetpriority(p *Process, a []uint64) int64 {
+	switch a[0] {
+	case prioDarwinThread:
+		if a[1] != 0 {
+			return -eINVAL
+		}
+		if p.current.darwinBG {
+			return 1
+		}
+		return 0
+	case prioDarwinProcess:
+		about, errno := p.darwinPriorityTarget(a[1], a)
+		if errno != 0 {
+			return errno
+		}
+		if about.darwinBG {
+			return 1
+		}
+		return 0
+	}
 	if errno := p.priorityOf(a); errno != 0 {
 		return errno
 	}
@@ -1089,6 +1159,21 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 }
 
 func sysSetpriority(p *Process, a []uint64) int64 {
+	switch a[0] {
+	case prioDarwinThread:
+		if a[1] != 0 {
+			return -eINVAL
+		}
+		p.current.darwinBG = int32(a[2]) == prioDarwinBG
+		return 0
+	case prioDarwinProcess:
+		about, errno := p.darwinPriorityTarget(a[1], a)
+		if errno != 0 {
+			return errno
+		}
+		about.darwinBG = int32(a[2]) == prioDarwinBG
+		return 0
+	}
 	// Of another process that is there: one that is not the caller's own is not its to set
 	// (EPERM, as measured of the first process); one that is stops, not being measured.
 	if which, who := a[0], uint32(a[1]); which == 0 && who != 0 && who != p.pid && p.uid != 0 {
@@ -1241,8 +1326,22 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		p.write(p.u64(a[2]), le64(0))
 		p.write(p.u64(a[2]+8), le64(0))
 		return 0
-	case "Quarantine 87": // _qtn_proc_apply_to_pid: taken, nothing written
+	case "Quarantine 87": // _qtn_proc_apply_to_pid / _self: record identifier and flags when applied to self
+		if a[2] != 0 {
+			w := p.read(a[2], 72)
+			pid := uint32(le.Uint64(w[0:8]))
+			if pid == 0 || pid == p.pid {
+				if idPtr := le.Uint64(w[8:16]); idPtr != 0 {
+					p.qtnID = p.cstr(idPtr)
+				} else {
+					p.qtnID = ""
+				}
+				p.qtnFlags = uint32(le.Uint64(w[64:72]))
+			}
+		}
 		return 0
+	case "Quarantine 84":
+		return p.quarantineSelf(a)
 	case "Quarantine 82":
 		return p.quarantineOf(a, false)
 	case "Quarantine 80":
@@ -1306,6 +1405,31 @@ func (p *Process) quarantineOf(a []uint64, byPath bool) int64 {
 	return 0
 }
 
+// quarantineSelf is Quarantine 84 (_qtn_proc_init_with_self): {out idLen, idBuf, out dataLen,
+// dataBuf, out trackLen, trackBuf, out flags, ?}. As measured on macOS 27.2.1: all three output
+// buffer pointers (idBuf, dataBuf, trackBuf) must be non-null (otherwise EINVAL); the length and
+// flags fields are pure outputs, filled from the process's quarantine state (set by Quarantine 87
+// and inherited across fork; empty/zero when unquarantined, with no provenance tracking blob).
+func (p *Process) quarantineSelf(a []uint64) int64 {
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 64)
+	idBuf, dataBuf, trackBuf := le.Uint64(w[8:16]), le.Uint64(w[24:32]), le.Uint64(w[40:48])
+	if idBuf == 0 || dataBuf == 0 || trackBuf == 0 {
+		return -eINVAL
+	}
+	if len(p.qtnID) > 0 {
+		p.write(idBuf, []byte(p.qtnID))
+	}
+	le.PutUint64(w[0:8], uint64(len(p.qtnID)))
+	le.PutUint64(w[16:24], 0)
+	le.PutUint64(w[32:40], 0)
+	le.PutUint64(w[48:56], uint64(p.qtnFlags))
+	p.write(a[2], w)
+	return 0
+}
+
 // sandboxOperations are names the sandbox was measured to have an operation for, on macOS
 // 27.2.1, and sandboxNotOperations names it was measured to have none for.
 var (
@@ -1314,7 +1438,7 @@ var (
 		"file-read*", "file-read-metadata", "file-write*", "file-write-data", "file-write-create", "file-ioctl",
 		"network*", "network-inbound", "network-bind", "mach-register", "mach-priv-host-port", "user-preference-read",
 		"system-fsctl", "system-info", "authorization-right-obtain", "distributed-notification-post", "job-creation",
-		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "default"}
+		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "forbidden-tcc-manage", "default"}
 	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*"}
 )
 
@@ -1493,6 +1617,12 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	case 1:
 		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size, a)
 	case 2: // answered below
+	case 4: // PROC_INFO_CALL_KERNMSGBUF (dmesg): XNU proc_kernmsgbuf requires suser (EPERM for non-root, measured on macOS 27.2.1)
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented(fmt.Sprintf("proc_info call 4, flavor %d (as root)", flavor), a)
+		return -eNOSYS
 	case 5:
 		return p.procSetControl(uint32(a[1]), flavor, buf, size, a)
 	case 8:

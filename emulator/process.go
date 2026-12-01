@@ -113,22 +113,28 @@ func le64(values ...uint64) []byte {
 // thin returns the arm64 slice of a (possibly fat) Mach-O with the first of the given CPU subtypes
 // that it has.
 func thin(data []byte, subtypes ...types.CPUSubtype) ([]byte, error) {
+	slice, _, err := thinSlice(data, subtypes...)
+	return slice, err
+}
+
+// thinSlice returns the matching arm64 slice of a (possibly fat) Mach-O and its byte offset in data.
+func thinSlice(data []byte, subtypes ...types.CPUSubtype) ([]byte, uint64, error) {
 	fat, err := macho.NewFatFile(bytes.NewReader(data))
 	if errors.Is(err, macho.ErrNotFat) {
-		return data, nil
+		return data, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size := uint64(len(data))
 	for _, subtype := range subtypes {
 		for _, a := range fat.Arches {
 			if a.CPU == cpuARM64 && a.SubCPU&types.CpuSubtypeMask == subtype && a.Offset64 <= size && a.Size64 <= size-a.Offset64 {
-				return data[a.Offset64 : a.Offset64+a.Size64], nil
+				return data[a.Offset64 : a.Offset64+a.Size64], a.Offset64, nil
 			}
 		}
 	}
-	return nil, errors.New("no matching arm64 slice in fat Mach-O")
+	return nil, 0, errors.New("no matching arm64 slice in fat Mach-O")
 }
 
 type regionKind uint8
@@ -312,7 +318,11 @@ type Process struct {
 	// the hash of the code directory, in hexadecimal.
 	signed, platform bool
 	signedFlags      uint32
+	extraCSFlags     uint32 // sticky flags set via csops CS_OPS_SET_STATUS
+	textOff          uint64 // byte offset of the active Mach-O slice within a fat executable (CS_OPS_PIDOFFSET)
 	team, cdhash     string
+	qtnID            string // quarantine identifier set via Quarantine 87, read by Quarantine 84
+	qtnFlags         uint32 // quarantine flags set via Quarantine 87, read by Quarantine 84
 	system           func(path string) (SystemFile, error)
 	os               map[string]string
 	trace            bool
@@ -377,6 +387,7 @@ type Process struct {
 	cmask       uint32               // umask, once changed (cmaskSet)
 	cmaskSet    bool
 	nice        int64                // setpriority's, of the process
+	darwinBG    bool                 // setpriority(PRIO_DARWIN_PROCESS, ..., PRIO_DARWIN_BG)
 	iopolicies  map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread    uint64
@@ -1316,10 +1327,11 @@ func (p *Process) load(argv, env []string) error {
 	if p.cpuSubtype() == cpuSubtypeARM64All {
 		subtypes = []types.CPUSubtype{cpuSubtypeARM64All}
 	}
-	exe, err := thin(p.exe, subtypes...)
+	exe, textOff, err := thinSlice(p.exe, subtypes...)
 	if err != nil {
 		return fmt.Errorf("guest executable: %w", err)
 	}
+	p.textOff = textOff
 	cdhash := ""
 	image, _, _ := p.loadMachO(exe, "guest", 0)
 	if u := image.UUID(); u != nil {
