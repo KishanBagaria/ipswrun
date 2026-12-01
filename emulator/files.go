@@ -1786,17 +1786,50 @@ func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
 	return int64(n)
 }
 
+// devIoctl answers ioctl on character devices /dev/null, /dev/zero, /dev/random and /dev/urandom
+// (including stdio backed by /dev/null), as measured on macOS 27.2.1: FIODTYPE returns 2 for
+// /dev/null and /dev/zero and 0 for /dev/random and /dev/urandom, FIONBIO updates O_NONBLOCK, and
+// TIOCGETA, TIOCGWINSZ and other ioctls fail with ENODEV (matching XNU spec_ioctl).
+func (p *Process) devIoctl(f *fd, a []uint64) (int64, bool) {
+	var dtype uint32
+	switch {
+	case f.kind == hostFD && (f.path == "/dev/null" || f.path == "/dev/zero"),
+		f.kind == stdioFD && f.input() == inputNothing:
+		dtype = 2
+	case f.kind == hostFD && (f.path == "/dev/random" || f.path == "/dev/urandom"):
+		dtype = 0
+	default:
+		return 0, false
+	}
+	switch uint32(a[1]) {
+	case ioctlDeviceKind: // FIODTYPE
+		p.write(a[2], le32(dtype))
+		return 0, true
+	case ioctlNonblock: // FIONBIO
+		s := f.status()
+		if p.u32(a[2]) != 0 {
+			s.flags |= flagNonblock
+		} else {
+			s.flags &^= flagNonblock
+		}
+		return 0, true
+	default:
+		return -eNODEV, true
+	}
+}
+
 // sysReadv reads into the pieces it is given one after another: of a pipe or a socket what one
 // read gives, and of anything else until a piece is not filled.
 func sysReadv(p *Process, a []uint64) int64 {
-	if a[2] > 1024 {
+	iovcnt := int32(a[2])
+	if iovcnt < 0 || iovcnt > 1024 {
 		return -eINVAL
 	}
-	if a[2] == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
+	if iovcnt == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
 	var into []stretch
-	for i := uint64(0); i < a[2]; i++ {
+	for i := uint64(0); i < uint64(iovcnt); i++ {
 		into = append(into, stretch{p.u64(a[1] + 16*i), p.u64(a[1] + 16*i + 8)})
 	}
 	switch f := p.fds[a[0]]; {
@@ -1823,15 +1856,16 @@ func sysReadv(p *Process, a []uint64) int64 {
 
 // sysWritev writes the pieces it is given one after another, and stops at one that is cut short.
 func sysWritev(p *Process, a []uint64) int64 {
-	if a[2] > 1024 {
+	iovcnt := int32(a[2])
+	if iovcnt < 0 || iovcnt > 1024 {
 		return -eINVAL
 	}
-	if a[2] == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
+	if iovcnt == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
 	if f := p.fds[a[0]]; f != nil && f.streams() { // one write, which may wait
 		var all []byte
-		for i := uint64(0); i < a[2]; i++ {
+		for i := uint64(0); i < uint64(iovcnt); i++ {
 			all = append(all, p.read(p.u64(a[1]+16*i), p.u64(a[1]+16*i+8))...)
 		}
 		if f.kind == socketFD {
@@ -1845,7 +1879,7 @@ func sysWritev(p *Process, a []uint64) int64 {
 	room, host := ^uint64(0), p.fds[a[0]]
 	if host != nil && host.kind == hostFD {
 		var all uint64
-		for i := uint64(0); i < a[2]; i++ {
+		for i := uint64(0); i < uint64(iovcnt); i++ {
 			all += min(p.u64(a[1]+16*i+8), 1<<62)
 		}
 		at, _ := syscall.Seek(host.host, 0, 1)
@@ -1855,7 +1889,7 @@ func sysWritev(p *Process, a []uint64) int64 {
 		}
 	}
 	var written int64
-	for i := uint64(0); i < a[2]; i++ {
+	for i := uint64(0); i < uint64(iovcnt); i++ {
 		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
 		var n int64
 		if host != nil && host.kind == hostFD {
@@ -1914,8 +1948,9 @@ func sysLseek(p *Process, a []uint64) int64 {
 	if f.fse != nil || f.kq != nil || f.necpClient != nil { // as measured
 		return -eSPIPE
 	}
+	whence := int32(a[2])
 	if f.fseDevice {
-		if a[1] != 0 || a[2] != 1 {
+		if a[1] != 0 || whence != 1 {
 			p.unimplemented("lseek of /dev/fsevents to anywhere but where it is", a)
 		}
 		return 0
@@ -1929,12 +1964,12 @@ func sysLseek(p *Process, a []uint64) int64 {
 		// the start it is read anew, so what was made or taken away since is seen: as measured
 		// of rewinddir (tests/kernel/dev/devfdlist.c).
 		switch {
-		case a[2] == 0 && off >= 0:
+		case whence == 0 && off >= 0:
 			if f.pos = off; off == 0 && (f.kind == hostFD || f.path == devFDs) { // the system volume's do not change
 				f.names = nil
 			}
 			return off
-		case a[2] == 1 && off == 0:
+		case whence == 1 && off == 0:
 			return f.pos
 		}
 		p.unimplemented("lseek of a directory from where it is or from its end", a)
@@ -1942,7 +1977,7 @@ func sysLseek(p *Process, a []uint64) int64 {
 	}
 	switch f.kind {
 	case hostFD:
-		pos, err := syscall.Seek(f.host, off, hostWhence(int(int32(a[2]))))
+		pos, err := syscall.Seek(f.host, off, hostWhence(int(whence)))
 		if err != nil {
 			return hostErrno(err)
 		}
@@ -3074,12 +3109,13 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
+	cmd, arg := uint64(int64(int32(a[1]))), a[2]
 	if f.streams() || f.kind == ttyFD {
-		if r, ok := p.pipeFcntl(f, a[1], a[2]); ok {
+		if r, ok := p.pipeFcntl(f, cmd, arg); ok {
 			return r
 		}
 	}
-	switch cmd, arg := a[1], a[2]; cmd {
+	switch cmd {
 	case 50: // F_GETPATH
 		if f.noFile() { // it has none, as measured
 			return -eBADF
@@ -3090,7 +3126,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		}
 		p.write(arg, str(path))
 	case 0, 67: // F_DUPFD, F_DUPFD_CLOEXEC
-		n := p.dupFD(a[0], arg, false)
+		n := p.dupFD(a[0], uint64(int64(int32(arg))), false)
 		if n >= 0 && cmd == 67 {
 			p.cloexec[uint64(n)] = true
 		}
@@ -3159,10 +3195,10 @@ func (p *Process) fcntlCaching(f *fd, cmd, arg uint64, a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)
 		return -eINVAL
 	}
-	flag, set := uint32(flagNoCache), arg != 0
+	flag, set := uint32(flagNoCache), int32(arg) != 0
 	switch cmd {
 	case 45: // read ahead, unless told 0
-		flag, set = flagNoAhead, arg == 0
+		flag, set = flagNoAhead, int32(arg) == 0
 	case 51, 85:
 		return sysFsync(p, a)
 	}
@@ -3417,11 +3453,12 @@ var pathLimits = map[uint64]int64{1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 
 // (_PC_PIPE_BUF) is said, and how long a name may be or how many links there may be is EINVAL;
 // of a kqueue all three are.
 func sysFpathconf(p *Process, a []uint64) int64 {
+	name := uint64(int64(int32(a[1])))
 	if f := p.fds[a[0]]; f != nil && f.noFile() {
 		switch {
-		case a[1] == 6 && f.kq == nil:
+		case name == 6 && f.kq == nil:
 			return 512
-		case a[1] == 6, a[1] == 4, a[1] == 1: // and how many links
+		case name == 6, name == 4, name == 1: // and how many links
 			return -eINVAL
 		}
 		p.unimplemented("fpathconf of a pipe, a socket or a kqueue, of a limit that was not measured", a)
@@ -3431,7 +3468,7 @@ func sysFpathconf(p *Process, a []uint64) int64 {
 }
 
 func sysPathconf(p *Process, a []uint64) int64 {
-	if v, ok := pathLimits[a[1]]; ok {
+	if v, ok := pathLimits[uint64(int64(int32(a[1])))]; ok {
 		return v
 	}
 	return -eINVAL

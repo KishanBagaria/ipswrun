@@ -109,7 +109,7 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 // anything in the rest of the register, and the shell does.
 var descriptorArgs = func() map[string]uint8 {
 	m := map[string]uint8{"dup2": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
-	for _, name := range strings.Fields(`fstat64 fstatat64 openat guarded_close_np guarded_write_np guarded_pwrite_np close read pread write writev readv
+	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np close read pread write writev readv
 		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync readlinkat mkdirat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
 		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
@@ -118,6 +118,111 @@ var descriptorArgs = func() map[string]uint8 {
 	}
 	return m
 }()
+
+// int32Args and uint32Args are the remaining 32-bit syscall arguments (signed int / pid_t / id_t
+// vs unsigned uint32_t / mode_t / socklen_t / bitmask flags) so upper 32 bits of ARM64 registers
+// are ignored as on XNU.
+var int32Args = map[string]uint8{
+	"fcntl":         2,        // cmd
+	"flock":         2,        // operation
+	"lseek":         4,        // whence
+	"readv":         4,        // iovcnt
+	"writev":        4,        // iovcnt
+	"pathconf":      2,        // name
+	"fpathconf":     2,        // name
+	"socket":        1 | 2 | 4, // domain, type, protocol
+	"socketpair":    1 | 2 | 4, // domain, type, protocol
+	"shutdown":      2,        // how
+	"listen":        2,        // backlog
+	"getsockopt":    2 | 4,    // level, optname
+	"setsockopt":    2 | 4,    // level, optname
+	"madvise":       4,        // behav
+	"sigaction":     1,        // signum
+	"sigprocmask":   1,        // how
+	"__pthread_sigmask": 1,    // how
+	"kill":          1 | 2,    // pid, signum
+	"__pthread_kill": 2,       // signum
+	"getpriority":   1 | 2,    // which, who
+	"setpriority":   1 | 2 | 4, // which, who, prio
+	"setitimer":     1,        // which
+	"getitimer":     1,        // which
+	"iopolicysys":   1,        // cmd
+	"ptrace":        1,        // req
+	"select":        1,        // nfds
+	"pselect":       1,        // nfds
+	"poll":          4,        // timeout
+	"wait4":         1,        // pid
+	"waitid":        1 | 2 | 8, // idtype, id, options
+	"getpgid":       1,        // pid
+	"getsid":        1,        // pid
+	"setpgid":       1 | 2,    // pid, pgid
+	"getrusage":     1,        // who
+	"getgroups":     1,        // gidsetsize
+	"initgroups":    1,        // gidsetsize
+	"__mac_syscall": 2,        // call
+	"proc_info":     1 | 2 | 4, // callnum, pid, flavor
+	"kevent":        4 | 16,   // nchanges, nevents
+	"kevent64":      4 | 16,   // nchanges, nevents
+	"kevent_qos":    4 | 16,   // nchanges, nevents
+	"kevent_id":     4 | 16,   // nchanges, nevents
+	"getfsstat64":   2 | 4,    // bufsize, flags
+	"exit":          1,        // rval
+	"access":        2,        // flags
+	"faccessat":     4,        // amode
+	"workq_kernreturn": 1 | 4 | 8, // options, affinity, prio
+	"bsdthread_ctl": 1,        // cmd
+}
+
+var uint32Args = map[string]uint8{
+	"open":              2 | 4,     // flags, mode
+	"openat":            4 | 8,     // flags, mode
+	"guarded_open_np":   8 | 16,    // flags, mode
+	"open_dprotected_np": 2 | 4 | 8 | 16, // flags, class, dpflags, mode
+	"openat_dprotected_np": 4 | 8 | 16 | 32, // flags, class, dpflags, mode
+	"guarded_open_dprotected_np": 8 | 16 | 32 | 64, // flags, class, dpflags, mode
+	"fstatat64":         8,         // flag
+	"unlinkat":          4,         // flag
+	"faccessat":         8,         // flag
+	"linkat":            16,        // flag
+	"fchmodat":          4 | 8,     // mode, flag
+	"chmod":             2,         // mode
+	"fchmod":            2,         // mode
+	"mkdir":             2,         // mode
+	"mkdirat":           4,         // mode
+	"mkfifo":            2,         // mode
+	"umask":             1,         // newmask
+	"chflags":           2,         // flags
+	"fchflags":          2,         // flags
+	"chown":             2 | 4,     // uid, gid
+	"lchown":            2 | 4,     // uid, gid
+	"fchown":            2 | 4,     // uid, gid
+	"fchownat":          4 | 8 | 16, // uid, gid, flag
+	"renameatx_np":      16,        // flags
+	"clonefileat":       16,        // flags
+	"fclonefileat":      8,         // flags
+	"mmap":              4 | 8,     // prot, flags
+	"mprotect":          4,         // prot
+	"minherit":          4,         // inherit
+	"getrlimit":         1,         // which
+	"setrlimit":         1,         // which
+	"setsockopt":        16,        // optlen
+	"bind":              4,         // namelen
+	"connect":           4,         // namelen
+	"sendto":            8 | 32,    // flags, tolen
+	"recvfrom":          8,         // flags
+	"sendmsg":           4,         // flags
+	"recvmsg":           4,         // flags
+	"poll":              2,         // nfds
+	"wait4":             4,         // options
+	"kevent64":          32,        // flags
+	"kevent_qos":        128,       // flags
+	"kevent_id":         128,       // flags
+	"ulock_wait":        1,         // operation
+	"ulock_wait2":       1,         // operation
+	"ulock_wake":        1,         // operation
+	"csops":             1 | 2,     // pid, ops
+	"csops_audittoken":  1 | 2,     // pid, ops
+}
 
 func (p *Process) bsd(n int64) {
 	args := p.args()
@@ -147,9 +252,14 @@ func (p *Process) bsd(n int64) {
 			return orig(p, a)
 		}
 	}
-	for i, ints := 0, descriptorArgs[base]; ints != 0; i, ints = i+1, ints>>1 {
+	for i, ints := 0, descriptorArgs[base]|int32Args[base]; ints != 0; i, ints = i+1, ints>>1 {
 		if ints&1 != 0 {
 			args[i] = uint64(int64(int32(args[i])))
+		}
+	}
+	for i, uints := 0, uint32Args[base]; uints != 0; i, uints = i+1, uints>>1 {
+		if uints&1 != 0 {
+			args[i] = uint64(uint32(args[i]))
 		}
 	}
 	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again

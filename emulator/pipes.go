@@ -486,7 +486,7 @@ func (p *Process) pipeFcntl(f *fd, cmd, arg uint64) (int64, bool) {
 		f.flags = f.flags&^settable | uint32(arg)&settable
 		return 0, true
 	case setNoSigpipe:
-		f.noSigpipe = arg != 0
+		f.noSigpipe = int32(arg) != 0
 		return 0, true
 	case getNoSigpipe:
 		return int64(truth(f.noSigpipe)), true
@@ -509,6 +509,9 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	}
 	if f.kind == ttyFD {
 		return p.terminalIoctl(f, a)
+	}
+	if r, ok := p.devIoctl(f, a); ok {
+		return r
 	}
 	if !f.streams() {
 		return -eNOTTY

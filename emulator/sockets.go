@@ -149,7 +149,7 @@ const (
 // is not EPROTONOSUPPORT, as measured; any other socket of the system's domain (a control
 // socket, by which a program talks to an extension of the kernel) stops the run.
 func sysSocket(p *Process, a []uint64) int64 {
-	domain, kind, protocol := a[0], a[1], a[2]
+	domain, kind, protocol := uint64(int64(int32(a[0]))), uint64(int64(int32(a[1]))), uint64(int64(int32(a[2])))
 	switch {
 	case domain == domainLocal && kind == socketStream && protocol == 0:
 		return p.localSocket(false)
@@ -239,18 +239,19 @@ func (p *Process) eventIoctl(f *fd, a []uint64) int64 {
 
 // sysSocketpair is socketpair(domain, type, protocol, where the two descriptors go).
 func sysSocketpair(p *Process, a []uint64) int64 {
+	domain, kind, protocol := uint64(int64(int32(a[0]))), uint64(int64(int32(a[1]))), uint64(int64(int32(a[2])))
 	switch {
-	case (a[0] == domainInternet || a[0] == domainSix) && a[1] == socketRaw && a[2] == 0 && p.uid != 0: // as measured of one who is not root
+	case (domain == domainInternet || domain == domainSix) && kind == socketRaw && protocol == 0 && p.uid != 0: // as measured of one who is not root
 		return -ePERM
-	case a[0] == domainInternet, a[0] == domainSix && a[1] == socketDatagram && a[2] == 0: // as measured
+	case domain == domainInternet, domain == domainSix && kind == socketDatagram && protocol == 0: // as measured
 		return -eOPNOTSUPP
-	case a[0] != domainLocal || a[1] != socketStream && a[1] != socketDatagram || a[2] != 0:
+	case domain != domainLocal || kind != socketStream && kind != socketDatagram || protocol != 0:
 		p.unimplemented("socketpair of anything but stream or datagram sockets of the local domain", a)
 		return -eNOSYS
 	case p.allocFD(p.allocFD(0)+1) >= p.fdLimit():
 		return -eMFILE
 	}
-	if a[1] == socketDatagram {
+	if kind == socketDatagram {
 		return p.datagramPair(a[3])
 	}
 	p.m.pipes++
@@ -813,16 +814,17 @@ func sysShutdown(p *Process, a []uint64) int64 {
 	case s.datagram != nil:
 		p.unimplemented("shutdown of a datagram socket", a)
 		return -eNOSYS
-	case s.lone && a[1] <= 2: // connected to nobody: from the source (soshutdown), not measured
+	case s.lone && uint64(int64(int32(a[1]))) <= 2: // connected to nobody: from the source (soshutdown), not measured
 		return -eNOTCONN
-	case a[1] > 2:
+	case uint64(int64(int32(a[1]))) > 2:
 		return -eINVAL
 	}
+	how := int32(a[1])
 	// Match XNU soshutdownlock: SHUT_RD / SHUT_RDWR checks and flushes receive first,
 	// then SHUT_WR / SHUT_RDWR checks and shuts down send. If either requested direction
 	// was already shut down, return ENOTCONN (after flushing receive in the SHUT_RDWR case
 	// where only send was already shut down, as measured on macOS 27.2.1).
-	if a[1] != sending {
+	if how != sending {
 		if s.cantReceive {
 			return -eNOTCONN
 		}
@@ -836,9 +838,9 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		s.cantReceive = true
 		s.tell(true, false)
 	}
-	if a[1] != 0 {
+	if how != 0 {
 		if s.cantSend {
-			if a[1] == 2 {
+			if how == 2 {
 				p.socketChanged(s)
 			}
 			return -eNOTCONN
@@ -872,6 +874,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	a = append([]uint64(nil), a...)
+	a[1], a[2] = uint64(int64(int32(a[1]))), uint64(int64(int32(a[2])))
 	var value uint32
 	if f.sock.udp != nil || f.sock.icmp != nil {
 		var (
@@ -992,9 +996,12 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 // that can neither send nor receive takes none.
 func sysSetsockopt(p *Process, a []uint64) int64 {
 	f, errno := p.socketOf(a[0])
-	switch {
-	case errno != 0:
+	if errno != 0 {
 		return errno
+	}
+	a = append([]uint64(nil), a...)
+	a[1], a[2], a[4] = uint64(int64(int32(a[1]))), uint64(int64(int32(a[2]))), uint64(uint32(a[4]))
+	switch {
 	case f.sock.control != nil && f.sock.control.unit != 0 && a[1] == levelSocket && a[2] == optionReceiveSize && a[4] == 4 && p.u32(a[3]) >= 300 && p.u32(a[3]) <= 1<<20: // kept as it is given, as measured from 300 to 1 MB
 		f.sock.control.holds = p.u32(a[3])
 		return 0
