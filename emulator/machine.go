@@ -112,9 +112,9 @@ type Machine struct {
 	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
 	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
 	ioPowerConns        int                      // open connections attached to IOPMrootDomain
-	ioSurfaceID         uint64                   // registry entry ID of IOSurfaceRoot / IOCoreSurfaceRoot
-	ioSurfaceIterRefs   int                      // live iterators referencing IOSurfaceRoot
-	ioSurfaceConns      int                      // open connections attached to IOSurfaceRoot
+	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services, by class
+	ioKextIterRefs      map[string]int           // live iterators referencing each kext-backed service, by class
+	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
 	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
 	ioDriverIterRefs    []int                    // live iterators referencing each Config.Drivers entry
 	ioDriverConns       []int                    // open connections attached to each Config.Drivers entry

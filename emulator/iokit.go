@@ -229,12 +229,11 @@ func adjustIterRef(m *Machine, f ioFound, delta int) {
 			m.ioPowerIterRefs += delta
 		}
 	case kextService:
-		if x.class == "IOSurfaceRoot" {
-			if m != nil {
-				m.ioSurfaceIterRefs += delta
+		if m != nil {
+			if m.ioKextIterRefs == nil {
+				m.ioKextIterRefs = map[string]int{}
 			}
-		} else if x.k != nil && x.k.serviceIterRefs != nil {
-			x.k.serviceIterRefs[x.class] += delta
+			m.ioKextIterRefs[x.class] += delta
 		}
 	case ioService:
 		if m != nil && x.index >= 0 && x.index < len(m.cfg.Drivers) {

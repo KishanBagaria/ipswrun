@@ -228,11 +228,16 @@ func (m *Machine) powerRegistryID() uint64 {
 	return m.ioPowerID
 }
 
-func (m *Machine) surfaceRegistryID() uint64 {
-	if m.ioSurfaceID == 0 {
-		m.ioSurfaceID = m.nextRegistryID()
+func (m *Machine) kextRegistryID(class string) uint64 {
+	if m.ioKextIDs == nil {
+		m.ioKextIDs = map[string]uint64{}
 	}
-	return m.ioSurfaceID
+	if id := m.ioKextIDs[class]; id != 0 {
+		return id
+	}
+	id := m.nextRegistryID()
+	m.ioKextIDs[class] = id
+	return id
 }
 
 func (m *Machine) driverRegistryID(index int) uint64 {

@@ -1182,8 +1182,8 @@ func kpiReturnZero(k *kextHost)       { k.setX(0, 0) }
 func kpiReturnOne(k *kextHost)        { k.setX(0, 1) }
 func kpiReturnNotWaiting(k *kextHost) { k.setX(0, 10) } // KERN_NOT_WAITING
 func kpiReturnMinusOne(k *kextHost)   { k.setX(0, ^uint64(0)) }
-func kpiLockNoop(k *kextHost)       { k.setX(0, 0) }
-func kpiIdentityArg0(k *kextHost)   { /* x0 already set */ }
+func kpiLockNoop(k *kextHost)         { k.setX(0, 0) }
+func kpiIdentityArg0(k *kextHost)     { /* x0 already set */ }
 
 func kpiMalloc(k *kextHost)     { k.setX(0, k.malloc(k.x(0))) }
 func kpiMallocZero(k *kextHost) { k.setX(0, k.mallocZero(k.x(0))) }
@@ -2995,23 +2995,22 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(s.class), true
-	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot)
-		switch plane := r.name(); {
-		case r.failed:
+	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot and com_apple_driver_FairPlayIOKit)
+		plane := r.name()
+		if r.failed {
 			return migCode(migBadArguments), true
-		case plane == dtPlane, plane == powerPlane:
+		}
+		if s.class != "IOSurfaceRoot" && s.class != "com_apple_driver_FairPlayIOKit" {
+			return migReply{}, false
+		}
+		switch plane {
+		case dtPlane, powerPlane:
 			return migData(le32(0)), true
 		default:
 			return migData(le32(1)), true
 		}
 	case 2830: // io_object_get_retain_count: IOService link (1) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
-		var iterRefs, conns int
-		if s.class == "IOSurfaceRoot" {
-			iterRefs, conns = p.m.ioSurfaceIterRefs, p.m.ioSurfaceConns
-		} else {
-			iterRefs, conns = s.k.serviceIterRefs[s.class], s.k.serviceConns[s.class]
-		}
-		return migData(le32(uint32(3 + iterRefs + conns))), true
+		return migData(le32(uint32(3 + p.m.ioKextIterRefs[s.class] + p.m.ioKextConns[s.class]))), true
 	case 2843: // io_registry_entry_get_name_in_plane
 		_ = r.name()
 		if r.failed {
@@ -3027,15 +3026,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id
-		if s.class == "IOSurfaceRoot" {
-			return migData(le64(p.m.surfaceRegistryID())), true
-		}
-		regID := s.k.serviceRegIDs[s.class]
-		if regID == 0 {
-			regID = p.m.nextRegistryID()
-			s.k.serviceRegIDs[s.class] = regID
-		}
-		return migData(le64(regID)), true
+		return migData(le64(p.m.kextRegistryID(s.class))), true
 	case 2862: // io_service_open_extended
 		at, ok := descriptors(body, func(int, byte) {})
 		r := ioReader{data: body, at: at + 8}
@@ -3047,20 +3038,15 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		p.note("  IOKit kext open of %s, type %d: %#x (client %#x)", s.class, kind, code, client)
 		var connection uint32
 		if code == 0 {
-			m := p.m
-			var onClose func()
-			if s.class == "IOSurfaceRoot" {
-				m.ioSurfaceConns++
-				onClose = func() { m.ioSurfaceConns-- }
-			} else {
-				cls := s.class
-				kh := s.k
-				kh.serviceConns[cls]++
-				onClose = func() { kh.serviceConns[cls]-- }
+			if p.m.ioKextConns == nil {
+				p.m.ioKextConns = map[string]int{}
 			}
+			p.m.ioKextConns[s.class]++
+			m := p.m
+			class := s.class
 			connection = p.kernelRight(&ioConnection{
 				client:  &kextUserClient{k: s.k, proc: p, ptr: client},
-				onClose: onClose,
+				onClose: func() { m.ioKextConns[class]-- },
 			})
 		}
 		return migPortData(connection, le32(code)), true

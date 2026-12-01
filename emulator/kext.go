@@ -134,14 +134,11 @@ type kextHost struct {
 	kcFile      *macho.File
 	loadedKexts map[string]bool
 
-	// Active IOService instances and their Mach service ports / registry tracking.
+	// Active IOService instances and their Mach service ports.
 	iosurfaceRoot    uint64
 	fairplayRoot     uint64
 	iosurfaceClients map[uint64]bool
 	servicePorts     map[string]*port
-	serviceRegIDs    map[string]uint64
-	serviceIterRefs  map[string]int
-	serviceConns     map[string]int
 	// Synthetic kernel ipc_port_t <-> *port bridge for mach_msg_rpc_from_kernel_proper.
 	ipcPorts  map[uint64]*port
 	portToIPC map[*port]uint64
@@ -580,9 +577,6 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		services:         map[string]uint64{},
 		iosurfaceClients: map[uint64]bool{},
 		servicePorts:     map[string]*port{},
-		serviceRegIDs:    map[string]uint64{},
-		serviceIterRefs:  map[string]int{},
-		serviceConns:     map[string]int{},
 		ipcPorts:         map[uint64]*port{},
 		portToIPC:        map[*port]uint64{},
 		vmCopies:         map[uint64][]byte{},

@@ -273,25 +273,202 @@ func TestDuplicateDriverRegistryIDs(t *testing.T) {
 
 func TestKextServiceInPlane(t *testing.T) {
 	p := newProcess(t)
-	s := kextService{class: "IOSurfaceRoot"}
 	reqBody := func(plane string) []byte {
 		body := make([]byte, 32)
 		return append(body, ioText(plane)...)
 	}
-	for plane, want := range map[string]uint32{
-		servicePlane: 1,
-		"":           1,
-		"Unknown":    1,
-		dtPlane:      0,
-		powerPlane:   0,
-	} {
-		reply, ok := s.request(p, 2829, reqBody(plane))
-		if !ok || len(reply.body) != 16 || le.Uint32(reply.body[8:]) != 0 || le.Uint32(reply.body[12:]) != want {
-			t.Errorf("kextService 2829(%q) = (body=% x ok=%v), want %d", plane, reply.body, ok, want)
+	for _, class := range []string{"IOSurfaceRoot", "com_apple_driver_FairPlayIOKit"} {
+		s := kextService{class: class}
+		for plane, want := range map[string]uint32{
+			servicePlane: 1,
+			"":           1,
+			"Unknown":    1,
+			dtPlane:      0,
+			powerPlane:   0,
+		} {
+			reply, ok := s.request(p, 2829, reqBody(plane))
+			if !ok || len(reply.body) != 16 || le.Uint32(reply.body[8:]) != 0 || le.Uint32(reply.body[12:]) != want {
+				t.Errorf("%s 2829(%q) = (body=% x ok=%v), want %d", class, plane, reply.body, ok, want)
+			}
+		}
+		bad := append(make([]byte, 32), le32(0, 0)...)
+		if reply, ok := s.request(p, 2829, bad); !ok || le.Uint32(reply.body[8:]) != migBadArguments {
+			t.Errorf("%s 2829 cnt=0 = (body=% x ok=%v), want migBadArguments", class, reply.body, ok)
 		}
 	}
-	bad := append(make([]byte, 32), le32(0, 0)...)
-	if reply, ok := s.request(p, 2829, bad); !ok || le.Uint32(reply.body[8:]) != migBadArguments {
-		t.Errorf("kextService 2829 cnt=0 = (body=% x ok=%v), want migBadArguments", reply.body, ok)
+	// An unmeasured kext service class must report unhandled rather than guessing plane membership.
+	unmeasured := kextService{class: "com_example_UnmeasuredKext"}
+	if reply, ok := unmeasured.request(p, 2829, reqBody(servicePlane)); ok {
+		t.Errorf("unmeasured kextService 2829 = (body=% x ok=%v), want unhandled", reply.body, ok)
 	}
+}
+
+func TestKextServiceIDsAndRetainCounts(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	k.iosurfaceRoot = k.mallocZero(64)
+	k.fairplayRoot = k.mallocZero(64)
+	const openFn = kextImageBase + 0x10000
+	k.mapZero(openFn, pageSize, protAll)
+	var nextClient uint64 = 0x50000
+	k.patchAddr(openFn, "__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient", func(k *kextHost) {
+		nextClient += 0x100
+		k.write(k.x(5), le64(nextClient))
+		k.setX(0, 0)
+	})
+	k.symByName["__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"] = openFn
+	p.m.kext = k
+
+	onMain(func() {
+		const out, msg, in_ = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000
+		p.trap(-16, 0x203, rightReceive, out)
+		answers := p.u32(out)
+		ask := func(to, id, complex uint32, body []byte) []byte {
+			t.Helper()
+			request := append(header(complex|copySend|makeSendOnce<<8, uint32(24+len(body)), answers, id), body...)
+			le.PutUint32(request[8:], to)
+			p.write(msg, request)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d to %#x: %#x %s", id, to, x0, stopped)
+			}
+			p.write(in_, make([]byte, 8192))
+			if x0, _, _ := p.trap(-31, in_, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0); x0 != 0 || p.u32(in_+20) != id+100 {
+				t.Fatalf("answer to request %d: %#x, id %d", id, x0, p.u32(in_+20))
+			}
+			return p.read(in_+24, uint64(p.u32(in_+4)-24))
+		}
+		search := func(class string) []byte {
+			d := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|1, ioSymbolType<<24|16)
+			d = append(append(d, "IOProviderClass\x00"...), le32(ioLast|ioStringType<<24|uint32(len(class)))...)
+			d = xpcPadded(append(d, class...))
+			return append(append(bytes.Clone(ndr), le32(uint32(len(d)))...), d...)
+		}
+		openConn := func(svc uint32) uint32 {
+			t.Helper()
+			body := append(le32(2), portDescriptor(0x203, copySend)...)
+			body = append(append(body, make([]byte, 11)...), 1, 0, 0, 0, 0)
+			body = append(append(append(body, ndr...), le32(0)...), append(bytes.Clone(ndr), le32(0)...)...)
+			answer := ask(svc, 2862, bitsComplex, body)
+			conn, code := le.Uint32(answer[4:]), le.Uint32(answer[24:])
+			if conn == 0 || code != 0 {
+				t.Fatalf("open %#x: conn=%#x code=%#x", svc, conn, code)
+			}
+			return conn
+		}
+		retainCount := func(svc uint32) uint32 {
+			t.Helper()
+			rc := ask(svc, 2830, 0, nil)
+			if le.Uint32(rc[8:]) != 0 {
+				t.Fatalf("2830 on %#x: % x", svc, rc)
+			}
+			return le.Uint32(rc[12:])
+		}
+		entryID := func(svc uint32) uint64 {
+			t.Helper()
+			eid := ask(svc, 2871, 0, nil)
+			if le.Uint32(eid[8:]) != 0 {
+				t.Fatalf("2871 on %#x: % x", svc, eid)
+			}
+			return le.Uint64(eid[12:])
+		}
+
+		main := le.Uint32(ask(uint32(machHostSelf(p, nil)), 205, 0, nil)[4:])
+
+		// Superclasses for both kext services are IOService.
+		for _, class := range []string{"IOSurfaceRoot", "com_apple_driver_FairPlayIOKit"} {
+			sup := ask(main, 2860, 0, append(bytes.Clone(ndr), ioText(class)...))
+			if le.Uint32(sup[8:]) != 0 || string(sup[20:20+le.Uint32(sup[16:])-1]) != "IOService" {
+				t.Errorf("2860(%s) = % x, want IOService", class, sup)
+			}
+		}
+
+		// Look up both services via iterators and verify distinct, stable registry entry IDs.
+		surfIter := le.Uint32(ask(main, 2881, 0, search("IOSurfaceRoot"))[4:])
+		surf := le.Uint32(ask(surfIter, 2802, 0, nil)[4:])
+		fpIter := le.Uint32(ask(main, 2881, 0, search("com_apple_driver_FairPlayIOKit"))[4:])
+		fp := le.Uint32(ask(fpIter, 2802, 0, nil)[4:])
+		if surf == 0 || fp == 0 || surf == fp {
+			t.Fatalf("expected distinct service ports, got surf=%#x fp=%#x", surf, fp)
+		}
+
+		surfID := entryID(surf)
+		fpID := entryID(fp)
+		if surfID <= ioRegistryRootID || fpID <= ioRegistryRootID || surfID == fpID {
+			t.Fatalf("expected distinct kext registry IDs > %#x, got surf=%#x fp=%#x", ioRegistryRootID, surfID, fpID)
+		}
+		// IOCoreSurfaceRoot matches the same IOSurfaceRoot service and ID.
+		coreSurf := le.Uint32(ask(main, 2880, 0, search("IOCoreSurfaceRoot"))[4:])
+		if got := entryID(coreSurf); got != surfID {
+			t.Errorf("IOCoreSurfaceRoot ID = %#x, want %#x", got, surfID)
+		}
+		// Repeated lookup of FairPlayIOKit keeps the same ID.
+		fpAgain := le.Uint32(ask(main, 2880, 0, search("com_apple_driver_FairPlayIOKit"))[4:])
+		if got := entryID(fpAgain); got != fpID {
+			t.Errorf("FairPlayIOKit second lookup ID = %#x, want %#x", got, fpID)
+		}
+
+		// Iterator retain counts are tracked independently per service.
+		if got := retainCount(surf); got != 4 {
+			t.Errorf("IOSurfaceRoot retain count with surfIter = %d, want 4", got)
+		}
+		if got := retainCount(fp); got != 4 {
+			t.Errorf("FairPlayIOKit retain count with fpIter = %d, want 4", got)
+		}
+		p.trap(-18, 0x203, uint64(surfIter))
+		if got := retainCount(surf); got != 3 {
+			t.Errorf("IOSurfaceRoot retain count after releasing surfIter = %d, want 3", got)
+		}
+		if got := retainCount(fp); got != 4 {
+			t.Errorf("FairPlayIOKit retain count after releasing surfIter = %d, want 4", got)
+		}
+		p.trap(-18, 0x203, uint64(fpIter))
+		if got := retainCount(fp); got != 3 {
+			t.Errorf("FairPlayIOKit retain count after releasing fpIter = %d, want 3", got)
+		}
+
+		// Open connection retain counts are tracked independently per service.
+		surfConn := openConn(surf)
+		if got := retainCount(surf); got != 4 {
+			t.Errorf("IOSurfaceRoot retain count with surfConn = %d, want 4", got)
+		}
+		if got := retainCount(fp); got != 3 {
+			t.Errorf("FairPlayIOKit retain count with surfConn = %d, want 3", got)
+		}
+		fpConn := openConn(fp)
+		if got := retainCount(surf); got != 4 {
+			t.Errorf("IOSurfaceRoot retain count with both conns = %d, want 4", got)
+		}
+		if got := retainCount(fp); got != 4 {
+			t.Errorf("FairPlayIOKit retain count with fpConn = %d, want 4", got)
+		}
+		if ans := ask(surfConn, 2816, 0, nil); le.Uint32(ans[8:]) != 0 {
+			t.Errorf("2816(surfConn) = % x, want 0", ans)
+		}
+		if got := retainCount(surf); got != 3 {
+			t.Errorf("IOSurfaceRoot retain count after closing surfConn = %d, want 3", got)
+		}
+		if got := retainCount(fp); got != 4 {
+			t.Errorf("FairPlayIOKit retain count after closing surfConn = %d, want 4", got)
+		}
+		p.trap(-18, 0x203, uint64(fpConn))
+		if got := retainCount(fp); got != 3 {
+			t.Errorf("FairPlayIOKit retain count after releasing fpConn = %d, want 3", got)
+		}
+
+		// 2829 (io_registry_entry_in_plane) over MIG for both services.
+		for name, svc := range map[string]uint32{"IOSurfaceRoot": surf, "com_apple_driver_FairPlayIOKit": fp} {
+			for plane, want := range map[string]uint32{
+				servicePlane: 1,
+				"":           1,
+				"Unknown":    1,
+				dtPlane:      0,
+				powerPlane:   0,
+			} {
+				ans := ask(svc, 2829, 0, append(bytes.Clone(ndr), ioText(plane)...))
+				if le.Uint32(ans[8:]) != 0 || le.Uint32(ans[12:]) != want {
+					t.Errorf("%s 2829(%q) = % x, want %d", name, plane, ans, want)
+				}
+			}
+		}
+	})
 }
