@@ -77,9 +77,18 @@ func newTestKextHost(t *testing.T, p *Process) *kextHost {
 		memDescs:   map[uint64]*kextMemDesc{},
 		memMaps:    map[uint64]*kextMemMap{},
 		sharedMaps: map[*sharedMemory]*kextSharedMap{},
-		objPorts:   map[uint64]*port{},
-		services:   map[string]uint64{},
-		zoneSizes:  map[uint64]uint64{},
+		objPorts:         map[uint64]*port{},
+		services:         map[string]uint64{},
+		loadedKexts:      map[string]bool{},
+		iosurfaceClients: map[uint64]bool{},
+		servicePorts:     map[string]*port{},
+		serviceRegIDs:    map[string]uint64{},
+		serviceIterRefs:  map[string]int{},
+		serviceConns:     map[string]int{},
+		ipcPorts:         map[uint64]*port{},
+		portToIPC:        map[*port]uint64{},
+		vmCopies:         map[uint64][]byte{},
+		zoneSizes:        map[uint64]uint64{},
 		rwLocks:    map[uint64]kextRWLock{},
 		recLocks:   map[uint64]int{},
 		semaphores: map[uint64]int64{},
@@ -962,4 +971,72 @@ func TestFairPlayIOAESAndMatching(t *testing.T) {
 	if _, _, err := ioAESExecute(plain, iv, 0, badKey); err == nil {
 		t.Fatal("expected error for unsupported hardware key handle")
 	}
+
+	// Unsupported hardware key bit width must return an error.
+	badBits := make([]byte, 40)
+	binary.LittleEndian.PutUint32(badBits[32:36], 192)
+	binary.LittleEndian.PutUint32(badBits[36:40], 0x899)
+	if _, _, err := ioAESExecute(plain, iv, 0, badBits); err == nil {
+		t.Fatal("expected error for unsupported hardware key bit width")
+	}
+}
+
+func TestFairPlayKPIEdgeCases(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		// IOBufferMemoryDescriptor::withBytes(NULL, len > 0) returns 0.
+		k.setX(0, 0)
+		k.setX(1, 32)
+		k.setX(2, 3)
+		kpiBufferMDWithBytes(k)
+		if got := k.x(0); got != 0 {
+			t.Fatalf("withBytes(NULL, 32) = %#x, want 0", got)
+		}
+
+		// IOAESAccelerator::performAES(ptr) with invalid task_t must return ioReturnBadArgument
+		// instead of dereferencing user addresses in kext memory.
+		k.setX(0, 0)
+		k.setX(1, 0x1000)
+		k.setX(2, 0x2000)
+		k.setX(3, 0xdeadbeef) // unknown task_t
+		k.setX(4, 16)
+		k.setX(5, k.mallocZero(16))
+		k.setX(6, 0)
+		k.setX(7, k.mallocZero(40))
+		kpiIOAESPerformPtr(k)
+		if got := uint32(k.x(0)); got != ioReturnBadArgument {
+			t.Fatalf("performAES(ptr) invalid task = %#x, want %#x", got, ioReturnBadArgument)
+		}
+
+		// vm_deallocate must remove any vmCopies entry at that address to prevent address aliasing.
+		buf := k.malloc(32)
+		k.vmCopies[buf] = []byte("payload")
+		k.setX(0, 0)
+		k.setX(1, buf)
+		k.setX(2, 32)
+		kpiVMDeallocate(k)
+		if _, exists := k.vmCopies[buf]; exists {
+			t.Fatal("vmCopies entry survived vm_deallocate")
+		}
+
+		// mach_msg_destroy_from_kernel_proper must release OOL vmCopies and heap buffers.
+		oolBuf := k.malloc(32)
+		k.vmCopies[oolBuf] = []byte("ool")
+		msgAddr := k.mallocZero(52)
+		k.write(msgAddr+0, le32(bitsComplex, 52))
+		k.write(msgAddr+32, le32(1)) // 1 descriptor
+		k.write(msgAddr+36, le64(oolBuf))
+		k.write(msgAddr+36+11, []byte{1}) // MACH_MSG_OOL_DESCRIPTOR
+		k.write(msgAddr+36+12, le32(3))
+		k.setX(0, msgAddr)
+		kpiMachMsgDestroyFromKernelProper(k)
+		if _, exists := k.vmCopies[oolBuf]; exists {
+			t.Fatal("vmCopies entry survived mach_msg_destroy_from_kernel_proper")
+		}
+		if _, exists := k.allocs[oolBuf]; exists {
+			t.Fatal("oolBuf alloc survived mach_msg_destroy_from_kernel_proper")
+		}
+	})
 }

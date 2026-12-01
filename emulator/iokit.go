@@ -176,7 +176,11 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	}
 	if isFairPlayMatch(d) {
 		if k := m.ensureKext(p); k != nil {
-			if fp := k.ensureFairPlay(); fp != 0 {
+			prev := k.caller
+			k.caller = p
+			fp := k.ensureFairPlay()
+			k.caller = prev
+			if fp != 0 {
 				return []ioFound{kextService{k: k, class: "com_apple_driver_FairPlayIOKit", obj: fp}}
 			}
 		}
@@ -225,8 +229,12 @@ func adjustIterRef(m *Machine, f ioFound, delta int) {
 			m.ioPowerIterRefs += delta
 		}
 	case kextService:
-		if m != nil {
-			m.ioSurfaceIterRefs += delta
+		if x.class == "IOSurfaceRoot" {
+			if m != nil {
+				m.ioSurfaceIterRefs += delta
+			}
+		} else if x.k != nil && x.k.serviceIterRefs != nil {
+			x.k.serviceIterRefs[x.class] += delta
 		}
 	case ioService:
 		if m != nil && x.index >= 0 && x.index < len(m.cfg.Drivers) {

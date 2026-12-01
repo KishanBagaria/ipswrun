@@ -308,15 +308,47 @@ func TestLaunchdRoutineServiceAttrs(t *testing.T) {
 		}
 	}
 
-	// Non-job self pid, bogus pid, and negative pid -> 113.
+	// Non-job self pid, launchd pid 1, bogus pid, negative pid, and truncated >32-bit pid -> 113.
 	for name, pid := range map[string]int64{
-		"self":     int64(p.pid),
-		"bogus":    999999,
-		"negative": -1,
+		"self":      int64(p.pid),
+		"launchd":   1,
+		"bogus":     999999,
+		"negative":  -1,
+		"high-bits": (int64(1) << 32) | int64(p.pid),
 	} {
 		rep := ask((&xpcDictionary{}).set("pid", pid))
 		if got, _ := rep.values["error"].(int64); got != 113 {
 			t.Errorf("%s (pid %d): error = %v, want 113", name, pid, rep.values["error"])
 		}
+	}
+}
+
+func TestHostSpecialPortsExtraction(t *testing.T) {
+	daemons := map[string]*launchdJob{
+		"com.apple.unfreed": {
+			Label: "com.apple.fairplayd",
+			MachServices: map[string]any{
+				"com.apple.unfreed":     map[string]any{"HostSpecialPort": uint64(17)},
+				"com.apple.arcade.fpsd": map[string]any{"HostSpecialPort": int64(31)},
+				"com.apple.fairplayd":   true,
+			},
+		},
+		"com.apple.arcade.fpsd": {
+			Label: "com.apple.fairplayd",
+			MachServices: map[string]any{
+				"com.apple.unfreed":     map[string]any{"HostSpecialPort": uint64(17)},
+				"com.apple.arcade.fpsd": map[string]any{"HostSpecialPort": int64(31)},
+			},
+		},
+	}
+	got := hostSpecialPorts(daemons)
+	if got[17] != "com.apple.unfreed" {
+		t.Errorf("port 17 = %q, want com.apple.unfreed", got[17])
+	}
+	if got[31] != "com.apple.arcade.fpsd" {
+		t.Errorf("port 31 = %q, want com.apple.arcade.fpsd", got[31])
+	}
+	if len(got) != 2 {
+		t.Errorf("len(hostSpecialPorts) = %d, want 2", len(got))
 	}
 }

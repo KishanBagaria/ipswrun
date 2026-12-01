@@ -985,7 +985,8 @@ func (k *kextHost) openService(p *Process, serviceObj uint64, kind uint32) (uint
 	defer k.free(outPtr)
 
 	var ret uint32
-	if serviceObj == k.iosurfaceRoot {
+	isIOSurface := serviceObj != 0 && serviceObj == k.iosurfaceRoot
+	if isIOSurface {
 		if newUC := k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"]; newUC != 0 {
 			ret = uint32(k.call(newUC, serviceObj, task, task, uint64(kind), outPtr))
 			goto done
@@ -1007,6 +1008,9 @@ done:
 	client := k.u64(outPtr)
 	if client == 0 {
 		return 0, ioReturnNoResources
+	}
+	if isIOSurface {
+		k.iosurfaceClients[client] = true
 	}
 	return client, 0
 }
@@ -1068,7 +1072,7 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 	// IOSurfaceRootUserClient on macOS 15+/iOS 18+, or virtual IOUserClient::externalMethod for
 	// classic IOUserClient subclasses (macOS 11 IOSurface, FairPlayIOKitUserClient, etc.).
 	var code uint32
-	isIOSurfaceUC := k.objectClassName(client) == "IOSurfaceRootUserClient"
+	isIOSurfaceUC := k.iosurfaceClients[client] || k.objectClassName(client) == "IOSurfaceRootUserClient"
 	if isIOSurfaceUC {
 		if extMethod := k.symByName["__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque"]; extMethod != 0 {
 			code = uint32(k.call(extMethod, client, uint64(call.Selector), argsAddr))
@@ -1143,6 +1147,7 @@ func (k *kextHost) closeUserClient(p *Process, client uint64) {
 	prev := k.caller
 	k.caller = p
 	defer func() { k.caller = prev }()
+	delete(k.iosurfaceClients, client)
 	fn := k.virtualMethod(client, "__ZTV12IOUserClient", "__ZN12IOUserClient11clientCloseEv")
 	if fn == 0 {
 		fn = k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"]
@@ -2562,16 +2567,6 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 			}
 			return k.call(fn, b)
 		}
-		sym := "_kOSBooleanFalse"
-		if val {
-			sym = "_kOSBooleanTrue"
-		}
-		if addr := k.symByName[sym]; addr != 0 {
-			if obj := k.u64(addr); obj != 0 {
-				k.retainOSObject(obj)
-				return obj
-			}
-		}
 	case string:
 		if fn := k.symByName["__ZN8OSString11withCStringEPKc"]; fn != 0 {
 			cs := k.allocCString(val)
@@ -2606,10 +2601,13 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 				return 0
 			}
 			for _, elem := range val {
-				if e := k.goToOSObject(elem); e != 0 {
-					k.call(setFn, arr, e)
-					k.releaseOSObject(e)
+				e := k.goToOSObject(elem)
+				if e == 0 {
+					k.releaseOSObject(arr)
+					return 0
 				}
+				k.call(setFn, arr, e)
+				k.releaseOSObject(e)
 			}
 			return arr
 		}
@@ -2621,12 +2619,15 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 				return 0
 			}
 			for _, entry := range val {
-				if e := k.goToOSObject(entry.val); e != 0 {
-					ks := k.allocCString(entry.key)
-					k.call(setFn, dict, ks, e)
-					k.free(ks)
-					k.releaseOSObject(e)
+				e := k.goToOSObject(entry.val)
+				if e == 0 {
+					k.releaseOSObject(dict)
+					return 0
 				}
+				ks := k.allocCString(entry.key)
+				k.call(setFn, dict, ks, e)
+				k.free(ks)
+				k.releaseOSObject(e)
 			}
 			return dict
 		}
@@ -2724,15 +2725,18 @@ func kpiRegisterService(k *kextHost) {
 	thisObj := k.x(0)
 	if thisObj != 0 {
 		name := k.objectClassName(thisObj)
-		if name == "" {
+		if name == "" && k.iosurfaceRoot == 0 {
+			// Stripped iOS kernelcache during initial IOSurfaceRoot boot (before getMetaClass is resolved).
 			name = "IOSurfaceRoot"
 		}
-		k.services[name] = thisObj
-		switch name {
-		case "IOSurfaceRoot":
-			k.iosurfaceRoot = thisObj
-		case "com_apple_driver_FairPlayIOKit":
-			k.fairplayRoot = thisObj
+		if name != "" {
+			k.services[name] = thisObj
+			switch name {
+			case "IOSurfaceRoot":
+				k.iosurfaceRoot = thisObj
+			case "com_apple_driver_FairPlayIOKit":
+				k.fairplayRoot = thisObj
+			}
 		}
 	}
 	k.setX(0, 0)
@@ -3001,7 +3005,13 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			return migData(le32(1)), true
 		}
 	case 2830: // io_object_get_retain_count: IOService link (1) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
-		return migData(le32(uint32(3 + p.m.ioSurfaceIterRefs + p.m.ioSurfaceConns))), true
+		var iterRefs, conns int
+		if s.class == "IOSurfaceRoot" {
+			iterRefs, conns = p.m.ioSurfaceIterRefs, p.m.ioSurfaceConns
+		} else {
+			iterRefs, conns = s.k.serviceIterRefs[s.class], s.k.serviceConns[s.class]
+		}
+		return migData(le32(uint32(3 + iterRefs + conns))), true
 	case 2843: // io_registry_entry_get_name_in_plane
 		_ = r.name()
 		if r.failed {
@@ -3017,7 +3027,15 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id
-		return migData(le64(p.m.surfaceRegistryID())), true
+		if s.class == "IOSurfaceRoot" {
+			return migData(le64(p.m.surfaceRegistryID())), true
+		}
+		regID := s.k.serviceRegIDs[s.class]
+		if regID == 0 {
+			regID = p.m.nextRegistryID()
+			s.k.serviceRegIDs[s.class] = regID
+		}
+		return migData(le64(regID)), true
 	case 2862: // io_service_open_extended
 		at, ok := descriptors(body, func(int, byte) {})
 		r := ioReader{data: body, at: at + 8}
@@ -3029,11 +3047,20 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		p.note("  IOKit kext open of %s, type %d: %#x (client %#x)", s.class, kind, code, client)
 		var connection uint32
 		if code == 0 {
-			p.m.ioSurfaceConns++
 			m := p.m
+			var onClose func()
+			if s.class == "IOSurfaceRoot" {
+				m.ioSurfaceConns++
+				onClose = func() { m.ioSurfaceConns-- }
+			} else {
+				cls := s.class
+				kh := s.k
+				kh.serviceConns[cls]++
+				onClose = func() { kh.serviceConns[cls]-- }
+			}
 			connection = p.kernelRight(&ioConnection{
 				client:  &kextUserClient{k: s.k, proc: p, ptr: client},
-				onClose: func() { m.ioSurfaceConns-- },
+				onClose: onClose,
 			})
 		}
 		return migPortData(connection, le32(code)), true

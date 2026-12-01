@@ -2,8 +2,9 @@
 // FairPlayIOKit -> fairplayd, with TLS verified by trustd) to provision with Apple's GSA servers
 // and print working Anisette headers.
 //
-// Run under ipswrun with networking and the release's on-demand daemons:
+// Build and run under ipswrun with networking and the release's on-demand daemons:
 //
+//   make -C examples bin/anisette
 //   ipswrun --network \
 //     --on-demand 'com.apple.ak.*' --on-demand com.apple.adid --on-demand com.apple.unfreed \
 //     --on-demand com.apple.bsd.dirhelper --on-demand 'com.apple.trustd*' \

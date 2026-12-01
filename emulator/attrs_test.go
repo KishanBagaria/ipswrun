@@ -84,6 +84,34 @@ func TestPackAttrsAbsent(t *testing.T) {
 			t.Errorf("common %#x options %#x: %d bytes (ok %v), want %d", c.common, c.options, len(out), ok, c.size)
 		}
 	}
+	// When FinderInfo is set, ATTR_CMN_RETURNED_ATTRS includes ATTR_CMN_FNDRINFO and its 32 bytes (measured on macOS 27.2.1).
+	p := newProcess(t)
+	hostPath := filepath.Join(p.m.cfg.Home, "fndr.txt")
+	if err := os.WriteFile(hostPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	guestPath := "/Users/emu/fndr.txt"
+	_, id, errno := p.changeable(guestPath, true)
+	if errno != 0 {
+		t.Fatalf("changeable(%q) errno=%d", guestPath, errno)
+	}
+	info := make([]byte, 32)
+	copy(info, []byte("TEXTttxt"))
+	if p.m.xattrs[id] == nil {
+		p.m.xattrs[id] = map[string][]byte{}
+	}
+	p.m.xattrs[id]["com.apple.FinderInfo"] = info
+	fc := &attrContext{fileInfo: fileInfo{mode: syscall.S_IFREG | 0o644}, p: p, path: guestPath}
+	out, ok := packAttrs(fc, [5]uint32{attrReturned | finderInfo}, 0)
+	if !ok || len(out) != 4+20+32 {
+		t.Fatalf("set finderInfo with attrReturned: len=%d ok=%v, want 56", len(out), ok)
+	}
+	if got := le.Uint32(out[4:8]); got != attrReturned|finderInfo {
+		t.Errorf("returned common = %#x, want %#x", got, attrReturned|finderInfo)
+	}
+	if !bytes.Equal(out[24:32], []byte("TEXTttxt")) {
+		t.Errorf("finderInfo payload = %q, want TEXTttxt", out[24:32])
+	}
 }
 
 func TestPackAttrsUnknown(t *testing.T) {

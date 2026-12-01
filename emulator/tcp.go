@@ -134,6 +134,7 @@ type tcp struct {
 	// to the host for a connection beyond the machine, none within it being on its way.
 	patience     uint32
 	notSentLowat uint32 // TCP_NOTSENT_LOWAT
+	delegatedPID uint32 // SO_DELEGATED (write-only attribution pid)
 }
 
 // tcpPort is who has a port: the sockets that are open, and the closed ends of connections
@@ -1476,7 +1477,7 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return uint32(len(t.out)), 0
 	case a[2] == optionReuse:
 		return uint32(truth(t.reuse)) * optionReuse, 0
-	case a[2] == 0x2: // SO_ACCEPTCONN, which a Mac does not say, of one that listens either: as measured
+	case a[2] == 0x2 || a[2] == 0x1107 || a[2] == 0x1108: // SO_ACCEPTCONN, SO_DELEGATED, SO_DELEGATED_UUID: write-only / ENOPROTOOPT as measured on macOS 27.2.1
 		return 0, -eNOPROTOOPT
 	case live && (a[2] == 0x1 || a[2] == 0x10 || a[2] == 0x20 || a[2] == 0x100): // SO_DEBUG, SO_DONTROUTE, SO_BROADCAST, SO_OOBINLINE: nothing here sets them
 		return 0, 0
@@ -1658,7 +1659,7 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
 		_ = p.read(a[3], a[4])
 		return 0
-	case a[1] == levelSocket && a[2] == 0x1107 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED, as measured on macOS
+	case a[1] == levelSocket && a[2] == 0x1107 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED, as measured on macOS 27.2.1
 		if a[4] != 4 {
 			return -eINVAL
 		}
@@ -1672,16 +1673,21 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 		if pid < 0 || p.m.process(uint32(pid)) == nil {
 			return -eSRCH
 		}
+		t.delegatedPID = uint32(pid)
 		return 0
-	case a[1] == levelSocket && a[2] == 0x1108 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED_UUID, as measured on macOS
+	case a[1] == levelSocket && a[2] == 0x1108 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED_UUID, as measured on macOS 27.2.1
 		if a[4] != 16 {
 			return -eINVAL
 		}
-		_ = p.read(a[3], 16)
+		var zero [16]byte
+		if [16]byte(p.read(a[3], 16)) == zero {
+			return -eINVAL
+		}
 		if p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.network.socket-delegate") {
 			return -eACCES
 		}
-		return 0
+		p.unimplemented("setsockopt SO_DELEGATED_UUID by root/entitled", a)
+		return -eNOSYS
 	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_NOWAKEFROMSLEEP / 0x1137, as measured on macOS 27.2.1
 		_ = p.u32(a[3])
 		return 0

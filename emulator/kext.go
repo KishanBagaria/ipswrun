@@ -134,15 +134,19 @@ type kextHost struct {
 	kcFile      *macho.File
 	loadedKexts map[string]bool
 
-	// Active IOService instances and their Mach service ports.
-	iosurfaceRoot uint64
-	fairplayRoot  uint64
-	servicePorts  map[string]*port
+	// Active IOService instances and their Mach service ports / registry tracking.
+	iosurfaceRoot    uint64
+	fairplayRoot     uint64
+	iosurfaceClients map[uint64]bool
+	servicePorts     map[string]*port
+	serviceRegIDs    map[string]uint64
+	serviceIterRefs  map[string]int
+	serviceConns     map[string]int
 	// Synthetic kernel ipc_port_t <-> *port bridge for mach_msg_rpc_from_kernel_proper.
 	ipcPorts  map[uint64]*port
 	portToIPC map[*port]uint64
 	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
-	vmCopies   map[uint64][]byte
+	vmCopies map[uint64][]byte
 	rwLocks    map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
 	recLocks   map[uint64]int         // IORecursiveLock* -> recursive hold depth
 	semaphores map[uint64]int64       // semaphore_t -> current count
@@ -572,12 +576,16 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		memDescs:     map[uint64]*kextMemDesc{},
 		memMaps:      map[uint64]*kextMemMap{},
 		sharedMaps:   map[*sharedMemory]*kextSharedMap{},
-		objPorts:     map[uint64]*port{},
-		services:     map[string]uint64{},
-		servicePorts: map[string]*port{},
-		ipcPorts:     map[uint64]*port{},
-		portToIPC:    map[*port]uint64{},
-		vmCopies:     map[uint64][]byte{},
+		objPorts:         map[uint64]*port{},
+		services:         map[string]uint64{},
+		iosurfaceClients: map[uint64]bool{},
+		servicePorts:     map[string]*port{},
+		serviceRegIDs:    map[string]uint64{},
+		serviceIterRefs:  map[string]int{},
+		serviceConns:     map[string]int{},
+		ipcPorts:         map[uint64]*port{},
+		portToIPC:        map[*port]uint64{},
+		vmCopies:         map[uint64][]byte{},
 		metaClasses:  map[string]*kextMetaClass{},
 		metaByAddr:   map[uint64]*kextMetaClass{},
 		metaAlloc:    map[string]kextMetaAlloc{},

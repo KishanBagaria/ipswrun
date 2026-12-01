@@ -83,8 +83,8 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		// which 1 and 2, as measured in a virtual machine (macOS 27.2): there the second is the
 		// very port root's mach_host_self names and the first another, and here both are the
 		// one port the host has. Of none set (4) it is no port and no error, and of 0
-		// KERN_INVALID_ARGUMENT, as measured. The rest (the one IOKit starts from, and those
-		// daemons set) are not answered here.
+		// KERN_INVALID_ARGUMENT, as measured. Launchd-registered HostSpecialPort services are
+		// returned when present; unconfigured special ports stop as unimplemented.
 		switch which := le.Uint32(body[36:]); {
 		case p.uid != 0 || which == 0:
 			return migCode(kernInvalidArg), true

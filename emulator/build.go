@@ -439,9 +439,9 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
+	find, hostPort := launcher(image, program, env)
 	var launch func(string, bool) (*Guest, error)
 	if len(run.OnDemand) > 0 {
-		find := launcher(image, program, env)
 		launch = func(service string, system bool) (*Guest, error) {
 			for _, pattern := range run.OnDemand {
 				if ok, _ := pathpkg.Match(pattern, service); ok {
@@ -453,7 +453,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	}
 
 	build := image.Build()
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}})
 	if err != nil {
 		return nil, cache, err
@@ -919,12 +919,47 @@ func featureFlagsFrom(readMap func(string) (map[string]any, error)) func(string)
 	}
 }
 
+// hostSpecialPorts extracts HostSpecialPort -> MachService name mappings from parsed launchd jobs.
+func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
+	out := map[uint32]string{}
+	for _, service := range slices.Sorted(maps.Keys(daemons)) {
+		job := daemons[service]
+		if job == nil {
+			continue
+		}
+		m, ok := job.MachServices[service].(map[string]any)
+		if !ok {
+			continue
+		}
+		var port uint32
+		switch n := m["HostSpecialPort"].(type) {
+		case uint64:
+			if n > 0 && n <= 0xffffffff {
+				port = uint32(n)
+			}
+		case int64:
+			if n > 0 && n <= 0xffffffff {
+				port = uint32(n)
+			}
+		case int:
+			if n > 0 {
+				port = uint32(n)
+			}
+		}
+		if port != 0 && out[port] == "" {
+			out[port] = service
+		}
+	}
+	return out
+}
+
 // launcher finds the build's provider of a Mach service among its launchd plists, which are read
 // once, when the first service is asked for: the daemons, which run as root or as the user their
 // plist names, and the agents, which run as the guests' user. A daemon of a user the build's
 // password file does not know, or whose program the system volume does not have, is not started.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string) func(string, bool) (*Guest, error) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string) (func(string, bool) (*Guest, error), func(uint32) (string, error)) {
 	var daemons, agents map[string]*launchdJob
+	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	penv := plistEnv{flag: featureFlags(image), variant: customerVariant}
 	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) error {
@@ -993,33 +1028,47 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return d, a, true, nil
 	}
-	return func(service string, system bool) (*Guest, error) {
-		if daemons == nil {
-			var err error
-			var bundled bool
-			if daemons, agents, bundled, err = readBundle(); err != nil {
-				return nil, err
+	ensureLoaded := func() error {
+		if daemons != nil {
+			return nil
+		}
+		var err error
+		var bundled bool
+		if daemons, agents, bundled, err = readBundle(); err != nil {
+			return err
+		}
+		if !bundled {
+			if daemons, err = read("/System/Library/LaunchDaemons", false); err != nil {
+				return err
 			}
-			if !bundled {
-				if daemons, err = read("/System/Library/LaunchDaemons", false); err != nil {
-					return nil, err
-				}
-				if agents, err = read("/System/Library/LaunchAgents", true); err != nil {
-					return nil, err
-				}
+			if agents, err = read("/System/Library/LaunchAgents", true); err != nil {
+				return err
 			}
-			loadedUsers, err := loadPasswd(func(path string) ([]byte, bool, error) {
-				f, err := image.Open(rangefs.FileSystem, path)
-				if err != nil || f == nil {
-					return nil, false, err
-				}
-				data, err := f.ReadAll()
-				return data, err == nil, err
-			})
-			if err != nil {
-				return nil, err
+		}
+		specialPorts = hostSpecialPorts(daemons)
+		loadedUsers, err := loadPasswd(func(path string) ([]byte, bool, error) {
+			f, err := image.Open(rangefs.FileSystem, path)
+			if err != nil || f == nil {
+				return nil, false, err
 			}
-			users = loadedUsers
+			data, err := f.ReadAll()
+			return data, err == nil, err
+		})
+		if err != nil {
+			return err
+		}
+		users = loadedUsers
+		return nil
+	}
+	hostPort := func(which uint32) (string, error) {
+		if err := ensureLoaded(); err != nil {
+			return "", err
+		}
+		return specialPorts[which], nil
+	}
+	find := func(service string, system bool) (*Guest, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
 		}
 		job := daemons[service]
 		if a := agents[service]; a != nil && !system {
@@ -1065,6 +1114,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
 		return g, nil
 	}
+	return find, hostPort
 }
 
 // loadPasswd reads the release's user table from /private/etc/passwd (iOS and pre-SSV macOS) or,

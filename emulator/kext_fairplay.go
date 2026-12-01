@@ -31,16 +31,17 @@ func isFairPlayMatch(d map[string]any) bool {
 	return false
 }
 
-// hostSpecialPort returns the Mach port registered for a launchd HostSpecialPort number
-// (such as 17 for com.apple.unfreed / HOST_UNFREED_PORT and 31 for com.apple.arcade.fpsd).
+// hostSpecialPort returns the Mach port registered for a launchd HostSpecialPort number,
+// resolved dynamically from the build's launchd plists (Config.HostSpecialPort).
 func (m *Machine) hostSpecialPort(p *Process, which uint32) *port {
-	var name string
-	switch which {
-	case 17:
-		name = "com.apple.unfreed"
-	case 31:
-		name = "com.apple.arcade.fpsd"
-	default:
+	if m.cfg.HostSpecialPort == nil {
+		return nil
+	}
+	name, err := away(m.clock, func() (string, error) { return m.cfg.HostSpecialPort(which) })
+	if err != nil {
+		stopf("resolving HostSpecialPort %d: %v", which, err)
+	}
+	if name == "" {
 		return nil
 	}
 	if m.services[name] == nil {
@@ -62,8 +63,14 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 	savedRunning := m.running
 	wasStepping := m.stepping
 	m.stepping = false
+	var wasActive, wasKernel bool
 	if caller != nil {
 		caller.inKextRPC = true
+		wasActive = !caller.usage.since.IsZero()
+		wasKernel = caller.usage.kernel
+		if wasActive {
+			caller.usage.stop(m.clock)
+		}
 	}
 	replyPort.onPost = func() {
 		if m.running != nil {
@@ -73,6 +80,9 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 	defer func() {
 		replyPort.onPost = nil
 		if caller != nil {
+			if wasActive {
+				caller.usage.since, caller.usage.kernel = m.clock.now(), wasKernel
+			}
 			caller.inKextRPC = false
 		}
 		m.running = savedRunning
@@ -90,7 +100,8 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 		if t := p.current; t.leaving != nil && t.state == runnable {
 			p.exitCode, p.exited = *t.leaving, true
 		} else if !p.step() {
-			return machMessage{}, false
+			// Settling deadline expired after the main guest exited; terminate cleanly.
+			stopKind(StopTimeout, "settling expired while waiting for kext Mach RPC reply")
 		}
 		if p.exited {
 			how := fmt.Sprintf("with status %d", p.exitCode)
@@ -184,6 +195,9 @@ func (k *kextHost) installFairPlayKPITraps() {
 }
 
 func (k *kextHost) bootFairPlay() error {
+	if k.isIOS {
+		return fmt.Errorf("FairPlayIOKit is not yet supported on stripped iOS kernelcaches")
+	}
 	cryptoFile, err := k.loadAdditionalKext("com.apple.iokit.IOCryptoAcceleratorFamily")
 	if err != nil {
 		return err
@@ -331,8 +345,12 @@ func kpiWaitForService(k *kextHost) {
 func kpiBufferMDWithBytes(k *kextHost) {
 	// IOBufferMemoryDescriptor::withBytes(const void *bytes, vm_size_t withLength, IODirection withDirection, bool withContiguousMemory)
 	bytesAddr, length, direction := k.x(0), k.x(1), uint32(k.x(2))
+	if bytesAddr == 0 && length > 0 {
+		k.setX(0, 0)
+		return
+	}
 	obj := k.allocBufferMD(kextTaskAddr, direction, length, pageSize)
-	if obj != 0 && length > 0 && bytesAddr != 0 {
+	if obj != 0 && length > 0 {
 		md := k.memDescs[obj]
 		data := k.read(bytesAddr, length)
 		if md.shared != nil {
@@ -394,16 +412,25 @@ func ioAESExecute(src, iv []byte, op uint32, keyData []byte) (dst, nextIV []byte
 		return nil, nil, fmt.Errorf("invalid IOAES parameters (src=%d iv=%d keyData=%d)", len(src), len(iv), len(keyData))
 	}
 	handle := le.Uint32(keyData[36:40])
+	keyBits := le.Uint32(keyData[32:36])
 	var rawKey []byte
 	switch handle {
 	case 0x899, 0x89a, 0x89b, 0x89c: // Apple Silicon hardware UID/derived AES key slots (per-device deterministic keys)
+		keyBytes := 16
+		switch keyBits {
+		case 0, 128:
+			keyBytes = 16
+		case 256:
+			keyBytes = 32
+		default:
+			return nil, nil, fmt.Errorf("unsupported hardware IOAES key length %d bits for handle %#x", keyBits, handle)
+		}
 		h := sha256.New()
 		h.Write(hostUUID[:])
 		h.Write(le32(handle))
 		sum := h.Sum(nil)
-		rawKey = sum[:16]
+		rawKey = sum[:keyBytes]
 	case 0:
-		keyBits := le.Uint32(keyData[32:36])
 		keyBytes := int(keyBits / 8)
 		if keyBytes != 16 && keyBytes != 24 && keyBytes != 32 {
 			return nil, nil, fmt.Errorf("unsupported software IOAES key length %d bits", keyBits)
@@ -484,8 +511,15 @@ func kpiIOAESPerformPtr(k *kextHost) {
 		k.setX(0, ioReturnBadArgument)
 		return
 	}
+	var proc *Process
+	if task != 0 && task != kextTaskAddr {
+		proc = k.procForTask(task)
+		if proc == nil {
+			k.setX(0, ioReturnBadArgument)
+			return
+		}
+	}
 	var src []byte
-	proc := k.procForTask(task)
 	if proc != nil {
 		var ok bool
 		src, ok = guardedGuestRead(proc, srcAddr, length)
@@ -566,8 +600,24 @@ func (k *kextHost) ipcPortFor(q *port) uint64 {
 	if q == nil {
 		return 0
 	}
+	if q.dead {
+		if old, ok := k.portToIPC[q]; ok {
+			delete(k.portToIPC, q)
+			delete(k.ipcPorts, old)
+			k.free(old)
+		}
+		return 0
+	}
 	if addr, ok := k.portToIPC[q]; ok {
 		return addr
+	}
+	// Prune any dead ports before allocating a new synthetic ipc_port_t stub.
+	for p, old := range k.portToIPC {
+		if p.dead {
+			delete(k.portToIPC, p)
+			delete(k.ipcPorts, old)
+			k.free(old)
+		}
 	}
 	addr := k.mallocZero(64)
 	k.ipcPorts[addr] = q
@@ -644,6 +694,7 @@ func kpiVMMapCopyDiscard(k *kextHost) {
 
 func kpiVMDeallocate(k *kextHost) {
 	addr := k.x(1)
+	delete(k.vmCopies, addr)
 	if _, ok := k.allocs[addr]; ok {
 		k.free(addr)
 	}
@@ -651,6 +702,32 @@ func kpiVMDeallocate(k *kextHost) {
 }
 
 func kpiMachMsgDestroyFromKernelProper(k *kextHost) {
+	// mach_msg_destroy_from_kernel_proper(mach_msg_header_t *msg): release any OOL buffers /
+	// vm_map_copy_t handles carried in descriptors of an unconsumed 32-byte kernel message.
+	msgAddr := k.x(0)
+	if msgAddr != 0 {
+		hdr := k.read(msgAddr, 32)
+		bits := le.Uint32(hdr[0:4])
+		size := uint64(le.Uint32(hdr[4:8]))
+		if bits&bitsComplex != 0 && size >= 36 && size <= 1<<20 {
+			body := k.read(msgAddr+32, size-32)
+			descCount := int(le.Uint32(body[0:4]))
+			at := 4
+			for range descCount {
+				if at+16 > len(body) {
+					break
+				}
+				if body[at+11] == 1 { // MACH_MSG_OOL_DESCRIPTOR
+					ptr := le.Uint64(body[at : at+8])
+					delete(k.vmCopies, ptr)
+					if _, ok := k.allocs[ptr]; ok {
+						k.free(ptr)
+					}
+				}
+				at += 16
+			}
+		}
+	}
 	k.setX(0, 0)
 }
 
@@ -767,7 +844,22 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 	rID := le.Uint32(replyMsg.data[20:24])
 	rBody := replyMsg.data[24:]
 
+	// Validate total kernel reply size BEFORE allocating any reply OOL buffers.
+	// Userland and kernel OOL descriptors are both 16 bytes, so len(kReplyBody) == len(rBody).
+	totalKernelSize := uint64(32 + len(rBody))
+	if totalKernelSize > rcvSize {
+		k.setX(0, rcvTooLarge)
+		return
+	}
+
 	var kReplyBody []byte
+	var allocatedReplyBufs []uint64
+	rollbackReplyBufs := func() {
+		for _, buf := range allocatedReplyBufs {
+			delete(k.vmCopies, buf)
+			k.free(buf)
+		}
+	}
 	if rBits&bitsComplex == 0 {
 		kReplyBody = rBody
 	} else {
@@ -781,12 +873,14 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 		oolIdx := 0
 		for range descCount {
 			if at+12 > len(rBody) {
+				rollbackReplyBufs()
 				k.setX(0, sendInvalidData)
 				return
 			}
 			descType := rBody[at+11]
 			if descType == 1 { // MACH_MSG_OOL_DESCRIPTOR (16 bytes)
 				if at+16 > len(rBody) {
+					rollbackReplyBufs()
 					k.setX(0, sendInvalidData)
 					return
 				}
@@ -795,15 +889,12 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 					payload = replyMsg.memory[oolIdx].data
 					oolIdx++
 				}
-				// Kernel MIG expects either a direct buffer pointer or vm_map_copy_t depending on
-				// MACH_MSG_OOL_DESCRIPTOR: allocate kernel memory holding payload AND register
-				// as vm_map_copy_t? Wait: if caller calls vm_map_copyout vs reads directly, let's
-				// store payload in kext heap and also map it in k.vmCopies if copyout is called!
 				buf := k.malloc(uint64(max(len(payload), 16)))
 				if len(payload) > 0 {
 					k.write(buf, payload)
 				}
 				k.vmCopies[buf] = append([]byte(nil), payload...)
+				allocatedReplyBufs = append(allocatedReplyBufs, buf)
 				var desc [16]byte
 				le.PutUint64(desc[0:8], buf)
 				desc[8] = rBody[at+8]
@@ -813,17 +904,13 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 				kReplyBody = append(kReplyBody, desc[:]...)
 				at += 16
 			} else {
+				rollbackReplyBufs()
 				stopKind(StopUnimplemented, "kext mach_msg_rpc_from_kernel_proper: unsupported reply descriptor type %d in msg id %d", descType, rID)
 			}
 		}
 		kReplyBody = append(kReplyBody, rBody[at:]...)
 	}
 
-	totalKernelSize := uint64(32 + len(kReplyBody))
-	if totalKernelSize > rcvSize {
-		k.setX(0, rcvTooLarge)
-		return
-	}
 	kReplyHdr := make([]byte, 32)
 	le.PutUint32(kReplyHdr[0:4], rBits)
 	le.PutUint32(kReplyHdr[4:8], uint32(totalKernelSize))

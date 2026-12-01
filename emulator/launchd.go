@@ -288,8 +288,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(eINVAL))
 			break
 		}
+		if pid < 0 || pid > 0x7fffffff {
+			reply.set("error", int64(113))
+			break
+		}
 		target := m.process(uint32(pid))
-		if pid < 0 || target == nil || (!m.job(target) && target.plist == nil) {
+		if target == nil || (!m.job(target) && target.plist == nil) {
 			reply.set("error", int64(113))
 			break
 		}
@@ -415,7 +419,8 @@ func (m *Machine) onDemand(p *Process, name string) {
 		return
 	}
 	m.asked[name] = true
-	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, p.uid == 0) })
+	isRoot := p != nil && p.uid == 0
+	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, isRoot) })
 	if err != nil {
 		stopf("looking for the build's provider of %s: %v", name, err)
 	}
@@ -428,7 +433,9 @@ func (m *Machine) onDemand(p *Process, name string) {
 			m.services[provided] = &service{}
 		}
 	}
-	p.note("  launchd starts %s for %s", g.Executable, name)
+	if p != nil {
+		p.note("  launchd starts %s for %s", g.Executable, name)
+	}
 	m.deferred = append(m.deferred, func() {
 		started, err := m.start(*g)
 		if err != nil {
