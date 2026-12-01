@@ -431,10 +431,10 @@ func selectReleases(known, betas []release, selector string, current, index func
 			fromIndex := false
 			if len(base) == 0 {
 				every, indexErr := index()
-				if indexErr != nil {
-					return nil, nil, fmt.Errorf("%q is not among the releases built in, so it is looked up in the index of every release at api.ipsw.me, which %w: %w\nfix: pass the https URL of its restore image instead", part, errSource, indexErr)
+				if indexErr == nil {
+					base, fromIndex = every, true
 				}
-				base, fromIndex = every, true
+				note = cmp.Or(note, indexErr)
 			}
 			pool := withCurrent(base, offered())
 			matched = filter(pool, func(r release) bool { return strings.HasPrefix(r.Version, prefix) })
@@ -481,6 +481,7 @@ func selectReleases(known, betas []release, selector string, current, index func
 				if indexErr == nil {
 					base, fromIndex = every, true
 				}
+				note = cmp.Or(note, indexErr)
 			}
 			if matched = withCurrent(sampled(base), offered()); part != "all" {
 				matched = filter(matched, under)

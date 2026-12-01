@@ -489,6 +489,20 @@ func TestEmptyKnownFallsBackToIndex(t *testing.T) {
 	}
 }
 
+// With nothing built in and the index unreadable, a wildcard falls back to the feed's release, as
+// a major version does, and says why.
+func TestEmptyKnownIndexDown(t *testing.T) {
+	cur := []release{{Version: "15.8.3", Build: "19H386", URL: "https://updates.cdn-apple.com/c/iPhone8,1_15.8.3.ipsw"}}
+	current := func() ([]release, error) { return cur, nil }
+	index := func() ([]release, error) { return nil, errors.New("down") }
+	for _, selector := range []string{"15", "15.*", "all"} {
+		got, note, err := selectReleases(nil, nil, selector, current, index)
+		if err != nil || len(got) != 1 || got[0].Build != "19H386" || note == nil {
+			t.Errorf("%q: %v, note %v, error %v", selector, got, note, err)
+		}
+	}
+}
+
 func TestSection(t *testing.T) {
 	first := outcome{name: "macOS 11.0.1 (20B29)", stdout: "zlib 1.2.11"}
 	for want, c := range map[string]struct {
