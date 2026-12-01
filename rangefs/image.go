@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"strings"
 
@@ -42,6 +43,7 @@ type Image struct {
 	identities     []buildIdentity // cached device-filtered identities
 	streaming      bool            // see AllowStreaming
 	volumes        map[string]*apfs.Reader
+	otaChunks      []otaChunk // payloadv2 chunks in order; empty for an IPSW
 	otaVol         *otaVolume
 	opened         []*os.File // inflated members, closed by Close
 }
@@ -58,12 +60,13 @@ func Open(location, cacheDir, device string) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	archive, aa, manifest, prefix, err := openArchive(remote, remote.size, cacheDir)
+	m, err := openArchive(remote, remote.size, cacheDir)
 	if err != nil {
 		remote.Close()
 		return nil, err
 	}
-	return &Image{remote: remote, source: remote, cacheDir: cacheDir, archive: archive, aa: aa, manifestPrefix: prefix, manifest: manifest, device: device, volumes: map[string]*apfs.Reader{}}, nil
+	m.remote, m.source, m.device = remote, remote, device
+	return m, nil
 }
 
 // IsRemote reports whether Open fetches location over HTTP(S), rather than reading a local file.
@@ -88,62 +91,69 @@ func OpenFile(path, cacheDir, device string) (*Image, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s is a directory", path)
 	}
-	archive, aa, manifest, prefix, err := openArchive(f, st.Size(), cacheDir)
+	m, err := openArchive(f, st.Size(), cacheDir)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	return &Image{source: f, file: f, cacheDir: cacheDir, archive: archive, aa: aa, manifestPrefix: prefix, manifest: manifest, device: device, streaming: true, volumes: map[string]*apfs.Reader{}}, nil
+	m.source, m.file, m.device, m.streaming = f, f, device, true
+	return m, nil
 }
 
-// openArchive reads a restore image's archive directory (ZIP, or AEA1 wrapping AA01/ZIP) and build manifest.
-func openArchive(source io.ReaderAt, size int64, cacheDir string) (*zip.Reader, *aaArchive, *buildManifest, string, error) {
+// openArchive reads a restore image's archive directory (ZIP, or AEA1 wrapping AA01/ZIP) and
+// build manifest, returning an Image with the archive fields set.
+func openArchive(source io.ReaderAt, size int64, cacheDir string) (*Image, error) {
+	source, size, err := unwrapAEA(source, size, cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	m := &Image{cacheDir: cacheDir, volumes: map[string]*apfs.Reader{}}
 	magic := make([]byte, 4)
 	if size >= 4 {
-		if _, err := source.ReadAt(magic, 0); err != nil {
-			return nil, nil, nil, "", err
-		}
-	}
-	if string(magic) == aeaMagic {
-		metadata, err := readAEAMetadata(source, size)
-		if err != nil {
-			return nil, nil, nil, "", err
-		}
-		key, err := resolveAEAKey(metadata, cacheDir)
-		if err != nil {
-			return nil, nil, nil, "", fmt.Errorf("resolve AEA key: %w", err)
-		}
-		reader, err := openAEA(source, size, key)
-		if err != nil {
-			return nil, nil, nil, "", err
-		}
-		source, size = reader, reader.Size()
-		if size >= 4 {
-			if _, err := source.ReadAt(magic, 0); err != nil {
-				return nil, nil, nil, "", err
-			}
+		if err := readExactAt(source, magic, 0); err != nil {
+			return nil, err
 		}
 	}
 	if string(magic) == aaMagic01 || string(magic) == aaMagicY1 {
-		aa, err := openAAArchive(source, size)
-		if err != nil {
-			return nil, nil, nil, "", err
+		if m.aa, err = openAAArchive(source, size); err != nil {
+			return nil, err
 		}
-		manifest, prefix, err := parseBuildManifestAA(aa)
-		if err != nil {
-			return nil, nil, nil, "", err
-		}
-		return nil, aa, manifest, prefix, nil
+	} else if m.archive, err = zip.NewReader(source, size); err != nil {
+		return nil, err
 	}
-	archive, err := zip.NewReader(source, size)
+	if m.manifest, m.manifestPrefix, err = m.parseBuildManifest(); err != nil {
+		return nil, err
+	}
+	m.otaChunks = m.otaPayloadChunks()
+	return m, nil
+}
+
+// unwrapAEA returns the decrypted plaintext of source when it is an AEA1 archive, and source
+// itself otherwise.
+func unwrapAEA(source io.ReaderAt, size int64, cacheDir string) (io.ReaderAt, int64, error) {
+	magic := make([]byte, 4)
+	if size < 4 {
+		return source, size, nil
+	}
+	if err := readExactAt(source, magic, 0); err != nil {
+		return nil, 0, err
+	}
+	if string(magic) != aeaMagic {
+		return source, size, nil
+	}
+	metadata, err := readAEAMetadata(source, size)
 	if err != nil {
-		return nil, nil, nil, "", err
+		return nil, 0, err
 	}
-	manifest, prefix, err := parseBuildManifest(archive.File)
+	key, err := resolveAEAKey(metadata, cacheDir)
 	if err != nil {
-		return nil, nil, nil, "", err
+		return nil, 0, fmt.Errorf("resolve AEA key: %w", err)
 	}
-	return archive, nil, manifest, prefix, nil
+	reader, err := openAEA(source, size, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	return reader, reader.Size(), nil
 }
 
 // Close releases any local image file, disk cache file, and inflated member files opened for this image.
@@ -291,46 +301,76 @@ func (m *Image) firmwareInfo(key, what string) (name string, size uint64, tag ui
 		return "", 0, 0, err
 	}
 	if m.aa != nil {
-		f, ok := m.aa.byName[name]
-		if !ok {
-			return "", 0, 0, fmt.Errorf("no archive member %s", name)
+		f, err := m.aa.member(name)
+		if err != nil {
+			return "", 0, 0, err
 		}
-		return f.name, uint64(f.size), uint32(f.dataOff), nil
+		return name, uint64(f.size), uint32(f.dataOff), nil
 	}
-	for _, f := range m.archive.File {
-		if f.Name == name {
-			return f.Name, f.UncompressedSize64, f.CRC32, nil
+	f, err := m.zipMember(name)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return name, f.UncompressedSize64, f.CRC32, nil
+}
+
+// members yields each archive member's name and stored (compressed) size, in archive order.
+func (m *Image) members() iter.Seq2[string, int64] {
+	return func(yield func(string, int64) bool) {
+		if m.aa != nil {
+			for _, f := range m.aa.files {
+				if !yield(f.name, f.size) {
+					return
+				}
+			}
+			return
+		}
+		if m.archive != nil {
+			for _, f := range m.archive.File {
+				if !yield(f.Name, int64(f.CompressedSize64)) {
+					return
+				}
+			}
 		}
 	}
-	return "", 0, 0, fmt.Errorf("no ZIP member %s", name)
+}
+
+// zipMember finds a ZIP member by name.
+func (m *Image) zipMember(name string) (*zip.File, error) {
+	if m.archive != nil {
+		for _, f := range m.archive.File {
+			if f.Name == name {
+				return f, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no archive member %s", name)
 }
 
 func (m *Image) readArchiveMember(name string, max int64) ([]byte, error) {
 	if m.aa != nil {
 		return m.aa.readFile(name, max)
 	}
-	for _, f := range m.archive.File {
-		if f.Name == name {
-			return readMember(f, int(max))
-		}
+	f, err := m.zipMember(name)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("no ZIP member %s", name)
+	return readMember(f, int(max))
 }
 
 func (m *Image) openRawMemberStream(name string) (io.ReadCloser, error) {
 	if m.aa != nil {
-		f, ok := m.aa.byName[name]
-		if !ok {
-			return nil, fmt.Errorf("no archive member %s", name)
+		f, err := m.aa.member(name)
+		if err != nil {
+			return nil, err
 		}
 		return io.NopCloser(io.NewSectionReader(m.aa.source, f.dataOff, f.size)), nil
 	}
-	for _, f := range m.archive.File {
-		if f.Name == name {
-			return f.Open()
-		}
+	f, err := m.zipMember(name)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("no ZIP member %s", name)
+	return f.Open()
 }
 
 // Stats reports the range requests made so far and the bytes they returned.
@@ -359,37 +399,16 @@ func (m *Image) image(name string) (*apfs.Reader, error) {
 	if m.archive == nil {
 		return nil, errors.New("not a ZIP restore image")
 	}
-	var member *zip.File
-	for _, f := range m.archive.File {
-		if f.Name == name {
-			member = f
-		}
-	}
-	if member == nil {
-		return nil, fmt.Errorf("no ZIP member %s", name)
+	member, err := m.zipMember(name)
+	if err != nil {
+		return nil, err
 	}
 	source, size, err := m.openMember(member)
 	if err != nil {
 		return nil, err
 	}
-	magic := make([]byte, 4)
-	if _, err := source.ReadAt(magic, 0); err != nil {
+	if source, size, err = unwrapAEA(source, size, m.cacheDir); err != nil {
 		return nil, err
-	}
-	if string(magic) == aeaMagic {
-		metadata, err := readAEAMetadata(source, size)
-		if err != nil {
-			return nil, err
-		}
-		key, err := resolveAEAKey(metadata, m.cacheDir)
-		if err != nil {
-			return nil, fmt.Errorf("resolve AEA key: %w", err)
-		}
-		reader, err := openAEA(source, size, key)
-		if err != nil {
-			return nil, err
-		}
-		source, size = reader, reader.Size()
 	}
 	if size >= 512 {
 		footer := make([]byte, 4)
@@ -529,13 +548,7 @@ type File struct {
 func (m *Image) Stat(vol, path string) (Entry, error) {
 	fail := func(err error) (Entry, error) { return Entry{}, fmt.Errorf("%s:%s: %w", vol, path, err) }
 	if m.isOTA() {
-		if vol == SystemOS {
-			return fail(ErrNoSystemOS)
-		}
-		if vol != FileSystem {
-			return fail(fmt.Errorf("unknown volume %q", vol))
-		}
-		v, err := m.openOTAVolume()
+		v, err := m.otaVolumeFor(vol)
 		if err != nil {
 			return fail(err)
 		}
@@ -594,13 +607,7 @@ func (m *Image) Open(vol, path string) (*File, error) {
 // ReadDir returns the sorted entry names of a directory in vol, or nil when path is not a directory.
 func (m *Image) ReadDir(vol, path string) ([]string, error) {
 	if m.isOTA() {
-		if vol == SystemOS {
-			return nil, fmt.Errorf("%s:%s: %w", vol, path, ErrNoSystemOS)
-		}
-		if vol != FileSystem {
-			return nil, fmt.Errorf("%s:%s: unknown volume %q", vol, path, vol)
-		}
-		v, err := m.openOTAVolume()
+		v, err := m.otaVolumeFor(vol)
 		if err != nil {
 			return nil, fmt.Errorf("%s:%s: %w", vol, path, err)
 		}

@@ -36,28 +36,47 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 	if len(buf) < 6 {
 		return aaEntry{}, io.ErrUnexpectedEOF
 	}
-	magic := string(buf[:4])
-	if magic != aaMagic01 && magic != aaMagicY1 {
+	if magic := string(buf[:4]); magic != aaMagic01 && magic != aaMagicY1 {
 		return aaEntry{}, fmt.Errorf("unexpected Apple Archive magic %q", magic)
 	}
 	e := aaEntry{hdrLen: int64(len(buf))}
 	pos := 6
+	// take returns the next n bytes of the header.
+	take := func(n int) ([]byte, error) {
+		if pos+n > len(buf) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		b := buf[pos : pos+n]
+		pos += n
+		return b, nil
+	}
+	// uintLE decodes the next n-byte (1, 2, 4 or 8) little-endian integer.
+	uintLE := func(n int) (uint64, error) {
+		b, err := take(n)
+		if err != nil {
+			return 0, err
+		}
+		var v uint64
+		for i := n - 1; i >= 0; i-- {
+			v = v<<8 | uint64(b[i])
+		}
+		return v, nil
+	}
 	for pos+4 <= len(buf) {
 		key := string(buf[pos : pos+3])
 		ft := buf[pos+3]
 		pos += 4
 		switch ft {
-		case '1':
-			if pos+1 > len(buf) {
-				return e, io.ErrUnexpectedEOF
+		case '1', '2', '4', '8':
+			v, err := uintLE(int(ft - '0'))
+			if err != nil {
+				return e, err
 			}
-			v := buf[pos]
-			pos++
 			switch key {
 			case "TYP":
-				e.typ = v
+				e.typ = byte(v)
 			case "YOP":
-				e.yop = v
+				e.yop = byte(v)
 			case "UID":
 				e.uid = uint32(v)
 			case "GID":
@@ -67,65 +86,25 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 			case "FLG":
 				e.flags = uint32(v)
 			}
-		case '2':
-			if pos+2 > len(buf) {
-				return e, io.ErrUnexpectedEOF
-			}
-			v := uint64(binary.LittleEndian.Uint16(buf[pos:]))
-			pos += 2
-			e.setUint(key, v)
-		case '4':
-			if pos+4 > len(buf) {
-				return e, io.ErrUnexpectedEOF
-			}
-			v := uint64(binary.LittleEndian.Uint32(buf[pos:]))
-			pos += 4
-			e.setUint(key, v)
-		case '8':
-			if pos+8 > len(buf) {
-				return e, io.ErrUnexpectedEOF
-			}
-			v := binary.LittleEndian.Uint64(buf[pos:])
-			pos += 8
-			e.setUint(key, v)
 		case 'P':
-			if pos+2 > len(buf) {
-				return e, io.ErrUnexpectedEOF
+			n, err := uintLE(2)
+			if err != nil {
+				return e, err
 			}
-			n := int(binary.LittleEndian.Uint16(buf[pos:]))
-			pos += 2
-			if pos+n > len(buf) {
-				return e, io.ErrUnexpectedEOF
+			b, err := take(int(n))
+			if err != nil {
+				return e, err
 			}
-			s := string(buf[pos : pos+n])
-			pos += n
 			switch key {
 			case "PAT":
-				e.path = s
+				e.path = string(b)
 			case "LNK":
-				e.link = s
+				e.link = string(b)
 			}
 		case 'A', 'B', 'C':
-			var sz uint64
-			switch ft {
-			case 'A':
-				if pos+2 > len(buf) {
-					return e, io.ErrUnexpectedEOF
-				}
-				sz = uint64(binary.LittleEndian.Uint16(buf[pos:]))
-				pos += 2
-			case 'B':
-				if pos+4 > len(buf) {
-					return e, io.ErrUnexpectedEOF
-				}
-				sz = uint64(binary.LittleEndian.Uint32(buf[pos:]))
-				pos += 4
-			case 'C':
-				if pos+8 > len(buf) {
-					return e, io.ErrUnexpectedEOF
-				}
-				sz = binary.LittleEndian.Uint64(buf[pos:])
-				pos += 8
+			sz, err := uintLE(map[byte]int{'A': 2, 'B': 4, 'C': 8}[ft])
+			if err != nil {
+				return e, err
 			}
 			if sz > uint64(math.MaxInt64) || int64(sz) > math.MaxInt64-e.blobTotal {
 				return e, fmt.Errorf("Apple Archive blob %q size overflow (%d)", key, sz)
@@ -135,27 +114,22 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 				e.datSize = int64(sz)
 			}
 			e.blobTotal += int64(sz)
-		case 'S':
-			if pos+8 > len(buf) {
-				return e, io.ErrUnexpectedEOF
+		case 'S', 'T':
+			sec, err := uintLE(8)
+			if err != nil {
+				return e, err
 			}
-			sec := int64(binary.LittleEndian.Uint64(buf[pos:]))
-			pos += 8
-			e.setTime(key, sec*1e9)
-		case 'T':
-			if pos+12 > len(buf) {
-				return e, io.ErrUnexpectedEOF
+			var nsec uint64
+			if ft == 'T' {
+				if nsec, err = uintLE(4); err != nil {
+					return e, err
+				}
 			}
-			sec := int64(binary.LittleEndian.Uint64(buf[pos:]))
-			nsec := int64(binary.LittleEndian.Uint32(buf[pos+8:]))
-			pos += 12
-			e.setTime(key, sec*1e9+nsec)
+			e.setTime(key, int64(sec)*1e9+int64(nsec))
 		case 'H', 'I', 'J', 'K':
-			n := map[byte]int{'H': 4, 'I': 20, 'J': 32, 'K': 48}[ft]
-			if pos+n > len(buf) {
-				return e, io.ErrUnexpectedEOF
+			if _, err := take(map[byte]int{'H': 4, 'I': 20, 'J': 32, 'K': 48}[ft]); err != nil {
+				return e, err
 			}
-			pos += n
 		case 'F':
 			// 0-byte flag
 		default:
@@ -176,41 +150,16 @@ func (e *aaEntry) setTime(key string, ns int64) {
 	}
 }
 
-func (e *aaEntry) setUint(key string, v uint64) {
-	switch key {
-	case "UID":
-		e.uid = uint32(v)
-	case "GID":
-		e.gid = uint32(v)
-	case "MOD":
-		e.mode = uint32(v)
-	case "FLG":
-		e.flags = uint32(v)
-	}
-}
-
-// readAAHeaderAt reads one AA01/YAA1 header from r at off.
+// readAAHeaderAt reads one AA01/YAA1 header from r at off, within limit.
 func readAAHeaderAt(r io.ReaderAt, off, limit int64) (aaEntry, error) {
 	if off+6 > limit {
 		return aaEntry{}, io.EOF
 	}
-	var prefix [6]byte
-	if _, err := r.ReadAt(prefix[:], off); err != nil {
-		return aaEntry{}, err
+	e, err := readAAHeaderStream(io.NewSectionReader(r, off, limit-off))
+	if err != nil {
+		return aaEntry{}, fmt.Errorf("at %#x: %w", off, err)
 	}
-	magic := string(prefix[:4])
-	if magic != aaMagic01 && magic != aaMagicY1 {
-		return aaEntry{}, fmt.Errorf("at %#x: unexpected Apple Archive magic %q", off, magic)
-	}
-	hlen := int64(binary.LittleEndian.Uint16(prefix[4:6]))
-	if hlen < 6 || off+hlen > limit {
-		return aaEntry{}, fmt.Errorf("at %#x: invalid Apple Archive header length %d", off, hlen)
-	}
-	buf := make([]byte, hlen)
-	if _, err := r.ReadAt(buf, off); err != nil {
-		return aaEntry{}, err
-	}
-	return parseAAHeader(buf)
+	return e, nil
 }
 
 // readAAHeaderStream reads one AA01/YAA1 header sequentially from r.
@@ -222,10 +171,6 @@ func readAAHeaderStream(r io.Reader) (aaEntry, error) {
 		}
 		return aaEntry{}, err
 	}
-	magic := string(prefix[:4])
-	if magic != aaMagic01 && magic != aaMagicY1 {
-		return aaEntry{}, fmt.Errorf("unexpected Apple Archive magic %q", magic)
-	}
 	hlen := int(binary.LittleEndian.Uint16(prefix[4:6]))
 	if hlen < 6 {
 		return aaEntry{}, fmt.Errorf("invalid Apple Archive header length %d", hlen)
@@ -233,7 +178,7 @@ func readAAHeaderStream(r io.Reader) (aaEntry, error) {
 	buf := make([]byte, hlen)
 	copy(buf[:6], prefix[:])
 	if _, err := io.ReadFull(r, buf[6:]); err != nil {
-		return aaEntry{}, err
+		return aaEntry{}, fmt.Errorf("Apple Archive header of %d bytes: %w", hlen, err)
 	}
 	return parseAAHeader(buf)
 }
@@ -249,13 +194,12 @@ type aaFile struct {
 // OTA containers) by seeking past file data blobs over a random-access ReaderAt.
 type aaArchive struct {
 	source io.ReaderAt
-	size   int64
 	files  []aaFile
 	byName map[string]aaFile
 }
 
 func openAAArchive(source io.ReaderAt, size int64) (*aaArchive, error) {
-	a := &aaArchive{source: source, size: size, byName: map[string]aaFile{}}
+	a := &aaArchive{source: source, byName: map[string]aaFile{}}
 	if err := a.scan(0, size, true); err != nil {
 		return nil, err
 	}
@@ -289,16 +233,25 @@ func (a *aaArchive) scan(start, end int64, topLevel bool) error {
 	return nil
 }
 
-func (a *aaArchive) readFile(name string, max int64) ([]byte, error) {
+// member finds a file by name.
+func (a *aaArchive) member(name string) (aaFile, error) {
 	f, ok := a.byName[name]
 	if !ok {
-		return nil, fmt.Errorf("no archive member %s", name)
+		return aaFile{}, fmt.Errorf("no archive member %s", name)
+	}
+	return f, nil
+}
+
+func (a *aaArchive) readFile(name string, max int64) ([]byte, error) {
+	f, err := a.member(name)
+	if err != nil {
+		return nil, err
 	}
 	if f.size > max {
 		return nil, fmt.Errorf("%s is %d bytes (limit %d)", name, f.size, max)
 	}
 	buf := make([]byte, f.size)
-	if _, err := a.source.ReadAt(buf, f.dataOff); err != nil {
+	if err := readExactAt(a.source, buf, f.dataOff); err != nil {
 		return nil, err
 	}
 	return buf, nil

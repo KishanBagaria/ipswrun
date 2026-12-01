@@ -4,10 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/blacktop/lzfse-cgo"
 )
 
 func buildAAEntry(magic string, typ byte, fields func(b *bytes.Buffer), blobs ...[]byte) []byte {
@@ -195,7 +199,10 @@ func TestOTANumericChunkOrderAndOverflowGuard(t *testing.T) {
 		{name: "AssetData/payloadv2/payload.2", size: 2},
 		{name: "AssetData/payloadv2/payload.0", size: 1},
 	}}}
-	names, _ := m.otaPayloadChunks()
+	var names []string
+	for _, c := range m.otaPayloadChunks() {
+		names = append(names, c.name)
+	}
 	want := []string{"AssetData/payloadv2/payload.0", "AssetData/payloadv2/payload.2", "AssetData/payloadv2/payload.10"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("otaPayloadChunks = %v, want %v", names, want)
@@ -247,5 +254,28 @@ func TestOTAArchiveZIP(t *testing.T) {
 	got, err := f.ReadAll()
 	if err != nil || string(got) != "hello from OTA payload" {
 		t.Fatalf("ReadAll = %q (%v)", got, err)
+	}
+}
+
+func TestPBZXCompressedChunks(t *testing.T) {
+	xzChunk, _ := hex.DecodeString("fd377a585a0000016922de3604c01814210116000000000000000000fadb09f501001368656c6c6f2070627a7820787a206368756e6b0a00a68cac6d00013014a5571ae59042990d010000000001595a")
+	xzPlain := []byte("hello pbzx xz chunk\n")
+	lzPlain := bytes.Repeat([]byte("lzfse chunk "), 1000)
+	lzChunk := lzfse.EncodeBuffer(lzPlain)
+
+	var s bytes.Buffer
+	s.WriteString(pbzxMagic)
+	_ = binary.Write(&s, binary.BigEndian, uint64(8<<20))
+	for _, c := range []struct{ comp, plain []byte }{{xzChunk, xzPlain}, {lzChunk, lzPlain}} {
+		_ = binary.Write(&s, binary.BigEndian, uint64(len(c.plain)))
+		_ = binary.Write(&s, binary.BigEndian, uint64(len(c.comp)))
+		s.Write(c.comp)
+	}
+	got, err := io.ReadAll(&pbzxReader{r: &s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := append(slices.Clone(xzPlain), lzPlain...); !bytes.Equal(got, want) {
+		t.Fatalf("pbzx decoded %d bytes, want %d", len(got), len(want))
 	}
 }

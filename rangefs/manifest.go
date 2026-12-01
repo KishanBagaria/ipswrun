@@ -41,53 +41,26 @@ type identityManifest struct {
 	} `plist:"Info"`
 }
 
-// parseBuildManifest locates and decodes BuildManifest.plist inside a restore image ZIP,
+// parseBuildManifest locates and decodes BuildManifest.plist inside a restore image archive,
 // returning the decoded manifest and the directory prefix of the manifest ("" for IPSWs,
 // "AssetData/boot/" for OTAs).
-func parseBuildManifest(files []*zip.File) (*buildManifest, string, error) {
+func (m *Image) parseBuildManifest() (*buildManifest, string, error) {
 	const maxManifestSize = 64 << 20
-	var target *zip.File
-	for _, f := range files {
-		if path.Base(f.Name) == "BuildManifest.plist" && !strings.Contains(f.Name, "Restore") {
-			target = f
-			break
+	for name := range m.members() {
+		if path.Base(name) != "BuildManifest.plist" || strings.Contains(name, "Restore") {
+			continue
 		}
-	}
-	if target == nil {
-		return nil, "", errors.New("restore image has no BuildManifest.plist")
-	}
-	data, err := readMember(target, maxManifestSize)
-	if err != nil {
-		return nil, "", err
-	}
-	bm, err := decodeBuildManifest(target.Name, data)
-	if err != nil {
-		return nil, "", err
-	}
-	return bm, manifestDirPrefix(target.Name), nil
-}
-
-func parseBuildManifestAA(a *aaArchive) (*buildManifest, string, error) {
-	const maxManifestSize = 64 << 20
-	var target string
-	for _, f := range a.files {
-		if path.Base(f.name) == "BuildManifest.plist" && !strings.Contains(f.name, "Restore") {
-			target = f.name
-			break
+		data, err := m.readArchiveMember(name, maxManifestSize)
+		if err != nil {
+			return nil, "", err
 		}
+		bm, err := decodeBuildManifest(name, data)
+		if err != nil {
+			return nil, "", err
+		}
+		return bm, manifestDirPrefix(name), nil
 	}
-	if target == "" {
-		return nil, "", errors.New("restore image has no BuildManifest.plist")
-	}
-	data, err := a.readFile(target, maxManifestSize)
-	if err != nil {
-		return nil, "", err
-	}
-	bm, err := decodeBuildManifest(target, data)
-	if err != nil {
-		return nil, "", err
-	}
-	return bm, manifestDirPrefix(target), nil
+	return nil, "", errors.New("restore image has no BuildManifest.plist")
 }
 
 func decodeBuildManifest(name string, data []byte) (*buildManifest, error) {

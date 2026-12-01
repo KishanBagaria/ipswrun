@@ -453,7 +453,7 @@ func TestBuildManifestDeviceAndDeviceTreeResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bm, _, err := parseBuildManifest(zr.File)
+	bm, _, err := (&Image{archive: zr}).parseBuildManifest()
 	if err != nil {
 		t.Fatal(err)
 	}

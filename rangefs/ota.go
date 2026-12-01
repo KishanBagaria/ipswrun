@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -70,9 +68,11 @@ func (v *otaVolume) Close() error {
 	return errors.Join(errs...)
 }
 
+// otaKey is p's key in an OTA index: cleaned, with no leading "/" ("" for the root).
+func otaKey(p string) string { return strings.TrimPrefix(path.Clean("/"+p), "/") }
+
 func (v *otaVolume) stat(vol, p string) Entry {
-	key := strings.TrimPrefix(path.Clean("/"+p), "/")
-	rec, ok := v.entries[key]
+	rec, ok := v.entries[otaKey(p)]
 	if !ok {
 		return Entry{Kind: Missing}
 	}
@@ -104,7 +104,7 @@ func (v *otaVolume) stat(vol, p string) Entry {
 }
 
 func (v *otaVolume) readDir(p string) []string {
-	key := strings.TrimPrefix(path.Clean("/"+p), "/")
+	key := otaKey(p)
 	rec, ok := v.entries[key]
 	if !ok || rec.kind != Directory {
 		return nil
@@ -114,24 +114,21 @@ func (v *otaVolume) readDir(p string) []string {
 
 // pbzxReader streams the decompressed bytes of one pbzx chunk file.
 type pbzxReader struct {
-	r       io.Reader
-	started bool
-	cur     *bytes.Reader
-}
-
-func newPBZXReader(r io.Reader) *pbzxReader {
-	return &pbzxReader{r: r}
+	r        io.Reader
+	started  bool
+	cur      bytes.Reader
+	comp     []byte // reused compressed-chunk buffer
+	out      []byte // reused decompressed-chunk buffer
+	lzfseTmp []byte // LZFSE decoder scratch
 }
 
 func (p *pbzxReader) Read(dst []byte) (int, error) {
-	for {
-		if p.cur != nil && p.cur.Len() > 0 {
-			return p.cur.Read(dst)
-		}
+	for p.cur.Len() == 0 {
 		if err := p.nextChunk(); err != nil {
 			return 0, err
 		}
 	}
+	return p.cur.Read(dst)
 }
 
 func (p *pbzxReader) nextChunk() error {
@@ -147,9 +144,6 @@ func (p *pbzxReader) nextChunk() error {
 	}
 	var ch [16]byte
 	if _, err := io.ReadFull(p.r, ch[:]); err != nil {
-		if errors.Is(err, io.EOF) {
-			return io.EOF
-		}
 		return err
 	}
 	uncompSize := binary.BigEndian.Uint64(ch[0:8])
@@ -157,28 +151,33 @@ func (p *pbzxReader) nextChunk() error {
 	if compSize == 0 {
 		return io.EOF
 	}
-	if compSize > 256<<20 {
-		return fmt.Errorf("pbzx chunk too large: %d bytes", compSize)
+	const maxChunk = 256 << 20
+	if compSize > maxChunk || uncompSize > maxChunk {
+		return fmt.Errorf("pbzx chunk too large: %d bytes (%d decompressed)", compSize, uncompSize)
 	}
-	comp := make([]byte, compSize)
+	p.comp = slices.Grow(p.comp[:0], int(compSize))[:compSize]
+	comp := p.comp
 	if _, err := io.ReadFull(p.r, comp); err != nil {
 		return err
 	}
-	var out []byte
+	// One spare byte lets the LZFSE decoder report output longer than declared.
+	p.out = slices.Grow(p.out[:0], int(uncompSize)+1)[:uncompSize+1]
+	out := p.out[:uncompSize]
 	switch {
 	case bytes.HasPrefix(comp, xzMagic):
 		xr, err := xz.NewReader(bytes.NewReader(comp), 0)
 		if err != nil {
 			return fmt.Errorf("pbzx xz: %w", err)
 		}
-		out, err = io.ReadAll(xr)
-		if err != nil {
+		if _, err := io.ReadFull(xr, out); err != nil {
 			return fmt.Errorf("pbzx xz read: %w", err)
 		}
 	case len(comp) >= 4 && (string(comp[:4]) == "bvx2" || string(comp[:4]) == "bvxn" || string(comp[:4]) == "bvx-"):
-		out = lzfse.DecodeBuffer(comp)
-		if len(out) == 0 && len(comp) > 0 {
-			return errors.New("pbzx lzfse decode failed")
+		if p.lzfseTmp == nil {
+			p.lzfseTmp = make([]byte, lzfse.DecodeScratchSize())
+		}
+		if n := lzfse.DecodeBufferWithScratch(comp, p.out, p.lzfseTmp); n != int(uncompSize) {
+			return fmt.Errorf("pbzx lzfse chunk: got %d bytes, want %d", n, uncompSize)
 		}
 	case compSize <= uncompSize:
 		// Uncompressed pbzx chunk (exact match or trailing chunk under the 8 MiB flag).
@@ -186,96 +185,72 @@ func (p *pbzxReader) nextChunk() error {
 	default:
 		return fmt.Errorf("pbzx: unsupported chunk (comp=%d > uncomp=%d)", compSize, uncompSize)
 	}
-	p.cur = bytes.NewReader(out)
+	p.cur.Reset(out)
 	return nil
 }
 
-type progressReader struct {
-	r      io.Reader
-	onRead func(int64)
+// otaChunk is one AssetData/payloadv2/payload.NNN member.
+type otaChunk struct {
+	num  int
+	name string
+	size int64
 }
 
-func (p *progressReader) Read(dst []byte) (int, error) {
-	n, err := p.r.Read(dst)
-	if n > 0 && p.onRead != nil {
-		p.onRead(int64(n))
-	}
-	return n, err
-}
-
-// otaPayloadChunks returns the numerically sorted AssetData/payloadv2/payload.NNN member names
-// and their sizes.
-func (m *Image) otaPayloadChunks() ([]string, []int64) {
-	type chunk struct {
-		num  int
-		name string
-		size int64
-	}
-	var chunks []chunk
-	add := func(name string, size int64) {
+// otaPayloadChunks returns the archive's payloadv2 chunks, numerically sorted.
+func (m *Image) otaPayloadChunks() []otaChunk {
+	var chunks []otaChunk
+	for name, size := range m.members() {
 		sub := otaChunkRe.FindStringSubmatch(name)
 		if sub == nil {
-			return
+			continue
 		}
-		n, err := strconv.Atoi(sub[1])
-		if err != nil {
-			return
-		}
-		chunks = append(chunks, chunk{n, name, size})
-	}
-	if m.aa != nil {
-		for _, f := range m.aa.files {
-			add(f.name, f.size)
-		}
-	} else if m.archive != nil {
-		for _, f := range m.archive.File {
-			add(f.Name, int64(f.CompressedSize64))
+		if n, err := strconv.Atoi(sub[1]); err == nil {
+			chunks = append(chunks, otaChunk{n, name, size})
 		}
 	}
-	slices.SortFunc(chunks, func(a, b chunk) int {
+	slices.SortFunc(chunks, func(a, b otaChunk) int {
 		return cmp.Or(cmp.Compare(a.num, b.num), strings.Compare(a.name, b.name))
 	})
-	names := make([]string, len(chunks))
-	sizes := make([]int64, len(chunks))
-	for i, c := range chunks {
-		names[i], sizes[i] = c.name, c.size
-	}
-	return names, sizes
+	return chunks
 }
 
-func (m *Image) isOTA() bool {
-	names, _ := m.otaPayloadChunks()
-	return len(names) > 0
+func (m *Image) isOTA() bool { return len(m.otaChunks) > 0 }
+
+// otaVolumeFor returns the OTA filesystem for vol, which must be FileSystem: an OTA has no cryptex.
+func (m *Image) otaVolumeFor(vol string) (*otaVolume, error) {
+	switch vol {
+	case FileSystem:
+		return m.openOTAVolume()
+	case SystemOS:
+		return nil, ErrNoSystemOS
+	}
+	return nil, fmt.Errorf("unknown volume %q", vol)
 }
 
 func (m *Image) openOTAVolume() (*otaVolume, error) {
 	if m.otaVol != nil {
 		return m.otaVol, nil
 	}
-	names, sizes := m.otaPayloadChunks()
-	if len(names) == 0 {
+	if len(m.otaChunks) == 0 {
 		return nil, errors.New("OTA has no payloadv2 chunks")
 	}
 	var totalComp int64
-	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00", m.Build(), m.Device())
-	for i, name := range names {
-		totalComp += sizes[i]
-		fmt.Fprintf(h, "%s:%d\n", name, sizes[i])
+	key := m.Build() + "\x00" + m.Device() + "\x00"
+	for _, c := range m.otaChunks {
+		totalComp += c.size
+		key += fmt.Sprintf("%s:%d\n", c.name, c.size)
 	}
-	tag := hex.EncodeToString(h.Sum(nil)[:8])
 
 	dir := m.cacheDir
-	temp := false
+	temp := dir == ""
 	var lockFile *os.File
-	if dir == "" {
+	if temp {
 		var err error
 		if dir, err = os.MkdirTemp("", "ipswrun-ota-*"); err != nil {
 			return nil, err
 		}
-		temp = true
 	} else {
-		dir = filepath.Join(dir, "ota-"+tag)
+		dir = urlCachePath(dir, "ota-", key, "")
 		var err error
 		if lockFile, err = lockInUse(dir); err != nil {
 			return nil, err
@@ -289,17 +264,24 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 	}()
 	idxPath := filepath.Join(dir, "index")
 	datPath := filepath.Join(dir, "data")
-
-	if !temp {
-		if v, err := loadOTAVolume(idxPath, datPath, lockFile); err == nil {
+	// load adopts the cached index and data, keeping the in-use lock for the volume's lifetime.
+	load := func() (*otaVolume, error) {
+		v, err := loadOTAVolume(idxPath, datPath, lockFile)
+		if err == nil {
 			keepLock = true
 			m.otaVol = v
+		}
+		return v, err
+	}
+
+	if !temp {
+		if v, err := load(); err == nil {
 			return v, nil
 		}
 	}
 
 	if !m.streaming {
-		return nil, fmt.Errorf("OTA payload (%d bytes across %d chunks) %w", totalComp, len(names), ErrCompressedMember)
+		return nil, fmt.Errorf("OTA payload (%d bytes across %d chunks) %w", totalComp, len(m.otaChunks), ErrCompressedMember)
 	}
 
 	// Coordinate concurrent extraction into the same cache directory under an exclusive build lock.
@@ -313,9 +295,7 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 			return nil, err
 		}
 		defer syscall.Flock(int(buildLock.Fd()), syscall.LOCK_UN)
-		if v, err := loadOTAVolume(idxPath, datPath, lockFile); err == nil {
-			keepLock = true
-			m.otaVol = v
+		if v, err := load(); err == nil {
 			return v, nil
 		}
 	}
@@ -352,17 +332,17 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 			c.Close()
 		}
 	}()
-	for _, name := range names {
-		rc, err := m.openRawMemberStream(name)
+	for _, c := range m.otaChunks {
+		rc, err := m.openRawMemberStream(c.name)
 		if err != nil {
-			return nil, fmt.Errorf("open %s: %w", name, err)
+			return nil, fmt.Errorf("open %s: %w", c.name, err)
 		}
 		closers = append(closers, rc)
 		var r io.Reader = rc
 		if m.remote != nil {
-			r = &progressReader{r: rc, onRead: func(n int64) { m.remote.streamDone.Add(n) }}
+			r = &countingReader{Reader: rc, n: &m.remote.streamDone}
 		}
-		readers = append(readers, newPBZXReader(r))
+		readers = append(readers, &pbzxReader{r: r})
 	}
 
 	records, err := extractYAA1(io.MultiReader(readers...), datTmp)
@@ -381,9 +361,8 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 		os.Remove(datTmpPath)
 		cleanupDat = false
 		os.Remove(dir)
-		v := buildOTAVolume(f, nil, records)
-		m.otaVol = v
-		return v, nil
+		m.otaVol = buildOTAVolume(f, nil, records)
+		return m.otaVol, nil
 	}
 
 	if err := os.Rename(datTmpPath, datPath); err != nil {
@@ -397,13 +376,7 @@ func (m *Image) openOTAVolume() (*otaVolume, error) {
 	if err := writeFileAtomic(dir, "index-*.tmp", idxPath, idxBytes); err != nil {
 		return nil, err
 	}
-	v, err := loadOTAVolume(idxPath, datPath, lockFile)
-	if err != nil {
-		return nil, err
-	}
-	keepLock = true
-	m.otaVol = v
-	return v, nil
+	return load()
 }
 
 // extractYAA1 reads a concatenated YAA1 stream, writing regular file DAT blobs into datOut and
@@ -434,40 +407,26 @@ func extractYAA1(r io.Reader, datOut *os.File) ([]otaRecord, error) {
 		}
 		rec.mode, rec.uid, rec.gid, rec.flags = e.mode, e.uid, e.gid, e.flags
 		rec.mtime, rec.ctime, rec.btime = e.mtime, e.ctime, e.btime
+		dat := io.Discard
 		switch e.typ {
 		case 'D':
 			rec.kind = Directory
-			if e.datSize > 0 {
-				if _, err := io.CopyN(io.Discard, br, e.datSize); err != nil {
-					return nil, err
-				}
-			}
-			records = append(records, rec)
 		case 'L':
 			rec.kind = Symlink
 			rec.target = e.link
-			if e.datSize > 0 {
-				if _, err := io.CopyN(io.Discard, br, e.datSize); err != nil {
-					return nil, err
-				}
-			}
-			records = append(records, rec)
 		case 'F':
 			rec.kind = Regular
 			rec.dataOff = dataPos
 			rec.size = e.datSize
-			if e.datSize > 0 {
-				if _, err := io.CopyN(bw, br, e.datSize); err != nil {
-					return nil, err
-				}
-				dataPos += e.datSize
-			}
+			dat = bw
+			dataPos += e.datSize
+		}
+		if rec.kind != 0 {
 			records = append(records, rec)
-		default:
-			if e.datSize > 0 {
-				if _, err := io.CopyN(io.Discard, br, e.datSize); err != nil {
-					return nil, err
-				}
+		}
+		if e.datSize > 0 {
+			if _, err := io.CopyN(dat, br, e.datSize); err != nil {
+				return nil, err
 			}
 		}
 		// Skip any trailing blobs after DAT.
@@ -483,32 +442,28 @@ func extractYAA1(r io.Reader, datOut *os.File) ([]otaRecord, error) {
 	return records, nil
 }
 
+// An index record is kind (1), mode, uid, gid, flags (4 each), mtime, ctime, btime, dataOff, size
+// (8 each), then a 2-byte length and bytes for each of path and symlink target; all little-endian.
 const otaIndexMinRecordBytes = 1 + 4*4 + 5*8 + 2 + 2
 
 func marshalOTAIndex(records []otaRecord) ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteString(otaIndexMagic)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(records)))
+	le := binary.LittleEndian
+	buf := le.AppendUint32([]byte(otaIndexMagic), uint32(len(records)))
 	for _, r := range records {
 		if len(r.path) > math.MaxUint16 || len(r.target) > math.MaxUint16 {
 			return nil, fmt.Errorf("OTA index path or symlink target exceeds 65535 bytes: %q", r.path)
 		}
-		buf.WriteByte(byte(r.kind))
-		_ = binary.Write(&buf, binary.LittleEndian, r.mode)
-		_ = binary.Write(&buf, binary.LittleEndian, r.uid)
-		_ = binary.Write(&buf, binary.LittleEndian, r.gid)
-		_ = binary.Write(&buf, binary.LittleEndian, r.flags)
-		_ = binary.Write(&buf, binary.LittleEndian, r.mtime)
-		_ = binary.Write(&buf, binary.LittleEndian, r.ctime)
-		_ = binary.Write(&buf, binary.LittleEndian, r.btime)
-		_ = binary.Write(&buf, binary.LittleEndian, r.dataOff)
-		_ = binary.Write(&buf, binary.LittleEndian, r.size)
-		_ = binary.Write(&buf, binary.LittleEndian, uint16(len(r.path)))
-		buf.WriteString(r.path)
-		_ = binary.Write(&buf, binary.LittleEndian, uint16(len(r.target)))
-		buf.WriteString(r.target)
+		buf = append(buf, byte(r.kind))
+		for _, v := range [...]uint32{r.mode, r.uid, r.gid, r.flags} {
+			buf = le.AppendUint32(buf, v)
+		}
+		for _, v := range [...]int64{r.mtime, r.ctime, r.btime, r.dataOff, r.size} {
+			buf = le.AppendUint64(buf, uint64(v))
+		}
+		buf = append(le.AppendUint16(buf, uint16(len(r.path))), r.path...)
+		buf = append(le.AppendUint16(buf, uint16(len(r.target))), r.target...)
 	}
-	return buf.Bytes(), nil
+	return buf, nil
 }
 
 func loadOTAVolume(idxPath, datPath string, lockFile *os.File) (*otaVolume, error) {
@@ -519,63 +474,49 @@ func loadOTAVolume(idxPath, datPath string, lockFile *os.File) (*otaVolume, erro
 	if len(raw) < 12 || string(raw[:8]) != otaIndexMagic {
 		return nil, errors.New("bad OTA index magic")
 	}
-	count := int(binary.LittleEndian.Uint32(raw[8:12]))
+	le := binary.LittleEndian
+	count := int(le.Uint32(raw[8:12]))
 	if count < 0 || count > (len(raw)-12)/otaIndexMinRecordBytes {
 		return nil, errors.New("corrupt OTA index count")
 	}
-	r := bytes.NewReader(raw[12:])
+	errShort := errors.New("truncated OTA index")
+	b := raw[12:]
+	str := func() (string, bool) {
+		if len(b) < 2 {
+			return "", false
+		}
+		n := int(le.Uint16(b))
+		if len(b) < 2+n {
+			return "", false
+		}
+		s := string(b[2 : 2+n])
+		b = b[2+n:]
+		return s, true
+	}
 	records := make([]otaRecord, 0, count)
 	for range count {
-		var rec otaRecord
-		var kind byte
-		var plen, tlen uint16
-		if err := binary.Read(r, binary.LittleEndian, &kind); err != nil {
-			return nil, err
+		if len(b) < otaIndexMinRecordBytes-4 {
+			return nil, errShort
 		}
-		rec.kind = Kind(kind)
-		if err := binary.Read(r, binary.LittleEndian, &rec.mode); err != nil {
-			return nil, err
+		rec := otaRecord{
+			kind:    Kind(b[0]),
+			mode:    le.Uint32(b[1:]),
+			uid:     le.Uint32(b[5:]),
+			gid:     le.Uint32(b[9:]),
+			flags:   le.Uint32(b[13:]),
+			mtime:   int64(le.Uint64(b[17:])),
+			ctime:   int64(le.Uint64(b[25:])),
+			btime:   int64(le.Uint64(b[33:])),
+			dataOff: int64(le.Uint64(b[41:])),
+			size:    int64(le.Uint64(b[49:])),
 		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.uid); err != nil {
-			return nil, err
+		b = b[57:]
+		var ok1, ok2 bool
+		rec.path, ok1 = str()
+		rec.target, ok2 = str()
+		if !ok1 || !ok2 {
+			return nil, errShort
 		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.gid); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.flags); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.mtime); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.ctime); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.btime); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.dataOff); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &rec.size); err != nil {
-			return nil, err
-		}
-		if err := binary.Read(r, binary.LittleEndian, &plen); err != nil {
-			return nil, err
-		}
-		pb := make([]byte, plen)
-		if _, err := io.ReadFull(r, pb); err != nil {
-			return nil, err
-		}
-		rec.path = string(pb)
-		if err := binary.Read(r, binary.LittleEndian, &tlen); err != nil {
-			return nil, err
-		}
-		tb := make([]byte, tlen)
-		if _, err := io.ReadFull(r, tb); err != nil {
-			return nil, err
-		}
-		rec.target = string(tb)
 		records = append(records, rec)
 	}
 	f, err := os.Open(datPath)
@@ -596,27 +537,16 @@ func buildOTAVolume(data, lockFile *os.File, records []otaRecord) *otaVolume {
 	for _, r := range records {
 		v.entries[r.path] = r
 	}
-	seenChild := make(map[string]map[string]bool)
-	addChild := func(parent, name string) {
-		if seenChild[parent] == nil {
-			seenChild[parent] = map[string]bool{}
-		}
-		if !seenChild[parent][name] {
-			seenChild[parent][name] = true
-			v.children[parent] = append(v.children[parent], name)
-		}
-	}
+	// Link each path into its parent; once a path is linked, so are all its ancestors.
+	linked := make(map[string]bool, len(v.entries))
 	for p := range v.entries {
-		if p == "" {
-			continue
-		}
-		cur := p
-		for cur != "" {
+		for cur := p; cur != "" && !linked[cur]; {
+			linked[cur] = true
 			parent := path.Dir(cur)
 			if parent == "." {
 				parent = ""
 			}
-			addChild(parent, path.Base(cur))
+			v.children[parent] = append(v.children[parent], path.Base(cur))
 			if _, ok := v.entries[parent]; !ok {
 				v.entries[parent] = otaRecord{path: parent, kind: Directory, mode: 0o755}
 			}
