@@ -48,6 +48,11 @@ var tvosText string
 //go:embed visionos.tsv
 var visionosText string
 
+// watchos.tsv holds full MobileAsset OTA images for 64-bit Apple Watches (Watch7,1+, watchOS 26+).
+//
+//go:embed watchos.tsv
+var watchosText string
+
 // release is a restore image to run against. One given as a bare URL or local file path has no
 // version or build until its image has been opened.
 type release struct {
@@ -66,9 +71,18 @@ func (r release) name() string {
 	return fmt.Sprintf("%s %s (%s)", cmp.Or(r.OS, "macOS"), r.Version, r.Build)
 }
 
-// compressed reports whether the release keeps its shared cache in a deflated ZIP member, which
-// only --stream-compressed can read: macOS 13 and 14, and iOS/tvOS 16 and 17.
+// isOTAURL reports whether url points to a MobileAsset OTA (.aea or MobileAsset SoftwareUpdate).
+func isOTAURL(u string) bool {
+	return strings.HasSuffix(u, ".aea") || strings.Contains(u, "/com_apple_MobileAsset_SoftwareUpdate/")
+}
+
+// compressed reports whether the release keeps its shared cache in a compressed member or OTA
+// payload, which only --stream-compressed can read: macOS 13 and 14, iOS/tvOS 16 and 17, and
+// MobileAsset OTAs.
 func (r release) compressed() bool {
+	if isOTAURL(r.URL) {
+		return true
+	}
 	switch r.OS {
 	case iOS, tvOS:
 		return strings.HasPrefix(r.Version, "16.") || strings.HasPrefix(r.Version, "17.")
@@ -117,17 +131,21 @@ func supportedIOS(version string) bool {
 	return err != nil || major >= oldestIOS
 }
 
+func hasImageExt(s string) bool {
+	return strings.HasSuffix(s, ".ipsw") || strings.HasSuffix(s, ".aea") || strings.HasSuffix(s, ".zip")
+}
+
 // splitSelector is the comma-separated parts of a release selector. The URL or path of an iOS
 // image has commas of its own (iPhone11,2,iPhone11,4_18.7_22H20_Restore.ipsw): a part that is
-// one runs on to the next that ends in .ipsw, if one does.
+// one runs on to the next that ends in .ipsw, .aea or .zip, if one does.
 func splitSelector(selector string) []string {
 	parts := strings.Split(selector, ",")
 	var out []string
 	for i := 0; i < len(parts); i++ {
 		part := parts[i]
-		if image := strings.Contains(part, "/") || strings.HasPrefix(part, "file:"); image && !strings.HasSuffix(part, ".ipsw") {
+		if image := strings.Contains(part, "/") || strings.HasPrefix(part, "file:"); image && !hasImageExt(part) {
 			for j := i + 1; j < len(parts); j++ {
-				if strings.HasSuffix(parts[j], ".ipsw") {
+				if hasImageExt(parts[j]) {
 					part, i = strings.Join(parts[i:j+1], ","), j
 					break
 				}
@@ -382,7 +400,7 @@ func selectReleases(known, betas []release, selector string, current, index func
 			matched = []release{{URL: part}}
 		case strings.HasPrefix(part, "http://"):
 			return nil, nil, fmt.Errorf("a restore image URL must be an https:// URL, not %q (plain http is not read)", part)
-		case strings.HasPrefix(part, "file://") || strings.Contains(part, "/") || strings.HasSuffix(part, ".ipsw"):
+		case strings.HasPrefix(part, "file://") || strings.Contains(part, "/") || hasImageExt(part):
 			path := strings.TrimPrefix(part, "file://")
 			st, statErr := os.Stat(path)
 			if statErr != nil {

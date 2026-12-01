@@ -41,8 +41,10 @@ type identityManifest struct {
 	} `plist:"Info"`
 }
 
-// parseBuildManifest locates and decodes BuildManifest.plist inside a restore image ZIP.
-func parseBuildManifest(files []*zip.File) (*buildManifest, error) {
+// parseBuildManifest locates and decodes BuildManifest.plist inside a restore image ZIP,
+// returning the decoded manifest and the directory prefix of the manifest ("" for IPSWs,
+// "AssetData/boot/" for OTAs).
+func parseBuildManifest(files []*zip.File) (*buildManifest, string, error) {
 	const maxManifestSize = 64 << 20
 	var target *zip.File
 	for _, f := range files {
@@ -52,17 +54,56 @@ func parseBuildManifest(files []*zip.File) (*buildManifest, error) {
 		}
 	}
 	if target == nil {
-		return nil, errors.New("restore image has no BuildManifest.plist")
+		return nil, "", errors.New("restore image has no BuildManifest.plist")
 	}
 	data, err := readMember(target, maxManifestSize)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	bm, err := decodeBuildManifest(target.Name, data)
+	if err != nil {
+		return nil, "", err
+	}
+	return bm, manifestDirPrefix(target.Name), nil
+}
+
+func parseBuildManifestAA(a *aaArchive) (*buildManifest, string, error) {
+	const maxManifestSize = 64 << 20
+	var target string
+	for _, f := range a.files {
+		if path.Base(f.name) == "BuildManifest.plist" && !strings.Contains(f.name, "Restore") {
+			target = f.name
+			break
+		}
+	}
+	if target == "" {
+		return nil, "", errors.New("restore image has no BuildManifest.plist")
+	}
+	data, err := a.readFile(target, maxManifestSize)
+	if err != nil {
+		return nil, "", err
+	}
+	bm, err := decodeBuildManifest(target, data)
+	if err != nil {
+		return nil, "", err
+	}
+	return bm, manifestDirPrefix(target), nil
+}
+
+func decodeBuildManifest(name string, data []byte) (*buildManifest, error) {
 	var bm buildManifest
 	if _, err := plist.Unmarshal(data, &bm); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", target.Name, err)
+		return nil, fmt.Errorf("decode %s: %w", name, err)
 	}
 	return &bm, nil
+}
+
+func manifestDirPrefix(manifestPath string) string {
+	dir := path.Dir(manifestPath)
+	if dir == "." || dir == "/" {
+		return ""
+	}
+	return dir + "/"
 }
 
 // forDevice returns the build identities matching device (a case-insensitive product type like

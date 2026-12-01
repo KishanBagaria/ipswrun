@@ -1033,7 +1033,7 @@ watchOS 26+.`)
 		case visionOS:
 			known = parseByDevice(visionosText, *device)
 		case watchOS:
-			known = nil
+			known = parseByDevice(watchosText, *device)
 		}
 	}
 	if *listReleases {

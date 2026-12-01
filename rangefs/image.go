@@ -28,23 +28,26 @@ const (
 // every release before macOS 13 and iOS 16, which keep everything in the system volume.
 var ErrNoSystemOS = errors.New("cryptex not found")
 
-// Image is a remote or local restore image whose volumes are opened on first use.
+// Image is a remote or local restore image (IPSW or MobileAsset OTA) whose volumes are opened on first use.
 type Image struct {
-	remote     *rangeReader // nil for a local file
-	source     io.ReaderAt
-	file       *os.File // local restore image, closed by Close
-	cacheDir   string
-	archive    *zip.Reader
-	manifest   *buildManifest
-	device     string
-	identities []buildIdentity // cached device-filtered identities
-	streaming  bool            // see AllowStreaming
-	volumes    map[string]*apfs.Reader
-	opened     []*os.File // inflated members, closed by Close
+	remote         *rangeReader // nil for a local file
+	source         io.ReaderAt
+	file           *os.File // local restore image, closed by Close
+	cacheDir       string
+	archive        *zip.Reader // non-nil for ZIP IPSWs and ZIP OTAs
+	aa             *aaArchive  // non-nil for AEA/AA01 OTAs
+	manifestPrefix string      // "" for IPSW, "AssetData/boot/" for OTA
+	manifest       *buildManifest
+	device         string
+	identities     []buildIdentity // cached device-filtered identities
+	streaming      bool            // see AllowStreaming
+	volumes        map[string]*apfs.Reader
+	otaVol         *otaVolume
+	opened         []*os.File // inflated members, closed by Close
 }
 
-// Open reads the ZIP directory and build manifest of the restore image at location, which may be
-// an HTTP(S) URL or a local file path (optionally prefixed with file://). device is the
+// Open reads the archive directory and build manifest of the restore image at location, which may
+// be an HTTP(S) URL or a local file path (optionally prefixed with file://). device is the
 // BuildManifest product type or device class used to choose disk images; cacheDir, when not
 // empty, keeps what was downloaded or inflated between runs.
 func Open(location, cacheDir, device string) (*Image, error) {
@@ -55,12 +58,12 @@ func Open(location, cacheDir, device string) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	archive, manifest, err := openArchive(remote, remote.size)
+	archive, aa, manifest, prefix, err := openArchive(remote, remote.size, cacheDir)
 	if err != nil {
 		remote.Close()
 		return nil, err
 	}
-	return &Image{remote: remote, source: remote, cacheDir: cacheDir, archive: archive, manifest: manifest, device: device, volumes: map[string]*apfs.Reader{}}, nil
+	return &Image{remote: remote, source: remote, cacheDir: cacheDir, archive: archive, aa: aa, manifestPrefix: prefix, manifest: manifest, device: device, volumes: map[string]*apfs.Reader{}}, nil
 }
 
 // IsRemote reports whether Open fetches location over HTTP(S), rather than reading a local file.
@@ -68,8 +71,9 @@ func IsRemote(location string) bool {
 	return strings.HasPrefix(location, "https://") || strings.HasPrefix(location, "http://")
 }
 
-// OpenFile opens a local restore image (.ipsw) from disk. Deflate-compressed disk image members
-// are inflated on demand without needing AllowStreaming, as nothing is downloaded for them.
+// OpenFile opens a local restore image (.ipsw, .aea or .zip OTA) from disk. Deflate-compressed
+// disk image members and OTA payloads are inflated on demand without needing AllowStreaming, as
+// nothing is downloaded for them.
 func OpenFile(path, cacheDir, device string) (*Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -84,30 +88,71 @@ func OpenFile(path, cacheDir, device string) (*Image, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s is a directory", path)
 	}
-	archive, manifest, err := openArchive(f, st.Size())
+	archive, aa, manifest, prefix, err := openArchive(f, st.Size(), cacheDir)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	return &Image{source: f, file: f, cacheDir: cacheDir, archive: archive, manifest: manifest, device: device, streaming: true, volumes: map[string]*apfs.Reader{}}, nil
+	return &Image{source: f, file: f, cacheDir: cacheDir, archive: archive, aa: aa, manifestPrefix: prefix, manifest: manifest, device: device, streaming: true, volumes: map[string]*apfs.Reader{}}, nil
 }
 
-// openArchive reads a restore image's ZIP directory and build manifest.
-func openArchive(source io.ReaderAt, size int64) (*zip.Reader, *buildManifest, error) {
+// openArchive reads a restore image's archive directory (ZIP, or AEA1 wrapping AA01/ZIP) and build manifest.
+func openArchive(source io.ReaderAt, size int64, cacheDir string) (*zip.Reader, *aaArchive, *buildManifest, string, error) {
+	magic := make([]byte, 4)
+	if size >= 4 {
+		if _, err := source.ReadAt(magic, 0); err != nil {
+			return nil, nil, nil, "", err
+		}
+	}
+	if string(magic) == aeaMagic {
+		metadata, err := readAEAMetadata(source, size)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		key, err := resolveAEAKey(metadata, cacheDir)
+		if err != nil {
+			return nil, nil, nil, "", fmt.Errorf("resolve AEA key: %w", err)
+		}
+		reader, err := openAEA(source, size, key)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		source, size = reader, reader.Size()
+		if size >= 4 {
+			if _, err := source.ReadAt(magic, 0); err != nil {
+				return nil, nil, nil, "", err
+			}
+		}
+	}
+	if string(magic) == aaMagic01 || string(magic) == aaMagicY1 {
+		aa, err := openAAArchive(source, size)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		manifest, prefix, err := parseBuildManifestAA(aa)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		return nil, aa, manifest, prefix, nil
+	}
 	archive, err := zip.NewReader(source, size)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, "", err
 	}
-	manifest, err := parseBuildManifest(archive.File)
+	manifest, prefix, err := parseBuildManifest(archive.File)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, "", err
 	}
-	return archive, manifest, nil
+	return archive, nil, manifest, prefix, nil
 }
 
 // Close releases any local image file, disk cache file, and inflated member files opened for this image.
 func (m *Image) Close() error {
 	var errs []error
+	if m.otaVol != nil {
+		errs = append(errs, m.otaVol.Close())
+		m.otaVol = nil
+	}
 	for _, f := range m.opened {
 		errs = append(errs, f.Close())
 	}
@@ -167,13 +212,13 @@ const maxKernelCacheSize = 256 << 20
 // this name, and a later run is given it without the kernelcache being read at all. A name
 // says how the reading is made as well as what it is of: one made another way has another name.
 func (m *Image) KernelReading(name string, read func(kernelcache []byte) ([]byte, error)) ([]byte, error) {
-	member, err := m.firmwareMember("KernelCache", "kernelcache")
+	memberName, memberSize, memberTag, err := m.firmwareInfo("KernelCache", "kernelcache")
 	if err != nil {
 		return nil, err
 	}
 	kept := ""
 	if m.cacheDir != "" {
-		kept = urlCachePath(m.cacheDir, "kept-", fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%08x", name, m.Build(), member.Name, member.UncompressedSize64, member.CRC32), "")
+		kept = urlCachePath(m.cacheDir, "kept-", fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%08x", name, m.Build(), memberName, memberSize, memberTag), "")
 		// A reading is kept with its checksum before it: a file that is cut short or is not
 		// what was written is no reading, and the kernelcache is read again.
 		if file, err := os.ReadFile(kept); err == nil && len(file) >= sha256.Size {
@@ -198,26 +243,26 @@ func (m *Image) KernelReading(name string, read func(kernelcache []byte) ([]byte
 
 // firmware is the payload of the file the restore image's manifest has for Device under a key.
 func (m *Image) firmware(key, what string, max int) ([]byte, error) {
-	f, err := m.firmwareMember(key, what)
+	name, err := m.firmwarePath(key, what)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := readMember(f, max)
+	raw, err := m.readArchiveMember(name, int64(max))
 	if err != nil {
 		return nil, err
 	}
 	data, err := im4pPayloadData(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", f.Name, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return data, nil
 }
 
-// firmwareMember is the file of the restore image that its manifest has for Device under a key.
-func (m *Image) firmwareMember(key, what string) (*zip.File, error) {
+// firmwarePath is the archive member path the manifest names for Device under key.
+func (m *Image) firmwarePath(key, what string) (string, error) {
 	identities, err := m.deviceIdentities()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	var name string
 	for _, identity := range identities {
@@ -230,16 +275,59 @@ func (m *Image) firmwareMember(key, what string) (*zip.File, error) {
 			continue
 		}
 		if name != "" && name != p {
-			return nil, fmt.Errorf("several %ss for %s (%s, %s)", what, m.device, name, p)
+			return "", fmt.Errorf("several %ss for %s (%s, %s)", what, m.device, name, p)
 		}
 		name = p
 	}
 	if name == "" {
-		return nil, fmt.Errorf("the restore image names no %s for %s", what, m.device)
+		return "", fmt.Errorf("the restore image names no %s for %s", what, m.device)
+	}
+	return m.manifestPrefix + name, nil
+}
+
+func (m *Image) firmwareInfo(key, what string) (name string, size uint64, tag uint32, err error) {
+	name, err = m.firmwarePath(key, what)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	if m.aa != nil {
+		f, ok := m.aa.byName[name]
+		if !ok {
+			return "", 0, 0, fmt.Errorf("no archive member %s", name)
+		}
+		return f.name, uint64(f.size), uint32(f.dataOff), nil
 	}
 	for _, f := range m.archive.File {
 		if f.Name == name {
-			return f, nil
+			return f.Name, f.UncompressedSize64, f.CRC32, nil
+		}
+	}
+	return "", 0, 0, fmt.Errorf("no ZIP member %s", name)
+}
+
+func (m *Image) readArchiveMember(name string, max int64) ([]byte, error) {
+	if m.aa != nil {
+		return m.aa.readFile(name, max)
+	}
+	for _, f := range m.archive.File {
+		if f.Name == name {
+			return readMember(f, int(max))
+		}
+	}
+	return nil, fmt.Errorf("no ZIP member %s", name)
+}
+
+func (m *Image) openRawMemberStream(name string) (io.ReadCloser, error) {
+	if m.aa != nil {
+		f, ok := m.aa.byName[name]
+		if !ok {
+			return nil, fmt.Errorf("no archive member %s", name)
+		}
+		return io.NopCloser(io.NewSectionReader(m.aa.source, f.dataOff, f.size)), nil
+	}
+	for _, f := range m.archive.File {
+		if f.Name == name {
+			return f.Open()
 		}
 	}
 	return nil, fmt.Errorf("no ZIP member %s", name)
@@ -360,7 +448,11 @@ func apfsPartition(source io.ReaderAt, size int64) (io.ReaderAt, int64, error) {
 // deviceIdentities is the build manifest's identities for Device, read once.
 func (m *Image) deviceIdentities() ([]buildIdentity, error) {
 	if m.identities == nil {
-		ids, err := m.manifest.forDevice(m.device, m.archive.File)
+		var files []*zip.File
+		if m.archive != nil {
+			files = m.archive.File
+		}
+		ids, err := m.manifest.forDevice(m.device, files)
 		if err != nil {
 			return nil, err
 		}
@@ -424,14 +516,28 @@ type Entry struct {
 
 // File is a regular file inside a volume.
 type File struct {
-	file *apfs.File
-	name string
+	reader io.ReaderAt
+	size   int64
+	name   string
 }
 
 // Stat looks a path up without following a final symlink. An error means the volume could not be
 // opened or read; a path that does not exist is Missing.
 func (m *Image) Stat(vol, path string) (Entry, error) {
 	fail := func(err error) (Entry, error) { return Entry{}, fmt.Errorf("%s:%s: %w", vol, path, err) }
+	if m.isOTA() {
+		if vol == SystemOS {
+			return fail(ErrNoSystemOS)
+		}
+		if vol != FileSystem {
+			return fail(fmt.Errorf("unknown volume %q", vol))
+		}
+		v, err := m.openOTAVolume()
+		if err != nil {
+			return fail(err)
+		}
+		return v.stat(vol, path), nil
+	}
 	v, err := m.volume(vol)
 	if err != nil {
 		return fail(err)
@@ -454,7 +560,7 @@ func (m *Image) Stat(vol, path string) (Entry, error) {
 		if err != nil {
 			return fail(err)
 		}
-		out.Kind, out.File = Regular, &File{file: f, name: vol + ":" + path}
+		out.Kind, out.File = Regular, &File{reader: f, size: f.Size, name: vol + ":" + path}
 		out.Mode, out.UID, out.GID = uint32(f.Mode.Perm()), f.UID, f.GID
 		for _, bit := range []struct {
 			named fs.FileMode
@@ -484,6 +590,19 @@ func (m *Image) Open(vol, path string) (*File, error) {
 
 // ReadDir returns the sorted entry names of a directory in vol, or nil when path is not a directory.
 func (m *Image) ReadDir(vol, path string) ([]string, error) {
+	if m.isOTA() {
+		if vol == SystemOS {
+			return nil, fmt.Errorf("%s:%s: %w", vol, path, ErrNoSystemOS)
+		}
+		if vol != FileSystem {
+			return nil, fmt.Errorf("%s:%s: unknown volume %q", vol, path, vol)
+		}
+		v, err := m.openOTAVolume()
+		if err != nil {
+			return nil, fmt.Errorf("%s:%s: %w", vol, path, err)
+		}
+		return v.readDir(path), nil
+	}
 	v, err := m.volume(vol)
 	if err != nil {
 		return nil, fmt.Errorf("%s:%s: %w", vol, path, err)
@@ -504,21 +623,21 @@ func (m *Image) ReadDir(vol, path string) ([]string, error) {
 }
 
 // Size is the file's length in bytes.
-func (f *File) Size() int64 { return f.file.Size }
+func (f *File) Size() int64 { return f.size }
 
 // ReadAt implements io.ReaderAt.
 func (f *File) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("%s: read out of bounds", f.name)
 	}
-	if off >= f.file.Size {
+	if off >= f.size {
 		return 0, io.EOF
 	}
-	short := int64(len(p)) > f.file.Size-off
+	short := int64(len(p)) > f.size-off
 	if short {
-		p = p[:f.file.Size-off]
+		p = p[:f.size-off]
 	}
-	if n, err := f.file.ReadAt(p, off); err != nil && !errors.Is(err, io.EOF) {
+	if n, err := f.reader.ReadAt(p, off); err != nil && !errors.Is(err, io.EOF) {
 		return n, fmt.Errorf("%s: %w", f.name, err)
 	}
 	if short {
@@ -529,7 +648,7 @@ func (f *File) ReadAt(p []byte, off int64) (int, error) {
 
 // Pread returns up to n bytes at off; fewer only at the end of the file.
 func (f *File) Pread(off, n int64) ([]byte, error) {
-	n = max(0, min(n, f.file.Size-off))
+	n = max(0, min(n, f.size-off))
 	out := make([]byte, n)
 	if n == 0 {
 		return out, nil
@@ -541,4 +660,4 @@ func (f *File) Pread(off, n int64) ([]byte, error) {
 }
 
 // ReadAll returns the whole file.
-func (f *File) ReadAll() ([]byte, error) { return f.Pread(0, f.file.Size) }
+func (f *File) ReadAll() ([]byte, error) { return f.Pread(0, f.size) }

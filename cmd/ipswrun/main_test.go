@@ -437,7 +437,28 @@ func TestVisionOSBuiltIn(t *testing.T) {
 		t.Errorf("visionOS 1.0.2 reported as compressed")
 	}
 	if (release{Version: "26.0", OS: watchOS}).compressed() {
-		t.Errorf("watchOS 26.0 reported as compressed")
+		t.Errorf("watchOS 26.0 IPSW reported as compressed")
+	}
+	if !(release{Version: "26.0", OS: watchOS, URL: "https://updates.cdn-apple.com/x/com_apple_MobileAsset_SoftwareUpdate/foo.aea"}).compressed() {
+		t.Errorf("watchOS 26.0 OTA not reported as compressed")
+	}
+}
+
+func TestWatchOSBuiltIn(t *testing.T) {
+	offline := func() ([]release, error) {
+		t.Fatal("a release built in was looked up")
+		return nil, nil
+	}
+	known := parseByDevice(watchosText, "Watch7,1")
+	got, _, err := selectReleases(known, nil, "26.0", offline, offline)
+	if err != nil || len(got) != 1 || got[0].Build != "23R352" || !strings.HasSuffix(got[0].URL, ".aea") {
+		t.Errorf("26.0 on Watch7,1: %v (error %v)", got, err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(watchosText), "\n")[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 || !onApple(fields[2]) {
+			t.Errorf("watchos.tsv: %q", line)
+		}
 	}
 }
 

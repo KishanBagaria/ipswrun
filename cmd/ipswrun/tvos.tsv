@@ -76,6 +76,8 @@ version	build	url	devices
 18.0	22J357	https://updates.cdn-apple.com/2024SummerFCS/fullrestores/062-77125/DFC20194-35F4-4608-A1B6-5BDCD5792E0E/AudioAccessory5,1_18.0_22J357_Restore.ipsw	AudioAccessory5,1
 18.1	22J580	https://updates.cdn-apple.com/2024FallFCS/fullrestores/072-10659/6F6AC086-236B-4B67-B915-23E1F53A00D8/AppleTV5,3_18.1_22J580_Restore.ipsw	AppleTV5,3
 18.1	22J580	https://updates.cdn-apple.com/2024FallFCS/fullrestores/072-10554/C99AF01B-446C-4790-89FB-36FB60876039/AudioAccessory5,1_18.1_22J580_Restore.ipsw	AudioAccessory5,1
+18.2	22K155	https://updates.cdn-apple.com/2024WinterFCS/patches/072-39596/4368FA66-A64D-4D65-B9E5-FFB4861F2943/com_apple_MobileAsset_SoftwareUpdate/89d54317ec3506d2b02744d7cf17515291a1dc0e.zip	AppleTV11,1
+18.2	22K155	https://updates.cdn-apple.com/2024WinterFCS/mobileassets/072-39690/4B2AC9CE-500E-4824-9747-46BF4460AC79/com_apple_MobileAsset_SoftwareUpdate/bc06381dcb9db7088f794104dd897033955c3796631775951cc4a1825c06b99d.aea	AppleTV14,1
 18.2	22K155	https://updates.cdn-apple.com/2024WinterFCS/fullrestores/072-39621/3EFD96FD-B998-4E55-9CF4-32D9E69FBFD9/AppleTV5,3_18.2_22K155_Restore.ipsw	AppleTV5,3
 18.2	22K155	https://updates.cdn-apple.com/2024WinterFCS/fullrestores/072-39470/0DC4617F-09DB-47B4-894D-773D5770C890/AudioAccessory5,1_18.2_22K155_Restore.ipsw	AudioAccessory5,1
 18.2.1	22K160	https://updates.cdn-apple.com/2024WinterFCS/fullrestores/072-44180/33E6A9DB-1347-49CA-A3ED-4E6C93BE6952/AppleTV5,3_18.2.1_22K160_Restore.ipsw	AppleTV5,3
@@ -90,6 +92,8 @@ version	build	url	devices
 18.5	22L572	https://updates.cdn-apple.com/2025SpringFCS/fullrestores/082-43134/E88DD501-F078-4EA1-8020-1354F9EE048D/AudioAccessory5,1_18.5_22L572_Restore.ipsw	AudioAccessory5,1
 18.6	22M84	https://updates.cdn-apple.com/2025SummerFCS/fullrestores/082-08349/11D21C13-7DDF-4DA6-AB45-33EDC13BBAD2/AppleTV5,3_18.6_22M84_Restore.ipsw	AppleTV5,3
 18.6	22M84	https://updates.cdn-apple.com/2025SummerFCS/fullrestores/082-08354/EF7642CA-525A-46C4-9A0B-1CD098E6779E/AudioAccessory5,1_18.6_22M84_Restore.ipsw	AudioAccessory5,1
+26.0	23J353	https://updates.cdn-apple.com/2025SummerFCS/patches/093-42733/C1F5348A-3923-4F0D-BB98-913FBD63CCCD/com_apple_MobileAsset_SoftwareUpdate/93db51a0902f40a9f72b294fd1acd52efffcb5d7.zip	AppleTV11,1
+26.0	23J353	https://updates.cdn-apple.com/2025SummerFCS/mobileassets/093-42801/7588CB7C-411F-4F8A-85CA-CA23C175821F/com_apple_MobileAsset_SoftwareUpdate/aef9754132cbeeb603761600950571168d3a33c8690e5e348db66cfd940155e4.aea	AppleTV14,1
 26.0	23J353	https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-42599/27732B55-233E-4677-80E6-1DB7EB0384CB/AppleTV5,3_26.0_23J353_Restore.ipsw	AppleTV5,3
 26.0	23J353	https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-42650/8C753B8D-3512-4687-BB26-43E3FE22405D/AudioAccessory5,1_26.0_23J353_Restore.ipsw	AudioAccessory5,1
 26.0.1	23J362	https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-51988/79B88066-7048-4940-A812-E3A5116B462E/AppleTV5,3_26.0.1_23J362_Restore.ipsw	AppleTV5,3
@@ -111,5 +115,7 @@ version	build	url	devices
 27.0	24J361	https://updates.cdn-apple.com/2026SFallFCS/a595a3b2-2c42-470a-9417-a705aaafa05c/AudioAccessory5,1_27.0_24J361_Restore.ipsw	AudioAccessory5,1
 27.2	24K122	https://updates.cdn-apple.com/2026FallFCS/4ee5d3c9-158b-4ad9-95b4-6cfa9ac0f0d4/AudioAccessory5,1_27.2_24K122_Restore.ipsw	AudioAccessory5,1
 27.2	24V526	https://updates.cdn-apple.com/2026FallFCS/ec218b18-4303-46a2-9bb0-95b159169149/HomeAccessory17,1,HomeAccessory17,2_27.2_24V526_Restore.ipsw	HomeAccessory17,1 HomeAccessory17,2
+27.2.1	24K157	https://updates.cdn-apple.com/2026FallFCS/e4b0b8e0-0f1a-480a-81b5-c9b2c6f6a6a7/com_apple_MobileAsset_SoftwareUpdate/bc5b1d2e300d0dd85d0bd2d743d2a6d374f54b9a.zip	AppleTV11,1
+27.2.1	24K157	https://updates.cdn-apple.com/2026FallFCS/d744e551-3a6e-405f-8e6b-89380cbdd9f4/com_apple_MobileAsset_SoftwareUpdate/006fb8b059d73cbef8e286d6a8337a42e5e7d100a41c095d4a4ed250a8a15b10.aea	AppleTV14,1
 27.2.1	24K157	https://updates.cdn-apple.com/2026FallFCS/f952d664-d8fd-46e3-894e-64dbdc4c01f3/AudioAccessory5,1_27.2.1_24K157_Restore.ipsw	AudioAccessory5,1
 27.2.1	24V553	https://updates.cdn-apple.com/2026FallFCS/b1145bc0-f8a3-4685-a573-1b1c2ba18142/HomeAccessory17,1,HomeAccessory17,2_27.2.1_24V553_Restore.ipsw	HomeAccessory17,1 HomeAccessory17,2

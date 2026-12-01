@@ -433,7 +433,10 @@ func PruneCache(cacheDir string) (removed, inUse int, freed int64, err error) {
 			}
 			removed++
 			freed += bytes
-		case !entry.IsDir() && (strings.HasPrefix(name, "head-") || strings.HasPrefix(name, "fcs-") || strings.HasPrefix(name, "kept-")):
+		case !entry.IsDir() && (strings.HasPrefix(name, "head-") || strings.HasPrefix(name, "fcs-") || strings.HasPrefix(name, "kept-") || strings.HasPrefix(name, "ota-")):
+			if info, err := entry.Info(); err == nil {
+				freed += info.Size()
+			}
 			_ = os.Remove(path)
 		}
 	}
