@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 	"testing"
@@ -903,6 +904,234 @@ func TestKextCopyClientEntitlement(t *testing.T) {
 		st, ok := caught.(stop)
 		if !ok || st.kind != StopUnimplemented || !strings.Contains(st.message, "com.apple.private.iosurfaceinfo") {
 			t.Fatalf("entitled copyClientEntitlement caught %#v, want StopUnimplemented naming key", caught)
+		}
+	})
+}
+
+func TestKextMallocZeroAlignedBucket(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		// Allocate a 16-byte block, fill all 16 bytes with non-zero data, and free it.
+		first := k.malloc(16)
+		k.write(first, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+		k.free(first)
+
+		// Reallocating via mallocZero(8) reuses the 16-byte bucket (which kalloc_ext
+		// reports as size 16). All 16 bytes must be zeroed so callers using kr.size
+		// (like OSArray::initWithCapacity) never observe stale pointers past byte 8.
+		reused := k.mallocZero(8)
+		if reused != first {
+			t.Fatalf("expected bucket reuse: got %#x, want %#x", reused, first)
+		}
+		got := k.read(reused, 16)
+		for i, b := range got {
+			if b != 0 {
+				t.Fatalf("byte %d of mallocZero(8) block = %#x, want 0 (full: % x)", i, b, got)
+			}
+		}
+	})
+}
+
+func TestKextCopyClientEntitlementTypes(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	const base = kextImageBase + 0x31000
+	k.mapZero(base, pageSize, protAll)
+
+	type fakeObj struct {
+		kind  string
+		bval  bool
+		nval  uint64
+		sval  string
+		dval  []byte
+		elems []uint64
+		dict  map[string]uint64
+	}
+	objs := map[uint64]*fakeObj{}
+	nextObj := uint64(0x9000_0000_1000)
+	mkObj := func(o *fakeObj) uint64 {
+		id := nextObj
+		nextObj += 0x10
+		objs[id] = o
+		return id
+	}
+
+	off := uint64(0)
+	reg := func(sym string, h kextKPIHandler) uint64 {
+		addr := base + off
+		off += 4
+		k.registerSymbol(sym, addr)
+		k.patchAddr(addr, sym, h)
+		return addr
+	}
+
+	fnCopyEnt := reg("__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", kpiCopyClientEntitlement)
+	reg("__ZN9OSBoolean11withBooleanEb", func(k *kextHost) {
+		k.setX(0, mkObj(&fakeObj{kind: "bool", bval: k.x(0) != 0}))
+	})
+	reg("__ZN8OSNumber10withNumberEyj", func(k *kextHost) {
+		k.setX(0, mkObj(&fakeObj{kind: "num", nval: k.x(0)}))
+	})
+	reg("__ZN8OSString11withCStringEPKc", func(k *kextHost) {
+		k.setX(0, mkObj(&fakeObj{kind: "str", sval: k.cstr(k.x(0))}))
+	})
+	reg("__ZN6OSData9withBytesEPKvj", func(k *kextHost) {
+		var b []byte
+		if n := k.x(1); n > 0 {
+			b = k.read(k.x(0), n)
+		}
+		k.setX(0, mkObj(&fakeObj{kind: "data", dval: b}))
+	})
+	reg("__ZN7OSArray12withCapacityEj", func(k *kextHost) {
+		k.setX(0, mkObj(&fakeObj{kind: "array"}))
+	})
+	reg("__ZN7OSArray9setObjectEPK15OSMetaClassBase", func(k *kextHost) {
+		o := objs[k.x(0)]
+		o.elems = append(o.elems, k.x(1))
+		k.setX(0, 1)
+	})
+	reg("__ZN12OSDictionary12withCapacityEj", func(k *kextHost) {
+		k.setX(0, mkObj(&fakeObj{kind: "dict", dict: map[string]uint64{}}))
+	})
+	reg("__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase", func(k *kextHost) {
+		o := objs[k.x(0)]
+		o.dict[k.cstr(k.x(1))] = k.x(2)
+		k.setX(0, 1)
+	})
+	reg("__ZNK8OSObject7releaseEv", func(k *kextHost) { k.setX(0, 0) })
+
+	// XML-only entitlements (no DER blob), covering bool, signed/unsigned int, string, data, array, dict.
+	p.entitlements = `<plist version="1.0"><dict>
+		<key>com.apple.private.iosurfaceinfo</key><true/>
+		<key>flag.false</key><false/>
+		<key>num.neg</key><integer>-42</integer>
+		<key>num.u64</key><integer>18446744073709551615</integer>
+		<key>str.key</key><string>hello</string>
+		<key>data.key</key><data>AQID</data>
+		<key>arr.key</key><array><string>a</string><integer>7</integer></array>
+		<key>dict.key</key><dict><key>nested</key><true/></dict>
+	</dict></plist>`
+
+	onMain(func() {
+		task := k.taskFor(p)
+		lookup := func(name string) *fakeObj {
+			cs := k.allocCString(name)
+			defer k.free(cs)
+			ptr := k.call(fnCopyEnt, task, cs)
+			if ptr == 0 {
+				return nil
+			}
+			return objs[ptr]
+		}
+
+		if got := lookup("com.apple.private.iosurfaceinfo"); got == nil || got.kind != "bool" || !got.bval {
+			t.Fatalf("iosurfaceinfo = %+v, want bool(true)", got)
+		}
+		if got := lookup("flag.false"); got == nil || got.kind != "bool" || got.bval {
+			t.Fatalf("flag.false = %+v, want bool(false)", got)
+		}
+		if got := lookup("num.neg"); got == nil || got.kind != "num" || int64(got.nval) != -42 {
+			t.Fatalf("num.neg = %+v, want -42", got)
+		}
+		if got := lookup("num.u64"); got == nil || got.kind != "num" || got.nval != ^uint64(0) {
+			t.Fatalf("num.u64 = %+v, want max uint64", got)
+		}
+		if got := lookup("str.key"); got == nil || got.kind != "str" || got.sval != "hello" {
+			t.Fatalf("str.key = %+v, want hello", got)
+		}
+		if got := lookup("data.key"); got == nil || got.kind != "data" || !bytes.Equal(got.dval, []byte{1, 2, 3}) {
+			t.Fatalf("data.key = %+v, want [1 2 3]", got)
+		}
+		if got := lookup("arr.key"); got == nil || got.kind != "array" || len(got.elems) != 2 || objs[got.elems[0]].sval != "a" || objs[got.elems[1]].nval != 7 {
+			t.Fatalf("arr.key = %+v, want [a, 7]", got)
+		}
+		if got := lookup("dict.key"); got == nil || got.kind != "dict" || objs[got.dict["nested"]] == nil || !objs[got.dict["nested"]].bval {
+			t.Fatalf("dict.key = %+v, want {nested: true}", got)
+		}
+		if got := lookup("missing.key"); got != nil {
+			t.Fatalf("missing.key = %+v, want nil", got)
+		}
+	})
+}
+
+func TestKextVarOutputOSSerialize(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	const base = kextImageBase + 0x32000
+	k.mapZero(base, pageSize, protAll)
+
+	// Set up minimal OSObject vtable with getMetaClass slot + synthetic OSSerialize object.
+	const (
+		vtBase   = base + 0x200
+		metaAddr = base + 0x400
+	)
+	payload := []byte("bplist00-test-payload")
+	var payloadAddr, serObj uint64
+	var released bool
+
+	off := uint64(0)
+	reg := func(sym string, h kextKPIHandler) uint64 {
+		addr := base + off
+		off += 4
+		k.registerSymbol(sym, addr)
+		k.patchAddr(addr, sym, h)
+		return addr
+	}
+
+	fnGetMeta := reg("__ZNK8OSObject12getMetaClassEv", func(k *kextHost) { k.setX(0, metaAddr) })
+	k.registerSymbol("__ZTV8OSObject", vtBase)
+	k.write(vtBase+0x10, le64(fnGetMeta))
+	k.metaByAddr = map[uint64]*kextMetaClass{metaAddr: {name: "OSSerialize", metaAddr: metaAddr}}
+	k.iosurfaceClients = map[uint64]bool{}
+
+	reg("__ZNK11OSSerialize9getLengthEv", func(k *kextHost) {
+		if k.x(0) == serObj {
+			k.setX(0, uint64(len(payload)))
+			return
+		}
+		k.setX(0, 0)
+	})
+	reg("__ZNK11OSSerialize4textEv", func(k *kextHost) {
+		if k.x(0) == serObj {
+			k.setX(0, payloadAddr)
+			return
+		}
+		k.setX(0, 0)
+	})
+	reg("__ZNK8OSObject7releaseEv", func(k *kextHost) {
+		if k.x(0) == serObj {
+			released = true
+		}
+		k.setX(0, 0)
+	})
+	reg("__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque", func(k *kextHost) {
+		argsAddr := k.x(2)
+		varOutPtrAddr := k.u64(argsAddr + 0x78)
+		k.write(varOutPtrAddr, le64(serObj))
+		k.setX(0, 0)
+	})
+
+	onMain(func() {
+		payloadAddr = k.malloc(uint64(len(payload)))
+		k.write(payloadAddr, payload)
+		serObj = k.mallocZero(32)
+		k.write(serObj, le64(vtBase+0x10)) // vptr pointing to vtable slot 0
+
+		client := k.mallocZero(32)
+		k.iosurfaceClients[client] = true
+		res, varOut := k.callUserClientExt(p, client, Call{Selector: 30}, true)
+		if res.Code != 0 {
+			t.Fatalf("callUserClientExt code = %#x, want 0", res.Code)
+		}
+		if !bytes.Equal(varOut, payload) {
+			t.Fatalf("varOut = %q, want %q", varOut, payload)
+		}
+		if !released {
+			t.Fatal("expected OSSerialize varOutput object to be released")
 		}
 	})
 }

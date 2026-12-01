@@ -1261,8 +1261,8 @@ func (k *kextHost) malloc(size uint64) uint64 {
 
 func (k *kextHost) mallocZero(size uint64) uint64 {
 	addr := k.malloc(size)
-	if size > 0 {
-		k.write(addr, make([]byte, size))
+	if n := k.allocs[addr]; n > 0 {
+		k.write(addr, make([]byte, n))
 	}
 	return addr
 }

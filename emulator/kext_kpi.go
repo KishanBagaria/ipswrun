@@ -1114,7 +1114,9 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 	var varBytes []byte
 	if varOutPtrAddr != 0 {
 		if varObj := k.u64(varOutPtrAddr); varObj != 0 {
-			if md := k.memDescs[varObj]; md != nil {
+			switch {
+			case k.memDescs[varObj] != nil:
+				md := k.memDescs[varObj]
 				if md.shared != nil && md.size > 0 {
 					dataLen := uint64(len(md.shared.data))
 					if md.subOffset <= dataLen && md.size <= dataLen-md.subOffset {
@@ -1123,11 +1125,20 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 				} else if md.kextAddr != 0 && md.size > 0 {
 					varBytes = k.read(md.kextAddr, md.size)
 				}
-			} else if getBytes, getLen := k.symByName["__ZNK6OSData14getBytesNoCopyEv"], k.symByName["__ZNK6OSData9getLengthEv"]; getBytes != 0 && getLen != 0 {
-				n := k.call(getLen, varObj)
-				if n > 0 {
-					if ptr := k.call(getBytes, varObj); ptr != 0 {
-						varBytes = k.read(ptr, n)
+			case k.objectClassName(varObj) == "OSSerialize":
+				if serText, serLen := k.symByName["__ZNK11OSSerialize4textEv"], k.symByName["__ZNK11OSSerialize9getLengthEv"]; serText != 0 && serLen != 0 {
+					if n := k.call(serLen, varObj); n > 0 {
+						if ptr := k.call(serText, varObj); ptr != 0 {
+							varBytes = k.read(ptr, n)
+						}
+					}
+				}
+			default:
+				if getBytes, getLen := k.symByName["__ZNK6OSData14getBytesNoCopyEv"], k.symByName["__ZNK6OSData9getLengthEv"]; getBytes != 0 && getLen != 0 {
+					if n := k.call(getLen, varObj); n > 0 {
+						if ptr := k.call(getBytes, varObj); ptr != 0 {
+							varBytes = k.read(ptr, n)
+						}
 					}
 				}
 			}
@@ -2606,8 +2617,12 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 					k.releaseOSObject(arr)
 					return 0
 				}
-				k.call(setFn, arr, e)
+				ok := k.call(setFn, arr, e)
 				k.releaseOSObject(e)
+				if ok == 0 {
+					k.releaseOSObject(arr)
+					return 0
+				}
 			}
 			return arr
 		}
@@ -2625,9 +2640,13 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 					return 0
 				}
 				ks := k.allocCString(entry.key)
-				k.call(setFn, dict, ks, e)
+				ok := k.call(setFn, dict, ks, e)
 				k.free(ks)
 				k.releaseOSObject(e)
+				if ok == 0 {
+					k.releaseOSObject(dict)
+					return 0
+				}
 			}
 			return dict
 		}

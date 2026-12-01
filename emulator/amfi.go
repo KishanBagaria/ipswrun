@@ -307,11 +307,14 @@ func parseXMLEntitlements(src string) (derDict, bool) {
 			if err := dec.DecodeElement(&s, &start); err != nil {
 				return nil, false
 			}
-			n, err := strconv.ParseInt(strings.TrimSpace(s), 0, 64)
-			if err != nil {
-				return nil, false
+			trimmed := strings.TrimSpace(s)
+			if n, err := strconv.ParseInt(trimmed, 0, 64); err == nil {
+				return n, true
 			}
-			return n, true
+			if u, err := strconv.ParseUint(trimmed, 0, 64); err == nil {
+				return u, true
+			}
+			return nil, false
 		case "data":
 			var s string
 			if err := dec.DecodeElement(&s, &start); err != nil {
