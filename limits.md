@@ -1,6 +1,6 @@
 # Limits
 
-What ipswrun cannot run or do yet, beyond the short list in the [readme](readme.md#what-does-not-work), ranked by how much real-world code each limit blocks. "Fixable" means a fix keeps to the project's rules: no guessed success for unimplemented calls, nothing keyed to one build, no kext emulation, and no replacing Apple's libraries.
+What ipswrun cannot run or do yet, beyond the short list in the [readme](readme.md#what-does-not-work), ranked by how much real-world code each limit blocks. "Fixable" means a fix keeps to the project's rules: no guessed success for unimplemented calls, nothing keyed to one build, and no replacing Apple's libraries, daemons, or kexts.
 
 The biggest gap is that nothing starts Apple's daemons unless asked, so most frameworks quietly lose the services they lean on.
 
@@ -371,12 +371,12 @@ What a sysctl is called and is (`{0, 1, ...}` and `{0, 4, ...}`) was measured on
 
 ## Out of reach under the current rules
 
-Each of these needs a kernel driver, so with no kext emulation they stay out. Offscreen work that is pure CPU should still run.
+Services backed by Apple's kernel extensions are no longer ruled out by policy: they require loading and running the real kexts from the release's kernelcache across an emulated KPI boundary rather than faking them. What stays out of reach are physical hardware peripherals without a software model (and releases with no arm64 code). Offscreen work that is pure CPU should still run.
 
-- **GUI.** AppKit's `NSApplication` needs WindowServer, and WindowServer needs the framebuffer, IOSurface and GPU drivers. UIKit needs SpringBoard and backboardd on top of that. CoreGraphics bitmap contexts and ImageIO should work. CoreText font discovery works on demand with `fontd` (macOS) and `fontservicesd` (iOS) ([tests/kernel/system/daemons.m](tests/kernel/system/daemons.m)).
-- **Metal and the GPU.** With no GPU driver, `MTLCreateSystemDefaultDevice` returns nil. CoreImage and CoreML fall back to CPU paths where they have them, and anything built on IOSurface fails.
-- **Keychain and data protection.** The data-protection keychain sits on AppleKeyStore. Only non-permanent, iOS-style keys work today, as the readme says.
-- **Sandbox, AMFI and TCC enforcement.** Nothing is checked, so sandbox profiles and privacy prompts can't be observed. tccd could run as a daemon, but most of what it guards leads to more drivers.
+- **GUI.** AppKit's `NSApplication` needs WindowServer, and WindowServer needs physical display/framebuffer and GPU hardware drivers. UIKit needs SpringBoard and backboardd on top of that. CoreGraphics bitmap contexts and ImageIO should work. CoreText font discovery works on demand with `fontd` (macOS) and `fontservicesd` (iOS) ([tests/kernel/system/daemons.m](tests/kernel/system/daemons.m)).
+- **Metal and the GPU.** Without a software model of the GPU hardware, `MTLCreateSystemDefaultDevice` returns nil. CoreImage and CoreML fall back to CPU paths where they have them. Software-backed drivers such as `IOSurface` require real kernelcache kext execution.
+- **Keychain and data protection.** The data-protection keychain sits on `AppleKeyStore` (and Secure Enclave hardware for hardware-backed keys), requiring real kernelcache kext execution where no hardware peripheral is needed. Only non-permanent, iOS-style keys work today, as the readme says.
+- **Sandbox, AMFI and TCC enforcement.** Nothing is checked today without running the release's `Sandbox` and `AMFI` kexts from the kernelcache, so sandbox profiles and privacy prompts can't be observed yet. `tccd` could run as a daemon, though parts of what it guards depend on further kexts or hardware.
 - **macOS before 11.** Those releases have no arm64 code.
 
 ## Suspicions not yet tested
