@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
@@ -37,21 +38,23 @@ const (
 	routineLookUpLegacy = 804 // the same question, as bootstrap_look_up asks it
 	routineCheckIn      = 805
 	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
-	routineOldCheckIn   = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
-	routineParent       = 203 // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)
-	routineRegister     = 204 // bootstrap_register: a process gives a port of its own a name
-	routineEventSet     = 400 // xpc_set_event: an event of a stream, set or taken away
-	routineManaged      = 845 // in no source; asked by otherbsd and smd as they start
-	routineNames        = 809 // in no source; asked with the labels of jobs
-	routineEventCopy    = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
-	routineEventStream  = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
-	routineEventPoll    = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
-	routineJobValue     = 301 // a process asking for one of the values launchd keeps about its job, by number
-	routineStarted      = 802 // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
-	routineUncork       = 803 // and then that launchd may start the services the process declares (_xpc_uncork_domain)
-	routineSession      = 824 // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
-	routineUserSessions = 904 // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
-	routineImages       = 800 // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
+	routineOldCheckIn        = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
+	routineSocketCheckIn     = 101 // launch_socket_service_check_in: legacy socket-service check-in (113 for non-jobs)
+	routineParent            = 203 // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)
+	routineRegister          = 204 // bootstrap_register: a process gives a port of its own a name
+	routineEventSet          = 400 // xpc_set_event: an event of a stream, set or taken away
+	routineManaged           = 845 // in no source; asked by otherbsd and smd as they start
+	routineNames             = 809 // in no source; asked with the labels of jobs
+	routineEventCopy         = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
+	routineEventStream       = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
+	routineEventPoll         = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
+	routineJobValue          = 301 // a process asking for one of the values launchd keeps about its job, by number
+	routineStarted           = 802 // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
+	routineUncork            = 803 // and then that launchd may start the services the process declares (_xpc_uncork_domain)
+	routineSession           = 824 // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
+	routineUserSessions      = 904 // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineServiceStatsUnreg = 906 // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
+	routineImages            = 800 // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 
 	// The values a process asks for.
 	jobManagerUID  = 3 // the user of the launchd domain the process is in
@@ -176,6 +179,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
+	case routine == routineSocketCheckIn && request.uint("type") == 6 && request.uint("handle") == 0 && !m.job(p) && p.plist == nil:
+		// launch_socket_service_check_in (routine 101, msg id 1073741925): a process launchd
+		// did not start has no job or sockets to check in and receives error 113 (0x71), as
+		// measured on macOS 27.2.1 (and verified in /sbin/launchd).
+		reply.set("error", int64(113))
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
 		// bootstrap_parent(bp, &parent): on macOS 27.2.1 walking bootstrap_parent terminates when
 		// the returned port equals the passed port (at the root domain). With one launchd domain
@@ -269,6 +277,19 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("enabled", true).set("foreground_uid", uint64(guestUID)).set("session_uid", session)
 		} else {
 			reply.set("error", int64(eNOTSUP))
+		}
+	case routine == routineServiceStatsUnreg:
+		// Service-stats monitor unregister (routine 906, msg id 1073742730, called by
+		// hangtracerd): requires com.apple.private.xpc.launchd.service-stats entitlement
+		// (144 if absent, measured on macOS 27.2.1); with the entitlement, missing monitor_id
+		// is EINVAL (22) and an unregistered monitor_id is ENOENT (2) (from /sbin/launchd;
+		// routine 905 registration is not implemented, so no monitor is registered).
+		if !strings.Contains(p.entitlements, "com.apple.private.xpc.launchd.service-stats") {
+			reply.set("error", int64(144))
+		} else if _, ok := request.values["monitor_id"].(string); !ok {
+			reply.set("error", int64(eINVAL))
+		} else {
+			reply.set("error", int64(eNOENT))
 		}
 	case !checkIn && routine != routineLookUp && routine != routineLookUpLegacy:
 		p.note("  to launchd, routine %d: %v", routine, request)
