@@ -572,6 +572,182 @@ func isSystemSession(v any) bool {
 	return false
 }
 
+// resolvePlist evaluates launchd's #IfFeatureFlagEnabled and #IfFeatureFlagDisabled conditional
+// dictionaries recursively using enabled("Domain/Feature"). A branch without #Then/#Else resolves
+// to nil (key omitted).
+func resolvePlist(v any, enabled func(string) bool) any {
+	switch x := v.(type) {
+	case map[string]any:
+		if flag, ok := x["#IfFeatureFlagEnabled"].(string); ok {
+			if enabled(flag) {
+				return resolvePlist(x["#Then"], enabled)
+			}
+			return resolvePlist(x["#Else"], enabled)
+		}
+		if flag, ok := x["#IfFeatureFlagDisabled"].(string); ok {
+			if !enabled(flag) {
+				return resolvePlist(x["#Then"], enabled)
+			}
+			return resolvePlist(x["#Else"], enabled)
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if r := resolvePlist(val, enabled); r != nil {
+				out[k] = r
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, elem := range x {
+			if r := resolvePlist(elem, enabled); r != nil {
+				out = append(out, r)
+			}
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// parseLaunchdJob decodes one launchd job dictionary after evaluating feature-flag conditionals.
+func parseLaunchdJob(raw map[string]any, agent bool, enabled func(string) bool) *launchdJob {
+	m, ok := resolvePlist(raw, enabled).(map[string]any)
+	if !ok {
+		return nil
+	}
+	if disabled, _ := m["Disabled"].(bool); disabled {
+		return nil
+	}
+	job := &launchdJob{agent: agent}
+	job.Label, _ = m["Label"].(string)
+	job.Program, _ = m["Program"].(string)
+	if args, ok := m["ProgramArguments"].([]any); ok {
+		for _, a := range args {
+			if s, ok := a.(string); ok {
+				job.ProgramArguments = append(job.ProgramArguments, s)
+			}
+		}
+	}
+	if ms, ok := m["MachServices"].(map[string]any); ok {
+		job.MachServices = ms
+	}
+	if ev, ok := m["EnvironmentVariables"].(map[string]any); ok {
+		job.EnvironmentVariables = make(map[string]string, len(ev))
+		for k, v := range ev {
+			if s, ok := v.(string); ok {
+				job.EnvironmentVariables[k] = s
+			}
+		}
+	}
+	job.UserName, _ = m["UserName"].(string)
+	job.LimitLoadToSessionType = m["LimitLoadToSessionType"]
+	job.EnableTransactions, _ = m["EnableTransactions"].(bool)
+	job.KeepAlive = m["KeepAlive"]
+	if socks, ok := m["Sockets"].(map[string]any); ok {
+		job.Sockets = socks
+	}
+	return job
+}
+
+// parseLaunchdBundle splits a /System/Library/xpc/launchd.plist LaunchDaemons dictionary into
+// daemon (/System/Library/LaunchDaemons/) and agent (*/LaunchAgents/) maps, ignoring watch/angel
+// sub-collections.
+func parseLaunchdBundle(ld map[string]any, enabled func(string) bool) (daemons, agents map[string]*launchdJob) {
+	daemons, agents = map[string]*launchdJob{}, map[string]*launchdJob{}
+	for _, k := range slices.Sorted(maps.Keys(ld)) {
+		raw, ok := ld[k].(map[string]any)
+		if !ok {
+			continue
+		}
+		var target map[string]*launchdJob
+		var agent bool
+		switch {
+		case strings.HasPrefix(k, "/System/Library/LaunchDaemons/"):
+			target, agent = daemons, false
+		case strings.Contains(k, "/LaunchAgents/"):
+			target, agent = agents, true
+		default:
+			continue
+		}
+		job := parseLaunchdJob(raw, agent, enabled)
+		if job == nil {
+			continue
+		}
+		for service, v := range job.MachServices {
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+			if target[service] == nil {
+				target[service] = job
+			}
+		}
+	}
+	return daemons, agents
+}
+
+// featureFlags reads /System/Library/FeatureFlags/Domain/<Domain>.plist (falling back to
+// /System/Library/FeatureFlags/Global.plist) from image on demand to evaluate launchd plist
+// feature-flag conditionals.
+func featureFlags(image *rangefs.Image) func(string) bool {
+	domains := map[string]map[string]bool{}
+	var global map[string]map[string]bool
+	globalLoaded := false
+	parseDomain := func(m map[string]any) map[string]bool {
+		out := map[string]bool{}
+		for feat, v := range m {
+			if fm, ok := v.(map[string]any); ok {
+				if en, ok := fm["Enabled"].(bool); ok {
+					out[feat] = en
+				}
+			}
+		}
+		return out
+	}
+	return func(spec string) bool {
+		domain, feat, ok := strings.Cut(spec, "/")
+		if !ok {
+			return false
+		}
+		if d, loaded := domains[domain]; loaded {
+			if v, has := d[feat]; has {
+				return v
+			}
+		} else {
+			d = map[string]bool{}
+			if f, err := image.Open(rangefs.FileSystem, "/System/Library/FeatureFlags/Domain/"+domain+".plist"); err == nil && f != nil {
+				if data, err := f.ReadAll(); err == nil {
+					var m map[string]any
+					if _, err := plist.Unmarshal(data, &m); err == nil {
+						d = parseDomain(m)
+					}
+				}
+			}
+			domains[domain] = d
+			if v, has := d[feat]; has {
+				return v
+			}
+		}
+		if !globalLoaded {
+			globalLoaded = true
+			global = map[string]map[string]bool{}
+			if f, err := image.Open(rangefs.FileSystem, "/System/Library/FeatureFlags/Global.plist"); err == nil && f != nil {
+				if data, err := f.ReadAll(); err == nil {
+					var m map[string]any
+					if _, err := plist.Unmarshal(data, &m); err == nil {
+						for dom, v := range m {
+							if dm, ok := v.(map[string]any); ok {
+								global[dom] = parseDomain(dm)
+							}
+						}
+					}
+				}
+			}
+		}
+		return global[domain][feat]
+	}
+}
+
 // launcher finds the build's provider of a Mach service among its launchd plists, which are read
 // once, when the first service is asked for: the daemons, which run as root or as the user their
 // plist names, and the agents, which run as the guests' user. A daemon of a user the build's
@@ -579,6 +755,21 @@ func isSystemSession(v any) bool {
 func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string) func(string, bool) (*Guest, error) {
 	var daemons, agents map[string]*launchdJob
 	users := map[string]Owner{}
+	enabled := featureFlags(image)
+	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) {
+		job := parseLaunchdJob(raw, agent, enabled)
+		if job == nil {
+			return
+		}
+		for service, v := range job.MachServices {
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+			if jobs[service] == nil { // the first by name, for a run to repeat
+				jobs[service] = job
+			}
+		}
+	}
 	read := func(dir string, agent bool) (map[string]*launchdJob, error) {
 		jobs := map[string]*launchdJob{}
 		names, err := image.ReadDir(rangefs.FileSystem, dir)
@@ -594,26 +785,48 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			if err != nil {
 				return nil, err
 			}
-			job := &launchdJob{agent: agent}
-			if _, err := plist.Unmarshal(data, job); err != nil || job.Disabled {
+			var raw map[string]any
+			if _, err := plist.Unmarshal(data, &raw); err != nil {
 				continue
 			}
-			for service := range job.MachServices {
-				if jobs[service] == nil { // the first by name, for a run to repeat
-					jobs[service] = job
-				}
-			}
+			addJob(jobs, raw, agent)
 		}
 		return jobs, nil
+	}
+	readBundle := func() (map[string]*launchdJob, map[string]*launchdJob, bool, error) {
+		f, err := image.Open(rangefs.FileSystem, "/System/Library/xpc/launchd.plist")
+		if err != nil || f == nil {
+			return nil, nil, false, err
+		}
+		data, err := f.ReadAll()
+		if err != nil {
+			return nil, nil, false, err
+		}
+		var root map[string]any
+		if _, err := plist.Unmarshal(data, &root); err != nil {
+			return nil, nil, false, nil
+		}
+		ld, ok := root["LaunchDaemons"].(map[string]any)
+		if !ok {
+			return nil, nil, false, nil
+		}
+		d, a := parseLaunchdBundle(ld, enabled)
+		return d, a, true, nil
 	}
 	return func(service string, system bool) (*Guest, error) {
 		if daemons == nil {
 			var err error
-			if daemons, err = read("/System/Library/LaunchDaemons", false); err != nil {
+			var bundled bool
+			if daemons, agents, bundled, err = readBundle(); err != nil {
 				return nil, err
 			}
-			if agents, err = read("/System/Library/LaunchAgents", true); err != nil {
-				return nil, err
+			if !bundled {
+				if daemons, err = read("/System/Library/LaunchDaemons", false); err != nil {
+					return nil, err
+				}
+				if agents, err = read("/System/Library/LaunchAgents", true); err != nil {
+					return nil, err
+				}
 			}
 			if f, err := image.Open(rangefs.FileSystem, "/private/etc/passwd"); err == nil && f != nil {
 				data, err := f.ReadAll()
