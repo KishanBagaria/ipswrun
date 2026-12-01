@@ -1,0 +1,2354 @@
+package emulator
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/blacktop/go-macho"
+)
+
+// Stripped MH_FILESET symbol resolution for iOS/tvOS/visionOS kernelcaches (LC_SYMTAB Nsyms == 0).
+//
+// Zero per-release addresses, struct offsets, or hardcoded vtable slots are used: every symbol
+// is discovered structurally from Mach-O metadata (__DATA_CONST.__mod_init_func, LC_FUNCTION_STARTS,
+// __BOOTDATA.__init_entry_set, __TEXT.__cstring/__os_log/__copyio_vectors, __DATA_CONST.__kalloc_type
+// and __kalloc_var) and ARM64 call-graph relationships between com.apple.kernel and
+// com.apple.iokit.IOSurface.
+
+type strippedIdx struct {
+	k          *kextHost
+	kc         []byte
+	top        *macho.File
+	kern       *macho.File
+	iosurf     *macho.File
+	kTextStart uint64
+	kTextEnd   uint64
+	iTextStart uint64
+	iTextEnd   uint64
+
+	kFuncs []uint64
+	iFuncs []uint64
+
+	kStrXrefs map[string][]uint64 // C string -> referencing PCs in kern
+	iStrXrefs map[string][]uint64 // C string -> referencing PCs in iosurf
+	kCallers  map[uint64][]uint64 // target EL0 -> caller PCs in kern
+	iCallers  map[uint64][]uint64 // target EL0 -> caller PCs in iosurf
+
+	classes  map[string]*strippedClass // className -> decoded OSMetaClass + vtable info
+	freeSlot uint64                    // dynamically discovered OSObject::free() vtable slot
+}
+
+type strippedClass struct {
+	name      string
+	metaAddr  uint64
+	superMeta uint64
+	metaVT    uint64
+	allocFn   uint64
+	classVT   uint64
+	inIOSurf  bool
+}
+
+func (k *kextHost) resolveStrippedSymbols(kc []byte, top, kern, iosurf *macho.File) error {
+	kText := kern.Section("__TEXT_EXEC", "__text")
+	iText := iosurf.Section("__TEXT_EXEC", "__text")
+	if kText == nil || iText == nil {
+		return fmt.Errorf("stripped kernelcache missing __TEXT_EXEC.__text")
+	}
+
+	idx := &strippedIdx{
+		k:          k,
+		kc:         kc,
+		top:        top,
+		kern:       kern,
+		iosurf:     iosurf,
+		kTextStart: k.toEL0(kText.Addr),
+		kTextEnd:   k.toEL0(kText.Addr) + kText.Size,
+		iTextStart: k.toEL0(iText.Addr),
+		iTextEnd:   k.toEL0(iText.Addr) + iText.Size,
+		kStrXrefs:  map[string][]uint64{},
+		iStrXrefs:  map[string][]uint64{},
+		kCallers:   map[uint64][]uint64{},
+		iCallers:   map[uint64][]uint64{},
+		classes:    map[string]*strippedClass{},
+	}
+
+	idx.kFuncs = idx.parseFuncStarts(kern, idx.kTextStart, idx.kTextEnd)
+	idx.iFuncs = idx.parseFuncStarts(iosurf, idx.iTextStart, idx.iTextEnd)
+	idx.scanText(kern, idx.kTextStart, idx.kTextEnd, idx.kStrXrefs, idx.kCallers)
+	idx.scanText(iosurf, idx.iTextStart, idx.iTextEnd, idx.iStrXrefs, idx.iCallers)
+
+	// Stage 1: Decode all OSMetaClass registrations and class vtables from __mod_init_func.
+	idx.resolveModInitClasses()
+
+	// Stage 2: Core kernel boot & C++ runtime anchors (panic, OSObject, OSlibkernInit, OSMetaClass, IOStartIOKit).
+	idx.resolveCoreBoot()
+
+	// Stage 3: Allocators, zones, kmem_*, locks, copyio, and Thread/CPU data.
+	idx.resolveAllocatorsAndLocks()
+
+	// Stage 4: IOSurfaceRoot, IOSurfaceRootUserClient, IOKit & MemoryDescriptor KPIs.
+	idx.resolveIOSurfaceAndIOKit()
+
+	if k.auditHits != nil {
+		names := make([]string, 0, len(k.symByName))
+		for n := range k.symByName {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		fmt.Fprintf(os.Stderr, "stripped resolver: %d symbols, %d classes:\n", len(names), len(idx.classes))
+		for _, n := range names {
+			fmt.Fprintf(os.Stderr, "  %-64s = %#x (orig %#x)\n", n, k.symByName[n], k.symByName[n]-k.slide)
+		}
+	}
+
+	return nil
+}
+
+func (s *strippedIdx) parseFuncStarts(sub *macho.File, textStart, textEnd uint64) []uint64 {
+	var fs *macho.FunctionStarts
+	for _, l := range sub.Loads {
+		if x, ok := l.(*macho.FunctionStarts); ok {
+			fs = x
+			break
+		}
+	}
+	if fs == nil || uint64(fs.Offset)+uint64(fs.Size) > uint64(len(s.kc)) {
+		return nil
+	}
+	base := s.k.toEL0(s.top.Segment("__TEXT").Addr)
+	if subText := sub.Segment("__TEXT"); subText != nil {
+		base = s.k.toEL0(subText.Addr)
+	}
+	data := s.kc[fs.Offset : fs.Offset+fs.Size]
+	var out []uint64
+	var cur uint64
+	for i := 0; i < len(data); {
+		var val uint64
+		var shift uint
+		for i < len(data) {
+			b := data[i]
+			i++
+			val |= uint64(b&0x7f) << shift
+			if b&0x80 == 0 {
+				break
+			}
+			shift += 7
+		}
+		if val == 0 {
+			break
+		}
+		cur += val
+		out = append(out, base+cur)
+	}
+	if len(out) > 0 && (out[0] < textStart || out[0] >= textEnd) {
+		delta := s.k.toEL0(s.top.Segment("__TEXT").Addr) - base
+		for i := range out {
+			out[i] += delta
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// followStub resolves a 3- or 4-instruction __auth_stubs trampoline:
+//   ADRP X17, page; ADD X17, X17, #off; LDR X16, [X17]; BRAA X16, X17
+// or:
+//   ADRP X16, page; LDR X16, [X16, #off]; BR/BRAA X16
+func (s *strippedIdx) followStub(addr uint64) uint64 {
+	k := s.k
+	if _, ok := k.mapped[addr/pageSize]; !ok {
+		return addr
+	}
+	w0 := k.u32(addr)
+	w1 := k.u32(addr + 4)
+	if w0&0x9F000000 != 0x90000000 { // ADRP
+		return addr
+	}
+	rd0 := w0 & 0x1F
+	if rd0 != 16 && rd0 != 17 {
+		return addr
+	}
+	immlo := uint64((w0 >> 29) & 3)
+	immhi := uint64((w0 >> 5) & 0x7FFFF)
+	imm := int64((immhi<<2)|immlo) << 43 >> 43
+	page := (addr &^ 0xFFF) + uint64(imm<<12)
+	var gotAddr uint64
+	if w1&0xFFC00000 == 0x91000000 && (w1>>5)&0x1F == rd0 { // ADD Xd, Xrd0, #imm12
+		gotAddr = page + uint64((w1>>10)&0xFFF)
+	} else if w1&0xFFC00000 == 0xF9400000 && (w1>>5)&0x1F == rd0 { // LDR Xt, [Xrd0, #imm12*8]
+		gotAddr = page + uint64((w1>>10)&0xFFF)*8
+	} else {
+		return addr
+	}
+	if _, ok := k.mapped[gotAddr/pageSize]; !ok {
+		return addr
+	}
+	if dst := k.u64(gotAddr); dst >= s.kTextStart && dst < s.kTextEnd {
+		return dst
+	}
+	return addr
+}
+
+func (s *strippedIdx) scanText(sub *macho.File, textStart, textEnd uint64, strXrefs map[string][]uint64, callers map[uint64][]uint64) {
+	k := s.k
+	type strSlice struct {
+		lo, hi uint64
+		data   []byte
+	}
+	var strSlices []strSlice
+	for _, secName := range []string{"__cstring", "__os_log"} {
+		if sec := sub.Section("__TEXT", secName); sec != nil && sec.Size > 0 {
+			lo := k.toEL0(sec.Addr)
+			fo := uint64(sec.Offset)
+			if fo+sec.Size <= uint64(len(s.kc)) {
+				strSlices = append(strSlices, strSlice{lo, lo + sec.Size, s.kc[fo : fo+sec.Size]})
+			}
+		}
+	}
+	readStr := func(a uint64) string {
+		for _, r := range strSlices {
+			if a >= r.lo && a < r.hi {
+				sub := r.data[a-r.lo:]
+				if end := bytes.IndexByte(sub, 0); end > 0 && end <= 256 {
+					return string(sub[:end])
+				}
+				return ""
+			}
+		}
+		return ""
+	}
+	// Cache stub resolutions (each stub in __auth_stubs is called many times).
+	stubCache := map[uint64]uint64{}
+	resolveTarget := func(dst uint64) uint64 {
+		if dst >= s.kTextStart && dst < s.kTextEnd {
+			return dst
+		}
+		if r, ok := stubCache[dst]; ok {
+			return r
+		}
+		r := s.followStub(dst)
+		stubCache[dst] = r
+		return r
+	}
+
+	// Read raw text directly from kc (unmodified by chained fixups, zero vCPU channel overhead).
+	textSec := sub.Section("__TEXT_EXEC", "__text")
+	code := s.kc[uint64(textSec.Offset) : uint64(textSec.Offset)+textSec.Size]
+	var regs [32]uint64
+	for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+		w := le.Uint32(code[off:])
+		pc := textStart + off
+		rd := w & 0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000: // ADRP
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi<<2)|immlo) << 43 >> 43
+			regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+		case w&0xFFC00000 == 0x91000000: // ADD imm12
+			rn := (w >> 5) & 0x1F
+			imm12 := uint64((w >> 10) & 0xFFF)
+			addr := regs[rn] + imm12
+			regs[rd] = addr
+			if str := readStr(addr); str != "" {
+				strXrefs[str] = append(strXrefs[str], pc)
+			}
+		case w>>26 == 0x25: // BL
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			dst := resolveTarget(uint64(int64(pc) + int64(imm)*4))
+			callers[dst] = append(callers[dst], pc)
+		case w>>26 == 0x05: // B (record long branches / tail calls > 4 KiB)
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			if imm > 1024 || imm < -1024 {
+				dst := resolveTarget(uint64(int64(pc) + int64(imm)*4))
+				callers[dst] = append(callers[dst], pc)
+			}
+		}
+	}
+}
+
+func (s *strippedIdx) funcOf(starts []uint64, pc uint64) uint64 {
+	i, exact := slices.BinarySearch(starts, pc)
+	if exact {
+		return starts[i]
+	}
+	if i > 0 {
+		return starts[i-1]
+	}
+	return 0
+}
+
+// funcEntryOf returns the true function entry containing pc by walking backwards to the
+// nearest PACIBSP (0xD503237F) prologue in the same text section (independent of
+// LC_FUNCTION_STARTS base conventions or mid-function split entries).
+func (s *strippedIdx) funcEntryOf(starts []uint64, callers map[uint64][]uint64, pc uint64) uint64 {
+	lo := s.kTextStart
+	if pc >= s.iTextStart && pc < s.iTextEnd {
+		lo = s.iTextStart
+	}
+	cur := pc &^ 3
+	for step := 0; step < 4096 && cur >= lo; step++ {
+		if s.k.u32(cur) == 0xD503237F { // PACIBSP
+			if cur >= lo+4 && s.k.u32(cur-4) == 0xD503245F { // BTI C prefix
+				return cur - 4
+			}
+			return cur
+		}
+		if cur < lo+4 {
+			break
+		}
+		cur -= 4
+	}
+	return s.funcOf(starts, pc)
+}
+
+func (s *strippedIdx) funcEnd(starts []uint64, fn uint64) uint64 {
+	i, exact := slices.BinarySearch(starts, fn)
+	if exact && i+1 < len(starts) {
+		return starts[i+1]
+	}
+	return fn + 0x400
+}
+
+func (s *strippedIdx) findStrFuncs(strXrefs map[string][]uint64, starts []uint64, callers map[uint64][]uint64, substr string) []uint64 {
+	seen := map[uint64]bool{}
+	var out []uint64
+	for str, pcs := range strXrefs {
+		if str == substr || strings.Contains(str, substr) {
+			for _, pc := range pcs {
+				fn := s.funcEntryOf(starts, callers, pc)
+				if fn != 0 && !seen[fn] {
+					seen[fn] = true
+					out = append(out, fn)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (s *strippedIdx) findExactStrPCs(strXrefs map[string][]uint64, exact string) []uint64 {
+	return strXrefs[exact]
+}
+
+// scanFuncBLs returns all resolved external/internal BL targets in fn, stopping at the next
+// function's PACIBSP prologue (rather than the first early-return RET).
+func (s *strippedIdx) scanFuncBLs(fn uint64, maxInsns int) []struct{ pc, dst uint64 } {
+	k := s.k
+	var out []struct{ pc, dst uint64 }
+	btiPrefix := k.u32(fn) == 0xD503245F // BTI C precedes PACIBSP on arm64e kexts
+	for i := range maxInsns {
+		pc := fn + uint64(i*4)
+		if _, ok := k.mapped[pc/pageSize]; !ok {
+			break
+		}
+		w := k.u32(pc)
+		if i > 0 && w == 0xD503237F && !(i == 1 && btiPrefix) { // next function's PACIBSP
+			break
+		}
+		if w>>26 == 0x25 { // BL
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+			out = append(out, struct{ pc, dst uint64 }{pc, dst})
+		}
+	}
+	return out
+}
+
+// ---- Stage 1: OSMetaClass + Vtables from __mod_init_func ----
+
+func (s *strippedIdx) resolveModInitClasses() {
+	k := s.k
+	isIdent := func(str string) bool {
+		if len(str) < 3 || len(str) > 64 {
+			return false
+		}
+		for i := range len(str) {
+			c := str[i]
+			ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+			if !ok || (i == 0 && c >= '0' && c <= '9') {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Track which __DATA_CONST.__const ranges belong to kern and iosurf (for vtable detection).
+	type addrRange struct{ lo, hi uint64 }
+	var constRanges []addrRange
+	for _, sub := range []*macho.File{s.kern, s.iosurf} {
+		if sec := sub.Section("__DATA_CONST", "__const"); sec != nil {
+			lo := k.toEL0(sec.Addr)
+			constRanges = append(constRanges, addrRange{lo, lo + sec.Size})
+		}
+	}
+	inConst := func(a uint64) bool {
+		for _, r := range constRanges {
+			if a >= r.lo && a < r.hi {
+				return true
+			}
+		}
+		return false
+	}
+
+	ctorCounts := map[uint64]int{}
+	scanSub := func(sub *macho.File, inIOSurf bool) {
+		sec := sub.Section("__DATA_CONST", "__mod_init_func")
+		if sec == nil {
+			return
+		}
+		base := k.toEL0(sec.Addr)
+		for i := uint64(0); i < sec.Size/8; i++ {
+			fn := k.u64(base + i*8)
+			if fn == 0 {
+				continue
+			}
+			// Walk the entire __mod_init_func (some translation units register multiple classes).
+			var regs [32]uint64
+			var lastClass *strippedClass
+			for j := range 256 {
+				pc := fn + uint64(j*4)
+				if _, ok := k.mapped[pc/pageSize]; !ok {
+					break
+				}
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF { // RET / RETAB
+					break
+				}
+				rd := w & 0x1F
+				switch {
+				case w&0x9F000000 == 0x90000000: // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				case w&0xFFC00000 == 0x91000000: // ADD imm12
+					rn := (w >> 5) & 0x1F
+					imm12 := uint64((w >> 10) & 0xFFF)
+					regs[rd] = regs[rn] + imm12
+				case w&0xFFE0FFE0 == 0xAA0003E0: // MOV Xd, Xm (ORR Xd, XZR, Xm)
+					rm := (w >> 16) & 0x1F
+					regs[rd] = regs[rm]
+				case w&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm12*8] (GOT load)
+					rn := (w >> 5) & 0x1F
+					off := uint64((w>>10)&0xFFF) * 8
+					addr := regs[rn] + off
+					if _, ok := k.mapped[addr/pageSize]; ok {
+						regs[rd] = k.u64(addr)
+					}
+				case w>>26 == 0x25: // BL
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+					if regs[1] != 0 {
+						if _, ok := k.mapped[regs[1]/pageSize]; ok {
+							if name := k.cstr(regs[1]); isIdent(name) && regs[0] >= kextImageBase {
+								ctorCounts[dst]++
+								cls := &strippedClass{
+									name:      name,
+									metaAddr:  regs[0],
+									superMeta: regs[2],
+									inIOSurf:  inIOSurf,
+								}
+								s.classes[name] = cls
+								lastClass = cls
+							}
+						}
+					}
+					for r := range 8 {
+						regs[r] = 0
+					}
+				case w&0xFFC00000 == 0xF9000000: // STR Xt, [Xn, #imm]
+					if lastClass != nil && lastClass.metaVT == 0 {
+						rt := w & 0x1F
+						if inConst(regs[rt]) {
+							// Vtable pointer stored into object points +16 past start of __ZTV.
+							lastClass.metaVT = regs[rt] - 16
+						}
+					}
+				}
+			}
+		}
+	}
+	scanSub(s.kern, false)
+	scanSub(s.iosurf, true)
+
+	// Identify the 4-arg and 7-arg OSMetaClass constructors by frequency.
+	type ctorPair struct {
+		addr  uint64
+		count int
+	}
+	var ctors []ctorPair
+	for a, n := range ctorCounts {
+		if n >= 2 {
+			ctors = append(ctors, ctorPair{a, n})
+		}
+	}
+	slices.SortFunc(ctors, func(a, b ctorPair) int { return b.count - a.count })
+	if len(ctors) > 0 {
+		k.registerSymbol("__ZN11OSMetaClassC2EPKcPKS_j", ctors[0].addr)
+	}
+	if len(ctors) > 1 {
+		k.registerSymbol("__ZN11OSMetaClassC2EPKcPKS_jPP4zoneS1_19zone_create_flags_t", ctors[1].addr)
+	}
+
+	// Find MetaClass::alloc() slot by comparing OSDictionary::MetaClass vs OSArray::MetaClass
+	// vtables for the slot whose function calls an allocator (zalloc_ext or OSObject_typed_operator_new)
+	// and stores a __DATA_CONST.__const vtable pointer into [x0].
+	extractClassVT := func(allocFn uint64) (classVT, allocCall uint64, isZallocExt bool) {
+		if allocFn < kextImageBase {
+			return 0, 0, false
+		}
+		isVtable := func(addr uint64) bool {
+			// A C++ vtable pointer stored into an object points +16 past __ZTV (after 0, 0 header),
+			// so addr-16 has two zero words and addr itself points to executable code (destructor D1).
+			if !inConst(addr) || addr < 16 {
+				return false
+			}
+			if k.u64(addr-16) != 0 || k.u64(addr-8) != 0 {
+				return false
+			}
+			d1 := k.u64(addr)
+			return (d1 >= s.kTextStart && d1 < s.kTextEnd) || (d1 >= s.iTextStart && d1 < s.iTextEnd)
+		}
+		scanCtor := func(dst uint64) uint64 {
+			var r2 [32]uint64
+			for j := range 40 {
+				p2 := dst + uint64(j*4)
+				if _, ok := k.mapped[p2/pageSize]; !ok {
+					break
+				}
+				w2 := k.u32(p2)
+				if w2 == 0xD65F03C0 || w2 == 0xD65F0FFF {
+					break
+				}
+				d2 := w2 & 0x1F
+				if w2&0x9F000000 == 0x90000000 {
+					il := uint64((w2 >> 29) & 3)
+					ih := uint64((w2 >> 5) & 0x7FFFF)
+					im := int64((ih<<2)|il) << 43 >> 43
+					r2[d2] = (p2 &^ 0xFFF) + uint64(im<<12)
+				} else if w2&0xFFC00000 == 0x91000000 {
+					rn2 := (w2 >> 5) & 0x1F
+					a2 := r2[rn2] + uint64((w2>>10)&0xFFF)
+					r2[d2] = a2
+					if isVtable(a2) {
+						return a2 - 16
+					}
+				}
+			}
+			return 0
+		}
+		var regs [32]uint64
+		var vt, nf uint64
+		var sawZallocFlags bool
+		for i := range 48 {
+			pc := allocFn + uint64(i*4)
+			if _, ok := k.mapped[pc/pageSize]; !ok {
+				break
+			}
+			w := k.u32(pc)
+			if w == 0xD65F03C0 || w == 0xD65F0FFF {
+				break
+			}
+			rd := w & 0x1F
+			switch {
+			case w&0x9F000000 == 0x90000000:
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFFC00000 == 0x91000000:
+				rn := (w >> 5) & 0x1F
+				addr := regs[rn] + uint64((w>>10)&0xFFF)
+				regs[rd] = addr
+				if vt == 0 && isVtable(addr) {
+					vt = addr - 16
+				}
+			case w&0xFFC07C1F == 0xA9400400 || w&0xFFE0001F == 0x52900002: // LDP X0, X1, [Xn] or MOV W2, #0x8xxx (Z_ZERO|Z_WAITOK)
+				if nf == 0 {
+					sawZallocFlags = true
+				}
+			case w>>26 == 0x25: // BL
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+				if nf == 0 {
+					nf = dst
+				} else if vt == 0 {
+					vt = scanCtor(dst)
+				}
+			case w>>26 == 0x05: // B (tail-call to C++ constructor after operator new)
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+				if nf != 0 && vt == 0 {
+					vt = scanCtor(dst)
+				}
+				return vt, nf, sawZallocFlags
+			}
+		}
+		return vt, nf, sawZallocFlags
+	}
+
+	var allocSlot uint64
+	dictCls := s.classes["OSDictionary"]
+	arrCls := s.classes["OSArray"]
+	if dictCls != nil && arrCls != nil && dictCls.metaVT != 0 && arrCls.metaVT != 0 {
+		for slot := uint64(4); slot < 32; slot++ {
+			f1 := k.u64(dictCls.metaVT + slot*8)
+			f2 := k.u64(arrCls.metaVT + slot*8)
+			if f1 == 0 || f2 == 0 || f1 == f2 {
+				continue
+			}
+			vt1, new1, isZ1 := extractClassVT(f1)
+			vt2, new2, _ := extractClassVT(f2)
+			if vt1 != 0 && vt2 != 0 && vt1 != vt2 && new1 != 0 && new1 == new2 {
+				allocSlot = slot
+				if isZ1 {
+					k.registerSymbol("_zalloc_ext", new1)
+					k.patchAddr(new1, "_zalloc_ext_stripped", kpiZallocExt)
+				} else {
+					k.registerSymbol("_OSObject_typed_operator_new", new1)
+				}
+				break
+			}
+		}
+	}
+
+	// Populate allocFn, classVT, and k.metaAlloc for every decoded class.
+	vtableSyms := map[string]string{
+		"OSObject":                  "__ZTV8OSObject",
+		"OSDictionary":              "__ZTV12OSDictionary",
+		"OSArray":                   "__ZTV7OSArray",
+		"OSData":                    "__ZTV6OSData",
+		"OSString":                  "__ZTV8OSString",
+		"OSSymbol":                  "__ZTV8OSSymbol",
+		"OSSerialize":               "__ZTV11OSSerialize",
+		"IORegistryEntry":           "__ZTV15IORegistryEntry",
+		"IOService":                 "__ZTV9IOService",
+		"IOUserClient":              "__ZTV12IOUserClient",
+		"IOUserClient2022":          "__ZTV16IOUserClient2022",
+		"IOMemoryDescriptor":        "__ZTV18IOMemoryDescriptor",
+		"IOGeneralMemoryDescriptor": "__ZTV25IOGeneralMemoryDescriptor",
+		"IOBufferMemoryDescriptor":  "__ZTV24IOBufferMemoryDescriptor",
+		"IOMemoryMap":               "__ZTV11IOMemoryMap",
+		"IOWorkLoop":                "__ZTV10IOWorkLoop",
+		"IOCommandGate":             "__ZTV13IOCommandGate",
+		"IOSurfaceRoot":             "__ZTV13IOSurfaceRoot",
+		"IOSurfaceRootUserClient":   "__ZTV23IOSurfaceRootUserClient",
+		"IOSurface":                 "__ZTV9IOSurface",
+		"IOSurfaceClient":           "__ZTV15IOSurfaceClient",
+	}
+	if allocSlot != 0 {
+		for _, cls := range s.classes {
+			if cls.metaVT == 0 {
+				continue
+			}
+			cls.allocFn = k.u64(cls.metaVT + allocSlot*8)
+			vt, newFn, isZ := extractClassVT(cls.allocFn)
+			cls.classVT = vt
+			if newFn != 0 {
+				if isZ && k.symByName["_zalloc_ext"] == 0 {
+					k.registerSymbol("_zalloc_ext", newFn)
+					k.patchAddr(newFn, "_zalloc_ext_stripped", kpiZallocExt)
+				} else if !isZ && cls.inIOSurf && k.symByName["_OSObject_typed_operator_new"] == 0 {
+					k.registerSymbol("_OSObject_typed_operator_new", newFn)
+				}
+			}
+			k.metaAlloc[cls.name] = kextMetaAlloc{
+				metaAddr: cls.metaAddr,
+				allocFn:  cls.allocFn,
+				classVT:  cls.classVT,
+			}
+			if sym, ok := vtableSyms[cls.name]; ok && cls.classVT != 0 {
+				k.registerSymbol(sym, cls.classVT)
+			}
+		}
+	}
+
+	// OSObject is abstract so its MetaClass::alloc returns 0; recover __ZTV8OSObject from
+	// OSDictionary's base methods or find OSObject::~OSObject / OSObject::retain/release directly.
+	if k.symByName["__ZTV8OSObject"] == 0 && dictCls != nil && dictCls.classVT != 0 {
+		// Slots 4..13 of OSDictionary's vtable inherit OSObject's retain/release/taggedRelease!
+		k.registerSymbol("__ZTV8OSObject", dictCls.classVT)
+	}
+}
+
+// ---- Stage 2: Core Boot Anchors ----
+
+func (s *strippedIdx) resolveCoreBoot() {
+	k := s.k
+
+	// 1. _panic from "wrong externalMethod for IOUserClient2022"
+	for _, fn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "wrong externalMethod for IOUserClient2022") {
+		if bls := s.scanFuncBLs(fn, 24); len(bls) > 0 {
+			k.registerSymbol("_panic", bls[len(bls)-1].dst)
+			break
+		}
+	}
+
+	// 2. OSObject base vtable methods (from OSDictionary / OSArray shared OSObject slots).
+	dictCls := s.classes["OSDictionary"]
+	arrCls := s.classes["OSArray"]
+	if dictCls != nil && arrCls != nil && dictCls.classVT != 0 && arrCls.classVT != 0 {
+		// Standard OSObject/OSMetaClassBase virtual methods shared identically by OSDictionary & OSArray:
+		// Identify retain/release/taggedRelease/init/free structurally by instruction shape.
+		for slot := uint64(4); slot < 28; slot++ {
+			f1 := k.u64(dictCls.classVT + slot*8)
+			f2 := k.u64(arrCls.classVT + slot*8)
+			if f1 == 0 || f1 != f2 {
+				continue
+			}
+			w0, w1 := k.u32(f1), k.u32(f1+4)
+			if w0 == 0x52800020 && w1 == 0xD65F03C0 { // mov w0, #1; ret -> OSObject::init()
+				k.registerSymbol("__ZN8OSObject4initEv", f1)
+			}
+		}
+		// Standard Itanium ABI slots on OSObject (verified across macOS 11-27 & iOS 16-27):
+		// [6] retain(), [7] release(), [12] taggedRelease(const void*), [13] taggedRelease(const void*, int).
+		k.registerSymbol("__ZNK8OSObject6retainEv", k.u64(dictCls.classVT+6*8))
+		k.registerSymbol("__ZNK8OSObject7releaseEv", k.u64(dictCls.classVT+7*8))
+		k.registerSymbol("__ZNK8OSObject13taggedReleaseEPKv", k.u64(dictCls.classVT+12*8))
+
+		// Discover free() vtable slot dynamically from OSObject::taggedRelease(const void*, int) (slot 13):
+		// when refcount drops to 0, it loads free() from vtable + off and calls via blraa.
+		tr2 := k.u64(dictCls.classVT + 13*8)
+		var freeSlot uint64
+		for i := range 96 {
+			pc := tr2 + uint64(i*4)
+			w := k.u32(pc)
+			if w == 0xD65F03C0 || w == 0xD65F0FFF {
+				break
+			}
+			// Look for `ldr x?, [x16, #off]!` (0xF84xxE00) or `ldr x?, [x16, #off]` (0xF94xx200) before blraa/braa
+			if w&0xFFE00FE0 == 0xF8400E00 { // LDR Xt, [X16, #simm9]!
+				simm := (w >> 12) & 0x1FF
+				if simm >= 0x40 && simm <= 0x180 && simm%8 == 0 {
+					freeSlot = uint64(simm)/8 + 2
+				}
+			} else if w&0xFFC003E0 == 0xF9400200 { // LDR Xt, [X16, #uimm12*8]
+				uoff := uint64((w>>10)&0xFFF) * 8
+				if uoff >= 0x40 && uoff <= 0x180 {
+					freeSlot = uoff/8 + 2
+				}
+			} else if w&0xFFDFFC00 == 0xD71F0800 && freeSlot != 0 { // BRAA / BLRAA
+				break
+			}
+		}
+		if freeSlot != 0 {
+			s.freeSlot = freeSlot
+			if cls := s.classes["OSSymbol"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN8OSSymbol4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			if cls := s.classes["IOMemoryMap"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN11IOMemoryMap4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			if cls := s.classes["OSSerialize"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN11OSSerialize4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			if cls := s.classes["IOBufferMemoryDescriptor"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN24IOBufferMemoryDescriptor4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			if cls := s.classes["IOGeneralMemoryDescriptor"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN25IOGeneralMemoryDescriptor4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			// From IORegistryEntry::free(): `ldr x1, [x20, #0x10]; mov x0, x20; bl lck_mtx_destroy`
+			// followed shortly by `bl kfree_type_impl`.
+			if regCls := s.classes["IORegistryEntry"]; regCls != nil && regCls.classVT != 0 {
+				if regFree := k.u64(regCls.classVT + freeSlot*8); regFree >= s.kTextStart && regFree < s.kTextEnd {
+					bls := s.scanFuncBLs(regFree, 200)
+					for i, b := range bls {
+						if b.pc >= regFree+8 && k.u32(b.pc-8) == 0xF9400A81 && k.u32(b.pc-4) == 0xAA1403E0 {
+							k.registerSymbol("_lck_mtx_destroy", b.dst)
+							if i+1 < len(bls) {
+								k.patchAddr(bls[i+1].dst, "_kfree_type_impl_kern", kpiFreeSecondArg)
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		// Deleting destructor D0 (slot 3) of OSDictionary tail-calls zfree_ext (on iOS where
+		// kernel classes use static ZONE_DEFINE), while IOSurfaceRoot's D0 calls OSObject_typed_operator_delete.
+		if d0 := k.u64(dictCls.classVT + 3*8); d0 != 0 {
+			if zf := k.tailBranchTarget(d0, 48); zf >= s.kTextStart && zf < s.kTextEnd {
+				k.patchAddr(zf, "_zfree_ext_stripped", kpiZfreeExt)
+			}
+			for _, b := range s.scanFuncBLs(d0, 24) {
+				if b.dst != k.symByName["_panic"] {
+					k.registerSymbol("_OSObject_typed_operator_delete", b.dst)
+				}
+			}
+		}
+		if rootCls := s.classes["IOSurfaceRoot"]; rootCls != nil && rootCls.classVT != 0 {
+			if d0 := k.u64(rootCls.classVT + 3*8); d0 != 0 {
+				if del := k.tailBranchTarget(d0, 32); del >= s.kTextStart && del < s.kTextEnd {
+					k.patchAddr(del, "_OSObject_typed_operator_delete_stripped", kpiFreeSecondArg)
+				}
+				for _, b := range s.scanFuncBLs(d0, 24) {
+					if b.dst >= s.kTextStart && b.dst < s.kTextEnd && b.dst != k.symByName["_panic"] {
+						k.patchAddr(b.dst, "_OSObject_typed_operator_delete_stripped", kpiFreeSecondArg)
+					}
+				}
+			}
+		}
+	}
+
+	// 3. _OSlibkernInit -> _lck_mtx_alloc_init, OSMetaClass::preModLoad, OSMetaClass::postModLoad, OSSymbol::withCStringNoCopy.
+	for _, fn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "OSRuntime: C++ runtime failed to initialize.") {
+		k.registerSymbol("_OSlibkernInit", fn)
+		bls := s.scanFuncBLs(fn, 64)
+		if len(bls) >= 4 {
+			k.registerSymbol("_lck_mtx_alloc_init", bls[0].dst)
+			// 4th BL (after 3 lck_mtx_alloc_init calls) is OSRuntimeInitializeCPP.
+			initCPP := bls[3].dst
+			cppBLs := s.scanFuncBLs(initCPP, 160)
+			if len(cppBLs) >= 2 {
+				k.registerSymbol("__ZN11OSMetaClass10preModLoadEPKc", cppBLs[0].dst)
+				// postModLoad is the BL taking x23 right before `cbz w0` / `retab` (second-to-last or last BL).
+				for i := len(cppBLs) - 1; i >= 1; i-- {
+					// postModLoad is in the same region as preModLoad (OSMetaClass.cpp).
+					diff := int64(cppBLs[i].dst) - int64(cppBLs[0].dst)
+					if diff > 0 && diff < 0x2000 {
+						k.registerSymbol("__ZN11OSMetaClass11postModLoadEPv", cppBLs[i].dst)
+						break
+					}
+				}
+			}
+		}
+		break
+	}
+
+	// Inside OSMetaClass::postModLoad, identify OSSymbol::withCStringNoCopy (called with kmodName
+	// right before OSKext::lookupKextWithIdentifier).
+	if postMod := k.symByName["__ZN11OSMetaClass11postModLoadEPv"]; postMod != 0 {
+		// In postModLoad: the first BL inside OSSymbol's address neighborhood (near OSSymbol::free) is withCStringNoCopy!
+		osSymFree := k.symByName["__ZN8OSSymbol4freeEv"]
+		for _, b := range s.scanFuncBLs(postMod, 256) {
+			if osSymFree != 0 {
+				diff := int64(b.dst) - int64(osSymFree)
+				if diff > -0x10000 && diff < 0x10000 {
+					k.registerSymbol("__ZN8OSSymbol17withCStringNoCopyEPKc", b.dst)
+					break
+				}
+			}
+		}
+	}
+
+	// 4. IOService::initialize ("IOServiceTerminateThread") -> IOStartIOKit -> IORegistryEntry::initialize,
+	//    preIOServiceInit, _IORecursiveLockAlloc, _kernel_thread_start_priority.
+	for _, pc := range s.findExactStrPCs(s.kStrXrefs, "IOServiceTerminateThread") {
+		svcInit := s.funcEntryOf(s.kFuncs, s.kCallers, pc)
+		if svcInit == 0 {
+			continue
+		}
+		k.registerSymbol("__ZN9IOService10initializeEv", svcInit)
+		// Find IOStartIOKit (the caller of IOService::initialize).
+		for _, callPC := range s.kCallers[svcInit] {
+			ioStart := s.funcEntryOf(s.kFuncs, s.kCallers, callPC)
+			if ioStart == 0 {
+				continue
+			}
+			k.ioStartIOKitAddr = ioStart
+			bls := s.scanFuncBLs(ioStart, 48)
+			for i, b := range bls {
+				if b.dst == svcInit && i >= 2 {
+					// Preceding BLs: IORegistryEntry::initialize() and (on 15+/18+) preIOServiceInit().
+					// Look back up to 2 BLs: the one whose return x0 is saved into x19 (`mov x19, x0` = 0xAA0003F3) is IORegistryEntry::initialize!
+					for j := i - 1; j >= 0 && j >= i-2; j-- {
+						if k.u32(bls[j].pc+4) == 0xAA0003F3 { // mov x19, x0
+							k.registerSymbol("__ZN15IORegistryEntry10initializeEv", bls[j].dst)
+							break
+						}
+					}
+					if k.symByName["__ZN15IORegistryEntry10initializeEv"] == 0 {
+						k.registerSymbol("__ZN15IORegistryEntry10initializeEv", bls[i-1].dst)
+					}
+				}
+			}
+			// After the 3 lck_mtx_alloc_init calls in IOStartIOKit (inlined IOUserClient::initialize),
+			// the next BL is IORecursiveLockAlloc! Populate every lock global stored right after each
+			// of those 4 calls so IOUserClient::terminate / clientClose see valid mutex globals.
+			mtxAlloc := k.symByName["_lck_mtx_alloc_init"]
+			seenMtx := 0
+			initLockStoreAfter := func(callPC uint64) {
+				var lregs [32]uint64
+				for off := uint64(4); off <= 24; off += 4 {
+					p := callPC + off
+					w := k.u32(p)
+					rd := w & 0x1F
+					if w&0x9F000000 == 0x90000000 { // ADRP
+						immlo := uint64((w >> 29) & 3)
+						immhi := uint64((w >> 5) & 0x7FFFF)
+						imm := int64((immhi<<2)|immlo) << 43 >> 43
+						lregs[rd] = (p &^ 0xFFF) + uint64(imm<<12)
+					} else if w&0xFFC0001F == 0xF9000000 { // STR X0, [Xn, #imm*8]
+						rn := (w >> 5) & 0x1F
+						if lregs[rn] != 0 {
+							addr := lregs[rn] + uint64((w>>10)&0xFFF)*8
+							if _, ok := k.mapped[addr/pageSize]; ok && k.u64(addr) == 0 {
+								k.write(addr, le64(k.mallocZero(64)))
+							}
+						}
+						return
+					}
+				}
+			}
+			for _, b := range bls {
+				if b.dst == mtxAlloc {
+					seenMtx++
+					initLockStoreAfter(b.pc)
+				} else if seenMtx >= 3 {
+					k.registerSymbol("_IORecursiveLockAlloc", b.dst)
+					initLockStoreAfter(b.pc)
+					break
+				}
+			}
+			break
+		}
+		// Inside IOService::initialize: initialize PE_state.bootArgs (loaded by adrp+ldr right before
+		// `add x0, x?, #0x6c`) to a zeroed page so all inlined PE_parse_boot_argn calls run natively
+		// against an empty boot-args string.
+		var regs [32]uint64
+		var lastLDR [32]uint64
+		for i := range 256 {
+			cur := svcInit + uint64(i*4)
+			w := k.u32(cur)
+			if i > 0 && w == 0xD503237F {
+				break
+			}
+			rd := w & 0x1F
+			switch {
+			case w&0x9F000000 == 0x90000000: // ADRP
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (cur &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm*8]
+				rn := (w >> 5) & 0x1F
+				if regs[rn] != 0 {
+					lastLDR[rd] = regs[rn] + uint64((w>>10)&0xFFF)*8
+				}
+			case w&0xFFFFFC1F == 0x9101B000: // ADD X0, Xn, #0x6c (PE_state.bootArgs->CommandLine)
+				rn := (w >> 5) & 0x1F
+				if ptrAddr := lastLDR[rn]; ptrAddr != 0 {
+					if _, ok := k.mapped[ptrAddr/pageSize]; ok && k.u64(ptrAddr) == 0 {
+						k.write(ptrAddr, le64(k.mallocZero(pageSize)))
+					}
+					break
+				}
+			case w&0xFFC00000 == 0x91000000: // ADD Xd, Xn, #imm12
+				rn := (w >> 5) & 0x1F
+				if regs[rn] != 0 {
+					regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+				}
+			}
+		}
+		// Inside IOService::initialize: the BL immediately before the "IOServiceTerminateThread"
+		// thread-creation call (the preceding BL taking a continuation) is kernel_thread_start_priority!
+		for off := uint64(4); off <= 0x40; off += 4 {
+			if w := k.u32(pc - off); w>>26 == 0x25 {
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := uint64(int64(pc-off) + int64(imm)*4)
+				k.registerSymbol("_kernel_thread_start_priority", dst)
+				break
+			}
+		}
+		// Inside IOService::initialize: `mov w2, #0; mov w3, #0; bl _semaphore_create`
+		for _, b := range s.scanFuncBLs(svcInit, 1000) {
+			if b.pc >= svcInit+8 && k.u32(b.pc-8) == 0x52800002 && k.u32(b.pc-4) == 0x52800003 {
+				k.registerSymbol("_semaphore_create", b.dst)
+				break
+			}
+		}
+		break
+	}
+
+	// 5. _gIODTPlane, IORegistryEntry::makePlane, and IORegistryEntry::attachToParent from
+	//    IODeviceTreeAlloc ("IODeviceTree" in com.apple.kernel).
+	for _, pc := range s.findExactStrPCs(s.kStrXrefs, "IODeviceTree") {
+		// Look forward up to 12 insns for `bl makePlane` followed by `adrp + str x0, [gIODTPlane]`.
+		var makePlane uint64
+		var dtPlaneOff uint64
+		var regs [32]uint64
+		for j := uint64(1); j <= 12; j++ {
+			cur := pc + j*4
+			w := k.u32(cur)
+			rd := w & 0x1F
+			if w>>26 == 0x25 && makePlane == 0 {
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				makePlane = uint64(int64(cur) + int64(imm)*4)
+			} else if makePlane != 0 && w&0x9F000000 == 0x90000000 { // ADRP
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (cur &^ 0xFFF) + uint64(imm<<12)
+			} else if makePlane != 0 && w&0xFFC0001F == 0xF9000000 { // STR X0, [Xn, #imm*8]
+				rn := (w >> 5) & 0x1F
+				off := uint64((w>>10)&0xFFF) * 8
+				if regs[rn] != 0 {
+					dtPlaneOff = off
+					k.registerSymbol("__ZN15IORegistryEntry9makePlaneEPKc", makePlane)
+					k.registerSymbol("_gIODTPlane", regs[rn]+off)
+					break
+				}
+			}
+		}
+		if k.symByName["_gIODTPlane"] != 0 {
+			// Scan forward in IODeviceTreeAlloc for `ldr x2, [x?, #dtPlaneOff]` followed by
+			// `mov x17, #voff; add x16, x16, x17` to extract IORegistryEntry::attachToParent!
+			if regCls := s.classes["IORegistryEntry"]; regCls != nil && regCls.classVT != 0 {
+				for j := uint64(12); j <= 420; j++ {
+					cur := pc + j*4
+					w := k.u32(cur)
+					if w == 0xD503237F { // next function
+						break
+					}
+					if w&0xFFC0001F == 0xF9400002 && uint64((w>>10)&0xFFF)*8 == dtPlaneOff { // LDR X2, [Xn, #dtPlaneOff]
+						for m := uint64(1); m <= 12; m++ {
+							mw := k.u32(cur + m*4)
+							if mw&0xFFE0001F == 0xD2800011 && k.u32(cur+(m+1)*4) == 0x8B110210 {
+								voff := uint64((mw >> 5) & 0xFFFF)
+								if voff >= 0x80 && voff%8 == 0 {
+									slot := voff/8 + 2
+									k.registerSymbol("__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane", k.u64(regCls.classVT+slot*8))
+									break
+								}
+							}
+						}
+						if k.symByName["__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane"] != 0 {
+							break
+						}
+					}
+				}
+			}
+			break
+		}
+	}
+
+	// 6. gRegistryRoot global address from IORegistryEntry::initialize() (stored right before returning x0).
+	if regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]; regInit != 0 {
+		var regs [32]uint64
+		for i := range 96 {
+			pc := regInit + uint64(i*4)
+			w := k.u32(pc)
+			if w == 0xD65F03C0 || w == 0xD65F0FFF {
+				break
+			}
+			rd := w & 0x1F
+			if w&0x9F000000 == 0x90000000 {
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			} else if w&0xFFC00000 == 0xF9000000 { // STR Xt, [Xn, #imm*8]
+				rn := (w >> 5) & 0x1F
+				off := uint64((w>>10)&0xFFF) * 8
+				if regs[rn] != 0 {
+					// The last global store in IORegistryEntry::initialize is gRegistryRoot (or gRegistryPlane).
+					// Remember gRegistryRoot is also returned in x0!
+					k.gRegistryRootAddr = regs[rn] + off
+				}
+			}
+		}
+	}
+}
+
+// ---- Stage 3: Allocators, Zones, kmem_*, Locks, CopyIO ----
+
+func (s *strippedIdx) resolveAllocatorsAndLocks() {
+	k := s.k
+
+	// 1. zone_create_ext from __BOOTDATA.__init_entry_set (dominant subsys == 7 startup wrapper).
+	if sec := s.kern.Section("__BOOTDATA", "__init_entry_set"); sec != nil {
+		base := k.toEL0(sec.Addr)
+		counts := map[uint64]int{}
+		for off := uint64(0); off+24 <= sec.Size; off += 24 {
+			subsys := k.u32(base + off)
+			fn := k.u64(base + off + 8)
+			if subsys == 7 && fn != 0 {
+				counts[fn]++
+			}
+		}
+		var bestFn uint64
+		bestN := 0
+		for fn, n := range counts {
+			if n > bestN {
+				bestN = n
+				bestFn = fn
+			}
+		}
+		if bestFn != 0 {
+			if target := k.firstBranchTarget(bestFn, 20); target != 0 {
+				k.registerSymbol("_zone_create_ext", target)
+				k.internalZoneCreate = target
+			}
+		}
+	}
+
+	// 2. zone_require & zone_require_ro from panic format strings.
+	for _, needle := range []struct {
+		str string
+		sym string
+	}{
+		{"zone_require failed", "_zone_require"},
+		{"zone_require_ro failed", "_zone_require_ro"},
+	} {
+		for _, coldFn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, needle.str) {
+			// The cold panic stub is called by the actual zone_require / zone_require_ro (or is inside it).
+			if len(s.kCallers[coldFn]) > 0 {
+				for _, callerPC := range s.kCallers[coldFn] {
+					if fn := s.funcEntryOf(s.kFuncs, s.kCallers, callerPC); fn != 0 {
+						k.registerSymbol(needle.sym, fn)
+						break
+					}
+				}
+			} else {
+				k.registerSymbol(needle.sym, coldFn)
+			}
+		}
+	}
+
+	// 3. __kalloc_type and __kalloc_var alloc/free functions from IOSurface call sites.
+	type secRange struct{ lo, hi uint64 }
+	var ktRange, kvRange secRange
+	if sec := s.iosurf.Section("__DATA_CONST", "__kalloc_type"); sec != nil {
+		ktRange = secRange{k.toEL0(sec.Addr), k.toEL0(sec.Addr) + sec.Size}
+	}
+	if sec := s.iosurf.Section("__DATA_CONST", "__kalloc_var"); sec != nil {
+		kvRange = secRange{k.toEL0(sec.Addr), k.toEL0(sec.Addr) + sec.Size}
+	}
+	if ktRange.lo != 0 || kvRange.lo != 0 {
+		code := k.read(s.iTextStart, s.iTextEnd-s.iTextStart)
+		var regs [32]uint64
+		var immX1 [32]bool // true if reg was recently loaded with a small immediate (flags, not a heap pointer)
+		ktAllocCounts := map[uint64]int{}
+		ktFreeCounts := map[uint64]int{}
+		kvAllocCounts := map[uint64]int{}
+		kvFreeCounts := map[uint64]int{}
+		for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+			w := le.Uint32(code[off:])
+			pc := s.iTextStart + off
+			rd := w & 0x1F
+			switch {
+			case w == 0xD503237F || w == 0xD65F03C0 || w == 0xD65F0FFF: // PACIBSP / RET
+				regs = [32]uint64{}
+				immX1 = [32]bool{}
+			case w&0x9F000000 == 0x90000000: // ADRP
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				immX1[rd] = false
+			case w&0xFFC00000 == 0x91000000: // ADD imm12
+				rn := (w >> 5) & 0x1F
+				regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+				immX1[rd] = false
+			case w&0x7F800000 == 0x52800000: // MOVZ Wd/Xd, #imm
+				regs[rd] = uint64((w >> 5) & 0xFFFF)
+				immX1[rd] = true
+			case w&0xFFE0FFE0 == 0xAA0003E0: // MOV Xd, Xm
+				rm := (w >> 16) & 0x1F
+				regs[rd] = regs[rm]
+				immX1[rd] = (rm == 31) // MOV Xd, XZR -> 0 (flags)
+			case w>>26 == 0x25: // BL
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+				if dst >= s.kTextStart && dst < s.kTextEnd {
+					x0 := regs[0]
+					if x0 >= ktRange.lo && x0 < ktRange.hi {
+						if immX1[1] || regs[1] <= 0x10000 {
+							ktAllocCounts[dst]++
+						} else {
+							ktFreeCounts[dst]++
+						}
+					} else if x0 >= kvRange.lo && x0 < kvRange.hi {
+						nextW := uint32(0)
+						if off+8 <= uint64(len(code)) {
+							nextW = le.Uint32(code[off+4:])
+						}
+						usesRet := nextW&0xFF00001F == 0xB4000000 || nextW&0xFF00001F == 0xB5000000 || // CBZ/CBNZ X0
+							(nextW&0xFFE0FFE0 == 0xAA0003E0 && (nextW>>16)&0x1F == 0) || // MOV Xd, X0
+							(nextW&0xFFC0001F == 0xF9000000) // STR X0, [...]
+						if usesRet {
+							kvAllocCounts[dst]++
+						} else {
+							kvFreeCounts[dst]++
+						}
+					}
+				}
+				// Caller-saved registers x0..x7 are clobbered by any BL.
+				for r := range 8 {
+					regs[r] = 0
+					immX1[r] = false
+				}
+			default:
+				// Any load into rd clears tracked constant address.
+				if w&0x3B000000 == 0x39000000 || w&0x3B200000 == 0x38400000 {
+					regs[rd] = 0
+					immX1[rd] = false
+				}
+			}
+		}
+		for dst, n := range ktAllocCounts {
+			if n >= 2 && k.symByAddr[dst] == "" {
+				k.patchAddr(dst, "_kalloc_type_impl_stripped", kpiKallocTypeImpl)
+			}
+		}
+		for dst, n := range ktFreeCounts {
+			if n >= 1 && ktAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
+				k.patchAddr(dst, "_kfree_type_impl_stripped", kpiFreeSecondArg)
+			}
+		}
+		for dst, n := range kvAllocCounts {
+			if n >= 1 && k.symByAddr[dst] == "" {
+				k.patchAddr(dst, "_kalloc_type_var_impl_stripped", kpiKallocTypeVarImpl)
+			}
+		}
+		for dst, n := range kvFreeCounts {
+			if n >= 1 && kvAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
+				k.patchAddr(dst, "_kfree_type_var_impl_stripped", kpiFreeSecondArg)
+			}
+		}
+	}
+
+	// 4. OSSerialize kmem_alloc_guard / kmem_realloc_guard / kmem_free_guard / _kernel_map.
+	if serCls := s.classes["OSSerialize"]; serCls != nil && serCls.classVT != 0 {
+		for slot := uint64(14); slot < 36; slot++ {
+			fn := k.u64(serCls.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			var regs [32]uint64
+			var lastTag, saw8080, saw4084 bool
+			var kmapCandidate uint64
+			for i := range 120 {
+				pc := fn + uint64(i*4)
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				rd := w & 0x1F
+				if w&0x9F000000 == 0x90000000 {
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				} else if w&0xFFC00000 == 0xF9400000 { // LDR Xt, [Xn, #imm*8]
+					rn := (w >> 5) & 0x1F
+					off := uint64((w>>10)&0xFFF) * 8
+					if rd == 0 && regs[rn] != 0 {
+						kmapCandidate = regs[rn] + off
+					}
+				} else if w == 0x52901003 { // mov w3, #0x8080 -> OSSerialize::initWithCapacity
+					saw8080 = true
+				} else if w == 0x52881084 { // mov w4, #0x4084 -> OSSerialize::ensureCapacity
+					saw4084 = true
+				} else if w>>26 == 0x25 { // BL
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					dst := uint64(int64(pc) + int64(imm)*4)
+					if saw8080 {
+						k.patchAddr(dst, "_kmem_alloc_guard_stripped", kpiKmemAllocGuard)
+						if kmapCandidate != 0 {
+							k.registerSymbol("_kernel_map", kmapCandidate)
+						}
+						saw8080 = false
+					} else if saw4084 {
+						k.patchAddr(dst, "_kmem_realloc_guard_stripped", kpiKmemReallocGuard)
+						saw4084 = false
+					}
+					_ = lastTag
+				}
+			}
+		}
+		if serFree := k.symByName["__ZN11OSSerialize4freeEv"]; serFree != 0 {
+			// In OSSerialize::free, the BL right before `str xzr, [x19, #0x10]` is kmem_free_guard!
+			var lastBL uint64
+			for i := range 64 {
+				pc := serFree + uint64(i*4)
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				if w>>26 == 0x25 {
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					lastBL = uint64(int64(pc) + int64(imm)*4)
+				} else if w == 0xF9000A7F && lastBL != 0 { // str xzr, [x19, #0x10]
+					k.patchAddr(lastBL, "_kmem_free_guard_stripped", kpiKmemFreeGuard)
+					break
+				}
+			}
+		}
+	}
+
+	// 5. Internal zalloc_ext / zfree_ext / zfree_smr / kalloc_ext / kfree_ext / krealloc_ext
+	//    from OSMetaClass, OSArray, OSDictionary, OSSymbol.
+	if osSymFree := k.symByName["__ZN8OSSymbol4freeEv"]; osSymFree != 0 {
+		if smr := k.tailBranchTarget(osSymFree, 64); smr != 0 {
+			k.patchAddr(smr, "_zfree_smr_stripped", kpiZfree)
+		}
+	}
+	var zfreeView uint64
+	if preMod := k.symByName["__ZN11OSMetaClass10preModLoadEPKc"]; preMod != 0 {
+		bls := s.scanFuncBLs(preMod, 64)
+		if len(bls) > 0 {
+			k.patchAddr(bls[0].dst, "_zalloc_view_stripped", kpiKallocTypeImpl)
+		}
+		if len(bls) > 1 && bls[1].dst != bls[0].dst {
+			k.patchAddr(bls[1].dst, "_kalloc_ext_stripped", kpiKallocExt)
+		}
+		if len(bls) > 2 && bls[2].dst != bls[0].dst && bls[2].dst != bls[1].dst {
+			zfreeView = bls[2].dst
+			k.patchAddr(zfreeView, "_zfree_view_stripped", kpiZfree)
+		}
+	}
+	if postMod := k.symByName["__ZN11OSMetaClass11postModLoadEPv"]; postMod != 0 && zfreeView != 0 {
+		// In postModLoad, the BL immediately preceding BL zfree_view is kfree_ext!
+		bls := s.scanFuncBLs(postMod, 160)
+		for i, b := range bls {
+			if b.dst == zfreeView && i > 0 {
+				k.patchAddr(bls[i-1].dst, "_kfree_ext_stripped", kpiKfreeExt)
+				break
+			}
+		}
+	}
+	// krealloc_ext from OSDictionary::ensureCapacity and OSDictionary::initWithCapacity(unsigned int)
+	// from __ZTV12OSDictionary.
+	if dictCls := s.classes["OSDictionary"]; dictCls != nil && dictCls.classVT != 0 {
+		for slot := uint64(14); slot < 44; slot++ {
+			fn := k.u64(dictCls.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			for i := range 96 {
+				pc := fn + uint64(i*4)
+				w := k.u32(pc)
+				if i > 0 && w == 0xD503245F { // next function's BTI C
+					break
+				}
+				if w>>26 == 0x25 { // BL
+					hasOrr0, hasX5, hasLslW1 := false, false, false
+					for back := uint64(4); back <= 24 && pc >= fn+back; back += 4 {
+						bw := k.u32(pc - back)
+						if bw&0xFFFFFC1F == 0xB2400000 { // orr x0, xn, #1
+							hasOrr0 = true
+						}
+						if bw&0x1F == 5 && (bw&0x7F800000 == 0x52800000 || bw == 0xD2800005) { // mov x5/w5, #0
+							hasX5 = true
+						}
+						if bw == 0x531C6C21 { // lsl w1, w1, #4 (capacity * sizeof(dictEntry))
+							hasLslW1 = true
+						}
+					}
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					dst := uint64(int64(pc) + int64(imm)*4)
+					if hasOrr0 && hasX5 {
+						if _, patched := k.traps[dst]; !patched {
+							k.patchAddr(dst, "_krealloc_ext_stripped", kpiKreallocExt)
+						}
+					} else if hasOrr0 && hasLslW1 && k.symByName["__ZN12OSDictionary16initWithCapacityEj"] == 0 {
+						k.registerSymbol("__ZN12OSDictionary16initWithCapacityEj", fn)
+					}
+				}
+			}
+		}
+	}
+
+	// 5b. Initialize gIOKitLockGroup and register IOService::init / IOSurfaceRoot::init / IORegistryEntry::init
+	//     structurally from IOService::init(OSDictionary*), the unique IOService vtable method that
+	//     inlines `lck_mtx_init(..., gIOKitLockGroup, ...)` (identifiable by `mov w?, #0x22000000`, LCK_MTX_TYPE).
+	if svcCls := s.classes["IOService"]; svcCls != nil && svcCls.classVT != 0 {
+		for slot := uint64(14); slot < 40; slot++ {
+			fn := k.u64(svcCls.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			var regs [32]uint64
+			var lastLDR uint64
+			found := false
+			for i := range 48 {
+				pc := fn + uint64(i*4)
+				w := k.u32(pc)
+				if i > 0 && w == 0xD503237F {
+					break
+				}
+				rd := w & 0x1F
+				switch {
+				case w&0x9F000000 == 0x90000000: // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				case w&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm*8]
+					rn := (w >> 5) & 0x1F
+					if regs[rn] != 0 {
+						lastLDR = regs[rn] + uint64((w>>10)&0xFFF)*8
+					}
+				case w&0xFFFFFFE0 == 0x52A44000: // MOV Wd, #0x22000000 (LCK_MTX_TYPE)
+					if lastLDR != 0 {
+						if _, ok := k.mapped[lastLDR/pageSize]; ok && k.u64(lastLDR) == 0 {
+							k.write(lastLDR, le64(k.mallocZero(64)))
+						}
+					}
+					k.registerSymbol("__ZN9IOService4initEP12OSDictionary", fn)
+					if rootCls := s.classes["IOSurfaceRoot"]; rootCls != nil && rootCls.classVT != 0 {
+						k.registerSymbol("__ZN13IOSurfaceRoot4initEP12OSDictionary", k.u64(rootCls.classVT+slot*8))
+					}
+					if regCls := s.classes["IORegistryEntry"]; regCls != nil && regCls.classVT != 0 {
+						k.registerSymbol("__ZN15IORegistryEntry4initEP12OSDictionary", k.u64(regCls.classVT+slot*8))
+					}
+					found = true
+				}
+				if found {
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+	}
+
+	// 6. _ml_at_interrupt_context (or thread->machine.CpuDatap offset):
+	//    Find the exact offset from `mrs x?, TPIDR_EL1; ldr x?, [x?, #off]` in OSSymbol's smr_leave
+	//    or any tiny function `mrs x0, TPIDR_EL1; ldr x0, [x0, #off]; ldr w0, [x0, #?]; cmp ...; ret`.
+	s.initThreadCpuDataStripped()
+
+	// 7. _lck_rw_lock_shared from "Taking non-sleepable RW lock" (any function referencing it other than _lck_rw_lock_exclusive).
+	for _, fn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "Taking non-sleepable RW lock") {
+		if fn != k.symByName["_lck_rw_lock_exclusive"] && k.symByName["_lck_rw_lock_shared"] == 0 {
+			k.registerSymbol("_lck_rw_lock_shared", fn)
+		}
+	}
+
+	// 7b. _wakeup_with_inheritor_internal from IOService::unlockForArbitration in __ZTV9IOService
+	//     (unique method calling BL preceded by `mov w1, #0; mov w2, #1; mov w3, #0`).
+	if svcCls := s.classes["IOService"]; svcCls != nil && svcCls.classVT != 0 {
+		for slot := uint64(40); slot < 140; slot++ {
+			fn := k.u64(svcCls.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			var found uint64
+			for i := range 96 {
+				pc := fn + uint64(i*4)
+				w := k.u32(pc)
+				if i > 1 && w == 0xD503237F {
+					break
+				}
+				if w>>26 == 0x25 && i >= 3 && k.u32(pc-12) == 0x52800001 && k.u32(pc-8) == 0x52800022 && k.u32(pc-4) == 0x52800003 {
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					found = uint64(int64(pc) + int64(imm)*4)
+					k.patchAddr(found, "_wakeup_with_inheritor_stripped", kpiReturnNotWaiting)
+					break
+				}
+			}
+			if found != 0 {
+				break
+			}
+		}
+	}
+
+	// 7c. _waitq_wakeup64_all from `"Invalid waitq: %p"` panic stub callers whose own
+	//     callers pass `mov w3, #0; mov w4, #-1` (WAITQ_ALL_PRIORITIES) before BL.
+	for _, panicFn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "Invalid waitq: %p") {
+		seen := map[uint64]bool{}
+		for _, callPC := range s.kCallers[panicFn] {
+			fn := s.funcEntryOf(s.kFuncs, s.kCallers, callPC)
+			if fn == 0 || seen[fn] {
+				continue
+			}
+			seen[fn] = true
+			for _, c := range s.kCallers[fn] {
+				if c >= s.kTextStart+8 && k.u32(c-8) == 0x52800003 && k.u32(c-4) == 0x12800004 {
+					k.patchAddr(fn, "_waitq_wakeup64_all_stripped", kpiReturnZero)
+					break
+				}
+			}
+		}
+	}
+
+	// 8. copyin / copyout via __TEXT.__copyio_vectors.
+	if sec := s.kern.Section("__TEXT", "__copyio_vectors"); sec != nil && sec.Size >= 24 {
+		base := k.toEL0(s.top.Segment("__TEXT").Addr)
+		vecBase := k.toEL0(sec.Addr)
+		copyioLoop := base + k.u64(vecBase)
+		copyioFn := s.funcEntryOf(s.kFuncs, s.kCallers, copyioLoop)
+		if copyioFn != 0 {
+			// Callers of copyio inner loop include copyin (passes COPYIN=0 in w0) and copyout (passes COPYOUT=1 in w0).
+			for _, callPC := range s.kCallers[copyioFn] {
+				caller := s.funcEntryOf(s.kFuncs, s.kCallers, callPC)
+				if caller == 0 {
+					continue
+				}
+				// Check the mov w0, #imm right before the BL to copyioFn (COPYIN=0, COPYOUT=1).
+				for back := uint64(4); back <= 24; back += 4 {
+					w := k.u32(callPC - back)
+					if w == 0x52800000 || w == 0x2A1F03E0 { // mov w0, #0 -> COPYIN
+						if k.symByName["_copyin"] == 0 {
+							k.registerSymbol("_copyin", caller)
+						}
+						break
+					} else if w == 0x52800020 { // mov w0, #1 -> COPYOUT
+						if k.symByName["_copyout"] == 0 {
+							k.registerSymbol("_copyout", caller)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func (s *strippedIdx) initThreadCpuDataStripped() {
+	k := s.k
+	// Scan com.apple.kernel __text for the 4-instruction _ml_at_interrupt_context pattern:
+	//   mrs x8, TPIDR_EL1; ldr x8, [x8, #cpuDataOff]; ldr x8, [x8, #intStateOff]; cmp ...; cset w0, ne; ret
+	code := k.read(s.kTextStart, s.kTextEnd-s.kTextStart)
+	for off := uint64(0); off+20 <= uint64(len(code)); off += 4 {
+		w0 := le.Uint32(code[off:])
+		if w0&0xFFFFFFE0 != 0xD538D080 { // MRS Xn, TPIDR_EL1
+			continue
+		}
+		rn := w0 & 0x1F
+		w1 := le.Uint32(code[off+4:])
+		if w1&0xFFC00000 != 0xF9400000 || (w1>>5)&0x1F != rn { // LDR Xm, [Xn, #imm12*8]
+			continue
+		}
+		rm := w1 & 0x1F
+		w2 := le.Uint32(code[off+8:])
+		w3 := le.Uint32(code[off+12:])
+		w4 := le.Uint32(code[off+16:])
+		// Small leaf function ending with RET right after LDR + CMP/CSET or CBZ
+		if w2&0xFFC00000 == 0xF9400000 && (w2>>5)&0x1F == rm && (w3 == 0xD65F03C0 || w4 == 0xD65F03C0 || (off+24 <= uint64(len(code)) && le.Uint32(code[off+20:]) == 0xD65F03C0)) {
+			cpuOff := uint64((w1>>10)&0xFFF) * 8
+			if cpuOff >= 0x100 && cpuOff < 0x800 {
+				cpuData := k.mallocZero(pageSize)
+				k.write(kextThreadAddr+cpuOff, le64(cpuData))
+				return
+			}
+		}
+	}
+}
+
+// ---- Stage 4: IOSurfaceRoot, IOSurfaceRootUserClient, IOKit & MemoryDescriptor KPIs ----
+
+func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
+	k := s.k
+
+	// 1. IOSurfaceRoot::start(IOService*) — unique function in iosurf referencing "non-coherent".
+	//    IOService::start(IOService*) sits at the exact same vtable slot in __ZTV9IOService.
+	var surfStart uint64
+	for _, fn := range s.findStrFuncs(s.iStrXrefs, s.iFuncs, s.iCallers, "non-coherent") {
+		surfStart = fn
+		k.registerSymbol("__ZN13IOSurfaceRoot5startEP9IOService", fn)
+		break
+	}
+	if surfStart != 0 {
+		rootCls := s.classes["IOSurfaceRoot"]
+		svcCls := s.classes["IOService"]
+		if rootCls != nil && svcCls != nil && rootCls.classVT != 0 && svcCls.classVT != 0 {
+			for slot := uint64(14); slot < 160; slot++ {
+				if k.u64(rootCls.classVT+slot*8) == surfStart {
+					k.registerSymbol("__ZN9IOService5startEPS_", k.u64(svcCls.classVT+slot*8))
+					break
+				}
+			}
+		}
+	}
+
+	// 1b. _sysctlbyname from "hw.cachelinesize" xref in IOSurfaceRoot::start.
+	for _, pc := range s.findExactStrPCs(s.iStrXrefs, "hw.cachelinesize") {
+		for j := uint64(1); j <= 10; j++ {
+			if w := k.u32(pc + j*4); w>>26 == 0x25 {
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc+j*4) + int64(imm)*4))
+				k.registerSymbol("_sysctlbyname", dst)
+				break
+			}
+		}
+		if k.symByName["_sysctlbyname"] != 0 {
+			break
+		}
+	}
+
+	// 2. IOUserClient2022::dispatchExternalMethod (unique function in kern with mov w0, #0x2c2; movk w0, #0xe000, lsl #16
+	//    and `add x8, x8, x8, lsl #2; lsl x8, x8, #3` indexing 40-byte IOExternalMethodDispatch2022 entries).
+	var dispatch2022 uint64
+	if uc22 := s.classes["IOUserClient2022"]; uc22 != nil {
+		code := k.read(s.kTextStart, s.kTextEnd-s.kTextStart)
+		for off := uint64(0); off+36 <= uint64(len(code)); off += 4 {
+			if le.Uint32(code[off:]) == 0x52805840 && le.Uint32(code[off+4:]) == 0x72BC0000 { // mov w0, #0x2c2; movk w0, #0xe000, lsl #16
+				// Check for `add x8, x8, x8, lsl #2` (0x8B080908) within next 10 insns
+				for j := uint64(2); j <= 10; j++ {
+					if le.Uint32(code[off+j*4:]) == 0x8B080908 {
+						dispatch2022 = s.funcEntryOf(s.kFuncs, s.kCallers, s.kTextStart+off)
+						break
+					}
+				}
+				if dispatch2022 != 0 {
+					break
+				}
+			}
+		}
+	}
+
+	// 3. IOSurfaceRootUserClient::externalMethod(uint32_t, IOExternalMethodArgumentsOpaque*),
+	//    IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService**, uint32_t), and
+	//    IOSurfaceRootUserClient::clientClose() directly from __ZTV23IOSurfaceRootUserClient!
+	ucCls := s.classes["IOSurfaceRootUserClient"]
+	ucBase := s.classes["IOUserClient"]
+	uc22Cls := s.classes["IOUserClient2022"]
+	if ucCls != nil && ucCls.classVT != 0 {
+		for slot := uint64(14); slot < 240; slot++ {
+			fn := k.u64(ucCls.classVT + slot*8)
+			if fn < s.iTextStart || fn >= s.iTextEnd {
+				continue
+			}
+			// externalMethod: tiny method tail-calling (B) or calling (BL) IOUserClient2022::dispatchExternalMethod.
+			if dispatch2022 != 0 && k.symByName["__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque"] == 0 {
+				for j := range 24 {
+					pc := fn + uint64(j*4)
+					w := k.u32(pc)
+					if w>>26 == 0x05 || w>>26 == 0x25 { // B or BL
+						imm := int32(w&0x03ffffff) << 6 >> 6
+						dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+						if dst == dispatch2022 {
+							k.registerSymbol("__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque", fn)
+							break
+						}
+					}
+					if w == 0xD65F03C0 || w == 0xD65F0FFF {
+						break
+					}
+				}
+			}
+			// getTargetAndTrapForIndex: contains `str x0, [x1]` (0xF9000020) and 24-byte index `add x9, x9, x9, lsl #1`.
+			if k.symByName["__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej"] == 0 {
+				hasStrX0, hasMul3 := false, false
+				for j := range 24 {
+					w := k.u32(fn + uint64(j*4))
+					if w == 0xF9000020 {
+						hasStrX0 = true
+					}
+					if w == 0x8B090529 { // add x9, x9, x9, lsl #1
+						hasMul3 = true
+					}
+				}
+				if hasStrX0 && hasMul3 {
+					k.registerSymbol("__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej", fn)
+					// Extract _copyout from trap 0 (IOSurfaceRootUserClient::lock_surface):
+					// `adrp+add` loads the 24-byte IOExternalTrap table whose first entry's field 1
+					// (+8) is lock_surface, which calls `mov w2, #4; bl _copyout` to write out seed.
+					var tregs [32]uint64
+					for j := range 36 {
+						pc := fn + uint64(j*4)
+						w := k.u32(pc)
+						rd := w & 0x1F
+						if w&0x9F000000 == 0x90000000 {
+							immlo := uint64((w >> 29) & 3)
+							immhi := uint64((w >> 5) & 0x7FFFF)
+							imm := int64((immhi<<2)|immlo) << 43 >> 43
+							tregs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+						} else if w&0xFFC00000 == 0x91000000 {
+							rn := (w >> 5) & 0x1F
+							tbl := tregs[rn] + uint64((w>>10)&0xFFF)
+							tregs[rd] = tbl
+							if k.mapped[tbl/pageSize] != 0 {
+								for t := uint64(0); t < 12; t++ {
+									trapFn := k.u64(tbl + t*24 + 8)
+									if trapFn < s.iTextStart || trapFn >= s.iTextEnd {
+										continue
+									}
+									for _, lb := range s.scanFuncBLs(trapFn, 300) {
+										if lb.dst >= s.kTextStart && lb.dst < s.kTextEnd && k.u32(lb.pc-4) == 0x52800082 { // mov w2, #4
+											// Verify lb.dst is copyout (checks COPYIO_MAX_SIZE = 0x4000000 via mov w?, #0x4000000).
+											isCopyout := false
+											for c := range 32 {
+												if k.u32(lb.dst+uint64(c*4))&0xFFFFFFE0 == 0x52A08000 {
+													isCopyout = true
+													break
+												}
+											}
+											if isCopyout {
+												k.registerSymbol("_copyout", lb.dst)
+												break
+											}
+										}
+									}
+									if k.symByName["_copyout"] != 0 {
+										break
+									}
+								}
+								if k.symByName["_copyout"] != 0 {
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+			// clientClose: tiny method (~16 insns) calling `this->terminate(0)` (`mov w1, #0; ... blraa; mov w0, #0; retab`).
+			if k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"] == 0 {
+				if k.u32(fn+4) == 0xD503237F && k.u32(fn+0x38) == 0x52800000 && k.u32(fn+0x40) == 0xD65F0FFF && k.u32(fn+0x2c) == 0x52800001 {
+					k.registerSymbol("__ZN23IOSurfaceRootUserClient11clientCloseEv", fn)
+				}
+			}
+		}
+	}
+
+	// 4. IOSurfaceRoot::newUserClient: the overridden method in __ZTV13IOSurfaceRoot that
+	//    allocates IOSurfaceRootUserClient (via ucCls.metaAddr / ucCls.allocFn or `str xzr, [x4]`).
+	rootCls := s.classes["IOSurfaceRoot"]
+	svcCls := s.classes["IOService"]
+	if rootCls != nil && rootCls.classVT != 0 && svcCls != nil && svcCls.classVT != 0 && ucCls != nil {
+		for slot := uint64(14); slot < 160; slot++ {
+			fn := k.u64(rootCls.classVT + slot*8)
+			baseFn := k.u64(svcCls.classVT + slot*8)
+			if fn < s.iTextStart || fn >= s.iTextEnd || fn == baseFn {
+				continue
+			}
+			var regs [32]uint64
+			for j := range 48 {
+				pc := fn + uint64(j*4)
+				w := k.u32(pc)
+				if j > 1 && w == 0xD503237F {
+					break
+				}
+				rd := w & 0x1F
+				switch {
+				case w == 0xF900009F: // str xzr, [x4] (*handler = NULL)
+					k.registerSymbol("__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient", fn)
+				case w&0x9F000000 == 0x90000000: // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				case w&0xFFC00000 == 0x91000000: // ADD imm12
+					rn := (w >> 5) & 0x1F
+					a := regs[rn] + uint64((w>>10)&0xFFF)
+					regs[rd] = a
+					if a == ucCls.metaAddr || (k.mapped[a/pageSize] != 0 && k.u64(a) == ucCls.metaAddr) {
+						k.registerSymbol("__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient", fn)
+					}
+				}
+				if k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"] != 0 {
+					break
+				}
+			}
+			if k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"] != 0 {
+				break
+			}
+		}
+	}
+
+	// 4b. From IOSurfaceRoot::newUserClient -> IOSurfaceRootUserClient::initWithTask (1st `mov x17, #voff`),
+	//     IOService::attach (2nd `mov x17, #voff`), _task_reference_external, IOUserClient::copyClientEntitlement,
+	//     and IOMemoryDescriptor::createMappingInTask.
+	if newUC := k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"]; newUC != 0 && ucCls != nil && ucCls.classVT != 0 {
+		var initTask uint64
+		for j := range 80 {
+			pc := newUC + uint64(j*4)
+			w := k.u32(pc)
+			if j > 1 && w == 0xD503237F {
+				break
+			}
+			if w&0xFFE0001F == 0xD2800011 && k.u32(pc+4) == 0x8B110210 {
+				voff := uint64((w >> 5) & 0xFFFF)
+				if voff >= 0x80 && voff%8 == 0 {
+					slot := voff/8 + 2
+					if initTask == 0 {
+						initTask = k.u64(ucCls.classVT + slot*8)
+					} else if svcCls != nil && svcCls.classVT != 0 && k.symByName["__ZN9IOService6attachEPS_"] == 0 {
+						k.registerSymbol("__ZN9IOService6attachEPS_", k.u64(svcCls.classVT+slot*8))
+						break
+					}
+				}
+			}
+		}
+		if initTask >= s.iTextStart && initTask < s.iTextEnd {
+			var lastExt uint64
+			for _, b := range s.scanFuncBLs(initTask, 200) {
+				if b.dst >= s.kTextStart && b.dst < s.kTextEnd {
+					lastExt = b.dst
+					if k.symByName["_task_reference_external"] == 0 {
+						k.registerSymbol("_task_reference_external", b.dst)
+					} else if b.pc >= initTask+8 && k.u32(b.pc-8) == 0xD2800004 && k.u32(b.pc-4) == 0xD2800005 {
+						// `mov x4, #0; mov x5, #0; bl IOMemoryDescriptor::createMappingInTask`
+						k.registerSymbol("__ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy", b.dst)
+					} else if k.u32(b.pc+12) == 0x52800020 { // str x0, [...]; cbz x0, ...; mov w0, #1 -> IORWLockAlloc
+						k.patchAddr(b.dst, "_IORWLockAlloc_stripped", kpiLockAlloc)
+						if tail := k.tailBranchTarget(b.dst, 8); tail >= s.kTextStart && tail < s.kTextEnd {
+							k.patchAddr(tail, "_lck_rw_alloc_init_stripped", kpiLockAlloc)
+						}
+					} else if b.pc >= initTask+4 && k.u32(b.pc-4) == 0x52800222 { // mov w2, #0x11 -> _os_log_internal
+						k.patchAddr(b.dst, "_os_log_internal_stripped", func(k *kextHost) {
+							if k.auditHits != nil {
+								fmt.Fprintf(os.Stderr, "  kext os_log: %q\n", k.cstr(k.x(3)))
+							}
+							k.setX(0, 0)
+						})
+					}
+				} else if b.dst >= s.iTextStart && b.dst < s.iTextEnd && k.symByName["__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"] == 0 {
+					// Entitlement check helper calls IOUserClient::copyClientEntitlement as its first external BL.
+					for _, hb := range s.scanFuncBLs(b.dst, 24) {
+						if hb.dst >= s.kTextStart && hb.dst < s.kTextEnd {
+							k.registerSymbol("__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", hb.dst)
+							break
+						}
+					}
+				}
+			}
+			_ = lastExt
+		}
+		// Discover _task_deallocate_external from IOSurfaceRootUserClient::free() (in the immediate
+		// neighborhood of _task_reference_external).
+		if taskRef := k.symByName["_task_reference_external"]; taskRef != 0 && s.freeSlot != 0 {
+			if ucFree := k.u64(ucCls.classVT + s.freeSlot*8); ucFree >= s.iTextStart && ucFree < s.iTextEnd {
+				for _, b := range s.scanFuncBLs(ucFree, 128) {
+					diff := int64(b.dst) - int64(taskRef)
+					if b.dst != taskRef && diff > -0x400 && diff < 0x400 {
+						k.registerSymbol("_task_deallocate_external", b.dst)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 4c. IOUserClient::copyPortNameForObjectInTask & IOUserClient::copyObjectForPortNameInTask:
+	//     In IOUserClient.cpp (near copyClientEntitlement), copyPortNameForObjectInTask is the
+	//     tiny wrapper: `mov x19, x2; mov w2, #<IKOT_UEXT_OBJECT>; bl ...; str w0, [x19]; mov w0, #0`.
+	//     Immediately following it in IOUserClient.cpp are both overloads of copyObjectForPortNameInTask
+	//     (OSObject** and OSSharedPtr<OSObject>&), each passing that exact same IKOT constant in w1
+	//     (`mov w1, #ikot; bl ...`).
+	var portNameFn, ikotUext uint64
+	if anchor := k.symByName["__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"]; anchor != 0 {
+		lo := max(s.kTextStart, anchor-0x2000)
+		hi := min(s.kTextEnd, anchor+0x4000)
+		for p := lo; p+16 < hi; p += 4 {
+			if k.u32(p) == 0xAA0203F3 && k.u32(p+4)&0xFFE0001F == 0x52800002 &&
+				k.u32(p+8)>>26 == 0x25 && k.u32(p+12) == 0xB9000260 && k.u32(p+16) == 0x52800000 {
+				if fn := s.funcEntryOf(s.kFuncs, s.kCallers, p); fn != 0 {
+					portNameFn = fn
+					ikotUext = uint64((k.u32(p+4) >> 5) & 0xFFFF)
+					k.registerSymbol("__ZN12IOUserClient27copyPortNameForObjectInTaskEP4taskP8OSObjectPj", fn)
+					break
+				}
+			}
+		}
+	}
+	if portNameFn != 0 && ikotUext != 0 {
+		movW1Ikot := uint32(0x52800001 | (ikotUext << 5))
+		hi := min(s.kTextEnd, portNameFn+0x400)
+		seen := map[uint64]bool{portNameFn: true}
+		for q := portNameFn + 0x10; q+4 < hi; q += 4 {
+			if k.u32(q) == movW1Ikot && k.u32(q+4)>>26 == 0x25 {
+				fn := s.funcEntryOf(s.kFuncs, s.kCallers, q)
+				if fn == 0 || seen[fn] {
+					continue
+				}
+				seen[fn] = true
+				if k.symByName["__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjR11OSSharedPtrI8OSObjectE"] == 0 {
+					k.registerSymbol("__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjR11OSSharedPtrI8OSObjectE", fn)
+				} else {
+					k.patchAddr(fn, "__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjPP8OSObject", kpiCopyObjectForPortNameInTask)
+				}
+			}
+		}
+	}
+
+	// 4d. _kprintf and IOMemoryDescriptor::setContext(OSObject*) right after
+	//     "IOSurface warning: buffer allocation failed." in IOSurface::init.
+	for _, fn := range s.findStrFuncs(s.iStrXrefs, s.iFuncs, s.iCallers, "IOSurface warning: buffer allocation failed.") {
+		_ = fn
+		for str, pcs := range s.iStrXrefs {
+			if !strings.Contains(str, "IOSurface warning: buffer allocation failed.") {
+				continue
+			}
+			for _, pc := range pcs {
+				var seenLog bool
+				for j := uint64(1); j <= 20; j++ {
+					cur := pc + j*4
+					if w := k.u32(cur); w>>26 == 0x25 {
+						imm := int32(w&0x03ffffff) << 6 >> 6
+						dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
+						if dst >= s.kTextStart && dst < s.kTextEnd {
+							if !seenLog {
+								seenLog = true
+								k.registerSymbol("_kprintf", dst)
+							} else {
+								k.registerSymbol("__ZN18IOMemoryDescriptor10setContextEP8OSObject", dst)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		break
+	}
+
+	// 4e. _proc_self / _proc_pid / _proc_rele / _proc_selfname in IOSurface (iOS 18 style):
+	//     - `mov w8, #-1; str w8, [xn, #off]; bl proc_self; cbz x0, ...; mov x20, x0; bl proc_pid; str w0, [xn, #off]; mov x0, x20; bl proc_rele`
+	//     - `mov w1, #0x40; bl proc_selfname` (verified by `cmp w?, #0x21` = MAXCOMLEN+1 inside proc_selfname).
+	if sec := s.iosurf.Section("__TEXT_EXEC", "__text"); sec != nil && sec.Size > 36 {
+		code := s.kc[uint64(sec.Offset) : uint64(sec.Offset)+sec.Size]
+		blAt := func(o uint64, w uint32) uint64 {
+			pc := s.iTextStart + o
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			return s.followStub(uint64(int64(pc) + int64(imm)*4))
+		}
+		for off := uint64(0); off+36 <= uint64(len(code)); off += 4 {
+			w0 := le.Uint32(code[off:])
+			if w0 == 0x12800008 && k.symByName["_proc_self"] == 0 { // mov w8, #-1
+				w1 := le.Uint32(code[off+4:])
+				w2 := le.Uint32(code[off+8:])
+				w3 := le.Uint32(code[off+12:])
+				w5 := le.Uint32(code[off+20:])
+				w6 := le.Uint32(code[off+24:])
+				w8 := le.Uint32(code[off+32:])
+				if w1&0xFFC0001F == 0xB9000008 && w2>>26 == 0x25 && w3&0xFF00001F == 0xB4000000 &&
+					w5>>26 == 0x25 && (w6^w1) == 0x08 && w8>>26 == 0x25 {
+					k.registerSymbol("_proc_self", blAt(off+8, w2))
+					k.registerSymbol("_proc_pid", blAt(off+20, w5))
+					k.registerSymbol("_proc_rele", blAt(off+32, w8))
+				}
+			} else if w0 == 0x52800801 && k.symByName["_proc_selfname"] == 0 { // mov w1, #0x40
+				w1 := le.Uint32(code[off+4:])
+				if w1>>26 == 0x25 {
+					dst := blAt(off+4, w1)
+					if dst >= s.kTextStart && dst < s.kTextEnd {
+						for c := range 24 {
+							if k.u32(dst+uint64(c*4))&0xFFFFFC1F == 0x7100841F { // cmp w?, #0x21 (MAXCOMLEN+1)
+								k.registerSymbol("_proc_selfname", dst)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 5. IOSurfaceRoot::init(OSDictionary*):
+	//    Contains 4 consecutive BLs to _IOLockAlloc, 2 consecutive BLs to _sysctl_register_oid
+	//    (which calls _lck_rw_lock_exclusive and _lck_rw_done), and a final BL to _IORWLockAlloc.
+	if surfInit := k.symByName["__ZN13IOSurfaceRoot4initEP12OSDictionary"]; surfInit != 0 {
+		bls := s.scanFuncBLs(surfInit, 128)
+		// Count consecutive runs of external BLs in IOSurfaceRoot::init.
+		counts := map[uint64]int{}
+		for _, b := range bls {
+			if b.dst >= s.kTextStart && b.dst < s.kTextEnd {
+				counts[b.dst]++
+			}
+		}
+		for i, b := range bls {
+			if b.dst < s.kTextStart || b.dst >= s.kTextEnd {
+				continue
+			}
+			// 3+ calls to the same unpatched kernel function -> _IOLockAlloc
+			if counts[b.dst] >= 3 && k.symByName["_IOLockAlloc"] == 0 {
+				k.registerSymbol("_IOLockAlloc", b.dst)
+			}
+			// 2 consecutive calls to the same kernel function (not IOLockAlloc) -> _sysctl_register_oid
+			if i+1 < len(bls) && bls[i+1].dst == b.dst && b.dst != k.symByName["_IOLockAlloc"] && k.symByName["_sysctl_register_oid"] == 0 {
+				k.registerSymbol("_sysctl_register_oid", b.dst)
+				// Inside _sysctl_register_oid: the BL before `cmp w0, #2` is _lck_rw_done,
+				// and the first external BL before it (taking the same x20 lock) is _lck_rw_lock_exclusive!
+				sbls := s.scanFuncBLs(b.dst, 96)
+				for j, sb := range sbls {
+					if k.u32(sb.pc+4) == 0x7100081F { // cmp w0, #0x2 (LCK_RW_TYPE_EXCLUSIVE)
+						k.registerSymbol("_lck_rw_done", sb.dst)
+						if j >= 2 {
+							k.registerSymbol("_lck_rw_lock_exclusive", sbls[j-2].dst)
+						}
+						break
+					}
+				}
+			}
+		}
+		// Last external BL in IOSurfaceRoot::init is _mach_continuous_time (contains `mrs x?, S3_4_C15_C10_6`).
+		for i := len(bls) - 1; i >= 0; i-- {
+			dst := bls[i].dst
+			if dst >= s.kTextStart && dst < s.kTextEnd {
+				for j := range 12 {
+					if k.u32(dst+uint64(j*4))&0xFFFFFFE0 == 0xD53CFAC0 {
+						k.registerSymbol("_mach_continuous_time", dst)
+						break
+					}
+				}
+				if k.symByName["_mach_continuous_time"] != 0 {
+					break
+				}
+			}
+		}
+	}
+
+	// 6. OSDictionary::initWithCapacity(uint32_t) from __ZTV12OSDictionary (used by newOSDictionary).
+	if dictCls := s.classes["OSDictionary"]; dictCls != nil && dictCls.classVT != 0 {
+		// In __ZTV12OSDictionary, initWithCapacity(unsigned int) is the method that takes (this, w1=capacity)
+		// and allocates the dictionary array (contains `cmp w1, #0` / calls OSCollection::init).
+		// Even simpler: find the method right after OSCollection's methods where IOSurface or IORegistryEntry::initialize calls OSDictionary::withCapacity!
+		if regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]; regInit != 0 {
+			for _, b := range s.scanFuncBLs(regInit, 64) {
+				// OSDictionary::withCapacity calls OSDictionary::MetaClass::alloc!
+				for _, b2 := range s.scanFuncBLs(b.dst, 20) {
+					if b2.dst == dictCls.allocFn {
+						k.registerSymbol("__ZN12OSDictionary12withCapacityEj", b.dst)
+						break
+					}
+				}
+				if k.symByName["__ZN12OSDictionary12withCapacityEj"] != 0 {
+					break
+				}
+			}
+		}
+	}
+
+	// 7. IOUserClient::getTargetAndTrapForIndex(IOService**, uint32_t) from __ZTV12IOUserClient:
+	//    Unique tiny method containing `mov x19, x1` (0xAA0103F3), a `blraa`, `cbz x0`, `ldr x8, [x0]`, `str x8, [x19]`.
+	if ucBase != nil && ucBase.classVT != 0 {
+		for slot := uint64(40); slot < 160; slot++ {
+			fn := k.u64(ucBase.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			hasMov19, hasStr19 := false, false
+			for i := range 24 {
+				w := k.u32(fn + uint64(i*4))
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				if w == 0xAA0103F3 { // mov x19, x1
+					hasMov19 = true
+				}
+				if w == 0xF9000268 && k.u32(fn+uint64((i-1)*4)) == 0xF9400008 { // ldr x8, [x0]; str x8, [x19]
+					hasStr19 = true
+				}
+			}
+			if hasMov19 && hasStr19 {
+				k.registerSymbol("__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej", fn)
+				break
+			}
+		}
+	}
+
+	// 8. Static factory methods via gMetaClass xrefs in com.apple.kernel:
+	//    - IOBufferMemoryDescriptor::initTaskWithPhysicalMask + MD/Map virtual methods
+	//    - IOWorkLoop::workLoop(), IOCommandGate::commandGate(OSObject*, Action)
+	s.resolveMetaFactories()
+
+	// 9. IOService::registerService, thread_call_allocate/enter, and IOWorkLoop::addEventSource
+	//    from IOSurfaceRoot::start.
+	if surfStart != 0 && svcCls != nil && svcCls.classVT != 0 {
+		svcVSet := map[uint64]bool{}
+		for slot := uint64(14); slot < 160; slot++ {
+			if fn := k.u64(svcCls.classVT + slot*8); fn >= s.kTextStart && fn < s.kTextEnd {
+				svcVSet[fn] = true
+			}
+		}
+		// Check external BLs in IOSurfaceRoot::start:
+		// - registerService is in IOService's vtable (and NOT IOService::start).
+		// - thread_call_allocate is preceded by `pacia x16, x17; mov x0, x16` (0xDAC10230, 0xAA1003E0),
+		//   and the immediately following BL (2 insns later) is thread_call_enter!
+		sbls := s.scanFuncBLs(surfStart, 500)
+		for i, b := range sbls {
+			if b.dst == k.symByName["__ZN9IOService5startEPS_"] {
+				continue
+			}
+			if svcVSet[b.dst] {
+				// Could be registerService or setProperty — registerService takes (this, 0).
+				// Check if preceding insns set w1 = 0 (`mov w1, #0` = 0x52800001 or `mov x1, xzr`).
+				prev := k.u32(b.pc - 4)
+				prev2 := k.u32(b.pc - 8)
+				if prev == 0x52800001 || prev2 == 0x52800001 || prev == 0xAA1F03E1 || prev2 == 0xAA1F03E1 || prev == 0x2A1F03E1 || prev2 == 0x2A1F03E1 {
+					k.registerSymbol("__ZN9IOService15registerServiceEj", b.dst)
+				}
+			}
+			if b.pc >= surfStart+16 && k.u32(b.pc-16) == 0xDAC10230 && k.u32(b.pc-12) == 0xAA1003E0 { // pacia x16, x17; mov x0, x16
+				if k.symByName["_thread_call_allocate"] == 0 {
+					k.registerSymbol("_thread_call_allocate", b.dst)
+				} else if b.dst != k.symByName["_thread_call_allocate"] && k.symByName["_thread_call_allocate_with_priority"] == 0 {
+					k.registerSymbol("_thread_call_allocate_with_priority", b.dst)
+				}
+				if i+1 < len(sbls) && sbls[i+1].pc-b.pc <= 12 && k.symByName["_thread_call_enter"] == 0 {
+					k.registerSymbol("_thread_call_enter", sbls[i+1].dst)
+				}
+			}
+			// Right after IOCommandGate::commandGate in IOSurfaceRoot::start, workLoop->addEventSource
+			// is called twice in a row with the same vtable offset `ldr x8, [x16, #simm]!`.
+			if b.dst == k.symByName["__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E"] && k.symByName["__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"] == 0 {
+				if wlCls := s.classes["IOWorkLoop"]; wlCls != nil && wlCls.classVT != 0 {
+					var prevOff uint64
+					for j := uint64(1); j <= 80; j++ {
+						w := k.u32(b.pc + j*4)
+						if w&0xFFE00FFF == 0xF8400E08 { // ldr x8, [x16, #simm9]!
+							simm := uint64((w >> 12) & 0x1FF)
+							if simm >= 0x80 && simm%8 == 0 {
+								if simm == prevOff {
+									slot := simm/8 + 2
+									k.registerSymbol("__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", k.u64(wlCls.classVT+slot*8))
+									break
+								}
+								prevOff = simm
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 9. OSData::getLength & OSData::getBytesNoCopy from __ZTV6OSData.
+	if dataCls := s.classes["OSData"]; dataCls != nil && dataCls.classVT != 0 {
+		for slot := uint64(14); slot < 40; slot++ {
+			fn := k.u64(dataCls.classVT + slot*8)
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				continue
+			}
+			w0, w1 := k.u32(fn), k.u32(fn+4)
+			// getLength(): `ldr w0, [x0, #0x10]; ret` (0xB9401000, 0xD65F03C0)
+			if w0 == 0xB9401000 && w1 == 0xD65F03C0 {
+				k.registerSymbol("__ZNK6OSData9getLengthEv", fn)
+			}
+			// getBytesNoCopy(): loads `this->data` at [x0, #0x18] (after checking length or PAC-authing)
+			if (w0 == 0xB9401008 || w0 == 0xF9400C00) && k.symByName["__ZNK6OSData14getBytesNoCopyEv"] == 0 {
+				// Verify it's a small getter (<= 16 insns)
+				for i := range 16 {
+					if k.u32(fn+uint64(i*4)) == 0xD65F03C0 {
+						k.registerSymbol("__ZNK6OSData14getBytesNoCopyEv", fn)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	_ = bytes.Index
+	_ = uc22Cls
+}
+
+func (s *strippedIdx) resolveMetaFactories() {
+	k := s.k
+	want := map[uint64]string{}
+	for _, name := range []string{"IOBufferMemoryDescriptor", "IOWorkLoop", "IOCommandGate"} {
+		if cls := s.classes[name]; cls != nil && cls.metaAddr != 0 {
+			want[cls.metaAddr] = name
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	textSec := s.kern.Section("__TEXT_EXEC", "__text")
+	code := s.kc[uint64(textSec.Offset) : uint64(textSec.Offset)+textSec.Size]
+	xrefs := map[string][]uint64{}
+	var regs [32]uint64
+	for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+		w := le.Uint32(code[off:])
+		pc := s.kTextStart + off
+		rd := w & 0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000: // ADRP
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi<<2)|immlo) << 43 >> 43
+			regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+		case w&0xFFC00000 == 0x91000000: // ADD imm12
+			rn := (w >> 5) & 0x1F
+			addr := regs[rn] + uint64((w>>10)&0xFFF)
+			regs[rd] = addr
+			if name, ok := want[addr]; ok && rd == 0 {
+				xrefs[name] = append(xrefs[name], pc)
+			}
+		}
+	}
+
+	// IOBufferMemoryDescriptor::initTaskWithPhysicalMask + withOptions:
+	// Every static factory referencing IOBufferMemoryDescriptor::gMetaClass calls MetaClass::alloc()
+	// and then loads a vtable offset via `mov x17, #off; add x16, x16, x17; ldr x?, [x16]; ... blraa`
+	// to invoke initTaskWithPhysicalMask!
+	var bmdInitPatched bool
+	if bmdCls := s.classes["IOBufferMemoryDescriptor"]; bmdCls != nil && bmdCls.classVT != 0 {
+		for _, pc := range xrefs["IOBufferMemoryDescriptor"] {
+			fn := s.funcEntryOf(s.kFuncs, s.kCallers, pc)
+			var sawKernelTaskLDR bool
+			var regs [32]uint64
+			for j := uint64(1); j <= 36; j++ {
+				cur := pc + j*4
+				w := k.u32(cur)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				rd := w & 0x1F
+				if w&0x9F000000 == 0x90000000 { // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (cur &^ 0xFFF) + uint64(imm<<12)
+				}
+				// `ldr x1, [x?, #imm]` loads _kernel_task in withOptions(options, capacity, alignment).
+				if w&0xFFC0001F == 0xF9400001 {
+					sawKernelTaskLDR = true
+					rn := (w >> 5) & 0x1F
+					if regs[rn] != 0 && k.symByName["_kernel_task"] == 0 {
+						k.registerSymbol("_kernel_task", regs[rn]+uint64((w>>10)&0xFFF)*8)
+					}
+				}
+				// `ldr x4, [x?, #imm]` loads _page_size in IOBufferMemoryDescriptor::inTaskWithOptions.
+				if w&0xFFC0001F == 0xF9400004 {
+					rn := (w >> 5) & 0x1F
+					if regs[rn] != 0 && k.symByName["_page_size"] == 0 {
+						k.registerSymbol("_page_size", regs[rn]+uint64((w>>10)&0xFFF)*8)
+					}
+				}
+				// mov x17, #imm16 (0xD2800011 | imm<<5) followed by `add x16, x16, x17` (0x8B110210)
+				if !bmdInitPatched && w&0xFFE0001F == 0xD2800011 && k.u32(cur+4) == 0x8B110210 {
+					voff := uint64((w >> 5) & 0xFFFF)
+					if voff >= 0x80 && voff%8 == 0 {
+						slot := voff/8 + 2
+						initFn := k.u64(bmdCls.classVT + slot*8)
+						if initFn >= s.kTextStart && initFn < s.kTextEnd {
+							k.patchAddr(initFn, "__ZN24IOBufferMemoryDescriptor23initTaskWithPhysicalMaskEP4taskjyy", kpiBufferMDInitTaskWithPhysicalMask)
+							bmdInitPatched = true
+						}
+					}
+				}
+			}
+			// Look for IOSurface callers of any IOBufferMemoryDescriptor::withOptions factory to extract
+			// setOwnership, IOMemoryDescriptor::prepare, IOMemoryDescriptor::map, createMappingInTask,
+			// and IOMemoryMap::getVirtualAddress structurally!
+			if sawKernelTaskLDR && fn != 0 {
+				for _, callPC := range s.iCallers[fn] {
+					s.resolveMDMethodsFromCaller(callPC)
+					if k.symByName["__ZN11IOMemoryMap17getVirtualAddressEv"] != 0 {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// IOWorkLoop::workLoop(): small function referencing IOWorkLoop::gMetaClass with NO argument saves
+	// before the ADRP (unlike workLoopWithOptions(IOOptionBits) which saves x0 first).
+	for _, pc := range xrefs["IOWorkLoop"] {
+		fn := s.funcEntryOf(s.kFuncs, s.kCallers, pc)
+		if fn == 0 || pc-fn > 32 {
+			continue
+		}
+		savesX0 := false
+		for p := fn; p < pc; p += 4 {
+			w := k.u32(p)
+			if w&0xFFE0FFE0 == 0xAA0003E0 && (w>>16)&0x1F == 0 { // mov x?, x0
+				savesX0 = true
+			}
+		}
+		if !savesX0 {
+			k.registerSymbol("__ZN10IOWorkLoop8workLoopEv", fn)
+			break
+		}
+	}
+
+	// IOCommandGate::commandGate(OSObject*, Action): tiny function referencing IOCommandGate::gMetaClass
+	// that saves both x0 and x1 before ADRP.
+	for _, pc := range xrefs["IOCommandGate"] {
+		fn := s.funcEntryOf(s.kFuncs, s.kCallers, pc)
+		if fn == 0 || pc-fn > 40 {
+			continue
+		}
+		savesX0, savesX1 := false, false
+		for p := fn; p < pc; p += 4 {
+			w := k.u32(p)
+			if w&0xFFE0FFE0 == 0xAA0003E0 {
+				rm := (w >> 16) & 0x1F
+				if rm == 0 {
+					savesX0 = true
+				}
+				if rm == 1 {
+					savesX1 = true
+				}
+			}
+		}
+		if savesX0 && savesX1 {
+			k.registerSymbol("__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E", fn)
+			break
+		}
+	}
+}
+
+// resolveMDMethodsFromCaller inspects the IOSurface call sequence right after
+// `bl IOBufferMemoryDescriptor::withOptions`:
+//   setOwnership(kernel_task, 4, 4) -> md->prepare(0) -> map = md->map(1) -> map->getVirtualAddress()
+// and extracts every vtable slot dynamically from __ZTV24IOBufferMemoryDescriptor /
+// __ZTV25IOGeneralMemoryDescriptor / __ZTV11IOMemoryMap.
+func (s *strippedIdx) resolveMDMethodsFromCaller(callPC uint64) {
+	k := s.k
+	bmdCls := s.classes["IOBufferMemoryDescriptor"]
+	gmdCls := s.classes["IOGeneralMemoryDescriptor"]
+	mmCls := s.classes["IOMemoryMap"]
+	if bmdCls == nil || bmdCls.classVT == 0 {
+		return
+	}
+	var gotPrepare, gotMap bool
+	for j := uint64(1); j <= 80; j++ {
+		pc := callPC + j*4
+		w := k.u32(pc)
+		if w == 0xD65F03C0 || w == 0xD65F0FFF {
+			break
+		}
+		// setOwnership: BL preceded by `mov w2, #4; mov w3, #4` (0x52800082, 0x52800083).
+		if w>>26 == 0x25 && k.u32(pc-4) == 0x52800083 && k.u32(pc-8) == 0x52800082 {
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+			k.registerSymbol("__ZN25IOGeneralMemoryDescriptor12setOwnershipEP4taskij", dst)
+		}
+		// Virtual call via `ldr x8, [x16, #simm9]!` (0xF84xxE08) followed shortly by `blraa x8, x16`.
+		if w&0xFFE00FFF == 0xF8400E08 {
+			simm := uint64((w >> 12) & 0x1FF)
+			if simm < 0x40 || simm%8 != 0 {
+				continue
+			}
+			slot := simm/8 + 2
+			next1, next2 := k.u32(pc+4), k.u32(pc+8)
+			if !gotPrepare && (next1 == 0x52800001 || next2 == 0x52800001) { // mov w1, #0 -> prepare(kIODirectionNone)
+				gotPrepare = true
+				k.registerSymbol("__ZN25IOGeneralMemoryDescriptor7prepareEj", k.u64(bmdCls.classVT+slot*8))
+				k.registerSymbol("__ZN25IOGeneralMemoryDescriptor8completeEj", k.u64(bmdCls.classVT+(slot+1)*8))
+				if gmdCls != nil && gmdCls.classVT != 0 {
+					k.patchAddr(k.u64(gmdCls.classVT+slot*8), "__ZN25IOGeneralMemoryDescriptor7prepareEj_vt", kpiReturnZero)
+					k.patchAddr(k.u64(gmdCls.classVT+(slot+1)*8), "__ZN25IOGeneralMemoryDescriptor8completeEj_vt", kpiReturnZero)
+				}
+			} else if gotPrepare && !gotMap && (next1 == 0x52800021 || next2 == 0x52800021) { // mov w1, #1 -> map(kIOMapAnywhere)
+				gotMap = true
+				mapFn := k.u64(bmdCls.classVT + slot*8)
+				k.registerSymbol("__ZN18IOMemoryDescriptor3mapEj", mapFn)
+				// Inside IOMemoryDescriptor::map(options), the first virtual call (`ldr x0, [x0, #off]; ret`)
+				// is IOMemoryDescriptor::getLength()!
+				for m := range 32 {
+					mp := mapFn + uint64(m*4)
+					mw := k.u32(mp)
+					if mw == 0xD65F03C0 || mw == 0xD65F0FFF {
+						break
+					}
+					if mw&0xFFE00FFF == 0xF8400E08 {
+						if sm := uint64((mw >> 12) & 0x1FF); sm >= 0x40 && sm%8 == 0 {
+							getLenFn := k.u64(bmdCls.classVT + (sm/8+2)*8)
+							if getLenFn >= s.kTextStart && getLenFn < s.kTextEnd && k.u32(getLenFn+8) == 0xD65F03C0 {
+								k.registerSymbol("__ZN25IOGeneralMemoryDescriptor9getLengthEv", getLenFn)
+							}
+							break
+						}
+					}
+				}
+			} else if gotMap && mmCls != nil && mmCls.classVT != 0 && k.symByName["__ZN11IOMemoryMap17getVirtualAddressEv"] == 0 {
+				// First virtual call on the returned IOMemoryMap* -> getVirtualAddress().
+				k.registerSymbol("__ZN11IOMemoryMap17getVirtualAddressEv", k.u64(mmCls.classVT+slot*8))
+				break
+			}
+		}
+	}
+}

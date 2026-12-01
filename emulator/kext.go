@@ -1,0 +1,1213 @@
+package emulator
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/pkg/fixupchains"
+)
+
+// Kext host: runs Apple's shipped kernel extensions (starting with com.apple.iokit.IOSurface)
+// directly from the release's MH_FILESET kernelcache inside a dedicated EL0 address space on the
+// machine's CPU backend (Hypervisor.framework, KVM, or Unicorn).
+//
+// Both com.apple.kernel and the target kext are mapped at a fixed EL0 TTBR0 base with all
+// LC_DYLD_CHAINED_FIXUPS rebased and PAC-stripped, preserving every PC-relative offset between
+// them. Apple's own libkern/IOKit C++ runtime (OSObject, OSMetaClass, OSDictionary, OSArray,
+// OSData, OSNumber, OSString, OSSymbol, OSSet, IORegistryEntry, IOService, IOUserClient) executes
+// unmodified; only the low-level kernel/KPI boundary beneath it traps into Go via BRK patches.
+
+const (
+	// Kext EL0 address space layout (all inside 44-bit TTBR0 for vmEngine and Unicorn).
+	kextImageBase  uint64 = 0x0000_0010_0000_0000 // rebased kernelcache __TEXT start
+	kextStackSize  uint64 = 1 << 20               // 1 MiB kext call stack
+	kextStackTop   uint64 = 0x0000_0020_0000_0000
+	kextStackBase  uint64 = kextStackTop - kextStackSize
+	kextHeapBase   uint64 = 0x0000_0030_0000_0000
+	kextTrampBase  uint64 = 0x0000_0040_0000_0000
+	kextSharedBase uint64 = 0x0000_0050_0000_0000
+	kextPageTables uint64 = 0x0000_0F00_0000_0000 // Unicorn EL1 identity page tables
+
+	// Reserved BRK immediates for the kext engine (distinct from vm.go's 0x7ffc..0x7ffe).
+	kextReturnImm uint16 = 0x7ff0
+	kextKPIImm    uint16 = 0x7ff1
+
+	kextReturnPC uint64 = kextTrampBase // single BRK #kextReturnImm sentinel
+	// Synthetic kernel globals housed in the trampoline page(s).
+	kextThreadAddr uint64 = kextTrampBase + 0x1000 // synthetic current_thread() struct (4 KiB)
+	kextTaskAddr   uint64 = kextTrampBase + 0x2000 // synthetic kernel_task struct (4 KiB)
+	kextStubStart  uint64 = kextTrampBase + 0x4000 // dynamically allocated Go-backed trampoline stubs (64 KiB)
+)
+
+type kextTrapKind uint8
+
+const (
+	kextTrapNone kextTrapKind = iota
+	kextTrapReturn
+	kextTrapKPI
+	kextTrapInsn
+	kextTrapFault
+)
+
+type kextKPIHandler func(k *kextHost)
+
+type kextTrap struct {
+	name    string
+	handler kextKPIHandler // nil means explicitly recognized but unimplemented -> stop and name symbol
+}
+
+type kextAlloc struct {
+	addr uint64
+	size uint64
+	free bool
+}
+
+// kextHost is a single Machine's lazily initialized EL0 kext execution environment.
+type kextHost struct {
+	m       *Machine
+	uc      engine
+	kcBase  uint64 // original kernelcache __TEXT vmaddr
+	slide   uint64 // kextImageBase - kcBase (wrapped uint64 arithmetic: el0 = orig + slide)
+	isIOS   bool   // true when kernelcache symbols are stripped (iOS/tvOS/visionOS)
+	trace   bool
+
+	// Mapped EL0 pages (by VPN = addr / pageSize).
+	mapped map[uint64]uint32 // vpn -> prot
+
+	// Symbol maps (EL0 addresses).
+	symByName map[string]uint64
+	symByAddr map[uint64]string
+	symSorted []uint64 // sorted symbol EL0 addresses for nearest-symbol backtraces
+
+	// KPI trap table (EL0 PC -> trap descriptor).
+	traps              map[uint64]*kextTrap
+	nextStub           uint64
+	internalZoneCreate uint64
+
+	// Heap allocator state.
+	heapNext   uint64
+	heapMapped uint64
+	allocs     map[uint64]uint64 // addr -> usable size
+	freeLists  map[uint64][]uint64
+
+	// Shared memory mappings into kext address space (for IOBufferMemoryDescriptor).
+	sharedNext uint64
+	// Active guest process making the current IOKit call (for current_task / copyin / copyout).
+	caller *Process
+
+	// Synthetic task pointers <-> *Process (and kernel_task).
+	procToTask map[*Process]uint64
+	taskToProc map[uint64]*Process
+	nextTask   uint64
+
+	// Synthetic BSD proc pointers <-> *Process.
+	procToBSD map[*Process]uint64
+	bsdToProc map[uint64]*Process
+	nextBSD   uint64
+
+	// Kext-managed shared memory buffers and IOMemoryDescriptor / IOMemoryMap records.
+	memDescs   map[uint64]*kextMemDesc // IOMemoryDescriptor* -> backing info
+	memMaps    map[uint64]*kextMemMap  // IOMemoryMap* -> mapping info
+	sharedMaps map[*sharedMemory]uint64
+
+	// Mach port <-> OSObject* bridge for IOSurfaceCreateMachPort / IOSurfaceLookupFromMachPort.
+	objPorts map[uint64]*port // OSObject* -> port (with object: *kextObjPort)
+
+	// Registered IOService* instances captured by IOService::registerService.
+	services map[string]uint64 // class name -> IOService* (e.g. "IOSurfaceRoot")
+
+	// Live OSMetaClass registrations captured from OSMetaClass::OSMetaClass or __mod_init_func.
+	metaClasses       map[string]*kextMetaClass
+	metaByAddr        map[uint64]*kextMetaClass
+	metaAlloc         map[string]kextMetaAlloc // className -> {gMetaClass, MetaClass::alloc}
+	gRegistryRootAddr uint64                   // EL0 address of IORegistryEntry gRegistryRoot global (stripped iOS)
+	ioStartIOKitAddr  uint64                   // EL0 address of IOStartIOKit (stripped iOS)
+
+	// Active IOSurfaceRoot service and open connections.
+	iosurfaceRoot uint64
+	iosurfacePort *port
+	rwLockMode    map[uint64]uint64 // lck_rw_t* -> LCK_RW_TYPE_SHARED(1) or LCK_RW_TYPE_EXCLUSIVE(2)
+
+	// Trap handoff state between engine hooks and k.call loop.
+	trapKind    kextTrapKind
+	trapPC      uint64
+	trapNextPC  uint64
+	trapErr     string
+	earlyReturn bool
+	sp          uint64
+	auditHits   map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
+}
+
+type kextMetaClass struct {
+	name      string
+	metaAddr  uint64
+	superAddr uint64
+	size      uint32
+}
+
+type kextMetaAlloc struct {
+	metaAddr uint64
+	allocFn  uint64
+	classVT  uint64
+}
+
+type kextMemDesc struct {
+	shared    *sharedMemory
+	kextAddr  uint64 // address in kext EL0 space
+	size      uint64
+	capacity  uint64
+	options   uint32
+	ownerTask uint64
+	subParent *kextMemDesc
+	subOffset uint64
+	// Guest userland address if created via withAddressRange in a user task.
+	userProc *Process
+	userAddr uint64
+}
+
+type kextMemMap struct {
+	desc      *kextMemDesc
+	task      uint64
+	proc      *Process
+	guestAddr uint64
+	kextAddr  uint64
+	offset    uint64
+	length    uint64
+}
+
+// kextObjPort wraps a live kext OSObject* (such as IOSurfaceSendRight) as a Mach port object
+// so it can be transferred across processes via mach_msg and looked up via
+// IOUserClient::copyObjectForPortNameInTask.
+type kextObjPort struct {
+	k       *kextHost
+	objAddr uint64
+}
+
+func (o *kextObjPort) request(*Process, uint32, []byte) (migReply, bool) {
+	return migReply{}, false
+}
+
+func (o *kextObjPort) released() {
+	// Release the kext OSObject reference once the last send right disappears.
+	if o.k != nil && o.k.uc != nil && o.objAddr != 0 {
+		delete(o.k.objPorts, o.objAddr)
+		o.k.releaseOSObject(o.objAddr)
+		o.objAddr = 0
+	}
+}
+
+// kextHooks adapts kextHost to the engine hooks interface.
+type kextHooks struct{ k *kextHost }
+
+func (h kextHooks) interrupt(number uint32) {
+	k := h.k
+	pc := k.uc.reg(regPC)
+	switch number {
+	case 7: // BRK
+		if pc == kextReturnPC {
+			k.trapKind = kextTrapReturn
+			k.trapPC = pc
+			k.uc.stop()
+			return
+		}
+		if _, ok := k.traps[pc]; ok {
+			k.trapKind = kextTrapKPI
+			k.trapPC = pc
+			k.uc.stop()
+			return
+		}
+		insn := k.u32(pc)
+		k.trapKind = kextTrapFault
+		k.trapPC = pc
+		k.trapErr = fmt.Sprintf("kext BRK %#x (imm=%#x) at %s", insn, (insn>>5)&0xFFFF, k.describeAddr(pc))
+		k.uc.stop()
+	case 1: // trapped EL1 system instruction / UNDEF
+		if k.emulateSysInsn(pc) {
+			k.trapKind = kextTrapInsn
+			k.trapPC = pc
+			k.trapNextPC = pc + 4
+			k.uc.stop()
+			return
+		}
+		insn := k.u32(pc)
+		k.trapKind = kextTrapFault
+		k.trapPC = pc
+		k.trapErr = fmt.Sprintf("kext trapped/undefined instruction %#08x at %s", insn, k.describeAddr(pc))
+		k.uc.stop()
+	case 4: // EXCP_DATA_ABORT (Unicorn MMU translation/address-size fault, e.g. smr_hash 0x00ff_xxxx)
+		fixed := false
+		for i := range 29 {
+			v := k.uc.reg(regX0 + i)
+			if top := v >> 48; top == 0xff || top == 0xffff || top == 0xfffe {
+				lo := v & 0x0000_FFFF_FFFF_FFFF
+				if _, ok := k.mapped[lo/pageSize]; ok {
+					k.uc.setReg(regX0+i, lo)
+					fixed = true
+				}
+			}
+		}
+		if fixed {
+			k.trapKind = kextTrapInsn
+			k.trapPC = pc
+			k.trapNextPC = pc
+			k.uc.stop()
+			return
+		}
+		k.trapKind = kextTrapFault
+		k.trapPC = pc
+		k.trapErr = fmt.Sprintf("kext data abort at %s", k.describeAddr(pc))
+		k.uc.stop()
+	default:
+		k.trapKind = kextTrapFault
+		k.trapPC = pc
+		k.trapErr = fmt.Sprintf("kext unexpected interrupt %#x at %s", number, k.describeAddr(pc))
+		k.uc.stop()
+	}
+}
+
+func (h kextHooks) unmapped(address uint64, size int) bool {
+	k := h.k
+	pc := k.uc.reg(regPC)
+	// XNU's smr_hash / packed-pointer macros unpack TTBR1 kernel pointers with
+	// `orr reg, reg, #0xff000000000000` (setting bits 55:48 = 0xff). Under EL0 TTBR0,
+	// if the low 48-bit address is mapped in the kext address space, strip the canonical
+	// high-byte mask from the matching base register and retry the instruction natively.
+	if top := address >> 48; top == 0xff || top == 0xffff || top == 0xfffe {
+		clean := address & 0x0000_FFFF_FFFF_FFFF
+		if _, ok := k.mapped[clean/pageSize]; ok {
+			fixed := false
+			for i := range 29 {
+				v := k.uc.reg(regX0 + i)
+				if v>>48 == top {
+					lo := v & 0x0000_FFFF_FFFF_FFFF
+					if lo <= clean && clean-lo <= 0x10000 {
+						k.uc.setReg(regX0+i, lo)
+						fixed = true
+					}
+				}
+			}
+			if fixed {
+				k.trapKind = kextTrapInsn
+				k.trapPC = pc
+				k.trapNextPC = pc // re-execute the same instruction with clean EL0 base register
+				k.uc.stop()
+				return true
+			}
+		}
+	}
+	k.trapKind = kextTrapFault
+	k.trapPC = pc
+	k.trapErr = fmt.Sprintf("kext unmapped memory access at %#x (size %d) from %s", address, size, k.describeAddr(pc))
+	k.uc.stop()
+	return false
+}
+
+func (h kextHooks) protected(kind int32, address uint64, size int) bool {
+	k := h.k
+	pc := k.uc.reg(regPC)
+	k.trapKind = kextTrapFault
+	k.trapPC = pc
+	k.trapErr = fmt.Sprintf("kext protected memory access (kind %d) at %#x (size %d) from %s", kind, address, size, k.describeAddr(pc))
+	k.uc.stop()
+	return false
+}
+
+func (h kextHooks) invalid() bool {
+	k := h.k
+	pc := k.uc.reg(regPC)
+	if k.emulateSysInsn(pc) {
+		k.trapKind = kextTrapInsn
+		k.trapPC = pc
+		k.trapNextPC = pc + 4
+		k.uc.stop()
+		return true
+	}
+	insn := k.u32(pc)
+	k.trapKind = kextTrapFault
+	k.trapPC = pc
+	k.trapErr = fmt.Sprintf("kext invalid instruction %#08x at %s", insn, k.describeAddr(pc))
+	k.uc.stop()
+	return false
+}
+
+// emulateSysInsn handles EL1 system register reads/writes executed by shipped XNU kernel code
+// running in EL0. Unknown instructions return false so execution stops cleanly.
+func (k *kextHost) emulateSysInsn(pc uint64) bool {
+	raw, err := k.uc.memRead(pc, 4)
+	if err != nil {
+		return false
+	}
+	insn := le.Uint32(raw)
+	rt := insn & 0x1F
+	setRt := func(v uint64) {
+		if rt != 31 {
+			k.uc.setReg(xrID(rt), v)
+		}
+	}
+	switch {
+	// MRS Xt, TPIDR_EL1 (current_thread())
+	case insn&0xFFFFFFE0 == 0xD538D080:
+		setRt(kextThreadAddr)
+		return true
+	// MRS Xt, TPIDR_EL0
+	case insn&0xFFFFFFE0 == 0xD53BD040:
+		setRt(0)
+		return true
+	// MRS Xt, TPIDRRO_EL0
+	case insn&0xFFFFFFE0 == 0xD53BD060:
+		setRt(0)
+		return true
+	// MRS Xt, DAIF (debug exceptions masked in kernel mode: D=1<<9)
+	case insn&0xFFFFFFE0 == 0xD53B4220:
+		setRt(0x200)
+		return true
+	// MSR DAIF, Xt
+	case insn&0xFFFFFFE0 == 0xD51B4220:
+		return true
+	// MSR DAIFSet, #imm / MSR DAIFClr, #imm
+	case insn&0xFFFFF0DF == 0xD50340DF:
+		return true
+	// MRS Xt, MPIDR_EL1
+	case insn&0xFFFFFFE0 == 0xD53800A0:
+		setRt(0)
+		return true
+	// MRS Xt, CurrentEL
+	case insn&0xFFFFFFE0 == 0xD5384240:
+		setRt(1 << 2)
+		return true
+	// MRS Xt, SPSel
+	case insn&0xFFFFFFE0 == 0xD5384200:
+		setRt(1)
+		return true
+	// MRS Xt, PAN / MSR PAN, #imm / MSR PAN, Xt
+	case insn&0xFFFFFFE0 == 0xD5384260:
+		setRt(0)
+		return true
+	case insn&0xFFFFF0FF == 0xD500409F, insn&0xFFFFFFE0 == 0xD5184260:
+		return true
+	// MRS Xt, CNTPCT_EL0 / CNTVCT_EL0 / Apple Silicon fast timebase (S3_4_C15_C10_6)
+	case insn&0xFFFFFFE0 == 0xD53BE020, insn&0xFFFFFFE0 == 0xD53BE040, insn&0xFFFFFFE0 == 0xD53CFAC0:
+		ticks := uint64(k.m.clock.now().UnixNano()) * 3 / 125
+		setRt(ticks)
+		return true
+	// MRS Xt, CNTFRQ_EL0
+	case insn&0xFFFFFFE0 == 0xD53BE000:
+		setRt(24_000_000)
+		return true
+	// MRS Xt, DCZID_EL0
+	case insn&0xFFFFFFE0 == 0xD53B00E0:
+		setRt(4) // 64-byte DC ZVA block size
+		return true
+	// MRS Xt, CTR_EL0
+	case insn&0xFFFFFFE0 == 0xD53B0020:
+		setRt(0x8444C004) // 64-byte cache line
+		return true
+	// Apple TPRO_EL0 (S3_6_C15_C1_5) read/write — treat as unlocked RW
+	case insn&0xFFFFFFE0 == 0xD53EF1A0:
+		setRt(0)
+		return true
+	case insn&0xFFFFFFE0 == 0xD51EF1A0:
+		return true
+	}
+	return false
+}
+
+// kextHost returns the machine's lazily initialized kext host, loading the release's kernelcache
+// on first use. Returns nil if no kernelcache is configured or the kernelcache is not MH_FILESET.
+func (m *Machine) ensureKext(p *Process) *kextHost {
+	if m.kext != nil {
+		return m.kext
+	}
+	kc, err := m.readKernelCache()
+	if err != nil {
+		stopf("kext host: cannot read kernelcache: %v", err)
+	}
+	if len(kc) == 0 {
+		return nil
+	}
+	k, err := newKextHost(m, kc)
+	if err != nil {
+		stopf("kext host: %v", err)
+	}
+	m.kext = k
+	if p != nil {
+		p.note("  kext host initialized (%s, %d symbols, %d KPI hooks)", k.modeName(), len(k.symByName), len(k.traps))
+	}
+	return k
+}
+
+func (m *Machine) readKernelCache() ([]byte, error) {
+	if m.cfg.KernelCache != nil {
+		return away(m.clock, m.cfg.KernelCache)
+	}
+	if m.cfg.KernelReading != nil {
+		var raw []byte
+		_, err := away(m.clock, func() ([]byte, error) {
+			return m.cfg.KernelReading("kext raw probe", func(kc []byte) ([]byte, error) {
+				raw = kc
+				return []byte{1}, nil
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+	return nil, nil
+}
+
+func (k *kextHost) modeName() string {
+	if k.isIOS {
+		return "stripped MH_FILESET"
+	}
+	return "symbolicated MH_FILESET"
+}
+
+func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
+	f, err := macho.NewFile(bytes.NewReader(kc))
+	if err != nil {
+		return nil, fmt.Errorf("parse kernelcache: %w", err)
+	}
+	if f.FileHeader.Type != 0xc { // MH_FILESET
+		return nil, fmt.Errorf("kernelcache type %v is not MH_FILESET (pre-fileset kernelcaches are deferred)", f.FileHeader.Type)
+	}
+	topText := f.Segment("__TEXT")
+	if topText == nil {
+		return nil, errors.New("MH_FILESET kernelcache missing __TEXT segment")
+	}
+	kernFile, err := f.GetFileSetFileByName("com.apple.kernel")
+	if err != nil {
+		return nil, fmt.Errorf("fileset entry com.apple.kernel: %w", err)
+	}
+	iosurfFile, err := f.GetFileSetFileByName("com.apple.iokit.IOSurface")
+	if err != nil {
+		return nil, fmt.Errorf("fileset entry com.apple.iokit.IOSurface: %w", err)
+	}
+
+	k := &kextHost{
+		m:           m,
+		kcBase:      topText.Addr,
+		slide:       kextImageBase - topText.Addr,
+		trace:       m.cfg.Trace,
+		mapped:      map[uint64]uint32{},
+		symByName:   map[string]uint64{},
+		symByAddr:   map[uint64]string{},
+		traps:       map[uint64]*kextTrap{},
+		nextStub:    kextStubStart,
+		heapNext:    kextHeapBase,
+		heapMapped:  kextHeapBase,
+		allocs:      map[uint64]uint64{},
+		freeLists:   map[uint64][]uint64{},
+		sharedNext:  kextSharedBase,
+		procToTask:  map[*Process]uint64{},
+		taskToProc:  map[uint64]*Process{},
+		nextTask:    kextTaskAddr + 0x100,
+		procToBSD:   map[*Process]uint64{},
+		bsdToProc:   map[uint64]*Process{},
+		nextBSD:     kextTaskAddr + 0x800,
+		memDescs:    map[uint64]*kextMemDesc{},
+		memMaps:     map[uint64]*kextMemMap{},
+		sharedMaps:  map[*sharedMemory]uint64{},
+		objPorts:    map[uint64]*port{},
+		services:    map[string]uint64{},
+		metaClasses: map[string]*kextMetaClass{},
+		metaByAddr:  map[uint64]*kextMetaClass{},
+		metaAlloc:   map[string]kextMetaAlloc{},
+		rwLockMode:  map[uint64]uint64{},
+		sp:          kextStackTop - 0x100,
+	}
+	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {
+		k.auditHits = map[string]int{}
+	}
+
+	uc, err := newEngine(m.backend, kextHooks{k})
+	if err != nil {
+		return nil, fmt.Errorf("create kext CPU engine: %w", err)
+	}
+	k.uc = uc
+	if err := k.setupEngine(); err != nil {
+		k.close()
+		return nil, err
+	}
+
+	// Map com.apple.kernel + com.apple.iokit.IOSurface pages into EL0 TTBR0 and rebase fixups.
+	if err := k.mapFileset(kc, f, kernFile, iosurfFile); err != nil {
+		k.close()
+		return nil, err
+	}
+
+	// Load symbols from __LINKEDIT (macOS) or perform structural discovery (stripped iOS).
+	k.loadSymbols(kernFile, iosurfFile)
+	if len(k.symByName) == 0 {
+		k.isIOS = true
+		if err := k.resolveStrippedSymbols(kc, f, kernFile, iosurfFile); err != nil {
+			k.close()
+			return nil, err
+		}
+	}
+
+	// Install KPI traps at resolved kernel entry points.
+	k.installKPITraps()
+
+	// Initialize libkern / IOKit static constructors and IOSurface kext!
+	if err := k.bootIOSurface(kernFile, iosurfFile); err != nil {
+		k.close()
+		return nil, err
+	}
+	return k, nil
+}
+
+func (k *kextHost) setupEngine() error {
+	// Enable FP/SIMD.
+	k.uc.setReg(regCPACREL1, 3<<20)
+	if !k.uc.nativeMMU() {
+		if err := k.setupUnicornMMU(); err != nil {
+			return err
+		}
+	}
+	// Map kext stack (1 MiB, RW).
+	k.mapZero(kextStackBase, kextStackSize, 3)
+	// Map trampoline + synthetic kernel structures (128 KiB, RWX).
+	k.mapZero(kextTrampBase, 8*pageSize, protAll)
+	// Write return sentinel BRK #kextReturnImm at kextReturnPC.
+	k.uc.memWrite(kextReturnPC, le32(arm64BRK(kextReturnImm)))
+	// Initialize stack pointer.
+	k.uc.setReg(regSP, k.sp)
+	return nil
+}
+
+// setupUnicornMMU configures Unicorn with identity 1 GiB block mappings and PAC keys off so
+// arm64e instructions (PACIBSP, AUTIBSP, BLRAA, BRAA, RETAB, XPACI) execute identically to
+// Hypervisor.framework / KVM.
+func (k *kextHost) setupUnicornMMU() error {
+	const l0 = kextPageTables
+	const n = vaLimit >> 39
+	size := align(uint64(n+2)*4096, pageSize)
+	k.uc.memMap(l0, size, protAll)
+	top := make([]uint64, n)
+	for i := range top {
+		top[i] = (l0 + uint64(i+1)*4096) | 3
+		blocks := make([]uint64, 512)
+		for j := range blocks {
+			blocks[j] = (uint64(i)*512+uint64(j))<<30 | 1<<10 | 3<<8 | 1
+		}
+		k.uc.memWrite(l0+uint64(i+1)*4096, le64(blocks...))
+	}
+	k.uc.memWrite(l0, le64(top...))
+	k.uc.setCPReg(1, 1, 3, 6, 0, 1|1<<10|3<<16) // SCR_EL3: NS, RW, API, APK
+	k.uc.setCPReg(1, 1, 3, 4, 0, 1<<31|3<<40)   // HCR_EL2: RW, API, APK
+	stub := l0 + size - 4096
+	values := []uint64{
+		0xFF, // MAIR_EL1
+		l0,   // TTBR0_EL1
+		16 | 1<<8 | 1<<10 | 3<<12 | 1<<23 | 4<<32 | 1<<37, // TCR_EL1: 48-bit VA, 44-bit PA, 4K, TBI0
+		0xC50838 | 1,   // SCTLR_EL1: MMU on, pointer-auth keys off
+		kextThreadAddr, // TPIDR_EL1: synthetic kernel thread_t
+		0x200,          // DAIF: D=1 (debug exceptions masked in kernel mode)
+	}
+	code := []uint32{
+		0xD518A200, // msr MAIR_EL1, x0
+		0xD5182001, // msr TTBR0_EL1, x1
+		0xD5182042, // msr TCR_EL1, x2
+		0xD5033FDF, // isb
+		0xD5181003, // msr SCTLR_EL1, x3
+		0xD518D084, // msr TPIDR_EL1, x4
+		0xD51B4225, // msr DAIF, x5
+		0xD5033FDF, // isb
+	}
+	k.uc.memWrite(stub, le32(code...))
+	for i, v := range values {
+		k.uc.setReg(regX0+i, v)
+	}
+	if err := k.uc.start(stub, stub+4*uint64(len(code)), 0); err != nil {
+		return fmt.Errorf("kext Unicorn MMU setup: %w", err)
+	}
+	for i := range values {
+		k.uc.setReg(regX0+i, 0)
+	}
+	return nil
+}
+
+func (k *kextHost) mapZero(addr, size uint64, prot uint32) {
+	k.uc.memMap(addr, size, prot)
+	for a := addr; a < addr+size; a += pageSize {
+		k.mapped[a/pageSize] = prot
+	}
+}
+
+func (k *kextHost) toEL0(origVA uint64) uint64 { return origVA + k.slide }
+
+// mapFileset maps all pages belonging to top-level __TEXT, com.apple.kernel, and
+// com.apple.iokit.IOSurface into the kext EL0 address space, and applies all
+// LC_DYLD_CHAINED_FIXUPS on mapped pages to rebase pointers into EL0 and strip PAC tags.
+func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
+	type topSeg struct {
+		addr, memsz, off, filesz uint64
+		prot                     uint32
+	}
+	var topSegs []topSeg
+	for _, s := range top.Segments() {
+		if s.Name == "__LINKEDIT" || s.Memsz == 0 {
+			continue
+		}
+		prot := uint32(3) // RW
+		if s.Prot&4 != 0 {
+			prot = protAll // RWX
+		}
+		topSegs = append(topSegs, topSeg{s.Addr, s.Memsz, s.Offset, s.Filesz, prot})
+	}
+	findTop := func(origVA uint64) *topSeg {
+		for i := range topSegs {
+			s := &topSegs[i]
+			if origVA >= s.addr && origVA < s.addr+s.memsz {
+				return s
+			}
+		}
+		return nil
+	}
+
+	// Collect all needed 16 KiB pages (keyed by EL0 VPN) with their combined protection.
+	need := map[uint64]uint32{}
+	addRange := func(origStart, memsz uint64, prot uint32) {
+		if memsz == 0 {
+			return
+		}
+		start := origStart &^ (pageSize - 1)
+		end := align(origStart+memsz, pageSize)
+		for orig := start; orig < end; orig += pageSize {
+			el0 := k.toEL0(orig)
+			vpn := el0 / pageSize
+			need[vpn] |= prot
+		}
+	}
+
+	// Top-level Mach-O header (__TEXT).
+	if s := top.Segment("__TEXT"); s != nil {
+		addRange(s.Addr, s.Memsz, 3)
+	}
+	// All segments of com.apple.kernel and com.apple.iokit.IOSurface.
+	for _, sub := range []*macho.File{kern, iosurf} {
+		for _, s := range sub.Segments() {
+			if s.Memsz == 0 || s.Name == "__LINKEDIT" || s.Name == "__LINKINFO" || s.Name == "__PAGEZERO" {
+				continue
+			}
+			prot := uint32(3)
+			if s.Prot&4 != 0 || strings.Contains(s.Name, "TEXT") || s.Name == "__KLD" || s.Name == "__LAST" {
+				prot = protAll
+			}
+			addRange(s.Addr, s.Memsz, prot)
+		}
+	}
+
+	// Map contiguous page runs and populate from kc.
+	vpns := make([]uint64, 0, len(need))
+	for vpn := range need {
+		vpns = append(vpns, vpn)
+	}
+	slices.Sort(vpns)
+
+	pageBuf := make([]byte, pageSize)
+	for i := 0; i < len(vpns); {
+		prot := need[vpns[i]]
+		j := i + 1
+		for j < len(vpns) && vpns[j] == vpns[j-1]+1 && need[vpns[j]] == prot {
+			j++
+		}
+		runAddr := vpns[i] * pageSize
+		runSize := uint64(j-i) * pageSize
+		k.mapZero(runAddr, runSize, prot)
+		for m := i; m < j; m++ {
+			el0 := vpns[m] * pageSize
+			orig := el0 - k.slide
+			ts := findTop(orig)
+			if ts == nil {
+				continue
+			}
+			delta := orig - ts.addr
+			if delta >= ts.filesz {
+				continue // zero-filled BSS tail
+			}
+			fileOff := ts.off + delta
+			avail := min(pageSize, ts.filesz-delta)
+			if fileOff+avail > uint64(len(kc)) {
+				avail = uint64(len(kc)) - fileOff
+			}
+			if avail == pageSize {
+				k.uc.memWrite(el0, kc[fileOff:fileOff+pageSize])
+			} else if avail > 0 {
+				clear(pageBuf)
+				copy(pageBuf, kc[fileOff:fileOff+avail])
+				k.uc.memWrite(el0, pageBuf)
+			}
+		}
+		i = j
+	}
+
+	// Apply LC_DYLD_CHAINED_FIXUPS on every mapped page: rebase into EL0 and strip PAC.
+	cf, err := top.DyldChainedFixups()
+	if err != nil {
+		return fmt.Errorf("parse chained fixups: %w", err)
+	}
+	if cf == nil {
+		return errors.New("MH_FILESET kernelcache missing LC_DYLD_CHAINED_FIXUPS")
+	}
+	// Map file offset -> origVA via top-level segments.
+	fileOffToOrigVA := func(fileOff uint64) (uint64, bool) {
+		for i := range topSegs {
+			s := &topSegs[i]
+			if fileOff >= s.off && fileOff < s.off+s.filesz {
+				return s.addr + (fileOff - s.off), true
+			}
+		}
+		return 0, false
+	}
+
+	var word [8]byte
+	for _, st := range cf.Starts {
+		if st.PageStarts == nil {
+			continue
+		}
+		for pageIdx, pageStart := range st.PageStarts {
+			if pageStart == fixupchains.DYLD_CHAINED_PTR_START_NONE {
+				continue
+			}
+			pageFileOff := st.SegmentOffset + uint64(pageIdx)*uint64(st.PageSize)
+			origPage, ok := fileOffToOrigVA(pageFileOff)
+			if !ok {
+				continue
+			}
+			if _, mapped := k.mapped[k.toEL0(origPage)/pageSize]; !mapped {
+				continue // page belongs to an unmapped kext
+			}
+			off := pageFileOff + uint64(pageStart)
+			for {
+				if off+8 > uint64(len(kc)) {
+					return fmt.Errorf("chained fixup offset %#x out of bounds", off)
+				}
+				raw := binary.LittleEndian.Uint64(kc[off:])
+				var target, next uint64
+				switch st.PointerFormat {
+				case fixupchains.DYLD_CHAINED_PTR_64_KERNEL_CACHE:
+					target = raw & 0x3fffffff
+					next = (raw >> 51) & 0xfff
+				case fixupchains.DYLD_CHAINED_PTR_ARM64E_KERNEL:
+					if raw>>63 != 0 {
+						target = raw & 0x3fffffff
+					} else {
+						target = raw & 0x7ffffffffff
+					}
+					next = (raw >> 51) & 0x7ff
+				default:
+					return fmt.Errorf("unsupported kernelcache chained pointer format %v", st.PointerFormat)
+				}
+				origVA, ok := fileOffToOrigVA(off)
+				if ok {
+					el0 := k.toEL0(origVA)
+					if _, mapped := k.mapped[el0/pageSize]; mapped {
+						le.PutUint64(word[:], kextImageBase+target)
+						k.uc.memWrite(el0, word[:])
+					}
+				}
+				if next == 0 {
+					break
+				}
+				off += next * 4
+			}
+		}
+	}
+	return nil
+}
+
+// loadSymbols indexes all defined symbols from com.apple.kernel and com.apple.iokit.IOSurface
+// in EL0 coordinates.
+func (k *kextHost) loadSymbols(kern, iosurf *macho.File) {
+	addSym := func(name string, origVA uint64) {
+		if origVA == 0 || name == "" {
+			return
+		}
+		el0 := k.toEL0(origVA)
+		if _, exists := k.symByName[name]; !exists {
+			k.symByName[name] = el0
+		}
+		if _, exists := k.symByAddr[el0]; !exists {
+			k.symByAddr[el0] = name
+			k.symSorted = append(k.symSorted, el0)
+		}
+	}
+	for _, sub := range []*macho.File{kern, iosurf} {
+		if sub.Symtab == nil {
+			continue
+		}
+		for _, s := range sub.Symtab.Syms {
+			if s.Value != 0 && s.Sect != 0 {
+				addSym(s.Name, s.Value)
+			}
+		}
+	}
+	slices.Sort(k.symSorted)
+}
+
+func (k *kextHost) registerSymbol(name string, el0 uint64) {
+	if el0 == 0 || name == "" {
+		return
+	}
+	k.symByName[name] = el0
+	if _, exists := k.symByAddr[el0]; !exists {
+		k.symByAddr[el0] = name
+		k.symSorted = append(k.symSorted, el0)
+		slices.Sort(k.symSorted)
+	}
+}
+
+func (k *kextHost) describeAddr(addr uint64) string {
+	if name, ok := k.symByAddr[addr]; ok {
+		return fmt.Sprintf("%#x (%s)", addr, name)
+	}
+	if len(k.symSorted) > 0 {
+		idx, _ := slices.BinarySearch(k.symSorted, addr)
+		if idx > 0 {
+			base := k.symSorted[idx-1]
+			if addr-base < 0x10000 {
+				return fmt.Sprintf("%#x (%s+%#x)", addr, k.symByAddr[base], addr-base)
+			}
+		}
+	}
+	return fmt.Sprintf("%#x (orig %#x)", addr, addr-k.slide)
+}
+
+// allocStub creates a 4-byte BRK trampoline in the kext stub area bound to handler.
+func (k *kextHost) allocStub(name string, handler kextKPIHandler) uint64 {
+	addr := k.nextStub
+	k.nextStub += 4
+	if k.nextStub >= kextTrampBase+8*pageSize {
+		stopf("kext host: trampoline stub table exhausted")
+	}
+	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
+	k.traps[addr] = &kextTrap{name: name, handler: handler}
+	k.symByAddr[addr] = name
+	return addr
+}
+
+// patchSymbol patches the first instruction of a resolved kernel symbol with BRK #kextKPIImm.
+func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
+	addr, ok := k.symByName[name]
+	if !ok {
+		return false
+	}
+	if _, mapped := k.mapped[addr/pageSize]; !mapped {
+		return false
+	}
+	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
+	k.traps[addr] = &kextTrap{name: name, handler: handler}
+	return true
+}
+
+// ---- kext memory & register helpers ----
+
+func (k *kextHost) x(i int) uint64        { return k.uc.reg(regX0 + i) }
+func (k *kextHost) setX(i int, v uint64)  { k.uc.setReg(regX0+i, v) }
+func (k *kextHost) lr() uint64            { return k.uc.reg(regLR) }
+func (k *kextHost) u32(addr uint64) uint32 {
+	b, err := k.uc.memRead(addr, 4)
+	if err != nil {
+		stopf("kext read u32 at %#x: %v", addr, err)
+	}
+	return le.Uint32(b)
+}
+func (k *kextHost) u64(addr uint64) uint64 {
+	b, err := k.uc.memRead(addr, 8)
+	if err != nil {
+		stopf("kext read u64 at %#x: %v", addr, err)
+	}
+	return le.Uint64(b)
+}
+func (k *kextHost) read(addr, n uint64) []byte {
+	if n == 0 {
+		return nil
+	}
+	b, err := k.uc.memRead(addr, int(n))
+	if err != nil {
+		stopf("kext read %#x+%#x: %v", addr, n, err)
+	}
+	return b
+}
+func (k *kextHost) write(addr uint64, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	k.uc.memWrite(addr, data)
+}
+func (k *kextHost) cstr(addr uint64) string {
+	if addr == 0 {
+		return ""
+	}
+	var out []byte
+	for len(out) < 4096 {
+		b, err := k.uc.memRead(addr+uint64(len(out)), 1)
+		if err != nil || b[0] == 0 {
+			break
+		}
+		out = append(out, b[0])
+	}
+	return string(out)
+}
+
+func (k *kextHost) backtrace() string {
+	var lines []string
+	pc := k.uc.reg(regPC)
+	lr := k.uc.reg(regLR)
+	lines = append(lines, "    pc: "+k.describeAddr(pc))
+	lines = append(lines, "    lr: "+k.describeAddr(lr))
+	fp := k.uc.reg(regX29)
+	for i := 0; i < 16 && fp != 0 && fp >= kextStackBase && fp+16 <= kextStackTop; i++ {
+		frame, err := k.uc.memRead(fp, 16)
+		if err != nil {
+			break
+		}
+		nextFP := le.Uint64(frame)
+		retPC := le.Uint64(frame[8:]) & 0xFFFFFFFFFFFF
+		lines = append(lines, fmt.Sprintf("    #%d: %s", i, k.describeAddr(retPC)))
+		if nextFP <= fp {
+			break
+		}
+		fp = nextFP
+	}
+	return strings.Join(lines, "\n")
+}
+
+// kextSavedRegs preserves CPU register state across reentrant k.call invocations.
+type kextSavedRegs struct {
+	x    [31]uint64
+	sp   uint64
+	pc   uint64
+	nzcv uint64
+}
+
+func (k *kextHost) saveRegs() kextSavedRegs {
+	var s kextSavedRegs
+	for i := range 29 {
+		s.x[i] = k.uc.reg(regX0 + i)
+	}
+	s.x[29] = k.uc.reg(regX29)
+	s.x[30] = k.uc.reg(regLR)
+	s.sp = k.uc.reg(regSP)
+	s.pc = k.uc.reg(regPC)
+	s.nzcv = k.uc.reg(regNZCV)
+	return s
+}
+
+func (k *kextHost) restoreRegs(s kextSavedRegs) {
+	for i := range 29 {
+		k.uc.setReg(regX0+i, s.x[i])
+	}
+	k.uc.setReg(regX29, s.x[29])
+	k.uc.setReg(regLR, s.x[30])
+	k.uc.setReg(regSP, s.sp)
+	k.uc.setReg(regPC, s.pc)
+	k.uc.setReg(regNZCV, s.nzcv)
+}
+
+// call invokes a C/C++ function inside the kext EL0 address space, handling KPI traps and
+// trapped system instructions in a flat non-recursive loop (safe for reentrant Go <-> kext calls).
+func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
+	if fn == 0 {
+		stopf("kext host: attempted to call NULL function pointer")
+	}
+	saved := k.saveRegs()
+	defer k.restoreRegs(saved)
+
+	// Align stack below current SP so nested calls never overlap caller frames.
+	sp := saved.sp
+	if sp == 0 || sp > kextStackTop || sp < kextStackBase+0x4000 {
+		sp = k.sp
+	}
+	sp = (sp - 0x20) &^ 0xF
+	k.uc.setReg(regSP, sp)
+	k.uc.setReg(regX29, 0)
+	k.uc.setReg(regLR, kextReturnPC)
+	for i := range 8 {
+		var v uint64
+		if i < len(args) {
+			v = args[i]
+		}
+		k.uc.setReg(regX0+i, v)
+	}
+
+	pc := fn
+	for {
+		k.trapKind = kextTrapNone
+		k.trapErr = ""
+		err := k.uc.start(pc, 0, 0)
+		switch k.trapKind {
+		case kextTrapReturn:
+			return k.uc.reg(regX0)
+		case kextTrapInsn:
+			pc = k.trapNextPC
+			continue
+		case kextTrapKPI:
+			trap := k.traps[k.trapPC]
+			if trap == nil || trap.handler == nil {
+				name := k.describeAddr(k.trapPC)
+				if trap != nil {
+					name = trap.name
+				}
+				stopKind(StopUnimplemented, "kext unimplemented KPI %s\n%s", name, k.backtrace())
+			}
+			lr := k.uc.reg(regLR)
+			if k.auditHits != nil {
+				k.auditHits[trap.name]++
+			}
+			k.earlyReturn = false
+			trap.handler(k)
+			if k.earlyReturn {
+				k.earlyReturn = false
+				return k.uc.reg(regX0)
+			}
+			pc = lr
+			continue
+		case kextTrapFault:
+			stopf("%s\n%s", k.trapErr, k.backtrace())
+		default:
+			if err != nil {
+				stopf("kext execution error at %s: %v\n%s", k.describeAddr(k.uc.reg(regPC)), err, k.backtrace())
+			}
+			stopf("kext execution stopped unexpectedly at %s\n%s", k.describeAddr(k.uc.reg(regPC)), k.backtrace())
+		}
+	}
+}
+
+func (k *kextHost) close() {
+	if k.auditHits != nil {
+		names := make([]string, 0, len(k.auditHits))
+		for n := range k.auditHits {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		fmt.Fprintf(os.Stderr, "kext audit: %d distinct KPI hooks hit:\n", len(names))
+		for _, n := range names {
+			fmt.Fprintf(os.Stderr, "  %6d %s\n", k.auditHits[n], n)
+		}
+	}
+	if k.uc != nil {
+		k.uc.close()
+		k.uc = nil
+	}
+	for s := range k.sharedMaps {
+		s.release()
+	}
+	k.sharedMaps = nil
+}
+
+// ---- Heap allocator for kext memory ----
+
+func (k *kextHost) malloc(size uint64) uint64 {
+	if size == 0 {
+		size = 16
+	}
+	size = align(size, 16)
+	// Reuse freed block of matching power-of-two/exact bucket if available.
+	if list := k.freeLists[size]; len(list) > 0 {
+		addr := list[len(list)-1]
+		k.freeLists[size] = list[:len(list)-1]
+		k.allocs[addr] = size
+		return addr
+	}
+	// Ensure heap is mapped up to heapNext + size.
+	end := k.heapNext + size
+	if end > k.heapMapped {
+		grow := align(end-k.heapMapped, 16*pageSize)
+		k.mapZero(k.heapMapped, grow, 3)
+		k.heapMapped += grow
+	}
+	addr := k.heapNext
+	k.heapNext = end
+	k.allocs[addr] = size
+	return addr
+}
+
+func (k *kextHost) mallocZero(size uint64) uint64 {
+	addr := k.malloc(size)
+	if size > 0 {
+		k.write(addr, make([]byte, size))
+	}
+	return addr
+}
+
+func (k *kextHost) free(addr uint64) {
+	if addr == 0 {
+		return
+	}
+	size, ok := k.allocs[addr]
+	if !ok {
+		return
+	}
+	delete(k.allocs, addr)
+	k.freeLists[size] = append(k.freeLists[size], addr)
+}
+
+func (k *kextHost) allocCString(s string) uint64 {
+	b := str(s)
+	addr := k.malloc(uint64(len(b)))
+	k.write(addr, b)
+	return addr
+}
+
+// mapSharedInKext maps a host *sharedMemory into the kext EL0 address space (zero-copy!).
+func (k *kextHost) mapSharedInKext(s *sharedMemory) uint64 {
+	if addr, ok := k.sharedMaps[s]; ok {
+		return addr
+	}
+	size := uint64(len(s.data))
+	addr := k.sharedNext
+	k.sharedNext = align(addr+size+pageSize, pageSize) // 1 guard page between buffers
+	s.retain()
+	k.uc.memMapHost(addr, s.data, 0, size, 3)
+	for a := addr; a < addr+size; a += pageSize {
+		k.mapped[a/pageSize] = 3
+	}
+	k.sharedMaps[s] = addr
+	return addr
+}
+
+// taskFor returns the synthetic kernel task_t pointer representing a guest Process.
+func (k *kextHost) taskFor(p *Process) uint64 {
+	if p == nil {
+		return kextTaskAddr
+	}
+	if t, ok := k.procToTask[p]; ok {
+		return t
+	}
+	t := k.nextTask
+	k.nextTask += 0x40
+	k.procToTask[p] = t
+	k.taskToProc[t] = p
+	return t
+}
+
+func (k *kextHost) procForTask(task uint64) *Process {
+	if task == 0 || task == kextTaskAddr {
+		return nil
+	}
+	return k.taskToProc[task]
+}
+
+// bsdProcFor returns the synthetic kernel proc_t pointer representing a guest Process.
+func (k *kextHost) bsdProcFor(p *Process) uint64 {
+	if p == nil {
+		return 0
+	}
+	if b, ok := k.procToBSD[p]; ok {
+		return b
+	}
+	b := k.nextBSD
+	k.nextBSD += 0x40
+	k.procToBSD[p] = b
+	k.bsdToProc[b] = p
+	return b
+}
