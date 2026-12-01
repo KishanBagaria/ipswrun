@@ -173,10 +173,17 @@ func (e *excReplyPort) request(_ *Process, id uint32, body []byte) (migReply, bo
 		return migReply{}, true
 	}
 	baseBeh := e.exc.current.behavior &^ (excCodes | excBacktracePreferred)
-	if (baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected) && len(body) >= 44 {
+	if baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected {
+		if len(body) < 44 {
+			e.proc.advanceException(e.th, e.exc)
+			return migReply{}, true
+		}
 		flavor, count := le.Uint32(body[36:]), le.Uint32(body[40:])
-		if count > 0 && uint64(len(body)) >= 44+uint64(count)*4 {
-			e.proc.setThreadState(e.th, flavor, body[44:44+uint64(count)*4])
+		if uint64(len(body)) < 44+uint64(count)*4 ||
+			(count == 0 && flavor != 0 && flavor != threadStateNone) ||
+			!e.proc.setThreadState(e.th, flavor, body[44:44+uint64(count)*4]) {
+			e.proc.advanceException(e.th, e.exc)
+			return migReply{}, true
 		}
 	}
 	e.th.exc = nil
@@ -432,9 +439,9 @@ func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
 	}
 	switch flavor {
 	case 0, threadStateNone:
-		return true
+		return len(state) == 0
 	case armThreadState64:
-		if len(state) < armThreadState64Words*4 {
+		if len(state) != armThreadState64Words*4 {
 			return false
 		}
 		for i := uint32(0); i < 31; i++ {
@@ -448,9 +455,9 @@ func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
 		t.pc = pc
 		return true
 	case armExceptionState64, armExceptionState64V2:
-		return len(state) >= armExceptionState64Words*4
+		return len(state) == armExceptionState64Words*4
 	case armNeonState64:
-		if len(state) < armNeonState64Words*4 {
+		if len(state) != armNeonState64Words*4 {
 			return false
 		}
 		for i := range 32 {

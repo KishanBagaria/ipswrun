@@ -127,5 +127,45 @@ func TestMachExceptionPortsAndDelivery(t *testing.T) {
 		if p.current.state != runnable || p.current.excFallback == nil || p.current.excFallback.sig != sigSegv {
 			t.Fatalf("dropping task reply port did not fall back to SIGSEGV: state=%d fb=%v", p.current.state, p.current.excFallback)
 		}
+		p.current.excFallback = nil
+
+		// Review edge cases: flavor 0 / THREAD_STATE_NONE, oversized counts, and truncated STATE reply.
+		if r, _ := threadKP.request(p, 3603, append(make([]byte, 32), le32(0, 64)...)); !r.none {
+			t.Errorf("thread_get_state(0) should stop (none=true), got %+v", r)
+		}
+		if r, _ := threadKP.request(p, 3603, append(make([]byte, 32), le32(threadStateNone, 64)...)); le.Uint32(r.body[8:12]) != kernInvalidArg {
+			t.Errorf("thread_get_state(THREAD_STATE_NONE) = %d, want KERN_INVALID_ARGUMENT", le.Uint32(r.body[8:12]))
+		}
+		for _, flav := range []uint32{0, threadStateNone} {
+			if r, _ := threadKP.request(p, 3604, append(make([]byte, 32), le32(flav, 0)...)); le.Uint32(r.body[8:12]) != kernInvalidArg {
+				t.Errorf("thread_set_state(%d) = %d, want KERN_INVALID_ARGUMENT", flav, le.Uint32(r.body[8:12]))
+			}
+		}
+		for _, tc := range []struct {
+			flav, cnt uint32
+		}{
+			{armThreadState64, armThreadState64Words + 1},
+			{armExceptionState64, armExceptionState64Words + 1},
+			{armNeonState64, armNeonState64Words + 1},
+		} {
+			req := append(append(make([]byte, 32), le32(tc.flav, tc.cnt)...), make([]byte, tc.cnt*4)...)
+			if r, _ := threadKP.request(p, 3604, req); le.Uint32(r.body[8:12]) != kernInvalidArg {
+				t.Errorf("thread_set_state(flav=%d, cnt=%d) = %d, want KERN_INVALID_ARGUMENT", tc.flav, tc.cnt, le.Uint32(r.body[8:12]))
+			}
+		}
+
+		// Truncated/invalid STATE reply (only 36 bytes, missing new_state) must cascade rather than resume blindly.
+		taskPort.queue = nil
+		excPort.queue = nil
+		if !p.deliverException(s, 0x100001000) {
+			t.Fatalf("third deliverException returned false")
+		}
+		truncReply := append(header(moveSendOnce, 36, 0, 2507), append(ndr, le32(0)...)...)
+		excPort.queue[0].reply.port.object.request(p, 2507, truncReply)
+		if len(taskPort.queue) != 1 {
+			t.Fatalf("truncated STATE reply did not cascade to task exception port")
+		}
+		// Clean up in-flight task exception.
+		taskPort.queue[0].reply.port.object.request(p, 2505, okReply)
 	})
 }

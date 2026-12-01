@@ -884,7 +884,11 @@ func migThreadGetState(p *Process, body []byte) migReply {
 		return migCode(kernInvalidArg)
 	}
 	flavor, room := le.Uint32(body[32:]), le.Uint32(body[36:])
-	if !validARM64ThreadStateFlavor(flavor) {
+	if flavor == 0 {
+		// THREAD_STATE_FLAVOR_LIST returns the flavor list on XNU; not implemented here.
+		return migReply{none: true}
+	}
+	if flavor == threadStateNone || !validARM64ThreadStateFlavor(flavor) {
 		return migCode(kernInvalidArg)
 	}
 	state, ok := p.getThreadState(p.targetThread(), flavor)
@@ -903,7 +907,7 @@ func migThreadSetState(p *Process, body []byte) migReply {
 		return migCode(kernInvalidArg)
 	}
 	flavor, count := le.Uint32(body[32:]), le.Uint32(body[36:])
-	if !validARM64ThreadStateFlavor(flavor) {
+	if flavor == 0 || flavor == threadStateNone || !validARM64ThreadStateFlavor(flavor) {
 		return migCode(kernInvalidArg)
 	}
 	if !supportedExcStateFlavor(flavor) {
