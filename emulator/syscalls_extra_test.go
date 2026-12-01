@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 func TestDevIoctls(t *testing.T) {
@@ -57,6 +60,13 @@ func TestDevIoctls(t *testing.T) {
 			}
 			if fl := sysFcntl(p, []uint64{uint64(fd), 3, 0}); fl&flagNonblock != 0 {
 				t.Errorf("%s F_GETFL after FIONBIO(0) = %#x, want O_NONBLOCK clear", tc.path, fl)
+			}
+			// FIOCLEX / FIONCLEX toggle FD_CLOEXEC
+			if r := sysIoctl(p, []uint64{uint64(fd), 0x20006601, 0}); r != 0 || !p.cloexec[uint64(fd)] {
+				t.Errorf("%s FIOCLEX = %d cloexec=%v, want 0 true", tc.path, r, p.cloexec[uint64(fd)])
+			}
+			if r := sysIoctl(p, []uint64{uint64(fd), 0x20006602, 0}); r != 0 || p.cloexec[uint64(fd)] {
+				t.Errorf("%s FIONCLEX = %d cloexec=%v, want 0 false", tc.path, r, p.cloexec[uint64(fd)])
 			}
 			p.closeFD(uint64(fd))
 		}
@@ -128,6 +138,25 @@ func TestInt32SyscallArgNarrowing(t *testing.T) {
 		if fl := sysFcntl(p, []uint64{uint64(fd), 3, 0}); fl&flagNoCache != 0 {
 			t.Errorf("F_GETFL after F_NOCACHE(0|garbage) = %#x, want flagNoCache cleared", fl)
 		}
+		// F_SINGLE_WRITER with int32(arg) == 0 despite upper garbage must clear flagSingle.
+		home := p.mounts[0].root.Name()
+		if err := os.WriteFile(filepath.Join(home, "sw"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		swfd := p.doOpen(GuestHome+"/sw", 2, 0) // O_RDWR
+		if swfd < 0 {
+			t.Fatalf("open sw = %d", swfd)
+		}
+		defer p.closeFD(uint64(swfd))
+		if x0, carry, stopped := p.trap(number(t, "fcntl"), uint64(swfd), 76|garbage, 1|garbage); stopped != "" || carry || x0 != 0 {
+			t.Errorf("fcntl(F_SINGLE_WRITER, 1) = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(number(t, "fcntl"), uint64(swfd), 76|garbage, 0|garbage); stopped != "" || carry || x0 != 0 {
+			t.Errorf("fcntl(F_SINGLE_WRITER, 0|garbage) = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
+		}
+		if fl := sysFcntl(p, []uint64{uint64(swfd), 3, 0}); fl&flagSingleWriter != 0 {
+			t.Errorf("F_GETFL after F_SINGLE_WRITER(0|garbage) = %#x, want flagSingleWriter cleared", fl)
+		}
 
 		// flock(fd, LOCK_SH / LOCK_UN) with upper-32-bit garbage via trap.
 		if x0, carry, stopped := p.trap(number(t, "flock"), uint64(fd)|garbage, 1|garbage); stopped != "" || carry || x0 != 0 {
@@ -163,6 +192,140 @@ func TestInt32SyscallArgNarrowing(t *testing.T) {
 		}
 		if x0, carry, stopped := p.trap(number(t, "fpathconf"), uint64(fd)|garbage, 4|garbage); stopped != "" || carry || x0 != 255 {
 			t.Errorf("fpathconf(_PC_NAME_MAX) with garbage = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
+		}
+	})
+}
+
+func TestMeasuredExtraSyscalls(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// thread_selfusage (482): returns thread CPU time in 24 MHz Mach ticks (125/3 ns/tick).
+		p.current.user = 5 * time.Millisecond
+		p.current.system = 1 * time.Millisecond
+		wantTicks := uint64(6*time.Millisecond) * 3 / 125
+		if x0, carry, stopped := p.trap(482); stopped != "" || carry || x0 < wantTicks {
+			t.Errorf("thread_selfusage = x0:%d carry:%v stopped:%q, want >= %d", x0, carry, stopped, wantTicks)
+		}
+
+		// audit_session_self (428): returns Mach send right on macOS, same name + incremented urefs on repeat.
+		p1, carry1, stop1 := p.trap(428)
+		p2, carry2, stop2 := p.trap(428)
+		if stop1 != "" || carry1 || p1 == 0 || stop2 != "" || carry2 || p2 != p1 {
+			t.Fatalf("audit_session_self = (%#x,%v,%q) then (%#x,%v,%q)", p1, carry1, stop1, p2, carry2, stop2)
+		}
+		r := p.names[uint32(p1)]
+		if r == nil || r.sends != 2 || r.receive {
+			t.Fatalf("audit_session_self right = %+v, want send-only with 2 urefs", r)
+		}
+		// Deallocating both send rights clears p.auditPort cleanly.
+		p.releaseSend(uint32(p1))
+		p.releaseSend(uint32(p1))
+		if p.auditPort != nil {
+			t.Errorf("auditPort still set after dropping all send rights")
+		}
+		// On iOS (!CONFIG_AUDIT), audit_session_self returns ENOSYS.
+		origPlatform := p.cache.Platform
+		p.cache.Platform = dyldcache.IOS
+		if x0, carry, stopped := p.trap(428); stopped != "" || !carry || x0 != eNOSYS {
+			t.Errorf("iOS audit_session_self = x0:%d carry:%v stopped:%q, want ENOSYS", x0, carry, stopped)
+		}
+		p.cache.Platform = origPlatform
+
+		// debug_syscall_reject (547) & debug_syscall_reject_config (548) -> ENOTSUP without touching ptrs.
+		for _, num := range []int64{547, 548} {
+			if x0, carry, stopped := p.trap(num, nowhere, 8, 0); stopped != "" || !carry || x0 != eNOTSUP {
+				t.Errorf("syscall %d = x0:%d carry:%v stopped:%q, want ENOTSUP", num, x0, carry, stopped)
+			}
+		}
+
+		// log_data (533), record_system_event (552), oslog_coproc_reg (67), oslog_coproc (68):
+		// unentitled non-root -> EPERM even with bad pointer; root stops as unimplemented.
+		for _, num := range []int64{533, 552, 67, 68} {
+			if x0, carry, stopped := p.trap(num, nowhere, nowhere, nowhere, 16); stopped != "" || !carry || x0 != ePERM {
+				t.Errorf("unentitled syscall %d = x0:%d carry:%v stopped:%q, want EPERM", num, x0, carry, stopped)
+			}
+		}
+		p.uid = 0
+		p.survey = true
+		for _, num := range []int64{533, 552, 67, 68} {
+			before := len(p.missing)
+			if x0, carry, _ := p.trap(num, 0, 0, 0, 0); !carry || x0 != eNOSYS || len(p.missing) == before {
+				t.Errorf("root syscall %d = x0:%d carry:%v missing delta:%d, want unimplemented", num, x0, carry, len(p.missing)-before)
+			}
+		}
+		p.uid = p.m.user.uid
+		p.survey = false
+
+		// crossarch_trap (38): op 0 -> ENOTSUP, non-zero -> EINVAL.
+		if x0, carry, stopped := p.trap(38, 0, 0, 0, 0); stopped != "" || !carry || x0 != eNOTSUP {
+			t.Errorf("crossarch_trap(0) = x0:%d carry:%v stopped:%q, want ENOTSUP", x0, carry, stopped)
+		}
+		for _, op := range []uint64{1, 2, ^uint64(0)} {
+			if x0, carry, stopped := p.trap(38, op, 0, 0, 0); stopped != "" || !carry || x0 != eINVAL {
+				t.Errorf("crossarch_trap(%d) = x0:%d carry:%v stopped:%q, want EINVAL", op, x0, carry, stopped)
+			}
+		}
+
+		// work_interval_ctl (499): measured macOS 27.2.1 behavior.
+		for _, op := range []uint64{0, 1} {
+			if x0, carry, stopped := p.trap(499, op, 0, 0, 0); stopped != "" || !carry || x0 != eNOTSUP {
+				t.Errorf("work_interval_ctl(%d) = x0:%d carry:%v stopped:%q, want ENOTSUP", op, x0, carry, stopped)
+			}
+		}
+		if x0, carry, stopped := p.trap(499, 4, 0, 0, 0); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("work_interval_ctl(CREATE2, NULL) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(499, 4, 0, dataAddr, 48); stopped != "" || !carry || x0 != ePERM {
+			t.Errorf("work_interval_ctl(CREATE2, unentitled) = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(499, 5, 0, 0, 0); stopped != "" || carry || x0 != 0 {
+			t.Errorf("work_interval_ctl(JOIN, 0) = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(499, 5, 0xdead, 0, 0); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("work_interval_ctl(JOIN, 0xdead) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(499, 5, 0, dataAddr, 48); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("work_interval_ctl(JOIN, non-zero arg) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(499, 7, 0, 0, 0); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("work_interval_ctl(7) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
+		}
+
+		// coalition_info (459): measured macOS 27.2.1 behavior.
+		if x0, carry, stopped := p.trap(459, 1, 0, dataAddr, dataAddr+8); stopped != "" || !carry || x0 != eFAULT {
+			t.Errorf("coalition_info(NULL cid) = x0:%d carry:%v stopped:%q, want EFAULT", x0, carry, stopped)
+		}
+		p.write(dataAddr, le64(1))
+		p.write(dataAddr+8, le64(0))
+		if x0, carry, stopped := p.trap(459, 2, dataAddr, dataAddr+16, dataAddr+8); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("coalition_info(flavor=2) = x0:%d carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(459, 1, dataAddr, dataAddr+16, dataAddr+8); stopped != "" || carry || x0 != 0 {
+			t.Errorf("coalition_info(flavor=1, cid=1, sz=0) = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
+		}
+		p.write(dataAddr, le64(999999))
+		if x0, carry, stopped := p.trap(459, 1, dataAddr, dataAddr+16, dataAddr+8); stopped != "" || !carry || x0 != eSRCH {
+			t.Errorf("coalition_info(unknown cid) = x0:%d carry:%v stopped:%q, want ESRCH", x0, carry, stopped)
+		}
+
+		// Unsupported socket domains: match measured macOS 27.2.1 answers.
+		for _, tc := range []struct {
+			domain, kind uint64
+			want         uint64
+		}{
+			{0, socketStream, eAFNOSUPPORT},
+			{3, socketStream, eAFNOSUPPORT},
+			{99, socketDatagram, eAFNOSUPPORT},
+			{17, socketStream, ePROTONOSUPPORT},
+			{27, socketStream, ePROTONOSUPPORT},
+			{27, socketRaw, ePERM},
+			{29, socketRaw, ePERM},
+			{40, socketStream, eNODEV},
+			{40, socketDatagram, ePROTONOSUPPORT},
+		} {
+			if x0, carry, stopped := p.trap(number(t, "socket"), tc.domain, tc.kind, 0); stopped != "" || !carry || x0 != tc.want {
+				t.Errorf("socket(%d, %d, 0) = x0:%d carry:%v stopped:%q, want %d", tc.domain, tc.kind, x0, carry, stopped, tc.want)
+			}
 		}
 	})
 }

@@ -180,7 +180,48 @@ func sysSocket(p *Process, a []uint64) int64 {
 	case (domain == domainInternet || domain == domainSix) && protocol == 0 && containsU64([]uint64{0, 4, 5, 6, 258, 65538}, kind): // a kind of socket there is not, as measured
 		return -ePROTONOSUPPORT
 	case domain != domainSystem:
-		return -eACCES
+		// Match real macOS 27.2.1 socket() domain/type answers across 0..45 and out-of-range
+		// domains: nonexistent domains answer EAFNOSUPPORT; registered non-emulated Darwin
+		// domains answer their measured protocol/permission/device errors or stop when real
+		// macOS would open a socket.
+		switch domain {
+		case 17: // PF_ROUTE
+			if kind == socketStream || kind == socketDatagram {
+				return -ePROTONOSUPPORT
+			}
+			p.unimplemented("PF_ROUTE raw socket", a)
+			return -eNOSYS
+		case 27, 29: // PF_NDRV, PF_KEY
+			if kind == socketStream || kind == socketDatagram {
+				return -ePROTONOSUPPORT
+			}
+			if kind == socketRaw && p.uid != 0 {
+				return -ePERM
+			}
+			p.unimplemented("PF_NDRV/PF_KEY socket", a)
+			return -eNOSYS
+		case 34: // PF_PPP / PF_NATM
+			if kind == socketStream {
+				return -ePROTONOSUPPORT
+			}
+			p.unimplemented("domain 34 socket", a)
+			return -eNOSYS
+		case 39: // PF_MULTIPATH
+			if kind == socketDatagram || kind == socketRaw {
+				return -ePROTONOSUPPORT
+			}
+			p.unimplemented("PF_MULTIPATH socket", a)
+			return -eNOSYS
+		case 40: // PF_VSOCK
+			if kind == socketStream {
+				return -eNODEV
+			}
+			if kind == socketDatagram || kind == socketRaw {
+				return -ePROTONOSUPPORT
+			}
+			return -ePROTONOSUPPORT
+		}
+		return -eAFNOSUPPORT
 	case kind == socketStream && protocol == protocolEvent:
 		return -ePROTOTYPE
 	case kind == socketRaw && protocol == 77:

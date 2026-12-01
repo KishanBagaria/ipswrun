@@ -1813,6 +1813,16 @@ func (p *Process) devIoctl(f *fd, a []uint64) (int64, bool) {
 			s.flags &^= flagNonblock
 		}
 		return 0, true
+	case 0x20006601, 0x20006602: // FIOCLEX, FIONCLEX (as measured on macOS 27.2.1)
+		if uint32(a[1]) == 0x20006601 {
+			p.cloexec[a[0]] = true
+		} else {
+			delete(p.cloexec, a[0])
+		}
+		return 0, true
+	case 0x8004667d: // FIOASYNC: returns 0 on macOS 27.2.1; stop rather than fake or return inaccurate ENODEV
+		p.unimplemented("FIOASYNC ioctl on /dev device", a)
+		return -eNOSYS, true
 	default:
 		return -eNODEV, true
 	}
@@ -3164,9 +3174,9 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	case 63: // F_GETPROTECTIONCLASS
 		return p.getClass(f, a)
 	case 64: // F_SETPROTECTIONCLASS
-		return p.setClass(f, arg, a)
+		return p.setClass(f, uint64(uint32(arg)), a)
 	case 76: // F_SINGLE_WRITER
-		return p.singleWriter(f, arg, a)
+		return p.singleWriter(f, uint64(int64(int32(arg))), a)
 	case 95, 96, 98, 101:
 		return p.fcntlMeasured(f, cmd, arg, a)
 	default:
@@ -3284,7 +3294,7 @@ func (p *Process) fcntlMeasured(f *fd, cmd, arg uint64, a []uint64) int64 {
 	switch cmd {
 	case 95: // F_SETCONFINED: keeping it from being moved out
 		switch {
-		case arg != 0: // of a file, a directory and a pipe alike
+		case int32(arg) != 0: // of a file, a directory and a pipe alike
 			return -eBADF
 		case file:
 			return -ePERM

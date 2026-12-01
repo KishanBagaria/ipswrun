@@ -462,7 +462,8 @@ type Process struct {
 	began   time.Time // when it was made, by the machine's clock
 	// The port its own task may be read by (task_read_for_pid of itself), while it has a right
 	// to it.
-	taskRead   *port
+	taskRead  *port
+	auditPort *port // the audit session port returned by audit_session_self (see syscalls_extra.go)
 	mustBe     *sameProcess  // of a proc_info that asks of a process by more than its pid (see procctl.go)
 	policy     taskPolicy    // what it asked of how it is run (see taskpolicy.go)
 	target     *thread       // of a request to a thread's port: the thread

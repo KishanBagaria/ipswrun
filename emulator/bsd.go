@@ -73,6 +73,11 @@ func init() {
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
 		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
 		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon}, "process_policy": {7, sysProcessPolicy},
+		"thread_selfusage": {0, sysThreadSelfusage}, "audit_session_self": {0, sysAuditSessionSelf},
+		"debug_syscall_reject": {2, sysDebugSyscallReject}, "debug_syscall_reject_config": {3, sysDebugSyscallReject},
+		"log_data": {4, sysLogData}, "record_system_event": {4, sysRecordSystemEvent},
+		"oslog_coproc_reg": {4, sysOslogCoprocReg}, "oslog_coproc": {4, sysOslogCoproc},
+		"crossarch_trap": {4, sysCrossarchTrap}, "work_interval_ctl": {4, sysWorkIntervalCtl}, "coalition_info": {4, sysCoalitionInfo},
 	}
 	for name, v := range trivial {
 		bsdHandlers[name] = handler{4, constant(v)}
@@ -84,8 +89,7 @@ func init() {
 // and stops the run. objc_bp_assist_cfg_np fails as on a
 // core without the hardware that assists Objective-C breakpoints, which the emulated one is.
 var trivial = map[string]int64{
-	"work_interval_ctl": -eNOTSUP, "crossarch_trap": -eNOTSUP, "objc_bp_assist_cfg_np": -eNOTSUP,
-	"coalition_info": -eNOSYS,
+	"objc_bp_assist_cfg_np": -eNOTSUP,
 }
 
 // call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
@@ -160,7 +164,9 @@ var int32Args = map[string]uint8{
 	"getgroups":     1,        // gidsetsize
 	"initgroups":    1,        // gidsetsize
 	"__mac_syscall": 2,        // call
-	"proc_info":     1 | 2 | 4, // callnum, pid, flavor
+	"proc_info":     1 | 2 | 32, // callnum, pid, buffersize
+	"csops":         1,        // pid
+	"csops_audittoken": 1,     // pid
 	"kevent":        4 | 16,   // nchanges, nevents
 	"kevent64":      4 | 16,   // nchanges, nevents
 	"kevent_qos":    4 | 16,   // nchanges, nevents
@@ -220,8 +226,9 @@ var uint32Args = map[string]uint8{
 	"ulock_wait":        1,         // operation
 	"ulock_wait2":       1,         // operation
 	"ulock_wake":        1,         // operation
-	"csops":             1 | 2,     // pid, ops
-	"csops_audittoken":  1 | 2,     // pid, ops
+	"proc_info":         4,         // flavor
+	"csops":             2,         // ops
+	"csops_audittoken":  2,         // ops
 }
 
 func (p *Process) bsd(n int64) {

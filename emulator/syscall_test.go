@@ -241,7 +241,7 @@ func TestDispatch(t *testing.T) {
 		}{
 			{"getpid", nil, guestPID, false},
 			{"umask", nil, 0o22, false},
-			{"socket", nil, eACCES, true},                // a negative result is an errno: carry set, x0 positive
+			{"socket", nil, eAFNOSUPPORT, true},          // a negative result is an errno: carry set, x0 positive (AF_UNSPEC -> EAFNOSUPPORT on macOS 27.2.1)
 			{"ptrace", []uint64{ptDenyAttach}, 0, false}, // nothing would attach
 			{"ptrace", []uint64{10, 1}, eINVAL, true},    // PT_ATTACH: nothing to attach to
 			{"read", []uint64{99, dataAddr, 8}, eBADF, true},
