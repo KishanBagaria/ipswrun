@@ -392,11 +392,46 @@ const (
 )
 
 func passwd(u user, master bool) string {
+	return passwdWithTemplate(nil, u, master)
+}
+
+func passwdWithTemplate(tmpl []byte, u user, master bool) string {
 	id := strconv.Itoa(int(u.uid)) + ":" + strconv.Itoa(int(u.gid))
+	var entry string
 	if master {
-		return "root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n" + u.name + ":*:" + id + "::0:0:" + u.name + ":" + u.home + ":" + u.shell + "\n"
+		entry = u.name + ":*:" + id + "::0:0:" + u.name + ":" + u.home + ":" + u.shell + "\n"
+	} else {
+		entry = u.name + ":*:" + id + ":" + u.name + ":" + u.home + ":" + u.shell + "\n"
 	}
-	return "root:*:0:0:System Administrator:/var/root:/bin/sh\n" + u.name + ":*:" + id + ":" + u.name + ":" + u.home + ":" + u.shell + "\n"
+	if len(tmpl) == 0 {
+		if master {
+			return "root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n" + entry
+		}
+		return "root:*:0:0:System Administrator:/var/root:/bin/sh\n" + entry
+	}
+	base := string(tmpl)
+	prefix := u.name + ":"
+	for _, line := range strings.Split(base, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return base
+		}
+	}
+	if !strings.HasSuffix(base, "\n") {
+		base += "\n"
+	}
+	return base + entry
+}
+
+func (p *Process) passwdData(master bool) []byte {
+	var tmpl []byte
+	if p.m != nil && p.m.cfg.Passwd != nil {
+		data, err := away(p.m.clock, func() ([]byte, error) { return p.m.cfg.Passwd(master) })
+		if err != nil {
+			stopf("reading release passwd template: %v", err)
+		}
+		tmpl = data
+	}
+	return []byte(passwdWithTemplate(tmpl, p.m.user, master))
 }
 
 func crcInode(path string) uint64 { return uint64(crc32.ChecksumIEEE([]byte(path)) & 0xFFFFFF) }
@@ -813,9 +848,9 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case path == guestDyld:
 		return target{kind: dataFD, data: p.dyld}, true
 	case path == passwdFile:
-		return target{kind: dataFD, data: []byte(passwd(p.m.user, false)), inode: p.madeUp(0o644)}, true
+		return target{kind: dataFD, data: p.passwdData(false), inode: p.madeUp(0o644)}, true
 	case path == masterPasswdFile:
-		return target{kind: dataFD, data: []byte(passwd(p.m.user, true)), inode: p.madeUp(0o600)}, true
+		return target{kind: dataFD, data: p.passwdData(true), inode: p.madeUp(0o600)}, true
 	}
 	if f, ok := p.cachePaths[path]; ok {
 		return target{kind: cacheFD, cache: f}, true

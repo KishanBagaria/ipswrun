@@ -306,6 +306,8 @@ type Config struct {
 	KernelReading func(name string, read func(kernelcache []byte) ([]byte, error)) ([]byte, error)
 	// System serves read-only files from the build's system volume; a lookup failure stops the run.
 	System func(path string) (SystemFile, error)
+	// Passwd lazily reads the release's template passwd or master.passwd file (nil if unavailable).
+	Passwd func(master bool) ([]byte, error)
 	OS     map[string]string // "version", "build" and "release" reported by sysctl
 	Trace  bool              // print every system call to stderr
 	// Survey answers a system call or Mach trap nothing implements with an error (ENOSYS,

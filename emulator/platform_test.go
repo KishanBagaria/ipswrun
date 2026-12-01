@@ -290,3 +290,50 @@ func TestUserByPlatform(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswdWithTemplate(t *testing.T) {
+	// macOS template lacks emu -> appended to both passwd and master.passwd.
+	macTmpl := []byte("nobody:*:-2:-2:Unprivileged User:/var/empty:/usr/bin/false\nroot:*:0:0:System Administrator:/var/root:/bin/sh\n")
+	gotMac := passwdWithTemplate(macTmpl, userOf(dyldcache.MacOS), false)
+	if !strings.HasPrefix(gotMac, string(macTmpl)) || !strings.HasSuffix(gotMac, "emu:*:501:20:emu:/Users/emu:/bin/zsh\n") {
+		t.Errorf("macOS passwd = %q", gotMac)
+	}
+	macMaster := []byte("root:*:0:0::0:0:System Administrator:/var/root:/bin/sh") // no trailing newline
+	gotMacMaster := passwdWithTemplate(macMaster, userOf(dyldcache.MacOS), true)
+	wantMacMaster := "root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\nemu:*:501:20::0:0:emu:/Users/emu:/bin/zsh\n"
+	if gotMacMaster != wantMacMaster {
+		t.Errorf("macOS master.passwd = %q, want %q", gotMacMaster, wantMacMaster)
+	}
+
+	// iOS template already contains mobile -> preserved verbatim without duplicating mobile.
+	iosTmpl := []byte("root:/smx7MYTQIi2M:0:0:System Administrator:/var/root:/bin/sh\nmobile:/smx7MYTQIi2M:501:501:Mobile User:/var/mobile:/bin/sh\n")
+	gotIOS := passwdWithTemplate(iosTmpl, userOf(dyldcache.IOS), false)
+	if gotIOS != string(iosTmpl) {
+		t.Errorf("iOS passwd = %q, want verbatim %q", gotIOS, string(iosTmpl))
+	}
+
+	// passwdTemplateReader prefers /System/Library/Templates/Data/private/etc/ and caches reads.
+	calls := 0
+	reader := passwdTemplateReader(func(path string) ([]byte, bool, error) {
+		calls++
+		switch path {
+		case "/System/Library/Templates/Data/private/etc/passwd":
+			return macTmpl, true, nil
+		case "/private/etc/master.passwd":
+			return macMaster, true, nil
+		}
+		return nil, false, nil
+	})
+	b1, err := reader(false)
+	if err != nil || string(b1) != string(macTmpl) {
+		t.Fatalf("reader(false) = %q, %v", b1, err)
+	}
+	b2, err := reader(false)
+	if err != nil || string(b2) != string(macTmpl) || calls != 1 {
+		t.Fatalf("cached reader(false) = %q, %v (calls=%d)", b2, err, calls)
+	}
+	m1, err := reader(true)
+	if err != nil || string(m1) != string(macMaster) {
+		t.Fatalf("reader(true) fallback = %q, %v", m1, err)
+	}
+}

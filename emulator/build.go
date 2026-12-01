@@ -466,7 +466,15 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	} else {
 		maps.Copy(osInfo, sv)
 	}
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	passwdReader := passwdTemplateReader(func(path string) ([]byte, bool, error) {
+		f, err := image.Open(rangefs.FileSystem, path)
+		if err != nil || f == nil {
+			return nil, false, err
+		}
+		data, err := f.ReadAll()
+		return data, err == nil, err
+	})
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -1162,6 +1170,39 @@ func loadSystemVersionSysctls(readFile func(string) ([]byte, bool, error), embed
 		}
 	}
 	return out, nil
+}
+
+// passwdTemplateReader lazily reads and caches the release's template passwd or master.passwd from
+// /System/Library/Templates/Data/private/etc/ (SSV macOS 11+), falling back to /private/etc/ (iOS
+// and pre-SSV macOS).
+func passwdTemplateReader(readFile func(string) ([]byte, bool, error)) func(bool) ([]byte, error) {
+	var once [2]sync.Once
+	var cached [2][]byte
+	var cachedErr [2]error
+	paths := [2][]string{
+		{"/System/Library/Templates/Data/private/etc/passwd", "/private/etc/passwd"},
+		{"/System/Library/Templates/Data/private/etc/master.passwd", "/private/etc/master.passwd"},
+	}
+	return func(master bool) ([]byte, error) {
+		idx := 0
+		if master {
+			idx = 1
+		}
+		once[idx].Do(func() {
+			for _, p := range paths[idx] {
+				data, ok, err := readFile(p)
+				if err != nil {
+					cachedErr[idx] = err
+					return
+				}
+				if ok {
+					cached[idx] = data
+					return
+				}
+			}
+		})
+		return cached[idx], cachedErr[idx]
+	}
 }
 
 // loadPasswd reads the release's user table from /private/etc/passwd (iOS and pre-SSV macOS) or,

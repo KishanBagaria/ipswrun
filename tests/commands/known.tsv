@@ -3,4 +3,3 @@ everyday	differs	defaults of a file by its path asks cfprefsd, which is not star
 everyday	differs	ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells	ps | wc -l
 everyday	differs	host asks a name server, and there is none to reach: no network beyond the machine	host localhost 2>&1 | grep -c "has address"
 everyday	differs	mdfind asks mds, which is not started, and started ends itself for want of other daemons	mdfind -name nothing-like-this 2>&1 | wc -l
-system	differs	/etc/passwd is made up here of root and the user, where a Mac's has every account of the system	cat /etc/passwd | grep -c root
