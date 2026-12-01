@@ -97,14 +97,25 @@ func TestIOKit(t *testing.T) {
 		if cls := ask(service, 2800, 0, nil); string(cls[20:20+le.Uint32(cls[16:])-1]) != driver.Class() {
 			t.Errorf("driver service class: % x", cls)
 		}
-		if sup := ask(main, 2860, 0, append(bytes.Clone(ndr), ioText(driver.Class())...)); le.Uint32(sup[8:]) != 0 || string(sup[20:20+le.Uint32(sup[16:])-1]) != "IOService" {
-			t.Errorf("driver superclass: % x", sup)
+		// Driver does not declare a superclass, so 2860 stops rather than guessing IOService.
+		supBody := append(bytes.Clone(ndr), ioText(driver.Class())...)
+		supReq := append(header(copySend|makeSendOnce<<8, uint32(24+len(supBody)), answers, 2860), supBody...)
+		le.PutUint32(supReq[8:], main)
+		p.write(msg, supReq)
+		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(supReq))); stopped == "" {
+			t.Errorf("driver superclass query did not stop")
 		}
 		if eid := ask(service, 2871, 0, nil); le.Uint32(eid[8:]) != 0 || le.Uint64(eid[12:]) <= ioRegistryRootID {
 			t.Errorf("driver entry ID: % x", eid)
 		}
-		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 2 {
-			t.Errorf("driver retain count: % x", rc)
+		// While the matching iterator `found` is still alive, service retain count is 4
+		// (IOService link + Mach port + in-flight MIG lookup + iterator); releasing `found` drops it to 3.
+		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 4 {
+			t.Errorf("driver retain count with iterator: % x, want 4", rc)
+		}
+		p.trap(-18, 0x203, uint64(found))
+		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 3 {
+			t.Errorf("driver retain count after releasing iterator: % x, want 3", rc)
 		}
 		if loc := ask(service, 2854, 0, append(bytes.Clone(ndr), ioText(servicePlane)...)); le.Uint32(loc[8:]) != ioReturnNotFound {
 			t.Errorf("driver location: % x", loc)
@@ -123,6 +134,25 @@ func TestIOKit(t *testing.T) {
 		connection, code := open(7)
 		if connection == 0 || code != 0 || driver.opened != 1 || driver.client.PID != p.pid {
 			t.Fatalf("open: %#x, %#x; the driver was opened %d times by pid %d", connection, code, driver.opened, driver.client.PID)
+		}
+		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 4 {
+			t.Errorf("driver retain count with open connection: % x, want 4", rc)
+		}
+		// io_object_t-only introspection routines on io_connect_t return kIOReturnBadArgument
+		// (XNU iokit_lookup_object_port only accepts IKOT_IOKIT_OBJECT, measured on macOS 27.2.1).
+		for _, id := range []uint32{2800, 2810, 2830, 2856, 2871} {
+			if ans := ask(connection, id, 0, nil); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("connection routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
+		}
+		for _, id := range []uint32{2801, 2813, 2814, 2826, 2829, 2843, 2854} {
+			if ans := ask(connection, id, 0, append(bytes.Clone(ndr), ioText(servicePlane)...)); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("connection routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
+			badCnt := append(bytes.Clone(ndr), le32(0, 0)...)
+			if ans := ask(connection, id, 0, badCnt); le.Uint32(ans[8:]) != migBadArguments {
+				t.Errorf("connection routine %d with cnt=0: % x, want migBadArguments", id, ans)
+			}
 		}
 		// method calls one: numbers and bytes in the message, or bytes left in memory at inputAt,
 		// and room for what comes out in the message or at outputAt.
@@ -166,6 +196,9 @@ func TestIOKit(t *testing.T) {
 		if x0, _, _ := p.trap(-31, msg, machSendMsg, 24); x0 == 0 {
 			t.Errorf("a request to a connection that is gone was taken")
 		}
+		if rc := ask(service, 2830, 0, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 3 {
+			t.Errorf("driver retain count after closing connection: % x, want 3", rc)
+		}
 	})
 }
 
@@ -184,5 +217,81 @@ func TestIODictionary(t *testing.T) {
 		if got, ok := ioDictionary(bad); ok {
 			t.Errorf("%s was read as %v", name, got)
 		}
+	}
+}
+
+func TestDuplicateDriverRegistryIDs(t *testing.T) {
+	p := newProcess(t)
+	d1, d2 := &testDriver{}, &testDriver{}
+	p.m.cfg.Drivers = []Driver{d1, d2}
+	onMain(func() {
+		const out, msg, in_ = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000
+		p.trap(-16, 0x203, rightReceive, out)
+		answers := p.u32(out)
+		ask := func(to, id uint32, body []byte) []byte {
+			t.Helper()
+			request := append(header(copySend|makeSendOnce<<8, uint32(24+len(body)), answers, id), body...)
+			le.PutUint32(request[8:], to)
+			p.write(msg, request)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d to %#x: %#x %s", id, to, x0, stopped)
+			}
+			p.write(in_, make([]byte, 8192))
+			if x0, _, _ := p.trap(-31, in_, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0); x0 != 0 || p.u32(in_+20) != id+100 {
+				t.Fatalf("answer to request %d: %#x, id %d", id, x0, p.u32(in_+20))
+			}
+			return p.read(in_+24, uint64(p.u32(in_+4)-24))
+		}
+		class := d1.Class()
+		desc := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|1, ioSymbolType<<24|16)
+		desc = append(append(desc, "IOProviderClass\x00"...), le32(ioLast|ioStringType<<24|uint32(len(class)))...)
+		desc = xpcPadded(append(desc, class...))
+		searchBody := append(append(bytes.Clone(ndr), le32(uint32(len(desc)))...), desc...)
+
+		main := le.Uint32(ask(uint32(machHostSelf(p, nil)), 205, nil)[4:])
+		lookupIDs := func() (uint64, uint64) {
+			iter := le.Uint32(ask(main, 2881, searchBody)[4:])
+			s1 := le.Uint32(ask(iter, 2802, nil)[4:])
+			s2 := le.Uint32(ask(iter, 2802, nil)[4:])
+			if s1 == 0 || s2 == 0 || le.Uint32(ask(iter, 2802, nil)[4:]) != 0 {
+				t.Fatalf("expected 2 matching services, got %#x %#x", s1, s2)
+			}
+			id1 := le.Uint64(ask(s1, 2871, nil)[12:])
+			id2 := le.Uint64(ask(s2, 2871, nil)[12:])
+			return id1, id2
+		}
+		id1, id2 := lookupIDs()
+		if id1 <= ioRegistryRootID || id2 <= ioRegistryRootID || id1 == id2 {
+			t.Fatalf("duplicate-class driver IDs not unique: %#x, %#x", id1, id2)
+		}
+		again1, again2 := lookupIDs()
+		if again1 != id1 || again2 != id2 {
+			t.Errorf("driver IDs not stable across lookups: (%#x, %#x) vs (%#x, %#x)", again1, again2, id1, id2)
+		}
+	})
+}
+
+func TestKextServiceInPlane(t *testing.T) {
+	p := newProcess(t)
+	s := kextService{class: "IOSurfaceRoot"}
+	reqBody := func(plane string) []byte {
+		body := make([]byte, 32)
+		return append(body, ioText(plane)...)
+	}
+	for plane, want := range map[string]uint32{
+		servicePlane: 1,
+		"":           1,
+		"Unknown":    1,
+		dtPlane:      0,
+		powerPlane:   0,
+	} {
+		reply, ok := s.request(p, 2829, reqBody(plane))
+		if !ok || len(reply.body) != 16 || le.Uint32(reply.body[8:]) != 0 || le.Uint32(reply.body[12:]) != want {
+			t.Errorf("kextService 2829(%q) = (body=% x ok=%v), want %d", plane, reply.body, ok, want)
+		}
+	}
+	bad := append(make([]byte, 32), le32(0, 0)...)
+	if reply, ok := s.request(p, 2829, bad); !ok || le.Uint32(reply.body[8:]) != migBadArguments {
+		t.Errorf("kextService 2829 cnt=0 = (body=% x ok=%v), want migBadArguments", reply.body, ok)
 	}
 }

@@ -110,8 +110,14 @@ type Machine struct {
 	ioRoot              *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
 	ioLastID            uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
 	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
+	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
+	ioPowerConns        int                      // open connections attached to IOPMrootDomain
 	ioSurfaceID         uint64                   // registry entry ID of IOSurfaceRoot / IOCoreSurfaceRoot
+	ioSurfaceIterRefs   int                      // live iterators referencing IOSurfaceRoot
+	ioSurfaceConns      int                      // open connections attached to IOSurfaceRoot
 	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
+	ioDriverIterRefs    []int                    // live iterators referencing each Config.Drivers entry
+	ioDriverConns       []int                    // open connections attached to each Config.Drivers entry
 	clock               *clock
 	deadline            time.Time // of the run, as every time here by the machine's clock
 	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for

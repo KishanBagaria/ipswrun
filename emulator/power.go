@@ -95,7 +95,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2810: // io_registry_entry_get_name
 		return migName(powerClass), true
 	case 2812: // io_registry_entry_get_property_bytes
-		name := r.text()
+		name := r.name()
 		room := r.u32()
 		if r.failed {
 			return migCode(migBadArguments), true
@@ -116,16 +116,16 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		}
 		p.unimplemented("I/O Registry property "+name+" of the power root, whose properties are a machine's state", nil)
 		return migCode(ioReturnNoResources), true
-	case 2830: // io_object_get_retain_count
-		return migData(le32(2)), true
+	case 2830: // io_object_get_retain_count: IOService+IOPower links (2) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
+		return migData(le32(uint32(4 + p.m.ioPowerIterRefs + p.m.ioPowerConns))), true
 	case 2843: // io_registry_entry_get_name_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
 		return migName(powerClass), true
 	case 2854: // io_registry_entry_get_location_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -171,28 +171,32 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2800: // io_object_get_class
 		return migName(powerClass), true
 	case 2801: // io_object_conforms_to
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
 		return migData(le32(uint32(truth(slices.Contains(powerClasses, class))))), true
 	case 2826: // io_registry_entry_get_path: where it is in a plane
-		switch plane := r.text(); {
+		switch plane := r.name(); {
 		case r.failed:
 			return migCode(migBadArguments), true
 		case plane == servicePlane:
-			return migName(powerServicePath), true
+			return migString(powerServicePath), true
 		case plane == powerPlane:
-			return migName(powerPath), true
+			return migString(powerPath), true
+		default:
+			return migCode(ioReturnBadArgument), true
 		}
 	case 2829: // io_registry_entry_in_plane
-		switch plane := r.text(); {
+		switch plane := r.name(); {
 		case r.failed:
 			return migCode(migBadArguments), true
 		case plane == servicePlane, plane == powerPlane:
 			return migData(le32(1)), true
 		case plane == dtPlane:
 			return migData(le32(0)), true
+		default:
+			return migData(le32(1)), true
 		}
 	case 2888: // io_registry_entry_get_properties_bin_buf
 		buf, room := r.u64(), r.u64()
@@ -201,7 +205,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		}
 		return p.migSerialized(serializeIODict(p.powerProperties()), buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
-		_, name := r.text(), r.text()
+		_, name := r.name(), r.name()
 		options := r.u32()
 		buf, room := r.u64(), r.u64()
 		if r.failed {
@@ -246,7 +250,8 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migReply{}, false
 		}
 		p.note("  IOKit open of the power root, type %d", kind)
-		return migPortData(p.kernelRight(&powerConnection{}), le32(0)), true
+		p.m.ioPowerConns++
+		return migPortData(p.kernelRight(&powerConnection{m: p.m}), le32(0)), true
 	case 2869: // io_service_add_interest_notification_64
 		// A port to be told on comes first, as a descriptor; then the kind of interest, and what
 		// the program wants handed back with each message. The answer is an object that stands
@@ -254,7 +259,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		// change here.
 		at, ok := descriptors(body, func(int, byte) {})
 		interest := ioReader{data: body, at: at + 8}
-		kind := interest.text()
+		kind := interest.name()
 		if !ok || interest.failed {
 			return migCode(migBadArguments), true
 		}
@@ -280,18 +285,24 @@ func (powerInterest) request(*Process, uint32, []byte) (migReply, bool) { return
 
 // powerConnection is an open RootDomainUserClient connection to IOPMrootDomain.
 type powerConnection struct {
+	m      *Machine
 	closed bool
 }
 
-func (o *powerConnection) released() { o.closed = true }
+func (o *powerConnection) released() {
+	if !o.closed {
+		o.closed = true
+		if o.m != nil {
+			o.m.ioPowerConns--
+		}
+	}
+}
 
 func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	switch id {
 	case 2816: // io_service_close
-		o.closed = true
+		o.released()
 		return migCode(0), true
-	case 2830: // io_object_get_retain_count
-		return migData(le32(2)), true
 	case 2865: // io_connect_method (RootDomainUserClient::externalMethod, selectors from IOPMLibDefs.h)
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
@@ -364,7 +375,7 @@ func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply,
 		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
 		return migReply{refused: sendInvalidDest}, false
 	}
-	return migReply{}, false
+	return ioConnectionMeta(id, body)
 }
 
 func ioConnectReply(scalars []uint64, scalarRoom uint32) migReply {

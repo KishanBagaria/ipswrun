@@ -107,13 +107,17 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	switch id {
 	case 2860: // io_object_get_superclass
 		r := ioReader{data: body, at: 32}
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		if sup, ok := p.m.ioSuperclass(class); ok {
+		if class == "OSObject" {
+			return migCode(ioReturnNotFound), true
+		}
+		if sup, ok := ioSuperclasses[class]; ok {
 			return migName(sup), true
 		}
+		p.unimplemented("IOKit superclass of "+class, nil)
 		return migCode(ioReturnNotFound), true
 	case 2877: // io_server_version
 		return migData(le64(ioServerVersion)), true
@@ -125,7 +129,7 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		found := p.m.matching(p, matching)
 		if id == 2881 {
-			return p.migObject(&ioIterator{services: found}), true
+			return p.migObject(newIOIterator(p.m, found)), true
 		}
 		if len(found) == 0 {
 			return migCode(ioReturnNotFound), true
@@ -137,7 +141,7 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		// a message for each one after: none, as the drivers of a machine are all it will have.
 		at, ok := descriptors(body, func(int, byte) {})
 		r := ioReader{data: body, at: at + 8}
-		kind := r.text()
+		kind := r.name()
 		matching := r.bytes(int(r.u32()))
 		if !ok || r.failed {
 			return migCode(migBadArguments), true
@@ -150,7 +154,7 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		default:
 			return migReply{}, false
 		}
-		return p.migObject(&ioIterator{services: found}), true
+		return p.migObject(newIOIterator(p.m, found)), true
 	}
 	return p.registryRequest(id, body)
 }
@@ -191,9 +195,9 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	if class == powerClass {
 		found = append(found, powerRoot{})
 	}
-	for _, driver := range m.cfg.Drivers {
+	for i, driver := range m.cfg.Drivers {
 		if driver.Class() == class {
-			found = append(found, ioService{driver})
+			found = append(found, ioService{driver: driver, index: i})
 		}
 	}
 	return found
@@ -207,11 +211,47 @@ type ioFound interface {
 
 // ioIterator is the result of a search: the services found, handed out one at a time.
 type ioIterator struct {
+	m        *Machine
 	services []ioFound
 	next     int
 }
 
-func (*ioIterator) released() {}
+func adjustIterRef(m *Machine, f ioFound, delta int) {
+	switch x := f.(type) {
+	case *ioEntry:
+		x.iterRefs += delta
+	case powerRoot:
+		if m != nil {
+			m.ioPowerIterRefs += delta
+		}
+	case kextService:
+		if m != nil {
+			m.ioSurfaceIterRefs += delta
+		}
+	case ioService:
+		if m != nil && x.index >= 0 && x.index < len(m.cfg.Drivers) {
+			if len(m.ioDriverIterRefs) < len(m.cfg.Drivers) {
+				m.ioDriverIterRefs = slices.Grow(m.ioDriverIterRefs, len(m.cfg.Drivers)-len(m.ioDriverIterRefs))
+				m.ioDriverIterRefs = m.ioDriverIterRefs[:len(m.cfg.Drivers)]
+			}
+			m.ioDriverIterRefs[x.index] += delta
+		}
+	}
+}
+
+func newIOIterator(m *Machine, services []ioFound) *ioIterator {
+	for _, s := range services {
+		adjustIterRef(m, s, 1)
+	}
+	return &ioIterator{m: m, services: services}
+}
+
+func (o *ioIterator) released() {
+	for _, s := range o.services {
+		adjustIterRef(o.m, s, -1)
+	}
+	o.services = nil
+}
 
 // ioSuperclasses is the OSMetaClass inheritance of the kernel IOKit classes modeled here
 // (measured via IOObjectCopySuperclassForClass on macOS 27.2.1).
@@ -226,18 +266,6 @@ var ioSuperclasses = map[string]string{
 	"OSIterator":                     "OSObject",
 }
 
-func (m *Machine) ioSuperclass(class string) (string, bool) {
-	if sup, ok := ioSuperclasses[class]; ok {
-		return sup, true
-	}
-	for _, d := range m.cfg.Drivers {
-		if d.Class() == class {
-			return "IOService", true
-		}
-	}
-	return "", false
-}
-
 // ioIteratorMeta handles the common OSObject/non-IORegistryEntry queries on IOKit iterators
 // (measured on macOS 27.2.1: IOUserIterator conforms to OSIterator/OSObject, retain count 2,
 // and IORegistryEntry/IOService routines return kIOReturnBadArgument).
@@ -247,7 +275,7 @@ func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
 	case 2800: // io_object_get_class
 		return migName("IOUserIterator"), true
 	case 2801: // io_object_conforms_to
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -255,13 +283,31 @@ func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2830: // io_object_get_retain_count
 		return migData(le32(2)), true
-	case 2826, 2854: // io_registry_entry_get_path, io_registry_entry_get_location_in_plane: iterator is not an IORegistryEntry
-		_ = r.text()
+	case 2813, 2814, 2826, 2829, 2843, 2854: // plane-taking IORegistryEntry routines: iterator is not an IORegistryEntry
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
 		return migCode(ioReturnBadArgument), true
-	case 2856, 2871: // io_service_get_state, io_registry_entry_get_registry_entry_id
+	case 2810, 2856, 2871: // io_registry_entry_get_name, io_service_get_state, io_registry_entry_get_registry_entry_id
+		return migCode(ioReturnBadArgument), true
+	}
+	return migReply{}, false
+}
+
+// ioConnectionMeta rejects io_object_t-only introspection routines on io_connect_t ports
+// (IKOT_IOKIT_CONNECT): XNU's iokit_lookup_object_port only resolves IKOT_IOKIT_OBJECT,
+// so these routines return kIOReturnBadArgument (measured on macOS 27.2.1).
+func ioConnectionMeta(id uint32, body []byte) (migReply, bool) {
+	r := ioReader{data: body, at: 32}
+	switch id {
+	case 2800, 2810, 2830, 2856, 2871:
+		return migCode(ioReturnBadArgument), true
+	case 2801, 2813, 2814, 2826, 2829, 2843, 2854:
+		_ = r.name()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
 		return migCode(ioReturnBadArgument), true
 	}
 	return migReply{}, false
@@ -285,7 +331,10 @@ func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool
 }
 
 // ioService is a driver as a process holds it.
-type ioService struct{ driver Driver }
+type ioService struct {
+	driver Driver
+	index  int
+}
 
 func (ioService) released() {}
 
@@ -297,7 +346,7 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2800: // io_object_get_class
 		return migName(o.driver.Class()), true
 	case 2801: // io_object_conforms_to
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -306,15 +355,22 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2810: // io_registry_entry_get_name
 		return migName(o.driver.Class()), true
 	case 2830: // io_object_get_retain_count
-		return migData(le32(2)), true
+		refs := 3 // IOService plane link (1) + Mach port (1) + in-flight MIG lookup (1)
+		if o.index >= 0 && o.index < len(p.m.ioDriverIterRefs) {
+			refs += p.m.ioDriverIterRefs[o.index]
+		}
+		if o.index >= 0 && o.index < len(p.m.ioDriverConns) {
+			refs += p.m.ioDriverConns[o.index]
+		}
+		return migData(le32(uint32(refs))), true
 	case 2843: // io_registry_entry_get_name_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
 		return migName(o.driver.Class()), true
 	case 2854: // io_registry_entry_get_location_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -322,7 +378,7 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2856: // io_service_get_state
 		return migServiceState(ioServiceStateReady), true
 	case 2871: // io_registry_entry_get_registry_entry_id
-		return migData(le64(p.m.driverRegistryID(o.driver))), true
+		return migData(le64(p.m.driverRegistryID(o.index))), true
 	case 2862: // io_service_open_extended
 		// The task that will own the connection and properties for it come first, as descriptors;
 		// then the type of connection asked for.
@@ -336,7 +392,23 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		p.note("  IOKit open of %s, type %d: %#x", o.driver.Class(), kind, code)
 		var connection uint32
 		if code == 0 {
-			connection = p.kernelRight(&ioConnection{client: client})
+			if o.index >= 0 && o.index < len(p.m.cfg.Drivers) {
+				if len(p.m.ioDriverConns) < len(p.m.cfg.Drivers) {
+					p.m.ioDriverConns = slices.Grow(p.m.ioDriverConns, len(p.m.cfg.Drivers)-len(p.m.ioDriverConns))
+					p.m.ioDriverConns = p.m.ioDriverConns[:len(p.m.cfg.Drivers)]
+				}
+				p.m.ioDriverConns[o.index]++
+			}
+			idx := o.index
+			m := p.m
+			connection = p.kernelRight(&ioConnection{
+				client: client,
+				onClose: func() {
+					if idx >= 0 && idx < len(m.ioDriverConns) {
+						m.ioDriverConns[idx]--
+					}
+				},
+			})
 		}
 		return migPortData(connection, le32(code)), true
 	}
@@ -368,14 +440,18 @@ func (p *Process) ioClient() Client {
 
 // ioConnection is an open connection to a driver.
 type ioConnection struct {
-	client UserClient
-	closed bool
+	client  UserClient
+	onClose func()
+	closed  bool
 }
 
 func (o *ioConnection) released() {
 	if !o.closed {
 		o.closed = true
 		o.client.Close()
+		if o.onClose != nil {
+			o.onClose()
+		}
 	}
 }
 
@@ -384,8 +460,6 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 	case 2816: // io_service_close
 		o.released()
 		return migCode(0), true
-	case 2830: // io_object_get_retain_count
-		return migData(le32(2)), true
 	case 2864: // io_connect_map_memory_into_task
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
@@ -526,7 +600,7 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		out = append(out, le32(uint32(len(varOut)))...)
 		return migMemory(varOut, out), true
 	}
-	return migReply{}, false
+	return ioConnectionMeta(id, body)
 }
 
 // ioReader reads the fields of a request one after another. Past the end it reads zeros, and

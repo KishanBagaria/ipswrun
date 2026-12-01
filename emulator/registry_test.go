@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -235,13 +236,33 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("an iterator over a plane there is not: % x", bad)
 		}
 		// Told to, an iterator goes into the entry it handed out last, and back out of it.
+		// Entering before the first next or after draining pushes an empty level (measured on macOS 27.2.1).
 		steps := iterator(main, 2806, dtPlane, 0)
+		if enterEmpty := ask(steps, 2807, nil); le.Uint32(enterEmpty[8:]) != 0 {
+			t.Errorf("enter before first next: % x", enterEmpty)
+		}
+		if nextEmpty := port(ask(steps, 2802, nil)); nextEmpty != 0 {
+			t.Errorf("next inside empty entered level: %#x", nextEmpty)
+		}
+		if exitEmpty, topEmpty := ask(steps, 2808, nil), ask(steps, 2808, nil); le.Uint32(exitEmpty[8:]) != 0 || le.Uint32(topEmpty[8:]) != ioReturnNoDevice {
+			t.Errorf("exit empty level: % x, then top: % x", exitEmpty, topEmpty)
+		}
 		port(ask(steps, 2802, nil))
 		if code := ask(steps, 2807, nil); le.Uint32(code[8:]) != 0 {
 			t.Errorf("into the device: % x", code)
 		}
 		if got := names(steps); !same(got, "chosen", "product", "options") {
 			t.Errorf("the device's entries, once in it: %v", got)
+		}
+		// Enter after draining pushes an empty level too.
+		if enterDrained := ask(steps, 2807, nil); le.Uint32(enterDrained[8:]) != 0 {
+			t.Errorf("enter after drain: % x", enterDrained)
+		}
+		if nextDrained := port(ask(steps, 2802, nil)); nextDrained != 0 {
+			t.Errorf("next in empty drained level: %#x", nextDrained)
+		}
+		if exitDrained := ask(steps, 2808, nil); le.Uint32(exitDrained[8:]) != 0 {
+			t.Errorf("exit empty drained level: % x", exitDrained)
 		}
 		if out, top := ask(steps, 2808, nil), ask(steps, 2808, nil); le.Uint32(out[8:]) != 0 || le.Uint32(top[8:]) != ioReturnNoDevice {
 			t.Errorf("out of the device: % x, and out of the top: % x", out, top)
@@ -305,8 +326,16 @@ func TestRegistry(t *testing.T) {
 			"IODeviceTree:/product/camera@10F000",
 			"IODeviceTree:/product/camera@10f000",
 			"IODeviceTree:/product/camera@0010F000",
+			"IODeviceTree:/product/camera@0x10F000",
+			"IODeviceTree:/product/camera@0X10f000",
+			"IODeviceTree:/product/camera@10F000,0",
+			"IODeviceTree:/product/camera@10F000:0",
+			"IODeviceTree:/product/camera@10f000,0x0",
+			"IODeviceTree:/product/camera@+0x10F000",
+			"IODeviceTree:/product/camera@ 10F000",
 			"IODeviceTree:/product/@10F000",
 			"IODeviceTree:/product/@10f000",
+			"IODeviceTree:/product/@0x10F000",
 		} {
 			if got := entry(path); got != camera {
 				t.Errorf("fromPath(%q) = %#x, want camera %#x", path, got, camera)
@@ -315,6 +344,10 @@ func TestRegistry(t *testing.T) {
 		for _, path := range []string{
 			"IODeviceTree:/product/pci-bridge0@00000000",
 			"IODeviceTree:/product/pci-bridge0@0",
+			"IODeviceTree:/product/pci-bridge0@0x0",
+			"IODeviceTree:/product/pci-bridge0@0,0",
+			"IODeviceTree:/product/pci-bridge0@0:0",
+			"IODeviceTree:/product/pci-bridge0@-0",
 		} {
 			if got := entry(path); got != bridge {
 				t.Errorf("fromPath(%q) = %#x, want bridge %#x", path, got, bridge)
@@ -322,21 +355,25 @@ func TestRegistry(t *testing.T) {
 		}
 		for _, none := range []string{
 			"IODeviceTree:/chosen@",
+			"IODeviceTree:/chosen@0",
 			"IODeviceTree:/product/audio@",
+			"IODeviceTree:/product/audio@0",
 			"IODeviceTree:/product/@999999",
 			"IODeviceTree:/product/nonesuch@0",
+			"IODeviceTree:/product/camera@10F000,1",
+			"IODeviceTree:/product/camera@10F000 ",
+			"IODeviceTree:/product/camera@10F000z",
+			"IODeviceTree:/product/camera@-10F000",
+			"IODeviceTree:/product/camera@-",
+			"IODeviceTree:/product/pci-bridge0@0x",
 		} {
 			if got := entry(none); got != 0 {
 				t.Errorf("fromPath(%q) = %#x, want 0", none, got)
 			}
 		}
-		// A node that exists without a location in the image stops on @location rather than guessing.
-		locReqBody := with(text("IODeviceTree:/product/audio@0"))
-		locReq := append(header(copySend|makeSendOnce<<8, uint32(24+len(locReqBody)), answers, 2809), locReqBody...)
-		le.PutUint32(locReq[8:], main)
-		p.write(msg, locReq)
-		if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(locReq))); stopped == "" {
-			t.Errorf("fromPath with missing location on existing node did not stop")
+		// AAPL,unit-string is removed from the property table (XNU MakeReferenceTable) while setting location.
+		if code, _ := property(bridge, "AAPL,unit-string", 0, 4096); code != ioReturnNotFound {
+			t.Errorf("AAPL,unit-string still present in bridge properties: %#x", code)
 		}
 		if code, s := loc(root, dtPlane); code != ioReturnNotFound || s != "" {
 			t.Errorf("Root location: %#x %q", code, s)
@@ -360,7 +397,9 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("iterator location: %#x, want ioReturnBadArgument", code)
 		}
 
-		// Registry entry IDs (2871): Root is 0x100000100, entries have distinct stable IDs.
+		// Registry entry IDs (2871): Root is 0x100000100, DT descendants are assigned in DFS
+		// pre-order (chosen = 0x100000101), and device-tree gets its ID after all descendants
+		// (matching XNU IODeviceTreeAlloc + IOPlatformExpertDevice::init, measured on macOS 27.2.1).
 		entryID := func(of uint32) (uint32, uint64) {
 			ans := ask(of, 2871, nil)
 			if code := le.Uint32(ans[8:]); code != 0 {
@@ -371,18 +410,31 @@ func TestRegistry(t *testing.T) {
 		if code, id := entryID(root); code != 0 || id != ioRegistryRootID {
 			t.Errorf("Root entry ID: %#x %#x", code, id)
 		}
-		_, devID := entryID(device)
+		chosen := entry("IODeviceTree:/chosen")
+		options := entry("IODeviceTree:/options")
+		_, chosenID := entryID(chosen)
 		_, prodID := entryID(product)
-		if devID <= ioRegistryRootID || prodID <= devID {
-			t.Errorf("entry IDs not strictly increasing: dev=%#x prod=%#x", devID, prodID)
+		_, optID := entryID(options)
+		_, devID := entryID(device)
+		if chosenID != ioRegistryRootID+1 || prodID <= chosenID || optID <= prodID || devID != optID+1 {
+			t.Errorf("entry ID order mismatch: chosen=%#x prod=%#x opt=%#x dev=%#x", chosenID, prodID, optID, devID)
 		}
 		if code, _ := entryID(walk); code != ioReturnBadArgument {
 			t.Errorf("iterator entry ID: %#x, want ioReturnBadArgument", code)
 		}
 
-		// Kernel retain count (2830).
-		if rc := ask(root, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 3 {
-			t.Errorf("Root retain count: % x", rc)
+		// Kernel retain count (2830): derived from modeled registry links + Mach port + in-flight
+		// MIG lookup + live iterators (matches native macOS 27.2.1: leaf=3 alone, leaf=4 with child iter).
+		if rc := ask(options, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 3 {
+			t.Errorf("options leaf retain count: % x, want 3", rc)
+		}
+		devChildrenIter := iterator(device, 2813, dtPlane)
+		if rc := ask(options, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 4 {
+			t.Errorf("options leaf retain count with child iter: % x, want 4", rc)
+		}
+		p.trap(-18, 0x203, uint64(devChildrenIter))
+		if rc := ask(options, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 3 {
+			t.Errorf("options leaf retain count after releasing child iter: % x, want 3", rc)
 		}
 		if rc := ask(walk, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 2 {
 			t.Errorf("iterator retain count: % x", rc)
@@ -392,6 +444,17 @@ func TestRegistry(t *testing.T) {
 		}
 		if conf := ask(walk, 2801, with(text("OSIterator"))); le.Uint32(conf[12:]) != 1 {
 			t.Errorf("iterator conforms to OSIterator: % x", conf)
+		}
+		// Non-IORegistryEntry queries on IOUserIterator return kIOReturnBadArgument (measured on macOS 27.2.1).
+		for _, id := range []uint32{2810, 2856, 2871} {
+			if ans := ask(walk, id, nil); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("iterator routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
+		}
+		for _, id := range []uint32{2813, 2814, 2826, 2829, 2843, 2854} {
+			if ans := ask(walk, id, with(text(dtPlane))); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("iterator routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
 		}
 
 		// Registry path (2826).
@@ -420,10 +483,40 @@ func TestRegistry(t *testing.T) {
 		if code, _ := getPath(walk, dtPlane); code != ioReturnBadArgument {
 			t.Errorf("iterator path: %#x, want ioReturnBadArgument", code)
 		}
-		// Overlong path (>= 512 bytes for io_string_t) fails with ioReturnBadArgument.
+		// MIG c_string bounds: io_name_t rejects >128B, cnt=0, or missing NUL; io_string_t allows up to 512B.
+		if ans := ask(device, 2801, with(text(strings.Repeat("a", ioNameMax)))); le.Uint32(ans[8:]) != migBadArguments {
+			t.Errorf("2801 oversized io_name_t: % x, want migBadArguments", ans)
+		}
+		if ans := ask(device, 2801, with(le32(0, 0))); le.Uint32(ans[8:]) != migBadArguments {
+			t.Errorf("2801 cnt=0: % x, want migBadArguments", ans)
+		}
+		if ans := ask(device, 2801, with(le32(0, 4), []byte("abcd"))); le.Uint32(ans[8:]) != migBadArguments {
+			t.Errorf("2801 missing NUL: % x, want migBadArguments", ans)
+		}
+		if ans := ask(main, 2809, with(text("IODeviceTree:/"+strings.Repeat("x", ioStringMax-15)))); le.Uint32(ans[8:]) != 0 || port(ans) != 0 {
+			t.Errorf("2809 512B io_string_t: % x, want success/0 port", ans)
+		}
+		if ans := ask(main, 2809, with(text("IODeviceTree:/"+strings.Repeat("x", ioStringMax)))); le.Uint32(ans[8:]) != migBadArguments {
+			t.Errorf("2809 oversized io_string_t: % x, want migBadArguments", ans)
+		}
+
+		// Overlong path (>= 512 bytes for io_string_t) fails with ioReturnBadArgument;
+		// paths between 128 and 511 bytes are preserved in full via migString.
 		deep := &ioEntry{name: "Root", root: true}
 		cur := &ioEntry{name: "device-tree", parent: deep}
-		for range 20 {
+		for range 8 {
+			child := &ioEntry{name: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", parent: cur}
+			cur = child
+		}
+		if pth, ok := cur.pathInPlane(dtPlane); !ok || len(pth) <= ioNameMax || len(pth) >= ioStringMax {
+			t.Fatalf("medium deep pathInPlane = (%q, %v), want len in (%d,%d)", pth, ok, ioNameMax, ioStringMax)
+		} else {
+			reply, handled := cur.request(p, 2826, append(make([]byte, 32), text(dtPlane)...))
+			if !handled || le.Uint32(reply.body[8:]) != 0 || le.Uint32(reply.body[16:]) != uint32(len(pth)+1) {
+				t.Errorf("2826 medium deep path truncated: handled=%v body=% x want cnt=%d", handled, reply.body, len(pth)+1)
+			}
+		}
+		for range 12 {
 			child := &ioEntry{name: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", parent: cur}
 			cur = child
 		}
@@ -450,9 +543,17 @@ func TestRegistry(t *testing.T) {
 				t.Errorf("superclass(%s) = (%#x, %q), want (0, %q)", class, code, got, want)
 			}
 		}
-		for _, none := range []string{"OSObject", "IOCoreSurfaceRoot", "NoSuchClass"} {
-			if code, _ := super(none); code != ioReturnNotFound {
-				t.Errorf("superclass(%s) = %#x, want ioReturnNotFound", none, code)
+		if code, _ := super("OSObject"); code != ioReturnNotFound {
+			t.Errorf("superclass(OSObject) = %#x, want ioReturnNotFound", code)
+		}
+		// Unknown / unmodeled classes stop rather than guessing kIOReturnNotFound.
+		for _, unknown := range []string{"IOPlatformDevice", "OSDictionary", "IOUserClient", "IOCoreSurfaceRoot", "NoSuchClass"} {
+			reqBody := with(text(unknown))
+			req := append(header(copySend|makeSendOnce<<8, uint32(24+len(reqBody)), answers, 2860), reqBody...)
+			le.PutUint32(req[8:], main)
+			p.write(msg, req)
+			if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(req))); stopped == "" {
+				t.Errorf("superclass(%s) did not stop", unknown)
 			}
 		}
 
@@ -602,11 +703,61 @@ func TestRegistry(t *testing.T) {
 		if code, _ := loc(pwr, powerPlane); code != ioReturnNotFound {
 			t.Errorf("powerRoot location: %#x, want ioReturnNotFound", code)
 		}
-		if code, pid := entryID(pwr); code != 0 || pid <= prodID {
+		if code, pid := entryID(pwr); code != 0 || pid <= devID {
 			t.Errorf("powerRoot entry ID: %#x %#x", code, pid)
 		}
-		if rc := ask(pwr, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 2 {
-			t.Errorf("powerRoot retain count: % x", rc)
+		if rc := ask(pwr, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 4 {
+			t.Errorf("powerRoot retain count: % x, want 4", rc)
+		}
+		// powerRoot 2826 and 2829 handle non-matching, empty, and unknown planes without stopping.
+		if code, s := getPath(pwr, servicePlane); code != 0 || s != powerServicePath {
+			t.Errorf("powerRoot IOService path: %#x %q", code, s)
+		}
+		if code, s := getPath(pwr, powerPlane); code != 0 || s != powerPath {
+			t.Errorf("powerRoot IOPower path: %#x %q", code, s)
+		}
+		for _, plane := range []string{dtPlane, "", "Nonplane"} {
+			if code, _ := getPath(pwr, plane); code != ioReturnBadArgument {
+				t.Errorf("powerRoot getPath(%q) = %#x, want ioReturnBadArgument", plane, code)
+			}
+		}
+		for plane, want := range map[string]uint32{servicePlane: 1, powerPlane: 1, dtPlane: 0, "": 1, "Nonplane": 1} {
+			if in := ask(pwr, 2829, with(text(plane))); le.Uint32(in[8:]) != 0 || le.Uint32(in[12:]) != want {
+				t.Errorf("powerRoot inPlane(%q): % x, want %d", plane, in, want)
+			}
+		}
+		// powerConnection rejects io_object_t-only introspection routines with kIOReturnBadArgument.
+		openBody := append(le32(2), portDescriptor(0x203, copySend)...)
+		openBody = append(append(openBody, make([]byte, 11)...), 1, 0, 0, 0, 0)
+		openBody = append(append(append(openBody, ndr...), le32(0)...), append(bytes.Clone(ndr), le32(0)...)...)
+		openReq := append(header(bitsComplex|copySend|makeSendOnce<<8, uint32(24+len(openBody)), answers, 2862), openBody...)
+		le.PutUint32(openReq[8:], pwr)
+		p.write(msg, openReq)
+		if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(openReq))); x0 != 0 || stopped != "" {
+			t.Fatalf("open powerRoot: %#x %s", x0, stopped)
+		}
+		p.write(in_, make([]byte, 8192))
+		p.trap(-31, in_, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0)
+		pwrConn := p.u32(in_ + 28)
+		if pwrConn == 0 {
+			t.Fatalf("open powerRoot returned 0 connection")
+		}
+		if rc := ask(pwr, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 5 {
+			t.Errorf("powerRoot retain count with open conn: % x, want 5", rc)
+		}
+		for _, id := range []uint32{2800, 2810, 2830, 2856, 2871} {
+			if ans := ask(pwrConn, id, nil); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("powerConnection routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
+		}
+		for _, id := range []uint32{2801, 2813, 2814, 2826, 2829, 2843, 2854} {
+			if ans := ask(pwrConn, id, with(text(powerPlane))); le.Uint32(ans[8:]) != ioReturnBadArgument {
+				t.Errorf("powerConnection routine %d: % x, want ioReturnBadArgument", id, ans)
+			}
+		}
+		ask(pwrConn, 2816, nil)
+		if rc := ask(pwr, 2830, nil); le.Uint32(rc[8:]) != 0 || le.Uint32(rc[12:]) != 4 {
+			t.Errorf("powerRoot retain count after close: % x, want 4", rc)
 		}
 		if code, raw := propBytes(pwr, "IOSleepSupported", 256); code != 0 || string(raw) != "Yes\x00" {
 			t.Errorf("2812 powerRoot bool true: %#x %q", code, raw)
@@ -695,5 +846,247 @@ func TestParseDeviceTreePlatformName(t *testing.T) {
 	}
 	if _, ok := property(tree2.properties, "platform-name"); ok {
 		t.Errorf("synthesized platform-name without placeholder")
+	}
+}
+
+func TestMatchPathLocation(t *testing.T) {
+	cases := []struct {
+		entry, want string
+		match       bool
+	}{
+		{"10F00000", "10F00000", true},
+		{"10F00000", "10f00000", true},
+		{"10F00000", "0x10F00000", true},
+		{"10F00000", "0X10f00000", true},
+		{"10F00000", "10F00000,0", true},
+		{"10F00000", "10F00000:0", true},
+		{"10F00000", "10F00000,0x0", true},
+		{"10F00000", "10F00000,0,0", true},
+		{"10F00000", "10F00000:0,0", true},
+		{"10F00000", "10F00000,", true},
+		{"10F00000", "10F00000:", true},
+		{"10F00000", "10F00000::", true},
+		{"10F00000", " 10F00000", true},
+		{"10F00000", "+10F00000", true},
+		{"10F00000", "+0x10F00000", true},
+		{"10F00000", "10F00000, +0", true},
+		{"00000000", "0", true},
+		{"00000000", "0x0", true},
+		{"00000000", "0,0", true},
+		{"00000000", "0:0", true},
+		{"0", "-0", true},
+		{"0", ",0", true},
+		{"0", ",", true},
+		{"FFFFFFFFFFFFFFFF", "-1", true},
+		{"1,2", "0x1,0x2,0", true},
+		{"1:2", "0x1:0x2:0", true},
+		{"10F00000", "10F00000,1", false},
+		{"10F00000", "10F00000:1", false},
+		{"10F00000", "10F00000,0,1", false},
+		{"10F00000", "10F00000 ", false},
+		{"10F00000", "10F00000z", false},
+		{"10F00000", "10F00000:foo", false},
+		{"10F00000", "-10F00000", false},
+		{"0", "-", false},
+		{"0", "+", false},
+		{"0", " ", false},
+		{"0", "0x", false},
+		{"1,2", "1:2", false},
+		{"1:2", "1,2", false},
+		{"1,2", "1,3", false},
+		{"foo", "foo", false},
+		{"foo", "FOO", false},
+		{"xyz", "xyz", false},
+		{"", "0", false},
+		{"0", "", false},
+	}
+	for _, tc := range cases {
+		if got := matchPathLocation(tc.entry, tc.want); got != tc.match {
+			t.Errorf("matchPathLocation(%q, %q) = %v, want %v", tc.entry, tc.want, got, tc.match)
+		}
+	}
+}
+
+func TestRegistryAliasesPlaceholdersAndUnitString(t *testing.T) {
+	dt := dtTestNode{
+		properties: []string{"name", "device-tree\x00", "compatible", "J1AP\x00"},
+		children: []dtTestNode{
+			{properties: []string{"name", "aliases\x00", "dcp0", "/arm-io/dcp\x00", "dcp0-long", "/arm-io/dcp\x00", "arm", "/arm-io\x00"}},
+			{properties: []string{"name", "chosen\x00"}},
+			{properties: []string{"name", "cpus\x00"},
+				children: []dtTestNode{
+					{properties: []string{"name", "cpu0\x00", "reg", "\x00\x00\x00\x00"}},
+					{properties: []string{"name", "cpu1\x00", "reg", "\x01\x00\x00\x00"}},
+				}},
+			{properties: []string{"name", "arm-io\x00", "reg", "\x00\x00\xf0\x10\x00\x00\x00\x00"},
+				children: []dtTestNode{
+					{properties: []string{"name", "dcp\x00", "reg", "\x00\x00\xc0\x31\x00\x00\x00\x00"},
+						children: []dtTestNode{
+							{properties: []string{"name", "nub\x00"}},
+						}},
+					{properties: []string{"name", "uart0\x00"}},
+					{properties: []string{"name", "secret\x00", "kernel-only", "true\x00", "reg", "\x34\x12\x00\x00"}},
+					{properties: []string{"name", "longunit\x00", "AAPL,unit-string", strings.Repeat("A", 40) + "\x00"}},
+				}},
+		},
+	}
+	p := newProcess(t)
+	p.m.cfg.DeviceTree = func() ([]byte, error) { return dt.flatten(), nil }
+	onMain(func() {
+		const out, msg, in_ = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000
+		p.trap(-16, 0x203, rightReceive, out)
+		answers := p.u32(out)
+		ask := func(to, id uint32, body []byte) []byte {
+			t.Helper()
+			request := append(header(copySend|makeSendOnce<<8, uint32(24+len(body)), answers, id), body...)
+			le.PutUint32(request[8:], to)
+			p.write(msg, request)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d to %#x: %#x %s", id, to, x0, stopped)
+			}
+			p.write(in_, make([]byte, 8192))
+			if x0, _, _ := p.trap(-31, in_, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0); x0 != 0 || p.u32(in_+20) != id+100 {
+				t.Fatalf("answer to request %d: %#x, id %d", id, x0, p.u32(in_+20))
+			}
+			return p.read(in_+24, uint64(p.u32(in_+4)-24))
+		}
+		with := func(parts ...[]byte) []byte { return bytes.Join(append([][]byte{ndr}, parts...), nil) }
+		port := func(answer []byte) uint32 { return le.Uint32(answer[4:]) }
+		main := port(ask(uint32(machHostSelf(p, nil)), 205, nil))
+		entry := func(path string) uint32 { return port(ask(main, 2809, with(ioText(path)))) }
+		getPath := func(of uint32, plane string) string {
+			ans := ask(of, 2826, with(ioText(plane)))
+			if code := le.Uint32(ans[8:]); code != 0 {
+				t.Fatalf("2826(%#x, %q) failed: %#x", of, plane, code)
+			}
+			return string(ans[20 : 20+le.Uint32(ans[16:])-1])
+		}
+		loc := func(of uint32) string {
+			ans := ask(of, 2854, with(ioText(dtPlane)))
+			if code := le.Uint32(ans[8:]); code != 0 {
+				t.Fatalf("2854(%#x) failed: %#x", of, code)
+			}
+			return string(ans[20 : 20+le.Uint32(ans[16:])-1])
+		}
+
+		// Alias resolution (fromPath) and shortest-alias shortening (getPath), including ancestor aliases.
+		dcp := entry("IODeviceTree:/arm-io/dcp")
+		nub := entry("IODeviceTree:/arm-io/dcp/nub")
+		uart := entry("IODeviceTree:/arm-io@10F00000:0/uart0")
+		if dcp == 0 || nub == 0 || uart == 0 {
+			t.Fatalf("expected non-zero dcp=%#x nub=%#x uart=%#x", dcp, nub, uart)
+		}
+		if got := entry("IODeviceTree:dcp0"); got != dcp {
+			t.Errorf("fromPath(IODeviceTree:dcp0) = %#x, want %#x", got, dcp)
+		}
+		if got := entry("IODeviceTree:dcp0-long"); got != dcp {
+			t.Errorf("fromPath(IODeviceTree:dcp0-long) = %#x, want %#x", got, dcp)
+		}
+		if got := entry("IODeviceTree:dcp0/nub"); got != nub {
+			t.Errorf("fromPath(IODeviceTree:dcp0/nub) = %#x, want %#x", got, nub)
+		}
+		if got := entry("IODeviceTree:arm/uart0"); got != uart {
+			t.Errorf("fromPath(IODeviceTree:arm/uart0) = %#x, want %#x", got, uart)
+		}
+		for _, none := range []string{"IODeviceTree:dcp0/", "IODeviceTree:nonesuch", "IODeviceTree:aliases", "IODeviceTree:/chosen@0", "IODeviceTree:/aliases@0"} {
+			if got := entry(none); got != 0 {
+				t.Errorf("fromPath(%q) = %#x, want 0", none, got)
+			}
+		}
+		if got := getPath(dcp, dtPlane); got != "IODeviceTree:dcp0" {
+			t.Errorf("getPath(dcp) = %q, want IODeviceTree:dcp0", got)
+		}
+		if got := getPath(nub, dtPlane); got != "IODeviceTree:dcp0/nub" {
+			t.Errorf("getPath(nub) = %q, want IODeviceTree:dcp0/nub", got)
+		}
+		if got := getPath(uart, dtPlane); got != "IODeviceTree:arm/uart0" {
+			t.Errorf("getPath(uart) = %q, want IODeviceTree:arm/uart0", got)
+		}
+
+		// Placeholder reg stops for both named (cpu0@0) and empty-base (/@0) lookups, while cpu1@1 matches.
+		if cpu1 := entry("IODeviceTree:/cpus/@1"); cpu1 == 0 {
+			t.Errorf("fromPath(/cpus/@1) = 0, want cpu1")
+		}
+		for _, stopPath := range []string{"IODeviceTree:/cpus/cpu0@0", "IODeviceTree:/cpus/@0"} {
+			body := with(ioText(stopPath))
+			req := append(header(copySend|makeSendOnce<<8, uint32(24+len(body)), answers, 2809), body...)
+			le.PutUint32(req[8:], main)
+			p.write(msg, req)
+			if _, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(req))); stopped == "" {
+				t.Errorf("fromPath(%q) with placeholder reg did not stop", stopPath)
+			}
+		}
+
+		// Kernel-only node keeps location from raw reg bytes; AAPL,unit-string is capped at 31 chars.
+		secret := entry("IODeviceTree:/arm-io/secret")
+		if got := loc(secret); got != "1234" {
+			t.Errorf("kernel-only node location = %q, want 1234", got)
+		}
+		longUnit := entry("IODeviceTree:/arm-io/longunit")
+		if got := loc(longUnit); got != strings.Repeat("A", 31) {
+			t.Errorf("long AAPL,unit-string location = %q (len %d), want 31 A's", got, len(got))
+		}
+	})
+}
+
+func TestIOReaderBoundsAndMIGText(t *testing.T) {
+	// ioReader.name (128B max) and ioReader.ioString (512B max).
+	r := ioReader{data: ioText(strings.Repeat("a", ioNameMax-1))}
+	if got := r.name(); r.failed || len(got) != ioNameMax-1 {
+		t.Errorf("name(127): got len=%d failed=%v", len(got), r.failed)
+	}
+	for label, raw := range map[string][]byte{
+		"cnt=0":       le32(0, 0),
+		"cnt=129":     ioText(strings.Repeat("a", ioNameMax)),
+		"missing NUL": append(le32(0, 4), []byte("abcd")...),
+		"truncated":   append(le32(0, 8), []byte("abc\x00")...),
+	} {
+		r := ioReader{data: raw}
+		if got := r.name(); !r.failed || got != "" {
+			t.Errorf("name(%s): got %q failed=%v, want failed", label, got, r.failed)
+		}
+	}
+	// Embedded NUL within [0:cnt) is accepted and stops at first NUL.
+	r = ioReader{data: append(le32(0, 6), []byte("ab\x00cd\x00\x00\x00")...)}
+	if got := r.name(); r.failed || got != "ab" {
+		t.Errorf("name(embedded NUL): got %q failed=%v, want \"ab\"", got, r.failed)
+	}
+	// ioString accepts up to 511 chars + NUL and rejects 512 chars + NUL.
+	r = ioReader{data: ioText(strings.Repeat("b", ioStringMax-1))}
+	if got := r.ioString(); r.failed || len(got) != ioStringMax-1 {
+		t.Errorf("ioString(511): got len=%d failed=%v", len(got), r.failed)
+	}
+	r = ioReader{data: ioText(strings.Repeat("b", ioStringMax))}
+	if got := r.ioString(); !r.failed || got != "" {
+		t.Errorf("ioString(512): got len=%d failed=%v, want failed", len(got), r.failed)
+	}
+
+	// migName clamps to 127 bytes + NUL and stops at embedded NUL; migString clamps to 511 + NUL.
+	nm := migName(strings.Repeat("x", 200))
+	if cnt := le.Uint32(nm.body[16:]); cnt != ioNameMax || nm.body[20+ioNameMax-1] != 0 {
+		t.Errorf("migName clamp: cnt=%d last=%d, want %d/0", cnt, nm.body[20+ioNameMax-1], ioNameMax)
+	}
+	nmNul := migName("abc\x00def")
+	if cnt := le.Uint32(nmNul.body[16:]); cnt != 4 || string(nmNul.body[20:23]) != "abc" {
+		t.Errorf("migName embedded NUL: cnt=%d data=%q", cnt, nmNul.body[20:24])
+	}
+	ms := migString(strings.Repeat("y", 600))
+	if cnt := le.Uint32(ms.body[16:]); cnt != ioStringMax || ms.body[20+ioStringMax-1] != 0 {
+		t.Errorf("migString clamp: cnt=%d last=%d, want %d/0", cnt, ms.body[20+ioStringMax-1], ioStringMax)
+	}
+
+	// parseDeviceTree cuts e.name and AAPL,unit-string at the first NUL.
+	dt := dtTestNode{
+		properties: []string{"name", "device-tree\x00trailing\x00"},
+		children: []dtTestNode{
+			{properties: []string{"name", "dev\x00junk\x00", "AAPL,unit-string", "12\x0034\x00"}},
+		},
+	}
+	tree, err := parseDeviceTree(dt.flatten())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.name != "device-tree" || tree.children[0].name != "dev" || tree.children[0].location != "12" {
+		t.Errorf("embedded NUL in DT: root=%q child=%q loc=%q", tree.name, tree.children[0].name, tree.children[0].location)
 	}
 }

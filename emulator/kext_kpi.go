@@ -2983,7 +2983,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2800: // io_object_get_class
 		return migName(s.class), true
 	case 2801: // io_object_conforms_to
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -2991,16 +2991,25 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(s.class), true
-	case 2830: // io_object_get_retain_count
-		return migData(le32(2)), true
+	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot)
+		switch plane := r.name(); {
+		case r.failed:
+			return migCode(migBadArguments), true
+		case plane == dtPlane, plane == powerPlane:
+			return migData(le32(0)), true
+		default:
+			return migData(le32(1)), true
+		}
+	case 2830: // io_object_get_retain_count: IOService link (1) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
+		return migData(le32(uint32(3 + p.m.ioSurfaceIterRefs + p.m.ioSurfaceConns))), true
 	case 2843: // io_registry_entry_get_name_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
 		return migName(s.class), true
 	case 2854: // io_registry_entry_get_location_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -3020,13 +3029,16 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		p.note("  IOKit kext open of %s, type %d: %#x (client %#x)", s.class, kind, code, client)
 		var connection uint32
 		if code == 0 {
+			p.m.ioSurfaceConns++
+			m := p.m
 			connection = p.kernelRight(&ioConnection{
-				client: &kextUserClient{k: s.k, proc: p, ptr: client},
+				client:  &kextUserClient{k: s.k, proc: p, ptr: client},
+				onClose: func() { m.ioSurfaceConns-- },
 			})
 		}
 		return migPortData(connection, le32(code)), true
 	case 2889: // io_registry_entry_get_property_bin_buf
-		_, name := r.text(), r.text()
+		_, name := r.name(), r.name()
 		_ = r.u32() // options
 		buf, room := r.u64(), r.u64()
 		if r.failed {

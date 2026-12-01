@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -29,6 +29,9 @@ const (
 
 	ioRegistryRecursively = 1
 	ioRegistryParents     = 2
+
+	ioNameMax   = 128 // sizeof(io_name_t)
+	ioStringMax = 512 // sizeof(io_string_t)
 
 	ioReturnNoDevice = 0xE00002C0
 
@@ -67,15 +70,17 @@ type (
 
 // ioEntry is an entry of the registry: its root, or a node of the device tree.
 type ioEntry struct {
-	id         uint64 // unique 64-bit registry entry ID (0x100000100 for Root)
-	name       string // as the device tree names it
-	location   string // unit address from AAPL,unit-string or reg (IODeviceTreeSupport.cpp)
-	properties []ioProperty
-	children   []*ioEntry
-	parent     *ioEntry
-	root       bool  // the registry's root, which the device tree hangs from
-	kernelOnly bool  // the kernel keeps what it holds from processes
-	port       *port // what processes hold it by, once one has
+	id                  uint64 // unique 64-bit registry entry ID (0x100000100 for Root)
+	name                string // as the device tree names it
+	location            string // unit address from AAPL,unit-string or reg (IODeviceTreeSupport.cpp)
+	placeholderLocation bool   // true if AAPL,unit-string or reg was omitted as a boot-loader placeholder
+	properties          []ioProperty
+	children            []*ioEntry
+	parent              *ioEntry
+	root                bool  // the registry's root, which the device tree hangs from
+	kernelOnly          bool  // the kernel keeps what it holds from processes
+	port                *port // what processes hold it by, once one has
+	iterRefs            int   // live iterators currently holding a reference to this entry
 }
 
 type ioProperty struct {
@@ -120,7 +125,7 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 			at += int(align(uint64(length), 4))
 			switch {
 			case name == "name":
-				e.name = string(bytes.TrimRight(value, "\x00"))
+				e.name, _, _ = strings.Cut(string(value), "\x00")
 			case name == "kernel-only":
 				e.kernelOnly = true
 			}
@@ -131,7 +136,36 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 			}
 			rawProps = append(rawProps, rawProp{name, value, placeholder})
 		}
+		// Derive the device-tree location from raw bytes before kernel-only masking, matching XNU
+		// IODeviceTreeSupport.cpp MakeReferenceTable: AAPL,unit-string (capped at 31 chars, and
+		// removed from the property table) takes precedence over the first 32-bit LE cell of reg
+		// formatted in uppercase hex. Track placeholderLocation when the location property itself
+		// was omitted as a boot-loader placeholder so fromPath only stops for those nodes.
+		hasUnit := false
 		for _, rp := range rawProps {
+			if rp.name == "AAPL,unit-string" {
+				hasUnit = true
+				e.placeholderLocation = rp.placeholder
+				if !rp.placeholder {
+					raw := rp.value
+					if len(raw) > 31 {
+						raw = raw[:31]
+					}
+					e.location, _, _ = strings.Cut(string(raw), "\x00")
+				} else {
+					e.location = ""
+				}
+				continue
+			}
+			if !hasUnit && rp.name == "reg" && len(rp.value) >= 4 {
+				if rp.placeholder {
+					e.placeholderLocation = true
+					e.location = ""
+				} else {
+					e.placeholderLocation = false
+					e.location = fmt.Sprintf("%X", le.Uint32(rp.value))
+				}
+			}
 			if e.kernelOnly {
 				// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
 				// non-serializable, so userland sees 0-byte OSData for every property (including
@@ -140,15 +174,6 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 			} else if !rp.placeholder {
 				e.properties = append(e.properties, ioProperty{rp.name, rp.value})
 			}
-		}
-		// Derive the device-tree location (after '@' in IODeviceTree paths), matching XNU
-		// IODeviceTreeSupport.cpp and measured on macOS 27.2.1: AAPL,unit-string if present,
-		// else the first 32-bit LE cell of reg formatted in uppercase hex. Placeholder reg
-		// values were omitted above so boot-loader addresses are not invented.
-		if unit, ok := property(e.properties, "AAPL,unit-string"); ok && len(unit) > 0 {
-			e.location = string(bytes.TrimRight(unit, "\x00"))
-		} else if reg, ok := property(e.properties, "reg"); ok && len(reg) >= 4 {
-			e.location = fmt.Sprintf("%X", le.Uint32(reg))
 		}
 		for range children {
 			child, err := node(depth + 1)
@@ -210,20 +235,18 @@ func (m *Machine) surfaceRegistryID() uint64 {
 	return m.ioSurfaceID
 }
 
-func (m *Machine) driverRegistryID(driver Driver) uint64 {
+func (m *Machine) driverRegistryID(index int) uint64 {
+	if index < 0 || index >= len(m.cfg.Drivers) {
+		return m.nextRegistryID()
+	}
 	if len(m.ioDriverIDs) < len(m.cfg.Drivers) {
 		m.ioDriverIDs = slices.Grow(m.ioDriverIDs, len(m.cfg.Drivers)-len(m.ioDriverIDs))
 		m.ioDriverIDs = m.ioDriverIDs[:len(m.cfg.Drivers)]
 	}
-	for i, d := range m.cfg.Drivers {
-		if d.Class() == driver.Class() {
-			if m.ioDriverIDs[i] == 0 {
-				m.ioDriverIDs[i] = m.nextRegistryID()
-			}
-			return m.ioDriverIDs[i]
-		}
+	if m.ioDriverIDs[index] == 0 {
+		m.ioDriverIDs[index] = m.nextRegistryID()
 	}
-	return m.nextRegistryID()
+	return m.ioDriverIDs[index]
 }
 
 // registry is the root of the I/O Registry, with the device tree under it; nil on a machine that
@@ -242,6 +265,10 @@ func (m *Machine) registry() *ioEntry {
 	}
 	m.ioRoot = &ioEntry{id: ioRegistryRootID, name: "Root", root: true, children: []*ioEntry{tree}}
 	tree.parent = m.ioRoot
+	// XNU hands out entry IDs at the first attachToParent: IODeviceTreeAlloc attaches every DT
+	// child in DFS pre-order first (so /chosen gets 0x100000101), while dtTop is not attached
+	// until IOPlatformExpertDevice::init(old, plane) runs after the tree is built (measured on
+	// macOS 27.2.1).
 	var assignIDs func(*ioEntry)
 	assignIDs = func(e *ioEntry) {
 		e.id = m.nextRegistryID()
@@ -249,7 +276,10 @@ func (m *Machine) registry() *ioEntry {
 			assignIDs(child)
 		}
 	}
-	assignIDs(tree)
+	for _, child := range tree.children {
+		assignIDs(child)
+	}
+	tree.id = m.nextRegistryID()
 	return m.ioRoot
 }
 
@@ -323,34 +353,182 @@ func (p *Process) knownPlane(e *ioEntry, plane, what string) bool {
 	return !p.unimplemented("I/O Registry "+what+" in the plane "+plane, nil)
 }
 
-// locationMatches compares two I/O Registry location strings the way XNU's
-// IORegistryEntry::compareName does (measured on macOS 27.2.1): case-insensitive
-// string match or equal hexadecimal numeric value (e.g. "10F00000" == "10f00000",
-// "1" == "01", "00010000" == "10000").
-func locationMatches(entryLoc, want string) bool {
+// strtouqHex parses a leading base-16 unsigned 64-bit integer the way XNU/BSD strtouq(..., 16)
+// does: skips ASCII whitespace, takes an optional '+' or '-' (negating mod 2^64), optional 0x/0X
+// prefix when followed by at least one hex digit, and saturates to MaxUint64 on overflow. Returns
+// (value, bytesConsumed); if no hex digits were found, bytesConsumed is 0.
+func strtouqHex(s string) (uint64, int) {
+	hexDigit := func(b byte) (uint64, bool) {
+		switch {
+		case b >= '0' && b <= '9':
+			return uint64(b - '0'), true
+		case b >= 'a' && b <= 'f':
+			return uint64(b-'a') + 10, true
+		case b >= 'A' && b <= 'F':
+			return uint64(b-'A') + 10, true
+		default:
+			return 0, false
+		}
+	}
+	i := 0
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			i++
+		default:
+			goto sign
+		}
+	}
+sign:
+	neg := false
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		neg = s[i] == '-'
+		i++
+	}
+	if i+2 < len(s) && s[i] == '0' && (s[i+1] == 'x' || s[i+1] == 'X') {
+		if _, ok := hexDigit(s[i+2]); ok {
+			i += 2
+		}
+	}
+	var acc uint64
+	any := 0
+	for i < len(s) {
+		d, ok := hexDigit(s[i])
+		if !ok {
+			break
+		}
+		i++
+		if any < 0 {
+			continue
+		}
+		if acc > (math.MaxUint64-d)/16 {
+			any = -1
+			acc = math.MaxUint64
+		} else {
+			any = 1
+			acc = acc*16 + d
+		}
+	}
+	if any == 0 {
+		return 0, 0
+	}
+	if any < 0 {
+		return math.MaxUint64, i
+	}
+	if neg {
+		acc = -acc
+	}
+	return acc, i
+}
+
+// matchPathLocation ports XNU's IORegistryEntry::matchPathLocation (iokit/Kernel/IORegistryEntry.cpp):
+// parses comma- or colon-separated hex cells via strtouq(..., 16) with implicit trailing 0 cells,
+// breaking on separator mismatches or trailing non-separator characters.
+func matchPathLocation(entryLoc, want string) bool {
 	if entryLoc == "" || want == "" {
 		return false
 	}
-	if strings.EqualFold(entryLoc, want) {
-		return true
+	cmp, loc := want, entryLoc
+	lastPathChar, lastLocChar := cmp[0], loc[0]
+	for {
+		var num1, num2 uint64
+		if lastPathChar != 0 {
+			var n int
+			num1, n = strtouqHex(cmp)
+			if n < len(cmp) {
+				lastPathChar = cmp[n]
+				cmp = cmp[n+1:]
+			} else {
+				lastPathChar = 0
+				cmp = ""
+			}
+		}
+		if lastLocChar != 0 {
+			var n int
+			num2, n = strtouqHex(loc)
+			if n < len(loc) {
+				lastLocChar = loc[n]
+				loc = loc[n+1:]
+			} else {
+				lastLocChar = 0
+				loc = ""
+			}
+		}
+		if num1 != num2 {
+			return false
+		}
+		if lastPathChar == 0 && lastLocChar == 0 {
+			return true
+		}
+		if lastPathChar != ',' && lastPathChar != ':' {
+			// In XNU, matchPathLocation returns cmp-1 and fromPath rejects any remaining byte
+			// other than '\0', '/', or ':'. Since fromPath splits on '/' and ':' is handled above,
+			// any other nonzero character here fails the match.
+			if lastPathChar != 0 {
+				return false
+			}
+		}
+		if lastPathChar != 0 && lastLocChar != 0 && lastPathChar != lastLocChar {
+			return false
+		}
 	}
-	a, errA := strconv.ParseUint(entryLoc, 16, 64)
-	b, errB := strconv.ParseUint(want, 16, 64)
-	return errA == nil && errB == nil && a == b
 }
 
-// fromPath is the entry a path names: a plane, a colon, and from the plane's root the names of
-// the entries on the way, each after a slash. Nil if there is none.
-func (p *Process) fromPath(root *ioEntry, path string) *ioEntry {
-	plane, rest, ok := strings.Cut(path, ":")
-	if !ok || !strings.HasPrefix(rest, "/") || !isPlane(plane) {
+// rootEntry walks up to the registry root from any entry.
+func (e *ioEntry) rootEntry() *ioEntry {
+	cur := e
+	for cur != nil && !cur.root {
+		cur = cur.parent
+	}
+	return cur
+}
+
+// resolvePath resolves rest inside plane starting from root. When p != nil, a missing @location
+// on a candidate entry whose reg/AAPL,unit-string was omitted as a boot-loader placeholder stops
+// via p.unimplemented; when p == nil (internal alias lookups), it returns nil without stopping.
+func resolvePath(p *Process, root *ioEntry, plane, rest, fullPath string, depth int) *ioEntry {
+	if root == nil || len(root.children) == 0 || !isPlane(plane) || rest == "" || depth > 8 {
 		return nil
 	}
-	e := root.children[0]
-	if rest == "/" {
-		return e
+	var e *ioEntry
+	var tail string
+	if strings.HasPrefix(rest, "/") {
+		e = root.children[0]
+		if rest == "/" {
+			return e
+		}
+		tail = rest[1:]
+	} else {
+		// XNU IORegistryEntry::dealiasPath: look up leading alias token (up to '/' or ':') in /aliases.
+		end := strings.IndexAny(rest, "/:")
+		aliasName := rest
+		after := ""
+		if end >= 0 {
+			aliasName = rest[:end]
+			after = rest[end:]
+		}
+		aliases := resolvePath(nil, root, plane, "/aliases", "", depth+1)
+		if aliases == nil {
+			return nil
+		}
+		val, ok := property(aliases.properties, aliasName)
+		if !ok {
+			return nil
+		}
+		target, _, _ := strings.Cut(string(val), "\x00")
+		e = resolvePath(p, root, plane, target, fullPath, depth+1)
+		if e == nil {
+			return nil
+		}
+		if after == "" {
+			return e
+		}
+		if !strings.HasPrefix(after, "/") {
+			return nil
+		}
+		tail = after[1:]
 	}
-	for _, name := range strings.Split(rest[1:], "/") {
+	for _, name := range strings.Split(tail, "/") {
 		if name == "" {
 			return nil
 		}
@@ -361,12 +539,13 @@ func (p *Process) fromPath(root *ioEntry, path string) *ioEntry {
 				return nil
 			}
 			at = slices.IndexFunc(below, func(c *ioEntry) bool {
-				return (base == "" || c.name == base) && locationMatches(c.location, loc)
+				return (base == "" || c.name == base) && matchPathLocation(c.location, loc)
 			})
-			if at < 0 && base != "" && slices.ContainsFunc(below, func(c *ioEntry) bool { return c.name == base && c.location == "" }) {
-				// The node exists in the tree, but its location (from a boot-loader-filled reg or
-				// a driver) is not present in the restore image.
-				p.unimplemented("I/O Registry path with a location, "+path, nil)
+			if at < 0 && p != nil && slices.ContainsFunc(below, func(c *ioEntry) bool {
+				return (base == "" || c.name == base) && c.placeholderLocation
+			}) {
+				// A candidate node's reg / AAPL,unit-string was omitted as a boot-loader placeholder.
+				p.unimplemented("I/O Registry path with a location, "+fullPath, nil)
 				return nil
 			}
 		} else {
@@ -378,6 +557,39 @@ func (p *Process) fromPath(root *ioEntry, path string) *ioEntry {
 		e = below[at]
 	}
 	return e
+}
+
+// fromPath is the entry a path names: a plane, a colon, and either a slash-rooted path or an
+// alias from /aliases in that plane. Nil if there is none.
+func (p *Process) fromPath(root *ioEntry, path string) *ioEntry {
+	plane, rest, ok := strings.Cut(path, ":")
+	if !ok || !isPlane(plane) {
+		return nil
+	}
+	return resolvePath(p, root, plane, rest, path, 0)
+}
+
+// hasAlias returns the shortest /aliases key in plane that resolves to e, matching XNU's
+// IORegistryEntry::hasAlias (iokit/Kernel/IORegistryEntry.cpp).
+func (e *ioEntry) hasAlias(plane string) string {
+	root := e.rootEntry()
+	if root == nil {
+		return ""
+	}
+	aliases := resolvePath(nil, root, plane, "/aliases", "", 0)
+	if aliases == nil {
+		return ""
+	}
+	best := ""
+	for _, prop := range aliases.properties {
+		target, _, _ := strings.Cut(string(prop.value), "\x00")
+		if resolvePath(nil, root, plane, target, "", 1) == e {
+			if best == "" || len(prop.name) < len(best) {
+				best = prop.name
+			}
+		}
+	}
+	return best
 }
 
 // registryRequest answers what is asked of the registry as a whole, over the port searches are
@@ -393,7 +605,7 @@ func (p *Process) registryRequest(id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
 	case 2809: // io_registry_entry_from_path
-		path := r.text()
+		path := r.ioString()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -407,7 +619,7 @@ func (p *Process) registryRequest(id uint32, body []byte) (migReply, bool) {
 	case 2827: // io_registry_get_root_entry
 		return p.migEntry(root), true
 	case 2806: // io_registry_create_iterator
-		plane := r.text()
+		plane := r.name()
 		options := r.u32()
 		if r.failed {
 			return migCode(migBadArguments), true
@@ -433,8 +645,8 @@ func (e *ioEntry) deviceName() string {
 	return name
 }
 
-// pathInPlane builds the registry path of e in plane (matching XNU IORegistryEntry::getPath
-// and measured on macOS 27.2.1).
+// pathInPlane builds the registry path of e in plane (matching XNU IORegistryEntry::getPath,
+// including /aliases shortening on the entry itself or any ancestor, measured on macOS 27.2.1).
 func (e *ioEntry) pathInPlane(plane string) (string, bool) {
 	if e.root || !isPlane(plane) {
 		return "", false
@@ -445,23 +657,55 @@ func (e *ioEntry) pathInPlane(plane string) (string, bool) {
 		}
 		return "", false
 	}
+	if alias := e.hasAlias(plane); alias != "" {
+		path := plane + ":" + alias
+		if len(path) >= ioStringMax {
+			return "", false
+		}
+		return path, true
+	}
 	if e.isDevice() {
 		return dtPlane + ":/", true
 	}
-	var parts []string
+	var chain []*ioEntry
 	for cur := e; cur != nil && !cur.isDevice() && !cur.root; cur = cur.parent {
-		seg := cur.name
-		if cur.location != "" {
-			seg += "@" + cur.location
-		}
-		parts = append(parts, seg)
+		chain = append(chain, cur)
 	}
-	slices.Reverse(parts)
-	path := dtPlane + ":/" + strings.Join(parts, "/")
-	if len(path) >= 512 { // io_string_t is 512 bytes (511 chars + NUL); matches XNU is_io_registry_entry_get_path
+	slices.Reverse(chain)
+	path := plane + ":"
+	for _, cur := range chain {
+		if alias := cur.hasAlias(plane); alias != "" {
+			path = plane + ":" + alias
+			continue
+		}
+		path += "/" + cur.name
+		if cur.location != "" {
+			path += "@" + cur.location
+		}
+	}
+	if len(path) >= ioStringMax { // io_string_t is 512 bytes (511 chars + NUL); matches XNU is_io_registry_entry_get_path
 		return "", false
 	}
 	return path, true
+}
+
+// retainCount returns e's kernel retain count derived from modeled XNU references:
+// parent child-set link(s), children's parent-set links, the Mach object port (+1),
+// the in-flight iokit_lookup_object_port reference (+1), and live iterators referencing e.
+func (e *ioEntry) retainCount() uint32 {
+	var n int
+	switch {
+	case e.root:
+		// gRegistryRoot static ref (1) + device-tree attached in IODeviceTree and IOService (2 per child).
+		n = 1 + 2*len(e.children)
+	case e.isDevice():
+		// Root's child-sets in IODeviceTree and IOService (2) + DT children's parent-sets.
+		n = 2 + len(e.children)
+	default:
+		// Parent's child-set in IODeviceTree (1) + DT children's parent-sets.
+		n = 1 + len(e.children)
+	}
+	return uint32(n + 2 + e.iterRefs)
 }
 
 func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
@@ -471,7 +715,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		case 2800: // io_object_get_class
 			return migName(rootClass), true
 		case 2801: // io_object_conforms_to
-			class := r.text()
+			class := r.name()
 			if r.failed {
 				return migCode(migBadArguments), true
 			}
@@ -491,7 +735,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		case 2800: // io_object_get_class
 			return migName(deviceClass), true
 		case 2801: // io_object_conforms_to
-			class := r.text()
+			class := r.name()
 			if r.failed {
 				return migCode(migBadArguments), true
 			}
@@ -508,7 +752,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	case 2800: // io_object_get_class: DT nodes are allocated by IODeviceTreeAlloc as IOService (measured on macOS 27.2.1)
 		return migName(serviceClass), true
 	case 2801: // io_object_conforms_to
-		class := r.text()
+		class := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -516,7 +760,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	case 2810: // io_registry_entry_get_name
 		return migName(e.name), true
 	case 2826: // io_registry_entry_get_path
-		plane := r.text()
+		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -524,11 +768,11 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		if !ok {
 			return migCode(ioReturnBadArgument), true
 		}
-		return migName(path), true
+		return migString(path), true
 	case 2830: // io_object_get_retain_count
-		return migData(le32(uint32(2 + len(e.children)))), true
+		return migData(le32(e.retainCount())), true
 	case 2843: // io_registry_entry_get_name_in_plane
-		plane := r.text()
+		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -541,7 +785,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		return migName(e.name), true
 	case 2854: // io_registry_entry_get_location_in_plane
-		_ = r.text()
+		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -554,7 +798,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	case 2871: // io_registry_entry_get_registry_entry_id
 		return migData(le64(e.id)), true
 	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1: Root is 0, unknown plane falls back to inPlane(NULL))
-		plane := r.text()
+		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -573,7 +817,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		return migData(le32(uint32(truth(in)))), true
 	case 2812: // io_registry_entry_get_property_bytes
-		name := r.text()
+		name := r.name()
 		room := r.u32()
 		if r.failed {
 			return migCode(migBadArguments), true
@@ -597,7 +841,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		return migPropertyBytes(raw, room), true
 	case 2813, 2814: // io_registry_entry_get_child_iterator, io_registry_entry_get_parent_iterator
-		plane := r.text()
+		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
@@ -611,9 +855,9 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		for _, entry := range e.inPlane(plane, id == 2814) {
 			next = append(next, entry)
 		}
-		return p.migObject(&ioIterator{services: next}), true
+		return p.migObject(newIOIterator(p.m, next)), true
 	case 2833: // io_registry_entry_create_iterator
-		plane := r.text()
+		plane := r.name()
 		options := r.u32()
 		if r.failed {
 			return migCode(migBadArguments), true
@@ -623,7 +867,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		return p.registryIterator(e, plane, options), true
 	case 2889: // io_registry_entry_get_property_bin_buf
-		plane, name := r.text(), r.text()
+		plane, name := r.name(), r.name()
 		options := r.u32()
 		buf, room := r.u64(), r.u64()
 		if r.failed {
@@ -730,6 +974,7 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, b
 		return nil, false
 	}
 	it := newWalk(e, plane, options)
+	defer it.released()
 	for next := it.step(); next != nil; next = it.step() {
 		if next.root {
 			if val, found, _ := p.rootProperty(name); found {
@@ -835,8 +1080,21 @@ func serializedData(value []byte, last bool) []byte {
 // zero that ends it, and it.
 func ioText(s string) []byte { return append(le32(0, uint32(len(s)+1)), xpcPadded(str(s))...) }
 
-// migName is a reply of a name.
-func migName(name string) migReply { return migData(ioText(name)) }
+// ioBoundedText encodes a MIG c_string reply clamped to maxLen-1 bytes plus NUL (matching XNU
+// strlcpy into io_name_t[128] or io_string_t[512]), stopping at any embedded NUL.
+func ioBoundedText(s string, maxLen int) []byte {
+	s, _, _ = strings.Cut(s, "\x00")
+	if len(s) >= maxLen {
+		s = s[:maxLen-1]
+	}
+	return ioText(s)
+}
+
+// migName is a reply carrying an io_name_t (at most 127 bytes plus NUL).
+func migName(name string) migReply { return migData(ioBoundedText(name, ioNameMax)) }
+
+// migString is a reply carrying an io_string_t (at most 511 bytes plus NUL).
+func migString(s string) migReply { return migData(ioBoundedText(s, ioStringMax)) }
 
 // migSerialized is a reply of serialized properties: in the caller's buffer if it gave one they
 // fit, and otherwise in memory of their own.
@@ -848,12 +1106,29 @@ func (p *Process) migSerialized(data []byte, buf, room uint64) migReply {
 	return migMemory(data, append(le64(0), le32(uint32(len(data)))...))
 }
 
-// text reads a string that travels with where it starts and its length before it.
-func (r *ioReader) text() string {
-	r.u32()
-	text, _, _ := strings.Cut(string(r.bytes(int(r.u32()))), "\x00")
-	return text
+// cstr reads a MIG c_string[maxLen] (offset, count, inline bytes), enforcing 1 <= cnt <= maxLen
+// and a NUL terminator inside [0:cnt), matching Apple mig's __MIG_check__Request__*.
+func (r *ioReader) cstr(maxLen int) string {
+	_ = r.u32() // offset
+	cnt := r.u32()
+	if r.failed || cnt == 0 || cnt > uint32(maxLen) {
+		r.failed = true
+		return ""
+	}
+	raw := r.bytes(int(cnt))
+	if r.failed {
+		return ""
+	}
+	nul := bytes.IndexByte(raw, 0)
+	if nul < 0 {
+		r.failed = true
+		return ""
+	}
+	return string(raw[:nul])
 }
+
+func (r *ioReader) name() string     { return r.cstr(ioNameMax) }
+func (r *ioReader) ioString() string { return r.cstr(ioStringMax) }
 
 // ioWalk is an iterator that walks a plane from an entry, handing out entries one at a time: it
 // goes into each entry it has handed out when told to, or by itself.
@@ -877,22 +1152,39 @@ type ioCursor struct {
 	current *ioEntry
 }
 
-func (*ioWalk) released() {}
+func (o *ioWalk) clearLevels() {
+	for _, cur := range o.level {
+		for _, entry := range cur.entries {
+			entry.iterRefs--
+		}
+	}
+	o.level = nil
+}
+
+func (o *ioWalk) released() { o.clearLevels() }
 
 func (o *ioWalk) reset() {
-	o.level = nil
+	o.clearLevels()
 	o.enter(o.from)
 }
 
 // enter starts on the entries next to one, below those it is among.
 func (o *ioWalk) enter(e *ioEntry) {
-	o.level = append(o.level, ioCursor{entries: e.inPlane(o.plane, o.options&ioRegistryParents != 0)})
+	entries := e.inPlane(o.plane, o.options&ioRegistryParents != 0)
+	for _, entry := range entries {
+		entry.iterRefs++
+	}
+	o.level = append(o.level, ioCursor{entries: entries})
 }
 
 // exit goes back to the entries the last one entered is among; false at the top.
 func (o *ioWalk) exit() bool {
 	if len(o.level) < 2 {
 		return false
+	}
+	top := o.level[len(o.level)-1]
+	for _, entry := range top.entries {
+		entry.iterRefs--
 	}
 	o.level = o.level[:len(o.level)-1]
 	return true
@@ -932,10 +1224,11 @@ func (o *ioWalk) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		return migCode(0), true
 	case 2834: // io_iterator_is_valid: nothing joins or leaves the registry
 		return migData(le32(1)), true
-	case 2807: // io_registry_iterator_enter_entry: the one it handed out last
+	case 2807: // io_registry_iterator_enter_entry: the one it handed out last (or empty level if none, measured on macOS 27.2.1)
 		at := o.level[len(o.level)-1]
 		if at.current == nil {
-			return migReply{}, false
+			o.level = append(o.level, ioCursor{})
+			return migCode(0), true
 		}
 		o.enter(at.current)
 		return migCode(0), true
