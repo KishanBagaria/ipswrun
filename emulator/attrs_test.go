@@ -423,7 +423,7 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 		},
 		"Resources/small.plist": {
 			Size:  5,
-			Inode: &Inode{Mode: 0o640},
+			Inode: &Inode{Mode: 0o644},
 			Read:  func() ([]byte, error) { reads["small.plist"]++; return []byte("plist"), nil },
 		},
 		"Resources/alias.plist": {Link: "small.plist"},
@@ -432,15 +432,52 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	mount := Mount{Guest: "/Library", Host: host, Record: record, Template: func(rel string) (TemplateEntry, error) {
 		return template[rel], nil
 	}}
-	p := testMountsProcess(t, "", []Mount{mount, {Guest: GuestHome, Host: t.TempDir()}})
+	p := newProcess(t)
+	opened, err := openMounts([]Mount{mount, {Guest: GuestHome, Host: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeMounts(opened) })
+	p.mounts = opened
 
-	// Metadata queries (stat/lstat) on the directory and its large children must succeed with zero reads.
+	// Metadata queries (stat/lstat, getdirentries64, getattrlist with ATTR_CMN_FNDRINFO,
+	// access, readlink, fileAt, statfs) on the directory and its large children must succeed with zero reads.
 	if _, info, errno := p.describePath("stat", "/Library/Resources/big1.icns", true); errno != 0 || info.size != bigSize || info.mode&0o777 != 0o644 {
 		t.Fatalf("stat big1.icns: errno=%d size=%d mode=%#o", errno, info.size, info.mode)
 	}
 	if _, info, errno := p.describePath("stat", "/Library/Resources/big2.icns", true); errno != 0 || info.size != bigSize {
 		t.Fatalf("stat big2.icns: errno=%d size=%d", errno, info.size)
 	}
+	if errno := p.doAccess("/Library/Resources/big1.icns"); errno != 0 {
+		t.Fatalf("access big1.icns: errno=%d", errno)
+	}
+	if _, ok := p.fileAt("/Library/Resources/big1.icns", true); !ok {
+		t.Fatalf("fileAt big1.icns: not found")
+	}
+	fc := &attrContext{fileInfo: fileInfo{mode: syscall.S_IFREG | 0o644}, p: p, path: "/Library/Resources/big1.icns"}
+	if _, ok := packAttrs(fc, [5]uint32{attrReturned | attrCmnFndrInfo}, 0); !ok {
+		t.Fatalf("packAttrs ATTR_CMN_FNDRINFO failed")
+	}
+	onMain(func() {
+		buf := uint64(dataAddr)
+		if n := p.doReadlink("/Library/Resources/alias.plist", buf, 64); n != int64(len("small.plist")) || string(p.read(buf, uint64(n))) != "small.plist" {
+			t.Fatalf("readlink alias.plist: n=%d", n)
+		}
+		dirFD := p.doOpen("/Library/Resources", 0, 0)
+		if dirFD < 0 {
+			t.Fatalf("open /Library/Resources: %d", dirFD)
+		}
+		posAddr := buf + 4096
+		p.write(posAddr, le64(0))
+		if n := sysGetdirentries64(p, []uint64{uint64(dirFD), buf, 4096, posAddr}); n <= 0 {
+			t.Fatalf("getdirentries64 /Library/Resources: %d", n)
+		}
+		pathAddr := buf + 4128
+		p.write(pathAddr, append([]byte("/Library/Resources/big1.icns"), 0))
+		if errno := sysStatfs64(p, []uint64{pathAddr, buf}); errno != 0 {
+			t.Fatalf("statfs64 big1.icns: %d", errno)
+		}
+	})
 	if len(reads) != 0 {
 		t.Fatalf("template file bytes were read during metadata queries: %v", reads)
 	}
@@ -473,5 +510,20 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	}
 	if reads["big2.icns"] != 1 || reads["big1.icns"] != 0 {
 		t.Fatalf("unexpected reads after second run open: %v", reads)
+	}
+
+	// If a deferred file's template entry has no Read on reload, materialize must stop rather
+	// than silently exposing the all-zero sparse placeholder.
+	brokenMount := Mount{Guest: "/Library", Host: host, Record: record, Template: func(rel string) (TemplateEntry, error) {
+		return TemplateEntry{}, nil
+	}}
+	broken := testMountsProcess(t, "", []Mount{brokenMount, {Guest: GuestHome, Host: t.TempDir()}})
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		broken.doOpen("/Library/Resources/big1.icns", 0, 0)
+	}()
+	if _, ok := caught.(stop); !ok {
+		t.Fatalf("expected stop when deferred template entry has nil Read, got %#v", caught)
 	}
 }

@@ -3,6 +3,7 @@ package emulator
 import (
 	"bufio"
 	"cmp"
+	"errors"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -176,19 +177,20 @@ func (m *Machine) materialize(mt *mounted, rel string) {
 		}
 		read = e.Read
 	}
-	if read != nil {
-		data, err := away(m.clock, read)
-		if err != nil {
-			failed("filling", err)
-		}
-		f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			failed("filling", err)
-		}
-		_, werr := f.Write(data)
-		if err := cmp.Or(werr, f.Close()); err != nil {
-			failed("filling", err)
-		}
+	if read == nil {
+		failed("filling", errors.New("template entry has no content"))
+	}
+	data, err := away(m.clock, read)
+	if err != nil {
+		failed("filling", err)
+	}
+	f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		failed("filling", err)
+	}
+	_, werr := f.Write(data)
+	if err := cmp.Or(werr, f.Close()); err != nil {
+		failed("filling", err)
 	}
 	delete(mt.deferred, ino)
 	if mt.record != nil {

@@ -56,9 +56,17 @@ func hostFileOf(st *syscall.Stat_t) hostFile { return hostFile{uint64(st.Dev), s
 // user who does not own those files is told, or EROFS for root; or EPERM for the host files that
 // are not the guest's (its own executable, the devices).
 func (p *Process) changeable(path string, follow bool) (target, hostFile, int64) {
-	t, ok := p.resolve(path)
+	return p.changeableMode(path, follow, true)
+}
+
+func (p *Process) changeableMeta(path string, follow bool) (target, hostFile, int64) {
+	return p.changeableMode(path, follow, false)
+}
+
+func (p *Process) changeableMode(path string, follow, materialize bool) (target, hostFile, int64) {
+	t, ok := p.resolveMode(path, materialize)
 	if follow {
-		t, ok = p.followed(t, ok)
+		t, ok = p.followedMode(t, ok, materialize)
 	}
 	switch {
 	case !ok:
@@ -645,7 +653,7 @@ func (p *Process) xattrFile(path uint64, fdn int64, options uint64, want uint16)
 		}
 		return id, errno
 	}
-	_, id, errno := p.changeable(p.cstr(path), options&xattrNoFollow == 0)
+	_, id, errno := p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, want != 4)
 	if errno == 0 {
 		if _, info, errno := p.describePath("xattr", p.cstr(path), options&xattrNoFollow == 0); errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFLNK && !p.permits(info, want) {
 			return id, -eACCES

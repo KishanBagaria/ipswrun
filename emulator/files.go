@@ -442,8 +442,8 @@ func (p *Process) resolve(path string) (target, bool) {
 	return p.resolveMode(path, true)
 }
 
-// resolveMeta is resolve for metadata-only queries (stat, lstat, getattrlist, unlink) that do not
-// read a deferred template file's bytes.
+// resolveMeta is resolve for read-only metadata queries (stat, lstat, getattrlist, access,
+// readlink, readdir, statfs) that do not read a deferred template file's bytes.
 func (p *Process) resolveMeta(path string) (target, bool) {
 	return p.resolveMode(path, false)
 }
@@ -479,12 +479,12 @@ func (p *Process) block(errno int64) {
 // lastLinkClosed says whether a path names a link that leads behind a directory which may
 // not be searched: for the calls that leave following the last link to the host.
 func (p *Process) lastLinkClosed(path string) bool {
-	t, ok := p.resolve(path)
+	t, ok := p.resolveMeta(path)
 	if !ok {
 		return false
 	}
 	was := p.blocked
-	_, ok = p.followed(t, true)
+	_, ok = p.followedMeta(t, true)
 	return !ok && p.blocked != was
 }
 
@@ -1025,7 +1025,7 @@ func (p *Process) statExtended(a []uint64, stat func() int64, vnode bool, file f
 
 // fileAt is the host file a path names, if it names one under the home or a mount.
 func (p *Process) fileAt(path string, follow bool) (hostFile, bool) {
-	_, id, errno := p.changeable(path, follow)
+	_, id, errno := p.changeableMeta(path, follow)
 	return id, errno == 0
 }
 
@@ -2067,7 +2067,7 @@ func (p *Process) doAccess(path string) int64 {
 		}
 		return 0
 	}
-	t, ok := p.resolve(path)
+	t, ok := p.resolveMeta(path)
 	if ok && t.kind == hostFD {
 		if t.root != nil {
 			_, err := t.root.Stat(t.rel)
@@ -3067,7 +3067,7 @@ func (p *Process) doReadlink(path string, buf, size uint64) int64 {
 		p.write(buf, []byte(to)[:n])
 		return int64(n)
 	}
-	t, ok := p.resolve(path)
+	t, ok := p.resolveMeta(path)
 	link := t.link // one of the system volume's
 	if root := p.rootLink(path); root != "" {
 		t, link = target{}, root
@@ -3207,7 +3207,7 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 		} else if f.pos >= 2 && p.terminalNamed(child) != nil {
 			kind = syscall.DT_CHR
 		} else if f.pos >= 2 {
-			if t, ok := p.resolve(child); ok {
+			if t, ok := p.resolveMeta(child); ok {
 				switch {
 				case t.root != nil:
 					var st syscall.Stat_t
@@ -3620,7 +3620,7 @@ func sysGetfsstat64(p *Process, a []uint64) int64 {
 
 func sysStatfs64(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
-	t, ok := p.resolve(path)
+	t, ok := p.resolveMeta(path)
 	if !ok {
 		p.note("  ENOENT statfs %s", path)
 		return -eNOENT

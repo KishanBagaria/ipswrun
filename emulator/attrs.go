@@ -224,7 +224,7 @@ func attrFinderInfo(c *attrContext) []byte {
 	if c.p.m == nil {
 		return nil
 	}
-	_, id, errno := c.p.changeable(c.path, true)
+	_, id, errno := c.p.changeableMeta(c.path, true)
 	if errno != 0 {
 		return nil
 	}
