@@ -62,12 +62,6 @@ type kextTrap struct {
 	handler kextKPIHandler // nil means explicitly recognized but unimplemented -> stop and name symbol
 }
 
-type kextAlloc struct {
-	addr uint64
-	size uint64
-	free bool
-}
-
 // kextHost is a single Machine's lazily initialized EL0 kext execution environment.
 type kextHost struct {
 	m       *Machine
@@ -132,7 +126,8 @@ type kextHost struct {
 	// Active IOSurfaceRoot service and open connections.
 	iosurfaceRoot uint64
 	iosurfacePort *port
-	rwLockMode    map[uint64]uint64 // lck_rw_t* -> LCK_RW_TYPE_SHARED(1) or LCK_RW_TYPE_EXCLUSIVE(2)
+	rwLockMode    map[uint64]uint64      // lck_rw_t* -> LCK_RW_TYPE_SHARED(1) or LCK_RW_TYPE_EXCLUSIVE(2)
+	cmdGates      map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
 
 	// Trap handoff state between engine hooks and k.call loop.
 	trapKind    kextTrapKind
@@ -520,6 +515,7 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		metaByAddr:  map[uint64]*kextMetaClass{},
 		metaAlloc:   map[string]kextMetaAlloc{},
 		rwLockMode:  map[uint64]uint64{},
+		cmdGates:    map[uint64]kextCmdGate{},
 		sp:          kextStackTop - 0x100,
 	}
 	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {

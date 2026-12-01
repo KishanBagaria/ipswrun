@@ -487,7 +487,18 @@ func (s *strippedIdx) resolveModInitClasses() {
 			ctors = append(ctors, ctorPair{a, n})
 		}
 	}
-	slices.SortFunc(ctors, func(a, b ctorPair) int { return b.count - a.count })
+	slices.SortFunc(ctors, func(a, b ctorPair) int {
+		if a.count != b.count {
+			return b.count - a.count
+		}
+		if a.addr < b.addr {
+			return -1
+		}
+		if a.addr > b.addr {
+			return 1
+		}
+		return 0
+	})
 	if len(ctors) > 0 {
 		k.registerSymbol("__ZN11OSMetaClassC2EPKcPKS_j", ctors[0].addr)
 	}
@@ -642,7 +653,15 @@ func (s *strippedIdx) resolveModInitClasses() {
 		"IOSurfaceClient":           "__ZTV15IOSurfaceClient",
 	}
 	if allocSlot != 0 {
-		for _, cls := range s.classes {
+		classNames := make([]string, 0, len(s.classes))
+		for name := range s.classes {
+			classNames = append(classNames, name)
+		}
+		slices.Sort(classNames)
+
+		typedNewCounts := map[uint64]int{}
+		for _, name := range classNames {
+			cls := s.classes[name]
 			if cls.metaVT == 0 {
 				continue
 			}
@@ -653,8 +672,8 @@ func (s *strippedIdx) resolveModInitClasses() {
 				if isZ && k.symByName["_zalloc_ext"] == 0 {
 					k.registerSymbol("_zalloc_ext", newFn)
 					k.patchAddr(newFn, "_zalloc_ext_stripped", kpiZallocExt)
-				} else if !isZ && cls.inIOSurf && k.symByName["_OSObject_typed_operator_new"] == 0 {
-					k.registerSymbol("_OSObject_typed_operator_new", newFn)
+				} else if !isZ && cls.inIOSurf && newFn >= s.kTextStart && newFn < s.kTextEnd {
+					typedNewCounts[newFn]++
 				}
 			}
 			k.metaAlloc[cls.name] = kextMetaAlloc{
@@ -664,6 +683,19 @@ func (s *strippedIdx) resolveModInitClasses() {
 			}
 			if sym, ok := vtableSyms[cls.name]; ok && cls.classVT != 0 {
 				k.registerSymbol(sym, cls.classVT)
+			}
+		}
+		if k.symByName["_OSObject_typed_operator_new"] == 0 && len(typedNewCounts) > 0 {
+			var bestNew uint64
+			bestN := 0
+			for fn, n := range typedNewCounts {
+				if n > bestN || (n == bestN && fn < bestNew) {
+					bestN = n
+					bestNew = fn
+				}
+			}
+			if bestNew != 0 {
+				k.registerSymbol("_OSObject_typed_operator_new", bestNew)
 			}
 		}
 	}
@@ -1076,7 +1108,7 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 		var bestFn uint64
 		bestN := 0
 		for fn, n := range counts {
-			if n > bestN {
+			if n > bestN || (n == bestN && fn < bestFn) {
 				bestN = n
 				bestFn = fn
 			}
@@ -1193,23 +1225,31 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				}
 			}
 		}
-		for dst, n := range ktAllocCounts {
-			if n >= 2 && k.symByAddr[dst] == "" {
+		sortedKeys := func(m map[uint64]int) []uint64 {
+			ks := make([]uint64, 0, len(m))
+			for a := range m {
+				ks = append(ks, a)
+			}
+			slices.Sort(ks)
+			return ks
+		}
+		for _, dst := range sortedKeys(ktAllocCounts) {
+			if ktAllocCounts[dst] >= 2 && k.symByAddr[dst] == "" {
 				k.patchAddr(dst, "_kalloc_type_impl_stripped", kpiKallocTypeImpl)
 			}
 		}
-		for dst, n := range ktFreeCounts {
-			if n >= 1 && ktAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
+		for _, dst := range sortedKeys(ktFreeCounts) {
+			if ktFreeCounts[dst] >= 1 && ktAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
 				k.patchAddr(dst, "_kfree_type_impl_stripped", kpiFreeSecondArg)
 			}
 		}
-		for dst, n := range kvAllocCounts {
-			if n >= 1 && k.symByAddr[dst] == "" {
+		for _, dst := range sortedKeys(kvAllocCounts) {
+			if kvAllocCounts[dst] >= 1 && k.symByAddr[dst] == "" {
 				k.patchAddr(dst, "_kalloc_type_var_impl_stripped", kpiKallocTypeVarImpl)
 			}
 		}
-		for dst, n := range kvFreeCounts {
-			if n >= 1 && kvAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
+		for _, dst := range sortedKeys(kvFreeCounts) {
+			if kvFreeCounts[dst] >= 1 && kvAllocCounts[dst] == 0 && k.symByAddr[dst] == "" {
 				k.patchAddr(dst, "_kfree_type_var_impl_stripped", kpiFreeSecondArg)
 			}
 		}
@@ -1223,7 +1263,7 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				continue
 			}
 			var regs [32]uint64
-			var lastTag, saw8080, saw4084 bool
+			var saw8080, saw4084 bool
 			var kmapCandidate uint64
 			for i := range 120 {
 				pc := fn + uint64(i*4)
@@ -1260,7 +1300,6 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 						k.patchAddr(dst, "_kmem_realloc_guard_stripped", kpiKmemReallocGuard)
 						saw4084 = false
 					}
-					_ = lastTag
 				}
 			}
 		}
@@ -1602,7 +1641,6 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 	//    IOSurfaceRootUserClient::clientClose() directly from __ZTV23IOSurfaceRootUserClient!
 	ucCls := s.classes["IOSurfaceRootUserClient"]
 	ucBase := s.classes["IOUserClient"]
-	uc22Cls := s.classes["IOUserClient2022"]
 	if ucCls != nil && ucCls.classVT != 0 {
 		for slot := uint64(14); slot < 240; slot++ {
 			fn := k.u64(ucCls.classVT + slot*8)
@@ -1771,10 +1809,8 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 			}
 		}
 		if initTask >= s.iTextStart && initTask < s.iTextEnd {
-			var lastExt uint64
 			for _, b := range s.scanFuncBLs(initTask, 200) {
 				if b.dst >= s.kTextStart && b.dst < s.kTextEnd {
-					lastExt = b.dst
 					if k.symByName["_task_reference_external"] == 0 {
 						k.registerSymbol("_task_reference_external", b.dst)
 					} else if b.pc >= initTask+8 && k.u32(b.pc-8) == 0xD2800004 && k.u32(b.pc-4) == 0xD2800005 {
@@ -1803,7 +1839,6 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 					}
 				}
 			}
-			_ = lastExt
 		}
 		// Discover _task_deallocate_external from IOSurfaceRootUserClient::free() (in the immediate
 		// neighborhood of _task_reference_external).
@@ -1864,33 +1899,33 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 
 	// 4d. _kprintf and IOMemoryDescriptor::setContext(OSObject*) right after
 	//     "IOSurface warning: buffer allocation failed." in IOSurface::init.
-	for _, fn := range s.findStrFuncs(s.iStrXrefs, s.iFuncs, s.iCallers, "IOSurface warning: buffer allocation failed.") {
-		_ = fn
-		for str, pcs := range s.iStrXrefs {
-			if !strings.Contains(str, "IOSurface warning: buffer allocation failed.") {
-				continue
-			}
-			for _, pc := range pcs {
-				var seenLog bool
-				for j := uint64(1); j <= 20; j++ {
-					cur := pc + j*4
-					if w := k.u32(cur); w>>26 == 0x25 {
-						imm := int32(w&0x03ffffff) << 6 >> 6
-						dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
-						if dst >= s.kTextStart && dst < s.kTextEnd {
-							if !seenLog {
-								seenLog = true
-								k.registerSymbol("_kprintf", dst)
-							} else {
-								k.registerSymbol("__ZN18IOMemoryDescriptor10setContextEP8OSObject", dst)
-								break
-							}
+	var allocFailStrs []string
+	for str := range s.iStrXrefs {
+		if strings.Contains(str, "IOSurface warning: buffer allocation failed.") {
+			allocFailStrs = append(allocFailStrs, str)
+		}
+	}
+	slices.Sort(allocFailStrs)
+	for _, str := range allocFailStrs {
+		for _, pc := range s.iStrXrefs[str] {
+			var seenLog bool
+			for j := uint64(1); j <= 20; j++ {
+				cur := pc + j*4
+				if w := k.u32(cur); w>>26 == 0x25 {
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
+					if dst >= s.kTextStart && dst < s.kTextEnd {
+						if !seenLog {
+							seenLog = true
+							k.registerSymbol("_kprintf", dst)
+						} else {
+							k.registerSymbol("__ZN18IOMemoryDescriptor10setContextEP8OSObject", dst)
+							break
 						}
 					}
 				}
 			}
 		}
-		break
 	}
 
 	// 4e. _proc_self / _proc_pid / _proc_rele / _proc_selfname in IOSurface (iOS 18 style):
@@ -2128,9 +2163,6 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 			}
 		}
 	}
-
-	_ = bytes.Index
-	_ = uc22Cls
 }
 
 func (s *strippedIdx) resolveMetaFactories() {

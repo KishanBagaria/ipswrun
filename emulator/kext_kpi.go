@@ -1623,7 +1623,6 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 		length = md.size - offset
 	}
 	totalOff := md.subOffset + offset
-	mapLen := align(length, pageSize)
 
 	mapObj := k.allocClass("IOMemoryMap")
 	if mapObj == 0 {
@@ -1671,7 +1670,6 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 			return
 		}
 		mm.guestAddr = guestBase + inPage
-		_ = mapLen
 	} else {
 		// Kernel task mapping.
 		mm.guestAddr = mm.kextAddr
@@ -1956,7 +1954,19 @@ func kpiCopyout(k *kextHost) {
 
 func kpiCopyClientEntitlement(k *kextHost) {
 	// IOUserClient::copyClientEntitlement(task_t task, const char *entitlement) -> OSObject*
-	// Unentitled processes have no special IOSurface entitlements (return NULL).
+	// Unentitled processes receive NULL. If the process holds the requested entitlement,
+	// stop explicitly rather than silently returning NULL.
+	proc := k.procForTask(k.x(0))
+	key := k.cstr(k.x(1))
+	if proc != nil && key != "" {
+		if ents := proc.targetEntitlements(); ents != nil {
+			if _, present := ents.get(key); present {
+				stopKind(StopUnimplemented, "kext IOUserClient::copyClientEntitlement for held entitlement %q", key)
+			}
+		} else if strings.Contains(proc.entitlements, "<key>"+key+"</key>") {
+			stopKind(StopUnimplemented, "kext IOUserClient::copyClientEntitlement for held entitlement %q", key)
+		}
+	}
 	k.setX(0, 0)
 }
 
@@ -2052,8 +2062,6 @@ type kextCmdGate struct {
 	action uint64
 }
 
-var kextCmdGates = map[uint64]kextCmdGate{}
-
 func kpiCommandGateAlloc(k *kextHost) {
 	// IOCommandGate::commandGate(OSObject *owner, Action action)
 	owner, action := k.x(0), k.x(1)
@@ -2065,13 +2073,13 @@ func kpiCommandGateAlloc(k *kextHost) {
 	} else {
 		obj = k.mallocZero(128)
 	}
-	kextCmdGates[obj] = kextCmdGate{owner: owner, action: action}
+	k.cmdGates[obj] = kextCmdGate{owner: owner, action: action}
 	k.setX(0, obj)
 }
 
 func kpiCommandGateRunAction(k *kextHost) {
 	// IOCommandGate::runAction(this, Action action, void *arg0, void *arg1, void *arg2, void *arg3)
-	gate := kextCmdGates[k.x(0)]
+	gate := k.cmdGates[k.x(0)]
 	action := k.x(1)
 	if action == 0 {
 		action = gate.action
@@ -2082,7 +2090,7 @@ func kpiCommandGateRunAction(k *kextHost) {
 
 func kpiCommandGateRunCommand(k *kextHost) {
 	// IOCommandGate::runCommand(this, void *arg0, void *arg1, void *arg2, void *arg3)
-	gate := kextCmdGates[k.x(0)]
+	gate := k.cmdGates[k.x(0)]
 	ret := k.call(gate.action, gate.owner, k.x(1), k.x(2), k.x(3), k.x(4))
 	k.setX(0, ret)
 }
@@ -2326,5 +2334,3 @@ func isIOSurfaceMatch(d map[string]any) bool {
 	}
 	return false
 }
-
-var _ = strings.HasPrefix

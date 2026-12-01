@@ -81,6 +81,7 @@ func newTestKextHost(t *testing.T, p *Process) *kextHost {
 		objPorts:   map[uint64]*port{},
 		services:   map[string]uint64{},
 		rwLockMode: map[uint64]uint64{},
+		cmdGates:   map[uint64]kextCmdGate{},
 		sp:         kextStackTop - 0x100,
 	}
 	uc, err := newEngine(p.m.backend, kextHooks{k})
@@ -234,6 +235,38 @@ func TestQuarantineResponsibilityGet(t *testing.T) {
 		}
 		if got := p.u64(outVer); got != uint64(p.version) {
 			t.Errorf("responsibility version = %d, want %d", got, p.version)
+		}
+	})
+}
+
+func TestKextCopyClientEntitlement(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	const fnAddr = kextImageBase + 0x30000
+	k.mapZero(fnAddr, pageSize, protAll)
+	k.patchAddr(fnAddr, "__ZN12IOUserClient21copyClientEntitlementEP4taskPKc", kpiCopyClientEntitlement)
+
+	onMain(func() {
+		task := k.taskFor(p)
+		key := k.allocCString("com.apple.private.iosurfaceinfo")
+		defer k.free(key)
+
+		// Unentitled process returns NULL (0).
+		if got := k.call(fnAddr, task, key); got != 0 {
+			t.Fatalf("unentitled copyClientEntitlement = %#x, want 0", got)
+		}
+
+		// Process holding the entitlement must stop with StopUnimplemented rather than returning NULL.
+		p.entitlements = `<plist><dict><key>com.apple.private.iosurfaceinfo</key><true/></dict></plist>`
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.call(fnAddr, task, key)
+		}()
+		st, ok := caught.(stop)
+		if !ok || st.kind != StopUnimplemented || !strings.Contains(st.message, "com.apple.private.iosurfaceinfo") {
+			t.Fatalf("entitled copyClientEntitlement caught %#v, want StopUnimplemented naming key", caught)
 		}
 	})
 }
