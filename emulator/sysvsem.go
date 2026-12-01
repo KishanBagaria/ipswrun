@@ -11,12 +11,19 @@ import (
 // program. As the kernel's source has it (bsd/kern/sysv_sem.c) and as measured on a Mac; an
 // iPhone's kernel is built without them, and there the calls stop the run.
 
-// The kernel's limits, which a Mac was measured to have (kern.sysv.semmns and the rest).
+// The kernel's limits, which a Mac was measured to have (kern.sysv.semmns and the rest,
+// and struct seminfo via kern.sysv.ipcs.sem).
 const (
+	semMap      = 30    // unused historical map size (SEMMAP)
+	semMniInc   = 32    // sema array growth increment (SEMMNI_INC)
+	semMnsInc   = 64    // sem_pool growth increment (SEMMNS_INC)
+	semMnuInc   = 32    // semu array growth increment (SEMMNU_INC)
 	semMost     = 87381 // counters in a set, counters in all, and sets
-	semAtOnce   = 5     // things done by one semop
-	semUndos    = 10    // counters a process has something to be undone of
-	semHighest  = 32767 // what a counter may be set to
+	semAtOnce   = 5     // things done by one semop (SEMOPM)
+	semUndos    = 10    // counters a process has something to be undone of (SEMUME)
+	semUndoSize = 32    // sizeof(struct sem_undo) on arm64 (SEMUSZ)
+	semHighest  = 32767 // what a counter may be set to (SEMVMX)
+	semAdjMax   = 16384 // adjust on exit max value (SEMAEM)
 	semAlloc    = 0o1000
 	ipcNoWait   = 0o4000
 	semUndoFlag = 0o10000
@@ -73,8 +80,27 @@ type semUndo struct {
 }
 
 type sysvSem struct {
-	sets  []semSet
-	total int // counters in all
+	sets   []semSet
+	total  int // counters in all (semtot)
+	capMni int // allocated semaphore identifier slots (seminfo.semmni, grows by semMniInc)
+	capMns int // allocated semaphore pool slots (seminfo.semmns, grows by semMnsInc)
+	capMnu int // allocated undo slots (seminfo.semmnu, grows by semMnuInc)
+}
+
+// said returns struct semid_ds (72 bytes packed to four), as IPC_STAT and kern.sysv.ipcs.sem
+// report it. The four bytes after sem_perm are a truncated kernel pointer, left as zeros.
+func (set *semSet) said() []byte {
+	d := make([]byte, 72)
+	copy(d, le32(set.uid, set.gid, set.cuid, set.cgid, uint32(set.mode)|uint32(set.seq)<<16, uint32(set.key)))
+	le.PutUint16(d[28:], uint16(len(set.sems)))
+	copy(d[32:], le64(uint64(set.otime)))
+	copy(d[44:], le64(uint64(set.ctime)))
+	return d
+}
+
+// info returns struct seminfo (40 bytes: 10 int32s), matching XNU IPCS_SEM_CONF.
+func (s *sysvSem) info() []byte {
+	return le32(semMap, uint32(s.capMni), uint32(s.capMns), uint32(s.capMnu), semMost, semAtOnce, semUndos, semUndoSize, semHighest, semAdjMax)
 }
 
 // set is the set a number names, and its place, if it names one that is there.
@@ -139,13 +165,18 @@ func sysSemget(p *Process, a []uint64) int64 {
 	case int(n) > semMost-s.total: // from the source, not measured
 		return -eNOSPC
 	}
+	if int(n) > s.capMns-s.total {
+		need := s.total + int(n)
+		s.capMns = min((need/semMnsInc+1)*semMnsInc, semMost)
+	}
 	ix := slices.IndexFunc(s.sets, func(set semSet) bool { return set.mode&semAlloc == 0 })
 	if ix < 0 {
-		if len(s.sets) >= semMost { // from the source, not measured
+		if s.capMni >= semMost { // from the source, not measured
 			return -eNOSPC
 		}
 		ix = len(s.sets)
-		s.sets = append(s.sets, semSet{})
+		s.capMni = min(s.capMni+semMniInc, semMost)
+		s.sets = append(s.sets, make([]semSet, s.capMni-len(s.sets))...)
 	}
 	set := &s.sets[ix]
 	*set = semSet{mode: uint16(flags&0o777) | semAlloc, seq: (set.seq + 1) & 0x7fff, key: key, uid: p.uid, gid: p.gid, cuid: p.uid, cgid: p.gid, sems: make([]semaphore, n), ctime: p.m.clock.now().Unix()}
@@ -233,14 +264,7 @@ func sysSemctl(p *Process, a []uint64) int64 {
 		if errno := may(ipcRead, false); errno != 0 {
 			return errno
 		}
-		// After its owners and mode come four bytes of the kernel's own, part of an address
-		// of its, which are not known here and are left as zeros.
-		d := make([]byte, length)
-		copy(d, le32(set.uid, set.gid, set.cuid, set.cgid, uint32(set.mode)|uint32(set.seq)<<16, uint32(set.key)))
-		le.PutUint16(d[28:], uint16(len(set.sems)))
-		copy(d[32:], le64(uint64(set.otime)))
-		copy(d[44:], le64(uint64(set.ctime)))
-		p.write(a[3], d)
+		p.write(a[3], set.said())
 	case getNcnt, getPid, getVal, getZcnt:
 		if errno := may(ipcRead, true); errno != 0 {
 			return errno
@@ -337,6 +361,17 @@ func (p *Process) semFinish(set *semSet, ix int, ops []semDone) int64 {
 			return -eINVAL
 		default:
 			p.semUndo = slices.Insert(p.semUndo, 0, semUndo{ix, op.num, -int(op.by)})
+		}
+	}
+	if len(before) == 0 && len(p.semUndo) > 0 {
+		used := 0
+		for _, proc := range p.m.procs {
+			if len(proc.semUndo) > 0 {
+				used++
+			}
+		}
+		if used > p.m.sem.capMnu {
+			p.m.sem.capMnu = min(((p.m.sem.capMnu+semMnuInc)/semMnuInc)*semMnuInc, semMost)
 		}
 	}
 	for _, op := range ops {

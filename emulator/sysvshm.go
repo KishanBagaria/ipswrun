@@ -301,17 +301,12 @@ func (seg *segment) said() []byte {
 	return d
 }
 
-// ipcsSysctl answers what ipcs asks by the names kern.sysv.ipcs.shm and .msg, which are
+// ipcsSysctl answers what ipcs asks by the names kern.sysv.ipcs.shm, .sem, and .msg, which are
 // written to with a command (struct IPCS_command) and answer into the memory it names: the
-// limits, or the next segment or queue there is from a place on, with the command handed
-// back saying where to go on from. As the source has it and as measured, the two differing
-// in what they say of a command that is wrong. Of semaphores (.sem) the limits a Mac says
-// are how much it has made room for so far, which is not kept here: asked, it stops.
+// limits/config, or the next segment, semaphore set, or queue there is from a place on, with
+// the command handed back saying where to go on from. As XNU (bsd/kern/sysv_{shm,sem,msg}.c)
+// has it and as measured on macOS 27.2.1.
 func (p *Process) ipcsSysctl(name string, oldp, oldlenp, newp, newlen uint64, a []uint64) int64 {
-	if name == "kern.sysv.ipcs.sem" {
-		p.unimplemented("what ipcs asks of System V semaphores (kern.sysv.ipcs.sem)", a)
-		return -eNOSYS
-	}
 	if newp == 0 || newlen < 24 {
 		return -eINVAL
 	}
@@ -322,39 +317,66 @@ func (p *Process) ipcsSysctl(name string, oldp, oldlenp, newp, newlen uint64, a 
 	}
 	// What each kind has: its two commands, its limits as they are written, how many places
 	// it has, how long what is said of one is, and what is said of the next from a place.
+	var (
+		confOp, iterOp uint32
+		limits         []byte
+		places         int32
+		length         uint32
+		next           func(int32) []byte
+	)
 	shm := name == "kern.sysv.ipcs.shm"
-	limits, places, length := le64(shmLargest, 1, shmMost, shmEach, shmAll), int32(shmMost), uint32(76)
-	if !shm {
-		op >>= 8
-		limits, places, length = le32(msgSegments*8, msgQueues, msgRoom, msgHeaders, 8, msgSegments), msgQueues, 116
-	}
-	next := func(from int32) []byte {
-		for ; from < places; from++ {
-			if shm && p.m.shm.segments[from].mode&shmAllocated != 0 {
-				cursor = from
-				return p.m.shm.segments[from].said()
+	switch name {
+	case "kern.sysv.ipcs.shm":
+		confOp, iterOp = 0x001, 0x002
+		limits, places, length = le64(shmLargest, 1, shmMost, shmEach, shmAll), int32(shmMost), 76
+		next = func(from int32) []byte {
+			for ; from < places; from++ {
+				if p.m.shm.segments[from].mode&shmAllocated != 0 {
+					cursor = from
+					return p.m.shm.segments[from].said()
+				}
 			}
-			if !shm && p.m.msg.queues[from].room != 0 {
-				cursor = from
-				return p.m.msg.queues[from].said()
-			}
+			return nil
 		}
-		return nil
+	case "kern.sysv.ipcs.sem":
+		confOp, iterOp = 0x010, 0x020
+		limits, places, length = p.m.sem.info(), int32(p.m.sem.capMni), 72
+		next = func(from int32) []byte {
+			for ; from < places; from++ {
+				if p.m.sem.sets[from].mode&semAlloc != 0 {
+					cursor = from
+					return p.m.sem.sets[from].said()
+				}
+			}
+			return nil
+		}
+	default: // kern.sysv.ipcs.msg
+		confOp, iterOp = 0x100, 0x200
+		limits, places, length = le32(msgSegments*8, msgQueues, msgRoom, msgHeaders, 8, msgSegments), msgQueues, 116
+		next = func(from int32) []byte {
+			for ; from < places; from++ {
+				if p.m.msg.queues[from].room != 0 {
+					cursor = from
+					return p.m.msg.queues[from].said()
+				}
+			}
+			return nil
+		}
 	}
 	switch {
-	case op == 1 && datalen != uint32(len(limits)) && shm && cursor != 0:
+	case op == confOp && datalen != uint32(len(limits)) && shm && cursor != 0:
 		return -eNOMEM
-	case op == 1 && datalen != uint32(len(limits)):
+	case op == confOp && datalen != uint32(len(limits)):
 		return -eRANGE
-	case op == 1 && !shm && cursor != 0:
+	case op == confOp && !shm && cursor != 0:
 		return -eINVAL
-	case op == 1:
+	case op == confOp:
 		p.write(data, limits)
 		if oldlenp != 0 { // nothing is handed back
 			p.write(oldlenp, le64(0))
 		}
 		return 0
-	case op != 2:
+	case op != iterOp:
 		return -eINVAL
 	case cursor < 0 || cursor >= places:
 		return -eRANGE
