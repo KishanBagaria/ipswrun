@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"slices"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -15,9 +16,8 @@ import (
 // grown, so that nobody finds the two apart. As measured on macOS 27.2.1 (tests/kernel/memory/mapfile.c).
 //
 // A mapping may reach past the file's end: the pages past the one its last byte is in fault
-// (SIGBUS), and are taken back from whoever has them when the file is cut. A gigabyte of the
-// host's addresses is kept for the memory, which costs nothing until it is touched, so that the
-// file can grow under its mappings: a file larger than that, mapped, stops the run. What reads or changes the file by another way than read, pread, write,
+// (SIGBUS), and are taken back from whoever has them when the file is cut. A MAP_NORESERVE host
+// reservation backs the file and grows dynamically when the file expands past it. What reads or changes the file by another way than read, pread, write,
 // pwrite and ftruncate (a copy of it, a truncation by its name, the host) does not go by it.
 
 type mappedFile struct {
@@ -178,7 +178,7 @@ func (m *Machine) reload(mf *mappedFile) {
 		// the backing slice. If any exited/replaced process still holds a stale engine mapping
 		// until Machine.Close, keep the old slice alive in m.shared instead of unmapping it now.
 		keepOld := false
-		for _, p := range append(m.procs, m.replaced...) {
+		for _, p := range slices.Concat(m.procs, m.replaced) {
 			if p.exited || p.uc == nil {
 				for _, r := range p.regions {
 					if r.kind == sharedRegion && r.shared == mf.shared {

@@ -1059,14 +1059,14 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 		return migCode(kernInvalidArg)
 	}
 	size, offset, how := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint32(body[64:])
-	if size == 0 {
+	if size == 0 || align(size, pageSize) == 0 {
 		return migCode(kernInvalidArg)
 	}
 	var start uint64
 	if how&memNamedCreate != 0 {
 		size = align(size, pageSize)
 	} else {
-		if offset+size < offset {
+		if offset+size < offset || align(offset+size, pageSize) == 0 {
 			return migCode(kernInvalidArg)
 		}
 		start = offset &^ (pageSize - 1)
@@ -1138,6 +1138,9 @@ func migVMMap(p *Process, body []byte) migReply { // mach_vm_map
 		return migCode(kernInvalidArg)
 	}
 	addr, size, mask, flags := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint64(body[64:]), uint64(le.Uint32(body[72:]))
+	if size == 0 || align(size, pageSize) == 0 || (flags&1 == 0 && (addr+size < addr || align(addr+size, pageSize) == 0)) {
+		return migCode(kernInvalidArg)
+	}
 	curProt := le.Uint32(body[88:]) & protAll
 	maxProt := le.Uint32(body[92:]) & protAll
 	inherit := le.Uint32(body[96:])
@@ -1180,7 +1183,7 @@ func migVMRemap(p *Process, body []byte) migReply {
 	}
 	addr, size, mask, flags := le.Uint64(body[48:]), le.Uint64(body[56:]), le.Uint64(body[64:]), uint64(le.Uint32(body[72:]))
 	source, copied := le.Uint64(body[76:]), le.Uint32(body[84:]) != 0
-	if size == 0 || source+size < source {
+	if size == 0 || align(size, pageSize) == 0 || source+size < source || align(source+size, pageSize) == 0 {
 		return migCode(kernInvalidArg)
 	}
 	srcStart := source &^ (pageSize - 1)

@@ -153,23 +153,37 @@ func (p *Process) share(addr, size uint64) *span {
 	if s == nil {
 		return nil
 	}
-	p.readInto(s.data[:size], start)
 	p.split(start)
 	p.split(start + size)
 	for _, r := range p.overlaps(start, start+size) {
 		if r.inherits == 0 {
 			r.inherits = uint8(r.inheritance() + 1)
 		}
-		r.kind = sharedRegion
-		r.shared = s.retain()
-		r.off = r.start - start
-		r.data, r.file = nil, nil
+		offBase := r.start - start
 		for a := r.start; a < r.end; a += pageSize {
+			dst := s.data[offBase+(a-r.start) : offBase+(a-r.start)+pageSize]
 			if p.isMapped(a) {
+				if err := p.uc.memReadInto(a, dst); err != nil {
+					stopf("share %#x: %v", a, err)
+				}
 				p.uc.memUnmap(a, pageSize)
-				p.uc.memMapHost(a, s.data, r.off+(a-r.start), pageSize, r.prot())
+				p.uc.memMapHost(a, s.data, offBase+(a-r.start), pageSize, r.prot())
+			} else if r.kind == fileRegion {
+				if o := r.off + (a - r.start); r.file != nil {
+					data, err := away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(pageSize)) })
+					if err != nil {
+						stopf("page in %s: %v", r.name, err)
+					}
+					copy(dst, data)
+				} else if o < uint64(len(r.data)) {
+					copy(dst, r.data[o:min(o+pageSize, uint64(len(r.data)))])
+				}
 			}
 		}
+		r.kind = sharedRegion
+		r.shared = s.retain()
+		r.off = offBase
+		r.data, r.file = nil, nil
 	}
 	p.uc.forgetTranslations()
 	return &span{s, 0, size, maxProt}

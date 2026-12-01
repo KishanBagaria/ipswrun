@@ -191,3 +191,65 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 		p.closeFD(n)
 	})
 }
+
+func TestVMMapZeroAndShareProtNone(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. mach_vm_map with size == 0 and fixed-address overflow -> KERN_INVALID_ARGUMENT.
+		mapReq := func(addr, size uint64, flags uint32) uint32 {
+			b := make([]byte, 100)
+			le.PutUint64(b[48:], addr)
+			le.PutUint64(b[56:], size)
+			le.PutUint32(b[72:], flags)
+			le.PutUint32(b[88:], protRead|protWrite)
+			le.PutUint32(b[92:], protRead|protWrite)
+			return le.Uint32(migVMMap(p, b).body[8:])
+		}
+		if kr := mapReq(0, 0, 1); kr != kernInvalidArg {
+			t.Fatalf("migVMMap(size=0) = %d, want KERN_INVALID_ARGUMENT (4)", kr)
+		}
+		if kr := mapReq(^uint64(0xfff), pageSize, 0); kr != kernInvalidArg {
+			t.Fatalf("migVMMap(fixed overflow) = %d, want KERN_INVALID_ARGUMENT (4)", kr)
+		}
+
+		// 2. Sharing/remapping a PROT_NONE region (both unmapped and previously materialized)
+		// must not fault inside p.share.
+		base, ok := p.vmMap(0, 2*pageSize, 0, 1, allocation{name: "prot-none-src"})
+		if !ok {
+			t.Fatal("vmMap failed")
+		}
+		// Materialize page 0 with known data, leave page 1 unmapped, then set both PROT_NONE.
+		p.write(base, []byte("secret"))
+		if kr := p.vmProtect(base, 2*pageSize, false, 0); kr != 0 {
+			t.Fatalf("vmProtect(PROT_NONE) = %d", kr)
+		}
+		// mach_make_memory_entry_64 with RW (<= maxProt RW) on PROT_NONE region must succeed.
+		entryBody := make([]byte, 68)
+		le.PutUint64(entryBody[48:], 2*pageSize)
+		le.PutUint64(entryBody[56:], base)
+		le.PutUint32(entryBody[64:], protRead|protWrite)
+		entryRep := migMakeMemoryEntry(p, entryBody)
+		if !entryRep.complex {
+			t.Fatalf("migMakeMemoryEntry on PROT_NONE failed: %x", entryRep.body)
+		}
+		entryPort := le.Uint32(entryRep.body[4:])
+		// Map the memory entry readable and verify materialized page 0 preserved and page 1 zero.
+		mb := make([]byte, 100)
+		le.PutUint32(mb[28:], entryPort)
+		le.PutUint64(mb[56:], 2*pageSize)
+		le.PutUint32(mb[72:], 1)
+		le.PutUint32(mb[88:], protRead)
+		le.PutUint32(mb[92:], protRead)
+		mrep := migVMMap(p, mb)
+		if kr := le.Uint32(mrep.body[8:]); kr != 0 {
+			t.Fatalf("migVMMap of PROT_NONE memory entry = %d", kr)
+		}
+		mapped := le.Uint64(mrep.body[12:])
+		if got := string(p.read(mapped, 6)); got != "secret" {
+			t.Fatalf("mapped page 0 = %q, want secret", got)
+		}
+		if got := p.read(mapped+pageSize, 8); string(got) != "\x00\x00\x00\x00\x00\x00\x00\x00" {
+			t.Fatalf("mapped page 1 = %x, want zeros", got)
+		}
+	})
+}
