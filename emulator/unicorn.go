@@ -287,6 +287,14 @@ func (e *unicornEngine) setContextReg(context uintptr, id int, v uint64) {
 	must(api.contextRegWrite(context, int32(id), unsafe.Pointer(&v)), "context_reg_write")
 }
 
+func (e *unicornEngine) contextRegBytes(context uintptr, id int, v []byte) {
+	must(api.contextRegRead(context, int32(id), unsafe.Pointer(&v[0])), "context_reg_read")
+}
+
+func (e *unicornEngine) setContextRegBytes(context uintptr, id int, v []byte) {
+	must(api.contextRegWrite(context, int32(id), unsafe.Pointer(&v[0])), "context_reg_write")
+}
+
 func (e *unicornEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	// uc_arm64_cp_reg
 	reg := struct {

@@ -24,9 +24,11 @@ var machNames = map[int64]string{
 // Kernel and message return codes.
 const (
 	kernInvalidAddress = 1
+	kernProtFailure    = 2
 	kernNoSpace        = 3
 	kernInvalidArg     = 4
 	kernFailure        = 5
+	kernMemoryError    = 10
 	kernAlreadyInSet   = 11
 	kernNotInSet       = 12
 	kernInvalidName    = 15
@@ -477,9 +479,12 @@ func init() {
 		3405: migTaskInfo,
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
+		3603: migThreadGetState,
+		3604: migThreadSetState,
 		3612: migThreadInfo,
 		3613: migThreadSetExceptionPorts,
 		3614: migThreadGetExceptionPorts,
+		3615: migThreadSwapExceptionPorts,
 		3616: migThreadPolicy,
 		3617: migThreadPolicySet,
 		3618: migThreadPolicyGet,
@@ -496,6 +501,8 @@ func init() {
 		3409: migTaskGetSpecialPort,
 		3410: migTaskSetSpecialPort,
 		3413: migTaskSetExceptionPorts,
+		3414: migTaskGetExceptionPorts,
+		3415: migTaskSwapExceptionPorts,
 		3418: migSemaphoreCreate,
 		3419: migSemaphoreDestroy,
 		4807: migVMCopy,
@@ -508,25 +515,18 @@ func init() {
 	}
 }
 
-// migTaskSetExceptionPorts is task_set_exception_ports(task, kinds, port, behaviour, flavour):
-// where the kernel is to send word of what goes wrong in the task. It is kept for the kinds
-// nothing here ever raises of itself: a limit on what the task uses that was passed
-// (EXC_RESOURCE), a guard that was broken (EXC_GUARD), and what is left of the task after it
-// has died (EXC_CORPSE_NOTIFY), which _vprocmgr_detach_from_console sets to the system's
-// reporter of crashes, as nohup does. Nothing is sent to it when a guest dies. For the kinds
-// that a thread's own fault raises (a bad address, an instruction that is none, a breakpoint
-// and the like), a port would have to be told before the signal is raised, which is not
-// there: setting one stops the run. To no port at all it takes away what was set.
+// migTaskSetExceptionPorts is task_set_exception_ports (3413), migTaskGetExceptionPorts is
+// task_get_exception_ports (3414), and migTaskSwapExceptionPorts is task_swap_exception_ports (3415).
 func migTaskSetExceptionPorts(p *Process, body []byte) migReply {
-	const resource, guard, corpse = 1 << 11, 1 << 12, 1 << 13
-	if len(body) < 60 || le.Uint32(body[24:]) != 1 {
-		return migReply{none: true}
-	}
-	port, kinds := le.Uint32(body[28:]), le.Uint32(body[48:])
-	if port != 0 && kinds&^(resource|guard|corpse) != 0 {
-		return migReply{none: true}
-	}
-	return migCode(0)
+	return p.setExceptionPorts(&p.excPorts, body)
+}
+
+func migTaskGetExceptionPorts(p *Process, body []byte) migReply {
+	return p.getExceptionPorts(p.excPorts, body)
+}
+
+func migTaskSwapExceptionPorts(p *Process, body []byte) migReply {
+	return p.swapExceptionPorts(&p.excPorts, body)
 }
 
 // migHostKernelVersion is host_kernel_version (Mach routine 201): returns the release's kernel
@@ -642,117 +642,130 @@ func validARM64ThreadStateFlavor(flavor uint32) bool {
 	return false
 }
 
-// migThreadSetExceptionPorts is thread_set_exception_ports (Mach routine 3613), matching XNU
-// set_exception_ports_validation (osfmk/kern/ipc_tt.c:3986-4037) and measured on macOS 27.2.1:
-// validates exception mask, behavior, thread-state flavor, and port validity; stores non-fault
-// handlers (RESOURCE/GUARD/CORPSE) on the target thread so thread_get_exception_ports reads them
-// back; clears on MACH_PORT_NULL/MACH_PORT_DEAD; stops for fault masks with a valid port.
-func migThreadSetExceptionPorts(p *Process, body []byte) migReply {
-	const (
-		excMaskValid            = 0x3ffe
-		resource, guard, corpse = 1 << 11, 1 << 12, 1 << 13
-		excCodes                = 0x80000000
-		excBacktracePreferred   = 0x40000000
-		excIdentityProtected    = 4
-		excStateIdentityProtect = 5
-		kernInvalidRight        = 17
-	)
-	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 {
-		return migReply{none: true}
+// supportedExcStateFlavor reports whether flavor can be serialized/deserialized in Mach exception
+// state messages and thread_get_state/thread_set_state.
+func supportedExcStateFlavor(flavor uint32) bool {
+	switch flavor {
+	case 0, threadStateNone, armThreadState64, armExceptionState64, armExceptionState64V2, armNeonState64:
+		return true
 	}
-	portName, how := le.Uint32(body[28:]), uint32(body[28+10])
-	kinds, behavior, flavor := le.Uint32(body[48:]), le.Uint32(body[52:]), le.Uint32(body[56:])
+	return false
+}
+
+// validateSetExceptionPorts validates a {thread,task}_{set,swap}_exception_ports request per XNU
+// set_exception_ports_validation (osfmk/kern/ipc_tt.c) and macOS 27.2.1 measurements.
+func (p *Process) validateSetExceptionPorts(body []byte) (portName, how, kinds, behavior, flavor uint32, targetPort *port, fail *migReply) {
+	if len(body) < 60 || (p.asked.bits|le.Uint32(body))&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 {
+		p.note("  set_exception_ports bad shape: len=%d bits=%#x/%#x desc=%d type=%d", len(body), p.asked.bits, le.Uint32(body), le.Uint32(body[24:]), body[28+11])
+		return 0, 0, 0, 0, 0, nil, &migReply{none: true}
+	}
+	portName, how = le.Uint32(body[28:]), uint32(body[28+10])
+	kinds, behavior, flavor = le.Uint32(body[48:]), le.Uint32(body[52:]), le.Uint32(body[56:])
+	p.note("  set_exception_ports port=%#x how=%d mask=%#x behavior=%#x flavor=%d", portName, how, kinds, behavior, flavor)
 	if kinds&^excMaskValid != 0 {
-		return migCode(kernInvalidArg)
+		r := migCode(kernInvalidArg)
+		return 0, 0, 0, 0, 0, nil, &r
 	}
-	var targetPort *port
 	if portName != 0 && portName != portDead {
 		baseBeh := behavior &^ (excCodes | excBacktracePreferred)
-		if baseBeh < 1 || baseBeh > excStateIdentityProtect {
-			return migCode(kernInvalidArg)
+		if baseBeh < excDefault || baseBeh > excStateIdentityProtected {
+			r := migCode(kernInvalidArg)
+			return 0, 0, 0, 0, 0, nil, &r
 		}
 		r := p.names[portName]
 		switch {
 		case r == nil:
-			return migCode(kernInvalidRight)
+			res := migCode(kernInvalidRight)
+			return 0, 0, 0, 0, 0, nil, &res
 		case r.port.dead:
 			// IP_VALID(IP_DEAD) is false in XNU: treated as clearing
 		case r.port.object != nil:
 			// Kernel ports (host/task/thread/clock/pset) are not valid exception ports (KERN_INVALID_RIGHT).
-			return migCode(kernInvalidRight)
+			res := migCode(kernInvalidRight)
+			return 0, 0, 0, 0, 0, nil, &res
 		default:
 			targetPort = r.port
 		}
 	}
 	if !validARM64ThreadStateFlavor(flavor) {
-		return migCode(kernInvalidArg)
+		r := migCode(kernInvalidArg)
+		return 0, 0, 0, 0, 0, nil, &r
 	}
 	if ((behavior&^(excCodes|excBacktracePreferred)) == excIdentityProtected || behavior&excBacktracePreferred != 0) && behavior&excCodes == 0 {
-		return migCode(kernInvalidArg)
+		r := migCode(kernInvalidArg)
+		return 0, 0, 0, 0, 0, nil, &r
 	}
-	if targetPort != nil && kinds&^(resource|guard|corpse) != 0 {
-		return migReply{none: true}
+	if targetPort != nil {
+		if kinds&^(excMaskFault|excMaskNonFault) != 0 {
+			return 0, 0, 0, 0, 0, nil, &migReply{none: true}
+		}
+		if kinds&excMaskFault != 0 {
+			baseBeh := behavior &^ (excCodes | excBacktracePreferred)
+			if behavior&excBacktracePreferred != 0 {
+				return 0, 0, 0, 0, 0, nil, &migReply{none: true}
+			}
+			if (baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected) && !supportedExcStateFlavor(flavor) {
+				return 0, 0, 0, 0, 0, nil, &migReply{none: true}
+			}
+		}
 	}
-	t := p.target
-	if t == nil {
-		t = p.current
-	}
+	return portName, how, kinds, behavior, flavor, targetPort, nil
+}
+
+// applyExceptionPorts updates *table for mask kinds with targetPort (or clears if targetPort == nil).
+func (p *Process) applyExceptionPorts(table *map[int]excAction, portName, how, kinds, behavior, flavor uint32, targetPort *port) uint32 {
 	if targetPort != nil {
 		if how == 0 {
 			how = copySend
 		}
 		c := p.takeIn(portName, how)
 		if c.port == nil {
-			return migCode(kernInvalidRight)
+			return kernInvalidRight
 		}
 		targetPort = c.port
 		// takeIn acquired 1 send ref; we will hold 1 ref per bit set and release the initial 1 after.
-		if t.excPorts == nil {
-			t.excPorts = map[int]excAction{}
+		if *table == nil {
+			*table = map[int]excAction{}
 		}
 		for bit := 1; bit <= 13; bit++ {
 			if kinds&(1<<bit) == 0 {
 				continue
 			}
-			if old, ok := t.excPorts[bit]; ok && old.port != nil {
+			if old, ok := (*table)[bit]; ok && old.port != nil {
 				release(old.port)
 			}
 			targetPort.sends++
-			t.excPorts[bit] = excAction{port: targetPort, behavior: behavior, flavor: flavor}
+			(*table)[bit] = excAction{port: targetPort, behavior: behavior, flavor: flavor}
 		}
 		release(targetPort)
-		return migCode(0)
+		return 0
 	}
 	for bit := 1; bit <= 13; bit++ {
 		if kinds&(1<<bit) == 0 {
 			continue
 		}
-		if old, ok := t.excPorts[bit]; ok {
+		if old, ok := (*table)[bit]; ok {
 			if old.port != nil {
 				release(old.port)
 			}
-			delete(t.excPorts, bit)
+			delete(*table, bit)
 		}
 	}
-	return migCode(0)
+	return 0
 }
 
-// migThreadGetExceptionPorts is thread_get_exception_ports(thread, mask, ...): validates mask
-// against EXC_MASK_VALID (0x3ffe) and replies with a complex MIG message carrying 32 port
-// descriptors, masksCnt, and packed masks/behaviors/flavors arrays for stored exception handlers.
-func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
-	const excMaskValid = 0x3ffe
-	if len(body) < 36 {
-		return migCode(kernInvalidArg)
+// setExceptionPorts implements {thread,task}_set_exception_ports.
+func (p *Process) setExceptionPorts(table *map[int]excAction, body []byte) migReply {
+	portName, how, kinds, behavior, flavor, targetPort, fail := p.validateSetExceptionPorts(body)
+	if fail != nil {
+		return *fail
 	}
-	mask := le.Uint32(body[32:])
-	if mask&^excMaskValid != 0 {
-		return migCode(kernInvalidArg)
-	}
-	t := p.target
-	if t == nil {
-		t = p.current
-	}
+	return migCode(p.applyExceptionPorts(table, portName, how, kinds, behavior, flavor, targetPort))
+}
+
+// packExceptionPorts encodes stored handlers matching mask into the 32-port complex MIG reply
+// shared by {thread,task}_{get,swap}_exception_ports.
+func (p *Process) packExceptionPorts(table map[int]excAction, mask uint32) migReply {
 	type group struct {
 		mask     uint32
 		port     *port
@@ -764,7 +777,7 @@ func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
 		if mask&(1<<bit) == 0 {
 			continue
 		}
-		a, ok := t.excPorts[bit]
+		a, ok := table[bit]
 		if !ok || a.port == nil || a.port.dead {
 			continue
 		}
@@ -803,6 +816,106 @@ func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
 		out = append(out, le32(g.flavor)...)
 	}
 	return migReply{body: out, complex: true}
+}
+
+// getExceptionPorts implements {thread,task}_get_exception_ports.
+func (p *Process) getExceptionPorts(table map[int]excAction, body []byte) migReply {
+	if len(body) < 36 {
+		return migCode(kernInvalidArg)
+	}
+	mask := le.Uint32(body[32:])
+	if mask&^excMaskValid != 0 {
+		return migCode(kernInvalidArg)
+	}
+	return p.packExceptionPorts(table, mask)
+}
+
+// swapExceptionPorts implements {thread,task}_swap_exception_ports: validates, captures prior
+// handlers matching mask, applies the new handler, and returns the prior handlers.
+func (p *Process) swapExceptionPorts(table *map[int]excAction, body []byte) migReply {
+	portName, how, kinds, behavior, flavor, targetPort, fail := p.validateSetExceptionPorts(body)
+	if fail != nil {
+		return *fail
+	}
+	// Verify takeIn will succeed before capturing/giving out old send rights.
+	if targetPort != nil {
+		r := p.names[portName]
+		useHow := how
+		if useHow == 0 {
+			useHow = copySend
+		}
+		validRight := r != nil && (useHow == copySend && (r.sends > 0 || r.receive) ||
+			useHow == moveSend && r.sends > 0 ||
+			useHow == makeSend && r.receive)
+		if !validRight {
+			return migCode(kernInvalidRight)
+		}
+	}
+	old := p.packExceptionPorts(*table, kinds)
+	p.applyExceptionPorts(table, portName, how, kinds, behavior, flavor, targetPort)
+	return old
+}
+
+func (p *Process) targetThread() *thread {
+	if p.target != nil {
+		return p.target
+	}
+	return p.current
+}
+
+// migThreadSetExceptionPorts is thread_set_exception_ports (Mach routine 3613).
+func migThreadSetExceptionPorts(p *Process, body []byte) migReply {
+	return p.setExceptionPorts(&p.targetThread().excPorts, body)
+}
+
+// migThreadGetExceptionPorts is thread_get_exception_ports (Mach routine 3614).
+func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
+	return p.getExceptionPorts(p.targetThread().excPorts, body)
+}
+
+// migThreadSwapExceptionPorts is thread_swap_exception_ports (Mach routine 3615).
+func migThreadSwapExceptionPorts(p *Process, body []byte) migReply {
+	return p.swapExceptionPorts(&p.targetThread().excPorts, body)
+}
+
+// migThreadGetState is thread_get_state (Mach routine 3603), as measured on macOS 27.2.1.
+func migThreadGetState(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migCode(kernInvalidArg)
+	}
+	flavor, room := le.Uint32(body[32:]), le.Uint32(body[36:])
+	if !validARM64ThreadStateFlavor(flavor) {
+		return migCode(kernInvalidArg)
+	}
+	state, ok := p.getThreadState(p.targetThread(), flavor)
+	if !ok {
+		return migReply{none: true}
+	}
+	if uint32(len(state)/4) > room {
+		return migCode(kernInvalidArg)
+	}
+	return counted(state)
+}
+
+// migThreadSetState is thread_set_state (Mach routine 3604), as measured on macOS 27.2.1.
+func migThreadSetState(p *Process, body []byte) migReply {
+	if len(body) < 40 {
+		return migCode(kernInvalidArg)
+	}
+	flavor, count := le.Uint32(body[32:]), le.Uint32(body[36:])
+	if !validARM64ThreadStateFlavor(flavor) {
+		return migCode(kernInvalidArg)
+	}
+	if !supportedExcStateFlavor(flavor) {
+		return migReply{none: true}
+	}
+	if uint64(len(body)) < 40+uint64(count)*4 {
+		return migCode(kernInvalidArg)
+	}
+	if !p.setThreadState(p.targetThread(), flavor, body[40:40+uint64(count)*4]) {
+		return migCode(kernInvalidArg)
+	}
+	return migCode(0)
 }
 
 // migVMCopy is mach_vm_copy(task, from, size, to): so many bytes of the task's memory copied to

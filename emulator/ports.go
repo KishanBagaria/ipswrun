@@ -290,9 +290,16 @@ func enqueue(q *port, bits, id uint32, body []byte, sender uint32, memory ...out
 
 // notify sends q one of the kernel's notifications, if it is still there to be told.
 func notify(q *port, id uint32, body []byte) {
-	if q != nil && !q.dead {
-		enqueue(q, moveSendOnce<<8, id, body, 0)
+	if q == nil || q.dead {
+		return
 	}
+	if id == notifySendOnce {
+		if er, ok := q.object.(*excReplyPort); ok {
+			er.released()
+			return
+		}
+	}
+	enqueue(q, moveSendOnce<<8, id, body, 0)
 }
 
 // release ends one send right to q, and tells who asked to know when the last one has gone.
@@ -401,7 +408,14 @@ func (p *Process) portGone(q *port) {
 // send to lose those senders.
 func (p *Process) reap() {
 	for _, t := range p.threads {
+		t.exc, t.excFallback = nil, nil
 		t.releaseExcPorts()
+	}
+	for k, a := range p.excPorts {
+		if a.port != nil {
+			release(a.port)
+		}
+		delete(p.excPorts, k)
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.names)) {
 		r := p.names[name]

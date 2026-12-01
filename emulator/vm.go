@@ -633,6 +633,14 @@ func (e *vmEngine) setContextReg(context uintptr, id int, v uint64) {
 	})
 }
 
+func (e *vmEngine) contextRegBytes(context uintptr, id int, v []byte) {
+	vmDo(func() { copy(v, e.contexts[context].v[id-regV0][:]) })
+}
+
+func (e *vmEngine) setContextRegBytes(context uintptr, id int, v []byte) {
+	vmDo(func() { copy(e.contexts[context].v[id-regV0][:], v) })
+}
+
 func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	stopf("virtualization: system register %d %d %d %d %d", op0, op1, crn, crm, op2)
 }

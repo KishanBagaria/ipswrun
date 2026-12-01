@@ -312,6 +312,15 @@ func (p *Process) inheritRegistered(from *Process) {
 			c.port.sends++
 		}
 	}
+	if len(from.excPorts) > 0 {
+		p.excPorts = make(map[int]excAction, len(from.excPorts))
+		for bit, a := range from.excPorts {
+			if a.port != nil && !a.port.dead {
+				a.port.sends++
+				p.excPorts[bit] = a
+			}
+		}
+	}
 }
 
 // migThreadInfo is thread_info(thread, kind, &info, &count), of a thread of the process: in

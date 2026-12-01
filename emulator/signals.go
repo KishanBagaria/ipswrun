@@ -51,6 +51,7 @@ type pendingSignal struct {
 	to           *thread
 	threadOnly   bool   // sent by pthread_kill: does not trigger process EVFILT_SIGNAL knotes, as measured
 	addr         uint64 // of a fault: the address that was touched, or the instruction that trapped
+	excCode      uint64 // Mach exception code[0] when fault is true (e.g. KERN_INVALID_ADDRESS / KERN_PROTECTION_FAILURE)
 	fault        bool
 }
 
@@ -75,10 +76,18 @@ func breakpoint(instruction uint32) bool {
 	return instruction&0xFFE0001F == 0xD4200000 && (immediate < 0xC470 || immediate > 0xC473)
 }
 
-// faulted is the thread that has the CPU having made a fault: its handler for the signal is
-// run, with where the fault was, and may mend it or go elsewhere. With no handler, or with the
-// signal blocked or ignored, which a fault is not held back by, the process ends by the signal.
+// faulted is the thread that has the CPU having made a fault: if a Mach exception port is
+// registered for this fault (thread port first, then task port), suspend the thread and send
+// the Mach exception MIG message; if unhandled or KERN_FAILURE, fall back to the POSIX signal.
 func (p *Process) faulted(s pendingSignal, pc uint64) {
+	if p.deliverException(s, pc) {
+		return
+	}
+	p.faultToSignal(s, pc)
+}
+
+// faultToSignal delivers a fault as a POSIX signal on the currently running thread (p.current).
+func (p *Process) faultToSignal(s pendingSignal, pc uint64) {
 	t := p.current
 	s.to, s.status = t, int32(s.sig)
 	handler := p.sigactions[s.sig].handler
@@ -90,6 +99,374 @@ func (p *Process) faulted(s pendingSignal, pc uint64) {
 	}
 	p.current.pc = pc
 	p.runHandler(s)
+}
+
+// Mach exception constants and ARM64 thread state flavors (osfmk/mach/exception_types.h, arm/thread_status.h).
+const (
+	excBadAccess      = 1
+	excBadInstruction = 2
+	excArithmetic     = 3
+	excSoftware       = 5
+	excBreakpoint     = 6
+	excResource       = 11
+	excGuard          = 12
+	excCorpseNotify   = 13
+
+	excMaskValid    = 0x3ffe
+	excMaskFault    = 1<<excBadAccess | 1<<excBadInstruction | 1<<excArithmetic | 1<<excSoftware | 1<<excBreakpoint
+	excMaskNonFault = 1<<excResource | 1<<excGuard | 1<<excCorpseNotify
+
+	excDefault                = 1
+	excState                  = 2
+	excStateIdentity          = 3
+	excIdentityProtected      = 4
+	excStateIdentityProtected = 5
+	excCodes                  = 0x80000000
+	excBacktracePreferred     = 0x40000000
+
+	excArmUndefined  = 1
+	excArmBreakpoint = 1
+
+	threadStateNone       = 5
+	armThreadState64      = 6
+	armExceptionState64   = 7
+	armExceptionState64V2 = 10
+	armNeonState64        = 17
+
+	armThreadState64Words    = 68  // 272 bytes
+	armExceptionState64Words = 4   // 16 bytes
+	armNeonState64Words      = 132 // 528 bytes
+)
+
+// pendingException tracks a faulting thread suspended while awaiting a Mach exception reply.
+type pendingException struct {
+	sig     pendingSignal
+	pc      uint64
+	excType int
+	code    [2]uint64
+	levels  []excAction // remaining exception handlers to try (thread then task)
+	current excAction
+	reqID   uint32
+}
+
+// excReplyPort is a kernel send-once port that receives the MIG reply to a Mach exception message.
+type excReplyPort struct {
+	proc *Process
+	th   *thread
+	exc  *pendingException
+	done bool
+}
+
+func (e *excReplyPort) request(_ *Process, id uint32, body []byte) (migReply, bool) {
+	if e.done || e.th.exc != e.exc || e.proc.exited {
+		return migReply{}, true
+	}
+	e.done = true
+	if id != e.exc.reqID+100 || len(body) < 36 {
+		e.proc.advanceException(e.th, e.exc)
+		return migReply{}, true
+	}
+	retCode := int32(le.Uint32(body[32:]))
+	e.proc.note("  mach exception reply id %d ret %d for thread %d", id, retCode, e.th.id)
+	if retCode != 0 {
+		e.proc.advanceException(e.th, e.exc)
+		return migReply{}, true
+	}
+	baseBeh := e.exc.current.behavior &^ (excCodes | excBacktracePreferred)
+	if (baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected) && len(body) >= 44 {
+		flavor, count := le.Uint32(body[36:]), le.Uint32(body[40:])
+		if count > 0 && uint64(len(body)) >= 44+uint64(count)*4 {
+			e.proc.setThreadState(e.th, flavor, body[44:44+uint64(count)*4])
+		}
+	}
+	e.th.exc = nil
+	e.th.wake()
+	return migReply{}, true
+}
+
+func (e *excReplyPort) released() {
+	if e.done || e.th.exc != e.exc || e.proc.exited {
+		return
+	}
+	e.done = true
+	e.proc.note("  mach exception reply port dropped for thread %d", e.th.id)
+	e.proc.advanceException(e.th, e.exc)
+}
+
+// faultToException maps a hardware fault pendingSignal to its Mach exception type and (code[0], code[1]).
+func (p *Process) faultToException(s pendingSignal, pc uint64) (excType int, code [2]uint64, ok bool) {
+	switch s.sig {
+	case sigSegv, sigBus:
+		c0 := s.excCode
+		if c0 == 0 {
+			if s.sig == sigSegv {
+				c0 = kernInvalidAddress
+			} else {
+				c0 = kernProtFailure
+			}
+		}
+		return excBadAccess, [2]uint64{c0, s.addr}, true
+	case sigIll:
+		var insn uint64
+		func() {
+			defer func() { recover() }()
+			insn = uint64(p.u32(pc))
+		}()
+		return excBadInstruction, [2]uint64{excArmUndefined, insn}, true
+	case sigTrap:
+		return excBreakpoint, [2]uint64{excArmBreakpoint, pc}, true
+	}
+	return 0, [2]uint64{}, false
+}
+
+// deliverException checks thread and task exception ports for the fault and, if any valid handler
+// is registered, suspends p.current and posts the first Mach exception message.
+func (p *Process) deliverException(s pendingSignal, pc uint64) bool {
+	excType, code, ok := p.faultToException(s, pc)
+	if !ok {
+		return false
+	}
+	t := p.current
+	var levels []excAction
+	if a, found := t.excPorts[excType]; found && a.port != nil && !a.port.dead {
+		levels = append(levels, a)
+	}
+	if a, found := p.excPorts[excType]; found && a.port != nil && !a.port.dead {
+		levels = append(levels, a)
+	}
+	if len(levels) == 0 {
+		return false
+	}
+	// Save the faulting thread's live registers into t.ctx with the exact faulting PC so both
+	// state serialization and thread_get_state/thread_set_state see the faulting context.
+	t.pc = pc
+	p.uc.setReg(regPC, pc)
+	p.uc.save(t.ctx)
+	p.uc.setContextReg(t.ctx, regPC, pc)
+
+	exc := &pendingException{sig: s, pc: pc, excType: excType, code: code, levels: levels}
+	t.exc = exc
+	p.wait(waitException, uint64(excType), time.Time{}, result{})
+	p.advanceException(t, exc)
+	return true
+}
+
+// advanceException tries the next registered exception port for exc, or falls back to POSIX signal.
+func (p *Process) advanceException(t *thread, exc *pendingException) {
+	for len(exc.levels) > 0 {
+		act := exc.levels[0]
+		exc.levels = exc.levels[1:]
+		if act.port == nil || act.port.dead {
+			continue
+		}
+		exc.current = act
+		p.sendExceptionMsg(t, exc, act)
+		return
+	}
+	// No handler succeeded: fall back to POSIX signal delivery.
+	t.exc = nil
+	s := exc.sig
+	s.to, s.status = t, int32(s.sig)
+	handler := p.sigactions[s.sig].handler
+	if handler <= sigIgnore || t.sigmask>>(s.sig-1)&1 != 0 {
+		lr := p.uc.contextReg(t.ctx, regLR)
+		if t == p.current {
+			lr = p.uc.reg(regLR)
+		}
+		p.crash = fmt.Sprintf("%s at %s lr %s\n%s", p.faultText(s), p.where(t.pc), p.where(lr), p.Diagnostics())
+		p.note("%s", p.crash)
+		p.endBySignal(int(s.sig))
+		return
+	}
+	t.excFallback = &s
+	t.wake()
+}
+
+// sendExceptionMsg builds and queues a Mach exception MIG request on act.port as measured on macOS 27.2.1.
+func (p *Process) sendExceptionMsg(t *thread, exc *pendingException, act excAction) {
+	baseBeh := act.behavior &^ (excCodes | excBacktracePreferred)
+	wide := act.behavior&excCodes != 0
+	var reqID uint32
+	switch baseBeh {
+	case excDefault, excState, excStateIdentity:
+		if wide {
+			reqID = 2404 + baseBeh // 2405 mach_exception_raise, 2406 _state, 2407 _state_identity
+		} else {
+			reqID = 2400 + baseBeh // 2401 exception_raise, 2402 _state, 2403 _state_identity
+		}
+	case excIdentityProtected:
+		reqID = 2408 // mach_exception_raise_identity_protected
+	case excStateIdentityProtected:
+		reqID = 2410 // mach_exception_raise_state_identity_protected
+	}
+	exc.reqID = reqID
+
+	replyObj := &excReplyPort{proc: p, th: t, exc: exc}
+	replyPort := &port{m: p.m, object: replyObj, onces: 1}
+
+	withIdentity := baseBeh == excDefault || baseBeh == excStateIdentity
+	withProtected := baseBeh == excIdentityProtected || baseBeh == excStateIdentityProtected
+	withState := baseBeh == excState || baseBeh == excStateIdentity || baseBeh == excStateIdentityProtected
+
+	bits := uint32(moveSend<<8 | moveSendOnce)
+	var body []byte
+	var rights []carried
+	switch {
+	case withIdentity:
+		bits |= bitsComplex
+		if t.self == nil {
+			t.self = &port{m: p.m, object: kernelPort{kind: kindThread, of: p, at: &t.self, thread: t}}
+		}
+		if p.task == nil {
+			p.task = &port{m: p.m, object: kernelPort{kind: kindTask, of: p, at: &p.task}}
+		}
+		t.self.sends++
+		p.task.sends++
+		body = append(body, le32(2)...)
+		body = append(body, portDescriptor(0, moveSend)...)
+		body = append(body, portDescriptor(0, moveSend)...)
+		rights = []carried{
+			{port: t.self, disposition: moveSend, at: 28, in: -1},
+			{port: p.task, disposition: moveSend, at: 40, in: -1},
+		}
+	case withProtected:
+		bits |= bitsComplex
+		tok := &port{m: p.m, object: taskToken{p}, sends: 1}
+		body = append(body, le32(1)...)
+		body = append(body, portDescriptor(0, moveSend)...)
+		rights = []carried{
+			{port: tok, disposition: moveSend, at: 28, in: -1},
+		}
+	}
+	body = append(body, ndr...)
+	if withProtected {
+		body = append(body, le64(0x4242+uint64(t.id))...)
+	}
+	body = append(body, le32(uint32(exc.excType), 2)...)
+	if wide || withProtected {
+		body = append(body, le64(exc.code[0], exc.code[1])...)
+	} else {
+		body = append(body, le32(uint32(exc.code[0]), uint32(exc.code[1]))...)
+	}
+	if withState {
+		stateBytes, ok := p.getThreadState(t, act.flavor)
+		if !ok {
+			stateBytes = nil
+		}
+		body = append(body, le32(act.flavor, uint32(len(stateBytes)/4))...)
+		body = append(body, stateBytes...)
+	}
+	raw := append(header(bits, uint32(24+len(body)), 0, reqID), body...)
+	p.note("  mach exception %d (id %d, code %#x/%#x) for thread %d -> port %#x", exc.excType, reqID, exc.code[0], exc.code[1], t.id, act.port.name)
+	post(act.port, machMessage{
+		data:   raw,
+		reply:  carried{port: replyPort, disposition: moveSendOnce},
+		rights: rights,
+		sender: 0,
+	})
+}
+
+// getThreadState serializes thread t's architectural state for flavor (ARM_THREAD_STATE64,
+// ARM_EXCEPTION_STATE64, ARM_EXCEPTION_STATE64_V2, ARM_NEON_STATE64, or THREAD_STATE_NONE).
+func (p *Process) getThreadState(t *thread, flavor uint32) ([]byte, bool) {
+	live := t == p.current && t.exc == nil
+	reg := func(id int) uint64 {
+		if live {
+			return p.uc.reg(id)
+		}
+		return p.uc.contextReg(t.ctx, id)
+	}
+	switch flavor {
+	case 0, threadStateNone:
+		return nil, true
+	case armThreadState64:
+		out := make([]byte, 0, armThreadState64Words*4)
+		for i := uint32(0); i < 31; i++ {
+			out = append(out, le64(reg(xrID(i)))...)
+		}
+		pc := t.pc
+		if live {
+			pc = p.uc.reg(regPC)
+		}
+		out = append(out, le64(reg(regSP), pc)...)
+		out = append(out, le32(uint32(reg(regNZCV)), sigNoPtrauth)...)
+		return out, true
+	case armExceptionState64:
+		var far uint64
+		if t.exc != nil {
+			far = t.exc.sig.addr
+		}
+		return append(le64(far), le32(0, 0)...), true
+	case armExceptionState64V2:
+		var far uint64
+		if t.exc != nil {
+			far = t.exc.sig.addr
+		}
+		return le64(far, 0), true
+	case armNeonState64:
+		out := make([]byte, 0, armNeonState64Words*4)
+		vec := make([]byte, 16)
+		for i := range 32 {
+			if live {
+				p.uc.regBytes(regV0+i, vec)
+			} else {
+				p.uc.contextRegBytes(t.ctx, regV0+i, vec)
+			}
+			out = append(out, vec...)
+		}
+		out = append(out, le32(uint32(reg(regFPSR)), uint32(reg(regFPCR)), 0, 0)...)
+		return out, true
+	}
+	return nil, false
+}
+
+// setThreadState applies serialized state bytes for flavor to thread t.
+func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
+	setReg := func(id int, v uint64) {
+		if t.ctx != 0 {
+			p.uc.setContextReg(t.ctx, id, v)
+		}
+		if t == p.current {
+			p.uc.setReg(id, v)
+		}
+	}
+	switch flavor {
+	case 0, threadStateNone:
+		return true
+	case armThreadState64:
+		if len(state) < armThreadState64Words*4 {
+			return false
+		}
+		for i := uint32(0); i < 31; i++ {
+			setReg(xrID(i), le.Uint64(state[8*i:]))
+		}
+		sp, pc := le.Uint64(state[248:]), le.Uint64(state[256:])
+		cpsr := uint64(le.Uint32(state[264:]))
+		setReg(regSP, sp)
+		setReg(regPC, pc)
+		setReg(regNZCV, cpsr)
+		t.pc = pc
+		return true
+	case armExceptionState64, armExceptionState64V2:
+		return len(state) >= armExceptionState64Words*4
+	case armNeonState64:
+		if len(state) < armNeonState64Words*4 {
+			return false
+		}
+		for i := range 32 {
+			vec := state[16*i : 16*i+16]
+			if t.ctx != 0 {
+				p.uc.setContextRegBytes(t.ctx, regV0+i, vec)
+			}
+			if t == p.current {
+				p.uc.setRegBytes(regV0+i, vec)
+			}
+		}
+		setReg(regFPSR, uint64(le.Uint32(state[512:])))
+		setReg(regFPCR, uint64(le.Uint32(state[516:])))
+		return true
+	}
+	return false
 }
 
 func (p *Process) faultText(s pendingSignal) string {

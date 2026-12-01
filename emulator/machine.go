@@ -311,7 +311,7 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 		p := m.running
 		if t := p.current; t.leaving != nil && t.state == runnable { // its exit has waited long enough
 			p.exitCode, p.exited = *t.leaving, true
-		} else if !p.step() {
+		} else if !p.exited && !p.step() {
 			return nil
 		}
 		if p.exited {

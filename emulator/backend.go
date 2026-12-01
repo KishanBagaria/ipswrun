@@ -111,6 +111,8 @@ type engine interface {
 	freeContext(context uintptr)
 	contextReg(context uintptr, id int) uint64
 	setContextReg(context uintptr, id int, v uint64)
+	contextRegBytes(context uintptr, id int, v []byte)
+	setContextRegBytes(context uintptr, id int, v []byte)
 	setCPReg(crn, crm, op0, op1, op2 uint32, v uint64)
 	memMap(addr, size uint64, prot uint32)
 	memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32)

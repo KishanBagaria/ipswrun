@@ -44,11 +44,12 @@ const (
 	waitResolver
 	waitRange
 	waitNamed    // for a semaphore that has a name (see semaphores.go)
-	waitSysV     // in semop, for a System V semaphore (see sysvsem.go)
-	waitFsevents // in read, for a change to a file (see fsevents.go)
+	waitSysV      // in semop, for a System V semaphore (see sysvsem.go)
+	waitFsevents  // in read, for a change to a file (see fsevents.go)
+	waitException // suspended waiting for a Mach exception handler reply (see signals.go)
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler"}
 
 // excAction is one Mach exception port handler registered on a thread.
 type excAction struct {
@@ -70,6 +71,8 @@ type thread struct {
 	fixed        bool              // it said it does not share time
 	darwinBG     bool              // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
 	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
+	exc          *pendingException // in-flight Mach exception awaiting reply
+	excFallback  *pendingSignal    // POSIX fault signal to deliver when switched back in after unhandled Mach exception
 	self         *port  // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
 	pc           uint64
@@ -280,6 +283,10 @@ func (p *Process) switchTo(t *thread) {
 			p.current, t.relaunched = t, false
 		}
 		p.deliver()
+		if fb := t.excFallback; fb != nil {
+			t.excFallback = nil
+			p.faultToSignal(*fb, t.pc)
+		}
 		p.takeSignals()
 	}
 	if p.uc.nativeMMU() {
@@ -416,6 +423,7 @@ func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
 	t.ulockAddr = 0
+	t.exc, t.excFallback = nil, nil
 	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now
 	p.uc.freeContext(t.ctx)

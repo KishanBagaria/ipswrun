@@ -527,9 +527,15 @@ func TestHostAndThreadTailMIG(t *testing.T) {
 		if r, _ := threadKP.request(p, 3613, mk3613(portDead, 1<<11, 1, 0)); le.Uint32(r.body[8:12]) != 0 {
 			t.Errorf("DEAD port = %d, want 0", le.Uint32(r.body[8:12]))
 		}
-		// Fault mask with valid port stops
-		if r, _ := threadKP.request(p, 3613, mk3613(userPort, 2, 1, 6)); !r.none {
-			t.Errorf("fault mask with valid port should stop")
+		// Fault mask with valid port succeeds; unsupported mask (EXC_MASK_CRASH = 1<<10) stops
+		if r, ok := threadKP.request(p, 3613, mk3613(userPort, 2, 1, 6)); !ok || r.none || le.Uint32(r.body[8:12]) != 0 {
+			t.Errorf("fault mask with valid port = ok:%v none:%v body:%x, want 0", ok, r.none, r.body)
+		}
+		if r, _ := threadKP.request(p, 3613, mk3613(0, 2, 1, 0)); le.Uint32(r.body[8:12]) != 0 {
+			t.Errorf("clear fault mask = %x, want 0", r.body)
+		}
+		if r, _ := threadKP.request(p, 3613, mk3613(userPort, 1<<10, 1, 6)); !r.none {
+			t.Errorf("unsupported EXC_MASK_CRASH with valid port should stop")
 		}
 		// Set EXC_MASK_RESOURCE and read it back via thread_get_exception_ports (3614)
 		const beh = 0x80000001

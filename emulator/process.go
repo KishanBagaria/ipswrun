@@ -459,6 +459,7 @@ type Process struct {
 	stdio       *Process
 	cloexec     map[uint64]bool       // the descriptors a program it starts is not to have
 	special     map[int32]specialPort // the special ports it has set (see taskkeeps.go)
+	excPorts    map[int]excAction     // per-exception-type handlers set by task_set_exception_ports
 	restartable []restartable         // the stretches of its code a thread is put back in, once registered
 	ring        *reclaimRing          // the ring for memory to be given back later, if it has asked for one (see reclaim.go)
 	clofork     map[uint64]bool       // the descriptors a copy of it, and a program it starts, are not to have (O_CLOFORK; see noFork)
@@ -950,10 +951,10 @@ func (p *Process) unmapped(addr uint64, size int) (ok bool) {
 	}
 	if !ok {
 		p.fault = fmt.Sprintf("unmapped access %#x size %d", addr, size)
-		p.guestFault = &pendingSignal{sig: sigSegv, code: codeNotMapped, addr: addr, fault: true}
+		p.guestFault = &pendingSignal{sig: sigSegv, code: codeNotMapped, addr: addr, fault: true, excCode: kernInvalidAddress}
 		if p.pastEnd { // a page past the end of a mapped file: SIGBUS, as measured
 			p.fault = fmt.Sprintf("access past the end of a mapped file %#x size %d", addr, size)
-			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true}
+			p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernMemoryError}
 		}
 	}
 	p.pastEnd = false
@@ -966,7 +967,7 @@ func (p *Process) protected(kind int32, addr uint64, size int) bool {
 	defer p.hookGuard(nil)
 	what := map[int32]string{22: "write to", 23: "read of", 24: "instruction fetch from"}[kind]
 	p.fault = fmt.Sprintf("%s protected memory %#x size %d (%s)", what, addr, size, p.where(addr))
-	p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true}
+	p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernProtFailure}
 	return false
 }
 
