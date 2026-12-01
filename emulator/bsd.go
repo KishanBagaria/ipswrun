@@ -2263,11 +2263,10 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlProcs(mib[2:], oldp, oldlenp, a)
 	}
 	if len(mib) >= 2 && mib[0] == 1 && mib[1] == 49 { // KERN_PROCARGS2: what a process was started with
-		return p.sysctlProcArgs(mib[2:], oldp, oldlenp, a)
+		return p.sysctlProcArgs(mib[2:], oldp, oldlenp, a, true)
 	}
-	if len(mib) >= 2 && mib[0] == 1 && mib[1] == 38 { // KERN_PROCARGS, the same without the count
-		p.unimplemented("sysctl kern.procargs, the arguments a process was started with", a)
-		return -eNOSYS
+	if len(mib) >= 2 && mib[0] == 1 && mib[1] == 38 { // KERN_PROCARGS: the same without the argc prefix
+		return p.sysctlProcArgs(mib[2:], oldp, oldlenp, a, false)
 	}
 	if len(mib) >= 5 && mib[0] == 4 && mib[1] == 17 && (mib[4] == netRouteList || mib[4] == netRouteList2) { // CTL_NET, PF_ROUTE: the interfaces there are
 		return p.sysctlInterfaces(mib, oldp, oldlenp, newp, a)

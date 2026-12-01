@@ -295,6 +295,28 @@ func migPortsLookup(p *Process, body []byte) migReply {
 	return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}
 }
 
+// migTaskThreads is task_threads(task, &list, &count) (Mach routine 3402): returns send rights
+// for every live thread of the task in an out-of-line port array, as measured on macOS 27.2.1.
+func migTaskThreads(p *Process, _ []byte) migReply {
+	var names []byte
+	var count uint32
+	for _, t := range p.threads {
+		if t.state == dead {
+			continue
+		}
+		name := p.threadSelf(t)
+		t.port = name
+		names = append(names, le32(name)...)
+		count++
+	}
+	reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(count), ndr, le32(count))
+	var mem []outOfLine
+	if len(names) > 0 {
+		mem = []outOfLine{{at: 24 + 4, data: names}}
+	}
+	return migReply{body: reply, complex: true, memory: mem}
+}
+
 // forgetRegistered gives up what a process that has ended kept.
 func (p *Process) forgetRegistered() {
 	for i, c := range p.registered {
@@ -306,6 +328,7 @@ func (p *Process) forgetRegistered() {
 
 // inheritRegistered gives a copy of a process what its parent keeps.
 func (p *Process) inheritRegistered(from *Process) {
+	p.dispatchQOffset = from.dispatchQOffset
 	p.registered = from.registered
 	for _, c := range p.registered {
 		if c.port != nil {
@@ -339,7 +362,7 @@ func (p *Process) inheritRegistered(from *Process) {
 // that has computed, one that waits and one made to be of less use; the other two ways are
 // KERN_INVALID_POLICY, and room for less than a way's record KERN_INVALID_ARGUMENT.
 func migThreadInfo(p *Process, body []byte) migReply {
-	const basic, identifier, extended, basicWords, extendedWords = 3, 4, 5, 10, 28
+	const basic, identifier, extended, basicWords, identifierWords, extendedWords = 3, 4, 5, 10, 6, 28
 	const running, waitingState, swapped, highest = 1, 3, 1, 63
 	if len(body) < 40 {
 		return migReply{none: true}
@@ -349,6 +372,16 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	p.note("  thread_info kind %d, room for %d words", kind, room)
 	const timeshareInfo, roundRobinInfo, fifoInfo, kernInvalidPolicy = 10, 11, 12, 28
 	switch {
+	case kind == identifier:
+		if room < identifierWords {
+			return migCode(kernInvalidArg)
+		}
+		threadID := 0x4242 + uint64(t.id) // matches sysThreadSelfid (pthread_threadid_np)
+		var dispatchQ uint64
+		if t.tsd != 0 && p.dispatchQOffset != 0 {
+			dispatchQ = t.tsd + p.dispatchQOffset
+		}
+		return counted(le64(threadID, t.tsd, dispatchQ))
 	case kind == timeshareInfo && room < 5, kind == roundRobinInfo && room < 5, kind == fifoInfo && room < 4:
 		return migCode(kernInvalidArg)
 	case kind == timeshareInfo && t.fixed, kind == fifoInfo:

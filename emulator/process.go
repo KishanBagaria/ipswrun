@@ -435,8 +435,9 @@ type Process struct {
 	threadStart uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread    uint64
 	pthreadSize uint64
-	tsdOffset   uint64
-	portOffset  uint64
+	tsdOffset       uint64
+	portOffset      uint64
+	dispatchQOffset uint64
 
 	log          []string
 	unknown      map[unknownMIG]int // how often each was sent

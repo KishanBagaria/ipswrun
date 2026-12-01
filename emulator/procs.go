@@ -20,11 +20,12 @@ import (
 
 const (
 	kinfoProcSize = 648
-	procAll       = 0 // KERN_PROC_ALL
-	procPID       = 1 // KERN_PROC_PID
-	procGroup     = 2 // KERN_PROC_PGRP
-	procUID       = 5 // KERN_PROC_UID
-	procRealUID   = 6 // KERN_PROC_RUID
+	procAll     = 0 // KERN_PROC_ALL
+	procPID     = 1 // KERN_PROC_PID
+	procGroup   = 2 // KERN_PROC_PGRP
+	procTTY     = 4 // KERN_PROC_TTY
+	procUID     = 5 // KERN_PROC_UID
+	procRealUID = 6 // KERN_PROC_RUID
 
 	procRunning = 2      // SRUN
 	procZombie  = 5      // SZOMB
@@ -120,15 +121,16 @@ func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int
 	kind, of := mib[0], uint32(0)
 	switch kind {
 	case procAll:
-	case procPID, procGroup, procUID, procRealUID:
+	case procPID, procGroup, procTTY, procUID, procRealUID:
 		if len(mib) < 2 {
 			return -eINVAL
 		}
 		of = uint32(mib[1])
-	case 3, 4, 7: // by session, by terminal, by login context: there to ask on a Mac, and not measured
+	case 7: // KERN_PROC_LCID (by login context): not measured
 		p.unimplemented(fmt.Sprintf("sysctl kern.proc of kind %d", kind), a)
 		return -eNOSYS
 	default:
+		// Includes KERN_PROC_SESSION (3): XNU registers no _kern_proc node for it and returns ENOENT on macOS 27.2.1.
 		return -eNOENT
 	}
 	wanted := func(r procRecord) bool {
@@ -137,6 +139,8 @@ func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int
 			return r.pid == of
 		case procGroup:
 			return r.group == of
+		case procTTY:
+			return r.terminal && r.device == of
 		case procUID, procRealUID: // a process here has one user
 			return r.uid == of
 		}
@@ -166,32 +170,49 @@ func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int
 	return 0
 }
 
-// sysctlProcArgs answers kern.procargs2, {CTL_KERN, KERN_PROCARGS2, pid}: what a process of the
-// caller's user was started with, as ps shows it. It is how many arguments, and then the top of
-// the process's stack as it is now (tests/kernel/proc/stacktop.c): the program's path and zeros after it
-// to a multiple of 8, the arguments, the environment, and the kernel's own strings. Of another
-// user's process, of one that has ended, of none and into four bytes or fewer it is EINVAL, as
-// measured; into room for less than all of it, it is the count and zeros.
-func (p *Process) sysctlProcArgs(mib []int32, oldp, oldlenp uint64, a []uint64) int64 {
+// sysctlProcArgs answers kern.procargs (38, withArgc=false) and kern.procargs2 (49, withArgc=true):
+// what a process of the caller's user was started with, as ps shows it. With withArgc, it prefixes
+// the 4-byte argc before the top of the process's stack as it is now (tests/kernel/proc/stacktop.c);
+// without withArgc, it omits the 4-byte argc prefix (XNU sysctl_procargsx with argc_yes=0).
+// As measured on macOS 27.2.1: KERN_PROCARGS2 rejects room <= 4 with EINVAL and fills argc+zeros
+// when room < len; KERN_PROCARGS rejects room == 0 with EINVAL and fills zeros when room < len.
+func (p *Process) sysctlProcArgs(mib []int32, oldp, oldlenp uint64, a []uint64, withArgc bool) int64 {
 	if len(mib) != 1 || oldlenp == 0 {
 		return -eINVAL
 	}
 	about := p.m.process(uint32(mib[0]))
 	if about == nil && uint32(mib[0]) == launchdPID && p.uid == 0 {
-		p.unimplemented("sysctl kern.procargs2 of launchd, by root", a)
+		name := "kern.procargs"
+		if withArgc {
+			name = "kern.procargs2"
+		}
+		p.unimplemented("sysctl "+name+" of launchd, by root", a)
 		return -eNOSYS
 	}
 	if about == nil || p.uid != 0 && about.uid != p.uid {
 		return -eINVAL
 	}
-	block := append(le32(about.argc), about.read(about.started, stackTop-about.started)...)
+	stack := about.read(about.started, stackTop-about.started)
+	block := stack
+	if withArgc {
+		block = append(le32(about.argc), stack...)
+	}
 	if oldp != 0 {
 		room := p.u64(oldlenp)
-		if room <= 4 {
-			return -eINVAL
-		}
-		if room < uint64(len(block)) { // the count, and zeros for the rest
-			block = append(block[:4], make([]byte, room-4)...)
+		if withArgc {
+			if room <= 4 {
+				return -eINVAL
+			}
+			if room < uint64(len(block)) { // the count, and zeros for the rest
+				block = append(block[:4], make([]byte, room-4)...)
+			}
+		} else {
+			if room == 0 {
+				return -eINVAL
+			}
+			if room < uint64(len(block)) { // zeros for the whole buffer, as measured on macOS 27.2.1
+				block = make([]byte, room)
+			}
 		}
 		p.write(oldp, block)
 	}

@@ -1,0 +1,5 @@
+task_threads: kr=0 count>=2=1 saw_main=1 saw_worker=1
+thread_ident: main_ok=1 worker_ok=1 short_kr=4
+procargs: q=0 full=0 path_abs=1 match_p2=1 room0=-1/22 tiny4=1 pid1=-1/22
+proc_session: r=-1 errno=2
+proc_tty: short=-1/22 nodev=0/0 child_has_tty=1 found_child=1

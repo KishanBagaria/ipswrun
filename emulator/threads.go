@@ -370,7 +370,15 @@ func sysBsdthreadRegister(p *Process, a []uint64) int64 {
 		return fallback
 	}
 	p.tsdOffset, p.portOffset = field(24, 0xE0), field(32, 3*8)
-	p.note("  bsdthread_register: pthread size %#x, thread data at %#x", p.pthreadSize, p.tsdOffset)
+	if a[3] != 0 && a[4] >= 16 {
+		if offset := p.u64(a[3] + 8); offset != 0 && offset < p.pthreadSize {
+			p.dispatchQOffset = offset
+		}
+	}
+	if p.dispatchQOffset == 0 && a[5] != 0 && a[5] < p.pthreadSize {
+		p.dispatchQOffset = a[5]
+	}
+	p.note("  bsdthread_register: pthread size %#x, thread data at %#x, dispatchq at +%#x", p.pthreadSize, p.tsdOffset, p.dispatchQOffset)
 	return 0x400000FF
 }
 

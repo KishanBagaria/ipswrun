@@ -562,6 +562,7 @@ func init() {
 		1000: migClockGetTime,
 		3403: migPortsRegister,
 		3404: migPortsLookup,
+		3402: migTaskThreads,
 		3405: migTaskInfo,
 		3420: migTaskPolicySet,
 		3421: migTaskPolicyGet,
