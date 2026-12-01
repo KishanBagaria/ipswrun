@@ -572,52 +572,126 @@ func isSystemSession(v any) bool {
 	return false
 }
 
-// resolvePlist evaluates launchd's #IfFeatureFlagEnabled and #IfFeatureFlagDisabled conditional
-// dictionaries recursively using enabled("Domain/Feature"). A branch without #Then/#Else resolves
-// to nil (key omitted).
-func resolvePlist(v any, enabled func(string) bool) any {
+// plistEnv evaluates launchd plist conditional directives (#IfFeatureFlagEnabled,
+// #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error
+// rather than guessing.
+type plistEnv struct {
+	flag    func(string) (bool, error)
+	variant func(string) (bool, error)
+}
+
+// customerVariant answers launchd's #IfVariant for customer restore images.
+// HasInternalContent was measured as false via os_variant_has_internal_content("com.apple.xpc.launchd")
+// on macOS 27.2.1; any other variant stops with an error.
+func customerVariant(name string) (bool, error) {
+	if name == "HasInternalContent" {
+		return false, nil
+	}
+	return false, fmt.Errorf("launchd plist #IfVariant %q is not measured", name)
+}
+
+// resolvePlist evaluates launchd's #If* conditional dictionaries recursively. Any dictionary
+// containing #-prefixed keys is treated as conditional syntax: mixing conditional keys with
+// ordinary keys, using an unrecognized # key, or passing a non-string condition returns an error.
+// A branch without #Then/#Else resolves to nil (key omitted).
+func resolvePlist(v any, env plistEnv) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
-		if flag, ok := x["#IfFeatureFlagEnabled"].(string); ok {
-			if enabled(flag) {
-				return resolvePlist(x["#Then"], enabled)
+		var condKey string
+		hasHash := false
+		for k := range x {
+			if strings.HasPrefix(k, "#") {
+				hasHash = true
 			}
-			return resolvePlist(x["#Else"], enabled)
 		}
-		if flag, ok := x["#IfFeatureFlagDisabled"].(string); ok {
-			if !enabled(flag) {
-				return resolvePlist(x["#Then"], enabled)
+		if hasHash {
+			for k := range x {
+				switch k {
+				case "#Then", "#Else":
+				case "#IfFeatureFlagEnabled", "#IfFeatureFlagDisabled", "#IfVariant":
+					if condKey != "" {
+						return nil, fmt.Errorf("launchd plist conditional has multiple conditions (%s, %s)", condKey, k)
+					}
+					condKey = k
+				default:
+					return nil, fmt.Errorf("launchd plist has unsupported key %q in conditional dictionary", k)
+				}
 			}
-			return resolvePlist(x["#Else"], enabled)
+			if condKey == "" {
+				return nil, fmt.Errorf("launchd plist conditional dictionary missing #If* condition")
+			}
+			arg, ok := x[condKey].(string)
+			if !ok {
+				return nil, fmt.Errorf("launchd plist %s value has non-string type %T", condKey, x[condKey])
+			}
+			var take bool
+			var err error
+			switch condKey {
+			case "#IfFeatureFlagEnabled":
+				if env.flag == nil {
+					return nil, fmt.Errorf("launchd plist %s %q: no feature-flag evaluator", condKey, arg)
+				}
+				take, err = env.flag(arg)
+			case "#IfFeatureFlagDisabled":
+				if env.flag == nil {
+					return nil, fmt.Errorf("launchd plist %s %q: no feature-flag evaluator", condKey, arg)
+				}
+				take, err = env.flag(arg)
+				take = !take
+			case "#IfVariant":
+				if env.variant == nil {
+					return nil, fmt.Errorf("launchd plist %s %q: no variant evaluator", condKey, arg)
+				}
+				take, err = env.variant(arg)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if take {
+				return resolvePlist(x["#Then"], env)
+			}
+			return resolvePlist(x["#Else"], env)
 		}
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			if r := resolvePlist(val, enabled); r != nil {
+			r, err := resolvePlist(val, env)
+			if err != nil {
+				return nil, err
+			}
+			if r != nil {
 				out[k] = r
 			}
 		}
-		return out
+		return out, nil
 	case []any:
 		out := make([]any, 0, len(x))
 		for _, elem := range x {
-			if r := resolvePlist(elem, enabled); r != nil {
+			r, err := resolvePlist(elem, env)
+			if err != nil {
+				return nil, err
+			}
+			if r != nil {
 				out = append(out, r)
 			}
 		}
-		return out
+		return out, nil
 	default:
-		return v
+		return v, nil
 	}
 }
 
-// parseLaunchdJob decodes one launchd job dictionary after evaluating feature-flag conditionals.
-func parseLaunchdJob(raw map[string]any, agent bool, enabled func(string) bool) *launchdJob {
-	m, ok := resolvePlist(raw, enabled).(map[string]any)
+// parseLaunchdJob decodes one launchd job dictionary after evaluating conditional directives.
+func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob, error) {
+	resolved, err := resolvePlist(raw, env)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := resolved.(map[string]any)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	if disabled, _ := m["Disabled"].(bool); disabled {
-		return nil
+		return nil, nil
 	}
 	job := &launchdJob{agent: agent}
 	job.Label, _ = m["Label"].(string)
@@ -647,30 +721,38 @@ func parseLaunchdJob(raw map[string]any, agent bool, enabled func(string) bool) 
 	if socks, ok := m["Sockets"].(map[string]any); ok {
 		job.Sockets = socks
 	}
-	return job
+	return job, nil
 }
 
 // parseLaunchdBundle splits a /System/Library/xpc/launchd.plist LaunchDaemons dictionary into
-// daemon (/System/Library/LaunchDaemons/) and agent (*/LaunchAgents/) maps, ignoring watch/angel
-// sub-collections.
-func parseLaunchdBundle(ld map[string]any, enabled func(string) bool) (daemons, agents map[string]*launchdJob) {
+// daemon (*/LaunchDaemons/) and agent (*/LaunchAgents/) maps, skipping known angel/watch/developer
+// sub-collections and failing on unrecognized key shapes or an empty result from a non-empty bundle.
+func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[string]*launchdJob, err error) {
 	daemons, agents = map[string]*launchdJob{}, map[string]*launchdJob{}
 	for _, k := range slices.Sorted(maps.Keys(ld)) {
 		raw, ok := ld[k].(map[string]any)
 		if !ok {
-			continue
+			return nil, nil, fmt.Errorf("launchd.plist: entry %q has non-dictionary value %T", k, ld[k])
 		}
 		var target map[string]*launchdJob
 		var agent bool
 		switch {
-		case strings.HasPrefix(k, "/System/Library/LaunchDaemons/"):
+		case strings.Contains(k, "/LaunchDaemons/"):
 			target, agent = daemons, false
 		case strings.Contains(k, "/LaunchAgents/"):
 			target, agent = agents, true
-		default:
+		case strings.Contains(k, "/LaunchAngels/"),
+			strings.Contains(k, "/NanoLaunchDaemons/"),
+			strings.Contains(k, "/NanoLaunchDaemonsAltAccount/"),
+			strings.Contains(k, "/DeveloperModeLaunchDaemons/"):
 			continue
+		default:
+			return nil, nil, fmt.Errorf("launchd.plist: unrecognized LaunchDaemons key %q", k)
 		}
-		job := parseLaunchdJob(raw, agent, enabled)
+		job, err := parseLaunchdJob(raw, agent, env)
+		if err != nil {
+			return nil, nil, fmt.Errorf("launchd.plist %s: %w", k, err)
+		}
 		if job == nil {
 			continue
 		}
@@ -683,68 +765,153 @@ func parseLaunchdBundle(ld map[string]any, enabled func(string) bool) (daemons, 
 			}
 		}
 	}
-	return daemons, agents
+	if len(ld) > 0 && len(daemons) == 0 && len(agents) == 0 {
+		return nil, nil, fmt.Errorf("launchd.plist: LaunchDaemons (%d entries) yielded no jobs", len(ld))
+	}
+	return daemons, agents, nil
 }
 
-// featureFlags reads /System/Library/FeatureFlags/Domain/<Domain>.plist (falling back to
-// /System/Library/FeatureFlags/Global.plist) from image on demand to evaluate launchd plist
-// feature-flag conditionals.
-func featureFlags(image *rangefs.Image) func(string) bool {
-	domains := map[string]map[string]bool{}
-	var global map[string]map[string]bool
-	globalLoaded := false
-	parseDomain := func(m map[string]any) map[string]bool {
-		out := map[string]bool{}
-		for feat, v := range m {
-			if fm, ok := v.(map[string]any); ok {
-				if en, ok := fm["Enabled"].(bool); ok {
-					out[feat] = en
-				}
-			}
-		}
-		return out
+// evalFeatureFlagEntry evaluates one feature-flag dictionary against libsystem_featureflags rules
+// verified across all 3,992 flags on macOS 27.2.1: DisclosureRequired must be disclosed in
+// GlobalDisclosures.plist; Enabled (bool) takes precedence; otherwise DevelopmentPhase must be
+// "FeatureComplete" (true) or "UnderDevelopment" (false). Unrecognized shapes return an error.
+func evalFeatureFlagEntry(spec string, entry any, disclosed func(string) (bool, error)) (bool, error) {
+	if entry == nil {
+		return false, nil
 	}
-	return func(spec string) bool {
-		domain, feat, ok := strings.Cut(spec, "/")
+	fm, ok := entry.(map[string]any)
+	if !ok {
+		return false, fmt.Errorf("feature flag %q has non-dictionary entry %T", spec, entry)
+	}
+	if req, has := fm["DisclosureRequired"]; has {
+		uuid, ok := req.(string)
 		if !ok {
-			return false
+			return false, fmt.Errorf("feature flag %q has non-string DisclosureRequired %T", spec, req)
 		}
-		if d, loaded := domains[domain]; loaded {
-			if v, has := d[feat]; has {
-				return v
+		okDisc, err := disclosed(uuid)
+		if err != nil {
+			return false, err
+		}
+		if !okDisc {
+			return false, nil
+		}
+	}
+	if enRaw, has := fm["Enabled"]; has {
+		en, ok := enRaw.(bool)
+		if !ok {
+			return false, fmt.Errorf("feature flag %q has non-bool Enabled %T", spec, enRaw)
+		}
+		return en, nil
+	}
+	if phaseRaw, has := fm["DevelopmentPhase"]; has {
+		phase, ok := phaseRaw.(string)
+		if !ok {
+			return false, fmt.Errorf("feature flag %q has non-string DevelopmentPhase %T", spec, phaseRaw)
+		}
+		switch phase {
+		case "FeatureComplete":
+			return true, nil
+		case "UnderDevelopment":
+			return false, nil
+		default:
+			return false, fmt.Errorf("feature flag %q has unmeasured DevelopmentPhase %q", spec, phase)
+		}
+	}
+	return false, fmt.Errorf("feature flag %q has unrecognized entry keys", spec)
+}
+
+// featureFlags reads /System/Library/FeatureFlags/{Unified/Domain,Domain,Global,GlobalDisclosures}.plist
+// from image on demand to evaluate launchd plist feature-flag conditionals. Layer precedence is
+// Unified/Domain < Domain < Global (verified with 0 mismatches across 3,992 flags on macOS 27.2.1).
+func featureFlags(image *rangefs.Image) func(string) (bool, error) {
+	readMap := func(path string) (map[string]any, error) {
+		f, err := image.Open(rangefs.FileSystem, path)
+		if err != nil || f == nil {
+			return nil, err
+		}
+		data, err := f.ReadAll()
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		if _, err := plist.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("parsing %s: %w", path, err)
+		}
+		return m, nil
+	}
+	return featureFlagsFrom(readMap)
+}
+
+// featureFlagsFrom builds a feature-flag evaluator backed by readMap(path), which returns
+// (nil, nil) when a plist file does not exist in the image.
+func featureFlagsFrom(readMap func(string) (map[string]any, error)) func(string) (bool, error) {
+	unified := map[string]map[string]any{}
+	domains := map[string]map[string]any{}
+	var global map[string]any
+	globalLoaded := false
+	var disclosures map[string]any
+	disclosuresLoaded := false
+
+	disclosed := func(uuid string) (bool, error) {
+		if !disclosuresLoaded {
+			var err error
+			disclosures, err = readMap("/System/Library/FeatureFlags/GlobalDisclosures.plist")
+			if err != nil {
+				return false, err
 			}
-		} else {
-			d = map[string]bool{}
-			if f, err := image.Open(rangefs.FileSystem, "/System/Library/FeatureFlags/Domain/"+domain+".plist"); err == nil && f != nil {
-				if data, err := f.ReadAll(); err == nil {
-					var m map[string]any
-					if _, err := plist.Unmarshal(data, &m); err == nil {
-						d = parseDomain(m)
-					}
-				}
+			disclosuresLoaded = true
+		}
+		if disclosures == nil {
+			return false, nil
+		}
+		dm, ok := disclosures[uuid].(map[string]any)
+		if !ok {
+			return false, nil
+		}
+		b, _ := dm["Disclosed"].(bool)
+		return b, nil
+	}
+
+	return func(spec string) (bool, error) {
+		domain, feat, ok := strings.Cut(spec, "/")
+		if !ok || domain == "" || feat == "" || domain == "." || domain == ".." || strings.ContainsAny(domain, "/\\") {
+			return false, fmt.Errorf("invalid feature flag specifier %q", spec)
+		}
+		if _, loaded := unified[domain]; !loaded {
+			m, err := readMap("/System/Library/FeatureFlags/Unified/Domain/" + domain + ".plist")
+			if err != nil {
+				return false, err
 			}
-			domains[domain] = d
-			if v, has := d[feat]; has {
-				return v
+			unified[domain] = m
+		}
+		if _, loaded := domains[domain]; !loaded {
+			m, err := readMap("/System/Library/FeatureFlags/Domain/" + domain + ".plist")
+			if err != nil {
+				return false, err
 			}
+			domains[domain] = m
 		}
 		if !globalLoaded {
+			m, err := readMap("/System/Library/FeatureFlags/Global.plist")
+			if err != nil {
+				return false, err
+			}
+			global = m
 			globalLoaded = true
-			global = map[string]map[string]bool{}
-			if f, err := image.Open(rangefs.FileSystem, "/System/Library/FeatureFlags/Global.plist"); err == nil && f != nil {
-				if data, err := f.ReadAll(); err == nil {
-					var m map[string]any
-					if _, err := plist.Unmarshal(data, &m); err == nil {
-						for dom, v := range m {
-							if dm, ok := v.(map[string]any); ok {
-								global[dom] = parseDomain(dm)
-							}
-						}
-					}
-				}
+		}
+		var entry any
+		if um := unified[domain]; um != nil && um[feat] != nil {
+			entry = um[feat]
+		}
+		if dm := domains[domain]; dm != nil && dm[feat] != nil {
+			entry = dm[feat]
+		}
+		if global != nil {
+			if gm, ok := global[domain].(map[string]any); ok && gm[feat] != nil {
+				entry = gm[feat]
 			}
 		}
-		return global[domain][feat]
+		return evalFeatureFlagEntry(spec, entry, disclosed)
 	}
 }
 
@@ -755,11 +922,14 @@ func featureFlags(image *rangefs.Image) func(string) bool {
 func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string) func(string, bool) (*Guest, error) {
 	var daemons, agents map[string]*launchdJob
 	users := map[string]Owner{}
-	enabled := featureFlags(image)
-	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) {
-		job := parseLaunchdJob(raw, agent, enabled)
+	penv := plistEnv{flag: featureFlags(image), variant: customerVariant}
+	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) error {
+		job, err := parseLaunchdJob(raw, agent, penv)
+		if err != nil {
+			return err
+		}
 		if job == nil {
-			return
+			return nil
 		}
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
@@ -769,6 +939,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 				jobs[service] = job
 			}
 		}
+		return nil
 	}
 	read := func(dir string, agent bool) (map[string]*launchdJob, error) {
 		jobs := map[string]*launchdJob{}
@@ -787,9 +958,11 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			}
 			var raw map[string]any
 			if _, err := plist.Unmarshal(data, &raw); err != nil {
-				continue
+				return nil, fmt.Errorf("parsing %s/%s: %w", dir, name, err)
 			}
-			addJob(jobs, raw, agent)
+			if err := addJob(jobs, raw, agent); err != nil {
+				return nil, fmt.Errorf("%s/%s: %w", dir, name, err)
+			}
 		}
 		return jobs, nil
 	}
@@ -804,13 +977,16 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		var root map[string]any
 		if _, err := plist.Unmarshal(data, &root); err != nil {
-			return nil, nil, false, nil
+			return nil, nil, false, fmt.Errorf("parsing /System/Library/xpc/launchd.plist: %w", err)
 		}
 		ld, ok := root["LaunchDaemons"].(map[string]any)
 		if !ok {
-			return nil, nil, false, nil
+			return nil, nil, false, fmt.Errorf("/System/Library/xpc/launchd.plist missing LaunchDaemons dictionary")
 		}
-		d, a := parseLaunchdBundle(ld, enabled)
+		d, a, err := parseLaunchdBundle(ld, penv)
+		if err != nil {
+			return nil, nil, false, err
+		}
 		return d, a, true, nil
 	}
 	return func(service string, system bool) (*Guest, error) {

@@ -57,24 +57,16 @@ func migThreadPolicy(p *Process, body []byte) migReply {
 }
 
 // migThreadSetPolicy is thread_set_policy(thread, pset, policy, base, limit) (Mach routine 3624,
-// obsolete predecessor of thread_policy_set). As measured on macOS 27.2.1 and in XNU
-// osfmk/kern/thread_policy.c, passing MACH_PORT_NULL or an unprivileged processor_set_name_t
-// port (such as the one returned by processor_set_default, routine 213) returns
-// KERN_INVALID_ARGUMENT; any other processor set port stops as unimplemented.
+// obsolete predecessor of thread_policy_set). In XNU (osfmk/kern/ipc_host.c:326-336),
+// convert_port_to_pset returns NULL for every port that is not a privileged processor_set_t control
+// port (IKOT_PROCESSOR_SET), causing thread_set_policy to return KERN_INVALID_ARGUMENT (measured
+// on macOS 27.2.1 for MACH_PORT_NULL, processor_set_name_t, host, task, and MACH_PORT_DEAD). Since
+// ipswrun never issues processor-set control ports, any well-formed call returns KERN_INVALID_ARGUMENT.
 func migThreadSetPolicy(p *Process, body []byte) migReply {
-	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 || body[28+10] != copySend {
+	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 {
 		return migReply{none: true}
 	}
-	psetName := le.Uint32(body[28:])
-	if psetName == 0 {
-		return migCode(kernInvalidArg)
-	}
-	if r := p.names[psetName]; r != nil {
-		if k, ok := r.port.object.(kernelPort); ok && k.kind == kindPsetName {
-			return migCode(kernInvalidArg)
-		}
-	}
-	return migReply{none: true}
+	return migCode(kernInvalidArg)
 }
 
 // priority is the priority a thread is set to: 31 and how much it said it matters.

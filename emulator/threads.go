@@ -49,18 +49,26 @@ const (
 
 var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file"}
 
+// excAction is one Mach exception port handler registered on a thread.
+type excAction struct {
+	port     *port
+	behavior uint32
+	flavor   uint32
+}
+
 // thread is one guest thread. Its registers are in ctx whenever it is not the one running.
 type thread struct {
 	id int
 	// What it has had of the CPU, as the user and in the kernel: its part of the process's usage.
 	user, system time.Duration
-	port         uint32 // what mach_thread_self names it
-	name         string // what it named itself (see procctl.go)
-	importance   int32  // how much it said it matters beside the task's other threads (see threadpolicy.go)
-	sigwait      uint32 // the signals it waits to be handed, in sigwait
-	sigwaitOut   uint64 // and where the one it is handed is to be written
-	fixed        bool   // it said it does not share time
-	darwinBG     bool   // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
+	port         uint32            // what mach_thread_self names it
+	name         string            // what it named itself (see procctl.go)
+	importance   int32             // how much it said it matters beside the task's other threads (see threadpolicy.go)
+	sigwait      uint32            // the signals it waits to be handed, in sigwait
+	sigwaitOut   uint64            // and where the one it is handed is to be written
+	fixed        bool              // it said it does not share time
+	darwinBG     bool              // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
+	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
 	self         *port  // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
 	pc           uint64
@@ -372,9 +380,19 @@ func (p *Process) adopt(t *thread, pthread uint64) {
 	p.write(t.tsd+p.portOffset, le32(t.port))
 }
 
+func (t *thread) releaseExcPorts() {
+	for k, a := range t.excPorts {
+		if a.port != nil {
+			release(a.port)
+		}
+		delete(t.excPorts, k)
+	}
+}
+
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now
 	p.uc.freeContext(t.ctx)
 	t.ctx = 0

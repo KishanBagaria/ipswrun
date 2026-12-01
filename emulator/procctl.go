@@ -231,7 +231,7 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	case (command == 9 || command == 10) && may:
 		// MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or
 		// unregisters the current task as a privileged listener for low-memory pressure
-		// notifications (XNU bsd/kern/kern_memorystatus.c). Memory is never short here.
+		// notifications (from XNU bsd/kern/kern_memorystatus.c, not measured). Memory is never short here.
 		if a[4] > 65536 {
 			return -eINVAL
 		}
@@ -376,13 +376,20 @@ func (m *Machine) mark(id hostFile, class string) {
 }
 
 // sysProcessPolicy implements process_policy(scope, action, policy, subtype, attrp, target_pid,
-// target_threadid) (syscall 323). Currently handles PROC_POLICY_SCOPE_PROCESS (1),
-// PROC_POLICY_ACTION_SET (10), PROC_POLICY_RESOURCE_USAGE (4), PROC_POLICY_RUSAGE_CPU (3)
-// (proc_set_cpumon_params), as in XNU bsd/kern/process_policy.c and measured on macOS 27.2.1:
-// validates target pid (EPERM for launchd or another user's process, ESRCH if absent), reads the
-// 24-byte proc_policy_cpuusage_attr_t (EFAULT if NULL), accepts ppattr_cpu_attr 0 (NONE), 1
-// (THROTTLE) and 5 (NOTIFY_EXC), returns ENOTSUP for 2..4 (SUSPEND/TERMINATE/NOTIFY_KQ), and
-// EINVAL for other action values. Any other scope/action/policy/subtype stops as unimplemented.
+// target_threadid) (syscall 323). Handles PROC_POLICY_SCOPE_PROCESS (1), PROC_POLICY_ACTION_SET
+// (10), PROC_POLICY_RESOURCE_USAGE (4), PROC_POLICY_RUSAGE_CPU (3) (proc_set_cpumon_params), as in
+// XNU bsd/kern/process_policy.c:135-161,326-342 and osfmk/kern/task_policy.c:2617-2654, measured on
+// macOS 27.2.1:
+//   - On macOS, a non-root caller targeting any other process returns EPERM (even same-uid); on
+//     iOS, uid/ruid matching is permitted. Missing pid returns ESRCH; launchd as root stops.
+//   - Reads the 24-byte proc_policy_cpuusage_attr_t (EFAULT if NULL), truncating ppattr_cpu_attr
+//     to uint16 and clamping percentage to uint8.
+//   - NONE(0)/THROTTLE(1)/NOTIFY_EXC(5) return ENOTSUP when deadline != 0, else 0;
+//     SUSPEND(2)/TERMINATE(3)/NOTIFY_KQ(4) return ENOTSUP when percentage != 0, else 0;
+//     other uint16 attributes return EINVAL.
+//
+// CPU throttling/monitoring is not enforced here (limits.md). Any other scope/action/policy/subtype
+// stops as unimplemented.
 func sysProcessPolicy(p *Process, a []uint64) int64 {
 	const (
 		scopeProcess        = 1
@@ -401,7 +408,12 @@ func sysProcessPolicy(p *Process, a []uint64) int64 {
 		if about == nil && pid != launchdPID {
 			return -eSRCH
 		}
-		if p.uid != 0 && (about == nil || about.uid != p.uid) {
+		if p.cache.Platform.Embedded() {
+			o := p.ids()
+			if p.uid != 0 && o.ruid != 0 && (about == nil || (about.uid != p.uid && about.uid != o.ruid)) {
+				return -ePERM
+			}
+		} else if p.uid != 0 {
 			return -ePERM
 		}
 		if about == nil {
@@ -413,11 +425,20 @@ func sysProcessPolicy(p *Process, a []uint64) int64 {
 		return -eFAULT
 	}
 	raw := p.read(a[4], 24)
-	switch le.Uint32(raw[0:4]) {
-	case 0, 1, 5: // PROC_POLICY_RSRCACT_NONE, THROTTLE, NOTIFY_EXC
+	attr := uint16(le.Uint32(raw[0:4]))
+	pct := uint8(min(le.Uint32(raw[4:8]), 255))
+	deadline := le.Uint64(raw[16:24])
+	switch attr {
+	case 0, 1, 5: // NONE, THROTTLE, NOTIFY_EXC
+		if deadline != 0 {
+			return -eNOTSUP
+		}
 		return 0
 	case 2, 3, 4: // SUSPEND, TERMINATE, NOTIFY_KQ
-		return -eNOTSUP
+		if pct != 0 {
+			return -eNOTSUP
+		}
+		return 0
 	default:
 		return -eINVAL
 	}

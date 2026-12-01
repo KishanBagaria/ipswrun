@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -66,7 +67,7 @@ func init() {
 		"psynch_rw_rdlock": {5, sysPsynchRWRdlock}, "psynch_rw_wrlock": {5, sysPsynchRWWrlock}, "psynch_rw_unlock": {5, sysPsynchRWUnlock}, "bsdthread_ctl": {4, sysBsdthreadCtl}, "workq_open": {0, constant(0)},
 		"workq_kernreturn": {4, sysWorkqKernreturn}, "kdebug_trace64": {0, constant(0)}, "kdebug_trace": {0, constant(0)},
 		"kdebug_trace_string": {0, constant(0)}, "kdebug_typefilter": {2, sysKdebugTypefilter}, "getentropy": {2, sysGetentropy},
-		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {4, sysCsops}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
+		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
@@ -835,17 +836,40 @@ func sysGetentropy(p *Process, a []uint64) int64 {
 // process, which is how a daemon decides what a client may ask of it. Nothing here checks a
 // signature. What it says is taken at its word, as of code the kernel has found valid.
 func sysCsops(p *Process, a []uint64) int64 {
+	return sysCsopsWithToken(p, a, 0)
+}
+
+func sysCsopsAuditToken(p *Process, a []uint64) int64 {
+	return sysCsopsWithToken(p, a, a[4])
+}
+
+func sysCsopsWithToken(p *Process, a []uint64, tokenAddr uint64) int64 {
+	const csValid = 0x00000001
 	op, addr, size := a[1], a[2], a[3]
 	p.note("  csops pid %d op %d size %d", a[0], op, size)
+	pid := uint32(a[0])
+	forSelf := pid == 0 || pid == p.pid
+	// Restricted csops (including CS_OPS_SET_STATUS) check non-root non-self permission before
+	// looking up pid, returning EPERM even for a nonexistent pid (XNU kern_proc.c:3576, measured).
+	if op == csOpsSetStatus && !forSelf && p.uid != 0 {
+		return -ePERM
+	}
 	about := p
-	if a[0] != 0 {
-		if uint32(a[0]) == launchdPID && op == csOpsSetStatus && p.uid != 0 {
-			return -ePERM
+	if !forSelf {
+		if pid == launchdPID && op == csOpsSetStatus {
+			p.unimplemented("csops CS_OPS_SET_STATUS of launchd as root", a)
+			return -eNOSYS
 		}
-		about = p.m.process(uint32(a[0]))
+		about = p.m.process(pid)
 	}
 	if about == nil {
 		return -eSRCH
+	}
+	if tokenAddr != 0 {
+		tok := p.read(tokenAddr, 32)
+		if le.Uint32(tok[20:24]) != about.pid || le.Uint32(tok[28:32]) != about.version {
+			return -eSRCH
+		}
 	}
 	// blob is how a string or a property list is returned: under a header of a magic number and
 	// the whole length, both big-endian. A caller with too little room gets the length under a
@@ -887,16 +911,21 @@ func sysCsops(p *Process, a []uint64) int64 {
 		}
 		p.write(addr, le64(about.textOff))
 		return 0
-	case csOpsSetStatus: // CS_OPS_SET_STATUS (9): ORs settable sticky flags into process csflags (measured across all 32 bits on macOS 27.2.1)
+	case csOpsSetStatus: // CS_OPS_SET_STATUS (9): ORs settable sticky flags into process csflags (XNU kern_proc.c, measured across all 32 bits on macOS 27.2.1)
 		const settableCSFlags = 0x00703b00 // CS_HARD|CS_KILL|CS_RESTRICT|CS_ENFORCEMENT|CS_REQUIRE_LV|CS_EXEC_SET_HARD|CS_EXEC_SET_KILL|CS_EXEC_SET_ENFORCEMENT
-		if about != p && p.uid != 0 {
-			return -ePERM
-		}
 		if size < 4 {
 			return -eRANGE
 		}
 		if addr == 0 {
 			return -eFAULT
+		}
+		flags, ok := about.signatureStatus()
+		if !ok {
+			p.unimplemented("csops CS_OPS_SET_STATUS of a signature of a kind that was not measured", a)
+			return -eINVAL
+		}
+		if flags&csValid == 0 {
+			return -eINVAL
 		}
 		about.extraCSFlags |= p.u32(addr) & settableCSFlags
 		return 0
@@ -1093,7 +1122,8 @@ const (
 )
 
 // darwinPriorityTarget resolves the target process for PRIO_DARWIN_PROCESS (which == 4),
-// returning (process, errno). Matches XNU bsd/kern/kern_resource.c and macOS 27.2.1 measurements.
+// returning (process, errno). Matches XNU bsd/kern/kern_resource.c:1199-1235 (including ruid
+// exemptions) and macOS 27.2.1 measurements.
 func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64) {
 	if who == 0 || uint32(who) == p.pid {
 		return p, 0
@@ -1102,7 +1132,8 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 	if about == nil && uint32(who) != launchdPID {
 		return nil, -eSRCH
 	}
-	if p.uid != 0 && (about == nil || about.uid != p.uid) {
+	o := p.ids()
+	if p.uid != 0 && o.ruid != 0 && (about == nil || (about.uid != p.uid && about.uid != o.ruid)) {
 		return nil, -ePERM
 	}
 	if about == nil {
@@ -1114,8 +1145,9 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 
 // Priorities are a process's nice value, by PRIO_PROCESS, PRIO_PGRP or PRIO_USER of its own pid,
 // group (its pid) or user, plus Darwin's PRIO_DARWIN_THREAD (3) and PRIO_DARWIN_PROCESS (4)
-// background flags (PRIO_DARWIN_BG = 0x1000) as measured on macOS 27.2.1. A user may raise its
-// nice value but not lower it again. Other Darwin kinds (> 4) stop.
+// background flags (PRIO_DARWIN_BG = 0x1000, PRIO_DARWIN_NONUI = 0x1001 ignored on PROCESS)
+// as in XNU bsd/kern/kern_resource.c and measured on macOS 27.2.1. A user may raise its nice
+// value but not lower it again. Other Darwin kinds (> 4) stop.
 func (p *Process) priorityOf(a []uint64) int64 {
 	which, who := a[0], a[1]
 	switch {
@@ -1143,7 +1175,15 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			return errno
 		}
-		if about.darwinBG {
+		// XNU kern_resource.c:1206-1208 reads TASK_POLICY_INTERNAL (if self) or
+		// TASK_POLICY_EXTERNAL (if target != self) from current_task() (measured on macOS 27.2.1).
+		if about == p {
+			if p.darwinBG {
+				return 1
+			}
+			return 0
+		}
+		if p.darwinBGExt {
 			return 1
 		}
 		return 0
@@ -1159,6 +1199,7 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 }
 
 func sysSetpriority(p *Process, a []uint64) int64 {
+	const prioDarwinNonUI = 0x1001
 	switch a[0] {
 	case prioDarwinThread:
 		if a[1] != 0 {
@@ -1171,7 +1212,15 @@ func sysSetpriority(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			return errno
 		}
-		about.darwinBG = int32(a[2]) == prioDarwinBG
+		if int32(a[2]) == prioDarwinNonUI {
+			return 0 // ignored for compatibility (XNU kern_resource.c:1250-1252, measured on macOS 27.2.1)
+		}
+		enable := int32(a[2]) == prioDarwinBG
+		if about == p {
+			about.darwinBG = enable
+		} else {
+			about.darwinBGExt = enable
+		}
 		return 0
 	}
 	// Of another process that is there: one that is not the caller's own is not its to set
@@ -1326,19 +1375,17 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		p.write(p.u64(a[2]), le64(0))
 		p.write(p.u64(a[2]+8), le64(0))
 		return 0
-	case "Quarantine 87": // _qtn_proc_apply_to_pid / _self: record identifier and flags when applied to self
-		if a[2] != 0 {
-			w := p.read(a[2], 72)
-			pid := uint32(le.Uint64(w[0:8]))
-			if pid == 0 || pid == p.pid {
-				if idPtr := le.Uint64(w[8:16]); idPtr != 0 {
-					p.qtnID = p.cstr(idPtr)
-				} else {
-					p.qtnID = ""
-				}
-				p.qtnFlags = uint32(le.Uint64(w[64:72]))
-			}
+	case "Quarantine 87": // _qtn_proc_apply_to_self: always applies to calling process (measured on macOS 27.2.1; raw identifier capped at 256 bytes)
+		if a[2] == 0 {
+			return -eFAULT
 		}
+		w := p.read(a[2], 72)
+		if idPtr := le.Uint64(w[8:16]); idPtr != 0 {
+			p.qtnID = p.readCBytes(idPtr, 256)
+		} else {
+			p.qtnID = nil
+		}
+		p.qtnFlags = le.Uint64(w[64:72])
 		return 0
 	case "Quarantine 84":
 		return p.quarantineSelf(a)
@@ -1405,11 +1452,27 @@ func (p *Process) quarantineOf(a []uint64, byPath bool) int64 {
 	return 0
 }
 
+// readCBytes reads a NUL-terminated raw byte slice up to maxLen bytes from guest memory without
+// UTF-8 decoding or replacement.
+func (p *Process) readCBytes(addr uint64, maxLen int) []byte {
+	var out []byte
+	for len(out) < maxLen {
+		chunk := min(64, maxLen-len(out))
+		b := p.read(addr+uint64(len(out)), uint64(chunk))
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			return append(out, b[:i]...)
+		}
+		out = append(out, b...)
+	}
+	return out
+}
+
 // quarantineSelf is Quarantine 84 (_qtn_proc_init_with_self): {out idLen, idBuf, out dataLen,
 // dataBuf, out trackLen, trackBuf, out flags, ?}. As measured on macOS 27.2.1: all three output
 // buffer pointers (idBuf, dataBuf, trackBuf) must be non-null (otherwise EINVAL); the length and
 // flags fields are pure outputs, filled from the process's quarantine state (set by Quarantine 87
 // and inherited across fork; empty/zero when unquarantined, with no provenance tracking blob).
+// Unmapped idBuf faults (EFAULT) only when idLen > 0.
 func (p *Process) quarantineSelf(a []uint64) int64 {
 	if a[2] == 0 {
 		return -eFAULT
@@ -1420,12 +1483,12 @@ func (p *Process) quarantineSelf(a []uint64) int64 {
 		return -eINVAL
 	}
 	if len(p.qtnID) > 0 {
-		p.write(idBuf, []byte(p.qtnID))
+		p.write(idBuf, p.qtnID)
 	}
 	le.PutUint64(w[0:8], uint64(len(p.qtnID)))
 	le.PutUint64(w[16:24], 0)
 	le.PutUint64(w[32:40], 0)
-	le.PutUint64(w[48:56], uint64(p.qtnFlags))
+	le.PutUint64(w[48:56], p.qtnFlags)
 	p.write(a[2], w)
 	return 0
 }

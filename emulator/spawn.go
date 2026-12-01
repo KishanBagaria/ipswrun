@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/blacktop/go-macho"
@@ -266,6 +267,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	child.lineage = p.m.descend(p.lineage, child.uuid)
 	child.cwd = cwd // the directory of the thread that started it
 	p.handOn(child, false)
+	child.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	// What a new program keeps of its parent's signals: those it ignores, and those the thread
 	// that started it blocks, unless it is told otherwise.
 	p.keepIgnored(child, sigdefault)
@@ -307,6 +309,9 @@ func (p *Process) inheritFDs(parent *Process, actions []byte, closeAll, forExec 
 		}
 		p.fds[n] = f
 		if forExec && parent.clofork[n] {
+			if p.clofork == nil {
+				p.clofork = map[uint64]bool{}
+			}
 			p.clofork[n] = true
 		}
 		if closeAll || parent.cloexec[n] {
@@ -594,6 +599,31 @@ func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
 	return p.execWith(abs, p.cwd, image, argv, env, nil, false, 0, p.current.sigmask, false, 0, false)
 }
 
+// execInheritedCSFlags translates sticky CS_EXEC_SET_* flags from a parent/prior image into
+// active CS_* flags on the new image, matching XNU bsd/kern/kern_exec.c:1575-1583 and measured
+// on macOS 27.2.1.
+func execInheritedCSFlags(from uint32) uint32 {
+	const (
+		csHard               = 0x00000100
+		csKill               = 0x00000200
+		csEnforcement        = 0x00001000
+		csExecSetHard        = 0x00100000
+		csExecSetKill        = 0x00200000
+		csExecSetEnforcement = 0x00400000
+	)
+	var out uint32
+	if from&csExecSetHard != 0 {
+		out |= csHard
+	}
+	if from&csExecSetKill != 0 {
+		out |= csKill
+	}
+	if from&csExecSetEnforcement != 0 {
+		out |= csEnforcement
+	}
+	return out
+}
+
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
 // image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, and pgroup.
 func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup bool) int64 {
@@ -605,7 +635,6 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	}
 	m.procs = m.procs[:len(m.procs)-1] // where newProcess put it
 	next.pid, next.parent, next.ppid, next.began = p.pid, p.parent, p.ppid, p.began
-	next.lineage = lineage{uuid: next.uuid, unique: p.unique, parentUnique: p.parentUnique, version: m.moveOn(), parentVersion: p.parentVersion} // the same process, of a later version
 	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = cwd, p.usage, p.early, p.pgroup, p.childrenUsed
 	if setPgroup {
 		if ownGroup {
@@ -616,6 +645,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	}
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
+	next.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
 		o.svuid, o.svgid = next.uid, next.gid
 		next.setIDs(next.uid, next.gid, o)
@@ -641,23 +671,32 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		m.discard(next)
 		return -eNOEXEC
 	}
+	// In XNU (kern_exec.c:4485-4496), POSIX_SPAWN_SETEXEC applies POSIX_SPAWN_SETPGROUP via
+	// setpgid() after image activation; for a session leader setpgid fails with EPERM past the
+	// point of no return, killing the process with SIGKILL (measured on macOS 27.2.1).
+	if setPgroup && p.sessionOf() == p.pid {
+		m.discard(next)
+		p.endBySignal(sigKill)
+		return 0
+	}
 	// From here it is the new program's: the descriptors that are to be kept, the children,
 	// the services. The old one's ports end, as a task's do, and its memory with its engine.
+	next.lineage = lineage{uuid: next.uuid, unique: p.unique, parentUnique: p.parentUnique, version: m.moveOn(), parentVersion: p.parentVersion} // the same process, of a later version
 	p.becoming = true
 	p.cpuBecomes(next)
 	p.shmEnds()
 	p.semEnds()
 	if !customFDs {
-		for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
-			p.closeFD(n)
+		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
+			if p.cloexec[n] || p.fds[n].kq != nil {
+				p.closeFD(n)
+			}
 		}
 		next.fds, p.fds = p.fds, map[uint64]*fd{}
 		next.clofork = p.clofork // the marks go with the descriptors (not measured: what F_GETFD says of one after)
 		next.inherits()
 	} else {
-		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
-			p.closeFD(n)
-		}
+		p.releaseForExec(next)
 	}
 	next.policy.role = p.policy.role // the kind of program it said it was goes with it, and not the tiers
 	for _, q := range m.procs {
@@ -684,11 +723,62 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	return 0
 }
 
+// releaseForExec tears down p's descriptor table after POSIX_SPAWN_SETEXEC with custom file
+// actions or CLOEXEC_DEFAULT has committed to next: host files still held by next keep p's fcntl
+// locks, non-host descriptors moved to next drop only the temporary refcount bump without firing
+// close/unlock side effects, and descriptors not kept by next close normally.
+func (p *Process) releaseForExec(next *Process) {
+	keptPtrs := make(map[*fd]bool, len(next.fds))
+	keptHost := map[hostFile]bool{}
+	for _, f := range next.fds {
+		keptPtrs[f] = true
+		if f.kind == hostFD {
+			var st syscall.Stat_t
+			if syscall.Fstat(f.host, &st) == nil {
+				keptHost[hostFileOf(&st)] = true
+			}
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(p.fds)) {
+		f := p.fds[n]
+		switch {
+		case f.kind == hostFD:
+			var st syscall.Stat_t
+			hasStat := syscall.Fstat(f.host, &st) == nil
+			delete(p.fds, n)
+			delete(p.cloexec, n)
+			delete(p.clofork, n)
+			p.vnodeClosed(n)
+			p.fdClosedKevents(n)
+			if hasStat && len(p.m.ranges) != 0 && !keptHost[hostFileOf(&st)] {
+				p.m.unlockOwner(hostFileOf(&st), lockOwner{pid: p.pid})
+			}
+			p.hostClose(f)
+		case keptPtrs[f]:
+			delete(p.fds, n)
+			delete(p.cloexec, n)
+			delete(p.clofork, n)
+			p.vnodeClosed(n)
+			p.fdClosedKevents(n)
+			if f.streams() || f.kind == ttyFD || f.kind == semFD || f.fse != nil || f.fseDevice {
+				f.refs--
+			}
+			if f.shared != nil {
+				f.shared.release()
+			}
+		default:
+			p.closeFD(n)
+		}
+	}
+	p.fds = map[uint64]*fd{}
+}
+
 // handOn gives a process what every process that comes of p has of it, whether a copy (fork), a
 // program p starts (posix_spawn) or the one p becomes (execve): who it is, where its output
-// goes, the mask for the files it makes, its limits, its priority and its I/O policies, as a
-// Mac's kernel was measured to hand them on (tests/kernel/proc/inherit.c). The policies of single
-// threads go with them only to a copy, which has the thread.
+// goes, the mask for the files it makes, its limits, its priority and its I/O policies (measured
+// in tests/kernel/proc/inherit.c; Darwin background flags, quarantine state and sticky csflags
+// from XNU source and macOS 27.2.1 measurements). The policies of single threads go with them
+// only to a copy, which has the thread.
 func (p *Process) handOn(to *Process, threads bool) {
 	to.uid, to.gid, to.stdio, to.session, to.systemSession = p.uid, p.gid, p.stdio, p.sessionOf(), p.systemSession
 	to.others = p.others
@@ -697,8 +787,8 @@ func (p *Process) handOn(to *Process, threads bool) {
 	// now (the source's fork; measured of a copy made before the terminal was taken, and of
 	// one made after it was let go).
 	to.controlt = p.ownTerminal() != nil
-	to.cmask, to.cmaskSet, to.nice, to.darwinBG = p.cmask, p.cmaskSet, p.nice, p.darwinBG
-	to.qtnID, to.qtnFlags = p.qtnID, p.qtnFlags
+	to.cmask, to.cmaskSet, to.nice, to.darwinBG, to.darwinBGExt = p.cmask, p.cmaskSet, p.nice, p.darwinBG, p.darwinBGExt
+	to.qtnID, to.qtnFlags = bytes.Clone(p.qtnID), p.qtnFlags
 	if threads {
 		to.extraCSFlags = p.extraCSFlags
 	}
@@ -930,7 +1020,7 @@ func (p *Process) fork() *Process {
 		child.current.amx = &amxCopy
 	}
 	child.identity, child.entitlements, child.entitlementsDER = p.identity, p.entitlements, p.entitlementsDER
-	child.signed, child.platform, child.signedFlags, child.team, child.cdhash = p.signed, p.platform, p.signedFlags, p.team, p.cdhash
+	child.signed, child.platform, child.signedFlags, child.textOff, child.team, child.cdhash = p.signed, p.platform, p.signedFlags, p.textOff, p.team, p.cdhash
 	child.started, child.argc = p.started, p.argc // a copy has its parent's stack
 	p.handOn(child, true)
 	child.sigactions = p.sigactions

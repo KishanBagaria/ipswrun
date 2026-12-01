@@ -51,7 +51,14 @@ func sysKqueue(p *Process, a []uint64) int64 {
 	if p.full() {
 		return -eMFILE
 	}
-	return int64(p.newFD(&fd{kind: dataFD, kq: &userKqueue{}}))
+	n := p.newFD(&fd{kind: dataFD, kq: &userKqueue{}})
+	// Kqueue descriptors are born close-on-exec and close-on-fork (F_GETFD == 0x3 on macOS 27.2.1).
+	p.cloexec[n] = true
+	if p.clofork == nil {
+		p.clofork = map[uint64]bool{}
+	}
+	p.clofork[n] = true
+	return int64(n)
 }
 
 // keventWait is a kevent that waits: on which kqueue, and where its events go.

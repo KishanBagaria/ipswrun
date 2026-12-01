@@ -321,8 +321,8 @@ type Process struct {
 	extraCSFlags     uint32 // sticky flags set via csops CS_OPS_SET_STATUS
 	textOff          uint64 // byte offset of the active Mach-O slice within a fat executable (CS_OPS_PIDOFFSET)
 	team, cdhash     string
-	qtnID            string // quarantine identifier set via Quarantine 87, read by Quarantine 84
-	qtnFlags         uint32 // quarantine flags set via Quarantine 87, read by Quarantine 84
+	qtnID            []byte // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
+	qtnFlags         uint64 // quarantine flags set via Quarantine 87, read by Quarantine 84
 	system           func(path string) (SystemFile, error)
 	os               map[string]string
 	trace            bool
@@ -387,7 +387,8 @@ type Process struct {
 	cmask       uint32               // umask, once changed (cmaskSet)
 	cmaskSet    bool
 	nice        int64                // setpriority's, of the process
-	darwinBG    bool                 // setpriority(PRIO_DARWIN_PROCESS, ..., PRIO_DARWIN_BG)
+	darwinBG    bool                 // setpriority(PRIO_DARWIN_PROCESS, 0/self, PRIO_DARWIN_BG) (TASK_POLICY_INTERNAL)
+	darwinBGExt bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
 	iopolicies  map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread    uint64
@@ -559,7 +560,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
 		fds:      map[uint64]*fd{0: {kind: stdioFD, host: 0}, 1: {kind: stdioFD, host: 1}, 2: {kind: stdioFD, host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
-	p.ppid, p.stdio, p.cloexec, p.began = launchdPID, p, map[uint64]bool{}, m.clock.now()
+	p.ppid, p.stdio, p.cloexec, p.clofork, p.began = launchdPID, p, map[uint64]bool{}, map[uint64]bool{}, m.clock.now()
 	cacheName := cfg.Cache.Name
 	if cacheName == "" {
 		cacheName = CacheName

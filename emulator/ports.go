@@ -399,6 +399,9 @@ func (p *Process) portGone(q *port) {
 // reap ends every right of a process that has exited: its ports die, and the ports it could
 // send to lose those senders.
 func (p *Process) reap() {
+	for _, t := range p.threads {
+		t.releaseExcPorts()
+	}
 	for _, name := range slices.Sorted(maps.Keys(p.names)) {
 		r := p.names[name]
 		if r == nil {

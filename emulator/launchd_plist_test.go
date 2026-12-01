@@ -2,21 +2,101 @@ package emulator
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
+func TestFeatureFlagsFrom(t *testing.T) {
+	files := map[string]map[string]any{
+		"/System/Library/FeatureFlags/GlobalDisclosures.plist": {
+			"uuid-disclosed":   map[string]any{"Disclosed": true},
+			"uuid-undisclosed": map[string]any{"Disclosed": false},
+		},
+		"/System/Library/FeatureFlags/Unified/Domain/App.plist": {
+			"UnifiedOnly":  map[string]any{"Enabled": true},
+			"Overridden":   map[string]any{"DevelopmentPhase": "UnderDevelopment"},
+			"GlobalWinner": map[string]any{"Enabled": false},
+		},
+		"/System/Library/FeatureFlags/Domain/App.plist": {
+			"FeatureCompleteFlag": map[string]any{"DevelopmentPhase": "FeatureComplete"},
+			"UnderDevFlag":        map[string]any{"DevelopmentPhase": "UnderDevelopment"},
+			"EnabledTrue":         map[string]any{"Enabled": true},
+			"EnabledFalse":        map[string]any{"Enabled": false},
+			"EnabledOverridesDev": map[string]any{"Enabled": false, "DevelopmentPhase": "FeatureComplete"},
+			"Overridden":          map[string]any{"DevelopmentPhase": "FeatureComplete"},
+			"DisclosedOn":         map[string]any{"DevelopmentPhase": "FeatureComplete", "DisclosureRequired": "uuid-disclosed"},
+			"DisclosedOff":        map[string]any{"DevelopmentPhase": "FeatureComplete", "DisclosureRequired": "uuid-undisclosed"},
+			"DisclosureMissing":   map[string]any{"DevelopmentPhase": "FeatureComplete", "DisclosureRequired": "uuid-absent"},
+			"GlobalWinner":        map[string]any{"Enabled": false},
+			"BadPhase":            map[string]any{"DevelopmentPhase": "FuturePhase"},
+			"BadShape":            map[string]any{"OtherKey": 1},
+		},
+		"/System/Library/FeatureFlags/Global.plist": {
+			"App": map[string]any{
+				"GlobalWinner": map[string]any{"Enabled": true},
+				"GlobalOnly":   map[string]any{"Enabled": true},
+			},
+		},
+	}
+	eval := featureFlagsFrom(func(path string) (map[string]any, error) {
+		return files[path], nil
+	})
+
+	for _, tc := range []struct {
+		spec string
+		want bool
+	}{
+		{"App/FeatureCompleteFlag", true},
+		{"App/UnderDevFlag", false},
+		{"App/EnabledTrue", true},
+		{"App/EnabledFalse", false},
+		{"App/EnabledOverridesDev", false},
+		{"App/UnifiedOnly", true},
+		{"App/Overridden", true},
+		{"App/GlobalWinner", true},
+		{"App/GlobalOnly", true},
+		{"App/DisclosedOn", true},
+		{"App/DisclosedOff", false},
+		{"App/DisclosureMissing", false},
+		{"App/AbsentFlag", false},
+		{"MissingDomain/AnyFlag", false},
+	} {
+		got, err := eval(tc.spec)
+		if err != nil {
+			t.Errorf("featureFlags(%q) unexpected error: %v", tc.spec, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("featureFlags(%q) = %v, want %v", tc.spec, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"App/BadPhase", "App/BadShape", "../Secret/Flag", "NoSlash", "/NoDom", "NoFeat/"} {
+		if _, err := eval(bad); err == nil {
+			t.Errorf("featureFlags(%q) succeeded, want error", bad)
+		}
+	}
+}
+
 func TestResolvePlistAndParseLaunchdJob(t *testing.T) {
 	flags := map[string]bool{
-		"Security/SeparateUserKeychain":  false,
-		"UserManagement/SystemSessionD2": false,
-		"Demo/EnableService":             true,
+		"Security/SeparateUserKeychain":                false,
+		"UserManagement/SystemSessionD2":               false,
+		"Demo/EnableService":                           true,
+		"GenerativeLearningPlatform/PlatformDaemons":   false,
+		"GenerativeLearningPlatform/ObservationIndexing": true,
+		"GenerativeLearningPlatform/MailIndexing":      true,
 	}
-	enabled := func(spec string) bool { return flags[spec] }
+	penv := plistEnv{
+		flag:    func(spec string) (bool, error) { return flags[spec], nil },
+		variant: customerVariant,
+	}
 
-	// Modeled after iOS 27.2.1 com.apple.securityd.plist and com.apple.mobilegestalt.xpc.plist.
+	// Modeled after iOS 27.2.1 com.apple.securityd.plist, macOS com.apple.remotecompositorclientd.plist
+	// (#IfVariant), and macOS com.apple.hybridsearchd.plist (3-level nested conditionals).
 	raw := map[string]any{
-		"Label":            "com.apple.securityd",
-		"ProgramArguments": []any{"/usr/libexec/securityd"},
+		"Label":              "com.apple.securityd",
+		"ProgramArguments":   []any{"/usr/libexec/securityd"},
 		"EnableTransactions": true,
 		"UserName": map[string]any{
 			"#IfFeatureFlagDisabled": "Security/SeparateUserKeychain",
@@ -28,9 +108,17 @@ func TestResolvePlistAndParseLaunchdJob(t *testing.T) {
 			"#Then":                 "System",
 		},
 		"Disabled": map[string]any{
-			"#IfFeatureFlagDisabled": "Demo/EnableService",
-			"#Then":                  true,
-			"#Else":                  false,
+			"#IfFeatureFlagDisabled": "GenerativeLearningPlatform/PlatformDaemons",
+			"#Then": map[string]any{
+				"#IfFeatureFlagDisabled": "GenerativeLearningPlatform/ObservationIndexing",
+				"#Then": map[string]any{
+					"#IfFeatureFlagDisabled": "GenerativeLearningPlatform/MailIndexing",
+					"#Then":                  true,
+					"#Else":                  false,
+				},
+				"#Else": false,
+			},
+			"#Else": false,
 		},
 		"MachServices": map[string]any{
 			"com.apple.securityd": true,
@@ -44,32 +132,27 @@ func TestResolvePlistAndParseLaunchdJob(t *testing.T) {
 			},
 		},
 		"EnvironmentVariables": map[string]any{
-			"FOO": "bar",
-			"COND": map[string]any{
-				"#IfFeatureFlagEnabled": "Demo/EnableService",
-				"#Then":                 "yes",
-			},
+			"#IfVariant": "HasInternalContent",
+			"#Then":      map[string]any{"OBJC_DEBUG_DUPLICATE_CLASSES": "FATAL"},
 		},
 	}
 
-	job := parseLaunchdJob(raw, false, enabled)
+	job, err := parseLaunchdJob(raw, false, penv)
+	if err != nil {
+		t.Fatalf("parseLaunchdJob unexpected error: %v", err)
+	}
 	if job == nil {
 		t.Fatal("parseLaunchdJob returned nil")
 	}
-	if job.Label != "com.apple.securityd" {
-		t.Errorf("Label = %q", job.Label)
-	}
-	if job.UserName != "_securityd" {
-		t.Errorf("UserName = %q, want _securityd", job.UserName)
-	}
-	if job.LimitLoadToSessionType != nil {
-		t.Errorf("LimitLoadToSessionType = %v, want nil", job.LimitLoadToSessionType)
+	if job.Label != "com.apple.securityd" || job.UserName != "_securityd" || job.LimitLoadToSessionType != nil {
+		t.Errorf("unexpected job fields: %+v", job)
 	}
 	if !slices.Equal(job.ProgramArguments, []string{"/usr/libexec/securityd"}) {
 		t.Errorf("ProgramArguments = %v", job.ProgramArguments)
 	}
-	if job.EnvironmentVariables["FOO"] != "bar" || job.EnvironmentVariables["COND"] != "yes" {
-		t.Errorf("EnvironmentVariables = %v", job.EnvironmentVariables)
+	// #IfVariant=HasInternalContent must resolve to nil and NOT leak into EnvironmentVariables.
+	if len(job.EnvironmentVariables) != 0 {
+		t.Errorf("EnvironmentVariables = %v, want empty", job.EnvironmentVariables)
 	}
 	if _, ok := job.MachServices["com.apple.securityd"]; !ok {
 		t.Errorf("missing com.apple.securityd in MachServices")
@@ -81,32 +164,55 @@ func TestResolvePlistAndParseLaunchdJob(t *testing.T) {
 		t.Errorf("com.apple.securityd.off should be omitted when feature flag is off")
 	}
 
-	// Flip flags: UserName takes #Else ("mobile"), LimitLoadToSessionType takes "System", Disabled becomes true -> nil.
-	flags["Security/SeparateUserKeychain"] = true
-	flags["UserManagement/SystemSessionD2"] = true
-	job2 := parseLaunchdJob(raw, false, enabled)
-	if job2 == nil {
-		t.Fatal("parseLaunchdJob returned nil with flipped user/session flags")
-	}
-	if job2.UserName != "mobile" {
-		t.Errorf("UserName = %q, want mobile", job2.UserName)
-	}
-	if !isSystemSession(job2.LimitLoadToSessionType) {
-		t.Errorf("LimitLoadToSessionType = %v, want System", job2.LimitLoadToSessionType)
+	// Flip 3-level nested flags all false -> Disabled becomes true -> nil.
+	flags["GenerativeLearningPlatform/ObservationIndexing"] = false
+	flags["GenerativeLearningPlatform/MailIndexing"] = false
+	if job3, err := parseLaunchdJob(raw, false, penv); err != nil || job3 != nil {
+		t.Errorf("3-level nested disabled: job=%+v err=%v, want nil, nil", job3, err)
 	}
 
-	flags["Demo/EnableService"] = false
-	if job3 := parseLaunchdJob(raw, false, enabled); job3 != nil {
-		t.Errorf("expected nil for conditionally disabled job, got %+v", job3)
+	// Error cases: unknown #IfVariant, unknown # key, mixed ordinary + # keys, non-string condition.
+	for _, bad := range []struct {
+		name string
+		raw  map[string]any
+		sub  string
+	}{
+		{"unknown variant", map[string]any{"Env": map[string]any{"#IfVariant": "InternalOnly", "#Then": "x"}}, "InternalOnly"},
+		{"unknown hash key", map[string]any{"Env": map[string]any{"#IfPlatform": "macOS", "#Then": "x"}}, "#IfPlatform"},
+		{"mixed keys", map[string]any{"Env": map[string]any{"#IfVariant": "HasInternalContent", "#Then": "x", "ORDINARY": "y"}}, "ORDINARY"},
+		{"non-string cond", map[string]any{"Env": map[string]any{"#IfFeatureFlagEnabled": 42, "#Then": "x"}}, "non-string"},
+	} {
+		if _, err := parseLaunchdJob(bad.raw, false, penv); err == nil || !strings.Contains(err.Error(), bad.sub) {
+			t.Errorf("%s: err = %v, want error containing %q", bad.name, err, bad.sub)
+		}
 	}
 }
 
 func TestParseLaunchdBundle(t *testing.T) {
+	penv := plistEnv{
+		flag:    func(string) (bool, error) { return false, nil },
+		variant: customerVariant,
+	}
 	ld := map[string]any{
 		"/System/Library/LaunchDaemons/com.apple.d.plist": map[string]any{
 			"Label":        "com.apple.d",
 			"Program":      "/usr/libexec/d",
-			"MachServices": map[string]any{"com.apple.d": true, "com.apple.disabled": false},
+			"MachServices": map[string]any{"com.apple.d": true, "com.apple.disabled": false, "com.apple.shared": true},
+		},
+		"/System/Library/LaunchDaemons/com.apple.z.plist": map[string]any{
+			"Label":        "com.apple.z",
+			"Program":      "/usr/libexec/z",
+			"MachServices": map[string]any{"com.apple.shared": true},
+		},
+		"/System/Cryptexes/App/System/Library/LaunchDaemons/com.apple.cd.plist": map[string]any{
+			"Label":        "com.apple.cd",
+			"Program":      "/usr/libexec/cd",
+			"MachServices": map[string]any{"com.apple.cd": true},
+		},
+		"/Library/LaunchDaemons/com.apple.libd.plist": map[string]any{
+			"Label":        "com.apple.libd",
+			"Program":      "/usr/libexec/libd",
+			"MachServices": map[string]any{"com.apple.libd": true},
 		},
 		"/System/Library/LaunchAgents/com.apple.a.plist": map[string]any{
 			"Label":        "com.apple.a",
@@ -123,21 +229,45 @@ func TestParseLaunchdBundle(t *testing.T) {
 			"Program":      "/usr/libexec/angel",
 			"MachServices": map[string]any{"com.apple.angel": true},
 		},
+		"/System/Library/NanoLaunchDaemons/com.apple.nano.plist": map[string]any{
+			"Label":        "com.apple.nano",
+			"Program":      "/usr/libexec/nano",
+			"MachServices": map[string]any{"com.apple.nano": true},
+		},
 	}
-	daemons, agents := parseLaunchdBundle(ld, func(string) bool { return false })
-	if daemons["com.apple.d"] == nil || daemons["com.apple.d"].agent {
-		t.Errorf("expected daemon com.apple.d (agent=false), got %+v", daemons["com.apple.d"])
+	daemons, agents, err := parseLaunchdBundle(ld, penv)
+	if err != nil {
+		t.Fatalf("parseLaunchdBundle unexpected error: %v", err)
+	}
+	for _, svc := range []string{"com.apple.d", "com.apple.cd", "com.apple.libd"} {
+		if daemons[svc] == nil || daemons[svc].agent {
+			t.Errorf("expected daemon %s (agent=false), got %+v", svc, daemons[svc])
+		}
+	}
+	// First sorted key wins for duplicate service providers.
+	if daemons["com.apple.shared"] == nil || daemons["com.apple.shared"].Label != "com.apple.d" {
+		t.Errorf("com.apple.shared provider = %+v, want com.apple.d", daemons["com.apple.shared"])
 	}
 	if daemons["com.apple.disabled"] != nil {
 		t.Errorf("explicitly false MachService should not be registered")
 	}
-	if agents["com.apple.a"] == nil || !agents["com.apple.a"].agent {
-		t.Errorf("expected agent com.apple.a (agent=true), got %+v", agents["com.apple.a"])
+	for _, svc := range []string{"com.apple.a", "com.apple.ca"} {
+		if agents[svc] == nil || !agents[svc].agent {
+			t.Errorf("expected agent %s (agent=true), got %+v", svc, agents[svc])
+		}
 	}
-	if agents["com.apple.ca"] == nil || !agents["com.apple.ca"].agent {
-		t.Errorf("expected cryptex agent com.apple.ca (agent=true), got %+v", agents["com.apple.ca"])
+	if daemons["com.apple.a"] != nil || daemons["com.apple.angel"] != nil || agents["com.apple.angel"] != nil || daemons["com.apple.nano"] != nil {
+		t.Errorf("agents/angels/nano misclassified")
 	}
-	if daemons["com.apple.a"] != nil || daemons["com.apple.angel"] != nil || agents["com.apple.angel"] != nil {
-		t.Errorf("agents/angels misclassified: daemons=%v agents=%v", daemons, agents)
+
+	// Unrecognized key path must fail rather than silently dropping.
+	if _, _, err := parseLaunchdBundle(map[string]any{"com.apple.flat": map[string]any{"Label": "x"}}, penv); err == nil {
+		t.Errorf("expected error for unrecognized LaunchDaemons key shape")
+	}
+	// Non-empty bundle that produces zero jobs (e.g. only angels) must fail rather than silently returning empty.
+	if _, _, err := parseLaunchdBundle(map[string]any{
+		"/System/Library/LaunchAngels/com.apple.only.plist": map[string]any{"Label": "only"},
+	}, penv); err == nil {
+		t.Errorf("expected error when non-empty LaunchDaemons yields zero jobs")
 	}
 }

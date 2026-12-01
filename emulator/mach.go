@@ -540,21 +540,25 @@ func migHostKernelVersion(p *Process, _ []byte) migReply {
 }
 
 // migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the
-// machine's single CPU as an out-of-line array, as measured on macOS 27.2.1: PROCESSOR_BASIC_INFO
-// (1) returns {cpu_type, cpu_subtype, running=1, slot_num=0, is_master=0}; PROCESSOR_CPU_LOAD_INFO
-// (2) returns {0, 0, 0, 0} (matching HOST_CPU_LOAD_INFO); unknown flavors return KERN_FAILURE.
+// machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and
+// measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1) returns {cpu_type, cpu_subtype, running=1,
+// slot_num=0, is_master=1}; PROCESSOR_CPU_LOAD_INFO (2) returns {0, 0, 0, 0} (matching
+// HOST_CPU_LOAD_INFO); flavor 3 returns KERN_NO_ACCESS (8); ARM CPU stat/PM/temperature flavors
+// stop as unmeasured; unknown flavors return KERN_FAILURE (5).
 func migHostProcessorInfo(p *Process, body []byte) migReply {
 	if len(body) < 36 {
 		return migReply{none: true}
 	}
 	switch int32(le.Uint32(body[32:])) {
 	case 1: // PROCESSOR_BASIC_INFO
-		info := le32(cpuARM64, p.cpuSubtype(), 1, 0, 0)
+		info := le32(cpuARM64, p.cpuSubtype(), 1, 0, 1)
 		return migMemory(info, le32(1, 5))
 	case 2: // PROCESSOR_CPU_LOAD_INFO
 		info := le32(0, 0, 0, 0)
 		return migMemory(info, le32(1, 4))
-	case 3, 0x10000001, 0x10000002: // counters / PM regs / temperature: not measured
+	case 3: // unprivileged access returns KERN_NO_ACCESS (measured on macOS 27.2.1)
+		return migCode(kernNoAccess)
+	case 0x10000001, 0x10000002, 0x10000003, 0x10000004: // PM regs / temperature / PROCESSOR_CPU_STAT / STAT64: not implemented
 		return migReply{none: true}
 	default:
 		return migCode(kernFailure)
@@ -595,60 +599,203 @@ func migProcessorSetStatistics(p *Process, body []byte) migReply {
 }
 
 // migProcessorSetInfo is processor_set_info (Mach routine 4009) on a processor_set_name_t port,
-// as measured on macOS 27.2.1: PROCESSOR_SET_BASIC_INFO (5) returns the host port and
-// {processor_count=1, default_policy=POLICY_TIMESHARE(1)} (KERN_FAILURE if count < 2); any other
-// flavor returns KERN_INVALID_ARGUMENT.
+// as in XNU osfmk/kern/processor.c:1355-1455 and measured across all flavors on macOS 27.2.1.
 func migProcessorSetInfo(p *Process, body []byte) migReply {
 	if len(body) < 40 {
 		return migReply{none: true}
 	}
 	flavor, count := int32(le.Uint32(body[32:])), le.Uint32(body[36:])
-	if flavor != 5 { // PROCESSOR_SET_BASIC_INFO
+	var words []uint32
+	switch flavor {
+	case 3: // PROCESSOR_SET_ENABLED_POLICIES: POLICY_TIMESHARE | POLICY_RR | POLICY_FIFO
+		words = []uint32{7}
+	case 5: // PROCESSOR_SET_BASIC_INFO: processor_count=1, default_policy=POLICY_TIMESHARE(1)
+		words = []uint32{1, 1}
+	case 10, 30: // PROCESSOR_SET_TIMESHARE_DEFAULT, PROCESSOR_SET_FIFO_DEFAULT: BASEPRI_DEFAULT(31)
+		words = []uint32{31}
+	case 11, 21, 31: // PROCESSOR_SET_TIMESHARE_LIMITS, RR_LIMITS, FIFO_LIMITS: MAXPRI_KERNEL(95)
+		words = []uint32{95}
+	case 20: // PROCESSOR_SET_RR_DEFAULT: base_priority=31, quantum=1
+		words = []uint32{31, 1}
+	default:
 		return migCode(kernInvalidArg)
 	}
-	if count < 2 {
+	if count < uint32(len(words)) {
 		return migCode(kernFailure)
 	}
-	return migPortData(p.kernelSelf(&p.m.host, kindHost), le32(2, 1, 1))
+	return migPortData(p.kernelSelf(&p.m.host, kindHost), le32(append([]uint32{uint32(len(words))}, words...)...))
 }
 
-// migThreadSetExceptionPorts is thread_set_exception_ports (Mach routine 3613), mirroring
-// migTaskSetExceptionPorts (3413) as measured on macOS 27.2.1: validates mask against
-// EXC_MASK_VALID (0x3ffe), accepts clearing with MACH_PORT_NULL for any valid mask, accepts
-// setting EXC_MASK_RESOURCE / EXC_MASK_GUARD / EXC_MASK_CORPSE_NOTIFY, and stops for fault masks
-// with a non-null port.
+// validARM64ThreadStateFlavor matches VALID_THREAD_STATE_FLAVOR in XNU osfmk/mach/arm/thread_status.h
+// (0 means no flavor when clearing or not requesting state).
+func validARM64ThreadStateFlavor(flavor uint32) bool {
+	switch flavor {
+	case 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 14, 15, 16, 17, 27:
+		return true
+	}
+	return false
+}
+
+// migThreadSetExceptionPorts is thread_set_exception_ports (Mach routine 3613), matching XNU
+// set_exception_ports_validation (osfmk/kern/ipc_tt.c:3986-4037) and measured on macOS 27.2.1:
+// validates exception mask, behavior, thread-state flavor, and port validity; stores non-fault
+// handlers (RESOURCE/GUARD/CORPSE) on the target thread so thread_get_exception_ports reads them
+// back; clears on MACH_PORT_NULL/MACH_PORT_DEAD; stops for fault masks with a valid port.
 func migThreadSetExceptionPorts(p *Process, body []byte) migReply {
-	const excMaskValid, resource, guard, corpse = 0x3ffe, 1 << 11, 1 << 12, 1 << 13
-	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 {
+	const (
+		excMaskValid             = 0x3ffe
+		resource, guard, corpse  = 1 << 11, 1 << 12, 1 << 13
+		excCodes                 = 0x80000000
+		excBacktracePreferred    = 0x40000000
+		excIdentityProtected     = 4
+		excStateIdentityProtect  = 5
+		kernInvalidRight         = 17
+	)
+	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 {
 		return migReply{none: true}
 	}
-	port, kinds := le.Uint32(body[28:]), le.Uint32(body[48:])
+	portName, how := le.Uint32(body[28:]), uint32(body[28+10])
+	kinds, behavior, flavor := le.Uint32(body[48:]), le.Uint32(body[52:]), le.Uint32(body[56:])
 	if kinds&^excMaskValid != 0 {
 		return migCode(kernInvalidArg)
 	}
-	if port != 0 && kinds&^(resource|guard|corpse) != 0 {
+	var targetPort *port
+	if portName != 0 && portName != portDead {
+		baseBeh := behavior &^ (excCodes | excBacktracePreferred)
+		if baseBeh < 1 || baseBeh > excStateIdentityProtect {
+			return migCode(kernInvalidArg)
+		}
+		r := p.names[portName]
+		switch {
+		case r == nil:
+			return migCode(kernInvalidRight)
+		case r.port.dead:
+			// IP_VALID(IP_DEAD) is false in XNU: treated as clearing
+		case r.port.object != nil:
+			// Kernel ports (host/task/thread/clock/pset) are not valid exception ports (KERN_INVALID_RIGHT).
+			return migCode(kernInvalidRight)
+		default:
+			targetPort = r.port
+		}
+	}
+	if !validARM64ThreadStateFlavor(flavor) {
+		return migCode(kernInvalidArg)
+	}
+	if ((behavior&^(excCodes|excBacktracePreferred)) == excIdentityProtected || behavior&excBacktracePreferred != 0) && behavior&excCodes == 0 {
+		return migCode(kernInvalidArg)
+	}
+	if targetPort != nil && kinds&^(resource|guard|corpse) != 0 {
 		return migReply{none: true}
+	}
+	t := p.target
+	if t == nil {
+		t = p.current
+	}
+	if targetPort != nil {
+		if how == 0 {
+			how = copySend
+		}
+		c := p.takeIn(portName, how)
+		if c.port == nil {
+			return migCode(kernInvalidRight)
+		}
+		targetPort = c.port
+		// takeIn acquired 1 send ref; we will hold 1 ref per bit set and release the initial 1 after.
+		if t.excPorts == nil {
+			t.excPorts = map[int]excAction{}
+		}
+		for bit := 1; bit <= 13; bit++ {
+			if kinds&(1<<bit) == 0 {
+				continue
+			}
+			if old, ok := t.excPorts[bit]; ok && old.port != nil {
+				release(old.port)
+			}
+			targetPort.sends++
+			t.excPorts[bit] = excAction{port: targetPort, behavior: behavior, flavor: flavor}
+		}
+		release(targetPort)
+		return migCode(0)
+	}
+	for bit := 1; bit <= 13; bit++ {
+		if kinds&(1<<bit) == 0 {
+			continue
+		}
+		if old, ok := t.excPorts[bit]; ok {
+			if old.port != nil {
+				release(old.port)
+			}
+			delete(t.excPorts, bit)
+		}
 	}
 	return migCode(0)
 }
 
-// migThreadGetExceptionPorts is thread_get_exception_ports(thread, mask, ...): as measured on
-// macOS 27.2.1, validates mask against EXC_MASK_VALID (0x3ffe: bits 1..13, including EXC_CRASH
-// and EXC_CORPSE_NOTIFY; bit 0 and bits >= 14 return KERN_INVALID_ARGUMENT) and replies with a
-// complex MIG message carrying 32 empty mach_msg_port_descriptor_t slots and masksCnt = 0.
+// migThreadGetExceptionPorts is thread_get_exception_ports(thread, mask, ...): validates mask
+// against EXC_MASK_VALID (0x3ffe) and replies with a complex MIG message carrying 32 port
+// descriptors, masksCnt, and packed masks/behaviors/flavors arrays for stored exception handlers.
 func migThreadGetExceptionPorts(p *Process, body []byte) migReply {
 	const excMaskValid = 0x3ffe
 	if len(body) < 36 {
 		return migCode(kernInvalidArg)
 	}
-	if mask := le.Uint32(body[32:]); mask&^excMaskValid != 0 {
+	mask := le.Uint32(body[32:])
+	if mask&^excMaskValid != 0 {
 		return migCode(kernInvalidArg)
 	}
-	out := make([]byte, 0, 4+32*12+8+4)
-	out = append(out, le32(32)...)            // msgh_body.msgh_descriptor_count = 32
-	out = append(out, make([]byte, 32*12)...) // 32 null mach_msg_port_descriptor_t (type=0)
-	out = append(out, ndr...)                 // NDR_record_t
-	out = append(out, le32(0)...)             // masksCnt = 0
+	t := p.target
+	if t == nil {
+		t = p.current
+	}
+	type group struct {
+		mask     uint32
+		port     *port
+		behavior uint32
+		flavor   uint32
+	}
+	var groups []group
+	for bit := 1; bit <= 13; bit++ {
+		if mask&(1<<bit) == 0 {
+			continue
+		}
+		a, ok := t.excPorts[bit]
+		if !ok || a.port == nil || a.port.dead {
+			continue
+		}
+		merged := false
+		for i := range groups {
+			if groups[i].port == a.port && groups[i].behavior == a.behavior && groups[i].flavor == a.flavor {
+				groups[i].mask |= 1 << bit
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			groups = append(groups, group{mask: 1 << bit, port: a.port, behavior: a.behavior, flavor: a.flavor})
+		}
+	}
+	out := make([]byte, 0, 4+32*12+8+4+12*len(groups))
+	out = append(out, le32(32)...) // msgh_body.msgh_descriptor_count = 32
+	for i := range 32 {
+		if i < len(groups) {
+			groups[i].port.sends++
+			name := p.giveOut(carried{port: groups[i].port, disposition: moveSend}, nil)
+			out = append(out, portDescriptor(name, moveSend)...)
+		} else {
+			out = append(out, make([]byte, 12)...)
+		}
+	}
+	out = append(out, ndr...)
+	out = append(out, le32(uint32(len(groups)))...)
+	for _, g := range groups {
+		out = append(out, le32(g.mask)...)
+	}
+	for _, g := range groups {
+		out = append(out, le32(g.behavior)...)
+	}
+	for _, g := range groups {
+		out = append(out, le32(g.flavor)...)
+	}
 	return migReply{body: out, complex: true}
 }
 
