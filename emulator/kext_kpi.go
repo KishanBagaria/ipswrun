@@ -250,10 +250,12 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_IOFree", "_IOFree_external", "_IOFreeAligned", "_IOFreeData", "_IOFreeData_external", "_IOFreeContiguous", "_kern_os_free"}, kpiFree)
 	k.patchAny([]string{"_IOFreeTypeImpl", "_IOFreeTypeVarImpl", "_OSObject_typed_operator_delete", "_kern_os_zfree"}, kpiFreeSecondArg)
 	k.patchAny([]string{"__ZN8OSObjectdlEPvm"}, kpiFree)
-	k.patchAny([]string{"_kalloc", "_kalloc_ext", "_kalloc_data", "_kalloc_shared_data", "_kalloc_data_external", "_kalloc_external"}, kpiKallocExt)
+	k.patchAny([]string{"_kalloc", "_kalloc_data", "_kalloc_shared_data", "_kalloc_data_external", "_kalloc_external"}, kpiKallocData)
+	k.patchAny([]string{"_kalloc_ext"}, kpiKallocExt)
 	k.patchAny([]string{"_kalloc_type_impl", "_kalloc_type_impl_external"}, kpiKallocTypeImpl)
 	k.patchAny([]string{"_kalloc_type_var_impl", "_kalloc_type_var_impl_external"}, kpiKallocTypeVarImpl)
-	k.patchAny([]string{"_kfree", "_kfree_ext", "_kfree_data", "_kfree_shared_data", "_kfree_data_external", "_kfree_external", "_kfree_data_addr"}, kpiKfreeExt)
+	k.patchAny([]string{"_kfree", "_kfree_data", "_kfree_shared_data", "_kfree_data_external", "_kfree_external", "_kfree_data_addr"}, kpiKfreeData)
+	k.patchAny([]string{"_kfree_ext"}, kpiKfreeExt)
 	k.patchAny([]string{"_kfree_type_impl", "_kfree_type_impl_external", "_kfree_type_var_impl", "_kfree_type_var_impl_external"}, kpiKfreeTypeImpl)
 	k.patchAny([]string{"_zalloc_flags", "_zalloc_ext", "_zalloc_internal"}, kpiZallocFlags)
 	k.patchAny([]string{"_zfree_ext", "_zfree_id", "_zfree"}, kpiZfree)
@@ -287,8 +289,7 @@ func (k *kextHost) installKPITraps() {
 		"_IOSimpleLockLockDisableInterrupt", "_IOSimpleLockUnlockEnableInterrupt",
 		"_lck_mtx_init", "_lck_mtx_destroy", "_lck_mtx_lock", "_lck_mtx_lock_spin",
 		"_lck_mtx_unlock", "_lck_mtx_convert_spin", "_lck_mtx_assert",
-		"_lck_rw_init", "_lck_rw_destroy",
-		"_lck_rw_unlock_shared", "_lck_rw_unlock_exclusive", "_lck_rw_assert",
+		"_lck_rw_init", "_lck_rw_assert",
 		"_lck_spin_init", "_lck_spin_destroy", "_lck_spin_lock", "_lck_spin_unlock",
 		"_lck_grp_init", "_lck_grp_attr_setdefault", "_lck_attr_setdefault",
 		"_lck_ticket_init", "_lck_ticket_lock", "_lck_ticket_unlock",
@@ -298,11 +299,16 @@ func (k *kextHost) installKPITraps() {
 	k.patchSymbol("_IORecursiveLockUnlock", kpiRecLockUnlock)
 	k.patchSymbol("_IORecursiveLockTryLock", kpiRecLockTryLock)
 	k.patchSymbol("_IORecursiveLockHaveLock", kpiRecLockHaveLock)
-	k.patchAny([]string{"_lck_rw_lock_shared", "_lck_rw_lock_exclusive_to_shared"}, kpiLckRWLockShared)
+	k.patchSymbol("_lck_rw_destroy", kpiLckRWDestroy)
+	k.patchSymbol("_lck_rw_lock_shared", kpiLckRWLockShared)
+	k.patchSymbol("_lck_rw_lock_exclusive_to_shared", kpiLckRWLockExclusiveToShared)
 	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive"}, kpiLckRWLockExclusive)
-	k.patchAny([]string{"_lck_rw_try_lock_shared"}, kpiLckRWTryLockShared)
-	k.patchAny([]string{"_lck_rw_try_lock_exclusive", "_lck_rw_lock_shared_to_exclusive"}, kpiLckRWTryLockExclusive)
-	k.patchAny([]string{"_lck_rw_done"}, kpiLckRWDone)
+	k.patchSymbol("_lck_rw_try_lock_shared", kpiLckRWTryLockShared)
+	k.patchSymbol("_lck_rw_try_lock_exclusive", kpiLckRWTryLockExclusive)
+	k.patchSymbol("_lck_rw_lock_shared_to_exclusive", kpiLckRWLockSharedToExclusive)
+	k.patchSymbol("_lck_rw_unlock_shared", kpiLckRWUnlockShared)
+	k.patchSymbol("_lck_rw_unlock_exclusive", kpiLckRWUnlockExclusive)
+	k.patchSymbol("_lck_rw_done", kpiLckRWDone)
 	k.patchAny([]string{
 		"_IOLockTryLock", "_IORWLockTryRead", "_IORWLockTryWrite",
 		"_IOSimpleLockTryLock", "_lck_mtx_try_lock",
@@ -1038,13 +1044,17 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 		return Result{Code: code}, nil
 	}
 
-	outScalarCount := int(k.u32(argsAddr + 0x50))
-	outStructSize := int(k.u32(argsAddr + 0x60))
+	outScalarCount := k.u32(argsAddr + 0x50)
+	outStructSize := k.u32(argsAddr + 0x60)
+	if int(outScalarCount) > call.MaxScalars || int(outStructSize) > call.MaxOutput {
+		stopf("kext method %d wrote %d scalars and %d bytes, exceeding caller buffers (%d and %d)",
+			call.Selector, outScalarCount, outStructSize, call.MaxScalars, call.MaxOutput)
+	}
 	var res Result
 	if outScalarCount > 0 && scalarOutAddr != 0 {
-		raw := k.read(scalarOutAddr, uint64(outScalarCount*8))
+		raw := k.read(scalarOutAddr, uint64(outScalarCount)*8)
 		res.Scalars = make([]uint64, outScalarCount)
-		for i := range outScalarCount {
+		for i := range int(outScalarCount) {
 			res.Scalars[i] = le.Uint64(raw[i*8:])
 		}
 	}
@@ -1053,7 +1063,10 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 		if varObj := k.u64(varOutPtrAddr); varObj != 0 {
 			if md := k.memDescs[varObj]; md != nil {
 				if md.shared != nil && md.size > 0 {
-					varBytes = append([]byte(nil), md.shared.data[md.subOffset:md.subOffset+md.size]...)
+					dataLen := uint64(len(md.shared.data))
+					if md.subOffset <= dataLen && md.size <= dataLen-md.subOffset {
+						varBytes = append([]byte(nil), md.shared.data[md.subOffset:md.subOffset+md.size]...)
+					}
 				} else if md.kextAddr != 0 && md.size > 0 {
 					varBytes = k.read(md.kextAddr, md.size)
 				}
@@ -1118,16 +1131,8 @@ func kpiMalloc(k *kextHost)     { k.setX(0, k.malloc(k.x(0))) }
 func kpiMallocZero(k *kextHost) { k.setX(0, k.mallocZero(k.x(0))) }
 
 func kpiMallocAligned(k *kextHost) {
-	size := k.x(0)
-	alignment := k.x(1)
-	if alignment < 16 {
-		alignment = 16
-	}
-	// Allocate aligned block by rounding up.
-	if alignment <= pageSize {
-		size = align(size, alignment)
-	}
-	k.setX(0, k.mallocZero(size))
+	// IOMallocAligned(vm_size_t size, vm_size_t alignment)
+	k.setX(0, k.mallocAlignedZero(k.x(0), k.x(1)))
 }
 
 // discoverKallocTypeSizeOff dynamically derives the byte offset of kt_size inside
@@ -1321,13 +1326,17 @@ func kpiFreeSecondArg(k *kextHost) {
 	k.setX(0, 0)
 }
 
+func kpiKallocData(k *kextHost) {
+	// kalloc(size) / kalloc_data(size, flags) -> { addr (x0), size (x1) }
+	size := k.x(0)
+	addr := k.mallocZero(size)
+	k.setX(0, addr)
+	k.setX(1, align(size, 16))
+}
+
 func kpiKallocExt(k *kextHost) {
 	// kalloc_ext(kheap, req_size, flags, site) -> struct kalloc_result { void *addr; vm_size_t size; } (x0, x1)
-	// Also handles kalloc_data(size, flags) where x0 is size (if x0 < kextImageBase).
 	size := k.x(1)
-	if k.x(0) < kextImageBase && k.x(0) > 0 && k.x(0) < 0x10000000 {
-		size = k.x(0)
-	}
 	addr := k.mallocZero(size)
 	k.setX(0, addr)
 	k.setX(1, align(size, 16))
@@ -1345,12 +1354,15 @@ func kpiKallocTypeVarImpl(k *kextHost) {
 	k.setX(1, align(size, 16))
 }
 
+func kpiKfreeData(k *kextHost) {
+	// kfree(addr, size) / kfree_data(addr, size) / kfree_data_addr(addr)
+	k.free(k.x(0))
+	k.setX(0, 0)
+}
+
 func kpiKfreeExt(k *kextHost) {
-	if k.x(0) >= kextHeapBase {
-		k.free(k.x(0))
-	} else {
-		k.free(k.x(1))
-	}
+	// kfree_ext(kheap, addr, size)
+	k.free(k.x(1))
 	k.setX(0, 0)
 }
 
@@ -1591,8 +1603,14 @@ func kpiLockAlloc(k *kextHost) {
 
 func kpiLockFree(k *kextHost) {
 	lock := k.x(0)
+	delete(k.rwLocks, lock)
 	delete(k.recLocks, lock)
 	k.free(lock)
+	k.setX(0, 0)
+}
+
+func kpiLckRWDestroy(k *kextHost) {
+	delete(k.rwLocks, k.x(0))
 	k.setX(0, 0)
 }
 
@@ -1630,32 +1648,98 @@ const (
 )
 
 func kpiLckRWLockShared(k *kextHost) {
-	k.rwLockMode[k.x(0)] = lckRWTypeShared
+	lock := k.x(0)
+	st := k.rwLocks[lock]
+	st.readers++
+	st.exclusive = false
+	k.rwLocks[lock] = st
+	k.setX(0, 0)
+}
+
+func kpiLckRWLockExclusiveToShared(k *kextHost) {
+	k.rwLocks[k.x(0)] = kextRWLock{readers: 1}
 	k.setX(0, 0)
 }
 
 func kpiLckRWLockExclusive(k *kextHost) {
-	k.rwLockMode[k.x(0)] = lckRWTypeExclusive
+	k.rwLocks[k.x(0)] = kextRWLock{exclusive: true}
 	k.setX(0, 0)
 }
 
 func kpiLckRWTryLockShared(k *kextHost) {
-	k.rwLockMode[k.x(0)] = lckRWTypeShared
+	lock := k.x(0)
+	st := k.rwLocks[lock]
+	if st.exclusive {
+		k.setX(0, 0)
+		return
+	}
+	st.readers++
+	k.rwLocks[lock] = st
 	k.setX(0, 1)
 }
 
 func kpiLckRWTryLockExclusive(k *kextHost) {
-	k.rwLockMode[k.x(0)] = lckRWTypeExclusive
+	lock := k.x(0)
+	st := k.rwLocks[lock]
+	if st.exclusive || st.readers > 0 {
+		k.setX(0, 0)
+		return
+	}
+	k.rwLocks[lock] = kextRWLock{exclusive: true}
 	k.setX(0, 1)
 }
 
-func kpiLckRWDone(k *kextHost) {
-	mode := k.rwLockMode[k.x(0)]
-	delete(k.rwLockMode, k.x(0))
-	if mode == 0 {
-		mode = lckRWTypeExclusive
+func kpiLckRWLockSharedToExclusive(k *kextHost) {
+	lock := k.x(0)
+	st := k.rwLocks[lock]
+	if st.exclusive || st.readers > 1 {
+		// XNU unlocks the caller's shared hold and returns FALSE if another reader holds the lock.
+		if st.readers > 1 {
+			st.readers--
+			k.rwLocks[lock] = st
+		}
+		k.setX(0, 0)
+		return
 	}
-	k.setX(0, mode)
+	k.rwLocks[lock] = kextRWLock{exclusive: true}
+	k.setX(0, 1)
+}
+
+func kpiLckRWUnlockShared(k *kextHost) {
+	lock := k.x(0)
+	if st := k.rwLocks[lock]; st.readers > 1 {
+		st.readers--
+		k.rwLocks[lock] = st
+	} else {
+		delete(k.rwLocks, lock)
+	}
+	k.setX(0, 0)
+}
+
+func kpiLckRWUnlockExclusive(k *kextHost) {
+	delete(k.rwLocks, k.x(0))
+	k.setX(0, 0)
+}
+
+func kpiLckRWDone(k *kextHost) {
+	lock := k.x(0)
+	st, ok := k.rwLocks[lock]
+	if ok && st.exclusive {
+		delete(k.rwLocks, lock)
+		k.setX(0, lckRWTypeExclusive)
+		return
+	}
+	if ok && st.readers > 0 {
+		if st.readers > 1 {
+			st.readers--
+			k.rwLocks[lock] = st
+		} else {
+			delete(k.rwLocks, lock)
+		}
+		k.setX(0, lckRWTypeShared)
+		return
+	}
+	k.setX(0, lckRWTypeExclusive)
 }
 
 // ---- IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap ----
@@ -1688,7 +1772,12 @@ func (k *kextHost) newOSDictionary(capacity uint64) uint64 {
 	return 0
 }
 
+const kextMaxBufferMDSize = 1 << 30 // 1 GiB cap matching sharedMemory.resize
+
 func (k *kextHost) allocBufferMD(inTask uint64, options uint32, capacity, alignment uint64) uint64 {
+	if capacity > kextMaxBufferMDSize {
+		return 0
+	}
 	obj := k.allocClass("IOBufferMemoryDescriptor")
 	if obj == 0 {
 		return 0
@@ -1727,7 +1816,7 @@ func kpiBufferMDInitTaskWithPhysicalMask(k *kextHost) {
 	inTask := k.x(1)
 	options := uint32(k.x(2))
 	capacity := k.x(3)
-	if obj == 0 {
+	if obj == 0 || capacity > kextMaxBufferMDSize {
 		k.setX(0, 0)
 		return
 	}
@@ -1776,7 +1865,7 @@ func kpiBufferMDGetBytesNoCopy(k *kextHost) {
 func kpiBufferMDGetBytesNoCopyRange(k *kextHost) {
 	md := k.memDescs[k.x(0)]
 	start, length := k.x(1), k.x(2)
-	if md != nil && start+length <= md.capacity {
+	if md != nil && md.kextAddr != 0 && start <= md.capacity && length <= md.capacity-start {
 		k.setX(0, md.kextAddr+start)
 		return
 	}
@@ -1801,13 +1890,18 @@ func kpiBufferMDSetLength(k *kextHost) {
 func kpiBufferMDAppendBytes(k *kextHost) {
 	md := k.memDescs[k.x(0)]
 	src, length := k.x(1), k.x(2)
-	if md == nil || md.size+length > md.capacity {
+	if md == nil || md.shared == nil || md.size > md.capacity || length > md.capacity-md.size {
+		k.setX(0, 0)
+		return
+	}
+	dataLen := uint64(len(md.shared.data))
+	if md.subOffset > dataLen || md.size > dataLen-md.subOffset || length > dataLen-md.subOffset-md.size {
 		k.setX(0, 0)
 		return
 	}
 	if length > 0 {
 		data := k.read(src, length)
-		copy(md.shared.data[md.size:], data)
+		copy(md.shared.data[md.subOffset+md.size:], data)
 		md.size += length
 	}
 	k.setX(0, 1)
@@ -1850,7 +1944,11 @@ func kpiSubMDWithSubRange(k *kextHost) {
 	// IOSubMemoryDescriptor::withSubRange(IOMemoryDescriptor *of, mach_vm_size_t offset, mach_vm_size_t length, IOOptionBits options)
 	parentObj, offset, length, options := k.x(0), k.x(1), k.x(2), uint32(k.x(3))
 	parent := k.memDescs[parentObj]
-	if parent == nil {
+	if parent == nil || offset > parent.size || length > parent.size-offset || offset > ^uint64(0)-parent.subOffset {
+		k.setX(0, 0)
+		return
+	}
+	if parent.userProc != nil && offset > ^uint64(0)-parent.userAddr {
 		k.setX(0, 0)
 		return
 	}
@@ -1866,15 +1964,25 @@ func kpiSubMDWithSubRange(k *kextHost) {
 		parent.shared.retain()
 		k.mapSharedInKext(parent.shared)
 	}
+	var kextAddr uint64
+	if parent.kextAddr != 0 {
+		kextAddr = parent.kextAddr + offset
+	}
+	var userAddr uint64
+	if parent.userProc != nil {
+		userAddr = parent.userAddr + offset
+	}
 	k.memDescs[obj] = &kextMemDesc{
 		shared:    parent.shared,
-		kextAddr:  parent.kextAddr + offset,
+		kextAddr:  kextAddr,
 		size:      length,
 		capacity:  length,
 		options:   options,
 		ownerTask: parent.ownerTask,
 		subParent: parent,
 		subOffset: parent.subOffset + offset,
+		userProc:  parent.userProc,
+		userAddr:  userAddr,
 	}
 	k.setX(0, obj)
 }
@@ -1893,14 +2001,55 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 	if md == nil {
 		stopf("kext host: createMappingInTask called on unknown IOMemoryDescriptor %#x\n%s", thisObj, k.backtrace())
 	}
+	if offset > md.size {
+		k.setX(0, 0)
+		return
+	}
 	if length == 0 {
-		if offset >= md.size {
+		if offset == md.size {
 			k.setX(0, 0)
 			return
 		}
 		length = md.size - offset
+	} else if length > md.size-offset {
+		k.setX(0, 0)
+		return
+	}
+	if offset > ^uint64(0)-md.subOffset {
+		k.setX(0, 0)
+		return
 	}
 	totalOff := md.subOffset + offset
+
+	proc := k.procForTask(intoTask)
+	var pageOff, inPage, spanLen uint64
+	if proc != nil {
+		// Never expose kext EL0 addresses to a userland guest process when no shared backing exists.
+		if md.shared == nil {
+			k.setX(0, 0)
+			return
+		}
+		pageOff = totalOff &^ (pageSize - 1)
+		inPage = totalOff & (pageSize - 1)
+		if inPage > ^uint64(0)-length {
+			k.setX(0, 0)
+			return
+		}
+		spanLen = align(inPage+length, pageSize)
+		if spanLen < inPage+length || !md.shared.window(pageOff, spanLen) {
+			k.setX(0, 0)
+			return
+		}
+	} else {
+		if intoTask != 0 && intoTask != kextTaskAddr {
+			k.setX(0, 0)
+			return
+		}
+		if md.kextAddr == 0 {
+			k.setX(0, 0)
+			return
+		}
+	}
 
 	mapObj := k.allocClass("IOMemoryMap")
 	if mapObj == 0 {
@@ -1913,19 +2062,16 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 
 	mm := &kextMemMap{
 		desc:     md,
+		descObj:  thisObj,
 		task:     intoTask,
 		kextAddr: md.kextAddr + offset,
 		offset:   totalOff,
 		length:   length,
 	}
 
-	proc := k.procForTask(intoTask)
-	if proc != nil && md.shared != nil {
+	if proc != nil {
 		// Map the EXACT SAME host *sharedMemory pages into the guest process!
 		mm.proc = proc
-		pageOff := totalOff &^ (pageSize - 1)
-		inPage := totalOff & (pageSize - 1)
-		spanLen := align(inPage+length, pageSize)
 		var deny uint32
 		if options&ioMapReadOnly != 0 {
 			deny = denied(1) // read-only
@@ -1952,6 +2098,8 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 		// Kernel task mapping.
 		mm.guestAddr = mm.kextAddr
 	}
+	// Retain the underlying IOMemoryDescriptor for the lifetime of this IOMemoryMap (released in kpiMemMapFree).
+	k.retainOSObject(thisObj)
 	k.memMaps[mapObj] = mm
 	k.setX(0, mapObj)
 }
@@ -2151,6 +2299,12 @@ func kpiMemMapFree(k *kextHost) {
 			mm.guestAddr = 0
 		}
 		delete(k.memMaps, obj)
+		if mm.descObj != 0 {
+			k.releaseOSObject(mm.descObj)
+		}
+		if mm.proc != nil && mm.proc.exited {
+			k.tryReleaseTask(mm.proc)
+		}
 	}
 	if fn, ok := k.symByName["__ZN8OSObject4freeEv"]; ok {
 		k.call(fn, obj)
@@ -2483,14 +2637,17 @@ func kpiCommandGateRunCommand(k *kextHost) {
 }
 
 func kpiMachAbsoluteTime(k *kextHost) {
-	k.setX(0, uint64(k.m.clock.now().UnixNano())*3/125)
+	k.setX(0, k.m.clock.ticks())
 }
 
 func kpiClockIntervalToDeadline(k *kextHost) {
 	// clock_interval_to_deadline(uint32_t interval, uint32_t scale_factor, uint64_t *result)
-	interval, scale, outPtr := k.x(0), k.x(1), k.x(2)
-	now := uint64(k.m.clock.now().UnixNano()) * 3 / 125
-	delta := (interval * scale) * 3 / 125
+	interval := uint64(uint32(k.x(0)))
+	scale := uint64(uint32(k.x(1)))
+	outPtr := k.x(2)
+	now := k.m.clock.ticks()
+	ns := interval * scale
+	delta := (ns/125)*3 + (ns%125)*3/125
 	if outPtr != 0 {
 		k.write(outPtr, le64(now+delta))
 	}
@@ -2498,7 +2655,7 @@ func kpiClockIntervalToDeadline(k *kextHost) {
 }
 
 func kpiClockGetUptime(k *kextHost) {
-	now := uint64(k.m.clock.now().UnixNano()) * 3 / 125
+	now := k.m.clock.ticks()
 	if out := k.x(0); out != 0 {
 		k.write(out, le64(now))
 	}

@@ -131,7 +131,7 @@ type kextHost struct {
 	// Active IOSurfaceRoot service and open connections.
 	iosurfaceRoot uint64
 	iosurfacePort *port
-	rwLockMode    map[uint64]uint64      // lck_rw_t* -> LCK_RW_TYPE_SHARED(1) or LCK_RW_TYPE_EXCLUSIVE(2)
+	rwLocks       map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
 	recLocks      map[uint64]int         // IORecursiveLock* -> recursive hold depth
 	semaphores    map[uint64]int64       // semaphore_t -> current count
 	cmdGates      map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
@@ -173,6 +173,11 @@ type kextMemDesc struct {
 	userAddr uint64
 }
 
+type kextRWLock struct {
+	readers   int
+	exclusive bool
+}
+
 type kextSharedMap struct {
 	addr uint64
 	size uint64
@@ -211,7 +216,60 @@ func (o *kextObjPort) released() {
 	}
 }
 
-// kextHooks adapts kextHost to the engine hooks interface.
+// decodeLoadStoreBaseRegs extracts the base register Rn (and optional index register Rm for
+// register-offset accesses) from an ARM64 load/store instruction so high-byte TTBR1 tag stripping
+// only touches the register actually dereferenced by the faulting instruction.
+func decodeLoadStoreBaseRegs(insn uint32) (rn, rm int, ok bool) {
+	// ARM64 Loads and Stores group: op0 bit 27 == 1, bit 25 == 0, excluding Load literal (xx011x00).
+	if insn&0x0A000000 != 0x08000000 || insn&0x3B000000 == 0x18000000 {
+		return 0, -1, false
+	}
+	rn = int((insn >> 5) & 0x1F)
+	rm = -1
+	if insn&0x3B200C00 == 0x38200800 { // register-offset single load/store: LDR/STR [Xn, Xm]
+		rm = int((insn >> 16) & 0x1F)
+	}
+	return rn, rm, true
+}
+
+func (k *kextHost) stripTaggedBaseReg(pc uint64, wantTop uint64, hasWantTop bool, clean uint64) bool {
+	if _, ok := k.mapped[pc/pageSize]; !ok {
+		return false
+	}
+	rn, rm, ok := decodeLoadStoreBaseRegs(k.u32(pc))
+	if !ok {
+		return false
+	}
+	tryStrip := func(reg int) bool {
+		if reg < 0 || reg >= 29 {
+			return false
+		}
+		v := k.uc.reg(regX0 + reg)
+		top := v >> 48
+		if top != 0xff && top != 0xffff && top != 0xfffe {
+			return false
+		}
+		if hasWantTop && top != wantTop {
+			return false
+		}
+		lo := v & 0x0000_FFFF_FFFF_FFFF
+		if hasWantTop && (lo > clean || clean-lo > 0x10000) {
+			return false
+		}
+		if _, mapped := k.mapped[lo/pageSize]; !mapped {
+			return false
+		}
+		k.uc.setReg(regX0+reg, lo)
+		return true
+	}
+	if tryStrip(rn) {
+		return true
+	}
+	if rm >= 0 && tryStrip(rm) {
+		return true
+	}
+	return false
+}
 type kextHooks struct{ k *kextHost }
 
 func (h kextHooks) interrupt(number uint32) {
@@ -250,18 +308,7 @@ func (h kextHooks) interrupt(number uint32) {
 		k.trapErr = fmt.Sprintf("kext trapped/undefined instruction %#08x at %s", insn, k.describeAddr(pc))
 		k.uc.stop()
 	case 4: // EXCP_DATA_ABORT (Unicorn MMU translation/address-size fault, e.g. smr_hash 0x00ff_xxxx)
-		fixed := false
-		for i := range 29 {
-			v := k.uc.reg(regX0 + i)
-			if top := v >> 48; top == 0xff || top == 0xffff || top == 0xfffe {
-				lo := v & 0x0000_FFFF_FFFF_FFFF
-				if _, ok := k.mapped[lo/pageSize]; ok {
-					k.uc.setReg(regX0+i, lo)
-					fixed = true
-				}
-			}
-		}
-		if fixed {
+		if k.stripTaggedBaseReg(pc, 0, false, 0) {
 			k.trapKind = kextTrapInsn
 			k.trapPC = pc
 			k.trapNextPC = pc
@@ -286,22 +333,11 @@ func (h kextHooks) unmapped(address uint64, size int) bool {
 	// XNU's smr_hash / packed-pointer macros unpack TTBR1 kernel pointers with
 	// `orr reg, reg, #0xff000000000000` (setting bits 55:48 = 0xff). Under EL0 TTBR0,
 	// if the low 48-bit address is mapped in the kext address space, strip the canonical
-	// high-byte mask from the matching base register and retry the instruction natively.
+	// high-byte mask from the faulting instruction's base register and retry natively.
 	if top := address >> 48; top == 0xff || top == 0xffff || top == 0xfffe {
 		clean := address & 0x0000_FFFF_FFFF_FFFF
 		if _, ok := k.mapped[clean/pageSize]; ok {
-			fixed := false
-			for i := range 29 {
-				v := k.uc.reg(regX0 + i)
-				if v>>48 == top {
-					lo := v & 0x0000_FFFF_FFFF_FFFF
-					if lo <= clean && clean-lo <= 0x10000 {
-						k.uc.setReg(regX0+i, lo)
-						fixed = true
-					}
-				}
-			}
-			if fixed {
+			if k.stripTaggedBaseReg(pc, top, true, clean) {
 				k.trapKind = kextTrapInsn
 				k.trapPC = pc
 				k.trapNextPC = pc // re-execute the same instruction with clean EL0 base register
@@ -402,8 +438,7 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 		return true
 	// MRS Xt, CNTPCT_EL0 / CNTVCT_EL0 / Apple Silicon fast timebase (S3_4_C15_C10_6)
 	case insn&0xFFFFFFE0 == 0xD53BE020, insn&0xFFFFFFE0 == 0xD53BE040, insn&0xFFFFFFE0 == 0xD53CFAC0:
-		ticks := uint64(k.m.clock.now().UnixNano()) * 3 / 125
-		setRt(ticks)
+		setRt(k.m.clock.ticks())
 		return true
 	// MRS Xt, CNTFRQ_EL0
 	case insn&0xFFFFFFE0 == 0xD53BE000:
@@ -528,7 +563,7 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		metaByAddr:  map[uint64]*kextMetaClass{},
 		metaAlloc:   map[string]kextMetaAlloc{},
 		zoneSizes:   map[uint64]uint64{},
-		rwLockMode:  map[uint64]uint64{},
+		rwLocks:     map[uint64]kextRWLock{},
 		recLocks:    map[uint64]int{},
 		semaphores:  map[uint64]int64{},
 		cmdGates:    map[uint64]kextCmdGate{},
@@ -785,22 +820,11 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 
 	var word [8]byte
 	for _, st := range cf.Starts {
-		if st.PageStarts == nil {
+		if st.PageStarts == nil || st.PageCount == 0 {
 			continue
 		}
-		for pageIdx, pageStart := range st.PageStarts {
-			if pageStart == fixupchains.DYLD_CHAINED_PTR_START_NONE {
-				continue
-			}
-			pageFileOff := st.SegmentOffset + uint64(pageIdx)*uint64(st.PageSize)
-			origPage, ok := fileOffToOrigVA(pageFileOff)
-			if !ok {
-				continue
-			}
-			if _, mapped := k.mapped[k.toEL0(origPage)/pageSize]; !mapped {
-				continue // page belongs to an unmapped kext
-			}
-			off := pageFileOff + uint64(pageStart)
+		walkChain := func(pageFileOff uint64, startOff uint16) error {
+			off := pageFileOff + uint64(startOff)
 			for {
 				if off+8 > uint64(len(kc)) {
 					return fmt.Errorf("chained fixup offset %#x out of bounds", off)
@@ -830,9 +854,46 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 					}
 				}
 				if next == 0 {
-					break
+					return nil
 				}
 				off += next * 4
+			}
+		}
+		pageLimit := min(int(st.PageCount), len(st.PageStarts))
+		for pageIdx := 0; pageIdx < pageLimit; pageIdx++ {
+			pageStart := st.PageStarts[pageIdx]
+			if pageStart == fixupchains.DYLD_CHAINED_PTR_START_NONE {
+				continue
+			}
+			pageFileOff := st.SegmentOffset + uint64(pageIdx)*uint64(st.PageSize)
+			origPage, ok := fileOffToOrigVA(pageFileOff)
+			if !ok {
+				continue
+			}
+			if _, mapped := k.mapped[k.toEL0(origPage)/pageSize]; !mapped {
+				continue // page belongs to an unmapped kext
+			}
+			if pageStart&fixupchains.DYLD_CHAINED_PTR_START_MULTI != 0 {
+				overflowIdx := int(pageStart &^ fixupchains.DYLD_CHAINED_PTR_START_MULTI)
+				for {
+					if overflowIdx < 0 || overflowIdx >= len(st.PageStarts) {
+						return fmt.Errorf("chained fixup overflow index %d out of bounds (len=%d)", overflowIdx, len(st.PageStarts))
+					}
+					entry := st.PageStarts[overflowIdx]
+					chainEnd := entry&fixupchains.DYLD_CHAINED_PTR_START_LAST != 0
+					startOff := uint16(entry &^ fixupchains.DYLD_CHAINED_PTR_START_LAST)
+					if err := walkChain(pageFileOff, startOff); err != nil {
+						return err
+					}
+					if chainEnd {
+						break
+					}
+					overflowIdx++
+				}
+				continue
+			}
+			if err := walkChain(pageFileOff, uint16(pageStart)); err != nil {
+				return err
 			}
 		}
 	}
@@ -996,12 +1057,15 @@ func (k *kextHost) backtrace() string {
 	return strings.Join(lines, "\n")
 }
 
-// kextSavedRegs preserves CPU register state across reentrant k.call invocations.
+// kextSavedRegs preserves CPU register state (including FP/SIMD) across reentrant k.call invocations.
 type kextSavedRegs struct {
 	x    [31]uint64
+	v    [32][16]byte
 	sp   uint64
 	pc   uint64
 	nzcv uint64
+	fpcr uint64
+	fpsr uint64
 }
 
 func (k *kextHost) saveRegs() kextSavedRegs {
@@ -1011,9 +1075,14 @@ func (k *kextHost) saveRegs() kextSavedRegs {
 	}
 	s.x[29] = k.uc.reg(regX29)
 	s.x[30] = k.uc.reg(regLR)
+	for i := range 32 {
+		k.uc.regBytes(regV0+i, s.v[i][:])
+	}
 	s.sp = k.uc.reg(regSP)
 	s.pc = k.uc.reg(regPC)
 	s.nzcv = k.uc.reg(regNZCV)
+	s.fpcr = k.uc.reg(regFPCR)
+	s.fpsr = k.uc.reg(regFPSR)
 	return s
 }
 
@@ -1023,9 +1092,14 @@ func (k *kextHost) restoreRegs(s kextSavedRegs) {
 	}
 	k.uc.setReg(regX29, s.x[29])
 	k.uc.setReg(regLR, s.x[30])
+	for i := range 32 {
+		k.uc.setRegBytes(regV0+i, s.v[i][:])
+	}
 	k.uc.setReg(regSP, s.sp)
 	k.uc.setReg(regPC, s.pc)
 	k.uc.setReg(regNZCV, s.nzcv)
+	k.uc.setReg(regFPCR, s.fpcr)
+	k.uc.setReg(regFPSR, s.fpsr)
 }
 
 // call invokes a C/C++ function inside the kext EL0 address space, handling KPI traps and
@@ -1039,8 +1113,10 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 
 	// Align stack below current SP so nested calls never overlap caller frames.
 	sp := saved.sp
-	if sp == 0 || sp > kextStackTop || sp < kextStackBase+0x4000 {
+	if sp == 0 {
 		sp = k.sp
+	} else if sp > kextStackTop || sp < kextStackBase+0x4000 {
+		stopf("kext stack overflow (sp=%#x, stack=[%#x..%#x])", sp, kextStackBase, kextStackTop)
 	}
 	sp = (sp - 0x20) &^ 0xF
 	k.uc.setReg(regSP, sp)
@@ -1156,6 +1232,40 @@ func (k *kextHost) mallocZero(size uint64) uint64 {
 	if size > 0 {
 		k.write(addr, make([]byte, size))
 	}
+	return addr
+}
+
+// mallocAlignedZero allocates a zeroed kext heap block whose returned address is aligned to at
+// least alignment bytes (rounded up to a power of two >= 16). Returns 0 on invalid/excessive sizes.
+func (k *kextHost) mallocAlignedZero(size, alignment uint64) uint64 {
+	if size > 1<<30 || alignment > 1<<24 {
+		return 0
+	}
+	if alignment <= 16 {
+		return k.mallocZero(size)
+	}
+	// Normalize alignment to a power of two.
+	a := uint64(16)
+	for a < alignment {
+		a <<= 1
+	}
+	if size == 0 {
+		size = 16
+	}
+	allocSize := align(size, 16)
+	addr := align(k.heapNext, a)
+	if addr < k.heapNext || allocSize > ^uint64(0)-addr {
+		return 0
+	}
+	end := addr + allocSize
+	if end > k.heapMapped {
+		grow := align(end-k.heapMapped, 16*pageSize)
+		k.mapZero(k.heapMapped, grow, 3)
+		k.heapMapped += grow
+	}
+	k.heapNext = end
+	k.allocs[addr] = allocSize
+	k.write(addr, make([]byte, allocSize))
 	return addr
 }
 

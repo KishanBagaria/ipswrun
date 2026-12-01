@@ -80,7 +80,7 @@ func newTestKextHost(t *testing.T, p *Process) *kextHost {
 		objPorts:   map[uint64]*port{},
 		services:   map[string]uint64{},
 		zoneSizes:  map[uint64]uint64{},
-		rwLockMode: map[uint64]uint64{},
+		rwLocks:    map[uint64]kextRWLock{},
 		recLocks:   map[uint64]int{},
 		semaphores: map[uint64]int64{},
 		cmdGates:   map[uint64]kextCmdGate{},
