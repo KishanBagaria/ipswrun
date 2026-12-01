@@ -282,11 +282,61 @@ func TestMemorystatusAndProcessPolicy(t *testing.T) {
 		if x0, carry, _ := p.trap(msNum, 9, uint64(p.pid), 0, 0, 70000); !carry || x0 != eINVAL {
 			t.Errorf("memorystatus 9 oversized = carry:%v x0:%d, want EINVAL", carry, x0)
 		}
+		// memorystatus_control command 8 (MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES)
+		const msBuf = dataAddr + 0x100
+		if x0, carry, _ := p.trap(msNum, 8, 0, 0, msBuf, 16); !carry || x0 != eINVAL {
+			t.Errorf("memorystatus 8 pid=0 = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		if x0, carry, _ := p.trap(msNum, 8, uint64(p.pid), 0, 0, 16); !carry || x0 != eINVAL {
+			t.Errorf("memorystatus 8 buf=0 = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		if x0, carry, _ := p.trap(msNum, 8, uint64(p.pid), 0, msBuf, 8); !carry || x0 != eINVAL {
+			t.Errorf("memorystatus 8 size=8 = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		if x0, carry, _ := p.trap(msNum, 8, 999999, 0, msBuf, 16); !carry || x0 != eSRCH {
+			t.Errorf("memorystatus 8 missing pid = carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		// Without device tree kern.max_task_pmem (macOS), limits are -1 (unlimited), attrs 0.
+		for _, sz := range []uint64{16, 24} {
+			p.write(msBuf, bytes.Repeat([]byte{0xaa}, int(sz)))
+			if x0, carry, _ := p.trap(msNum, 8, uint64(p.pid), 0, msBuf, sz); carry || x0 != 0 {
+				t.Fatalf("memorystatus 8 (size=%d) = carry:%v x0:%d, want 0", sz, carry, x0)
+			}
+			got := p.read(msBuf, sz)
+			if int32(le.Uint32(got[0:])) != -1 || le.Uint32(got[4:]) != 0 || int32(le.Uint32(got[8:])) != -1 || le.Uint32(got[12:]) != 0 {
+				t.Errorf("memorystatus 8 (macOS, size=%d) = %x, want [-1,0,-1,0]", sz, got)
+			}
+			if sz == 24 && (le.Uint32(got[16:]) != 0 || le.Uint32(got[20:]) != 0) {
+				t.Errorf("memorystatus 8 v2 increase fields = %x, want 0", got[16:24])
+			}
+		}
+		// With iOS device tree /defaults/kern.max_task_pmem = 3072 MB.
+		p.m.ioRoot = &ioEntry{name: "Root", root: true, children: []*ioEntry{{
+			name: "device-tree",
+			children: []*ioEntry{{
+				name:       "defaults",
+				properties: []ioProperty{{name: "kern.max_task_pmem", value: le32(3072)}},
+			}},
+		}}}
+		if x0, carry, _ := p.trap(msNum, 8, uint64(p.pid), 0, msBuf, 16); carry || x0 != 0 {
+			t.Fatalf("memorystatus 8 (iOS DT) = carry:%v x0:%d", carry, x0)
+		}
+		gotDT := p.read(msBuf, 16)
+		if int32(le.Uint32(gotDT[0:])) != 3072 || int32(le.Uint32(gotDT[8:])) != 3072 {
+			t.Errorf("memorystatus 8 (iOS DT) = %x, want 3072 MB", gotDT)
+		}
+		p.m.ioRoot = nil
+		// Command 8 on launchd and unimplemented command 18 still stop.
 		p.survey = true
 		p.missing = nil
-		if x0, carry, _ := p.trap(msNum, 8, uint64(p.pid), 0, dataAddr, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("entitled memorystatus 8 = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		if x0, carry, _ := p.trap(msNum, 8, launchdPID, 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("entitled memorystatus 8 launchd = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
 		}
+		p.missing = nil
+		if x0, carry, _ := p.trap(msNum, 18, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("entitled memorystatus 18 = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		}
+		p.survey = false
 
 		// process_policy dispatched via 7-arg syscall table
 		const attrAddr = dataAddr + 0x80
@@ -609,4 +659,359 @@ func siblingProcess(t *testing.T, p *Process, uid uint32) *Process {
 	q.uid = uid
 	q.gid = p.gid
 	return q
+}
+
+func TestSysvSemIPCS(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.cache.Platform = dyldcache.MacOS
+		const (
+			cmdIn  = dataAddr + 0x40
+			cmdOut = dataAddr + 0x80
+			lenPtr = dataAddr + 0xc0
+			outBuf = dataAddr + 0x100
+		)
+		call := func(magic, op uint32, cursor int32, dlen uint32, oldp, oldlen uint64) int64 {
+			p.write(cmdIn, slices.Concat(le32(magic, op, uint32(cursor), dlen), le64(outBuf)))
+			p.write(lenPtr, le64(oldlen))
+			return p.ipcsSysctl("kern.sysv.ipcs.sem", oldp, lenPtr, cmdIn, 24, nil)
+		}
+
+		// Initial CONF: semmap=30, semmni/semmns/semmnu=0, semmsl=87381, semopm=5, semume=10, semusz=32, semvmx=32767, semaem=16384.
+		if errno := call(1, 0x10, 0, 40, cmdOut, 24); errno != 0 {
+			t.Fatalf("initial CONF = %d, want 0", errno)
+		}
+		if p.u64(lenPtr) != 0 {
+			t.Errorf("CONF oldlen = %d, want 0", p.u64(lenPtr))
+		}
+		got := p.read(outBuf, 40)
+		wantInit := []uint32{30, 0, 0, 0, 87381, 5, 10, 32, 32767, 16384}
+		for i, w := range wantInit {
+			if v := le.Uint32(got[4*i:]); v != w {
+				t.Errorf("initial seminfo[%d] = %d, want %d", i, v, w)
+			}
+		}
+
+		// Validation errors.
+		if errno := call(2, 0x10, 0, 40, cmdOut, 24); errno != -eINVAL {
+			t.Errorf("bad magic = %d, want -EINVAL", errno)
+		}
+		if errno := call(1, 0x30, 0, 40, cmdOut, 24); errno != -eINVAL {
+			t.Errorf("bad op = %d, want -EINVAL", errno)
+		}
+		if errno := call(1, 0x10, 1, 40, cmdOut, 24); errno != -eINVAL {
+			t.Errorf("CONF cursor=1 = %d, want -EINVAL", errno)
+		}
+		if errno := call(1, 0x10, 0, 36, cmdOut, 24); errno != -eRANGE {
+			t.Errorf("CONF datalen=36 = %d, want -ERANGE", errno)
+		}
+		if errno := call(1, 0x20, 0, 72, cmdOut, 24); errno != -eRANGE {
+			t.Errorf("ITER empty (capMni=0) = %d, want -ERANGE", errno)
+		}
+
+		// Create 2 semaphore sets and apply a SEM_UNDO op to grow semmni/semmns/semmnu.
+		id1 := sysSemget(p, []uint64{0, 3, ipcCreate | 0o640})
+		id2 := sysSemget(p, []uint64{0, 5, ipcCreate | 0o600})
+		if id1 < 0 || id2 < 0 {
+			t.Fatalf("semget failed: id1=%d id2=%d", id1, id2)
+		}
+		const opBuf = dataAddr + 0x200
+		p.write(opBuf, []byte{0, 0, 1, 0, 0, 0x10}) // {num=0, op=+1, flg=SEM_UNDO(0x1000)}
+		if errno := sysSemop(p, []uint64{uint64(id1), opBuf, 1}); errno != 0 {
+			t.Fatalf("semop(SEM_UNDO) = %d", errno)
+		}
+		if errno := call(1, 0x10, 0, 40, cmdOut, 24); errno != 0 {
+			t.Fatalf("CONF after semget = %d", errno)
+		}
+		got = p.read(outBuf, 40)
+		if le.Uint32(got[4:]) != 32 || le.Uint32(got[8:]) != 64 || le.Uint32(got[12:]) != 32 {
+			t.Errorf("grown seminfo = (mni=%d mns=%d mnu=%d), want (32, 64, 32)", le.Uint32(got[4:]), le.Uint32(got[8:]), le.Uint32(got[12:]))
+		}
+
+		// Iterate sets and check cursor advancement + ENOENT + ERANGE + ENOMEM.
+		if errno := call(1, 0x20, 0, 68, cmdOut, 24); errno != -eINVAL {
+			t.Errorf("ITER datalen=68 = %d, want -EINVAL", errno)
+		}
+		if errno := call(1, 0x20, 32, 72, cmdOut, 24); errno != -eRANGE {
+			t.Errorf("ITER cursor=32 = %d, want -ERANGE", errno)
+		}
+		if errno := call(1, 0x20, 0, 72, cmdOut, 16); errno != -eNOMEM {
+			t.Errorf("ITER oldlen=16 = %d, want -ENOMEM", errno)
+		}
+		if errno := call(1, 0x20, 0, 72, cmdOut, 24); errno != 0 {
+			t.Fatalf("ITER step 0 = %d", errno)
+		}
+		if c := int32(le.Uint32(p.read(cmdOut+8, 4))); c != 1 {
+			t.Errorf("ITER step 0 next cursor = %d, want 1", c)
+		}
+		if nsems := le.Uint16(p.read(outBuf+28, 2)); nsems != 3 {
+			t.Errorf("ITER step 0 nsems = %d, want 3", nsems)
+		}
+		if errno := call(1, 0x20, 1, 72, cmdOut, 24); errno != 0 {
+			t.Fatalf("ITER step 1 = %d", errno)
+		}
+		if nsems := le.Uint16(p.read(outBuf+28, 2)); nsems != 5 {
+			t.Errorf("ITER step 1 nsems = %d, want 5", nsems)
+		}
+		if errno := call(1, 0x20, 2, 72, cmdOut, 24); errno != -eNOENT {
+			t.Errorf("ITER step 2 = %d, want -ENOENT", errno)
+		}
+		// Remove id1 and verify ITER skips slot 0 and returns slot 1 with next cursor=2.
+		sysSemctl(p, []uint64{uint64(id1), 0, 0, 0})
+		if errno := call(1, 0x20, 0, 72, cmdOut, 24); errno != 0 {
+			t.Fatalf("ITER after rmid = %d", errno)
+		}
+		if c := int32(le.Uint32(p.read(cmdOut+8, 4))); c != 2 {
+			t.Errorf("ITER after rmid next cursor = %d, want 2", c)
+		}
+		// Embedded platforms do not expose kern.sysv.ipcs.sem.
+		p.cache.Platform = dyldcache.IOS
+		if p.ipcsName("kern.sysv.ipcs.sem") {
+			t.Errorf("iOS should not expose kern.sysv.ipcs.sem")
+		}
+	})
+}
+
+func TestLsofProcInfo(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.uid = 501
+		sibSame := siblingProcess(t, p, 501)
+		sibOther := siblingProcess(t, p, 502)
+		procInfo := number(t, "proc_info")
+		const buf = dataAddr + 0x100
+
+		// Flavor 9: PROC_PIDVNODEPATHINFO (2352 bytes).
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidVnodePathInfo, 0, buf, 2351); !carry || x0 != eNOMEM {
+			t.Errorf("flavor 9 small = carry:%v x0:%d, want ENOMEM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, launchdPID, pidVnodePathInfo, 0, buf, 2352); !carry || x0 != ePERM {
+			t.Errorf("flavor 9 launchd = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(sibOther.pid), pidVnodePathInfo, 0, buf, 2352); !carry || x0 != ePERM {
+			t.Errorf("flavor 9 other uid = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(sibSame.pid), pidVnodePathInfo, 0, buf, 2352); carry || x0 != 2352 {
+			t.Fatalf("flavor 9 same-uid sibling = carry:%v x0:%d, want 2352", carry, x0)
+		}
+		vpi := p.read(buf, 2352)
+		if le.Uint32(vpi[136:]) != 2 || vpi[152] != '/' {
+			t.Errorf("flavor 9 cdir type=%d path[0]=%q, want VDIR(2) and '/'", le.Uint32(vpi[136:]), vpi[152])
+		}
+		if le.Uint32(vpi[1176+136:]) != 0 || vpi[1176+152] != 0 {
+			t.Errorf("flavor 9 rdir should be zeroed")
+		}
+
+		// Flavor 14: PROC_PIDLISTFILEPORTS.
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidListFileports, 0, 0, 0); carry || x0 != 0 {
+			t.Errorf("flavor 14 NULL/0 = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidListFileports, 0, buf, 4); !carry || x0 != eNOMEM {
+			t.Errorf("flavor 14 small = carry:%v x0:%d, want ENOMEM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, launchdPID, pidListFileports, 0, 0, 0); !carry || x0 != ePERM {
+			t.Errorf("flavor 14 launchd = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+
+		// Flavor 22: PROC_PIDREGIONPATHINFO2 (1272 bytes).
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, 0, buf, 1271); !carry || x0 != eNOMEM {
+			t.Errorf("flavor 22 small = carry:%v x0:%d, want ENOMEM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, launchdPID, pidRegionPathInfo2, 0, buf, 1272); !carry || x0 != ePERM {
+			t.Errorf("flavor 22 launchd = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		// Add a real fileRegion backed by a temp file in home and verify flavor 22 finds it and ends with EINVAL.
+		fPath := filepath.Join(p.m.cfg.Home, "mapped.bin")
+		gPath := GuestHome + "/mapped.bin"
+		os.WriteFile(fPath, []byte("0123456789abcdef"), 0o644)
+		p.regions = append(p.regions, &region{start: 0x300000000, end: 0x300004000, kind: fileRegion, name: "mmap:" + gPath})
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, 0x300000000, buf, 1272); carry || x0 != 1272 {
+			t.Fatalf("flavor 22 mapped file = carry:%v x0:%d, want 1272", carry, x0)
+		}
+		rpi := p.read(buf, 1272)
+		if le.Uint64(rpi[80:]) != 0x300000000 || le.Uint64(rpi[88:]) != 0x4000 || !bytes.HasPrefix(rpi[96+152:], []byte(gPath+"\x00")) {
+			t.Errorf("flavor 22 returned addr=%#x size=%#x path=%q", le.Uint64(rpi[80:]), le.Uint64(rpi[88:]), rpi[96+152:96+192])
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, 0x7fffff000000, buf, 1272); !carry || x0 != eINVAL {
+			t.Errorf("flavor 22 past end = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+
+		// Call 3: PROC_INFO_CALL_PIDFDINFO flavors 2 (vnode) and 6 (pipe).
+		h, err := syscall.Open(fPath, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		syscall.Seek(h, 5, 0)
+		hf := &fd{kind: hostFD, host: h, path: gPath, state: &status{descriptors: 2, flags: flagWritten}}
+		nFile := p.newFD(hf)
+		p.cloexec[nFile] = true
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, nFile, buf, 1200); carry || x0 != 1200 {
+			t.Fatalf("call 3 flavor 2 = carry:%v x0:%d, want 1200", carry, x0)
+		}
+		vfi := p.read(buf, 1200)
+		if le.Uint32(vfi[0:]) != 0x10003 || le.Uint32(vfi[4:]) != 3 || le.Uint64(vfi[8:]) != 5 || le.Uint32(vfi[16:]) != listedFile {
+			t.Errorf("call 3 flavor 2 pfi: openflags=%#x status=%#x off=%d type=%d", le.Uint32(vfi[0:]), le.Uint32(vfi[4:]), le.Uint64(vfi[8:]), le.Uint32(vfi[16:]))
+		}
+		if le.Uint32(vfi[24+136:]) != 1 || !bytes.HasPrefix(vfi[24+152:], []byte(gPath+"\x00")) {
+			t.Errorf("call 3 flavor 2 vnode: type=%d path=%q", le.Uint32(vfi[24+136:]), vfi[24+152:24+192])
+		}
+
+		// Pipe fds for flavor 6.
+		q := &pipe{id: 7, size: pipeSize, readers: 1, writers: 1, data: []byte("abc")}
+		nR := p.newFD(&fd{kind: pipeFD, pipe: q, refs: 1})
+		nW := p.newFD(&fd{kind: pipeFD, pipe: q, flags: flagWriteOnly | flagWritten, refs: 1})
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nR, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 read end = carry:%v x0:%d, want 184", carry, x0)
+		}
+		p0 := p.read(buf, 184)
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nW, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 write end = carry:%v x0:%d, want 184", carry, x0)
+		}
+		p1 := p.read(buf, 184)
+		if le.Uint32(p0[0:]) != 1 || le.Uint32(p1[0:]) != 0x10002 {
+			t.Errorf("pipe openflags = (%#x, %#x), want (0x1, 0x10002)", le.Uint32(p0[0:]), le.Uint32(p1[0:]))
+		}
+		if le.Uint64(p0[160:]) == 0 || le.Uint64(p0[160:]) != le.Uint64(p1[168:]) || le.Uint64(p1[160:]) != le.Uint64(p0[168:]) {
+			t.Errorf("pipe handles not cross-linked: r=(%#x,%#x) w=(%#x,%#x)", le.Uint64(p0[160:]), le.Uint64(p0[168:]), le.Uint64(p1[160:]), le.Uint64(p1[168:]))
+		}
+		// Type mismatch & validation errors.
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, nR, buf, 1200); !carry || x0 != eBADF {
+			t.Errorf("call 3 pipe as vnode = carry:%v x0:%d, want EBADF", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nFile, buf, 184); !carry || x0 != eBADF {
+			t.Errorf("call 3 file as pipe = carry:%v x0:%d, want EBADF", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 99, nFile, buf, 1200); !carry || x0 != eINVAL {
+			t.Errorf("call 3 bad flavor = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 3, launchdPID, 2, 0, buf, 1200); !carry || x0 != ePERM {
+			t.Errorf("call 3 launchd = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		// listFDs on same-uid sibling succeeds; other-uid sibling returns EPERM.
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(sibSame.pid), pidListFDs, 0, 0, 0); carry || x0 <= 0 {
+			t.Errorf("listFDs same-uid sibling = carry:%v x0:%d, want >0", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(sibOther.pid), pidListFDs, 0, 0, 0); !carry || x0 != ePERM {
+			t.Errorf("listFDs other-uid sibling = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		syscall.Close(h)
+	})
+}
+
+func TestLaunchdRoutines101And906(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		send := func(routine uint32, req *xpcDictionary) (*xpcDictionary, bool) {
+			replyPort := p.newReceive()
+			body, _ := xpcEncode(req)
+			hdr := make([]byte, 24)
+			le.PutUint32(hdr[0:], 0x1513) // makeSendOnce local, copySend remote
+			le.PutUint32(hdr[4:], uint32(24+len(body)))
+			le.PutUint32(hdr[8:], bootstrapPort)
+			le.PutUint32(hdr[12:], replyPort.name)
+			le.PutUint32(hdr[20:], 0x40000000|routine)
+			raw := append(hdr, body...)
+			msg := message{bits: 0x1513, local: replyPort.name, id: 0x40000000 | routine}
+			if !p.m.launchd(p, msg, raw) {
+				return nil, false
+			}
+			if len(replyPort.queue) == 0 {
+				t.Fatalf("launchd routine %d queued no reply", routine)
+			}
+			repRaw := replyPort.queue[0].data
+			_, payload, ok := xpcBody(le.Uint32(repRaw), repRaw)
+			if !ok {
+				t.Fatalf("invalid reply body for routine %d", routine)
+			}
+			dec, err := xpcDecode(payload, nil)
+			if err != nil {
+				t.Fatalf("xpcDecode reply for routine %d: %v", routine, err)
+			}
+			return dec, true
+		}
+
+		// Routine 101 (launch_socket_service_check_in): non-job gets error 113; plist job stops.
+		req101 := (&xpcDictionary{}).set("type", uint64(6)).set("handle", uint64(0))
+		rep, ok := send(routineSocketCheckIn, req101)
+		if !ok || rep.uint("error") != 113 {
+			t.Fatalf("routine 101 non-job: ok=%v rep=%v, want error 113", ok, rep)
+		}
+		p.plist = &Job{Label: "com.apple.test"}
+		if _, ok := send(routineSocketCheckIn, req101); ok {
+			t.Errorf("routine 101 for launchd job should remain unhandled")
+		}
+		p.plist = nil
+
+		// Routine 906 (service-stats monitor unregister): unentitled -> 144, entitled missing key -> 22, entitled unknown id -> 2.
+		req906 := (&xpcDictionary{}).set("monitor_id", "com.apple.hangtracerd")
+		rep, ok = send(routineServiceStatsUnreg, req906)
+		if !ok || rep.uint("error") != 144 {
+			t.Fatalf("routine 906 unentitled: ok=%v rep=%v, want error 144", ok, rep)
+		}
+		p.entitlements = "<key>com.apple.private.xpc.launchd.service-stats</key><true/>"
+		rep, ok = send(routineServiceStatsUnreg, &xpcDictionary{})
+		if !ok || rep.uint("error") != eINVAL {
+			t.Fatalf("routine 906 missing monitor_id: ok=%v rep=%v, want error 22", ok, rep)
+		}
+		rep, ok = send(routineServiceStatsUnreg, req906)
+		if !ok || rep.uint("error") != eNOENT {
+			t.Fatalf("routine 906 entitled: ok=%v rep=%v, want error 2", ok, rep)
+		}
+	})
+}
+
+func TestKeventReadOnUserKqueue(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		kqFD := uint64(sysKqueue(p, nil))
+		uq := p.fds[kqFD].kq
+		if errno := p.changeNote(uq, kevent{ident: 42, filter: filterUser, flags: evAdd | evClear}); errno != 0 {
+			t.Fatalf("add EVFILT_USER: %d", errno)
+		}
+		if errno := p.changeNote(uq, kevent{ident: 30, filter: filterSignal, flags: evAdd}); errno != 0 {
+			t.Fatalf("add EVFILT_SIGNAL: %d", errno)
+		}
+
+		wl := p.kqueue(0x1234)
+		// EVFILT_WRITE on a kqueue fd is refused with EINVAL.
+		p.change(wl, []kevent{{ident: kqFD, filter: filterWrite, flags: evAdd}})
+		if len(wl.errors) != 1 || wl.errors[0].data != eINVAL {
+			t.Fatalf("EVFILT_WRITE on kq errors = %+v, want EINVAL", wl.errors)
+		}
+		wl.errors = nil
+
+		// Register EVFILT_READ with EV_DISPATCH (as libdispatch does for iostat).
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evAdd | evEnable | evDispatch, udata: 0xbeef}})
+		if p.ignored[filterRead] != 0 {
+			t.Errorf("EVFILT_READ on kq was ignored")
+		}
+		now := p.m.clock.now()
+		p.watchedKQs(wl, now)
+		if len(wl.ready) != 0 {
+			t.Fatalf("expected no ready events before trigger, got %+v", wl.ready)
+		}
+
+		// Trigger EVFILT_USER -> ready with data=1 and auto-disabled by EV_DISPATCH.
+		p.changeNote(uq, kevent{ident: 42, filter: filterUser, fflags: noteTrigger})
+		p.watchedKQs(wl, now)
+		if len(wl.ready) != 1 || wl.ready[0].data != 1 || wl.ready[0].udata != 0xbeef {
+			t.Fatalf("after EVFILT_USER: ready = %+v, want 1 event with data=1", wl.ready)
+		}
+		wl.ready = nil
+
+		// Also deliver SIGUSR1 (30) and re-enable -> ready with data=2.
+		p.signalled(30)
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evEnable, udata: 0xbeef}})
+		p.watchedKQs(wl, now)
+		if len(wl.ready) != 1 || wl.ready[0].data != 2 {
+			t.Fatalf("after EVFILT_USER+SIGNAL: ready = %+v, want data=2", wl.ready)
+		}
+		wl.ready = nil
+
+		// Deleting watch leaves workloop idle.
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evDelete, udata: 0xbeef}})
+		if !wl.idle() {
+			t.Errorf("workloop should be idle after deleting kqueue watch")
+		}
+	})
 }
