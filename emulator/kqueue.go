@@ -106,18 +106,30 @@ func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
 	}
 	if flags&keventFlagErrorEvents != 0 || len(answers) > 0 || room == 0 {
 		p.writeUserKevents(a[3], answers, size)
+		if nchanges > 0 {
+			p.serveKevents()
+		}
 		return int64(len(answers))
 	}
 	if events := p.pollNotes(q, room); len(events) > 0 {
 		p.writeUserKevents(a[3], events, size)
+		if nchanges > 0 {
+			p.serveKevents()
+		}
 		return int64(len(events))
 	}
 	if flags&keventFlagImmediate != 0 {
+		if nchanges > 0 {
+			p.serveKevents()
+		}
 		return 0
 	}
 	var deadline time.Time
 	if timeout != 0 {
 		if deadline = p.after(relative(p.u64(timeout), p.u64(timeout+8))); deadline.IsZero() {
+			if nchanges > 0 {
+				p.serveKevents()
+			}
 			return 0
 		}
 	}
@@ -329,13 +341,36 @@ func (p *Process) newNote(n *knote) int64 {
 	return 0
 }
 
+// timerDuration returns a relative EVFILT_TIMER's interval from its data and fflags units.
+func timerDuration(c kevent) time.Duration {
+	switch {
+	case c.fflags&noteMachTime != 0:
+		return tickDuration(c.data)
+	case c.fflags&noteSeconds != 0:
+		return time.Duration(c.data) * time.Second
+	case c.fflags&noteUseconds != 0:
+		return time.Duration(c.data) * time.Microsecond
+	case c.fflags&noteNseconds != 0:
+		return time.Duration(c.data) * time.Nanosecond
+	default:
+		return time.Duration(c.data) * time.Millisecond
+	}
+}
+
 // armNote sets a timer's note to be due, from now.
 func (p *Process) armNote(n *knote) {
 	c := n.event
-	n.deadline = p.timerDeadline(c)
-	n.period = n.deadline.Sub(p.m.clock.now())
-	if c.fflags&noteAbsolute != 0 || c.flags&evOneshot != 0 {
+	if c.fflags&noteAbsolute != 0 {
+		n.deadline = p.timerDeadline(c)
 		n.period = 0
+		return
+	}
+	d := timerDuration(c)
+	n.deadline = p.m.clock.now().Add(d)
+	if c.flags&evOneshot != 0 || d <= 0 {
+		n.period = 0
+	} else {
+		n.period = d
 	}
 }
 

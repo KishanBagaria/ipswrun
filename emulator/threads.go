@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -76,9 +77,10 @@ type thread struct {
 	amx          *amxState // non-nil while AMX is enabled on this thread (AMX_SET .. AMX_CLR)
 	state        threadState
 
-	kind     waitKind
-	key      uint64    // the address or port waited on
-	order    uint64    // waiters on one key are woken in the order they came
+	kind      waitKind
+	key       uint64    // the address or port waited on
+	ulockAddr uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
+	order     uint64    // waiters on one key are woken in the order they came
 	deadline time.Time // zero: none
 	late     result    // what the wait returns once the deadline passes
 	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
@@ -193,8 +195,19 @@ func (p *Process) waiters(kind waitKind, key uint64) []*thread {
 			out = append(out, t)
 		}
 	}
-	slices.SortFunc(out, func(a, b *thread) int { return int(a.order) - int(b.order) })
+	slices.SortFunc(out, func(a, b *thread) int { return cmp.Compare(a.order, b.order) })
 	return out
+}
+
+// ulockWaiters counts live threads currently accounted for as ulock waiters on addr, excluding skip.
+func (p *Process) ulockWaiters(addr uint64, skip *thread) uint64 {
+	var n uint64
+	for _, t := range p.threads {
+		if t != skip && t.state != dead && t.ulockAddr == addr {
+			n++
+		}
+	}
+	return n
 }
 
 // firstWaiter is the thread that has waited longest on key, nil if none waits.
@@ -221,7 +234,17 @@ func (p *Process) wakeOne(kind waitKind, key uint64) bool {
 
 // deliver puts the running thread's answer, if it has one, where its call's result goes.
 func (p *Process) deliver() {
-	if t := p.current; t.answer != nil && t.state == runnable {
+	t := p.current
+	if t.state != runnable {
+		return
+	}
+	if addr := t.ulockAddr; addr != 0 {
+		t.ulockAddr = 0
+		if t.answer == nil {
+			t.answer = &result{x0: p.ulockWaiters(addr, t)}
+		}
+	}
+	if t.answer != nil {
 		p.setX(0, t.answer.x0)
 		p.carry(t.answer.carry)
 		t.answer = nil
@@ -392,12 +415,18 @@ func (t *thread) releaseExcPorts() {
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	t.ulockAddr = 0
 	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now
 	p.uc.freeContext(t.ctx)
 	t.ctx = 0
 	if q := t.serving; q != nil && q.servicer == t {
 		q.servicer = nil
+	}
+	for _, q := range p.kqueues {
+		if q.owner == t {
+			q.owner = nil
+		}
 	}
 	if t != p.threads[0] { // the first is kept: it is where a run with every thread gone ends
 		p.threads = slices.DeleteFunc(p.threads, func(o *thread) bool { return o == t })
@@ -526,8 +555,11 @@ func ulockWait(p *Process, a []uint64, timeout time.Duration) int64 {
 		value, want = uint64(p.u32(addr)), want&0xFFFFFFFF
 	}
 	if value != want {
-		return 0 // it changed before the caller got here: nothing to wait for
+		// XNU ulock_wait_cleanup returns the number of remaining waiters on addr even on mismatch
+		// so os_unfair_lock / libdispatch preserve their contended-waiters bit.
+		return int64(p.ulockWaiters(addr, p.current))
 	}
+	p.current.ulockAddr = addr
 	p.wait(waitUlock, addr, p.after(timeout), ulockError(op, eTIMEDOUT))
 	return 0
 }
@@ -548,11 +580,30 @@ func sysUlockWait2(p *Process, a []uint64) int64 { return ulockWait(p, a, time.D
 
 func sysUlockWake(p *Process, a []uint64) int64 {
 	op, addr := a[0], a[1]
+	if op&ulockWakeThread != 0 {
+		target := uint32(a[2])
+		var found *thread
+		for _, t := range p.threads {
+			if t != p.current && t.state != dead && t.port == target {
+				found = t
+				break
+			}
+		}
+		if found == nil {
+			failed := ulockError(op, eSRCH)
+			p.current.answer = &failed
+			return 0
+		}
+		if found.state == waiting && found.kind == waitUlock && found.key == addr {
+			found.wake()
+			return 0
+		}
+		failed := ulockError(op, eNOENT)
+		p.current.answer = &failed
+		return 0
+	}
 	woken := 0
 	for _, t := range p.waiters(waitUlock, addr) {
-		if op&ulockWakeThread != 0 && t.port != uint32(a[2]) {
-			continue
-		}
 		t.wake()
 		if woken++; op&ulockWakeAll == 0 {
 			break

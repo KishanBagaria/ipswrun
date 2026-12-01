@@ -711,6 +711,24 @@ func (p *Process) member(name, setName uint32) (q, set *port, ok bool) {
 	return q, set, q != nil && !q.set && set != nil && set.set
 }
 
+// wakePortSet delivers queued messages on q to threads waiting on set, or wakes kevent waiters.
+func (p *Process) wakePortSet(q, set *port) {
+	for len(q.queue) > 0 {
+		t := p.firstWaiter(waitPort, uint64(set.name))
+		if t == nil {
+			p.serveKevents()
+			return
+		}
+		into := handler{fn: func(p *Process, _ []uint64) int64 { return p.hand(q, *t.receiving) }}
+		kr := p.call(into, nil, rcvInvalidData)
+		t.answer = &result{x0: uint64(kr)}
+		t.wake()
+		if kr != 0 {
+			return
+		}
+	}
+}
+
 // machPortInsertMember puts a port in a set, beside the sets it is in already.
 func machPortInsertMember(p *Process, a []uint64) int64 {
 	q, set, ok := p.member(uint32(a[1]), uint32(a[2]))
@@ -721,9 +739,7 @@ func machPortInsertMember(p *Process, a []uint64) int64 {
 		return kernAlreadyInSet
 	}
 	q.sets = append(q.sets, set)
-	if len(q.queue) > 0 {
-		p.serveKevents()
-	}
+	p.wakePortSet(q, set)
 	return 0
 }
 
@@ -738,9 +754,7 @@ func machPortMoveMember(p *Process, a []uint64) int64 {
 		return kernInvalidArg
 	default:
 		q.sets = []*port{set}
-		if len(q.queue) > 0 {
-			p.serveKevents()
-		}
+		p.wakePortSet(q, set)
 	}
 	return 0
 }
@@ -1076,17 +1090,27 @@ type watchKey struct{ ident, udata uint64 }
 func (p *Process) changeMachport(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
 	w, ok := q.ports[key]
+	dropReady := func() {
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return e.filter == filterMachport && e.ident == c.ident && e.udata == c.udata
+		})
+	}
 	switch {
 	case c.flags&evDelete != 0:
 		delete(q.ports, key)
+		dropReady()
 	case c.flags&evAdd != 0:
 		q.ports[key] = c
+		if c.flags&evDisable != 0 {
+			dropReady()
+		}
 	case ok && c.flags&evEnable != 0:
 		w.flags &^= evDisable
 		q.ports[key] = w
 	case ok && c.flags&evDisable != 0:
 		w.flags |= evDisable
 		q.ports[key] = w
+		dropReady()
 	}
 }
 
@@ -1094,7 +1118,9 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 // directly. One that asked for the message itself is told it is too large for the room it gave,
 // which is none, and comes for it with a receive: libdispatch's own path for a large message.
 func (p *Process) watched(q *kqueue) {
-	for _, key := range slices.SortedFunc(maps.Keys(q.ports), func(a, b watchKey) int { return cmp.Compare(a.ident, b.ident) }) {
+	for _, key := range slices.SortedFunc(maps.Keys(q.ports), func(a, b watchKey) int {
+		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
+	}) {
 		w := q.ports[key]
 		target := p.owned(uint32(key.ident))
 		if w.flags&evDisable != 0 || target == nil {

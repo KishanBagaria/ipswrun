@@ -104,3 +104,324 @@ func TestThreads(t *testing.T) {
 		}
 	})
 }
+
+func TestUlockRemainingWaiters(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			lock1 = dataAddr + 0x500
+			lock2 = dataAddr + 0x508
+			lock3 = dataAddr + 0x510
+			opUnf = 2 | ulockNoErrno // UL_UNFAIR_LOCK | ULF_NO_ERRNO
+			opCmp = 1 | ulockNoErrno // UL_COMPARE_AND_WAIT | ULF_NO_ERRNO
+		)
+		wait, wake := number(t, "ulock_wait"), number(t, "ulock_wake")
+		schedule := p.scheduleFrom
+
+		// Helper to spawn a thread at a distinct PC so scheduleFrom can identify it.
+		spawn := func(pc uint64) *thread {
+			th := p.newThread()
+			p.launch(th, pc, dataAddr+0x900)
+			return th
+		}
+
+		// 1. Two waiters on lock1: mismatch returns 2; single wake returns 1 to the first
+		//    woken waiter (so os_unfair_lock preserves its waiters bit) and 0 to the second.
+		p.write(lock1, le32(0x102))
+		main := p.current
+		w1 := spawn(codeAddr + 0x100)
+		w2 := spawn(codeAddr + 0x200)
+
+		// Switch to w1 and block on lock1.
+		p.switchTo(w1)
+		p.trap(wait, opUnf, lock1, 0x102, 0)
+		if w1.state != waiting || w1.ulockAddr != lock1 {
+			t.Fatalf("w1 did not block on lock1: state=%d ulockAddr=%#x", w1.state, w1.ulockAddr)
+		}
+		// Switch to w2 and block on lock1.
+		p.switchTo(w2)
+		p.trap(wait, opUnf, lock1, 0x102, 0)
+		if w2.state != waiting || w2.ulockAddr != lock1 {
+			t.Fatalf("w2 did not block on lock1: state=%d ulockAddr=%#x", w2.state, w2.ulockAddr)
+		}
+		// Switch back to main: mismatch must report 2 remaining waiters.
+		p.switchTo(main)
+		if x0, carry, _ := p.trap(wait, opUnf, lock1, 0x999, 0); x0 != 2 || carry {
+			t.Fatalf("ulock_wait mismatch with 2 waiters: x0=%d carry=%v, want 2", x0, carry)
+		}
+
+		// Single wake wakes w1 (oldest waiter); w1 resumes with x0 == 1.
+		if x0, carry, _ := p.trap(wake, opUnf, lock1, 0); x0 != 0 || carry || w1.state != runnable || w2.state != waiting {
+			t.Fatalf("first ulock_wake: x0=%d carry=%v w1=%d w2=%d", x0, carry, w1.state, w2.state)
+		}
+		// Before w1 resumes, mismatch still sees both w1 and w2 (XNU ull_nwaiters == 2).
+		if x0, carry, _ := p.trap(wait, opUnf, lock1, 0x999, 0); x0 != 2 || carry {
+			t.Fatalf("ulock_wait mismatch before w1 resumes: x0=%d carry=%v, want 2", x0, carry)
+		}
+		p.switchTo(w1)
+		if p.x(0) != 1 || w1.ulockAddr != 0 {
+			t.Fatalf("w1 resumed with x0=%d ulockAddr=%#x, want x0=1 ulockAddr=0", p.x(0), w1.ulockAddr)
+		}
+		p.end(w1)
+
+		// Second wake wakes w2; w2 resumes with x0 == 0.
+		p.switchTo(main)
+		if x0, carry, _ := p.trap(wake, opUnf, lock1, 0); x0 != 0 || carry || w2.state != runnable {
+			t.Fatalf("second ulock_wake: x0=%d carry=%v w2=%d", x0, carry, w2.state)
+		}
+		p.switchTo(w2)
+		if p.x(0) != 0 || w2.ulockAddr != 0 {
+			t.Fatalf("w2 resumed with x0=%d ulockAddr=%#x, want x0=0 ulockAddr=0", p.x(0), w2.ulockAddr)
+		}
+		p.end(w2)
+		p.switchTo(main)
+
+		// 2. ULF_WAKE_ALL with 2 waiters: first resumed gets 1, second gets 0.
+		p.write(lock2, le32(1))
+		a1 := spawn(codeAddr + 0x300)
+		a2 := spawn(codeAddr + 0x400)
+		p.switchTo(a1)
+		p.trap(wait, opCmp, lock2, 1, 0)
+		p.switchTo(a2)
+		p.trap(wait, opCmp, lock2, 1, 0)
+		p.switchTo(main)
+		if x0, carry, _ := p.trap(wake, opCmp|ulockWakeAll, lock2, 0); x0 != 0 || carry {
+			t.Fatalf("ULF_WAKE_ALL: x0=%d carry=%v", x0, carry)
+		}
+		p.switchTo(a1)
+		r1 := p.x(0)
+		p.end(a1)
+		p.switchTo(a2)
+		r2 := p.x(0)
+		p.end(a2)
+		p.switchTo(main)
+		if r1 != 1 || r2 != 0 {
+			t.Errorf("ULF_WAKE_ALL remaining counts: r1=%d r2=%d, want 1, 0", r1, r2)
+		}
+
+		// 3. ULF_WAKE_THREAD: bad/self port -> -ESRCH, wrong addr -> -ENOENT, specific waiter -> wakes it.
+		if x0, carry, _ := p.trap(wake, opCmp|ulockWakeThread, lock3, 0xdead03); int64(x0) != -eSRCH || carry {
+			t.Errorf("ULF_WAKE_THREAD unknown port: x0=%d carry=%v, want -ESRCH", int64(x0), carry)
+		}
+		if x0, carry, _ := p.trap(wake, opCmp|ulockWakeThread, lock3, uint64(main.port)); int64(x0) != -eSRCH || carry {
+			t.Errorf("ULF_WAKE_THREAD self port: x0=%d carry=%v, want -ESRCH", int64(x0), carry)
+		}
+		p.write(lock3, le32(5))
+		t1 := spawn(codeAddr + 0x500)
+		t2 := spawn(codeAddr + 0x600)
+		p.switchTo(t1)
+		p.trap(wait, opCmp, lock3, 5, 0)
+		p.switchTo(t2)
+		p.trap(wait, opCmp, lock3, 5, 0)
+		p.switchTo(main)
+		if x0, carry, _ := p.trap(wake, opCmp|ulockWakeThread, lock1, uint64(t2.port)); int64(x0) != -eNOENT || carry {
+			t.Errorf("ULF_WAKE_THREAD wrong addr: x0=%d carry=%v, want -ENOENT", int64(x0), carry)
+		}
+		if x0, carry, _ := p.trap(wake, opCmp|ulockWakeThread, lock3, uint64(t2.port)); x0 != 0 || carry || t1.state != waiting || t2.state != runnable {
+			t.Fatalf("ULF_WAKE_THREAD t2: x0=%d carry=%v t1=%d t2=%d", x0, carry, t1.state, t2.state)
+		}
+		p.switchTo(t2)
+		if p.x(0) != 1 {
+			t.Errorf("t2 woken with t1 still waiting: x0=%d, want 1", p.x(0))
+		}
+		p.end(t2)
+		p.switchTo(main)
+		// Timeout of a second waiter clears its ulockAddr without leaking count.
+		t3 := spawn(codeAddr + 0x700)
+		p.switchTo(t3)
+		p.trap(wait, opCmp, lock3, 5, 5_000) // 5 ms timeout
+		// Run scheduler so t3 times out while t1 remains blocked on lock3.
+		p.switchTo(main)
+		p.trap(wait, opCmp, lock2, 1, 20_000) // main sleeps 20ms so t3's 5ms deadline fires
+		schedule(codeAddr + 4)
+		if p.current == t3 {
+			if int64(p.x(0)) != -eTIMEDOUT || t3.ulockAddr != 0 {
+				t.Errorf("timed-out ulock waiter: x0=%d ulockAddr=%#x, want -ETIMEDOUT, 0", int64(p.x(0)), t3.ulockAddr)
+			}
+			p.end(t3)
+			schedule(0)
+		}
+		p.switchTo(main)
+		if p.ulockWaiters(lock3, nil) != 1 {
+			t.Errorf("ulockWaiters after t3 timeout: %d, want 1", p.ulockWaiters(lock3, nil))
+		}
+		p.trap(wake, opCmp, lock3, 0)
+		p.switchTo(t1)
+		if p.x(0) != 0 {
+			t.Errorf("last waiter t1: x0=%d, want 0", p.x(0))
+		}
+		p.end(t1)
+		p.switchTo(main)
+	})
+}
+
+func TestKqueueTimerPeriodAndImmediateWake(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. Repeating timer period must equal the exact requested duration, not be shrunk
+		//    or zeroed by calling clock.now() twice.
+		n := &knote{event: kevent{ident: 2, filter: filterTimer, flags: evAdd | evClear, data: 10}}
+		p.armNote(n)
+		if n.period != 10*time.Millisecond {
+			t.Fatalf("repeating 10ms timer period=%v, want 10ms", n.period)
+		}
+		if n.once {
+			t.Fatalf("repeating timer unexpectedly marked once")
+		}
+		// Simulate two firings well past the initial deadline: repeating timer must stay armed.
+		q := &userKqueue{notes: []*knote{n}}
+		n.deadline = p.m.clock.now().Add(-25 * time.Millisecond)
+		ev1 := p.pollNotes(q, 1)
+		if len(ev1) != 1 || ev1[0].data < 3 || n.once {
+			t.Fatalf("first repeating poll: len=%d data=%d once=%v", len(ev1), ev1[0].data, n.once)
+		}
+		n.deadline = p.m.clock.now().Add(-1 * time.Millisecond)
+		ev2 := p.pollNotes(q, 1)
+		if len(ev2) != 1 || ev2[0].data < 1 || n.once {
+			t.Fatalf("second repeating poll: len=%d data=%d once=%v", len(ev2), ev2[0].data, n.once)
+		}
+
+		// One-shot timer must have period 0 and mark n.once on first firing.
+		one := &knote{event: kevent{ident: 3, filter: filterTimer, flags: evAdd | evOneshot | evClear, fflags: noteUseconds, data: 15000}}
+		p.armNote(one)
+		if one.period != 0 {
+			t.Errorf("oneshot timer period=%v, want 0", one.period)
+		}
+
+		// 2. Triggering EVFILT_USER with room==0 immediately wakes a peer thread blocked in kevent.
+		kqFD := sysKqueue(p, nil)
+		if kqFD < 0 {
+			t.Fatalf("kqueue failed: %d", kqFD)
+		}
+		main := p.current
+		waiter := p.newThread()
+		p.launch(waiter, codeAddr+0x100, dataAddr+0x900)
+
+		// Add EVFILT_USER ident=9.
+		const (
+			evAddBuf uint64 = dataAddr + 0x600
+			evOutBuf uint64 = dataAddr + 0x680
+		)
+		writeKev := func(addr, ident uint64, filter int16, flags uint16, fflags uint32) {
+			b := le64(ident, 0, 0, 0)
+			le.PutUint16(b[8:], uint16(filter))
+			le.PutUint16(b[10:], flags)
+			le.PutUint32(b[12:], fflags)
+			p.write(addr, b[:keventSize32])
+		}
+		writeKev(evAddBuf, 9, filterUser, evAdd|evClear, 0)
+		if rc := sysKevent(p, []uint64{uint64(kqFD), evAddBuf, 1, 0, 0, 0}); rc != 0 {
+			t.Fatalf("kevent add EVFILT_USER: %d", rc)
+		}
+		// Block waiter on the kqueue.
+		p.switchTo(waiter)
+		sysKevent(p, []uint64{uint64(kqFD), 0, 0, evOutBuf, 1, 0})
+		if waiter.state != waiting || waiter.kind != waitKevent {
+			t.Fatalf("waiter not blocked in waitKevent: state=%d kind=%d", waiter.state, waiter.kind)
+		}
+		// Trigger from main with room=0: waiter must become runnable immediately.
+		p.switchTo(main)
+		writeKev(evAddBuf, 9, filterUser, 0, noteTrigger)
+		if rc := sysKevent(p, []uint64{uint64(kqFD), evAddBuf, 1, 0, 0, 0}); rc != 0 {
+			t.Fatalf("kevent trigger EVFILT_USER: %d", rc)
+		}
+		if waiter.state != runnable || waiter.answer == nil || waiter.answer.x0 != 1 {
+			t.Errorf("waiter not immediately woken by NOTE_TRIGGER: state=%d answer=%+v", waiter.state, waiter.answer)
+		}
+		p.end(waiter)
+	})
+}
+
+func TestMachPortSetWakeAndDisable(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. Inserting a port with a queued message into a port set wakes a thread waiting on the set.
+		set := p.newReceive()
+		set.set = true
+		member := p.newReceive()
+		enqueue(member, moveSend<<8, 42, le32(0x12345678), 0)
+
+		main := p.current
+		waiter := p.newThread()
+		p.launch(waiter, codeAddr+0x100, dataAddr+0x900)
+		p.switchTo(waiter)
+		const rcvBuf uint64 = dataAddr + 0x700
+		p.receive(message{option: machRcvMsg, rcvMsg: rcvBuf, rcvSize: 128, rcvName: set.name})
+		if waiter.state != waiting || waiter.kind != waitPort {
+			t.Fatalf("waiter not blocked on port set: state=%d kind=%d", waiter.state, waiter.kind)
+		}
+		p.switchTo(main)
+		if kr := machPortInsertMember(p, []uint64{0, uint64(member.name), uint64(set.name)}); kr != 0 {
+			t.Fatalf("mach_port_insert_member: %d", kr)
+		}
+		if waiter.state != runnable || waiter.answer == nil || waiter.answer.x0 != 0 {
+			t.Fatalf("waiter not woken by machPortInsertMember: state=%d answer=%+v", waiter.state, waiter.answer)
+		}
+		if gotID := le.Uint32(p.read(rcvBuf+20, 4)); gotID != 42 {
+			t.Errorf("delivered message id=%d, want 42", gotID)
+		}
+		p.end(waiter)
+
+		// 2. EV_DISABLE / EV_DELETE on EVFILT_MACHPORT drops stale ready events from q.ready.
+		kq := p.kqueue(0)
+		c := kevent{ident: uint64(member.name), filter: filterMachport, flags: evAdd | evEnable, udata: 0x55}
+		p.changeMachport(kq, c)
+		enqueue(member, moveSend<<8, 43, nil, 0)
+		p.watched(kq)
+		if len(kq.ready) != 1 {
+			t.Fatalf("expected 1 ready machport event, got %d", len(kq.ready))
+		}
+		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evDisable, udata: 0x55})
+		if len(kq.ready) != 0 {
+			t.Errorf("EV_DISABLE left %d stale ready machport events", len(kq.ready))
+		}
+		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evEnable, udata: 0x55})
+		p.watched(kq)
+		if len(kq.ready) != 1 {
+			t.Fatalf("expected 1 ready machport event after re-enable, got %d", len(kq.ready))
+		}
+		p.changeMachport(kq, kevent{ident: uint64(member.name), filter: filterMachport, flags: evDelete, udata: 0x55})
+		if len(kq.ready) != 0 {
+			t.Errorf("EV_DELETE left %d stale ready machport events", len(kq.ready))
+		}
+	})
+}
+
+func TestMaterializeResetsSpinCountAndEndClearsOwner(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. Materializing a new page resets p.cpu.spun, while re-touching a mapped page does not.
+		addr, ok := p.alloc(pageSize, allocation{name: "test-demand"})
+		if !ok {
+			t.Fatalf("alloc failed")
+		}
+		p.cpu.spun = 20
+		if !p.materialize(addr) {
+			t.Fatalf("materialize failed for %#x", addr)
+		}
+		if p.cpu.spun != 0 {
+			t.Errorf("p.cpu.spun after new-page materialize = %d, want 0", p.cpu.spun)
+		}
+		p.cpu.spun = 17
+		if !p.materialize(addr) {
+			t.Fatalf("materialize failed on already-mapped page %#x", addr)
+		}
+		if p.cpu.spun != 17 {
+			t.Errorf("p.cpu.spun after already-mapped materialize = %d, want 17", p.cpu.spun)
+		}
+
+		// 2. Ending a thread clears workloop ownership and ulock accounting.
+		wl := p.kqueue(0x1234)
+		worker := p.newThread()
+		p.launch(worker, codeAddr+0x100, dataAddr+0x900)
+		wl.owner = worker
+		worker.ulockAddr = dataAddr + 0x500
+		p.end(worker)
+		if wl.owner != nil {
+			t.Errorf("workloop owner still set after thread ended: %v", wl.owner)
+		}
+		if worker.ulockAddr != 0 {
+			t.Errorf("ulockAddr still set after thread ended: %#x", worker.ulockAddr)
+		}
+	})
+}

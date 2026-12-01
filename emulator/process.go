@@ -882,6 +882,10 @@ func (p *Process) materialize(addr uint64) bool {
 	defer func() {
 		if len(p.mapped) > before {
 			p.usage.fault(read, len(p.mapped))
+			// Demand-paging in new pages is forward progress (e.g., dyld/libSystem startup),
+			// not a tight compute spin loop; reset the spin counter so Hypervisor's 1 ms wall
+			// quantum doesn't prematurely preempt a starting child under host load.
+			p.cpu.spun = 0
 		}
 	}()
 	for a := b0; a < b1; {
