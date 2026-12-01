@@ -1,6 +1,10 @@
 package emulator
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestHandOn(t *testing.T) {
 	// What every process that comes of another has of it (tests/kernel/proc/inherit.c prints the same
@@ -55,4 +59,97 @@ func TestSessionsAndGroups(t *testing.T) {
 	if copied.sessionOf() != 11 || copied.group() != 11 {
 		t.Errorf("after setsid: session %d, group %d", copied.sessionOf(), copied.group())
 	}
+}
+
+func TestNestedScriptReturnsENOEXEC(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		home := p.mounts[0].root.Name()
+		inner := filepath.Join(home, "inner")
+		outer := filepath.Join(home, "outer")
+		if err := os.WriteFile(inner, []byte("#!/bin/echo ok\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outer, []byte("#!"+GuestHome+"/inner arg1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, errno := p.program(GuestHome+"/outer", []string{"outer"})
+		if errno != -eNOEXEC {
+			t.Fatalf("nested #! script errno = %d, want -ENOEXEC (%d)", errno, -eNOEXEC)
+		}
+		if len(p.missing) != 0 {
+			t.Errorf("nested #! script recorded missing calls: %v", p.missing)
+		}
+	})
+}
+
+func TestPosixSpawnSetSIDAndVfork(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Minimal valid 32-byte arm64 Mach-O header so p.program(p.path, ...) succeeds.
+		p.exe = le32(0xfeedfacf, 0x0100000c, 0, 2, 0, 0, 0, 0)
+
+		// Verify POSIX_SPAWN_SETSID | POSIX_SPAWN_SETPGROUP(0) returns EPERM before spawning.
+		const (
+			descAddr uint64 = dataAddr
+			attrAddr uint64 = dataAddr + 0x40
+			pathAddr uint64 = dataAddr + 0x80
+			argvAddr uint64 = dataAddr + 0xc0
+			envAddr  uint64 = dataAddr + 0xe0
+		)
+		p.write(pathAddr, str(p.path))
+		p.write(argvAddr, le64(pathAddr, 0))
+		p.write(envAddr, le64(0))
+		// desc = {attrSize, attrAddr, actionsSize, actionsAddr}
+		p.write(descAddr, le64(16, attrAddr, 0, 0))
+		// attr = {flags(u16), pad(u16), sigdefault(u32), sigmask(u32), pgroup(u32)}
+		p.write(attrAddr, le32(spawnSetSID|spawnSetPgroup, 0, 0, 0))
+		if got := sysPosixSpawn(p, []uint64{dataAddr + 0x100, pathAddr, descAddr, argvAddr, envAddr}); got != -ePERM {
+			t.Errorf("posix_spawn(SETSID|SETPGROUP(0)) = %d, want -EPERM (%d)", got, -ePERM)
+		}
+
+		// Verify POSIX_SPAWN_SETSID alone queues a spawn without unimplemented stop.
+		p.write(attrAddr, le32(spawnSetSID, 0, 0, 0))
+		p.m.deferred = nil
+		if got := sysPosixSpawn(p, []uint64{dataAddr + 0x100, pathAddr, descAddr, argvAddr, envAddr}); got != 0 {
+			t.Errorf("posix_spawn(SETSID) = %d, want 0", got)
+			return
+		}
+		if len(p.m.deferred) != 1 || p.current.state != waiting || p.current.kind != waitSpawn {
+			t.Errorf("posix_spawn(SETSID) did not queue spawn: deferred=%d state=%v", len(p.m.deferred), p.current.state)
+			return
+		}
+		p.m.deferred = nil
+		p.current.state = runnable
+
+		// Verify sysVfork suspends parent until child exits (or execs), with fork x0/x1 convention.
+		if got := sysVfork(p, nil); got != 0 {
+			t.Errorf("sysVfork = %d, want 0", got)
+			return
+		}
+		if len(p.m.deferred) != 1 || p.current.state != waiting || p.current.kind != waitSpawn {
+			t.Errorf("sysVfork did not suspend parent: deferred=%d state=%v", len(p.m.deferred), p.current.state)
+			return
+		}
+		deferred := p.m.deferred[0]
+		p.m.deferred = nil
+		deferred()
+		if len(p.m.procs) < 2 {
+			t.Errorf("sysVfork did not create child process")
+			return
+		}
+		child := p.m.procs[len(p.m.procs)-1]
+		if child.parent != p || child.x(0) != uint64(p.pid) || child.x(1) != 1 {
+			t.Errorf("vfork child regs: x0=%d x1=%d, want %d, 1", child.x(0), child.x(1), p.pid)
+		}
+		if p.current.state != waiting {
+			t.Errorf("vfork parent resumed before child exited or execed")
+		}
+		// Child exits -> wakes parent with x0=child.pid, x1=0.
+		p.m.childExited(child)
+		if p.current.state != runnable || p.current.answer == nil || p.current.answer.x0 != uint64(child.pid) || p.x(1) != 0 {
+			t.Errorf("after child exit: state=%v answer=%+v x1=%d", p.current.state, p.current.answer, p.x(1))
+		}
+		child.uc.close()
+	})
 }

@@ -33,6 +33,7 @@ const (
 	spawnSetSigdef      = 0x4
 	spawnSetSigmask     = 0x8
 	spawnSetExec        = 0x40
+	spawnSetSID         = 0x400
 	spawnCloexecDefault = 0x4000
 
 	spawnActionSize = 1040 // of one thing to do with a descriptor (_psfa_action_t)
@@ -125,7 +126,8 @@ func (p *Process) program(path string, argv []string) ([]byte, string, []string,
 			return nil, "", nil, errno
 		}
 		if _, nested := scriptLine(image); nested {
-			p.unimplemented("a script whose program is a script", nil)
+			// XNU exec_shell_imgact rejects nested #! interpreters with ENOEXEC (IMGPF_INTERPRET),
+			// as measured on macOS 27.2.1 for both posix_spawn and execve.
 			return nil, "", nil, -eNOEXEC
 		}
 		argv = append(append(slices.Clone(words), path), argv[min(1, len(argv)):]...)
@@ -193,7 +195,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 			}
 		}
 	}
-	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnCloexecDefault); other != 0 {
+	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
 	}
@@ -228,7 +230,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 	}
 	if flags&spawnSetExec != 0 {
 		p.m.deferred = append(p.m.deferred, func() {
-			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, flags&spawnSetPgroup != 0, group, ownGroup); errno != 0 {
+			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, flags&spawnSetPgroup != 0, group, ownGroup, flags&spawnSetSID != 0); errno != 0 {
 				t.answer = &result{x0: uint64(-errno), carry: true}
 				t.wake()
 			}
@@ -236,12 +238,21 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		p.wait(waitSpawn, 0, time.Time{}, result{})
 		return 0
 	}
+	// In XNU kern_exec.c, POSIX_SPAWN_SETPGROUP runs before POSIX_SPAWN_SETSID: if pgroup == 0,
+	// the child becomes a process group leader (pgid == pid) and setsid() then fails with EPERM;
+	// if pgroup != 0 (another existing group in parent's session), setsid() succeeds and gives
+	// the child its own session and group (measured on macOS 27.2.1).
+	if flags&spawnSetSID != 0 && flags&spawnSetPgroup != 0 && ownGroup {
+		return -ePERM
+	}
 	p.m.deferred = append(p.m.deferred, func() {
 		child, errno := p.spawn(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask)
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
-			if child.pgroup = group; ownGroup {
+			if flags&spawnSetSID != 0 {
+				child.session, child.pgroup, child.controlt = 0, 0, false
+			} else if child.pgroup = group; ownGroup {
 				child.pgroup = 0
 			}
 		}
@@ -550,7 +561,15 @@ func sysWaitid(p *Process, a []uint64) int64 {
 }
 
 // childExited gives the threads of a parent that wait for a child the one that has just ended.
+func (p *Process) finishVfork() {
+	if done := p.vforkDone; done != nil {
+		p.vforkDone = nil
+		done()
+	}
+}
+
 func (m *Machine) childExited(child *Process) {
+	child.finishVfork()
 	parent := child.parent
 	if parent == nil || parent.exited {
 		return
@@ -597,7 +616,7 @@ func sysExecve(p *Process, a []uint64) int64 {
 
 // exec puts a new process in the place of p in the machine.
 func (p *Process) exec(abs string, image []byte, argv, env []string) int64 {
-	return p.execWith(abs, p.cwd, image, argv, env, nil, false, 0, p.current.sigmask, false, 0, false)
+	return p.execWith(abs, p.cwd, image, argv, env, nil, false, 0, p.current.sigmask, false, 0, false, false)
 }
 
 // execInheritedCSFlags translates sticky CS_EXEC_SET_* flags from a parent/prior image into
@@ -626,8 +645,8 @@ func execInheritedCSFlags(from uint32) uint32 {
 }
 
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
-// image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, and pgroup.
-func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup bool) int64 {
+// image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, pgroup, and setsid.
+func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup, setSID bool) int64 {
 	m := p.m
 	at := slices.Index(m.procs, p)
 	next, err := m.newProcess(abs, image, abs)
@@ -672,13 +691,22 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		m.discard(next)
 		return -eNOEXEC
 	}
-	// In XNU (kern_exec.c:4485-4496), POSIX_SPAWN_SETEXEC applies POSIX_SPAWN_SETPGROUP via
-	// setpgid() after image activation; for a session leader setpgid fails with EPERM past the
-	// point of no return, killing the process with SIGKILL (measured on macOS 27.2.1).
+	// In XNU (kern_exec.c:4485-4510), POSIX_SPAWN_SETEXEC applies POSIX_SPAWN_SETPGROUP and
+	// POSIX_SPAWN_SETSID after image activation (past the point of no return); if either fails
+	// with EPERM (session leader calling setpgid, or process-group leader calling setsid), the
+	// process is killed with SIGKILL (measured on macOS 27.2.1).
 	if setPgroup && p.sessionOf() == p.pid {
 		m.discard(next)
 		p.endBySignal(sigKill)
 		return 0
+	}
+	if setSID {
+		if (setPgroup && ownGroup) || len(m.inGroup(p.pid)) != 0 {
+			m.discard(next)
+			p.endBySignal(sigKill)
+			return 0
+		}
+		next.session, next.pgroup, next.controlt = 0, 0, false
 	}
 	// From here it is the new program's: the descriptors that are to be kept, the children,
 	// the services. The old one's ports end, as a task's do, and its memory with its engine.
@@ -713,6 +741,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	}
 	p.note("is now %s", abs)
 	m.execWatched(p.pid)
+	p.finishVfork()
 	p.exited = true
 	p.reap()
 	m.procs[at] = next
@@ -984,6 +1013,27 @@ func (m *Machine) execWatched(pid uint32) {
 			q.ready = append(q.ready, event)
 		}
 	})
+}
+
+// sysVfork is vfork() (syscall 66), called by libsystem_kernel on macOS 11-12 and iOS 14-15
+// (newer libsystem_kernel routes vfork() to fork() and disables CONFIG_VFORK). It forks the
+// process with the same x0/x1 convention as fork and suspends the calling parent thread until
+// the child exits or calls execve (matching XNU vfork scheduling without sharing memory, since
+// modern macOS vfork does not share memory with the parent).
+func sysVfork(p *Process, a []uint64) int64 {
+	t := p.current
+	p.m.deferred = append(p.m.deferred, func() {
+		child := p.fork()
+		p.setX(1, 0)
+		t.answer = &result{x0: uint64(child.pid)}
+		child.vforkDone = func() {
+			if t.state == waiting && t.kind == waitSpawn {
+				t.wake()
+			}
+		}
+	})
+	p.wait(waitSpawn, 0, time.Time{}, result{})
+	return 0
 }
 
 // sysFork is fork(): a copy of the process, which goes on from the same place as the thread that
