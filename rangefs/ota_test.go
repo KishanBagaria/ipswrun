@@ -165,13 +165,49 @@ func TestOTAArchiveAA01AndCache(t *testing.T) {
 		}
 	}
 
-	// First run extracts and caches; second run reads from ota-*.idx / ota-*.dat cache.
+	// First run extracts and caches; second run reads from locked ota-<hash>/ cache.
 	verify()
 	verify()
 
-	_, _, freed, err := PruneCache(cacheDir)
-	if err != nil || freed == 0 {
-		t.Fatalf("PruneCache: freed=%d err=%v", freed, err)
+	// While open, PruneCache skips the in-use OTA cache directory; after Close, it removes it.
+	img, err := OpenFile(otaPath, cacheDir, "Watch7,1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := img.Open(FileSystem, "/usr/lib/hello.txt"); err != nil {
+		t.Fatal(err)
+	}
+	removed, inUse, _, err := PruneCache(cacheDir)
+	if err != nil || removed != 0 || inUse != 1 {
+		t.Fatalf("PruneCache while open: removed=%d inUse=%d err=%v", removed, inUse, err)
+	}
+	img.Close()
+	removed, inUse, freed, err := PruneCache(cacheDir)
+	if err != nil || removed != 1 || inUse != 0 || freed == 0 {
+		t.Fatalf("PruneCache after close: removed=%d inUse=%d freed=%d err=%v", removed, inUse, freed, err)
+	}
+}
+
+func TestOTANumericChunkOrderAndOverflowGuard(t *testing.T) {
+	// Numeric sort: payload.2 must come before payload.10.
+	m := &Image{aa: &aaArchive{files: []aaFile{
+		{name: "AssetData/payloadv2/payload.10", size: 10},
+		{name: "AssetData/payloadv2/payload.2", size: 2},
+		{name: "AssetData/payloadv2/payload.0", size: 1},
+	}}}
+	names, _ := m.otaPayloadChunks()
+	want := []string{"AssetData/payloadv2/payload.0", "AssetData/payloadv2/payload.2", "AssetData/payloadv2/payload.10"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("otaPayloadChunks = %v, want %v", names, want)
+	}
+
+	// Overflow guard: a 64-bit DAT blob size > MaxInt64 must be rejected, not wrap negative.
+	bad := buildAAEntry(aaMagic01, 'F', func(b *bytes.Buffer) {
+		b.WriteString("DATC")
+		_ = binary.Write(b, binary.LittleEndian, uint64(1)<<63)
+	})
+	if _, err := parseAAHeader(bad); err == nil {
+		t.Fatal("expected overflow error for 2^63 blob size")
 	}
 }
 

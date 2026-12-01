@@ -356,6 +356,9 @@ func (m *Image) StreamProgress() (done, total int64) {
 
 // image opens a disk image member as an APFS container, through AEA, UDIF and GPT as needed.
 func (m *Image) image(name string) (*apfs.Reader, error) {
+	if m.archive == nil {
+		return nil, errors.New("not a ZIP restore image")
+	}
 	var member *zip.File
 	for _, f := range m.archive.File {
 		if f.Name == name {

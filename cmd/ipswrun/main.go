@@ -334,7 +334,7 @@ func fix(err error, timeout float64, stream bool) string {
 	case errors.As(err, &status):
 		return "fix: pass the direct https URL of a restore image (.ipsw), like those ipswrun --releases prints; retrying this URL will not help"
 	case errors.Is(err, rangefs.ErrCompressedMember) && !stream:
-		return "fix: rerun with --stream-compressed, which downloads that member whole (3.6-4.5 GB for macOS 13 and 14, 1.1-1.4 GB for iOS 16 and 17)"
+		return "fix: rerun with --stream-compressed, which downloads the compressed member or OTA payload whole (3.6-4.5 GB for macOS 13 and 14, 1.1-1.4 GB for iOS 16 and 17, 2-4.5 GB for OTAs)"
 	case errors.As(err, &stopped) && stopped.Kind == emulator.StopTimeout:
 		return fmt.Sprintf("fix: rerun with a larger --timeout (it was %g seconds); the guest had all of it, as time spent fetching its pages is not counted", timeout)
 	case errors.As(err, &stopped) && stopped.Kind == emulator.StopUnimplemented:
@@ -676,7 +676,7 @@ func (o *options) runAll(releases []release) (int, error) {
 		})
 	}
 	if len(skipped) > 0 {
-		err := fmt.Errorf("not run: %s: the image keeps its shared cache in a compressed ZIP member, which %w", strings.Join(skipped, ", "), rangefs.ErrCompressedMember)
+		err := fmt.Errorf("not run: %s: the image keeps its shared cache in a compressed ZIP member or OTA payload, which %w", strings.Join(skipped, ", "), rangefs.ErrCompressedMember)
 		if len(releases) == 0 {
 			return 0, fmt.Errorf("%w\n%s", err, fix(err, o.Timeout, o.Stream))
 		}

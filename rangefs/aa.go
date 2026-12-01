@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 const (
@@ -22,6 +23,8 @@ type aaEntry struct {
 	uid, gid  uint32
 	flags     uint32
 	mtime     int64 // nanoseconds since 1970
+	ctime     int64
+	btime     int64
 	datOff    int64 // offset of DAT blob relative to end of header
 	datSize   int64 // size of DAT blob
 	blobTotal int64 // total size of all blobs (DAT, XAT, ACL, ...) following header
@@ -124,6 +127,9 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 				sz = binary.LittleEndian.Uint64(buf[pos:])
 				pos += 8
 			}
+			if sz > uint64(math.MaxInt64) || int64(sz) > math.MaxInt64-e.blobTotal {
+				return e, fmt.Errorf("Apple Archive blob %q size overflow (%d)", key, sz)
+			}
 			if key == "DAT" {
 				e.datOff = e.blobTotal
 				e.datSize = int64(sz)
@@ -135,9 +141,7 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 			}
 			sec := int64(binary.LittleEndian.Uint64(buf[pos:]))
 			pos += 8
-			if key == "MTM" {
-				e.mtime = sec * 1e9
-			}
+			e.setTime(key, sec*1e9)
 		case 'T':
 			if pos+12 > len(buf) {
 				return e, io.ErrUnexpectedEOF
@@ -145,9 +149,7 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 			sec := int64(binary.LittleEndian.Uint64(buf[pos:]))
 			nsec := int64(binary.LittleEndian.Uint32(buf[pos+8:]))
 			pos += 12
-			if key == "MTM" {
-				e.mtime = sec*1e9 + nsec
-			}
+			e.setTime(key, sec*1e9+nsec)
 		case 'H', 'I', 'J', 'K':
 			n := map[byte]int{'H': 4, 'I': 20, 'J': 32, 'K': 48}[ft]
 			if pos+n > len(buf) {
@@ -161,6 +163,17 @@ func parseAAHeader(buf []byte) (aaEntry, error) {
 		}
 	}
 	return e, nil
+}
+
+func (e *aaEntry) setTime(key string, ns int64) {
+	switch key {
+	case "MTM":
+		e.mtime = ns
+	case "CTM":
+		e.ctime = ns
+	case "BTM":
+		e.btime = ns
+	}
 }
 
 func (e *aaEntry) setUint(key string, v uint64) {

@@ -422,7 +422,7 @@ func PruneCache(cacheDir string) (removed, inUse int, freed int64, err error) {
 		name := entry.Name()
 		path := filepath.Join(cacheDir, name)
 		switch {
-		case entry.IsDir() && (isCacheHashDir(name) || name == "local"):
+		case entry.IsDir() && (isCacheHashDir(name) || name == "local" || strings.HasPrefix(name, "ota-")):
 			bytes, ok, err := removeUnused(path)
 			if err != nil {
 				return removed, inUse, freed, err
