@@ -2516,6 +2516,7 @@ var sysctlFormats = map[string]struct {
 	"hw.cachelinesize":                 {0x81e00004, "Q"},
 	"hw.cpu64bit_capable":              {0x81e00002, "I"},
 	"hw.cpufamily":                     {0x81e00002, "I"},
+	"hw.cpusubfamily":                  {0x81e00002, "I"},
 	"hw.cpusubtype":                    {0x81e00002, "I"},
 	"hw.cputype":                       {0x81e00002, "I"},
 	"hw.l1dcachesize":                  {0x81e00004, "Q"},
@@ -2539,9 +2540,15 @@ var sysctlFormats = map[string]struct {
 	"hw.packages":                      {0x81e00002, "I"},
 	"hw.pagesize":                      {0x81e00004, "Q"},
 	"hw.pagesize32":                    {0x81e00004, "Q"},
+	"hw.perflevel0.cpusperl2":          {0x81e00002, "I"},
+	"hw.perflevel0.l1dcachesize":       {0x81e00002, "I"},
+	"hw.perflevel0.l1icachesize":       {0x81e00002, "I"},
+	"hw.perflevel0.l2cachesize":        {0x81e00002, "I"},
 	"hw.perflevel0.logicalcpu":         {0x81e00002, "I"},
 	"hw.perflevel0.logicalcpu_max":     {0x81e00002, "I"},
+	"hw.perflevel0.name":               {0x81e00003, "A"},
 	"hw.perflevel0.physicalcpu":        {0x81e00002, "I"},
+	"hw.perflevel0.physicalcpu_max":    {0x81e00002, "I"},
 	"hw.physicalcpu":                   {0x81e00002, "I"},
 	"hw.physicalcpu_max":               {0x81e00002, "I"},
 	"hw.physmem":                       {0x84e00002, "IU"},
@@ -2570,7 +2577,9 @@ var sysctlFormats = map[string]struct {
 	"kern.sysv.semmnu":                 {0xc0e00002, "I"},
 	"kern.sysv.semmsl":                 {0xc0e00002, "I"},
 	"kern.sysv.semume":                 {0xc0e00002, "I"},
+	"kern.iossupportversion":           {0xc1e00003, "A"},
 	"kern.osproductversion":            {0xc1e00003, "A"},
+	"kern.osproductversioncompat":      {0xc1e00003, "A"},
 	"kern.osrelease":                   {0x81e00003, "A"},
 	"kern.ostype":                      {0x81e00003, "A"},
 	"kern.osvariant_status":            {0xc4e00004, "Q"},
@@ -2604,27 +2613,69 @@ const (
 	osVariantIOS = 0x70010000FBAAAAAA
 )
 
-// cpuFamilyFirestorm is CPUFAMILY_ARM_FIRESTORM_ICESTORM, of the A14 and of every M1.
-const cpuFamilyFirestorm = 0x1b588bb3
+// CPUFAMILY_ARM_* constants from XNU osfmk/mach/machine.h for Apple silicon Mac and embedded chips.
+const (
+	cpuFamilyFirestorm = 0x1b588bb3 // CPUFAMILY_ARM_FIRESTORM_ICESTORM (A14, M1)
+	cpuFamilyBlizzard  = 0xda33d83d // CPUFAMILY_ARM_BLIZZARD_AVALANCHE (A15, M2)
+	cpuFamilyIbiza     = 0xfa33415e // CPUFAMILY_ARM_IBIZA (M3)
+	cpuFamilyLobos     = 0x5f4dea93 // CPUFAMILY_ARM_LOBOS (M3 Pro)
+	cpuFamilyPalma     = 0x72015832 // CPUFAMILY_ARM_PALMA (M3 Max, M3 Ultra)
+	cpuFamilyDonan     = 0x6f5129ac // CPUFAMILY_ARM_DONAN (M4)
+	cpuFamilyBrava     = 0x17d5b93a // CPUFAMILY_ARM_BRAVA (M4 Pro, M4 Max)
+)
 
-// cpuFamilies is the CPUFAMILY_ARM_* of mach/machine.h of the chip in each iPhone and iPad an iOS
-// release of 14 or later runs on, and in the Macs with an M1, by the product type's generation
-// (iPhone14) or, where one generation has two chips, by the product type itself. A product it
-// does not know has no hw.cpufamily, rather than another chip's.
+// CPUSUBFAMILY_ARM_* constants from XNU osfmk/mach/machine.h and osfmk/arm/cpuid.c.
+const (
+	cpuSubfamilyHP   = 1 // CPUSUBFAMILY_ARM_HP (A8-A17 Pro phone/tablet cores)
+	cpuSubfamilyHG   = 2 // CPUSUBFAMILY_ARM_HG (A8X/A9X/A10X/A12X/A12Z, base M1/M2/M3/M4)
+	cpuSubfamilyHS   = 4 // CPUSUBFAMILY_ARM_HS (M1/M2/M3/M4 Pro)
+	cpuSubfamilyHCHD = 5 // CPUSUBFAMILY_ARM_HC_HD (M1/M2/M3/M4 Max & Ultra)
+)
+
+// cpuFamilies is the CPUFAMILY_ARM_* of mach/machine.h of the chip in each iPhone, iPad, Apple TV,
+// Vision Pro, and Apple silicon Mac (M1–M4, verified against 26B131 BuildManifest.plist ApChipID
+// and XNU osfmk/arm/cpuid.c), by the product type's generation (iPhone14) or, where one generation
+// has multiple chips, by the product type itself. A product it does not know has no hw.cpufamily,
+// rather than another chip's.
 var cpuFamilies = map[string]uint64{
-	"Macmini9":        cpuFamilyFirestorm, // M1
+	"Macmini9":        cpuFamilyFirestorm, // M1 (T8103)
 	"MacBookAir10":    cpuFamilyFirestorm,
 	"MacBookPro17":    cpuFamilyFirestorm,
 	"iMac21":          cpuFamilyFirestorm,
-	"MacBookPro18":    cpuFamilyFirestorm, // M1 Pro and M1 Max
-	"Mac13":           cpuFamilyFirestorm, // M1 Max and M1 Ultra (Mac Studio)
+	"MacBookPro18":    cpuFamilyFirestorm, // M1 Pro (T6000) and M1 Max (T6001)
+	"Mac13":           cpuFamilyFirestorm, // M1 Max (T6001) and M1 Ultra (T6002)
+	"Mac14":           cpuFamilyBlizzard,  // M2 (T8112), M2 Pro (T6020), M2 Max (T6021), M2 Ultra (T6022)
+	"Mac15,3":         cpuFamilyIbiza,     // M3 (T8122)
+	"Mac15,4":         cpuFamilyIbiza,
+	"Mac15,5":         cpuFamilyIbiza,
+	"Mac15,12":        cpuFamilyIbiza,
+	"Mac15,13":        cpuFamilyIbiza,
+	"Mac15,6":         cpuFamilyLobos, // M3 Pro (T6030)
+	"Mac15,7":         cpuFamilyLobos,
+	"Mac15,8":         cpuFamilyPalma, // M3 Max (T6031/T6034) and M3 Ultra (T6032)
+	"Mac15,9":         cpuFamilyPalma,
+	"Mac15,10":        cpuFamilyPalma,
+	"Mac15,11":        cpuFamilyPalma,
+	"Mac15,14":        cpuFamilyPalma,
+	"Mac16,1":         cpuFamilyDonan, // M4 (T8132)
+	"Mac16,2":         cpuFamilyDonan,
+	"Mac16,3":         cpuFamilyDonan,
+	"Mac16,10":        cpuFamilyDonan,
+	"Mac16,12":        cpuFamilyDonan,
+	"Mac16,13":        cpuFamilyDonan,
+	"Mac16,5":         cpuFamilyBrava, // M4 Max (T6041) and M4 Pro (T6040)
+	"Mac16,6":         cpuFamilyBrava,
+	"Mac16,7":         cpuFamilyBrava,
+	"Mac16,8":         cpuFamilyBrava,
+	"Mac16,9":         cpuFamilyBrava,
+	"Mac16,11":        cpuFamilyBrava,
 	"iPhone8":         0x92fb37c8,         // A9 (Twister)
 	"iPhone9":         0x67ceee93,         // A10 (Hurricane)
 	"iPhone10":        0xe81e7ef6,         // A11 (Monsoon and Mistral)
 	"iPhone11":        0x07d34b9f,         // A12 (Vortex and Tempest)
 	"iPhone12":        0x462504d2,         // A13 (Lightning and Thunder)
 	"iPhone13":        cpuFamilyFirestorm, // A14 (Firestorm and Icestorm)
-	"iPhone14":        0xda33d83d,         // A15 (Avalanche and Blizzard)
+	"iPhone14":        cpuFamilyBlizzard,  // A15 (Avalanche and Blizzard)
 	"iPhone15":        0x8765edea,         // A16 (Everest and Sawtooth)
 	"iPhone16":        0x2876f5b5,         // A17 Pro (Coll)
 	"iPhone17":        0x204526d0,         // A18 (Tupai)
@@ -2637,19 +2688,95 @@ var cpuFamilies = map[string]uint64{
 	"iPad11":          0x07d34b9f,         // A12
 	"iPad12":          0x462504d2,         // A13
 	"iPad13":          cpuFamilyFirestorm, // A14 and M1
-	"iPad14":          0xda33d83d,         // A15 and M2
-	"iPad15":          0xfa33415e,         // M3 (Ibiza)
+	"iPad14":          cpuFamilyBlizzard,  // A15 and M2
+	"iPad15":          cpuFamilyIbiza,     // M3 (Ibiza)
 	"iPad15,7":        0x8765edea,         // A16
 	"iPad15,8":        0x8765edea,
-	"iPad16":          0x6f5129ac, // M4 (Donan)
-	"iPad16,1":        0x2876f5b5, // A17 Pro
+	"iPad16":          cpuFamilyDonan, // M4 (Donan)
+	"iPad16,1":        0x2876f5b5,     // A17 Pro
 	"iPad16,2":        0x2876f5b5,
-	"iPod9":           0x67ceee93, // A10 (Hurricane)
-	"AppleTV5":        0x2c91a47e, // A8 (Typhoon)
-	"AppleTV6":        0x67ceee93, // A10X (Hurricane)
-	"AppleTV11":       0x07d34b9f, // A12 (Vortex and Tempest)
-	"AppleTV14":       0xda33d83d, // A15 (Avalanche and Blizzard)
-	"RealityDevice14": 0xda33d83d, // M2 (Avalanche and Blizzard)
+	"iPod9":           0x67ceee93,        // A10 (Hurricane)
+	"AppleTV5":        0x2c91a47e,        // A8 (Typhoon)
+	"AppleTV6":        0x67ceee93,        // A10X (Hurricane)
+	"AppleTV11":       0x07d34b9f,        // A12 (Vortex and Tempest)
+	"AppleTV14":       cpuFamilyBlizzard, // A15 (Avalanche and Blizzard)
+	"RealityDevice14": cpuFamilyBlizzard, // M2 (Avalanche and Blizzard)
+}
+
+// cpuSubfamilies is the CPUSUBFAMILY_ARM_* of XNU osfmk/arm/cpuid.c for products whose exact SoC
+// die tier is known with certainty (verified against 26B131 BuildManifest.plist and natively on
+// Mac15,9 = 5). Generations mixing HP and HG chips (e.g. iPad5/6/7/13/14) or chips absent from
+// public XNU cpuid.c (A18) are omitted rather than guessed.
+var cpuSubfamilies = map[string]uint64{
+	"Macmini9":        cpuSubfamilyHG, // M1 (Tonga)
+	"MacBookAir10":    cpuSubfamilyHG,
+	"MacBookPro17":    cpuSubfamilyHG,
+	"iMac21":          cpuSubfamilyHG,
+	"MacBookPro18,1":  cpuSubfamilyHS, // M1 Pro (Jade Chop)
+	"MacBookPro18,3":  cpuSubfamilyHS,
+	"MacBookPro18,2":  cpuSubfamilyHCHD, // M1 Max (Jade Die)
+	"MacBookPro18,4":  cpuSubfamilyHCHD,
+	"Mac13":           cpuSubfamilyHCHD, // M1 Max / Ultra (Jade Die)
+	"Mac14,2":         cpuSubfamilyHG,   // M2 (Staten)
+	"Mac14,3":         cpuSubfamilyHG,
+	"Mac14,7":         cpuSubfamilyHG,
+	"Mac14,15":        cpuSubfamilyHG,
+	"Mac14,9":         cpuSubfamilyHS, // M2 Pro (Rhodes Chop)
+	"Mac14,10":        cpuSubfamilyHS,
+	"Mac14,12":        cpuSubfamilyHS,
+	"Mac14,5":         cpuSubfamilyHCHD, // M2 Max / Ultra (Rhodes Die)
+	"Mac14,6":         cpuSubfamilyHCHD,
+	"Mac14,8":         cpuSubfamilyHCHD,
+	"Mac14,13":        cpuSubfamilyHCHD,
+	"Mac14,14":        cpuSubfamilyHCHD,
+	"Mac15,3":         cpuSubfamilyHG, // M3 (Ibiza)
+	"Mac15,4":         cpuSubfamilyHG,
+	"Mac15,5":         cpuSubfamilyHG,
+	"Mac15,12":        cpuSubfamilyHG,
+	"Mac15,13":        cpuSubfamilyHG,
+	"Mac15,6":         cpuSubfamilyHS, // M3 Pro (Lobos)
+	"Mac15,7":         cpuSubfamilyHS,
+	"Mac15,8":         cpuSubfamilyHCHD, // M3 Max / Ultra (Palma; measured natively on Mac15,9)
+	"Mac15,9":         cpuSubfamilyHCHD,
+	"Mac15,10":        cpuSubfamilyHCHD,
+	"Mac15,11":        cpuSubfamilyHCHD,
+	"Mac15,14":        cpuSubfamilyHCHD,
+	"Mac16,1":         cpuSubfamilyHG, // M4 (Donan)
+	"Mac16,2":         cpuSubfamilyHG,
+	"Mac16,3":         cpuSubfamilyHG,
+	"Mac16,10":        cpuSubfamilyHG,
+	"Mac16,12":        cpuSubfamilyHG,
+	"Mac16,13":        cpuSubfamilyHG,
+	"Mac16,7":         cpuSubfamilyHS, // M4 Pro (Brava-S)
+	"Mac16,8":         cpuSubfamilyHS,
+	"Mac16,11":        cpuSubfamilyHS,
+	"Mac16,5":         cpuSubfamilyHCHD, // M4 Max (Brava-C)
+	"Mac16,6":         cpuSubfamilyHCHD,
+	"Mac16,9":         cpuSubfamilyHCHD,
+	"iPhone8":         cpuSubfamilyHP,
+	"iPhone9":         cpuSubfamilyHP,
+	"iPhone10":        cpuSubfamilyHP,
+	"iPhone11":        cpuSubfamilyHP,
+	"iPhone12":        cpuSubfamilyHP,
+	"iPhone13":        cpuSubfamilyHP,
+	"iPhone14":        cpuSubfamilyHP,
+	"iPhone15":        cpuSubfamilyHP,
+	"iPhone16":        cpuSubfamilyHP,
+	"iPad8":           cpuSubfamilyHG, // A12X / A12Z (Aruba)
+	"iPad11":          cpuSubfamilyHP,
+	"iPad12":          cpuSubfamilyHP,
+	"iPad15":          cpuSubfamilyHG, // M3 (Ibiza)
+	"iPad15,7":        cpuSubfamilyHP, // A16
+	"iPad15,8":        cpuSubfamilyHP,
+	"iPad16":          cpuSubfamilyHG, // M4 (Donan)
+	"iPad16,1":        cpuSubfamilyHP, // A17 Pro (Coll)
+	"iPad16,2":        cpuSubfamilyHP,
+	"iPod9":           cpuSubfamilyHP,
+	"AppleTV5":        cpuSubfamilyHP,
+	"AppleTV6":        cpuSubfamilyHG, // A10X (Myst)
+	"AppleTV11":       cpuSubfamilyHP,
+	"AppleTV14":       cpuSubfamilyHP,
+	"RealityDevice14": cpuSubfamilyHG, // M2 (Staten)
 }
 
 // cpuSubtype is CPU_SUBTYPE_ARM64_ALL (0) on pre-A12 chips (A8-A11) or plain arm64 caches, and
@@ -2745,7 +2872,7 @@ func machExclaves(p *Process, a []uint64) int64 {
 		model = v
 	}
 	switch chipFamily(model) {
-	case 0, 0x204526d0, 0x75d4acb9, 0x6f5129ac: // not known, or the A18, the A18 Pro and the M4
+	case 0, 0x204526d0, 0x75d4acb9, cpuFamilyDonan, cpuFamilyBrava: // not known, or the A18, A18 Pro, M4, M4 Pro/Max
 		p.unimplemented("exclaves_ctl_trap on a chip that may have exclaves", a)
 	}
 	return kernNotSupported
@@ -2760,6 +2887,19 @@ func chipFamily(product string) uint64 {
 	generation, _, _ := strings.Cut(product, ",")
 	if family, ok := cpuFamilies[generation]; ok {
 		return family
+	}
+	return 0
+}
+
+// chipSubfamily is the hw.cpusubfamily of the device of a product type, or 0 for one
+// cpuSubfamilies does not know.
+func chipSubfamily(product string) uint64 {
+	if sub, ok := cpuSubfamilies[product]; ok {
+		return sub
+	}
+	generation, _, _ := strings.Cut(product, ",")
+	if sub, ok := cpuSubfamilies[generation]; ok {
+		return sub
 	}
 	return 0
 }
@@ -2787,7 +2927,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.memsize": n(guestMemory), "hw.physmem": n(guestMemory), "hw.byteorder": n(1234), "hw.cputype": n(cpuARM64),
 			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(1), "hw.perflevel0.physicalcpu": n(1),
-			"hw.perflevel0.logicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
+			"hw.perflevel0.logicalcpu_max": n(1), "hw.perflevel0.physicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
@@ -2820,13 +2960,38 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 				p.sysctls["kern.sysv."+name] = n(v)
 			}
 		}
-		family := chipFamily(os("model", "Macmini9,1"))
+		model := os("model", "Macmini9,1")
+		family := chipFamily(model)
 		if family != 0 {
 			p.sysctls["hw.cpufamily"] = n(family)
 		}
-		if family == cpuFamilyFirestorm && !p.cache.Platform.Embedded() {
-			// What every M1 Mac reports: the efficiency cores' caches.
-			p.sysctls["hw.l1icachesize"], p.sysctls["hw.l1dcachesize"], p.sysctls["hw.l2cachesize"] = n(128<<10), n(64<<10), n(4<<20)
+		if sub := chipSubfamily(model); sub != 0 {
+			p.sysctls["hw.cpusubfamily"] = n(sub)
+		}
+		if !p.cache.Platform.Embedded() {
+			// Apple silicon M1–M4 Macs report the E-core caches at top level (XNU kern_mib.c
+			// perflevel = n_perflevels - 1) and the P-core caches under hw.perflevel0 (measured
+			// natively on Mac15,9 T6031: L1I 128K/192K, L1D 64K/128K, L2 4M/16M, name "Performance";
+			// M1 P-core L2 is 12M). cpusperl2 is 1 for the emulated single-CPU perflevel0.
+			var pL2 uint64
+			switch family {
+			case cpuFamilyFirestorm:
+				pL2 = 12 << 20
+			case cpuFamilyBlizzard, cpuFamilyIbiza, cpuFamilyLobos, cpuFamilyPalma, cpuFamilyDonan, cpuFamilyBrava:
+				pL2 = 16 << 20
+			}
+			if pL2 != 0 {
+				p.sysctls["hw.l1icachesize"], p.sysctls["hw.l1dcachesize"], p.sysctls["hw.l2cachesize"] = n(128<<10), n(64<<10), n(4<<20)
+				p.sysctls["hw.perflevel0.name"] = "Performance"
+				p.sysctls["hw.perflevel0.l1icachesize"], p.sysctls["hw.perflevel0.l1dcachesize"], p.sysctls["hw.perflevel0.l2cachesize"] = n(192<<10), n(128<<10), n(pL2)
+				p.sysctls["hw.perflevel0.cpusperl2"] = n(1)
+			}
+		}
+		if v, ok := p.os["iossupportversion"]; ok && v != "" {
+			p.sysctls["kern.iossupportversion"] = v
+		}
+		if v, ok := p.os["osproductversioncompat"]; ok {
+			p.sysctls["kern.osproductversioncompat"] = v
 		}
 	}
 	if (name == "kern.version" || name == "kern.osrelease") && p.m != nil {

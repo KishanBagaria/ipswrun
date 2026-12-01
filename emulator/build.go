@@ -453,8 +453,21 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	}
 
 	build := image.Build()
+	osInfo := map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}
+	if sv, err := loadSystemVersionSysctls(func(path string) ([]byte, bool, error) {
+		f, err := image.Open(rangefs.FileSystem, path)
+		if err != nil || f == nil {
+			return nil, false, err
+		}
+		data, err := f.ReadAll()
+		return data, err == nil, err
+	}, cache.Platform.Embedded()); err != nil {
+		return nil, cache, err
+	} else {
+		maps.Copy(osInfo, sv)
+	}
 	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
-		OS: map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}})
+		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
 	}
@@ -1115,6 +1128,40 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		return g, nil
 	}
 	return find, hostPort
+}
+
+// loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the
+// release's /System/Library/CoreServices/SystemVersion.plist (and SystemVersionCompat.plist on
+// macOS). On macOS 26+ where SystemVersionCompat.plist is absent, kern.osproductversioncompat is
+// an empty string (measured natively on macOS 27.2.1); on iOS the kernel does not expose it.
+func loadSystemVersionSysctls(readFile func(string) ([]byte, bool, error), embedded bool) (map[string]string, error) {
+	out := map[string]string{}
+	if data, ok, err := readFile("/System/Library/CoreServices/SystemVersion.plist"); err != nil {
+		return nil, err
+	} else if ok {
+		var sv map[string]any
+		if _, err := plist.Unmarshal(data, &sv); err != nil {
+			return nil, fmt.Errorf("parsing /System/Library/CoreServices/SystemVersion.plist: %w", err)
+		}
+		if s, _ := sv["iOSSupportVersion"].(string); s != "" {
+			out["iossupportversion"] = s
+		}
+	}
+	if !embedded {
+		if data, ok, err := readFile("/System/Library/CoreServices/SystemVersionCompat.plist"); err != nil {
+			return nil, err
+		} else if ok {
+			var compat map[string]any
+			if _, err := plist.Unmarshal(data, &compat); err != nil {
+				return nil, fmt.Errorf("parsing /System/Library/CoreServices/SystemVersionCompat.plist: %w", err)
+			}
+			s, _ := compat["ProductVersion"].(string)
+			out["osproductversioncompat"] = s
+		} else {
+			out["osproductversioncompat"] = ""
+		}
+	}
+	return out, nil
 }
 
 // loadPasswd reads the release's user table from /private/etc/passwd (iOS and pre-SSV macOS) or,

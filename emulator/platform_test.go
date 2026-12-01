@@ -29,18 +29,97 @@ func TestSysctlsByPlatform(t *testing.T) {
 				t.Errorf("%v: %s = %v, want %v", c.platform, name, got, want)
 			}
 		}
-		// Values that differ by release or by chip, and are not known for sure, are left out;
+		// Values that differ by release or are not known for sure are left out;
 		// hw.cpubrand is no kernel's.
 		for _, name := range []string{"kern.osproductversioncompat", "kern.iossupportversion", "hw.cpubrand", "kern.version",
-			"kern.maxfilesperproc", "hw.cpusubfamily", "hw.perflevel0.l2cachesize"} {
+			"kern.maxfilesperproc"} {
 			if _, ok := p.sysctlValue(name); ok {
 				t.Errorf("%v: %s is there", c.platform, name)
 			}
 		}
+		if got, _ := p.sysctlValue("hw.perflevel0.physicalcpu_max"); got != uint64(1) {
+			t.Errorf("%v: hw.perflevel0.physicalcpu_max = %v, want 1", c.platform, got)
+		}
 		_, caches := p.sysctlValue("hw.l2cachesize")
 		if caches != (c.platform == dyldcache.MacOS) {
-			t.Errorf("%v: hw.l2cachesize is there: %v; only an M1's are known", c.platform, caches)
+			t.Errorf("%v: hw.l2cachesize is there: %v; only Apple silicon Macs' are known", c.platform, caches)
 		}
+		_, perfL2 := p.sysctlValue("hw.perflevel0.l2cachesize")
+		if perfL2 != (c.platform == dyldcache.MacOS) {
+			t.Errorf("%v: hw.perflevel0.l2cachesize is there: %v; only Apple silicon Macs' are known", c.platform, perfL2)
+		}
+		if c.platform == dyldcache.WatchOS {
+			if _, ok := p.sysctlValue("hw.cpusubfamily"); ok {
+				t.Errorf("WatchOS: hw.cpusubfamily should be omitted for unknown chip")
+			}
+		}
+	}
+}
+
+func TestSystemVersionSysctls(t *testing.T) {
+	svMac27 := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>ProductVersion</key><string>27.2.1</string>
+	<key>iOSSupportVersion</key><string>27.2</string>
+</dict></plist>`)
+	svMac15Compat := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>ProductVersion</key><string>10.16</string>
+</dict></plist>`)
+	svIOS := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>ProductVersion</key><string>27.2.1</string>
+</dict></plist>`)
+
+	readFrom := func(files map[string][]byte) func(string) ([]byte, bool, error) {
+		return func(path string) ([]byte, bool, error) {
+			b, ok := files[path]
+			return b, ok, nil
+		}
+	}
+
+	// macOS 27.2.1: SystemVersion.plist has iOSSupportVersion, no SystemVersionCompat.plist -> empty string.
+	got27, err := loadSystemVersionSysctls(readFrom(map[string][]byte{
+		"/System/Library/CoreServices/SystemVersion.plist": svMac27,
+	}), false)
+	if err != nil {
+		t.Fatalf("macOS 27: %v", err)
+	}
+	if got27["iossupportversion"] != "27.2" || got27["osproductversioncompat"] != "" {
+		t.Errorf("macOS 27: got %#v", got27)
+	}
+	if _, ok := got27["osproductversioncompat"]; !ok {
+		t.Errorf("macOS 27: missing osproductversioncompat key")
+	}
+	p27 := &Process{cache: &dyldcache.Cache{Platform: dyldcache.MacOS}, os: got27}
+	if v, ok := p27.sysctlValue("kern.iossupportversion"); !ok || v != "27.2" {
+		t.Errorf("kern.iossupportversion = %v (%v), want 27.2", v, ok)
+	}
+	if v, ok := p27.sysctlValue("kern.osproductversioncompat"); !ok || v != "" {
+		t.Errorf("kern.osproductversioncompat = %v (%v), want empty string", v, ok)
+	}
+
+	// macOS 15: SystemVersionCompat.plist present -> "10.16".
+	got15, err := loadSystemVersionSysctls(readFrom(map[string][]byte{
+		"/System/Library/CoreServices/SystemVersion.plist":       svMac27,
+		"/System/Library/CoreServices/SystemVersionCompat.plist": svMac15Compat,
+	}), false)
+	if err != nil {
+		t.Fatalf("macOS 15: %v", err)
+	}
+	if got15["osproductversioncompat"] != "10.16" {
+		t.Errorf("macOS 15: osproductversioncompat = %q, want 10.16", got15["osproductversioncompat"])
+	}
+
+	// iOS: neither key is set.
+	gotIOS, err := loadSystemVersionSysctls(readFrom(map[string][]byte{
+		"/System/Library/CoreServices/SystemVersion.plist": svIOS,
+	}), true)
+	if err != nil {
+		t.Fatalf("iOS: %v", err)
+	}
+	if len(gotIOS) != 0 {
+		t.Errorf("iOS: expected empty map, got %#v", gotIOS)
 	}
 }
 
@@ -53,7 +132,11 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		"iPad15,7": uint64(0x8765edea), "iPad15,3": uint64(0xfa33415e), "iPad16,1": uint64(0x2876f5b5), "iPad16,3": uint64(0x6f5129ac),
 		"AppleTV5,3": uint64(0x2c91a47e), "AppleTV11,1": uint64(0x07d34b9f), "AppleTV14,1": uint64(0xda33d83d),
 		"RealityDevice14,1": uint64(0xda33d83d),
-		"iPhone99,1":        nil, "Macmini9,1": uint64(cpuFamilyFirestorm), "Mac13,2": uint64(cpuFamilyFirestorm), "Mac14,3": nil,
+		"iPhone99,1":        nil, "Macmini9,1": uint64(cpuFamilyFirestorm), "Mac13,2": uint64(cpuFamilyFirestorm),
+		"Mac14,2": uint64(cpuFamilyBlizzard), "Mac14,3": uint64(cpuFamilyBlizzard), "Mac14,14": uint64(cpuFamilyBlizzard),
+		"Mac15,3": uint64(cpuFamilyIbiza), "Mac15,6": uint64(cpuFamilyLobos), "Mac15,9": uint64(cpuFamilyPalma), "Mac15,14": uint64(cpuFamilyPalma),
+		"Mac16,1": uint64(cpuFamilyDonan), "Mac16,7": uint64(cpuFamilyBrava), "Mac16,5": uint64(cpuFamilyBrava),
+		"Mac15,99": nil, "Mac16,99": nil, "Mac99,1": nil,
 	} {
 		platform := dyldcache.MacOS
 		switch {
@@ -67,6 +150,59 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		p := &Process{cache: &dyldcache.Cache{Platform: platform}, os: map[string]string{"model": model}}
 		if got, _ := p.sysctlValue("hw.cpufamily"); got != family {
 			t.Errorf("%s: hw.cpufamily = %#v, want %#v", model, got, family)
+		}
+	}
+	// Verify hw.cpusubfamily and exact cache sizes across M1-M4 Macs and embedded chips.
+	for _, tc := range []struct {
+		model     string
+		platform  dyldcache.Platform
+		subfamily any
+		pL2       any
+	}{
+		{"Macmini9,1", dyldcache.MacOS, uint64(cpuSubfamilyHG), uint64(12 << 20)},
+		{"MacBookPro18,1", dyldcache.MacOS, uint64(cpuSubfamilyHS), uint64(12 << 20)},
+		{"Mac13,2", dyldcache.MacOS, uint64(cpuSubfamilyHCHD), uint64(12 << 20)},
+		{"Mac14,2", dyldcache.MacOS, uint64(cpuSubfamilyHG), uint64(16 << 20)},
+		{"Mac14,9", dyldcache.MacOS, uint64(cpuSubfamilyHS), uint64(16 << 20)},
+		{"Mac14,14", dyldcache.MacOS, uint64(cpuSubfamilyHCHD), uint64(16 << 20)},
+		{"Mac15,3", dyldcache.MacOS, uint64(cpuSubfamilyHG), uint64(16 << 20)},
+		{"Mac15,6", dyldcache.MacOS, uint64(cpuSubfamilyHS), uint64(16 << 20)},
+		{"Mac15,9", dyldcache.MacOS, uint64(cpuSubfamilyHCHD), uint64(16 << 20)},
+		{"Mac15,14", dyldcache.MacOS, uint64(cpuSubfamilyHCHD), uint64(16 << 20)},
+		{"Mac16,1", dyldcache.MacOS, uint64(cpuSubfamilyHG), uint64(16 << 20)},
+		{"Mac16,7", dyldcache.MacOS, uint64(cpuSubfamilyHS), uint64(16 << 20)},
+		{"Mac16,5", dyldcache.MacOS, uint64(cpuSubfamilyHCHD), uint64(16 << 20)},
+		{"Mac99,1", dyldcache.MacOS, nil, nil},
+		{"iPhone15,2", dyldcache.IOS, uint64(cpuSubfamilyHP), nil},
+		{"iPhone17,1", dyldcache.IOS, nil, nil}, // A18 not in public XNU cpuid.c
+		{"iPad15,3", dyldcache.IOS, uint64(cpuSubfamilyHG), nil},
+		{"iPad15,7", dyldcache.IOS, uint64(cpuSubfamilyHP), nil},
+		{"iPad16,1", dyldcache.IOS, uint64(cpuSubfamilyHP), nil},
+		{"iPad16,3", dyldcache.IOS, uint64(cpuSubfamilyHG), nil},
+		{"RealityDevice14,1", dyldcache.VisionOS, uint64(cpuSubfamilyHG), nil},
+	} {
+		p := &Process{cache: &dyldcache.Cache{Platform: tc.platform}, os: map[string]string{"model": tc.model}}
+		if got, _ := p.sysctlValue("hw.cpusubfamily"); got != tc.subfamily {
+			t.Errorf("%s: hw.cpusubfamily = %#v, want %#v", tc.model, got, tc.subfamily)
+		}
+		if got, _ := p.sysctlValue("hw.perflevel0.l2cachesize"); got != tc.pL2 {
+			t.Errorf("%s: hw.perflevel0.l2cachesize = %#v, want %#v", tc.model, got, tc.pL2)
+		}
+		if tc.pL2 != nil {
+			for k, want := range map[string]any{
+				"hw.l1icachesize":             uint64(128 << 10),
+				"hw.l1dcachesize":             uint64(64 << 10),
+				"hw.l2cachesize":              uint64(4 << 20),
+				"hw.perflevel0.name":          "Performance",
+				"hw.perflevel0.l1icachesize":  uint64(192 << 10),
+				"hw.perflevel0.l1dcachesize":  uint64(128 << 10),
+				"hw.perflevel0.cpusperl2":     uint64(1),
+				"hw.perflevel0.physicalcpu_max": uint64(1),
+			} {
+				if got, _ := p.sysctlValue(k); got != want {
+					t.Errorf("%s: %s = %#v, want %#v", tc.model, k, got, want)
+				}
+			}
 		}
 	}
 	for _, tc := range []struct {
