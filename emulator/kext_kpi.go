@@ -2426,7 +2426,10 @@ func guardedGuestRead(p *Process, addr, n uint64) (data []byte, ok bool) {
 	if p == nil || p.exited || p.uc == nil {
 		return nil, false
 	}
+	prev := p.checkProt
+	p.checkProt = true
 	defer func() {
+		p.checkProt = prev
 		if r := recover(); r != nil {
 			if _, isFault := r.(fault); !isFault {
 				panic(r)
@@ -2442,7 +2445,10 @@ func guardedGuestWrite(p *Process, addr uint64, data []byte) (ok bool) {
 	if p == nil || p.exited || p.uc == nil {
 		return false
 	}
+	prev := p.checkProt
+	p.checkProt = true
 	defer func() {
+		p.checkProt = prev
 		if r := recover(); r != nil {
 			if _, isFault := r.(fault); !isFault {
 				panic(r)

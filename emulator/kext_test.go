@@ -201,6 +201,634 @@ func TestKextExecutionKPIAndSysInsn(t *testing.T) {
 	})
 }
 
+func TestKextMemMapUnmapAndFreeUnmapsGuest(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		// Install a trivial allocClass / releaseOSObject via metaAlloc so createMappingInTask works without a kernelcache.
+		const allocFn = kextImageBase + 0x40000
+		const releaseFn = kextImageBase + 0x40100
+		const retainFn = kextImageBase + 0x40200
+		k.mapZero(allocFn, pageSize, protAll)
+		k.patchAddr(allocFn, "_test_alloc_obj", func(k *kextHost) {
+			k.setX(0, k.mallocZero(64))
+		})
+		refCounts := map[uint64]int{}
+		k.patchAddr(retainFn, "__ZNK8OSObject6retainEv", func(k *kextHost) {
+			refCounts[k.x(0)]++
+			k.setX(0, 0)
+		})
+		k.patchAddr(releaseFn, "__ZNK8OSObject7releaseEv", func(k *kextHost) {
+			refCounts[k.x(0)]--
+			k.setX(0, 0)
+		})
+		k.registerSymbol("__ZNK8OSObject6retainEv", retainFn)
+		k.registerSymbol("__ZNK8OSObject7releaseEv", releaseFn)
+		k.metaAlloc = map[string]kextMetaAlloc{
+			"IOBufferMemoryDescriptor": {metaAddr: 1, allocFn: allocFn},
+			"IOMemoryMap":              {metaAddr: 2, allocFn: allocFn},
+		}
+
+		task := k.taskFor(p)
+		mdObj := k.allocBufferMD(task, 0, pageSize, pageSize)
+		if mdObj == 0 {
+			t.Fatal("allocBufferMD returned 0")
+		}
+		md := k.memDescs[mdObj]
+		if md == nil || md.shared == nil {
+			t.Fatal("expected shared-backed kextMemDesc")
+		}
+		if sm := k.sharedMaps[md.shared]; sm == nil || sm.refs != 1 {
+			t.Fatalf("sharedMaps refs = %+v, want refs=1", sm)
+		}
+
+		// Map into guest process and verify unmap() actually unmaps guest VA (#1).
+		k.setX(0, mdObj)
+		k.setX(1, task)
+		k.setX(2, 0)
+		k.setX(3, ioMapAnywhere)
+		k.setX(4, 0)
+		k.setX(5, pageSize)
+		kpiMDCreateMappingInTask(k)
+		mapObj1 := k.x(0)
+		if mapObj1 == 0 {
+			t.Fatal("createMappingInTask returned 0")
+		}
+		if refCounts[mdObj] != 1 {
+			t.Errorf("mdObj retain count after map = %d, want 1", refCounts[mdObj])
+		}
+		mm1 := k.memMaps[mapObj1]
+		guestAddr1 := mm1.guestAddr
+		if guestAddr1 == 0 || p.findRegion(guestAddr1) == nil {
+			t.Fatalf("expected mapped guest region at %#x", guestAddr1)
+		}
+		// Touch the page so it is mapped in the CPU engine too.
+		p.write(guestAddr1, le64(0xfeedfacecafebeef))
+		if !p.isMapped(guestAddr1) {
+			t.Fatalf("expected page %#x mapped in guest engine", guestAddr1)
+		}
+
+		k.setX(0, mapObj1)
+		kpiMemMapUnmap(k)
+		if mm1.guestAddr != 0 {
+			t.Errorf("mm1.guestAddr after unmap = %#x, want 0", mm1.guestAddr)
+		}
+		if p.findRegion(guestAddr1) != nil || p.isMapped(guestAddr1) {
+			t.Errorf("guest region %#x still mapped after kpiMemMapUnmap", guestAddr1)
+		}
+		k.setX(0, mapObj1)
+		kpiMemMapFree(k)
+		if refCounts[mdObj] != 0 {
+			t.Errorf("mdObj retain count after map free = %d, want 0", refCounts[mdObj])
+		}
+
+		// Map a second time and verify kpiMemMapFree unmaps directly (#1).
+		k.setX(0, mdObj)
+		k.setX(1, task)
+		k.setX(2, 0)
+		k.setX(3, ioMapAnywhere)
+		k.setX(4, 0)
+		k.setX(5, pageSize)
+		kpiMDCreateMappingInTask(k)
+		mapObj2 := k.x(0)
+		guestAddr2 := k.memMaps[mapObj2].guestAddr
+		p.write(guestAddr2, le64(0x1234))
+		k.setX(0, mapObj2)
+		kpiMemMapFree(k)
+		if p.findRegion(guestAddr2) != nil || p.isMapped(guestAddr2) {
+			t.Errorf("guest region %#x still mapped after kpiMemMapFree", guestAddr2)
+		}
+
+		// Freeing the last descriptor unmaps sharedMemory from kext engine (#8a).
+		s := md.shared
+		kextAddr := md.kextAddr
+		k.setX(0, mdObj)
+		kpiMemDescFree(k)
+		if k.sharedMaps[s] != nil {
+			t.Errorf("sharedMemory still in k.sharedMaps after last descriptor freed")
+		}
+		if _, mapped := k.mapped[kextAddr/pageSize]; mapped {
+			t.Errorf("kext page %#x still tracked in k.mapped after unmapSharedInKext", kextAddr)
+		}
+
+		// User mapping of a kernel-only (shared == nil) descriptor must fail, never leaking kextAddr (#14).
+		kernOnlyObj := k.mallocZero(64)
+		k.memDescs[kernOnlyObj] = &kextMemDesc{kextAddr: kextHeapBase, size: pageSize, capacity: pageSize}
+		k.setX(0, kernOnlyObj)
+		k.setX(1, task)
+		k.setX(2, 0)
+		k.setX(3, ioMapAnywhere)
+		k.setX(4, 0)
+		k.setX(5, pageSize)
+		kpiMDCreateMappingInTask(k)
+		if got := k.x(0); got != 0 {
+			t.Errorf("createMappingInTask on user task with nil shared returned %#x, want 0", got)
+		}
+	})
+}
+
+func TestKextCopyioAndMDReadWriteFaults(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		k.caller = p
+		defer func() { k.caller = nil }()
+
+		kbuf := k.mallocZero(64)
+		defer k.free(kbuf)
+		k.write(kbuf, []byte("hello-kext"))
+
+		// Valid copyout + copyin roundtrip.
+		const guestBuf = dataAddr + 0x400
+		k.setX(0, kbuf)
+		k.setX(1, guestBuf)
+		k.setX(2, 10)
+		kpiCopyout(k)
+		if got := k.x(0); got != 0 {
+			t.Fatalf("valid copyout = %d, want 0", got)
+		}
+		kbuf2 := k.mallocZero(64)
+		defer k.free(kbuf2)
+		k.setX(0, guestBuf)
+		k.setX(1, kbuf2)
+		k.setX(2, 10)
+		kpiCopyin(k)
+		if got := k.x(0); got != 0 || string(k.read(kbuf2, 10)) != "hello-kext" {
+			t.Fatalf("valid copyin = %d %q, want 0 \"hello-kext\"", k.x(0), string(k.read(kbuf2, 10)))
+		}
+
+		// Unmapped / NULL guest pointers must return EFAULT, never panic with fault (#2).
+		k.setX(0, 0)
+		k.setX(1, kbuf2)
+		k.setX(2, 8)
+		kpiCopyin(k)
+		if got := k.x(0); got != eFAULT {
+			t.Errorf("copyin(NULL) = %d, want EFAULT (%d)", got, eFAULT)
+		}
+		k.setX(0, kbuf)
+		k.setX(1, 0x12340000)
+		k.setX(2, 8)
+		kpiCopyout(k)
+		if got := k.x(0); got != eFAULT {
+			t.Errorf("copyout(unmapped) = %d, want EFAULT (%d)", got, eFAULT)
+		}
+		// Read-only guest page must return EFAULT on copyout.
+		roAddr, ok := p.alloc(pageSize, allocation{kind: zeroRegion, name: "ro-test", deny: denied(1)})
+		if !ok {
+			t.Fatal("alloc ro page failed")
+		}
+		k.setX(0, kbuf)
+		k.setX(1, roAddr)
+		k.setX(2, 8)
+		kpiCopyout(k)
+		if got := k.x(0); got != eFAULT {
+			t.Errorf("copyout(read-only) = %d, want EFAULT (%d)", got, eFAULT)
+		}
+		// Exceeding COPYIO_MAX_SIZE must return EFAULT.
+		k.setX(0, guestBuf)
+		k.setX(1, kbuf2)
+		k.setX(2, copyIOMaxSize+1)
+		kpiCopyin(k)
+		if got := k.x(0); got != eFAULT {
+			t.Errorf("copyin(>COPYIO_MAX_SIZE) = %d, want EFAULT (%d)", got, eFAULT)
+		}
+
+		// kpiMDReadBytes / kpiMDWriteBytes on bad userProc VA must return 0 bytes instead of panicking (#2).
+		badMD := k.mallocZero(64)
+		k.memDescs[badMD] = &kextMemDesc{userProc: p, userAddr: 0x12340000, size: 64, capacity: 64}
+		k.setX(0, badMD)
+		k.setX(1, 0)
+		k.setX(2, kbuf2)
+		k.setX(3, 16)
+		kpiMDReadBytes(k)
+		if got := k.x(0); got != 0 {
+			t.Errorf("MDReadBytes(unmapped user) = %d, want 0", got)
+		}
+		k.setX(0, badMD)
+		k.setX(1, 0)
+		k.setX(2, kbuf)
+		k.setX(3, 16)
+		kpiMDWriteBytes(k)
+		if got := k.x(0); got != 0 {
+			t.Errorf("MDWriteBytes(unmapped user) = %d, want 0", got)
+		}
+	})
+}
+
+func TestKextKernelThreadStartPriority(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		out2 := k.mallocZero(8)
+		out3 := k.mallocZero(8)
+		k.booting = true
+
+		// kernel_thread_start(cont, param, &thread) writes to x2.
+		k.setX(0, kextImageBase)
+		k.setX(1, 0)
+		k.setX(2, out2)
+		kpiKernelThreadStart(k)
+		if k.x(0) != 0 || k.u64(out2) == 0 {
+			t.Fatalf("kernel_thread_start: ret=%d out=%#x", k.x(0), k.u64(out2))
+		}
+
+		// kernel_thread_start_priority(cont, param, prio=31, &thread) writes to x3, not x2 (#3).
+		k.setX(0, kextImageBase)
+		k.setX(1, 0)
+		k.setX(2, 31) // priority integer — would crash if treated as pointer!
+		k.setX(3, out3)
+		kpiKernelThreadStartPriority(k)
+		if k.x(0) != 0 || k.u64(out3) == 0 {
+			t.Fatalf("kernel_thread_start_priority: ret=%d out=%#x", k.x(0), k.u64(out3))
+		}
+
+		// Post-boot calls must stop with StopUnimplemented.
+		k.booting = false
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.setX(0, kextImageBase)
+			k.setX(2, 31)
+			k.setX(3, out3)
+			kpiKernelThreadStartPriority(k)
+		}()
+		st, ok := caught.(stop)
+		if !ok || st.kind != StopUnimplemented {
+			t.Fatalf("post-boot kernel_thread_start_priority caught %#v, want StopUnimplemented", caught)
+		}
+	})
+}
+
+func TestKextMachineCloseWithRegisteredUserClient(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	// Attach kextHost to the machine and register an ioConnection backed by kextUserClient (#5).
+	p.m.kext = k
+	const closeFn = kextImageBase + 0x50000
+	k.mapZero(closeFn, pageSize, protAll)
+	closedCalled := 0
+	k.patchAddr(closeFn, "__ZN23IOSurfaceRootUserClient11clientCloseEv", func(k *kextHost) {
+		closedCalled++
+		k.setX(0, 0)
+	})
+	k.registerSymbol("__ZN23IOSurfaceRootUserClient11clientCloseEv", closeFn)
+
+	onMain(func() {
+		uc := &kextUserClient{k: k, proc: p, ptr: k.mallocZero(64)}
+		connName := p.kernelRight(&ioConnection{client: uc})
+		p.registered[0] = p.takeIn(connName, moveSend)
+
+		// Machine.Close() must not panic on nil k.uc and should close client cleanly.
+		p.m.Close()
+		if closedCalled != 1 {
+			t.Errorf("clientClose called %d times during Machine.Close(), want 1", closedCalled)
+		}
+		// Calling closeUserClient after k.uc == nil must also be a safe no-op.
+		k.closeUserClient(p, 0x1000)
+	})
+}
+
+func TestKextTaskAndBSDProcHeapAllocationAndCleanup(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		seen := map[uint64]bool{}
+		procs := make([]*Process, 120)
+		for i := range procs {
+			gp := &Process{pid: uint32(1000 + i)}
+			procs[i] = gp
+			tk := k.taskFor(gp)
+			bp := k.bsdProcFor(gp)
+			if tk < kextHeapBase || bp < kextHeapBase {
+				t.Fatalf("process %d: task=%#x bsd=%#x not on kext heap", i, tk, bp)
+			}
+			if seen[tk] || seen[bp] || tk == bp {
+				t.Fatalf("process %d: colliding slot task=%#x bsd=%#x", i, tk, bp)
+			}
+			seen[tk] = true
+			seen[bp] = true
+		}
+		// Simulate task_reference holding a task alive past process exit until task_deallocate (#7).
+		gp0 := procs[0]
+		t0 := k.taskFor(gp0)
+		k.setX(0, t0)
+		kpiTaskReference(k)
+		gp0.exited = true
+		k.releaseProcess(gp0)
+		if k.procToBSD[gp0] != 0 {
+			t.Errorf("bsdProc entry not cleaned up on releaseProcess")
+		}
+		if k.taskToProc[t0] == nil {
+			t.Errorf("task entry released while task_reference still held")
+		}
+		k.setX(0, t0)
+		kpiTaskDeallocate(k)
+		if k.taskToProc[t0] != nil || k.procToTask[gp0] != 0 {
+			t.Errorf("task entry leaked after final task_deallocate on exited process")
+		}
+	})
+}
+
+func TestKextRecursiveLockSemaphoreSysctlAndTimebase(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		// IORecursiveLockHaveLock (#9).
+		rl := k.mallocZero(64)
+		k.setX(0, rl)
+		kpiRecLockHaveLock(k)
+		if k.x(0) != 0 {
+			t.Fatalf("HaveLock unlocked = %d, want 0", k.x(0))
+		}
+		k.setX(0, rl)
+		kpiRecLockLock(k)
+		k.setX(0, rl)
+		kpiRecLockLock(k)
+		k.setX(0, rl)
+		kpiRecLockUnlock(k)
+		k.setX(0, rl)
+		kpiRecLockHaveLock(k)
+		if k.x(0) != 1 {
+			t.Fatalf("HaveLock depth=1 = %d, want 1", k.x(0))
+		}
+		k.setX(0, rl)
+		kpiRecLockUnlock(k)
+		k.setX(0, rl)
+		kpiRecLockHaveLock(k)
+		if k.x(0) != 0 {
+			t.Fatalf("HaveLock after final unlock = %d, want 0", k.x(0))
+		}
+
+		// Semaphore counting and blocking StopUnimplemented (#9).
+		semOut := k.mallocZero(8)
+		k.setX(0, kextTaskAddr)
+		k.setX(1, semOut)
+		k.setX(2, 0)
+		k.setX(3, 1)
+		kpiSemaphoreCreate(k)
+		sem := k.u64(semOut)
+		k.setX(0, sem)
+		kpiSemaphoreWait(k) // decrements 1 -> 0
+		if k.x(0) != 0 {
+			t.Fatalf("semaphore_wait(count=1) = %d, want 0", k.x(0))
+		}
+		k.setX(0, sem)
+		k.setX(1, 0) // zero timeout
+		kpiSemaphoreTimedWait(k)
+		if k.x(0) != 49 { // KERN_OPERATION_TIMED_OUT
+			t.Fatalf("semaphore_timedwait(count=0, timeout=0) = %d, want 49", k.x(0))
+		}
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.setX(0, sem)
+			kpiSemaphoreWait(k)
+		}()
+		if st, ok := caught.(stop); !ok || st.kind != StopUnimplemented {
+			t.Fatalf("blocking semaphore_wait caught %#v, want StopUnimplemented", caught)
+		}
+		k.setX(0, sem)
+		kpiSemaphoreSignal(k)
+		k.setX(0, sem)
+		kpiSemaphoreWait(k)
+		if k.x(0) != 0 {
+			t.Fatalf("semaphore_wait after signal = %d, want 0", k.x(0))
+		}
+
+		// _sysctlbyname (#9).
+		name := k.allocCString("hw.cachelinesize")
+		oldp := k.mallocZero(8)
+		oldlenp := k.mallocZero(8)
+		k.write(oldlenp, le64(8))
+		k.setX(0, name)
+		k.setX(1, oldp)
+		k.setX(2, oldlenp)
+		k.setX(3, 0)
+		k.setX(4, 0)
+		kpiSysctlByName(k)
+		if k.x(0) != 0 || k.u64(oldp) != 128 || k.u64(oldlenp) != 8 {
+			t.Errorf("sysctlbyname(hw.cachelinesize) = ret %d val %d len %d, want 0 128 8", k.x(0), k.u64(oldp), k.u64(oldlenp))
+		}
+		badName := k.allocCString("kern.nonexistent_test_oid")
+		k.setX(0, badName)
+		k.setX(1, oldp)
+		k.setX(2, oldlenp)
+		k.setX(3, 0)
+		kpiSysctlByName(k)
+		if k.x(0) != eNOENT {
+			t.Errorf("sysctlbyname(unknown) = %d, want ENOENT (%d)", k.x(0), eNOENT)
+		}
+
+		// Timebase matches clock.ticks() uptime, not Unix epoch (#13).
+		before := k.m.clock.ticks()
+		kpiMachAbsoluteTime(k)
+		gotTicks := k.x(0)
+		after := k.m.clock.ticks()
+		if gotTicks < before || gotTicks > after+24_000_000 {
+			t.Errorf("mach_absolute_time = %d, outside uptime window [%d, %d]", gotTicks, before, after)
+		}
+		dlOut := k.mallocZero(8)
+		// Pass dirty upper 32 bits in x0/x1 to verify uint32 narrowing (#13).
+		k.setX(0, 0xdeadbeef00000001)
+		k.setX(1, 0xcafebabe3b9aca00) // 1e9 ns (1 second)
+		k.setX(2, dlOut)
+		kpiClockIntervalToDeadline(k)
+		dl := k.u64(dlOut)
+		if dl < gotTicks+24_000_000-1000 || dl > after+48_000_000 {
+			t.Errorf("clock_interval_to_deadline(1s) = %d, want ~%d", dl, gotTicks+24_000_000)
+		}
+	})
+}
+
+func TestKextMallocAlignedBoundsAndOverflow(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		// Aligned allocations (#14).
+		for _, alignReq := range []uint64{64, 4096, pageSize} {
+			_ = k.malloc(16) // advance heapNext off alignment boundary
+			k.setX(0, 128)
+			k.setX(1, alignReq)
+			kpiMallocAligned(k)
+			addr := k.x(0)
+			if addr == 0 || addr%alignReq != 0 {
+				t.Errorf("IOMallocAligned(128, %d) = %#x, not aligned", alignReq, addr)
+			}
+		}
+
+		// Split kalloc_ext vs kalloc_data ABI (#14): small kheap ID in x0 must NOT be treated as size.
+		k.setX(0, 1) // KHEAP ID = 1
+		k.setX(1, 256)
+		kpiKallocExt(k)
+		if k.x(0) == 0 || k.x(1) != 256 {
+			t.Errorf("kpiKallocExt(kheap=1, size=256) = (%#x, %d), want size 256", k.x(0), k.x(1))
+		}
+
+		// Unsigned overflow guards (#14).
+		mdObj := k.mallocZero(64)
+		k.memDescs[mdObj] = &kextMemDesc{kextAddr: kextHeapBase, size: 64, capacity: 128}
+		k.setX(0, mdObj)
+		k.setX(1, ^uint64(0)-8)
+		k.setX(2, 16)
+		kpiBufferMDGetBytesNoCopyRange(k)
+		if k.x(0) != 0 {
+			t.Errorf("GetBytesNoCopyRange overflow returned %#x, want 0", k.x(0))
+		}
+		k.setX(0, mdObj)
+		k.setX(1, kextHeapBase)
+		k.setX(2, ^uint64(0))
+		kpiBufferMDAppendBytes(k)
+		if k.x(0) != 0 {
+			t.Errorf("AppendBytes overflow/nil-shared returned %d, want 0", k.x(0))
+		}
+		if got := k.allocBufferMD(kextTaskAddr, 0, ^uint64(0), pageSize); got != 0 {
+			t.Errorf("allocBufferMD(MaxUint64) = %#x, want 0", got)
+		}
+		k.setX(0, mdObj)
+		k.setX(1, 100)
+		k.setX(2, 64)
+		k.setX(3, 0)
+		kpiSubMDWithSubRange(k)
+		if k.x(0) != 0 {
+			t.Errorf("SubMD out-of-range returned %#x, want 0", k.x(0))
+		}
+	})
+}
+
+func TestKextStackOverflowSIMDAndDecodeBaseReg(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	// Instruction base register decoding (#15).
+	if rn, rm, ok := decodeLoadStoreBaseRegs(0xF9400420); !ok || rn != 1 || rm != -1 { // ldr x0, [x1, #8]
+		t.Errorf("decode ldr imm = (%d, %d, %v), want (1, -1, true)", rn, rm, ok)
+	}
+	if rn, rm, ok := decodeLoadStoreBaseRegs(0xF8626820); !ok || rn != 1 || rm != 2 { // ldr x0, [x1, x2]
+		t.Errorf("decode ldr reg = (%d, %d, %v), want (1, 2, true)", rn, rm, ok)
+	}
+	if _, _, ok := decodeLoadStoreBaseRegs(0x8B020020); ok { // add x0, x1, x2
+		t.Errorf("decode add unexpectedly matched as load/store")
+	}
+	if _, _, ok := decodeLoadStoreBaseRegs(0x58000040); ok { // ldr x0, #8 (literal)
+		t.Errorf("decode ldr literal unexpectedly matched as base-reg load/store")
+	}
+
+	onMain(func() {
+		// SIMD preservation across reentrant k.call (#15).
+		const innerFn = kextImageBase + 0x60000
+		const outerFn = kextImageBase + 0x60100
+		const kpiTrap = kextImageBase + 0x60200
+		k.mapZero(innerFn, pageSize, protAll)
+
+		// innerFn: clobber v8 with zeroes (movi v8.16b, #0 = 0x4F00E408) and ret.
+		k.write(innerFn, le32(0x4F00E408, 0xD65F03C0))
+		k.patchAddr(kpiTrap, "_test_reentrant_simd", func(k *kextHost) {
+			k.call(innerFn)
+			k.setX(0, 0)
+		})
+		// outerFn: set d8 = x0 (fmov d8, x0 = 0x9E670008), call kpiTrap, read x0 = d8 (fmov x0, d8 = 0x9E660100), ret.
+		blOff := int32((int64(kpiTrap) - int64(outerFn+8)) / 4)
+		blInsn := uint32(0x94000000) | (uint32(blOff) & 0x03ffffff)
+		k.write(outerFn, le32(
+			0xA9BF7BFD, // stp x29, x30, [sp, #-16]!
+			0x9E670008, // fmov d8, x0
+			blInsn,     // bl kpiTrap
+			0x9E660100, // fmov x0, d8
+			0xA8C17BFD, // ldp x29, x30, [sp], #16
+			0xD65F03C0, // ret
+		))
+		const sentinel = 0x1122334455667788
+		if got := k.call(outerFn, sentinel); got != sentinel {
+			t.Errorf("reentrant k.call clobbered D8: got %#x, want %#x", got, sentinel)
+		}
+
+		// Stack overflow must stop rather than silently resetting SP (#15).
+		k.uc.setReg(regSP, kextStackBase+0x100)
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.call(innerFn)
+		}()
+		k.uc.setReg(regSP, k.sp)
+		st, ok := caught.(stop)
+		if !ok || !strings.Contains(st.message, "stack overflow") {
+			t.Fatalf("stack overflow caught %#v, want stop mentioning stack overflow", caught)
+		}
+	})
+}
+
+func TestKextRWLockFullTracking(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	onMain(func() {
+		lock := k.mallocZero(64)
+
+		// Nested shared acquisitions must keep returning SHARED (1) until count reaches 0 (#17).
+		k.setX(0, lock)
+		kpiLckRWLockShared(k)
+		k.setX(0, lock)
+		kpiLckRWLockShared(k)
+		// try_lock_exclusive must fail while shared readers hold the lock.
+		k.setX(0, lock)
+		kpiLckRWTryLockExclusive(k)
+		if k.x(0) != 0 {
+			t.Fatalf("try_lock_exclusive while shared = %d, want 0", k.x(0))
+		}
+		// shared_to_exclusive fails with 2 readers and releases caller's shared hold (leaving 1 reader).
+		k.setX(0, lock)
+		kpiLckRWLockSharedToExclusive(k)
+		if k.x(0) != 0 {
+			t.Fatalf("shared_to_exclusive with 2 readers = %d, want 0", k.x(0))
+		}
+		// Remaining reader calls lck_rw_done -> must return SHARED (1), NOT EXCLUSIVE (2).
+		k.setX(0, lock)
+		kpiLckRWDone(k)
+		if k.x(0) != lckRWTypeShared {
+			t.Fatalf("lck_rw_done for remaining shared reader = %d, want %d", k.x(0), lckRWTypeShared)
+		}
+
+		// Sole reader upgrade to exclusive -> downgrade to shared -> unlock_shared clears map.
+		k.setX(0, lock)
+		kpiLckRWLockShared(k)
+		k.setX(0, lock)
+		kpiLckRWLockSharedToExclusive(k)
+		if k.x(0) != 1 {
+			t.Fatalf("shared_to_exclusive sole reader = %d, want 1", k.x(0))
+		}
+		k.setX(0, lock)
+		kpiLckRWLockExclusiveToShared(k)
+		k.setX(0, lock)
+		kpiLckRWUnlockShared(k)
+		if _, exists := k.rwLocks[lock]; exists {
+			t.Errorf("rwLocks entry still present after unlock_shared")
+		}
+
+		// unlock_exclusive and kpiLockFree clear tracking.
+		k.setX(0, lock)
+		kpiLckRWLockExclusive(k)
+		k.setX(0, lock)
+		kpiLckRWUnlockExclusive(k)
+		if _, exists := k.rwLocks[lock]; exists {
+			t.Errorf("rwLocks entry still present after unlock_exclusive")
+		}
+		k.setX(0, lock)
+		kpiLckRWLockShared(k)
+		k.setX(0, lock)
+		kpiLockFree(k)
+		if _, exists := k.rwLocks[lock]; exists {
+			t.Errorf("rwLocks entry leaked after kpiLockFree")
+		}
+	})
+}
+
 func TestKextFilesetRejectsNonFileset(t *testing.T) {
 	p := newProcess(t)
 	if _, err := newKextHost(p.m, []byte("not a mach-o")); err == nil {
