@@ -166,7 +166,15 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	}
 	if isIOSurfaceMatch(d) {
 		if k := m.ensureKext(p); k != nil && k.iosurfaceRoot != 0 {
-			return []ioFound{kextService{k: k, class: "IOSurfaceRoot"}}
+			return []ioFound{kextService{k: k, class: "IOSurfaceRoot", obj: k.iosurfaceRoot}}
+		}
+		return nil
+	}
+	if isFairPlayMatch(d) {
+		if k := m.ensureKext(p); k != nil {
+			if fp := k.ensureFairPlay(); fp != 0 {
+				return []ioFound{kextService{k: k, class: "com_apple_driver_FairPlayIOKit", obj: fp}}
+			}
 		}
 		return nil
 	}
@@ -208,13 +216,14 @@ func (*ioIterator) released() {}
 // ioSuperclasses is the OSMetaClass inheritance of the kernel IOKit classes modeled here
 // (measured via IOObjectCopySuperclassForClass on macOS 27.2.1).
 var ioSuperclasses = map[string]string{
-	"IOPlatformExpertDevice": "IOService",
-	"IOPMrootDomain":         "IOService",
-	"IOSurfaceRoot":          "IOService",
-	"IOService":              "IORegistryEntry",
-	"IORegistryEntry":        "OSObject",
-	"IOUserIterator":         "OSIterator",
-	"OSIterator":             "OSObject",
+	"IOPlatformExpertDevice":         "IOService",
+	"IOPMrootDomain":                 "IOService",
+	"IOSurfaceRoot":                  "IOService",
+	"com_apple_driver_FairPlayIOKit": "IOService",
+	"IOService":                      "IORegistryEntry",
+	"IORegistryEntry":                "OSObject",
+	"IOUserIterator":                 "OSIterator",
+	"OSIterator":                     "OSObject",
 }
 
 func (m *Machine) ioSuperclass(class string) (string, bool) {

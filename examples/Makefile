@@ -18,6 +18,11 @@ $(BIN)/adi: adi.c adi.entitlements | $(BIN)
 	$(XCRUN) clang $(TARGET) -o $@ $<
 	codesign --force --sign - --entitlements adi.entitlements $@
 
+# anisette asks AuthKit/akd/adid/FairPlayIOKit/fairplayd to provision with Apple's GSA servers.
+$(BIN)/anisette: anisette.m anisette.entitlements | $(BIN)
+	$(XCRUN) clang $(TARGET) -fobjc-arc -O1 -framework Foundation -o $@ $<
+	codesign --force --sign - --entitlements anisette.entitlements $@
+
 # Swift concurrency is part of the system from macOS 12 and iOS 15.
 $(BIN)/swiftasync: swiftasync.swift | $(BIN)
 	$(XCRUN) swiftc -target $(ASYNC_TARGET) -O -parse-as-library -Xlinker -no_fixup_chains -o $@ $<

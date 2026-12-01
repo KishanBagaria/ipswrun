@@ -396,7 +396,7 @@ func (m *Machine) next() (*Process, *thread) {
 	at := slices.Index(m.procs, m.running)
 	for k := range m.procs {
 		p := m.procs[(at+k)%len(m.procs)]
-		if p.exited || p.stopped {
+		if p.exited || p.stopped || p.inKextRPC {
 			continue
 		}
 		current := slices.Index(p.threads, p.current)
@@ -406,7 +406,7 @@ func (m *Machine) next() (*Process, *thread) {
 			}
 		}
 	}
-	if p := m.running; !p.exited && !p.stopped && p.current.state == runnable {
+	if p := m.running; !p.exited && !p.stopped && !p.inKextRPC && p.current.state == runnable {
 		return p, p.current
 	}
 	return nil, nil
@@ -436,7 +436,7 @@ func (m *Machine) schedule() bool {
 			m.deferred = m.deferred[1:]
 			do()
 		}
-		if p := m.running; did && !p.exited && !p.stopped && p.current.state == runnable {
+		if p := m.running; did && !p.exited && !p.stopped && !p.inKextRPC && p.current.state == runnable {
 			p.switchTo(p.current)
 			return true
 		}

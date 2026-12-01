@@ -900,3 +900,66 @@ func TestKextCopyClientEntitlement(t *testing.T) {
 		}
 	})
 }
+
+func TestFairPlayIOAESAndMatching(t *testing.T) {
+	if !isFairPlayMatch(map[string]any{"IOProviderClass": "com_apple_driver_FairPlayIOKit"}) {
+		t.Fatal("expected FairPlayIOKit IOProviderClass to match")
+	}
+	if !isFairPlayMatch(map[string]any{"IONameMatch": "com_apple_driver_FairPlayIOKit"}) {
+		t.Fatal("expected FairPlayIOKit IONameMatch to match")
+	}
+	if isFairPlayMatch(map[string]any{"IOProviderClass": "IOSurfaceRoot"}) {
+		t.Fatal("IOSurfaceRoot must not match FairPlayIOKit")
+	}
+
+	plain := []byte("0123456789abcdefFEDCBA9876543210")
+	iv := []byte("abcdefghijklmnop")
+
+	// Hardware key handles 0x899..0x89c encrypt/decrypt round-trip and return chaining IV.
+	for _, handle := range []uint32{0x899, 0x89a, 0x89b, 0x89c} {
+		keyData := make([]byte, 40)
+		binary.LittleEndian.PutUint32(keyData[32:36], 128)
+		binary.LittleEndian.PutUint32(keyData[36:40], handle)
+
+		ct, encNextIV, err := ioAESExecute(plain, iv, 0, keyData)
+		if err != nil {
+			t.Fatalf("handle %#x encrypt: %v", handle, err)
+		}
+		if string(ct) == string(plain) {
+			t.Fatalf("handle %#x ciphertext equals plaintext", handle)
+		}
+		if string(encNextIV) != string(ct[len(ct)-16:]) {
+			t.Fatalf("handle %#x encNextIV mismatch", handle)
+		}
+		dec, decNextIV, err := ioAESExecute(ct, iv, 1, keyData)
+		if err != nil {
+			t.Fatalf("handle %#x decrypt: %v", handle, err)
+		}
+		if string(dec) != string(plain) {
+			t.Fatalf("handle %#x round-trip mismatch: got %q, want %q", handle, dec, plain)
+		}
+		if string(decNextIV) != string(ct[len(ct)-16:]) {
+			t.Fatalf("handle %#x decNextIV mismatch", handle)
+		}
+	}
+
+	// Software AES-128 key (handle 0).
+	swKey := make([]byte, 40)
+	copy(swKey[:16], []byte("0123456789abcdef"))
+	binary.LittleEndian.PutUint32(swKey[32:36], 128)
+	ct, _, err := ioAESExecute(plain, iv, 0, swKey)
+	if err != nil {
+		t.Fatalf("sw encrypt: %v", err)
+	}
+	dec, _, err := ioAESExecute(ct, iv, 1, swKey)
+	if err != nil || string(dec) != string(plain) {
+		t.Fatalf("sw decrypt: err=%v dec=%q", err, dec)
+	}
+
+	// Unsupported hardware key handle must return an error.
+	badKey := make([]byte, 40)
+	binary.LittleEndian.PutUint32(badKey[36:40], 0xdead)
+	if _, _, err := ioAESExecute(plain, iv, 0, badKey); err == nil {
+		t.Fatal("expected error for unsupported hardware key handle")
+	}
+}

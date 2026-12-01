@@ -431,14 +431,9 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 				if a.value != nil {
 					value = a.value(c)
 				}
-				switch {
-				case want[0]&attrReturned == 0 || options&optPackInvalid != 0:
+				if want[0]&attrReturned == 0 || options&optPackInvalid != 0 || value != nil {
 					fixed = append(append(fixed, value...), make([]byte, -a.size-len(value))...)
 					returned[g] |= a.bit
-				case value != nil:
-					// Whether a caller that asks which attributes it was given is given one that
-					// APFS has only for some files was not measured.
-					c.p.unimplemented("getattrlist of Finder info that is set, asked with which attributes are returned", nil)
 				}
 				continue
 			}

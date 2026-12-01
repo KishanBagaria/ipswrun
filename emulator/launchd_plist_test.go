@@ -271,3 +271,52 @@ func TestParseLaunchdBundle(t *testing.T) {
 		t.Errorf("expected error when non-empty LaunchDaemons yields zero jobs")
 	}
 }
+
+func TestLaunchdRoutineServiceAttrs(t *testing.T) {
+	p := newProcess(t)
+	ask := func(req *xpcDictionary) *xpcDictionary {
+		replyPort := p.newReceive()
+		body, _ := xpcEncode(req)
+		raw := append(header(0x1513, uint32(24+len(body)), replyPort.name, 0x40000000|routineServiceAttrs), body...)
+		msg := message{bits: 0x1513, local: replyPort.name, id: 0x40000000 | routineServiceAttrs}
+		if !p.m.launchd(p, msg, raw) {
+			t.Fatalf("launchd routine 712 returned false for %v", req)
+		}
+		if len(replyPort.queue) != 1 {
+			t.Fatalf("expected 1 reply message, got %d", len(replyPort.queue))
+		}
+		_, payload, ok := xpcBody(le.Uint32(replyPort.queue[0].data), replyPort.queue[0].data)
+		if !ok {
+			t.Fatalf("invalid reply xpc body")
+		}
+		rep, err := xpcDecode(payload, nil)
+		if err != nil {
+			t.Fatalf("xpcDecode reply: %v", err)
+		}
+		return rep
+	}
+
+	// Missing pid, uint64 pid, or pid 0 -> EINVAL (22).
+	for name, req := range map[string]*xpcDictionary{
+		"missing": (&xpcDictionary{}),
+		"zero":    (&xpcDictionary{}).set("pid", int64(0)),
+		"uint64":  (&xpcDictionary{}).set("pid", uint64(p.pid)),
+	} {
+		rep := ask(req)
+		if got, _ := rep.values["error"].(int64); got != eINVAL {
+			t.Errorf("%s: error = %v, want %d", name, rep.values["error"], eINVAL)
+		}
+	}
+
+	// Non-job self pid, bogus pid, and negative pid -> 113.
+	for name, pid := range map[string]int64{
+		"self":     int64(p.pid),
+		"bogus":    999999,
+		"negative": -1,
+	} {
+		rep := ask((&xpcDictionary{}).set("pid", pid))
+		if got, _ := rep.values["error"].(int64); got != 113 {
+			t.Errorf("%s (pid %d): error = %v, want 113", name, pid, rep.values["error"])
+		}
+	}
+}

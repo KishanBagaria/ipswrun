@@ -52,6 +52,7 @@ const (
 	routineUncork            = 803 // and then that launchd may start the services the process declares (_xpc_uncork_domain)
 	routineSession           = 824 // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
 	routineUserSessions      = 904 // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineServiceAttrs      = 712 // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
 	routineServiceStatsUnreg = 906 // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
 	routineImages            = 800 // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 
@@ -277,6 +278,23 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		} else {
 			reply.set("error", int64(eNOTSUP))
 		}
+	case routine == routineServiceAttrs:
+		// Launchd service attributes for a pid (routine 712, msg id 1073742536): as measured on
+		// macOS 27.2.1, a missing, non-int64, or zero pid returns EINVAL (22); a non-existent pid,
+		// negative pid, pid 1, or a process launchd did not start returns 113; a launchd-managed
+		// job returns {attrs: ...} (not yet constructed here, so querying one stops).
+		pid, ok := request.values["pid"].(int64)
+		if !ok || pid == 0 {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		target := m.process(uint32(pid))
+		if pid < 0 || target == nil || (!m.job(target) && target.plist == nil) {
+			reply.set("error", int64(113))
+			break
+		}
+		p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d", pid), nil)
+		return false
 	case routine == routineServiceStatsUnreg:
 		// Service-stats monitor unregister (routine 906, msg id 1073742730, called by
 		// hangtracerd): requires com.apple.private.xpc.launchd.service-stats entitlement

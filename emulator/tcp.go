@@ -1658,6 +1658,30 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
 		_ = p.read(a[3], a[4])
 		return 0
+	case a[1] == levelSocket && a[2] == 0x1107 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED, as measured on macOS
+		if a[4] != 4 {
+			return -eINVAL
+		}
+		pid := int32(p.u32(a[3]))
+		if pid == 0 {
+			return -eINVAL
+		}
+		if uint32(pid) != p.pid && p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.network.socket-delegate") {
+			return -eACCES
+		}
+		if pid < 0 || p.m.process(uint32(pid)) == nil {
+			return -eSRCH
+		}
+		return 0
+	case a[1] == levelSocket && a[2] == 0x1108 && (t.state == tcpFresh || t.state == tcpConnected): // SO_DELEGATED_UUID, as measured on macOS
+		if a[4] != 16 {
+			return -eINVAL
+		}
+		_ = p.read(a[3], 16)
+		if p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.network.socket-delegate") {
+			return -eACCES
+		}
+		return 0
 	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_NOWAKEFROMSLEEP / 0x1137, as measured on macOS 27.2.1
 		_ = p.u32(a[3])
 		return 0

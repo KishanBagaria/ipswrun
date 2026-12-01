@@ -31,6 +31,7 @@ type port struct {
 	memory  *span         // of a port that names memory (see migMakeMemoryEntry): which
 	object  kernelObject  // of a port the kernel receives on: what it stands for (see iokit.go)
 	dnssd   *dnssdPort    // of built-in com.apple.dnssd.service when --network is enabled (see dns.go)
+	onPost  func()        // optional wakeup when a message is queued on a kernel-owned reply port
 
 	sends     int    // send rights there are, in every process and in messages not yet received
 	made      uint32 // send rights ever made from the receive right
@@ -936,6 +937,9 @@ func post(q *port, m machMessage) {
 	}
 	q.queue = append(q.queue, m)
 	q.enqueued++
+	if q.onPost != nil {
+		q.onPost()
+	}
 	owner := q.owner
 	if owner == nil {
 		return // it waits for whoever gets the port
@@ -1027,7 +1031,7 @@ func (p *Process) hand(q *port, m message) int64 {
 	}
 	data := append(make([]byte, 0, len(next.data)+trailer), next.data...)
 	le.PutUint32(data[12:], q.name)
-	if next.from != nil {
+	if next.from != nil || next.reply.port != nil {
 		le.PutUint32(data[8:], p.giveOut(next.reply, next.from))
 	}
 	for _, c := range next.rights {

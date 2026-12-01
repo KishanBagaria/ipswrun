@@ -92,6 +92,10 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 			return migPort(p.kernelSelf(&p.m.host, kindHost)), true
 		case which == 4:
 			return migPort(0), true
+		default:
+			if q := p.m.hostSpecialPort(p, which); q != nil {
+				return migPort(p.sendRight(q)), true
+			}
 		}
 		return migReply{}, false
 	}

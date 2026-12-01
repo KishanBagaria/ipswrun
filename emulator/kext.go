@@ -40,9 +40,10 @@ const (
 
 	kextReturnPC uint64 = kextTrampBase // single BRK #kextReturnImm sentinel
 	// Synthetic kernel globals housed in the trampoline page(s).
-	kextThreadAddr uint64 = kextTrampBase + 0x1000 // synthetic current_thread() struct (4 KiB)
-	kextTaskAddr   uint64 = kextTrampBase + 0x2000 // synthetic kernel_task struct (4 KiB)
-	kextStubStart  uint64 = kextTrampBase + 0x4000 // dynamically allocated Go-backed trampoline stubs (64 KiB)
+	kextThreadAddr   uint64 = kextTrampBase + 0x1000 // synthetic current_thread() struct (4 KiB)
+	kextTaskAddr     uint64 = kextTrampBase + 0x2000 // synthetic kernel_task struct (4 KiB)
+	kextHostPrivAddr uint64 = kextTrampBase + 0x3000 // synthetic host_priv_self() struct (4 KiB)
+	kextStubStart    uint64 = kextTrampBase + 0x4000 // dynamically allocated Go-backed trampoline stubs (64 KiB)
 )
 
 type kextTrapKind uint8
@@ -128,13 +129,24 @@ type kextHost struct {
 	ktSizeOff  uint64            // offset of kt_size inside struct kalloc_type_view
 	smrPCPUOff uint64            // offset of smr_pcpu inside struct smr
 
-	// Active IOSurfaceRoot service and open connections.
+	// Retained kernelcache image for lazily loading additional kexts (e.g. FairPlayIOKit).
+	kc          []byte
+	kcFile      *macho.File
+	loadedKexts map[string]bool
+
+	// Active IOService instances and their Mach service ports.
 	iosurfaceRoot uint64
-	iosurfacePort *port
-	rwLocks       map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
-	recLocks      map[uint64]int         // IORecursiveLock* -> recursive hold depth
-	semaphores    map[uint64]int64       // semaphore_t -> current count
-	cmdGates      map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
+	fairplayRoot  uint64
+	servicePorts  map[string]*port
+	// Synthetic kernel ipc_port_t <-> *port bridge for mach_msg_rpc_from_kernel_proper.
+	ipcPorts  map[uint64]*port
+	portToIPC map[*port]uint64
+	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
+	vmCopies   map[uint64][]byte
+	rwLocks    map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
+	recLocks   map[uint64]int         // IORecursiveLock* -> recursive hold depth
+	semaphores map[uint64]int64       // semaphore_t -> current count
+	cmdGates   map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
 
 	// Trap handoff state between engine hooks and k.call loop.
 	trapKind    kextTrapKind
@@ -535,39 +547,46 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 	}
 
 	k := &kextHost{
-		m:           m,
-		kcBase:      topText.Addr,
-		slide:       kextImageBase - topText.Addr,
-		trace:       m.cfg.Trace,
-		mapped:      map[uint64]uint32{},
-		symByName:   map[string]uint64{},
-		symByAddr:   map[uint64]string{},
-		traps:       map[uint64]*kextTrap{},
-		nextStub:    kextStubStart,
-		heapNext:    kextHeapBase,
-		heapMapped:  kextHeapBase,
-		allocs:      map[uint64]uint64{},
-		freeLists:   map[uint64][]uint64{},
-		sharedNext:  kextSharedBase,
-		procToTask:  map[*Process]uint64{},
-		taskToProc:  map[uint64]*Process{},
-		taskRefs:    map[uint64]int{},
-		procToBSD:   map[*Process]uint64{},
-		bsdToProc:   map[uint64]*Process{},
-		memDescs:    map[uint64]*kextMemDesc{},
-		memMaps:     map[uint64]*kextMemMap{},
-		sharedMaps:  map[*sharedMemory]*kextSharedMap{},
-		objPorts:    map[uint64]*port{},
-		services:    map[string]uint64{},
-		metaClasses: map[string]*kextMetaClass{},
-		metaByAddr:  map[uint64]*kextMetaClass{},
-		metaAlloc:   map[string]kextMetaAlloc{},
-		zoneSizes:   map[uint64]uint64{},
-		rwLocks:     map[uint64]kextRWLock{},
-		recLocks:    map[uint64]int{},
-		semaphores:  map[uint64]int64{},
-		cmdGates:    map[uint64]kextCmdGate{},
-		sp:          kextStackTop - 0x100,
+		m:            m,
+		kc:           kc,
+		kcFile:       f,
+		loadedKexts:  map[string]bool{"com.apple.kernel": true, "com.apple.iokit.IOSurface": true},
+		kcBase:       topText.Addr,
+		slide:        kextImageBase - topText.Addr,
+		trace:        m.cfg.Trace,
+		mapped:       map[uint64]uint32{},
+		symByName:    map[string]uint64{},
+		symByAddr:    map[uint64]string{},
+		traps:        map[uint64]*kextTrap{},
+		nextStub:     kextStubStart,
+		heapNext:     kextHeapBase,
+		heapMapped:   kextHeapBase,
+		allocs:       map[uint64]uint64{},
+		freeLists:    map[uint64][]uint64{},
+		sharedNext:   kextSharedBase,
+		procToTask:   map[*Process]uint64{},
+		taskToProc:   map[uint64]*Process{},
+		taskRefs:     map[uint64]int{},
+		procToBSD:    map[*Process]uint64{},
+		bsdToProc:    map[uint64]*Process{},
+		memDescs:     map[uint64]*kextMemDesc{},
+		memMaps:      map[uint64]*kextMemMap{},
+		sharedMaps:   map[*sharedMemory]*kextSharedMap{},
+		objPorts:     map[uint64]*port{},
+		services:     map[string]uint64{},
+		servicePorts: map[string]*port{},
+		ipcPorts:     map[uint64]*port{},
+		portToIPC:    map[*port]uint64{},
+		vmCopies:     map[uint64][]byte{},
+		metaClasses:  map[string]*kextMetaClass{},
+		metaByAddr:   map[uint64]*kextMetaClass{},
+		metaAlloc:    map[string]kextMetaAlloc{},
+		zoneSizes:    map[uint64]uint64{},
+		rwLocks:      map[uint64]kextRWLock{},
+		recLocks:     map[uint64]int{},
+		semaphores:   map[uint64]int64{},
+		cmdGates:     map[uint64]kextCmdGate{},
+		sp:           kextStackTop - 0x100,
 	}
 	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {
 		k.auditHits = map[string]int{}
@@ -584,7 +603,7 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 	}
 
 	// Map com.apple.kernel + com.apple.iokit.IOSurface pages into EL0 TTBR0 and rebase fixups.
-	if err := k.mapFileset(kc, f, kernFile, iosurfFile); err != nil {
+	if err := k.mapFilesetEntries(kc, f, true, kernFile, iosurfFile); err != nil {
 		k.close()
 		return nil, err
 	}
@@ -693,10 +712,10 @@ func (k *kextHost) mapZero(addr, size uint64, prot uint32) {
 
 func (k *kextHost) toEL0(origVA uint64) uint64 { return origVA + k.slide }
 
-// mapFileset maps all pages belonging to top-level __TEXT, com.apple.kernel, and
-// com.apple.iokit.IOSurface into the kext EL0 address space, and applies all
-// LC_DYLD_CHAINED_FIXUPS on mapped pages to rebase pointers into EL0 and strip PAC tags.
-func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
+// mapFilesetEntries maps all unmapped pages belonging to subs (and top-level __TEXT when
+// includeTopText is true) into the kext EL0 address space, and applies LC_DYLD_CHAINED_FIXUPS
+// strictly on newly mapped pages so already-patched BRK hooks and live globals are untouched.
+func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText bool, subs ...*macho.File) error {
 	type topSeg struct {
 		addr, memsz, off, filesz uint64
 		prot                     uint32
@@ -733,16 +752,21 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 		for orig := start; orig < end; orig += pageSize {
 			el0 := k.toEL0(orig)
 			vpn := el0 / pageSize
+			if _, already := k.mapped[vpn]; already {
+				continue
+			}
 			need[vpn] |= prot
 		}
 	}
 
 	// Top-level Mach-O header (__TEXT).
-	if s := top.Segment("__TEXT"); s != nil {
-		addRange(s.Addr, s.Memsz, 3)
+	if includeTopText {
+		if s := top.Segment("__TEXT"); s != nil {
+			addRange(s.Addr, s.Memsz, 3)
+		}
 	}
-	// All segments of com.apple.kernel and com.apple.iokit.IOSurface.
-	for _, sub := range []*macho.File{kern, iosurf} {
+	// All segments of the requested fileset entries.
+	for _, sub := range subs {
 		for _, s := range sub.Segments() {
 			if s.Memsz == 0 || s.Name == "__LINKEDIT" || s.Name == "__LINKINFO" || s.Name == "__PAGEZERO" {
 				continue
@@ -753,6 +777,9 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 			}
 			addRange(s.Addr, s.Memsz, prot)
 		}
+	}
+	if len(need) == 0 {
+		return nil
 	}
 
 	// Map contiguous page runs and populate from kc.
@@ -799,7 +826,7 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 		i = j
 	}
 
-	// Apply LC_DYLD_CHAINED_FIXUPS on every mapped page: rebase into EL0 and strip PAC.
+	// Apply LC_DYLD_CHAINED_FIXUPS on every newly mapped page: rebase into EL0 and strip PAC.
 	cf, err := top.DyldChainedFixups()
 	if err != nil {
 		return fmt.Errorf("parse chained fixups: %w", err)
@@ -848,7 +875,7 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 				origVA, ok := fileOffToOrigVA(off)
 				if ok {
 					el0 := k.toEL0(origVA)
-					if _, mapped := k.mapped[el0/pageSize]; mapped {
+					if _, newly := need[el0/pageSize]; newly {
 						le.PutUint64(word[:], kextImageBase+target)
 						k.uc.memWrite(el0, word[:])
 					}
@@ -870,8 +897,8 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 			if !ok {
 				continue
 			}
-			if _, mapped := k.mapped[k.toEL0(origPage)/pageSize]; !mapped {
-				continue // page belongs to an unmapped kext
+			if _, newly := need[k.toEL0(origPage)/pageSize]; !newly {
+				continue // page already mapped or belongs to an unmapped kext
 			}
 			if pageStart&fixupchains.DYLD_CHAINED_PTR_START_MULTI != 0 {
 				overflowIdx := int(pageStart &^ fixupchains.DYLD_CHAINED_PTR_START_MULTI)
@@ -900,9 +927,8 @@ func (k *kextHost) mapFileset(kc []byte, top, kern, iosurf *macho.File) error {
 	return nil
 }
 
-// loadSymbols indexes all defined symbols from com.apple.kernel and com.apple.iokit.IOSurface
-// in EL0 coordinates.
-func (k *kextHost) loadSymbols(kern, iosurf *macho.File) {
+// loadSymbols indexes all defined symbols from the given fileset entries in EL0 coordinates.
+func (k *kextHost) loadSymbols(subs ...*macho.File) {
 	addSym := func(name string, origVA uint64) {
 		if origVA == 0 || name == "" {
 			return
@@ -916,7 +942,7 @@ func (k *kextHost) loadSymbols(kern, iosurf *macho.File) {
 			k.symSorted = append(k.symSorted, el0)
 		}
 	}
-	for _, sub := range []*macho.File{kern, iosurf} {
+	for _, sub := range subs {
 		if sub.Symtab == nil {
 			continue
 		}
@@ -1198,6 +1224,8 @@ func (k *kextHost) close() {
 	k.taskRefs = nil
 	k.procToBSD = nil
 	k.bsdToProc = nil
+	k.kc = nil
+	k.kcFile = nil
 }
 
 // ---- Heap allocator for kext memory ----

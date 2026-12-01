@@ -349,6 +349,7 @@ type Process struct {
 	nextPort uint32
 
 	exited      bool
+	inKextRPC   bool  // blocked inside a synchronous kext->userland Mach RPC; do not re-enter p.uc
 	early       bool  // it exited while the guest the run is for was still running
 	taskName    *port // its task as those who may only name it have it (see machTaskNameForPid)
 	taskInspect *port // and as those who may look at it have it (see tasktoken.go)
