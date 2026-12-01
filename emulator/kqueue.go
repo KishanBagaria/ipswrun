@@ -27,25 +27,26 @@ const (
 
 // userKqueue is a kqueue with a descriptor.
 type userKqueue struct {
-	notes []*knote
-	size  uint64 // of the events it was first asked with: it is asked with no other
+	notes   []*knote
+	size    uint64 // of the events it was first asked with: it is asked with no other
+	changes uint64 // monotonic count of mutations/triggers on this kqueue (for nested EV_CLEAR watches)
 }
 
 // knote is one thing a kqueue watches.
 type knote struct {
-	event    kevent // as it was asked for, which is how it is returned
-	flags    uint32 // of a user's event, or what to watch a process for
-	disabled bool
-	active   bool          // a user's event that was made to happen
-	deadline time.Time     // of a timer: when it is next due,
-	period   time.Duration // how far apart, and
-	once     bool          // whether it is due only once, which it then was
-	seen     uint64        // of a pipe watched for what is new: how much had happened to it when last told
-	fresh    bool          // and that it was just watched, or watched again: what is ready then is told, as measured
-	never    bool          // nothing here says when it happens (see sysKevent)
-	signals  int64         // of a signal watch: how many times the signal was sent since it was last told
-	version  uint32        // of a watched process: which of its programs it was when last looked at
-	vnode    *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
+	event      kevent // as it was asked for, which is how it is returned
+	flags      uint32 // of a user's event, or what to watch a process for
+	disabled   bool
+	active     bool          // a user's event that was made to happen
+	deadline   time.Time     // of a timer: when it is next due,
+	period     time.Duration // how far apart, and
+	once       bool          // whether it is due only once, which it then was
+	seen       uint64        // of a pipe watched for what is new: how much had happened to it when last told
+	fresh      bool          // and that it was just watched, or watched again: what is ready then is told, as measured
+	never      bool          // nothing here says when it happens (see sysKevent)
+	signals    int64         // of a signal watch: how many times the signal was sent since it was last told
+	procEvents uint32        // pending EVFILT_PROC NOTE_FORK / NOTE_EXEC bits
+	vnode      *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
 }
 
 func sysKqueue(p *Process, a []uint64) int64 {
@@ -212,6 +213,7 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			return errno
 		}
 		q.notes = append(q.notes, n)
+		q.changes++
 		return 0
 	}
 	// A note that is there: it keeps the flags it was added with, and is told the rest.
@@ -235,11 +237,13 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		}
 		if c.fflags&noteTrigger != 0 {
 			n.active = true
+			q.changes++
 		}
 	case filterTimer:
 		if c.flags&evAdd != 0 { // set again, from now
 			n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
 			p.armNote(n)
+			q.changes++
 		}
 	case filterRead, filterWrite:
 		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
@@ -249,6 +253,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		if c.flags&evAdd != 0 {
 			n.event.fflags = c.fflags
 			n.fresh = true
+		}
+	case filterProc:
+		if c.flags&evAdd != 0 {
+			n.flags = c.fflags
+			n.never = c.fflags == 0 || c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0
 		}
 	case filterVnode:
 		p.touchVnode(n.vnode, c)
@@ -289,6 +298,15 @@ func (p *Process) newNote(n *knote) int64 {
 		if f == nil {
 			return -eBADF
 		}
+		// Watching a kqueue fd: EVFILT_WRITE returns EINVAL, EVFILT_READ reports pending ready
+		// event count on the inner kqueue (as measured on macOS 27.2.1).
+		if f.kq != nil {
+			if c.filter == filterWrite {
+				return -eINVAL
+			}
+			n.fresh = true
+			break
+		}
 		// /dev/tty, /dev/null and directories are nothing a kqueue watches for reading or writing, as measured.
 		if f.kind == ttyFD && f.own || f.kind == stdioFD && f.input() == inputNothing || f.kind == hostFD && f.path == "/dev/null" || f.isDirectory() {
 			return -eINVAL
@@ -308,8 +326,7 @@ func (p *Process) newNote(n *knote) int64 {
 		if p.m.process(uint32(c.ident)) == nil {
 			return -eSRCH
 		}
-		n.never = c.fflags&^(noteExit|noteExitStatus|noteExec) != 0 || c.fflags&noteExit == 0
-		n.version = p.m.process(uint32(c.ident)).version
+		n.never = c.fflags == 0 || c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0
 	case filterVnode:
 		w, errno := p.watchVnode(c)
 		if errno != 0 {
@@ -444,7 +461,25 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			}
 		case filterRead, filterWrite:
 			f := p.fds[n.event.ident]
-			if f == nil || !f.watchable() { // closed since: what watched it went with it
+			if f == nil {
+				gone = true
+				break
+			}
+			if f.kq != nil {
+				count, _ := p.userKqueueReadyCount(f.kq, now)
+				told := f.kq.changes + uint64(count)
+				fresh := n.fresh || n.seen != told
+				n.fresh, n.seen = false, told
+				if count == 0 {
+					continue
+				}
+				if edge && !fresh {
+					continue
+				}
+				event.data = count
+				break
+			}
+			if !f.watchable() { // closed since: what watched it went with it
 				gone = true
 				break
 			}
@@ -528,22 +563,22 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			}
 		case filterProc:
 			ended := p.m.ended(uint32(n.event.ident))
-			if ended == nil {
-				// It goes on: has it become another program since this was last asked?
-				now := p.m.process(uint32(n.event.ident))
-				if now == nil || n.flags&noteExec == 0 || now.version == n.version {
-					continue
+			if ended != nil && n.flags&noteExit != 0 {
+				event.flags |= evEOF | evOneshot | evClear
+				event.fflags = n.procEvents | noteExit
+				n.procEvents = 0
+				if n.flags&noteExitStatus != 0 {
+					event.fflags |= noteExitStatus
+					event.data = int64(ended.status())
 				}
-				n.version = now.version
-				event.flags |= evClear
-				event.fflags = noteExec
 				break
 			}
-			event.flags |= evEOF | evOneshot | evClear
-			if event.fflags = noteExit; n.flags&noteExitStatus != 0 {
-				event.fflags |= noteExitStatus
-				event.data = int64(ended.status())
+			if n.procEvents == 0 {
+				continue
 			}
+			event.flags |= evClear
+			event.fflags = n.procEvents
+			n.procEvents = 0
 		}
 		if gone || event.flags&evOneshot != 0 {
 			q.notes = slices.DeleteFunc(q.notes, func(other *knote) bool { return other == n })
@@ -569,10 +604,24 @@ func (m *Machine) ended(pid uint32) *Process {
 	return nil
 }
 
-// serveKevents gives the threads that wait in kevent the events their kqueues now have, and
-// reports when the next timer of a kqueue that is waited on is due.
+// serveKevents gives the threads that wait in kevent (or poll on a kqueue fd) the events their
+// kqueues now have, and reports when the next timer of a waited-on kqueue is due.
 func (p *Process) serveKevents() (next time.Time) {
+	now := p.m.clock.now()
 	for _, t := range p.threads {
+		if t.state == waiting && t.kind == waitSelect && t.polling != nil && t.polling.hasKQ {
+			if n, _ := p.pollAll(t.polling, false); n > 0 {
+				t.polling = nil
+				t.answer = &result{x0: uint64(n)}
+				t.wake()
+				continue
+			}
+			for _, uq := range t.polling.kqs {
+				_, due := p.userKqueueReadyCount(uq, now)
+				next = earlier(next, due)
+			}
+			continue
+		}
 		w := t.kevent
 		if t.state != waiting || t.kind != waitKevent || w == nil {
 			continue
@@ -584,11 +633,8 @@ func (p *Process) serveKevents() (next time.Time) {
 			t.wake()
 			continue
 		}
-		for _, n := range w.q.notes {
-			if n.event.filter == filterTimer && !n.disabled && !n.once {
-				next = earlier(next, n.deadline)
-			}
-		}
+		_, due := p.userKqueueReadyCount(w.q, now)
+		next = earlier(next, due)
 	}
 	return next
 }

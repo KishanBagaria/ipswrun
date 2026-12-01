@@ -906,6 +906,14 @@ func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least
 		return 0, true, pipeBuf, true
 	case filter == filterWrite && f.writes():
 		return int64(f.pipe.size - len(f.pipe.data)), false, pipeBuf, true
+	case f.pipe != nil && filter == filterWrite && !f.writes():
+		// EVFILT_WRITE on the read end of a pipe: never ready while writers exist, EV_EOF data=0
+		// once writers close, as measured on macOS 27.2.1.
+		return 0, f.pipe.writers == 0, 1, true
+	case f.pipe != nil && filter == filterRead && !f.reads():
+		// EVFILT_READ on the write end of a pipe: never ready while readers exist, EV_EOF data=0
+		// once readers close, as measured on macOS 27.2.1.
+		return 0, f.pipe.readers == 0, 1, true
 	}
 	return 0, false, 0, false
 }
@@ -958,6 +966,19 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 		return pollInvalid, true
 	case f.noFile() && events&0x1E00 != 0: // four bits poll has no name for: as measured
 		return pollInvalid, true
+	case f.kq != nil:
+		// As measured on macOS 27.2.1: poll on a kqueue fd with any write event (POLLOUT/POLLWRBAND)
+		// immediately reports POLLNVAL (EVFILT_WRITE -> EINVAL); read events report ready when the
+		// kqueue has pending events and wait otherwise.
+		if events&pollWriting != 0 {
+			return pollInvalid, true
+		}
+		if events&pollReading != 0 {
+			if count, _ := p.userKqueueReadyCount(f.kq, p.m.clock.now()); count > 0 {
+				return events & pollReading, true
+			}
+		}
+		return 0, true
 	case f.fse != nil: // readable once a change is queued, as measured
 		if f.fseReady() {
 			return events & pollIn, true
@@ -1015,7 +1036,9 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 // polling is a poll that waits: for which descriptors, and where to answer.
 type polling struct {
 	fds, count uint64
-	stdinFD    int // host fd >= 0 if waiting on readable host stdin, else -1
+	stdinFD    int           // host fd >= 0 if waiting on readable host stdin, else -1
+	hasKQ      bool          // at least one polled descriptor is a user kqueue
+	kqs        []*userKqueue // user kqueues being polled (for waking on inner timer deadlines)
 }
 
 // pollAll answers a poll's descriptors, and returns how many have something to say; false if
@@ -1023,6 +1046,8 @@ type polling struct {
 func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 	known = true
 	w.stdinFD = -1
+	w.hasKQ = false
+	w.kqs = w.kqs[:0]
 	out := p.read(w.fds, w.count*8)
 	for i := uint64(0); i < w.count; i++ {
 		fdNum := int32(le.Uint32(out[8*i:]))
@@ -1033,6 +1058,10 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 			}
 			if fdNum >= 0 && events&pollReading != 0 && f.isWaitableHostStdin() {
 				w.stdinFD = f.host
+			}
+			if fdNum >= 0 && f.kq != nil {
+				w.hasKQ = true
+				w.kqs = append(w.kqs, f.kq)
 			}
 		}
 		answer, ok := p.polled(fdNum, events)

@@ -292,6 +292,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 		return nil, -eNOEXEC
 	}
 	child.inheritRegistered(p)
+	p.m.forkWatched(p.pid)
 	p.note("  started %s as pid %d", abs, child.pid)
 	return child, 0
 }
@@ -943,13 +944,14 @@ func sysGetpgid(p *Process, a []uint64) int64 {
 
 const (
 	noteExit       = 0x80000000 // of a process filter: it ended, and
-	noteExitStatus = 0x04000000 // how, as wait4 says it
+	noteFork       = 0x40000000 // it forked a child
 	noteExec       = 0x20000000 // it became another program
+	noteExitStatus = 0x04000000 // how it ended, as wait4 says it
 )
 
-// changeProc takes a change to a kqueue's interest in a process ending. A process that has
-// ended, or that there never was, cannot be watched: the change is refused with ESRCH, as a
-// Mac's kernel refuses it even of a child that has not been waited for.
+// changeProc takes a change to a kqueue's interest in a process. A process that has ended, or that
+// there never was, cannot be watched: the change is refused with ESRCH, as a Mac's kernel refuses
+// it even of a child that has not been waited for.
 func (p *Process) changeProc(q *kqueue, c kevent) {
 	key := watchKey{c.ident, c.udata}
 	switch {
@@ -960,10 +962,8 @@ func (p *Process) changeProc(q *kqueue, c kevent) {
 		refused := c
 		refused.flags, refused.data = c.flags|evError, eSRCH // as it was asked, with the error
 		q.errors = append(q.errors, refused)
-	case c.fflags&^(noteExit|noteExitStatus|noteExec) != 0 || c.fflags&noteExit == 0:
-		// Its end, with or without the program it becomes before that; not that alone, which
-		// was not measured of a process that then ends.
-		p.unimplemented(fmt.Sprintf("a kqueue watching a process for more than its end and the program it becomes (%#x)", c.fflags), nil)
+	case c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0:
+		p.unimplemented(fmt.Sprintf("a kqueue watching a process for unmeasured notes (%#x)", c.fflags), nil)
 	default:
 		q.procs[key] = c
 	}
@@ -987,9 +987,38 @@ func (m *Machine) watched(pid uint32, tell func(q *kqueue, key watchKey, w keven
 	}
 }
 
-// exitWatched tells every kqueue that watches a process that it has ended.
+// notifyUserProc records a proc note bit (noteFork or noteExec) on any user kqueue knote watching
+// pid for that note, and wakes waiting kevent/poll threads.
+func (m *Machine) notifyUserProc(pid uint32, bit uint32) {
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		changed := false
+		for _, f := range p.fds {
+			if f.kq == nil {
+				continue
+			}
+			for _, n := range f.kq.notes {
+				if n.event.filter == filterProc && uint32(n.event.ident) == pid && n.flags&bit != 0 {
+					n.procEvents |= bit
+					f.kq.changes++
+					changed = true
+				}
+			}
+		}
+		if changed {
+			p.serveKevents()
+		}
+	}
+}
+
+// exitWatched tells every kqueue that watches a process for NOTE_EXIT that it has ended.
 func (m *Machine) exitWatched(ended *Process) {
 	m.watched(ended.pid, func(q *kqueue, key watchKey, w kevent) {
+		if w.fflags&noteExit == 0 {
+			return
+		}
 		event := w
 		event.flags = w.flags&^evEnable | evEOF | evOneshot | evClear
 		event.fflags, event.data = noteExit, 0
@@ -1000,6 +1029,24 @@ func (m *Machine) exitWatched(ended *Process) {
 		q.ready = append(q.ready, event)
 		delete(q.procs, key)
 	})
+	for _, p := range m.procs {
+		if !p.exited {
+			p.serveKevents()
+		}
+	}
+}
+
+// forkWatched tells every kqueue watching pid for NOTE_FORK that it forked a child.
+func (m *Machine) forkWatched(pid uint32) {
+	m.watched(pid, func(q *kqueue, key watchKey, w kevent) {
+		if w.fflags&noteFork != 0 {
+			event := w
+			event.flags = w.flags&^evEnable | evClear
+			event.fflags, event.data = noteFork, 0
+			q.ready = append(q.ready, event)
+		}
+	})
+	m.notifyUserProc(pid, noteFork)
 }
 
 // execWatched tells every kqueue that watches a process for the program it becomes that it has
@@ -1013,6 +1060,7 @@ func (m *Machine) execWatched(pid uint32) {
 			q.ready = append(q.ready, event)
 		}
 	})
+	m.notifyUserProc(pid, noteExec)
 }
 
 // sysVfork is vfork() (syscall 66), called by libsystem_kernel on macOS 11-12 and iOS 14-15
@@ -1177,6 +1225,7 @@ func (p *Process) fork() *Process {
 	}
 	child.inherits()
 	child.inheritRegistered(p)
+	p.m.forkWatched(p.pid)
 	p.note("  forked, as pid %d", child.pid)
 	return child
 }

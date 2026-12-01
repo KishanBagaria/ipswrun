@@ -455,5 +455,161 @@ func TestFSGapsMkfifoatRenameLinkFsync(t *testing.T) {
 		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p1, uint64(rsubFD), p2, 0x20}); r != 0 {
 			t.Errorf("renameatx(RB final esc sym) = %d, want 0", r)
 		}
+		// RENAME_SECLUDE where from and to alias the same entry via a symlink must not delete the destination.
+		_ = os.Symlink("rsub", filepath.Join(home, "rsub_link"))
+		_ = os.WriteFile(filepath.Join(home, "rsub", "alias"), []byte("keepme"), 0o644)
+		_ = os.Link(filepath.Join(home, "rsub", "alias"), filepath.Join(home, "rsub", "alias_hard"))
+		p.write(p1, str("rsub_link/alias"))
+		p.write(p2, str("rsub/alias"))
+		if r := sysRenameatx(p, []uint64{uint64(homeFD), p1, uint64(homeFD), p2, 1}); r != 0 {
+			t.Errorf("renameatx(SECLUDE symlink-aliased self) = %d, want 0", r)
+		} else if got, err := os.ReadFile(filepath.Join(home, "rsub", "alias")); err != nil || string(got) != "keepme" {
+			t.Errorf("SECLUDE symlink-aliased dest after rename = %q, %v; want keepme", got, err)
+		}
+	})
+}
+
+func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. EVFILT_PROC: NOTE_FORK alone, standalone NOTE_EXEC (exec & exit-without-exec), and combo.
+		kqFD := sysKqueue(p, nil)
+		defer p.closeFD(uint64(kqFD))
+		kq := p.fds[uint64(kqFD)].kq
+
+		child := &Process{m: p.m, pid: 5001, parent: p}
+		p.m.procs = append(p.m.procs, child)
+
+		// Standalone NOTE_EXEC
+		if err := p.changeNote(kq, kevent{ident: 5001, filter: filterProc, flags: evAdd, fflags: noteExec}); err != 0 {
+			t.Errorf("add standalone NOTE_EXEC = %d, want 0", err)
+		}
+		if evs := p.pollNotes(kq, 4); len(evs) != 0 {
+			t.Errorf("standalone NOTE_EXEC before exec = %+v, want empty", evs)
+		}
+		p.m.execWatched(5001)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].fflags != noteExec {
+			t.Errorf("standalone NOTE_EXEC after exec = %+v, want NOTE_EXEC", evs)
+		}
+		// Child exits: standalone NOTE_EXEC does NOT fire and stays registered (EV_DELETE returns 0).
+		child.exited = true
+		p.m.exitWatched(child)
+		if evs := p.pollNotes(kq, 4); len(evs) != 0 {
+			t.Errorf("standalone NOTE_EXEC after exit = %+v, want empty", evs)
+		}
+		if err := p.changeNote(kq, kevent{ident: 5001, filter: filterProc, flags: evDelete}); err != 0 {
+			t.Errorf("standalone NOTE_EXEC EV_DELETE after exit = %d, want 0", err)
+		}
+
+		// NOTE_FORK + NOTE_EXEC + NOTE_EXIT + NOTE_EXITSTATUS
+		child2 := &Process{m: p.m, pid: 5002, parent: p, exitCode: 7}
+		p.m.procs = append(p.m.procs, child2)
+		if err := p.changeNote(kq, kevent{ident: 5002, filter: filterProc, flags: evAdd, fflags: noteFork | noteExec | noteExit | noteExitStatus}); err != 0 {
+			t.Errorf("add combo EVFILT_PROC = %d, want 0", err)
+		}
+		p.m.forkWatched(5002)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].fflags != noteFork {
+			t.Errorf("combo after fork = %+v, want NOTE_FORK", evs)
+		}
+		p.m.execWatched(5002)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].fflags != noteExec {
+			t.Errorf("combo after exec = %+v, want NOTE_EXEC", evs)
+		}
+		child2.exited = true
+		p.m.exitWatched(child2)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].fflags != noteExit|noteExitStatus || evs[0].flags&evEOF == 0 || evs[0].data != int64(7<<8) {
+			t.Errorf("combo after exit = %+v, want NOTE_EXIT|NOTE_EXITSTATUS with status 7<<8", evs)
+		}
+
+		// 2. EVFILT_READ / EVFILT_WRITE on opposite ends of a pipe.
+		pr := sysPipe(p, nil)
+		if pr < 0 {
+			t.Errorf("pipe = %d", pr)
+			return
+		}
+		pRead, pWrite := uint64(pr), p.x(1)
+		if err := p.changeNote(kq, kevent{ident: pRead, filter: filterWrite, flags: evAdd}); err != 0 {
+			t.Errorf("EVFILT_WRITE on pipe read end = %d, want 0", err)
+		}
+		if err := p.changeNote(kq, kevent{ident: pWrite, filter: filterRead, flags: evAdd}); err != 0 {
+			t.Errorf("EVFILT_READ on pipe write end = %d, want 0", err)
+		}
+		// While both ends are open (even with buffered data), neither wrong-end watch fires.
+		p.fds[pWrite].pipe.data = append(p.fds[pWrite].pipe.data, "abc"...)
+		if evs := p.pollNotes(kq, 4); len(evs) != 0 {
+			t.Errorf("wrong-end pipe watches while open = %+v, want empty", evs)
+		}
+		// Closing write end fires EV_EOF data=0 on EVFILT_WRITE of read end.
+		p.closeFD(pWrite)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].ident != pRead || evs[0].filter != filterWrite || evs[0].flags&evEOF == 0 || evs[0].data != 0 {
+			t.Errorf("EVFILT_WRITE on read end after write close = %+v, want EV_EOF data=0", evs)
+		}
+		p.closeFD(pRead)
+
+		// Reverse: closing read end fires EV_EOF data=0 on EVFILT_READ of write end.
+		pr2 := sysPipe(p, nil)
+		pRead2, pWrite2 := uint64(pr2), p.x(1)
+		if err := p.changeNote(kq, kevent{ident: pWrite2, filter: filterRead, flags: evAdd}); err != 0 {
+			t.Errorf("EVFILT_READ on pipe write end = %d, want 0", err)
+		}
+		p.closeFD(pRead2)
+		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].ident != pWrite2 || evs[0].filter != filterRead || evs[0].flags&evEOF == 0 || evs[0].data != 0 {
+			t.Errorf("EVFILT_READ on write end after read close = %+v, want EV_EOF data=0", evs)
+		}
+		p.closeFD(pWrite2)
+
+		// 3. Nested kqueue (EVFILT_READ / EVFILT_WRITE on a kqueue fd) & cycle safety.
+		innerFD := sysKqueue(p, nil)
+		outerFD := sysKqueue(p, nil)
+		defer p.closeFD(uint64(innerFD))
+		defer p.closeFD(uint64(outerFD))
+		innerKQ := p.fds[uint64(innerFD)].kq
+		outerKQ := p.fds[uint64(outerFD)].kq
+
+		if err := p.changeNote(outerKQ, kevent{ident: uint64(innerFD), filter: filterWrite, flags: evAdd}); err != -eINVAL {
+			t.Errorf("EVFILT_WRITE on kqueue fd = %d, want -EINVAL", err)
+		}
+		if err := p.changeNote(outerKQ, kevent{ident: uint64(innerFD), filter: filterRead, flags: evAdd}); err != 0 {
+			t.Errorf("EVFILT_READ on kqueue fd = %d, want 0", err)
+		}
+		if evs := p.pollNotes(outerKQ, 4); len(evs) != 0 {
+			t.Errorf("outer kq while inner empty = %+v, want empty", evs)
+		}
+		// Trigger 2 events in inner kq -> outer reports data == 2.
+		p.changeNote(innerKQ, kevent{ident: 1, filter: filterUser, flags: evAdd | evClear, fflags: noteTrigger})
+		p.changeNote(innerKQ, kevent{ident: 2, filter: filterUser, flags: evAdd | evClear, fflags: noteTrigger})
+		if evs := p.pollNotes(outerKQ, 4); len(evs) != 1 || evs[0].ident != uint64(innerFD) || evs[0].data != 2 {
+			t.Errorf("outer kq with 2 pending in inner = %+v, want data=2", evs)
+		}
+		// Drain inner kq -> outer is empty again.
+		p.pollNotes(innerKQ, 4)
+		if evs := p.pollNotes(outerKQ, 4); len(evs) != 0 {
+			t.Errorf("outer kq after inner drained = %+v, want empty", evs)
+		}
+		// Self-watch cycle must not recurse infinitely.
+		p.changeNote(innerKQ, kevent{ident: uint64(innerFD), filter: filterRead, flags: evAdd})
+		if count, _ := p.userKqueueReadyCount(innerKQ, p.m.clock.now()); count != 0 {
+			t.Errorf("self-watched empty kq ready count = %d, want 0", count)
+		}
+
+		// 4. poll() on a kqueue fd (empty wait, POLLOUT -> POLLNVAL, woken by event trigger).
+		const pfdAddr uint64 = dataAddr + 0x200
+		// POLLOUT on kq -> POLLNVAL immediately.
+		p.write(pfdAddr, append(le32(uint32(innerFD)), byte(pollOut), 0, 0, 0))
+		if r := sysPoll(p, []uint64{pfdAddr, 1, 100}); r != 1 || le.Uint16(p.read(pfdAddr+6, 2)) != pollInvalid {
+			t.Errorf("poll(kq, POLLOUT) = r:%d revents:%#x, want 1 POLLNVAL", r, le.Uint16(p.read(pfdAddr+6, 2)))
+		}
+		// POLLIN | POLLRDNORM on empty kq with timeout 100ms -> blocks cleanly (no unimplemented stop).
+		p.write(pfdAddr, append(le32(uint32(innerFD)), byte(pollIn|pollRdNorm), 0, 0, 0))
+		if r := sysPoll(p, []uint64{pfdAddr, 1, 100}); r != 0 || p.current.state != waiting || p.current.polling == nil || !p.current.polling.hasKQ {
+			t.Errorf("poll(empty kq, 100ms) = r:%d state:%v polling:%+v", r, p.current.state, p.current.polling)
+			return
+		}
+		// Trigger user event in innerKQ + serveKevents -> wakes polling thread with POLLIN|POLLRDNORM!
+		p.changeNote(innerKQ, kevent{ident: 1, filter: filterUser, flags: 0, fflags: noteTrigger})
+		p.serveKevents()
+		if p.current.state != runnable || p.current.answer == nil || p.current.answer.x0 != 1 || le.Uint16(p.read(pfdAddr+6, 2)) != pollIn|pollRdNorm {
+			t.Errorf("poll(kq) after trigger: state=%v answer=%+v revents=%#x", p.current.state, p.current.answer, le.Uint16(p.read(pfdAddr+6, 2)))
+		}
 	})
 }

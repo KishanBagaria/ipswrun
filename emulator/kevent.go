@@ -632,6 +632,18 @@ func (p *Process) changeKQ(q *kqueue, c kevent) bool {
 // userKqueueReadyCount non-destructively counts pending ready events on a user kqueue
 // (matching XNU filt_kqprocess returning kq->kq_count) and returns the earliest timer deadline.
 func (p *Process) userKqueueReadyCount(uq *userKqueue, now time.Time) (count int64, next time.Time) {
+	return p.userKqueueReadyCountVisited(uq, now, nil)
+}
+
+func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, visited map[*userKqueue]bool) (count int64, next time.Time) {
+	if visited[uq] {
+		return 0, time.Time{}
+	}
+	if visited == nil {
+		visited = map[*userKqueue]bool{uq: true}
+	} else {
+		visited[uq] = true
+	}
 	for _, n := range uq.notes {
 		if n.disabled || n.never {
 			continue
@@ -653,7 +665,25 @@ func (p *Process) userKqueueReadyCount(uq *userKqueue, now time.Time) (count int
 			}
 		case filterRead, filterWrite:
 			f := p.fds[n.event.ident]
-			if f == nil || !f.watchable() {
+			if f == nil {
+				continue
+			}
+			if f.kq != nil {
+				if n.event.filter != filterRead {
+					continue
+				}
+				innerCount, innerDue := p.userKqueueReadyCountVisited(f.kq, now, visited)
+				next = earlier(next, innerDue)
+				if innerCount == 0 {
+					continue
+				}
+				if edge && !n.fresh && n.seen == f.kq.changes+uint64(innerCount) {
+					continue
+				}
+				count++
+				continue
+			}
+			if !f.watchable() {
 				continue
 			}
 			data, ended, least, _ := f.filtered(n.event.filter, n.event)
@@ -682,9 +712,9 @@ func (p *Process) userKqueueReadyCount(uq *userKqueue, now time.Time) (count int
 			}
 			count++
 		case filterProc:
-			if p.m.ended(uint32(n.event.ident)) != nil {
+			if p.m.ended(uint32(n.event.ident)) != nil && n.flags&noteExit != 0 {
 				count++
-			} else if proc := p.m.process(uint32(n.event.ident)); proc != nil && n.flags&noteExec != 0 && proc.version != n.version {
+			} else if n.procEvents != 0 {
 				count++
 			}
 		}
