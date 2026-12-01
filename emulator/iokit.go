@@ -150,9 +150,18 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 // in the kernel's binary serialization, and the one key understood in it is the class.
 func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	d, ok := ioDictionary(description)
-	class, _ := d["IOProviderClass"].(string)
 	p.note("  IOKit search for %v", d)
-	if !ok || class == "" || len(d) != 1 {
+	if !ok {
+		return nil
+	}
+	if isIOSurfaceMatch(d) {
+		if k := m.ensureKext(p); k != nil && k.iosurfaceRoot != 0 {
+			return []ioFound{kextService{k: k, class: "IOSurfaceRoot"}}
+		}
+		return nil
+	}
+	class, _ := d["IOProviderClass"].(string)
+	if class == "" || len(d) != 1 {
 		return nil
 	}
 	var found []ioFound
@@ -272,6 +281,31 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 	case 2816: // io_service_close
 		o.released()
 		return migCode(0), true
+	case 2864: // io_connect_map_memory_into_task
+		if o.closed {
+			return migCode(ioReturnBadArgument), true
+		}
+		at, ok := descriptors(body, func(int, byte) {})
+		r := ioReader{data: body, at: at + 8}
+		memType := r.u32()
+		_ = r.u64() // address (in)
+		_ = r.u64() // size (in)
+		flags := r.u32()
+		if !ok || r.failed {
+			return migCode(migBadArguments), true
+		}
+		mapper, ok := o.client.(interface {
+			MapMemory(p *Process, memType uint32, options uint32) (addr, size uint64, code uint32)
+		})
+		if !ok {
+			return migCode(ioReturnUnsupported), true
+		}
+		addr, size, code := mapper.MapMemory(p, memType, flags)
+		p.note("  IOKit map memory type %d flags %#x: %#x (%#x+%#x)", memType, flags, code, addr, size)
+		if code != 0 {
+			return migCode(code), true
+		}
+		return migData(le64(addr, size)), true
 	case 2865: // io_connect_method
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
@@ -317,6 +351,45 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		out := append(le32(uint32(len(inband))), xpcPadded(slices.Clone(inband))...)
 		out = append(append(out, le32(uint32(len(result.Scalars)))...), le64(result.Scalars...)...)
 		return migData(append(out, le64(left)...)), true
+	case 2872: // io_connect_method_var_output
+		if o.closed {
+			return migCode(ioReturnBadArgument), true
+		}
+		r := ioReader{data: body, at: 32}
+		call := Call{Selector: r.u32()}
+		for range min(r.u32(), ioScalarMax) {
+			call.Scalars = append(call.Scalars, r.u64())
+		}
+		call.Input = r.bytes(int(r.u32()))
+		inputAt, inputSize := r.u64(), r.u64()
+		inbandRoom, scalarRoom := r.u32(), r.u32()
+		if r.failed || inbandRoom > ioInbandMax || scalarRoom > ioScalarMax || inputSize > 1<<26 {
+			return migCode(migBadArguments), true
+		}
+		if inputAt != 0 {
+			call.Input = p.read(inputAt, inputSize)
+		}
+		call.MaxScalars, call.MaxOutput = int(scalarRoom), int(inbandRoom)
+		var result Result
+		var varOut []byte
+		if varCaller, ok := o.client.(interface {
+			CallVarOutput(call Call) (Result, []byte)
+		}); ok {
+			result, varOut = varCaller.CallVarOutput(call)
+		} else {
+			result = o.client.Call(call)
+		}
+		p.note("  IOKit var-output method %d (%d numbers, %d bytes in): %#x, %d numbers, %d inband, %d var out", call.Selector, len(call.Scalars), len(call.Input), result.Code, len(result.Scalars), len(result.Output), len(varOut))
+		if result.Code != 0 {
+			return migCode(result.Code), true
+		}
+		if len(result.Scalars) > call.MaxScalars || len(result.Output) > call.MaxOutput {
+			stopf("the driver's method %d gave back %d numbers and %d bytes, where there was room for %d and %d", call.Selector, len(result.Scalars), len(result.Output), call.MaxScalars, call.MaxOutput)
+		}
+		out := append(le32(uint32(len(result.Output))), xpcPadded(slices.Clone(result.Output))...)
+		out = append(append(out, le32(uint32(len(result.Scalars)))...), le64(result.Scalars...)...)
+		out = append(out, le32(uint32(len(varOut)))...)
+		return migMemory(varOut, out), true
 	}
 	return migReply{}, false
 }

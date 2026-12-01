@@ -271,6 +271,9 @@ type Config struct {
 	// DeviceTree reads the device's flattened device tree, which is what the I/O Registry holds;
 	// with none, the registry is not there to ask. It is read when a guest first asks.
 	DeviceTree func() ([]byte, error)
+	// KernelCache returns the release's unpacked kernelcache (MH_FILESET on macOS 11+ / iOS 16+)
+	// for lazy real-kext execution. Nil when no kernelcache is attached.
+	KernelCache func() ([]byte, error)
 	// KernelReading is what read makes of the release's kernel and the extensions it starts
 	// with, unpacked, which is where the sandbox profiles the kernel has by name are. It may be
 	// kept between runs under the name, which says what the reading is and how it is made. It

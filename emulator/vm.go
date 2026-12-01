@@ -158,8 +158,9 @@ var vm struct {
 	slots     *memslotAllocator
 	shared    map[uintptr]*vmSharedChunk
 
-	loaded     *vmEngine
-	kernelRoot uint64
+	loaded        *vmEngine
+	deadlineArmed bool
+	kernelRoot    uint64
 	data       []byte // 4 KiB EL1 SIMD staging page
 	hostPage   uint64
 
@@ -941,15 +942,28 @@ func (e *vmEngine) runOnThread(begin, until, timeoutMicros uint64) error {
 		}
 	}
 
+	prevDeadline := vm.deadlineArmed
 	if timeoutMicros != 0 {
 		vm.be.setDeadline(timeoutMicros)
-		defer vm.be.setDeadline(0)
+		vm.deadlineArmed = true
+		defer func() {
+			vm.be.setDeadline(0)
+			vm.deadlineArmed = false
+		}()
+	} else if prevDeadline {
+		vm.be.setDeadline(0)
+		vm.deadlineArmed = false
+		defer func() {
+			vm.be.setDeadline(vmQuantumMicros)
+			vm.deadlineArmed = true
+		}()
 	}
 
 	for {
 		if until != 0 && e.st.pc == until {
 			return nil
 		}
+		e.load()
 		e.enter()
 		needFlush, needICache := e.flush, e.icache
 		e.flush, e.icache = false, false

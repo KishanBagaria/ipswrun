@@ -280,6 +280,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 		p.m.discard(child)
 		return nil, -eNOEXEC
 	}
+	child.inheritRegistered(p)
 	p.note("  started %s as pid %d", abs, child.pid)
 	return child, 0
 }
@@ -699,6 +700,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		p.releaseForExec(next)
 	}
 	next.policy.role = p.policy.role // the kind of program it said it was goes with it, and not the tiers
+	next.inheritRegistered(p)
 	for _, q := range m.procs {
 		if q.parent == p {
 			q.parent = next

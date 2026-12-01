@@ -1409,6 +1409,8 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return 0
 	case "Quarantine 182":
 		return p.quarantineResponsibilityGet3(a)
+	case "Quarantine 180":
+		return p.quarantineResponsibilityGet(a)
 	case "Quarantine 87": // _qtn_proc_apply_to_self: always applies to calling process (measured on macOS 27.2.1; raw identifier capped at 256 bytes)
 		if a[2] == 0 {
 			return -eFAULT
@@ -1499,6 +1501,72 @@ func (p *Process) readCBytes(addr uint64, maxLen int) []byte {
 		out = append(out, b...)
 	}
 	return out
+}
+
+// quarantineResponsibilityGet is Quarantine 180 (__qtn_syscall_responsibility_get, used by
+// responsibility_get_pid_responsible_for_pid / responsibility_get_responsible_for_pid):
+// a 40-byte (5 uint64) struct {pid, outPidAddr, outPidVerAddr, inoutPathLenAddr, outPathBuf}
+// (measured on macOS 27.2.1). Writes uint64 responsible pid and pidversion; if inoutPathLenAddr
+// is non-null and *inoutPathLenAddr > 0, copies the NUL-terminated responsible executable path
+// (returning ENAMETOOLONG if the buffer is too small, EFAULT if outPathBuf is null).
+func (p *Process) quarantineResponsibilityGet(a []uint64) int64 {
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 40)
+	pid64 := le.Uint64(w[0:8])
+	outPid, outVer := le.Uint64(w[8:16]), le.Uint64(w[16:24])
+	inoutPathLen, outPathBuf := le.Uint64(w[24:32]), le.Uint64(w[32:40])
+	if pid64>>32 != 0 {
+		return -eSRCH
+	}
+	pid := uint32(pid64)
+	if pid == 0 || pid == launchdPID {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("Quarantine 180 of kernel/launchd as root", a)
+		return -eNOSYS
+	}
+	target := p.m.process(pid)
+	if target == nil {
+		return -eSRCH
+	}
+	if p.uid != 0 && target.uid != p.uid {
+		return -ePERM
+	}
+	r := target.responsible
+	if r.pid == 0 {
+		r = responsibleToken{uid: target.uid, gid: target.gid, pid: target.pid, version: target.version}
+	}
+	if outPid == 0 {
+		return -eFAULT
+	}
+	p.write(outPid, le64(uint64(r.pid)))
+	if outVer == 0 {
+		return -eFAULT
+	}
+	p.write(outVer, le64(uint64(r.version)))
+	if inoutPathLen != 0 {
+		capLen := p.u64(inoutPathLen)
+		if capLen > 0 {
+			if outPathBuf == 0 {
+				return -eFAULT
+			}
+			respPath := target.path
+			if rp := p.m.process(r.pid); rp != nil && rp.path != "" {
+				respPath = rp.path
+			}
+			raw := append([]byte(respPath), 0)
+			if uint64(len(raw)) > capLen {
+				p.write(outPathBuf, raw[:capLen])
+				return -eNAMETOOLONG
+			}
+			p.write(outPathBuf, raw)
+			p.write(inoutPathLen, le64(uint64(len(raw))))
+		}
+	}
+	return 0
 }
 
 // quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by
