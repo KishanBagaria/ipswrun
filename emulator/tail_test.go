@@ -820,18 +820,27 @@ func TestLsofProcInfo(t *testing.T) {
 		if x0, carry, _ := p.trap(procInfo, 2, launchdPID, pidRegionPathInfo2, 0, buf, 1272); !carry || x0 != ePERM {
 			t.Errorf("flavor 22 launchd = carry:%v x0:%d, want EPERM", carry, x0)
 		}
-		// Add a real fileRegion backed by a temp file in home and verify flavor 22 finds it and ends with EINVAL.
+		// Add a real hostFD mmap at non-zero file offset and verify flavor 22 reports pri_offset (r.into) and ends with EINVAL.
 		fPath := filepath.Join(p.m.cfg.Home, "mapped.bin")
 		gPath := GuestHome + "/mapped.bin"
-		os.WriteFile(fPath, []byte("0123456789abcdef"), 0o644)
-		p.regions = append(p.regions, &region{start: 0x300000000, end: 0x300004000, kind: fileRegion, name: "mmap:" + gPath})
-		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, 0x300000000, buf, 1272); carry || x0 != 1272 {
+		os.WriteFile(fPath, make([]byte, 2*pageSize), 0o644)
+		mh, err := syscall.Open(fPath, syscall.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mFD := p.newFD(&fd{kind: hostFD, host: mh, path: gPath})
+		mapAddr, carry, _ := p.trap(number(t, "mmap"), 0, pageSize, 1, 2, mFD, pageSize)
+		if carry || mapAddr == 0 {
+			t.Fatalf("mmap(hostFD, off=pageSize): carry=%v addr=%#x", carry, mapAddr)
+		}
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, mapAddr, buf, 1272); carry || x0 != 1272 {
 			t.Fatalf("flavor 22 mapped file = carry:%v x0:%d, want 1272", carry, x0)
 		}
 		rpi := p.read(buf, 1272)
-		if le.Uint64(rpi[80:]) != 0x300000000 || le.Uint64(rpi[88:]) != 0x4000 || !bytes.HasPrefix(rpi[96+152:], []byte(gPath+"\x00")) {
-			t.Errorf("flavor 22 returned addr=%#x size=%#x path=%q", le.Uint64(rpi[80:]), le.Uint64(rpi[88:]), rpi[96+152:96+192])
+		if le.Uint32(rpi[8:]) != inheritCopy || le.Uint64(rpi[16:]) != pageSize || le.Uint64(rpi[80:]) != mapAddr || le.Uint64(rpi[88:]) != pageSize || !bytes.HasPrefix(rpi[96+152:], []byte(gPath+"\x00")) {
+			t.Errorf("flavor 22 returned inh=%d off=%#x addr=%#x size=%#x path=%q", le.Uint32(rpi[8:]), le.Uint64(rpi[16:]), le.Uint64(rpi[80:]), le.Uint64(rpi[88:]), rpi[96+152:96+192])
 		}
+		sysClose(p, []uint64{mFD})
 		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidRegionPathInfo2, 0x7fffff000000, buf, 1272); !carry || x0 != eINVAL {
 			t.Errorf("flavor 22 past end = carry:%v x0:%d, want EINVAL", carry, x0)
 		}
@@ -852,8 +861,89 @@ func TestLsofProcInfo(t *testing.T) {
 		if le.Uint32(vfi[0:]) != 0x10003 || le.Uint32(vfi[4:]) != 3 || le.Uint64(vfi[8:]) != 5 || le.Uint32(vfi[16:]) != listedFile {
 			t.Errorf("call 3 flavor 2 pfi: openflags=%#x status=%#x off=%d type=%d", le.Uint32(vfi[0:]), le.Uint32(vfi[4:]), le.Uint64(vfi[8:]), le.Uint32(vfi[16:]))
 		}
-		if le.Uint32(vfi[24+136:]) != 1 || !bytes.HasPrefix(vfi[24+152:], []byte(gPath+"\x00")) {
-			t.Errorf("call 3 flavor 2 vnode: type=%d path=%q", le.Uint32(vfi[24+136:]), vfi[24+152:24+192])
+		if le.Uint32(vfi[24+136:]) != 1 || le.Uint32(vfi[24+116:]) != 0 || !bytes.HasPrefix(vfi[24+152:], []byte(gPath+"\x00")) {
+			t.Errorf("call 3 flavor 2 vnode: type=%d rdev=%#x path=%q", le.Uint32(vfi[24+136:]), le.Uint32(vfi[24+116:]), vfi[24+152:24+192])
+		}
+		// Darwin char device vst_rdev mapping (independent of host OS rdev).
+		for _, dev := range []struct {
+			path string
+			rdev uint32
+		}{
+			{"/dev/null", 3<<24 | 2},
+			{"/dev/zero", 3<<24 | 3},
+			{"/dev/random", 17<<24 | 0},
+			{"/dev/urandom", 17<<24 | 1},
+		} {
+			dh, err := syscall.Open(dev.path, syscall.O_RDONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dFD := p.newFD(&fd{kind: hostFD, host: dh, path: dev.path})
+			if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, dFD, buf, 1200); carry || x0 != 1200 {
+				t.Fatalf("call 3 flavor 2 %s = carry:%v x0:%d, want 1200", dev.path, carry, x0)
+			}
+			gotRdev := le.Uint32(p.read(buf+24+116, 4))
+			if gotRdev != dev.rdev {
+				t.Errorf("%s vst_rdev = %#x, want %#x", dev.path, gotRdev, dev.rdev)
+			}
+			sysClose(p, []uint64{dFD})
+		}
+		// stdioFD connected to /dev/null also reports path "/dev/null" and Darwin rdev 3<<24|2.
+		if nh, err := syscall.Open("/dev/null", syscall.O_RDONLY, 0); err == nil {
+			sFD := p.newFD(&fd{kind: stdioFD, host: nh})
+			if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, sFD, buf, 1200); carry || x0 != 1200 {
+				t.Fatalf("call 3 flavor 2 stdio /dev/null = carry:%v x0:%d, want 1200", carry, x0)
+			}
+			svfi := p.read(buf, 1200)
+			if le.Uint32(svfi[24+116:]) != 3<<24|2 || !bytes.HasPrefix(svfi[24+152:], []byte("/dev/null\x00")) {
+				t.Errorf("stdio /dev/null: rdev=%#x path=%q", le.Uint32(svfi[24+116:]), svfi[24+152:24+168])
+			}
+			sysClose(p, []uint64{sFD})
+		}
+
+		// O_RDWR FIFO reports FREAD|FWRITE (3), and with O_NONBLOCK reports 7.
+		qFifo := &pipe{id: 4, size: fifoSize, readers: 1, writers: 1, fifo: true}
+		nFifoRW := p.newFD(&fd{kind: pipeFD, pipe: qFifo, both: true, refs: 1})
+		nFifoRWNB := p.newFD(&fd{kind: pipeFD, pipe: qFifo, both: true, flags: flagNonblock, refs: 1})
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nFifoRW, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 O_RDWR fifo = carry:%v x0:%d, want 184", carry, x0)
+		}
+		if fl := le.Uint32(p.read(buf, 4)); fl != 3 {
+			t.Errorf("O_RDWR fifo fi_openflags = %#x, want 0x3 (FREAD|FWRITE)", fl)
+		}
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nFifoRWNB, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 O_RDWR|O_NONBLOCK fifo = carry:%v x0:%d, want 184", carry, x0)
+		}
+		if fl := le.Uint32(p.read(buf, 4)); fl != 3|flagNonblock {
+			t.Errorf("O_RDWR|O_NONBLOCK fifo fi_openflags = %#x, want %#x", fl, 3|flagNonblock)
+		}
+
+		// Negative int32 buffersize returns ENOMEM across proc_pidinfo and proc_pidfdinfo without writing guest memory.
+		negSize := uint64(0xffffffff) // int32(-1)
+		p.write(buf, le64(0xdeadbeefcafebabe))
+		for _, tc := range []struct {
+			name   string
+			call   uint64
+			flavor uint64
+			arg    uint64
+		}{
+			{"platform", 2, pidPlatformInfo, 0},
+			{"vnodepath", 2, pidVnodePathInfo, 0},
+			{"fileports", 2, pidListFileports, 0},
+			{"regionpath2", 2, pidRegionPathInfo2, 0},
+			{"taskall", 2, pidTaskAllInfo, 0},
+			{"task", 2, pidTaskInfo, 0},
+			{"listfds", 2, pidListFDs, 0},
+			{"regionpath", 2, pidRegionPath, 0},
+			{"fdvnode", 3, 2, nFile},
+			{"fdpipe", 3, 6, nFifoRW},
+		} {
+			if x0, carry, _ := p.trap(procInfo, tc.call, uint64(p.pid), tc.flavor, tc.arg, buf, negSize); !carry || x0 != eNOMEM {
+				t.Errorf("negative buffersize %s = carry:%v x0:%d, want ENOMEM", tc.name, carry, x0)
+			}
+		}
+		if got := le.Uint64(p.read(buf, 8)); got != 0xdeadbeefcafebabe {
+			t.Errorf("negative buffersize overwrote guest buffer: got %#x", got)
 		}
 
 		// Pipe fds for flavor 6, with consecutive pipe IDs (2 and 3) to verify distinct handles.
@@ -961,21 +1051,45 @@ func TestLaunchdRoutines101And906(t *testing.T) {
 		}
 		p.plist = nil
 
-		// Routine 906 (service-stats monitor unregister): unentitled -> 144, entitled missing key -> 22, entitled unknown id -> 2.
+		// Routine 906 (service-stats monitor unregister): unentitled -> 144, XML <false/> -> 144,
+		// DER false -> 144, valid XML <true/> or DER true -> missing key 22 / unknown id 2.
+		const statsEnt = "com.apple.private.xpc.launchd.service-stats"
 		req906 := (&xpcDictionary{}).set("monitor_id", "com.apple.hangtracerd")
 		rep, ok = send(routineServiceStatsUnreg, req906)
 		if !ok || rep.uint("error") != 144 {
 			t.Fatalf("routine 906 unentitled: ok=%v rep=%v, want error 144", ok, rep)
 		}
-		p.entitlements = "<key>com.apple.private.xpc.launchd.service-stats</key><true/>"
+		p.entitlements = "<plist><dict><key>" + statsEnt + "</key><false/></dict></plist>"
+		rep, ok = send(routineServiceStatsUnreg, req906)
+		if !ok || rep.uint("error") != 144 {
+			t.Fatalf("routine 906 XML false: ok=%v rep=%v, want error 144", ok, rep)
+		}
+		p.entitlements = "<plist><dict><key>" + statsEnt + "</key><true/></dict></plist>"
 		rep, ok = send(routineServiceStatsUnreg, &xpcDictionary{})
 		if !ok || rep.uint("error") != eINVAL {
-			t.Fatalf("routine 906 missing monitor_id: ok=%v rep=%v, want error 22", ok, rep)
+			t.Fatalf("routine 906 XML true missing monitor_id: ok=%v rep=%v, want error 22", ok, rep)
 		}
 		rep, ok = send(routineServiceStatsUnreg, req906)
 		if !ok || rep.uint("error") != eNOENT {
-			t.Fatalf("routine 906 entitled: ok=%v rep=%v, want error 2", ok, rep)
+			t.Fatalf("routine 906 XML true: ok=%v rep=%v, want error 2", ok, rep)
 		}
+		// DER-only entitlements (common on iOS): false -> 144, true -> EINVAL/ENOENT.
+		p.entitlements = ""
+		p.entitlementsDER = derCE(derMap(derPair(statsEnt, derBool(false))))
+		rep, ok = send(routineServiceStatsUnreg, req906)
+		if !ok || rep.uint("error") != 144 {
+			t.Fatalf("routine 906 DER false: ok=%v rep=%v, want error 144", ok, rep)
+		}
+		p.entitlementsDER = derCE(derMap(derPair(statsEnt, derBool(true))))
+		rep, ok = send(routineServiceStatsUnreg, &xpcDictionary{})
+		if !ok || rep.uint("error") != eINVAL {
+			t.Fatalf("routine 906 DER true missing monitor_id: ok=%v rep=%v, want error 22", ok, rep)
+		}
+		rep, ok = send(routineServiceStatsUnreg, req906)
+		if !ok || rep.uint("error") != eNOENT {
+			t.Fatalf("routine 906 DER true: ok=%v rep=%v, want error 2", ok, rep)
+		}
+		p.entitlementsDER = nil
 	})
 }
 

@@ -289,19 +289,20 @@ func (p *Process) listFDs(about *Process, buf, size uint64, a []uint64) int64 {
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
+	bufsize := int32(size)
 	switch {
-	case buf == 0 && size == 0:
+	case buf == 0 && bufsize == 0:
 		if about.fdRoom == fdRoomUnknown {
 			p.unimplemented("how large the table of descriptors is, of a process that began with one above the first 25", a)
 			return -eNOSYS
 		}
 		return int64(about.fdRoom+20) * 8
-	case size < 8:
+	case bufsize < 8:
 		return -eNOMEM
 	}
 	var out []byte
 	for _, n := range slices.Sorted(maps.Keys(about.fds)) {
-		if uint64(len(out))+8 > size {
+		if int32(len(out))+8 > bufsize {
 			break
 		}
 		out = append(out, le32(uint32(n), about.fds[n].listed())...)
@@ -361,6 +362,9 @@ func fileInfoOpenFlags(f *fd) uint32 {
 	switch {
 	case f.kind == pipeFD:
 		raw = f.flags
+		if f.both {
+			raw |= 2
+		}
 	case f.kind == socketFD:
 		raw = 2 | f.flags
 	default:
@@ -401,7 +405,7 @@ func (about *Process) fillFileInfo(n uint64, f *fd, fdType int32) []byte {
 // vnodePathInfo answers PROC_PIDVNODEPATHINFO (flavor 9, 2352 bytes): cwd and root vnode_info_path.
 func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
 	const length = 2352
-	if size < length {
+	if int32(size) < length {
 		return -eNOMEM
 	}
 	if p.uid != 0 && about.uid != p.uid {
@@ -421,7 +425,7 @@ func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
 // listFileports answers PROC_PIDLISTFILEPORTS (flavor 14): fileport_makeport is unimplemented,
 // so processes hold zero fileports; checks permissions and minimum buffer size as measured on macOS 27.2.1.
 func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
-	if buf != 0 && size < 8 {
+	if buf != 0 && int32(size) < 8 {
 		return -eNOMEM
 	}
 	if p.uid != 0 && about.uid != p.uid {
@@ -452,7 +456,7 @@ func (about *Process) regionFilePath(r *region) string {
 // fill_procregioninfo_onlymappedvnodes does, measured on macOS 27.2.1).
 func (p *Process) regionPathInfo2(about *Process, addr, buf, size uint64) int64 {
 	const length = 1272
-	if size < length {
+	if int32(size) < length {
 		return -eNOMEM
 	}
 	if p.uid != 0 && about.uid != p.uid {
@@ -480,12 +484,8 @@ func (p *Process) regionPathInfo2(about *Process, addr, buf, size uint64) int64 
 			maxProt &^= 4
 		}
 		le.PutUint32(out[4:], maxProt)
-		inh := uint32(1) // VM_INHERIT_COPY
-		if r.inherits != 0 {
-			inh = uint32(r.inherits - 1)
-		}
-		le.PutUint32(out[8:], inh)
-		le.PutUint64(out[16:], r.off)
+		le.PutUint32(out[8:], r.inheritance())
+		le.PutUint64(out[16:], r.into)
 		le.PutUint32(out[24:], r.behavior)
 		le.PutUint64(out[80:], r.start)
 		le.PutUint64(out[88:], r.end-r.start)
@@ -497,6 +497,23 @@ func (p *Process) regionPathInfo2(about *Process, addr, buf, size uint64) int64 
 	return -eINVAL
 }
 
+// darwinCharRdev returns the Darwin st_rdev (major<<24|minor) for known host-backed character
+// devices as measured on macOS 27.2.1 (/dev/null and /dev/zero use static major 3; /dev/random
+// and /dev/urandom use major 17 on macOS 27.2.1, distinct from /dev/fsevents major 14).
+func darwinCharRdev(path string) uint32 {
+	switch path {
+	case "/dev/null":
+		return 3<<24 | 2
+	case "/dev/zero":
+		return 3<<24 | 3
+	case "/dev/random":
+		return 17<<24 | 0
+	case "/dev/urandom":
+		return 17<<24 | 1
+	}
+	return 0
+}
+
 // pidFDInfo answers PROC_INFO_CALL_PIDFDINFO (call 3): flavors 2 (PROC_PIDFDVNODEPATHINFO)
 // and 6 (PROC_PIDFDPIPEINFO), as in XNU proc_pidfdinfo and measured on macOS 27.2.1.
 func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size uint64, a []uint64) int64 {
@@ -506,7 +523,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 		vnodePathSize   = 1200
 		pipeInfoSize    = 184
 	)
-	var need uint64
+	var need int32
 	switch flavor {
 	case fdVnodePathInfo:
 		need = vnodePathSize
@@ -518,7 +535,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 	default:
 		return -eINVAL
 	}
-	if size < need {
+	if int32(size) < need {
 		return -eNOMEM
 	}
 	if pid == 0 {
@@ -572,14 +589,11 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 				return errno
 			}
 			sb = statBuf(info, about.m.user)
-			if f.kind == hostFD || f.kind == stdioFD {
-				var st syscall.Stat_t
-				if syscall.Fstat(f.host, &st) == nil {
-					le.PutUint32(sb[24:], uint32(st.Rdev))
-				}
-			}
 			if f.kind == stdioFD && path == "" && f.input() == inputNothing {
 				path = "/dev/null"
+			}
+			if rdev := darwinCharRdev(path); rdev != 0 {
+				le.PutUint32(sb[24:], rdev)
 			}
 		}
 		out := make([]byte, vnodePathSize)

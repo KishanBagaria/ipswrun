@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
@@ -284,7 +283,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// (144 if absent, measured on macOS 27.2.1); with the entitlement, missing monitor_id
 		// is EINVAL (22) and an unregistered monitor_id is ENOENT (2) (from /sbin/launchd;
 		// routine 905 registration is not implemented, so no monitor is registered).
-		if !strings.Contains(p.entitlements, "com.apple.private.xpc.launchd.service-stats") {
+		if !p.hasBoolEntitlement("com.apple.private.xpc.launchd.service-stats") {
 			reply.set("error", int64(144))
 		} else if _, ok := request.values["monitor_id"].(string); !ok {
 			reply.set("error", int64(eINVAL))
