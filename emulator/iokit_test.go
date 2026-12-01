@@ -472,3 +472,136 @@ func TestKextServiceIDsAndRetainCounts(t *testing.T) {
 		}
 	})
 }
+
+func TestIOKitSetProperties(t *testing.T) {
+	p := newProcess(t)
+	root := &ioEntry{name: "Root", root: true, id: 0x100000100}
+	dev := &ioEntry{name: "device-tree", parent: root, id: 0x100000101}
+	chosen := &ioEntry{name: "chosen", parent: dev, id: 0x100000102}
+	options := &ioEntry{name: "options", parent: dev, id: 0x100000103}
+	root.children = []*ioEntry{dev}
+	dev.children = []*ioEntry{chosen, options}
+
+	makeReq := func(bufAddr uint64, oolSize, cnt uint32, descKind byte) []byte {
+		body := make([]byte, 56)
+		le.PutUint32(body[0:], bitsComplex)
+		le.PutUint32(body[4:], uint32(len(body)))
+		le.PutUint32(body[20:], 2828)
+		le.PutUint32(body[24:], 1) // 1 descriptor
+		le.PutUint64(body[28:], bufAddr)
+		body[28+11] = descKind
+		le.PutUint32(body[28+12:], oolSize)
+		le.PutUint32(body[52:], cnt)
+		return body
+	}
+	replyCode := func(rep migReply) uint32 {
+		if len(rep.body) < 12 {
+			t.Fatalf("short reply body: % x", rep.body)
+		}
+		return le.Uint32(rep.body[8:])
+	}
+
+	onMain(func() {
+		buf := uint64(dataAddr)
+		send := func(obj kernelObject, payload []byte) (retCode, result uint32) {
+			if len(payload) > 0 {
+				p.write(buf, payload)
+			}
+			rep, ok := obj.request(p, 2828, makeReq(buf, uint32(len(payload)), uint32(len(payload)), 1))
+			if !ok {
+				t.Fatalf("2828 on %T was unhandled", obj)
+			}
+			rc := replyCode(rep)
+			if rc != 0 {
+				return rc, 0
+			}
+			if len(rep.body) < 16 {
+				t.Fatalf("2828 reply missing result word: % x", rep.body)
+			}
+			return 0, le.Uint32(rep.body[12:])
+		}
+
+		// Wire validation: mismatched count -> MIG_BAD_ARGUMENTS; oversized -> kIOReturnMessageTooLarge.
+		if rep, ok := chosen.request(p, 2828, makeReq(buf, 10, 20, 1)); !ok || replyCode(rep) != migBadArguments {
+			t.Fatalf("mismatched cnt: ok=%v code=%#x, want migBadArguments", ok, replyCode(rep))
+		}
+		if rep, ok := chosen.request(p, 2828, makeReq(buf, 10, 10, 0)); !ok || replyCode(rep) != migBadArguments {
+			t.Fatalf("wrong desc kind: ok=%v code=%#x, want migBadArguments", ok, replyCode(rep))
+		}
+		over := uint32(ioInbandMax*1024 + 1)
+		if rep, ok := chosen.request(p, 2828, makeReq(buf, over, over, 1)); !ok || replyCode(rep) != ioReturnMessageTooLarge {
+			t.Fatalf("oversized cnt: ok=%v code=%#x, want ioReturnMessageTooLarge", ok, replyCode(rep))
+		}
+
+		// Non-IORegistryEntry ports (IOUserIterator, ioConnection) return kIOReturnBadArgument.
+		iter := newIOIterator(p.m, nil)
+		validBin := serializeIODict([]ioProp{{"foo", "bar"}})
+		p.write(buf, validBin)
+		if rep, ok := iter.request(p, 2828, makeReq(buf, uint32(len(validBin)), uint32(len(validBin)), 1)); !ok || replyCode(rep) != ioReturnBadArgument {
+			t.Fatalf("iterator 2828: ok=%v code=%#x, want ioReturnBadArgument", ok, replyCode(rep))
+		}
+		conn := &ioConnection{}
+		if rep, ok := conn.request(p, 2828, makeReq(buf, uint32(len(validBin)), uint32(len(validBin)), 1)); !ok || replyCode(rep) != ioReturnBadArgument {
+			t.Fatalf("connection 2828: ok=%v code=%#x, want ioReturnBadArgument", ok, replyCode(rep))
+		}
+
+		// Root, device, and unmatched DT entries return kIOReturnUnsupported for valid XML/binary,
+		// and kIOReturnBadArgument for invalid/empty payloads.
+		for _, entry := range []*ioEntry{root, dev, chosen} {
+			if rc, res := send(entry, validBin); rc != 0 || res != ioReturnUnsupported {
+				t.Errorf("%s binary: rc=%#x res=%#x, want 0/%#x", entry.name, rc, res, ioReturnUnsupported)
+			}
+			if rc, res := send(entry, []byte("<dict><key>foo</key><string>bar</string></dict>\x00")); rc != 0 || res != ioReturnUnsupported {
+				t.Errorf("%s xml: rc=%#x res=%#x, want 0/%#x", entry.name, rc, res, ioReturnUnsupported)
+			}
+			if rc, res := send(entry, []byte("not xml")); rc != 0 || res != ioReturnBadArgument {
+				t.Errorf("%s bad xml: rc=%#x res=%#x, want 0/%#x", entry.name, rc, res, ioReturnBadArgument)
+			}
+			if rc, res := send(entry, nil); rc != 0 || res != ioReturnBadArgument {
+				t.Errorf("%s empty: rc=%#x res=%#x, want 0/%#x", entry.name, rc, res, ioReturnBadArgument)
+			}
+		}
+
+		// IODeviceTree:/options (IODTNVRAM) unprivileged semantics (measured natively on macOS 27.2.1).
+		if rc, res := send(options, serializeIODict(nil)); rc != 0 || res != 0 {
+			t.Errorf("options empty dict: rc=%#x res=%#x, want 0/0", rc, res)
+		}
+		if rc, res := send(options, append(le32(ioSerializeMagic), serializeIOVal("str", true)...)); rc != 0 || res != ioReturnBadArgument {
+			t.Errorf("options non-dict: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnBadArgument)
+		}
+		if rc, res := send(options, validBin); rc != 0 || res != ioReturnNotPrivileged {
+			t.Errorf("options unpriv write: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnNotPrivileged)
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-SYNCNOW-PROPERTY", "k"}})); rc != 0 || res != 0 {
+			t.Errorf("options sync string: rc=%#x res=%#x, want 0/0", rc, res)
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-SYNCNOW-PROPERTY", uint64(1)}})); rc != 0 || res != ioReturnError {
+			t.Errorf("options sync non-string: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnError)
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-DELETE-PROPERTY", "foo"}})); rc != 0 || res != 0 {
+			t.Errorf("options unpriv delete: rc=%#x res=%#x, want 0/0", rc, res)
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-DELETE-PROPERTY-WRET", "foo"}})); rc != 0 || res != ioReturnNotPrivileged {
+			t.Errorf("options unpriv delete-wret: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnNotPrivileged)
+		}
+
+		// Entitled/root write, readback, and delete on IODeviceTree:/options.
+		p.entitlements = `<plist><dict><key>com.apple.private.iokit.nvram-write-access</key><true/></dict></plist>`
+		if rc, res := send(options, serializeIODict([]ioProp{{"user_language_enum", []byte("9")}})); rc != 0 || res != 0 {
+			t.Fatalf("options entitled write: rc=%#x res=%#x, want 0/0", rc, res)
+		}
+		raw, found := property(options.properties, "user_language_enum")
+		if !found || string(raw) != "9" {
+			t.Fatalf("options readback = (%q, %v), want (\"9\", true)", raw, found)
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-DELETE-PROPERTY-WRET", "user_language_enum"}})); rc != 0 || res != 0 {
+			t.Fatalf("options entitled delete-wret: rc=%#x res=%#x, want 0/0", rc, res)
+		}
+		if _, found := property(options.properties, "user_language_enum"); found {
+			t.Fatal("user_language_enum still present after delete")
+		}
+		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-DELETE-PROPERTY-WRET", "user_language_enum"}})); rc != 0 || res != ioReturnNotFound {
+			t.Fatalf("options entitled delete-wret absent: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnNotFound)
+		}
+	})
+}

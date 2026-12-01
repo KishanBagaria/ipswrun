@@ -3014,6 +3014,15 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(s.class), true
+	case 2828: // io_registry_entry_set_properties
+		data, ok, code := p.readSetProperties(body)
+		if !ok {
+			return migCode(code), true
+		}
+		if _, _, parsed := ioUnserialize(data); !parsed {
+			return migData(le32(ioReturnBadArgument)), true
+		}
+		return migData(le32(ioReturnUnsupported)), true
 	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot and com_apple_driver_FairPlayIOKit)
 		plane := r.name()
 		if r.failed {

@@ -774,6 +774,23 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 			return migCode(ioReturnBadArgument), true
 		}
 		return migString(path), true
+	case 2828: // io_registry_entry_set_properties
+		data, ok, code := p.readSetProperties(body)
+		if !ok {
+			return migCode(code), true
+		}
+		val, isDict, parsed := ioUnserialize(data)
+		p.note("  I/O Registry set properties on %s: parsed=%t isDict=%t val=%v", e.name, parsed, isDict, val)
+		if !parsed {
+			return migData(le32(ioReturnBadArgument)), true
+		}
+		if e.parent != nil && e.parent.isDevice() && e.name == "options" {
+			return p.setNVRAMProperties(e, val, isDict), true
+		}
+		// Root (IORegistryEntry::setProperties), IOPlatformExpertDevice::setProperties, and
+		// unmatched device-tree IOService nodes return kIOReturnUnsupported (XNU IORegistryEntry.cpp:584,
+		// IOPlatformExpert.cpp:2122).
+		return migData(le32(ioReturnUnsupported)), true
 	case 2830: // io_object_get_retain_count
 		return migData(le32(e.retainCount())), true
 	case 2843: // io_registry_entry_get_name_in_plane
@@ -902,6 +919,103 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		return p.migSerialized(out, buf, room), true
 	}
 	return migReply{}, false
+}
+
+// setNVRAMProperties implements IODTNVRAM::setProperties on IODeviceTree:/options
+// (XNU IONVRAM.cpp, verified natively on macOS 27.2.1).
+func (p *Process) setNVRAMProperties(e *ioEntry, val any, isDict bool) migReply {
+	if !isDict {
+		return migData(le32(ioReturnBadArgument))
+	}
+	dict := val.(map[string]any)
+	if len(dict) == 0 {
+		return migData(le32(0))
+	}
+	keys := make([]string, 0, len(dict))
+	for k := range dict {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	ents := p.targetEntitlements()
+	hasEnt := func(name string) bool {
+		if ents == nil {
+			return false
+		}
+		v, ok := ents.get(name)
+		if !ok {
+			return false
+		}
+		if b, isBool := v.(bool); isBool {
+			return b
+		}
+		return true
+	}
+	privileged := p.uid == 0 || hasEnt("com.apple.private.iokit.nvram-write-access")
+	removeProp := func(name string) uint32 {
+		if !privileged {
+			return ioReturnNotPrivileged
+		}
+		for i, prop := range e.properties {
+			if prop.name == name {
+				e.properties = slices.Delete(e.properties, i, i+1)
+				return 0
+			}
+		}
+		return ioReturnNotFound
+	}
+	setProp := func(name string, raw []byte) {
+		for i := range e.properties {
+			if e.properties[i].name == name {
+				e.properties[i].value = raw
+				return
+			}
+		}
+		e.properties = append(e.properties, ioProperty{name: name, value: raw})
+	}
+	for _, k := range keys {
+		v := dict[k]
+		switch k {
+		case "IONVRAM-SYNCNOW-PROPERTY", "IONVRAM-FORCESYNCNOW-PROPERTY":
+			if _, ok := v.(string); !ok {
+				return migData(le32(ioReturnError))
+			}
+		case "IONVRAM-DELETE-PROPERTY":
+			target, ok := v.(string)
+			if !ok {
+				return migData(le32(ioReturnError))
+			}
+			_ = removeProp(target) // XNU IONVRAM.cpp:1912 ignores removeRet unless WRET
+		case "IONVRAM-DELETE-PROPERTY-WRET":
+			target, ok := v.(string)
+			if !ok {
+				return migData(le32(ioReturnError))
+			}
+			if ret := removeProp(target); ret != 0 {
+				return migData(le32(ret))
+			}
+		default:
+			if !privileged {
+				return migData(le32(ioReturnNotPrivileged))
+			}
+			var raw []byte
+			switch x := v.(type) {
+			case []byte:
+				raw = append([]byte(nil), x...)
+			case string:
+				raw = []byte(x)
+			default:
+				return migData(le32(ioReturnBadArgument))
+			}
+			if (p.cache == nil || !p.cache.Platform.Embedded()) && len(raw) == 0 {
+				if ret := removeProp(k); ret != 0 {
+					return migData(le32(ret))
+				}
+				continue
+			}
+			setProp(k, raw)
+		}
+	}
+	return migData(le32(0))
 }
 
 // rootProperty returns a boot-time property of the I/O Registry root (IOStartIOKit.cpp,

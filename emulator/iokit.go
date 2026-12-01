@@ -1,8 +1,13 @@
 package emulator
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // IOKit is how a process reaches a driver in the kernel: it asks the kernel for the services
@@ -59,12 +64,14 @@ type Result struct {
 
 // IOReturn values, and MIG's for a request it cannot read.
 const (
-	ioReturnNoResources = 0xE00002BE
-	ioReturnIPCError    = 0xE00002BF
-	ioReturnNotFound    = 0xE00002F0
-	ioReturnBadArgument = 0xE00002C2
-	ioReturnUnsupported = 0xE00002C7
-	migBadArguments     = 0xFFFFFED0 // -304
+	ioReturnError           = 0xE00002BC
+	ioReturnNoResources     = 0xE00002BE
+	ioReturnIPCError        = 0xE00002BF
+	ioReturnBadArgument     = 0xE00002C2
+	ioReturnMessageTooLarge = 0xE00002C5
+	ioReturnUnsupported     = 0xE00002C7
+	ioReturnNotFound        = 0xE00002F0
+	migBadArguments         = 0xFFFFFED0 // -304
 
 	// kIOServiceRegisteredState | Matched | FirstPublish | FirstMatch (measured on macOS 27.2.1).
 	ioServiceStateReady = 0x1e
@@ -298,6 +305,11 @@ func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
 		return migCode(ioReturnBadArgument), true
 	case 2810, 2856, 2871: // io_registry_entry_get_name, io_service_get_state, io_registry_entry_get_registry_entry_id
 		return migCode(ioReturnBadArgument), true
+	case 2828: // io_registry_entry_set_properties: iterator is not an IORegistryEntry
+		if !validSetPropertiesMsg(body) {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnBadArgument), true
 	}
 	return migReply{}, false
 }
@@ -313,6 +325,11 @@ func ioConnectionMeta(id uint32, body []byte) (migReply, bool) {
 	case 2801, 2813, 2814, 2826, 2829, 2843, 2854:
 		_ = r.name()
 		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		return migCode(ioReturnBadArgument), true
+	case 2828: // io_registry_entry_set_properties: io_connect_t is not an IKOT_IOKIT_OBJECT
+		if !validSetPropertiesMsg(body) {
 			return migCode(migBadArguments), true
 		}
 		return migCode(ioReturnBadArgument), true
@@ -361,6 +378,15 @@ func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
 		return migName(o.driver.Class()), true
+	case 2828: // io_registry_entry_set_properties: default IORegistryEntry::setProperties returns kIOReturnUnsupported
+		data, ok, code := p.readSetProperties(body)
+		if !ok {
+			return migCode(code), true
+		}
+		if _, _, parsed := ioUnserialize(data); !parsed {
+			return migData(le32(ioReturnBadArgument)), true
+		}
+		return migData(le32(ioReturnUnsupported)), true
 	case 2830: // io_object_get_retain_count
 		refs := 3 // IOService plane link (1) + Mach port (1) + in-flight MIG lookup (1)
 		if o.index >= 0 && o.index < len(p.m.ioDriverIterRefs) {
@@ -638,11 +664,278 @@ const (
 	ioSerializeMagic = 0x000000D3
 	ioLast           = 0x80000000
 	ioDictionaryType = 0x01
+	ioArrayType      = 0x02
+	ioSetType        = 0x03
 	ioNumberType     = 0x04
 	ioSymbolType     = 0x08
 	ioStringType     = 0x09
 	ioBooleanType    = 0x0B
+	ioRefType        = 0x0C
 )
+
+// validSetPropertiesMsg checks the MIG wire shape of io_registry_entry_set_properties (2828):
+// complex message with 1 OOL descriptor followed by 8-byte NDR and propertiesCnt == ool.size.
+func validSetPropertiesMsg(body []byte) bool {
+	if len(body) < 56 || le.Uint32(body[0:])&bitsComplex == 0 || le.Uint32(body[24:]) != 1 {
+		return false
+	}
+	if body[28+11] != 1 { // MACH_MSG_OOL_DESCRIPTOR
+		return false
+	}
+	return le.Uint32(body[28+12:]) == le.Uint32(body[52:])
+}
+
+// readSetProperties decodes the OOL properties payload of io_registry_entry_set_properties (2828).
+// Returns (data, true, 0) on success, or (nil, false, code) for MIG/size errors.
+func (p *Process) readSetProperties(body []byte) ([]byte, bool, uint32) {
+	if !validSetPropertiesMsg(body) {
+		return nil, false, migBadArguments
+	}
+	oolAddr := le.Uint64(body[28:])
+	dealloc := body[28+8]
+	cnt := le.Uint32(body[52:])
+	if cnt > ioInbandMax*1024 { // sizeof(io_struct_inband_t) * 1024 in XNU IOUserClient.cpp
+		return nil, false, ioReturnMessageTooLarge
+	}
+	var data []byte
+	if cnt > 0 {
+		data = p.read(oolAddr, uint64(cnt))
+		if dealloc != 0 {
+			p.unmap(oolAddr&^(pageSize-1), align(oolAddr+uint64(cnt), pageSize))
+		}
+	}
+	return data, true, 0
+}
+
+// ioUnserialize decodes an IOKit OSSerializeBinary or OSUnserializeXML payload (as accepted by
+// XNU's is_io_registry_entry_set_properties -> OSUnserializeXML).
+func ioUnserialize(data []byte) (val any, isDict, ok bool) {
+	if len(data) == 0 {
+		return nil, false, false
+	}
+	if len(data) >= 4 && le.Uint32(data) == ioSerializeMagic {
+		v, parsed := ioUnserializeBinary(data)
+		if !parsed {
+			return nil, false, false
+		}
+		_, isD := v.(map[string]any)
+		return v, isD, true
+	}
+	v, parsed := ioUnserializeXML(data)
+	if !parsed {
+		return nil, false, false
+	}
+	_, isD := v.(map[string]any)
+	return v, isD, true
+}
+
+func ioUnserializeBinary(data []byte) (any, bool) {
+	r := ioReader{data: data}
+	if r.u32() != ioSerializeMagic {
+		return nil, false
+	}
+	var objs []any
+	var readVal func(depth int) (any, bool, bool)
+	readVal = func(depth int) (any, bool, bool) {
+		if depth > 32 {
+			return nil, false, false
+		}
+		word := r.u32()
+		if r.failed {
+			return nil, false, false
+		}
+		last := word&ioLast != 0
+		length := int(word & 0xFFFFFF)
+		switch word >> 24 & 0x7F {
+		case ioDictionaryType:
+			d := map[string]any{}
+			objs = append(objs, d)
+			for range length {
+				k, _, ok1 := readVal(depth + 1)
+				v, _, ok2 := readVal(depth + 1)
+				ks, isStr := k.(string)
+				if !ok1 || !ok2 || !isStr {
+					return nil, false, false
+				}
+				d[ks] = v
+			}
+			return d, last, true
+		case ioArrayType, ioSetType:
+			arr := make([]any, 0, min(length, 256))
+			objs = append(objs, arr)
+			for range length {
+				v, _, ok := readVal(depth + 1)
+				if !ok {
+					return nil, false, false
+				}
+				arr = append(arr, v)
+			}
+			return arr, last, true
+		case ioSymbolType:
+			b := r.bytes(length)
+			if r.failed || length == 0 {
+				return nil, false, false
+			}
+			s := string(b[:length-1])
+			objs = append(objs, s)
+			return s, last, true
+		case ioStringType:
+			b := r.bytes(length)
+			if r.failed {
+				return nil, false, false
+			}
+			s := string(b)
+			objs = append(objs, s)
+			return s, last, true
+		case ioNumberType:
+			n := r.u64()
+			if r.failed {
+				return nil, false, false
+			}
+			objs = append(objs, n)
+			return n, last, true
+		case ioBooleanType:
+			b := length != 0
+			objs = append(objs, b)
+			return b, last, true
+		case ioSerializeData:
+			b := append([]byte(nil), r.bytes(length)...)
+			if r.failed {
+				return nil, false, false
+			}
+			objs = append(objs, b)
+			return b, last, true
+		case ioRefType:
+			if length < 0 || length >= len(objs) {
+				return nil, false, false
+			}
+			return objs[length], last, true
+		}
+		return nil, false, false
+	}
+	v, _, ok := readVal(0)
+	return v, ok
+}
+
+func ioUnserializeXML(data []byte) (any, bool) {
+	if i := bytes.IndexByte(data, 0); i >= 0 {
+		data = data[:i]
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var parseElem func(start xml.StartElement, depth int) (any, bool)
+	parseElem = func(start xml.StartElement, depth int) (any, bool) {
+		if depth > 32 {
+			return nil, false
+		}
+		switch start.Name.Local {
+		case "true":
+			return true, dec.Skip() == nil
+		case "false":
+			return false, dec.Skip() == nil
+		case "string", "key":
+			var s string
+			if err := dec.DecodeElement(&s, &start); err != nil {
+				return nil, false
+			}
+			return s, true
+		case "integer":
+			var s string
+			if err := dec.DecodeElement(&s, &start); err != nil {
+				return nil, false
+			}
+			t := strings.TrimSpace(s)
+			if n, err := strconv.ParseInt(t, 0, 64); err == nil {
+				return uint64(n), true
+			}
+			if u, err := strconv.ParseUint(t, 0, 64); err == nil {
+				return u, true
+			}
+			return nil, false
+		case "data":
+			var s string
+			if err := dec.DecodeElement(&s, &start); err != nil {
+				return nil, false
+			}
+			b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(s), ""))
+			if err != nil {
+				return nil, false
+			}
+			return b, true
+		case "array", "set":
+			var arr []any
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return nil, false
+				}
+				switch t := tok.(type) {
+				case xml.StartElement:
+					v, ok := parseElem(t, depth+1)
+					if !ok {
+						return nil, false
+					}
+					arr = append(arr, v)
+				case xml.EndElement:
+					return arr, true
+				}
+			}
+		case "dict":
+			d := map[string]any{}
+			var curKey string
+			hasKey := false
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return nil, false
+				}
+				switch t := tok.(type) {
+				case xml.StartElement:
+					if t.Name.Local == "key" {
+						if err := dec.DecodeElement(&curKey, &t); err != nil {
+							return nil, false
+						}
+						hasKey = true
+					} else if hasKey {
+						v, ok := parseElem(t, depth+1)
+						if !ok {
+							return nil, false
+						}
+						d[curKey] = v
+						hasKey = false
+					} else {
+						return nil, false
+					}
+				case xml.EndElement:
+					if hasKey {
+						return nil, false
+					}
+					return d, true
+				}
+			}
+		case "plist":
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return nil, false
+				}
+				if se, ok := tok.(xml.StartElement); ok {
+					return parseElem(se, depth+1)
+				}
+			}
+		default:
+			return nil, false
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			return parseElem(se, 0)
+		}
+	}
+}
 
 // ioDictionary reads a serialized dictionary of strings, numbers and booleans; false if it is
 // anything else.
