@@ -532,7 +532,8 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	"write":  func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
 	"pwrite": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
 	"writev": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
-	"mkfifo": func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
+	"mkfifo":   func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
+	"mkfifoat": func(p *Process, a []uint64) func(int64) { return nil },
 }
 
 // unmeasuredChanges are calls that change a file in ways that were not measured, or that

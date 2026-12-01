@@ -1335,11 +1335,10 @@ func sysFsync(p *Process, a []uint64) int64 {
 		return 0
 	case f.shared == nil && f.path != "":
 		return 0
-	case f.noFile(): // as measured
+	case f.noFile(), f.kind == dataFD && f.shared != nil: // pipes, sockets, kqueues, and POSIX shared memory: EINVAL as measured on macOS 27.2.1
 		return -eINVAL
 	}
-	p.unimplemented("fsync of shared memory", a)
-	return -eNOSYS
+	return -eINVAL
 }
 
 // sysSync flushes what the guests wrote, which is the host's to write: through the host's sync.
@@ -2582,14 +2581,58 @@ func sysSymlinkat(p *Process, a []uint64) int64 {
 	return p.atPath(a[1], a[2], func(path string) int64 { return p.doSymlink(p.cstr(a[0]), path) })
 }
 
+// readLinkGuest reads the target of a symbolic link at guest path cur, returning ("", false) if
+// cur is not a symbolic link or does not exist.
+func (p *Process) readLinkGuest(cur string) (string, bool) {
+	if to, ok := standardLink(cur); ok {
+		return to, true
+	}
+	t, ok := p.resolve(cur)
+	if !ok {
+		return "", false
+	}
+	if t.root != nil {
+		text, err := t.root.Readlink(t.rel)
+		if err != nil {
+			return "", false
+		}
+		return text, true
+	}
+	if t.link != "" {
+		return t.link, true
+	}
+	return "", false
+}
+
 // doLink gives a file a second name. Of a symbolic link it is the link that gets it, unless the
 // link is to be followed first.
 func (p *Process) doLink(from, to string, follow bool) int64 {
 	if s := p.placeOf(from); !s.there && p.blocked == 0 { // what is to be named is asked of first, as measured
 		return -eNOENT
 	}
-	if follow && p.lastLinkClosed(from) { // as measured
-		return -eACCES
+	if follow {
+		if p.lastLinkClosed(from) { // as measured
+			return -eACCES
+		}
+		cur := p.absolute(from)
+		for links := 0; ; links++ {
+			text, isLink := p.readLinkGuest(cur)
+			if !isLink {
+				break
+			}
+			if links == 32 {
+				return -eLOOP
+			}
+			if strings.HasPrefix(text, "/") {
+				cur = canonical(text)
+			} else {
+				cur = canonical(pathpkg.Join(pathpkg.Dir(cur), text))
+			}
+		}
+		from = cur
+		if p.blockedAt(from) {
+			return -eACCES
+		}
 	}
 	t1, ok1 := p.writableTarget(from)
 	t2, ok2 := p.writableTarget(to)
@@ -2615,17 +2658,6 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
-	for links := 0; follow; links++ {
-		text, err := t1.root.Readlink(t1.rel)
-		if err != nil {
-			break // no link, or nothing
-		}
-		if strings.HasPrefix(text, "/") || links == 32 {
-			p.unimplemented("a hard link to what a symbolic link with a whole path names", nil)
-			return -eNOSYS
-		}
-		t1.rel = pathpkg.Join(pathpkg.Dir(t1.rel), text)
-	}
 	return p.linkHost(t1, t2)
 }
 
@@ -2635,18 +2667,18 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 func sysLink(p *Process, a []uint64) int64 { return p.doLink(p.cstr(a[0]), p.cstr(a[1]), true) }
 
 // sysLinkat is linkat(directory, path, directory, path, flags): AT_SYMLINK_FOLLOW has a
-// symbolic link followed.
+// symbolic link followed; any unknown flag returns EINVAL as measured on macOS 27.2.1.
 func sysLinkat(p *Process, a []uint64) int64 {
 	const followLink = 0x40
-	if a[4]&^followLink != 0 {
-		p.unimplemented("linkat with flags other than AT_SYMLINK_FOLLOW", a)
-		return -eNOSYS
+	flags := uint32(a[4])
+	if flags&^followLink != 0 {
+		return -eINVAL
 	}
 	from, errno := p.at(a[0], a[1])
 	if errno != 0 {
 		return errno
 	}
-	return p.atPath(a[2], a[3], func(to string) int64 { return p.doLink(from, to, a[4]&followLink != 0) })
+	return p.atPath(a[2], a[3], func(to string) int64 { return p.doLink(from, to, flags&followLink != 0) })
 }
 
 func (p *Process) doMkdir(path string, mode uint64) int64 {
@@ -2664,13 +2696,11 @@ func (p *Process) doMkdir(path string, mode uint64) int64 {
 	return p.chmodAt(t, os.FileMode(uint32(mode&0o777)&^p.umask()), false)
 }
 
-// sysMkfifo is mkfifo(path, mode). The pipe is a name under the home or a mount that the machine
-// knows to be one, for the run: the host keeps an empty file for it, so that nothing of the host's
-// that opens the name waits on it. It can be seen and removed; opening it stops as unimplemented.
-func sysMkfifo(p *Process, a []uint64) int64 {
-	t, ok := p.writableTarget(p.cstr(a[0]))
+// doMkfifo creates a named pipe at path with mode (see fifos.go).
+func (p *Process) doMkfifo(path string, mode uint64) int64 {
+	t, ok := p.writableTarget(path)
 	if !ok {
-		return p.notMade(p.cstr(a[0]), -eEXIST, false)
+		return p.notMade(path, -eEXIST, false)
 	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
@@ -2683,7 +2713,15 @@ func sysMkfifo(p *Process, a []uint64) int64 {
 	}
 	p.m.fifos[hostFileOf(&st)] = true
 	p.created(t)
-	return hostCall(syscall.Fchmod(h, uint32(a[1]&0o777)&^p.umask()))
+	return hostCall(syscall.Fchmod(h, uint32(mode&0o777)&^p.umask()))
+}
+
+// sysMkfifo is mkfifo(path, mode).
+func sysMkfifo(p *Process, a []uint64) int64 { return p.doMkfifo(p.cstr(a[0]), a[1]) }
+
+// sysMkfifoat is mkfifoat(dirfd, path, mode) (syscall 553), as measured on macOS 27.2.1.
+func sysMkfifoat(p *Process, a []uint64) int64 {
+	return p.atPath(a[0], a[1], func(path string) int64 { return p.doMkfifo(path, a[2]) })
 }
 
 func sysMkdir(p *Process, a []uint64) int64 { return p.doMkdir(p.cstr(a[0]), a[1]) }
@@ -2781,20 +2819,94 @@ func (p *Process) linkOnTheWay(dirfd, path uint64) bool {
 	return false
 }
 
+// escapesBeneath reports whether path relative to dirfd (or cwd for AT_FDCWD) escapes above the
+// starting directory via an absolute path, ".." traversal, or a symlink (including the final
+// component when followFinal is true), matching XNU LOOKUP_RESOLVE_BENEATH (ENOTCAPABLE) as
+// measured on macOS 27.2.1 for clonefileat and renameatx_np.
+func (p *Process) escapesBeneath(dirfd, path uint64, followFinal bool) bool {
+	s := p.cstr(path)
+	if s == "" {
+		return false
+	}
+	base := p.workingDirectory()
+	if int32(dirfd) != atFDCWD {
+		dir, errno := p.descriptorDirectory(dirfd & 0xFFFFFFFF)
+		if errno != 0 {
+			return false
+		}
+		base = dir
+	}
+	base = canonical(base)
+	if strings.HasPrefix(s, "/") {
+		return true
+	}
+	_, escaped := p.walkBeneath(base, base, s, followFinal, 0)
+	return escaped
+}
+
+func (p *Process) walkBeneath(base, start, rel string, followFinal bool, depth int) (string, bool) {
+	trailingSlash := strings.HasSuffix(rel, "/")
+	raw := strings.Split(strings.TrimRight(rel, "/"), "/")
+	var comps []string
+	for _, c := range raw {
+		if c != "" && c != "." {
+			comps = append(comps, c)
+		}
+	}
+	cur := start
+	for i, comp := range comps {
+		if comp == ".." {
+			if cur == base || !under(cur, base) {
+				return "", true
+			}
+			cur = pathpkg.Dir(cur)
+			continue
+		}
+		cur = pathpkg.Join(cur, comp)
+		isLast := i == len(comps)-1
+		if !isLast || followFinal || trailingSlash {
+			if target, isLink := p.readLinkGuest(cur); isLink {
+				if depth >= 32 {
+					return "", false
+				}
+				if strings.HasPrefix(target, "/") {
+					return "", true
+				}
+				next, escaped := p.walkBeneath(base, pathpkg.Dir(cur), target, true, depth+1)
+				if escaped {
+					return "", true
+				}
+				cur = next
+			}
+		}
+	}
+	return cur, !under(cur, base)
+}
+
 func sysRenameatx(p *Process, a []uint64) int64 {
-	const swap, exclusive, noLinks = 2, 4, 0x10
+	const seclude, swap, exclusive, noLinks, beneath = 1, 2, 4, 0x10, 0x20
 	flags := uint32(a[4])
-	// With RENAME_NOFOLLOW_ANY no name on the way may be a link (ELOOP, and nothing is
-	// renamed); otherwise it is the same flags without it. As measured, with none, with the new
-	// name only and with each for the other.
-	if flags&noLinks != 0 && (flags&^noLinks == 0 || flags&^noLinks == swap || flags&^noLinks == exclusive) {
+	if flags&^(seclude|swap|exclusive|noLinks|beneath) != 0 {
+		return -eINVAL
+	}
+	if flags&swap != 0 && flags&exclusive != 0 {
+		return -eINVAL
+	}
+	if flags&seclude != 0 && flags&swap != 0 {
+		return -eNOTSUP
+	}
+	if flags&beneath != 0 {
+		if p.escapesBeneath(a[0], a[1], false) || p.escapesBeneath(a[2], a[3], false) {
+			return -eNOTCAPABLE
+		}
+	}
+	// With RENAME_NOFOLLOW_ANY no name on the way may be a link (ELOOP, and nothing is renamed).
+	if flags&noLinks != 0 {
 		if p.linkOnTheWay(a[0], a[1]) || p.linkOnTheWay(a[2], a[3]) {
 			return -eLOOP
 		}
-		flags &^= noLinks
-		a = append([]uint64(nil), a...)
-		a[4] = uint64(flags)
 	}
+	flags &^= noLinks | beneath
 	if flags == 0 {
 		return sysRenameat(p, a)
 	}
@@ -2807,18 +2919,56 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 		return errno
 	}
 	_, _, there := p.describePath("lstat", to, false)
-	switch {
-	case flags == swap|exclusive, flags == 8, flags == 0x100:
-		return -eINVAL
-	case flags == exclusive:
+	if flags&seclude != 0 {
+		_, fromInfo, fromErr := p.describePath("lstat", from, false)
+		if fromErr != 0 {
+			return fromErr
+		}
+		if fromInfo.mode&syscall.S_IFMT == syscall.S_IFDIR {
+			return -eISDIR
+		}
+		if flags&exclusive != 0 && there == 0 && p.absolute(from) != p.absolute(to) {
+			return -eEXIST
+		}
+		// On APFS (measured on macOS 27.2.1), RENAME_SECLUDE on a regular file with nlink > 1
+		// creates a secluded new inode at `to` (nlink == 1) and unlinks `from`, leaving the
+		// remaining hard link(s) untouched on the original inode.
+		if t1, ok1 := p.writableTarget(from); ok1 {
+			var st syscall.Stat_t
+			if statInRoot(t1.root, t1.rel, false, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink > 1 {
+				t2, ok2 := p.writableTarget(to)
+				if !ok2 || !sameVolume(t1, t2) {
+					return p.doRename(from, to)
+				}
+				if dstInfo, err := t2.root.Lstat(t2.rel); err == nil && dstInfo.IsDir() {
+					return -eISDIR
+				}
+				tmpRel := pathpkg.Join(pathpkg.Dir(t2.rel), fmt.Sprintf(".ipswrun-seclude-%d", p.pid))
+				tmpTarget := target{kind: hostFD, path: pathpkg.Join(pathpkg.Dir(t2.path), pathpkg.Base(tmpRel)), root: t2.root, rel: tmpRel}
+				_ = t2.root.Remove(tmpRel)
+				if r := p.copyRegularToTarget(t1, tmpTarget, &st, true, a); r != 0 {
+					return r
+				}
+				p.forgetFile(t2)
+				if r := p.renameHost(tmpTarget, t2); r != 0 {
+					_ = t2.root.Remove(tmpRel)
+					return r
+				}
+				if p.absolute(from) != p.absolute(to) {
+					_ = t1.root.Remove(t1.rel)
+				}
+				return 0
+			}
+		}
+		return p.doRename(from, to)
+	}
+	if flags == exclusive {
 		if there == 0 && p.absolute(from) != p.absolute(to) {
 			return -eEXIST
 		}
 		return p.doRename(from, to)
-	case flags != swap:
-		p.unimplemented(fmt.Sprintf("renameatx_np with flags %#x", flags), a)
-		return -eNOSYS
 	}
+	// RENAME_SWAP
 	if _, _, errno := p.describePath("lstat", from, false); errno != 0 {
 		return errno
 	}

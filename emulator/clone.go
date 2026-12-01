@@ -3,15 +3,17 @@ package emulator
 import (
 	"io"
 	"os"
+	pathpkg "path"
 	"slices"
 	"syscall"
 	"time"
 )
 
-// A copy of a file made by the file system, as ditto and Finder make one. On a Mac's the copy
-// shares the first's blocks until one of them is written to, which nothing here can tell from a
-// copy of its bytes, so that is what is made: a file of its own with what the first held, and its
-// mode, its date of modification, its attributes and its owner, as measured (tests/kernel/files/clone.c).
+// A copy of a file or directory made by the file system, as ditto and Finder make one. On a Mac's
+// the copy shares the first's blocks until one of them is written to, which nothing here can tell
+// from a copy of its bytes, so that is what is made: a file (or directory tree) of its own with
+// what the first held, and its mode, its date of modification, its attributes and its owner, as
+// measured (tests/kernel/files/clone.c and native macOS 27.2.1 probes).
 
 const (
 	cloneNoFollow    = 0x1  // CLONE_NOFOLLOW: of a symbolic link, the link
@@ -23,12 +25,8 @@ const (
 
 // clone makes to as a copy of from.
 func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
-	switch {
-	case flags&^(cloneNoFollow|cloneNoOwnerCopy|cloneACL|cloneNoFollowAny|cloneBeneath) != 0:
+	if flags&^(cloneNoFollow|cloneNoOwnerCopy|cloneACL|cloneNoFollowAny|cloneBeneath) != 0 {
 		return -eINVAL
-	case flags&(cloneNoFollowAny|cloneBeneath) != 0:
-		p.unimplemented("clonefile told to follow no link in the path, or to keep beneath a directory", a)
-		return -eNOSYS
 	}
 	if s := p.placeOf(from); !s.there && p.blocked == 0 { // what is to be copied is asked of first
 		return -eNOENT
@@ -57,6 +55,10 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 	case !sameVolume(t1, t2): // another volume, which the system's is of the home's too
 		return -eXDEV
 	}
+	return p.cloneEntry(t1, t2, from, to, flags, a)
+}
+
+func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []uint64) int64 {
 	var st syscall.Stat_t
 	if err := statInRoot(t1.root, t1.rel, flags&cloneNoFollow == 0, &st); err != nil {
 		return hostErrno(err)
@@ -69,10 +71,108 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 			return hostErrno(err)
 		}
 		return p.doSymlink(text, to)
+	case st.Mode&syscall.S_IFMT == syscall.S_IFDIR:
+		return p.cloneDir(t1, t2, from, to, &st, flags, a)
 	case st.Mode&syscall.S_IFMT != syscall.S_IFREG || p.m.fifos[id]:
-		p.unimplemented("clonefile of what is not a file or a symbolic link", a)
+		p.unimplemented("clonefile of what is not a file, directory, or symbolic link", a)
 		return -eNOSYS
 	}
+	return p.copyRegularToTarget(t1, t2, &st, flags&cloneNoOwnerCopy == 0, a)
+}
+
+// cloneDir recursively clones a directory tree on a writable host volume, matching macOS 27.2.1:
+// cloning a directory into a descendant of itself returns EINVAL, into an existing path returns
+// EEXIST, symlinks inside the tree are cloned as symlinks, and partial trees are removed on error.
+func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, flags uint64, a []uint64) int64 {
+	id := hostFileOf(st)
+	// Cloning a directory into itself (or any descendant, even via a symlink) returns EINVAL;
+	// cloning onto an existing path returns EEXIST (as measured on macOS 27.2.1).
+	for anc := pathpkg.Dir(t2.rel); ; {
+		var ancSt syscall.Stat_t
+		if statInRoot(t2.root, anc, true, &ancSt) == nil && hostFileOf(&ancSt) == id {
+			return -eINVAL
+		}
+		next := pathpkg.Dir(anc)
+		if next == anc {
+			break
+		}
+		anc = next
+	}
+	if _, err := t2.root.Lstat(t2.rel); err == nil {
+		return -eEXIST
+	}
+	if p.m.acls[id] != nil {
+		p.unimplemented("a copy of a directory that has an access control list (clonefile)", a)
+		return -eNOSYS
+	}
+	if err := t2.root.Mkdir(t2.rel, 0o700); err != nil {
+		return hostErrno(err)
+	}
+	var made syscall.Stat_t
+	if err := statInRoot(t2.root, t2.rel, false, &made); err != nil {
+		t2.root.Remove(t2.rel)
+		return hostErrno(err)
+	}
+	copied := hostFileOf(&made)
+	dir, err := t1.root.Open(t1.rel)
+	if err != nil {
+		t2.root.Remove(t2.rel)
+		return hostErrno(err)
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		t2.root.Remove(t2.rel)
+		return hostErrno(err)
+	}
+	for _, name := range names {
+		cFrom, cTo := pathpkg.Join(from, name), pathpkg.Join(to, name)
+		ct1 := target{kind: hostFD, path: pathpkg.Join(t1.path, name), root: t1.root, rel: pathpkg.Join(t1.rel, name)}
+		ct2 := target{kind: hostFD, path: pathpkg.Join(t2.path, name), root: t2.root, rel: pathpkg.Join(t2.rel, name)}
+		if errno := p.cloneEntry(ct1, ct2, cFrom, cTo, flags|cloneNoFollow, a); errno != 0 {
+			removeTreeInRoot(t2.root, t2.rel)
+			return errno
+		}
+	}
+	if attrs := p.m.xattrs[id]; len(attrs) != 0 {
+		p.m.xattrs[copied] = map[string][]byte{}
+		for name, value := range attrs {
+			p.m.xattrs[copied][name] = slices.Clone(value)
+		}
+	}
+	p.created(t2)
+	p.m.classes[copied] = p.m.classOfFile(id)
+	if flags&cloneNoOwnerCopy == 0 {
+		p.m.own(copied, p.m.owned(id))
+	}
+	p.chmodAt(t2, fileMode(uint64(st.Mode)), false)
+	_, written := hostTimes(st)
+	_ = t2.root.Chtimes(t2.rel, time.Time{}, time.Unix(0, written))
+	return 0
+}
+
+// removeTreeInRoot removes rel and its contents within root (best-effort rollback for cloneDir).
+func removeTreeInRoot(root *os.Root, rel string) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return
+	}
+	if info.IsDir() {
+		if d, err := root.Open(rel); err == nil {
+			names, _ := d.Readdirnames(-1)
+			d.Close()
+			for _, name := range names {
+				removeTreeInRoot(root, pathpkg.Join(rel, name))
+			}
+		}
+	}
+	_ = root.Remove(rel)
+}
+
+// copyRegularToTarget copies a regular file t1 (with stat st) to a newly created O_EXCL file at
+// t2, preserving content, mode, mtime, xattrs, protection class, and (if copyOwner) owner.
+func (p *Process) copyRegularToTarget(t1, t2 target, st *syscall.Stat_t, copyOwner bool, a []uint64) int64 {
+	id := hostFileOf(st)
 	in, err := t1.root.Open(t1.rel)
 	if err != nil {
 		return hostErrno(err)
@@ -84,9 +184,9 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 	}
 	// The copying is the host's work, which a Mac's file system does not have: not the guest's time.
 	p.m.beforeRead(int(in.Fd())) // what was written through a mapping of it is the file's
-	made, err := away(p.m.clock, func() (syscall.Stat_t, error) { return copyFile(in, out, &st) })
+	made, err := away(p.m.clock, func() (syscall.Stat_t, error) { return copyFile(in, out, st) })
 	if err == nil {
-		_, written := hostTimes(&st)
+		_, written := hostTimes(st)
 		err = t2.root.Chtimes(t2.rel, time.Time{}, time.Unix(0, written))
 	}
 	if err != nil {
@@ -107,7 +207,7 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 	}
 	p.created(t2)
 	p.m.classes[copied] = p.m.classOfFile(id) // the original's, whatever the directory hands down, as measured
-	if flags&cloneNoOwnerCopy == 0 {
+	if copyOwner {
 		p.m.own(copied, p.m.owned(id))
 	}
 	return 0
@@ -132,8 +232,22 @@ func copyFile(in, out *os.File, st *syscall.Stat_t) (made syscall.Stat_t, err er
 
 // sysClonefileat is clonefileat(directory, path, directory, path, flags), which clonefile is too.
 func sysClonefileat(p *Process, a []uint64) int64 {
+	flags := uint64(uint32(a[4]))
+	if flags&^(cloneNoFollow|cloneNoOwnerCopy|cloneACL|cloneNoFollowAny|cloneBeneath) != 0 {
+		return -eINVAL
+	}
+	if flags&cloneBeneath != 0 {
+		if p.escapesBeneath(a[0], a[1], flags&cloneNoFollow == 0) || p.escapesBeneath(a[2], a[3], false) {
+			return -eNOTCAPABLE
+		}
+	}
+	if flags&cloneNoFollowAny != 0 {
+		if p.linkOnTheWay(a[0], a[1]) || p.linkOnTheWay(a[2], a[3]) {
+			return -eLOOP
+		}
+	}
 	return p.atPath(a[0], a[1], func(from string) int64 {
-		return p.atPath(a[2], a[3], func(to string) int64 { return p.clone(from, to, a[4], a) })
+		return p.atPath(a[2], a[3], func(to string) int64 { return p.clone(from, to, flags&^(cloneNoFollowAny|cloneBeneath), a) })
 	})
 }
 
@@ -143,9 +257,19 @@ func sysFclonefileat(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
+	flags := uint64(uint32(a[3]))
+	if flags&^(cloneNoFollow|cloneNoOwnerCopy|cloneACL|cloneNoFollowAny|cloneBeneath) != 0 {
+		return -eINVAL
+	}
 	if f.kind != hostFD || f.path == "" {
 		p.unimplemented("fclonefileat of what is not a file of the home's or a mount's", a)
 		return -eNOSYS
 	}
-	return p.atPath(a[1], a[2], func(to string) int64 { return p.clone(f.path, to, a[3]&^cloneNoFollow, a) })
+	if flags&cloneBeneath != 0 && p.escapesBeneath(a[1], a[2], false) {
+		return -eNOTCAPABLE
+	}
+	if flags&cloneNoFollowAny != 0 && p.linkOnTheWay(a[1], a[2]) {
+		return -eLOOP
+	}
+	return p.atPath(a[1], a[2], func(to string) int64 { return p.clone(f.path, to, flags&^(cloneNoFollow|cloneNoFollowAny|cloneBeneath), a) })
 }

@@ -60,3 +60,102 @@ func TestClone(t *testing.T) {
 		}
 	})
 }
+
+func TestCloneDirAndFlags(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		home := p.mounts[0].root.Name()
+		srcDir := filepath.Join(home, "csrc")
+		subDir := filepath.Join(srcDir, "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Errorf("mkdir: %v", err)
+			return
+		}
+		if err := os.Chmod(srcDir, 0o750); err != nil {
+			t.Errorf("chmod: %v", err)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(subDir, "f.txt"), []byte("hello-dir"), 0o640); err != nil {
+			t.Errorf("write: %v", err)
+			return
+		}
+		if err := os.Symlink("sub/f.txt", filepath.Join(srcDir, "lnk")); err != nil {
+			t.Errorf("symlink: %v", err)
+			return
+		}
+		if err := os.Symlink("../outside", filepath.Join(srcDir, "esc")); err != nil {
+			t.Errorf("symlink esc: %v", err)
+			return
+		}
+		if err := os.Symlink("csrc", filepath.Join(home, "symdir")); err != nil {
+			t.Errorf("symlink symdir: %v", err)
+			return
+		}
+
+		// Clone directory recursively.
+		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst", 0, nil); r != 0 {
+			t.Errorf("clone dir = %d, want 0", r)
+			return
+		}
+		got, err := os.ReadFile(filepath.Join(home, "cdst", "sub", "f.txt"))
+		if err != nil || string(got) != "hello-dir" {
+			t.Errorf("cloned subdir file = %q, %v", got, err)
+		}
+		if target, err := os.Readlink(filepath.Join(home, "cdst", "lnk")); err != nil || target != "sub/f.txt" {
+			t.Errorf("cloned symlink inside dir = %q, %v", target, err)
+		}
+		// Clone dir into itself -> EINVAL; into existing -> EEXIST.
+		if r := p.clone(GuestHome+"/csrc", GuestHome+"/csrc/inside", 0, nil); r != -eINVAL {
+			t.Errorf("clone dir into self = %d, want -EINVAL (%d)", r, -eINVAL)
+		}
+		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst", 0, nil); r != -eEXIST {
+			t.Errorf("clone dir to existing = %d, want -EEXIST (%d)", r, -eEXIST)
+		}
+		// Symlink to dir: without NOFOLLOW clones dir; with NOFOLLOW clones symlink.
+		if r := p.clone(GuestHome+"/symdir", GuestHome+"/symdir_follow", 0, nil); r != 0 {
+			t.Errorf("clone sym-to-dir(0) = %d, want 0", r)
+		} else if info, err := os.Lstat(filepath.Join(home, "symdir_follow")); err != nil || !info.IsDir() {
+			t.Errorf("symdir_follow lstat = %v, %v, want dir", info, err)
+		}
+		if r := p.clone(GuestHome+"/symdir", GuestHome+"/symdir_nf", cloneNoFollow, nil); r != 0 {
+			t.Errorf("clone sym-to-dir(NOFOLLOW) = %d, want 0", r)
+		} else if info, err := os.Lstat(filepath.Join(home, "symdir_nf")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("symdir_nf lstat = %v, %v, want symlink", info, err)
+		}
+
+		// CLONE_NOFOLLOW_ANY and CLONE_RESOLVE_BENEATH via sysClonefileat.
+		homeFD := p.doOpen(GuestHome, 0, 0)
+		subFD := p.doOpen(GuestHome+"/csrc", 0, 0)
+		defer p.closeFD(uint64(homeFD))
+		defer p.closeFD(uint64(subFD))
+		const p1, p2 uint64 = dataAddr, dataAddr + 0x80
+
+		p.write(p1, str("symdir/sub/f.txt"))
+		p.write(p2, str("nfa_out"))
+		if r := sysClonefileat(p, []uint64{uint64(homeFD), p1, uint64(homeFD), p2, cloneNoFollowAny}); r != -eLOOP {
+			t.Errorf("clonefileat(NOFOLLOW_ANY through sym) = %d, want -ELOOP (%d)", r, -eLOOP)
+		}
+
+		p.write(p1, str("../csrc/sub/f.txt"))
+		p.write(p2, str("rb1"))
+		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath}); r != -eNOTCAPABLE {
+			t.Errorf("clonefileat(RESOLVE_BENEATH ..) = %d, want -ENOTCAPABLE (%d)", r, -eNOTCAPABLE)
+		}
+		p.write(p1, str(GuestHome+"/csrc/sub/f.txt"))
+		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath}); r != -eNOTCAPABLE {
+			t.Errorf("clonefileat(RESOLVE_BENEATH abs) = %d, want -ENOTCAPABLE (%d)", r, -eNOTCAPABLE)
+		}
+		p.write(p1, str("esc"))
+		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath}); r != -eNOTCAPABLE {
+			t.Errorf("clonefileat(RESOLVE_BENEATH escaping sym) = %d, want -ENOTCAPABLE (%d)", r, -eNOTCAPABLE)
+		}
+		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath | cloneNoFollow}); r != 0 {
+			t.Errorf("clonefileat(RESOLVE_BENEATH|NOFOLLOW escaping sym) = %d, want 0", r)
+		}
+		p.write(p1, str("sub/f.txt"))
+		p.write(p2, str("rb_ok"))
+		if r := sysClonefileat(p, []uint64{uint64(subFD), p1, uint64(subFD), p2, cloneBeneath}); r != 0 {
+			t.Errorf("clonefileat(RESOLVE_BENEATH ok) = %d, want 0", r)
+		}
+	})
+}

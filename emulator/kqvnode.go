@@ -445,6 +445,8 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return v.made(at(1), noteWrite)
 	case "mkfifo":
 		return v.made(path(0), noteWrite)
+	case "mkfifoat":
+		return v.made(at(0), noteWrite)
 	case "clonefileat":
 		return v.made(at(2), noteWrite)
 	case "fclonefileat":

@@ -338,3 +338,122 @@ func TestMeasuredExtraSyscalls(t *testing.T) {
 		}
 	})
 }
+
+func TestFSGapsMkfifoatRenameLinkFsync(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		home := p.mounts[0].root.Name()
+		homeFD := p.doOpen(GuestHome, 0, 0)
+		defer p.closeFD(uint64(homeFD))
+		const p1, p2 uint64 = dataAddr, dataAddr + 0x80
+
+		// 1. mkfifoat (syscall 553)
+		p.write(p1, str("f1"))
+		if x0, carry, stopped := p.trap(553, uint64(homeFD), p1, 0o644); stopped != "" || carry || x0 != 0 {
+			t.Errorf("mkfifoat ok = x0:%d carry:%v stopped:%q", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(553, uint64(homeFD), p1, 0o644); stopped != "" || !carry || x0 != eEXIST {
+			t.Errorf("mkfifoat exist = x0:%d carry:%v stopped:%q, want EEXIST", x0, carry, stopped)
+		}
+		p.write(p1, str("f2"))
+		if x0, carry, stopped := p.trap(553, 9999, p1, 0o644); stopped != "" || !carry || x0 != eBADF {
+			t.Errorf("mkfifoat badfd = x0:%d carry:%v stopped:%q, want EBADF", x0, carry, stopped)
+		}
+		p.write(p1, str(GuestHome+"/f_abs"))
+		if x0, carry, stopped := p.trap(553, 9999, p1, 0o644); stopped != "" || carry || x0 != 0 {
+			t.Errorf("mkfifoat abs+badfd = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
+		}
+
+		// 2. fsync on kqueue and POSIX shared memory -> EINVAL
+		kqFD := sysKqueue(p, nil)
+		defer p.closeFD(uint64(kqFD))
+		if r := sysFsync(p, []uint64{uint64(kqFD)}); r != -eINVAL {
+			t.Errorf("fsync(kqueue) = %d, want -EINVAL", r)
+		}
+		p.write(p1, str("/fsyncshm"))
+		shmFD := sysShmOpen(p, []uint64{p1, 0x202, 0o600}) // O_CREAT|O_RDWR
+		if shmFD < 0 {
+			t.Errorf("shm_open = %d", shmFD)
+			return
+		}
+		defer p.closeFD(uint64(shmFD))
+		if r := sysFsync(p, []uint64{uint64(shmFD)}); r != -eINVAL {
+			t.Errorf("fsync(shm) = %d, want -EINVAL", r)
+		}
+
+		// 3. link / linkat of symlinks (absolute, relative, dangling, loop, bad flag)
+		if err := os.WriteFile(filepath.Join(home, "ltgt"), []byte("target"), 0o644); err != nil {
+			t.Errorf("write ltgt: %v", err)
+			return
+		}
+		_ = os.Symlink(GuestHome+"/ltgt", filepath.Join(home, "labs"))
+		_ = os.Symlink("/no/such/file", filepath.Join(home, "ldang"))
+		_ = os.Symlink("lloop", filepath.Join(home, "lloop"))
+
+		if r := p.doLink(GuestHome+"/labs", GuestHome+"/l_follow", true); r != 0 {
+			t.Errorf("link(abs-sym) = %d, want 0", r)
+		} else if info, err := os.Lstat(filepath.Join(home, "l_follow")); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("link(abs-sym) dst = %v, %v, want regular file", info, err)
+		}
+		if r := p.doLink(GuestHome+"/labs", GuestHome+"/l_nofollow", false); r != 0 {
+			t.Errorf("linkat(abs-sym, 0) = %d, want 0", r)
+		} else if info, err := os.Lstat(filepath.Join(home, "l_nofollow")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("linkat(abs-sym, 0) dst = %v, %v, want symlink", info, err)
+		}
+		if r := p.doLink(GuestHome+"/ldang", GuestHome+"/l_dang", true); r != -eNOENT {
+			t.Errorf("link(dang-sym) = %d, want -ENOENT", r)
+		}
+		if r := p.doLink(GuestHome+"/lloop", GuestHome+"/l_loop", true); r != -eLOOP {
+			t.Errorf("link(loop) = %d, want -ELOOP", r)
+		}
+		p.write(p1, str("ltgt"))
+		p.write(p2, str("l_badflag"))
+		if r := sysLinkat(p, []uint64{uint64(homeFD), p1, uint64(homeFD), p2, 0x100}); r != -eINVAL {
+			t.Errorf("linkat(badflag) = %d, want -EINVAL", r)
+		}
+
+		// 4. renameatx_np RENAME_SECLUDE and RENAME_RESOLVE_BENEATH
+		_ = os.Mkdir(filepath.Join(home, "rsub"), 0o755)
+		_ = os.WriteFile(filepath.Join(home, "rsub", "a"), []byte("sec"), 0o644)
+		_ = os.Link(filepath.Join(home, "rsub", "a"), filepath.Join(home, "rsub", "a_hard"))
+		_ = os.Symlink("..", filepath.Join(home, "rsub", "up"))
+		rsubFD := p.doOpen(GuestHome+"/rsub", 0, 0)
+		defer p.closeFD(uint64(rsubFD))
+
+		// RENAME_SECLUDE on nlink=2 gives new secluded inode (nlink=1) and preserves a_hard.
+		p.write(p1, str("a"))
+		p.write(p2, str("b"))
+		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p1, uint64(rsubFD), p2, 1}); r != 0 {
+			t.Errorf("renameatx(SECLUDE, nlink=2) = %d, want 0", r)
+		} else {
+			var stB, stHard syscall.Stat_t
+			if err1, err2 := syscall.Lstat(filepath.Join(home, "rsub", "b"), &stB), syscall.Lstat(filepath.Join(home, "rsub", "a_hard"), &stHard); err1 != nil || err2 != nil || stB.Ino == stHard.Ino || stB.Nlink != 1 {
+				t.Errorf("SECLUDE result: err=(%v,%v) ino=(%d,%d) nlink=%d", err1, err2, stB.Ino, stHard.Ino, stB.Nlink)
+			}
+		}
+		// RENAME_SECLUDE | RENAME_SWAP -> ENOTSUP; RENAME_SECLUDE on dir -> EISDIR.
+		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p2, uint64(rsubFD), p2, 1 | 2}); r != -eNOTSUP {
+			t.Errorf("renameatx(SECLUDE|SWAP) = %d, want -ENOTSUP", r)
+		}
+		p.write(p1, str("rsub"))
+		p.write(p2, str("rsub2"))
+		if r := sysRenameatx(p, []uint64{uint64(homeFD), p1, uint64(homeFD), p2, 1}); r != -eISDIR {
+			t.Errorf("renameatx(dir, SECLUDE) = %d, want -EISDIR", r)
+		}
+		// RENAME_RESOLVE_BENEATH blocks .., abs path, and intermediate escaping symlink, allows final symlink.
+		p.write(p1, str("../ltgt"))
+		p.write(p2, str("out"))
+		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p1, uint64(rsubFD), p2, 0x20}); r != -eNOTCAPABLE {
+			t.Errorf("renameatx(RB ..) = %d, want -ENOTCAPABLE", r)
+		}
+		p.write(p1, str("up/ltgt"))
+		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p1, uint64(rsubFD), p2, 0x20}); r != -eNOTCAPABLE {
+			t.Errorf("renameatx(RB intermediate esc sym) = %d, want -ENOTCAPABLE", r)
+		}
+		p.write(p1, str("up"))
+		p.write(p2, str("up2"))
+		if r := sysRenameatx(p, []uint64{uint64(rsubFD), p1, uint64(rsubFD), p2, 0x20}); r != 0 {
+			t.Errorf("renameatx(RB final esc sym) = %d, want 0", r)
+		}
+	})
+}
