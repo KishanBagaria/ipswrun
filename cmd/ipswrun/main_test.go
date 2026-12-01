@@ -789,3 +789,15 @@ func TestWorkerSubprocessProtocol(t *testing.T) {
 		t.Fatalf("worker subprocess returned out=%+v, want missing file error", out)
 	}
 }
+
+func TestVersionFlag(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "--version")
+	cmd.Env = append(os.Environ(), "IPSWRUN_TEST_AS_COMMAND=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--version failed: %v (%s)", err, out)
+	}
+	if !strings.HasPrefix(string(out), "ipswrun ") {
+		t.Errorf("--version output = %q, want prefix %q", string(out), "ipswrun ")
+	}
+}

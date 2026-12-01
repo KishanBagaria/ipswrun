@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,40 @@ import (
 )
 
 const issues = "https://github.com/KishanBagaria/ipswrun/issues"
+
+// version is set at link time for tagged releases (-X main.version=v1.0.0).
+var version = "dev"
+
+func versionString() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
+		}
+		var rev string
+		var dirty bool
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+		if rev != "" {
+			if len(rev) > 7 {
+				rev = rev[:7]
+			}
+			if dirty {
+				return "dev-" + rev + "-dirty"
+			}
+			return "dev-" + rev
+		}
+	}
+	return "dev"
+}
 
 // Unicorn needs the main thread's stack.
 func init() { runtime.LockOSThread() }
@@ -917,16 +952,19 @@ func run() (int, error) {
        ipswrun --releases
        ipswrun --prune-cache
        ipswrun --setup
+       ipswrun --version
 <release> is the version or build of any macOS release since 11 (15.2, 24C101), latest, all (the first
 and last release of each major version), a major version (15, for those of all under it, or 15.* for
 every release of it), a range (15.0..15.6.1), the https URL or local path of any restore image, or
 several of these separated by commas. With an iPhone or iPad --device (iPhone11,2) they are the
-releases of iOS for it, and with an Apple TV (AppleTV5,3) the releases of tvOS.`)
+releases of iOS for it, with an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1, HomeAccessory17,1)
+the releases of tvOS, with a Vision Pro (RealityDevice14,1) visionOS, and with an Apple Watch (Watch7,1+)
+watchOS 26+.`)
 		flag.PrintDefaults()
 	}
-	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run of a macOS release; iOS and tvOS have none yet)")
+	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run of a macOS release; embedded platforms have none yet)")
 	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release's template has for a new Mac is not there")
-	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS and tvOS); {build} and {version} in it become the release's (default: a temporary one)")
+	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
@@ -937,13 +975,13 @@ releases of iOS for it, and with an Apple TV (AppleTV5,3) the releases of tvOS.`
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
-	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1) runs tvOS, a Vision Pro (RealityDevice14,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
+	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
 	cache := flag.String("cache", "", "directory that keeps what was downloaded between runs (default: the user cache directory)")
 	pruneCache := flag.Bool("prune-cache", false, "remove cached restore image downloads from --cache (skipping any a running ipswrun has open), then exit")
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
 	timeout := flag.Float64("timeout", 900, "seconds the guest may run on each release, counted from when it starts (opening the image and fetching its pages are not counted)")
 	trace := flag.Bool("trace", false, "print every emulated system call")
-	network := flag.Bool("network", false, "let the guests make TCP and UDP connections and DNS lookups beyond the emulated machine, by sockets of this computer's: without it the machine is one with no network, and there is no way to any address but its own (127.0.0.1, ::1)")
+	network := flag.Bool("network", false, "let the guests make TCP, UDP and ICMP connections and DNS lookups beyond the emulated machine, by sockets of this computer's: without it the machine is one with no network, and there is no way to any address but its own (127.0.0.1, ::1)")
 	missing := flag.Bool("missing", false, "answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all when the guest ends")
 	bisect := flag.Bool("bisect", false, "binary-search the selected releases for where the guest's output or exit status changed")
 	jobs := flag.Int("jobs", 1, "releases to run at once when running several")
@@ -952,7 +990,12 @@ releases of iOS for it, and with an Apple TV (AppleTV5,3) the releases of tvOS.`
 	unicornDir := flag.String("unicorn", "", "directory the pinned libunicorn is kept in (default: the user cache directory)")
 	setup := flag.Bool("setup", false, "only fetch and verify libunicorn")
 	listReleases := flag.Bool("releases", false, "print the releases all stands for (version, build, URL): the first and last of each major version, and the one Apple currently offers")
+	showVersion := flag.Bool("version", false, "print the version, then exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("ipswrun " + versionString())
+		return 0, nil
+	}
 	if *noData && *data != "" {
 		fmt.Fprintln(os.Stderr, "ipswrun: --no-data and --data are one or the other")
 		os.Exit(2)
