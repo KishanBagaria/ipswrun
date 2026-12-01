@@ -68,15 +68,19 @@ jobs:
           path: ${{ runner.temp }}/ipswrun-matrix
           key: matrix-packed-${{ runner.os }}-${{ hashFiles('examples/*.c', 'examples/*.m', 'examples/*.swift', 'tests/kernel/*/*.c', 'tests/guests.mk', 'tests/guests.txt', 'tests/commands/*.list', '.github/workflows/guests.yml', 'rangefs/cache.go') }}
           restore-keys: matrix-packed-${{ runner.os }}-
-      - run: tests/matrix.sh --guest=crypto,threads,swiftasync,ipc,service,client,prefs,adi,shellpty,sqlitewal 15.0 27.2
+      - run: tests/matrix.sh --guest=crypto,threads,swiftasync,ipc,service,client,prefs,adi,shellpty,sqlitewal,accelerate,notify,oslog,iosurface 15.0 27.2
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
       # The same guests built for iOS, against the first iOS release with all of them and the last
-      # for each device (adi is not run on iOS).
-      - run: tests/matrix.sh --device=iPhone11,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs 15.0 18.7
+      # for each device (adi, shellpty, sqlitewal, accelerate, notify and oslog are macOS-only here;
+      # iosurface requires MH_FILESET kernelcaches, iOS 16+, so it is run on 18.7 and 27.2).
+      - run: tests/matrix.sh --device=iPhone11,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs 15.0
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
-      - run: tests/matrix.sh --device=iPhone15,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs 27.2
+      - run: tests/matrix.sh --device=iPhone11,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs,iosurface 18.7
+        env:
+          IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
+      - run: tests/matrix.sh --device=iPhone15,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs,iosurface 27.2
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
       # Everyday commands, run by the release's own shell and held against what a Mac printed.
