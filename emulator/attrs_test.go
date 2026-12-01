@@ -401,3 +401,77 @@ func TestDataVolume(t *testing.T) {
 		t.Errorf("/var/db/x is %s", got)
 	}
 }
+
+// Large template directories (>64 MB) are populated lazily: entering, listing, or statting them
+// creates sparse placeholders with exact sizes and metadata without reading file bytes, and each
+// file is materialized on demand (including through internal symlinks and across persisted runs).
+func TestDataVolumeLazyLargeDir(t *testing.T) {
+	const bigSize = 40 << 20 // two files = 80 MB > old 64 MB cap
+	reads := map[string]int{}
+	template := map[string]TemplateEntry{
+		".":              {Dir: true, Names: []string{"Resources"}},
+		"Resources":      {Dir: true, Names: []string{"big1.icns", "big2.icns", "small.plist", "alias.plist"}},
+		"Resources/big1.icns": {
+			Size:  bigSize,
+			Inode: &Inode{Mode: 0o644},
+			Read:  func() ([]byte, error) { reads["big1.icns"]++; return []byte("big1"), nil },
+		},
+		"Resources/big2.icns": {
+			Size:  bigSize,
+			Inode: &Inode{Mode: 0o644},
+			Read:  func() ([]byte, error) { reads["big2.icns"]++; return []byte("big2"), nil },
+		},
+		"Resources/small.plist": {
+			Size:  5,
+			Inode: &Inode{Mode: 0o640},
+			Read:  func() ([]byte, error) { reads["small.plist"]++; return []byte("plist"), nil },
+		},
+		"Resources/alias.plist": {Link: "small.plist"},
+	}
+	host, record := t.TempDir(), filepath.Join(t.TempDir(), "filled")
+	mount := Mount{Guest: "/Library", Host: host, Record: record, Template: func(rel string) (TemplateEntry, error) {
+		return template[rel], nil
+	}}
+	p := testMountsProcess(t, "", []Mount{mount, {Guest: GuestHome, Host: t.TempDir()}})
+
+	// Metadata queries (stat/lstat) on the directory and its large children must succeed with zero reads.
+	if _, info, errno := p.describePath("stat", "/Library/Resources/big1.icns", true); errno != 0 || info.size != bigSize || info.mode&0o777 != 0o644 {
+		t.Fatalf("stat big1.icns: errno=%d size=%d mode=%#o", errno, info.size, info.mode)
+	}
+	if _, info, errno := p.describePath("stat", "/Library/Resources/big2.icns", true); errno != 0 || info.size != bigSize {
+		t.Fatalf("stat big2.icns: errno=%d size=%d", errno, info.size)
+	}
+	if len(reads) != 0 {
+		t.Fatalf("template file bytes were read during metadata queries: %v", reads)
+	}
+
+	// Opening via internal symlink materializes only small.plist, not big1/big2.
+	if fd := p.doOpen("/Library/Resources/alias.plist", 0, 0); fd < 0 {
+		t.Fatalf("open alias.plist: %d", fd)
+	}
+	if data, err := os.ReadFile(filepath.Join(host, "Resources", "small.plist")); err != nil || string(data) != "plist" {
+		t.Fatalf("small.plist content = %q, err=%v", data, err)
+	}
+	if reads["small.plist"] != 1 || reads["big1.icns"] != 0 || reads["big2.icns"] != 0 {
+		t.Fatalf("unexpected reads after opening alias.plist: %v", reads)
+	}
+
+	// In a second run sharing the persisted data volume + record, big2.icns is still deferred:
+	// statting it does not read, and opening it materializes it from the template.
+	again := testMountsProcess(t, "", []Mount{mount, {Guest: GuestHome, Host: t.TempDir()}})
+	if _, info, errno := again.describePath("stat", "/Library/Resources/big2.icns", true); errno != 0 || info.size != bigSize {
+		t.Fatalf("second run stat big2.icns: errno=%d size=%d", errno, info.size)
+	}
+	if reads["big2.icns"] != 0 {
+		t.Fatalf("second run read big2.icns on stat")
+	}
+	if fd := again.doOpen("/Library/Resources/big2.icns", 0, 0); fd < 0 {
+		t.Fatalf("second run open big2.icns: %d", fd)
+	}
+	if data, err := os.ReadFile(filepath.Join(host, "Resources", "big2.icns")); err != nil || string(data) != "big2" {
+		t.Fatalf("second run big2.icns content = %q, err=%v", data, err)
+	}
+	if reads["big2.icns"] != 1 || reads["big1.icns"] != 0 {
+		t.Fatalf("unexpected reads after second run open: %v", reads)
+	}
+}

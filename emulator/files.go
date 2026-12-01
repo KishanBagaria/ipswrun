@@ -184,6 +184,7 @@ type mounted struct {
 	// directories that have been given it, and the file that is kept of which.
 	template  func(rel string) (TemplateEntry, error)
 	populated map[string]bool
+	deferred  map[uint64]deferredFile
 	record    *os.File
 	// kept is who the template says owns what earlier runs filled in, by path, with the host's
 	// number for the file it was said of.
@@ -269,8 +270,16 @@ func (m mounted) leadsOut(rel string) (to string, last, ok bool) {
 
 // followed is what a path resolves to with a last link that leads out of its mount followed.
 func (p *Process) followed(t target, ok bool) (target, bool) {
+	return p.followedMode(t, ok, true)
+}
+
+func (p *Process) followedMeta(t target, ok bool) (target, bool) {
+	return p.followedMode(t, ok, false)
+}
+
+func (p *Process) followedMode(t target, ok, materialize bool) (target, bool) {
 	for links := 0; ok && t.leads != "" && links < 16; links++ {
-		t, ok = p.resolve(t.leads)
+		t, ok = p.resolveMode(t.leads, materialize)
 	}
 	// A link under the home or a mount, which the host follows with nothing said: what it
 	// leads to, and what that leads to if it is a link too, is reached by the way to it, which
@@ -289,7 +298,7 @@ func (p *Process) followed(t target, ok bool) (target, bool) {
 			}
 			var there bool
 			link = to
-			if at, there = p.lookup(to); !there {
+			if at, there = p.lookupThrough(to, 0, materialize); !there {
 				break
 			}
 		}
@@ -430,6 +439,16 @@ func under(path, dir string) bool { return path == dir || strings.HasPrefix(path
 // resolve maps a guest path to what backs it. Only the home, the mounts, the guest executable and
 // three device nodes ever name host files; everything else is served from memory or does not exist.
 func (p *Process) resolve(path string) (target, bool) {
+	return p.resolveMode(path, true)
+}
+
+// resolveMeta is resolve for metadata-only queries (stat, lstat, getattrlist, unlink) that do not
+// read a deferred template file's bytes.
+func (p *Process) resolveMeta(path string) (target, bool) {
+	return p.resolveMode(path, false)
+}
+
+func (p *Process) resolveMode(path string, materialize bool) (target, bool) {
 	if path == "" {
 		return target{}, false
 	}
@@ -442,7 +461,7 @@ func (p *Process) resolve(path string) (target, bool) {
 		p.block(eACCES)
 		return target{path: path}, false
 	}
-	t, ok := p.lookup(path)
+	t, ok := p.lookupThrough(path, 0, materialize)
 	if t.path == "" {
 		t.path = path
 	}
@@ -782,10 +801,10 @@ func (p *Process) physical(dir string) string {
 	return dir
 }
 
-func (p *Process) lookup(path string) (target, bool) { return p.lookupThrough(path, 0) }
+func (p *Process) lookup(path string) (target, bool) { return p.lookupThrough(path, 0, true) }
 
 // lookupThrough is lookup, having followed so many links of the system volume that lead off it.
-func (p *Process) lookupThrough(path string, links int) (target, bool) {
+func (p *Process) lookupThrough(path string, links int, materialize bool) (target, bool) {
 	switch {
 	case path == GuestExe && p.path == GuestExe: // a file of the host's
 		return target{kind: hostFD, host: p.exePath}, true
@@ -805,11 +824,11 @@ func (p *Process) lookupThrough(path string, links int) (target, bool) {
 		switch {
 		case under(path, m.guest):
 			rel := m.rel(path)
-			p.m.populate(&p.mounts[i], rel)
+			p.m.populate(&p.mounts[i], rel, materialize)
 			t := target{kind: hostFD, root: m.root, rel: rel, dataOn: m.dataOn}
 			if to, last, ok := m.leadsOut(rel); ok && links < 16 {
 				if !last {
-					return p.lookupThrough(canonical(to), links+1)
+					return p.lookupThrough(canonical(to), links+1, materialize)
 				}
 				t.leads = to // the link itself is what is named: where it leads is for whoever follows it
 			}
@@ -838,7 +857,7 @@ func (p *Process) lookupThrough(path string, links int) (target, bool) {
 	case f.Leads != "" && links < 16:
 		// A link of the system volume to what is not on it (/usr/share/zoneinfo is one into the
 		// data volume): what is there, by the guest's own paths.
-		if t, ok := p.lookupThrough(canonical(f.Leads), links+1); ok {
+		if t, ok := p.lookupThrough(canonical(f.Leads), links+1, materialize); ok {
 			t.link, t.linkInode = f.Link, f.LinkInode
 			return t, true
 		}

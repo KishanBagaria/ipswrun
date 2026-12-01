@@ -32,13 +32,21 @@ type TemplateEntry struct {
 	Inode *Inode
 }
 
-// maxTemplateFiles is how much the files of one directory of a template may come to. They are
-// copied when the directory is first entered, whether or not a guest reads them.
-const maxTemplateFiles = 64 << 20
+// deferredFile is a regular file from the template whose placeholder has been created with its
+// metadata and size, waiting to have its contents read from the template on first access.
+type deferredFile struct {
+	rel  string
+	read func() ([]byte, error)
+}
 
 // populate gives the directories on the way to a path under a mount, and the path itself if it
-// is one, what the template has in them, where that has not been done before.
-func (m *Machine) populate(mt *mounted, rel string) {
+// is one, what the template has in them, where that has not been done before, and materializes
+// any deferred template file reached by the path when materialize is true.
+func (m *Machine) populate(mt *mounted, rel string, materialize bool) {
+	m.populateThrough(mt, rel, materialize, 0)
+}
+
+func (m *Machine) populateThrough(mt *mounted, rel string, materialize bool, links int) {
 	if mt.template == nil {
 		return
 	}
@@ -51,14 +59,29 @@ func (m *Machine) populate(mt *mounted, rel string) {
 		if !mt.populated[dir] {
 			m.fill(mt, dir)
 		}
+		if dir != "." && links < 16 {
+			if st, err := mt.root.Lstat(dir); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				if to, err := mt.root.Readlink(dir); err == nil && !strings.HasPrefix(to, "/") {
+					target := pathpkg.Join(append([]string{pathpkg.Dir(dir), to}, rest...)...)
+					if target != ".." && !strings.HasPrefix(target, "../") {
+						m.populateThrough(mt, target, materialize, links+1)
+						return
+					}
+				}
+			}
+		}
 		if len(rest) == 0 {
+			if materialize {
+				m.materialize(mt, rel)
+			}
 			return
 		}
 		dir, rest = pathpkg.Join(dir, rest[0]), rest[1:]
 	}
 }
 
-// fill copies into a directory of a mount what the template has in it and it has not.
+// fill copies into a directory of a mount what the template has in it and it has not. Regular
+// files are created as sparse placeholders of their template size and materialized on demand.
 func (m *Machine) fill(mt *mounted, dir string) {
 	if st, err := mt.root.Lstat(dir); err != nil || !st.IsDir() {
 		return // nothing to fill, or not yet
@@ -73,7 +96,6 @@ func (m *Machine) fill(mt *mounted, dir string) {
 	if dir == "." {
 		m.inherit(mt, dir, entry.Inode) // the path of the volume itself, which was made for the mount
 	}
-	var files int64
 	for _, name := range entry.Names {
 		child := pathpkg.Join(dir, name)
 		if _, err := mt.root.Lstat(child); err == nil {
@@ -91,15 +113,29 @@ func (m *Machine) fill(mt *mounted, dir string) {
 				m.inherit(mt, child, e.Inode)
 			}
 		case e.Read != nil:
-			if files += e.Size; files > maxTemplateFiles {
-				stopf("the data volume: the files the release's template has in %s come to more than %d MB, and a directory's are copied when it is first entered", pathpkg.Join(mt.guest, dir), maxTemplateFiles>>20)
-			}
-			var data []byte
-			if data, err = away(m.clock, e.Read); err == nil {
-				err = mt.root.WriteFile(child, data, 0o600)
+			var f *os.File
+			if f, err = mt.root.OpenFile(child, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600); err == nil {
+				if e.Size > 0 {
+					err = f.Truncate(e.Size)
+				}
+				err = cmp.Or(err, f.Close())
 			}
 			if err == nil {
 				m.inherit(mt, child, e.Inode)
+				var st syscall.Stat_t
+				if err = statInRoot(mt.root, child, false, &st); err == nil {
+					ino := uint64(st.Ino)
+					if mt.deferred == nil {
+						mt.deferred = map[uint64]deferredFile{}
+					}
+					mt.deferred[ino] = deferredFile{rel: child, read: e.Read}
+					if mt.record != nil {
+						line := strings.Join([]string{deferredLine, mt.guest, strconv.FormatUint(ino, 10), child}, "\t")
+						if _, werr := mt.record.WriteString(line + "\n"); werr != nil {
+							failed("recording", werr)
+						}
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -109,6 +145,55 @@ func (m *Machine) fill(mt *mounted, dir string) {
 	mt.populated[dir] = true
 	if mt.record != nil {
 		if _, err := mt.record.WriteString(mt.guest + "\t" + dir + "\n"); err != nil {
+			failed("recording", err)
+		}
+	}
+}
+
+// materialize fills a deferred template file with its bytes from the template if it is still the
+// placeholder inode created by fill.
+func (m *Machine) materialize(mt *mounted, rel string) {
+	if len(mt.deferred) == 0 || rel == "." {
+		return
+	}
+	var st syscall.Stat_t
+	if err := statInRoot(mt.root, rel, true, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return
+	}
+	ino := uint64(st.Ino)
+	d, ok := mt.deferred[ino]
+	if !ok {
+		return
+	}
+	failed := func(what string, err error) {
+		stopf("the data volume: %s %s: %v", what, pathpkg.Join(mt.guest, d.rel), err)
+	}
+	read := d.read
+	if read == nil {
+		e, err := away(m.clock, func() (TemplateEntry, error) { return mt.template(d.rel) })
+		if err != nil {
+			failed("reading the template of", err)
+		}
+		read = e.Read
+	}
+	if read != nil {
+		data, err := away(m.clock, read)
+		if err != nil {
+			failed("filling", err)
+		}
+		f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			failed("filling", err)
+		}
+		_, werr := f.Write(data)
+		if err := cmp.Or(werr, f.Close()); err != nil {
+			failed("filling", err)
+		}
+	}
+	delete(mt.deferred, ino)
+	if mt.record != nil {
+		line := strings.Join([]string{materializedLine, mt.guest, strconv.FormatUint(ino, 10)}, "\t")
+		if _, err := mt.record.WriteString(line + "\n"); err != nil {
 			failed("recording", err)
 		}
 	}
@@ -125,9 +210,13 @@ type kept struct {
 	ino  uint64
 }
 
-// ownerLine starts a line of a mount's record that says what kept does of a path; the others
-// name a directory that was filled.
-const ownerLine = "owner"
+// ownerLine, deferredLine, and materializedLine start record lines for template metadata;
+// other lines name a directory that was filled.
+const (
+	ownerLine        = "owner"
+	deferredLine     = "deferred"
+	materializedLine = "materialized"
+)
 
 // inherit gives what was just made from the template the owner and permissions the template
 // has for it. They are said to whoever asks and refuse nobody: the host's file is left for the
@@ -199,6 +288,7 @@ func (m *Machine) claim(mt *mounted) {
 // were filled with belongs to, from the file that is kept of that, and opens it to add to.
 func (mt *mounted) openRecord(path string) error {
 	mt.populated = map[string]bool{}
+	mt.deferred = map[uint64]deferredFile{}
 	if path == "" {
 		return nil
 	}
@@ -211,21 +301,39 @@ func (mt *mounted) openRecord(path string) error {
 	}
 	mt.kept = map[string]kept{}
 	for lines := bufio.NewScanner(f); lines.Scan(); {
-		// What an owner's line says comes before the path, which may have anything in it.
-		if fields := strings.SplitN(lines.Text(), "\t", 7); len(fields) == 7 && fields[0] == ownerLine {
-			uid, err1 := strconv.ParseUint(fields[2], 10, 32)
-			gid, err2 := strconv.ParseUint(fields[3], 10, 32)
-			ino, err3 := strconv.ParseUint(fields[5], 10, 64)
-			k := kept{Owner: Owner{uint32(uid), uint32(gid)}, ino: ino}
-			if fields[4] != "-" {
-				mode, err := strconv.ParseUint(fields[4], 8, 16)
-				k.mode, k.said, err1 = uint16(mode), true, cmp.Or(err1, err)
+		line := lines.Text()
+		// What an owner's or deferred file's line says comes before the path, which may have anything in it.
+		switch {
+		case strings.HasPrefix(line, ownerLine+"\t"):
+			if fields := strings.SplitN(line, "\t", 7); len(fields) == 7 {
+				uid, err1 := strconv.ParseUint(fields[2], 10, 32)
+				gid, err2 := strconv.ParseUint(fields[3], 10, 32)
+				ino, err3 := strconv.ParseUint(fields[5], 10, 64)
+				k := kept{Owner: Owner{uint32(uid), uint32(gid)}, ino: ino}
+				if fields[4] != "-" {
+					mode, err := strconv.ParseUint(fields[4], 8, 16)
+					k.mode, k.said, err1 = uint16(mode), true, cmp.Or(err1, err)
+				}
+				if fields[1] == mt.guest && err1 == nil && err2 == nil && err3 == nil {
+					mt.kept[fields[6]] = k
+				}
 			}
-			if fields[1] == mt.guest && err1 == nil && err2 == nil && err3 == nil {
-				mt.kept[fields[6]] = k
+		case strings.HasPrefix(line, deferredLine+"\t"):
+			if fields := strings.SplitN(line, "\t", 4); len(fields) == 4 && fields[1] == mt.guest {
+				if ino, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
+					mt.deferred[ino] = deferredFile{rel: fields[3]}
+				}
 			}
-		} else if guest, dir, ok := strings.Cut(lines.Text(), "\t"); ok && guest == mt.guest {
-			mt.populated[dir] = true
+		case strings.HasPrefix(line, materializedLine+"\t"):
+			if fields := strings.SplitN(line, "\t", 3); len(fields) == 3 && fields[1] == mt.guest {
+				if ino, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
+					delete(mt.deferred, ino)
+				}
+			}
+		default:
+			if guest, dir, ok := strings.Cut(line, "\t"); ok && guest == mt.guest {
+				mt.populated[dir] = true
+			}
 		}
 	}
 	mt.record = f
@@ -256,7 +364,7 @@ func (m *Machine) boot(mt *mounted) {
 	if mt.template == nil || mt.guest != "/private" {
 		return
 	}
-	m.populate(mt, "var/folders")
+	m.populate(mt, "var/folders", false)
 	if st, err := mt.root.Lstat("var/folders"); err != nil || !st.IsDir() {
 		return // a release whose template has no such directory
 	}

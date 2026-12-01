@@ -146,9 +146,9 @@ func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo,
 		info.mode, info.size = linkMode(t.inode), int64(len(link))
 		return t, info, errno
 	}
-	t, ok := p.resolve(path)
+	t, ok := p.resolveMeta(path)
 	if follow {
-		t, ok = p.followed(t, ok)
+		t, ok = p.followedMeta(t, ok)
 	}
 	if !ok {
 		p.note("  ENOENT %s %s", op, path)
@@ -361,7 +361,7 @@ var (
 	dirAttrs = []attr{
 		{0x1, 4, attrOne},
 		{0x2, 4, func(c *attrContext) []byte {
-			if t, ok := c.p.resolve(c.path); ok {
+			if t, ok := c.p.resolveMeta(c.path); ok {
 				if names, _, ok := c.p.dirNames(t); ok {
 					return le32(uint32(len(names)))
 				}
