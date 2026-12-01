@@ -80,12 +80,12 @@ func TestFeatureFlagsFrom(t *testing.T) {
 
 func TestResolvePlistAndParseLaunchdJob(t *testing.T) {
 	flags := map[string]bool{
-		"Security/SeparateUserKeychain":                false,
-		"UserManagement/SystemSessionD2":               false,
-		"Demo/EnableService":                           true,
-		"GenerativeLearningPlatform/PlatformDaemons":   false,
+		"Security/SeparateUserKeychain":                  false,
+		"UserManagement/SystemSessionD2":                 false,
+		"Demo/EnableService":                             true,
+		"GenerativeLearningPlatform/PlatformDaemons":     false,
 		"GenerativeLearningPlatform/ObservationIndexing": true,
-		"GenerativeLearningPlatform/MailIndexing":      true,
+		"GenerativeLearningPlatform/MailIndexing":        true,
 	}
 	penv := plistEnv{
 		flag:    func(spec string) (bool, error) { return flags[spec], nil },
@@ -330,6 +330,8 @@ func TestHostSpecialPortsExtraction(t *testing.T) {
 			MachServices: map[string]any{
 				"com.apple.unfreed":     map[string]any{"HostSpecialPort": uint64(17)},
 				"com.apple.arcade.fpsd": map[string]any{"HostSpecialPort": int64(31)},
+				"com.apple.badlow":      map[string]any{"HostSpecialPort": uint64(4)},
+				"com.apple.badhigh":     map[string]any{"HostSpecialPort": uint64(99)},
 				"com.apple.fairplayd":   true,
 			},
 		},
@@ -339,6 +341,14 @@ func TestHostSpecialPortsExtraction(t *testing.T) {
 				"com.apple.unfreed":     map[string]any{"HostSpecialPort": uint64(17)},
 				"com.apple.arcade.fpsd": map[string]any{"HostSpecialPort": int64(31)},
 			},
+		},
+		"com.apple.badlow": {
+			Label:        "com.apple.badlow",
+			MachServices: map[string]any{"com.apple.badlow": map[string]any{"HostSpecialPort": uint64(4)}},
+		},
+		"com.apple.badhigh": {
+			Label:        "com.apple.badhigh",
+			MachServices: map[string]any{"com.apple.badhigh": map[string]any{"HostSpecialPort": uint64(99)}},
 		},
 	}
 	got := hostSpecialPorts(daemons)

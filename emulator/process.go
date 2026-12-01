@@ -351,8 +351,11 @@ type Process struct {
 	fds      map[uint64]*fd
 	nextPort uint32
 
-	exited      bool
-	inKextRPC   bool  // blocked inside a synchronous kext->userland Mach RPC; do not re-enter p.uc
+	exited bool
+	// inKextRPC is true while this process's single CPU engine (p.uc) is paused inside a
+	// synchronous kext->userland Mach RPC to another daemon; the process cannot be re-entered
+	// until the RPC returns.
+	inKextRPC   bool
 	early       bool  // it exited while the guest the run is for was still running
 	taskName    *port // its task as those who may only name it have it (see machTaskNameForPid)
 	taskInspect *port // and as those who may look at it have it (see tasktoken.go)

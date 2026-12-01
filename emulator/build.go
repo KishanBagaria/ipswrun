@@ -934,15 +934,15 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 		var port uint32
 		switch n := m["HostSpecialPort"].(type) {
 		case uint64:
-			if n > 0 && n <= 0xffffffff {
+			if n > 7 && n <= 36 { // HOST_MAX_SPECIAL_KERNEL_PORT (7) < port <= HOST_MAX_SPECIAL_PORT (36)
 				port = uint32(n)
 			}
 		case int64:
-			if n > 0 && n <= 0xffffffff {
+			if n > 7 && n <= 36 {
 				port = uint32(n)
 			}
 		case int:
-			if n > 0 {
+			if n > 7 && n <= 36 {
 				port = uint32(n)
 			}
 		}

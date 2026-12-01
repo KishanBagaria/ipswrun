@@ -91,7 +91,7 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 
 	for len(replyPort.queue) == 0 && !replyPort.dead {
 		if !m.schedule() {
-			return machMessage{}, false
+			stopf("deadlock: waiting for kext Mach RPC reply")
 		}
 		if len(replyPort.queue) > 0 || replyPort.dead {
 			break
@@ -151,18 +151,33 @@ func (k *kextHost) ensureFairPlay() uint64 {
 	return k.fairplayRoot
 }
 
-func (k *kextHost) installFairPlayKPITraps() {
+func (k *kextHost) installFairPlayKPITraps() error {
+	requirePatch := func(name string, handler kextKPIHandler) error {
+		if !k.patchSymbol(name, handler) {
+			return fmt.Errorf("missing required FairPlay KPI symbol %s", name)
+		}
+		return nil
+	}
+
 	// IOService::waitForService and IOBufferMemoryDescriptor::withBytes.
-	k.patchAny([]string{"__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec"}, kpiWaitForService)
+	if err := requirePatch("__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec", kpiWaitForService); err != nil {
+		return err
+	}
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"}, kpiBufferMDWithBytes)
 
 	// Hardware AES engine boundary on IOAESAccelerator (resolved by symbol, zero hardcoded vtable offsets).
-	k.patchAny([]string{
+	if err := requirePatch(
 		"__ZN16IOAESAccelerator10performAESEP18IOMemoryDescriptorS1_yP7IOAESIV14IOAESOperationP12IOAESKeyDatayyPFvPviES7_",
-	}, kpiIOAESPerformIOMD)
-	k.patchAny([]string{
+		kpiIOAESPerformIOMD,
+	); err != nil {
+		return err
+	}
+	if err := requirePatch(
 		"__ZN16IOAESAccelerator10performAESEPvS0_P4taskyP7IOAESIV14IOAESOperationP12IOAESKeyDataPFvS0_iES0_",
-	}, kpiIOAESPerformPtr)
+		kpiIOAESPerformPtr,
+	); err != nil {
+		return err
+	}
 
 	// Random, time, and logging KPIs used by FairPlayIOKit.
 	k.patchAny([]string{"_read_random"}, kpiReadRandom)
@@ -172,26 +187,37 @@ func (k *kextHost) installFairPlayKPITraps() {
 	k.patchAny([]string{"_IOLogv"}, kpiLogNoop)
 
 	// Kernel-to-userland Mach RPC KPIs (FairPlayIOKit <-> fairplayd).
-	k.patchAny([]string{"_host_priv_self"}, kpiHostPrivSelf)
-	k.patchAny([]string{"_host_get_special_port"}, kpiHostGetSpecialPort)
+	if err := requirePatch("_host_priv_self", kpiHostPrivSelf); err != nil {
+		return err
+	}
+	if err := requirePatch("_host_get_special_port", kpiHostGetSpecialPort); err != nil {
+		return err
+	}
 	k.patchAny([]string{"_ipc_port_release_send"}, kpiLockNoop)
-	k.patchAny([]string{"_mach_msg_rpc_from_kernel_proper"}, kpiMachMsgRPCFromKernelProper)
+	if err := requirePatch("_mach_msg_rpc_from_kernel_proper", kpiMachMsgRPCFromKernelProper); err != nil {
+		return err
+	}
 	k.patchAny([]string{"_mach_msg_destroy_from_kernel_proper"}, kpiMachMsgDestroyFromKernelProper)
 
-	// Kernel VM copy / wire helpers used for OOL descriptors or user buffers.
+	// Kernel VM copy helpers used for OOL descriptors or user buffers.
 	k.patchAny([]string{"_vm_map_copyin"}, kpiVMMapCopyin)
 	k.patchAny([]string{"_vm_map_copyout"}, kpiVMMapCopyout)
 	k.patchAny([]string{"_vm_map_copy_discard"}, kpiVMMapCopyDiscard)
-	k.patchAny([]string{"_vm_map_wire", "_vm_map_unwire"}, kpiReturnZero)
 	k.patchAny([]string{"_vm_deallocate"}, kpiVMDeallocate)
 
 	// Standard NDR_record and ipc_kernel_map globals.
 	if addr, ok := k.symByName["_NDR_record"]; ok {
 		k.write(addr, []byte{0, 0, 0, 0, 1, 0, 0, 0})
 	}
-	if addr, ok := k.symByName["_ipc_kernel_map"]; ok && k.u64(addr) == 0 {
-		k.write(addr, le64(k.mallocZero(256)))
+	if addr, ok := k.symByName["_ipc_kernel_map"]; ok {
+		if cur := k.u64(addr); cur == 0 {
+			k.ipcKernelMapAddr = k.mallocZero(256)
+			k.write(addr, le64(k.ipcKernelMapAddr))
+		} else {
+			k.ipcKernelMapAddr = cur
+		}
 	}
+	return nil
 }
 
 func (k *kextHost) bootFairPlay() error {
@@ -207,7 +233,9 @@ func (k *kextHost) bootFairPlay() error {
 		return err
 	}
 
-	k.installFairPlayKPITraps()
+	if err := k.installFairPlayKPITraps(); err != nil {
+		return err
+	}
 
 	k.booting = true
 	defer func() { k.booting = false }()
@@ -316,8 +344,9 @@ func (k *kextHost) setOSDictString(dict uint64, key, val string) {
 
 func kpiWaitForService(k *kextHost) {
 	// IOService::waitForService(LIBKERN_CONSUMED OSDictionary *matching, mach_timespec_t *timeout) -> IOService* (not retained)
-	matching := k.x(0)
+	matching, timeout := k.x(0), k.x(1)
 	var found uint64
+	var searched string
 	if matching != 0 {
 		getObj := k.symByName["__ZNK12OSDictionary9getObjectEPKc"]
 		getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
@@ -329,6 +358,7 @@ func kpiWaitForService(k *kextHost) {
 				if valObj != 0 {
 					if cs := k.call(getCStr, valObj); cs != 0 {
 						name := k.cstr(cs)
+						searched = name
 						if svc := k.services[name]; svc != 0 {
 							found = svc
 							break
@@ -338,6 +368,9 @@ func kpiWaitForService(k *kextHost) {
 			}
 		}
 		k.releaseOSObject(matching)
+	}
+	if found == 0 && timeout == 0 {
+		stopKind(StopUnimplemented, "kext IOService::waitForService: no service matched %q", searched)
 	}
 	k.setX(0, found)
 }
@@ -571,9 +604,11 @@ func kpiRandom(k *kextHost) {
 }
 
 func kpiClockGetCalendarMicrotime(k *kextHost) {
+	// clock_get_calendar_microtime(clock_sec_t *secs, clock_usec_t *microsecs):
+	// on LP64, clock_sec_t is unsigned long (8 bytes) and clock_usec_t is unsigned int (4 bytes).
 	now := k.m.clock.now()
 	if secPtr := k.x(0); secPtr != 0 {
-		k.write(secPtr, le32(uint32(now.Unix())))
+		k.write(secPtr, le64(uint64(now.Unix())))
 	}
 	if usecPtr := k.x(1); usecPtr != 0 {
 		k.write(usecPtr, le32(uint32(now.Nanosecond()/1000)))
@@ -597,28 +632,14 @@ func kpiMicroUptime(k *kextHost) {
 // ---- Kernel <-> userland Mach RPC (FairPlayIOKit <-> fairplayd) ----
 
 func (k *kextHost) ipcPortFor(q *port) uint64 {
-	if q == nil {
-		return 0
-	}
-	if q.dead {
-		if old, ok := k.portToIPC[q]; ok {
-			delete(k.portToIPC, q)
-			delete(k.ipcPorts, old)
-			k.free(old)
-		}
+	if q == nil || q.dead {
 		return 0
 	}
 	if addr, ok := k.portToIPC[q]; ok {
 		return addr
 	}
-	// Prune any dead ports before allocating a new synthetic ipc_port_t stub.
-	for p, old := range k.portToIPC {
-		if p.dead {
-			delete(k.portToIPC, p)
-			delete(k.ipcPorts, old)
-			k.free(old)
-		}
-	}
+	// Synthetic ipc_port_t stubs are never freed/reused so stale pointers held by kexts
+	// always resolve to a dead *port (-> MACH_SEND_INVALID_DEST) rather than aliasing a new port.
 	addr := k.mallocZero(64)
 	k.ipcPorts[addr] = q
 	k.portToIPC[q] = addr
@@ -631,29 +652,46 @@ func kpiHostPrivSelf(k *kextHost) {
 
 func kpiHostGetSpecialPort(k *kextHost) {
 	// host_get_special_port(host_priv_t host, int node, int which, ipc_port_t *port) -> kern_return_t
-	which := uint32(k.x(2))
+	// Per XNU osfmk/kern/host.c: reject NULL/non-host_priv, HOST_SECURITY_PORT (3), <= 0, or > HOST_MAX_SPECIAL_PORT (36).
+	host := k.x(0)
+	which := int32(k.x(2))
 	outPort := k.x(3)
-	q := k.m.hostSpecialPort(k.caller, which)
+	if host != kextHostPrivAddr || which <= 0 || which == 3 || which > 36 {
+		k.setX(0, kernInvalidArg)
+		return
+	}
+	q := k.m.hostSpecialPort(k.caller, uint32(which))
 	if outPort != 0 {
 		k.write(outPort, le64(k.ipcPortFor(q)))
-	}
-	if q == nil {
-		k.setX(0, 0) // XNU returns KERN_SUCCESS with IPC_PORT_NULL when unset
-		return
 	}
 	k.setX(0, 0)
 }
 
+func (k *kextHost) isKernelVMMap(vmMap uint64) bool {
+	return vmMap == 0 || vmMap == kextTaskAddr || (k.ipcKernelMapAddr != 0 && vmMap == k.ipcKernelMapAddr)
+}
+
 func kpiVMMapCopyin(k *kextHost) {
 	// vm_map_copyin(vm_map_t src_map, vm_map_address_t src_addr, vm_map_size_t len, boolean_t src_destroy, vm_map_copy_t *copy_result)
-	srcAddr, length, outPtr := k.x(1), k.x(2), k.x(4)
+	srcMap, srcAddr, length, outPtr := k.x(0), k.x(1), k.x(2), k.x(4)
 	if length > 64<<20 {
 		k.setX(0, kernInvalidArg)
 		return
 	}
 	var data []byte
 	if length > 0 {
-		data = k.read(srcAddr, length)
+		if k.isKernelVMMap(srcMap) {
+			data = k.read(srcAddr, length)
+		} else if proc := k.procForTask(srcMap); proc != nil {
+			var ok bool
+			data, ok = guardedGuestRead(proc, srcAddr, length)
+			if !ok {
+				k.setX(0, kernInvalidAddress)
+				return
+			}
+		} else {
+			stopKind(StopUnimplemented, "kext vm_map_copyin: unrecognized vm_map_t %#x", srcMap)
+		}
 	}
 	handle := k.mallocZero(32)
 	k.vmCopies[handle] = append([]byte(nil), data...)
@@ -665,7 +703,10 @@ func kpiVMMapCopyin(k *kextHost) {
 
 func kpiVMMapCopyout(k *kextHost) {
 	// vm_map_copyout(vm_map_t dst_map, vm_map_address_t *dst_addr, vm_map_copy_t copy)
-	outAddr, handle := k.x(1), k.x(2)
+	dstMap, outAddr, handle := k.x(0), k.x(1), k.x(2)
+	if !k.isKernelVMMap(dstMap) {
+		stopKind(StopUnimplemented, "kext vm_map_copyout: non-kernel dst_map %#x", dstMap)
+	}
 	data, ok := k.vmCopies[handle]
 	if !ok {
 		k.setX(0, kernInvalidArg)
@@ -693,10 +734,20 @@ func kpiVMMapCopyDiscard(k *kextHost) {
 }
 
 func kpiVMDeallocate(k *kextHost) {
-	addr := k.x(1)
-	delete(k.vmCopies, addr)
-	if _, ok := k.allocs[addr]; ok {
-		k.free(addr)
+	dstMap, addr := k.x(0), k.x(1)
+	if !k.isKernelVMMap(dstMap) {
+		stopKind(StopUnimplemented, "kext vm_deallocate: non-kernel vm_map_t %#x", dstMap)
+	}
+	if addr != 0 {
+		_, inCopies := k.vmCopies[addr]
+		_, inAllocs := k.allocs[addr]
+		if !inCopies && !inAllocs {
+			stopKind(StopUnimplemented, "kext vm_deallocate: unknown address %#x", addr)
+		}
+		delete(k.vmCopies, addr)
+		if inAllocs {
+			k.free(addr)
+		}
 	}
 	k.setX(0, 0)
 }
@@ -749,7 +800,6 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 	kHdr := k.read(msgAddr, 32)
 	bits := le.Uint32(kHdr[0:4])
 	remoteIPC := le.Uint64(kHdr[8:16])
-	voucher := le.Uint32(kHdr[24:28])
 	msgID := le.Uint32(kHdr[28:32])
 
 	remotePort := k.ipcPorts[remoteIPC]
@@ -796,11 +846,13 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 					payload = append([]byte(nil), vmc...)
 					delete(k.vmCopies, srcPtr)
 					k.free(srcPtr)
-				} else if srcPtr != 0 && oolSize > 0 {
-					payload = k.read(srcPtr, uint64(oolSize))
+				} else if oolSize > 0 {
+					stopKind(StopUnimplemented, "kext mach_msg_rpc_from_kernel_proper: OOL descriptor %#x (size %d) is not a vm_map_copy_t", srcPtr, oolSize)
 				}
-				oolOff := 24 + len(uBody)
-				ools = append(ools, outOfLine{at: oolOff, data: payload})
+				if len(payload) > 0 {
+					oolOff := 24 + len(uBody)
+					ools = append(ools, outOfLine{at: oolOff, data: payload})
+				}
 				var desc [16]byte
 				desc[8] = dealloc
 				desc[9] = copyOpt
@@ -818,10 +870,10 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 	// Build 24-byte userland header with remote/local swapped for receiver:
 	// receiver sees msgh_remote_port = send-once reply port, msgh_local_port = its receive port.
 	remoteDisp := bits & 0x1F
-	uBits := (bits & bitsComplex) | (moveSendOnce) | (remoteDisp << 8)
+	uBits := (bits & bitsComplex) | arriving(moveSendOnce) | (arriving(remoteDisp) << 8)
 	uSize := uint32(24 + len(uBody))
 	uData := make([]byte, 0, uSize)
-	uData = append(uData, le32(uBits, uSize, 0, 0, voucher, msgID)...)
+	uData = append(uData, le32(uBits, uSize, 0, 0, 0, msgID)...)
 	uData = append(uData, uBody...)
 
 	replyPort := &port{m: k.m}
@@ -870,7 +922,6 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 		descCount := int(le.Uint32(rBody[0:4]))
 		kReplyBody = append(kReplyBody, rBody[0:4]...)
 		at := 4
-		oolIdx := 0
 		for range descCount {
 			if at+12 > len(rBody) {
 				rollbackReplyBufs()
@@ -885,16 +936,19 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 					return
 				}
 				var payload []byte
-				if oolIdx < len(replyMsg.memory) {
-					payload = replyMsg.memory[oolIdx].data
-					oolIdx++
+				for _, mem := range replyMsg.memory {
+					if mem.at == 24+at {
+						payload = mem.data
+						break
+					}
 				}
-				buf := k.malloc(uint64(max(len(payload), 16)))
+				var buf uint64
 				if len(payload) > 0 {
+					buf = k.malloc(uint64(max(len(payload), 16)))
 					k.write(buf, payload)
+					k.vmCopies[buf] = append([]byte(nil), payload...)
+					allocatedReplyBufs = append(allocatedReplyBufs, buf)
 				}
-				k.vmCopies[buf] = append([]byte(nil), payload...)
-				allocatedReplyBufs = append(allocatedReplyBufs, buf)
 				var desc [16]byte
 				le.PutUint64(desc[0:8], buf)
 				desc[8] = rBody[at+8]

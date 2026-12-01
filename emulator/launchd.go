@@ -33,10 +33,10 @@ const (
 	xpcReply = 0x20000000 // the id of an answer
 
 	// What is asked: in the low bits of a message's id, or in older releases in the message.
-	routineLookUp       = 207
-	routineLookUpLegacy = 804 // the same question, as bootstrap_look_up asks it
-	routineCheckIn      = 805
-	routineCheckInMach  = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
+	routineLookUp            = 207
+	routineLookUpLegacy      = 804 // the same question, as bootstrap_look_up asks it
+	routineCheckIn           = 805
+	routineCheckInMach       = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
 	routineOldCheckIn        = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
 	routineSocketCheckIn     = 101 // launch_socket_service_check_in: legacy socket-service check-in (113 for non-jobs)
 	routineParent            = 203 // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)

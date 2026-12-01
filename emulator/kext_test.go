@@ -1035,5 +1035,63 @@ func TestFairPlayKPIEdgeCases(t *testing.T) {
 		if _, exists := k.allocs[oolBuf]; exists {
 			t.Fatal("oolBuf alloc survived mach_msg_destroy_from_kernel_proper")
 		}
+
+		// clock_get_calendar_microtime must write full 8-byte LP64 clock_sec_t (clearing upper 32 bits).
+		secBuf := k.malloc(8)
+		usecBuf := k.malloc(4)
+		k.write(secBuf, le64(0xdeadbeefcafebabe))
+		k.setX(0, secBuf)
+		k.setX(1, usecBuf)
+		kpiClockGetCalendarMicrotime(k)
+		if got := k.u64(secBuf); got>>32 != 0 || got == 0 {
+			t.Fatalf("clock_get_calendar_microtime secs = %#x, want 64-bit unix seconds with zero upper bits", got)
+		}
+
+		// ipcPortFor must not reuse dead port stub addresses (prevents stale ipc_port_t aliasing).
+		p1 := &port{m: p.m}
+		a1 := k.ipcPortFor(p1)
+		p1.dead = true
+		if got := k.ipcPortFor(p1); got != 0 {
+			t.Fatalf("ipcPortFor(dead) = %#x, want 0", got)
+		}
+		p2 := &port{m: p.m}
+		a2 := k.ipcPortFor(p2)
+		if a2 == a1 {
+			t.Fatalf("ipcPortFor reused dead stub address %#x", a1)
+		}
+
+		// host_get_special_port rejects invalid host, <=0, HOST_SECURITY_PORT(3), and >36.
+		outPort := k.mallocZero(8)
+		for _, tc := range []struct {
+			host  uint64
+			which uint64
+		}{
+			{0, 17},
+			{kextHostPrivAddr, 0},
+			{kextHostPrivAddr, 3},
+			{kextHostPrivAddr, 37},
+		} {
+			k.setX(0, tc.host)
+			k.setX(1, 0)
+			k.setX(2, tc.which)
+			k.setX(3, outPort)
+			kpiHostGetSpecialPort(k)
+			if got := k.x(0); got != kernInvalidArg {
+				t.Errorf("host_get_special_port(host=%#x, which=%d) = %#x, want %#x", tc.host, tc.which, got, kernInvalidArg)
+			}
+		}
+
+		// vm_deallocate must stop on unknown addresses instead of silently returning KERN_SUCCESS.
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.setX(0, kextTaskAddr)
+			k.setX(1, 0xdeadbeef)
+			k.setX(2, 16)
+			kpiVMDeallocate(k)
+		}()
+		if st, ok := caught.(stop); !ok || st.kind != StopUnimplemented {
+			t.Fatalf("vm_deallocate(unknown) caught %#v, want StopUnimplemented", caught)
+		}
 	})
 }

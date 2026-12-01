@@ -143,11 +143,12 @@ type kextHost struct {
 	ipcPorts  map[uint64]*port
 	portToIPC map[*port]uint64
 	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
-	vmCopies map[uint64][]byte
-	rwLocks    map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
-	recLocks   map[uint64]int         // IORecursiveLock* -> recursive hold depth
-	semaphores map[uint64]int64       // semaphore_t -> current count
-	cmdGates   map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
+	vmCopies         map[uint64][]byte
+	ipcKernelMapAddr uint64
+	rwLocks          map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
+	recLocks         map[uint64]int         // IORecursiveLock* -> recursive hold depth
+	semaphores       map[uint64]int64       // semaphore_t -> current count
+	cmdGates         map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
 
 	// Trap handoff state between engine hooks and k.call loop.
 	trapKind    kextTrapKind
@@ -283,6 +284,7 @@ func (k *kextHost) stripTaggedBaseReg(pc uint64, wantTop uint64, hasWantTop bool
 	}
 	return false
 }
+
 type kextHooks struct{ k *kextHost }
 
 func (h kextHooks) interrupt(number uint32) {
@@ -548,31 +550,31 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 	}
 
 	k := &kextHost{
-		m:            m,
-		kc:           kc,
-		kcFile:       f,
-		loadedKexts:  map[string]bool{"com.apple.kernel": true, "com.apple.iokit.IOSurface": true},
-		kcBase:       topText.Addr,
-		slide:        kextImageBase - topText.Addr,
-		trace:        m.cfg.Trace,
-		mapped:       map[uint64]uint32{},
-		symByName:    map[string]uint64{},
-		symByAddr:    map[uint64]string{},
-		traps:        map[uint64]*kextTrap{},
-		nextStub:     kextStubStart,
-		heapNext:     kextHeapBase,
-		heapMapped:   kextHeapBase,
-		allocs:       map[uint64]uint64{},
-		freeLists:    map[uint64][]uint64{},
-		sharedNext:   kextSharedBase,
-		procToTask:   map[*Process]uint64{},
-		taskToProc:   map[uint64]*Process{},
-		taskRefs:     map[uint64]int{},
-		procToBSD:    map[*Process]uint64{},
-		bsdToProc:    map[uint64]*Process{},
-		memDescs:     map[uint64]*kextMemDesc{},
-		memMaps:      map[uint64]*kextMemMap{},
-		sharedMaps:   map[*sharedMemory]*kextSharedMap{},
+		m:                m,
+		kc:               kc,
+		kcFile:           f,
+		loadedKexts:      map[string]bool{"com.apple.kernel": true, "com.apple.iokit.IOSurface": true},
+		kcBase:           topText.Addr,
+		slide:            kextImageBase - topText.Addr,
+		trace:            m.cfg.Trace,
+		mapped:           map[uint64]uint32{},
+		symByName:        map[string]uint64{},
+		symByAddr:        map[uint64]string{},
+		traps:            map[uint64]*kextTrap{},
+		nextStub:         kextStubStart,
+		heapNext:         kextHeapBase,
+		heapMapped:       kextHeapBase,
+		allocs:           map[uint64]uint64{},
+		freeLists:        map[uint64][]uint64{},
+		sharedNext:       kextSharedBase,
+		procToTask:       map[*Process]uint64{},
+		taskToProc:       map[uint64]*Process{},
+		taskRefs:         map[uint64]int{},
+		procToBSD:        map[*Process]uint64{},
+		bsdToProc:        map[uint64]*Process{},
+		memDescs:         map[uint64]*kextMemDesc{},
+		memMaps:          map[uint64]*kextMemMap{},
+		sharedMaps:       map[*sharedMemory]*kextSharedMap{},
 		objPorts:         map[uint64]*port{},
 		services:         map[string]uint64{},
 		iosurfaceClients: map[uint64]bool{},
@@ -580,15 +582,15 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		ipcPorts:         map[uint64]*port{},
 		portToIPC:        map[*port]uint64{},
 		vmCopies:         map[uint64][]byte{},
-		metaClasses:  map[string]*kextMetaClass{},
-		metaByAddr:   map[uint64]*kextMetaClass{},
-		metaAlloc:    map[string]kextMetaAlloc{},
-		zoneSizes:    map[uint64]uint64{},
-		rwLocks:      map[uint64]kextRWLock{},
-		recLocks:     map[uint64]int{},
-		semaphores:   map[uint64]int64{},
-		cmdGates:     map[uint64]kextCmdGate{},
-		sp:           kextStackTop - 0x100,
+		metaClasses:      map[string]*kextMetaClass{},
+		metaByAddr:       map[uint64]*kextMetaClass{},
+		metaAlloc:        map[string]kextMetaAlloc{},
+		zoneSizes:        map[uint64]uint64{},
+		rwLocks:          map[uint64]kextRWLock{},
+		recLocks:         map[uint64]int{},
+		semaphores:       map[uint64]int64{},
+		cmdGates:         map[uint64]kextCmdGate{},
+		sp:               kextStackTop - 0x100,
 	}
 	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {
 		k.auditHits = map[string]int{}
@@ -1014,9 +1016,9 @@ func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
 
 // ---- kext memory & register helpers ----
 
-func (k *kextHost) x(i int) uint64        { return k.uc.reg(regX0 + i) }
-func (k *kextHost) setX(i int, v uint64)  { k.uc.setReg(regX0+i, v) }
-func (k *kextHost) lr() uint64            { return k.uc.reg(regLR) }
+func (k *kextHost) x(i int) uint64       { return k.uc.reg(regX0 + i) }
+func (k *kextHost) setX(i int, v uint64) { k.uc.setReg(regX0+i, v) }
+func (k *kextHost) lr() uint64           { return k.uc.reg(regLR) }
 func (k *kextHost) u32(addr uint64) uint32 {
 	b, err := k.uc.memRead(addr, 4)
 	if err != nil {
