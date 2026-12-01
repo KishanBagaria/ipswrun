@@ -613,15 +613,22 @@ func (p *Process) changeKQ(q *kqueue, c kevent) bool {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	w, ok := q.kqs[key]
 	f := p.fds[c.ident]
+	dropReady := func() {
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
+		})
+	}
 	switch {
 	case c.flags&evDelete != 0 && ok:
 		delete(q.kqs, key)
+		dropReady()
 	case ok && c.flags&evAdd == 0 && c.flags&evEnable != 0:
 		w.flags &^= evDisable
 		q.kqs[key] = w
 	case ok && c.flags&evAdd == 0 && c.flags&evDisable != 0:
 		w.flags |= evDisable
 		q.kqs[key] = w
+		dropReady()
 	case f == nil || f.kq == nil:
 		return ok
 	case c.filter != filterRead:
@@ -629,6 +636,9 @@ func (p *Process) changeKQ(q *kqueue, c kevent) bool {
 		q.errors = append(q.errors, c)
 	case c.flags&evAdd != 0:
 		q.kqs[key] = c
+		if c.flags&evDisable != 0 {
+			dropReady()
+		}
 	}
 	return true
 }

@@ -856,10 +856,13 @@ func TestLsofProcInfo(t *testing.T) {
 			t.Errorf("call 3 flavor 2 vnode: type=%d path=%q", le.Uint32(vfi[24+136:]), vfi[24+152:24+192])
 		}
 
-		// Pipe fds for flavor 6.
-		q := &pipe{id: 7, size: pipeSize, readers: 1, writers: 1, data: []byte("abc")}
+		// Pipe fds for flavor 6, with consecutive pipe IDs (2 and 3) to verify distinct handles.
+		q := &pipe{id: 2, size: pipeSize, readers: 1, writers: 1, data: []byte("abc")}
 		nR := p.newFD(&fd{kind: pipeFD, pipe: q, refs: 1})
 		nW := p.newFD(&fd{kind: pipeFD, pipe: q, flags: flagWriteOnly | flagWritten, refs: 1})
+		q2 := &pipe{id: 3, size: pipeSize, readers: 1, writers: 1}
+		nR2 := p.newFD(&fd{kind: pipeFD, pipe: q2, refs: 1})
+		nW2 := p.newFD(&fd{kind: pipeFD, pipe: q2, flags: flagWriteOnly, refs: 1})
 		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nR, buf, 184); carry || x0 != 184 {
 			t.Fatalf("call 3 flavor 6 read end = carry:%v x0:%d, want 184", carry, x0)
 		}
@@ -868,11 +871,27 @@ func TestLsofProcInfo(t *testing.T) {
 			t.Fatalf("call 3 flavor 6 write end = carry:%v x0:%d, want 184", carry, x0)
 		}
 		p1 := p.read(buf, 184)
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nR2, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 pipe2 read end = carry:%v x0:%d, want 184", carry, x0)
+		}
+		p2r := p.read(buf, 184)
+		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nW2, buf, 184); carry || x0 != 184 {
+			t.Fatalf("call 3 flavor 6 pipe2 write end = carry:%v x0:%d, want 184", carry, x0)
+		}
+		p2w := p.read(buf, 184)
 		if le.Uint32(p0[0:]) != 1 || le.Uint32(p1[0:]) != 0x10002 {
 			t.Errorf("pipe openflags = (%#x, %#x), want (0x1, 0x10002)", le.Uint32(p0[0:]), le.Uint32(p1[0:]))
 		}
-		if le.Uint64(p0[160:]) == 0 || le.Uint64(p0[160:]) != le.Uint64(p1[168:]) || le.Uint64(p1[160:]) != le.Uint64(p0[168:]) {
-			t.Errorf("pipe handles not cross-linked: r=(%#x,%#x) w=(%#x,%#x)", le.Uint64(p0[160:]), le.Uint64(p0[168:]), le.Uint64(p1[160:]), le.Uint64(p1[168:]))
+		h0r, h0w := le.Uint64(p0[160:]), le.Uint64(p1[160:])
+		h2r, h2w := le.Uint64(p2r[160:]), le.Uint64(p2w[160:])
+		if h0r == 0 || h0r != le.Uint64(p1[168:]) || h0w != le.Uint64(p0[168:]) {
+			t.Errorf("pipe handles not cross-linked: r=(%#x,%#x) w=(%#x,%#x)", h0r, le.Uint64(p0[168:]), h0w, le.Uint64(p1[168:]))
+		}
+		if h2r == 0 || h2r != le.Uint64(p2w[168:]) || h2w != le.Uint64(p2r[168:]) {
+			t.Errorf("pipe2 handles not cross-linked: r=(%#x,%#x) w=(%#x,%#x)", h2r, le.Uint64(p2r[168:]), h2w, le.Uint64(p2w[168:]))
+		}
+		if h0r == h2r || h0r == h2w || h0w == h2r || h0w == h2w {
+			t.Errorf("distinct pipes collided handles: pipe1=(%#x,%#x) pipe2=(%#x,%#x)", h0r, h0w, h2r, h2w)
 		}
 		// Type mismatch & validation errors.
 		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, nR, buf, 1200); !carry || x0 != eBADF {
@@ -1006,12 +1025,31 @@ func TestKeventReadOnUserKqueue(t *testing.T) {
 		if len(wl.ready) != 1 || wl.ready[0].data != 2 {
 			t.Fatalf("after EVFILT_USER+SIGNAL: ready = %+v, want data=2", wl.ready)
 		}
-		wl.ready = nil
 
-		// Deleting watch leaves workloop idle.
+		// EV_DISABLE, EV_ADD|EV_DISABLE, and EV_DELETE drop stale ready events.
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evDisable, udata: 0xbeef}})
+		if len(wl.ready) != 0 {
+			t.Fatalf("EV_DISABLE did not drop stale ready event: %+v", wl.ready)
+		}
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evEnable, udata: 0xbeef}})
+		p.watchedKQs(wl, now)
+		if len(wl.ready) != 1 {
+			t.Fatalf("re-enable did not re-queue ready event: %+v", wl.ready)
+		}
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evAdd | evDisable, udata: 0xbeef}})
+		if len(wl.ready) != 0 {
+			t.Fatalf("EV_ADD|EV_DISABLE did not drop stale ready event: %+v", wl.ready)
+		}
+		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evEnable, udata: 0xbeef}})
+		p.watchedKQs(wl, now)
+		if len(wl.ready) != 1 {
+			t.Fatalf("re-enable before delete did not re-queue ready event: %+v", wl.ready)
+		}
+
+		// Deleting watch drops stale ready event and leaves workloop idle.
 		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evDelete, udata: 0xbeef}})
-		if !wl.idle() {
-			t.Errorf("workloop should be idle after deleting kqueue watch")
+		if len(wl.ready) != 0 || !wl.idle() {
+			t.Errorf("workloop should drop stale ready and be idle after deleting kqueue watch: ready=%+v", wl.ready)
 		}
 	})
 }

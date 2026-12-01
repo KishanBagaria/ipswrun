@@ -596,7 +596,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 		if f.kind == pipeFD {
 			q := f.pipe
 			copy(out[24:160], mungeVinfoStat(about.pipeStat(f)))
-			rHandle, wHandle := q.id<<1|1, q.id<<1|2
+			rHandle, wHandle := q.id<<2|1, q.id<<2|2
 			if f.writing() {
 				le.PutUint64(out[160:], wHandle)
 				if q.readers > 0 {
