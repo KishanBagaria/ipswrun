@@ -1852,6 +1852,8 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	case 1:
 		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size, a)
 	case 2: // answered below
+	case 3: // PROC_INFO_CALL_PIDFDINFO (proc_pidfdinfo)
+		return p.pidFDInfo(uint32(a[1]), flavor, int32(a[3]), buf, size, a)
 	case 4: // PROC_INFO_CALL_KERNMSGBUF (dmesg): XNU proc_kernmsgbuf requires suser (EPERM for non-root, measured on macOS 27.2.1)
 		if p.uid != 0 {
 			return -ePERM
@@ -1869,8 +1871,12 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	}
 	pid := uint32(a[1])
-	if flavor == pidPlatformInfo && size < 4 {
-		// XNU proc_info.c:2158 checks buffersize < size (ENOMEM) before proc_find(pid).
+	switch {
+	case flavor == pidPlatformInfo && size < 4,
+		flavor == pidVnodePathInfo && size < 2352,
+		flavor == pidListFileports && buf != 0 && size < 8,
+		flavor == pidRegionPathInfo2 && size < 1272:
+		// XNU proc_info.c checks buffersize < size (ENOMEM) before proc_find(pid).
 		return -eNOMEM
 	}
 	if pid == 0 && p.mustBe != nil {
@@ -1927,6 +1933,10 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 			return 64
 		case flavor == pidPathInfo:
 			return p.pathInfo(about.path, buf, size)
+		case flavor == pidVnodePathInfo:
+			return p.vnodePathInfo(about, buf, size)
+		case flavor == pidListFileports:
+			return p.listFileports(about, buf, size)
 		case flavor == pidUniqueInfo && size >= 56:
 			p.write(buf, about.uniqueInfo())
 			return 56
@@ -1938,6 +1948,8 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		case flavor == pidArchInfo && size >= 8: // the CPU's type and its kind
 			p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 			return 8
+		case flavor == pidRegionPathInfo2:
+			return p.regionPathInfo2(about, a[3], buf, size)
 		case flavor == pidPlatformInfo:
 			p.write(buf, le32(about.platformID))
 			return 4
@@ -1954,18 +1966,21 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 
 // The flavours of proc_pidinfo that are answered.
 const (
-	pidListFDs        = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
-	pidTaskAllInfo    = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
-	pidBSDInfo        = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
-	pidTaskInfo       = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
-	pidPathInfo       = 11 // PROC_PIDPATHINFO: where its program is
-	pidShortBSDInfo   = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
-	pidUniqueInfo     = 17 // PROC_PIDUNIQIDENTIFIERINFO
-	pidBSDInfoUnique  = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
-	pidArchInfo       = 19 // PROC_PIDARCHINFO
-	pidListDynKqueues = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
-	pidPlatformInfo   = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)
-	pidRegionPath     = 31 // PROC_PIDREGIONPATH: {address, length, path}
+	pidListFDs         = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
+	pidTaskAllInfo     = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
+	pidBSDInfo         = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
+	pidTaskInfo        = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
+	pidVnodePathInfo   = 9  // PROC_PIDVNODEPATHINFO: struct proc_vnodepathinfo (cwd + root)
+	pidPathInfo        = 11 // PROC_PIDPATHINFO: where its program is
+	pidShortBSDInfo    = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
+	pidListFileports   = 14 // PROC_PIDLISTFILEPORTS: struct proc_fileportinfo[]
+	pidUniqueInfo      = 17 // PROC_PIDUNIQIDENTIFIERINFO
+	pidBSDInfoUnique   = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
+	pidArchInfo        = 19 // PROC_PIDARCHINFO
+	pidRegionPathInfo2 = 22 // PROC_PIDREGIONPATHINFO2: struct proc_regionwithpathinfo (mapped vnodes only)
+	pidListDynKqueues  = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
+	pidPlatformInfo    = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)
+	pidRegionPath      = 31 // PROC_PIDREGIONPATH: {address, length, path}
 
 	procInfoLP64 = 0x10       // PROC_FLAG_LP64
 	procInfoExec = 0x4000     // PROC_FLAG_EXEC: it was started as, or has become, a program
@@ -2089,7 +2104,7 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		}
 		p.write(buf, info)
 		return 56
-	case (flavor == pidTaskAllInfo || flavor == pidBSDInfo || flavor == pidTaskInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs) && p.uid != 0:
+	case (flavor == pidTaskAllInfo || flavor == pidBSDInfo || flavor == pidTaskInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs || flavor == pidVnodePathInfo || flavor == pidListFileports || flavor == pidRegionPathInfo2) && p.uid != 0:
 		return -ePERM
 	case flavor == pidBSDInfo && size >= 136:
 		p.write(buf, full())

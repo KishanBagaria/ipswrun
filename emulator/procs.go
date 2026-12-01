@@ -2,8 +2,11 @@ package emulator
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"slices"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -281,30 +284,348 @@ func (f *fd) listed() uint32 {
 	return listedFile
 }
 
-// listFDs is PROC_PIDLISTFDS of a process, for the process itself.
+// listFDs is PROC_PIDLISTFDS of a process, for the caller's own user or root (as measured on macOS 27.2.1).
 func (p *Process) listFDs(about *Process, buf, size uint64, a []uint64) int64 {
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
 	switch {
-	case about != p:
-		p.unimplemented("proc_pidinfo's list of another process's descriptors", a)
-		return -eNOSYS
 	case buf == 0 && size == 0:
-		if p.fdRoom == fdRoomUnknown {
+		if about.fdRoom == fdRoomUnknown {
 			p.unimplemented("how large the table of descriptors is, of a process that began with one above the first 25", a)
 			return -eNOSYS
 		}
-		return int64(p.fdRoom+20) * 8
+		return int64(about.fdRoom+20) * 8
 	case size < 8:
 		return -eNOMEM
 	}
 	var out []byte
-	for _, n := range slices.Sorted(maps.Keys(p.fds)) {
+	for _, n := range slices.Sorted(maps.Keys(about.fds)) {
 		if uint64(len(out))+8 > size {
 			break
 		}
-		out = append(out, le32(uint32(n), p.fds[n].listed())...)
+		out = append(out, le32(uint32(n), about.fds[n].listed())...)
 	}
 	p.write(buf, out)
 	return int64(len(out))
+}
+
+// mungeVinfoStat converts a 144-byte struct stat64 into a 136-byte struct vinfo_stat
+// (matching XNU munge_vinfo_stat in bsd/kern/proc_info.c).
+func mungeVinfoStat(sb []byte) []byte {
+	v := make([]byte, 136)
+	copy(v[0:24], sb[0:24])     // dev, mode, nlink, ino, uid, gid
+	copy(v[24:88], sb[32:96])   // atime, mtime, ctime, birthtime
+	copy(v[88:116], sb[96:124]) // size, blocks, blksize, flags, gen
+	copy(v[116:120], sb[24:28]) // rdev
+	return v
+}
+
+func vnodeTypeFromMode(mode uint16) uint32 {
+	switch mode & syscall.S_IFMT {
+	case syscall.S_IFREG:
+		return 1 // VREG
+	case syscall.S_IFDIR:
+		return 2 // VDIR
+	case syscall.S_IFBLK:
+		return 3 // VBLK
+	case syscall.S_IFCHR:
+		return 4 // VCHR
+	case syscall.S_IFLNK:
+		return 5 // VLNK
+	case syscall.S_IFSOCK:
+		return 6 // VSOCK
+	case syscall.S_IFIFO:
+		return 7 // VFIFO
+	}
+	return 0 // VNON
+}
+
+// vnodeInfoPath builds struct vnode_info_path (1176 bytes: 152-byte vnode_info + 1024-byte path).
+func (p *Process) vnodeInfoPath(sb []byte, path string) []byte {
+	out := make([]byte, 1176)
+	copy(out[0:136], mungeVinfoStat(sb))
+	le.PutUint32(out[136:], vnodeTypeFromMode(le.Uint16(sb[4:])))
+	if path != "" {
+		v := p.volumeAt(path)
+		le.PutUint32(out[144:], v.fsid)
+		le.PutUint32(out[148:], fsTypeAPFS)
+		copy(out[152:152+1023], path)
+	}
+	return out
+}
+
+// fileInfoOpenFlags converts open(2) access/status flags into XNU FFLAGS (FREAD=1, FWRITE=2, ...).
+func fileInfoOpenFlags(f *fd) uint32 {
+	var raw uint32
+	switch {
+	case f.kind == pipeFD:
+		raw = f.flags
+	case f.kind == socketFD:
+		raw = 2 | f.flags
+	default:
+		raw = uint32(f.fileFlags())
+	}
+	return (raw &^ 3) | (((raw & 3) + 1) & 3)
+}
+
+// fillFileInfo builds struct proc_fileinfo (24 bytes), matching XNU fill_fileinfo.
+func (about *Process) fillFileInfo(n uint64, f *fd, fdType int32) []byte {
+	var status uint32
+	if (f.kind == hostFD && f.status().descriptors > 1) || f.refs > 1 {
+		status |= 1 // PROC_FP_SHARED
+	}
+	if about.cloexec[n] {
+		status |= 2 // PROC_FP_CLEXEC
+	}
+	if about.clofork[n] {
+		status |= 8 // PROC_FP_CLFORK
+	}
+	var offset int64
+	switch f.kind {
+	case hostFD, stdioFD:
+		if off, err := syscall.Seek(f.host, 0, io.SeekCurrent); err == nil {
+			offset = off
+		}
+	case cacheFD, dataFD:
+		offset = f.pos
+	}
+	b := make([]byte, 24)
+	le.PutUint32(b[0:], fileInfoOpenFlags(f))
+	le.PutUint32(b[4:], status)
+	le.PutUint64(b[8:], uint64(offset))
+	le.PutUint32(b[16:], uint32(fdType))
+	return b
+}
+
+// vnodePathInfo answers PROC_PIDVNODEPATHINFO (flavor 9, 2352 bytes): cwd and root vnode_info_path.
+func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
+	const length = 2352
+	if size < length {
+		return -eNOMEM
+	}
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
+	_, info, errno := about.describePath("proc_pidvnodepathinfo", about.cwd, true)
+	if errno != 0 {
+		return errno
+	}
+	out := make([]byte, length)
+	copy(out[0:1176], about.vnodeInfoPath(statBuf(info, about.m.user), about.cwd))
+	// pvi_rdir stays zeroed when not chrooted, as measured on macOS 27.2.1.
+	p.write(buf, out)
+	return length
+}
+
+// listFileports answers PROC_PIDLISTFILEPORTS (flavor 14): fileport_makeport is unimplemented,
+// so processes hold zero fileports; checks permissions and minimum buffer size as measured on macOS 27.2.1.
+func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
+	if buf != 0 && size < 8 {
+		return -eNOMEM
+	}
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
+	return 0
+}
+
+// regionFilePath returns the guest file path backing a fileRegion, or "" for anonymous/cache/shared regions.
+func (about *Process) regionFilePath(r *region) string {
+	if r.kind != fileRegion {
+		return ""
+	}
+	image, rest, _ := strings.Cut(r.name, ":")
+	switch {
+	case image == "dyld":
+		return guestDyld
+	case image == "guest":
+		return about.path
+	case image == "mmap" && strings.HasPrefix(rest, "/"):
+		return rest
+	}
+	return ""
+}
+
+// regionPathInfo2 answers PROC_PIDREGIONPATHINFO2 (flavor 22, 1272 bytes): the first vnode-backed
+// memory region at or above addr, skipping anonymous and shared-cache regions (as XNU's
+// fill_procregioninfo_onlymappedvnodes does, measured on macOS 27.2.1).
+func (p *Process) regionPathInfo2(about *Process, addr, buf, size uint64) int64 {
+	const length = 1272
+	if size < length {
+		return -eNOMEM
+	}
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
+	i := sort.Search(len(about.regions), func(i int) bool { return about.regions[i].end > addr })
+	for ; i < len(about.regions); i++ {
+		r := about.regions[i]
+		path := about.regionFilePath(r)
+		if path == "" {
+			continue
+		}
+		_, info, errno := about.describePath("proc_pidregionpathinfo2", path, true)
+		if errno != 0 {
+			continue
+		}
+		out := make([]byte, length)
+		// struct proc_regioninfo (96 bytes)
+		le.PutUint32(out[0:], r.prot())
+		maxProt := uint32(protAll)
+		if r.readOnly {
+			maxProt &^= 2
+		}
+		if r.noRun {
+			maxProt &^= 4
+		}
+		le.PutUint32(out[4:], maxProt)
+		inh := uint32(1) // VM_INHERIT_COPY
+		if r.inherits != 0 {
+			inh = uint32(r.inherits - 1)
+		}
+		le.PutUint32(out[8:], inh)
+		le.PutUint64(out[16:], r.off)
+		le.PutUint32(out[24:], r.behavior)
+		le.PutUint64(out[80:], r.start)
+		le.PutUint64(out[88:], r.end-r.start)
+		// struct vnode_info_path (1176 bytes) at offset 96
+		copy(out[96:1272], about.vnodeInfoPath(statBuf(info, about.m.user), path))
+		p.write(buf, out)
+		return length
+	}
+	return -eINVAL
+}
+
+// pidFDInfo answers PROC_INFO_CALL_PIDFDINFO (call 3): flavors 2 (PROC_PIDFDVNODEPATHINFO)
+// and 6 (PROC_PIDFDPIPEINFO), as in XNU proc_pidfdinfo and measured on macOS 27.2.1.
+func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size uint64, a []uint64) int64 {
+	const (
+		fdVnodePathInfo = 2
+		fdPipeInfo      = 6
+		vnodePathSize   = 1200
+		pipeInfoSize    = 184
+	)
+	var need uint64
+	switch flavor {
+	case fdVnodePathInfo:
+		need = vnodePathSize
+	case fdPipeInfo:
+		need = pipeInfoSize
+	case 1, 3, 4, 5, 7, 8, 10:
+		p.unimplemented(fmt.Sprintf("proc_info call 3, flavor %d", flavor), a)
+		return -eNOSYS
+	default:
+		return -eINVAL
+	}
+	if size < need {
+		return -eNOMEM
+	}
+	if pid == 0 {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented(fmt.Sprintf("proc_info call 3 of pid 0 as root, flavor %d", flavor), a)
+		return -eNOSYS
+	}
+	if pid == launchdPID {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented(fmt.Sprintf("proc_info call 3 of launchd as root, flavor %d", flavor), a)
+		return -eNOSYS
+	}
+	about := p.m.process(pid)
+	if about == nil {
+		return -eSRCH
+	}
+	if p.uid != 0 && about.uid != p.uid {
+		return -ePERM
+	}
+	if fdNum < 0 {
+		return -eBADF
+	}
+	n := uint64(fdNum)
+	f := about.fds[n]
+	if f == nil {
+		return -eBADF
+	}
+	switch flavor {
+	case fdVnodePathInfo:
+		if f.listed() != listedFile || f.kind == semFD || f.fse != nil || f.necp != nil || f.necpClient != nil {
+			return -eBADF
+		}
+		var sb []byte
+		path := f.path
+		switch {
+		case f.fseDevice:
+			sb = fseventsStat()
+			path = "/dev/fsevents"
+		case f.kind == ttyFD && f.own:
+			sb = ownTerminalStat()
+			path = ownTerminal
+		case f.kind == ttyFD:
+			sb = about.terminalStat(f.tty, f.first)
+		default:
+			info, errno := about.describeFD(f)
+			if errno != 0 {
+				return errno
+			}
+			sb = statBuf(info, about.m.user)
+			if f.kind == hostFD || f.kind == stdioFD {
+				var st syscall.Stat_t
+				if syscall.Fstat(f.host, &st) == nil {
+					le.PutUint32(sb[24:], uint32(st.Rdev))
+				}
+			}
+			if f.kind == stdioFD && path == "" && f.input() == inputNothing {
+				path = "/dev/null"
+			}
+		}
+		out := make([]byte, vnodePathSize)
+		copy(out[0:24], about.fillFileInfo(n, f, listedFile))
+		copy(out[24:1200], about.vnodeInfoPath(sb, path))
+		p.write(buf, out)
+		return vnodePathSize
+	case fdPipeInfo:
+		if f.listed() != listedPipe {
+			return -eBADF
+		}
+		out := make([]byte, pipeInfoSize)
+		copy(out[0:24], about.fillFileInfo(n, f, listedPipe))
+		if f.kind == pipeFD {
+			q := f.pipe
+			copy(out[24:160], mungeVinfoStat(about.pipeStat(f)))
+			rHandle, wHandle := q.id<<1|1, q.id<<1|2
+			if f.writing() {
+				le.PutUint64(out[160:], wHandle)
+				if q.readers > 0 {
+					le.PutUint64(out[168:], rHandle)
+				}
+			} else {
+				le.PutUint64(out[160:], rHandle)
+				if q.writers > 0 {
+					le.PutUint64(out[168:], wHandle)
+				}
+			}
+		} else { // stdioFD connected to a host pipe
+			var st syscall.Stat_t
+			sb := make([]byte, 144)
+			le.PutUint16(sb[4:], modePipe)
+			le.PutUint32(sb[16:], about.uid)
+			le.PutUint32(sb[20:], about.gid)
+			le.PutUint32(sb[112:], pipeSize)
+			if syscall.Fstat(f.host, &st) == nil {
+				le.PutUint64(sb[8:], st.Ino)
+				le.PutUint64(sb[96:], uint64(st.Size))
+			}
+			copy(out[24:160], mungeVinfoStat(sb))
+			le.PutUint64(out[160:], 0x8000000000000000|n)
+		}
+		p.write(buf, out)
+		return pipeInfoSize
+	}
+	return -eINVAL
 }
 
 // listPIDs is proc_info's first call (PROC_INFO_CALL_LISTPIDS, which proc_listpids makes): the

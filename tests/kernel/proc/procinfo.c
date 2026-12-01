@@ -3,9 +3,11 @@
 // which is root's and says less of itself to a user. It prints the same natively on a Mac as
 // under ipswrun.
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
@@ -13,7 +15,12 @@
 #include <unistd.h>
 
 extern int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int size);
+extern int proc_pidfdinfo(int pid, int fd, int flavor, void *buffer, int size);
 extern int proc_pidpath(int pid, void *buffer, uint32_t size);
+
+#ifndef PROC_PIDREGIONPATHINFO2
+#define PROC_PIDREGIONPATHINFO2 22
+#endif
 
 static const char *whose(uint32_t pid) { return pid == (uint32_t)getpid() ? "this process" : pid == (uint32_t)getppid() ? "this one's parent" : pid == 1 ? "launchd" : pid == 0 ? "none" : "another"; }
 
@@ -100,5 +107,101 @@ int main(void) {
 	region("with too little", (uint64_t)(uintptr_t)&main, 1039);
 	region("the stack, which is of no file", (uint64_t)(uintptr_t)&local, 1040);
 	region("a library of the shared cache", (uint64_t)(uintptr_t)&printf, 1040);
+
+	// PROC_PIDVNODEPATHINFO (flavor 9): cwd and root vnode info.
+	struct proc_vnodepathinfo vpi;
+	memset(&vpi, 0xaa, sizeof vpi);
+	errno = 0;
+	got = proc_pidinfo(getpid(), PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof vpi);
+	printf("vnode path info: %d bytes, cwd type %d with whole path %d, rdir empty %d", got, vpi.pvi_cdir.vip_vi.vi_type, vpi.pvi_cdir.vip_path[0] == '/',
+	       vpi.pvi_rdir.vip_vi.vi_type == 0 && vpi.pvi_rdir.vip_path[0] == '\0');
+	errno = 0;
+	printf("; small: %d (%s)", proc_pidinfo(getpid(), PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof vpi - 1), strerror(errno));
+	errno = 0;
+	printf("; launchd: %d (%s)\n", proc_pidinfo(1, PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof vpi), strerror(errno));
+
+	// PROC_PIDLISTFILEPORTS (flavor 14): count and validation.
+	struct proc_fileportinfo fps[4];
+	errno = 0;
+	int fp0 = proc_pidinfo(getpid(), PROC_PIDLISTFILEPORTS, 0, NULL, 0);
+	errno = 0;
+	int fp_small = proc_pidinfo(getpid(), PROC_PIDLISTFILEPORTS, 0, fps, 4);
+	int fp_small_err = errno;
+	errno = 0;
+	int fp_buf = proc_pidinfo(getpid(), PROC_PIDLISTFILEPORTS, 0, fps, sizeof fps);
+	errno = 0;
+	int fp_ld = proc_pidinfo(1, PROC_PIDLISTFILEPORTS, 0, NULL, 0);
+	printf("fileports: null %d, small %d (%s), buf %d, launchd %d (%s)\n", fp0, fp_small, strerror(fp_small_err), fp_buf, fp_ld, strerror(errno));
+
+	// PROC_PIDREGIONPATHINFO2 (flavor 22): iterate mapped vnodes.
+	struct proc_regionwithpathinfo rpi;
+	uint64_t raddr = 0;
+	int found_dyld = 0, rcount = 0;
+	while (rcount < 64) {
+		memset(&rpi, 0, sizeof rpi);
+		errno = 0;
+		got = proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO2, raddr, &rpi, sizeof rpi);
+		if (got <= 0)
+			break;
+		if (strcmp(rpi.prp_vip.vip_path, "/usr/lib/dyld") == 0)
+			found_dyld = 1;
+		raddr = rpi.prp_prinfo.pri_address + rpi.prp_prinfo.pri_size;
+		rcount++;
+	}
+	int end_err = errno;
+	errno = 0;
+	int r2_small = proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO2, 0, &rpi, sizeof rpi - 1);
+	int r2_small_err = errno;
+	errno = 0;
+	int r2_ld = proc_pidinfo(1, PROC_PIDREGIONPATHINFO2, 0, &rpi, sizeof rpi);
+	printf("region path info 2: saw regions %d, saw dyld %d, ended with (%s); small %d (%s); launchd %d (%s)\n", rcount > 0, found_dyld, strerror(end_err), r2_small, strerror(r2_small_err), r2_ld, strerror(errno));
+
+	// PROC_INFO_CALL_PIDFDINFO: flavors 2 (vnode path) and 6 (pipe).
+	const char *home = getenv("HOME");
+	char fpath[256];
+	snprintf(fpath, sizeof fpath, "%s/procinfo_fd_%d", home && home[0] ? home : "/tmp", getpid());
+	int fd = open(fpath, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	write(fd, "hello world", 11);
+	lseek(fd, 5, SEEK_SET);
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	int fd_dup = dup(fd);
+	struct vnode_fdinfowithpath vfi;
+	memset(&vfi, 0, sizeof vfi);
+	errno = 0;
+	got = proc_pidfdinfo(getpid(), fd, PROC_PIDFDVNODEPATHINFO, &vfi, sizeof vfi);
+	printf("fd vnode info: %d bytes, flags %#x, status %#x, off %lld, type %d, vtype %d, size %lld, whole path %d", got, vfi.pfi.fi_openflags, vfi.pfi.fi_status, (long long)vfi.pfi.fi_offset, vfi.pfi.fi_type,
+	       vfi.pvip.vip_vi.vi_type, (long long)vfi.pvip.vip_vi.vi_stat.vst_size, vfi.pvip.vip_path[0] == '/');
+	int fd_null = open("/dev/null", O_RDWR);
+	memset(&vfi, 0, sizeof vfi);
+	got = proc_pidfdinfo(getpid(), fd_null, PROC_PIDFDVNODEPATHINFO, &vfi, sizeof vfi);
+	printf("; /dev/null: %d bytes, vtype %d, path \"%s\"\n", got, vfi.pvip.vip_vi.vi_type, vfi.pvip.vip_path);
+
+	int pfd[2];
+	pipe(pfd);
+	write(pfd[1], "abc", 3);
+	struct pipe_fdinfo p0, p1;
+	memset(&p0, 0, sizeof p0);
+	memset(&p1, 0, sizeof p1);
+	int r0 = proc_pidfdinfo(getpid(), pfd[0], PROC_PIDFDPIPEINFO, &p0, sizeof p0);
+	int r1 = proc_pidfdinfo(getpid(), pfd[1], PROC_PIDFDPIPEINFO, &p1, sizeof p1);
+	printf("fd pipe info: %d/%d bytes, flags %#x/%#x, linked %d, size %lld, blksize %d, mode %#o\n", r0, r1, p0.pfi.fi_openflags, p1.pfi.fi_openflags,
+	       p0.pipeinfo.pipe_handle != 0 && p0.pipeinfo.pipe_handle == p1.pipeinfo.pipe_peerhandle && p1.pipeinfo.pipe_handle == p0.pipeinfo.pipe_peerhandle, (long long)p0.pipeinfo.pipe_stat.vst_size,
+	       p0.pipeinfo.pipe_stat.vst_blksize, p0.pipeinfo.pipe_stat.vst_mode);
+	errno = 0;
+	int bad_v = proc_pidfdinfo(getpid(), pfd[0], PROC_PIDFDVNODEPATHINFO, &vfi, sizeof vfi);
+	int bad_v_err = errno;
+	errno = 0;
+	int bad_p = proc_pidfdinfo(getpid(), fd, PROC_PIDFDPIPEINFO, &p0, sizeof p0);
+	int bad_p_err = errno;
+	errno = 0;
+	int bad_ld = proc_pidfdinfo(1, 0, PROC_PIDFDVNODEPATHINFO, &vfi, sizeof vfi);
+	printf("fd info errors: pipe-as-vnode %d (%s), file-as-pipe %d (%s), launchd %d (%s)\n", bad_v, strerror(bad_v_err), bad_p, strerror(bad_p_err), bad_ld, strerror(errno));
+
+	close(pfd[0]);
+	close(pfd[1]);
+	close(fd_null);
+	close(fd_dup);
+	close(fd);
+	unlink(fpath);
 	return 0;
 }

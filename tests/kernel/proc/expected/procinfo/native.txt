@@ -19,3 +19,9 @@ with more room than it takes: 1040 bytes; the region begins below, is whole page
 with too little: 0 (Cannot allocate memory)
 the stack, which is of no file: 0 (Invalid argument)
 a library of the shared cache: 0 (Invalid argument)
+vnode path info: 2352 bytes, cwd type 2 with whole path 1, rdir empty 1; small: 0 (Cannot allocate memory); launchd: 0 (Operation not permitted)
+fileports: null 0, small 0 (Cannot allocate memory), buf 0, launchd 0 (Operation not permitted)
+region path info 2: saw regions 1, saw dyld 1, ended with (Invalid argument); small 0 (Cannot allocate memory); launchd 0 (Operation not permitted)
+fd vnode info: 1200 bytes, flags 0x10003, status 0x3, off 5, type 1, vtype 1, size 11, whole path 1; /dev/null: 1200 bytes, vtype 4, path "/dev/null"
+fd pipe info: 184/184 bytes, flags 0x1/0x10002, linked 1, size 3, blksize 16384, mode 010660
+fd info errors: pipe-as-vnode 0 (Bad file descriptor), file-as-pipe 0 (Bad file descriptor), launchd 0 (Operation not permitted)
