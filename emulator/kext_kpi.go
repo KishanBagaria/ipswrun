@@ -247,8 +247,8 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_IOMallocTypeVarImpl", "_IOMallocZeroTypeVarImpl"}, kpiMallocTypeVarImpl)
 	k.patchAny([]string{"_OSObject_typed_operator_new"}, kpiOSObjectTypedNew)
 	k.patchAny([]string{"__ZN8OSObjectnwEm"}, kpiMallocZero)
-	k.patchAny([]string{"_IOFree", "_IOFree_external", "_IOFreeAligned", "_IOFreeData", "_IOFreeData_external", "_IOFreeContiguous", "_kern_os_free", "_kern_os_zfree"}, kpiFree)
-	k.patchAny([]string{"_IOFreeTypeImpl", "_IOFreeTypeVarImpl", "_OSObject_typed_operator_delete"}, kpiFreeSecondArg)
+	k.patchAny([]string{"_IOFree", "_IOFree_external", "_IOFreeAligned", "_IOFreeData", "_IOFreeData_external", "_IOFreeContiguous", "_kern_os_free"}, kpiFree)
+	k.patchAny([]string{"_IOFreeTypeImpl", "_IOFreeTypeVarImpl", "_OSObject_typed_operator_delete", "_kern_os_zfree"}, kpiFreeSecondArg)
 	k.patchAny([]string{"__ZN8OSObjectdlEPvm"}, kpiFree)
 	k.patchAny([]string{"_kalloc", "_kalloc_ext", "_kalloc_data", "_kalloc_shared_data", "_kalloc_data_external", "_kalloc_external"}, kpiKallocExt)
 	k.patchAny([]string{"_kalloc_type_impl", "_kalloc_type_impl_external"}, kpiKallocTypeImpl)
@@ -281,7 +281,7 @@ func (k *kextHost) installKPITraps() {
 		"_lck_grp_free", "_lck_grp_attr_free", "_lck_attr_free",
 	}, kpiLockFree)
 	k.patchAny([]string{
-		"_IOLockLock", "_IOLockUnlock", "_IORecursiveLockLock", "_IORecursiveLockUnlock",
+		"_IOLockLock", "_IOLockUnlock",
 		"_IORWLockRead", "_IORWLockWrite", "_IORWLockUnlock",
 		"_IOSimpleLock", "_IOSimpleLockLock", "_IOSimpleLockUnlock",
 		"_IOSimpleLockLockDisableInterrupt", "_IOSimpleLockUnlockEnableInterrupt",
@@ -294,28 +294,33 @@ func (k *kextHost) installKPITraps() {
 		"_lck_ticket_init", "_lck_ticket_lock", "_lck_ticket_unlock",
 		"_usimple_lock", "_usimple_unlock", "_usimple_lock_init",
 	}, kpiLockNoop)
+	k.patchSymbol("_IORecursiveLockLock", kpiRecLockLock)
+	k.patchSymbol("_IORecursiveLockUnlock", kpiRecLockUnlock)
+	k.patchSymbol("_IORecursiveLockTryLock", kpiRecLockTryLock)
+	k.patchSymbol("_IORecursiveLockHaveLock", kpiRecLockHaveLock)
 	k.patchAny([]string{"_lck_rw_lock_shared", "_lck_rw_lock_exclusive_to_shared"}, kpiLckRWLockShared)
 	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive"}, kpiLckRWLockExclusive)
 	k.patchAny([]string{"_lck_rw_try_lock_shared"}, kpiLckRWTryLockShared)
 	k.patchAny([]string{"_lck_rw_try_lock_exclusive", "_lck_rw_lock_shared_to_exclusive"}, kpiLckRWTryLockExclusive)
 	k.patchAny([]string{"_lck_rw_done"}, kpiLckRWDone)
 	k.patchAny([]string{
-		"_IOLockTryLock", "_IORecursiveLockTryLock", "_IORWLockTryRead", "_IORWLockTryWrite",
+		"_IOLockTryLock", "_IORWLockTryRead", "_IORWLockTryWrite",
 		"_IOSimpleLockTryLock", "_lck_mtx_try_lock",
-		"_IORecursiveLockHaveLock",
 	}, kpiReturnOne)
 	if wqWake := k.firstBL(k.symByName["_thread_wakeup_prim"], 48); wqWake != 0 {
 		k.patchAddr(wqWake, "_waitq_wakeup64_nthreads_internal", kpiReturnZero)
 	}
 	if semSig := k.firstBL(k.symByName["_semaphore_signal"], 16); semSig != 0 {
-		k.patchAddr(semSig, "_semaphore_signal_internal", kpiReturnZero)
+		k.patchAddr(semSig, "_semaphore_signal_internal", kpiSemaphoreSignal)
 	}
 	k.patchAny([]string{"_IOLockWakeup", "_IORecursiveLockWakeup", "_thread_wakeup_prim", "_thread_wakeup_thread"}, kpiReturnZero)
 	if wuInt := k.firstBranchTarget(k.symByName["_wakeup_one_with_inheritor"], 8); wuInt != 0 {
 		k.patchAddr(wuInt, "_wakeup_with_inheritor_internal", kpiReturnNotWaiting)
 	}
 	k.patchAny([]string{"_wakeup_one_with_inheritor", "_wakeup_all_with_inheritor"}, kpiReturnNotWaiting)
-	k.patchAny([]string{"_IOLockSleep", "_IOLockSleepDeadline", "_IORecursiveLockSleep", "_assert_wait_deadline", "_thread_block"}, kpiReturnZero)
+	// Blocking sleep/wait primitives cannot be silently faked as awakened under single-threaded
+	// cooperative kext execution; stop explicitly with StopUnimplemented if ever called.
+	k.patchAny([]string{"_IOLockSleep", "_IOLockSleepDeadline", "_IORecursiveLockSleep", "_assert_wait_deadline", "_thread_block"}, nil)
 
 	// ---- 3. IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap ----
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"}, kpiBufferMDInTaskWithOptions)
@@ -337,13 +342,13 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDMAMapLengthEPy"}, kpiMDGetDMAMapLength)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor10setContextEP8OSObject"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor26ktraceEmitPhysicalSegmentsEv"}, kpiReturnZero)
-	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor7prepareEj", "__ZN18IOMemoryDescriptor7prepareEj"}, kpiReturnZero)
-	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor8completeEj", "__ZN18IOMemoryDescriptor8completeEj"}, kpiReturnZero)
+	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor7prepareEj", "__ZN18IOMemoryDescriptor7prepareEj", "__ZN21IOSubMemoryDescriptor7prepareEj"}, kpiReturnZero)
+	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor8completeEj", "__ZN18IOMemoryDescriptor8completeEj", "__ZN21IOSubMemoryDescriptor8completeEj"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor9readBytesEmPvm", "__ZN18IOMemoryDescriptor9readBytesEmPvm"}, kpiMDReadBytes)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor10writeBytesEmPKvm", "__ZN18IOMemoryDescriptor10writeBytesEmPKvm"}, kpiMDWriteBytes)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor9getLengthEv", "__ZN18IOMemoryDescriptor9getLengthEv"}, kpiMDGetLength)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor12getDirectionEv", "__ZN18IOMemoryDescriptor12getDirectionEv"}, kpiMDGetDirection)
-	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor4freeEv", "__ZN18IOMemoryDescriptor4freeEv"}, kpiMemDescFree)
+	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor4freeEv", "__ZN18IOMemoryDescriptor4freeEv", "__ZN21IOSubMemoryDescriptor4freeEv"}, kpiMemDescFree)
 	k.patchAny([]string{"__ZN11IOMemoryMap10getAddressEv", "__ZN11IOMemoryMap17getVirtualAddressEv"}, kpiMemMapGetAddress)
 	k.patchAny([]string{"__ZN11IOMemoryMap9getLengthEv"}, kpiMemMapGetLength)
 	k.patchAny([]string{"__ZN11IOMemoryMap18getPhysicalAddressEv"}, kpiMemMapGetPhysicalAddress)
@@ -389,7 +394,8 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_proc_selfname"}, kpiProcSelfName)
 	k.patchAny([]string{"_proc_uniqueid"}, kpiProcUniqueID)
 	k.patchAny([]string{"_proc_rele"}, kpiReturnZero)
-	k.patchAny([]string{"_task_reference", "_task_reference_external", "_task_deallocate", "_task_deallocate_external"}, kpiLockNoop)
+	k.patchAny([]string{"_task_reference", "_task_reference_external"}, kpiTaskReference)
+	k.patchAny([]string{"_task_deallocate", "_task_deallocate_external"}, kpiTaskDeallocate)
 	k.patchAny([]string{"_copyin"}, kpiCopyin)
 	k.patchAny([]string{"_copyout"}, kpiCopyout)
 	k.patchAny([]string{"_vm_kernel_addrhide"}, kpiIdentityArg0)
@@ -428,14 +434,18 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_PE_parse_boot_argn", "_PE_parse_boot_arg_str", "_PE_parse_boot_arg_uint64", "_PE_parse_boot_arg_int"}, kpiReturnZero)
 	k.patchAny([]string{"_PE_i_can_has_debugger"}, kpiReturnZero)
 	k.patchAny([]string{"_sysctl_register_oid", "_sysctl_unregister_oid"}, kpiLockNoop)
-	k.patchAny([]string{"_sysctlbyname"}, kpiReturnMinusOne)
+	k.patchAny([]string{"_sysctlbyname"}, kpiSysctlByName)
 	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
 	k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
 	k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1", "_thread_call_enter_delayed", "_thread_call_cancel", "_thread_call_cancel_wait"}, kpiReturnZero)
 	k.patchAny([]string{"_semaphore_create"}, kpiSemaphoreCreate)
-	k.patchAny([]string{"_semaphore_destroy", "_semaphore_signal", "_semaphore_signal_all", "_semaphore_wait", "_semaphore_timedwait"}, kpiReturnZero)
+	k.patchAny([]string{"_semaphore_destroy"}, kpiSemaphoreDestroy)
+	k.patchAny([]string{"_semaphore_signal"}, kpiSemaphoreSignal)
+	k.patchAny([]string{"_semaphore_signal_all"}, kpiSemaphoreSignalAll)
+	k.patchAny([]string{"_semaphore_wait"}, kpiSemaphoreWait)
+	k.patchAny([]string{"_semaphore_timedwait"}, kpiSemaphoreTimedWait)
 	if ktsPrio := k.firstBranchTarget(k.symByName["_kernel_thread_start"], 16); ktsPrio != 0 {
 		k.patchAddr(ktsPrio, "_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
 	}
@@ -560,7 +570,9 @@ func (k *kextHost) initStartupZones(kern *macho.File) {
 	}
 	base := k.toEL0(sec.Addr)
 	isZoneStartup := map[uint64]bool{}
+	isZoneViewStartup := map[uint64]bool{}
 	for off := uint64(0); off+24 <= sec.Size; off += 24 {
+		subsys := k.u32(base + off)
 		fn := k.u64(base + off + 8)
 		arg := k.u64(base + off + 16)
 		if fn == 0 || arg == 0 {
@@ -573,6 +585,43 @@ func (k *kextHost) initStartupZones(kern *macho.File) {
 		}
 		if yes {
 			k.call(fn, arg)
+			continue
+		}
+		// macOS 11/12 ZONE_VIEW_DEFINE entries (STARTUP_SUB_KALLOC == 8):
+		// struct zone_view_startup_spec { struct zone_view *zv_view; kalloc_heap_t zv_heap; vm_size_t zv_size; }
+		// Initialize zv_view->zv_zone to a synthetic zone carrying zv_size so zalloc_ext sees its exact size.
+		if subsys == 8 {
+			isZV, zvSeen := isZoneViewStartup[fn]
+			if !zvSeen {
+				// Detect zone_view_startup_init structurally: loads [x0, #0] and [x0, #0x10].
+				hasLoad0, hasLoad10 := false, false
+				for i := range 24 {
+					pc := fn + uint64(i*4)
+					if _, ok := k.mapped[pc/pageSize]; !ok {
+						break
+					}
+					w := k.u32(pc)
+					if w&0xFFFFFFE0 == 0xF9400000 { // LDR Xt, [X0, #0]
+						hasLoad0 = true
+					}
+					if w&0xFFFFFFE0 == 0xF9400800 { // LDR Xt, [X0, #0x10]
+						hasLoad10 = true
+					}
+				}
+				isZV = hasLoad0 && hasLoad10
+				isZoneViewStartup[fn] = isZV
+			}
+			if isZV && k.mapped[arg/pageSize] != 0 && k.mapped[(arg+23)/pageSize] != 0 {
+				zvView := k.u64(arg)
+				zvSize := k.u64(arg + 16)
+				if zvView >= kextImageBase && zvSize > 0 && zvSize <= 1<<20 &&
+					k.mapped[zvView/pageSize] != 0 && k.mapped[(zvView+7)/pageSize] != 0 && k.u64(zvView) == 0 {
+					z := k.mallocZero(0x40)
+					k.write(z, le64(z))
+					k.zoneSizes[z] = zvSize
+					k.write(zvView, le64(z))
+				}
+			}
 		}
 	}
 }
@@ -649,17 +698,34 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 		return nil
 	}
 
-	// Discover zone_enable_smr (called by OSSymbol's __mod_init_func right after OSMetaClass::OSMetaClass).
-	// On macOS 15+/iOS 18+, OSSymbol uses a static ZONE_DEFINE whose SMR registration is a no-op under our heap.
+	// Discover zone_enable_smr (called by OSSymbol's __mod_init_func right after OSMetaClass::OSMetaClass)
+	// and dynamically derive struct smr::smr_pcpu offset from kernel references to OSSymbol's smr global.
 	if osSymInit := k.findModInitForClass(kern, "OSSymbol"); osSymInit != 0 {
 		metaCtor := k.symByName["__ZN11OSMetaClassC2EPKcPKS_j"]
+		var regs [32]uint64
 		for i := range 40 {
 			pc := osSymInit + uint64(i*4)
+			if _, ok := k.mapped[pc/pageSize]; !ok {
+				break
+			}
 			w := k.u32(pc)
-			if w>>26 == 0x25 { // BL
+			rd := w & 0x1F
+			switch {
+			case w&0x9F000000 == 0x90000000: // ADRP
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFFC00000 == 0x91000000: // ADD imm12
+				rn := (w >> 5) & 0x1F
+				regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+			case w>>26 == 0x25: // BL
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc) + int64(imm)*4)
 				if dst != metaCtor && dst != k.symByName["__ZN11OSMetaClassC2EPKcPKS_jPP4zoneS1_19zone_create_flags_t"] {
+					if regs[1] != 0 && k.smrPCPUOff == 0 {
+						k.discoverSMRPCPUOff(kern, regs[1])
+					}
 					k.patchAddr(dst, "_zone_enable_smr_internal", kpiZoneEnableSMR)
 				}
 			}
@@ -880,8 +946,9 @@ func (k *kextHost) runModInit(sub *macho.File, label string) error {
 
 // openIOSurface opens a new IOSurfaceRootUserClient for guest process p.
 func (k *kextHost) openIOSurface(p *Process, kind uint32) (uint64, uint32) {
+	prev := k.caller
 	k.caller = p
-	defer func() { k.caller = nil }()
+	defer func() { k.caller = prev }()
 
 	task := k.taskFor(p)
 	outPtr := k.mallocZero(8)
@@ -909,8 +976,9 @@ func (k *kextHost) callUserClient(p *Process, client uint64, call Call) Result {
 }
 
 func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOutput bool) (Result, []byte) {
+	prev := k.caller
 	k.caller = p
-	defer func() { k.caller = nil }()
+	defer func() { k.caller = prev }()
 
 	argsAddr := k.mallocZero(ioExternalMethodArgsSize)
 	defer k.free(argsAddr)
@@ -1062,12 +1130,173 @@ func kpiMallocAligned(k *kextHost) {
 	k.setX(0, k.mallocZero(size))
 }
 
-func kpiMallocTypeImpl(k *kextHost) {
-	ktv := k.x(0)
-	size := uint64(k.u32(ktv+0x2C)) & 0xFFFFFF // struct kalloc_type_view::kt_size
-	if size == 0 {
-		size = 64
+// discoverKallocTypeSizeOff dynamically derives the byte offset of kt_size inside
+// struct kalloc_type_view from the binary's own __DATA_CONST,__kalloc_type entries
+// (where each entry carries a "site." name pointer and a digit-only kt_signature string whose
+// length * 8 equals kt_size in bytes).
+func (k *kextHost) discoverKallocTypeSizeOff(kern, iosurf *macho.File) {
+	isDigits := func(s string) bool {
+		if len(s) == 0 || len(s) > 256 {
+			return false
+		}
+		for i := range len(s) {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
 	}
+	for _, sub := range []*macho.File{iosurf, kern} {
+		sec := sub.Section("__DATA_CONST", "__kalloc_type")
+		if sec == nil || sec.Size < 0x80 {
+			continue
+		}
+		base := k.toEL0(sec.Addr)
+		// Locate first two "site." pointers to derive the exact struct stride.
+		var siteOffs []uint64
+		for off := uint64(0); off+8 <= min(sec.Size, 0x200); off += 8 {
+			if _, ok := k.mapped[(base+off)/pageSize]; !ok {
+				break
+			}
+			ptr := k.u64(base + off)
+			if ptr >= kextImageBase {
+				if _, ok := k.mapped[ptr/pageSize]; ok && strings.HasPrefix(k.cstr(ptr), "site.") {
+					siteOffs = append(siteOffs, off)
+					if len(siteOffs) == 2 {
+						break
+					}
+				}
+			}
+		}
+		if len(siteOffs) < 2 {
+			continue
+		}
+		stride := siteOffs[1] - siteOffs[0]
+		if stride < 0x20 || stride > 0x100 || stride%8 != 0 {
+			continue
+		}
+		// Find the kt_signature pointer field and vote on the 4-byte kt_size offset across entries.
+		votes := map[uint64]int{}
+		maxEntries := min(sec.Size/stride, 32)
+		for idx := range maxEntries {
+			entry := base + idx*stride
+			if _, ok := k.mapped[entry/pageSize]; !ok || k.mapped[(entry+stride-1)/pageSize] == 0 {
+				break
+			}
+			var sigLen uint64
+			var sigOff uint64
+			for f := uint64(0); f+8 <= stride; f += 8 {
+				ptr := k.u64(entry + f)
+				if ptr >= kextImageBase {
+					if _, ok := k.mapped[ptr/pageSize]; ok {
+						if s := k.cstr(ptr); isDigits(s) {
+							sigLen = uint64(len(s))
+							sigOff = f
+							break
+						}
+					}
+				}
+			}
+			if sigLen == 0 {
+				continue
+			}
+			want := sigLen * 8
+			for f := sigOff + 8; f+4 <= stride; f += 4 {
+				if uint64(k.u32(entry+f))&0xFFFFFF == want {
+					votes[f]++
+				}
+			}
+		}
+		var bestOff uint64
+		bestVotes := 0
+		for off, v := range votes {
+			if v > bestVotes || (v == bestVotes && off < bestOff) {
+				bestVotes = v
+				bestOff = off
+			}
+		}
+		if bestOff != 0 && bestVotes >= 2 {
+			k.ktSizeOff = bestOff
+			return
+		}
+	}
+}
+
+// discoverSMRPCPUOff dynamically derives the byte offset of smr_pcpu inside struct smr by
+// scanning com.apple.kernel's __text for 64-bit loads referencing [smrAddr + off].
+func (k *kextHost) discoverSMRPCPUOff(kern *macho.File, smrAddr uint64) {
+	sec := kern.Section("__TEXT_EXEC", "__text")
+	if sec == nil || sec.Size == 0 {
+		return
+	}
+	base := k.toEL0(sec.Addr)
+	code := k.read(base, sec.Size)
+	var regs [32]uint64
+	hits := map[uint64]int{}
+	for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+		w := le.Uint32(code[off:])
+		pc := base + off
+		rd := w & 0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000: // ADRP
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi<<2)|immlo) << 43 >> 43
+			regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+		case w&0xFFC00000 == 0x91000000: // ADD imm12
+			rn := (w >> 5) & 0x1F
+			regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+		case w&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #uimm*8]
+			rn := (w >> 5) & 0x1F
+			a := regs[rn] + uint64((w>>10)&0xFFF)*8
+			if a > smrAddr && a < smrAddr+0x40 && (a-smrAddr)%8 == 0 {
+				hits[a-smrAddr]++
+			}
+		}
+	}
+	var bestOff uint64
+	bestHits := 0
+	for off, n := range hits {
+		if n > bestHits || (n == bestHits && off < bestOff) {
+			bestHits = n
+			bestOff = off
+		}
+	}
+	if bestOff != 0 {
+		k.smrPCPUOff = bestOff
+	}
+}
+
+// kallocTypeSize resolves the allocation byte size for a synthetic zone_t, zone_view, or
+// kalloc_type_view without hardcoded struct offsets or guessed fallback sizes.
+func (k *kextHost) kallocTypeSize(view uint64, caller string) uint64 {
+	if view == 0 {
+		stopf("kext %s: NULL zone/kalloc_type_view pointer\n%s", caller, k.backtrace())
+	}
+	if sz, ok := k.zoneSizes[view]; ok && sz > 0 {
+		return sz
+	}
+	if _, ok := k.mapped[view/pageSize]; ok && k.mapped[(view+7)/pageSize] != 0 {
+		if z := k.u64(view); z != 0 {
+			if sz, ok := k.zoneSizes[z]; ok && sz > 0 {
+				return sz
+			}
+		}
+	}
+	if k.ktSizeOff != 0 {
+		addr := view + k.ktSizeOff
+		if _, ok := k.mapped[addr/pageSize]; ok && k.mapped[(addr+3)/pageSize] != 0 {
+			if sz := uint64(k.u32(addr)) & 0xFFFFFF; sz > 0 {
+				return sz
+			}
+		}
+	}
+	stopf("kext %s: cannot determine allocation size for %#x\n%s", caller, view, k.backtrace())
+	return 0
+}
+
+func kpiMallocTypeImpl(k *kextHost) {
+	size := k.kallocTypeSize(k.x(0), "IOMallocTypeImpl")
 	k.setX(0, k.mallocZero(size))
 }
 
@@ -1105,11 +1334,7 @@ func kpiKallocExt(k *kextHost) {
 }
 
 func kpiKallocTypeImpl(k *kextHost) {
-	ktv := k.x(0)
-	size := uint64(k.u32(ktv+0x2C)) & 0xFFFFFF
-	if size == 0 {
-		size = 64
-	}
+	size := k.kallocTypeSize(k.x(0), "kalloc_type_impl")
 	k.setX(0, k.mallocZero(size))
 }
 
@@ -1156,29 +1381,13 @@ func kpiKfreeTypeImpl(k *kextHost) {
 }
 
 func kpiZallocFlags(k *kextHost) {
-	zov := k.x(0)
-	var size uint64
-	if zov != 0 {
-		size = uint64(k.u32(zov+0x2C)) & 0xFFFFFF
-	}
-	if size == 0 {
-		size = 256
-	}
+	size := k.kallocTypeSize(k.x(0), "zalloc_flags")
 	k.setX(0, k.mallocZero(size))
 }
 
 func kpiZallocExt(k *kextHost) {
 	// zalloc_ext(zone_t z, zone_stats_t stats, zalloc_flags_t flags)
-	z := k.x(0)
-	var size uint64
-	if z != 0 {
-		if _, ok := k.mapped[z/pageSize]; ok {
-			size = uint64(k.u32(z+0x2C)) & 0xFFFFFF
-		}
-	}
-	if size == 0 {
-		size = 256
-	}
+	size := k.kallocTypeSize(k.x(0), "zalloc_ext")
 	k.setX(0, k.mallocZero(size))
 }
 
@@ -1277,21 +1486,24 @@ func kpiKmemFreeGuard(k *kextHost) {
 
 func kpiZoneCreate(k *kextHost) {
 	// zone_create / zone_create_ext(name, elem_size, flags, ...) -> synthetic zone struct:
-	// [0] = self (so `ldp x0, x1, [z]` in XNU's zalloc_flags inline wrapper yields x0 = z),
-	// [0x2C] = elem_size (matching kalloc_type_view::kt_size).
+	// [0] = self (so `ldp x0, x1, [z]` in XNU's zalloc_flags inline wrapper yields x0 = z).
 	elemSize := k.x(1)
 	z := k.mallocZero(0x40)
 	k.write(z, le64(z))
-	k.write(z+0x2C, le32(uint32(elemSize)))
+	k.zoneSizes[z] = elemSize
 	k.setX(0, z)
 }
 
 func kpiZoneEnableSMR(k *kextHost) {
 	// zone_enable_smr(zone_t z, struct smr *smr, zone_smr_free_cb_t cb)
-	// Initialize smr per-CPU pointer so inline smr_enter()/smr_leave() in OSSymbol work natively.
+	// Initialize smr per-CPU pointer using the dynamically discovered smr_pcpu offset so
+	// inline smr_enter()/smr_leave() in OSSymbol work natively.
 	if smr := k.x(1); smr != 0 {
+		if k.smrPCPUOff == 0 {
+			stopf("kext zone_enable_smr: smr_pcpu offset was not discovered\n%s", k.backtrace())
+		}
 		pcpu := k.mallocZero(pageSize)
-		k.write(smr+0x10, le64(pcpu))
+		k.write(smr+k.smrPCPUOff, le64(pcpu))
 	}
 	k.setX(0, 0)
 }
@@ -1330,17 +1542,47 @@ func kpiOSDecrementAtomic(k *kextHost) {
 // the corresponding method address in derivedVtableSym (zero hardcoded vtable offsets).
 func (k *kextHost) vtableMethod(derivedVtableSym, baseVtableSym, baseMethodSym string) uint64 {
 	derivedVT := k.symByName[derivedVtableSym]
+	return k.vtableMethodAt(derivedVT, baseVtableSym, baseMethodSym)
+}
+
+func (k *kextHost) vtableMethodAt(derivedVT uint64, baseVtableSym, baseMethodSym string) uint64 {
 	baseVT := k.symByName[baseVtableSym]
 	baseMethod := k.symByName[baseMethodSym]
 	if derivedVT == 0 || baseVT == 0 || baseMethod == 0 {
 		return 0
 	}
-	for slot := uint64(2); slot < 64; slot++ {
-		if k.u64(baseVT+slot*8) == baseMethod {
-			return k.u64(derivedVT + slot*8)
+	for slot := uint64(2); slot < 256; slot++ {
+		ba := baseVT + slot*8
+		if _, ok := k.mapped[ba/pageSize]; !ok || k.mapped[(ba+7)/pageSize] == 0 {
+			return 0
+		}
+		bv := k.u64(ba)
+		if bv == 0 {
+			if _, ok := k.mapped[(ba+8)/pageSize]; !ok || k.mapped[(ba+15)/pageSize] == 0 || k.u64(ba+8) == 0 {
+				return 0
+			}
+		}
+		if bv == baseMethod {
+			da := derivedVT + slot*8
+			if _, ok := k.mapped[da/pageSize]; !ok || k.mapped[(da+7)/pageSize] == 0 {
+				return 0
+			}
+			return k.u64(da)
 		}
 	}
 	return 0
+}
+
+// virtualMethod dispatches a virtual method on a live C++ object obj via its runtime vtable.
+func (k *kextHost) virtualMethod(obj uint64, baseVtableSym, baseMethodSym string) uint64 {
+	if obj == 0 || k.mapped[obj/pageSize] == 0 || k.mapped[(obj+7)/pageSize] == 0 {
+		return 0
+	}
+	vptr := k.u64(obj)
+	if vptr < 16 {
+		return 0
+	}
+	return k.vtableMethodAt(vptr-16, baseVtableSym, baseMethodSym)
 }
 
 func kpiLockAlloc(k *kextHost) {
@@ -1348,7 +1590,37 @@ func kpiLockAlloc(k *kextHost) {
 }
 
 func kpiLockFree(k *kextHost) {
-	k.free(k.x(0))
+	lock := k.x(0)
+	delete(k.recLocks, lock)
+	k.free(lock)
+	k.setX(0, 0)
+}
+
+func kpiRecLockLock(k *kextHost) {
+	k.recLocks[k.x(0)]++
+	k.setX(0, 0)
+}
+
+func kpiRecLockTryLock(k *kextHost) {
+	k.recLocks[k.x(0)]++
+	k.setX(0, 1)
+}
+
+func kpiRecLockUnlock(k *kextHost) {
+	lock := k.x(0)
+	if n := k.recLocks[lock]; n > 1 {
+		k.recLocks[lock] = n - 1
+	} else {
+		delete(k.recLocks, lock)
+	}
+	k.setX(0, 0)
+}
+
+func kpiRecLockHaveLock(k *kextHost) {
+	if k.recLocks[k.x(0)] > 0 {
+		k.setX(0, 1)
+		return
+	}
 	k.setX(0, 0)
 }
 
@@ -1592,6 +1864,7 @@ func kpiSubMDWithSubRange(k *kextHost) {
 	}
 	if parent.shared != nil {
 		parent.shared.retain()
+		k.mapSharedInKext(parent.shared)
 	}
 	k.memDescs[obj] = &kextMemDesc{
 		shared:    parent.shared,
@@ -1817,7 +2090,11 @@ func kpiMemDescFree(k *kextHost) {
 	if md := k.memDescs[obj]; md != nil {
 		delete(k.memDescs, obj)
 		if md.shared != nil {
+			k.unmapSharedInKext(md.shared)
 			md.shared.release()
+		}
+		if p := k.procForTask(md.ownerTask); p != nil && p.exited {
+			k.tryReleaseTask(p)
 		}
 	}
 	if fn, ok := k.symByName["__ZN8OSObject4freeEv"]; ok {
@@ -1882,6 +2159,27 @@ func kpiMemMapFree(k *kextHost) {
 }
 
 // ---- Task / Proc / CopyIO / Mach Port Bridge ----
+
+func kpiTaskReference(k *kextHost) {
+	t := k.x(0)
+	if _, ok := k.taskToProc[t]; ok {
+		k.taskRefs[t]++
+	}
+	k.setX(0, 0)
+}
+
+func kpiTaskDeallocate(k *kextHost) {
+	t := k.x(0)
+	if p, ok := k.taskToProc[t]; ok {
+		if k.taskRefs[t] > 0 {
+			k.taskRefs[t]--
+		}
+		if k.taskRefs[t] <= 0 && p.exited {
+			k.tryReleaseTask(p)
+		}
+	}
+	k.setX(0, 0)
+}
 
 func kpiCurrentTask(k *kextHost) {
 	k.setX(0, k.taskFor(k.caller))
@@ -2211,12 +2509,112 @@ func kpiThreadCallAlloc(k *kextHost) {
 	k.setX(0, k.mallocZero(64))
 }
 
+func kpiSysctlByName(k *kextHost) {
+	// sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) -> int (XNU errno)
+	name := k.cstr(k.x(0))
+	oldp, oldlenp, newp := k.x(1), k.x(2), k.x(3)
+	if newp != 0 {
+		k.setX(0, ePERM)
+		return
+	}
+	var val uint64
+	var found bool
+	switch name {
+	case "hw.cachelinesize":
+		val, found = 128, true // Apple Silicon L1/L2 cache line size (matches emulator/bsd.go)
+	case "hw.pagesize":
+		val, found = pageSize, true
+	case "hw.ncpu", "hw.logicalcpu", "hw.physicalcpu", "hw.activecpu":
+		val, found = 1, true
+	}
+	if !found {
+		k.setX(0, eNOENT)
+		return
+	}
+	if oldlenp == 0 {
+		k.setX(0, eINVAL)
+		return
+	}
+	if oldp == 0 {
+		k.write(oldlenp, le64(8))
+		k.setX(0, 0)
+		return
+	}
+	avail := k.u64(oldlenp)
+	if avail == 4 {
+		k.write(oldp, le32(uint32(val)))
+		k.write(oldlenp, le64(4))
+		k.setX(0, 0)
+		return
+	}
+	if avail < 8 {
+		k.write(oldlenp, le64(8))
+		k.setX(0, eNOMEM)
+		return
+	}
+	k.write(oldp, le64(val))
+	k.write(oldlenp, le64(8))
+	k.setX(0, 0)
+}
+
 func kpiSemaphoreCreate(k *kextHost) {
 	// semaphore_create(task_t task, semaphore_t *new_semaphore, int policy, int value) -> kern_return_t
+	sem := k.mallocZero(64)
+	k.semaphores[sem] = int64(int32(k.x(3)))
 	if out := k.x(1); out != 0 {
-		k.write(out, le64(k.mallocZero(64)))
+		k.write(out, le64(sem))
 	}
 	k.setX(0, 0)
+}
+
+func kpiSemaphoreDestroy(k *kextHost) {
+	// semaphore_destroy(task_t task, semaphore_t semaphore) -> kern_return_t
+	sem := k.x(1)
+	delete(k.semaphores, sem)
+	k.free(sem)
+	k.setX(0, 0)
+}
+
+func kpiSemaphoreSignal(k *kextHost) {
+	// semaphore_signal(semaphore_t semaphore) -> kern_return_t
+	sem := k.x(0)
+	if sem != 0 {
+		k.semaphores[sem]++
+	}
+	k.setX(0, 0)
+}
+
+func kpiSemaphoreSignalAll(k *kextHost) {
+	// No blocked waiters exist in single-threaded cooperative execution.
+	k.setX(0, 0)
+}
+
+func kpiSemaphoreWait(k *kextHost) {
+	// semaphore_wait(semaphore_t semaphore) -> kern_return_t
+	sem := k.x(0)
+	if k.semaphores[sem] > 0 {
+		k.semaphores[sem]--
+		k.setX(0, 0)
+		return
+	}
+	stopKind(StopUnimplemented, "kext blocking semaphore_wait on %#x (count=%d)\n%s", sem, k.semaphores[sem], k.backtrace())
+}
+
+func kpiSemaphoreTimedWait(k *kextHost) {
+	// semaphore_timedwait(semaphore_t semaphore, mach_timespec_t { unsigned int tv_sec; clock_res_t tv_nsec }) -> kern_return_t
+	const kernOperationTimedOut = 49
+	sem := k.x(0)
+	if k.semaphores[sem] > 0 {
+		k.semaphores[sem]--
+		k.setX(0, 0)
+		return
+	}
+	// On ARM64, 8-byte struct mach_timespec_t is passed packed in x1 (low 32 = tv_sec, high 32 = tv_nsec).
+	if k.x(1) == 0 {
+		k.setX(0, kernOperationTimedOut)
+		return
+	}
+	stopKind(StopUnimplemented, "kext blocking semaphore_timedwait on %#x (count=%d, timeout=%#x)\n%s", sem, k.semaphores[sem], k.x(1), k.backtrace())
 }
 
 func kpiKernelThreadStart(k *kextHost) {
@@ -2301,11 +2699,49 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		return migPortData(connection, le32(code)), true
 	case 2889: // io_registry_entry_get_property_bin_buf
 		_, name := r.text(), r.text()
+		_ = r.u32() // options
+		buf, room := r.u64(), r.u64()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		p.note("  IOKit kext property %s of %s: not found", name, s.class)
-		return migCode(ioReturnNotFound), true
+		copyProp := s.k.symByName["__ZNK15IORegistryEntry12copyPropertyEPKc"]
+		if copyProp == 0 {
+			return migReply{}, false
+		}
+		prev := s.k.caller
+		s.k.caller = p
+		defer func() { s.k.caller = prev }()
+		keyCStr := s.k.allocCString(name)
+		obj := s.k.call(copyProp, s.k.iosurfaceRoot, keyCStr)
+		s.k.free(keyCStr)
+		if obj == 0 {
+			p.note("  IOKit kext property %s of %s: not found", name, s.class)
+			return migCode(ioReturnNotFound), true
+		}
+		defer s.k.releaseOSObject(obj)
+		binCap := s.k.symByName["__ZN11OSSerialize18binaryWithCapacityEjPFPvjS0_jES0_"]
+		serText := s.k.symByName["__ZNK11OSSerialize4textEv"]
+		serLen := s.k.symByName["__ZNK11OSSerialize9getLengthEv"]
+		serFn := s.k.virtualMethod(obj, "__ZTV8OSObject", "__ZNK8OSObject9serializeEP11OSSerialize")
+		if binCap == 0 || serText == 0 || serLen == 0 || serFn == 0 {
+			return migReply{}, false
+		}
+		ser := s.k.call(binCap, 4096, 0, 0)
+		if ser == 0 {
+			return migCode(ioReturnNoResources), true
+		}
+		defer s.k.releaseOSObject(ser)
+		if s.k.call(serFn, obj, ser) == 0 {
+			return migCode(ioReturnNoResources), true
+		}
+		n := s.k.call(serLen, ser)
+		txt := s.k.call(serText, ser)
+		if n == 0 || txt == 0 {
+			return migCode(ioReturnNoResources), true
+		}
+		data := s.k.read(txt, n)
+		p.note("  IOKit kext property %s of %s: %d bytes", name, s.class, len(data))
+		return p.migSerialized(data, buf, room), true
 	}
 	return migReply{}, false
 }
@@ -2314,17 +2750,28 @@ type kextUserClient struct {
 	k    *kextHost
 	proc *Process
 	ptr  uint64
+	maps []uint64
 }
 
 func (c *kextUserClient) Call(call Call) Result {
-	return c.k.callUserClient(c.proc, c.ptr, call)
+	return c.CallFrom(c.proc, call)
 }
 
-func (c *kextUserClient) CallVarOutput(call Call) (Result, []byte) {
-	return c.k.callUserClientExt(c.proc, c.ptr, call, true)
+func (c *kextUserClient) CallFrom(p *Process, call Call) Result {
+	return c.k.callUserClient(p, c.ptr, call)
+}
+
+func (c *kextUserClient) CallVarOutput(p *Process, call Call) (Result, []byte) {
+	return c.k.callUserClientExt(p, c.ptr, call, true)
 }
 
 func (c *kextUserClient) Close() {
+	if c.k != nil && c.k.uc != nil {
+		for _, mapObj := range c.maps {
+			c.k.releaseOSObject(mapObj)
+		}
+	}
+	c.maps = nil
 	if c.k != nil && c.ptr != 0 {
 		c.k.closeUserClient(c.proc, c.ptr)
 	}
@@ -2355,8 +2802,9 @@ func machIOKitUserClientTrap(p *Process, a []uint64) int64 {
 
 // Trap invokes an IOKit user-client external trap via IOUserClient::getTargetAndTrapForIndex.
 func (c *kextUserClient) Trap(p *Process, index uint32, args [6]uint64) uint32 {
+	prev := c.k.caller
 	c.k.caller = p
-	defer func() { c.k.caller = nil }()
+	defer func() { c.k.caller = prev }()
 	getTrap := c.k.symByName["__ZN23IOSurfaceRootUserClient24getTargetAndTrapForIndexEPP9IOServicej"]
 	if getTrap == 0 {
 		getTrap = c.k.symByName["__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej"]
@@ -2393,11 +2841,12 @@ func (c *kextUserClient) Trap(p *Process, index uint32, args [6]uint64) uint32 {
 }
 
 // MapMemory implements io_connect_map_memory_into_task (MIG 2864) on a kext user client.
-func (c *kextUserClient) MapMemory(p *Process, memType uint32, options uint32) (addr, size uint64, code uint32) {
+func (c *kextUserClient) MapMemory(p *Process, into *Process, memType uint32, address, size uint64, options uint32) (addr, mappedSize uint64, code uint32) {
+	prev := c.k.caller
 	c.k.caller = p
-	defer func() { c.k.caller = nil }()
-	fn, ok := c.k.symByName["__ZN12IOUserClient19clientMemoryForTypeEjPjPP18IOMemoryDescriptor"]
-	if !ok {
+	defer func() { c.k.caller = prev }()
+	fn := c.k.virtualMethod(c.ptr, "__ZTV12IOUserClient", "__ZN12IOUserClient19clientMemoryForTypeEjPjPP18IOMemoryDescriptor")
+	if fn == 0 {
 		return 0, 0, ioReturnUnsupported
 	}
 	optPtr := c.k.mallocZero(4)
@@ -2415,14 +2864,19 @@ func (c *kextUserClient) MapMemory(p *Process, memType uint32, options uint32) (
 	}
 	defer c.k.releaseOSObject(mdObj)
 	createMap := c.k.symByName["__ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy"]
-	mapObj := c.k.call(createMap, mdObj, c.k.taskFor(p), 0, uint64(c.k.u32(optPtr)|ioMapAnywhere), 0, 0)
+	if createMap == 0 {
+		return 0, 0, ioReturnUnsupported
+	}
+	mapObj := c.k.call(createMap, mdObj, c.k.taskFor(into), address, uint64(c.k.u32(optPtr)), 0, 0)
 	if mapObj == 0 {
 		return 0, 0, ioReturnNoResources
 	}
 	mm := c.k.memMaps[mapObj]
 	if mm == nil {
+		c.k.releaseOSObject(mapObj)
 		return 0, 0, ioReturnNoResources
 	}
+	c.maps = append(c.maps, mapObj)
 	return mm.guestAddr, mm.length, 0
 }
 

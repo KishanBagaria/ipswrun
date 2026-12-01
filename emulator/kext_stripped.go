@@ -644,6 +644,7 @@ func (s *strippedIdx) resolveModInitClasses() {
 		"IOMemoryDescriptor":        "__ZTV18IOMemoryDescriptor",
 		"IOGeneralMemoryDescriptor": "__ZTV25IOGeneralMemoryDescriptor",
 		"IOBufferMemoryDescriptor":  "__ZTV24IOBufferMemoryDescriptor",
+		"IOSubMemoryDescriptor":     "__ZTV21IOSubMemoryDescriptor",
 		"IOMemoryMap":               "__ZTV11IOMemoryMap",
 		"IOWorkLoop":                "__ZTV10IOWorkLoop",
 		"IOCommandGate":             "__ZTV13IOCommandGate",
@@ -771,6 +772,35 @@ func (s *strippedIdx) resolveCoreBoot() {
 		}
 		if freeSlot != 0 {
 			s.freeSlot = freeSlot
+			// Resolve base OSObject::free() from OSNumber (which does not override free()) or the
+			// most-inherited non-trivial free() implementation across kernel OSObject subclasses.
+			if numCls := s.classes["OSNumber"]; numCls != nil && numCls.classVT != 0 {
+				if fn := k.u64(numCls.classVT + freeSlot*8); fn >= s.kTextStart && fn < s.kTextEnd && k.u32(fn) != 0xD65F03C0 {
+					k.registerSymbol("__ZN8OSObject4freeEv", fn)
+				}
+			}
+			if k.symByName["__ZN8OSObject4freeEv"] == 0 {
+				freeCounts := map[uint64]int{}
+				for _, cls := range s.classes {
+					if cls.inIOSurf || cls.classVT == 0 {
+						continue
+					}
+					if fn := k.u64(cls.classVT + freeSlot*8); fn >= s.kTextStart && fn < s.kTextEnd && k.u32(fn) != 0xD65F03C0 {
+						freeCounts[fn]++
+					}
+				}
+				var bestFree uint64
+				bestN := 0
+				for fn, n := range freeCounts {
+					if n > bestN || (n == bestN && fn < bestFree) {
+						bestN = n
+						bestFree = fn
+					}
+				}
+				if bestFree != 0 {
+					k.registerSymbol("__ZN8OSObject4freeEv", bestFree)
+				}
+			}
 			if cls := s.classes["OSSymbol"]; cls != nil && cls.classVT != 0 {
 				k.registerSymbol("__ZN8OSSymbol4freeEv", k.u64(cls.classVT+freeSlot*8))
 			}
@@ -785,6 +815,9 @@ func (s *strippedIdx) resolveCoreBoot() {
 			}
 			if cls := s.classes["IOGeneralMemoryDescriptor"]; cls != nil && cls.classVT != 0 {
 				k.registerSymbol("__ZN25IOGeneralMemoryDescriptor4freeEv", k.u64(cls.classVT+freeSlot*8))
+			}
+			if cls := s.classes["IOSubMemoryDescriptor"]; cls != nil && cls.classVT != 0 {
+				k.registerSymbol("__ZN21IOSubMemoryDescriptor4freeEv", k.u64(cls.classVT+freeSlot*8))
 			}
 			// From IORegistryEntry::free(): `ldr x1, [x20, #0x10]; mov x0, x20; bl lck_mtx_destroy`
 			// followed shortly by `bl kfree_type_impl`.
@@ -980,12 +1013,14 @@ func (s *strippedIdx) resolveCoreBoot() {
 			}
 		}
 		// Inside IOService::initialize: the BL immediately before the "IOServiceTerminateThread"
-		// thread-creation call (the preceding BL taking a continuation) is kernel_thread_start_priority!
+		// thread-creation check is kernel_thread_start(continuation, NULL, &gIOServiceTerminateThread)
+		// (3 args, out-pointer in x2); installKPITraps follows its internal branch to patch
+		// _kernel_thread_start_priority_internal (4 args, out-pointer in x3).
 		for off := uint64(4); off <= 0x40; off += 4 {
 			if w := k.u32(pc - off); w>>26 == 0x25 {
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc-off) + int64(imm)*4)
-				k.registerSymbol("_kernel_thread_start_priority", dst)
+				k.registerSymbol("_kernel_thread_start", dst)
 				break
 			}
 		}
@@ -1474,13 +1509,6 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 	//    or any tiny function `mrs x0, TPIDR_EL1; ldr x0, [x0, #off]; ldr w0, [x0, #?]; cmp ...; ret`.
 	s.initThreadCpuDataStripped()
 
-	// 7. _lck_rw_lock_shared from "Taking non-sleepable RW lock" (any function referencing it other than _lck_rw_lock_exclusive).
-	for _, fn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "Taking non-sleepable RW lock") {
-		if fn != k.symByName["_lck_rw_lock_exclusive"] && k.symByName["_lck_rw_lock_shared"] == 0 {
-			k.registerSymbol("_lck_rw_lock_shared", fn)
-		}
-	}
-
 	// 7b. _wakeup_with_inheritor_internal from IOService::unlockForArbitration in __ZTV9IOService
 	//     (unique method calling BL preceded by `mov w1, #0; mov w2, #1; mov w3, #0`).
 	if svcCls := s.classes["IOService"]; svcCls != nil && svcCls.classVT != 0 {
@@ -1748,9 +1776,42 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 					}
 				}
 			}
-			// clientClose: tiny method (~16 insns) calling `this->terminate(0)` (`mov w1, #0; ... blraa; mov w0, #0; retab`).
+			// clientClose: tiny virtual method (<= 24 insns, no direct BLs) that loads this's
+			// vtable (`ldr x16, [x0]`), calls `this->terminate(0)` (virtual call with w1=0),
+			// and returns kIOReturnSuccess (`mov w0, #0; retab`).
 			if k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"] == 0 {
-				if k.u32(fn+4) == 0xD503237F && k.u32(fn+0x38) == 0x52800000 && k.u32(fn+0x40) == 0xD65F0FFF && k.u32(fn+0x2c) == 0x52800001 {
+				hasLoadVT, hasArg1Zero, hasVCall, hasRetZero, hasBL, ended := false, false, false, false, false, false
+				for j := range 24 {
+					pc := fn + uint64(j*4)
+					if k.mapped[pc/pageSize] == 0 {
+						break
+					}
+					w := k.u32(pc)
+					if j > 1 && w == 0xD503237F { // next function's PACIBSP
+						break
+					}
+					if w>>26 == 0x25 { // direct BL
+						hasBL = true
+						break
+					}
+					if w == 0xF9400010 { // ldr x16, [x0]
+						hasLoadVT = true
+					}
+					if w == 0x52800001 || w == 0x2A1F03E1 || w == 0xAA1F03E1 { // mov w1/x1, #0
+						hasArg1Zero = true
+					}
+					if w&0xFFFFFC00 == 0xD73F0800 || w&0xFFFFFC1F == 0xD63F0000 { // BLRAA / BLRAB / BLR
+						hasVCall = true
+					}
+					if hasVCall && (w == 0x52800000 || w == 0x2A1F03E0) { // mov w0, #0
+						hasRetZero = true
+					}
+					if w == 0xD65F03C0 || w == 0xD65F0FFF { // RET / RETAB
+						ended = true
+						break
+					}
+				}
+				if ended && !hasBL && hasLoadVT && hasArg1Zero && hasVCall && hasRetZero {
 					k.registerSymbol("__ZN23IOSurfaceRootUserClient11clientCloseEv", fn)
 				}
 			}
@@ -2023,6 +2084,13 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 						break
 					}
 				}
+			}
+		}
+		// Resolve _lck_rw_lock_shared after _lck_rw_lock_exclusive is registered so the guard
+		// excludes _lck_rw_lock_exclusive rather than aliasing it.
+		for _, fn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, "Taking non-sleepable RW lock") {
+			if fn != k.symByName["_lck_rw_lock_exclusive"] && k.symByName["_lck_rw_lock_shared"] == 0 {
+				k.registerSymbol("_lck_rw_lock_shared", fn)
 			}
 		}
 		// Last external BL in IOSurfaceRoot::init is _mach_continuous_time (contains `mrs x?, S3_4_C15_C10_6`).

@@ -324,6 +324,9 @@ func (m *Machine) exit(p *Process, how string) {
 	p.exited = true
 	p.note("exited %s", how)
 	p.reap()
+	if m.kext != nil {
+		m.kext.releaseProcess(p)
+	}
 	m.unlockProcess(p.pid)
 	for _, n := range slices.Sorted(maps.Keys(p.fds)) { // and its files, with the locks on them
 		p.closeFD(n)

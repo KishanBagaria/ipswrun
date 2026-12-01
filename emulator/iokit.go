@@ -285,22 +285,41 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
 		}
-		at, ok := descriptors(body, func(int, byte) {})
+		var taskPort uint32
+		var hasTaskPort bool
+		at, ok := descriptors(body, func(pos int, kind byte) {
+			if kind == 0 && !hasTaskPort {
+				taskPort = le.Uint32(body[pos:])
+				hasTaskPort = true
+			}
+		})
 		r := ioReader{data: body, at: at + 8}
 		memType := r.u32()
-		_ = r.u64() // address (in)
-		_ = r.u64() // size (in)
+		inAddr := r.u64()
+		inSize := r.u64()
 		flags := r.u32()
 		if !ok || r.failed {
 			return migCode(migBadArguments), true
 		}
+		target := p
+		if hasTaskPort {
+			tr := p.names[taskPort]
+			if tr == nil || tr.port == nil || tr.port.dead {
+				return migCode(ioReturnBadArgument), true
+			}
+			kp, isKP := tr.port.object.(kernelPort)
+			if !isKP || kp.kind != kindTask || kp.of == nil || kp.of.exited {
+				return migCode(ioReturnBadArgument), true
+			}
+			target = kp.of
+		}
 		mapper, ok := o.client.(interface {
-			MapMemory(p *Process, memType uint32, options uint32) (addr, size uint64, code uint32)
+			MapMemory(p *Process, into *Process, memType uint32, address, size uint64, options uint32) (addr, mappedSize uint64, code uint32)
 		})
 		if !ok {
 			return migCode(ioReturnUnsupported), true
 		}
-		addr, size, code := mapper.MapMemory(p, memType, flags)
+		addr, size, code := mapper.MapMemory(p, target, memType, inAddr, inSize, flags)
 		p.note("  IOKit map memory type %d flags %#x: %#x (%#x+%#x)", memType, flags, code, addr, size)
 		if code != 0 {
 			return migCode(code), true
@@ -332,7 +351,14 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		if outputAt != 0 {
 			call.MaxOutput = int(outputRoom)
 		}
-		result := o.client.Call(call)
+		var result Result
+		if caller, ok := o.client.(interface {
+			CallFrom(p *Process, call Call) Result
+		}); ok {
+			result = caller.CallFrom(p, call)
+		} else {
+			result = o.client.Call(call)
+		}
 		p.note("  IOKit method %d (%d numbers, %d bytes in): %#x, %d numbers, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, len(result.Scalars), len(result.Output))
 		switch {
 		case result.Code != 0:
@@ -373,9 +399,13 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		var result Result
 		var varOut []byte
 		if varCaller, ok := o.client.(interface {
-			CallVarOutput(call Call) (Result, []byte)
+			CallVarOutput(p *Process, call Call) (Result, []byte)
 		}); ok {
-			result, varOut = varCaller.CallVarOutput(call)
+			result, varOut = varCaller.CallVarOutput(p, call)
+		} else if caller, ok := o.client.(interface {
+			CallFrom(p *Process, call Call) Result
+		}); ok {
+			result = caller.CallFrom(p, call)
 		} else {
 			result = o.client.Call(call)
 		}

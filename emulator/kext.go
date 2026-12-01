@@ -99,17 +99,16 @@ type kextHost struct {
 	// Synthetic task pointers <-> *Process (and kernel_task).
 	procToTask map[*Process]uint64
 	taskToProc map[uint64]*Process
-	nextTask   uint64
+	taskRefs   map[uint64]int
 
 	// Synthetic BSD proc pointers <-> *Process.
 	procToBSD map[*Process]uint64
 	bsdToProc map[uint64]*Process
-	nextBSD   uint64
 
 	// Kext-managed shared memory buffers and IOMemoryDescriptor / IOMemoryMap records.
 	memDescs   map[uint64]*kextMemDesc // IOMemoryDescriptor* -> backing info
 	memMaps    map[uint64]*kextMemMap  // IOMemoryMap* -> mapping info
-	sharedMaps map[*sharedMemory]uint64
+	sharedMaps map[*sharedMemory]*kextSharedMap
 
 	// Mach port <-> OSObject* bridge for IOSurfaceCreateMachPort / IOSurfaceLookupFromMachPort.
 	objPorts map[uint64]*port // OSObject* -> port (with object: *kextObjPort)
@@ -124,10 +123,17 @@ type kextHost struct {
 	gRegistryRootAddr uint64                   // EL0 address of IORegistryEntry gRegistryRoot global (stripped iOS)
 	ioStartIOKitAddr  uint64                   // EL0 address of IOStartIOKit (stripped iOS)
 
+	// Dynamically discovered allocator/SMR metadata (zero hardcoded struct offsets).
+	zoneSizes  map[uint64]uint64 // synthetic zone_t* -> element size
+	ktSizeOff  uint64            // offset of kt_size inside struct kalloc_type_view
+	smrPCPUOff uint64            // offset of smr_pcpu inside struct smr
+
 	// Active IOSurfaceRoot service and open connections.
 	iosurfaceRoot uint64
 	iosurfacePort *port
 	rwLockMode    map[uint64]uint64      // lck_rw_t* -> LCK_RW_TYPE_SHARED(1) or LCK_RW_TYPE_EXCLUSIVE(2)
+	recLocks      map[uint64]int         // IORecursiveLock* -> recursive hold depth
+	semaphores    map[uint64]int64       // semaphore_t -> current count
 	cmdGates      map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
 
 	// Trap handoff state between engine hooks and k.call loop.
@@ -167,8 +173,15 @@ type kextMemDesc struct {
 	userAddr uint64
 }
 
+type kextSharedMap struct {
+	addr uint64
+	size uint64
+	refs int
+}
+
 type kextMemMap struct {
 	desc      *kextMemDesc
+	descObj   uint64
 	task      uint64
 	proc      *Process
 	guestAddr uint64
@@ -503,19 +516,21 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		sharedNext:  kextSharedBase,
 		procToTask:  map[*Process]uint64{},
 		taskToProc:  map[uint64]*Process{},
-		nextTask:    kextTaskAddr + 0x100,
+		taskRefs:    map[uint64]int{},
 		procToBSD:   map[*Process]uint64{},
 		bsdToProc:   map[uint64]*Process{},
-		nextBSD:     kextTaskAddr + 0x800,
 		memDescs:    map[uint64]*kextMemDesc{},
 		memMaps:     map[uint64]*kextMemMap{},
-		sharedMaps:  map[*sharedMemory]uint64{},
+		sharedMaps:  map[*sharedMemory]*kextSharedMap{},
 		objPorts:    map[uint64]*port{},
 		services:    map[string]uint64{},
 		metaClasses: map[string]*kextMetaClass{},
 		metaByAddr:  map[uint64]*kextMetaClass{},
 		metaAlloc:   map[string]kextMetaAlloc{},
+		zoneSizes:   map[uint64]uint64{},
 		rwLockMode:  map[uint64]uint64{},
+		recLocks:    map[uint64]int{},
+		semaphores:  map[uint64]int64{},
 		cmdGates:    map[uint64]kextCmdGate{},
 		sp:          kextStackTop - 0x100,
 	}
@@ -538,6 +553,9 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		k.close()
 		return nil, err
 	}
+
+	// Derive struct kalloc_type_view::kt_size offset dynamically from __DATA_CONST,__kalloc_type.
+	k.discoverKallocTypeSizeOff(kernFile, iosurfFile)
 
 	// Load symbols from __LINKEDIT (macOS) or perform structural discovery (stripped iOS).
 	k.loadSymbols(kernFile, iosurfFile)
@@ -1099,6 +1117,11 @@ func (k *kextHost) close() {
 		s.release()
 	}
 	k.sharedMaps = nil
+	k.procToTask = nil
+	k.taskToProc = nil
+	k.taskRefs = nil
+	k.procToBSD = nil
+	k.bsdToProc = nil
 }
 
 // ---- Heap allocator for kext memory ----
@@ -1155,10 +1178,12 @@ func (k *kextHost) allocCString(s string) uint64 {
 	return addr
 }
 
-// mapSharedInKext maps a host *sharedMemory into the kext EL0 address space (zero-copy!).
+// mapSharedInKext maps a host *sharedMemory into the kext EL0 address space (zero-copy!)
+// and increments its kext mapping reference count.
 func (k *kextHost) mapSharedInKext(s *sharedMemory) uint64 {
-	if addr, ok := k.sharedMaps[s]; ok {
-		return addr
+	if sm, ok := k.sharedMaps[s]; ok {
+		sm.refs++
+		return sm.addr
 	}
 	size := uint64(len(s.data))
 	addr := k.sharedNext
@@ -1168,8 +1193,29 @@ func (k *kextHost) mapSharedInKext(s *sharedMemory) uint64 {
 	for a := addr; a < addr+size; a += pageSize {
 		k.mapped[a/pageSize] = 3
 	}
-	k.sharedMaps[s] = addr
+	k.sharedMaps[s] = &kextSharedMap{addr: addr, size: size, refs: 1}
 	return addr
+}
+
+// unmapSharedInKext decrements the kext mapping reference count for s, unmapping it from the kext
+// CPU engine and releasing its sharedMemory reference when the count reaches zero.
+func (k *kextHost) unmapSharedInKext(s *sharedMemory) {
+	sm := k.sharedMaps[s]
+	if sm == nil {
+		return
+	}
+	sm.refs--
+	if sm.refs > 0 {
+		return
+	}
+	delete(k.sharedMaps, s)
+	if k.uc != nil && sm.size > 0 {
+		k.uc.memUnmap(sm.addr, sm.size)
+		for a := sm.addr; a < sm.addr+sm.size; a += pageSize {
+			delete(k.mapped, a/pageSize)
+		}
+	}
+	s.release()
 }
 
 // taskFor returns the synthetic kernel task_t pointer representing a guest Process.
@@ -1180,8 +1226,7 @@ func (k *kextHost) taskFor(p *Process) uint64 {
 	if t, ok := k.procToTask[p]; ok {
 		return t
 	}
-	t := k.nextTask
-	k.nextTask += 0x40
+	t := k.mallocZero(0x40)
 	k.procToTask[p] = t
 	k.taskToProc[t] = p
 	return t
@@ -1202,9 +1247,50 @@ func (k *kextHost) bsdProcFor(p *Process) uint64 {
 	if b, ok := k.procToBSD[p]; ok {
 		return b
 	}
-	b := k.nextBSD
-	k.nextBSD += 0x40
+	b := k.mallocZero(0x40)
 	k.procToBSD[p] = b
 	k.bsdToProc[b] = p
 	return b
+}
+
+// releaseProcess drops kext task/proc table entries for an exited process once no kext
+// references remain, preventing unbounded growth and *Process retention.
+func (k *kextHost) releaseProcess(p *Process) {
+	if k == nil || p == nil {
+		return
+	}
+	if b, ok := k.procToBSD[p]; ok {
+		delete(k.procToBSD, p)
+		delete(k.bsdToProc, b)
+		if k.uc != nil {
+			k.free(b)
+		}
+	}
+	k.tryReleaseTask(p)
+}
+
+func (k *kextHost) tryReleaseTask(p *Process) {
+	t, ok := k.procToTask[p]
+	if !ok {
+		return
+	}
+	if k.taskRefs[t] > 0 {
+		return
+	}
+	for _, md := range k.memDescs {
+		if md.ownerTask == t || md.userProc == p {
+			return
+		}
+	}
+	for _, mm := range k.memMaps {
+		if mm.task == t || mm.proc == p {
+			return
+		}
+	}
+	delete(k.procToTask, p)
+	delete(k.taskToProc, t)
+	delete(k.taskRefs, t)
+	if k.uc != nil {
+		k.free(t)
+	}
 }
