@@ -1171,9 +1171,7 @@ func (p *Process) setupCommpage() {
 			// in one cluster: malloc sizes its per-cluster tables by _COMM_PAGE_CPU_CLUSTERS, and the
 			// host's count with one CPU makes them overlap (cfprefsd faulted in xzone malloc on 26B131).
 			caps := le.Uint64(page[0x10:]) &^ (0x0200000000000000 | 0x100000000 | 0x80000000 | 0x0000100000000000)
-			if !p.hasLSE() {
-				caps &^= 0x02000000 // kHasARMv81Atomics (ARMv8.0 chips: A8, A9, A10)
-			}
+			caps &^= p.missingFeatures() // and those the guest's chip came before (see chipFeatures)
 			caps = caps&^0x00FF0000 | 0x00010000
 			le.PutUint64(page[0x10:], caps)
 			le.PutUint32(page[0x20:], uint32(caps))

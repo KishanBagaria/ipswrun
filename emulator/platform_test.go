@@ -73,13 +73,18 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		model   string
 		subtype uint64
 		lse     uint64
+		crc     uint64
+		missing uint64 // commpage bits the chip lacks
 	}{
-		{"AppleTV5,3", cpuSubtypeARM64All, 0},
-		{"iPhone8,1", cpuSubtypeARM64All, 0},
-		{"iPhone9,1", cpuSubtypeARM64All, 0},
-		{"iPhone10,3", cpuSubtypeARM64All, 1},
-		{"iPhone11,2", cpuSubtypeARM64E, 1},
-		{"Macmini9,1", cpuSubtypeARM64E, 1},
+		{"AppleTV5,3", cpuSubtypeARM64All, 0, 0, 0x007F_6F02_0600_4008},
+		{"iPhone8,1", cpuSubtypeARM64All, 0, 0, 0x007F_6F02_0600_4008},
+		{"iPhone9,1", cpuSubtypeARM64All, 0, 1, 0x007F_6702_0200_4008},
+		{"iPhone10,3", cpuSubtypeARM64All, 1, 1, 0x006F_6702_0000_4000},
+		{"iPhone11,2", cpuSubtypeARM64E, 1, 1, 0x0062_6700_0000_4000},
+		{"iPhone12,1", cpuSubtypeARM64E, 1, 1, 0x0020_6200_0000_0000},
+		{"iPhone13,2", cpuSubtypeARM64E, 1, 1, 0},
+		{"Macmini9,1", cpuSubtypeARM64E, 1, 1, 0},
+		{"iPhone99,1", cpuSubtypeARM64E, 1, 1, 0},
 	} {
 		p := &Process{cache: &dyldcache.Cache{Platform: dyldcache.IOS}, os: map[string]string{"model": tc.model}}
 		if got, _ := p.sysctlValue("hw.cpusubtype"); got != tc.subtype {
@@ -89,6 +94,14 @@ func TestCPUFamilyByDevice(t *testing.T) {
 			if got, _ := p.sysctlValue(k); got != tc.lse {
 				t.Errorf("%s: %s = %v, want %v", tc.model, k, got, tc.lse)
 			}
+		}
+		for _, k := range []string{"hw.optional.armv8_crc32", "hw.optional.arm.FEAT_CRC32"} {
+			if got, _ := p.sysctlValue(k); got != tc.crc {
+				t.Errorf("%s: %s = %v, want %v", tc.model, k, got, tc.crc)
+			}
+		}
+		if got := p.missingFeatures(); got != tc.missing {
+			t.Errorf("%s: missing features %#x, want %#x", tc.model, got, tc.missing)
 		}
 	}
 }

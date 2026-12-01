@@ -2517,19 +2517,71 @@ func (p *Process) cpuSubtype() uint32 {
 	return cpuSubtypeARM64E
 }
 
-// hasLSE reports whether the guest's chip implements ARMv8.1 LSE atomics: A11 and later do;
-// A8 (Typhoon), A9 (Twister) and A10/A10X (Hurricane) are ARMv8.0 and do not.
-func (p *Process) hasLSE() bool {
+// chipFeatures are the commpage capability bits (osfmk/arm/cpu_capabilities.h) that some chips
+// before the A14 lack, each with the first generation that has it. The generations are LLVM's
+// processor definitions (apple-a7 to apple-a13): A8 and A9 are ARMv8.0 with crypto; the A10 adds
+// CRC32 and RDM; the A11 is ARMv8.2 (LSE, DPB, FP16); the A12 ARMv8.3 (PAuth, JSCVT, FCMA,
+// LRCPC); the A13 ARMv8.4 (DotProd, FlagM, LSE2, LRCPC2, FHM). The A14 and every later chip,
+// the Macs' included, have all of them. Not measured on a device.
+var chipFeatures = []struct {
+	bit   uint64
+	first int
+}{
+	{0x04000000, 10},         // kHasARMv8Crc32
+	{0x0000080000000000, 10}, // kHasFeatRDM
+	{0x02000000, 11},         // kHasFeatLSE
+	{0x00000008, 11},         // kHasFeatFP16
+	{0x0010000000000000, 11}, // kHasFeatDPB
+	{0x0008000000000000, 12}, // kHasFeatPAuth
+	{0x0004000000000000, 12}, // kHasFeatJSCVT
+	{0x0000000200000000, 12}, // kHasFeatFCMA
+	{0x0001000000000000, 12}, // kHasFeatLRCPC
+	{0x0000040000000000, 13}, // kHasFeatDotProd
+	{0x0000010000000000, 13}, // kHasFEATFlagM
+	{0x0040000000000000, 13}, // kHasFeatLSE2
+	{0x0002000000000000, 13}, // kHasFeatLRCPC2
+	{0x00004000, 13},         // kHasFeatFHM
+	{0x0000020000000000, 14}, // kHasFEATFlagM2
+	{0x0000200000000000, 14}, // kHasFeatSB
+	{0x0000400000000000, 14}, // kHasFeatFRINTTS
+	{0x0020000000000000, 14}, // kHasFeatDPB2
+}
+
+// chipGenerations is the A-series generation of the chips before the A14, by hw.cpufamily.
+var chipGenerations = map[uint64]int{
+	0x2c91a47e: 8,  // A8 (Typhoon)
+	0x92fb37c8: 9,  // A9 (Twister)
+	0x67ceee93: 10, // A10 (Hurricane)
+	0xe81e7ef6: 11, // A11 (Monsoon and Mistral)
+	0x07d34b9f: 12, // A12 (Vortex and Tempest)
+	0x462504d2: 13, // A13 (Lightning and Thunder)
+}
+
+// missingFeatures is the capability bits the guest's chip lacks of those the host may have: none
+// for the A14 and later, or a chip not known.
+func (p *Process) missingFeatures() uint64 {
 	model := "Macmini9,1"
 	if v, ok := p.os["model"]; ok {
 		model = v
 	}
-	switch chipFamily(model) {
-	case 0x2c91a47e, 0x92fb37c8, 0x67ceee93: // A8, A9, A10
-		return false
+	gen, ok := chipGenerations[chipFamily(model)]
+	if !ok {
+		return 0
 	}
-	return true
+	var missing uint64
+	for _, f := range chipFeatures {
+		if gen < f.first {
+			missing |= f.bit
+		}
+	}
+	return missing
 }
+
+// hasLSE reports whether the guest's chip implements ARMv8.1 LSE atomics (the A11 and later).
+func (p *Process) hasLSE() bool { return p.missingFeatures()&0x02000000 == 0 }
+
+// hasCRC32 reports whether the guest's chip implements the CRC32 instructions (the A10 and later).
+func (p *Process) hasCRC32() bool { return p.missingFeatures()&0x04000000 == 0 }
 
 // machExclaves is the trap for what runs beside the kernel on the chips that keep such a world
 // apart (exclaves, from the A18 and the M4). A Mac without one, an M3's, was measured to answer
@@ -2570,9 +2622,12 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			return fallback
 		}
 		n := func(v uint64) any { return v }
-		lse := uint64(0)
+		lse, crc := uint64(0), uint64(0)
 		if p.hasLSE() {
 			lse = 1
+		}
+		if p.hasCRC32() {
+			crc = 1
 		}
 		p.sysctls = map[string]any{
 			"hw.pagesize": n(16384), "hw.pagesize32": n(16384), "vm.pagesize": n(16384), "hw.ncpu": n(1), "hw.activecpu": n(1),
@@ -2587,8 +2642,8 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"kern.hv_vmm_present": n(0), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
 			"kern.osversion": os("build", "22A400"), "kern.osproductversion": os("version", "13.0.1"),
 			"hw.optional.arm64": n(1), "hw.optional.floatingpoint": n(1),
-			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(1),
-			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(1), "hw.optional.AdvSIMD": n(1),
+			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(crc),
+			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(crc), "hw.optional.AdvSIMD": n(1),
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
 			"vm.vm_page_free_target": n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
 		}

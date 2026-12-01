@@ -360,6 +360,8 @@ A sysctl whose value is not known for sure for the release and device is not ans
 - `kern.iossupportversion`, which is a Mac release's own (in its `SystemVersion.plist`); `kern.osproductversioncompat`, which a Mac of macOS 27 leaves empty; `kern.maxfilesperproc`, which follows the device's memory.
 - `hw.cpubrand`, which no kernel has (a Mac's brand is `machdep.cpu.brand_string`).
 
+Which CPU features a chip before the A14 lacks (`chipFeatures` in `emulator/bsd.go`) is from LLVM's processor definitions (`apple-a7` to `apple-a13`), not measured on a device. Features newer than the A14 (AFP, SME, SME2) are the host's, so an M1 guest on an M4 host is told it has SME.
+
 What describes the emulated machine itself stays: one CPU (`hw.ncpu` and the `perflevel0` counts), 8 GB, half of it free (`kern.memorystatus_level`, and 50 from `memorystatus_get_level` and `host_statistics`). `kern.boottime` is when the machine's own counter was at nothing; a Mac's kernel says a time some seconds after that (9.6 on the Mac measured), those it took to come up. `kern.bootsessionuuid` is the same on every run, as the machine's own UUID and its entropy are.
 
 What a sysctl is called and is (`{0, 1, ...}` and `{0, 4, ...}`) was measured on macOS 27.2.1 for the names answered here, and the kinds carry flags measured on that one release. How wide an integer sysctl is still follows the room it is asked into where its kind is not in the table.
