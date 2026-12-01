@@ -2,25 +2,72 @@ package emulator
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"slices"
 	"testing"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
+	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/types"
+	"github.com/blacktop/go-plist"
 )
 
-func TestProcPidPlatformInfo(t *testing.T) {
+func TestProcPidPlatformInfoAndMachOPlatform(t *testing.T) {
+	// Verify machoPlatform parses LC_BUILD_VERSION (e.g. Catalyst=6, iOS=2) and LC_VERSION_MIN_*.
+	buildSyntheticMachO := func(loadCmd uint32, word3 uint32) []byte {
+		var cmd []byte
+		if loadCmd == uint32(types.LC_BUILD_VERSION) {
+			cmd = make([]byte, 24)
+			binary.LittleEndian.PutUint32(cmd[0:], loadCmd)
+			binary.LittleEndian.PutUint32(cmd[4:], 24)
+			binary.LittleEndian.PutUint32(cmd[8:], word3) // platform
+		} else {
+			cmd = make([]byte, 16)
+			binary.LittleEndian.PutUint32(cmd[0:], loadCmd)
+			binary.LittleEndian.PutUint32(cmd[4:], 16)
+		}
+		hdr := make([]byte, 32)
+		binary.LittleEndian.PutUint32(hdr[0:], 0xfeedfacf) // MH_MAGIC_64
+		binary.LittleEndian.PutUint32(hdr[4:], 0x0100000c) // CPU_TYPE_ARM64
+		binary.LittleEndian.PutUint32(hdr[12:], 2)         // MH_EXECUTE
+		binary.LittleEndian.PutUint32(hdr[16:], 1)         // ncmds
+		binary.LittleEndian.PutUint32(hdr[20:], uint32(len(cmd)))
+		return append(hdr, cmd...)
+	}
+	for _, tc := range []struct {
+		name    string
+		loadCmd uint32
+		word3   uint32
+		want    uint32
+	}{
+		{"LC_BUILD_VERSION macOS", uint32(types.LC_BUILD_VERSION), 1, 1},
+		{"LC_BUILD_VERSION iOS", uint32(types.LC_BUILD_VERSION), 2, 2},
+		{"LC_BUILD_VERSION MacCatalyst", uint32(types.LC_BUILD_VERSION), 6, 6},
+		{"LC_VERSION_MIN_MACOSX", uint32(types.LC_VERSION_MIN_MACOSX), 0, 1},
+		{"LC_VERSION_MIN_IPHONEOS", uint32(types.LC_VERSION_MIN_IPHONEOS), 0, 2},
+	} {
+		f, err := macho.NewFile(bytes.NewReader(buildSyntheticMachO(tc.loadCmd, tc.word3)))
+		if err != nil {
+			t.Fatalf("%s: macho.NewFile: %v", tc.name, err)
+		}
+		if got := machoPlatform(f); got != tc.want {
+			t.Errorf("%s: machoPlatform = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
 	p := newProcess(t)
 	onMain(func() {
 		p.uid = 501
 		p.cache.Platform = dyldcache.MacOS
+		p.platformID = 6 // e.g. Mac Catalyst binary running on macOS
 		procInfo := number(t, "proc_info")
 		procInfoExt := number(t, "proc_info_extended_id")
 		const buf = dataAddr + 0x80
 
-		// Live self: writes uint32(1) and returns 4
-		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidPlatformInfo, 0, buf, 4); carry || x0 != 4 || p.u32(buf) != 1 {
-			t.Errorf("self platform = carry:%v x0:%d val:%d, want 4, 1", carry, x0, p.u32(buf))
+		// Live self reports process's Mach-O platformID (6), not cache platform (1)
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(p.pid), pidPlatformInfo, 0, buf, 4); carry || x0 != 4 || p.u32(buf) != 6 {
+			t.Errorf("self platform = carry:%v x0:%d val:%d, want 4, 6", carry, x0, p.u32(buf))
 		}
 		// Short buffer -> ENOMEM even for missing pid or NULL buf (XNU checks size before proc_find)
 		if x0, carry, _ := p.trap(procInfo, 2, 999999, pidPlatformInfo, 0, 0, 2); !carry || x0 != eNOMEM {
@@ -44,25 +91,40 @@ func TestProcPidPlatformInfo(t *testing.T) {
 		if x0, carry, _ := p.trap(procInfo, 2, 999999, pidPlatformInfo, 0, buf, 4); !carry || x0 != eSRCH {
 			t.Errorf("missing pid = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		// Zombie process (findzomb = 1)
+		// Unreaped zombie child (findzomb = 1) -> returns its platformID
 		z := siblingProcess(t, p, 501)
-		z.cache.Platform = dyldcache.IOS
+		z.parent = p
+		z.platformID = 2
 		z.exited = true
 		if x0, carry, _ := p.trap(procInfo, 2, uint64(z.pid), pidPlatformInfo, 0, buf, 4); carry || x0 != 4 || p.u32(buf) != 2 {
 			t.Errorf("zombie iOS platform = carry:%v x0:%d val:%d, want 4, 2", carry, x0, p.u32(buf))
 		}
-		// proc_info_extended_id version mismatch -> ESRCH
+		// Reaped zombie -> ESRCH for both PROC_PIDPLATFORMINFO and proc_pid_rusage
+		z.reaped = true
+		if x0, carry, _ := p.trap(procInfo, 2, uint64(z.pid), pidPlatformInfo, 0, buf, 4); !carry || x0 != eSRCH {
+			t.Errorf("reaped pid platform = carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		if x0, carry, _ := p.trap(procInfo, 9, uint64(z.pid), 0, 0, buf, 0); !carry || x0 != eSRCH {
+			t.Errorf("reaped pid rusage = carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		// proc_info_extended_id matching & mismatching version
+		p.write(buf, le32(0))
+		if x0, carry, _ := p.trap(procInfoExt, 2, uint64(p.pid), pidPlatformInfo, 1, uint64(p.version), 0, buf, 4); carry || x0 != 4 || p.u32(buf) != 6 {
+			t.Errorf("extended_id good version = carry:%v x0:%d val:%d, want 4, 6", carry, x0, p.u32(buf))
+		}
 		if x0, carry, _ := p.trap(procInfoExt, 2, uint64(p.pid), pidPlatformInfo, 1, uint64(p.version+99), 0, buf, 4); !carry || x0 != eSRCH {
 			t.Errorf("extended_id bad version = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
 	})
 }
 
-func TestQuarantine182AndSandbox28(t *testing.T) {
+func TestQuarantine182AndSandbox28_29(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		p.uid = 501
 		p.gid = 20
+		p.cache.Platform = dyldcache.MacOS
+		p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version}
 		macSys := number(t, "__mac_syscall")
 		const qPol, sbPol = dataAddr + 0x20, dataAddr + 0x40
 		const argAddr, outAddr, optAddr = dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x280
@@ -76,7 +138,11 @@ func TestQuarantine182AndSandbox28(t *testing.T) {
 			p.write(argAddr, buf)
 		}
 
-		// Quarantine 182: valid self (w3=0) writes 32-byte audit_token_t
+		// Quarantine 182: NULL arg -> EFAULT
+		if x0, carry, _ := p.trap(macSys, qPol, 182, 0); !carry || x0 != eFAULT {
+			t.Errorf("Quarantine 182 (NULL arg) = carry:%v x0:%d, want EFAULT", carry, x0)
+		}
+		// Valid self (w3=0) writes 32-byte responsible audit_token_t
 		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0)
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Fatalf("Quarantine 182 (valid) = carry:%v x0:%d", carry, x0)
@@ -85,18 +151,32 @@ func TestQuarantine182AndSandbox28(t *testing.T) {
 		if got := p.read(outAddr, 32); !bytes.Equal(got, wantTok) {
 			t.Errorf("Quarantine 182 token = %x, want %x", got, wantTok)
 		}
-		// w3 pointing to 0 succeeds
+		// Child inherits parent's responsible token (via handOn)
+		child := siblingProcess(t, p, 501)
+		p.handOn(child, true)
+		writeQ182(uint64(child.pid), uint64(child.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Quarantine 182 (child) = carry:%v x0:%d", carry, x0)
+		}
+		if got := p.read(outAddr, 32); !bytes.Equal(got, wantTok) {
+			t.Errorf("Quarantine 182 child token = %x, want parent %x", got, wantTok)
+		}
+		// w3 pointing to 0 succeeds without mutating *w3
 		p.write(optAddr, le64(0))
 		writeQ182(uint64(p.pid), uint64(p.version), outAddr, optAddr)
-		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
-			t.Errorf("Quarantine 182 (w3=&0) = carry:%v x0:%d", carry, x0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 || p.u64(optAddr) != 0 {
+			t.Errorf("Quarantine 182 (w3=&0) = carry:%v x0:%d opt=%#x", carry, x0, p.u64(optAddr))
 		}
-		// Bad version / missing pid -> ESRCH
+		// Bad version / high bits -> ESRCH
 		writeQ182(uint64(p.pid), uint64(p.version+1), outAddr, 0)
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eSRCH {
 			t.Errorf("Quarantine 182 (bad ver) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		// NULL outTok is optional and succeeds (measured on macOS 27.2.1); unmapped outTok -> EFAULT
+		writeQ182((1<<32)|uint64(p.pid), uint64(p.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eSRCH {
+			t.Errorf("Quarantine 182 (high pid) = carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		// NULL outTok is optional and succeeds; unmapped outTok -> EFAULT
 		writeQ182(uint64(p.pid), uint64(p.version), 0, 0)
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Errorf("Quarantine 182 (NULL out) = carry:%v x0:%d, want 0", carry, x0)
@@ -105,15 +185,30 @@ func TestQuarantine182AndSandbox28(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eFAULT {
 			t.Errorf("Quarantine 182 (unmapped out) = carry:%v x0:%d, want EFAULT", carry, x0)
 		}
-		// launchd (pid 1, launchdLineage.version) succeeds with uid=0/pid=1 audit token
+		// Non-root querying launchd (pid 1, valid ver) or another user's process -> EPERM
 		writeQ182(launchdPID, uint64(launchdLineage.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != ePERM {
+			t.Errorf("Quarantine 182 (non-root launchd) = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		otherUser := siblingProcess(t, p, 241)
+		writeQ182(uint64(otherUser.pid), uint64(otherUser.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != ePERM {
+			t.Errorf("Quarantine 182 (other user) = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		// Root querying launchd stops (unmeasured)
+		p.uid = 0
+		p.survey = true
+		p.missing = nil
+		writeQ182(launchdPID, uint64(launchdLineage.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("Quarantine 182 (root launchd) = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		}
+		// Root querying another user's process succeeds
+		writeQ182(uint64(otherUser.pid), uint64(otherUser.version), outAddr, 0)
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
-			t.Errorf("Quarantine 182 (launchd) = carry:%v x0:%d", carry, x0)
+			t.Errorf("Quarantine 182 (root other user) = carry:%v x0:%d, want 0", carry, x0)
 		}
-		wantLaunchd := auditToken(0, 0, launchdPID, launchdLineage.version)
-		if got := p.read(outAddr, 32); !bytes.Equal(got, wantLaunchd) {
-			t.Errorf("Quarantine 182 launchd token = %x, want %x", got, wantLaunchd)
-		}
+		p.uid = 501
 		// Zombie child -> ESRCH
 		z := siblingProcess(t, p, 501)
 		z.exited = true
@@ -121,75 +216,146 @@ func TestQuarantine182AndSandbox28(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eSRCH {
 			t.Errorf("Quarantine 182 (zombie) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		// Nonzero extra field (including past word 4) stops as unimplemented
-		p.survey = true
+		// Nonzero extra field stops as unimplemented
 		p.missing = nil
 		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0, 0, outAddr)
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
 			t.Errorf("Quarantine 182 (nonzero extra) = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
 		}
 		p.survey = false
+		// iOS has no Quarantine MAC policy -> ENOPOLICY (103)
+		p.cache.Platform = dyldcache.IOS
+		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOPOLICY {
+			t.Errorf("Quarantine 182 (iOS) = carry:%v x0:%d, want ENOPOLICY (%d)", carry, x0, eNOPOLICY)
+		}
+		p.cache.Platform = dyldcache.MacOS
 
-		// Sandbox 28: unentitled or false entitlement -> EPERM even for missing pid
+		// Sandbox 28 & 29: unentitled or false entitlement -> EPERM before pid/arg lookup
 		p.write(argAddr, le64(999999, 1, optAddr))
 		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != ePERM {
 			t.Errorf("Sandbox 28 (unentitled) = carry:%v x0:%d, want EPERM", carry, x0)
+		}
+		if x0, carry, _ := p.trap(macSys, sbPol, 29, 0); !carry || x0 != ePERM {
+			t.Errorf("Sandbox 29 (unentitled) = carry:%v x0:%d, want EPERM", carry, x0)
 		}
 		p.entitlements = "<plist><dict><key>com.apple.private.security.sandbox-reference</key><false/></dict></plist>"
 		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != ePERM {
 			t.Errorf("Sandbox 28 (false entitlement) = carry:%v x0:%d, want EPERM", carry, x0)
 		}
-		// Entitled: bad pid -> ESRCH, NULL outRef -> EFAULT, valid unconfined target -> ENOENT
+
+		// Entitled Sandbox 28 + Sandbox 2 by-reference + Sandbox 29 release
 		p.entitlements = "<plist><dict><key>com.apple.private.security.sandbox-reference</key><true/></dict></plist>"
+		// Missing pid, launchd, and zombie -> ESRCH
 		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eSRCH {
-			t.Errorf("Sandbox 28 (entitled, missing) = carry:%v x0:%d, want ESRCH", carry, x0)
+			t.Errorf("Sandbox 28 (missing) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		p.write(argAddr, le64(uint64(p.pid), uint64(p.version), 0))
-		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eFAULT {
-			t.Errorf("Sandbox 28 (entitled, NULL outRef) = carry:%v x0:%d, want EFAULT", carry, x0)
+		p.write(argAddr, le64(launchdPID, uint64(launchdLineage.version), optAddr))
+		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eSRCH {
+			t.Errorf("Sandbox 28 (launchd) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
+		p.write(argAddr, le64(uint64(z.pid), uint64(z.version), optAddr))
+		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eSRCH {
+			t.Errorf("Sandbox 28 (zombie) = carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		// Self -> EINVAL (matches Sandbox kext)
 		p.write(argAddr, le64(uint64(p.pid), uint64(p.version), optAddr))
-		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eNOENT {
-			t.Errorf("Sandbox 28 (entitled, unconfined) = carry:%v x0:%d, want ENOENT", carry, x0)
+		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eINVAL {
+			t.Errorf("Sandbox 28 (self) = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		// Live peer with NULL outRef -> EFAULT (and does not allocate handle)
+		p.write(argAddr, le64(uint64(child.pid), uint64(child.version), 0))
+		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); !carry || x0 != eFAULT {
+			t.Errorf("Sandbox 28 (NULL outRef) = carry:%v x0:%d, want EFAULT", carry, x0)
+		}
+		// Live peer with valid outRef -> 0 and handle == 1
+		p.write(optAddr, le64(0))
+		p.write(argAddr, le64(uint64(child.pid), uint64(child.version), optAddr))
+		if x0, carry, _ := p.trap(macSys, sbPol, 28, argAddr); carry || x0 != 0 || p.u64(optAddr) != 1 {
+			t.Fatalf("Sandbox 28 (peer) = carry:%v x0:%d ref=%d, want 0, 1", carry, x0, p.u64(optAddr))
+		}
+		// Sandbox 2 check by reference with valid handle -> 0 (allowed)
+		const opAddr, resAddr = dataAddr + 0x300, dataAddr + 0x340
+		p.write(opAddr, append([]byte("distributed-notification-post"), 0))
+		p.write(resAddr, le64(99))
+		p.write(argAddr, le64(resAddr, 0, opAddr, 0, 0, 0xc0000000, 1))
+		if x0, carry, _ := p.trap(macSys, sbPol, 2, argAddr); carry || x0 != 0 || p.u64(resAddr) != 0 {
+			t.Errorf("Sandbox 2 by-ref (valid) = carry:%v x0:%d res=%d, want 0, 0", carry, x0, p.u64(resAddr))
+		}
+		// Sandbox 29 release: invalid (0 or >uint32) -> EINVAL, valid (1) -> 0, double release -> ENOENT
+		p.write(argAddr, le64(0))
+		if x0, carry, _ := p.trap(macSys, sbPol, 29, argAddr); !carry || x0 != eINVAL {
+			t.Errorf("Sandbox 29 (ref=0) = carry:%v x0:%d, want EINVAL", carry, x0)
+		}
+		p.write(argAddr, le64(1))
+		if x0, carry, _ := p.trap(macSys, sbPol, 29, argAddr); carry || x0 != 0 {
+			t.Errorf("Sandbox 29 (ref=1) = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if x0, carry, _ := p.trap(macSys, sbPol, 29, argAddr); !carry || x0 != eNOENT {
+			t.Errorf("Sandbox 29 (double release) = carry:%v x0:%d, want ENOENT", carry, x0)
+		}
+		// Sandbox 2 check by reference after release -> ENOENT
+		p.write(argAddr, le64(resAddr, 0, opAddr, 0, 0, 0xc0000000, 1))
+		if x0, carry, _ := p.trap(macSys, sbPol, 2, argAddr); !carry || x0 != eNOENT {
+			t.Errorf("Sandbox 2 by-ref (released) = carry:%v x0:%d, want ENOENT", carry, x0)
 		}
 	})
 }
 
-func TestGetauditAddrRootAndDaemon(t *testing.T) {
+func TestGetauditAddrSessions(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		p.cache.Platform = dyldcache.MacOS
 		ga := number(t, "getaudit_addr")
 		const buf = dataAddr + 0x100
 
-		// Regular user (matches m.user.uid)
+		// Login session user (matches m.user.uid)
+		p.systemAudit = false
 		p.uid = p.m.user.uid
 		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
 			t.Fatalf("user getaudit_addr = carry:%v x0:%d", carry, x0)
 		}
 		got := p.read(buf, 48)
-		if le.Uint32(got[0:]) != p.uid || le.Uint32(got[4:]) != ^uint32(0) || le.Uint64(got[40:]) != 0x6030 {
+		if le.Uint32(got[0:]) != p.m.user.uid || le.Uint32(got[4:]) != ^uint32(0) || le.Uint64(got[40:]) != 0x6030 {
 			t.Errorf("user auditinfo_addr = %x", got)
 		}
-
-		// Root daemon: ai_auid=-1, ai_mask={0,0}, ai_asid=auditSession, ai_flags=0
-		p.uid = 0
-		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
-			t.Fatalf("root getaudit_addr = carry:%v x0:%d", carry, x0)
-		}
-		got = p.read(buf, 48)
-		if le.Uint32(got[0:]) != ^uint32(0) || le.Uint32(got[4:]) != 0 || le.Uint32(got[8:]) != 0 || le.Uint32(got[36:]) != auditSession || le.Uint64(got[40:]) != 0 {
-			t.Errorf("root auditinfo_addr = %x", got)
-		}
-
-		// Non-root system daemon (e.g. _distnote uid=241): ai_auid=-1, ai_mask={~0,~0}, ai_flags=0
+		// Non-root user after setuid to another uid still keeps login session auid
 		p.uid = 241
 		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
-			t.Fatalf("daemon getaudit_addr = carry:%v x0:%d", carry, x0)
+			t.Fatalf("setuid login getaudit_addr = carry:%v x0:%d", carry, x0)
 		}
 		got = p.read(buf, 48)
-		if le.Uint32(got[0:]) != ^uint32(0) || le.Uint32(got[4:]) != ^uint32(0) || le.Uint32(got[8:]) != ^uint32(0) || le.Uint64(got[40:]) != 0 {
-			t.Errorf("daemon auditinfo_addr = %x", got)
+		if le.Uint32(got[0:]) != p.m.user.uid || le.Uint64(got[40:]) != 0x6030 {
+			t.Errorf("setuid login auditinfo_addr = %x, want login auid %d flags 0x6030", got, p.m.user.uid)
+		}
+		// --root guest (root in login session) stops because root login mask is unmeasured
+		p.uid = 0
+		p.survey = true
+		p.missing = nil
+		if x0, carry, _ := p.trap(ga, buf, 48); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("root login getaudit_addr = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		}
+		p.survey = false
+
+		// LaunchDaemon in launchd's initial system session (root): ai_auid=-1, ai_mask={0,0}, ai_flags=1 (AU_SESSION_FLAG_IS_INITIAL)
+		p.systemAudit = true
+		p.uid = 0
+		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
+			t.Fatalf("root daemon getaudit_addr = carry:%v x0:%d", carry, x0)
+		}
+		got = p.read(buf, 48)
+		if le.Uint32(got[0:]) != ^uint32(0) || le.Uint32(got[4:]) != 0 || le.Uint32(got[8:]) != 0 || le.Uint32(got[36:]) != auditSession || le.Uint64(got[40:]) != 1 {
+			t.Errorf("root daemon auditinfo_addr = %x", got)
+		}
+
+		// Non-root LaunchDaemon (e.g. _distnote uid=241): ai_auid=-1, ai_mask={~0,~0}, ai_flags=1
+		p.uid = 241
+		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
+			t.Fatalf("non-root daemon getaudit_addr = carry:%v x0:%d", carry, x0)
+		}
+		got = p.read(buf, 48)
+		if le.Uint32(got[0:]) != ^uint32(0) || le.Uint32(got[4:]) != ^uint32(0) || le.Uint32(got[8:]) != ^uint32(0) || le.Uint64(got[40:]) != 1 {
+			t.Errorf("non-root daemon auditinfo_addr = %x", got)
 		}
 
 		// NULL buffer: len 0 succeeds, len 48 faults
@@ -208,42 +374,42 @@ func TestGetauditAddrRootAndDaemon(t *testing.T) {
 	})
 }
 
-func TestLaunchdRoutine401AndXPCDouble(t *testing.T) {
-	// Verify plistToXPC + xpcEncode/xpcDecode round-trip including float64 (xpcDouble).
-	raw := map[string]any{
-		"Priority": "Utility",
-		"Interval": float64(86400.0),
-		"Active":   true,
-		"Count":    int64(7),
-		"Groups":   []any{"privacy"},
+func TestLaunchdRoutine401PlistTypesAndPasswdFallback(t *testing.T) {
+	// Unmarshal a real XML LaunchEvents plist using howett.net/plist (which produces uint64 for
+	// non-negative <integer> and time.Time for <date>) and verify XPC wire types match Apple's
+	// xpc_create_from_plist (int64, double, date, bool, string, data, array).
+	const xmlPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>Label</key><string>com.apple.secd</string>
+	<key>ProgramArguments</key><array><string>/usr/libexec/secd</string></array>
+	<key>LaunchEvents</key><dict>
+		<key>com.apple.xpc.activity</key><dict>
+			<key>com.apple.securityd.daily</key><dict>
+				<key>Priority</key><string>Utility</string>
+				<key>Interval</key><integer>86400</integer>
+				<key>Skew</key><integer>-7</integer>
+				<key>Ratio</key><real>1.5</real>
+				<key>Active</key><true/>
+				<key>When</key><date>2025-01-02T03:04:05Z</date>
+				<key>Blob</key><data>AQID</data>
+				<key>Groups</key><array><string>privacy</string></array>
+			</dict>
+		</dict>
+	</dict>
+</dict></plist>`
+	var decoded map[string]any
+	if _, err := plist.Unmarshal([]byte(xmlPlist), &decoded); err != nil {
+		t.Fatalf("plist.Unmarshal: %v", err)
 	}
-	cv, ok := plistToXPC(raw)
-	if !ok {
-		t.Fatalf("plistToXPC failed")
-	}
-	dict := cv.(*xpcDictionary)
-	wire, ports := xpcEncode(dict)
-	if len(ports) != 0 {
-		t.Fatalf("unexpected ports: %v", ports)
-	}
-	dec, err := xpcDecode(wire, nil)
+	job, err := parseLaunchdJob(decoded, false, plistEnv{})
 	if err != nil {
-		t.Fatalf("xpcDecode failed: %v", err)
-	}
-	if dec.string("Priority") != "Utility" || !dec.bool("Active") || dec.uint("Count") != 7 {
-		t.Errorf("decoded fields mismatch: %v", dec)
-	}
-	if got, ok := dec.values["Interval"].(float64); !ok || math.Abs(got-86400.0) > 1e-9 {
-		t.Errorf("decoded Interval = %#v, want 86400.0", dec.values["Interval"])
-	}
-	if arr, ok := dec.values["Groups"].([]any); !ok || !slices.Equal(arr, []any{"privacy"}) {
-		t.Errorf("decoded Groups = %#v, want [privacy]", dec.values["Groups"])
+		t.Fatalf("parseLaunchdJob: %v", err)
 	}
 
 	// Verify routine 401 (xpc_copy_event) through Machine.launchd.
 	p := newProcess(t)
 	onMain(func() {
-		call401 := func(stream, name string) *xpcDictionary {
+		call401 := func(stream, name string) (*xpcDictionary, bool) {
 			replyPort := p.newReceive()
 			req := (&xpcDictionary{}).set("stream", stream).set("name", name)
 			payload, _ := xpcEncode(req)
@@ -255,7 +421,7 @@ func TestLaunchdRoutine401AndXPCDouble(t *testing.T) {
 			}
 			raw := append(header(0, 0, bootstrapPort, 0), payload...)
 			if !p.m.launchd(p, msg, raw) {
-				t.Fatalf("launchd(401) returned false")
+				return nil, false
 			}
 			if len(replyPort.queue) != 1 {
 				t.Fatalf("expected 1 reply message, got %d", len(replyPort.queue))
@@ -266,60 +432,82 @@ func TestLaunchdRoutine401AndXPCDouble(t *testing.T) {
 			if err != nil {
 				t.Fatalf("xpcDecode reply: %v", err)
 			}
-			return out
+			return out, true
 		}
 
 		// Non-demanded process -> error 113
-		if got := call401("com.apple.xpc.activity", "daily").uint("error"); got != 113 {
-			t.Errorf("non-demanded 401 error = %d, want 113", got)
+		if rep, ok := call401("com.apple.xpc.activity", "daily"); !ok || rep.uint("error") != 113 {
+			t.Errorf("non-demanded 401 = %v (ok=%v), want error 113", rep, ok)
 		}
 
-		// Demanded daemon with LaunchEvents -> returns event dict when found, error 3 when absent
+		// Demanded daemon with LaunchEvents parsed from real XML plist
 		p.demanded = true
-		p.plist = &Job{
-			Label: "com.apple.secd",
-			Events: map[string]any{
-				"com.apple.xpc.activity": map[string]any{
-					"com.apple.securityd.daily": raw,
-				},
-			},
-		}
-		repFound := call401("com.apple.xpc.activity", "com.apple.securityd.daily")
-		if repFound.uint("error") != 0 {
-			t.Errorf("demanded 401 (found) unexpected error = %d", repFound.uint("error"))
+		p.plist = &Job{Label: job.Label, events: job.LaunchEvents}
+		repFound, ok := call401("com.apple.xpc.activity", "com.apple.securityd.daily")
+		if !ok || repFound.uint("error") != 0 {
+			t.Fatalf("demanded 401 (found) = %v (ok=%v)", repFound, ok)
 		}
 		ev, ok := repFound.values["event"].(*xpcDictionary)
-		if !ok || ev.string("Priority") != "Utility" {
-			t.Errorf("demanded 401 event = %#v, want Priority=Utility dict", repFound.values["event"])
+		if !ok {
+			t.Fatalf("demanded 401 event = %#v, want *xpcDictionary", repFound.values["event"])
 		}
-		if got := call401("com.apple.xpc.activity", "com.apple.missing").uint("error"); got != noSuchService {
-			t.Errorf("demanded 401 (absent) error = %d, want %d", got, noSuchService)
+		// Crucial: Interval must be int64 (XPC_TYPE_INT64), NOT uint64!
+		if v, ok := ev.values["Interval"].(int64); !ok || v != 86400 {
+			t.Errorf("Interval = %T(%v), want int64(86400)", ev.values["Interval"], ev.values["Interval"])
 		}
-		// Unsupported plist value in LaunchEvents returns false (stops as unhandled rather than lying with ESRCH)
-		p.plist.Events["com.apple.xpc.activity"] = map[string]any{
-			"com.apple.unsupported": map[string]any{"Bad": struct{}{}},
+		if v, ok := ev.values["Skew"].(int64); !ok || v != -7 {
+			t.Errorf("Skew = %T(%v), want int64(-7)", ev.values["Skew"], ev.values["Skew"])
 		}
-		replyPort := p.newReceive()
-		req, _ := xpcEncode((&xpcDictionary{}).set("stream", "com.apple.xpc.activity").set("name", "com.apple.unsupported"))
-		if p.m.launchd(p, message{bits: makeSendOnce << 8, remote: bootstrapPort, local: replyPort.name, id: 0x40000000 | routineEventCopy}, append(header(0, 0, bootstrapPort, 0), req...)) {
-			t.Errorf("launchd(401) unexpectedly succeeded on unsupported plist value")
+		if v, ok := ev.values["Ratio"].(float64); !ok || math.Abs(v-1.5) > 1e-9 {
+			t.Errorf("Ratio = %T(%v), want float64(1.5)", ev.values["Ratio"], ev.values["Ratio"])
 		}
+		if v, ok := ev.values["When"].(xpcDateValue); !ok || int64(v) != 1735787045000000000 {
+			t.Errorf("When = %T(%v), want xpcDateValue(1735787045000000000)", ev.values["When"], ev.values["When"])
+		}
+		if v, ok := ev.values["Blob"].([]byte); !ok || !bytes.Equal(v, []byte{1, 2, 3}) {
+			t.Errorf("Blob = %#v, want [1 2 3]", ev.values["Blob"])
+		}
+		if arr, ok := ev.values["Groups"].([]any); !ok || !slices.Equal(arr, []any{"privacy"}) {
+			t.Errorf("Groups = %#v, want [privacy]", ev.values["Groups"])
+		}
+		// Absent name or stream -> error 3 (ESRCH)
+		if rep, ok := call401("com.apple.xpc.activity", "com.apple.missing"); !ok || rep.uint("error") != noSuchService {
+			t.Errorf("demanded 401 (absent name) = %v (ok=%v), want error %d", rep, ok, noSuchService)
+		}
+		if rep, ok := call401("com.apple.missing.stream", "x"); !ok || rep.uint("error") != noSuchService {
+			t.Errorf("demanded 401 (absent stream) = %v (ok=%v), want error %d", rep, ok, noSuchService)
+		}
+
+		// Non-dict stream, non-dict entry, and unsupported value type must call p.unimplemented
+		p.survey = true
+		for _, tc := range []struct {
+			name   string
+			events map[string]any
+		}{
+			{"non-dict stream", map[string]any{"s": "not-a-dict"}},
+			{"non-dict entry", map[string]any{"s": map[string]any{"n": "not-a-dict"}}},
+			{"unsupported value", map[string]any{"s": map[string]any{"n": map[string]any{"k": uint64(math.MaxUint64)}}}},
+		} {
+			p.missing = nil
+			p.plist = &Job{Label: "com.example.bad", events: tc.events}
+			if _, ok := call401("s", "n"); ok || len(p.missing) == 0 {
+				t.Errorf("401 %s: ok=%v missing=%d, want false + unimplemented", tc.name, ok, len(p.missing))
+			}
+		}
+		p.survey = false
 	})
 
-	// Verify parseLaunchdJob preserves LaunchEvents.
-	job, err := parseLaunchdJob(map[string]any{
-		"Label":            "com.example.events",
-		"ProgramArguments": []any{"/usr/libexec/example"},
-		"LaunchEvents": map[string]any{
-			"com.apple.xpc.activity": map[string]any{
-				"com.example.daily": map[string]any{"Priority": "Utility"},
-			},
-		},
-	}, false, plistEnv{})
+	// Verify loadPasswd falls back to /System/Library/Templates/Data/private/etc/passwd on SSV macOS.
+	users, err := loadPasswd(func(path string) ([]byte, bool, error) {
+		if path == "/System/Library/Templates/Data/private/etc/passwd" {
+			return []byte("# comment\n_distnote:*:241:241:DistNote:/var/empty:/usr/bin/false\n"), true, nil
+		}
+		return nil, false, nil
+	})
 	if err != nil {
-		t.Fatalf("parseLaunchdJob: %v", err)
+		t.Fatalf("loadPasswd fallback: %v", err)
 	}
-	if sm, ok := job.LaunchEvents["com.apple.xpc.activity"].(map[string]any); !ok || sm["com.example.daily"] == nil {
-		t.Errorf("parseLaunchdJob LaunchEvents = %#v", job.LaunchEvents)
+	if got := users["_distnote"]; got != (Owner{241, 241}) {
+		t.Errorf("loadPasswd _distnote = %+v, want {241 241}", got)
 	}
 }

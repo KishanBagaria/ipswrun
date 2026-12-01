@@ -1,0 +1,4 @@
+fonts: count>=50:1 has_helvetica=1 full=Helvetica
+container(cls=2): res=0 posix=0 desc=0→(149) INVALID_CONFIG_FILE; 
+tccd: preflight=1
+distnoted_lookup: kr=0

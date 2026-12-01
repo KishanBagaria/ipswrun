@@ -427,7 +427,9 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 	}
 	about := p.m.process(pid)
 	if about == nil {
-		about = p.m.ended(pid) // macOS 27.2.1 answers proc_pid_rusage for a zombie child
+		if e := p.m.ended(pid); e != nil && e.unwaited() {
+			about = e // macOS 27.2.1 answers proc_pid_rusage for an unreaped zombie child
+		}
 	}
 	if about == nil || p.mustBe.another(about.lineage) {
 		return -eSRCH

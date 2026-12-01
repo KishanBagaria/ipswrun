@@ -18,6 +18,6 @@ kqueue F_GETFD=0x3
 setexec_fail_action: rc=9 fd_open=1
 setexec_session_leader_pgroup: sig=9
 setexec-child: fd_open=1 clofork=1 lock_held=1
-pidplatform: self=4/1 launchd=4/1 kern=4/0 short=-1/12 miss=-1/3 null=-1/14 zomb=4/1
-q182: w3_0=0/valid=1 w3_ptr0=0/same=1 badver=-1/3 nullout=0/0 unmap=-1/14 missnull=-1/3 zomb=-1/3
-sb28_ga: self=-1/1 miss=-1/1 ga_null0=0/0 ga_null48=-1/14
+pidplatform: self=4/1 launchd=4/1 kern=4/0 short=-1/12 miss=-1/3 null=-1/14 zomb=4/1 reaped=-1/3 ext=4/1,-1/3
+q182: w3_0=0/valid=1 w3_ptr0=0/same=1/mut=0 child_inh=1 nullarg=-1/14 badver=-1/3 hipid=-1/3 nullout=0/0 unmap=-1/14 missnull=-1/3 zomb=-1/3 launchd=-1/1 lplat=4/1
+sb28_29_ga: self=-1/1 miss=-1/1 r29=-1/1,-1/1 ga_null0=0/0 ga_null48=-1/14

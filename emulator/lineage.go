@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/blacktop/go-macho"
+	"github.com/blacktop/go-macho/types"
 )
 
 // lineage is what tells a process from every other the machine has had, as a Mac's kernel was
@@ -52,4 +53,38 @@ func uuidOf(program []byte) (uuid [16]byte, err error) {
 		uuid = u.UUID
 	}
 	return uuid, nil
+}
+
+// machoPlatform returns the Darwin platform ID from a Mach-O's LC_BUILD_VERSION or
+// LC_VERSION_MIN_* load commands, matching XNU bsd/kern/mach_loader.c:1682-1729 and 2730-2756.
+func machoPlatform(f *macho.File) uint32 {
+	if bvs := f.BuildVersions(); len(bvs) > 0 {
+		return uint32(bvs[0].Platform)
+	}
+	if vm := f.VersionMin(); vm != nil {
+		switch vm.LoadCmd {
+		case types.LC_VERSION_MIN_MACOSX:
+			return 1
+		case types.LC_VERSION_MIN_IPHONEOS:
+			return 2
+		case types.LC_VERSION_MIN_TVOS:
+			return 3
+		case types.LC_VERSION_MIN_WATCHOS:
+			return 4
+		}
+	}
+	return 0
+}
+
+// platformOf returns the Mach-O platform ID of a program binary.
+func platformOf(program []byte) (uint32, error) {
+	exe, err := thin(program, 0, cpuSubtypeARM64E)
+	if err != nil {
+		return 0, err
+	}
+	f, err := macho.NewFile(bytes.NewReader(exe))
+	if err != nil {
+		return 0, err
+	}
+	return machoPlatform(f), nil
 }

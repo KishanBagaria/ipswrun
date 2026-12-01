@@ -1008,31 +1008,18 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 					return nil, err
 				}
 			}
-			// On iOS, /private/etc/passwd lives on the system volume; on sealed-system-volume macOS
-			// (11+), it lives in /System/Library/Templates/Data/private/etc/passwd.
-			for _, passwdPath := range []string{"/private/etc/passwd", "/System/Library/Templates/Data/private/etc/passwd"} {
-				f, err := image.Open(rangefs.FileSystem, passwdPath)
-				if err != nil {
-					return nil, err
-				}
-				if f == nil {
-					continue
+			loadedUsers, err := loadPasswd(func(path string) ([]byte, bool, error) {
+				f, err := image.Open(rangefs.FileSystem, path)
+				if err != nil || f == nil {
+					return nil, false, err
 				}
 				data, err := f.ReadAll()
-				if err != nil {
-					return nil, err
-				}
-				for _, line := range strings.Split(string(data), "\n") {
-					if fields := strings.Split(line, ":"); len(fields) >= 4 && !strings.HasPrefix(line, "#") {
-						uid, err1 := strconv.ParseUint(fields[2], 10, 32)
-						gid, err2 := strconv.ParseUint(fields[3], 10, 32)
-						if err1 == nil && err2 == nil {
-							users[fields[0]] = Owner{uint32(uid), uint32(gid)}
-						}
-					}
-				}
-				break
+				return data, err == nil, err
+			})
+			if err != nil {
+				return nil, err
 			}
+			users = loadedUsers
 		}
 		job := daemons[service]
 		if a := agents[service]; a != nil && !system {
@@ -1052,7 +1039,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
 		always, _ := job.KeepAlive.(bool)
 		session, _ := job.LimitLoadToSessionType.(string)
-		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, Events: job.LaunchEvents}
+		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents}
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {
@@ -1078,4 +1065,30 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
 		return g, nil
 	}
+}
+
+// loadPasswd reads the release's user table from /private/etc/passwd (iOS and pre-SSV macOS) or,
+// on sealed-system-volume macOS (11+), /System/Library/Templates/Data/private/etc/passwd.
+func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, error) {
+	users := map[string]Owner{}
+	for _, passwdPath := range []string{"/private/etc/passwd", "/System/Library/Templates/Data/private/etc/passwd"} {
+		data, ok, err := readFile(passwdPath)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if fields := strings.Split(line, ":"); len(fields) >= 4 && !strings.HasPrefix(line, "#") {
+				uid, err1 := strconv.ParseUint(fields[2], 10, 32)
+				gid, err2 := strconv.ParseUint(fields[3], 10, 32)
+				if err1 == nil && err2 == nil {
+					users[fields[0]] = Owner{uint32(uid), uint32(gid)}
+				}
+			}
+		}
+		break
+	}
+	return users, nil
 }

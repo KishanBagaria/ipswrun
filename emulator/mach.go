@@ -445,7 +445,11 @@ func (p *Process) answer(m message, id uint32, reply migReply, sender uint32) {
 	if reply.complex {
 		bits |= bitsComplex
 	}
-	post(to, machMessage{data: append(header(bits, uint32(24+len(reply.body)), 0, id), reply.body...), memory: reply.memory, sender: sender,
+	var ver uint32
+	if sender == launchdPID {
+		ver = launchdLineage.version
+	}
+	post(to, machMessage{data: append(header(bits, uint32(24+len(reply.body)), 0, id), reply.body...), memory: reply.memory, sender: sender, version: ver,
 		once: c.disposition == moveSendOnce, moved: c.disposition == moveSend})
 }
 
@@ -643,13 +647,13 @@ func validARM64ThreadStateFlavor(flavor uint32) bool {
 // back; clears on MACH_PORT_NULL/MACH_PORT_DEAD; stops for fault masks with a valid port.
 func migThreadSetExceptionPorts(p *Process, body []byte) migReply {
 	const (
-		excMaskValid             = 0x3ffe
-		resource, guard, corpse  = 1 << 11, 1 << 12, 1 << 13
-		excCodes                 = 0x80000000
-		excBacktracePreferred    = 0x40000000
-		excIdentityProtected     = 4
-		excStateIdentityProtect  = 5
-		kernInvalidRight         = 17
+		excMaskValid            = 0x3ffe
+		resource, guard, corpse = 1 << 11, 1 << 12, 1 << 13
+		excCodes                = 0x80000000
+		excBacktracePreferred   = 0x40000000
+		excIdentityProtected    = 4
+		excStateIdentityProtect = 5
+		kernInvalidRight        = 17
 	)
 	if len(body) < 60 || le.Uint32(body)&bitsComplex == 0 || le.Uint32(body[24:]) != 1 || body[28+11] != 0 {
 		return migReply{none: true}

@@ -781,6 +781,7 @@ func (p *Process) releaseForExec(next *Process) {
 // only to a copy, which has the thread.
 func (p *Process) handOn(to *Process, threads bool) {
 	to.uid, to.gid, to.stdio, to.session, to.systemSession = p.uid, p.gid, p.stdio, p.sessionOf(), p.systemSession
+	to.systemAudit, to.responsible = p.systemAudit, p.responsible
 	to.others = p.others
 	to.extensions = p.extensions
 	// The session's terminal is the newcomer's to use if it is p's and the session has one
@@ -1020,7 +1021,7 @@ func (p *Process) fork() *Process {
 		child.current.amx = &amxCopy
 	}
 	child.identity, child.entitlements, child.entitlementsDER = p.identity, p.entitlements, p.entitlementsDER
-	child.signed, child.platform, child.signedFlags, child.textOff, child.team, child.cdhash = p.signed, p.platform, p.signedFlags, p.textOff, p.team, p.cdhash
+	child.signed, child.platform, child.platformID, child.signedFlags, child.textOff, child.team, child.cdhash = p.signed, p.platform, p.platformID, p.signedFlags, p.textOff, p.team, p.cdhash
 	child.started, child.argc = p.started, p.argc // a copy has its parent's stack
 	p.handOn(child, true)
 	child.sigactions = p.sigactions

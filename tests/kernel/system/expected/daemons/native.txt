@@ -1,0 +1,5 @@
+fonts: count>=50:1 has_helvetica=1 full=Helvetica
+container(cls=12): res=0 posix=0 desc=3→(72) UNSUPPORTED; 
+container(cls=2): res=0 posix=0 desc=3→(55) NOT_ENTITLED_FOR_OPERATION; 
+distnoted: got=1 val=ok
+securityd_lookup: SecurityServer=0 securityd_xpc=0

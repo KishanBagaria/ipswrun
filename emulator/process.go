@@ -293,6 +293,12 @@ type Config struct {
 	Terminal *HostTerminal
 }
 
+// responsibleToken identifies the process responsible for a process (Quarantine 182): set to
+// self when launched by launchd and inherited across fork, spawn, and exec unless disclaimed.
+type responsibleToken struct {
+	uid, gid, pid, version uint32
+}
+
 // Process is one emulated process.
 type Process struct {
 	m       *Machine
@@ -319,10 +325,14 @@ type Process struct {
 	signed, platform bool
 	signedFlags      uint32
 	extraCSFlags     uint32 // sticky flags set via csops CS_OPS_SET_STATUS
+	platformID       uint32 // Mach-O LC_BUILD_VERSION / LC_VERSION_MIN_* platform ID (PROC_PIDPLATFORMINFO)
 	textOff          uint64 // byte offset of the active Mach-O slice within a fat executable (CS_OPS_PIDOFFSET)
 	team, cdhash     string
-	qtnID            []byte // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
-	qtnFlags         uint64 // quarantine flags set via Quarantine 87, read by Quarantine 84
+	qtnID            []byte           // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
+	qtnFlags         uint64           // quarantine flags set via Quarantine 87, read by Quarantine 84
+	responsible      responsibleToken // responsible process audit identity, inherited across fork/spawn/exec
+	sandboxRefs      map[uint32]bool  // per-process retained sandbox reference handles (Sandbox 28/29/2)
+	nextSandboxRef   uint32           // monotonic counter for sandboxRefs handles (1-based)
 	system           func(path string) (SystemFile, error)
 	os               map[string]string
 	trace            bool
@@ -351,6 +361,7 @@ type Process struct {
 	plist                        *Job            // what its launchd plist says of it, of a job started from one
 	bootstrapNames               map[string]bool // the names it gave ports of its own with launchd (bootstrap_register)
 	systemSession                bool            // launchd started it in the System session rather than a user's (see routineUserSessions)
+	systemAudit                  bool            // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)
 	exitCode                     int
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte
 	endSignal                    int             // the signal that ended it, if one did (see signals.go)
@@ -1335,6 +1346,7 @@ func (p *Process) load(argv, env []string) error {
 	p.textOff = textOff
 	cdhash := ""
 	image, _, _ := p.loadMachO(exe, "guest", 0)
+	p.platformID = machoPlatform(image)
 	if u := image.UUID(); u != nil {
 		p.uuid = u.UUID
 	}

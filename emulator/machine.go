@@ -104,6 +104,7 @@ type Machine struct {
 	uniques             uint64                   // how many processes were given a number of their own, after launchd's
 	versions            uint32                   // how many versions were given, after launchd's (see lineage)
 	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
+	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
 	started             uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
 	ioRoot              *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
 	clock               *clock
@@ -155,10 +156,10 @@ type Job struct {
 	Arguments    []string // ProgramArguments as the plist has them
 	Transactions bool     // EnableTransactions is true
 	KeepAlive    bool     // KeepAlive is true (not a dictionary of conditions)
-	Sockets      bool           // it has sockets launchd is to listen at
-	Agent        bool           // it is an agent's plist
-	Session      string         // LimitLoadToSessionType, where it is one name
-	Events       map[string]any // LaunchEvents dictionary from the plist (stream -> name -> event dict)
+	Sockets      bool     // it has sockets launchd is to listen at
+	Agent        bool     // it is an agent's plist
+	Session      string   // LimitLoadToSessionType, where it is one name
+	events       map[string]any
 }
 
 // Owner is a user and its group, by their numbers.
@@ -237,6 +238,8 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
 	p.systemSession, p.plist = g.SystemSession, g.Job
+	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
+	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version}
 	if g.Job != nil {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}

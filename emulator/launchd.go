@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -220,27 +221,39 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// xpc_copy_event (routine 401): a process launchd did not start has no streams and is told
 		// 113 (measured on macOS 27.2.1, tests/kernel/system/eventcopy.c). A daemon started from
 		// its plist asks for LaunchEvents[stream][name]: if present, reply with {event: <dict>};
-		// if absent, reply {error: 3} (ESRCH, which libxpc treats as no event).
+		// if absent, reply {error: 3} (ESRCH, which libxpc silently treats as no event).
+		// Malformed or unconvertible entries stop explicitly via p.unimplemented.
 		if !p.demanded || p.plist == nil {
 			reply.set("error", int64(113))
 			break
 		}
 		stream, name := request.string("stream"), request.string("name")
-		var ev *xpcDictionary
-		if sm, ok := p.plist.Events[stream].(map[string]any); ok {
-			if rawEv, ok := sm[name].(map[string]any); ok {
-				cv, ok := plistToXPC(rawEv)
-				if !ok {
-					return false
-				}
-				ev, _ = cv.(*xpcDictionary)
-			}
-		}
-		if ev == nil {
+		rawStream, hasStream := p.plist.events[stream]
+		if !hasStream {
 			reply.set("error", int64(noSuchService))
-		} else {
-			reply.set("event", ev)
+			break
 		}
+		sm, ok := rawStream.(map[string]any)
+		if !ok {
+			p.unimplemented(fmt.Sprintf("launchd 401 non-dictionary LaunchEvents stream %q (%T)", stream, rawStream), nil)
+			return false
+		}
+		rawEv, hasEv := sm[name]
+		if !hasEv {
+			reply.set("error", int64(noSuchService))
+			break
+		}
+		evMap, ok := rawEv.(map[string]any)
+		if !ok {
+			p.unimplemented(fmt.Sprintf("launchd 401 non-dictionary LaunchEvents entry %q/%q (%T)", stream, name, rawEv), nil)
+			return false
+		}
+		cv, ok := plistToXPC(evMap)
+		if !ok {
+			p.unimplemented(fmt.Sprintf("launchd 401 unsupported LaunchEvents value in %q/%q", stream, name), nil)
+			return false
+		}
+		reply.set("event", cv.(*xpcDictionary))
 	case routine == routineUserSessions:
 		// As in launchd's own code: macOS refuses (ENOTSUP), and iOS 16 and later say user
 		// sessions are on with the foreground user's uid and the caller's session's uid (0 for

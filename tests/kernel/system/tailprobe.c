@@ -1,6 +1,6 @@
-// Recorded macOS 27.2.1 measurement probe for the syscall, MACF, Mach, and posix_spawn(SETEXEC)
-// tail implemented in commits 0c59145 and the review-fix pass. Runs natively on a Mac and under
-// ipswrun 27.2.1 with identical output (recorded in expected/tailprobe/native.txt).
+// Recorded macOS 27.2.1 measurement probe for syscall, MACF, Mach, proc_pidinfo, and
+// posix_spawn(SETEXEC) behavior. Runs natively on a Mac and under ipswrun 27.2.1 with
+// identical output (recorded in expected/tailprobe/native.txt).
 #include <bsm/audit.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -391,44 +391,14 @@ int main(int argc, char **argv) {
 	waitpid(ch, NULL, 0);
 	unlink(lockpath);
 
-	// 11. PROC_PIDPLATFORMINFO (30), Quarantine 182, unentitled Sandbox 28, getaudit_addr NULL
-	uint32_t platSelf = 0, platLaunchd = 0, platKernel = 99, platZomb = 0;
+	// 11. PROC_PIDPLATFORMINFO (30), Quarantine 182, unentitled Sandbox 28/29, getaudit_addr NULL
+	uint32_t platSelf = 0, platLaunchd = 0, platKernel = 99, platZomb = 0, platReaped = 0;
 	int rPSelf = syscall(SYS_proc_info, 2, getpid(), 30, 0, &platSelf, 4);
 	int rPLaunchd = syscall(SYS_proc_info, 2, 1, 30, 0, &platLaunchd, 4);
 	int rPKernel = syscall(SYS_proc_info, 2, 0, 30, 0, &platKernel, 4);
 	errno = 0; int rPShort = syscall(SYS_proc_info, 2, 999999, 30, 0, NULL, 2); int ePShort = errno;
 	errno = 0; int rPMiss = syscall(SYS_proc_info, 2, 999999, 30, 0, NULL, 4); int ePMiss = errno;
 	errno = 0; int rPNull = syscall(SYS_proc_info, 2, getpid(), 30, 0, NULL, 4); int ePNull = errno;
-	int zp[2]; pipe(zp);
-	ch = fork();
-	if (ch == 0) {
-		audit_token_t cat;
-		mach_msg_type_number_t ccnt = TASK_AUDIT_TOKEN_COUNT;
-		task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&cat, &ccnt);
-		write(zp[1], &cat, sizeof cat);
-		_exit(0);
-	}
-	audit_token_t ztok;
-	read(zp[0], &ztok, sizeof ztok);
-	close(zp[0]); close(zp[1]);
-	// Wait briefly until child becomes a zombie (still unwaited).
-	for (int i = 0; i < 50; i++) {
-		if (syscall(SYS_proc_info, 2, ch, 30, 0, &platZomb, 4) == 4) {
-			// Check if Quarantine 182 already sees it as dead (zombie).
-			uint8_t dummy[32];
-			uint64_t qzcheck[25] = {ztok.val[5], ztok.val[7], (uint64_t)dummy};
-			if (__mac_syscall("Quarantine", 182, qzcheck) == -1 && errno == ESRCH) break;
-		}
-		usleep(2000);
-	}
-	int rPZomb = syscall(SYS_proc_info, 2, ch, 30, 0, &platZomb, 4);
-	uint8_t qtok[32] = {0};
-	uint64_t qz[25] = {ztok.val[5], ztok.val[7], (uint64_t)qtok};
-	errno = 0; int rQZomb = __mac_syscall("Quarantine", 182, qz); int eQZomb = errno;
-	waitpid(ch, NULL, 0);
-	printf("pidplatform: self=%d/%u launchd=%d/%u kern=%d/%u short=%d/%d miss=%d/%d null=%d/%d zomb=%d/%u\n",
-	       rPSelf, platSelf, rPLaunchd, platLaunchd, rPKernel, platKernel,
-	       rPShort, ePShort, rPMiss, ePMiss, rPNull, ePNull, rPZomb, platZomb);
 
 	audit_token_t mytok;
 	mach_msg_type_number_t mcnt2 = TASK_AUDIT_TOKEN_COUNT;
@@ -436,30 +406,101 @@ int main(int argc, char **argv) {
 	uint8_t out1[32] = {0}, out2[32] = {0};
 	uint64_t optZero = 0;
 	uint64_t q1[25] = {mytok.val[5], mytok.val[7], (uint64_t)out1};
-	uint64_t q2[25] = {mytok.val[5], mytok.val[7], (uint64_t)out2, (uint64_t)&optZero};
+	uint64_t q2Orig[25] = {mytok.val[5], mytok.val[7], (uint64_t)out2, (uint64_t)&optZero};
+	uint64_t q2[25];
+	memcpy(q2, q2Orig, sizeof q2);
+	int rQ1 = __mac_syscall("Quarantine", 182, q1);
+	int rQ2 = __mac_syscall("Quarantine", 182, q2);
+	int q2Mut = (memcmp(q2, q2Orig, sizeof q2) != 0) || (optZero != 0);
+
+	// Forked child inherits parent's responsible token; waitid(WEXITED|WNOWAIT) yields deterministic zombie.
+	int zp[2]; pipe(zp);
+	ch = fork();
+	if (ch == 0) {
+		audit_token_t cat;
+		mach_msg_type_number_t ccnt = TASK_AUDIT_TOKEN_COUNT;
+		task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&cat, &ccnt);
+		uint8_t cout[32] = {0};
+		uint64_t qc[25] = {cat.val[5], cat.val[7], (uint64_t)cout};
+		__mac_syscall("Quarantine", 182, qc);
+		write(zp[1], &cat, sizeof cat);
+		write(zp[1], cout, 32);
+		_exit(0);
+	}
+	audit_token_t ztok;
+	uint8_t childResp[32] = {0};
+	read(zp[0], &ztok, sizeof ztok);
+	read(zp[0], childResp, 32);
+	close(zp[0]); close(zp[1]);
+	siginfo_t zsi = {0};
+	waitid(P_PID, ch, &zsi, WEXITED | WNOWAIT);
+	int rPZomb = syscall(SYS_proc_info, 2, ch, 30, 0, &platZomb, 4);
+	uint8_t qtok[32] = {0};
+	uint64_t qz[25] = {ztok.val[5], ztok.val[7], (uint64_t)qtok};
+	errno = 0; int rQZomb = __mac_syscall("Quarantine", 182, qz); int eQZomb = errno;
+	waitpid(ch, NULL, 0);
+	errno = 0; int rPReaped = syscall(SYS_proc_info, 2, ch, 30, 0, &platReaped, 4); int ePReaped = errno;
+
+	uint32_t platExtOk = 0, platExtBad = 0;
+	int rPExtOk = syscall(SYS_proc_info_extended_id, 2, mytok.val[5], 30, 1, mytok.val[7], 0, &platExtOk, 4);
+	errno = 0; int rPExtBad = syscall(SYS_proc_info_extended_id, 2, mytok.val[5], 30, 1, mytok.val[7] + 1, 0, &platExtBad, 4); int ePExtBad = errno;
+	printf("pidplatform: self=%d/%u launchd=%d/%u kern=%d/%u short=%d/%d miss=%d/%d null=%d/%d zomb=%d/%u reaped=%d/%d ext=%d/%u,%d/%d\n",
+	       rPSelf, platSelf, rPLaunchd, platLaunchd, rPKernel, platKernel,
+	       rPShort, ePShort, rPMiss, ePMiss, rPNull, ePNull, rPZomb, platZomb, rPReaped, ePReaped,
+	       rPExtOk, platExtOk, rPExtBad, ePExtBad);
+
+	// Obtain launchd's audit_token via bootstrap_port reply trailer and query Quarantine 182 & flavor 30 extended_id.
+	mach_port_t lrp = MACH_PORT_NULL;
+	mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &lrp);
+	struct { mach_msg_header_t hdr; uint32_t magic, ver, kind, dlen, cnt; } lreq = {0};
+	lreq.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	lreq.hdr.msgh_size = sizeof lreq;
+	lreq.hdr.msgh_remote_port = bootstrap_port;
+	lreq.hdr.msgh_local_port = lrp;
+	lreq.hdr.msgh_id = 0x40000000 | 401;
+	lreq.magic = 0x40585043; lreq.ver = 5; lreq.kind = 0xf000; lreq.dlen = 4; lreq.cnt = 0;
+	mach_msg(&lreq.hdr, MACH_SEND_MSG, sizeof lreq, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+	uint8_t lrbuf[512] = {0};
+	mach_msg((mach_msg_header_t *)lrbuf,
+	         MACH_RCV_MSG | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),
+	         0, sizeof lrbuf, lrp, 2000, MACH_PORT_NULL);
+	mach_msg_header_t *lrh = (mach_msg_header_t *)lrbuf;
+	mach_msg_audit_trailer_t *ltr = (mach_msg_audit_trailer_t *)(lrbuf + ((lrh->msgh_size + 3) & ~3));
+	audit_token_t ltok = ltr->msgh_audit;
+	mach_port_destruct(mach_task_self(), lrp, 0, 0);
+	uint8_t lout[32] = {0};
+	uint64_t qLaunchd[25] = {ltok.val[5], ltok.val[7], (uint64_t)lout};
+	errno = 0; int rQL = __mac_syscall("Quarantine", 182, qLaunchd); int eQL = errno;
+	uint32_t lplat = 0;
+	int rLPExt = syscall(SYS_proc_info_extended_id, 2, ltok.val[5], 30, 1, ltok.val[7], 0, &lplat, 4);
+
 	uint64_t qBadVer[25] = {mytok.val[5], mytok.val[7] + 1, (uint64_t)out1};
+	uint64_t qHiPid[25] = {(1ULL << 32) | mytok.val[5], mytok.val[7], (uint64_t)out1};
 	uint64_t qNullOut[25] = {mytok.val[5], mytok.val[7], 0};
 	uint64_t qUnmapOut[25] = {mytok.val[5], mytok.val[7], 0x1000};
 	uint64_t qMissNull[25] = {999999, 1, 0};
-	int rQ1 = __mac_syscall("Quarantine", 182, q1);
-	int rQ2 = __mac_syscall("Quarantine", 182, q2);
+	errno = 0; int rQNullArg = __mac_syscall("Quarantine", 182, NULL); int eQNullArg = errno;
 	errno = 0; int rQBv = __mac_syscall("Quarantine", 182, qBadVer); int eQBv = errno;
+	errno = 0; int rQHp = __mac_syscall("Quarantine", 182, qHiPid); int eQHp = errno;
 	errno = 0; int rQNo = __mac_syscall("Quarantine", 182, qNullOut); int eQNo = errno;
 	errno = 0; int rQUo = __mac_syscall("Quarantine", 182, qUnmapOut); int eQUo = errno;
 	errno = 0; int rQMn = __mac_syscall("Quarantine", 182, qMissNull); int eQMn = errno;
 	uint32_t *o1 = (uint32_t *)out1;
-	printf("q182: w3_0=%d/valid=%d w3_ptr0=%d/same=%d badver=%d/%d nullout=%d/%d unmap=%d/%d missnull=%d/%d zomb=%d/%d\n",
-	       rQ1, o1[1] == getuid() && o1[5] != 0, rQ2, memcmp(out1, out2, 32) == 0,
-	       rQBv, eQBv, rQNo, eQNo, rQUo, eQUo, rQMn, eQMn, rQZomb, eQZomb);
+	printf("q182: w3_0=%d/valid=%d w3_ptr0=%d/same=%d/mut=%d child_inh=%d nullarg=%d/%d badver=%d/%d hipid=%d/%d nullout=%d/%d unmap=%d/%d missnull=%d/%d zomb=%d/%d launchd=%d/%d lplat=%d/%u\n",
+	       rQ1, o1[1] == getuid() && o1[5] != 0, rQ2, memcmp(out1, out2, 32) == 0, q2Mut,
+	       memcmp(out1, childResp, 32) == 0, rQNullArg, eQNullArg, rQBv, eQBv, rQHp, eQHp,
+	       rQNo, eQNo, rQUo, eQUo, rQMn, eQMn, rQZomb, eQZomb, rQL, eQL, rLPExt, lplat);
 
-	uint64_t sbRef = 0;
+	uint64_t sbRef = 1;
 	uint64_t sbSelf[3] = {mytok.val[5], mytok.val[7], (uint64_t)&sbRef};
 	uint64_t sbMiss[3] = {999999, 1, (uint64_t)&sbRef};
 	errno = 0; int rSb1 = __mac_syscall("Sandbox", 28, sbSelf); int eSb1 = errno;
 	errno = 0; int rSb2 = __mac_syscall("Sandbox", 28, sbMiss); int eSb2 = errno;
+	errno = 0; int rSb29a = __mac_syscall("Sandbox", 29, &sbRef); int eSb29a = errno;
+	errno = 0; int rSb29b = __mac_syscall("Sandbox", 29, NULL); int eSb29b = errno;
 	errno = 0; int rGa0 = getaudit_addr(NULL, 0); int eGa0 = errno;
 	errno = 0; int rGa48 = getaudit_addr(NULL, sizeof(auditinfo_addr_t)); int eGa48 = errno;
-	printf("sb28_ga: self=%d/%d miss=%d/%d ga_null0=%d/%d ga_null48=%d/%d\n",
-	       rSb1, eSb1, rSb2, eSb2, rGa0, eGa0, rGa48, eGa48);
+	printf("sb28_29_ga: self=%d/%d miss=%d/%d r29=%d/%d,%d/%d ga_null0=%d/%d ga_null48=%d/%d\n",
+	       rSb1, eSb1, rSb2, eSb2, rSb29a, eSb29a, rSb29b, eSb29b, rGa0, eGa0, rGa48, eGa48);
 	return 0;
 }

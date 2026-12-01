@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 )
 
 // libxpc talks to launchd in its own serialization: a magic word and a version, then one object,
@@ -39,6 +40,10 @@ type xpcPort struct {
 	kind uint32 // xpcSend, xpcReceive, xpcEndpoint or xpcFD
 	name uint32
 }
+
+// xpcDateValue is an XPC_TYPE_DATE timestamp: signed nanoseconds since the Unix epoch (measured
+// on macOS 27.2.1 via xpc_create_from_plist and xpc_date_create).
+type xpcDateValue int64
 
 // xpcDictionary keeps the order of its keys, which is the order they are written in.
 type xpcDictionary struct {
@@ -146,7 +151,7 @@ func (r *xpcReader) object() any {
 	case xpcDouble:
 		return math.Float64frombits(r.u64())
 	case xpcDate:
-		return r.u64()
+		return xpcDateValue(r.u64())
 	case xpcData:
 		n := int(r.u32())
 		return slices.Clone(r.take(int(align(uint64(n), 4)))[:n])
@@ -222,6 +227,8 @@ func xpcAppend(out []byte, ports []xpcPort, value any) ([]byte, []xpcPort) {
 		out = append(append(out, le32(xpcUint64)...), le64(v)...)
 	case float64:
 		out = append(append(out, le32(xpcDouble)...), le64(math.Float64bits(v))...)
+	case xpcDateValue:
+		out = append(append(out, le32(xpcDate)...), le64(uint64(v))...)
 	case string:
 		out = append(append(out, le32(xpcString, uint32(len(v)+1))...), xpcPadded(str(v))...)
 	case []byte:
@@ -253,18 +260,28 @@ func xpcEncode(d *xpcDictionary) ([]byte, []xpcPort) {
 	return xpcAppend(le32(xpcMagic, xpcVersion), nil, d)
 }
 
-// plistToXPC converts a decoded property-list value (map/slice/scalars/bytes) into an XPC object
-// value suitable for xpcAppend. Returns (nil, false) for unsupported types so callers never panic.
+// plistToXPC converts a decoded property-list value (map/slice/scalars/bytes/time.Time) into an
+// XPC object value suitable for xpcAppend. Matching Apple's xpc_create_from_plist (measured on
+// macOS 27.2.1), plist integers (which go-plist decodes as uint64 when non-negative) are encoded
+// as XPC_TYPE_INT64 rather than XPC_TYPE_UINT64; unsigned values above math.MaxInt64 are rejected.
+// Returns (nil, false) for unsupported types so callers stop rather than panicking or lying.
 func plistToXPC(v any) (any, bool) {
 	switch x := v.(type) {
 	case nil:
 		return nil, true
-	case bool, int64, uint64, float64, string, []byte:
+	case bool, int64, float64, string, []byte:
 		return x, true
+	case uint64:
+		if x > math.MaxInt64 {
+			return nil, false
+		}
+		return int64(x), true
 	case int:
 		return int64(x), true
 	case float32:
 		return float64(x), true
+	case time.Time:
+		return xpcDateValue(x.UnixNano()), true
 	case []any:
 		out := make([]any, 0, len(x))
 		for _, elem := range x {
