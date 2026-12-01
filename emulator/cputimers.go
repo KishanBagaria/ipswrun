@@ -107,10 +107,21 @@ func (m *Machine) wanted(p *Process) bool {
 			return true
 		}
 		// What a kqueue is to bring a thread for: work asked of the work queue, events that
-		// are ready, a timer; and a port a timer will send to (mk_timer).
+		// are ready, a timer, a watched user kqueue with an armed timer or ready event; and
+		// a port a timer will send to (mk_timer).
 		for _, k := range q.kqueues {
 			if k.request != nil || len(k.ready) > 0 || len(k.timers) > 0 {
 				return true
+			}
+			for key, w := range k.kqs {
+				if w.flags&evDisable != 0 {
+					continue
+				}
+				if f := q.fds[key.ident]; f != nil && f.kq != nil {
+					if count, next := q.userKqueueReadyCount(f.kq, m.clock.now()); count > 0 || !next.IsZero() {
+						return true
+					}
+				}
 			}
 		}
 		for _, r := range q.names {

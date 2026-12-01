@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -341,19 +342,51 @@ func (p *Process) newNote(n *knote) int64 {
 	return 0
 }
 
-// timerDuration returns a relative EVFILT_TIMER's interval from its data and fflags units.
+// scaleDuration multiplies count by unit, clamping non-positive counts to 0 and saturating
+// positive overflows to math.MaxInt64 so distant-future timers never wrap into the past.
+func scaleDuration(count int64, unit time.Duration) time.Duration {
+	if count <= 0 {
+		return 0
+	}
+	u := int64(unit)
+	if count > math.MaxInt64/u {
+		return math.MaxInt64
+	}
+	return time.Duration(count * u)
+}
+
+// ticksToDuration converts a 24 MHz tick count (125/3 ns per tick) to a duration, clamping
+// non-positive counts to 0 and saturating positive overflows to math.MaxInt64.
+func ticksToDuration(ticks int64) time.Duration {
+	if ticks <= 0 {
+		return 0
+	}
+	q, r := uint64(ticks)/3, uint64(ticks)%3
+	const maxDur = uint64(math.MaxInt64)
+	if q > maxDur/125 {
+		return math.MaxInt64
+	}
+	ns := q*125 + r*125/3
+	if ns > maxDur {
+		return math.MaxInt64
+	}
+	return time.Duration(ns)
+}
+
+// timerDuration returns a relative EVFILT_TIMER's interval from its data and fflags units,
+// clamping non-positive counts to 0 and saturating positive overflows to math.MaxInt64.
 func timerDuration(c kevent) time.Duration {
 	switch {
 	case c.fflags&noteMachTime != 0:
-		return tickDuration(c.data)
+		return ticksToDuration(c.data)
 	case c.fflags&noteSeconds != 0:
-		return time.Duration(c.data) * time.Second
+		return scaleDuration(c.data, time.Second)
 	case c.fflags&noteUseconds != 0:
-		return time.Duration(c.data) * time.Microsecond
+		return scaleDuration(c.data, time.Microsecond)
 	case c.fflags&noteNseconds != 0:
-		return time.Duration(c.data) * time.Nanosecond
+		return scaleDuration(c.data, time.Nanosecond)
 	default:
-		return time.Duration(c.data) * time.Millisecond
+		return scaleDuration(c.data, time.Millisecond)
 	}
 }
 
@@ -575,6 +608,11 @@ func (p *Process) fdClosedKevents(n uint64) {
 		for key := range q.pipes {
 			if key.ident == n {
 				delete(q.pipes, key)
+			}
+		}
+		for key := range q.kqs {
+			if key.ident == n {
+				delete(q.kqs, key)
 			}
 		}
 		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {

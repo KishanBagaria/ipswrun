@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -422,6 +423,135 @@ func TestMaterializeResetsSpinCountAndEndClearsOwner(t *testing.T) {
 		}
 		if worker.ulockAddr != 0 {
 			t.Errorf("ulockAddr still set after thread ended: %#x", worker.ulockAddr)
+		}
+	})
+}
+
+func TestTimerDurationAndDeadlineOverflow(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Non-positive counts clamp to 0; positive overflows saturate to math.MaxInt64 instead of wrapping negative.
+		cases := []struct {
+			name   string
+			fflags uint32
+			data   int64
+			want   time.Duration
+		}{
+			{"neg_ms", 0, -5, 0},
+			{"min_int64_sec", noteSeconds, math.MinInt64, 0},
+			{"zero_mach", noteMachTime, 0, 0},
+			{"neg_mach", noteMachTime, -100, 0},
+			{"overflow_sec", noteSeconds, math.MaxInt64/int64(time.Second) + 1, math.MaxInt64},
+			{"max_sec", noteSeconds, math.MaxInt64, math.MaxInt64},
+			{"overflow_usec", noteUseconds, math.MaxInt64/int64(time.Microsecond) + 1, math.MaxInt64},
+			{"overflow_ms", 0, math.MaxInt64/int64(time.Millisecond) + 1, math.MaxInt64},
+			{"large_mach_no_wrap", noteMachTime, math.MaxInt64/125 + 1, time.Duration(uint64(math.MaxInt64/125+1)/3*125 + uint64(math.MaxInt64/125+1)%3*125/3)},
+			{"max_mach", noteMachTime, math.MaxInt64, math.MaxInt64},
+			{"max_nsec", noteNseconds, math.MaxInt64, math.MaxInt64},
+		}
+		for _, tc := range cases {
+			got := timerDuration(kevent{filter: filterTimer, fflags: tc.fflags, data: tc.data})
+			if got != tc.want {
+				t.Errorf("%s: timerDuration = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+
+		// armNote with an overflowing relative interval sets a distant-future deadline and does not fire immediately.
+		kqFD := uint64(sysKqueue(p, nil))
+		uq := p.fds[kqFD].kq
+		if errno := p.changeNote(uq, kevent{ident: 1, filter: filterTimer, flags: evAdd, fflags: noteSeconds, data: math.MaxInt64/int64(time.Second) + 100}); errno != 0 {
+			t.Fatalf("add huge NOTE_SECONDS timer: %d", errno)
+		}
+		if errno := p.changeNote(uq, kevent{ident: 2, filter: filterTimer, flags: evAdd, fflags: noteMachTime, data: math.MaxInt64}); errno != 0 {
+			t.Fatalf("add huge NOTE_MACHTIME timer: %d", errno)
+		}
+		now := p.m.clock.now()
+		for _, n := range uq.notes {
+			if !n.deadline.After(now) || n.period <= 0 {
+				t.Errorf("timer ident %d wrapped: deadline=%v now=%v period=%v", n.event.ident, n.deadline, now, n.period)
+			}
+		}
+		if ev := p.pollNotes(uq, 4); len(ev) != 0 {
+			t.Errorf("distant-future timers fired immediately: %+v", ev)
+		}
+
+		// timerDeadline handles relative and NOTE_ABSOLUTE overflows without wrapping into the past.
+		for _, c := range []kevent{
+			{filter: filterTimer, fflags: noteSeconds, data: math.MaxInt64},
+			{filter: filterTimer, fflags: noteMachTime, data: math.MaxInt64},
+			{filter: filterTimer, fflags: noteAbsolute | noteSeconds, data: math.MaxInt64},
+			{filter: filterTimer, fflags: noteAbsolute | noteMachTime, data: math.MaxInt64},
+			{filter: filterTimer, fflags: noteAbsolute | noteMachTime, data: math.MaxInt64/125 + 1},
+		} {
+			if dl := p.timerDeadline(c); !dl.After(now) {
+				t.Errorf("timerDeadline(%+v) = %v, want after %v", c, dl, now)
+			}
+		}
+		if dl := p.timerDeadline(kevent{filter: filterTimer, fflags: noteAbsolute | noteSeconds, data: -1}); dl.After(now) {
+			t.Errorf("negative NOTE_ABSOLUTE deadline = %v, want <= %v", dl, now)
+		}
+	})
+}
+
+func TestKqueueFDReuseAndSchedulerWantedContended(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		kq1 := uint64(sysKqueue(p, nil))
+		wl := p.kqueue(0x4321)
+		p.change(wl, []kevent{{ident: kq1, filter: filterRead, flags: evAdd | evEnable, udata: 0x1111}})
+		if wl.idle() {
+			t.Fatalf("workloop unexpectedly idle while watching kq1")
+		}
+
+		// contended() sees q.kqs even when kq1 has no notes yet; wanted() stays false until armed timer or ready event.
+		if !p.contended() {
+			t.Errorf("contended() = false with q.kqs watch, want true")
+		}
+		if p.m.wanted(p) {
+			t.Errorf("wanted() = true for idle watched user kqueue, want false")
+		}
+
+		// Arming a future EVFILT_TIMER on watched kq1 makes wanted() true.
+		uq1 := p.fds[kq1].kq
+		if errno := p.changeNote(uq1, kevent{ident: 10, filter: filterTimer, flags: evAdd, fflags: noteSeconds, data: 60}); errno != 0 {
+			t.Fatalf("add timer on kq1: %d", errno)
+		}
+		if !p.m.wanted(p) {
+			t.Errorf("wanted() = false with armed timer on watched user kqueue, want true")
+		}
+		// Disabling the workloop's watch suppresses wanted().
+		p.change(wl, []kevent{{ident: kq1, filter: filterRead, flags: evDisable, udata: 0x1111}})
+		if p.m.wanted(p) {
+			t.Errorf("wanted() = true while workloop kq watch is disabled, want false")
+		}
+		p.change(wl, []kevent{{ident: kq1, filter: filterRead, flags: evEnable, udata: 0x1111}})
+		// Replacing timer with an active EVFILT_USER also makes wanted() true.
+		p.changeNote(uq1, kevent{ident: 10, filter: filterTimer, flags: evDelete})
+		p.changeNote(uq1, kevent{ident: 11, filter: filterUser, flags: evAdd | evClear})
+		if p.m.wanted(p) {
+			t.Errorf("wanted() = true for untriggered EVFILT_USER on watched kq, want false")
+		}
+		p.changeNote(uq1, kevent{ident: 11, filter: filterUser, fflags: noteTrigger})
+		if !p.m.wanted(p) {
+			t.Errorf("wanted() = false for ready EVFILT_USER on watched kq, want true")
+		}
+
+		// Closing kq1 immediately deletes the q.kqs watch before serve() runs, making wl idle and
+		// preventing fd reuse from inheriting the stale watch or udata.
+		if errno := sysClose(p, []uint64{kq1}); errno != 0 {
+			t.Fatalf("close(kq1): %d", errno)
+		}
+		if len(wl.kqs) != 0 || !wl.idle() {
+			t.Fatalf("after close(kq1): len(wl.kqs)=%d idle=%v, want 0 and true", len(wl.kqs), wl.idle())
+		}
+		kq2 := uint64(sysKqueue(p, nil))
+		if kq2 != kq1 {
+			t.Fatalf("expected kqueue() to reuse fd %d, got %d", kq1, kq2)
+		}
+		p.changeNote(p.fds[kq2].kq, kevent{ident: 99, filter: filterUser, flags: evAdd | evClear, fflags: noteTrigger})
+		p.watchedKQs(wl, p.m.clock.now())
+		if len(wl.ready) != 0 {
+			t.Errorf("stale q.kqs watch attached to reused kq fd %d: ready=%+v", kq2, wl.ready)
 		}
 	})
 }

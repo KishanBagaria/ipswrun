@@ -314,27 +314,13 @@ func (p *Process) changeTimer(q *kqueue, c kevent) {
 
 // timerDeadline is when a timer is due, from its data in the unit and on the clock its flags name.
 func (p *Process) timerDeadline(c kevent) time.Time {
-	var unit time.Duration
-	switch {
-	case c.fflags&noteMachTime != 0:
-	case c.fflags&noteSeconds != 0:
-		unit = time.Second
-	case c.fflags&noteUseconds != 0:
-		unit = time.Microsecond
-	case c.fflags&noteNseconds != 0:
-		unit = time.Nanosecond
-	default:
-		unit = time.Millisecond
+	if c.fflags&noteAbsolute == 0 {
+		return p.m.clock.now().Add(timerDuration(c))
 	}
-	switch {
-	case c.fflags&noteAbsolute == 0 && unit == 0:
-		return p.m.clock.now().Add(tickDuration(c.data))
-	case c.fflags&noteAbsolute == 0:
-		return p.m.clock.now().Add(time.Duration(c.data) * unit)
-	case unit != 0:
-		return time.Unix(0, c.data*int64(unit)) // the wall clock
+	if c.fflags&noteMachTime != 0 {
+		return p.m.clock.boot.Add(ticksToDuration(c.data))
 	}
-	return p.m.clock.tickTime(uint64(c.data)) // either Mach clock: no time is spent asleep to tell them apart
+	return time.Unix(0, int64(timerDuration(c))) // the wall clock
 }
 
 func (p *Process) changeWorkloop(q *kqueue, c kevent) {
