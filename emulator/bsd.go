@@ -1534,6 +1534,10 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.sandboxQuery(a)
 	case "Sandbox 12":
 		return p.sandboxPassthrough(a)
+	case "Sandbox 15":
+		return p.sandboxUserStateSend(a)
+	case "Sandbox 16":
+		return p.sandboxInspect(a)
 	case "Sandbox 1": // putting on a profile the kernel has by name, {its name, ...}: as one that was compiled, it confines nothing
 		name := p.cstr(p.u64(a[2]))
 		p.note("  the profile %q", name)

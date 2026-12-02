@@ -2,10 +2,12 @@ package emulator
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	pathpkg "path"
 	"slices"
 	"strings"
@@ -248,4 +250,383 @@ func (p *Process) sandboxRelease(a []uint64) int64 {
 		delete(e.held, number)
 	}
 	return 0
+}
+
+// sandboxUserTable holds the embedded (iOS) Sandbox kext's per-uid container user-state items
+// managed by containermanagerd via Sandbox 15 (sandbox_user_state_item_buffer_send) and queried
+// via Sandbox 16 (sb_inspect_subsystem subsystem 2 / sandbox_user_state_iterate_items).
+type sandboxUserTable struct {
+	foregroundUID uint32
+	users         map[uint32]*sandboxUser
+	sysContainers map[string]string
+	sysGroups     map[string]string
+}
+
+type sandboxPersonaKey struct {
+	persona uint32
+	key     string
+}
+
+type sandboxUser struct {
+	uid    uint32
+	home   string
+	temp   string
+	groups map[string]string            // tag 4 -> tag 5
+	data   map[sandboxPersonaKey]string // tag 18 + tag 7 -> tag 8
+}
+
+func (m *Machine) sandboxUserState() *sandboxUserTable {
+	if m.sandboxUsers == nil {
+		// Embedded Sandbox kext initializes uid 501 (mobile, foreground) and uid 0 (root) at boot
+		// before containermanagerd starts (verified in iOS 27.2.1 com.apple.security.sandbox).
+		m.sandboxUsers = &sandboxUserTable{
+			foregroundUID: guestUID,
+			users: map[uint32]*sandboxUser{
+				0: {
+					uid:    0,
+					home:   "/private/var/root",
+					temp:   "/private/var/tmp",
+					groups: map[string]string{},
+					data:   map[sandboxPersonaKey]string{},
+				},
+				guestUID: {
+					uid:    guestUID,
+					home:   "/private/var/mobile",
+					temp:   "/private/var/mobile/tmp",
+					groups: map[string]string{},
+					data:   map[sandboxPersonaKey]string{},
+				},
+			},
+			sysContainers: map[string]string{},
+			sysGroups:     map[string]string{},
+		}
+	}
+	return m.sandboxUsers
+}
+
+// sandboxUserStateSend is Sandbox 15 (sandbox_user_state_item_buffer_send): {bufPtr, bufSize}.
+// On macOS, measured natively on macOS 27.2.1 to unconditionally return ENOTSUP (even for NULL).
+// On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not
+// measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies
+// in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned sb_packbuff ending in 8-byte zero sentinel),
+// and applies the packed user-state items to m.sandboxUsers.
+func (p *Process) sandboxUserStateSend(a []uint64) int64 {
+	if p.cache == nil || !p.cache.Platform.Embedded() {
+		return -eNOTSUP
+	}
+	if !p.hasBoolEntitlement("com.apple.private.security.container-manager") {
+		return -ePERM
+	}
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 16)
+	bufPtr, bufSize := le.Uint64(w[0:8]), le.Uint64(w[8:16])
+	if bufSize == 0 || bufSize > 0x80000 || bufSize < 8 || bufSize%8 != 0 {
+		return -eINVAL
+	}
+	if bufPtr == 0 {
+		return -eFAULT
+	}
+	data := p.read(bufPtr, bufSize)
+	if le.Uint16(data[bufSize-8:]) != 0 {
+		return -eINVAL
+	}
+
+	tbl := p.m.sandboxUserState()
+	off := uint64(0)
+	readU32 := func() (uint32, bool) {
+		if off+8 >= bufSize || le.Uint16(data[off:]) != 1 {
+			return 0, false
+		}
+		v := le.Uint32(data[off+4:])
+		off += 8
+		return v, true
+	}
+	readStr := func() (string, bool) {
+		if off+8 >= bufSize || le.Uint16(data[off:]) != 2 {
+			return "", false
+		}
+		n := uint64(le.Uint32(data[off+4:]))
+		step := 8 + align(n, 8)
+		if n == 0 || step < 8 || off+step > bufSize-8 {
+			return "", false
+		}
+		raw := data[off+8 : off+8+n]
+		if raw[n-1] != 0 {
+			return "", false
+		}
+		off += step
+		return string(raw[:n-1]), true
+	}
+	readPair := func(wantTag uint16) (string, string, bool) {
+		k, ok := readStr()
+		if !ok || off+8 >= bufSize || le.Uint16(data[off:]) != 2 || le.Uint16(data[off+2:]) != wantTag {
+			return "", "", false
+		}
+		v, ok := readStr()
+		return k, v, ok
+	}
+
+	uid := uint32(0x7fffffff)
+	var cur *sandboxUser
+	var pendingHome, pendingTemp string
+	var pendingFG uint32
+	persona := uint32(0)
+
+	for off+8 <= bufSize {
+		itemType := le.Uint16(data[off:])
+		if itemType == 0 {
+			break
+		}
+		tag := le.Uint16(data[off+2:])
+		if tag >= 3 && tag <= 15 && cur == nil {
+			return -eINVAL
+		}
+		switch tag {
+		case 0: // select user by uid
+			v, ok := readU32()
+			if !ok {
+				return -eINVAL
+			}
+			if cur != nil && cur.uid != v {
+				return -eINVAL
+			}
+			uid = v
+			cur = tbl.users[uid]
+		case 1: // foreground user flag
+			v, ok := readU32()
+			if !ok {
+				return -eINVAL
+			}
+			if cur == nil {
+				pendingFG = v
+			} else if v == 1 {
+				tbl.foregroundUID = cur.uid
+			} else if v == 0 && tbl.foregroundUID == cur.uid {
+				tbl.foregroundUID = guestUID
+			}
+		case 2: // home directory
+			s, ok := readStr()
+			if !ok {
+				return -eINVAL
+			}
+			pendingHome = s
+		case 3: // invalidate/remove user state
+			v, ok := readU32()
+			if !ok || v != 0 {
+				return -eINVAL
+			}
+			if tbl.foregroundUID == cur.uid {
+				tbl.foregroundUID = guestUID
+			}
+			delete(tbl.users, cur.uid)
+			cur = nil
+		case 4: // set group container (tag 4 key, tag 5 path)
+			k, v, ok := readPair(5)
+			if !ok {
+				return -eINVAL
+			}
+			cur.groups[k] = v
+		case 6: // remove group container
+			k, ok := readStr()
+			if !ok {
+				return -eINVAL
+			}
+			delete(cur.groups, k)
+		case 7: // set data container (tag 7 key, tag 8 path, under current persona)
+			k, v, ok := readPair(8)
+			if !ok {
+				return -eINVAL
+			}
+			cur.data[sandboxPersonaKey{persona, k}] = v
+		case 9: // remove data container (under current persona)
+			k, ok := readStr()
+			if !ok {
+				return -eINVAL
+			}
+			delete(cur.data, sandboxPersonaKey{persona, k})
+		case 10: // set system container (uid 0 only; tag 10 key, tag 11 path)
+			k, v, ok := readPair(11)
+			if !ok || cur.uid != 0 {
+				return -eINVAL
+			}
+			tbl.sysContainers[k] = v
+		case 12: // remove system container (uid 0 only)
+			k, ok := readStr()
+			if !ok || cur.uid != 0 {
+				return -eINVAL
+			}
+			delete(tbl.sysContainers, k)
+		case 13: // set system group container (uid 0 only; tag 13 key, tag 14 path)
+			k, v, ok := readPair(14)
+			if !ok || cur.uid != 0 {
+				return -eINVAL
+			}
+			tbl.sysGroups[k] = v
+		case 15: // remove system group container (uid 0 only)
+			k, ok := readStr()
+			if !ok || cur.uid != 0 {
+				return -eINVAL
+			}
+			delete(tbl.sysGroups, k)
+		case 16: // temp directory
+			s, ok := readStr()
+			if !ok {
+				return -eINVAL
+			}
+			pendingTemp = s
+		case 17: // create user state entry
+			v, ok := readU32()
+			if !ok || v != 0 || cur != nil || uid == 0x7fffffff {
+				return -eINVAL
+			}
+			if uid >= guestUID && pendingHome != "" && pendingTemp == "" {
+				return -eINVAL
+			}
+			temp := pendingTemp
+			if temp == "" && uid < guestUID {
+				temp = "/private/var/tmp"
+			}
+			if pendingHome == "" || temp == "" {
+				return -eINVAL
+			}
+			cur = &sandboxUser{
+				uid:    uid,
+				home:   pendingHome,
+				temp:   temp,
+				groups: map[string]string{},
+				data:   map[sandboxPersonaKey]string{},
+			}
+			tbl.users[uid] = cur
+			if pendingFG == 1 {
+				tbl.foregroundUID = uid
+			}
+		case 18: // persona id for subsequent tag 7/9 items
+			v, ok := readU32()
+			if !ok {
+				return -eINVAL
+			}
+			if v == ^uint32(0) {
+				v = 0
+			}
+			persona = v
+		default:
+			return -eINVAL
+		}
+	}
+	return 0
+}
+
+// sandboxInspect is Sandbox 16 (sb_inspect_subsystem): {subsystem, target, bufPtr, bufCap,
+// &outLen}. On macOS, measured natively on macOS 27.2.1: NULL -> EFAULT; subsystem 1 -> EPERM
+// for unentitled callers (stops for root/entitled); all other subsystems -> ENOTSUP.
+// On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not
+// measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <=
+// 0xffffffff (EINVAL) and com.apple.private.security.container-manager (EPERM), looks up uid
+// (or all users for 0xffffffff, ESRCH if absent), packs matching user-state items in sb_packbuff
+// format, writes *outLen, and copies out (ENAMETOOLONG if len > bufCap).
+func (p *Process) sandboxInspect(a []uint64) int64 {
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 40)
+	subsystem, target := le.Uint64(w[0:8]), le.Uint64(w[8:16])
+	bufPtr, bufCap, outLenPtr := le.Uint64(w[16:24]), le.Uint64(w[24:32]), le.Uint64(w[32:40])
+	embedded := p.cache != nil && p.cache.Platform.Embedded()
+
+	switch subsystem {
+	case 1:
+		if p.uid != 0 && !p.hasEntitlementPrefix("com.apple.private.security") {
+			return -ePERM
+		}
+		p.unimplemented("Sandbox 16 subsystem 1 inspect by root or entitled caller", a)
+		return -eNOSYS
+	case 2:
+		if !embedded {
+			return -eNOTSUP
+		}
+		if target>>32 != 0 {
+			return -eINVAL
+		}
+		if !p.hasBoolEntitlement("com.apple.private.security.container-manager") {
+			return -ePERM
+		}
+		tbl := p.m.sandboxUserState()
+		if len(tbl.users) == 0 {
+			return -eSRCH
+		}
+		uid := uint32(target)
+		var matched []*sandboxUser
+		if uid == ^uint32(0) {
+			for _, id := range slices.Sorted(maps.Keys(tbl.users)) {
+				matched = append(matched, tbl.users[id])
+			}
+		} else if u := tbl.users[uid]; u != nil {
+			matched = []*sandboxUser{u}
+		} else {
+			return -eSRCH
+		}
+		var out []byte
+		packU32 := func(tag uint16, v uint32) {
+			var rec [8]byte
+			le.PutUint16(rec[0:2], 1)
+			le.PutUint16(rec[2:4], tag)
+			le.PutUint32(rec[4:8], v)
+			out = append(out, rec[:]...)
+		}
+		packStr := func(tag uint16, s string) {
+			n := uint32(len(s) + 1)
+			padded := align(uint64(n), 8)
+			rec := make([]byte, 8+padded)
+			le.PutUint16(rec[0:2], 2)
+			le.PutUint16(rec[2:4], tag)
+			le.PutUint32(rec[4:8], n)
+			copy(rec[8:], s)
+			out = append(out, rec...)
+		}
+		for _, u := range matched {
+			packU32(0, u.uid)
+			packU32(1, uint32(truth(u.uid == tbl.foregroundUID)))
+			packStr(2, u.home)
+			packStr(16, u.temp)
+			for _, k := range slices.Sorted(maps.Keys(u.groups)) {
+				packStr(4, k)
+				packStr(5, u.groups[k])
+			}
+			dataKeys := slices.Collect(maps.Keys(u.data))
+			slices.SortFunc(dataKeys, func(a, b sandboxPersonaKey) int {
+				if c := cmp.Compare(a.persona, b.persona); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.key, b.key)
+			})
+			for _, pk := range dataKeys {
+				packU32(18, pk.persona)
+				packStr(7, pk.key)
+				packStr(8, u.data[pk])
+			}
+		}
+		out = append(out, make([]byte, 8)...) // sb_packbuff zero terminator
+
+		if outLenPtr != 0 {
+			p.write(outLenPtr, le64(uint64(len(out))))
+		}
+		if bufPtr == 0 || bufCap == 0 {
+			return 0
+		}
+		if uint64(len(out)) > bufCap {
+			return -eNAMETOOLONG
+		}
+		p.write(bufPtr, out)
+		return 0
+	case 4:
+		if !embedded {
+			return -eNOTSUP
+		}
+		p.unimplemented("Sandbox 16 subsystem 4 container paths inspect", a)
+		return -eNOSYS
+	default:
+		return -eNOTSUP
+	}
 }

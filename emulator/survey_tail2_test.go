@@ -3,9 +3,12 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 func TestLocalSocketReuseAddr(t *testing.T) {
@@ -399,5 +402,211 @@ func TestLaunchdServiceEnabled(t *testing.T) {
 		if _, ok := send((&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(1234)).set("name", "com.apple.smbd")); ok {
 			t.Errorf("811 unmeasured domain/handle should return unhandled")
 		}
+	})
+}
+
+func TestSandbox15And16(t *testing.T) {
+	packU32 := func(b []byte, tag uint16, v uint32) []byte {
+		var rec [8]byte
+		le.PutUint16(rec[0:2], 1)
+		le.PutUint16(rec[2:4], tag)
+		le.PutUint32(rec[4:8], v)
+		return append(b, rec[:]...)
+	}
+	packStr := func(b []byte, tag uint16, s string) []byte {
+		n := uint32(len(s) + 1)
+		rec := make([]byte, 8+align(uint64(n), 8))
+		le.PutUint16(rec[0:2], 2)
+		le.PutUint16(rec[2:4], tag)
+		le.PutUint32(rec[4:8], n)
+		copy(rec[8:], s)
+		return append(b, rec...)
+	}
+	packEnd := func(b []byte) []byte { return append(b, make([]byte, 8)...) }
+
+	// macOS behavior (measured natively on macOS 27.2.1).
+	t.Run("macOS", func(t *testing.T) {
+		p := newProcess(t)
+		onMain(func() {
+			pol := uint64(dataAddr)
+			p.write(pol, append([]byte("Sandbox"), 0))
+			if r := sysMacSyscall(p, []uint64{pol, 15, 0}); r != -eNOTSUP {
+				t.Errorf("macOS Sandbox 15(NULL) = %d, want -ENOTSUP", r)
+			}
+			if r := sysMacSyscall(p, []uint64{pol, 16, 0}); r != -eFAULT {
+				t.Errorf("macOS Sandbox 16(NULL) = %d, want -EFAULT", r)
+			}
+			args := uint64(dataAddr + 0x40)
+			for _, sub := range []uint64{0, 2, 3, 4} {
+				p.write(args, make([]byte, 40))
+				p.write(args, le64(sub))
+				if r := sysMacSyscall(p, []uint64{pol, 16, args}); r != -eNOTSUP {
+					t.Errorf("macOS Sandbox 16(sub=%d) = %d, want -ENOTSUP", sub, r)
+				}
+			}
+			// Subsystem 1: unentitled non-root -> EPERM; root -> stops unimplemented.
+			p.write(args, make([]byte, 40))
+			p.write(args, le64(1))
+			if r := sysMacSyscall(p, []uint64{pol, 16, args}); r != -ePERM {
+				t.Errorf("macOS Sandbox 16(sub=1, user) = %d, want -EPERM", r)
+			}
+			p.uid = 0
+			if _, _, stopped := p.trap(number(t, "__mac_syscall"), pol, 16, args); stopped == "" {
+				t.Errorf("macOS Sandbox 16(sub=1, root) did not stop as unimplemented")
+			}
+		})
+	})
+
+	// Embedded (iOS) behavior (derived from iOS 27.2.1 com.apple.security.sandbox).
+	t.Run("iOS", func(t *testing.T) {
+		p := newProcess(t)
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		onMain(func() {
+			pol := uint64(dataAddr)
+			p.write(pol, append([]byte("Sandbox"), 0))
+			args := uint64(dataAddr + 0x40)
+			outLenAddr := uint64(dataAddr + 0x100)
+			outBufAddr := uint64(dataAddr + 0x200)
+			inBufAddr := uint64(dataAddr + 0x1000)
+
+			call16 := func(sub, target, buf, cap, outLen uint64) int64 {
+				w := make([]byte, 40)
+				le.PutUint64(w[0:], sub)
+				le.PutUint64(w[8:], target)
+				le.PutUint64(w[16:], buf)
+				le.PutUint64(w[24:], cap)
+				le.PutUint64(w[32:], outLen)
+				p.write(args, w)
+				return sysMacSyscall(p, []uint64{pol, 16, args})
+			}
+			call15 := func(payload []byte) int64 {
+				p.write(inBufAddr, payload)
+				w := make([]byte, 16)
+				le.PutUint64(w[0:], inBufAddr)
+				le.PutUint64(w[8:], uint64(len(payload)))
+				p.write(args, w)
+				return sysMacSyscall(p, []uint64{pol, 15, args})
+			}
+
+			// Unentitled caller gets EPERM on Sandbox 15 and Sandbox 16 sub 2 (but target>>32!=0 is EINVAL first).
+			if r := sysMacSyscall(p, []uint64{pol, 15, 0}); r != -ePERM {
+				t.Errorf("iOS unentitled Sandbox 15 = %d, want -EPERM", r)
+			}
+			if r := call16(2, 1<<32, outBufAddr, 0x1000, outLenAddr); r != -eINVAL {
+				t.Errorf("iOS Sandbox 16 target>>32!=0 = %d, want -EINVAL", r)
+			}
+			if r := call16(2, 501, outBufAddr, 0x1000, outLenAddr); r != -ePERM {
+				t.Errorf("iOS unentitled Sandbox 16 sub 2 = %d, want -EPERM", r)
+			}
+
+			// Grant com.apple.private.security.container-manager entitlement.
+			p.entitlements = "<plist><dict><key>com.apple.private.security.container-manager</key><true/></dict></plist>"
+
+			// Boot-initialized uid 501 is present; unknown uid 999 -> ESRCH.
+			if r := call16(2, 999, outBufAddr, 0x1000, outLenAddr); r != -eSRCH {
+				t.Errorf("iOS Sandbox 16 unknown uid = %d, want -ESRCH", r)
+			}
+			if r := call16(2, 501, outBufAddr, 0x1000, outLenAddr); r != 0 {
+				t.Fatalf("iOS Sandbox 16 uid 501 = %d, want 0", r)
+			}
+			n0 := p.u64(outLenAddr)
+			if n0 == 0 || n0%8 != 0 {
+				t.Fatalf("iOS Sandbox 16 initial outLen = %d", n0)
+			}
+			// Size query with bufPtr == 0 returns 0 and writes *outLen; too-small cap returns ENAMETOOLONG.
+			if r := call16(2, 501, 0, 0, outLenAddr); r != 0 || p.u64(outLenAddr) != n0 {
+				t.Errorf("iOS Sandbox 16 size query = %d len=%d, want 0/%d", r, p.u64(outLenAddr), n0)
+			}
+			if r := call16(2, 501, outBufAddr, n0-8, outLenAddr); r != -eNAMETOOLONG || p.u64(outLenAddr) != n0 {
+				t.Errorf("iOS Sandbox 16 short cap = %d len=%d, want -ENAMETOOLONG/%d", r, p.u64(outLenAddr), n0)
+			}
+
+			// Sandbox 15 validation errors.
+			if r := sysMacSyscall(p, []uint64{pol, 15, 0}); r != -eFAULT {
+				t.Errorf("iOS Sandbox 15(NULL) = %d, want -EFAULT", r)
+			}
+			if r := call15(make([]byte, 4)); r != -eINVAL {
+				t.Errorf("iOS Sandbox 15(len=4) = %d, want -EINVAL", r)
+			}
+			if r := call15([]byte{1, 0, 0, 0, 1, 0, 0, 0}); r != -eINVAL { // missing zero sentinel
+				t.Errorf("iOS Sandbox 15(no sentinel) = %d, want -EINVAL", r)
+			}
+
+			// Sandbox 15: add group container (tag 4/5) and persona data container (tag 18 + 7/8) to uid 501.
+			var buf []byte
+			buf = packU32(buf, 0, 501)
+			buf = packStr(buf, 4, "com.apple.containermanagerd.4")
+			buf = packStr(buf, 5, "/var/empty")
+			buf = packU32(buf, 18, 1001)
+			buf = packStr(buf, 7, "com.example.app")
+			buf = packStr(buf, 8, "/private/var/mobile/Containers/Data/App")
+			buf = packEnd(buf)
+			if r := call15(buf); r != 0 {
+				t.Fatalf("iOS Sandbox 15 add items to uid 501 = %d, want 0", r)
+			}
+			if r := call16(2, 501, outBufAddr, 0x1000, outLenAddr); r != 0 {
+				t.Fatalf("iOS Sandbox 16 after Sandbox 15 = %d", r)
+			}
+			n1 := p.u64(outLenAddr)
+			if n1 <= n0 {
+				t.Errorf("outLen did not grow after Sandbox 15: before=%d after=%d", n0, n1)
+			}
+			got := string(p.read(outBufAddr, n1))
+			for _, want := range []string{"/private/var/mobile", "com.apple.containermanagerd.4", "/var/empty", "com.example.app"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("Sandbox 16 packed output missing %q", want)
+				}
+			}
+
+			// Create uid 502, query all (0xffffffff), then delete uid 502 and verify ESRCH.
+			var create []byte
+			create = packU32(create, 0, 502)
+			create = packStr(create, 2, "/private/var/u502")
+			create = packStr(create, 16, "/private/var/u502/tmp")
+			create = packU32(create, 17, 0)
+			create = packEnd(create)
+			if r := call15(create); r != 0 {
+				t.Fatalf("iOS Sandbox 15 create uid 502 = %d, want 0", r)
+			}
+			if r := call16(2, 0xffffffff, outBufAddr, 0x1000, outLenAddr); r != 0 {
+				t.Fatalf("iOS Sandbox 16 all users = %d, want 0", r)
+			}
+			if !strings.Contains(string(p.read(outBufAddr, p.u64(outLenAddr))), "/private/var/u502") {
+				t.Errorf("Sandbox 16 all users missing uid 502")
+			}
+			var del []byte
+			del = packU32(del, 0, 502)
+			del = packU32(del, 3, 0)
+			del = packEnd(del)
+			if r := call15(del); r != 0 {
+				t.Fatalf("iOS Sandbox 15 delete uid 502 = %d, want 0", r)
+			}
+			if r := call16(2, 502, outBufAddr, 0x1000, outLenAddr); r != -eSRCH {
+				t.Errorf("iOS Sandbox 16 after delete uid 502 = %d, want -ESRCH", r)
+			}
+
+			// System container tag 10/11 rejected for uid 501, accepted for uid 0.
+			var sysBad []byte
+			sysBad = packU32(sysBad, 0, 501)
+			sysBad = packStr(sysBad, 10, "sys.key")
+			sysBad = packStr(sysBad, 11, "/var/root/sys")
+			sysBad = packEnd(sysBad)
+			if r := call15(sysBad); r != -eINVAL {
+				t.Errorf("iOS Sandbox 15 tag 10 on uid 501 = %d, want -EINVAL", r)
+			}
+			var sysOk []byte
+			sysOk = packU32(sysOk, 0, 0)
+			sysOk = packStr(sysOk, 10, "sys.key")
+			sysOk = packStr(sysOk, 11, "/var/root/sys")
+			sysOk = packEnd(sysOk)
+			if r := call15(sysOk); r != 0 {
+				t.Errorf("iOS Sandbox 15 tag 10 on uid 0 = %d, want 0", r)
+			}
+
+			// Subsystem 4 stops as unimplemented on iOS; unknown subsystem -> ENOTSUP.
+			if r := call16(99, 0, outBufAddr, 0x1000, outLenAddr); r != -eNOTSUP {
+				t.Errorf("iOS Sandbox 16 sub 99 = %d, want -ENOTSUP", r)
+			}
+		})
 	})
 }
