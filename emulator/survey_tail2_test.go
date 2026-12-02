@@ -305,3 +305,99 @@ func TestSettid(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchdServiceEnabled(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		send := func(req *xpcDictionary) (*xpcDictionary, bool) {
+			replyPort := p.newReceive()
+			body, _ := xpcEncode(req)
+			hdr := make([]byte, 24)
+			le.PutUint32(hdr[0:], 0x1513)
+			le.PutUint32(hdr[4:], uint32(24+len(body)))
+			le.PutUint32(hdr[8:], bootstrapPort)
+			le.PutUint32(hdr[12:], replyPort.name)
+			le.PutUint32(hdr[20:], 0x40000000|routineServiceEnabled)
+			raw := append(hdr, body...)
+			msg := message{bits: 0x1513, local: replyPort.name, id: 0x40000000 | routineServiceEnabled}
+			if !p.m.launchd(p, msg, raw) {
+				return nil, false
+			}
+			repRaw := replyPort.queue[0].data
+			_, payload, ok := xpcBody(le.Uint32(repRaw), repRaw)
+			if !ok {
+				t.Fatalf("invalid reply body")
+			}
+			dec, err := xpcDecode(payload, nil)
+			if err != nil {
+				t.Fatalf("xpcDecode: %v", err)
+			}
+			return dec, true
+		}
+
+		// Unknown service in System domain (type 1, handle 0) -> {loaded: false, enabled: true}.
+		req := (&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("name", "com.apple.smbd")
+		rep, ok := send(req)
+		if !ok || rep.uint("error") != 0 || rep.bool("loaded") || !rep.bool("enabled") {
+			t.Fatalf("811 unloaded system service: ok=%v rep=%v", ok, rep)
+		}
+
+		// Optional default-enabled bool is honored when no disabled override exists.
+		reqDef := (&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("name", "com.apple.smbd").set("default-enabled", false)
+		rep, ok = send(reqDef)
+		if !ok || rep.uint("error") != 0 || rep.bool("loaded") || rep.bool("enabled") {
+			t.Fatalf("811 default-enabled=false: ok=%v rep=%v", ok, rep)
+		}
+
+		// Empty name string is valid and unloaded.
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("name", ""))
+		if !ok || rep.uint("error") != 0 || rep.bool("loaded") || !rep.bool("enabled") {
+			t.Fatalf("811 empty name: ok=%v rep=%v", ok, rep)
+		}
+
+		// Missing name -> EINVAL (22).
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)))
+		if !ok || rep.uint("error") != eINVAL {
+			t.Fatalf("811 missing name: ok=%v rep=%v, want error 22", ok, rep)
+		}
+
+		// Invalid domain type -> 125; non-root user domain handle 0 -> EPERM (1).
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(99)).set("handle", uint64(0)).set("name", "com.apple.smbd"))
+		if !ok || rep.uint("error") != 125 {
+			t.Fatalf("811 bad domain type: ok=%v rep=%v, want error 125", ok, rep)
+		}
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(2)).set("handle", uint64(0)).set("name", "com.apple.smbd"))
+		if !ok || rep.uint("error") != ePERM {
+			t.Fatalf("811 non-root user domain handle 0: ok=%v rep=%v, want error 1", ok, rep)
+		}
+
+		// User domain (type 2) with caller's uid, and target domain (type 7, handle 0) succeed.
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(2)).set("handle", uint64(p.uid)).set("name", "com.apple.test.agent"))
+		if !ok || rep.uint("error") != 0 || rep.bool("loaded") || !rep.bool("enabled") {
+			t.Fatalf("811 user domain unloaded: ok=%v rep=%v", ok, rep)
+		}
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0)).set("name", "com.apple.test.agent"))
+		if !ok || rep.uint("error") != 0 || rep.bool("loaded") || !rep.bool("enabled") {
+			t.Fatalf("811 target domain unloaded: ok=%v rep=%v", ok, rep)
+		}
+
+		// A loaded daemon job reports loaded=true in System (type 1) and target (type 7),
+		// but loaded=false in User domain (type 2).
+		daemon := &Process{plist: &Job{Label: "com.apple.logd", Agent: false}}
+		p.m.procs = append(p.m.procs, daemon)
+		defer func() { p.m.procs = p.m.procs[:len(p.m.procs)-1] }()
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("name", "com.apple.logd"))
+		if !ok || !rep.bool("loaded") || !rep.bool("enabled") {
+			t.Fatalf("811 loaded daemon in System: ok=%v rep=%v", ok, rep)
+		}
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(2)).set("handle", uint64(p.uid)).set("name", "com.apple.logd"))
+		if !ok || rep.bool("loaded") {
+			t.Fatalf("811 daemon queried in User domain should be unloaded: ok=%v rep=%v", ok, rep)
+		}
+
+		// Unmeasured domain/handle combo (e.g. type 7 with nonzero handle) remains unhandled.
+		if _, ok := send((&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(1234)).set("name", "com.apple.smbd")); ok {
+			t.Errorf("811 unmeasured domain/handle should return unhandled")
+		}
+	})
+}

@@ -44,6 +44,7 @@ const (
 	routineEventSet          = 400 // xpc_set_event: an event of a stream, set or taken away
 	routineManaged           = 845 // in no source; asked by otherbsd and smd as they start
 	routineNames             = 809 // in no source; asked with the labels of jobs
+	routineServiceEnabled    = 811 // query service enabled/loaded state (xpc_domain_is_service_enabled)
 	routineEventCopy         = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
 	routineEventStream       = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
 	routineEventPoll         = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
@@ -225,6 +226,59 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// Routine 809, {names: the labels of jobs}, of launchd's sixth kind of domain: answered
 		// with nothing, as measured there of all three, for a label there is and for one there
 		// is not.
+	case routine == routineServiceEnabled:
+		// Query service enabled/loaded state (routine 811, msg id 1073742635, called by
+		// system_profiler SPFirewallDataType): verified in /sbin/launchd and measured natively on
+		// macOS 27.2.1. Missing/non-string "name" -> EINVAL (22); unknown domain type -> 125;
+		// non-root querying user domain handle 0 -> EPERM (1); otherwise returns {loaded, enabled}
+		// where enabled honors the optional bool "default-enabled" (defaulting to true, as no
+		// disabled-override database is loaded here).
+		domType, handle := request.uint("type"), request.uint("handle")
+		if domType == 0 || domType > 8 {
+			reply.set("error", int64(125))
+			break
+		}
+		if domType == 2 && handle == 0 && p.uid != 0 {
+			reply.set("error", int64(ePERM))
+			break
+		}
+		if domType != 1 && !((domType == 6 || domType == 7) && handle == 0) && !((domType == 2 || domType == 8) && handle == uint64(p.uid)) {
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return false
+		}
+		name, ok := request.values["name"].(string)
+		if !ok {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		loaded := false
+		if name != "" {
+			for _, proc := range m.procs {
+				if proc.exited || proc.plist == nil || proc.plist.Label != name {
+					continue
+				}
+				if domType == 1 && proc.plist.Agent || (domType == 2 || domType == 8) && !proc.plist.Agent {
+					continue
+				}
+				loaded = true
+				break
+			}
+			if !loaded {
+				if svc := m.services[name]; svc != nil && (svc.port == nil || !svc.port.dead) {
+					switch {
+					case domType == 1 && svc.provider != nil && svc.provider.uid != 0:
+					case (domType == 2 || domType == 8) && svc.provider != nil && svc.provider.uid != p.uid:
+					default:
+						loaded = true
+					}
+				}
+			}
+		}
+		enabled := true
+		if def, ok := request.values["default-enabled"].(bool); ok {
+			enabled = def
+		}
+		reply.set("loaded", loaded).set("enabled", enabled)
 	case routine == routineEventCopy:
 		// xpc_copy_event (routine 401): a process launchd did not start has no streams and is told
 		// 113 (measured on macOS 27.2.1, tests/kernel/system/eventcopy.c). A daemon started from
