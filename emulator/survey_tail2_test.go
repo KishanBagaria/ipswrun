@@ -513,9 +513,12 @@ func TestSandbox15And16(t *testing.T) {
 			if n0 == 0 || n0%8 != 0 {
 				t.Fatalf("iOS Sandbox 16 initial outLen = %d", n0)
 			}
-			// Size query with bufPtr == 0 returns 0 and writes *outLen; too-small cap returns ENAMETOOLONG.
+			// Size query with bufPtr == 0 or bufCap == 0 returns 0 and writes *outLen; too-small nonzero cap returns ENAMETOOLONG.
 			if r := call16(2, 501, 0, 0, outLenAddr); r != 0 || p.u64(outLenAddr) != n0 {
-				t.Errorf("iOS Sandbox 16 size query = %d len=%d, want 0/%d", r, p.u64(outLenAddr), n0)
+				t.Errorf("iOS Sandbox 16 size query (NULL,0) = %d len=%d, want 0/%d", r, p.u64(outLenAddr), n0)
+			}
+			if r := call16(2, 501, outBufAddr, 0, outLenAddr); r != 0 || p.u64(outLenAddr) != n0 {
+				t.Errorf("iOS Sandbox 16 size query (buf,0) = %d len=%d, want 0/%d", r, p.u64(outLenAddr), n0)
 			}
 			if r := call16(2, 501, outBufAddr, n0-8, outLenAddr); r != -eNAMETOOLONG || p.u64(outLenAddr) != n0 {
 				t.Errorf("iOS Sandbox 16 short cap = %d len=%d, want -ENAMETOOLONG/%d", r, p.u64(outLenAddr), n0)
@@ -585,7 +588,8 @@ func TestSandbox15And16(t *testing.T) {
 				t.Errorf("iOS Sandbox 16 after delete uid 502 = %d, want -ESRCH", r)
 			}
 
-			// System container tag 10/11 rejected for uid 501, accepted for uid 0.
+			// System container tag 10/11 and system group tag 13/14: rejected for uid 501, accepted
+			// for uid 0 and packed back by Sandbox 16 on uid 0.
 			var sysBad []byte
 			sysBad = packU32(sysBad, 0, 501)
 			sysBad = packStr(sysBad, 10, "sys.key")
@@ -598,12 +602,46 @@ func TestSandbox15And16(t *testing.T) {
 			sysOk = packU32(sysOk, 0, 0)
 			sysOk = packStr(sysOk, 10, "sys.key")
 			sysOk = packStr(sysOk, 11, "/var/root/sys")
+			sysOk = packStr(sysOk, 13, "sys.grp")
+			sysOk = packStr(sysOk, 14, "/var/root/grp")
 			sysOk = packEnd(sysOk)
 			if r := call15(sysOk); r != 0 {
-				t.Errorf("iOS Sandbox 15 tag 10 on uid 0 = %d, want 0", r)
+				t.Errorf("iOS Sandbox 15 tag 10/13 on uid 0 = %d, want 0", r)
+			}
+			if r := call16(2, 0, outBufAddr, 0x1000, outLenAddr); r != 0 {
+				t.Fatalf("iOS Sandbox 16 uid 0 = %d, want 0", r)
+			}
+			got0 := string(p.read(outBufAddr, p.u64(outLenAddr)))
+			for _, want := range []string{"/private/var/root", "sys.key", "/var/root/sys", "sys.grp", "/var/root/grp"} {
+				if !strings.Contains(got0, want) {
+					t.Errorf("Sandbox 16 uid 0 output missing %q", want)
+				}
+			}
+
+			// Delete + recreate in one buffer must not reuse stale pendingHome/pendingTemp.
+			var staleCreate []byte
+			staleCreate = packU32(staleCreate, 0, 503)
+			staleCreate = packStr(staleCreate, 2, "/private/var/u503")
+			staleCreate = packStr(staleCreate, 16, "/private/var/u503/tmp")
+			staleCreate = packU32(staleCreate, 17, 0)
+			staleCreate = packU32(staleCreate, 3, 0)
+			staleCreate = packU32(staleCreate, 17, 0) // missing home/temp after reset -> EINVAL
+			staleCreate = packEnd(staleCreate)
+			if r := call15(staleCreate); r != -eINVAL {
+				t.Errorf("iOS Sandbox 15 stale pending recreate = %d, want -EINVAL", r)
 			}
 
 			// Subsystem 4 stops as unimplemented on iOS; unknown subsystem -> ENOTSUP.
+			w4 := make([]byte, 40)
+			le.PutUint64(w4[0:], 4)
+			le.PutUint64(w4[8:], uint64(p.pid))
+			le.PutUint64(w4[16:], outBufAddr)
+			le.PutUint64(w4[24:], 0x1000)
+			le.PutUint64(w4[32:], outLenAddr)
+			p.write(args, w4)
+			if _, _, stopped := p.trap(number(t, "__mac_syscall"), pol, 16, args); stopped == "" {
+				t.Errorf("iOS Sandbox 16 sub 4 did not stop as unimplemented")
+			}
 			if r := call16(99, 0, outBufAddr, 0x1000, outLenAddr); r != -eNOTSUP {
 				t.Errorf("iOS Sandbox 16 sub 99 = %d, want -ENOTSUP", r)
 			}

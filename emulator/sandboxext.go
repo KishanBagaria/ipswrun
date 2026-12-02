@@ -392,6 +392,9 @@ func (p *Process) sandboxUserStateSend(a []uint64) int64 {
 			if cur != nil && cur.uid != v {
 				return -eINVAL
 			}
+			if uid != v {
+				pendingHome, pendingTemp, pendingFG = "", "", 0
+			}
 			uid = v
 			cur = tbl.users[uid]
 		case 1: // foreground user flag
@@ -422,6 +425,7 @@ func (p *Process) sandboxUserStateSend(a []uint64) int64 {
 			}
 			delete(tbl.users, cur.uid)
 			cur = nil
+			pendingHome, pendingTemp, pendingFG = "", "", 0
 		case 4: // set group container (tag 4 key, tag 5 path)
 			k, v, ok := readPair(5)
 			if !ok {
@@ -502,6 +506,7 @@ func (p *Process) sandboxUserStateSend(a []uint64) int64 {
 			if pendingFG == 1 {
 				tbl.foregroundUID = uid
 			}
+			pendingHome, pendingTemp, pendingFG = "", "", 0
 		case 18: // persona id for subsequent tag 7/9 items
 			v, ok := readU32()
 			if !ok {
@@ -606,12 +611,23 @@ func (p *Process) sandboxInspect(a []uint64) int64 {
 				packStr(7, pk.key)
 				packStr(8, u.data[pk])
 			}
+			if u.uid == 0 {
+				for _, k := range slices.Sorted(maps.Keys(tbl.sysContainers)) {
+					packStr(10, k)
+					packStr(11, tbl.sysContainers[k])
+				}
+				for _, k := range slices.Sorted(maps.Keys(tbl.sysGroups)) {
+					packStr(13, k)
+					packStr(14, tbl.sysGroups[k])
+				}
+			}
 		}
 		out = append(out, make([]byte, 8)...) // sb_packbuff zero terminator
 
 		if outLenPtr != 0 {
 			p.write(outLenPtr, le64(uint64(len(out))))
 		}
+		// Matches iOS Sandbox kext copyout (bufPtr == 0 || bufCap == 0 returns 0 after writing *outLen).
 		if bufPtr == 0 || bufCap == 0 {
 			return 0
 		}
