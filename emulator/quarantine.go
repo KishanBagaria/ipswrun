@@ -74,7 +74,6 @@ func derivePersistentIDV0(userGUID [16]byte, signingID, teamID string, isPlatfor
 // OSSerializeBinary format (matching Quarantine 182's _entitlements_serialize, measured on
 // macOS 27.2.1).
 func serializeDERVal(v any, last bool) []byte {
-	const ioArrayType = 2
 	var flag uint32
 	if last {
 		flag = ioLast
@@ -220,6 +219,21 @@ func (p *Process) quarantineResponsibilityGet(a []uint64) int64 {
 	return p.quarantineCopyOutCStr(inoutPathLen, outPathBuf, respPath)
 }
 
+// quarantineFileInfo looks up (va_fsid, va_fileid, hasFileInfo) for an executable path without
+// leaking path-traversal state (blocked, starts, refusals, walks) onto the target or caller.
+func (p *Process) quarantineFileInfo(path string) (uint32, uint64, bool) {
+	if path == "" {
+		return 0, 0, false
+	}
+	blocked, starts, refusals, walks := p.blocked, p.starts, p.refusals, p.walks
+	p.blocked, p.starts, p.refusals, p.walks = 0, nil, nil, nil
+	defer func() { p.blocked, p.starts, p.refusals, p.walks = blocked, starts, refusals, walks }()
+	if _, info, errno := p.describePath("stat", path, true); errno == 0 {
+		return info.dev, info.ino, true
+	}
+	return 0, 0, false
+}
+
 // quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by
 // responsibility_get_responsible_audit_token_for_audit_token and
 // responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct verified natively
@@ -294,9 +308,7 @@ func (p *Process) quarantineResponsibilityGet3(a []uint64) int64 {
 			csFlags:    0x26010b01, // standard platform-binary csops status measured on macOS 27.2.1
 		}
 		if w[20] != 0 || w[21] != 0 || w[24] != 0 {
-			if _, info, errno := p.describePath("stat", "/sbin/launchd", true); errno == 0 {
-				attr.fsid, attr.fileID, attr.hasFileInfo = info.dev, info.ino, true
-			}
+			attr.fsid, attr.fileID, attr.hasFileInfo = p.quarantineFileInfo("/sbin/launchd")
 		}
 	default:
 		target := p.m.process(pid)
@@ -335,9 +347,7 @@ func (p *Process) quarantineResponsibilityGet3(a []uint64) int64 {
 			attr.ents = rp.targetEntitlements()
 		}
 		if (w[20] != 0 || w[21] != 0 || w[24] != 0) && rp.path != "" {
-			if _, info, errno := rp.describePath("stat", rp.path, true); errno == 0 {
-				attr.fsid, attr.fileID, attr.hasFileInfo = info.dev, info.ino, true
-			}
+			attr.fsid, attr.fileID, attr.hasFileInfo = rp.quarantineFileInfo(rp.path)
 		}
 	}
 

@@ -3,6 +3,8 @@ package emulator
 import (
 	"bytes"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -47,10 +49,10 @@ func TestQuarantine182Attribution(t *testing.T) {
 		sdkOut := base + 0x2b4
 		csOut := base + 0x2b8
 		fsidOut := base + 0x2c0
-		fileIDOut := base + 0x2c8
-		hteamLen := base + 0x2d0
+		fileIDOut := base + 0x2d0
+		hteamLen := base + 0x2e0
 		hteamBuf := base + 0x1900
-		hasFileOut := base + 0x2d8
+		hasFileOut := base + 0x2f0
 
 		p.write(qPol, str("Quarantine"))
 		p.uid, p.gid = 501, 20
@@ -129,6 +131,85 @@ func TestQuarantine182Attribution(t *testing.T) {
 		if got := p.u64(csOut); got == 0 {
 			t.Errorf("csFlags = 0, want nonzero")
 		}
+		// Empty path -> fsid=0, fileID=0, hasFile=0 (and exact 4/8/1-byte widths).
+		sentinel := bytes.Repeat([]byte{0xaa}, 16)
+		p.path = ""
+		p.write(fsidOut, sentinel[:8])
+		p.write(fileIDOut, sentinel[:16])
+		p.write(hasFileOut, sentinel[:8])
+		fillFull(uint64(p.pid), uint64(p.version))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Q182 missing-file sentinel = carry:%v x0:%d", carry, x0)
+		}
+		if got := p.read(fsidOut, 8); !bytes.Equal(got, []byte{0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa}) {
+			t.Errorf("missing-file fsidOut = %x, want 4 zero bytes + 4 sentinel bytes", got)
+		}
+		if got := p.read(fileIDOut, 16); !bytes.Equal(got, append(make([]byte, 8), sentinel[:8]...)) {
+			t.Errorf("missing-file fileIDOut = %x, want 8 zero bytes + 8 sentinel bytes", got)
+		}
+		if got := p.read(hasFileOut, 8); !bytes.Equal(got, append([]byte{0}, sentinel[:7]...)) {
+			t.Errorf("missing-file hasFileOut = %x, want 1 zero byte + 7 sentinel bytes", got)
+		}
+
+		// Existing file in home -> nonzero fsid & fileID, hasFile=1, exact 4/8/1-byte widths.
+		realHost := filepath.Join(p.m.cfg.Home, "demo_bin")
+		if err := os.WriteFile(realHost, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p.path = p.m.user.home + "/demo_bin"
+		p.write(fsidOut, sentinel[:8])
+		p.write(fileIDOut, sentinel[:16])
+		p.write(hasFileOut, sentinel[:8])
+		fillFull(uint64(p.pid), uint64(p.version))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Q182 real-file = carry:%v x0:%d", carry, x0)
+		}
+		if got := p.read(fsidOut, 8); le.Uint32(got[:4]) == 0 || !bytes.Equal(got[4:], sentinel[:4]) {
+			t.Errorf("real-file fsidOut = %x, want nonzero 4B + 4B sentinel", got)
+		}
+		if got := p.read(fileIDOut, 16); le.Uint64(got[:8]) == 0 || !bytes.Equal(got[8:], sentinel[:8]) {
+			t.Errorf("real-file fileIDOut = %x, want nonzero 8B + 8B sentinel", got)
+		}
+		if got := p.read(hasFileOut, 8); got[0] != 1 || !bytes.Equal(got[1:], sentinel[:7]) {
+			t.Errorf("real-file hasFileOut = %x, want 01 + 7B sentinel", got)
+		}
+
+		// *w[12] == 0 on an entitled binary is a no-op (returns 0, leaves *w[12] == 0 and buf untouched).
+		p.write(entLen, le64(0))
+		p.write(entBuf, sentinel[:8])
+		var zeroEnt [25]uint64
+		zeroEnt[0], zeroEnt[1], zeroEnt[12], zeroEnt[13] = uint64(p.pid), uint64(p.version), entLen, entBuf
+		p.write(argAddr, le64(zeroEnt[:]...))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Q182 entLen=0 = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if p.u64(entLen) != 0 || !bytes.Equal(p.read(entBuf, 8), sentinel[:8]) {
+			t.Errorf("Q182 entLen=0 mutated len=%d buf=%x", p.u64(entLen), p.read(entBuf, 8))
+		}
+
+		// File behind 0000 dir must not leak p.blocked onto a subsequent ERANGE.
+		closedDir := filepath.Join(p.m.cfg.Home, "noaccess")
+		if err := os.Mkdir(closedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(closedDir, "bin"), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(closedDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(closedDir, 0o755)
+		p.path = p.m.user.home + "/noaccess/bin"
+		p.write(entLen, le64(8))
+		var blockedArgs [25]uint64
+		blockedArgs[0], blockedArgs[1] = uint64(p.pid), uint64(p.version)
+		blockedArgs[12], blockedArgs[13] = entLen, entBuf
+		blockedArgs[24] = hasFileOut
+		p.write(argAddr, le64(blockedArgs[:]...))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eRANGE {
+			t.Fatalf("Q182 blocked path + short ent = carry:%v x0:%d, want ERANGE (must not leak EACCES)", carry, x0)
+		}
+		p.path = "/usr/bin/demo"
 
 		// Short entitlements buffer -> ERANGE and writes required length to *inoutEntLen.
 		p.write(entLen, le64(8))
