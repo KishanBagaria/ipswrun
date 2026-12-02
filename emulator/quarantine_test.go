@@ -1,8 +1,178 @@
 package emulator
 
 import (
+	"bytes"
+	"encoding/hex"
 	"testing"
 )
+
+func TestPersistentIDV0NativeVector(t *testing.T) {
+	// Verified natively on macOS 27.2.1 (26B131) via Quarantine 182.
+	guid, _ := hex.DecodeString("7d566e474fba4b9ea9820b2cbb946b9d")
+	var g [16]byte
+	copy(g[:], guid)
+	got := derivePersistentIDV0(g, "com.google.antigravity", "EQHXZ8M8AV", false, "/Applications/Antigravity.app/Contents/MacOS/Antigravity", 0, "")
+	const want = "2f56ef2f5d89510b6b9cd81cbe1ee8d64eb57c29511e4fbe77a49b2747ca034d"
+	if hex.EncodeToString(got[:]) != want {
+		t.Fatalf("derivePersistentIDV0 = %x, want %s", got, want)
+	}
+}
+
+func TestQuarantine182Attribution(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const macSys = 381
+		base, ok := p.alloc(0x8000, allocation{name: "q182-attr"})
+		if !ok {
+			t.Fatal("alloc failed")
+		}
+		qPol := base
+		argAddr := base + 0x100
+		tokOut := base + 0x200
+		pathLen := base + 0x240
+		pathBuf := base + 0x300
+		binOff := base + 0x248
+		teamLen := base + 0x250
+		teamBuf := base + 0x700
+		signLen := base + 0x258
+		signBuf := base + 0x800
+		userUUID := base + 0x260
+		isPlat := base + 0x270
+		entLen := base + 0x278
+		entBuf := base + 0x1000
+		hpathLen := base + 0x280
+		hpathBuf := base + 0x1800
+		persistID := base + 0x290
+		platOut := base + 0x2b0
+		sdkOut := base + 0x2b4
+		csOut := base + 0x2b8
+		fsidOut := base + 0x2c0
+		fileIDOut := base + 0x2c8
+		hteamLen := base + 0x2d0
+		hteamBuf := base + 0x1900
+		hasFileOut := base + 0x2d8
+
+		p.write(qPol, str("Quarantine"))
+		p.uid, p.gid = 501, 20
+		p.path = "/usr/bin/demo"
+		p.textOff = 0x4000
+		p.team = ""
+		p.identity = "com.apple.demo"
+		p.signed = true
+		p.platform = true
+		p.platformID = 1
+		p.sdk = 0x1b0200
+		p.entitlements = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.test</key><true/></dict></plist>`
+		p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
+
+		fillFull := func(pid, ver uint64) {
+			p.write(pathLen, le64(256))
+			p.write(teamLen, le64(64))
+			p.write(signLen, le64(64))
+			p.write(entLen, le64(1024))
+			p.write(hpathLen, le64(64))
+			p.write(hteamLen, le64(64))
+			p.write(argAddr, le64(
+				pid, ver, tokOut,
+				pathLen, pathBuf, binOff,
+				teamLen, teamBuf, signLen, signBuf,
+				userUUID, isPlat, entLen, entBuf,
+				hpathLen, hpathBuf, persistID,
+				platOut, sdkOut, csOut,
+				fsidOut, fileIDOut, hteamLen, hteamBuf, hasFileOut,
+			))
+		}
+
+		fillFull(uint64(p.pid), uint64(p.version))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Q182 full attribution = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if got := p.cstr(pathBuf); got != p.path {
+			t.Errorf("path = %q, want %q", got, p.path)
+		}
+		if got := p.u64(binOff); got != 0x4000 {
+			t.Errorf("binOff = %#x, want 0x4000", got)
+		}
+		if got := p.u64(teamLen); got != 0 {
+			t.Errorf("empty teamLen = %d, want 0", got)
+		}
+		if got := p.cstr(signBuf); got != "com.apple.demo" {
+			t.Errorf("signingID = %q, want com.apple.demo", got)
+		}
+		wantGUID := compatUserGUID(501)
+		if got := p.read(userUUID, 16); !bytes.Equal(got, wantGUID[:]) {
+			t.Errorf("userUUID = %x, want %x", got, wantGUID)
+		}
+		if got := p.u64(isPlat); got != 1 {
+			t.Errorf("isPlatform = %d, want 1", got)
+		}
+		gotEntLen := p.u64(entLen)
+		if gotEntLen < 12 || le.Uint32(p.read(entBuf, 4)) != ioSerializeMagic {
+			t.Errorf("entitlements binary len=%d magic=%#x, want OSSerializeBinary", gotEntLen, le.Uint32(p.read(entBuf, 4)))
+		}
+		if got := p.u64(hpathLen); got != 0 {
+			t.Errorf("hpathLen = %d, want 0", got)
+		}
+		if got := p.u64(hteamLen); got != 0 {
+			t.Errorf("hteamLen = %d, want 0", got)
+		}
+		wantPID := derivePersistentIDV0(wantGUID, p.identity, p.team, p.platform, p.path, p.textOff, "")
+		if got := p.read(persistID, 32); !bytes.Equal(got, wantPID[:]) {
+			t.Errorf("persistentID = %x, want %x", got, wantPID)
+		}
+		if got := p.u32(platOut); got != 1 {
+			t.Errorf("platform = %d, want 1", got)
+		}
+		if got := p.u32(sdkOut); got != 0x1b0200 {
+			t.Errorf("sdk = %#x, want 0x1b0200", got)
+		}
+		if got := p.u64(csOut); got == 0 {
+			t.Errorf("csFlags = 0, want nonzero")
+		}
+
+		// Short entitlements buffer -> ERANGE and writes required length to *inoutEntLen.
+		p.write(entLen, le64(8))
+		var shortArgs [25]uint64
+		shortArgs[0], shortArgs[1], shortArgs[12], shortArgs[13] = uint64(p.pid), uint64(p.version), entLen, entBuf
+		p.write(argAddr, le64(shortArgs[:]...))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eRANGE {
+			t.Fatalf("Q182 short ent = carry:%v x0:%d, want ERANGE", carry, x0)
+		}
+		if got := p.u64(entLen); got != gotEntLen {
+			t.Errorf("Q182 short ent required len = %d, want %d", got, gotEntLen)
+		}
+
+		// Short path buffer -> ENAMETOOLONG and leaves *inoutPathLen untouched.
+		p.write(pathLen, le64(4))
+		var shortPath [25]uint64
+		shortPath[0], shortPath[1], shortPath[3], shortPath[4] = uint64(p.pid), uint64(p.version), pathLen, pathBuf
+		p.write(argAddr, le64(shortPath[:]...))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNAMETOOLONG {
+			t.Fatalf("Q182 short path = carry:%v x0:%d, want ENAMETOOLONG", carry, x0)
+		}
+		if got := p.u64(pathLen); got != 4 {
+			t.Errorf("Q182 short path mutated len = %d, want 4", got)
+		}
+
+		// Root querying pid 0 -> ENOMEM; root querying launchd -> full attribution.
+		p.uid = 0
+		fillFull(0, 0)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOMEM {
+			t.Fatalf("Q182 root pid 0 = carry:%v x0:%d, want ENOMEM", carry, x0)
+		}
+		fillFull(launchdPID, uint64(launchdLineage.version))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Fatalf("Q182 root launchd = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if got := p.cstr(pathBuf); got != "/sbin/launchd" {
+			t.Errorf("launchd path = %q, want /sbin/launchd", got)
+		}
+		if got := p.cstr(signBuf); got != "com.apple.xpc.launchd" {
+			t.Errorf("launchd signingID = %q, want com.apple.xpc.launchd", got)
+		}
+		p.uid = 501
+	})
+}
 
 func TestQuarantine180(t *testing.T) {
 	p := newProcess(t)

@@ -195,13 +195,14 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != ePERM {
 			t.Errorf("Quarantine 182 (other user) = carry:%v x0:%d, want EPERM", carry, x0)
 		}
-		// Root querying launchd stops (unmeasured)
+		// Root querying launchd succeeds and returns launchd's audit token
 		p.uid = 0
-		p.survey = true
-		p.missing = nil
 		writeQ182(launchdPID, uint64(launchdLineage.version), outAddr, 0)
-		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("Quarantine 182 (root launchd) = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
+			t.Errorf("Quarantine 182 (root launchd) = carry:%v x0:%d, want 0", carry, x0)
+		}
+		if got := p.read(outAddr, 32); !bytes.Equal(got, auditToken(0, 0, launchdPID, launchdLineage.version)) {
+			t.Errorf("Quarantine 182 (root launchd) token = %x", got)
 		}
 		// Root querying another user's process succeeds
 		writeQ182(uint64(otherUser.pid), uint64(otherUser.version), outAddr, 0)
@@ -216,13 +217,13 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eSRCH {
 			t.Errorf("Quarantine 182 (zombie) = carry:%v x0:%d, want ESRCH", carry, x0)
 		}
-		// Nonzero extra field stops as unimplemented
-		p.missing = nil
-		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0, 0, outAddr)
-		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("Quarantine 182 (nonzero extra) = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		// Attribution output field (w5 = outBinaryOffsetAddr) writes textOff
+		p.textOff = 0x4000
+		p.write(optAddr, le64(999))
+		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0, 0, optAddr)
+		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 || p.u64(optAddr) != 0x4000 {
+			t.Errorf("Quarantine 182 (w5 binaryOffset) = carry:%v x0:%d off=%#x, want 0/0x4000", carry, x0, p.u64(optAddr))
 		}
-		p.survey = false
 		// iOS has no Quarantine MAC policy -> ENOPOLICY (103)
 		p.cache.Platform = dyldcache.IOS
 		writeQ182(uint64(p.pid), uint64(p.version), outAddr, 0)

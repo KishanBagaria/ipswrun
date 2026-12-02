@@ -88,3 +88,15 @@ func platformOf(program []byte) (uint32, error) {
 	}
 	return machoPlatform(f), nil
 }
+
+// machoSDK returns the Mach-O SDK version from LC_BUILD_VERSION or LC_VERSION_MIN_*, matching
+// XNU proc_sdk (bsd/kern/mach_loader.c).
+func machoSDK(f *macho.File) uint32 {
+	if bvs := f.BuildVersions(); len(bvs) > 0 {
+		return uint32(bvs[0].Sdk)
+	}
+	if vm := f.VersionMin(); vm != nil {
+		return uint32(vm.Sdk)
+	}
+	return 0
+}

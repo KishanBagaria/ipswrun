@@ -356,6 +356,7 @@ type Process struct {
 	signedFlags      uint32
 	extraCSFlags     uint32 // sticky flags set via csops CS_OPS_SET_STATUS
 	platformID       uint32 // Mach-O LC_BUILD_VERSION / LC_VERSION_MIN_* platform ID (PROC_PIDPLATFORMINFO)
+	sdk              uint32 // Mach-O LC_BUILD_VERSION / LC_VERSION_MIN_* SDK version (proc_sdk)
 	textOff          uint64 // byte offset of the active Mach-O slice within a fat executable (CS_OPS_PIDOFFSET)
 	team, cdhash     string
 	qtnID            []byte           // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
@@ -1392,6 +1393,7 @@ func (p *Process) load(argv, env []string) error {
 	cdhash := ""
 	image, _, _ := p.loadMachO(exe, "guest", 0)
 	p.platformID = machoPlatform(image)
+	p.sdk = machoSDK(image)
 	if u := image.UUID(); u != nil {
 		p.uuid = u.UUID
 	}
