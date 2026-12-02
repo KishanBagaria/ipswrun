@@ -133,7 +133,7 @@ func (m *Machine) wanted(p *Process) bool {
 			if t == p.current && q == p {
 				continue
 			}
-			if t.state == runnable || t.state == waiting && !t.deadline.IsZero() {
+			if t.canRun() || t.state == waiting && !t.deadline.IsZero() {
 				return true
 			}
 			if w := t.kevent; t.state == waiting && t.kind == waitKevent && w != nil && // in kevent, with a timer among what it waits for

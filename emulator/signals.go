@@ -453,6 +453,7 @@ func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
 		setReg(regPC, pc)
 		setReg(regNZCV, cpsr)
 		t.pc = pc
+		t.answer = nil
 		return true
 	case armExceptionState64, armExceptionState64V2:
 		return len(state) == armExceptionState64Words*4
@@ -894,11 +895,11 @@ func (p *Process) nudge(s pendingSignal) {
 			takers = append(takers, t)
 		}
 	}
-	if containsThread(takers, func(t *thread) bool { return t.state == runnable }) {
+	if containsThread(takers, func(t *thread) bool { return t.canRun() }) {
 		return // taken when that thread next comes back from the kernel
 	}
 	for _, t := range takers {
-		if p.interrupt4(t, s.sig) {
+		if t.suspendCount == 0 && p.interrupt4(t, s.sig) {
 			return
 		}
 	}
@@ -985,7 +986,7 @@ func containsThread(threads []*thread, f func(*thread) bool) bool {
 // block each other the highest number's runs first, as measured.
 func (p *Process) takeSignals() {
 	t := p.current
-	for !p.exited && !p.stopped && t.state == runnable {
+	for !p.exited && !p.stopped && t.canRun() {
 		at := -1
 		for i, s := range p.pending {
 			if s.takes(t) && (at < 0 || s.sig < p.pending[at].sig) {

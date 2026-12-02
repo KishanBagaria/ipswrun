@@ -312,7 +312,7 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 	m.running = m.procs[0]
 	for {
 		p := m.running
-		if t := p.current; t.leaving != nil && t.state == runnable { // its exit has waited long enough
+		if t := p.current; t.leaving != nil && t.canRun() { // its exit has waited long enough
 			p.exitCode, p.exited = *t.leaving, true
 		} else if !p.exited && !p.step() {
 			return nil
@@ -410,12 +410,12 @@ func (m *Machine) next() (*Process, *thread) {
 		}
 		current := slices.Index(p.threads, p.current)
 		for i := range p.threads {
-			if t := p.threads[(current+1+i)%len(p.threads)]; t.state == runnable && (p != m.running || t != p.current) {
+			if t := p.threads[(current+1+i)%len(p.threads)]; t.canRun() && (p != m.running || t != p.current) {
 				return p, t
 			}
 		}
 	}
-	if p := m.running; !p.exited && !p.stopped && !p.inKextRPC && p.current.state == runnable {
+	if p := m.running; !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 		return p, p.current
 	}
 	return nil, nil
@@ -445,7 +445,7 @@ func (m *Machine) schedule() bool {
 			m.deferred = m.deferred[1:]
 			do()
 		}
-		if p := m.running; did && !p.exited && !p.stopped && !p.inKextRPC && p.current.state == runnable {
+		if p := m.running; did && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 			p.switchTo(p.current)
 			return true
 		}
@@ -460,6 +460,9 @@ func (m *Machine) schedule() bool {
 			ended := true
 			for _, t := range p.threads {
 				ended = ended && t.state == dead
+				if t.state != dead && t.suspendCount > 0 {
+					stuck = true
+				}
 				if t.state != waiting {
 					continue
 				}

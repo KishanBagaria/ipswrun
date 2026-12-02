@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,12 +30,13 @@ const (
 	kernInvalidArg     = 4
 	kernFailure        = 5
 	kernMemoryError    = 10
-	kernAlreadyInSet   = 11
-	kernNotInSet       = 12
-	kernInvalidName    = 15
-	kernInvalidRight   = 17
-	kernInvalidValue   = 18
-	kernNotSupported   = 46
+	kernAlreadyInSet     = 11
+	kernNotInSet         = 12
+	kernInvalidName      = 15
+	kernInvalidRight     = 17
+	kernInvalidValue     = 18
+	kernTerminated       = 37
+	kernNotSupported     = 46
 	sendInvalidDest    = 0x10000003
 	sendTooSmall       = 0x10000008
 	rcvTimedOut        = 0x10004003
@@ -568,6 +570,8 @@ func init() {
 		3421: migTaskPolicyGet,
 		3603: migThreadGetState,
 		3604: migThreadSetState,
+		3605: migThreadSuspend,
+		3606: migThreadResume,
 		3612: migThreadInfo,
 		3613: migThreadSetExceptionPorts,
 		3614: migThreadGetExceptionPorts,
@@ -1008,6 +1012,37 @@ func migThreadSetState(p *Process, body []byte) migReply {
 	if !p.setThreadState(p.targetThread(), flavor, body[40:40+uint64(count)*4]) {
 		return migCode(kernInvalidArg)
 	}
+	return migCode(0)
+}
+
+// migThreadSuspend is thread_suspend (Mach routine 3605), matching XNU osfmk/kern/thread_act.c
+// and native macOS 27.2.1 measurements: increments the thread's user_stop_count so it cannot be
+// scheduled until balanced by thread_resume (including self-suspend).
+func migThreadSuspend(p *Process, _ []byte) migReply {
+	t := p.targetThread()
+	if t == nil || t.state == dead {
+		return migCode(kernTerminated)
+	}
+	if t.suspendCount >= math.MaxInt32 {
+		return migCode(kernResourceShortage)
+	}
+	t.suspendCount++
+	p.note("  thread_suspend thread %d -> count %d", t.id, t.suspendCount)
+	return migCode(0)
+}
+
+// migThreadResume is thread_resume (Mach routine 3606), matching XNU osfmk/kern/thread_act.c
+// and native macOS 27.2.1 measurements: decrements user_stop_count, returning KERN_FAILURE when 0.
+func migThreadResume(p *Process, _ []byte) migReply {
+	t := p.targetThread()
+	if t == nil || t.state == dead {
+		return migCode(kernTerminated)
+	}
+	if t.suspendCount == 0 {
+		return migCode(kernFailure)
+	}
+	t.suspendCount--
+	p.note("  thread_resume thread %d -> count %d", t.id, t.suspendCount)
 	return migCode(0)
 }
 

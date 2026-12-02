@@ -444,6 +444,8 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	}
 	state, flags := uint32(running), uint32(0)
 	switch {
+	case t.suspendCount > 0: // as measured on macOS 27.2.1 (suspended running, waiting, or self-suspended)
+		state, flags = waitingState, swapped
 	case t.state == waiting && t.kind == waitCond: // as measured of one that waits for a condition
 		state, flags = waitingState, swapped
 	case t != p.current && t.state != runnable:
@@ -453,7 +455,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	micros := func(d time.Duration) uint64 { return uint64(d / time.Microsecond * time.Microsecond) } // the kernel has them in millionths
 	switch {
 	case kind == basic && room >= basicWords:
-		return counted(slices.Concat(timeValue(t.user), timeValue(t.system), le32(0, timeshare, state, flags, 0, 0)))
+		return counted(slices.Concat(timeValue(t.user), timeValue(t.system), le32(0, timeshare, state, flags, t.suspendCount, 0)))
 	case kind == extended && room >= extendedWords:
 		return counted(slices.Concat(le64(micros(t.user), micros(t.system)), le32(0, timeshare, state, flags, 0, priority, priority, highest), fixed(t.name, 64)))
 	case kind == basic, kind == extended:

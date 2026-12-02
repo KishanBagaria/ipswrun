@@ -555,3 +555,177 @@ func TestKqueueFDReuseAndSchedulerWantedContended(t *testing.T) {
 		}
 	})
 }
+
+func TestThreadSuspendAndResume(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		main := p.current
+		worker := p.newThread()
+		p.launch(worker, codeAddr+0x100, dataAddr+0x900)
+		p.m.running = p
+
+		req := make([]byte, 24)
+		codeOf := func(r migReply) uint32 { return le.Uint32(r.body[8:12]) }
+		threadKP := func(th *thread) kernelPort { return kernelPort{kind: kindThread, of: p, thread: th} }
+
+		// Wrong port kind (task port) returns KERN_INVALID_ARGUMENT (measured on macOS 27.2.1).
+		taskKP := kernelPort{kind: kindTask, of: p}
+		if r, ok := taskKP.request(p, 3605, req); !ok || codeOf(r) != kernInvalidArg {
+			t.Fatalf("thread_suspend(task) = ok:%v code:%d, want KERN_INVALID_ARGUMENT", ok, codeOf(r))
+		}
+		if r, ok := taskKP.request(p, 3606, req); !ok || codeOf(r) != kernInvalidArg {
+			t.Fatalf("thread_resume(task) = ok:%v code:%d, want KERN_INVALID_ARGUMENT", ok, codeOf(r))
+		}
+
+		// thread_resume when suspend_count == 0 returns KERN_FAILURE (5).
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != kernFailure {
+			t.Fatalf("thread_resume(cnt=0) = ok:%v code:%d, want KERN_FAILURE", ok, codeOf(r))
+		}
+
+		// Nested suspend (x2): worker becomes unschedulable, contended() ignores it, thread_info reports count.
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_suspend #1 = ok:%v code:%d", ok, codeOf(r))
+		}
+		if worker.canRun() || worker.suspendCount != 1 {
+			t.Fatalf("after suspend #1: canRun=%v suspendCount=%d", worker.canRun(), worker.suspendCount)
+		}
+		if _, next := p.m.next(); next != main {
+			t.Errorf("m.next() with worker suspended = thread %v, want main", next)
+		}
+		if p.contended() {
+			t.Errorf("contended() = true when only other thread is suspended")
+		}
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_suspend #2 = ok:%v code:%d", ok, codeOf(r))
+		}
+
+		// THREAD_BASIC_INFO (flavor 3) reports run_state=3 (WAITING), flags=1 (SWAPPED), suspend_count=2.
+		basicReq := append(make([]byte, 32), le32(3, 10)...)
+		if r, ok := threadKP(worker).request(p, 3612, basicReq); !ok || r.none || codeOf(r) != 0 {
+			t.Fatalf("thread_info(BASIC) on suspended thread failed: ok=%v none=%v body=%x", ok, r.none, r.body)
+		} else {
+			// body layout: NDR(8) + retcode(4) + count(4) + user(8) + sys(8) + cpu(4) + policy(4) + run_state(4) + flags(4) + suspend_count(4) + sleep(4)
+			runState := le.Uint32(r.body[40:44])
+			flags := le.Uint32(r.body[44:48])
+			suspCnt := le.Uint32(r.body[48:52])
+			if runState != 3 || flags != 1 || suspCnt != 2 {
+				t.Errorf("THREAD_BASIC_INFO suspended x2: run_state=%d flags=%d suspend_count=%d, want 3/1/2", runState, flags, suspCnt)
+			}
+		}
+		// THREAD_EXTENDED_INFO (flavor 5) also succeeds with run_state=3, flags=1.
+		extReq := append(make([]byte, 32), le32(5, 28)...)
+		if r, ok := threadKP(worker).request(p, 3612, extReq); !ok || r.none || codeOf(r) != 0 {
+			t.Fatalf("thread_info(EXTENDED) on suspended thread failed: ok=%v none=%v", ok, r.none)
+		} else {
+			runState := le.Uint32(r.body[40:44])
+			flags := le.Uint32(r.body[44:48])
+			if runState != 3 || flags != 1 {
+				t.Errorf("THREAD_EXTENDED_INFO suspended x2: run_state=%d flags=%d, want 3/1", runState, flags)
+			}
+		}
+
+		// task_threads still lists both main and suspended worker.
+		if r, ok := taskKP.request(p, 3402, req); !ok || len(r.memory) != 1 || len(r.memory[0].data) != 8 {
+			t.Fatalf("task_threads with suspended worker: ok=%v mem=%+v", ok, r.memory)
+		}
+
+		// thread_get_state / thread_set_state work cleanly while worker is suspended.
+		if r, ok := threadKP(worker).request(p, 3603, append(make([]byte, 32), le32(armThreadState64, armThreadState64Words)...)); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_get_state(suspended) failed: ok=%v code=%d", ok, codeOf(r))
+		} else {
+			state := append([]byte(nil), r.body[16:16+armThreadState64Words*4]...)
+			if gotPC := le.Uint64(state[256:264]); gotPC != codeAddr+0x100 {
+				t.Errorf("suspended worker pc=%#x, want %#x", gotPC, codeAddr+0x100)
+			}
+			le.PutUint64(state[0:8], 0xCAFEBABE)
+			le.PutUint64(state[256:264], codeAddr+0x104)
+			setReq := append(append(make([]byte, 32), le32(armThreadState64, armThreadState64Words)...), state...)
+			if rSet, ok := threadKP(worker).request(p, 3604, setReq); !ok || codeOf(rSet) != 0 {
+				t.Fatalf("thread_set_state(suspended) failed: ok=%v code=%d", ok, codeOf(rSet))
+			}
+			if worker.pc != codeAddr+0x104 || p.uc.contextReg(worker.ctx, regX0) != 0xCAFEBABE {
+				t.Errorf("after thread_set_state: pc=%#x x0=%#x", worker.pc, p.uc.contextReg(worker.ctx, regX0))
+			}
+		}
+
+		// Resume #1 (2 -> 1): worker stays suspended.
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_resume #1 = ok:%v code:%d", ok, codeOf(r))
+		}
+		if worker.canRun() || worker.suspendCount != 1 {
+			t.Fatalf("after resume #1: canRun=%v suspendCount=%d", worker.canRun(), worker.suspendCount)
+		}
+		if _, next := p.m.next(); next != main {
+			t.Errorf("m.next() at suspendCount=1 = thread %v, want main", next)
+		}
+
+		// Resume #2 (1 -> 0): worker becomes runnable again.
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_resume #2 = ok:%v code:%d", ok, codeOf(r))
+		}
+		if !worker.canRun() || worker.suspendCount != 0 {
+			t.Fatalf("after resume #2: canRun=%v suspendCount=%d", worker.canRun(), worker.suspendCount)
+		}
+		if _, next := p.m.next(); next != worker {
+			t.Errorf("m.next() after resume #2 = thread %v, want worker", next)
+		}
+		// Resume #3 (0): KERN_FAILURE.
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != kernFailure {
+			t.Fatalf("thread_resume #3 = ok:%v code:%d, want KERN_FAILURE", ok, codeOf(r))
+		}
+
+		// Suspending a waiting thread: waking it keeps it suspended until resumed.
+		p.switchTo(worker)
+		p.wait(waitCond, dataAddr+0x400, time.Time{}, result{})
+		p.switchTo(main)
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_suspend(waiting) = ok:%v code:%d", ok, codeOf(r))
+		}
+		worker.wake()
+		if worker.state != runnable || worker.canRun() {
+			t.Fatalf("woken suspended worker: state=%d canRun=%v, want runnable/false", worker.state, worker.canRun())
+		}
+		if _, next := p.m.next(); next != main {
+			t.Errorf("m.next() picked woken-but-suspended worker")
+		}
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_resume(woken worker) = ok:%v code:%d", ok, codeOf(r))
+		}
+		if !worker.canRun() {
+			t.Fatalf("woken worker still cannot run after resume")
+		}
+
+		// Self-suspend: marks current thread unschedulable (reschedule()=true) until resumed by peer.
+		p.switchTo(worker)
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("self thread_suspend = ok:%v code:%d", ok, codeOf(r))
+		}
+		if !p.reschedule() || worker.canRun() {
+			t.Fatalf("self-suspend: reschedule=%v canRun=%v, want true/false", p.reschedule(), worker.canRun())
+		}
+		if _, next := p.m.next(); next != main {
+			t.Fatalf("m.next() after self-suspend = thread %v, want main", next)
+		}
+		p.switchTo(main)
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("resume self-suspended worker = ok:%v code:%d", ok, codeOf(r))
+		}
+		if !worker.canRun() {
+			t.Fatalf("self-suspended worker did not become runnable on resume")
+		}
+
+		// Overflow guard and dead thread handling.
+		worker.suspendCount = math.MaxInt32
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != kernResourceShortage {
+			t.Errorf("thread_suspend at INT_MAX = ok:%v code:%d, want KERN_RESOURCE_SHORTAGE", ok, codeOf(r))
+		}
+		worker.suspendCount = 0
+		p.end(worker)
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != kernTerminated {
+			t.Errorf("thread_suspend(dead) = ok:%v code:%d, want KERN_TERMINATED", ok, codeOf(r))
+		}
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != kernTerminated {
+			t.Errorf("thread_resume(dead) = ok:%v code:%d, want KERN_TERMINATED", ok, codeOf(r))
+		}
+	})
+}

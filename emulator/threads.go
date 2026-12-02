@@ -79,6 +79,7 @@ type thread struct {
 	tsd          uint64
 	amx          *amxState // non-nil while AMX is enabled on this thread (AMX_SET .. AMX_CLR)
 	state        threadState
+	suspendCount uint32 // Mach user_stop_count (thread_suspend / thread_resume)
 
 	kind      waitKind
 	key       uint64    // the address or port waited on
@@ -224,7 +225,8 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 	return first
 }
 
-func (t *thread) wake() { t.state = runnable }
+func (t *thread) wake()        { t.state = runnable }
+func (t *thread) canRun() bool { return t.state == runnable && t.suspendCount == 0 }
 
 // wakeOne wakes the thread that has waited longest on key, if any has.
 func (p *Process) wakeOne(kind waitKind, key uint64) bool {
@@ -238,7 +240,7 @@ func (p *Process) wakeOne(kind waitKind, key uint64) bool {
 // deliver puts the running thread's answer, if it has one, where its call's result goes.
 func (p *Process) deliver() {
 	t := p.current
-	if t.state != runnable {
+	if !t.canRun() {
 		return
 	}
 	if addr := t.ulockAddr; addr != 0 {
@@ -254,9 +256,9 @@ func (p *Process) deliver() {
 	}
 }
 
-// reschedule reports whether the running thread has to give up the engine: it waits, is parked or
-// has ended, or it offered its turn.
-func (p *Process) reschedule() bool { return p.current.state != runnable || p.yield }
+// reschedule reports whether the running thread has to give up the engine: it waits, is suspended,
+// is parked or has ended, or it offered its turn.
+func (p *Process) reschedule() bool { return !p.current.canRun() || p.yield }
 
 // charge counts what the process has used since it was last counted as the running thread's:
 // one thread has the CPU at a time, so what the process used in between is that thread's.
@@ -313,6 +315,9 @@ func (p *Process) threadList() string {
 			if !t.deadline.IsZero() {
 				what += fmt.Sprintf(", for at most %.1fs more", t.deadline.Sub(p.m.clock.now()).Seconds())
 			}
+		}
+		if t.suspendCount > 0 {
+			what += fmt.Sprintf(" (suspended x%d)", t.suspendCount)
 		}
 		pc, lr := t.pc, uint64(0)
 		if t == p.current {
@@ -430,6 +435,7 @@ func (t *thread) releaseExcPorts() {
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	t.suspendCount = 0
 	t.ulockAddr = 0
 	t.exc, t.excFallback = nil, nil
 	t.releaseExcPorts()
@@ -459,7 +465,7 @@ func sysYield(p *Process, a []uint64) int64 {
 // contended reports whether anything but the running thread could use a turn.
 func (p *Process) contended() bool {
 	for _, t := range p.threads {
-		if t != p.current && (t.state == runnable || t.state == waiting && !t.deadline.IsZero()) {
+		if t != p.current && (t.canRun() || t.state == waiting && !t.deadline.IsZero()) {
 			return true
 		}
 	}
@@ -475,7 +481,7 @@ func (p *Process) contended() bool {
 	}
 	// Another process may be able to run, and this one may be waiting for what it does.
 	for _, other := range p.m.procs {
-		if other != p && !other.exited && slices.ContainsFunc(other.threads, func(t *thread) bool { return t.state == runnable }) {
+		if other != p && !other.exited && slices.ContainsFunc(other.threads, func(t *thread) bool { return t.canRun() }) {
 			return true
 		}
 	}
@@ -955,7 +961,7 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 	}
 	var t *thread
 	for _, candidate := range p.threads {
-		if candidate.state == parked {
+		if candidate.state == parked && candidate.suspendCount == 0 {
 			t, flags = candidate, flags|wqReuse
 			break
 		}
