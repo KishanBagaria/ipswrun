@@ -2999,6 +2999,9 @@ func (k *kextHost) resolveStrippedFairPlay(cryptoFile, fpFile *macho.File) error
 		var bls []uint64
 		for j := uint64(1); j <= 30 && len(bls) < 2; j++ {
 			cur := pc + j*4
+			if cur+4 > fTextEnd {
+				break
+			}
 			if w := k.u32(cur); w>>26 == 0x25 {
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
@@ -3017,6 +3020,9 @@ func (k *kextHost) resolveStrippedFairPlay(cryptoFile, fpFile *macho.File) error
 		if strings.Contains(str, "[com_apple_driver_FairPlayIOKit::generateSeed] IOService::serviceMatching returned NULL") && len(pcs) > 0 {
 			for j := uint64(1); j <= 10; j++ {
 				cur := pcs[0] + j*4
+				if cur+4 > fTextEnd {
+					break
+				}
 				if w := k.u32(cur); w>>26 == 0x25 {
 					imm := int32(w&0x03ffffff) << 6 >> 6
 					dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
@@ -3072,7 +3078,7 @@ func (k *kextHost) resolveStrippedFairPlay(cryptoFile, fpFile *macho.File) error
 	slices.Sort(sortedFPTargets)
 	if rpcBody != 0 {
 		for _, dst := range sortedFPTargets {
-			for j := uint64(0); j < 8; j++ {
+			for j := uint64(0); j < 8 && dst+j*4+4 <= s.kTextEnd; j++ {
 				w := k.u32(dst + j*4)
 				if w>>26 == 0x05 {
 					imm := int32(w&0x03ffffff) << 6 >> 6
@@ -3091,7 +3097,7 @@ func (k *kextHost) resolveStrippedFairPlay(cryptoFile, fpFile *macho.File) error
 	if rpcProper := k.symByName["_mach_msg_rpc_from_kernel_proper"]; rpcProper != 0 {
 		// _mach_msg_destroy_from_kernel_proper sits immediately after _mach_msg_rpc_from_kernel_proper in ipc_kmsg.c.
 		for _, dst := range sortedFPTargets {
-			if dst > rpcProper && dst-rpcProper <= 0x200 {
+			if dst > rpcProper && dst-rpcProper <= 0x200 && dst+8 <= s.kTextEnd {
 				// mach_msg_destroy_from_kernel_proper has PACIBSP prologue (unlike tiny mig_* stubs).
 				if k.u32(dst) == 0xD503237F || (k.u32(dst) == 0xD503245F && k.u32(dst+4) == 0xD503237F) {
 					k.registerSymbol("_mach_msg_destroy_from_kernel_proper", dst)
@@ -3431,6 +3437,7 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 	mapped := func(addr uint64) bool {
 		return k.mapped[addr/pageSize] != 0 && k.mapped[(addr+3)/pageSize] != 0
 	}
+	var hostPrivCandidates []uint64
 
 	for _, dst := range targets {
 		if !mapped(dst) {
@@ -3487,14 +3494,23 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 				continue
 			}
 		}
-		// _IORWLockFree: 3-insn wrapper `adrp Xr, gIOKitLockGroup; ldr x1, [Xr, #off]; b _lck_rw_free`
+		// _IOLockFree / _IORWLockFree: 3-insn wrapper `adrp Xr, gIOKitLockGroup; ldr x1, [Xr, #off]; b _lck_*_free`.
+		// Both wrappers share the same shape, so avoid overwriting earlier matches: assign _IOLockFree,
+		// then _IORWLockFree, and patch any additional matches directly as kpiLockFree.
 		if k.traps[dst] == nil && w0&0x9F000000 == 0x90000000 && w1&0xFFC0001F == 0xF9400001 && ((w1>>5)&0x1F) == (w0&0x1F) && w2>>26 == 0x05 {
-			k.registerSymbol("_IORWLockFree", dst)
+			switch {
+			case k.symByName["_IOLockFree"] == 0:
+				k.registerSymbol("_IOLockFree", dst)
+			case k.symByName["_IORWLockFree"] == 0:
+				k.registerSymbol("_IORWLockFree", dst)
+			default:
+				k.patchAddr(dst, "_IOLockFree_fp", kpiLockFree)
+			}
 			continue
 		}
-		// _host_priv_self: tiny `adrp x0, realhost; add x0, x0, #off; ret`
+		// _host_priv_self: tiny `adrp x0, realhost; add x0, x0, #off; ret` (require uniqueness below).
 		if k.traps[dst] == nil && w0&0x9F00001F == 0x90000000 && w1&0xFFC003FF == 0x91000000 && w2 == 0xD65F03C0 {
-			k.registerSymbol("_host_priv_self", dst)
+			hostPrivCandidates = append(hostPrivCandidates, dst)
 			continue
 		}
 		// _read_random: XNU osfmk/prng/prng_random.c chunks into READ_RANDOM_MAX_SIZE (0x100)
@@ -3519,6 +3535,9 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 			}
 		}
 	}
+	if len(hostPrivCandidates) == 1 && k.symByName["_host_priv_self"] == 0 {
+		k.registerSymbol("_host_priv_self", hostPrivCandidates[0])
+	}
 	// Resolve IOBufferMemoryDescriptor::withBytes from gotTargets referencing IOBufferMemoryDescriptor::gMetaClass.
 	if bmdMeta, ok := k.metaAlloc["IOBufferMemoryDescriptor"]; ok && bmdMeta.metaAddr != 0 {
 		for _, dst := range targets {
@@ -3541,8 +3560,8 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 					regs[rd] = a
 					if a == bmdMeta.metaAddr {
 						// Distinguish withBytes(bytes, len, dir, contig) from inTaskWithOptions(task, opts, cap, align)
-						// and withCapacity(cap, dir, contig): withBytes checks bytes==0 or calls memcpy/bcopy (not _kernel_task).
-						// Check if it takes 4 args (saves x0, x1, x2, x3) and calls withCapacity or bcopy/memcpy.
+						// and withCapacity(cap, dir, contig): withBytes takes 4 args (saves x0..x3) and does not
+						// load _page_size (unlike inTaskWithOptions).
 						savesX0, savesX1, savesX2, savesX3 := false, false, false, false
 						for j := uint64(0); j < i; j++ {
 							jw := k.u32(dst + j*4)
@@ -3559,14 +3578,30 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 								}
 							}
 						}
-						// inTaskWithOptions loads _page_size (in x4); withBytes does not!
+						// Scan the function from the start with a fresh register file so ADRP+LDR
+						// pairs at any offset (before or after gMetaClass) are decoded accurately.
 						loadsPageSize := false
 						if pageSz := k.symByName["_page_size"]; pageSz != 0 {
-							for j := uint64(0); j < 32; j++ {
-								jw := k.u32(dst + j*4)
-								if jw&0xFFC00000 == 0xF9400000 {
+							var r2 [32]uint64
+							for j := uint64(0); j < 32 && mapped(dst+j*4); j++ {
+								p2 := dst + j*4
+								jw := k.u32(p2)
+								if jw == 0xD65F03C0 || jw == 0xD65F0FFF {
+									break
+								}
+								d2 := jw & 0x1F
+								switch {
+								case jw&0x9F000000 == 0x90000000: // ADRP
+									il := uint64((jw >> 29) & 3)
+									ih := uint64((jw >> 5) & 0x7FFFF)
+									im := int64((ih<<2)|il) << 43 >> 43
+									r2[d2] = (p2 &^ 0xFFF) + uint64(im<<12)
+								case jw&0xFFC00000 == 0x91000000: // ADD imm12
 									rn2 := (jw >> 5) & 0x1F
-									if regs[rn2]+uint64((jw>>10)&0xFFF)*8 == pageSz {
+									r2[d2] = r2[rn2] + uint64((jw>>10)&0xFFF)
+								case jw&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm12*8]
+									rn2 := (jw >> 5) & 0x1F
+									if r2[rn2]+uint64((jw>>10)&0xFFF)*8 == pageSz {
 										loadsPageSize = true
 									}
 								}

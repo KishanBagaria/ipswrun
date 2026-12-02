@@ -1341,8 +1341,13 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		fnDeadline    = textPage + 0x100
 		fnReadRandom  = textPage + 0x140
 		fnHostPriv    = textPage + 0x180
-		fnRWLockFree  = textPage + 0x1c0
+		fnLockFree    = textPage + 0x1c0
+		fnRWLockFree  = textPage + 0x1e0
 		fnOSBool      = textPage + 0x200
+		fnInTaskOpts  = textPage + 0x240 // loads _page_size after gMetaClass -> must NOT match withBytes
+		fnWithBytes   = textPage + 0x280 // saves x0..x3, no _page_size load -> must match withBytes
+		bmdMetaAddr   = textPage + 0x800
+		pageSizeAddr  = textPage + 0x808
 	)
 
 	// _vm_map_copyout (with BTI C prefix)
@@ -1397,11 +1402,16 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0x91004000, // add x0, x0, #0x10
 		0xD65F03C0, // ret
 	))
-	// _IORWLockFree: adrp x8, ...; ldr x1, [x8, #off]; b ...
-	k.write(fnRWLockFree, le32(
+	// _IOLockFree and _IORWLockFree share the same 3-insn shape; both must be kept without overwrite.
+	k.write(fnLockFree, le32(
 		0x90000008, // adrp x8, #0
 		0xF9400501, // ldr x1, [x8, #8]
 		0x14000008, // b +0x20
+	))
+	k.write(fnRWLockFree, le32(
+		0x90000008, // adrp x8, #0
+		0xF9400501, // ldr x1, [x8, #8]
+		0x1400000C, // b +0x30
 	))
 	// OSBoolean::withBoolean(bool) with BTI C prefix
 	k.write(fnOSBool, le32(
@@ -1415,6 +1425,33 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0xF9400100, // ldr x0, [x8]
 		0xD65F03C0, // ret
 	))
+	// IOBufferMemoryDescriptor::inTaskWithOptions: saves x0..x3, refs bmdMetaAddr, then loads _page_size via fresh ADRP+LDR.
+	k.write(fnInTaskOpts, le32(
+		0xAA0003F3, // mov x19, x0
+		0xAA0103F4, // mov x20, x1
+		0xAA0203F5, // mov x21, x2
+		0xAA0303F6, // mov x22, x3
+		0x90000000, // adrp x0, textPage
+		0x91200000, // add x0, x0, #0x800 (bmdMetaAddr)
+		0x90000009, // adrp x9, textPage
+		0xF9440524, // ldr x4, [x9, #0x808] (pageSizeAddr)
+		0xD65F03C0, // ret
+	))
+	// IOBufferMemoryDescriptor::withBytes: saves x0..x3, refs bmdMetaAddr, does NOT load _page_size.
+	k.write(fnWithBytes, le32(
+		0xAA0003F3, // mov x19, x0
+		0xAA0103F4, // mov x20, x1
+		0xAA0203F5, // mov x21, x2
+		0xAA0303F6, // mov x22, x3
+		0x90000000, // adrp x0, textPage
+		0x91200000, // add x0, x0, #0x800 (bmdMetaAddr)
+		0xD65F03C0, // ret
+	))
+
+	k.metaAlloc = map[string]kextMetaAlloc{
+		"IOBufferMemoryDescriptor": {metaAddr: bmdMetaAddr},
+	}
+	k.registerSymbol("_page_size", pageSizeAddr)
 
 	idx := &strippedIdx{
 		k:          k,
@@ -1429,19 +1466,24 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		fnDeadline:    true,
 		fnReadRandom:  true,
 		fnHostPriv:    true,
+		fnLockFree:    true,
 		fnRWLockFree:  true,
+		fnInTaskOpts:  true,
+		fnWithBytes:   true,
 	})
 	idx.resolveOSStringAndDictHelpers()
 
 	want := map[string]uint64{
-		"_vm_map_copyout":               fnCopyout,
-		"_vm_map_copyin":                fnCopyin,
-		"_microuptime":                  fnMicroUptime,
-		"_clock_interval_to_deadline":   fnDeadline,
-		"_read_random":                  fnReadRandom,
-		"_host_priv_self":               fnHostPriv,
-		"_IORWLockFree":                 fnRWLockFree,
-		"__ZN9OSBoolean11withBooleanEb": fnOSBool,
+		"_vm_map_copyout":                                  fnCopyout,
+		"_vm_map_copyin":                                   fnCopyin,
+		"_microuptime":                                     fnMicroUptime,
+		"_clock_interval_to_deadline":                      fnDeadline,
+		"_read_random":                                     fnReadRandom,
+		"_host_priv_self":                                  fnHostPriv,
+		"_IOLockFree":                                      fnLockFree,
+		"_IORWLockFree":                                    fnRWLockFree,
+		"__ZN9OSBoolean11withBooleanEb":                    fnOSBool,
+		"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb":  fnWithBytes,
 	}
 	for sym, addr := range want {
 		if got := k.symByName[sym]; got != addr {
