@@ -262,3 +262,45 @@ func TestNativeRoutineAfterExpiredDeadline(t *testing.T) {
 		t.Fatal("interrupt hook did not run")
 	}
 }
+
+func TestNativeCounterEL0Access(t *testing.T) {
+	p := newNativeProcess(t)
+	// Read CNTVCT_EL0 (x0) and CNTFRQ_EL0 (x1), then sleep and read CNTVCT_EL0 into x8.
+	const (
+		mrsX0CNTVCT  = 0xD53BE040
+		mrsX1CNTFRQ  = 0xD53BE001
+		mrsX8CNTVCT  = 0xD53BE048
+		mrsX3CNTVCTL = 0xD53BE323
+		isb          = 0xD5033FDF
+	)
+	code := le32(mrsX0CNTVCT, mrsX1CNTFRQ)
+	p.write(codeAddr, code)
+	if err := p.uc.start(codeAddr, codeAddr+uint64(len(code)), 1_000_000); err != nil {
+		t.Fatalf("counter reads failed: %v (fault=%q)", err, p.fault)
+	}
+	t0 := p.x(0)
+	freq := p.x(1)
+	if freq == 0 {
+		t.Errorf("CNTFRQ_EL0 = 0, want non-zero frequency")
+	}
+
+	// Sleep briefly and read CNTVCT_EL0 into x8 (the exact instruction JSC executes).
+	time.Sleep(2 * time.Millisecond)
+	code2 := le32(isb, mrsX8CNTVCT)
+	p.write(codeAddr, code2)
+	if err := p.uc.start(codeAddr, codeAddr+uint64(len(code2)), 1_000_000); err != nil {
+		t.Fatalf("second CNTVCT_EL0 read failed: %v (fault=%q)", err, p.fault)
+	}
+	t1 := p.x(8)
+	if t1 <= t0 {
+		t.Errorf("CNTVCT_EL0 did not advance monotonically: t0=%d t1=%d", t0, t1)
+	}
+
+	// EL0 access to CNTV_CTL_EL0 must remain trapped (EL0VTEN=0, matching native macOS).
+	p.write(codeAddr, le32(mrsX3CNTVCTL))
+	p.fault, p.guestFault = "", nil
+	_ = p.uc.start(codeAddr, codeAddr+4, 1_000_000)
+	if p.fault == "" {
+		t.Errorf("MRS CNTV_CTL_EL0 unexpectedly succeeded at EL0")
+	}
+}

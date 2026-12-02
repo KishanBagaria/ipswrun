@@ -41,6 +41,7 @@ var hvSysMap = [...]uint32{
 	vmSysSCTLR:       0xc080,
 	vmSysCPACR:       0xc082,
 	vmSysIDAA64MMFR0: 0xc038,
+	vmSysCNTKCTL:     0xc708,
 }
 
 // hvExit is hv_vcpu_exit_t.

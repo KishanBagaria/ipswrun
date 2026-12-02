@@ -91,6 +91,7 @@ const (
 	vmSysSCTLR
 	vmSysCPACR
 	vmSysIDAA64MMFR0
+	vmSysCNTKCTL
 )
 
 type vmExitKind uint8
@@ -295,6 +296,9 @@ func vmInitOnThread() error {
 	// M|C|I|DZE|UCT|UCI|EOS|EIS|SPAN (unaligned OK, WXN=0, pointer-auth keys off).
 	be.setSys(vmSysSCTLR, 0xC50838|1|1<<2|1<<12|1<<14|1<<15|1<<26)
 	be.setSys(vmSysCPACR, 3<<20)
+	// EL0VCTEN (matching XNU CNTKCTL_EL1_PL0VCTEN): allow EL0 reads of CNTVCT_EL0 and CNTFRQ_EL0.
+	// Leave EL0PCTEN=0 (Hypervisor.framework traps CNTPCT_EL0 at EL2) and EL0VTEN/EL0PTEN=0.
+	be.setSys(vmSysCNTKCTL, 1<<1)
 	return nil
 }
 

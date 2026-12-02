@@ -326,6 +326,7 @@ static uint64_t sys_reg_id(ipswrun_kvm_sysreg reg) {
     case IPSWRUN_KVM_SYS_SCTLR_EL1:        return ARM64_SYS_REG(3, 0, 1, 0, 0);
     case IPSWRUN_KVM_SYS_CPACR_EL1:        return ARM64_SYS_REG(3, 0, 1, 0, 2);
     case IPSWRUN_KVM_SYS_ID_AA64MMFR0_EL1: return ARM64_SYS_REG(3, 0, 0, 7, 0);
+    case IPSWRUN_KVM_SYS_CNTKCTL_EL1:      return ARM64_SYS_REG(3, 0, 14, 1, 0);
     default: return 0;
     }
 }
