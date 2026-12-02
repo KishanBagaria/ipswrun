@@ -512,3 +512,67 @@ func TestLaunchdRoutine401PlistTypesAndPasswdFallback(t *testing.T) {
 		t.Errorf("loadPasswd _distnote = %+v, want {241 241}", got)
 	}
 }
+
+// TestLaunchdRoutine400SetEvent holds xpc_set_event (routine 400) to what was measured on macOS
+// 27.2.1: refused (113) of a process launchd did not start; of a job, kept with a token of 0
+// where nothing publishes the stream, read back by xpc_copy_event (401), and taken away by an
+// event of none.
+func TestLaunchdRoutine400SetEvent(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		call := func(routine uint64, req *xpcDictionary) (*xpcDictionary, bool) {
+			replyPort := p.newReceive()
+			payload, _ := xpcEncode(req)
+			msg := message{bits: makeSendOnce << 8, remote: bootstrapPort, local: replyPort.name, id: 0x40000000 | uint32(routine)}
+			if !p.m.launchd(p, msg, append(header(0, 0, bootstrapPort, 0), payload...)) {
+				return nil, false
+			}
+			answer := replyPort.queue[0]
+			ports, body, _ := xpcBody(le.Uint32(answer.data), answer.data)
+			out, err := xpcDecode(body, ports)
+			if err != nil {
+				t.Fatalf("xpcDecode reply: %v", err)
+			}
+			return out, true
+		}
+		set := func(stream, name string, event *xpcDictionary) (*xpcDictionary, bool) {
+			req := (&xpcDictionary{}).set("stream", stream).set("name", name).set("flags", uint64(0))
+			if event != nil {
+				req.set("descriptor", event)
+			}
+			return call(routineEventSet, req)
+		}
+		copyEvent := func(stream, name string) (*xpcDictionary, bool) {
+			return call(routineEventCopy, (&xpcDictionary{}).set("stream", stream).set("name", name))
+		}
+		event := (&xpcDictionary{}).set("_SequenceNumber", uint64(1)).set("PostInstall", true)
+
+		if rep, ok := set("com.apple.xpc.activity", "com.example.postinstall", event); !ok || rep.uint("error") != 113 {
+			t.Errorf("400 by a process launchd did not start = %v (ok=%v), want error 113", rep, ok)
+		}
+
+		p.demanded, p.plist = true, &Job{Label: "com.example.job"}
+		rep, ok := set("com.apple.xpc.activity", "com.example.postinstall", event)
+		if token, has := rep.values["token"].(uint64); !ok || !has || token != 0 || rep.uint("error") != 0 {
+			t.Fatalf("400 by a job = %v (ok=%v), want token 0", rep, ok)
+		}
+		rep, ok = copyEvent("com.apple.xpc.activity", "com.example.postinstall")
+		got, isDictionary := rep.values["event"].(*xpcDictionary)
+		if !ok || !isDictionary || got.uint("_SequenceNumber") != 1 || !got.bool("PostInstall") {
+			t.Errorf("401 after 400 = %v (ok=%v), want the event set", rep, ok)
+		}
+		if rep, ok := set("com.apple.xpc.activity", "com.example.postinstall", nil); !ok || rep.uint("error") != 0 {
+			t.Errorf("400 of none = %v (ok=%v), want token 0", rep, ok)
+		}
+		if rep, ok := copyEvent("com.apple.xpc.activity", "com.example.postinstall"); !ok || rep.uint("error") != noSuchService {
+			t.Errorf("401 after the event was taken away = %v (ok=%v), want error %d", rep, ok, noSuchService)
+		}
+
+		p.survey = true
+		withFlags := (&xpcDictionary{}).set("stream", "s").set("name", "n").set("flags", uint64(1)).set("descriptor", event)
+		if _, ok := call(routineEventSet, withFlags); ok || len(p.missing) == 0 {
+			t.Errorf("400 with flags: ok=%v missing=%d, want false + unimplemented", ok, len(p.missing))
+		}
+		p.survey = false
+	})
+}

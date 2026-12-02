@@ -1,0 +1,28 @@
+pid - ppid 1
+set com.apple.notifyd.matching/com.example.ipswrun.probe with an event: 0, reply <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"token" => <uint64>: (a nonzero token)
+}
+  then xpc_copy_event: <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"Notification" => <string> { string cache = 0x0, length = 25, contents = "com.example.ipswrun.probe" }
+}
+set com.apple.notifyd.matching/com.example.ipswrun.probe with none: 0, reply <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"token" => <uint64>: 0
+}
+  then xpc_copy_event: no event
+set com.apple.xpc.activity/com.example.ipswrun.postinstall with an event: 0, reply <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"token" => <uint64>: (a nonzero token)
+}
+  then xpc_copy_event: <dictionary> { count = 2, transaction: 0, voucher = 0x0, contents =
+	"_SequenceNumber" => <uint64>: 1
+	"PostInstall" => <bool>: true
+}
+set com.apple.xpc.activity/com.example.ipswrun.postinstall with none: 0, reply <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"token" => <uint64>: 0
+}
+  then xpc_copy_event: no event
+set a.stream.there.is.not/com.example.ipswrun.probe with an event: 0, reply <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"token" => <uint64>: 0
+}
+  then xpc_copy_event: <dictionary> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"Notification" => <string> { string cache = 0x0, length = 25, contents = "com.example.ipswrun.probe" }
+}

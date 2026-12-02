@@ -215,9 +215,26 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	case routine == routineEventSet && !m.job(p) && p.plist == nil:
 		// xpc_set_event by a process launchd did not start, with an event or with none: it has
-		// no streams (113), as measured there of a user's program and of root's. A daemon is
-		// given a token for the event, and is not answered here.
+		// no streams (113), as measured there of a user's program and of root's.
 		reply.set("error", int64(113))
+	case routine == routineEventSet:
+		// xpc_set_event by a job of launchd's, as measured on macOS 27.2.1 of a user's agent: the
+		// event is kept for the stream and name, or taken away given none, and xpc_copy_event
+		// then reads it (or none), whatever the stream. The answer is a token from what publishes
+		// the stream: 0 where nothing does, as of a stream there is not, and nothing publishes
+		// a stream here.
+		event, has := request.values["descriptor"]
+		descriptor, isDictionary := event.(*xpcDictionary)
+		switch {
+		case request.uint("flags") != 0:
+			p.unimplemented(fmt.Sprintf("launchd 400 (xpc_set_event) with flags %#x, which were not measured", request.uint("flags")), nil)
+			return false
+		case has && (!isDictionary || xpcHoldsRights(descriptor)):
+			p.unimplemented("launchd 400 (xpc_set_event) of an event that is no dictionary, or holds a right", nil)
+			return false
+		}
+		p.setEvent(request.string("stream"), request.string("name"), descriptor)
+		reply.set("token", uint64(0))
 	case routine == routineManaged && request.uint("type") == 7 && request.uint("handle") == 0:
 		// What launchd is asked by routine 845 of the caller's own domain, which is in no
 		// source: 144, as measured there of all three.
@@ -284,7 +301,16 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// 113 (measured on macOS 27.2.1, tests/kernel/system/eventcopy.c). A daemon started from
 		// its plist asks for LaunchEvents[stream][name]: if present, reply with {event: <dict>};
 		// if absent, reply {error: 3} (ESRCH, which libxpc silently treats as no event).
-		// Malformed or unconvertible entries stop explicitly via p.unimplemented.
+		// Malformed or unconvertible entries stop explicitly via p.unimplemented. What the job
+		// set itself (routine 400), or took away, is read first.
+		if event, set := p.events[request.string("stream")][request.string("name")]; set {
+			if event == nil {
+				reply.set("error", int64(noSuchService))
+			} else {
+				reply.set("event", event)
+			}
+			break
+		}
 		if !p.demanded || p.plist == nil {
 			reply.set("error", int64(113))
 			break
@@ -508,6 +534,39 @@ var jobRefused = map[uint64]int64{1: 135, 2: 45, 5: 45, 10: 135, 11: 135, 12: 12
 // job says whether launchd started a process to provide a service: one of the daemons and agents
 // given to the run, or started when its service was first looked up. A copy such a process makes
 // of itself is none.
+// setEvent keeps an event a job set for itself on a stream (xpc_set_event), or that it took the
+// event of that name away, given none.
+func (p *Process) setEvent(stream, name string, event *xpcDictionary) {
+	if p.events == nil {
+		p.events = map[string]map[string]*xpcDictionary{}
+	}
+	if p.events[stream] == nil {
+		p.events[stream] = map[string]*xpcDictionary{}
+	}
+	p.events[stream][name] = event
+}
+
+// xpcHoldsRights says whether an XPC object holds a port or a descriptor anywhere in it.
+func xpcHoldsRights(v any) bool {
+	switch v := v.(type) {
+	case xpcPort:
+		return true
+	case *xpcDictionary:
+		for _, k := range v.keys {
+			if xpcHoldsRights(v.values[k]) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range v {
+			if xpcHoldsRights(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *Machine) job(p *Process) bool {
 	for _, s := range m.services {
 		if s.provider == p {
