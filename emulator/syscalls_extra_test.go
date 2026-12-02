@@ -491,9 +491,18 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 		if evs := p.pollNotes(kq, 4); len(evs) != 1 || evs[0].fflags != noteExec {
 			t.Errorf("standalone NOTE_EXEC after exec = %+v, want NOTE_EXEC", evs)
 		}
-		// Child exits: standalone NOTE_EXEC does NOT fire and stays registered (EV_DELETE returns 0).
+		// Child exits: standalone NOTE_EXEC does NOT fire and stays registered on user kqueue (EV_DELETE returns 0),
+		// while workqueue q.procs removes dead PID entries so they do not leak.
+		wq := &kqueue{procs: map[watchKey]kevent{
+			{ident: 5001, udata: 1}: {ident: 5001, filter: filterProc, fflags: noteExec},
+		}}
+		p.kqueues = map[uint64]*kqueue{99: wq}
 		child.exited = true
 		p.m.exitWatched(child)
+		if len(wq.procs) != 0 || len(wq.ready) != 0 {
+			t.Errorf("workqueue standalone NOTE_EXEC after exit: procs=%d ready=%d, want 0, 0", len(wq.procs), len(wq.ready))
+		}
+		delete(p.kqueues, 99)
 		if evs := p.pollNotes(kq, 4); len(evs) != 0 {
 			t.Errorf("standalone NOTE_EXEC after exit = %+v, want empty", evs)
 		}
@@ -586,11 +595,17 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 		if evs := p.pollNotes(outerKQ, 4); len(evs) != 0 {
 			t.Errorf("outer kq after inner drained = %+v, want empty", evs)
 		}
-		// Self-watch cycle must not recurse infinitely.
-		p.changeNote(innerKQ, kevent{ident: uint64(innerFD), filter: filterRead, flags: evAdd})
-		if count, _ := p.userKqueueReadyCount(innerKQ, p.m.clock.now()); count != 0 {
-			t.Errorf("self-watched empty kq ready count = %d, want 0", count)
+		// Self-watch returns EINVAL as measured on macOS 27.2.1; a 2-kqueue cycle must not recurse infinitely.
+		if err := p.changeNote(innerKQ, kevent{ident: uint64(innerFD), filter: filterRead, flags: evAdd}); err != -eINVAL {
+			t.Errorf("self-watch EVFILT_READ on kqueue fd = %d, want -EINVAL", err)
 		}
+		if err := p.changeNote(innerKQ, kevent{ident: uint64(outerFD), filter: filterRead, flags: evAdd}); err != 0 {
+			t.Errorf("2-kqueue cycle add = %d, want 0", err)
+		}
+		if count, _ := p.userKqueueReadyCount(innerKQ, p.m.clock.now()); count != 0 {
+			t.Errorf("2-kqueue empty cycle ready count = %d, want 0", count)
+		}
+		p.changeNote(innerKQ, kevent{ident: uint64(outerFD), filter: filterRead, flags: evDelete})
 
 		// 4. poll() on a kqueue fd (empty wait, POLLOUT -> POLLNVAL, woken by event trigger).
 		const pfdAddr uint64 = dataAddr + 0x200

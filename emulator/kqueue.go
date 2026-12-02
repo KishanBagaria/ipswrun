@@ -208,6 +208,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	case at < 0 && c.flags&evAdd == 0:
 		return -eNOENT
 	case at < 0:
+		if (c.filter == filterRead || c.filter == filterWrite) && p.fds[c.ident] != nil && p.fds[c.ident].kq == q {
+			return -eINVAL // self-watching a kqueue fd returns EINVAL, as measured on macOS 27.2.1
+		}
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0}
 		if errno := p.newNote(n); errno != 0 {
 			return errno
@@ -298,8 +301,8 @@ func (p *Process) newNote(n *knote) int64 {
 		if f == nil {
 			return -eBADF
 		}
-		// Watching a kqueue fd: EVFILT_WRITE returns EINVAL, EVFILT_READ reports pending ready
-		// event count on the inner kqueue (as measured on macOS 27.2.1).
+		// Watching a kqueue fd: EVFILT_WRITE returns EINVAL; EVFILT_READ on another
+		// kqueue reports its pending ready event count (as measured on macOS 27.2.1).
 		if f.kq != nil {
 			if c.filter == filterWrite {
 				return -eINVAL

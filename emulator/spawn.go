@@ -1013,9 +1013,11 @@ func (m *Machine) notifyUserProc(pid uint32, bit uint32) {
 	}
 }
 
-// exitWatched tells every kqueue that watches a process for NOTE_EXIT that it has ended.
+// exitWatched tells every kqueue that watches a process for NOTE_EXIT that it has ended, and
+// removes all dead-PID workqueue watches so entries do not leak.
 func (m *Machine) exitWatched(ended *Process) {
 	m.watched(ended.pid, func(q *kqueue, key watchKey, w kevent) {
+		delete(q.procs, key)
 		if w.fflags&noteExit == 0 {
 			return
 		}
@@ -1027,7 +1029,6 @@ func (m *Machine) exitWatched(ended *Process) {
 			event.data = int64(ended.status())
 		}
 		q.ready = append(q.ready, event)
-		delete(q.procs, key)
 	})
 	for _, p := range m.procs {
 		if !p.exited {

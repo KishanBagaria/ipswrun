@@ -91,6 +91,14 @@ func TestCloneDirAndFlags(t *testing.T) {
 			t.Errorf("symlink symdir: %v", err)
 			return
 		}
+		if err := os.Symlink(GuestHome+"/csrc", filepath.Join(home, "abs_symdir")); err != nil {
+			t.Errorf("symlink abs_symdir: %v", err)
+			return
+		}
+		if err := os.Symlink(GuestHome+"/csrc/sub/f.txt", filepath.Join(home, "abs_symfile")); err != nil {
+			t.Errorf("symlink abs_symfile: %v", err)
+			return
+		}
 
 		// Clone directory recursively.
 		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst", 0, nil); r != 0 {
@@ -121,6 +129,17 @@ func TestCloneDirAndFlags(t *testing.T) {
 			t.Errorf("clone sym-to-dir(NOFOLLOW) = %d, want 0", r)
 		} else if info, err := os.Lstat(filepath.Join(home, "symdir_nf")); err != nil || info.Mode()&os.ModeSymlink == 0 {
 			t.Errorf("symdir_nf lstat = %v, %v, want symlink", info, err)
+		}
+		// Absolute guest symlinks to a directory and to a file follow the guest target when flags == 0.
+		if r := p.clone(GuestHome+"/abs_symdir", GuestHome+"/abs_symdir_follow", 0, nil); r != 0 {
+			t.Errorf("clone abs-sym-to-dir(0) = %d, want 0", r)
+		} else if got, err := os.ReadFile(filepath.Join(home, "abs_symdir_follow", "sub", "f.txt")); err != nil || string(got) != "hello-dir" {
+			t.Errorf("abs_symdir_follow/sub/f.txt = %q, %v", got, err)
+		}
+		if r := p.clone(GuestHome+"/abs_symfile", GuestHome+"/abs_symfile_follow", 0, nil); r != 0 {
+			t.Errorf("clone abs-sym-to-file(0) = %d, want 0", r)
+		} else if got, err := os.ReadFile(filepath.Join(home, "abs_symfile_follow")); err != nil || string(got) != "hello-dir" {
+			t.Errorf("abs_symfile_follow = %q, %v", got, err)
 		}
 
 		// CLONE_NOFOLLOW_ANY and CLONE_RESOLVE_BENEATH via sysClonefileat.

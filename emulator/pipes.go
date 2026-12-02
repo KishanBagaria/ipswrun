@@ -956,7 +956,7 @@ func (p *Process) told(f *fd, filter int16) uint64 {
 }
 
 // polled is what poll answers of one descriptor, for the events it was asked about; false if
-// nothing here says when the descriptor can be read or written (a terminal, a kqueue).
+// nothing here says when the descriptor can be read or written (e.g. a non-waitable host fd).
 func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 	f := p.fds[uint64(n)]
 	switch {
@@ -1061,7 +1061,9 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 			}
 			if fdNum >= 0 && f.kq != nil {
 				w.hasKQ = true
-				w.kqs = append(w.kqs, f.kq)
+				if !slices.Contains(w.kqs, f.kq) {
+					w.kqs = append(w.kqs, f.kq)
+				}
 			}
 		}
 		answer, ok := p.polled(fdNum, events)

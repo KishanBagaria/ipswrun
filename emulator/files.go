@@ -2607,6 +2607,34 @@ func (p *Process) readLinkGuest(cur string) (string, bool) {
 	return "", false
 }
 
+// followGuestLink resolves a chain of guest symlinks starting at from (including absolute guest
+// targets inside mounted volumes), returning -eLOOP if the chain exceeds 32 hops or -eACCES if a
+// target is behind an unreadable directory.
+func (p *Process) followGuestLink(from string) (string, int64) {
+	if p.lastLinkClosed(from) {
+		return "", -eACCES
+	}
+	cur := p.absolute(from)
+	for links := 0; ; links++ {
+		text, isLink := p.readLinkGuest(cur)
+		if !isLink {
+			break
+		}
+		if links == 32 {
+			return "", -eLOOP
+		}
+		if strings.HasPrefix(text, "/") {
+			cur = canonical(text)
+		} else {
+			cur = canonical(pathpkg.Join(pathpkg.Dir(cur), text))
+		}
+	}
+	if p.blockedAt(cur) {
+		return "", -eACCES
+	}
+	return cur, 0
+}
+
 // doLink gives a file a second name. Of a symbolic link it is the link that gets it, unless the
 // link is to be followed first.
 func (p *Process) doLink(from, to string, follow bool) int64 {
@@ -2614,27 +2642,10 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 		return -eNOENT
 	}
 	if follow {
-		if p.lastLinkClosed(from) { // as measured
-			return -eACCES
-		}
-		cur := p.absolute(from)
-		for links := 0; ; links++ {
-			text, isLink := p.readLinkGuest(cur)
-			if !isLink {
-				break
-			}
-			if links == 32 {
-				return -eLOOP
-			}
-			if strings.HasPrefix(text, "/") {
-				cur = canonical(text)
-			} else {
-				cur = canonical(pathpkg.Join(pathpkg.Dir(cur), text))
-			}
-		}
-		from = cur
-		if p.blockedAt(from) {
-			return -eACCES
+		var errno int64
+		from, errno = p.followGuestLink(from)
+		if errno != 0 {
+			return errno
 		}
 	}
 	t1, ok1 := p.writableTarget(from)
