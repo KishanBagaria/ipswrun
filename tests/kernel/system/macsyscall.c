@@ -92,6 +92,16 @@ int main(void) {
         {"user-preference-write", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"user-preference-write", 0x1c, (uint64_t)domain, 0x40000011, 1}},
         {"file-write-data of a path that is there (filter type 1)", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"file-write-data", 1, (uint64_t)path, 0x40000011, 1}},
         {"file-write-data of a path that is not", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"file-write-data", 1, (uint64_t)missing, 0x40000011, 1}},
+        // An XPC service's name (type 0x32, SANDBOX_FILTER_XPC_SERVICE_NAME), as CFNetwork and akd of macOS 11 and 12 check mach-lookup.
+        {"mach-lookup of an XPC service's name (type 0x32)", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"mach-lookup", 0x32, (uint64_t)"com.apple.nsurlsessiond", 1}},
+        {"mach-lookup of an XPC service's name, flags 0", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"mach-lookup", 0x32, (uint64_t)"com.apple.nsurlsessiond", 0}},
+        {"mach-lookup of an XPC service's name that is no service", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"mach-lookup", 0x32, (uint64_t)"com.example.ipswrun.none", 1}},
+        {"mach-lookup of no XPC service's name", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"mach-lookup", 0x32, 0, 1}},
+        {"no operation, of an XPC service's name", {(uint64_t)buf, (uint64_t)pid, 0, 0x32, (uint64_t)"com.apple.nsurlsessiond", 1}},
+        {"no operation, of no XPC service's name", {(uint64_t)buf, (uint64_t)pid, 0, 0x32, 0, 1}},
+        {"no-such-operation of an XPC service's name", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"no-such-operation", 0x32, (uint64_t)"com.apple.nsurlsessiond", 1}},
+        {"file-read-data of an XPC service's name", {(uint64_t)buf, (uint64_t)pid, (uint64_t)"file-read-data", 0x32, (uint64_t)"com.apple.nsurlsessiond", 1}},
+        {"mach-lookup of an XPC service's name, by launchd", {(uint64_t)buf, 1, (uint64_t)"mach-lookup", 0x32, (uint64_t)"com.apple.nsurlsessiond", 1}},
     };
     for (size_t i = 0; i < sizeof checks / sizeof *checks; i++) {
         if (i == 6) dup2(open(path, O_RDWR), 3);

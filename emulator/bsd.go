@@ -1775,15 +1775,26 @@ var (
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
 // process, even one that is not there: allowed, with a result of 0, for the filter types the
-// guests use (none, 5, 6, 0x13, 0x1c, 0x22, 0x41). A path (type 1) that is not there has a result of 2,
+// guests use (none, 5, 6, 0x13, 0x1c, 0x22, 0x32, 0x41). A path (type 1) that is not there has a result of 2,
 // which sandbox_check reports as denied even where there is no sandbox. A descriptor (type 0xf0)
-// is EBADF, and the result left as it was, if it is not open. Filter types 0x13 and 0x22 (measured on macOS
-// 27.2.1 with flags 0 and 1) allow any operation with a non-null argument, allow a null
-// operation regardless of argument, and return EINVAL when an operation is named with a null
-// argument. Filter types not measured stop.
+// is EBADF, and the result left as it was, if it is not open. Filter types 0x13, 0x22 and 0x32 (an XPC
+// service's name, which CFNetwork and akd of macOS 11 and 12 check mach-lookup of), measured on
+// macOS 27.2.1 with flags 0 and 1 (tests/kernel/system/macsyscall.c), allow any operation with a
+// non-null argument, allow a null operation regardless of argument, and return EINVAL when an
+// operation is named with a null argument or is none. The numbers are the kernel's, which the
+// release's libsystem_sandbox gives each public filter type: the same for these on macOS 11.0.1,
+// 12.6 and 27.2.1 as probed, where some others differ (public types 11, 16 and 17 between 11.0.1
+// and 27.2.1), so a number is what that kernel's Sandbox says it is. Filter types not measured stop.
 func (p *Process) sandboxCheck(a []uint64) int64 {
 	w := p.read(a[2], 48)
 	pid, op, kind, arg, flags := le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:])
+	if p.trace {
+		what := "no operation"
+		if op != 0 && p.isMapped(op) {
+			what = p.cstr(op)
+		}
+		p.note("  sandbox check of pid %d: %s, filter type %#x, argument %s", pid, what, kind, p.sandboxArgument(kind, arg))
+	}
 	// sandbox_check_by_reference sets bit 31 in flags (0xc0000000) and passes the handle at offset 48.
 	if flags&0x80000000 != 0 {
 		if !p.hasBoolEntitlement("com.apple.private.security.sandbox-reference") {
@@ -1819,17 +1830,33 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			p.unimplemented("sandbox check of the operation "+name+", which was not measured to be one", a)
 			return -eNOSYS
 		}
-	case kind == 0x13, kind == 0x22:
+	case kind == 0x13, kind == 0x22, kind == 0x32:
 		if op != 0 && (arg == 0 || slices.Contains(sandboxNotOperations, p.cstr(op))) {
 			return -eINVAL
 		}
 	case kind == 0, kind == 5, kind == 6, kind == 0x1c, kind == 0x41, kind == 0xf0:
 	default:
-		p.unimplemented(fmt.Sprintf("sandbox check of pid %d, filter type %#x, flags %#x", pid, kind, flags), a)
+		what := ""
+		if op != 0 {
+			what = " of the operation " + p.cstr(op)
+		}
+		p.unimplemented(fmt.Sprintf("sandbox check%s of pid %d, filter type %#x, argument %#x, flags %#x", what, pid, kind, arg, flags), a)
 		return -eNOSYS
 	}
 	p.write(le.Uint64(w), le64(result))
 	return 0
+}
+
+// sandboxArgument is a sandbox check's argument as the trace shows it: the string it names, for
+// the filter types whose argument is one, or the number.
+func (p *Process) sandboxArgument(kind, arg uint64) string {
+	switch kind {
+	case 1, 5, 6, 0x13, 0x1c, 0x22, 0x32:
+		if arg != 0 && p.isMapped(arg) {
+			return strconv.Quote(p.cstr(arg))
+		}
+	}
+	return fmt.Sprintf("%#x", arg)
 }
 
 // sandboxPassthrough is Sandbox 12, sandbox_passthrough_access(descriptor, flags), as
