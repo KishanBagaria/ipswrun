@@ -11,6 +11,7 @@
 //     27.2.1 examples/bin/anisette
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <stdio.h>
@@ -70,6 +71,8 @@ int main(void) {
                 headers[k] = [anisette[k] description];
             }
         }
+#if TARGET_OS_OSX
+        // gethostuuid is macOS's alone: elsewhere the header is what akd gives, or none.
         if (!headers[@"X-Apple-I-MD-LU"]) {
             uuid_t hostUUID;
             struct timespec ts = {0, 0};
@@ -77,6 +80,7 @@ int main(void) {
                 headers[@"X-Apple-I-MD-LU"] = sha256HexUpper(hostUUID, sizeof(hostUUID));
             }
         }
+#endif
         if (!headers[@"X-Apple-I-SRL-NO"]) {
             headers[@"X-Apple-I-SRL-NO"] = @"0";
         }
