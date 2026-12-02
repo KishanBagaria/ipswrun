@@ -266,3 +266,42 @@ func TestMsyncFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestSettid(t *testing.T) {
+	p := newProcess(t)
+	const kauthUIDNone = uint64(^uint32(0) - 100)
+	onMain(func() {
+		// Non-root (euid 501) always receives EPERM regardless of uid/gid (including KAUTH_UID_NONE,
+		// -2 nobody, -1, own uid/gid, root 0, and upper-32-bit garbage).
+		for _, tc := range [][2]uint64{
+			{kauthUIDNone, kauthUIDNone},
+			{0xfffffffe, 0xfffffffe},
+			{0xffffffff, 0xffffffff},
+			{uint64(p.uid), uint64(p.gid)},
+			{0, 0},
+			{(uint64(0xdeadbeef) << 32) | kauthUIDNone, 20},
+		} {
+			if x0, carry, stopped := p.trap(285, tc[0], tc[1]); stopped != "" || !carry || x0 != ePERM {
+				t.Errorf("non-root settid(%#x, %#x) = x0:%d carry:%v stopped:%q, want EPERM", tc[0], tc[1], x0, carry, stopped)
+			}
+		}
+
+		// Root reverting with KAUTH_UID_NONE when UT_SETUID is not set returns EPERM (even with
+		// upper-32-bit garbage in x0).
+		p.uid = 0
+		if x0, carry, stopped := p.trap(285, kauthUIDNone, kauthUIDNone); stopped != "" || !carry || x0 != ePERM {
+			t.Errorf("root settid(KAUTH_UID_NONE) = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(285, (uint64(0x12345678)<<32)|kauthUIDNone, 20); stopped != "" || !carry || x0 != ePERM {
+			t.Errorf("root settid(garbage|KAUTH_UID_NONE) = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
+		}
+
+		// Root attempting to assume a per-thread override identity stops as unimplemented.
+		if _, _, stopped := p.trap(285, 501, 20); stopped == "" {
+			t.Errorf("root settid(501, 20) did not stop as unimplemented")
+		}
+		if _, _, stopped := p.trap(285, 0xfffffffe, 0xfffffffe); stopped == "" {
+			t.Errorf("root settid(nobody) did not stop as unimplemented")
+		}
+	})
+}
