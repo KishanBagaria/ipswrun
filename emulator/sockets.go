@@ -74,6 +74,7 @@ type socket struct {
 	icmp     *icmp        // of an unprivileged ICMP/ICMPv6 datagram socket (see icmp.go)
 	dns      *dnsConn     // virtual /var/run/mDNSResponder server end under --network (see dns.go)
 	defunct  bool         // SO_DEFUNCTOK was set
+	reuse    bool         // SO_REUSEADDR was set on a local socket
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told      [2]uint64
@@ -985,6 +986,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.events != nil:
 		p.unimplemented("getsockopt of the kernel's event socket other than its type and what it holds", a)
 		return -eNOSYS
+	case f.sock.datagram != nil && a[2] == optionReuse:
+		value = uint32(truth(f.sock.reuse)) * optionReuse
 	case f.sock.datagram != nil && a[2] == optionType:
 		value = socketDatagram
 	case f.sock.datagram != nil && a[2] == optionSendSize:
@@ -994,6 +997,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.datagram != nil:
 		p.unimplemented("getsockopt of a datagram socket other than its kind and its sizes", a)
 		return -eNOSYS
+	case a[2] == optionReuse:
+		value = uint32(truth(f.sock.reuse)) * optionReuse
 	case a[2] == optionSendSize:
 		value = uint32(f.sock.size(f.sock.sends))
 	case a[2] == optionReceiveSize:
@@ -1107,6 +1112,19 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		default:
 			f.sock.takes = int(size)
 		}
+		return 0
+	case a[1] == levelSocket && a[2] == optionReuse:
+		// SO_REUSEADDR on AF_UNIX stream/datagram sockets (rpcbind, cupsd): XNU's
+		// setsockopt checks NULL optval with nonzero optlen (EFAULT) before
+		// sooptcopyin checks optlen < 4 (EINVAL) and reads the first 4 bytes;
+		// uipc_bind still returns EADDRINUSE on an existing path. Measured on macOS 27.2.1.
+		if a[3] == 0 && a[4] != 0 {
+			return -eFAULT
+		}
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		f.sock.reuse = p.u32(a[3]) != 0
 		return 0
 	case a[1] == levelSocket && a[2] == optionDefunct && a[4] == 4 && f.sock.datagram == nil && f.sock.events == nil:
 		// That the kernel may take the socket from a process it puts to sleep (SO_DEFUNCTOK),
