@@ -100,6 +100,7 @@ const (
 	vmExitInterrupted vmExitKind = iota
 	vmExitDebug                  // BRK trap (EC=0x3C)
 	vmExitWFI                    // WFI/WFE trap (EC=0x01)
+	vmExitSysReg                 // trapped MSR/MRS/System instruction (EC=0x18)
 	vmExitOther
 )
 
@@ -1030,6 +1031,14 @@ func (e *vmEngine) runOnThread(begin, until, timeoutMicros uint64) error {
 		case vmExitWFI:
 			e.st.pc, e.st.pstate = vm.be.getReg(vmRegPC)+4, cpsr
 			runtime.Gosched()
+
+		case vmExitSysReg:
+			if !user {
+				return vmError(fmt.Sprintf("virtualization sysreg exit: syndrome %#x at pc %#x cpsr %#x", exit.syndrome, vm.be.getReg(vmRegPC), cpsr))
+			}
+			vm.traps++
+			e.st.pc, e.st.pstate = vm.be.getReg(vmRegPC), cpsr
+			e.h.interrupt(1)
 
 		default:
 			return vmError(fmt.Sprintf("virtualization exit: kind %d syndrome %#x pc %#x cpsr %#x detail %#x",

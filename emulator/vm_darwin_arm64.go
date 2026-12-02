@@ -330,11 +330,13 @@ func (b *hvfBackend) run(guest bool) (vmExit, error) {
 		return vmExit{kind: vmExitInterrupted}, nil
 	case hvExitException:
 		syn := b.exit.syndrome
-		switch syn >> 26 {
+		switch (syn >> 26) & 0x3F {
 		case 0x3C:
 			return vmExit{kind: vmExitDebug, syndrome: syn}, nil
 		case 0x01:
 			return vmExit{kind: vmExitWFI, syndrome: syn}, nil
+		case 0x18:
+			return vmExit{kind: vmExitSysReg, syndrome: syn}, nil
 		default:
 			return vmExit{kind: vmExitOther, syndrome: syn, detail: b.exit.physicalAddr}, nil
 		}

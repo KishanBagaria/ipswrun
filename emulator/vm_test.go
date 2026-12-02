@@ -304,3 +304,40 @@ func TestNativeCounterEL0Access(t *testing.T) {
 		t.Errorf("MRS CNTV_CTL_EL0 unexpectedly succeeded at EL0")
 	}
 }
+
+func TestNativeSysRegTrapRoutesToInterrupt(t *testing.T) {
+	requireNative(t)
+	var gotNum uint32
+	var gotPC uint64
+	var e engine
+	var err error
+	e, err = newVMEngine(testVMHooks{
+		onInterrupt: func(n uint32) {
+			gotNum = n
+			gotPC = e.reg(regPC)
+			e.setReg(regX0, 0x12345678)
+			e.setReg(regPC, gotPC+4)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
+	e.memMap(codeAddr, pageSize, protAll)
+	// MRS X0, S3_4_C15_C10_6 (Apple Silicon fast timebase used by kexts): with CNTKCTL_EL1.EL0VCTEN=1,
+	// Hypervisor.framework traps this directly to EL2 with EC=0x18 instead of EL1.
+	const mrsX0FastTimebase = 0xD53CFAC0
+	e.memWrite(codeAddr, le32(mrsX0FastTimebase, 0xD503201F)) // mrs x0, S3_4_C15_C10_6; nop
+	if err := e.start(codeAddr, codeAddr+8, 1_000_000); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if gotNum != 1 {
+		t.Fatalf("interrupt number = %d, want 1", gotNum)
+	}
+	if gotPC != codeAddr {
+		t.Fatalf("trap pc = %#x, want %#x", gotPC, codeAddr)
+	}
+	if got := e.reg(regX0); got != 0x12345678 {
+		t.Fatalf("x0 = %#x, want 0x12345678", got)
+	}
+}
