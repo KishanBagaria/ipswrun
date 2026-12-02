@@ -18,6 +18,9 @@ cut to 2 by its name (truncate): file attrib
 made 20 long by its name: file extend+attrib
 emptied by an open (O_TRUNC): file attrib
 emptied again, being empty: file attrib
+made 20 long by its name, again: file extend+attrib
+emptied by an open only to read (O_RDONLY|O_TRUNC): file attrib
+emptied again only to read, being empty: file attrib
 opened to be made, being there: nothing
 its mode changed (chmod): file attrib
 to the same again: file attrib

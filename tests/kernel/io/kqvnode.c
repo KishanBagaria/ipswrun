@@ -179,6 +179,12 @@ static void changes(void) {
 	told("emptied by an open (O_TRUNC)");
 	close(open(path("d/f"), O_WRONLY | O_TRUNC));
 	told("emptied again, being empty");
+	truncate(path("d/f"), 20);
+	told("made 20 long by its name, again");
+	close(open(path("d/f"), O_RDONLY | O_TRUNC));
+	told("emptied by an open only to read (O_RDONLY|O_TRUNC)");
+	close(open(path("d/f"), O_RDONLY | O_TRUNC));
+	told("emptied again only to read, being empty");
 	close(open(path("d/f"), O_WRONLY | O_CREAT, 0644));
 	told("opened to be made, being there");
 	end();

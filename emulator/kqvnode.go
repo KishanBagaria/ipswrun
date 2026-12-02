@@ -526,7 +526,8 @@ func (v vnodeTeller) resized(path string) func(int64) {
 }
 
 // opened is an open: of a file it makes, the directory is told that it was written; of a file
-// that is there and that it empties, the file that what is said of it changed, emptied or not.
+// that is there and that it empties, the file that what is said of it changed, emptied or not,
+// whether it is opened to write or only to read.
 func (v vnodeTeller) opened(path string, flags uint64) func(int64) {
 	const create, truncate, noFollow, symlink = 0x200, 0x400, 0x100, 0x200000
 	if flags&(create|truncate) == 0 || path == "" {
@@ -542,11 +543,7 @@ func (v vnodeTeller) opened(path string, flags uint64) func(int64) {
 			v.stop()
 		case !there && ok && flags&create != 0:
 			v.told(parent, noteWrite)
-		case there && flags&truncate != 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG:
-			if flags&3 == 0 {
-				vnodeTeller{v.p, "an open that empties a file it is only to read"}.told(id, noteAttrib)
-				return
-			}
+		case there && flags&truncate != 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG: // to read or to write, as measured
 			v.told(id, noteAttrib)
 		}
 	}
