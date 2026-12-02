@@ -486,6 +486,7 @@ type Process struct {
 	reaped      bool
 	stdio       *Process
 	cloexec     map[uint64]bool       // the descriptors a program it starts is not to have
+	guards      map[uint64]uint32     // the flags of the guard on each descriptor that has one, of those fileport_makeport looks at (see fileports.go)
 	special     map[int32]specialPort // the special ports it has set (see taskkeeps.go)
 	excPorts    map[int]excAction     // per-exception-type handlers set by task_set_exception_ports
 	restartable []restartable         // the stretches of its code a thread is put back in, once registered

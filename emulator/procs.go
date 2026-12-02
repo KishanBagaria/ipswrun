@@ -453,8 +453,10 @@ func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
 	return length
 }
 
-// listFileports answers PROC_PIDLISTFILEPORTS (flavor 14): fileport_makeport is unimplemented,
-// so processes hold zero fileports; checks permissions and minimum buffer size as measured on macOS 27.2.1.
+// listFileports answers PROC_PIDLISTFILEPORTS (flavor 14): the fileports a process holds, each
+// its name and the kind of what it is of, in the order of its names (see fileports.go); asked
+// with no room, how much room they would take with 20 more, or nothing if there are none. As
+// measured on macOS 27.2.1 (tests/kernel/io/fileport.c, tests/kernel/proc/procinfo.c).
 func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
 	if buf != 0 && int32(size) < 8 {
 		return -eNOMEM
@@ -462,7 +464,22 @@ func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
-	return 0
+	names, files := about.fileports()
+	switch {
+	case len(names) == 0:
+		return 0
+	case buf == 0:
+		return int64(len(names)+20) * 8
+	}
+	var out []byte
+	for i, name := range names {
+		if len(out)+8 > int(int32(size)) {
+			break
+		}
+		out = append(out, le32(name, files[i].listed())...)
+	}
+	p.write(buf, out)
+	return int64(len(out))
 }
 
 // regionFilePath returns the guest file path backing a fileRegion, or "" for anonymous/cache/shared regions.

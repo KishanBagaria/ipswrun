@@ -1,0 +1,32 @@
+a right made of a file: 0 (ok), a name given 1
+a right made of a directory: 0 (ok), a name given 1
+a right made of /dev/null: 0 (ok), a name given 1
+a right made of an end of a pipe: 0 (ok), a name given 1
+a right made of a socket: 0 (ok), a name given 1
+a right made of shared memory: 0 (ok), a name given 1
+a right made of a kqueue: -1 (Invalid argument), a name given 0
+a right made of no descriptor: -1 (Bad file descriptor), a name given 0
+a right made of -1: -1 (Bad file descriptor), a name given 0
+a right made to be written where nothing is: -1 (Bad address)
+the right: of type 0x10000, with 1 send rights; another of the same descriptor has a name of its own 1
+a descriptor of it: the lowest free 1, closed on exec 1
+it reads from where the descriptor it was made of was: cde; and moved that to 5
+the right is kept: 1 send rights
+with that descriptor closed, a descriptor made of the right reads abc
+listed, two rights: 16 bytes, the right 0, of kind 1, the right 1, of kind 1
+asked how much room: 176 bytes
+into room for one: 8 bytes, a right of kind 1
+into room for less than one: 0 bytes (Cannot allocate memory)
+sent in a message: 0; the name it had now names nothing
+listed while it is in the message: 8 bytes, the right 0, of kind 1
+received: 0; a descriptor made of it reads efg
+listed once received: 16 bytes, the right 0, of kind 1, the right 2, of kind 1
+a descriptor made of a right to a port of the process's own: Invalid argument
+a descriptor made of a send right to a port of the process's own: Invalid argument
+a descriptor made of the task's port: Invalid argument
+a descriptor made of no name: Invalid argument
+a descriptor made of a name that is nothing: Invalid argument
+a descriptor made of the right, with no descriptor free: made
+a descriptor made of the right, given up: Invalid argument
+listed, none left: 0 bytes
+asked how much room, none left: 0 bytes

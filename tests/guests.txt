@@ -72,6 +72,7 @@ kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
 kqvnode	tests/kernel/io	macos,ios
 fsfilter	tests/kernel/io	macos,ios
+fileport	tests/kernel/io	macos,ios
 nofile	tests/kernel/io	macos,ios
 kqueue	tests/kernel/io	macos,ios
 links	tests/kernel/files	macos,ios

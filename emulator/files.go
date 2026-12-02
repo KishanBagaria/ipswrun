@@ -1476,7 +1476,25 @@ func sysOpenat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doOpen(path, a[2], a[3]) })
 }
 
-func sysGuardedOpen(p *Process, a []uint64) int64 { return p.doOpen(p.cstr(a[0]), a[3], a[4]) }
+func sysGuardedOpen(p *Process, a []uint64) int64 {
+	return p.guarded(p.doOpen(p.cstr(a[0]), a[3], a[4]), a[1], a[2])
+}
+
+// guarded keeps the flags of the guard a guarded open put on the descriptor it made, if it made
+// one: the guard itself is not kept.
+func (p *Process) guarded(r int64, guard, flags uint64) int64 {
+	if r >= 0 && guard != 0 {
+		p.guard(uint64(r), uint32(flags))
+	}
+	return r
+}
+
+func (p *Process) guard(n uint64, flags uint32) {
+	if p.guards == nil {
+		p.guards = map[uint64]uint32{}
+	}
+	p.guards[n] = flags
+}
 
 // sysOpenDprotected (open_dprotected_np) opens a file with a class of protection, which only a
 // device with a passcode enforces: here the class is kept (see openProtected). dyld of iOS 15
@@ -1495,9 +1513,9 @@ func sysOpenatDprotected(p *Process, a []uint64) int64 {
 
 // sysGuardedOpenDprotected (guarded_open_dprotected_np) is both: the path, the guard and its
 // flags, the open's flags, the class and its flags, and the mode. SQLite opens a database so
-// once it is told how its file is protected (F_GETPROTECTIONCLASS). The guard is not kept.
+// once it is told how its file is protected (F_GETPROTECTIONCLASS). The guard is not kept, only its flags.
 func sysGuardedOpenDprotected(p *Process, a []uint64) int64 {
-	return p.openProtected(p.cstr(a[0]), a[3], a[4], a[5], a[6], a)
+	return p.guarded(p.openProtected(p.cstr(a[0]), a[3], a[4], a[5], a[6], a), a[1], a[2])
 }
 
 func sysGuardedClose(p *Process, a []uint64) int64 { return sysClose(p, a[:1]) }
@@ -1535,6 +1553,11 @@ func sysChangeFdguard(p *Process, a []uint64) int64 {
 		oldFlags |= 2 // FD_CLOFORK
 	}
 	if nguardAddr != 0 {
+		p.guard(n, nguardFlags)
+	} else if guardAddr != 0 {
+		delete(p.guards, n)
+	}
+	if nguardAddr != 0 {
 		p.cloexec[n] = true
 		if p.clofork == nil {
 			p.clofork = map[uint64]bool{}
@@ -1555,6 +1578,7 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.fds, n)
 	delete(p.cloexec, n)
 	delete(p.clofork, n)
+	delete(p.guards, n)
 	p.vnodeClosed(n)
 	p.fdClosedKevents(n)
 	if f.kind == hostFD && len(p.m.ranges) != 0 {
