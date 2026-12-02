@@ -2644,7 +2644,7 @@ func (p *Process) readLinkGuest(cur string) (string, bool) {
 	if to, ok := standardLink(cur); ok {
 		return to, true
 	}
-	t, ok := p.resolve(cur)
+	t, ok := p.resolveMeta(cur)
 	if !ok {
 		return "", false
 	}

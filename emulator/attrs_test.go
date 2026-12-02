@@ -454,6 +454,12 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	if _, ok := p.fileAt("/Library/Resources/big1.icns", true); !ok {
 		t.Fatalf("fileAt big1.icns: not found")
 	}
+	if target, isLink := p.readLinkGuest("/Library/Resources/big1.icns"); isLink || target != "" {
+		t.Fatalf("readLinkGuest big1.icns = (%q, %v), want (\"\", false)", target, isLink)
+	}
+	if resolved, errno := p.followGuestLink("/Library/Resources/alias.plist"); errno != 0 || resolved != "/Library/Resources/small.plist" {
+		t.Fatalf("followGuestLink alias.plist = (%q, %d), want (/Library/Resources/small.plist, 0)", resolved, errno)
+	}
 	fc := &attrContext{fileInfo: fileInfo{mode: syscall.S_IFREG | 0o644}, p: p, path: "/Library/Resources/big1.icns"}
 	if _, ok := packAttrs(fc, [5]uint32{attrReturned | attrCmnFndrInfo}, 0); !ok {
 		t.Fatalf("packAttrs ATTR_CMN_FNDRINFO failed")

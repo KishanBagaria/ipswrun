@@ -197,3 +197,77 @@ func TestCloneDirAndFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestCloneTemplateDir(t *testing.T) {
+	// Cloning a template-backed data-volume directory populates nested template subdirectories
+	// and materializes deferred regular files before copying them, without materializing targets
+	// of symlinks inside the cloned tree.
+	reads := map[string]int{}
+	template := map[string]TemplateEntry{
+		".": {Dir: true, Names: []string{"Src", "outside.bin"}},
+		"outside.bin": {
+			Size:  16,
+			Inode: &Inode{Mode: 0o644},
+			Read:  func() ([]byte, error) { reads["outside.bin"]++; return []byte("outside-contents"), nil },
+		},
+		"Src": {Dir: true, Names: []string{"deferred.txt", "nested", "lnk"}},
+		"Src/deferred.txt": {
+			Size:  13,
+			Inode: &Inode{Mode: 0o640},
+			Read:  func() ([]byte, error) { reads["Src/deferred.txt"]++; return []byte("deferred-body"), nil },
+		},
+		"Src/nested": {Dir: true, Names: []string{"deep.txt", "sub"}},
+		"Src/nested/deep.txt": {
+			Size:  9,
+			Inode: &Inode{Mode: 0o600},
+			Read:  func() ([]byte, error) { reads["Src/nested/deep.txt"]++; return []byte("deep-body"), nil },
+		},
+		"Src/nested/sub": {Dir: true, Names: []string{"leaf.txt"}},
+		"Src/nested/sub/leaf.txt": {
+			Size:  9,
+			Inode: &Inode{Mode: 0o644},
+			Read:  func() ([]byte, error) { reads["Src/nested/sub/leaf.txt"]++; return []byte("leaf-body"), nil },
+		},
+		"Src/lnk": {Link: "../outside.bin"},
+	}
+	host, record := t.TempDir(), filepath.Join(t.TempDir(), "filled")
+	mount := Mount{Guest: "/Library", Host: host, Data: true, Record: record, Template: func(rel string) (TemplateEntry, error) {
+		return template[rel], nil
+	}}
+	p := newProcess(t)
+	opened, err := openMounts([]Mount{mount, {Guest: GuestHome, Host: t.TempDir(), Data: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeMounts(opened) })
+	p.mounts = opened
+
+	var r int64
+	onMain(func() {
+		r = p.clone("/Library/Src", "/Library/Dst", 0, nil)
+	})
+	if r != 0 {
+		t.Fatalf("clone template dir = %d, want 0", r)
+	}
+	for rel, want := range map[string]string{
+		"Dst/deferred.txt":        "deferred-body",
+		"Dst/nested/deep.txt":     "deep-body",
+		"Dst/nested/sub/leaf.txt": "leaf-body",
+	} {
+		got, err := os.ReadFile(filepath.Join(host, rel))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q (%v), want %q", rel, got, err, want)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(host, "Dst", "lnk")); err != nil || target != "../outside.bin" {
+		t.Errorf("Dst/lnk = %q (%v), want ../outside.bin", target, err)
+	}
+	if reads["outside.bin"] != 0 {
+		t.Errorf("symlink target outside.bin was eagerly materialized (%d reads)", reads["outside.bin"])
+	}
+	for _, key := range []string{"Src/deferred.txt", "Src/nested/deep.txt", "Src/nested/sub/leaf.txt"} {
+		if reads[key] != 1 {
+			t.Errorf("reads[%q] = %d, want 1", key, reads[key])
+		}
+	}
+}

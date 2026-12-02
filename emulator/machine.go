@@ -23,7 +23,8 @@ type Machine struct {
 	mounts  []mounted // the home among them; longest guest path first
 	procs   []*Process
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
-	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is the host's.
+	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
+	// XNU's boot default.
 	diagnostic *uint32
 	// exceptions is the port launchd gives a process it moves to another session, to send
 	// what goes wrong in it to.

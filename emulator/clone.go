@@ -59,7 +59,7 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 	case !sameVolume(t1, t2): // another volume, which the system's is of the home's too
 		return -eXDEV
 	}
-	return p.cloneEntry(t1, t2, from, to, flags, a)
+	return p.cloneEntry(t1, t2, t1.path, to, flags, a)
 }
 
 func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []uint64) int64 {
@@ -76,10 +76,31 @@ func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []u
 		}
 		return p.doSymlink(text, to)
 	case st.Mode&syscall.S_IFMT == syscall.S_IFDIR:
+		// Populate nested template-backed data-volume directories before enumerating them.
+		if resolved, ok := p.resolve(from); !ok {
+			if p.blocked != 0 {
+				return -p.blocked
+			}
+			return -eNOENT
+		} else if resolved.root != nil {
+			t1 = resolved
+		}
 		return p.cloneDir(t1, t2, from, to, &st, flags, a)
 	case st.Mode&syscall.S_IFMT != syscall.S_IFREG || p.m.fifos[id] || p.m.sockets[id] != nil:
 		p.unimplemented("clonefile of what is not a file, directory, or symbolic link", a)
 		return -eNOSYS
+	}
+	// Materialize deferred template-backed regular files before copying their bytes.
+	if resolved, ok := p.resolve(from); !ok {
+		if p.blocked != 0 {
+			return -p.blocked
+		}
+		return -eNOENT
+	} else if resolved.root != nil {
+		t1 = resolved
+		if err := statInRoot(t1.root, t1.rel, flags&cloneNoFollow == 0, &st); err != nil {
+			return hostErrno(err)
+		}
 	}
 	return p.copyRegularToTarget(t1, t2, &st, flags&cloneNoOwnerCopy == 0, a)
 }
