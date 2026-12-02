@@ -580,6 +580,7 @@ func (p *Process) leadsBehind(link, text string) (string, bool) {
 // passKey is a directory and who would pass it.
 type passKey struct {
 	uid, gid uint32
+	groups   string // the others it is in
 	dir      string
 }
 
@@ -593,7 +594,7 @@ func (p *Process) searchable(dir string) bool {
 		clear(m.pass)
 		m.passSeen = m.passChanges
 	}
-	key := passKey{p.uid, p.gid, dir}
+	key := passKey{p.uid, p.gid, string(le32(p.groups...)), dir}
 	if ok, known := m.pass[key]; known {
 		return ok
 	}
@@ -2194,10 +2195,6 @@ func (p *Process) accessFor(path string, mode uint64, follow bool) int64 {
 		return systemRefusal(t)
 	}
 	if !p.permits(info, want) {
-		if info.acl {
-			p.unimplemented("access of a file with an access control list that its mode refuses", []uint64{mode})
-			return -eNOSYS
-		}
 		return -eACCES
 	}
 	return 0
@@ -2252,13 +2249,58 @@ func (p *Process) onSystem(t target) bool {
 
 // permits says whether a file's mode lets who asks read (4), write (2) or run (1) it, every one
 // of those asked: its owner by the owner's bits alone, its group by the group's, the rest by
-// the others', as measured. From the source and not measured: root may read and write
-// anything, and run what anyone may run and any directory.
+// the others', as measured. A group is the file's if the process is in it at all (from the
+// source). A file's access control list is asked first, and what it neither allows nor denies
+// is left to the mode (see evaluateACL). To write a directory is to add a file to it, or a
+// directory, or to take a name out, which a list may say apart, and which is not known here:
+// a list that says them apart stops. From the source and not measured: root may read and write
+// anything, and run what anyone may run and any directory, whatever a list says.
 func (p *Process) permits(info fileInfo, want uint16) bool {
 	uid, gid := p.m.user.uid, p.m.user.gid
 	if info.owner != nil {
 		uid, gid = info.owner.UID, info.owner.GID
 	}
+	if info.acl != nil && p.uid != 0 {
+		writes := []uint32{rightWriteData}
+		if info.mode&syscall.S_IFMT == syscall.S_IFDIR && want&2 != 0 {
+			writes = []uint32{rightWriteData, rightAppendData, rightDeleteChild}
+		}
+		var verdicts []bool
+		for _, write := range writes {
+			rights := uint32(0)
+			if want&4 != 0 {
+				rights |= rightReadData
+			}
+			if want&2 != 0 {
+				rights |= write
+			}
+			if want&1 != 0 {
+				rights |= rightExecute
+			}
+			result := p.evaluateACL(info.acl, Owner{uid, gid}, rights)
+			left := uint16(0)
+			if result.residual&rightReadData != 0 {
+				left |= 4
+			}
+			if result.residual&(rightWriteData|rightAppendData|rightDeleteChild) != 0 {
+				left |= 2
+			}
+			if result.residual&rightExecute != 0 {
+				left |= 1
+			}
+			verdicts = append(verdicts, result.allowed || !result.denied && p.permitsByMode(info, uid, gid, left))
+		}
+		if slices.Contains(verdicts, true) && slices.Contains(verdicts, false) {
+			p.unimplemented("whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out", []uint64{uint64(want)})
+			return false
+		}
+		return verdicts[0]
+	}
+	return p.permitsByMode(info, uid, gid, want)
+}
+
+// permitsByMode is what permits says by a file's mode alone.
+func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) bool {
 	bits := info.mode & 7
 	switch {
 	case p.uid == 0:
@@ -2268,7 +2310,7 @@ func (p *Process) permits(info fileInfo, want uint16) bool {
 		}
 	case p.uid == uid:
 		bits = info.mode >> 6 & 7
-	case p.gid == gid:
+	case p.inGroup(gid):
 		bits = info.mode >> 3 & 7
 	}
 	return bits&want == want

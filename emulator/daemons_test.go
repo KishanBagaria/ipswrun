@@ -611,11 +611,25 @@ func TestPersonaByAuditToken(t *testing.T) {
 		if x0, carry := ask(1, 1, token); !carry || x0 != eSRCH {
 			t.Errorf("as root, of launchd: carry:%v x0:%d, want ESRCH", carry, x0)
 		}
+		// On iOS, a system persona of the version asked for, and nothing past it.
 		p.cache.Platform = dyldcache.IOS
-		p.survey, p.missing = true, nil
-		if x0, carry := ask(p.pid, p.version, token); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("on iOS: carry:%v x0:%d missing=%d, want a stop", carry, x0, len(p.missing))
+		for _, version := range []uint32{1, 2} {
+			p.write(info, append(le32(version), make([]byte, 400)...))
+			p.write(info+344, le32(0xAAAAAAAA)) // v2's uid, past what v1 has
+			if x0, carry := ask(p.pid, p.version, token); carry || x0 != 0 {
+				t.Fatalf("on iOS, version %d: carry:%v x0:%d, want 0", version, carry, x0)
+			}
+			got := p.read(info, 352)
+			if le.Uint32(got) != version || le.Uint32(got[8:]) != 4 || string(got[88:94]) != "system" {
+				t.Errorf("on iOS, version %d: version %d, type %d, name %q", version, le.Uint32(got), le.Uint32(got[8:]), got[88:94])
+			}
+			if kept := le.Uint32(got[344:]) == 0xAAAAAAAA; kept != (version == 1) {
+				t.Errorf("on iOS, version %d: the 4 bytes after the first 344 kept: %v", version, kept)
+			}
 		}
-		p.survey = false
+		p.write(info, le32(3))
+		if x0, carry := ask(p.pid, p.version, token); !carry || x0 != eINVAL {
+			t.Errorf("on iOS, version 3: carry:%v x0:%d, want EINVAL", carry, x0)
+		}
 	})
 }

@@ -26,6 +26,8 @@ type buildManifest struct {
 type buildIdentity struct {
 	// Trailing ",omitempty" is required because go-plist splits tags on the last comma.
 	ApProductType string                      `plist:"Ap,ProductType,omitempty"`
+	ApChipID      string                      `plist:"ApChipID"`
+	ApBoardID     string                      `plist:"ApBoardID"`
 	Info          identityInfo                `plist:"Info"`
 	Manifest      map[string]identityManifest `plist:"Manifest"`
 }

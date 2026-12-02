@@ -3426,6 +3426,128 @@ func (s *strippedIdx) resolveOSStringAndDictHelpers() {
 	}
 }
 
+// resolveBufferMDBytes finds IOBufferMemoryDescriptor's two getBytesNoCopy among its own
+// virtual methods (those its vtable does not share with IOGeneralMemoryDescriptor's): the ones that tell a buffer of physical memory from a virtual one by the
+// descriptor's flags (flags & kIOMemoryTypeMask (0xf0) == kIOMemoryTypePhysical64 (0x20), as
+// <IOKit/IOMemoryDescriptor.h> has them) and answer an address, as XNU's
+// iokit/Kernel/IOBufferMemoryDescriptor.cpp has it. The one of a range adds its start (x1) and
+// length (x2), and the other takes nothing but the descriptor.
+func (s *strippedIdx) resolveBufferMDBytes() {
+	k := s.k
+	bmd, ok := k.metaAlloc["IOBufferMemoryDescriptor"]
+	if !ok || bmd.classVT == 0 {
+		return
+	}
+	const whole, ranged = "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv", "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm"
+	var wholes, rangeds []uint64
+	gmd := k.metaAlloc["IOGeneralMemoryDescriptor"]
+	s.vtableSlots(bmd.classVT, 2, 256, func(slot, fn uint64) bool {
+		if fn < s.kTextStart || fn >= s.kTextEnd || slices.Contains(wholes, fn) || slices.Contains(rangeds, fn) {
+			return true
+		}
+		if inherited, ok := s.vtableSlot(gmd.classVT, slot); gmd.classVT != 0 && ok && inherited == fn {
+			return true // IOGeneralMemoryDescriptor's, which IOBufferMemoryDescriptor does not override
+		}
+		masks, physical, takesRange := false, false, false
+		for i := uint64(0); i < 32; i++ {
+			w := k.u32(fn + i*4)
+			if w == 0xD65F03C0 || w == 0xD65F0FFF || w == 0xD503237F && i > 1 {
+				break
+			}
+			switch {
+			case w&0xFFFFFC00 == 0x121C0C00 && w&0x1F == (w>>5)&0x1F: // and wN, wN, #0xf0
+				masks = true
+			case w&0xFFFFFC1F == 0x7100801F: // cmp wN, #0x20
+				physical = masks
+			case w&0x1F000000 == 0x0B000000 && ((w>>5)&0x1F == 1 || (w>>16)&0x1F == 1): // add/adds of x1
+				takesRange = true
+			}
+		}
+		if masks && physical {
+			if takesRange {
+				rangeds = append(rangeds, fn)
+			} else {
+				wholes = append(wholes, fn)
+			}
+		}
+		return true
+	})
+	if len(wholes) == 1 && k.symByName[whole] == 0 {
+		k.registerSymbol(whole, wholes[0])
+	}
+	if len(rangeds) == 1 && k.symByName[ranged] == 0 {
+		k.registerSymbol(ranged, rangeds[0])
+	}
+}
+
+// resolveMDCopies finds IOMemoryDescriptor::readBytes and writeBytes among
+// IOGeneralMemoryDescriptor's virtual methods by what they ask copypv to do, as XNU's
+// iokit/Kernel/IOMemoryDescriptor.cpp has it: readBytes copies from physical memory
+// (cppvPsrc | cppvNoRefSrc | cppvFsnk | cppvKmap, 0x66) and writeBytes to it (cppvPsnk |
+// cppvFsnk | cppvNoRefSrc | cppvNoModSnk | cppvKmap, 0x75), the flags of osfmk/vm/pmap.h.
+// A method that asks both is some other copy.
+func (s *strippedIdx) resolveMDCopies() {
+	k := s.k
+	gmd, ok := k.metaAlloc["IOGeneralMemoryDescriptor"]
+	if !ok || gmd.classVT == 0 {
+		return
+	}
+	const read, write = "__ZN18IOMemoryDescriptor9readBytesEyPvy", "__ZN18IOMemoryDescriptor10writeBytesEyPKvy"
+	const movW3Read, movW3Write = 0x52800CC3, 0x52800EA3 // mov w3, #0x66; mov w3, #0x75
+	var reads, writes []uint64
+	// Where each method starts, past its slot's thunk (bti c; b). A method ends where the next
+	// one the table names starts, if that is before where the function starts say it ends:
+	// they do not list every method that a thunk enters.
+	var methods []uint64
+	s.vtableSlots(gmd.classVT, 2, 256, func(_, fn uint64) bool {
+		if fn < s.kTextStart || fn+8 > s.kTextEnd {
+			return true
+		}
+		if w := k.u32(fn + 4); k.u32(fn) == 0xD503245F && w>>26 == 0x05 {
+			fn += 4 + uint64(int64(int32(w<<6)>>6)*4)
+		}
+		if fn >= s.kTextStart && fn < s.kTextEnd && !slices.Contains(methods, fn) {
+			methods = append(methods, fn)
+		}
+		return true
+	})
+	slices.Sort(methods)
+	starts := s.parseFuncStarts(s.kern, s.kTextStart, s.kTextEnd)
+	for _, fn := range methods {
+		asksRead, asksWrite := false, false
+		end := min(s.funcEnd(starts, fn), fn+0x800, s.kTextEnd-8)
+		if i, _ := slices.BinarySearch(methods, fn+1); i < len(methods) {
+			end = min(end, methods[i])
+		}
+		for i := uint64(0); fn+i*4 < end; i++ {
+			w := k.u32(fn + i*4)
+			if w != movW3Read && w != movW3Write {
+				continue
+			}
+			if k.u32(fn+i*4+4)>>26 != 0x25 && k.u32(fn+i*4+8)>>26 != 0x25 { // a BL right after
+				continue
+			}
+			if w == movW3Read {
+				asksRead = true
+			} else {
+				asksWrite = true
+			}
+		}
+		switch {
+		case asksRead && !asksWrite:
+			reads = append(reads, fn)
+		case asksWrite && !asksRead:
+			writes = append(writes, fn)
+		}
+	}
+	if len(reads) == 1 && k.symByName[read] == 0 {
+		k.registerSymbol(read, reads[0])
+	}
+	if len(writes) == 1 && k.symByName[write] == 0 {
+		k.registerSymbol(write, writes[0])
+	}
+}
+
 func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 	k := s.k
 	targets := make([]uint64, 0, len(gotTargets))
@@ -3535,9 +3657,59 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 			}
 		}
 	}
+	s.resolveRandom()
 	if len(hostPrivCandidates) == 1 && k.symByName["_host_priv_self"] == 0 {
 		k.registerSymbol("_host_priv_self", hostPrivCandidates[0])
 	}
+	// IOMemoryDescriptor::withAddressRange(address, length, options, task): the one of them that
+	// takes IOGeneralMemoryDescriptor::gMetaClass and hands initWithOptions a single range it
+	// builds on its own stack (stp x0, x1, [sp]; mov x1, sp; mov w2, #1; mov w3, #0), as
+	// XNU's iokit/Kernel/IOMemoryDescriptor.cpp has it; withAddressRanges is given its ranges.
+	if gmdMeta, ok := k.metaAlloc["IOGeneralMemoryDescriptor"]; ok && gmdMeta.metaAddr != 0 && k.symByName["__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"] == 0 {
+		for _, dst := range targets {
+			var regs [32]uint64
+			takesMeta, rangeOnStack, rangeArg, oneRange, noOffset := false, false, false, false, false
+			for i := uint64(0); i < 64 && mapped(dst+i*4); i++ {
+				pc := dst + i*4
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				rd := w & 0x1F
+				switch {
+				case w&0x9F000000 == 0x90000000: // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				case w&0xFFC00000 == 0x91000000: // ADD imm12
+					regs[rd] = regs[(w>>5)&0x1F] + uint64((w>>10)&0xFFF)
+					if regs[rd] == gmdMeta.metaAddr {
+						takesMeta = true
+					}
+				}
+				switch w {
+				case 0xA90007E0: // stp x0, x1, [sp]
+					rangeOnStack = true
+				case 0x910003E1: // mov x1, sp
+					rangeArg = true
+				case 0x52800022: // mov w2, #1
+					oneRange = true
+				case 0x52800003: // mov w3, #0
+					noOffset = true
+				}
+				if w&0xFFFFFC1F == 0xD73F0810 && rangeArg { // blraa xN, x16 after the range is handed on
+					break
+				}
+			}
+			if takesMeta && rangeOnStack && rangeArg && oneRange && noOffset {
+				k.registerSymbol("__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task", dst)
+				break
+			}
+		}
+	}
+	s.resolveBufferMDBytes()
+	s.resolveMDCopies()
 	// Resolve IOBufferMemoryDescriptor::withBytes from gotTargets referencing IOBufferMemoryDescriptor::gMetaClass.
 	if bmdMeta, ok := k.metaAlloc["IOBufferMemoryDescriptor"]; ok && bmdMeta.metaAddr != 0 {
 		for _, dst := range targets {
@@ -3559,61 +3731,135 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 					a := regs[rn] + uint64((w>>10)&0xFFF)
 					regs[rd] = a
 					if a == bmdMeta.metaAddr {
-						// Distinguish withBytes(bytes, len, dir, contig) from inTaskWithOptions(task, opts, cap, align)
-						// and withCapacity(cap, dir, contig): withBytes takes 4 args (saves x0..x3) and does not
-						// load _page_size (unlike inTaskWithOptions).
-						savesX0, savesX1, savesX2, savesX3 := false, false, false, false
-						for j := uint64(0); j < i; j++ {
-							jw := k.u32(dst + j*4)
-							if jw&0xFFE0FFE0 == 0xAA0003E0 || jw&0xFFE0FFE0 == 0x2A0003E0 {
-								switch (jw >> 16) & 0x1F {
-								case 0:
-									savesX0 = true
-								case 1:
-									savesX1 = true
-								case 2:
-									savesX2 = true
-								case 3:
-									savesX3 = true
-								}
+						// Which factory this is, by what it does with what it is given (xnu's
+						// IOBufferMemoryDescriptor.cpp): inTaskWithOptions(task, options, capacity,
+						// alignment) hands those four on to initWithPhysicalMask as they came, with no
+						// physical mask, and loads nothing; withBytes(bytes, length, direction,
+						// contiguous) loads kernel_task, the task it makes its buffer in.
+						switch s.bufferFactoryKind(dst) {
+						case "inTaskWithOptions":
+							if k.symByName["__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"] == 0 {
+								k.registerSymbol("__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm", dst)
 							}
-						}
-						// Scan the function from the start with a fresh register file so ADRP+LDR
-						// pairs at any offset (before or after gMetaClass) are decoded accurately.
-						loadsPageSize := false
-						if pageSz := k.symByName["_page_size"]; pageSz != 0 {
-							var r2 [32]uint64
-							for j := uint64(0); j < 32 && mapped(dst+j*4); j++ {
-								p2 := dst + j*4
-								jw := k.u32(p2)
-								if jw == 0xD65F03C0 || jw == 0xD65F0FFF {
-									break
-								}
-								d2 := jw & 0x1F
-								switch {
-								case jw&0x9F000000 == 0x90000000: // ADRP
-									il := uint64((jw >> 29) & 3)
-									ih := uint64((jw >> 5) & 0x7FFFF)
-									im := int64((ih<<2)|il) << 43 >> 43
-									r2[d2] = (p2 &^ 0xFFF) + uint64(im<<12)
-								case jw&0xFFC00000 == 0x91000000: // ADD imm12
-									rn2 := (jw >> 5) & 0x1F
-									r2[d2] = r2[rn2] + uint64((jw>>10)&0xFFF)
-								case jw&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm12*8]
-									rn2 := (jw >> 5) & 0x1F
-									if r2[rn2]+uint64((jw>>10)&0xFFF)*8 == pageSz {
-										loadsPageSize = true
-									}
-								}
+						case "withBytes":
+							if k.symByName["__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"] == 0 {
+								k.registerSymbol("__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb", dst)
 							}
-						}
-						if savesX0 && savesX1 && savesX2 && savesX3 && !loadsPageSize && k.symByName["__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"] == 0 {
-							k.registerSymbol("__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb", dst)
 						}
 						break
 					}
 				}
 			}
 		}
+	}
+}
+
+// bufferFactoryKind says which of IOBufferMemoryDescriptor's static factories the function at fn
+// is, by following its four arguments (x0 to x3) through the moves that keep them: one that
+// passes them on as x1 to x4 with x5 zero is inTaskWithOptions, calling initWithPhysicalMask(task,
+// options, capacity, alignment, 0); one that loads _kernel_task is withBytes. Anything else is
+// neither ("").
+func (s *strippedIdx) bufferFactoryKind(fn uint64) string {
+	k := s.k
+	const unknown, zero = -1, -2
+	var from [32]int // which argument a register holds, zero, or unknown
+	for r := range from {
+		from[r] = unknown
+	}
+	for r := 0; r < 4; r++ {
+		from[r] = r
+	}
+	var adrp [32]uint64
+	kernelTask := k.symByName["_kernel_task"]
+	for i := uint64(0); i < 64; i++ {
+		pc := fn + i*4
+		w := k.u32(pc)
+		rd := int(w & 0x1F)
+		switch {
+		case w == 0xD65F03C0 || w == 0xD65F0FFF: // ret, retab
+			return ""
+		case w&0xFFE0FFE0 == 0xAA0003E0: // mov xd, xm
+			from[rd] = from[(w>>16)&0x1F]
+			continue
+		case w&0xFFFFFFE0 == 0xD2800000: // mov xd, #0
+			from[rd] = zero
+			continue
+		case w&0x9F000000 == 0x90000000: // adrp
+			immlo, immhi := uint64((w>>29)&3), uint64((w>>5)&0x7FFFF)
+			adrp[rd] = (pc &^ 0xFFF) + uint64(int64((immhi<<2)|immlo)<<43>>43<<12)
+		case w&0xFFC00000 == 0x91000000: // add xd, xn, #imm
+			adrp[rd] = adrp[(w>>5)&0x1F] + uint64((w>>10)&0xFFF)
+		case w&0xFFC00000 == 0xF9400000: // ldr xd, [xn, #imm]
+			if kernelTask != 0 && adrp[(w>>5)&0x1F] != 0 && adrp[(w>>5)&0x1F]+uint64((w>>10)&0xFFF)*8 == kernelTask {
+				return "withBytes"
+			}
+			adrp[rd] = 0
+		case w&0xFFFFFC1F == 0xD73F0810, w&0xFFFFFC1F == 0xD63F0000, w&0xFC000000 == 0x94000000: // blraa, blr, bl
+			if from[1] == 0 && from[2] == 1 && from[3] == 2 && from[4] == 3 && from[5] == zero {
+				return "inTaskWithOptions"
+			}
+			for r := 0; r <= 18; r++ { // what a call may change
+				from[r], adrp[r] = unknown, 0
+			}
+			continue
+		}
+		// What else writes a register: data processing, and a load (L set), which may write two.
+		switch {
+		case (w>>26)&7 == 4, (w>>25)&7 == 5:
+			from[rd] = unknown
+		case (w>>25)&5 == 4 && w&(1<<22) != 0:
+			from[rd], from[(w>>10)&0x1F] = unknown, unknown
+		}
+	}
+	return ""
+}
+
+// resolveRandom finds the kernel's random() (bsd/libkern/random.c): the low 31 bits of
+// RandomULong(), which is read_random of 4 bytes inlined. It takes nothing, reads TPIDR_EL1 (the
+// CPU the generator is asked of) and returns `and w0, wN, #0x7fffffff`. FairPlay reaches it
+// through a table of its own rather than its GOT, and the kernel's function starts do not list
+// it, so the kernel's text is looked through for that last instruction, back to the function's
+// entry (pacibsp), and only one that is alone in being so is taken.
+func (s *strippedIdx) resolveRandom() {
+	k := s.k
+	if k.symByName["_random"] != 0 {
+		return
+	}
+	var found []uint64
+	for start := s.kTextStart; start < s.kTextEnd; { // each run of mapped pages, read at once
+		if k.mapped[start/pageSize] == 0 {
+			start = (start/pageSize + 1) * pageSize
+			continue
+		}
+		end := start
+		for end < s.kTextEnd && k.mapped[end/pageSize] != 0 {
+			end = min((end/pageSize+1)*pageSize, s.kTextEnd)
+		}
+		code := k.read(start, end-start)
+		for off := 0; off+4 <= len(code); off += 4 {
+			if le.Uint32(code[off:])&0xFFFFFC1F != 0x12007800 { // and w0, wN, #0x7fffffff
+				continue
+			}
+			tpidr := false
+			for back := 4; back <= 160 && off >= back; back += 4 {
+				w := le.Uint32(code[off-back:])
+				if w&0xFFFFFFE0 == 0xD538D080 {
+					tpidr = true
+				}
+				if w == 0xD65F03C0 || w == 0xD65F0FFF { // the end of the function before
+					break
+				}
+				if w == 0xD503237F { // pacibsp: the entry
+					if tpidr {
+						found = append(found, start+uint64(off-back))
+					}
+					break
+				}
+			}
+		}
+		start = end
+	}
+	if len(found) == 1 {
+		k.registerSymbol("_random", found[0])
 	}
 }

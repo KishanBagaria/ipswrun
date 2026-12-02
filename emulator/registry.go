@@ -91,8 +91,9 @@ type ioProperty struct {
 func (*ioEntry) released() {}
 
 // parseDeviceTree reads a flattened device tree: for each node its properties, each a name of 32
-// bytes, a length and the value, and then its children.
-func parseDeviceTree(data []byte) (*ioEntry, error) {
+// bytes, a length and the value, and then its children. A placeholder of /chosen that chosen has
+// a value of the same length for is given that value, as the boot loader would.
+func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
 	bad := errors.New("the device tree is cut short")
 	at := 0
 	var platformNameLen int
@@ -135,6 +136,13 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 				platformNameLen = length
 			}
 			rawProps = append(rawProps, rawProp{name, value, placeholder})
+		}
+		if depth == 1 && e.name == "chosen" {
+			for i, rp := range rawProps {
+				if v, ok := chosen[rp.name]; ok && rp.placeholder && len(v) == len(rp.value) {
+					rawProps[i] = rawProp{rp.name, v, false}
+				}
+			}
 		}
 		// Derive the device-tree location from raw bytes before kernel-only masking, matching XNU
 		// IODeviceTreeSupport.cpp MakeReferenceTable: AAPL,unit-string (capped at 31 chars, and
@@ -212,6 +220,34 @@ func parseDeviceTree(data []byte) (*ioEntry, error) {
 	return tree, nil
 }
 
+// bootValues are what the boot loader puts in /chosen that the emulator knows: the chip and board
+// the restore image's manifest names for the device, as 32-bit little-endian words (a Mac15,9's
+// chip-id <31600000> and board-id <46000000>, measured on macOS 27.2.1, are its manifest's
+// ApChipID and ApBoardID). A device's ECID is its own and is known to no restore image; an
+// iOS-family device, whose FairPlay will not answer adid without one, is given a made-up one.
+func (m *Machine) bootValues() map[string][]byte {
+	values := map[string][]byte{}
+	if m.cfg.ChipBoard != nil {
+		chip, board, err := m.cfg.ChipBoard()
+		if err != nil {
+			stopf("the device tree's chip and board are the restore image's: %v", err)
+		}
+		if chip != 0 {
+			values["chip-id"] = le32(chip)
+		}
+		if board != 0 {
+			values["board-id"] = le32(board)
+		}
+	}
+	if m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded() {
+		values["unique-chip-id"] = le64(madeUpECID)
+	}
+	return values
+}
+
+// madeUpECID is no device's.
+const madeUpECID = 0x001e2a3c4d5e0f00
+
 // nextRegistryID allocates the next 64-bit IORegistryEntry ID after Root's 0x100000100.
 func (m *Machine) nextRegistryID() uint64 {
 	if m.ioLastID == 0 {
@@ -264,7 +300,7 @@ func (m *Machine) registry() *ioEntry {
 	if err != nil {
 		stopf("the I/O Registry is the device's tree, which could not be read: %v", err)
 	}
-	tree, err := parseDeviceTree(data)
+	tree, err := parseDeviceTree(data, m.bootValues())
 	if err != nil {
 		stopf("the I/O Registry is the device's tree: %v", err)
 	}

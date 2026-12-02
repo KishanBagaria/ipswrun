@@ -1,0 +1,10 @@
+# as a user, on macOS 27.2.1, and as root in a macOS 27.2 virtual machine (System Integrity Protection on): the same
+for itself, flags 0: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for its child, flags 0: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for itself, flags 0x10000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for its child, flags 0x10000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for itself, flags 0x20000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for its child, flags 0x20000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for itself, flags 0x30000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for its child, flags 0x30000: 00, 00030000; its pid 1, its version 1; the class "com.apple.sandbox.system-container" of length 0000000000000022; there 01; the directory's device and number 1 1; 01; its path 1
+for its child, of another version: none, No such process

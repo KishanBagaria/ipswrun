@@ -15,7 +15,7 @@ import (
 // against _generate_compatibility_guid_for_uid.user_compat_prefix in macOS 27.2.1 Quarantine.kext.
 func compatUserGUID(uid uint32) [16]byte {
 	var g [16]byte
-	copy(g[:12], []byte{0xff, 0xff, 0xee, 0xee, 0xdd, 0xdd, 0xcc, 0xcc, 0xbb, 0xbb, 0xaa, 0xaa})
+	copy(g[:12], userPrefix)
 	binary.BigEndian.PutUint32(g[12:16], uid)
 	return g
 }

@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"bytes"
+	"encoding/binary"
 	"path/filepath"
 	"syscall"
 )
@@ -127,4 +129,103 @@ func (p *Process) inheritACL(t target, st *syscall.Stat_t) {
 		list.entries = append(list.entries, entry)
 	}
 	p.m.setACL(hostFileOf(st), list)
+}
+
+// What an entry is, and the rights it is of (bsd/sys/kauth.h).
+const (
+	aceKindMask = 0xF
+	acePermit   = 1
+	aceDeny     = 2
+
+	rightReadData    = 1 << 1 // to read a file, or list a directory
+	rightWriteData   = 1 << 2 // to write a file, or add a file to a directory
+	rightExecute     = 1 << 3 // to run a file, or search a directory
+	rightAppendData  = 1 << 5 // to add a directory to a directory
+	rightDeleteChild = 1 << 6 // to take a name out of a directory
+	rightsGeneric    = 0xF << 21
+)
+
+// The identifiers of no particular user or group, and the prefixes of those that are a user's
+// or a group's by its number (kauth_wellknown_guid, and kauth_cred_cache_lookup where there is
+// no resolver, which Libinfo's mbr_identifier_translate matches).
+var (
+	groupPrefix = []byte{0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef}
+	userPrefix  = []byte{0xff, 0xff, 0xee, 0xee, 0xdd, 0xdd, 0xcc, 0xcc, 0xbb, 0xbb, 0xaa, 0xaa}
+)
+
+const (
+	wellKnownEverybody = 0x0000000C
+	wellKnownNobody    = 0xFFFFFFFE
+	wellKnownOwner     = 0x0000000A
+	wellKnownGroup     = 0x00000010
+)
+
+// aclResult is what a list says of rights asked for: that they are allowed, or denied, or which
+// of them it leaves to the file's mode.
+type aclResult struct {
+	allowed, denied bool
+	residual        uint32
+}
+
+// evaluateACL is what a file's list says of rights a process asks for, as the kernel's
+// kauth_acl_evaluate has it (from the source and not measured): entries only for handing down
+// are passed over; one that denies any right asked for denies them all; those that permit take
+// what they permit off what is left, and allow once nothing is; and what is left after the last
+// is left to the mode. An entry is for the file's owner or its group, everybody or nobody, or
+// a user or a group by its identifier, which on iOS and its kin, whose kernel has nobody to ask
+// who an identifier is, is one only by its number: of another identifier, as the kernel has it,
+// an entry that permits is taken not to be for the process and one that denies to be. On a Mac
+// opendirectoryd says who another identifier is, which is not done here, and that stops.
+func (p *Process) evaluateACL(list *acl, owner Owner, requested uint32) aclResult {
+	embedded := p.cache.Platform.Embedded()
+	residual := requested
+	for _, e := range list.entries {
+		flags, rights := le.Uint32(e[16:]), le.Uint32(e[20:])
+		if flags&aceOnlyInherit != 0 {
+			continue
+		}
+		kind := flags & aceKindMask
+		switch {
+		case kind == acePermit && residual&rights == 0, kind == aceDeny && requested&rights == 0:
+			continue
+		case kind != acePermit && kind != aceDeny:
+			continue
+		}
+		if rights&rightsGeneric != 0 {
+			p.unimplemented("an access control list's entry of generic rights", []uint64{uint64(rights)})
+			return aclResult{denied: true}
+		}
+		var applies bool
+		id := e[:16]
+		number := binary.BigEndian.Uint32(id[12:])
+		switch group, user := bytes.Equal(id[:12], groupPrefix), bytes.Equal(id[:12], userPrefix); {
+		case group && number == wellKnownOwner:
+			applies = p.uid == owner.UID
+		case group && number == wellKnownGroup:
+			applies = p.inGroup(owner.GID)
+		case group && number == wellKnownEverybody:
+			applies = true
+		case group && number == wellKnownNobody:
+		case group && p.inGroup(number):
+			applies = true
+		case embedded && user && number == p.uid:
+			applies = true
+		case embedded && !group:
+			applies = kind == aceDeny // the kernel cannot say whose it is
+		case embedded: // a group the process is not in
+		default:
+			p.unimplemented("an access control list's entry for a user, or a group the process is not in, of which opendirectoryd would say whether it is who asks", nil)
+			return aclResult{denied: true}
+		}
+		if !applies {
+			continue
+		}
+		if kind == aceDeny {
+			return aclResult{denied: true}
+		}
+		if residual &^= rights; residual == 0 {
+			return aclResult{allowed: true}
+		}
+	}
+	return aclResult{residual: residual}
 }

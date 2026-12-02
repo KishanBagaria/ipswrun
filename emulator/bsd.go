@@ -548,17 +548,41 @@ func sysExit(p *Process, a []uint64) int64 {
 
 func sysGetpid(p *Process, a []uint64) int64 { return int64(p.pid) }
 
-// sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first. A process
-// here is in its own and no other: none has been put in more, which is done at a login.
+// sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first; with no
+// room, how many, and with too little EINVAL (from the source). A process is in its own and no
+// other but for a daemon of a user on iOS and its kin, which launchd puts in its user's groups
+// (see launcher); on a Mac that is done at a login.
 func sysGetgroups(p *Process, a []uint64) int64 {
 	room := int32(a[0])
 	if room < 0 {
 		return -eINVAL
 	}
-	if room > 0 {
-		p.write(a[1], le32(p.gid))
+	groups := p.groupList()
+	switch {
+	case room == 0:
+	case int(room) < len(groups):
+		return -eINVAL
+	default:
+		p.write(a[1], le32(groups...))
 	}
-	return 1
+	return int64(len(groups))
+}
+
+// groupList is every group the process is in: the one it acts as, and then the others it was
+// put in.
+func (p *Process) groupList() []uint32 {
+	groups := []uint32{p.gid}
+	for _, g := range p.groups {
+		if g != p.gid {
+			groups = append(groups, g)
+		}
+	}
+	return groups
+}
+
+// inGroup says whether the process is in a group.
+func (p *Process) inGroup(gid uint32) bool {
+	return gid == p.gid || slices.Contains(p.groups, gid)
 }
 
 // A process has a user and a group it acts as (uid, gid), which is what it is held to
@@ -1066,8 +1090,10 @@ func sysCsopsWithToken(p *Process, a []uint64, tokenAddr uint64) int64 {
 		p.write(addr, le32(flags))
 		return 0
 	case csOpsCDHash: // the 20 bytes, into room for exactly as many
+		// As measured on macOS 27.2.1; of iOS and its kin, whose kernel has the same code for it
+		// and whose programs' signatures give it the same way, not measured.
 		hash, err := hex.DecodeString(about.cdhash)
-		if p.cache.Platform.Embedded() || err != nil || len(hash) != 20 {
+		if err != nil || len(hash) != 20 {
 			break
 		}
 		if size != 20 {
@@ -3006,22 +3032,20 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // (tests/kernel/system/personatoken.c): EFAULT with no token; of the caller's own token, of this
 // execution, ESRCH; of any other, live or not, EPERM of a user and ESRCH of root. Not so of iOS
 // and its kin, where every process is launched in a persona (containermanagerd refuses a client
-// it cannot find one for, FAILED_TO_FETCH_CLIENT_LAUNCH_PERSONA): which one was not measured, and
-// it stops. Every other request stops.
+// it cannot find one for, FAILED_TO_FETCH_CLIENT_LAUNCH_PERSONA), see launchPersona. Every other
+// request stops.
 func sysPersona(p *Process, a []uint64) int64 {
 	if a[0] == 4 { // which persona the caller itself has: none, as measured
 		return -eSRCH
 	}
 	if a[0] == 10 { // which persona the process of an audit token has
 		if p.cache.Platform.Embedded() {
-			p.unimplemented("persona request 10 (kpersona_pidinfo_audit_token) on a platform where every process has a launch persona, which was not measured", a)
-			return -eNOSYS
+			return p.launchPersona(a)
 		}
 		if a[3] == 0 {
 			return -eFAULT
 		}
-		token := p.read(a[3], 32)
-		if le.Uint32(token[20:]) == p.pid && le.Uint32(token[28:]) == p.version || p.uid == 0 {
+		if p.tokenProcess(a[3]) == p || p.uid == 0 {
 			return -eSRCH
 		}
 		return -ePERM
@@ -3049,6 +3073,49 @@ func sysPersona(p *Process, a []uint64) int64 {
 		return -ePERM
 	}
 	return -eSRCH // root may ask of any, and none has one: as measured in a virtual machine, of launchd, of its parent and of no process
+}
+
+// launchPersona answers persona request 10 on iOS and its kin: every process is in a system
+// persona, of type PERSONA_SYSTEM (4), of the user the process is, with an id and a name made up
+// here. NOT MEASURED: what a device answers, and of which processes, is not known; this is what
+// containermanagerd needs of its clients to give them their containers.
+func (p *Process) launchPersona(a []uint64) int64 {
+	const (
+		personaID   = 499 // made up
+		personaType = 4   // PERSONA_SYSTEM
+		infoSize    = 348 // struct kpersona_info, as the source asserts
+	)
+	if a[2] == 0 || a[3] == 0 {
+		return -eFAULT
+	}
+	version := p.u32(a[2])
+	if version != 1 && version != 2 {
+		return -eINVAL
+	}
+	uid := kauthUIDNone // a persona's for no user
+	if to := p.tokenProcess(a[3]); to != nil {
+		uid = to.uid
+	}
+	info := make([]byte, infoSize)
+	le.PutUint32(info[0:], version)
+	le.PutUint32(info[4:], personaID)
+	le.PutUint32(info[8:], personaType)
+	copy(info[88:], "system") // after the id, type, gid, groups (count and 16) and gmuid
+	le.PutUint32(info[344:], uid)
+	if version == 1 {
+		info = info[:344] // v2 adds the persona's uid: here the process's own
+	}
+	p.write(a[2], info)
+	return 0
+}
+
+// tokenProcess is the live process an audit token at addr is of (its pid and pid version), or nil.
+func (p *Process) tokenProcess(addr uint64) *Process {
+	token := p.read(addr, 32)
+	if to := p.m.process(le.Uint32(token[20:])); to != nil && to.version == le.Uint32(token[28:]) {
+		return to
+	}
+	return nil
 }
 
 // zeroPages is madvise(MADV_ZERO): the pages are zeroed, which is not advice: malloc counts on it

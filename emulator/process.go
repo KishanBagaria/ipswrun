@@ -295,6 +295,9 @@ type Config struct {
 	// DeviceTree reads the device's flattened device tree, which is what the I/O Registry holds;
 	// with none, the registry is not there to ask. It is read when a guest first asks.
 	DeviceTree func() ([]byte, error)
+	// ChipBoard is the chip and board the device tree's /chosen is given (chip-id and board-id),
+	// zero for one not known.
+	ChipBoard func() (chip, board uint32, err error)
 	// KernelCache returns the release's unpacked kernelcache (MH_FILESET on macOS 11+ / iOS 16+)
 	// for lazy real-kext execution. Nil when no kernelcache is attached.
 	KernelCache func() ([]byte, error)
@@ -335,6 +338,7 @@ type Process struct {
 	pid     uint32
 	uid     uint32 // the user it runs as, and its group
 	gid     uint32
+	groups  []uint32 // the others it is in besides gid (see Process.inGroup)
 	name    string // of its executable, which is what the process is called
 	label   string // what it is called in traces and diagnostics: its name, with its pid if another has the name
 	uc      engine

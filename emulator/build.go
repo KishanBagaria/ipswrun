@@ -439,7 +439,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
-	find, hostPort := launcher(image, program, env)
+	find, hostPort := launcher(image, program, env, cache.Platform.Embedded())
 	var launch func(string, bool) (*Guest, error)
 	if len(run.OnDemand) > 0 {
 		launch = func(service string, system bool) (*Guest, error) {
@@ -474,7 +474,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		data, err := f.ReadAll()
 		return data, err == nil, err
 	})
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -594,6 +594,7 @@ type launchdJob struct {
 	MachServices           map[string]any    `plist:"MachServices"`
 	EnvironmentVariables   map[string]string `plist:"EnvironmentVariables"`
 	UserName               string            `plist:"UserName"`
+	InitGroups             any               `plist:"InitGroups"`
 	LimitLoadToSessionType any               `plist:"LimitLoadToSessionType"`
 	Disabled               bool              `plist:"Disabled"`
 	EnableTransactions     bool              `plist:"EnableTransactions"`
@@ -757,6 +758,7 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 		}
 	}
 	job.UserName, _ = m["UserName"].(string)
+	job.InitGroups = m["InitGroups"]
 	job.LimitLoadToSessionType = m["LimitLoadToSessionType"]
 	job.EnableTransactions, _ = m["EnableTransactions"].(bool)
 	job.KeepAlive = m["KeepAlive"]
@@ -998,10 +1000,15 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // once, when the first service is asked for: the daemons, which run as root or as the user their
 // plist names, and the agents, which run as the guests' user. A daemon of a user the build's
 // password file does not know, or whose program the system volume does not have, is not started.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string) (func(string, bool) (*Guest, error), func(uint32) (string, error)) {
+// On iOS and its kin, a daemon of a user is in the groups the build's /etc/group puts that user
+// in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
+// library reading users and groups from those files there. On a Mac they are opendirectoryd's
+// to say, and it is in its own group only.
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error)) {
 	var daemons, agents map[string]*launchdJob
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
+	var memberOf map[string][]uint32
 	penv := plistEnv{flag: featureFlags(image), variant: customerVariant}
 	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) error {
 		job, err := parseLaunchdJob(raw, agent, penv)
@@ -1087,18 +1094,28 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			}
 		}
 		specialPorts = hostSpecialPorts(daemons)
-		loadedUsers, err := loadPasswd(func(path string) ([]byte, bool, error) {
+		readFile := func(path string) ([]byte, bool, error) {
 			f, err := image.Open(rangefs.FileSystem, path)
 			if err != nil || f == nil {
 				return nil, false, err
 			}
 			data, err := f.ReadAll()
 			return data, err == nil, err
-		})
+		}
+		loadedUsers, err := loadPasswd(readFile)
 		if err != nil {
 			return err
 		}
 		users = loadedUsers
+		if embedded {
+			data, ok, err := readFile("/private/etc/group")
+			if err != nil {
+				return err
+			}
+			if ok {
+				memberOf = groupMembers(data)
+			}
+		}
 		return nil
 	}
 	hostPort := func(which uint32) (string, error) {
@@ -1136,6 +1153,14 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 				return nil, nil
 			}
 			g.Root, g.Owner = false, &owner
+			if init, set := job.InitGroups.(bool); embedded && (!set || init) {
+				for _, gid := range memberOf[job.UserName] {
+					if gid != owner.GID {
+						g.Groups = append(g.Groups, gid)
+					}
+				}
+				g.Groups = g.Groups[:min(len(g.Groups), 15)] // NGROUPS (16), its own among them
+			}
 		}
 		if path == "" {
 			return nil, nil
@@ -1223,6 +1248,28 @@ func passwdTemplateReader(readFile func(string) ([]byte, bool, error)) func(bool
 		})
 		return cached[idx], cachedErr[idx]
 	}
+}
+
+// groupMembers reads a group file: for each user, the groups that name it a member, in the
+// file's order, as getgrouplist gives them after the user's own.
+func groupMembers(data []byte) map[string][]uint32 {
+	members := map[string][]uint32{}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		gid, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || gid < 0 {
+			continue
+		}
+		for _, name := range strings.Split(fields[3], ",") {
+			if name = strings.TrimSpace(name); name != "" && !slices.Contains(members[name], uint32(gid)) {
+				members[name] = append(members[name], uint32(gid))
+			}
+		}
+	}
+	return members
 }
 
 // loadPasswd reads the release's user table from /private/etc/passwd (iOS and pre-SSV macOS) or,

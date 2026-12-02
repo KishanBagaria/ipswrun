@@ -403,6 +403,21 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		}
 		p.m.purgeable[file] = req
 		return 0
+	case 0xc1104a71: // APFSIOC_DIR_STATS_OP (_IOWR('J', 113, 272 bytes))
+		// Turning a directory's statistics on ({1, 1, 28}, which containermanagerd asks of each
+		// container it makes) is ENOTSUP on a Mac, of a directory, a file and the system
+		// volume alike, for a user and for root (macOS 27.2 and 27.2.1). Of an iPhone, which
+		// keeps such statistics of its apps' containers, not measured: it is answered as on a
+		// Mac. Measured and not built: the other requests
+		// (0, 2 and 3 answer 0 and fill in what they say, 4 and 5 are EINVAL).
+		if kind == ctlDevDir || data == 0 || options != 0 {
+			break
+		}
+		req := p.read(data, 16)
+		if le.Uint32(req) != 1 || le.Uint32(req[4:]) != 1 || le.Uint64(req[8:]) != 28 {
+			break
+		}
+		return -eNOTSUP
 	}
 	// Measured and not built, for what they change was not found: APFS's own requests 2
 	// (0x80084a02, of a directory) and 44 (0x80044a2c), each of which a Mac answers 0 for a

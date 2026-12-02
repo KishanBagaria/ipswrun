@@ -20,7 +20,7 @@ type fileInfo struct {
 	links   uint16   // the names it has, if more than the one
 	owner   *Owner   // if it is not the guests' user's (see Machine.owners)
 	flags   uint32   // those it carries beside its mode (see chflags)
-	acl     bool     // it has an access control list (see acls.go)
+	acl     *acl     // its access control list, if it has one (see acls.go)
 }
 
 // describe looks at a resolved path or an open descriptor. Paths with a pinned inode number
@@ -61,7 +61,7 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 			info.owner = &Owner{} // a device is root's, as measured of a Mac's /dev/null, zero, random and urandom
 		}
 		info.flags = p.m.flags[id]
-		info.acl = p.m.acls[id] != nil
+		info.acl = p.m.acls[id]
 		if mode, ok := p.m.said[id]; ok {
 			info.mode = info.mode&syscall.S_IFMT | mode
 		}
@@ -322,7 +322,7 @@ var (
 			return le32(uint32(c.mode) >> 6 & 7)
 		}},
 		{0x400000, -8, func(c *attrContext) []byte { // extended security (a reference): none
-			if c.acl {
+			if c.acl != nil {
 				c.p.unimplemented("getattrlist of the security of a file that has an access control list", nil)
 			}
 			return nil

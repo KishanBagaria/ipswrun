@@ -161,6 +161,8 @@ type Guest struct {
 	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
 	Owner *Owner
+	// Groups, if any, are the groups it is in besides its own.
+	Groups []uint32
 	// Job, if not nil, is what its launchd plist says of it that launchd says back to a job that
 	// checks in the old way (see launchdCheckIn).
 	Job *Job
@@ -254,6 +256,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Owner != nil {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
+	p.groups = g.Groups
 	p.systemSession, p.plist = g.SystemSession, g.Job
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}

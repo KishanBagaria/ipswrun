@@ -1344,10 +1344,10 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		fnLockFree    = textPage + 0x1c0
 		fnRWLockFree  = textPage + 0x1e0
 		fnOSBool      = textPage + 0x200
-		fnInTaskOpts  = textPage + 0x240 // loads _page_size after gMetaClass -> must NOT match withBytes
-		fnWithBytes   = textPage + 0x280 // saves x0..x3, no _page_size load -> must match withBytes
+		fnInTaskOpts  = textPage + 0x240 // hands x0..x3 on to init as x1..x4, x5 = 0
+		fnWithBytes   = textPage + 0x280 // loads _kernel_task
 		bmdMetaAddr   = textPage + 0x800
-		pageSizeAddr  = textPage + 0x808
+		kernelTask    = textPage + 0x810
 	)
 
 	// _vm_map_copyout (with BTI C prefix)
@@ -1425,7 +1425,8 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0xF9400100, // ldr x0, [x8]
 		0xD65F03C0, // ret
 	))
-	// IOBufferMemoryDescriptor::inTaskWithOptions: saves x0..x3, refs bmdMetaAddr, then loads _page_size via fresh ADRP+LDR.
+	// IOBufferMemoryDescriptor::inTaskWithOptions(task, options, capacity, alignment): allocates
+	// and hands its four arguments on to initWithPhysicalMask with no physical mask (xnu).
 	k.write(fnInTaskOpts, le32(
 		0xAA0003F3, // mov x19, x0
 		0xAA0103F4, // mov x20, x1
@@ -1433,11 +1434,17 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0xAA0303F6, // mov x22, x3
 		0x90000000, // adrp x0, textPage
 		0x91200000, // add x0, x0, #0x800 (bmdMetaAddr)
-		0x90000009, // adrp x9, textPage
-		0xF9440524, // ldr x4, [x9, #0x808] (pageSizeAddr)
+		0xD73F0910, // blraa x8, x16: alloc
+		0xAA1303E1, // mov x1, x19
+		0xAA1403E2, // mov x2, x20
+		0xAA1503E3, // mov x3, x21
+		0xAA1603E4, // mov x4, x22
+		0xD2800005, // mov x5, #0
+		0xD73F0910, // blraa x8, x16: initWithPhysicalMask
 		0xD65F03C0, // ret
 	))
-	// IOBufferMemoryDescriptor::withBytes: saves x0..x3, refs bmdMetaAddr, does NOT load _page_size.
+	// IOBufferMemoryDescriptor::withBytes(bytes, length, direction, contiguous): makes its buffer
+	// in kernel_task, which it loads (xnu).
 	k.write(fnWithBytes, le32(
 		0xAA0003F3, // mov x19, x0
 		0xAA0103F4, // mov x20, x1
@@ -1445,13 +1452,15 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0xAA0303F6, // mov x22, x3
 		0x90000000, // adrp x0, textPage
 		0x91200000, // add x0, x0, #0x800 (bmdMetaAddr)
+		0x90000009, // adrp x9, textPage
+		0xF9440921, // ldr x1, [x9, #0x810] (kernelTask)
 		0xD65F03C0, // ret
 	))
 
 	k.metaAlloc = map[string]kextMetaAlloc{
 		"IOBufferMemoryDescriptor": {metaAddr: bmdMetaAddr},
 	}
-	k.registerSymbol("_page_size", pageSizeAddr)
+	k.registerSymbol("_kernel_task", kernelTask)
 
 	idx := &strippedIdx{
 		k:          k,
@@ -1474,16 +1483,17 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 	idx.resolveOSStringAndDictHelpers()
 
 	want := map[string]uint64{
-		"_vm_map_copyout":                                  fnCopyout,
-		"_vm_map_copyin":                                   fnCopyin,
-		"_microuptime":                                     fnMicroUptime,
-		"_clock_interval_to_deadline":                      fnDeadline,
-		"_read_random":                                     fnReadRandom,
-		"_host_priv_self":                                  fnHostPriv,
-		"_IOLockFree":                                      fnLockFree,
-		"_IORWLockFree":                                    fnRWLockFree,
-		"__ZN9OSBoolean11withBooleanEb":                    fnOSBool,
-		"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb":  fnWithBytes,
+		"_vm_map_copyout":               fnCopyout,
+		"_vm_map_copyin":                fnCopyin,
+		"_microuptime":                  fnMicroUptime,
+		"_clock_interval_to_deadline":   fnDeadline,
+		"_read_random":                  fnReadRandom,
+		"_host_priv_self":               fnHostPriv,
+		"_IOLockFree":                   fnLockFree,
+		"_IORWLockFree":                 fnRWLockFree,
+		"__ZN9OSBoolean11withBooleanEb": fnOSBool,
+		"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb":             fnWithBytes,
+		"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm": fnInTaskOpts,
 	}
 	for sym, addr := range want {
 		if got := k.symByName[sym]; got != addr {

@@ -164,6 +164,15 @@ func (k *kextHost) installFairPlayKPITraps() error {
 		return err
 	}
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"}, kpiBufferMDWithBytes)
+	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"}, kpiBufferMDInTaskWithOptions)
+	// IOMemoryDescriptor::withAddressRange, readBytes and writeBytes and
+	// IOBufferMemoryDescriptor::getBytesNoCopy, of a stripped kernel found only with FairPlay's calls (resolveFairPlayGotTargets), after the
+	// general KPIs were patched.
+	k.patchAny([]string{"__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"}, kpiMDWithAddressRange)
+	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv"}, kpiBufferMDGetBytesNoCopy)
+	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm"}, kpiBufferMDGetBytesNoCopyRange)
+	k.patchAny([]string{"__ZN18IOMemoryDescriptor9readBytesEyPvy"}, kpiMDReadBytes)
+	k.patchAny([]string{"__ZN18IOMemoryDescriptor10writeBytesEyPKvy"}, kpiMDWriteBytes)
 
 	// Hardware AES engine boundary on IOAESAccelerator (resolved by symbol, zero hardcoded vtable offsets).
 	if err := requirePatch(

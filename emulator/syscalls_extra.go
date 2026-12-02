@@ -199,7 +199,6 @@ func sysCoalitionInfo(p *Process, a []uint64) int64 {
 //     receives EPERM (from XNU source, not measured as root);
 //   - root attempting to assume a per-thread override identity stops as unimplemented.
 func sysSettid(p *Process, a []uint64) int64 {
-	const kauthUIDNone = ^uint32(0) - 100 // 0xffffff9b (KAUTH_UID_NONE in <sys/kauth.h>)
 	uid := uint32(a[0])
 	if p.uid != 0 {
 		return -ePERM
@@ -210,3 +209,6 @@ func sysSettid(p *Process, a []uint64) int64 {
 	p.unimplemented(fmt.Sprintf("settid assuming per-thread identity (%d, %d) as root", uid, uint32(a[1])), a)
 	return -eNOSYS
 }
+
+// kauthUIDNone is KAUTH_UID_NONE (<sys/kauth.h>): no user.
+const kauthUIDNone = ^uint32(0) - 100 // 0xffffff9b

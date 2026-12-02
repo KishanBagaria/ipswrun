@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"iter"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	apfs "github.com/blacktop/go-apfs"
@@ -206,6 +208,35 @@ func (m *Image) Board() string {
 // ErrEncrypted's for a tree only the device can decrypt.
 func (m *Image) DeviceTree() ([]byte, error) {
 	return m.firmware("DeviceTree", "device tree", maxDeviceTreeSize)
+}
+
+// ChipBoard is the chip and board the restore image's manifest names for Device: what the boot loader
+// puts in the device tree's /chosen as chip-id and board-id (on a Mac15,9, 0x6031 and 0x46, as its
+// manifest has). Zero for each is a manifest that names none, or several.
+func (m *Image) ChipBoard() (chip, board uint32, err error) {
+	identities, err := m.deviceIdentities()
+	if err != nil {
+		return 0, 0, err
+	}
+	var chips, boards []string
+	for _, identity := range identities {
+		if strings.Contains(identity.Info.Variant, "Recovery") || strings.Contains(identity.Info.Variant, "Research") {
+			continue
+		}
+		chips, boards = append(chips, identity.ApChipID), append(boards, identity.ApBoardID)
+	}
+	one := func(values []string) uint32 {
+		slices.Sort(values)
+		if values = slices.Compact(values); len(values) != 1 {
+			return 0
+		}
+		n, err := strconv.ParseUint(values[0], 0, 32)
+		if err != nil {
+			return 0
+		}
+		return uint32(n)
+	}
+	return one(chips), one(boards), nil
 }
 
 // KernelCache is the kernel the restore image has for Device, with the extensions it starts

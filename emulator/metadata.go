@@ -216,8 +216,8 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 		p.m.said[hostFileOf(&st)] = uint16(bits)
 		return 0
 	}
-	if p.hostMode(&st, bits) != bits {
-		mode |= 0o500
+	if host := p.hostMode(&st, bits); host != bits {
+		mode |= os.FileMode(host &^ bits & 0o777)
 	}
 	return hostCall(t.root.Chmod(t.rel, mode))
 }
@@ -237,13 +237,25 @@ func (p *Process) chmodFD(host int, mode uint32) int64 {
 // lets nobody who is kept inside a directory (os.Root) pass one that is not, by any way,
 // where a Mac lets a process go on in a directory whose parent was closed to it. What the
 // mode the guest gave refuses is refused here (see sysOpen, sysGetattrlistbulk, blockedAt).
+//
+// A directory of root's stays one that may be filled as well: its owner's bits are root's,
+// whom a Mac's kernel lets past them (from the source and not measured), and the host's
+// refusal would be everyone's. containermanagerd makes its containers' directories with no
+// mode at all and fills them before it gives them one.
 func (p *Process) hostMode(st *syscall.Stat_t, mode uint32) uint32 {
 	id := hostFileOf(st)
 	delete(p.m.said, id)
 	p.m.changed()
-	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR && mode&0o500 != 0o500 {
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return mode
+	}
+	keep := uint32(0o500)
+	if p.m.owned(id).UID == 0 {
+		keep = 0o700
+	}
+	if mode&keep != keep {
 		p.m.said[id] = uint16(mode & 0o7777)
-		return mode | 0o500
+		return mode | keep
 	}
 	return mode
 }
