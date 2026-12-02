@@ -359,6 +359,19 @@ func TestImage(t *testing.T) {
 			t.Errorf("Image(%#x) = %q+%#x, %v; want %q+%#x", tc.addr, path, offset, err, tc.path, tc.offset)
 		}
 	}
+	for _, tc := range []struct {
+		path string
+		want uint64
+	}{
+		{"/usr/lib/libA.dylib", testBase + 0x1000},
+		{"/usr/lib/libB.dylib", testBase + 0x9000},
+		{"/usr/lib/missing.dylib", 0},
+	} {
+		got, err := c.ImageAddress(tc.path)
+		if err != nil || got != tc.want {
+			t.Errorf("ImageAddress(%q) = (%#x, %v), want (%#x, nil)", tc.path, got, err, tc.want)
+		}
+	}
 }
 
 func TestPlatform(t *testing.T) {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 // collection builds a collection of sandbox profiles in the shape kernelProfiles reads, with a
@@ -247,6 +249,304 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 					t.Fatalf("Sandbox 264 verify = carry:%v x0:%d, want 0", carry, x0)
 				}
 				// The other call number stops as unimplemented (not mis-dispatched).
+				p.survey = true
+				p.missing = nil
+				if x0, carry, _ := p.trap(macSys, polAddr, tc.badCall, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+					t.Fatalf("Sandbox %d = carry:%v x0:%d missing=%d, want ENOSYS", tc.badCall, carry, x0, len(p.missing))
+				}
+			})
+		})
+	}
+}
+
+type memCacheFile []byte
+
+func (b memCacheFile) Size() int64 { return int64(len(b)) }
+func (b memCacheFile) Pread(off, n int64) ([]byte, error) {
+	if off < 0 || off >= int64(len(b)) {
+		return nil, nil
+	}
+	end := min(off+n, int64(len(b)))
+	out := make([]byte, end-off)
+	copy(out, b[off:end])
+	return out, nil
+}
+
+func appendULEB128(b []byte, v uint64) []byte {
+	for {
+		c := byte(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			c |= 0x80
+		}
+		b = append(b, c)
+		if v == 0 {
+			return b
+		}
+	}
+}
+
+// syntheticSandboxCache builds a minimal dyld shared cache containing libsystem_sandbox.dylib with
+// an export trie (LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO_ONLY) pointing symName at code, and
+// "Sandbox\x00" placed at libBase+strOff.
+func syntheticSandboxCache(t *testing.T, useDyldInfo bool, symName string, code []uint32, strOff uint64) *dyldcache.Cache {
+	t.Helper()
+	const (
+		cacheBase  = uint64(0x180000000)
+		libOff     = uint64(0x4000)
+		fnOff      = uint64(0x500)
+		linkeditVA = cacheBase + 0x8000
+		linkeditFO = uint64(0x8000)
+		trieFO     = uint64(0x8100)
+		textsOff   = uint64(0x300)
+		pathOff    = uint64(0x340)
+		mapsOff    = uint64(0x200)
+	)
+	buf := make([]byte, 0xC000)
+	// dyld shared cache header (arm64e, headerSize 0x188)
+	copy(buf[0:], "dyld_v1  arm64e\x00")
+	le.PutUint32(buf[0x10:], 0x188)
+	le.PutUint64(buf[0x88:], textsOff)
+	le.PutUint64(buf[0x90:], 1)
+	buf[0xD8] = byte(dyldcache.IOS)
+	le.PutUint32(buf[0x138:], uint32(mapsOff))
+	le.PutUint32(buf[0x13C:], 2) // __TEXT + __LINKEDIT mappings
+	// Mapping 0: TEXT [cacheBase, +0x8000) -> fileOff 0
+	le.PutUint64(buf[mapsOff:], cacheBase)
+	le.PutUint64(buf[mapsOff+8:], 0x8000)
+	le.PutUint64(buf[mapsOff+16:], 0)
+	// Mapping 1: LINKEDIT [linkeditVA, +0x4000) -> fileOff linkeditFO
+	le.PutUint64(buf[mapsOff+56:], linkeditVA)
+	le.PutUint64(buf[mapsOff+56+8:], 0x4000)
+	le.PutUint64(buf[mapsOff+56+16:], linkeditFO)
+	// imageText entry for libsystem_sandbox.dylib
+	le.PutUint64(buf[textsOff+16:], cacheBase+libOff)
+	le.PutUint32(buf[textsOff+24:], 0x4000)
+	le.PutUint32(buf[textsOff+28:], uint32(pathOff))
+	copy(buf[pathOff:], libSystemSandboxPath+"\x00")
+
+	// Build a minimal export trie for symName -> fnOff
+	var trie []byte
+	if symName != "" {
+		// Split symbol into two edges to exercise multi-level trie traversal.
+		split := len(symName) / 2
+		var term []byte
+		term = appendULEB128(term, 0)     // EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+		term = appendULEB128(term, fnOff) // symbol offset from image base
+
+		// Node 0 -> edge1 -> Node 1 -> edge2 -> Node 2 (terminal)
+		edge1, edge2 := symName[:split], symName[split:]
+		node1Off := uint64(1 + 1 + len(edge1) + 1 + 1) // termSize(0), nchild(1), edge1\0, child1(1 byte uleb)
+		node2Off := node1Off + uint64(1+1+len(edge2)+1+1)
+		trie = append(trie, 0, 1)
+		trie = append(append(trie, edge1...), 0)
+		trie = appendULEB128(trie, node1Off)
+		trie = append(trie, 0, 1)
+		trie = append(append(trie, edge2...), 0)
+		trie = appendULEB128(trie, node2Off)
+		trie = appendULEB128(trie, uint64(len(term)))
+		trie = append(trie, term...)
+		trie = append(trie, 0) // 0 children
+	} else {
+		trie = []byte{0, 0}
+	}
+	copy(buf[trieFO:], trie)
+
+	// Mach-O header at libOff: LC_SEGMENT_64(__LINKEDIT) + LC_DYLD_EXPORTS_TRIE / LC_DYLD_INFO_ONLY
+	hdr := buf[libOff:]
+	var expCmdSize uint32 = 16
+	if useDyldInfo {
+		expCmdSize = 48
+	}
+	le.PutUint32(hdr[0:], machHeader64)
+	le.PutUint32(hdr[4:], cpuARM64)
+	le.PutUint32(hdr[12:], 6) // MH_DYLIB
+	le.PutUint32(hdr[16:], 2) // ncmds
+	le.PutUint32(hdr[20:], 72+expCmdSize)
+	// cmd 0: LC_SEGMENT_64 __LINKEDIT (72 bytes)
+	cmd0 := hdr[32:]
+	le.PutUint32(cmd0[0:], 0x19)
+	le.PutUint32(cmd0[4:], 72)
+	copy(cmd0[8:24], "__LINKEDIT")
+	le.PutUint64(cmd0[24:], linkeditVA)
+	le.PutUint64(cmd0[32:], 0x4000)
+	le.PutUint64(cmd0[40:], linkeditFO)
+	le.PutUint64(cmd0[48:], 0x4000)
+	// cmd 1: export trie command
+	cmd1 := hdr[32+72:]
+	if useDyldInfo {
+		le.PutUint32(cmd1[0:], 0x80000022) // LC_DYLD_INFO_ONLY
+		le.PutUint32(cmd1[4:], 48)
+		le.PutUint32(cmd1[40:], uint32(trieFO))
+		le.PutUint32(cmd1[44:], uint32(len(trie)))
+	} else {
+		le.PutUint32(cmd1[0:], 0x80000033) // LC_DYLD_EXPORTS_TRIE
+		le.PutUint32(cmd1[4:], 16)
+		le.PutUint32(cmd1[8:], uint32(trieFO))
+		le.PutUint32(cmd1[12:], uint32(len(trie)))
+	}
+
+	// Place "Sandbox\x00" and function code inside libsystem_sandbox.dylib
+	copy(buf[libOff+strOff:], "Sandbox\x00")
+	for i, w := range code {
+		le.PutUint32(buf[libOff+fnOff+uint64(i*4):], w)
+	}
+
+	c, err := dyldcache.Open(func(suffix string) (dyldcache.File, error) {
+		if suffix != "" {
+			t.Fatalf("unexpected subcache %q", suffix)
+		}
+		return memCacheFile(buf), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestCacheRootlessSetStorageClassCall(t *testing.T) {
+	const (
+		strOff = 0x1200 // same 4 KiB page as fnOff (0x500 -> page offset 0x4000; 0x1200 -> page offset 0x5000, delta +1 page)
+		// adrp x0, #0x1000 (immlo=1, immhi=0 -> 0xB0000000); add x0, x0, #0x200 (0x91080000)
+		adrpX0Plus1Page = 0xB0000000
+		addX0Imm200     = 0x91080000
+		movW1_256       = 0x52802001 // open flags before first BL (must be cleared by BL)
+		movW1_260       = 0x52802081
+		movW1_261       = 0x528020A1
+		blStub          = 0x94000010
+		retab           = 0xD65F0FFF
+	)
+	// ADR X0, #+0x10 from pc=fnOff+4 -> targets fnOff+0x14 (0x514).
+	const (
+		adrStrOff = 0x514
+		adrX0P16  = 0x10000080 // adr x0, #16 (immhi=4 -> 16 bytes)
+	)
+	cases := []struct {
+		name        string
+		useDyldInfo bool
+		sym         string
+		code        []uint32
+		strOff      uint64
+		want        uint32
+	}{
+		{
+			name:   "LC_DYLD_EXPORTS_TRIE 261 (iOS 16+ / macOS 13+)",
+			sym:    "_rootless_convert_to_datavault",
+			code:   []uint32{movW1_256, blStub, adrpX0Plus1Page, addX0Imm200, movW1_261, blStub, retab},
+			strOff: strOff,
+			want:   261,
+		},
+		{
+			name:   "LC_DYLD_EXPORTS_TRIE 260 (iOS 14-15 / macOS 11-12)",
+			sym:    "_rootless_convert_to_datavault",
+			code:   []uint32{movW1_256, blStub, adrpX0Plus1Page, addX0Imm200, movW1_260, blStub, retab},
+			strOff: strOff,
+			want:   260,
+		},
+		{
+			name:        "LC_DYLD_INFO_ONLY 260",
+			useDyldInfo: true,
+			sym:         "_rootless_convert_to_datavault",
+			code:        []uint32{movW1_256, blStub, adrpX0Plus1Page, addX0Imm200, movW1_260, blStub, retab},
+			strOff:      strOff,
+			want:        260,
+		},
+		{
+			name:   "mov w1 scheduled before adrp+add",
+			sym:    "_rootless_convert_to_datavault",
+			code:   []uint32{movW1_261, adrpX0Plus1Page, addX0Imm200, blStub, retab},
+			strOff: strOff,
+			want:   261,
+		},
+		{
+			name:   "adr x0 direct pc-relative string",
+			sym:    "_rootless_convert_to_datavault",
+			code:   []uint32{movW1_261, adrX0P16, blStub, retab},
+			strOff: adrStrOff,
+			want:   261,
+		},
+		{
+			name:   "missing symbol returns 0",
+			sym:    "_other_symbol",
+			code:   []uint32{adrpX0Plus1Page, addX0Imm200, movW1_261, blStub, retab},
+			strOff: strOff,
+			want:   0,
+		},
+	}
+	for _, tc := range cases {
+		c := syntheticSandboxCache(t, tc.useDyldInfo, tc.sym, tc.code, tc.strOff)
+		got, err := cacheRootlessSetStorageClassCall(c)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got (%d, %v), want (%d, nil)", tc.name, got, err, tc.want)
+		}
+	}
+	if got, err := cacheRootlessSetStorageClassCall(&dyldcache.Cache{}); err != nil || got != 0 {
+		t.Errorf("empty cache: got (%d, %v), want (0, nil)", got, err)
+	}
+}
+
+func TestSandboxSetStorageClassFromCacheWithStrippedKernel(t *testing.T) {
+	const (
+		strOff          = 0x1200
+		adrpX0Plus1Page = 0xB0000000
+		addX0Imm200     = 0x91080000
+		movW1_260       = 0x52802081
+		movW1_261       = 0x528020A1
+		blStub          = 0x94000010
+		retab           = 0xD65F0FFF
+	)
+	for _, tc := range []struct {
+		name     string
+		movW1    uint32
+		wantCall uint64
+		badCall  uint64
+	}{
+		{"stripped iOS 14-15 cache uses 260", movW1_260, 260, 261},
+		{"stripped iOS 16+ cache uses 261", movW1_261, 261, 260},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProcess(t)
+			// Attach a stripped kernelcache (would return 0 alone) plus a dyld cache with libsystem_sandbox.dylib.
+			strippedKC := syntheticSandboxFileset([]string{"_hook_policy_syscall"})
+			p.m.cfg.KernelReading = func(_ string, read func([]byte) ([]byte, error)) ([]byte, error) {
+				return read(strippedKC)
+			}
+			p.m.cfg.Cache = syntheticSandboxCache(t, false, "_rootless_convert_to_datavault",
+				[]uint32{adrpX0Plus1Page, addX0Imm200, tc.movW1, blStub, retab}, strOff)
+			dir := filepath.Join(p.m.cfg.Home, "cache_folders_dir")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			guestDir := p.m.user.home + "/cache_folders_dir"
+
+			onMain(func() {
+				const macSys = 381
+				p.uid = 0
+				p.entitlements = "<dict><key>com.apple.rootless.storage.folders</key><true/></dict>"
+				base, ok := p.alloc(0x4000, allocation{name: "sb-cache-test"})
+				if !ok {
+					t.Fatal("alloc failed")
+				}
+				polAddr := base
+				pathAddr := base + 0x40
+				classAddr := base + 0x100
+				argAddr := base + 0x200
+				p.write(polAddr, str("Sandbox"))
+				p.write(pathAddr, str(guestDir))
+				p.write(classAddr, str("folders"))
+
+				fd, carry, _ := p.trap(number(t, "open"), pathAddr, 0, 0)
+				if carry {
+					t.Fatalf("open %s failed with errno %d", guestDir, fd)
+				}
+				p.write(argAddr, le64(fd, classAddr))
+
+				if x0, carry, _ := p.trap(macSys, polAddr, tc.wantCall, argAddr); carry || x0 != 0 {
+					t.Fatalf("Sandbox %d = carry:%v x0:%d, want 0", tc.wantCall, carry, x0)
+				}
+				if x0, carry, _ := p.trap(macSys, polAddr, 264, argAddr); carry || x0 != 0 {
+					t.Fatalf("Sandbox 264 verify = carry:%v x0:%d, want 0", carry, x0)
+				}
 				p.survey = true
 				p.missing = nil
 				if x0, carry, _ := p.trap(macSys, polAddr, tc.badCall, argAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {

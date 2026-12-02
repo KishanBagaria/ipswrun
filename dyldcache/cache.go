@@ -270,6 +270,33 @@ func (c *Cache) ImagePaths() ([]string, error) {
 	return paths, nil
 }
 
+// ImageAddress returns the unslid load address of the image with install name path, or 0 if not found.
+func (c *Cache) ImageAddress(path string) (uint64, error) {
+	if c == nil || c.Files[""] == nil {
+		return 0, nil
+	}
+	if err := c.readTexts(); err != nil {
+		return 0, err
+	}
+	if len(c.texts) == 0 {
+		return 0, nil
+	}
+	first, last := c.texts[0].path, c.texts[0].path
+	for _, t := range c.texts {
+		first, last = min(first, t.path), max(last, t.path)
+	}
+	names, err := c.Files[""].Pread(int64(first), int64(last-first)+1024)
+	if err != nil {
+		return 0, err
+	}
+	for _, t := range c.texts {
+		if off := int(t.path - first); off < len(names) && cstring(names[off:]) == path {
+			return t.address, nil
+		}
+	}
+	return 0, nil
+}
+
 func (m *Mapping) slideInfo() (*slideInfo, error) {
 	if m.slide != nil || m.slideSize == 0 {
 		return m.slide, nil

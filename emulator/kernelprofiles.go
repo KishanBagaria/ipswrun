@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"github.com/blacktop/go-macho"
 )
 
@@ -252,7 +253,239 @@ func (p *Process) kernelHasProfile(name string, a []uint64) bool {
 	return slices.Contains(m.profiles, name)
 }
 
-const rootlessSetClassReading = "sandbox rootless set storage class call, 1"
+const (
+	rootlessSetClassReading = "sandbox rootless set storage class call, 1"
+	libSystemSandboxPath    = "/usr/lib/system/libsystem_sandbox.dylib"
+)
+
+func readCacheAt(c *dyldcache.Cache, addr uint64, n int) ([]byte, error) {
+	m := c.Mapping(addr)
+	if m == nil || n <= 0 {
+		return nil, nil
+	}
+	off := addr - m.Address
+	if off >= m.Size {
+		return nil, nil
+	}
+	want := min(uint64(n), m.Size-off)
+	return m.File.Pread(int64(m.Offset+off), int64(want))
+}
+
+func cacheHasString(c *dyldcache.Cache, addr uint64, want string) bool {
+	b, err := readCacheAt(c, addr, len(want)+1)
+	return err == nil && len(b) == len(want)+1 && string(b[:len(want)]) == want && b[len(want)] == 0
+}
+
+func readULEB128(b []byte) (uint64, int, bool) {
+	var v uint64
+	var shift uint
+	for i, c := range b {
+		if shift >= 64 {
+			return 0, 0, false
+		}
+		v |= uint64(c&0x7f) << shift
+		if c&0x80 == 0 {
+			return v, i + 1, true
+		}
+		shift += 7
+	}
+	return 0, 0, false
+}
+
+// lookupExportTrie resolves a regular (non-reexport, non-resolver) symbol offset from a Mach-O
+// LC_DYLD_EXPORTS_TRIE / LC_DYLD_INFO export trie.
+func lookupExportTrie(trie []byte, name string) (uint64, bool) {
+	var node uint64
+	rem := name
+	for {
+		if node >= uint64(len(trie)) {
+			return 0, false
+		}
+		p := int(node)
+		termSize, n, ok := readULEB128(trie[p:])
+		if !ok {
+			return 0, false
+		}
+		p += n
+		if uint64(p)+termSize > uint64(len(trie)) {
+			return 0, false
+		}
+		if rem == "" {
+			if termSize == 0 {
+				return 0, false
+			}
+			term := trie[p : p+int(termSize)]
+			flags, fn, ok := readULEB128(term)
+			if !ok || flags&0x1B != 0 { // require REGULAR (0), not REEXPORT (0x8) or STUB_AND_RESOLVER (0x10)
+				return 0, false
+			}
+			addr, _, ok := readULEB128(term[fn:])
+			return addr, ok
+		}
+		p += int(termSize)
+		if p >= len(trie) {
+			return 0, false
+		}
+		children := int(trie[p])
+		p++
+		matched := false
+		for range children {
+			end := bytes.IndexByte(trie[p:], 0)
+			if end < 0 {
+				return 0, false
+			}
+			edge := string(trie[p : p+end])
+			p += end + 1
+			child, cn, ok := readULEB128(trie[p:])
+			if !ok {
+				return 0, false
+			}
+			p += cn
+			if len(edge) > 0 && strings.HasPrefix(rem, edge) {
+				rem = rem[len(edge):]
+				node = child
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return 0, false
+		}
+	}
+}
+
+// cacheRootlessSetStorageClassCall inspects the release's own /usr/lib/system/libsystem_sandbox.dylib
+// in the dyld shared cache and reads the exact __mac_syscall("Sandbox", N, ...) call number passed by
+// _rootless_convert_to_datavault (260 on macOS 11-12 and iOS 14-15; 261 on macOS 13+ and iOS 16+).
+// This works uniformly on both macOS and iOS, including stripped iOS kernelcaches and pre-MH_FILESET
+// iOS 14, without needing to fetch the kernelcache. Returns 0 if indeterminate.
+func cacheRootlessSetStorageClassCall(c *dyldcache.Cache) (uint32, error) {
+	if c == nil {
+		return 0, nil
+	}
+	libAddr, err := c.ImageAddress(libSystemSandboxPath)
+	if err != nil || libAddr == 0 {
+		return 0, err
+	}
+	hdr, err := readCacheAt(c, libAddr, 32)
+	if err != nil || len(hdr) < 32 || le.Uint32(hdr[0:]) != machHeader64 {
+		return 0, err
+	}
+	ncmds, sizeofcmds := le.Uint32(hdr[16:]), le.Uint32(hdr[20:])
+	if sizeofcmds == 0 || sizeofcmds > 1<<20 {
+		return 0, nil
+	}
+	cmds, err := readCacheAt(c, libAddr, 32+int(sizeofcmds))
+	if err != nil || len(cmds) < 32+int(sizeofcmds) {
+		return 0, err
+	}
+	var expOff, expSize uint32
+	var leVM, leFileOff uint64
+	off := uint32(32)
+	for range ncmds {
+		if off+8 > uint32(len(cmds)) {
+			break
+		}
+		cmd, size := le.Uint32(cmds[off:]), le.Uint32(cmds[off+4:])
+		if size < 8 || off+size > uint32(len(cmds)) {
+			break
+		}
+		switch cmd {
+		case 0x19: // LC_SEGMENT_64
+			if size >= 72 && strings.TrimRight(string(cmds[off+8:off+24]), "\x00") == "__LINKEDIT" {
+				leVM = le.Uint64(cmds[off+24:])
+				leFileOff = le.Uint64(cmds[off+40:])
+			}
+		case 0x80000033: // LC_DYLD_EXPORTS_TRIE
+			if size >= 16 {
+				expOff = le.Uint32(cmds[off+8:])
+				expSize = le.Uint32(cmds[off+12:])
+			}
+		case 0x22, 0x80000022: // LC_DYLD_INFO / LC_DYLD_INFO_ONLY
+			if size >= 48 && expSize == 0 {
+				expOff = le.Uint32(cmds[off+40:])
+				expSize = le.Uint32(cmds[off+44:])
+			}
+		}
+		off += size
+	}
+	if leVM == 0 || expSize == 0 || expSize > 4<<20 || uint64(expOff) < leFileOff {
+		return 0, nil
+	}
+	leMap := c.Mapping(leVM)
+	if leMap == nil {
+		return 0, nil
+	}
+	trieOffInMap := (leVM - leMap.Address) + (uint64(expOff) - leFileOff)
+	if trieOffInMap+uint64(expSize) > leMap.Size {
+		return 0, nil
+	}
+	trie, err := leMap.File.Pread(int64(leMap.Offset+trieOffInMap), int64(expSize))
+	if err != nil || len(trie) < int(expSize) {
+		return 0, err
+	}
+	symOff, ok := lookupExportTrie(trie, "_rootless_convert_to_datavault")
+	if !ok {
+		return 0, nil
+	}
+	fnAddr := libAddr + symOff
+	code, err := readCacheAt(c, fnAddr, 256)
+	if err != nil {
+		return 0, err
+	}
+	var pages [31]uint64
+	var x0IsSandbox bool
+	var w1Imm uint32
+	for i := 0; i+4 <= len(code); i += 4 {
+		w := le.Uint32(code[i:])
+		pc := fnAddr + uint64(i)
+		rd := w & 0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000 && rd < 31: // ADRP Xd, #imm
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi<<2)|immlo) << 12
+			if imm&(1<<32) != 0 {
+				imm |= ^int64((1 << 33) - 1)
+			}
+			pages[rd] = uint64(int64(pc&^0xFFF) + imm)
+			if rd == 0 {
+				x0IsSandbox = false
+			}
+		case w&0x9F00001F == 0x10000000: // ADR X0, #imm
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi << 2) | immlo)
+			if imm&(1<<20) != 0 {
+				imm |= ^int64((1 << 21) - 1)
+			}
+			x0IsSandbox = cacheHasString(c, uint64(int64(pc)+imm), "Sandbox")
+		case w&0xFF80001F == 0x91000000: // ADD X0, Xn, #imm12{, LSL #12}
+			rn := (w >> 5) & 0x1F
+			if rn < 31 && pages[rn] != 0 {
+				imm12 := uint64((w >> 10) & 0xFFF)
+				if (w>>22)&1 != 0 {
+					imm12 <<= 12
+				}
+				x0IsSandbox = cacheHasString(c, pages[rn]+imm12, "Sandbox")
+			} else {
+				x0IsSandbox = false
+			}
+		case w&0x7FE0001F == 0x52800001: // MOVZ W1/X1, #imm16 (hw=0)
+			w1Imm = (w >> 5) & 0xFFFF
+		case w&0xFC000000 == 0x94000000: // BL #imm
+			if x0IsSandbox && w1Imm != 0 {
+				return w1Imm, nil
+			}
+			pages = [31]uint64{}
+			x0IsSandbox = false
+			w1Imm = 0
+		case w == 0xD65F03C0 || w == 0xD65F0BFF || w == 0xD65F0FFF: // RET / RETAA / RETAB
+			return 0, nil
+		}
+	}
+	return 0, nil
+}
 
 // kernelRootlessSetStorageClassCall inspects the release's own com.apple.security.sandbox kext
 // symbol table to determine which __mac_syscall number maps to _syscall_rootless_set_storage_class:
@@ -289,8 +522,9 @@ func kernelRootlessSetStorageClassCall(kc []byte) (uint32, error) {
 }
 
 // sandboxSetStorageClassCall returns the release's Sandbox __mac_syscall number for
-// _syscall_rootless_set_storage_class (260 on macOS 11-12, 261 on macOS 13+), derived from the
-// release's own kernelcache rather than hardcoded by build. When no kernelcache is attached (e.g.
+// _syscall_rootless_set_storage_class (260 on macOS 11-12 / iOS 14-15, 261 on macOS 13+ / iOS 16+),
+// derived from the release's own libsystem_sandbox.dylib in the dyld shared cache (falling back to
+// the kernelcache symbol table when no cache image is present). When neither is attached (e.g.
 // synthetic unit tests), defaults to 261.
 func (p *Process) sandboxSetStorageClassCall() uint32 {
 	m := p.m
@@ -298,6 +532,16 @@ func (p *Process) sandboxSetStorageClassCall() uint32 {
 		return m.sandboxSetClassCall
 	}
 	m.sandboxSetClassDone = true
+	if m.cfg.Cache != nil {
+		n, err := away(m.clock, func() (uint32, error) {
+			return cacheRootlessSetStorageClassCall(m.cfg.Cache)
+		})
+		if err == nil && n != 0 {
+			m.sandboxSetClassCall = n
+			p.note("  sandbox rootless set_storage_class call (from libsystem_sandbox): %d", n)
+			return n
+		}
+	}
 	if m.cfg.KernelReading == nil {
 		m.sandboxSetClassCall = 261
 		return 261
