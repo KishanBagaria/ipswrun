@@ -266,27 +266,36 @@ func (m *Machine) settle(moves bool) {
 }
 
 // sysMsync is msync(address, length, flags): what was written through a mapping of a file is
-// written to it, which here it is as soon as anyone looks. Asked both to wait and not to wait
-// it is EINVAL, as is an address inside a page; of memory that is not mapped ENOMEM; of memory
-// that is no file's nothing. As measured.
+// written to it, which here it is as soon as anyone looks. Matches XNU bsd/kern/kern_mman.c
+// msync_nocancel as measured on macOS 27.2.1: MS_ASYNC|MS_SYNC together, unaligned address,
+// zero length, or address+length overflow is EINVAL; any unmapped hole in the page-rounded
+// range is ENOMEM; unknown flag bits outside MS_ASYNC|MS_INVALIDATE|MS_KILLPAGES|MS_DEACTIVATE|
+// MS_SYNC are ignored; and MS_KILLPAGES/MS_DEACTIVATE only advise page eviction/deactivation
+// without flushing or advancing file mtime.
 func sysMsync(p *Process, a []uint64) int64 {
-	const async, invalidate, synchronous, known = 0x1, 0x2, 0x10, 0x1 | 0x2 | 0x10
-	addr, flags := a[0]&tbiMask, a[2]
+	const (
+		msAsync      = 0x0001
+		msInvalidate = 0x0002
+		msKillPages  = 0x0004
+		msDeactivate = 0x0008
+		msSync       = 0x0010
+	)
+	addr, size, flags := a[0]&tbiMask, a[1], uint32(a[2])
+	rounded := align(size, pageSize)
 	switch {
-	case addr%pageSize != 0, flags&async != 0 && flags&synchronous != 0, a[1] == 0: // as measured
+	case addr%pageSize != 0, flags&msAsync != 0 && flags&msSync != 0, size == 0, rounded < size, addr+rounded < addr:
 		return -eINVAL
-	case flags&^known != 0:
-		p.unimplemented("msync with flags that were not measured", a)
-		return -eNOSYS
 	}
-	for at, end := addr, addr+align(a[1], pageSize); at < end; {
+	for at, end := addr, addr+rounded; at < end; {
 		r := p.findRegion(at)
 		if r == nil {
 			return -eNOMEM
 		}
 		at = r.end
 	}
-	p.m.settle(true)
+	if flags&(msKillPages|msDeactivate) == 0 {
+		p.m.settle(true)
+	}
 	return 0
 }
 

@@ -1,7 +1,11 @@
 package emulator
 
 import (
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestLocalSocketReuseAddr(t *testing.T) {
@@ -121,6 +125,144 @@ func TestLocalSocketReuseAddr(t *testing.T) {
 		}
 		if r := setReuse(sp0, 1, 4); r != -eINVAL {
 			t.Errorf("sp0 setsockopt after SHUT_RDWR = %d, want -EINVAL", r)
+		}
+	})
+}
+
+func TestMsyncFlags(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			msAsync      = 0x0001
+			msInvalidate = 0x0002
+			msKillPages  = 0x0004
+			msDeactivate = 0x0008
+			msSync       = 0x0010
+		)
+		// Create a 1-page file in guest home and map it MAP_SHARED RW.
+		hostPath := filepath.Join(p.mounts[0].root.Name(), "msync.bin")
+		initBuf := make([]byte, pageSize)
+		initBuf[0] = 0x11
+		if err := os.WriteFile(hostPath, initBuf, 0o600); err != nil {
+			t.Fatalf("writeFile: %v", err)
+		}
+		// Backdate mtime so we can detect whether msync moves it.
+		past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+		if err := os.Chtimes(hostPath, past, past); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		fd := p.doOpen(p.m.user.home+"/msync.bin", 2 /* O_RDWR */, 0)
+		if fd < 0 {
+			t.Fatalf("open = %d", fd)
+		}
+		addr := sysMmap(p, []uint64{0, pageSize, 3 /* PROT_READ|PROT_WRITE */, 1 /* MAP_SHARED */, uint64(fd), 0})
+		if addr < 0 {
+			t.Fatalf("mmap MAP_SHARED = %d", addr)
+		}
+		mAddr := uint64(addr)
+
+		// Dirty through the shared mapping and verify MS_KILLPAGES & MS_DEACTIVATE succeed
+		// without advancing mtime or discarding the written byte (measured on macOS 27.2.1).
+		p.write(mAddr, []byte{0x55})
+		for _, fl := range []uint64{
+			msKillPages,
+			msDeactivate,
+			msKillPages | msDeactivate,
+			msKillPages | msAsync,
+			msKillPages | msSync,
+			msKillPages | msInvalidate,
+			msDeactivate | msSync,
+		} {
+			if r := sysMsync(p, []uint64{mAddr, pageSize, fl}); r != 0 {
+				t.Errorf("msync(MAP_SHARED, %#x) = %d, want 0", fl, r)
+			}
+		}
+		if got := p.read(mAddr, 1)[0]; got != 0x55 {
+			t.Errorf("mem[0] after MS_KILLPAGES/MS_DEACTIVATE = %#x, want 0x55", got)
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(hostPath, &st); err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if st.Mtimespec.Sec != past.Unix() {
+			t.Errorf("MS_KILLPAGES/MS_DEACTIVATE moved mtime: got %d, want %d", st.Mtimespec.Sec, past.Unix())
+		}
+
+		// MS_SYNC flushes and advances mtime.
+		if r := sysMsync(p, []uint64{mAddr, pageSize, msSync}); r != 0 {
+			t.Errorf("msync(MS_SYNC) = %d, want 0", r)
+		}
+		if err := syscall.Stat(hostPath, &st); err != nil {
+			t.Fatalf("stat after MS_SYNC: %v", err)
+		}
+		if st.Mtimespec.Sec == past.Unix() {
+			t.Errorf("MS_SYNC did not advance mtime")
+		}
+		gotFile, err := os.ReadFile(hostPath)
+		if err != nil || gotFile[0] != 0x55 {
+			t.Errorf("file[0] after MS_SYNC = %#x (err %v), want 0x55", gotFile[0], err)
+		}
+
+		// All other valid flag combinations (including ignored high bits and upper-32-bit garbage).
+		for _, fl := range []uint64{0, msAsync, msInvalidate, msAsync | msInvalidate, msSync | msInvalidate, 0x20, 0x80000000, (uint64(0xdeadbeef) << 32) | msKillPages} {
+			if r := sysMsync(p, []uint64{mAddr, pageSize, fl}); r != 0 {
+				t.Errorf("msync(flags=%#x) = %d, want 0", fl, r)
+			}
+		}
+
+		// MS_ASYNC | MS_SYNC -> EINVAL (including with MS_KILLPAGES or unmapped addr).
+		for _, fl := range []uint64{msAsync | msSync, msKillPages | msAsync | msSync, 0xffffffff} {
+			if r := sysMsync(p, []uint64{mAddr, pageSize, fl}); r != -eINVAL {
+				t.Errorf("msync(flags=%#x) = %d, want -EINVAL", fl, r)
+			}
+		}
+		if r := sysMsync(p, []uint64{0, pageSize, msAsync | msSync}); r != -eINVAL {
+			t.Errorf("msync(unmapped, MS_ASYNC|MS_SYNC) = %d, want -EINVAL", r)
+		}
+
+		// Misaligned, zero length, and addr+len overflow -> EINVAL.
+		if r := sysMsync(p, []uint64{mAddr + 1, pageSize, msKillPages}); r != -eINVAL {
+			t.Errorf("msync(misaligned) = %d, want -EINVAL", r)
+		}
+		if r := sysMsync(p, []uint64{mAddr, 0, msKillPages}); r != -eINVAL {
+			t.Errorf("msync(len=0) = %d, want -EINVAL", r)
+		}
+		if r := sysMsync(p, []uint64{mAddr, ^uint64(0), msKillPages}); r != -eINVAL {
+			t.Errorf("msync(overflow) = %d, want -EINVAL", r)
+		}
+
+		// Unmapped address and hole in range -> ENOMEM.
+		if r := sysMsync(p, []uint64{0, pageSize, msKillPages}); r != -eNOMEM {
+			t.Errorf("msync(NULL) = %d, want -ENOMEM", r)
+		}
+		anon := sysMmap(p, []uint64{0, 3 * pageSize, 3, 0x1002 /* MAP_PRIVATE|MAP_ANON */, ^uint64(0), 0})
+		if anon < 0 {
+			t.Fatalf("mmap anon = %d", anon)
+		}
+		if r := sysMsync(p, []uint64{uint64(anon), 3 * pageSize, msKillPages}); r != 0 {
+			t.Errorf("msync(anon, MS_KILLPAGES) = %d, want 0", r)
+		}
+		if r := sysMunmap(p, []uint64{uint64(anon) + pageSize, pageSize}); r != 0 {
+			t.Fatalf("munmap hole = %d", r)
+		}
+		if r := sysMsync(p, []uint64{uint64(anon), 3 * pageSize, msKillPages}); r != -eNOMEM {
+			t.Errorf("msync(hole, MS_KILLPAGES) = %d, want -ENOMEM", r)
+		}
+		if r := sysMsync(p, []uint64{uint64(anon), 3 * pageSize, msDeactivate}); r != -eNOMEM {
+			t.Errorf("msync(hole, MS_DEACTIVATE) = %d, want -ENOMEM", r)
+		}
+
+		// PROT_NONE mapping succeeds with MS_KILLPAGES and MS_DEACTIVATE.
+		noneAddr := sysMmap(p, []uint64{0, pageSize, 0 /* PROT_NONE */, 0x1002, ^uint64(0), 0})
+		if noneAddr < 0 {
+			t.Fatalf("mmap PROT_NONE = %d", noneAddr)
+		}
+		if r := sysMsync(p, []uint64{uint64(noneAddr), pageSize, msKillPages}); r != 0 {
+			t.Errorf("msync(PROT_NONE, MS_KILLPAGES) = %d, want 0", r)
+		}
+		// msync_nocancel trap with upper-32-bit garbage in flags.
+		if x0, carry, stopped := p.trap(number(t, "msync_nocancel"), mAddr, 1, (uint64(0x11111111)<<32)|msKillPages); stopped != "" || carry || x0 != 0 {
+			t.Errorf("msync_nocancel(garbage|MS_KILLPAGES) = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
 		}
 	})
 }
