@@ -720,6 +720,58 @@ func TestThreadSuspendAndResume(t *testing.T) {
 			t.Errorf("thread_suspend at INT_MAX = ok:%v code:%d, want KERN_RESOURCE_SHORTAGE", ok, codeOf(r))
 		}
 		worker.suspendCount = 0
+
+		// Pending signal queued while a waiting thread is suspended interrupts the wait upon resume.
+		const sigUsr1 = 30
+		p.sigactions[sigUsr1] = sigAction{handler: codeAddr + 0x200}
+		p.switchTo(worker)
+		p.wait(waitSleep, 0, p.m.clock.now().Add(time.Minute), timedOut)
+		p.switchTo(main)
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_suspend(sleeping) = ok:%v code:%d", ok, codeOf(r))
+		}
+		p.pending = append(p.pending, pendingSignal{sig: sigUsr1, to: worker})
+		p.nudge(p.pending[len(p.pending)-1])
+		if worker.state != waiting {
+			t.Fatalf("nudge interrupted suspended worker: state=%d, want waiting", worker.state)
+		}
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_resume(sleeping+pending signal) = ok:%v code:%d", ok, codeOf(r))
+		}
+		if worker.state != runnable || worker.answer == nil || worker.answer.x0 != eINTR || !worker.answer.carry {
+			t.Errorf("after resume with pending signal: state=%d answer=%+v, want runnable/EINTR", worker.state, worker.answer)
+		}
+		p.pending = nil
+		worker.answer = nil
+
+		// thread_set_state(ARM_THREAD_STATE64) on a thread woken from ulock_wait clears ulockAddr/answer
+		// so deliver() does not clobber x0 on resume.
+		worker.ulockAddr = dataAddr + 0x400
+		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_suspend(ulock) = ok:%v code:%d", ok, codeOf(r))
+		}
+		if rGS, ok := threadKP(worker).request(p, 3603, append(make([]byte, 32), le32(armThreadState64, armThreadState64Words)...)); !ok || codeOf(rGS) != 0 {
+			t.Fatalf("thread_get_state(ulock) = ok:%v code:%d", ok, codeOf(rGS))
+		} else {
+			state := append([]byte(nil), rGS.body[16:16+armThreadState64Words*4]...)
+			le.PutUint64(state[0:8], 0xDEADBEEF)
+			setReq := append(append(make([]byte, 32), le32(armThreadState64, armThreadState64Words)...), state...)
+			if rSS, ok := threadKP(worker).request(p, 3604, setReq); !ok || codeOf(rSS) != 0 {
+				t.Fatalf("thread_set_state(ulock) = ok:%v code:%d", ok, codeOf(rSS))
+			}
+		}
+		if worker.ulockAddr != 0 || worker.answer != nil {
+			t.Errorf("setThreadState did not clear ulockAddr/answer: ulockAddr=%#x answer=%+v", worker.ulockAddr, worker.answer)
+		}
+		if r, ok := threadKP(worker).request(p, 3606, req); !ok || codeOf(r) != 0 {
+			t.Fatalf("thread_resume(ulock) = ok:%v code:%d", ok, codeOf(r))
+		}
+		p.switchTo(worker)
+		if got := p.x(0); got != 0xDEADBEEF {
+			t.Errorf("after switchTo(worker) x0=%#x, want 0xDEADBEEF (deliver clobbered x0)", got)
+		}
+		p.switchTo(main)
+
 		p.end(worker)
 		if r, ok := threadKP(worker).request(p, 3605, req); !ok || codeOf(r) != kernTerminated {
 			t.Errorf("thread_suspend(dead) = ok:%v code:%d, want KERN_TERMINATED", ok, codeOf(r))

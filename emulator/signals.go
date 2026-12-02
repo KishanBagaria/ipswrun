@@ -454,6 +454,7 @@ func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
 		setReg(regNZCV, cpsr)
 		t.pc = pc
 		t.answer = nil
+		t.ulockAddr = 0
 		return true
 	case armExceptionState64, armExceptionState64V2:
 		return len(state) == armExceptionState64Words*4

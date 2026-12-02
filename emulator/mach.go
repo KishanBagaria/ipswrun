@@ -30,13 +30,13 @@ const (
 	kernInvalidArg     = 4
 	kernFailure        = 5
 	kernMemoryError    = 10
-	kernAlreadyInSet     = 11
-	kernNotInSet         = 12
-	kernInvalidName      = 15
-	kernInvalidRight     = 17
-	kernInvalidValue     = 18
-	kernTerminated       = 37
-	kernNotSupported     = 46
+	kernAlreadyInSet   = 11
+	kernNotInSet       = 12
+	kernInvalidName    = 15
+	kernInvalidRight   = 17
+	kernInvalidValue   = 18
+	kernTerminated     = 37
+	kernNotSupported   = 46
 	sendInvalidDest    = 0x10000003
 	sendTooSmall       = 0x10000008
 	rcvTimedOut        = 0x10004003
@@ -1043,6 +1043,13 @@ func migThreadResume(p *Process, _ []byte) migReply {
 	}
 	t.suspendCount--
 	p.note("  thread_resume thread %d -> count %d", t.id, t.suspendCount)
+	if t.suspendCount == 0 && t.state == waiting {
+		for _, s := range p.pending {
+			if s.takes(t) && p.interrupt4(t, s.sig) {
+				break
+			}
+		}
+	}
 	return migCode(0)
 }
 
