@@ -1846,7 +1846,7 @@ var (
 		"file-read*", "file-read-metadata", "file-write*", "file-write-data", "file-write-create", "file-ioctl",
 		"network*", "network-inbound", "network-bind", "mach-register", "mach-priv-host-port", "user-preference-read",
 		"system-fsctl", "system-info", "authorization-right-obtain", "distributed-notification-post", "job-creation",
-		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "forbidden-tcc-manage", "default"}
+		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "forbidden-tcc-manage", "device-camera", "default"}
 	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*"}
 )
 

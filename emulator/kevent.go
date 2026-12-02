@@ -283,8 +283,24 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 			if f := p.fds[c.ident]; f != nil && (f.fse != nil || f.fseDevice) {
 				p.unimplemented("kevent of /dev/fsevents or a watcher of the files' changes", nil)
 			}
-			if !p.changePipe(q, c) && !p.changeKQ(q, c) { // of a descriptor that is no pipe's or kqueue's: nothing here says when
-				p.ignored[int(c.filter)]++
+			if !p.changePipe(q, c) && !p.changeKQ(q, c) {
+				switch {
+				case c.flags&evAdd == 0:
+					// Missing watch on EV_DELETE/EV_ENABLE/EV_DISABLE (e.g. dispatch_source
+					// cleanup after close(fd)): report ENOENT when EV_RECEIPT is set, matching
+					// changeVnode and XNU kevent_register.
+					if c.flags&evReceipt != 0 {
+						refused := c
+						refused.flags, refused.data = c.flags|evError, eNOENT
+						q.errors = append(q.errors, refused)
+					}
+				case p.fds[c.ident] == nil:
+					refused := c
+					refused.flags, refused.data = c.flags|evError, eBADF
+					q.errors = append(q.errors, refused)
+				default:
+					p.ignored[int(c.filter)]++
+				}
 			}
 		case filterProc:
 			p.changeProc(q, c)

@@ -77,6 +77,9 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 	if id == 425 && k.kind == kindHost {
 		return p.kextRequest(body)
 	}
+	if id == 3215 && k.kind == kindTask && k.of == p {
+		return migPortExtractRight(p, body), true
+	}
 	if id == 412 && k.kind == kindHost && len(body) >= 40 {
 		// host_get_special_port(host, node, which): the ports the host keeps for root. A user is
 		// refused them all (KERN_INVALID_ARGUMENT), as measured. Root gets the host's port for
@@ -198,6 +201,52 @@ func migPortGetRefs(p *Process, body []byte) migReply {
 		return held(r.port.set)
 	}
 	return migData(le32(0)) // a dead name, which a port that is there is not
+}
+
+// migPortExtractRight is mach_port_extract_right(task, name, msgt_name, &poly, &polyPoly) (MIG 3215),
+// matching XNU osfmk/ipc/mach_port.c and native macOS 27.2.1 measurements.
+func migPortExtractRight(p *Process, body []byte) migReply {
+	const (
+		kernInvalidRight = 17
+		kernInvalidValue = 18
+	)
+	if len(body) < 40 {
+		return migCode(migBadArguments)
+	}
+	name, msgtName := le.Uint32(body[32:]), le.Uint32(body[36:])
+	if msgtName < moveReceive || msgtName > makeSendOnce {
+		return migCode(kernInvalidValue)
+	}
+	if name == 0 || name == portDead {
+		return migCode(kernInvalidRight)
+	}
+	r := p.names[name]
+	if r == nil {
+		return migCode(kernInvalidName)
+	}
+	if r.port.dead {
+		return migCode(kernInvalidRight)
+	}
+	switch msgtName {
+	case moveReceive, makeSend, makeSendOnce:
+		if !r.receive || r.port.set {
+			return migCode(kernInvalidRight)
+		}
+	case moveSend, copySend:
+		if r.sends == 0 {
+			return migCode(kernInvalidRight)
+		}
+	case moveSendOnce:
+		if !r.once {
+			return migCode(kernInvalidRight)
+		}
+	}
+	c := p.takeIn(name, msgtName)
+	if c.port == nil {
+		return migCode(kernInvalidRight)
+	}
+	outName := p.giveOut(c, nil)
+	return migReply{body: append(le32(1), portDescriptor(outName, byte(c.disposition))...), complex: true}
 }
 
 // The three ports a task keeps for whoever asks, as a shell keeps the port it found launchd by
