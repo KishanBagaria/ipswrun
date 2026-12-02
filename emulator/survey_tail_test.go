@@ -317,3 +317,27 @@ func TestKextRequestLoadedFull(t *testing.T) {
 		t.Errorf("without layout, OSBundleLoadAddress should be omitted, got %s", got)
 	}
 }
+
+func TestAMFIQueryBootargState(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		polAddr := uint64(dataAddr)
+		outAddr := uint64(dataAddr + 64)
+		p.write(polAddr, append([]byte("AMFI"), 0))
+		// NULL output pointer -> EFAULT (measured on macOS 27.2.1).
+		if got := sysMacSyscall(p, []uint64{polAddr, 96, 0}); got != -eFAULT {
+			t.Fatalf("AMFI 96(NULL) = %d, want -EFAULT", got)
+		}
+		// Valid buffer -> writes exact 8-byte zero uint64_t leaving adjacent bytes intact.
+		p.write(outAddr, le64(0xffffffffffffffff, 0x1122334455667788))
+		if got := sysMacSyscall(p, []uint64{polAddr, 96, outAddr}); got != 0 {
+			t.Fatalf("AMFI 96(buf) = %d, want 0", got)
+		}
+		if got := p.u64(outAddr); got != 0 {
+			t.Fatalf("AMFI 96 out = %#x, want 0", got)
+		}
+		if adj := p.u64(outAddr + 8); adj != 0x1122334455667788 {
+			t.Fatalf("AMFI 96 clobbered adjacent qword: %#x", adj)
+		}
+	})
+}

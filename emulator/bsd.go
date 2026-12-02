@@ -1511,6 +1511,12 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	case "AMFI 90": // amfi_check_dyld_policy_self: {flags in, &flags out}
 		p.write(p.u64(a[2]+8), le64(0x1df))
 		return 0
+	case "AMFI 96": // amfi_interface_query_bootarg_state: writes uint64_t boot-arg override mask (0 on default boot-args, EFAULT on NULL; measured on macOS 27.2.1)
+		if a[2] == 0 {
+			return -eFAULT
+		}
+		p.write(a[2], le64(0))
+		return 0
 	case "AMFI 102": // LWCR evaluation against audit_token_t (see amfi.go)
 		return p.amfiEvalLWCR(a)
 	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice
