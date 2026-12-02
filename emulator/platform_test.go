@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -336,4 +338,27 @@ func TestPasswdWithTemplate(t *testing.T) {
 	if err != nil || string(m1) != string(macMaster) {
 		t.Fatalf("reader(true) fallback = %q, %v", m1, err)
 	}
+}
+
+func TestCommPageDiagnosticDefaultZero(t *testing.T) {
+	p1 := newProcess(t)
+	onMain(func() {
+		if got := p1.u32(commPage + commPageDiagnostic); got != 0 {
+			t.Errorf("_COMM_PAGE_ATM_DIAGNOSTIC_CONFIG default = %#x, want 0 (must not leak host live-stream flag)", got)
+		}
+		// Once host_set_atm_diagnostic_flag sets a value on the machine, new processes inherit it.
+		want := uint32(0x1)
+		p1.m.diagnostic = &want
+		exe := filepath.Join(t.TempDir(), "guest2")
+		if err := os.WriteFile(exe, []byte("not run"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		p2, err := p1.m.newProcess(exe, []byte("not run"), GuestExe)
+		if err != nil {
+			t.Fatalf("newProcess: %v", err)
+		}
+		if got := p2.u32(commPage + commPageDiagnostic); got != want {
+			t.Errorf("_COMM_PAGE_ATM_DIAGNOSTIC_CONFIG after set = %#x, want %#x", got, want)
+		}
+	})
 }

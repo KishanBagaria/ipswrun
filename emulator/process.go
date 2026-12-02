@@ -1200,6 +1200,11 @@ func (p *Process) setupCommpage() {
 			page[0x10C] = 0                          // no TPRO: dyld falls back to mprotect
 			if flag := p.m.diagnostic; flag != nil { // as the machine's diagnosticd last set it
 				le.PutUint32(page[commPageDiagnostic:], *flag)
+			} else {
+				// XNU initializes atm_diagnostic_config to 0 at boot (osfmk/atm/atm.c);
+				// don't leak the host's live-stream flag (bit 3, 0x8), which makes
+				// libsystem_trace enable debug logging when com.apple.diagnosticd.filter.plist is absent.
+				le.PutUint32(page[commPageDiagnostic:], 0)
 			}
 			// Hide CPU features the emulated core lacks (DIT, SHA3, SHA512, SPECRES) and report one CPU,
 			// in one cluster: malloc sizes its per-cluster tables by _COMM_PAGE_CPU_CLUSTERS, and the
