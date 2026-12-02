@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/blacktop/go-macho"
 )
 
 // The sandbox profiles a kernel has by name are in its kernelcache: the sandbox extension holds
@@ -247,4 +250,72 @@ func (p *Process) kernelHasProfile(name string, a []uint64) bool {
 		return false
 	}
 	return slices.Contains(m.profiles, name)
+}
+
+const rootlessSetClassReading = "sandbox rootless set storage class call, 1"
+
+// kernelRootlessSetStorageClassCall inspects the release's own com.apple.security.sandbox kext
+// symbol table to determine which __mac_syscall number maps to _syscall_rootless_set_storage_class:
+// macOS 11-12 put it at 260 (0x104); macOS 13+ inserted _syscall_rootless_protected_volume_fd at
+// 260, shifting _syscall_rootless_set_storage_class to 261 (0x105). Returns 0 if indeterminate.
+func kernelRootlessSetStorageClassCall(kc []byte) (uint32, error) {
+	mf, err := macho.NewFile(bytes.NewReader(kc))
+	if err != nil {
+		return 0, err
+	}
+	sub, err := mf.GetFileSetFileByName(sandboxExtension)
+	if err != nil {
+		return 0, err
+	}
+	if sub.Symtab == nil {
+		return 0, nil
+	}
+	var hasSet, hasProtectedFD bool
+	for _, s := range sub.Symtab.Syms {
+		switch s.Name {
+		case "_syscall_rootless_set_storage_class":
+			hasSet = true
+		case "_syscall_rootless_protected_volume_fd":
+			hasProtectedFD = true
+		}
+	}
+	if !hasSet {
+		return 0, nil
+	}
+	if hasProtectedFD {
+		return 261, nil
+	}
+	return 260, nil
+}
+
+// sandboxSetStorageClassCall returns the release's Sandbox __mac_syscall number for
+// _syscall_rootless_set_storage_class (260 on macOS 11-12, 261 on macOS 13+), derived from the
+// release's own kernelcache rather than hardcoded by build. When no kernelcache is attached (e.g.
+// synthetic unit tests), defaults to 261.
+func (p *Process) sandboxSetStorageClassCall() uint32 {
+	m := p.m
+	if m.sandboxSetClassDone {
+		return m.sandboxSetClassCall
+	}
+	m.sandboxSetClassDone = true
+	if m.cfg.KernelReading == nil {
+		m.sandboxSetClassCall = 261
+		return 261
+	}
+	raw, err := away(m.clock, func() ([]byte, error) {
+		return m.cfg.KernelReading(rootlessSetClassReading, func(kc []byte) ([]byte, error) {
+			n, err := kernelRootlessSetStorageClassCall(kc)
+			if err != nil {
+				return nil, err
+			}
+			return []byte(strconv.FormatUint(uint64(n), 10)), nil
+		})
+	})
+	if err == nil {
+		if n, perr := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32); perr == nil {
+			m.sandboxSetClassCall = uint32(n)
+		}
+	}
+	p.note("  sandbox rootless set_storage_class call: %d (%v)", m.sandboxSetClassCall, err)
+	return m.sandboxSetClassCall
 }

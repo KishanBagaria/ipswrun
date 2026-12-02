@@ -369,16 +369,20 @@ const (
 	flagNoUnlink      = 0x100000 // SF_NOUNLINK
 )
 
-// sandboxStorageClass is the sandbox's calls 261 and 264, {a descriptor, the name of a class of
-// storage}, by which dirhelper marks a folder it has made and then checks the mark. They are the
-// sandbox extension's, in no source, and were measured of root in a virtual machine (macOS 27.2,
-// 26B123, with SIP off there). Both: no class is EINVAL, a descriptor that is not open EBADF.
-// 261 gives the file the attribute com.apple.rootless with the class for its value, whatever the
-// class and whether or not the program has an entitlement, and a user is refused it (EACCES).
-// 264 says whether the file has that class: 0 if so, EINVAL if it has another, and that there is
-// no such attribute (ENOATTR) if it has none. With SIP on, as it is here, who may set a class
-// was not measured: it is done for a program that has the entitlement for the class, as
-// dirhelper has for "folders", and stops for another, as does a user's check.
+// sandboxStorageClass is the sandbox's rootless storage-class calls, {a descriptor, the name of a
+// class of storage}, by which dirhelper marks a folder it has made (260 on macOS 11-12, shifted to
+// 261 on macOS 13+ when _syscall_rootless_protected_volume_fd was inserted at 260, detected per
+// release from com.apple.security.sandbox in kernelprofiles.go) and then checks the mark (264).
+// They are the sandbox extension's, in no source, and were measured of root in a virtual machine
+// (macOS 27.2, 26B123, with SIP off there) and verified against com.apple.security.sandbox
+// disassembly on macOS 11.0.1 (20B29), 12.0.1 (21A559), 12.6 (21G115), 15.0 (24A335), and 27.2.1
+// (26B131). Both: no class is EINVAL, a descriptor that is not open EBADF. Set gives the file the
+// attribute com.apple.rootless with the class for its value, whatever the class and whether or not
+// the program has an entitlement, and a user is refused it (EACCES). Verify (264) says whether the
+// file has that class: 0 if so, EINVAL if it has another, and that there is no such attribute
+// (ENOATTR) if it has none. With SIP on, as it is here, who may set a class was not measured: it is
+// done for a program that has the entitlement for the class, as dirhelper has for "folders", and
+// stops for another, as does a user's check.
 func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 	const eNOATTR = 93
 	args := p.read(a[2], 16)

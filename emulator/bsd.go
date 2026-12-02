@@ -1548,8 +1548,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 			return 0
 		}
 		return -eNOENT
+	case "Sandbox 260":
+		if p.sandboxSetStorageClassCall() == 260 {
+			return p.sandboxStorageClass(a, true)
+		}
 	case "Sandbox 261":
-		return p.sandboxStorageClass(a, true)
+		if p.sandboxSetStorageClassCall() == 261 {
+			return p.sandboxStorageClass(a, true)
+		}
 	case "Sandbox 264":
 		return p.sandboxStorageClass(a, false)
 	case "Sandbox 28":
