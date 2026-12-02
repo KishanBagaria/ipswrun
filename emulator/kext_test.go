@@ -1324,3 +1324,128 @@ func TestFairPlayKPIEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestStrippedFairPlayResolvers(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	const textPage = kextImageBase + 0x80000
+	k.mapZero(textPage, pageSize, protAll)
+
+	// Synthetic arm64e kernel functions matching real stripped iOS 18/27 FairPlay GOT targets.
+	const (
+		fnCopyout     = textPage + 0x000
+		fnCopyin      = textPage + 0x040
+		fnMicroUptime = textPage + 0x080
+		fnMachAbs     = textPage + 0x0c0 // must NOT be mistaken for _clock_interval_to_deadline
+		fnDeadline    = textPage + 0x100
+		fnReadRandom  = textPage + 0x140
+		fnHostPriv    = textPage + 0x180
+		fnRWLockFree  = textPage + 0x1c0
+		fnOSBool      = textPage + 0x200
+	)
+
+	// _vm_map_copyout (with BTI C prefix)
+	k.write(fnCopyout, le32(
+		0xD503245F, // bti c
+		0xB4000082, // cbz x2, +16
+		0xF9401043, // ldr x3, [x2, #0x20]
+		0x52800024, // mov w4, #1
+		0x14000010, // b +0x40
+		0xF900003F, // str xzr, [x1]
+		0x52800000, // mov w0, #0
+		0xD65F03C0, // ret
+	))
+	// _vm_map_copyin (with BTI C prefix)
+	k.write(fnCopyin, le32(
+		0xD503245F, // bti c
+		0x7100007F, // cmp w3, #0
+		0x1A9F07E3, // cset w3, ne
+		0x14000001, // b +4
+		0xD65F03C0, // ret
+	))
+	// _microuptime: TPIDR_EL1 first, then S3_4_C15_C10_6
+	k.write(fnMicroUptime, le32(
+		0xD538D088, // mrs x8, TPIDR_EL1
+		0xD53CFACA, // mrs x10, S3_4_C15_C10_6
+		0xD65F03C0, // ret
+	))
+	// _mach_absolute_time (no multiply): must NOT match _clock_interval_to_deadline
+	k.write(fnMachAbs, le32(
+		0xD53CFAC0, // mrs x0, S3_4_C15_C10_6
+		0xD65F03C0, // ret
+	))
+	// _clock_interval_to_deadline: reads S3_4_C15_C10_6 AND multiplies interval*scale
+	k.write(fnDeadline, le32(
+		0xD503245F, // bti c
+		0x9B217C08, // umull x8, w0, w1
+		0xD53CFAC9, // mrs x9, S3_4_C15_C10_6
+		0x8B090108, // add x8, x8, x9
+		0xF9000048, // str x8, [x2]
+		0xD65F03C0, // ret
+	))
+	// _read_random: PACIBSP + TPIDR_EL1 + MOV W25, #0x100
+	k.write(fnReadRandom, le32(
+		0xD503237F, // pacibsp
+		0xD538D098, // mrs x24, TPIDR_EL1
+		0x52802019, // mov w25, #0x100
+		0xD65F0FFF, // retab
+	))
+	// _host_priv_self: adrp x0, ...; add x0, x0, #off; ret
+	k.write(fnHostPriv, le32(
+		0x90000000, // adrp x0, #0
+		0x91004000, // add x0, x0, #0x10
+		0xD65F03C0, // ret
+	))
+	// _IORWLockFree: adrp x8, ...; ldr x1, [x8, #off]; b ...
+	k.write(fnRWLockFree, le32(
+		0x90000008, // adrp x8, #0
+		0xF9400501, // ldr x1, [x8, #8]
+		0x14000008, // b +0x20
+	))
+	// OSBoolean::withBoolean(bool) with BTI C prefix
+	k.write(fnOSBool, le32(
+		0xD503245F, // bti c
+		0xB0000008, // adrp x8, #0
+		0x91004108, // add x8, x8, #0x10
+		0xB0000009, // adrp x9, #0
+		0x91006129, // add x9, x9, #0x18
+		0x7100001F, // cmp w0, #0
+		0x9A891108, // csel x8, x8, x9, ne
+		0xF9400100, // ldr x0, [x8]
+		0xD65F03C0, // ret
+	))
+
+	idx := &strippedIdx{
+		k:          k,
+		kTextStart: textPage,
+		kTextEnd:   textPage + 0x300,
+	}
+	idx.resolveFairPlayGotTargets(map[uint64]bool{
+		fnCopyout:     true,
+		fnCopyin:      true,
+		fnMicroUptime: true,
+		fnMachAbs:     true,
+		fnDeadline:    true,
+		fnReadRandom:  true,
+		fnHostPriv:    true,
+		fnRWLockFree:  true,
+	})
+	idx.resolveOSStringAndDictHelpers()
+
+	want := map[string]uint64{
+		"_vm_map_copyout":               fnCopyout,
+		"_vm_map_copyin":                fnCopyin,
+		"_microuptime":                  fnMicroUptime,
+		"_clock_interval_to_deadline":   fnDeadline,
+		"_read_random":                  fnReadRandom,
+		"_host_priv_self":               fnHostPriv,
+		"_IORWLockFree":                 fnRWLockFree,
+		"__ZN9OSBoolean11withBooleanEb": fnOSBool,
+	}
+	for sym, addr := range want {
+		if got := k.symByName[sym]; got != addr {
+			t.Errorf("symbol %s = %#x, want %#x", sym, got, addr)
+		}
+	}
+}

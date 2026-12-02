@@ -179,19 +179,33 @@ func (k *kextHost) installFairPlayKPITraps() error {
 		return err
 	}
 
-	// Random, time, and logging KPIs used by FairPlayIOKit.
+	// Random, time, logging, memory, and lock KPIs used by FairPlayIOKit / IOCryptoAcceleratorFamily.
 	k.patchAny([]string{"_read_random"}, kpiReadRandom)
 	k.patchAny([]string{"_random"}, kpiRandom)
 	k.patchAny([]string{"_clock_get_calendar_microtime"}, kpiClockGetCalendarMicrotime)
+	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_microuptime"}, kpiMicroUptime)
-	k.patchAny([]string{"_IOLogv"}, kpiLogNoop)
+	k.patchAny([]string{"_IOLog", "_IOLogv"}, kpiLogNoop)
+	k.patchAny([]string{"_IOMallocData_external"}, kpiMalloc)
+	k.patchAny([]string{"_IOFreeData"}, kpiFree)
+	k.patchAny([]string{"_IOLockFree", "_IORWLockFree"}, kpiLockFree)
+	k.patchAny([]string{"_kmem_alloc_external"}, kpiKmemAlloc)
+	k.patchAny([]string{"_kmem_free_external"}, kpiKmemFreeGuard)
+	k.patchAny([]string{"_thread_call_enter_delayed", "_thread_call_cancel_wait"}, kpiReturnZero)
+	k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
+	k.patchAny([]string{"_thread_deallocate"}, kpiLockNoop)
 
 	// Kernel-to-userland Mach RPC KPIs (FairPlayIOKit <-> fairplayd).
-	if err := requirePatch("_host_priv_self", kpiHostPrivSelf); err != nil {
-		return err
-	}
-	if err := requirePatch("_host_get_special_port", kpiHostGetSpecialPort); err != nil {
-		return err
+	if !k.isIOS {
+		if err := requirePatch("_host_priv_self", kpiHostPrivSelf); err != nil {
+			return err
+		}
+		if err := requirePatch("_host_get_special_port", kpiHostGetSpecialPort); err != nil {
+			return err
+		}
+	} else {
+		k.patchAny([]string{"_host_priv_self"}, kpiHostPrivSelf)
+		k.patchAny([]string{"_host_get_special_port"}, kpiHostGetSpecialPort)
 	}
 	k.patchAny([]string{"_ipc_port_release_send"}, kpiLockNoop)
 	if err := requirePatch("_mach_msg_rpc_from_kernel_proper", kpiMachMsgRPCFromKernelProper); err != nil {
@@ -221,9 +235,6 @@ func (k *kextHost) installFairPlayKPITraps() error {
 }
 
 func (k *kextHost) bootFairPlay() error {
-	if k.isIOS {
-		return fmt.Errorf("FairPlayIOKit is not yet supported on stripped iOS kernelcaches")
-	}
 	cryptoFile, err := k.loadAdditionalKext("com.apple.iokit.IOCryptoAcceleratorFamily")
 	if err != nil {
 		return err
@@ -231,6 +242,12 @@ func (k *kextHost) bootFairPlay() error {
 	fpFile, err := k.loadAdditionalKext("com.apple.driver.FairPlayIOKit")
 	if err != nil {
 		return err
+	}
+
+	if k.isIOS {
+		if err := k.resolveStrippedFairPlay(cryptoFile, fpFile); err != nil {
+			return err
+		}
 	}
 
 	if err := k.installFairPlayKPITraps(); err != nil {
@@ -323,16 +340,22 @@ func (k *kextHost) bootFairPlay() error {
 }
 
 func (k *kextHost) setOSDictString(dict uint64, key, val string) {
-	strWithCStr := k.symByName["__ZN8OSString11withCStringEPKc"]
 	setObj := k.symByName["__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase"]
-	if dict == 0 || strWithCStr == 0 || setObj == 0 {
+	if dict == 0 || setObj == 0 {
 		return
 	}
 	kStr := k.allocCString(key)
-	vStr := k.allocCString(val)
 	defer k.free(kStr)
-	defer k.free(vStr)
-	osStr := k.call(strWithCStr, vStr)
+	var osStr uint64
+	if strWithCStr := k.symByName["__ZN8OSString11withCStringEPKc"]; strWithCStr != 0 {
+		vStr := k.allocCString(val)
+		defer k.free(vStr)
+		osStr = k.call(strWithCStr, vStr)
+	} else if symWithNoCopy := k.symByName["__ZN8OSSymbol17withCStringNoCopyEPKc"]; symWithNoCopy != 0 {
+		// OSSymbol inherits directly from OSString; keep the backing C string allocated for NoCopy.
+		vStr := k.allocCString(val)
+		osStr = k.call(symWithNoCopy, vStr)
+	}
 	if osStr == 0 {
 		return
 	}

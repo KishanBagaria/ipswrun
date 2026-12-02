@@ -2552,3 +2552,1033 @@ func (s *strippedIdx) resolveMDMethodsFromCaller(callPC uint64) {
 		}
 	}
 }
+
+// ---- Stage 5: Stripped FairPlayIOKit & IOCryptoAcceleratorFamily resolution ----
+
+// resolveStrippedFairPlay structurally resolves the OSMetaClass entries, vtable methods, and
+// kernel KPI entry points required to boot and run com.apple.iokit.IOCryptoAcceleratorFamily and
+// com.apple.driver.FairPlayIOKit on stripped MH_FILESET kernelcaches (iOS/tvOS/visionOS).
+func (k *kextHost) resolveStrippedFairPlay(cryptoFile, fpFile *macho.File) error {
+	kern, err := k.kcFile.GetFileSetFileByName("com.apple.kernel")
+	if err != nil {
+		return fmt.Errorf("stripped FairPlay: com.apple.kernel: %w", err)
+	}
+	kText := kern.Section("__TEXT_EXEC", "__text")
+	cText := cryptoFile.Section("__TEXT_EXEC", "__text")
+	fText := fpFile.Section("__TEXT_EXEC", "__text")
+	if kText == nil || cText == nil || fText == nil {
+		return fmt.Errorf("stripped FairPlay: missing __TEXT_EXEC.__text")
+	}
+
+	s := &strippedIdx{
+		k:          k,
+		kc:         k.kc,
+		top:        k.kcFile,
+		kern:       kern,
+		kTextStart: k.toEL0(kText.Addr),
+		kTextEnd:   k.toEL0(kText.Addr) + kText.Size,
+		classes:    map[string]*strippedClass{},
+	}
+	cTextStart, cTextEnd := k.toEL0(cText.Addr), k.toEL0(cText.Addr)+cText.Size
+	fTextStart, fTextEnd := k.toEL0(fText.Addr), k.toEL0(fText.Addr)+fText.Size
+
+	inAnyText := func(a uint64) bool {
+		return (a >= s.kTextStart && a < s.kTextEnd) || (a >= cTextStart && a < cTextEnd) || (a >= fTextStart && a < fTextEnd)
+	}
+	type addrRange struct{ lo, hi uint64 }
+	var constRanges []addrRange
+	for _, sub := range []*macho.File{kern, cryptoFile, fpFile} {
+		if sec := sub.Section("__DATA_CONST", "__const"); sec != nil {
+			lo := k.toEL0(sec.Addr)
+			constRanges = append(constRanges, addrRange{lo, lo + sec.Size})
+		}
+	}
+	inConst := func(a uint64) bool {
+		for _, r := range constRanges {
+			if a >= r.lo && a < r.hi {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Decode OSMetaClass registrations and class vtables from __mod_init_func of cryptoFile & fpFile.
+	isIdent := func(str string) bool {
+		if len(str) < 3 || len(str) > 64 {
+			return false
+		}
+		for i := range len(str) {
+			c := str[i]
+			ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+			if !ok || (i == 0 && c >= '0' && c <= '9') {
+				return false
+			}
+		}
+		return true
+	}
+	scanModInit := func(sub *macho.File) {
+		sec := sub.Section("__DATA_CONST", "__mod_init_func")
+		if sec == nil {
+			return
+		}
+		base := k.toEL0(sec.Addr)
+		for i := uint64(0); i < sec.Size/8; i++ {
+			fn := k.u64(base + i*8)
+			if fn == 0 {
+				continue
+			}
+			var regs [32]uint64
+			var lastClass *strippedClass
+			for j := range 256 {
+				pc := fn + uint64(j*4)
+				if _, ok := k.mapped[pc/pageSize]; !ok {
+					break
+				}
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				rd := w & 0x1F
+				switch {
+				case w&0x9F000000 == 0x90000000: // ADRP
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				case w&0xFFC00000 == 0x91000000: // ADD imm12
+					rn := (w >> 5) & 0x1F
+					regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+				case w&0xFFE0FFE0 == 0xAA0003E0: // MOV Xd, Xm
+					rm := (w >> 16) & 0x1F
+					regs[rd] = regs[rm]
+				case w&0xFFC00000 == 0xF9400000: // LDR Xt, [Xn, #imm12*8]
+					rn := (w >> 5) & 0x1F
+					addr := regs[rn] + uint64((w>>10)&0xFFF)*8
+					if _, ok := k.mapped[addr/pageSize]; ok {
+						regs[rd] = k.u64(addr)
+					}
+				case w>>26 == 0x25: // BL
+					if regs[1] != 0 && k.mapped[regs[1]/pageSize] != 0 {
+						if name := k.cstr(regs[1]); isIdent(name) && regs[0] >= kextImageBase {
+							cls := &strippedClass{
+								name:      name,
+								metaAddr:  regs[0],
+								superMeta: regs[2],
+							}
+							s.classes[name] = cls
+							lastClass = cls
+						}
+					}
+					for r := range 8 {
+						regs[r] = 0
+					}
+				case w&0xFFC00000 == 0xF9000000: // STR Xt, [Xn, #imm]
+					if lastClass != nil && lastClass.metaVT == 0 {
+						rt := w & 0x1F
+						if inConst(regs[rt]) {
+							lastClass.metaVT = regs[rt] - 16
+						}
+					}
+				}
+			}
+		}
+	}
+	scanModInit(cryptoFile)
+	scanModInit(fpFile)
+
+	extractClassVT := func(allocFn uint64) (classVT, allocCall uint64) {
+		if !inAnyText(allocFn) {
+			return 0, 0
+		}
+		isVtable := func(addr uint64) bool {
+			if !inConst(addr) || addr < 16 {
+				return false
+			}
+			if k.u64(addr-16) != 0 || k.u64(addr-8) != 0 {
+				return false
+			}
+			return inAnyText(k.u64(addr))
+		}
+		scanCtor := func(dst uint64) uint64 {
+			var r2 [32]uint64
+			var lastVT uint64
+			for j := range 64 {
+				p2 := dst + uint64(j*4)
+				if _, ok := k.mapped[p2/pageSize]; !ok {
+					break
+				}
+				w2 := k.u32(p2)
+				if w2 == 0xD65F03C0 || w2 == 0xD65F0FFF {
+					break
+				}
+				d2 := w2 & 0x1F
+				if w2&0x9F000000 == 0x90000000 {
+					il := uint64((w2 >> 29) & 3)
+					ih := uint64((w2 >> 5) & 0x7FFFF)
+					im := int64((ih<<2)|il) << 43 >> 43
+					r2[d2] = (p2 &^ 0xFFF) + uint64(im<<12)
+				} else if w2&0xFFC00000 == 0x91000000 {
+					rn2 := (w2 >> 5) & 0x1F
+					a2 := r2[rn2] + uint64((w2>>10)&0xFFF)
+					r2[d2] = a2
+					if isVtable(a2) {
+						lastVT = a2 - 16
+					}
+				}
+			}
+			return lastVT
+		}
+		var regs [32]uint64
+		var vt, nf uint64
+		for i := range 64 {
+			pc := allocFn + uint64(i*4)
+			if _, ok := k.mapped[pc/pageSize]; !ok {
+				break
+			}
+			w := k.u32(pc)
+			if w == 0xD65F03C0 || w == 0xD65F0FFF {
+				break
+			}
+			rd := w & 0x1F
+			switch {
+			case w&0x9F000000 == 0x90000000:
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFFC00000 == 0x91000000:
+				rn := (w >> 5) & 0x1F
+				addr := regs[rn] + uint64((w>>10)&0xFFF)
+				regs[rd] = addr
+				if isVtable(addr) {
+					vt = addr - 16
+				}
+			case w>>26 == 0x25: // BL
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+				if nf == 0 {
+					nf = dst
+				} else if ctorVT := scanCtor(dst); ctorVT != 0 {
+					vt = ctorVT
+				}
+			case w>>26 == 0x05: // B
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+				if nf != 0 {
+					if ctorVT := scanCtor(dst); ctorVT != 0 {
+						vt = ctorVT
+					}
+				}
+				return vt, nf
+			}
+		}
+		return vt, nf
+	}
+
+	var allocSlot uint64
+	aesCls := s.classes["IOAESAccelerator"]
+	fpCls := s.classes["com_apple_driver_FairPlayIOKit"]
+	if aesCls == nil || fpCls == nil || aesCls.metaVT == 0 || fpCls.metaVT == 0 {
+		return fmt.Errorf("stripped FairPlay: failed to decode IOAESAccelerator / FairPlayIOKit OSMetaClass")
+	}
+	s.vtableSlots(aesCls.metaVT, 4, 32, func(slot, f1 uint64) bool {
+		f2, ok := s.vtableSlot(fpCls.metaVT, slot)
+		if !ok {
+			return false
+		}
+		if f1 == 0 || f2 == 0 || f1 == f2 {
+			return true
+		}
+		vt1, new1 := extractClassVT(f1)
+		vt2, new2 := extractClassVT(f2)
+		if vt1 != 0 && vt2 != 0 && vt1 != vt2 && new1 != 0 && new1 == new2 {
+			allocSlot = slot
+			return false
+		}
+		return true
+	})
+	if allocSlot == 0 {
+		return fmt.Errorf("stripped FairPlay: failed to locate OSMetaClass::alloc slot")
+	}
+	fpVtableSyms := map[string]string{
+		"IOAESAccelerator":                         "__ZTV16IOAESAccelerator",
+		"com_apple_driver_FairPlayIOKit":           "__ZTV30com_apple_driver_FairPlayIOKit",
+		"com_apple_driver_FairPlayIOKitUserClient": "__ZTV40com_apple_driver_FairPlayIOKitUserClient",
+	}
+	for name, cls := range s.classes {
+		if cls.metaVT == 0 {
+			continue
+		}
+		cls.allocFn = k.u64(cls.metaVT + allocSlot*8)
+		cls.classVT, _ = extractClassVT(cls.allocFn)
+		k.metaAlloc[name] = kextMetaAlloc{
+			metaAddr: cls.metaAddr,
+			allocFn:  cls.allocFn,
+			classVT:  cls.classVT,
+		}
+		if sym, ok := fpVtableSyms[name]; ok && cls.classVT != 0 {
+			k.registerSymbol(sym, cls.classVT)
+		}
+	}
+
+	// 2. Patch any __kalloc_type / __kalloc_var wrappers referenced by cryptoFile / fpFile.
+	for _, sub := range []*macho.File{cryptoFile, fpFile} {
+		s.patchSubKallocSites(sub)
+	}
+
+	// 3. Vtable methods on com_apple_driver_FairPlayIOKit, IOService, IOUserClient, OSDictionary, OSString.
+	svcVT := k.symByName["__ZTV9IOService"]
+	ucVT := k.symByName["__ZTV12IOUserClient"]
+	if svcVT != 0 && fpCls.classVT != 0 {
+		svcInit := k.symByName["__ZN9IOService4initEP12OSDictionary"]
+		svcStart := k.symByName["__ZN9IOService5startEPS_"]
+		s.vtableSlots(svcVT, 14, 400, func(slot, entry uint64) bool {
+			if svcInit != 0 && entry == svcInit {
+				if fn, ok := s.vtableSlot(fpCls.classVT, slot); ok {
+					k.registerSymbol("__ZN30com_apple_driver_FairPlayIOKit4initEP12OSDictionary", fn)
+				}
+			}
+			if svcStart != 0 && entry == svcStart {
+				if fn, ok := s.vtableSlot(fpCls.classVT, slot); ok {
+					k.registerSymbol("__ZN30com_apple_driver_FairPlayIOKit5startEP9IOService", fn)
+				}
+			}
+			return true
+		})
+	}
+	// IOService::newUserClient (5-arg & 4-arg) from IOSurfaceRoot::newUserClient (4-arg) slot.
+	if rootVT, newUC4 := k.symByName["__ZTV13IOSurfaceRoot"], k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"]; rootVT != 0 && svcVT != 0 && newUC4 != 0 {
+		s.vtableSlots(rootVT, 14, 400, func(slot, entry uint64) bool {
+			if entry == newUC4 && slot > 14 {
+				if svcUC4, ok := s.vtableSlot(svcVT, slot); ok {
+					k.registerSymbol("__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient", svcUC4)
+					if svcUC5, ok := s.vtableSlot(svcVT, slot-1); ok {
+						k.registerSymbol("__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient", svcUC5)
+					}
+				}
+				return false
+			}
+			return true
+		})
+	}
+	// IOUserClient::externalMethod(6-arg) is the first IOUserClient-introduced virtual slot right
+	// after IOService's last vtable entry; IOUserClient::clientClose is at the same slot as
+	// IOSurfaceRootUserClient::clientClose. Since IOUserClient is an abstract base class, Stage 1
+	// may not have decoded __ZTV12IOUserClient via alloc(); locate it structurally in kern's
+	// __DATA_CONST.__const by matching the inherited IOUserClient slots from FairPlayIOKitUserClient.
+	if svcVT != 0 {
+		var svcEndSlot uint64
+		s.vtableSlots(svcVT, 2, 400, func(slot, entry uint64) bool {
+			if slot >= 100 && (entry == 0 || entry < s.kTextStart || entry >= s.kTextEnd) {
+				svcEndSlot = slot
+				return false
+			}
+			svcEndSlot = slot + 1
+			return true
+		})
+		fpUCCls := s.classes["com_apple_driver_FairPlayIOKitUserClient"]
+		if ucVT == 0 && svcEndSlot >= 100 && fpUCCls != nil && fpUCCls.classVT != 0 {
+			extFn, okExt := s.vtableSlot(fpUCCls.classVT, svcEndSlot)
+			regFn, okReg := s.vtableSlot(fpUCCls.classVT, svcEndSlot+1)
+			if okExt && okReg && extFn >= s.kTextStart && extFn < s.kTextEnd && regFn >= s.kTextStart && regFn < s.kTextEnd {
+				for _, sec := range s.kern.Sections {
+					if sec.Seg != "__DATA_CONST" || sec.Name != "__const" {
+						continue
+					}
+					base := k.toEL0(sec.Addr)
+					end := base + sec.Size
+					for va := base; va+(svcEndSlot+2)*8 <= end; va += 8 {
+						if k.u64(va) == 0 && k.u64(va+8) == 0 &&
+							k.u64(va+svcEndSlot*8) == extFn &&
+							k.u64(va+(svcEndSlot+1)*8) == regFn {
+							ucVT = va
+							k.registerSymbol("__ZTV12IOUserClient", ucVT)
+							break
+						}
+					}
+					if ucVT != 0 {
+						break
+					}
+				}
+			}
+		}
+		if ucVT != 0 {
+			if svcEndSlot >= 100 {
+				if extFn, ok := s.vtableSlot(ucVT, svcEndSlot); ok && extFn >= s.kTextStart && extFn < s.kTextEnd {
+					k.registerSymbol("__ZN12IOUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv", extFn)
+				}
+			}
+			if srUCVT, srClose := k.symByName["__ZTV23IOSurfaceRootUserClient"], k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"]; srUCVT != 0 && srClose != 0 {
+				s.vtableSlots(srUCVT, 14, 400, func(slot, entry uint64) bool {
+					if entry == srClose {
+						if fn, ok := s.vtableSlot(ucVT, slot); ok {
+							k.registerSymbol("__ZN12IOUserClient11clientCloseEv", fn)
+						}
+						return false
+					}
+					return true
+				})
+			}
+		}
+	}
+
+	// OSString::withCString(const char*), OSString::getCStringNoCopy(), OSDictionary::setObject/getObject(const char*, ...).
+	s.resolveOSStringAndDictHelpers()
+
+	// 4. Scan cryptoFile and fpFile text for string xrefs and BLs.
+	cStrXrefs := map[string][]uint64{}
+	cCallers := map[uint64][]uint64{}
+	fStrXrefs := map[string][]uint64{}
+	fCallers := map[uint64][]uint64{}
+	s.scanText(cryptoFile, cTextStart, cTextEnd, cStrXrefs, cCallers)
+	s.scanText(fpFile, fTextStart, fTextEnd, fStrXrefs, fCallers)
+
+	funcEntryIn := func(lo, pc uint64) uint64 {
+		cur := pc &^ 3
+		for step := 0; step < 4096 && cur >= lo; step++ {
+			if k.u32(cur) == 0xD503237F { // PACIBSP
+				if cur >= lo+4 && k.u32(cur-4) == 0xD503245F { // BTI C
+					return cur - 4
+				}
+				return cur
+			}
+			if cur < lo+4 {
+				break
+			}
+			cur -= 4
+		}
+		return 0
+	}
+
+	// 5. IOAESAccelerator::performAES (ptr and IOMD overloads).
+	// In __ZTV16IOAESAccelerator, the first two slots after IOCryptoAccelerator's vtable end are
+	// performAES(ptr) and performAES(IOMD), and slot+4 is performAESQuantum (which logs
+	// "subclass is required to implement performAESQuantum"). Cross-check both anchors.
+	var performQuantum uint64
+	for str, pcs := range cStrXrefs {
+		if strings.Contains(str, "subclass is required to implement performAESQuantum") && len(pcs) > 0 {
+			performQuantum = funcEntryIn(cTextStart, pcs[0])
+			break
+		}
+	}
+	cryptoBaseCls := s.classes["IOCryptoAccelerator"]
+	var aesStartSlot uint64
+	if cryptoBaseCls != nil && cryptoBaseCls.classVT != 0 {
+		s.vtableSlots(cryptoBaseCls.classVT, 14, 400, func(slot, _ uint64) bool {
+			aesStartSlot = slot + 1
+			return true
+		})
+	}
+	if aesCls.classVT != 0 {
+		var performSlot uint64
+		if performQuantum != 0 {
+			s.vtableSlots(aesCls.classVT, 14, 400, func(slot, entry uint64) bool {
+				if entry == performQuantum && slot >= 18 {
+					performSlot = slot - 4
+					return false
+				}
+				return true
+			})
+		}
+		if performSlot == 0 && aesStartSlot >= 14 {
+			performSlot = aesStartSlot
+		}
+		if performSlot >= 14 {
+			if ptrFn, ok := s.vtableSlot(aesCls.classVT, performSlot); ok && ptrFn >= cTextStart && ptrFn < cTextEnd {
+				k.registerSymbol("__ZN16IOAESAccelerator10performAESEPvS0_P4taskyP7IOAESIV14IOAESOperationP12IOAESKeyDataPFvS0_iES0_", ptrFn)
+			}
+			if iomdFn, ok := s.vtableSlot(aesCls.classVT, performSlot+1); ok && iomdFn >= cTextStart && iomdFn < cTextEnd {
+				k.registerSymbol("__ZN16IOAESAccelerator10performAESEP18IOMemoryDescriptorS1_yP7IOAESIV14IOAESOperationP12IOAESKeyDatayyPFvPviES7_", iomdFn)
+			}
+		}
+	}
+
+	// 6. IOService::waitForService, IOBufferMemoryDescriptor::withBytes, and _IOLog / _IOLogv from fpFile call sites.
+	if pcs := fStrXrefs["IOAESAccelerator"]; len(pcs) > 0 {
+		pc := pcs[0]
+		var bls []uint64
+		for j := uint64(1); j <= 30 && len(bls) < 2; j++ {
+			cur := pc + j*4
+			if w := k.u32(cur); w>>26 == 0x25 {
+				imm := int32(w&0x03ffffff) << 6 >> 6
+				dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
+				if dst >= s.kTextStart && dst < s.kTextEnd {
+					bls = append(bls, dst)
+				}
+			}
+		}
+		if len(bls) >= 2 {
+			k.registerSymbol("__ZN9IOService15serviceMatchingEPKcP12OSDictionary", bls[0])
+			k.registerSymbol("__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec", bls[1])
+		}
+	}
+	// _IOLog from any FairPlayIOKit error log string xref; _IOLogv is called directly by _IOLog.
+	for str, pcs := range fStrXrefs {
+		if strings.Contains(str, "[com_apple_driver_FairPlayIOKit::generateSeed] IOService::serviceMatching returned NULL") && len(pcs) > 0 {
+			for j := uint64(1); j <= 10; j++ {
+				cur := pcs[0] + j*4
+				if w := k.u32(cur); w>>26 == 0x25 {
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					dst := s.followStub(uint64(int64(cur) + int64(imm)*4))
+					if dst >= s.kTextStart && dst < s.kTextEnd {
+						k.registerSymbol("_IOLog", dst)
+						// _IOLog calls _IOLogv internally (a kernel BL within ±0x400 of _IOLog).
+						for _, lb := range s.scanFuncBLs(dst, 64) {
+							diff := int64(lb.dst) - int64(dst)
+							if lb.dst != dst && diff > -0x400 && diff < 0x400 {
+								k.registerSymbol("_IOLogv", lb.dst)
+								break
+							}
+						}
+						break
+					}
+				}
+			}
+			break
+		}
+	}
+
+	// Collect all kernel targets imported via fpFile / cryptoFile __auth_got for targeted matching.
+	fpGotTargets := map[uint64]bool{}
+	for _, sub := range []*macho.File{fpFile, cryptoFile} {
+		if sec := sub.Section("__DATA_CONST", "__auth_got"); sec != nil {
+			base := k.toEL0(sec.Addr)
+			for off := uint64(0); off < sec.Size; off += 8 {
+				if dst := k.u64(base + off); dst >= s.kTextStart && dst < s.kTextEnd {
+					fpGotTargets[dst] = true
+				}
+			}
+		}
+	}
+
+	// 7. _mach_msg_rpc_from_kernel_proper & _mach_msg_destroy_from_kernel_proper via
+	//    "mach_msg_rpc_from_kernel" panic string in com.apple.kernel.
+	kStrXrefs := map[string][]uint64{}
+	kCallers := map[uint64][]uint64{}
+	s.scanText(kern, s.kTextStart, s.kTextEnd, kStrXrefs, kCallers)
+	var rpcBody uint64
+	for str, pcs := range kStrXrefs {
+		if strings.Contains(str, "mach_msg_rpc_from_kernel") && len(pcs) > 0 {
+			rpcBody = funcEntryIn(s.kTextStart, pcs[0])
+			if rpcBody != 0 {
+				break
+			}
+		}
+	}
+	sortedFPTargets := make([]uint64, 0, len(fpGotTargets))
+	for dst := range fpGotTargets {
+		sortedFPTargets = append(sortedFPTargets, dst)
+	}
+	slices.Sort(sortedFPTargets)
+	if rpcBody != 0 {
+		for _, dst := range sortedFPTargets {
+			for j := uint64(0); j < 8; j++ {
+				w := k.u32(dst + j*4)
+				if w>>26 == 0x05 {
+					imm := int32(w&0x03ffffff) << 6 >> 6
+					t := uint64(int64(dst+j*4) + int64(imm)*4)
+					if t == rpcBody || t == rpcBody+4 {
+						k.registerSymbol("_mach_msg_rpc_from_kernel_proper", dst)
+						break
+					}
+				}
+			}
+			if k.symByName["_mach_msg_rpc_from_kernel_proper"] != 0 {
+				break
+			}
+		}
+	}
+	if rpcProper := k.symByName["_mach_msg_rpc_from_kernel_proper"]; rpcProper != 0 {
+		// _mach_msg_destroy_from_kernel_proper sits immediately after _mach_msg_rpc_from_kernel_proper in ipc_kmsg.c.
+		for _, dst := range sortedFPTargets {
+			if dst > rpcProper && dst-rpcProper <= 0x200 {
+				// mach_msg_destroy_from_kernel_proper has PACIBSP prologue (unlike tiny mig_* stubs).
+				if k.u32(dst) == 0xD503237F || (k.u32(dst) == 0xD503245F && k.u32(dst+4) == 0xD503237F) {
+					k.registerSymbol("_mach_msg_destroy_from_kernel_proper", dst)
+					break
+				}
+			}
+		}
+	}
+
+	// 8. _vm_map_copyout, _vm_map_copyin, _microuptime, _clock_interval_to_deadline,
+	//    IOBufferMemoryDescriptor::withBytes, _IOMallocData_external, _IOFreeData, _IOLockFree, _IORWLockFree.
+	s.resolveFairPlayGotTargets(fpGotTargets)
+
+	if k.auditHits != nil {
+		fmt.Fprintf(os.Stderr, "stripped FairPlay resolver: aesVT=%#x fpVT=%#x ucVT=%#x waitForSvc=%#x performIOMD=%#x performPtr=%#x rpc=%#x newUC5=%#x ext=%#x strWith=%#x strGet=%#x dictSet=%#x dictGet=%#x\n",
+			k.symByName["__ZTV16IOAESAccelerator"],
+			k.symByName["__ZTV30com_apple_driver_FairPlayIOKit"],
+			k.symByName["__ZTV40com_apple_driver_FairPlayIOKitUserClient"],
+			k.symByName["__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec"],
+			k.symByName["__ZN16IOAESAccelerator10performAESEP18IOMemoryDescriptorS1_yP7IOAESIV14IOAESOperationP12IOAESKeyDatayyPFvPviES7_"],
+			k.symByName["__ZN16IOAESAccelerator10performAESEPvS0_P4taskyP7IOAESIV14IOAESOperationP12IOAESKeyDataPFvS0_iES0_"],
+			k.symByName["_mach_msg_rpc_from_kernel_proper"],
+			k.symByName["__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"],
+			k.symByName["__ZN12IOUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv"],
+			k.symByName["__ZN8OSString11withCStringEPKc"],
+			k.symByName["__ZNK8OSString16getCStringNoCopyEv"],
+			k.symByName["__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase"],
+			k.symByName["__ZNK12OSDictionary9getObjectEPKc"])
+	}
+	return nil
+}
+
+// patchSubKallocSites scans sub's __TEXT_EXEC.__text for calls referencing __DATA_CONST.__kalloc_type
+// or __kalloc_var and patches any newly encountered kernel alloc/free wrappers.
+func (s *strippedIdx) patchSubKallocSites(sub *macho.File) {
+	k := s.k
+	textSec := sub.Section("__TEXT_EXEC", "__text")
+	if textSec == nil {
+		return
+	}
+	type secRange struct{ lo, hi uint64 }
+	var ktRange, kvRange secRange
+	if sec := sub.Section("__DATA_CONST", "__kalloc_type"); sec != nil {
+		ktRange = secRange{k.toEL0(sec.Addr), k.toEL0(sec.Addr) + sec.Size}
+	}
+	if sec := sub.Section("__DATA_CONST", "__kalloc_var"); sec != nil {
+		kvRange = secRange{k.toEL0(sec.Addr), k.toEL0(sec.Addr) + sec.Size}
+	}
+	if ktRange.lo == 0 && kvRange.lo == 0 {
+		return
+	}
+	textStart := k.toEL0(textSec.Addr)
+	code := k.read(textStart, textSec.Size)
+	var regs [32]uint64
+	var immX1 [32]bool
+	ktAlloc, ktFree, kvAlloc, kvFree := map[uint64]int{}, map[uint64]int{}, map[uint64]int{}, map[uint64]int{}
+	for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+		w := le.Uint32(code[off:])
+		pc := textStart + off
+		rd := w & 0x1F
+		switch {
+		case w == 0xD503237F || w == 0xD65F03C0 || w == 0xD65F0FFF:
+			regs = [32]uint64{}
+			immX1 = [32]bool{}
+		case w&0x9F000000 == 0x90000000:
+			immlo := uint64((w >> 29) & 3)
+			immhi := uint64((w >> 5) & 0x7FFFF)
+			imm := int64((immhi<<2)|immlo) << 43 >> 43
+			regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			immX1[rd] = false
+		case w&0xFFC00000 == 0x91000000:
+			rn := (w >> 5) & 0x1F
+			regs[rd] = regs[rn] + uint64((w>>10)&0xFFF)
+			immX1[rd] = false
+		case w&0x7F800000 == 0x52800000:
+			regs[rd] = uint64((w >> 5) & 0xFFFF)
+			immX1[rd] = true
+		case w&0x7F8003E0 == 0x320003E0:
+			immX1[rd] = true
+		case w&0xFFE0FFE0 == 0xAA0003E0, w&0xFFE0FFE0 == 0x2A0003E0:
+			rm := (w >> 16) & 0x1F
+			if rm == 31 {
+				regs[rd] = 0
+				immX1[rd] = true
+			} else {
+				regs[rd] = regs[rm]
+				immX1[rd] = immX1[rm]
+			}
+		case w>>26 == 0x25:
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			dst := s.followStub(uint64(int64(pc) + int64(imm)*4))
+			if dst >= s.kTextStart && dst < s.kTextEnd {
+				x0 := regs[0]
+				nextW := uint32(0)
+				if off+8 <= uint64(len(code)) {
+					nextW = le.Uint32(code[off+4:])
+				}
+				usesRet := nextW&0xFF00001F == 0xB4000000 || nextW&0xFF00001F == 0xB5000000 ||
+					(nextW&0xFFE0FFE0 == 0xAA0003E0 && (nextW>>16)&0x1F == 0) ||
+					(nextW&0xFFC0001F == 0xF9000000)
+				if x0 >= ktRange.lo && x0 < ktRange.hi {
+					if immX1[1] || usesRet {
+						ktAlloc[dst]++
+					} else {
+						ktFree[dst]++
+					}
+				} else if x0 >= kvRange.lo && x0 < kvRange.hi {
+					if usesRet {
+						kvAlloc[dst]++
+					} else {
+						kvFree[dst]++
+					}
+				}
+			}
+			for r := range 8 {
+				regs[r] = 0
+				immX1[r] = false
+			}
+		default:
+			if w&0x3B000000 == 0x39000000 || w&0x3B200000 == 0x38400000 {
+				regs[rd] = 0
+				immX1[rd] = false
+			}
+		}
+	}
+	for dst, n := range ktAlloc {
+		if n >= 1 && k.traps[dst] == nil {
+			k.patchAddr(dst, "_kalloc_type_impl_fp", kpiKallocTypeImpl)
+		}
+	}
+	for dst, n := range ktFree {
+		if n >= 1 && ktAlloc[dst] == 0 && k.traps[dst] == nil {
+			k.patchAddr(dst, "_kfree_type_impl_fp", kpiFreeSecondArg)
+		}
+	}
+	for dst, n := range kvAlloc {
+		if n >= 1 && k.traps[dst] == nil {
+			k.patchAddr(dst, "_kalloc_type_var_impl_fp", kpiKallocTypeVarImpl)
+		}
+	}
+	for dst, n := range kvFree {
+		if n >= 1 && kvAlloc[dst] == 0 && k.traps[dst] == nil {
+			k.patchAddr(dst, "_kfree_type_var_impl_fp", kpiFreeSecondArg)
+		}
+	}
+}
+
+func (s *strippedIdx) resolveOSStringAndDictHelpers() {
+	k := s.k
+	// 1. OSString::getCStringNoCopy() from __ZTV8OSString: small getter (<= 16 insns) loading
+	//    the string pointer from [x0, #0x10] or [x0, #0x18] (possibly PAC-authed) and returning it.
+	if strVT := k.symByName["__ZTV8OSString"]; strVT != 0 && k.symByName["__ZNK8OSString16getCStringNoCopyEv"] == 0 {
+		s.vtableSlots(strVT, 14, 70, func(_, fn uint64) bool {
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				return true
+			}
+			p := fn
+			if k.u32(p) == 0xD503245F { // BTI C
+				p += 4
+			}
+			w0 := k.u32(p)
+			// Either `ldr x16, [x0, #0x10]!` (0xF8410C10, PAC-authed ptr) or `ldr x0, [x0, #0x10/#0x18]`
+			if w0 == 0xF8410C10 || w0 == 0xF9400800 || w0 == 0xF9400C00 {
+				for i := range 16 {
+					if k.u32(p+uint64(i*4)) == 0xD65F03C0 {
+						k.registerSymbol("__ZNK8OSString16getCStringNoCopyEv", fn)
+						return false
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	// 2. OSString::withCString(const char*): in OSString.cpp, the three 1-arg factories
+	//    (withString, withCString, withCStringNoCopy) appear consecutively and each saves x0 (not x1)
+	//    and invokes OSString::gMetaClass.alloc() via BLRAA/BLR. The second is withCString(const char*).
+	if strMeta, ok := k.metaAlloc["OSString"]; ok && strMeta.metaAddr != 0 && k.symByName["__ZN8OSString11withCStringEPKc"] == 0 {
+		code := k.read(s.kTextStart, s.kTextEnd-s.kTextStart)
+		var regs [32]uint64
+		var strFactories []uint64
+		for off := uint64(0); off+4 <= uint64(len(code)); off += 4 {
+			w := le.Uint32(code[off:])
+			pc := s.kTextStart + off
+			rd := w & 0x1F
+			switch {
+			case w&0x9F000000 == 0x90000000:
+				immlo := uint64((w >> 29) & 3)
+				immhi := uint64((w >> 5) & 0x7FFFF)
+				imm := int64((immhi<<2)|immlo) << 43 >> 43
+				regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFFC00000 == 0x91000000:
+				rn := (w >> 5) & 0x1F
+				addr := regs[rn] + uint64((w>>10)&0xFFF)
+				regs[rd] = addr
+				if addr == strMeta.metaAddr && rd == 0 {
+					fn := pc
+					for step := 0; step < 12 && fn >= s.kTextStart+4; step++ {
+						if k.u32(fn) == 0xD503237F {
+							if fn >= s.kTextStart+4 && k.u32(fn-4) == 0xD503245F {
+								fn -= 4
+							}
+							break
+						}
+						fn -= 4
+					}
+					if k.u32(fn) != 0xD503237F && !(k.u32(fn) == 0xD503245F && k.u32(fn+4) == 0xD503237F) {
+						continue
+					}
+					savesX0, savesX1 := false, false
+					for p := fn; p < pc; p += 4 {
+						pw := k.u32(p)
+						if pw&0xFFE0FFE0 == 0xAA0003E0 {
+							rm := (pw >> 16) & 0x1F
+							if rm == 0 {
+								savesX0 = true
+							}
+							if rm == 1 {
+								savesX1 = true
+							}
+						}
+					}
+					if savesX0 && !savesX1 {
+						hasAllocVCall := false
+						for p := pc + 4; p < pc+48 && p < s.kTextEnd; p += 4 {
+							pw := k.u32(p)
+							if pw&0xFFFFFC1F == 0xD63F0000 || pw&0xFFFFFC00 == 0xD73F0800 { // BLR / BLRAA
+								hasAllocVCall = true
+								break
+							}
+						}
+						if hasAllocVCall {
+							strFactories = append(strFactories, fn)
+						}
+					}
+				}
+			}
+		}
+		if len(strFactories) >= 2 {
+			k.registerSymbol("__ZN8OSString11withCStringEPKc", strFactories[1])
+		}
+	}
+
+	// 2b. OSBoolean::withBoolean(bool): unique 8-insn selector in com.apple.kernel:
+	//     adrp Xn, kOSBooleanTrue; add Xn; adrp Xm, kOSBooleanFalse; add Xm;
+	//     cmp w0, #0; csel Xd, Xn, Xm, ne; ldr x0, [Xd]; ret
+	if k.symByName["__ZN9OSBoolean11withBooleanEb"] == 0 {
+		code := k.read(s.kTextStart, s.kTextEnd-s.kTextStart)
+		for off := uint64(0); off+32 <= uint64(len(code)); off += 4 {
+			w0 := le.Uint32(code[off:])
+			if w0&0x9F000000 != 0x90000000 {
+				continue
+			}
+			w1 := le.Uint32(code[off+4:])
+			w2 := le.Uint32(code[off+8:])
+			w3 := le.Uint32(code[off+12:])
+			w4 := le.Uint32(code[off+16:])
+			w5 := le.Uint32(code[off+20:])
+			w6 := le.Uint32(code[off+24:])
+			w7 := le.Uint32(code[off+28:])
+			if w1&0xFFC00000 == 0x91000000 &&
+				w2&0x9F000000 == 0x90000000 && w3&0xFFC00000 == 0x91000000 &&
+				w4 == 0x7100001F && w5&0xFFE0FC00 == 0x9A801000 &&
+				w6&0xFFC0001F == 0xF9400000 && w7 == 0xD65F03C0 {
+				fn := s.kTextStart + off
+				if off >= 4 && le.Uint32(code[off-4:]) == 0xD503245F { // BTI C
+					fn -= 4
+				}
+				k.registerSymbol("__ZN9OSBoolean11withBooleanEb", fn)
+				break
+			}
+		}
+	}
+
+	// 3. OSDictionary::setObject(const char*, const OSMetaClassBase*) and getObject(const char*):
+	//    In OSDictionary's vtable, the (OSSymbol*, OSString*, const char*) triplets appear in order:
+	//      setObject (saves x2, calls OSSymbol::withString / withCString)
+	//      removeObject (!saves x2)
+	//      merge
+	//      getObject (!saves x2, calls OSSymbol::existingSymbolForString / existingSymbolForCString).
+	//    Taking the last savesX2 match yields setObject(const char*, ...) and the last !savesX2 match
+	//    yields getObject(const char*).
+	dictVT := k.symByName["__ZTV12OSDictionary"]
+	symWithNoCopy := k.symByName["__ZN8OSSymbol17withCStringNoCopyEPKc"]
+	if dictVT != 0 && symWithNoCopy != 0 {
+		var lastSetObj, lastGetObj uint64
+		s.vtableSlots(dictVT, 14, 100, func(_, fn uint64) bool {
+			if fn < s.kTextStart || fn >= s.kTextEnd {
+				return true
+			}
+			bls := s.scanFuncBLs(fn, 32)
+			if len(bls) == 0 {
+				return true
+			}
+			callsSym := false
+			for _, b := range bls {
+				diff := int64(b.dst) - int64(symWithNoCopy)
+				if b.dst == symWithNoCopy || (diff > -0x2000 && diff < 0x2000) {
+					callsSym = true
+					break
+				}
+			}
+			if !callsSym {
+				return true
+			}
+			savesX2 := false
+			for p := fn; p < bls[0].pc; p += 4 {
+				pw := k.u32(p)
+				if pw&0xFFE0FFE0 == 0xAA0003E0 && (pw>>16)&0x1F == 2 {
+					savesX2 = true
+				}
+			}
+			if savesX2 {
+				lastSetObj = fn
+			} else {
+				lastGetObj = fn
+			}
+			return true
+		})
+		if lastSetObj != 0 && k.symByName["__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase"] == 0 {
+			k.registerSymbol("__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase", lastSetObj)
+		}
+		if lastGetObj != 0 && k.symByName["__ZNK12OSDictionary9getObjectEPKc"] == 0 {
+			k.registerSymbol("__ZNK12OSDictionary9getObjectEPKc", lastGetObj)
+		}
+	}
+}
+
+func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
+	k := s.k
+	targets := make([]uint64, 0, len(gotTargets))
+	for dst := range gotTargets {
+		targets = append(targets, dst)
+	}
+	slices.Sort(targets)
+
+	mapped := func(addr uint64) bool {
+		return k.mapped[addr/pageSize] != 0 && k.mapped[(addr+3)/pageSize] != 0
+	}
+
+	for _, dst := range targets {
+		if !mapped(dst) {
+			continue
+		}
+		p := dst
+		if k.u32(p) == 0xD503245F { // BTI C
+			p += 4
+		}
+		if !mapped(p) || !mapped(p+24) {
+			continue
+		}
+		w0, w1, w2, w3 := k.u32(p), k.u32(p+4), k.u32(p+8), k.u32(p+12)
+		// _vm_map_copyout: cbz x2, +16; ldr x3, [x2, #off]; mov w4, #1; b ...; str xzr, [x1]; mov w0, #0; ret
+		if w0 == 0xB4000082 && w2 == 0x52800024 && w3>>26 == 0x05 && k.u32(p+16) == 0xF900003F && k.u32(p+20) == 0x52800000 && k.u32(p+24) == 0xD65F03C0 {
+			k.registerSymbol("_vm_map_copyout", dst)
+			continue
+		}
+		// _vm_map_copyin: cmp w3, #0; cset w3, ne; b +4
+		if w0 == 0x7100007F && w1 == 0x1A9F07E3 && w2 == 0x14000001 {
+			k.registerSymbol("_vm_map_copyin", dst)
+			continue
+		}
+		// _microuptime vs _clock_interval_to_deadline: both read S3_4_C15_C10_6 (0xD53CFAC0).
+		// _microuptime reads TPIDR_EL1 as its first instruction (0xD538D080..0xD538D09F).
+		if w0&0xFFFFFFE0 == 0xD538D080 {
+			for i := uint64(1); i < 16 && mapped(p+i*4); i++ {
+				if k.u32(p+i*4)&0xFFFFFFE0 == 0xD53CFAC0 {
+					k.registerSymbol("_microuptime", dst)
+					break
+				}
+			}
+			continue
+		}
+		// _clock_interval_to_deadline: takes (uint32 interval, uint32 scale_factor, uint64 *result),
+		// reads S3_4_C15_C10_6 without reading TPIDR_EL1 first, and multiplies interval*scale_factor
+		// (distinguishing it from tiny _mach_absolute_time / _mach_continuous_time accessors).
+		if k.traps[dst] == nil && k.symByName["_clock_interval_to_deadline"] == 0 {
+			hasTimebase, hasMul := false, false
+			for i := uint64(0); i < 24 && mapped(p+i*4); i++ {
+				wi := k.u32(p + i*4)
+				if wi == 0xD65F03C0 || wi == 0xD65F0FFF {
+					break
+				}
+				if wi&0xFFFFFFE0 == 0xD53CFAC0 {
+					hasTimebase = true
+				}
+				if wi&0x7F000000 == 0x1B000000 { // Data-processing (3 source): MUL/MADD/UMULL/UMULH
+					hasMul = true
+				}
+			}
+			if hasTimebase && hasMul {
+				k.registerSymbol("_clock_interval_to_deadline", dst)
+				continue
+			}
+		}
+		// _IORWLockFree: 3-insn wrapper `adrp Xr, gIOKitLockGroup; ldr x1, [Xr, #off]; b _lck_rw_free`
+		if k.traps[dst] == nil && w0&0x9F000000 == 0x90000000 && w1&0xFFC0001F == 0xF9400001 && ((w1>>5)&0x1F) == (w0&0x1F) && w2>>26 == 0x05 {
+			k.registerSymbol("_IORWLockFree", dst)
+			continue
+		}
+		// _host_priv_self: tiny `adrp x0, realhost; add x0, x0, #off; ret`
+		if k.traps[dst] == nil && w0&0x9F00001F == 0x90000000 && w1&0xFFC003FF == 0x91000000 && w2 == 0xD65F03C0 {
+			k.registerSymbol("_host_priv_self", dst)
+			continue
+		}
+		// _read_random: XNU osfmk/prng/prng_random.c chunks into READ_RANDOM_MAX_SIZE (0x100)
+		// while reading TPIDR_EL1 (current_thread) within the first ~40 instructions.
+		if k.symByName["_read_random"] == 0 {
+			hasTPIDR, has256 := false, false
+			for i := uint64(0); i < 40 && mapped(p+i*4); i++ {
+				wi := k.u32(p + i*4)
+				if wi == 0xD65F03C0 || wi == 0xD65F0FFF {
+					break
+				}
+				if wi&0xFFFFFFE0 == 0xD538D080 {
+					hasTPIDR = true
+				}
+				if wi&0xFFFFFFE0 == 0x52802000 { // MOV Wd, #0x100
+					has256 = true
+				}
+			}
+			if hasTPIDR && has256 {
+				k.registerSymbol("_read_random", dst)
+				continue
+			}
+		}
+	}
+	// Resolve IOBufferMemoryDescriptor::withBytes from gotTargets referencing IOBufferMemoryDescriptor::gMetaClass.
+	if bmdMeta, ok := k.metaAlloc["IOBufferMemoryDescriptor"]; ok && bmdMeta.metaAddr != 0 {
+		for _, dst := range targets {
+			var regs [32]uint64
+			for i := uint64(0); i < 32 && mapped(dst+i*4); i++ {
+				pc := dst + i*4
+				w := k.u32(pc)
+				if w == 0xD65F03C0 || w == 0xD65F0FFF {
+					break
+				}
+				rd := w & 0x1F
+				if w&0x9F000000 == 0x90000000 {
+					immlo := uint64((w >> 29) & 3)
+					immhi := uint64((w >> 5) & 0x7FFFF)
+					imm := int64((immhi<<2)|immlo) << 43 >> 43
+					regs[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+				} else if w&0xFFC00000 == 0x91000000 {
+					rn := (w >> 5) & 0x1F
+					a := regs[rn] + uint64((w>>10)&0xFFF)
+					regs[rd] = a
+					if a == bmdMeta.metaAddr {
+						// Distinguish withBytes(bytes, len, dir, contig) from inTaskWithOptions(task, opts, cap, align)
+						// and withCapacity(cap, dir, contig): withBytes checks bytes==0 or calls memcpy/bcopy (not _kernel_task).
+						// Check if it takes 4 args (saves x0, x1, x2, x3) and calls withCapacity or bcopy/memcpy.
+						savesX0, savesX1, savesX2, savesX3 := false, false, false, false
+						for j := uint64(0); j < i; j++ {
+							jw := k.u32(dst + j*4)
+							if jw&0xFFE0FFE0 == 0xAA0003E0 || jw&0xFFE0FFE0 == 0x2A0003E0 {
+								switch (jw >> 16) & 0x1F {
+								case 0:
+									savesX0 = true
+								case 1:
+									savesX1 = true
+								case 2:
+									savesX2 = true
+								case 3:
+									savesX3 = true
+								}
+							}
+						}
+						// inTaskWithOptions loads _page_size (in x4); withBytes does not!
+						loadsPageSize := false
+						if pageSz := k.symByName["_page_size"]; pageSz != 0 {
+							for j := uint64(0); j < 32; j++ {
+								jw := k.u32(dst + j*4)
+								if jw&0xFFC00000 == 0xF9400000 {
+									rn2 := (jw >> 5) & 0x1F
+									if regs[rn2]+uint64((jw>>10)&0xFFF)*8 == pageSz {
+										loadsPageSize = true
+									}
+								}
+							}
+						}
+						if savesX0 && savesX1 && savesX2 && savesX3 && !loadsPageSize && k.symByName["__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"] == 0 {
+							k.registerSymbol("__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb", dst)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+}
