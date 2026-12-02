@@ -576,3 +576,46 @@ func TestLaunchdRoutine400SetEvent(t *testing.T) {
 		p.survey = false
 	})
 }
+
+// TestPersonaByAuditToken holds persona request 10 (kpersona_pidinfo_audit_token) to what was
+// measured on macOS 27.2.1 (tests/kernel/system/personatoken.c), and to stopping on iOS.
+func TestPersonaByAuditToken(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.cache.Platform = dyldcache.MacOS
+		persona := number(t, "persona")
+		const info, token, idlen = dataAddr + 0x100, dataAddr + 0x300, dataAddr + 0x400
+		p.write(idlen, le64(8))
+		ask := func(pid, version uint32, at uint64) (uint64, bool) {
+			p.write(token, append(make([]byte, 20), le32(pid, 0, version)...))
+			x0, carry, _ := p.trap(persona, 10, 0, info, at, idlen, 0)
+			return x0, carry
+		}
+		p.uid = p.m.user.uid
+		for _, tc := range []struct {
+			what         string
+			pid, version uint32
+			at           uint64
+			want         uint64
+		}{
+			{"itself", p.pid, p.version, token, eSRCH},
+			{"itself, of another execution", p.pid, p.version + 1, token, ePERM},
+			{"launchd", 1, 1, token, ePERM},
+			{"no token", p.pid, p.version, 0, eFAULT},
+		} {
+			if x0, carry := ask(tc.pid, tc.version, tc.at); !carry || x0 != tc.want {
+				t.Errorf("as a user, of %s: carry:%v x0:%d, want %d", tc.what, carry, x0, tc.want)
+			}
+		}
+		p.uid = 0
+		if x0, carry := ask(1, 1, token); !carry || x0 != eSRCH {
+			t.Errorf("as root, of launchd: carry:%v x0:%d, want ESRCH", carry, x0)
+		}
+		p.cache.Platform = dyldcache.IOS
+		p.survey, p.missing = true, nil
+		if x0, carry := ask(p.pid, p.version, token); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("on iOS: carry:%v x0:%d missing=%d, want a stop", carry, x0, len(p.missing))
+		}
+		p.survey = false
+	})
+}

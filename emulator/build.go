@@ -433,7 +433,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	}
 	mounts := run.Mounts
 	if run.Data != "" {
-		volume, err := dataVolume(image, run.Data)
+		volume, err := dataVolume(image, run.Data, cache.Platform.Embedded())
 		if err != nil {
 			return nil, cache, err
 		}
@@ -515,10 +515,22 @@ const (
 	dataTemplate = "/System/Library/Templates/Data"
 )
 
-// dataVolume is the mounts that make a host directory the machine's data volume: one for each
-// path the release says is that volume's and whose directory its template has, read through to
-// the template.
-func dataVolume(image *rangefs.Image, host string) ([]Mount, error) {
+// dataVolume is the mounts that make a host directory the machine's data volume. A macOS
+// release has one for each path it says is that volume's and whose directory its template has,
+// read through to the template. An embedded release (iOS, tvOS, visionOS, watchOS) has no
+// firmlinks and no template: its data volume is /private/var, and what the release has there
+// is what a new one is given.
+func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, error) {
+	if embedded {
+		const at = "/private/var"
+		if entry, err := image.Stat(rangefs.FileSystem, at); err != nil {
+			return nil, fmt.Errorf("a data volume: %w", err)
+		} else if entry.Kind != rangefs.Directory {
+			return nil, fmt.Errorf("a data volume: the release has no directory %s", at)
+		}
+		mt := volumeMount(image, host, at, at, "private/var")
+		return []Mount{mt}, os.MkdirAll(mt.Host, 0o777)
+	}
 	f, err := image.Open(rangefs.FileSystem, firmlinks)
 	if err == nil && f == nil {
 		err = fmt.Errorf("the release has no %s to say which paths are its data volume's, as a macOS release has", firmlinks)
@@ -542,28 +554,36 @@ func dataVolume(image *rangefs.Image, host string) ([]Mount, error) {
 		} else if entry.Kind != rangefs.Directory {
 			continue // a path of the volume that a new one does not have
 		}
-		dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
-		if err := os.MkdirAll(dir, 0o777); err != nil {
+		mounts = append(mounts, volumeMount(image, host, guest, at, rel))
+	}
+	for _, mt := range mounts {
+		if err := os.MkdirAll(mt.Host, 0o777); err != nil {
 			return nil, err
 		}
-		mounts = append(mounts, Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: func(sub string) (TemplateEntry, error) {
-			path := pathpkg.Join(at, sub)
-			entry, err := image.Stat(rangefs.FileSystem, path)
-			switch {
-			case err != nil:
-				return TemplateEntry{}, err
-			case entry.Kind == rangefs.Directory:
-				names, err := image.ReadDir(rangefs.FileSystem, path)
-				return TemplateEntry{Dir: true, Names: names, Inode: inodeOf(entry)}, err
-			case entry.Kind == rangefs.Symlink:
-				return TemplateEntry{Link: entry.Target, Inode: inodeOf(entry)}, nil
-			case entry.Kind == rangefs.Regular:
-				return TemplateEntry{Size: entry.File.Size(), Read: entry.File.ReadAll, Inode: inodeOf(entry)}, nil
-			}
-			return TemplateEntry{}, nil
-		}})
 	}
 	return mounts, nil
+}
+
+// volumeMount is the mount of a guest path of the data volume, kept at rel in the host's
+// directory and read through to what the release has at the path at.
+func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
+	dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
+	return Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: func(sub string) (TemplateEntry, error) {
+		path := pathpkg.Join(at, sub)
+		entry, err := image.Stat(rangefs.FileSystem, path)
+		switch {
+		case err != nil:
+			return TemplateEntry{}, err
+		case entry.Kind == rangefs.Directory:
+			names, err := image.ReadDir(rangefs.FileSystem, path)
+			return TemplateEntry{Dir: true, Names: names, Inode: inodeOf(entry)}, err
+		case entry.Kind == rangefs.Symlink:
+			return TemplateEntry{Link: entry.Target, Inode: inodeOf(entry)}, nil
+		case entry.Kind == rangefs.Regular:
+			return TemplateEntry{Size: entry.File.Size(), Read: entry.File.ReadAll, Inode: inodeOf(entry)}, nil
+		}
+		return TemplateEntry{}, nil
+	}}
 }
 
 // launchdJob is what a launchd plist says of a daemon or an agent, of what is read here.

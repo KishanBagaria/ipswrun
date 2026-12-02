@@ -1,0 +1,6 @@
+# as a user, on macOS 27.2.1
+which persona, by audit token: of the process itself, told version 0: E3; of the process itself, told version 1: E3; of the process itself, told version 2: E3; of the process itself, told version 3: E3; of itself, of another execution: E1; of launchd: E1; of no process: E1; of a token of all ones but pid 0: E1; with idlen 32: E3; with idlen 0: E3; with nowhere to answer: E3; with no token: E14
+live: uid 501; of its child: E1; of its child, of another execution: E1; no token of launchd; of no process: E1
+# as root, in a macOS 27.2 virtual machine (System Integrity Protection on)
+which persona, by audit token: of the process itself, told version 0: E3; of the process itself, told version 1: E3; of the process itself, told version 2: E3; of the process itself, told version 3: E3; of itself, of another execution: E3; of launchd: E3; of no process: E3; of a token of all ones but pid 0: E3; with idlen 32: E3; with idlen 0: E3; with nowhere to answer: E3; with no token: E14
+live: uid 0; of its child: E3; of its child, of another execution: E3; of launchd: E3; of no process: E3

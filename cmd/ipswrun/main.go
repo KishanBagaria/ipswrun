@@ -528,8 +528,8 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		defer os.RemoveAll(home)
 	}
 	data := perRelease.Replace(o.Data)
-	if data == "" && !o.NoData && r.OS == "" {
-		// A Mac has a data volume: a new one for the run, as the release has it for a new Mac.
+	if data == "" && !o.NoData {
+		// A device has a data volume: a new one for the run, as the release has it for a new device.
 		if data, err = tempDir("data-"); err != nil {
 			return failed(err)
 		}
@@ -962,8 +962,8 @@ the releases of tvOS, with a Vision Pro (RealityDevice14,1) visionOS, and with a
 watchOS 26+.`)
 		flag.PrintDefaults()
 	}
-	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run of a macOS release; embedded platforms have none yet)")
-	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release's template has for a new Mac is not there")
+	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run)")
+	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release has for a new device's is not there")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")

@@ -1118,7 +1118,9 @@ func sysCsopsWithToken(p *Process, a []uint64, tokenAddr uint64) int64 {
 		}
 		return blob(0, str(about.identity))
 	case csOpsTeamID: // none, of a program signed by no team: the system's own and one signed by nobody
-		if p.cache.Platform.Embedded() || !about.signed || about.team != "" {
+		// As measured on macOS 27.2.1; of iOS and its kin, whose kernel has the same code for it
+		// (bsd/kern/kern_proc.c), not measured.
+		if !about.signed || about.team != "" {
 			break
 		}
 		if size < 8 {
@@ -2998,10 +3000,31 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 // ESRCH too. Root is told ESRCH of any process, as logd asks of who writes to it. What a persona
 // is by its number (request 5) is, as measured of a user on macOS 27.2.1: ESRCH of the numbers
 // that mean the caller's own (0 and -1), EPERM of any other, whatever else is asked with it, and
-// EFAULT with no number; of root it was not measured and stops. Every other request stops.
+// EFAULT with no number; of root it was not measured and stops. Which persona a process has by
+// its audit token (request 10, kpersona_pidinfo_audit_token, which containermanagerd asks of its
+// clients) is, as measured on macOS 27.2.1 as a user and as root in a virtual machine
+// (tests/kernel/system/personatoken.c): EFAULT with no token; of the caller's own token, of this
+// execution, ESRCH; of any other, live or not, EPERM of a user and ESRCH of root. Not so of iOS
+// and its kin, where every process is launched in a persona (containermanagerd refuses a client
+// it cannot find one for, FAILED_TO_FETCH_CLIENT_LAUNCH_PERSONA): which one was not measured, and
+// it stops. Every other request stops.
 func sysPersona(p *Process, a []uint64) int64 {
 	if a[0] == 4 { // which persona the caller itself has: none, as measured
 		return -eSRCH
+	}
+	if a[0] == 10 { // which persona the process of an audit token has
+		if p.cache.Platform.Embedded() {
+			p.unimplemented("persona request 10 (kpersona_pidinfo_audit_token) on a platform where every process has a launch persona, which was not measured", a)
+			return -eNOSYS
+		}
+		if a[3] == 0 {
+			return -eFAULT
+		}
+		token := p.read(a[3], 32)
+		if le.Uint32(token[20:]) == p.pid && le.Uint32(token[28:]) == p.version || p.uid == 0 {
+			return -eSRCH
+		}
+		return -ePERM
 	}
 	if a[0] == 5 { // what a persona is, by its number: as measured of a user
 		switch {
