@@ -78,6 +78,8 @@ type Machine struct {
 	cpuType, cpuSubtype uint32 // the kernel's Mach-O cputype and cpusubtype, likewise (see kerneluuid.go)
 	cpuRead             bool
 	cpuErr              error
+	layout              []byte // the kernel's unslid Mach-O load/exec address & size (24 bytes, see kerneluuid.go)
+	layoutErr           error
 	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
 	powerProps          map[string]any           // properties set on IOPMrootDomain by entitled daemons (see power.go)
 	powerPropOrder      []string                 // deterministic insertion order for powerProps

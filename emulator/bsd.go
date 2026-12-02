@@ -768,17 +768,46 @@ func sysQuotactl(p *Process, a []uint64) int64 {
 // (488 bytes: 23 v3 RPC counts + 7 server counters + 30 common errors + 1 unknown error).
 func sysNfssvc(p *Process, a []uint64) int64 {
 	const (
-		nfssvcSrvStats = 0x100
-		nfsrvStatsSize = 61 * 8 // sizeof(struct nfsrvstats) from XNU bsd/nfs/nfs.h
+		nfssvcNFSD        = 0x004
+		nfssvcAddSock     = 0x008
+		nfssvcExportStats = 0x010
+		nfssvcUserStats   = 0x020
+		nfssvcUserCount   = 0x040
+		nfssvcZeroStats   = 0x080
+		nfssvcSrvStats    = 0x100
+		nfssvcExport      = 0x200
+		nxaCheck          = 0x010
+		nfsrvStatsSize    = 61 * 8 // sizeof(struct nfsrvstats) from XNU bsd/nfs/nfs.h
+		exportArgsSize    = 40     // sizeof(struct user_nfs_export_args) on arm64 (bsd/nfs/nfs.h)
 	)
-	entitled := strings.Contains(p.entitlements, "<key>com.apple.private.system-nfssvc</key>")
-	if p.uid != 0 && !entitled {
+	flag := uint32(a[0])
+	// XNU bsd/nfs/nfs_syscalls.c:603 checks proc_suser for NFSSVC_NFSD/ADDSOCK before MACF.
+	if flag&(nfssvcNFSD|nfssvcAddSock) != 0 && p.uid != 0 {
 		return -ePERM
 	}
-	if uint32(a[0]) == 0 {
-		return -eINVAL
+	if p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.system-nfssvc") {
+		return -ePERM
 	}
-	if uint32(a[0]) == nfssvcSrvStats {
+	// Dispatch priority matches XNU bsd/nfs/nfs_syscalls.c:616-671.
+	switch {
+	case flag&(nfssvcAddSock|nfssvcNFSD) != 0:
+		p.unimplemented("nfssvc", a)
+		return -eNOSYS
+	case flag&nfssvcExport != 0:
+		if a[1] == 0 {
+			return -eFAULT
+		}
+		unxa := p.read(a[1], exportArgsSize)
+		// XNU bsd/nfs/nfs_subs.c:1672,1706: all NFSSVC_EXPORT operations except NXA_CHECK require root.
+		if le.Uint32(unxa[24:28]) != nxaCheck && p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("nfssvc", a)
+		return -eNOSYS
+	case flag&(nfssvcExportStats|nfssvcUserStats|nfssvcUserCount|nfssvcZeroStats) != 0:
+		p.unimplemented("nfssvc", a)
+		return -eNOSYS
+	case flag&nfssvcSrvStats != 0:
 		if a[1] == 0 {
 			return -eFAULT
 		}
@@ -799,9 +828,9 @@ func sysNfssvc(p *Process, a []uint64) int64 {
 		}
 		p.write(oldp, make([]byte, nfsrvStatsSize))
 		return 0
+	default:
+		return -eINVAL
 	}
-	p.unimplemented("nfssvc", a)
-	return -eNOSYS
 }
 
 // maxLogName is MAXLOGNAME: how long the kernel keeps a login name, with the zero that ends it.

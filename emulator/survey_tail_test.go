@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"encoding/base64"
+	"strings"
 	"testing"
 )
 
@@ -138,4 +140,180 @@ func TestKeventReadMissingFDAndDeviceCamera(t *testing.T) {
 			t.Fatalf("sandboxCheck(device-camera) result = %d, want 0", got)
 		}
 	})
+}
+
+func TestNfssvcExportAndFlags(t *testing.T) {
+	p := newProcess(t)
+	p.uid = 501
+	onMain(func() {
+		// Unentitled non-root gets EPERM on all flags.
+		if got := sysNfssvc(p, []uint64{0x200, 0}); got != -ePERM {
+			t.Fatalf("unentitled NFSSVC_EXPORT = %d, want -EPERM", got)
+		}
+		// Entitlement set to <false/> must not grant access.
+		p.entitlements = `<plist><dict><key>com.apple.private.system-nfssvc</key><false/></dict></plist>`
+		if got := sysNfssvc(p, []uint64{0x200, 0}); got != -ePERM {
+			t.Fatalf("false-entitled NFSSVC_EXPORT = %d, want -EPERM", got)
+		}
+
+		// Entitled non-root (like /sbin/nfsd):
+		p.entitlements = `<plist><dict><key>com.apple.private.system-nfssvc</key><true/></dict></plist>`
+		// NFSSVC_NFSD and NFSSVC_ADDSOCK still require root (XNU bsd/nfs/nfs_syscalls.c:603).
+		if got := sysNfssvc(p, []uint64{0x4, 0}); got != -ePERM {
+			t.Fatalf("entitled non-root NFSSVC_NFSD = %d, want -EPERM", got)
+		}
+		if got := sysNfssvc(p, []uint64{0x8, 0}); got != -ePERM {
+			t.Fatalf("entitled non-root NFSSVC_ADDSOCK = %d, want -EPERM", got)
+		}
+		// Unknown/zero flag -> EINVAL.
+		if got := sysNfssvc(p, []uint64{0, 0}); got != -eINVAL {
+			t.Fatalf("entitled flag=0 = %d, want -EINVAL", got)
+		}
+		if got := sysNfssvc(p, []uint64{0x1000, 0}); got != -eINVAL {
+			t.Fatalf("entitled unknown flag = %d, want -EINVAL", got)
+		}
+		// NFSSVC_EXPORT with NULL argp -> EFAULT.
+		if got := sysNfssvc(p, []uint64{0x200, 0}); got != -eFAULT {
+			t.Fatalf("entitled NFSSVC_EXPORT NULL = %d, want -EFAULT", got)
+		}
+		// NFSSVC_EXPORT with NXA_DELETE_ALL (0x4) as non-root -> EPERM (XNU bsd/nfs/nfs_subs.c:1706).
+		exportAddr := uint64(dataAddr)
+		unxa := make([]byte, 40)
+		le.PutUint32(unxa[24:28], 0x4) // NXA_DELETE_ALL
+		p.write(exportAddr, unxa)
+		if got := sysNfssvc(p, []uint64{0x200, exportAddr}); got != -ePERM {
+			t.Fatalf("entitled non-root NFSSVC_EXPORT(NXA_DELETE_ALL) = %d, want -EPERM", got)
+		}
+		// NFSSVC_EXPORT with NXA_CHECK (0x10) must not be fake-stubbed; it records unimplemented.
+		le.PutUint32(unxa[24:28], 0x10) // NXA_CHECK
+		p.write(exportAddr, unxa)
+		p.survey = true
+		if got := sysNfssvc(p, []uint64{0x200, exportAddr}); got != -eNOSYS {
+			t.Fatalf("entitled NFSSVC_EXPORT(NXA_CHECK) = %d, want -ENOSYS", got)
+		}
+		if len(p.missing) != 1 || p.missing[0].name != "nfssvc" {
+			t.Fatalf("expected unimplemented nfssvc recorded, got %+v", p.missing)
+		}
+		// NFSSVC_SRVSTATS fills 488 zeroed bytes.
+		statsAddr := uint64(dataAddr + 0x100)
+		iovAddr := uint64(dataAddr + 0x400)
+		p.write(statsAddr, make([]byte, 61*8))
+		p.write(iovAddr, le64(statsAddr, 61*8, 0, 0))
+		if got := sysNfssvc(p, []uint64{0x100, iovAddr}); got != 0 {
+			t.Fatalf("entitled NFSSVC_SRVSTATS = %d, want 0", got)
+		}
+	})
+}
+
+func TestKextRequestLoadedFull(t *testing.T) {
+	p := newProcess(t)
+	uuid := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00}
+	layout := make([]byte, 24)
+	le.PutUint64(layout[0:8], 0xfffffe0007004000)
+	le.PutUint32(layout[8:12], 0x01234000)
+	le.PutUint64(layout[12:20], 0xfffffe0007800000)
+	le.PutUint32(layout[20:24], 0x00800000)
+
+	p.m.cfg.KernelReading = func(name string, _ func([]byte) ([]byte, error)) ([]byte, error) {
+		switch name {
+		case uuidReading:
+			return uuid, nil
+		case cpuReading:
+			return le32(cpuARM64, 0xc0000002), nil
+		case layoutReading:
+			return layout, nil
+		}
+		return nil, nil
+	}
+	p.os["release"] = "27.2.0"
+
+	ask := func(q string) (migReply, bool) {
+		var rep migReply
+		var ok bool
+		onMain(func() {
+			qAddr := uint64(dataAddr)
+			qBytes := append([]byte(q), 0)
+			p.write(qAddr, qBytes)
+			body := make([]byte, 60)
+			le.PutUint64(body[28:], qAddr)
+			le.PutUint32(body[40:], uint32(len(qBytes)))
+			rep, ok = p.kextRequest(body)
+		})
+		return rep, ok
+	}
+
+	b64UUID := base64.StdEncoding.EncodeToString(uuid)
+	for _, tc := range []struct {
+		name string
+		req  string
+	}{
+		{"loadedAll", "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array></array></dict></dict>"},
+		{"loadedNoArgs", "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict></dict></dict>"},
+		{"loadedKernelByID", "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array><string>__kernel__</string></array></dict></dict>"},
+	} {
+		rep, ok := ask(tc.req)
+		if !ok || !rep.complex || len(rep.memory) != 2 {
+			t.Fatalf("%s: ok=%v complex=%v mem=%d", tc.name, ok, rep.complex, len(rep.memory))
+		}
+		got := strings.TrimRight(string(rep.memory[0].data), "\x00")
+		for _, want := range []string{
+			`<key>__kernel__</key>`,
+			`<key>CFBundleIdentifier</key><string ID="2">__kernel__</string>`,
+			`<key>CFBundleVersion</key><string>27.2.0</string>`,
+			`<key>OSBundleCPUType</key><integer size="32">0x100000c</integer>`,
+			`<key>OSBundleCPUSubtype</key><integer size="32">0xc0000002</integer>`,
+			`<key>OSBundleUUID</key><data>` + b64UUID + `</data>`,
+			`<key>OSBundleTextUUID</key><data>` + b64UUID + `</data>`,
+			`<key>OSBundleLoadTag</key><integer size="32">0x0</integer>`,
+			`<key>OSBundleRetainCount</key><integer size="32">0x0</integer>`,
+			`<key>OSBundleLoadAddress</key><integer size="64">0xfffffe0007004000</integer>`,
+			`<key>OSBundleLoadSize</key><integer size="32">0x1234000</integer>`,
+			`<key>OSBundleWiredSize</key><integer size="32">0x1234000</integer>`,
+			`<key>OSBundleExecLoadAddress</key><integer size="64">0xfffffe0007800000</integer>`,
+			`<key>OSBundleExecLoadSize</key><integer size="32">0x800000</integer>`,
+			`<key>OSBundleStarted</key><true/>`,
+			`<key>OSBundlePrelinked</key><false/>`,
+			`<key>OSKernelResource</key><true/>`,
+			`<key>OSBundleIsInterface</key><false/>`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: missing %q in %s", tc.name, want, got)
+			}
+		}
+		if strings.Contains(got, "OSBundleExecutablePath") {
+			t.Errorf("%s: __kernel__ must not fabricate OSBundleExecutablePath: %s", tc.name, got)
+		}
+	}
+
+	// Non-kernel specific bundle ID still returns empty dict.
+	rep, ok := ask("<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array><string>com.example.none</string></array></dict></dict>")
+	if !ok || strings.TrimRight(string(rep.memory[0].data), "\x00") != `<dict ID="0"></dict>` {
+		t.Fatalf("non-kernel query: ok=%v got=%q", ok, string(rep.memory[0].data))
+	}
+
+	// Unknown info-key filtered query must not match full-info branch.
+	if _, ok := ask("<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleMachOHeaders</string></array><key>CFBundleIdentifier</key><array><string>__kernel__</string></array></dict></dict>"); ok {
+		t.Fatalf("filtered query with unimplemented OSBundleMachOHeaders unexpectedly succeeded")
+	}
+
+	// When layout cannot be read, omit load address/size rather than fabricating 0x0.
+	p.m.layout = nil
+	p.m.layoutErr = nil
+	p.m.cfg.KernelReading = func(name string, _ func([]byte) ([]byte, error)) ([]byte, error) {
+		switch name {
+		case uuidReading:
+			return uuid, nil
+		case cpuReading:
+			return le32(cpuARM64, 0xc0000002), nil
+		}
+		return nil, nil
+	}
+	rep, ok = ask("<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array></array></dict></dict>")
+	if !ok {
+		t.Fatalf("loadedAll without layout failed")
+	}
+	got := strings.TrimRight(string(rep.memory[0].data), "\x00")
+	if strings.Contains(got, "OSBundleLoadAddress") {
+		t.Errorf("without layout, OSBundleLoadAddress should be omitted, got %s", got)
+	}
 }

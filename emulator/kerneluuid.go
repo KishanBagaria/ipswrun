@@ -16,9 +16,50 @@ import (
 
 // uuidReading names what kernelUUID makes of a kernelcache, for keeping it between runs.
 const (
-	uuidReading = "kernel uuid, 1"
-	cpuReading  = "kernel cpu, 1"
+	uuidReading   = "kernel uuid, 1"
+	cpuReading    = "kernel cpu, 1"
+	layoutReading = "kernel layout, 1"
 )
+
+// kernelLayout is the kernel's unslid Mach-O load address, total span, and first executable
+// segment address/size (24 little-endian bytes: loadAddr u64, loadSize u32, execAddr u64,
+// execSize u32), matching XNU OSKext::allocAndInitFakeKext & OSKext::copyInfo (OSKext.cpp).
+func kernelLayout(kc []byte) ([]byte, error) {
+	f, err := kernelProgram(kc)
+	if err != nil {
+		return nil, err
+	}
+	text := f.Segment("__TEXT")
+	if text == nil {
+		return nil, errors.New("the kernel in the kernelcache has no __TEXT")
+	}
+	loadAddr := text.Addr
+	last := loadAddr
+	var execAddr uint64
+	var execSize uint32
+	for _, seg := range f.Segments() {
+		if seg.Memsz == 0 {
+			continue
+		}
+		if seg.Addr >= loadAddr && seg.Addr+seg.Memsz > last {
+			last = seg.Addr + seg.Memsz
+		}
+		if execAddr == 0 && seg.Prot&4 != 0 { // VM_PROT_EXECUTE
+			execAddr = seg.Addr
+			execSize = uint32(seg.Memsz)
+		}
+	}
+	var loadSize uint32
+	if last > loadAddr && last-loadAddr <= 0xffffffff {
+		loadSize = uint32(last - loadAddr)
+	}
+	out := make([]byte, 24)
+	le.PutUint64(out[0:8], loadAddr)
+	le.PutUint32(out[8:12], loadSize)
+	le.PutUint64(out[12:20], execAddr)
+	le.PutUint32(out[20:24], execSize)
+	return out, nil
+}
 
 // kernelCPU is the kernel's Mach-O cputype and cpusubtype (8 little-endian bytes), which XNU
 // publishes as OSKernelCPUType and OSKernelCPUSubtype on the I/O Registry root (OSKext.cpp).
@@ -142,6 +183,26 @@ func (m *Machine) kernelCPU() (uint32, uint32, bool) {
 	return m.cpuType, m.cpuSubtype, m.cpuRead
 }
 
+// kernelLayout is the kernel's unslid load address/size and first executable segment, read from
+// the release's kernelcache once.
+func (m *Machine) kernelLayout() (loadAddr uint64, loadSize uint32, execAddr uint64, execSize uint32, ok bool) {
+	if m.cfg.KernelReading == nil {
+		return 0, 0, 0, 0, false
+	}
+	if m.layout == nil && m.layoutErr == nil {
+		m.layout, m.layoutErr = away(m.clock, func() ([]byte, error) {
+			return m.cfg.KernelReading(layoutReading, kernelLayout)
+		})
+		if m.layoutErr == nil && len(m.layout) != 24 {
+			m.layoutErr = fmt.Errorf("a kernel's layout of %d bytes", len(m.layout))
+		}
+	}
+	if m.layoutErr != nil || len(m.layout) != 24 {
+		return 0, 0, 0, 0, false
+	}
+	return le.Uint64(m.layout[0:8]), le.Uint32(m.layout[8:12]), le.Uint64(m.layout[12:20]), le.Uint32(m.layout[20:24]), true
+}
+
 // kernelLogStrings is that, read from the release's kernelcache once.
 func (m *Machine) kernelLogStrings() ([]byte, bool) {
 	if m.cfg.KernelReading == nil {
@@ -177,18 +238,56 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 	}
 	question := strings.TrimRight(string(p.read(le.Uint64(body[28:]), uint64(le.Uint32(body[40:])))), "\x00")
 	const (
-		loaded = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleTextUUID</string></array></dict></dict>"
-		byUUID = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info By UUID</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleExecutablePath</string><string>OSBundleLogStrings</string><string>OSBundleTextUUID</string></array><key>CFBundleIdentifier</key><array><string>"
-		ending = "</string></array></dict></dict>"
+		loaded       = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleTextUUID</string></array></dict></dict>"
+		loadedAll    = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>CFBundleIdentifier</key><array></array></dict></dict>"
+		loadedNoArgs = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict></dict></dict>"
+		byUUID       = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info By UUID</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleExecutablePath</string><string>OSBundleLogStrings</string><string>OSBundleTextUUID</string></array><key>CFBundleIdentifier</key><array><string>"
+		ending       = "</string></array></dict></dict>"
 	)
 	uuid, ok := p.m.kernelUUID()
 	text, _ := p.m.kernelUUIDText()
 	number := base64.StdEncoding.EncodeToString(uuid)
 	var answer string
+	isGetLoaded := strings.Contains(question, "<key>Kext Request Predicate</key><string>Get Loaded Kext Info</string>")
+	hasInfoKeys := strings.Contains(question, "<key>Kext Request Info Keys</key>")
 	switch asked, isByUUID := strings.CutPrefix(question, byUUID); {
 	case !ok:
 	case question == loaded:
 		answer = `<dict ID="0"><key>__kernel__</key><dict ID="1"><key>CFBundleIdentifier</key><string ID="2">__kernel__</string><key>OSBundleTextUUID</key><data ID="3">` + number + "</data></dict></dict>"
+	case question == loadedAll || question == loadedNoArgs ||
+		(isGetLoaded && !hasInfoKeys && strings.Contains(question, "<string>__kernel__</string>")):
+		// Full loaded-kext info query (e.g. kextstat, kextstat -b __kernel__): report __kernel__
+		// per XNU OSKext::allocAndInitFakeKext & OSKext::copyInfo (OSKext.cpp:824-960, 12035-12710).
+		// __kernel__ has no executable path (flags.builtin==0, path==NULL), prelinked==false,
+		// loadTag==0, retainCount==0 (with no kexts depending on it), and real kernelcache
+		// UUID, CPU type/subtype, release version, and unslid Mach-O segment addresses/sizes.
+		var b strings.Builder
+		b.WriteString(`<dict ID="0"><key>__kernel__</key><dict ID="1">`)
+		b.WriteString(`<key>CFBundleIdentifier</key><string ID="2">__kernel__</string>`)
+		if rel := p.os["release"]; rel != "" {
+			fmt.Fprintf(&b, `<key>CFBundleVersion</key><string>%s</string>`, rel)
+		}
+		if ct, st, hasCPU := p.m.kernelCPU(); hasCPU {
+			fmt.Fprintf(&b, `<key>OSBundleCPUType</key><integer size="32">%#x</integer>`, ct)
+			fmt.Fprintf(&b, `<key>OSBundleCPUSubtype</key><integer size="32">%#x</integer>`, st)
+		}
+		fmt.Fprintf(&b, `<key>OSBundleUUID</key><data>%s</data>`, number)
+		fmt.Fprintf(&b, `<key>OSBundleTextUUID</key><data>%s</data>`, number)
+		b.WriteString(`<key>OSBundleLoadTag</key><integer size="32">0x0</integer>`)
+		b.WriteString(`<key>OSBundleRetainCount</key><integer size="32">0x0</integer>`)
+		if loadAddr, loadSize, execAddr, execSize, hasLayout := p.m.kernelLayout(); hasLayout {
+			fmt.Fprintf(&b, `<key>OSBundleLoadAddress</key><integer size="64">%#x</integer>`, loadAddr)
+			fmt.Fprintf(&b, `<key>OSBundleLoadSize</key><integer size="32">%#x</integer>`, loadSize)
+			fmt.Fprintf(&b, `<key>OSBundleWiredSize</key><integer size="32">%#x</integer>`, loadSize)
+			fmt.Fprintf(&b, `<key>OSBundleExecLoadAddress</key><integer size="64">%#x</integer>`, execAddr)
+			fmt.Fprintf(&b, `<key>OSBundleExecLoadSize</key><integer size="32">%#x</integer>`, execSize)
+		}
+		b.WriteString(`<key>OSBundleStarted</key><true/>`)
+		b.WriteString(`<key>OSBundlePrelinked</key><false/>`)
+		b.WriteString(`<key>OSKernelResource</key><true/>`)
+		b.WriteString(`<key>OSBundleIsInterface</key><false/>`)
+		b.WriteString(`</dict></dict>`)
+		answer = b.String()
 	case isByUUID && asked == text+ending:
 		strings_, ok := p.m.kernelLogStrings()
 		if !ok {
@@ -198,7 +297,7 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 			`</data><key>CFBundleIdentifier</key><string ID="3">__kernel__</string><key>OSBundleTextUUID</key><data ID="4">` + number + "</data></dict></dict>"
 	case isByUUID && len(asked) == 36+len(ending) && strings.HasSuffix(asked, ending):
 		answer = `<dict ID="0"></dict>`
-	case strings.Contains(question, "<key>Kext Request Predicate</key><string>Get Loaded Kext Info</string>") &&
+	case isGetLoaded &&
 		strings.Contains(question, "<key>CFBundleIdentifier</key><array><string>") &&
 		!strings.Contains(question, "<string>__kernel__</string>"):
 		// Measured on macOS 27.2.1 (avbdiagnose): querying specific non-kernel bundle IDs
