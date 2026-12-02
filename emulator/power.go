@@ -375,7 +375,7 @@ func (o *powerConnection) request(p *Process, id uint32, body []byte) (migReply,
 		p.unimplemented("RootDomainUserClient externalMethod", []uint64{uint64(sel)})
 		return migReply{refused: sendInvalidDest}, false
 	}
-	return ioConnectionMeta(id, body)
+	return ioConnectionMeta(p, id, body)
 }
 
 func ioConnectReply(scalars []uint64, scalarRoom uint32) migReply {

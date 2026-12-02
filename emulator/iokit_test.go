@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 )
 
@@ -602,6 +603,62 @@ func TestIOKitSetProperties(t *testing.T) {
 		}
 		if rc, res := send(options, serializeIODict([]ioProp{{"IONVRAM-DELETE-PROPERTY-WRET", "user_language_enum"}})); rc != 0 || res != ioReturnNotFound {
 			t.Fatalf("options entitled delete-wret absent: rc=%#x res=%#x, want 0/%#x", rc, res, ioReturnNotFound)
+		}
+
+		// Binary unserializer edge cases: ioRefType to populated array, cyclic ref rejection,
+		// non-NUL symbol rejection, and XML consecutive <key> rejection.
+		// Build: array(2) { array(1) { string("x") }, ref(1) } -> objs[0]=outer, objs[1]=inner, objs[2]="x".
+		arrRefBin := slices.Concat(
+			le32(ioSerializeMagic),
+			le32(ioLast|ioArrayType<<24|2),
+			le32(ioArrayType<<24|1),
+			le32(ioLast|ioStringType<<24|1),
+			[]byte("x\x00\x00\x00"),
+			le32(ioLast|ioRefType<<24|1),
+		)
+		if v, _, ok := ioUnserialize(arrRefBin); !ok {
+			t.Fatal("ioUnserialize(arrRefBin) failed")
+		} else if outer, ok := v.([]any); !ok || len(outer) != 2 {
+			t.Fatalf("arrRefBin outer = %#v", v)
+		} else if refArr, ok := outer[1].([]any); !ok || len(refArr) != 1 || refArr[0] != "x" {
+			t.Fatalf("arrRefBin ref element = %#v, want [\"x\"]", outer[1])
+		}
+		// Cyclic ref to outer array (index 0) must be rejected.
+		cyclicBin := slices.Concat(
+			le32(ioSerializeMagic),
+			le32(ioLast|ioArrayType<<24|1),
+			le32(ioLast|ioRefType<<24|0),
+		)
+		if _, _, ok := ioUnserialize(cyclicBin); ok {
+			t.Fatal("ioUnserialize accepted cyclic ioRefType")
+		}
+		// Non-NUL terminated OSSymbol must be rejected.
+		badSymBin := slices.Concat(
+			le32(ioSerializeMagic),
+			le32(ioLast|ioSymbolType<<24|3),
+			[]byte("abc\x00"),
+		)
+		if _, _, ok := ioUnserialize(badSymBin); ok {
+			t.Fatal("ioUnserialize accepted non-NUL terminated ioSymbolType")
+		}
+		// Consecutive XML <key> tags without a value must be rejected.
+		if _, _, ok := ioUnserialize([]byte("<dict><key>a</key><key>b</key><string>v</string></dict>")); ok {
+			t.Fatal("ioUnserializeXML accepted consecutive <key> elements")
+		}
+
+		// OOL dealloc=TRUE cleanup on rejected iterator/connection 2828 requests.
+		oolPage, ok := p.alloc(pageSize, allocation{})
+		if !ok {
+			t.Fatal("p.alloc failed")
+		}
+		p.write(oolPage, validBin)
+		deallocReq := makeReq(oolPage, uint32(len(validBin)), uint32(len(validBin)), 1)
+		deallocReq[28+8] = 1 // deallocate = TRUE
+		if rep, ok := iter.request(p, 2828, deallocReq); !ok || replyCode(rep) != ioReturnBadArgument {
+			t.Fatalf("iterator 2828 dealloc: ok=%v code=%#x", ok, replyCode(rep))
+		}
+		if p.isMapped(oolPage) {
+			t.Fatal("iterator 2828 with dealloc=TRUE did not unmap OOL page")
 		}
 	})
 }

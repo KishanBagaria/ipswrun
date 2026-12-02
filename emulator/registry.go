@@ -1357,5 +1357,5 @@ func (o *ioWalk) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 		return migCode(0), true
 	}
-	return ioIteratorMeta(id, body)
+	return ioIteratorMeta(p, id, body)
 }

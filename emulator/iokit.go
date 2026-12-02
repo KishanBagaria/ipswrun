@@ -283,7 +283,7 @@ var ioSuperclasses = map[string]string{
 // ioIteratorMeta handles the common OSObject/non-IORegistryEntry queries on IOKit iterators
 // (measured on macOS 27.2.1: IOUserIterator conforms to OSIterator/OSObject, retain count 2,
 // and IORegistryEntry/IOService routines return kIOReturnBadArgument).
-func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
+func ioIteratorMeta(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
 	case 2800: // io_object_get_class
@@ -309,6 +309,7 @@ func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
 		if !validSetPropertiesMsg(body) {
 			return migCode(migBadArguments), true
 		}
+		p.discardSetPropertiesOOL(body)
 		return migCode(ioReturnBadArgument), true
 	}
 	return migReply{}, false
@@ -317,7 +318,7 @@ func ioIteratorMeta(id uint32, body []byte) (migReply, bool) {
 // ioConnectionMeta rejects io_object_t-only introspection routines on io_connect_t ports
 // (IKOT_IOKIT_CONNECT): XNU's iokit_lookup_object_port only resolves IKOT_IOKIT_OBJECT,
 // so these routines return kIOReturnBadArgument (measured on macOS 27.2.1).
-func ioConnectionMeta(id uint32, body []byte) (migReply, bool) {
+func ioConnectionMeta(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
 	case 2800, 2810, 2830, 2856, 2871:
@@ -332,6 +333,7 @@ func ioConnectionMeta(id uint32, body []byte) (migReply, bool) {
 		if !validSetPropertiesMsg(body) {
 			return migCode(migBadArguments), true
 		}
+		p.discardSetPropertiesOOL(body)
 		return migCode(ioReturnBadArgument), true
 	}
 	return migReply{}, false
@@ -351,7 +353,7 @@ func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2834: // io_iterator_is_valid: no service arrives or goes
 		return migData(le32(1)), true
 	}
-	return ioIteratorMeta(id, body)
+	return ioIteratorMeta(p, id, body)
 }
 
 // ioService is a driver as a process holds it.
@@ -633,7 +635,7 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		out = append(out, le32(uint32(len(varOut)))...)
 		return migMemory(varOut, out), true
 	}
-	return ioConnectionMeta(id, body)
+	return ioConnectionMeta(p, id, body)
 }
 
 // ioReader reads the fields of a request one after another. Past the end it reads zeros, and
@@ -683,6 +685,18 @@ func validSetPropertiesMsg(body []byte) bool {
 		return false
 	}
 	return le.Uint32(body[28+12:]) == le.Uint32(body[52:])
+}
+
+// discardSetPropertiesOOL unmaps a deallocate=TRUE OOL buffer from a rejected 2828 request
+// so sender memory is not leaked when CHECK(IORegistryEntry) fails.
+func (p *Process) discardSetPropertiesOOL(body []byte) {
+	if body[28+8] != 0 {
+		oolAddr := le.Uint64(body[28:])
+		cnt := uint64(le.Uint32(body[52:]))
+		if cnt > 0 {
+			p.unmap(oolAddr&^(pageSize-1), align(oolAddr+cnt, pageSize))
+		}
+	}
 }
 
 // readSetProperties decodes the OOL properties payload of io_registry_entry_set_properties (2828).
@@ -748,8 +762,9 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 		length := int(word & 0xFFFFFF)
 		switch word >> 24 & 0x7F {
 		case ioDictionaryType:
+			idx := len(objs)
+			objs = append(objs, nil)
 			d := map[string]any{}
-			objs = append(objs, d)
 			for range length {
 				k, _, ok1 := readVal(depth + 1)
 				v, _, ok2 := readVal(depth + 1)
@@ -759,10 +774,12 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 				}
 				d[ks] = v
 			}
+			objs[idx] = d
 			return d, last, true
 		case ioArrayType, ioSetType:
+			idx := len(objs)
+			objs = append(objs, nil)
 			arr := make([]any, 0, min(length, 256))
-			objs = append(objs, arr)
 			for range length {
 				v, _, ok := readVal(depth + 1)
 				if !ok {
@@ -770,10 +787,11 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 				}
 				arr = append(arr, v)
 			}
+			objs[idx] = arr
 			return arr, last, true
 		case ioSymbolType:
 			b := r.bytes(length)
-			if r.failed || length == 0 {
+			if r.failed || length == 0 || b[length-1] != 0 {
 				return nil, false, false
 			}
 			s := string(b[:length-1])
@@ -806,7 +824,7 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 			objs = append(objs, b)
 			return b, last, true
 		case ioRefType:
-			if length < 0 || length >= len(objs) {
+			if length < 0 || length >= len(objs) || objs[length] == nil {
 				return nil, false, false
 			}
 			return objs[length], last, true
@@ -891,6 +909,9 @@ func ioUnserializeXML(data []byte) (any, bool) {
 				switch t := tok.(type) {
 				case xml.StartElement:
 					if t.Name.Local == "key" {
+						if hasKey {
+							return nil, false
+						}
 						if err := dec.DecodeElement(&curKey, &t); err != nil {
 							return nil, false
 						}
