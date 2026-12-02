@@ -170,6 +170,13 @@ func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int
 	return 0
 }
 
+// launchdProcArgsStack is the top-of-stack argument block XNU's load_init_program_at_path
+// (bsd/kern/kern_exec.c) constructs for PID 1 (/sbin/launchd, argv={"/sbin/launchd"}, envp=NULL),
+// laid out identically to process.go's exec_copyout_strings (path NUL-terminated and 8-byte
+// aligned from "executable_path=" offset 16, followed by argv[0] and 8-byte alignment / empty envp
+// terminator). Derived from XNU source (not measured as root on live macOS).
+var launchdProcArgsStack = []byte("/sbin/launchd\x00\x00\x00/sbin/launchd\x00\x00\x00")
+
 // sysctlProcArgs answers kern.procargs (38, withArgc=false) and kern.procargs2 (49, withArgc=true):
 // what a process of the caller's user was started with, as ps shows it. With withArgc, it prefixes
 // the 4-byte argc before the top of the process's stack as it is now (tests/kernel/proc/stacktop.c);
@@ -180,22 +187,25 @@ func (p *Process) sysctlProcArgs(mib []int32, oldp, oldlenp uint64, a []uint64, 
 	if len(mib) != 1 || oldlenp == 0 {
 		return -eINVAL
 	}
+	var (
+		argc  uint32
+		stack []byte
+	)
 	about := p.m.process(uint32(mib[0]))
-	if about == nil && uint32(mib[0]) == launchdPID && p.uid == 0 {
-		name := "kern.procargs"
-		if withArgc {
-			name = "kern.procargs2"
+	switch {
+	case about != nil:
+		if p.uid != 0 && about.uid != p.uid {
+			return -eINVAL
 		}
-		p.unimplemented("sysctl "+name+" of launchd, by root", a)
-		return -eNOSYS
-	}
-	if about == nil || p.uid != 0 && about.uid != p.uid {
+		argc, stack = about.argc, about.read(about.started, stackTop-about.started)
+	case uint32(mib[0]) == launchdPID && p.uid == 0:
+		argc, stack = 1, launchdProcArgsStack
+	default:
 		return -eINVAL
 	}
-	stack := about.read(about.started, stackTop-about.started)
 	block := stack
 	if withArgc {
-		block = append(le32(about.argc), stack...)
+		block = append(le32(argc), stack...)
 	}
 	if oldp != 0 {
 		room := p.u64(oldlenp)

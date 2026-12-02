@@ -253,7 +253,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	}
 	p.systemSession, p.plist = g.SystemSession, g.Job
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
-	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version}
+	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
 	if g.Job != nil {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}

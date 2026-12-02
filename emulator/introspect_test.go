@@ -119,6 +119,56 @@ func TestKernProcArgsAndTTYSessionFilters(t *testing.T) {
 			t.Fatalf("KERN_PROCARGS full = %q, want %q", got, string(sample))
 		}
 
+		// launchd (pid 1) procargs/procargs2: EINVAL for non-root, answered for root, pid 0 -> EINVAL.
+		p.uid = 501
+		p.write(lenAddr, le64(512))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, buf, lenAddr, nil, true); r != -eINVAL {
+			t.Fatalf("KERN_PROCARGS2 launchd non-root = %d, want -EINVAL", r)
+		}
+		p.uid = 0
+		if r := p.sysctlProcArgs([]int32{0}, buf, lenAddr, nil, true); r != -eINVAL {
+			t.Fatalf("KERN_PROCARGS2 pid 0 root = %d, want -EINVAL", r)
+		}
+		// Size query for launchd (withArgc=true -> 4 + len(launchdProcArgsStack); false -> len).
+		p.write(lenAddr, le64(0))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, 0, lenAddr, nil, true); r != 0 {
+			t.Fatalf("KERN_PROCARGS2 launchd size query = %d", r)
+		}
+		want2 := append(le32(1), launchdProcArgsStack...)
+		if got := p.u64(lenAddr); got != uint64(len(want2)) {
+			t.Fatalf("KERN_PROCARGS2 launchd size = %d, want %d", got, len(want2))
+		}
+		// room <= 4 -> EINVAL for KERN_PROCARGS2.
+		p.write(lenAddr, le64(4))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, buf, lenAddr, nil, true); r != -eINVAL {
+			t.Fatalf("KERN_PROCARGS2 launchd room=4 = %d, want -EINVAL", r)
+		}
+		// Short buffer -> argc + zeros.
+		p.write(buf, []byte("ZZZZZZZZ"))
+		p.write(lenAddr, le64(8))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, buf, lenAddr, nil, true); r != 0 {
+			t.Fatalf("KERN_PROCARGS2 launchd room=8 = %d, want 0", r)
+		}
+		if got := p.read(buf, 8); string(got) != "\x01\x00\x00\x00\x00\x00\x00\x00" {
+			t.Fatalf("KERN_PROCARGS2 launchd room=8 bytes = %x, want argc=1 + zeros", got)
+		}
+		// Full read for launchd (KERN_PROCARGS2 and KERN_PROCARGS).
+		p.write(lenAddr, le64(512))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, buf, lenAddr, nil, true); r != 0 {
+			t.Fatalf("KERN_PROCARGS2 launchd full = %d, want 0", r)
+		}
+		if got := string(p.read(buf, p.u64(lenAddr))); got != string(want2) {
+			t.Fatalf("KERN_PROCARGS2 launchd full = %q, want %q", got, string(want2))
+		}
+		p.write(lenAddr, le64(512))
+		if r := p.sysctlProcArgs([]int32{launchdPID}, buf, lenAddr, nil, false); r != 0 {
+			t.Fatalf("KERN_PROCARGS launchd full = %d, want 0", r)
+		}
+		if got := string(p.read(buf, p.u64(lenAddr))); got != string(launchdProcArgsStack) {
+			t.Fatalf("KERN_PROCARGS launchd full = %q, want %q", got, string(launchdProcArgsStack))
+		}
+		p.uid = 501
+
 		// KERN_PROC_SESSION (3) -> -ENOENT (matches macOS 27.2.1).
 		p.write(lenAddr, le64(1024))
 		if r := p.sysctlProcs([]int32{3, int32(p.pid)}, buf, lenAddr, nil); r != -eNOENT {

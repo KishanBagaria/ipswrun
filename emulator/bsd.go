@@ -1658,57 +1658,84 @@ func (p *Process) readCBytes(addr uint64, maxLen int) []byte {
 
 // quarantineResponsibilityGet is Quarantine 180 (__qtn_syscall_responsibility_get, used by
 // responsibility_get_pid_responsible_for_pid / responsibility_get_responsible_for_pid):
-// a 40-byte (5 uint64) struct {pid, outPidAddr, outPidVerAddr, inoutPathLenAddr, outPathBuf}
-// (measured on macOS 27.2.1). Writes uint64 responsible pid and pidversion; if inoutPathLenAddr
-// is non-null and *inoutPathLenAddr > 0, copies the NUL-terminated responsible executable path
-// (returning ENAMETOOLONG if the buffer is too small, EFAULT if outPathBuf is null).
+// a 40-byte (5 uint64) struct {pid, outPidAddr, outUniqueIDAddr, inoutPathLenAddr, outPathBuf}
+// (measured on macOS 27.2.1 and verified against macOS 27.2.1 Quarantine.kext _hook_policy_syscall).
+// Writes uint64 responsible pid and proc_uniqueid; if inoutPathLenAddr is non-null and
+// *inoutPathLenAddr > 0, copies the NUL-terminated responsible executable path (returning
+// ENAMETOOLONG if the buffer is too small, EFAULT if outPathBuf is null, or writing 0 if the
+// identity has no path). For root querying launchd (pid 1), returns launchd's pid/uniqueid and
+// "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext
+// _identity_create_from_process where proc_getexecutablevnode(kernproc) == NULL, not measured as root).
 func (p *Process) quarantineResponsibilityGet(a []uint64) int64 {
 	if a[2] == 0 {
 		return -eFAULT
 	}
 	w := p.read(a[2], 40)
 	pid64 := le.Uint64(w[0:8])
-	outPid, outVer := le.Uint64(w[8:16]), le.Uint64(w[16:24])
+	outPid, outUnique := le.Uint64(w[8:16]), le.Uint64(w[16:24])
 	inoutPathLen, outPathBuf := le.Uint64(w[24:32]), le.Uint64(w[32:40])
-	if pid64>>32 != 0 {
+	if pid64 > 0x7fffffff {
 		return -eSRCH
 	}
 	pid := uint32(pid64)
-	if pid == 0 || pid == launchdPID {
+	var (
+		respPid    uint32
+		respUnique uint64
+		respPath   string
+	)
+	switch pid {
+	case 0:
 		if p.uid != 0 {
 			return -ePERM
 		}
-		p.unimplemented("Quarantine 180 of kernel/launchd as root", a)
-		return -eNOSYS
-	}
-	target := p.m.process(pid)
-	if target == nil {
-		return -eSRCH
-	}
-	if p.uid != 0 && target.uid != p.uid {
-		return -ePERM
-	}
-	r := target.responsible
-	if r.pid == 0 {
-		r = responsibleToken{uid: target.uid, gid: target.gid, pid: target.pid, version: target.version}
+		return -eNOMEM
+	case launchdPID:
+		if p.uid != 0 {
+			return -ePERM
+		}
+		respPid, respUnique, respPath = launchdPID, launchdLineage.unique, "/sbin/launchd"
+	default:
+		target := p.m.process(pid)
+		if target == nil {
+			return -eSRCH
+		}
+		if p.uid != 0 && target.uid != p.uid {
+			return -ePERM
+		}
+		r := target.responsible
+		if r.pid == 0 {
+			r = responsibleToken{uid: target.uid, gid: target.gid, pid: target.pid, version: target.version, unique: target.unique}
+		}
+		respPid, respUnique = r.pid, r.unique
+		if respUnique == 0 {
+			if rp := p.m.process(r.pid); rp != nil {
+				respUnique = rp.unique
+			} else {
+				respUnique = target.unique
+			}
+		}
+		respPath = target.path
+		if rp := p.m.process(r.pid); rp != nil && rp.path != "" {
+			respPath = rp.path
+		}
 	}
 	if outPid == 0 {
 		return -eFAULT
 	}
-	p.write(outPid, le64(uint64(r.pid)))
-	if outVer == 0 {
+	p.write(outPid, le64(uint64(respPid)))
+	if outUnique == 0 {
 		return -eFAULT
 	}
-	p.write(outVer, le64(uint64(r.version)))
+	p.write(outUnique, le64(respUnique))
 	if inoutPathLen != 0 {
 		capLen := p.u64(inoutPathLen)
 		if capLen > 0 {
+			if respPath == "" {
+				p.write(inoutPathLen, le64(0))
+				return 0
+			}
 			if outPathBuf == 0 {
 				return -eFAULT
-			}
-			respPath := target.path
-			if rp := p.m.process(r.pid); rp != nil && rp.path != "" {
-				respPath = rp.path
 			}
 			raw := append([]byte(respPath), 0)
 			if uint64(len(raw)) > capLen {

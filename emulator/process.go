@@ -322,10 +322,11 @@ type Config struct {
 	Terminal *HostTerminal
 }
 
-// responsibleToken identifies the process responsible for a process (Quarantine 182): set to
+// responsibleToken identifies the process responsible for a process (Quarantine 180/182): set to
 // self when launched by launchd and inherited across fork, spawn, and exec unless disclaimed.
 type responsibleToken struct {
 	uid, gid, pid, version uint32
+	unique                 uint64
 }
 
 // Process is one emulated process.
