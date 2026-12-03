@@ -2,7 +2,8 @@
 // mach_vm_remap (4813), max_protection enforcement in mach_make_memory_entry_64 (4817),
 // VM_PROT_COPY in mach_vm_protect, mmap MAP_FIXED below 4 GB (__PAGEZERO), and madvise
 // (MADV_DONTNEED/FREE/FREE_REUSABLE/PAGEOUT/ZERO). Prints the same natively on macOS 27.2.1 as
-// under ipswrun.
+// under ipswrun on macOS 27; on the releases before, whose library asks the kernel for the
+// region's record as it was then, the count of what came back is 19 where it is 21 now.
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>

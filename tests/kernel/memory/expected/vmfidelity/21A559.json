@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "recurse v3: kr=0 cnt=19 depth=0 off=16384 sz=2 prot=3 max=7 inh=1 sub=0 res>=1:1\nrecurse short: kr=0 cnt=12 prot=3 max=7 sub=0\nrecurse too_small=4 past_end=1\nmmap fixed 0: failed=1 errno=12\nmmap fixed 0x4000: failed=1 errno=12\nmmap fixed 0xffffc000: failed=1 errno=12\nentry(ro, RW)=2\nentry(ro, R)=0 map(RW,RW)=17 map(R,RW)=17 map(R,R)=0\nmapped ro entry: kr=0 prot=1 max=1 inh=2 shared=0\nanon map(RW, R)=0\nanon map clamped: kr=0 prot=1 max=1 inh=1 shared=0\nremap(ro, copy=F)=0 cur=1 max=1\nremapped ro: kr=0 prot=1 max=1 inh=2 shared=1\nro anon: nocopy=2 rx_copy=2 rw_copy=0\nro anon after copy: kr=0 prot=3 max=3 inh=1 shared=0\nro file: nocopy=2 rw_copy=0\nro file after write: mem=Z file=A\nro file after copy: kr=0 prot=3 max=7 inh=0 shared=0\nmadvise: dontneed=0 free=0 reusable=0 pageout=-1(45) intact=1\n",
+  "version": "12.0.1"
+}

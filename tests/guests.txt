@@ -39,6 +39,7 @@ acls	tests/kernel/files	macos,ios
 boot	tests/kernel/system	macos,ios
 kernelnames	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos
+tailprobe	tests/kernel/system	macos
 oldcheckin	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios
 clofork	tests/kernel/io	macos,ios
@@ -46,6 +47,7 @@ clone	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
 daemonasks	tests/kernel/proc	macos,ios
+introspect	tests/kernel/proc	macos,ios
 # datavolume needs a data volume, which only a macOS release says how to make; it is given a new one.
 datavolume	tests/kernel/files	macos	--data "$out/data-{build}"
 # detach asks launchd to leave the console's session, which was measured on a Mac only.
@@ -67,6 +69,7 @@ inherit	tests/kernel/proc	macos,ios
 input	tests/kernel/io	macos,ios
 ipc	tests/kernel/mach	macos,ios
 iosurface	tests/kernel/mach	macos,ios
+exceptions	tests/kernel/mach	macos
 jobs	tests/kernel/tty	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
@@ -172,6 +175,7 @@ cputimers	tests/kernel/signals	macos,ios
 sigwaits	tests/kernel/signals	macos,ios
 sysvmsg	tests/kernel/memory	macos
 madvzero	tests/kernel/memory	macos,ios
+vmfidelity	tests/kernel/memory	macos
 preempt	tests/kernel/proc	macos,ios
 threadexec	tests/kernel/proc	macos,ios
 kernelsays	tests/kernel/system	macos

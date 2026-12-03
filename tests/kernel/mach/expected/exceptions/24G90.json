@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "state_identity set: 0\n  delivered id=2407 exc=1 cnt=2 code0=1 flavor=6 scnt=68\n  delivered id=2407 exc=1 cnt=2 code0=2 flavor=6 scnt=68\n  delivered id=2407 exc=6 cnt=2 code0=1 flavor=6 scnt=68\nstate_identity recovered: ok\ndefault set: 0\n  delivered id=2401 exc=6 cnt=2 code0=1\ndefault recovered: ok\nswap bad_access: 0 old_cnt=1 old_beh=0x80000003\n  delivered id=2406 exc=1 cnt=2 code0=1 flavor=6 scnt=68\nstate recovered: ok\nidentity_protected set: 0\n  delivered id=2408 tok_valid=1 tid_nonzero=1 exc=1 cnt=2 code0=1 code1=0xbad\nidentity_protected fallback sig: 11\nstate_identity_protected set: 0\n  delivered id=2410 tok_valid=1 tid_nonzero=1 exc=1 cnt=2 code0=1 code1=0xbad\nstate_identity_protected recovered: ok\ntask set: 0\ntask get: 0 cnt=1 port_match=1 beh=0x80000002 flav=6\n  delivered id=2406 exc=1 cnt=2 code0=1 flavor=6 scnt=68\ntask recovered: ok\n",
+  "version": "15.6.1"
+}

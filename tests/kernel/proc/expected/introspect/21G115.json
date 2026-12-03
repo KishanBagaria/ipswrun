@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "task_threads: kr=0 count>=2=1 saw_main=1 saw_worker=1\nthread_ident: main_ok=1 worker_ok=1 short_kr=4\nprocargs: q=0 full=0 path_abs=1 match_p2=1 room0=-1/22 tiny4=1 pid1=-1/22\nproc_session: r=-1 errno=2\nproc_tty: short=-1/22 nodev=0/0 child_has_tty=1 found_child=1\n",
+  "version": "12.6"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "parent: create ok width=64 height=32 bpe=4 bpr=256 alloc>=min=1 pixfmt=0x42475241 id_nonzero=1\nparent: property tag ok=1\nparent: write+unlock kr=0 seed_changed=0\nparent: readonly verify kr=0 p00=0xdeadbeef p31=0xa1b2c3d4 seed_same=1\nparent: create mach port ok=1\nchild: lookup ok width=64 height=32 bpe=4 bpr=256 alloc>=min=1 pixfmt=0x42475241\nchild: property tag ok=1\nchild: read pixels p00=0xdeadbeef p31=0xa1b2c3d4\nchild: unlock kr=0 seed_changed=0\nparent: after child kr=0 p01=0xcafebabe p15=0x12345678 child_exit=0\n",
+  "version": "27.0"
+}
