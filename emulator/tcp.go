@@ -133,8 +133,9 @@ type tcp struct {
 	// (TCP_CONNECTIONTIMEOUT), 0 for as long as the kernel tries: kept and said back, and told
 	// to the host for a connection beyond the machine, none within it being on its way.
 	patience     uint32
-	notSentLowat uint32 // TCP_NOTSENT_LOWAT
-	delegatedPID uint32 // SO_DELEGATED (write-only attribution pid)
+	notSentLowat uint32   // TCP_NOTSENT_LOWAT
+	necpUUID     [16]byte // SO_NECP_CLIENTUUID: the NECP client it was given to, or nothing
+	delegatedPID uint32   // SO_DELEGATED (write-only attribution pid)
 }
 
 // tcpPort is who has a port: the sockets that are open, and the closed ends of connections
@@ -1407,6 +1408,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	case t.state == tcpConnecting && (a[1] != levelSocket || a[2] != optionError):
 		p.unimplemented("getsockopt of a TCP socket whose connection is on its way, but for what went wrong", a)
 		return 0, -eNOSYS
+	case a[1] == levelSocket && a[2] == optionNecpListenUUID && t.state == tcpFresh: // of a socket with no port kept for it outside, as measured
+		return 0, -eNOENT
 	case a[1] == levelSix && a[2] == optionOnlySix && !t.six, t.six && a[1] == 0 && (a[2] == 3 || a[2] == 4):
 		// Whether it has to do with the older domain, of a socket that is of it; and the older
 		// domain's kind of service and how far a packet goes, of one of the newer: as measured.
@@ -1521,6 +1524,8 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 		return append(le64(uint64(gives/time.Second)), le64(uint64(gives%time.Second/time.Microsecond))...), true
 	case a[1] == 0 && a[2] == 1 && t.state == tcpConnected && !t.six: // IP_OPTIONS
 		return []byte{}, true
+	case a[1] == levelSocket && a[2] == optionNecpClientUUID && t.state == tcpFresh: // the client's, or sixteen bytes of nothing, as measured
+		return append([]byte(nil), t.necpUUID[:]...), true
 	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO (424 bytes), as measured on macOS 27.2.1
 		return tcpInfoBytes(t, 424), true
 	case a[1] == levelTCP && a[2] == 0x106: // TCP_CONNECTION_INFO (112 bytes), as measured on macOS 27.2.1
@@ -1650,12 +1655,8 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 	case a[4] == 4 && a[1] == levelTCP && a[2] == 0x201 && (t.state == tcpFresh || t.state == tcpConnected): // TCP_NOTSENT_LOWAT, as measured on macOS 27.2.1
 		t.notSentLowat = p.u32(a[3])
 		return 0
-	case a[4] == 16 && a[1] == levelSocket && a[2] == 0x1111 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_CLIENTUUID, as measured on macOS 27.2.1
-		var zero [16]byte
-		if [16]byte(p.read(a[3], 16)) == zero {
-			return -eINVAL
-		}
-		return 0
+	case a[1] == levelSocket && a[2] == optionNecpClientUUID && (t.state == tcpFresh || t.state == tcpConnected), a[1] == levelSocket && a[2] == optionNecpListenUUID && t.state == tcpFresh: // of a fresh socket as measured on macOS 27.2.1
+		return p.necpSocketUUID(&t.necpUUID, a)
 	case a[1] == levelSocket && a[2] == 0x1109 && a[4] > 0 && (t.state == tcpFresh || t.state == tcpConnected): // SO_NECP_ATTRIBUTES, as measured on macOS 27.2.1
 		_ = p.read(a[3], a[4])
 		return 0

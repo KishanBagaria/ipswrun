@@ -49,7 +49,7 @@ type udp struct {
 	failed    int64    // what went wrong, to be said once: nobody had the port it is connected to
 	reuse     bool     // SO_REUSEADDR
 	share     bool     // SO_REUSEPORT
-	necpUUID  [16]byte // SO_NECP_CLIENTUUID, when attached to an NECP client/flow
+	necpUUID  [16]byte // SO_NECP_CLIENTUUID: the NECP client it was given to, or nothing
 	// The options that are kept and said back and do nothing more here: SO_BROADCAST,
 	// SO_DONTROUTE, SO_KEEPALIVE, SO_NOWAKEFROMSLEEP, IP_TOS, IP_TTL, IPV6_UNICAST_HOPS and
 	// IPV6_TCLASS, by level and number.
@@ -846,7 +846,8 @@ const (
 	optionTrafficClass     = 0x1086  // SO_TRAFFIC_CLASS
 	optionRecvAnyIf        = 0x1104  // SO_RECV_ANYIF
 	optionDelegatedUUID    = 0x1108  // SO_DELEGATED_UUID
-	optionNecpClientUUID   = 0x1120  // SO_NECP_CLIENTUUID
+	optionNecpClientUUID   = 0x1111  // SO_NECP_CLIENTUUID
+	optionNecpListenUUID   = 0x1120  // SO_NECP_LISTENUUID
 	optionNoWakeFromSleep  = 0x10000 // SO_NOWAKEFROMSLEEP
 	optionStampContinuous  = 0x40000 // SO_TIMESTAMP_CONTINUOUS
 	optionIPMulticastIf    = 9       // IP_MULTICAST_IF
@@ -965,11 +966,10 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 		case optionDelegatedUUID:
 			return nil, -eNOPROTOOPT, true
-		case optionNecpClientUUID:
-			if u.necpUUID == ([16]byte{}) {
-				return nil, -eNOENT, true
-			}
+		case optionNecpClientUUID: // the client's, or sixteen bytes of nothing, as measured
 			return append([]byte(nil), u.necpUUID[:]...), 0, true
+		case optionNecpListenUUID: // of a socket with no port kept for it outside, as measured
+			return nil, -eNOENT, true
 		case 2: // SO_ACCEPTCONN
 			return nil, -eNOPROTOOPT, true
 		case optionLinger:
@@ -1170,24 +1170,8 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		delete(u.mcast6, key)
 		return 0
 	}
-	if a[1] == levelSocket && a[2] == optionNecpClientUUID {
-		if a[4] != 16 {
-			return -eINVAL
-		}
-		var cid [16]byte
-		copy(cid[:], p.read(a[3], 16))
-		if cid == ([16]byte{}) {
-			return -eINVAL
-		}
-		for _, of := range p.fds {
-			if of != nil && of.necpClient != nil {
-				if of.necpClient.clients[cid] != nil || of.necpClient.flows[cid] != nil {
-					u.necpUUID = cid
-					return 0
-				}
-			}
-		}
-		return -eNOENT
+	if a[1] == levelSocket && (a[2] == optionNecpClientUUID || a[2] == optionNecpListenUUID) {
+		return p.necpSocketUUID(&u.necpUUID, a)
 	}
 	if a[4] < 4 && a[1] == levelSocket { // of one byte as measured, of two and three by the source
 		return -eINVAL
@@ -1336,4 +1320,35 @@ func (s *socket) udpFiltered(filter int16) (data int64, ended bool, least int64,
 		return data, false, 0, true
 	}
 	return 0, false, 1, true
+}
+
+// necpSocketUUID is setsockopt of the NECP client a socket of the internet is given to
+// (SO_NECP_CLIENTUUID), or listens for (SO_NECP_LISTENUUID), as measured on macOS 27.2.1
+// with a client of the process's own and with none: fewer than sixteen bytes are EINVAL
+// and of more the first sixteen are read; none at all is EINVAL; one that is no client of
+// this process is ENOENT and leaves the socket with none. A client's is kept. To listen
+// for one is EINVAL, as its client has kept no port.
+func (p *Process) necpSocketUUID(kept *[16]byte, a []uint64) int64 {
+	if a[4] < 16 {
+		return -eINVAL
+	}
+	cid := [16]byte(p.read(a[3], 16))
+	listens := a[2] == optionNecpListenUUID
+	if !listens {
+		*kept = [16]byte{}
+	}
+	if cid == ([16]byte{}) {
+		return -eINVAL
+	}
+	for _, of := range p.fds {
+		if of == nil || of.necpClient == nil || of.necpClient.clients[cid] == nil && of.necpClient.flows[cid] == nil {
+			continue
+		}
+		if listens {
+			return -eINVAL
+		}
+		*kept = cid
+		return 0
+	}
+	return -eNOENT
 }
