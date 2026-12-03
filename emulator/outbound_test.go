@@ -194,6 +194,13 @@ func TestOutboundRefused(t *testing.T) {
 	if len(o.m.hosts) != 0 || o.m.hostLive() {
 		t.Errorf("the host's socket is still open after it was refused")
 	}
+	if runtime.GOOS == "darwin" { // a Mac says what TCP has of it all the same, in the state of one closed
+		for _, option := range []uint64{0x200, 0x106} {
+			if said, has := tcpInfo(s.tcp, option); !has || said[0] != 0 {
+				t.Errorf("of a refused connection TCP says (option %#x) %v, %x", option, has, said)
+			}
+		}
+	}
 }
 
 func TestOutboundReset(t *testing.T) {

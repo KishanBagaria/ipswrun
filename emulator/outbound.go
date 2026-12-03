@@ -504,11 +504,10 @@ func (o *outbound) close() {
 	if o.gone {
 		return
 	}
-	if o.remote != nil { // what TCP said of a connection that was, which a Mac goes on saying of a socket whose connection is over
-		o.raw.Control(func(fd uintptr) {
-			o.said = [2][]byte{hostTCPInfo(int(fd), 0x200, 424), hostTCPInfo(int(fd), 0x106, 112)}
-		})
-	}
+	// What TCP said of the socket, which a Mac goes on saying of one whose connection is over or failed.
+	o.raw.Control(func(fd uintptr) {
+		o.said = [2][]byte{hostTCPInfo(int(fd), 0x200, 424), hostTCPInfo(int(fd), 0x106, 112)}
+	})
 	o.gone, o.connecting = true, false
 	close(o.done)
 	o.file.Close()

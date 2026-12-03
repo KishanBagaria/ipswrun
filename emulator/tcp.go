@@ -1497,6 +1497,14 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	case a[2] == optionReceiveLeast:
 		return 1, 0
 	}
+	if a[1] == levelTCP && (a[2] == 0x200 || a[2] == 0x106) {
+		where := "within the machine"
+		if t.host != nil {
+			where = fmt.Sprintf("beyond the machine (the host's socket closed: %v, what it said kept: %v)", t.host.gone, t.host.said[0] != nil)
+		}
+		p.unimplemented(fmt.Sprintf("what TCP says of a connection (TCP_INFO, TCP_CONNECTION_INFO) in state %d %s, which was not measured", t.state, where), a)
+		return 0, -eNOSYS
+	}
 	p.unimplemented("getsockopt of a TCP socket that was not measured", a)
 	return 0, -eNOSYS
 }
@@ -1509,9 +1517,10 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 // Mac. A connection within the machine has no sequence numbers, windows or times to say.
 func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
 	whole := option == 0x200
-	if t.host != nil && (t.state == tcpConnected || t.state == tcpDropped) {
-		// A Mac goes on saying it of a connection that has ended or was reset (measured on macOS
-		// 27.2.1: the state is then 0), so what the host said as its socket was closed is kept.
+	if t.host != nil && t.state != tcpConnecting {
+		// A Mac goes on saying it of a connection that has ended or was reset, and says it of a
+		// socket whose connect was refused or had no route (measured on macOS 27.2.1: the state
+		// is then 0), so what the host said as its socket was closed is kept.
 		said := t.host.said[truth(!whole)]
 		if !t.host.gone {
 			t.host.raw.Control(func(fd uintptr) { said = hostTCPInfo(int(fd), int(option), map[bool]int{true: 424, false: 112}[whole]) })
@@ -1519,7 +1528,7 @@ func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
 		return said, said != nil
 	}
 	if t.host != nil || t.state != tcpFresh && t.state != tcpListening {
-		return nil, false
+		return nil, false // on its way beyond the machine, or a connection within it
 	}
 	listens, segment := uint32(truth(t.state == tcpListening)), uint32(512)
 	if t.six {
