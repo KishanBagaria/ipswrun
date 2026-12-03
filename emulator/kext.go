@@ -163,6 +163,7 @@ type kextHost struct {
 	earlyReturn bool
 	sp          uint64
 	auditHits   map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
+	notFound    []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
 }
 
 type kextMetaClass struct {
@@ -1010,6 +1011,11 @@ func (k *kextHost) allocStub(name string, handler kextKPIHandler) uint64 {
 func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
 	addr, ok := k.symByName[name]
 	if !ok {
+		// A kernelcache with symbols that has no such name has no such function. One without
+		// may have it all the same, where its shape was not known.
+		if k.isIOS && !slices.Contains(k.notFound, name) {
+			k.notFound = append(k.notFound, name)
+		}
 		return false
 	}
 	if _, mapped := k.mapped[addr/pageSize]; !mapped {
@@ -1257,6 +1263,11 @@ func (k *kextHost) close() {
 		fmt.Fprintf(os.Stderr, "kext audit: %d distinct KPI hooks hit:\n", len(names))
 		for _, n := range names {
 			fmt.Fprintf(os.Stderr, "  %6d %s\n", k.auditHits[n], n)
+		}
+		slices.Sort(k.notFound)
+		fmt.Fprintf(os.Stderr, "kext audit: %d names of kernel functions the host answers were not found (one may be found by another name; one that is not runs as the kernelcache has it):\n", len(k.notFound))
+		for _, n := range k.notFound {
+			fmt.Fprintf(os.Stderr, "         %s\n", n)
 		}
 	}
 	if k.uc != nil {
