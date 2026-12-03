@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -624,6 +625,11 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 
 	// Load symbols from __LINKEDIT (macOS) or perform structural discovery (stripped iOS).
 	k.loadSymbols(kernFile, iosurfFile)
+	if os.Getenv("IPSWRUN_KEXT_SHAPES") != "" && len(k.symByName) != 0 {
+		err := k.checkShapes(kc, f, kernFile, iosurfFile)
+		k.close()
+		return nil, err
+	}
 	if len(k.symByName) == 0 {
 		k.isIOS = true
 		if err := k.resolveStrippedSymbols(kc, f, kernFile, iosurfFile); err != nil {
@@ -964,6 +970,36 @@ func (k *kextHost) loadSymbols(subs ...*macho.File) {
 		}
 	}
 	slices.Sort(k.symSorted)
+}
+
+// checkShapes is a measurement, asked for by IPSWRUN_KEXT_SHAPES: on a kernelcache that has
+// symbols it finds the kernel's functions by their shape, as is done of one that has none, and
+// says of each name whether the symbols have it where its shape was found. The run ends there,
+// the finder having left the host as it would be for a kernelcache with no symbols.
+func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
+	real, realAt := k.symByName, k.symByAddr
+	k.symByName, k.symByAddr, k.symSorted = map[string]uint64{}, map[uint64]string{}, nil
+	if err := k.resolveStrippedSymbols(kc, top, kern, iosurf); err != nil {
+		return fmt.Errorf("kext shapes: %w", err)
+	}
+	same, unknown := 0, 0
+	var wrong []string
+	for _, name := range slices.Sorted(maps.Keys(k.symByName)) {
+		found := k.symByName[name]
+		switch at, has := real[name]; {
+		case !has:
+			unknown++
+			fmt.Fprintf(os.Stderr, "  not a symbol: %s, found at %#x, where the symbols have %q\n", name, found-k.slide, realAt[found])
+		case at == found:
+			same++
+		default:
+			wrong = append(wrong, fmt.Sprintf("  WRONG: %s found at %#x, where the symbols have %q; it is at %#x", name, found-k.slide, realAt[found], at-k.slide))
+		}
+	}
+	for _, line := range wrong {
+		fmt.Fprintln(os.Stderr, line)
+	}
+	return fmt.Errorf("kext shapes: %d found where the symbols have them, %d elsewhere, %d by names the symbols do not have", same, len(wrong), unknown)
 }
 
 func (k *kextHost) registerSymbol(name string, el0 uint64) {
