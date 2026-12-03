@@ -725,7 +725,7 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 			p.unimplemented("getaudit_addr as root in login session", a)
 			return -eNOSYS
 		}
-		info = append(le32(p.m.user.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
+		info = p.loginAudit()
 	}
 	if n := min(a[1], uint64(len(info))); n > 0 {
 		p.write(a[0], info[:n])
@@ -733,22 +733,67 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// sysAuditon implements auditon(cmd, data, length) (syscall 351): ENOSYS on iOS (!CONFIG_AUDIT,
-// XNU bsd/security/audit/audit_syscalls.c:1267); on macOS, EINVAL for length outside 1..56
-// (sizeof(union auditon_udata) measured on macOS 27.2.1), EPERM for non-root, and stops for root.
+// sysAuditon is auditon(command, data, length): the audit system's settings, asked for and set.
+// An iPhone's kernel is built without audit (ENOSYS, from the source). On a Mac, as the kernel's
+// source orders it (bsd/security/audit/audit_syscalls.c) and as measured of a user on macOS
+// 27.2.1 (tests/kernel/system/userasks.c, of every command from 0 to 46):
+//
+//   - no length, or more than the 56 bytes of the largest thing asked by it, is EINVAL;
+//   - the commands that are given something read it first (EFAULT from nowhere);
+//   - a session by its number (A_GETSINFO_ADDR, 32) wants the 48 bytes of its record and no
+//     other length (EINVAL), and says of the caller's own session what getaudit_addr says,
+//     the masks hidden from who is not root; a session there is not is EINVAL;
+//   - the caller's own session's flags (A_GETSFLAGS, 39) want 8 bytes and no other length;
+//   - every other command is root's, and a user is refused (EPERM).
+//
+// Not measured, and stopping: anything as root; the session's flags set (A_SETSFLAGS, 40),
+// which a user may; and either of those two asked from the system's own session.
 func sysAuditon(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
-	length := int32(a[2])
+	const sessionByNumber, getFlags, setFlags = 32, 39, 40
+	cmd, length := int32(a[0]), int32(a[2])
 	if length <= 0 || length > 56 {
 		return -eINVAL
 	}
-	if p.uid != 0 {
-		return -ePERM
+	if p.uid == 0 {
+		p.unimplemented("auditon as root", a)
+		return -eNOSYS
 	}
-	p.unimplemented("auditon as root", a)
-	return -eNOSYS
+	var given []byte
+	if slices.Contains([]int32{3, 5, 7, 13, 14, 15, 21, 22, 23, 24, 25, 26, 28, 30, 31, sessionByNumber, 34, 36, 38, getFlags, setFlags, 42, 44}, cmd) {
+		given = p.read(a[1], uint64(length))
+	}
+	switch cmd {
+	case sessionByNumber, getFlags:
+		if length != map[int32]int32{sessionByNumber: 48, getFlags: 8}[cmd] {
+			return -eINVAL
+		}
+		if p.systemAudit {
+			p.unimplemented("auditon asking of a session or its flags from the system's own session", a)
+			return -eNOSYS
+		}
+		info := p.loginAudit()
+		if cmd == getFlags {
+			p.write(a[1], info[40:])
+			return 0
+		}
+		if le.Uint32(given[36:]) != auditSession {
+			return -eINVAL
+		}
+		p.write(a[1], info)
+		return 0
+	case setFlags:
+		p.unimplemented("auditon setting the flags of the caller's audit session", a)
+		return -eNOSYS
+	}
+	return -ePERM
+}
+
+// loginAudit is what the audit knows of a user's login session, as getaudit_addr says it.
+func (p *Process) loginAudit() []byte {
+	return append(le32(p.m.user.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
 }
 
 // sysAcct implements acct(path) (syscall 51): EPERM for non-root (measured on macOS 27.2.1,

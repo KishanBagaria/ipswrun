@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -123,71 +124,112 @@ func sysCrossarchTrap(p *Process, a []uint64) int64 {
 	return -eINVAL
 }
 
-// sysWorkIntervalCtl implements work_interval_ctl(op, work_interval_id, arg, len) (syscall 499),
-// matching XNU bsd/kern/kern_work_interval.c and measured on macOS 27.2.1:
-//   - op 0, 1 (deprecated CREATE/DESTROY): ENOTSUP
-//   - op 4 (CREATE2): EINVAL if arg == 0 or len < 16; EPERM for unentitled non-root; stops for root/entitled
-//   - op 5 (JOIN): EINVAL if arg != 0 or len != 0; 0 for id == 0 (leave work interval); EINVAL for invalid id
-//   - op 2 (DESTROY), 3 (NOTIFY), 9 (GET_FLAGS): EINVAL for id == 0; stops for non-zero id
-//   - all other ops: EINVAL
+// sysWorkIntervalCtl is work_interval_ctl(operation, id, arg, length), by which a thread's work
+// is told to the scheduler as intervals. No work interval is ever made here (a user is refused,
+// and root's making one stops), so every operation on one finds none. As the kernel's source
+// orders it (bsd/kern/sys_work_interval.c) and as measured of a user on macOS 27.2.1
+// (tests/kernel/system/userasks.c):
+//
+//   - to make one (4): EINVAL with nothing to read, with a number given, or in fewer bytes than
+//     its record (16); EFAULT from nowhere; and then a user is refused (EPERM).
+//   - its flags (9), its name (10) and its workload (11): EINVAL with nothing beside, in too
+//     few bytes (16, 32 and 32), or of no port; the name and the workload are then read (EFAULT
+//     from nowhere); and what the port is is no work interval (EINVAL).
+//   - to end one (2): EINVAL with something beside or of none, and of one there is not.
+//   - to tell of one (3): EINVAL with nothing or of none or in fewer than 40 bytes, EFAULT from
+//     nowhere, and EINVAL of one there is not.
+//   - to join one (5): EINVAL with something beside; none is to leave, which succeeds whatever
+//     the length; a port is no work interval (EINVAL).
+//   - operations 6, 7 and 8, which the source does not have, are EINVAL asked with nothing, and
+//     stop asked with anything; every other number is ENOTSUP.
+//
+// Not measured, and stopping: root, or a program with an entitlement that names work intervals,
+// making one; a name of 32 bytes that does not end; a workload with a name.
 func sysWorkIntervalCtl(p *Process, a []uint64) int64 {
 	op, id, arg, length := uint32(a[0]), a[1], a[2], a[3]
+	noPort := uint32(id) == 0 || uint32(id) == ^uint32(0) // MACH_PORT_VALID
 	switch op {
-	case 0, 1:
-		return -eNOTSUP
-	case 2, 3, 9:
-		if id == 0 {
+	case 2: // DESTROY
+		return -eINVAL
+	case 3: // NOTIFY
+		if arg == 0 || id == 0 || length < 40 {
 			return -eINVAL
 		}
-		p.unimplemented(fmt.Sprintf("work_interval_ctl op %d with non-zero id %#x", op, id), a)
-		return -eNOSYS
-	case 4: // WORK_INTERVAL_OPERATION_CREATE2
-		if arg == 0 || length < 16 {
+		p.read(arg, 40)
+		return -eINVAL
+	case 4: // CREATE2
+		if arg == 0 || id != 0 || length < 16 {
 			return -eINVAL
 		}
-		// XNU kern_work_interval.c copies in the create params before checking privilege (EFAULT on bad ptr).
-		p.read(arg, min(length, 48))
-		if p.uid != 0 && !p.hasEntitlementPrefix("com.apple.private.work-interval") {
+		p.read(arg, 16)
+		if p.uid != 0 && !strings.Contains(p.entitlements, "work-interval") {
 			return -ePERM
 		}
-		p.unimplemented("work_interval_ctl CREATE2 by root or entitled caller", a)
+		p.unimplemented("work_interval_ctl making a work interval, by root or a program entitled to", a)
 		return -eNOSYS
-	case 5: // WORK_INTERVAL_OPERATION_JOIN
-		if arg != 0 || length != 0 {
+	case 5: // JOIN
+		if arg != 0 {
 			return -eINVAL
 		}
 		if id == 0 {
 			return 0
 		}
 		return -eINVAL
-	default:
+	case 9: // GET_FLAGS
+		return -eINVAL
+	case 10: // SET_NAME
+		if arg == 0 || length < 32 || noPort {
+			return -eINVAL
+		}
+		if !slices.Contains(p.read(arg, 32), 0) {
+			p.unimplemented("work_interval_ctl naming a work interval with a name of 32 bytes that does not end", a)
+			return -eNOSYS
+		}
+		return -eINVAL
+	case 11: // SET_WORKLOAD_ID
+		if arg == 0 || length < 32 || noPort {
+			return -eINVAL
+		}
+		if le.Uint64(p.read(arg, 32)[8:]) != 0 {
+			p.unimplemented("work_interval_ctl giving a work interval a workload by name", a)
+			return -eNOSYS
+		}
+		return -eINVAL
+	case 6, 7, 8:
+		if id != 0 || arg != 0 || length != 0 {
+			p.unimplemented(fmt.Sprintf("work_interval_ctl operation %d, which the kernel's source does not have, asked with something", op), a)
+			return -eNOSYS
+		}
 		return -eINVAL
 	}
+	return -eNOTSUP
 }
 
-// sysCoalitionInfo implements coalition_info(flavor, &cid, buffer, &bufsize) (syscall 459),
-// matching XNU bsd/kern/sys_coalition.c and measured on macOS 27.2.1:
-//   - NULL or unmapped cid/buffer/bufsize pointers -> EFAULT
-//   - flavors other than 1 (RESOURCE_USAGE) and 5 -> EINVAL
-//   - unknown cid (anything other than 1) -> ESRCH
-//   - cid == 1 with *bufsize == 0 -> 0; non-zero buffer stops as unimplemented (no synthetic metrics)
+// sysCoalitionInfo is coalition_info(flavor, which, buffer, how much): what a coalition of
+// processes has used. Nothing here says which coalition a process is in, and the one there is
+// is the first, launchd's. As the kernel's source orders it (bsd/kern/sys_coalition.c) and as
+// measured of a user on macOS 27.2.1 (tests/kernel/system/userasks.c): which is read first
+// (EFAULT from nowhere); a coalition there is not is ESRCH, whatever the flavour; how much is
+// read then (EFAULT); a flavour there is not is EINVAL; and what the first has used, asked in
+// no bytes, is given in none (0, with a buffer or without), and in some bytes to nowhere is
+// EFAULT. What it has used, into a buffer, would be a Mac's own counts, and stops. From the
+// source, not measured (to ask would be to set them): the flavours that set a coalition's name
+// and its efficiency are of the kind that is ended together, which the first is not (EINVAL).
 func sysCoalitionInfo(p *Process, a []uint64) int64 {
-	flavor, cidPtr, bufPtr, szPtr := uint32(a[0]), a[1], a[2], a[3]
-	if cidPtr == 0 || bufPtr == 0 || szPtr == 0 {
-		return -eFAULT
-	}
-	cid := p.u64(cidPtr)
-	sz := p.u64(szPtr)
-	if flavor != 1 && flavor != 5 {
-		return -eINVAL
-	}
-	if cid != 1 {
+	flavor, buffer := uint32(a[0]), a[2]
+	if p.u64(a[1]) != 1 {
 		return -eSRCH
 	}
-	if sz == 0 {
+	size := p.u64(a[3])
+	switch {
+	case flavor != 1: // 2 and 3 are of a coalition of the other kind, which the first is not
+		return -eINVAL
+	case flavor == 1 && size == 0:
 		return 0
+	case flavor == 1 && buffer == 0:
+		return -eFAULT
 	}
-	p.unimplemented(fmt.Sprintf("coalition_info flavor %d for cid 1", flavor), a)
+	p.unimplemented("coalition_info of what the first coalition has used", a)
 	return -eNOSYS
 }
 

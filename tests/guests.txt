@@ -40,6 +40,7 @@ boot	tests/kernel/system	macos,ios
 kernelnames	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos
 tailprobe	tests/kernel/system	macos
+userasks	tests/kernel/system	macos
 oldcheckin	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios
 clofork	tests/kernel/io	macos,ios
