@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -169,6 +170,7 @@ type kextHost struct {
 	earlyReturn bool
 	sp          uint64
 	auditHits   map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
+	unanswered  []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
 	notFound    []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
 }
 
@@ -1090,7 +1092,11 @@ func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
 		return false
 	}
 	if _, mapped := k.mapped[addr/pageSize]; !mapped {
+		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is at %#x, which is not loaded", name, addr-k.slide))
 		return false
+	}
+	if was := k.traps[addr]; was != nil && was.name != name && reflect.ValueOf(was.handler).Pointer() != reflect.ValueOf(handler).Pointer() {
+		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is where %s is, and is answered as itself and not as that", name, was.name))
 	}
 	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
 	k.traps[addr] = &kextTrap{name: name, handler: handler}
@@ -1338,6 +1344,10 @@ func (k *kextHost) close() {
 		slices.Sort(k.notFound)
 		fmt.Fprintf(os.Stderr, "kext audit: %d names of kernel functions the host answers were not found (one may be found by another name; one that is not runs as the kernelcache has it):\n", len(k.notFound))
 		for _, n := range k.notFound {
+			fmt.Fprintf(os.Stderr, "         %s\n", n)
+		}
+		fmt.Fprintf(os.Stderr, "kext audit: %d kernel functions the host was to answer and does not, or not as asked:\n", len(k.unanswered))
+		for _, n := range k.unanswered {
 			fmt.Fprintf(os.Stderr, "         %s\n", n)
 		}
 	}

@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -56,9 +57,13 @@ func (k *kextHost) patchAddr(addr uint64, name string, handler kextKPIHandler) {
 		return
 	}
 	if _, mapped := k.mapped[addr/pageSize]; !mapped {
+		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is at %#x, which is not loaded", name, addr-k.slide))
 		return
 	}
-	if _, already := k.traps[addr]; already {
+	if was := k.traps[addr]; was != nil {
+		if was.name != name && reflect.ValueOf(was.handler).Pointer() != reflect.ValueOf(handler).Pointer() {
+			k.unanswered = append(k.unanswered, fmt.Sprintf("%s is where %s is, and is answered as that and not as itself", name, was.name))
+		}
 		return
 	}
 	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
@@ -258,7 +263,8 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_kfree", "_kfree_data", "_kfree_shared_data", "_kfree_data_external", "_kfree_external", "_kfree_data_addr"}, kpiKfreeData)
 	k.patchAny([]string{"_kfree_ext"}, kpiKfreeExt)
 	k.patchAny([]string{"_kfree_type_impl", "_kfree_type_impl_external", "_kfree_type_var_impl", "_kfree_type_var_impl_external"}, kpiKfreeTypeImpl)
-	k.patchAny([]string{"_zalloc_flags", "_zalloc_ext", "_zalloc_internal"}, kpiZallocFlags)
+	k.patchAny([]string{"_zalloc_flags", "_zalloc_internal"}, kpiZallocFlags)
+	k.patchSymbol("_zalloc_ext", kpiZallocExt)
 	k.patchAny([]string{"_zfree_ext", "_zfree_id", "_zfree"}, kpiZfree)
 	k.patchAny([]string{"_zone_create", "_zone_create_ext"}, kpiZoneCreate)
 	k.patchAny([]string{"_OSAddAtomic", "_OSAddAtomicLong"}, kpiOSAddAtomic)
@@ -285,7 +291,6 @@ func (k *kextHost) installKPITraps() {
 	}, kpiLockFree)
 	k.patchAny([]string{
 		"_IOLockLock", "_IOLockUnlock",
-		"_IORWLockRead", "_IORWLockWrite", "_IORWLockUnlock",
 		"_IOSimpleLock", "_IOSimpleLockLock", "_IOSimpleLockUnlock",
 		"_IOSimpleLockLockDisableInterrupt", "_IOSimpleLockUnlockEnableInterrupt",
 		"_lck_mtx_init", "_lck_mtx_destroy", "_lck_mtx_lock", "_lck_mtx_lock_spin",
@@ -301,17 +306,19 @@ func (k *kextHost) installKPITraps() {
 	k.patchSymbol("_IORecursiveLockTryLock", kpiRecLockTryLock)
 	k.patchSymbol("_IORecursiveLockHaveLock", kpiRecLockHaveLock)
 	k.patchSymbol("_lck_rw_destroy", kpiLckRWDestroy)
-	k.patchSymbol("_lck_rw_lock_shared", kpiLckRWLockShared)
+	// IORWLockRead and its kin are the lck_rw functions by other names where the kernelcache has
+	// them at one address, and functions that go on to them where it does not.
+	k.patchAny([]string{"_lck_rw_lock_shared", "_IORWLockRead"}, kpiLckRWLockShared)
 	k.patchSymbol("_lck_rw_lock_exclusive_to_shared", kpiLckRWLockExclusiveToShared)
-	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive"}, kpiLckRWLockExclusive)
-	k.patchSymbol("_lck_rw_try_lock_shared", kpiLckRWTryLockShared)
-	k.patchSymbol("_lck_rw_try_lock_exclusive", kpiLckRWTryLockExclusive)
+	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive", "_IORWLockWrite"}, kpiLckRWLockExclusive)
+	k.patchAny([]string{"_lck_rw_try_lock_shared", "_IORWLockTryRead"}, kpiLckRWTryLockShared)
+	k.patchAny([]string{"_lck_rw_try_lock_exclusive", "_IORWLockTryWrite"}, kpiLckRWTryLockExclusive)
 	k.patchSymbol("_lck_rw_lock_shared_to_exclusive", kpiLckRWLockSharedToExclusive)
 	k.patchSymbol("_lck_rw_unlock_shared", kpiLckRWUnlockShared)
 	k.patchSymbol("_lck_rw_unlock_exclusive", kpiLckRWUnlockExclusive)
-	k.patchSymbol("_lck_rw_done", kpiLckRWDone)
+	k.patchAny([]string{"_lck_rw_done", "_IORWLockUnlock"}, kpiLckRWDone)
 	k.patchAny([]string{
-		"_IOLockTryLock", "_IORWLockTryRead", "_IORWLockTryWrite",
+		"_IOLockTryLock",
 		"_IOSimpleLockTryLock", "_lck_mtx_try_lock",
 	}, kpiReturnOne)
 	if wqWake := k.firstBL(k.symByName["_thread_wakeup_prim"], 48); wqWake != 0 {
