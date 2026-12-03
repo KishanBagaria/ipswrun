@@ -1,0 +1,7 @@
+{
+  "build": "22M84",
+  "cache_uuid": "1B145AA6-CC27-3445-8459-85466AA1E828",
+  "exit_code": 0,
+  "output": "tvOS 18.6 (22M84)\nloaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking\nsqlite 3.43.2: 1 row(s) in /var/mobile/guest.sqlite\n",
+  "version": "18.6"
+}

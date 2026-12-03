@@ -1,0 +1,7 @@
+{
+  "build": "24N124",
+  "cache_uuid": "D988EE54-D977-35D7-B68A-9A4EE133D0D0",
+  "exit_code": 0,
+  "output": "visionOS 27.2.1 (24N124)\nloaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking\nsqlite 3.54.0: 1 row(s) in /var/mobile/guest.sqlite\n",
+  "version": "27.2.1"
+}

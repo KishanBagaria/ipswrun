@@ -1,0 +1,7 @@
+{
+  "build": "24N124",
+  "cache_uuid": "D988EE54-D977-35D7-B68A-9A4EE133D0D0",
+  "exit_code": 0,
+  "output": "os 27.2.1\nargs 1 home /var/mobile\ndict 1000 last key999\njson {\"a\":[1,2.5,\"three\",null],\"b\":{\"c\":true}}\njson round trip 1\nplist 113 bytes, date 86400\ndate 2023-11-14T22:13:20Z\ncalendar year 1969 weekday 4\nregex 2 matches\nnumber 1.234.567,891\nurl host example.com port 8443 path /a b/c items 2\nbase64 aMOpbGxvIHfDtnJsZA== upper STRASSE\nfiles ok 1 read 21 listing a.json,note.txt size 21\nbuild 24N124\nuuid length 36\n",
+  "version": "27.2.1"
+}

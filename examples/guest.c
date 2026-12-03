@@ -33,7 +33,18 @@ int main(int argc, char **argv) {
 	char version[64], build[64], path[1024];
 	sysctl_string("kern.osproductversion", version, sizeof version);
 	sysctl_string("kern.osversion", build, sizeof build);
-	printf("%s %s (%s)\n", TARGET_OS_OSX ? "macOS" : "iOS", version, build);
+	// What it was built for. TARGET_OS_VISION is not in every SDK that builds this.
+	const char *platform = "iOS";
+#if TARGET_OS_OSX
+	platform = "macOS";
+#elif TARGET_OS_TV
+	platform = "tvOS";
+#elif TARGET_OS_WATCH
+	platform = "watchOS";
+#elif defined(TARGET_OS_VISION) && TARGET_OS_VISION
+	platform = "visionOS";
+#endif
+	printf("%s %s (%s)\n", platform, version, build);
 
 	const char *framework = argc > 1 ? argv[1] : "/System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking";
 	if (!dlopen(framework, RTLD_NOW)) {

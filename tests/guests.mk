@@ -5,8 +5,9 @@
 # Chained fixups are turned off so that every release's dyld can load them. ipswrun builds a
 # source file it is given with these flags too: see compiler in cmd/ipswrun/main.go.
 #
-# They are built for macOS into bin/, or with PLATFORM=ios for iOS into bin/ios/, against the iOS
-# SDK that comes with Xcode: make PLATFORM=ios bin/ios/guest.
+# They are built for macOS into bin/, or with PLATFORM=ios (tvos, visionos, watchos) into bin/ios/
+# (bin/tvos/ and so on), against that platform's SDK that comes with Xcode: make PLATFORM=ios
+# bin/ios/guest.
 PLATFORM ?= macos
 ifeq ($(PLATFORM),ios)
 XCRUN = xcrun --sdk iphoneos
@@ -42,7 +43,7 @@ endif
 
 # The guests of this folder that the platform has: a line of the list has the folder second and
 # the platforms third.
-GUESTS := $(shell awk -F'\t' -v where=$(WHERE) -v platform=$(PLATFORM) '$$2 == where && index($$3, platform) { print $$1 }' $(ROOT)/tests/guests.txt | sort -u)
+GUESTS := $(shell awk -F'\t' -v where=$(WHERE) -v platform=$(PLATFORM) '$$2 == where && index("," $$3 ",", "," platform ",") { print $$1 }' $(ROOT)/tests/guests.txt | sort -u)
 
 all: $(addprefix $(BIN)/,$(GUESTS))
 

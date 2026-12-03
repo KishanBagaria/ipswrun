@@ -6,8 +6,9 @@
 #   tests/matrix.sh [--guest=NAME,...] [--device=PRODUCT] [--backend=NAME] [--jobs=N] [--stream-compressed] [--update] [version prefix...]
 #
 #   --guest=NAME,...     of tests/guests.txt, instead of guest; all for every one
-#   --device=PRODUCT     an iPhone or iPad (iPhone11,2) to run the iOS guests (<where>/bin/ios)
-#                        against its releases, recorded in <where>/expected/ios (default: macOS)
+#   --device=PRODUCT     a device (iPhone11,2, AppleTV5,3, RealityDevice14,1, Watch7,1) to run its
+#                        platform's guests (<where>/bin/ios, bin/tvos, bin/visionos, bin/watchos)
+#                        against its releases, recorded in <where>/expected/<platform> (default: macOS)
 #   --backend=NAME       CPU backend: auto, hypervisor, kvm, or unicorn (default: auto)
 #   --jobs=N             runs at once, of any guest and release (default: one per processor)
 #   --stream-compressed  also run macOS 13 and 14, or iOS 16 and 17, which download a 1.1–4.5 GB member each
@@ -46,9 +47,20 @@ fi
 # all is every guest of the list that is run by itself.
 [ "$guests" != all ] || guests=$(awk -F'\t' '$2 != "" && $1 !~ /^#/ && $4 != "beside" { print $1 }' $list | sort -u | tr '\n' ' ')
 
-# An iPhone or iPad runs iOS: its own guests, expectations and releases.
+# A device runs its platform: its own guests, expectations and releases.
 platform=macos sub= device_flags=()
-case $device in iPhone* | iPad* | iPod*) platform=ios sub=/ios ;; esac
+case $device in
+'') ;;
+iPhone* | iPad* | iPod*) platform=ios ;;
+AppleTV*) platform=tvos ;;
+RealityDevice*) platform=visionos ;;
+Watch*) platform=watchos ;;
+*)
+	echo "$0: no guests are built for $device: an iPhone, iPad, iPod, AppleTV, RealityDevice or Watch has them" >&2
+	exit 2
+	;;
+esac
+[ $platform = macos ] || sub=/$platform
 [ -z "$device" ] || device_flags=(--device "$device")
 backend_flags=()
 [ -z "$backend" ] || backend_flags=(--backend "$backend")
@@ -122,7 +134,7 @@ pids=()
 for guest in ${guests//,/ }; do
 	# Where the list has the guest, for this platform, and how it says to run it: ipswrun's flags,
 	# and after -- the guest's own arguments. A guest it has not for the platform is not run.
-	line=$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index($3, platform) && $4 != "beside" { print $2 "\t" $4; exit }' $list)
+	line=$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index("," $3 ",", "," platform ",") && $4 != "beside" { print $2 "\t" $4; exit }' $list)
 	[ -n "$line" ] || continue
 	where=${line%%$'\t'*} how=${line#*$'\t'}
 	bin=$where/bin$sub
@@ -159,7 +171,7 @@ wait
 
 failed=0
 for guest in ${guests//,/ }; do
-	if [ -z "$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index($3, platform) && $4 != "beside" { print 1; exit }' $list)" ]; then
+	if [ -z "$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index("," $3 ",", "," platform ",") && $4 != "beside" { print 1; exit }' $list)" ]; then
 		[ -n "$(awk -F'\t' -v name="$guest" '$1 == name { print 1; exit }' $list)" ] || { echo "== $guest: not in $list"; failed=1; continue; }
 		echo "== $guest: not run on $platform"
 		continue

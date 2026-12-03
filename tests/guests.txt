@@ -1,15 +1,16 @@
 # The guests: one line each, of four parts with a tab between.
 #
-#   name       the program, built from <where>/<name>.c, .m or .swift into <where>/bin (for iOS, <where>/bin/ios)
+#   name       the program, built from <where>/<name>.c, .m or .swift into <where>/bin (for iOS, <where>/bin/ios,
+#              and so for each platform but macOS)
 #   where      examples for the programs that show what ipswrun runs, and a folder of tests/kernel,
 #              one for each part of the kernel, for those that hold it against a Mac's
-#   platforms  macos, ios or both: what it is built for and run on
+#   platforms  macos, ios, tvos, visionos, watchos, with commas between: what it is built for and run on
 #   how        the flags ipswrun runs it with, and after -- the guest's own arguments; $bin is where the
 #              guests of its folder are built and $out where the run's results go. The one word beside
 #              is for what is built to be run beside another, and never by itself.
 #
 # A guest with two lines is run differently on each platform. What it prints is recorded in
-# <where>/expected/<name>/<build>.json (for iOS, <where>/expected/ios/<name>). tests/matrix.sh and
+# <where>/expected/<name>/<build>.json (for iOS, <where>/expected/ios/<name>, and so for each). tests/matrix.sh and
 # the Makefiles read this file, and nothing else says which guests there are.
 
 # Programs that show what ipswrun runs.
@@ -18,8 +19,8 @@ adi	examples	macos	--daemon com.apple.adid=system:/System/Library/PrivateFramewo
 # client is run beside the server whose services it uses.
 client	examples	macos,ios	--agent com.example.ipswrun.echo,com.example.ipswrun.reverse=$bin/server
 crypto	examples	macos,ios
-foundation	examples	macos,ios
-guest	examples	macos,ios
+foundation	examples	macos,ios,tvos,visionos
+guest	examples	macos,ios,tvos,visionos
 # objcinfo describes the frameworks it is given: one that only exists as a private framework.
 objcinfo	examples	macos,ios	-- /System/Library/PrivateFrameworks/IMCore.framework/IMCore
 # prefs is run beside the release's own cfprefsd, started when it is first looked up as its launchd plists say. Two variables of ipswrun's keep CoreFoundation from asking for cfprefsd, and go.
