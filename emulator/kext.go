@@ -145,10 +145,15 @@ type kextHost struct {
 	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
 	vmCopies         map[uint64][]byte
 	ipcKernelMapAddr uint64
-	rwLocks          map[uint64]kextRWLock  // lck_rw_t* -> {readers, exclusive}
-	recLocks         map[uint64]int         // IORecursiveLock* -> recursive hold depth
-	semaphores       map[uint64]int64       // semaphore_t -> current count
-	cmdGates         map[uint64]kextCmdGate // IOCommandGate* -> {owner, action}
+	rwLocks          map[uint64]kextRWLock      // lck_rw_t* -> {readers, exclusive}
+	recLocks         map[uint64]int             // IORecursiveLock* -> recursive hold depth
+	semaphores       map[uint64]int64           // semaphore_t -> current count
+	cmdGates         map[uint64]kextCmdGate     // IOCommandGate* -> {owner, action}
+	threadCalls      map[uint64]*kextThreadCall // thread_call_t -> what it runs
+	threadCallQueue  []uint64                   // those entered and not yet run, in order
+	callDepth        int
+	eventSources     []uint64 // the sources added to a work loop that it has to run
+	workToDo         bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
 	// Trap handoff state between engine hooks and k.call loop.
 	trapKind    kextTrapKind
@@ -590,6 +595,7 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		recLocks:         map[uint64]int{},
 		semaphores:       map[uint64]int64{},
 		cmdGates:         map[uint64]kextCmdGate{},
+		threadCalls:      map[uint64]*kextThreadCall{},
 		sp:               kextStackTop - 0x100,
 	}
 	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {
@@ -1134,7 +1140,45 @@ func (k *kextHost) restoreRegs(s kextSavedRegs) {
 
 // call invokes a C/C++ function inside the kext EL0 address space, handling KPI traps and
 // trapped system instructions in a flat non-recursive loop (safe for reentrant Go <-> kext calls).
+//
+// A thread call entered meanwhile is run when the outermost call has returned, as the
+// kernel's own thread would run it once the caller lets go of the processor.
 func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
+	k.callDepth++
+	said := k.callNow(fn, args...)
+	k.callDepth--
+	for ran := 0; k.callDepth == 0 && len(k.threadCallQueue) > 0; ran++ {
+		if ran == 1000 {
+			stopf("kext host: a thousand thread calls were run after one call, each entered by the last")
+		}
+		addr := k.threadCallQueue[0]
+		k.threadCallQueue = k.threadCallQueue[1:]
+		tc := k.threadCalls[addr]
+		if tc == nil || !tc.pending {
+			continue
+		}
+		tc.pending = false
+		k.callDepth++
+		k.callNow(tc.fn, tc.param0, tc.param1)
+		k.callDepth--
+	}
+	for k.callDepth == 0 && k.workToDo {
+		k.workToDo = false
+		k.callDepth++
+		for _, source := range slices.Clone(k.eventSources) {
+			check := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource12checkForWorkEv")
+			for turns := 0; slices.Contains(k.eventSources, source) && k.callNow(check, source)&0xff != 0; turns++ {
+				if turns == 1000 {
+					stopf("kext host: an event source has had work a thousand times over")
+				}
+			}
+		}
+		k.callDepth--
+	}
+	return said
+}
+
+func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 	if fn == 0 {
 		stopf("kext host: attempted to call NULL function pointer")
 	}

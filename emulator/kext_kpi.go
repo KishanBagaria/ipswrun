@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blacktop/go-macho"
@@ -415,8 +416,8 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"__ZN9IOService17addNeededResourceEPKc"}, kpiLockNoop)
 	k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
 	k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
-	k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"}, kpiReturnZero)
-	k.patchAny([]string{"__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiReturnZero)
+	k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
+	k.patchAny([]string{"__ZN10IOWorkLoop19signalWorkAvailableEv"}, kpiWorkLoopSignal)
 	k.patchAny([]string{"__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateAlloc)
 	k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
 	k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
@@ -444,8 +445,18 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
-	k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
-	k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1", "_thread_call_enter_delayed", "_thread_call_cancel", "_thread_call_cancel_wait"}, kpiReturnZero)
+	if k.isIOS {
+		// A kernelcache with no symbols: what a thread call's function goes on to ask is not all
+		// found, and run it enters itself without end. It is taken and never run, which
+		// limits.md says.
+		k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
+		k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1", "_thread_call_enter_delayed", "_thread_call_cancel", "_thread_call_cancel_wait"}, kpiReturnZero)
+	} else {
+		k.patchAny([]string{"_thread_call_free"}, kpiThreadCallFree)
+		k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1"}, kpiThreadCallEnter)
+		k.patchAny([]string{"_thread_call_cancel", "_thread_call_cancel_wait"}, kpiThreadCallCancel)
+		k.patchAny([]string{"_thread_call_enter_delayed"}, kpiThreadCallLater)
+	}
 	k.patchAny([]string{"_semaphore_create"}, kpiSemaphoreCreate)
 	k.patchAny([]string{"_semaphore_destroy"}, kpiSemaphoreDestroy)
 	k.patchAny([]string{"_semaphore_signal"}, kpiSemaphoreSignal)
@@ -2837,9 +2848,111 @@ func kpiClockGetUptime(k *kextHost) {
 	k.setX(0, 0)
 }
 
-func kpiThreadCallAlloc(k *kextHost) {
-	k.setX(0, k.mallocZero(64))
+// kextThreadCall is a thread call (osfmk/kern/thread_call.c): a function the kernel runs on a
+// thread of its own once it is entered, with what it was made with and what it was entered with.
+type kextThreadCall struct {
+	fn, param0, param1 uint64
+	pending            bool
 }
+
+func kpiThreadCallAlloc(k *kextHost) {
+	// thread_call_allocate(func, param0), and with a priority and options, which say on which
+	// of the kernel's threads it runs: here there is one.
+	fn, param0 := k.x(0), k.x(1)
+	call := k.mallocZero(64)
+	if !k.isIOS {
+		k.threadCalls[call] = &kextThreadCall{fn: fn, param0: param0}
+	}
+	k.setX(0, call)
+}
+
+func (k *kextHost) threadCall(what string) *kextThreadCall {
+	tc := k.threadCalls[k.x(0)]
+	if tc == nil {
+		stopKind(StopUnimplemented, "kext %s of a thread call the host did not make (%#x)\n%s", what, k.x(0), k.backtrace())
+	}
+	return tc
+}
+
+// kpiThreadCallEnter is thread_call_enter and thread_call_enter1(call, param1): the call is to
+// be run, and whether it already was to be is said.
+func kpiThreadCallEnter(k *kextHost) {
+	tc := k.threadCall("thread_call_enter")
+	was := tc.pending
+	tc.param1 = 0
+	if k.traps[k.trapPC].name == "_thread_call_enter1" {
+		tc.param1 = k.x(1)
+	}
+	if !was {
+		tc.pending = true
+		k.threadCallQueue = append(k.threadCallQueue, k.x(0))
+	}
+	k.setX(0, uint64(truth(was)))
+}
+
+// kpiThreadCallCancel is thread_call_cancel and thread_call_cancel_wait: a call that was to be
+// run is not, and whether there was one is said. None is ever running while another call is.
+func kpiThreadCallCancel(k *kextHost) {
+	tc := k.threadCall("thread_call_cancel")
+	was := tc.pending
+	tc.pending = false
+	k.setX(0, uint64(truth(was)))
+}
+
+// kpiThreadCallFree is thread_call_free: a call that is to be run is not freed.
+func kpiThreadCallFree(k *kextHost) {
+	call := k.x(0)
+	if tc := k.threadCall("thread_call_free"); tc.pending {
+		k.setX(0, 0)
+		return
+	}
+	delete(k.threadCalls, call)
+	k.setX(0, 1)
+}
+
+// kpiThreadCallLater is thread_call_enter_delayed, for which the host has no clock that runs
+// a call when its time comes.
+func kpiThreadCallLater(k *kextHost) {
+	stopKind(StopUnimplemented, "kext thread_call_enter_delayed: a thread call at a later time\n%s", k.backtrace())
+}
+
+// kpiWorkLoopEventSource is IOWorkLoop::addEventSource and removeEventSource. A command gate's
+// action is run when the gate is asked to, and the work loop has nothing more to do with it.
+// Any other source is told its work loop, as the kernel's does, and when it says it has work
+// (signalWorkAvailable) the kernel's own checkForWork of it is run once the caller has
+// returned, where the kernel's work loop has a thread for it.
+func kpiWorkLoopEventSource(k *kextHost) {
+	loop, source, what := k.x(0), k.x(1), k.traps[k.trapPC].name
+	if _, gate := k.cmdGates[source]; gate {
+		k.setX(0, 0)
+		return
+	}
+	adds := what == "__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"
+	check := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource12checkForWorkEv")
+	tell := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource11setWorkLoopEP10IOWorkLoop")
+	if check == 0 || tell == 0 || k.traps[k.symByName["__ZN10IOWorkLoop19signalWorkAvailableEv"]] == nil {
+		if k.isIOS {
+			// A kernelcache with no symbols: the source's methods are not found, and it is taken
+			// and never run, which limits.md says.
+			k.setX(0, 0)
+			return
+		}
+		trace := k.backtrace()
+		stopKind(StopUnimplemented, "kext %s of an event source the host cannot run (%s)\n%s", what, k.objectClassName(source), trace)
+	}
+	had := slices.Index(k.eventSources, source)
+	switch {
+	case adds && had < 0:
+		k.eventSources = append(k.eventSources, source)
+		k.call(tell, source, loop)
+	case !adds && had >= 0:
+		k.eventSources = slices.Delete(k.eventSources, had, had+1)
+		k.call(tell, source, 0)
+	}
+	k.setX(0, 0)
+}
+
+func kpiWorkLoopSignal(k *kextHost) { k.workToDo = true }
 
 func kpiSysctlByName(k *kextHost) {
 	// sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) -> int (XNU errno)

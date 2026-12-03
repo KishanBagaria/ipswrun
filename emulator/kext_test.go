@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,6 +92,7 @@ func newTestKextHost(t *testing.T, p *Process) *kextHost {
 		recLocks:         map[uint64]int{},
 		semaphores:       map[uint64]int64{},
 		cmdGates:         map[uint64]kextCmdGate{},
+		threadCalls:      map[uint64]*kextThreadCall{},
 		sp:               kextStackTop - 0x100,
 	}
 	uc, err := newEngine(p.m.backend, kextHooks{k})
@@ -1500,4 +1502,73 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 			t.Errorf("symbol %s = %#x, want %#x", sym, got, addr)
 		}
 	}
+}
+
+// A thread call is run when the call that entered it has returned, with what it was made and
+// entered with; entered twice it is run once, cancelled it is not run, and it is not freed
+// while it is to be run.
+func TestKextThreadCallRunsAfterTheCall(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+
+	const codePage = kextImageBase + 0x20000
+	const outerFn, callbackFn, noteFn, enterFn = codePage, codePage + 0x100, codePage + 0x200, codePage + 0x300
+	k.mapZero(codePage, pageSize, protAll)
+	var notes []uint64
+	k.patchAddr(noteFn, "_test_note", func(k *kextHost) { notes = append(notes, k.x(0)) })
+	k.patchAddr(enterFn, "_thread_call_enter1", kpiThreadCallEnter)
+	bl := func(from, to uint64) uint32 { return 0x94000000 | uint32((int64(to)-int64(from))/4)&0x03ffffff }
+	// outer(call): thread_call_enter1(call, 7) twice, noting what each said.
+	k.write(outerFn, le32(
+		0xA9BF7BFD, // stp x29, x30, [sp, #-16]!
+		0xAA0003F3, // mov x19, x0
+		0xD28000E1, // mov x1, #7
+		bl(outerFn+12, enterFn),
+		bl(outerFn+16, noteFn),
+		0xAA1303E0, // mov x0, x19
+		0xD28000E1, // mov x1, #7
+		bl(outerFn+28, enterFn),
+		bl(outerFn+32, noteFn),
+		0xA8C17BFD, // ldp x29, x30, [sp], #16
+		0xD65F03C0, // ret
+	))
+	// callback(param0, param1): notes their sum.
+	k.write(callbackFn, le32(
+		0xA9BF7BFD, // stp x29, x30, [sp, #-16]!
+		0x8B010000, // add x0, x0, x1
+		bl(callbackFn+8, noteFn),
+		0xA8C17BFD, // ldp x29, x30, [sp], #16
+		0xD65F03C0, // ret
+	))
+
+	onMain(func() {
+		k.setX(0, callbackFn)
+		k.setX(1, 100)
+		kpiThreadCallAlloc(k)
+		call := k.x(0)
+		k.call(outerFn, call)
+		if want := []uint64{0, 1, 107}; !slices.Equal(notes, want) {
+			t.Errorf("entered twice and run: noted %v, want %v", notes, want)
+		}
+		notes = nil
+		k.threadCalls[call].pending = true
+		k.threadCallQueue = append(k.threadCallQueue, call)
+		k.setX(0, call)
+		kpiThreadCallFree(k)
+		if k.x(0) != 0 || k.threadCalls[call] == nil {
+			t.Errorf("freed while it is to be run: said %d", k.x(0))
+		}
+		k.setX(0, call)
+		kpiThreadCallCancel(k)
+		if k.x(0) != 1 {
+			t.Errorf("cancelled while it is to be run: said %d, want 1", k.x(0))
+		}
+		k.write(noteFn+0x80, le32(0xD65F03C0)) // ret
+		k.call(noteFn+0x80, 0)                 // nothing is run after a call once it is cancelled
+		k.setX(0, call)
+		kpiThreadCallFree(k)
+		if k.x(0) != 1 || k.threadCalls[call] != nil || len(notes) != 0 {
+			t.Errorf("freed once cancelled: said %d, noted %v", k.x(0), notes)
+		}
+	})
 }

@@ -200,8 +200,10 @@ func (k *kextHost) installFairPlayKPITraps() error {
 	k.patchAny([]string{"_IOLockFree", "_IORWLockFree"}, kpiLockFree)
 	k.patchAny([]string{"_kmem_alloc_external"}, kpiKmemAlloc)
 	k.patchAny([]string{"_kmem_free_external"}, kpiKmemFreeGuard)
-	k.patchAny([]string{"_thread_call_enter_delayed", "_thread_call_cancel_wait"}, kpiReturnZero)
-	k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
+	if k.isIOS { // see installKPITraps
+		k.patchAny([]string{"_thread_call_enter_delayed", "_thread_call_cancel_wait"}, kpiReturnZero)
+		k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
+	}
 	k.patchAny([]string{"_thread_deallocate"}, kpiLockNoop)
 
 	// Kernel-to-userland Mach RPC KPIs (FairPlayIOKit <-> fairplayd).
