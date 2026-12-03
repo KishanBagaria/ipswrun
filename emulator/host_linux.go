@@ -169,3 +169,6 @@ func hostDirKinds(f *os.File) map[string]byte {
 func setFileTimes(fd int, access, change int64) {
 	unix.UtimesNanoAt(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(fd), []unix.Timespec{unix.NsecToTimespec(access), unix.NsecToTimespec(change)}, 0)
 }
+
+// hostTCPInfo is what a Mac's kernel says of a TCP socket, which this host has no word for.
+func hostTCPInfo(fd, option, size int) []byte { return nil }

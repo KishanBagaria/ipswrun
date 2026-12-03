@@ -129,3 +129,13 @@ func hostDirKinds(f *os.File) map[string]byte {
 func setFileTimes(fd int, access, change int64) {
 	host.futimens(int32(fd), &[2]syscall.Timespec{syscall.NsecToTimespec(access), syscall.NsecToTimespec(change)})
 }
+
+// hostTCPInfo is what the host's kernel says of a TCP socket of its own (TCP_INFO or
+// TCP_CONNECTION_INFO), in at most so many bytes: a Mac's, which is what a guest is to be told.
+func hostTCPInfo(fd, option, size int) []byte {
+	b, n := make([]byte, size), uint32(size)
+	if _, _, errno := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), syscall.IPPROTO_TCP, uintptr(option), uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0); errno != 0 {
+		return nil
+	}
+	return b[:n]
+}

@@ -1382,7 +1382,11 @@ func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 		}
 		le.PutUint32(b[40:], uint32(len(dst)))
 		le.PutUint32(b[44:], 1) // CIAUX_TCP
-		info := tcpInfoBytes(t, 424)
+		info, said := tcpInfo(t, 0x200)
+		if !said {
+			p.unimplemented("ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known", a)
+			return -eNOSYS
+		}
 		if auxPtr, auxLen := le.Uint64(b[48:]), le.Uint32(b[56:]); auxPtr != 0 && int(auxLen) >= len(info) {
 			p.write(auxPtr, info)
 		}
@@ -1497,17 +1501,38 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
-func tcpInfoBytes(t *tcp, size int) []byte {
-	b := make([]byte, size)
-	switch t.state {
-	case tcpListening:
-		b[0] = 1 // TCPS_LISTEN
-	case tcpConnecting:
-		b[0] = 2 // TCPS_SYN_SENT
-	case tcpConnected:
-		b[0] = 4 // TCPS_ESTABLISHED
+// tcpInfo is what TCP says of a socket (TCP_INFO, 424 bytes, and TCP_CONNECTION_INFO, 112), and
+// whether it can be said: of a socket just made and of one that listens, what a Mac says of
+// each, which is the same every time (macOS 27.2.1: the state, the segment a socket of its
+// domain begins with, ten of them to send at first, and the kernel's numbers for the rest);
+// of a connection the host carries, what the host says of its own socket where the host is a
+// Mac. A connection within the machine has no sequence numbers, windows or times to say.
+func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
+	whole := option == 0x200
+	if t.host != nil && t.state == tcpConnected && !t.host.gone {
+		var said []byte
+		t.host.raw.Control(func(fd uintptr) { said = hostTCPInfo(int(fd), int(option), map[bool]int{true: 424, false: 112}[whole]) })
+		return said, said != nil
 	}
-	return b
+	if t.host != nil || t.state != tcpFresh && t.state != tcpListening {
+		return nil, false
+	}
+	listens, segment := uint32(truth(t.state == tcpListening)), uint32(512)
+	if t.six {
+		segment = 1024
+	}
+	if !whole {
+		b := make([]byte, 112)
+		for at, v := range map[int]uint32{0: listens, 4: 2, 16: segment, 20: 0x3fffc000, 24: 10 * segment, 48: 250} {
+			le.PutUint32(b[at:], v)
+		}
+		return b, true
+	}
+	b := make([]byte, 424)
+	for at, v := range map[int]uint32{0: 0x200 | listens, 12: segment, 16: segment, 28: 250, 36: 0x3fffc000, 40: 10 * segment, 60: listens, 296: 1, 300: 1, 416: ^uint32(0), 420: ^uint32(0)} {
+		le.PutUint32(b[at:], v)
+	}
+	return b, true
 }
 
 // tcpOption is what getsockopt says of an option that is more than a number, and whether it
@@ -1526,10 +1551,8 @@ func (p *Process) tcpOption(s *socket, a []uint64) ([]byte, bool) {
 		return []byte{}, true
 	case a[1] == levelSocket && a[2] == optionNecpClientUUID && t.state == tcpFresh: // the client's, or sixteen bytes of nothing, as measured
 		return append([]byte(nil), t.necpUUID[:]...), true
-	case a[1] == levelTCP && a[2] == 0x200: // TCP_INFO (424 bytes), as measured on macOS 27.2.1
-		return tcpInfoBytes(t, 424), true
-	case a[1] == levelTCP && a[2] == 0x106: // TCP_CONNECTION_INFO (112 bytes), as measured on macOS 27.2.1
-		return tcpInfoBytes(t, 112), true
+	case a[1] == levelTCP && (a[2] == 0x200 || a[2] == 0x106): // TCP_INFO, TCP_CONNECTION_INFO
+		return tcpInfo(t, a[2])
 	}
 	return nil, false
 }
