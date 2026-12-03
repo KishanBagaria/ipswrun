@@ -83,7 +83,11 @@ jobs:
       - run: tests/matrix.sh --device=iPhone15,2 --guest=crypto,threads,swiftasync,ipc,service,client,prefs,iosurface 27.2
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
-      # Everyday commands, run by the release's own shell and held against what a Mac printed.
-      - run: tests/commands/run.sh
+      # Commands run by the release's own shell and held against what a Mac printed: five of the
+      # ten lists, which take a runner about a quarter of an hour. All ten take it some fifty
+      # minutes, past this job's limit, and are run where the work is done. Left out with the
+      # long ones is timers, where a slow host is told apart from a Mac: its perl with a timer
+      # that goes on ticking is ended by a tick as it leaves, having printed what it should.
+      - run: tests/commands/run.sh ipc loopback shell sys system
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
