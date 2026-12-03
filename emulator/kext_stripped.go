@@ -456,6 +456,73 @@ func (s *strippedIdx) workLoopFactory(start uint64) {
 	}
 }
 
+// addressIn is the address a register was given just before pc (adr, or adrp and add), or 0.
+func (s *strippedIdx) addressIn(reg uint32, pc uint64) uint64 {
+	k := s.k
+	for at := pc - 4; at >= pc-32; at -= 4 {
+		w := k.u32(at)
+		if w&0x9F00001F == 0x10000000|reg { // adr
+			return uint64(int64(at) + (int64(int32((w>>5&0x7FFFF)<<13))>>11 | int64(w>>29&3)))
+		}
+		if w&0xFFC003FF == 0x91000000|reg<<5|reg { // add reg, reg, #imm, after adrp
+			for up := at - 4; up >= at-16; up -= 4 {
+				if page := k.u32(up); page&0x9F00001F == 0x90000000|reg {
+					return uint64(int64(up&^0xFFF)+(int64(int32((page>>5&0x7FFFF)<<13))>>11|int64(page>>29&3))<<12) + uint64(w>>10&0xFFF)
+				}
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+// clocksOf finds the kernel's two words for the time in a function a thread call runs, which
+// asks them when it is to run again (IOSurfaceRoot's, which lets go of surfaces a while after
+// they were dropped). Both read the processor's count of ticks and neither calls anything:
+// mach_absolute_time adds to it into x0 and returns, with nothing of the kernel's read by
+// address; clock_interval_to_deadline(interval, scale, *deadline) multiplies and stores where
+// x2 says (osfmk/kern/clock.c, osfmk/arm64/machine_routines.c).
+func (s *strippedIdx) clocksOf(fn uint64) {
+	k := s.k
+	if fn == 0 {
+		return
+	}
+	var now, deadline []uint64
+	for _, b := range s.scanFuncBLs(fn, 300) {
+		if b.dst < s.kTextStart || b.dst >= s.kTextEnd {
+			continue
+		}
+		ticks, multiplies, reads, last, stores := false, false, false, uint32(0), false
+		for at := b.dst; at < b.dst+48*4; at += 4 {
+			w := k.u32(at)
+			if w == 0xD65F03C0 { // ret
+				switch {
+				case !ticks:
+				case !multiplies && !reads && last&0xFFE0FC1F == 0x8B000000: // add x0, xN, xM
+					now = append(now, b.dst)
+				case multiplies && stores:
+					deadline = append(deadline, b.dst)
+				}
+				break
+			}
+			if w&0xFC000000 == 0x94000000 || w&0xFC000000 == 0x14000000 || w == 0xD65F0FFF || w == 0xD503237F { // a call, or a function with a frame
+				break
+			}
+			ticks = ticks || w&0xFFFFFFE0 == 0xD53CFAC0 || w&0xFFFFFFE0 == 0xD53BE040 // the count as Apple's own register has it, or CNTVCT_EL0
+			multiplies = multiplies || w&0x7F000000 == 0x1B000000
+			reads = reads || w&0x9F000000 == 0x90000000
+			stores = w&0xFFFFFFE0 == 0xF9000040 // str xN, [x2]
+			last = w
+		}
+	}
+	slices.Sort(now)
+	slices.Sort(deadline)
+	if now, deadline = slices.Compact(now), slices.Compact(deadline); len(now) == 1 && len(deadline) == 1 {
+		k.registerSymbol("_mach_absolute_time", now[0])
+		k.registerSymbol("_clock_interval_to_deadline", deadline[0])
+	}
+}
+
 // tellThreadCallAllocators says which of the two allocators of a thread call IOSurfaceRoot::start
 // calls is which: thread_call_allocate_with_priority(func, param0, pri) keeps what it is given in
 // x2 before it calls anything, itself or in thread_call_allocate_with_options, which it may be
@@ -2484,6 +2551,7 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 				if i+1 < len(sbls) && sbls[i+1].pc-b.pc <= 12 && k.symByName["_thread_call_enter"] == 0 {
 					k.registerSymbol("_thread_call_enter", sbls[i+1].dst)
 				}
+				s.clocksOf(s.addressIn(16, b.pc-16))
 			}
 			// Right after IOCommandGate::commandGate in IOSurfaceRoot::start, workLoop->addEventSource
 			// is called twice in a row with the same vtable offset `ldr x8, [x16, #simm]!`.

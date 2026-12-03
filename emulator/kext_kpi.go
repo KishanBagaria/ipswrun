@@ -446,10 +446,10 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
-	if k.isIOS {
-		// A kernelcache with no symbols: what a thread call's function goes on to ask is not all
-		// found, and run it enters itself without end. It is taken and never run, which
-		// limits.md says.
+	if k.threadCallsIdle = k.isIOS && (k.symByName["_mach_absolute_time"] == 0 || k.symByName["_clock_interval_to_deadline"] == 0); k.threadCallsIdle {
+		// A kernelcache with no symbols in which the kernel's words for the time were not found:
+		// run, IOSurface's thread call asks the kernelcache's own for it and enters itself
+		// without end. It is taken and never run, which limits.md says.
 		k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
 		k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1", "_thread_call_enter_delayed", "_thread_call_cancel", "_thread_call_cancel_wait"}, kpiReturnZero)
 	} else {
@@ -2866,7 +2866,7 @@ func kpiThreadCallAlloc(k *kextHost) {
 	// of the kernel's threads it runs: here there is one.
 	fn, param0 := k.x(0), k.x(1)
 	call := k.mallocZero(64)
-	if !k.isIOS {
+	if !k.threadCallsIdle {
 		k.threadCalls[call] = &kextThreadCall{fn: fn, param0: param0}
 	}
 	k.setX(0, call)

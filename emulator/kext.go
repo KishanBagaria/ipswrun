@@ -66,13 +66,15 @@ type kextTrap struct {
 
 // kextHost is a single Machine's lazily initialized EL0 kext execution environment.
 type kextHost struct {
-	m       *Machine
-	uc      engine
-	kcBase  uint64 // original kernelcache __TEXT vmaddr
-	slide   uint64 // kextImageBase - kcBase (wrapped uint64 arithmetic: el0 = orig + slide)
-	isIOS   bool   // true when kernelcache symbols are stripped (iOS/tvOS/visionOS)
-	booting bool   // true while bootIOSurface is initializing libkern/IOKit/IOSurface
-	trace   bool
+	m      *Machine
+	uc     engine
+	kcBase uint64 // original kernelcache __TEXT vmaddr
+	slide  uint64 // kextImageBase - kcBase (wrapped uint64 arithmetic: el0 = orig + slide)
+	isIOS  bool   // true when kernelcache symbols are stripped (iOS/tvOS/visionOS)
+	// threadCallsIdle is that thread calls are taken and never run (see installKPITraps).
+	threadCallsIdle bool
+	booting         bool // true while bootIOSurface is initializing libkern/IOKit/IOSurface
+	trace           bool
 
 	// Mapped EL0 pages (by VPN = addr / pageSize).
 	mapped map[uint64]uint32 // vpn -> prot
@@ -1209,7 +1211,7 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 	k.callDepth--
 	for ran := 0; k.callDepth == 0 && len(k.threadCallQueue) > 0; ran++ {
 		if ran == 1000 {
-			stopf("kext host: a thousand thread calls were run after one call, each entered by the last")
+			stopf("kext host: a thousand thread calls were run after one call, each entered by the last (the last runs %s)", k.describeAddr(k.threadCalls[k.threadCallQueue[0]].fn))
 		}
 		addr := k.threadCallQueue[0]
 		k.threadCallQueue = k.threadCallQueue[1:]
