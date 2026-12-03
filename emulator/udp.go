@@ -1006,9 +1006,9 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 	return nil, 0, false
 }
 
-// dgramValidIfIndex reports whether idx names an interface on this machine (0 = none, 1 = lo0, 2 = en0 under --network).
+// dgramValidIfIndex reports whether idx names an interface on this machine (0 = none, 1 = lo0, and the host's way out under --network).
 func (p *Process) dgramValidIfIndex(idx uint32) bool {
-	return idx == 0 || idx == 1 || (idx == 2 && p.m.cfg.Network)
+	return idx == 0 || idx == 1 || idx == p.m.outsideIndex()
 }
 
 // dgramCommonSetsockopt handles SOL_SOCKET and IPv6 options shared identically by UDP and ICMP
@@ -1151,7 +1151,7 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 		if key.addr[0] != 0xff {
 			return -eINVAL
 		}
-		if key.ifindex != 1 && !(key.ifindex == 2 && p.m.cfg.Network) {
+		if key.ifindex != 1 && (key.ifindex == 0 || key.ifindex != p.m.outsideIndex()) {
 			return -eADDRNOTAVAIL
 		}
 		if a[2] == optionIPv6JoinGroup {

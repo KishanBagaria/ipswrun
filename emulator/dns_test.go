@@ -1,8 +1,11 @@
 package emulator
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
+	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -62,7 +65,7 @@ func TestNecpClient(t *testing.T) {
 			t.Fatalf("second COPY_UPDATED_RESULT = %d, want 0", got)
 		}
 
-		// COPY_INTERFACE for lo0 (1) and en0 (2).
+		// COPY_INTERFACE for lo0 (1).
 		p.write(bufAddr, le32(1))
 		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyInterface, bufAddr, 4, outAddr, necpIfDetailsSize}); got != 0 {
 			t.Fatalf("COPY_INTERFACE(1) = %d", got)
@@ -70,12 +73,20 @@ func TestNecpClient(t *testing.T) {
 		if name := string(p.read(outAddr, 3)); name != "lo0" {
 			t.Fatalf("interface 1 name = %q, want lo0", name)
 		}
-		p.write(bufAddr, le32(2))
-		if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyInterface, bufAddr, 4, outAddr, necpIfDetailsSize}); got != 0 {
-			t.Fatalf("COPY_INTERFACE(2) = %d", got)
-		}
-		if name := string(p.read(outAddr, 3)); name != "en0" {
-			t.Fatalf("interface 2 name = %q, want en0", name)
+		// The host's way out, where the host is a Mac and has one: by the host's own name, with
+		// no signature of its network.
+		if o := p.m.outside(); o != nil && runtime.GOOS == "darwin" {
+			p.write(bufAddr, le32(o.index))
+			if got := sysNecpClientAction(p, []uint64{uint64(fdNum), necpClientActionCopyInterface, bufAddr, 4, outAddr, necpIfDetailsSize}); got != 0 {
+				t.Errorf("COPY_INTERFACE(%d) = %d", o.index, got)
+			}
+			said := p.read(outAddr, necpIfDetailsSize)
+			if name := strings.TrimRight(string(said[:24]), "\x00"); name != o.name || le.Uint32(said[24:]) != o.index || le.Uint32(said[44:]) != o.mtu {
+				t.Errorf("the interface beyond the machine is said as %q, %d, %d; the host has %q, %d, %d", name, le.Uint32(said[24:]), le.Uint32(said[44:]), o.name, o.index, o.mtu)
+			}
+			if !bytes.Equal(said[48:90], make([]byte, 42)) {
+				t.Errorf("its network's signatures are passed on")
+			}
 		}
 
 		// ADD_FLOW assigns a flow UUID with bit 0 of byte 9 set, and REMOVE_FLOW succeeds.

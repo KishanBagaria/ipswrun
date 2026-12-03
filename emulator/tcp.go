@@ -1356,7 +1356,7 @@ func (p *Process) tcpIoctl(f *fd, a []uint64) int64 {
 		b := append([]byte(nil), p.read(a[2], 64)...)
 		ifIndex := uint32(1)
 		if t.host != nil {
-			ifIndex = 2
+			ifIndex = p.m.outsideIndex()
 		}
 		var flags uint32
 		if t.state == tcpConnected {

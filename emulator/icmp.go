@@ -311,7 +311,7 @@ func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside 
 				return -eINVAL
 			}
 			ifidx := le.Uint32(cmsgData[16:20])
-			if ifidx != 0 && ifidx != 1 && !(ifidx == 2 && p.m.cfg.Network) {
+			if ifidx != 0 && ifidx != 1 && ifidx != p.m.outsideIndex() {
 				return -eNXIO
 			}
 		case ic.six && level == levelSix && kind == 47: // IPV6_HOPLIMIT

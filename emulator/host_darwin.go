@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -138,4 +139,89 @@ func hostTCPInfo(fd, option, size int) []byte {
 		return nil
 	}
 	return b[:n]
+}
+
+// hostNecpInterface is what the host's kernel says of one of its interfaces to a client of the
+// network's policy (necp_client_action, NECP_CLIENT_ACTION_COPY_INTERFACE), or nil.
+func hostNecpInterface(index uint32) []byte {
+	fd, _, errno := syscall.Syscall(501, 0, 0, 0) // necp_open
+	if errno != 0 {
+		return nil
+	}
+	defer syscall.Close(int(fd))
+	b := make([]byte, 116)
+	if _, _, errno := syscall.Syscall6(502, fd, 9, uintptr(unsafe.Pointer(&index)), 4, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b))); errno != 0 {
+		return nil
+	}
+	return b
+}
+
+// hostInterfaceList is the host kernel's own list of one of its interfaces (sysctl {CTL_NET,
+// PF_ROUTE, 0, family, NET_RT_IFLIST or NET_RT_IFLIST2, index}), with the interface's hardware
+// address taken out of each message that names it: an interface's message has the name after
+// its header, and a group's (RTM_NEWMADDR2) after 20 bytes.
+func hostInterfaceList(family int, newer bool, index int) []byte {
+	mib := [6]int32{4, 17, 0, int32(family), 3, int32(index)}
+	if newer {
+		mib[4] = 6
+	}
+	var n uintptr
+	if _, _, errno := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(unsafe.Pointer(&mib[0])), 6, 0, uintptr(unsafe.Pointer(&n)), 0, 0); errno != 0 || n == 0 {
+		return nil
+	}
+	b := make([]byte, n+n/2)
+	n = uintptr(len(b))
+	if _, _, errno := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(unsafe.Pointer(&mib[0])), 6, uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0, 0); errno != 0 {
+		return nil
+	}
+	b = b[:n]
+	for at := 0; at+4 <= len(b); {
+		size := int(b[at]) | int(b[at+1])<<8
+		if size < 4 || at+size > len(b) {
+			return nil
+		}
+		name := -1
+		switch b[at+3] {
+		case 0x0e: // RTM_IFINFO
+			name = 112
+		case 0x12: // RTM_IFINFO2
+			name = 160
+		case 0x13: // RTM_NEWMADDR2
+			name = 20
+		}
+		// A sockaddr_dl: its length, AF_LINK, the interface's number, its kind, and how long its
+		// name, its address and its selector are, then the name and the address.
+		if m := b[at : at+size]; name >= 0 && name+8 <= size && m[name+1] == 18 {
+			from, to := name+8+int(m[name+5]), name+8+int(m[name+5])+int(m[name+6])
+			if to > size || to > name+int(m[name]) {
+				return nil
+			}
+			clear(m[from:to])
+			m[name+6] = 0 // and it has none: an address of nothing would be one made up
+		}
+		at += size
+	}
+	return b
+}
+
+// hostInterfaceIoctl asks the host's kernel of one of its interfaces by a datagram socket of
+// the domain, the request being a Mac's own; list, if given, is where a request that has a
+// list is to put it, and where is at which byte of the request its pointer is. The host's errno, negated,
+// and whether the host could be asked.
+func hostInterfaceIoctl(six bool, request uint32, asked, list []byte, where int) (int64, bool) {
+	domain := syscall.AF_INET
+	if six {
+		domain = syscall.AF_INET6
+	}
+	fd, err := syscall.Socket(domain, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.Close(fd)
+	if list != nil {
+		*(*unsafe.Pointer)(unsafe.Pointer(&asked[where])) = unsafe.Pointer(&list[0])
+	}
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(request), uintptr(unsafe.Pointer(&asked[0])))
+	runtime.KeepAlive(list)
+	return -int64(errno), true
 }

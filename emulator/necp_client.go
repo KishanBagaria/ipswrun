@@ -144,10 +144,17 @@ func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
 		flags = necpClientResultFlagSatisfied | necpClientResultFlagIsLocal | necpClientResultFlagHasIPv4 | necpClientResultFlagHasIPv6
 		policy = necpPolicyResultPass
 		ifIndex, mtu = 1, 16384
-	case p.m.cfg.Network:
-		flags = necpClientResultFlagSatisfied | necpClientResultFlagHasIPv4 | necpClientResultFlagHasIPv6 | necpClientResultFlagIsGlobalInternet
+	case p.m.outside() != nil: // by the host's own way out, with what the host has there
+		o := p.m.outside()
+		flags = necpClientResultFlagSatisfied | necpClientResultFlagIsGlobalInternet
+		if o.four {
+			flags |= necpClientResultFlagHasIPv4
+		}
+		if o.six {
+			flags |= necpClientResultFlagHasIPv6
+		}
 		policy = necpPolicyResultPass
-		ifIndex, mtu = 2, 1500
+		ifIndex, mtu = o.index, o.mtu
 	}
 	var out []byte
 	out = appendNecpTLV(out, necpClientResultFlags, le32(flags))
@@ -165,6 +172,7 @@ func (p *Process) necpBuildResult(cid [16]byte, params []byte) []byte {
 func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 	var b [necpIfDetailsSize]byte
 	switch ifIndex {
+	case 0:
 	case 1:
 		copy(b[0:24], "lo0")
 		copy(b[24:28], le32(1))                                                                         // index
@@ -173,19 +181,16 @@ func (p *Process) necpInterfaceDetails(ifIndex uint32) ([]byte, bool) {
 		copy(b[40:44], le32(necpIfFlagSupportsMulticast|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable)) // flags
 		copy(b[44:48], le32(16384))                                                                     // mtu
 		return b[:], true
-	case 2:
-		if !p.m.cfg.Network {
+	case p.m.outsideIndex():
+		// What the host's kernel says of its own interface, where the host is a Mac, but for
+		// the signatures of the network it is on.
+		said := hostNecpInterface(ifIndex)
+		if len(said) != necpIfDetailsSize {
+			p.unimplemented("necp_client_action for the interface beyond the machine, which this host cannot be asked of", nil)
 			return nil, false
 		}
-		copy(b[0:24], "en0")
-		copy(b[24:28], le32(2)) // index
-		copy(b[28:32], le32(1)) // generation
-		copy(b[32:36], le32(2)) // IFRTYPE_FUNCTIONAL_WIRED
-		copy(b[40:44], le32(necpIfFlagTxStart|necpIfFlagNoAckPri|necpIfFlagHasNetmask|necpIfFlagHasBroadcast|necpIfFlagSupportsMulticast|necpIfFlagHasDNS|necpIfFlagIPv4Routable|necpIfFlagIPv6Routable))
-		copy(b[44:48], le32(1500)) // mtu
-		copy(b[100:104], le32(16384))
-		copy(b[104:108], le32(16384))
-		return b[:], true
+		clear(said[48:90]) // ipv4_signature, ipv6_signature
+		return said, true
 	}
 	return nil, false
 }

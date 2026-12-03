@@ -172,3 +172,13 @@ func setFileTimes(fd int, access, change int64) {
 
 // hostTCPInfo is what a Mac's kernel says of a TCP socket, which this host has no word for.
 func hostTCPInfo(fd, option, size int) []byte { return nil }
+
+// hostNecpInterface and hostInterfaceList are what a Mac's kernel says of its interfaces to a
+// policy client and in its list, which this host has no word for.
+func hostNecpInterface(index uint32) []byte                      { return nil }
+func hostInterfaceList(family int, newer bool, index int) []byte { return nil }
+
+// hostInterfaceIoctl would ask a Mac's kernel of an interface by a Mac's own request.
+func hostInterfaceIoctl(six bool, request uint32, asked, list []byte, where int) (int64, bool) {
+	return 0, false
+}

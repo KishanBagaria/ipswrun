@@ -105,6 +105,11 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 			list = append(list, loopbackGroup4...)
 		}
 	}
+	if o := p.m.outside(); o != nil && (index == 0 || uint32(index) == o.index) {
+		// The host's way out, as the host's kernel lists it (a Mac's; on another host it is not
+		// in the list), without its hardware address.
+		list = append(list, hostInterfaceList(int(family), newer, int(o.index))...)
+	}
 	switch {
 	case oldlenp == 0:
 		return 0
@@ -184,7 +189,45 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	default:
 		return 0, false
 	}
-	if name := p.read(at, 16); string(name[:4]) != "lo0\x00" {
+	name := p.read(at, 16)
+	if o := p.m.outside(); o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00" {
+		// The host's way out: what the host's kernel says of it, for the requests that hold no
+		// pointer, and for its media with a list of the emulator's own.
+		size := uint64(request >> 16 & 0x1fff)
+		asked := append([]byte(nil), p.read(at, size)...)
+		var errno int64
+		var said bool
+		// withList asks a request that has a list: how many it has room for is at count, where
+		// it is at where, and each is so many bytes.
+		withList := func(count, where int, each uint32) {
+			room, list := min(le.Uint32(asked[count:]), 256), le.Uint64(asked[where:])
+			mine := make([]byte, each*room+each)
+			le.PutUint32(asked[count:], room)
+			if errno, said = hostInterfaceIoctl(six, request, asked, mine, where); said && errno == 0 {
+				if list != 0 {
+					p.write(list, mine[:each*min(room, le.Uint32(asked[count:]))])
+				}
+				le.PutUint64(asked[where:], list)
+			}
+		}
+		switch request {
+		case getMedia, getMediaOld: // struct ifmediareq, packed to four bytes
+			withList(32, 36, 4)
+		case getZero4_a7: // SIOCGIFAGENTIDS, struct if_agentidsreq
+			withList(16, 24, 16)
+		default: // every other request of those known holds no pointer, by the kernel's headers
+			errno, said = hostInterfaceIoctl(six, request, asked, nil, 0)
+		}
+		if !said {
+			p.unimplemented("ioctl of the interface beyond the machine that the host is not asked", []uint64{uint64(request)})
+			return -eNOSYS, true
+		}
+		if errno == 0 {
+			p.write(at, asked)
+		}
+		return errno, true
+	}
+	if string(name[:4]) != "lo0\x00" {
 		return -eNXIO, true
 	}
 	value := at + 16
