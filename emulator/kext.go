@@ -632,7 +632,7 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 
 	// Load symbols from __LINKEDIT (macOS) or perform structural discovery (stripped iOS).
 	k.loadSymbols(kernFile, iosurfFile)
-	if os.Getenv("IPSWRUN_KEXT_SHAPES") != "" && len(k.symByName) != 0 {
+	if shapes := os.Getenv("IPSWRUN_KEXT_SHAPES"); shapes != "" && shapes != "fairplay" && len(k.symByName) != 0 {
 		err := k.checkShapes(kc, f, kernFile, iosurfFile)
 		k.close()
 		return nil, err
@@ -984,7 +984,8 @@ func (k *kextHost) loadSymbols(subs ...*macho.File) {
 // says of each name whether the symbols have it where its shape was found. The run ends there,
 // the finder having left the host as it would be for a kernelcache with no symbols. With the
 // value 2 the instructions at both places are printed, and IPSWRUN_KEXT_DUMP=<symbol> prints
-// those of a symbol, to see what shape a function has.
+// those of a symbol, to see what shape a function has. With the value fairplay the run goes on
+// until FairPlay's kexts are loaded, and the names found for them are checked too.
 func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 	real, realAt := k.symByName, k.symByAddr
 	k.symByName, k.symByAddr, k.symSorted = map[string]uint64{}, map[uint64]string{}, nil
@@ -998,6 +999,11 @@ func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 		}
 		fmt.Fprintln(os.Stderr, line)
 	}
+	return k.shapesAgainst(real, realAt)
+}
+
+// shapesAgainst says of each name found by shape whether the symbols have it there.
+func (k *kextHost) shapesAgainst(real map[string]uint64, realAt map[uint64]string) error {
 	same, unknown := 0, 0
 	var wrong []string
 	for _, name := range slices.Sorted(maps.Keys(k.symByName)) {
@@ -1006,7 +1012,7 @@ func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 		case !has:
 			unknown++
 			fmt.Fprintf(os.Stderr, "  not a symbol: %s, found at %#x, where the symbols have %q\n", name, found-k.slide, realAt[found])
-		case at == found:
+		case at == found, found == at+4 && k.traps[at] != nil: // or one instruction on, where the check is made after the host has put its own at the first
 			same++
 		default:
 			wrong = append(wrong, fmt.Sprintf("  WRONG: %s found at %#x, where the symbols have %q; it is at %#x", name, found-k.slide, realAt[found], at-k.slide))

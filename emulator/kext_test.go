@@ -1446,7 +1446,7 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0xD65F03C0, // ret
 	))
 	// IOBufferMemoryDescriptor::withBytes(bytes, length, direction, contiguous): makes its buffer
-	// in kernel_task, which it loads (xnu).
+	// in kernel_task, which it loads, and then appends the bytes it was given (xnu).
 	k.write(fnWithBytes, le32(
 		0xAA0003F3, // mov x19, x0
 		0xAA0103F4, // mov x20, x1
@@ -1456,6 +1456,12 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0x91200000, // add x0, x0, #0x800 (bmdMetaAddr)
 		0x90000009, // adrp x9, textPage
 		0xF9440921, // ldr x1, [x9, #0x810] (kernelTask)
+		0x321F02A2, // orr w2, w21, #2: the options it makes of the direction
+		0xAA1403E3, // mov x3, x20
+		0xD73F0910, // blraa x8, x16: initWithPhysicalMask
+		0xAA1303E1, // mov x1, x19
+		0xAA1403E2, // mov x2, x20
+		0xD73F0910, // blraa x8, x16: appendBytes
 		0xD65F03C0, // ret
 	))
 

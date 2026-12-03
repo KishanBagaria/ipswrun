@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/blacktop/go-macho"
@@ -200,7 +201,7 @@ func (k *kextHost) installFairPlayKPITraps() error {
 	k.patchAny([]string{"_IOLockFree", "_IORWLockFree"}, kpiLockFree)
 	k.patchAny([]string{"_kmem_alloc_external"}, kpiKmemAlloc)
 	k.patchAny([]string{"_kmem_free_external"}, kpiKmemFreeGuard)
-	if k.isIOS { // see installKPITraps
+	if k.threadCallsIdle { // see installKPITraps
 		k.patchAny([]string{"_thread_call_enter_delayed", "_thread_call_cancel_wait"}, kpiReturnZero)
 		k.patchAny([]string{"_thread_call_free"}, kpiReturnOne)
 	}
@@ -259,6 +260,25 @@ func (k *kextHost) bootFairPlay() error {
 		if err := k.resolveStrippedFairPlay(cryptoFile, fpFile); err != nil {
 			return err
 		}
+	}
+	if os.Getenv("IPSWRUN_KEXT_SHAPES") == "fairplay" && !k.isIOS { // see checkShapes
+		kern, err := k.kcFile.GetFileSetFileByName("com.apple.kernel")
+		if err != nil {
+			return err
+		}
+		iosurf, err := k.kcFile.GetFileSetFileByName("com.apple.iokit.IOSurface")
+		if err != nil {
+			return err
+		}
+		real, realAt := k.symByName, k.symByAddr
+		k.symByName, k.symByAddr, k.symSorted = map[string]uint64{}, map[uint64]string{}, nil
+		if err := k.resolveStrippedSymbols(k.kc, k.kcFile, kern, iosurf); err != nil {
+			return fmt.Errorf("kext shapes: %w", err)
+		}
+		if err := k.resolveStrippedFairPlay(cryptoFile, fpFile); err != nil {
+			return fmt.Errorf("kext shapes: %w", err)
+		}
+		return k.shapesAgainst(real, realAt)
 	}
 
 	if err := k.installFairPlayKPITraps(); err != nil {

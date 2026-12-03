@@ -2798,7 +2798,15 @@ func (s *strippedIdx) resolveMetaFactories() {
 				}
 			}
 		}
-		if savesX0 && savesX1 {
+		// It hands the two on to the gate's init(owner, action) as they came, which a method that
+		// makes a gate of its own (IOCommandPool::initWithWorkLoop) does not.
+		inits := s.argsAtCalls(fn, func(from *[32]int) string {
+			if from[1] == 0 && from[2] == 1 {
+				return "init"
+			}
+			return ""
+		})
+		if savesX0 && savesX1 && inits != "" {
 			k.registerSymbol("__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E", fn)
 			break
 		}
@@ -4081,17 +4089,22 @@ func (s *strippedIdx) resolveFairPlayGotTargets(gotTargets map[uint64]bool) {
 	}
 }
 
-// bufferFactoryKind says which of IOBufferMemoryDescriptor's static factories the function at fn
-// is, by following its four arguments (x0 to x3) through the moves that keep them: one that
-// passes them on as x1 to x4 with x5 zero is inTaskWithOptions, calling initWithPhysicalMask(task,
-// options, capacity, alignment, 0); one that loads _kernel_task is withBytes. Anything else is
-// neither ("").
-func (s *strippedIdx) bufferFactoryKind(fn uint64) string {
+// Where a register's value came from, as argsAtCalls follows it: 0 to 3 are the function's
+// arguments x0 to x3.
+const (
+	argUnknown    = -1
+	argZero       = -2
+	argKernelTask = -3 // loaded from _kernel_task
+)
+
+// argsAtCalls follows a function's four arguments (x0 to x3) through the moves that keep them
+// and asks, at each call the function makes, what it is by what the registers then hold. The
+// first answer that is not "" is the function's; a function that returns first has none.
+func (s *strippedIdx) argsAtCalls(fn uint64, atCall func(from *[32]int) string) string {
 	k := s.k
-	const unknown, zero = -1, -2
-	var from [32]int // which argument a register holds, zero, or unknown
+	var from [32]int
 	for r := range from {
-		from[r] = unknown
+		from[r] = argUnknown
 	}
 	for r := 0; r < 4; r++ {
 		from[r] = r
@@ -4109,7 +4122,7 @@ func (s *strippedIdx) bufferFactoryKind(fn uint64) string {
 			from[rd] = from[(w>>16)&0x1F]
 			continue
 		case w&0xFFFFFFE0 == 0xD2800000: // mov xd, #0
-			from[rd] = zero
+			from[rd] = argZero
 			continue
 		case w&0x9F000000 == 0x90000000: // adrp
 			immlo, immhi := uint64((w>>29)&3), uint64((w>>5)&0x7FFFF)
@@ -4118,27 +4131,53 @@ func (s *strippedIdx) bufferFactoryKind(fn uint64) string {
 			adrp[rd] = adrp[(w>>5)&0x1F] + uint64((w>>10)&0xFFF)
 		case w&0xFFC00000 == 0xF9400000: // ldr xd, [xn, #imm]
 			if kernelTask != 0 && adrp[(w>>5)&0x1F] != 0 && adrp[(w>>5)&0x1F]+uint64((w>>10)&0xFFF)*8 == kernelTask {
-				return "withBytes"
+				from[rd], adrp[rd] = argKernelTask, 0
+				continue
 			}
 			adrp[rd] = 0
-		case w&0xFFFFFC1F == 0xD73F0810, w&0xFFFFFC1F == 0xD63F0000, w&0xFC000000 == 0x94000000: // blraa, blr, bl
-			if from[1] == 0 && from[2] == 1 && from[3] == 2 && from[4] == 3 && from[5] == zero {
-				return "inTaskWithOptions"
+		case w&0xFFFFF800 == 0xD73F0800, w&0xFFFFF81F == 0xD63F081F, w&0xFFFFFC1F == 0xD63F0000, w&0xFC000000 == 0x94000000: // blraa and blrab, with a modifier or none, blr, bl
+			if what := atCall(&from); what != "" {
+				return what
 			}
 			for r := 0; r <= 18; r++ { // what a call may change
-				from[r], adrp[r] = unknown, 0
+				from[r], adrp[r] = argUnknown, 0
 			}
 			continue
 		}
 		// What else writes a register: data processing, and a load (L set), which may write two.
 		switch {
 		case (w>>26)&7 == 4, (w>>25)&7 == 5:
-			from[rd] = unknown
+			from[rd] = argUnknown
 		case (w>>25)&5 == 4 && w&(1<<22) != 0:
-			from[rd], from[(w>>10)&0x1F] = unknown, unknown
+			from[rd], from[(w>>10)&0x1F] = argUnknown, argUnknown
 		}
 	}
 	return ""
+}
+
+// bufferFactoryKind says which of IOBufferMemoryDescriptor's static factories the function at fn
+// is, by what it hands initWithPhysicalMask(task, options, capacity, alignment, mask) as x1 to
+// x5 (xnu's IOBufferMemoryDescriptor.cpp): inTaskWithOptions(task, options, capacity,
+// alignment) its four arguments as they came and no mask; withOptions(options, capacity,
+// alignment) kernel_task and its three as they came; withBytes(bytes, length, direction,
+// contiguous) kernel_task and what it makes of its own, and then its first two to
+// appendBytes(bytes, length), which withCapacity(capacity, direction, contiguous) has no call
+// for. Anything else is neither ("").
+func (s *strippedIdx) bufferFactoryKind(fn uint64) string {
+	inKernelTask := false
+	return s.argsAtCalls(fn, func(from *[32]int) string {
+		switch {
+		case from[1] == 0 && from[2] == 1 && from[3] == 2 && from[4] == 3 && from[5] == argZero:
+			return "inTaskWithOptions"
+		case from[1] == argKernelTask && from[2] == 0 && from[3] == 1 && from[4] == 2:
+			return "withOptions"
+		case from[1] == argKernelTask:
+			inKernelTask = true
+		case inKernelTask && from[1] == 0 && from[2] == 1:
+			return "withBytes"
+		}
+		return ""
+	})
 }
 
 // resolveRandom finds the kernel's random() (bsd/libkern/random.c): the low 31 bits of
