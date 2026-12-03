@@ -43,14 +43,15 @@ const (
 
 // profilesReading names what kernelProfiles makes of a kernelcache, for keeping it between
 // runs: a change to how the names are read is a change to the number here.
-const profilesReading = "sandbox profile names, 2"
+const profilesReading = "sandbox profile names, 3"
 
 var errNoProfiles = errors.New("no collection of sandbox profiles was found in the kernelcache")
 
 // kernelProfiles is the names of the sandbox profiles a kernel gives by name: those of the first
 // collection in its sandbox extension. The newest releases have a second after it, of profiles
 // for the extension's own tests, which a Mac's kernel was measured not to give by name (macOS
-// 27.2.1). A collection that can be read as one in two ways that differ is an error.
+// 27.2.1). A collection that can be read as one in two ways, each with a name the other has not,
+// is an error.
 func kernelProfiles(kc []byte) ([]string, error) {
 	from, to := sandboxExtensionRange(kc)
 	for q := from; q+maxCollectionStart < to; q += 2 {
@@ -58,14 +59,22 @@ func kernelProfiles(kc []byte) ([]string, error) {
 			continue
 		}
 		readings := collectionsAt(kc[q:to])
+		if len(readings) == 0 {
+			continue
+		}
+		// The many ways tried may read some of a collection's own records as a shorter one (the
+		// last two of macOS 12.0.1's fourteen are so read): the reading with the most names is
+		// the collection if every other has only names of its. Two that each have a name the
+		// other lacks are two ways of reading it, and an error.
+		most := slices.MaxFunc(readings, func(a, b []string) int { return len(a) - len(b) })
 		for _, names := range readings {
-			if !slices.Equal(names, readings[0]) {
-				return nil, fmt.Errorf("what looks like the kernelcache's collection of sandbox profiles reads two ways (%d names: %v; or %d: %v)", len(readings[0]), readings[0], len(names), names)
+			for _, name := range names {
+				if !slices.Contains(most, name) {
+					return nil, fmt.Errorf("what looks like the kernelcache's collection of sandbox profiles reads two ways (%d names: %v; or %d: %v)", len(most), most, len(names), names)
+				}
 			}
 		}
-		if len(readings) != 0 {
-			return readings[0], nil
-		}
+		return most, nil
 	}
 	return nil, errNoProfiles
 }
