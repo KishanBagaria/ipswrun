@@ -2,6 +2,8 @@ package emulator
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"os"
 	"strconv"
 	"syscall"
@@ -181,4 +183,22 @@ func hostInterfaceList(family int, newer bool, index int) []byte { return nil }
 // hostInterfaceIoctl would ask a Mac's kernel of an interface by a Mac's own request.
 func hostInterfaceIoctl(six bool, request uint32, asked, list []byte, where int) (int64, bool) {
 	return 0, false
+}
+
+// hostLookup asks the host's resolver for the addresses of a name. It does not say how long
+// they hold, and each is said to hold a minute.
+func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedAddress, error) {
+	network := "ip"
+	switch protocols {
+	case dnssdProtoIPv4:
+		network = "ip4"
+	case dnssdProtoIPv6:
+		network = "ip6"
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, network, name)
+	var found []resolvedAddress
+	for _, ip := range ips {
+		found = append(found, resolvedAddress{ip: ip, ttl: 60})
+	}
+	return found, err
 }

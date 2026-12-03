@@ -2,12 +2,15 @@ package emulator
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"net"
 	"os"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestNecpClient(t *testing.T) {
@@ -289,5 +292,29 @@ func TestTCPSockEvents(t *testing.T) {
 	s.tcp.failed = eCONNREFUSED
 	if bits, eof, data := tcpSockEvents(s); bits&noteDisconnected == 0 || !eof || data != eCONNREFUSED {
 		t.Fatalf("refused TCP socket events = (%#x, %v, %d)", bits, eof, data)
+	}
+}
+
+// The host's resolver is asked for a name's addresses and says how long each holds.
+func TestHostLookup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	found, err := hostLookup(ctx, "localhost", dnssdProtoIPv4|dnssdProtoIPv6)
+	if err != nil {
+		t.Fatalf("localhost: %v", err)
+	}
+	var four, six bool
+	for _, a := range found {
+		four = four || a.ip.Equal(net.IPv4(127, 0, 0, 1))
+		six = six || a.ip.Equal(net.IPv6loopback)
+		if a.ttl == 0 {
+			t.Errorf("%v holds for no time", a.ip)
+		}
+	}
+	if !four || !six {
+		t.Errorf("localhost is %v, want 127.0.0.1 and ::1", found)
+	}
+	if only, _ := hostLookup(ctx, "localhost", dnssdProtoIPv4); len(only) != 1 || only[0].ip.To4() == nil {
+		t.Errorf("localhost of the older family is %v", only)
 	}
 }

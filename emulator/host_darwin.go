@@ -1,6 +1,12 @@
 package emulator
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"runtime"
 	"syscall"
@@ -224,4 +230,108 @@ func hostInterfaceIoctl(six bool, request uint32, asked, list []byte, where int)
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(request), uintptr(unsafe.Pointer(&asked[0])))
 	runtime.KeepAlive(list)
 	return -int64(errno), true
+}
+
+// hostLookup asks the host's own resolver for the addresses of a name, of the older family
+// (1), the newer (2) or both (3), and for how long each holds. The resolver is mDNSResponder,
+// asked by its socket as Apple's dnssd_ipc.h has it (an addrinfo_request, 15, answered by 72),
+// each family by a connection of its own so that the end of one's answers is known.
+func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedAddress, error) {
+	type answer struct {
+		found []resolvedAddress
+		err   error
+	}
+	var asked []chan answer
+	for _, protocol := range []uint32{dnssdProtoIPv4, dnssdProtoIPv6} {
+		if protocols&protocol == 0 {
+			continue
+		}
+		answers := make(chan answer, 1)
+		asked = append(asked, answers)
+		go func() {
+			found, err := hostLookupFamily(ctx, name, protocol)
+			answers <- answer{found, err}
+		}()
+	}
+	var found []resolvedAddress
+	var failed error
+	for _, answers := range asked {
+		a := <-answers
+		found = append(found, a.found...)
+		if a.err != nil {
+			failed = a.err
+		}
+	}
+	if len(found) != 0 {
+		return found, nil
+	}
+	return nil, failed
+}
+
+func hostLookupFamily(ctx context.Context, name string, protocol uint32) ([]resolvedAddress, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", "/var/run/mDNSResponder")
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if until, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(until)
+	}
+	be := binary.BigEndian
+	body := be.AppendUint32(nil, dnssdFlagReturnIntermediates)
+	body = be.AppendUint32(body, 0) // any interface
+	body = be.AppendUint32(body, protocol)
+	body = append(append(body, name...), 0)
+	request := be.AppendUint32(nil, dnssdVersion)
+	request = be.AppendUint32(request, uint32(len(body)))
+	request = be.AppendUint32(request, 0)
+	request = be.AppendUint32(request, dnssdOpAddrInfo)
+	request = append(request, make([]byte, 12)...) // the context and the index, which are the asker's own
+	if _, err := conn.Write(append(request, body...)); err != nil {
+		return nil, err
+	}
+	var taken [4]byte
+	if _, err := io.ReadFull(conn, taken[:]); err != nil {
+		return nil, err
+	}
+	if refused := int32(be.Uint32(taken[:])); refused != 0 {
+		return nil, fmt.Errorf("the host's resolver refused the question: %d", refused)
+	}
+	var found []resolvedAddress
+	for {
+		var header [dnssdHdrSize]byte
+		if _, err := io.ReadFull(conn, header[:]); err != nil {
+			return nil, err
+		}
+		size := be.Uint32(header[4:])
+		if be.Uint32(header[12:]) != dnssdReplyAddrInfo || size > 1<<16 {
+			return nil, fmt.Errorf("the host's resolver answered with something else")
+		}
+		reply := make([]byte, size)
+		if _, err := io.ReadFull(conn, reply); err != nil {
+			return nil, err
+		}
+		// Flags, interface, error, the name and its 0, type, class, length, the address, seconds.
+		if len(reply) < 12 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		flags, failed := be.Uint32(reply), int32(be.Uint32(reply[8:]))
+		end := bytes.IndexByte(reply[12:], 0)
+		if end < 0 || len(reply) < 12+end+1+6 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		rest := reply[12+end+1:]
+		kind, length := be.Uint16(rest), int(be.Uint16(rest[4:]))
+		if len(rest) < 6+length+4 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		address, seconds := rest[6:6+length], be.Uint32(rest[6+length:])
+		if failed == 0 && flags&dnssdFlagAdd != 0 && (kind == dnssdTypeA && length == 4 || kind == dnssdTypeAAAA && length == 16) {
+			found = append(found, resolvedAddress{ip: net.IP(address), ttl: seconds})
+		}
+		if flags&dnssdFlagMoreComing == 0 {
+			return found, nil
+		}
+	}
 }

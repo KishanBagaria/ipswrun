@@ -13,8 +13,8 @@ import (
 // /var/run/mDNSResponder speak Apple's dnssd_ipc protocol (mDNSShared/dnssd_ipc.h, measured on
 // macOS 27.2.1), answering connection_request (1), query_request (8, used by libsystem_info's
 // getaddrinfo), addrinfo_request (15), release_request (18), and cancel_request (63) via the
-// host's resolver (net.DefaultResolver.LookupIP). Without --network, /var/run/mDNSResponder does
-// not exist and libinfo resolves only /etc/hosts.
+// host's resolver (hostLookup), whose addresses and how long each holds are passed on. Without
+// --network, /var/run/mDNSResponder does not exist and libinfo resolves only /etc/hosts.
 
 const (
 	dnssdVersion = 1
@@ -193,6 +193,14 @@ type dnsRecord struct {
 	rrtype uint16
 	rdata  []byte
 	err    int32
+	ttl    uint32 // how long the host's resolver said the answer holds, in seconds
+}
+
+// resolvedAddress is one address the host's resolver found for a name, and for how many seconds
+// it said that holds.
+type resolvedAddress struct {
+	ip  net.IP
+	ttl uint32
 }
 
 func (p *Process) dnsSendReplies(client *socket, replyOp, iface uint32, host string, ctxBytes [8]byte, regIndex uint32, recs []dnsRecord) {
@@ -215,11 +223,7 @@ func (p *Process) dnsSendReplies(client *socket, replyOp, iface uint32, host str
 		body = binary.BigEndian.AppendUint16(body, dnssdClassIN)
 		body = binary.BigEndian.AppendUint16(body, uint16(len(r.rdata)))
 		body = append(body, r.rdata...)
-		ttl := uint32(60)
-		if r.err != dnssdErrNoError {
-			ttl = 0
-		}
-		body = binary.BigEndian.AppendUint32(body, ttl)
+		body = binary.BigEndian.AppendUint32(body, r.ttl)
 
 		var hdr [dnssdHdrSize]byte
 		binary.BigEndian.PutUint32(hdr[0:4], dnssdVersion)
@@ -243,14 +247,14 @@ func (p *Process) dnsQueryAsync(end, client *socket, replyOp, flags, iface uint3
 	}
 	m := p.m
 	m.dnsActive++
-	network := "ip4"
+	protocols := uint32(dnssdProtoIPv4)
 	if rrtype == dnssdTypeAAAA {
-		network = "ip6"
+		protocols = dnssdProtoIPv6
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		ips, err := net.DefaultResolver.LookupIP(ctx, network, strings.TrimSuffix(host, "."))
+		found, err := hostLookup(ctx, strings.TrimSuffix(host, "."), protocols)
 		m.post(func() {
 			m.dnsActive--
 			if end.dns == nil || end.dns.closed || client.cantReceive {
@@ -258,13 +262,13 @@ func (p *Process) dnsQueryAsync(end, client *socket, replyOp, flags, iface uint3
 			}
 			var recs []dnsRecord
 			if err == nil {
-				for _, ip := range ips {
+				for _, a := range found {
 					if rrtype == dnssdTypeA {
-						if ip4 := ip.To4(); ip4 != nil {
-							recs = append(recs, dnsRecord{rrtype: dnssdTypeA, rdata: ip4})
+						if ip4 := a.ip.To4(); ip4 != nil {
+							recs = append(recs, dnsRecord{rrtype: dnssdTypeA, rdata: ip4, ttl: a.ttl})
 						}
-					} else if ip6 := ip.To16(); ip6 != nil && ip.To4() == nil {
-						recs = append(recs, dnsRecord{rrtype: dnssdTypeAAAA, rdata: ip6})
+					} else if ip6 := a.ip.To16(); ip6 != nil && a.ip.To4() == nil {
+						recs = append(recs, dnsRecord{rrtype: dnssdTypeAAAA, rdata: ip6, ttl: a.ttl})
 					}
 				}
 			}
@@ -282,7 +286,7 @@ func (p *Process) dnsAddrInfoAsync(end, client *socket, flags, iface, proto uint
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", strings.TrimSuffix(host, "."))
+		found, err := hostLookup(ctx, strings.TrimSuffix(host, "."), dnssdProtoIPv4|dnssdProtoIPv6)
 		m.post(func() {
 			m.dnsActive--
 			if end.dns == nil || end.dns.closed || client.cantReceive {
@@ -290,25 +294,19 @@ func (p *Process) dnsAddrInfoAsync(end, client *socket, flags, iface, proto uint
 			}
 			wantV4 := proto == 0 || proto&dnssdProtoIPv4 != 0
 			wantV6 := proto == 0 || proto&dnssdProtoIPv6 != 0
-			var v4s, v6s []net.IP
+			var v4s, v6s []dnsRecord
 			if err == nil {
-				for _, ip := range ips {
-					if ip4 := ip.To4(); ip4 != nil {
+				for _, a := range found {
+					if ip4 := a.ip.To4(); ip4 != nil {
 						if wantV4 {
-							v4s = append(v4s, ip4)
+							v4s = append(v4s, dnsRecord{rrtype: dnssdTypeA, rdata: ip4, ttl: a.ttl})
 						}
-					} else if ip6 := ip.To16(); ip6 != nil && wantV6 {
-						v6s = append(v6s, ip6)
+					} else if ip6 := a.ip.To16(); ip6 != nil && wantV6 {
+						v6s = append(v6s, dnsRecord{rrtype: dnssdTypeAAAA, rdata: ip6, ttl: a.ttl})
 					}
 				}
 			}
-			var recs []dnsRecord
-			for _, ip := range v4s {
-				recs = append(recs, dnsRecord{rrtype: dnssdTypeA, rdata: ip})
-			}
-			for _, ip := range v6s {
-				recs = append(recs, dnsRecord{rrtype: dnssdTypeAAAA, rdata: ip})
-			}
+			recs := append(v4s, v6s...)
 			if flags&dnssdFlagReturnIntermediates != 0 {
 				if wantV4 && len(v4s) == 0 {
 					recs = append(recs, dnsRecord{rrtype: dnssdTypeA, err: dnssdErrNoSuchRecord})
@@ -426,7 +424,7 @@ func (p *Process) dnssdXPCGetAddrInfo(replyPort *port, qid uint64, host string, 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		trimmed := strings.TrimSuffix(host, ".")
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", trimmed)
+		found, err := hostLookup(ctx, trimmed, dnssdProtoIPv4|dnssdProtoIPv6)
 		m.post(func() {
 			m.dnsActive--
 			if replyPort.dead {
@@ -440,12 +438,12 @@ func (p *Process) dnssdXPCGetAddrInfo(replyPort *port, qid uint64, host string, 
 			wantV6 := protocols == 0 || protocols&dnssdProtoIPv6 != 0
 			var v4s, v6s []net.IP
 			if err == nil {
-				for _, ip := range ips {
-					if ip4 := ip.To4(); ip4 != nil {
+				for _, a := range found {
+					if ip4 := a.ip.To4(); ip4 != nil {
 						if wantV4 {
 							v4s = append(v4s, ip4)
 						}
-					} else if ip6 := ip.To16(); ip6 != nil && wantV6 {
+					} else if ip6 := a.ip.To16(); ip6 != nil && wantV6 {
 						v6s = append(v6s, ip6)
 					}
 				}
