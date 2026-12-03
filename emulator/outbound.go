@@ -42,6 +42,7 @@ type outbound struct {
 	// guest's socket, for which the reading waits; ended that the host has said no more comes;
 	// shut that the host was told the guest sends no more; gone that the host's socket is closed.
 	connecting, writing, held, ended, shut, gone bool
+	said                                         [2][]byte     // what the host said of its socket (TCP_INFO, TCP_CONNECTION_INFO) as it was closed
 	taken                                        chan struct{} // told when what was held is taken
 	done                                         chan struct{} // closed with the host's socket
 }
@@ -502,6 +503,11 @@ func (o *outbound) left() {
 func (o *outbound) close() {
 	if o.gone {
 		return
+	}
+	if o.remote != nil { // what TCP said of a connection that was, which a Mac goes on saying of a socket whose connection is over
+		o.raw.Control(func(fd uintptr) {
+			o.said = [2][]byte{hostTCPInfo(int(fd), 0x200, 424), hostTCPInfo(int(fd), 0x106, 112)}
+		})
 	}
 	o.gone, o.connecting = true, false
 	close(o.done)

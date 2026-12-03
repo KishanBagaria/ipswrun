@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -209,6 +210,13 @@ func TestOutboundReset(t *testing.T) {
 	}
 	if r := o.p.tcpSend(o.f, []byte("x"), 0, false); r != -ePIPE {
 		t.Errorf("a send after the reset is %d", r)
+	}
+	if runtime.GOOS == "darwin" { // a Mac goes on saying what TCP has of it, in the state of one closed
+		for _, option := range []uint64{0x200, 0x106} {
+			if said, has := tcpInfo(s.tcp, option); !has || said[0] != 0 {
+				t.Errorf("of a reset connection TCP says (option %#x) %v, %x", option, has, said)
+			}
+		}
 	}
 }
 
