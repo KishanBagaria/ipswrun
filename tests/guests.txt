@@ -19,8 +19,8 @@ adi	examples	macos	--daemon com.apple.adid=system:/System/Library/PrivateFramewo
 # client is run beside the server whose services it uses.
 client	examples	macos,ios	--agent com.example.ipswrun.echo,com.example.ipswrun.reverse=$bin/server
 crypto	examples	macos,ios
-foundation	examples	macos,ios,tvos,visionos
-guest	examples	macos,ios,tvos,visionos
+foundation	examples	macos,ios,tvos,visionos,watchos
+guest	examples	macos,ios,tvos,visionos,watchos
 # objcinfo describes the frameworks it is given: one that only exists as a private framework.
 objcinfo	examples	macos,ios	-- /System/Library/PrivateFrameworks/IMCore.framework/IMCore
 # prefs is run beside the release's own cfprefsd, started when it is first looked up as its launchd plists say. Two variables of ipswrun's keep CoreFoundation from asking for cfprefsd, and go.

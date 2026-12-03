@@ -1,0 +1,7 @@
+{
+  "build": "23R352",
+  "cache_uuid": "917C5027-98B6-3E46-B8D8-1CFBBA6DB317",
+  "exit_code": 0,
+  "output": "watchOS 26.0 (23R352)\nloaded /System/Library/PrivateFrameworks/SoftLinking.framework/SoftLinking\nsqlite 3.51.0: 1 row(s) in /var/mobile/guest.sqlite\n",
+  "version": "26.0"
+}

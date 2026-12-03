@@ -11,7 +11,8 @@
 #                        against its releases, recorded in <where>/expected/<platform> (default: macOS)
 #   --backend=NAME       CPU backend: auto, hypervisor, kvm, or unicorn (default: auto)
 #   --jobs=N             runs at once, of any guest and release (default: one per processor)
-#   --stream-compressed  also run macOS 13 and 14, or iOS 16 and 17, which download a 1.1–4.5 GB member each
+#   --stream-compressed  also run macOS 13 and 14, iOS 16 and 17, or watchOS, which download a 1.1–4.5 GB
+#                        member each
 #   --update             write the results to <where>/expected instead of diffing against it
 #   version prefix       only the builds whose version starts with one of these (e.g. 15. 27.2)
 #
@@ -66,9 +67,10 @@ backend_flags=()
 [ -z "$backend" ] || backend_flags=(--backend "$backend")
 
 # compressed says whether a version keeps its shared cache in a deflated member, which only
-# --stream-compressed reads: macOS 13 and 14, iOS 16 and 17.
+# --stream-compressed reads: macOS 13 and 14, iOS 16 and 17, and every watchOS, which comes as an
+# update's payload (4.4 GB for 26.0, and 14 GB more once it is unpacked).
 compressed() {
-	case $platform:$1 in macos:13.* | macos:14.* | ios:16.* | ios:17.*) return 0 ;; esac
+	case $platform:$1 in macos:13.* | macos:14.* | ios:16.* | ios:17.* | watchos:*) return 0 ;; esac
 	return 1
 }
 
