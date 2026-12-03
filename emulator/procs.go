@@ -20,12 +20,12 @@ import (
 
 const (
 	kinfoProcSize = 648
-	procAll     = 0 // KERN_PROC_ALL
-	procPID     = 1 // KERN_PROC_PID
-	procGroup   = 2 // KERN_PROC_PGRP
-	procTTY     = 4 // KERN_PROC_TTY
-	procUID     = 5 // KERN_PROC_UID
-	procRealUID = 6 // KERN_PROC_RUID
+	procAll       = 0 // KERN_PROC_ALL
+	procPID       = 1 // KERN_PROC_PID
+	procGroup     = 2 // KERN_PROC_PGRP
+	procTTY       = 4 // KERN_PROC_TTY
+	procUID       = 5 // KERN_PROC_UID
+	procRealUID   = 6 // KERN_PROC_RUID
 
 	procRunning = 2      // SRUN
 	procZombie  = 5      // SZOMB

@@ -12,7 +12,9 @@ type auditSessionObject struct {
 	at **port
 }
 
-func (auditSessionObject) request(*Process, uint32, []byte) (migReply, bool) { return migReply{}, false }
+func (auditSessionObject) request(*Process, uint32, []byte) (migReply, bool) {
+	return migReply{}, false
+}
 func (a auditSessionObject) released() {
 	if a.at != nil {
 		*a.at = nil

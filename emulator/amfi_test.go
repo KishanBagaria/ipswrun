@@ -45,11 +45,11 @@ func derBool(v bool) []byte {
 	return derTLV(0x01, []byte{0})
 }
 
-func derStr(s string) []byte          { return derTLV(0x0c, []byte(s)) }
-func derSeq(elems ...[]byte) []byte   { return derTLV(0x30, bytes.Join(elems, nil)) }
+func derStr(s string) []byte            { return derTLV(0x0c, []byte(s)) }
+func derSeq(elems ...[]byte) []byte     { return derTLV(0x30, bytes.Join(elems, nil)) }
 func derPair(k string, v []byte) []byte { return derSeq(derStr(k), v) }
-func derMap(pairs ...[]byte) []byte   { return derTLV(0xb0, bytes.Join(pairs, nil)) }
-func derCE(dict []byte) []byte        { return derTLV(0x70, append(derInt(1), dict...)) }
+func derMap(pairs ...[]byte) []byte     { return derTLV(0xb0, bytes.Join(pairs, nil)) }
+func derCE(dict []byte) []byte          { return derTLV(0x70, append(derInt(1), dict...)) }
 
 func derLWCR(ccat int64, reqs []byte) []byte {
 	return derCE(derMap(

@@ -163,8 +163,8 @@ var vm struct {
 	loaded         *vmEngine
 	deadlineMicros uint64
 	kernelRoot     uint64
-	data       []byte // 4 KiB EL1 SIMD staging page
-	hostPage   uint64
+	data           []byte // 4 KiB EL1 SIMD staging page
+	hostPage       uint64
 
 	exits, traps, switches, flushes uint64
 }

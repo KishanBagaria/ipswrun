@@ -51,7 +51,7 @@ type Machine struct {
 	// (see kernelprofiles.go), or why they could not be.
 	profiles            []string
 	profilesErr         error
-	sandboxSetClassCall uint32                     // Sandbox __mac_syscall number for _syscall_rootless_set_storage_class (260 on macOS 11-12, 261 on macOS 13+), cached from kernelcache
+	sandboxSetClassCall uint32 // Sandbox __mac_syscall number for _syscall_rootless_set_storage_class (260 on macOS 11-12, 261 on macOS 13+), cached from kernelcache
 	sandboxSetClassDone bool
 	sandboxUsers        *sandboxUserTable          // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos               map[hostFile]bool          // the named pipes guests have made under the home and mounts (see sysMkfifo)

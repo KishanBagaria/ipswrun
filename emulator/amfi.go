@@ -17,11 +17,12 @@ import (
 // result into the caller's error buffer (measured on macOS 27.2.1 against LightweightCodeRequirements).
 //
 // Struct layout (64 bytes, arm64):
-//   [0:32]  audit_token_t (8 x uint32: auid, euid, egid, ruid, rgid, pid, asid, pidversion)
-//   [32:40] const void *constraint
-//   [40:44] uint32_t constraint_len
-//   [48:56] void *err_buf
-//   [56:60] uint32_t err_len
+//
+//	[0:32]  audit_token_t (8 x uint32: auid, euid, egid, ruid, rgid, pid, asid, pidversion)
+//	[32:40] const void *constraint
+//	[40:44] uint32_t constraint_len
+//	[48:56] void *err_buf
+//	[56:60] uint32_t err_len
 const (
 	amfiErrBufMin = 0x404 // uint32 code + char[1024] message
 

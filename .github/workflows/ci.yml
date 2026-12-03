@@ -29,6 +29,8 @@ jobs:
       - name: Check architecture
         if: runner.os == 'macOS'
         run: test "$(uname -m)" = arm64
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go build -o ipswrun ./cmd/ipswrun
       - name: Sign binary for Hypervisor.framework

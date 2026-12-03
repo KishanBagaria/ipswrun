@@ -409,8 +409,8 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 	const bigSize = 40 << 20 // two files = 80 MB > old 64 MB cap
 	reads := map[string]int{}
 	template := map[string]TemplateEntry{
-		".":              {Dir: true, Names: []string{"Resources"}},
-		"Resources":      {Dir: true, Names: []string{"big1.icns", "big2.icns", "small.plist", "alias.plist"}},
+		".":         {Dir: true, Names: []string{"Resources"}},
+		"Resources": {Dir: true, Names: []string{"big1.icns", "big2.icns", "small.plist", "alias.plist"}},
 		"Resources/big1.icns": {
 			Size:  bigSize,
 			Inode: &Inode{Mode: 0o644},

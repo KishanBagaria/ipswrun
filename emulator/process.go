@@ -339,8 +339,8 @@ type Process struct {
 	uid     uint32 // the user it runs as, and its group
 	gid     uint32
 	groups  []uint32 // the others it is in besides gid (see Process.inGroup)
-	name    string // of its executable, which is what the process is called
-	label   string // what it is called in traces and diagnostics: its name, with its pid if another has the name
+	name    string   // of its executable, which is what the process is called
+	label   string   // what it is called in traces and diagnostics: its name, with its pid if another has the name
 	uc      engine
 	cache   *dyldcache.Cache
 	dyld    []byte
@@ -393,15 +393,15 @@ type Process struct {
 	// been told by wait4, and that SIGCONT was sent it and its parent not told.
 	stopped, stopTold, continued bool
 	stopSignal                   uint64
-	pastEnd                      bool            // the fault being taken is of a page past the end of a mapped file
-	controlt                     bool            // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
-	detached                     bool            // it had launchd move it to the background's session (see routineSession)
-	demanded                     bool            // launchd started it when a service of its was first looked up (see onDemand)
-	plist                        *Job            // what its launchd plist says of it, of a job started from one
-	events map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
-	bootstrapNames               map[string]bool // the names it gave ports of its own with launchd (bootstrap_register)
-	systemSession                bool            // launchd started it in the System session rather than a user's (see routineUserSessions)
-	systemAudit                  bool            // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)
+	pastEnd                      bool                                 // the fault being taken is of a page past the end of a mapped file
+	controlt                     bool                                 // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
+	detached                     bool                                 // it had launchd move it to the background's session (see routineSession)
+	demanded                     bool                                 // launchd started it when a service of its was first looked up (see onDemand)
+	plist                        *Job                                 // what its launchd plist says of it, of a job started from one
+	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
+	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)
+	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
+	systemAudit                  bool                                 // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)
 	exitCode                     int
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte
 	endSignal                    int             // the signal that ended it, if one did (see signals.go)
@@ -415,35 +415,35 @@ type Process struct {
 	resume                       bool
 
 	// Threads: see threads.go.
-	threads     []*thread
-	current     *thread
-	nextThread  int
-	yield       bool             // the running thread offered its turn
-	blocked     int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
-	refusals    map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
-	walks       map[string]walk  // and the paths with steps up it has walked, by how they were given
-	starts      []string         // the directories names of the call being answered were given from (see blockedAt)
-	searching   int              // how deep in finding whether directories may be searched (see searchable)
-	waits       uint64
-	semaphores  map[uint32]int
-	handoffs    map[uint64]int // mutexes unlocked for a waiter that had not arrived
-	kqueues     map[uint64]*kqueue
-	rwlocks     map[uint64]*rwlock
-	names       map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
-	named       map[*port]uint32  // the name it has for a port it can receive from or send to
-	eventData   uint64            // where a kevent says a message it did not deliver is
-	ignored     map[int]int       // kevent filters nothing emulates, and how many changes each was sent
-	sigactions  [numSignals]sigAction
-	rlimits     map[uint64][2]uint64 // what setrlimit changed, by resource: {soft, hard}
-	cmask       uint32               // umask, once changed (cmaskSet)
-	cmaskSet    bool
-	nice        int64                // setpriority's, of the process
-	darwinBG    bool                 // setpriority(PRIO_DARWIN_PROCESS, 0/self, PRIO_DARWIN_BG) (TASK_POLICY_INTERNAL)
-	darwinBGExt bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
-	iopolicies  map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
-	threadStart uint64               // libpthread's entry points, and what it said of a pthread
-	wqThread    uint64
-	pthreadSize uint64
+	threads         []*thread
+	current         *thread
+	nextThread      int
+	yield           bool             // the running thread offered its turn
+	blocked         int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
+	refusals        map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
+	walks           map[string]walk  // and the paths with steps up it has walked, by how they were given
+	starts          []string         // the directories names of the call being answered were given from (see blockedAt)
+	searching       int              // how deep in finding whether directories may be searched (see searchable)
+	waits           uint64
+	semaphores      map[uint32]int
+	handoffs        map[uint64]int // mutexes unlocked for a waiter that had not arrived
+	kqueues         map[uint64]*kqueue
+	rwlocks         map[uint64]*rwlock
+	names           map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
+	named           map[*port]uint32  // the name it has for a port it can receive from or send to
+	eventData       uint64            // where a kevent says a message it did not deliver is
+	ignored         map[int]int       // kevent filters nothing emulates, and how many changes each was sent
+	sigactions      [numSignals]sigAction
+	rlimits         map[uint64][2]uint64 // what setrlimit changed, by resource: {soft, hard}
+	cmask           uint32               // umask, once changed (cmaskSet)
+	cmaskSet        bool
+	nice            int64                // setpriority's, of the process
+	darwinBG        bool                 // setpriority(PRIO_DARWIN_PROCESS, 0/self, PRIO_DARWIN_BG) (TASK_POLICY_INTERNAL)
+	darwinBGExt     bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
+	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
+	threadStart     uint64               // libpthread's entry points, and what it said of a pthread
+	wqThread        uint64
+	pthreadSize     uint64
 	tsdOffset       uint64
 	portOffset      uint64
 	dispatchQOffset uint64
@@ -467,13 +467,13 @@ type Process struct {
 	parent    *Process
 	vforkDone func()    // wakes parent thread suspended in vfork once child exits or execs
 	pgroup    uint32    // the group it is in, if not one of its own
-	session uint32    // the session it is in, if not one of its own
-	execed  bool      // it was started as, or has become, another program than its parent
-	began   time.Time // when it was made, by the machine's clock
+	session   uint32    // the session it is in, if not one of its own
+	execed    bool      // it was started as, or has become, another program than its parent
+	began     time.Time // when it was made, by the machine's clock
 	// The port its own task may be read by (task_read_for_pid of itself), while it has a right
 	// to it.
-	taskRead  *port
-	auditPort *port // the audit session port returned by audit_session_self (see syscalls_extra.go)
+	taskRead   *port
+	auditPort  *port         // the audit session port returned by audit_session_self (see syscalls_extra.go)
 	mustBe     *sameProcess  // of a proc_info that asks of a process by more than its pid (see procctl.go)
 	policy     taskPolicy    // what it asked of how it is run (see taskpolicy.go)
 	target     *thread       // of a request to a thread's port: the thread

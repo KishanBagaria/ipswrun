@@ -43,7 +43,7 @@ const (
 	waitKevent
 	waitResolver
 	waitRange
-	waitNamed    // for a semaphore that has a name (see semaphores.go)
+	waitNamed     // for a semaphore that has a name (see semaphores.go)
 	waitSysV      // in semop, for a System V semaphore (see sysvsem.go)
 	waitFsevents  // in read, for a change to a file (see fsevents.go)
 	waitException // suspended waiting for a Mach exception handler reply (see signals.go)
@@ -73,7 +73,7 @@ type thread struct {
 	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
 	exc          *pendingException // in-flight Mach exception awaiting reply
 	excFallback  *pendingSignal    // POSIX fault signal to deliver when switched back in after unhandled Mach exception
-	self         *port  // what that names: the thread, as the kernel answers for it
+	self         *port             // what that names: the thread, as the kernel answers for it
 	ctx          uintptr
 	pc           uint64
 	tsd          uint64
@@ -85,8 +85,8 @@ type thread struct {
 	key       uint64    // the address or port waited on
 	ulockAddr uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
 	order     uint64    // waiters on one key are woken in the order they came
-	deadline time.Time // zero: none
-	late     result    // what the wait returns once the deadline passes
+	deadline  time.Time // zero: none
+	late      result    // what the wait returns once the deadline passes
 	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
 	// send or receive of a socket), makes that answer then.
 	expired func() result

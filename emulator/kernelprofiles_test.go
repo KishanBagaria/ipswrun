@@ -114,11 +114,11 @@ func TestKernelProfiles(t *testing.T) {
 // kext entry with the given symbol names in its LC_SYMTAB.
 func syntheticSandboxFileset(syms []string) []byte {
 	const (
-		kcBase     = uint64(0xfffffe0007004000)
-		kextOff    = 0x1000
-		lcSymtab   = 0x2
-		cpuARM64   = 0x0100000c
-		machKext   = 0xb
+		kcBase   = uint64(0xfffffe0007004000)
+		kextOff  = 0x1000
+		lcSymtab = 0x2
+		cpuARM64 = 0x0100000c
+		machKext = 0xb
 	)
 	// Build sub-Mach-O at kextOff with header (32B) + LC_SYMTAB (24B) + nlist_64[] + string table.
 	strtab := []byte{0}

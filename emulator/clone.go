@@ -297,5 +297,7 @@ func sysFclonefileat(p *Process, a []uint64) int64 {
 	if flags&cloneNoFollowAny != 0 && p.linkOnTheWay(a[1], a[2]) {
 		return -eLOOP
 	}
-	return p.atPath(a[1], a[2], func(to string) int64 { return p.clone(f.path, to, flags&^(cloneNoFollow|cloneNoFollowAny|cloneBeneath), a) })
+	return p.atPath(a[1], a[2], func(to string) int64 {
+		return p.clone(f.path, to, flags&^(cloneNoFollow|cloneNoFollowAny|cloneBeneath), a)
+	})
 }

@@ -192,13 +192,13 @@ func TestCPUFamilyByDevice(t *testing.T) {
 		}
 		if tc.pL2 != nil {
 			for k, want := range map[string]any{
-				"hw.l1icachesize":             uint64(128 << 10),
-				"hw.l1dcachesize":             uint64(64 << 10),
-				"hw.l2cachesize":              uint64(4 << 20),
-				"hw.perflevel0.name":          "Performance",
-				"hw.perflevel0.l1icachesize":  uint64(192 << 10),
-				"hw.perflevel0.l1dcachesize":  uint64(128 << 10),
-				"hw.perflevel0.cpusperl2":     uint64(1),
+				"hw.l1icachesize":               uint64(128 << 10),
+				"hw.l1dcachesize":               uint64(64 << 10),
+				"hw.l2cachesize":                uint64(4 << 20),
+				"hw.perflevel0.name":            "Performance",
+				"hw.perflevel0.l1icachesize":    uint64(192 << 10),
+				"hw.perflevel0.l1dcachesize":    uint64(128 << 10),
+				"hw.perflevel0.cpusperl2":       uint64(1),
 				"hw.perflevel0.physicalcpu_max": uint64(1),
 			} {
 				if got, _ := p.sysctlValue(k); got != want {

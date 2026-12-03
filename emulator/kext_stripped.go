@@ -185,9 +185,12 @@ func (s *strippedIdx) vtableSlots(vt, startSlot, maxSlot uint64, visit func(slot
 }
 
 // followStub resolves a 3- or 4-instruction __auth_stubs trampoline:
-//   ADRP X17, page; ADD X17, X17, #off; LDR X16, [X17]; BRAA X16, X17
+//
+//	ADRP X17, page; ADD X17, X17, #off; LDR X16, [X17]; BRAA X16, X17
+//
 // or:
-//   ADRP X16, page; LDR X16, [X16, #off]; BR/BRAA X16
+//
+//	ADRP X16, page; LDR X16, [X16, #off]; BR/BRAA X16
 func (s *strippedIdx) followStub(addr uint64) uint64 {
 	k := s.k
 	if _, ok := k.mapped[addr/pageSize]; !ok || k.mapped[(addr+4)/pageSize] == 0 {
@@ -2482,7 +2485,9 @@ func (s *strippedIdx) resolveMetaFactories() {
 
 // resolveMDMethodsFromCaller inspects the IOSurface call sequence right after
 // `bl IOBufferMemoryDescriptor::withOptions`:
-//   setOwnership(kernel_task, 4, 4) -> md->prepare(0) -> map = md->map(1) -> map->getVirtualAddress()
+//
+//	setOwnership(kernel_task, 4, 4) -> md->prepare(0) -> map = md->map(1) -> map->getVirtualAddress()
+//
 // and extracts every vtable slot dynamically from __ZTV24IOBufferMemoryDescriptor /
 // __ZTV25IOGeneralMemoryDescriptor / __ZTV11IOMemoryMap.
 func (s *strippedIdx) resolveMDMethodsFromCaller(callPC uint64) {
