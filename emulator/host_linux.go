@@ -97,7 +97,7 @@ func hostSocketErrno(errno syscall.Errno) (int64, bool) {
 // whether the other is still there.
 const (
 	hostKeepIdle = unix.TCP_KEEPIDLE
-	hostFIONREAD = unix.FIONREAD
+	hostFIONREAD = unix.TIOCINQ // FIONREAD by the name this host's headers give it
 )
 
 // hostConnectTime tells a socket of the host's for how many seconds at most a connection may be

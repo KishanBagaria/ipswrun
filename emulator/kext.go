@@ -1584,3 +1584,7 @@ type vtSlot struct {
 	table string
 	slot  uint64
 }
+
+// arm64BRK is the instruction that stops with a number (brk #imm), which the kext host and the
+// engines that run a guest on the processor itself put where they are to be asked.
+func arm64BRK(imm uint16) uint32 { return 0xD4200000 | uint32(imm)<<5 }

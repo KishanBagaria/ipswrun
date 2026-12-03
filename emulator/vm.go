@@ -59,8 +59,6 @@ const (
 	slotsHost                                          = 1 << slotTPIDRRO // only changed by host
 )
 
-func arm64BRK(imm uint16) uint32 { return 0xD4200000 | uint32(imm)<<5 }
-
 // vmReg identifies a core register on vmBackend.
 type vmReg uint32
 
