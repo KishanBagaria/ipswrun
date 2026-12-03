@@ -442,6 +442,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_PE_i_can_has_debugger"}, kpiReturnZero)
 	k.patchAny([]string{"_sysctl_register_oid", "_sysctl_unregister_oid"}, kpiLockNoop)
 	k.patchAny([]string{"_sysctlbyname"}, kpiSysctlByName)
+	k.patchSymbol("_IOSurface_warning_log", kpiLogNoop)
 	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
@@ -463,9 +464,14 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_semaphore_signal_all"}, kpiSemaphoreSignalAll)
 	k.patchAny([]string{"_semaphore_wait"}, kpiSemaphoreWait)
 	k.patchAny([]string{"_semaphore_timedwait"}, kpiSemaphoreTimedWait)
-	if ktsPrio := k.firstBranchTarget(k.symByName["_kernel_thread_start"], 16); ktsPrio != 0 {
-		k.patchAddr(ktsPrio, "_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
+	// kernel_thread_start is three instructions that go on to the one that takes four, which
+	// is answered too: a caller may have been built to call it.
+	if kts := k.symByName["_kernel_thread_start"]; kts != 0 {
+		if ktsPrio := k.firstBranchTarget(kts, 3); ktsPrio != 0 {
+			k.patchAddr(ktsPrio, "_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
+		}
 	}
+	k.patchSymbol("_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
 	k.patchSymbol("_kernel_thread_start", kpiKernelThreadStart)
 	k.patchSymbol("_kernel_thread_start_priority", kpiKernelThreadStartPriority)
 	k.patchAny([]string{"_thread_deallocate", "_thread_reference"}, kpiLockNoop)

@@ -38,6 +38,7 @@ type strippedIdx struct {
 	iCallers  map[uint64][]uint64 // target EL0 -> caller PCs in iosurf
 
 	classes  map[string]*strippedClass // className -> decoded OSMetaClass + vtable info
+	objectVT uint64                    // OSObject's own vtable, where it was told (see resolveModInitClasses)
 	freeSlot uint64                    // dynamically discovered OSObject::free() vtable slot
 }
 
@@ -91,6 +92,8 @@ func (k *kextHost) resolveStrippedSymbols(kc []byte, top, kern, iosurf *macho.Fi
 
 	// Stage 4: IOSurfaceRoot, IOSurfaceRootUserClient, IOKit & MemoryDescriptor KPIs.
 	idx.resolveIOSurfaceAndIOKit()
+
+	idx.tellThreadCallAllocators()
 
 	if k.auditHits != nil {
 		names := make([]string, 0, len(k.symByName))
@@ -395,6 +398,95 @@ func (s *strippedIdx) scanFuncBLs(fn uint64, maxInsns int) []struct{ pc, dst uin
 
 // ---- Stage 1: OSMetaClass + Vtables from __mod_init_func ----
 
+// workLoopFactory is IOWorkLoop::workLoop(), by two signs: IOSurfaceRoot::start calls it, and it
+// makes an IOWorkLoop, storing that class's vtable in what it allocates, itself or in the one
+// function it goes on to (workLoopWithOptions). If one function of the kernel's is not singled
+// out so, none is named.
+func (s *strippedIdx) workLoopFactory(start uint64) {
+	k := s.k
+	cls := s.classes["IOWorkLoop"]
+	if start == 0 || cls == nil || cls.classVT == 0 {
+		return
+	}
+	var stores func(fn uint64, deeper int) bool
+	stores = func(fn uint64, deeper int) bool {
+		var pages [32]uint64
+		for pc := fn; pc < fn+400; pc += 4 {
+			if _, ok := k.mapped[pc/pageSize]; !ok {
+				return false
+			}
+			w := k.u32(pc)
+			rd := w & 0x1F
+			switch {
+			case w == 0xD65F03C0 || w == 0xD65F0FFF || w == 0xD65F0BFF: // ret, retab, retaa
+				return false
+			case w&0x9F000000 == 0x90000000: // adrp
+				imm := int64((uint64((w>>5)&0x7FFFF)<<2)|uint64((w>>29)&3)) << 43 >> 43
+				pages[rd] = (pc &^ 0xFFF) + uint64(imm<<12)
+			case w&0xFF800000 == 0x91000000: // add Xd, Xn, #imm, which may be shifted by 12
+				if from := pages[(w>>5)&0x1F]; from != 0 {
+					pages[rd] = from + uint64((w>>10)&0xFFF)<<(12*((w>>22)&1))
+					if pages[rd] == cls.classVT+16 {
+						return true
+					}
+				}
+			case w>>26 == 0x05 || w>>26 == 0x25: // b, bl
+				dst := s.followStub(uint64(int64(pc) + int64(int32(w&0x03ffffff)<<6>>6)*4))
+				if dst >= fn && dst < fn+400 {
+					continue // a branch within the function
+				}
+				if deeper > 0 && dst >= s.kTextStart && dst < s.kTextEnd && dst != cls.allocFn && stores(dst, deeper-1) {
+					return true
+				}
+				if w>>26 == 0x05 {
+					return false
+				}
+			}
+		}
+		return false
+	}
+	var found []uint64
+	for _, b := range s.scanFuncBLs(start, 500) {
+		if b.dst >= s.kTextStart && b.dst < s.kTextEnd && !slices.Contains(found, b.dst) && stores(b.dst, 1) {
+			found = append(found, b.dst)
+		}
+	}
+	if len(found) == 1 {
+		k.registerSymbol("__ZN10IOWorkLoop8workLoopEv", found[0])
+	}
+}
+
+// tellThreadCallAllocators says which of the two allocators of a thread call IOSurfaceRoot::start
+// calls is which: thread_call_allocate_with_priority(func, param0, pri) keeps what it is given in
+// x2 before it calls anything, itself or in thread_call_allocate_with_options, which it may be
+// two instructions before going on to (osfmk/kern/thread_call.c), and thread_call_allocate(func,
+// param0) is given nothing there. The order they are called in says nothing. Measured against
+// the symbols of macOS 15.0 to 27.2.1 (IPSWRUN_KEXT_SHAPES).
+func (s *strippedIdx) tellThreadCallAllocators() {
+	k := s.k
+	one, other := k.symByName["_thread_call_allocate"], k.symByName["_thread_call_allocate_with_priority"]
+	if one == 0 || other == 0 {
+		return
+	}
+	keepsThird := func(fn uint64) bool {
+		for n := 0; n < 16; n, fn = n+1, fn+4 {
+			switch w := k.u32(fn); {
+			case w&0xFFFFFFE0 == 0xAA0203E0: // mov xN, x2
+				return true
+			case w&0xFC000000 == 0x14000000 && n < 3: // b: on to the one with options
+				fn = uint64(int64(fn)+int64(int32(w&0x03ffffff)<<6>>6)*4) - 4
+			case w&0xFC000000 == 0x14000000, w&0xFC000000 == 0x94000000, w == 0xD65F03C0:
+				return false
+			}
+		}
+		return false
+	}
+	if keepsThird(one) && !keepsThird(other) {
+		k.registerSymbol("_thread_call_allocate", other)
+		k.registerSymbol("_thread_call_allocate_with_priority", one)
+	}
+}
+
 func (s *strippedIdx) resolveModInitClasses() {
 	k := s.k
 	isIdent := func(str string) bool {
@@ -543,7 +635,12 @@ func (s *strippedIdx) resolveModInitClasses() {
 	// Find MetaClass::alloc() slot by comparing OSDictionary::MetaClass vs OSArray::MetaClass
 	// vtables for the slot whose function calls an allocator (zalloc_ext or OSObject_typed_operator_new)
 	// and stores a __DATA_CONST.__const vtable pointer into [x0].
+	// The class's vtable is the last one its allocator stores in the object: where the
+	// constructor of the class above it was built in, that one's vtable is stored first
+	// (firstVT keeps it), and the class's own after.
+	var firstVT uint64
 	extractClassVT := func(allocFn uint64) (classVT, allocCall uint64, isZallocExt bool) {
+		firstVT = 0
 		if allocFn < kextImageBase {
 			return 0, 0, false
 		}
@@ -610,8 +707,11 @@ func (s *strippedIdx) resolveModInitClasses() {
 				rn := (w >> 5) & 0x1F
 				addr := regs[rn] + uint64((w>>10)&0xFFF)
 				regs[rd] = addr
-				if vt == 0 && isVtable(addr) {
+				if isVtable(addr) {
 					vt = addr - 16
+					if firstVT == 0 {
+						firstVT = vt
+					}
 				}
 			case w&0xFFC07C1F == 0xA9400400 || w&0xFFE0001F == 0x52900002: // LDP X0, X1, [Xn] or MOV W2, #0x8xxx (Z_ZERO|Z_WAITOK)
 				if nf == 0 {
@@ -623,7 +723,8 @@ func (s *strippedIdx) resolveModInitClasses() {
 				if nf == 0 {
 					nf = dst
 				} else if vt == 0 {
-					vt = scanCtor(dst)
+					vt = scanCtor(dst) // the constructor of the class above, where it is called and not built in
+					firstVT = vt
 				}
 			case w>>26 == 0x05: // B (tail-call to C++ constructor after operator new)
 				imm := int32(w&0x03ffffff) << 6 >> 6
@@ -698,6 +799,11 @@ func (s *strippedIdx) resolveModInitClasses() {
 		slices.Sort(classNames)
 
 		typedNewCounts := map[uint64]int{}
+		objectVTs := map[uint64]int{} // what classes right under OSObject store before their own
+		var objectMeta uint64
+		if objCls := s.classes["OSObject"]; objCls != nil {
+			objectMeta = objCls.metaAddr
+		}
 		for _, name := range classNames {
 			cls := s.classes[name]
 			if cls.metaVT == 0 {
@@ -706,6 +812,9 @@ func (s *strippedIdx) resolveModInitClasses() {
 			cls.allocFn = k.u64(cls.metaVT + allocSlot*8)
 			vt, newFn, isZ := extractClassVT(cls.allocFn)
 			cls.classVT = vt
+			if objectMeta != 0 && cls.superMeta == objectMeta && firstVT != 0 && firstVT != vt {
+				objectVTs[firstVT]++
+			}
 			if newFn != 0 {
 				if isZ && k.symByName["_zalloc_ext"] == 0 {
 					k.registerSymbol("_zalloc_ext", newFn)
@@ -722,6 +831,27 @@ func (s *strippedIdx) resolveModInitClasses() {
 			if sym, ok := vtableSyms[cls.name]; ok && cls.classVT != 0 {
 				k.registerSymbol(sym, cls.classVT)
 			}
+		}
+		// OSObject is abstract and has no allocator to read its vtable from: it is the one
+		// vtable that classes right under it store before their own, if OSDictionary's, which
+		// is under it too, has four or more of its first methods (those it does not replace).
+		if len(objectVTs) == 1 && dictCls.classVT != 0 {
+			for vt := range objectVTs {
+				shared := 0
+				for slot := uint64(2); slot < 14; slot++ {
+					if fn := k.u64(vt + slot*8); fn != 0 && fn == k.u64(dictCls.classVT+slot*8) {
+						shared++
+					}
+				}
+				if shared >= 4 {
+					s.objectVT = vt
+					k.registerSymbol("__ZTV8OSObject", vt)
+				} else if k.auditHits != nil {
+					fmt.Fprintf(os.Stderr, "stripped resolver: %#x is stored first by classes under OSObject and shares %d methods with OSDictionary's\n", vt, shared)
+				}
+			}
+		} else if k.auditHits != nil {
+			fmt.Fprintf(os.Stderr, "stripped resolver: OSObject's vtable not told: %d candidates, OSObject's meta class at %#x\n", len(objectVTs), objectMeta)
 		}
 		if k.symByName["_OSObject_typed_operator_new"] == 0 && len(typedNewCounts) > 0 {
 			var bestNew uint64
@@ -814,8 +944,11 @@ func (s *strippedIdx) resolveCoreBoot() {
 			s.freeSlot = freeSlot
 			// Resolve base OSObject::free() from OSNumber (which does not override free()) or the
 			// most-inherited non-trivial free() implementation across kernel OSObject subclasses.
-			if numCls := s.classes["OSNumber"]; numCls != nil && numCls.classVT != 0 {
-				if fn := k.u64(numCls.classVT + freeSlot*8); fn >= s.kTextStart && fn < s.kTextEnd && k.u32(fn) != 0xD65F03C0 {
+			// OSObject::free() is in OSObject's own vtable, where that was told from the classes
+			// under it. Where it was not, it is taken to be the free() most of the kernel's
+			// classes have, which is not known to be it.
+			if s.objectVT != 0 {
+				if fn := k.u64(s.objectVT + freeSlot*8); fn >= s.kTextStart && fn < s.kTextEnd {
 					k.registerSymbol("__ZN8OSObject4freeEv", fn)
 				}
 			}
@@ -876,28 +1009,38 @@ func (s *strippedIdx) resolveCoreBoot() {
 				}
 			}
 		}
-		// Deleting destructor D0 (slot 3) of OSDictionary tail-calls zfree_ext (on iOS where
-		// kernel classes use static ZONE_DEFINE), while IOSurfaceRoot's D0 calls OSObject_typed_operator_delete.
-		if d0 := k.u64(dictCls.classVT + 3*8); d0 != 0 {
-			if zf := k.tailBranchTarget(d0, 48); zf >= s.kTextStart && zf < s.kTextEnd {
-				k.patchAddr(zf, "_zfree_ext_stripped", kpiZfreeExt)
+		// A class's deleting destructor (D0, slot 3) ends by going on to what frees the
+		// object. Of IOSurface's classes that is OSObject_typed_operator_delete(type, object,
+		// size), and it is taken to be where two or more of them go and more than go anywhere
+		// else. What else a destructor calls is not it: the destructors of what the object
+		// holds are called there too.
+		ends := map[uint64]int{}
+		for _, cls := range s.classes {
+			if !cls.inIOSurf || cls.classVT == 0 {
+				continue
 			}
-			for _, b := range s.scanFuncBLs(d0, 24) {
-				if b.dst != k.symByName["_panic"] {
-					k.registerSymbol("_OSObject_typed_operator_delete", b.dst)
+			if d0 := k.u64(cls.classVT + 3*8); d0 >= s.iTextStart && d0 < s.iTextEnd {
+				if to := k.tailBranchTarget(d0, 32); to != 0 {
+					if to = s.followStub(to); to >= s.kTextStart && to < s.kTextEnd {
+						ends[to]++
+					}
 				}
 			}
 		}
-		if rootCls := s.classes["IOSurfaceRoot"]; rootCls != nil && rootCls.classVT != 0 {
-			if d0 := k.u64(rootCls.classVT + 3*8); d0 != 0 {
-				if del := k.tailBranchTarget(d0, 32); del >= s.kTextStart && del < s.kTextEnd {
-					k.patchAddr(del, "_OSObject_typed_operator_delete_stripped", kpiFreeSecondArg)
-				}
-				for _, b := range s.scanFuncBLs(d0, 24) {
-					if b.dst >= s.kTextStart && b.dst < s.kTextEnd && b.dst != k.symByName["_panic"] {
-						k.patchAddr(b.dst, "_OSObject_typed_operator_delete_stripped", kpiFreeSecondArg)
-					}
-				}
+		var typedDelete uint64
+		for to, n := range ends {
+			if n >= 2 && (typedDelete == 0 || n > ends[typedDelete] || n == ends[typedDelete] && to < typedDelete) {
+				typedDelete = to
+			}
+		}
+		if typedDelete != 0 {
+			k.registerSymbol("_OSObject_typed_operator_delete", typedDelete)
+		}
+		// OSDictionary's goes on to zfree_ext where the kernel's own classes have zones of
+		// their own (iOS), and to the same as IOSurface's where they do not.
+		if d0 := k.u64(dictCls.classVT + 3*8); d0 != 0 {
+			if zf := k.tailBranchTarget(d0, 48); zf >= s.kTextStart && zf < s.kTextEnd && zf != typedDelete {
+				k.patchAddr(zf, "_zfree_ext_stripped", kpiZfreeExt)
 			}
 		}
 	}
@@ -1060,7 +1203,24 @@ func (s *strippedIdx) resolveCoreBoot() {
 			if w := k.u32(pc - off); w>>26 == 0x25 {
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc-off) + int64(imm)*4)
-				k.registerSymbol("_kernel_thread_start", dst)
+				// kernel_thread_start(continuation, parameter, &thread) is either three
+				// instructions (the place for the thread goes from x2 to x3, the priority is
+				// -1, and on to the one that takes four) or a function of its own that keeps
+				// what it is given in x2. Where the compiler put the three at the call, the
+				// call sets the priority itself and it is the one of four that is called.
+				sets := k.u32(pc-off-4) == 0x12800002 || k.u32(pc-off-8) == 0x12800002 || k.u32(pc-off-12) == 0x12800002
+				keeps := false
+				for p := dst; p < dst+48 && k.u32(p)&0x7C000000 != 0x14000000; p += 4 {
+					keeps = keeps || k.u32(p)&0xFFFFFFE0 == 0xAA0203E0 // mov xN, x2
+				}
+				switch {
+				case k.u32(dst) == 0xAA0203E3 && k.u32(dst+4) == 0x12800002 && k.u32(dst+8)&0xFC000000 == 0x14000000:
+					k.registerSymbol("_kernel_thread_start", dst)
+				case sets:
+					k.registerSymbol("_kernel_thread_start_priority_internal", dst)
+				case keeps:
+					k.registerSymbol("_kernel_thread_start", dst)
+				}
 				break
 			}
 		}
@@ -1207,11 +1367,51 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 		for _, coldFn := range s.findStrFuncs(s.kStrXrefs, s.kFuncs, s.kCallers, needle.str) {
 			// The cold panic stub is called by the actual zone_require / zone_require_ro (or is inside it).
 			if len(s.kCallers[coldFn]) > 0 {
+				// The function itself makes no frame and calls nothing: where its check fails it
+				// branches to a few instructions set after it that make a frame and call this.
+				// It is the one function with no frame that branches there; one that makes a
+				// frame is another function the check was built into. If that does not single
+				// one out, none is named, and the kernel's own runs.
+				var leaves []uint64
 				for _, callerPC := range s.kCallers[coldFn] {
-					if fn := s.funcEntryOf(s.kFuncs, s.kCallers, callerPC); fn != 0 {
-						k.registerSymbol(needle.sym, fn)
-						break
+					after := s.funcEntryOf(s.kFuncs, s.kCallers, callerPC)
+					if after == 0 || callerPC-after > 16 {
+						continue
 					}
+					for pc := after - 4; pc >= after-0x200 && pc >= s.kTextStart; pc -= 4 {
+						w := k.u32(pc)
+						var to uint64
+						switch {
+						case w&0xFF000010 == 0x54000000, w&0x7E000000 == 0x34000000: // b.cond, cbz and cbnz
+							to = uint64(int64(pc) + int64(int32(w>>5&0x7FFFF)<<13>>13)*4)
+						case w&0x7E000000 == 0x36000000: // tbz and tbnz
+							to = uint64(int64(pc) + int64(int32(w>>5&0x3FFF)<<18>>18)*4)
+						case w&0xFC000000 == 0x14000000: // b
+							to = uint64(int64(pc) + int64(int32(w&0x03ffffff)<<6>>6)*4)
+						}
+						if to != after {
+							continue
+						}
+						// A function with no frame has nothing at its start to tell it by: it
+						// starts after the last instruction before the branch that ends another
+						// (a return, a branch away, a trap, or a call, which it makes none of and
+						// which ends one that does not come back), if that is near and no frame
+						// is made between.
+						fn := pc
+						for ; fn > pc-64; fn -= 4 {
+							if b := k.u32(fn - 4); b == 0xD65F03C0 || b == 0xD65F0FFF || b == 0xD65F0BFF || b&0x7C000000 == 0x14000000 || b&0xFFE0001F == 0xD4200000 || b == 0xD503237F {
+								break
+							}
+						}
+						if fn > pc-64 && k.u32(fn-4) != 0xD503237F && !slices.Contains(leaves, fn) {
+							leaves = append(leaves, fn)
+						}
+					}
+				}
+				if len(leaves) == 1 {
+					k.registerSymbol(needle.sym, leaves[0])
+				} else if k.auditHits != nil {
+					fmt.Fprintf(os.Stderr, "stripped resolver: %s not told: %d functions with no frame branch to what calls its panic\n", needle.sym, len(leaves))
 				}
 			} else {
 				k.registerSymbol(needle.sym, coldFn)
@@ -2052,7 +2252,7 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 		}
 	}
 
-	// 4d. _kprintf and IOMemoryDescriptor::setContext(OSObject*) right after
+	// 4d. The log function and IOMemoryDescriptor::setContext(OSObject*) right after
 	//     "IOSurface warning: buffer allocation failed." in IOSurface::init.
 	var allocFailStrs []string
 	for str := range s.iStrXrefs {
@@ -2072,7 +2272,9 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 					if dst >= s.kTextStart && dst < s.kTextEnd {
 						if !seenLog {
 							seenLog = true
-							k.registerSymbol("_kprintf", dst)
+							// Whichever of the kernel's functions that log IOSurface warns by:
+							// IOLog on macOS 15.6.1 and 27.2.1, by their symbols.
+							k.registerSymbol("_IOSurface_warning_log", dst)
 						} else {
 							k.registerSymbol("__ZN18IOMemoryDescriptor10setContextEP8OSObject", dst)
 							break
@@ -2258,6 +2460,7 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 		// - registerService is in IOService's vtable (and NOT IOService::start).
 		// - thread_call_allocate is preceded by `pacia x16, x17; mov x0, x16` (0xDAC10230, 0xAA1003E0),
 		//   and the immediately following BL (2 insns later) is thread_call_enter!
+		s.workLoopFactory(surfStart)
 		sbls := s.scanFuncBLs(surfStart, 500)
 		for i, b := range sbls {
 			if b.dst == k.symByName["__ZN9IOService5startEPS_"] {
@@ -2436,25 +2639,9 @@ func (s *strippedIdx) resolveMetaFactories() {
 		}
 	}
 
-	// IOWorkLoop::workLoop(): small function referencing IOWorkLoop::gMetaClass with NO argument saves
-	// before the ADRP (unlike workLoopWithOptions(IOOptionBits) which saves x0 first).
-	for _, pc := range xrefs["IOWorkLoop"] {
-		fn := s.funcEntryOf(s.kFuncs, s.kCallers, pc)
-		if fn == 0 || pc-fn > 32 {
-			continue
-		}
-		savesX0 := false
-		for p := fn; p < pc; p += 4 {
-			w := k.u32(p)
-			if w&0xFFE0FFE0 == 0xAA0003E0 && (w>>16)&0x1F == 0 { // mov x?, x0
-				savesX0 = true
-			}
-		}
-		if !savesX0 {
-			k.registerSymbol("__ZN10IOWorkLoop8workLoopEv", fn)
-			break
-		}
-	}
+	// IOWorkLoop::workLoop() is found from IOSurfaceRoot::start, which calls it (see
+	// workLoopFactory): what was taken for it here, a small function that names IOWorkLoop's
+	// meta class and keeps no argument, is the one that makes the meta class as the kernel starts.
 
 	// IOCommandGate::commandGate(OSObject*, Action): tiny function referencing IOCommandGate::gMetaClass
 	// that saves both x0 and x1 before ADRP.

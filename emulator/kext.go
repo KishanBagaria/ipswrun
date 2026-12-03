@@ -975,12 +975,21 @@ func (k *kextHost) loadSymbols(subs ...*macho.File) {
 // checkShapes is a measurement, asked for by IPSWRUN_KEXT_SHAPES: on a kernelcache that has
 // symbols it finds the kernel's functions by their shape, as is done of one that has none, and
 // says of each name whether the symbols have it where its shape was found. The run ends there,
-// the finder having left the host as it would be for a kernelcache with no symbols.
+// the finder having left the host as it would be for a kernelcache with no symbols. With the
+// value 2 the instructions at both places are printed, and IPSWRUN_KEXT_DUMP=<symbol> prints
+// those of a symbol, to see what shape a function has.
 func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 	real, realAt := k.symByName, k.symByAddr
 	k.symByName, k.symByAddr, k.symSorted = map[string]uint64{}, map[uint64]string{}, nil
 	if err := k.resolveStrippedSymbols(kc, top, kern, iosurf); err != nil {
 		return fmt.Errorf("kext shapes: %w", err)
+	}
+	if at := real[os.Getenv("IPSWRUN_KEXT_DUMP")]; at != 0 {
+		line := fmt.Sprintf("DUMP %#x:", at-k.slide)
+		for pc := at; pc < at+480; pc += 4 {
+			line += fmt.Sprintf(" %08x", k.u32(pc))
+		}
+		fmt.Fprintln(os.Stderr, line)
 	}
 	same, unknown := 0, 0
 	var wrong []string
@@ -994,6 +1003,15 @@ func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 			same++
 		default:
 			wrong = append(wrong, fmt.Sprintf("  WRONG: %s found at %#x, where the symbols have %q; it is at %#x", name, found-k.slide, realAt[found], at-k.slide))
+			if os.Getenv("IPSWRUN_KEXT_SHAPES") == "2" {
+				for _, where := range []uint64{found, at} {
+					line := fmt.Sprintf("  DEBUG %#x:", where-k.slide)
+					for pc := where; pc < where+64; pc += 4 {
+						line += fmt.Sprintf(" %08x", k.u32(pc))
+					}
+					wrong = append(wrong, line)
+				}
+			}
 		}
 	}
 	for _, line := range wrong {
