@@ -71,6 +71,9 @@ type kextHost struct {
 	kcBase uint64 // original kernelcache __TEXT vmaddr
 	slide  uint64 // kextImageBase - kcBase (wrapped uint64 arithmetic: el0 = orig + slide)
 	isIOS  bool   // true when kernelcache symbols are stripped (iOS/tvOS/visionOS)
+	// vtSlots is where in a class's vtable a method is, by the method's name, for a kernelcache
+	// with no symbols in which the class's own vtable is not found (an abstract class's).
+	vtSlots map[string]vtSlot
 	// threadCallsIdle is that thread calls are taken and never run (see installKPITraps).
 	threadCallsIdle bool
 	booting         bool // true while bootIOSurface is initializing libkern/IOKit/IOSurface
@@ -1016,6 +1019,18 @@ func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
 			}
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(k.vtSlots)) {
+		at := k.vtSlots[name]
+		switch table, method := real[at.table], real[name]; {
+		case table == 0 || method == 0:
+			unknown++
+			fmt.Fprintf(os.Stderr, "  not a symbol: %s or %s, found at slot %d\n", at.table, name, at.slot)
+		case k.u64(table+at.slot*8) == method:
+			same++
+		default:
+			wrong = append(wrong, fmt.Sprintf("  WRONG: %s found at slot %d of %s, which has %q there", name, at.slot, at.table, realAt[k.u64(table+at.slot*8)]))
+		}
+	}
 	for _, line := range wrong {
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -1546,4 +1561,10 @@ func (k *kextHost) tryReleaseTask(p *Process) {
 	if k.uc != nil {
 		k.free(t)
 	}
+}
+
+// vtSlot is a slot of a class's vtable, counted from the vtable's symbol.
+type vtSlot struct {
+	table string
+	slot  uint64
 }

@@ -94,6 +94,7 @@ func (k *kextHost) resolveStrippedSymbols(kc []byte, top, kern, iosurf *macho.Fi
 	idx.resolveIOSurfaceAndIOKit()
 
 	idx.tellThreadCallAllocators()
+	idx.eventSourceMethods()
 
 	if k.auditHits != nil {
 		names := make([]string, 0, len(k.symByName))
@@ -521,6 +522,68 @@ func (s *strippedIdx) clocksOf(fn uint64) {
 		k.registerSymbol("_mach_absolute_time", now[0])
 		k.registerSymbol("_clock_interval_to_deadline", deadline[0])
 	}
+}
+
+// eventSourceMethods finds what the host runs an event source by: where in a source's vtable
+// checkForWork and setWorkLoop are, and IOWorkLoop's removeEventSource and
+// signalWorkAvailable. IOEventSource is never made and its own vtable is not found, so the
+// slot is told by those that are: checkForWork is the one slot at which a command gate has a
+// function of the kernel's that only says no (it has no work of its own, and has
+// IOEventSource's), and the interrupt and timer sources each have their own; setWorkLoop is
+// declared next after it (iokit/IOKit/IOEventSource.h). In IOWorkLoop's vtable
+// removeEventSource is declared next after addEventSource, and signalWorkAvailable five after
+// that (iokit/IOKit/IOWorkLoop.h). Nothing is named unless all of it is found.
+func (s *strippedIdx) eventSourceMethods() {
+	k := s.k
+	vt := func(class string) uint64 {
+		if c := s.classes[class]; c != nil {
+			return c.classVT
+		}
+		return 0
+	}
+	gate, interrupt, timer, loop := vt("IOCommandGate"), vt("IOInterruptEventSource"), vt("IOTimerEventSource"), vt("IOWorkLoop")
+	adds := k.symByName["__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"]
+	if gate == 0 || interrupt == 0 || timer == 0 || loop == 0 || adds == 0 {
+		return
+	}
+	inText := func(fn uint64) bool { return fn >= s.kTextStart && fn < s.kTextEnd }
+	var checks, addsAt []uint64
+	s.vtableSlots(gate, 2, 120, func(slot, fn uint64) bool {
+		i, _ := s.vtableSlot(interrupt, slot)
+		t, _ := s.vtableSlot(timer, slot)
+		if inText(fn) && k.u32(fn) == 0x52800000 && k.u32(fn+4) == 0xD65F03C0 && inText(i) && inText(t) && i != fn && t != fn && i != t { // mov w0, #0; ret
+			checks = append(checks, slot)
+		}
+		return true
+	})
+	s.vtableSlots(loop, 2, 120, func(slot, fn uint64) bool {
+		if fn == adds {
+			addsAt = append(addsAt, slot)
+		}
+		return true
+	})
+	if len(checks) != 1 || len(addsAt) != 1 {
+		if k.auditHits != nil {
+			fmt.Fprintf(os.Stderr, "stripped resolver: an event source's methods not told: %d slots are checkForWork's by shape, and addEventSource is at %d of IOWorkLoop's\n", len(checks), len(addsAt))
+		}
+		return
+	}
+	removes, _ := s.vtableSlot(loop, addsAt[0]+1)
+	signals, _ := s.vtableSlot(loop, addsAt[0]+6)
+	for _, table := range []uint64{gate, interrupt, timer} {
+		if tell, _ := s.vtableSlot(table, checks[0]+1); !inText(tell) {
+			return
+		}
+	}
+	if !inText(removes) || !inText(signals) || removes == adds || signals == removes {
+		return
+	}
+	k.vtSlots = map[string]vtSlot{
+		"__ZN13IOEventSource12checkForWorkEv":            {"__ZTV13IOEventSource", checks[0]},
+		"__ZN13IOEventSource11setWorkLoopEP10IOWorkLoop": {"__ZTV13IOEventSource", checks[0] + 1},
+	}
+	k.registerSymbol("__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource", removes)
+	k.registerSymbol("__ZN10IOWorkLoop19signalWorkAvailableEv", signals)
 }
 
 // tellThreadCallAllocators says which of the two allocators of a thread call IOSurfaceRoot::start
@@ -2560,8 +2623,12 @@ func (s *strippedIdx) resolveIOSurfaceAndIOKit() {
 					var prevOff uint64
 					for j := uint64(1); j <= 80; j++ {
 						w := k.u32(b.pc + j*4)
-						if w&0xFFE00FFF == 0xF8400E08 { // ldr x8, [x16, #simm9]!
+						far := w&0xFFE0001F == 0xD2800011 && k.u32(b.pc+j*4+4) == 0x8B110210 // mov x17, #imm; add x16, x16, x17: a slot too far for the other
+						if w&0xFFE00FFF == 0xF8400E08 || far {                               // ldr x8, [x16, #simm9]!
 							simm := uint64((w >> 12) & 0x1FF)
+							if far {
+								simm = uint64(w >> 5 & 0xFFFF)
+							}
 							if simm >= 0x80 && simm%8 == 0 {
 								if simm == prevOff {
 									slot := simm/8 + 2

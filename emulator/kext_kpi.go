@@ -1644,6 +1644,12 @@ func (k *kextHost) vtableMethod(derivedVtableSym, baseVtableSym, baseMethodSym s
 }
 
 func (k *kextHost) vtableMethodAt(derivedVT uint64, baseVtableSym, baseMethodSym string) uint64 {
+	if at, told := k.vtSlots[baseMethodSym]; told && at.table == baseVtableSym && derivedVT != 0 {
+		if da := derivedVT + at.slot*8; k.mapped[da/pageSize] != 0 && k.mapped[(da+7)/pageSize] != 0 {
+			return k.u64(da)
+		}
+		return 0
+	}
 	baseVT := k.symByName[baseVtableSym]
 	baseMethod := k.symByName[baseMethodSym]
 	if derivedVT == 0 || baseVT == 0 || baseMethod == 0 {
@@ -2938,8 +2944,8 @@ func kpiWorkLoopEventSource(k *kextHost) {
 	tell := k.virtualMethod(source, "__ZTV13IOEventSource", "__ZN13IOEventSource11setWorkLoopEP10IOWorkLoop")
 	if check == 0 || tell == 0 || k.traps[k.symByName["__ZN10IOWorkLoop19signalWorkAvailableEv"]] == nil {
 		if k.isIOS {
-			// A kernelcache with no symbols: the source's methods are not found, and it is taken
-			// and never run, which limits.md says.
+			// A kernelcache with no symbols in which the source's methods were not found (see
+			// eventSourceMethods): it is taken and never run, which limits.md says.
 			k.setX(0, 0)
 			return
 		}
