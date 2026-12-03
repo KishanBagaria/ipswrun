@@ -64,7 +64,28 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundUDP, bool, int64) {
 	}
 	o := &outboundUDP{m: m, s: s, file: file, raw: raw}
 	u.host, m.udpHosts[o] = o, true
+	o.tell(u)
 	return o, true, 0
+}
+
+// tell tells the host's socket what the guest's was told of how far a datagram goes and its
+// kind of service (IP_TTL, IP_TOS, IPV6_UNICAST_HOPS, IPV6_TCLASS), so that what is sent
+// beyond the machine is sent so. A send beyond the machine with something beside it stops.
+func (o *outboundUDP) tell(u *udp) {
+	for _, option := range []struct {
+		kept        [2]uint64
+		level, name int
+		six         bool
+	}{
+		{[2]uint64{0, 3}, unix.IPPROTO_IP, unix.IP_TOS, false},
+		{[2]uint64{0, 4}, unix.IPPROTO_IP, unix.IP_TTL, false},
+		{[2]uint64{levelSix, 4}, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, true},
+		{[2]uint64{levelSix, 36}, unix.IPPROTO_IPV6, unix.IPV6_TCLASS, true},
+	} {
+		if value, told := u.kept[option.kept]; told && option.six == u.six {
+			o.raw.Control(func(fd uintptr) { unix.SetsockoptInt(int(fd), option.level, option.name, int(int32(value))) })
+		}
+	}
 }
 
 func (o *outboundUDP) start() {

@@ -1082,6 +1082,14 @@ func (p *Process) dgramCommonSetsockopt(six bool, kept map[[2]uint64]uint32, giv
 // 8 MB is 8 MB); how long a receive waits; IPV6_V6ONLY before it has a port (EINVAL after); and
 // the older domain's kind of service of one of the newer is EINVAL.
 func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
+	errno := p.udpKeeps(f, a)
+	if u := f.sock.udp; errno == 0 && u.host != nil {
+		u.host.tell(u) // what goes beyond the machine goes as the socket was told
+	}
+	return errno
+}
+
+func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 	s, u := f.sock, f.sock.udp
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
 		return errno

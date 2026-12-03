@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestLocalSocketShutdownReadWrite(t *testing.T) {
@@ -304,6 +306,37 @@ func TestOutboundUDPErrorSignsAndCleanup(t *testing.T) {
 			t.Errorf("failed connect leaked host socket: host=%v udpHosts=%d", s.udp.host, len(p.m.udpHosts))
 			return
 		}
+	})
+}
+
+// What a UDP socket was told of how far a datagram goes is told to the host's socket that
+// carries it beyond the machine, when that is made and when it is told again.
+func TestOutboundUDPTellsTheHostHowFar(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.m.cfg.Network = true
+		fdNum := sysSocket(p, []uint64{domainInternet, 2, 0})
+		f := p.fds[uint64(fdNum)]
+		far := func(want int) {
+			var got int
+			f.sock.udp.host.raw.Control(func(fd uintptr) { got, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TTL) })
+			if got != want {
+				t.Errorf("the host's socket sends %d far, want %d", got, want)
+			}
+		}
+		p.write(dataAddr, le32(5))
+		if got := p.udpSetsockopt(f, []uint64{uint64(fdNum), 0, 4, dataAddr, 4}); got != 0 {
+			t.Errorf("setsockopt(IP_TTL, 5) = %d", got)
+			return
+		}
+		if _, _, errno := p.udpEnsureHost(f.sock); errno != 0 {
+			t.Errorf("no host socket: %d", errno)
+			return
+		}
+		far(5)
+		p.write(dataAddr, le32(9))
+		p.udpSetsockopt(f, []uint64{uint64(fdNum), 0, 4, dataAddr, 4})
+		far(9)
 	})
 }
 
