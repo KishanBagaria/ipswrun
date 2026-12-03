@@ -13,9 +13,8 @@ import (
 // services and by its class; a service and an entry of the registry; openable; and taking the
 // registration of a program that wants to be told of the system's power or of the service's own
 // state, which it never is, as this machine does not sleep and the service does not change.
-// Boot-time properties from XNU's IOPMrootDomain::start() plus those stored by entitled callers
-// are returned by 2888/2889; hardware-specific state is omitted and unknown single-property
-// queries or requests stop the run. The platform's own entry it hangs from among the services
+// The properties XNU's IOPMrootDomain::start() gives it are returned by 2888/2889; a machine's
+// state is omitted, and unknown single-property queries or requests stop the run. The platform's own entry it hangs from among the services
 // (AppleARMPE) is not here, so a walk of that plane stops as before.
 const (
 	powerClass            = "IOPMrootDomain"
@@ -44,7 +43,10 @@ var powerAbsent = []string{"IOClassNameOverride", "IOPMBatteryPercentageFactors"
 	// name and with their identifiers, which the kernel's source makes up when asked and gives
 	// only if there is one: a driver says so of itself, and there is none here. From the
 	// source, not measured (a Mac always has some).
-	"IdleSleepPreventers", "SystemSleepPreventers", "IdleSleepPreventersWithID", "SystemSleepPreventersWithID"}
+	"IdleSleepPreventers", "SystemSleepPreventers", "IdleSleepPreventersWithID", "SystemSleepPreventersWithID",
+	// What powerd sets of the system's shutting down, which the kernel acts on and does not
+	// keep (the source; a Mac's power root, powerd running, has none: measured on macOS 27.2.1).
+	"System Shutdown"}
 
 type powerRoot struct{}
 
@@ -58,35 +60,19 @@ func (powerRoot) found(p *Process) migReply {
 	return migPort(p.sendRight(p.m.ioPower))
 }
 
-// powerProperties returns the boot-time properties initialized by XNU IOPMrootDomain::start()
-// (iokit/Kernel/IOPMrootDomain.cpp) together with properties set via io_registry_entry_set_properties.
-// Hardware-dependent state not present on an emulated machine (battery, wake reason, lid) is omitted.
+// powerProperties are the properties XNU's IOPMrootDomain::start() gives the power root
+// (iokit/Kernel/IOPMrootDomain.cpp), each as a Mac's has it (measured on macOS 27.2.1) but for
+// the features its drivers publish, of which there are none here. A machine's state (its
+// battery, why it woke, its lid) is omitted.
 func (p *Process) powerProperties() []ioProp {
-	defaults := []ioProp{
+	return []ioProp{
 		{"IOUserClientClass", "RootDomainUserClient"},
 		{"IOSleepSupported", true},
 		{"IOPMUserIsActive", true},
 		{"System Capabilities", uint64(0x0f)}, // kIOPMSystemCapabilityCPU|Graphics|Audio|Network
 		{"Supported Features", ioDict{}},
 		{"SystemPowerProfileOverrideDict", ioDict{}},
-		{"System Shutdown", false},
 	}
-	seen := map[string]int{}
-	props := make([]ioProp, 0, len(defaults)+len(p.m.powerPropOrder))
-	for _, prop := range defaults {
-		seen[prop.name] = len(props)
-		props = append(props, prop)
-	}
-	for _, name := range p.m.powerPropOrder {
-		val := p.m.powerProps[name]
-		if idx, ok := seen[name]; ok {
-			props[idx].val = val
-		} else {
-			seen[name] = len(props)
-			props = append(props, ioProp{name, val})
-		}
-	}
-	return props
 }
 
 func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) {
@@ -101,9 +87,6 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migCode(migBadArguments), true
 		}
 		if slices.Contains(powerAbsent, name) {
-			if v, ok := p.m.powerProps[name]; ok {
-				return migPropertyBytes(v, room), true
-			}
 			return migCode(ioReturnNoResources), true
 		}
 		for _, prop := range p.powerProperties() {
@@ -152,20 +135,25 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			p.note("  a setting of the system's power that could not be parsed: %q", set)
 			return migReply{}, false
 		}
-		if p.m.powerProps == nil {
-			p.m.powerProps = map[string]any{}
-		}
+		// Neither is kept as a property: the kernel hands the first to its settings and acts on
+		// the second.
 		for _, k := range slices.Sorted(maps.Keys(dict)) {
-			v := dict[k]
-			if k == "TimeZoneOffsetSeconds" {
-				if n, ok := v.(uint64); ok {
-					p.m.zoneOffset = int64(n)
+			switch v := dict[k].(type) {
+			case uint64:
+				if k != "TimeZoneOffsetSeconds" {
+					p.unimplemented("a setting of the system's power: "+k, nil)
+					return migReply{}, false
 				}
+				p.m.zoneOffset = int64(v)
+			case bool:
+				if k != "System Shutdown" || v {
+					p.unimplemented("a setting of the system's power: "+k, nil)
+					return migReply{}, false
+				}
+			default:
+				p.unimplemented("a setting of the system's power: "+k, nil)
+				return migReply{}, false
 			}
-			if _, exists := p.m.powerProps[k]; !exists {
-				p.m.powerPropOrder = append(p.m.powerPropOrder, k)
-			}
-			p.m.powerProps[k] = v
 		}
 		return migData(le32(0)), true
 	case 2800: // io_object_get_class
@@ -216,9 +204,6 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 			return migReply{}, false
 		}
 		if slices.Contains(powerAbsent, name) {
-			if v, ok := p.m.powerProps[name]; ok {
-				return p.migSerialized(append(le32(ioSerializeMagic), serializeIOVal(v, true)...), buf, room), true
-			}
 			return migCode(ioReturnNotFound), true
 		}
 		for _, prop := range p.powerProperties() {

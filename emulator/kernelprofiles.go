@@ -533,8 +533,8 @@ func kernelRootlessSetStorageClassCall(kc []byte) (uint32, error) {
 // sandboxSetStorageClassCall returns the release's Sandbox __mac_syscall number for
 // _syscall_rootless_set_storage_class (260 on macOS 11-12 / iOS 14-15, 261 on macOS 13+ / iOS 16+),
 // derived from the release's own libsystem_sandbox.dylib in the dyld shared cache (falling back to
-// the kernelcache symbol table when no cache image is present). When neither is attached (e.g.
-// synthetic unit tests), defaults to 261.
+// the kernelcache symbol table when no cache image is present). When neither says, it is 0: the
+// number is not known, and a call of 260 or 261 stops the run and names itself.
 func (p *Process) sandboxSetStorageClassCall() uint32 {
 	m := p.m
 	if m.sandboxSetClassDone {
@@ -552,8 +552,7 @@ func (p *Process) sandboxSetStorageClassCall() uint32 {
 		}
 	}
 	if m.cfg.KernelReading == nil {
-		m.sandboxSetClassCall = 261
-		return 261
+		return 0
 	}
 	raw, err := away(m.clock, func() ([]byte, error) {
 		return m.cfg.KernelReading(rootlessSetClassReading, func(kc []byte) ([]byte, error) {

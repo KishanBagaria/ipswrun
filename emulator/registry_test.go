@@ -762,8 +762,9 @@ func TestRegistry(t *testing.T) {
 		if code, raw := propBytes(pwr, "IOSleepSupported", 256); code != 0 || string(raw) != "Yes\x00" {
 			t.Errorf("2812 powerRoot bool true: %#x %q", code, raw)
 		}
-		if code, raw := propBytes(pwr, "System Shutdown", 256); code != 0 || string(raw) != "No\x00" {
-			t.Errorf("2812 powerRoot bool false: %#x %q", code, raw)
+		// What powerd sets of a shutdown is acted on and not kept: a Mac's power root has none.
+		if code, _ := propBytes(pwr, "System Shutdown", 256); code != ioReturnNoResources {
+			t.Errorf("2812 powerRoot System Shutdown: %#x, want not there", code)
 		}
 		// Searching up from product through Root finds Root properties and returns not-found for unknown DT keys.
 		if code, data := func() (uint32, []byte) {
