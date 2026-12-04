@@ -22,9 +22,13 @@ const (
 	// netsrcID is the number the part is asked for by: a Mac gives its parts numbers as they
 	// come, and which this one gets is the machine's own.
 	netsrcID = 1
+	// nstatName is the part that tells of the network's traffic (see nstat.go), numbered next.
+	nstatName = "com.apple.network.statistics"
+	nstatID   = 2
 )
 
 type kernControl struct {
+	part    uint32   // the part it is connected to, by its number
 	unit    uint32   // which of the part's connections this is, once it is one
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
 	answers [][]byte // what it was answered and has not received yet
@@ -75,6 +79,9 @@ func (p *Process) controlIoctl(f *fd, a []uint64) int64 {
 	case ended <= 0: // no name, or one with no end: as measured
 		return -eINVAL
 	case string(name[:ended]) == netsrcName:
+	case string(name[:ended]) == nstatName:
+		p.write(a[2], le32(nstatID))
+		return 0
 	case strings.HasPrefix(string(name[:ended]), "com.apple."):
 		// A Mac has other parts with such names (the network's statistics, tunnels, content
 		// filters and more), which are not here.
@@ -105,6 +112,7 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 	case family != domainSystem || system != 2 || unit != 0: // AF_SYS_CONTROL
 		p.controlStops(s, "a connect to another kind of address or to a connection of its choosing", a)
 		return -eNOSYS
+	case id == nstatID:
 	case id != netsrcID && id != 0 && id < 1000: // another of a Mac's parts, which are numbered as they come
 		p.controlStops(s, fmt.Sprintf("a connect to the part numbered %d", id), a)
 		return -eNOSYS
@@ -112,7 +120,7 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 		return -eNOENT
 	}
 	p.m.controlUnits++
-	c.unit, c.holds = p.m.controlUnits, 8192
+	c.part, c.unit, c.holds = id, p.m.controlUnits, 8192
 	return 0
 }
 
@@ -139,6 +147,8 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 		return -eNOSYS
 	case c.unit == 0:
 		return -eNOTCONN
+	case c.part == nstatID:
+		return p.nstatSend(f, data)
 	case len(data) < 36:
 		return -eINVAL
 	case len(data) > 36:
@@ -375,6 +385,6 @@ func (p *Process) controlPeer(s *socket, a []uint64) int64 {
 		return -eNOSYS
 	}
 	name := append([]byte{32, domainSystem}, le16(2)...)
-	name = append(name, le32(netsrcID, s.control.unit, 0, 0, 0, 0, 0)...)
+	name = append(name, le32(s.control.part, s.control.unit, 0, 0, 0, 0, 0)...)
 	return p.socketName(a, name)
 }
