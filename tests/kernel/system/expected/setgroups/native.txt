@@ -1,0 +1,33 @@
+at first: gid 0, effective 0, issetugid 0, in the groups it began in
+initgroups (24, 25, 26) for 24: 0 errno 0
+ then: gid 0, effective 24, issetugid 1, in 3: 24 25 26
+ again, (25, 26): 0 errno 0
+ then: gid 0, effective 25, issetugid 1, in 2: 25 26
+initgroups of none: 0 errno 0
+ then: gid 0, effective 0, issetugid 1, in 1: 0
+setgroups (24, 25, 26): 0 errno 0
+ then: gid 0, effective 24, issetugid 1, in 3: 24 25 26
+ setgroups of none: 0 errno 0
+ then: gid 0, effective 0, issetugid 1, in 1: 0
+initgroups (24, 24, 25, 24): 0 errno 0
+ then: gid 0, effective 24, issetugid 1, in 4: 24 24 25 24
+initgroups of 17: -1 errno 22
+ of 16 zeros: 0 errno 0
+ then: gid 0, effective 0, issetugid 1, in 16: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ from nowhere: -1 errno 14
+ setgroups of 17: -1 errno 22
+ setgroups from nowhere: -1 errno 14
+ then: gid 0, effective 0, issetugid 1, in 16: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+a thread that took (24, 24): 0 errno 0
+ is: gid 24, effective 24, issetugid 0, in 1: 24
+ initgroups (24, 25, 26) for 24: 0 errno 0
+ then: gid 24, effective 24, issetugid 0, in 3: 24 25 26
+ a thread started before, meanwhile: gid 0, effective 0, issetugid 0, in the groups it began in
+ a thread it starts: gid 24, effective 24, issetugid 0, in 3: 24 25 26
+ setgroups (25, 26): 0 errno 0
+ then: gid 24, effective 25, issetugid 0, in 2: 25 26
+ back: 0 errno 0
+ then: gid 0, effective 0, issetugid 0, in the groups it began in
+ taking it again: 0 errno 0
+ then: gid 24, effective 24, issetugid 0, in 1: 24
+at last: gid 0, effective 0, issetugid 0, in the groups it began in

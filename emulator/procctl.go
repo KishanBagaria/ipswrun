@@ -204,20 +204,8 @@ func (s *sameProcess) another(is lineage) bool {
 	return s.id != uint64(is.version)
 }
 
-// sysInitgroups is initgroups(how many, groups, user), which sets a process's groups and is
-// root's to do: more than 16 is EINVAL, and a user is refused (EPERM), as measured. What root
-// is told stops.
-func sysInitgroups(p *Process, a []uint64) int64 {
-	if uint32(a[0]) > 16 {
-		return -eINVAL
-	}
-	p.read(a[1], 4*uint64(uint32(a[0]))) // the groups are read before it is asked who asks: a fault is EFAULT
-	if p.uid != 0 {
-		return -ePERM
-	}
-	p.unimplemented("initgroups by root", a)
-	return -eNOSYS
-}
+// sysInitgroups is initgroups(how many, groups, user): see setGroups.
+func sysInitgroups(p *Process, a []uint64) int64 { return p.setGroups(a) }
 
 // defaultTaskMemlimitMB returns the per-task physical memory footprint limit in MB as XNU's
 // task_convert_phys_footprint_limit(-1) computes it: /defaults/kern.max_task_pmem from the

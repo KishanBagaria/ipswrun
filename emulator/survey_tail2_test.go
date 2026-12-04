@@ -299,12 +299,25 @@ func TestSettid(t *testing.T) {
 			t.Errorf("root settid(garbage|KAUTH_UID_NONE) = x0:%d carry:%v stopped:%q, want EPERM", x0, carry, stopped)
 		}
 
-		// Root attempting to assume a per-thread override identity stops as unimplemented.
-		if _, _, stopped := p.trap(285, 501, 20); stopped == "" {
-			t.Errorf("root settid(501, 20) did not stop as unimplemented")
+		// Root takes another's place for the thread, is it for the calls it then makes, is refused
+		// a second over it and what was not measured of such a thread, and goes back.
+		if x0, carry, stopped := p.trap(285, 501, 20); stopped != "" || carry || x0 != 0 {
+			t.Errorf("root settid(501, 20) = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
 		}
-		if _, _, stopped := p.trap(285, 0xfffffffe, 0xfffffffe); stopped == "" {
-			t.Errorf("root settid(nobody) did not stop as unimplemented")
+		if x0, _, _ := p.trap(25); x0 != 501 || p.uid != 0 {
+			t.Errorf("geteuid of a thread that took 501's place = %d, the process's own %d; want 501 and 0", x0, p.uid)
+		}
+		if x0, carry, _ := p.trap(285, 502, 20); !carry || x0 != ePERM {
+			t.Errorf("settid over a place taken = x0:%d carry:%v, want EPERM", x0, carry)
+		}
+		if _, _, stopped := p.trap(23, 501); stopped == "" {
+			t.Errorf("setuid by a thread that took another's place did not stop")
+		}
+		if x0, carry, stopped := p.trap(285, kauthUIDNone, 20); stopped != "" || carry || x0 != 0 {
+			t.Errorf("root settid back = x0:%d carry:%v stopped:%q, want 0", x0, carry, stopped)
+		}
+		if x0, _, _ := p.trap(25); x0 != 0 {
+			t.Errorf("geteuid after going back = %d, want 0", x0)
 		}
 	})
 }

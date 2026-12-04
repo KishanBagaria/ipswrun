@@ -55,7 +55,7 @@ func init() {
 		"shared_region_map_and_slide_2_np": {4, sysSharedRegionMap}, "map_with_linking_np": {4, constant(-eNOTSUP)},
 		// process
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "vfork": {0, sysVfork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
-		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, constant(-eSRCH)},
+		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, sysGettid},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
@@ -72,7 +72,7 @@ func init() {
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
-		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
+		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "setgroups": {2, sysSetgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
 		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon}, "process_policy": {7, sysProcessPolicy},
 		"thread_selfusage": {0, sysThreadSelfusage}, "audit_session_self": {0, sysAuditSessionSelf},
 		"debug_syscall_reject": {2, sysDebugSyscallReject}, "debug_syscall_reject_config": {3, sysDebugSyscallReject},
@@ -128,42 +128,43 @@ var descriptorArgs = func() map[string]uint8 {
 // vs unsigned uint32_t / mode_t / socklen_t / bitmask flags) so upper 32 bits of ARM64 registers
 // are ignored as on XNU.
 var int32Args = map[string]uint8{
-	"fcntl":             2,          // cmd
-	"flock":             2,          // operation
-	"lseek":             4,          // whence
-	"readv":             4,          // iovcnt
-	"writev":            4,          // iovcnt
-	"pathconf":          2,          // name
-	"fpathconf":         2,          // name
-	"socket":            1 | 2 | 4,  // domain, type, protocol
-	"socketpair":        1 | 2 | 4,  // domain, type, protocol
-	"shutdown":          2,          // how
-	"listen":            2,          // backlog
-	"getsockopt":        2 | 4,      // level, optname
-	"setsockopt":        2 | 4,      // level, optname
-	"madvise":           4,          // behav
-	"sigaction":         1,          // signum
-	"sigprocmask":       1,          // how
-	"__pthread_sigmask": 1,          // how
-	"kill":              1 | 2,      // pid, signum
-	"__pthread_kill":    2,          // signum
-	"getpriority":       1 | 2,      // which, who
-	"setpriority":       1 | 2 | 4,  // which, who, prio
-	"setitimer":         1,          // which
-	"getitimer":         1,          // which
-	"iopolicysys":       1,          // cmd
-	"ptrace":            1,          // req
-	"select":            1,          // nfds
-	"pselect":           1,          // nfds
-	"poll":              4,          // timeout
-	"wait4":             1,          // pid
-	"waitid":            1 | 2 | 8,  // idtype, id, options
-	"getpgid":           1,          // pid
-	"getsid":            1,          // pid
-	"setpgid":           1 | 2,      // pid, pgid
-	"getrusage":         1,          // who
-	"getgroups":         1,          // gidsetsize
-	"initgroups":        1,          // gidsetsize
+	"fcntl":             2,         // cmd
+	"flock":             2,         // operation
+	"lseek":             4,         // whence
+	"readv":             4,         // iovcnt
+	"writev":            4,         // iovcnt
+	"pathconf":          2,         // name
+	"fpathconf":         2,         // name
+	"socket":            1 | 2 | 4, // domain, type, protocol
+	"socketpair":        1 | 2 | 4, // domain, type, protocol
+	"shutdown":          2,         // how
+	"listen":            2,         // backlog
+	"getsockopt":        2 | 4,     // level, optname
+	"setsockopt":        2 | 4,     // level, optname
+	"madvise":           4,         // behav
+	"sigaction":         1,         // signum
+	"sigprocmask":       1,         // how
+	"__pthread_sigmask": 1,         // how
+	"kill":              1 | 2,     // pid, signum
+	"__pthread_kill":    2,         // signum
+	"getpriority":       1 | 2,     // which, who
+	"setpriority":       1 | 2 | 4, // which, who, prio
+	"setitimer":         1,         // which
+	"getitimer":         1,         // which
+	"iopolicysys":       1,         // cmd
+	"ptrace":            1,         // req
+	"select":            1,         // nfds
+	"pselect":           1,         // nfds
+	"poll":              4,         // timeout
+	"wait4":             1,         // pid
+	"waitid":            1 | 2 | 8, // idtype, id, options
+	"getpgid":           1,         // pid
+	"getsid":            1,         // pid
+	"setpgid":           1 | 2,     // pid, pgid
+	"getrusage":         1,         // who
+	"getgroups":         1,         // gidsetsize
+	"initgroups":        1,         // gidsetsize
+	"setgroups":         1,
 	"__mac_syscall":     2,          // call
 	"proc_info":         1 | 2 | 32, // callnum, pid, buffersize
 	"csops":             1,          // pid
@@ -277,7 +278,14 @@ func (p *Process) bsd(n int64) {
 	if len(p.m.hosts) > 0 { // a thread that asks again and again without waiting hears of it too
 		p.m.hostEvents()
 	}
+	if p.takenStops(base, args) {
+		p.setX(0, eNOSYS)
+		p.carry(true)
+		return
+	}
+	takeOff := p.wear()
 	r := p.call(h, args, -eFAULT)
+	takeOff()
 	if changed != nil {
 		changed(r)
 	}
@@ -571,6 +579,9 @@ func sysGetgroups(p *Process, a []uint64) int64 {
 // groupList is every group the process is in: the one it acts as, and then the others it was
 // put in.
 func (p *Process) groupList() []uint32 {
+	if p.listed != nil { // as they were set, the first of them the one it acts as now
+		return append([]uint32{p.gid}, p.listed[1:]...)
+	}
 	groups := []uint32{p.gid}
 	for _, g := range p.groups {
 		if g != p.gid {

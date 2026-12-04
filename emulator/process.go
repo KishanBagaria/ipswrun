@@ -346,6 +346,7 @@ type Process struct {
 	uid     uint32 // the user it runs as, and its group
 	gid     uint32
 	groups  []uint32 // the others it is in besides gid (see Process.inGroup)
+	listed  []uint32 // every group it is in as setgroups or initgroups gave them, if either did (see setGroups)
 	name    string   // of its executable, which is what the process is called
 	label   string   // what it is called in traces and diagnostics: its name, with its pid if another has the name
 	uc      engine
@@ -510,6 +511,7 @@ type Process struct {
 	sugid       bool                  // its program's file raised whom it acts as (issetugid; see raise)
 	raising     *Owner                // of the program it last looked for to run: whom its file would make it (see program)
 	others      *otherIDs             // the user and group it really is and has saved, where they are not the ones it acts as (see bsd.go)
+	itself      *identity             // whom the process is, kept aside while a call is made by a thread that has taken another's place (see threadidentity.go)
 	extensions  *extensions           // the sandbox extensions it holds, if it has put a profile on (see sandboxext.go)
 
 	cacheDir   string

@@ -65,6 +65,7 @@ type thread struct {
 	user, system time.Duration
 	port         uint32            // what mach_thread_self names it
 	name         string            // what it named itself (see procctl.go)
+	taken        *takenPlace       // the user and group whose takenPlace it has taken, if any (see threadidentity.go)
 	importance   int32             // how much it said it matters beside the task's other threads (see threadpolicy.go)
 	sigwait      uint32            // the signals it waits to be handed, in sigwait
 	sigwaitOut   uint64            // and where the one it is handed is to be written
@@ -398,7 +399,10 @@ func sysBsdthreadCreate(p *Process, a []uint64) int64 {
 	if t == nil {
 		return -eAGAIN
 	}
-	t.sigmask = p.current.sigmask // a new thread blocks what the one that made it does
+	t.sigmask = p.current.sigmask               // a new thread blocks what the one that made it does
+	if taken := p.current.taken; taken != nil { // and has taken the place that one has (see threadidentity.go)
+		t.taken = &takenPlace{taken.uid, taken.gid, taken.groups}
+	}
 	p.adopt(t, pthread)
 	p.launch(t, p.threadStart, stack&^15, pthread, uint64(t.port), function, arg, 0, flags|pthreadStartTSDSet)
 	p.note("  thread %d created: function %s", t.id, p.where(function))

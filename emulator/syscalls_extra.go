@@ -235,24 +235,5 @@ func sysCoalitionInfo(p *Process, a []uint64) int64 {
 	return -eNOSYS
 }
 
-// sysSettid implements settid(uid, gid) (syscall 285 / pthread_setugid_np), matching XNU
-// bsd/kern/kern_prot.c:
-//   - non-root callers (proc_suser(p) != 0) always receive EPERM (measured on macOS 27.2.1);
-//   - root reverting with uid == KAUTH_UID_NONE (~(uid_t)0 - 100 = 0xffffff9b) when the thread
-//     is not assuming a per-thread override identity (UT_SETUID == 0, matching gettid -> ESRCH)
-//     receives EPERM (from XNU source, not measured as root);
-//   - root attempting to assume a per-thread override identity stops as unimplemented.
-func sysSettid(p *Process, a []uint64) int64 {
-	uid := uint32(a[0])
-	if p.uid != 0 {
-		return -ePERM
-	}
-	if uid == kauthUIDNone {
-		return -ePERM
-	}
-	p.unimplemented(fmt.Sprintf("settid assuming per-thread identity (%d, %d) as root", uid, uint32(a[1])), a)
-	return -eNOSYS
-}
-
 // kauthUIDNone is KAUTH_UID_NONE (<sys/kauth.h>): no user.
 const kauthUIDNone = ^uint32(0) - 100 // 0xffffff9b

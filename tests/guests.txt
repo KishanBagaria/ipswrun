@@ -205,3 +205,5 @@ codesigned	tests/kernel/system	macos
 trusted	tests/kernel/system	macos
 ifaddr	tests/kernel/sockets	macos	--root
 nstat	tests/kernel/sockets	macos
+threadid	tests/kernel/system	macos	--root
+setgroups	tests/kernel/system	macos	--root

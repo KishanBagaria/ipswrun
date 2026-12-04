@@ -1,0 +1,25 @@
+at first: uid 0, effective 0, gid 0, effective 0, issetugid 0, gettid -1 errno 3 (9999, 9999), in its own groups
+back to its own with none taken: -1 errno 1
+taking (24, 24): 0 errno 0
+then: uid 24, effective 24, gid 24, effective 24, issetugid 0, gettid 0 errno 0 (24, 24), in one group, 24
+a thread started by it meanwhile: uid 24, effective 24, gid 24, effective 24, issetugid 0, gettid 0 errno 0 (24, 24), in one group, 24
+a thread started before, meanwhile: uid 0, effective 0, gid 0, effective 0, issetugid 0, gettid -1 errno 3 (9999, 9999), in its own groups
+work it gave to a queue, meanwhile: uid 0, effective 0, gid 0, effective 0, issetugid 0, gettid -1 errno 3 (9999, 9999), in its own groups
+taking another over it: -1 errno 1
+the same again: -1 errno 1
+root's file read: -1 errno 13
+asked whether it may be: -1 errno 13
+a file made: 0 errno 0, its owner 24
+given to root: -1 errno 1
+back to its own: 0 errno 0
+then: uid 0, effective 0, gid 0, effective 0, issetugid 0, gettid -1 errno 3 (9999, 9999), in its own groups
+back again: -1 errno 1
+taking a user and no group: 0 errno 0
+then: uid 24, effective 24, gid -101, effective -101, issetugid 0, gettid 0 errno 0 (24, -101), in one group, -101
+back, with a group named: 0 errno 0
+taking root's own: 0 errno 0
+then: uid 0, effective 0, gid 0, effective 0, issetugid 0, gettid 0 errno 0 (0, 0), in one group, 0
+back: 0 errno 0
+taking (24, 24) once more: 0 errno 0
+asked whose into two numbers side by side: 0 errno 0 (24, 24)
+back: 0 errno 0
