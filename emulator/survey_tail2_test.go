@@ -187,8 +187,8 @@ func TestMsyncFlags(t *testing.T) {
 		if err := syscall.Stat(hostPath, &st); err != nil {
 			t.Fatalf("stat: %v", err)
 		}
-		if st.Mtimespec.Sec != past.Unix() {
-			t.Errorf("MS_KILLPAGES/MS_DEACTIVATE moved mtime: got %d, want %d", st.Mtimespec.Sec, past.Unix())
+		if mtimeSeconds(&st) != past.Unix() {
+			t.Errorf("MS_KILLPAGES/MS_DEACTIVATE moved mtime: got %d, want %d", mtimeSeconds(&st), past.Unix())
 		}
 
 		// MS_SYNC flushes and advances mtime.
@@ -198,7 +198,7 @@ func TestMsyncFlags(t *testing.T) {
 		if err := syscall.Stat(hostPath, &st); err != nil {
 			t.Fatalf("stat after MS_SYNC: %v", err)
 		}
-		if st.Mtimespec.Sec == past.Unix() {
+		if mtimeSeconds(&st) == past.Unix() {
 			t.Errorf("MS_SYNC did not advance mtime")
 		}
 		gotFile, err := os.ReadFile(hostPath)
