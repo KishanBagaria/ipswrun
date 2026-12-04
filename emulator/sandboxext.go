@@ -90,6 +90,10 @@ var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "
 // sandbox_extension_issue_file_to_process), which a Mac's token says back after the 00.
 const toProcess = 0x30000
 
+// toPid are the flags of a token asked for a process by its pid alone
+// (sandbox_extension_issue_file_to_process_by_pid).
+const toPid = 0x10000
+
 // sandboxIssue is the sandbox's call 5, {a class, a kind, what it is of, flags, where the token
 // goes (16368 bytes, which the call is not told), a pid, its version}: a token for a file. As
 // measured of a process that is not confined: any class of at most 254 bytes is taken, even
@@ -117,12 +121,19 @@ const toProcess = 0x30000
 // version that is not the process's is ESRCH. As measured, of the caller itself and of a child,
 // for a user and for root (tests/kernel/system/sandboxto.c). Taken to be ESRCH too, and not
 // measured: a pid no process has. Stopping: a user's token for another user's process.
+//
+// A token for a process by its pid alone (sandbox_extension_issue_file_to_process_by_pid, the
+// flags 0x10000, with or without 0x10) says the same of it as one by its audit token, whatever
+// version is given with it and whoever's the process is; a pid no process has is ESRCH, and
+// no pid at all is taken and said as it is, with no version
+// (tests/kernel/system/sandboxto.c).
 func (p *Process) sandboxIssue(a []uint64) int64 {
 	if a[2] == 0 {
 		return -eFAULT
 	}
 	w := p.read(a[2], 56)
 	class, kind, subject, flags, buffer, pid, version := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:]), le.Uint64(w[48:])
+	byPid := flags&^0x10 == toPid
 	switch {
 	case kind == 9, class == 0, subject == 0:
 		return -eINVAL
@@ -131,6 +142,9 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return -eNOSYS
 	case flags == 4:
 		return -eNOTSUP
+	case byPid:
+	case flags == 0x20000 && version == 0, flags == toPid|1 && pid != 0 && version == 0:
+		return -eINVAL // as measured: half of the flags of a token by an audit token, and the flag 1 with a pid
 	case pid == 0 && (flags != 0 && flags != 0x10 || version != 0), pid != 0 && flags != toProcess:
 		name, _ := p.text(class, 255)
 		named, _ := p.text(subject, 1024)
@@ -139,10 +153,10 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	}
 	var to *Process // the process it is for, of a token for another (or by its own pid)
 	if pid != 0 {
-		if to = p.m.process(uint32(pid)); to == nil || to.version != uint32(version) {
+		if to = p.m.process(uint32(pid)); to == nil || !byPid && to.version != uint32(version) {
 			return -eSRCH
 		}
-		if p.uid != 0 && to.uid != p.uid {
+		if !byPid && p.uid != 0 && to.uid != p.uid {
 			p.unimplemented(fmt.Sprintf("a sandbox extension for the process %d of another user", pid), a)
 			return -eNOSYS
 		}
@@ -197,6 +211,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	whom := "00000000;00000000;00000000"
 	if to != nil {
 		whom = fmt.Sprintf("%08x;%08x;%08x", toProcess, to.pid, to.version)
+	} else if byPid {
+		whom = fmt.Sprintf("%08x;%08x;%08x", toProcess, 0, 0)
 	}
 	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;01;%s", whom, len(name), name, there, info.dev, info.ino, strings.ToLower(whole)))
 	p.write(buffer, str(token))

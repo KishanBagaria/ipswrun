@@ -14,6 +14,15 @@
 #include <unistd.h>
 
 char *sandbox_extension_issue_file_to_process(const char *extension_class, const char *path, uint32_t flags, audit_token_t token);
+char *sandbox_extension_issue_file_to_process_by_pid(const char *extension_class, const char *path, uint32_t flags, pid_t pid);
+int __sandbox_ms(const char *policy, int call, void *arg);
+
+// raw asks the sandbox itself for a token, with the flags, the pid and the version as given.
+static char *raw(const char *class, const char *path, uint64_t flags, uint64_t pid, uint64_t version) {
+	static char buffer[16368];
+	uint64_t a[7] = {(uint64_t) class, 0, (uint64_t)path, flags, (uint64_t)buffer, pid, version};
+	return __sandbox_ms("Sandbox", 5, a) ? NULL : strdup(buffer);
+}
 
 static char dir[64];
 
@@ -84,6 +93,18 @@ int main(void) {
 	audit_token_t other = child;
 	other.val[7]++;
 	shape("for its child, of another version", sandbox_extension_issue_file_to_process(class, dir, 0x30000, other), other);
+
+	// By its pid alone.
+	shape("for itself by its pid", sandbox_extension_issue_file_to_process_by_pid(class, dir, 0, getpid()), self);
+	shape("for its child by its pid", sandbox_extension_issue_file_to_process_by_pid(class, dir, 0, pid), child);
+	shape("for its child by its pid, with a version that is not its", raw(class, dir, 0x10000, pid, child.val[7] + 1), child);
+	shape("for its child by its pid, the flag 0x10 with it", raw(class, dir, 0x10010, pid, 0), child);
+	shape("for its child by its pid, the flag 1 with it", raw(class, dir, 0x10001, pid, 0), child);
+	shape("for its child, the flags 0x20000 as they are", raw(class, dir, 0x20000, pid, 0), child);
+	audit_token_t nobody = {{0}};
+	shape("for no pid", raw(class, dir, 0x10000, 0, 0), nobody);
+	nobody.val[5] = 99999;
+	shape("for a pid no process has", raw(class, dir, 0x10000, 99999, 0), nobody);
 	kill(pid, SIGKILL);
 	waitpid(pid, NULL, 0);
 	rmdir(dir);
