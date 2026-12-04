@@ -167,6 +167,11 @@ int main(void) {
 		asked(older, "the older domain", plain[i].request, plain[i].what, "nope0", NULL);
 	}
 	asked(newer, "the newer domain", 0xc0206911, "the flags", "", NULL);
+	// What an interface is used for (SIOCGIFFUNCTIONALTYPE), as mDNSResponder asks of each.
+	asked(older, "the older domain", 0xc02069ad, "what it is used for", "lo0", NULL);
+	asked(newer, "the newer domain", 0xc02069ad, "what it is used for", "lo0", NULL);
+	asked(older, "the older domain", 0xc02069ad, "what it is used for", "nope0", NULL);
+	asked(older, "the older domain", 0xc02069ad, "what it is used for", "", NULL);
 	for (int i = 0; i < 2; i++) {
 		unsigned long request = i ? 0xc1206951 : 0xc1206949;
 		const char *what = i ? "for how long an address is its" : "the flags of an address";

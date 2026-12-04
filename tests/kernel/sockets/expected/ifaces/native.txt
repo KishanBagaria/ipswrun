@@ -94,9 +94,13 @@ asked of an interface by its name:
   the prefix translated by of "lo0" by a socket of the newer domain: No such file or directory;
   the prefix translated by of "nope0" by a socket of the older domain: Device not configured;
   how it finds its neighbours of "lo0" by a socket of the older domain: Operation not supported on socket;
-  how it finds its neighbours of "lo0" by a socket of the newer domain: 0; 00400000 00400000 30750000 00000000 e8030000 01020000 100e0000 40
+  how it finds its neighbours of "lo0" by a socket of the newer domain: 0; 00400000 00400000 30750000 00000000 e8030000 01020000 201c0000 40
   how it finds its neighbours of "nope0" by a socket of the older domain: Device not configured;
   the flags of "" by a socket of the newer domain: Device not configured;
+  what it is used for of "lo0" by a socket of the older domain: 0; 01
+  what it is used for of "lo0" by a socket of the newer domain: 0; 01
+  what it is used for of "nope0" by a socket of the older domain: Device not configured;
+  what it is used for of "" by a socket of the older domain: Device not configured;
   the flags of an address of "lo0" and ::1 by a socket of the newer domain: 0; 00000000 00000000 00000000 00000000 00000000 00000001
   the flags of an address of "lo0" and fe80::1 by a socket of the newer domain: 0; 00000000 00000000 fe800000 00000000 00000000 00000001 01
   the flags of an address of "lo0" and ::2 by a socket of the newer domain: Can't assign requested address; 1c1e0000 00000000 00000000 00000000 00000000 00000002

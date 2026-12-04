@@ -167,6 +167,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		getNoSuchC3                                        = 0xc06069c3
 		getEFlags, getIfType, getLinkState, getXFlags      = 0xc020698e, 0xc020699f, 0xc02069aa, 0xc02069ce
 		getFuncType, getVal64                              = 0xc02069d9, 0xc020698a
+		getUse                                             = 0xc02069ad // SIOCGIFFUNCTIONALTYPE: what it is used for, the loopback's being 1 (to loop back), as measured
 		getZero4_89, getZero4_9d, getZero4_a7              = 0xc0206989, 0xc020699d, 0xc02069a7
 		getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7 = 0xc02069b6, 0xc02069b7, 0xc02069ba, 0xc02069c7
 		getZero4_ca, getZero4_e4, getZero4_v4Only          = 0xc02069ca, 0xc02069e4, 0xc02069d1
@@ -188,7 +189,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	switch request {
 	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask,
 		getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6,
-		getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64,
+		getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64, getUse,
 		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4, getZero4_v4Only,
 		getZero8_a4, getZero16_9c, getZero132_90, getZero96_92, getZero4_v6Only:
 	default:
@@ -258,6 +259,8 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, le32(0x64))
 	case getEFlags:
 		p.write(value, le64(0x10000000))
+	case getUse:
+		p.write(value, le32(1))
 	case getIfType:
 		p.write(value, le32(0x18, 1, 0))
 	case getLinkState:
