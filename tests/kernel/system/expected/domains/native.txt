@@ -1,0 +1,9 @@
+com.apple.cfprefsd.agent looked up: 0
+  com.apple.cfprefsd.agent, its own: there, and answered
+  com.apple.cfprefsd.agent, of the system's (privileged): no such service (connection invalid)
+com.apple.cfprefsd.daemon looked up: 0
+  com.apple.cfprefsd.daemon, its own: there, and answered
+  com.apple.cfprefsd.daemon, of the system's (privileged): there, and answered
+com.example.none looked up: 1102
+  com.example.none, its own: no such service (connection invalid)
+  com.example.none, of the system's (privileged): no such service (connection invalid)

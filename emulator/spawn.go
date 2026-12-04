@@ -741,11 +741,11 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 			q.parent = next
 		}
 	}
-	for _, s := range m.services {
+	m.everyService(func(s *service) {
 		if s.provider == p {
 			s.provider = next
 		}
-	}
+	})
 	p.note("is now %s", abs)
 	m.execWatched(p.pid)
 	p.finishVfork()

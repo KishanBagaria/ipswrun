@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "com.apple.cfprefsd.agent looked up: 0\n  com.apple.cfprefsd.agent, its own: there, and answered\n  com.apple.cfprefsd.agent, of the system's (privileged): no such service (connection invalid)\ncom.apple.cfprefsd.daemon looked up: 0\n  com.apple.cfprefsd.daemon, its own: there, and answered\n  com.apple.cfprefsd.daemon, of the system's (privileged): there, and answered\ncom.example.none looked up: 1102\n  com.example.none, its own: no such service (connection invalid)\n  com.example.none, of the system's (privileged): no such service (connection invalid)\n",
+  "version": "27.2.1"
+}

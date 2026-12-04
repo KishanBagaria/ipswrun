@@ -46,8 +46,11 @@ type Machine struct {
 	kext       *kextHost                      // lazily loaded EL0 real-kext host (kext.go)
 	stepping   bool                           // a thread of the running process is on the CPU now, and not between two turns
 	asked      map[string]bool                // the services that were looked for among the build's own, once each
-	replaced   []*Process                     // processes that are no longer among procs, to be closed with them
-	deferred   []func()                       // what a system call left to be done between stretches of emulation (see spawn.go)
+	// The user's domain of launchd: the agents' services, and which were looked for (see userDomain).
+	userServices map[string]*service
+	askedOfUser  map[string]bool
+	replaced     []*Process // processes that are no longer among procs, to be closed with them
+	deferred     []func()   // what a system call left to be done between stretches of emulation (see spawn.go)
 	// The sandbox profiles the kernel has by name, once its kernelcache has been read for them
 	// (see kernelprofiles.go), or why they could not be.
 	profiles            []string
@@ -162,6 +165,7 @@ type Guest struct {
 	// keeps what is sent to them until it does.
 	Services      []string
 	Root          bool // it runs as root, not as the guests' user
+	userDomain    bool // launchd started it as the user's agent: its services are the user's (see Machine.userDomain)
 	SystemSession bool // it belongs to launchd's System session rather than a user's (LimitLoadToSessionType: System)
 	// Owner, if not nil, is the user and group it runs as instead: a daemon's own.
 	Owner *Owner
@@ -216,7 +220,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, services: map[string]*service{}, asked: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
 		m.claim(&m.mounts[i])
 		m.boot(&m.mounts[i])
@@ -273,11 +277,15 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		}
 		m.jobStarts[g.Job.Label]++
 	}
+	services := m.services
+	if g.userDomain { // an agent launchd started for the user (see userDomain)
+		services = m.userServices
+	}
 	for _, name := range g.Services {
-		if s := m.services[name]; s != nil { // looked up already, and waited for (see onDemand)
+		if s := services[name]; s != nil { // looked up already, and waited for (see onDemand)
 			s.provider = p
 		} else {
-			m.services[name] = &service{provider: p}
+			services[name] = &service{provider: p}
 		}
 	}
 	defer guard(&err)

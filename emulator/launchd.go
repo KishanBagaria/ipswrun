@@ -73,6 +73,7 @@ const (
 // checks in.
 type service struct {
 	provider *Process
+	demanded bool // launchd has it for a job of the build's own, started when it was looked up (see onDemand)
 	port     *port
 	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
@@ -104,13 +105,19 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	}
 	reply := &xpcDictionary{}
 	bare := false
-	if name := request.string("name"); m.services[name] == nil && (routine == routineLookUp || routine == routineLookUpLegacy) {
-		m.onDemand(p, name)
+	// Whose services a name is looked for among: the user's and then the system's, or the
+	// system's alone (see userDomain). A job that checks in has those of its own domain.
+	name, user := request.string("name"), p.plist != nil && p.plist.Agent
+	if routine == routineLookUp || routine == routineLookUpLegacy {
+		user = m.userDomain(p, request)
+		if at := m.serviceIn(name, user); at == nil || user && at.demanded && m.userServices[name] == nil {
+			m.onDemand(p, name, user)
+		}
 		if m.services[name] == nil && name == dnssdServiceName && m.cfg.Network {
 			m.services[name] = &service{port: &port{m: m, dnssd: &dnssdPort{listener: true}}}
 		}
 	}
-	s := m.services[request.string("name")]
+	s := m.serviceIn(name, user)
 	if s != nil && s.port == nil {
 		s.port = &port{m: m}
 	}
@@ -284,7 +291,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 				break
 			}
 			if !loaded {
-				if svc := m.services[name]; svc != nil && (svc.port == nil || !svc.port.dead) {
+				if svc := m.serviceIn(name, domType == 2 || domType == 8); svc != nil && (svc.port == nil || !svc.port.dead) {
 					switch {
 					case domType == 1 && svc.provider != nil && svc.provider.uid != 0:
 					case (domType == 2 || domType == 8) && svc.provider != nil && svc.provider.uid != p.uid:
@@ -586,25 +593,51 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 // plist names the service. The service is there at once, as launchd has it, and what is sent to
 // it waits for the daemon to check in. The daemon is started between two stretches of
 // emulation (see spawn.go).
-func (m *Machine) onDemand(p *Process, name string) {
-	if m.cfg.Launch == nil || name == "" || m.asked[name] {
+func (m *Machine) onDemand(p *Process, name string, user bool) {
+	if m.cfg.Launch == nil || name == "" {
+		return
+	}
+	launch := func(system bool) *Guest {
+		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, system) })
+		if err != nil {
+			stopf("looking for the build's provider of %s: %v", name, err)
+		}
+		return g
+	}
+	var g *Guest
+	if user && !m.askedOfUser[name] {
+		m.askedOfUser[name] = true
+		if g = launch(false); g != nil && g.Job != nil && g.Job.Agent {
+			m.demand(p, name, g, true)
+			return
+		}
+	}
+	if m.asked[name] {
 		return
 	}
 	m.asked[name] = true
-	isRoot := p != nil && p.uid == 0
-	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, isRoot) })
-	if err != nil {
-		stopf("looking for the build's provider of %s: %v", name, err)
+	if g == nil || g.Job != nil && g.Job.Agent {
+		g = launch(true)
 	}
-	if g == nil {
-		return
+	if g != nil {
+		m.demand(p, name, g, false)
+	}
+}
+
+// demand has launchd hold the services of a job of the build's own, in the user's domain or
+// the system's, and start the job.
+func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
+	services, asked := m.services, m.asked
+	if user {
+		services, asked = m.userServices, m.askedOfUser
 	}
 	for _, provided := range g.Services {
-		m.asked[provided] = true
-		if m.services[provided] == nil {
-			m.services[provided] = &service{}
+		asked[provided] = true
+		if services[provided] == nil {
+			services[provided] = &service{demanded: true}
 		}
 	}
+	g.userDomain = user
 	if p != nil {
 		p.note("  launchd starts %s for %s", g.Executable, name)
 	}
@@ -615,6 +648,48 @@ func (m *Machine) onDemand(p *Process, name string) {
 		}
 		started.demanded = true
 	})
+}
+
+// A Mac's launchd has its services in domains: the system's, which are its daemons', and each
+// user's, which are that user's agents'. The same name may be in both: lsd is a daemon and an
+// agent, and the agent asks the daemon by the name they share. As measured natively (macOS
+// 27.2.1) of a user's program: a name looked up in its own domain is an agent's, or else a
+// daemon's; one looked up in the system's (a connection made privileged) is a daemon's or is
+// not there, an agent's name too. Here the user's domain is the guests' user's, and holds the
+// agents launchd starts when their service is looked up; what a guest was given to provide by
+// a flag is the system's, and so everyone's.
+//
+// userDomain is whether a lookup begins among the user's: one that names the user's domain, or
+// names none and is a user's program's. Root's and the system's daemons' begin in the
+// system's, as before.
+func (m *Machine) userDomain(p *Process, request *xpcDictionary) bool {
+	const system, ofUser = 1, 2
+	switch kind := request.uint("type"); {
+	case kind == system:
+		return false
+	case kind == ofUser && request.uint("handle") == uint64(m.user.uid):
+		return true
+	}
+	return p.uid != 0 && !(p.plist != nil && !p.plist.Agent)
+}
+
+// serviceIn is what launchd has of a name: the user's if it is looked for there and the user
+// has one, or the system's.
+func (m *Machine) serviceIn(name string, user bool) *service {
+	if s := m.userServices[name]; s != nil && user {
+		return s
+	}
+	return m.services[name]
+}
+
+// everyService is each service launchd has, the system's and the user's.
+func (m *Machine) everyService(each func(*service)) {
+	for _, s := range m.services {
+		each(s)
+	}
+	for _, s := range m.userServices {
+		each(s)
+	}
 }
 
 // jobRefused is what launchd answers a program started from a shell that asks it for the values
@@ -660,10 +735,7 @@ func xpcHoldsRights(v any) bool {
 }
 
 func (m *Machine) job(p *Process) bool {
-	for _, s := range m.services {
-		if s.provider == p {
-			return true
-		}
-	}
-	return false
+	is := false
+	m.everyService(func(s *service) { is = is || s.provider == p })
+	return is
 }
