@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static const char *said(long r) {
@@ -72,8 +73,34 @@ static void of(const char *path) {
 	close(fd);
 }
 
+// place tells where a descriptor of a device is: a place that counts what was read and written
+// through it, which a duplicate has too, and that may be put anywhere.
+static void place(const char *path) {
+	int fd = open(path, O_RDWR), same = dup(fd), reading = open(path, O_RDONLY);
+	char buf[100];
+	struct iovec pieces[2] = {{buf, 30}, {buf + 30, 20}};
+	const char *r1 = said(read(fd, buf, 100)), *r2 = said(write(fd, buf, 10)), *r3 = said(lseek(fd, 0, SEEK_CUR));
+	printf("%s: 100 read: %s; 10 written: %s; where it is then: %s", path, r1, r2, r3);
+	r1 = said(readv(fd, pieces, 2)), r2 = said(writev(fd, pieces, 2)), r3 = said(lseek(fd, 0, SEEK_CUR));
+	printf("; 50 read in two pieces: %s; written in two: %s; then: %s", r1, r2, r3);
+	r1 = said(pread(fd, buf, 5, 9)), r2 = said(lseek(fd, 0, SEEK_CUR)), r3 = said(lseek(same, 0, SEEK_CUR));
+	printf("; 5 read at a place: %s; then: %s; where its duplicate is: %s\n", r1, r2, r3);
+	r1 = said(lseek(fd, 3, SEEK_CUR)), r2 = said(lseek(fd, 77, SEEK_END)), r3 = said(lseek(fd, 1LL << 62, SEEK_SET));
+	const char *r4 = said(lseek(same, 0, SEEK_CUR)), *r5 = said(lseek(fd, 0, SEEK_HOLE)), *r6 = said(lseek(fd, 0, SEEK_DATA)), *r7 = said(lseek(fd, 0, 9));
+	printf("  moved on by 3: %s; to 77 past its end: %s; far away: %s, and its duplicate: %s; to a hole: %s; to data: %s; by a whence there is none of: %s\n", r1, r2, r3, r4, r5, r6, r7);
+	r1 = said(ftruncate(fd, 5)), r2 = said(ftruncate(reading, 0)), r3 = said(fsync(fd)), r4 = said(fcntl(fd, F_FULLFSYNC)), r5 = said(fcntl(fd, F_BARRIERFSYNC));
+	printf("  cut to 5: %s; cut where it is only read: %s; fsync: %s; to the disk itself: %s; past a barrier: %s\n", r1, r2, r3, r4, r5);
+	close(fd);
+	close(same);
+	close(reading);
+}
+
 int main(void) {
 	of("/dev/zero");
 	of("/dev/null");
+	place("/dev/zero");
+	place("/dev/null");
+	place("/dev/random");
+	place("/dev/urandom");
 	return 0;
 }

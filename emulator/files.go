@@ -1381,6 +1381,8 @@ func sysFsync(p *Process, a []uint64) int64 {
 	switch {
 	case f == nil:
 		return -eBADF
+	case f.device(): // as measured
+		return 0
 	case f.kind == hostFD || f.kind == stdioFD:
 		if err := syscall.Fsync(f.host); err != nil {
 			return hostErrno(err)
@@ -1702,6 +1704,9 @@ func sysRead(p *Process, a []uint64) int64 {
 			}()
 			p.write(a[1], data)
 			written = true
+			if f.device() {
+				f.status().at += int64(len(data))
+			}
 			return int64(len(data))
 		}
 	case f.kind == stdioFD:
@@ -1850,6 +1855,9 @@ func sysWrite(p *Process, a []uint64) int64 {
 
 // hostWrite writes guest memory to a host file where its descriptor is.
 func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
+	if f.path == "/dev/urandom" && f.device() { // only /dev/random takes what is written: as measured, and by the source for root
+		return -ePERM
+	}
 	data := p.read(addr, size)
 	p.m.beforeRead(f.host)
 	n, err := syscall.Write(f.host, data)
@@ -1859,6 +1867,9 @@ func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
 	}
 	if n > 0 {
 		f.wrote()
+	}
+	if f.device() {
+		f.status().at += int64(n)
 	}
 	p.m.fileChangedHost(f.host)
 	return int64(n)
@@ -2008,6 +2019,9 @@ func sysPwrite(p *Process, a []uint64) int64 {
 	if f == nil || f.kind != hostFD {
 		return -eBADF
 	}
+	if f.path == "/dev/urandom" && f.device() { // as a write where it is; by the source, not measured
+		return -ePERM
+	}
 	room, errno := p.fileRoom(f.host, int64(a[3]), a[2])
 	if errno != 0 {
 		return errno
@@ -2063,6 +2077,9 @@ func sysLseek(p *Process, a []uint64) int64 {
 		p.unimplemented("lseek of a directory from where it is or from its end", a)
 		return -eNOSYS
 	}
+	if f.device() {
+		return p.deviceSeek(f, off, whence, a)
+	}
 	switch f.kind {
 	case hostFD:
 		pos, err := syscall.Seek(f.host, off, hostWhence(int(whence)))
@@ -2092,6 +2109,43 @@ func sysLseek(p *Process, a []uint64) int64 {
 	return -eSPIPE
 }
 
+// device is whether a descriptor is of one of the devices of characters that the host's own
+// stand in for: what they read and take is the host's, and where such a descriptor is, is kept
+// here, since a host that is no Mac keeps none.
+func (f *fd) device() bool {
+	if f == nil || f.kind != hostFD {
+		return false
+	}
+	switch f.path {
+	case "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom":
+		return true
+	}
+	return false
+}
+
+// deviceSeek is lseek of such a device, as measured on macOS 27.2.1: where it is counts what
+// was read and written through it, its end is at nothing, and it may be put anywhere.
+func (p *Process) deviceSeek(f *fd, off int64, whence int32, a []uint64) int64 {
+	at := f.status().at
+	switch whence {
+	case 0, 2:
+		at = off
+	case 1:
+		at += off
+	case 3, 4: // SEEK_HOLE, SEEK_DATA
+		return -eNODEV
+	default:
+		return -eINVAL
+	}
+	if at < 0 { // a Mac's kernel puts it there and says so, which a call here has no way to say
+		p.unimplemented("lseek of a device to before its start", a)
+		return -eINVAL
+	}
+	f.status().at = at
+	f.status().seeks++
+	return at
+}
+
 func sysFtruncate(p *Process, a []uint64) int64 {
 	// The limit is asked before anything else, of a descriptor that is none too: as measured.
 	if errno := p.tooLarge(a[1]); errno != 0 {
@@ -2109,6 +2163,12 @@ func sysFtruncate(p *Process, a []uint64) int64 {
 	}
 	if f == nil || f.kind != hostFD {
 		return -eBADF
+	}
+	if f.device() { // nothing is cut, and it is no error where it may be written: as measured
+		if f.accessMode() == 0 {
+			return -eINVAL
+		}
+		return 0
 	}
 	p.m.beforeRead(f.host)
 	r := hostCall(syscall.Ftruncate(f.host, int64(a[1])))
@@ -3451,6 +3511,9 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
 	case 45, 48, 51, 85: // F_RDAHEAD, F_NOCACHE, F_FULLFSYNC, F_BARRIERFSYNC
+		if f.device() && (cmd == 51 || cmd == 85) { // as measured
+			return -eNODEV
+		}
 		return p.fcntlCaching(f, cmd, arg, a)
 	case 44: // F_RDADVISE
 		return p.readAdvise(f, arg, a)

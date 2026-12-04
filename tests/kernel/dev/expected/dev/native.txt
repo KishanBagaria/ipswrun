@@ -17,6 +17,18 @@ mapped for oneself: failed (Operation not supported by device); to be shared: fa
 read at a place: 0, a zero 0; written at one: 1; what it is: 0, a device of characters 1, of size 0, the same by its name: 0 1, mode 666
 poll: 1, events 0x20; select: 2, to read 1, to write 1; cut to nothing: 0; fsync: 0; a terminal: 0; may be read 0, written 0
 mapped for oneself: failed (Operation not supported by device); to be shared: failed (Operation not supported by device); opened to be emptied: 1, to be made anew alone: -1 (File exists)
+/dev/zero: 100 read: 100; 10 written: 10; where it is then: 110; 50 read in two pieces: 50; written in two: 50; then: 210; 5 read at a place: 5; then: 210; where its duplicate is: 210
+  moved on by 3: 213; to 77 past its end: 77; far away: 4611686018427387904, and its duplicate: 4611686018427387904; to a hole: -1 (Operation not supported by device); to data: -1 (Operation not supported by device); by a whence there is none of: -1 (Invalid argument)
+  cut to 5: 0; cut where it is only read: -1 (Invalid argument); fsync: 0; to the disk itself: -1 (Operation not supported by device); past a barrier: -1 (Operation not supported by device)
+/dev/null: 100 read: 0; 10 written: 10; where it is then: 10; 50 read in two pieces: 0; written in two: 50; then: 60; 5 read at a place: 0; then: 60; where its duplicate is: 60
+  moved on by 3: 63; to 77 past its end: 77; far away: 4611686018427387904, and its duplicate: 4611686018427387904; to a hole: -1 (Operation not supported by device); to data: -1 (Operation not supported by device); by a whence there is none of: -1 (Invalid argument)
+  cut to 5: 0; cut where it is only read: -1 (Invalid argument); fsync: 0; to the disk itself: -1 (Operation not supported by device); past a barrier: -1 (Operation not supported by device)
+/dev/random: 100 read: 100; 10 written: 10; where it is then: 110; 50 read in two pieces: 50; written in two: 50; then: 210; 5 read at a place: 5; then: 210; where its duplicate is: 210
+  moved on by 3: 213; to 77 past its end: 77; far away: 4611686018427387904, and its duplicate: 4611686018427387904; to a hole: -1 (Operation not supported by device); to data: -1 (Operation not supported by device); by a whence there is none of: -1 (Invalid argument)
+  cut to 5: 0; cut where it is only read: -1 (Invalid argument); fsync: 0; to the disk itself: -1 (Operation not supported by device); past a barrier: -1 (Operation not supported by device)
+/dev/urandom: 100 read: 100; 10 written: -1 (Operation not permitted); where it is then: 100; 50 read in two pieces: 50; written in two: -1 (Operation not permitted); then: 150; 5 read at a place: 5; then: 150; where its duplicate is: 150
+  moved on by 3: 153; to 77 past its end: 77; far away: 4611686018427387904, and its duplicate: 4611686018427387904; to a hole: -1 (Operation not supported by device); to data: -1 (Operation not supported by device); by a whence there is none of: -1 (Invalid argument)
+  cut to 5: 0; cut where it is only read: -1 (Invalid argument); fsync: 0; to the disk itself: -1 (Operation not supported by device); past a barrier: -1 (Operation not supported by device)
 == devfd
 a file's descriptor opened by its name: a descriptor of its own 1; it reads "cd" from where the first was, and the first is then at 4
 it is a file of 6 bytes; itself, not followed, a file of 6 bytes; there to be asked of: 0

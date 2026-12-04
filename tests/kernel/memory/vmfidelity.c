@@ -45,13 +45,18 @@ int main(void) {
 	mach_vm_address_t addr = (mach_vm_address_t)m + PG;
 	mach_vm_size_t sz = 0;
 	natural_t depth = 0;
-	vm_region_submap_info_data_64_t info;
-	memset(&info, 0, sizeof info);
-	mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
-	kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt);
+	// The newest shape is asked for by its length in words, 21, and not by the name the headers
+	// give it, which is the length of whatever shape was newest where this was built.
+	union {
+		vm_region_submap_info_data_64_t info;
+		natural_t words[32];
+	} whole;
+	memset(&whole, 0, sizeof whole);
+	mach_msg_type_number_t cnt = 21;
+	kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)&whole, &cnt);
 	printf("recurse v3: kr=%d cnt=%u depth=%u off=%lld sz=%llu prot=%d max=%d inh=%u sub=%d res>=1:%d\n",
 	       kr, cnt, depth, (long long)(addr - (mach_vm_address_t)m), (unsigned long long)sz / PG,
-	       info.protection, info.max_protection, info.inheritance, info.is_submap, info.pages_resident >= 1);
+	       whole.info.protection, whole.info.max_protection, whole.info.inheritance, whole.info.is_submap, whole.info.pages_resident >= 1);
 	mach_msg_type_number_t c_short = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
 	vm_region_submap_short_info_data_64_t sinfo;
 	addr = (mach_vm_address_t)m + PG; depth = 0;
@@ -61,7 +66,7 @@ int main(void) {
 	addr = (mach_vm_address_t)m + PG; depth = 0;
 	printf("recurse too_small=%d past_end=%d\n",
 	       mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)&sinfo, &c_bad),
-	       (addr = ~0ull - PG, c_bad = VM_REGION_SUBMAP_INFO_COUNT_64, mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)&info, &c_bad)));
+	       (addr = ~0ull - PG, c_bad = 21, mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)&whole, &c_bad)));
 	munmap(m, 4 * PG);
 
 	// 2. mmap MAP_FIXED below 4 GB (__PAGEZERO)

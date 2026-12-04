@@ -183,7 +183,7 @@ for guest in ${guests//,/ }; do
 	for release in ${releases[@]+"${releases[@]}"}; do
 		cat "$out/${release#* }.verdict"
 	done
-	! cat "$out"/*.verdict 2>/dev/null | grep -q 'DIFFERS$\|no expectation' || failed=1
+	! cat "$out"/*.verdict 2>/dev/null | grep -qE 'DIFFERS$|no expectation' || failed=1
 done
 [ ${#skipped[@]} -eq 0 ] || printf '%s\n' "${skipped[@]}"
 
