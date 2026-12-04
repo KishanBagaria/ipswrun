@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"os"
 	pathpkg "path"
 	"slices"
@@ -541,6 +542,8 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	"guarded_open_dprotected_np": func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[3]) },
 	"guarded_write_np":           func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
 	"guarded_pwrite_np":          func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"setattrlist":                func(p *Process, a []uint64) func(int64) { return p.settingAttributes(a, false) },
+	"fsetattrlist":               func(p *Process, a []uint64) func(int64) { return p.settingAttributes(a, true) },
 	"mkfifo":                     func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
 	"mkfifoat":                   func(p *Process, a []uint64) func(int64) { return nil },
 }
@@ -549,8 +552,31 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
-var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
+var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
 	"open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
+
+// settingAttributes is setattrlist(path, list, values, size, options) and fsetattrlist of a
+// descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
+// mode is told of as chmod's is, and flags or the time it was written as chflags' and utimes'
+// are, of the link itself where it is not to be followed, as measured as root in a virtual
+// machine (macOS 27.2; tests/kernel/files/fsevents.c). Other attributes, and several at once,
+// were not measured.
+func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
+	const mode, flags, written, noFollow = 0x20000, 0x40000, 0x400, 1 // ATTR_CMN_ACCESSMASK, ATTR_CMN_FLAGS, ATTR_CMN_MODTIME; FSOPT_NOFOLLOW
+	list := p.read(a[1], 24)
+	kind, known := map[uint32]int32{mode: fseChown, flags: fseStatChanged, written: fseStatChanged}[le.Uint32(list[4:])]
+	if !known || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
+		return func(r int64) {
+			if r >= 0 {
+				p.unimplemented("setattrlist of other than a mode, flags or the time a file was written, while the files' changes are watched (/dev/fsevents)", a)
+			}
+		}
+	}
+	if descriptor {
+		return p.touchingFD(a[0], kind)
+	}
+	return p.touching(p.cstr(a[0]), a[4]&noFollow == 0, kind)
+}
 
 // changing is a call about to be made while something watches the files' changes: what is
 // to be done once it has been.

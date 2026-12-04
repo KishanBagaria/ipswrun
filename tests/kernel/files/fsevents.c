@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <sys/attr.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -430,6 +431,40 @@ int main(void) {
 	after("opened so to read");
 	unlink(P("gp"));
 	after("and removed");
+
+	// What the library asks by setattrlist: a file's mode and flags set without following a
+	// link (lchmod, lchflags), and each asked for outright, of a file and of a link to it.
+	close(open(P("sa"), O_CREAT | O_WRONLY, 0644));
+	symlink("sa", P("sl"));
+	after("a file and a link to it made");
+	lchmod(P("sa"), 0600);
+	after("the file's mode set, a link not followed (lchmod)");
+	lchmod(P("sl"), 0700);
+	after("the link's own mode set so");
+	lchflags(P("sa"), UF_HIDDEN);
+	after("the file's flags set, a link not followed (lchflags)");
+	lchflags(P("sa"), 0);
+	after("and set back");
+	struct attrlist want = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_ACCESSMASK, 0, 0, 0, 0};
+	uint32_t bits = 0640;
+	setattrlist(P("sa"), &want, &bits, sizeof bits, 0);
+	after("the mode set by setattrlist");
+	setattrlist(P("sl"), &want, &bits, sizeof bits, 0);
+	after("the same through the link");
+	want.commonattr = ATTR_CMN_FLAGS, bits = UF_NODUMP;
+	setattrlist(P("sa"), &want, &bits, sizeof bits, 0);
+	after("the flags set by setattrlist");
+	want.commonattr = ATTR_CMN_MODTIME;
+	struct timespec when = {1000000000, 0};
+	setattrlist(P("sa"), &want, &when, sizeof when, 0);
+	after("the time it was written set by setattrlist");
+	int sf = open(P("sa"), O_RDONLY);
+	want.commonattr = ATTR_CMN_ACCESSMASK, bits = 0644;
+	fsetattrlist(sf, &want, &bits, sizeof bits, 0);
+	close(sf);
+	after("the mode set by fsetattrlist");
+	unlink(P("sl")), unlink(P("sa"));
+	after("both removed");
 
 	// Watchers of some kinds, and one told in short.
 	int8_t some[16] = {0}, few[3] = {1, 1, 1};
