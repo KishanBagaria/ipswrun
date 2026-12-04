@@ -5,6 +5,7 @@ ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
 $(BIN)/ipc: LIBS = -framework CoreFoundation
+$(BIN)/interest: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/registry: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/power: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface

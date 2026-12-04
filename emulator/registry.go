@@ -761,7 +761,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 				return migCode(migBadArguments), true
 			}
 			return migData(le32(uint32(truth(slices.Contains(rootClasses, class))))), true
-		case 2856: // io_service_get_state: Root is an IORegistryEntry, not an IOService (measured)
+		case 2856, 2869: // io_service_get_state, io_service_add_interest_notification_64: Root is an IORegistryEntry, not an IOService (measured)
 			return migCode(ioReturnBadArgument), true
 		}
 	}
@@ -790,6 +790,8 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 	}
 	switch id {
+	case 2869: // io_service_add_interest_notification_64
+		return p.serviceInterest(body, serviceInterests)
 	case 2800: // io_object_get_class: DT nodes are allocated by IODeviceTreeAlloc as IOService (measured on macOS 27.2.1)
 		return migName(serviceClass), true
 	case 2801: // io_object_conforms_to
@@ -1394,4 +1396,42 @@ func (o *ioWalk) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		return migCode(0), true
 	}
 	return ioIteratorMeta(p, id, body)
+}
+
+// serviceInterests are the kinds of interest a service takes, as measured on macOS 27.2.1 of the
+// services' root, of a node of the device tree and of IOResources: any other is unsupported.
+var serviceInterests = []string{"IOGeneralInterest", "IOBusyInterest", "IOAppPowerStateInterest", "IOPriorityPowerStateInterest", "IOConsoleSecurityInterest"}
+
+// serviceInterest answers io_service_add_interest_notification_64 of a service that takes the
+// kinds given. A port to be told on comes first, as a descriptor; then the kind of interest, and
+// what the program wants handed back with each message. The answer is an object that stands for
+// the registration, and no message comes of registering (measured). Nothing is ever sent to the
+// port: no service here ends, is busy or changes its power.
+func (p *Process) serviceInterest(body []byte, kinds []string) (migReply, bool) {
+	at, ok := descriptors(body, func(int, byte) {})
+	interest := ioReader{data: body, at: at + 8}
+	kind := interest.name()
+	if !ok || interest.failed {
+		return migCode(migBadArguments), true
+	}
+	if !slices.Contains(kinds, kind) {
+		return migCode(ioReturnUnsupported), true
+	}
+	p.note("  IOKit interest in a service: %s", kind)
+	return p.migObject(interestObject{}), true
+}
+
+// interestObject stands for a program's registration to be told of a service.
+type interestObject struct{}
+
+func (interestObject) released() {}
+
+func (interestObject) request(_ *Process, id uint32, _ []byte) (migReply, bool) {
+	switch id {
+	case 2800: // io_object_get_class, as measured
+		return migName("IOServiceMessageUserNotification"), true
+	case 2810, 2856, 2889: // io_registry_entry_get_name, io_service_get_state, io_registry_entry_get_property_bin_buf: it is no entry of the registry and no service (measured: no name, no state, and no property given)
+		return migCode(ioReturnBadArgument), true
+	}
+	return migReply{}, false
 }

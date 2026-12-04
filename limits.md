@@ -104,6 +104,8 @@ The registry is the device tree the restore image has for the `--device`, shown 
 
 To be told of services arriving (`io_service_add_notification_bin`) is to be handed those already there, and no message after: the services of a machine here are all it will have.
 
+To be told of a service (`io_service_add_interest_notification_64`; [tests/kernel/mach/interest.c](tests/kernel/mach/interest.c), the same natively) is taken of the kinds a Mac takes, and nothing is told after: no service here ends, is busy or changes its power. Of `IOPMrootDomain` a Mac tells one message at once to whoever asks for `IOPriorityPowerStateInterest` or `IOPMSystemCapabilityInterest` (measured: id 53, 156 bytes); here it is not told.
+
 Not known to hold on an iPhone: the rule for zeros and the device's name (the first of its `compatible` strings) were measured on a Mac. The iOS runs were read, not compared with a device.
 
 ## Survey of a release's own binaries
@@ -347,6 +349,8 @@ Signals are sent, end a process, and have handlers run as a Mac's kernel runs th
 - **A kqueue's watch of the file systems themselves** (`EVFILT_FS`: a mount, an unmount, a volume low on room; [tests/kernel/io/fsfilter.c](tests/kernel/io/fsfilter.c), the same natively, on the oldest macOS here and on iOS) is taken as a Mac takes it, of any number and any kinds of change, and is told nothing: nothing here mounts or unmounts a volume or fills one.
 - **A descriptor as a Mach right** (`fileport_makeport`, `fileport_makefd`; [tests/kernel/io/fileport.c](tests/kernel/io/fileport.c), measured on macOS 27.2.1 and not on an iPhone). From the source and not measured: that a semaphore and a watcher of the files' changes are refused. Stopping: a right made of a session with the network's policy, and of a descriptor guarded against it (`GUARD_FILEPORT`), which raises a guard exception that is not built.
 - **A kqueue's watch of a file's changes** (`EVFILT_VNODE`): from the source and not measured: what a rename tells is taken for every rename of a file that replaces nothing or a file of one name, as `post_rename` has it, where files in one directory and between two, and directories, were measured. Stopping, if the file or directory is watched: `msync` of a file mapped to be shared; a directory renamed over another, a file over one with other names, an exchange (`RENAME_SWAP`) of anything but two files of one directory, and a rename told how in any other way; a name for a link; a file made where a link leads; `fcntl` that sets room aside or a size; a mapping or an unlock of a watched file of the system volume; and unmeasured variants (`pwritev`, protected opens/writes, `mknod`, `exchangedata`, `fclonefileat`, `copyfile`, `fsctl`). Stopping too: a watch for `NOTE_NONE` or a lease, or of standard input/output, a terminal, a named pipe's file, or named shared memory. Not told: host changes outside the emulator, and `NOTE_REVOKE`.
+
+From the source and not measured: that a call on a workloop or the work queue's kqueue that asks only for what was refused of its changes (`KEVENT_FLAG_ERROR_EVENTS`) is given nothing that is ready, as it is measured of a kqueue.
 
 In user kqueues (`kqueue`/`kevent`/`kevent64`/`kevent_qos` on a kqueue fd): watching other unmeasured descriptor kinds is accepted and never fires (waiting on one stops as unimplemented); `kevent_qos` with a non-empty `data_out` buffer on a user kqueue stops as unimplemented.
 

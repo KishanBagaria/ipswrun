@@ -247,7 +247,10 @@ func (p *Process) kevents(q *kqueue, a []uint64) int64 {
 			return int64(n)
 		}
 	}
-	if p.current.state != runnable || a[3] == 0 || int32(a[4]) <= 0 || q.servicer != p.current {
+	// A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is
+	// given nothing that is ready: xnu's kevent_args_requesting_events, from the source and
+	// not measured of a workloop, as it is measured of a kqueue.
+	if p.current.state != runnable || a[3] == 0 || int32(a[4]) <= 0 || q.servicer != p.current || a[7]&keventFlagErrorEvents != 0 {
 		return 0
 	}
 	n := min(len(q.ready), int(int32(a[4])))

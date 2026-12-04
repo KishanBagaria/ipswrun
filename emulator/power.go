@@ -238,35 +238,12 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		p.m.ioPowerConns++
 		return migPortData(p.kernelRight(&powerConnection{m: p.m}), le32(0)), true
 	case 2869: // io_service_add_interest_notification_64
-		// A port to be told on comes first, as a descriptor; then the kind of interest, and what
-		// the program wants handed back with each message. The answer is an object that stands
-		// for the registration. Nothing is ever sent to the port: the system's power does not
-		// change here.
-		at, ok := descriptors(body, func(int, byte) {})
-		interest := ioReader{data: body, at: at + 8}
-		kind := interest.name()
-		if !ok || interest.failed {
-			return migCode(migBadArguments), true
-		}
-		// The kinds there are, as measured: of the system's power (which IORegisterForSystemPower
-		// asks) and of it before others, of what the system can do, of the service's own state, of its
-		// being busy, and of the console's being locked. None
-		// of those changes here. Any other is one the kernel does not have.
-		if !slices.Contains([]string{"IOAppPowerStateInterest", "IOPriorityPowerStateInterest", "IOGeneralInterest", "IOBusyInterest", "IOPMSystemCapabilityInterest", "IOConsoleSecurityInterest"}, kind) {
-			return migCode(ioReturnUnsupported), true
-		}
-		p.note("  IOKit interest in the power root: %s", kind)
-		return p.migObject(powerInterest{}), true
+		// The kinds there are, as measured: a service's, and of what the system can do. None of
+		// those changes here.
+		return p.serviceInterest(body, append([]string{"IOPMSystemCapabilityInterest"}, serviceInterests...))
 	}
 	return migReply{}, false
 }
-
-// powerInterest stands for a program's registration to be told of the system's power.
-type powerInterest struct{}
-
-func (powerInterest) released() {}
-
-func (powerInterest) request(*Process, uint32, []byte) (migReply, bool) { return migReply{}, false }
 
 // powerConnection is an open RootDomainUserClient connection to IOPMrootDomain.
 type powerConnection struct {
