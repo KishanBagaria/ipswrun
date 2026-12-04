@@ -106,7 +106,12 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 	}
 	// Compressed, of a file with nothing to say how it is, is taken and not kept, as measured
 	// of a file and a directory: it is how tar unpacks every file.
-	if flags &^= compressed; flags&^(user|flagNoUnlink) != 0 || flags&acted != 0 {
+	flags &^= compressed
+	if p.uid == 0 && flags&^user == flagRestricted && flags&acted == 0 && p.keepsClassOf(id) {
+		p.m.flags[id] = flags
+		return 0
+	}
+	if flags&^(user|flagNoUnlink) != 0 || flags&acted != 0 {
 		p.unimplemented(fmt.Sprintf("chflags to %#x, flags the kernel acts on", flags), a)
 		return -eNOSYS
 	}
@@ -116,6 +121,40 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 		p.m.flags[id] = flags
 	}
 	return 0
+}
+
+// flagRestricted is the flag that a file is the system's to change and nobody else's
+// (SF_RESTRICTED). A program of the system's that keeps a class of storage makes a directory,
+// gives it the class (see sandboxStorageClass) and then this flag, as mobileassetd does of its
+// folders under /System/Library/AssetsV2: on a Mac those carry the flag and the class, and are
+// written by the program that keeps the class. So root sets the flag on a file whose class the
+// program has the entitlement for, and it is said back. What it then keeps others from, as
+// measured natively of a user in such a directory that everyone may write by its mode: a file,
+// a directory or a link made in it, and being told that it may be written, are EPERM
+// (restricted). What was not measured stops: a name there taken out or moved by a program that
+// does not keep the class, and anything of the kind asked by root without it.
+const flagRestricted = 0x80000
+
+// keepsClassOf is whether the program has the entitlement for the class of storage a file was
+// given.
+func (p *Process) keepsClassOf(id hostFile) bool {
+	class, has := p.m.xattrs[id][rootlessAttribute]
+	return has && strings.Contains(p.entitlements, "<key>com.apple.rootless.storage."+string(class)+"</key>")
+}
+
+// restricted is why a name may not be added to a directory (or, with taking, taken out of it)
+// that was given the flag that it is restricted: 0 if it may, or if the directory has no such
+// flag. Only a directory kept here is asked; the system volume's own are refused elsewhere.
+func (p *Process) restricted(dir string, taking bool) int64 {
+	_, id, errno := p.changeableMeta(dir, true)
+	switch {
+	case errno != 0 || p.m.flags[id]&flagRestricted == 0, p.uid == 0 && p.keepsClassOf(id):
+		return 0
+	case p.uid != 0 && !taking:
+		return -ePERM
+	}
+	p.unimplemented("a change in a directory that is restricted, by a program that does not keep its class of storage, which was not measured", nil)
+	return -eNOSYS
 }
 
 // sysChflags is chflags(path, flags), and sysFchflags the same of an open file.

@@ -2267,6 +2267,9 @@ func (p *Process) accessFor(path string, mode uint64, follow bool) int64 {
 	if !p.permits(info, want) {
 		return -eACCES
 	}
+	if want&2 != 0 && info.flags&flagRestricted != 0 && info.mode&syscall.S_IFMT == syscall.S_IFDIR && !isDescriptor {
+		return p.restricted(path, false)
+	}
 	return 0
 }
 
@@ -2398,7 +2401,7 @@ func (p *Process) mayAdd(t target, path string) int64 {
 	if dir, ok := p.directoryOf(path); ok && !p.permits(dir, 2) {
 		return -eACCES
 	}
-	return 0
+	return p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), false)
 }
 
 // mayTake is why a name that is there may not be taken out of its directory, removed or moved:
@@ -2414,7 +2417,11 @@ func (p *Process) mayTake(t target, path string) int64 {
 		return 0
 	case !p.permits(dir, 2):
 		return -eACCES
-	case dir.mode&syscall.S_ISVTX == 0 || p.uid == 0 || p.uid == p.m.ownerOf(dir).UID:
+	}
+	if errno := p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), true); errno != 0 {
+		return errno
+	}
+	if dir.mode&syscall.S_ISVTX == 0 || p.uid == 0 || p.uid == p.m.ownerOf(dir).UID {
 		return 0
 	}
 	var st syscall.Stat_t

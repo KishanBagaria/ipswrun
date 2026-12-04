@@ -248,6 +248,28 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				if x0, carry, _ := p.trap(macSys, polAddr, 264, argAddr); carry || x0 != 0 {
 					t.Fatalf("Sandbox 264 verify = carry:%v x0:%d, want 0", carry, x0)
 				}
+				// The program that keeps the class then says the directory is restricted, and still
+				// makes a file in it; a user, whom its mode lets write, is refused (EPERM).
+				if err := os.Chmod(dir, 0o777); err != nil {
+					t.Fatal(err)
+				}
+				if x0, carry, _ := p.trap(number(t, "fchflags"), fd, flagRestricted); carry || x0 != 0 {
+					t.Fatalf("fchflags restricted = carry:%v x0:%d, want 0", carry, x0)
+				}
+				insideAddr := base + 0x300
+				p.write(insideAddr, str(guestDir+"/inside"))
+				if x0, carry, _ := p.trap(number(t, "mkdir"), insideAddr, 0o755); carry {
+					t.Fatalf("mkdir in a restricted directory by its keeper: errno %d", x0)
+				}
+				p.uid = p.m.user.uid
+				p.write(insideAddr, str(guestDir+"/other"))
+				if x0, carry, _ := p.trap(number(t, "mkdir"), insideAddr, 0o755); !carry || x0 != ePERM {
+					t.Fatalf("mkdir in a restricted directory by a user = carry:%v x0:%d, want EPERM", carry, x0)
+				}
+				if x0, carry, _ := p.trap(number(t, "access"), pathAddr, 2); !carry || x0 != ePERM {
+					t.Fatalf("access to write a restricted directory by a user = carry:%v x0:%d, want EPERM", carry, x0)
+				}
+				p.uid = 0
 				// The other call number stops as unimplemented (not mis-dispatched).
 				p.survey = true
 				p.missing = nil
