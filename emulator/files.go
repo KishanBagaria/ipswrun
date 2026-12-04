@@ -1795,6 +1795,8 @@ func sysWrite(p *Process, a []uint64) int64 {
 			r = p.pipeWrite(f, nil)
 		case k.tcp != nil || k.udp != nil || k.icmp != nil || k.control != nil:
 			r = p.socketSend(f, nil, 0, true)
+		case k.route:
+			r = p.routeSend(nil)
 		case k.events != nil:
 			r = -eOPNOTSUPP
 		case k.lone:

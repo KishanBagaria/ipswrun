@@ -528,6 +528,9 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	if f.kind == socketFD && f.sock.tcp != nil {
 		return p.tcpIoctl(f, a)
 	}
+	if f.kind == socketFD && f.sock.route {
+		return p.routeIoctl(f, a)
+	}
 	if f.kind == socketFD && f.sock.events != nil {
 		return p.eventIoctl(f, a)
 	}

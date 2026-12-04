@@ -104,6 +104,9 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 	case h.name != 0:
 		p.unimplemented("sendmsg to an address, on a stream socket", a)
 		return -eNOSYS
+	case f.sock.route:
+		p.unimplemented("sendmsg on a routing socket, which was not measured", a)
+		return -eNOSYS
 	case f.sock.events != nil:
 		return -eOPNOTSUPP
 	case f.sock.lone:

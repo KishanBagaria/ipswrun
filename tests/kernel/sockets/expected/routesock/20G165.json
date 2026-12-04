@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "raw, protocol 0: a socket\nraw, protocol 2: a socket\nraw, protocol 17: a socket\nraw, protocol 30: a socket\nraw, protocol 255: a socket\nraw, protocol 256: a socket\nraw, protocol -1: a socket\nmode 140666 size 0 blksize 8192\ntype: ok 3 (4 bytes)\nrcvbuf: ok 8192 (4 bytes)\nsndbuf: ok 8192 (4 bytes)\nerror: ok 0 (4 bytes)\nuseloopback: ok 64 (4 bytes)\nnread: ok 0 (4 bytes)\nacceptconn: Protocol not available -1 (4 bytes)\ngetsockname: Invalid argument len 128\ngetpeername: 0 len 2: 2 17\npoll: 1 revents 0x4\nread with nothing there: Resource temporarily unavailable\nFIONREAD: 0 0\nkevent add: 0, ready: 0\nwrite of nothing: No buffer space available; of 3 bytes: No buffer space available\nbind: Invalid argument; connect: Invalid argument; listen: Operation not supported on socket\nset useloopback 0: Invalid argument\n",
+  "version": "11.6"
+}

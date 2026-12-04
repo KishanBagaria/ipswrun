@@ -529,11 +529,20 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 			}
 		}
 	},
-	"write":    func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
-	"pwrite":   func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
-	"writev":   func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
-	"mkfifo":   func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
-	"mkfifoat": func(p *Process, a []uint64) func(int64) { return nil },
+	"write":  func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"pwrite": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"writev": func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	// By a guarded descriptor a file is made and written as by any other, and told the same: as
+	// measured as root in a virtual machine (macOS 27.2; tests/kernel/files/fsevents.c).
+	"guarded_open_np": func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[3]) },
+	// Nor does it matter that an open says how the file is protected (the same measurement).
+	"open_dprotected_np":         func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[1]) },
+	"openat_dprotected_np":       func(p *Process, a []uint64) func(int64) { return p.opening(p.pathAt(a[0], a[1]), a[2]) },
+	"guarded_open_dprotected_np": func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[3]) },
+	"guarded_write_np":           func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"guarded_pwrite_np":          func(p *Process, a []uint64) func(int64) { return p.writing(a[0]) },
+	"mkfifo":                     func(p *Process, a []uint64) func(int64) { return nil }, // a pipe with a name is made and nothing told, as measured
+	"mkfifoat":                   func(p *Process, a []uint64) func(int64) { return nil },
 }
 
 // unmeasuredChanges are calls that change a file in ways that were not measured, or that
@@ -541,7 +550,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
 var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlist", "setattrlistat", "fsetattrlist", "exchangedata", "copyfile", "fcopyfile",
-	"guarded_open_np", "guarded_open_dprotected_np", "open_dprotected_np", "open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_write_np", "guarded_pwrite_np", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
+	"open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
 
 // changing is a call about to be made while something watches the files' changes: what is
 // to be done once it has been.
@@ -594,7 +603,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 // alwaysNoted are the calls of changes that leave something to be told later, when the file
 // is closed, whether or not anything watches yet: that a file was written to, what it is
 // called now, what it was when it lost its name.
-var alwaysNoted = []string{"open", "openat", "write", "pwrite", "writev", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
+var alwaysNoted = []string{"open", "openat", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
 
 func (p *Process) pathAt(dirfd, path uint64) string {
 	s, errno := p.at(dirfd, path)

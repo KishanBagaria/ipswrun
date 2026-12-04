@@ -68,6 +68,7 @@ type socket struct {
 	// datagram, of a datagram socket, is what it has that a stream socket has not (see
 	// datagrams.go).
 	datagram *datagrams
+	route    bool         // a routing socket (see routesocket.go)
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
 	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
@@ -184,8 +185,7 @@ func sysSocket(p *Process, a []uint64) int64 {
 			if kind == socketStream || kind == socketDatagram {
 				return -ePROTONOSUPPORT
 			}
-			p.unimplemented("PF_ROUTE raw socket", a)
-			return -eNOSYS
+			return p.routeSocket()
 		case 27, 29: // PF_NDRV, PF_KEY
 			if kind == socketStream || kind == socketDatagram {
 				return -ePROTONOSUPPORT
@@ -508,6 +508,8 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 		return p.icmpSend(f, data, flags, 0, 0, nil)
 	case f.sock.tcp != nil:
 		return p.tcpSend(f, data, flags, written)
+	case f.sock.route:
+		return p.routeSend(data)
 	case f.sock.events != nil: // the kernel takes nothing on its event socket
 		return -eOPNOTSUPP
 	case f.sock.lone: // connected to nobody, as measured
@@ -543,6 +545,8 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 		return errno
 	}
 	switch {
+	case f.sock.route:
+		return fail(p.routeSend(op.data))
 	case f.sock.events != nil:
 		return fail(-eOPNOTSUPP)
 	case f.sock.lone:
@@ -841,6 +845,9 @@ func sysShutdown(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	case s.tcp != nil:
 		return p.tcpShutdown(s, a)
+	case s.route:
+		p.unimplemented("shutdown of a routing socket, after which what it answers was not measured", a)
+		return -eNOSYS
 	case s.events != nil:
 		p.unimplemented("shutdown of the kernel's event socket, which was not measured", a)
 		return -eNOSYS
@@ -973,6 +980,10 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.control != nil:
 	case f.sock.tcp != nil:
 	case a[1] != levelSocket:
+	case f.sock.route:
+		if value, errno = p.routeOption(a); errno != 0 {
+			return errno
+		}
 	case a[2] == optionType && f.sock.events != nil:
 		value = socketRaw
 	case a[2] == optionReceiveSize && f.sock.events != nil:
@@ -1053,6 +1064,8 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	case f.sock.tcp != nil:
 		return p.tcpSetsockopt(f, a)
+	case f.sock.route:
+		return p.routeSetOption(a)
 	case f.sock.cantSend && f.sock.cantReceive:
 		return -eINVAL
 	case f.sock.events != nil:
@@ -1153,6 +1166,9 @@ func sysGetsockname(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	if f.sock.route { // it has none, as measured
+		return -eINVAL
+	}
 	if f.sock.events != nil {
 		p.unimplemented("the name of the kernel's event socket, which was not measured", a)
 		return -eNOSYS
@@ -1197,6 +1213,8 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 		return -eNOTCONN
 	case f.sock.tcp != nil:
 		return p.tcpPeer(f.sock, a)
+	case f.sock.route: // two bytes, a length and the routing domain: as measured
+		return p.socketName(a, []byte{2, domainRoute})
 	case f.sock.events != nil:
 		p.unimplemented("the name of what the kernel's event socket is connected to, which was not measured", a)
 		return -eNOSYS

@@ -21,6 +21,14 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+// The guarded calls, which no header a program may use declares.
+typedef uint64_t guardid_t;
+extern int guarded_open_np(const char *, const guardid_t *, unsigned, int, ...);
+extern int guarded_close_np(int, const guardid_t *);
+extern ssize_t guarded_write_np(int, const guardid_t *, const void *, size_t);
+extern ssize_t guarded_pwrite_np(int, const guardid_t *, const void *, size_t, off_t);
+extern int guarded_open_dprotected_np(const char *, const guardid_t *, unsigned, int, int, int, ...);
+
 typedef struct {
 	int8_t *event_list;
 	int32_t num_events;
@@ -372,6 +380,56 @@ int main(void) {
 	after("the mode set twice");
 	utimes(P("e"), tv), utimes(P("child"), tv), utimes(P("e"), tv);
 	after("times of one, of another, of the first");
+
+	// A file made, written to and closed by a guarded descriptor, as opendirectoryd keeps its
+	// own, and one that is there opened so.
+	guardid_t guard = 0x1234;
+	h = guarded_open_np(P("gd"), &guard, 1 | 2, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+	guarded_write_np(h, &guard, "12", 2);
+	guarded_close_np(h, &guard);
+	after("a file made by a guarded open, written to by its guard and closed");
+	h = guarded_open_np(P("gd"), &guard, 1 | 2, O_WRONLY | O_CLOEXEC);
+	guarded_pwrite_np(h, &guard, "3", 1, 0);
+	guarded_close_np(h, &guard);
+	after("opened so again and written at a place");
+	h = guarded_open_np(P("gd"), &guard, 1 | 2, O_RDONLY | O_CLOEXEC);
+	guarded_close_np(h, &guard);
+	after("opened so to read");
+	h = guarded_open_np(P("gd"), &guard, 1 | 2, O_WRONLY | O_CLOEXEC);
+	guarded_close_np(h, &guard);
+	after("opened so to write, and nothing written");
+	unlink(P("gd"));
+	after("and removed");
+
+	// The same by the opens that say how a file is protected, guarded and not.
+	h = open_dprotected_np(P("dp"), O_CREAT | O_WRONLY | O_CLOEXEC, 3, 0, 0644);
+	write(h, "12", 2);
+	close(h);
+	after("a file made by an open that says its protection, written to and closed");
+	h = open_dprotected_np(P("dp"), O_WRONLY | O_CLOEXEC, 3, 0);
+	close(h);
+	after("opened so to write, and nothing written");
+	h = open_dprotected_np(P("dp"), O_RDONLY | O_CLOEXEC, 3, 0);
+	close(h);
+	after("opened so to read");
+	unlink(P("dp"));
+	after("and removed");
+	h = guarded_open_dprotected_np(P("gp"), &guard, 1 | 2, O_CREAT | O_RDWR | O_CLOEXEC, 3, 0, 0644);
+	guarded_write_np(h, &guard, "12", 2);
+	guarded_close_np(h, &guard);
+	after("a file made by a guarded open that says its protection, written to and closed");
+	h = guarded_open_dprotected_np(P("gp"), &guard, 1 | 2, O_RDWR | O_CLOEXEC, 3, 0);
+	guarded_pwrite_np(h, &guard, "3", 1, 0);
+	guarded_close_np(h, &guard);
+	after("opened so again and written at a place");
+	h = guarded_open_dprotected_np(P("gp"), &guard, 1 | 2, O_RDWR | O_CLOEXEC, 3, 0);
+	guarded_close_np(h, &guard);
+	after("opened so to write, and nothing written");
+	h = guarded_open_dprotected_np(P("gp"), &guard, 1 | 2, O_RDONLY | O_CLOEXEC, 3, 0);
+	guarded_close_np(h, &guard);
+	after("opened so to read");
+	unlink(P("gp"));
+	after("and removed");
 
 	// Watchers of some kinds, and one told in short.
 	int8_t some[16] = {0}, few[3] = {1, 1, 1};

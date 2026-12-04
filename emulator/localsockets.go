@@ -94,6 +94,9 @@ func sysBind(p *Process, a []uint64) int64 {
 	if s.tcp != nil {
 		return p.tcpBind(s, a)
 	}
+	if s.route { // as measured
+		return -eINVAL
+	}
 	if s.events != nil || !s.lone && s.datagram == nil && s.name == nil {
 		p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
 		return -eNOSYS
@@ -157,6 +160,8 @@ func sysListen(p *Process, a []uint64) int64 {
 		return p.tcpListen(s, a)
 	case s.datagram != nil: // nobody connects to one of these to be accepted, as measured
 		return -eOPNOTSUPP
+	case s.route: // as measured
+		return -eOPNOTSUPP
 	case s.events != nil || !s.lone:
 		p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
 		return -eNOSYS
@@ -194,6 +199,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 	}
 	if s.tcp != nil {
 		return p.tcpConnect(f, a, false)
+	}
+	if s.route { // as measured
+		return -eINVAL
 	}
 	if s.events != nil {
 		p.unimplemented("connect of the kernel's event socket", a)
@@ -281,6 +289,9 @@ func sysAccept(p *Process, a []uint64) int64 {
 	case f.sock.udp != nil, f.sock.icmp != nil: // as measured
 		return -eOPNOTSUPP
 	case p.controlStops(f.sock, "accept", a):
+		return -eNOSYS
+	case f.sock.route:
+		p.unimplemented("accept on a routing socket, which was not measured", a)
 		return -eNOSYS
 	case f.sock.events != nil: // the kernel's own takes nobody, by the source
 		return -eOPNOTSUPP
