@@ -17,10 +17,11 @@ import (
 // exits.
 type Machine struct {
 	cfg     Config
-	backend Backend   // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
-	user    user      // whom the guests run as, and who owns the home: the platform's (see userOf)
-	dyld    []byte    // the build's dyld, as the emulated CPU runs it
-	mounts  []mounted // the home among them; longest guest path first
+	trust   trustCaches // the release's trust caches, read when first asked of
+	backend Backend     // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
+	user    user        // whom the guests run as, and who owns the home: the platform's (see userOf)
+	dyld    []byte      // the build's dyld, as the emulated CPU runs it
+	mounts  []mounted   // the home among them; longest guest path first
 	procs   []*Process
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching

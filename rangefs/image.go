@@ -702,3 +702,39 @@ func (f *File) Pread(off, n int64) ([]byte, error) {
 
 // ReadAll returns the whole file.
 func (f *File) ReadAll() ([]byte, error) { return f.Pread(0, f.size) }
+
+// TrustCaches are the lists the restore image has for Device of the code its kernel takes on
+// trust (the hashes of the code directories of the programs and libraries of the release), each
+// under the manifest's key for it. A list only the device can decrypt is left out.
+func (m *Image) TrustCaches() (map[string][]byte, error) {
+	identities, err := m.deviceIdentities()
+	if err != nil {
+		return nil, err
+	}
+	caches := map[string][]byte{}
+	for _, identity := range identities {
+		if strings.Contains(identity.Info.Variant, "Recovery") || strings.Contains(identity.Info.Variant, "Research") {
+			continue
+		}
+		for key, entry := range identity.Manifest {
+			if !strings.HasSuffix(key, "TrustCache") || entry.Info.Path == "" || caches[key] != nil {
+				continue
+			}
+			raw, err := m.readArchiveMember(m.manifestPrefix+entry.Info.Path, maxTrustCacheSize)
+			if err != nil {
+				return nil, err
+			}
+			data, err := im4pPayloadData(raw)
+			if errors.Is(err, ErrEncrypted) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", entry.Info.Path, err)
+			}
+			caches[key] = data
+		}
+	}
+	return caches, nil
+}
+
+const maxTrustCacheSize = 16 << 20

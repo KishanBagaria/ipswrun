@@ -301,6 +301,10 @@ type Config struct {
 	// KernelCache returns the release's unpacked kernelcache (MH_FILESET on macOS 11+ / iOS 16+)
 	// for lazy real-kext execution. Nil when no kernelcache is attached.
 	KernelCache func() ([]byte, error)
+	// TrustCaches are the release's lists of the code its kernel takes on trust, each under the
+	// restore image's key for it; with none, whether code is on them cannot be said. They are
+	// read when a guest first asks.
+	TrustCaches func() (map[string][]byte, error)
 	// KernelReading is what read makes of the release's kernel and the extensions it starts
 	// with, unpacked, which is where the sandbox profiles the kernel has by name are. It may be
 	// kept between runs under the name, which says what the reading is and how it is made. It
