@@ -1,0 +1,6 @@
+a file by its number: -1 errno 1
+to write: -1 errno 1
+a number there is no file of: -1 errno 1
+a volume there is none of: -1 errno 1
+no volume named: -1 errno 1
+no number named: -1 errno 1

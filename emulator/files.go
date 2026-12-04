@@ -3958,6 +3958,57 @@ func (m *Machine) saw(id fileID, path string) {
 	m.seen[id] = path
 }
 
+// sysOpenbyidNp is openbyid_np(volume, number, flags): a file opened by the volume it is on
+// and its number there, which is finding its path as fsgetpath does and opening that, as the
+// kernel's source has it. It is for the system's own programs and those with an entitlement
+// for it: another is refused (EPERM) whatever it names, as measured natively of a program made
+// here. What is allowed was measured in a virtual machine with System Integrity Protection
+// off, where every program is: the file is opened as its path would be, a number there is no
+// file of is ENOENT, a volume there is none of ENOTSUP, and either that cannot be read EFAULT.
+// As with fsgetpath, only a file some guest has looked at is found.
+func sysOpenbyidNp(p *Process, a []uint64) int64 {
+	if !p.mayOpenByID() {
+		return -ePERM
+	}
+	path, errno := p.fileByID(a[0], a[1])
+	if errno != 0 {
+		return errno
+	}
+	return p.doOpen(path, a[2], 0)
+}
+
+// mayOpenByID is whether the program is one of the platform's or has the entitlement.
+func (p *Process) mayOpenByID() bool {
+	const adhoc = 0x2
+	return p.platform || p.signed && p.signedFlags&adhoc == 0 && p.team == "" || p.hasEntitlementAny("com.apple.private.vfs.open-by-id")
+}
+
+// fileByID is the path of the file that a volume's id and a number, each read from the
+// guest, name.
+func (p *Process) fileByID(volumeAt, numberAt uint64) (string, int64) {
+	id, number := le.Uint32(p.read(volumeAt, 8)), le.Uint64(p.read(numberAt, 8))
+	root, known := "", false
+	for _, v := range volumes {
+		if id == v.fsid || id == v.dev {
+			id, root, known = v.dev, v.mount, true
+		}
+	}
+	if !known {
+		return "", -eNOTSUP
+	}
+	path, ok := p.m.seen[fileID{id, number}]
+	switch {
+	case number == rootInode:
+		path, ok = root, true
+	case ok && number == exeInode:
+		path = p.path
+	}
+	if !ok {
+		return "", -eNOENT
+	}
+	return path, 0
+}
+
 // sysFsgetpath turns a volume and an inode number back into a path: of a volume's root, or of a
 // file a guest has looked at before. Every process's own program has one number here, so that
 // number is the asker's own program, whoever looked last.

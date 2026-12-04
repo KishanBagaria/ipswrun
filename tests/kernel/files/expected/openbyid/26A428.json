@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "a file by its number: -1 errno 1\nto write: -1 errno 1\na number there is no file of: -1 errno 1\na volume there is none of: -1 errno 1\nno volume named: -1 errno 1\nno number named: -1 errno 1\n",
+  "version": "27.0"
+}

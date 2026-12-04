@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "a file by its number: -1 errno 1\nto write: -1 errno 1\na number there is no file of: -1 errno 1\na volume there is none of: -1 errno 1\nno volume named: -1 errno 1\nno number named: -1 errno 1\n",
+  "version": "15.6.1"
+}

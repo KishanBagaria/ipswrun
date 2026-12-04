@@ -661,3 +661,49 @@ func TestSandbox15And16(t *testing.T) {
 		})
 	})
 }
+
+// A file is opened by its volume and number by a program of the platform's, and refused one
+// that is not; what cannot be found is said as measured (see sysOpenbyidNp).
+func TestOpenByID(t *testing.T) {
+	p := newProcess(t)
+	if err := os.WriteFile(filepath.Join(p.m.cfg.Home, "byid"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		base, ok := p.alloc(0x4000, allocation{name: "byid-test"})
+		if !ok {
+			t.Fatal("alloc failed")
+		}
+		pathAt, statAt, volumeAt, numberAt := base, base+0x400, base+0x800, base+0x810
+		p.write(pathAt, str(p.m.user.home+"/byid"))
+		if x0, carry, _ := p.trap(number(t, "stat64"), pathAt, statAt); carry {
+			t.Fatalf("stat: errno %d", x0)
+		}
+		st := p.read(statAt, 144)
+		p.write(volumeAt, le64(uint64(le.Uint32(st[0:])))) // st_dev, as the volume's id
+		p.write(numberAt, st[8:16])                        // st_ino
+		const openByID = 479
+		if x0, carry, _ := p.trap(openByID, volumeAt, numberAt, 0); !carry || x0 != ePERM {
+			t.Fatalf("openbyid_np by a program that is not the platform's = x0:%d carry:%v, want EPERM", x0, carry)
+		}
+		p.platform = true
+		fd, carry, stopped := p.trap(openByID, volumeAt, numberAt, 0)
+		if carry || stopped != "" {
+			t.Fatalf("openbyid_np = errno %d stopped %q", fd, stopped)
+		}
+		if f := p.fds[fd]; f == nil || f.path != p.m.user.home+"/byid" {
+			t.Fatalf("openbyid_np opened %+v, want the file", f)
+		}
+		p.write(numberAt, le64(0x7fffffff12345))
+		if x0, carry, _ := p.trap(openByID, volumeAt, numberAt, 0); !carry || x0 != eNOENT {
+			t.Fatalf("openbyid_np of a number there is no file of = x0:%d carry:%v, want ENOENT", x0, carry)
+		}
+		p.write(volumeAt, le64(0x7777))
+		if x0, carry, _ := p.trap(openByID, volumeAt, numberAt, 0); !carry || x0 != eNOTSUP {
+			t.Fatalf("openbyid_np of a volume there is none of = x0:%d carry:%v, want ENOTSUP", x0, carry)
+		}
+		if x0, carry, _ := p.trap(openByID, 0, numberAt, 0); !carry || x0 != eFAULT {
+			t.Fatalf("openbyid_np with no volume = x0:%d carry:%v, want EFAULT", x0, carry)
+		}
+	})
+}

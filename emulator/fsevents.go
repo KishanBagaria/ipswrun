@@ -536,6 +536,13 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	// By a guarded descriptor a file is made and written as by any other, and told the same: as
 	// measured as root in a virtual machine (macOS 27.2; tests/kernel/files/fsevents.c).
 	"guarded_open_np": func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[3]) },
+	// Nor that it is opened by its number, as measured as root in a virtual machine.
+	"openbyid_np": func(p *Process, a []uint64) func(int64) {
+		if path, errno := p.fileByID(a[0], a[1]); errno == 0 && p.mayOpenByID() {
+			return p.opening(path, a[2])
+		}
+		return nil
+	},
 	// Nor does it matter that an open says how the file is protected (the same measurement).
 	"open_dprotected_np":         func(p *Process, a []uint64) func(int64) { return p.opening(p.cstr(a[0]), a[1]) },
 	"openat_dprotected_np":       func(p *Process, a []uint64) func(int64) { return p.opening(p.pathAt(a[0], a[1]), a[2]) },
@@ -553,7 +560,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
 var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
-	"open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl", "openbyid_np"}
+	"open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl"}
 
 // settingAttributes is setattrlist(path, list, values, size, options) and fsetattrlist of a
 // descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
@@ -629,7 +636,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 // alwaysNoted are the calls of changes that leave something to be told later, when the file
 // is closed, whether or not anything watches yet: that a file was written to, what it is
 // called now, what it was when it lost its name.
-var alwaysNoted = []string{"open", "openat", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
+var alwaysNoted = []string{"open", "openat", "openbyid_np", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
 
 func (p *Process) pathAt(dirfd, path uint64) string {
 	s, errno := p.at(dirfd, path)
