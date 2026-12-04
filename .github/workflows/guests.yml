@@ -68,7 +68,11 @@ jobs:
           path: ${{ runner.temp }}/ipswrun-matrix
           key: matrix-packed-${{ runner.os }}-${{ hashFiles('examples/*.c', 'examples/*.m', 'examples/*.swift', 'tests/kernel/*/*.c', 'tests/guests.mk', 'tests/guests.txt', 'tests/commands/*.list', '.github/workflows/guests.yml', 'rangefs/cache.go') }}
           restore-keys: matrix-packed-${{ runner.os }}-
-      - run: tests/matrix.sh --guest=crypto,threads,swiftasync,ipc,service,client,prefs,adi,shellpty,sqlitewal,accelerate,notify,oslog,iosurface 15.0 27.2
+      # Every guest on the newest macOS, and on an older one those that show the most.
+      - run: tests/matrix.sh --guest=all 27.2
+        env:
+          IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
+      - run: tests/matrix.sh --guest=crypto,threads,swiftasync,ipc,service,client,prefs,adi,shellpty,sqlitewal,accelerate,notify,oslog,iosurface 15.0
         env:
           IPSWRUN_CACHE: ${{ runner.temp }}/ipswrun-matrix
       # The same guests built for iOS, against the first iOS release with all of them and the last
