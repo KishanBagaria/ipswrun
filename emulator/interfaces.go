@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -159,6 +160,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 
 		// Measured on macOS 27.2.1 against lo0 (and non-existent interface -> ENXIO), used by
 		// bootpd, tcpdump, rpcsvchost, and iOS ifconfig.
+		addAddress                                         = 0x8040691a // SIOCAIFADDR: struct ifaliasreq
 		getIfConf                                          = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
 		createIf                                           = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
 		getMediaOld, getOpNotSupp44                        = 0xc02c6938, 0xc0206944
@@ -173,6 +175,9 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	)
 	if request == getIfConf {
 		return p.ifconfIoctl(at), true
+	}
+	if request == addAddress {
+		return p.addAddressIoctl(six, at)
 	}
 	if request == createIf {
 		if p.uid != 0 {
@@ -362,4 +367,41 @@ func (p *Process) ifconfIoctl(at uint64) int64 {
 	}
 	p.write(at, le32(uint32(len(out))))
 	return 0
+}
+
+// addAddressIoctl is an address given to an interface (SIOCAIFADDR: its name, the address,
+// where it sends to all, and the mask). As measured natively and as root in a virtual machine
+// of macOS 27.2: an interface there is none of is ENXIO to anyone; of the loopback it is
+// refused to a user (EPERM), and to root with no address in it (EINVAL), as it is to anyone on
+// a socket of the newer domain; and root may give the loopback the address it has, with its
+// mask or with none, of which the kernel then tells (see loopbackAddressAgain). Any other
+// address, mask or interface would change the machine's network, and stops.
+func (p *Process) addAddressIoctl(six bool, at uint64) (int64, bool) {
+	r := p.read(at, 64)
+	name, address, broad, mask := r[:16], r[16:32], r[32:48], r[48:64]
+	if o := p.m.outside(); o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00" {
+		return 0, false
+	}
+	if string(name[:4]) != "lo0\x00" {
+		return -eNXIO, true
+	}
+	none := make([]byte, 16)
+	empty := bytes.Equal(address, none) && bytes.Equal(broad, none) && bytes.Equal(mask, none)
+	switch {
+	case six && empty:
+		return -eINVAL, true
+	case six:
+		return 0, false
+	case p.uid != 0:
+		return -ePERM, true
+	case empty:
+		return -eINVAL, true
+	}
+	local := []byte{16, 2, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}
+	masked := bytes.Equal(mask, []byte{16, 2, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	if !bytes.Equal(address, local) || !bytes.Equal(broad, none) || !masked && !bytes.Equal(mask, none) {
+		return 0, false
+	}
+	p.loopbackAddressAgain(masked)
+	return 0, true
 }

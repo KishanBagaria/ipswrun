@@ -69,6 +69,8 @@ type socket struct {
 	// datagrams.go).
 	datagram *datagrams
 	route    bool         // a routing socket (see routesocket.go)
+	family   uint32       // of a routing socket: the one family it is told of, or 0 for all (its protocol)
+	kernel   []datagram   // of a socket the kernel tells things on: its messages that wait, which data holds end to end (see kernelmessages.go)
 	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
 	control  *kernControl // of a control socket (see control.go), which does too
 	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
@@ -185,7 +187,7 @@ func sysSocket(p *Process, a []uint64) int64 {
 			if kind == socketStream || kind == socketDatagram {
 				return -ePROTONOSUPPORT
 			}
-			return p.routeSocket()
+			return p.routeSocket(uint32(a[2]))
 		case 27, 29: // PF_NDRV, PF_KEY
 			if kind == socketStream || kind == socketDatagram {
 				return -ePROTONOSUPPORT
@@ -249,6 +251,9 @@ func (p *Process) eventIoctl(f *fd, a []uint64) int64 {
 			f.flags &^= flagNonblock
 		}
 		return 0
+	case ioctlAvailable: // the bytes of the events that wait, as measured of none and of one
+		p.write(a[2], le32(uint32(len(s.data))))
+		return 0
 	case ioctlEventFilter:
 		b := p.read(a[2], 12)
 		s.events.vendor, s.events.class, s.events.subclass = le.Uint32(b), le.Uint32(b[4:]), le.Uint32(b[8:])
@@ -256,7 +261,13 @@ func (p *Process) eventIoctl(f *fd, a []uint64) int64 {
 	case ioctlEventWanted:
 		p.write(a[2], le32(s.events.vendor, s.events.class, s.events.subclass))
 		return 0
-	case ioctlEventID, ioctlEventVendor:
+	case ioctlEventID:
+		if p.m.eventID != 0 { // the last one's number, as measured after one; before any it stops
+			p.write(a[2], le32(p.m.eventID))
+			return 0
+		}
+		fallthrough
+	case ioctlEventVendor:
 		p.unimplemented("ioctl of the kernel's event socket that was not measured", a)
 		return -eNOSYS
 	}
@@ -448,6 +459,9 @@ func (p *Process) tryReceive(op *pipeOp) (int64, bool) {
 	}
 	if s.datagram != nil {
 		return p.tryDatagram(op)
+	}
+	if s.events != nil || s.route {
+		return p.tryKernelMessage(op)
 	}
 	// What was sent with descriptors beside it starts a message of its own, as measured: a
 	// receive takes nothing from before it together with it, and the descriptors come with the
@@ -981,13 +995,15 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.tcp != nil:
 	case a[1] != levelSocket:
 	case f.sock.route:
-		if value, errno = p.routeOption(a); errno != 0 {
+		if value, errno = p.routeOption(f.sock, a); errno != 0 {
 			return errno
 		}
 	case a[2] == optionType && f.sock.events != nil:
 		value = socketRaw
 	case a[2] == optionReceiveSize && f.sock.events != nil:
 		value = f.sock.events.room
+	case a[2] == optionToRead && f.sock.events != nil: // the first event that waits, as measured of none and of one
+		value = f.sock.firstKernelMessage()
 	case f.sock.events != nil:
 		p.unimplemented("getsockopt of the kernel's event socket other than its type and what it holds", a)
 		return -eNOSYS

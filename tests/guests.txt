@@ -203,3 +203,4 @@ filectl	tests/kernel/files	macos,ios
 accessids	tests/kernel/files	macos	--root
 codesigned	tests/kernel/system	macos
 trusted	tests/kernel/system	macos
+ifaddr	tests/kernel/sockets	macos	--root

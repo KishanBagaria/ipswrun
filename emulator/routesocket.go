@@ -17,13 +17,13 @@ const domainRoute = 17 // PF_ROUTE
 const routeRoom = 8192
 
 // routeSocket is socket(PF_ROUTE, SOCK_RAW, any protocol).
-func (p *Process) routeSocket() int64 {
+func (p *Process) routeSocket(family uint32) int64 {
 	if p.full() {
 		return -eMFILE
 	}
 	p.m.pipes++
 	pair := &socketPair{id: p.m.pipes}
-	one, never := &socket{pair: pair, route: true}, &socket{pair: pair, second: true}
+	one, never := &socket{pair: pair, route: true, family: family}, &socket{pair: pair, second: true}
 	one.peer, never.peer = never, one
 	const readWrite = 2 // O_RDWR
 	return int64(p.newFD(&fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}))
@@ -47,7 +47,7 @@ func (p *Process) routeSend(data []byte) int64 {
 // 8192 bytes, with no error and nothing to read, that is given back what it sends
 // (SO_USELOOPBACK, said as the option's own bit), and that is asked in vain whether it
 // listens (ENOPROTOOPT).
-func (p *Process) routeOption(a []uint64) (uint32, int64) {
+func (p *Process) routeOption(s *socket, a []uint64) (uint32, int64) {
 	const useLoopback, toRead, listens = 0x40, 0x1020, 0x2 // SO_USELOOPBACK, SO_NREAD, SO_ACCEPTCONN
 	if a[1] == levelSocket {
 		switch a[2] {
@@ -55,8 +55,10 @@ func (p *Process) routeOption(a []uint64) (uint32, int64) {
 			return socketRaw, 0
 		case optionSendSize, optionReceiveSize:
 			return routeRoom, 0
-		case optionError, toRead:
+		case optionError:
 			return 0, 0
+		case toRead:
+			return s.firstKernelMessage(), 0 // the first that waits, as measured
 		case useLoopback:
 			return useLoopback, 0
 		case listens:
@@ -89,8 +91,12 @@ func (p *Process) routeIoctl(f *fd, a []uint64) int64 {
 			f.flags &^= flagNonblock
 		}
 		return 0
-	case 0x4004667f: // FIONREAD
-		p.write(a[2], le32(0))
+	case 0x4004667f: // FIONREAD: what waits, and two bytes of whom each message is from, as measured
+		n := len(f.sock.data)
+		for _, m := range f.sock.kernel {
+			n += len(m.from)
+		}
+		p.write(a[2], le32(uint32(n)))
 		return 0
 	}
 	p.unimplemented("ioctl of a routing socket that was not measured", a)
