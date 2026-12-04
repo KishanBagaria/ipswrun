@@ -103,6 +103,7 @@ type Machine struct {
 	resolver            uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
 	caches              [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
 	polls               []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
+	multicastRoute      bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
 	eventID             uint32                   // how many events the kernel has told of on its event sockets: the last one's number
 	pipes               uint64                   // how many pipes were ever made: the next one's number
 	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
