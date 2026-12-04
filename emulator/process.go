@@ -289,6 +289,9 @@ type Config struct {
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.
 	HostSpecialPort func(which uint32) (string, error)
+	// ServiceOwner, if not nil, says whose a Mach service is by the build's launchd plists,
+	// whether or not anything here starts that job.
+	ServiceOwner func(service string) (ServiceOwner, error)
 	// Program reads a program of the build for a guest to start, whatever of the system volume
 	// guests may read: nil for a path with no file, and true for a directory.
 	Program func(path string) (image []byte, dir bool, err error)
@@ -504,6 +507,8 @@ type Process struct {
 	attached    [shmEach]attachment   // where it has System V shared memory in (see sysvshm.go)
 	semUndo     []semUndo             // what is to be undone of System V semaphores when it ends (see sysvsem.go)
 	cpu         cpuTimes              // its timers of the time it runs, and the limit on that (see cputimers.go)
+	sugid       bool                  // its program's file raised whom it acts as (issetugid; see raise)
+	raising     *Owner                // of the program it last looked for to run: whom its file would make it (see program)
 	others      *otherIDs             // the user and group it really is and has saved, where they are not the ones it acts as (see bsd.go)
 	extensions  *extensions           // the sandbox extensions it holds, if it has put a profile on (see sandboxext.go)
 

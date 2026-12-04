@@ -46,6 +46,7 @@ calledges	tests/kernel/system	macos
 containers	tests/kernel/system	macos
 userdirs	tests/kernel/system	macos
 oldcheckin	tests/kernel/system	macos
+checkin	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios
 clofork	tests/kernel/io	macos,ios
 kqfiles	tests/kernel/io	macos,ios
@@ -156,6 +157,7 @@ socketpair	tests/kernel/sockets	macos,ios
 sockleast	tests/kernel/sockets	macos,ios
 socksize	tests/kernel/sockets	macos,ios
 spawn	tests/kernel/proc	macos,ios
+ownbits	tests/kernel/proc	macos
 spawngroup	tests/kernel/proc	macos,ios
 sqlitewal	tests/kernel/workloads	macos,ios
 accelerate	tests/kernel/workloads	macos,ios

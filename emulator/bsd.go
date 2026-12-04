@@ -38,7 +38,7 @@ func init() {
 		"mkdir": {2, sysMkdir}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat},
 		"mkdirat": {3, sysMkdirat}, "rmdir": {1, sysRmdir}, "unlinkat": {3, sysUnlinkat}, "renameat": {4, sysRenameat},
 		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2},
-		"chdir": {1, sysChdir}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
+		"chdir": {1, sysChdir}, "chroot": {1, sysChroot}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
 		"lchown": {3, sysLchown}, "fchown": {3, sysFchown}, "utimes": {2, sysUtimes}, "futimes": {2, sysFutimes},
 		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
 		"getxattr": {6, sysGetxattr}, "fgetxattr": {6, sysFgetxattr}, "setxattr": {6, sysSetxattr}, "fsetxattr": {6, sysFsetxattr},
@@ -58,7 +58,7 @@ func init() {
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, constant(-eSRCH)},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
-		"issetugid": {0, constant(0)}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
+		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
 		"bsdthread_register": {6, sysBsdthreadRegister}, "bsdthread_create": {5, sysBsdthreadCreate},
@@ -578,6 +578,16 @@ func (p *Process) groupList() []uint32 {
 		}
 	}
 	return groups
+}
+
+// sysIssetugid is issetugid: whether the program's file raised whom the process acts as (see
+// raise). A Mac's kernel also says so of a process that has since changed whom it is by the
+// calls for that, which is not kept here.
+func sysIssetugid(p *Process, a []uint64) int64 {
+	if p.sugid {
+		return 1
+	}
+	return 0
 }
 
 // inGroup says whether the process is in a group.
@@ -1583,8 +1593,23 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return -eNOPOLICY
 	}
 	switch name {
-	case "AMFI 90": // amfi_check_dyld_policy_self: {flags in, &flags out}
-		p.write(p.u64(a[2]+8), le64(0x1df))
+	case "AMFI 90":
+		// amfi_check_dyld_policy_self, {flags in, &flags out}: what dyld may do for the process.
+		// As measured on macOS 27.2.1, and of programs raised by their files in a virtual
+		// machine (macOS 27.2, whose own answers have 0x200 besides): all of it (0x1df) to one
+		// that says the first flag, and to one that says neither of the first two and was not
+		// raised; and no more than 0x140, with which dyld drops what the environment asks of
+		// it, to one that says the second without the first, or says neither and was raised.
+		// Other flags were not measured.
+		in, out := p.u64(a[2]), uint64(0x1df)
+		switch {
+		case in > 3:
+			p.unimplemented(fmt.Sprintf("AMFI 90 (the policy for dyld) with the flags %#x", in), a)
+			return -eNOSYS
+		case in&1 == 0 && (in&2 != 0 || p.sugid):
+			out = 0x140
+		}
+		p.write(p.u64(a[2]+8), le64(out))
 		return 0
 	case "AMFI 96": // amfi_interface_query_bootarg_state: writes uint64_t boot-arg override mask (0 on default boot-args, EFAULT on NULL; measured on macOS 27.2.1)
 		if a[2] == 0 {

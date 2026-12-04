@@ -1,4 +1,4 @@
-// Three calls a user's program is mostly refused, and how: auditon (the audit system's
+// Four calls a user's program is mostly refused, and how: chroot (root's alone), auditon (the audit system's
 // settings), work_interval_ctl (a thread's work as intervals the scheduler is told of) and
 // coalition_info (what a group of processes has used). Each is asked, as a user, of every
 // way the kernel's source has it answer before it would do anything, in the source's order:
@@ -91,5 +91,8 @@ int main(void) {
 	size_t size = 0, some = 8;
 	printf("coalition_info with nowhere to read which from: %s; of one there is not: %s, and by a flavour there is not: %s\n", said(coalition(1, NULL, data, &size)), said(coalition(1, &cid, data, &size)), said(coalition(99, &cid, data, &size)));
 	printf("of the first, with nowhere to read how much from: %s; by a flavour there is not: %s; what it used, in no bytes: %s, and to nowhere in none: %s, and to nowhere in 8: %s\n", said(coalition(1, &first, data, NULL)), said(coalition(99, &first, data, &size)), said(coalition(1, &first, data, &size)), said(coalition(1, &first, NULL, &size)), said(coalition(1, &first, NULL, &some)));
+
+	// chroot: refused before its path is read.
+	printf("chroot to /: %s; to no directory: %s; to a file: %s; to no name: %s; from nowhere to read a path: %s\n", said(chroot("/")), said(chroot("/no-such-directory")), said(chroot("/etc/passwd")), said(chroot("")), said(chroot(BAD)));
 	return 0;
 }

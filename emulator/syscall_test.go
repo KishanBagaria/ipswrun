@@ -124,9 +124,9 @@ func TestSystemCallNumbersMatchSDK(t *testing.T) {
 }
 
 func TestConstantHandlers(t *testing.T) {
-	// These answer without looking at the process or the arguments.
+	// These answer the same of a process nothing has been done to, whatever the arguments.
 	for name, want := range map[string]int64{"issetugid": 0} {
-		if got := bsdHandlers[name].fn(nil, nil); got != want {
+		if got := bsdHandlers[name].fn(&Process{}, nil); got != want {
 			t.Errorf("%s() = %d, want %d", name, got, want)
 		}
 	}

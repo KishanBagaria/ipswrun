@@ -259,6 +259,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
 	p.groups = g.Groups
+	if g.Image != nil {
+		p.raise(p.raisedBy(path))
+	}
 	p.systemSession, p.plist = g.SystemSession, g.Job
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}

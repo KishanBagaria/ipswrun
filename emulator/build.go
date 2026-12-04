@@ -439,7 +439,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
-	find, hostPort := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner := launcher(image, program, env, cache.Platform.Embedded())
 	launch := func(service string, system bool) (*Guest, error) {
 		for _, pattern := range append(slices.Clone(run.OnDemand), alwaysOnDemand...) {
 			if ok, _ := pathpkg.Match(pattern, service); ok {
@@ -471,7 +471,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		data, err := f.ReadAll()
 		return data, err == nil, err
 	})
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -1001,7 +1001,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error)) {
 	var daemons, agents map[string]*launchdJob
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
@@ -1177,7 +1177,24 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
 		return g, nil
 	}
-	return find, hostPort
+	owner := func(service string) (ServiceOwner, error) {
+		if err := ensureLoaded(); err != nil {
+			return NoJobs, err
+		}
+		if job := agents[service]; job != nil {
+			if of, _ := job.MachServices[service].(map[string]any); of != nil {
+				if quiet, _ := of["_ExperimentalNonLaunching"].(bool); quiet {
+					return QuietAgents, nil
+				}
+			}
+			return Agents, nil
+		}
+		if daemons[service] != nil {
+			return Daemons, nil
+		}
+		return NoJobs, nil
+	}
+	return find, hostPort, owner
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

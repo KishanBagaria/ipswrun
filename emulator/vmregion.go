@@ -24,9 +24,13 @@ func migVMRegion(p *Process, body []byte) migReply {
 	// measured (tests/kernel/memory/reallocate.c), where a program's own use of it is not.
 	addr, flavor, count := le.Uint64(body[32:]), le.Uint32(body[40:]), le.Uint32(body[44:])
 	switch {
-	case flavor == 10 || flavor == 11 || flavor == 12 || flavor == 13: // the other kinds there are, which were not measured
+	case flavor == 11 || flavor == 12 || flavor == 13: // the other kinds there are, which were not measured
 		return migReply{none: true}
-	case flavor != 9 || count < 9:
+	case flavor == 10: // the older kind is answered as the newer, in xnu's source and as measured
+	case flavor != 9:
+		return migCode(kernInvalidArg)
+	}
+	if count < 9 {
 		return migCode(kernInvalidArg)
 	}
 	var at *region

@@ -74,6 +74,7 @@ type thread struct {
 	exc          *pendingException // in-flight Mach exception awaiting reply
 	excFallback  *pendingSignal    // POSIX fault signal to deliver when switched back in after unhandled Mach exception
 	self         *port             // what that names: the thread, as the kernel answers for it
+	read         *port             // the port another process reads it by, while one has it (see kernelPort.read)
 	ctx          uintptr
 	pc           uint64
 	tsd          uint64
@@ -440,6 +441,7 @@ func (p *Process) end(t *thread) {
 	t.exc, t.excFallback = nil, nil
 	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now
+	destroy(t.read)
 	p.uc.freeContext(t.ctx)
 	t.ctx = 0
 	if q := t.serving; q != nil && q.servicer == t {

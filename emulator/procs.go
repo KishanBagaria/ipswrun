@@ -235,8 +235,10 @@ func (p *Process) sysctlProcArgs(mib []int32, oldp, oldlenp uint64, a []uint64, 
 // 0, even for a child of its own, as measured on macOS 27.2.1 of a program with no entitlement
 // asking of one that does not allow its task to be had; what one with either is told is not known); a pid there is no process of is
 // ESRCH, and a task that is not the caller's EINVAL. Its own is a second name for its task, a
-// right to send, the same name for as long as it has it (tests/kernel/mach/taskport.c). What root is
-// given stops the run.
+// right to send, the same name for as long as it has it (tests/kernel/mach/taskport.c). Root
+// that is entitled to read every task is given a port to read the process by (see
+// kernelPort.read for what it answers). What root without the entitlement is given stops the
+// run, as does launchd's, which is no process here.
 func sysTaskReadForPID(p *Process, a []uint64) int64 {
 	pid := uint32(a[1])
 	p.write(a[2], le32(0)) // no port, whatever is answered
@@ -249,6 +251,13 @@ func sysTaskReadForPID(p *Process, a []uint64) int64 {
 		// A name of its own for its task, the same while the process has it. What only the
 		// task's own port may do (changing its memory) is not refused by this one here.
 		p.write(a[2], le32(p.kernelSelf(&p.taskRead, kindTask)))
+		return 0
+	case p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read") && pid != launchdPID && pid != 0:
+		// One of the system's own that may read every task (ps and top, which are root's by
+		// their files' modes): from the source (task_for_pid_posix_check, and the policy for a
+		// port to read by), a Mac's own answer to them not being one that can be seen.
+		to := p.m.process(pid)
+		p.write(a[2], le32(p.kernelRightTo(&to.taskRead, kernelPort{kind: kindTask, of: to})))
 		return 0
 	case p.uid == 0:
 		p.unimplemented("task_read_for_pid by root", a)

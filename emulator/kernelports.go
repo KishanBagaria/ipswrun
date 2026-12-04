@@ -102,9 +102,12 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		}
 		return migReply{}, false
 	}
+	if k.of != nil && k.of != p {
+		return k.read(p, id, body)
+	}
 	switch {
-	case kind == 0, kind == kindHostPriv && p.uid == 0, k.of != nil && k.of != p:
-		// What root's host port answers is not known, nor what another process's task does.
+	case kind == 0, kind == kindHostPriv && p.uid == 0:
+		// What root's host port answers is not known.
 		return migReply{}, false
 	case kind != k.kind && (id == 8000 || id == 8001):
 		return migCode(kernFailure), true // restartable ranges are the asking task's own, as measured
@@ -117,6 +120,37 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 	}
 	p.target = k.thread
 	return routine(p, body), true
+}
+
+// read answers a request made of a port by which another process's task, or a thread of it, is
+// read (task_read_for_pid, and task_threads of what that gives): what ps asks, each answered
+// of the process the port is of as that process is answered of itself, which is the source's
+// account of them (one routine for whoever asks). They are the task's times and sizes
+// (task_info), a region of its memory (mach_vm_region), its threads (task_threads), each as a
+// port to read that thread by and no more, and of such a thread what it is doing (thread_info).
+// Anything else asked of them stops the run, and so does anything asked of a port to another
+// process that is not one to read by. None of it could be measured on a Mac that keeps its
+// protections, where only the system's own programs are given such a port.
+func (k kernelPort) read(p *Process, id uint32, body []byte) (migReply, bool) {
+	const taskThreads, taskInfo, threadInfo, vmRegion = 3402, 3405, 3612, 4816
+	switch {
+	case k.kind == kindTask && k.at == &k.of.taskRead && (id == taskInfo || id == vmRegion):
+		return migRoutines[id](k.of, body), true
+	case k.kind == kindTask && k.at == &k.of.taskRead && id == taskThreads:
+		var names []byte
+		for _, t := range k.of.threads {
+			if t.state != dead {
+				names = append(names, le32(p.kernelRightTo(&t.read, kernelPort{kind: kindThread, of: k.of, thread: t}))...)
+			}
+		}
+		count := uint32(len(names) / 4)
+		reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(count), ndr, le32(count))
+		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
+	case k.kind == kindThread && k.at == &k.thread.read && id == threadInfo:
+		k.of.target = k.thread
+		return migThreadInfo(k.of, body), true
+	}
+	return migReply{}, false
 }
 
 func (k kernelPort) released() {
@@ -446,10 +480,24 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	switch {
 	case t.suspendCount > 0: // as measured on macOS 27.2.1 (suspended running, waiting, or self-suspended)
 		state, flags = waitingState, swapped
-	case t.state == waiting && t.kind == waitCond: // as measured of one that waits for a condition
-		state, flags = waitingState, swapped
+	case t.state == waiting:
+		// One that waits is said to wait, and of most calls to have its stack in the kernel put
+		// away, as measured of each of these: for a condition, a child (wait4), a time (sleep
+		// and usleep), a message, kevent, select and sigsuspend, with a time to give up at or
+		// none. Not so in a read from a pipe or a write to a full one, in poll and in sigwait.
+		// A wait of any other kind was not measured.
+		state = waitingState
+		switch {
+		case t.kind == waitCond, t.kind == waitChild, t.kind == waitSleep, t.kind == waitSemaphore && t.sleeping, t.kind == waitPort, t.kind == waitKevent,
+			t.kind == waitSelect && t.selecting != nil && t.polling == nil, t.kind == waitSignal && t.suspended != nil && t.sigwait == 0:
+			flags = swapped
+		case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && t.pipeOp.f.pipe != nil && t.key == t.pipeOp.f.pipe.id,
+			t.kind == waitSelect && t.polling != nil && t.selecting == nil, t.kind == waitSignal && t.suspended == nil && t.sigwait != 0:
+		default:
+			return migReply{none: true}
+		}
 	case t != p.current && t.state != runnable:
-		return migReply{none: true} // waiting for something else, which was not measured
+		return migReply{none: true}
 	}
 	p.charge()
 	micros := func(d time.Duration) uint64 { return uint64(d / time.Microsecond * time.Microsecond) } // the kernel has them in millionths

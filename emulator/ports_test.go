@@ -165,7 +165,7 @@ func TestPorts(t *testing.T) {
 			t.Errorf("launchd's domains: %q for the user, %q for root", user, system)
 		}
 		p.uid = guestUID
-		if d := ask(routineLookUp, "com.example.other"); d.uint("error") != noSuchService {
+		if d := ask(routineLookUp, "com.example.other"); d.uint("error") != unknownService {
 			t.Errorf("looking up a service nobody provides: %v", d)
 		}
 		if d := ask(routineCheckIn, "com.example.other"); d.uint("error") != noSuchService {

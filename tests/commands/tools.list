@@ -66,3 +66,6 @@ echo in | tee /dev/stderr 2>&1 | wc -l
 lockf -t 0 lock echo locked; shlock -f l2 -p $$ && echo held
 getconf ARG_MAX; getconf PAGESIZE; getconf PATH
 printf '%s\n' "$((1 << 40))" "$(printf %x 255)" "$(printf %o 8)" "$(printf %.3f 1.5)"
+atq; echo $?; atrm; echo $?
+quota 2>&1 | sed 's/user .* (uid/user me (uid/'; echo $?
+sleep 3 & sleep 1; ps -o stat=,pri=,nice=,comm= -p $! | tr -s " "; ps -M -p $! | tr -s " " | cut -d" " -f3-6; wait

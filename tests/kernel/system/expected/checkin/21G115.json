@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "a lookup of a name nobody has: unknown (1102)\ncom.apple.cfprefsd.agent: refused (1100)\n  a child checks in: refused (1100)\n  again: refused (1100)\ncom.apple.system.notification_center: taken\n  its port: type 0x20000, a queue of 2, 0 made to send, others can send\n  a child checks in: taken\n  it receives nothing (0x10004003)\n  again: taken, another port\n  and checks in: taken\ninfo.ipswrun.checkin: taken\n  its port: type 0x20000, a queue of 2, 0 made to send, others can send\n  it looks the name up: taken, its own port\n  a child checks in: refused (1100)\n  a child looks it up and sends: 0\n  it receives the message 4242\n  again: active already (1103)\n  with the port given up, it looks the name up: unknown (1102)\n  and checks in: taken\n",
+  "version": "12.6"
+}

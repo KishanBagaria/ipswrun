@@ -63,8 +63,9 @@ const (
 	jobManagerPID  = 4 // the launchd that manages it
 	jobOther       = 9 // what it is of is not known: 0, of a program started from a shell
 
-	noSuchService = 3 // ESRCH, as launchd says it
-	launchdPID    = 1
+	noSuchService  = 3    // ESRCH, as launchd says it
+	unknownService = 1102 // BOOTSTRAP_UNKNOWN_SERVICE, as it says of a name
+	launchdPID     = 1
 )
 
 // service is a service launchd knows: the guest that provides it, and its port, which is made
@@ -73,7 +74,8 @@ const (
 type service struct {
 	provider *Process
 	port     *port
-	given    bool // its right to receive went to the job that checked in the old way (see launchdCheckIn)
+	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
+	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
 }
 
 // launchd answers a message a process sent to its bootstrap port; false if it has no answer.
@@ -101,6 +103,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		routine = r
 	}
 	reply := &xpcDictionary{}
+	bare := false
 	if name := request.string("name"); m.services[name] == nil && (routine == routineLookUp || routine == routineLookUpLegacy) {
 		m.onDemand(p, name)
 		if m.services[name] == nil && name == dnssdServiceName && m.cfg.Network {
@@ -395,6 +398,16 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case !checkIn && routine != routineLookUp && routine != routineLookUpLegacy:
 		p.note("  to launchd, routine %d: %v", routine, request)
 		return false
+	case routine == routineCheckInMach && (s == nil || s.provider != p) && !m.job(p) && p.plist == nil && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "":
+		if !m.checkInUnstarted(p, request.string("name"), s, reply) {
+			return false
+		}
+		bare = true // as read of launchd's own answers: the port or the error, and nothing else
+	case !checkIn && (s == nil || s.port.dead):
+		// A lookup of a name nobody has, as launchd's own answer was read on macOS 27.2.1 (the
+		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
+		// which a connection goes on to call "No such process".
+		reply.set("error", int64(unknownService))
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
 	case checkIn:
@@ -405,7 +418,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// libxpc takes an answer only from launchd (root, pid 1, as the message's trailer says) and
 	// only if it names the process that asked and which of its executions.
 	// The answer to a move between sessions was measured to hold neither, and is taken without.
-	if routine != routineSession {
+	if routine != routineSession && !bare {
 		reply.set("req_pid", uint64(p.pid)).set("rec_execcnt", uint64(p.version))
 	}
 	p.note("  to launchd, routine %d: %v, answered %v", routine, request, reply)
@@ -422,6 +435,85 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		body = append(descriptors, body...)
 	}
 	p.answer(msg, xpcReply, migReply{body: body, complex: len(rights) > 0}, launchdPID)
+	return true
+}
+
+// ServiceOwner is whose a Mach service is, by the launchd plists of a build that are loaded.
+type ServiceOwner int
+
+const (
+	NoJobs      ServiceOwner = iota // no job's
+	Daemons                         // a daemon's, of the system's domain
+	Agents                          // an agent's, of a user's
+	QuietAgents                     // an agent's that is never started for it (_ExperimentalNonLaunching)
+)
+
+// checkInUnstarted answers bootstrap_check_in (routine 206) of a program launchd did not start,
+// for a name that is not its own. As measured on macOS 27.2.1 of a user's program in the session
+// of the screen, for every name in the Mach services of the Mac's own launchd plists, 2,017 of
+// them (tests/kernel/system/checkin.c holds a few):
+//
+//   - A name of an agent that is loaded is refused (1100), whether or not a lookup finds it.
+//   - A name of a daemon that is loaded, or of an agent that is never started for it, is
+//     answered with a right to receive on a port that is nobody else's and that no lookup
+//     finds, a new one each time it is asked: a lookup still finds the daemon's.
+//   - Any other name, one of a job that is not loaded among them, becomes the process's own:
+//     it is given the right to receive, it and every other process then find the port by a
+//     lookup, the process is told the service is active if it checks in again (1103) and
+//     another process is refused (1100), and the name is free again once the right to receive
+//     is gone.
+//
+// A port launchd gives so has a queue of two and one right to send, launchd's. The same of root's
+// (sudo) and a user's over the network was measured in a virtual machine (macOS 27.2), but that
+// there a daemon's name became the process's own as a name of no job does; here it is as in the
+// session of the screen. Not measured, and answered as on a Mac: iOS and its kin.
+//
+// A program that has put a sandbox profile on is refused (1100) any name its profile does not
+// let it register (mach-register), as measured in the virtual machine with profiles that deny
+// it, allow it and allow one name. A profile is not read here, so such a check-in stops.
+func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *xpcDictionary) bool {
+	if p.extensions != nil {
+		p.unimplemented("a check-in of the service "+name+" by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read", nil)
+		return false
+	}
+	owner := NoJobs
+	switch {
+	case s != nil && s.provider != nil && s.provider.uid == 0:
+		owner = Daemons
+	case s != nil && s.provider != nil:
+		owner = Agents
+	case m.cfg.ServiceOwner != nil:
+		var err error
+		if owner, err = m.cfg.ServiceOwner(name); err != nil {
+			stopf("looking for the build's provider of %s: %v", name, err)
+		}
+	}
+	give := func() *port {
+		q := &port{m: m, limit: 2, sends: 1}
+		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: q, disposition: moveReceive}, nil)})
+		return q
+	}
+	switch owner {
+	case Agents:
+		reply.set("error", int64(1100))
+	case Daemons, QuietAgents:
+		give()
+	default:
+		if s != nil && s.holder != nil && !s.port.dead {
+			if s.holder == p {
+				reply.set("error", int64(1103))
+			} else {
+				reply.set("error", int64(1100))
+			}
+			return true
+		}
+		if s != nil && s.port != nil && !s.port.dead {
+			// A name the run was given for a guest to provide, which is not this one.
+			p.unimplemented("a check-in of the service "+name+", which is another guest's", nil)
+			return false
+		}
+		m.services[name] = &service{port: give(), holder: p}
+	}
 	return true
 }
 

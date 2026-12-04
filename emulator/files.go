@@ -2558,6 +2558,18 @@ func sysFaccessat(p *Process, a []uint64) int64 {
 
 func sysChdir(p *Process, a []uint64) int64 { return p.changeDirectory(p.cstr(a[0])) }
 
+// sysChroot is chroot(path), which is root's alone: a user is refused before the path is read,
+// whatever it is and wherever it points (bsd/vfs/vfs_syscalls.c, and as measured on macOS
+// 27.2.1 of a directory, a file, no file, no name and no address). Root's stops: a process has
+// one root here.
+func sysChroot(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("chroot as root", a)
+	return -eNOSYS
+}
+
 // changeDirectory is chdir, of a process or of one about to start.
 func (p *Process) changeDirectory(path string) int64 {
 	dir, errno := p.directory(path)
