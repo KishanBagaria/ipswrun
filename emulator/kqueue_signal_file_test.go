@@ -372,10 +372,14 @@ func TestUserKqueueMachport(t *testing.T) {
 		if le.Uint32(p.read(msgBuf+24, 4)) != 0x12345678 || len(p.owned(uint32(rp)).queue) != 0 {
 			t.Fatalf("inline rcv payload mismatch or message not consumed")
 		}
-		// Destroying the watched port removes the note cleanly.
+		// Destroying the watched port is told once, as ended, and the note is gone (as
+		// tests/kernel/io/kqport.c measures of a Mac).
 		destroy(p.owned(uint32(rp)))
-		if got := p.pollNotes(q, 4); len(got) != 0 || len(q.notes) != 0 {
+		if got := p.pollNotes(q, 4); len(got) != 1 || got[0].flags&(evEOF|evOneshot) != evEOF|evOneshot || got[0].data != 0 || len(q.notes) != 0 {
 			t.Fatalf("after port destroy: got=%+v notes=%d", got, len(q.notes))
+		}
+		if got := p.pollNotes(q, 4); len(got) != 0 {
+			t.Fatalf("told twice of a destroyed port: %+v", got)
 		}
 	})
 }

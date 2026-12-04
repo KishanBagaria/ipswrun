@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "watch signal 0: 0\nwatch signal 32: 0\nwatch SIGKILL: 0\nwatch signal -1: 0\ntake away one not watched: -1 (No such file or directory)\nnothing sent: 0\nwatch SIGUSR1: 0\nthree sent, ignored: 1; signal 30 flags 0x21 fflags 0 data 3\nasked again: 0\none sent to this thread: 0\ncaught 1\none sent, caught: 1; signal 30 flags 0x21 fflags 0 data 1\none sent, blocked: 1; signal 30 flags 0x21 fflags 0 data 1\ncaught 2 after it was let through\nafter it was let through: 0\nwatch SIGPIPE: 0\nwrite to a pipe nobody reads: -1 (Broken pipe)\nSIGPIPE ignored: 1; signal 13 flags 0x21 fflags 0 data 1\noff: 0\ntwo sent while off: 0\non: 0\non again: 1; signal 30 flags 0x21 fflags 0 data 2\nwatch SIGUSR2 once: 0\nSIGUSR2 once: 1; signal 31 flags 0x31 fflags 0 data 1\nSIGUSR2 again: 0\ntake it away: -1 (No such file or directory)\nwatch SIGUSR2 to be set on again: 0\nSIGUSR2 told: 1; signal 31 flags 0xa1 fflags 0 data 1\nSIGUSR2 not set on: 0\nset on: 0\nSIGUSR2 set on: 1; signal 31 flags 0xa1 fflags 0 data 1\ntake SIGUSR1 away: 0\nafter it was taken away: 0\n",
+  "version": "12.6"
+}

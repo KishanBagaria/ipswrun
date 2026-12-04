@@ -21,14 +21,22 @@ func TestHostStatistics64(t *testing.T) {
 		t.Errorf("file-backed %d and anonymous %d pages are not the active and inactive ones", external, internal)
 	}
 
-	// A caller with room for less is given less, and the 32-bit HOST_VM_INFO is host_statistics's,
-	// not host_statistics64's.
+	// A caller with room for less is given an older revision, and one with room for none of
+	// them is refused; host_statistics64 answers host_statistics's 32-bit HOST_VM_INFO too.
+	copy(request[32:], le32(4, 30))
+	if n := le.Uint32(migRoutines[219](&Process{}, request).body[12:]); n != 24 {
+		t.Errorf("count %d with room for 30, want 24", n)
+	}
 	copy(request[32:], le32(4, 4))
-	if n := le.Uint32(migRoutines[219](&Process{}, request).body[12:]); n != 4 {
-		t.Errorf("count %d with room for 4", n)
+	if code := le.Uint32(migRoutines[219](&Process{}, request).body[8:]); code != kernFailure {
+		t.Errorf("code %d with room for 4", code)
+	}
+	copy(request[32:], le32(4, 38))
+	if code := le.Uint32(migRoutines[216](&Process{}, request).body[8:]); code != kernInvalidArg {
+		t.Errorf("host_statistics HOST_VM_INFO64: code %d", code)
 	}
 	copy(request[32:], le32(2, 15))
-	if code := le.Uint32(migRoutines[219](&Process{}, request).body[8:]); code != kernInvalidArg {
+	if code := le.Uint32(migRoutines[219](&Process{}, request).body[8:]); code != 0 {
 		t.Errorf("host_statistics64 HOST_VM_INFO: code %d", code)
 	}
 	if n := le.Uint32(migRoutines[216](&Process{}, request).body[12:]); n != 15 {

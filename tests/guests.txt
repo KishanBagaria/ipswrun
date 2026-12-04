@@ -42,10 +42,14 @@ kernelnames	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos
 tailprobe	tests/kernel/system	macos
 userasks	tests/kernel/system	macos
+calledges	tests/kernel/system	macos
 userdirs	tests/kernel/system	macos
 oldcheckin	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios
 clofork	tests/kernel/io	macos,ios
+kqfiles	tests/kernel/io	macos,ios
+kqport	tests/kernel/io	macos,ios
+kqsignal	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
@@ -58,6 +62,7 @@ detach	tests/kernel/proc	macos
 # dev is devnames, devzero, devfd, devfdlist and devfdpaths, each a part of it (tests/suite.h).
 dev	tests/kernel/dev	macos,ios
 everyday	tests/kernel/files	macos,ios
+pathedges	tests/kernel/files	macos
 deafthread	tests/kernel/signals	macos,ios
 faults	tests/kernel/signals	macos,ios
 fifo	tests/kernel/io	macos,ios

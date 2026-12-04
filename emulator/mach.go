@@ -113,7 +113,11 @@ func machVMAllocate(p *Process, a []uint64) int64 {
 	return p.vmAllocate(a[1], a[2], 0, a[3], vmProtDefault, "vm_allocate")
 }
 
+// machVMMap is the mach_vm_map trap; memory of no size is refused, as measured on macOS 27.2.1.
 func machVMMap(p *Process, a []uint64) int64 {
+	if a[2] == 0 {
+		return kernInvalidArg
+	}
 	return p.vmAllocate(a[1], a[2], a[3], a[4], uint32(a[5]&protAll), "vm_map")
 }
 
@@ -122,7 +126,14 @@ const (
 	vmProtCopy    = 0x10 // VM_PROT_COPY: copy-on-write private copy when raising write protection
 )
 
-func machVMDeallocate(p *Process, a []uint64) int64 { return sysMunmap(p, a[1:]) }
+// machVMDeallocate gives memory back; none at all is given back with success, as measured on
+// macOS 27.2.1.
+func machVMDeallocate(p *Process, a []uint64) int64 {
+	if a[2] == 0 {
+		return 0
+	}
+	return sysMunmap(p, a[1:])
+}
 
 // vmProtect implements mach_vm_protect (both Mach trap 14 and MIG 4802) of whole pages. Setting
 // the maximum protection lowers max_protection and clamps current protection; VM_PROT_COPY (0x10)
@@ -1287,26 +1298,41 @@ func migClockGetTime(p *Process, _ []byte) migReply {
 func counted(info []byte) migReply { return migData(append(le32(uint32(len(info)/4)), info...)) }
 
 // hostFlavor answers a host_info-shaped request, a flavor and how many words the caller has room
-// for, with what info says for the flavor, cut to fit; nil from info is a flavor it does not know.
-func hostFlavor(p *Process, body []byte, call string, info func(flavor int32) []byte) migReply {
+// for, with what info says for the flavor; nil from info is a flavor it does not know. A flavor
+// that grew over the years has revisions, the word counts it has had, oldest first: the caller is
+// given the newest it has room for, and KERN_FAILURE with room for none (xnu's host.c, and
+// measured on macOS 27.2.1). One without revisions is cut to fit.
+func hostFlavor(p *Process, body []byte, call string, info func(flavor int32) (out []byte, revisions []uint64)) migReply {
 	flavor, count := int32(le.Uint32(body[32:])), uint64(le.Uint32(body[36:]))
 	p.note("  %s flavor %d", call, flavor)
-	out := info(flavor)
+	out, revisions := info(flavor)
 	if out == nil {
 		return migCode(kernInvalidArg)
 	}
-	return counted(out[:min(count*4, uint64(len(out)))])
+	if revisions == nil {
+		return counted(out[:min(count*4, uint64(len(out)))])
+	}
+	if count < revisions[0] {
+		return migCode(kernFailure)
+	}
+	words := revisions[0]
+	for _, r := range revisions {
+		if r <= count {
+			words = r
+		}
+	}
+	return counted(out[:words*4])
 }
 
 func migHostInfo(p *Process, body []byte) migReply {
-	return hostFlavor(p, body, "host_info", func(flavor int32) []byte {
+	return hostFlavor(p, body, "host_info", func(flavor int32) ([]byte, []uint64) {
 		switch flavor {
 		case 1: // HOST_BASIC_INFO: max_cpus, avail_cpus, memory_size (low 32 bits), cpu_type, cpu_subtype, cpu_threadtype, physical_cpu, physical_cpu_max, logical_cpu, logical_cpu_max, max_mem
-			return append(le32(1, 1, guestMemory&0xffffffff, cpuARM64, p.cpuSubtype(), 0, 1, 1, 1, 1), le64(guestMemory)...)
+			return append(le32(1, 1, guestMemory&0xffffffff, cpuARM64, p.cpuSubtype(), 0, 1, 1, 1, 1), le64(guestMemory)...), nil
 		case 5: // HOST_PRIORITY_INFO
-			return le32(0, 31, 31, 31, 0, 31, 0, 127)
+			return le32(0, 31, 31, 31, 0, 31, 0, 127), nil
 		}
-		return nil
+		return nil, nil
 	})
 }
 
@@ -1325,28 +1351,29 @@ const (
 var vmCounters = []uint64{100000, 0, 2000, 0, 300000, 5000, 0, 0, 0}
 
 // hostStatistics is what host_statistics (wide false) and host_statistics64 answer for a flavor,
-// or nil for one they do not know.
-func hostStatistics(wide bool) func(flavor int32) []byte {
-	return func(flavor int32) []byte {
+// with the word counts the flavor has had, or nil for one they do not know. host_statistics64
+// answers host_statistics's flavors too, and only it the 64-bit memory numbers.
+func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
+	return func(flavor int32) ([]byte, []uint64) {
 		pages := le32(pagesFree, pagesActive, pagesInactive, pagesWired)
 		switch {
 		case flavor == 1: // HOST_LOAD_INFO: load averages and Mach factors, in fixed point of 1000
-			return le32(0, 0, 0, 1000, 1000, 1000)
-		case flavor == 2 && !wide: // HOST_VM_INFO: the counters cut to 32 bits, and no purgeable or speculative pages
+			return le32(0, 0, 0, 1000, 1000, 1000), []uint64{6}
+		case flavor == 2: // HOST_VM_INFO: the counters cut to 32 bits, and no purgeable or speculative pages
 			for _, c := range vmCounters {
 				pages = append(pages, le32(uint32(c))...)
 			}
-			return append(pages, le32(0, 0)...)
+			return append(pages, le32(0, 0)...), []uint64{12, 14, 15}
 		case flavor == 3: // HOST_CPU_LOAD_INFO: ticks spent in user, system, idle and nice
-			return le32(0, 0, 0, 0)
-		case flavor == 4: // HOST_VM_INFO64
+			return le32(0, 0, 0, 0), []uint64{4}
+		case flavor == 4 && wide: // HOST_VM_INFO64
 			b := append(pages, le64(vmCounters...)...)
 			b = append(b, le32(0, 0)...)                             // purgeable, speculative
 			b = append(b, le64(0, 0, 0, 0)...)                       // decompressions, compressions, swapins, swapouts
 			b = append(b, le32(0, 0, pagesInactive, pagesActive)...) // compressor, throttled, file-backed and anonymous pages
-			return append(b, le64(0)...)                             // pages held compressed
+			return append(b, le64(0)...), []uint64{24, 38}           // pages held compressed
 		}
-		return nil
+		return nil, nil
 	}
 }
 

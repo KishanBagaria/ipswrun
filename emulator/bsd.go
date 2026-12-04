@@ -1056,10 +1056,11 @@ func sysSigaltstack(p *Process, a []uint64) int64 {
 func sysThreadSelfid(p *Process, a []uint64) int64 { return 0x4242 + int64(p.current.id) }
 
 // sysGetentropy is reproducible, but never repeats: corecrypto's health checks reject identical
-// blocks. Darwin caps a single call at 256 bytes and answers more with EIO.
+// blocks. Darwin caps a single call at 256 bytes and answers more with EINVAL (xnu's randomdev.c,
+// and measured on macOS 27.2.1).
 func sysGetentropy(p *Process, a []uint64) int64 {
 	if a[1] > 256 {
-		return -eIO
+		return -eINVAL
 	}
 	var out []byte
 	for uint64(len(out)) < a[1] {

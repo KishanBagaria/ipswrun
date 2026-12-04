@@ -47,6 +47,7 @@ type knote struct {
 	signals    int64         // of a signal watch: how many times the signal was sent since it was last told
 	procEvents uint32        // pending EVFILT_PROC NOTE_FORK / NOTE_EXEC bits
 	vnode      *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
+	port       *port         // of a port watched for its messages: which it was when it was last looked at
 }
 
 func sysKqueue(p *Process, a []uint64) int64 {
@@ -212,6 +213,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			return -eINVAL // self-watching a kqueue fd returns EINVAL, as measured on macOS 27.2.1
 		}
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0}
+		if c.filter == filterMachport {
+			n.port = p.owned(uint32(c.ident))
+		}
 		if errno := p.newNote(n); errno != 0 {
 			return errno
 		}
@@ -521,9 +525,16 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 		case filterMachport:
 			target := p.owned(uint32(n.event.ident))
 			if target == nil {
-				gone = true
+				// A port whose right to receive was given up is told once, as ended, and the
+				// watch is over (measured on macOS 27.2.1). Of one that went to another
+				// process nothing was measured, and nothing is told.
+				if gone = n.port == nil || !n.port.dead; !gone {
+					event.flags |= evEOF | evOneshot
+					event.fflags, event.data, event.ext = 0, 0, [4]uint64{}
+				}
 				break
 			}
+			n.port = target
 			told := p.portEnqueued(target)
 			fresh := n.fresh || n.seen != told
 			n.fresh, n.seen = false, told
@@ -554,11 +565,21 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 					}}
 					kr := p.call(into, nil, rcvInvalidData)
 					event.fflags = uint32(kr)
+					// As measured on macOS 27.2.1: a message too long for its room and not
+					// to be left (MACH_RCV_LARGE) is lost, and the size said is the room's;
+					// one that is left has its own size said, and whose port it is at where
+					// that was asked for (MACH_RCV_LARGE_IDENTITY).
 					event.data = 0
-					if kr == 0 {
+					switch {
+					case kr == 0:
 						event.ext[1] = msgLen + trailer
-					} else {
+					case kr == rcvTooLarge && n.event.fflags&machRcvLarge == 0:
+						event.ext[1] = rcvSize
+					default:
 						event.ext[1] = msgLen
+						if kr == rcvTooLarge && n.event.fflags&machRcvLargeIdentity != 0 {
+							event.data = int64(from.name)
+						}
 					}
 				}
 			} else {

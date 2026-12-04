@@ -160,25 +160,19 @@ func sysSocket(p *Process, a []uint64) int64 {
 		return p.tcpSocket(false)
 	case domain == domainSix && kind == socketStream && (protocol == 0 || protocol == levelTCP): // and by the newer domain, to ::1
 		return p.tcpSocket(true)
-	case domain == domainSix && kind == socketStream && (protocol == 17 || protocol == 58): // as measured
-		return -ePROTOTYPE
-	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{1, 2, 4, 17, 41, 255}, protocol): // a protocol there is, and no stream's: as measured
-		return -ePROTOTYPE
-	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{58, 132, 256, 0xFFFFFFFF}, protocol&0xFFFFFFFF): // one there is not, as measured
+	case domain == domainLocal: // no other kind of local socket, and no protocol of its own (measured: kinds 0 to 8, protocols 1 to 20, 255, 256)
 		return -ePROTONOSUPPORT
-	case domain == domainSix && kind == socketStream && protocol == 132: // as measured
+	case domain == domainInternet && kind == socketStream && slices.Contains([]uint64{1, 2, 4, 17, 41, 47, 50, 51, 255}, protocol): // a protocol there is, and no stream's
+		return -ePROTOTYPE
+	case domain == domainSix && kind == socketStream && slices.Contains([]uint64{4, 17, 41, 43, 44, 50, 51, 58, 60, 255}, protocol):
+		return -ePROTOTYPE
+	case (domain == domainInternet || domain == domainSix) && kind == socketStream: // one there is not (every protocol from 0 to 260 was measured, of both domains)
 		return -ePROTONOSUPPORT
-	case domain == domainSix && kind == socketStream:
-		p.unimplemented("a stream socket of the newer Internet domain of a protocol that was not measured", a)
-		return -eNOSYS
-	case domain == domainInternet && kind == socketStream:
-		p.unimplemented("a stream socket of the Internet's domain of a protocol that was not measured", a)
-		return -eNOSYS
 	case (domain == domainInternet || domain == domainSix) && kind == socketDatagram: // UDP, of which only the socket is there (see udp.go)
 		return p.udpSocket(domain == domainSix, a)
 	case (domain == domainInternet || domain == domainSix) && kind == socketRaw && p.uid != 0: // whatever the protocol: as measured of one who is not root
 		return -ePERM
-	case (domain == domainInternet || domain == domainSix) && protocol == 0 && containsU64([]uint64{0, 4, 5, 6, 258, 65538}, kind): // a kind of socket there is not, as measured
+	case (domain == domainInternet || domain == domainSix) && protocol == 0 && kind != socketRaw: // a kind of socket there is not (measured: 0, 4 to 10, 77, 258, 65538)
 		return -ePROTONOSUPPORT
 	case domain != domainSystem:
 		// Match real macOS 27.2.1 socket() domain/type answers across 0..45 and out-of-range
