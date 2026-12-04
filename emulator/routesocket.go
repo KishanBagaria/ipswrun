@@ -1,5 +1,10 @@
 package emulator
 
+import (
+	"bytes"
+	"slices"
+)
+
 // A routing socket (PF_ROUTE, raw) is how a program is told of changes to the machine's routes
 // and interfaces, and asks about them by writing a message. Anyone may open one, with any
 // protocol number, as measured on macOS 27.2.1 of 0, 2, 17, 30, 255, 256 and -1
@@ -30,18 +35,50 @@ func (p *Process) routeSocket(family uint32) int64 {
 }
 
 // routeSend is a write to a routing socket: of less than a message's first word there is no
-// room for it (ENOBUFS, as measured of nothing and of three bytes).
+// room for it (ENOBUFS, as measured of nothing and of three bytes). One message is answered,
+// the one configd writes when it starts: the route to the loopback's net (127.0.0.0 with the
+// mask 255.0.0.0, by 127.0.0.1 on lo0, a static route that makes others) to be added, which a
+// Mac that runs has. As measured natively and as root in a virtual machine of macOS 27.2: a
+// user is refused (EPERM) and root is told it is there (EEXIST), and what was written is told
+// to every routing socket that takes every family's messages, the one that wrote among them,
+// and to no other, with what went wrong in it and, where root wrote, who did.
 func (p *Process) routeSend(data []byte) int64 {
 	if len(data) < 4 {
 		return -eNOBUFS
 	}
-	kind := -1
-	if len(data) > 3 {
-		kind = int(data[3]) // rtm_type
+	kind := int(data[3])                                                                                                                      // rtm_type
+	if len(data) == len(loopbackNetRoute) && bytes.Equal(data[:16], loopbackNetRoute[:16]) && bytes.Equal(data[24:], loopbackNetRoute[24:]) { // but for who wrote it and the number they gave it
+		told, errno := slices.Clone(data), int64(eEXIST)
+		if p.uid != 0 {
+			errno = ePERM
+		} else {
+			le.PutUint32(told[16:], uint32(p.pid))
+		}
+		le.PutUint32(told[24:], uint32(errno))
+		for _, other := range p.kernelSockets() {
+			if other.route && other.family == 0 {
+				p.kernelTells(other, told, []byte{2, domainRoute})
+			}
+		}
+		return -errno
 	}
 	p.unimplemented("a message written to a routing socket, which asks about or changes the machine's routes", []uint64{uint64(len(data)), uint64(kind)})
 	return -eNOSYS
 }
+
+// loopbackNetRoute is that message (struct rt_msghdr of version 5 to add, RTM_ADD, with the
+// flags RTF_UP, RTF_CLONING and RTF_STATIC, then where to, by what, the mask, the interface
+// by its name and the interface's address), with nothing where the writer's own are.
+var loopbackNetRoute = func() []byte {
+	m := append([]byte{176, 0, 5, 1, 0, 0, 0, 0}, le32(0x901, 0x37)...)
+	m = append(m, make([]byte, 92-len(m))...)
+	inet := func(a ...byte) []byte { return append(append([]byte{16, 2, 0, 0}, a...), make([]byte, 8)...) }
+	m = append(m, inet(127, 0, 0, 0)...)
+	m = append(m, inet(127, 0, 0, 1)...)
+	m = append(m, inet(255, 0, 0, 0)...)
+	m = append(m, 20, 18, 0, 0, 0, 3, 0, 0, 'l', 'o', '0', 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	return append(m, inet(127, 0, 0, 1)...)
+}()
 
 // routeOption is getsockopt of a routing socket, as measured: a raw socket that sends and holds
 // 8192 bytes, with no error and nothing to read, that is given back what it sends

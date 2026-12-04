@@ -63,6 +63,45 @@ static int evsock(unsigned c, unsigned sub) {
 	struct kev_request f = {KEV_VENDOR_APPLE, c, sub};
 	ioctl(ev, SIOCSKEVFILT, &f); return ev;
 }
+// The route to the loopback's net, which a Mac that runs has, asked to be added again, as
+// configd asks when it starts, and who is told of the refusal. Only that message is shown of
+// what a socket has: a Mac's kernel tells of much else meanwhile.
+static void heard(const char *who, int fd) {
+	for (;;) {
+		struct pollfd p = {fd, POLLIN, 0};
+		if (poll(&p, 1, 300) <= 0) {
+			printf("%s: no more\n", who);
+			return;
+		}
+		unsigned char b[2048];
+		ssize_t n = read(fd, b, sizeof b);
+		if (n != 176 || b[3] != 1 || b[8] != 1 || b[9] != 9)
+			continue;
+		int pid;
+		memcpy(&pid, b + 16, 4);
+		printf("%s: %zd bytes, written by %s:", who, n, pid == getpid() ? "this process" : pid ? "another" : "nobody");
+		for (ssize_t i = 0; i < n; i++)
+			if (i < 16 || i >= 20)
+				printf("%s%02x", i % 4 ? "" : " ", b[i]);
+		printf("\n");
+	}
+}
+static void route_again(void) {
+	unsigned char m[176] = {176, 0, 5, 1, 0, 0, 0, 0, 1, 9, 0, 0, 0x37};
+	m[20] = 1; // the number the writer gives it
+	unsigned char to[] = {16, 2, 0, 0, 127}, by[] = {16, 2, 0, 0, 127, 0, 0, 1}, mask[] = {16, 2, 0, 0, 255}, on[] = {20, 18, 0, 0, 0, 3, 0, 0, 'l', 'o', '0'};
+	memcpy(m + 92, to, sizeof to), memcpy(m + 108, by, sizeof by), memcpy(m + 124, mask, sizeof mask), memcpy(m + 140, on, sizeof on), memcpy(m + 160, by, sizeof by);
+	int family[] = {17, 0, 2};
+	const char *of[] = {"the routing family's", "every family's", "the Internet's"};
+	for (int i = 0; i < 3; i++) {
+		int w = socket(PF_ROUTE, SOCK_RAW, family[i]), o0 = socket(PF_ROUTE, SOCK_RAW, 0), o2 = socket(PF_ROUTE, SOCK_RAW, 2), o17 = socket(PF_ROUTE, SOCK_RAW, 17);
+		errno = 0;
+		ssize_t n = write(w, m, sizeof m);
+		printf("the loopback's net asked to be added by a socket of %s: %zd errno %d\n", of[i], n, errno);
+		heard(" the writer", w), heard(" another, of every family's", o0), heard(" another, of the Internet's", o2), heard(" another, of the routing family's", o17);
+		close(w), close(o0), close(o2), close(o17);
+	}
+}
 int main(void) {
 	setvbuf(stdout, 0, _IONBF, 0);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -96,5 +135,6 @@ int main(void) {
 			printf("nothing in it, of \"%s\", %s domain: %d errno %d\n", names[i], six ? "newer" : "older", e, errno);
 			close(d);
 		}
+	route_again();
 	return 0;
 }
