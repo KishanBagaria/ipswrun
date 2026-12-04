@@ -89,8 +89,9 @@ func (p *Process) changeableMode(path string, follow, materialize bool) (target,
 // opaque, and bits that name nothing. The system's are refused a user (EPERM), as measured.
 // From the kernel's source and not measured: a user is refused of a file that is not its own.
 // Nothing here acts on a flag, so those the kernel acts on stop the run: a file that may not be
-// changed or only added to, one that is compressed, tracked or in a vault, and any of the
-// system's set by root but the one dirhelper sets on the folders it makes, that a file may not
+// changed or only added to, one that is compressed or tracked, and any of the system's set by
+// root but that a file is restricted (see flagRestricted), with which goes that it is in a
+// vault (see flagVault), and the one dirhelper sets on the folders it makes, that a file may not
 // be unlinked: root sets it and still removes the file, as measured in a virtual machine (macOS
 // 27.2, with SIP off there; with it on, whether root still may was not measured).
 func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
@@ -107,7 +108,14 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 	// Compressed, of a file with nothing to say how it is, is taken and not kept, as measured
 	// of a file and a directory: it is how tar unpacks every file.
 	flags &^= compressed
-	if p.uid == 0 && flags&^user == flagRestricted && flags&acted == 0 && p.keepsClassOf(id) {
+	if p.m.flags[id]&(flagVault|flagRestricted) != 0 && !(p.uid == 0 && p.keepsClassOf(id)) {
+		p.unimplemented(fmt.Sprintf("chflags to %#x of a file that is restricted or in a data vault, by a program that does not keep its class of storage, which was not measured", flags), a)
+		return -eNOSYS
+	}
+	if p.uid != 0 && flags&flagVault != 0 {
+		return -ePERM // a user may not make a vault of its own file or directory, as measured
+	}
+	if p.uid == 0 && flags&^user&^flagRestricted == 0 && flags&acted&^flagVault == 0 && flags&(flagVault|flagRestricted) != 0 && p.keepsClassOf(id) {
 		p.m.flags[id] = flags
 		return 0
 	}
@@ -135,6 +143,39 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 // does not keep the class, and anything of the kind asked by root without it.
 const flagRestricted = 0x80000
 
+// flagVault is the flag that a file is in a data vault (UF_DATAVAULT): only a program that
+// keeps its class of storage reads it. As with flagRestricted, a program of the system's gives a
+// directory its class and then this flag, as ManagedClient does of
+// /var/db/ConfigurationProfiles/Store, which on a Mac carries the flag and the class: so root
+// sets it on a file whose class the program has the entitlement for. A user is refused setting
+// it on a file or a directory of its own (EPERM), as measured natively. What is made in such a
+// directory or moved into it carries the flag, and the restricted one likewise, and keeps it
+// when moved out, as measured in a virtual machine (macOS 27.2). A Mac refuses a user who asks
+// about a vault or opens it (EPERM, as measured of that directory); what it tells root, and
+// each other call, was not measured, so anything asked of a vault's file by a program that does
+// not keep its class stops (see describe).
+const flagVault = 0x80
+
+// keepsStorageOf is whether the program keeps the class of storage a file is of: its own, or
+// that of the nearest directory above it that has one, as the files in a Mac's vaults have
+// none of their own.
+func (p *Process) keepsStorageOf(path string, id hostFile) bool {
+	for {
+		if _, has := p.m.xattrs[id][rootlessAttribute]; has {
+			return p.keepsClassOf(id)
+		}
+		above := filepath.Dir(path)
+		if above == path {
+			return false
+		}
+		path = above
+		var errno int64
+		if _, id, errno = p.changeableMeta(path, true); errno != 0 {
+			id = hostFile{}
+		}
+	}
+}
+
 // keepsClassOf is whether the program has the entitlement for the class of storage a file was
 // given.
 func (p *Process) keepsClassOf(id hostFile) bool {
@@ -148,7 +189,7 @@ func (p *Process) keepsClassOf(id hostFile) bool {
 func (p *Process) restricted(dir string, taking bool) int64 {
 	_, id, errno := p.changeableMeta(dir, true)
 	switch {
-	case errno != 0 || p.m.flags[id]&flagRestricted == 0, p.uid == 0 && p.keepsClassOf(id):
+	case errno != 0 || p.m.flags[id]&flagRestricted == 0, p.uid == 0 && p.keepsStorageOf(p.absolute(dir), id):
 		return 0
 	case p.uid != 0 && !taking:
 		return -ePERM
@@ -449,9 +490,19 @@ func (p *Process) created(t target) {
 	if statInRoot(t.root, filepath.Dir(t.rel), true, &dir) == nil {
 		owner.GID = p.m.owned(hostFileOf(&dir)).GID
 		p.inheritClass(&st, &dir)
+		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
 	}
 	p.m.own(hostFileOf(&st), owner)
 	p.inheritACL(t, &st)
+}
+
+// inheritFlags gives what was made in a directory or moved into it the directory's flags that
+// it is restricted or a vault, as the kernel's source has it and as measured (see flagVault).
+func (p *Process) inheritFlags(id, dir hostFile) {
+	if inherited := p.m.flags[dir] & (flagVault | flagRestricted); inherited != 0 && p.m.flags[id]&inherited != inherited {
+		p.m.flags[id] |= inherited
+		p.m.changed()
+	}
 }
 
 // chown gives a file to a user and a group, either left as it is if all ones. Leaving both is

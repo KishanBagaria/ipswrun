@@ -91,6 +91,13 @@ int main(void) {
 	printf(", then %#x; of a directory: %s", flags(file), said(chflags(dir, UF_COMPRESSED)));
 	printf(", then %#x\n", flags(dir));
 
+	// That it is in a data vault (UF_DATAVAULT, 0x80) is not a user's to say of its own.
+	chflags(file, 0);
+	printf("in a vault, of a file: %s", said(chflags(file, 0x80)));
+	printf(", then %#x; of a directory: %s", flags(file), said(chflags(dir, 0x80)));
+	printf(", then %#x; with hidden: %s", flags(dir), said(chflags(file, 0x80 | UF_HIDDEN)));
+	printf(", then %#x\n", flags(file));
+
 	chflags(file, 0);
 	chflags(dir, 0);
 	lchflags(link, 0);

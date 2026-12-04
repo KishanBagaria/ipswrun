@@ -3067,7 +3067,14 @@ func (p *Process) doRename(from, to string) int64 {
 		return errno
 	}
 	p.forgetFile(t2) // what it replaces, if anything
-	return p.renameHost(t1, t2)
+	if errno := p.renameHost(t1, t2); errno != 0 {
+		return errno
+	}
+	var moved, dir syscall.Stat_t
+	if statInRoot(t2.root, t2.rel, false, &moved) == nil && statInRoot(t2.root, filepath.Dir(t2.rel), true, &dir) == nil {
+		p.inheritFlags(hostFileOf(&moved), hostFileOf(&dir))
+	}
+	return 0
 }
 
 func sysRename(p *Process, a []uint64) int64 { return p.doRename(p.cstr(a[0]), p.cstr(a[1])) }

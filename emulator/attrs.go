@@ -61,6 +61,10 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 			info.owner = &Owner{} // a device is root's, as measured of a Mac's /dev/null, zero, random and urandom
 		}
 		info.flags = p.m.flags[id]
+		if info.flags&flagVault != 0 && !p.keepsStorageOf(path, id) {
+			p.unimplemented("a file of a data vault asked about by a program that does not keep its class of storage, which was not measured here", nil)
+			return fileInfo{}, -eNOSYS
+		}
 		info.acl = p.m.acls[id]
 		if mode, ok := p.m.said[id]; ok {
 			info.mode = info.mode&syscall.S_IFMT | mode
