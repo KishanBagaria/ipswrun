@@ -1517,18 +1517,20 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 // Mac. A connection within the machine has no sequence numbers, windows or times to say.
 func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
 	whole := option == 0x200
-	if t.host != nil && t.state != tcpConnecting {
-		// A Mac goes on saying it of a connection that has ended or was reset, and says it of a
-		// socket whose connect was refused or had no route (measured on macOS 27.2.1: the state
-		// is then 0), so what the host said as its socket was closed is kept.
+	if t.host != nil {
+		// The host's socket is there from the connect on, and is asked while the connection is
+		// on its way as after. A Mac goes on saying it of a connection that has ended or was
+		// reset, and says it of a socket whose connect was refused or had no route (measured on
+		// macOS 27.2.1: the state is then 0), so what the host said as its socket was closed is
+		// kept.
 		said := t.host.said[truth(!whole)]
 		if !t.host.gone {
 			t.host.raw.Control(func(fd uintptr) { said = hostTCPInfo(int(fd), int(option), map[bool]int{true: 424, false: 112}[whole]) })
 		}
 		return said, said != nil
 	}
-	if t.host != nil || t.state != tcpFresh && t.state != tcpListening {
-		return nil, false // on its way beyond the machine, or a connection within it
+	if t.state != tcpFresh && t.state != tcpListening {
+		return nil, false // a connection within the machine
 	}
 	listens, segment := uint32(truth(t.state == tcpListening)), uint32(512)
 	if t.six {

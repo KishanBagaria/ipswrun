@@ -203,6 +203,28 @@ func TestOutboundRefused(t *testing.T) {
 	}
 }
 
+// TestOutboundOnItsWay asks what TCP says of a connection that is still on its way: the host's
+// socket is there by then, and is asked as it is of one that has arrived.
+func TestOutboundOnItsWay(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("what TCP says of a connection is a Mac's own")
+	}
+	o := newOutbound(t)
+	s := o.f.sock
+	if r := o.connect(o.port()); r != -eINPROGRESS && r != 0 {
+		t.Fatalf("connect is %d", r)
+	}
+	o.until("the connection", func() bool { return s.tcp.state != tcpConnecting })
+	arrived := s.tcp.state
+	s.tcp.state = tcpConnecting // the loopback is never caught on its way
+	for _, option := range []uint64{0x200, 0x106} {
+		if said, has := tcpInfo(s.tcp, option); !has || len(said) == 0 {
+			t.Errorf("of a connection on its way TCP says (option %#x) %v, %d bytes", option, has, len(said))
+		}
+	}
+	s.tcp.state = arrived
+}
+
 func TestOutboundReset(t *testing.T) {
 	o := newOutbound(t)
 	s := o.f.sock
