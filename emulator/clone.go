@@ -59,6 +59,9 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 	case !sameVolume(t1, t2): // another volume, which the system's is of the home's too
 		return -eXDEV
 	}
+	if errno := p.mayAdd(t2, to); errno != 0 {
+		return errno
+	}
 	return p.cloneEntry(t1, t2, t1.path, to, flags, a)
 }
 

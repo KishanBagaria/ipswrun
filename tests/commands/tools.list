@@ -69,3 +69,4 @@ printf '%s\n' "$((1 << 40))" "$(printf %x 255)" "$(printf %o 8)" "$(printf %.3f 
 atq; echo $?; atrm; echo $?
 quota 2>&1 | sed 's/user .* (uid/user me (uid/'; echo $?
 sleep 3 & sleep 1; ps -o stat=,pri=,nice=,comm= -p $! | tr -s " "; ps -M -p $! | tr -s " " | cut -d" " -f3-6; wait
+sysctl -n vm.loadavg | wc -w; uptime | grep -c 'load averages: [0-9.]* [0-9.]* [0-9.]*$'; iostat > /dev/null; echo $?

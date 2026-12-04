@@ -2421,7 +2421,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 
 var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
-	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
+	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }
@@ -2585,6 +2585,7 @@ var sysctlFormats = map[string]struct {
 	"kern.bootargs":                    {0x81e00003, "A"},
 	"kern.bootsessionuuid":             {0x80e00003, "A"},
 	"kern.boottime":                    {0x81e00005, "S,timeval"},
+	"vm.loadavg":                       {0x80e00005, "S,loadavg"},
 	"kern.development":                 {0x84600002, "I"},
 	"kern.hostname":                    {0xc0e00003, "A"},
 	"kern.hv_vmm_present":              {0x11e00002, "I"},
@@ -3049,6 +3050,13 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		// seconds later, those it took to come up, which no machine here spends.
 		boot := p.m.clock.boot
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
+	}
+	if name == "vm.loadavg" {
+		// How much the machine has had to do over the last one, five and fifteen minutes, as a
+		// struct loadavg: three numbers out of the scale that follows them (2048, in a word of
+		// eight bytes after four that are nothing), as measured on macOS 27.2.1. They are the
+		// nothing that host_statistics says of the same (HOST_LOAD_INFO).
+		return append(le32(0, 0, 0, 0), le64(2048)...), true
 	}
 	if strings.HasPrefix(name, "hw.optional.") {
 		return uint64(0), true

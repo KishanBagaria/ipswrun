@@ -112,6 +112,7 @@ mapfile	tests/kernel/memory	macos,ios
 notify	tests/kernel/system	macos,ios	--on-demand com.apple.system.notification_center
 openfds	tests/kernel/io	macos,ios
 openmay	tests/kernel/files	macos,ios
+dirmay	tests/kernel/files	macos
 searchmay	tests/kernel/files	macos,ios
 sysvolume	tests/kernel/files	macos,ios
 xattrmay	tests/kernel/files	macos,ios

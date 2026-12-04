@@ -1238,6 +1238,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			var st syscall.Stat_t
 			missing := statInRoot(t.root, t.rel, false, &st) != nil
 			created := flags&0x200 != 0 && missing
+			if !missing && flags&0xA00 == 0xA00 { // to be made only if it is not there: said before what its mode lets be done, as measured
+				return -eEXIST
+			}
 			if flags&0x100 != 0 && !missing && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 				return -eLOOP // told not to follow, and it is a link
 			}
@@ -1277,6 +1280,11 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 						}
 						return -eOPNOTSUPP
 					}
+				}
+			}
+			if created {
+				if errno := p.mayAdd(t, path); errno != 0 {
+					return errno
 				}
 			}
 			h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
@@ -2376,6 +2384,57 @@ func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) boo
 	return bits&want == want
 }
 
+// mayAdd is why a name that is not there may not be put into the directory it would be in:
+// who asks may not write that directory (EACCES), as measured of a file, a directory, a link, a
+// second name, a named pipe, a socket's name and a file moved in, in directories of the data
+// volume that are root's (tests/kernel/files/dirmay.c). A name that is there is said of first
+// (EEXIST), so nothing is refused here for it.
+func (p *Process) mayAdd(t target, path string) int64 {
+	if _, err := t.root.Lstat(t.rel); err == nil {
+		return 0
+	}
+	if dir, ok := p.directoryOf(path); ok && !p.permits(dir, 2) {
+		return -eACCES
+	}
+	return 0
+}
+
+// mayTake is why a name that is there may not be taken out of its directory, removed or moved:
+// who asks may not write the directory (EACCES, as measured in the same test). In a directory
+// that is sticky, which who asks may write, only the owner of the file or of the directory
+// takes a name out, moves it or moves another over it (EACCES), as measured in a virtual
+// machine (macOS 27.2) of a file and a directory of root's in /tmp; that the directory's owner
+// may is from the source.
+func (p *Process) mayTake(t target, path string) int64 {
+	dir, ok := p.directoryOf(path)
+	switch {
+	case !ok:
+		return 0
+	case !p.permits(dir, 2):
+		return -eACCES
+	case dir.mode&syscall.S_ISVTX == 0 || p.uid == 0 || p.uid == p.m.ownerOf(dir).UID:
+		return 0
+	}
+	var st syscall.Stat_t
+	if statInRoot(t.root, t.rel, false, &st) == nil && p.m.owned(hostFileOf(&st)).UID != p.uid {
+		return -eACCES
+	}
+	return 0
+}
+
+// directoryOf is the directory a path's last name is in, as the guest sees it, if it is one
+// that can be judged by its mode.
+func (p *Process) directoryOf(path string) (fileInfo, bool) {
+	whole := p.absolute(strings.TrimRight(path, "/"))
+	if whole == "/" || whole == "" {
+		return fileInfo{}, false
+	}
+	_, dir, errno := p.describePath("stat", pathpkg.Dir(whole), true)
+	// A directory with an access control list is not judged: its list is asked before its
+	// mode, and whom an entry is for only opendirectoryd says, which is not asked here.
+	return dir, errno == 0 && dir.mode&syscall.S_IFMT == syscall.S_IFDIR && dir.acl == nil
+}
+
 // mayOpen is why a file or directory that is not the host's (one of the system volume, or one
 // made up here) is not opened as asked, if it is not. As measured on macOS 27.2.1, by hand: to
 // be made and only if it is not there, it is there (EEXIST); a directory is not written
@@ -2738,6 +2797,9 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 	case !dir && fi.IsDir():
 		return -ePERM
 	}
+	if errno := p.mayTake(t, path); errno != 0 {
+		return errno
+	}
 	forget := p.forgetting(t)
 	if err := t.root.Remove(t.rel); err != nil {
 		return hostErrno(err) // and what is kept of it stays: a directory that is not empty keeps its mode
@@ -2759,6 +2821,9 @@ func (p *Process) doSymlink(text, path string) int64 {
 	t, ok := p.writableTarget(path)
 	if !ok {
 		return p.notMade(path, -eEXIST, true)
+	}
+	if errno := p.mayAdd(t, path); errno != 0 {
+		return errno
 	}
 	if err := t.root.Symlink(text, t.rel); err != nil {
 		return hostErrno(err)
@@ -2864,6 +2929,9 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
+	if errno := p.mayAdd(t2, to); errno != 0 {
+		return errno
+	}
 	return p.linkHost(t1, t2)
 }
 
@@ -2895,6 +2963,9 @@ func (p *Process) doMkdir(path string, mode uint64) int64 {
 		}
 		return -eACCES
 	}
+	if errno := p.mayAdd(t, path); errno != 0 {
+		return errno
+	}
 	if err := t.root.Mkdir(t.rel, os.FileMode(mode&0o777)); err != nil {
 		return hostErrno(err)
 	}
@@ -2907,6 +2978,9 @@ func (p *Process) doMkfifo(path string, mode uint64) int64 {
 	t, ok := p.writableTarget(path)
 	if !ok {
 		return p.notMade(path, -eEXIST, false)
+	}
+	if errno := p.mayAdd(t, path); errno != 0 {
+		return errno
 	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
@@ -2964,10 +3038,24 @@ func (p *Process) doRename(from, to string) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
-	if to, err := t2.root.Lstat(t2.rel); err == nil && to.IsDir() { // a directory is not replaced by what is none, as measured
-		if from, err := t1.root.Lstat(t1.rel); err == nil && !from.IsDir() {
+	over, errOver := t2.root.Lstat(t2.rel)
+	if moved, err := t1.root.Lstat(t1.rel); err == nil && errOver == nil {
+		switch { // said before who may write the directories is asked, as measured
+		case over.IsDir() && !moved.IsDir(): // a directory is not replaced by what is none
 			return -eISDIR
+		case moved.IsDir() && !over.IsDir():
+			return -eNOTDIR
 		}
+	}
+	if errno := p.mayTake(t1, from); errno != 0 {
+		return errno
+	}
+	if errOver == nil {
+		if errno := p.mayTake(t2, to); errno != 0 {
+			return errno
+		}
+	} else if errno := p.mayAdd(t2, to); errno != 0 {
+		return errno
 	}
 	p.forgetFile(t2) // what it replaces, if anything
 	return p.renameHost(t1, t2)
