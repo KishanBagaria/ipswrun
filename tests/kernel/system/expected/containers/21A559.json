@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "a new folder: asked 0 in 8 bytes; made a container: 0; asked 0x3 in 8 bytes; made one again: -1 (File exists)\nwhat is in it: a folder 0x1 in 8 bytes; a file 0x1 in 8 bytes; a link to the folder 0x1 in 8 bytes; what it is in: 0 in 8 bytes; elsewhere: 0 in 8 bytes; the system's own: a folder 0 in 8 bytes, a file 0 in 8 bytes\nits descriptor closed and it opened again: 0x3 in 8 bytes; under another name: 0x3 in 8 bytes; a folder made beside it: 0 in 8 bytes\nthe folder in it: made a container: 0; asked 0x3 in 8 bytes; the file beside it 0x1 in 8 bytes; made none: 0; and again: -1 (No such file or directory); asked 0x1 in 8 bytes\na file: made a container: -1 (Operation not supported); made none: -1 (No such file or directory)\na pipe: made a container: -1 (Operation not supported); asked -1 (Operation not supported); no descriptor: made one: -1 (Bad file descriptor); made none: -1 (Bad file descriptor); asked -1 (Bad file descriptor)\nasked with nowhere for the answer: 0; with a place that is none: -1 (Bad address); with a third argument: 0, which is left as it was: 1; made one with no arguments: -1 (Bad address)\nin another process: asked 0x3 in 8 bytes; made one again: -1 (File exists); made none: 0; asked 0 in 8 bytes\nafter that: asked 0 in 8 bytes; made a container: 0; the folder removed: 0; asked 0 in 8 bytes; made none: -1 (No such file or directory)\n",
+  "version": "12.0.1"
+}

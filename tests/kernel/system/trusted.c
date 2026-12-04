@@ -4,6 +4,7 @@
 // (sandbox_proc_getprofilename), of processes under none. It prints the same natively on a Mac
 // as under ipswrun.
 #include <errno.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <signal.h>
 #include <spawn.h>
@@ -16,6 +17,7 @@
 int __mac_syscall(const char *policy, int call, void *arg);
 int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 int sandbox_proc_getprofilename(audit_token_t *of, char *name, size_t *room);
+int __sandbox_ms(const char *policy, int call, void *arg);
 
 #define CS_OPS_CDHASH 5
 
@@ -66,6 +68,14 @@ int main(void) {
 	other = self;
 	other.val[5] = 99999;
 	named("of a pid no process has", other);
+	// An app's container is made, unmade and asked about only by who is entitled to
+	// (see containers.c): this program is not, and is refused before anything is looked at.
+	int folder = open("/tmp", O_RDONLY);
+	for (int call = 75; call <= 77; call++) {
+		uint64_t out = 0, of[3] = {(uint64_t)folder, (uint64_t)&out, 0}, none[3] = {(uint64_t)-1, 0, 0};
+		int r1 = __sandbox_ms("Sandbox", call, of), e1 = errno, r2 = __sandbox_ms("Sandbox", call, none), e2 = errno, r3 = __sandbox_ms("Sandbox", call, NULL), e3 = errno;
+		printf("the sandbox's call %d of a folder: %d (%s); of no descriptor: %d (%s); with no arguments: %d (%s)\n", call, r1, strerror(e1), r2, strerror(e2), r3, strerror(e3));
+	}
 	kill(pid, SIGKILL);
 	waitpid(pid, NULL, 0);
 	return 0;

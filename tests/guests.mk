@@ -48,8 +48,10 @@ GUESTS := $(shell awk -F'\t' -v where=$(WHERE) -v platform=$(PLATFORM) '$$2 == w
 all: $(addprefix $(BIN)/,$(GUESTS))
 
 # The headers the guests share are with the examples.
+# One with entitlements beside it (<name>.entitlements) is signed with them, by nobody.
 $(BIN)/%: %.c | $(BIN)
 	$(XCRUN) clang $(TARGET) -I$(ROOT)/examples -o $@ $< $(LIBS)
+	[ ! -e $*.entitlements ] || codesign -s - --entitlements $*.entitlements -f $@
 
 $(BIN)/%: %.m | $(BIN)
 	$(XCRUN) clang $(TARGET) -fobjc-arc -O1 -framework Foundation $(LIBS) -o $@ $<

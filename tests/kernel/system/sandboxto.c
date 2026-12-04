@@ -103,6 +103,10 @@ int main(void) {
 	shape("for its child, the flags 0x20000 as they are", raw(class, dir, 0x20000, pid, 0), child);
 	audit_token_t nobody = {{0}};
 	shape("for no pid", raw(class, dir, 0x10000, 0, 0), nobody);
+	shape("for itself, the flag 0x20 alone", raw(class, dir, 0x20, 0, 0), nobody);
+	shape("for itself, the flags 0x30", raw(class, dir, 0x30, 0, 0), nobody);
+	shape("for its child, the flag 0x20 with those of a token for a process", raw(class, dir, 0x30020, pid, child.val[7]), child);
+	shape("for its child by its pid, the flag 0x20 with it", raw(class, dir, 0x10020, pid, 0), child);
 	nobody.val[5] = 99999;
 	shape("for a pid no process has", raw(class, dir, 0x10000, 99999, 0), nobody);
 	kill(pid, SIGKILL);

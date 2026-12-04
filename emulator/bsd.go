@@ -1596,6 +1596,12 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.amfiTrusted(a)
 	case "Sandbox 51":
 		return p.sandboxProfileName(a)
+	case "Sandbox 75":
+		return p.sandboxContainer(75, a)
+	case "Sandbox 76":
+		return p.sandboxContainer(76, a)
+	case "Sandbox 77":
+		return p.sandboxContainer(77, a)
 	case "AMFI 102": // LWCR evaluation against audit_token_t (see amfi.go)
 		return p.amfiEvalLWCR(a)
 	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice

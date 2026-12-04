@@ -86,6 +86,21 @@ func (p *Process) text(addr, most uint64) ([]byte, bool) {
 // other (see sandboxIssue), and the one it gives no token for.
 var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "Library/Mobile Documents", ".Trash"}
 
+// inContainers is whether a path is inside one of a home's containers, or is a group's or the
+// folder of the daemons' own: where a Mac's token has something else for the field that is 01
+// of most files (35 of the data of Apple's programs' containers and of a group's, 34 of a
+// container's own list of what it is, 3c of the daemons' folder, and 01 of some containers'
+// data), by a rule that was not found. Making a folder a container (see containers.go) does
+// not change it, as measured where the system's protection is off.
+func inContainers(path, home string) bool {
+	for _, folder := range []string{"Library/Containers", "Library/Group Containers"} {
+		if rest, ok := strings.CutPrefix(path, home+"/"+folder+"/"); ok && (folder != "Library/Containers" || strings.Contains(rest, "/")) {
+			return true
+		}
+	}
+	return under(path, home+"/Library/Daemon Containers")
+}
+
 // toProcess are the flags of a token for a process by its pid and version (an audit token's,
 // sandbox_extension_issue_file_to_process), which a Mac's token says back after the 00.
 const toProcess = 0x30000
@@ -133,6 +148,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	}
 	w := p.read(a[2], 56)
 	class, kind, subject, flags, buffer, pid, version := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:]), le.Uint64(w[48:])
+	flags &^= 0x20 // changes nothing of the token, alone or with any of the others: as measured
 	byPid := flags&^0x10 == toPid
 	switch {
 	case kind == 9, class == 0, subject == 0:
@@ -196,6 +212,9 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return -eNOSYS
 	case slices.ContainsFunc(guarded, func(folder string) bool { return under(whole, p.m.user.home+"/"+folder) }):
 		p.unimplemented("a sandbox extension for a file in a folder of the home that a Mac guards: "+path, a)
+		return -eNOSYS
+	case inContainers(whole, p.m.user.home):
+		p.unimplemented("a sandbox extension for what is in an app's container, a group's or a daemon's: "+path, a)
 		return -eNOSYS
 	}
 	for step := t.rel; step != "." && step != "/" && step != ""; step = pathpkg.Dir(step) { // no link on the way, nor at its end
