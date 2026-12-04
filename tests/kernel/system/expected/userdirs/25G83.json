@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "user: said 1, under /var/folders 1, a folder 1, mode 755, the user's 1, the same again 1\ntemporary: said 1, under /var/folders 1, a folder 1, mode 700, the user's 1, the same again 1\na file in it: made 1, written 1, removed 1\ncache: said 1, under /var/folders 1, a folder 1, mode 700, the user's 1, the same again 1\n",
+  "version": "26.6.2"
+}

@@ -7,7 +7,7 @@
 //   make -C examples bin/anisette
 //   ipswrun --network \
 //     --on-demand 'com.apple.ak.*' --on-demand com.apple.adid --on-demand com.apple.unfreed \
-//     --on-demand com.apple.bsd.dirhelper --on-demand 'com.apple.trustd*' \
+//     --on-demand 'com.apple.trustd*' \
 //     27.2.1 examples/bin/anisette
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>

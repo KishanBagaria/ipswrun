@@ -77,7 +77,7 @@ type Run struct {
 	Trace   bool          // print every system call to stderr
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
 	// every one), that the build's own daemon or agent is started for when one is first looked
-	// up, from its launchd plist.
+	// up, from its launchd plist. Those of alwaysOnDemand are started so without being named.
 	OnDemand []string
 	Survey   bool // answer calls nothing implements with an error instead of stopping (see Config.Survey)
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
@@ -440,16 +440,13 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		mounts = append(slices.Clone(mounts), volume...)
 	}
 	find, hostPort := launcher(image, program, env, cache.Platform.Embedded())
-	var launch func(string, bool) (*Guest, error)
-	if len(run.OnDemand) > 0 {
-		launch = func(service string, system bool) (*Guest, error) {
-			for _, pattern := range run.OnDemand {
-				if ok, _ := pathpkg.Match(pattern, service); ok {
-					return find(service, system)
-				}
+	launch := func(service string, system bool) (*Guest, error) {
+		for _, pattern := range append(slices.Clone(run.OnDemand), alwaysOnDemand...) {
+			if ok, _ := pathpkg.Match(pattern, service); ok {
+				return find(service, system)
 			}
-			return nil, nil
 		}
+		return nil, nil
 	}
 
 	build := image.Build()
@@ -1297,3 +1294,10 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 	}
 	return users, nil
 }
+
+// alwaysOnDemand are the services whose daemon is started when one is looked up in every run,
+// as launchd starts every daemon: those that libSystem itself asks, so that a call of the C
+// library answers as on a Mac. dirhelper makes a user's own folders, for temporary files and
+// caches, which confstr asks it for (_CS_DARWIN_USER_TEMP_DIR and its kin) and says cannot be
+// had (EIO) of a machine without it.
+var alwaysOnDemand = []string{"com.apple.bsd.dirhelper"}
