@@ -365,6 +365,7 @@ A sysctl whose value is not known for sure for the release and device is not ans
 - `kern.version` and `kern.osrelease` where the release's kernelcache cannot be read, which is where they are read from: the first is then left out, and the second is what the build's number begins with, which is not what a Mac of macOS 27 says (27.2.0 of build 26B131).
 - `kern.maxfilesperproc`, which follows the device's memory.
 - `hw.cpubrand`, which no kernel has (a Mac's brand is `machdep.cpu.brand_string`).
+- `vfs.generic.maxtypenum` and `vfs.generic.conf`, the kinds of file system the kernel has and how many of each are mounted (`lsvfs`): which kinds a device's kernel has follows the drivers it has loaded, and is in no image.
 
 Which CPU features a chip before the A14 lacks (`chipFeatures` in `emulator/bsd.go`) is from LLVM's processor definitions (`apple-a7` to `apple-a13`), not measured on a device. Features newer than the A14 (AFP, SME, SME2) are the host's, so an M1 guest on an M4 host is told it has SME.
 
