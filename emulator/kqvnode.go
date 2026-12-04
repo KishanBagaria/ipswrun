@@ -470,7 +470,12 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return v.renamed(at(0), at(2), 0)
 	case "renameatx_np":
 		return v.renamed(at(0), at(2), a[4])
-	case "copyfile", "openbyid_np":
+	case "openbyid_np": // told of as an open of its path is, as measured as root in a virtual machine (macOS 27.2)
+		if file, errno := p.fileByID(a[0], a[1]); errno == 0 && p.mayOpenByID() {
+			return v.opened(file, a[2])
+		}
+		return nil
+	case "copyfile":
 		return func(r int64) {
 			if r >= 0 {
 				other.stop()
