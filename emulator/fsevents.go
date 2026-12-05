@@ -623,6 +623,9 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 			}
 		}
 	}
+	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo) {
+		return nil // requests that ask of a volume and change no file
+	}
 	if slices.Contains(unmeasuredChanges, name) {
 		return func(r int64) {
 			if r >= 0 {

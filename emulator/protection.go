@@ -3,6 +3,7 @@ package emulator
 import (
 	"fmt"
 	pathpkg "path"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -24,6 +25,7 @@ const (
 	classOfFiles     = 3         // PROTECTION_CLASS_C, which a file has that was given none
 	flagSingleWriter = 0x4000000 // as F_GETFL says it of a file told it has one writer
 
+	fsctlGraftInfo  = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
 	fsctlVolumeUUID = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
 	fsctlCASFlags   = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
 
@@ -418,6 +420,29 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 			break
 		}
 		return -eNOTSUP
+	case fsctlGraftInfo:
+		// Which images are grafted into a file's volume and whether the file is in one, which
+		// lsd asks. As measured (macOS 27.2.1, and 27.2 in a virtual machine with a probe signed
+		// with the entitlement): a directory of /dev is ENOTSUP; a program without the
+		// entitlement com.apple.private.apfs.get-graft-info is refused (EPERM), a user's and
+		// root's alike; one with it is told of a file of the system volume or the data volume
+		// that there are none and it is in none, with room for records or without, a buffer or
+		// none. The grafts are the cryptexes', on the Preboot volume: a Mac says four there, by
+		// numbers of its own disk, and of a file there it stops here. Not measured on iOS.
+		const entitlement = "com.apple.private.apfs.get-graft-info"
+		if kind == ctlDevDir {
+			return -eNOTSUP
+		}
+		cryptexes := under(path, preboot) || under(path, "/System/Cryptexes") && path != "/System/Cryptexes"
+		apfs := kind == ctlSystem || kind == ctlOwn || under(path, dataMount)
+		if !strings.Contains(p.entitlements, entitlement) && (apfs || cryptexes) && !p.cache.Platform.Embedded() {
+			return -ePERM
+		}
+		if !apfs || options&^1 != 0 || data == 0 || p.cache.Platform.Embedded() || cryptexes {
+			break
+		}
+		p.write(data, make([]byte, 8)) // none, the first, in none, and the padding
+		return 0
 	}
 	// Measured and not built, for what they change was not found: APFS's own requests 2
 	// (0x80084a02, of a directory) and 44 (0x80044a2c), each of which a Mac answers 0 for a
