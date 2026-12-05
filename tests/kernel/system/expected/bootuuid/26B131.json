@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "kern.bootuuid: 2 numbers, kind 0x81e00003 of A (0), read 0 of 37 bytes, 37 to be had, the data volume's yes, too small -1 errno 12 leaves 0, written -1 errno 1\nkern.apfsprebootuuid: 2 numbers, kind 0x81e00003 of A (0), read 0 of 37 bytes, 37 to be had, the data volume's yes, too small -1 errno 12 leaves 0, written -1 errno 1\n",
+  "version": "27.2.1"
+}

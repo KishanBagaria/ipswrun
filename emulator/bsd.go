@@ -2574,6 +2574,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	if about < 0 && p.ipcsName(s) {
 		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
 	}
+	if about < 0 && newp != 0 && onlyRead(s) {
+		return -ePERM
+	}
 	switch about {
 	case 1:
 		var pieces [][]byte
@@ -2674,6 +2677,8 @@ var sysctlFormats = map[string]struct {
 	"kern.wq_max_threads":              {0xc0e00002, "I"},
 	"kern.bootargs":                    {0x81e00003, "A"},
 	"kern.bootsessionuuid":             {0x80e00003, "A"},
+	"kern.bootuuid":                    {0x81e00003, "A"},
+	"kern.apfsprebootuuid":             {0x81e00003, "A"},
 	"kern.boottime":                    {0x81e00005, "S,timeval"},
 	"vm.loadavg":                       {0x80e00005, "S,loadavg"},
 	"kern.development":                 {0x84600002, "I"},
@@ -2710,10 +2715,21 @@ var sysctlFormats = map[string]struct {
 	"vm.vm_page_free_target":           {0x80e00002, "I"},
 }
 
+// onlyRead is whether a sysctl is one that is only read (no CTLFLAG_WR in its kind), which
+// refuses a new value before anything else: by xnu's source, and as measured of kern.bootuuid
+// and kern.bootsessionuuid on macOS 27.2.1.
+func onlyRead(name string) bool {
+	f, known := sysctlFormats[name]
+	return known && f.kind&0x40000000 == 0
+}
+
 func sysSysctlbyname(p *Process, a []uint64) int64 {
 	name := strings.TrimRight(string(p.read(a[0], a[1])), "\x00")
 	if p.ipcsName(name) {
 		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
+	}
+	if a[4] != 0 && onlyRead(name) {
+		return -ePERM
 	}
 	return p.sysctlOut(name, a[2], a[3])
 }
@@ -3107,6 +3123,15 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		}
 		if v, ok := p.os["osproductversioncompat"]; ok {
 			p.sysctls["kern.osproductversioncompat"] = v
+		}
+		if p.cache != nil && !p.cache.Platform.Embedded() {
+			// What the kernel was started from (the device tree's boot-uuid and
+			// apfs-preboot-uuid, by xnu's source), which of a Mac is the group of volumes its
+			// system is of, and that the number of its data volume, as measured on macOS 27.2.1
+			// and in a virtual Mac. Of iOS it was not measured, and is left out.
+			u := []byte(dataFiles.uuid)
+			boot := strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:16]))
+			p.sysctls["kern.bootuuid"], p.sysctls["kern.apfsprebootuuid"] = boot, boot
 		}
 	}
 	if (name == "kern.version" || name == "kern.osrelease") && p.m != nil {

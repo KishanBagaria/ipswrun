@@ -3838,6 +3838,9 @@ func (p *Process) volumeAt(path string) volume {
 		v.flags = 0
 		return v
 	}
+	if under(path, dataMount) { // where a Mac has its data volume mounted
+		return dataFiles
+	}
 	for _, m := range p.mounts {
 		switch {
 		case !under(path, m.guest):

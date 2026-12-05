@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "kern.bootuuid: 2 numbers, kind 0x81e00003 of A (0), read 0 of 37 bytes, 37 to be had, the data volume's yes, too small -1 errno 12 leaves 0, written -1 errno 1\nkern.apfsprebootuuid: 2 numbers, kind 0x81e00003 of A (0), read 0 of 37 bytes, 37 to be had, the data volume's yes, too small -1 errno 12 leaves 0, written -1 errno 1\n",
+  "version": "12.0.1"
+}
