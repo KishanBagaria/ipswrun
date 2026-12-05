@@ -2198,7 +2198,13 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		if p.mustBe.another(launchdLineage) {
 			return -eSRCH
 		}
+		if flavor == pidCoalitionInfo {
+			return p.kernelCoalitions(buf, bufsize)
+		}
 		return p.launchdInfo(flavor, buf, size, a)
+	}
+	if pid == 0 && flavor == pidCoalitionInfo {
+		return p.kernelCoalitions(buf, bufsize)
 	}
 	if pid == 0 && flavor == pidUniqueInfo && bufsize >= 56 { // the kernel, of which this much is said: nothing
 		p.write(buf, make([]byte, 56))
@@ -2259,6 +2265,11 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		case flavor == pidArchInfo && bufsize >= 8: // the CPU's type and its kind
 			p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 			return 8
+		case flavor == pidCoalitionInfo && bufsize < 40:
+			return -eNOMEM
+		case flavor == pidCoalitionInfo: // the coalitions it is in, and three words of nothing
+			p.write(buf, le64(about.coalitionsOf()[0], about.coalitionsOf()[1], 0, 0, 0))
+			return 40
 		case flavor == pidRegionPathInfo2:
 			return p.regionPathInfo2(about, a[3], buf, size)
 		case flavor == pidPlatformInfo:
@@ -2275,6 +2286,16 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	return -eNOSYS
 }
 
+// kernelCoalitions is proc_pidinfo's flavour 20 of the kernel and of launchd, which are in the
+// kernel's own two coalitions (see newCoalitions).
+func (p *Process) kernelCoalitions(buf uint64, bufsize int32) int64 {
+	if bufsize < 40 {
+		return -eNOMEM
+	}
+	p.write(buf, le64(1, 3, 0, 0, 0))
+	return 40
+}
+
 // The flavours of proc_pidinfo that are answered.
 const (
 	pidListFDs         = 1  // PROC_PIDLISTFDS: its descriptors (see procs.go)
@@ -2288,6 +2309,7 @@ const (
 	pidUniqueInfo      = 17 // PROC_PIDUNIQIDENTIFIERINFO
 	pidBSDInfoUnique   = 18 // PROC_PIDBSDINFOWITHUNIQID: the full record, then the unique one
 	pidArchInfo        = 19 // PROC_PIDARCHINFO
+	pidCoalitionInfo   = 20 // PROC_PIDCOALITIONINFO: the coalitions it is in (see newCoalitions)
 	pidRegionPathInfo2 = 22 // PROC_PIDREGIONPATHINFO2: struct proc_regionwithpathinfo (mapped vnodes only)
 	pidListDynKqueues  = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
 	pidPlatformInfo    = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)

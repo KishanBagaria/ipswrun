@@ -1,0 +1,7 @@
+{
+  "build": "22A3354",
+  "cache_uuid": "4D95BD3E-6831-3A99-A66C-B4DDB316E2E0",
+  "exit_code": 0,
+  "output": "its own, into 40 bytes: 40\n  its numbers are past the kernel's four 1, apart by one 1, then 0 0 0, and the next word is left 1\nlaunchd's, into 40 bytes: 40\n  1 3\nthe kernel's, into 40 bytes: 40\n  1 3\nits own, a byte short, into 39 bytes: 0, Cannot allocate memory\nits own, with room to spare, into 64 bytes: 40\nof no process, into 40 bytes: 0, No such process\nits own, to nowhere, into 40 bytes: 0, Bad address\na copy of it is in the same 1\n",
+  "version": "18.0"
+}

@@ -25,6 +25,7 @@ type Machine struct {
 	procs   []*Process
 	// The pages of a shared cache that a process has read from the build (see cachePages).
 	cachePages map[cachePage][]byte
+	coalitions uint64           // how many coalitions launchd has made for what it started (see newCoalitions)
 	auditPorts map[uint32]*port // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
@@ -279,6 +280,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	p.systemSession, p.plist = g.SystemSession, g.Job
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
+	p.coalitions = m.newCoalitions()
 	if g.Job != nil {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}

@@ -246,6 +246,28 @@ func sysWorkIntervalCtl(p *Process, a []uint64) int64 {
 	return -eNOTSUP
 }
 
+// newCoalitions are the two coalitions launchd makes for a thing it starts, one of each kind
+// (what it uses, and what is put out of memory with it): the next two numbers the kernel comes
+// to, as every job of a Mac's launchd was measured to have (macOS 27.2). The kernel makes four
+// as it starts, as its source has it (osfmk/kern/coalition.c): its own of each kind, 1 and 3,
+// which launchd is in too as measured, and one of each for what is left of processes that
+// crashed, 2 and 4. What a process starts is in its coalitions, as measured of a copy of a
+// process and of a shell's programs. A program run by hand is in the coalitions of the
+// application its terminal is, which is not here: it has a pair of its own.
+func (m *Machine) newCoalitions() [2]uint64 {
+	m.coalitions += 2
+	return [2]uint64{3 + m.coalitions, 4 + m.coalitions}
+}
+
+// coalitionsOf are the coalitions a process is in: launchd, which nothing here started, in
+// the kernel's.
+func (p *Process) coalitionsOf() [2]uint64 {
+	if p.coalitions == [2]uint64{} {
+		return [2]uint64{1, 3}
+	}
+	return p.coalitions
+}
+
 // sysCoalitionInfo is coalition_info(flavor, which, buffer, how much): what a coalition of
 // processes has used. Nothing here says which coalition a process is in, and the one there is
 // is the first, launchd's. As the kernel's source orders it (bsd/kern/sys_coalition.c) and as
