@@ -909,6 +909,46 @@ func (p *Process) protect(start, end uint64, prot uint32) bool {
 }
 
 // materialize gives Unicorn the 16-page block around addr, filled from the region's backing.
+// cachePage names a page of a shared cache as the processes that have it at one slide read it.
+type cachePage struct {
+	cache       *dyldcache.Cache
+	addr, slide uint64
+}
+
+// cachePages is what the shared cache has for n bytes of whole pages at a, which is in it. A
+// page is read from the build once for the machine and kept as it was read: the processes of a
+// machine have the cache at one slide, as a Mac's do, and what one of them has touched the
+// next mostly touches too, where to read it again is to open and check a megabyte of the
+// build's image for each. What a process then writes there is its own, and not kept.
+func (p *Process) cachePages(a, n uint64) []byte {
+	m, key := p.m, cachePage{p.cache, a - p.slide, p.slide}
+	kept := true
+	for o := uint64(0); o < n && kept; o += pageSize {
+		_, kept = m.cachePages[cachePage{key.cache, key.addr + o, key.slide}]
+	}
+	if kept && n == pageSize {
+		return m.cachePages[key]
+	}
+	if kept {
+		data := make([]byte, 0, n)
+		for o := uint64(0); o < n; o += pageSize {
+			data = append(data, m.cachePages[cachePage{key.cache, key.addr + o, key.slide}]...)
+		}
+		return data
+	}
+	data, err := away(m.clock, func() ([]byte, error) { return p.cache.Page(key.addr, n, key.slide) })
+	if err != nil {
+		stopf("shared cache page %#x: %v", key.addr, err)
+	}
+	if m.cachePages == nil {
+		m.cachePages = map[cachePage][]byte{}
+	}
+	for o := uint64(0); o+pageSize <= uint64(len(data)); o += pageSize {
+		m.cachePages[cachePage{key.cache, key.addr + o, key.slide}] = data[o : o+pageSize : o+pageSize]
+	}
+	return data
+}
+
 func (p *Process) materialize(addr uint64) bool {
 	r := p.findRegion(addr)
 	if r == nil {
@@ -964,11 +1004,7 @@ func (p *Process) materialize(addr uint64) bool {
 		switch r.kind {
 		case cacheRegion:
 			read = true
-			data, err := away(p.m.clock, func() ([]byte, error) { return p.cache.Page(a-p.slide, b-a, p.slide) })
-			if err != nil {
-				stopf("shared cache page %#x: %v", a-p.slide, err)
-			}
-			p.uc.memWrite(a, data)
+			p.uc.memWrite(a, p.cachePages(a, b-a))
 		case fileRegion:
 			if o := r.off + (a - r.start); r.file != nil {
 				read = true

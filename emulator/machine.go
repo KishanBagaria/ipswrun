@@ -23,6 +23,8 @@ type Machine struct {
 	dyld    []byte      // the build's dyld, as the emulated CPU runs it
 	mounts  []mounted   // the home among them; longest guest path first
 	procs   []*Process
+	// The pages of a shared cache that a process has read from the build (see cachePages).
+	cachePages map[cachePage][]byte
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
 	// XNU's boot default.
