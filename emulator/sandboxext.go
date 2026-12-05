@@ -88,9 +88,11 @@ var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "
 
 // inContainers is whether a path is inside one of a home's containers, or is a group's or the
 // folder of the daemons' own: where a Mac's token has something else for the field that is 01
-// of most files (35 of the data of Apple's programs' containers and of a group's, 34 of a
-// container's own list of what it is, 3c of the daemons' folder, and 01 of some containers'
-// data), by a rule that was not found. Making a folder a container (see containers.go) does
+// of most files (on macOS 27.2: 35 of the data of Apple's programs' containers and of a
+// group's, 34 of a container's own list of what it is, 3c of the daemons' folder, and 01 of
+// some containers' data). The field numbers a storage class of the release's sandbox profiles,
+// and the numbers are the release's own (the daemons' folder is 3f on 27.2.1), so they are to
+// be read from its kernelcache, where they were not found yet. Making a folder a container (see containers.go) does
 // not change it, as measured where the system's protection is off.
 func inContainers(path, home string) bool {
 	for _, folder := range []string{"Library/Containers", "Library/Group Containers"} {
