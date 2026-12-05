@@ -226,3 +226,4 @@ coalitions	tests/kernel/proc	macos,ios
 deadrefs	tests/kernel/mach	macos,ios
 oldpktinfo	tests/kernel/sockets	macos,ios
 tokennotthere	tests/kernel/system	macos
+inspectport	tests/kernel/mach	macos,ios

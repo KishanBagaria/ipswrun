@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "its own: done, the name written, of type 0x10000, held 1 times, its task's own name 0\nits own again: done, the name written, of type 0x10000, held 2 times, its task's own name 0\nthe name it reads its task by is the same 0\nlaunchd's: Operation not permitted, the name written as 0, of type 0, held 0 times, its task's own name 0\nthe kernel's: Operation not permitted, the name written as 0, of type 0, held 0 times, its task's own name 0\nof no process: No such process, the name written as 0, of type 0, held 0 times, its task's own name 0\nits own, by a task that is none: Invalid argument, the name written as 0, of type 0, held 0 times, its task's own name 0\nof no process, by a task that is none: Invalid argument, the name written as 0, of type 0, held 0 times, its task's own name 0\nthe kernel's, by a task that is none: Operation not permitted, the name written as 0, of type 0, held 0 times, its task's own name 0\na child's: Operation not permitted, the name written as 0, of type 0, held 0 times, its task's own name 0\nits own, with nowhere to write the name: done\n",
+  "version": "26.0"
+}

@@ -266,6 +266,39 @@ func sysTaskReadForPID(p *Process, a []uint64) int64 {
 	return -ePERM
 }
 
+// sysTaskInspectForPID is task_inspect_for_pid(the caller's task, pid, &port): a port by which
+// a process's task can be looked at, which is less than read. As measured on macOS 27.2
+// (tests/kernel/mach/inspectport.c): the kernel's is refused (EPERM) before anything else is
+// looked at; then a task that is not the caller's is EINVAL and a pid there is no process of
+// ESRCH; a process's own is a right to send under a name that is neither its task's nor the
+// one it reads it by, held once more each time; a user is given no other's (EPERM), and the
+// name is written as 0 whenever none is given; nowhere to write the name is no error. Root on
+// a Mac whose protection is off is given any process's, launchd's too; with it on that is for
+// the system's own that may read every task, as spindump may, and is so here from the source,
+// as of a port to read by (see sysTaskReadForPID). What root without the entitlement is given
+// stops the run, as does launchd's, which is no process here, and anything asked of such a
+// port.
+func sysTaskInspectForPID(p *Process, a []uint64) int64 {
+	pid := uint32(a[1])
+	p.writes(a[2], le32(0)) // no port, whatever is answered
+	switch {
+	case pid == 0:
+		return -ePERM
+	case !p.isTask(uint32(a[0])):
+		return -eINVAL
+	case pid != launchdPID && p.m.process(pid) == nil:
+		return -eSRCH
+	case pid == p.pid, p.uid == 0 && p.hasEntitlementAny("com.apple.system-task-ports.read", "com.apple.system-task-ports.inspect") && pid != launchdPID:
+		to := p.m.process(pid)
+		p.writes(a[2], le32(p.kernelRightTo(&to.taskInspect, kernelPort{kind: kindTaskInspect, of: to})))
+		return 0
+	case p.uid == 0:
+		p.unimplemented("task_inspect_for_pid by root", a)
+		return -eNOSYS
+	}
+	return -ePERM
+}
+
 // The descriptors a process has open, as proc_pidinfo lists them (PROC_PIDLISTFDS, by which ssh
 // finds what to close), measured on macOS 27.2.1: each as its number and what kind of thing it
 // is of, in order, as many whole ones as there is room for, and ENOMEM into room for less than
