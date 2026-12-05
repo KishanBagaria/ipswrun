@@ -405,6 +405,7 @@ type Process struct {
 	controlt                     bool                                 // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
 	detached                     bool                                 // it had launchd move it to the background's session (see routineSession)
 	demanded                     bool                                 // launchd started it when a service of its was first looked up (see onDemand)
+	socketsTaken                 map[string]bool                      // the sockets of its plist it has asked launchd for, by name
 	plist                        *Job                                 // what its launchd plist says of it, of a job started from one
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)

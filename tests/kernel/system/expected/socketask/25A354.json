@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "Listeners: 3, 7\nagain: 3, 7\nwith no type: 22\nas it is asked: 3\nno name: 22\nan empty name: 3\n",
+  "version": "26.0"
+}

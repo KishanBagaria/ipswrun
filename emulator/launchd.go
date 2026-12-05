@@ -499,6 +499,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case !checkIn && routine != routineLookUp && routine != routineLookUpLegacy:
 		p.note("  to launchd, routine %d: %v", routine, request)
 		return false
+	case routine == routineCheckIn && request.uint("flags") == 32 && request.values["type"] == nil:
+		reply.set("error", int64(eINVAL)) // asked of no domain, as measured
+	case routine == routineCheckIn && request.uint("flags") == 32 && request.uint("type") == 6 && request.uint("handle") == 0:
+		if !m.activateSocket(p, request, reply) { // launch_activate_socket (see launchdsockets.go)
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return false
+		}
 	case routine == routineCheckInMach && (s == nil || s.provider != p) && !m.job(p) && p.plist == nil && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "":
 		if !m.checkInUnstarted(p, request.string("name"), s, reply) {
 			return false
@@ -742,6 +749,7 @@ func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
 			stopf("starting %s for the service %s: %v", g.Executable, name, err)
 		}
 		started.demanded = true
+		m.makeJobSockets(started)
 	})
 }
 

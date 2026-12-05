@@ -232,3 +232,4 @@ kqlater	tests/kernel/io	macos,ios
 ifmark	tests/kernel/sockets	macos
 ifmarkroot	tests/kernel/sockets	macos	--root
 bootuuid	tests/kernel/system	macos
+socketask	tests/kernel/system	macos

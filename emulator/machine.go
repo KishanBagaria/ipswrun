@@ -67,14 +67,15 @@ type Machine struct {
 	sandboxBastionDone  bool
 	bastion             []byte // the profile XProtect watches by, as syspolicyd registered it; nil if none
 	sandboxSetClassDone bool
-	sandboxUsers        *sandboxUserTable    // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
-	fifos               map[hostFile]bool    // the named pipes guests have made under the home and mounts (see sysMkfifo)
-	sockets             map[hostFile]*socket // the sockets guests have bound to names there (see sysBind)
-	tcpPorts            map[uint16]*tcpPort  // who has each TCP port of this machine (see tcp.go)
-	tcpListeners        map[tcpSlot]*socket  // the TCP sockets that listen, by port
-	controlUnits        uint32               // how many connections to a part of the kernel were made (see control.go)
-	tcpTried6, tcpMade6 uint32               // and to ::1
-	outsideAsked        bool                 // the host was asked for its way out (outside.go)
+	sandboxUsers        *sandboxUserTable           // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
+	fifos               map[hostFile]bool           // the named pipes guests have made under the home and mounts (see sysMkfifo)
+	jobSockets          map[string]map[string][]*fd // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
+	sockets             map[hostFile]*socket        // the sockets guests have bound to names there (see sysBind)
+	tcpPorts            map[uint16]*tcpPort         // who has each TCP port of this machine (see tcp.go)
+	tcpListeners        map[tcpSlot]*socket         // the TCP sockets that listen, by port
+	controlUnits        uint32                      // how many connections to a part of the kernel were made (see control.go)
+	tcpTried6, tcpMade6 uint32                      // and to ::1
+	outsideAsked        bool                        // the host was asked for its way out (outside.go)
 	outsideIs           *outsideInterface
 	tcpTried, tcpMade   uint32                     // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
 	udpPorts            map[uint16][]*socket       // who has each UDP port of this machine (see udp.go)
