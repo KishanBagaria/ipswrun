@@ -2705,6 +2705,8 @@ var sysctlFormats = map[string]struct {
 	"kern.osvariant_status":            {0xc4e00004, "Q"},
 	"kern.osversion":                   {0xc1e00003, "A"},
 	"kern.safeboot":                    {0x80e00002, "I"},
+	"net.netagent.registered_count":    {0x80e00002, "I"},
+	"net.netagent.active_count":        {0x80e00002, "I"},
 	"kern.secure_kernel":               {0x80e00002, "I"},
 	"kern.usrstack64":                  {0x80e00004, "Q"},
 	"kern.version":                     {0x81e00003, "A"},
@@ -3158,6 +3160,9 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 	}
 	if v, ok := p.sysctls[name]; ok {
 		return v, true
+	}
+	if name == "net.netagent.registered_count" || name == "net.netagent.active_count" {
+		return le32(p.m.agentCount(name == "net.netagent.active_count")), true
 	}
 	if name == "kern.boottime" {
 		// When the machine's own counter was at nothing, as a struct timeval: the guests' time

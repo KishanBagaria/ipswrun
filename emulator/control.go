@@ -25,6 +25,12 @@ const (
 	// nstatName is the part that tells of the network's traffic (see nstat.go), numbered next.
 	nstatName = "com.apple.network.statistics"
 	nstatID   = 2
+	// agentsName is the part by which root's daemons tell the kernel of what serves the
+	// network (bsd/net/network_agent.c), numbered next: only root connects to it (EPERM to a
+	// user, as measured on macOS 27.2.1 and, as root, in a virtual Mac), and nothing can be
+	// asked of it yet.
+	agentsName = "com.apple.net.netagent"
+	agentsID   = 3
 )
 
 type kernControl struct {
@@ -32,6 +38,9 @@ type kernControl struct {
 	unit    uint32   // which of the part's connections this is, once it is one
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
 	answers [][]byte // what it was answered and has not received yet
+
+	agents     []*netAgent // what it registered with the network's agents (see netagents.go)
+	manyAgents bool        // whether it may register more than one
 }
 
 func (p *Process) controlSocket() int64 {
@@ -82,6 +91,9 @@ func (p *Process) controlIoctl(f *fd, a []uint64) int64 {
 	case string(name[:ended]) == nstatName:
 		p.write(a[2], le32(nstatID))
 		return 0
+	case string(name[:ended]) == agentsName:
+		p.write(a[2], le32(agentsID))
+		return 0
 	case strings.HasPrefix(string(name[:ended]), "com.apple."):
 		// A Mac has other parts with such names (the network's statistics, tunnels, content
 		// filters and more), which are not here.
@@ -113,6 +125,10 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 		p.controlStops(s, "a connect to another kind of address or to a connection of its choosing", a)
 		return -eNOSYS
 	case id == nstatID:
+	case id == agentsID:
+		if p.uid != 0 {
+			return -ePERM
+		}
 	case id != netsrcID && id != 0 && id < 1000: // another of a Mac's parts, which are numbered as they come
 		p.controlStops(s, fmt.Sprintf("a connect to the part numbered %d", id), a)
 		return -eNOSYS
@@ -121,6 +137,9 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 	}
 	p.m.controlUnits++
 	c.part, c.unit, c.holds = id, p.m.controlUnits, 8192
+	if id == agentsID {
+		p.m.agentSessions = append(p.m.agentSessions, c)
+	}
 	return 0
 }
 
@@ -149,6 +168,13 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 		return -eNOTCONN
 	case c.part == nstatID:
 		return p.nstatSend(f, data)
+	case c.part == agentsID:
+		kind := -1
+		if len(data) > 0 {
+			kind = int(data[0])
+		}
+		p.controlStops(f.sock, fmt.Sprintf("the request %d of %d bytes to the network's agents", kind, len(data)), nil)
+		return -eNOSYS
 	case len(data) < 36:
 		return -eINVAL
 	case len(data) > 36:

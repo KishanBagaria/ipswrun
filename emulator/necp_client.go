@@ -18,6 +18,7 @@ const (
 	necpClientActionRemove                 = 2
 	necpClientActionCopyParameters         = 3
 	necpClientActionCopyResult             = 4
+	necpClientActionCopyAgent              = 8
 	necpClientActionCopyInterface          = 9
 	necpClientActionCopyRouteStats         = 11
 	necpClientActionMapSysctls             = 13
@@ -336,6 +337,9 @@ func sysNecpClientAction(p *Process, a []uint64) int64 {
 		p.write(bufAddr, entry.result)
 		entry.resultRead = true
 		return int64(len(entry.result))
+
+	case necpClientActionCopyAgent:
+		return p.agentCopied(cidAddr, cidLen, bufAddr, bufLen)
 
 	case necpClientActionCopyInterface:
 		if cidAddr == 0 || cidLen != 4 || bufAddr == 0 || bufLen == 0 {

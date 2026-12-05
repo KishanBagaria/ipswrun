@@ -340,6 +340,9 @@ func (p *Process) socketClosed(f *fd) {
 	}
 	s := f.sock
 	if s.control != nil { // nothing is left of it
+		if s.control.part == agentsID {
+			p.agentsClosed(s.control)
+		}
 		return
 	}
 	if s.udp != nil {
@@ -963,6 +966,9 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		p.write(a[4], le32(uint32(room)))
 		return 0
 	}
+	if f.sock.control != nil && f.sock.control.part == agentsID && a[1] == protocolControl {
+		return p.agentsGetOption(f.sock.control, a)
+	}
 	if f.sock.control != nil {
 		said, measured := p.controlOption(f.sock, a)
 		if a[1] == levelSocket && a[2] == optionNoSignal {
@@ -1092,6 +1098,8 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		return p.udpSetsockopt(f, a)
 	case f.sock.icmp != nil:
 		return p.icmpSetsockopt(f, a)
+	case f.sock.control != nil && f.sock.control.part == agentsID && a[1] == protocolControl:
+		return p.agentsSetOption(f.sock.control, a)
 	case p.controlStops(f.sock, "setsockopt", a):
 		return -eNOSYS
 	case f.sock.tcp != nil:

@@ -234,6 +234,8 @@ ifmark	tests/kernel/sockets	macos
 ifmarkroot	tests/kernel/sockets	macos	--root
 defif	tests/kernel/sockets	macos
 defifroot	tests/kernel/sockets	macos	--root
+netagents	tests/kernel/sockets	macos
+netagentsroot	tests/kernel/sockets	macos	--root
 bootuuid	tests/kernel/system	macos
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios
