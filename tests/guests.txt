@@ -216,3 +216,5 @@ grafts	tests/kernel/files	macos
 rootpolicy	tests/kernel/mach	macos	--root
 setlogin	tests/kernel/proc	macos	--root
 userlogin	tests/kernel/proc	macos
+bastion	tests/kernel/system	macos
+nobastion	tests/kernel/system	macos

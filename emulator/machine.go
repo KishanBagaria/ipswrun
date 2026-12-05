@@ -56,6 +56,9 @@ type Machine struct {
 	profiles            []string
 	profilesErr         error
 	sandboxSetClassCall uint32 // Sandbox __mac_syscall number for _syscall_rootless_set_storage_class (260 on macOS 11-12, 261 on macOS 13+), cached from kernelcache
+	sandboxBastionCall  uint32 // Sandbox __mac_syscall number of the bastion profile's call, from libsystem_sandbox
+	sandboxBastionDone  bool
+	bastion             []byte // the profile XProtect watches by, as syspolicyd registered it; nil if none
 	sandboxSetClassDone bool
 	sandboxUsers        *sandboxUserTable    // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos               map[hostFile]bool    // the named pipes guests have made under the home and mounts (see sysMkfifo)

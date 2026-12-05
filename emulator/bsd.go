@@ -1640,6 +1640,9 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	if policy == "Quarantine" && p.cache.Platform.Embedded() {
 		return -eNOPOLICY
 	}
+	if n := uint32(a[1]); policy == "Sandbox" && n != 0 && !p.cache.Platform.Embedded() && n == p.sandboxBastionCall() {
+		return p.sandboxBastion(a)
+	}
 	switch name {
 	case "AMFI 90":
 		// amfi_check_dyld_policy_self, {flags in, &flags out}: what dyld may do for the process.

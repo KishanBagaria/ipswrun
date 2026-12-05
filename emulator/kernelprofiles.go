@@ -369,6 +369,13 @@ func lookupExportTrie(trie []byte, name string) (uint64, bool) {
 // This works uniformly on both macOS and iOS, including stripped iOS kernelcaches and pre-MH_FILESET
 // iOS 14, without needing to fetch the kernelcache. Returns 0 if indeterminate.
 func cacheRootlessSetStorageClassCall(c *dyldcache.Cache) (uint32, error) {
+	return cacheSandboxCallOf(c, "_rootless_convert_to_datavault")
+}
+
+// cacheSandboxCallOf is the number of the first __mac_syscall("Sandbox", N, ...) that a
+// function the release's libsystem_sandbox.dylib exports makes, read from its instructions;
+// 0 if the library has no such function or the number cannot be told.
+func cacheSandboxCallOf(c *dyldcache.Cache, symbol string) (uint32, error) {
 	if c == nil {
 		return 0, nil
 	}
@@ -433,7 +440,7 @@ func cacheRootlessSetStorageClassCall(c *dyldcache.Cache) (uint32, error) {
 	if err != nil || len(trie) < int(expSize) {
 		return 0, err
 	}
-	symOff, ok := lookupExportTrie(trie, "_rootless_convert_to_datavault")
+	symOff, ok := lookupExportTrie(trie, symbol)
 	if !ok {
 		return 0, nil
 	}
@@ -570,4 +577,53 @@ func (p *Process) sandboxSetStorageClassCall() uint32 {
 	}
 	p.note("  sandbox rootless set_storage_class call: %d (%v)", m.sandboxSetClassCall, err)
 	return m.sandboxSetClassCall
+}
+
+// sandboxBastionCall is the release's Sandbox call by which a bastion profile is registered
+// and taken away (68 on macOS 27.2.1), read from what its libsystem_sandbox.dylib's
+// sandbox_unregister_bastion_profile asks; 0 where the library has none or it cannot be told.
+func (p *Process) sandboxBastionCall() uint32 {
+	m := p.m
+	if !m.sandboxBastionDone && m.cfg.Cache != nil {
+		m.sandboxBastionDone = true
+		if n, err := away(m.clock, func() (uint32, error) {
+			return cacheSandboxCallOf(m.cfg.Cache, "_sandbox_unregister_bastion_profile")
+		}); err == nil {
+			m.sandboxBastionCall = n
+		}
+		p.note("  sandbox bastion profile call (from libsystem_sandbox): %d", m.sandboxBastionCall)
+	}
+	return m.sandboxBastionCall
+}
+
+// sandboxBastion is the Sandbox call {bytes, size, 0, 0} by which syspolicyd gives the kernel
+// the one profile XProtect watches every process by (its "bastion"), and with no bytes takes
+// it away. As measured in a virtual machine (macOS 27.2) of a probe signed with the
+// entitlement, a user's and root's alike: without the entitlement it is refused (EPERM);
+// bytes that are nowhere are EFAULT; a profile is taken, over the one there was if any; and
+// taking away is ENOENT where there is none. The profile is kept and nothing is watched by it:
+// no process here is reported to XProtect. Bytes that are no profile, which a Mac refuses
+// (EINVAL), are not told apart, a compiled profile not being read here.
+func (p *Process) sandboxBastion(a []uint64) int64 {
+	const entitlement, most = "com.apple.private.security.register-xprotect-profile", 16 << 20
+	if !strings.Contains(p.entitlements, entitlement) {
+		return -ePERM
+	}
+	args := p.read(a[2], 32)
+	data, size := le.Uint64(args), le.Uint64(args[8:])
+	switch {
+	case le.Uint64(args[16:]) != 0 || le.Uint64(args[24:]) != 0 || size > most || data == 0 && size != 0:
+		p.unimplemented("a bastion profile registered in a way that was not measured", a)
+		return -eNOSYS
+	case data == 0:
+		if p.m.bastion == nil {
+			return -eNOENT
+		}
+		p.m.bastion = nil
+		return 0
+	case !p.readableAll(data, size):
+		return -eFAULT
+	}
+	p.m.bastion = append([]byte{}, p.read(data, size)...)
+	return 0
 }

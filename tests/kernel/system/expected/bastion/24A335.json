@@ -1,0 +1,7 @@
+{
+  "build": "24A335",
+  "cache_uuid": "D997B0E9-E31B-35FE-B129-3171B279B087",
+  "exit_code": 0,
+  "output": "a profile compiled: 1, of some bytes: 1\nwith none registered, taken away: No such file or directory\nnothing registered as one: No such file or directory\nbytes from nowhere: Bad address\na profile registered: done\nanother over it: done\ntaken away: done\nand again: No such file or directory\n",
+  "version": "15.0"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "a profile compiled: 1, of some bytes: 1\nwith none registered, taken away: Operation not permitted\nnothing registered as one: Operation not permitted\nbytes from nowhere: Operation not permitted\na profile registered: Operation not permitted\nanother over it: Operation not permitted\ntaken away: Operation not permitted\nand again: Operation not permitted\n",
+  "version": "27.0"
+}

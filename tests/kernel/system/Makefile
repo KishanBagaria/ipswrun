@@ -3,3 +3,5 @@
 WHERE = tests/kernel/system
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
+
+$(BIN)/bastion $(BIN)/nobastion: LIBS = -lsandbox
