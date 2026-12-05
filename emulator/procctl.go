@@ -287,6 +287,13 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 			return -eSRCH
 		}
 		return 0
+	case command == 28 && may && !(p.cache != nil && p.cache.Platform.Embedded()):
+		// MEMORYSTATUS_CMD_CONVERT_MEMLIMIT_MB, which runningboardd asks of each process it is
+		// told of: a Mac's kernel has no such command (the source has it only where processes
+		// are ended for memory, CONFIG_JETSAM) and says EINVAL whatever is asked, of itself, of
+		// launchd, of pid 0 and of no process, with a buffer, none or one too big, as measured of root in a
+		// virtual machine (macOS 27.2). On iOS the source answers, and none was measured: it stops.
+		return -eINVAL
 	case command == 18 || command == 19 || command == 24, p.uid == 0, strings.Contains(p.entitlements, entitlement):
 		p.unimplemented(fmt.Sprintf("memorystatus_control command %d", command), a)
 		return -eNOSYS
