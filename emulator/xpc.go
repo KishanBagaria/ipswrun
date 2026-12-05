@@ -87,6 +87,9 @@ func (d *xpcDictionary) port(key string) uint32 {
 	return p.name
 }
 
+// xpcUUIDValue is a UUID to be written. One that is read is its 16 bytes.
+type xpcUUIDValue [16]byte
+
 func (d *xpcDictionary) String() string {
 	var out []string
 	for _, key := range d.keys {
@@ -233,6 +236,8 @@ func xpcAppend(out []byte, ports []xpcPort, value any) ([]byte, []xpcPort) {
 		out = append(append(out, le32(xpcString, uint32(len(v)+1))...), xpcPadded(str(v))...)
 	case []byte:
 		out = append(append(out, le32(xpcData, uint32(len(v)))...), xpcPadded(slices.Clone(v))...)
+	case xpcUUIDValue:
+		out = append(append(out, le32(xpcUUID)...), v[:]...)
 	case xpcPort:
 		out, ports = append(out, le32(v.kind)...), append(ports, v)
 	case []any:

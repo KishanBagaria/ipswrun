@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"bytes"
+	"crypto/rand"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,26 +39,29 @@ const (
 	routineLookUp            = 207
 	routineLookUpLegacy      = 804 // the same question, as bootstrap_look_up asks it
 	routineCheckIn           = 805
-	routineCheckInMach       = 206 // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
-	routineOldCheckIn        = 100 // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
-	routineSocketCheckIn     = 101 // launch_socket_service_check_in: legacy socket-service check-in (113 for non-jobs)
-	routineParent            = 203 // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)
-	routineRegister          = 204 // bootstrap_register: a process gives a port of its own a name
-	routineEventSet          = 400 // xpc_set_event: an event of a stream, set or taken away
-	routineManaged           = 845 // in no source; asked by otherbsd and smd as they start
-	routineNames             = 809 // in no source; asked with the labels of jobs
-	routineServiceEnabled    = 811 // query service enabled/loaded state (xpc_domain_is_service_enabled)
-	routineEventCopy         = 401 // a process asking for one event of a stream by its name (xpc_copy_event)
-	routineEventStream       = 403 // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
-	routineEventPoll         = 406 // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
-	routineJobValue          = 301 // a process asking for one of the values launchd keeps about its job, by number
-	routineStarted           = 802 // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
-	routineUncork            = 803 // and then that launchd may start the services the process declares (_xpc_uncork_domain)
-	routineSession           = 824 // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
-	routineUserSessions      = 904 // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
-	routineServiceAttrs      = 712 // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
-	routineServiceStatsUnreg = 906 // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
-	routineImages            = 800 // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
+	routineCheckInMach       = 206  // a check-in as bootstrap_check_in asks it: how a daemon that is not an XPC listener gets its port
+	routineOldCheckIn        = 100  // launch_msg, the way a daemon checked in before XPC: the request is a word (see launchdCheckIn)
+	routineSocketCheckIn     = 101  // launch_socket_service_check_in: legacy socket-service check-in (113 for non-jobs)
+	routineParent            = 203  // bootstrap_parent: the parent bootstrap domain's port (here, the single launchd domain itself)
+	routineRegister          = 204  // bootstrap_register: a process gives a port of its own a name
+	routineEventSet          = 400  // xpc_set_event: an event of a stream, set or taken away
+	routineManaged           = 845  // in no source; asked by otherbsd and smd as they start
+	routineNames             = 809  // in no source; asked with the labels of jobs
+	routineServiceEnabled    = 811  // query service enabled/loaded state (xpc_domain_is_service_enabled)
+	routineEventCopy         = 401  // a process asking for one event of a stream by its name (xpc_copy_event)
+	routineEventStream       = 403  // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
+	routineEventPoll         = 406  // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
+	routineJobValue          = 301  // a process asking for one of the values launchd keeps about its job, by number
+	routineStarted           = 802  // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
+	routineUncork            = 803  // and then that launchd may start the services the process declares (_xpc_uncork_domain)
+	routineSession           = 824  // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
+	routineUserSessions      = 904  // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineServiceAttrs      = 712  // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
+	routineServiceStatsUnreg = 906  // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
+	routineJobsOfManager     = 1004 // in no source; the handles of the jobs a manager gave launchd, as runningboardd asks as it starts
+	routineJobOfHandle       = 1001 // in no source; a job by its handle, with a port that is told when it ends
+	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
+	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 
 	// The values a process asks for.
 	jobManagerUID  = 3 // the user of the launchd domain the process is in
@@ -374,6 +379,85 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		} else {
 			reply.set("error", int64(eNOTSUP))
 		}
+	case routine == routineJobOfPID:
+		// The handle of the job a process is of (routine 1008, as AppServerSupport asks it for
+		// runningboardd), as measured on macOS 27.2 in a virtual Mac whose protections are
+		// off, as a user and as root: without the entitlement that manages jobs, whatever its
+		// value, 144 before anything else; with no pid 22; of a process launchd started as a
+		// job a UUID that is the same each time it is asked; and of any other, launchd, the
+		// asker and a pid nobody has among them, 113.
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		pid, ok := request.values["pid"].(int64)
+		if !ok {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		var target *Process
+		if pid > 0 && pid <= 0x7fffffff {
+			target = m.process(uint32(pid))
+		}
+		if target == nil || (!m.job(target) && target.plist == nil) {
+			reply.set("error", int64(113))
+			break
+		}
+		reply.set("job-handle", m.jobHandle(target))
+	case routine == routineJobsOfManager:
+		// The handles of the jobs a manager gave launchd to run (routine 1004, as runningboardd
+		// asks as it starts), measured where 1008 was: 144 without the entitlement, 22 with no
+		// manager named, and else the handles of that manager's jobs, whatever the
+		// entitlement's own value: none of a manager that gave launchd none. No manager gives
+		// launchd a job here (the routine that would is not answered), so there are none.
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		if _, ok := request.values["manager"].(string); !ok {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		reply.set("handles", []any{})
+	case routine == routineJobOfHandle:
+		// A job by its handle (routine 1001, as runningboardd asks of each handle it is given),
+		// measured where 1008 was, of daemons, of an agent and of a daemon made for it: 144
+		// without the entitlement; 22 with no handle or one that is no UUID; 3 of a handle
+		// that is no job's; and of a job that runs its state (1), its program (the plist's
+		// Program, or the first of its arguments), that it is not being removed, its pid, and
+		// a port to receive from, where launchd says once how the job ended (see jobEnded).
+		// A job that has ended already was not measured.
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		handle, ok := request.values["job-handle"].([]byte)
+		if !ok || len(handle) != 16 {
+			reply.set("error", int64(eINVAL))
+			break
+		}
+		var target *Process
+		for job, h := range m.jobHandles {
+			if bytes.Equal(h[:], handle) {
+				target = job
+			}
+		}
+		if target == nil {
+			reply.set("error", int64(3))
+			break
+		}
+		program := jobProgram(target)
+		if target.exited || program == "" {
+			p.unimplemented(fmt.Sprintf("launchd 1001 of the job of pid %d, which has ended or has no plist: not measured", target.pid), nil)
+			return false
+		}
+		monitor := &port{m: m, limit: 1, sends: 1, onces: 1}
+		if m.jobMonitors == nil {
+			m.jobMonitors = map[*Process][]*port{}
+		}
+		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
+		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
+			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
 	case routine == routineServiceAttrs:
 		// Launchd service attributes for a pid (routine 712, msg id 1073742536): as measured on
 		// macOS 27.2.1, a missing, non-int64, or zero pid returns EINVAL (22); a non-existent pid,
@@ -743,6 +827,55 @@ func xpcHoldsRights(v any) bool {
 		}
 	}
 	return false
+}
+
+// jobProgram is the program launchd says a job runs: its plist's Program, or the first of its
+// arguments. A process with no plist has none.
+func jobProgram(p *Process) string {
+	if p.plist == nil {
+		return ""
+	}
+	return p.plist.Program
+}
+
+// jobEnded tells those who asked for a job by its handle (routine 1001) that it has ended, as
+// launchd was measured to on macOS 27.2: one message to the port each was given, sent with a
+// right to send once, that says why (nothing of an exit; of a signal that it was one, 2, and
+// which), its status as wait4 has it, its program, its state now (3) and that it is not being
+// removed. Measured of an exit with 0 and with 3, and of SIGTERM, SIGKILL and SIGABRT; nothing
+// more came when the job was started again or taken away.
+func (m *Machine) jobEnded(p *Process) {
+	monitors := m.jobMonitors[p]
+	delete(m.jobMonitors, p)
+	for _, q := range monitors {
+		if q.dead {
+			continue
+		}
+		namespace := uint64(0)
+		if p.endSignal != 0 {
+			namespace = 2
+		}
+		body, _ := xpcEncode((&xpcDictionary{}).set("os-reason-ns", namespace).set("os-reason-code", uint64(p.endSignal)).
+			set("wait4-status", int64(p.status())).set("program", jobProgram(p)).set("job-state", uint64(3)).
+			set("removing", false).set("os-reason-flags", uint64(0)))
+		enqueue(q, moveSendOnce<<8, xpcReply, body, launchdPID)
+	}
+}
+
+// jobHandle is the UUID launchd knows a job by: one made up when it is first asked for, as a
+// Mac's are (of version 4, each job's its own).
+func (m *Machine) jobHandle(p *Process) xpcUUIDValue {
+	if h, ok := m.jobHandles[p]; ok {
+		return h
+	}
+	var h xpcUUIDValue
+	_, _ = rand.Read(h[:])
+	h[6], h[8] = h[6]&0x0F|0x40, h[8]&0x3F|0x80
+	if m.jobHandles == nil {
+		m.jobHandles = map[*Process]xpcUUIDValue{}
+	}
+	m.jobHandles[p] = h
+	return h
 }
 
 func (m *Machine) job(p *Process) bool {

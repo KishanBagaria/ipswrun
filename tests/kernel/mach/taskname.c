@@ -29,6 +29,17 @@ int main(void) {
 	if (child == 0) { pause(); _exit(0); }
 	n = 77; r = task_name_for_pid(mach_task_self(), child, &n);
 	printf("of its child: %#x, a name %d\n", r, n != 0 && n != 77);
+	// What the child says of itself by that name (task_info): what a task says by its own port,
+	// but for where its libraries are.
+	static const int flavors[] = {0, 3, 8, 9, 10, 14, 15, 17, 18, 20, 22, 24};
+	printf("task_info by its child's name:");
+	for (unsigned i = 0; i < sizeof flavors / sizeof *flavors; i++) {
+		integer_t info[1024];
+		mach_msg_type_number_t count = 1024;
+		kern_return_t k = task_info(n, flavors[i], info, &count);
+		if (k) printf(" %d: %d;", flavors[i], k); else printf(" %d: %u words;", flavors[i], count);
+	}
+	printf("\n");
 	kill(child, 9); int st; waitpid(child, &st, 0);
 	return 0;
 }

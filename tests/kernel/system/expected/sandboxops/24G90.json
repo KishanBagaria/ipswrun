@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "mach*: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task*: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task: -1 (errno 22), and not to report: -1 (errno 22)\nmach-task-name: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-read: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-inspect: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-special-port-get: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-special-port-set: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-exception-port-set: 0 (errno 0), and not to report: 0 (errno 0)\nmach-host-special-port-get: -1 (errno 22), and not to report: -1 (errno 22)\nprocess-info-dirtycontrol: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-setcontrol: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-rusage: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-listpids: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-codesignature: 0 (errno 0), and not to report: 0 (errno 0)\n",
+  "version": "15.6.1"
+}

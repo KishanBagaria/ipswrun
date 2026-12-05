@@ -24,9 +24,11 @@ type Machine struct {
 	mounts  []mounted   // the home among them; longest guest path first
 	procs   []*Process
 	// The pages of a shared cache that a process has read from the build (see cachePages).
-	cachePages map[cachePage][]byte
-	coalitions uint64           // how many coalitions launchd has made for what it started (see newCoalitions)
-	auditPorts map[uint32]*port // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
+	cachePages  map[cachePage][]byte
+	coalitions  uint64                    // how many coalitions launchd has made for what it started (see newCoalitions)
+	auditPorts  map[uint32]*port          // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
+	jobHandles  map[*Process]xpcUUIDValue // the handles of launchd's jobs that were asked for (see jobHandle)
+	jobMonitors map[*Process][]*port      // the ports that are told when a job ends (see jobEnded)
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
 	// XNU's boot default.
@@ -389,6 +391,7 @@ func (m *Machine) exit(p *Process, how string) {
 	}
 	m.childExited(p)
 	m.exitWatched(p)
+	m.jobEnded(p)
 	if p == m.procs[0] {
 		// The others are asked to end, as launchd asks its daemons when they are no longer
 		// wanted, and have a while to do what they do about that.

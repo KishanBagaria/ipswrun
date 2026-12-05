@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "mach*: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task*: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task: -1 (errno 22), and not to report: -1 (errno 22)\nmach-task-name: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-read: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-inspect: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-special-port-get: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-special-port-set: 0 (errno 0), and not to report: 0 (errno 0)\nmach-task-exception-port-set: 0 (errno 0), and not to report: 0 (errno 0)\nmach-host-special-port-get: -1 (errno 22), and not to report: -1 (errno 22)\nprocess-info-dirtycontrol: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-setcontrol: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-rusage: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-listpids: 0 (errno 0), and not to report: 0 (errno 0)\nprocess-info-codesignature: 0 (errno 0), and not to report: 0 (errno 0)\n",
+  "version": "26.6.2"
+}
