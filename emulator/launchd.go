@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
@@ -77,6 +78,7 @@ type service struct {
 	port     *port
 	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
+	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
 }
 
 // launchd answers a message a process sent to its bootstrap port; false if it has no answer.
@@ -134,6 +136,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	switch {
 	case routine == routineEventStream:
 		// What launchd has for a daemon on one of its streams of events, by name: nothing.
+		if p.streamsAsked == nil {
+			p.streamsAsked = map[string]bool{}
+		}
+		p.streamsAsked[request.string("stream")] = true
 		reply.set("events", []any{})
 	case routine == routineStarted, routine == routineUncork, routine == routineImages:
 		// An answer is all the process waits for, and it reads nothing in it. Without one it
@@ -372,7 +378,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// Launchd service attributes for a pid (routine 712, msg id 1073742536): as measured on
 		// macOS 27.2.1, a missing, non-int64, or zero pid returns EINVAL (22); a non-existent pid,
 		// negative pid, pid 1, or a process launchd did not start returns 113; a launchd-managed
-		// job returns {attrs: ...} (not yet constructed here, so querying one stops).
+		// job returns {attrs: ...} (see jobAttrs).
 		pid, ok := request.values["pid"].(int64)
 		if !ok || pid == 0 {
 			reply.set("error", int64(eINVAL))
@@ -387,8 +393,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(113))
 			break
 		}
-		p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d", pid), nil)
-		return false
+		attrs, why := m.jobAttrs(target)
+		if attrs == nil {
+			p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d: %s", pid, why), nil)
+			return false
+		}
+		reply.set("attrs", attrs)
 	case routine == routineServiceStatsUnreg:
 		// Service-stats monitor unregister (routine 906, msg id 1073742730, called by
 		// hangtracerd): requires com.apple.private.xpc.launchd.service-stats entitlement
@@ -418,6 +428,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
 	case checkIn:
+		s.active = true
 		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
 	default:
 		reply.set("port", xpcPort{xpcSend, p.sendRight(s.port)})
@@ -738,4 +749,104 @@ func (m *Machine) job(p *Process) bool {
 	is := false
 	m.everyService(func(s *service) { is = is || s.provider == p })
 	return is
+}
+
+// jobAttrs is what launchd says of a job it started (routine 712), as measured on macOS 27.2.1 of
+// 433 jobs of a Mac's own plists and of a daemon made for it in a virtual machine, which asked
+// of itself as it checked its services in. From the job's plist: its label, the plist's path,
+// its program (Program, or the first of ProgramArguments), whether it runs at load, is kept
+// alive (KeepAlive that is true or says when) and has transactions (EnableTransactions, or
+// EnablePressuredExit where that is not said); the kind of process it is (ProcessType, or
+// POSIXSpawnType however that is spelt: 256 an app, 768 standard or unsaid, 1024 interactive,
+// 1280 background, 1536 adaptive); a bundle's identifier where the plist has one; whether it is
+// the system's (1) or a user's (2); and the priority the build's jetsam properties give it. Then
+// an endpoint for each Mach service the plist does not say false of and for each stream of its
+// LaunchEvents: active once the job has checked the service in or asked for the stream's events,
+// in need of activation unless it is hidden until checked in, not launching if the plist says
+// so, and an event if it is a stream.
+//
+// Not known, and so no answer: a job that is an app (its priority was 100 or 80 whatever the
+// properties said), a kind of process spelt any other way, a job the plist does not describe,
+// and iOS and its kin, where none of it was measured. Not as a Mac's: the endpoints come in the
+// order of their names, where launchd has an order of its own; a stream an event has come by no
+// longer needs activation on a Mac, and no event comes here; and one job in several hundred
+// said it was kept alive, or had no transactions, where its plist said otherwise.
+func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
+	if target.plist == nil || target.plist.plist == nil {
+		return nil, "a job with no plist to say it by"
+	}
+	job := target.plist.plist
+	if job.raw == nil || job.jetsam == nil || job.path == "" {
+		return nil, "a job with no plist to say it by"
+	}
+	if target.cache != nil && target.cache.Platform.Embedded() {
+		return nil, "not measured on iOS"
+	}
+	spelt := ""
+	for key, v := range job.raw {
+		if key == "ProcessType" || strings.EqualFold(key, "POSIXSpawnType") && spelt == "" {
+			if name, ok := v.(string); ok && (key == "ProcessType" || job.raw["ProcessType"] == nil) {
+				spelt = name
+			}
+		}
+	}
+	kind, known := map[string]uint64{"": 768, "Standard": 768, "Interactive": 1024, "Background": 1280, "Adaptive": 1536}[spelt]
+	if !known {
+		return nil, "a process of kind " + spelt
+	}
+	priority, err := job.jetsam()
+	if err != nil {
+		return nil, err.Error()
+	}
+	truth := func(key string) bool { b, _ := job.raw[key].(bool); return b }
+	keepAlive := truth("KeepAlive")
+	if _, when := job.raw["KeepAlive"].(map[string]any); when {
+		keepAlive = true
+	}
+	transactions := truth("EnablePressuredExit")
+	if _, said := job.raw["EnableTransactions"]; said {
+		transactions = truth("EnableTransactions")
+	}
+	program := job.Program
+	if program == "" && len(job.ProgramArguments) > 0 {
+		program = job.ProgramArguments[0]
+	}
+	serviceType := uint64(1)
+	if job.agent {
+		serviceType = 2
+	}
+	attrs := (&xpcDictionary{}).set("label", job.Label).set("path", job.path).set("program", program).
+		set("run-at-load", truth("RunAtLoad")).set("keep-alive", keepAlive).set("enable-transactions", transactions).
+		set("process-type", kind).set("service-type", serviceType).set("jp-priority", priority).
+		set("extension", false).set("XPCExtensionXPCBundle", false).set("XPCExtensionPID", int64(target.pid))
+	if id, ok := job.raw["CFBundleIdentifier"].(string); ok {
+		attrs.set("bundle-id", id)
+	}
+	var endpoints []any
+	for _, name := range slices.Sorted(maps.Keys(job.MachServices)) {
+		options, _ := job.MachServices[name].(map[string]any)
+		if on, said := job.MachServices[name].(bool); said && !on {
+			continue
+		}
+		hidden := false
+		for key, v := range options {
+			if on, _ := v.(bool); on && strings.EqualFold(key, "HideUntilCheckIn") {
+				hidden = true
+			}
+		}
+		quiet, _ := options["_ExperimentalNonLaunching"].(bool)
+		s := m.serviceIn(name, job.agent)
+		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", name).
+			set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
+			set("XPCServiceEndpointNeedsActivation", !hidden).set("XPCServiceEndpointNonLaunching", quiet).set("XPCServiceEndpointEvent", false))
+	}
+	for _, stream := range slices.Sorted(maps.Keys(job.LaunchEvents)) {
+		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
+			set("XPCServiceEndpointActive", target.streamsAsked[stream]).
+			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
+	}
+	if len(endpoints) > 0 {
+		attrs.set("XPCServiceEndpoints", endpoints)
+	}
+	return attrs, ""
 }

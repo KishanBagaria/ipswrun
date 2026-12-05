@@ -187,6 +187,7 @@ type Job struct {
 	Agent        bool     // it is an agent's plist
 	Session      string   // LimitLoadToSessionType, where it is one name
 	events       map[string]any
+	plist        *launchdJob // the plist it was read from (see jobAttrs)
 }
 
 // Owner is a user and its group, by their numbers.

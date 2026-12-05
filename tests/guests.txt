@@ -211,3 +211,4 @@ threadid	tests/kernel/system	macos	--root
 setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
+jobattrs	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'

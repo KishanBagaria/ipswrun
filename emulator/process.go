@@ -409,6 +409,7 @@ type Process struct {
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)
 	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
+	streamsAsked                 map[string]bool                      // the streams of events it has asked launchd for (see jobAttrs)
 	systemAudit                  bool                                 // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)
 	exitCode                     int
 	exitWhole                    uint32          // all of the status it left with, which waitid says more of than the low byte

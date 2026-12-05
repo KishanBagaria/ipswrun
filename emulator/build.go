@@ -599,6 +599,9 @@ type launchdJob struct {
 	Sockets                map[string]any    `plist:"Sockets"`
 	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
+	path                   string                // the plist it is of
+	raw                    map[string]any        // the plist, with what it has conditions on settled
+	jetsam                 func() (int64, error) // the priority the build's jetsam properties give it
 }
 
 // isSystemSession says whether a plist's LimitLoadToSessionType limits the job to the System session.
@@ -765,6 +768,7 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	if evs, ok := m["LaunchEvents"].(map[string]any); ok {
 		job.LaunchEvents = evs
 	}
+	job.raw = m
 	return job, nil
 }
 
@@ -800,6 +804,7 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[st
 		if job == nil {
 			continue
 		}
+		job.path = k
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
 				continue
@@ -1007,7 +1012,73 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
 	penv := plistEnv{flag: featureFlags(image), variant: customerVariant}
-	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool) error {
+	// The priority launchd gives a job is the one the build's jetsam properties have for its
+	// label, in whichever of their parts, or 40: as held against launchd's own account of 433
+	// jobs of a Mac (macOS 27.2.1). A build has one such file on a Mac and one for each device
+	// elsewhere, which was not measured: there, and where two parts disagree, it is not known.
+	var jetsamRead bool
+	var jetsamFile map[string]any
+	var jetsamErr error
+	jetsam := func(label string) (int64, error) {
+		if !jetsamRead {
+			jetsamRead = true
+			names, err := image.ReadDir(rangefs.FileSystem, "/System/Library/LaunchDaemons")
+			var files []string
+			for _, name := range names {
+				if strings.HasPrefix(name, "com.apple.jetsamproperties.") && strings.HasSuffix(name, ".plist") {
+					files = append(files, name)
+				}
+			}
+			switch {
+			case err != nil:
+				jetsamErr = err
+			case len(files) != 1:
+				jetsamErr = fmt.Errorf("%d files of jetsam properties", len(files))
+			default:
+				f, err := image.Open(rangefs.FileSystem, "/System/Library/LaunchDaemons/"+files[0])
+				if err != nil || f == nil {
+					jetsamErr = fmt.Errorf("reading %s: %v", files[0], err)
+					break
+				}
+				data, err := f.ReadAll()
+				if err == nil {
+					_, err = plist.Unmarshal(data, &jetsamFile)
+				}
+				jetsamErr = err
+			}
+		}
+		if jetsamErr != nil {
+			return 0, jetsamErr
+		}
+		priority, found := int64(40), false
+		var walk func(v any) error
+		walk = func(v any) error {
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil
+			}
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				if entry, ok := m[k].(map[string]any); ok && k == label {
+					if raw, has := entry["JetsamPriority"]; has {
+						n, ok := plistInt(raw)
+						if !ok || found && n != priority {
+							return fmt.Errorf("the jetsam priority of %s is said twice or is no number", label)
+						}
+						priority, found = n, true
+					}
+				}
+				if err := walk(m[k]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := walk(jetsamFile); err != nil {
+			return 0, err
+		}
+		return priority, nil
+	}
+	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool, path string) error {
 		job, err := parseLaunchdJob(raw, agent, penv)
 		if err != nil {
 			return err
@@ -1015,6 +1086,8 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if job == nil {
 			return nil
 		}
+		job.path = path
+		job.jetsam = func() (int64, error) { return jetsam(job.Label) }
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
 				continue
@@ -1044,7 +1117,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			if _, err := plist.Unmarshal(data, &raw); err != nil {
 				return nil, fmt.Errorf("parsing %s/%s: %w", dir, name, err)
 			}
-			if err := addJob(jobs, raw, agent); err != nil {
+			if err := addJob(jobs, raw, agent, dir+"/"+name); err != nil {
 				return nil, fmt.Errorf("%s/%s: %w", dir, name, err)
 			}
 		}
@@ -1070,6 +1143,11 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		d, a, err := parseLaunchdBundle(ld, penv)
 		if err != nil {
 			return nil, nil, false, err
+		}
+		for _, jobs := range []map[string]*launchdJob{d, a} {
+			for _, job := range jobs {
+				job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+			}
 		}
 		return d, a, true, nil
 	}
@@ -1143,7 +1221,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
 		always, _ := job.KeepAlive.(bool)
 		session, _ := job.LimitLoadToSessionType.(string)
-		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents}
+		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents, plist: job}
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {
@@ -1319,3 +1397,16 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 // had (EIO) of a machine without it. containermanagerd keeps the folders of containers and of
 // app groups, which a program asks it for by libsystem_containermanager.
 var alwaysOnDemand = []string{"com.apple.bsd.dirhelper", "com.apple.containermanagerd"}
+
+// plistInt is a number of a plist, whichever kind of whole number it was read as.
+func plistInt(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case uint64:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	}
+	return 0, false
+}
