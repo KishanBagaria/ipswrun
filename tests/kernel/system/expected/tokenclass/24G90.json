@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "a group's container: class A\nanother group's: class A\nthe folder of groups' containers: no class\na daemon's container: class B\nan app's container that is none: no class\nDocuments: class C\nDocuments again: class C\nDesktop: class D\nDownloads: class E\nMovies: class F\nMusic: class G\nPictures: no class\na photo library: class H\nMail: class I\nMail's settings of this Mac, by a UUID: class I\nby what is no UUID: no class\nby a UUID with a letter more: no class\nwhat was saved by itself: class J\nthe settings: no class\nthe home: no class\nwhat is temporary: no class\nthe folder of temporary items: no class\na temporary item: class K\n",
+  "version": "15.6.1"
+}

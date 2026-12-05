@@ -69,6 +69,10 @@ type Machine struct {
 	sandboxBastionDone  bool
 	bastion             []byte // the profile XProtect watches by, as syspolicyd registered it; nil if none
 	sandboxSetClassDone bool
+	classMap            *classMap // the kernel's map of storage classes, once read (see storageclass.go)
+	classMapErr         error
+	classMapRead        bool
+	classNumbers        map[string]int              // the number each storage class was given when it was first met
 	sandboxUsers        *sandboxUserTable           // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos               map[hostFile]bool           // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	jobSockets          map[string]map[string][]*fd // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)

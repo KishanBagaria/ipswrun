@@ -82,37 +82,154 @@ func (p *Process) text(addr, most uint64) ([]byte, bool) {
 	return out, false
 }
 
-// guarded are the folders of a home that a Mac's token says something else of than of any
-// other (see sandboxIssue), and the one it gives no token for.
-var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "Library/Mobile Documents", ".Trash"}
+// trash is the folder of a home that a Mac gave no token for where the others it guards
+// (Documents, Desktop, Downloads, Movies, Music, the cloud's) were given theirs, and gave one
+// for where the asker had leave to all the disk: so it stops.
+const trash = ".Trash"
 
-// inContainers is whether a path is inside one of a home's containers, or is a group's or the
-// folder of the daemons' own: where a Mac's token has something else for the field that is 01
-// of most files (on macOS 27.2: 35 of the data of Apple's programs' containers and of a
-// group's, 34 of a container's own list of what it is, 3c of the daemons' folder, and 01 of
-// some containers' data). The field numbers a storage class, and a Mac numbers the classes as
-// it first meets them after it starts (as measured: classes not met before were given the next
-// numbers in the order asked, and one class had two numbers on two starts). Which class a path
-// is of is a chain of path patterns in the first collection of the kernelcache's sandbox
-// profiles, from its first node on: each node a test (8 bytes: 0, the filter, the pattern's
-// place among the strings in eights, the node if it matches, the node if not), ending at nodes
-// that begin with 1 and name the class by a string ({1, 0, 0x8000, 12, the name's place}).
-// A pattern is a string of steps over the path in small letters, each but the last two kinds
-// followed by where to go on if it does not hold (0x0f nowhere; 0x80+n, n+1 bytes on; 0x08 and
-// two bytes of n-128): 0x40+n the n+1 letters that follow, 0x00 the path's end, 0x10 the
-// home, 0x11 and 0x12 a part of the path whose bounds were not measured, 0x0a that it holds,
-// 0x06 and 0x05 the path's start kept and gone back to (macOS 27.2.1; the steps 0x03, 0x04,
-// 0x07 and 0x2f were not read). The chain also asks what is no pattern of the path (the
-// filters 57, 90, 91 and 129, with numbers for what they ask), before it comes to the
-// containers and for some classes, and what those ask is not known: so these stop. Making a folder a container (see containers.go) does
-// not change it, as measured where the system's protection is off.
-func inContainers(path, home string) bool {
-	for _, folder := range []string{"Library/Containers", "Library/Group Containers"} {
-		if rest, ok := strings.CutPrefix(path, home+"/"+folder+"/"); ok && (folder != "Library/Containers" || strings.Contains(rest, "/")) {
-			return true
-		}
+// firstClassNumber is the number the first storage class met is given here. A Mac numbers the
+// classes as it first meets them after it starts (as measured where the system's protection is
+// off: classes not met before were given the next numbers in the order asked, by a user and by
+// root, and one class had two numbers on two starts), and has met many by the time a program
+// can ask, so that what a Mac just started would give the first is not known: 01 is of a file
+// with no class, and 02 and 03 were of files the map gives none (with flags, and of the
+// system volume) on every start, so here they go on from those.
+const firstClassNumber = 4
+
+// storageClass is the field of a file's token that numbers its storage class: 01 of a file
+// with none. Which class a path is of is the kernel's own map (see storageclass.go), and what
+// the map asks of a file is answered as it was measured on macOS 27.2.1, with the system's
+// protection on and as a user, by the tokens of files that differ in one thing:
+//
+//	the home is the asker's own, as a user. What root is told of its own home and of a
+//	user's could be measured only with the protection off, where no home is one to the map
+//	(a user's Documents and a group's container are of no class there, to the user and to
+//	root): so root is told of no home;
+//	the path from where its volume is mounted is the path itself, but for one of the data
+//	volume by where that is mounted (/System/Volumes/Data/.Trashes is the Trash's as /.Trashes
+//	is);
+//	a file of the Mac's own disk is of a local file system, and of no disk image, removable
+//	disk, backup, enterprise volume or file provider;
+//	a folder nothing made an app's container is none, even one shaped and marked as one
+//	(whether making one of it, see containers.go, changes that could not be measured where
+//	the protection is on, and stops if the class hangs on it);
+//	a folder named as an app is one or is not, by what was not found (one of two apps
+//	installed was), and stops if the class hangs on it;
+//	no file was under an app's data protection.
+//
+// Anything else the map asks is asked both ways, and stops only if the class hangs on it. With
+// the protection on a Mac was also seen to say 00 of some classes (of an app's bundle, of the
+// files an administrator keeps, of a few daemons' folders), to a user's own program and to
+// Apple's, where one with it off numbered the same classes: what decides that is not known,
+// and here every class is numbered. On an iPhone none of this could be measured, nor of a
+// kernel whose map is none or is not as the one read (macOS 11 and 12): there a path in a
+// container or a guarded folder of the home stops, and any other is of no class.
+func (p *Process) storageClass(whole, of string, a []uint64) (int, bool) {
+	stop := func(why string) (int, bool) {
+		p.unimplemented("a sandbox extension for a file whose storage class is not known ("+why+"): "+whole, a)
+		return 0, false
 	}
-	return under(path, home+"/Library/Daemon Containers")
+	m := p.m
+	unmeasured := func(where string) (int, bool) { // as before the map was read: 01, but where a Mac with a map says something else
+		for _, folder := range []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "Library/Mobile Documents", "Library/Containers", "Library/Group Containers", "Library/Daemon Containers"} {
+			if under(whole, m.user.home+"/"+folder) {
+				return stop("not measured " + where)
+			}
+		}
+		return 1, true
+	}
+	if p.cache.Platform.Embedded() {
+		return unmeasured("on an iPhone")
+	}
+	if !m.classMapRead {
+		m.classMapRead = true
+		m.classMap, m.classMapErr = away(m.clock, func() (*classMap, error) { // the host's work, not the guest's time
+			if m.cfg.KernelReading == nil {
+				return nil, errNoClassMap
+			}
+			names, err := cacheFilterNames(m.cfg.Cache)
+			if err != nil {
+				return nil, err
+			}
+			kept, err := m.cfg.KernelReading(storageClassReading, func(kc []byte) ([]byte, error) { return kernelClassMap(kc, names) })
+			if err != nil {
+				return nil, err
+			}
+			return openClassMap(kept, names)
+		})
+		p.note("  the kernel's map of storage classes: %v", m.classMapErr)
+	}
+	if m.classMap == nil { // none, or one that is not as the one read (macOS 11 and 12)
+		return unmeasured("of a kernel whose map of storage classes was not read")
+	}
+	lower := strings.ToLower(whole)
+	ownMount := func() bool { // on a mount of the run's own, which is no volume of a Mac's
+		for _, mt := range p.mounts {
+			if under(whole, mt.guest) {
+				return mt.dataOn == 0
+			}
+		}
+		return false
+	}()
+	home := strings.ToLower(m.user.home)
+	name, err := m.classMap.class([]byte(lower), classAsk{
+		homeLen: len(home),
+		home: func(path []byte, at int) (bool, error) {
+			return p.uid == m.user.uid && strings.HasPrefix(string(path[at:]), home), nil
+		},
+		relative: func() ([]byte, error) {
+			if ownMount {
+				return nil, unknownClass{"where a mount of the run's own is mounted"}
+			}
+			for _, mount := range []string{strings.ToLower(dataMount), strings.ToLower(preboot)} {
+				if rest, ok := strings.CutPrefix(lower, mount+"/"); ok {
+					return []byte("/" + rest), nil
+				}
+			}
+			return []byte(lower), nil
+		},
+		attribute: func(name string) (bool, error) {
+			switch name {
+			case "local-filesystem":
+				if !ownMount {
+					return true, nil
+				}
+			case "time-machine-backup", "time-machine-device", "removable-media", "removable-device", "disk-image", "disk-image-device", "disk-image-backing-store", "apfs-enterprise-volume", "fileprovider-owned":
+				if !ownMount {
+					return false, nil
+				}
+			case "app-data-protection":
+				return false, nil
+			case "app-container":
+				if !p.inContainer(of) {
+					return false, nil
+				}
+			case "app-bundle":
+				if !strings.Contains(lower+"/", ".app/") {
+					return false, nil
+				}
+			}
+			return false, unknownClass{"whether the file is " + name}
+		},
+	})
+	switch {
+	case err != nil:
+		return stop(err.Error())
+	case name == "":
+		return 1, true
+	}
+	if m.classNumbers == nil {
+		m.classNumbers = map[string]int{}
+	}
+	n, met := m.classNumbers[name]
+	if !met {
+		if n = firstClassNumber + len(m.classNumbers); n > 0xff {
+			return stop("more classes met than were seen numbered")
+		}
+		m.classNumbers[name] = n
+		p.note("  the storage class %s is numbered %#x", name, n)
+	}
+	return n, true
 }
 
 // toProcess are the flags of a token for a process by its pid and version (an audit token's,
@@ -224,11 +341,12 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	case errno != 0, described != 0, info.flags != 0 && there == "01", t.root == nil: // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
 		p.unimplemented("a sandbox extension for a file that is not the guest's own, or has flags: "+path, a)
 		return -eNOSYS
-	case slices.ContainsFunc(guarded, func(folder string) bool { return under(whole, p.m.user.home+"/"+folder) }):
-		p.unimplemented("a sandbox extension for a file in a folder of the home that a Mac guards: "+path, a)
+	case under(whole, p.m.user.home+"/"+trash):
+		p.unimplemented("a sandbox extension for what is in the Trash: "+path, a)
 		return -eNOSYS
-	case inContainers(whole, p.m.user.home):
-		p.unimplemented("a sandbox extension for what is in an app's container, a group's or a daemon's: "+path, a)
+	}
+	number, numbered := p.storageClass(whole, of, a)
+	if !numbered {
 		return -eNOSYS
 	}
 	for step := t.rel; step != "." && step != "/" && step != ""; step = pathpkg.Dir(step) { // no link on the way, nor at its end
@@ -247,7 +365,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	} else if byPid {
 		whom = fmt.Sprintf("%08x;%08x;%08x", toProcess, 0, 0)
 	}
-	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;01;%s", whom, len(name), name, there, info.dev, info.ino, strings.ToLower(whole)))
+	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", whom, len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
 	p.write(buffer, str(token))
 	return 0
 }
