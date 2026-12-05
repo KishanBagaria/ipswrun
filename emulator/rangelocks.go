@@ -410,13 +410,12 @@ func (m *Machine) unlockProcess(pid uint32) {
 // there is none, with the rest of what was asked left as it was.
 func (p *Process) getRange(f *fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
-	switch {
-	case errno != 0:
+	if errno != 0 {
 		return errno
-	case kind == lockNone, !ofProcess && (kind == lockWrite && f.accessMode() == 0 || kind == lockRead && f.accessMode() == 1):
-		p.unimplemented("asking what stands against an unlock, or against an open file's lock the file was not opened for", a)
-		return -eNOSYS
 	}
+	// Asked of an unlock, it is another's write lock that is found, as of a read lock, and
+	// what the file was opened for is not looked at (xnu's lf_getblock, and as measured on
+	// macOS 27.2.1, tests/kernel/locks/getunlock.c).
 	l := p.m.against(id, p.lockOwnerOf(f, ofProcess), from, to, kind == lockWrite)
 	if l == nil {
 		p.write(arg+20, le16(lockNone))

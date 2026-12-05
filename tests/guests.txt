@@ -101,7 +101,7 @@ sockasks	tests/kernel/sockets	macos,ios
 necpsock	tests/kernel/sockets	macos,ios
 tcpinfo	tests/kernel/sockets	macos,ios
 lookup	tests/kernel/sockets	macos,ios
-# locks is rangelocks, proclocks and locklist, each a part of it (tests/suite.h).
+# locks is rangelocks, proclocks, locklist and getunlock, each a part of it (tests/suite.h).
 locks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 inheritmem	tests/kernel/memory	macos,ios
