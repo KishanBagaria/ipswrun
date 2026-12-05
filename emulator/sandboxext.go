@@ -207,7 +207,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	t, info, described := p.describePath("stat", of, true)
 	whole := p.absolute(path)
 	switch {
-	case errno != 0, described != 0, info.flags != 0, t.root == nil:
+	case errno != 0, described != 0, info.flags != 0 && there == "01", t.root == nil: // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
 		p.unimplemented("a sandbox extension for a file that is not the guest's own, or has flags: "+path, a)
 		return -eNOSYS
 	case slices.ContainsFunc(guarded, func(folder string) bool { return under(whole, p.m.user.home+"/"+folder) }):
