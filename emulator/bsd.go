@@ -57,7 +57,7 @@ func init() {
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "vfork": {0, sysVfork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, sysGettid},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
-		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
+		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
@@ -932,6 +932,12 @@ const maxLogName = 255
 // A program run by hand on a Mac is in its user's session. What launchd's own session is called,
 // which a daemon and everything on an iPhone are in, is not known here.
 func sysGetlogin(p *Process, a []uint64) int64 {
+	if set, ok := p.m.logins[p.sessionOf()]; ok {
+		name := make([]byte, maxLogName)
+		copy(name, set)
+		p.write(a[0], name[:min(a[1], maxLogName)])
+		return 0
+	}
 	if p.uid == 0 || p.cache.Platform.Embedded() {
 		p.unimplemented("getlogin of a daemon, or on iOS", a)
 		return -eNOENT
@@ -940,6 +946,37 @@ func sysGetlogin(p *Process, a []uint64) int64 {
 	copy(name, p.m.user.name)
 	p.write(a[0], name[:min(a[1], maxLogName)])
 	return 0
+}
+
+// sysSetlogin is setlogin(name), by which root names the session the process is in, for every
+// process of it (tests/kernel/proc/setlogin.c, as measured as root in a virtual machine, macOS
+// 27.2, and as the source has it): a user is refused; a name of more than 253 letters is
+// EINVAL and the session has its first 254 all the same; one that is nowhere is EFAULT and the
+// session has what was read of it. A session made by setsid has the name of the one it came from.
+func sysSetlogin(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	var name []byte
+	errno := int64(-eINVAL) // more letters than the kernel reads
+	for len(name) < maxLogName-1 {
+		at := a[0] + uint64(len(name))
+		if !p.readableAll(at, 1) {
+			errno = -eFAULT
+			break
+		}
+		c := p.read(at, 1)[0]
+		if c == 0 {
+			errno = 0
+			break
+		}
+		name = append(name, c)
+	}
+	if p.m.logins == nil {
+		p.m.logins = map[uint32]string{}
+	}
+	p.m.logins[p.sessionOf()] = string(name)
+	return errno
 }
 
 // sysGetdtablesize is how many descriptors the process may have: its soft limit, or the system's

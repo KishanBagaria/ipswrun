@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "a session of its own: 1\nset: done, and it is then \"other\"\nto 254 letters: Invalid argument, and it is then 254 letters, the first a and the last y\nto 255: Invalid argument, and it is then 254 letters, the first a and the last a\nto a short one again: done, and it is then \"short\"\nfrom nowhere: Bad address, and it is then \"\"\nto nothing: done, and it is then \"\"\nand back: done, and it is then \"back\"\na copy of the process says \"back\"\nand sets it: done, and it is then \"copy\"\nafter which its parent says \"copy\"\n",
+  "version": "11.6"
+}

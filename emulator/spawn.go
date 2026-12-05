@@ -876,6 +876,11 @@ func sysSetsid(p *Process, a []uint64) int64 {
 	if len(p.m.inGroup(p.pid)) != 0 {
 		return -ePERM
 	}
+	if name, ok := p.m.logins[p.sessionOf()]; ok { // the new session has the name of the one it came from
+		p.m.logins[p.pid] = name
+	} else {
+		delete(p.m.logins, p.pid)
+	}
 	p.session, p.pgroup, p.controlt = 0, 0, false
 	return int64(p.pid)
 }

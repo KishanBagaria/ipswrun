@@ -100,6 +100,7 @@ type Machine struct {
 	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
 	flags               map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
 	purgeable           map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
+	logins              map[uint32]string        // the login names root has given sessions (setlogin), by session
 	classes             map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
 	containers          map[hostFile]bool        // the folders that are apps' containers (see containers.go)
 	acls                map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
