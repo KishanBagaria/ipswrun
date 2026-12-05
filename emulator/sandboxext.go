@@ -90,9 +90,14 @@ var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "
 // folder of the daemons' own: where a Mac's token has something else for the field that is 01
 // of most files (on macOS 27.2: 35 of the data of Apple's programs' containers and of a
 // group's, 34 of a container's own list of what it is, 3c of the daemons' folder, and 01 of
-// some containers' data). The field numbers a storage class of the release's sandbox profiles,
-// and the numbers are the release's own (the daemons' folder is 3f on 27.2.1), so they are to
-// be read from its kernelcache, where they were not found yet. Making a folder a container (see containers.go) does
+// some containers' data). The field numbers a storage class, and a Mac numbers the classes as
+// it first meets them after it starts (as measured: classes not met before were given the next
+// numbers in the order asked, and one class had two numbers on two starts). Which class a path
+// is of is a chain of path patterns in the first collection of the kernelcache's sandbox
+// profiles, from its first node on: each node a test (8 bytes: 0, the filter, the pattern's
+// place among the strings in eights, the node if it matches, the node if not), ending at nodes
+// that begin with 1 and name the class by a string ({1, 0, 0x8000, 12, the name's place}).
+// The patterns' own form is not read yet, so these stop. Making a folder a container (see containers.go) does
 // not change it, as measured where the system's protection is off.
 func inContainers(path, home string) bool {
 	for _, folder := range []string{"Library/Containers", "Library/Group Containers"} {
