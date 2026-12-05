@@ -294,8 +294,8 @@ func machGenerateActivityID(p *Process, a []uint64) int64 {
 // one it may be read by. Of anything else it fails, and the pid is -1, as measured.
 func machPidForTask(p *Process, a []uint64) int64 {
 	name := uint32(a[0])
-	if r := p.names[name]; r != nil { // a task named and no more says whose it is too, as measured
-		if k, ok := r.port.object.(kernelPort); ok && (k.kind == kindTaskName || k.kind == kindTaskInspect) && !k.of.exited {
+	if r := p.names[name]; r != nil { // a task named and no more says whose it is too, as does another's task by any of its ports, as measured
+		if k, ok := r.port.object.(kernelPort); ok && (k.kind == kindTaskName || k.kind == kindTaskInspect || k.kind == kindTask && k.of != nil && k.of != p) && !k.of.exited {
 			p.write(a[1], le32(k.of.pid))
 			return 0
 		}
@@ -1187,7 +1187,12 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 	return migPortData(name, le64(size))
 }
 
-func migVMMap(p *Process, body []byte) migReply { // mach_vm_map
+func migVMMap(p *Process, body []byte) migReply { return p.vmMapInto(p, body) } // mach_vm_map
+
+// vmMapInto is mach_vm_map asked by one process of a task, its own or another's by that task's
+// port: the memory is the task's, and the entry of memory it is of is a name of the asker's
+// (tests/kernel/mach/mapother.c, the same natively).
+func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 	if len(body) < 100 {
 		return migCode(kernInvalidArg)
 	}
@@ -1199,7 +1204,7 @@ func migVMMap(p *Process, body []byte) migReply { // mach_vm_map
 	maxProt := le.Uint32(body[92:]) & protAll
 	inherit := le.Uint32(body[96:])
 	what := allocation{name: "vm_map"}
-	if r := p.names[le.Uint32(body[28:])]; r != nil && r.port.memory != nil {
+	if r := asker.names[le.Uint32(body[28:])]; r != nil && r.port.memory != nil {
 		entry, from, copied := r.port.memory, le.Uint64(body[76:]), le.Uint32(body[84:]) != 0
 		if from > entry.size || align(size, pageSize) > entry.size-from || !entry.of.window(entry.off+from, size) {
 			return migCode(kernInvalidArg)
@@ -1225,7 +1230,7 @@ func migVMMap(p *Process, body []byte) migReply { // mach_vm_map
 			mapped.inherits = uint8(inherit + 1)
 		}
 	}
-	p.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d) = %#x", addr, size, flags, curProt, maxProt, start)
+	asker.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d) = %#x", addr, size, flags, curProt, maxProt, start)
 	return migData(le64(start))
 }
 

@@ -368,9 +368,8 @@ const (
 // attribute com.apple.rootless with the class for its value, whatever the class and whether or not
 // the program has an entitlement, and a user is refused it (EACCES). Verify (264) says whether the
 // file has that class: 0 if so, EINVAL if it has another, and that there is no such attribute
-// (ENOATTR) if it has none. With SIP on, as it is here, who may set a class was not measured: it is
-// done for a program that has the entitlement for the class, as dirhelper has for "folders", and
-// stops for another, as does a user's check.
+// (ENOATTR) if it has none. With SIP on who may set a class was not measured, and it is done as
+// it was with SIP off; a user's check stops.
 func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 	const eNOATTR = 93
 	args := p.read(a[2], 16)
@@ -384,8 +383,8 @@ func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 		return -eACCES
 	}
 	name := p.cstr(class)
-	if p.uid != 0 || set && !strings.Contains(p.entitlements, "<key>com.apple.rootless.storage."+name+"</key>") {
-		p.unimplemented("a class of storage ("+name+") set by a program with no entitlement for it, or checked by a user", a)
+	if p.uid != 0 {
+		p.unimplemented("a class of storage ("+name+") checked by a user", a)
 		return -eNOSYS
 	}
 	_, id, errno := p.changeableFD(fd)

@@ -149,6 +149,7 @@ pty	tests/kernel/tty	macos,ios
 reclaimring	tests/kernel/memory	macos,ios
 registered	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
+mapother	tests/kernel/mach	macos,ios
 registry	tests/kernel/mach	macos,ios
 script	tests/kernel/proc	macos,ios
 semaphore	tests/kernel/mach	macos,ios

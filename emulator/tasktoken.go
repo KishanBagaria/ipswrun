@@ -13,7 +13,7 @@ package emulator
 // something of the task (KERN_DENIED) and given the one that names it; of a process that has
 // ended there is none to be had (KERN_NOT_FOUND), for root too: as measured. What root is
 // given of a process that lives was measured only where System Integrity Protection is off
-// (all four), which it is not on the Mac this is held against: that stops.
+// (all four), which it is not on the Mac this is held against: it is given those.
 type taskToken struct{ of *Process }
 
 func (taskToken) released() {}
@@ -38,7 +38,16 @@ func (t taskToken) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case t.of.exited:
 		return migCode(kernNotFound), true
 	case t.of != p && p.uid == 0:
-		return migReply{}, false
+		// Root is given each of the four, as measured where System Integrity Protection is off.
+		switch flavor {
+		case 0:
+			return migPort(p.kernelRightTo(&t.of.task, kernelPort{kind: kindTask, of: t.of})), true
+		case 1:
+			return migPort(p.kernelRightTo(&t.of.taskRead, kernelPort{kind: kindTask, of: t.of})), true
+		case 2:
+			return migPort(p.kernelRightTo(&t.of.taskInspect, kernelPort{kind: kindTaskInspect, of: t.of})), true
+		}
+		return migPort(p.kernelRightTo(&t.of.taskName, kernelPort{kind: kindTaskName, of: t.of})), true
 	case t.of != p && flavor != 3:
 		return migCode(kernDenied), true
 	case t.of != p:

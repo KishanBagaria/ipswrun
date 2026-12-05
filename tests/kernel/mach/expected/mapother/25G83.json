@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "the copy sent its task's port: 0\nreceived: 0, a right to send 1, the process by it: 0, the copy 1\nan entry of a page: 0\nmemory shared, mapped into the copy: 0, somewhere 1, the copy found \"the first's\", and after it wrote the first has \"the copy's\"\nmemory copied, mapped into the copy: 0, somewhere 1, the copy found \"the copy's\", and after it wrote the first has \"the first's\"\nmemory of nothing, mapped into the copy: 0, somewhere 1, the copy found \"\", and after it wrote the first has \"the first's\"\nat a place the copy has memory at: 3; over it: 0, there 1\nonce the copy has ended: 0x4\n",
+  "version": "26.6.2"
+}

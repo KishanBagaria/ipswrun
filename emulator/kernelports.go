@@ -132,8 +132,15 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 // process that is not one to read by. None of it could be measured on a Mac that keeps its
 // protections, where only the system's own programs are given such a port.
 func (k kernelPort) read(p *Process, id uint32, body []byte) (migReply, bool) {
-	const taskThreads, taskInfo, threadInfo, vmRegion = 3402, 3405, 3612, 4816
+	const taskThreads, taskInfo, threadInfo, vmRegion, vmMap = 3402, 3405, 3612, 4816, 4811
 	switch {
+	case k.kind == kindTask && k.at == &k.of.task && id == vmMap:
+		// Memory mapped into another process by the port that controls its task, as measured; of
+		// one that has ended it is KERN_INVALID_ARGUMENT.
+		if k.of.exited {
+			return migCode(kernInvalidArg), true
+		}
+		return p.vmMapInto(k.of, body), true
 	case k.kind == kindTask && k.at == &k.of.taskRead && (id == taskInfo || id == vmRegion):
 		return migRoutines[id](k.of, body), true
 	case k.kind == kindTask && k.at == &k.of.taskRead && id == taskThreads:
