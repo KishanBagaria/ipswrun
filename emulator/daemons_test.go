@@ -147,7 +147,7 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Fatalf("Quarantine 182 (valid) = carry:%v x0:%d", carry, x0)
 		}
-		wantTok := auditToken(p.uid, p.gid, p.pid, p.version)
+		wantTok := auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf())
 		if got := p.read(outAddr, 32); !bytes.Equal(got, wantTok) {
 			t.Errorf("Quarantine 182 token = %x, want %x", got, wantTok)
 		}
@@ -201,7 +201,7 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Errorf("Quarantine 182 (root launchd) = carry:%v x0:%d, want 0", carry, x0)
 		}
-		if got := p.read(outAddr, 32); !bytes.Equal(got, auditToken(0, 0, launchdPID, launchdLineage.version)) {
+		if got := p.read(outAddr, 32); !bytes.Equal(got, auditToken(0, 0, launchdPID, launchdLineage.version, auditSession)) {
 			t.Errorf("Quarantine 182 (root launchd) token = %x", got)
 		}
 		// Root querying another user's process succeeds
@@ -329,14 +329,15 @@ func TestGetauditAddrSessions(t *testing.T) {
 		if le.Uint32(got[0:]) != p.m.user.uid || le.Uint64(got[40:]) != 0x6030 {
 			t.Errorf("setuid login auditinfo_addr = %x, want login auid %d flags 0x6030", got, p.m.user.uid)
 		}
-		// --root guest (root in login session) stops because root login mask is unmeasured
+		// --root guest (root in the login session) is told the masks as they are
 		p.uid = 0
-		p.survey = true
-		p.missing = nil
-		if x0, carry, _ := p.trap(ga, buf, 48); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("root login getaudit_addr = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		if x0, carry, _ := p.trap(ga, buf, 48); carry || x0 != 0 {
+			t.Fatalf("root login getaudit_addr = carry:%v x0:%d", carry, x0)
 		}
-		p.survey = false
+		got = p.read(buf, 48)
+		if le.Uint32(got[0:]) != p.m.user.uid || le.Uint32(got[4:]) != 0 || le.Uint32(got[8:]) != 0 || le.Uint32(got[36:]) != loginSession {
+			t.Errorf("root login auditinfo_addr = %x", got)
+		}
 
 		// LaunchDaemon in launchd's initial system session (root): ai_auid=-1, ai_mask={0,0}, ai_flags=1 (AU_SESSION_FLAG_IS_INITIAL)
 		p.systemAudit = true

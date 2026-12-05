@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "root's own session: its user is root's or nobody's 0, nobody's 0; masks 0 0; a terminal of kind 4; made as the first 0\nasked for by its number: done, the same 1\nthe system's session: its user is root's or nobody's 1, nobody's 1; masks 0 0; a terminal of kind 4; made as the first 1\nits number 100000, its terminal 0, its flags 0x1, another than root's own 1\na session there is not: Invalid argument\nits own session's flags: done, as getaudit_addr says 1\n",
+  "version": "27.2.1"
+}

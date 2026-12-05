@@ -82,7 +82,7 @@ func TestAMFI102LWCR(t *testing.T) {
 			p.write(derAddr, der)
 			p.write(errAddr, bytes.Repeat([]byte{0xaa}, amfiErrBufMin))
 			args := make([]byte, 64)
-			copy(args[0:32], auditToken(p.uid, p.gid, pid, pidver))
+			copy(args[0:32], auditToken(p.uid, p.gid, pid, pidver, p.auditSessionOf()))
 			le.PutUint64(args[32:40], derAddr)
 			le.PutUint32(args[40:44], uint32(len(der)))
 			if errLen > 0 {

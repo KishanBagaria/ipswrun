@@ -352,7 +352,7 @@ func (p *Process) quarantineResponsibilityGet3(a []uint64) int64 {
 	}
 
 	if w[2] != 0 {
-		p.write(w[2], auditToken(attr.tok.uid, attr.tok.gid, attr.tok.pid, attr.tok.version))
+		p.write(w[2], auditToken(attr.tok.uid, attr.tok.gid, attr.tok.pid, attr.tok.version, p.m.auditSessionOf(attr.tok.pid)))
 	}
 	if errno := p.quarantineCopyOutCStr(w[3], w[4], attr.path); errno != 0 {
 		return errno

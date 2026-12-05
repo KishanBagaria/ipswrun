@@ -1430,12 +1430,32 @@ func migHostStatistics64(p *Process, body []byte) migReply {
 // auditToken is who a process is, as the kernel says it: its audit user (none), its user and
 // group twice over, effective and real, its pid, its audit session, and which of its executions
 // this is.
-func auditToken(uid, gid, pid, version uint32) []byte {
-	return le32(0, uid, gid, uid, gid, pid, auditSession, version)
+func auditToken(uid, gid, pid, version, session uint32) []byte {
+	return le32(0, uid, gid, uid, gid, pid, session, version)
 }
 
-// auditSession is the audit session every process is in: the first number a Mac gives one.
-const auditSession = 100000
+// auditSession is the audit session launchd and the system's daemons are in: the first number
+// a Mac gives one, as measured on two. loginSession is the one the user logged in to, which
+// the kernel numbers as it is made: on a Mac that depends on what was started before it
+// (100002 on one just started, as measured), and here it is the next.
+const auditSession, loginSession = 100000, 100002
+
+// auditSessionOf is the number of the audit session a process is in.
+func (p *Process) auditSessionOf() uint32 {
+	if p.systemAudit {
+		return auditSession
+	}
+	return loginSession
+}
+
+// auditSessionOf is the same by a process's number: the kernel's, launchd's and one that is
+// gone are said to be in the system's, which of one that is gone is not known.
+func (m *Machine) auditSessionOf(pid uint32) uint32 {
+	if q := m.process(pid); q != nil {
+		return q.auditSessionOf()
+	}
+	return auditSession
+}
 
 func migTaskInfo(p *Process, body []byte) migReply {
 	if len(body) < 40 {
@@ -1447,7 +1467,7 @@ func migTaskInfo(p *Process, body []byte) migReply {
 	case 17: // TASK_DYLD_INFO
 		return counted(append(le64(p.imageInfo[:]...), le32(1)...))
 	case 15: // TASK_AUDIT_TOKEN
-		return counted(auditToken(p.uid, p.gid, p.pid, p.version))
+		return counted(auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
 	case 10: // TASK_SCHED_TIMESHARE_INFO, of which a Mac's kernel gives one word: the task's priority, 31 less how nice it is (measured at 0 and at 5)
 		if le.Uint32(body[36:]) < 1 {
 			return migCode(kernInvalidArg)

@@ -722,30 +722,23 @@ func sysSetregid(p *Process, a []uint64) int64 {
 // process is in, as much of the 48 bytes as there is said to be room for. A program a user runs
 // by hand on a Mac is in the user's login session (inherited across fork/exec/setuid; measured on
 // macOS 27.2.1 in tests/kernel/system/codesigned.c and tailprobe.c): the login user as auid,
-// {~0, ~0} hiding the real mask from non-root, terminal port 0x3000002 with IPv4 zeros, asid
-// auditSession (100000), and flags 0x6030. Root in a login session (e.g. --root / sudo) stops
-// because root's real login-session mask was not measured. A LaunchDaemon belongs to launchd's
-// initial system session, derived from /sbin/launchd's boot setaudit_addr call and XNU
-// getaudit_addr_internal (not measured via a live LaunchDaemon probe): ai_auid = -1,
-// ai_mask = {0, 0} for root (default unset mask) or {~0, ~0} for non-root, IPv4 zero terminal,
-// ai_asid = auditSession (100000), and ai_flags = 1 (AU_SESSION_FLAG_IS_INITIAL). An iPhone's
-// kernel is built without audit (ENOSYS).
+// terminal port 0x3000002 with IPv4 zeros, and flags 0x6030. Its number is whichever the kernel
+// came to when the user logged in; loginSession is what the first login of a freshly started
+// Mac had in a virtual machine. The masks are hidden from who is not root ({~0, ~0}) and told to
+// root as they are, {0, 0} on a Mac that audits nothing (tests/kernel/system/rootaudit.c, as
+// root in a virtual machine). A LaunchDaemon belongs to launchd's initial system session,
+// derived from /sbin/launchd's boot setaudit_addr call and XNU getaudit_addr_internal, and as
+// root is told of that session by its number: ai_auid = -1, IPv4 zero terminal, ai_asid =
+// auditSession (100000), and ai_flags = 1 (AU_SESSION_FLAG_IS_INITIAL). An iPhone's kernel is
+// built without audit (ENOSYS).
 func sysGetauditAddr(p *Process, a []uint64) int64 {
 	if p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
 	var info []byte
 	if p.systemAudit {
-		mask := uint32(0)
-		if p.uid != 0 {
-			mask = ^uint32(0)
-		}
-		info = append(le32(^uint32(0), mask, mask, 0, 4, 0, 0, 0, 0, auditSession), le64(1)...)
+		info = p.systemAuditInfo()
 	} else {
-		if p.uid == 0 {
-			p.unimplemented("getaudit_addr as root in login session", a)
-			return -eNOSYS
-		}
 		info = p.loginAudit()
 	}
 	if n := min(a[1], uint64(len(info))); n > 0 {
@@ -767,8 +760,10 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 //   - the caller's own session's flags (A_GETSFLAGS, 39) want 8 bytes and no other length;
 //   - every other command is root's, and a user is refused (EPERM).
 //
-// Not measured, and stopping: anything as root; the session's flags set (A_SETSFLAGS, 40),
-// which a user may; and either of those two asked from the system's own session.
+// Root is told of a session by its number and of its own session's flags as a user is, the
+// masks as they are (tests/kernel/system/rootaudit.c, as root in a virtual machine); a session
+// of the system's is told its flags from the source, not measured. Not measured, and stopping:
+// every other command as root, and the session's flags set (A_SETSFLAGS, 40), which a user may.
 func sysAuditon(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
@@ -778,7 +773,7 @@ func sysAuditon(p *Process, a []uint64) int64 {
 	if length <= 0 || length > 56 {
 		return -eINVAL
 	}
-	if p.uid == 0 {
+	if p.uid == 0 && cmd != sessionByNumber && cmd != getFlags {
 		p.unimplemented("auditon as root", a)
 		return -eNOSYS
 	}
@@ -791,19 +786,22 @@ func sysAuditon(p *Process, a []uint64) int64 {
 		if length != map[int32]int32{sessionByNumber: 48, getFlags: 8}[cmd] {
 			return -eINVAL
 		}
-		if p.systemAudit {
-			p.unimplemented("auditon asking of a session or its flags from the system's own session", a)
-			return -eNOSYS
-		}
-		info := p.loginAudit()
-		if cmd == getFlags {
-			p.write(a[1], info[40:])
+		if cmd == getFlags { // the caller's own session's
+			if p.systemAudit {
+				p.write(a[1], p.systemAuditInfo()[40:])
+			} else {
+				p.write(a[1], p.loginAudit()[40:])
+			}
 			return 0
 		}
-		if le.Uint32(given[36:]) != auditSession {
+		switch le.Uint32(given[36:]) { // any session there is, to anyone
+		case auditSession:
+			p.write(a[1], p.systemAuditInfo())
+		case loginSession:
+			p.write(a[1], p.loginAudit())
+		default:
 			return -eINVAL
 		}
-		p.write(a[1], info)
 		return 0
 	case setFlags:
 		p.unimplemented("auditon setting the flags of the caller's audit session", a)
@@ -812,9 +810,25 @@ func sysAuditon(p *Process, a []uint64) int64 {
 	return -ePERM
 }
 
+// auditMask is what a process is told a session's masks are: root what they are, which is
+// nothing on a Mac that audits nothing, and anyone else all of it, as measured.
+func (p *Process) auditMask() uint32 {
+	if p.uid == 0 {
+		return 0
+	}
+	return ^uint32(0)
+}
+
 // loginAudit is what the audit knows of a user's login session, as getaudit_addr says it.
 func (p *Process) loginAudit() []byte {
-	return append(le32(p.m.user.uid, ^uint32(0), ^uint32(0), 0x3000002, 4, 0, 0, 0, 0, auditSession), le64(0x6030)...)
+	mask := p.auditMask()
+	return append(le32(p.m.user.uid, mask, mask, 0x3000002, 4, 0, 0, 0, 0, loginSession), le64(0x6030)...)
+}
+
+// systemAuditInfo is the same of the session launchd and the system's daemons are in.
+func (p *Process) systemAuditInfo() []byte {
+	mask := p.auditMask()
+	return append(le32(^uint32(0), mask, mask, 0, 4, 0, 0, 0, 0, auditSession), le64(1)...)
 }
 
 // sysAcct implements acct(path) (syscall 51): EPERM for non-root (measured on macOS 27.2.1,

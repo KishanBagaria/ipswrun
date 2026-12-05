@@ -1065,7 +1065,7 @@ func (p *Process) hand(q *port, m message) int64 {
 	}
 	// The format (0) and size; a sequence number; the sender's user and group; its audit token;
 	// the port's context; and nothing of the access checks the last words are for.
-	tail := append(append(le32(0, uint32(trailer), seqno, uid, gid), auditToken(uid, gid, next.sender, next.version)...), le64(q.context, 0)...)
+	tail := append(append(le32(0, uint32(trailer), seqno, uid, gid), auditToken(uid, gid, next.sender, next.version, p.m.auditSessionOf(next.sender))...), le64(q.context, 0)...)
 	p.write(m.rcvMsg, append(data, tail[:trailer]...))
 	switch {
 	case uint64(len(next.aux)) <= m.auxRcvSize && len(next.aux) > 0:
