@@ -463,8 +463,23 @@ int main(void) {
 	int sf = open(P("sa"), O_RDONLY);
 	want.commonattr = ATTR_CMN_ACCESSMASK, bits = 0644;
 	fsetattrlist(sf, &want, &bits, sizeof bits, 0);
-	close(sf);
 	after("the mode set by fsetattrlist");
+	// Times set, as a copy sets those its original had: when it was written and read, both
+	// at once, and when it was read alone. (With when it was made, which a Mac tells of as of
+	// when it was written, ipswrun does not keep.)
+	struct timespec times[2] = {{1000000000, 0}, {1100000000, 0}};
+	want.commonattr = ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
+	r = fsetattrlist(sf, &want, times, 2 * sizeof *times, 0);
+	printf("the times it was written and read set by fsetattrlist: %s\n", said(r));
+	after("so set");
+	r = setattrlist(P("sa"), &want, times, 2 * sizeof *times, 0);
+	printf("by setattrlist: %s\n", said(r));
+	after("so set");
+	want.commonattr = ATTR_CMN_ACCTIME;
+	r = fsetattrlist(sf, &want, times, sizeof *times, 0);
+	printf("the time it was read alone: %s\n", said(r));
+	after("so set");
+	close(sf);
 	unlink(P("sl")), unlink(P("sa"));
 	after("both removed");
 
@@ -542,6 +557,24 @@ int main(void) {
 		struct stat now;
 		fstat(cached, &now);
 		printf("%s: %s, and it is %o of %d and %d\n", sets[i].what, said(r), now.st_mode, now.st_uid, now.st_gid);
+		after("so set");
+	}
+	// A file's flags set only if they are what the caller thinks (FSIOC_CAS_BSDFLAGS, which a
+	// copy asks), by descriptor and by path.
+	struct { uint32_t expected, new, actual; } cas;
+	struct { const char *what; int by; uint32_t expected, new; } swaps[] = {
+		{"its flags set from none to hidden, if none", 1, 0, UF_HIDDEN},
+		{"to none if none, which they are not", 1, 0, 0},
+		{"to hidden if hidden, which they are", 1, UF_HIDDEN, UF_HIDDEN},
+		{"to none if hidden, by its path", 0, UF_HIDDEN, 0},
+		{"to none if none", 1, 0, 0},
+	};
+	for (unsigned i = 0; i < sizeof swaps / sizeof *swaps; i++) {
+		cas.expected = swaps[i].expected, cas.new = swaps[i].new, cas.actual = 99;
+		r = swaps[i].by ? ffsctl(cached, _IOWR('A', 20, cas), &cas, 0) : fsctl(P("cache/file"), _IOWR('A', 20, cas), &cas, 0);
+		struct stat now;
+		fstat(cached, &now);
+		printf("%s: %s, they were %#x and are %#x\n", swaps[i].what, said(r), cas.actual, now.st_flags);
 		after("so set");
 	}
 	close(cached), unlink(P("cache/file")), rmdir(P("cache"));

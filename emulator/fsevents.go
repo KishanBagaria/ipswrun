@@ -581,16 +581,26 @@ var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlista
 // descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
 // mode is told of as chmod's is, and flags or the time it was written as chflags' and utimes'
 // are, of the link itself where it is not to be followed, as measured as root in a virtual
-// machine (macOS 27.2; tests/kernel/files/fsevents.c). Other attributes, and several at once,
-// were not measured.
+// machine (macOS 27.2; tests/kernel/files/fsevents.c), and so are its times together. Other
+// attributes, and several of them at once, were not measured.
 func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
 	const mode, flags, written, noFollow = 0x20000, 0x40000, 0x400, 1 // ATTR_CMN_ACCESSMASK, ATTR_CMN_FLAGS, ATTR_CMN_MODTIME; FSOPT_NOFOLLOW
 	list := p.read(a[1], 24)
-	kind, known := map[uint32]int32{mode: fseChown, flags: fseStatChanged, written: fseStatChanged}[le.Uint32(list[4:])]
+	const made, read = 0x200, 0x1000 // ATTR_CMN_CRTIME, ATTR_CMN_ACCTIME
+	common := le.Uint32(list[4:])
+	kind, known := map[uint32]int32{mode: fseChown, flags: fseStatChanged, written: fseStatChanged}[common]
+	if times := common&^(made|written|read) == 0 && common != 0; times && bytes.Equal(list[8:], make([]byte, 16)) && a[4]&^noFollow == 0 {
+		// A file's times, alone or together, as a copy sets those its original had: its status
+		// is other, but for the time it was read alone, of which nothing is told.
+		if common == read {
+			return nil
+		}
+		kind, known = fseStatChanged, true
+	}
 	if !known || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
 		return func(r int64) {
 			if r >= 0 {
-				p.unimplemented("setattrlist of other than a mode, flags or the time a file was written, while the files' changes are watched (/dev/fsevents)", a)
+				p.unimplemented("setattrlist of other than a mode, flags or a file's times, while the files' changes are watched (/dev/fsevents)", a)
 			}
 		}
 	}
@@ -638,6 +648,20 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		// Two requests that ask of a volume and change no file, and a file or a directory
 		// marked as what may be purged, of which nothing is told, as measured.
 		return nil
+	}
+	if (name == "fsctl" || name == "ffsctl") && a[1] == fsctlCASFlags && a[2] != 0 {
+		// Flags set only if they are what the caller thinks: where they were, the file's status
+		// is other, though the flags be the same; where they were not, nothing is told. As measured.
+		expected := le.Uint32(p.read(a[2], 4))
+		tell := p.touchingFD(a[0], fseStatChanged)
+		if name == "fsctl" {
+			tell = p.touching(p.cstr(a[0]), a[3]&1 == 0, fseStatChanged)
+		}
+		return func(r int64) {
+			if r == 0 && le.Uint32(p.read(a[2]+8, 4)) == expected {
+				tell(r)
+			}
+		}
 	}
 	if slices.Contains(unmeasuredChanges, name) {
 		return p.unmeasuredChange(name, a)
