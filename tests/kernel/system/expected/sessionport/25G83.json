@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "audit_session_self: a right held 1 times\nits own session by -1: a right of type 0x10000, audit_session_self's 1, held 2 times\nits own session by its number: a right of type 0x10000, audit_session_self's 1, held 3 times\nthe system's session: Operation not permitted, and the name is left as it was\na session there is not: Operation not permitted, and the name is left as it was\nsession 0: Operation not permitted, and the name is left as it was\nits own with nowhere to write the name: Bad address, held 3 times\nits own with a bad place to write the name: Bad address, held 3 times\n",
+  "version": "26.6.2"
+}

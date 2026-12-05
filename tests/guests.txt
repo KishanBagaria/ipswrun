@@ -220,3 +220,5 @@ bastion	tests/kernel/system	macos
 nobastion	tests/kernel/system	macos
 portnames	tests/kernel/mach	macos,ios
 rootaudit	tests/kernel/system	macos	--root
+sessionport	tests/kernel/system	macos
+sessionportroot	tests/kernel/system	macos	--root

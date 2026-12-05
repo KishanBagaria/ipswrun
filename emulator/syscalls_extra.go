@@ -6,19 +6,29 @@ import (
 	"strings"
 )
 
-// auditSessionObject represents the kernel audit session port returned by audit_session_self(428).
-// Any unmeasured MIG message sent to this port stops cleanly via unimplemented.
+// auditSessionObject is the port of an audit session, which audit_session_self and
+// audit_session_port give a right to send to: one port for a session, whoever of the machine
+// asks. Any unmeasured MIG message sent to it stops cleanly via unimplemented.
 type auditSessionObject struct {
-	at **port
+	m       *Machine
+	session uint32
 }
 
 func (auditSessionObject) request(*Process, uint32, []byte) (migReply, bool) {
 	return migReply{}, false
 }
-func (a auditSessionObject) released() {
-	if a.at != nil {
-		*a.at = nil
+func (a auditSessionObject) released() { delete(a.m.auditPorts, a.session) }
+
+// auditSessionPort is the port of an audit session of the machine's, made when it is first
+// asked for and gone with the last right to it.
+func (m *Machine) auditSessionPort(session uint32) *port {
+	if m.auditPorts == nil {
+		m.auditPorts = map[uint32]*port{}
 	}
+	if m.auditPorts[session] == nil {
+		m.auditPorts[session] = &port{m: m, object: auditSessionObject{m, session}}
+	}
+	return m.auditPorts[session]
 }
 
 // sysThreadSelfusage implements thread_selfusage() (syscall 482): returns the calling thread's
@@ -35,16 +45,45 @@ func sysThreadSelfusage(p *Process, a []uint64) int64 {
 
 // sysAuditSessionSelf implements audit_session_self() (syscall 428): returns ENOSYS on iOS
 // (!CONFIG_AUDIT, matching XNU audit_syscalls.c and getaudit_addr); on macOS returns a Mach send
-// right to the process's audit session port (reusing the same port name and incrementing its send
-// uref count on repeated calls, as measured on macOS 27.2.1).
+// right to the port of the audit session the process is in (reusing the same port name and
+// incrementing its send uref count on repeated calls, as measured on macOS 27.2.1).
 func sysAuditSessionSelf(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
-	if p.auditPort == nil {
-		p.auditPort = &port{m: p.m, object: auditSessionObject{at: &p.auditPort}}
+	return int64(p.sendRight(p.m.auditSessionPort(p.auditSessionOf())))
+}
+
+// sysAuditSessionPort is audit_session_port(session, name): a right to send to the port of an
+// audit session by its number, the name of it written where the caller says. As measured as a
+// user and as root on macOS 27.2 (tests/kernel/system/sessionport.c): the caller's own session,
+// by its number or by -1, is anyone's for the asking and the right audit_session_self gives,
+// held once more; any other number is root's to ask (EPERM, whether there is such a session
+// or not), and a session there is not is EINVAL to root; a name that cannot be written is
+// EFAULT and the right is not kept. An iPhone's kernel is built without audit (ENOSYS, from
+// the source).
+func sysAuditSessionPort(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
 	}
-	return int64(p.sendRight(p.auditPort))
+	session, own := uint32(a[0]), p.auditSessionOf()
+	if session == ^uint32(0) {
+		session = own
+	}
+	if session != own {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		if session != auditSession && session != loginSession {
+			return -eINVAL
+		}
+	}
+	name := p.sendRight(p.m.auditSessionPort(session))
+	if !p.writes(a[1], le32(name)) {
+		p.releaseSend(name)
+		return -eFAULT
+	}
+	return 0
 }
 
 // sysDebugSyscallReject implements debug_syscall_reject(547) and debug_syscall_reject_config(548):

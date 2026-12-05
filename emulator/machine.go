@@ -25,6 +25,7 @@ type Machine struct {
 	procs   []*Process
 	// The pages of a shared cache that a process has read from the build (see cachePages).
 	cachePages map[cachePage][]byte
+	auditPorts map[uint32]*port // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
 	// XNU's boot default.

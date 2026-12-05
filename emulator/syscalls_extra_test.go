@@ -217,11 +217,11 @@ func TestMeasuredExtraSyscalls(t *testing.T) {
 		if r == nil || r.sends != 2 || r.receive {
 			t.Fatalf("audit_session_self right = %+v, want send-only with 2 urefs", r)
 		}
-		// Deallocating both send rights clears p.auditPort cleanly.
+		// Deallocating both send rights lets the session's port go.
 		p.releaseSend(uint32(p1))
 		p.releaseSend(uint32(p1))
-		if p.auditPort != nil {
-			t.Errorf("auditPort still set after dropping all send rights")
+		if len(p.m.auditPorts) != 0 {
+			t.Errorf("the session's port is still there after dropping all send rights")
 		}
 		// On iOS (!CONFIG_AUDIT), audit_session_self returns ENOSYS.
 		origPlatform := p.cache.Platform
