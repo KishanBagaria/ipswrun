@@ -173,6 +173,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7 = 0xc02069b6, 0xc02069b7, 0xc02069ba, 0xc02069c7
 		getZero4_ca, getZero4_e4, getZero4_v4Only          = 0xc02069ca, 0xc02069e4, 0xc02069d1
 		getZero8_a4, getZero16_9c                          = 0xc02069a4, 0xc020699c
+		getExpensive, getUltra                             = 0xc02069a0, 0xc02069da // SIOCGIFEXPENSIVE, SIOCGIFULTRACONSTRAINED: no, until root marks it
 		getZero132_90, getZero96_92, getZero4_v6Only       = 0xc0946990, 0xc1006992, 0xc1206989
 	)
 	if request == getIfConf {
@@ -196,6 +197,8 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	marks := map[uint32]mark{
 		0xc02069cd: {getConstrained, getXFlags, 0x200},   // SIOCSIFCONSTRAINED
 		0xc02069b5: {getZero4_b7, getEFlags, 0x40000000}, // SIOCSQOSMARKINGENABLED
+		0xc02069a1: {getExpensive, getEFlags, 0x4000},    // SIOCSIFEXPENSIVE
+		0xc02069db: {getUltra, getXFlags, 0x8000},        // SIOCSIFULTRACONSTRAINED
 	}
 	marked := func(which string, request uint32) (set, is bool) { // root's mark that a request reads, if it reads one
 		for by, m := range marks {
@@ -214,21 +217,25 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		return flags
 	}
 	_, marking := marks[request]
-	switch request {
-	case 0xc02069cd, 0xc02069b5:
-	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask,
-		getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6,
-		getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64, getUse,
-		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4, getZero4_v4Only,
-		getZero8_a4, getZero16_9c, getZero132_90, getZero96_92, getZero4_v6Only:
+	switch {
+	case marking:
 	default:
-		return 0, false
+		switch request {
+		case getExpensive, getUltra, getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask,
+			getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6,
+			getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64, getUse,
+			getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4, getZero4_v4Only,
+			getZero8_a4, getZero16_9c, getZero132_90, getZero96_92, getZero4_v6Only:
+		default:
+			return 0, false
+		}
 	}
 	name := p.read(at, 16)
 	o := p.m.outside()
 	outside := o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00"
 	if marking {
-		// Marking an interface (SIOCSIFCONSTRAINED, SIOCSQOSMARKINGENABLED), as measured on
+		// Marking an interface (SIOCSIFCONSTRAINED, SIOCSQOSMARKINGENABLED, SIOCSIFEXPENSIVE,
+		// SIOCSIFULTRACONSTRAINED), as measured on
 		// macOS 27.2.1 and, as root, in a virtual Mac, of the loopback and of an Ethernet: no
 		// interface of the name is ENXIO, to anyone; a user is refused (EPERM); and root's
 		// mark, any value that is not 0, is what the interface then says of itself and a bit of
@@ -307,7 +314,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, le16(0x8049))
 	case getMTU:
 		p.write(value, le32(16384))
-	case getConstrained, getZero4_b7:
+	case getConstrained, getZero4_b7, getExpensive, getUltra:
 		_, is := marked("lo0", request)
 		p.write(value, le32(uint32(truth(is))))
 	case getMetric,
