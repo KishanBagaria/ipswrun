@@ -49,6 +49,7 @@ type socket struct {
 	// more than is there already, since the other said so or has gone.
 	cantSend, cantReceive bool
 	second                bool // of the two, the one made second
+	optionsWhenShut       bool // options may be set on it after it was shut down (SO_NP_EXTENSIONS)
 	// events, of the socket the kernel tells a program of its events on, is which it wants
 	// (see sysSocket): such a socket has for its other end one that never sends and never goes.
 	events *eventFilter
@@ -911,6 +912,7 @@ func sysShutdown(p *Process, a []uint64) int64 {
 const (
 	optionSendSize     = 0x1001 // SO_SNDBUF
 	optionReceiveSize  = 0x1002 // SO_RCVBUF
+	optionExtensions   = 0x1083 // SO_NP_EXTENSIONS
 	optionSendLeast    = 0x1003 // SO_SNDLOWAT
 	optionReceiveLeast = 0x1004 // SO_RCVLOWAT
 	optionError        = 0x1007 // SO_ERROR
@@ -989,6 +991,18 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 			return errno
 		}
 		a[1], a[2] = levelSocket, optionType // answered: what follows writes it
+	}
+	if f.sock.control == nil && f.sock.tcp == nil && !f.sock.route && f.sock.events == nil && a[1] == levelSocket && a[2] == optionExtensions {
+		// SO_NP_EXTENSIONS of a socket of the local domain: whether it was told that options
+		// may be set on it after it was shut down, and that this is all there is to tell it.
+		said := le32(uint32(truth(f.sock.optionsWhenShut)), 1)
+		room := min(int(p.u32(a[4])), len(said))
+		if a[3] == 0 {
+			room = 0
+		}
+		p.write(a[3], said[:room])
+		p.write(a[4], le32(uint32(room)))
+		return 0
 	}
 	switch {
 	case f.sock.control != nil:
@@ -1084,8 +1098,21 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		return p.tcpSetsockopt(f, a)
 	case f.sock.route:
 		return p.routeSetOption(a)
-	case f.sock.cantSend && f.sock.cantReceive:
+	case f.sock.cantSend && f.sock.cantReceive && !f.sock.optionsWhenShut:
 		return -eINVAL
+	case f.sock.events == nil && a[1] == levelSocket && a[2] == optionExtensions:
+		// SO_NP_EXTENSIONS (struct so_np_extensions: flags and which of them are meant), as
+		// measured on macOS 27.2.1 of stream and datagram sockets of the local domain
+		// (tests/kernel/sockets/npx.c): fewer than eight bytes, or a flag meant that is not
+		// the one there is, is EINVAL; the one there is (SONPX_SETOPTSHUT) lets options be
+		// set after the socket was shut down, which is otherwise EINVAL, this one too.
+		if a[4] < 8 || p.u32(a[3]+4)&^1 != 0 {
+			return -eINVAL
+		}
+		if p.u32(a[3]+4)&1 != 0 {
+			f.sock.optionsWhenShut = p.u32(a[3])&1 != 0
+		}
+		return 0
 	case f.sock.events != nil:
 		// Of the kernel's event socket, how much it holds of what has not been read, which
 		// configd sets: at least one byte (EINVAL), as measured. The most a socket may hold is

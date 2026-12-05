@@ -236,3 +236,4 @@ socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios
 personainfo	tests/kernel/system	macos
 personainforoot	tests/kernel/system	macos	--root
+npx	tests/kernel/sockets	macos,ios
