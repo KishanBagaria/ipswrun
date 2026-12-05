@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "a port held to receive and three times to send: 0: 3 1: 1 2: 0 3: 0 4: 0 5: 0 6: refused 18 7: refused 18; type 0x30000 (0)\nthe same once the port is gone: 0: 0 1: 0 2: 0 3: 0 4: 3 5: 0 6: refused 18 7: refused 18; type 0x100000 (0)\none hold of the dead name let go: 0\nafter that: 0: 0 1: 0 2: 0 3: 0 4: 2 5: 0 6: refused 18 7: refused 18; type 0x100000 (0)\nthe rest let go by deallocating twice: 0 0\na name that is no more: 0: refused 15 1: refused 15 2: refused 15 3: refused 15 4: refused 15 5: refused 15 6: refused 18 7: refused 18; type 0 (15)\na right to send once: 0: 0 1: 0 2: 1 3: 0 4: 0 5: 0 6: refused 18 7: refused 18; type 0x40000 (0)\nthe same once the port is gone: 0: 0 1: 0 2: 0 3: 0 4: 1 5: 0 6: refused 18 7: refused 18; type 0x100000 (0)\na dead name that was made one: 0: 0 1: 0 2: 0 3: 0 4: 1 5: 0 6: refused 18 7: refused 18; type 0x100000 (0)\n",
+  "version": "11.6"
+}

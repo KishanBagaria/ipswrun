@@ -223,3 +223,4 @@ rootaudit	tests/kernel/system	macos	--root
 sessionport	tests/kernel/system	macos
 sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios
+deadrefs	tests/kernel/mach	macos,ios

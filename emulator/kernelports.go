@@ -227,6 +227,9 @@ func migPortGetRefs(p *Process, body []byte) migReply {
 		}
 		return migData(le32(0))
 	}
+	if kind > rightDeadName+1 { // a kind there is not, whatever the name: as measured
+		return migCode(kernInvalidValue)
+	}
 	r := p.held(name, "mach_port_get_refs")
 	held := func(is bool) migReply {
 		if is {
@@ -235,11 +238,15 @@ func migPortGetRefs(p *Process, body []byte) migReply {
 		return migData(le32(0))
 	}
 	switch {
-	case r != nil && r.port.dead, kind > rightDeadName:
-		p.unimplemented("mach_port_get_refs of a name whose port is gone, or of a kind of right that was not measured", nil)
-		return migCode(kernInvalidName)
 	case r == nil:
 		return migCode(kernInvalidName)
+	case r.port.dead:
+		// A name whose port is gone is a dead name held as many times as the rights to send
+		// were, and no right of any other kind (tests/kernel/mach/deadrefs.c).
+		if kind == rightDeadName {
+			return migData(le32(uint32(r.sends)))
+		}
+		return migData(le32(0))
 	case kind == rightSend:
 		return migData(le32(uint32(r.sends)))
 	case kind == rightReceive:
@@ -249,7 +256,7 @@ func migPortGetRefs(p *Process, body []byte) migReply {
 	case kind == rightPortSet:
 		return held(r.port.set)
 	}
-	return migData(le32(0)) // a dead name, which a port that is there is not
+	return migData(le32(0)) // a dead name, which a port that is there is not, or the kind after it
 }
 
 // migPortExtractRight is mach_port_extract_right(task, name, msgt_name, &poly, &polyPoly) (MIG 3215),

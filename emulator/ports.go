@@ -363,7 +363,7 @@ func destroy(q *port) {
 		}
 		owner.portGone(q)
 	}
-	// Every right to send to it once is gone with it, and whoever asked is told that the name it
+	// Every right to send to it once is spent with it, and whoever asked is told that the name it
 	// has for the port is now dead: in the order of the names, for a run to repeat.
 	for _, other := range q.m.procs {
 		var told []uint32
@@ -371,7 +371,9 @@ func destroy(q *port) {
 			switch {
 			case r.port != q:
 			case r.once:
-				delete(other.names, name)
+				// A right to send to it once is a dead name from then on, held once: as
+				// measured (tests/kernel/mach/deadrefs.c).
+				r.once, r.sends = false, 1
 				q.onces--
 			case r.deadName != nil:
 				told = append(told, name)
@@ -645,7 +647,8 @@ func machPortModRefs(p *Process, a []uint64) int64 {
 	case a[2] == rightSend && delta > 0:
 		r.sends += int(delta)
 		r.port.sends += int(delta)
-	case a[2] == rightSend:
+	case a[2] == rightSend, a[2] == rightDeadName && r.port.dead:
+		// A dead name's holds are let go as rights to send are (tests/kernel/mach/deadrefs.c).
 		for ; delta < 0; delta++ {
 			p.releaseSend(name)
 		}
