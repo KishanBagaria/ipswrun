@@ -372,12 +372,14 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return other.written(a[0], noteWrite)
 	case "msync":
 		// A Mac tells of a write when msync writes out a page that was written through a mapping
-		// shared with the file, and of nothing when none was: as measured. Which pages were
-		// written is not kept here.
-		if r := p.findRegion(a[0] & tbiMask); r != nil && r.kind == sharedRegion && r.name == "mapped file" {
-			p.unimplemented("msync of a file mapped to be shared while a kqueue watches files for their changes (EVFILT_VNODE): whether it is told of a write is by whether a page was written", a)
+		// shared with the file, and of nothing when none was: as measured (see sysMsync).
+		return func(r int64) {
+			for _, id := range p.msynced {
+				if r == 0 {
+					v.told(id, noteWrite)
+				}
+			}
 		}
-		return nil
 	case "ftruncate":
 		return v.written(a[0], noteAttrib)
 	case "truncate":

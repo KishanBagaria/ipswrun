@@ -25,6 +25,13 @@ type mappedFile struct {
 	host   int    // a descriptor of the file, the machine's own
 	shadow []byte // what the file was last known to hold, to tell what was written through a mapping
 	owed   bool   // what was written through a mapping has reached the file with its time of change left as it was
+
+	id hostFile
+	// unsynced are the pages written through a mapping that no msync has written out yet,
+	// which is what a watch of the file is told of (see sysMsync). A page is known to have
+	// been written by its holding something else than the file did, so that one written with
+	// what it held is not known of, where a Mac knows of it.
+	unsynced map[int]bool
 }
 
 // mappedInitialRoom is the starting MAP_NORESERVE host virtual address reservation for a newly
@@ -64,7 +71,7 @@ func (p *Process) mappedFor(f *fd) (*mappedFile, int64) {
 		syscall.Close(host)
 		return nil, -eNOMEM
 	}
-	mf := &mappedFile{shared: s.retain(), host: host}
+	mf := &mappedFile{shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
 	mf.load()
 	if p.m.mappedFiles == nil {
 		p.m.mappedFiles = map[hostFile]*mappedFile{}
@@ -118,6 +125,7 @@ func (mf *mappedFile) store(moves bool) {
 			stopf("a mapped file could not be written: %d of %d bytes, %v", n, end-at, err)
 		}
 		wrote = true
+		mf.unsynced[at/pageSize] = true
 		copy(mf.shadow[at:end], data[at:end])
 	}
 }
@@ -282,6 +290,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 	)
 	addr, size, flags := a[0]&tbiMask, a[1], uint32(a[2])
 	rounded := align(size, pageSize)
+	p.msynced = nil
 	switch {
 	case addr%pageSize != 0, flags&msAsync != 0 && flags&msSync != 0, size == 0, rounded < size, addr+rounded < addr:
 		return -eINVAL
@@ -295,8 +304,36 @@ func sysMsync(p *Process, a []uint64) int64 {
 	}
 	if flags&(msKillPages|msDeactivate) == 0 {
 		p.m.settle(true)
+		// The pages of the range that were written through a mapping are now written out,
+		// which a watch of the file is told of as a write (see vnodeChanges), by whichever
+		// mapping of the file and whichever of these flags it is asked: as measured.
+		for at, end := addr, addr+rounded; at < end; {
+			r := p.findRegion(at)
+			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" {
+				wrote := false
+				for page := (r.off + at - r.start) / pageSize; page < (r.off+min(end, r.end)-r.start+pageSize-1)/pageSize; page++ {
+					if mf.unsynced[int(page)] {
+						delete(mf.unsynced, int(page))
+						wrote = true
+					}
+				}
+				if wrote && !slices.Contains(p.msynced, mf.id) {
+					p.msynced = append(p.msynced, mf.id)
+				}
+			}
+			at = r.end
+		}
 	}
 	return 0
+}
+
+// synced is fsync of a file: what was written through its mappings is written out, of which a
+// watch of the file is told nothing, then or when msync is asked after: as measured.
+func (m *Machine) synced(host int) {
+	if mf := m.mappedOf(host); mf != nil {
+		m.settleMapped()
+		clear(mf.unsynced)
+	}
 }
 
 // restoreTimes sets a file's times of access and change back to what a stat of it said.

@@ -85,6 +85,7 @@ jobs	tests/kernel/tty	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
 kqvnode	tests/kernel/io	macos,ios
+kqmsync	tests/kernel/io	macos,ios
 fsfilter	tests/kernel/io	macos,ios
 fileport	tests/kernel/io	macos,ios
 nofile	tests/kernel/io	macos,ios

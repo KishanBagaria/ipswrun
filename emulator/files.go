@@ -1392,6 +1392,7 @@ func sysFsync(p *Process, a []uint64) int64 {
 	case f.device(): // as measured
 		return 0
 	case f.kind == hostFD || f.kind == stdioFD:
+		p.m.synced(f.host)
 		if err := syscall.Fsync(f.host); err != nil {
 			return hostErrno(err)
 		}

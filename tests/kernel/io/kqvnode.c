@@ -321,7 +321,7 @@ static void changes(void) {
 	told("mapped to be written for the process alone, and written");
 	munmap(m, 10);
 	// Mapped to be shared and written, it is told that too, and when what was written through
-	// the mapping is written out (msync) that it was written: which the emulator stops at.
+	// the mapping is written out (msync) that it was written: see kqmsync.c.
 	end();
 
 	begin();

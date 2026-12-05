@@ -1,0 +1,7 @@
+{
+  "build": "19A346",
+  "cache_uuid": "6F028D68-85D6-300F-929A-AA58CA8327AA",
+  "exit_code": 0,
+  "output": "at first: nothing\nwritten out with nothing written: nothing\nwritten out after a page was read: nothing\na page written and not written out: nothing\nanother page written out: nothing\nthe page written out: write\nthe page written out again: nothing\na page written and written out without waiting: write\nand then waiting: nothing\na page written and let go (MS_INVALIDATE): write\nand then written out: nothing\na page written and forgotten (MS_KILLPAGES): nothing\nand then written out: write\na page written and set aside (MS_DEACTIVATE): nothing\nand then written out: write\na page written and written out with no flags: write\nthe file read: g\na page written and the file read: nothing\nand then written out: write\na page written and the file synced (fsync): nothing\nand then written out: nothing\ntwo pages written and written out: write\na page written and written out twice: write\na page written and written out by another mapping, to read only: write attrib\nand then by its own: nothing\na page written and written out by a copy of the process: write\na page written by a copy of the process that ended: nothing\nand then written out: write\na page of a mapping of its own (MAP_PRIVATE) written and written out: attrib\na page written and the mapping taken away: nothing\nand every mapping: nothing\nand the file closed: nothing\nand removed: delete link\n",
+  "version": "15.0"
+}
