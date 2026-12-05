@@ -20,6 +20,7 @@
 #include <sys/attr.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <sys/acl.h>
 #include <unistd.h>
 
 extern int fsctl(const char *, unsigned long, void *, unsigned int);
@@ -558,6 +559,28 @@ int main(void) {
 		fstat(cached, &now);
 		printf("%s: %s, and it is %o of %d and %d\n", sets[i].what, said(r), now.st_mode, now.st_uid, now.st_gid);
 		after("so set");
+	}
+	// A list of who may do what given a file (which syslogd gives its logs), by its
+	// descriptor and by its path, another in its place, and none.
+	{
+		acl_t one = acl_from_text("!#acl 1\nuser:AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE:nobody:65534:allow:read\n");
+		acl_t two = acl_from_text("!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000050:admin:80:allow:read,write\n");
+		acl_t none = acl_init(1);
+		struct stat now;
+		r = one && two && none ? acl_set_fd_np(cached, one, ACL_TYPE_EXTENDED) : -1;
+		fstat(cached, &now);
+		printf("a list of who may do what given it by its descriptor: %s, and it is %o of %d and %d\n", said(r), now.st_mode, now.st_uid, now.st_gid);
+		after("so given");
+		r = acl_set_file(P("cache/file"), ACL_TYPE_EXTENDED, two);
+		printf("another by its path: %s\n", said(r));
+		after("so given");
+		r = acl_set_fd_np(cached, two, ACL_TYPE_EXTENDED);
+		printf("the same again: %s\n", said(r));
+		after("so given");
+		r = acl_set_fd_np(cached, none, ACL_TYPE_EXTENDED);
+		printf("an empty one: %s\n", said(r));
+		after("so given");
+		acl_free(one), acl_free(two), acl_free(none);
 	}
 	// A file's flags set only if they are what the caller thinks (FSIOC_CAS_BSDFLAGS, which a
 	// copy asks), by descriptor and by path.

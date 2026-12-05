@@ -528,21 +528,12 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 		return p.touching(p.cstr(a[0]), a[2]&1 == 0, fseXattrRemoved)
 	},
 	"fchmod": func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
-	// A mode and an owner set together (which the library's copy of a file's security asks):
-	// told once, as an owner set is, whatever of them is other and though none is, as measured.
-	// With a list of who may do what it was not measured, and stops.
-	"chmod_extended": func(p *Process, a []uint64) func(int64) {
-		if a[4] != 0 {
-			return p.unmeasuredChange("chmod_extended with a list of who may do what", a)
-		}
-		return p.touching(p.cstr(a[0]), true, fseChown)
-	},
-	"fchmod_extended": func(p *Process, a []uint64) func(int64) {
-		if a[4] != 0 {
-			return p.unmeasuredChange("fchmod_extended with a list of who may do what", a)
-		}
-		return p.touchingFD(a[0], fseChown)
-	},
+	// A mode and an owner set together, or a list of who may do what (which the library's copy
+	// of a file's security and its acl_set_fd ask): told once, as an owner set is, whatever of
+	// them is other and though none is, as measured.
+	"chmod_extended":  func(p *Process, a []uint64) func(int64) { return p.touching(p.cstr(a[0]), true, fseChown) },
+	"fchmod_extended": func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
+
 	"fchown":       func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
 	"futimes":      func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
 	"fchflags":     func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
