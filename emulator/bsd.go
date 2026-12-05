@@ -3263,8 +3263,12 @@ func sysPersona(p *Process, a []uint64) int64 {
 		case p.uid != 0:
 			return -ePERM
 		}
-		p.unimplemented("persona request 5 by root of a persona by its number, which was not measured", a)
-		return -eNOSYS
+		// Root is told of one that nobody made that there is none, whatever else is asked
+		// with it (no room for the answer, a version there is not, flags): as measured in a
+		// virtual Mac of eight numbers, and by the source. The one a Mac has while a user is
+		// logged in (1000, which usermanagerd makes for the user) is not made here, as to
+		// make one stops.
+		return -eSRCH
 	}
 	if a[0] != 6 {
 		p.unimplemented(fmt.Sprintf("persona request %d", a[0]), a)

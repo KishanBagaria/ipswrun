@@ -1014,7 +1014,9 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 	case f.sock.datagram != nil && a[2] == optionSendSize:
 		value = datagramMost
 	case f.sock.datagram != nil && a[2] == optionReceiveSize:
-		value = datagramRoom
+		if value = datagramRoom; f.sock.takes != 0 {
+			value = uint32(f.sock.takes)
+		}
 	case f.sock.datagram != nil:
 		p.unimplemented("getsockopt of a datagram socket other than its kind and its sizes", a)
 		return -eNOSYS
@@ -1135,6 +1137,20 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		default:
 			f.sock.takes = int(size)
 		}
+		return 0
+	case a[1] == levelSocket && a[2] == optionReceiveSize && f.sock.datagram != nil:
+		// How much a datagram socket of the local domain holds, as measured on macOS 27.2.1
+		// (tests/kernel/sockets/dgbuf.c): of at least four bytes, the first four of which are
+		// read, at least 1 (EINVAL), and no more than the machine's most, 8 MB, which more is
+		// made. As many messages then fit as that has room for (see datagramSend).
+		size := int32(0)
+		if a[4] >= 4 {
+			size = int32(p.u32(a[3]))
+		}
+		if size < 1 {
+			return -eINVAL
+		}
+		f.sock.takes = int(min(size, 8<<20))
 		return 0
 	case a[1] == levelSocket && a[2] == optionReuse:
 		// SO_REUSEADDR on AF_UNIX stream/datagram sockets (rpcbind, cupsd): XNU's

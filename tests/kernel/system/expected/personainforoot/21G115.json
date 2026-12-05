@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "id 0 version 2: -1 errno 3, id then 0, count 1\nid 0xffffffff version 2: -1 errno 3, id then 0xffffffff, count 1\nid 0x1 version 2: -1 errno 3, id then 0x1, count 1\nid 0x2 version 2: -1 errno 3, id then 0x2, count 1\nid 0x1f3 version 2: -1 errno 3, id then 0x1f3, count 1\nid 0x1f5 version 2: -1 errno 3, id then 0x1f5, count 1\nid 0x7fffffff version 2: -1 errno 3, id then 0x7fffffff, count 1\nid 0xfffffffe version 2: -1 errno 3, id then 0xfffffffe, count 1\nno info: -1 errno 3\ncount 0: -1 errno 3\nno count: -1 errno 3\nno id: -1 errno 14\nflags 7: -1 errno 3\n",
+  "version": "12.6"
+}

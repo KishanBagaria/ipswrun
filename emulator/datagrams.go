@@ -202,10 +202,23 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 			most += clusterSize
 		}
 	}
+	// What it holds is what it was told to (SO_RCVBUF), and the memory eight times that, as
+	// measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the
+	// memory was not measured.
+	room := datagramRoom
+	if to.takes != 0 {
+		room = to.takes
+	}
+	memory := 8 * room
 	switch {
-	case datagramRoom-q.bytes < need, datagramMemory-least < need:
+	case room-q.bytes < need:
 		return -eNOBUFS
-	case datagramMemory-most < need:
+	case room > 1<<20 && memory-most < need:
+		p.unimplemented("a datagram socket told to hold more than 1 MB with this many messages waiting, where the memory they may take was not measured", []uint64{uint64(room), uint64(len(q.messages))})
+		return -eNOSYS
+	case memory-least < need:
+		return -eNOBUFS
+	case memory-most < need:
 		p.unimplemented("a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases", []uint64{uint64(len(q.messages)), uint64(len(data))})
 		return -eNOSYS
 	}
