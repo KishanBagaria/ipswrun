@@ -228,3 +228,4 @@ oldpktinfo	tests/kernel/sockets	macos,ios
 tokennotthere	tests/kernel/system	macos
 inspectport	tests/kernel/mach	macos,ios
 sandboxops	tests/kernel/system	macos
+kqlater	tests/kernel/io	macos,ios

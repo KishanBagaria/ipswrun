@@ -37,6 +37,8 @@ type knote struct {
 	event      kevent // as it was asked for, which is how it is returned
 	flags      uint32 // of a user's event, or what to watch a process for
 	disabled   bool
+	deferred   bool          // taken away while disabled, to go when it is enabled (see takenAwayLater), and
+	last       bool          // enabled since, so its last event is due
 	active     bool          // a user's event that was made to happen
 	deadline   time.Time     // of a timer: when it is next due,
 	period     time.Duration // how far apart, and
@@ -204,7 +206,18 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		if at < 0 {
 			return -eNOENT
 		}
+		if n := q.notes[at]; takenAwayLater(n.event, c, n.disabled) {
+			n.deferred = true
+			return -eINPROGRESS
+		}
 		q.notes = slices.Delete(q.notes, at, at+1)
+		return 0
+	case at >= 0 && q.notes[at].deferred:
+		// Kept only until it is enabled, which gives its last event; nothing else is told it.
+		if c.flags&evEnable != 0 {
+			q.notes[at].last = true
+			q.changes++
+		}
 		return 0
 	case at < 0 && c.flags&evAdd == 0:
 		return -eNOENT
@@ -440,6 +453,11 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 		if len(events) == room {
 			break
 		}
+		if n.last {
+			q.notes = slices.DeleteFunc(q.notes, func(other *knote) bool { return other == n })
+			events = append(events, lastEvent(n.event))
+			continue
+		}
 		if n.disabled || n.never {
 			continue
 		}
@@ -604,7 +622,10 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			event.fflags = n.procEvents
 			n.procEvents = 0
 		}
-		if gone || event.flags&evOneshot != 0 {
+		switch {
+		case !gone && event.flags&evOneshot != 0 && n.event.flags&dispatched == dispatched:
+			n.disabled, n.deferred = true, true // kept until its event is answered (see takenAwayLater)
+		case gone || event.flags&evOneshot != 0:
 			q.notes = slices.DeleteFunc(q.notes, func(other *knote) bool { return other == n })
 		}
 		if gone {

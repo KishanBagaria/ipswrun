@@ -49,6 +49,7 @@ const (
 	evClear    = 0x20
 	evReceipt  = 0x40  // answer the change at once, as an event with EV_ERROR set
 	evDispatch = 0x80  // disabled once it has happened, until enabled again
+	evSpecific = 0x100 // the note is the one with this udata (EV_UDATA_SPECIFIC); with evDispatch, libdispatch's kind of note
 	evVanished = 0x200 // asked for: to be told if what is watched goes away. In an event: it did
 	evError    = 0x4000
 	evEOF      = 0x8000 // in an event: the other end has gone
@@ -149,6 +150,29 @@ type signalWatch struct {
 	event    kevent
 	count    int64
 	disabled bool
+	deferred bool // it was taken away while disabled, and goes when it is enabled (see takenAwayLater)
+}
+
+// dispatched is the flags of libdispatch's kind of note: disabled as its event is given out, and
+// known by its udata.
+const dispatched = evDispatch | evSpecific
+
+// takenAwayLater reports whether a note that is disabled is not taken away by this change but
+// kept until it is enabled, as a Mac's kernel keeps one of libdispatch's kind whose event may be
+// in a thread's hands (xnu's kevent_register, KN_DEFERDELETE; measured on macOS 27.2.1 of a
+// signal's note on a kqueue of a program's own, tests/kernel/io/kqlater.c): the change is
+// answered EINPROGRESS, as often as it is made; nothing more happens to the note; and enabling
+// it gives one last event, that it is taken away (lastEvent), with which it goes. Taken away
+// and enabled at once, it goes at once. One that was to happen once is kept the same way from
+// the moment its event is given out, taken away or not.
+func takenAwayLater(note, change kevent, disabled bool) bool {
+	return disabled && note.flags&dispatched == dispatched && change.flags&evEnable == 0
+}
+
+// lastEvent is the event a note kept by takenAwayLater gives as it goes.
+func lastEvent(note kevent) kevent {
+	note.flags, note.fflags, note.data = evDelete|evOneshot|dispatched, 0, 0
+	return note
 }
 
 func (p *Process) kqueue(id uint64) *kqueue {
@@ -460,12 +484,26 @@ func (p *Process) changeSignal(q *kqueue, c kevent) {
 			return false
 		})
 	}
+	waiting := slices.ContainsFunc(q.ready, func(e kevent) bool {
+		return e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata
+	})
 	switch {
+	case s != nil && c.flags&evDelete != 0 && !waiting && takenAwayLater(s.event, c, s.disabled):
+		// Its event is in a thread's hands, or it was disabled: it stays until enabled.
+		s.deferred = true
+		refused := c
+		refused.flags, refused.data = c.flags|evError, eINPROGRESS
+		q.errors = append(q.errors, refused)
 	case c.flags&evDelete != 0:
 		delete(q.signals, key)
 		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
 			return e.filter == filterSignal && e.ident == c.ident && e.udata == c.udata
 		})
+	case s != nil && s.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(s.event))
+			delete(q.signals, key)
+		}
 	case c.flags&evAdd != 0:
 		if s == nil {
 			s = &signalWatch{disabled: c.flags&evDisable != 0}
@@ -505,7 +543,7 @@ func (q *kqueue) deliverSignal(key watchKey, s *signalWatch) {
 			return
 		}
 	}
-	if s.disabled {
+	if s.disabled || s.deferred {
 		return
 	}
 	event := s.event
@@ -514,6 +552,8 @@ func (q *kqueue) deliverSignal(key watchKey, s *signalWatch) {
 	s.count = 0
 	q.ready = append(q.ready, event)
 	switch {
+	case s.event.flags&evOneshot != 0 && s.event.flags&dispatched == dispatched:
+		s.disabled, s.deferred = true, true // kept until its event is answered (see takenAwayLater)
 	case s.event.flags&evOneshot != 0:
 		delete(q.signals, key)
 	case s.event.flags&evDispatch != 0:
