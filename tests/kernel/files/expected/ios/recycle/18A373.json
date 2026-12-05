@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "a file open to write, argument 0: -1 (errno 1)\na file open to write, argument 1: -1 (errno 1)\na file open to write, argument -1: -1 (errno 1)\na file open to read, argument 0: -1 (errno 1)\na directory, argument 0: -1 (errno 1)\na file of the system's, argument 0: -1 (errno 1)\na pipe, argument 0: -1 (errno 1)\na socket, argument 0: -1 (errno 1)\nthe null device, argument 0: -1 (errno 1)\nno descriptor, argument 0: -1 (errno 9)\nthe file then reads 3\n",
+  "version": "14.0"
+}

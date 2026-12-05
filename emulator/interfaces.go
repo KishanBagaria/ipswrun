@@ -216,6 +216,9 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		}
 		return flags
 	}
+	if request == setDefault6 || request == getDefault6 {
+		return p.defaultInterface(six, request == setDefault6, at), true
+	}
 	_, marking := marks[request]
 	switch {
 	case marking:
@@ -482,4 +485,50 @@ func (p *Process) addAddressIoctl(six bool, at uint64) (int64, bool) {
 	}
 	p.loopbackAddressAgain(masked)
 	return 0, true
+}
+
+// setDefault6 and getDefault6 are SIOCSDEFIFACE_IN6 and SIOCGDEFIFACE_IN6, of a struct in6_ndifreq:
+// an interface's name and, in 8 bytes, the number of the interface that is the default.
+const setDefault6, getDefault6 = 0xc0186955, 0xc0186956
+
+// defaultInterface answers for the interface that addresses of the newer domain with no route
+// are taken to be on (SIOCSDEFIFACE_IN6, SIOCGDEFIFACE_IN6), as measured on macOS 27.2.1 and, as
+// root, in a virtual Mac: no interface of the name given is ENXIO, of a socket of either domain;
+// a socket of the older domain is then told EOPNOTSUPP; the name is otherwise not looked at; a
+// running Mac's is the loopback, which is what is read until it is set; a user may not set it
+// (EPERM); and root sets the first 32 bits of the number, EINVAL for none and for one above every
+// interface's. The number is only kept: no route is made of it.
+func (p *Process) defaultInterface(six, set bool, at uint64) int64 {
+	name := p.read(at, 16)
+	o := p.m.outside()
+	if !(o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00") && string(name[:4]) != "lo0\x00" {
+		return -eNXIO
+	}
+	if !six {
+		return -eOPNOTSUPP
+	}
+	if !set {
+		is := uint64(1)
+		if p.m.default6 != 0 {
+			is = uint64(p.m.default6)
+		}
+		p.write(at+16, le64(is))
+		return 0
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	to, most := p.u32(at+16), uint32(1)
+	if o != nil && o.index > most {
+		most = o.index
+	}
+	switch {
+	case to == 0 || to > most:
+		return -eINVAL
+	case to != 1 && (o == nil || to != o.index):
+		p.unimplemented("the default interface of the newer domain set to a number between two interfaces'", []uint64{uint64(to)})
+		return -eINVAL
+	}
+	p.m.default6 = to
+	return 0
 }

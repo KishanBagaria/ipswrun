@@ -30,6 +30,7 @@ type Machine struct {
 	jobHandles  map[*Process]xpcUUIDValue  // the handles of launchd's jobs that were asked for (see jobHandle)
 	jobMonitors map[*Process][]*port       // the ports that are told when a job ends (see jobEnded)
 	marks       map[string]map[uint32]bool // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
+	default6    uint32                     // the interface that is the default of the newer domain, once root has set it
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
 	// XNU's boot default.

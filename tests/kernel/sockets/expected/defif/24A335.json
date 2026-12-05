@@ -1,0 +1,7 @@
+{
+  "build": "24A335",
+  "cache_uuid": "D997B0E9-E31B-35FE-B129-3171B279B087",
+  "exit_code": 0,
+  "output": "as a user\nread by an IPv6 socket of 'lo0': lo0\nread by an IPv6 socket of '': errno 6\nread by an IPv6 socket of 'nope0': errno 6\nread by an IPv4 socket of 'lo0': errno 102\nread by an IPv4 socket of 'nope0': errno 6\nset by an IPv4 socket of 'nope0' to lo0: -1 (errno 6)\nset by an IPv6 socket of 'nope0' to lo0: -1 (errno 6)\nset by an IPv6 socket of '' to lo0: -1 (errno 6)\nset by an IPv4 socket of 'lo0' to lo0: -1 (errno 102)\nset by an IPv6 socket of 'lo0' to an interface there is none of: -1 (errno 1)\nset by an IPv6 socket of 'lo0' to lo0 with a bit above the first 32: -1 (errno 1)\nread by an IPv6 socket of 'lo0': lo0\nset by an IPv6 socket of 'lo0' to lo0: -1 (errno 1)\nread by an IPv6 socket of 'lo0': lo0\nset by an IPv6 socket of 'lo0' to none: -1 (errno 1)\nread by an IPv6 socket of 'lo0': lo0\nset by an IPv6 socket of 'lo0' to what it was: -1 (errno 1)\nread by an IPv6 socket of 'lo0': lo0\n",
+  "version": "15.0"
+}

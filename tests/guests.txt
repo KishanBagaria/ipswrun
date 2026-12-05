@@ -69,6 +69,7 @@ deafthread	tests/kernel/signals	macos,ios
 faults	tests/kernel/signals	macos,ios
 fifo	tests/kernel/io	macos,ios
 fileflags	tests/kernel/files	macos,ios
+recycle	tests/kernel/files	macos,ios
 files	tests/kernel/files	macos,ios
 fork	tests/kernel/proc	macos,ios
 waitid	tests/kernel/proc	macos,ios
@@ -231,6 +232,8 @@ sandboxops	tests/kernel/system	macos
 kqlater	tests/kernel/io	macos,ios
 ifmark	tests/kernel/sockets	macos
 ifmarkroot	tests/kernel/sockets	macos	--root
+defif	tests/kernel/sockets	macos
+defifroot	tests/kernel/sockets	macos	--root
 bootuuid	tests/kernel/system	macos
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios

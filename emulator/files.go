@@ -3643,6 +3643,12 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.singleWriter(f, uint64(int64(int32(arg))), a)
 	case 95, 96, 98, 101:
 		return p.fcntlMeasured(f, cmd, arg, a)
+	case 84: // F_RECYCLE: not permitted, whatever is open and whatever is asked, as measured as a user and as root
+		if p.hasEntitlementAny("com.apple.private.vfs.dataless-manipulation", "com.apple.private.vfs.dataless-resolver") {
+			// by the source it is done for a program that may handle dataless files and ages its files rapidly
+			p.unimplemented("fcntl request 84 by a program that may handle dataless files", a)
+		}
+		return -ePERM
 	default:
 		p.unimplemented(fmt.Sprintf("fcntl request %d", cmd), a)
 		return -eINVAL

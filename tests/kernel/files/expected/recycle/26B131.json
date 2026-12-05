@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "a file open to write, argument 0: -1 (errno 1)\na file open to write, argument 1: -1 (errno 1)\na file open to write, argument -1: -1 (errno 1)\na file open to read, argument 0: -1 (errno 1)\na directory, argument 0: -1 (errno 1)\na file of the system's, argument 0: -1 (errno 1)\na pipe, argument 0: -1 (errno 1)\na socket, argument 0: -1 (errno 1)\nthe null device, argument 0: -1 (errno 1)\nno descriptor, argument 0: -1 (errno 9)\nthe file then reads 3\n",
+  "version": "27.2.1"
+}
