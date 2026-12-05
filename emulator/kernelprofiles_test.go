@@ -271,7 +271,7 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				}
 				p.uid = 0
 				// It then makes a vault of the directory: what it makes there carries both flags,
-				// and a program that does not keep the class stops when it asks about the vault.
+				// and a user stops when it asks about the vault.
 				if x0, carry, _ := p.trap(number(t, "fchflags"), fd, flagRestricted|flagVault); carry || x0 != 0 {
 					t.Fatalf("fchflags vault = carry:%v x0:%d, want 0", carry, x0)
 				}
@@ -286,14 +286,20 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				if _, made, errno := p.changeableMeta(guestDir+"/vaulted", false); errno != 0 || p.m.flags[made] != flagRestricted|flagVault {
 					t.Fatalf("flags of what was made in a vault = %#x (errno %d), want %#x", p.m.flags[made], errno, flagRestricted|flagVault)
 				}
+				// Root without the class asks about it too, as measured with SIP off; a user stops.
 				kept := p.entitlements
 				p.entitlements = ""
+				if x0, carry, _ := p.trap(number(t, "lstat64"), insideAddr, statAddr); carry {
+					t.Fatalf("lstat in a vault by root without its class: errno %d", x0)
+				}
+				p.entitlements = kept
+				p.uid = p.m.user.uid
 				p.survey = true
 				p.missing = nil
 				if x0, carry, _ := p.trap(number(t, "lstat64"), insideAddr, statAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-					t.Fatalf("lstat in a vault by a program without its class = carry:%v x0:%d missing=%d, want a stop", carry, x0, len(p.missing))
+					t.Fatalf("lstat in a vault by a user = carry:%v x0:%d missing=%d, want a stop", carry, x0, len(p.missing))
 				}
-				p.entitlements = kept
+				p.uid = 0
 				// The other call number stops as unimplemented (not mis-dispatched).
 				p.survey = true
 				p.missing = nil

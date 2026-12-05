@@ -108,14 +108,16 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 	// Compressed, of a file with nothing to say how it is, is taken and not kept, as measured
 	// of a file and a directory: it is how tar unpacks every file.
 	flags &^= compressed
-	if p.m.flags[id]&(flagVault|flagRestricted) != 0 && !(p.uid == 0 && p.keepsClassOf(id)) {
-		p.unimplemented(fmt.Sprintf("chflags to %#x of a file that is restricted or in a data vault, by a program that does not keep its class of storage, which was not measured", flags), a)
+	if p.m.flags[id]&(flagVault|flagRestricted) != 0 && p.uid != 0 {
+		p.unimplemented(fmt.Sprintf("chflags to %#x of a file that is restricted or in a data vault, by a user, which was not measured", flags), a)
 		return -eNOSYS
 	}
 	if p.uid != 0 && flags&flagVault != 0 {
 		return -ePERM // a user may not make a vault of its own file or directory, as measured
 	}
-	if p.uid == 0 && flags&^user&^flagRestricted == 0 && flags&acted&^flagVault == 0 && flags&(flagVault|flagRestricted) != 0 && p.keepsClassOf(id) {
+	// Root sets and clears both, of a file of any class of storage or of none, as measured in a
+	// virtual machine with SIP off (macOS 27.2) and not with it on.
+	if p.uid == 0 && flags&^user&^flagRestricted == 0 && flags&acted&^flagVault == 0 && flags&(flagVault|flagRestricted) != 0 {
 		p.m.flags[id] = flags
 		return 0
 	}
@@ -139,8 +141,9 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 // program has the entitlement for, and it is said back. What it then keeps others from, as
 // measured natively of a user in such a directory that everyone may write by its mode: a file,
 // a directory or a link made in it, and being told that it may be written, are EPERM
-// (restricted). What was not measured stops: a name there taken out or moved by a program that
-// does not keep the class, and anything of the kind asked by root without it.
+// (restricted). Root is kept from none of it, with the class or without, as measured in a virtual
+// machine with SIP off and not with it on. What was not measured stops: a name there taken out
+// or moved by a user.
 const flagRestricted = 0x80000
 
 // flagVault is the flag that a file is in a data vault (UF_DATAVAULT): only a program that
@@ -151,9 +154,10 @@ const flagRestricted = 0x80000
 // it on a file or a directory of its own (EPERM), as measured natively. What is made in such a
 // directory or moved into it carries the flag, and the restricted one likewise, and keeps it
 // when moved out, as measured in a virtual machine (macOS 27.2). A Mac refuses a user who asks
-// about a vault or opens it (EPERM, as measured of that directory); what it tells root, and
-// each other call, was not measured, so anything asked of a vault's file by a program that does
-// not keep its class stops (see describe).
+// about a vault or opens it (EPERM, as measured of that directory), and each other call of a
+// user's was not measured, so anything a user asks of a vault's file stops (see describe). Root
+// reads and writes a vault, sets the flag on any directory and clears it, as measured in a
+// virtual machine with SIP off and not with it on.
 const flagVault = 0x80
 
 // keepsStorageOf is whether the program keeps the class of storage a file is of: its own, or
@@ -189,12 +193,12 @@ func (p *Process) keepsClassOf(id hostFile) bool {
 func (p *Process) restricted(dir string, taking bool) int64 {
 	_, id, errno := p.changeableMeta(dir, true)
 	switch {
-	case errno != 0 || p.m.flags[id]&flagRestricted == 0, p.uid == 0 && p.keepsStorageOf(p.absolute(dir), id):
+	case errno != 0 || p.m.flags[id]&flagRestricted == 0, p.uid == 0: // root, whatever it keeps, as measured with SIP off
 		return 0
-	case p.uid != 0 && !taking:
+	case !taking:
 		return -ePERM
 	}
-	p.unimplemented("a change in a directory that is restricted, by a program that does not keep its class of storage, which was not measured", nil)
+	p.unimplemented("a name taken out of a directory that is restricted, by a user, which was not measured", nil)
 	return -eNOSYS
 }
 
