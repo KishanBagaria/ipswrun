@@ -1,7 +1,9 @@
 package emulator
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -246,19 +248,51 @@ func migVMProtect(p *Process, body []byte) migReply {
 
 // machPortType is mach_port_type(task, name, &type): what rights a name is, as a Mac's kernel
 // says them (tests/kernel/mach/taskport.c). The bootstrap port is a right to send; a name that is
-// nothing is no name; and a semaphore's, which is no port here, stops the run.
+// nothing is no name; and a semaphore's is a right to send too (tests/kernel/mach/portnames.c).
 func machPortType(p *Process, a []uint64) int64 {
 	name := uint32(a[1])
 	is := uint32(portSend)
-	switch r := p.held(name, "mach_port_type"); {
+	switch r := p.names[name]; {
 	case r != nil:
 		is = r.kind()
-	case name == bootstrapPort:
+	case name == bootstrapPort, p.isSemaphore(name): // a semaphore's name is a right to send, as measured
 	default:
 		return kernInvalidName
 	}
 	p.write(a[2], le32(is))
 	return 0
+}
+
+// migPortNames is mach_port_names(task, &names, &how many, &kinds, &how many): every name the
+// task has for a right, in the order of their places in its table, and what kind each is, in
+// memory the caller is given (tests/kernel/mach/portnames.c, the same natively). Which names a
+// process has here is not what the same program has on a Mac, whose libraries and kernel give
+// it others besides.
+func migPortNames(p *Process, body []byte) migReply {
+	held := map[uint32]uint32{}
+	for name, r := range p.names {
+		held[name] = r.kind()
+	}
+	for name := range p.semaphores {
+		if p.isSemaphore(name) {
+			held[name] = portSend
+		}
+	}
+	if _, has := held[bootstrapPort]; !has {
+		held[bootstrapPort] = portSend
+	}
+	all := slices.Sorted(maps.Keys(held))
+	slices.SortStableFunc(all, func(a, b uint32) int { return cmp.Compare(a>>8, b>>8) })
+	var names, kinds []byte
+	for _, name := range all {
+		names, kinds = append(names, le32(name)...), append(kinds, le32(held[name])...)
+	}
+	n := uint32(len(all))
+	reply := migReply{complex: true, memory: []outOfLine{{at: 24 + 4, data: names}, {at: 24 + 4 + 16, data: kinds}}}
+	reply.body = append(le32(2), memoryDescriptor(len(names))...)
+	reply.body = append(reply.body, memoryDescriptor(len(kinds))...)
+	reply.body = append(append(append(reply.body, ndr...), le32(n)...), le32(n)...)
+	return reply
 }
 
 // The kinds of right a name is, as mach_port_type says them.
@@ -595,6 +629,7 @@ func init() {
 		4009: migProcessorSetInfo,
 		3457: migTaskCreateIdentityToken,
 		3458: func(*Process, []byte) migReply { return migCode(kernInvalidArg) }, // task_identity_token_get_task_port, asked of a task and not of a token: as measured
+		3200: migPortNames,
 		3205: migPortDestroy,
 		3207: migPortGetRefs,
 		3218: migPortSetAttributes,

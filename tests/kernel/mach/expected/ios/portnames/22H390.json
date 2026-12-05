@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "the names of its own task: 0, as many kinds as names: 1, some: 1\nin the order of their places: 1; each of the kind mach_port_type says: 1\nits task: among them, as 0x10000\nthe bootstrap port: among them, as 0x10000\na port it receives on: among them, as 0x20000\none it may send to too: among them, as 0x30000\na set of ports: among them, as 0x80000\na dead name: among them, as 0x100000\na right to send once: among them, as 0x40000\na semaphore: among them, as 0x10000\nno name: not among them\nwith a port given up: 0, one fewer: 1\nthe port given up: not among them\nof no task: 0x10000003\nof a port that is no task: 0x10000003\n",
+  "version": "18.7.12"
+}
