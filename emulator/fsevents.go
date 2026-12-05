@@ -512,7 +512,22 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	"removexattr": func(p *Process, a []uint64) func(int64) {
 		return p.touching(p.cstr(a[0]), a[2]&1 == 0, fseXattrRemoved)
 	},
-	"fchmod":       func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
+	"fchmod": func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
+	// A mode and an owner set together (which the library's copy of a file's security asks):
+	// told once, as an owner set is, whatever of them is other and though none is, as measured.
+	// With a list of who may do what it was not measured, and stops.
+	"chmod_extended": func(p *Process, a []uint64) func(int64) {
+		if a[4] != 0 {
+			return p.unmeasuredChange("chmod_extended with a list of who may do what", a)
+		}
+		return p.touching(p.cstr(a[0]), true, fseChown)
+	},
+	"fchmod_extended": func(p *Process, a []uint64) func(int64) {
+		if a[4] != 0 {
+			return p.unmeasuredChange("fchmod_extended with a list of who may do what", a)
+		}
+		return p.touchingFD(a[0], fseChown)
+	},
 	"fchown":       func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseChown) },
 	"futimes":      func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
 	"fchflags":     func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseStatChanged) },
@@ -560,7 +575,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
 var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
-	"open_extended", "mkdir_extended", "mkfifo_extended", "chmod_extended", "fchmod_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl"}
+	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl"}
 
 // settingAttributes is setattrlist(path, list, values, size, options) and fsetattrlist of a
 // descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
@@ -625,11 +640,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		return nil
 	}
 	if slices.Contains(unmeasuredChanges, name) {
-		return func(r int64) {
-			if r >= 0 {
-				p.unimplemented(name+" while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built", a)
-			}
-		}
+		return p.unmeasuredChange(name, a)
 	}
 	return nil
 }
@@ -638,6 +649,19 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 // is closed, whether or not anything watches yet: that a file was written to, what it is
 // called now, what it was when it lost its name.
 var alwaysNoted = []string{"open", "openat", "openbyid_np", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
+
+// unmeasuredChange stops the run once a call that changes a file has been made while the
+// files' changes are watched, what a Mac tells of it not being known or built.
+func (p *Process) unmeasuredChange(name string, a []uint64) func(int64) {
+	if !p.m.filesWatched() {
+		return nil
+	}
+	return func(r int64) {
+		if r >= 0 {
+			p.unimplemented(name+" while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built", a)
+		}
+	}
+}
 
 func (p *Process) pathAt(dirfd, path uint64) string {
 	s, errno := p.at(dirfd, path)

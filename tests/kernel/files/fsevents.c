@@ -525,6 +525,25 @@ int main(void) {
 	after("so given none");
 	write(cached, "x", 1);
 	after("and written to");
+	// A file's mode and owner set together, with no list of who may do what (fchmod_extended
+	// and chmod_extended, which the library's copy of a file's security asks).
+	struct { const char *what; int by, uid, gid, mode; } sets[] = {
+		{"its mode and owner set together to what they are, by its descriptor", 1, 0, 0, 0100644},
+		{"to another mode", 1, 0, 0, 0100600},
+		{"to another mode and no owner said", 1, -101, -101, 0100640},
+		{"to another owner", 1, 501, 20, 0100640},
+		{"to another group alone", 1, -101, 0, 0100640},
+		{"by its path, to what they are", 0, 501, 0, 0100640},
+		{"by its path, to another mode and owner", 0, 0, 0, 0100644},
+		{"by its path, of a mode alone", 0, -101, -101, 0600},
+	};
+	for (unsigned i = 0; i < sizeof sets / sizeof *sets; i++) {
+		r = sets[i].by ? syscall(283, cached, sets[i].uid, sets[i].gid, sets[i].mode, 0) : syscall(282, P("cache/file"), sets[i].uid, sets[i].gid, sets[i].mode, 0);
+		struct stat now;
+		fstat(cached, &now);
+		printf("%s: %s, and it is %o of %d and %d\n", sets[i].what, said(r), now.st_mode, now.st_uid, now.st_gid);
+		after("so set");
+	}
 	close(cached), unlink(P("cache/file")), rmdir(P("cache"));
 	after("both removed");
 	// A queue that fills.
