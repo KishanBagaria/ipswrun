@@ -25,9 +25,10 @@ const (
 	classOfFiles     = 3         // PROTECTION_CLASS_C, which a file has that was given none
 	flagSingleWriter = 0x4000000 // as F_GETFL says it of a file told it has one writer
 
-	fsctlGraftInfo  = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
-	fsctlVolumeUUID = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
-	fsctlCASFlags   = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
+	fsctlMarkPurgeable = 0xc0084a44 // APFS_MARK_PURGEABLE (_IOWR('J', 68, uint64_t))
+	fsctlGraftInfo     = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
+	fsctlVolumeUUID    = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
+	fsctlCASFlags      = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
 
 	// systemVolumeUUID is what the system volume says its UUID is to fsctl, which on a Mac is
 	// not what getattrlist says of / (that is the mounted snapshot's), as measured.
@@ -378,7 +379,7 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		}
 		p.write(data+8, le32(actual))
 		return 0
-	case 0xc0084a44: // APFS_MARK_PURGEABLE (_IOWR('J', 68, uint64_t)), as measured on macOS 27.2.1
+	case fsctlMarkPurgeable: // as measured on macOS 27.2.1
 		if kind == ctlDevDir {
 			return -eNOTSUP
 		}

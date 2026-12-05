@@ -616,15 +616,13 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 	if !watched {
 		return nil
 	}
-	if name == "fcntl" && a[1] == 42 { // F_PREALLOCATE, which changes a file's status by the source
-		return func(r int64) {
-			if r >= 0 {
-				p.unimplemented("room set aside for a file (F_PREALLOCATE) while the files' changes are watched (/dev/fsevents)", a)
-			}
-		}
+	if name == "fcntl" && a[1] == 42 { // F_PREALLOCATE: the file's status is other, whatever room is asked, even none, as measured
+		return p.touchingFD(a[0], fseStatChanged)
 	}
-	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo) {
-		return nil // requests that ask of a volume and change no file
+	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo || a[1] == fsctlMarkPurgeable) {
+		// Two requests that ask of a volume and change no file, and a file or a directory
+		// marked as what may be purged, of which nothing is told, as measured.
+		return nil
 	}
 	if slices.Contains(unmeasuredChanges, name) {
 		return func(r int64) {

@@ -22,6 +22,8 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+extern int fsctl(const char *, unsigned long, void *, unsigned int);
+extern int ffsctl(int, unsigned long, void *, unsigned int);
 // The guarded calls, which no header a program may use declares.
 typedef uint64_t guardid_t;
 extern int guarded_open_np(const char *, const guardid_t *, unsigned, int, ...);
@@ -491,6 +493,40 @@ int main(void) {
 	close(second);
 	after("the first watcher");
 
+	// A directory and a file marked as what may be purged when room is short (APFS's own 68th
+	// request, which CFNetwork asks of the directory of its cache), by path and by descriptor.
+	uint64_t purge = 0x12005;
+	mkdir(P("cache"), 0700);
+	int cached = open(P("cache/file"), O_CREAT | O_WRONLY, 0644);
+	after("a directory and a file in it made");
+	r = fsctl(P("cache"), _IOWR('J', 68, uint64_t), &purge, 0);
+	printf("the directory marked as what may be purged: %s, and said back %#llx\n", said(r), purge);
+	after("so marked");
+	purge = 0x12005;
+	r = fsctl(P("cache/file"), _IOWR('J', 68, uint64_t), &purge, 0);
+	printf("the file marked: %s\n", said(r));
+	after("so marked");
+	purge = 0x12005;
+	r = ffsctl(cached, _IOWR('J', 68, uint64_t), &purge, 0);
+	printf("the file marked by its descriptor: %s\n", said(r));
+	after("so marked");
+	// Room set aside for a file before it is written (F_PREALLOCATE, which a copy asks).
+	fstore_t room = {F_ALLOCATEALL, F_PEOFPOSMODE, 0, 65536, 0};
+	r = fcntl(cached, F_PREALLOCATE, &room);
+	printf("room set aside for the file: %s, as much as asked %d\n", said(r), room.fst_bytesalloc >= 65536);
+	after("so given room");
+	room = (fstore_t){F_ALLOCATECONTIG | F_ALLOCATEALL, F_PEOFPOSMODE, 0, 65536, 0};
+	r = fcntl(cached, F_PREALLOCATE, &room);
+	printf("more, in one piece: %s\n", said(r));
+	after("so given room");
+	room = (fstore_t){0, F_PEOFPOSMODE, 0, 0, 0};
+	r = fcntl(cached, F_PREALLOCATE, &room);
+	printf("none: %s\n", said(r));
+	after("so given none");
+	write(cached, "x", 1);
+	after("and written to");
+	close(cached), unlink(P("cache/file")), rmdir(P("cache"));
+	after("both removed");
 	// A queue that fills.
 	int small = watch(all, 16, 4);
 	for (int i = 0; i < 6; i++) {
