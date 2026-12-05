@@ -97,7 +97,14 @@ var guarded = []string{"Documents", "Desktop", "Downloads", "Movies", "Music", "
 // profiles, from its first node on: each node a test (8 bytes: 0, the filter, the pattern's
 // place among the strings in eights, the node if it matches, the node if not), ending at nodes
 // that begin with 1 and name the class by a string ({1, 0, 0x8000, 12, the name's place}).
-// The patterns' own form is not read yet, so these stop. Making a folder a container (see containers.go) does
+// A pattern is a string of steps over the path in small letters, each but the last two kinds
+// followed by where to go on if it does not hold (0x0f nowhere; 0x80+n, n+1 bytes on; 0x08 and
+// two bytes of n-128): 0x40+n the n+1 letters that follow, 0x00 the path's end, 0x10 the
+// home, 0x11 and 0x12 a part of the path whose bounds were not measured, 0x0a that it holds,
+// 0x06 and 0x05 the path's start kept and gone back to (macOS 27.2.1; the steps 0x03, 0x04,
+// 0x07 and 0x2f were not read). The chain also asks what is no pattern of the path (the
+// filters 57, 90, 91 and 129, with numbers for what they ask), before it comes to the
+// containers and for some classes, and what those ask is not known: so these stop. Making a folder a container (see containers.go) does
 // not change it, as measured where the system's protection is off.
 func inContainers(path, home string) bool {
 	for _, folder := range []string{"Library/Containers", "Library/Group Containers"} {
