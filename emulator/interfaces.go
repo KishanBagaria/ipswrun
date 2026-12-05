@@ -133,7 +133,8 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 // is asked. Of lo0:
 //
 //   - its flags (SIOCGIFFLAGS), the most it sends (SIOCGIFMTU), its metric (SIOCGIFMETRIC, 0),
-//     whether it is constrained (SIOCGIFCONSTRAINED, no) and what it can do and does
+//     whether it is constrained (SIOCGIFCONSTRAINED, no, until root marks it) and what it can
+//     do and does
 //     (SIOCGIFCAP), of a socket of either domain;
 //   - its address and mask (SIOCGIFADDR, SIOCGIFNETMASK) of a socket of the older domain, the
 //     mask as the kernel keeps it, cut short; of the newer, EINVAL, as its broadcast address
@@ -186,7 +187,35 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		}
 		return 0, false // root not measured; fall through to unimplemented stop
 	}
+	// The marks root puts on an interface, as configd does to those it sets up: by which
+	// request, where the interface then says it (a request of its own, and a bit of its flags).
+	type mark struct {
+		get, flags uint32
+		bit        uint64
+	}
+	marks := map[uint32]mark{
+		0xc02069cd: {getConstrained, getXFlags, 0x200},   // SIOCSIFCONSTRAINED
+		0xc02069b5: {getZero4_b7, getEFlags, 0x40000000}, // SIOCSQOSMARKINGENABLED
+	}
+	marked := func(which string, request uint32) (set, is bool) { // root's mark that a request reads, if it reads one
+		for by, m := range marks {
+			if v, ok := p.m.marks[which][by]; ok && m.get == request {
+				return true, v
+			}
+		}
+		return false, false
+	}
+	bits := func(which string, request uint32, flags uint64) uint64 { // an interface's flags with root's marks
+		for by, m := range marks {
+			if v, ok := p.m.marks[which][by]; ok && m.flags == request {
+				flags = flags&^m.bit | uint64(truth(v))*m.bit
+			}
+		}
+		return flags
+	}
+	_, marking := marks[request]
 	switch request {
+	case 0xc02069cd, 0xc02069b5:
 	case getFlags, getMTU, getMetric, getConstrained, getCap, getAddress, getBroadcast, getMask,
 		getTunnel, getTunnel6, getMedia, getStatus, getClat, getNat, getAddressFlags6, getNeighbours6, getLifetime6,
 		getMediaOld, getOpNotSupp44, getNoSuchC3, getEFlags, getIfType, getLinkState, getXFlags, getFuncType, getVal64, getUse,
@@ -196,7 +225,35 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		return 0, false
 	}
 	name := p.read(at, 16)
-	if o := p.m.outside(); o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00" {
+	o := p.m.outside()
+	outside := o != nil && len(o.name) < 16 && string(name[:len(o.name)+1]) == o.name+"\x00"
+	if marking {
+		// Marking an interface (SIOCSIFCONSTRAINED, SIOCSQOSMARKINGENABLED), as measured on
+		// macOS 27.2.1 and, as root, in a virtual Mac, of the loopback and of an Ethernet: no
+		// interface of the name is ENXIO, to anyone; a user is refused (EPERM); and root's
+		// mark, any value that is not 0, is what the interface then says of itself and a bit of
+		// its flags, of a socket of either domain. The mark is the machine's own: the host's
+		// interface is not told.
+		which := "lo0"
+		switch {
+		case outside:
+			which = o.name
+		case string(name[:4]) != "lo0\x00":
+			return -eNXIO, true
+		}
+		if p.uid != 0 {
+			return -ePERM, true
+		}
+		if p.m.marks == nil {
+			p.m.marks = map[string]map[uint32]bool{}
+		}
+		if p.m.marks[which] == nil {
+			p.m.marks[which] = map[uint32]bool{}
+		}
+		p.m.marks[which][request] = p.u32(at+16) != 0
+		return 0, true
+	}
+	if outside {
 		// The host's way out: what the host's kernel says of it, for the requests that hold no
 		// pointer, and for its media with a list of the emulator's own.
 		size := uint64(request >> 16 & 0x1fff)
@@ -228,6 +285,14 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 			p.unimplemented("ioctl of the interface beyond the machine that the host is not asked", []uint64{uint64(request)})
 			return -eNOSYS, true
 		}
+		if errno == 0 { // root's marks here (see marks)
+			if set, is := marked(o.name, request); set {
+				le.PutUint32(asked[16:], uint32(truth(is)))
+			}
+			if request == getXFlags || request == getEFlags {
+				le.PutUint64(asked[16:], bits(o.name, request, le.Uint64(asked[16:])))
+			}
+		}
 		if errno == 0 {
 			p.write(at, asked)
 		}
@@ -242,8 +307,11 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, le16(0x8049))
 	case getMTU:
 		p.write(value, le32(16384))
-	case getMetric, getConstrained,
-		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4:
+	case getConstrained, getZero4_b7:
+		_, is := marked("lo0", request)
+		p.write(value, le32(uint32(truth(is))))
+	case getMetric,
+		getZero4_89, getZero4_9d, getZero4_a7, getZero4_b6, getZero4_ba, getZero4_c7, getZero4_ca, getZero4_e4:
 		p.write(value, le32(0))
 	case getZero4_v4Only:
 		if six {
@@ -258,7 +326,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	case getVal64:
 		p.write(value, le32(0x64))
 	case getEFlags:
-		p.write(value, le64(0x10000000))
+		p.write(value, le64(bits("lo0", request, 0x10000000)))
 	case getUse:
 		p.write(value, le32(1))
 	case getIfType:
@@ -267,7 +335,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, []byte{6})
 		p.write(value+2, le16(100))
 	case getXFlags:
-		p.write(value, le64(0x04000004))
+		p.write(value, le64(bits("lo0", request, 0x04000004)))
 	case getFuncType:
 		p.write(value, le64(1))
 	case getZero8_a4:

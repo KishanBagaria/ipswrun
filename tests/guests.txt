@@ -229,3 +229,5 @@ tokennotthere	tests/kernel/system	macos
 inspectport	tests/kernel/mach	macos,ios
 sandboxops	tests/kernel/system	macos
 kqlater	tests/kernel/io	macos,ios
+ifmark	tests/kernel/sockets	macos
+ifmarkroot	tests/kernel/sockets	macos	--root
