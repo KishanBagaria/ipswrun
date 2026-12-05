@@ -24,6 +24,7 @@ const fseventsDevice = "/dev/fsevents"
 const (
 	fseCreateFile, fseDelete, fseStatChanged, fseRename, fseContentModified = 0, 1, 2, 3, 4
 	fseCreateDir, fseChown, fseXattrModified, fseXattrRemoved               = 7, 8, 9, 10
+	fseModeLinked                                                           = 0x80000000 // in a file's mode: it has, or has had, more than one name (FSE_MODE_HLINK)
 	fseCloned, fseKinds, fseDropped                                         = 14, 16, 999
 
 	fseString, fseInt64, fseIno, fseUID, fseDev, fseMode, fseGID, fseFinfo, fseDone = 2, 5, 7, 8, 9, 0xa, 0xb, 0xc, 0xb33f
@@ -89,6 +90,11 @@ type fsEvents struct {
 		event *fsEvent
 	}
 	mapped bool // a file open to be written to was mapped shared before anything watched
+	// linked are the files that have had more than one name, by device and number: a Mac
+	// says so of every change to one from then on, though it has one name again. anyName is
+	// set while a change is told that was measured of a file with several names.
+	linked  map[[2]uint64]bool
+	anyName bool
 }
 
 func (m *Machine) filesWatched() bool { return len(m.fse.watchers) != 0 }
@@ -428,8 +434,13 @@ func spelled(t target) bool {
 }
 
 func (p *Process) partOf(path string, info fileInfo) fsePart {
-	if info.links > 1 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && p.m.filesWatched() {
+	several := info.links > 1 && info.mode&syscall.S_IFMT != syscall.S_IFDIR
+	if several && p.m.filesWatched() && !p.m.fse.anyName {
 		p.unimplemented("a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: "+path, nil)
+	}
+	mode := uint32(info.mode)
+	if several || p.m.fse.linked[[2]uint64{uint64(info.dev), uint64(info.ino)}] {
+		mode |= fseModeLinked
 	}
 	uid := p.m.user.uid
 	if info.owner != nil {
@@ -438,7 +449,7 @@ func (p *Process) partOf(path string, info fileInfo) fsePart {
 	if v := p.volumeAt(path); v.mount != "/" {
 		path = v.mount + path
 	}
-	return fsePart{path, &fseInfo{info.dev, info.ino, uint32(info.mode), uid}}
+	return fsePart{path, &fseInfo{info.dev, info.ino, mode, uid}}
 }
 
 // partFD is the file of a descriptor, by the name it was opened by or has been given since.
@@ -488,9 +499,13 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	"symlink":   func(p *Process, a []uint64) func(int64) { return p.making(p.cstr(a[1]), fseCreateFile) },
 	"symlinkat": func(p *Process, a []uint64) func(int64) { return p.making(p.pathAt(a[1], a[2]), fseCreateFile) },
 	"unlink":    func(p *Process, a []uint64) func(int64) { return p.removing(p.cstr(a[0])) },
-	"rmdir":     func(p *Process, a []uint64) func(int64) { return p.removing(p.cstr(a[0])) },
-	"unlinkat":  func(p *Process, a []uint64) func(int64) { return p.removing(p.pathAt(a[0], a[1])) },
-	"rename":    func(p *Process, a []uint64) func(int64) { return p.renaming(p.cstr(a[0]), p.cstr(a[1])) },
+	"link":      func(p *Process, a []uint64) func(int64) { return p.linking(p.cstr(a[0]), p.cstr(a[1]), a) },
+	"linkat": func(p *Process, a []uint64) func(int64) {
+		return p.linking(p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3]), a)
+	},
+	"rmdir":    func(p *Process, a []uint64) func(int64) { return p.removing(p.cstr(a[0])) },
+	"unlinkat": func(p *Process, a []uint64) func(int64) { return p.removing(p.pathAt(a[0], a[1])) },
+	"rename":   func(p *Process, a []uint64) func(int64) { return p.renaming(p.cstr(a[0]), p.cstr(a[1])) },
 	"renameat": func(p *Process, a []uint64) func(int64) {
 		return p.renaming(p.pathAt(a[0], a[1]), p.pathAt(a[2], a[3]))
 	},
@@ -574,7 +589,7 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
-var unmeasuredChanges = []string{"link", "linkat", "fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
+var unmeasuredChanges = []string{"fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
 	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl"}
 
 // settingAttributes is setattrlist(path, list, values, size, options) and fsetattrlist of a
@@ -672,7 +687,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 // alwaysNoted are the calls of changes that leave something to be told later, when the file
 // is closed, whether or not anything watches yet: that a file was written to, what it is
 // called now, what it was when it lost its name.
-var alwaysNoted = []string{"open", "openat", "openbyid_np", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat"}
+var alwaysNoted = []string{"open", "openat", "openbyid_np", "guarded_open_np", "open_dprotected_np", "openat_dprotected_np", "guarded_open_dprotected_np", "write", "pwrite", "writev", "guarded_write_np", "guarded_pwrite_np", "ftruncate", "rename", "renameat", "renameatx_np", "unlink", "unlinkat", "link", "linkat"}
 
 // unmeasuredChange stops the run once a call that changes a file has been made while the
 // files' changes are watched, what a Mac tells of it not being known or built.
@@ -752,18 +767,97 @@ func (p *Process) removing(path string) func(int64) {
 			}
 		}
 	}
+	var key [2]uint64
+	last := false
+	if _, info, errno := p.describePath("lstat", path, false); errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR {
+		key = [2]uint64{uint64(info.dev), uint64(info.ino)}
+		if info.links > 1 { // what is left of it has had several names
+			if p.m.fse.linked == nil {
+				p.m.fse.linked = map[[2]uint64]bool{}
+			}
+			p.m.fse.linked[key] = true
+		} else {
+			last = p.m.fse.linked[key]
+		}
+	}
 	if !p.m.filesWatched() && len(open) == 0 {
+		if last {
+			return func(r int64) {
+				if r == 0 {
+					delete(p.m.fse.linked, key)
+				}
+			}
+		}
 		return nil
 	}
+	p.m.fse.anyName = true
 	part, ok := p.part(path, false)
+	p.m.fse.anyName = false
 	return func(r int64) {
 		if !ok || r != 0 {
 			return
+		}
+		if last {
+			// The last name of a file that had several: only its path is told, as measured.
+			delete(p.m.fse.linked, key)
+			if len(open) > 0 && p.m.filesWatched() {
+				p.unimplemented("the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): "+whole, nil)
+			}
+			part.info = nil
 		}
 		for _, f := range open {
 			f.fseGone = &part
 		}
 		p.tell(fseDelete, part)
+	}
+}
+
+// linking is link and linkat, a second name given a file: the new name is told as a file
+// made (0), with the mark of a file that has several names, and then the directory the file
+// was in as changed (2), as measured as root in a virtual machine (macOS 27.2) and as the
+// source has it, which says the directory is the one the file was last found in: of a file
+// that had several names already that is not known here, and it stops, as does a link to a
+// symbolic link, which was not measured.
+func (p *Process) linking(from, to string, a []uint64) func(int64) {
+	if from == "" || to == "" {
+		return nil
+	}
+	_, was, errno := p.describePath("lstat", from, false)
+	if errno != 0 {
+		return nil
+	}
+	watched := p.m.filesWatched()
+	if watched && was.mode&syscall.S_IFMT == syscall.S_IFLNK {
+		return p.unmeasuredChange("a link to a symbolic link", a)
+	}
+	if watched && was.links > 1 {
+		return p.unmeasuredChange("another name for a file that has several", a)
+	}
+	dir := pathpkg.Dir(p.absolute(from))
+	return func(r int64) {
+		if r != 0 {
+			return
+		}
+		_, now, errno := p.describePath("lstat", to, false)
+		if errno != 0 {
+			return
+		}
+		if p.m.fse.linked == nil {
+			p.m.fse.linked = map[[2]uint64]bool{}
+		}
+		p.m.fse.linked[[2]uint64{uint64(now.dev), uint64(now.ino)}] = true
+		if !watched {
+			return
+		}
+		p.m.fse.anyName = true
+		part, ok := p.part(to, false)
+		p.m.fse.anyName = false
+		if ok {
+			p.tell(fseCreateFile, part)
+		}
+		if part, ok := p.part(dir, false); ok {
+			p.tell(fseStatChanged, part)
+		}
 	}
 }
 

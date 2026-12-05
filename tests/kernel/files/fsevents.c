@@ -579,6 +579,71 @@ int main(void) {
 	}
 	close(cached), unlink(P("cache/file")), rmdir(P("cache"));
 	after("both removed");
+	// A file given a second name, as a program puts a finished file in place: made under
+	// one name, linked, and the first removed. A Mac says of every change to it from then on
+	// that it has had several names, and of its last name's removal only the path. (Of a
+	// change to a file while it has several names a Mac tells oddly, and ipswrun stops.)
+	{
+	int h = open(P("t.tmp"), O_CREAT | O_WRONLY, 0644); write(h, "x", 1); close(h);
+	after("a file made and written");
+	link(P("t.tmp"), P("t"));
+	after("linked");
+	unlink(P("t.tmp"));
+	after("its first name removed");
+	h = open(P("t"), O_WRONLY); write(h, "y", 1);
+	after("opened and written");
+	close(h);
+	after("closed");
+	chflags(P("t"), UF_HIDDEN);
+	after("its flags set");
+	setxattr(P("t"), "user.x", "v", 1, 0, 0);
+	after("an attribute set");
+	removexattr(P("t"), "user.x", 0);
+	after("and removed");
+	chown(P("t"), 501, 20);
+	after("its owner set");
+	truncate(P("t"), 0);
+	after("made empty");
+	struct timeval tv[2] = {{1, 0}, {2, 0}};
+	utimes(P("t"), tv);
+	after("its times set");
+	rename(P("t"), P("u"));
+	after("renamed");
+	close(open(P("v"), O_CREAT | O_WRONLY, 0644));
+	after("another file made");
+	rename(P("u"), P("v"));
+	after("renamed over it");
+	rename(P("v"), P("w"));
+	close(open(P("v"), O_CREAT | O_WRONLY, 0644));
+	after("renamed away and a plain file made");
+	rename(P("v"), P("w"));
+	after("the plain file renamed over the once linked one");
+	unlink(P("w"));
+	after("removed");
+	h = open(P("k"), O_CREAT | O_WRONLY, 0644);
+	link(P("k"), P("k2")); unlink(P("k2"));
+	after("a file made, linked and the second name removed, while open");
+	write(h, "z", 1); close(h);
+	after("written and closed");
+	unlink(P("k"));
+	after("removed");
+	symlink("nowhere", P("s"));
+	int r = link(P("s"), P("s2"));
+	printf("a link to a link: %s\n", said(r));
+	after("so linked");
+	unlink(P("s")); unlink(P("s2"));
+	after("both removed");
+	mkdir(P("sub"), 0755);
+	r = link(P("sub"), P("sub2"));
+	printf("a link to a directory: %s\n", said(r));
+	r = link(P("none"), P("n2"));
+	printf("a link to nothing: %s\n", said(r));
+	close(open(P("e"), O_CREAT | O_WRONLY, 0644));
+	r = link(P("e"), P("sub"));
+	printf("a link where something is: %s\n", said(r));
+	after("none of which was made");
+	unlink(P("e")), rmdir(P("sub"));
+	}
 	// A queue that fills.
 	int small = watch(all, 16, 4);
 	for (int i = 0; i < 6; i++) {
