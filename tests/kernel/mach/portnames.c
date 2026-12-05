@@ -59,6 +59,13 @@ int main(void) {
 	find("a right to send once", once);
 	find("a semaphore", sem);
 	find("no name", 0);
+	printf("how many of each kind of right a semaphore's name is:");
+	for (mach_port_right_t kind = MACH_PORT_RIGHT_SEND; kind <= MACH_PORT_RIGHT_DEAD_NAME + 1; kind++) {
+		mach_port_urefs_t refs = 99;
+		r = mach_port_get_refs(self, sem, kind, &refs);
+		printf(" %d", r ? -r : (int)refs);
+	}
+	printf("\n");
 	mach_msg_type_number_t before = count;
 	mach_port_mod_refs(self, was, MACH_PORT_RIGHT_RECEIVE, -1);
 	r = list();

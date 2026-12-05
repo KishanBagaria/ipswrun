@@ -219,6 +219,14 @@ func machThreadSelf(p *Process, a []uint64) int64 {
 // KERN_INVALID_NAME, as measured; of one whose port is gone, which was not, it stops.
 func migPortGetRefs(p *Process, body []byte) migReply {
 	name, kind := le.Uint32(body[32:]), le.Uint32(body[36:])
+	if p.names[name] == nil && p.isSemaphore(name) && kind <= rightDeadName+1 {
+		// A semaphore's name is one right to send and none of any other kind, as measured
+		// (tests/kernel/mach/portnames.c).
+		if kind == rightSend {
+			return migData(le32(1))
+		}
+		return migData(le32(0))
+	}
 	r := p.held(name, "mach_port_get_refs")
 	held := func(is bool) migReply {
 		if is {
