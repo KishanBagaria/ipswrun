@@ -30,10 +30,12 @@ func (t *taskPolicy) kept(flavor uint32) *[2]uint32 {
 
 // migTaskPolicySet is task_policy_set(task, flavour, words, how many). A task may say it is a
 // program in front (1), behind (2) or one for the user (7); the kinds that are for the system's
-// own are refused a user, as is anything else (KERN_INVALID_ARGUMENT). Tiers are each none or
+// own are refused a user and taken of root (as measured in a virtual machine, macOS 27.2: one
+// that controls others, 3, and the one that draws the screen, 4, which WindowServer says),
+// and anything else is refused both (KERN_INVALID_ARGUMENT). Tiers are each none or
 // one of its own kind. A flavour the kernel has none of to set is KERN_INVALID_ARGUMENT. What
 // was not measured stops: the other flavours it has (the tiers one at a time, and suppression),
-// what root may say, more words than a message of this kind holds, the port a task is only
+// more words than a message of this kind holds, the port a task is only
 // read by, and on an iPhone the kind of program, which the source has the kernel refuse a task
 // that says it of itself there.
 func migTaskPolicySet(p *Process, body []byte) migReply {
@@ -51,9 +53,11 @@ func migTaskPolicySet(p *Process, body []byte) migReply {
 		switch role := word; {
 		case count < 1:
 			return migCode(kernInvalidArg)
-		case p.uid == 0 || p.cache.Platform.Embedded():
+		case p.cache.Platform.Embedded():
 			return migReply{none: true}
 		case role(0) == 1 || role(0) == 2 || role(0) == 7:
+			p.policy.role = role(0)
+		case p.uid == 0 && (role(0) == 3 || role(0) == 4): // one that controls others, and the one that draws the screen: root's to say of itself
 			p.policy.role = role(0)
 		default:
 			return migCode(kernInvalidArg)
