@@ -65,6 +65,9 @@ type udp struct {
 	host           *outboundUDP
 	local, distant []byte
 	ephemeral      bool // bound to INADDR_ANY / in6addr_any with port 0 (OS-chosen ephemeral port)
+	// older is a socket of the newer Internet that was told an option of the older way to be
+	// told things beside a datagram (see optionIPv6OldPktInfo): it is of that way from then on.
+	older bool
 }
 
 // What one says it holds as it is made, the most either can be set to, and the longest
@@ -914,7 +917,11 @@ func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, res
 		add(0, 24, []byte{byte(hops)})
 	}
 	if u.six && u.kept[[2]uint64{levelSix, 61}] != 0 { // where it was sent to, ::1, and by which interface, the loopback's: of the kind 46
-		add(levelSix, 46, append(append(make([]byte, 15), 1), le32(1)...))
+		kind := uint32(46)
+		if u.older { // asked the older way, and told the older way (see optionIPv6OldPktInfo)
+			kind = optionIPv6OldPktInfo
+		}
+		add(levelSix, kind, append(append(make([]byte, 15), 1), le32(1)...))
 	}
 	if u.six && u.kept[[2]uint64{levelSix, 37}] != 0 { // IPV6_RECVHOPLIMIT: cmsg type 47 (IPV6_HOPLIMIT)
 		add(levelSix, 47, le32(hops))
@@ -997,6 +1004,8 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 	case a[1] == levelSix && a[2] == optionOnlySix, a[1] == 0 && (a[2] == 3 || a[2] == 4 || a[2] == 7 || a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 19) && u.six, a[1] == levelSix && (a[2] == 9 || a[2] == 10 || a[2] == 11 || a[2] == 35 || a[2] == 37 || a[2] == optionIPv6UseMinMTU || a[2] == 14) && !u.six, a[1] == levelTCP && a[2] == 1:
 		return nil, -eINVAL, true
+	case a[1] == levelSix && a[2] == optionIPv6OldPktInfo && u.six: // one thing with the newer option
+		return le32(u.kept[[2]uint64{levelSix, 61}]), 0, true
 	case udpNever(u, a[1], a[2]):
 		return le32(0), 0, true
 	case a[1] == levelSix && a[2] == 4 && u.six && !u.told(levelSix, 4): // not told how far a packet goes: not measured of this kind
@@ -1089,8 +1098,34 @@ func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 	return errno
 }
 
+// optionIPv6OldPktInfo is IPV6_2292PKTINFO, the older way to ask where a datagram was sent to,
+// which libresolv asks by. As measured (tests/kernel/sockets/oldpktinfo.c): it is four bytes
+// and no other length (EINVAL), is kept as whether it is anything, and is one thing with the
+// newer option (IPV6_RECVPKTINFO), each said to be what the other is; what then comes beside a
+// datagram is of the kind 19 and not 46; and a socket once told it, even to turn it off, will
+// not be told the newer option (EINVAL). The source refuses the other newer options to be told
+// things beside a datagram of such a socket alike, which was not measured: those stop.
+const optionIPv6OldPktInfo = 19
+
 func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 	s, u := f.sock, f.sock.udp
+	switch {
+	case a[1] == levelSix && !u.six && a[2] == optionIPv6OldPktInfo: // not of a socket of the older Internet, as measured
+		return -eINVAL
+	case a[1] != levelSix || !u.six:
+	case a[2] == optionIPv6OldPktInfo:
+		if a[4] != 4 {
+			return -eINVAL
+		}
+		u.older = true
+		u.kept[[2]uint64{levelSix, 61}] = uint32(truth(p.u32(a[3]) != 0))
+		return 0
+	case u.older && a[2] == 61:
+		return -eINVAL
+	case u.older && (a[2] == 37 || a[2] == 35):
+		p.udpStops(s, "setsockopt of a newer option to be told more beside a datagram, after an older one,", a)
+		return -eNOSYS
+	}
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
 		return errno
 	}

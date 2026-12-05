@@ -224,3 +224,4 @@ sessionport	tests/kernel/system	macos
 sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios
 deadrefs	tests/kernel/mach	macos,ios
+oldpktinfo	tests/kernel/sockets	macos,ios
