@@ -1,6 +1,6 @@
 // The port a process's task may be looked at by (task_inspect_for_pid): its own for the asking,
 // under a name of its own, held once more each time; nobody else's for a user; the kernel's
-// for nobody; and what is said of a task that is not the caller's and of a pid no process has.
+// for nobody; what the task says of itself by it; and what is said of a task that is not the caller's and of a pid no process has.
 // It prints the same on a Mac as under ipswrun.
 #include <errno.h>
 #include <mach/mach.h>
@@ -34,6 +34,17 @@ int main(void) {
 	task_read_for_pid(mach_task_self(), getpid(), &read);
 	task_inspect_for_pid(mach_task_self(), getpid(), &inspect);
 	printf("the name it reads its task by is the same %d\n", read == inspect);
+	// What the task says of itself by that port (task_info): as by its own, but for where its
+	// libraries are and one more.
+	static const int flavors[] = {0, 3, 8, 9, 10, 14, 15, 17, 18, 20, 22, 24};
+	for (unsigned i = 0; i < sizeof flavors / sizeof *flavors; i++) {
+		int flavor = flavors[i];
+		integer_t by[1024], own[1024];
+		mach_msg_type_number_t n = 1024, m = 1024;
+		kern_return_t a = task_info(inspect, flavor, by, &n), b = task_info(mach_task_self(), flavor, own, &m);
+		if (a != b || (!a && n != m))
+			printf("task_info %d by that port: %d, and by its own: %d\n", flavor, a, b);
+	}
 	ask("launchd's", mach_task_self(), 1);
 	ask("the kernel's", mach_task_self(), 0);
 	ask("of no process", mach_task_self(), 99999);

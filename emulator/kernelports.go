@@ -55,8 +55,20 @@ func routineKind(id uint32) portKind {
 
 func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	kind := routineKind(id)
-	if k.kind == kindTaskInspect { // what it answers was not measured
-		return migReply{}, false
+	if k.kind == kindTaskInspect {
+		// What a port to look at a task by answers of it via task_info (3405), as measured on
+		// macOS 27.2 of a process's own and, as root where the protection is off, of
+		// another's (tests/kernel/mach/inspectport.c): what the task's own port answers, of
+		// every flavour but 17 (TASK_DYLD_INFO) and 34, which are KERN_INVALID_ARGUMENT.
+		// Any other request stops.
+		const taskInfo = 3405
+		if id != taskInfo || len(body) < 36 {
+			return migReply{}, false
+		}
+		if flavor := le.Uint32(body[32:]); flavor == 17 || flavor == 34 {
+			return migCode(kernInvalidArg), true
+		}
+		return migRoutines[id](k.of, body), true
 	}
 	if k.kind == kindTaskName {
 		// What a task_name_t port answers of the process itself via task_info (3405), as measured
