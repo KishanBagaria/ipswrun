@@ -1040,23 +1040,25 @@ func (p *Process) materialize(addr uint64) bool {
 			a = b
 			continue
 		}
-		p.uc.memMap(a, b-a, r.prot())
+		// What the pages hold is put in them before they are mapped (see memMapData).
+		var data []byte
 		switch r.kind {
 		case cacheRegion:
 			read = true
-			p.uc.memWrite(a, p.cachePages(a, b-a))
+			data = p.cachePages(a, b-a)
 		case fileRegion:
 			if o := r.off + (a - r.start); r.file != nil {
 				read = true
-				data, err := away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
+				var err error
+				data, err = away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), int64(b-a)) })
 				if err != nil {
 					stopf("page in %s: %v", r.name, err)
 				}
-				p.uc.memWrite(a, data)
 			} else if o < uint64(len(r.data)) {
-				p.uc.memWrite(a, r.data[o:min(o+(b-a), uint64(len(r.data)))])
+				data = r.data[o:min(o+(b-a), uint64(len(r.data)))]
 			}
 		}
+		p.uc.memMapData(a, b-a, data, r.prot())
 		a = b
 	}
 	return true

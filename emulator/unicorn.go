@@ -349,6 +349,14 @@ func (e *unicornEngine) memReadInto(addr uint64, out []byte) error {
 	return check(api.memRead(e.uc, addr, unsafe.Pointer(&out[0]), uint64(len(out))))
 }
 
+// memMapData is a map and a write: one CPU runs nothing between them.
+func (e *unicornEngine) memMapData(addr, size uint64, data []byte, prot uint32) {
+	e.memMap(addr, size, prot)
+	if len(data) > 0 {
+		e.memWrite(addr, data[:min(uint64(len(data)), size)])
+	}
+}
+
 func (e *unicornEngine) memWrite(addr uint64, data []byte) {
 	if len(data) > 0 {
 		must(api.memWrite(e.uc, addr, unsafe.Pointer(&data[0]), uint64(len(data))), "mem_write %#x+%#x", addr, len(data))

@@ -1154,6 +1154,33 @@ func (e *vmEngine) memMap(addr, size uint64, prot uint32) {
 	}
 }
 
+// memMapData fills each page before pointing to it: a page pointed to and then written could be
+// run, empty, by another vCPU of the space that reaches it in between, as threads that call the
+// same function at once do.
+func (e *vmEngine) memMapData(addr, size uint64, data []byte, prot uint32) {
+	first, count := vmPages(addr, size, "mem_map")
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	for i, vpn := uint64(0), first; vpn < first+count; i, vpn = i+1, vpn+1 {
+		if e.pages[vpn] != nil {
+			stopf("virtualization mem_map %#x+%#x: %#x is mapped", addr, size, vpn*vmPageSize)
+		}
+		ipa := vmAllocPage()
+		pg := &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: prot}
+		if o := i * vmPageSize; o < uint64(len(data)) {
+			copy(pg.mem, data[o:])
+		}
+		if prot&4 != 0 {
+			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+		}
+		e.pages[vpn] = pg
+		e.pointLocked(vpn, pg)
+	}
+	if prot&4 != 0 {
+		e.icacheGen.Add(1)
+	}
+}
+
 func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
 	first, count := vmPages(addr, size, "mem_map_ptr")
 	if len(backing) == 0 || off%vmPageSize != 0 || off+size > uint64(len(backing)) {

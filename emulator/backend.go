@@ -115,6 +115,9 @@ type engine interface {
 	setContextRegBytes(context uintptr, id int, v []byte)
 	setCPReg(crn, crm, op0, op1, op2 uint32, v uint64)
 	memMap(addr, size uint64, prot uint32)
+	// memMapData maps pages that already hold data (and zeros past it): no CPU can reach them
+	// before they do.
+	memMapData(addr, size uint64, data []byte, prot uint32)
 	memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32)
 	memProtect(addr, size uint64, prot uint32)
 	forgetTranslations()
