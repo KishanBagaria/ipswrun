@@ -139,7 +139,10 @@ func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
 		}
 		if depth == 1 && e.name == "chosen" {
 			for i, rp := range rawProps {
-				if v, ok := chosen[rp.name]; ok && rp.placeholder && len(v) == len(rp.value) {
+				switch v, ok := chosen[rp.name]; {
+				case ok && rp.placeholder && v == nil: // zeros that the boot loader leaves as they are
+					rawProps[i].placeholder = false
+				case ok && rp.placeholder && len(v) == len(rp.value):
 					rawProps[i] = rawProp{rp.name, v, false}
 				}
 			}
@@ -241,6 +244,11 @@ func (m *Machine) bootValues() map[string][]byte {
 	}
 	if m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded() {
 		values["unique-chip-id"] = le64(madeUpECID)
+	} else {
+		// Which system was started when it is not the usual one (the recovery system's name):
+		// the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual
+		// machine (macOS 27.2). Not measured on an iPhone, where it stays left out.
+		values["osenvironment"] = nil
 	}
 	return values
 }
