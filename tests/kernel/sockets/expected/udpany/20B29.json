@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "a datagram to 0.0.0.0, a port bound at every address: -1 (errno 65)\n  the one bound hears: -1 (errno 35)\nto 0.0.0.0, a port bound at 127.0.0.1: -1 (errno 65)\n  the one bound hears: -1 (errno 35)\nto 0.0.0.0, a port nobody has: -1 (errno 65)\n  the sender hears: -1 (errno 35)\n  the sender's own address is every address, and it has a port\nconnect to 0.0.0.0 port 9: 0 (errno 0)\n  its peer is 127.0.0.1\n  a send: 1 (errno 0)\n  the connected hears: -1 (errno 61)\na datagram to ::, a port bound at every address: -1 (errno 65)\n  the one bound hears: -1 (errno 35)\nto ::, a port nobody has: -1 (errno 65)\n  the sender hears: -1 (errno 35)\n  the sender has no port\nthe first thing a socket does, a datagram to 0.0.0.0: -1 (errno 65), and it has a port\n",
+  "version": "11.0.1"
+}

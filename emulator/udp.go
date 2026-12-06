@@ -400,8 +400,12 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 			return stop("with an address that says another family of itself")
 		case where == toElse:
 			return p.udpNowhere(s, addr, what, stop)
-		case where == toAny && what != "connect": // a Mac said there was no way there, which is its network's to say
-			return stop("to no address")
+		case where == toAny && what != "connect":
+			// A datagram to no address has no way there and nobody hears it, and the socket
+			// has a port for having tried: as measured on two Macs of different networks
+			// (tests/kernel/sockets/udpany.c). Of a Mac with no network it was not measured.
+			p.udpPlaced(s)
+			return 0, false, -eHOSTUNREACH, false
 		case port == 0 && what != "connect":
 			return stop("to the port 0")
 		case port == 0:
@@ -421,8 +425,8 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 		return stop("with an address that says another family of itself")
 	case where == toElse:
 		return p.udpNowhere(s, addr, what, stop)
-	case where == toAny && what != "connect":
-		return stop("to no address")
+	case where == toAny && what != "connect": // likewise, but that the socket is given no port for it
+		return 0, false, -eHOSTUNREACH, false
 	case where == toMapped && u.only:
 		return stop("to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain")
 	case port == 0: // as measured, of connect and of a send, by one with a port and by one with none, which then still has none
