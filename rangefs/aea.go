@@ -45,7 +45,13 @@ const (
 	aeaMaxSegmentSize     = 256 << 20
 	aeaMaxSegsPerCluster  = 256 << 10
 	aeaMaxIndexedSegments = 1 << 20
-	aeaCacheBudget        = 32 << 20
+	// aeaCacheBudget is how much decoded plaintext an AEA reader keeps, in whole segments (1 MiB
+	// in the restore images seen), for each of the two a macOS run opens (system volume and
+	// cryptex). Each segment decoded again costs about 2 ms of decryption, decompression and
+	// checksum. Starting identityservicesd on macOS 27.2.1 reads 1,525 distinct segments, 4,294
+	// times decoded with 32 MiB; with 128 MiB its busy part takes 16 s of CPU instead of 19-20,
+	// for some 400 MB more at its peak.
+	aeaCacheBudget = 128 << 20
 )
 
 const (
