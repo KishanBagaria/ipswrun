@@ -1558,8 +1558,9 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 // library answers as on a Mac. dirhelper makes a user's own folders, for temporary files and
 // caches, which confstr asks it for (_CS_DARWIN_USER_TEMP_DIR and its kin) and says cannot be
 // had (EIO) of a machine without it. containermanagerd keeps the folders of containers and of
-// app groups, which a program asks it for by libsystem_containermanager.
-var alwaysOnDemand = []string{"com.apple.bsd.dirhelper", "com.apple.containermanagerd"}
+// app groups, which a program asks it for by libsystem_containermanager, by either name its
+// daemon's job has: a privileged one, such as tccd, by com.apple.containermanagerd.system.
+var alwaysOnDemand = []string{"com.apple.bsd.dirhelper", "com.apple.containermanagerd", "com.apple.containermanagerd.system"}
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.
 func plistInt(v any) (int64, bool) {
