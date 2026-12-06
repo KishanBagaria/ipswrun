@@ -164,6 +164,7 @@ type Machine struct {
 	clock                *clock
 	deadline             time.Time // of the run, as every time here by the machine's clock
 	settling             time.Time // once the main guest has exited: when the daemons are no longer waited for
+	skipSettle           bool      // exit immediately when Main exits without daemon SIGTERM settle
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
@@ -259,7 +260,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
 		m.claim(&m.mounts[i])
 		m.boot(&m.mounts[i])
@@ -450,6 +451,9 @@ func (m *Machine) exit(p *Process, how string) {
 	m.exitWatched(p)
 	m.jobEnded(p)
 	if p == m.procs[0] {
+		if m.skipSettle {
+			return
+		}
 		// The others are asked to end, as launchd asks its daemons when they are no longer
 		// wanted, and have a while to do what they do about that.
 		m.settling = m.clock.now().Add(settleTime)
@@ -587,8 +591,8 @@ func (m *Machine) schedule() bool {
 		// What a guest sent beyond the machine and the host has not taken yet is waited for, for
 		// as long as the daemons are, as a kernel goes on sending what a program that exited
 		// had sent.
-		owed := main.exited && now.Before(m.settling) && m.hostOwes()
-		if main.exited && (!live || !now.Before(m.settling)) && !owed {
+		owed := main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
+		if main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
 			return false
 		}
 		if p, t := m.next(); t != nil {

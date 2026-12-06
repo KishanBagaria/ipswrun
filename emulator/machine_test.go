@@ -2,7 +2,9 @@ package emulator
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
+	"time"
 )
 
 // Two processes of one machine: a message from one to the other, with what it carries, the
@@ -207,4 +209,57 @@ func TestProcesses(t *testing.T) {
 			t.Errorf("shared memory was not freed after unlink, close and unmap: refs=%d data!=nil=%v", shm.refs, shm.data != nil)
 		}
 	})
+}
+
+func TestSkipSettle(t *testing.T) {
+	for _, skip := range []bool{true, false} {
+		t.Run(fmt.Sprintf("skip=%v", skip), func(t *testing.T) {
+			mainP := newProcess(t)
+			var runErr error
+			var settlingSet bool
+			var sigCount int64
+			onMain(func() {
+				m := mainP.m
+				m.skipSettle = skip
+				// Main exits immediately: mov x0, #0; mov x16, #1 (exit); svc #0x80.
+				mainP.write(codeAddr, le32(0xD2800000, 0xD2800030, 0xD4001001))
+				mainP.current.pc = codeAddr
+				mainP.uc.save(mainP.current.ctx)
+				mainP.uc.setContextReg(mainP.current.ctx, regPC, codeAddr)
+				mainP.uc.restore(mainP.current.ctx)
+
+				// Background daemon watching SIGTERM via libdispatch kqueue signal filter.
+				dProc, err := m.newProcess(mainP.exePath, mainP.exe, GuestExe)
+				if err != nil {
+					runErr = err
+					return
+				}
+				dProc.kqueue(0).signals[watchKey{ident: sigTERM}] = &signalWatch{
+					event:    kevent{ident: sigTERM, filter: filterSignal},
+					disabled: true,
+				}
+				dProc.current.state = waiting
+				dProc.current.kind = waitPort
+				dProc.current.key = 0x103
+
+				m.running = mainP
+				runErr = m.Run(2 * time.Second)
+				settlingSet = !m.settling.IsZero()
+				if q := dProc.kqueues[0]; q != nil {
+					if sw := q.signals[watchKey{ident: sigTERM}]; sw != nil {
+						sigCount = sw.count
+					}
+				}
+			})
+			if runErr != nil {
+				t.Fatalf("Run: %v", runErr)
+			}
+			if skip && (settlingSet || sigCount != 0) {
+				t.Fatalf("SkipSettle=true should exit without settling or sending SIGTERM (settlingSet=%v sigCount=%d)", settlingSet, sigCount)
+			}
+			if !skip && (!settlingSet || sigCount != 1) {
+				t.Fatalf("SkipSettle=false should settle and deliver SIGTERM (settlingSet=%v sigCount=%d)", settlingSet, sigCount)
+			}
+		})
+	}
 }

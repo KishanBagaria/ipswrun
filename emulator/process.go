@@ -342,6 +342,9 @@ type Config struct {
 	// Terminal, if non-nil, attaches the main guest's controlling terminal (/dev/ttys000) to the
 	// host terminal (see hosttty.go).
 	Terminal *HostTerminal
+	// SkipSettle exits as soon as the main guest finishes without sending SIGTERM to background
+	// daemons or waiting for post-exit flush (safe when home/data/mounts are ephemeral).
+	SkipSettle bool
 }
 
 // responsibleToken identifies the process responsible for a process (Quarantine 180/182): set to

@@ -88,6 +88,7 @@ type Run struct {
 	Stdout, Stderr io.Writer
 	Notes          io.Writer     // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
 	Terminal       *HostTerminal // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
+	SkipSettle     bool          // exit as soon as Main exits without sending SIGTERM to background daemons (safe for ephemeral runs)
 }
 
 var leadingDigits = regexp.MustCompile(`^\d+`)
@@ -499,7 +500,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err

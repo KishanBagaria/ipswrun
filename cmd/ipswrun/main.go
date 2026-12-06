@@ -562,9 +562,10 @@ func (o *options) runOne(r release, label string) (out outcome) {
 			runEnv = append([]string{"TERM=" + hostTermName}, runEnv...)
 		}
 	}
+	ephemeral := o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network
 	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
 		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
-		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm})
+		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm, SkipSettle: ephemeral})
 	status.stop()
 	pages := 0
 	if machine != nil {
