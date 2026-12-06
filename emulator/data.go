@@ -286,6 +286,28 @@ func (m *Machine) claim(mt *mounted) {
 	}
 }
 
+// recordOwner writes into the record of the volume a file is on whom it belongs to now, where
+// that is a kept data volume, for claim to say again in the next run: a file a guest's root gave
+// away, or one a process of another user made, is that user's from then on, as on a Mac. A
+// later line for the same path is what is kept; one whose file has since been moved or put in
+// another's place is the user's, as claim finds the host's number for it changed.
+func (m *Machine) recordOwner(t target, id hostFile) {
+	for i := range m.mounts {
+		mt := &m.mounts[i]
+		if mt.root != t.root || mt.record == nil {
+			continue
+		}
+		owner, said := m.owned(id), "-"
+		if mode, ok := m.said[id]; ok {
+			said = strconv.FormatUint(uint64(mode), 8)
+		}
+		line := strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(owner.UID), 10), strconv.FormatUint(uint64(owner.GID), 10), said, strconv.FormatUint(id.ino, 10), t.rel}, "\t")
+		if _, err := mt.record.WriteString(line + "\n"); err != nil {
+			stopf("the data volume: recording the owner of %s: %v", pathpkg.Join(mt.guest, t.rel), err)
+		}
+	}
+}
+
 // openRecord reads which directories of a mount were filled in earlier runs and whom what they
 // were filled with belongs to, from the file that is kept of that, and opens it to add to.
 func (mt *mounted) openRecord(path string) error {

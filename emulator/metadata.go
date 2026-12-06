@@ -378,7 +378,9 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodFD(f.host, mode) })
+	return p.ownerChangedFD(f, id, func() int64 {
+		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodFD(f.host, mode) })
+	})
 }
 
 // sysChmodExtended is chmod_extended(path, user, group, mode, security): the same of a path.
@@ -391,7 +393,9 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodAt(t, fileMode(uint64(mode)), true) })
+	return p.ownerChanged(t, id, func() int64 {
+		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodAt(t, fileMode(uint64(mode)), true) })
+	})
 }
 
 // extended is the security chmod_extended and fchmod_extended were given.
@@ -497,6 +501,9 @@ func (p *Process) created(t target) {
 		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
 	}
 	p.m.own(hostFileOf(&st), owner)
+	if owner != (Owner{p.m.user.uid, p.m.user.gid}) {
+		p.m.recordOwner(t, hostFileOf(&st))
+	}
 	p.inheritACL(t, &st)
 }
 
@@ -537,11 +544,31 @@ func (p *Process) chownPath(a []uint64, follow bool) int64 {
 }
 
 func (p *Process) chownAt(path string, uid, gid uint64, follow bool, a []uint64) int64 {
-	_, id, errno := p.changeable(path, follow)
+	t, id, errno := p.changeable(path, follow)
 	if errno != 0 {
 		return errno
 	}
-	return p.chown(id, uint32(uid), uint32(gid), a)
+	return p.ownerChanged(t, id, func() int64 { return p.chown(id, uint32(uid), uint32(gid), a) })
+}
+
+// ownerChanged does what may give a file to another and, where it did, records that for the
+// next run (see recordOwner).
+func (p *Process) ownerChanged(t target, id hostFile, change func() int64) int64 {
+	was := p.m.owned(id)
+	errno := change()
+	if errno == 0 && p.m.owned(id) != was {
+		p.m.recordOwner(t, id)
+	}
+	return errno
+}
+
+// ownerChangedFD is ownerChanged of a file a descriptor is open on, known by its path.
+func (p *Process) ownerChangedFD(f *fd, id hostFile, change func() int64) int64 {
+	t, ok := p.resolve(f.path)
+	if !ok || t.root == nil {
+		return change()
+	}
+	return p.ownerChanged(t, id, change)
 }
 
 // sysFchownat is fchownat(directory, path, user, group, flags): chown of a path from a
@@ -559,11 +586,11 @@ func sysChown(p *Process, a []uint64) int64  { return p.chownPath(a, true) }
 func sysLchown(p *Process, a []uint64) int64 { return p.chownPath(a, false) }
 
 func sysFchown(p *Process, a []uint64) int64 {
-	_, id, errno := p.changeableFD(a[0])
+	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
 	}
-	return p.chown(id, uint32(a[1]), uint32(a[2]), a)
+	return p.ownerChangedFD(f, id, func() int64 { return p.chown(id, uint32(a[1]), uint32(a[2]), a) })
 }
 
 // times reads the access and modification times of utimes, two struct timevals; with none it is
