@@ -318,7 +318,12 @@ func (c *classMap) from(i int, path []byte, ask classAsk, depth int) (string, er
 			}
 			a, errA := c.from(yes, path, ask, depth+1)
 			b, errB := c.from(no, path, ask, depth+1)
-			if errA != nil || errB != nil || a != b {
+			switch { // what the class hangs on is the last of what could not be answered
+			case errA != nil:
+				return "", errA
+			case errB != nil:
+				return "", errB
+			case a != b:
 				return "", err
 			}
 			return a, nil

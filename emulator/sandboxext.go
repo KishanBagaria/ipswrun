@@ -110,9 +110,12 @@ const firstClassNumber = 4
 //	is);
 //	a file of the Mac's own disk is of a local file system, and of no disk image, removable
 //	disk, backup, enterprise volume or file provider;
-//	a folder nothing made an app's container is none, even one shaped and marked as one
-//	(whether making one of it, see containers.go, changes that could not be measured where
-//	the protection is on, and stops if the class hangs on it);
+//	a file is in an app's container if a folder it is in, or is, was made one (see
+//	containers.go). On a Mac a real container's Data folder and what is in it are, and the
+//	container's own folder, its list of what it is and a folder beside Data are not, nor is a
+//	folder nothing made one, even shaped and marked as one; and the folder the release's
+//	containermanagerd makes a container of is that Data folder. Making one could not be done
+//	natively where the protection is on, so the two were not seen in one place;
 //	a folder named as an app is one or is not, by what was not found (one of two apps
 //	installed was), and stops if the class hangs on it;
 //	no file was under an app's data protection.
@@ -201,9 +204,7 @@ func (p *Process) storageClass(whole, of string, a []uint64) (int, bool) {
 			case "app-data-protection":
 				return false, nil
 			case "app-container":
-				if !p.inContainer(of) {
-					return false, nil
-				}
+				return p.inContainer(of), nil
 			case "app-bundle":
 				if !strings.Contains(lower+"/", ".app/") {
 					return false, nil
