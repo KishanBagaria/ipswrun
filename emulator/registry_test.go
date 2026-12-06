@@ -802,7 +802,7 @@ func TestRegistry(t *testing.T) {
 
 func TestParseDeviceTree(t *testing.T) {
 	flat := testDeviceTree.flatten()
-	tree, err := parseDeviceTree(flat, nil)
+	tree, err := parseDeviceTree(flat, nil, nil)
 	if err != nil || tree.name != "device-tree" || len(tree.children) != 3 || len(tree.properties) != 3 {
 		t.Fatalf("read %+v, %v", tree, err)
 	}
@@ -810,7 +810,7 @@ func TestParseDeviceTree(t *testing.T) {
 		t.Errorf("chosen: %+v", chosen)
 	}
 	for _, cut := range []int{4, 40, len(flat) - 3} {
-		if tree, err := parseDeviceTree(flat[:cut], nil); err == nil {
+		if tree, err := parseDeviceTree(flat[:cut], nil, nil); err == nil {
 			t.Errorf("a tree cut short at %d was read as %+v", cut, tree)
 		}
 	}
@@ -825,7 +825,7 @@ func TestParseDeviceTreePlatformName(t *testing.T) {
 			{properties: []string{"name", "arm-io\x00", "compatible", "arm-io,t8120\x00"}},
 		},
 	}
-	tree, err := parseDeviceTree(dt.flatten(), nil)
+	tree, err := parseDeviceTree(dt.flatten(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +841,7 @@ func TestParseDeviceTreePlatformName(t *testing.T) {
 		properties: []string{"name", "device-tree\x00"},
 		children:   []dtTestNode{{properties: []string{"name", "arm-io\x00", "compatible", "arm-io,t8120\x00"}}},
 	}
-	tree2, err := parseDeviceTree(noPlaceholder.flatten(), nil)
+	tree2, err := parseDeviceTree(noPlaceholder.flatten(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,7 +1083,7 @@ func TestIOReaderBoundsAndMIGText(t *testing.T) {
 			{properties: []string{"name", "dev\x00junk\x00", "AAPL,unit-string", "12\x0034\x00"}},
 		},
 	}
-	tree, err := parseDeviceTree(dt.flatten(), nil)
+	tree, err := parseDeviceTree(dt.flatten(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1101,7 +1101,7 @@ func TestParseDeviceTreeChosen(t *testing.T) {
 			"chip-id", string(make([]byte, 4)), "board-id", string(make([]byte, 4)), "unique-chip-id", string(make([]byte, 8)), "chip-revision", "\x11\x00\x00\x00"}}},
 	}
 	tree, err := parseDeviceTree(dt.flatten(), map[string][]byte{
-		"chip-id": {0x20, 0x81, 0, 0}, "board-id": {0x0c, 0, 0}, "chip-revision": {0x12, 0, 0, 0}})
+		"chip-id": {0x20, 0x81, 0, 0}, "board-id": {0x0c, 0, 0}, "chip-revision": {0x12, 0, 0, 0}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

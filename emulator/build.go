@@ -81,6 +81,9 @@ type Run struct {
 	OnDemand []string
 	Survey   bool // answer calls nothing implements with an error instead of stopping (see Config.Survey)
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
+	// Identity gives the device an identity of its own (see Identity), made up and kept in the
+	// data volume's directory, which it needs.
+	Identity bool
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
 	Notes          io.Writer     // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
@@ -485,7 +488,18 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		data, err := f.ReadAll()
 		return data, err == nil, err
 	})
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	var identity *Identity
+	if run.Identity {
+		if run.Data == "" {
+			return nil, cache, fmt.Errorf("an identity is kept with the data volume, and there is none")
+		}
+		id, err := DataIdentity(run.Data)
+		if err != nil {
+			return nil, cache, err
+		}
+		identity = &id
+	}
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err

@@ -480,6 +480,7 @@ type runOptions struct {
 	Network                bool
 	OnDemand               []string
 	NoData, Root           bool
+	Identity               bool
 	Timeout                float64
 }
 
@@ -562,7 +563,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
-		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Notes: status,
+		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm})
 	status.stop()
 	pages := 0
@@ -973,6 +974,7 @@ watchOS 26+.`)
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
+	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
@@ -998,6 +1000,10 @@ watchOS 26+.`)
 	}
 	if *noData && *data != "" {
 		fmt.Fprintln(os.Stderr, "ipswrun: --no-data and --data are one or the other")
+		os.Exit(2)
+	}
+	if *identity && *noData {
+		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --no-data leaves out")
 		os.Exit(2)
 	}
 	if *closedSystem {
@@ -1155,7 +1161,7 @@ watchOS 26+.`)
 		}
 	}
 	o := &options{runOptions: runOptions{Backend: backend, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
-		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
 }

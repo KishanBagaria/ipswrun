@@ -310,6 +310,9 @@ type Config struct {
 	// ChipBoard is the chip and board the device tree's /chosen is given (chip-id and board-id),
 	// zero for one not known.
 	ChipBoard func() (chip, board uint32, err error)
+	// Identity is what makes the device itself, made up and kept with its data volume (see
+	// identity.go); nil leaves it out, as no restore image has a device's.
+	Identity *Identity
 	// KernelCache returns the release's unpacked kernelcache (MH_FILESET on macOS 11+ / iOS 16+)
 	// for lazy real-kext execution. Nil when no kernelcache is attached.
 	KernelCache func() ([]byte, error)

@@ -86,14 +86,36 @@ type ioEntry struct {
 type ioProperty struct {
 	name  string
 	value []byte
+	text  bool // a string the kernel made (OSString), not data the tree has (OSData)
+}
+
+// any is a property as the kernel holds it: a string, or data.
+func (p ioProperty) any() any {
+	if p.text {
+		return string(p.value)
+	}
+	return p.value
+}
+
+// propertyValue is a property of e as the kernel holds it.
+func (e *ioEntry) propertyValue(name string) (any, bool) {
+	for _, property := range e.properties {
+		if property.name == name {
+			return property.any(), true
+		}
+	}
+	return nil, false
 }
 
 func (*ioEntry) released() {}
 
 // parseDeviceTree reads a flattened device tree: for each node its properties, each a name of 32
 // bytes, a length and the value, and then its children. A placeholder of /chosen that chosen has
-// a value of the same length for is given that value, as the boot loader would.
-func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
+// a value of the same length for is given that value, as the boot loader would, and one of the
+// device's own that device has a value for is given it, whatever its length: the boot loader
+// fills those from the device's system configuration (a serial number's 29 bytes of the tree are
+// 32 on a Mac).
+func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, error) {
 	bad := errors.New("the device tree is cut short")
 	at := 0
 	var platformNameLen int
@@ -136,6 +158,13 @@ func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
 				platformNameLen = length
 			}
 			rawProps = append(rawProps, rawProp{name, value, placeholder})
+		}
+		if depth == 0 {
+			for i, rp := range rawProps {
+				if v, ok := device[rp.name]; ok && rp.placeholder {
+					rawProps[i] = rawProp{rp.name, v, false}
+				}
+			}
 		}
 		if depth == 1 && e.name == "chosen" {
 			for i, rp := range rawProps {
@@ -181,9 +210,9 @@ func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
 				// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
 				// non-serializable, so userland sees 0-byte OSData for every property (including
 				// placeholders filled by the boot loader) on both 2888/2889 and 2812 (measured on macOS 27.2.1).
-				e.properties = append(e.properties, ioProperty{rp.name, nil})
+				e.properties = append(e.properties, ioProperty{name: rp.name})
 			} else if !rp.placeholder {
-				e.properties = append(e.properties, ioProperty{rp.name, rp.value})
+				e.properties = append(e.properties, ioProperty{name: rp.name, value: rp.value})
 			}
 		}
 		for range children {
@@ -214,7 +243,7 @@ func parseDeviceTree(data []byte, chosen map[string][]byte) (*ioEntry, error) {
 					if plat, ok := strings.CutPrefix(first, "arm-io,"); ok && plat != "" && len(plat) < platformNameLen {
 						buf := make([]byte, platformNameLen)
 						copy(buf, plat)
-						tree.properties = append(tree.properties, ioProperty{"platform-name", buf})
+						tree.properties = append(tree.properties, ioProperty{name: "platform-name", value: buf})
 					}
 				}
 			}
@@ -242,7 +271,9 @@ func (m *Machine) bootValues() map[string][]byte {
 			values["board-id"] = le32(board)
 		}
 	}
-	if m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded() {
+	if id := m.cfg.Identity; id != nil {
+		values["unique-chip-id"] = le64(id.ECID)
+	} else if m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded() {
 		values["unique-chip-id"] = le64(madeUpECID)
 	} else {
 		// Which system was started when it is not the usual one (the recovery system's name):
@@ -308,10 +339,12 @@ func (m *Machine) registry() *ioEntry {
 	if err != nil {
 		stopf("the I/O Registry is the device's tree, which could not be read: %v", err)
 	}
-	tree, err := parseDeviceTree(data, m.bootValues())
+	tree, err := parseDeviceTree(data, m.bootValues(), m.identityValues())
 	if err != nil {
 		stopf("the I/O Registry is the device's tree: %v", err)
 	}
+	m.chooseIdentity(tree)
+	tree.properties = append(tree.properties, platformProperties(tree)...)
 	m.ioRoot = &ioEntry{id: ioRegistryRootID, name: "Root", root: true, children: []*ioEntry{tree}}
 	tree.parent = m.ioRoot
 	// XNU hands out entry IDs at the first attachToParent: IODeviceTreeAlloc attaches every DT
@@ -662,6 +695,10 @@ func (p *Process) registryRequest(id uint32, body []byte) (migReply, bool) {
 			p.note("  I/O Registry entry at %s: found true", path)
 			return powerRoot{}.found(p), true
 		}
+		if path == powerPlaneRootPath { // the root of the plane of power (kext_identity.go)
+			p.note("  I/O Registry entry at %s: found true", path)
+			return powerPlaneRoot{}.found(p), true
+		}
 		e := p.fromPath(root, path)
 		p.note("  I/O Registry entry at %s: found %t", path, e != nil)
 		return p.migEntry(e), true
@@ -902,7 +939,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 			}
 			return migPropertyBytes(val, room), true
 		}
-		raw, found := property(e.properties, name)
+		raw, found := e.propertyValue(name)
 		p.note("  I/O Registry property bytes %s of %s: found %t", name, e.name, found)
 		if !found {
 			return migCode(ioReturnNoResources), true
@@ -960,7 +997,7 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		for i, property := range properties {
 			out = append(out, le32(ioSymbolType<<24|uint32(len(property.name)+1))...)
 			out = xpcPadded(append(out, str(property.name)...))
-			out = append(out, serializedData(property.value, i == len(properties)-1)...)
+			out = append(out, serializeIOVal(property.any(), i == len(properties)-1)...)
 		}
 		return p.migSerialized(out, buf, room), true
 	}
@@ -1132,7 +1169,7 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, b
 			p.unimplemented("I/O Registry property "+name+" of Root", nil)
 			return nil, false
 		}
-	} else if value, found := property(e.properties, name); found || options&ioRegistryRecursively == 0 {
+	} else if value, found := e.propertyValue(name); found || options&ioRegistryRecursively == 0 {
 		return value, found
 	}
 	if !p.knownPlane(e, plane, "search") {
@@ -1151,7 +1188,7 @@ func (e *ioEntry) search(p *Process, plane, name string, options uint32) (any, b
 			}
 			continue
 		}
-		if value, found := property(next.properties, name); found {
+		if value, found := next.propertyValue(name); found {
 			return value, true
 		}
 	}
