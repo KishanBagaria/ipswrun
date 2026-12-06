@@ -57,11 +57,23 @@ type hvTimebaseInfo struct {
 	numer, denom uint32
 }
 
+// libcCall calls a C function of libSystem or Hypervisor.framework with up to three arguments,
+// as package syscall calls libc, and blockingCall does it as one that may block, letting other
+// goroutines run meanwhile. They are what golang.org/x/sys calls by the same names. A trap takes
+// some ten calls to get and set registers and run the vCPU, and purego's SyscallN costs about four
+// times as much for each, and a function it binds with RegisterFunc about a microsecond.
+//
+//go:linkname libcCall syscall.rawSyscall
+func libcCall(fn, a1, a2, a3 uintptr) (r1, r2, err uintptr)
+
+//go:linkname blockingCall syscall.syscall
+func blockingCall(fn, a1, a2, a3 uintptr) (r1, r2, err uintptr)
+
 var darwinSys struct {
 	once         sync.Once
-	machAbsTime  func() uint64
+	machAbsTime  uintptr
 	machTimebase func(*hvTimebaseInfo) int32
-	icacheInval  func(unsafe.Pointer, uintptr)
+	icacheInval  uintptr
 	osRelease    func(uintptr)
 }
 
@@ -76,7 +88,11 @@ func initDarwinSys() {
 			if err != nil {
 				panic(fmt.Sprintf("libSystem has no %s: %v", name, err))
 			}
-			purego.RegisterFunc(fn, addr)
+			if raw, ok := fn.(*uintptr); ok {
+				*raw = addr
+			} else {
+				purego.RegisterFunc(fn, addr)
+			}
 		}
 		bind("mach_absolute_time", &darwinSys.machAbsTime)
 		bind("mach_timebase_info", &darwinSys.machTimebase)
@@ -92,10 +108,9 @@ func currentThreadID() uint64
 
 type hvfBackend struct {
 	getRegFn, setRegFn, getSysFn, setSysFn, runFn uintptr
+	vcpusExitFn, vtimerMaskFn                     uintptr
 	vmMap                                         func(addr unsafe.Pointer, ipa uint64, size uintptr, flags uint64) int32
 	vmUnmap                                       func(ipa uint64, size uintptr) int32
-	vcpusExit                                     func(vcpus *uint64, count uint32) int32
-	vtimerMask                                    func(vcpu uint64, masked bool) int32
 
 	vcpu         uint64
 	exit         *hvExit
@@ -149,8 +164,8 @@ func newVMBackend() (vmBackend, error) {
 		"hv_vm_map":                         &b.vmMap,
 		"hv_vm_unmap":                       &b.vmUnmap,
 		"hv_vcpu_create":                    &vcpuCreate,
-		"hv_vcpus_exit":                     &b.vcpusExit,
-		"hv_vcpu_set_vtimer_mask":           &b.vtimerMask,
+		"hv_vcpus_exit":                     &b.vcpusExitFn,
+		"hv_vcpu_set_vtimer_mask":           &b.vtimerMaskFn,
 		"hv_vcpu_set_trap_debug_exceptions": &trapDebug,
 		"hv_vcpu_get_vtimer_offset":         &getVtimerOffset,
 	} {
@@ -218,7 +233,7 @@ func newVMBackend() (vmBackend, error) {
 	if b.timebase.numer == 0 || b.timebase.denom == 0 {
 		b.timebase = hvTimebaseInfo{numer: 125, denom: 3}
 	}
-	_ = b.vtimerMask(b.vcpu, true)
+	b.vtimerMask(true)
 	b.ipaBitLen = ipaBits
 	return b, nil
 }
@@ -241,24 +256,24 @@ func (b *hvfBackend) unmapRegion(_ uint32, ipa uint64, size uint64) error {
 }
 
 func (b *hvfBackend) getReg(id vmReg) uint64 {
-	r, _, _ := purego.SyscallN(b.getRegFn, uintptr(b.vcpu), uintptr(id), uintptr(unsafe.Pointer(&b.scratch)))
+	r, _, _ := libcCall(b.getRegFn, uintptr(b.vcpu), uintptr(id), uintptr(unsafe.Pointer(&b.scratch)))
 	hvMust(r, "get_reg")
 	return b.scratch
 }
 
 func (b *hvfBackend) setReg(id vmReg, v uint64) {
-	r, _, _ := purego.SyscallN(b.setRegFn, uintptr(b.vcpu), uintptr(id), uintptr(v))
+	r, _, _ := libcCall(b.setRegFn, uintptr(b.vcpu), uintptr(id), uintptr(v))
 	hvMust(r, "set_reg")
 }
 
 func (b *hvfBackend) getSysRaw(raw uint32) uint64 {
-	r, _, _ := purego.SyscallN(b.getSysFn, uintptr(b.vcpu), uintptr(raw), uintptr(unsafe.Pointer(&b.scratch)))
+	r, _, _ := libcCall(b.getSysFn, uintptr(b.vcpu), uintptr(raw), uintptr(unsafe.Pointer(&b.scratch)))
 	hvMust(r, "get_sys_reg")
 	return b.scratch
 }
 
 func (b *hvfBackend) setSysRaw(raw uint32, v uint64) {
-	r, _, _ := purego.SyscallN(b.setSysFn, uintptr(b.vcpu), uintptr(raw), uintptr(v))
+	r, _, _ := libcCall(b.setSysFn, uintptr(b.vcpu), uintptr(raw), uintptr(v))
 	hvMust(r, "set_sys_reg")
 }
 
@@ -267,19 +282,29 @@ func (b *hvfBackend) setSys(id vmSysReg, v uint64) { b.setSysRaw(hvSysMap[id], v
 
 func (b *hvfBackend) icacheInvalidate(ptr unsafe.Pointer, size uintptr) {
 	if size > 0 {
-		darwinSys.icacheInval(ptr, size)
+		libcCall(darwinSys.icacheInval, uintptr(ptr), size, 0)
 	}
 }
 
 func (b *hvfBackend) virtualTime() uint64 {
-	return darwinSys.machAbsTime() - b.vtimerOffset
+	now, _, _ := libcCall(darwinSys.machAbsTime, 0, 0, 0)
+	return uint64(now) - b.vtimerOffset
+}
+
+// vtimerMask masks the vCPU's virtual timer, or lets it interrupt the guest.
+func (b *hvfBackend) vtimerMask(masked bool) {
+	var m uintptr
+	if masked {
+		m = 1
+	}
+	libcCall(b.vtimerMaskFn, uintptr(b.vcpu), m, 0)
 }
 
 func (b *hvfBackend) setDeadline(afterMicros uint64) {
 	if afterMicros == 0 {
 		b.deadline = 0
 		b.setSysRaw(hvSysCNTVCTL, 0)
-		_ = b.vtimerMask(b.vcpu, true)
+		b.vtimerMask(true)
 		return
 	}
 	// ticks = afterMicros * 1000 * denom / numer (128-bit safe).
@@ -296,7 +321,7 @@ func (b *hvfBackend) setDeadline(afterMicros uint64) {
 	b.deadline = b.virtualTime() + ticks
 	b.setSysRaw(hvSysCNTVCVAL, b.deadline)
 	b.setSysRaw(hvSysCNTVCTL, 1)
-	_ = b.vtimerMask(b.vcpu, false)
+	b.vtimerMask(false)
 }
 
 func (b *hvfBackend) deadlineExpired() bool {
@@ -310,19 +335,19 @@ func (b *hvfBackend) run(guest bool) (vmExit, error) {
 		}
 		b.setSysRaw(hvSysCNTVCVAL, b.deadline)
 		b.setSysRaw(hvSysCNTVCTL, 1)
-		_ = b.vtimerMask(b.vcpu, false)
+		b.vtimerMask(false)
 	} else if !guest && b.deadline != 0 {
 		// Helper routines (SIMD load/save) must finish even if the guest quantum already expired.
 		b.setSysRaw(hvSysCNTVCTL, 0)
-		_ = b.vtimerMask(b.vcpu, true)
+		b.vtimerMask(true)
 	}
-	r, _, _ := purego.SyscallN(b.runFn, uintptr(b.vcpu))
+	r, _, _ := blockingCall(b.runFn, uintptr(b.vcpu), 0, 0)
 	if int32(r) != 0 {
 		return vmExit{}, hvFormatErr(int32(r), "hv_vcpu_run")
 	}
 	switch b.exit.reason {
 	case hvExitVTimer:
-		_ = b.vtimerMask(b.vcpu, true)
+		b.vtimerMask(true)
 		return vmExit{kind: vmExitInterrupted}, nil
 	case hvExitCanceled:
 		return vmExit{kind: vmExitInterrupted}, nil
@@ -345,5 +370,5 @@ func (b *hvfBackend) run(guest bool) (vmExit, error) {
 
 func (b *hvfBackend) kick() {
 	vcpu := b.vcpu
-	b.vcpusExit(&vcpu, 1)
+	libcCall(b.vcpusExitFn, uintptr(unsafe.Pointer(&vcpu)), 1, 0)
 }
