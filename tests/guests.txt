@@ -246,3 +246,8 @@ npx	tests/kernel/sockets	macos,ios
 otherarch	tests/kernel/proc	macos
 protectedvolume	tests/kernel/system	macos
 tokenclass	tests/kernel/system	macos
+localopts	tests/kernel/sockets	macos,ios
+lowportroot	tests/kernel/sockets	macos	--root
+peercred	tests/kernel/sockets	macos,ios
+peerpid	tests/kernel/sockets	macos,ios
+peertoken	tests/kernel/sockets	macos,ios

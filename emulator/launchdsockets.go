@@ -17,10 +17,15 @@ import (
 // name to a process that is no job, and no name at all is EINVAL. The sockets stay launchd's
 // when the job ends, and its next run is given them again.
 //
-// Not as a Mac's: launchd makes them there when the job is loaded and starts the job when
-// someone connects or sends; here they are made when the job starts, and nobody is started by
-// them. For how many launchd lets wait was not measured, and is as many as may. A socket with
-// no path (of the Internet, by a port's name) is not made, and to ask for it stops.
+// Launchd makes them when the job is loaded, which on a Mac is as it starts up, and starts the
+// job when someone connects to one or sends to it (as measured there of a daemon made for it:
+// the sockets are there before it has run, looking at one starts nothing, a connection does,
+// and they stay when the job has ended). Here that is so of the daemons of the build's own
+// that the machine was told to start on demand, by a pattern their label matches
+// (Config.SocketJobs), from when the first program starts; of another job they are made when
+// it starts. A job that has ended is not started a second time by its sockets. For how many
+// launchd lets wait was not measured, and is as many as may. A socket with no path (of the
+// Internet, by a port's name) is not made, and to ask for it stops.
 
 // jobSocket is one socket of a job's plist that has a path.
 type jobSocket struct {
@@ -73,6 +78,80 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 	return list, true
 }
 
+// loadJobSockets has launchd listen for the daemons it starts by their sockets, once, as the
+// first program starts.
+func (m *Machine) loadJobSockets(p *Process) {
+	if m.socketsLoaded || m.cfg.SocketJobs == nil {
+		return
+	}
+	m.socketsLoaded = true
+	jobs, err := away(m.clock, m.cfg.SocketJobs)
+	if err != nil {
+		stopf("looking for the build's daemons that have sockets: %v", err)
+	}
+	if m.jobSockets == nil {
+		m.jobSockets, m.socketJobs = map[string]map[string][]*fd{}, map[*socket]*SocketJob{}
+	}
+	for i := range jobs {
+		job := &jobs[i]
+		for _, name := range slices.Sorted(maps.Keys(job.Sockets)) {
+			list, ok := jobSocketsOf(job.Sockets[name])
+			if !ok {
+				continue
+			}
+			var files []*fd
+			for _, s := range list {
+				f, ok := m.makeJobSocket(p, s, job.Label)
+				if !ok {
+					files = nil
+					break
+				}
+				files = append(files, f)
+			}
+			if files == nil {
+				continue
+			}
+			if m.jobSockets[job.Label] == nil {
+				m.jobSockets[job.Label] = map[string][]*fd{}
+			}
+			m.jobSockets[job.Label][name] = files
+			for _, f := range files {
+				m.socketJobs[f.sock] = job
+			}
+		}
+	}
+}
+
+// socketAsked is someone connecting or sending to a socket: launchd starts the job it listens
+// there for, if it has not been started.
+func (m *Machine) socketAsked(p *Process, s *socket) {
+	job := m.socketJobs[s]
+	if job == nil || m.jobStarts[job.Label] > 0 {
+		return
+	}
+	delete(m.socketJobs, s)
+	for other, whose := range m.socketJobs {
+		if whose == job {
+			delete(m.socketJobs, other)
+		}
+	}
+	g, err := away(m.clock, job.Start)
+	if err != nil {
+		stopf("looking for the build's %s: %v", job.Label, err)
+	}
+	if g == nil {
+		return
+	}
+	p.note("  launchd starts %s for its socket", g.Executable)
+	m.deferred = append(m.deferred, func() {
+		started, err := m.start(*g)
+		if err != nil {
+			stopf("starting %s for its socket: %v", g.Executable, err)
+		}
+		started.demanded = true
+	})
+}
+
 // makeJobSockets makes the sockets of a job that has just started, those that have a path and
 // are not there from an earlier run of it. One whose path cannot be had (something is there,
 // or nothing can be made there) is not made, and to ask for it stops.
@@ -97,7 +176,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 		}
 		var files []*fd
 		for _, s := range list {
-			f, ok := m.makeJobSocket(p, s)
+			f, ok := m.makeJobSocket(p, s, label)
 			if !ok {
 				files = nil
 				break
@@ -112,7 +191,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 
 // makeJobSocket makes one socket as launchd does: bound to its path and, a stream socket,
 // listening, the file root's and the group daemon's with the mode asked.
-func (m *Machine) makeJobSocket(p *Process, s jobSocket) (*fd, bool) {
+func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*fd, bool) {
 	t, ok := p.writableTarget(s.path)
 	if !ok || len(s.path) > localAddress-3 {
 		return nil, false
@@ -135,15 +214,20 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket) (*fd, bool) {
 		one.datagram = &datagrams{}
 	} else {
 		one.listening, one.backlog = true, mostWaiting
+		// launchd is who listens: root, in the one group 0, as a connection to cupsd's socket
+		// has it in a virtual machine (macOS 27.2).
+		one.listenCred = make([]byte, 76)
+		one.listenCred[8], one.listenCred[12] = 1, 0
 	}
 	one.name = make([]byte, localAddress) // a whole sockaddr_un, as the job is told its name is
 	one.name[0], one.name[1] = localAddress, domainLocal
 	copy(one.name[2:], s.path)
 	one.bound = true
+	one.lastPID = launchdPID
 	m.sockets[hostFileOf(&st)] = one
 	p.created(t)
 	m.own(hostFileOf(&st), Owner{0, 1})
-	p.note("  launchd listens at %s for %s", s.path, p.plist.Label)
+	p.note("  launchd listens at %s for %s", s.path, label)
 	const readWrite = 2 // O_RDWR
 	return &fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}, true
 }

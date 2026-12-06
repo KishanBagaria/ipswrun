@@ -72,6 +72,7 @@ func (p *Process) datagramPair(out uint64) int64 {
 		ends[i].peer, nobody.peer = nobody, ends[i]
 	}
 	ends[0].datagram.to, ends[1].datagram.to = ends[1], ends[0]
+	ends[0].lastPID, ends[1].lastPID = p.pid, p.pid
 	ends[0].datagram.from, ends[1].datagram.from = []*socket{ends[1]}, []*socket{ends[0]}
 	const readWrite = 2 // O_RDWR
 	first := p.newFD(&fd{kind: socketFD, sock: ends[0], flags: readWrite, refs: 1})
@@ -95,7 +96,11 @@ func (p *Process) datagramAt(path string) (*socket, int64) {
 	if err := statInRoot(t.root, t.rel, true, &st); err != nil {
 		return nil, hostErrno(err)
 	}
-	switch to := p.m.sockets[hostFileOf(&st)]; {
+	to := p.m.sockets[hostFileOf(&st)]
+	if to != nil {
+		p.m.socketAsked(p, to)
+	}
+	switch {
 	case to == nil:
 		return nil, -eNOTSOCK
 	case to.datagram == nil && to.cantSend && to.cantReceive: // closed: nobody has it, which is said first, by the source

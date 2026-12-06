@@ -439,7 +439,21 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
-	find, hostPort, serviceOwner := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed := launcher(image, program, env, cache.Platform.Embedded())
+	// The daemons launchd listens at sockets for are those a pattern names by their label.
+	socketJobs := func() ([]SocketJob, error) {
+		if len(run.OnDemand) == 0 {
+			return nil, nil
+		}
+		all, err := socketed()
+		var named []SocketJob
+		for _, job := range all {
+			if slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+				named = append(named, job)
+			}
+		}
+		return named, err
+	}
 	launch := func(service string, system bool) (*Guest, error) {
 		for _, pattern := range append(slices.Clone(run.OnDemand), alwaysOnDemand...) {
 			if ok, _ := pathpkg.Match(pattern, service); ok {
@@ -471,7 +485,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		data, err := f.ReadAll()
 		return data, err == nil, err
 	})
-	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
+	m, err := NewMachine(Config{Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -1006,8 +1020,9 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error)) {
 	var daemons, agents map[string]*launchdJob
+	socketed := map[string]*launchdJob{} // the daemons that have sockets for launchd to listen at, by label
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
@@ -1088,6 +1103,9 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		job.path = path
 		job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+		if !agent && len(job.Sockets) > 0 {
+			socketed[job.Label] = job
+		}
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
 				continue
@@ -1149,6 +1167,28 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 				job.jetsam = func() (int64, error) { return jetsam(job.Label) }
 			}
 		}
+		// The daemons with sockets, which the maps have only if they have services too.
+		for _, job := range d {
+			if len(job.Sockets) > 0 {
+				socketed[job.Label] = job
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(ld)) {
+			raw, _ := ld[k].(map[string]any)
+			if raw == nil || !strings.Contains(k, "/LaunchDaemons/") || raw["Sockets"] == nil {
+				continue
+			}
+			job, err := parseLaunchdJob(raw, false, penv)
+			if err != nil {
+				return nil, nil, false, fmt.Errorf("launchd.plist %s: %w", k, err)
+			}
+			if job == nil || len(job.Sockets) == 0 || socketed[job.Label] != nil {
+				continue
+			}
+			job.path = k
+			job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+			socketed[job.Label] = job
+		}
 		return d, a, true, nil
 	}
 	ensureLoaded := func() error {
@@ -1199,6 +1239,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return specialPorts[which], nil
 	}
+	var guestOf func(job *launchdJob) (*Guest, error)
 	find := func(service string, system bool) (*Guest, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
@@ -1210,6 +1251,9 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if job == nil {
 			return nil, nil
 		}
+		return guestOf(job)
+	}
+	guestOf = func(job *launchdJob) (*Guest, error) {
 		args := job.ProgramArguments
 		path := job.Program
 		if path == "" && len(args) > 0 {
@@ -1272,7 +1316,18 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return NoJobs, nil
 	}
-	return find, hostPort, owner
+	sockets := func() ([]SocketJob, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		var list []SocketJob
+		for _, label := range slices.Sorted(maps.Keys(socketed)) {
+			job := socketed[label]
+			list = append(list, SocketJob{Label: label, Sockets: job.Sockets, Start: func() (*Guest, error) { return guestOf(job) }})
+		}
+		return list, nil
+	}
+	return find, hostPort, owner, sockets
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

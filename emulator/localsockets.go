@@ -82,6 +82,7 @@ func sysBind(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	s.lastPID = p.pid
 	if s.udp != nil {
 		return p.udpBind(s, a)
 	}
@@ -151,6 +152,7 @@ func sysListen(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	s.lastPID = p.pid
 	switch {
 	case s.udp != nil, s.icmp != nil: // as measured
 		return -eOPNOTSUPP
@@ -169,6 +171,7 @@ func sysListen(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	s.listening, s.backlog = true, int(int32(a[1]))
+	s.listenCred = p.credentials() // each time it is told to: from the source (unp_listen)
 	if s.backlog <= 0 || s.backlog > mostWaiting {
 		s.backlog = mostWaiting
 	}
@@ -188,6 +191,7 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return errno
 	}
 	s := f.sock
+	s.lastPID = p.pid
 	if s.udp != nil {
 		return p.udpConnect(s, a)
 	}
@@ -252,6 +256,9 @@ func sysConnect(p *Process, a []uint64) int64 {
 		return hostErrno(err)
 	}
 	to := p.m.sockets[hostFileOf(&st)]
+	if to != nil {
+		p.m.socketAsked(p, to)
+	}
 	switch {
 	case to == nil:
 		return -eNOTSOCK
@@ -264,6 +271,8 @@ func sysConnect(p *Process, a []uint64) int64 {
 	}
 	end := &socket{pair: s.pair, second: true, name: to.name, peer: s, sends: to.sends, takes: to.takes, reuse: to.reuse} // with the sizes and SO_REUSEADDR of the one that listens, as measured
 	s.peer, s.lone = end, false
+	end.peerCred, s.peerCred = p.credentials(), to.listenCred
+	end.lastPID = to.lastPID
 	to.pending = append(to.pending, end)
 	to.tell(true, false)
 	s.tell(false, true)
@@ -326,6 +335,7 @@ func (p *Process) tryAccept(op *pipeOp) (int64, bool) {
 	}
 	end := s.pending[0]
 	s.pending = s.pending[1:]
+	s.lastPID, end.lastPID = p.pid, p.pid
 	if p.full() {
 		// With no descriptor to give, the one that waited is let go, by the source: who
 		// connected finds the other end gone.

@@ -68,17 +68,24 @@ type socket struct {
 	rights []*rights
 	// datagram, of a datagram socket, is what it has that a stream socket has not (see
 	// datagrams.go).
-	datagram *datagrams
-	route    bool         // a routing socket (see routesocket.go)
-	family   uint32       // of a routing socket: the one family it is told of, or 0 for all (its protocol)
-	kernel   []datagram   // of a socket the kernel tells things on: its messages that wait, which data holds end to end (see kernelmessages.go)
-	tcp      *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
-	control  *kernControl // of a control socket (see control.go), which does too
-	udp      *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
-	icmp     *icmp        // of an unprivileged ICMP/ICMPv6 datagram socket (see icmp.go)
-	dns      *dnsConn     // virtual /var/run/mDNSResponder server end under --network (see dns.go)
-	defunct  bool         // SO_DEFUNCTOK was set
-	reuse    bool         // SO_REUSEADDR was set on a local socket
+	datagram  *datagrams
+	route     bool         // a routing socket (see routesocket.go)
+	family    uint32       // of a routing socket: the one family it is told of, or 0 for all (its protocol)
+	kernel    []datagram   // of a socket the kernel tells things on: its messages that wait, which data holds end to end (see kernelmessages.go)
+	tcp       *tcp         // of a TCP socket (see tcp.go), which answers for itself in everything
+	control   *kernControl // of a control socket (see control.go), which does too
+	udp       *udp         // of a datagram socket of the Internet (see udp.go), of which little is there
+	icmp      *icmp        // of an unprivileged ICMP/ICMPv6 datagram socket (see icmp.go)
+	dns       *dnsConn     // virtual /var/run/mDNSResponder server end under --network (see dns.go)
+	defunct   bool         // SO_DEFUNCTOK was set
+	reuse     bool         // SO_REUSEADDR was set on a local socket
+	reusePort bool         // and SO_REUSEPORT
+	// Of a local stream socket (see peerCredentials): who the other end was when the two were
+	// connected, and, of one that listens, who told it to.
+	peerCred, listenCred []byte
+	// lastPID is the process that last used it (see peerPID), and gone that it was closed.
+	lastPID uint32
+	gone    bool
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told      [2]uint64
@@ -236,6 +243,7 @@ func sysSocket(p *Process, a []uint64) int64 {
 	one, never := &socket{pair: pair, events: &eventFilter{vendor: ^uint32(0), room: 32768}}, &socket{pair: pair, second: true}
 	one.peer, never.peer = never, one
 	const readWrite = 2 // O_RDWR
+	one.lastPID = p.pid
 	return int64(p.newFD(&fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}))
 }
 
@@ -302,6 +310,9 @@ func sysSocketpair(p *Process, a []uint64) int64 {
 	p.m.pipes++
 	pair := &socketPair{id: p.m.pipes}
 	one, two := &socket{pair: pair}, &socket{pair: pair, second: true}
+	one.peerCred = p.credentials()
+	one.lastPID, two.lastPID = p.pid, p.pid
+	two.peerCred = one.peerCred
 	one.peer, two.peer = two, one
 	const readWrite = 2 // O_RDWR
 	first := p.newFD(&fd{kind: socketFD, sock: one, flags: readWrite, refs: 1})
@@ -360,6 +371,7 @@ func (p *Process) socketClosed(f *fd) {
 	if s.datagram != nil {
 		p.datagramClosed(s)
 	}
+	s.gone = true
 	s.data = nil
 	for _, r := range s.rights { // what was sent to it and never received is nobody's now
 		for _, file := range r.files {
@@ -421,6 +433,7 @@ func (p *Process) socketReceiveInto(f *fd, op *pipeOp) int64 {
 // bytes is wanted (recvmsg).
 func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 	f := op.f
+	f.sock.lastPID = p.pid
 	for _, s := range op.into {
 		op.room += s.size
 	}
@@ -545,6 +558,7 @@ func (p *Process) socketSend(f *fd, data []byte, flags uint64, written bool) int
 // sendOp is socketSend for an operation that may have descriptors to go with the bytes (sendmsg).
 func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 	f, flags := op.f, op.flags
+	f.sock.lastPID = p.pid
 	if f.sock.datagram != nil {
 		if op.files != nil {
 			for _, file := range op.files {
@@ -926,6 +940,66 @@ const (
 	optionToSend       = 0x1024 // SO_NWRITE
 )
 
+// optionPeerCred is LOCAL_PEERCRED, which a local socket is asked at any level but the socket's
+// own: the source looks at the option alone, and levels 0, 6 and 12345 answer alike, as measured.
+const optionPeerCred = 1
+
+// optionPeerPID and optionPeerEffectivePID are LOCAL_PEERPID and LOCAL_PEEREPID.
+const (
+	optionPeerPID          = 2
+	optionPeerEffectivePID = 3
+	optionPeerToken        = 6 // LOCAL_PEERTOKEN
+)
+
+// peerPID is LOCAL_PEERPID of a local socket, and LOCAL_PEEREPID, which is the same where no
+// socket acts for another process, as none does here (tests/kernel/sockets/peerpid.c, as
+// measured on macOS 27.2.1): the process that last used the socket it is connected to. That is
+// who made it; who bound it, told it to listen, connected it, or accepted on it; and who last
+// sent on it, received from it or polled it: to ask it its kind does not count. One accepted
+// starts with the last user of the one that listened. With no socket connected to, or that
+// one closed, it is ENOTCONN; a datagram socket has the one it sends to.
+// From the source, not measured: a kqueue's watch of a socket counts as a poll does.
+func (s *socket) peerPID() ([]byte, int64) {
+	other := s.peer
+	if s.datagram != nil {
+		other = s.datagram.to
+	} else if s.lone {
+		other = nil
+	}
+	if other == nil || other.gone {
+		return nil, -eNOTCONN
+	}
+	return le32(other.lastPID), 0
+}
+
+// credentials is the process as a struct xucred says it (cru2x): a version of 0, the user it
+// acts as, how many groups it is in and up to 16 of them, the one it acts as first.
+func (p *Process) credentials() []byte {
+	groups := p.groupList()
+	groups = groups[:min(len(groups), 16)]
+	b := make([]byte, 76)
+	le.PutUint32(b[4:], p.uid)
+	le.PutUint16(b[8:], uint16(len(groups)))
+	copy(b[12:], le32(groups...))
+	return b
+}
+
+// peerCredentials is LOCAL_PEERCRED of a local socket (tests/kernel/sockets/peercred.c, as
+// measured on macOS 27.2.1 and, as root, in a virtual machine, macOS 27.2): who the other end
+// was when the two were connected, which stays so when that end is closed. The end that
+// connected has who told the other to listen, as soon as it has connected; the end that was
+// accepted has who connected; each of a pair has who made it. A stream socket that is not
+// connected is ENOTCONN and a datagram socket EINVAL, one of a pair too.
+func (s *socket) peerCredentials() ([]byte, int64) {
+	switch {
+	case s.datagram != nil:
+		return nil, -eINVAL
+	case s.peerCred == nil:
+		return nil, -eNOTCONN
+	}
+	return s.peerCred, 0
+}
+
 // sysGetsockopt is getsockopt(socket, level, option, where its value goes, how much room there
 // is and then how much was used).
 func sysGetsockopt(p *Process, a []uint64) int64 {
@@ -1010,6 +1084,34 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		p.write(a[4], le32(uint32(room)))
 		return 0
 	}
+	if local := f.sock.control == nil && f.sock.tcp == nil && !f.sock.route && f.sock.events == nil && a[1] != levelSocket; local && (a[2] == optionPeerCred || a[2] == optionPeerPID || a[2] == optionPeerEffectivePID || a[2] == optionPeerToken) {
+		said, errno := f.sock.peerCredentials()
+		if a[2] != optionPeerCred {
+			said, errno = f.sock.peerPID()
+		}
+		if a[2] == optionPeerToken && errno == 0 {
+			// LOCAL_PEERTOKEN (tests/kernel/sockets/peertoken.c, as measured on macOS 27.2.1):
+			// the audit token of that process, and EINVAL once it has ended.
+			switch about := p.m.process(le.Uint32(said)); {
+			case about != nil:
+				said = auditToken(about.uid, about.gid, about.pid, about.version, about.auditSessionOf())
+			case le.Uint32(said) == launchdPID:
+				said = auditToken(0, 0, launchdPID, launchdLineage.version, auditSession)
+			default:
+				return -eINVAL
+			}
+		}
+		if errno != 0 {
+			return errno
+		}
+		room := min(int(p.u32(a[4])), len(said))
+		if a[3] == 0 {
+			room = 0
+		}
+		p.write(a[3], said[:room])
+		p.write(a[4], le32(uint32(room)))
+		return 0
+	}
 	switch {
 	case f.sock.control != nil:
 	case f.sock.tcp != nil:
@@ -1029,6 +1131,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	case f.sock.datagram != nil && a[2] == optionReuse:
 		value = uint32(truth(f.sock.reuse)) * optionReuse
+	case a[2] == optionShare:
+		value = uint32(truth(f.sock.reusePort)) * optionShare
 	case f.sock.datagram != nil && a[2] == optionType:
 		value = socketDatagram
 	case f.sock.datagram != nil && a[2] == optionSendSize:
@@ -1037,6 +1141,8 @@ func sysGetsockopt(p *Process, a []uint64) int64 {
 		if value = datagramRoom; f.sock.takes != 0 {
 			value = uint32(f.sock.takes)
 		}
+	case f.sock.datagram != nil && a[2] == optionNoSignal: // kept and said back, as of a stream socket: as measured
+		value = uint32(truth(f.noSigpipe))
 	case f.sock.datagram != nil:
 		p.unimplemented("getsockopt of a datagram socket other than its kind and its sizes", a)
 		return -eNOSYS
@@ -1200,6 +1306,22 @@ func sysSetsockopt(p *Process, a []uint64) int64 {
 		}
 		f.sock.reuse = p.u32(a[3]) != 0
 		return 0
+	case a[1] == levelSocket && a[2] == optionShare:
+		// SO_REUSEPORT of a local socket (libcups sets it on the one it connects to cupsd by):
+		// kept and said back as 512, as measured of a stream socket, a datagram socket and one
+		// of a pair; what is refused is as of SO_REUSEADDR, the two being one case in the source.
+		if a[3] == 0 && a[4] != 0 {
+			return -eFAULT
+		}
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		f.sock.reusePort = p.u32(a[3]) != 0
+		return 0
+	case a[1] == levelTCP && a[2] == 1 && a[4] == 4:
+		// TCP_NODELAY of a local socket, which libcups sets too: EOPNOTSUPP, as measured of all
+		// three kinds.
+		return -eOPNOTSUPP
 	case a[1] == levelSocket && a[2] == optionDefunct && a[4] == 4 && f.sock.datagram == nil && f.sock.events == nil:
 		// That the kernel may take the socket from a process it puts to sleep (SO_DEFUNCTOK),
 		// which libsystem_dnssd says of its own: kept and said back, as measured; nothing here

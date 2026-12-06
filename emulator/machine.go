@@ -74,9 +74,12 @@ type Machine struct {
 	classMap             *classMap // the kernel's map of storage classes, once read (see storageclass.go)
 	classMapErr          error
 	classMapRead         bool
-	classNumbers         map[string]int              // the number each storage class was given when it was first met
-	sandboxUsers         *sandboxUserTable           // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
-	fifos                map[hostFile]bool           // the named pipes guests have made under the home and mounts (see sysMkfifo)
+	classNumbers         map[string]int         // the number each storage class was given when it was first met
+	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
+	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
+	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
+	socketsLoaded        bool
+	closing              bool                        // the run is over and its processes are being let go
 	jobSockets           map[string]map[string][]*fd // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
 	sockets              map[hostFile]*socket        // the sockets guests have bound to names there (see sysBind)
 	tcpPorts             map[uint16]*tcpPort         // who has each TCP port of this machine (see tcp.go)
@@ -210,6 +213,14 @@ type Job struct {
 	plist        *launchdJob // the plist it was read from (see jobAttrs)
 }
 
+// SocketJob is a daemon of the build's that has sockets launchd listens at: its label, the
+// Sockets of its plist, and how it is found to be started.
+type SocketJob struct {
+	Label   string
+	Sockets map[string]any
+	Start   func() (*Guest, error)
+}
+
 // Owner is a user and its group, by their numbers.
 type Owner struct{ UID, GID uint32 }
 
@@ -278,6 +289,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if len(m.procs) == 1 && m.cfg.Terminal != nil {
 		m.attachHostTTY(p, m.cfg.Terminal)
 	}
+	m.loadJobSockets(p)
 	p.lineage = m.descend(launchdLineage, p.uuid)
 	if g.Root {
 		p.uid, p.gid = 0, 0
@@ -290,6 +302,19 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.raise(p.raisedBy(path))
 	}
 	p.systemSession, p.plist = g.SystemSession, g.Job
+	if g.Job != nil && !g.Job.Agent && !p.cache.Platform.Embedded() {
+		// The session of a Mac's daemon is logged in as the user its job runs as, by name: root,
+		// or the plist's UserName (as getlogin has it in daemons run as root, _lp and _audiomxd
+		// in a virtual machine, macOS 27.2). An iPhone's was not measured.
+		name := "root"
+		if g.Job.plist != nil && g.Job.plist.UserName != "" {
+			name = g.Job.plist.UserName
+		}
+		if m.logins == nil {
+			m.logins = map[uint32]string{}
+		}
+		m.logins[p.sessionOf()] = name
+	}
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
 	p.coalitions = m.newCoalitions()
@@ -324,6 +349,7 @@ func (m *Machine) Processes() []*Process { return m.procs }
 func (m *Machine) Close() {
 	vmReport()
 	m.hostClose()
+	m.closing = true // nobody waits any more: a file closed now wakes no one (see streamChanged)
 	for _, p := range append(m.procs, m.replaced...) {
 		p.Close()
 	}

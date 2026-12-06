@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "uid 0\nv4 127.0.0.1:700 reuse 0 low 0 -> 0 errno 0, name port same\nv4 127.0.0.1:700 reuse 0 low 0 -> -1 errno 48, name port 0\nlisten 0 errno 0\nconnect 0 errno 0\nv4 0.0.0.0:701 reuse 0 low 0 -> 0 errno 0, name port same\nv4 127.0.0.1:1 reuse 0 low 0 -> 0 errno 0, name port same\nv4 127.0.0.1:1023 reuse 1 low 0 -> 0 errno 0, name port same\nv6 ::1:702 only 1 low 0 -> 0 errno 0, name port same\nv6 :::703 only 0 low 0 -> 0 errno 0, name port same\nv6 ::1:631 only 1 low 0 -> 0 errno 0, name port same\nv4 127.0.0.1:631 reuse 1 low 0 -> 0 errno 0, name port same\n",
+  "version": "11.6"
+}

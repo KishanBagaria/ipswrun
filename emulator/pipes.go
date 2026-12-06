@@ -339,6 +339,9 @@ func (p *Process) pipeChanged(q *pipe) {
 
 // streamChanged does that for the pipe or the pair of sockets with a number.
 func (m *Machine) streamChanged(id uint64) {
+	if m.closing {
+		return
+	}
 	for _, owner := range m.procs {
 		if owner.exited {
 			continue
@@ -967,6 +970,11 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 		return 0, true
 	case f == nil, f.isDirectory():
 		return pollInvalid, true
+	}
+	if f.kind == socketFD {
+		f.sock.lastPID = p.pid // see peerPID
+	}
+	switch {
 	case f.noFile() && events&0x1E00 != 0: // four bits poll has no name for: as measured
 		return pollInvalid, true
 	case f.kq != nil:

@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "a local stream socket\n  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0\n  TCP_NODELAY    set -1 errno 102\na local datagram socket\n  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0\n  TCP_NODELAY    set -1 errno 102\none of a pair\n  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0\n  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0\n  TCP_NODELAY    set -1 errno 102\n",
+  "version": "11.6"
+}

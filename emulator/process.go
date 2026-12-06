@@ -292,6 +292,9 @@ type Config struct {
 	// that no guest provides, for launchd to start: nil if the build has none. system says the
 	// one who asks is root, and sees only the daemons.
 	Launch func(service string, system bool) (*Guest, error)
+	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
+	// and start when one is connected or sent to; nil for none.
+	SocketJobs func() ([]SocketJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.
 	HostSpecialPort func(which uint32) (string, error)

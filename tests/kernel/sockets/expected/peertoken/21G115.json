@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "one of a pair (room 32): 0 errno 0, 32 bytes, mine, then ee\none of a pair (room 40): 0 errno 0, 32 bytes, mine, then ee\none of a pair (room 31): 0 errno 0, 31 bytes, mine, then ee\none of a pair (room 0): 0 errno 0, 0 bytes, nothing, then ee\none of a pair the child wrote to (room 32): 0 errno 0, 32 bytes, another's, then ee\none of a pair the child wrote to and is gone (room 32): -1 errno 22, 32 bytes\none of a pair, the other closed (room 32): -1 errno 57, 32 bytes\na fresh socket (room 32): -1 errno 57, 32 bytes\none of a datagram pair (room 32): 0 errno 0, 32 bytes, mine, then ee\na datagram socket (room 32): -1 errno 57, 32 bytes\n",
+  "version": "12.6"
+}

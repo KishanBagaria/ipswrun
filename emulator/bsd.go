@@ -943,8 +943,9 @@ const maxLogName = 255
 
 // sysGetlogin is getlogin(buffer, size): the name the process's session was logged in under,
 // copied with the zeros after it for as much of the kernel's own buffer as there is room for.
-// A program run by hand on a Mac is in its user's session. What launchd's own session is called,
-// which a daemon and everything on an iPhone are in, is not known here.
+// A program run by hand on a Mac is in its user's session, and a Mac's daemon in one named for
+// the user its job runs as (see Machine.start). What a program run by hand as root is in, and
+// everything on an iPhone, is not known here.
 func sysGetlogin(p *Process, a []uint64) int64 {
 	if set, ok := p.m.logins[p.sessionOf()]; ok {
 		name := make([]byte, maxLogName)
@@ -953,7 +954,7 @@ func sysGetlogin(p *Process, a []uint64) int64 {
 		return 0
 	}
 	if p.uid == 0 || p.cache.Platform.Embedded() {
-		p.unimplemented("getlogin of a daemon, or on iOS", a)
+		p.unimplemented("getlogin as root outside a daemon, or on iOS", a)
 		return -eNOENT
 	}
 	name := make([]byte, maxLogName)

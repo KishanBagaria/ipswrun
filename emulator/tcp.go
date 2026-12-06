@@ -471,7 +471,9 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 // tcpBind is bind: to 127.0.0.1 or to every address of the machine (0.0.0.0), at a port or at
 // one of the kernel's choosing (0). As measured: a socket that has a name already is EINVAL,
 // a port that is taken EADDRINUSE (see tcpBindable), and an address that is not the
-// machine's EADDRNOTAVAIL.
+// machine's EADDRNOTAVAIL. A port below 1024 is root's as any other port is (as measured as
+// root in a virtual machine, macOS 27.2: 127.0.0.1 and ::1 at 1, 631, 700 and 1023, a second
+// bind EADDRINUSE, listened at and connected to).
 func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 	t := s.tcp
 	port, where, said, errno := p.tcpWhere(t, a, "bind")
@@ -489,9 +491,6 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eADDRNOTAVAIL
 	case port != 0 && port < 1024 && p.uid != 0 && where != toAny: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
 		return -eACCES
-	case port != 0 && port < 1024 && p.uid == 0:
-		p.unimplemented(fmt.Sprintf("bind of a TCP socket to the port %d by root", port), a)
-		return -eNOSYS
 	case port == 0 && t.ports == 2 && p.uid != 0: // a port below 1024 is root's to have: as measured
 		return -ePERM
 	case port == 0 && t.ports == 2:
