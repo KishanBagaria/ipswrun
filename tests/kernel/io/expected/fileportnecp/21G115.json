@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "necp_open: a descriptor (errno 0)\na right made of it: 0 (errno 0)\na descriptor from the right: one (errno 0)\nfstat of it: -1 (errno 9)\nthe first: an agent there is not, read: -1 (errno 2)\nthe second: an agent there is not, read: -1 (errno 2)\nthe first, closed: an agent there is not, read: -1 (errno 9)\nthe second, the first closed: an agent there is not, read: -1 (errno 2)\nanother from the right, both closed: one (errno 0)\nthat one: an agent there is not, read: -1 (errno 2)\n",
+  "version": "12.6"
+}

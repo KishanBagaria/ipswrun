@@ -29,16 +29,20 @@ package emulator
 //
 // From the source and not measured: the lengths of a change are looked at as a
 // registration's are. Not here: what an agent does for a connection being made (NECP is not
-// told of them), an agent given to an interface, tokens, a nexus, and requests sent as
-// messages, which stop.
+// told of them), an agent given to an interface, a nexus, and requests sent as messages,
+// which stop. An agent's tokens are kept and counted as measured (agenttokens.c, as root in
+// the same virtual Mac); a client taking one (necp_client_action 22) stops.
 type netAgent struct {
-	body []byte // struct netagent and its data
-	uses uint64
+	body     []byte // struct netagent and its data
+	uses     uint64
+	tokens   [][]byte // what its daemon gave for its clients to take, oldest first
+	lowWater uint32   // the count of tokens below which the daemon is to be asked for more
 }
 
 const (
 	agentHeader     = 216 // sizeof(struct netagent)
 	agentMostData   = 4096
+	agentMostTokens = 256 // NETAGENT_MAX_TOKEN_COUNT
 	agentRegistered = 1
 	agentActive     = 2
 )
@@ -189,7 +193,39 @@ func (p *Process) agentsSetOption(c *kernControl, a []uint64) int64 {
 			return -eNOENT
 		}
 		is.uses = p.u64(at + named)
-	case 11, 20, 21, 22, 24, 27: // a nexus, a group, tokens, an error to forget: by the source
+	case 21: // NETAGENT_OPTION_TYPE_ADD_TOKEN: a token's bytes, after the agent's name where there are many
+		named := 16 * uint64(truth(c.manyAgents))
+		if at == 0 || length == 0 || length < named || length > named+agentMostData {
+			return -eINVAL
+		}
+		is := p.agentAsked(c, at)
+		switch {
+		case is == nil:
+			return -eNOENT
+		case len(is.tokens) >= agentMostTokens:
+			return -eINVAL
+		}
+		is.tokens = append(is.tokens, p.read(at+named, length-named))
+	case 22: // NETAGENT_OPTION_TYPE_FLUSH_TOKENS: whatever comes with it is not read, but for the name
+		if c.manyAgents && (at == 0 || length != 16) {
+			return -eINVAL
+		}
+		is := p.agentAsked(c, at)
+		if is == nil {
+			return -eNOENT
+		}
+		is.tokens = nil
+	case 24: // NETAGENT_OPTION_TYPE_TOKEN_LOW_WATER
+		named := 16 * uint64(truth(c.manyAgents))
+		if at == 0 || length != named+4 {
+			return -eINVAL
+		}
+		is := p.agentAsked(c, at)
+		if is == nil {
+			return -eNOENT
+		}
+		is.lowWater = p.u32(at + named)
+	case 11, 20, 27: // a nexus, a group, an error to forget: by the source
 		p.unimplemented("this option of the network's agents set, which was not measured", a)
 		return -eNOSYS
 	default:
@@ -212,9 +248,20 @@ func (p *Process) agentsGetOption(c *kernControl, a []uint64) int64 {
 			return -eNOENT
 		}
 		p.write(at+named, le64(is.uses))
-	case 23, 24: // tokens: by the source
-		p.unimplemented("this option of the network's agents read, which was not measured", a)
-		return -eNOSYS
+	case 23, 24: // NETAGENT_OPTION_TYPE_TOKEN_COUNT and _TOKEN_LOW_WATER: four bytes, after the agent's name
+		named := 16 * uint64(truth(c.manyAgents))
+		if at == 0 || a[4] == 0 || uint64(p.u32(a[4])) != named+4 {
+			return -eINVAL
+		}
+		is := p.agentAsked(c, at)
+		if is == nil {
+			return -eNOENT
+		}
+		said := is.lowWater
+		if option == 23 {
+			said = uint32(len(is.tokens))
+		}
+		p.write(at+named, le.AppendUint32(nil, said))
 	default:
 		return -eNOPROTOOPT
 	}

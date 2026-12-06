@@ -1,5 +1,7 @@
 package emulator
 
+import "slices"
+
 // The kernel's network policy, as far as configd asks of it when it starts: a session, to which
 // it adds policies and has them applied. The session is given as the kernel's source has it
 // (bsd/net/necp.c) and as a Mac's configd was seen to be answered (dtrace, macOS 27.2 in a
@@ -11,14 +13,16 @@ package emulator
 type necpSession struct {
 	last     uint32
 	policies map[uint32][]byte
+	priority uint32 // where it stands among the sessions; kept, and nothing is ordered by it
 }
 
 const (
 	eNODEV = 19
 
-	necpPolicyAdd      = 1
-	necpPolicyApplyAll = 4
-	necpPolicyMost     = 1024 + 512 + 4096 // NECP_MAX_POLICY_SIZE: the most a policy may take
+	necpPolicyAdd       = 1
+	necpPolicyApplyAll  = 4
+	necpSessionPriority = 7                 // NECP_SESSION_ACTION_SET_SESSION_PRIORITY
+	necpPolicyMost      = 1024 + 512 + 4096 // NECP_MAX_POLICY_SIZE: the most a policy may take
 )
 
 // sysNecpSessionOpen is necp_session_open(flags). A program that is not the system's own is
@@ -41,7 +45,8 @@ func sysNecpSessionOpen(p *Process, a []uint64) int64 {
 
 // sysNecpSessionAction is necp_session_action(session, action, in, its length, out, its length).
 // Of a descriptor that is not open it is EBADF and of one that is no session ENODEV, as
-// measured. Adding a policy and applying them all are what configd asks; any other action stops.
+// measured. Adding a policy and applying them all are what configd asks, and CommCenter says
+// where its session stands among the others; any other action stops.
 func sysNecpSessionAction(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	switch {
@@ -70,6 +75,23 @@ func sysNecpSessionAction(p *Process, a []uint64) int64 {
 		p.write(out, le32(s.last))
 		return 0
 	case necpPolicyApplyAll:
+		return 0
+	case necpSessionPriority:
+		// The session's place among the sessions, which orders their policies: four bytes or
+		// more, of which four are read, any number taken and nothing answered, as measured as
+		// root and as a user in a virtual Mac with SIP off, of a program signed with the
+		// entitlement to open a session (macOS 27.2). The source has four of the places asked a
+		// privilege for, which that entitlement was measured to give; without it, it stops.
+		in, inSize := a[2], a[3]
+		if inSize < 4 || in == 0 {
+			return -eINVAL
+		}
+		priority := p.u32(in)
+		if slices.Contains([]uint32{1, 2, 3, 9}, priority) && p.uid != 0 && !p.hasBoolEntitlement("com.apple.private.necp.policies") {
+			p.unimplemented("a place among the sessions of the network's policy that asks a privilege, set by who is not root and has no entitlement to policies", a)
+			return -eNOSYS
+		}
+		s.priority = priority
 		return 0
 	}
 	p.unimplemented("necp_session_action of a kind configd was not seen to ask", a)

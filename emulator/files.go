@@ -1102,8 +1102,11 @@ func sysFstat64(p *Process, a []uint64) (r int64) {
 		p.write(a[1], b)
 		return 0
 	}
-	if f.necp != nil {
-		return p.sessionOnly(a)
+	if f.necp != nil || f.necpClient != nil {
+		// A descriptor of the network's policy is none that fstat knows: as measured of a
+		// client's (tests/kernel/io/fileportnecp.c) and of a session's (as root in a virtual
+		// Mac with SIP off, of a program signed with the entitlement to open one).
+		return -eBADF
 	}
 	if f.fseDevice {
 		p.write(a[1], fseventsStat())

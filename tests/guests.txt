@@ -89,6 +89,7 @@ kqopens	tests/kernel/io	macos
 kqmsync	tests/kernel/io	macos,ios
 fsfilter	tests/kernel/io	macos,ios
 fileport	tests/kernel/io	macos,ios
+fileportnecp	tests/kernel/io	macos
 nofile	tests/kernel/io	macos,ios
 kqueue	tests/kernel/io	macos,ios
 links	tests/kernel/files	macos,ios
@@ -242,6 +243,7 @@ defif	tests/kernel/sockets	macos
 defifroot	tests/kernel/sockets	macos	--root
 netagents	tests/kernel/sockets	macos
 netagentsroot	tests/kernel/sockets	macos	--root
+agenttokens	tests/kernel/sockets	macos	--root
 bootuuid	tests/kernel/system	macos
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios

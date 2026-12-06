@@ -41,9 +41,10 @@ func sysFileportMakeport(p *Process, a []uint64) int64 {
 		return -eBADF
 	case f.kq != nil || f.fse != nil || f.fseDevice || f.sem != nil:
 		return -eINVAL // fg_sendable: none of a kqueue, fsevents or a semaphore
-	case f.necp != nil || f.necpClient != nil:
-		p.unimplemented("fileport_makeport of a session with the network's policy", a)
-		return -eNOSYS
+		// A descriptor of the network's policy is one a right is made of, a client's
+		// (tests/kernel/io/fileportnecp.c) and a session's (as measured as root in a virtual Mac
+		// with SIP off, of a program signed with the entitlement to open one): the descriptor
+		// from the right is the same session, and outlives the first.
 	case p.guards[a[0]]&guardFileport != 0:
 		p.unimplemented("fileport_makeport of a descriptor guarded against it (GUARD_FILEPORT), which raises a guard exception", a)
 		return -eNOSYS
