@@ -1585,13 +1585,19 @@ func tcpKeeps(option uint64) int {
 	return -1
 }
 
+// tcpMarkOption is whether setsockopt marks a socket for the kernel in a way that is taken and
+// not kept here: SO_NOAPNFALLBK, SO_NOWAKEFROMSLEEP and 0x1137, which Network.framework sets.
+func tcpMarkOption(a []uint64) bool {
+	return a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137)
+}
+
 // tcpSetsockopt is setsockopt, of what was measured: to send at once, which is kept and
 // taken even once the other has closed; that its address may be used again, which is
 // looked at when it is bound; and that a write to it when it can send no more makes no
 // signal.
 func (p *Process) tcpSetsockopt(f *fd, a []uint64) int64 {
 	t := f.sock.tcp
-	if t.state == tcpConnecting {
+	if t.state == tcpConnecting && !tcpMarkOption(a) {
 		p.unimplemented("setsockopt of a TCP socket whose connection is on its way", a)
 		return -eNOSYS
 	}
@@ -1726,7 +1732,7 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 		}
 		p.unimplemented("setsockopt SO_DELEGATED_UUID by root/entitled", a)
 		return -eNOSYS
-	case a[4] == 4 && a[1] == levelSocket && (a[2] == 0x20000 || a[2] == 0x10000 || a[2] == 0x1137) && (t.state == tcpFresh || t.state == tcpConnected): // SO_NOAPNFALLBK / SO_NOWAKEFROMSLEEP / 0x1137, as measured on macOS 27.2.1
+	case tcpMarkOption(a) && (t.state == tcpFresh || t.state == tcpConnecting || t.state == tcpConnected): // as measured on macOS 27.2.1, of 0 and 1 as the connection is on its way
 		_ = p.u32(a[3])
 		return 0
 	case a[4] != 4, t.state == tcpRefused, t.state == tcpDropped:

@@ -298,7 +298,19 @@ func hostLookupFamily(ctx context.Context, name string, protocol uint32) ([]reso
 	if refused := int32(be.Uint32(taken[:])); refused != 0 {
 		return nil, fmt.Errorf("the host's resolver refused the question: %d", refused)
 	}
+	asked := uint16(dnssdTypeA)
+	if protocol == dnssdProtoIPv6 {
+		asked = dnssdTypeAAAA
+	}
+	return hostAddrInfoReplies(conn, asked)
+}
+
+// hostAddrInfoReplies reads the host's mDNSResponder's answers (72) to an addrinfo_request for
+// one type of address, asked with kDNSServiceFlagsReturnIntermediates, until they are all there.
+func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error) {
+	be := binary.BigEndian
 	var found []resolvedAddress
+	answered := false
 	for {
 		var header [dnssdHdrSize]byte
 		if _, err := io.ReadFull(conn, header[:]); err != nil {
@@ -330,7 +342,14 @@ func hostLookupFamily(ctx context.Context, name string, protocol uint32) ([]reso
 		if failed == 0 && flags&dnssdFlagAdd != 0 && (kind == dnssdTypeA && length == 4 || kind == dnssdTypeAAAA && length == 16) {
 			found = append(found, resolvedAddress{ip: net.IP(address), ttl: seconds})
 		}
-		if flags&dnssdFlagMoreComing == 0 {
+		if kind == asked {
+			answered = true
+		}
+		// The names the asked one is another name for (CNAME) come first, as a batch of their
+		// own whose end is no answer: on macOS 27.2.1 the addresses came up to 120ms after it.
+		// The question is answered once a batch ends that held the asked type, as an address or
+		// as there being none (-65554), which every lookup measured ended with.
+		if answered && flags&dnssdFlagMoreComing == 0 {
 			return found, nil
 		}
 	}
