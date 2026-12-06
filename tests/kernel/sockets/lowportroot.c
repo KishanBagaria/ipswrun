@@ -49,5 +49,18 @@ int main(void) {
 	b6("::", 703, 0, 0);
 	b6("::1", 631, 1, 0);
 	b4("127.0.0.1", 631, 1, 0);
+	// datagram sockets
+	for (int k = 0; k < 4; k++) {
+		int six = k >= 2, port = k % 2 ? 1023 : 700;
+		int u = socket(six ? AF_INET6 : AF_INET, SOCK_DGRAM, 0), u2 = socket(six ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+		struct sockaddr_in a4 = {sizeof a4, AF_INET, htons(port)}; inet_pton(AF_INET, "127.0.0.1", &a4.sin_addr);
+		struct sockaddr_in6 a6 = {sizeof a6, AF_INET6, htons(port)}; inet_pton(AF_INET6, "::1", &a6.sin6_addr);
+		struct sockaddr *sa = six ? (void *)&a6 : (void *)&a4; socklen_t sl = six ? sizeof a6 : sizeof a4;
+		errno = 0; int r = bind(u, sa, sl); int e = errno;
+		errno = 0; int r2 = bind(u2, sa, sl); int e2 = errno;
+		struct sockaddr_storage g; socklen_t n = sizeof g; getsockname(u, (void *)&g, &n);
+		printf("datagram %s:%d -> %d errno %d, name port %s; again -> %d errno %d\n", six ? "::1" : "127.0.0.1", port, r, r ? e : 0, ntohs(((struct sockaddr_in *)&g)->sin_port) == port ? "same" : "other", r2, r2 ? e2 : 0);
+		close(u); close(u2);
+	}
 	return 0;
 }

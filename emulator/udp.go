@@ -1,7 +1,6 @@
 package emulator
 
 import (
-	"fmt"
 	"time"
 )
 
@@ -106,12 +105,14 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 	p.m.pipes++
 	const readWrite = 2 // O_RDWR
 	u := &udp{six: six, sends: udpSends, takes: udpTakes, kept: map[[2]uint64]uint32{
-		{0, 4}:                          64,         // IP_TTL
-		{0, 10}:                         1,          // IP_MULTICAST_TTL
-		{0, 11}:                         1,          // IP_MULTICAST_LOOP
-		{levelSix, 10}:                  1,          // IPV6_MULTICAST_HOPS
-		{levelSix, 11}:                  1,          // IPV6_MULTICAST_LOOP
-		{levelSix, optionIPv6UseMinMTU}: 0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
+		{0, 4}:                            64,         // IP_TTL
+		{0, 10}:                           1,          // IP_MULTICAST_TTL
+		{levelSocket, optionReceiveLeast}: 1,          // SO_RCVLOWAT
+		{levelSocket, optionSendLeast}:    2048,       // SO_SNDLOWAT
+		{0, 11}:                           1,          // IP_MULTICAST_LOOP
+		{levelSix, 10}:                    1,          // IPV6_MULTICAST_HOPS
+		{levelSix, 11}:                    1,          // IPV6_MULTICAST_LOOP
+		{levelSix, optionIPv6UseMinMTU}:   0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
 	}}
 	return int64(p.newFD(&fd{kind: socketFD, sock: &socket{pair: &socketPair{id: p.m.pipes}, udp: u}, flags: readWrite, refs: 1}))
 }
@@ -303,11 +304,8 @@ func (p *Process) udpBind(s *socket, a []uint64) int64 {
 	}
 	port, where, _ := p.udpWhere(u, a[1], a[2])
 	switch {
-	case port != 0 && port < 1024 && p.uid != 0: // as measured of one who is not root
+	case port != 0 && port < 1024 && p.uid != 0: // as measured of one who is not root; root has it as any other port (tests/kernel/sockets/lowportroot.c)
 		return -eACCES
-	case port != 0 && port < 1024:
-		p.udpStops(s, fmt.Sprintf("bind to the port %d by root", port), a)
-		return -eNOSYS
 	case where == toElse && u.six && p.read(a[1]+8, 16)[15] != 2 || where == toElse && u.six && [15]byte(p.read(a[1]+8, 15)) != [15]byte{}:
 		p.udpStops(s, "bind to an address of the newer Internet domain that was not measured", a)
 		return -eNOSYS
@@ -535,6 +533,11 @@ func (p *Process) udpSend(f *fd, data []byte, flags, addr, size uint64, beside [
 	case u.six && len(data) > udpSends:
 		p.udpStops(s, "a datagram of more than 9216 bytes by the newer domain", nil)
 		return -eNOSYS
+	}
+	if addr != 0 && !u.connected {
+		if n, is := p.udpSendGroup(f, data, addr, size, beside); is {
+			return n
+		}
 	}
 	if addr == 0 && u.host != nil && u.connected {
 		if len(beside) != 0 {
@@ -845,25 +848,29 @@ func (u *udp) told(level, option uint64) bool {
 }
 
 const (
-	optionStamp            = 0x400   // SO_TIMESTAMP: when a datagram came is told beside it
-	optionTrafficClass     = 0x1086  // SO_TRAFFIC_CLASS
-	optionRecvAnyIf        = 0x1104  // SO_RECV_ANYIF
-	optionDelegatedUUID    = 0x1108  // SO_DELEGATED_UUID
-	optionNecpClientUUID   = 0x1111  // SO_NECP_CLIENTUUID
-	optionNecpListenUUID   = 0x1120  // SO_NECP_LISTENUUID
-	optionNoWakeFromSleep  = 0x10000 // SO_NOWAKEFROMSLEEP
-	optionStampContinuous  = 0x40000 // SO_TIMESTAMP_CONTINUOUS
-	optionIPMulticastIf    = 9       // IP_MULTICAST_IF
-	optionIPMulticastTTL   = 10      // IP_MULTICAST_TTL
-	optionIPMulticastLoop  = 11      // IP_MULTICAST_LOOP
-	optionIPAddMembership  = 12      // IP_ADD_MEMBERSHIP
-	optionIPDropMembership = 13      // IP_DROP_MEMBERSHIP
-	optionIPv6MulticastIf  = 9       // IPV6_MULTICAST_IF
-	optionIPv6MulticastHop = 10      // IPV6_MULTICAST_HOPS
-	optionIPv6MulticastLp  = 11      // IPV6_MULTICAST_LOOP
-	optionIPv6JoinGroup    = 12      // IPV6_JOIN_GROUP
-	optionIPv6LeaveGroup   = 13      // IPV6_LEAVE_GROUP
-	optionIPv6BoundIf      = 125     // IPV6_BOUND_IF
+	optionStamp              = 0x400      // SO_TIMESTAMP: when a datagram came is told beside it
+	optionTrafficClass       = 0x1086     // SO_TRAFFIC_CLASS
+	optionRecvAnyIf          = 0x1104     // SO_RECV_ANYIF
+	optionDelegatedUUID      = 0x1108     // SO_DELEGATED_UUID
+	optionNecpClientUUID     = 0x1111     // SO_NECP_CLIENTUUID
+	optionNecpListenUUID     = 0x1120     // SO_NECP_LISTENUUID
+	optionNoWakeFromSleep    = 0x10000    // SO_NOWAKEFROMSLEEP
+	optionStampContinuous    = 0x40000    // SO_TIMESTAMP_CONTINUOUS
+	optionIPMulticastIf      = 9          // IP_MULTICAST_IF
+	optionIPMulticastTTL     = 10         // IP_MULTICAST_TTL
+	optionIPMulticastLoop    = 11         // IP_MULTICAST_LOOP
+	optionIPAddMembership    = 12         // IP_ADD_MEMBERSHIP
+	optionIPDropMembership   = 13         // IP_DROP_MEMBERSHIP
+	optionIPMulticastIfIndex = 66         // IP_MULTICAST_IFINDEX
+	optionGroupJoin          = 80         // MCAST_JOIN_GROUP
+	optionGroupLeave         = 81         // MCAST_LEAVE_GROUP
+	loopbackOlder            = 0x0100007F // 127.0.0.1 as IP_MULTICAST_IF keeps it
+	optionIPv6MulticastIf    = 9          // IPV6_MULTICAST_IF
+	optionIPv6MulticastHop   = 10         // IPV6_MULTICAST_HOPS
+	optionIPv6MulticastLp    = 11         // IPV6_MULTICAST_LOOP
+	optionIPv6JoinGroup      = 12         // IPV6_JOIN_GROUP
+	optionIPv6LeaveGroup     = 13         // IPV6_LEAVE_GROUP
+	optionIPv6BoundIf        = 125        // IPV6_BOUND_IF
 )
 
 // udpNever are options to be told more beside a datagram that were measured only as not set:
@@ -883,6 +890,12 @@ func udpNever(u *udp, level, option uint64) bool {
 // of four. Service is what the sender's socket was told (IP_TOS, IPV6_TCLASS) or what was beside
 // the send.
 func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, rest []byte) {
+	return m.udpBesideTo(u, service, hops, nil)
+}
+
+// udpBesideTo is udpBeside of a datagram sent to a group, which is where it says it was sent
+// to (224.0.0.251 and ff02::fb, as measured), or to the machine itself with no group.
+func (m *Machine) udpBesideTo(u *udp, service, hops uint32, group []byte) (stamp, contStamp, rest []byte) {
 	var out []byte
 	add := func(level, kind uint32, data []byte) {
 		out = append(out, le32(uint32(besideHeader+len(data)), level, kind)...)
@@ -905,6 +918,9 @@ func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, res
 		if len(u.local) >= 8 && ([4]byte(u.local[4:8]) != [4]byte{}) {
 			dst = u.local[4:8]
 		}
+		if group != nil {
+			dst = group
+		}
 		add(0, 7, dst)
 	}
 	if !u.six && u.kept[[2]uint64{0, 20}] != 0 { // IP_RECVIF: 20-byte struct sockaddr_dl for lo0
@@ -921,7 +937,11 @@ func (m *Machine) udpBeside(u *udp, service, hops uint32) (stamp, contStamp, res
 		if u.older { // asked the older way, and told the older way (see optionIPv6OldPktInfo)
 			kind = optionIPv6OldPktInfo
 		}
-		add(levelSix, kind, append(append(make([]byte, 15), 1), le32(1)...))
+		to := append(make([]byte, 15), 1)
+		if group != nil {
+			to = group
+		}
+		add(levelSix, kind, append(append([]byte(nil), to...), le32(1)...))
 	}
 	if u.six && u.kept[[2]uint64{levelSix, 37}] != 0 { // IPV6_RECVHOPLIMIT: cmsg type 47 (IPV6_HOPLIMIT)
 		add(levelSix, 47, le32(hops))
@@ -969,7 +989,7 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return flag(u.share), 0, true
 		case 0x20, 0x10, optionAlive, optionStamp, optionNoWakeFromSleep, optionStampContinuous:
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
-		case optionTrafficClass, optionRecvAnyIf:
+		case optionTrafficClass, optionRecvAnyIf, optionReceiveLeast, optionSendLeast:
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
 		case optionDelegatedUUID:
 			return nil, -eNOPROTOOPT, true
@@ -987,6 +1007,8 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 		}
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
 		return le32(uint32(truth(u.only))), 0, true
+	case a[1] == 0 && a[2] == optionIPMulticastIfIndex && !u.six:
+		return le32(uint32(truth(u.kept[[2]uint64{0, optionIPMulticastIf}] == loopbackOlder))), 0, true
 	case a[1] == 0 && (a[2] == optionIPAddMembership || a[2] == optionIPDropMembership):
 		if u.six {
 			return nil, -eINVAL, true
@@ -1149,6 +1171,33 @@ func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 		u.kept[[2]uint64{0, optionIPMulticastLoop}] = uint32(truth(value != 0))
 		return 0
 	}
+	if (a[1] == 0 || a[1] == levelSix) && (a[2] == optionGroupJoin || a[2] == optionGroupLeave) {
+		return p.udpGroup(s, a)
+	}
+	if a[1] == 0 && a[2] == optionIPMulticastIfIndex {
+		// IP_MULTICAST_IFINDEX: the interface what is sent to a group goes by, by its number,
+		// which is one thing with IP_MULTICAST_IF (as measured: the loopback's is said back by
+		// that as 127.0.0.1, and 127.0.0.1 by this as the loopback's; 0 is none; more than four
+		// bytes are taken, fewer are EINVAL, an interface there is not ENXIO, and a socket of
+		// the newer domain EINVAL).
+		switch value := uint32(0); {
+		case u.six, a[4] < 4:
+			return -eINVAL
+		default:
+			switch value = p.u32(a[3]); {
+			case value == 0:
+				u.kept[[2]uint64{0, optionIPMulticastIf}] = 0
+			case value == 1:
+				u.kept[[2]uint64{0, optionIPMulticastIf}] = loopbackOlder
+			case value == p.m.outsideIndex():
+				p.udpStops(s, "IP_MULTICAST_IFINDEX of the interface that leads outside", a)
+				return -eNOSYS
+			default:
+				return -eNXIO
+			}
+		}
+		return 0
+	}
 	if a[1] == 0 && (a[2] == optionIPAddMembership || a[2] == optionIPDropMembership) {
 		if u.six || a[4] != 8 {
 			return -eINVAL
@@ -1237,6 +1286,18 @@ func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 		u.sends = min(value, udpMost)
 	case a[1] == levelSocket && a[2] == optionReceiveSize && int32(value) > 0 && len(u.waiting) == 0:
 		u.takes = min(value, udpMost)
+	case a[1] == levelSocket && (a[2] == optionReceiveLeast || a[2] == optionSendLeast):
+		// SO_RCVLOWAT and SO_SNDLOWAT (tests/kernel/sockets/udpleast.c, as measured): kept and
+		// said back, no more than the size it goes with; none and less are EINVAL. A poll and a
+		// kqueue say a datagram shorter than it is there all the same.
+		most := u.takes
+		if a[2] == optionSendLeast {
+			most = u.sends
+		}
+		if int32(value) <= 0 {
+			return -eINVAL
+		}
+		u.kept[[2]uint64{a[1], a[2]}] = min(value, most)
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six && u.port != 0:
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
@@ -1394,4 +1455,162 @@ func (p *Process) necpSocketUUID(kept *[16]byte, a []uint64) int64 {
 		return 0
 	}
 	return -eNOENT
+}
+
+// udpGroup is MCAST_JOIN_GROUP and MCAST_LEAVE_GROUP, {an interface's number, a group's address}
+// of 132 bytes: the socket is in the group on that interface or in it no more, one thing with
+// the older ways to say so (IP_ADD_MEMBERSHIP, IPV6_JOIN_GROUP). As measured of the loopback
+// (tests/kernel/sockets/sendgroups.c): to join twice is EADDRINUSE and to leave what was not joined
+// EADDRNOTAVAIL, as an interface there is not is; fewer bytes, an address that is not a group's
+// or of the other domain or of no length, and the other domain's level are EINVAL, nowhere is
+// EFAULT, and more bytes are taken. No interface (0) stops, a Mac choosing one by its routes.
+func (p *Process) udpGroup(s *socket, a []uint64) int64 {
+	u := s.udp
+	switch {
+	case a[4] < 132:
+		return -eINVAL
+	case !p.readableAll(a[3], 132):
+		return -eFAULT
+	}
+	b := p.read(a[3], 132)
+	index, length, family := le.Uint32(b), b[4], b[5]
+	join := a[2] == optionGroupJoin
+	switch {
+	case (a[1] == levelSix) != u.six:
+		return -eINVAL
+	case !u.six && (family != domainInternet || length != 16 || b[8] < 224 || b[8] > 239):
+		return -eINVAL
+	case u.six && (family != domainSix || length != 28 || b[12] != 0xFF):
+		return -eINVAL
+	case index == 0, index != 1 && index == p.m.outsideIndex() && !u.six:
+		p.udpStops(s, "a group joined or left on no interface, or on the one that leads outside,", a)
+		return -eNOSYS
+	case index != 1 && index != p.m.outsideIndex():
+		return -eADDRNOTAVAIL
+	}
+	var in bool
+	four := ipv4McastKey{multi: [4]byte(b[8:12]), iface: [4]byte{127, 0, 0, 1}}
+	six := ipv6McastKey{addr: [16]byte(b[12:28]), ifindex: index}
+	if in = u.mcast4[four]; u.six {
+		in = u.mcast6[six]
+	}
+	switch {
+	case join && in:
+		return -eADDRINUSE
+	case !join && !in:
+		return -eADDRNOTAVAIL
+	case !join && u.six:
+		delete(u.mcast6, six)
+	case !join:
+		delete(u.mcast4, four)
+	case u.six:
+		if u.mcast6 == nil {
+			u.mcast6 = map[ipv6McastKey]bool{}
+		}
+		u.mcast6[six] = true
+	default:
+		if u.mcast4 == nil {
+			u.mcast4 = map[ipv4McastKey]bool{}
+		}
+		u.mcast4[four] = true
+	}
+	return 0
+}
+
+// udpSendGroup is a send to a group's address by the loopback, which is where a socket told to
+// (IP_MULTICAST_IF, IP_MULTICAST_IFINDEX, IPV6_MULTICAST_IF, or the loopback's scope in the
+// address) sends it; a send it was not told the way of is not this one's. As measured on macOS
+// 27.2.1 (tests/kernel/sockets/sendgroups.c): every socket at the port that is in the group and
+// bound to every address gets it, the sender too, from 127.0.0.1 or ::1 at the sender's port;
+// one that is in another group, in none, at another port or bound to 127.0.0.1 does not, and
+// nobody does if the sender was told that it is not to come back (IP_MULTICAST_LOOP,
+// IPV6_MULTICAST_LOOP). Of the newer domain only what a socket bound to ::1 sends comes back:
+// one bound to every address sends it and nobody gets it. How far it goes is what the sender
+// was told for groups (1 at first). Stopping: something sent beside it, and a socket in the
+// group that is connected.
+func (p *Process) udpSendGroup(f *fd, data []byte, addr, size uint64, beside []byte) (int64, bool) {
+	s, u := f.sock, f.sock.udp
+	var group []byte
+	var port uint16
+	var comes bool
+	if !u.six {
+		if size != 16 {
+			return 0, false
+		}
+		b := p.read(addr, 16)
+		if b[1] != domainInternet || b[4] < 224 || b[4] > 239 || u.kept[[2]uint64{0, optionIPMulticastIf}] != loopbackOlder {
+			return 0, false
+		}
+		group, port = b[4:8], uint16(b[2])<<8|uint16(b[3])
+		comes = u.kept[[2]uint64{0, optionIPMulticastLoop}] != 0
+	} else {
+		if size != 28 {
+			return 0, false
+		}
+		b := p.read(addr, 28)
+		scope := le.Uint32(b[24:])
+		if b[1] != domainSix || b[8] != 0xFF || scope != 1 && (scope != 0 || u.kept[[2]uint64{levelSix, optionIPv6MulticastIf}] != 1) {
+			return 0, false
+		}
+		group, port = b[8:24], uint16(b[2])<<8|uint16(b[3])
+		comes = u.kept[[2]uint64{levelSix, optionIPv6MulticastLp}] != 0 && u.port != 0 && !u.any && !u.mapped
+	}
+	switch {
+	case port == 0:
+		return 0, false
+	case len(beside) != 0:
+		p.udpStops(s, "sendmsg to a group with something beside the bytes", nil)
+		return -eNOSYS, true
+	case !p.udpPlaced(s):
+		return -eADDRNOTAVAIL, true
+	case !comes:
+		return int64(len(data)), true
+	}
+	service, hops := u.kept[[2]uint64{0, 3}], u.kept[[2]uint64{0, optionIPMulticastTTL}]
+	if u.six {
+		service, hops = u.kept[[2]uint64{levelSix, 36}], u.kept[[2]uint64{levelSix, optionIPv6MulticastHop}]
+	}
+	for _, r := range append([]*socket(nil), p.m.udpPorts[port]...) {
+		o := r.udp
+		in := !o.six && !u.six && o.mcast4[ipv4McastKey{multi: [4]byte(group), iface: [4]byte{127, 0, 0, 1}}] ||
+			o.six && u.six && o.mcast6[ipv6McastKey{addr: [16]byte(group), ifindex: 1}]
+		switch {
+		case !in, !o.any && !u.six: // one bound to 127.0.0.1 gets none of it, as measured
+			continue
+		case o.connected, !o.any, o.mapped, r.cantReceive, r.cantSend:
+			p.udpStops(s, "a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more", nil)
+			return -eNOSYS, true
+		}
+		lost, stops := r.udpRoom(len(data))
+		if stops {
+			p.udpStops(s, "a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them", nil)
+			return -eNOSYS, true
+		}
+		if lost {
+			continue
+		}
+		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
+		o.waiting = append(o.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
+		r.tell(true, false)
+		p.socketChanged(r)
+	}
+	return int64(len(data)), true
+}
+
+// udpRoom is whether a socket has room for a datagram of n bytes: how much a Mac's holds is by
+// what its kernel keeps a datagram in, which is 16 to 32 bytes more than the datagram, as
+// measured of two sizes: what fits by the larger is taken, what does not by the smaller is
+// lost, and between the two the run stops.
+func (r *socket) udpRoom(n int) (lost, stops bool) {
+	least, most := uint64(n)+16, uint64(n)+32
+	for _, d := range r.udp.waiting {
+		least, most = least+uint64(len(d.data))+16, most+uint64(len(d.data))+32
+	}
+	switch {
+	case least > uint64(r.udp.takes): // lost, and the sender is not told: as measured
+		return true, false
+	case most > uint64(r.udp.takes), len(r.udp.waiting) >= 1000, uint64(len(r.udp.waiting)+1)*256 > uint64(r.udp.takes): // a Mac told to hold 4096 kept 17 to 22 small ones, and 171 told 32768
+		return false, true
+	}
+	return false, false
 }

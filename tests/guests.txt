@@ -251,3 +251,6 @@ lowportroot	tests/kernel/sockets	macos	--root
 peercred	tests/kernel/sockets	macos,ios
 peerpid	tests/kernel/sockets	macos,ios
 peertoken	tests/kernel/sockets	macos,ios
+sendgroups	tests/kernel/sockets	macos,ios
+groupbeside	tests/kernel/sockets	macos,ios
+udpleast	tests/kernel/sockets	macos,ios
