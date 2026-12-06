@@ -254,3 +254,4 @@ peertoken	tests/kernel/sockets	macos,ios
 sendgroups	tests/kernel/sockets	macos,ios
 groupbeside	tests/kernel/sockets	macos,ios
 udpleast	tests/kernel/sockets	macos,ios
+sandboxended	tests/kernel/system	macos

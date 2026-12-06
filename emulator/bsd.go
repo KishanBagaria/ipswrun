@@ -2078,14 +2078,15 @@ func (p *Process) sandboxPassthrough(a []uint64) int64 {
 // to (the first bit of how), the process must be the one of that version, as one known by its
 // audit token is asked of, and is otherwise none (ESRCH); not told to, the version is not
 // looked at. Of launchd a user is refused (EPERM), and of no process it is ESRCH. The buffer
-// is not written. Of the kernel, pid 0, and of a process that has ended, it stops.
+// is not written. A process that has ended is none, waited for or not
+// (tests/kernel/system/sandboxended.c, as measured). Of the kernel, pid 0, it stops.
 func (p *Process) sandboxQuery(a []uint64) int64 {
 	w := p.read(a[2], 40)
 	pid, version, exact := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[32:])&1 != 0
 	var is lineage
 	about := p.m.process(uint32(pid))
 	switch {
-	case pid == 0 || pid>>32 != 0 || about == nil && pid != launchdPID && p.m.ended(uint32(pid)) != nil:
+	case pid == 0 || pid>>32 != 0:
 		p.unimplemented(fmt.Sprintf("sandbox query of pid %d", pid), a)
 		return -eNOSYS
 	case about != nil:

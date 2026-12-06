@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "a child that has ended and was not waited for, version 0, exactly 0: -1 errno 3\na child that has ended and was not waited for, version 0, exactly 1: -1 errno 3\na child that has ended and was not waited for, version 1, exactly 0: -1 errno 3\na child that has ended and was not waited for, version 1, exactly 1: -1 errno 3\nthe same once waited for, version 0, exactly 0: -1 errno 3\nthe same once waited for, version 0, exactly 1: -1 errno 3\nthe same once waited for, version 1, exactly 0: -1 errno 3\nthe same once waited for, version 1, exactly 1: -1 errno 3\na child that waits, version 1, exactly 0: -1 errno 45\na child that waits, version 1, exactly 1: -1 errno 3\n",
+  "version": "26.0"
+}
