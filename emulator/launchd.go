@@ -208,15 +208,25 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// measured on macOS 27.2.1 (and verified in /sbin/launchd).
 		reply.set("error", int64(113))
 	case routine == routineServiceBundle && request.uint("type") == 6 && request.uint("handle") == 0 && request.values["self"] == true:
-		// What a process that is not the program of a service bundle is told when it asks what
-		// its bundle says of it, as measured (macOS 27.2.1): a process launchd did not start
-		// 135, and a daemon of a plist's 113 (as its job in a virtual machine was, macOS 27.2).
-		// The answer has that and nothing else. No service bundle is a job here (limits.md).
+		// What a process is told of the service bundle it is the program of, as measured (macOS
+		// 27.2.1): the bundle's identifier and its Info.plist's XPCService dictionary as it is
+		// written, the same each time it asks. A daemon of a plist's is told 113 (as its job in
+		// a virtual machine was, macOS 27.2), and a process launchd did not start 135. The
+		// answer has that and nothing else.
 		bare = true
-		if p.plist == nil {
+		switch {
+		case p.plist == nil:
 			reply.set("error", int64(135))
-		} else {
+		case p.plist.plist == nil || !p.plist.plist.xpcService:
 			reply.set("error", int64(113))
+		default:
+			said, ok := plistToXPC(p.plist.plist.service)
+			if !ok {
+				p.unimplemented(fmt.Sprintf("launchd 718 with an XPCService dictionary of %q that has a value XPC has no kind for", p.plist.Label), nil)
+				return false
+			}
+			reply.set("identifier", p.plist.Label)
+			reply.set("xpcservice-dict", said)
 		}
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
 		// bootstrap_parent(bp, &parent): on macOS 27.2.1 walking bootstrap_parent terminates when

@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "call 25 of nothing: 0 errno 0\ncall 25 of nowhere: 0 errno 0\ncall 25 of zeros: 0 errno 0\ncall 26 of nothing: 0 errno 0\ncall 26 of nowhere: 0 errno 0\ncall 26 of zeros: 0 errno 0\n",
+  "version": "26.6.2"
+}

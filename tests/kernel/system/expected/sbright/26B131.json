@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "a right obtained: 0 errno 0\nand not reported: 0 errno 0\na right there is not: 0 errno 0\nan empty name: 0 errno 0\nno name: -1 errno 22\nno operation: 0 errno 0\nno operation and no name: 0 errno 0\nan operation there is not: -1 errno 22\nanother operation: 0 errno 0\nof launchd: 0 errno 0\nof no process: 1 errno 0\nof no process, an operation there is not: 1 errno 0\nof no process, nothing asked: 1 errno 0\nof a process that has ended: 1 errno 0\nof process -1: 1 errno 0\nof process 0: 0 errno 0\n",
+  "version": "27.2.1"
+}

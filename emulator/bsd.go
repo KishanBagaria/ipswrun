@@ -1788,6 +1788,17 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return 0
 	case "Quarantine 84":
 		return p.quarantineSelf(a)
+	case "EndpointSecurity 25", "EndpointSecurity 26":
+		// A daemon telling the EndpointSecurity extension of who asks for a right and of what was
+		// decided (ess_notify_authorization_petition and _judgement, as authd does), for the
+		// clients that subscribed to hear of it. With none, as here, a Mac's kernel reads nothing
+		// of what it is given and answers 0 to anyone: as measured of a user and of root, of
+		// what the library sends, of nothing, of nowhere and of zeros
+		// (tests/kernel/system/essnotify.c, macOS 27.2).
+		if p.cache.Platform.Embedded() {
+			break
+		}
+		return 0
 	case "Quarantine 82":
 		return p.quarantineOf(a, false)
 	case "Quarantine 80":
@@ -1976,12 +1987,13 @@ var (
 )
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
-// process, even one that is not there: allowed, with a result of 0, for the filter types the
+// process: allowed, with a result of 0, for the filter types the
 // guests use (none, 5, 6, 0x13, 0x1c, 0x22, 0x32, 0x41). A path (type 1) that is not there has a result of 2,
 // which sandbox_check reports as denied even where there is no sandbox. A descriptor (type 0xf0)
 // is EBADF, and the result left as it was, if it is not open. Filter types 0x13, 0x22 and 0x32 (an XPC
 // service's name, which CFNetwork and akd of macOS 11 and 12 check mach-lookup of), measured on
-// macOS 27.2.1 with flags 0 and 1 (tests/kernel/system/macsyscall.c), allow any operation with a
+// macOS 27.2.1 with flags 0 and 1 (tests/kernel/system/macsyscall.c), and 0x1b (a right's name, which
+// authd checks authorization-right-obtain of: tests/kernel/system/sbright.c), allow any operation with a
 // non-null argument, allow a null operation regardless of argument, and return EINVAL when an
 // operation is named with a null argument or is none. The numbers are the kernel's, which the
 // release's libsystem_sandbox gives each public filter type: the same for these on macOS 11.0.1,
@@ -2010,6 +2022,14 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			return -eNOENT
 		}
 	}
+	// A process by its number that is not there has a result of 3 before anything else is
+	// looked at, which sandbox_check reports as 1: as measured of a number none has, of one
+	// that has ended and of -1, with every filter type tried and with an operation there is
+	// not (tests/kernel/system/sbright.c). Not measured so: one named with its version too.
+	if flags&0xc0000000 == 0 && pid != 0 && pid != launchdPID && (pid>>32 != 0 || p.m.process(uint32(pid)) == nil) {
+		p.write(le.Uint64(w), le64(3))
+		return 0
+	}
 	result := uint64(0)
 	switch {
 	case kind == 0xf0 && p.fds[arg&0xFFFFFFFF] == nil:
@@ -2032,7 +2052,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			p.unimplemented("sandbox check of the operation "+name+", which was not measured to be one", a)
 			return -eNOSYS
 		}
-	case kind == 0x13, kind == 0x22, kind == 0x32:
+	case kind == 0x13, kind == 0x1b, kind == 0x22, kind == 0x32:
 		if op != 0 && (arg == 0 || slices.Contains(sandboxNotOperations, p.cstr(op))) {
 			return -eINVAL
 		}
@@ -2053,7 +2073,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 // the filter types whose argument is one, or the number.
 func (p *Process) sandboxArgument(kind, arg uint64) string {
 	switch kind {
-	case 1, 5, 6, 0x13, 0x1c, 0x22, 0x32:
+	case 1, 5, 6, 0x13, 0x1b, 0x1c, 0x22, 0x32:
 		if arg != 0 && p.isMapped(arg) {
 			return strconv.Quote(p.cstr(arg))
 		}

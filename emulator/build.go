@@ -613,6 +613,8 @@ type launchdJob struct {
 	Sockets                map[string]any    `plist:"Sockets"`
 	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
+	xpcService             bool                  // it is a service bundle of a framework's (see serviceBundles)
+	service                map[string]any        // and what its Info.plist has as XPCService
 	path                   string                // the plist it is of
 	raw                    map[string]any        // the plist, with what it has conditions on settled
 	jetsam                 func() (int64, error) // the priority the build's jetsam properties give it
@@ -832,6 +834,69 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[st
 		return nil, nil, fmt.Errorf("launchd.plist: LaunchDaemons (%d entries) yielded no jobs", len(ld))
 	}
 	return daemons, agents, nil
+}
+
+// serviceBundles adds the XPC services that frameworks carry and that are everyone's: a bundle
+// whose Info.plist says its XPCService is of the type System is a job of the system's domain,
+// run as root, and one of the type User a job of the user's, each providing the one service
+// named as the bundle is (as launchctl prints com.apple.authd and com.apple.CodeSigningHelper
+// of the system and com.apple.geod of a user, in a virtual machine, macOS 27.2). They are read
+// from the bundle of launchd's own plists, where each framework lists its service bundles.
+// Left out, what they come to not being known: a bundle that says more of its service than
+// its type, how its main thread runs and its environment (whom it lets connect, the account
+// it runs as, a sandbox profile, a session to join); one named as another bundle or as a
+// service a plist already provides; and the bundles that are an application's own, which
+// only that application's processes find.
+func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob) {
+	seen, twice := map[string]*launchdJob{}, map[string]bool{}
+	for _, at := range slices.Sorted(maps.Keys(tree)) {
+		of, _ := tree[at].(map[string]any)
+		list, _ := of["_serviceBundles"].([]any)
+		for _, one := range list {
+			b, _ := one.(map[string]any)
+			program, _ := b["_executablePath"].(string)
+			info, _ := b["_infoPlist"].(map[string]any)
+			name, _ := info["CFBundleIdentifier"].(string)
+			service, _ := info["XPCService"].(map[string]any)
+			kind, _ := service["ServiceType"].(string)
+			if program == "" || name == "" || kind != "System" && kind != "User" {
+				continue
+			}
+			job := &launchdJob{Label: name, Program: program, MachServices: map[string]any{name: true}, agent: kind == "User", xpcService: true, service: service, path: at}
+			known := true
+			for key, v := range service {
+				switch key {
+				case "ServiceType", "RunLoopType":
+				case "EnvironmentVariables":
+					vars, _ := v.(map[string]any)
+					job.EnvironmentVariables = map[string]string{}
+					for k, value := range vars {
+						text, ok := value.(string)
+						known = known && ok
+						job.EnvironmentVariables[k] = text
+					}
+				default:
+					known = false
+				}
+			}
+			if !known {
+				continue
+			}
+			if seen[name] != nil {
+				twice[name] = true
+			}
+			seen[name] = job
+		}
+	}
+	for name, job := range seen {
+		target := daemons
+		if job.agent {
+			target = agents
+		}
+		if !twice[name] && daemons[name] == nil && agents[name] == nil {
+			target[name] = job
+		}
+	}
 }
 
 // evalFeatureFlagEntry evaluates one feature-flag dictionary against libsystem_featureflags rules
@@ -1162,6 +1227,9 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if err != nil {
 			return nil, nil, false, err
 		}
+		if tree, ok := root["SystemLibraryTreeState"].(map[string]any); ok {
+			serviceBundles(tree, d, a)
+		}
 		for _, jobs := range []map[string]*launchdJob{d, a} {
 			for _, job := range jobs {
 				job.jetsam = func() (int64, error) { return jetsam(job.Label) }
@@ -1296,6 +1364,10 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		// has it (macOS 27.2.1): the job's name, and flags whose first bit libxpc takes to mean
 		// that launchd manages the process. configd, finding it is not managed, makes a copy of
 		// itself to be the daemon, and launchd gives that copy no service.
+		if job.xpcService { // as authd's environment has it in a virtual machine (macOS 27.2)
+			g.Env = append(g.Env, "OSLogRateLimit=64", "MallocSpaceEfficient=1", "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=8019")
+			return g, nil
+		}
 		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
 		return g, nil
 	}

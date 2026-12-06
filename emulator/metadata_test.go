@@ -457,7 +457,7 @@ func TestMacSyscall(t *testing.T) {
 			result uint64
 		}{
 			{[]uint64{out, pid}, 0, 0},
-			{[]uint64{out, 1234}, 0, 0}, // even of a process that is not there
+			{[]uint64{out, 1234}, 0, 3}, // of a process that is not there (tests/kernel/system/sbright.c)
 			{[]uint64{out, pid, op, 0x41, 0x226, 1}, 0, 0},
 			{[]uint64{out, pid, 0, 0, 0, 0x40000001, 1}, 0, 0},
 			{[]uint64{out, pid, write, 1, plist, 0x40000011, 1}, 0, 0}, // a path that is there
