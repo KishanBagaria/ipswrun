@@ -637,6 +637,12 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 		fds:      map[uint64]*fd{0: {kind: stdioFD, host: 0}, 1: {kind: stdioFD, host: 1}, 2: {kind: stdioFD, host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
 	p.ppid, p.stdio, p.cloexec, p.clofork, p.began = launchdPID, p, map[uint64]bool{}, map[uint64]bool{}, m.clock.now()
+	// The first of the three ports a task keeps is the port it finds launchd by, which launchd
+	// keeps for whatever it starts and a process hands down: as measured (macOS 27.2) of a
+	// user's program started from a shell, of root's, and of a daemon launchd started. libxpc
+	// has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone
+	// too, where it was not measured.
+	p.registered[0] = p.takeIn(bootstrapPort, copySend)
 	cacheName := cfg.Cache.Name
 	if cacheName == "" {
 		cacheName = CacheName

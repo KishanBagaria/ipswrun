@@ -270,6 +270,7 @@ What those that do not print the same want:
 
 `fork`, `posix_spawn`, `execve` and `wait4` are there ([tests/kernel/proc/spawn.c](tests/kernel/proc/spawn.c), [native.txt](tests/kernel/proc/expected/spawn/native.txt); [tests/kernel/proc/fork.c](tests/kernel/proc/fork.c), [native.txt](tests/kernel/proc/expected/fork/native.txt); [examples/shell.m](examples/shell.m), [tests/kernel/proc/inherit.c](tests/kernel/proc/inherit.c), [tests/kernel/proc/sessions.c](tests/kernel/proc/sessions.c), [tests/kernel/proc/spawngroup.c](tests/kernel/proc/spawngroup.c), [tests/kernel/signals/groups.c](tests/kernel/signals/groups.c)). What is not there, or not as a Mac has it:
 
+- **The first program's parent is launchd** (pid 1), where one started from a shell has the shell. `xpcproxy` tells the two apart: here it ends with status 66 and says nothing, where a Mac's says it cannot be run directly (78).
 - **A Mach-O of this processor's that is malformed** is run, and faults, where a Mac refuses it: one with no load commands is `EBADEXEC` to `posix_spawn` and ends the process that calls `execve` on it (`SIGKILL`), as measured natively. What else a Mac finds malformed was not looked for.
 - **A copy's memory is copied when it is made,** every page its parent has touched, where a Mac's kernel copies a page only when one of the two writes to it: a fraction of a second, and more for a parent that has touched more.
 - **A thread's own I/O policy** is handed to a copy only, and whether a started program should have it was not measured.
