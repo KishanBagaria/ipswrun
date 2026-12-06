@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "x86_64 alone                       posix_spawn 86, execve errno 86\nfat, of x86_64 alone               posix_spawn 86, execve errno 86\nppc64 alone                        posix_spawn 86, execve errno 86\n",
+  "version": "26.6.2"
+}

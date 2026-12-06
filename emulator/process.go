@@ -121,6 +121,12 @@ func thin(data []byte, subtypes ...types.CPUSubtype) ([]byte, error) {
 func thinSlice(data []byte, subtypes ...types.CPUSubtype) ([]byte, uint64, error) {
 	fat, err := macho.NewFatFile(bytes.NewReader(data))
 	if errors.Is(err, macho.ErrNotFat) {
+		// One of another processor's alone is no slice of this one's: a Mac without Rosetta
+		// does not run it (EBADARCH, "bad CPU type in executable", as measured of an x86_64
+		// program of the release's own in a virtual machine).
+		if len(data) >= 8 && le.Uint32(data) == machHeader64 && types.CPU(le.Uint32(data[4:])) != cpuARM64 {
+			return nil, 0, errors.New("a Mach-O of another processor's, with no arm64 slice")
+		}
 		return data, 0, nil
 	}
 	if err != nil {

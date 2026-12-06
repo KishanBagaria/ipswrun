@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "x86_64 alone                       posix_spawn 86, execve errno 86\nfat, of x86_64 alone               posix_spawn 86, execve errno 86\nppc64 alone                        posix_spawn 86, execve errno 86\n",
+  "version": "11.6"
+}
