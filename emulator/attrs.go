@@ -61,9 +61,13 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 			info.owner = &Owner{} // a device is root's, as measured of a Mac's /dev/null, zero, random and urandom
 		}
 		info.flags = p.m.flags[id]
-		if info.flags&flagVault != 0 && p.uid != 0 {
-			p.unimplemented("a file of a data vault asked about by a user, which was not measured here", nil)
-			return fileInfo{}, -eNOSYS
+		if info.flags&flagVault != 0 && p.uid != 0 && !p.vaultPassed {
+			// A user is told nothing of a data vault, its own folder's among them: lstat,
+			// stat and getattrlist are EPERM, as measured of the vaults in a user's own
+			// folders (macOS 27.2, the Mac as it is sold). That it is there (access with
+			// nothing asked), its file system and going into it are not refused, and opening
+			// it is (see doOpen).
+			return fileInfo{}, -ePERM
 		}
 		info.acl = p.m.acls[id]
 		if mode, ok := p.m.said[id]; ok {

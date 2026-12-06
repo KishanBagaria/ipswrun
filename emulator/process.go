@@ -389,6 +389,7 @@ type Process struct {
 	os               map[string]string
 	trace            bool
 	survey           bool
+	vaultPassed      bool // the call being answered is one a user may make of a data vault (see describe)
 
 	regions []*region // sorted by start
 	mapped  map[uint64]struct{}

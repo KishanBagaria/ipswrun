@@ -1161,6 +1161,11 @@ func (p *Process) noFork(n uint64, marked bool) {
 // have, if the flags say so.
 func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 	const cloexec = 0x1000000 // O_CLOEXEC
+	if p.uid != 0 {           // a user opens no data vault, whatever for: as measured (see describe)
+		if _, id, errno := p.changeableMeta(path, flags&0x200100 == 0); errno == 0 && p.m.flags[id]&flagVault != 0 {
+			return -ePERM
+		}
+	}
 	n := p.openPath(path, flags, mode)
 	if n >= 0 && flags&cloexec != 0 && p.current.state == runnable { // one that waits to open a named pipe has marked its own
 		p.cloexec[uint64(n)] = true
@@ -2257,7 +2262,9 @@ func (p *Process) accessFor(path string, mode uint64, follow bool) int64 {
 			return errno
 		}
 	}
+	p.vaultPassed = mode&7 == 0 // that a data vault is there is told a user
 	t, info, errno := p.describePath("access", path, follow)
+	p.vaultPassed = false
 	want := uint16(mode & 7)
 	switch {
 	case errno != 0:
@@ -2644,7 +2651,9 @@ func sysChroot(p *Process, a []uint64) int64 {
 
 // changeDirectory is chdir, of a process or of one about to start.
 func (p *Process) changeDirectory(path string) int64 {
+	p.vaultPassed = true // a user may go into a data vault, as measured
 	dir, errno := p.directory(path)
+	p.vaultPassed = false
 	if errno == 0 {
 		p.cwd = dir
 	}

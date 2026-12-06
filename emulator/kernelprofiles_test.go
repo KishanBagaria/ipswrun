@@ -271,7 +271,7 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				}
 				p.uid = 0
 				// It then makes a vault of the directory: what it makes there carries both flags,
-				// and a user stops when it asks about the vault.
+				// and a user is refused when it asks about the vault.
 				if x0, carry, _ := p.trap(number(t, "fchflags"), fd, flagRestricted|flagVault); carry || x0 != 0 {
 					t.Fatalf("fchflags vault = carry:%v x0:%d, want 0", carry, x0)
 				}
@@ -286,7 +286,7 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				if _, made, errno := p.changeableMeta(guestDir+"/vaulted", false); errno != 0 || p.m.flags[made] != flagRestricted|flagVault {
 					t.Fatalf("flags of what was made in a vault = %#x (errno %d), want %#x", p.m.flags[made], errno, flagRestricted|flagVault)
 				}
-				// Root without the class asks about it too, as measured with SIP off; a user stops.
+				// Root without the class asks about it too, as measured with SIP off.
 				kept := p.entitlements
 				p.entitlements = ""
 				if x0, carry, _ := p.trap(number(t, "lstat64"), insideAddr, statAddr); carry {
@@ -296,8 +296,24 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				p.uid = p.m.user.uid
 				p.survey = true
 				p.missing = nil
-				if x0, carry, _ := p.trap(number(t, "lstat64"), insideAddr, statAddr); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-					t.Fatalf("lstat in a vault by a user = carry:%v x0:%d missing=%d, want a stop", carry, x0, len(p.missing))
+				// What a user is answered about a vault, as measured on a Mac of its own folder's.
+				for _, c := range []struct {
+					call string
+					args []uint64
+					want uint64
+				}{
+					{"lstat64", []uint64{insideAddr, statAddr}, ePERM},
+					{"stat64", []uint64{insideAddr, statAddr}, ePERM},
+					{"access", []uint64{insideAddr, 0}, 0},
+					{"access", []uint64{insideAddr, 4}, ePERM},
+					{"open", []uint64{insideAddr, 0}, ePERM},
+					{"statfs64", []uint64{insideAddr, statAddr}, 0},
+					{"chdir", []uint64{insideAddr}, 0},
+				} {
+					x0, carry, _ := p.trap(number(t, c.call), c.args...)
+					if c.want == 0 && carry || c.want != 0 && (!carry || x0 != c.want) || len(p.missing) != 0 {
+						t.Errorf("%s %v of a vault by a user = carry:%v x0:%d missing=%d, want errno %d", c.call, c.args[1:], carry, x0, len(p.missing), c.want)
+					}
 				}
 				p.uid = 0
 				// The other call number stops as unimplemented (not mis-dispatched).
