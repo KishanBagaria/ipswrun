@@ -225,6 +225,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		if (c.filter == filterRead || c.filter == filterWrite) && p.fds[c.ident] != nil && p.fds[c.ident].kq == q {
 			return -eINVAL // self-watching a kqueue fd returns EINVAL, as measured on macOS 27.2.1
 		}
+		// That it is to be told when what it watches goes (EV_VANISHED) is a request, not a flag
+		// its events carry (xnu's kevent_register, and measured, tests/kernel/io/kqlater.c).
+		c.flags &^= evVanished
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0}
 		if c.filter == filterMachport {
 			n.port = p.owned(uint32(c.ident))

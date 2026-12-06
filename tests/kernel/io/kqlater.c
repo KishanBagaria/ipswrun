@@ -1,10 +1,13 @@
 // A note of libdispatch's kind (EV_DISPATCH with EV_UDATA_SPECIFIC) taken away while its event is
 // out: a kqueue keeps it, answers EINPROGRESS, and lets it go with one last event when it is
-// enabled. Of a signal's note; and what is the same of one that is only EV_DISPATCH.
+// enabled. Of a signal's note; and what is the same of one that is only EV_DISPATCH. Of a file's
+// note the same, and kept so through its descriptor's close.
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
 #include <unistd.h>
@@ -90,5 +93,20 @@ int main(void) {
 	kill(getpid(), SIGUSR1);
 	take("its event");
 	change("taken away with its event out", EVFILT_SIGNAL, SIGUSR1, EV_DELETE, 0x77);
+	// A file's note, which asks to be told when its descriptor goes (EV_VANISHED), as libdispatch's do.
+	char name[256];
+	snprintf(name, sizeof name, "%s/kqlater.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", getpid());
+	int fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	unlink(name);
+	struct kq_qos v = {.ident = fd, .filter = EVFILT_VNODE, .flags = EV_ADD | EV_ENABLE | EV_CLEAR | EV_VANISHED | D2, .fflags = NOTE_WRITE, .udata = 0x88}, out[4];
+	printf("file watched: %d\n", kevent_qos(kq, &v, 1, out, 4, NULL, NULL, 0x3));
+	write(fd, "x", 1);
+	take("its event");
+	change("taken away with its event out", EVFILT_VNODE, fd, EV_DELETE | EV_CLEAR | D2, 0x88);
+	close(fd);
+	take("events after its descriptor is closed");
+	change("enabled", EVFILT_VNODE, fd, EV_ENABLE | D2, 0x88);
+	take("events then");
+	change("taken away after that", EVFILT_VNODE, fd, EV_DELETE | D2, 0x88);
 	return 0;
 }

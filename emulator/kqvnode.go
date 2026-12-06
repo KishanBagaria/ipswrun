@@ -44,8 +44,9 @@ type vnodeWatch struct {
 // vnodeSource is such a watch in a kqueue of the work queue's or a workloop's, kept with the
 // event that asked for it.
 type vnodeSource struct {
-	event kevent
-	watch *vnodeWatch
+	event    kevent
+	watch    *vnodeWatch // nil once its descriptor is closed while it is kept (deferred)
+	deferred bool        // taken away while its event was in a thread's hands (see takenAwayLater)
 }
 
 // watchVnode makes the watch an event asks for, or says why not: of what is no descriptor EBADF,
@@ -114,7 +115,9 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 		}
 		for _, q := range p.kqueues {
 			for _, s := range q.vnodes {
-				each(s.watch)
+				if s.watch != nil {
+					each(s.watch)
+				}
 			}
 		}
 	}
@@ -169,7 +172,13 @@ func (p *Process) vnodeClosed(n uint64) {
 	}
 	for _, f := range p.fds {
 		if f.kq != nil {
-			f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool { return note.vnode != nil && note.event.ident == n })
+			f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool {
+				if note.vnode != nil && note.event.ident == n && note.deferred {
+					note.vnode = nil // kept for its last event, as below
+					return false
+				}
+				return note.vnode != nil && note.event.ident == n
+			})
 		}
 	}
 	for _, q := range p.kqueues {
@@ -181,6 +190,12 @@ func (p *Process) vnodeClosed(n uint64) {
 				continue
 			}
 			s := q.vnodes[key]
+			if s.deferred {
+				// Kept for its last event as it was (xnu's knote_fdclose leaves a note in
+				// KN_DEFERDELETE to give it): what happens to the file is no longer its.
+				s.watch = nil
+				continue
+			}
 			delete(q.vnodes, key)
 			q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
 				return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
@@ -204,9 +219,26 @@ func (p *Process) vnodeClosed(n uint64) {
 func (p *Process) changeVnode(q *kqueue, c kevent) {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	s := q.vnodes[key]
+	waiting := slices.ContainsFunc(q.ready, func(e kevent) bool {
+		return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
+	})
 	switch {
+	case s != nil && c.flags&evDelete != 0 && !waiting && takenAwayLater(s.event, c, s.event.flags&evDisable != 0):
+		// Its event is in a thread's hands, or it was disabled: it stays until enabled.
+		s.deferred = true
+		refused := c
+		refused.flags, refused.data = c.flags|evError, eINPROGRESS
+		q.errors = append(q.errors, refused)
 	case s != nil && c.flags&evDelete != 0:
 		delete(q.vnodes, key)
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
+		})
+	case s != nil && s.deferred:
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, lastEvent(s.event))
+			delete(q.vnodes, key)
+		}
 	case s == nil && c.flags&evAdd == 0:
 		// Callers requesting a receipt (EV_RECEIPT) receive EV_ERROR with ENOENT; workqueue
 		// thread return (WQOPS_THREAD_WORKLOOP_RETURN) cleans up vanished sources with EV_DELETE
@@ -248,7 +280,7 @@ func (p *Process) watchedVnodes(q *kqueue) {
 	})
 	for _, key := range keys {
 		s := q.vnodes[key]
-		if s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
+		if s.deferred || s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
 			continue
 		}
 		event := s.event
@@ -259,6 +291,9 @@ func (p *Process) watchedVnodes(q *kqueue) {
 		}
 		q.ready = append(q.ready, event)
 		switch {
+		case s.event.flags&evOneshot != 0 && s.event.flags&dispatched == dispatched:
+			s.event.flags |= evDisable
+			s.deferred = true // kept until its event is answered (see takenAwayLater)
 		case s.event.flags&evOneshot != 0:
 			delete(q.vnodes, key)
 		case s.event.flags&evDispatch != 0:

@@ -112,6 +112,30 @@ func TestVnodeCloseAndModify(t *testing.T) {
 	if len(q.errors) != 1 || q.errors[0].flags&evError == 0 || q.errors[0].data != eNOENT {
 		t.Fatalf("missing watch error = %+v, want EV_ERROR ENOENT", q.errors)
 	}
+
+	// 4. One of libdispatch's kind whose event was given out is kept when taken away (EINPROGRESS),
+	// stays through its descriptor's close, and goes with its last event when enabled, as xnu's
+	// kevent_register, knote_fdclose and knote_process keep a note in KN_DEFERDELETE.
+	q.errors, q.ready = nil, nil
+	k4 := pipeWatch{filterVnode, 9, 0x444}
+	q.vnodes[k4] = &vnodeSource{
+		event: kevent{ident: 9, filter: filterVnode, flags: evAdd | evEnable | evClear | dispatched | evVanished, fflags: noteWrite, udata: 0x444},
+		watch: &vnodeWatch{ident: 9, want: noteWrite, got: noteWrite},
+	}
+	p.watchedVnodes(q)
+	q.ready = nil // in a thread's hands
+	p.changeVnode(q, kevent{ident: 9, filter: filterVnode, flags: evDelete | evClear | dispatched, udata: 0x444})
+	if len(q.errors) != 1 || q.errors[0].data != eINPROGRESS || q.vnodes[k4] == nil {
+		t.Fatalf("taking away a given-out watch: errors %+v, kept %v; want EINPROGRESS and kept", q.errors, q.vnodes[k4] != nil)
+	}
+	p.vnodeClosed(9)
+	if q.vnodes[k4] == nil || len(q.ready) != 0 {
+		t.Fatalf("a watch kept to be taken away went or told something at its descriptor's close: ready %+v", q.ready)
+	}
+	p.changeVnode(q, kevent{ident: 9, filter: filterVnode, flags: evEnable | dispatched, udata: 0x444})
+	if q.vnodes[k4] != nil || len(q.ready) != 1 || q.ready[0].flags != evDelete|evOneshot|dispatched {
+		t.Fatalf("enabling a kept watch: kept %v, ready %+v; want it gone with its last event", q.vnodes[k4] != nil, q.ready)
+	}
 }
 
 func TestListDynKqueues(t *testing.T) {
