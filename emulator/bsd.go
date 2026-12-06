@@ -78,7 +78,7 @@ func init() {
 		"debug_syscall_reject": {2, sysDebugSyscallReject}, "debug_syscall_reject_config": {3, sysDebugSyscallReject},
 		"log_data": {4, sysLogData}, "record_system_event": {4, sysRecordSystemEvent},
 		"oslog_coproc_reg": {4, sysOslogCoprocReg}, "oslog_coproc": {4, sysOslogCoproc},
-		"crossarch_trap": {4, sysCrossarchTrap}, "work_interval_ctl": {4, sysWorkIntervalCtl}, "coalition_info": {4, sysCoalitionInfo},
+		"crossarch_trap": {4, sysCrossarchTrap}, "work_interval_ctl": {4, sysWorkIntervalCtl}, "coalition_info": {4, sysCoalitionInfo}, "coalition_policy_set": {3, sysCoalitionPolicy(true)}, "coalition_policy_get": {2, sysCoalitionPolicy(false)},
 	}
 	for name, v := range trivial {
 		bsdHandlers[name] = handler{4, constant(v)}
@@ -1451,6 +1451,7 @@ func sysMemorystatusGetLevel(p *Process, a []uint64) int64 {
 const (
 	prioDarwinThread  = 3
 	prioDarwinProcess = 4
+	prioDarwinRole    = 6 // PRIO_DARWIN_ROLE (<sys/resource_private.h>)
 	prioDarwinBG      = 0x1000
 )
 
@@ -1480,7 +1481,56 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 // group (its pid) or user, plus Darwin's PRIO_DARWIN_THREAD (3) and PRIO_DARWIN_PROCESS (4)
 // background flags (PRIO_DARWIN_BG = 0x1000, PRIO_DARWIN_NONUI = 0x1001 ignored on PROCESS)
 // as in XNU bsd/kern/kern_resource.c and measured on macOS 27.2.1. A user may raise its nice
-// value but not lower it again. Other Darwin kinds (> 4) stop.
+// value but not lower it again.
+//
+// PRIO_DARWIN_ROLE (6) is the role a process has before the user, which the program that
+// manages processes sets of each app it takes up. As the source orders it and as measured on
+// macOS 27.2.1 of a user and of root (tests/kernel/system/darwinrole.c): a process that is not
+// there is ESRCH; another user's is not a user's to ask of or to set (EPERM), and is root's; a
+// role is set only of what was started as an app, with a face or with none (ENOTSUP of every
+// other kind, whatever the role), and is one of 0 to 7 (EINVAL); what is set is what is then
+// said, by itself and by another, and a process that is no app says 0. A copy and a program
+// started begin at 0 again, and what a process becomes keeps its role. A sandbox that allows
+// what it does not name changes none of it, whichever of the operations on processes it
+// denies, as measured; the source asks the sandbox of a process that asks of another, and
+// which profile would refuse it is not known (a profile confines nothing here). The role of a
+// process whose kind is not known stops. What a role does to a process is the scheduler's,
+// which is not here. Other Darwin kinds (5, 7 and over) stop.
+func (p *Process) darwinRole(a []uint64, set bool) int64 {
+	about := p
+	if who := uint32(a[1]); who != 0 && who != p.pid {
+		about = p.m.process(who)
+		if about == nil && who != launchdPID {
+			return -eSRCH
+		}
+		o := p.ids()
+		if p.uid != 0 && o.ruid != 0 && (about == nil || (about.uid != p.uid && about.uid != o.ruid)) {
+			return -ePERM
+		}
+		if about == nil {
+			if set {
+				return -eNOTSUP // as measured of root: the first process is no app
+			}
+			return 0
+		}
+	}
+	if !set {
+		return int64(about.role)
+	}
+	if about.kindUnknown != "" {
+		p.unimplemented("setpriority of the role of "+about.kindUnknown, a)
+		return -eNOSYS
+	}
+	if about.kind != 0x100 && about.kind != 0x200 {
+		return -eNOTSUP
+	}
+	if role := int32(a[2]); role < 0 || role > 7 {
+		return -eINVAL
+	}
+	about.role = int32(a[2])
+	return 0
+}
+
 func (p *Process) priorityOf(a []uint64) int64 {
 	which, who := a[0], a[1]
 	switch {
@@ -1495,6 +1545,8 @@ func (p *Process) priorityOf(a []uint64) int64 {
 
 func sysGetpriority(p *Process, a []uint64) int64 {
 	switch a[0] {
+	case prioDarwinRole:
+		return p.darwinRole(a, false)
 	case prioDarwinThread:
 		if a[1] != 0 {
 			return -eINVAL
@@ -1534,6 +1586,8 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 func sysSetpriority(p *Process, a []uint64) int64 {
 	const prioDarwinNonUI = 0x1001
 	switch a[0] {
+	case prioDarwinRole:
+		return p.darwinRole(a, true)
 	case prioDarwinThread:
 		if a[1] != 0 {
 			return -eINVAL

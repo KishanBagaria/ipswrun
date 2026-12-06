@@ -268,6 +268,59 @@ func (p *Process) coalitionsOf() [2]uint64 {
 	return p.coalitions
 }
 
+// sysCoalitionPolicy is coalition_policy_set(which, flavour, value) and coalition_policy_get(which,
+// flavour): whether the coalition that is put out of memory together is held in the background,
+// as the program that manages processes says of each it takes up. As the kernel's source orders
+// it (bsd/kern/sys_coalition.c) and as measured on macOS 27.2.1, of a user and of root alike,
+// with the entitlement in a virtual machine that honours one signed by hand: without
+// com.apple.private.coalition-policy EPERM whatever is asked; a coalition there is not ESRCH; one
+// of what is used, the kernel's first among them, ENOTSUP; a flavour other than the one (1)
+// EINVAL; a value other than held (1) or not (0) EINVAL; and what is set is what is then said, of
+// the kernel's own and of a job's, where none has set it not held. A process of a coalition so
+// held says of itself that it is not in the background (getpriority), as measured; what else
+// being held does to it is the scheduler's and the disk's, which are not here. A coalition
+// launchd made that nothing is in any longer is not known to be there or gone, and stops.
+func sysCoalitionPolicy(set bool) func(p *Process, a []uint64) int64 {
+	return func(p *Process, a []uint64) int64 {
+		cid, flavor := a[0], uint32(a[1])
+		if !p.hasEntitlementAny("com.apple.private.coalition-policy") {
+			return -ePERM
+		}
+		m := p.m
+		if cid == 0 || cid > 4+m.coalitions {
+			return -eSRCH
+		}
+		if cid == 1 || cid == 2 || cid > 4 && cid%2 == 1 {
+			return -eNOTSUP
+		}
+		if cid == 4 {
+			p.unimplemented("coalition policy of the coalition of what crashed", a)
+			return -eNOSYS
+		}
+		if cid > 4 && !slices.ContainsFunc(m.procs, func(q *Process) bool { return !q.exited && q.coalitions[1] == cid }) {
+			p.unimplemented("coalition policy of a coalition nothing is in", a)
+			return -eNOSYS
+		}
+		if flavor != 1 {
+			return -eINVAL
+		}
+		if !set {
+			if m.coalitionsHeld[cid] {
+				return 1
+			}
+			return 0
+		}
+		if uint32(a[2]) > 1 {
+			return -eINVAL
+		}
+		if m.coalitionsHeld == nil {
+			m.coalitionsHeld = map[uint64]bool{}
+		}
+		m.coalitionsHeld[cid] = uint32(a[2]) == 1
+		return 0
+	}
+}
+
 // sysCoalitionInfo is coalition_info(flavor, which, buffer, how much): what a coalition of
 // processes has used. Nothing here says which coalition a process is in, and the one there is
 // is the first, launchd's. As the kernel's source orders it (bsd/kern/sys_coalition.c) and as

@@ -317,7 +317,37 @@ func TestMeasuredExtraSyscalls(t *testing.T) {
 			t.Errorf("coalition_info(unknown cid) = x0:%d carry:%v stopped:%q, want ESRCH", x0, carry, stopped)
 		}
 
-		// Unsupported socket domains: match measured macOS 27.2.1 answers.
+		// coalition_policy_set (556) and coalition_policy_get (557): as measured on macOS 27.2.1,
+		// with the entitlement in a virtual machine.
+		policy := func(what string, number int64, want int64, failed bool, args ...uint64) {
+			t.Helper()
+			args = append(args, 0, 0, 0)
+			if x0, carry, stopped := p.trap(number, args[0], args[1], args[2], 0); stopped != "" || carry != failed || int64(x0) != want {
+				t.Errorf("%s = x0:%d carry:%v stopped:%q, want %d failed %v", what, x0, carry, stopped, want, failed)
+			}
+		}
+		policy("coalition_policy_get with no entitlement", 557, ePERM, true, 999999, 1)
+		policy("coalition_policy_set with no entitlement", 556, ePERM, true, 3, 1, 0)
+		mine := p.m.newCoalitions()
+		before := p.coalitions
+		p.coalitions = mine
+		p.entitlements = "<plist><dict><key>com.apple.private.coalition-policy</key><true/></dict></plist>"
+		policy("coalition_policy_get of none", 557, eSRCH, true, 0, 1)
+		policy("coalition_policy_set of one there is not", 556, eSRCH, true, 999999, 9, 0)
+		policy("coalition_policy_get of the kernel's of what is used", 557, eNOTSUP, true, 1, 9)
+		policy("coalition_policy_set of its own of what is used", 556, eNOTSUP, true, mine[0], 1, 0)
+		policy("coalition_policy_get of the kernel's", 557, 0, false, 3, 1)
+		policy("coalition_policy_get of no flavour", 557, eINVAL, true, mine[1], 0)
+		policy("coalition_policy_set of flavour 2", 556, eINVAL, true, mine[1], 2, 0)
+		policy("coalition_policy_set to 2", 556, eINVAL, true, mine[1], 1, 2)
+		policy("coalition_policy_get before any set", 557, 0, false, mine[1], 1)
+		policy("coalition_policy_set to held", 556, 0, false, mine[1], 1, 1)
+		policy("coalition_policy_get once held", 557, 1, false, mine[1], 1)
+		policy("coalition_policy_get of the kernel's, another held", 557, 0, false, 3, 1)
+		policy("coalition_policy_set to not held", 556, 0, false, mine[1], 1, 0)
+		policy("coalition_policy_get once not held", 557, 0, false, mine[1], 1)
+		p.entitlements, p.coalitions = "", before
+
 		for _, tc := range []struct {
 			domain, kind uint64
 			want         uint64

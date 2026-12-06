@@ -613,11 +613,11 @@ type launchdJob struct {
 	Sockets                map[string]any    `plist:"Sockets"`
 	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
-	xpcService             bool                  // it is a service bundle of a framework's (see serviceBundles)
-	service                map[string]any        // and what its Info.plist has as XPCService
-	path                   string                // the plist it is of
-	raw                    map[string]any        // the plist, with what it has conditions on settled
-	jetsam                 func() (int64, error) // the priority the build's jetsam properties give it
+	xpcService             bool                          // it is a service bundle of a framework's (see serviceBundles)
+	service                map[string]any                // and what its Info.plist has as XPCService
+	path                   string                        // the plist it is of
+	raw                    map[string]any                // the plist, with what it has conditions on settled
+	jetsam                 func(app bool) (int64, error) // the priority the build's jetsam properties give it, as an app or as not one
 }
 
 // isSystemSession says whether a plist's LimitLoadToSessionType limits the job to the System session.
@@ -1096,10 +1096,13 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 	// label, in whichever of their parts, or 40: as held against launchd's own account of 433
 	// jobs of a Mac (macOS 27.2.1). A build has one such file on a Mac and one for each device
 	// elsewhere, which was not measured: there, and where two parts disagree, it is not known.
+	// A job that is an app is given what the part for apps overrides for its label, or 100, and
+	// nothing of the other parts: as held against launchd's account of the 62 such jobs of a
+	// Mac's own plists, and against what it said of eight of them that were running.
 	var jetsamRead bool
 	var jetsamFile map[string]any
 	var jetsamErr error
-	jetsam := func(label string) (int64, error) {
+	jetsam := func(label string, app bool) (int64, error) {
 		if !jetsamRead {
 			jetsamRead = true
 			names, err := image.ReadDir(rangefs.FileSystem, "/System/Library/LaunchDaemons")
@@ -1131,6 +1134,23 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return 0, jetsamErr
 		}
 		priority, found := int64(40), false
+		if app {
+			priority = 100
+			for _, version := range slices.Sorted(maps.Keys(jetsamFile)) {
+				parts, _ := jetsamFile[version].(map[string]any)
+				apps, _ := parts["App"].(map[string]any)
+				overrides, _ := apps["Override"].(map[string]any)
+				entry, _ := overrides[label].(map[string]any)
+				if raw, has := entry["JetsamPriority"]; has {
+					n, ok := plistInt(raw)
+					if !ok || found && n != priority {
+						return 0, fmt.Errorf("the jetsam priority of the app %s is said twice or is no number", label)
+					}
+					priority, found = n, true
+				}
+			}
+			return priority, nil
+		}
 		var walk func(v any) error
 		walk = func(v any) error {
 			m, ok := v.(map[string]any)
@@ -1167,7 +1187,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return nil
 		}
 		job.path = path
-		job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+		job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 		if !agent && len(job.Sockets) > 0 {
 			socketed[job.Label] = job
 		}
@@ -1232,7 +1252,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		for _, jobs := range []map[string]*launchdJob{d, a} {
 			for _, job := range jobs {
-				job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+				job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 			}
 		}
 		// The daemons with sockets, which the maps have only if they have services too.
@@ -1254,7 +1274,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 				continue
 			}
 			job.path = k
-			job.jetsam = func() (int64, error) { return jetsam(job.Label) }
+			job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 			socketed[job.Label] = job
 		}
 		return d, a, true, nil

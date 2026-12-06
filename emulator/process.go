@@ -461,6 +461,9 @@ type Process struct {
 	nice            int64                // setpriority's, of the process
 	darwinBG        bool                 // setpriority(PRIO_DARWIN_PROCESS, 0/self, PRIO_DARWIN_BG) (TASK_POLICY_INTERNAL)
 	darwinBGExt     bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
+	kind            uint32               // the kind of process it was started as (posix_spawn's process type), handed on (see sysSetpriority)
+	kindUnknown     string               // why its kind is not known, where it is not
+	role            int32                // the role it has before the user (PRIO_DARWIN_ROLE)
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread        uint64

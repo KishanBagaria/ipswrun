@@ -24,14 +24,15 @@ type Machine struct {
 	mounts  []mounted   // the home among them; longest guest path first
 	procs   []*Process
 	// The pages of a shared cache that a process has read from the build (see cachePages).
-	cachePages    map[cachePage][]byte
-	coalitions    uint64                     // how many coalitions launchd has made for what it started (see newCoalitions)
-	auditPorts    map[uint32]*port           // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
-	jobHandles    map[*Process]xpcUUIDValue  // the handles of launchd's jobs that were asked for (see jobHandle)
-	jobMonitors   map[*Process][]*port       // the ports that are told when a job ends (see jobEnded)
-	marks         map[string]map[uint32]bool // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
-	agentSessions []*kernControl             // the connections to the network's agents (see netagents.go)
-	default6      uint32                     // the interface that is the default of the newer domain, once root has set it
+	cachePages     map[cachePage][]byte
+	coalitions     uint64                     // how many coalitions launchd has made for what it started (see newCoalitions)
+	coalitionsHeld map[uint64]bool            // the coalitions held in the background (see sysCoalitionPolicy)
+	auditPorts     map[uint32]*port           // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
+	jobHandles     map[*Process]xpcUUIDValue  // the handles of launchd's jobs that were asked for (see jobHandle)
+	jobMonitors    map[*Process][]*port       // the ports that are told when a job ends (see jobEnded)
+	marks          map[string]map[uint32]bool // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
+	agentSessions  []*kernControl             // the connections to the network's agents (see netagents.go)
+	default6       uint32                     // the interface that is the default of the newer domain, once root has set it
 	// diagnostic, once a program has set it, is the word in every process's commpage that says
 	// what to log for diagnosticd (see migHostSetDiagnosticFlag). Until then it is 0, matching
 	// XNU's boot default.
@@ -302,6 +303,20 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.raise(p.raisedBy(path))
 	}
 	p.systemSession, p.plist = g.SystemSession, g.Job
+	// A job is the kind of process its plist says. A program run by hand is of its terminal's
+	// kind, an app's, as measured in a terminal of a Mac's (over ssh it is none, sshd being
+	// none). What a service bundle's process is was not measured.
+	switch {
+	case g.Job == nil:
+		p.kind = 0x100
+	case g.Job.plist == nil || g.Job.plist.xpcService:
+		p.kindUnknown = "a job with no plist to say its kind"
+	default:
+		kind, spelt, known := g.Job.plist.kind()
+		if p.kind = uint32(kind); !known {
+			p.kindUnknown = "a job of kind " + spelt
+		}
+	}
 	if g.Job != nil && !g.Job.Agent && !p.cache.Platform.Embedded() {
 		// The session of a Mac's daemon is logged in as the user its job runs as, by name: root,
 		// or the plist's UserName (as getlogin has it in daemons run as root, _lp and _audiomxd

@@ -928,12 +928,28 @@ func (m *Machine) job(p *Process) bool {
 // in need of activation unless it is hidden until checked in, not launching if the plist says
 // so, and an event if it is a stream.
 //
-// Not known, and so no answer: a job that is an app (its priority was 100 or 80 whatever the
-// properties said), a kind of process spelt any other way, a job the plist does not describe,
-// and iOS and its kin, where none of it was measured. Not as a Mac's: the endpoints come in the
+// Not known, and so no answer: a kind of process spelt any other way, a job the plist does not
+// describe, and iOS and its kin, where none of it was measured. Not as a Mac's: the endpoints come in the
 // order of their names, where launchd has an order of its own; a stream an event has come by no
 // longer needs activation on a Mac, and no event comes here; and one job in several hundred
 // said it was kept alive, or had no transactions, where its plist said otherwise.
+// kind is the kind of process a job's plist says it is (ProcessType, or POSIXSpawnType however
+// that is spelt), as posix_spawn has the kinds and as launchd says them (see jobAttrs): 256 an
+// app, 768 standard or unsaid, 1024 interactive, 1280 background, 1536 adaptive. Spelt any
+// other way it is not known.
+func (job *launchdJob) kind() (uint64, string, bool) {
+	spelt := ""
+	for key, v := range job.raw {
+		if key == "ProcessType" || strings.EqualFold(key, "POSIXSpawnType") && spelt == "" {
+			if name, ok := v.(string); ok && (key == "ProcessType" || job.raw["ProcessType"] == nil) {
+				spelt = name
+			}
+		}
+	}
+	kind, known := map[string]uint64{"App": 256, "": 768, "Standard": 768, "Interactive": 1024, "Background": 1280, "Adaptive": 1536}[spelt]
+	return kind, spelt, known
+}
+
 func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if target.plist == nil || target.plist.plist == nil {
 		return nil, "a job with no plist to say it by"
@@ -945,19 +961,11 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if target.cache != nil && target.cache.Platform.Embedded() {
 		return nil, "not measured on iOS"
 	}
-	spelt := ""
-	for key, v := range job.raw {
-		if key == "ProcessType" || strings.EqualFold(key, "POSIXSpawnType") && spelt == "" {
-			if name, ok := v.(string); ok && (key == "ProcessType" || job.raw["ProcessType"] == nil) {
-				spelt = name
-			}
-		}
-	}
-	kind, known := map[string]uint64{"": 768, "Standard": 768, "Interactive": 1024, "Background": 1280, "Adaptive": 1536}[spelt]
+	kind, spelt, known := job.kind()
 	if !known {
 		return nil, "a process of kind " + spelt
 	}
-	priority, err := job.jetsam()
+	priority, err := job.jetsam(kind == 256)
 	if err != nil {
 		return nil, err.Error()
 	}

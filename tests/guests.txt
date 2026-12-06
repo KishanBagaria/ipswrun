@@ -216,6 +216,7 @@ setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 jobattrs	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
+darwinrole	tests/kernel/system	macos
 servicecheckin	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 grafts	tests/kernel/files	macos
 rootpolicy	tests/kernel/mach	macos	--root
@@ -244,6 +245,7 @@ defifroot	tests/kernel/sockets	macos	--root
 netagents	tests/kernel/sockets	macos
 netagentsroot	tests/kernel/sockets	macos	--root
 agenttokens	tests/kernel/sockets	macos	--root
+udpany	tests/kernel/sockets	macos
 bootuuid	tests/kernel/system	macos
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios

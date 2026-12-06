@@ -183,11 +183,15 @@ func (p *Process) strings(addr uint64) []string {
 func sysPosixSpawn(p *Process, a []uint64) int64 {
 	path := p.cstr(a[1])
 	var flags uint16
+	var kind uint32 // psa_apptype: the kind of process to start it as, if one is said
 	var actions []byte
 	if a[2] != 0 {
 		desc := p.read(a[2], 32)
 		if size, attr := le.Uint64(desc), le.Uint64(desc[8:]); attr != 0 && size >= 2 {
 			flags = uint16(p.u32(attr))
+			if size >= 40 {
+				kind = p.u32(attr + 36)
+			}
 		}
 		if size, at := le.Uint64(desc[16:]), le.Uint64(desc[24:]); at != 0 {
 			actions = p.read(at, size)
@@ -196,6 +200,12 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 				return -eINVAL
 			}
 		}
+	}
+	// The kinds a job of launchd's is of and an app with no face, each measured to be started
+	// and to say its role as its kind does; a driver's, and the older bits, stop.
+	if kind != 0 && (kind&^0xf00 != 0 || kind > 0x600) {
+		p.unimplemented(fmt.Sprintf("posix_spawn of a process of kind %#x", kind), a)
+		return -eNOSYS
 	}
 	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
@@ -233,7 +243,12 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 	}
 	if flags&spawnSetExec != 0 {
 		p.m.deferred = append(p.m.deferred, func() {
+			was, why := p.kind, p.kindUnknown
+			if kind != 0 {
+				p.kind, p.kindUnknown = kind, ""
+			}
 			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, flags&spawnSetPgroup != 0, group, ownGroup, flags&spawnSetSID != 0, raising); errno != 0 {
+				p.kind, p.kindUnknown = was, why
 				t.answer = &result{x0: uint64(-errno), carry: true}
 				t.wake()
 			}
@@ -253,6 +268,9 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
+			if kind != 0 {
+				child.kind, child.kindUnknown = kind, ""
+			}
 			if flags&spawnSetSID != 0 {
 				child.session, child.pgroup, child.controlt = 0, 0, false
 			} else if child.pgroup = group; ownGroup {
@@ -671,6 +689,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	}
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
+	next.role = p.role
 	next.raise(raising)
 	next.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
@@ -828,6 +847,10 @@ func (p *Process) handOn(to *Process, threads bool) {
 	// one made after it was let go).
 	to.controlt = p.ownTerminal() != nil
 	to.cmask, to.cmaskSet, to.nice, to.darwinBG, to.darwinBGExt = p.cmask, p.cmaskSet, p.nice, p.darwinBG, p.darwinBGExt
+	// The kind of process it was started as goes to a copy, to what it starts saying no kind
+	// and to what it becomes; its role before the user goes only to what it becomes (see
+	// execWith), as measured (tests/kernel/system/darwinrole.c).
+	to.kind, to.kindUnknown = p.kind, p.kindUnknown
 	to.qtnID, to.qtnFlags = bytes.Clone(p.qtnID), p.qtnFlags
 	if threads {
 		to.extraCSFlags = p.extraCSFlags
