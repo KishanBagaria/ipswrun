@@ -271,11 +271,13 @@ func (m *Machine) bootValues() map[string][]byte {
 			values["board-id"] = le32(board)
 		}
 	}
+	embedded := m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded()
 	if id := m.cfg.Identity; id != nil {
 		values["unique-chip-id"] = le64(id.ECID)
-	} else if m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded() {
+	} else if embedded {
 		values["unique-chip-id"] = le64(madeUpECID)
-	} else {
+	}
+	if !embedded {
 		// Which system was started when it is not the usual one (the recovery system's name):
 		// the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual
 		// machine (macOS 27.2). Not measured on an iPhone, where it stays left out.

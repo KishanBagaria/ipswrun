@@ -74,32 +74,57 @@ func TestVnodeCloseAndModify(t *testing.T) {
 	q := p.kqueue(0)
 	q.vnodes = map[pipeWatch]*vnodeSource{}
 
-	// 1. Enabled EV_VANISHED watch delivers EV_VANISHED|EV_ONESHOT and clears stale ready event.
+	// 1. One of libdispatch's kind that asked to be told when what it watches is gone
+	// (EV_VANISHED) and is enabled says so at its descriptor's close, in place of an event of
+	// its that waits, and is kept until it is enabled, when it goes with its last event (as
+	// measured, tests/kernel/io/kqlater.c).
 	k1 := pipeWatch{filterVnode, 7, 0x111}
 	q.vnodes[k1] = &vnodeSource{
-		event: kevent{ident: 7, filter: filterVnode, flags: evAdd | evEnable | evDispatch | evVanished, fflags: noteWrite, udata: 0x111},
+		event: kevent{ident: 7, filter: filterVnode, flags: evAdd | evEnable | dispatched | evVanished, fflags: noteWrite, udata: 0x111},
 		watch: &vnodeWatch{ident: 7, want: noteWrite},
 	}
 	q.ready = append(q.ready, kevent{ident: 7, filter: filterVnode, fflags: noteWrite, udata: 0x111})
 	p.vnodeClosed(7)
-	if len(q.vnodes) != 0 {
-		t.Fatalf("watch not removed on close: %v", q.vnodes)
+	if len(q.ready) != 1 || q.ready[0].flags != evVanished|evOneshot|dispatched || q.ready[0].fflags != 0 || q.vnodes[k1] == nil {
+		t.Fatalf("close of an enabled watch that asked: ready %+v, kept %v; want that it is gone told, and kept", q.ready, q.vnodes[k1] != nil)
 	}
-	if len(q.ready) != 1 || q.ready[0].flags&evVanished == 0 || q.ready[0].flags&evOneshot == 0 || q.ready[0].fflags != 0 {
-		t.Fatalf("unexpected ready after close of enabled EV_VANISHED watch: %+v", q.ready)
+	q.ready = nil
+	p.changeVnode(q, kevent{ident: 7, filter: filterVnode, flags: evDelete | dispatched, udata: 0x111})
+	if len(q.errors) != 1 || q.errors[0].data != eINPROGRESS {
+		t.Fatalf("taking it away after that: %+v, want EINPROGRESS", q.errors)
+	}
+	q.errors = nil
+	p.changeVnode(q, kevent{ident: 7, filter: filterVnode, flags: evEnable | dispatched, udata: 0x111})
+	if q.vnodes[k1] != nil || len(q.ready) != 1 || q.ready[0].flags != evDelete|evOneshot|dispatched {
+		t.Fatalf("enabling it after that: kept %v, ready %+v; want it gone with its last event", q.vnodes[k1] != nil, q.ready)
 	}
 
-	// 2. Disabled EV_VANISHED watch is silently removed without delivering EV_VANISHED.
+	// 2. One that is disabled, as one is whose event is out, says nothing at the close and that
+	// it is gone once it is enabled; one that did not ask goes at the close.
 	q.ready = nil
 	k2 := pipeWatch{filterVnode, 8, 0x222}
 	q.vnodes[k2] = &vnodeSource{
-		event: kevent{ident: 8, filter: filterVnode, flags: evAdd | evDisable | evDispatch | evVanished, fflags: noteWrite, udata: 0x222},
+		event: kevent{ident: 8, filter: filterVnode, flags: evAdd | evDisable | dispatched | evVanished, fflags: noteWrite, udata: 0x222},
 		watch: &vnodeWatch{ident: 8, want: noteWrite},
 	}
-	p.vnodeClosed(8)
-	if len(q.vnodes) != 0 || len(q.ready) != 0 {
-		t.Fatalf("disabled watch close should deliver nothing: vnodes=%d ready=%+v", len(q.vnodes), q.ready)
+	k2b := pipeWatch{filterVnode, 8, 0x223}
+	q.vnodes[k2b] = &vnodeSource{
+		event: kevent{ident: 8, filter: filterVnode, flags: evAdd | evDisable | dispatched, fflags: noteWrite, udata: 0x223},
+		watch: &vnodeWatch{ident: 8, want: noteWrite}, deferred: true,
 	}
+	p.vnodeClosed(8)
+	if q.vnodes[k2] == nil || q.vnodes[k2b] != nil || len(q.ready) != 0 {
+		t.Fatalf("close of disabled watches: asked kept %v, not asked kept %v, ready %+v", q.vnodes[k2] != nil, q.vnodes[k2b] != nil, q.ready)
+	}
+	p.changeVnode(q, kevent{ident: 8, filter: filterVnode, flags: evEnable | dispatched, udata: 0x222})
+	if len(q.ready) != 1 || q.ready[0].flags != evVanished|evOneshot|dispatched || q.vnodes[k2] == nil {
+		t.Fatalf("enabling one whose descriptor is gone: ready %+v, kept %v", q.ready, q.vnodes[k2] != nil)
+	}
+	p.changeVnode(q, kevent{ident: 8, filter: filterVnode, flags: evDelete | evEnable | dispatched, udata: 0x222})
+	if q.vnodes[k2] != nil || len(q.errors) != 0 {
+		t.Fatalf("taking it away and enabling it at once: kept %v, errors %+v", q.vnodes[k2] != nil, q.errors)
+	}
+	q.ready = nil
 
 	// 3. Modifying or deleting an unwatched vnode records ENOENT in q.errors when EV_RECEIPT is
 	// set, and is silently ignored without EV_RECEIPT (as libdispatch sends on workq return after

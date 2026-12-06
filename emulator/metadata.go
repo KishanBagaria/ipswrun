@@ -298,12 +298,17 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 		// is asked of it (os.Root). As measured, a link keeps the mode it
 		// is given, and one that may not be read is still followed.
 		p.m.said[hostFileOf(&st)] = uint16(bits)
+		p.m.modeChanged(t, hostFileOf(&st))
 		return 0
 	}
 	if host := p.hostMode(&st, bits); host != bits {
 		mode |= os.FileMode(host &^ bits & 0o777)
 	}
-	return hostCall(t.root.Chmod(t.rel, mode))
+	errno := hostCall(t.root.Chmod(t.rel, mode))
+	if errno == 0 {
+		p.m.modeChanged(t, hostFileOf(&st))
+	}
+	return errno
 }
 
 // chmodFD is chmodAt of an open file.
@@ -379,7 +384,9 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 		return errno
 	}
 	return p.ownerChangedFD(f, id, func() int64 {
-		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodFD(f.host, mode) })
+		return p.chmodExtended(id, a, change, func(mode uint32) int64 {
+			return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, mode) })
+		})
 	})
 }
 
@@ -450,11 +457,11 @@ func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod 
 }
 
 func sysFchmod(p *Process, a []uint64) int64 {
-	f, _, errno := p.changeableFD(a[0])
+	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
 	}
-	return p.chmodFD(f.host, uint32(a[1]&0o7777))
+	return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, uint32(a[1]&0o7777)) })
 }
 
 // ownerOf is who a file belongs to: the guests' user, which is all that can be said of the host
@@ -569,6 +576,16 @@ func (p *Process) ownerChangedFD(f *fd, id hostFile, change func() int64) int64 
 		return change()
 	}
 	return p.ownerChanged(t, id, change)
+}
+
+// modeChangedFD does what gives a file a descriptor is open on a mode and, where it did, tells
+// the record (see modeChanged), the file being known by its path.
+func (p *Process) modeChangedFD(f *fd, id hostFile, change func() int64) int64 {
+	errno := change()
+	if t, ok := p.resolve(f.path); errno == 0 && ok && t.root != nil {
+		p.m.modeChanged(t, id)
+	}
+	return errno
 }
 
 // sysFchownat is fchownat(directory, path, user, group, flags): chown of a path from a

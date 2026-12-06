@@ -188,7 +188,8 @@ type mounted struct {
 	record    *os.File
 	// kept is who the template says owns what earlier runs filled in, by path, with the host's
 	// number for the file it was said of.
-	kept map[string]kept
+	kept       map[string]kept
+	ownerLines int // how many lines of the record say an owner of this mount's files
 }
 
 func openMounts(mounts []Mount) ([]mounted, error) {

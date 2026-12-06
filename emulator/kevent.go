@@ -175,6 +175,13 @@ func lastEvent(note kevent) kevent {
 	return note
 }
 
+// vanishedEvent is the event a note gives that asked to be told when what it watches is gone
+// (EV_VANISHED), of a file's note whose descriptor was closed (see vnodeClosed).
+func vanishedEvent(note kevent) kevent {
+	note.flags, note.fflags, note.data = evVanished|evOneshot|dispatched, 0, 0
+	return note
+}
+
 func (p *Process) kqueue(id uint64) *kqueue {
 	q := p.kqueues[id]
 	if q == nil {
@@ -754,7 +761,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 			}
 			count++
 		case filterVnode:
-			if n.vnode != nil && n.vnode.got != 0 {
+			if n.vanished || n.vnode != nil && n.vnode.got != 0 {
 				count++
 			}
 		case filterSignal:

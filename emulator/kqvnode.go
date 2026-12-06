@@ -45,8 +45,9 @@ type vnodeWatch struct {
 // event that asked for it.
 type vnodeSource struct {
 	event    kevent
-	watch    *vnodeWatch // nil once its descriptor is closed while it is kept (deferred)
+	watch    *vnodeWatch // nil once its descriptor is closed while it is kept (deferred, vanished)
 	deferred bool        // taken away while its event was in a thread's hands (see takenAwayLater)
+	vanished bool        // its descriptor was closed, which it is to tell once it is enabled (see vnodeClosed)
 }
 
 // watchVnode makes the watch an event asks for, or says why not: of what is no descriptor EBADF,
@@ -165,7 +166,20 @@ func (p *Process) vnodeOf(f *fd) (hostFile, int64, bool) {
 }
 
 // vnodeClosed is a descriptor of a process closed: the watches that were asked by it go with
-// it, even where another descriptor of the same open file stays, as measured.
+// it, even where another descriptor of the same open file stays, as measured, but for one of
+// libdispatch's kind that asked to be told when what it watches is gone (EV_VANISHED), which
+// is kept, as measured on macOS 27.2 on a kqueue of a program's own
+// (tests/kernel/io/kqlater.c) and as xnu's knote_fdclose has it of every kqueue:
+//
+//   - one taken away with its event out, or that was to happen once and has, stays as it is,
+//     to go with its last event when it is enabled;
+//   - one that is enabled says at once that what it watched is gone (vanishedEvent), in place
+//     of an event of its that waits, and is kept from then on as one taken away with its event
+//     out is;
+//   - one that is disabled, as one is whose event is out, says so once it is enabled.
+//
+// One that did not ask goes, whatever it was kept for. What has happened to the file is no
+// longer any of theirs. A process that has ended tells nothing.
 func (p *Process) vnodeClosed(n uint64) {
 	if !p.m.vnodeWatched {
 		return
@@ -173,11 +187,15 @@ func (p *Process) vnodeClosed(n uint64) {
 	for _, f := range p.fds {
 		if f.kq != nil {
 			f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool {
-				if note.vnode != nil && note.event.ident == n && note.deferred {
-					note.vnode = nil // kept for its last event, as below
+				if note.event.filter != filterVnode || note.event.ident != n || note.vnode == nil {
 					return false
 				}
-				return note.vnode != nil && note.event.ident == n
+				if !note.vanish || p.exited {
+					return true
+				}
+				note.vnode, note.vanished = nil, !note.deferred
+				f.kq.changes++
+				return false
 			})
 		}
 	}
@@ -186,29 +204,27 @@ func (p *Process) vnodeClosed(n uint64) {
 			return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
 		})
 		for _, key := range keys {
-			if key.ident != n {
-				continue
-			}
 			s := q.vnodes[key]
-			if s.deferred {
-				// Kept for its last event as it was (xnu's knote_fdclose leaves a note in
-				// KN_DEFERDELETE to give it): what happens to the file is no longer its.
-				s.watch = nil
+			if key.ident != n || s.watch == nil {
 				continue
 			}
-			delete(q.vnodes, key)
-			q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
-				return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
-			})
-			if !p.exited && s.event.flags&evVanished != 0 && s.event.flags&evDisable == 0 {
-				// As measured on macOS 27.2.1 (EV_DISPATCH2|EV_VANISHED): closing the watched
-				// descriptor while enabled delivers EV_VANISHED|EV_ONESHOT with fflags=0, data=0;
-				// a disabled watch is silently removed without delivering EV_VANISHED.
-				ev := s.event
-				ev.flags = (ev.flags &^ (evAdd | evEnable | evClear)) | evVanished | evOneshot
-				ev.fflags, ev.data = 0, 0
-				q.ready = append(q.ready, ev)
+			same := func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }
+			if s.event.flags&evVanished == 0 || s.event.flags&dispatched != dispatched || p.exited {
+				delete(q.vnodes, key)
+				q.ready = slices.DeleteFunc(q.ready, same)
+				continue
 			}
+			s.watch = nil
+			if s.deferred {
+				continue
+			}
+			if waiting := slices.ContainsFunc(q.ready, same); waiting || s.event.flags&evDisable == 0 {
+				q.ready = append(slices.DeleteFunc(q.ready, same), vanishedEvent(s.event))
+				s.event.flags |= evDisable
+				s.deferred = true
+				continue
+			}
+			s.vanished = true
 		}
 	}
 }
@@ -238,6 +254,13 @@ func (p *Process) changeVnode(q *kqueue, c kevent) {
 		if c.flags&evEnable != 0 {
 			q.ready = append(q.ready, lastEvent(s.event))
 			delete(q.vnodes, key)
+		}
+	case s != nil && s.vanished:
+		// Its descriptor is gone, which it says now that it is enabled, and is kept for its
+		// last event from then on (see vnodeClosed).
+		if c.flags&evEnable != 0 {
+			q.ready = append(q.ready, vanishedEvent(s.event))
+			s.vanished, s.deferred = false, true
 		}
 	case s == nil && c.flags&evAdd == 0:
 		// Callers requesting a receipt (EV_RECEIPT) receive EV_ERROR with ENOENT; workqueue
@@ -280,7 +303,7 @@ func (p *Process) watchedVnodes(q *kqueue) {
 	})
 	for _, key := range keys {
 		s := q.vnodes[key]
-		if s.deferred || s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
+		if s.deferred || s.watch == nil || s.watch.got == 0 || s.event.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
 			continue
 		}
 		event := s.event

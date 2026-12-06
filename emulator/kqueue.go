@@ -39,6 +39,8 @@ type knote struct {
 	disabled   bool
 	deferred   bool          // taken away while disabled, to go when it is enabled (see takenAwayLater), and
 	last       bool          // enabled since, so its last event is due
+	vanish     bool          // asked to be told when what it watches is gone (EV_VANISHED)
+	vanished   bool          // its descriptor was closed, which it is to tell once it is enabled (see vnodeClosed)
 	active     bool          // a user's event that was made to happen
 	deadline   time.Time     // of a timer: when it is next due,
 	period     time.Duration // how far apart, and
@@ -227,8 +229,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		}
 		// That it is to be told when what it watches goes (EV_VANISHED) is a request, not a flag
 		// its events carry (xnu's kevent_register, and measured, tests/kernel/io/kqlater.c).
+		vanish := c.flags&evVanished != 0 && c.flags&dispatched == dispatched
 		c.flags &^= evVanished
-		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0}
+		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0, vanish: vanish}
 		if c.filter == filterMachport {
 			n.port = p.owned(uint32(c.ident))
 		}
@@ -283,7 +286,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			n.never = c.fflags == 0 || c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0
 		}
 	case filterVnode:
-		p.touchVnode(n.vnode, c)
+		if n.vnode != nil { // not one whose descriptor is gone (vanished)
+			p.touchVnode(n.vnode, c)
+		}
 	}
 	return 0
 }
@@ -465,6 +470,13 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			continue
 		}
 		if n.disabled || n.never {
+			continue
+		}
+		if n.vanished {
+			// What it watched is gone: it says so once, and is kept from then on as one that
+			// was taken away with its event out is (see vnodeClosed).
+			n.vanished, n.disabled, n.deferred = false, true, true
+			events = append(events, vanishedEvent(n.event))
 			continue
 		}
 		event, edge, gone := n.event, n.event.flags&evClear != 0, false

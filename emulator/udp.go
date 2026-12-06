@@ -63,6 +63,7 @@ type udp struct {
 	// For sockets that send or connect beyond the machine under --network (see udp_outbound.go).
 	host           *outboundUDP
 	local, distant []byte
+	sent           bool // a datagram has gone out by it (see udpConnInfo)
 	ephemeral      bool // bound to INADDR_ANY / in6addr_any with port 0 (OS-chosen ephemeral port)
 	// older is a socket of the newer Internet that was told an option of the older way to be
 	// told things beside a datagram (see optionIPv6OldPktInfo): it is of that way from then on.
@@ -1163,7 +1164,7 @@ func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 	if a[1] == levelSocket && a[2] == 0x1109 && u.port == 0 && !u.connected && u.host == nil {
 		// SO_NECP_ATTRIBUTES, which Network.framework tells a socket it is about to use: what it
 		// is for, for the network's policy, which is not kept here. A fresh socket of either
-		// domain takes it at every length from 0 to 40, as measured on macOS 27.2.
+		// domain takes it at every length from 0 to 8192, as measured on macOS 27.2.
 		_ = p.read(a[3], a[4])
 		return 0
 	}
@@ -1631,13 +1632,18 @@ func (r *socket) udpRoom(n int) (lost, stops bool) {
 	return false, false
 }
 
-// udpConnInfo is SIOCGCONNINFO, as measured on macOS 27.2 of a socket of the older domain: one
-// just made says 0x60 of itself and an address of its domain with nothing in it, both ways; one
+// udpConnInfo is SIOCGCONNINFO, as measured on macOS 27.2 of a socket of the older domain
+// (tests/kernel/sockets/udpmarks.c, and of one connected beyond the machine by hand): one just
+// made says 0x60 of itself and an address of its domain with nothing in it, both ways; one
 // connected beyond the machine says it is connected and preferred (CIF_CONNECTED |
-// CIF_PREFERRED), no interface, and its two addresses; neither has more to say (no CIAUX).
-// What else is asked stops.
+// CIF_PREFERRED), its two addresses, and the interface its last datagram went out by, none
+// until one has; neither has more to say (no CIAUX). It is asked of any connection (-1), of
+// none in particular (0) or of the first (1), and of another it is refused (EINVAL) with
+// nothing said. An address is given as much of as there is room for, and that much is said;
+// with no room, or nowhere to put it, nothing is given, and 16 is said of no room and what was
+// said left of nowhere. What else is asked stops.
 func (p *Process) udpConnInfo(u *udp, a []uint64) (int64, bool) {
-	var flags uint32
+	var flags, ifindex uint32
 	var src, dst []byte
 	switch {
 	case u.six:
@@ -1648,21 +1654,33 @@ func (p *Process) udpConnInfo(u *udp, a []uint64) (int64, bool) {
 		dst = src
 	case u.host != nil && u.connected && u.local != nil && u.distant != nil:
 		flags, src, dst = 0x82, u.local, u.distant
+		if u.sent {
+			ifindex = p.m.outsideIndex()
+		}
 	default:
 		return 0, false
 	}
 	b := append([]byte(nil), p.read(a[2], 64)...)
+	if id := le.Uint32(b); id != 0 && id != 1 && id != 0xffffffff {
+		return -eINVAL, true
+	}
 	le.PutUint32(b[4:], flags)
-	le.PutUint32(b[8:], 0)
+	le.PutUint32(b[8:], ifindex)
 	le.PutUint32(b[12:], 0)
-	if ptr, n := le.Uint64(b[16:]), le.Uint32(b[24:]); ptr != 0 && int(n) >= len(src) {
-		p.write(ptr, src)
+	for _, address := range []struct {
+		at   int
+		data []byte
+	}{{16, src}, {32, dst}} {
+		ptr, room := le.Uint64(b[address.at:]), le.Uint32(b[address.at+8:])
+		switch {
+		case room == 0:
+			le.PutUint32(b[address.at+8:], uint32(len(address.data)))
+		case ptr != 0:
+			n := min(int(room), len(address.data))
+			p.write(ptr, address.data[:n])
+			le.PutUint32(b[address.at+8:], uint32(n))
+		}
 	}
-	le.PutUint32(b[24:], uint32(len(src)))
-	if ptr, n := le.Uint64(b[32:]), le.Uint32(b[40:]); ptr != 0 && int(n) >= len(dst) {
-		p.write(ptr, dst)
-	}
-	le.PutUint32(b[40:], uint32(len(dst)))
 	le.PutUint32(b[44:], 0)
 	le.PutUint32(b[56:], 0)
 	p.write(a[2], b)

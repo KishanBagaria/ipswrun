@@ -309,6 +309,7 @@ func (p *Process) udpOutboundSend(s *socket, data []byte, addr, size uint64) int
 	if u.local == nil {
 		o.refreshLocal()
 	}
+	u.sent = true
 	o.start()
 	return int64(len(data))
 }

@@ -21,7 +21,7 @@ import (
 type Identity struct {
 	Serial      string // 10 letters and digits, as an Apple silicon Mac's is
 	BoardSerial string // 17, as an Apple silicon Mac's main logic board's is
-	ECID        uint64 // fewer than 53 bits, as an Apple silicon Mac's is
+	ECID        uint64 // of 53 bits, as an Apple silicon Mac's is
 	BootUUID    string // /chosen's boot-uuid: a Mac's APFS volume group's, in capitals (measured)
 }
 
