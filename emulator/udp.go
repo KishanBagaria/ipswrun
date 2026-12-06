@@ -812,6 +812,10 @@ func (p *Process) udpIoctl(f *fd, a []uint64) int64 {
 		return 0
 	case 0:
 		return -eNXIO
+	case 0xc0407398: // SIOCGCONNINFO (struct so_cinforeq64)
+		if answer, ok := p.udpConnInfo(f.sock.udp, a); ok {
+			return answer
+		}
 	}
 	if answer, ok := p.interfaceIoctl(f.sock.udp.six, uint32(a[1]), a[2]); ok {
 		return answer
@@ -836,7 +840,7 @@ func (p *Process) udpStat(u *udp) []byte {
 func udpKept(u *udp, level, option uint64) bool {
 	switch {
 	case level == levelSocket:
-		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp || option == optionNoWakeFromSleep || option == optionStampContinuous // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP, SO_NOWAKEFROMSLEEP, SO_TIMESTAMP_CONTINUOUS
+		return option == 0x20 || option == 0x10 || option == optionAlive || option == optionStamp || option == optionNoWakeFromSleep || option == optionNoAPNFallback || option == optionStampContinuous // SO_BROADCAST, SO_DONTROUTE, SO_KEEPALIVE, SO_TIMESTAMP, SO_NOWAKEFROMSLEEP, SO_NOAPNFALLBK, SO_TIMESTAMP_CONTINUOUS
 	case level == 0:
 		return !u.six && (option == 3 || option == 4 || option == 7 || option == 9 || option == 10 || option == 11 || option == 20 || option == 24 || option == 27 || option == 28 || option == 19) // IP_TOS, IP_TTL, IP_RECVDSTADDR, IP_MULTICAST_IF, IP_MULTICAST_TTL, IP_MULTICAST_LOOP, IP_RECVIF, IP_RECVTTL, IP_RECVTOS, IP_DONTFRAG, IP_PORTRANGE
 	case level == levelSix:
@@ -859,6 +863,7 @@ const (
 	optionNecpClientUUID     = 0x1111     // SO_NECP_CLIENTUUID
 	optionNecpListenUUID     = 0x1120     // SO_NECP_LISTENUUID
 	optionNoWakeFromSleep    = 0x10000    // SO_NOWAKEFROMSLEEP
+	optionNoAPNFallback      = 0x20000    // SO_NOAPNFALLBK: kept as SO_NOWAKEFROMSLEEP is (measured on macOS 27.2 of UDP)
 	optionStampContinuous    = 0x40000    // SO_TIMESTAMP_CONTINUOUS
 	optionIPMulticastIf      = 9          // IP_MULTICAST_IF
 	optionIPMulticastTTL     = 10         // IP_MULTICAST_TTL
@@ -991,7 +996,7 @@ func (p *Process) udpOption(f *fd, a []uint64) (said []byte, errno int64, measur
 			return flag(u.reuse), 0, true
 		case optionShare:
 			return flag(u.share), 0, true
-		case 0x20, 0x10, optionAlive, optionStamp, optionNoWakeFromSleep, optionStampContinuous:
+		case 0x20, 0x10, optionAlive, optionStamp, optionNoWakeFromSleep, optionNoAPNFallback, optionStampContinuous:
 			return flag(u.kept[[2]uint64{a[1], a[2]}] != 0), 0, true
 		case optionTrafficClass, optionRecvAnyIf, optionReceiveLeast, optionSendLeast:
 			return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
@@ -1154,6 +1159,13 @@ func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 	}
 	if errno, ok := p.dgramCommonSetsockopt(u.six, u.kept, &u.gives, a, func(what string, args []uint64) { p.udpStops(s, what, args) }); ok {
 		return errno
+	}
+	if a[1] == levelSocket && a[2] == 0x1109 && u.port == 0 && !u.connected && u.host == nil {
+		// SO_NECP_ATTRIBUTES, which Network.framework tells a socket it is about to use: what it
+		// is for, for the network's policy, which is not kept here. A fresh socket of either
+		// domain takes it at every length from 0 to 40, as measured on macOS 27.2.
+		_ = p.read(a[3], a[4])
+		return 0
 	}
 	if a[1] == 0 && (a[2] == optionIPMulticastTTL || a[2] == optionIPMulticastLoop) {
 		if u.six || (a[4] != 1 && a[4] != 4) {
@@ -1346,7 +1358,7 @@ func (p *Process) udpKeeps(f *fd, a []uint64) int64 {
 			return -eNOSYS
 		}
 		u.kept[[2]uint64{a[1], a[2]}] = value
-	case (a[1] == levelSocket && (a[2] == optionNoWakeFromSleep || a[2] == optionStampContinuous) || a[1] == 0 && (a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1 (or option flag for SOL_SOCKET)
+	case (a[1] == levelSocket && (a[2] == optionNoWakeFromSleep || a[2] == optionNoAPNFallback || a[2] == optionStampContinuous) || a[1] == 0 && (a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1 (or option flag for SOL_SOCKET)
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 	case udpKept(u, a[1], a[2]) && value <= 255:
 		u.kept[[2]uint64{a[1], a[2]}] = value
@@ -1617,4 +1629,42 @@ func (r *socket) udpRoom(n int) (lost, stops bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// udpConnInfo is SIOCGCONNINFO, as measured on macOS 27.2 of a socket of the older domain: one
+// just made says 0x60 of itself and an address of its domain with nothing in it, both ways; one
+// connected beyond the machine says it is connected and preferred (CIF_CONNECTED |
+// CIF_PREFERRED), no interface, and its two addresses; neither has more to say (no CIAUX).
+// What else is asked stops.
+func (p *Process) udpConnInfo(u *udp, a []uint64) (int64, bool) {
+	var flags uint32
+	var src, dst []byte
+	switch {
+	case u.six:
+		return 0, false
+	case u.port == 0 && !u.connected && u.host == nil:
+		flags = 0x60
+		src = []byte{16, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+		dst = src
+	case u.host != nil && u.connected && u.local != nil && u.distant != nil:
+		flags, src, dst = 0x82, u.local, u.distant
+	default:
+		return 0, false
+	}
+	b := append([]byte(nil), p.read(a[2], 64)...)
+	le.PutUint32(b[4:], flags)
+	le.PutUint32(b[8:], 0)
+	le.PutUint32(b[12:], 0)
+	if ptr, n := le.Uint64(b[16:]), le.Uint32(b[24:]); ptr != 0 && int(n) >= len(src) {
+		p.write(ptr, src)
+	}
+	le.PutUint32(b[24:], uint32(len(src)))
+	if ptr, n := le.Uint64(b[32:]), le.Uint32(b[40:]); ptr != 0 && int(n) >= len(dst) {
+		p.write(ptr, dst)
+	}
+	le.PutUint32(b[40:], uint32(len(dst)))
+	le.PutUint32(b[44:], 0)
+	le.PutUint32(b[56:], 0)
+	p.write(a[2], b)
+	return 0, true
 }
