@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "from nowhere: -1, Bad address\nin no bytes: -1, Invalid argument\nin 4 bytes: -1, Invalid argument\na terminal of no kind there is: -1, Invalid argument\na session of a new number, by a user: -1, Operation not permitted\nthe session it is in, by a user: -1, Operation not permitted\n",
+  "version": "15.6.1"
+}

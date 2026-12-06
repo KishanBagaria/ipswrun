@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "from nowhere: -1, Bad address\nin no bytes: -1, Invalid argument\nin 4 bytes: -1, Invalid argument\na terminal of no kind there is: -1, Invalid argument\na session of a new number, by a user: -1, Operation not permitted\nthe session it is in, by a user: -1, Operation not permitted\n",
+  "version": "27.2.1"
+}

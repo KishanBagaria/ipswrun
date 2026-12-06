@@ -74,7 +74,7 @@ func sysAuditSessionPort(p *Process, a []uint64) int64 {
 		if p.uid != 0 {
 			return -ePERM
 		}
-		if session != auditSession && session != loginSession {
+		if p.m.auditInfoOf(session) == nil {
 			return -eINVAL
 		}
 	}

@@ -27,6 +27,8 @@ type Machine struct {
 	cachePages     map[cachePage][]byte
 	coalitions     uint64                     // how many coalitions launchd has made for what it started (see newCoalitions)
 	coalitionsHeld map[uint64]bool            // the coalitions held in the background (see sysCoalitionPolicy)
+	auditSessions  map[uint32]*auditInfo      // the audit sessions there are (see auditInfoOf)
+	auditNext      uint32                     // the number the next audit session of the kernel's numbering has
 	auditPorts     map[uint32]*port           // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
 	jobHandles     map[*Process]xpcUUIDValue  // the handles of launchd's jobs that were asked for (see jobHandle)
 	jobMonitors    map[*Process][]*port       // the ports that are told when a job ends (see jobEnded)

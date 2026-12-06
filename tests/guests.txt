@@ -227,6 +227,8 @@ nobastion	tests/kernel/system	macos
 portnames	tests/kernel/mach	macos,ios
 rootaudit	tests/kernel/system	macos	--root
 auditcond	tests/kernel/system	macos	--root
+setaudit	tests/kernel/system	macos
+setauditroot	tests/kernel/system	macos	--root
 essnotify	tests/kernel/system	macos
 sbright	tests/kernel/system	macos
 sessionport	tests/kernel/system	macos

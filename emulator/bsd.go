@@ -57,7 +57,7 @@ func init() {
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "vfork": {0, sysVfork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, sysGettid},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
-		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
+		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "setaudit_addr": {2, sysSetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
@@ -735,12 +735,7 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 	if p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
-	var info []byte
-	if p.systemAudit {
-		info = p.systemAuditInfo()
-	} else {
-		info = p.loginAudit()
-	}
+	info := p.auditRecord(p.auditSessionOf())
 	if n := min(a[1], uint64(len(info))); n > 0 {
 		p.write(a[0], info[:n])
 	}
@@ -803,21 +798,14 @@ func sysAuditon(p *Process, a []uint64) int64 {
 			return -eINVAL
 		}
 		if cmd == getFlags { // the caller's own session's
-			if p.systemAudit {
-				p.write(a[1], p.systemAuditInfo()[40:])
-			} else {
-				p.write(a[1], p.loginAudit()[40:])
-			}
+			p.write(a[1], p.auditRecord(p.auditSessionOf())[40:])
 			return 0
 		}
-		switch le.Uint32(given[36:]) { // any session there is, to anyone
-		case auditSession:
-			p.write(a[1], p.systemAuditInfo())
-		case loginSession:
-			p.write(a[1], p.loginAudit())
-		default:
+		session := le.Uint32(given[36:]) // any session there is, to anyone
+		if p.m.auditInfoOf(session) == nil {
 			return -eINVAL
 		}
+		p.write(a[1], p.auditRecord(session))
 		return 0
 	case setFlags:
 		p.unimplemented("auditon setting the flags of the caller's audit session", a)
@@ -835,16 +823,110 @@ func (p *Process) auditMask() uint32 {
 	return ^uint32(0)
 }
 
-// loginAudit is what the audit knows of a user's login session, as getaudit_addr says it.
-func (p *Process) loginAudit() []byte {
-	mask := p.auditMask()
-	return append(le32(p.m.user.uid, mask, mask, 0x3000002, 4, 0, 0, 0, 0, loginSession), le64(0x6030)...)
+// auditInfo is what the audit knows of a session: the user it is of, the terminal it came by
+// and its flags. The masks are each process's own.
+type auditInfo struct {
+	auid       uint32
+	port, kind uint32
+	addr       [4]uint32
+	flags      uint64
 }
 
+// auditInfoOf is a session by its number: the one launchd and the system's daemons are in, the
+// one the user logged in to, and those processes have made since (see sysSetauditAddr).
+func (m *Machine) auditInfoOf(session uint32) *auditInfo {
+	if m.auditSessions == nil {
+		m.auditSessions = map[uint32]*auditInfo{
+			auditSession: {auid: ^uint32(0), kind: 4, flags: 1},
+			loginSession: {auid: m.user.uid, port: 0x3000002, kind: 4, flags: 0x6030},
+		}
+	}
+	return m.auditSessions[session]
+}
+
+// auditRecord is a session as getaudit_addr says it to p, with the masks p is told: its own
+// if the session is the one it is in and it is root, and see auditMask.
+func (p *Process) auditRecord(session uint32) []byte {
+	info := p.m.auditInfoOf(session)
+	masks := [2]uint32{p.auditMask(), p.auditMask()}
+	if p.uid == 0 && session == p.auditSessionOf() {
+		masks = p.auditMasks
+	}
+	return append(le32(info.auid, masks[0], masks[1], info.port, info.kind, info.addr[0], info.addr[1], info.addr[2], info.addr[3], session), le64(info.flags)...)
+}
+
+// loginAudit is what the audit knows of a user's login session, as getaudit_addr says it.
+func (p *Process) loginAudit() []byte { return p.auditRecord(loginSession) }
+
 // systemAuditInfo is the same of the session launchd and the system's daemons are in.
-func (p *Process) systemAuditInfo() []byte {
-	mask := p.auditMask()
-	return append(le32(^uint32(0), mask, mask, 0, 4, 0, 0, 0, 0, auditSession), le64(1)...)
+func (p *Process) systemAuditInfo() []byte { return p.auditRecord(auditSession) }
+
+// sysSetauditAddr is setaudit_addr(info, length): a process putting itself in an audit session,
+// as loginwindow does for the user it is to log in. As the kernel's source orders it
+// (bsd/security/audit/audit_syscalls.c, audit_session.c) and as measured on macOS 27.2.1 of a
+// user and, in a virtual machine, of root (tests/kernel/system/setaudit.c): as much of the 48
+// bytes as is said is read (EFAULT from nowhere), the rest being nothing; a terminal that is
+// of neither kind is EINVAL, which no bytes at all are; and then it is root's alone (EPERM).
+// A session of no number (0 or -1) is a new one of the kernel's next number, which the caller
+// is told in as many bytes as it gave; one of a number nothing has is made with that number;
+// and one that is there is joined, and changed to what is said: its user if it has none, its
+// terminal if it has none, and of its flags those that say it has the screen, the console or
+// a user who has proved who they are, anything else being EINVAL and changing nothing. What a
+// session is said to be is so for all in it; the masks are the caller's alone, and a copy has
+// them. A session was still there seconds after the last process in it had gone, and when the
+// kernel lets one go is not known: here it stays. An iPhone's kernel is built without audit
+// (ENOSYS, from the source).
+func sysSetauditAddr(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
+	}
+	given := make([]byte, 48)
+	if n := min(a[1], 48); n > 0 {
+		if !p.readableAll(a[0], n) {
+			return -eFAULT
+		}
+		copy(given, p.read(a[0], n))
+	}
+	w := func(i int) uint32 { return le.Uint32(given[4*i:]) }
+	said := auditInfo{auid: w(0), port: w(3), kind: w(4), addr: [4]uint32{w(5), w(6), w(7), w(8)}, flags: le.Uint64(given[40:])}
+	session := w(9)
+	if said.kind != 4 && said.kind != 16 {
+		return -eINVAL
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	m := p.m
+	if was := m.auditInfoOf(session); was != nil {
+		const rootsFlags = 0x10 | 0x2000 | 0x4000 // AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS, _HAS_CONSOLE_ACCESS, _HAS_AUTHENTICATED
+		switch {
+		case was.auid != ^uint32(0) && was.auid != said.auid,
+			(was.kind != 4 || was.port != 0 || was.addr[0] != 0) && (was.port != said.port || was.kind != said.kind || was.addr != said.addr),
+			(was.flags^said.flags)&^rootsFlags != 0:
+			return -eINVAL
+		}
+		*was = said
+		p.auditAsid, p.auditMasks = session, [2]uint32{w(1), w(2)}
+		return 0
+	}
+	assigned := session == 0 || session == ^uint32(0)
+	if assigned {
+		if m.auditNext == 0 {
+			m.auditNext = loginSession + 1
+		}
+		for ; m.auditSessions[m.auditNext] != nil; m.auditNext++ {
+		}
+		session = m.auditNext
+		m.auditNext++
+	}
+	m.auditSessions[session] = &said
+	p.auditAsid, p.auditMasks = session, [2]uint32{w(1), w(2)}
+	if assigned {
+		if n := min(a[1], 48); n > 0 && !p.writes(a[0], p.auditRecord(session)[:n]) {
+			return -eFAULT
+		}
+	}
+	return 0
 }
 
 // sysAcct implements acct(path) (syscall 51): EPERM for non-root (measured on macOS 27.2.1,
@@ -1842,13 +1924,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return 0
 	case "Quarantine 84":
 		return p.quarantineSelf(a)
-	case "EndpointSecurity 25", "EndpointSecurity 26":
+	case "EndpointSecurity 25", "EndpointSecurity 26", "EndpointSecurity 42":
 		// A daemon telling the EndpointSecurity extension of who asks for a right and of what was
 		// decided (ess_notify_authorization_petition and _judgement, as authd does), for the
 		// clients that subscribed to hear of it. With none, as here, a Mac's kernel reads nothing
 		// of what it is given and answers 0 to anyone: as measured of a user and of root, of
 		// what the library sends, of nothing, of nowhere and of zeros
-		// (tests/kernel/system/essnotify.c, macOS 27.2).
+		// (tests/kernel/system/essnotify.c, macOS 27.2). Call 42, which tccd makes, was measured
+		// the same of nothing, of nowhere and of zeros; what it tells of was not found.
 		if p.cache.Platform.Embedded() {
 			break
 		}

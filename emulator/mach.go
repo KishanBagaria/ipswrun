@@ -1442,6 +1442,9 @@ const auditSession, loginSession = 100000, 100002
 
 // auditSessionOf is the number of the audit session a process is in.
 func (p *Process) auditSessionOf() uint32 {
+	if p.auditAsid != 0 {
+		return p.auditAsid
+	}
 	if p.systemAudit {
 		return auditSession
 	}
