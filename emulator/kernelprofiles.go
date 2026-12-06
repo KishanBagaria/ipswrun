@@ -627,3 +627,84 @@ func (p *Process) sandboxBastion(a []uint64) int64 {
 	p.m.bastion = append([]byte{}, p.read(data, size)...)
 	return 0
 }
+
+// protectedVolumeCalls are the release's Sandbox call numbers of rootless_protected_volume and
+// rootless_protected_volume_fd, read from its own libsystem_sandbox.dylib; 0 for one it has not.
+func (p *Process) protectedVolumeCalls() (byPath, byFD uint32) {
+	m := p.m
+	if !m.protectedVolumeDone && m.cfg.Cache != nil {
+		m.protectedVolumeDone = true
+		for i, symbol := range []string{"_rootless_protected_volume", "_rootless_protected_volume_fd"} {
+			if n, err := away(m.clock, func() (uint32, error) { return cacheSandboxCallOf(m.cfg.Cache, symbol) }); err == nil {
+				m.protectedVolumeCalls[i] = n
+			}
+		}
+		p.note("  sandbox protected volume calls (from libsystem_sandbox): %v", m.protectedVolumeCalls)
+	}
+	return m.protectedVolumeCalls[0], m.protectedVolumeCalls[1]
+}
+
+// protectedVolume is rootless_protected_volume and rootless_protected_volume_fd, the Sandbox
+// calls {a path or a descriptor, &answer}: whether the volume a file is on is one System
+// Integrity Protection guards, an answer of 64 bits. As measured on macOS 27.2.1, the same of
+// a user and, in a virtual machine with the protection off, of root: a file of the system,
+// data or Preboot volume is on one (1), whatever it is, and one of /dev is not (0), which a
+// path through /dev/fd is whatever its descriptor is of; a volume of a disk image, APFS or
+// HFS+, is not either, and no guest has one. A path is followed through its links, and one
+// that names nothing fails as stat does, before the answer is looked for; a descriptor that
+// is none is EBADF, and one of no file (a pipe, a socket, a kqueue, shared memory) ENOTSUP.
+// No arguments, no path, and after those nowhere for the answer are EFAULT, and an answer is
+// written only where the call succeeds. Stopping: an iPhone, a file under a mount of the
+// run's own, which is no volume of a Mac's, and a descriptor of a kind that was not measured.
+func (p *Process) protectedVolume(a []uint64, byFD bool) int64 {
+	if a[2] == 0 {
+		return -eFAULT
+	}
+	w := p.read(a[2], 16)
+	subject, answer := le.Uint64(w), le.Uint64(w[8:])
+	var path string
+	if byFD {
+		f := p.fds[uint64(uint32(subject))]
+		switch {
+		case f == nil:
+			return -eBADF
+		case f.noFile(), f.kind == dataFD && f.shared != nil:
+			return -eNOTSUP
+		case f.kind == semFD, f.necp != nil, f.necpClient != nil, f.fse != nil, f.path == "":
+			p.unimplemented("whether the volume of a descriptor that is of no file on one is protected", a)
+			return -eNOSYS
+		}
+		path = f.path
+	} else {
+		if subject == 0 {
+			return -eFAULT
+		}
+		name := p.cstr(subject)
+		if name == "" {
+			return -eNOENT
+		}
+		t, _, errno := p.describePath("rootless_protected_volume", name, true)
+		if errno != 0 {
+			return errno
+		}
+		if path = t.path; under(p.absolute(name), "/dev") { // whatever a descriptor named there is of
+			path = "/dev"
+		}
+	}
+	if answer == 0 {
+		return -eFAULT
+	}
+	protected := uint64(1)
+	if under(path, "/dev") {
+		protected = 0
+	} else {
+		for _, mt := range p.mounts {
+			if under(path, mt.guest) && mt.dataOn == 0 {
+				p.unimplemented("whether a mount of the run's own is a protected volume: "+path, a)
+				return -eNOSYS
+			}
+		}
+	}
+	p.write(answer, le64(protected))
+	return 0
+}

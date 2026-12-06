@@ -243,4 +243,5 @@ dgbuf	tests/kernel/sockets	macos,ios
 personainfo	tests/kernel/system	macos
 personainforoot	tests/kernel/system	macos	--root
 npx	tests/kernel/sockets	macos,ios
+protectedvolume	tests/kernel/system	macos
 tokenclass	tests/kernel/system	macos

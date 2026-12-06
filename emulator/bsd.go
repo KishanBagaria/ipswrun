@@ -1657,6 +1657,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	if n := uint32(a[1]); policy == "Sandbox" && n != 0 && !p.cache.Platform.Embedded() && n == p.sandboxBastionCall() {
 		return p.sandboxBastion(a)
 	}
+	if n := uint32(a[1]); policy == "Sandbox" && n != 0 && !p.cache.Platform.Embedded() {
+		switch byPath, byFD := p.protectedVolumeCalls(); n {
+		case byPath:
+			return p.protectedVolume(a, false)
+		case byFD:
+			return p.protectedVolume(a, true)
+		}
+	}
 	switch name {
 	case "AMFI 90":
 		// amfi_check_dyld_policy_self, {flags in, &flags out}: what dyld may do for the process.
