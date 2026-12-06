@@ -2193,6 +2193,19 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		if op != 0 && (arg == 0 || slices.Contains(sandboxNotOperations, p.cstr(op))) {
 			return -eINVAL
 		}
+	case kind == 0 && flags&0xc0000000 == 0:
+		// No operation and nothing to ask it of is whether the process is in a sandbox at all,
+		// which a daemon asks of itself once it has put its profile on, and ends if it is told
+		// no: 1 of one that has put a profile on, of a copy of such a one and of such a one
+		// asked of by another, 0 of one that has not and of the first process, as measured
+		// (tests/kernel/system/sandboxed.c).
+		about := p
+		if pid != 0 && uint32(pid) != p.pid {
+			about = p.m.process(uint32(pid))
+		}
+		if about != nil && about.extensions != nil {
+			result = 1
+		}
 	case kind == 0, kind == 5, kind == 6, kind == 0x1c, kind == 0x41, kind == 0xf0:
 	default:
 		what := ""

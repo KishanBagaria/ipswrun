@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "before any profile, of itself: 0 errno 0\nof the first process: 0 errno 0\na copy puts a profile on: 0\nthe copy, of itself: 1 errno 0\nthe copy, of the one it is a copy of: 0 errno 0\na copy of the copy, of itself: 1 errno 0\nof the copy that put a profile on, by its number: 1 errno 0\nof itself still: 0 errno 0\nit puts a profile on: 0\nof itself then: 1 errno 0\nof the first process then: 0 errno 0\n",
+  "version": "15.6.1"
+}

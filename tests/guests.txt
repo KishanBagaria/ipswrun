@@ -203,6 +203,7 @@ kernelsays	tests/kernel/system	macos
 sandboxext	tests/kernel/system	macos
 sandboxto	tests/kernel/system	macos
 fsevents	tests/kernel/files	macos	--root
+hotfile	tests/kernel/files	macos
 renamex	tests/kernel/files	macos,ios
 renamelinks	tests/kernel/files	macos,ios
 filectl	tests/kernel/files	macos,ios
@@ -231,6 +232,7 @@ setaudit	tests/kernel/system	macos
 setauditroot	tests/kernel/system	macos	--root
 essnotify	tests/kernel/system	macos
 sbright	tests/kernel/system	macos
+sandboxed	tests/kernel/system	macos
 sessionport	tests/kernel/system	macos
 sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios

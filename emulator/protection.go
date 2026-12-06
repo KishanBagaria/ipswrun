@@ -406,6 +406,38 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		}
 		p.m.purgeable[file] = req
 		return 0
+	case 0xc004682f: // HFSIOC_SET_HOTFILE_STATE (_IOWR('h', 47, 4 bytes), in Apple's hfs source)
+		// Whether a file is one to keep on the fast part of a disk that has a fast part and a
+		// slow one, which Foundation says never (4) of a directory it makes to replace an item
+		// by. As measured of a user and of root (macOS 27.2.1 and 27.2): a directory of /dev is
+		// ENOTSUP and no data EFAULT; what is said is one of to keep (1), not to (2) and never
+		// to (4), anything else being EINVAL, of the system volume too; a file of the system
+		// volume is EROFS; one the caller may not read is EACCES, a user's own of no mode
+		// among them, and another's it may read is taken; and it is 0, with nothing of the file
+		// changed that stat or its attributes' names show. The disk here has one part, as the
+		// Macs measured have, so there is nothing for it to move. Not measured: asked by an open
+		// file, and of a link itself, which is EINVAL where the link was to a file or to nothing.
+		if !byPath || options != 0 {
+			break
+		}
+		if kind == ctlDevDir {
+			return -eNOTSUP
+		}
+		if data == 0 {
+			return -eFAULT
+		}
+		if state := p.u32(data); state != 1 && state != 2 && state != 4 {
+			return -eINVAL
+		}
+		if kind == ctlSystem {
+			return -eROFS
+		}
+		if p.uid != 0 {
+			if errno := p.accessFor(path, 4, true); errno != 0 {
+				return errno
+			}
+		}
+		return 0
 	case 0xc1104a71: // APFSIOC_DIR_STATS_OP (_IOWR('J', 113, 272 bytes))
 		// Turning a directory's statistics on ({1, 1, 28}, which containermanagerd asks of each
 		// container it makes) is ENOTSUP on a Mac, of a directory, a file and the system

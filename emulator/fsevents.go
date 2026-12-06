@@ -650,9 +650,10 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 	if name == "fcntl" && a[1] == 42 { // F_PREALLOCATE: the file's status is other, whatever room is asked, even none, as measured
 		return p.touchingFD(a[0], fseStatChanged)
 	}
-	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo || a[1] == fsctlMarkPurgeable) {
+	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo || a[1] == fsctlMarkPurgeable || a[1] == 0xc004682f) {
 		// Two requests that ask of a volume and change no file, and a file or a directory
-		// marked as what may be purged, of which nothing is told, as measured.
+		// marked as what may be purged or told where on a disk it is never to be kept
+		// (HFSIOC_SET_HOTFILE_STATE), of which nothing is told, as measured.
 		return nil
 	}
 	if (name == "fsctl" || name == "ffsctl") && a[1] == fsctlCASFlags && a[2] != 0 {

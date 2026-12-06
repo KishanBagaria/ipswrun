@@ -526,6 +526,15 @@ int main(void) {
 	r = ffsctl(cached, _IOWR('J', 68, uint64_t), &purge, 0);
 	printf("the file marked by its descriptor: %s\n", said(r));
 	after("so marked");
+	// A directory and a file told never to be kept on the fast part of a disk (HFS's 47th
+	// request, which Foundation asks of a directory it makes to replace an item by).
+	uint32_t never = 4;
+	r = fsctl(P("cache"), _IOWR('h', 47, uint32_t), &never, 0);
+	printf("the directory told never to be on the fast part of the disk: %s\n", said(r));
+	after("so told");
+	r = fsctl(P("cache/file"), _IOWR('h', 47, uint32_t), &never, 0);
+	printf("the file told so: %s\n", said(r));
+	after("so told");
 	// Room set aside for a file before it is written (F_PREALLOCATE, which a copy asks).
 	fstore_t room = {F_ALLOCATEALL, F_PEOFPOSMODE, 0, 65536, 0};
 	r = fcntl(cached, F_PREALLOCATE, &room);

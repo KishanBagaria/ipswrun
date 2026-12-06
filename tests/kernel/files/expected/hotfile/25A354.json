@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "a directory, told 0: -1 errno 22, then 0\na directory, told 0x1: 0 errno 0, then 0x1\na directory, told 0x2: 0 errno 0, then 0x2\na directory, told 0x3: -1 errno 22, then 0x3\na directory, told 0x4: 0 errno 0, then 0x4\na directory, told 0x5: -1 errno 22, then 0x5\na directory, told 0x8: -1 errno 22, then 0x8\na directory, told 0x10: -1 errno 22, then 0x10\na directory, told 0x100: -1 errno 22, then 0x100\na directory, told 0xffffffff: -1 errno 22, then 0xffffffff\na file, told 0: -1 errno 22, then 0\na file, told 0x1: 0 errno 0, then 0x1\na file, told 0x2: 0 errno 0, then 0x2\na file, told 0x3: -1 errno 22, then 0x3\na file, told 0x4: 0 errno 0, then 0x4\na link to the file, told 0x4: 0 errno 0, then 0x4\nnothing there, told 0x4: -1 errno 2, then 0x4\nof the directory, told from nowhere: -1 errno 14\na program of the system's, told 0x4: -1 errno 30, then 0x4\na program of the system's, told 0: -1 errno 22, then 0\na directory of the system's, told 0x1: -1 errno 30, then 0x1\n/dev, told 0x4: -1 errno 45, then 0x4\n/dev, told 0: -1 errno 45, then 0\n/dev/null, told 0x4: -1 errno 25, then 0x4\na file of the caller's of no mode, told 0x4: -1 errno 13, then 0x4\n",
+  "version": "26.0"
+}
