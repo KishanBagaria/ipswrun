@@ -1,0 +1,7 @@
+{
+  "build": "21A559",
+  "cache_uuid": "A6162D66-93E3-3251-93CC-B11F7C8C830E",
+  "exit_code": 0,
+  "output": "open\n  made: the directory 0x2, the file 0\n  watched: the directory 0, the file 0\n  opened again to write, to be made if not there: the directory 0, the file 0\n  opened to read: the directory 0, the file 0\n  cut short: the directory 0, the file 0x8\n  cut short when empty: the directory 0, the file 0x8\n    not opened: errno 17\n  made when there: the directory 0, the file 0\nopen_dprotected_np\n  made: the directory 0x2, the file 0\n  watched: the directory 0, the file 0\n  opened again to write, to be made if not there: the directory 0, the file 0\n  opened to read: the directory 0, the file 0\n  cut short: the directory 0, the file 0x8\n  cut short when empty: the directory 0, the file 0x8\n    not opened: errno 17\n  made when there: the directory 0, the file 0\nopenat_dprotected_np\n  not in this library\nguarded_open_dprotected_np\n  made: the directory 0x2, the file 0\n  watched: the directory 0, the file 0\n  opened again to write, to be made if not there: the directory 0, the file 0\n  opened to read: the directory 0, the file 0\n  cut short: the directory 0, the file 0x8\n  cut short when empty: the directory 0, the file 0x8\n    not opened: errno 17\n  made when there: the directory 0, the file 0\n",
+  "version": "12.0.1"
+}

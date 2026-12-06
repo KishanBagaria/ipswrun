@@ -762,16 +762,32 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 //
 // Root is told of a session by its number and of its own session's flags as a user is, the
 // masks as they are (tests/kernel/system/rootaudit.c, as root in a virtual machine); a session
-// of the system's is told its flags from the source, not measured. Not measured, and stopping:
-// every other command as root, and the session's flags set (A_SETSFLAGS, 40), which a user may.
+// of the system's is told its flags from the source, not measured. Root is told whether the
+// kernel is auditing (A_GETCOND, 37, and the older 20) as four bytes or as eight and at no other
+// length (EINVAL; tests/kernel/system/auditcond.c, as root in a virtual machine, macOS 27.2).
+// Not measured, and stopping: every other command as root, and the session's flags set
+// (A_SETSFLAGS, 40), which a user may.
 func sysAuditon(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
 	}
-	const sessionByNumber, getFlags, setFlags = 32, 39, 40
+	const sessionByNumber, getFlags, setFlags, condition, olderCondition, notAuditing = 32, 39, 40, 37, 20, 2
 	cmd, length := int32(a[0]), int32(a[2])
 	if length <= 0 || length > 56 {
 		return -eINVAL
+	}
+	if p.uid == 0 && (cmd == condition || cmd == olderCondition) {
+		// Nothing here has told the kernel to audit, which only auditd does, and so it says it
+		// is not auditing (AUC_NOAUDIT), as a virtual machine's does where auditd is not run.
+		switch length {
+		case 4:
+			p.write(a[1], le.AppendUint32(nil, notAuditing))
+		case 8:
+			p.write(a[1], le.AppendUint64(nil, notAuditing))
+		default:
+			return -eINVAL
+		}
+		return 0
 	}
 	if p.uid == 0 && cmd != sessionByNumber && cmd != getFlags {
 		p.unimplemented("auditon as root", a)

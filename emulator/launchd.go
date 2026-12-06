@@ -61,6 +61,7 @@ const (
 	routineJobsOfManager     = 1004 // in no source; the handles of the jobs a manager gave launchd, as runningboardd asks as it starts
 	routineJobOfHandle       = 1001 // in no source; a job by its handle, with a port that is told when it ends
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
+	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
 
 	// The values a process asks for.
@@ -206,6 +207,17 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// did not start has no job or sockets to check in and receives error 113 (0x71), as
 		// measured on macOS 27.2.1 (and verified in /sbin/launchd).
 		reply.set("error", int64(113))
+	case routine == routineServiceBundle && request.uint("type") == 6 && request.uint("handle") == 0 && request.values["self"] == true:
+		// What a process that is not the program of a service bundle is told when it asks what
+		// its bundle says of it, as measured (macOS 27.2.1): a process launchd did not start
+		// 135, and a daemon of a plist's 113 (as its job in a virtual machine was, macOS 27.2).
+		// The answer has that and nothing else. No service bundle is a job here (limits.md).
+		bare = true
+		if p.plist == nil {
+			reply.set("error", int64(135))
+		} else {
+			reply.set("error", int64(113))
+		}
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
 		// bootstrap_parent(bp, &parent): on macOS 27.2.1 walking bootstrap_parent terminates when
 		// the returned port equals the passed port (at the root domain). With one launchd domain

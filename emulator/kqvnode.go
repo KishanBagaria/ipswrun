@@ -390,12 +390,14 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return v.opened(at(0), a[2])
 	case "guarded_open_np": // measured identical to open on macOS 27.2.1
 		return v.opened(path(0), a[3])
-	case "guarded_open_dprotected_np":
-		return other.opened(path(0), a[3])
-	case "open_dprotected_np", "open_extended":
+	case "guarded_open_dprotected_np": // the opens that give a class of protection too: as measured (tests/kernel/io/kqopens.c)
+		return v.opened(path(0), a[3])
+	case "open_dprotected_np":
+		return v.opened(path(0), a[1])
+	case "open_extended":
 		return other.opened(path(0), a[1])
 	case "openat_dprotected_np":
-		return other.opened(at(0), a[2])
+		return v.opened(at(0), a[2])
 	case "chmod", "chown", "utimes", "chflags":
 		return v.touched(path(0), true)
 	case "lchown":

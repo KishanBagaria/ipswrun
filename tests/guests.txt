@@ -85,6 +85,7 @@ jobs	tests/kernel/tty	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
 kqvnode	tests/kernel/io	macos,ios
+kqopens	tests/kernel/io	macos
 kqmsync	tests/kernel/io	macos,ios
 fsfilter	tests/kernel/io	macos,ios
 fileport	tests/kernel/io	macos,ios
@@ -214,6 +215,7 @@ setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 jobattrs	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
+servicecheckin	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 grafts	tests/kernel/files	macos
 rootpolicy	tests/kernel/mach	macos	--root
 setlogin	tests/kernel/proc	macos	--root
@@ -222,6 +224,7 @@ bastion	tests/kernel/system	macos
 nobastion	tests/kernel/system	macos
 portnames	tests/kernel/mach	macos,ios
 rootaudit	tests/kernel/system	macos	--root
+auditcond	tests/kernel/system	macos	--root
 sessionport	tests/kernel/system	macos
 sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios
