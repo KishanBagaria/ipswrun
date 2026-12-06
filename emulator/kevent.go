@@ -132,6 +132,33 @@ type kqueue struct {
 	// the workloop while one has.
 	owner *thread
 	made  bool // by name, with kqueue_workloop_ctl, and not by the first event asked of it
+
+	// Of the process's own kqueue: the thread handling the events of each class of service, the
+	// event manager's among them. The kernel has a request for a thread for each, which one
+	// thread answers at a time (xnu's kqwq_request, one per QoS bucket): libdispatch takes it
+	// that no two threads manage its events at once.
+	buckets map[uint64]*thread
+}
+
+// kqBucket is the class of service a delivery of events of the process's kqueue at priority is
+// handled in: the event manager's, or the class the priority names (the default where none).
+func kqBucket(priority uint64) uint64 {
+	if priority&priorityEventManager != 0 {
+		return 7
+	}
+	return workerFlags(priority) & 0xF
+}
+
+// released lets go of a thread that was serving the queue, once it returns or ends.
+func (q *kqueue) released(t *thread) {
+	if q.servicer == t {
+		q.servicer = nil
+	}
+	for b, s := range q.buckets {
+		if s == t {
+			delete(q.buckets, b)
+		}
+	}
 }
 
 // idle is whether a kqueue holds nothing: no event to watch for, none that has happened or was
@@ -648,10 +675,19 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		for _, event := range events {
 			priority = max(priority, uint64(event.qos))
 		}
+		bucket := kqBucket(priority)
+		if q.id == 0 && q.buckets[bucket] != nil {
+			continue // until the thread handling that class's returns
+		}
 		if t := p.startWorker(priority, q, events); t != nil {
 			q.ready, q.request = slices.Clone(later), nil
 			if q.id != 0 {
 				q.servicer = t
+			} else {
+				if q.buckets == nil {
+					q.buckets = map[uint64]*thread{}
+				}
+				q.buckets[bucket] = t
 			}
 		}
 	}
@@ -847,9 +883,7 @@ func (p *Process) finish(t *thread, changes, n uint64) {
 		p.relaunchWorker(t, priority, q, errs)
 		return
 	}
-	if q.servicer == t {
-		q.servicer = nil
-	}
+	q.released(t)
 	t.serving = nil
 	if t.state == runnable { // unless one of the changes was to wait
 		t.state = parked

@@ -493,8 +493,8 @@ func (p *Process) end(t *thread) {
 	destroy(t.read)
 	p.uc.freeContext(t.ctx)
 	t.ctx = 0
-	if q := t.serving; q != nil && q.servicer == t {
-		q.servicer = nil
+	if q := t.serving; q != nil {
+		q.released(t)
 	}
 	for _, q := range p.kqueues {
 		if q.owner == t {
