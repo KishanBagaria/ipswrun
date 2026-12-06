@@ -14,14 +14,14 @@ $(BIN)/client: | $(BIN)/server
 
 # adid serves a client that is signed as entitled to it. The signature is ad hoc: nothing here
 # checks one, and a Mac will not let this run as the client it claims to be.
-$(BIN)/adi: adi.c adi.entitlements | $(BIN)
-	$(XCRUN) clang $(TARGET) -o $@ $<
-	codesign --force --sign - --entitlements adi.entitlements $@
+$(BIN)/adi: adi.entitlements
 
-# anisette asks AuthKit/akd/adid/FairPlayIOKit/fairplayd to provision with Apple's GSA servers.
-$(BIN)/anisette: anisette.m anisette.entitlements | $(BIN)
-	$(XCRUN) clang $(TARGET) -fobjc-arc -O1 -framework Foundation -o $@ $<
-	codesign --force --sign - --entitlements anisette.entitlements $@
+# anisette asks AuthKit/akd/adid/FairPlayIOKit/fairplayd to provision with Apple's GSA servers; findmy
+# signs in to an Apple ID through AuthKit/akd and lists the account's Find My devices and people, entitled
+# with what AuthKit asks of its clients.
+$(BIN)/anisette $(BIN)/findmy: authkit.h private.h authkit.entitlements
+$(BIN)/anisette $(BIN)/findmy: ENTITLEMENTS = authkit.entitlements
+$(BIN)/findmy: appleid.h
 
 # Swift concurrency is part of the system from macOS 12 and iOS 15.
 $(BIN)/swiftasync: swiftasync.swift | $(BIN)

@@ -48,13 +48,17 @@ GUESTS := $(shell awk -F'\t' -v where=$(WHERE) -v platform=$(PLATFORM) '$$2 == w
 all: $(addprefix $(BIN)/,$(GUESTS))
 
 # The headers the guests share are with the examples.
-# One with entitlements beside it (<name>.entitlements) is signed with them, by nobody.
+# One with entitlements beside it (<name>.entitlements, or those ENTITLEMENTS names) is signed with
+# them, by nobody.
+SIGN = [ ! -e $(or $(ENTITLEMENTS),$*.entitlements) ] || codesign -s - --entitlements $(or $(ENTITLEMENTS),$*.entitlements) -f $@
+
 $(BIN)/%: %.c | $(BIN)
 	$(XCRUN) clang $(TARGET) -I$(ROOT)/examples -o $@ $< $(LIBS)
-	[ ! -e $*.entitlements ] || codesign -s - --entitlements $*.entitlements -f $@
+	$(SIGN)
 
 $(BIN)/%: %.m | $(BIN)
 	$(XCRUN) clang $(TARGET) -fobjc-arc -O1 -framework Foundation $(LIBS) -o $@ $<
+	$(SIGN)
 
 $(BIN)/%: %.swift | $(BIN)
 	$(XCRUN) swiftc -target $(SWIFT_TARGET) -O -Xlinker -no_fixup_chains -o $@ $<
