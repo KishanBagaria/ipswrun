@@ -1,0 +1,80 @@
+sizes: init 16, registration 256
+open, no init: E22
+open, init too short: E22
+open, init not there: E14
+open, version 2: E45
+open: a descriptor; close-on-exec set; guard ends NX SK
+read from it: E6
+written to: E6
+its status: E9
+seeked: E29
+register, no registration: E22
+register, registration too short: E22
+register, no room for the UUID: E22
+register, version 2: E22
+register, no name: E22
+register, a name too long: E22
+register, on no descriptor: E9
+register, on a pipe: E19
+register, a pipe for the kernel: E22
+register, a switch of flows: E1
+register, a network interface: E1
+register, of type 4: E22
+register, a pipe for users: 0
+its UUID: given, version 4
+register, the same name again: 0
+its UUID: another
+asked 2 rings each way: 0
+asked 2 rings out and 3 in: E22
+asked 2 rings out only: E22
+asked 8 rings each way: 0
+asked 9 rings each way: E12
+asked no rings: 0
+asked 4096 slots each way: 0
+asked 4097 slots out: E12
+asked 1 slot in: 0
+asked 4097 slots, not saying so: 0
+asked buffers of 16384: 0
+asked buffers of 16385: E12
+asked buffers of 512: 0
+asked large buffers of 1: E12
+asked statistics of 16384: 0
+asked statistics of 16385: E12
+asked 65536 flow advisories: 0
+asked 65537 flow advisories: E12
+asked nexus advisories of 16385: E12
+asked 64 pipes: 0
+asked 65 pipes: E12
+asked hints 0xe: E12
+asked hints 0x10: E12
+asked capabilities 0x4: 0
+asked capabilities 0x5: E12
+asked capabilities 0: 0
+asked 2 fragments: E12
+asked every flag: 0
+asked no channels of users: E22
+asked channels of users: 0
+instance, no UUID for it: E22
+instance, its UUID too short: E22
+instance, the provider's UUID too short: E22
+instance, of no provider: E22
+instance, of one not registered: E2
+instance, on a pipe: E19
+instance: 0
+its UUID: given
+instance, destroyed: 0
+instance, destroyed again: E2
+instance, destroying none: E22
+instance, destroyed with no UUID: E22
+another instance: 0
+deregister: 0
+deregister, again: E2
+instance, destroyed with its provider gone: E2
+instance, of the provider gone: E2
+deregister, no UUID: E22
+deregister, UUID too short: E22
+deregister, the other: 0
+guarded close: 0
+register, on the closed descriptor: E9
+deregister, on a pipe: E19
+deregister, on no descriptor: E9

@@ -83,20 +83,21 @@ type fd struct {
 	sock       *socket // of a socket: the socket, with the same flags
 	flags      uint32
 	noSigpipe  bool
-	kq         *userKqueue     // of a kqueue: what it watches (see kqueue.go)
-	necp       *necpSession    // of a session with the kernel's network policy (see necp.go)
-	necpClient *necpClientFD   // of an NECP client descriptor (see necp_client.go)
-	fse        *fseWatcher     // of a watcher of the files' changes (see fsevents.go)
-	fseDevice  bool            // of /dev/fsevents itself
-	fseGone    *fsePart        // of a file unlinked while it was open and its changes watched: what it was
-	state      *status         // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
-	refs       int             // the descriptors it is, in every process: a duplicate and a child's are the same end
-	both       bool            // of a named pipe's: it was opened to read and to write
-	sem        *namedSemaphore // of a semaphore's: which
-	own        bool            // of a terminal's: it was opened as /dev/tty, the session's own
-	dead       bool            // of a terminal's: the terminal was taken from it when its session's leader ended
-	tty        *terminal       // of an end of a terminal: which, and
-	first      bool            // that it is the first end, the one that is typed at
+	kq         *userKqueue      // of a kqueue: what it watches (see kqueue.go)
+	necp       *necpSession     // of a session with the kernel's network policy (see necp.go)
+	necpClient *necpClientFD    // of an NECP client descriptor (see necp_client.go)
+	nexus      *nexusController // of a controller of Skywalk's nexuses (see nexus.go)
+	fse        *fseWatcher      // of a watcher of the files' changes (see fsevents.go)
+	fseDevice  bool             // of /dev/fsevents itself
+	fseGone    *fsePart         // of a file unlinked while it was open and its changes watched: what it was
+	state      *status          // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
+	refs       int              // the descriptors it is, in every process: a duplicate and a child's are the same end
+	both       bool             // of a named pipe's: it was opened to read and to write
+	sem        *namedSemaphore  // of a semaphore's: which
+	own        bool             // of a terminal's: it was opened as /dev/tty, the session's own
+	dead       bool             // of a terminal's: the terminal was taken from it when its session's leader ended
+	tty        *terminal        // of an end of a terminal: which, and
+	first      bool             // that it is the first end, the one that is typed at
 }
 
 func (f *fd) size() int64 {
@@ -1103,10 +1104,11 @@ func sysFstat64(p *Process, a []uint64) (r int64) {
 		p.write(a[1], b)
 		return 0
 	}
-	if f.necp != nil || f.necpClient != nil {
+	if f.necp != nil || f.necpClient != nil || f.nexus != nil {
 		// A descriptor of the network's policy is none that fstat knows: as measured of a
 		// client's (tests/kernel/io/fileportnecp.c) and of a session's (as root in a virtual
-		// Mac with SIP off, of a program signed with the entitlement to open one).
+		// Mac with SIP off, of a program signed with the entitlement to open one). Nor is a
+		// nexus controller's (tests/kernel/system/nexus.c).
 		return -eBADF
 	}
 	if f.fseDevice {
@@ -1684,7 +1686,7 @@ func sysRead(p *Process, a []uint64) int64 {
 	if f.fse != nil || f.fseDevice {
 		return p.fseventsRead(f, a[1], a[2])
 	}
-	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil || f.necpClient != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
+	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil || f.necpClient != nil || f.nexus != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
 		return -eNXIO
 	}
 	var data []byte
@@ -1770,7 +1772,7 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
-	if f.fse != nil || f.necpClient != nil { // as measured
+	if f.fse != nil || f.necpClient != nil || f.nexus != nil { // as measured
 		return -eNXIO
 	}
 	if f.fseDevice {
@@ -2067,7 +2069,7 @@ func sysLseek(p *Process, a []uint64) int64 {
 	if f.necp != nil {
 		return p.sessionOnly(a)
 	}
-	if f.fse != nil || f.kq != nil || f.necpClient != nil { // as measured
+	if f.fse != nil || f.kq != nil || f.necpClient != nil || f.nexus != nil { // as measured
 		return -eSPIPE
 	}
 	whence := int32(a[2])
@@ -3673,7 +3675,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 // plain is whether a descriptor is of a file and nothing else: one of the host's or of the
 // build, and no directory, pipe, socket, kqueue or shared memory.
 func (f *fd) plain() bool {
-	return f.kind == hostFD || f.kind == cacheFD || f.kind == dataFD && f.kq == nil && f.shared == nil && f.necp == nil && f.necpClient == nil
+	return f.kind == hostFD || f.kind == cacheFD || f.kind == dataFD && f.kq == nil && f.shared == nil && f.necp == nil && f.necpClient == nil && f.nexus == nil
 }
 
 // fcntlCaching answers what is asked of how a file is read and written out, which a shell asks

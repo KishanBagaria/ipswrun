@@ -124,7 +124,7 @@ func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
 // isRegularFile says whether a descriptor is of a regular file (host regular file, cache file, or
 // plain read-only data file — excluding kqueues, shared memory, NECP, and fsevents descriptors).
 func (f *fd) isRegularFile() bool {
-	if f.kq != nil || f.shared != nil || f.necp != nil || f.necpClient != nil || f.fse != nil || f.fseDevice {
+	if f.kq != nil || f.shared != nil || f.necp != nil || f.necpClient != nil || f.nexus != nil || f.fse != nil || f.fseDevice {
 		return false
 	}
 	switch f.kind {
@@ -506,6 +506,10 @@ func sysIoctl(p *Process, a []uint64) int64 {
 	}
 	if f.necp != nil {
 		return p.sessionOnly(a)
+	}
+	if f.nexus != nil {
+		p.unimplemented("ioctl of a nexus controller's descriptor", a)
+		return -eNOSYS
 	}
 	if f.fse != nil || f.fseDevice {
 		return p.fseventsIoctl(f, a)

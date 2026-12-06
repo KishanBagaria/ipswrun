@@ -275,3 +275,5 @@ setupdone	tests/kernel/files	macos
 setupdoneroot	tests/kernel/files	macos	--root
 ownprot	tests/kernel/memory	macos,ios
 mincore	tests/kernel/memory	macos
+# nexus is signed with identityservicesd's entitlements of Skywalk (nexus.entitlements).
+nexus	tests/kernel/system	macos
