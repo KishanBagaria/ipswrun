@@ -499,7 +499,16 @@ func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) in
 		return errno
 	}
 	return p.fsctlOf(p.ctlOfPath(t, info.mode), t.path, true, func() (hostFile, int64) {
-		_, id, errno := p.changeable(path, follow)
+		ct, id, errno := p.changeable(path, follow)
+		if errno != 0 {
+			return id, errno
+		}
+		if ct.mt != nil && ct.mt.hasOverlay() {
+			if err := ct.ensureUpper(p); err != nil {
+				return hostFile{}, hostErrno(err)
+			}
+			_, id, errno = p.changeable(path, follow)
+		}
 		return id, errno
 	}, cmd, data, options, a)
 }
@@ -528,6 +537,7 @@ func sysFfsctl(p *Process, a []uint64) int64 {
 		return -eINVAL
 	}
 	return p.fsctlOf(kind, f.base().path, false, func() (hostFile, int64) {
+		p.ensureFDUpper(f)
 		_, id, errno := p.changeableFD(a[0])
 		return id, errno
 	}, a[1], a[2], a[3], a)

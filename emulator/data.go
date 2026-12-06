@@ -63,8 +63,8 @@ func (m *Machine) populateThrough(mt *mounted, rel string, materialize bool, lin
 			m.fill(mt, dir)
 		}
 		if dir != "." && links < 16 {
-			if st, err := mt.root.Lstat(dir); err == nil && st.Mode()&os.ModeSymlink != 0 {
-				if to, err := mt.root.Readlink(dir); err == nil && !strings.HasPrefix(to, "/") {
+			if st, err := mt.lstat(dir); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				if to, err := mt.readlink(dir); err == nil && !strings.HasPrefix(to, "/") {
 					target := pathpkg.Join(append([]string{pathpkg.Dir(dir), to}, rest...)...)
 					if target != ".." && !strings.HasPrefix(target, "../") {
 						m.populateThrough(mt, target, materialize, links+1)
@@ -86,7 +86,7 @@ func (m *Machine) populateThrough(mt *mounted, rel string, materialize bool, lin
 // fill copies into a directory of a mount what the template has in it and it has not. Regular
 // files are created as sparse placeholders of their template size and materialized on demand.
 func (m *Machine) fill(mt *mounted, dir string) {
-	if st, err := mt.root.Lstat(dir); err != nil || !st.IsDir() {
+	if st, err := mt.lstat(dir); err != nil || !st.IsDir() {
 		return // nothing to fill, or not yet
 	}
 	failed := func(what string, err error) {
@@ -101,8 +101,16 @@ func (m *Machine) fill(mt *mounted, dir string) {
 	}
 	for _, name := range entry.Names {
 		child := pathpkg.Join(dir, name)
-		if _, err := mt.root.Lstat(child); err == nil {
+		if mt.masked(child) {
 			continue
+		}
+		if _, err := mt.lstat(child); err == nil {
+			continue
+		}
+		if mt.hasOverlay() {
+			if err := mt.ensureParentUpper(m, child); err != nil {
+				failed("filling", err)
+			}
 		}
 		e, err := away(m.clock, func() (TemplateEntry, error) { return mt.template(child) })
 		switch {
@@ -160,13 +168,23 @@ func (m *Machine) materialize(mt *mounted, rel string) {
 		return
 	}
 	var st syscall.Stat_t
-	if err := statInRoot(mt.root, rel, true, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+	if err := mt.statRaw(rel, true, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return
 	}
 	ino := uint64(st.Ino)
 	d, ok := mt.deferred[ino]
 	if !ok {
 		return
+	}
+	if mt.hasOverlay() && !mt.inUpper(rel) {
+		if err := mt.ensureUpper(m, rel); err != nil {
+			stopf("the data volume: copying up %s: %v", pathpkg.Join(mt.guest, d.rel), err)
+		}
+		if err := statInRoot(mt.root, rel, true, &st); err != nil {
+			stopf("the data volume: filling %s: %v", pathpkg.Join(mt.guest, d.rel), err)
+		}
+		ino = uint64(st.Ino)
+		d = mt.deferred[ino]
 	}
 	failed := func(what string, err error) {
 		stopf("the data volume: %s %s: %v", what, pathpkg.Join(mt.guest, d.rel), err)
@@ -287,7 +305,7 @@ func (m *Machine) keep(id hostFile, k kept) {
 func (m *Machine) claim(mt *mounted) {
 	for rel, k := range mt.kept {
 		var st syscall.Stat_t
-		if statInRoot(mt.root, rel, false, &st) == nil && uint64(st.Ino) == k.ino && (k.said || k.Owner != (Owner{m.user.uid, m.user.gid})) {
+		if mt.statRaw(rel, false, &st) == nil && uint64(st.Ino) == k.ino && (k.said || k.Owner != (Owner{m.user.uid, m.user.gid})) {
 			m.keep(hostFileOf(&st), k)
 		} else {
 			delete(mt.kept, rel)
@@ -392,12 +410,26 @@ func (m *Machine) modeChanged(t target, id hostFile) {
 	}
 }
 
+func (mt *mounted) appendRecord(line string) {
+	if mt != nil && mt.record != nil {
+		_, _ = mt.record.WriteString(line + "\n")
+	}
+}
+
 // openRecord reads which directories of a mount were filled in earlier runs and whom what they
 // were filled with belongs to, from the file that is kept of that, and opens it to add to.
 func (mt *mounted) openRecord(path string) error {
 	mt.populated = map[string]bool{}
 	mt.deferred = map[uint64]deferredFile{}
 	mt.kept = map[string]kept{}
+	if mt.baseRecord != "" {
+		bf, err := os.Open(mt.baseRecord)
+		if err != nil {
+			return err
+		}
+		mt.scanRecord(bf)
+		bf.Close()
+	}
 	if path == "" {
 		return nil
 	}
@@ -408,6 +440,12 @@ func (mt *mounted) openRecord(path string) error {
 	if err != nil {
 		return err
 	}
+	mt.scanRecord(f)
+	mt.record = f
+	return nil
+}
+
+func (mt *mounted) scanRecord(f *os.File) {
 	for lines := bufio.NewScanner(f); lines.Scan(); {
 		line := lines.Text()
 		// What an owner's or deferred file's line says comes before the path, which may have anything in it.
@@ -445,8 +483,6 @@ func (mt *mounted) openRecord(path string) error {
 			}
 		}
 	}
-	mt.record = f
-	return nil
 }
 
 // rootFolders are the per-user folders of root, which every Mac that has started has (measured
@@ -476,11 +512,14 @@ func (m *Machine) setUp(mt *mounted) {
 		return
 	}
 	m.populate(mt, "var/db", false)
-	if st, err := mt.root.Lstat("var/db"); err != nil || !st.IsDir() {
+	if st, err := mt.lstat("var/db"); err != nil || !st.IsDir() {
 		return // a release whose template has no such directory
 	}
-	if _, err := mt.root.Lstat(rel); err == nil {
+	if _, err := mt.lstat(rel); err == nil {
 		return
+	}
+	if err := mt.ensureParentUpper(m, rel); err != nil {
+		stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, rel), err)
 	}
 	f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -500,12 +539,20 @@ func (m *Machine) boot(mt *mounted) {
 	}
 	m.setUp(mt)
 	m.populate(mt, "var/folders", false)
-	if st, err := mt.root.Lstat("var/folders"); err != nil || !st.IsDir() {
+	if st, err := mt.lstat("var/folders"); err != nil || !st.IsDir() {
 		return // a release whose template has no such directory
 	}
 	for _, f := range rootFolders {
-		if _, err := mt.root.Lstat(f.rel); err == nil {
+		if _, err := mt.lstat(f.rel); err == nil {
+			var st syscall.Stat_t
+			if mt.statRaw(f.rel, false, &st) == nil {
+				m.mark(hostFileOf(&st), "folders")
+				m.flags[hostFileOf(&st)] |= flagNoUnlink
+			}
 			continue
+		}
+		if err := mt.ensureParentUpper(m, f.rel); err != nil {
+			stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, f.rel), err)
 		}
 		if err := mt.root.Mkdir(f.rel, 0o755); err != nil {
 			stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, f.rel), err)

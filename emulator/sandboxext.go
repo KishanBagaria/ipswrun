@@ -429,7 +429,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	}
 	for step := t.rel; step != "." && step != "/" && step != ""; step = pathpkg.Dir(step) { // no link on the way, nor at its end
 		var st syscall.Stat_t
-		if statInRoot(t.root, step, false, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
+		stepTarget := target{root: t.root, mt: t.mt, rel: step}
+		if stepTarget.statRaw(false, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 			p.unimplemented("a sandbox extension for a path with a link in it: "+path, a)
 			return -eNOSYS
 		}

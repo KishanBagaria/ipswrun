@@ -65,6 +65,7 @@ type Run struct {
 	Home       string   // host directory behind the guest's home (see HomeOf)
 	Mounts     []Mount  // more host directories the guests may change (see CheckMounts)
 	Data       string   // host directory that is the machine's data volume, if it has one (see data.go)
+	DataBase   string   // optional read-only base data volume layered beneath Data as a copy-on-write overlay
 	Services   []string // the Mach services the guest provides: the names it may check in with launchd
 	Executable string   // host path of the guest Mach-O (arm64, linked against the cache), or with SystemPrefix its path in the build
 	Args       []string // guest arguments after argv[0]
@@ -439,9 +440,21 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 	}
 	mounts := run.Mounts
-	if run.Data != "" {
-		volume, err := dataVolume(image, run.Data, cache.Platform.Embedded())
+	var ownedOverlayDir string
+	dataHost := run.Data
+	if dataHost == "" && run.DataBase != "" {
+		dir, err := os.MkdirTemp("", "ipswrun-overlay-*")
 		if err != nil {
+			return nil, cache, err
+		}
+		dataHost, ownedOverlayDir = dir, dir
+	}
+	if dataHost != "" {
+		volume, err := dataVolumeWithBase(image, dataHost, run.DataBase, cache.Platform.Embedded())
+		if err != nil {
+			if ownedOverlayDir != "" {
+				_ = os.RemoveAll(ownedOverlayDir)
+			}
 			return nil, cache, err
 		}
 		mounts = append(slices.Clone(mounts), volume...)
@@ -517,19 +530,48 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	})
 	var identity *Identity
 	if run.Identity {
-		if run.Data == "" {
+		idDir := dataHost
+		if idDir == "" && run.DataBase == "" {
 			return nil, cache, fmt.Errorf("an identity is kept with the data volume, and there is none")
 		}
-		id, err := DataIdentity(run.Data, image.Device())
-		if err != nil {
-			return nil, cache, err
+		// If using a CoW base data volume that already has an identity file and the upper data
+		// directory does not yet have one, inherit the base identity without modifying the base.
+		if run.DataBase != "" {
+			upperHas := idDir != "" && func() bool { _, err := os.Stat(filepath.Join(idDir, identityFile)); return err == nil }()
+			if !upperHas {
+				if _, err := os.Stat(filepath.Join(run.DataBase, identityFile)); err == nil {
+					id, err := DataIdentity(run.DataBase, image.Device())
+					if err != nil {
+						if ownedOverlayDir != "" {
+							_ = os.RemoveAll(ownedOverlayDir)
+						}
+						return nil, cache, err
+					}
+					identity = &id
+				}
+			}
 		}
-		identity = &id
+		if identity == nil {
+			id, err := DataIdentity(idDir, image.Device())
+			if err != nil {
+				if ownedOverlayDir != "" {
+					_ = os.RemoveAll(ownedOverlayDir)
+				}
+				return nil, cache, err
+			}
+			identity = &id
+		}
 	}
 	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, AppService: application, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, JobByLabel: jobByLabel, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
+		if ownedOverlayDir != "" {
+			_ = os.RemoveAll(ownedOverlayDir)
+		}
 		return nil, cache, err
+	}
+	if ownedOverlayDir != "" {
+		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
 	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: env, Services: run.Services, Root: run.Root}}
 	for _, d := range run.Daemons {
@@ -589,6 +631,10 @@ const (
 // firmlinks and no template: its data volume is /private/var, and what the release has there
 // is what a new one is given.
 func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, error) {
+	return dataVolumeWithBase(image, host, "", embedded)
+}
+
+func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) ([]Mount, error) {
 	if embedded {
 		const at = "/private/var"
 		if entry, err := image.Stat(rangefs.FileSystem, at); err != nil {
@@ -596,7 +642,7 @@ func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, erro
 		} else if entry.Kind != rangefs.Directory {
 			return nil, fmt.Errorf("a data volume: the release has no directory %s", at)
 		}
-		mt := volumeMount(image, host, at, at, "private/var")
+		mt := volumeMountWithBase(image, host, base, at, at, "private/var")
 		return []Mount{mt}, os.MkdirAll(mt.Host, 0o777)
 	}
 	f, err := image.Open(rangefs.FileSystem, firmlinks)
@@ -622,7 +668,7 @@ func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, erro
 		} else if entry.Kind != rangefs.Directory {
 			continue // a path of the volume that a new one does not have
 		}
-		mounts = append(mounts, volumeMount(image, host, guest, at, rel))
+		mounts = append(mounts, volumeMountWithBase(image, host, base, guest, at, rel))
 	}
 	for _, mt := range mounts {
 		if err := os.MkdirAll(mt.Host, 0o777); err != nil {
@@ -635,8 +681,12 @@ func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, erro
 // volumeMount is the mount of a guest path of the data volume, kept at rel in the host's
 // directory and read through to what the release has at the path at.
 func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
+	return volumeMountWithBase(image, host, "", guest, at, rel)
+}
+
+func volumeMountWithBase(image *rangefs.Image, host, base, guest, at, rel string) Mount {
 	dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
-	return Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: func(sub string) (TemplateEntry, error) {
+	m := Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: func(sub string) (TemplateEntry, error) {
 		path := pathpkg.Join(at, sub)
 		entry, err := image.Stat(rangefs.FileSystem, path)
 		switch {
@@ -652,6 +702,17 @@ func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
 		}
 		return TemplateEntry{}, nil
 	}}
+	if base != "" {
+		baseVol := filepath.Join(base, "volume", filepath.FromSlash(rel))
+		if info, err := os.Stat(baseVol); err == nil && info.IsDir() {
+			m.Base = baseVol
+			baseFilled := filepath.Join(base, "filled")
+			if _, err := os.Stat(baseFilled); err == nil {
+				m.BaseRecord = baseFilled
+			}
+		}
+	}
+	return m
 }
 
 // launchdJob is what a launchd plist says of a daemon or an agent, of what is read here.

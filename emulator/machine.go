@@ -194,7 +194,6 @@ type Machine struct {
 	events    chan func()
 	quit      chan struct{}
 	quitted   bool
-
 	// Multi-core execution state (used when cpus > 1 on native hypervisor/KVM backends).
 	mu            sync.Mutex
 	schedCond     *sync.Cond
@@ -209,6 +208,7 @@ type Machine struct {
 	mcNextWake    time.Time
 	mcMaintNeeded bool
 	mcRRProc      int
+	ownedDirs     []string // temporary overlay directories removed on Close
 }
 
 // Guest is one program to run as a process.
@@ -456,6 +456,10 @@ func (m *Machine) Close() {
 	m.shared = nil
 	closeMounts(m.mounts)
 	m.mounts = nil
+	for _, d := range m.ownedDirs {
+		_ = os.RemoveAll(d)
+	}
+	m.ownedDirs = nil
 }
 
 // Run runs the guests until the main one exits. Any other end (a fault, something unimplemented,

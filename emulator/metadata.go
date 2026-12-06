@@ -77,7 +77,7 @@ func (p *Process) changeableMode(path string, follow, materialize bool) (target,
 		return t, hostFile{}, p.systemVolume()
 	}
 	var st syscall.Stat_t
-	if err := statInRoot(t.root, t.rel, follow, &st); err != nil {
+	if err := t.statRaw(follow, &st); err != nil {
 		return t, hostFile{}, hostErrno(err)
 	}
 	return t, hostFileOf(&st), 0
@@ -204,7 +204,14 @@ func (p *Process) restricted(dir string, taking bool) int64 {
 
 // sysChflags is chflags(path, flags), and sysFchflags the same of an open file.
 func sysChflags(p *Process, a []uint64) int64 {
-	_, id, errno := p.changeable(p.cstr(a[0]), true)
+	t, id, errno := p.changeable(p.cstr(a[0]), true)
+	if errno != 0 {
+		return errno
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	_, id, errno = p.changeable(p.cstr(a[0]), true)
 	if errno != 0 {
 		return errno
 	}
@@ -222,7 +229,12 @@ func sysFchflags(p *Process, a []uint64) int64 {
 		}
 		return p.chflags(hostFileOf(&st), uint32(a[1]), a)
 	}
-	_, id, errno := p.changeableFD(a[0])
+	f, id, errno := p.changeableFD(a[0])
+	if errno != 0 {
+		return errno
+	}
+	p.ensureFDUpper(f)
+	_, id, errno = p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
 	}
@@ -320,7 +332,7 @@ func sysChmod(p *Process, a []uint64) int64 {
 // what the host's file has, whatever a template said of it before.
 func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 	var st syscall.Stat_t
-	if err := statInRoot(t.root, t.rel, follow, &st); err != nil {
+	if err := t.statRaw(follow, &st); err != nil {
 		return hostErrno(err)
 	}
 	bits := uint32(mode.Perm())
@@ -343,6 +355,12 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 	}
 	if host := p.hostMode(&st, bits); host != bits {
 		mode |= os.FileMode(host &^ bits & 0o777)
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if err := statInRoot(t.root, t.rel, follow, &st); err != nil {
+		return hostErrno(err)
 	}
 	errno := hostCall(t.root.Chmod(t.rel, mode))
 	if errno == 0 {
@@ -423,6 +441,11 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	p.ensureFDUpper(f)
+	f, id, errno = p.changeableFD(a[0])
+	if errno != 0 {
+		return errno
+	}
 	return p.ownerChangedFD(f, id, func() int64 {
 		return p.chmodExtended(id, a, change, func(mode uint32) int64 {
 			return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, mode) })
@@ -437,6 +460,13 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 		return errno
 	}
 	t, id, errno := p.changeable(p.cstr(a[0]), true)
+	if errno != 0 {
+		return errno
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	t, id, errno = p.changeable(p.cstr(a[0]), true)
 	if errno != 0 {
 		return errno
 	}
@@ -501,6 +531,11 @@ func sysFchmod(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	p.ensureFDUpper(f)
+	f, id, errno = p.changeableFD(a[0])
+	if errno != 0 {
+		return errno
+	}
 	return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, uint32(a[1]&0o7777)) })
 }
 
@@ -538,11 +573,12 @@ func (m *Machine) own(id hostFile, owner Owner) {
 // the group of the directory it is in, as on a Mac's file system.
 func (p *Process) created(t target) {
 	var st, dir syscall.Stat_t
-	if statInRoot(t.root, t.rel, false, &st) != nil {
+	if t.statRaw(false, &st) != nil {
 		return
 	}
 	owner := Owner{p.uid, p.m.user.gid}
-	if statInRoot(t.root, filepath.Dir(t.rel), true, &dir) == nil {
+	dirTarget := target{root: t.root, mt: t.mt, rel: filepath.Dir(t.rel)}
+	if dirTarget.statRaw(true, &dir) == nil {
 		owner.GID = p.m.owned(hostFileOf(&dir)).GID
 		p.inheritClass(&st, &dir)
 		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
@@ -593,6 +629,12 @@ func (p *Process) chownPath(a []uint64, follow bool) int64 {
 func (p *Process) chownAt(path string, uid, gid uint64, follow bool, a []uint64) int64 {
 	t, id, errno := p.changeable(path, follow)
 	if errno != 0 {
+		return errno
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if _, id, errno = p.changeable(path, follow); errno != 0 {
 		return errno
 	}
 	return p.ownerChanged(t, id, func() int64 { return p.chown(id, uint32(uid), uint32(gid), a) })
@@ -647,6 +689,11 @@ func sysFchown(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	p.ensureFDUpper(f)
+	_, id, errno = p.changeableFD(a[0])
+	if errno != 0 {
+		return errno
+	}
 	return p.ownerChangedFD(f, id, func() int64 { return p.chown(id, uint32(a[1]), uint32(a[2]), a) })
 }
 
@@ -669,6 +716,9 @@ func sysUtimes(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
 	atime, mtime := p.times(a[1])
 	return hostCall(t.root.Chtimes(t.rel, atime, mtime))
 }
@@ -678,6 +728,7 @@ func sysFutimes(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
+	p.ensureFDUpper(f)
 	atime, mtime := p.times(a[1])
 	return hostCall(syscall.Futimes(f.host, []syscall.Timeval{syscall.NsecToTimeval(atime.UnixNano()), syscall.NsecToTimeval(mtime.UnixNano())}))
 }
@@ -696,6 +747,13 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		return -eNOSYS
 	}
 	t, id, errno := p.changeable(path, options&optNoFollow == 0)
+	if errno != 0 {
+		return errno
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	t, id, errno = p.changeable(path, options&optNoFollow == 0)
 	if errno != 0 {
 		return errno
 	}
@@ -840,13 +898,23 @@ func (p *Process) xattrFile(path uint64, fdn int64, options uint64, want uint16)
 			if info, errno := p.describeFD(f); errno == 0 && !p.permits(info, want) {
 				return id, -eACCES
 			}
+			if want != 4 {
+				p.ensureFDUpper(f)
+				_, id, errno = p.changeableFD(uint64(fdn))
+			}
 		}
 		return id, errno
 	}
-	_, id, errno := p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, want != 4)
+	t, id, errno := p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, want != 4)
 	if errno == 0 {
 		if _, info, errno := p.describePath("xattr", p.cstr(path), options&xattrNoFollow == 0); errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFLNK && !p.permits(info, want) {
 			return id, -eACCES
+		}
+		if want != 4 {
+			if err := t.ensureUpper(p); err != nil {
+				return id, hostErrno(err)
+			}
+			_, id, errno = p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, true)
 		}
 	}
 	return id, errno
@@ -998,7 +1066,7 @@ func (p *Process) forgetFile(t target) { p.forgetting(t)() }
 // while the name is still there.
 func (p *Process) forgetting(t target) func() {
 	var st syscall.Stat_t
-	if statInRoot(t.root, t.rel, false, &st) != nil {
+	if t.statRaw(false, &st) != nil {
 		return func() {}
 	}
 	id, kind := hostFileOf(&st), st.Mode&syscall.S_IFMT

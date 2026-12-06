@@ -84,6 +84,14 @@ func TestArgumentsAreCheckedBeforeAnythingIsFetched(t *testing.T) {
 		"missing guest":       {[]string{url, guest + "-typo"}, "guest executable: stat " + guest + "-typo: no such file or directory"},
 		"guest is dir":        {[]string{url, filepath.Dir(guest)}, "is a directory"},
 		"identity no data":    {[]string{"--identity", "--data=none", url, guest}, "--identity is kept with the data volume, which --data=none leaves out"},
+		"no-data and data-base": {
+			[]string{"--data=none", "--data-base", "base", url, guest},
+			"--data=none and --data-base are one or the other",
+		},
+		"shared data-base": {
+			[]string{"--data-base", "base", "15.0,24G90", guest},
+			"--data-base base would be shared by 2 releases",
+		},
 	} {
 		status, stderr, fetched := command(t, c.args...)
 		if status != 2 || !strings.Contains(stderr, c.want) {

@@ -185,7 +185,7 @@ func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo,
 	}
 	info, errno := p.describe(t.kind, t.path, t.size(), t.inode, func(st *syscall.Stat_t) error {
 		if t.root != nil {
-			return statInRoot(t.root, t.rel, follow, st)
+			return t.statRaw(follow, st)
 		}
 		if follow {
 			return syscall.Stat(t.host, st)

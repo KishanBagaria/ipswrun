@@ -128,7 +128,8 @@ func (p *Process) inheritACL(t target, st *syscall.Stat_t) {
 	if st.Mode&syscall.S_IFMT == syscall.S_IFLNK { // from the source, not measured: a link is made without what is handed down
 		return
 	}
-	if statInRoot(t.root, filepath.Dir(t.rel), true, &dir) != nil {
+	dirTarget := target{root: t.root, mt: t.mt, rel: filepath.Dir(t.rel)}
+	if dirTarget.statRaw(true, &dir) != nil {
 		return
 	}
 	from := p.m.acls[hostFileOf(&dir)]

@@ -67,13 +67,13 @@ func (p *Process) clone(from, to string, flags uint64, a []uint64) int64 {
 
 func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []uint64) int64 {
 	var st syscall.Stat_t
-	if err := statInRoot(t1.root, t1.rel, flags&cloneNoFollow == 0, &st); err != nil {
+	if err := t1.statRaw(flags&cloneNoFollow == 0, &st); err != nil {
 		return hostErrno(err)
 	}
 	id := hostFileOf(&st)
 	switch {
 	case st.Mode&syscall.S_IFMT == syscall.S_IFLNK:
-		text, err := t1.root.Readlink(t1.rel)
+		text, err := t1.readlink()
 		if err != nil {
 			return hostErrno(err)
 		}
@@ -101,7 +101,7 @@ func (p *Process) cloneEntry(t1, t2 target, from, to string, flags uint64, a []u
 		return -eNOENT
 	} else if resolved.root != nil {
 		t1 = resolved
-		if err := statInRoot(t1.root, t1.rel, flags&cloneNoFollow == 0, &st); err != nil {
+		if err := t1.statRaw(flags&cloneNoFollow == 0, &st); err != nil {
 			return hostErrno(err)
 		}
 	}
@@ -117,7 +117,7 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 	// cloning onto an existing path returns EEXIST (as measured on macOS 27.2.1).
 	for anc := pathpkg.Dir(t2.rel); ; {
 		var ancSt syscall.Stat_t
-		if statInRoot(t2.root, anc, true, &ancSt) == nil && hostFileOf(&ancSt) == id {
+		if (target{root: t2.root, mt: t2.mt, rel: anc}).statRaw(true, &ancSt) == nil && hostFileOf(&ancSt) == id {
 			return -eINVAL
 		}
 		next := pathpkg.Dir(anc)
@@ -126,15 +126,21 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 		}
 		anc = next
 	}
-	if _, err := t2.root.Lstat(t2.rel); err == nil {
+	if _, err := t2.lstat(); err == nil {
 		return -eEXIST
 	}
 	if p.m.acls[id] != nil {
 		p.unimplemented("a copy of a directory that has an access control list (clonefile)", a)
 		return -eNOSYS
 	}
+	if err := t2.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
 	if err := t2.root.Mkdir(t2.rel, 0o700); err != nil {
 		return hostErrno(err)
+	}
+	if t2.mt != nil && t2.mt.hasOverlay() {
+		t2.mt.setOpaque(t2.rel)
 	}
 	var made syscall.Stat_t
 	if err := statInRoot(t2.root, t2.rel, false, &made); err != nil {
@@ -142,21 +148,29 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 		return hostErrno(err)
 	}
 	copied := hostFileOf(&made)
-	dir, err := t1.root.Open(t1.rel)
-	if err != nil {
-		t2.root.Remove(t2.rel)
-		return hostErrno(err)
+	var (
+		names []string
+		err   error
+	)
+	if t1.mt != nil && t1.mt.hasOverlay() {
+		names, _, err = t1.mt.readDir(t1.rel, p.m.said)
+	} else {
+		dir, openErr := t1.root.Open(t1.rel)
+		if openErr != nil {
+			t2.root.Remove(t2.rel)
+			return hostErrno(openErr)
+		}
+		names, err = dir.Readdirnames(-1)
+		dir.Close()
 	}
-	names, err := dir.Readdirnames(-1)
-	dir.Close()
 	if err != nil {
 		t2.root.Remove(t2.rel)
 		return hostErrno(err)
 	}
 	for _, name := range names {
 		cFrom, cTo := pathpkg.Join(from, name), pathpkg.Join(to, name)
-		ct1 := target{kind: hostFD, path: pathpkg.Join(t1.path, name), root: t1.root, rel: pathpkg.Join(t1.rel, name)}
-		ct2 := target{kind: hostFD, path: pathpkg.Join(t2.path, name), root: t2.root, rel: pathpkg.Join(t2.rel, name)}
+		ct1 := target{kind: hostFD, path: pathpkg.Join(t1.path, name), root: t1.root, mt: t1.mt, rel: pathpkg.Join(t1.rel, name)}
+		ct2 := target{kind: hostFD, path: pathpkg.Join(t2.path, name), root: t2.root, mt: t2.mt, rel: pathpkg.Join(t2.rel, name)}
 		if errno := p.cloneEntry(ct1, ct2, cFrom, cTo, flags|cloneNoFollow, a); errno != 0 {
 			removeTreeInRoot(t2.root, t2.rel)
 			return errno
@@ -202,14 +216,23 @@ func removeTreeInRoot(root *os.Root, rel string) {
 // t2, preserving content, mode, mtime, xattrs, protection class, and (if copyOwner) owner.
 func (p *Process) copyRegularToTarget(t1, t2 target, st *syscall.Stat_t, copyOwner bool, a []uint64) int64 {
 	id := hostFileOf(st)
-	in, err := t1.root.Open(t1.rel)
+	in, err := t1.openReadFile()
 	if err != nil {
 		return hostErrno(err)
 	}
 	defer in.Close()
+	if err := t2.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if _, err := t2.lstat(); err == nil {
+		return -eEXIST
+	}
 	out, err := t2.root.OpenFile(t2.rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return hostErrno(err)
+	}
+	if t2.mt != nil && t2.mt.hasOverlay() {
+		t2.mt.clearWhiteout(t2.rel)
 	}
 	// The copying is the host's work, which a Mac's file system does not have: not the guest's time.
 	p.m.beforeRead(int(in.Fd())) // what was written through a mapping of it is the file's

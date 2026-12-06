@@ -785,6 +785,7 @@ type target struct {
 	path    string // canonical
 	host    string
 	root    *os.Root // under the home or a mount: every host access stays inside it, and the guest may change it
+	mt      *mounted // backing mount entry when kind == hostFD and under the home or a mount
 	dataOn  uint64   // and that is the home or a path of the data volume: the host's device it is kept on, plus one (see volume.go)
 	rel     string   // relative path inside root ("." for the mount root itself)
 	data    []byte
@@ -835,10 +836,21 @@ type mounted struct {
 	guest  string
 	root   *os.Root
 	dataOn uint64 // of the home or a path of the data volume: the host's device it is kept on, plus one
+	// Optional CoW overlay state: read-only base root, whiteouts, opaque dirs, hardlink aliases.
+	base         *os.Root
+	baseDir      string
+	upperDir     string
+	baseRecord   string
+	baseRootID   hostFile
+	upperRootID  hostFile
+	whiteouts    map[string]bool
+	opaque       map[string]bool
+	upperAliases map[hostFile]string
+	overlayPath  string
 	// Of a path of the data volume (see data.go): what the release's template has there, the
 	// directories that have been given it, and the file that is kept of which.
-	template  func(rel string) (TemplateEntry, error)
-	populated map[string]bool
+	template   func(rel string) (TemplateEntry, error)
+	populated  map[string]bool
 	deferred  map[uint64]deferredFile
 	record    *os.File
 	// kept is who the template says owns what earlier runs filled in, by path, with the host's
@@ -860,7 +872,14 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 			closeMounts(out)
 			return nil, err
 		}
-		mt := mounted{guest: canonical(m.Guest), root: root, template: m.Template}
+		mt := mounted{
+			guest:      canonical(m.Guest),
+			root:       root,
+			upperDir:   host,
+			baseDir:    m.Base,
+			baseRecord: m.BaseRecord,
+			template:   m.Template,
+		}
 		if m.Data {
 			var st syscall.Stat_t
 			if err := syscall.Stat(host, &st); err != nil {
@@ -870,7 +889,44 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 			}
 			mt.dataOn = uint64(st.Dev) + 1
 		}
+		if m.Base != "" {
+			baseHost, err := filepath.EvalSymlinks(m.Base)
+			if err != nil {
+				root.Close()
+				closeMounts(out)
+				return nil, err
+			}
+			baseRoot, err := os.OpenRoot(baseHost)
+			if err != nil {
+				root.Close()
+				closeMounts(out)
+				return nil, err
+			}
+			mt.base = baseRoot
+			mt.baseDir = baseHost
+			var bSt, uSt syscall.Stat_t
+			if statInRoot(baseRoot, ".", false, &bSt) == nil {
+				mt.baseRootID = hostFileOf(&bSt)
+			}
+			if statInRoot(root, ".", false, &uSt) == nil {
+				mt.upperRootID = hostFileOf(&uSt)
+			}
+			if m.Record != "" {
+				mt.overlayPath = filepath.Join(filepath.Dir(m.Record), overlayFileName)
+			} else {
+				mt.overlayPath = filepath.Join(host, ".ipswrun-"+overlayFileName)
+			}
+			if err := mt.loadOverlay(); err != nil {
+				baseRoot.Close()
+				root.Close()
+				closeMounts(out)
+				return nil, err
+			}
+		}
 		if err := mt.openRecord(m.Record); err != nil {
+			if mt.base != nil {
+				mt.base.Close()
+			}
 			root.Close()
 			closeMounts(out)
 			return nil, err
@@ -886,6 +942,9 @@ func closeMounts(mounts []mounted) {
 		if m.root != nil {
 			m.root.Close()
 		}
+		if m.base != nil {
+			m.base.Close()
+		}
 		if m.record != nil {
 			m.record.Close()
 		}
@@ -899,26 +958,37 @@ func closeMounts(mounts []mounted) {
 // whole leads to, and whether the link is the path's last part. A link that stays inside is the
 // host's to follow, and is written out here too only when another after it leads out.
 func (m mounted) leadsOut(rel string) (to string, last, ok bool) {
-	if _, err := m.root.Stat(rel); err == nil || errors.Is(err, fs.ErrNotExist) {
-		return "", false, false
+	if !m.hasOverlay() {
+		if _, err := m.root.Stat(rel); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return "", false, false
+		}
+	} else {
+		var st syscall.Stat_t
+		if err := m.statRaw(rel, true, &st); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return "", false, false
+		}
 	}
 	parts := strings.Split(rel, "/")
 	for i := range parts {
 		at := pathpkg.Join(parts[:i+1]...)
-		fi, err := m.root.Lstat(at)
+		fi, err := m.lstat(at)
 		if err != nil {
 			return "", false, false
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
-		text, err := m.root.Readlink(at)
+		text, err := m.readlink(at)
 		if err != nil {
 			return "", false, false
 		}
 		if !strings.HasPrefix(text, "/") {
 			text = pathpkg.Join(m.guest, pathpkg.Dir(at), text)
 		}
+		if !m.hasOverlay() || strings.HasPrefix(text, "/") && !under(canonical(text), m.guest) {
+			return pathpkg.Join(append([]string{text}, parts[i+1:]...)...), i == len(parts)-1, true
+		}
+		// Inside an overlay, relative/self links stay within the mount across base and upper layers.
 		return pathpkg.Join(append([]string{text}, parts[i+1:]...)...), i == len(parts)-1, true
 	}
 	return "", false, false
@@ -948,7 +1018,7 @@ func (p *Process) followedMode(t target, ok, materialize bool) (target, bool) {
 	// where some file's mode or owner is not the host's own.
 	if ok && t.root != nil && len(p.m.said)+len(p.m.owners) != 0 && p.uid != 0 {
 		for link, at, links := t.path, t, 0; links < 8 && at.root != nil; links++ {
-			text, err := at.root.Readlink(at.rel)
+			text, err := at.readlink()
 			if err != nil {
 				break
 			}
@@ -1100,13 +1170,18 @@ func crcInode(path string) uint64 { return uint64(crc32.ChecksumIEEE([]byte(path
 // Mount is a host directory the guest sees, and may change, at a guest directory. The home is one.
 type Mount struct {
 	Guest, Host string
+	// Base is an optional read-only base host directory layered underneath Host as a
+	// copy-on-write overlay (mutations copy up into Host and leave Base untouched).
+	Base string
 	// Data says the mount is the home or a path of the data volume, which are one volume to a
 	// guest. Any other mount is a volume of its own.
 	Data bool
 	// Template, of a path of the data volume, is what the release's template of one has at a
-	// path under it, and Record the host file kept of the directories given that (see data.go).
-	Template func(rel string) (TemplateEntry, error)
-	Record   string
+	// path under it, Record the host file kept of the directories given that (see data.go),
+	// and BaseRecord an optional read-only filled record inside Base.
+	Template   func(rel string) (TemplateEntry, error)
+	Record     string
+	BaseRecord string
 }
 
 // CheckMounts says what is wrong with the mounts a guest is given besides its home (GuestHome or
@@ -1359,7 +1434,7 @@ func (p *Process) placeOf(path string) place {
 	t, ok := p.resolve(path)
 	if ok && t.root != nil { // a name under the home or a mount, which may name nothing
 		var st syscall.Stat_t
-		ok = statInRoot(t.root, t.rel, false, &st) == nil
+		ok = t.statRaw(false, &st) == nil
 	}
 	if pl.there, pl.dirThere = ok, ok; ok {
 		if pl.system = p.onSystem(t); pl.system {
@@ -1547,7 +1622,7 @@ func (p *Process) physical(dir string) string {
 		switch {
 		case to != "":
 		case t.root != nil:
-			to, _ = t.root.Readlink(t.rel)
+			to, _ = t.readlink()
 		case t.kind == dirFD && t.path != "" && canonical(t.path) != dir: // a link of the system volume
 			return canonical(t.path)
 		}
@@ -1593,7 +1668,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 		case under(path, m.guest):
 			rel := m.rel(path)
 			p.m.populate(&p.mounts[i], rel, materialize)
-			t := target{kind: hostFD, root: m.root, rel: rel, dataOn: m.dataOn}
+			t := target{kind: hostFD, root: m.root, mt: &p.mounts[i], rel: rel, dataOn: m.dataOn}
 			if to, last, ok := m.leadsOut(rel); ok {
 				if links >= 32 { // MAXSYMLINKS in Darwin <sys/param.h>
 					p.block(eLOOP)
@@ -2065,7 +2140,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		if t.root != nil {
 			// A file it creates has the mode asked for less the guest's umask, not the host's.
 			var st syscall.Stat_t
-			missing := statInRoot(t.root, t.rel, false, &st) != nil
+			missing := t.statRaw(false, &st) != nil
 			created := flags&0x200 != 0 && missing
 			if !missing && flags&0xA00 == 0xA00 { // to be made only if it is not there: said before what its mode lets be done, as measured
 				return -eEXIST
@@ -2081,7 +2156,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 					want |= 2
 				}
 				info, errno := p.describe(hostFD, t.path, 0, nil, func(is *syscall.Stat_t) error {
-					return statInRoot(t.root, t.rel, flags&(noFollow|symlink) == 0, is)
+					return t.statRaw(flags&(noFollow|symlink) == 0, is)
 				})
 				if errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && info.mode&syscall.S_IFMT != syscall.S_IFLNK && !p.permits(info, want) {
 					return -eACCES
@@ -2099,7 +2174,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			}
 			if len(p.m.fifos)+len(p.m.sockets) != 0 && !missing {
 				is := st // what is opened: the file a link leads to, if there is one
-				if st.Mode&syscall.S_IFMT != syscall.S_IFLNK || statInRoot(t.root, t.rel, true, &is) == nil {
+				if st.Mode&syscall.S_IFMT != syscall.S_IFLNK || t.statRaw(true, &is) == nil {
 					if p.m.fifos[hostFileOf(&is)] {
 						return p.openFifo(hostFileOf(&is), uint16(is.Mode&0o7777), flags, p.absolute(path))
 					}
@@ -2120,11 +2195,25 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				// A directory that is there is opened to be read whatever O_CREAT says, as
 				// measured on a Mac; Linux says EISDIR, so the host is not asked to make it.
 				var is syscall.Stat_t
-				if statInRoot(t.root, t.rel, flags&(noFollow|symlink) == 0, &is) == nil && is.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+				if t.statRaw(flags&(noFollow|symlink) == 0, &is) == nil && is.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 					hostFlags &^= syscall.O_CREAT
 				}
 			}
-			h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
+			needsUpper := flags&(3|0x200|0x400|0x8) != 0
+			if t.mt != nil && t.mt.hasOverlay() {
+				if needsUpper {
+					if err = t.ensureUpper(p); err == nil {
+						h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
+						if err == nil && created {
+							t.mt.clearWhiteout(t.rel)
+						}
+					}
+				} else {
+					h, err = t.mt.overlayOpenRead(t.rel, hostFlags)
+				}
+			} else {
+				h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
+			}
 			if err == nil && created {
 				if err = syscall.Fchmod(h, uint32(mode&0o777)&^p.umask()); err != nil {
 					syscall.Close(h)
@@ -2868,8 +2957,8 @@ func (p *Process) doAccess(path string) int64 {
 	t, ok := p.resolveMeta(path)
 	if ok && t.kind == hostFD {
 		if t.root != nil {
-			_, err := t.root.Stat(t.rel)
-			if err != nil {
+			var st syscall.Stat_t
+			if err := t.statRaw(true, &st); err != nil {
 				return hostErrno(err)
 			}
 			return 0
@@ -3065,7 +3154,7 @@ func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) boo
 // volume that are root's (tests/kernel/files/dirmay.c). A name that is there is said of first
 // (EEXIST), so nothing is refused here for it.
 func (p *Process) mayAdd(t target, path string) int64 {
-	if _, err := t.root.Lstat(t.rel); err == nil {
+	if _, err := t.lstat(); err == nil {
 		return 0
 	}
 	if dir, ok := p.directoryOf(path); ok && !p.permits(dir, 2) {
@@ -3095,7 +3184,7 @@ func (p *Process) mayTake(t target, path string) int64 {
 		return 0
 	}
 	var st syscall.Stat_t
-	if statInRoot(t.root, t.rel, false, &st) == nil && p.m.owned(hostFileOf(&st)).UID != p.uid {
+	if t.statRaw(false, &st) == nil && p.m.owned(hostFileOf(&st)).UID != p.uid {
 		return -eACCES
 	}
 	return 0
@@ -3451,13 +3540,13 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 		if strings.HasSuffix(path, ".") { // rmdir of a directory by its own name in it, as measured
 			return -eINVAL
 		}
-		if fi, err := t.root.Lstat(t.rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if fi, err := t.lstat(); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			// A link written as a directory: the directory it leads to is removed and the
 			// link is left, as measured.
 			if _, _, errno := p.describePath("rmdir", path, true); errno != 0 {
 				return errno
 			}
-			to, err := t.root.Readlink(t.rel)
+			to, err := t.readlink()
 			if err != nil {
 				return hostErrno(err)
 			}
@@ -3469,7 +3558,7 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 			}
 		}
 	}
-	fi, err := t.root.Lstat(t.rel)
+	fi, err := t.lstat()
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -3483,7 +3572,25 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 		return errno
 	}
 	forget := p.forgetting(t)
-	if err := t.root.Remove(t.rel); err != nil {
+	if t.mt != nil && t.mt.hasOverlay() {
+		if dir {
+			empty, e := t.mt.isDirEmpty(t.rel, p.m.said)
+			if e != nil {
+				return hostErrno(e)
+			}
+			if !empty {
+				return hostErrno(syscall.ENOTEMPTY)
+			}
+		}
+		if t.mt.inUpper(t.rel) {
+			if err := t.root.Remove(t.rel); err != nil {
+				return hostErrno(err)
+			}
+		}
+		if t.mt.hasUnmaskedBase(t.rel) {
+			t.mt.setWhiteout(t.rel)
+		}
+	} else if err := t.root.Remove(t.rel); err != nil {
 		return hostErrno(err) // and what is kept of it stays: a directory that is not empty keeps its mode
 	}
 	forget()
@@ -3595,8 +3702,14 @@ func (p *Process) doSymlink(text, path string) int64 {
 	if errno := p.mayAdd(t, path); errno != 0 {
 		return errno
 	}
+	if errno := t.ensureParentUpper(p); errno != nil {
+		return hostErrno(errno)
+	}
 	if err := t.root.Symlink(text, t.rel); err != nil {
 		return hostErrno(err)
+	}
+	if t.mt != nil && t.mt.hasOverlay() {
+		t.mt.clearWhiteout(t.rel)
 	}
 	p.m.changed() // a name that may lead to a directory
 	p.created(t)
@@ -3708,7 +3821,19 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if errno := p.mayAdd(t2, to); errno != 0 {
 		return errno
 	}
-	return p.linkHost(t1, t2)
+	if err := t1.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if err := t2.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if r := p.linkHost(t1, t2); r != 0 {
+		return r
+	}
+	if t2.mt != nil && t2.mt.hasOverlay() {
+		t2.mt.clearWhiteout(t2.rel)
+	}
+	return 0
 }
 
 // sysLink is link(a file, another name for it). Of a symbolic link it is what the link leads
@@ -3742,8 +3867,17 @@ func (p *Process) doMkdir(path string, mode uint64) int64 {
 	if errno := p.mayAdd(t, path); errno != 0 {
 		return errno
 	}
+	if err := t.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if _, err := t.lstat(); err == nil {
+		return -eEXIST
+	}
 	if err := t.root.Mkdir(t.rel, os.FileMode(mode&0o777)); err != nil {
 		return hostErrno(err)
+	}
+	if t.mt != nil && t.mt.hasOverlay() {
+		t.mt.setOpaque(t.rel)
 	}
 	p.created(t)
 	return p.chmodAt(t, os.FileMode(uint32(mode&0o777)&^p.umask()), false)
@@ -3758,9 +3892,18 @@ func (p *Process) doMkfifo(path string, mode uint64) int64 {
 	if errno := p.mayAdd(t, path); errno != 0 {
 		return errno
 	}
+	if err := t.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if _, err := t.lstat(); err == nil {
+		return -eEXIST
+	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
 		return hostErrno(err)
+	}
+	if t.mt != nil && t.mt.hasOverlay() {
+		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)
 	var st syscall.Stat_t
@@ -3880,8 +4023,9 @@ func (p *Process) doRename(from, to string) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
-	over, errOver := t2.root.Lstat(t2.rel)
-	if moved, err := t1.root.Lstat(t1.rel); err == nil && errOver == nil {
+	over, errOver := t2.lstat()
+	moved, errMoved := t1.lstat()
+	if errMoved == nil && errOver == nil {
 		switch { // said before who may write the directories is asked, as measured
 		case over.IsDir() && !moved.IsDir(): // a directory is not replaced by what is none
 			return -eISDIR
@@ -3899,13 +4043,52 @@ func (p *Process) doRename(from, to string) int64 {
 	} else if errno := p.mayAdd(t2, to); errno != 0 {
 		return errno
 	}
+	if errMoved == nil && moved.IsDir() && t1.mt != nil && t1.mt.hasOverlay() {
+		if err := t1.copySubtreeUpper(p); err != nil {
+			return hostErrno(err)
+		}
+	} else if err := t1.ensureUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if err := t2.ensureParentUpper(p); err != nil {
+		return hostErrno(err)
+	}
+	if errOver == nil && t2.mt != nil && t2.mt.hasOverlay() {
+		if over.IsDir() {
+			empty, e := t2.mt.isDirEmpty(t2.rel, p.m.said)
+			if e != nil {
+				return hostErrno(e)
+			}
+			if !empty {
+				return hostErrno(syscall.ENOTEMPTY)
+			}
+			if err := t2.ensureUpper(p); err != nil {
+				return hostErrno(err)
+			}
+		} else if !t2.mt.inUpper(t2.rel) {
+			if err := t2.ensureUpper(p); err != nil {
+				return hostErrno(err)
+			}
+		}
+	}
+	fromHadBase := t1.mt != nil && t1.mt.hasUnmaskedBase(t1.rel)
 	p.forgetFile(t2) // what it replaces, if anything
 	if errno := p.renameHost(t1, t2); errno != 0 {
 		return errno
 	}
-	var moved, dir syscall.Stat_t
-	if statInRoot(t2.root, t2.rel, false, &moved) == nil && statInRoot(t2.root, filepath.Dir(t2.rel), true, &dir) == nil {
-		p.inheritFlags(hostFileOf(&moved), hostFileOf(&dir))
+	if fromHadBase {
+		t1.mt.setWhiteout(t1.rel)
+	}
+	if t2.mt != nil && t2.mt.hasOverlay() {
+		if errMoved == nil && moved.IsDir() {
+			t2.mt.setOpaque(t2.rel)
+		} else {
+			t2.mt.clearWhiteout(t2.rel)
+		}
+	}
+	var movedSt, dir syscall.Stat_t
+	if statInRoot(t2.root, t2.rel, false, &movedSt) == nil && statInRoot(t2.root, filepath.Dir(t2.rel), true, &dir) == nil {
+		p.inheritFlags(hostFileOf(&movedSt), hostFileOf(&dir))
 	}
 	return 0
 }
@@ -4078,16 +4261,22 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 		// remaining hard link(s) untouched on the original inode.
 		if t1, ok1 := p.writableTarget(from); ok1 {
 			var st syscall.Stat_t
-			if statInRoot(t1.root, t1.rel, false, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink > 1 {
+			if t1.statRaw(false, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink > 1 {
 				t2, ok2 := p.writableTarget(to)
 				if !ok2 || !sameVolume(t1, t2) {
 					return p.doRename(from, to)
 				}
-				if dstInfo, err := t2.root.Lstat(t2.rel); err == nil && dstInfo.IsDir() {
+				if dstInfo, err := t2.lstat(); err == nil && dstInfo.IsDir() {
 					return -eISDIR
 				}
+				if err := t1.ensureUpper(p); err != nil {
+					return hostErrno(err)
+				}
+				if err := t2.ensureParentUpper(p); err != nil {
+					return hostErrno(err)
+				}
 				tmpRel := pathpkg.Join(pathpkg.Dir(t2.rel), fmt.Sprintf(".ipswrun-seclude-%d", p.pid))
-				tmpTarget := target{kind: hostFD, path: pathpkg.Join(pathpkg.Dir(t2.path), pathpkg.Base(tmpRel)), root: t2.root, rel: tmpRel}
+				tmpTarget := target{kind: hostFD, path: pathpkg.Join(pathpkg.Dir(t2.path), pathpkg.Base(tmpRel)), root: t2.root, mt: t2.mt, rel: tmpRel}
 				_ = t2.root.Remove(tmpRel)
 				if r := p.copyRegularToTarget(t1, tmpTarget, &st, true, a); r != 0 {
 					return r
@@ -4097,9 +4286,21 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 					_ = t2.root.Remove(tmpRel)
 					return r
 				}
+				if t2.mt != nil && t2.mt.hasOverlay() {
+					t2.mt.clearWhiteout(t2.rel)
+				}
 				var after syscall.Stat_t
-				if statInRoot(t1.root, t1.rel, false, &after) == nil && hostFileOf(&after) == hostFileOf(&st) {
-					_ = t1.root.Remove(t1.rel)
+				if t1.statRaw(false, &after) == nil && hostFileOf(&after) == hostFileOf(&st) {
+					if t1.mt != nil && t1.mt.hasOverlay() {
+						if t1.mt.inUpper(t1.rel) {
+							_ = t1.root.Remove(t1.rel)
+						}
+						if t1.mt.hasUnmaskedBase(t1.rel) {
+							t1.mt.setWhiteout(t1.rel)
+						}
+					} else {
+						_ = t1.root.Remove(t1.rel)
+					}
 				}
 				return 0
 			}
@@ -4147,6 +4348,9 @@ func sysTruncate(p *Process, a []uint64) int64 {
 			return errno
 		}
 		return -eACCES
+	}
+	if err := t.ensureUpper(p); err != nil {
+		return hostErrno(err)
 	}
 	f, err := t.root.OpenFile(t.rel, os.O_WRONLY, 0)
 	if err != nil {
@@ -4296,6 +4500,9 @@ func (p *Process) list(f fd) (*dirCursor, int64) {
 // dirNames reads the names in a directory target, and says whether it is one that can be listed.
 func (p *Process) dirNames(t target) ([]string, map[string]byte, bool) {
 	switch {
+	case t.mt != nil && t.mt.hasOverlay():
+		names, kinds, err := t.mt.readDir(t.rel, p.m.said)
+		return names, kinds, err == nil
 	case t.root != nil:
 		names, kinds, err := readDirInRoot(t.root, t.rel, p.m.said)
 		return names, kinds, err == nil
@@ -4377,7 +4584,7 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 				switch {
 				case t.root != nil:
 					var st syscall.Stat_t
-					if statInRoot(t.root, t.rel, false, &st) == nil {
+					if t.statRaw(false, &st) == nil {
 						kind = byte(st.Mode >> 12) // DT_* are the file type bits of a mode
 						if p.m.fifos[hostFileOf(&st)] {
 							kind = syscall.DT_FIFO

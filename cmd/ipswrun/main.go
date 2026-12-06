@@ -489,7 +489,7 @@ type runOptions struct {
 	Backend                emulator.Backend
 	CPUs                   int
 	Unicorn, Cache, Device string
-	Home, Report, Data     string // may contain {build} and {version}
+	Home, Report, Data, DataBase string // may contain {build} and {version}
 	Guest                  string
 	Args, Env, System      []string
 	Services               []string
@@ -549,6 +549,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		defer os.RemoveAll(home)
 	}
 	data := perRelease.Replace(o.Data)
+	dataBase := perRelease.Replace(o.DataBase)
 	if data == "" && !o.NoData {
 		// A device has a data volume: a new one for the run, as the release has it for a new device.
 		if data, err = tempDir("data-"); err != nil {
@@ -583,7 +584,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	ephemeral := o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network
-	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Hooks: o.Hooks, Services: o.Services, Executable: o.Guest, Args: o.Args,
+	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, DataBase: dataBase, Mounts: mounts, Hooks: o.Hooks, Services: o.Services, Executable: o.Guest, Args: o.Args,
 		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm, SkipSettle: ephemeral})
 	status.stop()
@@ -1003,6 +1004,7 @@ watchOS 26+.`)
 		flag.PrintDefaults()
 	}
 	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's, or 'none' for no data volume (default: a temporary one, new for each run)")
+	dataBase := flag.String("data-base", "", "read-only host data volume directory layered beneath --data (or an ephemeral upper overlay) using copy-on-write; {build} and {version} in it become the release's")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
@@ -1039,6 +1041,10 @@ watchOS 26+.`)
 	dataDir := *data
 	if noData {
 		dataDir = ""
+	}
+	if noData && *dataBase != "" {
+		fmt.Fprintln(os.Stderr, "ipswrun: --data=none and --data-base are one or the other")
+		return 2, nil
 	}
 	if *identity && noData {
 		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --data=none leaves out")
@@ -1133,7 +1139,7 @@ watchOS 26+.`)
 			err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(releases))
 		}
 		if err == nil {
-			err = cmp.Or(checkPerRelease(len(releases), "home", *home), checkPerRelease(len(releases), "data", dataDir), checkPerRelease(len(releases), "report", *reportPath))
+			err = cmp.Or(checkPerRelease(len(releases), "home", *home), checkPerRelease(len(releases), "data", dataDir), checkPerRelease(len(releases), "data-base", *dataBase), checkPerRelease(len(releases), "report", *reportPath))
 		}
 		if err == nil {
 			mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
@@ -1194,7 +1200,7 @@ watchOS 26+.`)
 			return 0, err
 		}
 	}
-	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, NoData: noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
+	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, NoData: noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)

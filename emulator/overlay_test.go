@@ -1,0 +1,295 @@
+package emulator
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+func newOverlayTestMachine(t *testing.T, mounts []Mount) (*Machine, *Process) {
+	t.Helper()
+	unicornPathStr := os.Getenv("IPSWRUN_UNICORN")
+	if unicornPathStr == "" {
+		if base, err := os.UserCacheDir(); err == nil {
+			unicornPathStr = unicornPath(filepath.Join(base, "ipswrun"))
+		}
+	}
+	home := t.TempDir()
+	cfg := Config{
+		Unicorn: unicornPathStr,
+		Cache:   &dyldcache.Cache{Platform: dyldcache.MacOS},
+		Home:    home,
+		Mounts:  mounts,
+		Dyld:    le32(0xFEEDFACF, cpuARM64, 0, 0, 0, 0, 0, 0),
+	}
+	var (
+		m   *Machine
+		p   *Process
+		err error
+	)
+	onMain(func() {
+		m, err = NewMachine(cfg)
+		if err == nil {
+			p, err = m.newProcess("/bin/test", nil, "/bin/test")
+			if err == nil {
+				p.uid, p.gid = 0, 0
+				m.procs = append(m.procs, p)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("newOverlayTestMachine: %v", err)
+	}
+	t.Cleanup(func() { onMain(m.Close) })
+	return m, p
+}
+
+func TestOverlayCopyUpAndWhiteouts(t *testing.T) {
+	baseDir := t.TempDir()
+	upperDir := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(baseDir, "sub", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "hello.txt"), []byte("hello base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "sub", "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "sub", "nested", "old.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, p := newOverlayTestMachine(t, []Mount{{
+		Guest: "/Library/OverlayTest",
+		Host:  upperDir,
+		Base:  baseDir,
+		Data:  true,
+	}})
+
+	onMain(func() {
+		// 1. Read-only open serves base directly without copying into upper.
+		fd := p.doOpen("/Library/OverlayTest/hello.txt", 0, 0)
+		if fd < 0 {
+			t.Fatalf("open base RO failed: %d", fd)
+		}
+		buf := p.fdBytesForTest(uint64(fd), 32)
+		if string(buf) != "hello base" {
+			t.Fatalf("read RO = %q, want %q", buf, "hello base")
+		}
+		p.closeFD(uint64(fd))
+		if _, err := os.Stat(filepath.Join(upperDir, "hello.txt")); err == nil {
+			t.Fatalf("RO open unexpectedly copied hello.txt into upper")
+		}
+
+		// 2. Write open copies up to upper, modifies upper, and keeps base untouched.
+		wfd := p.doOpen("/Library/OverlayTest/hello.txt", 2|0x400, 0) // O_RDWR | O_TRUNC
+		if wfd < 0 {
+			t.Fatalf("open O_RDWR|O_TRUNC failed: %d", wfd)
+		}
+		f := p.fds[uint64(wfd)].(*hostFileFD)
+		if _, err := syscall.Write(f.host, []byte("updated upper")); err != nil {
+			t.Fatal(err)
+		}
+		p.closeFD(uint64(wfd))
+
+		upperData, err := os.ReadFile(filepath.Join(upperDir, "hello.txt"))
+		if err != nil || string(upperData) != "updated upper" {
+			t.Fatalf("upper data = %q (%v), want updated upper", upperData, err)
+		}
+		baseData, err := os.ReadFile(filepath.Join(baseDir, "hello.txt"))
+		if err != nil || string(baseData) != "hello base" {
+			t.Fatalf("base mutated! got %q (%v)", baseData, err)
+		}
+
+		// 3. O_RDONLY fd followed by fchmod copies up without mutating base mode.
+		if _, idBase, errno := p.changeable("/Library/OverlayTest/sub/keep.txt", true); errno != 0 {
+			t.Fatalf("changeable base failed: %d", errno)
+		} else {
+			m.own(idBase, Owner{UID: 502, GID: 20})
+		}
+		rfd := p.doOpen("/Library/OverlayTest/sub/keep.txt", 0, 0)
+		if rfd < 0 {
+			t.Fatalf("open sub/keep.txt failed: %d", rfd)
+		}
+		if r := sysFchmod(p, []uint64{uint64(rfd), 0o600}); r != 0 {
+			t.Fatalf("sysFchmod = %d", r)
+		}
+		p.closeFD(uint64(rfd))
+		if bfi, err := os.Stat(filepath.Join(baseDir, "sub", "keep.txt")); err != nil || bfi.Mode().Perm() != 0o644 {
+			t.Fatalf("base mode mutated: %v (%v)", bfi.Mode().Perm(), err)
+		}
+		if _, idUpper, errno := p.changeable("/Library/OverlayTest/sub/keep.txt", true); errno != 0 || m.owned(idUpper).UID != 502 {
+			t.Fatalf("owner not migrated on copy-up: errno=%d owner=%+v", errno, m.owned(idUpper))
+		}
+
+		// 4. Merged directory listing + rmdir ENOTEMPTY + whiteout + opaque dir on mkdir.
+		mt := &p.mounts[0]
+		if mt.guest != "/Library/OverlayTest" {
+			mt = &p.mounts[1]
+		}
+		names, _, err := mt.readDir("sub", m.said)
+		if err != nil {
+			t.Fatalf("readDir(sub) err: %v", err)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"keep.txt", "nested"}) {
+			t.Fatalf("merged sub = %v", names)
+		}
+
+		// rmdir non-empty base dir must fail with ENOTEMPTY.
+		if r := p.doUnlink("/Library/OverlayTest/sub/nested", true); r != hostErrno(syscall.ENOTEMPTY) {
+			t.Fatalf("rmdir non-empty base dir = %d, want %d", r, hostErrno(syscall.ENOTEMPTY))
+		}
+		if r := p.doUnlink("/Library/OverlayTest/sub/nested/old.txt", false); r != 0 {
+			t.Fatalf("unlink base file = %d", r)
+		}
+		if r := p.doUnlink("/Library/OverlayTest/sub/nested", true); r != 0 {
+			t.Fatalf("rmdir emptied base dir = %d", r)
+		}
+		// Re-creating sub/nested should make it opaque so base old.txt stays hidden if whiteout cleared.
+		delete(mt.whiteouts, "sub/nested/old.txt")
+		if r := p.doMkdir("/Library/OverlayTest/sub/nested", 0o755); r != 0 {
+			t.Fatalf("mkdir replaced dir = %d", r)
+		}
+		if _, err := mt.lstat("sub/nested/old.txt"); err == nil {
+			t.Fatalf("opaque replaced dir leaked base old.txt")
+		}
+		// Base old.txt must still exist intact on host.
+		if _, err := os.Stat(filepath.Join(baseDir, "sub", "nested", "old.txt")); err != nil {
+			t.Fatalf("base old.txt removed: %v", err)
+		}
+
+		// 5. Rename base directory across overlay into new location.
+		if r := p.doRename("/Library/OverlayTest/sub", "/Library/OverlayTest/moved"); r != 0 {
+			t.Fatalf("doRename base dir = %d", r)
+		}
+		if _, err := mt.lstat("sub"); err == nil {
+			t.Fatalf("renamed base dir still visible at old path")
+		}
+		if data, err := mt.readFile("moved/keep.txt"); err != nil || string(data) != "keep" {
+			t.Fatalf("moved/keep.txt = %q (%v)", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(baseDir, "sub", "keep.txt")); err != nil {
+			t.Fatalf("rename mutated baseDir/sub: %v", err)
+		}
+	})
+}
+
+func TestOverlayDeferredTemplateAndCloneDataDir(t *testing.T) {
+	baseData := t.TempDir()
+	volDir := filepath.Join(baseData, "volume", "Library")
+	if err := os.MkdirAll(volDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	placeholderPath := filepath.Join(volDir, "template.bin")
+	f, err := os.OpenFile(placeholderPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(12); err != nil {
+		t.Fatal(err)
+	}
+	var pSt syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &pSt); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	filledPath := filepath.Join(baseData, "filled")
+	baseRec := strings.Join([]string{
+		"/Library\t.",
+		strings.Join([]string{ownerLine, "/Library", "0", "0", "-", strconvFormat(uint64(pSt.Ino)), "template.bin"}, "\t"),
+		strings.Join([]string{deferredLine, "/Library", strconvFormat(uint64(pSt.Ino)), "template.bin"}, "\t"),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filledPath, []byte(baseRec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify CloneDataDir remaps inodes cleanly in filled.
+	clonedData := filepath.Join(t.TempDir(), "cloned")
+	if err := CloneDataDir(baseData, clonedData); err != nil {
+		t.Fatalf("CloneDataDir: %v", err)
+	}
+	var cSt syscall.Stat_t
+	if err := syscall.Stat(filepath.Join(clonedData, "volume", "Library", "template.bin"), &cSt); err != nil {
+		t.Fatal(err)
+	}
+	clonedFilled, err := os.ReadFile(filepath.Join(clonedData, "filled"))
+	if err != nil || !strings.Contains(string(clonedFilled), strconvFormat(uint64(cSt.Ino))) {
+		t.Fatalf("cloned filled did not remap inode %d -> %d:\n%s", pSt.Ino, cSt.Ino, clonedFilled)
+	}
+
+	// Verify overlay materializes deferred base file into upper without touching baseData.
+	upperData := t.TempDir()
+	upperLib := filepath.Join(upperData, "volume", "Library")
+	if err := os.MkdirAll(upperLib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, p := newOverlayTestMachine(t, []Mount{{
+		Guest:      "/Library",
+		Host:       upperLib,
+		Base:       volDir,
+		Record:     filepath.Join(upperData, "filled"),
+		BaseRecord: filledPath,
+		Data:       true,
+		Template: func(rel string) (TemplateEntry, error) {
+			if rel == "template.bin" {
+				return TemplateEntry{
+					Size: 12,
+					Read: func() ([]byte, error) { return []byte("hello tmpl!!"), nil },
+				}, nil
+			}
+			return TemplateEntry{}, os.ErrNotExist
+		},
+	}})
+
+	onMain(func() {
+		// Opening for read triggers materialize into upper while preserving root owner from BaseRecord.
+		rfd := p.doOpen("/Library/template.bin", 0, 0)
+		if rfd < 0 {
+			t.Fatalf("open deferred template = %d", rfd)
+		}
+		got := p.fdBytesForTest(uint64(rfd), 32)
+		p.closeFD(uint64(rfd))
+		if string(got) != "hello tmpl!!" {
+			t.Fatalf("materialized content = %q, want %q", got, "hello tmpl!!")
+		}
+		baseBytes, err := os.ReadFile(placeholderPath)
+		if err != nil || string(baseBytes) != strings.Repeat("\x00", 12) {
+			t.Fatalf("base deferred placeholder modified: %x (%v)", baseBytes, err)
+		}
+		_, id, errno := p.changeable("/Library/template.bin", true)
+		if errno != 0 || m.owned(id) != (Owner{0, 0}) {
+			t.Fatalf("owner after materialize = %+v (errno=%d), want {0,0}", m.owned(id), errno)
+		}
+	})
+}
+
+func (p *Process) fdBytesForTest(fdn uint64, max int) []byte {
+	f := p.fds[fdn].(*hostFileFD)
+	buf := make([]byte, max)
+	n, _ := syscall.Read(f.host, buf)
+	return buf[:n]
+}
+
+func strconvFormat(v uint64) string {
+	const digits = "0123456789"
+	if v == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = digits[v%10]
+		v /= 10
+	}
+	return string(buf[i:])
+}

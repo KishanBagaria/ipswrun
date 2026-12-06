@@ -1,0 +1,994 @@
+package emulator
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	pathpkg "path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const overlayFileName = "overlay.json"
+
+type overlayManifest struct {
+	Whiteouts []string `json:"whiteouts,omitempty"`
+	Opaque    []string `json:"opaque,omitempty"`
+}
+
+func openRootParent(root *os.Root, rel string) (*os.File, string, error) {
+	rel = pathpkg.Clean(rel)
+	dirRel := pathpkg.Dir(rel)
+	if dirRel == "" {
+		dirRel = "."
+	}
+	dir, err := root.Open(dirRel)
+	if err != nil {
+		return nil, "", err
+	}
+	return dir, pathpkg.Base(rel), nil
+}
+
+// copyFileSparse copies srcRel in srcRoot to dstRel in dstRoot, preserving holes when a block
+// of data is entirely zero so deferred placeholders stay sparse across non-CoW filesystems.
+func copyFileSparse(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, mode os.FileMode) error {
+	src, err := srcRoot.Open(srcRel)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := dstRoot.OpenFile(dstRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 64<<10)
+	var pos int64
+	var wroteData bool
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if isAllZero(chunk) {
+				pos += int64(n)
+			} else {
+				if _, werr := dst.WriteAt(chunk, pos); werr != nil {
+					dst.Close()
+					_ = dstRoot.Remove(dstRel)
+					return werr
+				}
+				wroteData = true
+				pos += int64(n)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			dst.Close()
+			_ = dstRoot.Remove(dstRel)
+			return rerr
+		}
+	}
+	if !wroteData || pos != st.Size() {
+		if err := dst.Truncate(st.Size()); err != nil {
+			dst.Close()
+			_ = dstRoot.Remove(dstRel)
+			return err
+		}
+	}
+	if err := dst.Chmod(mode); err != nil {
+		dst.Close()
+		_ = dstRoot.Remove(dstRel)
+		return err
+	}
+	return dst.Close()
+}
+
+func isAllZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// CloneDataDir copies or APFS/reflink-clones a populated data directory src into a fresh dst
+// directory, remapping recorded host inodes in the destination's "filled" log so src remains
+// completely unmodified and dst is a clean independent copy.
+func CloneDataDir(src, dst string) error {
+	_, err := cloneDataDirRemap(src, dst)
+	return err
+}
+
+func cloneDataDirRemap(src, dst string) (map[hostFile]hostFile, error) {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return nil, err
+	}
+	srcVol := filepath.Join(src, "volume")
+	dstVol := filepath.Join(dst, "volume")
+	hasVol := false
+	if st, err := os.Stat(srcVol); err == nil && st.IsDir() {
+		hasVol = true
+		if err := os.MkdirAll(dstVol, 0o755); err != nil {
+			return nil, err
+		}
+	} else {
+		srcVol = src
+		dstVol = dst
+	}
+
+	remap, err := cloneMountTree(srcVol, dstVol)
+	if err != nil {
+		return nil, err
+	}
+	if hasVol {
+		if err := rewriteFilledRecord(filepath.Join(src, "filled"), filepath.Join(dst, "filled"), remap); err != nil {
+			return nil, err
+		}
+	}
+	return remap, nil
+}
+
+func cloneMountTree(srcDir, dstDir string) (map[hostFile]hostFile, error) {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, err
+	}
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return nil, err
+	}
+	defer srcRoot.Close()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dstRoot.Close()
+
+	var srcSt, dstSt syscall.Stat_t
+	if err := statInRoot(srcRoot, ".", false, &srcSt); err != nil {
+		return nil, err
+	}
+	if err := statInRoot(dstRoot, ".", false, &dstSt); err != nil {
+		return nil, err
+	}
+	remap := map[hostFile]hostFile{
+		hostFileOf(&srcSt): hostFileOf(&dstSt),
+	}
+	var dirModes []struct {
+		rel  string
+		mode os.FileMode
+		mtim time.Time
+	}
+	if err := cloneSubtree(srcRoot, dstRoot, ".", remap, &dirModes); err != nil {
+		return nil, err
+	}
+	for i := len(dirModes) - 1; i >= 0; i-- {
+		d := dirModes[i]
+		_ = dstRoot.Chmod(d.rel, d.mode)
+		_ = dstRoot.Chtimes(d.rel, time.Time{}, d.mtim)
+	}
+	return remap, nil
+}
+
+func cloneSubtree(srcRoot, dstRoot *os.Root, rel string, remap map[hostFile]hostFile, dirModes *[]struct {
+	rel  string
+	mode os.FileMode
+	mtim time.Time
+}) error {
+	f, err := srcRoot.Open(rel)
+	if err != nil {
+		return err
+	}
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		child := name
+		if rel != "." {
+			child = pathpkg.Join(rel, name)
+		}
+		var srcSt syscall.Stat_t
+		if err := statInRoot(srcRoot, child, false, &srcSt); err != nil {
+			return err
+		}
+		oldID := hostFileOf(&srcSt)
+		mtim := time.Unix(srcSt.Mtimespec.Sec, srcSt.Mtimespec.Nsec)
+		switch srcSt.Mode & syscall.S_IFMT {
+		case syscall.S_IFDIR:
+			if err := dstRoot.Mkdir(child, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err != nil {
+				return err
+			}
+			remap[oldID] = hostFileOf(&dstSt)
+			*dirModes = append(*dirModes, struct {
+				rel  string
+				mode os.FileMode
+				mtim time.Time
+			}{child, os.FileMode(srcSt.Mode & 0o7777), mtim})
+			if err := cloneSubtree(srcRoot, dstRoot, child, remap, dirModes); err != nil {
+				return err
+			}
+		case syscall.S_IFLNK:
+			to, err := srcRoot.Readlink(child)
+			if err != nil {
+				return err
+			}
+			if err := dstRoot.Symlink(to, child); err != nil {
+				return err
+			}
+			_ = linkTimes(target{root: dstRoot, rel: child}, time.Time{}, mtim)
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err == nil {
+				remap[oldID] = hostFileOf(&dstSt)
+			}
+		case syscall.S_IFREG:
+			if err := cloneFileCoW(srcRoot, child, dstRoot, child, os.FileMode(srcSt.Mode&0o7777)); err != nil {
+				return err
+			}
+			_ = dstRoot.Chtimes(child, time.Time{}, mtim)
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err == nil {
+				remap[oldID] = hostFileOf(&dstSt)
+			}
+		}
+	}
+	return nil
+}
+
+func rewriteFilledRecord(srcPath, dstPath string, remap map[hostFile]hostFile) error {
+	in, err := os.Open(srcPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	byIno := make(map[uint64]uint64, len(remap))
+	for oldID, newID := range remap {
+		byIno[oldID.ino] = newID.ino
+	}
+
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	sc := bufio.NewScanner(in)
+	bw := bufio.NewWriter(out)
+	for sc.Scan() {
+		raw := sc.Text()
+		fields := strings.Split(raw, "\t")
+		switch {
+		case len(fields) == 7 && fields[0] == ownerLine:
+			if ino, err := strconv.ParseUint(fields[5], 10, 64); err == nil {
+				if mapped, ok := byIno[ino]; ok {
+					fields[5] = strconv.FormatUint(mapped, 10)
+					fmt.Fprintln(bw, strings.Join(fields, "\t"))
+					continue
+				}
+			}
+		case len(fields) == 4 && fields[0] == deferredLine:
+			if ino, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
+				if mapped, ok := byIno[ino]; ok {
+					fields[2] = strconv.FormatUint(mapped, 10)
+					fmt.Fprintln(bw, strings.Join(fields, "\t"))
+					continue
+				}
+			}
+		case len(fields) == 3 && fields[0] == materializedLine:
+			if ino, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
+				if mapped, ok := byIno[ino]; ok {
+					fields[2] = strconv.FormatUint(mapped, 10)
+					fmt.Fprintln(bw, strings.Join(fields, "\t"))
+					continue
+				}
+			}
+		}
+		fmt.Fprintln(bw, raw)
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+func (m *mounted) hasOverlay() bool { return m != nil && m.base != nil }
+
+func (m *mounted) inUpper(rel string) bool {
+	if m == nil || m.root == nil {
+		return false
+	}
+	_, err := m.root.Lstat(cleanRel(rel))
+	return err == nil
+}
+
+func cleanRel(rel string) string {
+	rel = pathpkg.Clean(rel)
+	if rel == "" || rel == "/" {
+		return "."
+	}
+	return strings.TrimPrefix(rel, "/")
+}
+
+func (m *mounted) masked(rel string) bool {
+	if !m.hasOverlay() {
+		return false
+	}
+	rel = cleanRel(rel)
+	if m.whiteouts[rel] {
+		return true
+	}
+	if len(m.whiteouts) == 0 && len(m.opaque) == 0 {
+		return false
+	}
+	for dir := pathpkg.Dir(rel); dir != "." && dir != "" && dir != "/"; dir = pathpkg.Dir(dir) {
+		if m.whiteouts[dir] || m.opaque[dir] {
+			return true
+		}
+	}
+	if rel != "." && (m.whiteouts["."] || m.opaque["."]) {
+		return true
+	}
+	return false
+}
+
+func (m *mounted) hasUnmaskedBase(rel string) bool {
+	if !m.hasOverlay() {
+		return false
+	}
+	rel = cleanRel(rel)
+	if m.masked(rel) {
+		return false
+	}
+	_, err := m.base.Lstat(rel)
+	return err == nil
+}
+
+func (m *mounted) loadOverlay() error {
+	if m.overlayPath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(m.overlayPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var man overlayManifest
+	if err := json.Unmarshal(data, &man); err != nil {
+		return err
+	}
+	if len(man.Whiteouts) > 0 && m.whiteouts == nil {
+		m.whiteouts = map[string]bool{}
+	}
+	for _, w := range man.Whiteouts {
+		m.whiteouts[cleanRel(w)] = true
+	}
+	if len(man.Opaque) > 0 && m.opaque == nil {
+		m.opaque = map[string]bool{}
+	}
+	for _, o := range man.Opaque {
+		m.opaque[cleanRel(o)] = true
+	}
+	return nil
+}
+
+func (m *mounted) saveOverlay() {
+	if m == nil || m.overlayPath == "" {
+		return
+	}
+	var man overlayManifest
+	for k, v := range m.whiteouts {
+		if v {
+			man.Whiteouts = append(man.Whiteouts, k)
+		}
+	}
+	for k, v := range m.opaque {
+		if v {
+			man.Opaque = append(man.Opaque, k)
+		}
+	}
+	slices.Sort(man.Whiteouts)
+	slices.Sort(man.Opaque)
+	data, err := json.Marshal(man)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(m.overlayPath, data, 0o600)
+}
+
+func (m *mounted) setWhiteout(rel string) {
+	rel = cleanRel(rel)
+	if m.whiteouts == nil {
+		m.whiteouts = map[string]bool{}
+	}
+	m.whiteouts[rel] = true
+	delete(m.opaque, rel)
+	m.saveOverlay()
+}
+
+func (m *mounted) clearWhiteout(rel string) {
+	rel = cleanRel(rel)
+	if m.whiteouts[rel] {
+		delete(m.whiteouts, rel)
+		m.saveOverlay()
+	}
+}
+
+func (m *mounted) setOpaque(rel string) {
+	rel = cleanRel(rel)
+	if m.opaque == nil {
+		m.opaque = map[string]bool{}
+	}
+	m.opaque[rel] = true
+	delete(m.whiteouts, rel)
+	m.saveOverlay()
+}
+
+func (m *mounted) lstat(rel string) (os.FileInfo, error) {
+	rel = cleanRel(rel)
+	fi, err := m.root.Lstat(rel)
+	if err == nil || !m.hasOverlay() || !errors.Is(err, fs.ErrNotExist) {
+		return fi, err
+	}
+	if m.masked(rel) {
+		return nil, fs.ErrNotExist
+	}
+	return m.base.Lstat(rel)
+}
+
+func (m *mounted) readlink(rel string) (string, error) {
+	rel = cleanRel(rel)
+	if _, err := m.root.Lstat(rel); err == nil {
+		return m.root.Readlink(rel)
+	}
+	if !m.hasOverlay() || m.masked(rel) {
+		return m.root.Readlink(rel)
+	}
+	return m.base.Readlink(rel)
+}
+
+func (m *mounted) openRead(rel string) (*os.File, error) {
+	rel = cleanRel(rel)
+	f, err := m.root.Open(rel)
+	if err == nil || !m.hasOverlay() || !errors.Is(err, fs.ErrNotExist) {
+		return f, err
+	}
+	if m.masked(rel) {
+		return nil, fs.ErrNotExist
+	}
+	return m.base.Open(rel)
+}
+
+func (m *mounted) readFile(rel string) ([]byte, error) {
+	rel = cleanRel(rel)
+	b, err := m.root.ReadFile(rel)
+	if err == nil || !m.hasOverlay() || !errors.Is(err, fs.ErrNotExist) {
+		return b, err
+	}
+	if m.masked(rel) {
+		return nil, fs.ErrNotExist
+	}
+	return m.base.ReadFile(rel)
+}
+
+func (m *mounted) statRaw(rel string, follow bool, st *syscall.Stat_t) error {
+	rel = cleanRel(rel)
+	if !m.hasOverlay() {
+		return statInRoot(m.root, rel, follow, st)
+	}
+	cur := rel
+	for hops := 0; hops < 16; hops++ {
+		if m.inUpper(cur) {
+			if err := statInRoot(m.root, cur, false, st); err != nil {
+				return err
+			}
+			if !follow || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+				return nil
+			}
+			to, err := m.root.Readlink(cur)
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(to, "/") {
+				return statInRoot(m.root, rel, follow, st)
+			}
+			cur = cleanRel(pathpkg.Join(pathpkg.Dir(cur), to))
+			continue
+		}
+		if m.masked(cur) {
+			return fs.ErrNotExist
+		}
+		if err := statInRoot(m.base, cur, false, st); err != nil {
+			return err
+		}
+		if !follow || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+			return nil
+		}
+		to, err := m.base.Readlink(cur)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(to, "/") {
+			return statInRoot(m.base, cur, follow, st)
+		}
+		cur = cleanRel(pathpkg.Join(pathpkg.Dir(cur), to))
+	}
+	return syscall.ELOOP
+}
+
+func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[string]byte, error) {
+	rel = cleanRel(rel)
+	if !m.hasOverlay() {
+		return readDirInRoot(m.root, rel, said)
+	}
+	var st syscall.Stat_t
+	if err := m.statRaw(rel, false, &st); err != nil {
+		return nil, nil, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return nil, nil, syscall.ENOTDIR
+	}
+	includeKinds := true
+	if mode, odd := said[hostFileOf(&st)]; st.Mode&0o100 != 0 && (!odd || mode&0o100 != 0) {
+		includeKinds = false
+	}
+	seen := map[string]bool{}
+	var names []string
+	var kinds map[string]byte
+	if includeKinds {
+		kinds = map[string]byte{}
+	}
+	readLayer := func(root *os.Root, filterWhiteout bool) error {
+		f, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		ns, err := f.Readdirnames(-1)
+		if err != nil {
+			return err
+		}
+		var lk map[string]byte
+		if includeKinds {
+			lk = hostDirKinds(f)
+		}
+		for _, name := range ns {
+			if seen[name] {
+				continue
+			}
+			if filterWhiteout {
+				child := name
+				if rel != "." {
+					child = pathpkg.Join(rel, name)
+				}
+				if m.whiteouts[child] {
+					continue
+				}
+			}
+			seen[name] = true
+			names = append(names, name)
+			if includeKinds && lk != nil {
+				if k, ok := lk[name]; ok {
+					kinds[name] = k
+				}
+			}
+		}
+		return nil
+	}
+	inU := m.inUpper(rel)
+	if inU {
+		if err := readLayer(m.root, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	if !m.opaque[rel] && !m.masked(rel) {
+		if bfi, err := m.base.Lstat(rel); err == nil && bfi.IsDir() {
+			if err := readLayer(m.base, true); err != nil && !inU {
+				return nil, nil, err
+			}
+		}
+	}
+	return names, kinds, nil
+}
+
+func (m *mounted) isDirEmpty(rel string, said map[hostFile]uint16) (bool, error) {
+	names, _, err := m.readDir(rel, said)
+	if err != nil {
+		return false, err
+	}
+	return len(names) == 0, nil
+}
+
+func (m *mounted) ensureParentUpper(mach *Machine, rel string) error {
+	if !m.hasOverlay() {
+		return nil
+	}
+	rel = cleanRel(rel)
+	dir := cleanRel(pathpkg.Dir(rel))
+	if dir == "." {
+		return nil
+	}
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for _, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		if m.inUpper(cur) {
+			continue
+		}
+		if m.masked(cur) {
+			return fs.ErrNotExist
+		}
+		var baseSt syscall.Stat_t
+		if err := statInRoot(m.base, cur, false, &baseSt); err != nil {
+			return err
+		}
+		if baseSt.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return syscall.ENOTDIR
+		}
+		if err := m.root.Mkdir(cur, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		_ = m.root.Chmod(cur, os.FileMode(baseSt.Mode&0o7777))
+		_ = m.root.Chtimes(cur, time.Time{}, time.Unix(baseSt.Mtimespec.Sec, baseSt.Mtimespec.Nsec))
+		var upperSt syscall.Stat_t
+		if err := statInRoot(m.root, cur, false, &upperSt); err == nil && mach != nil {
+			mach.migrateHostFile(m, hostFileOf(&baseSt), hostFileOf(&upperSt), cur, true)
+		}
+	}
+	return nil
+}
+
+func (m *mounted) ensureUpper(mach *Machine, rel string) error {
+	if !m.hasOverlay() {
+		return nil
+	}
+	rel = cleanRel(rel)
+	if rel == "." {
+		return nil
+	}
+	if err := m.ensureParentUpper(mach, rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if m.inUpper(rel) {
+		return nil
+	}
+	if m.masked(rel) {
+		return nil
+	}
+	var baseSt syscall.Stat_t
+	if err := statInRoot(m.base, rel, false, &baseSt); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	oldID := hostFileOf(&baseSt)
+	mtim := time.Unix(baseSt.Mtimespec.Sec, baseSt.Mtimespec.Nsec)
+	switch baseSt.Mode & syscall.S_IFMT {
+	case syscall.S_IFDIR:
+		if err := m.root.Mkdir(rel, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		_ = m.root.Chmod(rel, os.FileMode(baseSt.Mode&0o7777))
+		_ = m.root.Chtimes(rel, time.Time{}, mtim)
+		var upperSt syscall.Stat_t
+		if err := statInRoot(m.root, rel, false, &upperSt); err == nil && mach != nil {
+			mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, true)
+		}
+	case syscall.S_IFLNK:
+		to, err := m.base.Readlink(rel)
+		if err != nil {
+			return err
+		}
+		if err := m.root.Symlink(to, rel); err != nil {
+			return err
+		}
+		_ = linkTimes(target{root: m.root, rel: rel}, time.Time{}, mtim)
+		var upperSt syscall.Stat_t
+		if err := statInRoot(m.root, rel, false, &upperSt); err == nil && mach != nil {
+			mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, false)
+		}
+	case syscall.S_IFREG:
+		if aliasRel, ok := m.upperAliases[oldID]; ok && aliasRel != rel {
+			if err := m.root.Link(aliasRel, rel); err == nil {
+				var upperSt syscall.Stat_t
+				if err := statInRoot(m.root, rel, false, &upperSt); err == nil && mach != nil {
+					mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, false)
+				}
+				return nil
+			}
+		}
+		if err := cloneFileCoW(m.base, rel, m.root, rel, os.FileMode(baseSt.Mode&0o7777)); err != nil {
+			return err
+		}
+		_ = m.root.Chtimes(rel, time.Time{}, mtim)
+		var upperSt syscall.Stat_t
+		if err := statInRoot(m.root, rel, false, &upperSt); err == nil {
+			if m.upperAliases == nil {
+				m.upperAliases = map[hostFile]string{}
+			}
+			m.upperAliases[oldID] = rel
+			if mach != nil {
+				mach.migrateHostFile(m, oldID, hostFileOf(&upperSt), rel, false)
+			}
+		}
+	}
+	return nil
+}
+
+// copySubtreeUpper materializes rel and (if it is a directory) every visible descendant under
+// it into upper so rename/link mutations inside upper see all base children.
+func (m *mounted) copySubtreeUpper(mach *Machine, rel string) error {
+	if !m.hasOverlay() {
+		return nil
+	}
+	rel = cleanRel(rel)
+	if err := m.ensureUpper(mach, rel); err != nil {
+		return err
+	}
+	fi, err := m.lstat(rel)
+	if err != nil || !fi.IsDir() {
+		return err
+	}
+	var said map[hostFile]uint16
+	if mach != nil {
+		said = mach.said
+	}
+	names, _, err := m.readDir(rel, said)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		child := name
+		if rel != "." {
+			child = pathpkg.Join(rel, name)
+		}
+		if err := m.copySubtreeUpper(mach, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *mounted) overlayOpenRead(rel string, flags int) (int, error) {
+	rel = cleanRel(rel)
+	if m.inUpper(rel) {
+		return openInRoot(m.root, rel, flags, 0)
+	}
+	if !m.hasOverlay() || m.masked(rel) {
+		return openInRoot(m.root, rel, flags, 0)
+	}
+	return openInRoot(m.base, rel, flags, 0)
+}
+
+func (t target) lstat() (os.FileInfo, error) {
+	if t.mt != nil && t.mt.hasOverlay() {
+		return t.mt.lstat(t.rel)
+	}
+	return t.root.Lstat(t.rel)
+}
+
+func (t target) statRaw(follow bool, st *syscall.Stat_t) error {
+	if t.mt != nil && t.mt.hasOverlay() {
+		return t.mt.statRaw(t.rel, follow, st)
+	}
+	return statInRoot(t.root, t.rel, follow, st)
+}
+
+func (t target) readlink() (string, error) {
+	if t.mt != nil && t.mt.hasOverlay() {
+		return t.mt.readlink(t.rel)
+	}
+	return t.root.Readlink(t.rel)
+}
+
+func (t target) openReadFile() (*os.File, error) {
+	if t.mt != nil && t.mt.hasOverlay() {
+		return t.mt.openRead(t.rel)
+	}
+	return t.root.Open(t.rel)
+}
+
+func (t target) readFile() ([]byte, error) {
+	if t.mt != nil && t.mt.hasOverlay() {
+		return t.mt.readFile(t.rel)
+	}
+	return t.root.ReadFile(t.rel)
+}
+
+func (t target) ensureUpper(p *Process) error {
+	if t.mt == nil || !t.mt.hasOverlay() {
+		return nil
+	}
+	return t.mt.ensureUpper(p.m, t.rel)
+}
+
+func (t target) ensureParentUpper(p *Process) error {
+	if t.mt == nil || !t.mt.hasOverlay() {
+		return nil
+	}
+	return t.mt.ensureParentUpper(p.m, t.rel)
+}
+
+func (t target) copySubtreeUpper(p *Process) error {
+	if t.mt == nil || !t.mt.hasOverlay() {
+		return nil
+	}
+	return t.mt.copySubtreeUpper(p.m, t.rel)
+}
+
+// migrateHostFile moves/copies all Machine and mounted state keyed by oldID (from read-only base)
+// to newID (the newly created copy-up inode in upper) and updates open host FDs / vnode watches.
+func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel string, isDir bool) {
+	if oldID == newID || oldID == (hostFile{}) {
+		return
+	}
+	if v, ok := mach.owners[oldID]; ok {
+		mach.owners[newID] = v
+	}
+	if v, ok := mach.flags[oldID]; ok {
+		mach.flags[newID] = v
+	}
+	if v, ok := mach.said[oldID]; ok {
+		mach.said[newID] = v
+	}
+	if v, ok := mach.classes[oldID]; ok {
+		mach.classes[newID] = v
+	}
+	if v, ok := mach.acls[oldID]; ok {
+		mach.acls[newID] = v
+	}
+	if v, ok := mach.xattrs[oldID]; ok {
+		cp := make(map[string][]byte, len(v))
+		for k, b := range v {
+			cp[k] = slices.Clone(b)
+		}
+		mach.xattrs[newID] = cp
+	}
+	if mach.containers[oldID] {
+		mach.containers[newID] = true
+	}
+	if v, ok := mach.purgeable[oldID]; ok {
+		mach.purgeable[newID] = v
+	}
+	if mach.fifos[oldID] {
+		mach.fifos[newID] = true
+	}
+	if v, ok := mach.sockets[oldID]; ok {
+		mach.sockets[newID] = v
+	}
+	if v, ok := mach.fifoPipes[oldID]; ok {
+		mach.fifoPipes[newID] = v
+	}
+	if v, ok := mach.ranges[oldID]; ok {
+		mach.ranges[newID] = v
+		delete(mach.ranges, oldID)
+	}
+	if v, ok := mach.fileChanges[oldID]; ok {
+		mach.fileChanges[newID] = v
+	}
+	if mf, ok := mach.mappedFiles[oldID]; ok {
+		mf.id = newID
+		mach.mappedFiles[newID] = mf
+		delete(mach.mappedFiles, oldID)
+		if newF, err := mt.root.OpenFile(rel, int(os.O_RDWR), 0); err == nil {
+			pos, _ := syscall.Seek(mf.host, 0, io.SeekCurrent)
+			_, _ = syscall.Seek(int(newF.Fd()), pos, io.SeekStart)
+			if dupErr := syscall.Dup2(int(newF.Fd()), mf.host); dupErr == nil {
+				syscall.CloseOnExec(mf.host)
+			}
+			newF.Close()
+		}
+	}
+	if d, ok := mt.deferred[oldID.ino]; ok {
+		mt.deferred[newID.ino] = d
+		delete(mt.deferred, oldID.ino)
+		mt.appendRecord(strings.Join([]string{deferredLine, mt.guest, strconv.FormatUint(newID.ino, 10), rel}, "\t"))
+	}
+	if k, ok := mt.kept[rel]; ok && k.ino == oldID.ino {
+		k.ino = newID.ino
+		mt.kept[rel] = k
+		said := "-"
+		if k.said {
+			said = strconv.FormatUint(uint64(k.mode), 8)
+		}
+		mt.appendRecord(strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(k.UID), 10), strconv.FormatUint(uint64(k.GID), 10), said, strconv.FormatUint(newID.ino, 10), rel}, "\t"))
+	}
+
+	// Update any live vnode watches pointing at oldID.
+	mach.vnodeWatches(func(w *vnodeWatch) {
+		if w.file == oldID {
+			w.file = newID
+		}
+	})
+	for _, p := range mach.procs {
+		for _, f := range p.fds {
+			hf, ok := f.(*hostFileFD)
+			if !ok {
+				continue
+			}
+			var fst syscall.Stat_t
+			if syscall.Fstat(hf.host, &fst) != nil || hostFileOf(&fst) != oldID {
+				continue
+			}
+			var (
+				newH int
+				err  error
+			)
+			if isDir {
+				var df *os.File
+				df, err = mt.root.Open(rel)
+				if err == nil {
+					newH, err = syscall.Dup(int(df.Fd()))
+					df.Close()
+				}
+			} else {
+				newH, err = openInRoot(mt.root, rel, int(hf.flags&3)|syscall.O_CLOEXEC, 0)
+			}
+			if err == nil {
+				pos, _ := syscall.Seek(hf.host, 0, io.SeekCurrent)
+				_, _ = syscall.Seek(newH, pos, io.SeekStart)
+				if syscall.Dup2(newH, hf.host) == nil {
+					syscall.CloseOnExec(hf.host)
+				}
+				syscall.Close(newH)
+			}
+		}
+	}
+}
+
+// ensureFDUpper ensures an open hostFileFD whose backing file sits in a read-only overlay base is
+// copied up into upper before metadata or contents mutations are applied via hf.host.
+func (p *Process) ensureFDUpper(f fd) {
+	hf, ok := f.(*hostFileFD)
+	if !ok || hf.path == "" {
+		return
+	}
+	for i := range p.mounts {
+		mt := &p.mounts[i]
+		if !mt.hasOverlay() || !under(hf.path, mt.guest) {
+			continue
+		}
+		var fst syscall.Stat_t
+		if syscall.Fstat(hf.host, &fst) != nil {
+			return
+		}
+		rel := mt.rel(hf.path)
+		var baseSt syscall.Stat_t
+		if mt.inUpper(rel) || mt.masked(rel) {
+			return
+		}
+		if statInRoot(mt.base, rel, false, &baseSt) == nil && hostFileOf(&baseSt) == hostFileOf(&fst) {
+			_ = mt.ensureUpper(p.m, rel)
+		}
+		return
+	}
+}
