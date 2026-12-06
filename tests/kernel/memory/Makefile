@@ -3,3 +3,5 @@
 WHERE = tests/kernel/memory
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
+
+$(BIN)/mincore: LIBS = -lsqlite3

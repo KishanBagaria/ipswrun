@@ -49,7 +49,7 @@ func init() {
 		"sem_open": {4, sysSemOpen}, "sem_close": {1, sysSemClose}, "sem_unlink": {1, sysSemUnlink}, "sem_wait": {1, sysSemWait}, "sem_trywait": {1, sysSemTrywait}, "sem_post": {1, sysSemPost},
 		"getfsstat64": {3, sysGetfsstat64}, "pathconf": {2, sysPathconf}, "fpathconf": {2, sysFpathconf}, "getdirentries64": {4, sysGetdirentries64},
 		// memory
-		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise},
+		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise}, "mincore": {3, sysMincore},
 		"shared_region_check_np":           {1, sysSharedRegionCheck},
 		"shared_region_map_and_slide_np":   {6, sysSharedRegionMapLegacy},
 		"shared_region_map_and_slide_2_np": {4, sysSharedRegionMap}, "map_with_linking_np": {4, constant(-eNOTSUP)},
@@ -452,7 +452,7 @@ func sysSharedRegionCheck(p *Process, a []uint64) int64 {
 
 // sysSharedRegionMap is dyld mapping the cache into the (empty) shared region. Pages stay lazy;
 // the kernel's page-in rebasing happens when a page is first touched.
-func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot uint32) {
+func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot, most uint32) {
 	var backing bool
 	var address uint64
 	if f != nil && f.kind == cacheFD {
@@ -472,6 +472,7 @@ func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot u
 	if !backing {
 		// Not file backed: dyld hands over a buffer (its dynamic config) to copy in.
 		r := &region{start: addr, end: addr + align(size, pageSize), name: "shared-region", deny: denied(prot)}
+		r.setMaxProt(most)
 		if f == nil && p.findRegion(fileOff) != nil {
 			if r.data = p.read(fileOff, size); len(r.data) > 0 {
 				r.kind = fileRegion
@@ -485,7 +486,12 @@ func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot u
 		stopf("inconsistent shared region slide")
 	}
 	p.slide, p.slideSet = slide, true
-	p.addRegion(&region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)})
+	// What each part of the cache may ever be touched as is what dyld says with it, as the
+	// kernel maps it: its code may not be made to be written (EACCES, as measured:
+	// tests/kernel/memory/ownprot.c).
+	r := &region{start: addr, end: addr + size, kind: cacheRegion, name: "cache", deny: denied(prot)}
+	r.setMaxProt(most)
+	p.addRegion(r)
 }
 
 // sysSharedRegionMapLegacy is shared_region_map_and_slide_np(fd, count, mappings, slide, slide_start, slide_size),
@@ -501,8 +507,8 @@ func sysSharedRegionMapLegacy(p *Process, a []uint64) int64 {
 	}
 	for i := uint64(0); i < nmappings; i++ {
 		e := p.read(mappings+i*32, 32)
-		addr, size, fileOff, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[28:])
-		p.mapSharedRegionEntry(f, addr, size, fileOff, prot)
+		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[24:]), le.Uint32(e[28:])
+		p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most)
 	}
 	return 0
 }
@@ -521,12 +527,12 @@ func sysSharedRegionMap(p *Process, a []uint64) int64 {
 	}
 	for i := uint64(0); i < nmappings; i++ {
 		e := p.read(mappings+i*48, 48)
-		addr, size, fileOff, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[44:])
+		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[40:]), le.Uint32(e[44:])
 		var f *fd
 		if i < uint64(len(fds)) {
 			f = p.fds[fds[i]]
 		}
-		p.mapSharedRegionEntry(f, addr, size, fileOff, prot)
+		p.mapSharedRegionEntry(f, addr, size, fileOff, prot, most)
 	}
 	return 0
 }

@@ -1,0 +1,26 @@
+fresh: 0 (errno 0) 80 ee ee ee
+fresh, three pages: 0 (errno 0) 80 80 80 ee
+written: 0 (errno 0) 87 ee ee ee
+three written pages: 0 (errno 0) 87 87 87 ee
+eight bytes inside a written page: 0 (errno 0) 87 ee ee ee
+eight bytes across two written pages: 0 (errno 0) 87 87 ee ee
+a page and a byte: 0 (errno 0) 87 87 ee ee
+no length: 0 (errno 0) ee ee ee ee
+a tagged address: 0 (errno 0) 80 ee ee ee
+written, then not to be touched: 0 (errno 0) 87 ee ee ee
+written, then to be read only: 0 (errno 0) 87 ee ee ee
+unmapped: 0 (errno 0) 80 ee ee ee
+written and unmapped: 0 (errno 0) 87 80 ee ee
+address 0: 0 (errno 0) 80 ee ee ee
+address 16: 0 (errno 0) 80 ee ee ee
+bytes that are no memory: -1 (errno 14)
+bytes that are read only: -1 (errno 14)
+no length and bytes that are no memory: 0 (errno 0)
+an address at the top: -1 (errno 22)
+a length to the top: -1 (errno 22)
+an address past any a process has: 0 (errno 0) 80 80 ee ee
+the heap, in use: 0 (errno 0) 87 ee ee ee
+the stack: 0 (errno 0) 87 ee ee ee
+a database's handle: 0 (errno 0) 87 ee ee ee
+where its first word leads: 0 (errno 0) c7 ee ee ee
+a file's page, written: 0 (errno 0) c7 ee ee ee

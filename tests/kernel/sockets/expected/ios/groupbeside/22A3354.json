@@ -1,0 +1,7 @@
+{
+  "build": "22A3354",
+  "cache_uuid": "4D95BD3E-6831-3A99-A66C-B4DDB316E2E0",
+  "exit_code": 0,
+  "output": "bind to 127.0.0.1 at the port: 0\nit joins: 0\nsent by one with no port: 5\n  who joined, at every address got 5 bytes, flags 0; sent to 224.0.0.251; by interface lo0 (32 bytes); ttl 1\n  who joined, at 127.0.0.1 got nothing\nsent to go 7 far: 5\n  who joined, at every address got 5 bytes, flags 0; sent to 224.0.0.251; by interface lo0 (32 bytes); ttl 7\nsent by one bound to 127.0.0.1: 5\n  who joined, at every address got 5 bytes, flags 0; sent to 224.0.0.251; by interface lo0 (32 bytes); ttl 1\nthe newer domain\nsent by one bound to ::1: 5\n  who joined got 5 bytes, flags 0; sent to ff02::fb by interface lo0; hops 1\ntold the loopback and to go 9 far: 5\n  who joined got 5 bytes, flags 0; sent to ff02::fb by interface lo0; hops 9\nnot to come back: 5\n  who joined got nothing\n",
+  "version": "18.0"
+}

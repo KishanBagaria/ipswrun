@@ -1,0 +1,17 @@
+the program's __TEXT: the file says 5 of 5, flags 0; mapped there as 5 of 5, inherited 1, shared 0
+the program's __DATA_CONST: the file says 3 of 3, flags 0x10; mapped there as 1 of 3, inherited 1, shared 0
+the program's __DATA: the file says 3 of 3, flags 0; mapped there as 3 of 3, inherited 1, shared 0
+the program's __LINKEDIT: the file says 1 of 1, flags 0; mapped there as 1 of 1, inherited 1, shared 0
+the program's constant: signal 10 code 1
+the program's constant, read into: -1 (errno 14)
+the program's constant, to be read and written: -1 (errno 13)
+the program's constant, to be read, written and run: -1 (errno 13)
+the program's link data: signal 10 code 1
+the program's link data, read into: -1 (errno 14)
+the program's link data, to be read and written: -1 (errno 13)
+the program's link data, to be read, written and run: -1 (errno 13)
+dyld's code: signal 10 code 1
+dyld's code, read into: -1 (errno 14)
+dyld's code, to be read and written: -1 (errno 13)
+dyld's code, to be read, written and run: -1 (errno 13)
+data 7

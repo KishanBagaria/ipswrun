@@ -34,7 +34,7 @@ import (
 
 const (
 	pageSize  = dyldcache.PageSize
-	blockSize = 16 * pageSize
+	blockSize = pageSize // a page at a time, so that a page that is here is one that was touched (see mincore.go)
 	commPage  = 0xFFFFFC000
 	// commPageDiagnostic is where in the commpage the word is that says what programs log for
 	// diagnosticd (_COMM_PAGE_ATM_DIAGNOSTIC_CONFIG).
@@ -1439,7 +1439,15 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 		}
 		start := min(s.Offset, uint64(len(data)))
 		end := min(start+s.Filesz, uint64(len(data)))
-		p.alloc(s.Memsz, allocation{addr: s.Addr + slide, fixed: true, kind: fileRegion, data: data[start:end], name: name + ":" + s.Name})
+		// Each segment may be touched as its file says, and never more than the file says it
+		// ever may: a program's code is not written, by itself or by the kernel for it, and may
+		// not be made to be (measured: tests/kernel/memory/ownprot.c).
+		at := s.Addr + slide
+		if p.alloc(s.Memsz, allocation{addr: at, fixed: true, kind: fileRegion, data: data[start:end], name: name + ":" + s.Name, deny: denied(uint32(s.Prot))}); s.Maxprot&protAll != protAll {
+			for _, r := range p.overlaps(at, at+s.Memsz) {
+				r.setMaxProt(uint32(s.Maxprot))
+			}
+		}
 	}
 	for _, l := range f.Loads {
 		if t, ok := l.(*macho.UnixThread); ok && len(t.Threads) > 0 && len(t.Threads[0].Data) >= 33*8 {
