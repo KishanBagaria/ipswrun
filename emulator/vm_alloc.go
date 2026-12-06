@@ -51,13 +51,11 @@ func stage1Config(ipaBits int, mmfr0 uint64, ipaBase uint64) (tcr, ipaLimit uint
 	return tcr, ipaLimit, true
 }
 
-// asidAllocator tracks 8-bit ASIDs (1..255, reserving 0) across guest engines and detects when
-// switching to an engine requires invalidating TLB entries for its ASID.
+// asidAllocator tracks 8-bit ASIDs (1..255, reserving 0) across guest engines.
 type asidAllocator struct {
-	nextID    uint64
-	cursor    int
-	refCount  [256]int
-	lastOwner [256]uint64
+	nextID   uint64
+	cursor   int
+	refCount [256]int
 }
 
 func newASIDAllocator() *asidAllocator {
@@ -87,14 +85,6 @@ func (a *asidAllocator) release(asid uint8) {
 	if a.refCount[asid] > 0 {
 		a.refCount[asid]--
 	}
-}
-
-func (a *asidAllocator) needsFlush(asid uint8, engineID uint64) bool {
-	return a.lastOwner[asid] != engineID
-}
-
-func (a *asidAllocator) markOwner(asid uint8, engineID uint64) {
-	a.lastOwner[asid] = engineID
 }
 
 func (a *asidAllocator) liveCount() int {

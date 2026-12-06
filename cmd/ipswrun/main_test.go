@@ -62,6 +62,7 @@ func TestArgumentsAreCheckedBeforeAnythingIsFetched(t *testing.T) {
 		"missing local image": {[]string{"./x.ipsw", guest}, "restore image: stat ./x.ipsw: no such file or directory"},
 		"local image is dir":  {[]string{filepath.Dir(guest), guest}, "is a directory"},
 		"bad jobs":            {[]string{"--jobs", "0", url, guest}, "--jobs must be at least 1"},
+		"bad cpus":            {[]string{"--cpus", "0", url, guest}, "--cpus must be at least 1"},
 		"bisect one release":  {[]string{"--bisect", "15.0", guest}, "--bisect needs at least 2 releases"},
 		"reversed range":      {[]string{"15.6.1..15.0", guest}, "15.6.1 is after 15.0"},
 		"shared home":         {[]string{"--home", "out", "15.0,24G90", guest}, "--home out would be shared by 2 releases; put {build} or {version} in it, as in --home 'out-{build}'"},

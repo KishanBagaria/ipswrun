@@ -1,0 +1,742 @@
+//go:build (darwin && arm64) || (linux && arm64)
+
+package emulator
+
+import (
+	"fmt"
+	"runtime/debug"
+	"sync"
+	"time"
+)
+
+// multiCore reports whether m is configured to run threads in parallel across multiple hardware vCPUs.
+func (m *Machine) multiCore() bool {
+	return m != nil && m.cpus > 1 && m.backend != BackendUnicorn
+}
+
+// bindCurrent binds p.current and p.uc's active register context to t (caller holds m.mu).
+func (p *Process) bindCurrent(t *thread) {
+	p.current = t
+	if e, ok := p.uc.(*vmEngine); ok && t != nil {
+		e.bindContext(t.ctx)
+	}
+}
+
+// quiesce kicks all vCPUs other than the current one executing EL0 in p's address space and waits
+// until they have exited EL0 (syncing their registers to RAM if syncRegs is true).
+func (p *Process) quiesce(syncRegs bool) {
+	if !p.m.multiCore() {
+		return
+	}
+	if e, ok := p.uc.(*vmEngine); ok {
+		vmQuiesceSpace(e, vmCurrentVCPU(), syncRegs)
+	}
+}
+
+// kickOtherVCPUs kicks all vCPUs other than the current one executing threads of p (non-blocking).
+func (p *Process) kickOtherVCPUs() {
+	p.kickWhere(func(*thread) bool { return true })
+}
+
+// kickForSignal kicks any other vCPU running a thread of p that can take signal s so the signal
+// is delivered promptly rather than waiting for the thread's quantum to end.
+func (p *Process) kickForSignal(s pendingSignal) {
+	p.kickWhere(s.takes)
+}
+
+// kickWhere kicks every vCPU other than the current one that runs a thread of p for which want
+// holds (non-blocking).
+func (p *Process) kickWhere(want func(*thread) bool) {
+	if !p.m.multiCore() {
+		return
+	}
+	self := vmCurrentVCPU()
+	for _, t := range p.threads {
+		if c := t.runningOn; c != nil && c != self && want(t) {
+			c.kick()
+		}
+	}
+}
+
+// syncThread ensures t's architectural registers (including SIMD) are synced into its vmContext
+// in RAM if t is currently executing on another vCPU.
+func (p *Process) syncThread(t *thread) {
+	if !p.m.multiCore() || t == nil {
+		return
+	}
+	self := vmCurrentVCPU()
+	if c := t.runningOn; c != nil && c != self {
+		if e, ok := p.uc.(*vmEngine); ok {
+			c.waitOutOfGuest(e, true)
+		}
+	}
+}
+
+// mcEnterKext serializes access to the machine's single EL0 kext host across vCPUs.
+func (m *Machine) mcEnterKext() func() {
+	if !m.multiCore() {
+		return func() {}
+	}
+	if m.kextBusy {
+		if c := vmCurrentVCPU(); c != nil {
+			c.detachLoaded()
+		}
+		for m.kextBusy {
+			m.kextCond.Wait()
+		}
+	}
+	m.kextBusy = true
+	return func() {
+		m.kextBusy = false
+		m.kextCond.Broadcast()
+	}
+}
+
+// mcWaitKextReply parks the calling vCPU while other vCPUs run daemons (e.g. fairplayd) to reply
+// on replyPort during a synchronous kext->userland Mach RPC. Caller holds m.mu.
+func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage, bool) {
+	if c := vmCurrentVCPU(); c != nil {
+		c.detachLoaded()
+	}
+	savedRunning := m.running
+	var savedThread *thread
+	if caller != nil {
+		savedThread = caller.current
+		caller.inKextRPC = true
+	}
+	wasStepping := m.stepping
+	m.stepping = false
+	m.activeCores--
+	replyPort.onPost = func() {
+		m.schedCond.Broadcast()
+	}
+	m.schedCond.Broadcast()
+	defer func() {
+		replyPort.onPost = nil
+		m.activeCores++
+		if caller != nil {
+			caller.inKextRPC = false
+			caller.bindCurrent(savedThread)
+		}
+		m.running = savedRunning
+		m.stepping = wasStepping
+	}()
+
+	for len(replyPort.queue) == 0 && !replyPort.dead && !m.mcDone {
+		m.schedCond.Wait()
+	}
+	if len(replyPort.queue) == 0 {
+		return machMessage{}, false
+	}
+	msg := replyPort.queue[0]
+	replyPort.queue = replyPort.queue[1:]
+	replyPort.taken(msg)
+	return msg, true
+}
+
+// runMultiCore runs the guests in parallel across m.cpus hardware vCPUs until the main guest exits
+// (and any settle period finishes) or a fatal stop/timeout occurs.
+func (m *Machine) runMultiCore(timeout time.Duration) (err error) {
+	vcpus, err := vmEnsureVCPUs(m.cpus)
+	if err != nil {
+		return err
+	}
+	m.ensureEvents()
+	if m.hostTTY != nil {
+		if err := m.hostTTY.start(); err != nil {
+			return fmt.Errorf("terminal: %w", err)
+		}
+		defer m.hostTTY.close()
+	}
+
+	m.deadline = m.clock.now().Add(timeout)
+	m.running = m.procs[0]
+	m.schedCond = sync.NewCond(&m.mu)
+	m.kextCond = sync.NewCond(&m.mu)
+	m.mcVCPUs = vcpus
+	m.mcWake = make(chan struct{}, 1)
+	m.mcDone = false
+	m.mcErr = nil
+	m.mcTimedOut.Store(false)
+	m.mcNextWake = time.Time{}
+	m.mcMaintNeeded = false
+	m.activeCores = 0
+	m.mcRRProc = 0
+
+	// Detach any contexts left loaded from pre-run initialization and mark all vCPUs as active workers
+	// before starting any worker loop so cross-vCPU register inspection never calls c.do() on a worker.
+	for _, c := range vcpus {
+		c.do(c.detachLoaded)
+		c.inWorker.Store(true)
+	}
+	defer func() {
+		for _, c := range vcpus {
+			c.inWorker.Store(false)
+		}
+	}()
+
+	// Launch one worker loop on each vCPU's dedicated OS thread.
+	dones := make([]chan any, len(vcpus))
+	for i, c := range vcpus {
+		cpuID, vcpu := i, c
+		dones[i] = vcpu.startAsync(func() {
+			m.vcpuWorker(cpuID, vcpu)
+		})
+	}
+
+	// Coordinator loop: pumps host events (network/TTY/stdin) and timers (sleep/kevent/itimer/deadline/settling).
+	m.mcCoordinator()
+
+	// Wait for all vCPU workers to finish and collect any unexpected panic.
+	var workerPanic any
+	for _, ch := range dones {
+		if r := <-ch; r != nil && workerPanic == nil {
+			workerPanic = r
+		}
+	}
+	m.mcVCPUs = nil
+	if workerPanic != nil {
+		panic(workerPanic)
+	}
+	return m.mcErr
+}
+
+func (m *Machine) mcSignalCoordinator() {
+	select {
+	case m.mcWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Machine) mcSetWakeLocked(t time.Time) {
+	if !t.Equal(m.mcNextWake) {
+		m.mcNextWake = t
+		m.mcSignalCoordinator()
+	}
+}
+
+func (m *Machine) mcUpdateWakeLocked(t time.Time) {
+	if t.IsZero() {
+		return
+	}
+	if m.mcNextWake.IsZero() || t.Before(m.mcNextWake) {
+		m.mcNextWake = t
+		m.mcSignalCoordinator()
+	}
+}
+
+func (m *Machine) mcKickAllLocked(skip *vmVCPU) {
+	for _, c := range m.mcVCPUs {
+		if c != nil && c != skip {
+			c.kick()
+		}
+	}
+}
+
+func (m *Machine) mcFinishLocked(self *vmVCPU) {
+	m.mcDone = true
+	m.mcKickAllLocked(self)
+	m.schedCond.Broadcast()
+	m.mcSignalCoordinator()
+}
+
+func (m *Machine) mcFailLocked(self *vmVCPU, err error) {
+	if m.mcErr == nil {
+		m.mcErr = err
+	}
+	m.mcFinishLocked(self)
+}
+
+// mcCoordinator pumps host events and wake timers until all vCPUs are signaled to stop.
+// It never executes guest or kext EL0 code (which must run on vCPU threads); instead it sets
+// mcMaintNeeded and wakes or kicks vCPU workers to run mcMaintenanceLocked on their own threads.
+func (m *Machine) mcCoordinator() {
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer = nil
+			timerC = nil
+		}
+	}
+	defer stopTimer()
+
+	for {
+		m.mu.Lock()
+		if m.mcDone {
+			m.mu.Unlock()
+			return
+		}
+		now := m.clock.now()
+		limit := m.mcRunLimitLocked()
+		wake := earlier(m.mcNextWake, limit)
+		m.mu.Unlock()
+
+		stopTimer()
+		if !wake.IsZero() {
+			wait := wake.Sub(now)
+			if wait <= 0 {
+				wait = 100 * time.Microsecond
+			}
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+
+		select {
+		case f := <-m.events:
+			m.mu.Lock()
+			if !m.mcDone {
+				m.mcRunGuardedLocked(func() {
+					f()
+					m.hostEvents()
+				})
+				m.mcMaintNeeded = true
+				if m.activeCores >= len(m.mcVCPUs) {
+					m.mcKickAllLocked(nil)
+				}
+				m.schedCond.Broadcast()
+			}
+			m.mu.Unlock()
+
+		case <-timerC:
+			m.mu.Lock()
+			if !m.mcDone {
+				m.mcNextWake = time.Time{}
+				now := m.clock.now()
+				limit := m.mcRunLimitLocked()
+				if !now.Before(limit) {
+					m.mcTimedOut.Store(true)
+					m.mcKickAllLocked(nil)
+				} else if m.activeCores >= len(m.mcVCPUs) {
+					m.mcKickAllLocked(nil)
+				}
+				m.mcMaintNeeded = true
+				m.schedCond.Broadcast()
+			}
+			m.mu.Unlock()
+
+		case <-m.mcWake:
+			// Recompute timer / check mcDone.
+		}
+	}
+}
+
+// mcRunGuardedLocked executes fn while m.mu is held, converting any stop/fault panic into m.mcErr.
+func (m *Machine) mcRunGuardedLocked(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			err := stopErr(r)
+			if err == nil {
+				err = fmt.Errorf("emulator bug: %v\n%s", r, debug.Stack())
+			}
+			m.mcFailLocked(nil, err)
+		}
+	}()
+	fn()
+}
+
+// mcRunLimitLocked is when the run ends: its deadline, or the end of settling once the main
+// guest has exited, if that comes first.
+func (m *Machine) mcRunLimitLocked() time.Time {
+	if m.procs[0].exited && !m.skipSettle && !m.settling.IsZero() && m.settling.Before(m.deadline) {
+		return m.settling
+	}
+	return m.deadline
+}
+
+// mcMaintenanceLocked processes host events, deferred callbacks, kext timers, process timers/kqueues,
+// expired thread deadlines, and last-thread process exits. Caller holds m.mu.
+func (m *Machine) mcMaintenanceLocked() (until time.Time, live, stuck bool) {
+	m.mcMaintNeeded = false
+	for {
+		m.hostEvents()
+		m.runDeferred()
+		until, live, stuck = m.sweep(m.clock.now())
+		if len(m.deferred) == 0 {
+			m.mcSetWakeLocked(until)
+			return until, live, stuck
+		}
+	}
+}
+
+// mcHasRunnableLocked reports whether any runnable thread is waiting for a vCPU.
+func (m *Machine) mcHasRunnableLocked() bool {
+	for _, p := range m.procs {
+		if p.exited || p.stopped || p.inKextRPC {
+			continue
+		}
+		for _, t := range p.threads {
+			if t.canRun() && t.runningOn == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcNextRunnableLocked picks the next runnable thread not currently assigned to a vCPU using
+// round-robin across processes and threads. Caller holds m.mu.
+func (m *Machine) mcNextRunnableLocked() (*Process, *thread) {
+	n := len(m.procs)
+	if n == 0 {
+		return nil, nil
+	}
+	start := m.mcRRProc % n
+	for k := range n {
+		idx := (start + k) % n
+		p := m.procs[idx]
+		if p.exited || p.stopped || p.inKextRPC || len(p.threads) == 0 {
+			continue
+		}
+		tn := len(p.threads)
+		tStart := p.mcRRThread % tn
+		for i := range tn {
+			ti := (tStart + i) % tn
+			if t := p.threads[ti]; t.canRun() && t.runningOn == nil {
+				p.mcRRThread = (ti + 1) % tn
+				m.mcRRProc = (idx + 1) % n
+				return p, t
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m *Machine) mcHandleProcessExitLocked(p *Process) {
+	m.exitWith(p)
+	m.schedCond.Broadcast()
+}
+
+// vcpuWorker is the main loop executed on each hardware vCPU's dedicated OS thread.
+func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
+	m.mu.Lock()
+	locked := true
+	var curProc *Process
+	var curThread *thread
+	// release gives up the thread this vCPU runs: its registers go to RAM before runningOn is
+	// cleared, so any other vCPU can safely pick up or inspect it.
+	release := func() {
+		c.detachLoaded()
+		if curThread != nil {
+			curProc.account(curThread, false)
+			curThread.since = time.Time{}
+			curThread.runningOn = nil
+			curProc, curThread = nil, nil
+			m.activeCores--
+		}
+		m.schedCond.Broadcast()
+	}
+	defer func() {
+		if !locked {
+			m.mu.Lock()
+			locked = true
+		}
+		if r := recover(); r != nil {
+			err := stopErr(r)
+			if err == nil {
+				err = fmt.Errorf("emulator bug on cpu %d: %v\n%s", cpuID, r, debug.Stack())
+			}
+			m.mcFailLocked(c, err)
+		}
+		release()
+		c.markLeaveGuest()
+		m.mu.Unlock()
+	}()
+
+	for {
+		if m.mcDone {
+			return
+		}
+		until, live, stuck := m.mcMaintenanceLocked()
+		if m.mcDone {
+			return
+		}
+		main := m.procs[0]
+		now := m.clock.now()
+		owed := main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
+		if main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
+			m.mcFinishLocked(c)
+			return
+		}
+
+		p, t := m.mcNextRunnableLocked()
+		if t == nil {
+			if m.activeCores > 0 {
+				m.mcUpdateWakeLocked(until)
+				m.schedCond.Wait()
+				continue
+			}
+			// All cores are idle and no thread can run.
+			if !main.exited && m.checkHostStdin() {
+				continue
+			}
+			if owed || !main.exited && m.hostLive() {
+				limit := earlier(until, m.deadline)
+				if main.exited {
+					limit = earlier(limit, m.settling)
+				}
+				if !main.exited && !m.clock.now().Before(m.deadline) {
+					stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
+				}
+				m.mcUpdateWakeLocked(limit)
+				m.schedCond.Wait()
+				continue
+			}
+			if m.idle(until, stuck) {
+				m.mcFinishLocked(c)
+				return
+			}
+			m.mcUpdateWakeLocked(until)
+			m.schedCond.Wait()
+			continue
+		}
+
+		if t.leaving != nil && t.canRun() {
+			p.exitCode, p.exited = *t.leaving, true
+			m.mcHandleProcessExitLocked(p)
+			continue
+		}
+
+		// Claim (p, t) on this vCPU.
+		t.runningOn = c
+		curProc, curThread = p, t
+		m.activeCores++
+		if m.mcHasRunnableLocked() {
+			m.schedCond.Broadcast()
+		}
+		m.mcUpdateWakeLocked(until)
+
+		m.mcRunThreadLocked(cpuID, c, p, t, &locked)
+		release()
+	}
+}
+
+func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread, locked *bool) {
+	e := p.uc.(*vmEngine)
+	ctx := e.bindContext(t.ctx)
+	p.current = t
+	m.running = p
+
+	t.relaunched = false
+	p.deliver()
+	if fb := t.excFallback; fb != nil {
+		t.excFallback = nil
+		p.faultToSignal(*fb, t.pc)
+	}
+	p.takeSignals()
+	if p.exited {
+		m.mcHandleProcessExitLocked(p)
+		return
+	}
+	if !t.canRun() || p.stopped || p.inKextRPC {
+		return
+	}
+
+	ctx.st.pc = t.pc
+	t.since = m.clock.now()
+	t.inKernel = false
+	turnStart := t.since
+	// takeSignals delivers what signals t can take now; false is p ended by one.
+	takeSignals := func() bool {
+		p.takeSignals()
+		if p.exited {
+			m.mcHandleProcessExitLocked(p)
+			return false
+		}
+		ctx.st.pc = t.pc
+		return true
+	}
+	defer func() {
+		if c.deadlineMicros != 0 {
+			c.be.setDeadline(0)
+			c.deadlineMicros = 0
+		}
+	}()
+	needArm := true
+
+	for {
+		if m.mcDone || p.exited || p.stopped || p.inKextRPC || !t.canRun() {
+			return
+		}
+		now := m.clock.now()
+		limit, settling := m.mcRunLimitLocked(), m.procs[0].exited
+		if !now.Before(limit) || m.mcTimedOut.Load() {
+			if settling {
+				m.mcFinishLocked(c)
+				return
+			}
+			stopKind(StopTimeout, "timed out at %s lr %s", p.where(ctx.st.pc), p.where(ctx.st.reg(regLR, ctx.get)))
+		}
+
+		rem := limit.Sub(now)
+		remMicros := uint64(max(rem.Microseconds(), 100))
+		var quantumMicros uint64
+		switch {
+		case p.timed():
+			quantumMicros = min(uint64(vmQuantumMicros), remMicros)
+		case m.mcHasRunnableLocked():
+			quantumMicros = min(uint64(5000), remMicros)
+		default:
+			quantumMicros = min(uint64(100_000), remMicros)
+		}
+
+		c.load(e, ctx)
+		needFlush, needICache := c.enter(ctx, uint32(cpuID))
+		if needArm || quantumMicros != c.deadlineMicros || c.be.deadlineExpired() {
+			c.be.setDeadline(quantumMicros)
+			c.deadlineMicros = quantumMicros
+			needArm = false
+		}
+
+		// Mark in-guest BEFORE releasing m.mu so any concurrent quiesce/shootdown sees this vCPU.
+		c.markEnterGuest(e)
+		*locked = false
+		m.mu.Unlock()
+
+		// Execute EL0 natively in parallel with zero locks held.
+		var exit vmExit
+		var runErr error
+		ran := false
+		if !c.kicked.Load() && !m.mcTimedOut.Load() {
+			exit, runErr = c.be.run(true)
+			vm.exits.Add(1)
+			ran = true
+		}
+
+		var cap vmCapturedExit
+		if ran {
+			cap = c.captureExit(ctx, exit, needFlush, needICache, quantumMicros != 0)
+		} else {
+			c.needFlush = c.needFlush || needFlush
+			c.needICache = c.needICache || needICache
+		}
+
+		// Deadlock-free BKL re-acquisition: if contended or sync requested, sync registers to RAM
+		// BEFORE clearing inGuest and blocking on m.mu.Lock().
+		if c.wantSync.Load() || !m.mu.TryLock() {
+			c.detachLoaded()
+			c.markLeaveGuest()
+			m.mu.Lock()
+			*locked = true
+		} else {
+			*locked = true
+			c.markLeaveGuest()
+		}
+
+		// Re-bind Process/Engine/Machine to THIS thread under m.mu.
+		e.curCtx = ctx
+		p.current = t
+		m.running = p
+		m.stepping = true
+		p.resume = false
+		p.yield = false
+		t.pc = ctx.st.pc
+		p.account(t, true)
+
+		if runErr != nil {
+			m.stepping = false
+			stopf("virtualization run: %v", runErr)
+		}
+		if m.mcDone || p.exited || p.stopped || !t.canRun() {
+			m.stepping = false
+			return
+		}
+		if !ran {
+			m.stepping = false
+			if m.mcMaintNeeded || m.mcHasRunnableLocked() {
+				return
+			}
+			p.account(t, false)
+			continue
+		}
+
+		_, dispErr := e.dispatchExit(c, ctx, cap, 0)
+		m.stepping = false
+		t.pc = ctx.st.pc
+
+		if s := p.guestFault; s != nil {
+			p.guestFault, p.fault = nil, ""
+			p.faulted(*s, t.pc)
+			if p.exited {
+				m.mcHandleProcessExitLocked(p)
+				return
+			}
+			ctx.st.pc = t.pc
+			if !t.canRun() || p.stopped {
+				return
+			}
+			p.account(t, false)
+			continue
+		}
+		if dispErr != nil {
+			reason := p.fault
+			if reason == "" {
+				reason = "no hook reported a cause"
+			}
+			stopf("%v: %s at %s lr %s", dispErr, reason, p.where(t.pc), p.where(p.uc.reg(regLR)))
+		}
+		if p.fault != "" {
+			stopKind(p.faultKind, "%s", p.fault)
+		}
+
+		if len(m.deferred) > 0 {
+			m.runDeferred()
+			// Re-bind in case deferred touched another process, and deliver any answer (e.g. fork).
+			if !p.exited {
+				e.curCtx = ctx
+				p.current = t
+				m.running = p
+				if t.canRun() {
+					p.deliver()
+				}
+			}
+		}
+
+		if p.exited {
+			if !p.becoming {
+				m.mcHandleProcessExitLocked(p)
+			}
+			return
+		}
+
+		if t.canRun() && !p.stopped && !takeSignals() {
+			return
+		}
+		if p.timed() && m.clock.now().Sub(p.cpu.looked) >= look {
+			p.cpuLook()
+			p.cpu.looked = m.clock.now()
+			if !p.exited && t.canRun() && !takeSignals() {
+				return
+			}
+		}
+
+		runnable := m.mcHasRunnableLocked()
+		if runnable {
+			m.schedCond.Broadcast()
+		}
+		if !t.canRun() || p.stopped || p.inKextRPC || p.yield || m.mcMaintNeeded {
+			return
+		}
+		if cap.deadlineExpired {
+			needArm = true
+		}
+		if runnable && (cap.deadlineExpired || m.clock.now().Sub(turnStart) >= 5*time.Millisecond) {
+			return
+		}
+		// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
+		if until := p.serve(m.clock.now()); !until.IsZero() {
+			m.mcUpdateWakeLocked(until)
+		}
+		if m.mcHasRunnableLocked() {
+			m.schedCond.Broadcast()
+		}
+
+		p.account(t, false)
+	}
+}

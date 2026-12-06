@@ -59,6 +59,7 @@ const SystemPrefix = "system:"
 // Run describes one guest execution against a build.
 type Run struct {
 	Backend    Backend  // CPU backend (default BackendAuto: Hypervisor.framework / KVM when available, else Unicorn)
+	CPUs       int      // number of virtual CPUs (0 or 1 = single core; >1 = parallel vCPUs on Hypervisor/KVM)
 	Unicorn    string   // path of the verified libunicorn (see EnsureUnicorn), used when Backend resolves to BackendUnicorn
 	Home       string   // host directory behind the guest's home (see HomeOf)
 	Mounts     []Mount  // more host directories the guests may change (see CheckMounts)
@@ -500,7 +501,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err

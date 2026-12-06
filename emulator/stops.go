@@ -27,6 +27,7 @@ func (p *Process) stop(sig uint64) {
 	}
 	p.stopped, p.stopSignal, p.stopTold, p.continued = true, sig, false, false
 	p.yield = true // if it is the one running, it runs no further
+	p.kickOtherVCPUs()
 	parent := p.parent
 	if parent == nil || parent.exited {
 		return

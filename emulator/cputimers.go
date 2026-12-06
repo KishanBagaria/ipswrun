@@ -148,7 +148,11 @@ func (m *Machine) wanted(p *Process) bool {
 // cpuUsed is what the process has used up to now, as itself and in all.
 func (p *Process) cpuUsed() [2]time.Duration {
 	u := p.usage
-	u.enter(p.m.clock, u.kernel) // up to now, if it is the one running
+	if p.m.multiCore() {
+		p.inFlight(&u)
+	} else {
+		u.enter(p.m.clock, u.kernel) // up to now, if it is the one running
+	}
 	return [2]time.Duration{u.user, u.user + u.system}
 }
 

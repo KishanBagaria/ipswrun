@@ -1244,6 +1244,10 @@ func (k *kextHost) restoreRegs(s kextSavedRegs) {
 // A thread call entered meanwhile is run when the outermost call has returned, as the
 // kernel's own thread would run it once the caller lets go of the processor.
 func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
+	if k.callDepth == 0 {
+		unlock := k.m.mcEnterKext()
+		defer unlock()
+	}
 	k.callDepth++
 	said := k.callNow(fn, args...)
 	k.callDepth--

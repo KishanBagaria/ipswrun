@@ -469,6 +469,7 @@ type options struct {
 // runOptions is what one release is run with: all a worker is sent.
 type runOptions struct {
 	Backend                emulator.Backend
+	CPUs                   int
 	Unicorn, Cache, Device string
 	Home, Report, Data     string // may contain {build} and {version}
 	Guest                  string
@@ -563,7 +564,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	ephemeral := o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network
-	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
+	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
 		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm, SkipSettle: ephemeral})
 	status.stop()
@@ -988,6 +989,7 @@ watchOS 26+.`)
 	missing := flag.Bool("missing", false, "answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all when the guest ends")
 	bisect := flag.Bool("bisect", false, "binary-search the selected releases for where the guest's output or exit status changed")
 	jobs := flag.Int("jobs", 1, "releases to run at once when running several")
+	cpus := flag.Int("cpus", 1, "virtual CPUs for the emulated machine (values > 1 run guest threads and processes in parallel on Hypervisor.framework or KVM)")
 	reportPath := flag.String("report", "", "write a JSON summary of the run (build, cache UUID, exit code, transfer) to this file; {build} and {version} in it become the release's")
 	backendFlag := flag.String("backend", "auto", "CPU execution backend: auto (Hypervisor.framework on macOS arm64 or /dev/kvm on Linux arm64 when available, else unicorn), hypervisor, kvm, or unicorn")
 	unicornDir := flag.String("unicorn", "", "directory the pinned libunicorn is kept in (default: the user cache directory)")
@@ -1087,6 +1089,9 @@ watchOS 26+.`)
 		if *jobs < 1 {
 			err = fmt.Errorf("--jobs must be at least 1, got %d", *jobs)
 		}
+		if err == nil && *cpus < 1 {
+			err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
+		}
 		if err == nil {
 			releases, note, err = checkArgs(known, parseByDevice(betasText, *device), flag.Args(), current, index)
 		}
@@ -1137,6 +1142,9 @@ watchOS 26+.`)
 		if backend, err = emulator.ResolveBackend(backend); err != nil {
 			return 0, err
 		}
+		if *cpus > 1 && backend == emulator.BackendUnicorn {
+			return 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
+		}
 	}
 
 	var unicorn string
@@ -1161,7 +1169,7 @@ watchOS 26+.`)
 			return 0, err
 		}
 	}
-	o := &options{runOptions: runOptions{Backend: backend, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
+	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
 		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)

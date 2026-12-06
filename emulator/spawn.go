@@ -243,6 +243,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 	}
 	if flags&spawnSetExec != 0 {
 		p.m.deferred = append(p.m.deferred, func() {
+			p.bindCurrent(t)
 			was, why := p.kind, p.kindUnknown
 			if kind != 0 {
 				p.kind, p.kindUnknown = kind, ""
@@ -629,6 +630,7 @@ func sysExecve(p *Process, a []uint64) int64 {
 	// whichever thread asks, as measured (tests/kernel/proc/threadexec.c).
 	env, t := p.strings(a[2]), p.current
 	p.m.deferred = append(p.m.deferred, func() {
+		p.bindCurrent(t)
 		if errno := p.exec(abs, image, argv, env, raising); errno != 0 {
 			t.answer = &result{x0: uint64(-errno), carry: true}
 			t.wake()
@@ -671,6 +673,7 @@ func execInheritedCSFlags(from uint32) uint32 {
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
 // image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, pgroup, and setsid.
 func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup, setSID bool, raising *Owner) int64 {
+	p.quiesce(true)
 	m := p.m
 	at := slices.Index(m.procs, p)
 	next, err := m.newProcess(abs, image, abs)
@@ -1108,6 +1111,7 @@ func (m *Machine) execWatched(pid uint32) {
 func sysVfork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
+		p.bindCurrent(t)
 		child := p.fork()
 		p.setX(1, 0)
 		t.answer = &result{x0: uint64(child.pid)}
@@ -1128,6 +1132,7 @@ func sysVfork(p *Process, a []uint64) int64 {
 func sysFork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
+		p.bindCurrent(t)
 		child := p.fork()
 		p.setX(1, 0)
 		t.answer = &result{x0: uint64(child.pid)}
@@ -1140,6 +1145,7 @@ func sysFork(p *Process, a []uint64) int64 {
 // fork makes the copy. It is made between two stretches of emulation, with the thread that
 // called still on the parent's engine, where its registers are read from.
 func (p *Process) fork() *Process {
+	p.quiesce(true)
 	m := p.m
 	child, err := m.newProcess(p.exePath, p.exe, p.path)
 	if err != nil {
@@ -1166,7 +1172,8 @@ func (p *Process) fork() *Process {
 	child.inodes = maps.Clone(p.inodes)
 	p.shmCopied(child)
 	p.cpuCopied(child)
-	child.slide, child.slideSet, child.imageInfo, child.dit = p.slide, p.slideSet, p.imageInfo, p.dit
+	child.slide, child.slideSet, child.imageInfo = p.slide, p.slideSet, p.imageInfo
+	child.current.dit = p.current.dit
 
 	// Its memory: what a new process has that is the kernel's (the commpage, the tables that
 	// say where memory is) stays, and the rest is the parent's, a copy of what the parent has

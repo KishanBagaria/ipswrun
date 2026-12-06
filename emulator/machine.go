@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,6 +19,7 @@ import (
 // exits.
 type Machine struct {
 	cfg     Config
+	cpus    int         // number of virtual CPUs (>= 1)
 	trust   trustCaches // the release's trust caches, read when first asked of
 	backend Backend     // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
 	user    user        // whom the guests run as, and who owns the home: the platform's (see userOf)
@@ -184,6 +187,21 @@ type Machine struct {
 	events    chan func()
 	quit      chan struct{}
 	quitted   bool
+
+	// Multi-core execution state (used when cpus > 1 on native hypervisor/KVM backends).
+	mu            sync.Mutex
+	schedCond     *sync.Cond
+	kextBusy      bool
+	kextCond      *sync.Cond
+	mcVCPUs       []*vmVCPU
+	activeCores   int
+	mcDone        bool
+	mcTimedOut    atomic.Bool
+	mcErr         error
+	mcWake        chan struct{}
+	mcNextWake    time.Time
+	mcMaintNeeded bool
+	mcRRProc      int
 }
 
 // Guest is one program to run as a process.
@@ -238,6 +256,18 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
+	cpus := cfg.CPUs
+	if cpus <= 0 {
+		cpus = 1
+	}
+	if cpus > 1 {
+		if backend == BackendUnicorn {
+			return nil, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", cpus)
+		}
+		if maxN := vmMaxHostVCPUs(); cpus > maxN {
+			return nil, fmt.Errorf("--cpus %d exceeds the host hypervisor limit of %d", cpus, maxN)
+		}
+	}
 	if backend == BackendUnicorn {
 		if err := loadUnicorn(cfg.Unicorn); err != nil {
 			return nil, err
@@ -260,7 +290,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Machine{cfg: cfg, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
 		m.claim(&m.mounts[i])
 		m.boot(&m.mounts[i])
@@ -392,6 +422,9 @@ func (m *Machine) Close() {
 // timeout is time the guests had: what the host spends fetching for them is not counted (see
 // clock).
 func (m *Machine) Run(timeout time.Duration) (err error) {
+	if m.multiCore() {
+		return m.runMultiCore(timeout)
+	}
 	defer guard(&err)
 	if m.hostTTY != nil {
 		if err := m.hostTTY.start(); err != nil {
@@ -409,11 +442,7 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 			return nil
 		}
 		if p.exited {
-			how := fmt.Sprintf("with status %d", p.exitCode)
-			if p.endSignal != 0 {
-				how = fmt.Sprintf("by signal %d", p.endSignal)
-			}
-			m.exit(p, how)
+			m.exitWith(p)
 		}
 		if (p.exited || p.reschedule()) && !m.schedule() {
 			return nil
@@ -421,11 +450,25 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 	}
 }
 
+// exitWith is exit for a process that exited or was killed, saying which.
+func (m *Machine) exitWith(p *Process) {
+	how := fmt.Sprintf("with status %d", p.exitCode)
+	if p.endSignal != 0 {
+		how = fmt.Sprintf("by signal %d", p.endSignal)
+	}
+	m.exit(p, how)
+}
+
 // exit is what follows a process's end, however it came to it: its rights end with it, and if
 // it is the guest the run is for, the others have only a while longer.
 func (m *Machine) exit(p *Process, how string) {
+	if p.exitedDone {
+		return
+	}
+	p.exitedDone = true
 	p.early = p != m.procs[0] && !m.procs[0].exited && p.parent == nil
 	p.exited = true
+	p.quiesce(false)
 	p.note("exited %s", how)
 	p.reap()
 	if m.kext != nil {
@@ -535,56 +578,13 @@ func (m *Machine) schedule() bool {
 		// What a system call left to be done. The thread that made it has not given up its
 		// turn for that: it goes on, as a parent does before the child it started first runs.
 		did := len(m.deferred) > 0
-		for len(m.deferred) > 0 {
-			do := m.deferred[0]
-			m.deferred = m.deferred[1:]
-			do()
-		}
+		m.runDeferred()
 		if p := m.running; did && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 			p.switchTo(p.current)
 			return true
 		}
 		now := m.clock.now()
-		var until time.Time
-		if m.kext != nil {
-			until = m.kext.runTimers(now) // what a driver left to be run at a later time
-		}
-		live, stuck := false, false
-		for _, p := range m.procs {
-			if p.exited {
-				continue
-			}
-			until = earlier(until, p.serve(now))
-			ended := true
-			for _, t := range p.threads {
-				ended = ended && t.state == dead
-				if t.state != dead && t.suspendCount > 0 {
-					stuck = true
-				}
-				if t.state != waiting {
-					continue
-				}
-				switch {
-				case t.deadline.IsZero():
-					// A wait for a message or a signal, or for the kernel to ask the resolver of
-					// users something, may go on for good: that is a service with no client. Any other wait with no end is one that nothing can end.
-					stuck = stuck || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
-				case !t.deadline.After(now):
-					late := t.late
-					if t.expired != nil {
-						late, t.expired = t.expired(), nil
-					}
-					t.answer = &late
-					t.wake()
-				default:
-					until = earlier(until, t.deadline)
-				}
-			}
-			if ended {
-				m.exit(p, "with its last thread") // as if main had returned 0
-			}
-			live = live || !p.exited
-		}
+		until, live, stuck := m.sweep(now)
 		if len(m.deferred) > 0 {
 			continue // what serving the processes left to be done, such as the end of one a timer's signal ended
 		}
@@ -616,20 +616,87 @@ func (m *Machine) schedule() bool {
 			}
 			continue
 		}
-		switch {
-		case main.exited && (until.IsZero() || until.After(m.settling)):
+		if m.idle(until, stuck) {
 			return false
-		case until.IsZero() && m.anyStopped():
-			stopf("nothing left to run: what could run is stopped by a signal, and nothing will set it going")
-		case until.IsZero() && !stuck:
-			stopKind(StopIdle, "nothing left to run: every thread waits for a Mach message or for work, and nothing here will send one. A service waiting for a client ends this way")
-		case until.IsZero():
-			stopf("deadlock: no thread can run, and nothing is due that would let one")
-		case !until.Before(m.deadline):
-			stopKind(StopTimeout, "timed out with every thread waiting")
 		}
 		m.hostWait(until) // or for what the host brings sooner
 	}
+}
+
+// runDeferred runs what system calls left to be done, and what that left in turn.
+func (m *Machine) runDeferred() {
+	for len(m.deferred) > 0 {
+		do := m.deferred[0]
+		m.deferred = m.deferred[1:]
+		do()
+	}
+}
+
+// sweep runs what is due at now: a driver's timers, the processes' own, and the end of the
+// waits whose time is up. until is the nearest deadline still ahead, live whether any process
+// is left, and stuck whether a thread waits for what nothing can bring.
+func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
+	if m.kext != nil {
+		if m.kextBusy {
+			until = m.kext.nextTimer() // another vCPU is in the driver: its timers wait for it
+		} else {
+			until = m.kext.runTimers(now) // what a driver left to be run at a later time
+		}
+	}
+	for _, p := range m.procs {
+		if p.exited {
+			continue
+		}
+		until = earlier(until, p.serve(now))
+		ended := true
+		for _, t := range p.threads {
+			ended = ended && t.state == dead
+			if t.state != dead && t.suspendCount > 0 {
+				stuck = true
+			}
+			if t.state != waiting {
+				continue
+			}
+			switch {
+			case t.deadline.IsZero():
+				// A wait for a message or a signal, or for the kernel to ask the resolver of
+				// users something, may go on for good: that is a service with no client. Any other wait with no end is one that nothing can end.
+				stuck = stuck || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
+			case !t.deadline.After(now):
+				late := t.late
+				if t.expired != nil {
+					late, t.expired = t.expired(), nil
+				}
+				t.answer = &late
+				t.wake()
+			default:
+				until = earlier(until, t.deadline)
+			}
+		}
+		if ended {
+			m.exit(p, "with its last thread") // as if main had returned 0
+		}
+		live = live || !p.exited
+	}
+	return until, live, stuck
+}
+
+// idle is a run with no thread to run and nothing from the host to wait for. True is its end;
+// a run nothing can go on with stops; false is a wait until until.
+func (m *Machine) idle(until time.Time, stuck bool) bool {
+	switch {
+	case m.procs[0].exited && (until.IsZero() || until.After(m.settling)):
+		return true
+	case until.IsZero() && m.anyStopped():
+		stopf("nothing left to run: what could run is stopped by a signal, and nothing will set it going")
+	case until.IsZero() && !stuck:
+		stopKind(StopIdle, "nothing left to run: every thread waits for a Mach message or for work, and nothing here will send one. A service waiting for a client ends this way")
+	case until.IsZero():
+		stopf("deadlock: no thread can run, and nothing is due that would let one")
+	case !until.Before(m.deadline):
+		stopKind(StopTimeout, "timed out with every thread waiting")
+	}
+	return false
 }
 
 // Diagnostics describes a run that stopped: what the process that had the turn was doing, and

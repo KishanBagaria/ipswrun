@@ -61,6 +61,9 @@ func (m *Machine) hostSpecialPort(p *Process, which uint32) *port {
 // runUntilPortReply runs other processes on the machine's scheduler while caller is blocked inside
 // a synchronous kext->userland Mach RPC, returning once a reply message arrives on replyPort.
 func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessage, bool) {
+	if m.multiCore() {
+		return m.mcWaitKextReply(caller, replyPort)
+	}
 	savedRunning := m.running
 	wasStepping := m.stepping
 	m.stepping = false
@@ -105,11 +108,7 @@ func (m *Machine) runUntilPortReply(caller *Process, replyPort *port) (machMessa
 			stopKind(StopTimeout, "settling expired while waiting for kext Mach RPC reply")
 		}
 		if p.exited {
-			how := fmt.Sprintf("with status %d", p.exitCode)
-			if p.endSignal != 0 {
-				how = fmt.Sprintf("by signal %d", p.endSignal)
-			}
-			m.exit(p, how)
+			m.exitWith(p)
 		}
 	}
 	if len(replyPort.queue) == 0 {

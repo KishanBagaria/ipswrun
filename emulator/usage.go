@@ -74,7 +74,11 @@ type used struct {
 // used is what a process has used up to now.
 func (p *Process) used() used {
 	u := p.usage
-	u.enter(p.m.clock, true)
+	if p.m.multiCore() {
+		p.inFlight(&u)
+	} else {
+		u.enter(p.m.clock, true)
+	}
 	// The times are whole microseconds, as struct rusage has them, so that they add up as a Mac's do.
 	return used{u.user.Truncate(time.Microsecond), u.system.Truncate(time.Microsecond), uint64(max(u.peak, len(p.mapped))) * pageSize, u.minor, u.major, p.waits}
 }

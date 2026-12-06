@@ -834,9 +834,18 @@ func (p *Process) finish(t *thread, changes, n uint64) {
 	refused := len(q.errors)
 	p.change(q, p.readKevents(changes, n))
 	if len(q.errors) > refused {
-		// A Mac's kernel hands a thread back the changes it refused instead of putting it to
-		// rest, which is not done here.
-		p.unimplemented("a work queue thread done with its work, with a change the kernel refuses", []uint64{q.id, uint64(q.errors[refused].data)})
+		// From XNU bsd/pthread/pthread_workqueue.c (workq_kernreturn) and bsd/kern/kern_event.c
+		// (kevent_workq_internal): when a returning workqueue/workloop thread passes changes that
+		// produce error events (e.g. ESTALE from a concurrent multi-core workloop update), deliver
+		// those error events back to libpthread's workqueue entry point instead of parking.
+		errs := slices.Clone(q.errors[refused:])
+		q.errors = q.errors[:refused]
+		var priority uint64
+		for _, event := range errs {
+			priority = max(priority, uint64(event.qos))
+		}
+		p.relaunchWorker(t, priority, q, errs)
+		return
 	}
 	if q.servicer == t {
 		q.servicer = nil

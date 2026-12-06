@@ -5,12 +5,13 @@ package emulator
 // Shared ARM64 hardware-virtualization engine backed by either Apple's Hypervisor.framework
 // (macOS arm64) or Linux /dev/kvm (Linux arm64).
 //
-// Guest code runs natively at EL0 of a single process-wide VM on a dedicated pinned OS thread.
-// Stage-1 page tables use the 4 KiB granule (supported by both Apple Silicon and every arm64
-// Linux host), mapping each 16 KiB Darwin guest page as four contiguous 4 KiB L3 entries with
-// 8-bit ASIDs in TTBR0_EL1. TTBR1_EL1 maps three 4 KiB EL1 kernel pages at the top of virtual
-// memory: the exception vector table (filled with BRK traps), a helper-routine page (TLBI/IC
-// flush + eret, and SIMD Q0..Q31 load/save), and a 4 KiB data page for SIMD staging.
+// Guest code runs natively at EL0 of a single process-wide VM with one or more vCPUs, each bound
+// to a dedicated pinned OS thread. Stage-1 page tables use the 4 KiB granule (supported by both
+// Apple Silicon and every arm64 Linux host), mapping each 16 KiB Darwin guest page as four
+// contiguous 4 KiB L3 entries with 8-bit ASIDs in TTBR0_EL1. TTBR1_EL1 maps EL1 kernel pages at
+// the top of virtual memory: the exception vector table (filled with BRK traps), a helper-routine
+// page (TLBI/IC flush + eret, and SIMD Q0..Q31 load/save), and 32 KiB of per-vCPU SIMD staging
+// buffers (512 bytes per vCPU, supporting up to 64 vCPUs).
 
 import (
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -31,10 +33,17 @@ const (
 	vmMaxRAMSize      uint64 = 32 << 30      // cap private RAM arena at 32 GiB
 	vmSharedChunkSize uint64 = 16 << 20      // 16 MiB shared host mapping granularity
 
-	// TTBR1_EL1 kernel virtual addresses (48-bit VA, 4 KiB granule, L0[511]→L1[511]→L2[511]).
-	vmKernelCode uint64 = 0xFFFF_FFFF_FFFF_F000 // L3[511]: EL1 RO+X helper stubs
-	vmKernelData uint64 = 0xFFFF_FFFF_FFFF_E000 // L3[510]: EL1 RW+XN SIMD staging buffer
-	vmVectors    uint64 = 0xFFFF_FFFF_FFFF_D000 // L3[509]: EL1 RO+X exception vectors (2 KiB aligned)
+	vmMaxVCPUs     = 64
+	vmSIMDSlotSize = 512 // 32 * 16 bytes (Q0..Q31)
+
+	// TTBR1_EL1 kernel virtual addresses (48-bit VA, 4 KiB granule, L0[511]->L1[511]->L2[511]).
+	//   L3[511]      = vmKernelCode: EL1 RO+X helper stubs
+	//   L3[509]      = vmVectors:    EL1 RO+X exception vectors (2 KiB aligned)
+	//   L3[501..508] = vmKernelData: 8 x 4 KiB EL1 RW+XN SIMD staging (64 x 512 B slots)
+	vmKernelCode      uint64 = 0xFFFF_FFFF_FFFF_F000
+	vmVectors         uint64 = 0xFFFF_FFFF_FFFF_D000
+	vmKernelData      uint64 = 0xFFFF_FFFF_FFFF_5000
+	vmKernelDataPages        = 8
 
 	// Offsets inside vmKernelCode.
 	vmStubFlush  = 0x000
@@ -52,14 +61,14 @@ const (
 	// Quantum used by startFor (1 ms, matching cputimers.go's look interval).
 	vmQuantumMicros = 1000
 
-	// Register cache slots per engine: x0..x30, then these.
+	// Register cache slots per thread context: x0..x30, then these.
 	slotSP, slotTPIDR, slotFPCR, slotFPSR, slotTPIDRRO = 31, 32, 33, 34, 35
 	slotCount                                          = 36
 	slotsAll                                           = 1<<slotCount - 1
 	slotsHost                                          = 1 << slotTPIDRRO // only changed by host
 )
 
-// vmReg identifies a core register on vmBackend.
+// vmReg identifies a core register on vmVCPUBackend.
 type vmReg uint32
 
 const (
@@ -70,7 +79,7 @@ const (
 	vmRegCPSR vmReg = 34
 )
 
-// vmSysReg identifies an architectural system register on vmBackend.
+// vmSysReg identifies an architectural system register on vmVCPUBackend.
 type vmSysReg uint32
 
 const (
@@ -108,18 +117,24 @@ type vmExit struct {
 	detail   uint64
 }
 
-// vmBackend is the thin platform-specific single-vCPU VM layer (Hypervisor.framework or KVM).
-// Every method except kick is called on the dedicated vmWorker OS thread.
-type vmBackend interface {
+// vmHost is the process-wide VM layer (Hypervisor.framework or KVM).
+type vmHost interface {
 	ipaBits() int
 	maxMemslots() uint32
+	maxVCPUs() int
 	mapRegion(slot uint32, ipa uint64, host unsafe.Pointer, size uint64) error
 	unmapRegion(slot uint32, ipa uint64, size uint64) error
+	icacheInvalidate(ptr unsafe.Pointer, size uintptr)
+	newVCPU(index int) (vmVCPUBackend, error) // called on the new vCPU's pinned OS thread
+}
+
+// vmVCPUBackend is a single hardware vCPU bound to its creator OS thread.
+// Every method except kick is called on that vCPU's pinned OS thread.
+type vmVCPUBackend interface {
 	getReg(id vmReg) uint64
 	setReg(id vmReg, v uint64)
 	getSys(id vmSysReg) uint64
 	setSys(id vmSysReg, v uint64)
-	icacheInvalidate(ptr unsafe.Pointer, size uintptr)
 	setDeadline(afterMicros uint64) // 0 disarms
 	deadlineExpired() bool
 	run(guest bool) (vmExit, error)
@@ -140,14 +155,107 @@ type vmWorkItem struct {
 	done chan any // nil on normal return, or recovered panic value
 }
 
+// vmVCPU owns one hardware vCPU and its dedicated pinned OS thread.
+type vmVCPU struct {
+	index int
+	be    vmVCPUBackend
+	work  chan vmWorkItem
+	tid   atomic.Uint64
+
+	simdVA   uint64
+	simdData []byte
+
+	// State accessed only on this vCPU's own OS thread:
+	loadedSpaceID  uint64
+	loadedCtx      *vmContext
+	asidOwner      [256]uint64
+	seenTLBGen     map[uint64]uint64
+	seenICacheGen  map[uint64]uint64
+	needFlush      bool
+	needICache     bool
+	deadlineMicros uint64
+
+	// Concurrency / shootdown / kick coordination:
+	inWorker    atomic.Bool              // true while executing inside multi-core vcpuWorker (not servicing c.work)
+	inGuest     atomic.Bool              // true while entering/inside/exiting be.run(true)
+	kicked      atomic.Bool              // set by kick() to guard HVF's pre-entry window
+	wantSync    atomic.Bool              // set before kick() to force full register sync before leaving guest
+	activeSpace atomic.Pointer[vmEngine] // address space currently executing in EL0
+}
+
+func (c *vmVCPU) do(fn func()) {
+	if currentThreadID() == c.tid.Load() {
+		fn()
+		return
+	}
+	done := make(chan any, 1)
+	c.work <- vmWorkItem{fn: fn, done: done}
+	if r := <-done; r != nil {
+		panic(r)
+	}
+}
+
+func (c *vmVCPU) startAsync(fn func()) chan any {
+	done := make(chan any, 1)
+	c.work <- vmWorkItem{fn: fn, done: done}
+	return done
+}
+
+func (c *vmVCPU) kick() {
+	c.kicked.Store(true)
+	c.be.kick()
+}
+
+func (c *vmVCPU) markEnterGuest(space *vmEngine) {
+	c.kicked.Store(false)
+	c.wantSync.Store(false)
+	c.activeSpace.Store(space)
+	c.inGuest.Store(true)
+}
+
+func (c *vmVCPU) markLeaveGuest() {
+	c.activeSpace.Store(nil)
+	c.inGuest.Store(false)
+}
+
+// waitOutOfGuest kicks c and waits until it has exited EL0 (for space, or any space if nil).
+func (c *vmVCPU) waitOutOfGuest(space *vmEngine, syncRegs bool) {
+	for spins := 0; c.inGuest.Load() && (space == nil || c.activeSpace.Load() == space); spins++ {
+		if syncRegs {
+			c.wantSync.Store(true)
+		}
+		c.kick()
+		if spins < 20 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(50 * time.Microsecond)
+		}
+	}
+}
+
+func (c *vmVCPU) configureEL1(tcr, kernelRoot uint64) {
+	c.be.setSys(vmSysVBAR, vmVectors)
+	c.be.setSys(vmSysTTBR1, kernelRoot)
+	c.be.setSys(vmSysMAIR, 0xFF)
+	c.be.setSys(vmSysTCR, tcr)
+	// M|C|I|DZE|UCT|UCI|EOS|EIS|SPAN (unaligned OK, WXN=0, pointer-auth keys off).
+	c.be.setSys(vmSysSCTLR, 0xC50838|1|1<<2|1<<12|1<<14|1<<15|1<<26)
+	c.be.setSys(vmSysCPACR, 3<<20)
+	// EL0VCTEN (matching XNU CNTKCTL_EL1_PL0VCTEN): allow EL0 reads of CNTVCT_EL0 and CNTFRQ_EL0.
+	// Leave EL0PCTEN=0 (Hypervisor.framework traps CNTPCT_EL0 at EL2) and EL0VTEN/EL0PTEN=0.
+	c.be.setSys(vmSysCNTKCTL, 1<<1)
+}
+
 var vm struct {
 	once    sync.Once
 	initErr error
-	be      vmBackend
+	host    vmHost
 
-	work chan vmWorkItem
-	tid  atomic.Uint64 // OS thread ID of the dedicated vCPU worker thread
+	vcpuMu    sync.Mutex
+	vcpus     [vmMaxVCPUs]*vmVCPU
+	vcpuCount atomic.Int32
 
+	memMu   sync.Mutex
 	ram     []byte
 	ramSize uint64
 	next    uint64   // 16 KiB pages handed out from ram so far
@@ -158,60 +266,170 @@ var vm struct {
 	slots     *memslotAllocator
 	shared    map[uintptr]*vmSharedChunk
 
-	loaded         *vmEngine
-	deadlineMicros uint64
-	kernelRoot     uint64
-	data           []byte // 4 KiB EL1 SIMD staging page
-	hostPage       uint64
+	tcr        uint64
+	kernelRoot uint64
+	dataPages  [vmKernelDataPages]uint64 // IPA of each 4 KiB SIMD staging page
+	hostPage   uint64
 
-	exits, traps, switches, flushes uint64
+	exits, traps, switches, flushes atomic.Uint64
+}
+
+func vmCurrentVCPU() *vmVCPU {
+	n := int(vm.vcpuCount.Load())
+	if n == 0 {
+		return nil
+	}
+	tid := currentThreadID()
+	for i := range n {
+		if vm.vcpus[i].tid.Load() == tid {
+			return vm.vcpus[i]
+		}
+	}
+	return nil
 }
 
 func vmDo(fn func()) {
-	if currentThreadID() == vm.tid.Load() {
+	if c := vmCurrentVCPU(); c != nil {
 		fn()
 		return
 	}
-	done := make(chan any, 1)
-	vm.work <- vmWorkItem{fn: fn, done: done}
-	if r := <-done; r != nil {
-		panic(r)
+	vm.vcpus[0].do(fn)
+}
+
+func vmMaxHostVCPUs() int {
+	if err := vmSetup(); err != nil {
+		return 1
+	}
+	return vm.host.maxVCPUs()
+}
+
+func vmSpawnVCPU(index int) (*vmVCPU, error) {
+	pageIdx := index / (vmTableSize / vmSIMDSlotSize)
+	offInPage := (index % (vmTableSize / vmSIMDSlotSize)) * vmSIMDSlotSize
+	c := &vmVCPU{
+		index:         index,
+		work:          make(chan vmWorkItem),
+		simdVA:        vmKernelData + uint64(index)*vmSIMDSlotSize,
+		seenTLBGen:    map[uint64]uint64{},
+		seenICacheGen: map[uint64]uint64{},
+	}
+	if vm.ram != nil {
+		c.simdData = vmTableAt(vm.dataPages[pageIdx])[offInPage : offInPage+vmSIMDSlotSize]
+	}
+	initCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		tid := currentThreadID()
+		c.tid.Store(tid)
+		be, err := vm.host.newVCPU(index)
+		if err != nil {
+			initCh <- err
+			return
+		}
+		c.be = be
+		if vm.kernelRoot != 0 {
+			c.configureEL1(vm.tcr, vm.kernelRoot)
+		}
+		initCh <- nil
+		for item := range c.work {
+			func() {
+				defer func() { item.done <- recover() }()
+				item.fn()
+			}()
+		}
+	}()
+	if err := <-initCh; err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// vmEnsureVCPUs ensures at least n hardware vCPUs exist and returns vm.vcpus[:n].
+func vmEnsureVCPUs(n int) ([]*vmVCPU, error) {
+	if err := vmSetup(); err != nil {
+		return nil, err
+	}
+	if n < 1 {
+		n = 1
+	}
+	maxN := vm.host.maxVCPUs()
+	if n > maxN {
+		return nil, fmt.Errorf("requested %d CPUs, exceeding host hypervisor limit of %d", n, maxN)
+	}
+	if int(vm.vcpuCount.Load()) >= n {
+		return vm.vcpus[:n], nil
+	}
+	vm.vcpuMu.Lock()
+	defer vm.vcpuMu.Unlock()
+	for cur := int(vm.vcpuCount.Load()); cur < n; cur++ {
+		c, err := vmSpawnVCPU(cur)
+		if err != nil {
+			return nil, err
+		}
+		vm.vcpus[cur] = c
+		vm.vcpuCount.Store(int32(cur + 1))
+	}
+	return vm.vcpus[:n], nil
+}
+
+// vmQuiesceSpace kicks every vCPU other than self currently executing EL0 in space and waits
+// until they have exited EL0 (and synced their registers if syncRegs is true).
+func vmQuiesceSpace(space *vmEngine, self *vmVCPU, syncRegs bool) {
+	n := int(vm.vcpuCount.Load())
+	if n <= 1 {
+		return
+	}
+	for {
+		var pending []*vmVCPU
+		for i := range n {
+			c := vm.vcpus[i]
+			if c == nil || c == self {
+				continue
+			}
+			if c.inGuest.Load() && (space == nil || c.activeSpace.Load() == space) {
+				if syncRegs {
+					c.wantSync.Store(true)
+				}
+				c.kick()
+				pending = append(pending, c)
+			}
+		}
+		if len(pending) == 0 {
+			return
+		}
+		for _, c := range pending {
+			c.waitOutOfGuest(space, syncRegs)
+		}
 	}
 }
 
 func vmSetup() error {
 	vm.once.Do(func() {
-		vm.work = make(chan vmWorkItem)
-		started := make(chan struct{})
-		go func() {
-			runtime.LockOSThread()
-			vm.tid.Store(currentThreadID())
-			close(started)
-			for item := range vm.work {
-				func() {
-					defer func() { item.done <- recover() }()
-					item.fn()
-				}()
-			}
-		}()
-		<-started
-		vmDo(func() { vm.initErr = vmInitOnThread() })
+		host, err := newVMHost()
+		if err != nil {
+			vm.initErr = err
+			return
+		}
+		vm.host = host
+		c0, err := vmSpawnVCPU(0)
+		if err != nil {
+			vm.initErr = err
+			return
+		}
+		vm.vcpus[0] = c0
+		vm.vcpuCount.Store(1)
+		c0.do(func() { vm.initErr = vmInitOnPrimary(c0) })
 	})
 	return vm.initErr
 }
 
-func vmInitOnThread() error {
-	be, err := newVMBackend()
-	if err != nil {
-		return err
-	}
-	vm.be = be
+func vmInitOnPrimary(c0 *vmVCPU) error {
 	vm.hostPage = uint64(os.Getpagesize())
 
-	mmfr0 := be.getSys(vmSysIDAA64MMFR0)
-	tcr, ipaLimit, ok := stage1Config(be.ipaBits(), mmfr0, vmRAMBase)
+	mmfr0 := c0.be.getSys(vmSysIDAA64MMFR0)
+	tcr, ipaLimit, ok := stage1Config(vm.host.ipaBits(), mmfr0, vmRAMBase)
 	if !ok {
-		return fmt.Errorf("virtualization: 4 KiB Stage-1 granule or %d-bit IPA space is unsupported", be.ipaBits())
+		return fmt.Errorf("virtualization: 4 KiB Stage-1 granule or %d-bit IPA space is unsupported", vm.host.ipaBits())
 	}
 
 	avail := ipaLimit - vmRAMBase
@@ -223,28 +441,38 @@ func vmInitOnThread() error {
 	if err != nil {
 		return fmt.Errorf("virtualization: reserve guest RAM: %w", err)
 	}
-	if err := be.mapRegion(0, vmRAMBase, unsafe.Pointer(&ram[0]), ramSize); err != nil {
+	if err := vm.host.mapRegion(0, vmRAMBase, unsafe.Pointer(&ram[0]), ramSize); err != nil {
 		_ = syscall.Munmap(ram)
 		return fmt.Errorf("virtualization: map guest RAM: %w", err)
 	}
 
 	vm.ram = ram
 	vm.ramSize = ramSize
+	vm.tcr = tcr
 	vm.asids = newASIDAllocator()
 	sharedAlign := max(uint64(vmPageSize), vm.hostPage)
 	sharedBase := align(vmRAMBase+ramSize, sharedAlign)
 	vm.sharedIPA = newIPAAllocator(sharedBase, ipaLimit&^(sharedAlign-1), sharedAlign)
-	vm.slots = newMemslotAllocator(1, be.maxMemslots())
+	vm.slots = newMemslotAllocator(1, vm.host.maxMemslots())
 	vm.shared = map[uintptr]*vmSharedChunk{}
 
 	// Kernel TTBR1_EL1 address space (4 KiB tables):
-	// Allocate two 16 KiB frames (8 × 4 KiB sub-pages):
+	// Allocate four 16 KiB frames (16 x 4 KiB sub-pages):
 	//   chunk0: [0] L0, [1] L1, [2] L2, [3] L3
-	//   chunk1: [0] code (vmKernelCode), [1] data (vmKernelData), [2] vectors (vmVectors)
-	tblChunk := vmAllocPage()
-	pgChunk := vmAllocPage()
+	//   chunk1: [0] code (vmKernelCode), [1] vectors (vmVectors)
+	//   chunk2: [0..3] SIMD staging pages 0..3 (L3[501..504])
+	//   chunk3: [0..3] SIMD staging pages 4..7 (L3[505..508])
+	tblChunk := vmAllocPageLocked()
+	pgChunk := vmAllocPageLocked()
+	dataChunk0 := vmAllocPageLocked()
+	dataChunk1 := vmAllocPageLocked()
 	l0, l1, l2, l3 := tblChunk, tblChunk+vmTableSize, tblChunk+2*vmTableSize, tblChunk+3*vmTableSize
-	code, data, vectors := pgChunk, pgChunk+vmTableSize, pgChunk+2*vmTableSize
+	code, vectors := pgChunk, pgChunk+vmTableSize
+
+	for i := range 4 {
+		vm.dataPages[i] = dataChunk0 + uint64(i)*vmTableSize
+		vm.dataPages[4+i] = dataChunk1 + uint64(i)*vmTableSize
+	}
 
 	codeWords := make([]uint32, vmTableSize/4)
 	put := func(at int, w ...uint32) { copy(codeWords[at/4:], w) }
@@ -260,7 +488,7 @@ func vmInitOnThread() error {
 	put(vmStubSave+64, arm64BRK(vmTrapStub))
 	codeSlice := vmTableAt(code)
 	copy(codeSlice, le32(codeWords...))
-	be.icacheInvalidate(unsafe.Pointer(&codeSlice[0]), vmTableSize)
+	vm.host.icacheInvalidate(unsafe.Pointer(&codeSlice[0]), vmTableSize)
 
 	vecWords := make([]uint32, 0x800/4)
 	vecTrap := arm64BRK(vmTrapVector)
@@ -269,9 +497,9 @@ func vmInitOnThread() error {
 	}
 	vecSlice := vmTableAt(vectors)
 	copy(vecSlice, le32(vecWords...))
-	be.icacheInvalidate(unsafe.Pointer(&vecSlice[0]), vmTableSize)
+	vm.host.icacheInvalidate(unsafe.Pointer(&vecSlice[0]), vmTableSize)
 
-	// Wire L0[511] -> L1[511] -> L2[511] -> L3[509..511].
+	// Wire L0[511] -> L1[511] -> L2[511] -> L3[501..511].
 	// Global EL1 descriptors (nG=0): AF=1<<10, SH=3<<8, AttrIndx=0, valid page=3.
 	const (
 		el1ROX  = 3 | 1<<7 | 3<<8 | 1<<10 | 1<<54  // AP=10 (EL1 RO), UXN=1, PXN=0
@@ -281,31 +509,22 @@ func vmInitOnThread() error {
 	le.PutUint64(vmTableAt(l1)[511*8:], l2|3)
 	le.PutUint64(vmTableAt(l2)[511*8:], l3|3)
 	le.PutUint64(vmTableAt(l3)[511*8:], code|el1ROX)
-	le.PutUint64(vmTableAt(l3)[510*8:], data|el1RWXN)
 	le.PutUint64(vmTableAt(l3)[509*8:], vectors|el1ROX)
+	for i := range vmKernelDataPages {
+		le.PutUint64(vmTableAt(l3)[(501+i)*8:], vm.dataPages[i]|el1RWXN)
+	}
 
 	vm.kernelRoot = l0
-	vm.data = vmTableAt(data)
-
-	// Configure constant EL1 system registers on the vCPU.
-	be.setSys(vmSysVBAR, vmVectors)
-	be.setSys(vmSysTTBR1, vm.kernelRoot)
-	be.setSys(vmSysMAIR, 0xFF)
-	be.setSys(vmSysTCR, tcr)
-	// M|C|I|DZE|UCT|UCI|EOS|EIS|SPAN (unaligned OK, WXN=0, pointer-auth keys off).
-	be.setSys(vmSysSCTLR, 0xC50838|1|1<<2|1<<12|1<<14|1<<15|1<<26)
-	be.setSys(vmSysCPACR, 3<<20)
-	// EL0VCTEN (matching XNU CNTKCTL_EL1_PL0VCTEN): allow EL0 reads of CNTVCT_EL0 and CNTFRQ_EL0.
-	// Leave EL0PCTEN=0 (Hypervisor.framework traps CNTPCT_EL0 at EL2) and EL0VTEN/EL0PTEN=0.
-	be.setSys(vmSysCNTKCTL, 1<<1)
+	c0.simdData = vmTableAt(vm.dataPages[0])[:vmSIMDSlotSize]
+	c0.configureEL1(tcr, vm.kernelRoot)
 	return nil
 }
 
 func vmPageAt(ipa uint64) []byte  { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vmPageSize] }
 func vmTableAt(ipa uint64) []byte { return vm.ram[ipa-vmRAMBase : ipa-vmRAMBase+vmTableSize] }
 
-// vmAllocPage allocates a zeroed 16 KiB guest page frame from the main RAM arena.
-func vmAllocPage() uint64 {
+// vmAllocPageLocked allocates a zeroed 16 KiB guest page frame from the main RAM arena (caller holds vm.memMu).
+func vmAllocPageLocked() uint64 {
 	if n := len(vm.free); n > 0 {
 		ipa := vm.free[n-1]
 		vm.free = vm.free[:n-1]
@@ -319,41 +538,47 @@ func vmAllocPage() uint64 {
 	return ipa
 }
 
-func vmReleasePage(ipa uint64) {
+func vmAllocPage() uint64 {
+	vm.memMu.Lock()
+	defer vm.memMu.Unlock()
+	return vmAllocPageLocked()
+}
+
+func vmReleasePageLocked(ipa uint64) {
 	clear(vmPageAt(ipa))
 	vm.free = append(vm.free, ipa)
 }
 
-func vmGetSlot(slot int) uint64 {
+func (c *vmVCPU) getSlot(slot int) uint64 {
 	switch slot {
 	case slotSP:
-		return vm.be.getSys(vmSysSPEL0)
+		return c.be.getSys(vmSysSPEL0)
 	case slotTPIDR:
-		return vm.be.getSys(vmSysTPIDR)
+		return c.be.getSys(vmSysTPIDR)
 	case slotTPIDRRO:
-		return vm.be.getSys(vmSysTPIDRRO)
+		return c.be.getSys(vmSysTPIDRRO)
 	case slotFPCR:
-		return vm.be.getReg(vmRegFPCR)
+		return c.be.getReg(vmRegFPCR)
 	case slotFPSR:
-		return vm.be.getReg(vmRegFPSR)
+		return c.be.getReg(vmRegFPSR)
 	}
-	return vm.be.getReg(vmReg(slot))
+	return c.be.getReg(vmReg(slot))
 }
 
-func vmSetSlot(slot int, v uint64) {
+func (c *vmVCPU) setSlot(slot int, v uint64) {
 	switch slot {
 	case slotSP:
-		vm.be.setSys(vmSysSPEL0, v)
+		c.be.setSys(vmSysSPEL0, v)
 	case slotTPIDR:
-		vm.be.setSys(vmSysTPIDR, v)
+		c.be.setSys(vmSysTPIDR, v)
 	case slotTPIDRRO:
-		vm.be.setSys(vmSysTPIDRRO, v)
+		c.be.setSys(vmSysTPIDRRO, v)
 	case slotFPCR:
-		vm.be.setReg(vmRegFPCR, v)
+		c.be.setReg(vmRegFPCR, v)
 	case slotFPSR:
-		vm.be.setReg(vmRegFPSR, v)
+		c.be.setReg(vmRegFPSR, v)
 	default:
-		vm.be.setReg(vmReg(slot), v)
+		c.be.setReg(vmReg(slot), v)
 	}
 }
 
@@ -362,6 +587,184 @@ type vmRegState struct {
 	slot       [slotCount]uint64
 	pc, pstate uint64
 	v          [32][16]byte
+}
+
+// vmContext holds a thread's register state and tracks whether its live registers sit on a vCPU.
+type vmContext struct {
+	st               vmRegState
+	vcpu             atomic.Pointer[vmVCPU] // non-nil while this context is currently loaded on vcpu
+	valid, dirty     uint64
+	fpValid, fpDirty bool
+}
+
+func newVMContext() *vmContext {
+	return &vmContext{valid: slotsAll, fpValid: true}
+}
+
+// get reads a register slot; must be called on ctx.vcpu's OS thread if ctx.vcpu != nil.
+func (ctx *vmContext) get(slot int) uint64 {
+	if bit := uint64(1) << slot; ctx.valid&bit == 0 {
+		if c := ctx.vcpu.Load(); c != nil {
+			ctx.st.slot[slot] = c.getSlot(slot)
+			ctx.valid |= bit
+		}
+	}
+	return ctx.st.slot[slot]
+}
+
+func (ctx *vmContext) set(slot int, v uint64) {
+	ctx.st.slot[slot] = v
+	ctx.valid |= 1 << slot
+	ctx.dirty |= 1 << slot
+}
+
+// routine runs an EL1 helper routine in vmKernelCode that takes c.simdVA in x0 and ends in brk #vmTrapStub.
+func (c *vmVCPU) routine(ctx *vmContext, at uint64) {
+	x0 := ctx.get(0)
+	c.be.setReg(vmRegX0, c.simdVA)
+	for {
+		c.be.setReg(vmRegPC, vmKernelCode+at)
+		c.be.setReg(vmRegCPSR, vmEL1h)
+		exit, err := c.be.run(false)
+		if err != nil {
+			stopf("virtualization: helper routine at %#x failed: %v", at, err)
+		}
+		vm.exits.Add(1)
+		if exit.kind == vmExitInterrupted {
+			continue
+		}
+		if exit.kind != vmExitDebug || exit.syndrome>>26 != 0x3C || exit.syndrome&0xFFFF != vmTrapStub {
+			stopf("virtualization: helper routine at %#x left with kind %d syndrome %#x at %#x", at, exit.kind, exit.syndrome, c.be.getReg(vmRegPC))
+		}
+		break
+	}
+	c.be.setReg(vmRegX0, x0)
+}
+
+func (ctx *vmContext) syncVectors() {
+	if c := ctx.vcpu.Load(); c != nil && !ctx.fpValid {
+		c.routine(ctx, vmStubSave)
+		for i := range ctx.st.v {
+			copy(ctx.st.v[i][:], c.simdData[16*i:])
+		}
+		ctx.fpValid = true
+	}
+}
+
+func (ctx *vmContext) syncAll() {
+	if ctx.vcpu.Load() == nil {
+		return
+	}
+	for slot := range slotCount {
+		ctx.get(slot)
+	}
+	ctx.syncVectors()
+}
+
+// detachLoaded syncs the currently loaded context out of c's hardware registers into RAM and detaches it.
+// Must be called on c's OS thread.
+func (c *vmVCPU) detachLoaded() {
+	if old := c.loadedCtx; old != nil {
+		old.syncAll()
+		old.valid, old.dirty, old.fpValid, old.fpDirty = slotsAll, 0, true, false
+		c.loadedCtx = nil
+		old.vcpu.Store(nil)
+	}
+}
+
+// detachCtx ensures ctx is synced to RAM and not loaded on any vCPU, safe both in single-core
+// mode and while holding Machine.mu in multi-core mode.
+func detachCtx(ctx *vmContext) {
+	if ctx == nil {
+		return
+	}
+	onCtx(ctx, func() {
+		if c := ctx.vcpu.Load(); c != nil {
+			if c.loadedCtx == ctx {
+				c.detachLoaded()
+			} else {
+				ctx.vcpu.Store(nil)
+			}
+		}
+	})
+}
+
+// load prepares c's hardware registers for executing (e, ctx) on c's OS thread.
+func (c *vmVCPU) load(e *vmEngine, ctx *vmContext) {
+	if c.loadedCtx != ctx {
+		if old := c.loadedCtx; old != nil {
+			c.detachLoaded()
+			vm.switches.Add(1)
+		}
+		if prev := ctx.vcpu.Load(); prev != nil && prev != c {
+			detachCtx(ctx)
+		}
+		c.loadedCtx = ctx
+		ctx.valid, ctx.dirty, ctx.fpValid, ctx.fpDirty = slotsAll, slotsAll, true, true
+		ctx.vcpu.Store(c)
+	}
+	if c.loadedSpaceID != e.id {
+		c.loadedSpaceID = e.id
+		c.be.setSys(vmSysTTBR0, e.ttbr0)
+		if c.asidOwner[e.asid] != e.id {
+			c.needFlush = true
+			c.asidOwner[e.asid] = e.id
+		}
+	}
+	if len(c.seenTLBGen) > 256 {
+		clear(c.seenTLBGen)
+		clear(c.seenICacheGen)
+	}
+	if g := e.tlbGen.Load(); c.seenTLBGen[e.id] != g {
+		c.needFlush = true
+		c.seenTLBGen[e.id] = g
+	}
+	if g := e.icacheGen.Load(); c.seenICacheGen[e.id] != g {
+		c.needICache = true
+		c.seenICacheGen[e.id] = g
+	}
+}
+
+// enter flushes dirty registers and SIMD state to c's hardware registers and sets PC/CPSR (or EL1 flush stub).
+// Must be called on c's OS thread after c.load(e, ctx).
+func (c *vmVCPU) enter(ctx *vmContext, guestCPUID uint32) (didFlush, didICache bool) {
+	// Populate TPIDR_EL0[19:0] with the guest CPU number (cluster 0, bits [11:0] = cpu_number),
+	// matching XNU arm64/machine_machdep.h (_os_cpu_number / _os_cpu_cluster_number).
+	wantTPIDR := (ctx.get(slotTPIDR) &^ 0xFFFFF) | uint64(guestCPUID&0xFFF)
+	if ctx.st.slot[slotTPIDR] != wantTPIDR {
+		ctx.set(slotTPIDR, wantTPIDR)
+	}
+	if ctx.fpDirty {
+		for i := range ctx.st.v {
+			copy(c.simdData[16*i:], ctx.st.v[i][:])
+		}
+		c.routine(ctx, vmStubLoad)
+		ctx.fpDirty, ctx.fpValid = false, true
+	}
+	for slot := 0; ctx.dirty != 0; slot++ {
+		if bit := uint64(1) << slot; ctx.dirty&bit != 0 {
+			c.setSlot(slot, ctx.st.slot[slot])
+			ctx.dirty &^= bit
+		}
+	}
+	didFlush, didICache = c.needFlush, c.needICache
+	c.needFlush, c.needICache = false, false
+	if !didFlush && !didICache {
+		c.be.setReg(vmRegPC, ctx.st.pc)
+		c.be.setReg(vmRegCPSR, ctx.st.pstate)
+		return false, false
+	}
+	// Transition through EL1 to flush TLB (and optionally icache) before returning to EL0.
+	vm.flushes.Add(1)
+	c.be.setSys(vmSysELR, ctx.st.pc)
+	c.be.setSys(vmSysSPSR, ctx.st.pstate)
+	c.be.setReg(vmRegCPSR, vmEL1h)
+	if didICache {
+		c.be.setReg(vmRegPC, vmKernelCode+vmStubFlushI)
+	} else {
+		c.be.setReg(vmRegPC, vmKernelCode+vmStubFlush)
+	}
+	return didFlush, didICache
 }
 
 type vmPage struct {
@@ -376,45 +779,55 @@ type vmEngine struct {
 	id    uint64
 	asid  uint8
 	ttbr0 uint64
-	st    vmRegState
-	// While loaded on the vCPU: which slots of st match the vCPU, and which must be written back.
-	valid, dirty     uint64
-	fpValid, fpDirty bool
-	root             uint64
-	tablePages       []uint64 // 16 KiB backing frames for 4 KiB page tables
-	freeTables       []uint64 // unused 4 KiB sub-pages carved from tablePages
-	pages            map[uint64]*vmPage
-	flush, icache    bool
+
+	// Address space memory state (protected by memMu).
+	memMu      sync.Mutex
+	root       uint64
+	tablePages []uint64 // 16 KiB backing frames for 4 KiB page tables
+	freeTables []uint64 // unused 4 KiB sub-pages carved from tablePages
+	pages      map[uint64]*vmPage
+
+	tlbGen    atomic.Uint64
+	icacheGen atomic.Uint64
+
+	// Thread register contexts: curCtx is the active context for reg()/setReg() calls (bound under m.mu).
+	curCtx      *vmContext
+	defaultCtx  *vmContext // fallback context when no newContext() was called (unit tests, kext)
+	contexts    map[uintptr]*vmContext
+	lastContext uintptr
+
 	stopped, running atomic.Bool
-	contexts         map[uintptr]*vmRegState
-	lastContext      uintptr
+	activeVCPU       atomic.Pointer[vmVCPU] // single-core stop() target
 }
 
 func newVMEngine(h hooks) (engine, error) {
 	if err := vmSetup(); err != nil {
 		return nil, err
 	}
-	var e *vmEngine
-	vmDo(func() {
-		id, asid := vm.asids.allocate()
-		e = &vmEngine{
-			h:        h,
-			id:       id,
-			asid:     asid,
-			valid:    slotsAll,
-			fpValid:  true,
-			pages:    map[uint64]*vmPage{},
-			contexts: map[uintptr]*vmRegState{},
-		}
-		e.root = e.allocTable()
-		e.ttbr0 = e.root | uint64(asid)<<48
-	})
+	vm.memMu.Lock()
+	id, asid := vm.asids.allocate()
+	vm.memMu.Unlock()
+
+	def := newVMContext()
+	e := &vmEngine{
+		h:          h,
+		id:         id,
+		asid:       asid,
+		curCtx:     def,
+		defaultCtx: def,
+		pages:      map[uint64]*vmPage{},
+		contexts:   map[uintptr]*vmContext{},
+	}
+	e.memMu.Lock()
+	e.root = e.allocTableLocked()
+	e.ttbr0 = e.root | uint64(asid)<<48
+	e.memMu.Unlock()
 	return e, nil
 }
 
 func (e *vmEngine) nativeMMU() bool { return true }
 
-func (e *vmEngine) allocTable() uint64 {
+func (e *vmEngine) allocTableLocked() uint64 {
 	if n := len(e.freeTables); n > 0 {
 		t := e.freeTables[n-1]
 		e.freeTables = e.freeTables[:n-1]
@@ -426,14 +839,14 @@ func (e *vmEngine) allocTable() uint64 {
 	return chunk
 }
 
-func (e *vmEngine) releaseSharedPage(pg *vmPage) {
+func (e *vmEngine) releaseSharedPageLocked(pg *vmPage) {
 	chunk := pg.shared
 	if chunk == nil {
 		return
 	}
 	chunk.refs--
 	if chunk.refs <= 0 {
-		if err := vm.be.unmapRegion(chunk.slot, chunk.ipa, chunk.size); err != nil {
+		if err := vm.host.unmapRegion(chunk.slot, chunk.ipa, chunk.size); err != nil {
 			stopf("virtualization mem_unmap shared %#x+%#x: %v", chunk.ipa, chunk.size, err)
 		}
 		vm.sharedIPA.release(chunk.ipa, chunk.size)
@@ -443,83 +856,39 @@ func (e *vmEngine) releaseSharedPage(pg *vmPage) {
 }
 
 func (e *vmEngine) close() {
-	vmDo(func() {
-		if e.pages == nil {
-			return
+	vmQuiesceSpace(e, vmCurrentVCPU(), false)
+
+	// Detach any context of this engine still sitting on a vCPU.
+	detachCtx(e.defaultCtx)
+	for _, ctx := range e.contexts {
+		detachCtx(ctx)
+	}
+
+	e.memMu.Lock()
+	pages := e.pages
+	tablePages := e.tablePages
+	e.pages, e.tablePages, e.freeTables = nil, nil, nil
+	e.memMu.Unlock()
+	if pages == nil {
+		return
+	}
+
+	vm.memMu.Lock()
+	defer vm.memMu.Unlock()
+	for _, pg := range pages {
+		if pg.shared != nil {
+			e.releaseSharedPageLocked(pg)
+		} else {
+			vmReleasePageLocked(pg.ipa)
 		}
-		if vm.loaded == e {
-			vm.loaded = nil
-		}
-		for _, pg := range e.pages {
-			if pg.shared != nil {
-				e.releaseSharedPage(pg)
-			} else {
-				vmReleasePage(pg.ipa)
-			}
-		}
-		for _, chunk := range e.tablePages {
-			vmReleasePage(chunk)
-		}
-		vm.asids.release(e.asid)
-		e.pages, e.tablePages, e.freeTables = nil, nil, nil
-	})
+	}
+	for _, chunk := range tablePages {
+		vmReleasePageLocked(chunk)
+	}
+	vm.asids.release(e.asid)
 }
 
 // ---- registers ----
-
-func (e *vmEngine) get(slot int) uint64 {
-	if bit := uint64(1) << slot; vm.loaded == e && e.valid&bit == 0 {
-		e.st.slot[slot] = vmGetSlot(slot)
-		e.valid |= bit
-	}
-	return e.st.slot[slot]
-}
-
-func (e *vmEngine) set(slot int, v uint64) {
-	e.st.slot[slot] = v
-	e.valid |= 1 << slot
-	e.dirty |= 1 << slot
-}
-
-// routine runs an EL1 helper routine in vmKernelCode that takes vmKernelData in x0 and ends in brk #vmTrapStub.
-func (e *vmEngine) routine(at uint64) {
-	x0 := e.get(0)
-	vm.be.setReg(vmRegX0, vmKernelData)
-	for {
-		vm.be.setReg(vmRegPC, vmKernelCode+at)
-		vm.be.setReg(vmRegCPSR, vmEL1h)
-		exit, err := vm.be.run(false)
-		if err != nil {
-			stopf("virtualization: helper routine at %#x failed: %v", at, err)
-		}
-		vm.exits++
-		if exit.kind == vmExitInterrupted {
-			continue
-		}
-		if exit.kind != vmExitDebug || exit.syndrome>>26 != 0x3C || exit.syndrome&0xFFFF != vmTrapStub {
-			stopf("virtualization: helper routine at %#x left with kind %d syndrome %#x at %#x", at, exit.kind, exit.syndrome, vm.be.getReg(vmRegPC))
-		}
-		break
-	}
-	vm.be.setReg(vmRegX0, x0)
-}
-
-func (e *vmEngine) vectors() {
-	if vm.loaded == e && !e.fpValid {
-		e.routine(vmStubSave)
-		for i := range e.st.v {
-			copy(e.st.v[i][:], vm.data[16*i:])
-		}
-		e.fpValid = true
-	}
-}
-
-func (e *vmEngine) sync() {
-	for slot := range slotCount {
-		e.get(slot)
-	}
-	e.vectors()
-}
 
 func (st *vmRegState) reg(id int, get func(slot int) uint64) uint64 {
 	switch id {
@@ -570,78 +939,134 @@ func vmSlot(id int) int {
 	panic(stop{message: fmt.Sprintf("virtualization: register %d", id)})
 }
 
+// onCtx runs fn with ctx's registers accessible: inline if ctx is in RAM or on the current vCPU,
+// waiting for a multi-core worker vCPU to sync and detach ctx if it is running on another core,
+// or dispatching to an idle vCPU's work queue in single-core mode.
+func onCtx(ctx *vmContext, fn func()) {
+	for {
+		c := ctx.vcpu.Load()
+		if c == nil || c == vmCurrentVCPU() {
+			fn()
+			return
+		}
+		if c.inWorker.Load() {
+			c.waitOutOfGuest(nil, true)
+			continue
+		}
+		c.do(fn)
+		return
+	}
+}
+
+func (e *vmEngine) bindContext(ctxID uintptr) *vmContext {
+	ctx := e.contexts[ctxID]
+	if ctx == nil {
+		ctx = e.defaultCtx
+	}
+	e.curCtx = ctx
+	return ctx
+}
+
 func (e *vmEngine) reg(id int) (v uint64) {
-	vmDo(func() { v = e.st.reg(id, e.get) })
+	ctx := e.curCtx
+	onCtx(ctx, func() { v = ctx.st.reg(id, ctx.get) })
 	return v
 }
 
 func (e *vmEngine) setReg(id int, v uint64) {
-	vmDo(func() { e.st.setReg(id, v, e.set) })
+	ctx := e.curCtx
+	onCtx(ctx, func() { ctx.st.setReg(id, v, ctx.set) })
 }
 
 func (e *vmEngine) regBytes(id int, v []byte) {
-	vmDo(func() {
-		e.vectors()
-		copy(v, e.st.v[id-regV0][:])
+	ctx := e.curCtx
+	onCtx(ctx, func() {
+		ctx.syncVectors()
+		copy(v, ctx.st.v[id-regV0][:])
 	})
 }
 
 func (e *vmEngine) setRegBytes(id int, v []byte) {
-	vmDo(func() {
-		e.vectors()
-		copy(e.st.v[id-regV0][:], v)
-		e.fpDirty = true
+	ctx := e.curCtx
+	onCtx(ctx, func() {
+		ctx.syncVectors()
+		copy(ctx.st.v[id-regV0][:], v)
+		ctx.fpDirty = true
 	})
 }
 
-func (e *vmEngine) newContext() (ctx uintptr) {
-	vmDo(func() {
-		e.lastContext++
-		e.contexts[e.lastContext] = &vmRegState{}
-		ctx = e.lastContext
-	})
-	return ctx
+func (e *vmEngine) newContext() uintptr {
+	e.lastContext++
+	ctx := newVMContext()
+	e.contexts[e.lastContext] = ctx
+	if e.curCtx == e.defaultCtx && len(e.contexts) == 1 {
+		// Copy any initial state written to defaultCtx (e.g. before first thread) and bind it.
+		onCtx(e.defaultCtx, func() {
+			e.defaultCtx.syncAll()
+			ctx.st = e.defaultCtx.st
+		})
+		e.curCtx = ctx
+	}
+	return e.lastContext
 }
 
 func (e *vmEngine) save(context uintptr) {
-	vmDo(func() {
-		e.sync()
-		*e.contexts[context] = e.st
+	dst := e.contexts[context]
+	src := e.curCtx
+	if dst != src {
+		detachCtx(dst)
+	}
+	onCtx(src, func() {
+		src.syncAll()
+		if dst != src {
+			dst.st = src.st
+			dst.valid, dst.dirty, dst.fpValid, dst.fpDirty = slotsAll, 0, true, false
+		}
 	})
 }
 
 func (e *vmEngine) restore(context uintptr) {
-	vmDo(func() {
-		e.st = *e.contexts[context]
-		e.valid, e.dirty, e.fpValid, e.fpDirty = slotsAll, slotsAll, true, true
-	})
+	ctx := e.contexts[context]
+	e.curCtx = ctx
 }
 
 func (e *vmEngine) freeContext(context uintptr) {
-	vmDo(func() { delete(e.contexts, context) })
+	ctx := e.contexts[context]
+	if ctx != nil {
+		detachCtx(ctx)
+		if e.curCtx == ctx {
+			e.curCtx = e.defaultCtx
+		}
+		delete(e.contexts, context)
+	}
 }
 
 func (e *vmEngine) contextReg(context uintptr, id int) (v uint64) {
-	vmDo(func() {
-		st := e.contexts[context]
-		v = st.reg(id, func(slot int) uint64 { return st.slot[slot] })
-	})
+	ctx := e.contexts[context]
+	onCtx(ctx, func() { v = ctx.st.reg(id, ctx.get) })
 	return v
 }
 
 func (e *vmEngine) setContextReg(context uintptr, id int, v uint64) {
-	vmDo(func() {
-		st := e.contexts[context]
-		st.setReg(id, v, func(slot int, val uint64) { st.slot[slot] = val })
-	})
+	ctx := e.contexts[context]
+	onCtx(ctx, func() { ctx.st.setReg(id, v, ctx.set) })
 }
 
 func (e *vmEngine) contextRegBytes(context uintptr, id int, v []byte) {
-	vmDo(func() { copy(v, e.contexts[context].v[id-regV0][:]) })
+	ctx := e.contexts[context]
+	onCtx(ctx, func() {
+		ctx.syncVectors()
+		copy(v, ctx.st.v[id-regV0][:])
+	})
 }
 
 func (e *vmEngine) setContextRegBytes(context uintptr, id int, v []byte) {
-	vmDo(func() { copy(e.contexts[context].v[id-regV0][:], v) })
+	ctx := e.contexts[context]
+	onCtx(ctx, func() {
+		ctx.syncVectors()
+		copy(ctx.st.v[id-regV0][:], v)
+		ctx.fpDirty = true
+	})
 }
 
 func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
@@ -650,30 +1075,35 @@ func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 
 // ---- memory (4-level 4 KiB Stage-1 page tables) ----
 
-// l3Table returns the L3 page table slice (512 × 8 bytes) covering the 16 KiB guest page vpn.
-func (e *vmEngine) l3Table(vpn uint64, create bool) []byte {
+func storeDesc(table []byte, idx uint64, val uint64) {
+	atomic.StoreUint64((*uint64)(unsafe.Pointer(&table[idx*8])), val)
+}
+
+// l3TableLocked returns the L3 page table slice (512 x 8 bytes) covering the 16 KiB guest page vpn.
+// Caller must hold e.memMu.
+func (e *vmEngine) l3TableLocked(vpn uint64, create bool) []byte {
 	va := vpn * vmPageSize
 	table := e.root
 	for _, idx := range [3]uint64{(va >> 39) & 0x1FF, (va >> 30) & 0x1FF, (va >> 21) & 0x1FF} {
-		at := vmTableAt(table)[idx*8:]
-		next := le.Uint64(at)
+		tbl := vmTableAt(table)
+		next := le.Uint64(tbl[idx*8:])
 		if next&1 == 0 {
 			if !create {
 				return nil
 			}
-			next = e.allocTable() | 3
-			le.PutUint64(at, next)
+			next = e.allocTableLocked() | 3
+			storeDesc(tbl, idx, next)
 		}
 		table = next &^ 0xFFF
 	}
 	return vmTableAt(table)
 }
 
-// point writes the 4 contiguous 4 KiB L3 leaf descriptors for the 16 KiB guest page vpn.
+// pointLocked writes the 4 contiguous 4 KiB L3 leaf descriptors for the 16 KiB guest page vpn.
 // PROT_NONE (prot == 0) is marked invalid so all accesses fault; execute-only (prot == 4) uses
 // AP[2:1]=00 with UXN=0 so EL0 instruction fetch succeeds while EL0 data reads/writes fault.
-func (e *vmEngine) point(vpn uint64, pg *vmPage) {
-	l3 := e.l3Table(vpn, pg != nil)
+func (e *vmEngine) pointLocked(vpn uint64, pg *vmPage) {
+	l3 := e.l3TableLocked(vpn, pg != nil)
 	if l3 == nil {
 		return
 	}
@@ -698,7 +1128,7 @@ func (e *vmEngine) point(vpn uint64, pg *vmPage) {
 		if baseBits != 0 {
 			desc = (pg.ipa + k*vmTableSize) | baseBits
 		}
-		le.PutUint64(l3[(baseIdx+k)*8:], desc)
+		storeDesc(l3, baseIdx+k, desc)
 	}
 }
 
@@ -710,31 +1140,44 @@ func vmPages(addr, size uint64, what string) (first, count uint64) {
 }
 
 func (e *vmEngine) memMap(addr, size uint64, prot uint32) {
-	vmDo(func() {
-		first, count := vmPages(addr, size, "mem_map")
-		for vpn := first; vpn < first+count; vpn++ {
-			if e.pages[vpn] != nil {
-				stopf("virtualization mem_map %#x+%#x: %#x is mapped", addr, size, vpn*vmPageSize)
-			}
-			ipa := vmAllocPage()
-			pg := &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: prot}
-			e.pages[vpn] = pg
-			e.point(vpn, pg)
+	first, count := vmPages(addr, size, "mem_map")
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	for vpn := first; vpn < first+count; vpn++ {
+		if e.pages[vpn] != nil {
+			stopf("virtualization mem_map %#x+%#x: %#x is mapped", addr, size, vpn*vmPageSize)
 		}
-	})
+		ipa := vmAllocPage()
+		pg := &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: prot}
+		e.pages[vpn] = pg
+		e.pointLocked(vpn, pg)
+	}
 }
 
 func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
-	vmDo(func() {
-		first, count := vmPages(addr, size, "mem_map_ptr")
-		if len(backing) == 0 || off%vmPageSize != 0 || off+size > uint64(len(backing)) {
-			stopf("virtualization mem_map_ptr %#x: invalid backing slice off=%#x size=%#x len=%#x", addr, off, size, len(backing))
+	first, count := vmPages(addr, size, "mem_map_ptr")
+	if len(backing) == 0 || off%vmPageSize != 0 || off+size > uint64(len(backing)) {
+		stopf("virtualization mem_map_ptr %#x: invalid backing slice off=%#x size=%#x len=%#x", addr, off, size, len(backing))
+	}
+	base := uintptr(unsafe.Pointer(&backing[0]))
+	if uint64(base)%vm.hostPage != 0 {
+		stopf("virtualization mem_map_ptr %#x: host backing at %#x is not page aligned", addr, base)
+	}
+	chunkSize := max(vmSharedChunkSize, vm.hostPage)
+
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+
+	for i := range count {
+		if e.pages[first+i] != nil {
+			stopf("virtualization mem_map_ptr %#x: %#x is mapped", addr, (first+i)*vmPageSize)
 		}
-		base := uintptr(unsafe.Pointer(&backing[0]))
-		if uint64(base)%vm.hostPage != 0 {
-			stopf("virtualization mem_map_ptr %#x: host backing at %#x is not page aligned", addr, base)
-		}
-		chunkSize := max(vmSharedChunkSize, vm.hostPage)
+	}
+
+	added := make([]*vmPage, count)
+	func() {
+		vm.memMu.Lock()
+		defer vm.memMu.Unlock()
 		for i := range count {
 			pageOff := off + i*vmPageSize
 			chunkOff := (pageOff / chunkSize) * chunkSize
@@ -754,16 +1197,13 @@ func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, pro
 					vm.slots.release(slot)
 					stopf("virtualization mem_map_ptr: %v", err)
 				}
-				if err := vm.be.mapRegion(slot, ipa, unsafe.Pointer(&backing[chunkOff]), chunkLen); err != nil {
+				if err := vm.host.mapRegion(slot, ipa, unsafe.Pointer(&backing[chunkOff]), chunkLen); err != nil {
 					vm.sharedIPA.release(ipa, chunkLen)
 					vm.slots.release(slot)
 					stopf("virtualization mem_map_ptr: %v", err)
 				}
 				chunk = &vmSharedChunk{host: chunkHost, ipa: ipa, size: chunkLen, slot: slot}
 				vm.shared[chunkHost] = chunk
-			}
-			if e.pages[first+i] != nil {
-				stopf("virtualization mem_map_ptr %#x: %#x is mapped", addr, (first+i)*vmPageSize)
 			}
 			chunk.refs++
 			pg := &vmPage{
@@ -773,54 +1213,74 @@ func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, pro
 				shared: chunk,
 			}
 			e.pages[first+i] = pg
-			e.point(first+i, pg)
+			added[i] = pg
 		}
-	})
+	}()
+
+	for i, pg := range added {
+		e.pointLocked(first+uint64(i), pg)
+	}
 }
 
 func (e *vmEngine) memProtect(addr, size uint64, prot uint32) {
-	vmDo(func() {
-		first, count := vmPages(addr, size, "mem_protect")
-		for vpn := first; vpn < first+count; vpn++ {
-			pg := e.pages[vpn]
-			if pg == nil {
-				stopf("virtualization mem_protect %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
-			}
-			pg.prot = prot
-			e.point(vpn, pg)
-			if prot&4 != 0 {
-				vm.be.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
-			}
+	first, count := vmPages(addr, size, "mem_protect")
+	e.memMu.Lock()
+	for vpn := first; vpn < first+count; vpn++ {
+		pg := e.pages[vpn]
+		if pg == nil {
+			e.memMu.Unlock()
+			stopf("virtualization mem_protect %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
 		}
-		e.flush = true
-		e.icache = e.icache || prot&4 != 0
-	})
+		pg.prot = prot
+		e.pointLocked(vpn, pg)
+		if prot&4 != 0 {
+			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+		}
+	}
+	e.tlbGen.Add(1)
+	if prot&4 != 0 {
+		e.icacheGen.Add(1)
+	}
+	e.memMu.Unlock()
+	vmQuiesceSpace(e, vmCurrentVCPU(), false)
 }
 
 func (e *vmEngine) forgetTranslations() {
-	vmDo(func() { e.flush = true })
+	e.tlbGen.Add(1)
+	vmQuiesceSpace(e, vmCurrentVCPU(), false)
 }
 
 func (e *vmEngine) forgetCode() {}
 
 func (e *vmEngine) memUnmap(addr, size uint64) {
-	vmDo(func() {
-		first, count := vmPages(addr, size, "mem_unmap")
-		for vpn := first; vpn < first+count; vpn++ {
-			pg := e.pages[vpn]
-			if pg == nil {
-				stopf("virtualization mem_unmap %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
-			}
-			e.point(vpn, nil)
-			if pg.shared != nil {
-				e.releaseSharedPage(pg)
-			} else {
-				vmReleasePage(pg.ipa)
-			}
-			delete(e.pages, vpn)
+	first, count := vmPages(addr, size, "mem_unmap")
+	removed := make([]*vmPage, 0, count)
+	e.memMu.Lock()
+	for vpn := first; vpn < first+count; vpn++ {
+		pg := e.pages[vpn]
+		if pg == nil {
+			e.memMu.Unlock()
+			stopf("virtualization mem_unmap %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
 		}
-		e.flush = true
-	})
+		e.pointLocked(vpn, nil)
+		delete(e.pages, vpn)
+		removed = append(removed, pg)
+	}
+	e.tlbGen.Add(1)
+	e.memMu.Unlock()
+
+	// Ensure no other vCPU is still executing in this address space with a stale TLB entry before freeing IPAs.
+	vmQuiesceSpace(e, vmCurrentVCPU(), false)
+
+	vm.memMu.Lock()
+	defer vm.memMu.Unlock()
+	for _, pg := range removed {
+		if pg.shared != nil {
+			e.releaseSharedPageLocked(pg)
+		} else {
+			vmReleasePageLocked(pg.ipa)
+		}
+	}
 }
 
 func (e *vmEngine) memRead(addr uint64, n int) ([]byte, error) {
@@ -828,239 +1288,120 @@ func (e *vmEngine) memRead(addr uint64, n int) ([]byte, error) {
 	return out, e.memReadInto(addr, out)
 }
 
-func (e *vmEngine) memReadInto(addr uint64, out []byte) (err error) {
-	vmDo(func() {
-		cur, dst := addr, out
-		for len(dst) > 0 {
-			pg := e.pages[cur/vmPageSize]
-			if pg == nil {
-				err = errors.New("read of unmapped memory")
-				return
-			}
-			n := copy(dst, pg.mem[cur%vmPageSize:])
-			cur, dst = cur+uint64(n), dst[n:]
+func (e *vmEngine) memReadInto(addr uint64, out []byte) error {
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	cur, dst := addr, out
+	for len(dst) > 0 {
+		pg := e.pages[cur/vmPageSize]
+		if pg == nil {
+			return errors.New("read of unmapped memory")
 		}
-	})
-	return err
+		n := copy(dst, pg.mem[cur%vmPageSize:])
+		cur, dst = cur+uint64(n), dst[n:]
+	}
+	return nil
 }
 
 func (e *vmEngine) memWrite(addr uint64, data []byte) {
-	vmDo(func() {
-		at, src := addr, data
-		for len(src) > 0 {
-			pg := e.pages[at/vmPageSize]
-			if pg == nil {
-				stopf("virtualization mem_write %#x+%#x: %#x is not mapped", addr, len(data), at)
-			}
-			off := at % vmPageSize
-			n := copy(pg.mem[off:], src)
-			if pg.prot&4 != 0 {
-				vm.be.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), uintptr(n))
-				e.icache = true
-			}
-			at, src = at+uint64(n), src[n:]
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	at, src := addr, data
+	wroteExec := false
+	for len(src) > 0 {
+		pg := e.pages[at/vmPageSize]
+		if pg == nil {
+			stopf("virtualization mem_write %#x+%#x: %#x is not mapped", addr, len(data), at)
 		}
-	})
+		off := at % vmPageSize
+		n := copy(pg.mem[off:], src)
+		if pg.prot&4 != 0 {
+			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), uintptr(n))
+			wroteExec = true
+		}
+		at, src = at+uint64(n), src[n:]
+	}
+	if wroteExec {
+		e.icacheGen.Add(1)
+	}
 }
 
 // ---- running ----
-
-func (e *vmEngine) load() {
-	if vm.loaded == e {
-		return
-	}
-	if old := vm.loaded; old != nil {
-		old.sync()
-		vm.switches++
-	}
-	vm.loaded = e
-	e.valid, e.dirty, e.fpValid, e.fpDirty = slotsAll, slotsAll, true, true
-	vm.be.setSys(vmSysTTBR0, e.ttbr0)
-	if vm.asids.needsFlush(e.asid, e.id) {
-		e.flush = true
-		vm.asids.markOwner(e.asid, e.id)
-	}
-}
-
-func (e *vmEngine) enter() {
-	if e.fpDirty {
-		for i := range e.st.v {
-			copy(vm.data[16*i:], e.st.v[i][:])
-		}
-		e.routine(vmStubLoad)
-		e.fpDirty, e.fpValid = false, true
-	}
-	for slot := 0; e.dirty != 0; slot++ {
-		if bit := uint64(1) << slot; e.dirty&bit != 0 {
-			vmSetSlot(slot, e.st.slot[slot])
-			e.dirty &^= bit
-		}
-	}
-	if !e.flush && !e.icache {
-		vm.be.setReg(vmRegPC, e.st.pc)
-		vm.be.setReg(vmRegCPSR, e.st.pstate)
-		return
-	}
-	// Transition through EL1 to flush TLB (and optionally icache) before returning to EL0.
-	vm.flushes++
-	vm.be.setSys(vmSysELR, e.st.pc)
-	vm.be.setSys(vmSysSPSR, e.st.pstate)
-	vm.be.setReg(vmRegCPSR, vmEL1h)
-	if e.icache {
-		vm.be.setReg(vmRegPC, vmKernelCode+vmStubFlushI)
-	} else {
-		vm.be.setReg(vmRegPC, vmKernelCode+vmStubFlush)
-	}
-}
 
 type vmError string
 
 func (e vmError) Error() string { return string(e) }
 
-func (e *vmEngine) start(begin, until, timeoutMicros uint64) (err error) {
-	vmDo(func() { err = e.runOnThread(begin, until, timeoutMicros) })
-	return err
+// vmCapturedExit holds hardware state read immediately after be.run(true) on the vCPU's OS thread,
+// before any SIMD save helper routine could overwrite EL1 PC/CPSR.
+type vmCapturedExit struct {
+	exit            vmExit
+	cpsr, pc        uint64
+	user            bool
+	vectorTrap      bool
+	elr, spsr       uint64
+	esr, far        uint64
+	retryFlush      bool
+	needFlush       bool
+	needICache      bool
+	deadlineExpired bool
 }
 
-func (e *vmEngine) startFor(begin, count uint64) (err error) {
-	// Native CPUs use a 1 ms hardware timer quantum instead of slow software instruction counting.
-	vmDo(func() { err = e.runOnThread(begin, 0, vmQuantumMicros) })
-	return err
+func (c *vmVCPU) captureExit(ctx *vmContext, exit vmExit, needFlush, needICache bool, hasDeadline bool) vmCapturedExit {
+	ctx.valid, ctx.fpValid = ctx.valid&slotsHost, false
+	cpsr := c.be.getReg(vmRegCPSR)
+	pc := c.be.getReg(vmRegPC)
+	user := cpsr&0xF == 0
+	cap := vmCapturedExit{
+		exit:            exit,
+		cpsr:            cpsr,
+		pc:              pc,
+		user:            user,
+		needFlush:       needFlush,
+		needICache:      needICache,
+		deadlineExpired: hasDeadline && c.be.deadlineExpired(),
+	}
+	// vectorTrap captures a trap the kernel's vectors took: where it came from and why.
+	vectorTrap := func() {
+		cap.vectorTrap = true
+		cap.elr, cap.spsr = c.be.getSys(vmSysELR), c.be.getSys(vmSysSPSR)
+		cap.esr, cap.far = c.be.getSys(vmSysESR), c.be.getSys(vmSysFAR)
+		ctx.st.pc, ctx.st.pstate = cap.elr, cap.spsr
+	}
+	switch exit.kind {
+	case vmExitInterrupted:
+		if user {
+			ctx.st.pc, ctx.st.pstate = pc, cpsr
+		} else if pc >= vmKernelCode {
+			cap.retryFlush = true
+		} else if pc == vmVectors+0x400 {
+			vectorTrap()
+		}
+	case vmExitDebug:
+		ec := (exit.syndrome >> 26) & 0x3F
+		imm := exit.syndrome & 0xFFFF
+		if ec == 0x3C && !user && pc == vmVectors+0x400 && imm == vmTrapVector {
+			vectorTrap()
+		} else if ec == 0x3C && user {
+			ctx.st.pc, ctx.st.pstate = pc, cpsr
+		}
+	case vmExitWFI:
+		ctx.st.pc, ctx.st.pstate = pc+4, cpsr
+	case vmExitSysReg:
+		if user {
+			ctx.st.pc, ctx.st.pstate = pc, cpsr
+		}
+	}
+	return cap
 }
 
-func (e *vmEngine) runOnThread(begin, until, timeoutMicros uint64) error {
-	e.load()
-	e.st.pc = begin
-	e.stopped.Store(false)
-	if until != 0 && begin == until {
-		return nil
+// dispatchVectorTrap dispatches an EL0 synchronous exception captured at vmVectors+0x400.
+func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error {
+	vm.traps.Add(1)
+	if ctx.st.pstate&0xF != 0 {
+		stopf("virtualization: exception at EL1, syndrome %#x at %#x address %#x", cap.esr, ctx.st.pc, cap.far)
 	}
-
-	// If a stop PC was requested (used by unit tests), temporarily patch a BRK trap at until.
-	if until != 0 {
-		u := until & tbiMask
-		if pg := e.pages[u/vmPageSize]; pg != nil && u%vmPageSize+4 <= vmPageSize {
-			off := u % vmPageSize
-			saved := le.Uint32(pg.mem[off:])
-			le.PutUint32(pg.mem[off:], arm64BRK(vmTrapUntil))
-			vm.be.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), 4)
-			e.icache = true
-			defer func() {
-				le.PutUint32(pg.mem[off:], saved)
-				vm.be.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), 4)
-				e.icache = true
-			}()
-		}
-	}
-
-	prevDeadline := vm.deadlineMicros
-	if timeoutMicros != prevDeadline {
-		vm.be.setDeadline(timeoutMicros)
-		vm.deadlineMicros = timeoutMicros
-		defer func() {
-			vm.be.setDeadline(prevDeadline)
-			vm.deadlineMicros = prevDeadline
-		}()
-	}
-
-	for {
-		if until != 0 && e.st.pc == until {
-			return nil
-		}
-		e.load()
-		e.enter()
-		needFlush, needICache := e.flush, e.icache
-		e.flush, e.icache = false, false
-
-		e.running.Store(true)
-		if e.stopped.Load() {
-			e.running.Store(false)
-			e.flush, e.icache = needFlush, needICache
-			return nil
-		}
-		exit, err := vm.be.run(true)
-		e.running.Store(false)
-		if err != nil {
-			return err
-		}
-		vm.exits++
-
-		e.valid, e.fpValid = e.valid&slotsHost, false
-		cpsr := vm.be.getReg(vmRegCPSR)
-		user := cpsr&0xF == 0
-
-		switch exit.kind {
-		case vmExitInterrupted:
-			if pc := vm.be.getReg(vmRegPC); user {
-				e.st.pc, e.st.pstate = pc, cpsr
-			} else if pc >= vmKernelCode {
-				// Interrupted inside EL1 flush stub before eret: retry flush on next entry.
-				e.flush, e.icache = needFlush, needICache
-			} else if pc == vmVectors+0x400 {
-				// Interrupted right on entry to EL1 synchronous vector before executing BRK.
-				if err := e.trap(); err != nil {
-					return err
-				}
-			}
-			if e.stopped.Load() || (timeoutMicros != 0 && vm.be.deadlineExpired()) {
-				return nil
-			}
-			continue
-
-		case vmExitDebug:
-			ec := (exit.syndrome >> 26) & 0x3F
-			imm := exit.syndrome & 0xFFFF
-			pc := vm.be.getReg(vmRegPC)
-			switch {
-			case ec == 0x3C && !user && pc == vmVectors+0x400 && imm == vmTrapVector:
-				if err := e.trap(); err != nil {
-					return err
-				}
-			case ec == 0x3C && user:
-				e.st.pc, e.st.pstate = pc, cpsr
-				if until != 0 && pc == until && imm == vmTrapUntil {
-					return nil
-				}
-				e.h.interrupt(7)
-			default:
-				return vmError(fmt.Sprintf("virtualization debug exit: syndrome %#x at pc %#x cpsr %#x", exit.syndrome, pc, cpsr))
-			}
-
-		case vmExitWFI:
-			e.st.pc, e.st.pstate = vm.be.getReg(vmRegPC)+4, cpsr
-			runtime.Gosched()
-
-		case vmExitSysReg:
-			if !user {
-				return vmError(fmt.Sprintf("virtualization sysreg exit: syndrome %#x at pc %#x cpsr %#x", exit.syndrome, vm.be.getReg(vmRegPC), cpsr))
-			}
-			vm.traps++
-			e.st.pc, e.st.pstate = vm.be.getReg(vmRegPC), cpsr
-			e.h.interrupt(1)
-
-		default:
-			return vmError(fmt.Sprintf("virtualization exit: kind %d syndrome %#x pc %#x cpsr %#x detail %#x",
-				exit.kind, exit.syndrome, vm.be.getReg(vmRegPC), cpsr, exit.detail))
-		}
-
-		if e.stopped.Load() || (timeoutMicros != 0 && vm.be.deadlineExpired()) {
-			return nil
-		}
-		if until != 0 && e.st.pc == until {
-			return nil
-		}
-	}
-}
-
-// trap handles an EL0 synchronous exception caught at vmVectors+0x400.
-func (e *vmEngine) trap() error {
-	vm.traps++
-	e.st.pc, e.st.pstate = vm.be.getSys(vmSysELR), vm.be.getSys(vmSysSPSR)
-	esr := vm.be.getSys(vmSysESR)
-	if e.st.pstate&0xF != 0 {
-		stopf("virtualization: exception at EL1, syndrome %#x at %#x address %#x", esr, e.st.pc, vm.be.getSys(vmSysFAR))
-	}
-	switch class := esr >> 26; class {
+	switch class := cap.esr >> 26; class {
 	case 0x15: // svc
 		e.h.interrupt(2)
 	case 0x3C: // brk (if routed via EL1)
@@ -1068,21 +1409,44 @@ func (e *vmEngine) trap() error {
 	case 0x00, 0x07, 0x18, 0x19, 0x1D, 0x3F: // UNDEF, FP/ASIMD, trapped MRS/MSR, SVE, PAC, AMX
 		e.h.interrupt(1)
 	case 0x20, 0x24: // instruction / data abort from lower EL
-		far := vm.be.getSys(vmSysFAR)
+		far := cap.far
 		kind := int32(23) // read
 		if class == 0x20 {
 			kind = 24 // fetch
-		} else if esr>>6&1 == 1 {
+		} else if cap.esr>>6&1 == 1 {
 			kind = 22 // write
 		}
+		e.memMu.Lock()
 		pg := e.pages[far&tbiMask/vmPageSize]
-		switch status := esr & 0x3F; {
+		var prot uint32
+		if pg != nil {
+			prot = pg.prot
+		}
+		e.memMu.Unlock()
+		allowed := func(prot uint32) bool {
+			switch kind {
+			case 22: // write
+				return prot&2 != 0
+			case 24: // fetch
+				return prot&4 != 0
+			default: // read (23)
+				return prot&1 != 0
+			}
+		}
+		switch status := cap.esr & 0x3F; {
 		case status>>2 <= 2 && pg == nil: // translation fault on unmapped page
 			if !e.h.unmapped(far, 1) {
 				return vmError("unmapped memory")
 			}
-		case status>>2 <= 2 && pg.prot != 0:
-			stopf("virtualization: translation fault %#x at %#x, which is mapped with prot %#x", esr, far, pg.prot)
+		case status>>2 <= 2 && prot != 0 && allowed(prot):
+			// Another vCPU materialized this page while we waited for the kernel lock; retry in EL0.
+			return nil
+		case status>>2 == 3 && pg != nil && allowed(prot):
+			// Another vCPU relaxed protections while we waited; retry after TLB flush.
+			if c := vmCurrentVCPU(); c != nil {
+				c.needFlush = true
+			}
+			return nil
 		case status>>2 <= 3: // permission fault or PROT_NONE page
 			if !e.h.protected(kind, far, 1) {
 				return vmError("protected memory")
@@ -1096,16 +1460,183 @@ func (e *vmEngine) trap() error {
 	return nil
 }
 
+// dispatchExit handles a captured hardware exit on the current goroutine (under m.mu in multi-core mode).
+// Returns (stopLoop, err).
+func (e *vmEngine) dispatchExit(c *vmVCPU, ctx *vmContext, cap vmCapturedExit, until uint64) (bool, error) {
+	switch cap.exit.kind {
+	case vmExitInterrupted:
+		if cap.retryFlush {
+			c.needFlush = c.needFlush || cap.needFlush
+			c.needICache = c.needICache || cap.needICache
+		} else if cap.vectorTrap {
+			if err := e.dispatchVectorTrap(ctx, cap); err != nil {
+				return true, err
+			}
+		}
+		return false, nil
+
+	case vmExitDebug:
+		ec := (cap.exit.syndrome >> 26) & 0x3F
+		imm := cap.exit.syndrome & 0xFFFF
+		switch {
+		case cap.vectorTrap:
+			if err := e.dispatchVectorTrap(ctx, cap); err != nil {
+				return true, err
+			}
+		case ec == 0x3C && cap.user:
+			if until != 0 && cap.pc == until && imm == vmTrapUntil {
+				return true, nil
+			}
+			e.h.interrupt(7)
+		default:
+			return true, vmError(fmt.Sprintf("virtualization debug exit: syndrome %#x at pc %#x cpsr %#x", cap.exit.syndrome, cap.pc, cap.cpsr))
+		}
+
+	case vmExitWFI:
+		runtime.Gosched()
+
+	case vmExitSysReg:
+		if !cap.user {
+			return true, vmError(fmt.Sprintf("virtualization sysreg exit: syndrome %#x at pc %#x cpsr %#x", cap.exit.syndrome, cap.pc, cap.cpsr))
+		}
+		vm.traps.Add(1)
+		e.h.interrupt(1)
+
+	default:
+		return true, vmError(fmt.Sprintf("virtualization exit: kind %d syndrome %#x pc %#x cpsr %#x detail %#x",
+			cap.exit.kind, cap.exit.syndrome, cap.pc, cap.cpsr, cap.exit.detail))
+	}
+	return false, nil
+}
+
+func (e *vmEngine) start(begin, until, timeoutMicros uint64) (err error) {
+	vmDo(func() {
+		c := vmCurrentVCPU()
+		err = e.runOnVCPU(c, e.curCtx, begin, until, timeoutMicros)
+	})
+	return err
+}
+
+func (e *vmEngine) startFor(begin, count uint64) (err error) {
+	// Native CPUs use a 1 ms hardware timer quantum instead of slow software instruction counting.
+	vmDo(func() {
+		c := vmCurrentVCPU()
+		err = e.runOnVCPU(c, e.curCtx, begin, 0, vmQuantumMicros)
+	})
+	return err
+}
+
+func (e *vmEngine) runOnVCPU(c *vmVCPU, ctx *vmContext, begin, until, timeoutMicros uint64) error {
+	// Save/restore outer loaded context if runOnVCPU is invoked nested (e.g. kext execution from a guest syscall).
+	outerCtx := c.loadedCtx
+	nested := outerCtx != nil && outerCtx != ctx
+	if nested {
+		c.detachLoaded()
+	}
+
+	c.load(e, ctx)
+	ctx.st.pc = begin
+	e.stopped.Store(false)
+	if until != 0 && begin == until {
+		if nested {
+			c.detachLoaded()
+		}
+		return nil
+	}
+
+	// If a stop PC was requested (used by unit tests), temporarily patch a BRK trap at until.
+	if until != 0 {
+		u := until & tbiMask
+		e.memMu.Lock()
+		pg := e.pages[u/vmPageSize]
+		e.memMu.Unlock()
+		if pg != nil && u%vmPageSize+4 <= vmPageSize {
+			off := u % vmPageSize
+			saved := le.Uint32(pg.mem[off:])
+			le.PutUint32(pg.mem[off:], arm64BRK(vmTrapUntil))
+			vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), 4)
+			e.icacheGen.Add(1)
+			defer func() {
+				le.PutUint32(pg.mem[off:], saved)
+				vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[off]), 4)
+				e.icacheGen.Add(1)
+			}()
+		}
+	}
+
+	prevDeadline := c.deadlineMicros
+	if timeoutMicros != prevDeadline {
+		c.be.setDeadline(timeoutMicros)
+		c.deadlineMicros = timeoutMicros
+		defer func() {
+			c.be.setDeadline(prevDeadline)
+			c.deadlineMicros = prevDeadline
+		}()
+	}
+
+	if nested {
+		defer func() {
+			c.detachLoaded()
+		}()
+	}
+
+	e.activeVCPU.Store(c)
+	defer e.activeVCPU.Store(nil)
+
+	for {
+		if until != 0 && ctx.st.pc == until {
+			return nil
+		}
+		c.load(e, ctx)
+		needFlush, needICache := c.enter(ctx, 0)
+
+		e.running.Store(true)
+		if e.stopped.Load() {
+			e.running.Store(false)
+			c.needFlush = c.needFlush || needFlush
+			c.needICache = c.needICache || needICache
+			return nil
+		}
+		exit, err := c.be.run(true)
+		e.running.Store(false)
+		if err != nil {
+			return err
+		}
+		vm.exits.Add(1)
+
+		cap := c.captureExit(ctx, exit, needFlush, needICache, timeoutMicros != 0)
+		done, err := e.dispatchExit(c, ctx, cap, until)
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		if e.stopped.Load() || cap.deadlineExpired {
+			return nil
+		}
+		if until != 0 && ctx.st.pc == until {
+			return nil
+		}
+	}
+}
+
 func (e *vmEngine) stop() {
 	e.stopped.Store(true)
 	if e.running.Load() {
-		vm.be.kick()
+		if c := e.activeVCPU.Load(); c != nil {
+			c.kick()
+		}
 	}
 }
 
 func vmReport() {
-	if vm.be != nil && os.Getenv("IPSWRUN_VM_STATS") != "" {
-		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d MB RAM, %d KB shared IPA\n",
-			vm.exits, vm.traps, vm.switches, vm.flushes, vm.next*vmPageSize>>20, vm.sharedIPA.allocatedBytes()>>10)
+	if vm.host != nil && os.Getenv("IPSWRUN_VM_STATS") != "" {
+		vm.memMu.Lock()
+		ramMB := vm.next * vmPageSize >> 20
+		sharedKB := vm.sharedIPA.allocatedBytes() >> 10
+		vm.memMu.Unlock()
+		fmt.Fprintf(os.Stderr, "vm: %d exits, %d traps, %d switches, %d flushes, %d vcpus, %d MB RAM, %d KB shared IPA\n",
+			vm.exits.Load(), vm.traps.Load(), vm.switches.Load(), vm.flushes.Load(), vm.vcpuCount.Load(), ramMB, sharedKB)
 	}
 }

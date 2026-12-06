@@ -694,13 +694,21 @@ func migHostProcessorInfo(p *Process, body []byte) migReply {
 	if len(body) < 36 {
 		return migReply{none: true}
 	}
+	ncpu := uint32(p.cpuCount())
 	switch int32(le.Uint32(body[32:])) {
 	case 1: // PROCESSOR_BASIC_INFO
-		info := le32(cpuARM64, p.cpuSubtype(), 1, 0, 1)
-		return migMemory(info, le32(1, 5))
+		info := make([]byte, 0, int(ncpu)*20)
+		for i := range ncpu {
+			isMaster := uint32(0)
+			if i == 0 {
+				isMaster = 1
+			}
+			info = append(info, le32(cpuARM64, p.cpuSubtype(), 1, i, isMaster)...)
+		}
+		return migMemory(info, le32(ncpu, ncpu*5))
 	case 2: // PROCESSOR_CPU_LOAD_INFO
-		info := le32(0, 0, 0, 0)
-		return migMemory(info, le32(1, 4))
+		info := make([]byte, int(ncpu)*16)
+		return migMemory(info, le32(ncpu, ncpu*4))
 	case 3: // unprivileged access returns KERN_NO_ACCESS (measured on macOS 27.2.1)
 		return migCode(kernNoAccess)
 	case 0x10000001, 0x10000002, 0x10000003, 0x10000004: // PM regs / temperature / PROCESSOR_CPU_STAT / STAT64: not implemented
@@ -754,8 +762,8 @@ func migProcessorSetInfo(p *Process, body []byte) migReply {
 	switch flavor {
 	case 3: // PROCESSOR_SET_ENABLED_POLICIES: POLICY_TIMESHARE | POLICY_RR | POLICY_FIFO
 		words = []uint32{7}
-	case 5: // PROCESSOR_SET_BASIC_INFO: processor_count=1, default_policy=POLICY_TIMESHARE(1)
-		words = []uint32{1, 1}
+	case 5: // PROCESSOR_SET_BASIC_INFO: processor_count, default_policy=POLICY_TIMESHARE(1)
+		words = []uint32{uint32(p.cpuCount()), 1}
 	case 10, 30: // PROCESSOR_SET_TIMESHARE_DEFAULT, PROCESSOR_SET_FIFO_DEFAULT: BASEPRI_DEFAULT(31)
 		words = []uint32{31}
 	case 11, 21, 31: // PROCESSOR_SET_TIMESHARE_LIMITS, RR_LIMITS, FIFO_LIMITS: MAXPRI_KERNEL(95)
@@ -1073,6 +1081,7 @@ func migThreadSuspend(p *Process, _ []byte) migReply {
 		return migCode(kernResourceShortage)
 	}
 	t.suspendCount++
+	p.syncThread(t)
 	p.note("  thread_suspend thread %d -> count %d", t.id, t.suspendCount)
 	return migCode(0)
 }
@@ -1368,7 +1377,8 @@ func migHostInfo(p *Process, body []byte) migReply {
 	return hostFlavor(p, body, "host_info", func(flavor int32) ([]byte, []uint64) {
 		switch flavor {
 		case 1: // HOST_BASIC_INFO: max_cpus, avail_cpus, memory_size (low 32 bits), cpu_type, cpu_subtype, cpu_threadtype, physical_cpu, physical_cpu_max, logical_cpu, logical_cpu_max, max_mem
-			return append(le32(1, 1, guestMemory&0xffffffff, cpuARM64, p.cpuSubtype(), 0, 1, 1, 1, 1), le64(guestMemory)...), nil
+			ncpu := uint32(p.cpuCount())
+			return append(le32(ncpu, ncpu, guestMemory&0xffffffff, cpuARM64, p.cpuSubtype(), 0, ncpu, ncpu, ncpu, ncpu), le64(guestMemory)...), nil
 		case 5: // HOST_PRIORITY_INFO
 			return le32(0, 31, 31, 31, 0, 31, 0, 127), nil
 		}

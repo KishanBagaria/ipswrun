@@ -2971,7 +2971,17 @@ func kpiThreadCallLater(k *kextHost) {
 	was := tc.pending || !tc.due.IsZero()
 	tc.pending, tc.param1 = false, 0
 	tc.due = k.m.clock.tickTime(k.x(1))
+	if k.m.multiCore() {
+		k.m.mcUpdateWakeLocked(tc.due)
+	}
 	k.setX(0, uint64(truth(was)))
+}
+
+func (k *kextHost) nextTimer() (next time.Time) {
+	for _, tc := range k.threadCalls {
+		next = earlier(next, tc.due)
+	}
+	return next
 }
 
 // runTimers runs the thread calls whose time has come, the earliest first, and says when the
@@ -3057,7 +3067,7 @@ func kpiSysctlByName(k *kextHost) {
 	case "hw.pagesize":
 		val, found = pageSize, true
 	case "hw.ncpu", "hw.logicalcpu", "hw.physicalcpu", "hw.activecpu":
-		val, found = 1, true
+		val, found = k.m.cpuCount(), true
 	}
 	if !found {
 		k.setX(0, eNOENT)

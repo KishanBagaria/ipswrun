@@ -64,7 +64,7 @@ func init() {
 		"bsdthread_register": {6, sysBsdthreadRegister}, "bsdthread_create": {5, sysBsdthreadCreate},
 		"bsdthread_terminate": {4, sysBsdthreadTerminate}, "__semwait_signal": {6, sysSemwaitSignal},
 		"sigsuspend": {1, sysSigsuspend}, "__sigwait": {2, sysSigwait}, "kevent_qos": {8, sysKeventQos}, "kqueue_workloop_ctl": {4, sysKqueueWorkloopCtl}, "kevent": {6, sysKevent}, "kevent64": {7, sysKevent64}, "kevent_id": {8, sysKeventID}, "psynch_mutexwait": {5, sysPsynchMutexwait}, "psynch_mutexdrop": {5, sysPsynchMutexdrop}, "psynch_cvwait": {8, sysPsynchCvwait},
-		"psynch_cvsignal": {8, sysPsynchCvsignal}, "psynch_cvbroad": {7, sysPsynchCvbroad}, "psynch_cvclrprepost": {7, constant(0)},
+		"psynch_cvsignal": {8, sysPsynchCvsignal}, "psynch_cvbroad": {7, sysPsynchCvbroad}, "psynch_cvclrprepost": {7, sysPsynchCvclrprepost},
 		"psynch_rw_rdlock": {5, sysPsynchRWRdlock}, "psynch_rw_wrlock": {5, sysPsynchRWWrlock}, "psynch_rw_unlock": {5, sysPsynchRWUnlock}, "bsdthread_ctl": {4, sysBsdthreadCtl}, "workq_open": {0, constant(0)},
 		"workq_kernreturn": {4, sysWorkqKernreturn}, "kdebug_trace64": {0, constant(0)}, "kdebug_trace": {0, constant(0)},
 		"kdebug_trace_string": {0, constant(0)}, "kdebug_typefilter": {2, sysKdebugTypefilter}, "getentropy": {2, sysGetentropy},
@@ -3257,6 +3257,22 @@ func chipSubfamily(product string) uint64 {
 	return 0
 }
 
+// cpuCount returns the emulated machine's configured CPU count (>= 1).
+func (p *Process) cpuCount() uint64 {
+	if p == nil {
+		return 1
+	}
+	return p.m.cpuCount()
+}
+
+// cpuCount returns the emulated machine's configured CPU count (>= 1).
+func (m *Machine) cpuCount() uint64 {
+	if m != nil && m.cpus > 1 {
+		return uint64(m.cpus)
+	}
+	return 1
+}
+
 // sysctlValue is a uint64 or a string.
 func (p *Process) sysctlValue(name string) (any, bool) {
 	if p.sysctls == nil {
@@ -3267,6 +3283,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			return fallback
 		}
 		n := func(v uint64) any { return v }
+		ncpu := p.cpuCount()
 		lse, crc := uint64(0), uint64(0)
 		if p.hasLSE() {
 			lse = 1
@@ -3275,12 +3292,12 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			crc = 1
 		}
 		p.sysctls = map[string]any{
-			"hw.pagesize": n(16384), "hw.pagesize32": n(16384), "vm.pagesize": n(16384), "hw.ncpu": n(1), "hw.activecpu": n(1),
-			"hw.physicalcpu": n(1), "hw.physicalcpu_max": n(1), "hw.logicalcpu": n(1), "hw.logicalcpu_max": n(1),
+			"hw.pagesize": n(16384), "hw.pagesize32": n(16384), "vm.pagesize": n(16384), "hw.ncpu": n(ncpu), "hw.activecpu": n(ncpu),
+			"hw.physicalcpu": n(ncpu), "hw.physicalcpu_max": n(ncpu), "hw.logicalcpu": n(ncpu), "hw.logicalcpu_max": n(ncpu),
 			"hw.memsize": n(guestMemory), "hw.physmem": n(guestMemory), "hw.byteorder": n(1234), "hw.cputype": n(cpuARM64),
 			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
-			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(1), "hw.perflevel0.physicalcpu": n(1),
-			"hw.perflevel0.logicalcpu_max": n(1), "hw.perflevel0.physicalcpu_max": n(1), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
+			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
+			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
@@ -3343,7 +3360,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 				p.sysctls["hw.l1icachesize"], p.sysctls["hw.l1dcachesize"], p.sysctls["hw.l2cachesize"] = n(128<<10), n(64<<10), n(4<<20)
 				p.sysctls["hw.perflevel0.name"] = "Performance"
 				p.sysctls["hw.perflevel0.l1icachesize"], p.sysctls["hw.perflevel0.l1dcachesize"], p.sysctls["hw.perflevel0.l2cachesize"] = n(192<<10), n(128<<10), n(pL2)
-				p.sysctls["hw.perflevel0.cpusperl2"] = n(1)
+				p.sysctls["hw.perflevel0.cpusperl2"] = n(ncpu)
 			}
 		}
 		if v, ok := p.os["iossupportversion"]; ok && v != "" {

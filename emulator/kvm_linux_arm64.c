@@ -35,14 +35,19 @@
 
 #define CORE_REG(size, field) (KVM_REG_ARM64 | (size) | KVM_REG_ARM_CORE | KVM_REG_ARM_CORE_REG(field))
 
-struct ipswrun_kvm {
+struct ipswrun_kvm_vm {
     int kvm_fd;
     int vm_fd;
-    int vcpu_fd;
-    struct kvm_run *run;
     size_t run_size;
     uint32_t ipa_bits;
     uint32_t max_memslots;
+    uint32_t max_vcpus;
+};
+
+struct ipswrun_kvm_vcpu {
+    ipswrun_kvm_vm *vm;
+    int vcpu_fd;
+    struct kvm_run *run;
     pthread_t worker_thread;
     int kick_signal;
     timer_t deadline_timer;
@@ -146,41 +151,37 @@ static int configure_signal_mask(int vcpu_fd, int kick_signal) {
     return ioctl(vcpu_fd, KVM_SET_SIGNAL_MASK, &ksm.header);
 }
 
-ipswrun_kvm *ipswrun_kvm_create(int kick_signal, char *err_buf, size_t err_buf_size) {
+ipswrun_kvm_vm *ipswrun_kvm_vm_create(char *err_buf, size_t err_buf_size) {
     if (err_buf && err_buf_size > 0) {
         err_buf[0] = '\0';
     }
-    ipswrun_kvm *kvm = calloc(1, sizeof(*kvm));
-    if (!kvm) {
-        set_error(err_buf, err_buf_size, ENOMEM, "allocate KVM state");
+    ipswrun_kvm_vm *vm = calloc(1, sizeof(*vm));
+    if (!vm) {
+        set_error(err_buf, err_buf_size, ENOMEM, "allocate KVM VM state");
         return NULL;
     }
-    kvm->kvm_fd = -1;
-    kvm->vm_fd = -1;
-    kvm->vcpu_fd = -1;
-    kvm->run = MAP_FAILED;
-    kvm->worker_thread = pthread_self();
-    kvm->kick_signal = kick_signal;
+    vm->kvm_fd = -1;
+    vm->vm_fd = -1;
 
-    kvm->kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
-    if (kvm->kvm_fd < 0) {
+    vm->kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (vm->kvm_fd < 0) {
         set_error(err_buf, err_buf_size, errno, "open /dev/kvm");
         goto fail;
     }
 
-    int api_version = ioctl(kvm->kvm_fd, KVM_GET_API_VERSION, 0);
+    int api_version = ioctl(vm->kvm_fd, KVM_GET_API_VERSION, 0);
     if (api_version != KVM_API_VERSION) {
         set_error(err_buf, err_buf_size, api_version < 0 ? errno : ENOTSUP, "KVM_GET_API_VERSION mismatch");
         goto fail;
     }
 
-    int debug_cap = ioctl(kvm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_SET_GUEST_DEBUG);
+    int debug_cap = ioctl(vm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_SET_GUEST_DEBUG);
     if (debug_cap <= 0) {
         set_error(err_buf, err_buf_size, debug_cap < 0 ? errno : ENOTSUP, "KVM_CAP_SET_GUEST_DEBUG unsupported");
         goto fail;
     }
 
-    int ipa_cap = ioctl(kvm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_VM_IPA_SIZE);
+    int ipa_cap = ioctl(vm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_VM_IPA_SIZE);
     unsigned long vm_type = 0;
     uint32_t ipa_bits = 40;
     if (ipa_cap > 0) {
@@ -191,47 +192,81 @@ ipswrun_kvm *ipswrun_kvm_create(int kick_signal, char *err_buf, size_t err_buf_s
         }
         vm_type = KVM_VM_TYPE_ARM_IPA_SIZE(ipa_bits);
     }
-    kvm->ipa_bits = ipa_bits;
+    vm->ipa_bits = ipa_bits;
 
-    kvm->vm_fd = ioctl(kvm->kvm_fd, KVM_CREATE_VM, vm_type);
-    if (kvm->vm_fd < 0) {
+    vm->vm_fd = ioctl(vm->kvm_fd, KVM_CREATE_VM, vm_type);
+    if (vm->vm_fd < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_CREATE_VM");
         goto fail;
     }
 
-    int memslots = ioctl(kvm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_NR_MEMSLOTS);
+    int memslots = ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_NR_MEMSLOTS);
     if (memslots <= 0) {
-        memslots = ioctl(kvm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_NR_MEMSLOTS);
+        memslots = ioctl(vm->kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_NR_MEMSLOTS);
     }
-    kvm->max_memslots = memslots > 0 ? (uint32_t)memslots : 509u;
+    vm->max_memslots = memslots > 0 ? (uint32_t)memslots : 509u;
 
-    int run_size = ioctl(kvm->kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
+    int max_vcpus = ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_MAX_VCPUS);
+    if (max_vcpus <= 0) {
+        max_vcpus = ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_NR_VCPUS);
+    }
+    vm->max_vcpus = max_vcpus > 0 ? (uint32_t)max_vcpus : 64u;
+
+    int run_size = ioctl(vm->kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
     if (run_size <= 0) {
         set_error(err_buf, err_buf_size, run_size < 0 ? errno : EINVAL, "KVM_GET_VCPU_MMAP_SIZE");
         goto fail;
     }
-    kvm->run_size = (size_t)run_size;
+    vm->run_size = (size_t)run_size;
+    return vm;
 
-    kvm->vcpu_fd = ioctl(kvm->vm_fd, KVM_CREATE_VCPU, 0);
-    if (kvm->vcpu_fd < 0) {
+fail:
+    ipswrun_kvm_vm_destroy(vm);
+    return NULL;
+}
+
+void ipswrun_kvm_vm_destroy(ipswrun_kvm_vm *vm) {
+    if (!vm) return;
+    if (vm->vm_fd >= 0) close(vm->vm_fd);
+    if (vm->kvm_fd >= 0) close(vm->kvm_fd);
+    free(vm);
+}
+
+ipswrun_kvm_vcpu *ipswrun_kvm_vcpu_create(ipswrun_kvm_vm *vm, uint32_t index, int kick_signal, char *err_buf, size_t err_buf_size) {
+    if (err_buf && err_buf_size > 0) {
+        err_buf[0] = '\0';
+    }
+    ipswrun_kvm_vcpu *vcpu = calloc(1, sizeof(*vcpu));
+    if (!vcpu) {
+        set_error(err_buf, err_buf_size, ENOMEM, "allocate KVM vCPU state");
+        return NULL;
+    }
+    vcpu->vm = vm;
+    vcpu->vcpu_fd = -1;
+    vcpu->run = MAP_FAILED;
+    vcpu->worker_thread = pthread_self();
+    vcpu->kick_signal = kick_signal;
+
+    vcpu->vcpu_fd = ioctl(vm->vm_fd, KVM_CREATE_VCPU, (unsigned long)index);
+    if (vcpu->vcpu_fd < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_CREATE_VCPU");
         goto fail;
     }
 
     struct kvm_vcpu_init init;
     memset(&init, 0, sizeof(init));
-    if (ioctl(kvm->vm_fd, KVM_ARM_PREFERRED_TARGET, &init) < 0) {
+    if (ioctl(vm->vm_fd, KVM_ARM_PREFERRED_TARGET, &init) < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_ARM_PREFERRED_TARGET");
         goto fail;
     }
 #if defined(KVM_CAP_ARM_PTRAUTH_ADDRESS) && defined(KVM_CAP_ARM_PTRAUTH_GENERIC) && \
     defined(KVM_ARM_VCPU_PTRAUTH_ADDRESS) && defined(KVM_ARM_VCPU_PTRAUTH_GENERIC)
-    if (ioctl(kvm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_PTRAUTH_ADDRESS) > 0 &&
-        ioctl(kvm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_PTRAUTH_GENERIC) > 0) {
+    if (ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_PTRAUTH_ADDRESS) > 0 &&
+        ioctl(vm->vm_fd, KVM_CHECK_EXTENSION, KVM_CAP_ARM_PTRAUTH_GENERIC) > 0) {
         init.features[0] |= (1u << KVM_ARM_VCPU_PTRAUTH_ADDRESS) | (1u << KVM_ARM_VCPU_PTRAUTH_GENERIC);
     }
 #endif
-    if (ioctl(kvm->vcpu_fd, KVM_ARM_VCPU_INIT, &init) < 0) {
+    if (ioctl(vcpu->vcpu_fd, KVM_ARM_VCPU_INIT, &init) < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_ARM_VCPU_INIT");
         goto fail;
     }
@@ -239,12 +274,12 @@ ipswrun_kvm *ipswrun_kvm_create(int kick_signal, char *err_buf, size_t err_buf_s
     struct kvm_guest_debug dbg;
     memset(&dbg, 0, sizeof(dbg));
     dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP;
-    if (ioctl(kvm->vcpu_fd, KVM_SET_GUEST_DEBUG, &dbg) < 0) {
+    if (ioctl(vcpu->vcpu_fd, KVM_SET_GUEST_DEBUG, &dbg) < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_SET_GUEST_DEBUG");
         goto fail;
     }
 
-    if (configure_signal_mask(kvm->vcpu_fd, kick_signal) < 0) {
+    if (configure_signal_mask(vcpu->vcpu_fd, kick_signal) < 0) {
         set_error(err_buf, err_buf_size, errno, "KVM_SET_SIGNAL_MASK");
         goto fail;
     }
@@ -254,46 +289,45 @@ ipswrun_kvm *ipswrun_kvm_create(int kick_signal, char *err_buf, size_t err_buf_s
     sev.sigev_notify = SIGEV_THREAD_ID;
     sev.sigev_signo = kick_signal;
     sev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
-    if (timer_create(CLOCK_MONOTONIC, &sev, &kvm->deadline_timer) != 0) {
+    if (timer_create(CLOCK_MONOTONIC, &sev, &vcpu->deadline_timer) != 0) {
         set_error(err_buf, err_buf_size, errno, "timer_create");
         goto fail;
     }
-    kvm->has_deadline_timer = true;
+    vcpu->has_deadline_timer = true;
 
-    kvm->run = mmap(NULL, kvm->run_size, PROT_READ | PROT_WRITE, MAP_SHARED, kvm->vcpu_fd, 0);
-    if (kvm->run == MAP_FAILED) {
+    vcpu->run = mmap(NULL, vm->run_size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu->vcpu_fd, 0);
+    if (vcpu->run == MAP_FAILED) {
         set_error(err_buf, err_buf_size, errno, "mmap kvm_run");
         goto fail;
     }
 
-    return kvm;
+    return vcpu;
 
 fail:
-    ipswrun_kvm_destroy(kvm);
+    ipswrun_kvm_vcpu_destroy(vcpu);
     return NULL;
 }
 
-void ipswrun_kvm_destroy(ipswrun_kvm *kvm) {
-    if (!kvm) return;
-    if (kvm->has_deadline_timer) timer_delete(kvm->deadline_timer);
-    if (kvm->run != MAP_FAILED && kvm->run_size > 0) munmap(kvm->run, kvm->run_size);
-    if (kvm->vcpu_fd >= 0) close(kvm->vcpu_fd);
-    if (kvm->vm_fd >= 0) close(kvm->vm_fd);
-    if (kvm->kvm_fd >= 0) close(kvm->kvm_fd);
-    free(kvm);
+void ipswrun_kvm_vcpu_destroy(ipswrun_kvm_vcpu *vcpu) {
+    if (!vcpu) return;
+    if (vcpu->has_deadline_timer) timer_delete(vcpu->deadline_timer);
+    if (vcpu->run != MAP_FAILED && vcpu->vm && vcpu->vm->run_size > 0) munmap(vcpu->run, vcpu->vm->run_size);
+    if (vcpu->vcpu_fd >= 0) close(vcpu->vcpu_fd);
+    free(vcpu);
 }
 
-uint32_t ipswrun_kvm_ipa_bits(const ipswrun_kvm *kvm) { return kvm ? kvm->ipa_bits : 0; }
-uint32_t ipswrun_kvm_max_memslots(const ipswrun_kvm *kvm) { return kvm ? kvm->max_memslots : 0; }
+uint32_t ipswrun_kvm_ipa_bits(const ipswrun_kvm_vm *vm) { return vm ? vm->ipa_bits : 0; }
+uint32_t ipswrun_kvm_max_memslots(const ipswrun_kvm_vm *vm) { return vm ? vm->max_memslots : 0; }
+uint32_t ipswrun_kvm_max_vcpus(const ipswrun_kvm_vm *vm) { return vm ? vm->max_vcpus : 0; }
 
-int ipswrun_kvm_map_region(ipswrun_kvm *kvm, uint32_t slot, uint64_t ipa, void *host, uint64_t size) {
+int ipswrun_kvm_map_region(ipswrun_kvm_vm *vm, uint32_t slot, uint64_t ipa, void *host, uint64_t size) {
     struct kvm_userspace_memory_region region;
     memset(&region, 0, sizeof(region));
     region.slot = slot;
     region.guest_phys_addr = ipa;
     region.memory_size = size;
     region.userspace_addr = (uint64_t)(uintptr_t)host;
-    return ioctl(kvm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region);
+    return ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region);
 }
 
 static uint64_t core_reg_id(uint32_t id) {
@@ -331,50 +365,50 @@ static uint64_t sys_reg_id(ipswrun_kvm_sysreg reg) {
     }
 }
 
-static int one_reg(ipswrun_kvm *kvm, unsigned long req, uint64_t id, void *val) {
+static int one_reg(ipswrun_kvm_vcpu *vcpu, unsigned long req, uint64_t id, void *val) {
     struct kvm_one_reg r = { .id = id, .addr = (uint64_t)(uintptr_t)val };
-    return ioctl(kvm->vcpu_fd, req, &r);
+    return ioctl(vcpu->vcpu_fd, req, &r);
 }
 
-static int get_by_id(ipswrun_kvm *kvm, uint64_t id, uint64_t *value) {
+static int get_by_id(ipswrun_kvm_vcpu *vcpu, uint64_t id, uint64_t *value) {
     if ((id & KVM_REG_SIZE_MASK) != KVM_REG_SIZE_U32) {
-        return one_reg(kvm, KVM_GET_ONE_REG, id, value);
+        return one_reg(vcpu, KVM_GET_ONE_REG, id, value);
     }
     uint32_t narrow = 0;
-    int rc = one_reg(kvm, KVM_GET_ONE_REG, id, &narrow);
+    int rc = one_reg(vcpu, KVM_GET_ONE_REG, id, &narrow);
     *value = narrow;
     return rc;
 }
 
-static int set_by_id(ipswrun_kvm *kvm, uint64_t id, uint64_t value) {
+static int set_by_id(ipswrun_kvm_vcpu *vcpu, uint64_t id, uint64_t value) {
     if ((id & KVM_REG_SIZE_MASK) != KVM_REG_SIZE_U32) {
-        return one_reg(kvm, KVM_SET_ONE_REG, id, &value);
+        return one_reg(vcpu, KVM_SET_ONE_REG, id, &value);
     }
     uint32_t narrow = (uint32_t)value;
-    return one_reg(kvm, KVM_SET_ONE_REG, id, &narrow);
+    return one_reg(vcpu, KVM_SET_ONE_REG, id, &narrow);
 }
 
-int ipswrun_kvm_get_core_reg(ipswrun_kvm *kvm, uint32_t id, uint64_t *value) {
-    return get_by_id(kvm, core_reg_id(id), value);
+int ipswrun_kvm_get_core_reg(ipswrun_kvm_vcpu *vcpu, uint32_t id, uint64_t *value) {
+    return get_by_id(vcpu, core_reg_id(id), value);
 }
 
-int ipswrun_kvm_set_core_reg(ipswrun_kvm *kvm, uint32_t id, uint64_t value) {
-    return set_by_id(kvm, core_reg_id(id), value);
+int ipswrun_kvm_set_core_reg(ipswrun_kvm_vcpu *vcpu, uint32_t id, uint64_t value) {
+    return set_by_id(vcpu, core_reg_id(id), value);
 }
 
-int ipswrun_kvm_get_sys_reg(ipswrun_kvm *kvm, ipswrun_kvm_sysreg reg, uint64_t *value) {
-    return get_by_id(kvm, sys_reg_id(reg), value);
+int ipswrun_kvm_get_sys_reg(ipswrun_kvm_vcpu *vcpu, ipswrun_kvm_sysreg reg, uint64_t *value) {
+    return get_by_id(vcpu, sys_reg_id(reg), value);
 }
 
-int ipswrun_kvm_set_sys_reg(ipswrun_kvm *kvm, ipswrun_kvm_sysreg reg, uint64_t value) {
-    return set_by_id(kvm, sys_reg_id(reg), value);
+int ipswrun_kvm_set_sys_reg(ipswrun_kvm_vcpu *vcpu, ipswrun_kvm_sysreg reg, uint64_t value) {
+    return set_by_id(vcpu, sys_reg_id(reg), value);
 }
 
-int ipswrun_kvm_run(ipswrun_kvm *kvm, ipswrun_kvm_exit *exit_out) {
+int ipswrun_kvm_run(ipswrun_kvm_vcpu *vcpu, ipswrun_kvm_exit *exit_out) {
     memset(exit_out, 0, sizeof(*exit_out));
-    kvm->run->immediate_exit = 0;
+    vcpu->run->immediate_exit = 0;
 
-    int rc = ioctl(kvm->vcpu_fd, KVM_RUN, 0);
+    int rc = ioctl(vcpu->vcpu_fd, KVM_RUN, 0);
     if (rc < 0) {
         if (errno == EINTR || errno == EAGAIN) {
             exit_out->kind = IPSWRUN_KVM_EXIT_INTR;
@@ -384,7 +418,7 @@ int ipswrun_kvm_run(ipswrun_kvm *kvm, ipswrun_kvm_exit *exit_out) {
         return -1;
     }
 
-    uint32_t reason = kvm->run->exit_reason;
+    uint32_t reason = vcpu->run->exit_reason;
     exit_out->raw_reason = reason;
     switch (reason) {
     case KVM_EXIT_INTR:
@@ -392,19 +426,19 @@ int ipswrun_kvm_run(ipswrun_kvm *kvm, ipswrun_kvm_exit *exit_out) {
         break;
     case KVM_EXIT_DEBUG: {
         exit_out->kind = IPSWRUN_KVM_EXIT_DEBUG;
-        uint64_t syn = (uint64_t)kvm->run->debug.arch.hsr;
+        uint64_t syn = (uint64_t)vcpu->run->debug.arch.hsr;
 #ifdef KVM_DEBUG_ARCH_HSR_HIGH_VALID
-        if (kvm->run->flags & KVM_DEBUG_ARCH_HSR_HIGH_VALID) {
-            syn |= ((uint64_t)kvm->run->debug.arch.hsr_high) << 32;
+        if (vcpu->run->flags & KVM_DEBUG_ARCH_HSR_HIGH_VALID) {
+            syn |= ((uint64_t)vcpu->run->debug.arch.hsr_high) << 32;
         }
 #endif
         exit_out->syndrome = syn;
-        exit_out->detail = kvm->run->debug.arch.far;
+        exit_out->detail = vcpu->run->debug.arch.far;
         break;
     }
     case KVM_EXIT_MMIO:
         exit_out->kind = IPSWRUN_KVM_EXIT_MMIO;
-        exit_out->detail = kvm->run->mmio.phys_addr;
+        exit_out->detail = vcpu->run->mmio.phys_addr;
         break;
     default:
         exit_out->kind = IPSWRUN_KVM_EXIT_OTHER;
@@ -413,8 +447,8 @@ int ipswrun_kvm_run(ipswrun_kvm *kvm, ipswrun_kvm_exit *exit_out) {
     return 0;
 }
 
-void ipswrun_kvm_kick(ipswrun_kvm *kvm) {
-    pthread_kill(kvm->worker_thread, kvm->kick_signal);
+void ipswrun_kvm_kick(ipswrun_kvm_vcpu *vcpu) {
+    pthread_kill(vcpu->worker_thread, vcpu->kick_signal);
 }
 
 void ipswrun_kvm_drain_kick(int kick_signal) {
@@ -432,12 +466,12 @@ uint64_t ipswrun_kvm_monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-int ipswrun_kvm_set_deadline(ipswrun_kvm *kvm, uint64_t deadline_ns) {
+int ipswrun_kvm_set_deadline(ipswrun_kvm_vcpu *vcpu, uint64_t deadline_ns) {
     struct itimerspec spec;
     memset(&spec, 0, sizeof(spec));
     spec.it_value.tv_sec = (time_t)(deadline_ns / 1000000000ULL);
     spec.it_value.tv_nsec = (long)(deadline_ns % 1000000000ULL);
-    return timer_settime(kvm->deadline_timer, TIMER_ABSTIME, &spec, NULL);
+    return timer_settime(vcpu->deadline_timer, TIMER_ABSTIME, &spec, NULL);
 }
 
 void ipswrun_kvm_icache_invalidate(void *addr, size_t size) {

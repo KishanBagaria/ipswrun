@@ -376,6 +376,7 @@ func (p *Process) sendExceptionMsg(t *thread, exc *pendingException, act excActi
 // getThreadState serializes thread t's architectural state for flavor (ARM_THREAD_STATE64,
 // ARM_EXCEPTION_STATE64, ARM_EXCEPTION_STATE64_V2, ARM_NEON_STATE64, or THREAD_STATE_NONE).
 func (p *Process) getThreadState(t *thread, flavor uint32) ([]byte, bool) {
+	p.syncThread(t)
 	live := t == p.current && t.exc == nil
 	reg := func(id int) uint64 {
 		if live {
@@ -429,6 +430,7 @@ func (p *Process) getThreadState(t *thread, flavor uint32) ([]byte, bool) {
 
 // setThreadState applies serialized state bytes for flavor to thread t.
 func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
+	p.syncThread(t)
 	setReg := func(id int, v uint64) {
 		if t.ctx != 0 {
 			p.uc.setContextReg(t.ctx, id, v)
@@ -757,7 +759,7 @@ func sysBsdthreadCtl(p *Process, a []uint64) int64 {
 			p.unimplemented("bsdthread_ctl asked how many clusters of processors a class may use", a)
 			return -eNOSYS
 		}
-		return 1
+		return int64(p.cpuCount())
 	case setQoS, overrideStart, overrideEnd, setSelf, overrideReset, overrideDispatch, overrideAdd, overrideResetAsync, allowKill, applyAttr, allowSigmask:
 		return 0
 	case getQoS:
@@ -897,6 +899,7 @@ func (p *Process) nudge(s pendingSignal) {
 		}
 	}
 	if containsThread(takers, func(t *thread) bool { return t.canRun() }) {
+		p.kickForSignal(s)
 		return // taken when that thread next comes back from the kernel
 	}
 	for _, t := range takers {
@@ -1144,6 +1147,7 @@ func (p *Process) endBySignal(sig int) {
 		return
 	}
 	p.endSignal = sig
+	p.kickOtherVCPUs()
 	if p == p.m.running && p.m.stepping {
 		p.exited = true // as exit does: the machine sees to the rest when the call returns
 		return

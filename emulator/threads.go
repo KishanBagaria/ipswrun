@@ -8,11 +8,10 @@ import (
 	"time"
 )
 
-// The threads of a process share its engine, and the threads of every process take turns: one
-// runs at a time (see Machine.schedule). A thread runs until it makes a call that
-// waits for something (a lock, a condition, a semaphore, a deadline), offers its turn, or ends;
-// nothing takes the engine away from it in between. Code that only makes progress when another
-// thread runs while it spins without a system call therefore never does.
+// The threads of a process share its address space. On a single virtual CPU they take turns via
+// cooperative blocking and quantum preemption (see Machine.schedule); with multiple virtual CPUs
+// (--cpus > 1 on Hypervisor.framework or KVM) runnable threads across processes execute in
+// parallel on separate hardware vCPUs (see Machine.runMultiCore).
 
 type threadState uint8
 
@@ -63,6 +62,10 @@ type thread struct {
 	id int
 	// What it has had of the CPU, as the user and in the kernel: its part of the process's usage.
 	user, system time.Duration
+	since        time.Time         // multi-core: when this thread entered user/kernel execution; zero when not running
+	inKernel     bool              // multi-core: whether this thread is currently in kernel (syscall/trap/fault)
+	dit          uint64            // PSTATE.DIT (ARMv8.4 data-independent timing), per-thread architectural state
+	runningOn    *vmVCPU           // multi-core: non-nil while this thread is currently assigned to a vCPU
 	port         uint32            // what mach_thread_self names it
 	name         string            // what it named itself (see procctl.go)
 	taken        *takenPlace       // the user and group whose takenPlace it has taken, if any (see threadidentity.go)
@@ -85,6 +88,7 @@ type thread struct {
 
 	kind      waitKind
 	key       uint64    // the address or port waited on
+	condSeq   uint32    // waiter's L sequence number in psynch_cvwait
 	ulockAddr uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
 	order     uint64    // waiters on one key are woken in the order they came
 	deadline  time.Time // zero: none
@@ -262,9 +266,50 @@ func (p *Process) deliver() {
 // is parked or has ended, or it offered its turn.
 func (p *Process) reschedule() bool { return !p.current.canRun() || p.yield }
 
+// account attributes elapsed CPU time since t.since to user or system time on both t and p.usage.
+func (p *Process) account(t *thread, kernel bool) {
+	if t == nil || t.since.IsZero() {
+		return
+	}
+	now := p.m.clock.now()
+	if d := now.Sub(t.since); d > 0 {
+		if t.inKernel {
+			t.system += d
+			p.usage.system += d
+		} else {
+			t.user += d
+			p.usage.user += d
+		}
+	}
+	t.since, t.inKernel = now, kernel
+}
+
+// inFlight adds to u what the threads running on a vCPU have used since they were last counted.
+func (p *Process) inFlight(u *usage) {
+	now := p.m.clock.now()
+	for _, t := range p.threads {
+		if d := now.Sub(t.since); !t.since.IsZero() && d > 0 {
+			if t.inKernel {
+				u.system += d
+			} else {
+				u.user += d
+			}
+		}
+	}
+}
+
 // charge counts what the process has used since it was last counted as the running thread's:
-// one thread has the CPU at a time, so what the process used in between is that thread's.
+// one thread has the CPU at a time in single-core mode, or each running thread independently in
+// multi-core mode.
 func (p *Process) charge() {
+	if p.m.multiCore() {
+		for _, t := range p.threads {
+			if !t.since.IsZero() {
+				p.account(t, t.inKernel)
+			}
+		}
+		return
+	}
 	u := p.usage
 	u.enter(p.m.clock, true)
 	p.current.user, p.current.system = p.current.user+u.user-p.charged[0], p.current.system+u.system-p.charged[1]
@@ -668,34 +713,132 @@ func sysPsynchMutexdrop(p *Process, a []uint64) int64 {
 	return 0
 }
 
+const (
+	condPrepostClear   = 0x01 // last prepost consumed; preposts now empty (measured on macOS 27.2)
+	condPrepostPending = 0x02 // preposts remain pending in the kernel (measured on macOS 27.2)
+)
+
+type condPrepost struct {
+	hi   uint32 // highest waiter L sequence covered by this prepost
+	rem  int    // remaining in-flight waiters not yet entered psynch_cvwait
+	port uint32 // 0 = any waiter, else targeted thread port
+}
+
+type condvar struct {
+	preposts []condPrepost
+}
+
+func (c *condvar) hasPrepost() bool {
+	return c != nil && len(c.preposts) > 0
+}
+
+func (p *Process) condvar(addr uint64) *condvar {
+	c := p.conds[addr]
+	if c == nil {
+		c = &condvar{}
+		p.conds[addr] = c
+	}
+	return c
+}
+
 // sysPsynchCvwait waits on a condition variable; the mutex, if given, still has to be released.
+// If a concurrent broadcast or signal already preposted a wakeup covering this waiter's sequence
+// number before it entered the kernel, it consumes one prepost and returns immediately with
+// condIncrement | (0x02 if preposts remain, else 0x01), matching XNU libpthread/kern/kern_synch.c
+// and measured on macOS 27.2.
 func sysPsynchCvwait(p *Process, a []uint64) int64 {
-	cond, mutex := a[0], a[3]
+	cond, lseq, mutex := a[0], uint32(a[1])&rwCount, a[3]
 	if mutex != 0 {
 		p.mutexDrop(mutex)
 	}
+	if cv := p.conds[cond]; cv != nil {
+		for i := range cv.preposts {
+			pp := &cv.preposts[i]
+			if pp.rem > 0 && int32(lseq-pp.hi) <= 0 && (pp.port == 0 || pp.port == p.current.port) {
+				pp.rem--
+				if pp.rem == 0 {
+					cv.preposts = slices.Delete(cv.preposts, i, i+1)
+				}
+				if len(cv.preposts) == 0 {
+					delete(p.conds, cond)
+					return condIncrement | condPrepostClear
+				}
+				return condIncrement | condPrepostPending
+			}
+		}
+	}
+	p.current.condSeq = lseq
 	p.wait(waitCond, cond, p.after(relative(a[6], a[7])), timedOut)
 	return 0
 }
 
-// Signals answer with how many waiters they woke, which libpthread adds to the count of waits
-// the condition variable has finished with.
+// Signals answer with how many waiters they woke, plus bit 0x02 when preposts remain for
+// in-flight waiters that have incremented L in userland but not yet entered psynch_cvwait.
 func sysPsynchCvsignal(p *Process, a []uint64) int64 {
-	for _, t := range p.waiters(waitCond, a[0]) {
-		if port := uint32(a[3]); port == 0 || port == t.port {
+	cond, lseq, useq, port := a[0], uint32(a[1])&rwCount, uint32(a[2])&rwCount, uint32(a[3])
+	cv := p.conds[cond]
+	for _, t := range p.waiters(waitCond, cond) {
+		if (port == 0 || port == t.port) && int32(t.condSeq-lseq) <= 0 {
 			t.wake()
+			if cv.hasPrepost() {
+				return condIncrement | condPrepostPending
+			}
 			return condIncrement
 		}
+	}
+	if int32(lseq-useq) > 0 {
+		cv = p.condvar(cond)
+		cv.preposts = append(cv.preposts, condPrepost{hi: lseq, rem: 1, port: port})
+		return condPrepostPending
+	}
+	if cv.hasPrepost() {
+		return condPrepostPending
 	}
 	return 0
 }
 
 func sysPsynchCvbroad(p *Process, a []uint64) int64 {
-	woken := p.waiters(waitCond, a[0])
-	for _, t := range woken {
-		t.wake()
+	cond, lseq, diff := a[0], uint32(a[1])&rwCount, uint32(a[2])&rwCount
+	woken := 0
+	for _, t := range p.waiters(waitCond, cond) {
+		if int32(t.condSeq-lseq) <= 0 {
+			t.wake()
+			woken++
+		}
 	}
-	return int64(len(woken)) * condIncrement
+	if rem := int(diff/condIncrement) - woken; rem > 0 {
+		cv := p.condvar(cond)
+		cv.preposts = append(cv.preposts, condPrepost{hi: lseq, rem: rem})
+	}
+	ret := int64(woken) * condIncrement
+	if p.conds[cond].hasPrepost() {
+		ret |= condPrepostPending
+	}
+	return ret
+}
+
+func sysPsynchCvclrprepost(p *Process, a []uint64) int64 {
+	cond, preposeq := a[0], uint32(a[5])&rwCount
+	cv := p.conds[cond]
+	if cv == nil {
+		return 0
+	}
+	if preposeq == 0 {
+		delete(p.conds, cond)
+		return 0
+	}
+	kept := cv.preposts[:0]
+	for _, pp := range cv.preposts {
+		if int32(pp.hi-preposeq) > 0 {
+			kept = append(kept, pp)
+		}
+	}
+	if len(kept) == 0 {
+		delete(p.conds, cond)
+	} else {
+		cv.preposts = kept
+	}
+	return 0
 }
 
 // ---- psynch: read-write locks ----
@@ -946,25 +1089,7 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 	if p.wqThread == 0 {
 		return nil // libpthread has not said where they start
 	}
-	flags := uint64(wqNewSPI | wqPrioQOS | wqTSDBaseSet)
-	// A pthread_priority_t has one bit set for its class: bit 8 is the lowest (maintenance, 1).
-	for class := uint64(1); class <= 6; class++ {
-		if priority>>(7+class)&1 != 0 {
-			flags |= class
-		}
-	}
-	if flags&0xF == 0 {
-		flags |= 4 // none asked for: the default class
-	}
-	if priority&priorityOvercommit != 0 {
-		flags |= wqOvercommit
-	}
-	if priority&priorityEventManager != 0 {
-		flags |= wqEventManager
-	}
-	if priority&priorityCooperative != 0 {
-		flags |= wqCooperative
-	}
+	flags := workerFlags(priority)
 	var t *thread
 	for _, candidate := range p.threads {
 		if candidate.state == parked && candidate.suspendCount == 0 {
@@ -1002,4 +1127,58 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 	t.serving = q
 	p.launch(t, p.wqThread, (top-64)&^15, t.pthread, uint64(t.port), t.pthread-workerStackSize, list, flags, uint64(len(events)))
 	return t
+}
+
+// workerFlags are the flags libpthread's entry point for work queue threads is given for a
+// thread of the pthread_priority_t priority.
+func workerFlags(priority uint64) uint64 {
+	flags := uint64(wqNewSPI | wqPrioQOS | wqTSDBaseSet)
+	// A pthread_priority_t has one bit set for its class: bit 8 is the lowest (maintenance, 1).
+	for class := uint64(1); class <= 6; class++ {
+		if priority>>(7+class)&1 != 0 {
+			flags |= class
+		}
+	}
+	if flags&0xF == 0 {
+		flags |= 4 // none asked for: the default class
+	}
+	if priority&priorityOvercommit != 0 {
+		flags |= wqOvercommit
+	}
+	if priority&priorityEventManager != 0 {
+		flags |= wqEventManager
+	}
+	if priority&priorityCooperative != 0 {
+		flags |= wqCooperative
+	}
+	return flags
+}
+
+// relaunchWorker re-enters libpthread's workqueue entry point on an active workqueue thread t
+// to deliver refused/pending kevents (such as ESTALE on a concurrent workloop update) instead of
+// parking it.
+func (p *Process) relaunchWorker(t *thread, priority uint64, q *kqueue, events []kevent) {
+	flags := workerFlags(priority) | wqReuse
+	if len(events) > workerEvents {
+		events = events[:workerEvents]
+	}
+	top := t.pthread - workerEvents*keventSize
+	list := top
+	flags |= wqKevent
+	if q != nil && q.id != 0 {
+		flags |= wqWorkloop
+		p.write(list-8, le64(q.id))
+	} else {
+		p.write(list-8, le64(0))
+	}
+	p.writeKevents(list, events)
+	t.serving = q
+	if q != nil && q.id != 0 {
+		q.servicer = t
+	}
+	p.launch(t, p.wqThread, (top-64)&^15, t.pthread, uint64(t.port), t.pthread-workerStackSize, list, flags, uint64(len(events)))
+	if t == p.current {
+		t.answer = &result{x0: t.pthread}
+		p.yield = true
+	}
 }

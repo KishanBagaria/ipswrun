@@ -277,6 +277,7 @@ type Inode struct {
 // Config describes the machine the guests run on.
 type Config struct {
 	Backend  Backend          // CPU backend (default BackendAuto: Hypervisor.framework / KVM when available, else Unicorn)
+	CPUs     int              // number of virtual CPUs (0 or 1 = single core; >1 = parallel vCPUs on Hypervisor/KVM)
 	Unicorn  string           // path of the verified libunicorn (see EnsureUnicorn), used when Backend resolves to BackendUnicorn
 	Cache    *dyldcache.Cache // the build's dyld shared cache
 	CacheDir string           // guest directory the cache files appear in
@@ -404,7 +405,9 @@ type Process struct {
 	fds      map[uint64]*fd
 	nextPort uint32
 
-	exited bool
+	exited     bool
+	exitedDone bool
+	mcRRThread int
 	// inKextRPC is true while this process's single CPU engine (p.uc) is paused inside a
 	// synchronous kext->userland Mach RPC to another daemon; the process cannot be re-entered
 	// until the RPC returns.
@@ -455,7 +458,8 @@ type Process struct {
 	searching       int              // how deep in finding whether directories may be searched (see searchable)
 	waits           uint64
 	semaphores      map[uint32]int
-	handoffs        map[uint64]int // mutexes unlocked for a waiter that had not arrived
+	handoffs        map[uint64]int      // mutexes unlocked for a waiter that had not arrived
+	conds           map[uint64]*condvar // condition variables with pending kernel preposts
 	kqueues         map[uint64]*kqueue
 	rwlocks         map[uint64]*rwlock
 	names           map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
@@ -598,15 +602,22 @@ func (p *Process) Unimplemented() string {
 
 // guard turns the panics the emulator uses for control flow into an error.
 func guard(err *error) {
-	switch r := recover().(type) {
-	case nil:
-	case stop:
-		*err = &StopError{Message: r.message, Kind: r.kind}
-	case fault:
-		*err = &StopError{Message: r.message}
-	default:
-		panic(r)
+	if r := recover(); r != nil {
+		if *err = stopErr(r); *err == nil {
+			panic(r)
+		}
 	}
+}
+
+// stopErr is the error a stop or fault panic stands for, and nil for any other panic.
+func stopErr(r any) error {
+	switch r := r.(type) {
+	case stop:
+		return &StopError{Message: r.message, Kind: r.kind}
+	case fault:
+		return &StopError{Message: r.message}
+	}
+	return nil
 }
 
 // user is who every guest that is not root's runs as, and owns every file of the home and the
@@ -647,7 +658,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	m.started++
 	p = &Process{m: m, fdRoom: fdRoomAtFirst, pid: guestPID + m.started - 1, uid: m.user.uid, gid: m.user.gid, name: filepath.Base(executable), label: filepath.Base(executable), path: path, mounts: m.mounts, cwd: "/", cache: cfg.Cache, dyld: m.dyld, exe: exe, exePath: executable,
 		system: cfg.System, os: cfg.OS, trace: cfg.Trace, survey: cfg.Survey,
-		mapped: map[uint64]struct{}{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
+		mapped: map[uint64]struct{}{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
 		fds:      map[uint64]*fd{0: {kind: stdioFD, host: 0}, 1: {kind: stdioFD, host: 1}, 2: {kind: stdioFD, host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
@@ -1053,8 +1064,10 @@ func (p *Process) materialize(addr uint64) bool {
 
 func (p *Process) unmapped(addr uint64, size int) (ok bool) {
 	defer p.hookGuard(func() { ok = false })
-	p.usage.enter(p.m.clock, true)
-	defer p.usage.enter(p.m.clock, false)
+	if !p.m.multiCore() {
+		p.usage.enter(p.m.clock, true)
+		defer p.usage.enter(p.m.clock, false)
+	}
 	addr &= tbiMask
 	ok = p.materialize(addr)
 	if last := addr + uint64(size) - 1; ok && last/pageSize != addr/pageSize {
@@ -1291,15 +1304,18 @@ func (p *Process) setupCommpage() {
 				// libsystem_trace enable debug logging when com.apple.diagnosticd.filter.plist is absent.
 				le.PutUint32(page[commPageDiagnostic:], 0)
 			}
-			// Hide CPU features the emulated core lacks (DIT, SHA3, SHA512, SPECRES) and report one CPU,
-			// in one cluster: malloc sizes its per-cluster tables by _COMM_PAGE_CPU_CLUSTERS, and the
-			// host's count with one CPU makes them overlap (cfprefsd faulted in xzone malloc on 26B131).
+			// Hide CPU features the emulated core lacks (DIT, SHA3, SHA512, SPECRES) and report the
+			// configured CPU count in one cluster: malloc sizes its per-cluster tables by
+			// _COMM_PAGE_CPU_CLUSTERS and indexes them via _COMM_PAGE_CPU_TO_CLUSTER (0x200), so
+			// leaving host cluster IDs > 0 with 1 cluster would index out of bounds (xzone malloc).
+			ncpus := byte(min(p.cpuCount(), 255))
 			caps := le.Uint64(page[0x10:]) &^ (0x0200000000000000 | 0x100000000 | 0x80000000 | 0x0000100000000000)
 			caps &^= p.missingFeatures() // and those the guest's chip came before (see chipFeatures)
-			caps = caps&^0x00FF0000 | 0x00010000
+			caps = caps&^0x00FF0000 | uint64(ncpus)<<16
 			le.PutUint64(page[0x10:], caps)
 			le.PutUint32(page[0x20:], uint32(caps))
-			page[0x22], page[0x2F], page[0x34], page[0x35], page[0x36] = 1, 1, 1, 1, 1
+			page[0x22], page[0x2F], page[0x34], page[0x35], page[0x36] = ncpus, 1, ncpus, ncpus, ncpus
+			clear(page[0x200:0x300]) // _COMM_PAGE_CPU_TO_CLUSTER: all CPUs in cluster 0
 			// The chip is the guest's, as hw.cpufamily says, not the host's: libraries that pick
 			// their kernels by chip (libBLAS) read it here.
 			family, _ := p.sysctlValue("hw.cpufamily")
@@ -1648,8 +1664,10 @@ func (p *Process) interrupt(number uint32) {
 		}
 		return
 	}
-	p.usage.enter(p.m.clock, true)
-	defer p.usage.enter(p.m.clock, false)
+	if !p.m.multiCore() {
+		p.usage.enter(p.m.clock, true)
+		defer p.usage.enter(p.m.clock, false)
+	}
 	if number != 2 {
 		pc := p.uc.reg(regPC)
 		words, instruction := "?", uint32(0)
@@ -1685,19 +1703,21 @@ func (p *Process) interrupt(number uint32) {
 	if !p.exited && !p.reschedule() {
 		p.takeSignals()
 	}
-	// A process that is counted and asks the kernel things often never runs its instructions
-	// out: its turn ends here once it has gone on long enough. And one that has just come to
-	// be counted, or to be so no longer, is started again as it now is to be run.
-	counted := p.counted()
-	p.cpu.spun = 0
-	if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
-		p.yield, p.cpu.looked = true, now
-	} else if counted && p.cpu.counting && p.turnUp() {
-		p.yield, p.m.turnOf = true, nil
-	}
-	if p.exited || p.reschedule() || counted != p.cpu.counting {
-		p.resume = true
-		p.uc.stop()
+	if !p.m.multiCore() {
+		// A process that is counted and asks the kernel things often never runs its instructions
+		// out: its turn ends here once it has gone on long enough. And one that has just come to
+		// be counted, or to be so no longer, is started again as it now is to be run.
+		counted := p.counted()
+		p.cpu.spun = 0
+		if now := p.m.clock.now(); counted && p.cpu.counting && p.timed() && now.Sub(p.cpu.looked) >= look {
+			p.yield, p.cpu.looked = true, now
+		} else if counted && p.cpu.counting && p.turnUp() {
+			p.yield, p.m.turnOf = true, nil
+		}
+		if p.exited || p.reschedule() || counted != p.cpu.counting {
+			p.resume = true
+			p.uc.stop()
+		}
 	}
 }
 
@@ -1728,15 +1748,15 @@ func (p *Process) undefined() bool {
 	// PSTATE.DIT (data-independent timing), which some corecrypto builds use unconditionally.
 	case insn&0xFFFFFFE0 == 0xD53B42A0: // mrs xt, dit
 		if rt != 31 {
-			p.setXR(rt, p.dit<<24)
+			p.setXR(rt, p.current.dit<<24)
 		}
 	case insn&0xFFFFFFE0 == 0xD51B42A0: // msr dit, xt
-		p.dit = 0
+		p.current.dit = 0
 		if rt != 31 {
-			p.dit = p.xr(rt) >> 24 & 1
+			p.current.dit = p.xr(rt) >> 24 & 1
 		}
 	case insn&0xFFFFF0FF == 0xD503405F: // msr dit, #imm
-		p.dit = uint64(insn >> 8 & 1)
+		p.current.dit = uint64(insn >> 8 & 1)
 	// ARMv8.2 SHA3 EOR3 (0xCE000000) / BCAX (0xCE200000) on hosts without FEAT_SHA3.
 	case insn&0xFFE08000 == 0xCE000000, insn&0xFFE08000 == 0xCE200000:
 		isEOR3 := insn&0xFFE08000 == 0xCE000000

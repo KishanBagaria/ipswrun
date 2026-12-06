@@ -19,8 +19,13 @@ import (
 
 func currentThreadID() uint64 { return uint64(C.pthread_self()) }
 
-type kvmBackend struct {
-	kvm        *C.ipswrun_kvm
+type kvmHost struct {
+	vm      *C.ipswrun_kvm_vm
+	cluster []C.int
+}
+
+type kvmVCPU struct {
+	vcpu       *C.ipswrun_kvm_vcpu
 	kickSignal C.int
 	deadlineNS uint64
 
@@ -29,127 +34,143 @@ type kvmBackend struct {
 	kicked  bool
 }
 
-func newVMBackend() (vmBackend, error) {
-	// Pin the vCPU worker thread to the fastest homogeneous CPU cluster on big.LITTLE / DynamIQ hosts.
-	if cluster := detectPreferredCPUCluster("/sys/devices/system/cpu"); len(cluster) > 0 {
-		cpus := make([]C.int, len(cluster))
-		for i, id := range cluster {
-			cpus[i] = C.int(id)
-		}
-		_ = C.ipswrun_kvm_pin_cpus(&cpus[0], C.size_t(len(cpus)))
-	}
-
-	var kickSig C.int
-	if rc, err := C.ipswrun_kvm_setup_worker(&kickSig); rc != 0 {
-		return nil, fmt.Errorf("kvm worker signal setup: %w", err)
-	}
+func newVMHost() (vmHost, error) {
 	var errBuf [256]C.char
-	kvm := C.ipswrun_kvm_create(kickSig, &errBuf[0], C.size_t(len(errBuf)))
-	if kvm == nil {
+	kvmVM := C.ipswrun_kvm_vm_create(&errBuf[0], C.size_t(len(errBuf)))
+	if kvmVM == nil {
 		msg := C.GoString(&errBuf[0])
 		if msg == "" {
 			msg = "initialization failed"
 		}
 		return nil, fmt.Errorf("kvm: %s", msg)
 	}
-	return &kvmBackend{kvm: kvm, kickSignal: kickSig}, nil
+	var cluster []C.int
+	if ids := detectPreferredCPUCluster("/sys/devices/system/cpu"); len(ids) > 0 {
+		cluster = make([]C.int, len(ids))
+		for i, id := range ids {
+			cluster[i] = C.int(id)
+		}
+	}
+	return &kvmHost{vm: kvmVM, cluster: cluster}, nil
 }
 
-func (b *kvmBackend) ipaBits() int        { return int(C.ipswrun_kvm_ipa_bits(b.kvm)) }
-func (b *kvmBackend) maxMemslots() uint32 { return uint32(C.ipswrun_kvm_max_memslots(b.kvm)) }
+func (h *kvmHost) ipaBits() int        { return int(C.ipswrun_kvm_ipa_bits(h.vm)) }
+func (h *kvmHost) maxMemslots() uint32 { return uint32(C.ipswrun_kvm_max_memslots(h.vm)) }
+func (h *kvmHost) maxVCPUs() int       { return min(int(C.ipswrun_kvm_max_vcpus(h.vm)), vmMaxVCPUs) }
 
-func (b *kvmBackend) mapRegion(slot uint32, ipa uint64, host unsafe.Pointer, size uint64) error {
-	if rc, err := C.ipswrun_kvm_map_region(b.kvm, C.uint32_t(slot), C.uint64_t(ipa), host, C.uint64_t(size)); rc != 0 {
+func (h *kvmHost) mapRegion(slot uint32, ipa uint64, host unsafe.Pointer, size uint64) error {
+	if rc, err := C.ipswrun_kvm_map_region(h.vm, C.uint32_t(slot), C.uint64_t(ipa), host, C.uint64_t(size)); rc != 0 {
 		return fmt.Errorf("kvm map region slot %d %#x+%#x: %w", slot, ipa, size, err)
 	}
 	return nil
 }
 
-func (b *kvmBackend) unmapRegion(slot uint32, ipa uint64, _ uint64) error {
-	if rc, err := C.ipswrun_kvm_map_region(b.kvm, C.uint32_t(slot), C.uint64_t(ipa), nil, 0); rc != 0 {
+func (h *kvmHost) unmapRegion(slot uint32, ipa uint64, _ uint64) error {
+	if rc, err := C.ipswrun_kvm_map_region(h.vm, C.uint32_t(slot), C.uint64_t(ipa), nil, 0); rc != 0 {
 		return fmt.Errorf("kvm unmap region slot %d %#x: %w", slot, ipa, err)
 	}
 	return nil
 }
 
-func (b *kvmBackend) getReg(id vmReg) uint64 {
-	var v C.uint64_t
-	if rc, err := C.ipswrun_kvm_get_core_reg(b.kvm, C.uint32_t(id), &v); rc != 0 {
-		panic(stop{message: fmt.Sprintf("kvm get_reg %d: %v", id, err)})
-	}
-	return uint64(v)
-}
-
-func (b *kvmBackend) setReg(id vmReg, v uint64) {
-	if rc, err := C.ipswrun_kvm_set_core_reg(b.kvm, C.uint32_t(id), C.uint64_t(v)); rc != 0 {
-		panic(stop{message: fmt.Sprintf("kvm set_reg %d: %v", id, err)})
-	}
-}
-
-func (b *kvmBackend) getSys(id vmSysReg) uint64 {
-	var v C.uint64_t
-	if rc, err := C.ipswrun_kvm_get_sys_reg(b.kvm, C.ipswrun_kvm_sysreg(id), &v); rc != 0 {
-		panic(stop{message: fmt.Sprintf("kvm get_sys_reg %d: %v", id, err)})
-	}
-	return uint64(v)
-}
-
-func (b *kvmBackend) setSys(id vmSysReg, v uint64) {
-	if rc, err := C.ipswrun_kvm_set_sys_reg(b.kvm, C.ipswrun_kvm_sysreg(id), C.uint64_t(v)); rc != 0 {
-		panic(stop{message: fmt.Sprintf("kvm set_sys_reg %d: %v", id, err)})
-	}
-}
-
-func (b *kvmBackend) icacheInvalidate(ptr unsafe.Pointer, size uintptr) {
+func (h *kvmHost) icacheInvalidate(ptr unsafe.Pointer, size uintptr) {
 	if size > 0 {
 		C.ipswrun_kvm_icache_invalidate(ptr, C.size_t(size))
 	}
 }
 
-func (b *kvmBackend) setDeadline(afterMicros uint64) {
+func (h *kvmHost) newVCPU(index int) (vmVCPUBackend, error) {
+	// Pin each vCPU worker thread to the fastest homogeneous CPU cluster on big.LITTLE hosts.
+	if len(h.cluster) > 0 {
+		_ = C.ipswrun_kvm_pin_cpus(&h.cluster[0], C.size_t(len(h.cluster)))
+	}
+	var kickSig C.int
+	if rc, err := C.ipswrun_kvm_setup_worker(&kickSig); rc != 0 {
+		return nil, fmt.Errorf("kvm worker signal setup: %w", err)
+	}
+	var errBuf [256]C.char
+	vcpu := C.ipswrun_kvm_vcpu_create(h.vm, C.uint32_t(index), kickSig, &errBuf[0], C.size_t(len(errBuf)))
+	if vcpu == nil {
+		msg := C.GoString(&errBuf[0])
+		if msg == "" {
+			msg = "vcpu initialization failed"
+		}
+		return nil, fmt.Errorf("kvm vcpu %d: %s", index, msg)
+	}
+	return &kvmVCPU{vcpu: vcpu, kickSignal: kickSig}, nil
+}
+
+func (v *kvmVCPU) getReg(id vmReg) uint64 {
+	var val C.uint64_t
+	if rc, err := C.ipswrun_kvm_get_core_reg(v.vcpu, C.uint32_t(id), &val); rc != 0 {
+		panic(stop{message: fmt.Sprintf("kvm get_reg %d: %v", id, err)})
+	}
+	return uint64(val)
+}
+
+func (v *kvmVCPU) setReg(id vmReg, val uint64) {
+	if rc, err := C.ipswrun_kvm_set_core_reg(v.vcpu, C.uint32_t(id), C.uint64_t(val)); rc != 0 {
+		panic(stop{message: fmt.Sprintf("kvm set_reg %d: %v", id, err)})
+	}
+}
+
+func (v *kvmVCPU) getSys(id vmSysReg) uint64 {
+	var val C.uint64_t
+	if rc, err := C.ipswrun_kvm_get_sys_reg(v.vcpu, C.ipswrun_kvm_sysreg(id), &val); rc != 0 {
+		panic(stop{message: fmt.Sprintf("kvm get_sys_reg %d: %v", id, err)})
+	}
+	return uint64(val)
+}
+
+func (v *kvmVCPU) setSys(id vmSysReg, val uint64) {
+	if rc, err := C.ipswrun_kvm_set_sys_reg(v.vcpu, C.ipswrun_kvm_sysreg(id), C.uint64_t(val)); rc != 0 {
+		panic(stop{message: fmt.Sprintf("kvm set_sys_reg %d: %v", id, err)})
+	}
+}
+
+func (v *kvmVCPU) setDeadline(afterMicros uint64) {
 	if afterMicros == 0 {
-		b.deadlineNS = 0
-		_ = C.ipswrun_kvm_set_deadline(b.kvm, 0)
-		C.ipswrun_kvm_drain_kick(b.kickSignal)
+		v.deadlineNS = 0
+		_ = C.ipswrun_kvm_set_deadline(v.vcpu, 0)
+		C.ipswrun_kvm_drain_kick(v.kickSignal)
 		return
 	}
 	now := uint64(C.ipswrun_kvm_monotonic_ns())
 	ns := afterMicros * 1000
 	if afterMicros > (^uint64(0)-now)/1000 {
-		b.deadlineNS = ^uint64(0)
+		v.deadlineNS = ^uint64(0)
 	} else {
-		b.deadlineNS = now + ns
+		v.deadlineNS = now + ns
 	}
-	_ = C.ipswrun_kvm_set_deadline(b.kvm, C.uint64_t(b.deadlineNS))
+	_ = C.ipswrun_kvm_set_deadline(v.vcpu, C.uint64_t(v.deadlineNS))
 }
 
-func (b *kvmBackend) deadlineExpired() bool {
-	return b.deadlineNS != 0 && uint64(C.ipswrun_kvm_monotonic_ns()) >= b.deadlineNS
+func (v *kvmVCPU) deadlineExpired() bool {
+	return v.deadlineNS != 0 && uint64(C.ipswrun_kvm_monotonic_ns()) >= v.deadlineNS
 }
 
-func (b *kvmBackend) run(guest bool) (vmExit, error) {
-	if guest && b.deadlineExpired() {
+func (v *kvmVCPU) run(guest bool) (vmExit, error) {
+	if guest && v.deadlineExpired() {
 		return vmExit{kind: vmExitInterrupted}, nil
 	}
-	b.mu.Lock()
-	if guest && b.kicked {
-		b.kicked = false
-		b.mu.Unlock()
+	v.mu.Lock()
+	if guest && v.kicked {
+		v.kicked = false
+		v.mu.Unlock()
 		return vmExit{kind: vmExitInterrupted}, nil
 	}
-	b.running = true
-	b.mu.Unlock()
+	v.running = true
+	v.mu.Unlock()
 
 	var exit C.ipswrun_kvm_exit
-	rc, err := C.ipswrun_kvm_run(b.kvm, &exit)
+	rc, err := C.ipswrun_kvm_run(v.vcpu, &exit)
 
-	b.mu.Lock()
-	b.running = false
-	wasKicked := b.kicked
-	b.kicked = false
-	b.mu.Unlock()
+	v.mu.Lock()
+	v.running = false
+	wasKicked := v.kicked
+	v.kicked = false
+	v.mu.Unlock()
 	if wasKicked || exit.kind == C.IPSWRUN_KVM_EXIT_INTR || (rc != 0 && (err == syscall.EINTR || err == syscall.EAGAIN)) {
-		C.ipswrun_kvm_drain_kick(b.kickSignal)
+		C.ipswrun_kvm_drain_kick(v.kickSignal)
 	}
 
 	if rc != 0 {
@@ -169,11 +190,11 @@ func (b *kvmBackend) run(guest bool) (vmExit, error) {
 	}
 }
 
-func (b *kvmBackend) kick() {
-	b.mu.Lock()
-	b.kicked = true
-	if b.running {
-		C.ipswrun_kvm_kick(b.kvm)
+func (v *kvmVCPU) kick() {
+	v.mu.Lock()
+	v.kicked = true
+	if v.running {
+		C.ipswrun_kvm_kick(v.vcpu)
 	}
-	b.mu.Unlock()
+	v.mu.Unlock()
 }
