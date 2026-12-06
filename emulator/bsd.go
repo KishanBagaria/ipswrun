@@ -2116,11 +2116,11 @@ var (
 		"file-read*", "file-read-metadata", "file-write*", "file-write-data", "file-write-create", "file-ioctl",
 		"network*", "network-inbound", "network-bind", "mach-register", "mach-priv-host-port", "user-preference-read",
 		"system-fsctl", "system-info", "authorization-right-obtain", "distributed-notification-post", "job-creation",
-		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "forbidden-tcc-manage", "device-camera", "default",
+		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "device-camera", "default",
 		"mach*", "mach-task*", "mach-task-name", "mach-task-read", "mach-task-inspect", "mach-task-special-port-get",
 		"mach-task-special-port-set", "mach-task-exception-port-set", "process-info-dirtycontrol", "process-info-setcontrol",
 		"process-info-rusage", "process-info-listpids", "process-info-codesignature"}
-	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get"}
+	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
 )
 
 // sandboxCheck is Sandbox 2, {&result, pid, operation, filter type, argument, flags}, of any
@@ -2167,13 +2167,29 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		p.write(le.Uint64(w), le64(3))
 		return 0
 	}
+	// An operation's name has room for 52 bytes, and a longer one is too long a name whatever
+	// else is asked, though not of a process that is not there. One that begins "forbidden-" is
+	// allowed one not confined whatever follows it, though nothing does and though a path asked
+	// with it is not there, where "forbidden" alone and "forbiddenx" are no argument; and with
+	// a path that is there, a name that is no operation's is no argument. As
+	// measured with no filter and with a path (tests/kernel/system/sandboxops.c).
+	name := ""
+	if op != 0 {
+		if name = p.cstr(op); len(name) > 52 && flags&0x80000000 == 0 { // not measured by reference
+			return -eNAMETOOLONG
+		}
+	}
+	forbidden := op != 0 && strings.HasPrefix(name, "forbidden-")
 	result := uint64(0)
 	switch {
 	case kind == 0xf0 && p.fds[arg&0xFFFFFFFF] == nil:
 		return -eBADF
+	case kind <= 1 && forbidden:
 	case kind == 1:
 		if p.doAccess(p.cstr(arg)) != 0 {
 			result = 2
+		} else if op != 0 && slices.Contains(sandboxNotOperations, name) {
+			return -eINVAL
 		}
 	case kind == 0 && op != 0:
 		// An operation by its name, of anything: no process here is confined, and a Mac's kernel
@@ -2181,7 +2197,7 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 		// in sandboxOperations, four of them with and without the flag not to report), and says of a name it has no
 		// operation for that it is no argument (EINVAL). Its list of names is the sandbox
 		// extension's and in no source, so any other name stops.
-		switch name := p.cstr(op); {
+		switch {
 		case slices.Contains(sandboxOperations, name):
 		case slices.Contains(sandboxNotOperations, name):
 			return -eINVAL

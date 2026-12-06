@@ -358,6 +358,31 @@ var rootFolders = []struct {
 	{"var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T", 0o700}, {"var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/X", 0o755},
 }
 
+// setUp has a Mac's data volume say its owner has been through the setting up, as every Mac in
+// use says: an empty /var/db/.AppleSetupDone, root's and wheel's and for root alone to read, with
+// no flags and no attributes (measured on two Macs of macOS 27.2). Setup Assistant is no program
+// here to have left it, and a daemon that finds none holds its work until there is one
+// (CSCSupportd). What an iPhone keeps of the same was not measured, and it is given none.
+func (m *Machine) setUp(mt *mounted) {
+	const rel = "var/db/.AppleSetupDone"
+	if m.cfg.Cache == nil || m.cfg.Cache.Platform.Embedded() {
+		return
+	}
+	m.populate(mt, "var/db", false)
+	if st, err := mt.root.Lstat("var/db"); err != nil || !st.IsDir() {
+		return // a release whose template has no such directory
+	}
+	if _, err := mt.root.Lstat(rel); err == nil {
+		return
+	}
+	f, err := mt.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		stopf("the data volume: making %s: %v", pathpkg.Join(mt.guest, rel), err)
+	}
+	f.Close()
+	m.inherit(mt, rel, &Inode{Mode: 0o400})
+}
+
 // boot gives a data volume what a Mac that has started has and its template has not: root's
 // per-user folders. launchd is no program here to have made them, and a daemon that finds them
 // missing asks dirhelper for them, which asks opendirectoryd who root is: opendirectoryd, asking
@@ -366,6 +391,7 @@ func (m *Machine) boot(mt *mounted) {
 	if mt.template == nil || mt.guest != "/private" {
 		return
 	}
+	m.setUp(mt)
 	m.populate(mt, "var/folders", false)
 	if st, err := mt.root.Lstat("var/folders"); err != nil || !st.IsDir() {
 		return // a release whose template has no such directory

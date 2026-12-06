@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "mode 100400 owner 0:0 size 0 flags 0 links 1\nopen: Permission denied\naccess: Permission denied\n",
+  "version": "27.0"
+}

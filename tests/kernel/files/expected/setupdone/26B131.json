@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "mode 100400 owner 0:0 size 0 flags 0 links 1\nopen: Permission denied\naccess: Permission denied\n",
+  "version": "27.2.1"
+}

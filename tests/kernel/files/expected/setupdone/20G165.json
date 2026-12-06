@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "mode 100400 owner 0:0 size 0 flags 0 links 1\nopen: Permission denied\naccess: Permission denied\n",
+  "version": "11.6"
+}

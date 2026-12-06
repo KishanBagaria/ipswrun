@@ -268,3 +268,5 @@ sendgroups	tests/kernel/sockets	macos,ios
 groupbeside	tests/kernel/sockets	macos,ios
 udpleast	tests/kernel/sockets	macos,ios
 sandboxended	tests/kernel/system	macos
+setupdone	tests/kernel/files	macos
+setupdoneroot	tests/kernel/files	macos	--root

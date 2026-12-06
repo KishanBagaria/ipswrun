@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "mode 100400 owner 0:0 size 0 flags 0 links 1\nopen: Permission denied\naccess: Permission denied\n",
+  "version": "26.0"
+}
