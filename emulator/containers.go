@@ -50,6 +50,9 @@ func (p *Process) sandboxContainer(call int, a []uint64) int64 {
 	var id hostFile
 	_, isHost := f.(*hostFileFD)
 	if isHost {
+		if call == 75 || call == 76 {
+			p.ensureFDUpper(f)
+		}
 		var errno int64
 		if id, errno = hostFileOfFD(f); errno != 0 {
 			return errno
@@ -97,8 +100,9 @@ func (p *Process) sandboxContainer(call int, a []uint64) int64 {
 func (p *Process) inContainer(dir string) bool {
 	for len(p.m.containers) != 0 {
 		if t, ok := p.resolve(dir); ok && t.kind == hostFD && t.root != nil {
-			if info, err := t.root.Stat(t.rel); err == nil {
-				if st, ok := info.Sys().(*syscall.Stat_t); ok && p.m.containers[hostFileOf(st)] {
+			var st syscall.Stat_t
+			if err := t.statRaw(true, &st); err == nil {
+				if p.m.containers[hostFileOf(&st)] {
 					return true
 				}
 			}

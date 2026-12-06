@@ -1,0 +1,6097 @@
+package emulator
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/gob"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"math"
+	"os"
+	pathpkg "path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+	"golang.org/x/sys/unix"
+)
+
+const snapshotMagic = "ipswrun-snapshot-v1"
+
+func init() {
+	gob.Register(map[string]any{})
+	gob.Register([]any{})
+	gob.Register([]string{})
+	gob.Register([]byte{})
+	gob.Register(map[string]string{})
+	gob.Register(time.Time{})
+}
+
+
+// Snapshot is an immutable, reusable checkpoint of a booted Machine (guest RAM pages,
+// processes, threads, kextHost, Mach ports, pipes, sockets, launchd services, and CoW base data).
+type Snapshot struct {
+	state          snapshotMachine
+	pageData       []byte
+	mmapBacked     bool
+	mountsDir      string // directory containing mount_<idx>/ trees and optional filled record
+	ownedMountsDir bool
+	dir            string // disk directory if saved/loaded from disk
+}
+
+// SnapshotStats reports summary metrics for a captured or loaded Snapshot.
+type SnapshotStats struct {
+	Build        string
+	Version      string
+	Platform     dyldcache.Platform
+	ProcessCount int
+	UniquePages  int
+	MappedPages  int
+	PageBytes    int64
+	HasKext      bool
+	Services     []string
+}
+
+// Stats returns structural summary statistics for the Snapshot.
+func (s *Snapshot) Stats() SnapshotStats {
+	mapped := 0
+	for _, ps := range s.state.Procs {
+		mapped += len(ps.Pages)
+	}
+	if s.state.Kext != nil {
+		mapped += len(s.state.Kext.Pages)
+	}
+	var svcs []string
+	for name, svc := range s.state.Services {
+		if svc.Active {
+			svcs = append(svcs, name)
+		}
+	}
+	slices.Sort(svcs)
+	return SnapshotStats{
+		Build:        s.state.OS["build"],
+		Version:      s.state.OS["version"],
+		Platform:     s.state.Platform,
+		ProcessCount: len(s.state.Procs),
+		UniquePages:  len(s.pageData) / pageSize,
+		MappedPages:  mapped,
+		PageBytes:    int64(len(s.pageData)),
+		HasKext:      s.state.Kext != nil,
+		Services:     svcs,
+	}
+}
+
+// Build returns the OS build identifier captured in this snapshot.
+func (s *Snapshot) Build() string { return s.state.OS["build"] }
+
+// Version returns the OS version string captured in this snapshot.
+func (s *Snapshot) Version() string { return s.state.OS["version"] }
+
+// Platform returns the Mach-O / dyldcache platform of this snapshot.
+func (s *Snapshot) Platform() dyldcache.Platform { return s.state.Platform }
+
+// Close releases any memory-mapped snapshot page backing and temporary mount base directory.
+func (s *Snapshot) Close() error {
+	var firstErr error
+	if s.mmapBacked && s.pageData != nil {
+		if err := syscall.Munmap(s.pageData); err != nil {
+			firstErr = err
+		}
+		s.pageData = nil
+		s.mmapBacked = false
+	}
+	if s.ownedMountsDir && s.mountsDir != "" {
+		if err := os.RemoveAll(s.mountsDir); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.mountsDir = ""
+		s.ownedMountsDir = false
+	}
+	return firstErr
+}
+
+func (s *Snapshot) pageBytes(blobIdx int32) []byte {
+	off := int(blobIdx) * pageSize
+	return s.pageData[off : off+pageSize]
+}
+
+// SnapshotRunConfig supplies runtime callbacks and mutable overlay/home paths when
+// instantiating a Snapshot into a live runnable Machine.
+type SnapshotRunConfig struct {
+	Backend         Backend
+	CPUs            int
+	Unicorn         string
+	Identity        *Identity
+	Home            string // writable upper home dir (ephemeral temp created if empty)
+	Data            string // writable upper data root (ephemeral temp created if empty)
+	Mounts          []Mount
+	Hooks           []Hook
+	Templates       map[string]func(rel string) (TemplateEntry, error) // optional per-guest data volume template readers
+	Cache           *dyldcache.Cache
+	CacheDir        string
+	Dyld            []byte
+	System          func(path string) (SystemFile, error)
+	Program         func(path string) (data []byte, dir bool, err error)
+	Passwd          func(master bool) ([]byte, error)
+	Launch          func(service string, system bool) (*Guest, error)
+	AppService      func(images []string, service string) (*Guest, error)
+	SocketJobs      func() ([]SocketJob, error)
+	AtLoad          func() ([]LoadedJob, error)
+	HostSpecialPort func(which uint32) (string, error)
+	ServiceOwner    func(service string) (ServiceOwner, error)
+	JobByLabel      func(label string) (daemon *Job, agent bool, err error)
+	Drivers         []Driver
+	DeviceTree      func() ([]byte, error)
+	ChipBoard       func() (chip, board uint32, err error)
+	KernelCache     func() ([]byte, error)
+	KernelReading   func(reading string, compute func([]byte) ([]byte, error)) ([]byte, error)
+	TrustCaches     func() (map[string][]byte, error)
+	Stdout, Stderr  io.Writer
+	Trace           bool
+	Survey          bool
+	Network         bool
+	Terminal        *HostTerminal
+	OS              map[string]string
+	SkipSettle      bool
+}
+
+type hostFileLoc struct {
+	MountIdx   int
+	Rel        string
+	Unresolved bool
+}
+
+type snapHostFileKV[V any] struct {
+	ID  snapHostFile
+	Loc hostFileLoc
+	Val V
+}
+
+type snapMount struct {
+	Idx        int
+	Guest      string
+	Data       bool
+	SubDir     string // relative under snapshot mountsDir (e.g. "0", "1")
+	FilledName string // relative under snapshot mountsDir if this mount uses a filled record
+	BaseDev    uint64 // stat(".") dev/ino at snapshot time for fast exact-disk match
+	BaseIno    uint64
+	HasHome    bool   // true when Guest == user.home
+	TemplateAt string // optional release image template path prefix for lazy data volume population
+}
+
+type threadRegsSnap struct {
+	X       [29]uint64
+	X29, LR uint64
+	SP, PC  uint64
+	NZCV    uint64
+	TPIDR   uint64
+	TPIDRRO uint64
+	FPCR    uint64
+	FPSR    uint64
+	V       [32][16]byte
+}
+
+type regionSnap struct {
+	NoRead, ReadOnly, NoRun  bool
+	Copied, Forked           bool
+	Start, End               uint64
+	Kind                     regionKind
+	DataKind                 string // "dyld", "exe", "raw", ""
+	DataOff, DataLen         int
+	RawData                  []byte
+	SharedID                 uint32
+	FilePath                 string // reattached from System(FilePath) when Kind == fileRegion && File != nil
+	Off                      uint64
+	Name                     string
+	Deny                     uint32
+	Into                     uint64
+	Touched                  bool
+	Behavior                 uint32
+	Inherits                 uint8
+	Purgeable                bool
+	Volatile                 uint32
+}
+
+type snapRight struct {
+	PortID     uint32
+	Receive    bool
+	Sends      int
+	Once       bool
+	DeadNameID uint32
+}
+
+type snapCarried struct {
+	PortID      uint32
+	Disposition uint32
+	At, In      int
+	Name        uint32
+}
+
+type snapMachMessage struct {
+	Data    []byte
+	Reply   snapCarried
+	Rights  []snapCarried
+	Memory  []snapOutOfLine
+	Aux     []byte
+	Sender  uint32
+	Version uint32
+	FromID  uint32
+	Moved   bool
+	Once    bool
+}
+
+type snapPortObject struct {
+	Kind string
+	// Kind-specific fields:
+	IOEntryID   uint32
+	IOMain      bool
+	IOResources bool
+	IOPower     bool
+	PowerConn   bool
+	AuditSess   uint32
+	TaskTokPID  uint32
+	KernelKind  portKind
+	KernelOfID  uint32
+	KernelThID  uint32
+	KernelSlot  string // "m.host", "m.clocks", "m.pset", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
+	FileportPID uint32
+	FileportFD  uint32
+	KextObjPtr  uint64
+	KextObjRefs int
+	KextSvcCls  string
+	KextSvcObj  uint64
+	IOIterNext  int
+	IOIterItems []snapIOFound
+	IOSvcIndex  int
+	KextUCPtr   uint64
+	KextUCMaps  []uint64
+	KextUCSvc   string
+	IOConnClos  bool
+	IOConnKind  string // "power", "driver", "kext"
+	IOWalkFrom  uint32
+	IOWalkPlane string
+	IOWalkOpts  uint32
+	IOWalkLvls  []snapIOCursor
+	ExcProcID        uint32
+	ExcThreadID      uint32
+	ExcDone          bool
+	KextIntNotifier  uint64
+}
+
+type snapIOCursor struct {
+	EntryIDs  []uint32
+	Next      int
+	CurrentID uint32
+}
+
+type snapIOFound struct {
+	Kind    string // "entry", "power", "resources", "kext", "driver"
+	EntryID uint32
+	Class   string
+	ObjPtr  uint64
+	Index   int
+}
+
+type snapPort struct {
+	ID         uint32
+	OwnerID    uint32
+	Name       uint32
+	Set        bool
+	SetIDs     []uint32
+	Queue      []snapMachMessage
+	DueNs      int64
+	Context    uint64
+	Dead       bool
+	MemoryID   uint32
+	HasObject  bool
+	Object     snapPortObject
+	Dnssd      *snapDnssdPort
+	Sends      int
+	Made       uint32
+	NoSenderID uint32
+	Destroyed  bool
+	Onces      int
+	Seqno      uint32
+	Enqueued   uint64
+	Limit      uint32
+	Guarded    bool
+	Strict     bool
+	Flags      uint32
+}
+
+type snapDnssdPort struct {
+	Listener bool
+	ReplyID  uint32
+}
+
+type snapFD struct {
+	ID         uint32
+	FDType     string // "hostFile", "stdio", "dir", "data", "cache", "shm", "symlink", "pipe", "socket", "tty", "sem", "kqueue", "necp", "necpClient", "nexus", "fseWatcher", "fseDevice"
+	HostKind   string // "", "dev", "mount", "guestExe", "unlinked"
+	HostLoc    hostFileLoc
+	DevPath    string
+	SeekPos    int64
+	OpenMode   uint32
+	Unlinked   []byte
+	StdioHost  int
+	Data       []byte
+	Path       string
+	Inode      *Inode
+	Pos        int64
+	Names      []string
+	Kinds      map[string]byte
+	SymTarget  string
+	SymLoc     hostFileLoc
+	SymSystem  bool
+	SharedID   uint32
+	PipeID     uint32
+	SockID     uint32
+	Flags      uint32
+	NoSigpipe  bool
+	KQID       uint32
+	Necp       *snapNecpSession
+	NecpCli    *snapNecpClientFD
+	Nexus      *snapNexusController
+	FSEID      uint32
+	FSEGone    *snapFSEPart
+	StatusID   uint32
+	Refs       int
+	Both       bool
+	SemID      uint32
+	Own        bool
+	Dead       bool
+	TTYID      uint32
+	First      bool
+}
+
+type snapShared struct {
+	ID    uint32
+	Data  []byte
+	Refs  int
+	Mode  uint16
+	UID   uint32
+	GID   uint32
+	Sized bool
+}
+
+type snapSpan struct {
+	ID       uint32
+	SharedID uint32
+	Off      uint64
+	Size     uint64
+	MaxProt  uint32
+}
+
+type snapPipe struct {
+	ID      uint32
+	SysID   uint64
+	Data    []byte
+	Size    int
+	Readers int
+	Writers int
+	MadeNs  int64
+	WritNs  int64
+	ReadNs  int64
+	Changes uint64
+	Ended   bool
+	FIFO    bool
+	Named   snapHostFile
+	NameLoc hostFileLoc
+	Mode    uint16
+	Path    string
+}
+
+type snapSocketPair struct {
+	ID      uint32
+	SysID   uint64
+	Changes uint64
+}
+
+type snapRights struct {
+	FDIDs []uint32
+	At    int
+	Size  int
+}
+
+type snapDatagrams struct {
+	Messages []snapDatagram
+	Bytes    int
+	ToID     uint32
+	FromIDs  []uint32
+	Reset    bool
+	WasReset bool
+	Closed   bool
+}
+
+type snapTCP struct {
+	State        tcpState
+	Listening    bool
+	Backlog      int
+	PendingIDs   []uint32
+	Six, Only    bool
+	Mapped       bool
+	Lone         int
+	Hops, Class  uint32
+	Hopped       bool
+	Stamps       bool
+	Service      bool
+	Ports        uint32
+	Port         uint16
+	Any          bool
+	Far          uint16
+	Out          []byte
+	Ending       bool
+	First        bool
+	Ended        bool
+	Deaf         bool
+	Linger       [2]uint32
+	Gives        [2]time.Duration
+	Tos          uint32
+	Traffic      uint32
+	Failed       int64
+	Closed       bool
+	WaitsNs      int64
+	Nodelay      bool
+	NoGone       bool
+	Reuse        bool
+	Share        bool
+	Alive        bool
+	Keep         [3]uint32
+	Local        []byte
+	Distant      []byte
+	Patience     uint32
+	NotSentLowat uint32
+	NecpUUID     [16]byte
+	DelegatedPID uint32
+}
+
+type snapICMPDatagram struct {
+	Data []byte
+	From []byte
+}
+
+type snapICMP struct {
+	Six       bool
+	Sends     uint32
+	Takes     uint32
+	Gives     [2]time.Duration
+	Bound     bool
+	Local     []byte
+	Connected bool
+	Distant   []byte
+	Kept      map[[2]uint64]uint32
+	Filter6   [8]uint32
+	Waiting   []snapICMPDatagram
+	Failed    int64
+	NextID    uint16
+}
+
+type snapUDP struct {
+	Six, Only, Mapped bool
+	Port              uint16
+	Any, Connected    bool
+	Far               uint16
+	FarOlder          bool
+	Waiting           []snapUDPDatagram
+	Failed            int64
+	Reuse, Share      bool
+	NecpUUID          [16]byte
+	Kept              map[[2]uint64]uint32
+	Mcast4            map[snapIPv4McastKey]bool
+	Mcast6            map[snapIPv6McastKey]bool
+	Sends, Takes      uint32
+	Gives             [2]time.Duration
+	Local, Distant    []byte
+	Ephemeral, Older  bool
+	Sent              bool
+}
+
+type snapSocket struct {
+	ID         uint32
+	ProtoKind  string // "localStream", "dnsConn", "datagrams", "tcp", "udp", "icmp", "kernControl", "route", "event"
+	PairID     uint32
+	PeerID     uint32
+	Data       []byte
+	CantSend   bool
+	CantRecv   bool
+	Second     bool
+	OptShut    bool
+	Events     *snapEventFilter
+	Least      int
+	Sends      int
+	Takes      int
+	Rights     []snapRights
+	Datagram   *snapDatagrams
+	Route      bool
+	Family     uint32
+	Kernel     []snapDatagram
+	TCP        *snapTCP
+	Control    *snapKernControl
+	UDP        *snapUDP
+	ICMP       *snapICMP
+	DNS        *snapDNSConn
+	Defunct    bool
+	Reuse      bool
+	ReusePort  bool
+	PeerCred   []byte
+	ListenCred []byte
+	LastPID    uint32
+	Gone       bool
+	Told       [2]uint64
+	Lone       bool
+	Name       []byte
+	Bound      bool
+	Listening  bool
+	Backlog    int
+	PendingIDs []uint32
+}
+
+type snapKernControl struct {
+	Part       uint32
+	Unit       uint32
+	Holds      uint32
+	Answers    [][]byte
+	Agents     []*snapNetAgent
+	ManyAgents bool
+}
+
+type snapKnote struct {
+	Event      snapKevent
+	Flags      uint32
+	Disabled   bool
+	Deferred   bool
+	Last       bool
+	Active     bool
+	DeadlineNs int64
+	Period     time.Duration
+	Once       bool
+	Seen       uint64
+	Fresh      bool
+	Never      bool
+	Signals    int64
+	ProcEvents uint32
+	Vnode      *snapVnodeWatch
+	PortID     uint32
+	Vanish     bool
+	Vanished   bool
+}
+
+type snapVnodeWatch struct {
+	File    snapHostFile
+	FileLoc hostFileLoc
+	Path    string
+	Ident   uint64
+	Want    uint32
+	Got     uint32
+}
+
+type snapUserKqueue struct {
+	ID      uint32
+	Notes   []snapKnote
+	Size    uint64
+	Changes uint64
+}
+
+type snapKqueueTimer struct {
+	Event      snapKevent
+	DeadlineNs int64
+	Armed      bool
+}
+
+type snapKqueueVnode struct {
+	Event    snapKevent
+	Watch    *snapVnodeWatch
+	Deferred bool
+	Vanished bool
+}
+
+type snapKqueue struct {
+	ID         uint64
+	Timers     map[uint64]snapKqueueTimer
+	Users      map[uint64]snapKevent
+	Signals    map[snapWatchKey]snapSignalWatch
+	Ports      map[snapWatchKey]snapKevent
+	Pipes      map[snapPipeWatch]snapKevent
+	KQs        map[snapPipeWatch]snapKevent
+	Vnodes     map[snapPipeWatch]snapKqueueVnode
+	Procs      map[snapWatchKey]snapKevent
+	Errors     []snapKevent
+	Ready      []snapKevent
+	Request    *snapKevent
+	ServicerID uint32
+	Buckets    map[uint64]uint32
+	Woken      map[uint64]bool
+	OwnerID    uint32
+	Made       bool
+}
+
+type snapPipeOp struct {
+	FDID       uint32
+	Into       []snapStretch
+	Room       uint64
+	Data       []byte
+	Done       int64
+	TimedID    uint32
+	Had        int
+	Sending    bool
+	Flags      uint64
+	Accepting  bool
+	Addr, Len  uint64
+	Connecting bool
+	Opening    bool
+	Number     uint64
+	Trying     bool
+	Closing    bool
+	Setting    []byte
+	From       []byte
+	Named      bool
+	Marks      uint32
+	FileIDs    []uint32
+	BesideSize int
+	Message    uint64
+	Beside     []byte
+	Truncated  bool
+}
+
+type snapRangeWait struct {
+	ID         snapHostFile
+	Loc        hostFileLoc
+	OwnerPID   uint32
+	OwnerStID  uint32
+	OwnerWhole bool
+	From, To   uint64
+	Write      bool
+	OnPID      uint32
+	OnStID     uint32
+	OnWhole    bool
+	Seq        uint64
+	FollowsTID uint32
+	Woken      bool
+}
+
+type snapPolling struct {
+	FDs, Count uint64
+	StdinFD    int
+	HasKQ      bool
+	KQIDs      []uint32
+}
+
+type snapThread struct {
+	ID           uint32
+	ThreadNum    int
+	User, System time.Duration
+	DIT          uint64
+	Port         uint32
+	Name         string
+	Taken        *snapTakenPlace
+	Importance   int32
+	SigWait      uint32
+	SigWaitOut   uint64
+	Fixed        bool
+	DarwinBG     bool
+	ExcPorts     map[int]snapExcAction
+	SelfPortID   uint32
+	ReadPortID   uint32
+	Regs         threadRegsSnap
+	PC, TSD      uint64
+	AMX          *snapAMXState
+	State        threadState
+	SuspendCount uint32
+	Kind         waitKind
+	Key          uint64
+	CondSeq      uint32
+	UlockAddr    uint64
+	Order        uint64
+	DeadlineNs   int64
+	Late         snapResult
+	Answer       *snapResult
+	Relaunched   bool
+	Reply        uint32
+	Receiving    *snapMessage
+	PipeOp       *snapPipeOp
+	Leaving      *int
+	RangeWait    *snapRangeWait
+	Selecting    *snapSelecting
+	Polling      *snapPolling
+	Kevent       *snapKeventWait
+	Cwd          string
+	Waiting4     *snapWaiting4
+	SigMask      uint32
+	Deaf         bool
+	AltStack     [2]uint64
+	OnStack      bool
+	Suspended    *uint32
+	Sleeping     bool
+	Arg0         uint64
+	Pthread      uint64
+	ServingKQKey uint64
+	HasServingKQ bool
+}
+
+type snapKeventWait struct {
+	QID    uint32
+	Events uint64
+	Room   uint64
+}
+
+type snapExcAction struct {
+	PortID   uint32
+	Behavior uint32
+	Flavor   uint32
+}
+
+type snapRWLock struct {
+	Queues       [2][]snapRWWaiter
+	LastUnlock   uint32
+	LastSeqWord  uint32
+	NextSeqWord  uint32
+	OverlapGuard bool
+	ResetSeen    bool
+	Preposts     uint32
+	PrepostL     uint32
+	PrepostS     uint32
+}
+
+type snapCondPrepost struct {
+	Hi   uint32
+	Rem  int
+	Port uint32
+}
+
+type snapRWWaiter struct {
+	Seq uint32
+	TID uint32
+}
+
+type snapXPCDict struct {
+	Data  []byte
+	Ports []uint32
+}
+
+type snapService struct {
+	ProviderID uint32
+	Demanded   bool
+	PortID     uint32
+	HolderID   uint32
+	Given      bool
+	Active     bool
+}
+
+type snapJobSocketMap struct {
+	Label string
+	Names map[string][]uint32
+}
+
+type snapProcess struct {
+	ID            uint32
+	Replaced      bool
+	PID           uint32
+	UID, GID      uint32
+	Groups        []uint32
+	Listed        []uint32
+	Name, Label   string
+	Cwd           string
+	Exe           []byte
+	Path, ExePath string
+	Identity      string
+	Entitlements  string
+	EntitleDER    []byte
+	Signature     []byte
+	Signed        bool
+	Platform      bool
+	SignedFlags   uint32
+	ExtraCSFlags  uint32
+	PlatformID    uint32
+	SDK           uint32
+	TextOff       uint64
+	Team, CdHash  string
+	QtnID         []byte
+	QtnFlags      uint64
+	Responsible   snapResponsibleToken
+	SandboxRefs   map[uint32]bool
+	NextSBRef     uint32
+	OS            map[string]string
+	Trace, Survey bool
+	VaultPassed   bool
+
+	Regions  []regionSnap
+	Pages    []snapPageRef
+	Along    []uint64
+	PageWise bool
+	Brk      uint64
+
+	FDs      map[uint64]uint32
+	NextPort uint32
+
+	Exited     bool
+	ExitedDone bool
+	Early      bool
+	TaskNameID uint32
+	TaskInspID uint32
+	Becoming   bool
+	Stopped    bool
+	StopTold   bool
+	Continued  bool
+	StopSig    uint64
+	PastEnd    bool
+	ControlT   bool
+	Detached   bool
+	Demanded   bool
+	SocksTaken map[string]bool
+	Plist      *snapJob
+	Events     map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
+	BootNames  map[string]bool
+	SysSession bool
+	StreamsAsk map[string]bool
+	Coalitions [2]uint64
+	SysAudit   bool
+	AIO        []snapAIOEntry
+	AuditAsid  uint32
+	AuditMasks [2]uint32
+	ExitCode   int
+	ExitWhole  uint32
+	EndSignal  int
+	Pending    []snapPendingSignal
+	Crash      string
+	ITimerDue  int64
+	ITimerInt  time.Duration
+	Fault      string
+	FaultKind  StopKind
+	CheckProt  bool
+	Resume     bool
+
+	Threads         []snapThread
+	CurrentTID      uint32
+	NextThread      int
+	Yield           bool
+	Waits           uint64
+	Semaphores      map[uint32]int
+	Handoffs        map[uint64]int
+	Conds           map[uint64][]snapCondPrepost
+	Kqueues         map[uint64]snapKqueue
+	RWLocks         map[uint64]snapRWLock
+	Names           map[uint32]snapRight
+	EventData       uint64
+	Ignored         map[int]int
+	SigActions      [numSignals]snapSigAction
+	Rlimits         map[uint64][2]uint64
+	Cmask           uint32
+	CmaskSet        bool
+	Nice            int64
+	DarwinBG        bool
+	DarwinBGExt     bool
+	Kind            uint32
+	KindUnknown     string
+	Images          []string
+	AppServices     map[string]snapService
+	AppClientID     uint32
+	AppInstanceIDs  []uint32
+	Role            int32
+	IOPolicies      map[[2]uint32]uint32
+	ThreadStart     uint64
+	WQThread        uint64
+	PthreadSize     uint64
+	TSDOffset       uint64
+	PortOffset      uint64
+	DispatchQOffset uint64
+
+	Log         []string
+	SysctlsGob  []byte
+	Entropy     int
+	Stdout      string
+	Stderr      string
+	UsageUser   time.Duration
+	UsageSys    time.Duration
+	UsageMinor  uint64
+	UsageMajor  uint64
+	UsagePeak   int
+	Charged     [2]time.Duration
+	ChildUsed   snapUsed
+
+	ParentID    uint32
+	PGroup      uint32
+	Session     uint32
+	Execed      bool
+	BeganNs     int64
+	TaskReadID  uint32
+	MustBe      *snapSameProcess
+	Policy      snapTaskPolicy
+	TargetTID   uint32
+	Registered  [3]snapCarried
+	Dirtying    uint32
+	FDRoom      int
+	Lineage     snapLineage
+	TaskID      uint32
+	Started     uint64
+	Argc        uint32
+	PPID        uint32
+	Reaped      bool
+	StdioID     uint32
+	Cloexec     map[uint64]bool
+	Guards      map[uint64]uint32
+	GuardVals   map[uint64]uint64
+	Special     map[int32]uint32 // specialPort -> portID
+	ExcPorts    map[int]snapExcAction
+	Restartable []snapRestartable
+	Ring        *snapReclaimRing
+	Clofork     map[uint64]bool
+	Attached    [shmEach]snapAttachment
+	SemUndo     []snapSemUndo
+	CPU         snapCPUTimes
+	Sugid       bool
+	Privexec    bool
+	Raising     *Owner
+	Others      *snapOtherIDs
+	Itself      *snapIdentity
+	Extensions  *snapExtensions
+
+	CacheDir   string
+	CachePaths []string
+	Inodes     map[string]uint64
+	Slide      uint64
+	SlideSet   bool
+	ImageInfo  [2]uint64
+}
+
+type snapAIOEntry struct {
+	CB       uint64
+	FD       int32
+	Err, Ret int64
+}
+
+type snapPendingSignal struct {
+	Sig        uint64
+	Code       int32
+	Status     int32
+	PID, UID   uint32
+	ToTID      uint32
+	ThreadOnly bool
+	Addr       uint64
+	ExcCode    uint64
+	Fault      bool
+}
+
+type snapIdentity struct {
+	UID, GID uint32
+	Groups   []uint32
+	Listed   []uint32
+	Others   *snapOtherIDs
+}
+
+type snapCPUTimes struct {
+	Timers   [2]snapCPUTimer
+	Limit    time.Duration
+	Limited  bool
+	Seen     [3]time.Duration
+	LookedNs int64
+	Spun     int
+	Counting bool
+	UntilNs  int64
+}
+
+type snapMappedFile struct {
+	ID       uint32
+	SharedID uint32
+	HostLoc  hostFileLoc
+	Shadow   []byte
+	Owed     bool
+	HostID   snapHostFile
+	Unsynced map[int]bool
+}
+
+type snapIOEntry struct {
+	ObjID               uint32
+	ID                  uint64
+	Name                string
+	Location            string
+	PlaceholderLocation bool
+	Properties          []snapIOProp
+	ChildIDs            []uint32
+	ParentID            uint32
+	Root                bool
+	KernelOnly          bool
+	PortID              uint32
+	IterRefs            int
+}
+
+type snapSegment struct {
+	Mode, Seq  uint16
+	Key        int32
+	UID, GID   uint32
+	CUID, CGID uint32
+	Size       uint64
+	LPID, CPID int32
+	Places     int
+	ATime      int64
+	DTime      int64
+	CTime      int64
+	MemoryID   uint32
+}
+
+type snapSysvShm struct {
+	Segments  [shmMost]snapSegment
+	LastFree  int
+	Used      int
+	Committed uint64
+}
+
+type snapSemWaiter struct {
+	ProcID uint32
+	TID    uint32
+	ID     int32
+	Ops    []snapSemDone
+	On     uint16
+	None   bool
+	Trying bool
+	Order  uint64
+}
+
+type snapSemSet struct {
+	Mode, Seq  uint16
+	Key        int32
+	UID, GID   uint32
+	CUID, CGID uint32
+	Sems       []snapSemaphore
+	OTime      int64
+	CTime      int64
+	Waiters    []snapSemWaiter
+}
+
+type snapSysvSem struct {
+	Sets   []snapSemSet
+	Total  int
+	CapMni int
+	CapMns int
+	CapMnu int
+}
+
+type snapMsgWaiter struct {
+	ProcID  uint32
+	TID     uint32
+	Order   uint64
+	ID      int32
+	Send    bool
+	At      uint64
+	Size    uint64
+	Kind    int64
+	Flags   uint64
+	ForRoom bool
+	Woken   bool
+}
+
+type snapMsgQueue struct {
+	Mode, Seq  uint16
+	Key        int32
+	UID, GID   uint32
+	CUID, CGID uint32
+	Messages   []snapQueued
+	Bytes      uint64
+	Room       uint64
+	LSPID      int32
+	LRPID      int32
+	STime      int64
+	RTime      int64
+	CTime      int64
+	OwnerIdx   int // index in Waiters, -1 if nil
+}
+
+type snapSysvMsg struct {
+	Queues   [msgQueues]snapMsgQueue
+	Headers  int
+	Segments int
+	Waiters  []snapMsgWaiter
+}
+
+type snapNamedWaiter struct {
+	ProcID uint32
+	TID    uint32
+	Order  uint64
+}
+
+type snapNamedSem struct {
+	ObjID    uint32
+	ID       uint64
+	Value    int
+	Mode     uint16
+	UID, GID uint32
+	Waiters  []snapNamedWaiter
+}
+
+type snapTerminal struct {
+	ObjID    uint32
+	ID       uint64
+	Number   int
+	Input    uint64
+	Output   uint64
+	Control  uint64
+	Local    uint64
+	Chars    [20]byte
+	InSpeed  uint64
+	OutSpeed uint64
+	Size     [4]uint16
+	Line     []byte
+	Echoed   int
+	Literal  bool
+	Typed    []byte
+	Lines    []snapTypedLine
+	Shown    []byte
+	Session  uint32
+	Front    uint32
+	Revoked  bool
+	Pinned   bool
+	Firsts   int
+	Seconds  int
+	Was      bool
+	Granted  bool
+	Owner    uint32
+	Unlocked bool
+	UntilNs  int64
+	Changes  uint64
+}
+
+type snapFSEReader struct {
+	ProcID uint32
+	TID    uint32
+	Order  uint64
+	Buf    uint64
+	Room   uint64
+}
+
+type snapFSEWatcher struct {
+	ID       uint32
+	Want     []int8
+	Depth    int
+	Queue    []*snapFSEvent
+	Dropped  bool
+	Compact  bool
+	Entitled bool
+	Skip     []uint32
+	Latest   uint64
+	Reader   *snapFSEReader
+}
+
+type snapFSEvents struct {
+	WatcherIDs []uint32
+	LastKind   int32
+	LastPID    int32
+	LastPath   string
+	LastNs     int64
+	LastEvent  *snapFSEvent
+	Mapped     bool
+	Linked     map[[2]uint64]bool
+}
+
+type snapRangeLock struct {
+	PID, StID uint32
+	Whole     bool
+	From, To  uint64
+	Write     bool
+}
+
+type snapSocketJobItem struct {
+	SockID uint32
+	Label  string
+}
+
+type snapAuditSessionKV struct {
+	ID   uint32
+	Info snapAuditInfo
+}
+
+type snapClassMap struct {
+	B       []byte
+	Nodes   int
+	Count   int
+	Strings int
+	Regex   []int
+	Vars    []string
+	Entry   int
+	Names   *snapFilterNames
+}
+
+type snapFilterNames struct {
+	Filter    map[string]int
+	Attribute map[int]string
+}
+
+type snapshotMachine struct {
+	Magic        string
+	Platform     dyldcache.Platform
+	CacheUUID    [16]byte
+	HasMain      bool
+	OS           map[string]string
+	User         snapUser
+	CacheDir     string
+	CacheName    string
+	Dyld         []byte
+	ClockElapNs  int64 // snapNow.Sub(clock.boot)
+	DeadlineNs   int64
+	SettlingNs   int64
+
+	Mounts     []snapMount
+	MountsData bool // true when filled record exists in mountsDir
+
+	DiagnosticPtrSet bool
+	DiagnosticVal    uint32
+
+	Procs     []snapProcess
+	RunningID uint32
+	HasKext   bool
+	Kext      *kextHostSnap
+
+	Shared         []snapShared
+	NamedShared    map[string]uint32
+	Spans          []snapSpan
+	FDs            []snapFD
+	Statuses       []snapStatus
+	Pipes          []snapPipe
+	SockPairs      []snapSocketPair
+	Sockets        []snapSocket
+	Ports          []snapPort
+	UserKqueues    []snapUserKqueue
+	NamedSems      []snapNamedSem
+	NamedSemsMap   map[string]uint32
+	Terminals      []snapTerminal
+	Shm            snapSysvShm
+	Sem            snapSysvSem
+	Msg            snapSysvMsg
+	SessTerms      map[uint32]uint32
+	FSEWatchers    []snapFSEWatcher
+	FSE            snapFSEvents
+	IOEntries      []snapIOEntry
+	IORootID       uint32
+	IOLastID       uint64
+	IOPowerID      uint64
+	IOPowerIter    int
+	IOPowerConn    int
+	IOKextIDs      map[string]uint64
+	IOKextIter     map[string]int
+	IOKextConn     map[string]int
+	IODriverIDs    []uint64
+	IODriverIter   []int
+	IODriverConn   []int
+	IOMainID          uint32
+	IOPowerPortID     uint32
+	IOPowerRootPortID uint32
+	IOResPortID       uint32
+	Identity          *Identity
+	IdentityBlob      []byte
+	MappedFiles    []snapMappedFile
+	Services       map[string]snapService
+	UserServices   map[string]snapService
+	Asked          map[string]bool
+	AskedOfUser    map[string]bool
+	Coalitions     uint64
+	CoalitionsHeld map[uint64]bool
+	AuditSessions  []snapAuditSessionKV
+	AuditNext      uint32
+	AuditPorts     map[uint32]uint32
+	JobHandles     map[uint32]xpcUUIDValue
+	JobMonitors    map[uint32][]uint32
+	Marks          map[string]map[uint32]bool
+	AgentSessions  []*snapKernControl
+	Default6       uint32
+	ExceptionsID   uint32
+	ResourcesGob   []byte
+
+	Profiles     []string
+	ProfilesErr  string
+	SetClassCall uint32
+	SetClassDone bool
+	BastionCall  uint32
+	BastionDone  bool
+	ProtVolCalls [2]uint32
+	ProtVolDone  bool
+	Bastion      []byte
+	ClassMap     *snapClassMap
+	ClassMapErr  string
+	ClassMapRead bool
+	ClassNums    map[string]int
+	SandboxUsers *snapSandboxUserTable
+
+	FIFOs          []snapHostFileKV[bool]
+	SocketJobs     []snapSocketJobItem
+	SocketsLoaded  bool
+	LoadedStarted  bool
+	JobSockets     []snapJobSocketMap
+	BoundSockets   []snapHostFileKV[uint32]
+	TCPPorts       map[uint16]*snapTCPPort
+	TCPListeners   map[snapTCPSlot]uint32
+	ControlUnits   uint32
+	TCPTried6      uint32
+	TCPMade6       uint32
+	TCPTried       uint32
+	TCPMade        uint32
+	UDPPorts       map[uint16][]uint32
+	UDPLast        uint16
+	TCPLast        uint16
+	TCPLow         uint16
+	UDPLow         uint16
+	FIFOPipes      []snapHostFileKV[uint32]
+	FileChanges    []snapHostFileKV[uint64]
+	VnodeWatched   bool
+	FileWatched    bool
+	Owners         []snapHostFileKV[Owner]
+	Version        string
+	VersionErr     string
+	UUID           []byte
+	UUIDErr        string
+	LogStrings     []byte
+	LogStringsErr  string
+	CPUType        uint32
+	CPUSubtype     uint32
+	CPURead        bool
+	CPUErr         string
+	Layout         []byte
+	LayoutErr      string
+	ZoneOffset     int64
+	PowerAggr      map[uint32]uint32
+	PowerAssert    uint32
+	PowerClamshell uint32
+	Said           []snapHostFileKV[uint16]
+	Flags          []snapHostFileKV[uint32]
+	Xattrs         []snapHostFileKV[map[string][]byte]
+	Purgeable      []snapHostFileKV[uint64]
+	Logins         map[uint32]string
+	Classes        []snapHostFileKV[int8]
+	Containers     []snapHostFileKV[bool]
+	ACLs           []snapHostFileKV[*snapACL]
+	Resolver       uint32
+	Caches         [2]uint32
+	Polls          []snapCarried
+	MulticastRoute bool
+	EventID        uint32
+	PipeCounter    uint64
+	HostPortID     uint32
+	ClocksPortID   uint32
+	PsetPortID     uint32
+	Seen           map[snapFileID]string
+	Ranges         []snapHostFileKV[[]snapRangeLock]
+	LockNames      map[string]uint64
+	SystemWritten  int64
+	LockSeq        uint64
+	Uniques        uint64
+	Versions       uint32
+	LaunchdUUID    *[16]byte
+	LaunchdPlat    *uint32
+	Started        uint32
+	JobStarts      map[string]int
+}
+
+type snapTCPPort struct {
+	Held    []uint32
+	Lingers map[uint32]int64
+}
+
+type snapStatus struct {
+	ID          uint32
+	Flags       uint32
+	Descriptors int
+	At          int64
+	Seeks       uint64
+	Written     bool
+	Locked      bool
+}
+
+type pageBuilder struct {
+	buf   []byte
+	index map[[32]byte]int32
+}
+
+func newPageBuilder() *pageBuilder {
+	return &pageBuilder{index: map[[32]byte]int32{}}
+}
+
+func (pb *pageBuilder) add(page []byte) int32 {
+	if isAllZero(page) {
+		return -1
+	}
+	sum := sha256.Sum256(page)
+	if idx, ok := pb.index[sum]; ok {
+		return idx
+	}
+	idx := int32(len(pb.buf) / pageSize)
+	pb.index[sum] = idx
+	pb.buf = append(pb.buf, page...)
+	return idx
+}
+
+const noSnapTime = math.MinInt64
+
+type snapEncoder struct {
+	m       *Machine
+	snapNow time.Time
+	pages   *pageBuilder
+	rwThreads map[*rangeWait]*thread
+
+	procIDs     map[*Process]uint32
+	threadIDs   map[*thread]uint32
+	portIDs     map[*port]uint32
+	portQueue   []*port
+	sharedIDs   map[*sharedMemory]uint32
+	spanIDs     map[*span]uint32
+	fdIDs       map[fd]uint32
+	fdQueue     []fd
+	statusIDs   map[*status]uint32
+	pipeIDs     map[*pipe]uint32
+	pairIDs     map[*socketPair]uint32
+	sockIDs     map[*socket]uint32
+	sockQueue   []*socket
+	kqIDs       map[*userKqueue]uint32
+	semIDs      map[*namedSemaphore]uint32
+	ttyIDs      map[*terminal]uint32
+	fseIDs      map[*fseWatcher]uint32
+	ioEntryIDs  map[*ioEntry]uint32
+	ioList      []*ioEntry
+
+	hostIndex  map[hostFile]hostFileLoc
+	hostRemap  map[hostFile]hostFile // oldID in live mount -> cloned baseID in snap mountsDir
+	filledPath string
+	mountsDir  string
+}
+
+func (e *snapEncoder) relTime(t time.Time) int64 {
+	if t.IsZero() {
+		return noSnapTime
+	}
+	return int64(t.Sub(e.snapNow))
+}
+
+func (e *snapEncoder) procID(p *Process) uint32 {
+	if p == nil {
+		return 0
+	}
+	return e.procIDs[p]
+}
+
+func (e *snapEncoder) threadID(t *thread) uint32 {
+	if t == nil {
+		return 0
+	}
+	return e.threadIDs[t]
+}
+
+func (e *snapEncoder) portID(q *port) uint32 {
+	if q == nil {
+		return 0
+	}
+	if id, ok := e.portIDs[q]; ok {
+		return id
+	}
+	id := uint32(len(e.portIDs) + 1)
+	e.portIDs[q] = id
+	e.portQueue = append(e.portQueue, q)
+	return id
+}
+
+func (e *snapEncoder) sharedID(s *sharedMemory) uint32 {
+	if s == nil {
+		return 0
+	}
+	if id, ok := e.sharedIDs[s]; ok {
+		return id
+	}
+	id := uint32(len(e.sharedIDs) + 1)
+	e.sharedIDs[s] = id
+	return id
+}
+
+func (e *snapEncoder) spanID(sp *span) uint32 {
+	if sp == nil {
+		return 0
+	}
+	if id, ok := e.spanIDs[sp]; ok {
+		return id
+	}
+	e.sharedID(sp.of)
+	id := uint32(len(e.spanIDs) + 1)
+	e.spanIDs[sp] = id
+	return id
+}
+
+func (e *snapEncoder) statusID(st *status) uint32 {
+	if st == nil {
+		return 0
+	}
+	if id, ok := e.statusIDs[st]; ok {
+		return id
+	}
+	id := uint32(len(e.statusIDs) + 1)
+	e.statusIDs[st] = id
+	return id
+}
+
+func (e *snapEncoder) pipeID(p *pipe) uint32 {
+	if p == nil {
+		return 0
+	}
+	if id, ok := e.pipeIDs[p]; ok {
+		return id
+	}
+	id := uint32(len(e.pipeIDs) + 1)
+	e.pipeIDs[p] = id
+	return id
+}
+
+func (e *snapEncoder) pairID(sp *socketPair) uint32 {
+	if sp == nil {
+		return 0
+	}
+	if id, ok := e.pairIDs[sp]; ok {
+		return id
+	}
+	id := uint32(len(e.pairIDs) + 1)
+	e.pairIDs[sp] = id
+	return id
+}
+
+func (e *snapEncoder) sockID(s *socket) uint32 {
+	if s == nil {
+		return 0
+	}
+	if id, ok := e.sockIDs[s]; ok {
+		return id
+	}
+	id := uint32(len(e.sockIDs) + 1)
+	e.sockIDs[s] = id
+	e.sockQueue = append(e.sockQueue, s)
+	return id
+}
+
+func (e *snapEncoder) fdID(f fd) uint32 {
+	if f == nil {
+		return 0
+	}
+	if id, ok := e.fdIDs[f]; ok {
+		return id
+	}
+	id := uint32(len(e.fdIDs) + 1)
+	e.fdIDs[f] = id
+	e.fdQueue = append(e.fdQueue, f)
+	return id
+}
+
+func (e *snapEncoder) kqID(q *userKqueue) uint32 {
+	if q == nil {
+		return 0
+	}
+	if id, ok := e.kqIDs[q]; ok {
+		return id
+	}
+	id := uint32(len(e.kqIDs) + 1)
+	e.kqIDs[q] = id
+	return id
+}
+
+func (e *snapEncoder) semID(s *namedSemaphore) uint32 {
+	if s == nil {
+		return 0
+	}
+	if id, ok := e.semIDs[s]; ok {
+		return id
+	}
+	id := uint32(len(e.semIDs) + 1)
+	e.semIDs[s] = id
+	return id
+}
+
+func (e *snapEncoder) ttyID(t *terminal) uint32 {
+	if t == nil {
+		return 0
+	}
+	if id, ok := e.ttyIDs[t]; ok {
+		return id
+	}
+	id := uint32(len(e.ttyIDs) + 1)
+	e.ttyIDs[t] = id
+	return id
+}
+
+func (e *snapEncoder) fseID(w *fseWatcher) uint32 {
+	if w == nil {
+		return 0
+	}
+	if id, ok := e.fseIDs[w]; ok {
+		return id
+	}
+	id := uint32(len(e.fseIDs) + 1)
+	e.fseIDs[w] = id
+	return id
+}
+
+func (e *snapEncoder) ioEntryID(en *ioEntry) uint32 {
+	if en == nil {
+		return 0
+	}
+	if id, ok := e.ioEntryIDs[en]; ok {
+		return id
+	}
+	id := uint32(len(e.ioEntryIDs) + 1)
+	e.ioEntryIDs[en] = id
+	e.ioList = append(e.ioList, en)
+	return id
+}
+
+func (e *snapEncoder) locOf(id hostFile) (snapHostFile, hostFileLoc) {
+	if id == (hostFile{}) {
+		return snapHostFile{}, hostFileLoc{Unresolved: true}
+	}
+	remapped := id
+	if nid, ok := e.hostRemap[id]; ok {
+		remapped = nid
+	}
+	if loc, ok := e.hostIndex[id]; ok {
+		return toSnapHostFile(remapped), loc
+	}
+	return toSnapHostFile(remapped), hostFileLoc{Unresolved: true}
+}
+
+// Snapshot captures the complete quiescent state of m into a reusable Snapshot that can instantiate
+// new runnable Machine instances in memory or be saved to disk.
+func (m *Machine) Snapshot() (*Snapshot, error) {
+	if m.stepping {
+		return nil, errors.New("cannot snapshot machine mid-instruction step")
+	}
+	if m.login != nil {
+		return nil, errors.New("cannot snapshot machine while user login is in progress")
+	}
+	if m.utilStore != nil {
+		return nil, errors.New("cannot snapshot machine with active AVP device storage")
+	}
+	for _, p := range append(slices.Clone(m.procs), m.replaced...) {
+		if p != nil && p.inKextRPC {
+			return nil, fmt.Errorf("cannot snapshot while %s is inside a kext RPC", p.name)
+		}
+	}
+
+	m.flushDeferred()
+
+	mountsDir, err := os.MkdirTemp("", "ipswrun-snap-*")
+	if err != nil {
+		return nil, err
+	}
+	cleanupMounts := true
+	defer func() {
+		if cleanupMounts {
+			_ = os.RemoveAll(mountsDir)
+		}
+	}()
+
+	enc := &snapEncoder{
+		m:          m,
+		snapNow:    m.clock.now(),
+		pages:      newPageBuilder(),
+		rwThreads:  map[*rangeWait]*thread{},
+		procIDs:    map[*Process]uint32{},
+		threadIDs:  map[*thread]uint32{},
+		portIDs:    map[*port]uint32{},
+		sharedIDs:  map[*sharedMemory]uint32{},
+		spanIDs:    map[*span]uint32{},
+		fdIDs:      map[fd]uint32{},
+		statusIDs:  map[*status]uint32{},
+		pipeIDs:    map[*pipe]uint32{},
+		pairIDs:    map[*socketPair]uint32{},
+		sockIDs:    map[*socket]uint32{},
+		kqIDs:      map[*userKqueue]uint32{},
+		semIDs:     map[*namedSemaphore]uint32{},
+		ttyIDs:     map[*terminal]uint32{},
+		fseIDs:     map[*fseWatcher]uint32{},
+		ioEntryIDs: map[*ioEntry]uint32{},
+		hostIndex:  map[hostFile]hostFileLoc{},
+		hostRemap:  map[hostFile]hostFile{},
+		mountsDir:  mountsDir,
+	}
+
+	sm, err := enc.encode()
+	if err != nil {
+		return nil, err
+	}
+	cleanupMounts = false
+	return &Snapshot{
+		state:          sm,
+		pageData:       enc.pages.buf,
+		mountsDir:      mountsDir,
+		ownedMountsDir: true,
+	}, nil
+}
+
+func (m *Machine) flushDeferred() {
+	if len(m.deferred) == 0 {
+		return
+	}
+	fns := m.deferred
+	m.deferred = nil
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
+	m := e.m
+	out := make([]snapMount, len(m.mounts))
+	hasFilled := false
+	filledPath := filepath.Join(e.mountsDir, "filled")
+	var filledLines []string
+
+	for i := range m.mounts {
+		mt := &m.mounts[i]
+		subName := fmt.Sprintf("m%d", i)
+		dstDir := filepath.Join(e.mountsDir, subName)
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			return nil, false, err
+		}
+		dstRoot, err := os.OpenRoot(dstDir)
+		if err != nil {
+			return nil, false, err
+		}
+		var dstRootSt syscall.Stat_t
+		if err := statInRoot(dstRoot, ".", false, &dstRootSt); err != nil {
+			dstRoot.Close()
+			return nil, false, err
+		}
+		var srcRootSt syscall.Stat_t
+		if mt.statRaw(".", false, &srcRootSt) == nil {
+			srcRootID := hostFileOf(&srcRootSt)
+			dstRootID := hostFileOf(&dstRootSt)
+			e.hostIndex[srcRootID] = hostFileLoc{MountIdx: i, Rel: "."}
+			e.hostRemap[srcRootID] = dstRootID
+			if mt.hasOverlay() && mt.baseRootID != (hostFile{}) {
+				e.hostIndex[mt.baseRootID] = hostFileLoc{MountIdx: i, Rel: "."}
+				e.hostRemap[mt.baseRootID] = dstRootID
+			}
+		}
+
+		var dirModes []struct {
+			rel  string
+			mode os.FileMode
+			mtim time.Time
+		}
+		if err := e.flattenSubtree(i, mt, dstRoot, ".", &dirModes); err != nil {
+			dstRoot.Close()
+			return nil, false, err
+		}
+		for j := len(dirModes) - 1; j >= 0; j-- {
+			dm := dirModes[j]
+			_ = dstRoot.Chmod(dm.rel, dm.mode)
+			_ = dstRoot.Chtimes(dm.rel, time.Time{}, dm.mtim)
+		}
+		dstRoot.Close()
+
+		// Record any filled metadata belonging to this mount using remapped inodes.
+		for dir, ok := range mt.populated {
+			if ok {
+				hasFilled = true
+				filledLines = append(filledLines, mt.guest+"\t"+dir)
+			}
+		}
+		for rel, k := range mt.kept {
+			hasFilled = true
+			ino := k.ino
+			var st syscall.Stat_t
+			if mt.statRaw(rel, false, &st) == nil {
+				if nid, ok := e.hostRemap[hostFileOf(&st)]; ok {
+					ino = nid.ino
+				}
+			}
+			said := "-"
+			if k.said {
+				said = fmt.Sprintf("%o", k.mode)
+			}
+			filledLines = append(filledLines, fmt.Sprintf("%s\t%s\t%d\t%d\t%s\t%d\t%s",
+				ownerLine, mt.guest, k.UID, k.GID, said, ino, rel))
+		}
+		for oldIno, df := range mt.deferred {
+			hasFilled = true
+			ino := oldIno
+			var st syscall.Stat_t
+			if mt.statRaw(df.rel, false, &st) == nil {
+				if nid, ok := e.hostRemap[hostFileOf(&st)]; ok {
+					ino = nid.ino
+				}
+			}
+			filledLines = append(filledLines, fmt.Sprintf("%s\t%s\t%d\t%s",
+				deferredLine, mt.guest, ino, df.rel))
+		}
+
+		out[i] = snapMount{
+			Idx:        i,
+			Guest:      mt.guest,
+			Data:       mt.dataOn != 0,
+			SubDir:     subName,
+			BaseDev:    uint64(dstRootSt.Dev),
+			BaseIno:    dstRootSt.Ino,
+			HasHome:    mt.guest == m.user.home,
+			TemplateAt: mt.templateAt,
+		}
+	}
+	if hasFilled {
+		if err := os.WriteFile(filledPath, []byte(strings.Join(filledLines, "\n")+"\n"), 0o600); err != nil {
+			return nil, false, err
+		}
+		for i := range out {
+			out[i].FilledName = "filled"
+		}
+	}
+	return out, hasFilled, nil
+}
+
+func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root, rel string, dirModes *[]struct {
+	rel  string
+	mode os.FileMode
+	mtim time.Time
+}) error {
+	names, _, err := mt.readDir(rel, e.m.said)
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		child := name
+		if rel != "." {
+			child = pathpkg.Join(rel, name)
+		}
+		var srcSt syscall.Stat_t
+		if err := mt.statRaw(child, false, &srcSt); err != nil {
+			return err
+		}
+		oldID := hostFileOf(&srcSt)
+		e.hostIndex[oldID] = hostFileLoc{MountIdx: mountIdx, Rel: child}
+		mtim := time.Unix(srcSt.Mtimespec.Sec, srcSt.Mtimespec.Nsec)
+		switch srcSt.Mode & syscall.S_IFMT {
+		case syscall.S_IFDIR:
+			if err := dstRoot.Mkdir(child, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err != nil {
+				return err
+			}
+			e.hostRemap[oldID] = hostFileOf(&dstSt)
+			*dirModes = append(*dirModes, struct {
+				rel  string
+				mode os.FileMode
+				mtim time.Time
+			}{child, os.FileMode(srcSt.Mode & 0o7777), mtim})
+			if err := e.flattenSubtree(mountIdx, mt, dstRoot, child, dirModes); err != nil {
+				return err
+			}
+		case syscall.S_IFLNK:
+			to, err := mt.readlink(child)
+			if err != nil {
+				return err
+			}
+			if err := dstRoot.Symlink(to, child); err != nil {
+				return err
+			}
+			_ = linkTimes(target{root: dstRoot, rel: child}, time.Time{}, mtim)
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err == nil {
+				e.hostRemap[oldID] = hostFileOf(&dstSt)
+			}
+		case syscall.S_IFREG:
+			srcRoot := mt.root
+			if mt.hasOverlay() && !mt.inUpper(child) {
+				srcRoot = mt.base
+			}
+			if err := cloneFileCoW(srcRoot, child, dstRoot, child, os.FileMode(srcSt.Mode&0o7777)); err != nil {
+				return err
+			}
+			_ = dstRoot.Chtimes(child, time.Time{}, mtim)
+			var dstSt syscall.Stat_t
+			if err := statInRoot(dstRoot, child, false, &dstSt); err == nil {
+				e.hostRemap[oldID] = hostFileOf(&dstSt)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *snapEncoder) encode() (snapshotMachine, error) {
+	m := e.m
+	mounts, hasFilled, err := e.flattenMounts()
+	if err != nil {
+		return snapshotMachine{}, err
+	}
+
+	allProcs := make([]*Process, 0, len(m.procs)+len(m.replaced))
+	replacedSet := map[*Process]bool{}
+	for _, p := range m.procs {
+		allProcs = append(allProcs, p)
+	}
+	for _, p := range m.replaced {
+		replacedSet[p] = true
+		allProcs = append(allProcs, p)
+	}
+	for i, p := range allProcs {
+		e.procIDs[p] = uint32(i + 1)
+		for _, th := range p.threads {
+			tid := uint32(len(e.threadIDs) + 1)
+			e.threadIDs[th] = tid
+			if th.rangeWait != nil {
+				e.rwThreads[th.rangeWait] = th
+			}
+		}
+	}
+
+	var osMap map[string]string
+	for _, p := range m.procs {
+		if len(p.os) > 0 {
+			osMap = maps.Clone(p.os)
+			break
+		}
+	}
+	var cacheUUID [16]byte
+	var cacheName string
+	var platform dyldcache.Platform
+	if m.cfg.Cache != nil {
+		cacheUUID = m.cfg.Cache.UUID
+		cacheName = m.cfg.Cache.Name
+		platform = m.cfg.Cache.Platform
+	}
+
+	if osMap == nil {
+		osMap = map[string]string{}
+	}
+	sm := snapshotMachine{
+		Magic:        snapshotMagic,
+		Platform:     platform,
+		CacheUUID:    cacheUUID,
+		HasMain:      m.hasMain && len(m.procs) > 0,
+		OS:           osMap,
+		User:         toSnapUser(m.user),
+		CacheDir:     m.cfg.CacheDir,
+		CacheName:    cacheName,
+		Dyld:         m.dyld,
+		ClockElapNs:  int64(e.snapNow.Sub(m.clock.boot)),
+		DeadlineNs:   e.relTime(m.deadline),
+		SettlingNs:   e.relTime(m.settling),
+		Mounts:       mounts,
+		MountsData:   hasFilled,
+		RunningID:    e.procID(m.running),
+		HasKext:      m.kext != nil,
+		Services:     map[string]snapService{},
+		UserServices: map[string]snapService{},
+		NamedShared:  map[string]uint32{},
+		NamedSemsMap: map[string]uint32{},
+		Asked:        maps.Clone(m.asked),
+		AskedOfUser:  maps.Clone(m.askedOfUser),
+		Coalitions:   m.coalitions,
+		CoalitionsHeld: maps.Clone(m.coalitionsHeld),
+		AuditNext:    m.auditNext,
+		AuditPorts:   map[uint32]uint32{},
+		JobHandles:   map[uint32]xpcUUIDValue{},
+		JobMonitors:  map[uint32][]uint32{},
+		Marks:        cloneBoolUint32Map(m.marks),
+		Default6:     m.default6,
+		ExceptionsID: e.portID(m.exceptions),
+		Profiles:     slices.Clone(m.profiles),
+		ProfilesErr:  errText(m.profilesErr),
+		SetClassCall: m.sandboxSetClassCall,
+		SetClassDone: m.sandboxSetClassDone,
+		BastionCall:  m.sandboxBastionCall,
+		BastionDone:  m.sandboxBastionDone,
+		ProtVolCalls: m.protectedVolumeCalls,
+		ProtVolDone:  m.protectedVolumeDone,
+		Bastion:      slices.Clone(m.bastion),
+		ClassMapErr:  errText(m.classMapErr),
+		ClassMapRead: m.classMapRead,
+		ClassNums:    maps.Clone(m.classNumbers),
+		SocketsLoaded: m.socketsLoaded,
+		LoadedStarted: m.loadedStarted,
+		ControlUnits: m.controlUnits,
+		TCPTried6:    m.tcpTried6,
+		TCPMade6:     m.tcpMade6,
+		TCPTried:     m.tcpTried,
+		TCPMade:      m.tcpMade,
+		TCPPorts:     map[uint16]*snapTCPPort{},
+		TCPListeners: map[snapTCPSlot]uint32{},
+		UDPPorts:     map[uint16][]uint32{},
+		UDPLast:      m.udpLast,
+		TCPLast:      m.tcpLast,
+		TCPLow:       m.tcpLow,
+		UDPLow:       m.udpLow,
+		VnodeWatched: m.vnodeWatched,
+		FileWatched:  m.fileWatched,
+		Version:      m.version,
+		VersionErr:   errText(m.versionErr),
+		UUID:         slices.Clone(m.uuid),
+		UUIDErr:      errText(m.uuidErr),
+		LogStrings:   slices.Clone(m.logStrings),
+		LogStringsErr: errText(m.logStringsErr),
+		CPUType:      m.cpuType,
+		CPUSubtype:   m.cpuSubtype,
+		CPURead:      m.cpuRead,
+		CPUErr:       errText(m.cpuErr),
+		Layout:       slices.Clone(m.layout),
+		LayoutErr:    errText(m.layoutErr),
+		ZoneOffset:   m.zoneOffset,
+		PowerAggr:    maps.Clone(m.powerAggressiveness),
+		PowerAssert:  m.powerUserAssertions,
+		PowerClamshell: m.powerClamshellState,
+		Logins:       maps.Clone(m.logins),
+		Resolver:     m.resolver,
+		Caches:       m.caches,
+		MulticastRoute: m.multicastRoute,
+		EventID:      m.eventID,
+		PipeCounter:  m.pipes,
+		HostPortID:   e.portID(m.host),
+		ClocksPortID: e.portID(m.clocks),
+		PsetPortID:   e.portID(m.pset),
+		Seen:         map[snapFileID]string{},
+		LockNames:    maps.Clone(m.lockNames),
+		SystemWritten: m.systemWritten,
+		LockSeq:      m.lockSeq,
+		Uniques:      m.uniques,
+		Versions:     m.versions,
+		Started:      m.started,
+		JobStarts:    maps.Clone(m.jobStarts),
+		SessTerms:    map[uint32]uint32{},
+		IOPowerID:    m.ioPowerID,
+		IOPowerIter:  m.ioPowerIterRefs,
+		IOPowerConn:  m.ioPowerConns,
+		IOKextIDs:    maps.Clone(m.ioKextIDs),
+		IOKextIter:   maps.Clone(m.ioKextIterRefs),
+		IOKextConn:   maps.Clone(m.ioKextConns),
+		IODriverIDs:  slices.Clone(m.ioDriverIDs),
+		IODriverIter: slices.Clone(m.ioDriverIterRefs),
+		IODriverConn: slices.Clone(m.ioDriverConns),
+		IOMainID:          e.portID(m.ioMain),
+		IOPowerPortID:     e.portID(m.ioPower),
+		IOPowerRootPortID: e.portID(m.ioPowerRoot),
+		IOResPortID:       e.portID(m.ioResources),
+		IdentityBlob:      slices.Clone(m.identityBlob),
+		IORootID:     e.ioEntryID(m.ioRoot),
+		IOLastID:     m.ioLastID,
+	}
+	if m.cfg.Identity != nil {
+		id := *m.cfg.Identity
+		sm.Identity = &id
+	}
+	if m.diagnostic != nil {
+		sm.DiagnosticPtrSet = true
+		sm.DiagnosticVal = *m.diagnostic
+	}
+	if m.launchdUUID != nil {
+		u := *m.launchdUUID
+		sm.LaunchdUUID = &u
+	}
+	if m.launchdPlatform != nil {
+		v := *m.launchdPlatform
+		sm.LaunchdPlat = &v
+	}
+	if len(m.resources) > 0 {
+		b, err := encodeAnyGob(m.resources)
+		if err != nil {
+			return snapshotMachine{}, err
+		}
+		sm.ResourcesGob = b
+	}
+	if m.classMap != nil {
+		cm := &snapClassMap{
+			B:       slices.Clone(m.classMap.b),
+			Nodes:   m.classMap.nodes,
+			Count:   m.classMap.count,
+			Strings: m.classMap.strings,
+			Regex:   slices.Clone(m.classMap.regex),
+			Vars:    slices.Clone(m.classMap.vars),
+			Entry:   m.classMap.entry,
+		}
+		if m.classMap.names != nil {
+			cm.Names = &snapFilterNames{
+				Filter:    maps.Clone(m.classMap.names.filter),
+				Attribute: maps.Clone(m.classMap.names.attribute),
+			}
+		}
+		sm.ClassMap = cm
+	}
+	if m.sandboxUsers != nil {
+		sm.SandboxUsers = toSnapSandboxUserTable(m.sandboxUsers)
+	}
+	for fid, name := range m.seen {
+		sm.Seen[toSnapFileID(fid)] = name
+	}
+
+	// Register all shared memory blocks from m.shared and m.named first.
+	for _, s := range m.shared {
+		e.sharedID(s)
+	}
+	for name, s := range m.named {
+		sm.NamedShared[name] = e.sharedID(s)
+	}
+
+	// Audit sessions & job metadata.
+	for id, ai := range m.auditSessions {
+		if ai != nil {
+			sm.AuditSessions = append(sm.AuditSessions, snapAuditSessionKV{
+				ID:   id,
+				Info: snapAuditInfo{Auid: ai.auid, Port: ai.port, Kind: ai.kind, Addr: ai.addr, Flags: ai.flags},
+			})
+		}
+	}
+	for sid, q := range m.auditPorts {
+		sm.AuditPorts[sid] = e.portID(q)
+	}
+	for p, h := range m.jobHandles {
+		sm.JobHandles[e.procID(p)] = h
+	}
+	for p, list := range m.jobMonitors {
+		pids := make([]uint32, len(list))
+		for i, q := range list {
+			pids[i] = e.portID(q)
+		}
+		sm.JobMonitors[e.procID(p)] = pids
+	}
+
+	// Services.
+	for name, svc := range m.services {
+		sm.Services[name] = snapService{
+			ProviderID: e.procID(svc.provider),
+			Demanded:   svc.demanded,
+			PortID:     e.portID(svc.port),
+			HolderID:   e.procID(svc.holder),
+			Given:      svc.given,
+			Active:     svc.active,
+		}
+	}
+	for name, svc := range m.userServices {
+		sm.UserServices[name] = snapService{
+			ProviderID: e.procID(svc.provider),
+			Demanded:   svc.demanded,
+			PortID:     e.portID(svc.port),
+			HolderID:   e.procID(svc.holder),
+			Given:      svc.given,
+			Active:     svc.active,
+		}
+	}
+
+	// Polls.
+	for _, c := range m.polls {
+		sm.Polls = append(sm.Polls, e.encodeCarried(c))
+	}
+
+	// Agent sessions & controls.
+	for _, kc := range m.agentSessions {
+		sm.AgentSessions = append(sm.AgentSessions, e.encodeKernControl(kc))
+	}
+
+	// Semaphores, terminals, job sockets, socket jobs, TCP/UDP maps, FSEvents.
+	for name, s := range m.semaphores {
+		sm.NamedSemsMap[name] = e.semID(s)
+	}
+	for _, t := range m.terminals {
+		e.ttyID(t)
+	}
+	for sid, t := range m.sessionTerminals {
+		sm.SessTerms[sid] = e.ttyID(t)
+	}
+	for label, fdsByName := range m.jobSockets {
+		item := snapJobSocketMap{Label: label, Names: map[string][]uint32{}}
+		for nm, list := range fdsByName {
+			ids := make([]uint32, len(list))
+			for i, f := range list {
+				ids[i] = e.fdID(f)
+			}
+			item.Names[nm] = ids
+		}
+		sm.JobSockets = append(sm.JobSockets, item)
+	}
+	for s, sj := range m.socketJobs {
+		if sj != nil {
+			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: sj.Label})
+		}
+	}
+	for portNum, tp := range m.tcpPorts {
+		if tp == nil {
+			continue
+		}
+		stp := &snapTCPPort{Lingers: map[uint32]int64{}}
+		for s := range tp.held {
+			stp.Held = append(stp.Held, e.sockID(s))
+		}
+		for s, until := range tp.lingers {
+			stp.Lingers[e.sockID(s)] = e.relTime(until)
+		}
+		sm.TCPPorts[portNum] = stp
+	}
+	for slot, s := range m.tcpListeners {
+		sm.TCPListeners[snapTCPSlot{Port: slot.port, Six: slot.six}] = e.sockID(s)
+	}
+	for portNum, list := range m.udpPorts {
+		ids := make([]uint32, len(list))
+		for i, s := range list {
+			ids[i] = e.sockID(s)
+		}
+		sm.UDPPorts[portNum] = ids
+	}
+
+	// FSEvents.
+	wids := make([]uint32, len(m.fse.watchers))
+	for i, w := range m.fse.watchers {
+		wids[i] = e.fseID(w)
+	}
+	sm.FSE = snapFSEvents{
+		WatcherIDs: wids,
+		LastKind:   m.fse.last.kind,
+		LastPID:    m.fse.last.pid,
+		LastPath:   m.fse.last.path,
+		LastNs:     e.relTime(m.fse.last.time),
+		LastEvent:  toSnapFSEvent(m.fse.last.event),
+		Mapped:     m.fse.mapped,
+		Linked:     maps.Clone(m.fse.linked),
+	}
+
+	// Encode SysV IPC.
+	sm.Shm = e.encodeSysVShm()
+	sm.Sem = e.encodeSysVSem()
+	sm.Msg = e.encodeSysVMsg()
+
+	// Encode hostFile metadata maps.
+	for hf, v := range m.fifos {
+		if !v {
+			continue
+		}
+		nhf, loc := e.locOf(hf)
+		sm.FIFOs = append(sm.FIFOs, snapHostFileKV[bool]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, s := range m.sockets {
+		nhf, loc := e.locOf(hf)
+		sm.BoundSockets = append(sm.BoundSockets, snapHostFileKV[uint32]{ID: nhf, Loc: loc, Val: e.sockID(s)})
+	}
+	for hf, pp := range m.fifoPipes {
+		nhf, loc := e.locOf(hf)
+		sm.FIFOPipes = append(sm.FIFOPipes, snapHostFileKV[uint32]{ID: nhf, Loc: loc, Val: e.pipeID(pp)})
+	}
+	for hf, c := range m.fileChanges {
+		nhf, loc := e.locOf(hf)
+		sm.FileChanges = append(sm.FileChanges, snapHostFileKV[uint64]{ID: nhf, Loc: loc, Val: c})
+	}
+	for hf, o := range m.owners {
+		nhf, loc := e.locOf(hf)
+		sm.Owners = append(sm.Owners, snapHostFileKV[Owner]{ID: nhf, Loc: loc, Val: o})
+	}
+	for hf, v := range m.said {
+		nhf, loc := e.locOf(hf)
+		sm.Said = append(sm.Said, snapHostFileKV[uint16]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, v := range m.flags {
+		nhf, loc := e.locOf(hf)
+		sm.Flags = append(sm.Flags, snapHostFileKV[uint32]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, xm := range m.xattrs {
+		if len(xm) == 0 {
+			continue
+		}
+		xcopy := make(map[string][]byte, len(xm))
+		for k, v := range xm {
+			xcopy[k] = slices.Clone(v)
+		}
+		nhf, loc := e.locOf(hf)
+		sm.Xattrs = append(sm.Xattrs, snapHostFileKV[map[string][]byte]{ID: nhf, Loc: loc, Val: xcopy})
+	}
+	for hf, v := range m.purgeable {
+		nhf, loc := e.locOf(hf)
+		sm.Purgeable = append(sm.Purgeable, snapHostFileKV[uint64]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, v := range m.classes {
+		nhf, loc := e.locOf(hf)
+		sm.Classes = append(sm.Classes, snapHostFileKV[int8]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, v := range m.containers {
+		if !v {
+			continue
+		}
+		nhf, loc := e.locOf(hf)
+		sm.Containers = append(sm.Containers, snapHostFileKV[bool]{ID: nhf, Loc: loc, Val: v})
+	}
+	for hf, a := range m.acls {
+		if a == nil {
+			continue
+		}
+		nhf, loc := e.locOf(hf)
+		acopy := &snapACL{Flags: a.flags, Entries: make([][]byte, len(a.entries))}
+		for i, ent := range a.entries {
+			acopy.Entries[i] = slices.Clone(ent)
+		}
+		sm.ACLs = append(sm.ACLs, snapHostFileKV[*snapACL]{ID: nhf, Loc: loc, Val: acopy})
+	}
+	for hf, rls := range m.ranges {
+		nhf, loc := e.locOf(hf)
+		out := make([]snapRangeLock, len(rls))
+		for i, rl := range rls {
+			out[i] = snapRangeLock{
+				PID:   rl.owner.pid,
+				StID:  e.statusID(rl.owner.file),
+				Whole: rl.owner.whole,
+				From:  rl.from,
+				To:    rl.to,
+				Write: rl.write,
+			}
+		}
+		sm.Ranges = append(sm.Ranges, snapHostFileKV[[]snapRangeLock]{ID: nhf, Loc: loc, Val: out})
+	}
+	for hf, mf := range m.mappedFiles {
+		nhf, loc := e.locOf(hf)
+		sm.MappedFiles = append(sm.MappedFiles, snapMappedFile{
+			ID:       e.sharedID(mf.shared),
+			SharedID: e.sharedID(mf.shared),
+			HostLoc:  loc,
+			Shadow:   slices.Clone(mf.shadow),
+			Owed:     mf.owed,
+			HostID:   nhf,
+			Unsynced: maps.Clone(mf.unsynced),
+		})
+	}
+
+	// Processes (and their threads, regions, RAM pages, kqueues, ports, fds).
+	for _, p := range allProcs {
+		sp, err := e.encodeProcess(p, replacedSet[p])
+		if err != nil {
+			return snapshotMachine{}, err
+		}
+		sm.Procs = append(sm.Procs, sp)
+	}
+
+	// kextHost (if initialized).
+	if m.kext != nil {
+		ks, err := e.encodeKext(m.kext)
+		if err != nil {
+			return snapshotMachine{}, err
+		}
+		sm.Kext = ks
+	}
+
+	// Drain graph queues (ports, fds, sockets may reference each other transitively) until fixed point.
+	portPos, fdPos, sockPos := 0, 0, 0
+	for portPos < len(e.portQueue) || fdPos < len(e.fdQueue) || sockPos < len(e.sockQueue) {
+		for ; portPos < len(e.portQueue); portPos++ {
+			q := e.portQueue[portPos]
+			sp, err := e.encodePort(q, e.portIDs[q])
+			if err != nil {
+				return snapshotMachine{}, err
+			}
+			sm.Ports = append(sm.Ports, sp)
+		}
+		for ; fdPos < len(e.fdQueue); fdPos++ {
+			f := e.fdQueue[fdPos]
+			sfd, err := e.encodeFD(f, e.fdIDs[f])
+			if err != nil {
+				return snapshotMachine{}, err
+			}
+			sm.FDs = append(sm.FDs, sfd)
+		}
+		for ; sockPos < len(e.sockQueue); sockPos++ {
+			s := e.sockQueue[sockPos]
+			ss := e.encodeSocket(s, e.sockIDs[s])
+			sm.Sockets = append(sm.Sockets, ss)
+		}
+	}
+
+	// Flush remaining object tables discovered while draining queues.
+	for i := 0; i < len(e.ioList); i++ {
+		sm.IOEntries = append(sm.IOEntries, e.encodeIOEntry(e.ioList[i], e.ioEntryIDs[e.ioList[i]]))
+	}
+	sm.Spans = e.encodeSpans()
+	sm.Shared = e.encodeShareds()
+	sm.Statuses = e.encodeStatuses()
+	sm.Pipes = e.encodePipes()
+	sm.SockPairs = e.encodeSocketPairs()
+	sm.UserKqueues = e.encodeUserKqueues()
+	sm.NamedSems = e.encodeNamedSems()
+	sm.Terminals = e.encodeTerminals()
+	sm.FSEWatchers = e.encodeFSEWatchers()
+
+	return sm, nil
+}
+
+func (e *snapEncoder) encodeCarried(c carried) snapCarried {
+	return snapCarried{
+		PortID:      e.portID(c.port),
+		Disposition: c.disposition,
+		At:          c.at,
+		In:          c.in,
+		Name:        c.name,
+	}
+}
+
+func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
+	sp := snapPort{
+		ID:         id,
+		OwnerID:    e.procID(q.owner),
+		Name:       q.name,
+		Set:        q.set,
+		DueNs:      e.relTime(q.due),
+		Context:    q.context,
+		Dead:       q.dead,
+		MemoryID:   e.spanID(q.memory),
+		Sends:      q.sends,
+		Made:       q.made,
+		NoSenderID: e.portID(q.noSenders),
+		Destroyed:  q.destroyed,
+		Onces:      q.onces,
+		Seqno:      q.seqno,
+		Enqueued:   q.enqueued,
+		Limit:      q.limit,
+		Guarded:    q.guarded,
+		Strict:     q.strict,
+		Flags:      q.flags,
+	}
+	if q.dnssd != nil {
+		sp.Dnssd = &snapDnssdPort{Listener: q.dnssd.listener, ReplyID: e.portID(q.dnssd.reply)}
+	}
+	for _, setP := range q.sets {
+		sp.SetIDs = append(sp.SetIDs, e.portID(setP))
+	}
+	for _, msg := range q.queue {
+		sm := snapMachMessage{
+			Data:    slices.Clone(msg.data),
+			Reply:   e.encodeCarried(msg.reply),
+			Memory:  make([]snapOutOfLine, len(msg.memory)),
+			Aux:     slices.Clone(msg.aux),
+			Sender:  msg.sender,
+			Version: msg.version,
+			FromID:  e.procID(msg.from),
+			Moved:   msg.moved,
+			Once:    msg.once,
+		}
+		for _, c := range msg.rights {
+			sm.Rights = append(sm.Rights, e.encodeCarried(c))
+		}
+		for i, o := range msg.memory {
+			sm.Memory[i] = toSnapOutOfLine(o)
+		}
+		sp.Queue = append(sp.Queue, sm)
+	}
+	if q.object != nil {
+		sp.HasObject = true
+		obj, err := e.encodePortObject(q.object)
+		if err != nil {
+			return snapPort{}, err
+		}
+		sp.Object = obj
+	}
+	return sp, nil
+}
+
+func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
+	switch v := o.(type) {
+	case ioMain:
+		return snapPortObject{Kind: "ioMain", IOMain: true}, nil
+	case ioResources:
+		return snapPortObject{Kind: "ioResources", IOResources: true}, nil
+	case powerRoot:
+		return snapPortObject{Kind: "powerRoot", IOPower: true}, nil
+	case powerPlaneRoot:
+		return snapPortObject{Kind: "powerPlaneRoot"}, nil
+	case interestObject:
+		return snapPortObject{Kind: "interestObject"}, nil
+	case *powerConnection:
+		return snapPortObject{Kind: "powerConnection", IOConnClos: v.closed}, nil
+	case auditSessionObject:
+		return snapPortObject{Kind: "auditSession", AuditSess: v.session}, nil
+	case taskToken:
+		return snapPortObject{Kind: "taskToken", TaskTokPID: e.procID(v.of)}, nil
+	case *ioEntry:
+		return snapPortObject{Kind: "ioEntry", IOEntryID: e.ioEntryID(v)}, nil
+	case *ioWalk:
+		levels := make([]snapIOCursor, len(v.level))
+		for i, c := range v.level {
+			ids := make([]uint32, len(c.entries))
+			for j, ent := range c.entries {
+				ids[j] = e.ioEntryID(ent)
+			}
+			levels[i] = snapIOCursor{EntryIDs: ids, Next: c.next, CurrentID: e.ioEntryID(c.current)}
+		}
+		return snapPortObject{
+			Kind: "ioWalk", IOWalkFrom: e.ioEntryID(v.from), IOWalkPlane: v.plane, IOWalkOpts: v.options, IOWalkLvls: levels,
+		}, nil
+	case *fileport:
+		return snapPortObject{Kind: "fileport", FileportPID: e.procID(v.p), FileportFD: e.fdID(v.file)}, nil
+	case *kextObjPort:
+		return snapPortObject{Kind: "kextObjPort", KextObjPtr: v.objAddr}, nil
+	case *kextInterest:
+		return snapPortObject{Kind: "kextInterest", KextIntNotifier: v.notifier}, nil
+	case kextService:
+		return snapPortObject{Kind: "kextService", KextSvcCls: v.class, KextSvcObj: v.obj}, nil
+	case ioService:
+		return snapPortObject{Kind: "ioService", IOSvcIndex: v.index}, nil
+	case *ioIterator:
+		items := make([]snapIOFound, len(v.services))
+		for i, sv := range v.services {
+			switch f := sv.(type) {
+			case *ioEntry:
+				items[i] = snapIOFound{Kind: "entry", EntryID: e.ioEntryID(f)}
+			case powerRoot:
+				items[i] = snapIOFound{Kind: "power"}
+			case powerPlaneRoot:
+				items[i] = snapIOFound{Kind: "powerPlane"}
+			case ioResources:
+				items[i] = snapIOFound{Kind: "resources"}
+			case kextService:
+				items[i] = snapIOFound{Kind: "kext", Class: f.class, ObjPtr: f.obj}
+			case ioService:
+				items[i] = snapIOFound{Kind: "driver", Index: f.index}
+			default:
+				return snapPortObject{}, fmt.Errorf("unsupported ioIterator entry %T in snapshot", f)
+			}
+		}
+		return snapPortObject{Kind: "ioIterator", IOIterNext: v.next, IOIterItems: items}, nil
+	case *ioConnection:
+		switch c := v.client.(type) {
+		case *kextUserClient:
+			return snapPortObject{
+				Kind: "ioConnection", IOConnKind: "kext", IOConnClos: v.closed,
+				TaskTokPID: e.procID(c.proc), KextUCPtr: c.ptr, KextUCMaps: slices.Clone(c.maps), KextUCSvc: c.service,
+			}, nil
+		default:
+			return snapPortObject{}, fmt.Errorf("unsupported UserClient %T in snapshot", v.client)
+		}
+	case kernelPort:
+		slot := ""
+		switch {
+		case v.at == &e.m.host:
+			slot = "m.host"
+		case v.at == &e.m.clocks:
+			slot = "m.clocks"
+		case v.at == &e.m.pset:
+			slot = "m.pset"
+		case v.of != nil && v.at == &v.of.task:
+			slot = "p.task"
+		case v.of != nil && v.at == &v.of.taskName:
+			slot = "p.taskName"
+		case v.of != nil && v.at == &v.of.taskInspect:
+			slot = "p.taskInspect"
+		case v.of != nil && v.at == &v.of.taskRead:
+			slot = "p.taskRead"
+		case v.thread != nil && v.at == &v.thread.self:
+			slot = "t.self"
+		case v.thread != nil && v.at == &v.thread.read:
+			slot = "t.read"
+		}
+		return snapPortObject{
+			Kind: "kernelPort", KernelKind: v.kind, KernelOfID: e.procID(v.of),
+			KernelThID: e.threadID(v.thread), KernelSlot: slot,
+		}, nil
+	case *excReplyPort:
+		return snapPortObject{Kind: "excReply", ExcProcID: e.procID(v.proc), ExcThreadID: e.threadID(v.th), ExcDone: v.done}, nil
+	}
+	return snapPortObject{}, fmt.Errorf("unsupported port kernelObject %T in snapshot", o)
+}
+
+func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
+	b := f.base()
+	sfd := snapFD{
+		ID:        id,
+		Path:      b.path,
+		Pos:       b.pos,
+		Flags:     b.flags,
+		NoSigpipe: b.noSigpipe,
+		StatusID:  e.statusID(b.state),
+	}
+	switch v := f.(type) {
+	case *hostFileFD:
+		sfd.FDType = "hostFile"
+		sfd.Names = slices.Clone(v.names)
+		sfd.Kinds = maps.Clone(v.kinds)
+		sfd.FSEGone = toSnapFSEPart(v.fseGone)
+		switch {
+		case v.path == "/dev/null" || v.path == "/dev/zero" || v.path == "/dev/urandom" || v.path == "/dev/random":
+			sfd.HostKind = "dev"
+			sfd.DevPath = v.path
+		case v.path == GuestExe:
+			sfd.HostKind = "guestExe"
+		default:
+			var st syscall.Stat_t
+			if syscall.Fstat(v.host, &st) == nil {
+				_, loc := e.locOf(hostFileOf(&st))
+				sfd.HostLoc = loc
+				if pos, err := syscall.Seek(v.host, 0, io.SeekCurrent); err == nil {
+					sfd.SeekPos = pos
+				}
+				if loc.Unresolved {
+					// If opened under a mount path, resolve guest path to mount/rel.
+					found := false
+					if v.path != "" {
+						for mi, mt := range e.m.mounts {
+							if under(v.path, mt.guest) {
+								sfd.HostKind = "mount"
+								sfd.HostLoc = hostFileLoc{MountIdx: mi, Rel: mt.rel(v.path)}
+								found = true
+								break
+							}
+						}
+					}
+					if !found && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+						// Unlinked regular file kept alive by open descriptor.
+						sfd.HostKind = "unlinked"
+						buf := make([]byte, st.Size)
+						if st.Size > 0 {
+							_, _ = syscall.Pread(v.host, buf, 0)
+						}
+						sfd.Unlinked = buf
+						sfd.OpenMode = uint32(st.Mode & 0o7777)
+					}
+				} else {
+					sfd.HostKind = "mount"
+				}
+			}
+		}
+	case *stdioFile:
+		sfd.FDType = "stdio"
+		sfd.StdioHost = v.host
+	case *dirFile:
+		sfd.FDType = "dir"
+		sfd.Names = slices.Clone(v.names)
+		sfd.Kinds = maps.Clone(v.kinds)
+		sfd.Inode = v.inode
+	case *dataFile:
+		sfd.FDType = "data"
+		sfd.Inode = v.inode
+		sfd.Data = slices.Clone(v.data)
+	case *cacheFile:
+		sfd.FDType = "cache"
+		sfd.Inode = v.inode
+	case *shmFile:
+		sfd.FDType = "shm"
+		sfd.SharedID = e.sharedID(v.shared)
+	case *symlinkFD:
+		sfd.FDType = "symlink"
+		sfd.SymTarget = v.target
+		sfd.Inode = v.inode
+		sfd.SymSystem = v.system
+		if v.root != nil {
+			for mi := range e.m.mounts {
+				if e.m.mounts[mi].root == v.root {
+					sfd.SymLoc = hostFileLoc{MountIdx: mi, Rel: v.rel}
+					break
+				}
+			}
+		}
+	case *pipeFD:
+		sfd.FDType = "pipe"
+		sfd.Refs = v.refs
+		sfd.PipeID = e.pipeID(v.pipe)
+		sfd.Both = v.both
+	case *socketFD:
+		sfd.FDType = "socket"
+		sfd.Refs = v.refs
+		sfd.SockID = e.sockID(v.sock)
+	case *ttyFD:
+		sfd.FDType = "tty"
+		sfd.Refs = v.refs
+		sfd.TTYID = e.ttyID(v.tty)
+		sfd.First = v.first
+		sfd.Own = v.own
+		sfd.Dead = v.dead
+	case *semFD:
+		sfd.FDType = "sem"
+		sfd.Refs = v.refs
+		sfd.SemID = e.semID(v.sem)
+	case *userKqueue:
+		sfd.FDType = "kqueue"
+		sfd.KQID = e.kqID(v)
+	case *necpSession:
+		sfd.FDType = "necp"
+		sfd.Necp = toSnapNecpSession(v)
+	case *necpClientFD:
+		sfd.FDType = "necpClient"
+		sfd.NecpCli = toSnapNecpClientFD(v)
+	case *nexusController:
+		sfd.FDType = "nexus"
+		sfd.Nexus = toSnapNexusController(v)
+	case *fseWatcher:
+		sfd.FDType = "fseWatcher"
+		sfd.Refs = v.refs
+		sfd.FSEID = e.fseID(v)
+	case *fseDeviceFD:
+		sfd.FDType = "fseDevice"
+		sfd.Refs = v.refs
+	default:
+		return snapFD{}, fmt.Errorf("unsupported fd type %T in snapshot", f)
+	}
+	return sfd, nil
+}
+
+func (e *snapEncoder) encodeLocalBase(ss *snapSocket, lb *localBase) {
+	ss.Name = slices.Clone(lb.name)
+	ss.Takes = lb.takes
+	ss.Least = lb.least
+	ss.Bound = lb.bound
+	ss.Reuse = lb.reuse
+	ss.ReusePort = lb.reusePort
+	ss.OptShut = lb.optionsWhenShut
+}
+
+func (e *snapEncoder) encodeLocalStream(ss *snapSocket, l *localStream) {
+	e.encodeLocalBase(ss, &l.localBase)
+	ss.Lone = l.lone
+	ss.Listening = l.listening
+	ss.Backlog = l.backlog
+	for _, p := range l.pending {
+		ss.PendingIDs = append(ss.PendingIDs, e.sockID(p))
+	}
+	ss.Sends = l.sends
+	for _, r := range l.rights {
+		if r == nil {
+			continue
+		}
+		fids := make([]uint32, len(r.files))
+		for i, f := range r.files {
+			fids[i] = e.fdID(f)
+		}
+		ss.Rights = append(ss.Rights, snapRights{FDIDs: fids, At: r.at, Size: r.size})
+	}
+	ss.PeerCred = slices.Clone(l.peerCred)
+	ss.ListenCred = slices.Clone(l.listenCred)
+	ss.Defunct = l.defunct
+}
+
+func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
+	ss := snapSocket{
+		ID:       id,
+		PairID:   e.pairID(s.pair),
+		PeerID:   e.sockID(s.peer),
+		Data:     slices.Clone(s.data),
+		CantSend: s.cantSend,
+		CantRecv: s.cantReceive,
+		Second:   s.second,
+		LastPID:  s.lastPID,
+		Gone:     s.gone,
+		Told:     s.told,
+	}
+	switch pr := s.proto.(type) {
+	case *localStream:
+		ss.ProtoKind = "localStream"
+		e.encodeLocalStream(&ss, pr)
+	case *dnsConn:
+		ss.ProtoKind = "dnsConn"
+		e.encodeLocalStream(&ss, &pr.localStream)
+		ss.DNS = toSnapDNSConn(pr)
+	case *datagrams:
+		ss.ProtoKind = "datagrams"
+		e.encodeLocalBase(&ss, &pr.localBase)
+		dgs := make([]snapDatagram, len(pr.messages))
+		for i, m := range pr.messages {
+			dgs[i] = toSnapDatagram(m)
+		}
+		dg := &snapDatagrams{
+			Messages: dgs,
+			Bytes:    pr.bytes,
+			ToID:     e.sockID(pr.to),
+			Reset:    pr.reset,
+			WasReset: pr.wasReset,
+			Closed:   pr.closed,
+		}
+		for _, f := range pr.from {
+			dg.FromIDs = append(dg.FromIDs, e.sockID(f))
+		}
+		ss.Datagram = dg
+	case *tcp:
+		ss.ProtoKind = "tcp"
+		pending := make([]uint32, len(pr.pending))
+		for i, ps := range pr.pending {
+			pending[i] = e.sockID(ps)
+		}
+		ss.TCP = &snapTCP{
+			State: pr.state, Listening: pr.listening, Backlog: pr.backlog, PendingIDs: pending,
+			Six: pr.six, Only: pr.only, Mapped: pr.mapped, Lone: pr.lone,
+			Hops: pr.hops, Class: pr.class, Hopped: pr.hopped, Stamps: pr.stamps, Service: pr.service,
+			Ports: pr.ports, Port: pr.port, Any: pr.any, Far: pr.far, Out: slices.Clone(pr.out),
+			Ending: pr.ending, First: pr.first, Ended: pr.ended, Deaf: pr.deaf,
+			Linger: pr.linger, Gives: pr.gives, Tos: pr.tos, Traffic: pr.traffic, Failed: pr.failed, Closed: pr.closed,
+			WaitsNs: e.relTime(pr.waits), Nodelay: pr.nodelay, NoGone: pr.noGone, Reuse: pr.reuse, Share: pr.share,
+			Alive: pr.alive, Keep: pr.keep, Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant),
+			Patience: pr.patience, NotSentLowat: pr.notSentLowat, NecpUUID: pr.necpUUID, DelegatedPID: pr.delegatedPID,
+		}
+	case *udp:
+		ss.ProtoKind = "udp"
+		wait := make([]snapUDPDatagram, len(pr.waiting))
+		for i, dg := range pr.waiting {
+			wait[i] = toSnapUDPDatagram(dg)
+		}
+		m4 := make(map[snapIPv4McastKey]bool, len(pr.mcast4))
+		for k, v := range pr.mcast4 {
+			m4[snapIPv4McastKey{Multi: k.multi, Iface: k.iface}] = v
+		}
+		m6 := make(map[snapIPv6McastKey]bool, len(pr.mcast6))
+		for k, v := range pr.mcast6 {
+			m6[snapIPv6McastKey{Addr: k.addr, Ifindex: k.ifindex}] = v
+		}
+		ss.UDP = &snapUDP{
+			Six: pr.six, Only: pr.only, Mapped: pr.mapped, Port: pr.port, Any: pr.any, Connected: pr.connected,
+			Far: pr.far, FarOlder: pr.farOlder, Waiting: wait, Failed: pr.failed,
+			Reuse: pr.reuse, Share: pr.share, NecpUUID: pr.necpUUID, Kept: maps.Clone(pr.kept),
+			Mcast4: m4, Mcast6: m6,
+			Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
+			Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant), Ephemeral: pr.ephemeral, Older: pr.older, Sent: pr.sent,
+		}
+	case *icmp:
+		ss.ProtoKind = "icmp"
+		wait := make([]snapICMPDatagram, len(pr.waiting))
+		for i, dg := range pr.waiting {
+			wait[i] = snapICMPDatagram{Data: slices.Clone(dg.data), From: slices.Clone(dg.from)}
+		}
+		ss.ICMP = &snapICMP{
+			Six: pr.six, Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
+			Bound: pr.bound, Local: slices.Clone(pr.local), Connected: pr.connected, Distant: slices.Clone(pr.distant),
+			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, NextID: pr.nextID,
+		}
+	case *kernControl:
+		ss.ProtoKind = "kernControl"
+		ss.Control = e.encodeKernControl(pr)
+	case *routeSock:
+		ss.ProtoKind = "route"
+		ss.Route = true
+		ss.Family = pr.family
+		for _, kdg := range pr.messages {
+			ss.Kernel = append(ss.Kernel, toSnapDatagram(kdg))
+		}
+	case *eventSock:
+		ss.ProtoKind = "event"
+		ef := pr.eventFilter
+		ss.Events = toSnapEventFilter(&ef)
+		for _, kdg := range pr.messages {
+			ss.Kernel = append(ss.Kernel, toSnapDatagram(kdg))
+		}
+	}
+	return ss
+}
+
+func (e *snapEncoder) encodeKernControl(kc *kernControl) *snapKernControl {
+	out := &snapKernControl{
+		Part:       kc.part,
+		Unit:       kc.unit,
+		Holds:      kc.holds,
+		ManyAgents: kc.manyAgents,
+	}
+	for _, ans := range kc.answers {
+		out.Answers = append(out.Answers, slices.Clone(ans))
+	}
+	for _, a := range kc.agents {
+		if a == nil {
+			continue
+		}
+		out.Agents = append(out.Agents, toSnapNetAgent(a))
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, error) {
+	sysBytes, err := encodeAnyGob(p.sysctls)
+	if err != nil {
+		return snapProcess{}, fmt.Errorf("encode process %s sysctls: %w", p.name, err)
+	}
+	jobSnap, err := toSnapJob(p.plist)
+	if err != nil {
+		return snapProcess{}, fmt.Errorf("encode process %s plist: %w", p.name, err)
+	}
+	sp := snapProcess{
+		ID:              e.procID(p),
+		Replaced:        replaced,
+		PID:             p.pid,
+		UID:             p.uid,
+		GID:             p.gid,
+		Groups:          slices.Clone(p.groups),
+		Listed:          slices.Clone(p.listed),
+		Name:            p.name,
+		Label:           p.label,
+		Cwd:             p.cwd,
+		Exe:             slices.Clone(p.exe),
+		Path:            p.path,
+		ExePath:         p.exePath,
+		Identity:        p.identity,
+		Entitlements:    p.entitlements,
+		EntitleDER:      slices.Clone(p.entitlementsDER),
+		Signature:       slices.Clone(p.signature),
+		Signed:          p.signed,
+		Platform:        p.platform,
+		SignedFlags:     p.signedFlags,
+		ExtraCSFlags:    p.extraCSFlags,
+		PlatformID:      p.platformID,
+		SDK:             p.sdk,
+		TextOff:         p.textOff,
+		Team:            p.team,
+		CdHash:          p.cdhash,
+		QtnID:           slices.Clone(p.qtnID),
+		QtnFlags:        p.qtnFlags,
+		Responsible:     snapResponsibleToken{UID: p.responsible.uid, GID: p.responsible.gid, PID: p.responsible.pid, Version: p.responsible.version, Unique: p.responsible.unique},
+		SandboxRefs:     maps.Clone(p.sandboxRefs),
+		NextSBRef:       p.nextSandboxRef,
+		OS:              maps.Clone(p.os),
+		Trace:           p.trace,
+		Survey:          p.survey,
+		VaultPassed:     p.vaultPassed,
+		Brk:             p.brk,
+		FDs:             map[uint64]uint32{},
+		NextPort:        p.nextPort,
+		Exited:          p.exited,
+		ExitedDone:      p.exitedDone,
+		Early:           p.early,
+		TaskNameID:      e.portID(p.taskName),
+		TaskInspID:      e.portID(p.taskInspect),
+		Becoming:        p.becoming,
+		Stopped:         p.stopped,
+		StopTold:        p.stopTold,
+		Continued:       p.continued,
+		StopSig:         p.stopSignal,
+		PastEnd:         p.pastEnd,
+		ControlT:        p.controlt,
+		Detached:        p.detached,
+		Demanded:        p.demanded,
+		SocksTaken:      maps.Clone(p.socketsTaken),
+		Plist:           jobSnap,
+		Events:          map[string]map[string]*snapXPCDict{},
+		BootNames:       maps.Clone(p.bootstrapNames),
+		SysSession:      p.systemSession,
+		StreamsAsk:      maps.Clone(p.streamsAsked),
+		Coalitions:      p.coalitions,
+		SysAudit:        p.systemAudit,
+		AuditAsid:       p.auditAsid,
+		AuditMasks:      p.auditMasks,
+		ExitCode:        p.exitCode,
+		ExitWhole:       p.exitWhole,
+		EndSignal:       p.endSignal,
+		Crash:           p.crash,
+		ITimerDue:       e.relTime(p.itimer.due),
+		ITimerInt:       p.itimer.interval,
+		Fault:           p.fault,
+		FaultKind:       p.faultKind,
+		CheckProt:       p.checkProt,
+		Resume:          p.resume,
+		CurrentTID:      e.threadID(p.current),
+		NextThread:      p.nextThread,
+		Yield:           p.yield,
+		Waits:           p.waits,
+		Semaphores:      maps.Clone(p.semaphores),
+		Handoffs:        maps.Clone(p.handoffs),
+		Conds:           map[uint64][]snapCondPrepost{},
+		Kqueues:         map[uint64]snapKqueue{},
+		RWLocks:         map[uint64]snapRWLock{},
+		Names:           map[uint32]snapRight{},
+		EventData:       p.eventData,
+		Ignored:         maps.Clone(p.ignored),
+		Rlimits:         maps.Clone(p.rlimits),
+		Cmask:           p.cmask,
+		CmaskSet:        p.cmaskSet,
+		Nice:            p.nice,
+		DarwinBG:        p.darwinBG,
+		DarwinBGExt:     p.darwinBGExt,
+		Kind:            p.kind,
+		KindUnknown:     p.kindUnknown,
+		Role:            p.role,
+		Images:          slices.Clone(p.images),
+		AppClientID:     e.procID(p.appClient),
+		IOPolicies:      maps.Clone(p.iopolicies),
+		ThreadStart:     p.threadStart,
+		WQThread:        p.wqThread,
+		PthreadSize:     p.pthreadSize,
+		TSDOffset:       p.tsdOffset,
+		PortOffset:      p.portOffset,
+		DispatchQOffset: p.dispatchQOffset,
+		Log:             slices.Clone(p.log),
+		SysctlsGob:      sysBytes,
+		Entropy:         p.entropy,
+		Stdout:          p.stdout.String(),
+		Stderr:          p.stderr.String(),
+		UsageUser:       p.usage.user,
+		UsageSys:        p.usage.system,
+		UsageMinor:      p.usage.minor,
+		UsageMajor:      p.usage.major,
+		UsagePeak:       p.usage.peak,
+		Charged:         p.charged,
+		ChildUsed: snapUsed{
+			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
+			Most: p.childrenUsed.most, Minor: p.childrenUsed.minor, Major: p.childrenUsed.major, Waits: p.childrenUsed.waits,
+		},
+		ParentID:        e.procID(p.parent),
+		PGroup:          p.pgroup,
+		Session:         p.session,
+		Execed:          p.execed,
+		BeganNs:         e.relTime(p.began),
+		TaskReadID:      e.portID(p.taskRead),
+		MustBe:          toSnapSameProcess(p.mustBe),
+		Policy:          snapTaskPolicy{Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
+		TargetTID:       e.threadID(p.target),
+		Dirtying:        uint32(p.dirtying),
+		FDRoom:          p.fdRoom,
+		Lineage: snapLineage{
+			UUID: p.lineage.uuid, Unique: p.lineage.unique, ParentUnique: p.lineage.parentUnique,
+			Version: p.lineage.version, ParentVersion: p.lineage.parentVersion,
+		},
+		TaskID:          e.portID(p.task),
+		Started:         p.started,
+		Argc:            p.argc,
+		PPID:            p.ppid,
+		Reaped:          p.reaped,
+		StdioID:         e.procID(p.stdio),
+		Cloexec:         maps.Clone(p.cloexec),
+		Guards:          maps.Clone(p.guards),
+		GuardVals:       maps.Clone(p.guardVals),
+		Special:         map[int32]uint32{},
+		ExcPorts:        map[int]snapExcAction{},
+		Clofork:         maps.Clone(p.clofork),
+		CPU: snapCPUTimes{
+			Timers: [2]snapCPUTimer{
+				{Left: int64(p.cpu.timers[0].left), Interval: int64(p.cpu.timers[0].interval)},
+				{Left: int64(p.cpu.timers[1].left), Interval: int64(p.cpu.timers[1].interval)},
+			},
+			Limit: p.cpu.limit, Limited: p.cpu.limited, Seen: p.cpu.seen,
+			LookedNs: e.relTime(p.cpu.looked), Spun: p.cpu.spun, Counting: p.cpu.counting, UntilNs: e.relTime(p.cpu.until),
+		},
+		Sugid:      p.sugid,
+		Privexec:   p.privexec,
+		Others:     toSnapOtherIDs(p.others),
+		PageWise:   p.pageWise,
+		CacheDir:   p.cacheDir,
+		Inodes:     maps.Clone(p.inodes),
+		Slide:      p.slide,
+		SlideSet:   p.slideSet,
+		ImageInfo:  p.imageInfo,
+	}
+	if len(p.along) > 0 {
+		sp.Along = slices.Sorted(maps.Keys(p.along))
+	}
+	for _, ae := range p.aio {
+		if ae != nil {
+			sp.AIO = append(sp.AIO, snapAIOEntry{CB: ae.cb, FD: ae.fd, Err: ae.err, Ret: ae.ret})
+		}
+	}
+	if len(p.appServices) > 0 {
+		sp.AppServices = make(map[string]snapService, len(p.appServices))
+		for name, sv := range p.appServices {
+			if sv != nil {
+				sp.AppServices[name] = snapService{ProviderID: e.procID(sv.provider), PortID: e.portID(sv.port), Active: sv.active}
+			}
+		}
+	}
+	for _, ap := range p.appInstances {
+		sp.AppInstanceIDs = append(sp.AppInstanceIDs, e.procID(ap))
+	}
+	if p.raising != nil {
+		o := *p.raising
+		sp.Raising = &o
+	}
+	if p.itself != nil {
+		sp.Itself = &snapIdentity{
+			UID: p.itself.uid, GID: p.itself.gid,
+			Groups: slices.Clone(p.itself.groups), Listed: slices.Clone(p.itself.listed),
+			Others: toSnapOtherIDs(p.itself.others),
+		}
+	}
+	sp.Extensions = toSnapExtensions(p.extensions)
+	if p.ring != nil {
+		sp.Ring = toSnapReclaimRing(p.ring)
+	}
+	for i := range sp.SigActions {
+		sa := p.sigactions[i]
+		sp.SigActions[i] = snapSigAction{Handler: sa.handler, Tramp: sa.tramp, Mask: sa.mask, Flags: sa.flags}
+	}
+	for i := range sp.Attached {
+		at := p.attached[i]
+		sp.Attached[i] = snapAttachment{At: at.at, ID: at.id, In: at.in}
+	}
+	for i, rs := range p.restartable {
+		_ = i
+		sp.Restartable = append(sp.Restartable, snapRestartable{From: rs.from, To: rs.to, Back: rs.back})
+	}
+	for _, su := range p.semUndo {
+		sp.SemUndo = append(sp.SemUndo, snapSemUndo{Set: su.set, By: su.by, Num: su.num})
+	}
+	for k, ev := range p.events {
+		m2 := map[string]*snapXPCDict{}
+		for name, dict := range ev {
+			if dict != nil {
+				data, xp := xpcEncode(dict)
+				ports := make([]uint32, len(xp))
+				for i, p := range xp {
+					ports[i] = p.name
+				}
+				m2[name] = &snapXPCDict{Data: data, Ports: ports}
+			} else {
+				m2[name] = nil
+			}
+		}
+		sp.Events[k] = m2
+	}
+	for _, ps := range p.pending {
+		sp.Pending = append(sp.Pending, snapPendingSignal{
+			Sig: ps.sig, Code: ps.code, Status: ps.status, PID: ps.pid, UID: ps.uid,
+			ToTID: e.threadID(ps.to), ThreadOnly: ps.threadOnly, Addr: ps.addr, ExcCode: ps.excCode, Fault: ps.fault,
+		})
+	}
+	for i, c := range p.registered {
+		sp.Registered[i] = e.encodeCarried(c)
+	}
+	for k, v := range p.special {
+		sp.Special[k] = e.portID(v.port)
+	}
+	for k, v := range p.excPorts {
+		sp.ExcPorts[k] = snapExcAction{PortID: e.portID(v.port), Behavior: v.behavior, Flavor: v.flavor}
+	}
+	for path := range p.cachePaths {
+		sp.CachePaths = append(sp.CachePaths, path)
+	}
+	slices.Sort(sp.CachePaths)
+
+	for fdNum, f := range p.fds {
+		sp.FDs[fdNum] = e.fdID(f)
+	}
+	for name, r := range p.names {
+		if r == nil {
+			continue
+		}
+		sp.Names[name] = snapRight{
+			PortID:     e.portID(r.port),
+			Receive:    r.receive,
+			Sends:      r.sends,
+			Once:       r.once,
+			DeadNameID: e.portID(r.deadName),
+		}
+	}
+	for kqID, kq := range p.kqueues {
+		sp.Kqueues[kqID] = e.encodeProcKqueue(kq)
+	}
+	for addr, cv := range p.conds {
+		if cv == nil || len(cv.preposts) == 0 {
+			continue
+		}
+		pp := make([]snapCondPrepost, len(cv.preposts))
+		for i, cp := range cv.preposts {
+			pp[i] = snapCondPrepost{Hi: cp.hi, Rem: cp.rem, Port: cp.port}
+		}
+		sp.Conds[addr] = pp
+	}
+	for key, rwl := range p.rwlocks {
+		if rwl == nil {
+			continue
+		}
+		srw := snapRWLock{
+			LastUnlock:   rwl.lastUnlock,
+			LastSeqWord:  rwl.lastSeqWord,
+			NextSeqWord:  rwl.nextSeqWord,
+			OverlapGuard: rwl.overlapGuard,
+			ResetSeen:    rwl.resetSeen,
+			Preposts:     rwl.preposts,
+			PrepostL:     rwl.prepostL,
+			PrepostS:     rwl.prepostS,
+		}
+		for qi := range rwl.queues {
+			for _, w := range rwl.queues[qi] {
+				srw.Queues[qi] = append(srw.Queues[qi], snapRWWaiter{Seq: w.seq, TID: e.threadID(w.t)})
+			}
+		}
+		sp.RWLocks[key] = srw
+	}
+
+	// Regions & mapped RAM pages.
+	for _, r := range p.regions {
+		rs := regionSnap{
+			NoRead: r.noRead, ReadOnly: r.readOnly, NoRun: r.noRun, Copied: r.copied, Forked: r.forked,
+			Start: r.start, End: r.end, Kind: r.kind, SharedID: e.sharedID(r.shared),
+			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched,
+			Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, Volatile: r.volatile,
+		}
+		if r.file != nil {
+			rs.FilePath = p.regionFilePath(r)
+		}
+		if r.data != nil {
+			if off, ln, ok := subsliceRange(p.dyld, r.data); ok {
+				rs.DataKind, rs.DataOff, rs.DataLen = "dyld", off, ln
+			} else if off, ln, ok := subsliceRange(p.exe, r.data); ok {
+				rs.DataKind, rs.DataOff, rs.DataLen = "exe", off, ln
+			} else {
+				rs.DataKind, rs.RawData = "raw", slices.Clone(r.data)
+			}
+		}
+		sp.Regions = append(sp.Regions, rs)
+	}
+
+	if p.uc != nil && !p.exited {
+		// Flush current thread registers into its ctx before capturing all threads.
+		if p.current != nil && p.current.ctx != 0 {
+			p.uc.save(p.current.ctx)
+		}
+		vpns := make([]uint64, 0, len(p.mapped))
+		for vpn := range p.mapped {
+			vpns = append(vpns, vpn)
+		}
+		slices.Sort(vpns)
+		buf := make([]byte, pageSize)
+		for _, vpn := range vpns {
+			va := vpn * pageSize
+			r := p.findRegion(va)
+			if r != nil && r.kind == sharedRegion && r.shared != nil {
+				// Re-mapped directly via memMapHost from sharedMemory on restore.
+				sp.Pages = append(sp.Pages, snapPageRef{VPN: vpn, Prot: r.prot(), BlobIdx: -2})
+				continue
+			}
+			var prot uint32 = protAll
+			if r != nil {
+				prot = r.prot()
+			}
+			if err := p.uc.memReadInto(va, buf); err != nil {
+				return snapProcess{}, fmt.Errorf("snapshot read page %#x (%s): %w", va, p.name, err)
+			}
+			blobIdx := e.pages.add(buf)
+			sp.Pages = append(sp.Pages, snapPageRef{VPN: vpn, Prot: prot, BlobIdx: blobIdx})
+		}
+	}
+
+	// Threads & contexts.
+	for _, th := range p.threads {
+		sth := snapThread{
+			ID:           e.threadID(th),
+			ThreadNum:    th.id,
+			User:         th.user,
+			System:       th.system,
+			DIT:          th.dit,
+			Port:         th.port,
+			Name:         th.name,
+			Importance:   th.importance,
+			SigWait:      th.sigwait,
+			SigWaitOut:   th.sigwaitOut,
+			Fixed:        th.fixed,
+			DarwinBG:     th.darwinBG,
+			ExcPorts:     map[int]snapExcAction{},
+			SelfPortID:   e.portID(th.self),
+			ReadPortID:   e.portID(th.read),
+			PC:           th.pc,
+			TSD:          th.tsd,
+			State:        th.state,
+			SuspendCount: th.suspendCount,
+			Kind:         th.kind,
+			Key:          th.key,
+			CondSeq:      th.condSeq,
+			UlockAddr:    th.ulockAddr,
+			Order:        th.order,
+			DeadlineNs:   e.relTime(th.deadline),
+			Late:         toSnapResult(th.late),
+			Relaunched:   th.relaunched,
+			Reply:        th.reply,
+			Cwd:          th.cwd,
+			SigMask:      th.sigmask,
+			Deaf:         th.deaf,
+			AltStack:     th.altstack,
+			OnStack:      th.onstack,
+			Sleeping:     th.sleeping,
+			Arg0:         th.arg0,
+			Pthread:      th.pthread,
+		}
+		if th.taken != nil {
+			sth.Taken = &snapTakenPlace{UID: th.taken.uid, GID: th.taken.gid, Groups: slices.Clone(th.taken.groups)}
+		}
+		sth.AMX = toSnapAMX(th.amx)
+		if th.answer != nil {
+			a := toSnapResult(*th.answer)
+			sth.Answer = &a
+		}
+		if th.leaving != nil {
+			l := *th.leaving
+			sth.Leaving = &l
+		}
+		if th.suspended != nil {
+			s := *th.suspended
+			sth.Suspended = &s
+		}
+		sth.Receiving = toSnapMessage(th.receiving)
+		sth.Waiting4 = toSnapWaiting4(th.waiting4)
+		if th.selecting != nil {
+			sel := &snapSelecting{Sets: th.selecting.sets, StdinFD: th.selecting.stdinFD}
+			for i := range sel.Asked {
+				sel.Asked[i] = slices.Clone(th.selecting.asked[i])
+			}
+			sth.Selecting = sel
+		}
+		if th.polling != nil {
+			pl := &snapPolling{FDs: th.polling.fds, Count: th.polling.count, StdinFD: th.polling.stdinFD, HasKQ: th.polling.hasKQ}
+			for _, uq := range th.polling.kqs {
+				pl.KQIDs = append(pl.KQIDs, e.kqID(uq))
+			}
+			sth.Polling = pl
+		}
+		if th.kevent != nil {
+			sth.Kevent = &snapKeventWait{QID: e.kqID(th.kevent.q), Events: th.kevent.events, Room: th.kevent.room}
+		}
+		if th.pipeOp != nil {
+			po := th.pipeOp
+			intos := make([]snapStretch, len(po.into))
+			for i, st := range po.into {
+				intos[i] = snapStretch{Addr: st.addr, Size: st.size}
+			}
+			spo := &snapPipeOp{
+				FDID: e.fdID(po.f), Into: intos, Room: po.room,
+				Data: slices.Clone(po.data), Done: po.done, TimedID: e.threadID(po.timed),
+				Had: po.had, Sending: po.sending, Flags: po.flags,
+				Accepting: po.accepting, Addr: po.address, Len: po.length, Connecting: po.connecting,
+				Opening: po.opening, Number: po.number, Trying: po.trying, Closing: po.closing,
+				Setting: slices.Clone(po.setting), From: slices.Clone(po.from), Named: po.named,
+				Marks: po.marks, BesideSize: po.besideSize, Message: po.message,
+				Beside: slices.Clone(po.beside), Truncated: po.truncated,
+			}
+			for _, f := range po.files {
+				spo.FileIDs = append(spo.FileIDs, e.fdID(f))
+			}
+			sth.PipeOp = spo
+		}
+		if th.rangeWait != nil {
+			rw := th.rangeWait
+			nhf, loc := e.locOf(rw.id)
+			sth.RangeWait = &snapRangeWait{
+				ID: nhf, Loc: loc, OwnerPID: rw.owner.pid, OwnerStID: e.statusID(rw.owner.file), OwnerWhole: rw.owner.whole,
+				From: rw.from, To: rw.to, Write: rw.write,
+				OnPID: rw.on.pid, OnStID: e.statusID(rw.on.file), OnWhole: rw.on.whole,
+				Seq: rw.seq, FollowsTID: e.threadID(e.rwThreads[rw.follows]), Woken: rw.woken,
+			}
+		}
+		if th.serving != nil {
+			sth.HasServingKQ = true
+			sth.ServingKQKey = th.serving.id
+		}
+		for k, v := range th.excPorts {
+			sth.ExcPorts[k] = snapExcAction{PortID: e.portID(v.port), Behavior: v.behavior, Flavor: v.flavor}
+		}
+		if p.uc != nil && !p.exited && th.ctx != 0 {
+			sth.Regs = readEngineRegs(p.uc, th.ctx)
+		}
+		sp.Threads = append(sp.Threads, sth)
+	}
+	return sp, nil
+}
+
+func readEngineRegs(uc engine, ctx uintptr) threadRegsSnap {
+	var r threadRegsSnap
+	for i := range r.X {
+		r.X[i] = uc.contextReg(ctx, regX0+i)
+	}
+	r.X29 = uc.contextReg(ctx, regX29)
+	r.LR = uc.contextReg(ctx, regLR)
+	r.SP = uc.contextReg(ctx, regSP)
+	r.PC = uc.contextReg(ctx, regPC)
+	r.NZCV = uc.contextReg(ctx, regNZCV)
+	r.TPIDR = uc.contextReg(ctx, regTPIDRRO-1)
+	r.TPIDRRO = uc.contextReg(ctx, regTPIDRRO)
+	r.FPCR = uc.contextReg(ctx, regFPCR)
+	r.FPSR = uc.contextReg(ctx, regFPSR)
+	for i := range r.V {
+		uc.contextRegBytes(ctx, regV0+i, r.V[i][:])
+	}
+	return r
+}
+
+func writeEngineRegs(uc engine, ctx uintptr, r threadRegsSnap) {
+	for i := range r.X {
+		uc.setContextReg(ctx, regX0+i, r.X[i])
+	}
+	uc.setContextReg(ctx, regX29, r.X29)
+	uc.setContextReg(ctx, regLR, r.LR)
+	uc.setContextReg(ctx, regSP, r.SP)
+	uc.setContextReg(ctx, regPC, r.PC)
+	uc.setContextReg(ctx, regNZCV, r.NZCV)
+	uc.setContextReg(ctx, regTPIDRRO-1, r.TPIDR)
+	uc.setContextReg(ctx, regTPIDRRO, r.TPIDRRO)
+	uc.setContextReg(ctx, regFPCR, r.FPCR)
+	uc.setContextReg(ctx, regFPSR, r.FPSR)
+	for i := range r.V {
+		uc.setContextRegBytes(ctx, regV0+i, r.V[i][:])
+	}
+}
+
+func (e *snapEncoder) encodeProcKqueue(kq *kqueue) snapKqueue {
+	sk := snapKqueue{
+		ID:         kq.id,
+		Timers:     map[uint64]snapKqueueTimer{},
+		Users:      map[uint64]snapKevent{},
+		Signals:    map[snapWatchKey]snapSignalWatch{},
+		Ports:      map[snapWatchKey]snapKevent{},
+		Pipes:      map[snapPipeWatch]snapKevent{},
+		KQs:        map[snapPipeWatch]snapKevent{},
+		Vnodes:     map[snapPipeWatch]snapKqueueVnode{},
+		Procs:      map[snapWatchKey]snapKevent{},
+		ServicerID: e.threadID(kq.servicer),
+		Buckets:    map[uint64]uint32{},
+		Woken:      maps.Clone(kq.woken),
+		OwnerID:    e.threadID(kq.owner),
+		Made:       kq.made,
+	}
+	for k, ev := range kq.users {
+		sk.Users[k] = toSnapKevent(ev)
+	}
+	for b, th := range kq.buckets {
+		sk.Buckets[b] = e.threadID(th)
+	}
+	for wk, ev := range kq.ports {
+		sk.Ports[snapWatchKey{Ident: wk.ident, Udata: wk.udata}] = toSnapKevent(ev)
+	}
+	for pw, ev := range kq.pipes {
+		sk.Pipes[snapPipeWatch{Filter: pw.filter, Ident: pw.ident, Udata: pw.udata}] = toSnapKevent(ev)
+	}
+	for pw, ev := range kq.kqs {
+		sk.KQs[snapPipeWatch{Filter: pw.filter, Ident: pw.ident, Udata: pw.udata}] = toSnapKevent(ev)
+	}
+	for wk, ev := range kq.procs {
+		sk.Procs[snapWatchKey{Ident: wk.ident, Udata: wk.udata}] = toSnapKevent(ev)
+	}
+	for _, ev := range kq.errors {
+		sk.Errors = append(sk.Errors, toSnapKevent(ev))
+	}
+	for _, ev := range kq.ready {
+		sk.Ready = append(sk.Ready, toSnapKevent(ev))
+	}
+	if kq.request != nil {
+		req := toSnapKevent(*kq.request)
+		sk.Request = &req
+	}
+	for k, tm := range kq.timers {
+		sk.Timers[k] = snapKqueueTimer{Event: toSnapKevent(tm.event), DeadlineNs: e.relTime(tm.deadline), Armed: tm.armed}
+	}
+	for k, sw := range kq.signals {
+		if sw != nil {
+			sk.Signals[snapWatchKey{Ident: k.ident, Udata: k.udata}] = snapSignalWatch{
+				Event: toSnapKevent(sw.event), Count: sw.count, Disabled: sw.disabled, Deferred: sw.deferred,
+			}
+		}
+	}
+	for pw, vs := range kq.vnodes {
+		if vs == nil {
+			continue
+		}
+		var sw *snapVnodeWatch
+		if vs.watch != nil {
+			nhf, loc := e.locOf(vs.watch.file)
+			sw = &snapVnodeWatch{File: nhf, FileLoc: loc, Path: vs.watch.path, Ident: vs.watch.ident, Want: vs.watch.want, Got: vs.watch.got}
+		}
+		sk.Vnodes[snapPipeWatch{Filter: pw.filter, Ident: pw.ident, Udata: pw.udata}] = snapKqueueVnode{
+			Event:    toSnapKevent(vs.event),
+			Watch:    sw,
+			Deferred: vs.deferred,
+			Vanished: vs.vanished,
+		}
+	}
+	return sk
+}
+
+func (e *snapEncoder) encodeIOEntry(en *ioEntry, id uint32) snapIOEntry {
+	props := make([]snapIOProp, len(en.properties))
+	for i, pr := range en.properties {
+		props[i] = snapIOProp{Name: pr.name, Value: slices.Clone(pr.value), Text: pr.text}
+	}
+	children := make([]uint32, len(en.children))
+	for i, ch := range en.children {
+		children[i] = e.ioEntryID(ch)
+	}
+	return snapIOEntry{
+		ObjID: id, ID: en.id, Name: en.name, Location: en.location,
+		PlaceholderLocation: en.placeholderLocation, Properties: props, ChildIDs: children,
+		ParentID: e.ioEntryID(en.parent), Root: en.root, KernelOnly: en.kernelOnly,
+		PortID: e.portID(en.port), IterRefs: en.iterRefs,
+	}
+}
+
+func (e *snapEncoder) encodeSysVShm() snapSysvShm {
+	out := snapSysvShm{LastFree: e.m.shm.lastFree, Used: e.m.shm.used, Committed: e.m.shm.committed}
+	for i, sg := range e.m.shm.segments {
+		out.Segments[i] = snapSegment{
+			Mode: sg.mode, Seq: sg.seq, Key: sg.key, UID: sg.uid, GID: sg.gid, CUID: sg.cuid, CGID: sg.cgid,
+			Size: sg.size, LPID: sg.lpid, CPID: sg.cpid, Places: sg.places, ATime: sg.atime, DTime: sg.dtime, CTime: sg.ctime,
+			MemoryID: e.sharedID(sg.memory),
+		}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeSysVSem() snapSysvSem {
+	out := snapSysvSem{Total: e.m.sem.total, CapMni: e.m.sem.capMni, CapMns: e.m.sem.capMns, CapMnu: e.m.sem.capMnu}
+	for _, s := range e.m.sem.sets {
+		sems := make([]snapSemaphore, len(s.sems))
+		for i, sm := range s.sems {
+			sems[i] = snapSemaphore{Value: sm.value, PID: sm.pid}
+		}
+		ss := snapSemSet{
+			Mode: s.mode, Seq: s.seq, Key: s.key, UID: s.uid, GID: s.gid, CUID: s.cuid, CGID: s.cgid,
+			Sems: sems, OTime: s.otime, CTime: s.ctime,
+		}
+		for _, w := range s.waiters {
+			ops := make([]snapSemDone, len(w.ops))
+			for i, op := range w.ops {
+				ops[i] = snapSemDone{Num: op.num, By: op.by, Flags: op.flags}
+			}
+			ss.Waiters = append(ss.Waiters, snapSemWaiter{
+				ProcID: e.procID(w.p), TID: e.threadID(w.t), ID: w.id, Ops: ops,
+				On: w.on, None: w.none, Trying: w.trying, Order: w.order,
+			})
+		}
+		out.Sets = append(out.Sets, ss)
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeSysVMsg() snapSysvMsg {
+	out := snapSysvMsg{Headers: e.m.msg.headers, Segments: e.m.msg.segments}
+	waiterIdx := map[*msgWaiter]int{}
+	for i, w := range e.m.msg.waiters {
+		waiterIdx[w] = i
+		out.Waiters = append(out.Waiters, snapMsgWaiter{
+			ProcID: e.procID(w.p), TID: e.threadID(w.t), Order: w.order, ID: w.id,
+			Send: w.send, At: w.at, Size: w.size, Kind: w.kind, Flags: w.flags,
+			ForRoom: w.forRoom, Woken: w.woken,
+		})
+	}
+	for i, q := range e.m.msg.queues {
+		idx := -1
+		if q.owner != nil {
+			if j, ok := waiterIdx[q.owner]; ok {
+				idx = j
+			}
+		}
+		msgs := make([]snapQueued, len(q.messages))
+		for j, m := range q.messages {
+			msgs[j] = snapQueued{Kind: m.kind, Data: slices.Clone(m.data)}
+		}
+		out.Queues[i] = snapMsgQueue{
+			Mode: q.mode, Seq: q.seq, Key: q.key, UID: q.uid, GID: q.gid, CUID: q.cuid, CGID: q.cgid,
+			Messages: msgs, Bytes: q.bytes, Room: q.room, LSPID: q.lspid, LRPID: q.lrpid,
+			STime: q.stime, RTime: q.rtime, CTime: q.ctime, OwnerIdx: idx,
+		}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeSpans() []snapSpan {
+	out := make([]snapSpan, len(e.spanIDs))
+	for sp, id := range e.spanIDs {
+		out[id-1] = snapSpan{ID: id, SharedID: e.sharedID(sp.of), Off: sp.off, Size: sp.size, MaxProt: sp.maxProt}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeShareds() []snapShared {
+	out := make([]snapShared, len(e.sharedIDs))
+	for s, id := range e.sharedIDs {
+		out[id-1] = snapShared{ID: id, Data: slices.Clone(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeStatuses() []snapStatus {
+	out := make([]snapStatus, len(e.statusIDs))
+	for st, id := range e.statusIDs {
+		out[id-1] = snapStatus{ID: id, Flags: st.flags, Descriptors: st.descriptors, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodePipes() []snapPipe {
+	out := make([]snapPipe, len(e.pipeIDs))
+	for pp, id := range e.pipeIDs {
+		nhf, loc := e.locOf(pp.named)
+		out[id-1] = snapPipe{
+			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Readers: pp.readers, Writers: pp.writers,
+			MadeNs: e.relTime(pp.made), WritNs: e.relTime(pp.written), ReadNs: e.relTime(pp.read), Changes: pp.changes,
+			FIFO: pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
+		}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeSocketPairs() []snapSocketPair {
+	out := make([]snapSocketPair, len(e.pairIDs))
+	for sp, id := range e.pairIDs {
+		out[id-1] = snapSocketPair{ID: id, SysID: sp.id, Changes: sp.changes}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeUserKqueues() []snapUserKqueue {
+	out := make([]snapUserKqueue, len(e.kqIDs))
+	for kq, id := range e.kqIDs {
+		notes := make([]snapKnote, len(kq.notes))
+		for i, kn := range kq.notes {
+			var sv *snapVnodeWatch
+			if kn.vnode != nil {
+				nhf, loc := e.locOf(kn.vnode.file)
+				sv = &snapVnodeWatch{File: nhf, FileLoc: loc, Path: kn.vnode.path, Ident: kn.vnode.ident, Want: kn.vnode.want, Got: kn.vnode.got}
+			}
+			notes[i] = snapKnote{
+				Event: toSnapKevent(kn.event), Flags: kn.flags, Disabled: kn.disabled, Deferred: kn.deferred, Last: kn.last, Active: kn.active,
+				DeadlineNs: e.relTime(kn.deadline), Period: kn.period, Once: kn.once, Seen: kn.seen, Fresh: kn.fresh, Never: kn.never,
+				Signals: kn.signals, ProcEvents: kn.procEvents, Vnode: sv, PortID: e.portID(kn.port),
+				Vanish: kn.vanish, Vanished: kn.vanished,
+			}
+		}
+		out[id-1] = snapUserKqueue{ID: id, Notes: notes, Changes: kq.changes}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeNamedSems() []snapNamedSem {
+	out := make([]snapNamedSem, len(e.semIDs))
+	for s, id := range e.semIDs {
+		ws := make([]snapNamedWaiter, len(s.waiters))
+		for i, w := range s.waiters {
+			ws[i] = snapNamedWaiter{ProcID: e.procID(w.p), TID: e.threadID(w.t), Order: w.order}
+		}
+		out[id-1] = snapNamedSem{ObjID: id, ID: s.id, Value: s.value, Mode: s.mode, UID: s.uid, GID: s.gid, Waiters: ws}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeTerminals() []snapTerminal {
+	out := make([]snapTerminal, len(e.ttyIDs))
+	for t, id := range e.ttyIDs {
+		lines := make([]snapTypedLine, len(t.lines))
+		for i, l := range t.lines {
+			lines[i] = snapTypedLine{Size: l.size, End: l.end}
+		}
+		out[id-1] = snapTerminal{
+			ObjID: id, ID: t.id, Number: t.number, Input: t.input, Output: t.output, Control: t.control, Local: t.local,
+			Chars: t.characters, InSpeed: t.inSpeed, OutSpeed: t.outSpeed, Size: t.size,
+			Line: slices.Clone(t.line), Echoed: t.echoed, Literal: t.literal, Typed: slices.Clone(t.typed),
+			Lines: lines, Shown: slices.Clone(t.shown),
+			Session: t.session, Front: t.front, Revoked: t.revoked, Pinned: t.pinned,
+			Firsts: t.firsts, Seconds: t.seconds, Was: t.was, Granted: t.granted, Owner: t.owner, Unlocked: t.unlocked,
+			UntilNs: e.relTime(t.until), Changes: t.changes,
+		}
+	}
+	return out
+}
+
+func (e *snapEncoder) encodeFSEWatchers() []snapFSEWatcher {
+	out := make([]snapFSEWatcher, len(e.fseIDs))
+	for w, id := range e.fseIDs {
+		var rd *snapFSEReader
+		if w.reader != nil {
+			rd = &snapFSEReader{
+				ProcID: e.procID(w.reader.p), TID: e.threadID(w.reader.t), Order: w.reader.order,
+				Buf: w.reader.buf, Room: w.reader.room,
+			}
+		}
+		qs := make([]*snapFSEvent, len(w.queue))
+		for i, ev := range w.queue {
+			qs[i] = toSnapFSEvent(ev)
+		}
+		out[id-1] = snapFSEWatcher{
+			ID: id, Want: slices.Clone(w.want), Depth: w.depth, Queue: qs,
+			Dropped: w.dropped, Compact: w.compact, Entitled: w.entitled, Skip: slices.Clone(w.skip), Latest: w.latest, Reader: rd,
+		}
+	}
+	return out
+}
+
+// ---- Disk Serialization ----
+
+// Save writes s (state metadata, deduplicated page slab, and CoW-cloned base mount trees)
+// atomically/cleanly to dir on disk.
+func (s *Snapshot) Save(dir string) error {
+	if s.state.Magic != snapshotMagic {
+		return errors.New("invalid snapshot")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	mountsOut := filepath.Join(dir, "mounts")
+	if err := os.RemoveAll(mountsOut); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(mountsOut, 0o755); err != nil {
+		return err
+	}
+
+	// Copy/clone each mount tree cleanly and note exact new disk dev/ino if changed.
+	for i := range s.state.Mounts {
+		sm := &s.state.Mounts[i]
+		src := filepath.Join(s.mountsDir, sm.SubDir)
+		dst := filepath.Join(mountsOut, sm.SubDir)
+		remap, err := cloneMountTree(src, dst)
+		if err != nil {
+			return fmt.Errorf("save snapshot mount %s: %w", sm.Guest, err)
+		}
+		_ = remap
+	}
+	if s.state.MountsData {
+		srcFilled := filepath.Join(s.mountsDir, "filled")
+		dstFilled := filepath.Join(mountsOut, "filled")
+		// Remap any mount inodes inside filled when cloned onto another filesystem/directory.
+		fullRemap := map[hostFile]hostFile{}
+		for i := range s.state.Mounts {
+			sm := &s.state.Mounts[i]
+			src := filepath.Join(s.mountsDir, sm.SubDir)
+			dst := filepath.Join(mountsOut, sm.SubDir)
+			mRemap, err := collectTreeRemap(src, dst)
+			if err == nil {
+				maps.Copy(fullRemap, mRemap)
+			}
+		}
+		if err := rewriteFilledRecord(srcFilled, dstFilled, fullRemap); err != nil {
+			return fmt.Errorf("save snapshot filled record: %w", err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "pages.bin"), s.pageData, 0o600); err != nil {
+		return err
+	}
+	var stateBuf bytes.Buffer
+	if err := gob.NewEncoder(&stateBuf).Encode(s.state); err != nil {
+		return fmt.Errorf("encode snapshot state: %w", err)
+	}
+	return os.WriteFile(filepath.Join(dir, "state.gob"), stateBuf.Bytes(), 0o600)
+}
+
+func collectTreeRemap(srcDir, dstDir string) (map[hostFile]hostFile, error) {
+	remap := map[hostFile]hostFile{}
+	var walk func(rel string) error
+	walk = func(rel string) error {
+		srcPath, dstPath := filepath.Join(srcDir, rel), filepath.Join(dstDir, rel)
+		var sSt, dSt syscall.Stat_t
+		if syscall.Lstat(srcPath, &sSt) != nil || syscall.Lstat(dstPath, &dSt) != nil {
+			return nil
+		}
+		remap[hostFileOf(&sSt)] = hostFileOf(&dSt)
+		if sSt.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return nil
+		}
+		entries, err := os.ReadDir(srcPath)
+		if err != nil {
+			return err
+		}
+		for _, ent := range entries {
+			if err := walk(filepath.Join(rel, ent.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return remap, walk(".")
+}
+
+// LoadSnapshot reads a saved snapshot directory from disk, memory-mapping pages.bin when non-empty.
+func LoadSnapshot(dir string) (*Snapshot, error) {
+	stateBytes, err := os.ReadFile(filepath.Join(dir, "state.gob"))
+	if err != nil {
+		return nil, err
+	}
+	var st snapshotMachine
+	if err := gob.NewDecoder(bytes.NewReader(stateBytes)).Decode(&st); err != nil {
+		return nil, fmt.Errorf("decode snapshot state: %w", err)
+	}
+	if st.Magic != snapshotMagic {
+		return nil, fmt.Errorf("unsupported snapshot magic %q", st.Magic)
+	}
+
+	var (
+		pageData   []byte
+		mmapBacked bool
+	)
+	pf, err := os.Open(filepath.Join(dir, "pages.bin"))
+	if err != nil {
+		return nil, err
+	}
+	info, err := pf.Stat()
+	if err != nil {
+		pf.Close()
+		return nil, err
+	}
+	if info.Size() > 0 {
+		pageData, err = syscall.Mmap(int(pf.Fd()), 0, int(info.Size()), syscall.PROT_READ, syscall.MAP_PRIVATE)
+		pf.Close()
+		if err != nil {
+			return nil, fmt.Errorf("mmap snapshot pages.bin: %w", err)
+		}
+		mmapBacked = true
+	} else {
+		pf.Close()
+	}
+
+	return &Snapshot{
+		state:      st,
+		pageData:   pageData,
+		mmapBacked: mmapBacked,
+		mountsDir:  filepath.Join(dir, "mounts"),
+		dir:        dir,
+	}, nil
+}
+
+// ---- Restore / Instantiate ----
+
+type snapDecoder struct {
+	snap       *Snapshot
+	m          *Machine
+	cfg        SnapshotRunConfig
+	now        time.Time
+	procs      map[uint32]*Process
+	threads    map[uint32]*thread
+	ports      map[uint32]*port
+	shareds    map[uint32]*sharedMemory
+	spans      map[uint32]*span
+	fds        map[uint32]fd
+	statuses   map[uint32]*status
+	pipes      map[uint32]*pipe
+	pairs      map[uint32]*socketPair
+	sockets    map[uint32]*socket
+	kqs        map[uint32]*userKqueue
+	sems       map[uint32]*namedSemaphore
+	ttys       map[uint32]*terminal
+	fses       map[uint32]*fseWatcher
+	ioEntries  map[uint32]*ioEntry
+	baseRemap  map[hostFile]hostFile
+	ownedDirs  []string
+	hostFDOpen []func() error
+}
+
+func (d *snapDecoder) absTime(relNs int64) time.Time {
+	if relNs == noSnapTime {
+		return time.Time{}
+	}
+	return d.now.Add(time.Duration(relNs))
+}
+
+func (d *snapDecoder) proc(id uint32) *Process {
+	if id == 0 {
+		return nil
+	}
+	return d.procs[id]
+}
+
+func (d *snapDecoder) thread(id uint32) *thread {
+	if id == 0 {
+		return nil
+	}
+	return d.threads[id]
+}
+
+func (d *snapDecoder) port(id uint32) *port {
+	if id == 0 {
+		return nil
+	}
+	return d.ports[id]
+}
+
+func (d *snapDecoder) shared(id uint32) *sharedMemory {
+	if id == 0 {
+		return nil
+	}
+	return d.shareds[id]
+}
+
+func (d *snapDecoder) remapHF(orig snapHostFile, loc hostFileLoc) hostFile {
+	ohf := fromSnapHostFile(orig)
+	if nid, ok := d.baseRemap[ohf]; ok {
+		return nid
+	}
+	if !loc.Unresolved && loc.MountIdx >= 0 && loc.MountIdx < len(d.m.mounts) {
+		mt := &d.m.mounts[loc.MountIdx]
+		var st syscall.Stat_t
+		if mt.statRaw(loc.Rel, false, &st) == nil {
+			nid := hostFileOf(&st)
+			d.baseRemap[ohf] = nid
+			return nid
+		}
+	}
+	return ohf
+}
+
+// Instantiate creates a runnable Machine initialized from s using isolated CoW overlays for
+// data/mounts and fresh CPU/memory instances across the requested execution backend.
+func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
+	if s.state.Magic != snapshotMagic {
+		return nil, errors.New("invalid snapshot")
+	}
+	if cfg.Cache != nil && s.state.CacheUUID != ([16]byte{}) && cfg.Cache.UUID != s.state.CacheUUID {
+		return nil, fmt.Errorf("snapshot cache UUID %x does not match open cache %x", s.state.CacheUUID, cfg.Cache.UUID)
+	}
+	backend, err := ResolveBackend(cfg.Backend)
+	if err != nil {
+		return nil, err
+	}
+	if backend == BackendUnicorn {
+		if err := loadUnicorn(cfg.Unicorn); err != nil {
+			return nil, err
+		}
+	}
+	cpus := cfg.CPUs
+	if cpus <= 0 {
+		cpus = 1
+	}
+	if cpus > 1 {
+		if backend == BackendUnicorn {
+			return nil, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", cpus)
+		}
+		if maxN := vmMaxHostVCPUs(); cpus > maxN {
+			return nil, fmt.Errorf("--cpus %d exceeds the host hypervisor limit of %d", cpus, maxN)
+		}
+	}
+
+	now := time.Now()
+	clk := newClock()
+	clk.boot = now.Add(-time.Duration(s.state.ClockElapNs))
+
+	var ownedDirs []string
+	cleanupOwned := true
+	defer func() {
+		if cleanupOwned {
+			for _, dir := range ownedDirs {
+				_ = os.RemoveAll(dir)
+			}
+		}
+	}()
+
+	// Prepare writable overlay mounts layered over immutable s.mountsDir/<subDir>.
+	mountsSpec, mountOwned, relocated, baseRemap, err := s.prepareInstantiateMounts(cfg)
+	ownedDirs = append(ownedDirs, mountOwned...)
+	if err != nil {
+		return nil, err
+	}
+	mounts, err := openMounts(mountsSpec)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cleanupOwned {
+			closeMounts(mounts)
+		}
+	}()
+
+	dyld := cfg.Dyld
+	if dyld == nil {
+		dyld = s.state.Dyld
+	} else if len(dyld) > 0 {
+		var cacheName string
+		if cfg.Cache != nil {
+			cacheName = cfg.Cache.Name
+		}
+		if dyld, err = thinDyld(dyld, cacheName); err != nil {
+			return nil, err
+		}
+	}
+	osMap := cfg.OS
+	if osMap == nil {
+		osMap = s.state.OS
+	}
+	identity := cfg.Identity
+	if identity == nil && s.state.Identity != nil {
+		id := *s.state.Identity
+		identity = &id
+	}
+	mCfg := Config{
+		Backend:         cfg.Backend,
+		CPUs:            cpus,
+		Unicorn:         cfg.Unicorn,
+		Identity:        identity,
+		Cache:           cfg.Cache,
+		CacheDir:        cmp.Or(cfg.CacheDir, s.state.CacheDir),
+		Home:            cfg.Home,
+		Mounts:          cfg.Mounts,
+		Hooks:           cfg.Hooks,
+		Dyld:            dyld,
+		Drivers:         cfg.Drivers,
+		DeviceTree:      cfg.DeviceTree,
+		ChipBoard:       cfg.ChipBoard,
+		KernelCache:     cfg.KernelCache,
+		KernelReading:   cfg.KernelReading,
+		TrustCaches:     cfg.TrustCaches,
+		Stdout:          cfg.Stdout,
+		Stderr:          cfg.Stderr,
+		System:          cfg.System,
+		Program:         cfg.Program,
+		Passwd:          cfg.Passwd,
+		Launch:          cfg.Launch,
+		AppService:      cfg.AppService,
+		SocketJobs:      cfg.SocketJobs,
+		AtLoad:          cfg.AtLoad,
+		HostSpecialPort: cfg.HostSpecialPort,
+		ServiceOwner:    cfg.ServiceOwner,
+		JobByLabel:      cfg.JobByLabel,
+		Trace:           cfg.Trace,
+		Survey:          cfg.Survey,
+		Network:         cfg.Network,
+		Terminal:        cfg.Terminal,
+		OS:              osMap,
+	}
+
+	asked := maps.Clone(s.state.Asked)
+	if asked == nil {
+		asked = map[string]bool{}
+	}
+	askedOfUser := maps.Clone(s.state.AskedOfUser)
+	if askedOfUser == nil {
+		askedOfUser = map[string]bool{}
+	}
+	m = &Machine{
+		cfg:                  mCfg,
+		cpus:                 cpus,
+		backend:              backend,
+		user:                 fromSnapUser(s.state.User),
+		dyld:                 dyld,
+		mounts:               mounts,
+		services:             map[string]*service{},
+		userServices:         map[string]*service{},
+		asked:                asked,
+		askedOfUser:          askedOfUser,
+		named:                map[string]*sharedMemory{},
+		xattrs:               map[hostFile]map[string][]byte{},
+		owners:               map[hostFile]Owner{},
+		said:                 map[hostFile]uint16{},
+		flags:                map[hostFile]uint32{},
+		classes:              map[hostFile]int8{},
+		acls:                 map[hostFile]*acl{},
+		caches:               s.state.Caches,
+		fifos:                map[hostFile]bool{},
+		sockets:              map[hostFile]*socket{},
+		fifoPipes:            map[hostFile]*pipe{},
+		clock:                clk,
+		coalitions:           s.state.Coalitions,
+		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),
+		auditSessions:        map[uint32]*auditInfo{},
+		auditNext:            s.state.AuditNext,
+		auditPorts:           map[uint32]*port{},
+		jobHandles:           map[*Process]xpcUUIDValue{},
+		jobMonitors:          map[*Process][]*port{},
+		marks:                cloneBoolUint32Map(s.state.Marks),
+		default6:             s.state.Default6,
+		profiles:             slices.Clone(s.state.Profiles),
+		profilesErr:          errFromText(s.state.ProfilesErr),
+		sandboxSetClassCall:  s.state.SetClassCall,
+		sandboxSetClassDone:  s.state.SetClassDone,
+		sandboxBastionCall:   s.state.BastionCall,
+		sandboxBastionDone:   s.state.BastionDone,
+		protectedVolumeCalls: s.state.ProtVolCalls,
+		protectedVolumeDone:  s.state.ProtVolDone,
+		bastion:              slices.Clone(s.state.Bastion),
+		classMapErr:          errFromText(s.state.ClassMapErr),
+		classMapRead:         s.state.ClassMapRead,
+		classNumbers:         maps.Clone(s.state.ClassNums),
+		socketsLoaded:        s.state.SocketsLoaded,
+		loadedStarted:        s.state.LoadedStarted,
+		jobSockets:           map[string]map[string][]*socketFD{},
+		socketJobs:           map[*socket]*SocketJob{},
+		tcpPorts:             map[uint16]*tcpPort{},
+		tcpListeners:         map[tcpSlot]*socket{},
+		controlUnits:         s.state.ControlUnits,
+		tcpTried6:            s.state.TCPTried6,
+		tcpMade6:             s.state.TCPMade6,
+		tcpTried:             s.state.TCPTried,
+		tcpMade:              s.state.TCPMade,
+		udpPorts:             map[uint16][]*socket{},
+		udpLast:              s.state.UDPLast,
+		tcpLast:              s.state.TCPLast,
+		tcpLow:               s.state.TCPLow,
+		udpLow:               s.state.UDPLow,
+		vnodeWatched:         s.state.VnodeWatched,
+		fileWatched:          s.state.FileWatched,
+		fileChanges:          map[hostFile]uint64{},
+		semaphores:           map[string]*namedSemaphore{},
+		sessionTerminals:     map[uint32]*terminal{},
+		version:              s.state.Version,
+		versionErr:           errFromText(s.state.VersionErr),
+		uuid:                 slices.Clone(s.state.UUID),
+		uuidErr:              errFromText(s.state.UUIDErr),
+		logStrings:           slices.Clone(s.state.LogStrings),
+		logStringsErr:        errFromText(s.state.LogStringsErr),
+		cpuType:              s.state.CPUType,
+		cpuSubtype:           s.state.CPUSubtype,
+		cpuRead:              s.state.CPURead,
+		cpuErr:               errFromText(s.state.CPUErr),
+		layout:               slices.Clone(s.state.Layout),
+		layoutErr:            errFromText(s.state.LayoutErr),
+		zoneOffset:           s.state.ZoneOffset,
+		powerAggressiveness:  maps.Clone(s.state.PowerAggr),
+		powerUserAssertions:  s.state.PowerAssert,
+		powerClamshellState:  s.state.PowerClamshell,
+		logins:               maps.Clone(s.state.Logins),
+		resolver:             s.state.Resolver,
+		multicastRoute:       s.state.MulticastRoute,
+		eventID:              s.state.EventID,
+		pipes:                s.state.PipeCounter,
+		seen:                 map[fileID]string{},
+		lockNames:            maps.Clone(s.state.LockNames),
+		systemWritten:        s.state.SystemWritten,
+		lockSeq:              s.state.LockSeq,
+		uniques:              s.state.Uniques,
+		versions:             s.state.Versions,
+		started:              s.state.Started,
+		jobStarts:            maps.Clone(s.state.JobStarts),
+		ioLastID:             s.state.IOLastID,
+		ioPowerID:            s.state.IOPowerID,
+		ioPowerIterRefs:      s.state.IOPowerIter,
+		ioPowerConns:         s.state.IOPowerConn,
+		identityBlob:         slices.Clone(s.state.IdentityBlob),
+		ioKextIDs:            maps.Clone(s.state.IOKextIDs),
+		ioKextIterRefs:       maps.Clone(s.state.IOKextIter),
+		ioKextConns:          maps.Clone(s.state.IOKextConn),
+		ioDriverIDs:          slices.Clone(s.state.IODriverIDs),
+		ioDriverIterRefs:     slices.Clone(s.state.IODriverIter),
+		ioDriverConns:        slices.Clone(s.state.IODriverConn),
+		hasMain:              s.state.HasMain,
+		warming:              false,
+		skipSettle:           cfg.SkipSettle,
+		ownedDirs:            ownedDirs,
+	}
+	if s.state.DiagnosticPtrSet {
+		v := s.state.DiagnosticVal
+		m.diagnostic = &v
+	}
+	if s.state.LaunchdUUID != nil {
+		u := *s.state.LaunchdUUID
+		m.launchdUUID = &u
+	}
+	if s.state.LaunchdPlat != nil {
+		v := *s.state.LaunchdPlat
+		m.launchdPlatform = &v
+	}
+	if len(s.state.ResourcesGob) > 0 {
+		res, err := decodeAnyGob(s.state.ResourcesGob)
+		if err != nil {
+			return nil, fmt.Errorf("decode snapshot resources: %w", err)
+		}
+		m.resources, _ = res.(map[string]any)
+	}
+	if s.state.ClassMap != nil {
+		cm := &classMap{
+			b:       slices.Clone(s.state.ClassMap.B),
+			nodes:   s.state.ClassMap.Nodes,
+			count:   s.state.ClassMap.Count,
+			strings: s.state.ClassMap.Strings,
+			regex:   slices.Clone(s.state.ClassMap.Regex),
+			vars:    slices.Clone(s.state.ClassMap.Vars),
+			entry:   s.state.ClassMap.Entry,
+		}
+		if s.state.ClassMap.Names != nil {
+			cm.names = &filterNames{
+				filter:    maps.Clone(s.state.ClassMap.Names.Filter),
+				attribute: maps.Clone(s.state.ClassMap.Names.Attribute),
+			}
+		}
+		m.classMap = cm
+	}
+	if s.state.SandboxUsers != nil {
+		m.sandboxUsers = fromSnapSandboxUserTable(s.state.SandboxUsers)
+	}
+	for k, name := range s.state.Seen {
+		m.seen[fromSnapFileID(k)] = name
+	}
+
+	// Patch moved template inodes if snapshot mountsDir moved across disks/dirs.
+	for i := range m.mounts {
+		mt := &m.mounts[i]
+		if relocated[i] {
+			inoMap := map[uint64]uint64{}
+			for kRel, kv := range mt.kept {
+				var st syscall.Stat_t
+				if mt.statRaw(kRel, false, &st) == nil {
+					inoMap[kv.ino] = st.Ino
+					kv.ino = st.Ino
+					mt.kept[kRel] = kv
+				}
+			}
+			if len(mt.deferred) > 0 {
+				newDef := make(map[uint64]deferredFile, len(mt.deferred))
+				for oldIno, df := range mt.deferred {
+					if nid, ok := inoMap[oldIno]; ok {
+						newDef[nid] = df
+					} else {
+						var st syscall.Stat_t
+						if mt.statRaw(df.rel, false, &st) == nil {
+							newDef[st.Ino] = df
+						} else {
+							newDef[oldIno] = df
+						}
+					}
+				}
+				mt.deferred = newDef
+			}
+		}
+		m.claim(mt)
+		m.boot(mt)
+	}
+
+	dec := &snapDecoder{
+		snap:      s,
+		m:         m,
+		cfg:       cfg,
+		now:       now,
+		procs:     map[uint32]*Process{},
+		threads:   map[uint32]*thread{},
+		ports:     map[uint32]*port{},
+		shareds:   map[uint32]*sharedMemory{},
+		spans:     map[uint32]*span{},
+		fds:       map[uint32]fd{},
+		statuses:  map[uint32]*status{},
+		pipes:     map[uint32]*pipe{},
+		pairs:     map[uint32]*socketPair{},
+		sockets:   map[uint32]*socket{},
+		kqs:       map[uint32]*userKqueue{},
+		sems:      map[uint32]*namedSemaphore{},
+		ttys:      map[uint32]*terminal{},
+		fses:      map[uint32]*fseWatcher{},
+		ioEntries: map[uint32]*ioEntry{},
+		baseRemap: baseRemap,
+	}
+
+	m.deadline = dec.absTime(s.state.DeadlineNs)
+	m.settling = dec.absTime(s.state.SettlingNs)
+
+	if err := dec.decode(); err != nil {
+		m.Close()
+		return nil, err
+	}
+
+	cleanupOwned = false
+	m.warming = false
+	return m, nil
+}
+
+func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Mount, owned []string, relocated []bool, hfRemap map[hostFile]hostFile, err error) {
+	hfRemap = map[hostFile]hostFile{}
+	relocated = make([]bool, len(s.state.Mounts))
+
+	upperDataRoot := cfg.Data
+	if upperDataRoot == "" && len(s.state.Mounts) > 0 {
+		d, err := os.MkdirTemp("", "ipswrun-snap-upper-*")
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		upperDataRoot = d
+		owned = append(owned, d)
+	}
+
+	var homeHost string
+	if cfg.Home != "" {
+		homeHost = cfg.Home
+	} else {
+		h, err := os.MkdirTemp("", "ipswrun-snap-home-*")
+		if err != nil {
+			return nil, owned, nil, nil, err
+		}
+		homeHost = h
+		owned = append(owned, h)
+	}
+
+	// Build map of custom cfg.Mounts by cleaned guest path.
+	extraByGuest := map[string]Mount{}
+	for _, em := range cfg.Mounts {
+		extraByGuest[canonical(em.Guest)] = em
+	}
+
+	for i, sm := range s.state.Mounts {
+		baseSub := filepath.Join(s.mountsDir, sm.SubDir)
+		var st syscall.Stat_t
+		if syscall.Lstat(baseSub, &st) == nil && (uint64(st.Dev) != sm.BaseDev || st.Ino != sm.BaseIno) {
+			relocated[i] = true
+		}
+		var upperHost string
+		if sm.HasHome {
+			upperHost = homeHost
+			if err := os.MkdirAll(upperHost, 0o755); err != nil {
+				return nil, owned, nil, nil, err
+			}
+		} else if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
+			upperHost = em.Host
+		} else {
+			upperHost = filepath.Join(upperDataRoot, "volume", sm.SubDir)
+			if err := os.MkdirAll(upperHost, 0o755); err != nil {
+				return nil, owned, nil, nil, err
+			}
+		}
+		mtSpec := Mount{
+			Guest: sm.Guest,
+			Host:  upperHost,
+			Base:  baseSub,
+			Data:  sm.Data,
+		}
+		if sm.FilledName != "" {
+			mtSpec.BaseRecord = filepath.Join(s.mountsDir, sm.FilledName)
+			mtSpec.Record = filepath.Join(upperDataRoot, "filled")
+		}
+		if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
+			mtSpec.Template = em.Template
+		} else if tmpl, ok := cfg.Templates[canonical(sm.Guest)]; ok {
+			mtSpec.Template = tmpl
+		} else if !sm.HasHome && sm.Data && cfg.Cache != nil && cfg.System != nil {
+			// Fallback template callback from cfg.System if cfg.Templates is unset.
+			guestMount := canonical(sm.Guest)
+			tmplPrefix := dataTemplate
+			if cfg.Cache.Platform.Embedded() {
+				tmplPrefix = ""
+			}
+			mtSpec.Template = func(rel string) (TemplateEntry, error) {
+				var p string
+				if tmplPrefix != "" {
+					p = pathpkg.Join(tmplPrefix, guestMount, rel)
+				} else {
+					p = pathpkg.Join(guestMount, rel)
+				}
+				sf, err := cfg.System(p)
+				if err != nil {
+					if errors.Is(err, fs.ErrNotExist) {
+						return TemplateEntry{}, nil
+					}
+					return TemplateEntry{}, err
+				}
+				switch {
+				case sf.Dir:
+					names, err := sf.ReadDir()
+					return TemplateEntry{Dir: true, Names: names, Inode: sf.Inode}, err
+				case sf.Link != "":
+					return TemplateEntry{Link: sf.Link, Inode: sf.Inode}, nil
+				case sf.File != nil:
+					file := sf.File
+					return TemplateEntry{Size: file.Size(), Read: func() ([]byte, error) { return file.Pread(0, file.Size()) }, Inode: sf.Inode}, nil
+				}
+				return TemplateEntry{}, nil
+			}
+		}
+		specs = append(specs, mtSpec)
+	}
+	return specs, owned, relocated, hfRemap, nil
+}
+
+func (d *snapDecoder) decode() error {
+	sm := &d.snap.state
+	m := d.m
+
+	// 1. Pre-allocate object tables so forward/cyclic references resolve cleanly.
+	for _, sh := range sm.Shared {
+		var s *sharedMemory
+		if len(sh.Data) > 0 {
+			s = m.newSharedUnbounded(uint64(len(sh.Data)))
+			if s == nil {
+				return errors.New("mmap sharedMemory during restore failed")
+			}
+			copy(s.data, sh.Data)
+		} else {
+			s = &sharedMemory{}
+			m.shared = append(m.shared, s)
+		}
+		s.refs, s.mode, s.uid, s.gid, s.sized = sh.Refs, sh.Mode, sh.UID, sh.GID, sh.Sized
+		d.shareds[sh.ID] = s
+	}
+	for name, shID := range sm.NamedShared {
+		m.named[name] = d.shared(shID)
+	}
+	for _, sp := range sm.Spans {
+		d.spans[sp.ID] = &span{of: d.shared(sp.SharedID), off: sp.Off, size: sp.Size, maxProt: sp.MaxProt}
+	}
+	for _, st := range sm.Statuses {
+		d.statuses[st.ID] = &status{flags: st.Flags, descriptors: st.Descriptors, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
+	}
+	for _, ns := range sm.NamedSems {
+		s := &namedSemaphore{id: ns.ID, value: ns.Value, mode: ns.Mode, uid: ns.UID, gid: ns.GID}
+		d.sems[ns.ObjID] = s
+	}
+	for _, tr := range sm.Terminals {
+		lines := make([]typedLine, len(tr.Lines))
+		for i, l := range tr.Lines {
+			lines[i] = typedLine{size: l.Size, end: l.End}
+		}
+		t := &terminal{
+			id: tr.ID, number: tr.Number, clock: m.clock,
+			input: tr.Input, output: tr.Output, control: tr.Control, local: tr.Local,
+			characters: tr.Chars, inSpeed: tr.InSpeed, outSpeed: tr.OutSpeed, size: tr.Size,
+			line: slices.Clone(tr.Line), echoed: tr.Echoed, literal: tr.Literal,
+			typed: slices.Clone(tr.Typed), lines: lines, shown: slices.Clone(tr.Shown),
+			session: tr.Session, front: tr.Front, revoked: tr.Revoked, pinned: tr.Pinned,
+			firsts: tr.Firsts, seconds: tr.Seconds, was: tr.Was, granted: tr.Granted,
+			owner: tr.Owner, unlocked: tr.Unlocked, until: d.absTime(tr.UntilNs), changes: tr.Changes,
+		}
+		d.ttys[tr.ObjID] = t
+		m.terminals = append(m.terminals, t)
+	}
+	for _, sp := range sm.Pipes {
+		d.pipes[sp.ID] = &pipe{
+			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, readers: sp.Readers, writers: sp.Writers,
+			made: d.absTime(sp.MadeNs), written: d.absTime(sp.WritNs), read: d.absTime(sp.ReadNs), changes: sp.Changes,
+			fifo: sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
+		}
+	}
+	for _, pr := range sm.SockPairs {
+		d.pairs[pr.ID] = &socketPair{id: pr.SysID, changes: pr.Changes}
+	}
+	for _, sk := range sm.Sockets {
+		d.sockets[sk.ID] = &socket{}
+	}
+	for _, uq := range sm.UserKqueues {
+		d.kqs[uq.ID] = &userKqueue{changes: uq.Changes}
+	}
+	for _, fw := range sm.FSEWatchers {
+		d.fses[fw.ID] = &fseWatcher{
+			want: slices.Clone(fw.Want), depth: fw.Depth, dropped: fw.Dropped,
+			compact: fw.Compact, entitled: fw.Entitled, skip: slices.Clone(fw.Skip), latest: fw.Latest,
+		}
+	}
+	for _, fdS := range sm.FDs {
+		switch fdS.FDType {
+		case "hostFile":
+			d.fds[fdS.ID] = &hostFileFD{host: -1}
+		case "stdio":
+			d.fds[fdS.ID] = &stdioFile{host: fdS.StdioHost}
+		case "dir":
+			d.fds[fdS.ID] = &dirFile{}
+		case "data":
+			d.fds[fdS.ID] = &dataFile{}
+		case "cache":
+			d.fds[fdS.ID] = &cacheFile{}
+		case "shm":
+			d.fds[fdS.ID] = &shmFile{}
+		case "symlink":
+			d.fds[fdS.ID] = &symlinkFD{}
+		case "pipe":
+			d.fds[fdS.ID] = &pipeFD{}
+		case "socket":
+			d.fds[fdS.ID] = &socketFD{}
+		case "tty":
+			d.fds[fdS.ID] = &ttyFD{}
+		case "sem":
+			d.fds[fdS.ID] = &semFD{}
+		case "kqueue":
+			if kq := d.kqs[fdS.KQID]; kq != nil {
+				d.fds[fdS.ID] = kq
+			} else {
+				d.fds[fdS.ID] = &userKqueue{}
+			}
+		case "necp":
+			d.fds[fdS.ID] = &necpSession{}
+		case "necpClient":
+			d.fds[fdS.ID] = &necpClientFD{}
+		case "nexus":
+			d.fds[fdS.ID] = &nexusController{}
+		case "fseWatcher":
+			if fw := d.fses[fdS.FSEID]; fw != nil {
+				d.fds[fdS.ID] = fw
+			} else {
+				d.fds[fdS.ID] = &fseWatcher{}
+			}
+		case "fseDevice":
+			d.fds[fdS.ID] = &fseDeviceFD{}
+		default:
+			return fmt.Errorf("unknown snapshot fd type %q", fdS.FDType)
+		}
+	}
+	for _, ioe := range sm.IOEntries {
+		d.ioEntries[ioe.ObjID] = &ioEntry{}
+	}
+	for _, ps := range sm.Procs {
+		p := &Process{m: m}
+		d.procs[ps.ID] = p
+		if ps.Replaced {
+			m.replaced = append(m.replaced, p)
+		} else {
+			m.procs = append(m.procs, p)
+		}
+		for _, ts := range ps.Threads {
+			th := &thread{id: ts.ThreadNum}
+			d.threads[ts.ID] = th
+		}
+	}
+	for _, pt := range sm.Ports {
+		d.ports[pt.ID] = &port{m: m}
+	}
+
+	// 2. Wire Processes, threads, regions, RAM pages.
+	for _, ps := range sm.Procs {
+		if err := d.decodeProcess(&ps); err != nil {
+			return err
+		}
+	}
+	for _, ps := range sm.Procs {
+		for _, ts := range ps.Threads {
+			if ts.RangeWait != nil && ts.RangeWait.FollowsTID != 0 {
+				if th := d.thread(ts.ID); th != nil && th.rangeWait != nil {
+					if fth := d.thread(ts.RangeWait.FollowsTID); fth != nil {
+						th.rangeWait.follows = fth.rangeWait
+					}
+				}
+			}
+		}
+	}
+	m.running = d.proc(sm.RunningID)
+
+	// 3. Wire Machine-level tables referencing processes/ports/fds/sockets/files.
+	m.host = d.port(sm.HostPortID)
+	m.clocks = d.port(sm.ClocksPortID)
+	m.pset = d.port(sm.PsetPortID)
+	m.exceptions = d.port(sm.ExceptionsID)
+	m.ioMain = d.port(sm.IOMainID)
+	m.ioPower = d.port(sm.IOPowerPortID)
+	m.ioPowerRoot = d.port(sm.IOPowerRootPortID)
+	m.ioResources = d.port(sm.IOResPortID)
+	m.ioRoot = d.ioEntries[sm.IORootID]
+
+	for _, ioe := range sm.IOEntries {
+		en := d.ioEntries[ioe.ObjID]
+		en.id, en.name, en.location, en.placeholderLocation = ioe.ID, ioe.Name, ioe.Location, ioe.PlaceholderLocation
+		en.properties = make([]ioProperty, len(ioe.Properties))
+		for i, pr := range ioe.Properties {
+			en.properties[i] = ioProperty{name: pr.Name, value: slices.Clone(pr.Value), text: pr.Text}
+		}
+		for _, cid := range ioe.ChildIDs {
+			en.children = append(en.children, d.ioEntries[cid])
+		}
+		en.parent = d.ioEntries[ioe.ParentID]
+		en.root, en.kernelOnly, en.port, en.iterRefs = ioe.Root, ioe.KernelOnly, d.port(ioe.PortID), ioe.IterRefs
+	}
+
+	for _, ai := range sm.AuditSessions {
+		v := auditInfo{auid: ai.Info.Auid, port: ai.Info.Port, kind: ai.Info.Kind, addr: ai.Info.Addr, flags: ai.Info.Flags}
+		m.auditSessions[ai.ID] = &v
+	}
+	for sid, pid := range sm.AuditPorts {
+		m.auditPorts[sid] = d.port(pid)
+	}
+	for pid, uuid := range sm.JobHandles {
+		m.jobHandles[d.proc(pid)] = uuid
+	}
+	for pid, pl := range sm.JobMonitors {
+		list := make([]*port, len(pl))
+		for i, portID := range pl {
+			list[i] = d.port(portID)
+		}
+		m.jobMonitors[d.proc(pid)] = list
+	}
+	for name, svc := range sm.Services {
+		m.services[name] = &service{
+			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
+			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active,
+		}
+	}
+	for name, svc := range sm.UserServices {
+		m.userServices[name] = &service{
+			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
+			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active,
+		}
+	}
+	for _, c := range sm.Polls {
+		m.polls = append(m.polls, d.decodeCarried(c))
+	}
+	for _, skc := range sm.AgentSessions {
+		m.agentSessions = append(m.agentSessions, d.decodeKernControl(skc))
+	}
+	for _, ns := range sm.NamedSems {
+		s := d.sems[ns.ObjID]
+		for _, w := range ns.Waiters {
+			s.waiters = append(s.waiters, namedWaiter{p: d.proc(w.ProcID), t: d.thread(w.TID), order: w.Order})
+		}
+	}
+	for name, id := range sm.NamedSemsMap {
+		m.semaphores[name] = d.sems[id]
+	}
+	for sid, tid := range sm.SessTerms {
+		m.sessionTerminals[sid] = d.ttys[tid]
+	}
+
+	// Ports (after Procs, Threads, Entries, FDs are allocated).
+	for _, pt := range sm.Ports {
+		if err := d.decodePort(&pt); err != nil {
+			return err
+		}
+	}
+	// Sockets.
+	for _, sk := range sm.Sockets {
+		d.decodeSocket(&sk)
+	}
+	// User kqueues.
+	for _, uq := range sm.UserKqueues {
+		d.decodeUserKqueue(&uq)
+	}
+	// FDs (also reopen host FDs cleanly after mounts/files are in place).
+	for _, fdS := range sm.FDs {
+		if err := d.decodeFD(&fdS); err != nil {
+			return err
+		}
+	}
+	// File descriptors & job sockets.
+	for _, item := range sm.JobSockets {
+		mp := map[string][]*socketFD{}
+		for nm, ids := range item.Names {
+			list := make([]*socketFD, 0, len(ids))
+			for _, fid := range ids {
+				if sf, ok := d.fds[fid].(*socketFD); ok {
+					list = append(list, sf)
+				}
+			}
+			mp[nm] = list
+		}
+		m.jobSockets[item.Label] = mp
+	}
+	if len(sm.SocketJobs) > 0 {
+		// Re-link SocketJobs callbacks from SocketJobs loader if available.
+		jobByLabel := map[string]SocketJob{}
+		if d.m.cfg.SocketJobs != nil {
+			if jobs, err := d.m.cfg.SocketJobs(); err == nil {
+				for _, j := range jobs {
+					jobByLabel[j.Label] = j
+				}
+			}
+		}
+		for _, item := range sm.SocketJobs {
+			if j, ok := jobByLabel[item.Label]; ok {
+				jj := j
+				m.socketJobs[d.sockets[item.SockID]] = &jj
+			} else {
+				m.socketJobs[d.sockets[item.SockID]] = &SocketJob{Label: item.Label}
+			}
+		}
+	}
+	for pnum, tp := range sm.TCPPorts {
+		out := &tcpPort{held: map[*socket]bool{}, lingers: map[*socket]time.Time{}}
+		for _, sid := range tp.Held {
+			out.held[d.sockets[sid]] = true
+		}
+		for sid, un := range tp.Lingers {
+			out.lingers[d.sockets[sid]] = d.absTime(un)
+		}
+		m.tcpPorts[pnum] = out
+	}
+	for slot, sid := range sm.TCPListeners {
+		m.tcpListeners[tcpSlot{port: slot.Port, six: slot.Six}] = d.sockets[sid]
+	}
+	for pnum, ids := range sm.UDPPorts {
+		list := make([]*socket, len(ids))
+		for i, sid := range ids {
+			list[i] = d.sockets[sid]
+		}
+		m.udpPorts[pnum] = list
+	}
+
+	// FSEvents.
+	for _, fw := range sm.FSEWatchers {
+		w := d.fses[fw.ID]
+		for _, ev := range fw.Queue {
+			if fev := fromSnapFSEvent(ev); fev != nil {
+				w.queue = append(w.queue, fev)
+			}
+		}
+		if fw.Reader != nil {
+			w.reader = &fseReader{
+				p: d.proc(fw.Reader.ProcID), t: d.thread(fw.Reader.TID),
+				order: fw.Reader.Order, buf: fw.Reader.Buf, room: fw.Reader.Room,
+			}
+		}
+	}
+	m.fse = fsEvents{
+		linked: maps.Clone(sm.FSE.Linked),
+		mapped: sm.FSE.Mapped,
+	}
+	for _, fid := range sm.FSE.WatcherIDs {
+		m.fse.watchers = append(m.fse.watchers, d.fses[fid])
+	}
+	m.fse.last.kind, m.fse.last.pid, m.fse.last.path = sm.FSE.LastKind, sm.FSE.LastPID, sm.FSE.LastPath
+	m.fse.last.time, m.fse.last.event = d.absTime(sm.FSE.LastNs), fromSnapFSEvent(sm.FSE.LastEvent)
+
+	// SysV IPC.
+	m.shm = sysvShm{lastFree: sm.Shm.LastFree, used: sm.Shm.Used, committed: sm.Shm.Committed}
+	for i, sg := range sm.Shm.Segments {
+		m.shm.segments[i] = segment{
+			mode: sg.Mode, seq: sg.Seq, key: sg.Key, uid: sg.UID, gid: sg.GID, cuid: sg.CUID, cgid: sg.CGID,
+			size: sg.Size, lpid: sg.LPID, cpid: sg.CPID, places: sg.Places, atime: sg.ATime, dtime: sg.DTime, ctime: sg.CTime,
+			memory: d.shared(sg.MemoryID),
+		}
+	}
+	m.sem = sysvSem{total: sm.Sem.Total, capMni: sm.Sem.CapMni, capMns: sm.Sem.CapMns, capMnu: sm.Sem.CapMnu}
+	for _, ss := range sm.Sem.Sets {
+		sems := make([]semaphore, len(ss.Sems))
+		for i, sm := range ss.Sems {
+			sems[i] = semaphore{value: sm.Value, pid: sm.PID}
+		}
+		set := semSet{
+			mode: ss.Mode, seq: ss.Seq, key: ss.Key, uid: ss.UID, gid: ss.GID, cuid: ss.CUID, cgid: ss.CGID,
+			sems: sems, otime: ss.OTime, ctime: ss.CTime,
+		}
+		for _, w := range ss.Waiters {
+			ops := make([]semDone, len(w.Ops))
+			for i, op := range w.Ops {
+				ops[i] = semDone{num: op.Num, by: op.By, flags: op.Flags}
+			}
+			set.waiters = append(set.waiters, &semWaiter{
+				p: d.proc(w.ProcID), t: d.thread(w.TID), id: w.ID, ops: ops,
+				on: w.On, none: w.None, trying: w.Trying, order: w.Order,
+			})
+		}
+		m.sem.sets = append(m.sem.sets, set)
+	}
+	m.msg = sysvMsg{headers: sm.Msg.Headers, segments: sm.Msg.Segments}
+	for _, w := range sm.Msg.Waiters {
+		m.msg.waiters = append(m.msg.waiters, &msgWaiter{
+			p: d.proc(w.ProcID), t: d.thread(w.TID), order: w.Order, id: w.ID,
+			send: w.Send, at: w.At, size: w.Size, kind: w.Kind, flags: w.Flags,
+			forRoom: w.ForRoom, woken: w.Woken,
+		})
+	}
+	for i, q := range sm.Msg.Queues {
+		var owner *msgWaiter
+		if q.OwnerIdx >= 0 && q.OwnerIdx < len(m.msg.waiters) {
+			owner = m.msg.waiters[q.OwnerIdx]
+		}
+		msgs := make([]queued, len(q.Messages))
+		for j, mq := range q.Messages {
+			msgs[j] = queued{kind: mq.Kind, data: slices.Clone(mq.Data)}
+		}
+		m.msg.queues[i] = msgQueue{
+			mode: q.Mode, seq: q.Seq, key: q.Key, uid: q.UID, gid: q.GID, cuid: q.CUID, cgid: q.CGID,
+			messages: msgs, bytes: q.Bytes, room: q.Room, lspid: q.LSPID, lrpid: q.LRPID,
+			stime: q.STime, rtime: q.RTime, ctime: q.CTime, owner: owner,
+		}
+	}
+
+	// hostFile metadata maps.
+	for _, kv := range sm.FIFOs {
+		m.fifos[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.BoundSockets {
+		m.sockets[d.remapHF(kv.ID, kv.Loc)] = d.sockets[kv.Val]
+	}
+	for _, kv := range sm.FIFOPipes {
+		m.fifoPipes[d.remapHF(kv.ID, kv.Loc)] = d.pipes[kv.Val]
+	}
+	for _, kv := range sm.FileChanges {
+		m.fileChanges[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Owners {
+		m.owners[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Said {
+		m.said[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Flags {
+		m.flags[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Xattrs {
+		xm := make(map[string][]byte, len(kv.Val))
+		for k, v := range kv.Val {
+			xm[k] = slices.Clone(v)
+		}
+		m.xattrs[d.remapHF(kv.ID, kv.Loc)] = xm
+	}
+	for _, kv := range sm.Purgeable {
+		if m.purgeable == nil {
+			m.purgeable = map[hostFile]uint64{}
+		}
+		m.purgeable[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Classes {
+		m.classes[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.Containers {
+		if m.containers == nil {
+			m.containers = map[hostFile]bool{}
+		}
+		m.containers[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+	}
+	for _, kv := range sm.ACLs {
+		if kv.Val != nil {
+			acopy := &acl{flags: kv.Val.Flags, entries: make([][]byte, len(kv.Val.Entries))}
+			for i, ent := range kv.Val.Entries {
+				acopy.entries[i] = slices.Clone(ent)
+			}
+			m.acls[d.remapHF(kv.ID, kv.Loc)] = acopy
+		}
+	}
+	for _, kv := range sm.Ranges {
+		if m.ranges == nil {
+			m.ranges = map[hostFile][]rangeLock{}
+		}
+		list := make([]rangeLock, len(kv.Val))
+		for i, rl := range kv.Val {
+			list[i] = rangeLock{
+				owner: lockOwner{pid: rl.PID, file: d.statuses[rl.StID], whole: rl.Whole},
+				from:  rl.From, to: rl.To, write: rl.Write,
+			}
+		}
+		m.ranges[d.remapHF(kv.ID, kv.Loc)] = list
+	}
+	for _, mf := range sm.MappedFiles {
+		nhf := d.remapHF(mf.HostID, mf.HostLoc)
+		if m.mappedFiles == nil {
+			m.mappedFiles = map[hostFile]*mappedFile{}
+		}
+		hostFDNum := -1
+		if !mf.HostLoc.Unresolved && mf.HostLoc.MountIdx >= 0 && mf.HostLoc.MountIdx < len(m.mounts) {
+			mt := &m.mounts[mf.HostLoc.MountIdx]
+			if h, err := mt.overlayOpenRead(mf.HostLoc.Rel, syscall.O_RDONLY|syscall.O_CLOEXEC); err == nil {
+				hostFDNum = h
+			}
+		}
+		m.mappedFiles[nhf] = &mappedFile{
+			shared: d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
+			owed: mf.Owed, id: nhf, unsynced: maps.Clone(mf.Unsynced),
+		}
+	}
+
+	// kextHost (if saved).
+	if sm.HasKext && sm.Kext != nil {
+		k, err := d.decodeKext(sm.Kext)
+		if err != nil {
+			return err
+		}
+		m.kext = k
+		m.setKextServicePorts()
+	}
+
+	return nil
+}
+
+func (d *snapDecoder) decodeCarried(c snapCarried) carried {
+	return carried{port: d.port(c.PortID), disposition: c.Disposition, at: c.At, in: c.In, name: c.Name}
+}
+
+func (d *snapDecoder) decodePort(pt *snapPort) error {
+	q := d.ports[pt.ID]
+	q.owner = d.proc(pt.OwnerID)
+	q.name = pt.Name
+	q.set = pt.Set
+	q.due = d.absTime(pt.DueNs)
+	q.context = pt.Context
+	q.dead = pt.Dead
+	q.memory = d.spans[pt.MemoryID]
+	q.sends = pt.Sends
+	q.made = pt.Made
+	q.noSenders = d.port(pt.NoSenderID)
+	q.destroyed = pt.Destroyed
+	q.onces = pt.Onces
+	q.seqno = pt.Seqno
+	q.enqueued = pt.Enqueued
+	q.limit = pt.Limit
+	q.guarded = pt.Guarded
+	q.strict = pt.Strict
+	q.flags = pt.Flags
+	if pt.Dnssd != nil {
+		q.dnssd = &dnssdPort{listener: pt.Dnssd.Listener, reply: d.port(pt.Dnssd.ReplyID)}
+	}
+	for _, sid := range pt.SetIDs {
+		q.sets = append(q.sets, d.port(sid))
+	}
+	for _, msg := range pt.Queue {
+		mem := make([]outOfLine, len(msg.Memory))
+		for i, o := range msg.Memory {
+			mem[i] = fromSnapOutOfLine(o)
+		}
+		mm := machMessage{
+			data: slices.Clone(msg.Data), reply: d.decodeCarried(msg.Reply),
+			memory: mem, aux: slices.Clone(msg.Aux),
+			sender: msg.Sender, version: msg.Version, from: d.proc(msg.FromID), moved: msg.Moved, once: msg.Once,
+		}
+		for _, c := range msg.Rights {
+			mm.rights = append(mm.rights, d.decodeCarried(c))
+		}
+		q.queue = append(q.queue, mm)
+	}
+	if pt.HasObject {
+		obj, err := d.decodePortObject(pt.Object)
+		if err != nil {
+			return err
+		}
+		q.object = obj
+	}
+	return nil
+}
+
+func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
+	switch o.Kind {
+	case "ioMain":
+		return ioMain{}, nil
+	case "ioResources":
+		return ioResources{}, nil
+	case "powerRoot":
+		return powerRoot{}, nil
+	case "powerPlaneRoot":
+		return powerPlaneRoot{}, nil
+	case "interestObject":
+		return interestObject{}, nil
+	case "powerConnection":
+		return &powerConnection{m: d.m, closed: o.IOConnClos}, nil
+	case "auditSession":
+		return auditSessionObject{m: d.m, session: o.AuditSess}, nil
+	case "taskToken":
+		return taskToken{of: d.proc(o.TaskTokPID)}, nil
+	case "ioEntry":
+		return d.ioEntries[o.IOEntryID], nil
+	case "ioWalk":
+		lvls := make([]ioCursor, len(o.IOWalkLvls))
+		for i, cl := range o.IOWalkLvls {
+			ents := make([]*ioEntry, len(cl.EntryIDs))
+			for j, eid := range cl.EntryIDs {
+				ents[j] = d.ioEntries[eid]
+			}
+			lvls[i] = ioCursor{entries: ents, next: cl.Next, current: d.ioEntries[cl.CurrentID]}
+		}
+		return &ioWalk{from: d.ioEntries[o.IOWalkFrom], plane: o.IOWalkPlane, options: o.IOWalkOpts, level: lvls}, nil
+	case "fileport":
+		return &fileport{p: d.proc(o.FileportPID), file: d.fds[o.FileportFD]}, nil
+	case "kextObjPort":
+		return &kextObjPort{objAddr: o.KextObjPtr}, nil // k attached via setKextServicePorts
+	case "kextInterest":
+		if d.m.kext == nil {
+			return nil, fmt.Errorf("kextInterest port object without kextHost")
+		}
+		ni := d.m.kext.interests[o.KextIntNotifier]
+		if ni == nil {
+			return nil, fmt.Errorf("missing kextInterest notifier %#x during restore", o.KextIntNotifier)
+		}
+		return ni, nil
+	case "kextService":
+		return kextService{class: o.KextSvcCls, obj: o.KextSvcObj}, nil
+	case "ioService":
+		var drv Driver
+		if o.IOSvcIndex >= 0 && o.IOSvcIndex < len(d.m.cfg.Drivers) {
+			drv = d.m.cfg.Drivers[o.IOSvcIndex]
+		}
+		return ioService{driver: drv, index: o.IOSvcIndex}, nil
+	case "ioIterator":
+		var svcs []ioFound
+		for _, item := range o.IOIterItems {
+			switch item.Kind {
+			case "entry":
+				svcs = append(svcs, d.ioEntries[item.EntryID])
+			case "power":
+				svcs = append(svcs, powerRoot{})
+			case "powerPlane":
+				svcs = append(svcs, powerPlaneRoot{})
+			case "resources":
+				svcs = append(svcs, ioResources{})
+			case "kext":
+				svcs = append(svcs, kextService{class: item.Class, obj: item.ObjPtr})
+			case "driver":
+				var drv Driver
+				if item.Index >= 0 && item.Index < len(d.m.cfg.Drivers) {
+					drv = d.m.cfg.Drivers[item.Index]
+				}
+				svcs = append(svcs, ioService{driver: drv, index: item.Index})
+			}
+		}
+		return &ioIterator{m: d.m, services: svcs, next: o.IOIterNext}, nil
+	case "ioConnection":
+		switch o.IOConnKind {
+		case "kext":
+			uc := &kextUserClient{proc: d.proc(o.TaskTokPID), ptr: o.KextUCPtr, maps: slices.Clone(o.KextUCMaps), service: o.KextUCSvc}
+			m := d.m
+			class := o.KextUCSvc
+			return &ioConnection{
+				client:  uc,
+				onClose: func() { m.ioKextConns[class]-- },
+				closed:  o.IOConnClos,
+			}, nil
+		}
+	case "kernelPort":
+		kp := kernelPort{kind: o.KernelKind, of: d.proc(o.KernelOfID), thread: d.thread(o.KernelThID)}
+		switch o.KernelSlot {
+		case "m.host":
+			kp.at = &d.m.host
+		case "m.clocks":
+			kp.at = &d.m.clocks
+		case "m.pset":
+			kp.at = &d.m.pset
+		case "p.task":
+			if kp.of != nil {
+				kp.at = &kp.of.task
+			}
+		case "p.taskName":
+			if kp.of != nil {
+				kp.at = &kp.of.taskName
+			}
+		case "p.taskInspect":
+			if kp.of != nil {
+				kp.at = &kp.of.taskInspect
+			}
+		case "p.taskRead":
+			if kp.of != nil {
+				kp.at = &kp.of.taskRead
+			}
+		case "t.self":
+			if kp.thread != nil {
+				kp.at = &kp.thread.self
+			}
+		case "t.read":
+			if kp.thread != nil {
+				kp.at = &kp.thread.read
+			}
+		}
+		return kp, nil
+	case "excReply":
+		return &excReplyPort{proc: d.proc(o.ExcProcID), th: d.thread(o.ExcThreadID), done: o.ExcDone}, nil
+	}
+	return nil, fmt.Errorf("unknown port object kind %q", o.Kind)
+}
+
+func (d *snapDecoder) decodeLocalBase(sk *snapSocket) localBase {
+	return localBase{
+		name:            slices.Clone(sk.Name),
+		takes:           sk.Takes,
+		least:           sk.Least,
+		bound:           sk.Bound,
+		reuse:           sk.Reuse,
+		reusePort:       sk.ReusePort,
+		optionsWhenShut: sk.OptShut,
+	}
+}
+
+func (d *snapDecoder) decodeLocalStream(sk *snapSocket) localStream {
+	ls := localStream{
+		localBase:  d.decodeLocalBase(sk),
+		lone:       sk.Lone,
+		listening:  sk.Listening,
+		backlog:    sk.Backlog,
+		sends:      sk.Sends,
+		peerCred:   slices.Clone(sk.PeerCred),
+		listenCred: slices.Clone(sk.ListenCred),
+		defunct:    sk.Defunct,
+	}
+	for _, r := range sk.Rights {
+		fids := make([]fd, len(r.FDIDs))
+		for i, fid := range r.FDIDs {
+			fids[i] = d.fds[fid]
+		}
+		ls.rights = append(ls.rights, &rights{files: fids, at: r.At, size: r.Size})
+	}
+	for _, psid := range sk.PendingIDs {
+		ls.pending = append(ls.pending, d.sockets[psid])
+	}
+	return ls
+}
+
+func (d *snapDecoder) decodeSocket(sk *snapSocket) {
+	s := d.sockets[sk.ID]
+	s.pair = d.pairs[sk.PairID]
+	s.peer = d.sockets[sk.PeerID]
+	s.data = slices.Clone(sk.Data)
+	s.cantSend = sk.CantSend
+	s.cantReceive = sk.CantRecv
+	s.second = sk.Second
+	s.lastPID = sk.LastPID
+	s.gone = sk.Gone
+	s.told = sk.Told
+
+	switch sk.ProtoKind {
+	case "localStream":
+		ls := d.decodeLocalStream(sk)
+		s.proto = &ls
+	case "dnsConn":
+		dc := &dnsConn{localStream: d.decodeLocalStream(sk)}
+		if sk.DNS != nil {
+			dc.shared = sk.DNS.Shared
+			dc.closed = sk.DNS.Closed
+		}
+		s.proto = dc
+	case "datagrams":
+		dg := &datagrams{localBase: d.decodeLocalBase(sk)}
+		if sk.Datagram != nil {
+			msgs := make([]datagram, len(sk.Datagram.Messages))
+			for i, m := range sk.Datagram.Messages {
+				msgs[i] = fromSnapDatagram(m)
+			}
+			dg.messages = msgs
+			dg.bytes = sk.Datagram.Bytes
+			dg.to = d.sockets[sk.Datagram.ToID]
+			dg.reset = sk.Datagram.Reset
+			dg.wasReset = sk.Datagram.WasReset
+			dg.closed = sk.Datagram.Closed
+			for _, fid := range sk.Datagram.FromIDs {
+				dg.from = append(dg.from, d.sockets[fid])
+			}
+		}
+		s.proto = dg
+	case "tcp":
+		if t := sk.TCP; t != nil {
+			tp := &tcp{
+				state: t.State, listening: t.Listening, backlog: t.Backlog,
+				six: t.Six, only: t.Only, mapped: t.Mapped, lone: t.Lone,
+				hops: t.Hops, class: t.Class, hopped: t.Hopped, stamps: t.Stamps, service: t.Service,
+				ports: t.Ports, port: t.Port, any: t.Any, far: t.Far, out: slices.Clone(t.Out),
+				ending: t.Ending, first: t.First, ended: t.Ended, deaf: t.Deaf,
+				linger: t.Linger, gives: t.Gives, tos: t.Tos, traffic: t.Traffic, failed: t.Failed, closed: t.Closed,
+				waits: d.absTime(t.WaitsNs), nodelay: t.Nodelay, noGone: t.NoGone, reuse: t.Reuse, share: t.Share,
+				alive: t.Alive, keep: t.Keep, local: slices.Clone(t.Local), distant: slices.Clone(t.Distant),
+				patience: t.Patience, notSentLowat: t.NotSentLowat, necpUUID: t.NecpUUID, delegatedPID: t.DelegatedPID,
+			}
+			for _, pid := range t.PendingIDs {
+				tp.pending = append(tp.pending, d.sockets[pid])
+			}
+			s.proto = tp
+		}
+	case "udp":
+		if u := sk.UDP; u != nil {
+			wait := make([]udpDatagram, len(u.Waiting))
+			for i, dg := range u.Waiting {
+				wait[i] = fromSnapUDPDatagram(dg)
+			}
+			m4 := make(map[ipv4McastKey]bool, len(u.Mcast4))
+			for k, v := range u.Mcast4 {
+				m4[ipv4McastKey{multi: k.Multi, iface: k.Iface}] = v
+			}
+			m6 := make(map[ipv6McastKey]bool, len(u.Mcast6))
+			for k, v := range u.Mcast6 {
+				m6[ipv6McastKey{addr: k.Addr, ifindex: k.Ifindex}] = v
+			}
+			s.proto = &udp{
+				six: u.Six, only: u.Only, mapped: u.Mapped, port: u.Port, any: u.Any, connected: u.Connected,
+				far: u.Far, farOlder: u.FarOlder, waiting: wait, failed: u.Failed,
+				reuse: u.Reuse, share: u.Share, necpUUID: u.NecpUUID, kept: maps.Clone(u.Kept),
+				mcast4: m4, mcast6: m6,
+				sends: u.Sends, takes: u.Takes, gives: u.Gives,
+				local: slices.Clone(u.Local), distant: slices.Clone(u.Distant), ephemeral: u.Ephemeral, older: u.Older, sent: u.Sent,
+			}
+		}
+	case "icmp":
+		if ic := sk.ICMP; ic != nil {
+			wait := make([]icmpDatagram, len(ic.Waiting))
+			for i, dg := range ic.Waiting {
+				wait[i] = icmpDatagram{data: slices.Clone(dg.Data), from: slices.Clone(dg.From)}
+			}
+			s.proto = &icmp{
+				six: ic.Six, sends: ic.Sends, takes: ic.Takes, gives: ic.Gives,
+				bound: ic.Bound, local: slices.Clone(ic.Local), connected: ic.Connected, distant: slices.Clone(ic.Distant),
+				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, nextID: ic.NextID,
+			}
+		}
+	case "kernControl":
+		if sk.Control != nil {
+			s.proto = d.decodeKernControl(sk.Control)
+		}
+	case "route":
+		rs := &routeSock{family: sk.Family}
+		for _, kd := range sk.Kernel {
+			rs.messages = append(rs.messages, fromSnapDatagram(kd))
+		}
+		s.proto = rs
+	case "event":
+		es := &eventSock{}
+		if ef := fromSnapEventFilter(sk.Events); ef != nil {
+			es.eventFilter = *ef
+		}
+		for _, kd := range sk.Kernel {
+			es.messages = append(es.messages, fromSnapDatagram(kd))
+		}
+		s.proto = es
+	}
+}
+
+func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
+	kc := &kernControl{part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
+	for _, a := range skc.Answers {
+		kc.answers = append(kc.answers, slices.Clone(a))
+	}
+	for _, ag := range skc.Agents {
+		if ag == nil {
+			continue
+		}
+		kc.agents = append(kc.agents, fromSnapNetAgent(ag))
+	}
+	return kc
+}
+
+func (d *snapDecoder) decodeUserKqueue(uq *snapUserKqueue) {
+	k := d.kqs[uq.ID]
+	for _, n := range uq.Notes {
+		var vw *vnodeWatch
+		if n.Vnode != nil {
+			vw = &vnodeWatch{
+				file: d.remapHF(n.Vnode.File, n.Vnode.FileLoc),
+				path: n.Vnode.Path, ident: n.Vnode.Ident, want: n.Vnode.Want, got: n.Vnode.Got,
+			}
+		}
+		k.notes = append(k.notes, &knote{
+			event: fromSnapKevent(n.Event), flags: n.Flags, disabled: n.Disabled, deferred: n.Deferred, last: n.Last, active: n.Active,
+			deadline: d.absTime(n.DeadlineNs), period: n.Period, once: n.Once, seen: n.Seen, fresh: n.Fresh, never: n.Never,
+			signals: n.Signals, procEvents: n.ProcEvents, vnode: vw, port: d.port(n.PortID),
+			vanish: n.Vanish, vanished: n.Vanished,
+		})
+	}
+}
+
+func (d *snapDecoder) decodeFD(fdS *snapFD) error {
+	f := d.fds[fdS.ID]
+	b := f.base()
+	b.path = fdS.Path
+	b.pos = fdS.Pos
+	b.flags = fdS.Flags
+	b.noSigpipe = fdS.NoSigpipe
+	b.state = d.statuses[fdS.StatusID]
+
+	switch v := f.(type) {
+	case *hostFileFD:
+		v.names = slices.Clone(fdS.Names)
+		v.kinds = maps.Clone(fdS.Kinds)
+		v.fseGone = fromSnapFSEPart(fdS.FSEGone)
+		switch fdS.HostKind {
+		case "dev":
+			h, err := syscall.Open(fdS.DevPath, int(v.flags&3)|syscall.O_CLOEXEC, 0)
+			if err != nil {
+				return fmt.Errorf("reopen %s: %w", fdS.DevPath, err)
+			}
+			v.host = h
+		case "mount":
+			if fdS.HostLoc.MountIdx >= 0 && fdS.HostLoc.MountIdx < len(d.m.mounts) {
+				mt := &d.m.mounts[fdS.HostLoc.MountIdx]
+				rel := cleanRel(fdS.HostLoc.Rel)
+				hostFlags := int(v.flags&3) | syscall.O_CLOEXEC
+				var (
+					h   int
+					err error
+				)
+				if v.flags&3 != 0 && mt.hasOverlay() {
+					if err = mt.ensureUpper(d.m, rel); err == nil {
+						h, err = openInRoot(mt.root, rel, hostFlags, 0)
+					}
+				} else if mt.hasOverlay() {
+					h, err = mt.overlayOpenRead(rel, hostFlags)
+				} else {
+					h, err = openInRoot(mt.root, rel, hostFlags, 0)
+				}
+				if err == nil {
+					if fdS.SeekPos > 0 {
+						_, _ = syscall.Seek(h, fdS.SeekPos, io.SeekStart)
+					}
+					v.host = h
+				} else {
+					v.host = -1
+				}
+			}
+		case "unlinked":
+			tf, err := os.CreateTemp("", "ipswrun-unlinked-*")
+			if err == nil {
+				name := tf.Name()
+				_, _ = tf.Write(fdS.Unlinked)
+				_ = os.Remove(name)
+				if h, dupErr := syscall.Dup(int(tf.Fd())); dupErr == nil {
+					syscall.CloseOnExec(h)
+					_, _ = syscall.Seek(h, fdS.SeekPos, io.SeekStart)
+					v.host = h
+				}
+				tf.Close()
+			}
+		case "guestExe":
+			var exePath string
+			for _, p := range d.m.procs {
+				if p.exePath != "" {
+					exePath = p.exePath
+					break
+				}
+			}
+			if exePath != "" {
+				if h, err := syscall.Open(exePath, int(v.flags&3)|syscall.O_CLOEXEC, 0); err == nil {
+					if fdS.SeekPos > 0 {
+						_, _ = syscall.Seek(h, fdS.SeekPos, io.SeekStart)
+					}
+					v.host = h
+				} else {
+					v.host = -1
+				}
+			} else {
+				v.host = -1
+			}
+		default:
+			v.host = -1
+		}
+	case *stdioFile:
+		v.host = fdS.StdioHost
+	case *dirFile:
+		v.names = slices.Clone(fdS.Names)
+		v.kinds = maps.Clone(fdS.Kinds)
+		v.inode = fdS.Inode
+		if v.path != "" && d.m.cfg.System != nil {
+			if sf, err := away(d.m.clock, func() (SystemFile, error) { return d.m.cfg.System(v.path) }); err == nil && sf.Dir {
+				v.readDir = sf.ReadDir
+			}
+		}
+	case *dataFile:
+		v.inode = fdS.Inode
+		v.data = slices.Clone(fdS.Data)
+	case *cacheFile:
+		v.inode = fdS.Inode
+		if v.path != "" && d.m.cfg.System != nil {
+			if sf, err := away(d.m.clock, func() (SystemFile, error) { return d.m.cfg.System(v.path) }); err == nil && sf.File != nil {
+				v.cache = sf.File
+			}
+		}
+		if v.cache == nil && v.path != "" {
+			if cf := d.cacheFile(v.path); cf != nil {
+				v.cache = cf
+			}
+		}
+	case *shmFile:
+		v.shared = d.shared(fdS.SharedID)
+	case *symlinkFD:
+		v.target = fdS.SymTarget
+		v.inode = fdS.Inode
+		v.system = fdS.SymSystem
+		if !fdS.SymSystem && fdS.SymLoc.MountIdx >= 0 && fdS.SymLoc.MountIdx < len(d.m.mounts) {
+			v.root = d.m.mounts[fdS.SymLoc.MountIdx].root
+			v.rel = fdS.SymLoc.Rel
+		}
+	case *pipeFD:
+		v.refs = fdS.Refs
+		v.pipe = d.pipes[fdS.PipeID]
+		v.both = fdS.Both
+	case *socketFD:
+		v.refs = fdS.Refs
+		v.sock = d.sockets[fdS.SockID]
+	case *ttyFD:
+		v.refs = fdS.Refs
+		v.tty = d.ttys[fdS.TTYID]
+		v.first = fdS.First
+		v.own = fdS.Own
+		v.dead = fdS.Dead
+	case *semFD:
+		v.refs = fdS.Refs
+		v.sem = d.sems[fdS.SemID]
+	case *userKqueue:
+		// Notes & changes populated by decodeUserKqueue; fdBase set above.
+	case *necpSession:
+		if dec := fromSnapNecpSession(fdS.Necp); dec != nil {
+			dec.fdBase = *b
+			*v = *dec
+		}
+	case *necpClientFD:
+		if dec := fromSnapNecpClientFD(fdS.NecpCli); dec != nil {
+			dec.fdBase = *b
+			*v = *dec
+		}
+	case *nexusController:
+		if dec := fromSnapNexusController(fdS.Nexus); dec != nil {
+			dec.fdBase = *b
+			*v = *dec
+		}
+	case *fseWatcher:
+		v.refs = fdS.Refs
+	case *fseDeviceFD:
+		v.refs = fdS.Refs
+	}
+	return nil
+}
+
+func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
+	p := d.procs[ps.ID]
+	sysAny, err := decodeAnyGob(ps.SysctlsGob)
+	if err != nil {
+		return fmt.Errorf("decode process %s sysctls: %w", ps.Name, err)
+	}
+	sysMap, _ := sysAny.(map[string]any)
+	exe := slices.Clone(ps.Exe)
+	if exe == nil && ps.Path != "" && ps.Path != GuestExe && d.m.cfg.Program != nil {
+		if loaded, _, err := away3(d.m.clock, func() ([]byte, bool, error) { return d.m.cfg.Program(ps.Path) }); err == nil {
+			exe = loaded
+		}
+	}
+
+	p.pid = ps.PID
+	p.uid, p.gid = ps.UID, ps.GID
+	p.groups, p.listed = slices.Clone(ps.Groups), slices.Clone(ps.Listed)
+	p.name, p.label, p.cwd = ps.Name, ps.Label, ps.Cwd
+	p.exe, p.path, p.exePath = exe, ps.Path, ps.ExePath
+	p.identity, p.entitlements, p.entitlementsDER, p.signature = ps.Identity, ps.Entitlements, slices.Clone(ps.EntitleDER), slices.Clone(ps.Signature)
+	p.signed, p.platform, p.signedFlags, p.extraCSFlags = ps.Signed, ps.Platform, ps.SignedFlags, ps.ExtraCSFlags
+	p.platformID, p.sdk, p.textOff = ps.PlatformID, ps.SDK, ps.TextOff
+	p.team, p.cdhash = ps.Team, ps.CdHash
+	p.qtnID, p.qtnFlags = slices.Clone(ps.QtnID), ps.QtnFlags
+	p.responsible = responsibleToken{
+		uid: ps.Responsible.UID, gid: ps.Responsible.GID, pid: ps.Responsible.PID,
+		version: ps.Responsible.Version, unique: ps.Responsible.Unique,
+	}
+	p.sandboxRefs = cloneMapOrNew(ps.SandboxRefs)
+	p.nextSandboxRef = ps.NextSBRef
+	p.cache = d.m.cfg.Cache
+	p.dyld = d.m.dyld
+	p.mounts = d.m.mounts
+	p.system = d.m.cfg.System
+	p.os = maps.Clone(ps.OS)
+	p.trace, p.survey, p.vaultPassed = d.cfg.Trace || ps.Trace, d.cfg.Survey || ps.Survey, ps.VaultPassed
+	p.brk = ps.Brk
+	p.fds = map[uint64]fd{}
+	for fdNum, fid := range ps.FDs {
+		p.fds[fdNum] = d.fds[fid]
+	}
+	p.nextPort = ps.NextPort
+	p.exited, p.exitedDone, p.early = ps.Exited, ps.ExitedDone, ps.Early
+	p.taskName, p.taskInspect = d.port(ps.TaskNameID), d.port(ps.TaskInspID)
+	p.becoming, p.stopped, p.stopTold, p.continued, p.stopSignal = ps.Becoming, ps.Stopped, ps.StopTold, ps.Continued, ps.StopSig
+	p.pastEnd, p.controlt, p.detached, p.demanded = ps.PastEnd, ps.ControlT, ps.Detached, ps.Demanded
+	p.socketsTaken = cloneMapOrNew(ps.SocksTaken)
+	job, err := fromSnapJob(ps.Plist)
+	if err != nil {
+		return fmt.Errorf("decode process %s plist: %w", ps.Name, err)
+	}
+	p.plist = job
+	p.events = map[string]map[string]*xpcDictionary{}
+	for k, ev := range ps.Events {
+		em := map[string]*xpcDictionary{}
+		for nm, sd := range ev {
+			if sd != nil {
+				if dict, err := xpcDecode(sd.Data, sd.Ports); err == nil {
+					em[nm] = dict
+				}
+			} else {
+				em[nm] = nil
+			}
+		}
+		p.events[k] = em
+	}
+	p.bootstrapNames = cloneMapOrNew(ps.BootNames)
+	p.systemSession = ps.SysSession
+	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)
+	p.coalitions, p.systemAudit, p.auditAsid, p.auditMasks = ps.Coalitions, ps.SysAudit, ps.AuditAsid, ps.AuditMasks
+	p.exitCode, p.exitWhole, p.endSignal = ps.ExitCode, ps.ExitWhole, ps.EndSignal
+	p.crash = ps.Crash
+	p.itimer = intervalTimer{due: d.absTime(ps.ITimerDue), interval: ps.ITimerInt}
+	p.fault, p.faultKind, p.checkProt, p.resume = ps.Fault, ps.FaultKind, ps.CheckProt, ps.Resume
+	p.nextThread, p.yield, p.waits = ps.NextThread, ps.Yield, ps.Waits
+	p.semaphores = cloneMapOrNew(ps.Semaphores)
+	p.handoffs = cloneMapOrNew(ps.Handoffs)
+	p.conds = map[uint64]*condvar{}
+	for addr, pp := range ps.Conds {
+		if len(pp) == 0 {
+			continue
+		}
+		cv := &condvar{preposts: make([]condPrepost, len(pp))}
+		for i, cp := range pp {
+			cv.preposts[i] = condPrepost{hi: cp.Hi, rem: cp.Rem, port: cp.Port}
+		}
+		p.conds[addr] = cv
+	}
+	p.kqueues = map[uint64]*kqueue{}
+	for kqID, sk := range ps.Kqueues {
+		p.kqueues[kqID] = d.decodeProcKqueue(sk)
+	}
+	p.rwlocks = map[uint64]*rwlock{}
+	for key, srw := range ps.RWLocks {
+		rwl := &rwlock{
+			lastUnlock:   srw.LastUnlock,
+			lastSeqWord:  srw.LastSeqWord,
+			nextSeqWord:  srw.NextSeqWord,
+			overlapGuard: srw.OverlapGuard,
+			resetSeen:    srw.ResetSeen,
+			preposts:     srw.Preposts,
+			prepostL:     srw.PrepostL,
+			prepostS:     srw.PrepostS,
+		}
+		for qi := range srw.Queues {
+			for _, w := range srw.Queues[qi] {
+				rwl.queues[qi] = append(rwl.queues[qi], rwWaiter{seq: w.Seq, t: d.thread(w.TID)})
+			}
+		}
+		p.rwlocks[key] = rwl
+	}
+	p.names = map[uint32]*right{}
+	p.named = map[*port]uint32{}
+	for name, r := range ps.Names {
+		q := d.port(r.PortID)
+		p.names[name] = &right{port: q, receive: r.Receive, sends: r.Sends, once: r.Once, deadName: d.port(r.DeadNameID)}
+		if q != nil && (r.Receive || r.Sends > 0) && !r.Once {
+			p.named[q] = name
+		}
+	}
+	p.eventData = ps.EventData
+	p.ignored = cloneMapOrNew(ps.Ignored)
+	for i := range ps.SigActions {
+		sa := ps.SigActions[i]
+		p.sigactions[i] = sigAction{handler: sa.Handler, tramp: sa.Tramp, mask: sa.Mask, flags: sa.Flags}
+	}
+	p.rlimits = cloneMapOrNew(ps.Rlimits)
+	p.cmask, p.cmaskSet = ps.Cmask, ps.CmaskSet
+	p.nice, p.darwinBG, p.darwinBGExt = ps.Nice, ps.DarwinBG, ps.DarwinBGExt
+	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
+	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
+	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
+	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset
+	p.log = slices.Clone(ps.Log)
+	p.unknown = map[unknownMIG]int{}
+	p.sysctls = sysMap
+	p.entropy = ps.Entropy
+	p.stdout.WriteString(ps.Stdout)
+	p.stderr.WriteString(ps.Stderr)
+	p.usage = usage{user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
+	p.charged = ps.Charged
+	p.childrenUsed = used{
+		user: time.Duration(ps.ChildUsed.User), system: time.Duration(ps.ChildUsed.System),
+		most: ps.ChildUsed.Most, minor: ps.ChildUsed.Minor, major: ps.ChildUsed.Major, waits: ps.ChildUsed.Waits,
+	}
+	p.parent = d.proc(ps.ParentID)
+	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
+	p.began = d.absTime(ps.BeganNs)
+	p.taskRead = d.port(ps.TaskReadID)
+	p.mustBe = fromSnapSameProcess(ps.MustBe)
+	p.policy = taskPolicy{role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}
+	p.target = d.thread(ps.TargetTID)
+	for i, c := range ps.Registered {
+		p.registered[i] = d.decodeCarried(c)
+	}
+	p.dirtying, p.fdRoom = dirtyTracking(ps.Dirtying), ps.FDRoom
+	p.lineage = lineage{
+		uuid: ps.Lineage.UUID, unique: ps.Lineage.Unique, parentUnique: ps.Lineage.ParentUnique,
+		version: ps.Lineage.Version, parentVersion: ps.Lineage.ParentVersion,
+	}
+	p.task, p.started, p.argc, p.ppid, p.reaped = d.port(ps.TaskID), ps.Started, ps.Argc, ps.PPID, ps.Reaped
+	p.stdio = d.proc(ps.StdioID)
+	if p.stdio == nil {
+		p.stdio = p
+	}
+	p.cloexec = cloneMapOrNew(ps.Cloexec)
+	p.guards = cloneMapOrNew(ps.Guards)
+	p.guardVals = cloneMapOrNew(ps.GuardVals)
+	p.images = slices.Clone(ps.Images)
+	p.appClient = d.proc(ps.AppClientID)
+	for _, aid := range ps.AppInstanceIDs {
+		if ap := d.proc(aid); ap != nil {
+			p.appInstances = append(p.appInstances, ap)
+		}
+	}
+	if len(ps.AppServices) > 0 {
+		p.appServices = make(map[string]*service, len(ps.AppServices))
+		for name, sv := range ps.AppServices {
+			p.appServices[name] = &service{provider: d.proc(sv.ProviderID), port: d.port(sv.PortID), active: sv.Active}
+		}
+	}
+	for _, ae := range ps.AIO {
+		p.aio = append(p.aio, &aioEntry{cb: ae.CB, fd: ae.FD, err: ae.Err, ret: ae.Ret})
+	}
+	p.pageWise = ps.PageWise
+	if len(ps.Along) > 0 {
+		p.along = make(map[uint64]struct{}, len(ps.Along))
+		for _, vpn := range ps.Along {
+			p.along[vpn] = struct{}{}
+		}
+	}
+	p.special = map[int32]specialPort{}
+	for k, pid := range ps.Special {
+		p.special[k] = specialPort{port: d.port(pid)}
+	}
+	p.excPorts = map[int]excAction{}
+	for k, ea := range ps.ExcPorts {
+		p.excPorts[k] = excAction{port: d.port(ea.PortID), behavior: ea.Behavior, flavor: ea.Flavor}
+	}
+	for _, rs := range ps.Restartable {
+		p.restartable = append(p.restartable, restartable{from: rs.From, to: rs.To, back: rs.Back})
+	}
+	p.ring = fromSnapReclaimRing(ps.Ring)
+	p.clofork = cloneMapOrNew(ps.Clofork)
+	for i := range ps.Attached {
+		at := ps.Attached[i]
+		p.attached[i] = attachment{at: at.At, id: at.ID, in: at.In}
+	}
+	for _, su := range ps.SemUndo {
+		p.semUndo = append(p.semUndo, semUndo{set: su.Set, num: su.Num, by: su.By})
+	}
+	p.cpu = cpuTimes{
+		timers: [2]cpuTimer{
+			{left: time.Duration(ps.CPU.Timers[0].Left), interval: time.Duration(ps.CPU.Timers[0].Interval)},
+			{left: time.Duration(ps.CPU.Timers[1].Left), interval: time.Duration(ps.CPU.Timers[1].Interval)},
+		},
+		limit: ps.CPU.Limit, limited: ps.CPU.Limited, seen: ps.CPU.Seen,
+		looked: d.absTime(ps.CPU.LookedNs), spun: ps.CPU.Spun, counting: ps.CPU.Counting, until: d.absTime(ps.CPU.UntilNs),
+	}
+	p.sugid = ps.Sugid
+	p.privexec = ps.Privexec
+	if ps.Raising != nil {
+		o := *ps.Raising
+		p.raising = &o
+	}
+	p.others = fromSnapOtherIDs(ps.Others)
+	if ps.Itself != nil {
+		p.itself = &identity{
+			uid: ps.Itself.UID, gid: ps.Itself.GID,
+			groups: slices.Clone(ps.Itself.Groups), listed: slices.Clone(ps.Itself.Listed),
+			others: fromSnapOtherIDs(ps.Itself.Others),
+		}
+	}
+	p.extensions = fromSnapExtensions(ps.Extensions)
+	p.cacheDir = ps.CacheDir
+	p.cachePaths = map[string]dyldcache.File{}
+	for _, cpath := range ps.CachePaths {
+		if cf := d.cacheFile(cpath); cf != nil {
+			p.cachePaths[cpath] = cf
+		} else if d.m.cfg.System != nil {
+			if sf, err := away(d.m.clock, func() (SystemFile, error) { return d.m.cfg.System(cpath) }); err == nil && sf.File != nil {
+				p.cachePaths[cpath] = sf.File
+			}
+		}
+	}
+	p.inodes = cloneMapOrNew(ps.Inodes)
+	p.slide, p.slideSet, p.imageInfo = ps.Slide, ps.SlideSet, ps.ImageInfo
+	p.mapped = map[uint64]struct{}{}
+
+	for _, sig := range ps.Pending {
+		p.pending = append(p.pending, pendingSignal{
+			sig: sig.Sig, code: sig.Code, status: sig.Status, pid: sig.PID, uid: sig.UID,
+			to: d.thread(sig.ToTID), threadOnly: sig.ThreadOnly, addr: sig.Addr, excCode: sig.ExcCode, fault: sig.Fault,
+		})
+	}
+
+	// Reconstruct regions (live processes re-add "pagetables" and "commpage" via setupMMU/setupCommpage).
+	for _, rs := range ps.Regions {
+		if !p.exited && (rs.Name == "pagetables" || rs.Name == "commpage") {
+			continue
+		}
+		r := &region{
+			noRead: rs.NoRead, readOnly: rs.ReadOnly, noRun: rs.NoRun, copied: rs.Copied, forked: rs.Forked,
+			start: rs.Start, end: rs.End, kind: rs.Kind, shared: d.shared(rs.SharedID),
+			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched,
+			behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, volatile: rs.Volatile,
+		}
+		switch rs.DataKind {
+		case "dyld":
+			if rs.DataOff+rs.DataLen <= len(p.dyld) {
+				r.data = p.dyld[rs.DataOff : rs.DataOff+rs.DataLen]
+			}
+		case "exe":
+			if rs.DataOff+rs.DataLen <= len(p.exe) {
+				r.data = p.exe[rs.DataOff : rs.DataOff+rs.DataLen]
+			}
+		case "raw":
+			r.data = slices.Clone(rs.RawData)
+		}
+		if rs.FilePath != "" {
+			if d.m.cfg.System != nil {
+				if sf, err := away(d.m.clock, func() (SystemFile, error) { return d.m.cfg.System(rs.FilePath) }); err == nil && sf.File != nil {
+					r.file = sf.File
+				}
+			}
+			if r.file == nil {
+				r.file = p.cachePaths[rs.FilePath]
+			}
+		}
+		p.regions = append(p.regions, r)
+	}
+
+	// Create engine, restore mapped memory & commpage & thread contexts for live processes.
+	if !p.exited {
+		uc, err := newEngine(d.m.backend, p)
+		if err != nil {
+			return err
+		}
+		p.uc = uc
+		if err := p.setupMMU(); err != nil {
+			return err
+		}
+		p.uc.setReg(regCPACREL1, 3<<20)
+		p.setupCommpage()
+
+		if ve, ok := p.uc.(*vmEngine); ok {
+			batch := make([]vmPageRestore, 0, len(ps.Pages))
+			for _, ref := range ps.Pages {
+				if _, already := p.mapped[ref.VPN]; already {
+					continue
+				}
+				va := ref.VPN * pageSize
+				if ref.BlobIdx == -2 {
+					r := p.findRegion(va)
+					if r != nil && r.shared != nil {
+						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
+						p.mapped[ref.VPN] = struct{}{}
+					}
+					continue
+				}
+				var data []byte
+				if ref.BlobIdx >= 0 {
+					data = d.snap.pageBytes(ref.BlobIdx)
+				}
+				batch = append(batch, vmPageRestore{vpn: ref.VPN, prot: ref.Prot, data: data})
+				p.mapped[ref.VPN] = struct{}{}
+			}
+			ve.restorePagesBatch(batch)
+		} else {
+			for _, ref := range ps.Pages {
+				if _, already := p.mapped[ref.VPN]; already {
+					continue
+				}
+				va := ref.VPN * pageSize
+				if ref.BlobIdx == -2 {
+					r := p.findRegion(va)
+					if r != nil && r.shared != nil {
+						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
+						p.mapped[ref.VPN] = struct{}{}
+					}
+					continue
+				}
+				p.uc.memMap(va, pageSize, ref.Prot)
+				if ref.BlobIdx >= 0 {
+					p.uc.memWrite(va, d.snap.pageBytes(ref.BlobIdx))
+				}
+				p.mapped[ref.VPN] = struct{}{}
+			}
+		}
+	}
+
+	// Threads.
+	for _, ts := range ps.Threads {
+		th := d.threads[ts.ID]
+		th.user, th.system, th.dit = ts.User, ts.System, ts.DIT
+		th.port, th.name = ts.Port, ts.Name
+		if ts.Taken != nil {
+			th.taken = &takenPlace{uid: ts.Taken.UID, gid: ts.Taken.GID, groups: slices.Clone(ts.Taken.Groups)}
+		}
+		th.importance, th.sigwait, th.sigwaitOut = ts.Importance, ts.SigWait, ts.SigWaitOut
+		th.fixed, th.darwinBG = ts.Fixed, ts.DarwinBG
+		th.excPorts = map[int]excAction{}
+		for k, ea := range ts.ExcPorts {
+			th.excPorts[k] = excAction{port: d.port(ea.PortID), behavior: ea.Behavior, flavor: ea.Flavor}
+		}
+		th.self, th.read = d.port(ts.SelfPortID), d.port(ts.ReadPortID)
+		th.pc, th.tsd = ts.PC, ts.TSD
+		th.amx = fromSnapAMX(ts.AMX)
+		th.state, th.suspendCount = ts.State, ts.SuspendCount
+		th.kind, th.key, th.condSeq, th.ulockAddr, th.order = ts.Kind, ts.Key, ts.CondSeq, ts.UlockAddr, ts.Order
+		th.deadline, th.late = d.absTime(ts.DeadlineNs), fromSnapResult(ts.Late)
+		if ts.Answer != nil {
+			a := fromSnapResult(*ts.Answer)
+			th.answer = &a
+		}
+		th.relaunched = ts.Relaunched
+		th.reply = ts.Reply
+		th.receiving = fromSnapMessage(ts.Receiving)
+		if ts.Leaving != nil {
+			lv := *ts.Leaving
+			th.leaving = &lv
+		}
+		if ts.Suspended != nil {
+			s := *ts.Suspended
+			th.suspended = &s
+		}
+		th.waiting4 = fromSnapWaiting4(ts.Waiting4)
+		if ts.Selecting != nil {
+			sel := &selecting{sets: ts.Selecting.Sets, stdinFD: ts.Selecting.StdinFD}
+			for i := range sel.asked {
+				sel.asked[i] = slices.Clone(ts.Selecting.Asked[i])
+			}
+			th.selecting = sel
+		}
+		if ts.Polling != nil {
+			pl := &polling{fds: ts.Polling.FDs, count: ts.Polling.Count, stdinFD: ts.Polling.StdinFD, hasKQ: ts.Polling.HasKQ}
+			for _, qid := range ts.Polling.KQIDs {
+				pl.kqs = append(pl.kqs, d.kqs[qid])
+			}
+			th.polling = pl
+		}
+		if ts.Kevent != nil {
+			th.kevent = &keventWait{q: d.kqs[ts.Kevent.QID], events: ts.Kevent.Events, room: ts.Kevent.Room}
+		}
+		if ts.PipeOp != nil {
+			po := ts.PipeOp
+			intos := make([]stretch, len(po.Into))
+			for i, st := range po.Into {
+				intos[i] = stretch{addr: st.Addr, size: st.Size}
+			}
+			op := &pipeOp{
+				f: d.fds[po.FDID], into: intos, room: po.Room, data: slices.Clone(po.Data),
+				done: po.Done, timed: d.thread(po.TimedID), had: po.Had, sending: po.Sending, flags: po.Flags,
+				accepting: po.Accepting, address: po.Addr, length: po.Len, connecting: po.Connecting,
+				opening: po.Opening, number: po.Number, trying: po.Trying, closing: po.Closing,
+				setting: slices.Clone(po.Setting), from: slices.Clone(po.From), named: po.Named,
+				marks: po.Marks, besideSize: po.BesideSize, message: po.Message,
+				beside: slices.Clone(po.Beside), truncated: po.Truncated,
+			}
+			for _, fid := range po.FileIDs {
+				op.files = append(op.files, d.fds[fid])
+			}
+			th.pipeOp = op
+		}
+		if ts.RangeWait != nil {
+			rw := ts.RangeWait
+			th.rangeWait = &rangeWait{
+				id: d.remapHF(rw.ID, rw.Loc),
+				owner: lockOwner{pid: rw.OwnerPID, file: d.statuses[rw.OwnerStID], whole: rw.OwnerWhole},
+				from: rw.From, to: rw.To, write: rw.Write,
+				on: lockOwner{pid: rw.OnPID, file: d.statuses[rw.OnStID], whole: rw.OnWhole},
+				seq: rw.Seq, woken: rw.Woken,
+			}
+		}
+		th.cwd = ts.Cwd
+		th.sigmask, th.deaf, th.altstack, th.onstack = ts.SigMask, ts.Deaf, ts.AltStack, ts.OnStack
+		th.sleeping, th.arg0, th.pthread = ts.Sleeping, ts.Arg0, ts.Pthread
+		if ts.HasServingKQ {
+			th.serving = p.kqueues[ts.ServingKQKey]
+		}
+		restoreExpired(d.m, p, th)
+		if p.uc != nil {
+			th.ctx = p.uc.newContext()
+			if ve, ok := p.uc.(*vmEngine); ok {
+				ve.writeContextRegsBatch(th.ctx, ts.Regs)
+			} else {
+				p.uc.save(th.ctx)
+				writeEngineRegs(p.uc, th.ctx, ts.Regs)
+			}
+		}
+		p.threads = append(p.threads, th)
+	}
+	p.current = d.thread(ps.CurrentTID)
+	if p.uc != nil && p.current != nil && p.current.ctx != 0 {
+		p.uc.restore(p.current.ctx)
+	}
+	return nil
+}
+
+func (d *snapDecoder) decodeProcKqueue(sk snapKqueue) *kqueue {
+	kq := &kqueue{
+		id:       sk.ID,
+		timers:   map[uint64]*timer{},
+		users:    map[uint64]kevent{},
+		signals:  map[watchKey]*signalWatch{},
+		ports:    map[watchKey]kevent{},
+		pipes:    map[pipeWatch]kevent{},
+		kqs:      map[pipeWatch]kevent{},
+		vnodes:   map[pipeWatch]*vnodeSource{},
+		procs:    map[watchKey]kevent{},
+		servicer: d.thread(sk.ServicerID),
+		woken:    maps.Clone(sk.Woken),
+		owner:    d.thread(sk.OwnerID),
+		made:     sk.Made,
+	}
+	for k, ev := range sk.Users {
+		kq.users[k] = fromSnapKevent(ev)
+	}
+	if len(sk.Buckets) > 0 {
+		kq.buckets = make(map[uint64]*thread, len(sk.Buckets))
+		for b, tid := range sk.Buckets {
+			if th := d.thread(tid); th != nil {
+				kq.buckets[b] = th
+			}
+		}
+	}
+	for wk, ev := range sk.Ports {
+		kq.ports[watchKey{ident: wk.Ident, udata: wk.Udata}] = fromSnapKevent(ev)
+	}
+	for pw, ev := range sk.Pipes {
+		kq.pipes[pipeWatch{filter: pw.Filter, ident: pw.Ident, udata: pw.Udata}] = fromSnapKevent(ev)
+	}
+	for pw, ev := range sk.KQs {
+		kq.kqs[pipeWatch{filter: pw.Filter, ident: pw.Ident, udata: pw.Udata}] = fromSnapKevent(ev)
+	}
+	for wk, ev := range sk.Procs {
+		kq.procs[watchKey{ident: wk.Ident, udata: wk.Udata}] = fromSnapKevent(ev)
+	}
+	for _, ev := range sk.Errors {
+		kq.errors = append(kq.errors, fromSnapKevent(ev))
+	}
+	for _, ev := range sk.Ready {
+		kq.ready = append(kq.ready, fromSnapKevent(ev))
+	}
+	if sk.Request != nil {
+		req := fromSnapKevent(*sk.Request)
+		kq.request = &req
+	}
+	for k, tm := range sk.Timers {
+		kq.timers[k] = &timer{event: fromSnapKevent(tm.Event), deadline: d.absTime(tm.DeadlineNs), armed: tm.Armed}
+	}
+	for k, sw := range sk.Signals {
+		kq.signals[watchKey{ident: k.Ident, udata: k.Udata}] = &signalWatch{
+			event: fromSnapKevent(sw.Event), count: sw.Count, disabled: sw.Disabled, deferred: sw.Deferred,
+		}
+	}
+	for pw, vs := range sk.Vnodes {
+		var vw *vnodeWatch
+		if vs.Watch != nil {
+			vw = &vnodeWatch{
+				file: d.remapHF(vs.Watch.File, vs.Watch.FileLoc),
+				path: vs.Watch.Path, ident: vs.Watch.Ident, want: vs.Watch.Want, got: vs.Watch.Got,
+			}
+		}
+		kq.vnodes[pipeWatch{filter: pw.Filter, ident: pw.Ident, udata: pw.Udata}] = &vnodeSource{
+			event:    fromSnapKevent(vs.Event),
+			watch:    vw,
+			deferred: vs.Deferred,
+			vanished: vs.Vanished,
+		}
+	}
+	return kq
+}
+
+func restoreExpired(m *Machine, p *Process, t *thread) {
+	if t.deadline.IsZero() {
+		return
+	}
+	switch {
+	case t.kind == waitRange && t.rangeWait != nil:
+		t.expired = func() result {
+			t.rangeWait = nil
+			m.retryRanges()
+			return timedOut
+		}
+	case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil:
+		if sf, ok := t.pipeOp.f.(*socketFD); ok && sf.sock != nil {
+			op := t.pipeOp
+			s := sf.sock
+			switch s.proto.(type) {
+			case *tcp:
+				t.expired = func() result {
+					t.pipeOp = nil
+					switch {
+					case op.sending && op.done > 0:
+						return result{x0: uint64(op.done)}
+					case !op.sending && op.done > 0:
+						return result{x0: uint64(p.tcpReceived(op))}
+					}
+					return result{x0: eAGAIN, carry: true}
+				}
+			case *udp, *icmp:
+				t.expired = func() result {
+					t.pipeOp = nil
+					return result{x0: eAGAIN, carry: true}
+				}
+			}
+		}
+	}
+}
+
+func (d *snapDecoder) cacheFile(path string) dyldcache.File {
+	c := d.m.cfg.Cache
+	if c == nil || path == "" {
+		return nil
+	}
+	cacheName := c.Name
+	if cacheName == "" {
+		cacheName = CacheName
+	}
+	for _, baseDir := range []string{d.m.cfg.CacheDir, d.snap.state.CacheDir} {
+		if baseDir == "" {
+			continue
+		}
+		prefix := baseDir + "/" + cacheName
+		if suffix, ok := strings.CutPrefix(path, prefix); ok {
+			if cf, found := c.Files[suffix]; found {
+				return cf
+			}
+		}
+	}
+	return nil
+}
+
+func cloneMapOrNew[M ~map[K]V, K comparable, V any](src M) M {
+	if src == nil {
+		return M{}
+	}
+	return maps.Clone(src)
+}
+
+func cloneBoolUint32Map(in map[string]map[uint32]bool) map[string]map[uint32]bool {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]map[uint32]bool, len(in))
+	for k, v := range in {
+		out[k] = maps.Clone(v)
+	}
+	return out
+}
+
+func cloneByteSliceMap32(in map[uint32][]byte) map[uint32][]byte {
+	if in == nil {
+		return nil
+	}
+	out := make(map[uint32][]byte, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func subsliceRange(parent, sub []byte) (off, ln int, ok bool) {
+	if len(parent) == 0 || len(sub) == 0 {
+		return 0, 0, false
+	}
+	p0 := uintptr(unsafe.Pointer(&parent[0]))
+	pEnd := p0 + uintptr(len(parent))
+	s0 := uintptr(unsafe.Pointer(&sub[0]))
+	sEnd := s0 + uintptr(len(sub))
+	if s0 >= p0 && sEnd <= pEnd {
+		return int(s0 - p0), len(sub), true
+	}
+	return 0, 0, false
+}
+
+func encodeAnyGob(v any) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(&v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func decodeAnyGob(data []byte) (any, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var v any
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func errFromText(s string) error {
+	if s == "" {
+		return nil
+	}
+	return errors.New(s)
+}
+
+func (m *Machine) setKextServicePorts() {
+	if m.kext == nil {
+		return
+	}
+	for _, q := range m.portsForKextFixup() {
+		if kop, ok := q.object.(*kextObjPort); ok {
+			kop.k = m.kext
+		}
+		if ks, ok := q.object.(kextService); ok {
+			ks.k = m.kext
+			q.object = ks
+		}
+		if ic, ok := q.object.(*ioConnection); ok {
+			if uc, ok := ic.client.(*kextUserClient); ok {
+				uc.k = m.kext
+			}
+		}
+	}
+}
+
+func (m *Machine) portsForKextFixup() []*port {
+	seen := map[*port]bool{}
+	var out []*port
+	add := func(q *port) {
+		if q != nil && !seen[q] {
+			seen[q] = true
+			out = append(out, q)
+		}
+	}
+	for _, p := range m.procs {
+		for _, r := range p.names {
+			if r != nil {
+				add(r.port)
+			}
+		}
+	}
+	for _, p := range m.replaced {
+		for _, r := range p.names {
+			if r != nil {
+				add(r.port)
+			}
+		}
+	}
+	if m.kext != nil {
+		for _, q := range m.kext.objPorts {
+			add(q)
+		}
+		for _, q := range m.kext.servicePorts {
+			add(q)
+		}
+		for _, q := range m.kext.ipcPorts {
+			add(q)
+		}
+	}
+	return out
+}
+
+// Keep reference to unix package used for platform-portable alignment or future mmap hints.
+var _ = unix.MAP_PRIVATE

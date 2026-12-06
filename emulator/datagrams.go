@@ -264,7 +264,7 @@ func (p *Process) datagramAt(path string) (*socket, int64) {
 		return nil, -eNOENT
 	}
 	var st syscall.Stat_t
-	if err := statInRoot(t.root, t.rel, true, &st); err != nil {
+	if err := t.statRaw(true, &st); err != nil {
 		return nil, hostErrno(err)
 	}
 	to := p.m.sockets[hostFileOf(&st)]

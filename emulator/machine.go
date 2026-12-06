@@ -175,7 +175,6 @@ type Machine struct {
 	clock                *clock
 	deadline             time.Time // of the run, as every time here by the machine's clock
 	settling             time.Time // once the main guest has exited: when the daemons are no longer waited for
-	skipSettle           bool      // exit immediately when Main exits without daemon SIGTERM settle
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
@@ -189,6 +188,12 @@ type Machine struct {
 	hostStdin    *hostStdin
 	stdinChanges uint64 // monotonic counter bumped on host stdin reads and readiness wakeups
 	dnsActive    int    // in-flight host DNS lookups under --network (see dns.go)
+	hasMain      bool      // whether m.procs[0] is the foreground Main guest (false before Main or after warmup cleanup)
+	warming      bool      // true while warming a Machine before taking a snapshot
+	skipSettle   bool      // exit immediately when Main exits instead of waiting for background daemon SIGTERM settle
+	warmTarget   *Process  // temporary warmup guest being waited on during RunUntilIdle
+	warmIdleAt   time.Time
+	ownedDirs    []string
 	// jobStarts is how often a job was started from its plist, by its label.
 	jobStarts map[string]int
 	events    chan func()
@@ -208,7 +213,6 @@ type Machine struct {
 	mcNextWake    time.Time
 	mcMaintNeeded bool
 	mcRRProc      int
-	ownedDirs     []string // temporary overlay directories removed on Close
 }
 
 // Guest is one program to run as a process.
@@ -282,6 +286,21 @@ type SocketJob struct {
 // Owner is a user and its group, by their numbers.
 type Owner struct{ UID, GID uint32 }
 
+// thinDyld extracts the single arm64 slice of dyld matching cacheName's ABI.
+func thinDyld(raw []byte, cacheName string) ([]byte, error) {
+	var dyld []byte
+	var err error
+	if cacheName == "dyld_shared_cache_arm64" {
+		dyld, err = thin(raw, cpuSubtypeARM64All, cpuSubtypeARM64E)
+	} else {
+		dyld, err = thin(raw, cpuSubtypeARM64E)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dyld: %w", err)
+	}
+	return dyld, nil
+}
+
 // NewMachine makes a machine with no process yet.
 func NewMachine(cfg Config) (*Machine, error) {
 	backend, err := ResolveBackend(cfg.Backend)
@@ -305,14 +324,13 @@ func NewMachine(cfg Config) (*Machine, error) {
 			return nil, err
 		}
 	}
-	var dyld []byte
-	if cfg.Cache.Name == "dyld_shared_cache_arm64" {
-		dyld, err = thin(cfg.Dyld, cpuSubtypeARM64All, cpuSubtypeARM64E)
-	} else {
-		dyld, err = thin(cfg.Dyld, cpuSubtypeARM64E)
+	var cacheName string
+	if cfg.Cache != nil {
+		cacheName = cfg.Cache.Name
 	}
+	dyld, err := thinDyld(cfg.Dyld, cacheName)
 	if err != nil {
-		return nil, fmt.Errorf("dyld: %w", err)
+		return nil, err
 	}
 	u := userOf(cfg.Cache.Platform)
 	if err := CheckMounts(cfg.Mounts, u.home); err != nil {
@@ -324,10 +342,25 @@ func NewMachine(cfg Config) (*Machine, error) {
 	}
 	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
-		m.claim(&m.mounts[i])
-		m.boot(&m.mounts[i])
+		mt := &m.mounts[i]
+		if mt.hasOverlay() && mt.baseRootID != (hostFile{}) && mt.upperRootID != (hostFile{}) {
+			if k, ok := mt.kept["."]; ok && k.ino == mt.baseRootID.ino {
+				k.ino = mt.upperRootID.ino
+				mt.kept["."] = k
+			}
+		}
+		m.claim(mt)
+		m.boot(mt)
 	}
 	return m, nil
+}
+
+func (m *Machine) warmIdlePast(now time.Time) bool {
+	if m.warmIdleAt.IsZero() {
+		m.warmIdleAt = now
+		return false
+	}
+	return now.Sub(m.warmIdleAt) >= 300*time.Millisecond
 }
 
 // Spawn makes a process of a guest, ready to run from dyld's entry point. Two guests may not
@@ -355,10 +388,18 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if g.Image != nil {
 		path = canonical(g.Executable)
 	}
+	mainSlot := !m.hasMain && !m.warming
 	if p, err = m.newProcess(g.Executable, image, path); err != nil {
 		return nil, err
 	}
-	if len(m.procs) == 1 && m.cfg.Terminal != nil {
+	if mainSlot {
+		if len(m.procs) > 1 {
+			copy(m.procs[1:], m.procs[:len(m.procs)-1])
+			m.procs[0] = p
+		}
+		m.hasMain = true
+	}
+	if mainSlot && m.cfg.Terminal != nil {
 		m.attachHostTTY(p, m.cfg.Terminal)
 	}
 	m.loadJobSockets(p)
@@ -429,11 +470,21 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		}
 	}
 	defer guard(&err)
-	return p, p.load(append([]string{p.path}, g.Args...), g.Env)
+	err = p.load(append([]string{p.path}, g.Args...), g.Env)
+	if err != nil && mainSlot {
+		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
+		m.hasMain = false
+	}
+	return p, err
 }
 
-// Main is the guest the run is for: the first one started.
-func (m *Machine) Main() *Process { return m.procs[0] }
+// Main is the guest the run is for: the first one started, or nil if no foreground guest is attached.
+func (m *Machine) Main() *Process {
+	if len(m.procs) == 0 || !m.hasMain {
+		return nil
+	}
+	return m.procs[0]
+}
 
 // Processes are every guest that was started, the main one first.
 func (m *Machine) Processes() []*Process { return m.procs }
@@ -456,8 +507,8 @@ func (m *Machine) Close() {
 	m.shared = nil
 	closeMounts(m.mounts)
 	m.mounts = nil
-	for _, d := range m.ownedDirs {
-		_ = os.RemoveAll(d)
+	for _, dir := range m.ownedDirs {
+		_ = os.RemoveAll(dir)
 	}
 	m.ownedDirs = nil
 }
@@ -470,15 +521,35 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 	if m.multiCore() {
 		return m.runMultiCore(timeout)
 	}
+	return m.run(timeout, false, nil)
+}
+
+func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
 	defer guard(&err)
+	if !warm && len(m.procs) == 0 {
+		return fmt.Errorf("machine has no runnable processes")
+	}
+	if warm && len(m.procs) == 0 {
+		return nil
+	}
 	if m.hostTTY != nil {
 		if err := m.hostTTY.start(); err != nil {
 			return fmt.Errorf("terminal: %w", err)
 		}
 		defer m.hostTTY.close()
 	}
+	m.warming = warm
+	m.warmTarget = warmTarget
+	defer func() { m.warming = false; m.warmTarget = nil; m.warmIdleAt = time.Time{} }()
 	m.deadline = m.clock.now().Add(timeout)
-	m.running = m.procs[0]
+	if warmTarget != nil {
+		m.running = warmTarget
+	} else {
+		m.running = m.procs[0]
+	}
+	if !m.running.current.canRun() && !m.schedule() {
+		return nil
+	}
 	for {
 		p := m.running
 		if t := p.current; t.leaving != nil && t.canRun() { // its exit has waited long enough
@@ -514,7 +585,7 @@ func (m *Machine) exit(p *Process, how string) {
 	if p == m.login {
 		defer m.loggedIn(p, how)
 	}
-	p.early = p != m.procs[0] && p != m.login && !m.procs[0].exited && p.parent == nil // the login ends before the run's program goes on
+	p.early = !m.warming && len(m.procs) > 0 && p != m.procs[0] && p != m.login && !m.procs[0].exited && p.parent == nil // the login ends before the run's program goes on
 	p.exited = true
 	p.quiesce(false)
 	p.note("exited %s", how)
@@ -542,7 +613,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.exitWatched(p)
 	m.jobEnded(p)
 	p.endAppInstances()
-	if p == m.procs[0] {
+	if !m.warming && len(m.procs) > 0 && p == m.procs[0] {
 		if m.skipSettle {
 			return
 		}
@@ -619,16 +690,24 @@ func earlier(a, b time.Time) time.Time {
 // schedule is called between stretches of emulation once a thread gave up its turn: it brings in
 // the next thread that can run, of any process, sleeping until the nearest deadline if none can.
 // False is the end of the run: the guest has exited, and the others are at rest or out of time.
+const warmIdleTimerWindow = 250 * time.Millisecond
+
 func (m *Machine) schedule() bool {
-	m.running.yield = false
-	main := m.procs[0]
+	if m.running != nil {
+		m.running.yield = false
+	}
+	warmTarget := m.warmTarget
+	var main *Process
+	if !m.warming && len(m.procs) > 0 {
+		main = m.procs[0]
+	}
 	for {
 		m.hostEvents() // what the host has brought meanwhile
 		// What a system call left to be done. The thread that made it has not given up its
 		// turn for that: it goes on, as a parent does before the child it started first runs.
 		did := len(m.deferred) > 0
 		m.runDeferred()
-		if p := m.running; did && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
+		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 			p.switchTo(p.current)
 			return true
 		}
@@ -637,11 +716,15 @@ func (m *Machine) schedule() bool {
 		if len(m.deferred) > 0 {
 			continue // what serving the processes left to be done, such as the end of one a timer's signal ended
 		}
+		warmSettled := m.warming && (warmTarget == nil || warmTarget.exited)
+		if warmSettled && !live {
+			return false
+		}
 		// What a guest sent beyond the machine and the host has not taken yet is waited for, for
 		// as long as the daemons are, as a kernel goes on sending what a program that exited
 		// had sent.
-		owed := main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
-		if main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
+		owed := !m.warming && main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
+		if !m.warming && main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
 			return false
 		}
 		if p, t := m.next(); t != nil {
@@ -649,18 +732,22 @@ func (m *Machine) schedule() bool {
 			m.running = p
 			return true
 		}
+		if warmSettled && !m.hostLive() && (until.IsZero() || until.Sub(now) > warmIdleTimerWindow || m.warmIdlePast(now)) {
+			return false
+		}
 		// A thread that waits for what the host may yet bring from beyond the machine is not
 		// one that nothing can wake: the host is waited for, until a thread's time is up or
 		// the run's.
-		if !main.exited && m.checkHostStdin() {
+		mainAlive := !m.warming && !main.exited
+		if mainAlive && m.checkHostStdin() {
 			continue
 		}
-		if owed || !main.exited && m.hostLive() {
+		if owed || (mainAlive || m.warming) && m.hostLive() {
 			limit := earlier(until, m.deadline)
-			if main.exited {
+			if !m.warming && main.exited {
 				limit = earlier(limit, m.settling)
 			}
-			if !m.hostWait(limit) && !main.exited && !m.clock.now().Before(m.deadline) {
+			if !m.hostWait(limit) && !m.clock.now().Before(m.deadline) && (m.warming || !main.exited) {
 				stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
 			}
 			continue
@@ -734,7 +821,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 // a run nothing can go on with stops; false is a wait until until.
 func (m *Machine) idle(until time.Time, stuck bool) bool {
 	switch {
-	case m.procs[0].exited && (until.IsZero() || until.After(m.settling)):
+	case !m.warming && len(m.procs) > 0 && m.procs[0].exited && (until.IsZero() || until.After(m.settling)):
 		return true
 	case until.IsZero() && m.anyStopped():
 		stopf("nothing left to run: what could run is stopped by a signal, and nothing will set it going")

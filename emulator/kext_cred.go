@@ -119,74 +119,106 @@ func (k *kextHost) cred(at uint64, what string) *kextCred {
 
 func (k *kextHost) installCredKPIs() {
 	k.creds, k.labels = map[uint64]*kextCred{}, map[uint64]map[uint32]uint64{}
-	// mac_label_get(label, slot) and mac_label_set(label, slot, value) of the host's labels.
-	label := func(name string) map[uint32]uint64 {
-		l := k.labels[k.x(0)]
-		if l == nil {
-			stopKind(StopUnimplemented, "kext %s of a label the host did not make (%#x)\n%s", name, k.x(0), k.backtrace())
-		}
-		return l
+	k.patchSymbol("_mac_label_get", kpiMacLabelGet)
+	k.patchSymbol("_mac_label_set", kpiMacLabelSet)
+	k.patchSymbol("_kauth_cred_proc_ref", kpiKauthCredProcRef)
+	k.patchSymbol("_kauth_cred_get_with_ref", kpiKauthCredGetWithRef)
+	k.patchSymbol("_kauth_cred_ref", kpiKauthCredRef)
+	k.patchSymbol("_kauth_cred_unref", kpiKauthCredUnref)
+	k.patchSymbol("_kauth_cred_getuid", kpiKauthCredGetUID)
+	k.patchSymbol("_kauth_cred_getruid", kpiKauthCredGetRUID)
+	k.patchSymbol("_kauth_cred_getsvuid", kpiKauthCredGetSVUID)
+	k.patchSymbol("_kauth_cred_getgid", kpiKauthCredGetGID)
+	k.patchSymbol("_kauth_cred_getrgid", kpiKauthCredGetRGID)
+	k.patchSymbol("_kauth_cred_getsvgid", kpiKauthCredGetSVGID)
+	k.patchSymbol("_kauth_cred_issuser", kpiKauthCredIsSuser)
+}
+
+func (k *kextHost) labelFor(name string) map[uint32]uint64 {
+	l := k.labels[k.x(0)]
+	if l == nil {
+		stopKind(StopUnimplemented, "kext %s of a label the host did not make (%#x)\n%s", name, k.x(0), k.backtrace())
 	}
-	k.patchSymbol("_mac_label_get", func(k *kextHost) {
-		k.setX(0, label("mac_label_get")[uint32(k.x(1))])
-	})
-	k.patchSymbol("_mac_label_set", func(k *kextHost) {
-		label("mac_label_set")[uint32(k.x(1))] = k.x(2)
-		k.setX(0, 0)
-	})
-	// kauth_cred_proc_ref(proc): the process's credential, with a reference.
-	k.patchSymbol("_kauth_cred_proc_ref", func(k *kextHost) {
-		k.setX(0, k.newCred(k.bsdToProc[k.x(0)]))
-	})
-	// kauth_cred_get_with_ref(): the calling thread's, with a reference.
-	k.patchSymbol("_kauth_cred_get_with_ref", func(k *kextHost) {
-		k.setX(0, k.newCred(k.caller))
-	})
-	k.patchSymbol("_kauth_cred_ref", func(k *kextHost) {
-		k.cred(k.x(0), "kauth_cred_ref").refs++
-		k.setX(0, 0)
-	})
-	// kauth_cred_unref(kauth_cred_t *credp): the reference is let go and *credp made NOCRED.
-	k.patchSymbol("_kauth_cred_unref", func(k *kextHost) {
-		at := k.u64(k.x(0))
-		c := k.cred(at, "kauth_cred_unref")
-		if c.refs--; c.refs == 0 {
-			if c.label != 0 {
-				// The entitlements are made invalid before they are let go, as the kernel has
-				// AMFI do when the signature they were made of goes (OSEntitlementsBridge_invalidateEntitlements).
-				if c.entitlements != 0 {
-					invalidate := k.symByName["__ZN14OSEntitlements22invalidateEntitlementsEv"]
-					if invalidate == 0 {
-						stopKind(StopUnimplemented, "kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found")
-					}
-					k.call(invalidate, c.entitlements)
+	return l
+}
+
+// mac_label_get(label, slot) of the host's labels.
+func kpiMacLabelGet(k *kextHost) {
+	k.setX(0, k.labelFor("mac_label_get")[uint32(k.x(1))])
+}
+
+// mac_label_set(label, slot, value) of the host's labels.
+func kpiMacLabelSet(k *kextHost) {
+	k.labelFor("mac_label_set")[uint32(k.x(1))] = k.x(2)
+	k.setX(0, 0)
+}
+
+// kauth_cred_proc_ref(proc): the process's credential, with a reference.
+func kpiKauthCredProcRef(k *kextHost) {
+	k.setX(0, k.newCred(k.bsdToProc[k.x(0)]))
+}
+
+// kauth_cred_get_with_ref(): the calling thread's, with a reference.
+func kpiKauthCredGetWithRef(k *kextHost) {
+	k.setX(0, k.newCred(k.caller))
+}
+
+func kpiKauthCredRef(k *kextHost) {
+	k.cred(k.x(0), "kauth_cred_ref").refs++
+	k.setX(0, 0)
+}
+
+// kauth_cred_unref(kauth_cred_t *credp): the reference is let go and *credp made NOCRED.
+func kpiKauthCredUnref(k *kextHost) {
+	at := k.u64(k.x(0))
+	c := k.cred(at, "kauth_cred_unref")
+	if c.refs--; c.refs == 0 {
+		if c.label != 0 {
+			// The entitlements are made invalid before they are let go, as the kernel has
+			// AMFI do when the signature they were made of goes (OSEntitlementsBridge_invalidateEntitlements).
+			if c.entitlements != 0 {
+				invalidate := k.symByName["__ZN14OSEntitlements22invalidateEntitlementsEv"]
+				if invalidate == 0 {
+					stopKind(StopUnimplemented, "kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found")
 				}
-				for _, v := range k.labels[c.label] {
-					k.releaseOSObject(v)
-				}
-				delete(k.labels, c.label)
-				k.free(c.label)
+				k.call(invalidate, c.entitlements)
 			}
-			if c.audit != 0 {
-				k.free(c.audit)
+			for _, v := range k.labels[c.label] {
+				k.releaseOSObject(v)
 			}
-			delete(k.creds, at)
-			k.free(at)
+			delete(k.labels, c.label)
+			k.free(c.label)
 		}
-		k.write(k.x(0), le64(0))
-		k.setX(0, 0)
-	})
-	id := func(name string, get func(c *kextCred) uint32) {
-		k.patchSymbol(name, func(k *kextHost) {
-			k.setX(0, uint64(get(k.cred(k.x(0), name[1:]))))
-		})
+		if c.audit != 0 {
+			k.free(c.audit)
+		}
+		delete(k.creds, at)
+		k.free(at)
 	}
-	id("_kauth_cred_getuid", func(c *kextCred) uint32 { return c.uid })
-	id("_kauth_cred_getruid", func(c *kextCred) uint32 { return c.ids.ruid })
-	id("_kauth_cred_getsvuid", func(c *kextCred) uint32 { return c.ids.svuid })
-	id("_kauth_cred_getgid", func(c *kextCred) uint32 { return c.gid })
-	id("_kauth_cred_getrgid", func(c *kextCred) uint32 { return c.ids.rgid })
-	id("_kauth_cred_getsvgid", func(c *kextCred) uint32 { return c.ids.svgid })
-	// kauth_cred_issuser: whether it acts as root.
-	id("_kauth_cred_issuser", func(c *kextCred) uint32 { return uint32(truth(c.uid == 0)) })
+	k.write(k.x(0), le64(0))
+	k.setX(0, 0)
+}
+
+func kpiKauthCredGetUID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getuid").uid))
+}
+func kpiKauthCredGetRUID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getruid").ids.ruid))
+}
+func kpiKauthCredGetSVUID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getsvuid").ids.svuid))
+}
+func kpiKauthCredGetGID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getgid").gid))
+}
+func kpiKauthCredGetRGID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getrgid").ids.rgid))
+}
+func kpiKauthCredGetSVGID(k *kextHost) {
+	k.setX(0, uint64(k.cred(k.x(0), "kauth_cred_getsvgid").ids.svgid))
+}
+
+// kauth_cred_issuser: whether it acts as root.
+func kpiKauthCredIsSuser(k *kextHost) {
+	k.setX(0, uint64(truth(k.cred(k.x(0), "kauth_cred_issuser").uid == 0)))
 }

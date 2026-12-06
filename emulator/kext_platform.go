@@ -474,26 +474,28 @@ func (k *kextHost) hookKextLoading(kern *macho.File) {
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: OSKext::loadKextWithIdentifier, which loads the kexts matching asks for, was not found in the kernel")
 	}
-	k.patchAddr(fn, "OSKext::loadKextWithIdentifier", func(k *kextHost) {
-		getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
-		id := ""
-		if str := k.x(0); str != 0 && getCStr != 0 {
-			saved := k.saveRegs()
-			id = k.cstr(k.call(getCStr, str))
-			k.restoreRegs(saved)
-		}
-		if _, known := k.libraries[id]; !known {
-			k.passThrough = true
-			return
-		}
-		if ref := k.x(1); ref != 0 {
-			k.write(ref, le64(0))
-		}
-		if err := k.loadBundle(id, 0); err != nil {
-			stopKind(StopUnimplemented, "kext host: loading %s, which the kernel asks for: %v", id, err)
-		}
-		k.setX(0, 0) // kOSReturnSuccess
-	})
+	k.patchAddr(fn, "OSKext::loadKextWithIdentifier", kpiOSKextLoadKextWithIdentifier)
+}
+
+func kpiOSKextLoadKextWithIdentifier(k *kextHost) {
+	getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	id := ""
+	if str := k.x(0); str != 0 && getCStr != 0 {
+		saved := k.saveRegs()
+		id = k.cstr(k.call(getCStr, str))
+		k.restoreRegs(saved)
+	}
+	if _, known := k.libraries[id]; !known {
+		k.passThrough = true
+		return
+	}
+	if ref := k.x(1); ref != 0 {
+		k.write(ref, le64(0))
+	}
+	if err := k.loadBundle(id, 0); err != nil {
+		stopKind(StopUnimplemented, "kext host: loading %s, which the kernel asks for: %v", id, err)
+	}
+	k.setX(0, 0) // kOSReturnSuccess
 }
 
 // bootsIOKit says whether IOKit is brought up as the kernel's StartIOKit does: the device tree

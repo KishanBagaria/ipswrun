@@ -1079,6 +1079,29 @@ func (e *vmEngine) idRegister(crm, op2 uint32) (uint64, bool) {
 	return v, ok
 }
 
+// writeContextRegsBatch restores every architectural register of a snapshot thread into ctx in
+// a single context lock/hop instead of dozens of per-register operations.
+func (e *vmEngine) writeContextRegsBatch(context uintptr, r threadRegsSnap) {
+	ctx := e.contexts[context]
+	onCtx(ctx, func() {
+		st := &ctx.st
+		for i := range r.X {
+			st.slot[i] = r.X[i]
+		}
+		st.slot[29] = r.X29
+		st.slot[30] = r.LR
+		st.slot[slotSP] = r.SP
+		st.pc = r.PC
+		st.pstate = st.pstate&^0xF0000000 | r.NZCV&0xF0000000
+		st.slot[slotTPIDR] = r.TPIDR
+		st.slot[slotTPIDRRO] = r.TPIDRRO
+		st.slot[slotFPCR] = r.FPCR
+		st.slot[slotFPSR] = r.FPSR
+		st.v = r.V
+		ctx.fpDirty = true
+	})
+}
+
 func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	stopf("virtualization: system register %d %d %d %d %d", op0, op1, crn, crm, op2)
 }
@@ -1147,6 +1170,65 @@ func vmPages(addr, size uint64, what string) (first, count uint64) {
 		stopf("virtualization %s %#x+%#x: not whole pages of the address space", what, addr, size)
 	}
 	return addr / vmPageSize, size / vmPageSize
+}
+
+type vmPageRestore struct {
+	vpn  uint64
+	prot uint32
+	data []byte // nil means zero-filled page
+	zero bool   // explicitly zero if already mapped and data == nil
+}
+
+// restorePagesBatch maps, protects, and populates a batch of snapshot pages under one memMu
+// lock acquisition instead of thousands of per-page lock/unlock cycles during snapshot restore.
+func (e *vmEngine) restorePagesBatch(pages []vmPageRestore) {
+	if len(pages) == 0 {
+		return
+	}
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	var icacheChanged, tlbChanged bool
+	for _, item := range pages {
+		pg := e.pages[item.vpn]
+		if pg == nil {
+			ipa := vmAllocPage()
+			pg = &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: item.prot}
+			if len(item.data) > 0 {
+				copy(pg.mem, item.data)
+				if item.prot&4 != 0 {
+					vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+					icacheChanged = true
+				}
+			}
+			e.pages[item.vpn] = pg
+			e.pointLocked(item.vpn, pg)
+			continue
+		}
+		if pg.prot != item.prot {
+			pg.prot = item.prot
+			e.pointLocked(item.vpn, pg)
+			tlbChanged = true
+		}
+		if len(item.data) > 0 {
+			copy(pg.mem, item.data)
+			if pg.prot&4 != 0 {
+				vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+				icacheChanged = true
+			}
+		} else if item.zero {
+			clear(pg.mem)
+			if pg.prot&4 != 0 {
+				vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
+				icacheChanged = true
+			}
+		}
+	}
+	if icacheChanged {
+		e.icacheGen.Add(1)
+	}
+	if tlbChanged {
+		e.tlbGen.Add(1)
+	}
 }
 
 func (e *vmEngine) memMap(addr, size uint64, prot uint32) {

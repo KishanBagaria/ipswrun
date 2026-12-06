@@ -88,9 +88,37 @@ func TestArgumentsAreCheckedBeforeAnythingIsFetched(t *testing.T) {
 			[]string{"--data=none", "--data-base", "base", url, guest},
 			"--data=none and --data-base are one or the other",
 		},
+		"snapshot and save-snapshot": {
+			[]string{"--snapshot", "s1", "--save-snapshot", "s2", url, guest},
+			"--snapshot and --save-snapshot are one or the other",
+		},
+		"bad warm-kext": {
+			[]string{"--save-snapshot", "s", "--warm-kext", "bogus", url},
+			`unknown --warm-kext "bogus"`,
+		},
+		"warm-kext without save-snapshot": {
+			[]string{"--warm-kext", "iosurface", url, guest},
+			"--warm-kext and --warm-service require --save-snapshot",
+		},
+		"warm-service without save-snapshot": {
+			[]string{"--warm-service", "com.apple.example", url, guest},
+			"--warm-kext and --warm-service require --save-snapshot",
+		},
 		"shared data-base": {
 			[]string{"--data-base", "base", "15.0,24G90", guest},
 			"--data-base base would be shared by 2 releases",
+		},
+		"shared snapshot": {
+			[]string{"--snapshot", "snap", "15.0,24G90", guest},
+			"--snapshot snap would be shared by 2 releases",
+		},
+		"shared save-snapshot": {
+			[]string{"--save-snapshot", "snap", "15.0,24G90"},
+			"--save-snapshot snap would be shared by 2 releases",
+		},
+		"save-snapshot one arg": {
+			[]string{"--save-snapshot", "out", "./nonexistent.ipsw"},
+			"restore image: stat ./nonexistent.ipsw: no such file or directory",
 		},
 	} {
 		status, stderr, fetched := command(t, c.args...)

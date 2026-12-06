@@ -1,0 +1,1032 @@
+package emulator
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+// TestSnapshotAllFieldsExported verifies via reflection that every struct reachable from
+// snapshotMachine has only exported fields, guaranteeing encoding/gob preserves 100% of fields.
+func TestSnapshotAllFieldsExported(t *testing.T) {
+	seen := map[reflect.Type]bool{}
+	var walk func(rt reflect.Type, path string)
+	walk = func(rt reflect.Type, path string) {
+		for rt.Kind() == reflect.Pointer || rt.Kind() == reflect.Slice || rt.Kind() == reflect.Array {
+			rt = rt.Elem()
+		}
+		if rt.Kind() == reflect.Map {
+			walk(rt.Key(), path+".<key>")
+			walk(rt.Elem(), path+".<val>")
+			return
+		}
+		if rt.Kind() != reflect.Struct {
+			return
+		}
+		if seen[rt] {
+			return
+		}
+		seen[rt] = true
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			if f.PkgPath != "" {
+				t.Errorf("unexported field %s (%s.%s) breaks gob serialization", path+"."+f.Name, rt.Name(), f.Name)
+			}
+			walk(f.Type, path+"."+f.Name)
+		}
+	}
+	walk(reflect.TypeOf(snapshotMachine{}), "snapshotMachine")
+}
+
+// TestSnapshotKextHandlerCoverage verifies every package-level KPI handler func(*kextHost)
+// declared in emulator/kext*.go is registered in kextHandlers so snapshots rebind all traps.
+func TestSnapshotKextHandlerCoverage(t *testing.T) {
+	files, err := filepath.Glob("kext*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var missing []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		af, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, decl := range af.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || !strings.HasPrefix(fd.Name.Name, "kpi") {
+				continue
+			}
+			// Match func kpi*(k *kextHost) with 0 results.
+			if fd.Type.Params == nil || len(fd.Type.Params.List) != 1 || fd.Type.Results != nil {
+				continue
+			}
+			star, ok := fd.Type.Params.List[0].Type.(*ast.StarExpr)
+			if !ok {
+				continue
+			}
+			ident, ok := star.X.(*ast.Ident)
+			if !ok || ident.Name != "kextHost" {
+				continue
+			}
+			if _, ok := kextHandlers[fd.Name.Name]; !ok {
+				missing = append(missing, fd.Name.Name+" ("+file+")")
+			}
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("unregistered kpi handlers in kextHandlers: %v", missing)
+	}
+}
+
+func testUnicornForBackend(t *testing.T, backend Backend) string {
+	t.Helper()
+	if backend != BackendUnicorn {
+		return ""
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	wantHash := unicornBuilds[runtime.GOOS+"/"+runtime.GOARCH].librarySHA256
+	for _, dir := range []string{filepath.Join(base, "ipswrun", "cache"), filepath.Join(base, "ipswrun")} {
+		p := unicornPath(dir)
+		if library, err := os.ReadFile(p); err == nil && sha256Hex(library) == wantHash {
+			return p
+		}
+	}
+	t.Skip("no verified libunicorn in user cache directory; run ipswrun --setup")
+	return ""
+}
+
+// setupTestProcessBacked creates a Machine with one test Process at m.procs[0] using clean code
+// & data regions on the given Backend, plus writable Home and Data mounts.
+func setupTestProcessBacked(t *testing.T, backend Backend, homeDir, dataDir, dataBaseDir string) (*Machine, *Process) {
+	t.Helper()
+	unicorn := testUnicornForBackend(t, backend)
+	var m *Machine
+	var p *Process
+	var err error
+	onMain(func() {
+		mounts := []Mount{{Guest: "/var/mobile/test", Host: dataDir, Base: dataBaseDir, Data: true}}
+		m, err = NewMachine(Config{
+			Backend: backend,
+			Unicorn: unicorn,
+			Cache:   &dyldcache.Cache{},
+			Home:    homeDir,
+			Mounts:  mounts,
+			Dyld:    le32(0xFEEDFACF, cpuARM64, 0, 0, 0, 0, 0, 0),
+			OS:      map[string]string{"build": "26B131", "version": "27.2.1"},
+		})
+		if err != nil {
+			return
+		}
+		exe := filepath.Join(t.TempDir(), "guest")
+		p, err = m.newProcess(exe, []byte("test"), GuestExe)
+		if err != nil {
+			m.Close()
+			return
+		}
+		m.hasMain = true
+		p.uc.memMap(codeAddr, pageSize, protAll)
+		p.uc.memMap(dataAddr, pageSize, protAll)
+		p.mapped[codeAddr/pageSize] = struct{}{}
+		p.mapped[dataAddr/pageSize] = struct{}{}
+		p.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "code"})
+		p.addRegion(&region{start: dataAddr, end: dataAddr + pageSize, name: "data"})
+	})
+	if err != nil {
+		t.Fatalf("setupTestProcessBacked(%s): %v", backend, err)
+	}
+	t.Cleanup(func() { onMain(m.Close) })
+	return m, p
+}
+
+// copyTreePlain recursively copies a snapshot directory to a fresh location so files obtain new
+// host dev/ino values (verifying relocated disk snapshot loading).
+func copyTreePlain(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(out, info.Mode().Perm())
+		case info.Mode()&os.ModeSymlink != 0:
+			to, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(to, out)
+		default:
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(out, b, info.Mode().Perm())
+		}
+	})
+	if err != nil {
+		t.Fatalf("copyTreePlain(%s -> %s): %v", src, dst, err)
+	}
+}
+
+func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
+	backends := []Backend{BackendUnicorn}
+	if native := NativeBackend(); native != "" && vmSetup() == nil {
+		backends = append(backends, native)
+	}
+
+	for _, backend := range backends {
+		t.Run(string(backend), func(t *testing.T) {
+			homeDir := t.TempDir()
+			dataDir := t.TempDir()
+			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
+
+			var sharedAddr uint64
+			var portName uint32
+			var kqID uint64
+			var shmFD uint64
+			var openReadFD uint64
+			var setupErr error
+
+			onMain(func() {
+				// 1. ARM64 code + state paused mid-execution:
+				//    codeAddr+0x00: mov x0, #10
+				//    codeAddr+0x04: mov x1, #32      <-- snapshot stops right here!
+				//    codeAddr+0x08: add x0, x0, x1   (resumed after snapshot -> x0 = 42)
+				//    codeAddr+0x0C: str x0, [x2]     (writes 42 into dataAddr)
+				code := le32(
+					0xD2800140, // mov x0, #10
+					0xD2800401, // mov x1, #32
+					0x8B010000, // add x0, x0, x1
+					0xF9000040, // str x0, [x2]
+				)
+				p.write(codeAddr, code)
+				p.uc.setReg(regX0+2, dataAddr)
+				p.uc.setReg(regPC, codeAddr)
+				if err := p.uc.start(codeAddr, codeAddr+8, 5_000_000); err != nil {
+					setupErr = fmt.Errorf("pre-snap start: %w", err)
+					return
+				}
+				p.uc.save(p.current.ctx)
+				// Ensure p.current registers reflect paused state.
+				if got := p.uc.contextReg(p.current.ctx, regX0); got != 10 {
+					setupErr = fmt.Errorf("pre-snap x0 = %d, want 10", got)
+					return
+				}
+
+				// 2. Host file in overlay mount + xattr + open read-only FD at seek offset 6.
+				if errno := p.doOpen("/var/mobile/test/greeting.txt", 0x602, 0o644); errno < 0 {
+					setupErr = fmt.Errorf("create greeting.txt: %d", errno)
+					return
+				} else {
+					fd := uint64(errno)
+					if n := p.sysWrite(fd, []byte("hello-snap")); n != 10 {
+						setupErr = fmt.Errorf("write greeting: %d", n)
+						return
+					}
+					p.closeFD(fd)
+				}
+				if errno := p.doOpen("/var/mobile/test/greeting.txt", 0x0, 0); errno < 0 {
+					setupErr = fmt.Errorf("reopen greeting.txt: %d", errno)
+					return
+				} else {
+					openReadFD = uint64(errno)
+					_, _ = syscall.Seek(p.fds[openReadFD].(*hostFileFD).host, 6, 0)
+				}
+				hfTarget, hf, errn := p.changeable("/var/mobile/test/greeting.txt", false)
+				if errn != 0 || hfTarget.mt == nil {
+					setupErr = fmt.Errorf("changeable greeting.txt: %d", errn)
+					return
+				}
+				m.xattrs[hf] = map[string][]byte{"user.tag": []byte("warm-v1")}
+				m.owners[hf] = Owner{UID: 501, GID: 501}
+
+				// 3. Shared memory mapped into guest VA + mmap'd sharedMemory object.
+				sh := m.newSharedUnbounded(pageSize)
+				if sh == nil {
+					setupErr = fmt.Errorf("newSharedUnbounded failed")
+					return
+				}
+				copy(sh.data, []byte("shared-slab-payload"))
+				m.named["/snap-shm"] = sh
+				sharedAddr = dataAddr + 0x100000
+				p.uc.memMapHost(sharedAddr, sh.data, 0, pageSize, protAll)
+				p.mapped[sharedAddr/pageSize] = struct{}{}
+				p.addRegion(&region{start: sharedAddr, end: sharedAddr + pageSize, kind: sharedRegion, shared: sh, name: "shm"})
+
+				shfdNum := p.allocFD(0)
+				p.fds[shfdNum] = &shmFile{fdBase: fdBase{flags: 2, state: &status{flags: 2, descriptors: 1}}, shared: sh}
+				shmFD = shfdNum
+				_ = shmFD
+
+				// 4. Pipe with buffered unread bytes.
+				pp := &pipe{id: 99, data: []byte("pipe-bytes"), size: 65536, readers: 1, writers: 1}
+				rfd, wfd := p.allocFD(0), p.allocFD(1)
+				p.fds[rfd] = &pipeFD{refFD: refFD{fdBase: fdBase{flags: 0, state: &status{descriptors: 1}}}, pipe: pp}
+				p.fds[wfd] = &pipeFD{refFD: refFD{fdBase: fdBase{flags: 1, state: &status{flags: 1, descriptors: 1}}}, pipe: pp}
+
+				// 5. Mach port + queued message + OOL bytes + service registration + receive right.
+				q := &port{m: m, limit: 16}
+				q.queue = append(q.queue, machMessage{
+					data:   []byte("mach-hello"),
+					memory: []outOfLine{{at: 20, data: []byte("ool-payload")}},
+					sender: 501,
+				})
+				portName = p.nextPort
+				p.nextPort += 0x100
+				p.names[portName] = &right{port: q, receive: true, sends: 1}
+				p.named[q] = portName
+				m.services["com.test.service"] = &service{provider: p, port: q, active: true}
+
+				// 6. User kqueue with active knote timer + named semaphore.
+				kqID = 0x5555
+				p.kqueues[kqID] = &kqueue{
+					id:     kqID,
+					timers: map[uint64]*timer{1: {event: kevent{ident: 1, filter: filterTimer}, deadline: m.clock.now().Add(time.Minute), armed: true}},
+					users:  map[uint64]kevent{7: {ident: 7, filter: filterUser}},
+				}
+				if m.semaphores == nil {
+					m.semaphores = map[string]*namedSemaphore{}
+				}
+				m.semaphores["/test-sem"] = &namedSemaphore{id: 1, value: 3, mode: 0o600, uid: 501, gid: 501}
+			})
+			if setupErr != nil {
+				t.Fatal(setupErr)
+			}
+
+			var snap *Snapshot
+			var snapErr error
+			onMain(func() {
+				snap, snapErr = m.Snapshot()
+			})
+			if snapErr != nil {
+				t.Fatalf("Snapshot: %v", snapErr)
+			}
+			t.Cleanup(func() { _ = snap.Close() })
+
+			if stats := snap.Stats(); stats.ProcessCount != 1 || stats.UniquePages == 0 || !slices.Contains(stats.Services, "com.test.service") {
+				t.Fatalf("unexpected SnapshotStats: %+v", stats)
+			}
+
+			// Save to disk AND copy to relocated path so BaseDev/BaseIno or directory inode changes.
+			diskDir := filepath.Join(t.TempDir(), "snap-disk")
+			if err := snap.Save(diskDir); err != nil {
+				t.Fatalf("snap.Save: %v", err)
+			}
+			relocDir := filepath.Join(t.TempDir(), "snap-relocated")
+			copyTreePlain(t, diskDir, relocDir)
+
+			loadedDisk, err := LoadSnapshot(diskDir)
+			if err != nil {
+				t.Fatalf("LoadSnapshot(disk): %v", err)
+			}
+			t.Cleanup(func() { _ = loadedDisk.Close() })
+
+			loadedReloc, err := LoadSnapshot(relocDir)
+			if err != nil {
+				t.Fatalf("LoadSnapshot(relocated): %v", err)
+			}
+			t.Cleanup(func() { _ = loadedReloc.Close() })
+
+			verifyInstance := func(name string, src *Snapshot, upperHome, upperData string) {
+				t.Helper()
+				var m2 *Machine
+				var ierr error
+				unicorn := testUnicornForBackend(t, backend)
+				onMain(func() {
+					m2, ierr = src.Instantiate(SnapshotRunConfig{
+						Backend: backend,
+						Unicorn: unicorn,
+						Cache:   &dyldcache.Cache{},
+						Home:    upperHome,
+						Data:    upperData,
+						Mounts:  []Mount{{Guest: "/var/mobile/test", Host: upperData, Data: true}},
+					})
+				})
+				if ierr != nil {
+					t.Fatalf("%s Instantiate: %v", name, ierr)
+				}
+				t.Cleanup(func() { onMain(m2.Close) })
+
+				var vErr error
+				onMain(func() {
+					p2 := m2.Main()
+					if p2 == nil || len(p2.threads) != 1 {
+						vErr = fmt.Errorf("%s invalid Main/threads: %v", name, p2)
+						return
+					}
+					// Resume ARM64 execution from paused PC (codeAddr+8 -> codeAddr+16)!
+					curPC := p2.uc.contextReg(p2.current.ctx, regPC)
+					if curPC != codeAddr+8 {
+						vErr = fmt.Errorf("%s restored PC = %#x, want %#x", name, curPC, codeAddr+8)
+						return
+					}
+					if err := p2.uc.start(curPC, codeAddr+16, 5_000_000); err != nil {
+						vErr = fmt.Errorf("%s resume start: %w", name, err)
+						return
+					}
+					if got := p2.x(0); got != 42 {
+						vErr = fmt.Errorf("%s resumed x0 = %d, want 42", name, got)
+						return
+					}
+					if val := le.Uint64(p2.read(dataAddr, 8)); val != 42 {
+						vErr = fmt.Errorf("%s [dataAddr] = %d, want 42", name, val)
+						return
+					}
+					// Shared memory visible in guest RAM + mutable per-instance without leaking back to snapshot.
+					if got := string(p2.read(sharedAddr, 19)); got != "shared-slab-payload" {
+						vErr = fmt.Errorf("%s shared VA = %q", name, got)
+						return
+					}
+					p2.write(sharedAddr, []byte("mutated-"+name))
+
+					// Verify open seeked FD & copy-on-write isolation in /var/mobile/test.
+					var foundBuf [4]byte
+					if f, ok := p2.fds[openReadFD].(*hostFileFD); !ok || f.host < 0 {
+						vErr = fmt.Errorf("%s seeked FD missing or closed: %+v", name, p2.fds[openReadFD])
+						return
+					} else {
+						n, rerr := syscall.Read(f.host, foundBuf[:])
+						if n != 4 || rerr != nil {
+							vErr = fmt.Errorf("%s seeked FD read n=%d err=%v", name, n, rerr)
+							return
+						}
+					}
+					if string(foundBuf[:]) != "snap" {
+						vErr = fmt.Errorf("%s seeked FD read = %q, want \"snap\"", name, string(foundBuf[:]))
+						return
+					}
+					// Verify xattr & owner preserved with relocated hostFile!
+					_, hf2, errn := p2.changeableMeta("/var/mobile/test/greeting.txt", false)
+					if errn != 0 {
+						vErr = fmt.Errorf("%s changeableMeta: %d", name, errn)
+						return
+					}
+					if string(m2.xattrs[hf2]["user.tag"]) != "warm-v1" {
+						vErr = fmt.Errorf("%s xattr = %q, want warm-v1", name, string(m2.xattrs[hf2]["user.tag"]))
+						return
+					}
+					if o := m2.owners[hf2]; o.UID != 501 || o.GID != 501 {
+						vErr = fmt.Errorf("%s owner = %+v, want {501 501}", name, o)
+						return
+					}
+					// Mutate greeting.txt in this instance's overlay and make sure snapshot stays untouched.
+					if fd := p2.doOpen("/var/mobile/test/greeting.txt", 0x201, 0o644); fd < 0 { // O_WRONLY|O_TRUNC
+						vErr = fmt.Errorf("%s open truncate overlay file: %d", name, fd)
+						return
+					} else {
+						p2.sysWrite(uint64(fd), []byte("instance-only-"+name))
+						p2.closeFD(uint64(fd))
+					}
+
+					// Verify pipe, kqueue, Mach message, named semaphore.
+					var gotPipe []byte
+					for _, f := range p2.fds {
+						if pf, ok := f.(*pipeFD); ok && pf.pipe != nil {
+							gotPipe = pf.pipe.data
+						}
+					}
+					if string(gotPipe) != "pipe-bytes" {
+						vErr = fmt.Errorf("%s pipe = %q", name, string(gotPipe))
+						return
+					}
+					if r := p2.names[portName]; r == nil || !r.receive || len(r.port.queue) != 1 || string(r.port.queue[0].data) != "mach-hello" {
+						vErr = fmt.Errorf("%s Mach port queue not restored cleanly: %+v", name, r)
+						return
+					} else if len(r.port.queue[0].memory) != 1 || string(r.port.queue[0].memory[0].data) != "ool-payload" {
+						vErr = fmt.Errorf("%s OOL memory not restored: %+v", name, r.port.queue[0].memory)
+						return
+					}
+					if p2.kqueues[kqID] == nil {
+						vErr = fmt.Errorf("%s kqueue missing", name)
+						return
+					}
+					if sem := m2.semaphores["/test-sem"]; sem == nil || sem.value != 3 {
+						vErr = fmt.Errorf("%s semaphore missing/mismatch: %+v", name, sem)
+						return
+					}
+				})
+				if vErr != nil {
+					t.Fatal(vErr)
+				}
+			}
+
+			verifyInstance("in-mem-A", snap, t.TempDir(), t.TempDir())
+			verifyInstance("in-mem-B", snap, t.TempDir(), t.TempDir())
+			verifyInstance("disk", loadedDisk, t.TempDir(), t.TempDir())
+			verifyInstance("relocated", loadedReloc, t.TempDir(), t.TempDir())
+
+			// Ensure none of the 4 runs polluted original snap's base greeting.txt.
+			origBytes, err := os.ReadFile(filepath.Join(snap.mountsDir, "m0", "greeting.txt"))
+			if err != nil || string(origBytes) != "hello-snap" {
+				t.Fatalf("base snapshot mutated by instances! got=%q err=%v", string(origBytes), err)
+			}
+		})
+	}
+}
+
+func TestSnapshotKextHostStateAndTraps(t *testing.T) {
+	backends := []Backend{BackendUnicorn}
+	if native := NativeBackend(); native != "" && vmSetup() == nil {
+		backends = append(backends, native)
+	}
+
+	for _, backend := range backends {
+		t.Run(string(backend), func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
+			var k *kextHost
+			var codePage, bufAddr, shAddr uint64
+			var sh *sharedMemory
+
+			onMain(func() {
+				k = newTestKextHost(t, p)
+				m.kext = k
+				m.setKextServicePorts()
+
+				// Register a KPI trap (`kpiMalloc`) + helper guest ARM64 code calling it!
+				const mallocStub = kextStubStart + 0x100
+				codePage = kextImageBase + 0x30000
+				k.mapZero(codePage, pageSize, protAll)
+				// Patch mallocStub as trap -> kpiMalloc.
+				k.traps[mallocStub] = &kextTrap{name: "_IOMalloc", handler: kpiMalloc}
+				k.nextStub = mallocStub + 8
+				k.write(mallocStub, le32(arm64BRK(kextKPIImm), 0xD65F03C0))
+
+				bufAddr = k.malloc(64)
+				k.write(bufAddr, []byte("kext-heap-state-ok"))
+
+				// Attach a kextUserClient connection port, sharedMap, memDesc, memMap, servicePort.
+				sh = m.newSharedUnbounded(pageSize)
+				copy(sh.data, []byte("kext-shared-surface"))
+				shAddr = k.sharedNext
+				k.sharedNext += pageSize
+				k.uc.memMapHost(shAddr, sh.data, 0, pageSize, protAll)
+				for vpn := shAddr / pageSize; vpn < (shAddr+pageSize)/pageSize; vpn++ {
+					k.mapped[vpn] = protAll
+				}
+				k.sharedMaps[sh] = &kextSharedMap{addr: shAddr, size: pageSize, refs: 1}
+				md := &kextMemDesc{shared: sh, kextAddr: shAddr, size: 128, capacity: 128, userProc: p, userAddr: dataAddr}
+				mdKey := bufAddr
+				k.memDescs[mdKey] = md
+				k.services["IOSurfaceRoot"] = 0xfeedface00
+				k.serviceNames["IOCoreSurfaceRoot"] = 0xfeedface00
+				m.ioKextConns = map[string]int{"IOSurfaceRoot": 1}
+				ucConn := &ioConnection{
+					client:  &kextUserClient{k: k, proc: p, ptr: 0xdeadbeef00, service: "IOSurfaceRoot"},
+					onClose: func() { m.ioKextConns["IOSurfaceRoot"]-- },
+				}
+				p.kernelRight(ucConn)
+				k.loadedKexts["com.apple.iokit.IOSurface"] = true
+			})
+
+			var snap *Snapshot
+			var ksnapErr error
+			onMain(func() {
+				snap, ksnapErr = m.Snapshot()
+			})
+			if ksnapErr != nil {
+				t.Fatalf("kext Snapshot: %v", ksnapErr)
+			}
+			t.Cleanup(func() { _ = snap.Close() })
+
+			// Save to disk and reload!
+			dir := filepath.Join(t.TempDir(), "kext-snap")
+			if err := snap.Save(dir); err != nil {
+				t.Fatalf("kext Save: %v", err)
+			}
+			loaded, err := LoadSnapshot(dir)
+			if err != nil {
+				t.Fatalf("kext LoadSnapshot: %v", err)
+			}
+			t.Cleanup(func() { _ = loaded.Close() })
+
+			var m2 *Machine
+			var kierr error
+			unicorn := testUnicornForBackend(t, backend)
+			onMain(func() {
+				m2, kierr = loaded.Instantiate(SnapshotRunConfig{
+					Backend: backend,
+					Unicorn: unicorn,
+					Cache:   &dyldcache.Cache{},
+					Home:    t.TempDir(),
+					Data:    t.TempDir(),
+					Mounts:  []Mount{{Guest: "/var/mobile/test", Host: t.TempDir(), Data: true}},
+				})
+			})
+			if kierr != nil {
+				t.Fatalf("kext Instantiate: %v", kierr)
+			}
+			t.Cleanup(func() { onMain(m2.Close) })
+
+			var kvErr error
+			onMain(func() {
+				k2 := m2.kext
+				if k2 == nil {
+					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				if got := string(k2.read(bufAddr, 18)); got != "kext-heap-state-ok" {
+					kvErr = fmt.Errorf("restored kext heap = %q", got)
+					return
+				}
+				if got := string(k2.read(shAddr, 19)); got != "kext-shared-surface" {
+					kvErr = fmt.Errorf("restored kext shared map = %q", got)
+					return
+				}
+				// Execute live KPI trap (`kpiMalloc`) inside restored kextHost engine!
+				newBuf := k2.call(kextStubStart+0x100, 128)
+				if newBuf == 0 {
+					kvErr = fmt.Errorf("restored kext kpiMalloc trap returned 0")
+					return
+				}
+				k2.write(newBuf, []byte("after-restore"))
+				if !bytes.Equal(k2.read(newBuf, 13), []byte("after-restore")) {
+					kvErr = fmt.Errorf("restored kext malloc buffer not writable")
+					return
+				}
+				// Verify ioConnection UserClient k pointer and onClose are wired to m2!
+				var foundUC *ioConnection
+				for _, r := range m2.Main().names {
+					if r != nil && r.port != nil {
+						if ic, ok := r.port.object.(*ioConnection); ok {
+							foundUC = ic
+						}
+					}
+				}
+				if foundUC == nil {
+					kvErr = fmt.Errorf("restored kextUserClient ioConnection missing")
+					return
+				}
+				if uc := foundUC.client.(*kextUserClient); uc.k != k2 || uc.service != "IOSurfaceRoot" {
+					kvErr = fmt.Errorf("restored kextUserClient mislinked: k=%v (want %v) service=%q", uc.k, k2, uc.service)
+					return
+				}
+				foundUC.released()
+				if m2.ioKextConns["IOSurfaceRoot"] != 0 {
+					kvErr = fmt.Errorf("onClose failed to decrement ioKextConns: %d", m2.ioKextConns["IOSurfaceRoot"])
+					return
+				}
+			})
+			if kvErr != nil {
+				t.Fatal(kvErr)
+			}
+		})
+	}
+}
+
+func TestSnapshotDaemonPrewarmAttachMain(t *testing.T) {
+	// Verify a snapshot captured with hasMain == false (e.g. after a warmup guest exits without
+	// killing warmed daemons) cleanly accepts a newly attached Main process at index 0.
+	m, dProc := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	var runErr error
+	onMain(func() {
+		m.hasMain = false
+		m.warming = true
+		q := &port{m: m, owner: dProc, limit: 8}
+		pname := dProc.nextPort
+		dProc.nextPort += 0x100
+		dProc.names[pname] = &right{port: q, receive: true}
+		dProc.named[q] = pname
+		m.services["com.test.daemon"] = &service{provider: dProc, port: q, active: true}
+
+		dProc.current.state = waiting
+		dProc.current.kind = waitPort
+		dProc.current.key = uint64(pname)
+
+		// Also spawn a temporary warmup process that runs ARM64 exit(0):
+		// mov x0, #0 (0xD2800000); mov x16, #1 (0xD2800030); svc #0x80 (0xD4001001).
+		warmExe := filepath.Join(t.TempDir(), "warm-probe")
+		warmP, err := m.newProcess(warmExe, []byte("warm"), GuestExe)
+		if err != nil {
+			runErr = err
+			return
+		}
+		warmP.uc.memMap(codeAddr, pageSize, protAll)
+		warmP.mapped[codeAddr/pageSize] = struct{}{}
+		warmP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "warm-code"})
+		warmP.write(codeAddr, le32(0xD2800000, 0xD2800030, 0xD4001001))
+		warmP.current.pc = codeAddr
+		warmP.uc.save(warmP.current.ctx)
+		warmP.uc.setContextReg(warmP.current.ctx, regPC, codeAddr)
+		warmP.uc.restore(warmP.current.ctx)
+
+		runErr = m.RunUntilIdle(2*time.Second, warmP)
+		if runErr != nil {
+			return
+		}
+		if dProc.exited {
+			runErr = fmt.Errorf("daemon exited unexpectedly when warmup guest finished")
+			return
+		}
+		warmP.Close()
+		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == warmP })
+		m.running = dProc
+		m.hasMain = false
+		m.warming = false
+	})
+	if runErr != nil {
+		t.Fatalf("RunUntilIdle: %v", runErr)
+	}
+
+	var snap *Snapshot
+	var snapErr error
+	onMain(func() {
+		snap, snapErr = m.Snapshot()
+	})
+	if snapErr != nil {
+		t.Fatalf("Snapshot: %v", snapErr)
+	}
+	t.Cleanup(func() { _ = snap.Close() })
+
+	if snap.state.HasMain {
+		t.Fatal("expected daemon-only snapshot to have HasMain == false")
+	}
+
+	var m2 *Machine
+	var ierr error
+	unicorn := testUnicornForBackend(t, BackendUnicorn)
+	onMain(func() {
+		m2, ierr = snap.Instantiate(SnapshotRunConfig{
+			Backend: BackendUnicorn,
+			Unicorn: unicorn,
+			Cache:   &dyldcache.Cache{},
+			Home:    t.TempDir(),
+			Data:    t.TempDir(),
+			Mounts:  []Mount{{Guest: "/var/mobile/test", Host: t.TempDir(), Data: true}},
+		})
+	})
+	if ierr != nil {
+		t.Fatalf("Instantiate: %v", ierr)
+	}
+	t.Cleanup(func() { onMain(m2.Close) })
+
+	var attachErr error
+	onMain(func() {
+		if m2.Main() != nil {
+			attachErr = fmt.Errorf("expected Main() == nil before attaching main guest")
+			return
+		}
+		mainExe := filepath.Join(t.TempDir(), "client")
+		mainP, err := m2.newProcess(mainExe, []byte("client"), GuestExe)
+		if err != nil {
+			attachErr = err
+			return
+		}
+		if len(m2.procs) != 2 {
+			attachErr = fmt.Errorf("procs len = %d, want 2", len(m2.procs))
+			return
+		}
+		copy(m2.procs[1:], m2.procs[:len(m2.procs)-1])
+		m2.procs[0] = mainP
+		m2.hasMain = true
+
+		if m2.Main() != mainP {
+			attachErr = fmt.Errorf("Main() = %v, want newly attached client process", m2.Main())
+			return
+		}
+		if svc := m2.services["com.test.daemon"]; svc == nil || svc.provider != m2.procs[1] || svc.provider.exited {
+			attachErr = fmt.Errorf("daemon service broken after attaching Main: %+v", svc)
+			return
+		}
+		// Give newly attached Main valid ARM64 exit(7) code and execute m2.Run end-to-end alongside live daemon.
+		mainP.uc.memMap(codeAddr, pageSize, protAll)
+		mainP.mapped[codeAddr/pageSize] = struct{}{}
+		mainP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "main-code"})
+		mainP.write(codeAddr, le32(0xD28000E0, 0xD2800030, 0xD4001001)) // mov x0, #7; mov x16, #1; svc #0x80
+		mainP.current.pc = codeAddr
+		mainP.uc.save(mainP.current.ctx)
+		mainP.uc.setContextReg(mainP.current.ctx, regPC, codeAddr)
+		mainP.uc.restore(mainP.current.ctx)
+		if err := m2.Run(2 * time.Second); err != nil {
+			attachErr = fmt.Errorf("m2.Run after attaching Main: %w", err)
+			return
+		}
+		if mainP.exitCode != 7 {
+			attachErr = fmt.Errorf("mainP.exitCode = %d, want 7", mainP.exitCode)
+			return
+		}
+	})
+	if attachErr != nil {
+		t.Fatal(attachErr)
+	}
+}
+
+func TestSnapshotCrossBackendRegisters(t *testing.T) {
+	if NativeBackend() == "" || vmSetup() != nil {
+		t.Skip("native backend unavailable")
+	}
+	unicorn := testUnicornForBackend(t, BackendUnicorn)
+
+	pairs := [][2]Backend{
+		{NativeBackend(), BackendUnicorn},
+		{BackendUnicorn, NativeBackend()},
+	}
+	for _, pair := range pairs {
+		srcBackend, dstBackend := pair[0], pair[1]
+		t.Run(string(srcBackend)+"_to_"+string(dstBackend), func(t *testing.T) {
+			homeDir, dataDir := t.TempDir(), t.TempDir()
+			m, p := setupTestProcessBacked(t, srcBackend, homeDir, dataDir, "")
+			defer onMain(m.Close)
+
+			var th2 *thread
+			var snap *Snapshot
+			var setupErr error
+			onMain(func() {
+				// Populate distinct architectural state on thread 0 (live) and thread 1 (saved ctx).
+				p.uc.setReg(regPC, codeAddr)
+				p.uc.setReg(regSP, dataAddr+0x800)
+				p.uc.setReg(regX29, 0x123456789ABCDEF0)
+				p.uc.setReg(regLR, codeAddr+0x14)
+				p.uc.setReg(regNZCV, 0xB0000000)
+				p.uc.setReg(regTPIDRRO-1, 0x1122334455667788)
+				p.uc.setReg(regTPIDRRO, 0x8877665544332211)
+				p.uc.setReg(regFPCR, 0x00800000)
+				p.uc.setReg(regFPSR, 0x08000000)
+				for i := range 29 {
+					p.uc.setReg(regX0+i, 0x1000_0000_0000_0000+uint64(i)*0x111)
+				}
+				for i := range 32 {
+					var v [16]byte
+					for b := range 16 {
+						v[b] = byte(i*16 + b + 1)
+					}
+					p.uc.setRegBytes(regV0+i, v[:])
+				}
+
+				th2 = p.newThread()
+				p.launch(th2, codeAddr+0x20, dataAddr+0x400, 0xAA, 0xBB)
+				p.uc.setContextReg(th2.ctx, regNZCV, 0x60000000)
+				p.uc.setContextReg(th2.ctx, regTPIDRRO-1, 0xDEAD_BEEF_CAFE_0001)
+				p.uc.setContextReg(th2.ctx, regFPCR, 0x00400000)
+				p.uc.setContextReg(th2.ctx, regFPSR, 0x00000010)
+				var v2 [16]byte
+				for b := range 16 {
+					v2[b] = byte(0xF0 - b)
+				}
+				p.uc.setContextRegBytes(th2.ctx, regV0+5, v2[:])
+
+				snap, setupErr = m.Snapshot()
+			})
+			if setupErr != nil {
+				t.Fatalf("Snapshot: %v", setupErr)
+			}
+			defer func() { _ = snap.Close() }()
+
+			var m2 *Machine
+			var ierr error
+			onMain(func() {
+				m2, ierr = snap.Instantiate(SnapshotRunConfig{
+					Backend: dstBackend,
+					Unicorn: unicorn,
+					Cache:   &dyldcache.Cache{},
+					Home:    t.TempDir(),
+					Data:    t.TempDir(),
+					Mounts:  []Mount{{Guest: "/var/mobile/test", Host: t.TempDir(), Data: true}},
+				})
+			})
+			if ierr != nil {
+				t.Fatalf("Instantiate: %v", ierr)
+			}
+			defer onMain(m2.Close)
+
+			var errs []string
+			onMain(func() {
+				p2 := m2.procs[0]
+				chk := func(name string, got, want uint64) {
+					if got != want {
+						errs = append(errs, fmt.Sprintf("%s: got %#x, want %#x", name, got, want))
+					}
+				}
+				chk("t0.PC", p2.uc.reg(regPC), codeAddr)
+				chk("t0.SP", p2.uc.reg(regSP), dataAddr+0x800)
+				chk("t0.X29", p2.uc.reg(regX29), 0x123456789ABCDEF0)
+				chk("t0.LR", p2.uc.reg(regLR), codeAddr+0x14)
+				chk("t0.NZCV", p2.uc.reg(regNZCV), 0xB0000000)
+				chk("t0.TPIDR", p2.uc.reg(regTPIDRRO-1), 0x1122334455667788)
+				chk("t0.TPIDRRO", p2.uc.reg(regTPIDRRO), 0x8877665544332211)
+				chk("t0.FPCR", p2.uc.reg(regFPCR), 0x00800000)
+				chk("t0.FPSR", p2.uc.reg(regFPSR), 0x08000000)
+				for i := range 29 {
+					chk(fmt.Sprintf("t0.X%d", i), p2.uc.reg(regX0+i), 0x1000_0000_0000_0000+uint64(i)*0x111)
+				}
+				for i := range 32 {
+					var got [16]byte
+					p2.uc.regBytes(regV0+i, got[:])
+					for b := range 16 {
+						want := byte(i*16 + b + 1)
+						if got[b] != want {
+							errs = append(errs, fmt.Sprintf("t0.V%d[%d]: got %#x, want %#x", i, b, got[b], want))
+							break
+						}
+					}
+				}
+
+				p2.switchTo(p2.threads[1])
+				chk("t1.PC", p2.uc.reg(regPC), codeAddr+0x20)
+				chk("t1.SP", p2.uc.reg(regSP), dataAddr+0x400)
+				chk("t1.X0", p2.uc.reg(regX0), 0xAA)
+				chk("t1.X1", p2.uc.reg(regX0+1), 0xBB)
+				chk("t1.NZCV", p2.uc.reg(regNZCV), 0x60000000)
+				chk("t1.TPIDR", p2.uc.reg(regTPIDRRO-1), 0xDEAD_BEEF_CAFE_0001)
+				chk("t1.FPCR", p2.uc.reg(regFPCR), 0x00400000)
+				chk("t1.FPSR", p2.uc.reg(regFPSR), 0x00000010)
+				var gotV5 [16]byte
+				p2.uc.regBytes(regV0+5, gotV5[:])
+				for b := range 16 {
+					want := byte(0xF0 - b)
+					if gotV5[b] != want {
+						errs = append(errs, fmt.Sprintf("t1.V5[%d]: got %#x, want %#x", b, gotV5[b], want))
+						break
+					}
+				}
+			})
+			for _, msg := range errs {
+				t.Error(msg)
+			}
+		})
+	}
+}
+
+func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
+	m, dProc := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	var snap *Snapshot
+	var snapErr error
+	onMain(func() {
+		m.hasMain = false
+		m.cfg.Cache.Name = "dyld_shared_cache_arm64"
+		m.mounts[1].templateAt = "/System/Library/Templates/Data/private/var/test"
+		// Register an EVFILT_SIGNAL watch for SIGTERM on the daemon so we can observe whether
+		// Main exit delivers SIGTERM and enters settle.
+		kq := dProc.kqueue(0)
+		kq.signals[watchKey{ident: sigTERM}] = &signalWatch{
+			event:    kevent{ident: sigTERM, filter: filterSignal},
+			disabled: true,
+		}
+		dProc.current.state = waiting
+		dProc.current.kind = waitPort
+		dProc.current.key = 0x103
+		snap, snapErr = m.Snapshot()
+	})
+	if snapErr != nil {
+		t.Fatalf("Snapshot: %v", snapErr)
+	}
+	t.Cleanup(func() { _ = snap.Close() })
+
+	dir := filepath.Join(t.TempDir(), "meta-snap")
+	if err := snap.Save(dir); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := LoadSnapshot(dir)
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	t.Cleanup(func() { _ = loaded.Close() })
+
+	if got := loaded.state.Mounts[1].TemplateAt; got != "/System/Library/Templates/Data/private/var/test" {
+		t.Fatalf("TemplateAt = %q, want /System/Library/Templates/Data/private/var/test", got)
+	}
+	if got := loaded.state.CacheName; got != "dyld_shared_cache_arm64" {
+		t.Fatalf("CacheName = %q, want dyld_shared_cache_arm64", got)
+	}
+
+	unicorn := testUnicornForBackend(t, BackendUnicorn)
+	for _, skip := range []bool{true, false} {
+		t.Run(fmt.Sprintf("skipSettle=%v", skip), func(t *testing.T) {
+			var m2 *Machine
+			var ierr error
+			onMain(func() {
+				m2, ierr = loaded.Instantiate(SnapshotRunConfig{
+					Backend:    BackendUnicorn,
+					Unicorn:    unicorn,
+					Cache:      &dyldcache.Cache{},
+					Home:       t.TempDir(),
+					Data:       t.TempDir(),
+					SkipSettle: skip,
+				})
+			})
+			if ierr != nil {
+				t.Fatalf("Instantiate: %v", ierr)
+			}
+			t.Cleanup(func() { onMain(m2.Close) })
+
+			var runErr error
+			var settlingSet bool
+			var sigCount int64
+			onMain(func() {
+				// Attach a Main guest that exits immediately with code 0.
+				mainExe := filepath.Join(t.TempDir(), "main-fast-exit")
+				mainP, err := m2.newProcess(mainExe, []byte("main"), GuestExe)
+				if err != nil {
+					runErr = err
+					return
+				}
+				mainP.uc.memMap(codeAddr, pageSize, protAll)
+				mainP.mapped[codeAddr/pageSize] = struct{}{}
+				mainP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "main-code"})
+				// mov x0, #0; mov x16, #1 (exit); svc #0x80
+				mainP.write(codeAddr, le32(0xD2800000, 0xD2800030, 0xD4001001))
+				mainP.current.pc = codeAddr
+				mainP.uc.save(mainP.current.ctx)
+				mainP.uc.setContextReg(mainP.current.ctx, regPC, codeAddr)
+				mainP.uc.restore(mainP.current.ctx)
+
+				// Put mainP at procs[0].
+				copy(m2.procs[1:], m2.procs[:len(m2.procs)-1])
+				m2.procs[0] = mainP
+				m2.hasMain = true
+				m2.running = mainP
+
+				runErr = m2.Run(2 * time.Second)
+				settlingSet = !m2.settling.IsZero()
+				if q := m2.procs[1].kqueues[0]; q != nil {
+					if sw := q.signals[watchKey{ident: sigTERM}]; sw != nil {
+						sigCount = sw.count
+					}
+				}
+			})
+			if runErr != nil {
+				t.Fatalf("Run: %v", runErr)
+			}
+			if skip && (settlingSet || sigCount != 0) {
+				t.Fatalf("SkipSettle=true should not settle or send SIGTERM (settlingSet=%v sigCount=%d)", settlingSet, sigCount)
+			}
+			if !skip && (!settlingSet || sigCount != 1) {
+				t.Fatalf("SkipSettle=false should settle and deliver SIGTERM (settlingSet=%v sigCount=%d)", settlingSet, sigCount)
+			}
+		})
+	}
+}
+
+func (p *Process) sysWrite(fd uint64, data []byte) int64 {
+	bufAddr := uint64(dataAddr) + 0x200
+	p.write(bufAddr, data)
+	return sysWrite(p, []uint64{fd, bufAddr, uint64(len(data))})
+}

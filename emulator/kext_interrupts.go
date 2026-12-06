@@ -25,10 +25,12 @@ func (k *kextHost) hookCPUEvents() {
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: cpu_event_register_callback is not among the kernel's")
 	}
-	k.patchAddr(fn, "cpu_event_register_callback", func(k *kextHost) {
-		k.cpuCallbacks = append(k.cpuCallbacks, kextCPUCallback{k.x(0), k.x(1)})
-		k.passThrough = true
-	})
+	k.patchAddr(fn, "cpu_event_register_callback", kpiCPUEventRegisterCallback)
+}
+
+func kpiCPUEventRegisterCallback(k *kextHost) {
+	k.cpuCallbacks = append(k.cpuCallbacks, kextCPUCallback{k.x(0), k.x(1)})
+	k.passThrough = true
 }
 
 // bootProcessorBooted is PE_cpu_machine_init on the boot processor: ml_broadcast_cpu_event

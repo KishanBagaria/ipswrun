@@ -101,14 +101,15 @@ func (p *Process) fileToRunAt(abs string, links int) ([]byte, int64) {
 	case ok && t.kind == dirFD:
 		return nil, -eACCES
 	case ok && t.kind == hostFD && t.root != nil:
-		info, err := t.root.Stat(t.rel)
-		switch {
-		case err != nil:
+		var st syscall.Stat_t
+		if err := t.statRaw(true, &st); err != nil {
 			return nil, hostErrno(err)
-		case info.IsDir() || info.Mode()&0o111 == 0:
+		}
+		if st.Mode&syscall.S_IFMT == syscall.S_IFDIR || st.Mode&0o111 == 0 {
 			return nil, -eACCES
 		}
-		if image, err = t.root.ReadFile(t.rel); err != nil {
+		var err error
+		if image, err = t.readFile(); err != nil {
 			return nil, hostErrno(err)
 		}
 	case ok && t.kind == hostFD:

@@ -196,10 +196,19 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketF
 	if !ok || len(s.path) > localAddress-3 {
 		return nil, false
 	}
+	if err := t.ensureParentUpper(p); err != nil {
+		return nil, false
+	}
+	if _, err := t.lstat(); err == nil {
+		return nil, false
+	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
 		p.note("  launchd could not make the socket %s: %v", s.path, err)
 		return nil, false
+	}
+	if t.mt != nil && t.mt.hasOverlay() {
+		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)
 	var st syscall.Stat_t

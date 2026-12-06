@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -442,9 +443,7 @@ func (k *kextHost) installKPITraps() error {
 	// since our IOMemoryMap instances are host-backed, delegate to OSObject::taggedRelease directly.
 	if osTR := k.symByName["__ZNK8OSObject13taggedReleaseEPKv"]; osTR != 0 {
 		if mmTR := k.vtableMethod("__ZTV11IOMemoryMap", "__ZTV8OSObject", "__ZNK8OSObject13taggedReleaseEPKv"); mmTR != 0 && mmTR != osTR {
-			k.patchAddr(mmTR, "__ZNK11IOMemoryMap13taggedReleaseEPKv_vtable", func(k *kextHost) {
-				k.setX(0, k.call(osTR, k.x(0), k.x(1)))
-			})
+			k.patchAddr(mmTR, "__ZNK11IOMemoryMap13taggedReleaseEPKv_vtable", kpiMemMapTaggedRelease)
 		}
 	}
 
@@ -452,11 +451,8 @@ func (k *kextHost) installKPITraps() error {
 	// Discover current_task_ro() from IOService::start (first BL before mac_iokit_check_start_service).
 	if startFn := k.symByName["__ZN9IOService5startEPS_"]; startFn != 0 {
 		if taskROFn := k.firstBranchTarget(startFn, 16); taskROFn != 0 && taskROFn != k.symByName["_mac_iokit_check_start_service"] && k.traps[taskROFn] == nil {
-			taskROBuf := k.mallocZero(256)
-			k.patchAddr(taskROFn, "_current_task_ro_internal", func(k *kextHost) {
-				k.write(taskROBuf, le64(k.taskFor(k.caller), k.bsdProcFor(k.caller)))
-				k.setX(0, taskROBuf)
-			})
+			k.taskROBuf = k.mallocZero(256)
+			k.patchAddr(taskROFn, "_current_task_ro_internal", kpiCurrentTaskRO)
 		}
 	}
 	k.patchAny([]string{"_current_task"}, kpiCurrentTask)
@@ -901,11 +897,9 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 						le.PutUint64(vbuf[slot*8:], retZeroStub)
 					}
 					k.write(vtable, vbuf)
-					fakeKext := k.mallocZero(64)
-					k.write(fakeKext, le64(vtable))
-					k.patchAddr(dst, "_OSKext_lookupKextWithIdentifier_internal", func(k *kextHost) {
-						k.setX(0, fakeKext)
-					})
+					k.fakeKext = k.mallocZero(64)
+					k.write(k.fakeKext, le64(vtable))
+					k.patchAddr(dst, "_OSKext_lookupKextWithIdentifier_internal", kpiLookupFakeKext)
 					break
 				}
 			}
@@ -1431,6 +1425,26 @@ func (k *kextHost) retainOSObject(obj uint64) {
 // ---- KPI Handler Implementations ----
 
 func kpiReturnZero(k *kextHost)       { k.setX(0, 0) }
+
+func kpiMemMapTaggedRelease(k *kextHost) {
+	if osTR := k.symByName["__ZNK8OSObject13taggedReleaseEPKv"]; osTR != 0 {
+		k.setX(0, k.call(osTR, k.x(0), k.x(1)))
+	}
+}
+
+func kpiCurrentTaskRO(k *kextHost) {
+	k.write(k.taskROBuf, le64(k.taskFor(k.caller), k.bsdProcFor(k.caller)))
+	k.setX(0, k.taskROBuf)
+}
+
+func kpiLookupFakeKext(k *kextHost) { k.setX(0, k.fakeKext) }
+
+func kpiOSLogStripped(k *kextHost) {
+	if k.auditHits != nil {
+		fmt.Fprintf(os.Stderr, "  kext os_log: %q\n", k.cstr(k.x(3)))
+	}
+	k.setX(0, 0)
+}
 func kpiReturnOne(k *kextHost)        { k.setX(0, 1) }
 func kpiReturnNotWaiting(k *kextHost) { k.setX(0, 10) } // KERN_NOT_WAITING
 func kpiReturnMinusOne(k *kextHost)   { k.setX(0, ^uint64(0)) }
@@ -4236,7 +4250,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			m := p.m
 			class := s.class
 			connection = p.kernelRight(&ioConnection{
-				client:  &kextUserClient{k: s.k, proc: p, ptr: client},
+				client:  &kextUserClient{k: s.k, proc: p, ptr: client, service: s.class},
 				onClose: func() { m.ioKextConns[class]-- },
 			})
 		}
@@ -4291,10 +4305,11 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 }
 
 type kextUserClient struct {
-	k    *kextHost
-	proc *Process
-	ptr  uint64
-	maps []uint64
+	k       *kextHost
+	proc    *Process
+	ptr     uint64
+	maps    []uint64
+	service string
 }
 
 func (c *kextUserClient) Call(call Call) Result {

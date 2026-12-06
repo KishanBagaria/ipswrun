@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"bytes"
-	"os"
 	pathpkg "path"
 	"slices"
 	"strings"
@@ -443,7 +442,7 @@ func (p *Process) part(path string, follow bool) (fsePart, bool) {
 			}
 			return p.partOf(path, info), true
 		}
-		to, err := t.root.Readlink(t.rel) // it is what the link leads to that is told of, by its own name
+		to, err := t.readlink() // it is what the link leads to that is told of, by its own name
 		if err != nil {
 			return fsePart{}, false
 		}
@@ -459,16 +458,27 @@ func (p *Process) part(path string, follow bool) (fsePart, bool) {
 func spelled(t target) bool {
 	for step := t.rel; step != "." && step != "/" && step != ""; step = pathpkg.Dir(step) {
 		if step != t.rel {
-			if fi, err := t.root.Lstat(step); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			var st syscall.Stat_t
+			stTarget := target{root: t.root, mt: t.mt, rel: step}
+			if stTarget.statRaw(false, &st) != nil || st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 				return false
 			}
 		}
-		dir, err := t.root.Open(pathpkg.Dir(step))
-		if err != nil {
-			return false
+		var (
+			names []string
+			err   error
+		)
+		dirRel := pathpkg.Dir(step)
+		if t.mt != nil && t.mt.hasOverlay() {
+			names, _, err = t.mt.readDir(dirRel, nil)
+		} else {
+			dir, openErr := t.root.Open(dirRel)
+			if openErr != nil {
+				return false
+			}
+			names, err = dir.Readdirnames(-1)
+			dir.Close()
 		}
-		names, err := dir.Readdirnames(-1)
-		dir.Close()
 		if err != nil || !slices.Contains(names, pathpkg.Base(step)) {
 			return false
 		}

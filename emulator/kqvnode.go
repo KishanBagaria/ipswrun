@@ -388,7 +388,7 @@ func (p *Process) vnodeNamed(path string, follow bool) (syscall.Stat_t, hostFile
 		return st, hostFile{}, false
 	}
 	t, id, errno := p.changeable(path, follow)
-	if errno != 0 || statInRoot(t.root, t.rel, follow, &st) != nil {
+	if errno != 0 || t.statRaw(follow, &st) != nil {
 		return st, hostFile{}, false
 	}
 	return st, id, true

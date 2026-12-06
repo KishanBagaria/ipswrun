@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 700 sites across 87 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 87 files |
 | Structured `// limit(...)` annotations | 36 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -124,7 +124,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
-| [`emulator/procctl.go`](emulator/procctl.go) | 17 | unimplemented |
+| [`emulator/procctl.go`](emulator/procctl.go) | 18 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 11 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
@@ -639,10 +639,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `kextHost.cred` | `stopKind` | kext %s of a credential the host did not make (%#x) |
 | `kextHost.credAudit` | `stopKind` | kext host: a credential of %s, whose audit session %d the host does not know |
-| `kextHost.installCredKPIs` | `stopKind` | kext %s of a label the host did not make (%#x) |
-| `kextHost.installCredKPIs` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
+| `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
+| `kpiKauthCredUnref` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 
 </details>
 
@@ -763,7 +763,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.devfsInit` | `stopKind` | kext host: bsd_init's vfsinit brings devfs up, and devfs_init (the one caller of devfs_sinit) was not found in the kernel |
 | `kextHost.devfsInit` | `stopKind` | kext host: devfs_init failed (%d) |
 | `kextHost.hookKextLoading` | `stopKind` | kext host: OSKext::loadKextWithIdentifier, which loads the kexts matching asks for, was not found in the kernel |
-| `kextHost.hookKextLoading` | `stopKind` | kext host: loading %s, which the kernel asks for: %v |
 | `kextHost.makeRootNub` | `stopKind` | kext host: IOPlatformExpertDevice::init would not make the platform expert's device of the device tree |
 | `kextHost.makeRootNub` | `stopKind` | kext host: the platform expert's device is to be made, and IOPlatformExpertDevice or its attach is not among the kernel's |
 | `kextHost.makeRootNub` | `stopKind` | kext host: the platform expert's device would not be made the root of the service plane |
@@ -771,6 +770,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.secureBSDRoot` | `stopKind` | kext host: bsd_init tells the platform expert the root device's name, and IOService::callPlatformFunction or OSSymbol::withCString was not found |
 | `kextHost.secureBSDRoot` | `stopKind` | kext host: bsd_init tells the platform expert the root device's name, and no platform expert started |
 | `kextHost.startIOKitMatching` | `stopKind` | kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel |
+| `kpiOSKextLoadKextWithIdentifier` | `stopKind` | kext host: loading %s, which the kernel asks for: %v |
 
 </details>
 
@@ -1067,7 +1067,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procctl.go</code> (17)</summary>
+<summary><code>emulator/procctl.go</code> (18)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1076,6 +1076,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.procDirtyControl` | `unimplemented` | proc_info call 8 keeping track with %#x, to be ended as soon as it has no work or what is beyond that |
 | `Process.procSetControl` | `unimplemented` | proc_info call 5 (what a process sets of itself), flavor %d |
 | `Process.sandboxStorageClass` | `unimplemented` | a class of storage (<name>) checked by a user |
+| `Process.sandboxStorageClass` | `unimplemented` | the class of storage of a file that is not under the home or a mount |
 | `Process.sandboxStorageClass` | `unimplemented` | the class of storage of a file that is not under the home or a mount |
 | `sysIdentitysvc` | `unimplemented` | identitysvc with the resolver's answer to a question the kernel never asked |
 | `sysMemorystatusAvailableMemory` | `unimplemented` | memorystatus_available_memory on embedded platform |

@@ -366,7 +366,7 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		return -eNOENT
 	}
 	var st syscall.Stat_t
-	if err := statInRoot(t.root, t.rel, true, &st); err != nil {
+	if err := t.statRaw(true, &st); err != nil {
 		return hostErrno(err)
 	}
 	to := p.m.sockets[hostFileOf(&st)]
@@ -817,12 +817,21 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	if errno := p.mayAdd(t, path); errno != 0 {
 		return errno
 	}
+	if errno := t.ensureParentUpper(p); errno != nil {
+		return hostErrno(errno)
+	}
+	if _, err := t.lstat(); err == nil {
+		return -eADDRINUSE
+	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
 		if errno := hostErrno(err); errno != -eEXIST {
 			return errno
 		}
 		return -eADDRINUSE
+	}
+	if t.mt != nil && t.mt.hasOverlay() {
+		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)
 	var st syscall.Stat_t

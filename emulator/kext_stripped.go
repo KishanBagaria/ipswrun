@@ -4325,12 +4325,7 @@ func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 							k.patchAddr(tail, "_lck_rw_alloc_init_stripped", kpiLockAlloc)
 						}
 					} else if bl.pc >= initTask+4 && s.u32(bl.pc-4) == 0x52800222 {
-						k.patchAddr(bl.dst, "_os_log_internal_stripped", func(k *kextHost) {
-							if k.auditHits != nil {
-								fmt.Fprintf(os.Stderr, "  kext os_log: %q\n", k.cstr(k.x(3)))
-							}
-							k.setX(0, 0)
-						})
+						k.patchAddr(bl.dst, "_os_log_internal_stripped", kpiOSLogStripped)
 					}
 				} else if bl.dst >= b.textStart && bl.dst < b.textEnd && k.symByName["__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"] == 0 {
 					for _, hb := range s.scanFuncBLs(bl.dst, 24) {

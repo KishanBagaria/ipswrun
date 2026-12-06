@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"github.com/KishanBagaria/ipswrun/emulator"
 	"github.com/KishanBagaria/ipswrun/rangefs"
 )
@@ -88,17 +89,23 @@ func formatUUID(u [16]byte) string {
 	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16]))
 }
 
-const usage = "ipswrun [flags] <release> <guest executable or source> [guest arguments...]"
+const usage = `ipswrun [flags] <release> <guest executable or source> [guest arguments...]
+       ipswrun [flags] --save-snapshot <dir> <release> [<warmup executable> [arguments...]]`
 
 // checkArgs says what is wrong with the positional arguments, before anything is fetched for
 // them, or returns the releases the first one names.
-func checkArgs(known, betas []release, args []string, current, index func() ([]release, error)) (selected []release, note error, err error) {
-	if len(args) < 2 {
+func checkArgs(known, betas []release, args []string, needGuest bool, current, index func() ([]release, error)) (selected []release, note error, err error) {
+	if needGuest && len(args) < 2 {
 		return nil, nil, fmt.Errorf("expected a release and a guest executable, got %d argument(s)", len(args))
 	}
+	if len(args) < 1 {
+		return nil, nil, fmt.Errorf("expected a release, got 0 arguments")
+	}
 	// The guest first: a name may need looking up, and a mistyped path needs nothing.
-	if err := checkExecutable(args[1]); err != nil {
-		return nil, nil, fmt.Errorf("guest executable: %w", err)
+	if len(args) >= 2 {
+		if err := checkExecutable(args[1]); err != nil {
+			return nil, nil, fmt.Errorf("guest executable: %w", err)
+		}
 	}
 	return selectReleases(known, betas, args[0], current, index)
 }
@@ -486,22 +493,25 @@ type options struct {
 
 // runOptions is what one release is run with: all a worker is sent.
 type runOptions struct {
-	Backend                emulator.Backend
-	CPUs                   int
-	Unicorn, Cache, Device string
-	Home, Report, Data, DataBase string // may contain {build} and {version}
-	Guest                  string
-	Args, Env, System      []string
-	Services               []string
-	Daemons                []emulator.Guest
-	Mounts                 []emulator.Mount // the host side may contain {build} and {version}
-	Hooks                  []emulator.Hook
-	Stream, Trace, Missing bool
-	Network                bool
-	OnDemand               []string
-	NoData, Root           bool
-	Identity               bool
-	Timeout                float64
+	Backend                 emulator.Backend
+	CPUs                    int
+	Unicorn, Cache, Device  string
+	Home, Report, Data      string // may contain {build} and {version}
+	DataBase                string
+	Snapshot, SaveSnapshot  string
+	WarmKexts, WarmServices []string
+	Guest                   string
+	Args, Env, System       []string
+	Services                []string
+	Daemons                 []emulator.Guest
+	Mounts                  []emulator.Mount // the host side may contain {build} and {version}
+	Hooks                   []emulator.Hook
+	Stream, Trace, Missing  bool
+	Network                 bool
+	OnDemand                []string
+	NoData, Root            bool
+	Identity                bool
+	Timeout                 float64
 }
 
 // outcome is one release's run. A run that failed may still have output from before it stopped.
@@ -550,6 +560,8 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	}
 	data := perRelease.Replace(o.Data)
 	dataBase := perRelease.Replace(o.DataBase)
+	snapDir := perRelease.Replace(o.Snapshot)
+	saveSnapDir := perRelease.Replace(o.SaveSnapshot)
 	if data == "" && !o.NoData {
 		// A device has a data volume: a new one for the run, as the release has it for a new device.
 		if data, err = tempDir("data-"); err != nil {
@@ -583,11 +595,79 @@ func (o *options) runOne(r release, label string) (out outcome) {
 			runEnv = append([]string{"TERM=" + hostTermName}, runEnv...)
 		}
 	}
-	ephemeral := o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network
-	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, DataBase: dataBase, Mounts: mounts, Hooks: o.Hooks, Services: o.Services, Executable: o.Guest, Args: o.Args,
-		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
-		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm, SkipSettle: ephemeral})
+	runCfg := emulator.Run{
+		Backend:    o.Backend,
+		CPUs:       o.CPUs,
+		Unicorn:    o.Unicorn,
+		Home:       home,
+		Data:       data,
+		DataBase:   dataBase,
+		Mounts:     mounts,
+		Hooks:      o.Hooks,
+		Services:   o.Services,
+		Executable: o.Guest,
+		Args:       o.Args,
+		Daemons:    o.Daemons,
+		Env:        runEnv,
+		System:     o.System,
+		Timeout:    time.Duration(o.Timeout * float64(time.Second)),
+		Trace:      o.Trace,
+		Survey:     o.Missing,
+		Network:    o.Network,
+		OnDemand:   o.OnDemand,
+		Root:       o.Root,
+		Identity:   o.Identity,
+		Notes:      status,
+		Stdout:     live(status, o.liveStdout),
+		Stderr:     live(status, o.liveStderr),
+		Terminal:   hostTerm,
+		SkipSettle: o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network,
+	}
+	if saveSnapDir != "" {
+		var warmGuest *emulator.Guest
+		if o.Guest != "" {
+			warmGuest = &emulator.Guest{Executable: o.Guest, Args: o.Args, Services: o.Services, Root: o.Root}
+		}
+		for _, svc := range o.WarmServices {
+			if !slices.Contains(runCfg.OnDemand, svc) && !slices.Contains(runCfg.OnDemand, "*") {
+				runCfg.OnDemand = append(runCfg.OnDemand, svc)
+			}
+		}
+		snap, _, werr := emulator.WarmBuild(image, runCfg, emulator.WarmOptions{
+			Kexts:    o.WarmKexts,
+			Services: o.WarmServices,
+			Guest:    warmGuest,
+		})
+		status.stop()
+		if werr != nil {
+			return failed(werr)
+		}
+		defer snap.Close()
+		if err := snap.Save(saveSnapDir); err != nil {
+			return failed(err)
+		}
+		st := snap.Stats()
+		out.stdout = fmt.Sprintf("saved snapshot %s (%d process(es), %d unique pages, kext=%v)\n",
+			saveSnapDir, st.ProcessCount, st.UniquePages, st.HasKext)
+		return out
+	}
+	if snapDir != "" {
+		snap, serr := emulator.LoadSnapshot(snapDir)
+		if serr != nil {
+			status.stop()
+			return failed(serr)
+		}
+		defer snap.Close()
+		machine, dyldCache, err := emulator.RunFromSnapshot(image, runCfg, snap)
+		status.stop()
+		return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err, failed)
+	}
+	machine, dyldCache, err := emulator.RunBuild(image, runCfg)
 	status.stop()
+	return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err, failed)
+}
+
+func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *strings.Replacer, image *rangefs.Image, machine *emulator.Machine, dyldCache *dyldcache.Cache, err error, failed func(error) outcome) outcome {
 	pages := 0
 	if machine != nil {
 		defer machine.Close()
@@ -1005,12 +1085,16 @@ watchOS 26+.`)
 	}
 	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's, or 'none' for no data volume (default: a temporary one, new for each run)")
 	dataBase := flag.String("data-base", "", "read-only host data volume directory layered beneath --data (or an ephemeral upper overlay) using copy-on-write; {build} and {version} in it become the release's")
+	snapshotPath := flag.String("snapshot", "", "load a warm machine snapshot saved by --save-snapshot instead of cold-booting; {build} and {version} in it become the release's")
+	saveSnapshotPath := flag.String("save-snapshot", "", "boot and warm daemons / kernel extensions (and optional guest), then save a reusable machine snapshot to this directory and exit; {build} and {version} in it become the release's")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
-	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues list
+	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues, warmKexts, warmServices list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
 	flag.Var(&onDemand, "on-demand", "<service>: start the release's own daemon or agent for this Mach service when it is first looked up, as its launchd plist says to; a pattern names several (com.apple.cfprefsd.*), and * every one (repeatable); dirhelper and containermanagerd are started so in every run")
 	flag.Var(&services, "service", "name of a Mach service the guest provides, as a daemon does: it can check that name in, and look it up (repeatable)")
+	flag.Var(&warmKexts, "warm-kext", "kernel extension to preload when creating a --save-snapshot (iosurface, fairplay; repeatable)")
+	flag.Var(&warmServices, "warm-service", "Mach service whose daemon or agent is pre-launched and settled when creating a --save-snapshot (repeatable)")
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
 	flag.Var(&hookValues, "hook", "<program>=<library>: a dynamic library of the host's, built for the guest's platform, that dyld loads into every program of that name (a pattern names several) before its own code runs, by DYLD_INSERT_LIBRARIES, as a Mac whose AMFI lets it does: a way for a run to change what the release's own programs do, which is then not as shipped (repeatable)")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
@@ -1048,6 +1132,26 @@ watchOS 26+.`)
 	}
 	if *identity && noData {
 		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --data=none leaves out")
+		return 2, nil
+	}
+	if *snapshotPath != "" && *saveSnapshotPath != "" {
+		fmt.Fprintln(os.Stderr, "ipswrun: --snapshot and --save-snapshot are one or the other")
+		return 2, nil
+	}
+	var expandedKexts []string
+	for _, item := range warmKexts {
+		for _, k := range strings.Split(item, ",") {
+			if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
+				if k != "iosurface" && k != "fairplay" {
+					fmt.Fprintf(os.Stderr, "ipswrun: unknown --warm-kext %q (supported: iosurface, fairplay)\n", k)
+					return 2, nil
+				}
+				expandedKexts = append(expandedKexts, k)
+			}
+		}
+	}
+	if (len(expandedKexts) > 0 || len(warmServices) > 0) && *saveSnapshotPath == "" {
+		fmt.Fprintln(os.Stderr, "ipswrun: --warm-kext and --warm-service require --save-snapshot")
 		return 2, nil
 	}
 	system = expandSystem(system)
@@ -1131,7 +1235,7 @@ watchOS 26+.`)
 		err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
 	}
 	if err == nil {
-		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), current, index)
+		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), *saveSnapshotPath == "", current, index)
 	}
 	if err == nil {
 		feedNote(note)
@@ -1139,7 +1243,14 @@ watchOS 26+.`)
 			err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(releases))
 		}
 		if err == nil {
-			err = cmp.Or(checkPerRelease(len(releases), "home", *home), checkPerRelease(len(releases), "data", dataDir), checkPerRelease(len(releases), "data-base", *dataBase), checkPerRelease(len(releases), "report", *reportPath))
+			err = cmp.Or(
+				checkPerRelease(len(releases), "home", *home),
+				checkPerRelease(len(releases), "data", dataDir),
+				checkPerRelease(len(releases), "data-base", *dataBase),
+				checkPerRelease(len(releases), "snapshot", *snapshotPath),
+				checkPerRelease(len(releases), "save-snapshot", *saveSnapshotPath),
+				checkPerRelease(len(releases), "report", *reportPath),
+			)
 		}
 		if err == nil {
 			mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
@@ -1166,9 +1277,11 @@ watchOS 26+.`)
 	for i := range releases {
 		releases[i].OS = guestOS
 	}
-	guest, err := compile(flag.Arg(1), guestOS)
-	if err != nil {
-		return 0, err
+	var guest string
+	if flag.NArg() >= 2 {
+		if guest, err = compile(flag.Arg(1), guestOS); err != nil {
+			return 0, err
+		}
 	}
 	for i := range daemons {
 		if daemons[i].Executable, err = compile(daemons[i].Executable, guestOS); err != nil {
@@ -1200,7 +1313,11 @@ watchOS 26+.`)
 			return 0, err
 		}
 	}
-	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, NoData: noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
+	var guestArgs []string
+	if flag.NArg() > 2 {
+		guestArgs = flag.Args()[2:]
+	}
+	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)

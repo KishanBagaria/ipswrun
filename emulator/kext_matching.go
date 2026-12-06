@@ -117,33 +117,50 @@ func (k *kextHost) hookServiceMatching() {
 		if fn == 0 {
 			continue
 		}
-		byString := strings.Contains(sym, "OSString")
-		k.patchAddr(fn, "IOService::serviceMatching", func(k *kextHost) {
-			saved := k.saveRegs()
-			name := ""
-			if arg := k.x(0); arg != 0 && !byString {
-				name = k.cstr(arg)
-			} else if arg != 0 && getCStr != 0 {
-				name = k.cstr(k.call(getCStr, arg))
-			}
-			k.startDeviceDrivers(name)
-			k.startResourceDriver(name)
-			k.restoreRegs(saved)
-			k.passThrough = true
-		})
+		if strings.Contains(sym, "OSString") {
+			k.patchAddr(fn, "IOService::serviceMatching", kpiServiceMatchingOSString)
+		} else {
+			k.patchAddr(fn, "IOService::serviceMatching", kpiServiceMatchingCString)
+		}
 	}
 	if fn := k.symByName["__ZN16IOPlatformExpert25lookUpInterruptControllerEP8OSSymbol"]; fn != 0 && getCStr != 0 {
-		k.patchAddr(fn, "IOPlatformExpert::lookUpInterruptController", func(k *kextHost) {
-			saved := k.saveRegs()
-			name := ""
-			if arg := k.x(1); arg != 0 {
-				name = k.cstr(k.call(getCStr, arg))
-			}
-			k.startInterruptController(name)
-			k.restoreRegs(saved)
-			k.passThrough = true
-		})
+		k.patchAddr(fn, "IOPlatformExpert::lookUpInterruptController", kpiLookUpInterruptController)
 	}
+}
+
+func kpiServiceMatchingOSString(k *kextHost) {
+	saved := k.saveRegs()
+	name := ""
+	if arg, getCStr := k.x(0), k.symByName["__ZNK8OSString16getCStringNoCopyEv"]; arg != 0 && getCStr != 0 {
+		name = k.cstr(k.call(getCStr, arg))
+	}
+	k.startDeviceDrivers(name)
+	k.startResourceDriver(name)
+	k.restoreRegs(saved)
+	k.passThrough = true
+}
+
+func kpiServiceMatchingCString(k *kextHost) {
+	saved := k.saveRegs()
+	name := ""
+	if arg := k.x(0); arg != 0 {
+		name = k.cstr(arg)
+	}
+	k.startDeviceDrivers(name)
+	k.startResourceDriver(name)
+	k.restoreRegs(saved)
+	k.passThrough = true
+}
+
+func kpiLookUpInterruptController(k *kextHost) {
+	saved := k.saveRegs()
+	name := ""
+	if arg, getCStr := k.x(1), k.symByName["__ZNK8OSString16getCStringNoCopyEv"]; arg != 0 && getCStr != 0 {
+		name = k.cstr(k.call(getCStr, arg))
+	}
+	k.startInterruptController(name)
+	k.restoreRegs(saved)
+	k.passThrough = true
 }
 
 // startDeviceDrivers catalogues, once for each class, the drivers of the device tree's devices

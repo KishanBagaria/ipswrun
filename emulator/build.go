@@ -165,9 +165,35 @@ func visibleEntries(image *rangefs.Image, vol, dir string, visible func(string) 
 // and runs them until the guest exits. The build may be of macOS or of iOS: which one is the
 // returned cache's Platform. The machine is returned even when the run fails, for its
 // diagnostics; the caller closes it.
-func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
-	if err := os.MkdirAll(filepath.Join(run.Home, "tmp"), 0o777); err != nil { // BaseEnv's TMPDIR
-		return nil, nil, err
+type preparedBuild struct {
+	cache        *dyldcache.Cache
+	guestDir     string
+	dyld         []byte
+	env          []string
+	system       func(path string) (SystemFile, error)
+	program      func(path string) ([]byte, bool, error)
+	launch       func(service string, system bool) (*Guest, error)
+	appService   func(images []string, service string) (*Guest, error)
+	socketJobs   func() ([]SocketJob, error)
+	atLoad       func() ([]LoadedJob, error)
+	hostPort     func(uint32) (string, error)
+	serviceOwner func(string) (ServiceOwner, error)
+	jobByLabel   func(string) (*Job, bool, error)
+	passwd       func(master bool) ([]byte, error)
+	osInfo       map[string]string
+	logsIn       bool
+	readSystem   func(g Guest, cache map[string][]byte) (Guest, error)
+}
+
+func prepareBuild(image *rangefs.Image, run Run) (*preparedBuild, error) {
+	return prepareBuildWithSnapshot(image, run, nil)
+}
+
+func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*preparedBuild, error) {
+	if run.Home != "" {
+		if err := os.MkdirAll(filepath.Join(run.Home, "tmp"), 0o777); err != nil { // BaseEnv's TMPDIR
+			return nil, err
+		}
 	}
 	allowed := run.System
 	if len(allowed) == 0 {
@@ -180,32 +206,47 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	var main *rangefs.File
 	var volume, dir, guestDir, cacheName string
 	var skipped []error
-	for _, candidate := range cacheLocations {
-		for _, name := range cacheNames {
-			f, err := image.Open(candidate.volume, candidate.dir+"/"+name)
-			if err != nil {
-				// A release from before the cryptex has nothing to say about lacking one, and one
-				// volume's failure is said once, not for each directory looked in there.
-				if !errors.Is(err, rangefs.ErrNoSystemOS) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
-					fmt.Fprintf(notes, "note: %v\n", err)
-				}
-				skipped = append(skipped, err)
-				break
-			}
-			if f != nil {
-				main, volume, dir, guestDir, cacheName = f, candidate.volume, candidate.dir, candidate.dir, name
-				if volume == rangefs.SystemOS {
-					guestDir = cryptex + dir
-				}
-				break
-			}
+	if snap != nil && snap.state.CacheDir != "" {
+		snapVol, snapDir := rangefs.FileSystem, snap.state.CacheDir
+		if inCryptex, ok := strings.CutPrefix(snap.state.CacheDir, cryptex+"/"); ok {
+			snapVol, snapDir = rangefs.SystemOS, "/"+inCryptex
 		}
-		if main != nil {
-			break
+		snapName := snap.state.CacheName
+		if snapName == "" {
+			snapName = CacheName
+		}
+		if f, err := image.Open(snapVol, snapDir+"/"+snapName); err == nil && f != nil {
+			main, volume, dir, guestDir, cacheName = f, snapVol, snapDir, snap.state.CacheDir, snapName
 		}
 	}
 	if main == nil {
-		return nil, nil, &StopError{Message: "no arm64 or arm64e dyld shared cache readable by range in this restore image", Kind: StopNoCache,
+		for _, candidate := range cacheLocations {
+			for _, name := range cacheNames {
+				f, err := image.Open(candidate.volume, candidate.dir+"/"+name)
+				if err != nil {
+					// A release from before the cryptex has nothing to say about lacking one, and one
+					// volume's failure is said once, not for each directory looked in there.
+					if !errors.Is(err, rangefs.ErrNoSystemOS) && !slices.ContainsFunc(skipped, func(e error) bool { return e.Error() == err.Error() }) {
+						fmt.Fprintf(notes, "note: %v\n", err)
+					}
+					skipped = append(skipped, err)
+					break
+				}
+				if f != nil {
+					main, volume, dir, guestDir, cacheName = f, candidate.volume, candidate.dir, candidate.dir, name
+					if volume == rangefs.SystemOS {
+						guestDir = cryptex + dir
+					}
+					break
+				}
+			}
+			if main != nil {
+				break
+			}
+		}
+	}
+	if main == nil {
+		return nil, &StopError{Message: "no arm64 or arm64e dyld shared cache readable by range in this restore image", Kind: StopNoCache,
 			Cause: errors.Join(skipped...)}
 	}
 	cache, err := dyldcache.Open(func(suffix string) (dyldcache.File, error) {
@@ -222,18 +263,23 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		return f, nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	dyldFile, err := image.Open(rangefs.FileSystem, guestDyld)
-	if err == nil && dyldFile == nil {
-		err = errors.New("fs:/usr/lib/dyld is missing")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	dyld, err := dyldFile.ReadAll()
-	if err != nil {
-		return nil, nil, err
+	var dyld []byte
+	if snap != nil && len(snap.state.Dyld) > 0 {
+		dyld = snap.state.Dyld
+	} else {
+		dyldFile, err := image.Open(rangefs.FileSystem, guestDyld)
+		if err == nil && dyldFile == nil {
+			err = errors.New("fs:/usr/lib/dyld is missing")
+		}
+		if err != nil {
+			return nil, err
+		}
+		dyld, err = dyldFile.ReadAll()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	isAllowed := func(path string) bool {
@@ -439,26 +485,6 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 			env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") })
 		}
 	}
-	mounts := run.Mounts
-	var ownedOverlayDir string
-	dataHost := run.Data
-	if dataHost == "" && run.DataBase != "" {
-		dir, err := os.MkdirTemp("", "ipswrun-overlay-*")
-		if err != nil {
-			return nil, cache, err
-		}
-		dataHost, ownedOverlayDir = dir, dir
-	}
-	if dataHost != "" {
-		volume, err := dataVolumeWithBase(image, dataHost, run.DataBase, cache.Platform.Embedded())
-		if err != nil {
-			if ownedOverlayDir != "" {
-				_ = os.RemoveAll(ownedOverlayDir)
-			}
-			return nil, cache, err
-		}
-		mounts = append(slices.Clone(mounts), volume...)
-	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
 	find, hostPort, serviceOwner, socketed, loaded, application, jobByLabel := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
@@ -506,19 +532,24 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		return nil, nil
 	}
 
-	build := image.Build()
-	osInfo := map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}
-	if sv, err := loadSystemVersionSysctls(func(path string) ([]byte, bool, error) {
-		f, err := image.Open(rangefs.FileSystem, path)
-		if err != nil || f == nil {
-			return nil, false, err
-		}
-		data, err := f.ReadAll()
-		return data, err == nil, err
-	}, cache.Platform.Embedded()); err != nil {
-		return nil, cache, err
+	var osInfo map[string]string
+	if snap != nil && len(snap.state.OS) > 0 {
+		osInfo = maps.Clone(snap.state.OS)
 	} else {
-		maps.Copy(osInfo, sv)
+		build := image.Build()
+		osInfo = map[string]string{"build": build, "version": image.Version(), "release": leadingDigits.FindString(build) + ".0.0", "model": image.Device(), "board": image.Board()}
+		if sv, err := loadSystemVersionSysctls(func(path string) ([]byte, bool, error) {
+			f, err := image.Open(rangefs.FileSystem, path)
+			if err != nil || f == nil {
+				return nil, false, err
+			}
+			data, err := f.ReadAll()
+			return data, err == nil, err
+		}, cache.Platform.Embedded()); err != nil {
+			return nil, err
+		} else {
+			maps.Copy(osInfo, sv)
+		}
 	}
 	passwdReader := passwdTemplateReader(func(path string) ([]byte, bool, error) {
 		f, err := image.Open(rangefs.FileSystem, path)
@@ -528,78 +559,190 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		data, err := f.ReadAll()
 		return data, err == nil, err
 	})
-	var identity *Identity
-	if run.Identity {
-		idDir := dataHost
-		if idDir == "" && run.DataBase == "" {
-			return nil, cache, fmt.Errorf("an identity is kept with the data volume, and there is none")
-		}
-		// If using a CoW base data volume that already has an identity file and the upper data
-		// directory does not yet have one, inherit the base identity without modifying the base.
-		if run.DataBase != "" {
-			upperHas := idDir != "" && func() bool { _, err := os.Stat(filepath.Join(idDir, identityFile)); return err == nil }()
-			if !upperHas {
-				if _, err := os.Stat(filepath.Join(run.DataBase, identityFile)); err == nil {
-					id, err := DataIdentity(run.DataBase, image.Device())
-					if err != nil {
-						if ownedOverlayDir != "" {
-							_ = os.RemoveAll(ownedOverlayDir)
-						}
-						return nil, cache, err
+	return &preparedBuild{
+		cache:        cache,
+		guestDir:     guestDir,
+		dyld:         dyld,
+		env:          env,
+		system:       system,
+		program:      program,
+		launch:       launch,
+		appService:   application,
+		socketJobs:   socketJobs,
+		atLoad:       atLoad,
+		hostPort:     hostPort,
+		serviceOwner: serviceOwner,
+		jobByLabel:   jobByLabel,
+		passwd:       passwdReader,
+		osInfo:       osInfo,
+		logsIn:       logsIn,
+		readSystem: func(g Guest, read map[string][]byte) (Guest, error) {
+			if path, ok := strings.CutPrefix(g.Executable, SystemPrefix); ok {
+				if read[path] == nil {
+					f, err := image.Open(rangefs.FileSystem, path)
+					if err == nil && f == nil {
+						err = fmt.Errorf("the system volume has no file %s", path)
 					}
-					identity = &id
+					if err == nil {
+						read[path], err = f.ReadAll()
+					}
+					if err != nil {
+						return g, fmt.Errorf("%s: %w", g.Executable, err)
+					}
 				}
+				g.Image, g.Executable = read[path], path
 			}
+			return g, nil
+		},
+	}, nil
+}
+
+func (pb *preparedBuild) prepareMounts(image *rangefs.Image, run Run) ([]Mount, string, error) {
+	mounts := run.Mounts
+	var ownedOverlayDir string
+	dataHost := run.Data
+	if dataHost == "" && run.DataBase != "" {
+		dir, err := os.MkdirTemp("", "ipswrun-overlay-*")
+		if err != nil {
+			return nil, "", err
 		}
-		if identity == nil {
-			id, err := DataIdentity(idDir, image.Device())
-			if err != nil {
-				if ownedOverlayDir != "" {
-					_ = os.RemoveAll(ownedOverlayDir)
-				}
-				return nil, cache, err
+		dataHost, ownedOverlayDir = dir, dir
+	}
+	if dataHost != "" {
+		volume, err := dataVolumeWithBase(image, dataHost, run.DataBase, pb.cache.Platform.Embedded())
+		if err != nil {
+			if ownedOverlayDir != "" {
+				_ = os.RemoveAll(ownedOverlayDir)
 			}
-			identity = &id
+			return nil, "", err
+		}
+		mounts = append(slices.Clone(mounts), volume...)
+	}
+	return mounts, ownedOverlayDir, nil
+}
+
+func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, error) {
+	if !run.Identity {
+		return nil, nil
+	}
+	dataDir := run.Data
+	if dataDir == "" {
+		dataDir = ownedOverlayDir
+	}
+	if dataDir == "" && run.DataBase == "" {
+		return nil, fmt.Errorf("an identity is kept with the data volume, and there is none")
+	}
+	// If using a CoW base data volume that already has an identity file and the upper data
+	// directory does not yet have one, inherit the base identity without modifying the base.
+	if run.DataBase != "" {
+		upperHas := dataDir != "" && func() bool { _, err := os.Stat(filepath.Join(dataDir, identityFile)); return err == nil }()
+		if !upperHas {
+			if _, err := os.Stat(filepath.Join(run.DataBase, identityFile)); err == nil {
+				id, err := DataIdentity(run.DataBase, device)
+				if err != nil {
+					return nil, err
+				}
+				return &id, nil
+			}
 		}
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, AppService: application, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, JobByLabel: jobByLabel, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
-		OS: osInfo})
+	id, err := DataIdentity(dataDir, device)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func (pb *preparedBuild) machineConfig(run Run, mounts []Mount) Config {
+	return Config{
+		Backend:         run.Backend,
+		CPUs:            run.CPUs,
+		Unicorn:         run.Unicorn,
+		Cache:           pb.cache,
+		CacheDir:        pb.guestDir,
+		Home:            run.Home,
+		Data:            run.Data,
+		Mounts:          mounts,
+		Dyld:            pb.dyld,
+		Drivers:         run.Drivers,
+		Hooks:           run.Hooks,
+		DeviceTree:      nil,
+		KernelCache:     nil,
+		KernelReading:   nil,
+		TrustCaches:     nil,
+		Stdout:          run.Stdout,
+		Stderr:          run.Stderr,
+		System:          pb.system,
+		Program:         pb.program,
+		Passwd:          pb.passwd,
+		Launch:          pb.launch,
+		AppService:      pb.appService,
+		SocketJobs:      pb.socketJobs,
+		AtLoad:          pb.atLoad,
+		HostSpecialPort: pb.hostPort,
+		ServiceOwner:    pb.serviceOwner,
+		JobByLabel:      pb.jobByLabel,
+		Trace:           run.Trace,
+		Survey:          run.Survey,
+		Network:         run.Network,
+		Terminal:        run.Terminal,
+		SkipSettle:      run.SkipSettle,
+		OS:              pb.osInfo,
+	}
+}
+
+func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
+	pb, err := prepareBuild(image, run)
+	if err != nil {
+		var cache *dyldcache.Cache
+		if pb != nil {
+			cache = pb.cache
+		}
+		return nil, cache, err
+	}
+	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
+	if err != nil {
+		return nil, pb.cache, err
+	}
+	identity, err := resolveRunIdentity(run, image.Device(), ownedOverlayDir)
 	if err != nil {
 		if ownedOverlayDir != "" {
 			_ = os.RemoveAll(ownedOverlayDir)
 		}
-		return nil, cache, err
+		return nil, pb.cache, err
+	}
+	cfg := pb.machineConfig(run, mounts)
+	cfg.Identity = identity
+	cfg.DeviceTree = image.DeviceTree
+	cfg.ChipBoard = image.ChipBoard
+	cfg.KernelCache = image.KernelCache
+	cfg.KernelReading = image.KernelReading
+	cfg.TrustCaches = image.TrustCaches
+	m, err := NewMachine(cfg)
+	if err != nil {
+		if ownedOverlayDir != "" {
+			_ = os.RemoveAll(ownedOverlayDir)
+		}
+		return nil, pb.cache, err
 	}
 	if ownedOverlayDir != "" {
 		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
-	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: env, Services: run.Services, Root: run.Root}}
+	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: pb.env, Services: run.Services, Root: run.Root}}
 	for _, d := range run.Daemons {
-		d.Env = env
+		d.Env = pb.env
 		guests = append(guests, d)
 	}
 	read := map[string][]byte{} // the system's executables, each read once however many guests run it
 	for _, g := range guests {
-		if path, ok := strings.CutPrefix(g.Executable, SystemPrefix); ok {
-			if read[path] == nil {
-				f, err := image.Open(rangefs.FileSystem, path)
-				if err == nil && f == nil {
-					err = fmt.Errorf("the system volume has no file %s", path)
-				}
-				if err == nil {
-					read[path], err = f.ReadAll()
-				}
-				if err != nil {
-					return m, cache, fmt.Errorf("%s: %w", g.Executable, err)
-				}
-			}
-			g.Image, g.Executable = read[path], path
+		if g, err = pb.readSystem(g, read); err != nil {
+			return m, pb.cache, err
 		}
 		if _, err := m.Spawn(g); err != nil {
-			return m, cache, fmt.Errorf("%s: %w", g.Executable, err)
+			return m, pb.cache, fmt.Errorf("%s: %w", g.Executable, err)
 		}
 	}
-	if logsIn { // the user logs in before the run's program starts (login.go)
+	if pb.logsIn { // the user logs in before the run's program starts (login.go)
 		f, err := image.Open(rangefs.FileSystem, loginProgram)
 		if err == nil && f == nil {
 			err = fmt.Errorf("the system volume has no file %s", loginProgram)
@@ -609,13 +752,13 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 			data, err = f.ReadAll()
 		}
 		if err == nil {
-			err = m.LogIn(Guest{Executable: loginProgram, Image: data, Args: loginArgs(run.Home, cache.Platform), Env: env})
+			err = m.LogIn(Guest{Executable: loginProgram, Image: data, Args: loginArgs(run.Home, pb.cache.Platform), Env: pb.env})
 		}
 		if err != nil {
-			return m, cache, fmt.Errorf("the user's login: %w", err)
+			return m, pb.cache, fmt.Errorf("the user's login: %w", err)
 		}
 	}
-	return m, cache, m.Run(run.Timeout)
+	return m, pb.cache, m.Run(run.Timeout)
 }
 
 // The data volume, as a release has it: the list of the paths that are that volume's, each
@@ -634,7 +777,9 @@ func dataVolume(image *rangefs.Image, host string, embedded bool) ([]Mount, erro
 	return dataVolumeWithBase(image, host, "", embedded)
 }
 
-func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) ([]Mount, error) {
+type dataVolumeEntry struct{ guest, at, rel string }
+
+func dataVolumeEntries(image *rangefs.Image, embedded bool) ([]dataVolumeEntry, error) {
 	if embedded {
 		const at = "/private/var"
 		if entry, err := image.Stat(rangefs.FileSystem, at); err != nil {
@@ -642,8 +787,7 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 		} else if entry.Kind != rangefs.Directory {
 			return nil, fmt.Errorf("a data volume: the release has no directory %s", at)
 		}
-		mt := volumeMountWithBase(image, host, base, at, at, "private/var")
-		return []Mount{mt}, os.MkdirAll(mt.Host, 0o777)
+		return []dataVolumeEntry{{guest: at, at: at, rel: "private/var"}}, nil
 	}
 	f, err := image.Open(rangefs.FileSystem, firmlinks)
 	if err == nil && f == nil {
@@ -656,7 +800,7 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 	if err != nil {
 		return nil, fmt.Errorf("a data volume: %w", err)
 	}
-	var mounts []Mount
+	var out []dataVolumeEntry
 	for _, line := range strings.Split(string(list), "\n") {
 		guest, rel, ok := strings.Cut(line, "\t")
 		if !ok {
@@ -668,25 +812,13 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 		} else if entry.Kind != rangefs.Directory {
 			continue // a path of the volume that a new one does not have
 		}
-		mounts = append(mounts, volumeMountWithBase(image, host, base, guest, at, rel))
+		out = append(out, dataVolumeEntry{guest: guest, at: at, rel: rel})
 	}
-	for _, mt := range mounts {
-		if err := os.MkdirAll(mt.Host, 0o777); err != nil {
-			return nil, err
-		}
-	}
-	return mounts, nil
+	return out, nil
 }
 
-// volumeMount is the mount of a guest path of the data volume, kept at rel in the host's
-// directory and read through to what the release has at the path at.
-func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
-	return volumeMountWithBase(image, host, "", guest, at, rel)
-}
-
-func volumeMountWithBase(image *rangefs.Image, host, base, guest, at, rel string) Mount {
-	dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
-	m := Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: func(sub string) (TemplateEntry, error) {
+func volumeTemplate(image *rangefs.Image, at string) func(string) (TemplateEntry, error) {
+	return func(sub string) (TemplateEntry, error) {
 		path := pathpkg.Join(at, sub)
 		entry, err := image.Stat(rangefs.FileSystem, path)
 		switch {
@@ -701,7 +833,46 @@ func volumeMountWithBase(image *rangefs.Image, host, base, guest, at, rel string
 			return TemplateEntry{Size: entry.File.Size(), Read: entry.File.ReadAll, Inode: inodeOf(entry)}, nil
 		}
 		return TemplateEntry{}, nil
-	}}
+	}
+}
+
+func dataVolumeTemplates(image *rangefs.Image, embedded bool) (map[string]func(string) (TemplateEntry, error), error) {
+	entries, err := dataVolumeEntries(image, embedded)
+	if err != nil {
+		return nil, err
+	}
+	templates := make(map[string]func(string) (TemplateEntry, error), len(entries))
+	for _, e := range entries {
+		templates[canonical(e.guest)] = volumeTemplate(image, e.at)
+	}
+	return templates, nil
+}
+
+func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) ([]Mount, error) {
+	entries, err := dataVolumeEntries(image, embedded)
+	if err != nil {
+		return nil, err
+	}
+	mounts := make([]Mount, 0, len(entries))
+	for _, e := range entries {
+		mt := volumeMountWithBase(image, host, base, e.guest, e.at, e.rel)
+		if err := os.MkdirAll(mt.Host, 0o777); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, mt)
+	}
+	return mounts, nil
+}
+
+// volumeMount is the mount of a guest path of the data volume, kept at rel in the host's
+// directory and read through to what the release has at the path at.
+func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
+	return volumeMountWithBase(image, host, "", guest, at, rel)
+}
+
+func volumeMountWithBase(image *rangefs.Image, host, base, guest, at, rel string) Mount {
+	dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
+	m := Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: volumeTemplate(image, at), TemplateAt: at}
 	if base != "" {
 		baseVol := filepath.Join(base, "volume", filepath.FromSlash(rel))
 		if info, err := os.Stat(baseVol); err == nil && info.IsDir() {

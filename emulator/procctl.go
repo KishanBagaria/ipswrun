@@ -439,6 +439,12 @@ func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 		return -eNOSYS
 	}
 	if set {
+		p.ensureFDUpper(p.fds[fd])
+		_, id, errno = p.changeableFD(fd)
+		if errno != 0 {
+			p.unimplemented("the class of storage of a file that is not under the home or a mount", a)
+			return -eNOSYS
+		}
 		p.m.mark(id, name)
 		return 0
 	}

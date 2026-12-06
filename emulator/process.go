@@ -1645,7 +1645,7 @@ func (p *Process) step() bool {
 	// stands still while the host fetches what a hook asked for, and Unicorn's own timeout counts
 	// the host's: so the clock's alarm stops the engine instead, as Unicorn's timer would.
 	p.resume = false
-	limit, settling := p.m.deadline, p.m.procs[0].exited
+	limit, settling := p.m.deadline, !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	if settling && p.m.settling.Before(limit) {
 		limit = p.m.settling
 	}

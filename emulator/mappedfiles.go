@@ -246,7 +246,7 @@ func (m *Machine) reload(mf *mappedFile) {
 // mappedAt is the mapping of the file a path of the host's root names, if it has one.
 func (m *Machine) mappedAt(t target) *mappedFile {
 	var st syscall.Stat_t
-	if len(m.mappedFiles) == 0 || t.root == nil || statInRoot(t.root, t.rel, true, &st) != nil {
+	if len(m.mappedFiles) == 0 || t.root == nil || t.statRaw(true, &st) != nil {
 		return nil
 	}
 	return m.mappedFiles[hostFileOf(&st)]

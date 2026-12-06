@@ -3,6 +3,7 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,7 +17,17 @@ func newOverlayTestMachine(t *testing.T, mounts []Mount) (*Machine, *Process) {
 	unicornPathStr := os.Getenv("IPSWRUN_UNICORN")
 	if unicornPathStr == "" {
 		if base, err := os.UserCacheDir(); err == nil {
-			unicornPathStr = unicornPath(filepath.Join(base, "ipswrun"))
+			wantHash := unicornBuilds[runtime.GOOS+"/"+runtime.GOARCH].librarySHA256
+			for _, dir := range []string{filepath.Join(base, "ipswrun", "cache"), filepath.Join(base, "ipswrun")} {
+				candidate := unicornPath(dir)
+				if library, err := os.ReadFile(candidate); err == nil && sha256Hex(library) == wantHash {
+					unicornPathStr = candidate
+					break
+				}
+			}
+			if unicornPathStr == "" {
+				unicornPathStr = unicornPath(filepath.Join(base, "ipswrun"))
+			}
 		}
 	}
 	home := t.TempDir()

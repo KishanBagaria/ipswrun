@@ -850,6 +850,7 @@ type mounted struct {
 	// Of a path of the data volume (see data.go): what the release's template has there, the
 	// directories that have been given it, and the file that is kept of which.
 	template   func(rel string) (TemplateEntry, error)
+	templateAt string
 	populated  map[string]bool
 	deferred  map[uint64]deferredFile
 	record    *os.File
@@ -879,6 +880,7 @@ func openMounts(mounts []Mount) ([]mounted, error) {
 			baseDir:    m.Base,
 			baseRecord: m.BaseRecord,
 			template:   m.Template,
+			templateAt: m.TemplateAt,
 		}
 		if m.Data {
 			var st syscall.Stat_t
@@ -1180,6 +1182,7 @@ type Mount struct {
 	// path under it, Record the host file kept of the directories given that (see data.go),
 	// and BaseRecord an optional read-only filled record inside Base.
 	Template   func(rel string) (TemplateEntry, error)
+	TemplateAt string // optional image path prefix for lazy template reattachment across snapshots
 	Record     string
 	BaseRecord string
 }

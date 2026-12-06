@@ -146,6 +146,7 @@ Reproducible framework, LaunchDaemon, and binary `--missing` surveys live in [te
 - **Single-core Unicorn overhead:** On macOS 27.2.1 (M3 Max, 10 MiB SHA-256), Hypervisor runs at 1.00× native (3.41 ms) while Unicorn is 13.0× slower (44.33 ms).
 - **Compressed image members & formats (`rangefs`, `dyldcache`):** Disk images in deflate-compressed ZIP members (macOS 13–14, iOS/tvOS 16–17, OTAs) cannot be read by HTTP range and require `--stream-compressed` (`rangefs/member.go`). iOS 12–13 root directories cannot be read by range. `dyldcache` supports slide info v2, v3, and v5 only (`dyldcache/cache.go`).
 - **Interactive host terminal & buffered output:** Only single-release interactive runs on a host TTY attach `/dev/ttys000` (`emulator/hosttty.go`). Multi-release runs and auxiliary guests cap captured stdout/stderr at 64 MB.
+- **Cross-backend warm snapshots with `pacga`:** snapshots that hold live CoreFoundation/Foundation objects signed with `pacga` fail authentication checks (`brk #0xc470` / Foundation trap) if restored on another CPU backend (`--backend`), because Unicorn computes software `pacga` hashes while Hypervisor executes `pacga` with the hardware `APGAKey` (KVM/cross-host restores not measured); use matching backends for warmed system daemons.
 
 ## Out of reach under the current rules
 

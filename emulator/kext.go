@@ -211,6 +211,8 @@ type kextHost struct {
 	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
 	answersSleep      bool                 // the kernel's lck_mtx_sleep and assert_wait were found and are answered (kext_threads.go)
 	sp                uint64
+	taskROBuf         uint64
+	fakeKext          uint64
 	auditHits         map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
 	unanswered        []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
 	notFound          []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
@@ -740,6 +742,22 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 
 // loadAdditionalKext maps and symbol/structurally indexes another fileset entry from the retained kernelcache.
 func (k *kextHost) loadAdditionalKext(bundleID string) (*macho.File, error) {
+	if k.kcFile == nil || len(k.kc) == 0 {
+		if len(k.kc) == 0 && k.m != nil {
+			kc, err := k.m.readKernelCache()
+			if err != nil {
+				return nil, fmt.Errorf("read kernelcache for %s: %w", bundleID, err)
+			}
+			k.kc = kc
+		}
+		if len(k.kc) > 0 {
+			f, err := macho.NewFile(bytes.NewReader(k.kc))
+			if err != nil {
+				return nil, fmt.Errorf("parse kernelcache for %s: %w", bundleID, err)
+			}
+			k.kcFile = f
+		}
+	}
 	if k.kcFile == nil || len(k.kc) == 0 {
 		return nil, fmt.Errorf("no retained kernelcache for loading %s", bundleID)
 	}
