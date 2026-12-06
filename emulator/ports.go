@@ -598,7 +598,12 @@ func machPortDestruct(p *Process, a []uint64) int64 {
 	name := uint32(a[1])
 	q := p.owned(name)
 	if q == nil {
-		return 0
+		// A name that is no more is refused as one, and one held other than to receive as the wrong
+		// right (tests/kernel/mach/deadrefs.c).
+		if p.names[name] == nil {
+			return kernInvalidName
+		}
+		return kernInvalidRight
 	}
 	for delta := int32(a[2]); delta < 0; delta++ {
 		p.releaseSend(name)
