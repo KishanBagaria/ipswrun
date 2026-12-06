@@ -59,7 +59,6 @@ type hvTimebaseInfo struct {
 
 var darwinSys struct {
 	once         sync.Once
-	pthreadSelf  func() uintptr
 	machAbsTime  func() uint64
 	machTimebase func(*hvTimebaseInfo) int32
 	icacheInval  func(unsafe.Pointer, uintptr)
@@ -79,7 +78,6 @@ func initDarwinSys() {
 			}
 			purego.RegisterFunc(fn, addr)
 		}
-		bind("pthread_self", &darwinSys.pthreadSelf)
 		bind("mach_absolute_time", &darwinSys.machAbsTime)
 		bind("mach_timebase_info", &darwinSys.machTimebase)
 		bind("sys_icache_invalidate", &darwinSys.icacheInval)
@@ -87,10 +85,10 @@ func initDarwinSys() {
 	})
 }
 
-func currentThreadID() uint64 {
-	initDarwinSys()
-	return uint64(darwinSys.pthreadSelf())
-}
+// currentThreadID identifies the calling OS thread (threadid_darwin_arm64.s). vmDo asks it for
+// every register a system call reads or writes, so it is a single instruction rather than a call
+// of pthread_self through purego, which costs about a microsecond.
+func currentThreadID() uint64
 
 type hvfBackend struct {
 	getRegFn, setRegFn, getSysFn, setSysFn, runFn uintptr
