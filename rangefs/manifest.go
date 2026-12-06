@@ -3,11 +3,14 @@ package rangefs
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -52,6 +55,25 @@ func (m *Image) parseBuildManifest() (*buildManifest, string, error) {
 		if path.Base(name) != "BuildManifest.plist" || strings.Contains(name, "Restore") {
 			continue
 		}
+		kept := ""
+		if m.cacheDir != "" && m.archive != nil {
+			for _, zf := range m.archive.File {
+				if zf.Name == name {
+					kept = urlCachePath(m.cacheDir, "kept-", fmt.Sprintf("buildmanifest-v1\x00%s\x00%d\x00%d\x00%08x", name, zf.UncompressedSize64, zf.CompressedSize64, zf.CRC32), "")
+					break
+				}
+			}
+			if kept != "" {
+				if file, err := os.ReadFile(kept); err == nil && len(file) >= sha256.Size {
+					if payload := file[sha256.Size:]; sha256.Sum256(payload) == [sha256.Size]byte(file[:sha256.Size]) {
+						var bm buildManifest
+						if gob.NewDecoder(bytes.NewReader(payload)).Decode(&bm) == nil {
+							return &bm, manifestDirPrefix(name), nil
+						}
+					}
+				}
+			}
+		}
 		data, err := m.readArchiveMember(name, maxManifestSize)
 		if err != nil {
 			return nil, "", err
@@ -59,6 +81,16 @@ func (m *Image) parseBuildManifest() (*buildManifest, string, error) {
 		bm, err := decodeBuildManifest(name, data)
 		if err != nil {
 			return nil, "", err
+		}
+		if kept != "" {
+			var buf bytes.Buffer
+			if gob.NewEncoder(&buf).Encode(bm) == nil {
+				if err := os.MkdirAll(m.cacheDir, 0o755); err == nil {
+					payload := buf.Bytes()
+					sum := sha256.Sum256(payload)
+					_ = writeFileAtomic(m.cacheDir, "kept-*.tmp", kept, append(sum[:], payload...))
+				}
+			}
 		}
 		return bm, manifestDirPrefix(name), nil
 	}
