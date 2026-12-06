@@ -41,23 +41,25 @@ type Machine struct {
 	diagnostic *uint32
 	// exceptions is the port launchd gives a process it moves to another session, to send
 	// what goes wrong in it to.
-	exceptions *port
-	running    *Process                 // the process whose thread has, or last had, the turn
-	services   map[string]*service      // what launchd knows (see launchd.go)
-	shared     []*sharedMemory          // every memory of the host's that mappings share (see shared.go)
-	named      map[string]*sharedMemory // those shm_open knows by a name
-	shm        sysvShm                  // those of System V, kept by a number (see sysvshm.go)
-	sem        sysvSem                  // System V semaphores (see sysvsem.go)
-	msg        sysvMsg                  // System V message queues (see sysvmsg.go)
-	fse        fsEvents                 // who watches the files' changes (see fsevents.go)
-	turnOf     *thread                  // the thread that has the engine, and since when: see turn in cputimers.go
-	turnSince  time.Time
-	xattrs     map[hostFile]map[string][]byte // the extended attributes of the home's and mounts' files (see metadata.go)
-	ioMain     *port                          // what IOKit's searches are sent to, once a process has asked for it
-	ioPower    *port                          // the port of the kernel's service for the system's power, once a process has it (power.go)
-	kext       *kextHost                      // lazily loaded EL0 real-kext host (kext.go)
-	stepping   bool                           // a thread of the running process is on the CPU now, and not between two turns
-	asked      map[string]bool                // the services that were looked for among the build's own, once each
+	exceptions  *port
+	running     *Process                 // the process whose thread has, or last had, the turn
+	services    map[string]*service      // what launchd knows (see launchd.go)
+	shared      []*sharedMemory          // every memory of the host's that mappings share (see shared.go)
+	named       map[string]*sharedMemory // those shm_open knows by a name
+	shm         sysvShm                  // those of System V, kept by a number (see sysvshm.go)
+	sem         sysvSem                  // System V semaphores (see sysvsem.go)
+	msg         sysvMsg                  // System V message queues (see sysvmsg.go)
+	fse         fsEvents                 // who watches the files' changes (see fsevents.go)
+	turnOf      *thread                  // the thread that has the engine, and since when: see turn in cputimers.go
+	turnSince   time.Time
+	xattrs      map[hostFile]map[string][]byte // the extended attributes of the home's and mounts' files (see metadata.go)
+	ioMain      *port                          // what IOKit's searches are sent to, once a process has asked for it
+	ioPower     *port                          // the port of the kernel's service for the system's power, once a process has it (power.go)
+	ioResources *port                          // the port of IOResources, once a process has it (resources.go)
+	resources   map[string]any                 // the resources programs have published on it, by name
+	kext        *kextHost                      // lazily loaded EL0 real-kext host (kext.go)
+	stepping    bool                           // a thread of the running process is on the CPU now, and not between two turns
+	asked       map[string]bool                // the services that were looked for among the build's own, once each
 	// The user's domain of launchd: the agents' services, and which were looked for (see userDomain).
 	userServices map[string]*service
 	askedOfUser  map[string]bool
@@ -538,6 +540,9 @@ func (m *Machine) schedule() bool {
 		}
 		now := m.clock.now()
 		var until time.Time
+		if m.kext != nil {
+			until = m.kext.runTimers(now) // what a driver left to be run at a later time
+		}
 		live, stuck := false, false
 		for _, p := range m.procs {
 			if p.exited {

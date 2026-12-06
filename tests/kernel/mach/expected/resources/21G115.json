@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "IOResources: found 1\nits class: 0 \"IOResources\"; a service 1, a connection 0\nanother name for its class: 0\nas root: 0\na string for its properties: 0xe00002c1\nthe SCSI subsystem's resource published: 0xe00002c1\n",
+  "version": "12.6"
+}

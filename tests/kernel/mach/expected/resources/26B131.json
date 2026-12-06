@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "IOResources: found 1\nits class: 0 \"IOResources\"; a service 1, a connection 0\nanother name for its class: 0\nas root: 0\na string for its properties: 0xe00002c1\nthe SCSI subsystem's resource published: 0xe00002c1\n",
+  "version": "27.2.1"
+}

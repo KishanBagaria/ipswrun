@@ -2,9 +2,11 @@ package emulator
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/blacktop/go-macho"
 )
@@ -452,6 +454,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchSymbol("_IOSurface_warning_log", kpiLogNoop)
 	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
+	k.patchAny([]string{"__ZN12IOUserClient18clientHasPrivilegeEPvPKc"}, kpiClientHasPrivilege)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
 	if k.threadCallsIdle = k.isIOS && (k.symByName["_mach_absolute_time"] == 0 || k.symByName["_clock_interval_to_deadline"] == 0); k.threadCallsIdle {
 		// A kernelcache with no symbols in which the kernel's words for the time were not found:
@@ -2623,6 +2626,16 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 		if fn := k.symByName["__ZN8OSNumber10withNumberEyj"]; fn != 0 {
 			return k.call(fn, val, 64)
 		}
+	case uint32:
+		if fn := k.symByName["__ZN8OSNumber10withNumberEyj"]; fn != 0 {
+			return k.call(fn, uint64(val), 32)
+		}
+	case map[string]any:
+		entries := make(derDict, 0, len(val))
+		for _, key := range slices.Sorted(maps.Keys(val)) {
+			entries = append(entries, derKV{key: key, val: val[key]})
+		}
+		return k.goToOSObject(entries)
 	case []byte:
 		if fn := k.symByName["__ZN6OSData9withBytesEPKvj"]; fn != 0 {
 			var buf uint64
@@ -2682,6 +2695,23 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 		}
 	}
 	return 0
+}
+
+// kpiClientHasPrivilege is IOUserClient::clientHasPrivilege(securityToken, privilegeName) for
+// the administrator's privilege ("root"): the token is a task, and it has the privilege if the
+// user of its security token is root (iokit/Kernel/IOUserClient.cpp). The privileges that hang
+// on who is at the console stop the run.
+func kpiClientHasPrivilege(k *kextHost) {
+	privilege := k.cstr(k.x(1))
+	proc := k.procForTask(k.x(0))
+	if privilege != "root" || proc == nil {
+		stopKind(StopUnimplemented, "kext IOUserClient::clientHasPrivilege(%#x, %q)\n%s", k.x(0), privilege, k.backtrace())
+	}
+	if proc.uid != 0 {
+		k.setX(0, ioReturnNotPrivileged)
+		return
+	}
+	k.setX(0, 0)
 }
 
 func kpiCopyClientEntitlement(k *kextHost) {
@@ -2773,6 +2803,7 @@ func kpiRegisterService(k *kextHost) {
 	// IOService::registerService(this, IOOptionBits options)
 	thisObj := k.x(0)
 	if thisObj != 0 {
+		k.registered[thisObj] = true
 		name := k.objectClassName(thisObj)
 		if name == "" && k.iosurfaceRoot == 0 {
 			// Stripped iOS kernelcache during initial IOSurfaceRoot boot (before getMetaClass is resolved).
@@ -2872,6 +2903,7 @@ func kpiClockGetUptime(k *kextHost) {
 type kextThreadCall struct {
 	fn, param0, param1 uint64
 	pending            bool
+	due                time.Time // when it is to be run, if it was entered for later
 }
 
 func kpiThreadCallAlloc(k *kextHost) {
@@ -2897,12 +2929,13 @@ func (k *kextHost) threadCall(what string) *kextThreadCall {
 // be run, and whether it already was to be is said.
 func kpiThreadCallEnter(k *kextHost) {
 	tc := k.threadCall("thread_call_enter")
-	was := tc.pending
+	was := tc.pending || !tc.due.IsZero()
+	tc.due = time.Time{}
 	tc.param1 = 0
 	if k.traps[k.trapPC].name == "_thread_call_enter1" {
 		tc.param1 = k.x(1)
 	}
-	if !was {
+	if !tc.pending {
 		tc.pending = true
 		k.threadCallQueue = append(k.threadCallQueue, k.x(0))
 	}
@@ -2913,15 +2946,15 @@ func kpiThreadCallEnter(k *kextHost) {
 // run is not, and whether there was one is said. None is ever running while another call is.
 func kpiThreadCallCancel(k *kextHost) {
 	tc := k.threadCall("thread_call_cancel")
-	was := tc.pending
-	tc.pending = false
+	was := tc.pending || !tc.due.IsZero()
+	tc.pending, tc.due = false, time.Time{}
 	k.setX(0, uint64(truth(was)))
 }
 
 // kpiThreadCallFree is thread_call_free: a call that is to be run is not freed.
 func kpiThreadCallFree(k *kextHost) {
 	call := k.x(0)
-	if tc := k.threadCall("thread_call_free"); tc.pending {
+	if tc := k.threadCall("thread_call_free"); tc.pending || !tc.due.IsZero() {
 		k.setX(0, 0)
 		return
 	}
@@ -2929,10 +2962,45 @@ func kpiThreadCallFree(k *kextHost) {
 	k.setX(0, 1)
 }
 
-// kpiThreadCallLater is thread_call_enter_delayed, for which the host has no clock that runs
-// a call when its time comes.
+// kpiThreadCallLater is thread_call_enter_delayed(call, deadline): the call is to be run once
+// Mach time has reached the deadline, a later one taking the place of the one it had, and
+// whether it already was to be run is said. The machine runs it between two turns of its
+// threads (runTimers).
 func kpiThreadCallLater(k *kextHost) {
-	stopKind(StopUnimplemented, "kext thread_call_enter_delayed: a thread call at a later time\n%s", k.backtrace())
+	tc := k.threadCall("thread_call_enter_delayed")
+	was := tc.pending || !tc.due.IsZero()
+	tc.pending, tc.param1 = false, 0
+	tc.due = k.m.clock.tickTime(k.x(1))
+	k.setX(0, uint64(truth(was)))
+}
+
+// runTimers runs the thread calls whose time has come, the earliest first, and says when the
+// next is due.
+func (k *kextHost) runTimers(now time.Time) (next time.Time) {
+	for {
+		var first uint64
+		for addr, tc := range k.threadCalls {
+			if tc.due.IsZero() || tc.due.After(now) {
+				continue
+			}
+			if at := k.threadCalls[first]; first == 0 || tc.due.Before(at.due) || tc.due.Equal(at.due) && addr < first {
+				first = addr
+			}
+		}
+		if first == 0 {
+			break
+		}
+		tc := k.threadCalls[first]
+		tc.due = time.Time{}
+		prev := k.caller
+		k.caller = nil
+		k.call(tc.fn, tc.param0, tc.param1)
+		k.caller = prev
+	}
+	for _, tc := range k.threadCalls {
+		next = earlier(next, tc.due)
+	}
+	return next
 }
 
 // kpiWorkLoopEventSource is IOWorkLoop::addEventSource and removeEventSource. A command gate's
@@ -3153,6 +3221,29 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		}
 		if _, _, parsed := ioUnserialize(data); !parsed {
 			return migData(le32(ioReturnBadArgument)), true
+		}
+		// A driver started from its personality takes them itself, with the kernel's own
+		// reading of what was sent (is_io_registry_entry_set_properties).
+		if s.k.drivers[s.class] == s.obj {
+			unserialize := s.k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]
+			setProperties := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZN15IORegistryEntry13setPropertiesEP8OSObject")
+			if unserialize == 0 || setProperties == 0 {
+				return migReply{}, false
+			}
+			prev := s.k.caller
+			s.k.caller = p
+			defer func() { s.k.caller = prev }()
+			buf := s.k.malloc(uint64(len(data)))
+			s.k.write(buf, data)
+			obj := s.k.call(unserialize, buf, uint64(len(data)), 0)
+			s.k.free(buf)
+			if obj == 0 {
+				return migData(le32(ioReturnBadArgument)), true
+			}
+			defer s.k.releaseOSObject(obj)
+			code := uint32(s.k.call(setProperties, s.obj, obj))
+			p.note("  IOKit kext properties set on %s: %#x", s.class, code)
+			return migData(le32(code)), true
 		}
 		return migData(le32(ioReturnUnsupported)), true
 	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot and com_apple_driver_FairPlayIOKit)

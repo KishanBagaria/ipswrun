@@ -206,6 +206,14 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	if class == powerClass {
 		found = append(found, powerRoot{})
 	}
+	if class == resourcesClass {
+		found = append(found, ioResources{})
+	}
+	if k := m.kext; k != nil {
+		if obj := k.drivers[class]; obj != 0 && k.registered[obj] {
+			found = append(found, kextService{k: k, class: class, obj: obj})
+		}
+	}
 	for i, driver := range m.cfg.Drivers {
 		if driver.Class() == class {
 			found = append(found, ioService{driver: driver, index: i})

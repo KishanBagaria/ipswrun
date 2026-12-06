@@ -8,6 +8,8 @@ $(BIN)/ipc: LIBS = -framework CoreFoundation
 $(BIN)/interest: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/registry: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/power: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/resources $(BIN)/resourcesroot: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/resourcesroot: resources.c
 $(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface
 $(BIN)/ipc: $(ROOT)/examples/xpc_request.h
 $(BIN)/ipc $(BIN)/machports: $(ROOT)/examples/darwin.h

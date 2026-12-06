@@ -76,9 +76,16 @@ type kextHost struct {
 	// with no symbols in which the class's own vtable is not found (an abstract class's).
 	vtSlots map[string]vtSlot
 	// threadCallsIdle is that thread calls are taken and never run (see installKPITraps).
-	threadCallsIdle bool
-	booting         bool // true while bootIOSurface is initializing libkern/IOKit/IOSurface
-	trace           bool
+	threadCallsIdle   bool
+	personalitiesRead bool // resources.go: the kernelcache's personalities that wait on IOResources, once read
+	personalities     []kextPersonality
+	libraries         map[string][]string // the bundles each bundle says it needs
+	inited            map[string]bool     // bundles whose load-time functions were run by loadBundle or FairPlay's boot
+	categories        map[string]bool     // match categories of IOResources a started driver has taken
+	drivers           map[string]uint64   // drivers started from their personalities, by class
+	registered        map[uint64]bool     // services that have registered themselves
+	booting           bool                // true while bootIOSurface is initializing libkern/IOKit/IOSurface
+	trace             bool
 
 	// Mapped EL0 pages (by VPN = addr / pageSize).
 	mapped map[uint64]uint32 // vpn -> prot
@@ -591,6 +598,10 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		sharedMaps:       map[*sharedMemory]*kextSharedMap{},
 		objPorts:         map[uint64]*port{},
 		services:         map[string]uint64{},
+		inited:           map[string]bool{},
+		categories:       map[string]bool{},
+		drivers:          map[string]uint64{},
+		registered:       map[uint64]bool{},
 		iosurfaceClients: map[uint64]bool{},
 		servicePorts:     map[string]*port{},
 		ipcPorts:         map[uint64]*port{},

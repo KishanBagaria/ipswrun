@@ -1,0 +1,6 @@
+IOResources: found 1
+its class: 0 "IOResources"; a service 1, a connection 0
+another name for its class: 0
+as root: 0
+a string for its properties: 0xe00002c1
+the SCSI subsystem's resource published: 0xe00002c1

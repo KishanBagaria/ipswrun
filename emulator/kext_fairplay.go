@@ -291,6 +291,10 @@ func (k *kextHost) bootFairPlay() error {
 	preModLoad := k.symByName["__ZN11OSMetaClass10preModLoadEPKc"]
 	postModLoad := k.symByName["__ZN11OSMetaClass11postModLoadEPv"]
 	loadModule := func(sub *macho.File, name string) error {
+		if k.inited[name] {
+			return nil
+		}
+		k.inited[name] = true
 		var handle uint64
 		if preModLoad != 0 {
 			cs := k.allocCString(name)

@@ -155,6 +155,8 @@ registered	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
 mapother	tests/kernel/mach	macos,ios
 registry	tests/kernel/mach	macos,ios
+resources	tests/kernel/mach	macos
+resourcesroot	tests/kernel/mach	macos	--root
 script	tests/kernel/proc	macos,ios
 semaphore	tests/kernel/mach	macos,ios
 sessions	tests/kernel/proc	macos,ios
