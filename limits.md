@@ -382,6 +382,7 @@ A sysctl whose value is not known for sure for the release and device is not ans
 - `hw.l1icachesize`, `hw.l1dcachesize`, `hw.l2cachesize` and the `hw.perflevel0` fields beyond its core counts (`name`, `l1icachesize`, `l1dcachesize`, `l2cachesize`, `cpusperl2`), except on M1–M4 Macs: an iPhone's, iPad's or unlisted chip has its own.
 - `kern.version` and `kern.osrelease` where the release's kernelcache cannot be read, which is where they are read from: the first is then left out, and the second is what the build's number begins with, which is not what a Mac of macOS 27 says (27.2.0 of build 26B131).
 - `kern.maxfilesperproc`, which follows the device's memory.
+- `security.mac.amfi.developer_mode_status` and `developer_mode_resolved` on iOS, where a device is in developer mode only once its owner says so. A Mac says 1 of both, as two of macOS 27.2 did, and says it here on every release, though the older ones were not measured to have the names.
 - `kern.monotonicclock_usecs` and `kern.monotonicclock_rate_usecs`, a device's real-time clock and how often it ticks, which no source has: a Mac's counts from a moment of its own (and ticks every 30 microseconds), a virtual machine's from 1970 (every second). `timed` asks both.
 - `hw.cpubrand`, which no kernel has (a Mac's brand is `machdep.cpu.brand_string`).
 - `vfs.generic.maxtypenum` and `vfs.generic.conf`, the kinds of file system the kernel has and how many of each are mounted (`lsvfs`): which kinds a device's kernel has follows the drivers it has loaded, and is in no image.
