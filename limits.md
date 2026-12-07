@@ -282,7 +282,7 @@ Other sysctl / `host_statistics` differences:
 
 - **Apple silicon Hypervisor.framework:** Requires `com.apple.security.hypervisor` (`hypervisor.entitlements`).
 - **Linux arm64 `/dev/kvm`:** Unmeasured on non-Apple arm64 silicon (Graviton/Ampere/ARMv8.0–8.2 UNDEF fallbacks); Linux `/dev/null` and `/dev/zero` ignore `lseek` and return `EINVAL` for `ftruncate`/`fsync`.
-- **AMX coprocessor:** Every AMX instruction traps into Go software emulation, making large BLAS workloads slower than native hardware.
+- **AMX coprocessor:** AMX instructions trap out of EL0, so large BLAS workloads run slower than native hardware.
 
 ## Out of reach under the current rules
 

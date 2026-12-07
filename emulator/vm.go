@@ -1325,6 +1325,16 @@ func (e *vmEngine) memRead(addr uint64, n int) ([]byte, error) {
 	return out, e.memReadInto(addr, out)
 }
 
+func (e *vmEngine) codePage(addr uint64) []byte {
+	e.memMu.Lock()
+	pg := e.pages[(addr&tbiMask)/vmPageSize]
+	e.memMu.Unlock()
+	if pg == nil {
+		return nil
+	}
+	return pg.mem
+}
+
 func (e *vmEngine) memReadInto(addr uint64, out []byte) error {
 	e.memMu.Lock()
 	defer e.memMu.Unlock()

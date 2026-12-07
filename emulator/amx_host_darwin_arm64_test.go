@@ -6,29 +6,17 @@ import (
 	"bytes"
 	"math"
 	"math/rand/v2"
-	"syscall"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 	"unsafe"
 )
 
-func runHostAMXOp(op uint64, operand uint64, x, y, z *byte)
 func runHostAMXMem(op uint64, operand uint64, x, y, z *byte)
 
-func hostAMXVersion() int {
-	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
-	if err != nil {
-		return amxVerM1
-	}
-	switch {
-	case bytes.Contains([]byte(brand), []byte("M4")):
-		return amxVerM4
-	case bytes.Contains([]byte(brand), []byte("M3")):
-		return amxVerM3
-	case bytes.Contains([]byte(brand), []byte("M2")):
-		return amxVerM2
-	default:
-		return amxVerM1
-	}
+func runHostAMXOp(op uint64, operand uint64, x, y, z *byte) {
+	runHostAMXOpCfg(op, operand, x, y, z, amxHostCfgAll)
 }
 
 func fillHostAMXState(rng *rand.Rand, mode string) amxState {
@@ -104,10 +92,19 @@ func fillHostAMXState(rng *rand.Rand, mode string) amxState {
 	return st
 }
 
+func requireHostAMXVersion(t testing.TB) int {
+	t.Helper()
+	ver := hostAMXVersion()
+	if ver == 0 {
+		t.Skip("host hw.cpufamily is not in the AMX generation table; compute ops run in Go")
+	}
+	return ver
+}
+
 // TestAMXBitExactAgainstHostHardware compares our pure-Go AMX emulator byte-for-byte against
 // this Apple Silicon Mac's real AMX hardware across all compute/extract/LUT opcodes.
 func TestAMXBitExactAgainstHostHardware(t *testing.T) {
-	ver := hostAMXVersion()
+	ver := requireHostAMXVersion(t)
 	rng := rand.New(rand.NewPCG(0x414d58, 0x2026))
 
 	type tc struct {
@@ -253,7 +250,7 @@ func TestAMXBitExactAgainstHostHardware(t *testing.T) {
 }
 
 func TestAMXMemAndNaNBitExactAgainstHost(t *testing.T) {
-	ver := hostAMXVersion()
+	ver := requireHostAMXVersion(t)
 	// 1. Test NaN payload behavior on fma16, fma32, fma64, vecfp min/max against host silicon.
 	t.Run("nan_behavior", func(t *testing.T) {
 		var init amxState
@@ -389,4 +386,504 @@ func TestAMXMemAndNaNBitExactAgainstHost(t *testing.T) {
 			}
 		}
 	})
+}
+
+// probeHostAMXVersion measures the host's AMX generation (M1..M4) from how the hardware behaves.
+func probeHostAMXVersion() int {
+	// 1. M1 vs M2+: VECFP mode=0 (bf16 on M2+, f16 on M1).
+	// 0x3F80 is 1.0 in bf16 (1.0*1.0 = 0x3F80) and 1.875 in f16 (1.875*1.875 = 0x4308).
+	var st amxState
+	le.PutUint16(st.x[:], 0x3F80)
+	le.PutUint16(st.y[:], 0x3F80)
+	runHostAMXOp(19, 0, &st.x[0], &st.y[0], &st.z[0][0])
+	if le.Uint16(st.z[0][:]) != 0x3F80 {
+		return amxVerM1
+	}
+
+	// 2. M2 vs M3+: MATINT alumode=8, mode=12 (8x16->32 on M3+, 8x8->16 on M1/M2).
+	st = amxState{}
+	st.x[0] = 1
+	st.y[1] = 1
+	runHostAMXOp(20, (12<<42)|(8<<47), &st.x[0], &st.y[0], &st.z[0][0])
+	if le.Uint32(st.z[0][:]) != 256 {
+		return amxVerM2
+	}
+
+	// 3. M3 vs M4+: EXTRX HV with bit 31 and unaligned dstOffset=4.
+	// M4 masks dstOffset &^= 63 (writes starting at x[0]); M2/M3 writes starting at x[4].
+	st = amxState{}
+	for i := range st.z[0] {
+		st.z[0][i] = 0xFF
+	}
+	runHostAMXOp(8, amxExtrHV|(uint64(1)<<31)|(8<<11)|4, &st.x[0], &st.y[0], &st.z[0][0])
+	if st.x[0] == 0xFF {
+		return amxVerM4
+	}
+	return amxVerM3
+}
+
+// TestAMXHostVersionProbe checks the hw.cpufamily table against the host hardware's behaviour.
+func TestAMXHostVersionProbe(t *testing.T) {
+	detected := requireHostAMXVersion(t)
+	if probed := probeHostAMXVersion(); detected != probed {
+		t.Errorf("hostAMXVersion() = %d, probeHostAMXVersion() = %d", detected, probed)
+	}
+}
+
+// TestAMXHostSelectiveBitExact verifies that selective register save/restore (amxHostConfig)
+// produces byte-for-byte identical X, Y, Z state to full 5120-byte save/restore (amxHostCfgAll)
+// across all 14 compute opcodes and randomized operands, preserving all untouched registers.
+func TestAMXHostSelectiveBitExact(t *testing.T) {
+	ver := requireHostAMXVersion(t)
+	rng := rand.New(rand.NewPCG(0x5E1EC7, 0x2026))
+	ops := []uint32{8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22}
+
+	for _, op := range ops {
+		for iter := range 200 {
+			var operand uint64
+			switch {
+			case iter < 50:
+				// Fully random operand bits.
+				operand = rng.Uint64()
+			case op == 8 || op == 9:
+				// Exercise 7-bit, XY-to-XY, HV, bit 31, unaligned offsets, writemasks.
+				operand = rng.Uint64()
+				switch iter % 4 {
+				case 0:
+					operand &^= amxExtrHV | amxExtrBetweenXY
+				case 1:
+					operand = (operand &^ amxExtrHV) | amxExtrBetweenXY
+				case 2:
+					operand = (operand | amxExtrHV) &^ (uint64(1) << 31)
+				case 3:
+					operand |= amxExtrHV | (uint64(1) << 31)
+				}
+			case op >= 10 && op <= 16:
+				// Exercise matrix/vector, widen, aligned & unaligned offsets.
+				operand = rng.Uint64()
+				if iter%3 == 0 {
+					operand &^= amxFMAVectorProd
+				} else if iter%3 == 1 {
+					operand |= amxFMAVectorProd
+				}
+			case op == 18 || op == 19 || op == 20 || op == 21:
+				// Clear upper ignore bits (54..56) so instructions actually execute.
+				operand = rng.Uint64() &^ (uint64(7) << 54)
+				if iter%5 == 0 {
+					// Exercise alumode=4 (in-place Z saturate/shift) and indexed loads.
+					operand = (operand &^ (uint64(0x3F) << 47)) | (4 << 47)
+					operand &^= amxIndexedLoad
+				} else if iter%5 == 1 {
+					operand |= amxIndexedLoad
+				} else if iter%5 == 2 {
+					operand = (operand &^ (uint64(0x3F) << 47)) | (uint64(rng.IntN(13)) << 47)
+					operand &^= amxIndexedLoad
+				}
+			case op == 22:
+				operand = rng.Uint64()
+			}
+
+			init := fillHostAMXState(rng, "int")
+			got := init
+			want := init
+
+			cfg := amxHostConfig(op, operand, ver)
+			runHostAMXOpCfg(uint64(op), operand, &got.x[0], &got.y[0], &got.z[0][0], cfg)
+			runHostAMXOpCfg(uint64(op), operand, &want.x[0], &want.y[0], &want.z[0][0], amxHostCfgAll)
+
+			if got.x != want.x || got.y != want.y || got.z != want.z {
+				t.Fatalf("op=%d iter=%d operand=%#x cfg=%#x: selective host AMX state differs from full save/restore",
+					op, iter, operand, cfg)
+			}
+		}
+	}
+}
+
+// TestAMXHostVersionMismatchFallback checks canRunOnHostAMX across all M1..M4 guest/host pairs
+// and verifies that guest M4-only ops fall back to pure Go emulation when the host is M1..M3
+// rather than silently producing the older chip's result.
+func TestAMXHostVersionMismatchFallback(t *testing.T) {
+	// Matrix of version-sensitive ops.
+	type vc struct {
+		name     string
+		op       uint32
+		operand  uint64
+		guestVer int
+		hostVer  int
+		wantHost bool
+	}
+	extrxM4 := uint64(amxExtrHV | (uint64(1) << 31) | (8 << 11) | 4)
+	extryM4 := uint64(amxExtrHV | amxExtrHVToY | (uint64(1) << 31) | (8 << 11) | 4)
+	vecfpM4 := uint64((4 << 42) | (0 << 47) | (uint64(1) << 31) | 4)
+	vecintM4 := uint64((3 << 42) | (0 << 47) | (uint64(1) << 31) | 4)
+	matintM3 := uint64((12 << 42) | (8 << 47))
+	vecfpBF16 := uint64((0 << 42) | (0 << 47))
+	matfpBF16 := uint64((1 << 42) | (0 << 47))
+	vecfpMulM2 := uint64((4 << 42) | (10 << 47))
+	vecintMulM2 := uint64((3 << 42) | (10 << 47))
+	extrxF32ToBF16 := uint64(amxExtrHV | (uint64(1) << 63) | (9 << 11) | (16 << 58))
+	genlutBF16 := uint64((1 << 53) | amxGenLUTBF16)
+
+	for _, c := range []vc{
+		// FMA/FMS/MAC16 are identical across M1..M4.
+		{"fma64_m4_on_m1", 10, 0, amxVerM4, amxVerM1, true},
+		{"fma32_m4_on_m3", 12, 0, amxVerM4, amxVerM3, true},
+		{"mac16_m3_on_m4", 14, 0, amxVerM3, amxVerM4, true},
+		// M4-only alignment differences must fall back on M1..M3 hosts and when M3 guest runs on M4 host.
+		{"extrx_m4_on_m3", 8, extrxM4, amxVerM4, amxVerM3, false},
+		{"extry_m4_on_m3", 9, extryM4, amxVerM4, amxVerM3, false},
+		{"vecfp_m4_on_m3", 19, vecfpM4, amxVerM4, amxVerM3, false},
+		{"vecint_m4_on_m3", 18, vecintM4, amxVerM4, amxVerM3, false},
+		{"extrx_m3_on_m4", 8, extrxM4, amxVerM3, amxVerM4, false},
+		{"extrx_m4_on_m4", 8, extrxM4, amxVerM4, amxVerM4, true},
+		{"extrx_m3_on_m3", 8, extrxM4, amxVerM3, amxVerM3, true},
+		// M3-only matint 8x16->32 must fall back on M1/M2 hosts.
+		{"matint_m3_on_m2", 20, matintM3, amxVerM3, amxVerM2, false},
+		{"matint_m3_on_m3", 20, matintM3, amxVerM3, amxVerM3, true},
+		{"matint_m3_on_m4", 20, matintM3, amxVerM3, amxVerM4, true},
+		// M2-only features must fall back on M1 hosts.
+		{"vecfp_bf16_m3_on_m1", 19, vecfpBF16, amxVerM3, amxVerM1, false},
+		{"vecfp_bf16_m3_on_m2", 19, vecfpBF16, amxVerM3, amxVerM2, true},
+		{"matfp_bf16_m3_on_m1", 21, matfpBF16, amxVerM3, amxVerM1, false},
+		{"vecfp_mul_m3_on_m1", 19, vecfpMulM2, amxVerM3, amxVerM1, false},
+		{"vecint_mul_m3_on_m1", 18, vecintMulM2, amxVerM3, amxVerM1, false},
+		{"extrx_bf16_m3_on_m1", 8, extrxF32ToBF16, amxVerM3, amxVerM1, false},
+		{"genlut_bf16_m3_on_m1", 22, genlutBF16, amxVerM3, amxVerM1, false},
+		{"genlut_bf16_m3_on_m2", 22, genlutBF16, amxVerM3, amxVerM2, true},
+	} {
+		if got := canRunOnHostAMX(c.op, c.operand, c.guestVer, c.hostVer); got != c.wantHost {
+			t.Errorf("%s: canRunOnHostAMX = %v, want %v", c.name, got, c.wantHost)
+		}
+	}
+
+	// End-to-end check: run an M4 guest ("Mac16,1" and "iPhone17,1") executing an M4-specific
+	// EXTRX HV (bit 31, dstOffset=4) through emulateAMX. Even on an M1-M3 host, the guest must
+	// observe the M4 masked offset (writes starting at x[0], not x[4]).
+	for _, model := range []string{"Mac16,1", "iPhone17,1"} {
+		p := newProcess(t)
+		p.os["model"] = model
+		if got := p.amxVersion(); got != amxVerM4 {
+			t.Fatalf("model %s: amxVersion() = %d, want %d", model, got, amxVerM4)
+		}
+		onMain(func() {
+			var zrow [64]byte
+			for i := range zrow {
+				zrow[i] = 0xAA
+			}
+			p.write(dataAddr, zrow[:])
+			p.setX(0, dataAddr)    // LDZ z[0]
+			p.setX(1, extrxM4)     // EXTRX HV bit31 dstOffset=4 -> M4 masks to 0
+			p.setX(2, dataAddr+64) // STX x[0]
+			code := le32(
+				amxInsn(17, 0), // SET
+				amxInsn(4, 0),  // LDZ x0 (z[0] = 0xAA)
+				amxInsn(8, 1),  // EXTRX x1
+				amxInsn(2, 2),  // STX x2 (store x[0])
+				amxInsn(17, 1), // CLR
+			)
+			p.write(codeAddr, code)
+			endPC := uint64(codeAddr) + uint64(len(code))
+			for pc := uint64(codeAddr); pc != endPC; {
+				if err := p.uc.start(pc, endPC, 5_000_000); err != nil {
+					t.Fatalf("model %s start: %v", model, err)
+				}
+				if p.guestFault != nil || p.fault != "" {
+					t.Fatalf("model %s fault=%q guestFault=%+v", model, p.fault, p.guestFault)
+				}
+				pc = p.uc.reg(regPC)
+			}
+			out := p.read(dataAddr+64, 64)
+			if !bytes.Equal(out, zrow[:]) {
+				t.Errorf("model %s M4 EXTRX fallback mismatch: got %x, want all 0xAA", model, out[:16])
+			}
+		})
+	}
+}
+
+// TestAMXHostComputeSIGILLWhenUnset verifies that trapped compute ops (8..16, 18..22) raise SIGILL
+// when AMX is unset rather than invoking host AMX hardware.
+func TestAMXHostComputeSIGILLWhenUnset(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		for _, op := range []uint32{8, 9, 10, 12, 14, 15, 18, 19, 20, 21, 22} {
+			p.fault, p.guestFault = "", nil
+			p.current.amx = nil
+			p.setX(0, 0)
+			p.write(codeAddr, le32(amxInsn(op, 0)))
+			_ = p.uc.start(codeAddr, codeAddr+4, 1_000_000)
+			if p.guestFault == nil || p.guestFault.sig != sigIll || p.guestFault.addr != codeAddr {
+				t.Errorf("op %d when unset: guestFault=%+v fault=%q", op, p.guestFault, p.fault)
+			}
+		}
+	})
+}
+
+// TestAMXBurstEdgeCases checks burst termination at page boundaries, mid-burst unknown opcodes,
+// and mid-burst guest memory faults (ensuring exact faulting PC and StopUnimplemented).
+func TestAMXBurstEdgeCases(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// 1. Mid-burst unknown AMX opcode: AMX_SET at codeAddr, unknown op 31 at codeAddr+4.
+		p.fault, p.faultKind, p.guestFault, p.current.amx = "", StopOther, nil, nil
+		p.write(codeAddr, le32(amxInsn(17, 0), amxInsn(31, 0)))
+		for pc := uint64(codeAddr); pc != uint64(codeAddr)+8 && p.fault == "" && p.guestFault == nil; {
+			if err := p.uc.start(pc, uint64(codeAddr)+8, 1_000_000); err != nil && p.fault == "" {
+				p.fault = err.Error()
+			}
+			pc = p.uc.reg(regPC)
+		}
+		if p.faultKind != StopUnimplemented || p.uc.reg(regPC) != codeAddr+4 {
+			t.Errorf("mid-burst unknown op: fault=%q kind=%d pc=%#x (want %#x)", p.fault, p.faultKind, p.uc.reg(regPC), codeAddr+4)
+		}
+
+		// 2. Mid-burst unmapped guest memory load: AMX_SET at codeAddr, LDX unmapped at codeAddr+4.
+		p.fault, p.faultKind, p.guestFault, p.current.amx = "", StopOther, nil, nil
+		p.setX(0, 0x1000) // unmapped guest address
+		p.write(codeAddr, le32(amxInsn(17, 0), amxInsn(0, 0)))
+		for pc := uint64(codeAddr); pc != uint64(codeAddr)+8 && p.fault == "" && p.guestFault == nil; {
+			if err := p.uc.start(pc, uint64(codeAddr)+8, 1_000_000); err != nil && p.fault == "" {
+				p.fault = err.Error()
+			}
+			pc = p.uc.reg(regPC)
+		}
+		if p.fault == "" || p.uc.reg(regPC) != codeAddr+4 {
+			t.Errorf("mid-burst unmapped LDX: fault=%q pc=%#x (want %#x)", p.fault, p.uc.reg(regPC), codeAddr+4)
+		}
+
+		// 3. Burst ending on the last word of a code page must not read across the unmapped next page.
+		p.fault, p.faultKind, p.guestFault, p.current.amx = "", StopOther, nil, nil
+		lastWord := uint64(codeAddr + pageSize - 8)
+		p.write(lastWord, le32(amxInsn(17, 0), amxInsn(17, 1)))
+		for pc := lastWord; pc != lastWord+8 && p.fault == "" && p.guestFault == nil; {
+			if err := p.uc.start(pc, lastWord+8, 1_000_000); err != nil {
+				t.Fatalf("page-end burst start at %#x: %v (fault=%q)", pc, err, p.fault)
+			}
+			pc = p.uc.reg(regPC)
+		}
+		if p.fault != "" || p.guestFault != nil || p.current.amx != nil {
+			t.Errorf("page-end burst: fault=%q guestFault=%+v amx=%v", p.fault, p.guestFault, p.current.amx)
+		}
+	})
+}
+
+// TestAMXHostConcurrentOSThreads verifies NOSPLIT host AMX execution is safe when executed
+// concurrently across multiple locked OS threads without external locking.
+func TestAMXHostConcurrentOSThreads(t *testing.T) {
+	const workers = 8
+	const iters = 500
+	ver := requireHostAMXVersion(t)
+	var wg sync.WaitGroup
+	errs := make(chan string, workers)
+
+	for w := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+
+			rng := rand.New(rand.NewPCG(uint64(id+1)*0x12345, 0x9999))
+			ops := []struct {
+				op      uint32
+				operand uint64
+				data    string
+			}{
+				{10, (uint64(id&7) << 20) | (64 << 10) | 128, "f64"},
+				{12, (uint64(id&3) << 20) | (128 << 10) | 64, "f32"},
+				{15, (uint64(id&1) << 20) | (64 << 10) | 64, "f16"},
+				{19, (4 << 42) | (0 << 47) | (uint64(id) << 20), "f32"},
+				{21, (4 << 42) | (0 << 47) | (uint64(id&3) << 20), "f32"},
+				{20, (3 << 42) | (0 << 47) | (uint64(id&1) << 20) | amxVecIntSignedX | amxVecIntSignedY, "int"},
+				{8, (1 << 28) | (uint64(id) << 20) | (64 << 10), "f32"},
+				{22, (0 << 53) | amxGenLUTTableY | (uint64(id&7) << 20), "f32"},
+			}
+			for i := range iters {
+				c := ops[i%len(ops)]
+				init := fillHostAMXState(rng, c.data)
+				got := init
+				want := init
+				cfg := amxHostConfig(c.op, c.operand, ver)
+				runHostAMXOpCfg(uint64(c.op), c.operand, &got.x[0], &got.y[0], &got.z[0][0], cfg)
+				emulateAMXComputeGo(&want, c.op, c.operand, ver)
+				if got.x != want.x || got.y != want.y || got.z != want.z {
+					errs <- "concurrent host AMX state mismatch"
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Error(msg)
+	}
+}
+
+// TestMultiCoreAMXConcurrent runs 4 guest threads simultaneously across 4 Hypervisor vCPUs, each
+// performing repeated AMX_SET / LDX / LDY / FMA32 / STZ / AMX_CLR bursts with distinct per-thread
+// inputs, verifying per-thread isolation and multi-core host AMX safety.
+func TestMultiCoreAMXConcurrent(t *testing.T) {
+	const nThreads = 4
+	p := newMultiCoreProcess(t, nThreads)
+	const (
+		workerPC = codeAddr
+		mainPC   = codeAddr + 0x100
+		doneAddr = dataAddr + 0x2000
+	)
+	// Per-thread 256-byte scratch at base = dataAddr + id*256:
+	//   [base+0..63]:    X[0] = 16x float32(id+1)
+	//   [base+64..127]:  Y[0] = 16x float32(id+10)
+	//   [base+128..191]: output Z[0] after 50 iterations of FMA32 (should be 50*(id+1)*(id+10))
+	for id := range nThreads {
+		base := uint64(dataAddr + id*256)
+		var xbuf, ybuf [64]byte
+		for i := range 16 {
+			le.PutUint32(xbuf[i*4:], math.Float32bits(float32(id+1)))
+			le.PutUint32(ybuf[i*4:], math.Float32bits(float32(id+10)))
+		}
+		p.write(base, xbuf[:])
+		p.write(base+64, ybuf[:])
+	}
+
+	// Worker (x0 = base, x1 = doneAddr):
+	//   add x2, x0, #64      // y ptr
+	//   add x3, x0, #128     // out ptr
+	//   mov x4, #0           // fma32 operand
+	//   amx_set
+	//   ldx x0
+	//   ldy x2
+	//   mov x5, #50
+	// loop:
+	//   fma32 x4
+	//   subs x5, x5, #1
+	//   b.ne loop (-8)
+	//   stz x3
+	//   amx_clr
+	//   // atomic increment [x1]
+	// inc:
+	//   ldaxr x6, [x1]
+	//   add x6, x6, #1
+	//   stlxr w7, x6, [x1]
+	//   cbnz w7, inc (-12)
+	//   mov x0, #0; mov x1, #0; mov x2, #0; mov x3, #0
+	//   mov x16, #361 (bsdthread_terminate)
+	//   svc #0x80
+	workerCode := le32(
+		0x91010002,     // add x2, x0, #64
+		0x91020003,     // add x3, x0, #128
+		0xD2800004,     // mov x4, #0
+		amxInsn(17, 0), // AMX_SET
+		amxInsn(0, 0),  // LDX x0
+		amxInsn(1, 2),  // LDY x2
+		0xD2800645,     // mov x5, #50
+		amxInsn(12, 4), // FMA32 x4
+		0xF10004A5,     // subs x5, x5, #1
+		0x54FFFFC1,     // b.ne -8
+		amxInsn(5, 3),  // STZ x3
+		amxInsn(17, 1), // AMX_CLR
+		0xC85FFC26,     // ldaxr x6, [x1]
+		0x910004C6,     // add x6, x6, #1
+		0xC807FC26,     // stlxr w7, x6, [x1]
+		0x35FFFFA7,     // cbnz w7, -12
+		0xD2800000,     // mov x0, #0
+		0xD2800001,     // mov x1, #0
+		0xD2800002,     // mov x2, #0
+		0xD2800003,     // mov x3, #0
+		0xD2802D30,     // mov x16, #361
+		0xD4001001,     // svc #0x80
+	)
+	p.write(workerPC, workerCode)
+
+	// Main thread (x0 = base0, x1 = doneAddr): runs same AMX loop, increments [x1], waits for [x1]==4, exit(0).
+	mainCode := le32(
+		0x91010002,     // add x2, x0, #64
+		0x91020003,     // add x3, x0, #128
+		0xD2800004,     // mov x4, #0
+		amxInsn(17, 0), // AMX_SET
+		amxInsn(0, 0),  // LDX x0
+		amxInsn(1, 2),  // LDY x2
+		0xD2800645,     // mov x5, #50
+		amxInsn(12, 4), // FMA32 x4
+		0xF10004A5,     // subs x5, x5, #1
+		0x54FFFFC1,     // b.ne -8
+		amxInsn(5, 3),  // STZ x3
+		amxInsn(17, 1), // AMX_CLR
+		0xC85FFC26,     // ldaxr x6, [x1]
+		0x910004C6,     // add x6, x6, #1
+		0xC807FC26,     // stlxr w7, x6, [x1]
+		0x35FFFFA7,     // cbnz w7, -12
+		0xF9400026,     // ldr x6, [x1]
+		0xF10010DF,     // cmp x6, #4
+		0x54FFFFC1,     // b.ne -8
+		0xD2800000,     // mov x0, #0
+		0xD2800030,     // mov x16, #1 (exit)
+		0xD4001001,     // svc #0x80
+	)
+	p.write(mainPC, mainCode)
+
+	p.launch(p.current, mainPC, dataAddr+0x3000, dataAddr)
+	p.uc.setContextReg(p.current.ctx, regX0+1, doneAddr)
+	for id := 1; id < nThreads; id++ {
+		th := p.newThread()
+		p.launch(th, workerPC, uint64(dataAddr+0x3000+id*0x400), uint64(dataAddr+id*256))
+		p.uc.setContextReg(th.ctx, regX0+1, doneAddr)
+	}
+
+	if err := p.m.Run(5 * time.Second); err != nil {
+		t.Fatalf("multi-core AMX Run failed: %v", err)
+	}
+	if !p.exited || p.exitCode != 0 {
+		t.Fatalf("exited=%v code=%d signal=%d", p.exited, p.exitCode, p.endSignal)
+	}
+	for id := range nThreads {
+		out := p.read(uint64(dataAddr+id*256+128), 64)
+		want := float32(50 * (id + 1) * (id + 10))
+		for i := range 16 {
+			got := math.Float32frombits(le.Uint32(out[i*4:]))
+			if got != want {
+				t.Errorf("thread %d lane %d = %v, want %v", id, i, got, want)
+				break
+			}
+		}
+	}
+}
+
+func BenchmarkAMXCompute(b *testing.B) {
+	ver := requireHostAMXVersion(b)
+	cases := []struct {
+		name    string
+		op      uint32
+		operand uint64
+		runGo   func(*amxState)
+	}{
+		{"fma64_mat", 10, (3 << 20) | (64 << 10) | 128, func(s *amxState) { amxFMA64(s, (3<<20)|(64<<10)|128) }},
+		{"fma32_mat", 12, (2 << 20) | (64 << 10) | 128, func(s *amxState) { amxFMA32(s, (2<<20)|(64<<10)|128) }},
+		{"fma16_mat", 15, (1 << 20) | (64 << 10) | 64, func(s *amxState) { amxFMA16(s, (1<<20)|(64<<10)|64) }},
+		{"matfp_f16", 21, (3 << 42) | (0 << 47), func(s *amxState) { amxMatFP(s, (3<<42)|(0<<47), ver) }},
+		{"matint_i8", 20, (10 << 42) | (8 << 47), func(s *amxState) { amxMatInt(s, (10<<42)|(8<<47), ver) }},
+		{"vecfp_f32", 19, (4 << 42) | (0 << 47) | (3 << 20), func(s *amxState) { amxVecFP(s, (4<<42)|(0<<47)|(3<<20), ver) }},
+		{"extrx_hv", 8, amxExtrHV | (9 << 11) | (4 << 20), func(s *amxState) { amxExtrX(s, amxExtrHV|(9<<11)|(4<<20), ver) }},
+		{"genlut_f32", 22, (0 << 53) | amxGenLUTTableY | (2 << 20), func(s *amxState) { amxGenLUT(s, (0<<53)|amxGenLUTTableY|(2<<20), ver) }},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name+"/go", func(b *testing.B) {
+			var st amxState
+			for b.Loop() {
+				tc.runGo(&st)
+			}
+		})
+		b.Run(tc.name+"/host_full", func(b *testing.B) {
+			var st amxState
+			for b.Loop() {
+				runHostAMXOpCfg(uint64(tc.op), tc.operand, &st.x[0], &st.y[0], &st.z[0][0], amxHostCfgAll)
+			}
+		})
+		b.Run(tc.name+"/host_sel", func(b *testing.B) {
+			var st amxState
+			cfg := amxHostConfig(tc.op, tc.operand, ver)
+			for b.Loop() {
+				runHostAMXOpCfg(uint64(tc.op), tc.operand, &st.x[0], &st.y[0], &st.z[0][0], cfg)
+			}
+		})
+	}
 }

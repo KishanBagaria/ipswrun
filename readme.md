@@ -193,7 +193,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 - **Files outside the home.** What the guest writes outside `--home` and the `--mount` directories never reaches the host, and it can read every file of the release's system volume unless `--system` (or `--system minimal`) narrows that.
 - **macOS 13 and 14, and iOS 16 and 17, by range.** Their images keep the shared cache in a deflate-compressed ZIP member, which cannot be read by range. `--stream-compressed` downloads that one member (3.6–4.5 GB for macOS, 1.1–1.4 GB for iOS).
 - **`mach_vm_remap` of a file's memory.** It copies instead of sharing: enough for code (the Objective-C block trampolines), wrong for a mapped file that is written afterwards.
-- **Some CPU features.** The emulated core has a 44-bit address space and reports no DIT, SHA-3 or SHA-512 instructions. Apple's matrix coprocessor (AMX) is emulated in Go per thread, so Accelerate's BLAS, LAPACK and vDSP matrix calls run on both macOS and iOS (slower than native hardware).
+- **Some CPU features.** The emulated core has a 44-bit address space and reports no DIT, SHA-3 or SHA-512 instructions. Apple's matrix coprocessor (AMX) traps per thread (using host AMX compute on Apple Silicon macOS and Go emulation elsewhere), so Accelerate's BLAS, LAPACK and vDSP matrix calls run on both macOS and iOS (slower than native hardware).
 - **iOS 12 and 13.** Their system volume cannot be read by range yet, so they are left out of an iPhone's or iPad's releases.
 - **System calls nobody has needed yet.** An unimplemented call stops the run with a message and a guest backtrace instead of guessing. `--missing` carries on past them, to find in one run everything a guest needs.
 

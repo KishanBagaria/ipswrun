@@ -30,82 +30,138 @@ type amxState struct {
 	z [64][64]byte
 }
 
-func (p *Process) amxVersion() int {
-	switch chipFamily(p.os["model"]) {
-	case 0x204526d0, 0x75d4acb9: // A18, A18 Pro (M4-generation AMX)
-		return amxVerM4
-	default:
-		// M3 AMX is a backward-compatible superset of M1/M2 AMX; libraries that detect
-		// capabilities from the commpage (e.g. libBLAS on macOS 27) may issue M2/M3 forms.
+// amxGeneration is the AMX generation of a hw.cpufamily, or 0 for a family not known here.
+func amxGeneration(family uint64) int {
+	switch family {
+	case cpuFamilyFirestorm:
+		return amxVerM1
+	case cpuFamilyBlizzard:
+		return amxVerM2
+	case cpuFamilyIbiza, cpuFamilyLobos, cpuFamilyPalma:
 		return amxVerM3
+	case 0x204526d0, 0x75d4acb9, cpuFamilyDonan, cpuFamilyBrava: // A18, A18 Pro, M4, M4 Pro/Max
+		return amxVerM4
 	}
+	return 0
 }
 
-// emulateAMX executes one AMX instruction at pc. It returns handled=true when the instruction was
-// emulated (PC advanced by 4) or raised a guest SIGILL (matching hardware for set/clr/op in the
-// wrong AMX state). It returns handled=false only for unknown opcodes beyond 0..22, letting the
-// caller stop as StopUnimplemented.
-func (p *Process) emulateAMX(pc uint64, insn uint32) bool {
-	op := (insn >> 5) & 0x1F
-	reg := insn & 0x1F
+func (p *Process) amxVersion() int {
+	if amxGeneration(chipFamily(p.os["model"])) == amxVerM4 {
+		return amxVerM4
+	}
+	// M3 AMX is a backward-compatible superset of M1/M2 AMX; libraries that detect
+	// capabilities from the commpage (e.g. libBLAS on macOS 27) may issue M2/M3 forms.
+	return amxVerM3
+}
 
-	if op == 17 {
-		switch reg {
-		case 0: // AMX_SET
-			if p.current.amx != nil {
-				p.guestFault = &pendingSignal{sig: sigIll, code: codeIllOpc, addr: pc, fault: true}
-				p.uc.stop()
-				return true
-			}
-			p.current.amx = &amxState{}
-			p.uc.setReg(regPC, pc+4)
-			return true
-		case 1: // AMX_CLR
-			if p.current.amx == nil {
-				p.guestFault = &pendingSignal{sig: sigIll, code: codeIllOpc, addr: pc, fault: true}
-				p.uc.stop()
-				return true
-			}
-			p.current.amx = nil
-			p.uc.setReg(regPC, pc+4)
-			return true
-		default:
-			return false
-		}
+// codePager is optionally implemented by native-MMU engines to read instructions on the current
+// executable page without per-instruction slice allocations or region lookups.
+type codePager interface {
+	codePage(addr uint64) []byte
+}
+
+// emulateAMX executes one AMX instruction at pc (and on native hardware backends, any consecutive
+// AMX instructions on the same page in one trap burst). It returns handled=true when the
+// instruction was emulated (PC advanced) or raised a guest SIGILL (matching hardware for
+// set/clr/op in the wrong AMX state). It returns handled=false only for unknown opcodes beyond
+// 0..22 at pc, letting the caller stop as StopUnimplemented.
+func (p *Process) emulateAMX(pc uint64, insn uint32) bool {
+	ver := p.amxVersion()
+	var page []byte // the executing page, when the engine can burst through it
+	if cp, ok := p.uc.(codePager); ok {
+		page = cp.codePage(pc)
 	}
-	if op > 22 {
-		return false
-	}
-	st := p.current.amx
-	if st == nil {
-		p.guestFault = &pendingSignal{sig: sigIll, code: codeIllOpc, addr: pc, fault: true}
+	pageEnd := (pc &^ (pageSize - 1)) + pageSize
+	curPC := pc
+	sigIllAt := func() bool {
+		p.uc.setReg(regPC, curPC)
+		p.guestFault = &pendingSignal{sig: sigIll, code: codeIllOpc, addr: curPC, fault: true}
 		p.uc.stop()
 		return true
 	}
 
-	var operand uint64
-	if reg != 31 {
-		operand = p.xr(reg)
-	}
-	ver := p.amxVersion()
+	for count := 0; ; count++ {
+		op := (insn >> 5) & 0x1F
+		reg := insn & 0x1F
 
+		if op > 22 || op == 17 && reg > 1 {
+			if count == 0 {
+				return false
+			}
+			break // the unknown instruction traps again on its own and stops the run there
+		}
+		if op == 17 {
+			if reg == 0 { // AMX_SET
+				if p.current.amx != nil {
+					return sigIllAt()
+				}
+				p.current.amx = &amxState{}
+			} else { // AMX_CLR
+				if p.current.amx == nil {
+					return sigIllAt()
+				}
+				p.current.amx = nil
+			}
+		} else {
+			st := p.current.amx
+			if st == nil {
+				return sigIllAt()
+			}
+
+			var operand uint64
+			if reg != 31 {
+				operand = p.xr(reg)
+			}
+
+			if op <= 7 {
+				if curPC != pc {
+					p.uc.setReg(regPC, curPC)
+				}
+				switch op {
+				case 0: // LDX
+					p.amxLoadXY(&st.x, operand, ver)
+				case 1: // LDY
+					p.amxLoadXY(&st.y, operand, ver)
+				case 2: // STX
+					p.amxStoreXY(&st.x, operand)
+				case 3: // STY
+					p.amxStoreXY(&st.y, operand)
+				case 4: // LDZ
+					p.amxLoadZ(st, operand)
+				case 5: // STZ
+					p.amxStoreZ(st, operand)
+				case 6: // LDZI
+					p.amxLoadZI(st, operand)
+				case 7: // STZI
+					p.amxStoreZI(st, operand)
+				}
+			} else if !emulateAMXComputeHost(st, op, operand, ver) {
+				emulateAMXComputeGo(st, op, operand, ver)
+			}
+		}
+
+		curPC += 4
+		if page == nil || curPC >= pageEnd || count >= 63 {
+			break
+		}
+		if insn = le.Uint32(page[curPC&(pageSize-1):]); !amx(insn) {
+			break
+		}
+	}
+	p.uc.setReg(regPC, curPC)
+	return true
+}
+
+// amxMatIntAluMode is MATINT's ALU mode: bit 54 picks 0 or 8 for indexed loads.
+func amxMatIntAluMode(operand uint64) int {
+	if operand&amxIndexedLoad != 0 {
+		return int((operand & (uint64(1) << 54)) >> 51)
+	}
+	return int((operand >> 47) & 0x3F)
+}
+
+func emulateAMXComputeGo(st *amxState, op uint32, operand uint64, ver int) {
 	switch op {
-	case 0: // LDX
-		p.amxLoadXY(&st.x, operand, ver)
-	case 1: // LDY
-		p.amxLoadXY(&st.y, operand, ver)
-	case 2: // STX
-		p.amxStoreXY(&st.x, operand)
-	case 3: // STY
-		p.amxStoreXY(&st.y, operand)
-	case 4: // LDZ
-		p.amxLoadZ(st, operand)
-	case 5: // STZ
-		p.amxStoreZ(st, operand)
-	case 6: // LDZI
-		p.amxLoadZI(st, operand)
-	case 7: // STZI
-		p.amxStoreZI(st, operand)
 	case 8: // EXTRX
 		amxExtrX(st, operand, ver)
 	case 9: // EXTRY
@@ -135,8 +191,6 @@ func (p *Process) emulateAMX(pc uint64, insn uint32) bool {
 	case 22: // GENLUT
 		amxGenLUT(st, operand, ver)
 	}
-	p.uc.setReg(regPC, pc+4)
-	return true
 }
 
 // ---- common register & bit helpers ----
@@ -2199,12 +2253,7 @@ func amxMatInt(st *amxState, operand uint64, ver int) {
 	if ((operand >> 32) & 0x1FF) == 3 {
 		omask = 0
 	}
-	var alumode int
-	if operand&amxIndexedLoad != 0 {
-		alumode = int((operand & (uint64(1) << 54)) >> 51)
-	} else {
-		alumode = int((operand >> 47) & 0x3F)
-	}
+	alumode := amxMatIntAluMode(operand)
 	shift := uint32((operand >> 58) & 0x1F)
 
 	var xbits, ybits, zbits, satbits uint32
