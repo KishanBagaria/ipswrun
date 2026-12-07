@@ -67,13 +67,27 @@ type necpClientEntry struct {
 }
 
 type necpClientFD struct {
-	flags       uint32
+	fdBase
+	openFlags   uint32
 	nextID      uint64
 	clients     map[[16]byte]*necpClientEntry
 	flows       map[[16]byte]*necpClientEntry
 	order       [][16]byte
 	changes     uint64
 	sysctlsAddr uint64
+}
+
+func (necpClientFD) watchable() bool               { return true }
+func (necpClientFD) selectCheck(bool) (bool, bool) { return true, true }
+func (nc *necpClientFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
+	if filter == filterRead {
+		return int64(nc.unread()), false, 1, true
+	}
+	return 0, false, 0, false
+}
+func (nc *necpClientFD) told(*Process, int16) uint64 { return nc.changes }
+func (necpClientFD) polled(_ *Process, events uint16) (uint16, bool) {
+	return events & (pollReading | pollWriting), true
 }
 
 func (nc *necpClientFD) newUUID(pid uint32, isFlow bool) [16]byte {
@@ -206,11 +220,11 @@ func sysNecpOpen(p *Process, a []uint64) int64 {
 	if p.full() {
 		return -eMFILE
 	}
-	n := p.newFD(&fd{kind: dataFD, necpClient: &necpClientFD{
-		flags:   flags,
-		clients: map[[16]byte]*necpClientEntry{},
-		flows:   map[[16]byte]*necpClientEntry{},
-	}})
+	n := p.newFD(&necpClientFD{
+		openFlags: flags,
+		clients:   map[[16]byte]*necpClientEntry{},
+		flows:     map[[16]byte]*necpClientEntry{},
+	})
 	p.cloexec[n] = true
 	if p.clofork == nil {
 		p.clofork = map[uint64]bool{}
@@ -223,19 +237,19 @@ func sysNecpOpen(p *Process, a []uint64) int64 {
 // Invalid fd returns EBADF and an open non-NECP-client fd returns ENODEV, as measured on macOS 27.2.1.
 func sysNecpClientAction(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	switch {
-	case f == nil:
+	if f == nil {
 		return -eBADF
-	case f.necpClient == nil:
+	}
+	nc, ok := f.(*necpClientFD)
+	if !ok {
 		return -eNODEV
 	}
-	nc := f.necpClient
 	action := uint32(a[1])
 	cidAddr, cidLen, bufAddr, bufLen := a[2], a[3], a[4], a[5]
 
 	switch action {
 	case necpClientActionAdd:
-		if nc.flags&necpOpenFlagPushObserver != 0 || cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen == 0 || bufLen > necpMaxParamsSize {
+		if nc.openFlags&necpOpenFlagPushObserver != 0 || cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen == 0 || bufLen > necpMaxParamsSize {
 			return -eINVAL
 		}
 		params := append([]byte(nil), p.read(bufAddr, bufLen)...)

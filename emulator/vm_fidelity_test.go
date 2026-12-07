@@ -158,7 +158,7 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 		if _, err := syscall.Pwrite(host, []byte("head"), 0); err != nil {
 			t.Fatal(err)
 		}
-		n := p.newFD(&fd{kind: hostFD, host: host, path: path})
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path}, host: host})
 		mapped := sysMmap(p, []uint64{0, 4 * pageSize, protRead | protWrite, mapShared, n, 0})
 		if mapped < 0 {
 			t.Fatalf("mmap shared failed: %d", mapped)

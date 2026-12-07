@@ -92,14 +92,14 @@ type Machine struct {
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	socketsLoaded        bool
-	closing              bool                        // the run is over and its processes are being let go
-	jobSockets           map[string]map[string][]*fd // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
-	sockets              map[hostFile]*socket        // the sockets guests have bound to names there (see sysBind)
-	tcpPorts             map[uint16]*tcpPort         // who has each TCP port of this machine (see tcp.go)
-	tcpListeners         map[tcpSlot]*socket         // the TCP sockets that listen, by port
-	controlUnits         uint32                      // how many connections to a part of the kernel were made (see control.go)
-	tcpTried6, tcpMade6  uint32                      // and to ::1
-	outsideAsked         bool                        // the host was asked for its way out (outside.go)
+	closing              bool                              // the run is over and its processes are being let go
+	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
+	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
+	tcpPorts             map[uint16]*tcpPort               // who has each TCP port of this machine (see tcp.go)
+	tcpListeners         map[tcpSlot]*socket               // the TCP sockets that listen, by port
+	controlUnits         uint32                            // how many connections to a part of the kernel were made (see control.go)
+	tcpTried6, tcpMade6  uint32                            // and to ::1
+	outsideAsked         bool                              // the host was asked for its way out (outside.go)
 	outsideIs            *outsideInterface
 	tcpTried, tcpMade    uint32                     // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
 	udpPorts             map[uint16][]*socket       // who has each UDP port of this machine (see udp.go)
@@ -175,9 +175,8 @@ type Machine struct {
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
-	hosts     map[*outbound]bool
-	udpHosts  map[*outboundUDP]bool
-	icmpHosts map[*outboundICMP]bool
+	hosts      map[*outbound]bool
+	dgramHosts map[*outboundDgram]bool
 	// hostTTY, if non-nil, bridges the run's controlling terminal (/dev/ttys000) to the host
 	// terminal (see hosttty.go).
 	hostTTY *hostTTY

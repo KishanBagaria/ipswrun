@@ -15,7 +15,7 @@ package emulator
 // message starts.
 type rights struct {
 	at    int
-	files []*fd
+	files []fd
 	size  int // the room it takes in the socket until it is received
 }
 
@@ -46,6 +46,15 @@ func (p *Process) stretches(h messageHeader) []stretch {
 	return out
 }
 
+// readMessage gathers the byte payload described by h's iovecs.
+func (p *Process) readMessage(h messageHeader) []byte {
+	var data []byte
+	for _, part := range p.stretches(h) {
+		data = append(data, p.read(part.addr, part.size)...)
+	}
+	return data
+}
+
 // sysSendmsg is sendmsg(socket, message, how). As measured: a message with no places for
 // bytes is EMSGSIZE whatever else it has; what is beside the bytes has to be one lot of
 // descriptors at the socket's level and as long as it is said to be (EINVAL), and each
@@ -60,103 +69,10 @@ func sysSendmsg(p *Process, a []uint64) int64 {
 		return -eMSGSIZE
 	}
 	f, errno := p.socketOf(a[0])
-	switch {
-	case errno != 0:
+	if errno != 0 {
 		return errno
-	case f.sock.udp != nil: // with the address it names, if any; anything beside the bytes was not measured
-		var beside []byte
-		if h.beside != 0 && h.room != 0 {
-			if h.room != 16 {
-				p.udpStops(f.sock, "sendmsg with something beside the bytes that is not one number", a)
-				return -eNOSYS
-			}
-			beside = p.read(h.beside, 16)
-		}
-		var data []byte
-		for _, part := range p.stretches(h) {
-			data = append(data, p.read(part.addr, part.size)...)
-		}
-		return p.udpSend(f, data, a[2], h.name, uint64(h.nameSize), beside)
-	case f.sock.icmp != nil:
-		var beside []byte
-		if h.beside != 0 && h.room != 0 {
-			beside = p.read(h.beside, uint64(h.room))
-		}
-		var data []byte
-		for _, part := range p.stretches(h) {
-			data = append(data, p.read(part.addr, part.size)...)
-		}
-		return p.icmpSend(f, data, a[2], h.name, uint64(h.nameSize), beside)
-	case p.controlStops(f.sock, "sendmsg", a):
-		return -eNOSYS
-	case f.sock.tcp != nil:
-		return p.tcpSendmsg(f, h, a)
-	case f.sock.datagram != nil:
-		if h.beside != 0 {
-			p.unimplemented("something beside the bytes of a message sent over a datagram socket", a)
-			return -eNOSYS
-		}
-		var data []byte
-		for _, part := range p.stretches(h) {
-			data = append(data, p.read(part.addr, part.size)...)
-		}
-		return p.datagramSend(f, data, a[2], h.name, uint64(h.nameSize))
-	case h.name != 0:
-		p.unimplemented("sendmsg to an address, on a stream socket", a)
-		return -eNOSYS
-	case f.sock.route:
-		p.unimplemented("sendmsg on a routing socket, which was not measured", a)
-		return -eNOSYS
-	case f.sock.events != nil:
-		return -eOPNOTSUPP
-	case f.sock.lone:
-		return -eNOTCONN
-	case f.sock.cantSend:
-		return p.brokenPipe(f, a[2]&messageNoSignal != 0)
 	}
-	var data []byte
-	for _, part := range p.stretches(h) {
-		data = append(data, p.read(part.addr, part.size)...)
-	}
-	op := &pipeOp{f: f, data: data, sending: true, flags: a[2]}
-	if h.beside != 0 {
-		if h.room < besideHeader || h.room > besideHeader+4*254+4 {
-			return -eINVAL
-		}
-		beside := p.read(h.beside, uint64(h.room))
-		size, level, kind := le.Uint32(beside), le.Uint32(beside[4:]), le.Uint32(beside[8:])
-		if level != levelSocket || kind != rightsKind || (size+3)&^3 != (h.room+3)&^3 || size < besideHeader {
-			return -eINVAL
-		}
-		var numbers []uint64
-		for i := uint32(besideHeader); i+4 <= size; i += 4 {
-			numbers = append(numbers, uint64(int64(int32(le.Uint32(beside[i:])))))
-		}
-		for _, n := range numbers {
-			switch file := p.fds[n]; {
-			case file == nil:
-				return -eBADF
-			case file.kq != nil:
-				return -eINVAL
-			case file.necp != nil:
-				p.unimplemented("a session with the network's policy sent over a socket", a)
-				return -eNOSYS
-			}
-		}
-		if len(numbers) == 0 || len(data) == 0 {
-			p.unimplemented("a message with a heading and no descriptors, or descriptors and no bytes", a)
-			return -eNOSYS
-		}
-		for _, n := range numbers {
-			dup, err := p.fds[n].duplicate()
-			if err != nil {
-				return hostErrno(err)
-			}
-			op.files = append(op.files, dup)
-		}
-		op.besideSize = int(h.room)
-	}
-	return p.sendOp(op, false)
+	return f.sock.proto.sendmsg(p, f, h, a)
 }
 
 // sysRecvmsg is recvmsg(socket, message, how): the bytes into the message's places, and what

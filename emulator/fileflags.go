@@ -35,44 +35,44 @@ const (
 )
 
 // status is the open file's, made when it is first asked for.
-func (f *fd) status() *status {
-	if f.state == nil {
-		f.state = &status{}
+func (b *fdBase) status() *status {
+	if b.state == nil {
+		b.state = &status{}
 	}
-	return f.state
+	return b.state
 }
 
 // opened notes what an open asked that the file keeps. One that was emptied has been written.
-func (f *fd) opened(flags uint64) {
-	if f.status().flags = uint32(flags) & keptAtOpen; flags&oTruncate != 0 {
-		f.wrote()
+func (b *fdBase) opened(flags uint64) {
+	if b.status().flags = uint32(flags) & keptAtOpen; flags&oTruncate != 0 {
+		b.wrote()
 	}
 }
 
-// fileFlags is F_GETFL of what is no pipe and no socket.
-func (f *fd) fileFlags() int64 {
-	return int64(f.accessMode() | uint64(f.status().flags))
+// fdFileFlags is F_GETFL of what is no pipe and no socket.
+func fdFileFlags(f fd) int64 {
+	return int64(f.accessMode() | uint64(f.base().status().flags))
 }
 
 // setFileFlags is F_SETFL of what is no pipe and no socket. Appending is the host's to do, for a
 // file of the host's; the rest is only kept, a file being always ready and never signalling.
 // What the run itself was given to read and write may wait, and not waiting on it stops the run.
-func (p *Process) setFileFlags(f *fd, arg uint64) int64 {
-	if f.kind == stdioFD && arg&flagNonblock != 0 && f.host == 0 && f.input() == inputOther {
+func (p *Process) setFileFlags(f fd, arg uint64) int64 {
+	if sf, ok := f.(*stdioFile); ok && arg&flagNonblock != 0 && sf.host == 0 && sf.input() == inputOther {
 		p.unimplemented("not waiting (O_NONBLOCK) on what the run was given to read and write", nil)
 		return -eINVAL
 	}
-	s := f.status()
+	s := f.base().status()
 	s.flags = s.flags&^fileSettable | uint32(arg)&fileSettable
-	if f.kind == hostFD {
-		host, err := unix.FcntlInt(uintptr(f.host), unix.F_GETFL, 0)
+	if hf, ok := f.(*hostFileFD); ok {
+		host, err := unix.FcntlInt(uintptr(hf.host), unix.F_GETFL, 0)
 		if err != nil {
 			return hostErrno(err)
 		}
 		if host &^= unix.O_APPEND; s.flags&flagAppend != 0 {
 			host |= unix.O_APPEND
 		}
-		if _, err := unix.FcntlInt(uintptr(f.host), unix.F_SETFL, host); err != nil {
+		if _, err := unix.FcntlInt(uintptr(hf.host), unix.F_SETFL, host); err != nil {
 			return hostErrno(err)
 		}
 	}
@@ -80,23 +80,23 @@ func (p *Process) setFileFlags(f *fd, arg uint64) int64 {
 }
 
 // wrote notes that a file has been written, or cut to a length.
-func (f *fd) wrote() { f.status().flags |= flagWritten }
+func (b *fdBase) wrote() { b.status().flags |= flagWritten }
 
 // hostDup is another descriptor of the host's for the same open file of the host's, for a
 // duplicate or a copy of the process: its own number, and the open file's one status.
-func (f *fd) hostDup() (*fd, error) {
+func (f *hostFileFD) hostDup() (*hostFileFD, error) {
 	h, err := syscall.Dup(f.host)
 	if err != nil {
 		return nil, err
 	}
 	syscall.CloseOnExec(h)
 	f.status().descriptors++
-	return &fd{kind: hostFD, host: h, path: f.path, state: f.state, fseGone: f.fseGone}, nil
+	return &hostFileFD{fdBase: fdBase{path: f.path, state: f.state}, host: h, fseGone: f.fseGone}, nil
 }
 
 // hostClose closes a descriptor of the host's that hostDup or an open made. The locks the open
 // file holds on parts of files go with its last descriptor.
-func (p *Process) hostClose(f *fd) {
+func (p *Process) hostClose(f *hostFileFD) {
 	s := f.status()
 	if s.descriptors == 1 && s.written {
 		if info, errno := p.describeFD(f); errno == 0 {

@@ -691,7 +691,7 @@ func TestOpenByID(t *testing.T) {
 		if carry || stopped != "" {
 			t.Fatalf("openbyid_np = errno %d stopped %q", fd, stopped)
 		}
-		if f := p.fds[fd]; f == nil || f.path != p.m.user.home+"/byid" {
+		if f := p.fds[fd]; f == nil || f.base().path != p.m.user.home+"/byid" {
 			t.Fatalf("openbyid_np opened %+v, want the file", f)
 		}
 		p.write(numberAt, le64(0x7fffffff12345))

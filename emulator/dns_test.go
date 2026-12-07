@@ -170,17 +170,17 @@ func TestStdioNonblockAndReadiness(t *testing.T) {
 	defer w.Close()
 
 	// Write-end pipe as stdioFD (stdout): writable, not readable, allows O_NONBLOCK.
-	outFD := &fd{kind: stdioFD, host: int(w.Fd())}
+	outFD := &stdioFile{host: int(w.Fd())}
 	if got := outFD.input(); got != inputOutPipe {
 		t.Fatalf("pipe write-end input() = %v, want inputOutPipe", got)
 	}
-	if ready, known := outFD.inputSelected(false); !known || ready {
+	if ready, known := hostFDInput(outFD.host, outFD.input()).inputSelected(false); !known || ready {
 		t.Fatalf("outPipe select(read) = (%v, %v), want (false, true)", ready, known)
 	}
-	if ready, known := outFD.inputSelected(true); !known || !ready {
+	if ready, known := hostFDInput(outFD.host, outFD.input()).inputSelected(true); !known || !ready {
 		t.Fatalf("outPipe select(write) = (%v, %v), want (true, true)", ready, known)
 	}
-	if rev, ok := outFD.inputPolled(pollIn | pollOut); !ok || rev != pollOut {
+	if rev, ok := hostFDInput(outFD.host, outFD.input()).inputPolled(pollIn | pollOut); !ok || rev != pollOut {
 		t.Fatalf("outPipe poll = (%#x, %v), want (%#x, true)", rev, ok, pollOut)
 	}
 
@@ -191,7 +191,7 @@ func TestStdioNonblockAndReadiness(t *testing.T) {
 	}
 	defer syscall.Close(pair[0])
 	defer syscall.Close(pair[1])
-	sockOut := &fd{kind: stdioFD, host: pair[0]}
+	sockOut := &stdioFile{host: pair[0]}
 	if got := sockOut.input(); got != inputOutPipe {
 		t.Fatalf("socketpair non-zero stdio input() = %v, want inputOutPipe", got)
 	}
@@ -212,7 +212,8 @@ func TestDNSSDFraming(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		// Create client socket connected to virtual /var/run/mDNSResponder.
-		client := &socket{pair: &socketPair{id: 1}, sends: socketSize, takes: socketSize}
+		client := newLocalStreamSocket(&socketPair{id: 1}, false, false)
+		client.local().sends, client.local().takes = socketSize, socketSize
 		if rc := p.dnsConnect(client); rc != 0 {
 			t.Fatalf("dnsConnect = %d", rc)
 		}
@@ -233,8 +234,11 @@ func TestDNSSDFraming(t *testing.T) {
 		// socket: init err 0 on errPeer at once, then, once the host's resolver has answered,
 		// query_reply_op (68) with cb_flags=0x2 (dnssdFlagAdd) and cb_err=-65554 (NoSuchRecord) on
 		// client, as a name under .invalid has none.
-		errPeer := &socket{pair: &socketPair{id: 2}, sends: socketSize, takes: socketSize}
-		errEnd := &socket{pair: errPeer.pair, peer: errPeer, sends: socketSize, takes: socketSize}
+		errPeer := newLocalStreamSocket(&socketPair{id: 2}, false, false)
+		errPeer.local().sends, errPeer.local().takes = socketSize, socketSize
+		errEnd := newLocalStreamSocket(errPeer.pair, true, false)
+		errEnd.peer = errPeer
+		errEnd.local().sends, errEnd.local().takes = socketSize, socketSize
 		errPeer.peer = errEnd
 
 		var body []byte
@@ -258,7 +262,8 @@ func TestDNSSDFraming(t *testing.T) {
 		if len(errPeer.data) != 0 || len(client.data) != 0 {
 			t.Fatalf("dnsFeed processed incomplete message before SCM_RIGHTS")
 		}
-		end.rights = append(end.rights, &rights{at: len(full) - 1, files: []*fd{{kind: socketFD, sock: errEnd, refs: 1}}})
+		el := end.local()
+		el.rights = append(el.rights, &rights{at: len(full) - 1, files: []fd{&socketFD{refFD: refFD{refs: 1}, sock: errEnd}}})
 		end.data = append(end.data, full[len(full)-1])
 		p.dnsFeed(end)
 
@@ -286,18 +291,18 @@ func TestDNSSDFraming(t *testing.T) {
 }
 
 func TestTCPSockEvents(t *testing.T) {
-	s := &socket{tcp: &tcp{state: tcpFresh}}
-	if bits, eof, _ := tcpSockEvents(s); bits != 0 || eof {
-		t.Fatalf("fresh TCP socket events = (%#x, %v), want (0, false)", bits, eof)
+	s := &socket{proto: &tcp{state: tcpFresh}}
+	if bits, eof, _, ok := s.proto.sockEvents(s); !ok || bits != 0 || eof {
+		t.Fatalf("fresh TCP socket events = (%#x, %v, %v), want (0, false, true)", bits, eof, ok)
 	}
-	s.tcp.state = tcpConnected
-	if bits, eof, data := tcpSockEvents(s); bits != noteConnected || eof || data != 1 {
-		t.Fatalf("connected TCP socket events = (%#x, %v, %d), want (%#x, false, 1)", bits, eof, data, noteConnected)
+	s.tcpProto().state = tcpConnected
+	if bits, eof, data, ok := s.proto.sockEvents(s); !ok || bits != noteConnected || eof || data != 1 {
+		t.Fatalf("connected TCP socket events = (%#x, %v, %d, %v), want (%#x, false, 1, true)", bits, eof, data, ok, noteConnected)
 	}
-	s.tcp.state = tcpRefused
-	s.tcp.failed = eCONNREFUSED
-	if bits, eof, data := tcpSockEvents(s); bits&noteDisconnected == 0 || !eof || data != eCONNREFUSED {
-		t.Fatalf("refused TCP socket events = (%#x, %v, %d)", bits, eof, data)
+	s.tcpProto().state = tcpRefused
+	s.tcpProto().failed = eCONNREFUSED
+	if bits, eof, data, ok := s.proto.sockEvents(s); !ok || bits&noteDisconnected == 0 || !eof || data != eCONNREFUSED {
+		t.Fatalf("refused TCP socket events = (%#x, %v, %d, %v)", bits, eof, data, ok)
 	}
 }
 

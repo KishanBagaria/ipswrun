@@ -28,6 +28,725 @@ const (
 	mostOfAddress = 255 // SOCK_MAXADDRLEN
 )
 
+// localBase holds state common to AF_UNIX stream and datagram sockets.
+type localBase struct {
+	name                    []byte
+	takes                   int
+	least                   int
+	bound, reuse, reusePort bool
+	optionsWhenShut         bool
+}
+
+func (b *localBase) getsockname(p *Process, _ *socket, a []uint64) int64 {
+	return p.socketName(a, b.name)
+}
+
+func (b *localBase) peerTokenOption(p *Process, a []uint64, peerCred, peerPID func() ([]byte, int64)) int64 {
+	said, errno := peerCred()
+	if a[2] != optionPeerCred {
+		said, errno = peerPID()
+	}
+	if a[2] == optionPeerToken && errno == 0 {
+		// LOCAL_PEERTOKEN (tests/kernel/sockets/peertoken.c, as measured on macOS 27.2.1):
+		// the audit token of that process, and EINVAL once it has ended.
+		switch about := p.m.process(le.Uint32(said)); {
+		case about != nil:
+			said = auditToken(about.uid, about.gid, about.pid, about.version, about.auditSessionOf())
+		case le.Uint32(said) == launchdPID:
+			said = auditToken(0, 0, launchdPID, launchdLineage.version, auditSession)
+		default:
+			return -eINVAL
+		}
+	}
+	if errno != 0 {
+		return errno
+	}
+	p.writeSockOptBytes(a, said)
+	return 0
+}
+
+func (b *localBase) getsockoptCommon(p *Process, f *socketFD, a []uint64, peerCred, peerPID func() ([]byte, int64)) (int64, bool) {
+	if a[1] == levelSocket && a[2] == optionExtensions {
+		// SO_NP_EXTENSIONS of a socket of the local domain: whether it was told that options
+		// may be set on it after it was shut down, and that this is all there is to tell it.
+		p.writeSockOptBytes(a, le32(uint32(truth(b.optionsWhenShut)), 1))
+		return 0, true
+	}
+	if a[1] != levelSocket {
+		if a[2] == optionPeerCred || a[2] == optionPeerPID || a[2] == optionPeerEffectivePID || a[2] == optionPeerToken {
+			return b.peerTokenOption(p, a, peerCred, peerPID), true
+		}
+		p.unimplemented("getsockopt of an option that was not measured", a)
+		return -eNOSYS, true
+	}
+	switch a[2] {
+	case optionReuse:
+		return p.writeSockOptU32(a, uint32(truth(b.reuse))*optionReuse), true
+	case optionShare:
+		return p.writeSockOptU32(a, uint32(truth(b.reusePort))*optionShare), true
+	case optionNoSignal:
+		return p.writeSockOptU32(a, uint32(truth(f.noSigpipe))), true
+	}
+	return 0, false
+}
+
+func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends int) (int64, bool) {
+	if f.sock.cantSend && f.sock.cantReceive && !b.optionsWhenShut {
+		return -eINVAL, true
+	}
+	switch {
+	case a[1] == levelSocket && a[2] == optionExtensions:
+		// SO_NP_EXTENSIONS (struct so_np_extensions: flags and which of them are meant), as
+		// measured on macOS 27.2.1 of stream and datagram sockets of the local domain
+		// (tests/kernel/sockets/npx.c): fewer than eight bytes, or a flag meant that is not
+		// the one there is, is EINVAL; the one there is (SONPX_SETOPTSHUT) lets options be
+		// set after the socket was shut down, which is otherwise EINVAL, this one too.
+		if a[4] < 8 || p.u32(a[3]+4)&^1 != 0 {
+			return -eINVAL, true
+		}
+		if p.u32(a[3]+4)&1 != 0 {
+			b.optionsWhenShut = p.u32(a[3])&1 != 0
+		}
+		return 0, true
+	case a[1] == levelSocket && a[2] == optionSendLeast:
+		// The least room it wants before it is written to, which rsync sets: as measured, no
+		// more than a socket holds, and at least one byte (EINVAL, as for a number of another
+		// size). A thread that waits to send is looked at again, as it may now have room enough.
+		if a[4] != 4 || int32(p.u32(a[3])) < 1 {
+			return -eINVAL, true
+		}
+		maxRoom := socketSize
+		if sends != 0 {
+			maxRoom = sends
+		}
+		b.least = min(int(p.u32(a[3])), maxRoom)
+		p.socketChanged(f.sock)
+		return 0, true
+	case a[1] == levelSocket && a[2] == optionReuse:
+		// SO_REUSEADDR on AF_UNIX stream/datagram sockets (rpcbind, cupsd): XNU's
+		// setsockopt checks NULL optval with nonzero optlen (EFAULT) before
+		// sooptcopyin checks optlen < 4 (EINVAL) and reads the first 4 bytes;
+		// uipc_bind still returns EADDRINUSE on an existing path. Measured on macOS 27.2.1.
+		if a[3] == 0 && a[4] != 0 {
+			return -eFAULT, true
+		}
+		if a[4] < 4 {
+			return -eINVAL, true
+		}
+		b.reuse = p.u32(a[3]) != 0
+		return 0, true
+	case a[1] == levelSocket && a[2] == optionShare:
+		// SO_REUSEPORT of a local socket (libcups sets it on the one it connects to cupsd by):
+		// kept and said back as 512, as measured of a stream socket, a datagram socket and one
+		// of a pair; what is refused is as of SO_REUSEADDR, the two being one case in the source.
+		if a[3] == 0 && a[4] != 0 {
+			return -eFAULT, true
+		}
+		if a[4] < 4 {
+			return -eINVAL, true
+		}
+		b.reusePort = p.u32(a[3]) != 0
+		return 0, true
+	case a[1] == levelTCP && a[2] == 1 && a[4] == 4:
+		// TCP_NODELAY of a local socket, which libcups sets too: EOPNOTSUPP, as measured of all
+		// three kinds.
+		return -eOPNOTSUPP, true
+	case a[1] == levelSocket && a[2] == optionNoSignal && (a[4] == 4 || a[4] == 8): // of 8 bytes the first 4 are looked at, as measured (libsystem_dnssd asks so)
+		f.noSigpipe = p.u32(a[3]) != 0
+		return 0, true
+	}
+	return 0, false
+}
+
+func (b *localBase) localIoctl(p *Process, f *socketFD, avail uint32, a []uint64) int64 {
+	if n := uint32(a[1]); n == ioctlDeviceKind || n == ioctlGetTerm || n == ioctlGetSize {
+		return -eOPNOTSUPP
+	}
+	switch uint32(a[1]) {
+	case ioctlAvailable:
+		p.write(a[2], le32(avail))
+		return 0
+	case ioctlNonblock:
+		f.setNonblock(p, a[2])
+		return 0
+	}
+	return -eNOTTY
+}
+
+type localStream struct {
+	baseProto
+	localBase
+	lone                 bool
+	listening            bool
+	backlog              int
+	pending              []*socket
+	sends                int
+	rights               []*rights
+	peerCred, listenCred []byte
+	defunct              bool
+}
+
+func newLocalStreamSocket(pair *socketPair, second, lone bool) *socket {
+	return &socket{
+		proto:  &localStream{lone: lone},
+		pair:   pair,
+		second: second,
+	}
+}
+
+func (l *localStream) local() *localStream { return l }
+
+// sendLeast is that room: what was set, or what a socket has at first.
+func (l *localStream) sendLeast() int {
+	if l.least != 0 {
+		return l.least
+	}
+	return socketLeast
+}
+
+// size is one of a socket's two sizes: what it was set to, or what a socket is made with.
+func (l *localStream) size(set int) int {
+	if set != 0 {
+		return set
+	}
+	return socketSize
+}
+
+// space is how much can be sent from a socket before the other has received any: as much as
+// the sender's own size for sending, whatever the other's for receiving, as measured.
+// What came beside the bytes takes room too until it is received, as measured: a descriptor
+// sent with all a socket holds leaves 16 bytes unsent.
+func (l *localStream) space(s *socket) int {
+	room := l.size(l.sends) - len(s.peer.data)
+	if pl := s.peer.local(); pl != nil {
+		for _, r := range pl.rights {
+			room -= r.size
+		}
+	}
+	return room
+}
+
+func (l *localStream) told(s *socket, filter int16) uint64 {
+	return s.told[truth(filter == filterWrite)]
+}
+
+func (l *localStream) close(p *Process, s *socket, _ bool) {
+	for _, r := range l.rights { // what was sent to it and never received is nobody's now
+		for _, file := range r.files {
+			p.dropFD(file)
+		}
+	}
+	l.rights = nil
+	// Those who connected to one that listened and were never accepted have nobody now.
+	for _, end := range l.pending {
+		end.cantSend, end.cantReceive = true, true
+		end.peer.cantSend, end.peer.cantReceive = true, true
+		end.peer.tell(true, true)
+		p.socketChanged(end)
+	}
+	l.pending, l.listening = nil, false
+	s.closePair(p)
+}
+
+func (l *localStream) writeUnreadable(p *Process, f *socketFD, a []uint64) int64 {
+	if l.lone {
+		return -eNOTCONN
+	}
+	if f.sock.cantSend {
+		p.unimplemented("a write from memory that is not there to a socket of the local domain that sends no more", a)
+		return -eNOSYS
+	}
+	return 0
+}
+
+func (l *localStream) bind(p *Process, s *socket, a []uint64) int64 {
+	if !l.lone && l.name == nil {
+		p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
+		return -eNOSYS
+	}
+	return p.bindLocal(s, &l.localBase, a)
+}
+
+func (l *localStream) listen(p *Process, _ *socket, a []uint64) int64 {
+	if !l.lone {
+		p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
+		return -eNOSYS
+	}
+	if !l.bound {
+		return -eINVAL
+	}
+	l.listening, l.backlog = true, clampBacklog(int(int32(a[1])))
+	l.listenCred = p.credentials() // each time it is told to: from the source (unp_listen)
+	return 0
+}
+
+func clampBacklog(backlog int) int {
+	if backlog <= 0 || backlog > mostWaiting {
+		return mostWaiting
+	}
+	return backlog
+}
+
+func acceptWait(p *Process, f *socketFD, listening bool, a []uint64) int64 {
+	if !listening {
+		return -eINVAL
+	}
+	op := &pipeOp{f: f, accepting: true, address: a[1], length: a[2]}
+	if r, ok := p.tryAccept(op); ok {
+		return r
+	}
+	if f.flags&flagNonblock != 0 {
+		return -eAGAIN
+	}
+	p.current.pipeOp = op
+	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
+	return 0
+}
+
+func (l *localStream) accept(p *Process, f *socketFD, a []uint64) int64 {
+	return acceptWait(p, f, l.listening, a)
+}
+
+func (l *localStream) tryAccept(p *Process, op *pipeOp) (int64, bool) {
+	f := op.f.(*socketFD)
+	s := f.sock
+	switch {
+	case !l.listening: // closed by another thread meanwhile: from the source, not measured
+		return -eCONNABORTED, true
+	case len(l.pending) == 0:
+		return 0, false
+	}
+	end := l.pending[0]
+	l.pending = l.pending[1:]
+	s.lastPID, end.lastPID = p.pid, p.pid
+	if p.full() {
+		// With no descriptor to give, the one that waited is let go, by the source: who
+		// connected finds the other end gone.
+		end.cantSend, end.cantReceive = true, true
+		end.peer.cantSend, end.peer.cantReceive = true, true
+		end.peer.tell(true, true)
+		p.socketChanged(end)
+		return -eMFILE, true
+	}
+	const readWrite = 2 // O_RDWR
+	accepted := newSocketFD(end, readWrite|f.flags&flagNonblock)
+	accepted.noSigpipe = f.noSigpipe
+	n := p.newFD(accepted)
+	if op.address != 0 && op.length != 0 {
+		p.socketName([]uint64{0, op.address, op.length}, end.peer.local().name)
+	}
+	p.socketChanged(s)
+	return int64(n), true
+}
+
+func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
+	s := f.sock
+	path, _, errno := p.localPath(a[1], a[2], false) // the address is looked at first, by the source
+	switch {
+	case errno != 0:
+		return errno
+	case l.listening:
+		return -eOPNOTSUPP
+	case !l.lone && s.cantSend && s.cantReceive:
+		// One whose other end has gone is connected no more, to the source, and may connect
+		// again, which was not measured.
+		p.unimplemented("connect of a socket whose other end has gone", a)
+		return -eNOSYS
+	case !l.lone:
+		return -eISCONN
+	}
+	if p.m.cfg.Network && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
+		return p.dnsConnect(s)
+	}
+	t, ok := p.writableTarget(path)
+	if !ok {
+		if _, there := p.resolve(path); there {
+			return -eNOTSOCK
+		}
+		return -eNOENT
+	}
+	var st syscall.Stat_t
+	if err := statInRoot(t.root, t.rel, true, &st); err != nil {
+		return hostErrno(err)
+	}
+	to := p.m.sockets[hostFileOf(&st)]
+	if to != nil {
+		p.m.socketAsked(p, to)
+	}
+	if to == nil {
+		return -eNOTSOCK
+	}
+	if dg, ok := to.proto.(*datagrams); ok {
+		if dg.closed { // nobody has it, which is said first, by the source
+			return -eCONNREFUSED
+		}
+		return -ePROTOTYPE // a socket of another kind, as measured
+	}
+	tl := to.local()
+	if tl == nil || !tl.listening || len(tl.pending) >= tl.backlog { // as many wait as may, as measured
+		return -eCONNREFUSED
+	}
+	end := &socket{ // with the sizes and SO_REUSEADDR of the one that listens, as measured
+		proto: &localStream{
+			localBase: localBase{name: tl.name, takes: tl.takes, reuse: tl.reuse},
+			sends:     tl.sends,
+			peerCred:  p.credentials(),
+		},
+		pair:    s.pair,
+		second:  true,
+		peer:    s,
+		lastPID: to.lastPID,
+	}
+	s.peer, l.lone = end, false
+	l.peerCred = tl.listenCred
+	tl.pending = append(tl.pending, end)
+	to.tell(true, false)
+	s.tell(false, true)
+	p.socketChanged(to)
+	p.socketChanged(s) // it can be written now, to who watches for that
+	return 0
+}
+
+func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
+	if l.lone {
+		return -eNOTCONN
+	}
+	return p.sendOp(&pipeOp{f: f, data: data, sending: true, flags: flags}, written)
+}
+
+func (l *localStream) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	switch {
+	case h.name != 0:
+		p.unimplemented("sendmsg to an address, on a stream socket", a)
+		return -eNOSYS
+	case l.lone:
+		return -eNOTCONN
+	case f.sock.cantSend:
+		return p.brokenPipe(f, a[2]&messageNoSignal != 0)
+	}
+	data := p.readMessage(h)
+	op := &pipeOp{f: f, data: data, sending: true, flags: a[2]}
+	if h.beside != 0 {
+		if h.room < besideHeader || h.room > besideHeader+4*254+4 {
+			return -eINVAL
+		}
+		beside := p.read(h.beside, uint64(h.room))
+		size, level, kind := le.Uint32(beside), le.Uint32(beside[4:]), le.Uint32(beside[8:])
+		if level != levelSocket || kind != rightsKind || (size+3)&^3 != (h.room+3)&^3 || size < besideHeader {
+			return -eINVAL
+		}
+		var numbers []uint64
+		for i := uint32(besideHeader); i+4 <= size; i += 4 {
+			numbers = append(numbers, uint64(int64(int32(le.Uint32(beside[i:])))))
+		}
+		for _, n := range numbers {
+			file := p.fds[n]
+			switch file.(type) {
+			case nil:
+				return -eBADF
+			case *userKqueue:
+				return -eINVAL
+			case *necpSession:
+				p.unimplemented("a session with the network's policy sent over a socket", a)
+				return -eNOSYS
+			}
+		}
+		if len(numbers) == 0 || len(data) == 0 {
+			p.unimplemented("a message with a heading and no descriptors, or descriptors and no bytes", a)
+			return -eNOSYS
+		}
+		for _, n := range numbers {
+			dup, err := duplicateFD(p.fds[n])
+			if err != nil {
+				return hostErrno(err)
+			}
+			op.files = append(op.files, dup)
+		}
+		op.besideSize = int(h.room)
+	}
+	return p.sendOp(op, false)
+}
+
+func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
+	s := op.f.(*socketFD).sock
+	if s.cantSend {
+		for _, file := range op.files { // they go nowhere
+			p.dropFD(file)
+		}
+		op.files = nil
+		return p.brokenPipe(op.f, op.flags&messageNoSignal != 0), true
+	}
+	if op.files != nil {
+		// What has descriptors beside it starts a message, and goes in when there is room for
+		// all of it, or for what is beside and for the least a socket takes (the source's
+		// sosend), the rest following as bytes alone do.
+		space := l.space(s)
+		if space < len(op.data)+op.besideSize && (space < l.sendLeast() || space < op.besideSize) {
+			return 0, false
+		}
+		pl := s.peer.local()
+		pl.rights = append(pl.rights, &rights{at: len(s.peer.data), files: op.files, size: op.besideSize})
+		op.files = nil
+	}
+	for len(op.data) > 0 {
+		space := l.space(s)
+		if space < len(op.data) && space < l.sendLeast() {
+			return 0, false
+		}
+		n := min(space, len(op.data))
+		if !s.peer.cantReceive {
+			s.peer.data = append(s.peer.data, op.data[:n]...)
+			s.peer.tell(true, false)
+		}
+		op.data, op.done = op.data[n:], op.done+int64(n)
+		p.socketChanged(s)
+		if s.cantSend { // whoever that woke has closed the other
+			return p.brokenPipe(op.f, op.flags&messageNoSignal != 0), true
+		}
+	}
+	return op.done, true
+}
+
+func (l *localStream) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	flags := op.flags
+	waits := f.flags&flagNonblock == 0 && flags&messageDontWait == 0
+	switch {
+	case l.lone: // connected to nobody, as measured
+		return -eNOTCONN
+	case flags&^(messagePeek|messageWaitAll|messageDontWait) != 0,
+		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits): // the second waits, on a Mac, and for how long was not measured
+		p.unimplemented("a receive from a socket asked for in a way that was not measured", []uint64{flags})
+		return -eNOSYS
+	}
+	return p.receiveOp(op, waits)
+}
+
+func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	s := op.f.(*socketFD).sock
+	// What was sent with descriptors beside it starts a message of its own, as measured: a
+	// receive takes nothing from before it together with it, and the descriptors come with the
+	// first of its bytes. What was sent alone after it is part of it.
+	there, with := len(s.data), (*rights)(nil)
+	switch {
+	case len(l.rights) > 0 && op.flags&messageWaitAll != 0:
+		p.unimplemented("a receive that waits for all it asked for (MSG_WAITALL) where descriptors wait with the bytes", nil)
+		return -eNOSYS, true
+	case len(l.rights) > 0 && l.rights[0].at > 0:
+		there = l.rights[0].at
+	case len(l.rights) > 0:
+		if with = l.rights[0]; len(l.rights) > 1 {
+			there = l.rights[1].at
+		}
+	}
+	if n := min(uint64(there), op.room-uint64(op.done)); n > 0 {
+		if with != nil && op.flags&messagePeek != 0 {
+			p.unimplemented("a look at what a socket has to receive (MSG_PEEK) where descriptors came with it", nil)
+			return -eNOSYS, true
+		}
+		p.put(op, s.data[:n])
+		if op.flags&messagePeek != 0 {
+			return int64(n), true
+		}
+		s.data = s.data[n:]
+		s.peer.tell(false, true)
+		if with != nil {
+			l.rights = l.rights[1:]
+			p.takeRights(op, with)
+		}
+		for _, r := range l.rights {
+			r.at -= int(n)
+		}
+		op.done += int64(n)
+		p.socketChanged(s)
+		if with != nil { // no more is waited for once descriptors have come
+			return p.received(op), true
+		}
+	}
+	switch {
+	case uint64(op.done) == op.room, op.done > 0 && op.flags&messageWaitAll == 0, s.cantReceive:
+		return p.received(op), true
+	}
+	return 0, false
+}
+
+func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
+	const sending = 1 // SHUT_WR
+	switch {
+	case l.lone && uint64(int64(int32(a[1]))) <= 2: // connected to nobody: from the source (soshutdown), not measured
+		return -eNOTCONN
+	case uint64(int64(int32(a[1]))) > 2:
+		return -eINVAL
+	}
+	how := int32(a[1])
+	// Match XNU soshutdownlock: SHUT_RD / SHUT_RDWR checks and flushes receive first,
+	// then SHUT_WR / SHUT_RDWR checks and shuts down send. If either requested direction
+	// was already shut down, return ENOTCONN (after flushing receive in the SHUT_RDWR case
+	// where only send was already shut down, as measured on macOS 27.2.1).
+	if how != sending {
+		if s.cantReceive {
+			return -eNOTCONN
+		}
+		s.data = nil
+		for _, r := range l.rights {
+			for _, rf := range r.files {
+				p.dropFD(rf)
+			}
+		}
+		l.rights = nil
+		s.cantReceive = true
+		s.tell(true, false)
+	}
+	if how != 0 {
+		if s.cantSend {
+			if how == 2 {
+				p.socketChanged(s)
+			}
+			return -eNOTCONN
+		}
+		s.cantSend, s.peer.cantReceive = true, true
+		s.tell(false, true)
+		s.peer.tell(true, false)
+	}
+	p.socketChanged(s)
+	return 0
+}
+
+func (l *localStream) peerPID(s *socket) ([]byte, int64) {
+	other := s.peer
+	if l.lone {
+		other = nil
+	}
+	if other == nil || other.gone {
+		return nil, -eNOTCONN
+	}
+	return le32(other.lastPID), 0
+}
+
+func (l *localStream) peerCredentials() ([]byte, int64) {
+	if l.peerCred == nil {
+		return nil, -eNOTCONN
+	}
+	return l.peerCred, 0
+}
+
+func (l *localStream) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	s := f.sock
+	if ret, ok := l.getsockoptCommon(p, f, a, l.peerCredentials, func() ([]byte, int64) { return l.peerPID(s) }); ok {
+		return ret
+	}
+	var value uint32
+	switch a[2] {
+	case optionSendSize:
+		value = uint32(l.size(l.sends))
+	case optionReceiveSize:
+		value = uint32(l.size(l.takes))
+	case optionSendLeast:
+		value = uint32(l.sendLeast())
+	case optionReceiveLeast:
+		value = 1
+	case optionError: // nothing here goes wrong with a pair
+	case optionType:
+		value = socketStream
+	case optionToRead:
+		value = uint32(len(s.data))
+	case optionToSend: // what was sent waits in the other, not in this one
+	case optionDefunct:
+		value = uint32(truth(l.defunct))
+	default:
+		p.unimplemented("getsockopt of an option that was not measured", a)
+		return -eNOSYS
+	}
+	return p.writeSockOptU32(a, value)
+}
+
+func (l *localStream) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	if ret, ok := l.setsockoptCommon(p, f, a, l.size(l.sends)); ok {
+		return ret
+	}
+	switch {
+	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize):
+		// How much a stream socket sends before the other receives, and how much it says it
+		// takes: at least one byte (EINVAL), and no more than the machine's most, which was
+		// 8 MB on the Mac measured, where more is made that: more stops here. What it sends
+		// is what it then holds for the other; what it takes changes nothing but what it
+		// says, as measured (a pair filled with each set to 4096 and 65536).
+		size := int32(p.u32(a[3]))
+		switch {
+		case a[4] != 4 || size < 1:
+			return -eINVAL
+		case size > 8<<20:
+			p.unimplemented("setsockopt of a size past 8 MB, which is cut to the machine's own most", a)
+			return -eNOSYS
+		case a[2] == optionSendSize:
+			// The least room it wants is no more than it sends, and stays so when the size
+			// grows again: as measured.
+			if l.sends = int(size); l.sendLeast() > int(size) {
+				l.least = int(size)
+			}
+			p.socketChanged(f.sock) // a thread that waits to send may now have room
+		default:
+			l.takes = int(size)
+		}
+		return 0
+	case a[1] == levelSocket && a[2] == optionDefunct && a[4] == 4:
+		// That the kernel may take the socket from a process it puts to sleep (SO_DEFUNCTOK),
+		// which libsystem_dnssd says of its own: kept and said back, as measured; nothing here
+		// puts a process to sleep.
+		l.defunct = p.u32(a[3]) != 0
+		return 0
+	}
+	p.unimplemented("setsockopt of an option that was not measured", a)
+	return -eNOSYS
+}
+
+func (l *localStream) getpeername(p *Process, s *socket, a []uint64) int64 {
+	if l.lone { // connected to nobody, as measured
+		return -eNOTCONN
+	}
+	if s.cantSend && s.cantReceive {
+		return -eINVAL
+	}
+	var peerName []byte
+	if pl := s.peer.local(); pl != nil {
+		peerName = pl.name
+	}
+	return p.socketName(a, peerName)
+}
+
+func (l *localStream) ioctl(p *Process, f *socketFD, a []uint64) int64 {
+	return l.localIoctl(p, f, uint32(len(f.sock.data)), a)
+}
+
+func (l *localStream) stat(p *Process, f *socketFD) []byte {
+	return f.sock.basicStat(p, uint32(l.size(l.sends)))
+}
+
+func (l *localStream) ready(s *socket, sending bool) bool {
+	if l.lone {
+		// One that listens can be read when someone has connected and waits to be accepted,
+		// as measured; one connected to nobody can be neither read nor written, by the
+		// kernel's source (soreadable and sowriteable want a connection of a stream socket).
+		return !sending && len(l.pending) > 0
+	}
+	if sending {
+		return s.cantSend || l.space(s) >= l.sendLeast()
+	}
+	return len(s.data) > 0 || s.cantReceive
+}
+
+func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
+	if l.lone {
+		if filter == filterRead { // of one that listens: how many wait to be accepted
+			return int64(len(l.pending)), false, 1, true
+		}
+		return 0, false, 1, true // nothing can be sent to nobody
+	}
+	if filter == filterRead {
+		return int64(len(s.data)), s.cantReceive, least, true
+	}
+	return int64(l.space(s)), s.cantSend, int64(l.sendLeast()), true
+}
+
 // localSocket is socket(AF_UNIX, SOCK_STREAM, 0): a socket connected to nobody. It has for its
 // other end one that is nobody's until it is connected.
 func (p *Process) localSocket(datagram bool) int64 {
@@ -36,13 +755,16 @@ func (p *Process) localSocket(datagram bool) int64 {
 	}
 	p.m.pipes++
 	pair := &socketPair{id: p.m.pipes}
-	one, nobody := &socket{pair: pair, lone: !datagram}, &socket{pair: pair, second: true}
+	nobody := &socket{pair: pair, second: true}
+	var one *socket
 	if datagram {
-		one.datagram = &datagrams{}
+		one = newDatagramSocket(pair)
+	} else {
+		one = newLocalStreamSocket(pair, false, true)
 	}
 	one.peer, nobody.peer = nobody, one
 	const readWrite = 2 // O_RDWR
-	return int64(p.newFD(&fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}))
+	return int64(p.newFD(newSocketFD(one, readWrite)))
 }
 
 // localPath is the path an address of the local domain names, and the address as it was given,
@@ -71,44 +793,15 @@ func (p *Process) localPath(addr, size uint64, binding bool) (string, []byte, in
 	return string(path), given, 0
 }
 
-// sysBind is bind(socket, address, its size): the socket is given a name, a file that is made
-// for it and may not be there already (EADDRINUSE, whatever is there). One that has a name is
-// given no other (EINVAL), as measured. The file's mode is what the process's mask leaves of
-// all permissions, as measured. Not measured: a name outside the home and the mounts, where
-// nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops.
-func sysBind(p *Process, a []uint64) int64 {
-	f, errno := p.socketOf(a[0])
-	if errno != 0 {
-		return errno
-	}
-	s := f.sock
-	s.lastPID = p.pid
-	if s.udp != nil {
-		return p.udpBind(s, a)
-	}
-	if s.icmp != nil {
-		return p.icmpBind(s, a)
-	}
-	if p.controlStops(s, "bind", a) {
-		return -eNOSYS
-	}
-	if s.tcp != nil {
-		return p.tcpBind(s, a)
-	}
-	if s.route { // as measured
-		return -eINVAL
-	}
-	if s.events != nil || !s.lone && s.datagram == nil && s.name == nil {
-		p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
-		return -eNOSYS
-	}
+// bindLocal gives a local stream or datagram socket a filesystem path name.
+func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	path, given, errno := p.localPath(a[1], a[2], true)
 	switch {
 	case errno != 0:
 		return errno
-	case s.bound:
+	case b.bound:
 		return -eINVAL
-	case s.name != nil:
+	case b.name != nil:
 		// An end that was accepted is named as the one that listened and has no file of its
 		// own: the source would bind it, which was not measured.
 		p.unimplemented("bind of a socket that was accepted", a)
@@ -137,9 +830,23 @@ func sysBind(p *Process, a []uint64) int64 {
 		return hostErrno(err)
 	}
 	p.m.sockets[hostFileOf(&st)] = s
-	s.name, s.bound = given, true
+	b.name, b.bound = given, true
 	p.created(t)
 	return hostCall(syscall.Fchmod(h, 0o777&^p.umask()))
+}
+
+// sysBind is bind(socket, address, its size): the socket is given a name, a file that is made
+// for it and may not be there already (EADDRINUSE, whatever is there). One that has a name is
+// given no other (EINVAL), as measured. The file's mode is what the process's mask leaves of
+// all permissions, as measured. Not measured: a name outside the home and the mounts, where
+// nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops.
+func sysBind(p *Process, a []uint64) int64 {
+	f, errno := p.socketOf(a[0])
+	if errno != 0 {
+		return errno
+	}
+	f.sock.lastPID = p.pid
+	return f.sock.proto.bind(p, f.sock, a)
 }
 
 // sysListen is listen(socket, how many may wait): one with a name takes those who connect to
@@ -151,31 +858,8 @@ func sysListen(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	s := f.sock
-	s.lastPID = p.pid
-	switch {
-	case s.udp != nil, s.icmp != nil: // as measured
-		return -eOPNOTSUPP
-	case p.controlStops(s, "listen", a):
-		return -eNOSYS
-	case s.tcp != nil:
-		return p.tcpListen(s, a)
-	case s.datagram != nil: // nobody connects to one of these to be accepted, as measured
-		return -eOPNOTSUPP
-	case s.route: // as measured
-		return -eOPNOTSUPP
-	case s.events != nil || !s.lone:
-		p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
-		return -eNOSYS
-	case !s.bound:
-		return -eINVAL
-	}
-	s.listening, s.backlog = true, int(int32(a[1]))
-	s.listenCred = p.credentials() // each time it is told to: from the source (unp_listen)
-	if s.backlog <= 0 || s.backlog > mostWaiting {
-		s.backlog = mostWaiting
-	}
-	return 0
+	f.sock.lastPID = p.pid
+	return f.sock.proto.listen(p, f.sock, a)
 }
 
 // sysConnect is connect(socket, address, its size) to the socket bound to a path that listens
@@ -190,95 +874,8 @@ func sysConnect(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	s := f.sock
-	s.lastPID = p.pid
-	if s.udp != nil {
-		return p.udpConnect(s, a)
-	}
-	if s.icmp != nil {
-		return p.icmpConnect(s, a)
-	}
-	if s.control != nil {
-		return p.controlConnect(s, a)
-	}
-	if s.tcp != nil {
-		return p.tcpConnect(f, a, false)
-	}
-	if s.route { // as measured
-		return -eINVAL
-	}
-	if s.events != nil {
-		p.unimplemented("connect of the kernel's event socket", a)
-		return -eNOSYS
-	}
-	if s.datagram != nil {
-		// One connected already is connected to nobody before the address is judged, by the
-		// source, but for an address that cannot be read at all.
-		switch {
-		case a[2] > mostOfAddress:
-			return -eNAMETOOLONG
-		case a[1] == 0:
-			return -eINVAL
-		}
-		s.disconnect()
-		path, _, errno := p.localPath(a[1], a[2], false)
-		if errno != 0 {
-			return errno
-		}
-		return p.datagramConnect(s, path)
-	}
-	path, _, errno := p.localPath(a[1], a[2], false) // the address is looked at first, by the source
-	switch {
-	case errno != 0:
-		return errno
-	case s.listening:
-		return -eOPNOTSUPP
-	case !s.lone && s.cantSend && s.cantReceive:
-		// One whose other end has gone is connected no more, to the source, and may connect
-		// again, which was not measured.
-		p.unimplemented("connect of a socket whose other end has gone", a)
-		return -eNOSYS
-	case !s.lone:
-		return -eISCONN
-	}
-	if p.m.cfg.Network && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
-		return p.dnsConnect(s)
-	}
-	t, ok := p.writableTarget(path)
-	if !ok {
-		if _, there := p.resolve(path); there {
-			return -eNOTSOCK
-		}
-		return -eNOENT
-	}
-	var st syscall.Stat_t
-	if err := statInRoot(t.root, t.rel, true, &st); err != nil {
-		return hostErrno(err)
-	}
-	to := p.m.sockets[hostFileOf(&st)]
-	if to != nil {
-		p.m.socketAsked(p, to)
-	}
-	switch {
-	case to == nil:
-		return -eNOTSOCK
-	case to.datagram != nil && to.datagram.closed: // nobody has it, which is said first, by the source
-		return -eCONNREFUSED
-	case to.datagram != nil: // a socket of another kind, as measured
-		return -ePROTOTYPE
-	case !to.listening, len(to.pending) >= to.backlog: // as many wait as may, as measured
-		return -eCONNREFUSED
-	}
-	end := &socket{pair: s.pair, second: true, name: to.name, peer: s, sends: to.sends, takes: to.takes, reuse: to.reuse} // with the sizes and SO_REUSEADDR of the one that listens, as measured
-	s.peer, s.lone = end, false
-	end.peerCred, s.peerCred = p.credentials(), to.listenCred
-	end.lastPID = to.lastPID
-	to.pending = append(to.pending, end)
-	to.tell(true, false)
-	s.tell(false, true)
-	p.socketChanged(to)
-	p.socketChanged(s) // it can be written now, to who watches for that
-	return 0
+	f.sock.lastPID = p.pid
+	return f.sock.proto.connect(p, f, a)
 }
 
 // sysAccept is accept(socket, where the address of who connected goes, its size): a new
@@ -294,62 +891,10 @@ func sysAccept(p *Process, a []uint64) int64 {
 	if a[1] != 0 {
 		p.u32(a[2]) // where the address's size is said is read before anything else, by the source
 	}
-	switch {
-	case f.sock.udp != nil, f.sock.icmp != nil: // as measured
-		return -eOPNOTSUPP
-	case p.controlStops(f.sock, "accept", a):
-		return -eNOSYS
-	case f.sock.route:
-		p.unimplemented("accept on a routing socket, which was not measured", a)
-		return -eNOSYS
-	case f.sock.events != nil: // the kernel's own takes nobody, by the source
-		return -eOPNOTSUPP
-	case f.sock.datagram != nil: // nor does a datagram socket, as measured
-		return -eOPNOTSUPP
-	case !f.sock.listening:
-		return -eINVAL
-	}
-	op := &pipeOp{f: f, accepting: true, address: a[1], length: a[2]}
-	if r, ok := p.tryAccept(op); ok {
-		return r
-	}
-	if f.flags&flagNonblock != 0 {
-		return -eAGAIN
-	}
-	p.current.pipeOp = op
-	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
-	return 0
+	return f.sock.proto.accept(p, f, a)
 }
 
 // tryAccept gives the first that waits a descriptor, if any does.
 func (p *Process) tryAccept(op *pipeOp) (int64, bool) {
-	s := op.f.sock
-	if s.tcp != nil {
-		return p.tcpTryAccept(op)
-	}
-	switch {
-	case !s.listening: // closed by another thread meanwhile: from the source, not measured
-		return -eCONNABORTED, true
-	case len(s.pending) == 0:
-		return 0, false
-	}
-	end := s.pending[0]
-	s.pending = s.pending[1:]
-	s.lastPID, end.lastPID = p.pid, p.pid
-	if p.full() {
-		// With no descriptor to give, the one that waited is let go, by the source: who
-		// connected finds the other end gone.
-		end.cantSend, end.cantReceive = true, true
-		end.peer.cantSend, end.peer.cantReceive = true, true
-		end.peer.tell(true, true)
-		p.socketChanged(end)
-		return -eMFILE, true
-	}
-	const readWrite = 2 // O_RDWR
-	n := p.newFD(&fd{kind: socketFD, sock: end, flags: readWrite | op.f.flags&flagNonblock, refs: 1, noSigpipe: op.f.noSigpipe})
-	if op.address != 0 && op.length != 0 {
-		p.socketName([]uint64{0, op.address, op.length}, end.peer.name)
-	}
-	p.socketChanged(s)
-	return int64(n), true
+	return op.f.(*socketFD).sock.proto.tryAccept(p, op)
 }

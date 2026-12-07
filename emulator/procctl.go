@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -487,10 +486,4 @@ func sysProcessPolicy(p *Process, a []uint64) int64 {
 	default:
 		return -eINVAL
 	}
-}
-
-// isDirectory says whether an open host file is a directory.
-func (p *Process) isDirectory(f *fd) bool {
-	var st syscall.Stat_t
-	return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFDIR
 }

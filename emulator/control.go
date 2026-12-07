@@ -34,6 +34,7 @@ const (
 )
 
 type kernControl struct {
+	baseProto
 	part    uint32   // the part it is connected to, by its number
 	unit    uint32   // which of the part's connections this is, once it is one
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
@@ -43,36 +44,128 @@ type kernControl struct {
 	manyAgents bool        // whether it may register more than one
 }
 
+func (*kernControl) acceptsExcept() bool { return false }
+
+func (c *kernControl) close(p *Process, _ *socket, _ bool) {
+	if c.part == agentsID {
+		p.agentsClosed(c)
+	}
+}
+
+func (c *kernControl) bind(p *Process, s *socket, a []uint64) int64 {
+	p.controlStops(s, "bind", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) listen(p *Process, s *socket, a []uint64) int64 {
+	p.controlStops(s, "listen", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) connect(p *Process, f *socketFD, a []uint64) int64 {
+	return p.controlConnect(f.sock, a)
+}
+
+func (c *kernControl) accept(p *Process, f *socketFD, a []uint64) int64 {
+	p.controlStops(f.sock, "accept", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
+	return p.controlSend(f, data, flags)
+}
+
+func (c *kernControl) sendmsg(p *Process, f *socketFD, _ messageHeader, a []uint64) int64 {
+	p.controlStops(f.sock, "sendmsg", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) trySend(p *Process, op *pipeOp) (int64, bool) {
+	p.controlStops(op.f.(*socketFD).sock, "a send that waited", nil)
+	return -eNOSYS, true
+}
+
+func (c *kernControl) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	return p.controlReceive(f, op)
+}
+
+func (c *kernControl) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	p.controlStops(op.f.(*socketFD).sock, "a receive that waited", nil)
+	return -eNOSYS, true
+}
+
+func (c *kernControl) shutdown(p *Process, s *socket, a []uint64) int64 {
+	p.controlStops(s, "shutdown", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	if c.part == agentsID && a[1] == protocolControl {
+		return p.agentsGetOption(c, a)
+	}
+	said, measured := p.controlOption(f.sock, a)
+	if a[1] == levelSocket && a[2] == optionNoSignal {
+		said, measured = uint32(truth(f.noSigpipe)), true
+	}
+	if !measured {
+		p.controlStops(f.sock, "getsockopt of an option", a)
+		return -eNOSYS
+	}
+	return p.writeSockOptU32(a, said)
+}
+
+func (c *kernControl) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	switch {
+	case c.unit != 0 && a[1] == levelSocket && a[2] == optionReceiveSize && a[4] == 4 && p.u32(a[3]) >= 300 && p.u32(a[3]) <= 1<<20: // kept as it is given, as measured from 300 to 1 MB
+		c.holds = p.u32(a[3])
+		return 0
+	case a[1] == levelSocket && a[2] == optionNoSignal && a[4] == 4: // as measured
+		f.noSigpipe = p.u32(a[3]) != 0
+		return 0
+	case c.part == agentsID && a[1] == protocolControl:
+		return p.agentsSetOption(c, a)
+	}
+	p.controlStops(f.sock, "setsockopt", a)
+	return -eNOSYS
+}
+
+func (c *kernControl) getsockname(*Process, *socket, []uint64) int64 { return -eOPNOTSUPP }
+func (c *kernControl) getpeername(p *Process, s *socket, a []uint64) int64 {
+	return p.controlPeer(s, a)
+}
+func (c *kernControl) ioctl(p *Process, f *socketFD, a []uint64) int64 {
+	return p.controlIoctl(f, a)
+}
+func (c *kernControl) stat(p *Process, _ *socketFD) []byte { return p.controlStat(c) }
+func (c *kernControl) ready(_ *socket, sending bool) bool {
+	return sending == (c.unit != 0) || !sending && len(c.answers) > 0
+}
+func (c *kernControl) polled(s *socket, events uint16) uint16 { return s.controlPolled(events) }
+
 func (p *Process) controlSocket() int64 {
 	if p.full() {
 		return -eMFILE
 	}
 	p.m.pipes++
 	const readWrite = 2 // O_RDWR
-	return int64(p.newFD(&fd{kind: socketFD, sock: &socket{pair: &socketPair{id: p.m.pipes}, control: &kernControl{}}, flags: readWrite, refs: 1}))
+	return int64(p.newFD(newSocketFD(&socket{proto: &kernControl{}, pair: &socketPair{id: p.m.pipes}}, readWrite)))
 }
 
 // controlStops stops the run for something asked of a control socket that was not measured.
 func (p *Process) controlStops(s *socket, what string, a []uint64) bool {
-	if s.control == nil {
-		return false
-	}
 	p.unimplemented(what+" of a control socket (PF_SYSTEM, SYSPROTO_CONTROL), which was not measured", a)
 	return true
 }
 
 // controlIoctl is ioctl: the number of the part that has a name (CTLIOCGINFO), ENOENT of a
 // name there is not, as measured.
-func (p *Process) controlIoctl(f *fd, a []uint64) int64 {
+func (p *Process) controlIoctl(f *socketFD, a []uint64) int64 {
 	if uint32(a[1]) == ioctlAvailable { // all that waits, as measured
-		p.write(a[2], le32(uint32(f.sock.control.waiting())))
+		p.write(a[2], le32(uint32(f.sock.proto.(*kernControl).waiting())))
 		return 0
 	}
 	if uint32(a[1]) == ioctlNonblocking {
-		f.flags &^= flagNonblock
-		if p.u32(a[2]) != 0 {
-			f.flags |= flagNonblock
-		}
+		f.setNonblock(p, a[2])
 		return 0
 	}
 	if n := uint32(a[1]); n == ioctlDeviceKind || n == ioctlGetTerm || n == ioctlGetSize { // as measured
@@ -111,7 +204,7 @@ func (p *Process) controlIoctl(f *fd, a []uint64) int64 {
 // measured. The connections are numbered from 1 as they are made, where a Mac's are whichever
 // its own daemons have left free.
 func (p *Process) controlConnect(s *socket, a []uint64) int64 {
-	c := s.control
+	c := s.proto.(*kernControl)
 	if a[1] == 0 || a[2] != 32 {
 		p.controlStops(s, "a connect with an address of another size", a)
 		return -eNOSYS
@@ -158,8 +251,8 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 // label and precedence; 224.0.0.0 to 239.255.255.255 is reached by the loopback. In a run that
 // was given the network (see outbound.go) it stops: from which of the host's addresses it
 // would be reached is not built.
-func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
-	c := f.sock.control
+func (p *Process) controlSend(f *socketFD, data []byte, flags uint64) int64 {
+	c := f.sock.proto.(*kernControl)
 	switch {
 	case flags != 0:
 		p.controlStops(f.sock, "a send with flags", []uint64{flags})
@@ -310,8 +403,8 @@ func (p *Process) controlSend(f *fd, data []byte, flags uint64) int64 {
 
 // controlReceive is the next answer. With none there a socket that does not wait is EAGAIN,
 // as measured; one that waits would wait for good, nothing here answering but at once.
-func (p *Process) controlReceive(f *fd, op *pipeOp) int64 {
-	c := f.sock.control
+func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
+	c := f.sock.proto.(*kernControl)
 	for _, part := range op.into {
 		op.room += part.size
 	}
@@ -348,7 +441,7 @@ func (c *kernControl) waiting() int {
 // has not received and of what it sends (nothing before it is connected), and how long the
 // answer is that waits first.
 func (p *Process) controlOption(s *socket, a []uint64) (uint32, bool) {
-	c := s.control
+	c := s.proto.(*kernControl)
 	switch {
 	case a[1] != levelSocket:
 	case a[2] == optionType:
@@ -366,11 +459,12 @@ func (p *Process) controlOption(s *socket, a []uint64) (uint32, bool) {
 // controlPolled is what poll answers, as measured: that it can be written, and read when an
 // answer waits; of one not yet connected, that it can be read, which says it is not.
 func (s *socket) controlPolled(events uint16) uint16 {
-	if s.control.unit == 0 { // one that is not connected is said to be readable, and not writable: as measured
+	c := s.proto.(*kernControl)
+	if c.unit == 0 { // one that is not connected is said to be readable, and not writable: as measured
 		return events & (pollIn | pollRdNorm)
 	}
 	answer := events & pollWriting
-	if len(s.control.answers) > 0 {
+	if len(c.answers) > 0 {
 		answer |= events & (pollIn | pollRdNorm)
 	}
 	return answer
@@ -388,11 +482,11 @@ func (p *Process) controlStat(c *kernControl) []byte {
 	return b
 }
 
-// controlFiltered is what a kqueue's two filters say, as measured: of one that is not connected
+// filtered is what a kqueue's two filters say, as measured: of one that is not connected
 // that it can be read, with nothing to read, and not that it can be written; of a connected
 // one how much waits to be read, and that 2048 can be written. Of more than one answer
 // waiting it is all of them, from the source and not measured.
-func (c *kernControl) filtered(filter int16) (data int64, ended bool, least int64, applies bool) {
+func (c *kernControl) filtered(_ *socket, filter int16, _ int64) (data int64, ended bool, least int64, applies bool) {
 	switch {
 	case c.unit == 0 && filter == filterRead:
 		return 0, false, 0, true
@@ -406,11 +500,12 @@ func (c *kernControl) filtered(filter int16) (data int64, ended bool, least int6
 
 // controlPeer is getpeername: the part and which of its connections, in 32 bytes, as measured.
 func (p *Process) controlPeer(s *socket, a []uint64) int64 {
-	if s.control.unit == 0 {
+	c := s.proto.(*kernControl)
+	if c.unit == 0 {
 		p.controlStops(s, "getpeername before it is connected", a)
 		return -eNOSYS
 	}
 	name := append([]byte{32, domainSystem}, le16(2)...)
-	name = append(name, le32(s.control.part, s.control.unit, 0, 0, 0, 0, 0)...)
+	name = append(name, le32(c.part, c.unit, 0, 0, 0, 0, 0)...)
 	return p.socketName(a, name)
 }

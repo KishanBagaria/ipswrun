@@ -229,28 +229,31 @@ func (p *Process) systemVolume() int64 {
 }
 
 // changeableFD is changeable for an open descriptor.
-func (p *Process) changeableFD(n uint64) (*fd, hostFile, int64) {
+func (p *Process) changeableFD(n uint64) (*hostFileFD, hostFile, int64) {
 	f := p.fds[n]
 	if f == nil {
 		return nil, hostFile{}, -eBADF
 	}
-	if f.path != "" {
-		p.from(f.path) // it is the file itself, whatever leads to it now (see blockedAt)
+	path := f.base().path
+	if path != "" {
+		p.from(path) // it is the file itself, whatever leads to it now (see blockedAt)
 	}
-	switch _, writable := p.writableTarget(f.path); {
-	case f.noFile(): // a pipe, a socket or a kqueue is no file, as measured of fchmod and fchmod_extended
-		return f, hostFile{}, -eINVAL
-	case f.kind == hostFD && f.path != "" && writable:
-	case f.kind == hostFD || f.kind == stdioFD:
-		return f, hostFile{}, -ePERM
+	hf, isHost := f.(*hostFileFD)
+	_, isStdio := f.(*stdioFile)
+	switch _, writable := p.writableTarget(path); {
+	case isNoFileFD(f): // a pipe, a socket or a kqueue is no file, as measured of fchmod and fchmod_extended
+		return nil, hostFile{}, -eINVAL
+	case isHost && path != "" && writable:
+	case isHost || isStdio:
+		return nil, hostFile{}, -ePERM
 	default:
-		return f, hostFile{}, p.systemVolume()
+		return nil, hostFile{}, p.systemVolume()
 	}
 	var st syscall.Stat_t
-	if err := syscall.Fstat(f.host, &st); err != nil {
-		return f, hostFile{}, hostErrno(err)
+	if err := syscall.Fstat(hf.host, &st); err != nil {
+		return nil, hostFile{}, hostErrno(err)
 	}
-	return f, hostFileOf(&st), 0
+	return hf, hostFileOf(&st), 0
 }
 
 // fileMode is a mode's permission bits as Go says them.
@@ -570,8 +573,8 @@ func (p *Process) ownerChanged(t target, id hostFile, change func() int64) int64
 }
 
 // ownerChangedFD is ownerChanged of a file a descriptor is open on, known by its path.
-func (p *Process) ownerChangedFD(f *fd, id hostFile, change func() int64) int64 {
-	t, ok := p.resolve(f.path)
+func (p *Process) ownerChangedFD(f fd, id hostFile, change func() int64) int64 {
+	t, ok := p.resolve(f.base().path)
 	if !ok || t.root == nil {
 		return change()
 	}
@@ -580,9 +583,9 @@ func (p *Process) ownerChangedFD(f *fd, id hostFile, change func() int64) int64 
 
 // modeChangedFD does what gives a file a descriptor is open on a mode and, where it did, tells
 // the record (see modeChanged), the file being known by its path.
-func (p *Process) modeChangedFD(f *fd, id hostFile, change func() int64) int64 {
+func (p *Process) modeChangedFD(f fd, id hostFile, change func() int64) int64 {
 	errno := change()
-	if t, ok := p.resolve(f.path); errno == 0 && ok && t.root != nil {
+	if t, ok := p.resolve(f.base().path); errno == 0 && ok && t.root != nil {
 		p.m.modeChanged(t, id)
 	}
 	return errno

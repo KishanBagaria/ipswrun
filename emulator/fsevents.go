@@ -58,6 +58,7 @@ type fsEvent struct {
 // fseWatcher is a descriptor of the device's giving: the kinds it wants, and the changes
 // that it has not read yet.
 type fseWatcher struct {
+	refFD
 	want     []int8
 	depth    int
 	queue    []*fsEvent
@@ -67,6 +68,58 @@ type fseWatcher struct {
 	skip     []uint32
 	latest   uint64
 	reader   *fseReader
+}
+
+func (fseWatcher) sendable() bool { return false }
+func (w *fseWatcher) selectCheck(writing bool) (bool, bool) {
+	return true, !writing && len(w.queue) > 0
+}
+func (w *fseWatcher) drop(p *Process) { p.fseventsClosed(w) }
+func (w *fseWatcher) read(p *Process, a []uint64) int64 {
+	return p.fseventsRead(w, a[1], a[2])
+}
+func (w *fseWatcher) ioctl(p *Process, a []uint64) int64 {
+	return p.fseventsIoctl(w, a)
+}
+func (w *fseWatcher) polled(_ *Process, events uint16) (uint16, bool) {
+	if len(w.queue) > 0 {
+		return events & pollIn, true
+	}
+	return 0, true
+}
+
+// fseDeviceFD is an open descriptor for /dev/fsevents itself.
+type fseDeviceFD struct {
+	refFD
+}
+
+func (fseDeviceFD) selectCheck(writing bool) (bool, bool) { return true, !writing }
+func (fseDeviceFD) polled(_ *Process, events uint16) (uint16, bool) {
+	return events & (pollReading | pollWriting), true
+}
+func (fseDeviceFD) fsync(*Process) int64 { return 0 }
+func (fseDeviceFD) read(*Process, []uint64) int64 {
+	return -eIO
+}
+func (f *fseDeviceFD) write(p *Process, a []uint64) int64 {
+	if f.flags&3 == 0 {
+		return -eBADF
+	}
+	p.unimplemented("a write to /dev/fsevents, which tells the kernel of changes it is to tell of", a)
+	return -eNOSYS
+}
+func (fseDeviceFD) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
+	if off != 0 || whence != 1 {
+		p.unimplemented("lseek of /dev/fsevents to anywhere but where it is", a)
+	}
+	return 0
+}
+func (fseDeviceFD) fstat(p *Process, buf uint64) int64 {
+	p.write(buf, fseventsStat())
+	return 0
+}
+func (f *fseDeviceFD) ioctl(p *Process, a []uint64) int64 {
+	return p.fseventsIoctl(f, a)
 }
 
 // fseReader is a thread that waits in read for a change.
@@ -127,7 +180,7 @@ func (p *Process) openFsevents(path string, flags uint64) (int64, bool) {
 	case p.uid != 0:
 		return -ePERM, true
 	}
-	n := p.newFD(&fd{kind: dataFD, path: fseventsDevice, fseDevice: true, flags: uint32(flags) & 3, refs: 1})
+	n := p.newFD(&fseDeviceFD{refFD: refFD{fdBase: fdBase{path: fseventsDevice, flags: uint32(flags) & 3}, refs: 1}})
 	if flags&0x1000000 != 0 { // O_CLOEXEC
 		p.cloexec[n] = true
 	}
@@ -135,15 +188,15 @@ func (p *Process) openFsevents(path string, flags uint64) (int64, bool) {
 }
 
 // fseventsIoctl is ioctl of the device and of a watcher's descriptor.
-func (p *Process) fseventsIoctl(f *fd, a []uint64) int64 {
+func (p *Process) fseventsIoctl(f fd, a []uint64) int64 {
 	cmd, arg := uint32(a[1]), a[2]
-	if f.fseDevice {
+	if _, isDev := f.(*fseDeviceFD); isDev {
 		if cmd != fseClone {
 			return -eINVAL
 		}
 		return p.fseventsClone(arg)
 	}
-	w := f.fse
+	w := f.(*fseWatcher)
 	switch cmd {
 	case 0x8004667e, 0x8004667d: // FIONBIO, FIOASYNC: taken, by the source
 	case fseCompact:
@@ -188,12 +241,16 @@ func (p *Process) fseventsClone(arg uint64) int64 {
 	if len(p.m.fse.watchers) >= fseWatchers { // by the source: a Mac's own daemons hold some of them
 		return -eNOSPC
 	}
-	w := &fseWatcher{depth: int(depth), entitled: strings.Contains(p.entitlements, "<key>com.apple.private.vfs.fsevents-")}
+	w := &fseWatcher{
+		refFD:    refFD{fdBase: fdBase{flags: 2, state: &status{flags: 2}}, refs: 1},
+		depth:    int(depth),
+		entitled: strings.Contains(p.entitlements, "<key>com.apple.private.vfs.fsevents-"),
+	}
 	for _, wanted := range want {
 		w.want = append(w.want, int8(wanted))
 	}
 	p.m.fse.watchers = append(p.m.fse.watchers, w)
-	n := p.newFD(&fd{kind: dataFD, fse: w, flags: 2, state: &status{flags: 2}, refs: 1})
+	n := p.newFD(w)
 	p.write(out, le32(uint32(n)))
 	p.note("  a watcher of the files' changes, as descriptor %d", n)
 	return 0
@@ -201,23 +258,16 @@ func (p *Process) fseventsClone(arg uint64) int64 {
 
 // fseventsClosed is the last descriptor of a watcher closed: it watches no more, and a read
 // that waits on it ends with nothing, by the source.
-func (p *Process) fseventsClosed(f *fd) {
-	if f.refs--; f.refs > 0 || f.fse == nil {
+func (p *Process) fseventsClosed(w *fseWatcher) {
+	if w.refs--; w.refs > 0 {
 		return
 	}
-	w := f.fse
 	p.m.fse.watchers = slices.DeleteFunc(p.m.fse.watchers, func(o *fseWatcher) bool { return o == w })
 	if r := w.waiting(); r != nil {
 		r.t.answer = &result{}
 		r.t.wake()
 	}
 	w.reader = nil
-}
-
-// fseReady says whether a descriptor of the device's is one select and poll say can be read:
-// the device itself always, a watcher once a change is queued for it, as measured.
-func (f *fd) fseReady() bool {
-	return f.fseDevice || f.fse != nil && len(f.fse.queue) > 0
 }
 
 // waiting is the thread that waits in read for the watcher's changes, if it still does.
@@ -232,11 +282,7 @@ func (w *fseWatcher) waiting() *fseReader {
 // fseventsRead is read of a watcher's descriptor: the records of the changes it has not read,
 // as many as fit whole; it waits if there are none. Room for less than 2048 bytes is EINVAL
 // (measured), and a second read while one waits EAGAIN (by the source).
-func (p *Process) fseventsRead(f *fd, buf, room uint64) int64 {
-	if f.fseDevice {
-		return -eIO
-	}
-	w := f.fse
+func (p *Process) fseventsRead(w *fseWatcher, buf, room uint64) int64 {
 	switch {
 	case room < fseLeastRoom:
 		return -eINVAL
@@ -250,7 +296,7 @@ func (p *Process) fseventsRead(f *fd, buf, room uint64) int64 {
 			return int64(len(out))
 		}
 	}
-	if f.status().flags&flagNonblock != 0 {
+	if w.status().flags&flagNonblock != 0 {
 		p.unimplemented("a read of the files' changes that is not to wait, with none to read", nil)
 		return -eNOSYS
 	}
@@ -454,8 +500,8 @@ func (p *Process) partOf(path string, info fileInfo) fsePart {
 
 // partFD is the file of a descriptor, by the name it was opened by or has been given since.
 func (p *Process) partFD(n uint64) (fsePart, bool) {
-	f := p.fds[n]
-	if f == nil || f.kind != hostFD || f.path == "" || under(f.path, "/dev") {
+	f, ok := p.fds[n].(*hostFileFD)
+	if !ok || f.path == "" || under(f.path, "/dev") {
 		return fsePart{}, false
 	}
 	info, errno := p.describeFD(f)
@@ -541,8 +587,8 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 	"fremovexattr": func(p *Process, a []uint64) func(int64) { return p.touchingFD(a[0], fseXattrRemoved) },
 	"ftruncate": func(p *Process, a []uint64) func(int64) { // and its content is other, which is told when it is closed
 		return func(r int64) {
-			f := p.fds[a[0]]
-			if r != 0 || f == nil || f.kind != hostFD {
+			f, ok := p.fds[a[0]].(*hostFileFD)
+			if r != 0 || !ok {
 				return
 			}
 			f.status().written = true
@@ -632,7 +678,7 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		return before(p, a)
 	}
 	if name == "mmap" && a[3]&1 != 0 { // shared: what is written through it is the file's, which is told when it is unmapped
-		if f := p.fds[a[4]]; f != nil && f.kind == hostFD && f.status().flags&3 != 0 && !under(f.path, "/dev") {
+		if f, ok := p.fds[a[4]].(*hostFileFD); ok && f.status().flags&3 != 0 && !under(f.path, "/dev") {
 			if watched {
 				return func(r int64) {
 					if r >= 0 {
@@ -715,8 +761,8 @@ func (p *Process) opening(path string, flags uint64) func(int64) {
 		if r < 0 {
 			return
 		}
-		f := p.fds[uint64(r)]
-		if f == nil || f.kind != hostFD || under(f.path, "/dev") {
+		f, ok := p.fds[uint64(r)].(*hostFileFD)
+		if !ok || under(f.path, "/dev") {
 			return
 		}
 		if there && flags&0x400 != 0 && flags&3 == 0 && watched {
@@ -751,10 +797,10 @@ func (p *Process) removing(path string) func(int64) {
 		return nil
 	}
 	whole := p.absolute(path)
-	var open []*fd // one that is open and written to is told of by this name when it is closed, as it was
+	var open []*hostFileFD // one that is open and written to is told of by this name when it is closed, as it was
 	for _, q := range p.m.procs {
-		for _, f := range q.fds {
-			if f.kind == hostFD && f.path == whole && f.fseGone == nil {
+		for _, fdEntry := range q.fds {
+			if f, ok := fdEntry.(*hostFileFD); ok && f.path == whole && f.fseGone == nil {
 				open = append(open, f)
 			}
 		}
@@ -873,12 +919,14 @@ func (p *Process) renaming(from, to string) func(int64) {
 			return
 		}
 		for _, q := range p.m.procs {
-			for _, f := range q.fds {
-				if f.kind == hostFD && f.path == now && f.status().written {
-					p.unimplemented("a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents)", nil)
-				}
-				if f.kind == hostFD && under(f.path, was) {
-					f.path = now + f.path[len(was):]
+			for _, fdEntry := range q.fds {
+				if f, ok := fdEntry.(*hostFileFD); ok {
+					if f.path == now && f.status().written {
+						p.unimplemented("a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents)", nil)
+					}
+					if under(f.path, was) {
+						f.path = now + f.path[len(was):]
+					}
 				}
 			}
 		}
@@ -916,9 +964,10 @@ func (p *Process) swapping(from, to string) func(int64) {
 			return
 		}
 		for _, q := range p.m.procs {
-			for _, f := range q.fds {
+			for _, fdEntry := range q.fds {
+				f, ok := fdEntry.(*hostFileFD)
 				switch {
-				case f.kind != hostFD:
+				case !ok:
 				case under(f.path, one):
 					f.path = two + f.path[len(one):]
 				case under(f.path, two):
@@ -954,8 +1003,8 @@ func (p *Process) touchingFD(n uint64, kind int32) func(int64) {
 // writing is a write to a file, of at least a byte: its content is other, which is told when
 // the last descriptor of that opening is closed (see fseventsWritten).
 func (p *Process) writing(n uint64) func(int64) {
-	f := p.fds[n]
-	if f == nil || f.kind != hostFD || f.status().written || under(f.path, "/dev") {
+	f, ok := p.fds[n].(*hostFileFD)
+	if !ok || f.status().written || under(f.path, "/dev") {
 		return nil
 	}
 	return func(r int64) {
@@ -967,7 +1016,7 @@ func (p *Process) writing(n uint64) func(int64) {
 
 // fseventsWritten is the last descriptor of an opening closed, of a file that was written
 // through it: its content is told as changed (4), by the name it has now, or had when it lost it.
-func (p *Process) fseventsWritten(f *fd, info fileInfo) {
+func (p *Process) fseventsWritten(f *hostFileFD, info fileInfo) {
 	if !p.m.filesWatched() {
 		return
 	}

@@ -33,33 +33,35 @@ func (p *Process) sandboxContainer(call int, a []uint64) int64 {
 		return -eFAULT
 	}
 	f := p.fds[p.u64(a[2])]
+	_, isDir := f.(*dirFile)
 	switch {
 	case f == nil:
 		return -eBADF
-	case f.noFile():
+	case isNoFileFD(f):
 		if call == 76 {
 			p.unimplemented("unmaking a container of what is no file", a)
 			return -eNOSYS
 		}
 		return -eNOTSUP
-	case f.kind != hostFD && f.kind != dirFD && f.kind != cacheFD && f.kind != dataFD || f.shared != nil:
+	case !isPlainFD(f) && !isDir:
 		p.unimplemented("an app's container of a descriptor that is of no file or folder", a)
 		return -eNOSYS
 	}
 	var id hostFile
-	if f.kind == hostFD {
+	_, isHost := f.(*hostFileFD)
+	if isHost {
 		var errno int64
 		if id, errno = hostFileOfFD(f); errno != 0 {
 			return errno
 		}
 	}
-	is := f.kind == hostFD && p.m.containers[id]
+	is := isHost && p.m.containers[id]
 	switch call {
 	case 75:
 		switch {
 		case !f.isDirectory():
 			return -eNOTSUP
-		case f.kind != hostFD: // the system volume's, which nothing writes
+		case !isHost: // the system volume's, which nothing writes
 			p.unimplemented("making an app's container of a folder of the system volume", a)
 			return -eNOSYS
 		case is:
@@ -78,7 +80,7 @@ func (p *Process) sandboxContainer(call int, a []uint64) int64 {
 		var answer uint64
 		if is {
 			answer = 3
-		} else if f.kind == hostFD && p.inContainer(path.Dir(f.path)) {
+		} else if hf, ok := f.(*hostFileFD); ok && p.inContainer(path.Dir(hf.path)) {
 			answer = 1
 		}
 		if out := p.u64(a[2] + 8); out != 0 {

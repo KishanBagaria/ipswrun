@@ -54,7 +54,7 @@ type pipe struct {
 
 // pipeOp is what a thread that waits on a pipe is in the middle of.
 type pipeOp struct {
-	f    *fd
+	f    fd
 	into []stretch // of a read: where it goes, and
 	room uint64    // how much there is room for in all
 	data []byte    // of a write: what is still to go in, and
@@ -83,11 +83,172 @@ type pipeOp struct {
 	from       []byte
 	named      bool
 	marks      uint32
-	files      []*fd
+	files      []fd
 	besideSize int // how much room what is beside the bytes takes in the socket
 	message    uint64
 	beside     []byte
 	truncated  bool
+}
+
+type pipeWaiter interface {
+	tryOp(p *Process, op *pipeOp) (int64, bool)
+}
+
+func isPipeOpID(f fd, id uint64) bool {
+	pf, ok := f.(*pipeFD)
+	return ok && pf.pipe != nil && id == pf.pipe.id
+}
+
+// pipeFD is an open end (or both ends, for a FIFO) of a pipe.
+type pipeFD struct {
+	refFD
+	pipe *pipe
+	both bool
+}
+
+func (pipeFD) watchable() bool                                { return true }
+func (pipeFD) pread(*Process, uint64, uint64) ([]byte, int64) { return nil, -eSPIPE }
+func (f *pipeFD) accessMode() uint64                          { return uint64(f.flags & 3) }
+func (f *pipeFD) writing() bool                               { return f.flags&flagWriteOnly != 0 }
+func (f *pipeFD) reads() bool                                 { return f.both || !f.writing() }
+func (f *pipeFD) writes() bool                                { return f.both || f.writing() }
+func (f *pipeFD) selectCheck(writing bool) (bool, bool)       { return true, f.pipeReady(writing) }
+func (f *pipeFD) drop(p *Process)                             { p.pipeClosed(f) }
+func (f *pipeFD) read(p *Process, a []uint64) int64 {
+	return p.pipeRead(f, []stretch{{a[1], a[2]}})
+}
+func (f *pipeFD) readv(p *Process, into []stretch) (int64, bool) {
+	return p.pipeRead(f, into), true
+}
+func (f *pipeFD) write(p *Process, a []uint64) int64 {
+	if r, checked := streamWriteCheck(p, a, func() int64 { return p.pipeWrite(f, nil) }); checked {
+		return r
+	}
+	return p.pipeWrite(f, p.read(a[1], a[2]))
+}
+func (f *pipeFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
+	return p.pipeWrite(f, p.readIovecs(iovAddr, iovcnt)), true
+}
+func (pipeFD) pwrite(*Process, []uint64) int64 { return -eSPIPE }
+func (f *pipeFD) fstat(p *Process, buf uint64) int64 {
+	if q := f.pipe; q.fifo && p.m.fifoPipes[q.named] == q {
+		return p.doStat(q.path, buf, true) // a named pipe is its file, as measured, while it has the name
+	}
+	p.write(buf, p.pipeStat(f))
+	return 0
+}
+func (f *pipeFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
+	return p.pipeFcntl(&f.fdBase, f.both, cmd, arg)
+}
+func (f *pipeFD) ioctl(p *Process, a []uint64) int64 {
+	switch uint32(a[1]) {
+	case ioctlAvailable: // of its own end: nothing waits to be read from the end that is written
+		var n uint32
+		if f.reads() && !(f.pipe.fifo && f.both) { // of a named pipe opened both ways: none, as measured
+			n = uint32(len(f.pipe.data))
+		}
+		p.write(a[2], le32(n))
+		return 0
+	case ioctlNonblock:
+		f.setNonblock(p, a[2])
+		return 0
+	}
+	return -eNOTTY
+}
+func (f *pipeFD) filtered(filter int16, asked kevent) (int64, bool, int64, bool) {
+	least := readLeast(filter, asked)
+	switch {
+	case f.pipe.fifo && filter == filterRead: // of a named pipe: never ended, by the source
+		return int64(len(f.pipe.data)), false, least, true
+	case f.pipe.fifo && filter == filterWrite:
+		return int64(f.pipe.size - len(f.pipe.data)), false, 1, true
+	case filter == filterRead && f.reads():
+		return int64(len(f.pipe.data)), f.pipe.writers == 0, least, true
+	case filter == filterWrite && f.writes() && f.pipe.readers == 0: // no room is said with the end, as measured
+		return 0, true, pipeBuf, true
+	case filter == filterWrite && f.writes():
+		return int64(f.pipe.size - len(f.pipe.data)), false, pipeBuf, true
+	case filter == filterWrite && !f.writes():
+		// EVFILT_WRITE on the read end of a pipe: never ready while writers exist, EV_EOF data=0
+		// once writers close, as measured on macOS 27.2.1.
+		return 0, f.pipe.writers == 0, 1, true
+	case filter == filterRead && !f.reads():
+		// EVFILT_READ on the write end of a pipe: never ready while readers exist, EV_EOF data=0
+		// once readers close, as measured on macOS 27.2.1.
+		return 0, f.pipe.readers == 0, 1, true
+	}
+	return 0, false, 0, false
+}
+func (f *pipeFD) told(*Process, int16) uint64 { return f.pipe.changes }
+func (f *pipeFD) polled(_ *Process, events uint16) (uint16, bool) {
+	if events&0x1E00 != 0 { // four bits poll has no name for: as measured
+		return pollInvalid, true
+	}
+	// Each end of a pipe answers for what it is for, and says that the other has gone only to
+	// one who asked about that.
+	q := f.pipe
+	switch {
+	case q.fifo:
+		// A named pipe is said to be readable when something is in it and writable when there
+		// is room, whichever way it was opened, and never ended, as measured of one with no
+		// writer and of one that is full.
+		var answer uint16
+		if len(q.data) > 0 {
+			answer |= events & pollReading
+		}
+		if q.size > len(q.data) {
+			answer |= events & pollWriting
+		}
+		return answer, true
+	case f.reads() && events&pollReading != 0:
+		var answer uint16
+		if len(q.data) > 0 || q.writers == 0 {
+			answer = events & pollReading
+		}
+		if q.writers == 0 {
+			answer |= pollHangup
+		}
+		return answer, true
+	case f.writes() && events&pollWriting != 0:
+		switch {
+		case q.readers == 0:
+			return pollHangup, true
+		case q.size-len(q.data) >= pipeBuf:
+			return events & pollWriting, true
+		}
+	}
+	return 0, true
+}
+func (f *pipeFD) tryOp(p *Process, op *pipeOp) (int64, bool) {
+	switch {
+	case op.opening:
+		return p.tryOpenFifo(op)
+	case op.sending:
+		return p.tryWrite(op)
+	default:
+		return p.tryRead(op)
+	}
+}
+
+func (p *Process) readIovecs(iovAddr, iovcnt uint64) []byte {
+	var all []byte
+	for i := uint64(0); i < iovcnt; i++ {
+		all = append(all, p.read(p.u64(iovAddr+16*i), p.u64(iovAddr+16*i+8))...)
+	}
+	return all
+}
+
+func streamWriteCheck(p *Process, a []uint64, check func() int64) (int64, bool) {
+	if a[2] != 0 && !p.readableAll(a[1], a[2]) {
+		// What cannot be written there at all is said before what was to be written is looked
+		// for, as measured: the end of a pipe that is read from, a socket that is not
+		// connected, one that takes no writes. Otherwise it is EFAULT.
+		if r := check(); r < 0 && r != -eAGAIN {
+			return r, true
+		}
+		return -eFAULT, true
+	}
+	return 0, false
 }
 
 // stretch is a piece of the guest's memory.
@@ -110,45 +271,7 @@ func (p *Process) put(op *pipeOp, data []byte) {
 	}
 }
 
-// streams says whether a descriptor is an end of a pipe or a socket: what is read and written
-// in order, and waited for.
-func (f *fd) streams() bool { return f.kind == pipeFD || f.kind == socketFD }
-
-// noFile says a descriptor is of a pipe, a socket of any kind or a kqueue: nothing on a volume,
-// which the calls that are a file's say alike of all three, as measured of fifteen kinds (fchdir,
-// fchmod, fstatfs, fsync and ftruncate EINVAL; F_GETPATH EBADF; a kqueue's watch of a file
-// EINVAL; fpathconf of a name's or a link's limit EINVAL; four bits poll has no name for
-// POLLNVAL; readv and writev of no pieces EINVAL).
-func (f *fd) noFile() bool { return f.streams() || f.kq != nil }
-
-// isRegularFile says whether a descriptor is of a regular file (host regular file, cache file, or
-// plain read-only data file — excluding kqueues, shared memory, NECP, and fsevents descriptors).
-func (f *fd) isRegularFile() bool {
-	if f.kq != nil || f.shared != nil || f.necp != nil || f.necpClient != nil || f.nexus != nil || f.fse != nil || f.fseDevice {
-		return false
-	}
-	switch f.kind {
-	case hostFD:
-		var st syscall.Stat_t
-		return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG
-	case cacheFD, dataFD:
-		return true
-	}
-	return false
-}
-
-// watchable says whether a kqueue can be told when the descriptor can be read or written: of
-// those, of an end of a terminal, of a regular file, or of host standard I/O (other than /dev/null).
-func (f *fd) watchable() bool {
-	if f.streams() || f.kind == ttyFD && !f.own || f.necpClient != nil || f.isRegularFile() {
-		return true
-	}
-	if f.kind == stdioFD {
-		k := f.input()
-		return k != inputOther && k != inputNothing
-	}
-	return false
-}
+// streamChanged wakes waiters on the pipe or socket pair with the given id.
 
 // fileChangedHost records a write or truncation to a host regular file so EV_CLEAR knotes re-arm
 // and threads blocked in kevent on an empty file wake up, as measured on macOS 27.2.1.
@@ -187,22 +310,15 @@ func sysPipe(p *Process, a []uint64) int64 {
 	p.m.pipes++
 	now := p.m.clock.now()
 	q := &pipe{id: p.m.pipes, size: pipeSize, readers: 1, writers: 1, made: now, written: now}
-	r := p.newFD(&fd{kind: pipeFD, pipe: q, refs: 1})
-	w := p.newFD(&fd{kind: pipeFD, pipe: q, flags: flagWriteOnly, refs: 1})
+	r := p.newFD(&pipeFD{refFD: refFD{refs: 1}, pipe: q})
+	w := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly}, refs: 1}, pipe: q})
 	p.setX(1, w)
 	return int64(r)
 }
 
-func (f *fd) writing() bool { return f.flags&flagWriteOnly != 0 }
-
-// reads and writes say what a pipe's descriptor is for: one or the other, or for a named pipe
-// opened so, both.
-func (f *fd) reads() bool  { return f.both || !f.writing() }
-func (f *fd) writes() bool { return f.both || f.writing() }
-
 // pipeClosed is the last descriptor of one end of a pipe closing, which those who wait on the
 // other are told.
-func (p *Process) pipeClosed(f *fd) {
+func (p *Process) pipeClosed(f *pipeFD) {
 	if f.refs--; f.refs > 0 {
 		return // a duplicate is still open, or another process's
 	}
@@ -228,7 +344,7 @@ func (p *Process) pipeClosed(f *fd) {
 // pipeRead reads from a pipe: what is there, up to what was asked for. With nothing there it is
 // the end if no writer is left, and otherwise a wait, or for a descriptor that does not wait an
 // error.
-func (p *Process) pipeRead(f *fd, into []stretch) int64 {
+func (p *Process) pipeRead(f *pipeFD, into []stretch) int64 {
 	if !f.reads() {
 		return -eBADF
 	}
@@ -251,7 +367,7 @@ func (p *Process) pipeRead(f *fd, into []stretch) int64 {
 }
 
 func (p *Process) tryRead(op *pipeOp) (int64, bool) {
-	q := op.f.pipe
+	q := op.f.(*pipeFD).pipe
 	n := min(uint64(len(q.data)), op.room)
 	switch {
 	case n > 0:
@@ -270,7 +386,7 @@ func (p *Process) tryRead(op *pipeOp) (int64, bool) {
 // pipeWrite writes to a pipe: all of it, waiting for room as often as it takes, or for a
 // descriptor that does not wait as much as there is room for. With no reader left it is an
 // error, and a signal.
-func (p *Process) pipeWrite(f *fd, data []byte) int64 {
+func (p *Process) pipeWrite(f *pipeFD, data []byte) int64 {
 	if !f.writes() {
 		return -eBADF
 	}
@@ -291,9 +407,10 @@ func (p *Process) pipeWrite(f *fd, data []byte) int64 {
 
 // tryWrite puts in what there is room for, and says whether that is the end of the write.
 func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
-	q := op.f.pipe
+	f := op.f.(*pipeFD)
+	q := f.pipe
 	if q.readers == 0 {
-		return p.brokenPipe(op.f, false), true
+		return p.brokenPipe(f, false), true
 	}
 	if len(op.data) == 0 {
 		return op.done, true
@@ -313,7 +430,7 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 	}
 	q.data = append(q.data, op.data[:n]...)
 	op.data, op.done = op.data[n:], op.done+int64(n)
-	op.f.flags |= flagWritten
+	f.flags |= flagWritten
 	q.written = p.m.clock.now()
 	p.pipeChanged(q)
 	return op.done, len(op.data) == 0
@@ -323,8 +440,8 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 // descriptor asked for none or the process ignores it. The signal ends a process that has not
 // said what to do with it. One that has a handler for it, which nothing here would run, is not
 // implemented.
-func (p *Process) brokenPipe(f *fd, quiet bool) int64 {
-	if !f.noSigpipe && !quiet {
+func (p *Process) brokenPipe(f fd, quiet bool) int64 {
+	if !f.base().noSigpipe && !quiet {
 		p.sendSignal(pendingSignal{sig: sigPipe, status: sigPipe, pid: p.pid, uid: p.uid, to: p.current})
 	}
 	return -ePIPE
@@ -354,26 +471,13 @@ func (m *Machine) streamChanged(id uint64) {
 				// it asked for once.
 				continue
 			}
-			try := owner.tryRead
-			switch {
-			case op.f.kind == ttyFD:
-				try = owner.tryTerminal
-			case op.f.kind == socketFD && op.accepting:
-				try = owner.tryAccept
-			case op.f.kind == socketFD && op.connecting:
-				try = owner.tryConnect
-			case op.f.kind == socketFD && op.sending:
-				try = owner.trySend
-			case op.f.kind == socketFD:
-				try = owner.tryReceive
-			case op.opening:
-				try = owner.tryOpenFifo
-			case op.sending:
-				try = owner.tryWrite
+			waiter, ok := op.f.(pipeWaiter)
+			if !ok {
+				continue
 			}
 			op.trying = true
-			r, ok := owner.tryPipeOp(try, op)
-			if op.trying = false; ok {
+			r, done := owner.tryPipeOp(waiter, op)
+			if op.trying = false; done {
 				t.pipeOp = nil
 				t.answer = &result{x0: uint64(max(r, -r)), carry: r < 0}
 				t.wake()
@@ -402,7 +506,7 @@ func (m *Machine) streamChanged(id uint64) {
 
 // tryPipeOp runs a deferred pipe/socket operation with memory-protection checking enabled,
 // converting a fault on the waiter's buffer into EFAULT.
-func (p *Process) tryPipeOp(try func(*pipeOp) (int64, bool), op *pipeOp) (r int64, ok bool) {
+func (p *Process) tryPipeOp(w pipeWaiter, op *pipeOp) (r int64, ok bool) {
 	prev := p.checkProt
 	p.checkProt = true
 	defer func() {
@@ -414,16 +518,11 @@ func (p *Process) tryPipeOp(try func(*pipeOp) (int64, bool), op *pipeOp) (r int6
 			r, ok = -eFAULT, true
 		}
 	}()
-	return try(op)
+	return w.tryOp(p, op)
 }
 
-// pipeReady says whether a descriptor of a pipe can be read, or written, without waiting, as
-// select has it. Each end is asked about itself: the writing end has nothing to read until its
-// reader has gone, and the reading end can always be written, though a write to it is refused.
-func (f *fd) pipeReady(writing bool) bool {
-	if f.kind == socketFD {
-		return f.sock.ready(writing)
-	}
+// pipeReady says whether a pipe can be read, or written, without waiting, as select has it.
+func (f *pipeFD) pipeReady(writing bool) bool {
 	q := f.pipe
 	if q.fifo { // a named pipe answers for itself, whichever way the descriptor was opened: from the source
 		if writing {
@@ -443,7 +542,7 @@ func (f *fd) pipeReady(writing bool) bool {
 }
 
 // pipeStat is the struct stat64 of either end of a pipe.
-func (p *Process) pipeStat(f *fd) []byte {
+func (p *Process) pipeStat(f *pipeFD) []byte {
 	q := f.pipe
 	b := make([]byte, 144)
 	le.PutUint16(b[4:], modePipe)
@@ -470,100 +569,39 @@ func (p *Process) pipeStat(f *fd) []byte {
 	return b
 }
 
-// pipeFcntl is fcntl of a pipe's descriptor, for the commands that are a pipe's own; false for
-// any other.
-func (p *Process) pipeFcntl(f *fd, cmd, arg uint64) (int64, bool) {
+// pipeFcntl handles F_GETFL, F_SETFL, F_SETNOSIGPIPE, and F_GETNOSIGPIPE on streams and terminals.
+func (p *Process) pipeFcntl(b *fdBase, both bool, cmd, arg uint64) (int64, bool) {
 	const getFlags, setFlags, setNoSigpipe, getNoSigpipe = 3, 4, 73, 74
 	switch cmd {
 	case getFlags:
-		if f.both { // opened to read and to write
-			return int64(f.flags | 2), true
+		if both { // opened to read and to write
+			return int64(b.flags | 2), true
 		}
-		return int64(f.flags), true
+		return int64(b.flags), true
 	case setFlags:
 		if arg&flagAsync != 0 {
 			p.unimplemented("a pipe that signals when it can be read or written (O_ASYNC)", nil)
 			return -eINVAL, true
 		}
 		const settable = flagNonblock | flagAppend
-		f.flags = f.flags&^settable | uint32(arg)&settable
+		b.flags = b.flags&^settable | uint32(arg)&settable
 		return 0, true
 	case setNoSigpipe:
-		f.noSigpipe = int32(arg) != 0
+		b.noSigpipe = int32(arg) != 0
 		return 0, true
 	case getNoSigpipe:
-		return int64(truth(f.noSigpipe)), true
+		return int64(truth(b.noSigpipe)), true
 	}
 	return 0, false
 }
 
-// sysIoctl answers what is asked of a pipe: how much there is to read, and whether to wait.
-// Nothing else here is a device that takes requests.
+// sysIoctl dispatches ioctl requests to the descriptor.
 func sysIoctl(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	if f == nil {
 		return -eBADF
 	}
-	if f.necp != nil {
-		return p.sessionOnly(a)
-	}
-	if f.nexus != nil {
-		p.unimplemented("ioctl of a nexus controller's descriptor", a)
-		return -eNOSYS
-	}
-	if f.fse != nil || f.fseDevice {
-		return p.fseventsIoctl(f, a)
-	}
-	if f.kind == ttyFD {
-		return p.terminalIoctl(f, a)
-	}
-	if r, ok := p.devIoctl(f, a); ok {
-		return r
-	}
-	if !f.streams() {
-		return -eNOTTY
-	}
-	if f.kind == socketFD && f.sock.control != nil {
-		return p.controlIoctl(f, a)
-	}
-	if f.kind == socketFD && f.sock.udp != nil {
-		return p.udpIoctl(f, a)
-	}
-	if f.kind == socketFD && f.sock.icmp != nil {
-		return p.icmpIoctl(f, a)
-	}
-	if f.kind == socketFD && f.sock.tcp != nil {
-		return p.tcpIoctl(f, a)
-	}
-	if f.kind == socketFD && f.sock.route {
-		return p.routeIoctl(f, a)
-	}
-	if f.kind == socketFD && f.sock.events != nil {
-		return p.eventIoctl(f, a)
-	}
-	if n := uint32(a[1]); f.kind == socketFD && (n == ioctlDeviceKind || n == ioctlGetTerm || n == ioctlGetSize) { // what kind of device a socket of the local domain is, and what a terminal is asked (FIODTYPE, TIOCGETA, TIOCGWINSZ): as measured, where a pipe says ENOTTY
-		return -eOPNOTSUPP
-	}
-	switch uint32(a[1]) {
-	case ioctlAvailable: // of its own end: nothing waits to be read from the end that is written
-		var n uint32
-		if f.kind == socketFD && f.sock.datagram != nil { // the messages and whom each is from, as measured
-			n = uint32(f.sock.datagram.bytes)
-		} else if f.kind == socketFD {
-			n = uint32(len(f.sock.data))
-		} else if f.reads() && !(f.pipe.fifo && f.both) { // of a named pipe opened both ways: none, as measured
-			n = uint32(len(f.pipe.data))
-		}
-		p.write(a[2], le32(n))
-		return 0
-	case ioctlNonblock:
-		f.flags &^= flagNonblock
-		if p.u32(a[2]) != 0 {
-			f.flags |= flagNonblock
-		}
-		return 0
-	}
-	return -eNOTTY
+	return f.ioctl(p, a)
 }
 
 // selectPipes is select where it is asked about a pipe or a file: it answers for the pipes,
@@ -579,17 +617,26 @@ func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
 		}
 		s.asked[i] = p.read(set, size)
 		for n := range a[0] {
-			if f := p.fds[n]; s.asked[i][n/8]>>(n%8)&1 != 0 && f != nil && (f.fse != nil || f.fseDevice) {
+			if s.asked[i][n/8]>>(n%8)&1 == 0 {
+				continue
+			}
+			f := p.fds[n]
+			if f == nil {
+				continue
+			}
+			switch f.(type) {
+			case *fseWatcher, *fseDeviceFD:
 				if i != 0 { // only whether it can be read was measured
 					p.unimplemented("select of /dev/fsevents or a watcher of the files' changes for anything but reading", a)
 					return -eNOSYS, true
 				}
-				found = true
 			}
-			if f := p.fds[n]; s.asked[i][n/8]>>(n%8)&1 != 0 && f != nil && (f.streams() || f.isFile() || f.kind == ttyFD && !f.own || f.input() != inputOther) {
+			if supported, _ := f.selectCheck(i == 1); supported {
 				found = true
-				if i == 0 && f.isWaitableHostStdin() {
-					s.stdinFD = f.host
+				if i == 0 {
+					if sf, ok := f.(*stdioFile); ok && sf.isWaitableHostStdin() {
+						s.stdinFD = sf.host
+					}
 				}
 			}
 		}
@@ -625,7 +672,10 @@ func (p *Process) selected(s *selecting) int64 {
 		out[i] = make([]byte, len(asked))
 		for n := range uint64(len(asked) * 8) {
 			f := p.fds[n]
-			if asked[n/8]>>(n%8)&1 == 0 || f == nil || i == 2 || !(f.fseReady() && i == 0 || f.streams() && f.pipeReady(i == 1) || f.isFile() || f.kind == ttyFD && !f.own && f.terminalReady(i == 1) || f.inputReady(i == 1)) {
+			if asked[n/8]>>(n%8)&1 == 0 || f == nil || i == 2 {
+				continue
+			}
+			if _, ready := f.selectCheck(i == 1); !ready {
 				continue
 			}
 			out[i][n/8] |= 1 << (n % 8)
@@ -684,7 +734,7 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 		dropReady()
 	case f == nil || !f.watchable():
 		return ok
-	case c.filter == filterSock && (f.kind != socketFD || f.sock.tcp == nil):
+	case c.filter == filterSock && !hasSockEvents(f):
 		return ok
 	case c.flags&evAdd != 0:
 		c.ext[0] = 0
@@ -696,32 +746,13 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	return true
 }
 
-// tcpSockEvents returns the EVFILT_SOCK note bits currently true of a TCP socket, whether it has
-// ended (EV_EOF), and the event data, as measured on macOS 27.2.1.
-func tcpSockEvents(s *socket) (bits uint32, eof bool, data int64) {
-	t := s.tcp
-	switch t.state {
-	case tcpConnected:
-		bits |= noteConnected
-		data = 1
-	case tcpRefused, tcpDropped:
-		bits |= noteConnected | noteDisconnected | noteConnReset | noteReadClosed | noteWriteClosed
-		eof = true
-		if t.failed != 0 {
-			data = t.failed
-		} else if t.state == tcpRefused {
-			data = eCONNREFUSED
-		} else {
-			data = eCONNRESET
-		}
+func hasSockEvents(f fd) bool {
+	sf, ok := f.(*socketFD)
+	if !ok {
+		return false
 	}
-	if s.cantReceive {
-		bits |= noteReadClosed
-	}
-	if s.cantSend {
-		bits |= noteWriteClosed
-	}
-	return bits, eof, data
+	_, _, _, ok = sf.sock.proto.sockEvents(sf.sock)
+	return ok
 }
 
 // watchedPipes makes an event of every end of a pipe a kqueue watches that can be read, or
@@ -744,11 +775,16 @@ func (p *Process) watchedPipes(q *kqueue) {
 		event.flags &^= evAdd | evEnable | evVanished // what was asked for, not what happened
 		event.fflags = 0
 		if key.filter == filterSock {
-			if f.kind != socketFD || f.sock.tcp == nil {
+			sf, ok := f.(*socketFD)
+			if !ok {
 				delete(q.pipes, key)
 				continue
 			}
-			bits, eof, data := tcpSockEvents(f.sock)
+			bits, eof, data, ok := sf.sock.proto.sockEvents(sf.sock)
+			if !ok {
+				delete(q.pipes, key)
+				continue
+			}
 			mask := w.fflags
 			if mask == 0 {
 				mask = ^uint32(0)
@@ -786,7 +822,9 @@ func (p *Process) watchedPipes(q *kqueue) {
 		}
 		if event.data = data; ended {
 			event.flags |= evEOF
-			event.fflags |= f.wrong()
+			if sf, ok := f.(*socketFD); ok {
+				event.fflags |= sf.sock.proto.wrong()
+			}
 		} else if data < least {
 			continue
 		}
@@ -816,164 +854,6 @@ const (
 	pollWriting = pollOut | pollWrBand
 )
 
-// isFile says whether a descriptor is of a file, which can always be read and written without
-// waiting: one of the host's that is no directory, or one of the build's.
-func (f *fd) isFile() bool {
-	switch f.kind {
-	case hostFD:
-		var st syscall.Stat_t
-		return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG
-	case cacheFD:
-		return true
-	case dataFD:
-		return f.kq == nil
-	}
-	return false
-}
-
-// isDirectory says whether a descriptor is of a directory.
-func (f *fd) isDirectory() bool {
-	if f.kind == hostFD {
-		var st syscall.Stat_t
-		return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFDIR
-	}
-	return f.kind == dirFD
-}
-
-// filtered is what a kqueue's filter for reading or for writing has to say of an end of a pipe
-// or of a socket: how much there is to read, or room to write, whether the other end has gone,
-// and the least there has to be for that to be an event while it has not. Not applies is the
-// end of a pipe that is not the one read, or written.
-func (f *fd) filtered(filter int16, asked kevent) (data int64, ended bool, least int64, applies bool) {
-	least = 1
-	if filter == filterRead && asked.fflags&noteLowWater != 0 {
-		least = max(asked.data, 1)
-	}
-	if f.necpClient != nil {
-		if filter == filterRead {
-			return int64(f.necpClient.unread()), false, 1, true
-		}
-		return 0, false, 0, false
-	}
-	if f.isRegularFile() {
-		if filter == filterWrite {
-			return 1, false, 1, true
-		}
-		if filter != filterRead {
-			return 0, false, 0, false
-		}
-		var data int64
-		switch f.kind {
-		case hostFD:
-			var st syscall.Stat_t
-			if syscall.Fstat(f.host, &st) != nil {
-				return 0, false, 1, true
-			}
-			pos, err := syscall.Seek(f.host, 0, 1) // SEEK_CUR
-			if err != nil {
-				return 0, false, 1, true
-			}
-			data = st.Size - pos
-		default:
-			data = f.size() - f.pos
-		}
-		if data != 0 {
-			// Regular files report ready whenever size != offset (even negative when past EOF),
-			// ignoring NOTE_LOWAT, as measured on macOS 27.2.1.
-			return data, false, data, true
-		}
-		return 0, false, 1, true
-	}
-	if f.kind == stdioFD {
-		return f.inputFiltered(filter, least)
-	}
-	if f.kind == ttyFD { // it says for itself whether there is an event, whatever the count
-		data, ended, ready := f.terminalFiltered(filter)
-		if ready {
-			return data, ended, 0, true
-		}
-		return data, false, data + 1, true
-	}
-	switch {
-	case f.kind == socketFD && f.sock.control != nil:
-		return f.sock.control.filtered(filter)
-	case f.kind == socketFD && f.sock.udp != nil:
-		return f.sock.udpFiltered(filter)
-	case f.kind == socketFD && f.sock.icmp != nil:
-		return f.sock.icmpFiltered(filter)
-	case f.kind == socketFD && f.sock.tcp != nil:
-		return f.sock.tcpFiltered(filter, least)
-	case f.kind == socketFD && f.sock.datagram != nil && filter == filterRead: // the messages that wait and whom each is from, by the source
-		return int64(f.sock.datagram.bytes), false, least, true
-	case f.kind == socketFD && f.sock.datagram != nil:
-		return datagramMost, false, 1, true
-	case f.kind == socketFD && f.sock.lone && filter == filterRead: // of one that listens: how many wait to be accepted
-		return int64(len(f.sock.pending)), false, 1, true
-	case f.kind == socketFD && f.sock.lone: // nothing can be sent to nobody
-		return 0, false, 1, true
-	case f.kind == socketFD && filter == filterRead:
-		return int64(len(f.sock.data)), f.sock.cantReceive, least, true
-	case f.kind == socketFD:
-		return int64(f.sock.space()), f.sock.cantSend, int64(f.sock.sendLeast()), true
-	case f.pipe != nil && f.pipe.fifo && filter == filterRead: // of a named pipe: never ended, by the source
-		return int64(len(f.pipe.data)), false, least, true
-	case f.pipe != nil && f.pipe.fifo && filter == filterWrite:
-		return int64(f.pipe.size - len(f.pipe.data)), false, 1, true
-	case filter == filterRead && f.reads():
-		return int64(len(f.pipe.data)), f.pipe.writers == 0, least, true
-	case filter == filterWrite && f.writes() && f.pipe.readers == 0: // no room is said with the end, as measured
-		return 0, true, pipeBuf, true
-	case filter == filterWrite && f.writes():
-		return int64(f.pipe.size - len(f.pipe.data)), false, pipeBuf, true
-	case f.pipe != nil && filter == filterWrite && !f.writes():
-		// EVFILT_WRITE on the read end of a pipe: never ready while writers exist, EV_EOF data=0
-		// once writers close, as measured on macOS 27.2.1.
-		return 0, f.pipe.writers == 0, 1, true
-	case f.pipe != nil && filter == filterRead && !f.reads():
-		// EVFILT_READ on the write end of a pipe: never ready while readers exist, EV_EOF data=0
-		// once readers close, as measured on macOS 27.2.1.
-		return 0, f.pipe.readers == 0, 1, true
-	}
-	return 0, false, 0, false
-}
-
-// told is how often something has happened to what a descriptor is of that a kqueue's filter
-// for reading, or for writing, tells of where it is watched for what is new (EV_CLEAR). As
-// measured: of a pipe anything, its own reads and writes too; of a stream socket, to read,
-// that more has come, that no more will or that something went wrong, and to write, what
-// frees room (see socket.tell). Of a pseudo-terminal it is anything, which is not a Mac's.
-func (p *Process) told(f *fd, filter int16) uint64 {
-	if f.necpClient != nil {
-		return f.necpClient.changes
-	}
-	if f.isRegularFile() {
-		var changes uint64
-		if f.kind == hostFD && p.m.fileChanges != nil {
-			var st syscall.Stat_t
-			if syscall.Fstat(f.host, &st) == nil {
-				changes = p.m.fileChanges[hostFileOf(&st)]
-			}
-		}
-		var seeks uint64
-		if f.state != nil {
-			seeks = f.state.seeks
-		}
-		return changes + seeks
-	}
-	switch f.kind {
-	case stdioFD:
-		return p.m.stdinChanges
-	case socketFD:
-		if s := f.sock; s.datagram == nil && s.events == nil && s.control == nil && s.udp == nil && s.icmp == nil {
-			return s.told[truth(filter == filterWrite)]
-		}
-		return f.sock.pair.changes
-	case ttyFD:
-		return f.tty.changes
-	}
-	return f.pipe.changes
-}
-
 // polled is what poll answers of one descriptor, for the events it was asked about; false if
 // nothing here says when the descriptor can be read or written (e.g. a non-waitable host fd).
 func (p *Process) polled(n int32, events uint16) (uint16, bool) {
@@ -984,77 +864,7 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 	case f == nil, f.isDirectory():
 		return pollInvalid, true
 	}
-	if f.kind == socketFD {
-		f.sock.lastPID = p.pid // see peerPID
-	}
-	switch {
-	case f.noFile() && events&0x1E00 != 0: // four bits poll has no name for: as measured
-		return pollInvalid, true
-	case f.kq != nil:
-		// As measured on macOS 27.2.1: poll on a kqueue fd with any write event (POLLOUT/POLLWRBAND)
-		// immediately reports POLLNVAL (EVFILT_WRITE -> EINVAL); read events report ready when the
-		// kqueue has pending events and wait otherwise.
-		if events&pollWriting != 0 {
-			return pollInvalid, true
-		}
-		if events&pollReading != 0 {
-			if count, _ := p.userKqueueReadyCount(f.kq, p.m.clock.now()); count > 0 {
-				return events & pollReading, true
-			}
-		}
-		return 0, true
-	case f.fse != nil: // readable once a change is queued, as measured
-		if f.fseReady() {
-			return events & pollIn, true
-		}
-		return 0, true
-	case f.isFile():
-		return events & (pollReading | pollWriting), true
-	case f.kind == socketFD:
-		return f.sock.polled(events), true
-	case f.input() != inputOther:
-		return f.inputPolled(events)
-	case f.kind == ttyFD && f.own: // /dev/tty is nothing poll can ask of, as measured
-		return pollInvalid, true
-	case f.kind == ttyFD:
-		return f.terminalPolled(events), true
-	case f.kind != pipeFD:
-		return 0, false
-	}
-	// Each end of a pipe answers for what it is for, and says that the other has gone only to
-	// one who asked about that.
-	q := f.pipe
-	switch {
-	case q.fifo:
-		// A named pipe is said to be readable when something is in it and writable when there
-		// is room, whichever way it was opened, and never ended, as measured of one with no
-		// writer and of one that is full.
-		var answer uint16
-		if len(q.data) > 0 {
-			answer |= events & pollReading
-		}
-		if q.size > len(q.data) {
-			answer |= events & pollWriting
-		}
-		return answer, true
-	case f.reads() && events&pollReading != 0:
-		var answer uint16
-		if len(q.data) > 0 || q.writers == 0 {
-			answer = events & pollReading
-		}
-		if q.writers == 0 {
-			answer |= pollHangup
-		}
-		return answer, true
-	case f.writes() && events&pollWriting != 0:
-		switch {
-		case q.readers == 0:
-			return pollHangup, true
-		case q.size-len(q.data) >= pipeBuf:
-			return events & pollWriting, true
-		}
-	}
-	return 0, true
+	return f.polled(p, events)
 }
 
 // polling is a poll that waits: for which descriptors, and where to answer.
@@ -1076,17 +886,22 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 	for i := uint64(0); i < w.count; i++ {
 		fdNum := int32(le.Uint32(out[8*i:]))
 		events := le.Uint16(out[8*i+4:])
-		if f := p.fds[uint64(fdNum)]; f != nil {
-			if f.fseDevice || f.fse != nil && events&^pollReading != 0 {
+		switch f := p.fds[uint64(fdNum)].(type) {
+		case *fseDeviceFD:
+			p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
+		case *fseWatcher:
+			if events&^pollReading != 0 {
 				p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
 			}
+		case *stdioFile:
 			if fdNum >= 0 && events&pollReading != 0 && f.isWaitableHostStdin() {
 				w.stdinFD = f.host
 			}
-			if fdNum >= 0 && f.kq != nil {
+		case *userKqueue:
+			if fdNum >= 0 {
 				w.hasKQ = true
-				if !slices.Contains(w.kqs, f.kq) {
-					w.kqs = append(w.kqs, f.kq)
+				if !slices.Contains(w.kqs, f) {
+					w.kqs = append(w.kqs, f)
 				}
 			}
 		}

@@ -275,7 +275,7 @@ func (p *Process) bsd(n int64) {
 	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again
 	p.pathWalk.reset()
 	changed, watched := p.changing(base, args), p.vnodeChanging(base, args)
-	if len(p.m.hosts) > 0 { // a thread that asks again and again without waiting hears of it too
+	if len(p.m.hosts) > 0 || len(p.m.dgramHosts) > 0 { // a thread that asks again and again without waiting hears of it too
 		p.m.hostEvents()
 	}
 	if p.takenStops(base, args) {
@@ -350,44 +350,49 @@ func sysMmap(p *Process, a []uint64) int64 {
 	// What is no file cannot be mapped (EINVAL; of a device ENODEV), and nor can a file opened
 	// to write only (EACCES), nor one of the system's be mapped to be shared and written: as
 	// measured.
+	hf, isHost := f.(*hostFileFD)
+	sf, isShm := f.(*shmFile)
+	cf, isCache := f.(*cacheFile)
+	_, isTTY := f.(*ttyFD)
+	_, isSem := f.(*semFD)
 	switch {
-	case (f.kind == dirFD || f.kind == hostFD && f.isDirectory()) && flags&mapShared != 0: // of a directory under the home, as measured
+	case f.isDirectory() && flags&mapShared != 0: // of a directory under the home, as measured
 		return -eNODEV
-	case f.kind == dirFD, f.kind == pipeFD, f.kind == socketFD, f.kind == ttyFD, f.kind == hostFD && f.isDirectory():
+	case f.isDirectory(), isStreamFD(f), isTTY:
 		return -eINVAL
-	case f.kind == hostFD && f.input() == inputNothing:
+	case isHost && hf.input() == inputNothing:
 		return -eNODEV
-	case f.kind == hostFD && f.accessMode() == 1:
+	case isHost && hf.accessMode() == 1:
 		return -eACCES
-	case (f.kind == cacheFD || f.kind == dataFD && f.shared == nil) && flags&mapShared != 0 && deny&2 == 0:
+	case (isCache || fdKindOf(f) == dataFD) && flags&mapShared != 0 && deny&2 == 0:
 		return -eACCES
 	}
-	if f.kind == semFD || f.kind == dataFD && f.shared != nil && flags&mapShared == 0 { // a semaphore, and shared memory mapped for oneself: as measured
+	if isSem || isShm && flags&mapShared == 0 { // a semaphore, and shared memory mapped for oneself: as measured
 		return -eINVAL
 	}
-	if f.shared != nil && flags&mapShared != 0 {
-		if f.kind == dataFD && f.flags&3 == 0 && deny&2 == 0 { // opened to read only and mapped to write: as measured
+	if isShm && flags&mapShared != 0 {
+		if sf.flags&3 == 0 && deny&2 == 0 { // opened to read only and mapped to write: as measured
 			return -ePERM
 		}
-		r := p.mapShared(f.shared, addr, length, off, fixed, deny)
-		if r > 0 && f.kind == dataFD && f.flags&3 == 0 {
+		r := p.mapShared(sf.shared, addr, length, off, fixed, deny)
+		if r > 0 && sf.flags&3 == 0 {
 			p.findRegion(uint64(r)).readOnly = true
 		}
 		return r
 	}
-	if f.kind == hostFD && flags&mapShared != 0 {
+	if isHost && flags&mapShared != 0 {
 		// A file mapped to be shared (see mappedfiles.go). One opened to read only is not
 		// mapped to be written (EACCES), and is never made writable after: as measured.
-		readOnly := f.accessMode() == 0
+		readOnly := hf.accessMode() == 0
 		if readOnly && deny&2 == 0 {
 			return -eACCES
 		}
-		mf, errno := p.mappedFor(f)
+		mf, errno := p.mappedFor(hf)
 		if errno != 0 {
 			return errno
 		}
-		p.m.beforeRead(f.host)
-		p.m.afterWrite(f.host)
+		p.m.beforeRead(hf.host)
+		p.m.afterWrite(hf.host)
 		r := p.mapFile(mf, addr, length, off, fixed, deny)
 		if r > 0 && readOnly {
 			p.findRegion(uint64(r)).readOnly = true
@@ -395,15 +400,15 @@ func sysMmap(p *Process, a []uint64) int64 {
 		return r
 	}
 	name := "?"
-	if f.path != "" {
-		name = f.path
+	if f.base().path != "" {
+		name = f.base().path
 	}
 	what := allocation{addr: addr, fixed: fixed, kind: fileRegion, name: "mmap:" + name, deny: deny}
-	if f.kind == cacheFD { // fetched by range, so only the pages the guest touches
-		what.file, what.off = f.cache, off
+	if isCache { // fetched by range, so only the pages the guest touches
+		what.file, what.off = cf.cache, off
 	} else {
 		var errno int64
-		if what.data, errno = p.pread(f, off, length); errno != 0 {
+		if what.data, errno = f.pread(p, off, length); errno != 0 {
 			return errno
 		}
 	}
@@ -452,12 +457,12 @@ func sysSharedRegionCheck(p *Process, a []uint64) int64 {
 
 // sysSharedRegionMap is dyld mapping the cache into the (empty) shared region. Pages stay lazy;
 // the kernel's page-in rebasing happens when a page is first touched.
-func (p *Process) mapSharedRegionEntry(f *fd, addr, size, fileOff uint64, prot, most uint32) {
+func (p *Process) mapSharedRegionEntry(f fd, addr, size, fileOff uint64, prot, most uint32) {
 	var backing bool
 	var address uint64
-	if f != nil && f.kind == cacheFD {
+	if cf, ok := f.(*cacheFile); ok {
 		for _, m := range p.cache.Mappings {
-			if m.File == f.cache && m.Offset == fileOff && m.Size == size {
+			if m.File == cf.cache && m.Offset == fileOff && m.Size == size {
 				backing, address = true, m.Address
 				break
 			}
@@ -528,7 +533,7 @@ func sysSharedRegionMap(p *Process, a []uint64) int64 {
 	for i := uint64(0); i < nmappings; i++ {
 		e := p.read(mappings+i*48, 48)
 		addr, size, fileOff, most, prot := le.Uint64(e), le.Uint64(e[8:]), le.Uint64(e[16:]), le.Uint32(e[40:]), le.Uint32(e[44:])
-		var f *fd
+		var f fd
 		if i < uint64(len(fds)) {
 			f = p.fds[fds[i]]
 		}
@@ -2021,7 +2026,7 @@ func (p *Process) quarantineOf(a []uint64, byPath bool) int64 {
 		switch {
 		case f == nil:
 			return -eBADF
-		case f.streams():
+		case isStreamFD(f):
 			return -eINVAL
 		}
 		id, errno = p.xattrFile(0, int64(le.Uint64(args)), 0, 0)
@@ -2299,7 +2304,8 @@ func (p *Process) sandboxPassthrough(a []uint64) int64 {
 		return -eBADF
 	}
 	var kind uint16 // as fstat shows it, of the descriptors measured
-	if f.kind == cacheFD || f.kind == dirFD || f.kind == hostFD {
+	switch f.(type) {
+	case *cacheFile, *dirFile, *hostFileFD:
 		if info, errno := p.describeFD(f); errno == 0 {
 			kind = info.mode & syscall.S_IFMT
 		}

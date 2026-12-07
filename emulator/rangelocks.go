@@ -60,11 +60,12 @@ const (
 
 // rangeAsked is the part of a file a struct flock names and the kind of lock, for a descriptor
 // that may hold one: a file of the host's.
-func (p *Process) rangeAsked(f *fd, arg uint64, a []uint64) (id hostFile, from, to uint64, kind int16, errno int64) {
-	if f.streams() {
+func (p *Process) rangeAsked(f fd, arg uint64, a []uint64) (id hostFile, from, to uint64, kind int16, errno int64) {
+	if isStreamFD(f) {
 		return id, 0, 0, 0, -eBADF
 	}
-	if f.kind != hostFD {
+	hf, ok := f.(*hostFileFD)
+	if !ok {
 		p.unimplemented("a lock on part of what is no file of the home's or a mount's", a)
 		return id, 0, 0, 0, -eNOSYS
 	}
@@ -72,13 +73,13 @@ func (p *Process) rangeAsked(f *fd, arg uint64, a []uint64) (id hostFile, from, 
 	start, length, whence := int64(le.Uint64(raw)), int64(le.Uint64(raw[8:])), int16(le.Uint16(raw[22:]))
 	kind = int16(le.Uint16(raw[20:]))
 	var st syscall.Stat_t
-	if err := syscall.Fstat(f.host, &st); err != nil {
+	if err := syscall.Fstat(hf.host, &st); err != nil {
 		return id, 0, 0, 0, hostErrno(err)
 	}
 	switch whence {
 	case 0:
 	case 1:
-		at, err := syscall.Seek(f.host, 0, 1)
+		at, err := syscall.Seek(hf.host, 0, 1)
 		if err != nil {
 			return id, 0, 0, 0, hostErrno(err)
 		}
@@ -116,11 +117,11 @@ func (m *Machine) against(id hostFile, owner lockOwner, from, to uint64, write b
 }
 
 // lockOwnerOf is who a lock asked for through a descriptor would be held by.
-func (p *Process) lockOwnerOf(f *fd, ofProcess bool) lockOwner {
+func (p *Process) lockOwnerOf(f fd, ofProcess bool) lockOwner {
 	if ofProcess {
 		return lockOwner{pid: p.pid}
 	}
-	return lockOwner{file: f.status()}
+	return lockOwner{file: f.base().status()}
 }
 
 // setRange is F_OFD_SETLK and F_OFD_SETLKW, and F_SETLK and F_SETLKW for a process's own.
@@ -128,16 +129,16 @@ func (p *Process) lockOwnerOf(f *fd, ofProcess bool) lockOwner {
 // (EINTR); a process that would wait for one that waits for it, straight or round by others,
 // is told so instead (EDEADLK), as measured of two, which the source looks for among
 // processes' locks only.
-func (p *Process) setRange(f *fd, arg uint64, wait, ofProcess bool, a []uint64) int64 {
+func (p *Process) setRange(f fd, arg uint64, wait, ofProcess bool, a []uint64) int64 {
 	return p.setRangeUntil(f, arg, wait, ofProcess, 0, a)
 }
 
 // setRangeTimed is F_OFD_SETLKWTIMEOUT: F_OFD_SETLKW that waits no longer than the time after
 // its flock, and is told ETIMEDOUT then, as measured; see lockTimeout for the times that are
 // no time. With nowhere to read what is asked from it is EFAULT, of a file, and EBADF of a pipe.
-func (p *Process) setRangeTimed(f *fd, arg uint64, a []uint64) int64 {
+func (p *Process) setRangeTimed(f fd, arg uint64, a []uint64) int64 {
 	switch {
-	case f.streams():
+	case isStreamFD(f):
 		return -eBADF
 	case arg == 0:
 		return -eFAULT
@@ -151,7 +152,7 @@ func (p *Process) setRangeTimed(f *fd, arg uint64, a []uint64) int64 {
 }
 
 // setRangeUntil is setRange that waits no longer than limit, if that is any time.
-func (p *Process) setRangeUntil(f *fd, arg uint64, wait, ofProcess bool, limit time.Duration, a []uint64) int64 {
+func (p *Process) setRangeUntil(f fd, arg uint64, wait, ofProcess bool, limit time.Duration, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
 	if errno != 0 {
 		return errno
@@ -408,7 +409,7 @@ func (m *Machine) unlockProcess(pid uint32) {
 // getRange is F_OFD_GETLK and F_GETLK: the lock that the one asked about would conflict with,
 // which is said to be of the process that holds it, or of none (-1) for an open file's, or that
 // there is none, with the rest of what was asked left as it was.
-func (p *Process) getRange(f *fd, arg uint64, ofProcess bool, a []uint64) int64 {
+func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
 	if errno != 0 {
 		return errno
@@ -469,7 +470,7 @@ func (m *Machine) unlockRanges(owner *status) {
 // that takes only signed ones: 0 for a program with a code signature, from where in the file it
 // is said to begin; EPERM, and why, for what has none or is no program there, as measured of a
 // file that is none and of the start of one that holds several.
-func (p *Process) checkLibrary(f *fd, arg uint64) int64 {
+func (p *Process) checkLibrary(f fd, arg uint64) int64 {
 	const unsigned = "Trying to load an unsigned library"
 	raw := p.read(arg, 24) // where it begins, room for a message, and the message
 	start, room, message := le.Uint64(raw), le.Uint64(raw[8:]), le.Uint64(raw[16:])
@@ -485,11 +486,11 @@ func (p *Process) checkLibrary(f *fd, arg uint64) int64 {
 // descriptorReader reads what a descriptor is of, from any place in it.
 type descriptorReader struct {
 	p *Process
-	f *fd
+	f fd
 }
 
 func (r descriptorReader) ReadAt(b []byte, at int64) (int, error) {
-	data, errno := r.p.pread(r.f, uint64(at), uint64(len(b)))
+	data, errno := r.f.pread(r.p, uint64(at), uint64(len(b)))
 	n := copy(b, data)
 	switch {
 	case errno != 0:
@@ -517,39 +518,46 @@ func sysFlock(p *Process, a []uint64) int64 {
 		return -eBADF
 	}
 	var id hostFile
-	switch {
-	case f.kind == hostFD:
+	switch td := f.(type) {
+	case *hostFileFD:
 		var st syscall.Stat_t
-		if err := syscall.Fstat(f.host, &st); err != nil {
+		if err := syscall.Fstat(td.host, &st); err != nil {
 			return hostErrno(err)
 		}
 		id = hostFileOf(&st)
-	case f.kind == ttyFD && !f.own: // each end of a terminal is a file of its own, as measured
-		id = hostFile{dev: ^uint64(0), ino: f.tty.id<<1 | uint64(truth(f.first))}
-	case f.streams(), f.shared != nil, f.kq != nil, f.kind == stdioFD: // as measured of a pipe, a socket, a kqueue and named memory
+	case *ttyFD:
+		if td.own {
+			p.unimplemented("a lock on the whole of what is no file, no directory and no terminal", a)
+			return -eNOSYS
+		}
+		// each end of a terminal is a file of its own, as measured
+		id = hostFile{dev: ^uint64(0), ino: td.tty.id<<1 | uint64(truth(td.first))}
+	case *pipeFD, *socketFD, *shmFile, *userKqueue, *stdioFile: // as measured of a pipe, a socket, a kqueue and named memory
 		return -eNOTSUP
-	case (f.kind == dirFD || f.kind == cacheFD || f.kind == dataFD) && f.path != "":
+	default:
+		k, path := fdKindOf(f), f.base().path
+		if (k != dirFD && k != cacheFD && k != dataFD) || path == "" {
+			p.unimplemented("a lock on the whole of what is no file, no directory and no terminal", a)
+			return -eNOSYS
+		}
 		// A file or directory of the system volume, which is the one its name says, as measured
 		// of /bin/ls and /usr/share.
 		if p.m.lockNames == nil {
 			p.m.lockNames = map[string]uint64{}
 		}
-		if _, ok := p.m.lockNames[f.path]; !ok {
-			p.m.lockNames[f.path] = uint64(len(p.m.lockNames))
+		if _, ok := p.m.lockNames[path]; !ok {
+			p.m.lockNames[path] = uint64(len(p.m.lockNames))
 		}
-		id = hostFile{dev: ^uint64(0) - 1, ino: p.m.lockNames[f.path]}
-	default:
-		p.unimplemented("a lock on the whole of what is no file, no directory and no terminal", a)
-		return -eNOSYS
+		id = hostFile{dev: ^uint64(0) - 1, ino: p.m.lockNames[path]}
 	}
-	m, owner := p.m, lockOwner{file: f.status(), whole: true}
+	m, owner := p.m, lockOwner{file: f.base().status(), whole: true}
 	kind := int16(lockNone)
 	switch {
 	case how&lockUnlock != 0:
 		m.takeRange(id, owner, 0, toTheEnd, lockNone)
 		m.retryRanges()
 		// A watch of the file is told, whether or not there was a lock, as measured.
-		if f.kind == hostFD {
+		if _, isHost := f.(*hostFileFD); isHost {
 			m.vnodeTold(id, noteFunlock)
 		} else {
 			p.vnodeUnmeasured(f, "an unlock (flock)")

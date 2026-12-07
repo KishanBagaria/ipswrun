@@ -45,6 +45,7 @@ const (
 )
 
 type dnsConn struct {
+	localStream
 	shared bool
 	closed bool
 }
@@ -52,25 +53,31 @@ type dnsConn struct {
 func (p *Process) dnsConnect(s *socket) int64 {
 	p.m.ensureEvents()
 	end := &socket{
+		proto: &dnsConn{localStream: localStream{
+			localBase: localBase{name: []byte("/var/run/mDNSResponder"), takes: socketSize},
+			sends:     socketSize,
+		}},
 		pair:   s.pair,
 		second: true,
-		name:   []byte("/var/run/mDNSResponder"),
 		peer:   s,
-		sends:  socketSize,
-		takes:  socketSize,
-		dns:    &dnsConn{},
 	}
-	s.peer, s.lone = end, false
+	s.peer = end
+	s.local().lone = false
 	return 0
 }
 
+func (d *dnsConn) peerChanged(p *Process, s *socket) {
+	p.dnsFeed(s)
+}
+
 func (p *Process) dnsFeed(end *socket) {
-	if end.dns == nil || end.dns.closed {
+	d, ok := end.proto.(*dnsConn)
+	if !ok || d.closed {
 		return
 	}
 	client := end.peer
 	if client == nil || client.cantReceive {
-		end.dns.closed = true
+		d.closed = true
 		return
 	}
 	for len(end.data) >= dnssdHdrSize {
@@ -78,15 +85,15 @@ func (p *Process) dnsFeed(end *socket) {
 		dlen := binary.BigEndian.Uint32(end.data[4:8])
 		op := binary.BigEndian.Uint32(end.data[12:16])
 		if ver != dnssdVersion || dlen > 65536 {
-			end.dns.closed = true
+			d.closed = true
 			return
 		}
 		total := dnssdHdrSize + int(dlen)
 		if len(end.data) < total {
 			return
 		}
-		needErrSock := end.dns.shared && op != dnssdOpCancel && op != dnssdOpRelease
-		if needErrSock && (len(end.rights) == 0 || end.rights[0].at >= total) {
+		needErrSock := d.shared && op != dnssdOpCancel && op != dnssdOpRelease
+		if needErrSock && (len(d.rights) == 0 || d.rights[0].at >= total) {
 			// On a shared connection, dnssd_clientstub sends the first total-1 bytes via sendto
 			// and the final byte via sendmsg carrying the return-error socketpair end (SCM_RIGHTS).
 			return
@@ -99,20 +106,22 @@ func (p *Process) dnsFeed(end *socket) {
 		end.data = end.data[total:]
 
 		var errSock *socket
-		for len(end.rights) > 0 && end.rights[0].at < total {
-			r := end.rights[0]
-			end.rights = end.rights[1:]
+		for len(d.rights) > 0 && d.rights[0].at < total {
+			r := d.rights[0]
+			d.rights = d.rights[1:]
 			for _, f := range r.files {
-				if f.kind == socketFD && errSock == nil {
-					errSock = f.sock
-				}
-				if f.refs--; f.refs <= 0 && f.kind == socketFD && f.sock != errSock {
-					p.socketClosed(f)
+				if sf, ok := f.(*socketFD); ok {
+					if errSock == nil {
+						errSock = sf.sock
+					}
+					if sf.refs--; sf.refs <= 0 && sf.sock != errSock {
+						p.socketClosed(sf)
+					}
 				}
 			}
 		}
-		for i := range end.rights {
-			end.rights[i].at -= total
+		for i := range d.rights {
+			d.rights[i].at -= total
 		}
 
 		sendInitErr := func(code int32) {
@@ -145,7 +154,7 @@ func (p *Process) dnsFeed(end *socket) {
 
 		switch op {
 		case dnssdOpConnection:
-			end.dns.shared = true
+			d.shared = true
 			sendInitErr(dnssdErrNoError)
 		case dnssdOpQuery:
 			// query_request payload: flags(u32), interfaceIndex(u32), fullname(cstr), rrtype(u16), rrclass(u16) [, TLVs...]
@@ -251,7 +260,8 @@ func (p *Process) dnsQueryAsync(end, client *socket, replyOp, flags, iface uint3
 			recs, err := hostQuery(ctx, strings.TrimSuffix(host, "."), rrtype)
 			m.post(func() {
 				m.dnsActive--
-				if end.dns == nil || end.dns.closed || client.cantReceive {
+				d, ok := end.proto.(*dnsConn)
+				if !ok || d.closed || client.cantReceive {
 					return
 				}
 				if err != nil || len(recs) == 0 {
@@ -273,7 +283,8 @@ func (p *Process) dnsQueryAsync(end, client *socket, replyOp, flags, iface uint3
 		found, err := hostLookup(ctx, strings.TrimSuffix(host, "."), protocols)
 		m.post(func() {
 			m.dnsActive--
-			if end.dns == nil || end.dns.closed || client.cantReceive {
+			d, ok := end.proto.(*dnsConn)
+			if !ok || d.closed || client.cantReceive {
 				return
 			}
 			var recs []dnsRecord
@@ -305,7 +316,8 @@ func (p *Process) dnsAddrInfoAsync(end, client *socket, flags, iface, proto uint
 		found, err := hostLookup(ctx, strings.TrimSuffix(host, "."), dnssdProtoIPv4|dnssdProtoIPv6)
 		m.post(func() {
 			m.dnsActive--
-			if end.dns == nil || end.dns.closed || client.cantReceive {
+			d, ok := end.proto.(*dnsConn)
+			if !ok || d.closed || client.cantReceive {
 				return
 			}
 			wantV4 := proto == 0 || proto&dnssdProtoIPv4 != 0

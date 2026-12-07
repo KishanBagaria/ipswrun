@@ -595,13 +595,13 @@ func TestSetexecCloforkLocksAndKqueue(t *testing.T) {
 		syscall.Fstat(hDrop, &stDrop)
 		idKeep, idDrop := hostFileOf(&stKeep), hostFileOf(&stDrop)
 
-		nKeep := p.newFD(&fd{kind: hostFD, host: hKeep, flags: syscall.O_RDWR})
-		_ = p.newFD(&fd{kind: hostFD, host: hDrop, flags: syscall.O_RDWR})
+		nKeep := p.newFD(&hostFileFD{fdBase: fdBase{flags: syscall.O_RDWR}, host: hKeep})
+		_ = p.newFD(&hostFileFD{fdBase: fdBase{flags: syscall.O_RDWR}, host: hDrop})
 		p.clofork[nKeep] = true // triggers nil-map panic if next.clofork is nil!
 
 		// Also add a dup'd pipe fd to verify refcount accounting on releaseForExec.
 		pp := &pipe{readers: 1, writers: 1}
-		pf := &fd{kind: pipeFD, pipe: pp, refs: 2}
+		pf := &pipeFD{refFD: refFD{refs: 2}, pipe: pp}
 		nPipe1 := p.newFD(pf)
 		nPipe2 := p.newFD(pf)
 		p.cloexec[nPipe2] = true
@@ -834,7 +834,7 @@ func TestLsofProcInfo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mFD := p.newFD(&fd{kind: hostFD, host: mh, path: gPath})
+		mFD := p.newFD(&hostFileFD{fdBase: fdBase{path: gPath}, host: mh})
 		mapAddr, carry, _ := p.trap(number(t, "mmap"), 0, pageSize, 1, 2, mFD, pageSize)
 		if carry || mapAddr == 0 {
 			t.Fatalf("mmap(hostFD, off=pageSize): carry=%v addr=%#x", carry, mapAddr)
@@ -857,7 +857,7 @@ func TestLsofProcInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		syscall.Seek(h, 5, 0)
-		hf := &fd{kind: hostFD, host: h, path: gPath, state: &status{descriptors: 2, flags: flagWritten}}
+		hf := &hostFileFD{fdBase: fdBase{path: gPath, state: &status{descriptors: 2, flags: flagWritten}}, host: h}
 		nFile := p.newFD(hf)
 		p.cloexec[nFile] = true
 		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, nFile, buf, 1200); carry || x0 != 1200 {
@@ -884,7 +884,7 @@ func TestLsofProcInfo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			dFD := p.newFD(&fd{kind: hostFD, host: dh, path: dev.path})
+			dFD := p.newFD(&hostFileFD{fdBase: fdBase{path: dev.path}, host: dh})
 			if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, dFD, buf, 1200); carry || x0 != 1200 {
 				t.Fatalf("call 3 flavor 2 %s = carry:%v x0:%d, want 1200", dev.path, carry, x0)
 			}
@@ -896,7 +896,7 @@ func TestLsofProcInfo(t *testing.T) {
 		}
 		// stdioFD connected to /dev/null also reports path "/dev/null" and Darwin rdev 3<<24|2.
 		if nh, err := syscall.Open("/dev/null", syscall.O_RDONLY, 0); err == nil {
-			sFD := p.newFD(&fd{kind: stdioFD, host: nh})
+			sFD := p.newFD(&stdioFile{host: nh})
 			if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 2, sFD, buf, 1200); carry || x0 != 1200 {
 				t.Fatalf("call 3 flavor 2 stdio /dev/null = carry:%v x0:%d, want 1200", carry, x0)
 			}
@@ -909,8 +909,8 @@ func TestLsofProcInfo(t *testing.T) {
 
 		// O_RDWR FIFO reports FREAD|FWRITE (3), and with O_NONBLOCK reports 7.
 		qFifo := &pipe{id: 4, size: fifoSize, readers: 1, writers: 1, fifo: true}
-		nFifoRW := p.newFD(&fd{kind: pipeFD, pipe: qFifo, both: true, refs: 1})
-		nFifoRWNB := p.newFD(&fd{kind: pipeFD, pipe: qFifo, both: true, flags: flagNonblock, refs: 1})
+		nFifoRW := p.newFD(&pipeFD{refFD: refFD{refs: 1}, pipe: qFifo, both: true})
+		nFifoRWNB := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagNonblock}, refs: 1}, pipe: qFifo, both: true})
 		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nFifoRW, buf, 184); carry || x0 != 184 {
 			t.Fatalf("call 3 flavor 6 O_RDWR fifo = carry:%v x0:%d, want 184", carry, x0)
 		}
@@ -954,11 +954,11 @@ func TestLsofProcInfo(t *testing.T) {
 
 		// Pipe fds for flavor 6, with consecutive pipe IDs (2 and 3) to verify distinct handles.
 		q := &pipe{id: 2, size: pipeSize, readers: 1, writers: 1, data: []byte("abc")}
-		nR := p.newFD(&fd{kind: pipeFD, pipe: q, refs: 1})
-		nW := p.newFD(&fd{kind: pipeFD, pipe: q, flags: flagWriteOnly | flagWritten, refs: 1})
+		nR := p.newFD(&pipeFD{refFD: refFD{refs: 1}, pipe: q})
+		nW := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly | flagWritten}, refs: 1}, pipe: q})
 		q2 := &pipe{id: 3, size: pipeSize, readers: 1, writers: 1}
-		nR2 := p.newFD(&fd{kind: pipeFD, pipe: q2, refs: 1})
-		nW2 := p.newFD(&fd{kind: pipeFD, pipe: q2, flags: flagWriteOnly, refs: 1})
+		nR2 := p.newFD(&pipeFD{refFD: refFD{refs: 1}, pipe: q2})
+		nW2 := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly}, refs: 1}, pipe: q2})
 		if x0, carry, _ := p.trap(procInfo, 3, uint64(p.pid), 6, nR, buf, 184); carry || x0 != 184 {
 			t.Fatalf("call 3 flavor 6 read end = carry:%v x0:%d, want 184", carry, x0)
 		}
@@ -1103,7 +1103,7 @@ func TestKeventReadOnUserKqueue(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		kqFD := uint64(sysKqueue(p, nil))
-		uq := p.fds[kqFD].kq
+		uq := p.fds[kqFD].(*userKqueue)
 		if errno := p.changeNote(uq, kevent{ident: 42, filter: filterUser, flags: evAdd | evClear}); errno != 0 {
 			t.Fatalf("add EVFILT_USER: %d", errno)
 		}

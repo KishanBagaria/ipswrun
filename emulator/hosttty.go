@@ -64,7 +64,7 @@ func (m *Machine) attachHostTTY(p *Process, cfg *HostTerminal) {
 	if cfg.ErrIsTTY {
 		refs = 3
 	}
-	f := &fd{kind: ttyFD, tty: t, flags: 2, refs: refs} // O_RDWR shared across 0, 1 (and 2 if TTY)
+	f := &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: refs}, tty: t} // O_RDWR shared across 0, 1 (and 2 if TTY)
 	p.fds[0] = f
 	p.fds[1] = f
 	if cfg.ErrIsTTY {

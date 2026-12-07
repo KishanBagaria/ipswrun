@@ -117,8 +117,8 @@ func (m *Machine) wanted(p *Process) bool {
 				if w.flags&evDisable != 0 {
 					continue
 				}
-				if f := q.fds[key.ident]; f != nil && f.kq != nil {
-					if count, next := q.userKqueueReadyCount(f.kq, m.clock.now()); count > 0 || !next.IsZero() {
+				if uq, ok := q.fds[key.ident].(*userKqueue); ok {
+					if count, next := q.userKqueueReadyCount(uq, m.clock.now()); count > 0 || !next.IsZero() {
 						return true
 					}
 				}

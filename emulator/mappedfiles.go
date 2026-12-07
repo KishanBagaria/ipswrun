@@ -53,7 +53,7 @@ func fileOf(host int) (hostFile, int64, bool) {
 
 // mappedFor is the mapping of a descriptor's file, made if there is none; nil with the errno
 // if it cannot be.
-func (p *Process) mappedFor(f *fd) (*mappedFile, int64) {
+func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 	id, size, ok := fileOf(f.host)
 	if !ok {
 		return nil, -eNODEV

@@ -145,7 +145,7 @@ func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo,
 			return target{}, fileInfo{}, -eBADF
 		}
 		info, errno := p.describeFD(f)
-		return target{kind: f.kind, path: f.path}, info, errno
+		return target{kind: fdKindOf(f), path: f.base().path}, info, errno
 	}
 	if link := p.rootLink(path); link != "" && !follow {
 		t := target{kind: dirFD, path: pathpkg.Clean(path), link: link}
@@ -171,7 +171,7 @@ func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo,
 		info.mode, info.size = linkMode(t.inode), int64(len(t.link))
 		return t, info, errno
 	}
-	info, errno := p.describe(t.kind, t.path, t.fd().size(), t.inode, func(st *syscall.Stat_t) error {
+	info, errno := p.describe(t.kind, t.path, t.size(), t.inode, func(st *syscall.Stat_t) error {
 		if t.root != nil {
 			return statInRoot(t.root, t.rel, follow, st)
 		}
@@ -191,8 +191,22 @@ func linkMode(inode *Inode) uint16 {
 	return syscall.S_IFLNK | inode.Mode&0o7777
 }
 
-func (p *Process) describeFD(f *fd) (fileInfo, int64) {
-	return p.describe(f.kind, f.path, f.size(), f.inode, func(st *syscall.Stat_t) error { return syscall.Fstat(f.host, st) })
+func (p *Process) describeFD(f fd) (fileInfo, int64) {
+	var inode *Inode
+	var hostStat func(*syscall.Stat_t) error
+	switch ff := f.(type) {
+	case *hostFileFD:
+		hostStat = func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }
+	case *stdioFile:
+		hostStat = func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }
+	case *dirFile:
+		inode = ff.inode
+	case *dataFile:
+		inode = ff.inode
+	case *cacheFile:
+		inode = ff.inode
+	}
+	return p.describe(fdKindOf(f), f.base().path, f.size(), inode, hostStat)
 }
 
 // fileID identifies a file the way fsgetpath is asked for it.
@@ -528,7 +542,7 @@ func sysFgetattrlist(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.getattr(&attrContext{info, p, f.path}, a[1:])
+	return p.getattr(&attrContext{info, p, f.base().path}, a[1:])
 }
 
 // sysGetattrlistbulk returns the attributes of as many of a directory's entries as fit, and how
@@ -548,7 +562,9 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 	// otherwise. As measured on macOS 27.2.1 of names alone and with kinds, numbers, errors
 	// and times; the source has the first two rules and not the last.
 	searched := true
-	if info, errno := p.describeFD(f); errno == 0 && f.path != devFDs && info.mode&syscall.S_IFMT == syscall.S_IFDIR {
+	path := f.base().path
+	pos := &f.base().pos
+	if info, errno := p.describeFD(f); errno == 0 && path != devFDs && info.mode&syscall.S_IFMT == syscall.S_IFDIR {
 		searched = p.permits(info, 1)
 		switch {
 		case !p.permits(info, 4), !searched && (want[0]&^bulkByName != 0 || want[2]|want[3] != 0):
@@ -559,22 +575,23 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 			p.unimplemented("getattrlistbulk for the kinds and the numbers of what is in a directory that may not be searched", a)
 			return -eNOSYS
 		}
-		if !searched && f.kinds == nil && f.names != nil { // read while it could be searched: the kinds are read now
-			f.names = nil
+		if dl, ok := f.(dirLister); ok && !searched && dl.dir().kinds == nil && dl.dir().names != nil { // read while it could be searched: the kinds are read now
+			dl.dir().names = nil
 		}
 	}
-	if errno := p.list(f); errno != 0 {
+	dir, errno := p.list(f)
+	if errno != 0 {
 		return errno
 	}
-	if f.path != devFDs { // which has no names for itself and the one above (see list)
-		f.pos = max(f.pos, 2) // "." and ".." are not entries here
+	if path != devFDs { // which has no names for itself and the one above (see list)
+		*pos = max(*pos, 2) // "." and ".." are not entries here
 	}
 	var out []byte
 	count := int64(0)
-	for ; f.pos < int64(len(f.names)); f.pos++ {
-		t, info, errno := p.describePath("getattrlistbulk", pathpkg.Join(f.path, f.names[f.pos]), false)
-		if kind := f.kinds[f.names[f.pos]]; !searched && kind != 0 { // by what the listing says, nothing inside being looked at
-			t, info, errno = target{path: pathpkg.Join(f.path, f.names[f.pos])}, fileInfo{mode: uint16(kind) << 12}, 0
+	for ; *pos < int64(len(dir.names)); *pos++ {
+		t, info, errno := p.describePath("getattrlistbulk", pathpkg.Join(path, dir.names[*pos]), false)
+		if kind := dir.kinds[dir.names[*pos]]; !searched && kind != 0 { // by what the listing says, nothing inside being looked at
+			t, info, errno = target{path: pathpkg.Join(path, dir.names[*pos])}, fileInfo{mode: uint16(kind) << 12}, 0
 		}
 		if errno == -eACCES {
 			// The host does not let it be looked at, and the guest's own mode would: root,
@@ -585,8 +602,8 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			continue // gone since the directory was read
 		}
-		if f.path == devFDs { // a descriptor's name there is its number, whatever it is of
-			t.path = pathpkg.Join(f.path, f.names[f.pos])
+		if path == devFDs { // a descriptor's name there is its number, whatever it is of
+			t.path = pathpkg.Join(path, dir.names[*pos])
 		}
 		entry, ok := packAttrs(&attrContext{info, p, t.path}, want, a[4])
 		if !ok {

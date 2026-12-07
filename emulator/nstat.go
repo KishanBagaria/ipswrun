@@ -22,12 +22,12 @@ import "fmt"
 //   - a kind there is none of: EINVAL, as measured of 9999.
 //
 // Every other request stops.
-func (p *Process) nstatSend(f *fd, data []byte) int64 {
+func (p *Process) nstatSend(f *socketFD, data []byte) int64 {
 	const subscribe, failed, least = 1008, 1, 16
 	if len(data) < least {
 		return -eINVAL
 	}
-	c := f.sock.control
+	c := f.sock.proto.(*kernControl)
 	request := append([]byte(nil), data...)
 	if int(le.Uint16(request[12:])) != len(request) {
 		le.PutUint16(request[12:], uint16(len(request)))

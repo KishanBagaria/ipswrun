@@ -49,24 +49,13 @@ func descriptorNamed(path string) (uint64, bool) {
 	return n, err == nil
 }
 
-// accessMode is what a descriptor was opened to do: 0 to read, 1 to write, 2 for both. Of a host
-// file, and of what the run itself was given to read and write, it is what the host says. Shared
-// memory keeps what shm_open was asked, and a kqueue is for both, as a Mac's says. The files of
-// the build and the directories are only ever read.
-func (f *fd) accessMode() uint64 {
-	switch {
-	case f.kind == hostFD || f.kind == stdioFD:
-		flags, err := unix.FcntlInt(uintptr(f.host), unix.F_GETFL, 0)
-		if err != nil {
-			panic(fault{"the access mode of a host descriptor: " + err.Error()})
-		}
-		return uint64(flags & unix.O_ACCMODE)
-	case f.streams() || f.shared != nil:
-		return uint64(f.flags & 3)
-	case f.kq != nil:
-		return 2
+// hostAccessMode reads how a host OS descriptor was opened (O_RDONLY, O_WRONLY, or O_RDWR).
+func hostAccessMode(host int) uint64 {
+	flags, err := unix.FcntlInt(uintptr(host), unix.F_GETFL, 0)
+	if err != nil {
+		panic(fault{"the access mode of a host descriptor: " + err.Error()})
 	}
-	return 0
+	return uint64(flags & unix.O_ACCMODE)
 }
 
 // openDescriptor is open of a descriptor's name: another descriptor for the same open file.

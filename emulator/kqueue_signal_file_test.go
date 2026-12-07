@@ -9,7 +9,7 @@ import (
 func TestUserKqueueSignal(t *testing.T) {
 	p := newProcess(t)
 	kqFD := uint64(sysKqueue(p, nil))
-	q := p.fds[kqFD].kq
+	q := p.fds[kqFD].(*userKqueue)
 	const sigUSR1 = 30
 
 	// Range checks: macOS accepts any ident (0, 32, SIGKILL, SIGSTOP, -1) and sets EV_CLEAR.
@@ -97,7 +97,7 @@ func TestUserKqueueSignal(t *testing.T) {
 	// brokenPipe triggers EVFILT_SIGNAL for SIGPIPE even when SIGPIPE is SIG_IGN.
 	p.sigactions[sigPipe].handler = sigIgnore
 	p.changeNote(q, kevent{ident: sigPipe, filter: filterSignal, flags: evAdd, udata: 0x666})
-	if r := p.brokenPipe(&fd{kind: pipeFD}, false); r != -ePIPE {
+	if r := p.brokenPipe(&pipeFD{}, false); r != -ePIPE {
 		t.Fatalf("brokenPipe: %d, want -EPIPE", r)
 	}
 	got = p.pollNotes(q, 4)
@@ -161,7 +161,7 @@ func TestLibdispatchKqueueSignalCoalescing(t *testing.T) {
 func TestUserKqueueRegularFile(t *testing.T) {
 	p := newProcess(t)
 	kqFD := uint64(sysKqueue(p, nil))
-	q := p.fds[kqFD].kq
+	q := p.fds[kqFD].(*userKqueue)
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "file.txt")
@@ -176,8 +176,8 @@ func TestUserKqueueRegularFile(t *testing.T) {
 	}
 	defer syscall.Close(h2)
 
-	fd1 := p.newFD(&fd{kind: hostFD, host: h1, path: "/Users/emu/file.txt"})
-	fd2 := p.newFD(&fd{kind: hostFD, host: h2, path: "/Users/emu/file.txt"})
+	fd1 := p.newFD(&hostFileFD{fdBase: fdBase{path: "/Users/emu/file.txt"}, host: h1})
+	fd2 := p.newFD(&hostFileFD{fdBase: fdBase{path: "/Users/emu/file.txt"}, host: h2})
 
 	// Empty file: EVFILT_READ not ready, EVFILT_WRITE ready with data=1.
 	if errno := p.changeNote(q, kevent{ident: fd1, filter: filterRead, flags: evAdd, udata: 1}); errno != 0 {
@@ -241,7 +241,7 @@ func TestUserKqueueRegularFile(t *testing.T) {
 	}
 
 	// Directories and /dev/null return -EINVAL.
-	dirFD := p.newFD(&fd{kind: dirFD, path: "/tmp"})
+	dirFD := p.newFD(&dirFile{fdBase: fdBase{path: "/tmp"}})
 	if errno := p.changeNote(q, kevent{ident: dirFD, filter: filterRead, flags: evAdd}); errno != -eINVAL {
 		t.Fatalf("directory EVFILT_READ: %d, want -EINVAL", errno)
 	}
@@ -253,7 +253,7 @@ func TestUserKqueueRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.Close(nullH)
-	nullFD := p.newFD(&fd{kind: hostFD, host: nullH, path: "/dev/null"})
+	nullFD := p.newFD(&hostFileFD{fdBase: fdBase{path: "/dev/null"}, host: nullH})
 	if errno := p.changeNote(q, kevent{ident: nullFD, filter: filterRead, flags: evAdd}); errno != -eINVAL {
 		t.Fatalf("/dev/null EVFILT_READ: %d, want -EINVAL", errno)
 	}
@@ -263,7 +263,7 @@ func TestUserKqueueRegularFile(t *testing.T) {
 	p.changeNote(q, kevent{ident: fd1, filter: filterRead, flags: evAdd, udata: 5})
 	delete(p.fds, fd1)
 	p.fdClosedKevents(fd1)
-	p.fds[fd1] = &fd{kind: dataFD, data: []byte("reused")}
+	p.fds[fd1] = &dataFile{data: []byte("reused")}
 	if got := p.pollNotes(q, 4); len(got) != 0 {
 		t.Fatalf("after close+reuse same fd: %+v, want empty", got)
 	}
@@ -274,7 +274,7 @@ func TestUserKqueueMachport(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		kqFD := uint64(sysKqueue(p, nil))
-		q := p.fds[kqFD].kq
+		q := p.fds[kqFD].(*userKqueue)
 
 		// Invalid ports -> ENOENT; send-only port -> ENOTSUP.
 		if errno := p.changeNote(q, kevent{ident: 0, filter: filterMachport, flags: evAdd}); errno != -eNOENT {

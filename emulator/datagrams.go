@@ -38,6 +38,8 @@ const (
 // named, and those that send to it so; that something went wrong it has yet to say (the one it
 // was connected to closed); and that it is closed itself, its name perhaps still there.
 type datagrams struct {
+	baseProto
+	localBase
 	messages []datagram
 	bytes    int
 	to       *socket
@@ -45,6 +47,174 @@ type datagrams struct {
 	reset    bool
 	wasReset bool
 	closed   bool
+}
+
+func newDatagramSocket(pair *socketPair) *socket {
+	return &socket{proto: &datagrams{}, pair: pair}
+}
+
+func (d *datagrams) close(p *Process, s *socket, _ bool) {
+	p.datagramClosed(s)
+	s.closePair(p)
+}
+
+func (d *datagrams) bind(p *Process, s *socket, a []uint64) int64 {
+	return p.bindLocal(s, &d.localBase, a)
+}
+
+func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
+	// One connected already is connected to nobody before the address is judged, by the
+	// source, but for an address that cannot be read at all.
+	switch {
+	case a[2] > mostOfAddress:
+		return -eNAMETOOLONG
+	case a[1] == 0:
+		return -eINVAL
+	}
+	f.sock.disconnect()
+	path, _, errno := p.localPath(a[1], a[2], false)
+	if errno != 0 {
+		return errno
+	}
+	return p.datagramConnect(f.sock, path)
+}
+
+func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
+	if len(data) == 0 {
+		p.unimplemented("a send of nothing to a socket", nil)
+		return -eNOSYS
+	}
+	f.sock.lastPID = p.pid
+	return p.datagramSend(f, data, flags, 0, 0)
+}
+
+func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	f.sock.lastPID = p.pid
+	if a[2] > datagramMost { // too long to be sent: what it holds is not read
+		return p.datagramSend(f, make([]byte, datagramMost+1), a[3], a[4], a[5])
+	}
+	return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5])
+}
+
+func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	f.sock.lastPID = p.pid
+	if h.beside != 0 {
+		p.unimplemented("something beside the bytes of a message sent over a datagram socket", a)
+		return -eNOSYS
+	}
+	return p.datagramSend(f, p.readMessage(h), a[2], h.name, uint64(h.nameSize))
+}
+
+func (d *datagrams) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	return p.datagramReceive(f, op)
+}
+
+func (d *datagrams) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
+	return recvfromWithAddr(p, f, a)
+}
+
+func (d *datagrams) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	return p.tryDatagram(op)
+}
+
+func (d *datagrams) shutdown(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("shutdown of a datagram socket", a)
+	return -eNOSYS
+}
+
+func (d *datagrams) peerPID() ([]byte, int64) {
+	if d.to == nil || d.to.gone {
+		return nil, -eNOTCONN
+	}
+	return le32(d.to.lastPID), 0
+}
+
+func (d *datagrams) peerCredentials() ([]byte, int64) {
+	return nil, -eINVAL
+}
+
+func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	if ret, ok := d.getsockoptCommon(p, f, a, d.peerCredentials, d.peerPID); ok {
+		return ret
+	}
+	var value uint32
+	switch a[2] {
+	case optionType:
+		value = socketDatagram
+	case optionSendSize:
+		value = datagramMost
+	case optionReceiveSize:
+		value = datagramRoom
+		if d.takes != 0 {
+			value = uint32(d.takes)
+		}
+	default:
+		p.unimplemented("getsockopt of a datagram socket other than its kind and its sizes", a)
+		return -eNOSYS
+	}
+	return p.writeSockOptU32(a, value)
+}
+
+func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	if ret, ok := d.setsockoptCommon(p, f, a, 0); ok {
+		return ret
+	}
+	if a[1] == levelSocket && a[2] == optionReceiveSize {
+		// How much a datagram socket of the local domain holds, as measured on macOS 27.2.1
+		// (tests/kernel/sockets/dgbuf.c): of at least four bytes, the first four of which are
+		// read, at least 1 (EINVAL), and no more than the machine's most, 8 MB, which more is
+		// made. As many messages then fit as that has room for (see datagramSend).
+		size := int32(0)
+		if a[4] >= 4 {
+			size = int32(p.u32(a[3]))
+		}
+		if size < 1 {
+			return -eINVAL
+		}
+		d.takes = int(min(size, 8<<20))
+		return 0
+	}
+	p.unimplemented("setsockopt of an option that was not measured", a)
+	return -eNOSYS
+}
+
+func (d *datagrams) getpeername(p *Process, _ *socket, a []uint64) int64 {
+	if d.to == nil {
+		return -eNOTCONN
+	}
+	return p.socketName(a, d.to.proto.(*datagrams).name)
+}
+
+func (d *datagrams) ioctl(p *Process, f *socketFD, a []uint64) int64 {
+	return d.localIoctl(p, f, uint32(d.bytes), a)
+}
+
+func (d *datagrams) ready(_ *socket, sending bool) bool {
+	// It can always be sent on, as measured, and received from when a message waits, or
+	// (from the source) when it has something gone wrong to say.
+	return sending || len(d.messages) > 0 || d.reset
+}
+
+func (d *datagrams) polled(s *socket, events uint16) uint16 {
+	var answer uint16
+	if d.ready(s, false) {
+		answer |= events & (pollIn | pollRdNorm)
+	}
+	return answer | events&pollWriting
+}
+
+func (d *datagrams) filtered(_ *socket, filter int16, least int64) (int64, bool, int64, bool) {
+	if filter == filterRead { // the messages that wait and whom each is from, by the source
+		return int64(d.bytes), false, least, true
+	}
+	return datagramMost, false, 1, true
+}
+
+func (d *datagrams) writeUnreadable(*Process, *socketFD, []uint64) int64 {
+	if d.to == nil {
+		return -eDESTADDRREQ
+	}
+	return 0
 }
 
 type datagram struct {
@@ -67,16 +237,17 @@ func (p *Process) datagramPair(out uint64) int64 {
 	for i := range ends {
 		p.m.pipes++
 		pair := &socketPair{id: p.m.pipes}
-		ends[i] = &socket{pair: pair, datagram: &datagrams{}}
+		ends[i] = newDatagramSocket(pair)
 		nobody := &socket{pair: pair, second: true}
 		ends[i].peer, nobody.peer = nobody, ends[i]
 	}
-	ends[0].datagram.to, ends[1].datagram.to = ends[1], ends[0]
+	d0, d1 := ends[0].proto.(*datagrams), ends[1].proto.(*datagrams)
+	d0.to, d1.to = ends[1], ends[0]
 	ends[0].lastPID, ends[1].lastPID = p.pid, p.pid
-	ends[0].datagram.from, ends[1].datagram.from = []*socket{ends[1]}, []*socket{ends[0]}
+	d0.from, d1.from = []*socket{ends[1]}, []*socket{ends[0]}
 	const readWrite = 2 // O_RDWR
-	first := p.newFD(&fd{kind: socketFD, sock: ends[0], flags: readWrite, refs: 1})
-	second := p.newFD(&fd{kind: socketFD, sock: ends[1], flags: readWrite, refs: 1})
+	first := p.newFD(newSocketFD(ends[0], readWrite))
+	second := p.newFD(newSocketFD(ends[1], readWrite))
 	p.write(out, le32(uint32(first), uint32(second)))
 	return 0
 }
@@ -100,14 +271,16 @@ func (p *Process) datagramAt(path string) (*socket, int64) {
 	if to != nil {
 		p.m.socketAsked(p, to)
 	}
-	switch {
-	case to == nil:
+	if to == nil {
 		return nil, -eNOTSOCK
-	case to.datagram == nil && to.cantSend && to.cantReceive: // closed: nobody has it, which is said first, by the source
+	}
+	d, ok := to.proto.(*datagrams)
+	switch {
+	case !ok && to.cantSend && to.cantReceive: // closed: nobody has it, which is said first, by the source
 		return nil, -eCONNREFUSED
-	case to.datagram == nil:
+	case !ok:
 		return nil, -ePROTOTYPE
-	case to.datagram.closed:
+	case d.closed:
 		return nil, -eCONNREFUSED
 	default:
 		return to, 0
@@ -116,11 +289,11 @@ func (p *Process) datagramAt(path string) (*socket, int64) {
 
 // disconnect has a datagram socket send to nobody when none is named.
 func (s *socket) disconnect() {
-	d := s.datagram
+	d := s.proto.(*datagrams)
 	if d.to == nil {
 		return
 	}
-	others := d.to.datagram
+	others := d.to.proto.(*datagrams)
 	for i, other := range others.from {
 		if other == s {
 			others.from = append(others.from[:i:i], others.from[i+1:]...)
@@ -138,8 +311,8 @@ func (p *Process) datagramConnect(s *socket, path string) int64 {
 	if errno != 0 {
 		return errno
 	}
-	s.datagram.to = to
-	to.datagram.from = append(to.datagram.from, s)
+	s.proto.(*datagrams).to = to
+	to.proto.(*datagrams).from = append(to.proto.(*datagrams).from, s)
 	return 0
 }
 
@@ -147,11 +320,12 @@ func (p *Process) datagramConnect(s *socket, path string) int64 {
 // gone, and those that sent to it when none was named send to nobody now and have that to
 // say (ECONNRESET, as measured of the other of a pair).
 func (p *Process) datagramClosed(s *socket) {
-	d := s.datagram
+	d := s.proto.(*datagrams)
 	s.disconnect()
 	// Nobody who waits on one of those is woken for it, by the source (unp_drop).
 	for _, other := range d.from {
-		other.datagram.to, other.datagram.reset = nil, true
+		od := other.proto.(*datagrams)
+		od.to, od.reset = nil, true
 	}
 	d.from, d.messages, d.bytes, d.closed = nil, nil, 0, true
 }
@@ -160,9 +334,9 @@ func (p *Process) datagramClosed(s *socket) {
 // measured: with nobody to send to it is EDESTADDRREQ, more than 2048 bytes EMSGSIZE, an
 // address named by one that is connected EISCONN, and a socket with no room ENOBUFS, at once
 // and without waiting. From the source: what went wrong before is said first, and once.
-func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int64 {
+func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64) int64 {
 	s := f.sock
-	d := s.datagram
+	d := s.proto.(*datagrams)
 	if flags&^(messageDontWait|messageNoSignal) != 0 {
 		p.unimplemented("a send to a datagram socket asked for in a way that was not measured", []uint64{flags})
 		return -eNOSYS
@@ -170,7 +344,7 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 	if addr != 0 && size > mostOfAddress {
 		return -eNAMETOOLONG
 	}
-	if len(s.name) > bufferLeast-32 {
+	if len(d.name) > bufferLeast-32 {
 		// An address this long has no room in the smaller of the buffers the source has, where
 		// every send from it would be refused, and has in the larger.
 		p.unimplemented("a datagram sent from a socket bound to an address of more than 224 bytes", nil)
@@ -198,8 +372,8 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 		}
 	}
 	// Room: for the bytes and the sender's address, in bytes and in memory (see above).
-	q := to.datagram
-	need := len(data) + len(address(s.name))
+	q := to.proto.(*datagrams)
+	need := len(data) + len(address(d.name))
 	least, most := 0, 0
 	for _, m := range q.messages {
 		least += 2 * bufferLeast
@@ -211,8 +385,8 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 	// measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the
 	// memory was not measured.
 	room := datagramRoom
-	if to.takes != 0 {
-		room = to.takes
+	if q.takes != 0 {
+		room = q.takes
 	}
 	memory := 8 * room
 	switch {
@@ -227,7 +401,7 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 		p.unimplemented("a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases", []uint64{uint64(len(q.messages)), uint64(len(data))})
 		return -eNOSYS
 	}
-	q.messages = append(q.messages, datagram{data: data, from: s.name})
+	q.messages = append(q.messages, datagram{data: data, from: d.name})
 	q.bytes += need
 	p.socketChanged(to)
 	return int64(len(data))
@@ -235,8 +409,8 @@ func (p *Process) datagramSend(f *fd, data []byte, flags, addr, size uint64) int
 
 // datagramReceive receives one message: as much of it as there is room for, the rest lost, as
 // measured. With none there it waits, or for one that does not wait is EAGAIN.
-func (p *Process) datagramReceive(f *fd, op *pipeOp) int64 {
-	d := f.sock.datagram
+func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
+	d := f.sock.proto.(*datagrams)
 	for _, s := range op.into {
 		op.room += s.size
 	}
@@ -265,8 +439,8 @@ func (p *Process) datagramReceive(f *fd, op *pipeOp) int64 {
 
 // tryDatagram gives the first message that waits, if one does, or what went wrong.
 func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
-	s := op.f.sock
-	d := s.datagram
+	s := op.f.(*socketFD).sock
+	d := s.proto.(*datagrams)
 	if len(d.messages) == 0 {
 		if d.reset {
 			if op.flags&messagePeek == 0 { // a look leaves it to be said again, by the source

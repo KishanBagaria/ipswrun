@@ -63,31 +63,36 @@ func (p *Process) ctlOfPath(t target, mode uint16) ctlKind {
 }
 
 // ctlOf is the kind of what a descriptor is of, and what a stat says of it.
-func (p *Process) ctlOf(f *fd) (ctlKind, fileInfo) {
-	if f.streams() {
+func (p *Process) ctlOf(f fd) (ctlKind, fileInfo) {
+	if isStreamFD(f) {
 		return ctlNoFile, fileInfo{}
 	}
-	if f.kq != nil || f.shared != nil || f.necp != nil || f.path == "" || f.kind != hostFD && f.kind != dirFD && f.kind != cacheFD && f.kind != dataFD {
+	k, path := fdKindOf(f), f.base().path
+	if path == "" || (k != hostFD && k != dirFD && k != cacheFD && k != dataFD) {
 		return ctlOther, fileInfo{}
 	}
 	info, errno := p.describeFD(f)
 	if errno != 0 {
 		return ctlOther, fileInfo{}
 	}
-	t, ok := p.resolve(f.path)
-	if !ok && f.kind != hostFD {
+	t, ok := p.resolve(path)
+	if !ok && k != hostFD {
 		return ctlOther, info
 	}
-	if f.kind == hostFD {
+	if k == hostFD {
 		t.kind = hostFD // whatever is at its name now, it is the file it was opened as
 	}
 	return p.ctlOfPath(t, info.mode), info
 }
 
 // hostFileOfFD is the host's file behind a descriptor of the home's or a mount's.
-func hostFileOfFD(f *fd) (hostFile, int64) {
+func hostFileOfFD(f fd) (hostFile, int64) {
+	hf, ok := f.(*hostFileFD)
+	if !ok {
+		return hostFile{}, -eBADF
+	}
 	var st syscall.Stat_t
-	if err := syscall.Fstat(f.host, &st); err != nil {
+	if err := syscall.Fstat(hf.host, &st); err != nil {
 		return hostFile{}, hostErrno(err)
 	}
 	return hostFileOf(&st), 0
@@ -115,7 +120,7 @@ func (p *Process) inheritClass(made, dir *syscall.Stat_t) {
 
 // getClass is F_GETPROTECTIONCLASS. A pipe and a socket are EBADF and a device has none
 // (ENOTSUP); everything of the system volume is 3.
-func (p *Process) getClass(f *fd, a []uint64) int64 {
+func (p *Process) getClass(f fd, a []uint64) int64 {
 	switch kind, info := p.ctlOf(f); kind {
 	case ctlNoFile:
 		return -eBADF
@@ -134,19 +139,20 @@ func (p *Process) getClass(f *fd, a []uint64) int64 {
 			return int64(p.m.classOfFile(id))
 		}
 	}
-	if f.kind == dirFD && f.path == dataMount { // the data volume's own directory
+	k, path := fdKindOf(f), f.base().path
+	if k == dirFD && path == dataMount { // the data volume's own directory
 		return 0
 	}
 	// The release's own files that are no file of the system volume's here: the shared cache's
 	// (in the cryptex, /System/Cryptexes/OS) and dyld's. Of the system's, as that is: as
 	// measured of them on a Mac.
-	if (f.kind == cacheFD || f.kind == dataFD) && f.path != "" && f.shared == nil && f.kq == nil && f.necp == nil {
+	if (k == cacheFD || k == dataFD) && path != "" {
 		return 3
 	}
-	if f.path != "" && f.shared == nil && f.kq == nil && f.necp == nil && !f.streams() && (under(f.path, "/System/Cryptexes") || under(f.path, "/System/Volumes/Preboot/Cryptexes") || f.path == "/usr/lib/dyld") { // files and folders of the cryptex, as measured
+	if path != "" && k != specialFD && (under(path, "/System/Cryptexes") || under(path, "/System/Volumes/Preboot/Cryptexes") || path == "/usr/lib/dyld") { // files and folders of the cryptex, as measured
 		return 3
 	}
-	p.unimplemented(fmt.Sprintf("fcntl request 63 of this kind of descriptor (%s)", f.path), a)
+	p.unimplemented(fmt.Sprintf("fcntl request 63 of this kind of descriptor (%s)", path), a)
 	return -eINVAL
 }
 
@@ -157,7 +163,7 @@ func (p *Process) getClass(f *fd, a []uint64) int64 {
 // and 4 and 7 give it 3. Any other class is EINVAL. A device takes anything and has no class
 // after. A Mac says EBUSY now and then of a file whose bytes it has not written out yet, which
 // nothing here does.
-func (p *Process) setClass(f *fd, arg uint64, a []uint64) int64 {
+func (p *Process) setClass(f fd, arg uint64, a []uint64) int64 {
 	class := int32(arg)
 	kind, info := p.ctlOf(f)
 	switch kind {
@@ -210,12 +216,12 @@ func (p *Process) setClass(f *fd, arg uint64, a []uint64) int64 {
 // singleWriter is F_SINGLE_WRITER: a file told that one writer writes it, or with 0 that it is
 // not so, which F_GETFL says back. It is for how writes are throttled, and nothing is here. A
 // file, a directory and a device take it; a pipe and a socket are EBADF.
-func (p *Process) singleWriter(f *fd, arg uint64, a []uint64) int64 {
+func (p *Process) singleWriter(f fd, arg uint64, a []uint64) int64 {
 	switch kind, _ := p.ctlOf(f); kind {
 	case ctlNoFile:
 		return -eBADF
 	case ctlDevice, ctlSystem, ctlOwn:
-		if s := f.status(); arg != 0 {
+		if s := f.base().status(); arg != 0 {
 			s.flags |= flagSingleWriter
 		} else {
 			s.flags &^= flagSingleWriter
@@ -294,7 +300,7 @@ func (p *Process) openProtected(path string, flags, class, dpflags, mode uint64,
 		return n
 	}
 	f := p.fds[uint64(n)]
-	if f == nil || f.kind != hostFD {
+	if _, isHost := f.(*hostFileFD); !isHost {
 		return n
 	}
 	if id, errno := hostFileOfFD(f); errno == 0 {
@@ -510,7 +516,7 @@ func sysFfsctl(p *Process, a []uint64) int64 {
 	if kind == ctlNoFile {
 		return -eINVAL
 	}
-	return p.fsctlOf(kind, f.path, false, func() (hostFile, int64) {
+	return p.fsctlOf(kind, f.base().path, false, func() (hostFile, int64) {
 		_, id, errno := p.changeableFD(a[0])
 		return id, errno
 	}, a[1], a[2], a[3], a)

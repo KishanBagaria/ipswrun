@@ -341,7 +341,8 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 		case filterMachport:
 			p.changeMachport(q, c)
 		case filterRead, filterWrite, filterSock:
-			if f := p.fds[c.ident]; f != nil && (f.fse != nil || f.fseDevice) {
+			switch p.fds[c.ident].(type) {
+			case *fseWatcher, *fseDeviceFD:
 				p.unimplemented("kevent of /dev/fsevents or a watcher of the files' changes", nil)
 			}
 			if !p.changePipe(q, c) && !p.changeKQ(q, c) {
@@ -615,10 +616,11 @@ func (p *Process) signalled(number uint64) bool {
 	}
 	userTold := false
 	for _, f := range p.fds {
-		if f.kq == nil {
+		uq, ok := f.(*userKqueue)
+		if !ok {
 			continue
 		}
-		for _, n := range f.kq.notes {
+		for _, n := range uq.notes {
 			if n.event.filter == filterSignal && n.event.ident == number {
 				n.signals++
 				told = true
@@ -700,7 +702,7 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 func (p *Process) changeKQ(q *kqueue, c kevent) bool {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	w, ok := q.kqs[key]
-	f := p.fds[c.ident]
+	_, isKQ := p.fds[c.ident].(*userKqueue)
 	dropReady := func() {
 		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
 			return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata
@@ -717,7 +719,7 @@ func (p *Process) changeKQ(q *kqueue, c kevent) bool {
 		w.flags |= evDisable
 		q.kqs[key] = w
 		dropReady()
-	case f == nil || f.kq == nil:
+	case !isKQ:
 		return ok
 	case c.filter != filterRead:
 		c.flags, c.data = c.flags|evError, eINVAL
@@ -770,16 +772,16 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 			if f == nil {
 				continue
 			}
-			if f.kq != nil {
+			if uq, ok := f.(*userKqueue); ok {
 				if n.event.filter != filterRead {
 					continue
 				}
-				innerCount, innerDue := p.userKqueueReadyCountVisited(f.kq, now, visited)
+				innerCount, innerDue := p.userKqueueReadyCountVisited(uq, now, visited)
 				next = earlier(next, innerDue)
 				if innerCount == 0 {
 					continue
 				}
-				if edge && !n.fresh && n.seen == f.kq.changes+uint64(innerCount) {
+				if edge && !n.fresh && n.seen == uq.changes+uint64(innerCount) {
 					continue
 				}
 				count++
@@ -792,7 +794,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 			if !ended && data < least {
 				continue
 			}
-			if edge && !n.fresh && n.seen == p.told(f, n.event.filter) {
+			if edge && !n.fresh && n.seen == f.told(p, n.event.filter) {
 				continue
 			}
 			count++
@@ -831,15 +833,15 @@ func (p *Process) watchedKQs(q *kqueue, now time.Time) (next time.Time) {
 	})
 	for _, key := range keys {
 		w := q.kqs[key]
-		f := p.fds[key.ident]
-		if f == nil || f.kq == nil {
+		uq, ok := p.fds[key.ident].(*userKqueue)
+		if !ok {
 			delete(q.kqs, key)
 			continue
 		}
 		if w.flags&evDisable != 0 || slices.ContainsFunc(q.ready, func(e kevent) bool { return e.filter == key.filter && e.ident == key.ident && e.udata == key.udata }) {
 			continue
 		}
-		count, due := p.userKqueueReadyCount(f.kq, now)
+		count, due := p.userKqueueReadyCount(uq, now)
 		next = earlier(next, due)
 		if count == 0 {
 			continue
@@ -888,4 +890,13 @@ func (p *Process) finish(t *thread, changes, n uint64) {
 	if t.state == runnable { // unless one of the changes was to wait
 		t.state = parked
 	}
+}
+
+// readLeast is how much a read filter needs there to be before it fires: what NOTE_LOWAT
+// asked for, and at least one byte.
+func readLeast(filter int16, asked kevent) int64 {
+	if filter == filterRead && asked.fflags&noteLowWater != 0 {
+		return max(asked.data, 1)
+	}
+	return 1
 }

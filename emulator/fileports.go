@@ -18,7 +18,7 @@ import (
 // fileport is the open file a fileport stands for.
 type fileport struct {
 	p    *Process // who made it: whose dropFD lets the file go
-	file *fd
+	file fd
 }
 
 // A fileport answers no routine: the kernel has none for it.
@@ -36,20 +36,21 @@ const guardFileport = 0x8 // GUARD_FILEPORT: the descriptor is not to be made a 
 // sysFileportMakeport is fileport_makeport(fd, portnamep).
 func sysFileportMakeport(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	switch {
-	case f == nil:
+	switch f.(type) {
+	case nil:
 		return -eBADF
-	case f.kq != nil || f.fse != nil || f.fseDevice || f.sem != nil:
+	case *semFD, *userKqueue, *fseDeviceFD:
 		return -eINVAL // fg_sendable: none of a kqueue, fsevents or a semaphore
-		// A descriptor of the network's policy is one a right is made of, a client's
-		// (tests/kernel/io/fileportnecp.c) and a session's (as measured as root in a virtual Mac
-		// with SIP off, of a program signed with the entitlement to open one): the descriptor
-		// from the right is the same session, and outlives the first.
-	case p.guards[a[0]]&guardFileport != 0:
+	}
+	// A descriptor of the network's policy is one a right is made of, a client's
+	// (tests/kernel/io/fileportnecp.c) and a session's (as measured as root in a virtual Mac
+	// with SIP off, of a program signed with the entitlement to open one): the descriptor
+	// from the right is the same session, and outlives the first.
+	if p.guards[a[0]]&guardFileport != 0 {
 		p.unimplemented("fileport_makeport of a descriptor guarded against it (GUARD_FILEPORT), which raises a guard exception", a)
 		return -eNOSYS
 	}
-	dup, err := f.duplicate()
+	dup, err := duplicateFD(f)
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -75,7 +76,7 @@ func sysFileportMakefd(p *Process, a []uint64) int64 {
 	if p.full() {
 		return -eMFILE
 	}
-	dup, err := o.file.duplicate()
+	dup, err := duplicateFD(o.file)
 	if err != nil {
 		return hostErrno(err)
 	}
@@ -100,7 +101,7 @@ func (p *Process) writes(addr uint64, b []byte) (ok bool) {
 
 // fileports are the names of the fileports a process holds a send right to, in the order of the
 // kernel's table of names, which is how it lists them.
-func (p *Process) fileports() (names []uint32, files []*fd) {
+func (p *Process) fileports() (names []uint32, files []fd) {
 	for name, r := range p.names {
 		if o, ok := r.port.object.(*fileport); ok && r.sends > 0 && o.file != nil {
 			names = append(names, name)

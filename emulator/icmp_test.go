@@ -113,7 +113,7 @@ func TestICMPv4LoopbackAndOptions(t *testing.T) {
 			return
 		}
 		// Poll should now report POLLIN|POLLOUT.
-		if got := p.fds[uint64(s)].sock.polled(pollIn | pollOut); got != pollIn|pollOut {
+		if got := p.fds[uint64(s)].(*socketFD).sock.polled(pollIn | pollOut); got != pollIn|pollOut {
 			t.Errorf("polled after echo = %#x, want %#x", got, pollIn|pollOut)
 		}
 

@@ -12,17 +12,202 @@ package emulator
 // own to a kqueue and, on an event socket, to FIONREAD; a routing socket's FIONREAD counts
 // the two bytes of each sender too; SO_NREAD is the first message's.
 
+// kernelQueue holds queued kernel datagrams shared by event and routing sockets.
+type kernelQueue struct {
+	messages []datagram
+}
+
+func (k *kernelQueue) kernelQ() *kernelQueue { return k }
+
+func (k *kernelQueue) close(p *Process, s *socket, _ bool) {
+	s.closePair(p)
+}
+
+func (k *kernelQueue) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	flags := op.flags
+	waits := f.flags&flagNonblock == 0 && flags&messageDontWait == 0
+	if flags&^(messagePeek|messageWaitAll|messageDontWait) != 0 ||
+		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits) {
+		p.unimplemented("a receive from a socket asked for in a way that was not measured", []uint64{flags})
+		return -eNOSYS
+	}
+	return p.receiveOp(op, waits)
+}
+
+func (k *kernelQueue) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	return p.tryKernelMessage(op, k)
+}
+
+func (*kernelQueue) ready(s *socket, sending bool) bool {
+	if sending {
+		return s.cantSend || socketSize >= socketLeast
+	}
+	return len(s.data) > 0 || s.cantReceive
+}
+
+func (*kernelQueue) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
+	if filter == filterRead {
+		return int64(len(s.data)), s.cantReceive, least, true
+	}
+	return int64(socketSize), s.cantSend, int64(socketLeast), true
+}
+
+// firstKernelMessage is how long the first message that waits is (SO_NREAD).
+func (k *kernelQueue) firstKernelMessage() uint32 {
+	if len(k.messages) == 0 {
+		return 0
+	}
+	return uint32(len(k.messages[0].data))
+}
+
+// eventFilter is which of the kernel's events a program wants: a vendor's, of a class and a
+// subclass, each any if 0 (and the vendor any if all ones, as it is at first).
+type eventFilter struct {
+	vendor, class, subclass uint32
+	room                    uint32 // how much it holds of what has not been read (SO_RCVBUF): 32768 at first, as measured
+}
+
+// eventSock is a PF_SYSTEM RAW SYSPROTO_EVENT socket.
+type eventSock struct {
+	baseProto
+	kernelQueue
+	eventFilter
+}
+
+func (e *eventSock) kernelRoom() int { return int(e.room) }
+
+func (*eventSock) bind(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
+	return -eNOSYS
+}
+
+func (*eventSock) listen(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
+	return -eNOSYS
+}
+
+func (*eventSock) connect(p *Process, _ *socketFD, a []uint64) int64 {
+	p.unimplemented("connect of the kernel's event socket", a)
+	return -eNOSYS
+}
+
+func (*eventSock) send(*Process, *socketFD, []byte, uint64, bool) int64 { return -eOPNOTSUPP }
+
+func (*eventSock) sendmsg(p *Process, _ *socketFD, h messageHeader, a []uint64) int64 {
+	if h.name != 0 {
+		p.unimplemented("sendmsg to an address, on a stream socket", a)
+		return -eNOSYS
+	}
+	return -eOPNOTSUPP
+}
+
+func (*eventSock) shutdown(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("shutdown of the kernel's event socket, which was not measured", a)
+	return -eNOSYS
+}
+
+func (e *eventSock) getsockopt(p *Process, _ *socketFD, a []uint64) int64 {
+	if a[1] != levelSocket {
+		p.unimplemented("getsockopt of an option that was not measured", a)
+		return -eNOSYS
+	}
+	var value uint32
+	switch a[2] {
+	case optionType:
+		value = socketRaw
+	case optionReceiveSize:
+		value = e.room
+	case optionToRead: // the first event that waits, as measured of none and of one
+		value = e.firstKernelMessage()
+	default:
+		p.unimplemented("getsockopt of the kernel's event socket other than its type and what it holds", a)
+		return -eNOSYS
+	}
+	return p.writeSockOptU32(a, value)
+}
+
+func (e *eventSock) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	if f.sock.cantSend && f.sock.cantReceive {
+		return -eINVAL
+	}
+	// Of the kernel's event socket, how much it holds of what has not been read, which
+	// configd sets: at least one byte (EINVAL), as measured. The most a socket may hold is
+	// the machine's own (8 MB on the Mac measured, where more is made that): more stops.
+	if a[1] != levelSocket || a[2] != optionReceiveSize || a[4] != 4 {
+		p.unimplemented("setsockopt of the kernel's event socket other than what it holds", a)
+		return -eNOSYS
+	}
+	switch room := int32(p.u32(a[3])); {
+	case room < 1:
+		return -eINVAL
+	case room > 8<<20:
+		p.unimplemented("more room for a socket than was measured to be the most", a)
+		return -eNOSYS
+	default:
+		e.room = uint32(room)
+	}
+	return 0
+}
+
+func (*eventSock) getsockname(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("the name of the kernel's event socket, which was not measured", a)
+	return -eNOSYS
+}
+
+func (*eventSock) getpeername(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("the name of what the kernel's event socket is connected to, which was not measured", a)
+	return -eNOSYS
+}
+
+// ioctl is what is asked of an event socket by ioctl: the filter set and read back, as the
+// kernel's source has them and as measured, and ENOTSUP for an event request there is not. Stopping,
+// not having been measured: the number of the last event, and a vendor's number by its name.
+func (e *eventSock) ioctl(p *Process, f *socketFD, a []uint64) int64 {
+	s := f.sock
+	switch uint32(a[1]) {
+	case ioctlNonblocking: // of any socket: whether it waits, as its flags then say
+		f.setNonblock(p, a[2])
+		return 0
+	case ioctlAvailable: // the bytes of the events that wait, as measured of none and of one
+		p.write(a[2], le32(uint32(len(s.data))))
+		return 0
+	case ioctlEventFilter:
+		b := p.read(a[2], 12)
+		e.vendor, e.class, e.subclass = le.Uint32(b), le.Uint32(b[4:]), le.Uint32(b[8:])
+		return 0
+	case ioctlEventWanted:
+		p.write(a[2], le32(e.vendor, e.class, e.subclass))
+		return 0
+	case ioctlEventID:
+		if p.m.eventID != 0 { // the last one's number, as measured after one; before any it stops
+			p.write(a[2], le32(p.m.eventID))
+			return 0
+		}
+		fallthrough
+	case ioctlEventVendor:
+		p.unimplemented("ioctl of the kernel's event socket that was not measured", a)
+		return -eNOSYS
+	}
+	if uint32(a[1])>>8&0xFF != 'e' { // one of a socket's own, which the socket and not its protocol answers
+		p.unimplemented("ioctl of the kernel's event socket that was not measured", a)
+		return -eNOSYS
+	}
+	if request := uint32(a[1]); request&0x80000000 != 0 && request>>16&0x1FFF != 0 {
+		p.read(a[2], uint64(request>>16&0x1FFF)) // what it gives is read first, by the source: EFAULT of nowhere
+	}
+	return -eNOTSUP // an event request there is not, as the source has it and as measured of one
+}
+
 // kernelTells queues a message from the kernel on a socket of its own.
 func (p *Process) kernelTells(s *socket, data, from []byte) {
-	room := routeRoom
-	if s.events != nil {
-		room = int(s.events.room)
-	}
+	km := s.proto.(kernelMessager)
+	k := km.kernelQ()
+	room := km.kernelRoom()
 	if len(s.data)+len(data) > room {
 		p.unimplemented("more from the kernel than a socket of its events or routes holds, of which what is lost was not measured", []uint64{uint64(len(s.data)), uint64(len(data))})
 		return
 	}
-	s.kernel = append(s.kernel, datagram{data: data, from: from})
+	k.messages = append(k.messages, datagram{data: data, from: from})
 	s.data = append(s.data, data...)
 	s.tell(true, false)
 	p.socketChanged(s)
@@ -34,9 +219,11 @@ func (p *Process) kernelSockets() []*socket {
 	seen := map[*socket]bool{}
 	for _, q := range p.m.procs {
 		for _, f := range q.fds {
-			if f != nil && f.kind == socketFD && (f.sock.events != nil || f.sock.route) && !seen[f.sock] {
-				seen[f.sock] = true
-				all = append(all, f.sock)
+			if sf, ok := f.(*socketFD); ok && !seen[sf.sock] {
+				if _, ok := sf.sock.proto.(kernelMessager); ok {
+					seen[sf.sock] = true
+					all = append(all, sf.sock)
+				}
 			}
 		}
 	}
@@ -52,7 +239,7 @@ func (p *Process) kernelEvent(class, subclass, code uint32, data []byte) {
 	p.m.eventID++
 	message := append(le32(uint32(24+len(data)), apple, class, subclass, p.m.eventID, code), data...)
 	for _, s := range p.kernelSockets() {
-		if e := s.events; e != nil && (e.vendor == 0 || e.vendor == apple) && (e.class == 0 || e.class == class) && (e.subclass == 0 || e.subclass == subclass) {
+		if e, ok := s.proto.(*eventSock); ok && (e.vendor == 0 || e.vendor == apple) && (e.class == 0 || e.class == class) && (e.subclass == 0 || e.subclass == subclass) {
 			p.kernelTells(s, message, nil)
 		}
 	}
@@ -61,31 +248,23 @@ func (p *Process) kernelEvent(class, subclass, code uint32, data []byte) {
 // routeMessage tells the routing sockets that take every family's messages or this one's.
 func (p *Process) routeMessage(family uint32, message []byte) {
 	for _, s := range p.kernelSockets() {
-		if s.route && (s.family == 0 || s.family == family) {
+		if r, ok := s.proto.(*routeSock); ok && (r.family == 0 || r.family == family) {
 			p.kernelTells(s, message, []byte{2, domainRoute})
 		}
 	}
 }
 
-// firstKernelMessage is how long the first message that waits is (SO_NREAD).
-func (s *socket) firstKernelMessage() uint32 {
-	if len(s.kernel) == 0 {
-		return 0
-	}
-	return uint32(len(s.kernel[0].data))
-}
-
 // tryKernelMessage gives the first message that waits on an event or routing socket.
-func (p *Process) tryKernelMessage(op *pipeOp) (int64, bool) {
-	s := op.f.sock
-	if len(s.kernel) == 0 {
+func (p *Process) tryKernelMessage(op *pipeOp, k *kernelQueue) (int64, bool) {
+	s := op.f.(*socketFD).sock
+	if len(k.messages) == 0 {
 		return 0, false
 	}
 	if op.flags&messageWaitAll != 0 {
 		p.unimplemented("a receive that waits for all it asked for (MSG_WAITALL) of what the kernel tells on a socket of its own", nil)
 		return -eNOSYS, true
 	}
-	m := s.kernel[0]
+	m := k.messages[0]
 	n := min(uint64(len(m.data)), op.room)
 	p.put(op, m.data[:n])
 	op.done = int64(n)
@@ -100,7 +279,7 @@ func (p *Process) tryKernelMessage(op *pipeOp) (int64, bool) {
 		}
 	}
 	if op.flags&messagePeek == 0 {
-		s.kernel = s.kernel[1:]
+		k.messages = k.messages[1:]
 		s.data = s.data[len(m.data):]
 		p.socketChanged(s)
 	}

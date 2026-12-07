@@ -509,7 +509,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		case t.kind == waitCond, t.kind == waitChild, t.kind == waitSleep, t.kind == waitSemaphore && t.sleeping, t.kind == waitPort, t.kind == waitKevent,
 			t.kind == waitSelect && t.selecting != nil && t.polling == nil, t.kind == waitSignal && t.suspended != nil && t.sigwait == 0:
 			flags = swapped
-		case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && t.pipeOp.f.pipe != nil && t.key == t.pipeOp.f.pipe.id,
+		case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && isPipeOpID(t.pipeOp.f, t.key),
 			t.kind == waitSelect && t.polling != nil && t.selecting == nil, t.kind == waitSignal && t.suspended == nil && t.sigwait != 0:
 		default:
 			return migReply{none: true}

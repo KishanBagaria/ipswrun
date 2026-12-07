@@ -12,8 +12,8 @@ func TestTerminalFlushAndGetDisc(t *testing.T) {
 	term.reset()
 	p.m.terminals = []*terminal{term}
 
-	master := &fd{kind: ttyFD, tty: term, first: true, flags: 2, refs: 1}
-	slave := &fd{kind: ttyFD, tty: term, first: false, flags: 2, refs: 1}
+	master := &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, tty: term, first: true}
+	slave := &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, tty: term, first: false}
 	p.fds[3] = master
 	p.fds[4] = slave
 
@@ -97,7 +97,7 @@ func TestHostTTYFlushLargeWrite(t *testing.T) {
 	p.m.terminals = []*terminal{term}
 	p.m.hostTTY = &hostTTY{m: p.m, t: term, out: &out}
 
-	slave := &fd{kind: ttyFD, tty: term, flags: 2, refs: 1}
+	slave := &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, tty: term}
 	payload := bytes.Repeat([]byte("A"), 3000) // > outputMost (1024)
 	if n := p.terminalWrite(slave, payload); n != int64(len(payload)) {
 		t.Fatalf("terminalWrite large payload: got %d, want %d", n, len(payload))

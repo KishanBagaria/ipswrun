@@ -34,6 +34,7 @@ type icmpDatagram struct {
 }
 
 type icmp struct {
+	baseProto
 	six       bool
 	sends     uint32
 	takes     uint32
@@ -47,7 +48,7 @@ type icmp struct {
 	waiting   []icmpDatagram
 	failed    int64
 	nextID    uint16
-	host      *outboundICMP
+	host      *outboundDgram
 }
 
 func (p *Process) icmpSocket(six bool, a []uint64) int64 {
@@ -66,15 +67,77 @@ func (p *Process) icmpSocket(six bool, a []uint64) int64 {
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		},
 	}
-	return int64(p.newFD(&fd{kind: socketFD, sock: &socket{pair: &socketPair{id: p.m.pipes}, icmp: ic}, flags: readWrite, refs: 1}))
+	return int64(p.newFD(newSocketFD(&socket{proto: ic, pair: &socketPair{id: p.m.pipes}}, readWrite)))
 }
 
-func (p *Process) icmpStops(s *socket, what string, a []uint64) bool {
-	if s.icmp == nil {
-		return false
-	}
+func (p *Process) icmpStops(_ *socket, what string, a []uint64) bool {
 	p.unimplemented(what+" of an ICMP datagram socket, which was not measured", a)
 	return true
+}
+
+func (ic *icmp) close(p *Process, s *socket, _ bool)            { p.icmpClosed(s) }
+func (*icmp) connect(p *Process, f *socketFD, a []uint64) int64 { return p.icmpConnect(f.sock, a) }
+func (*icmp) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
+	return p.icmpSend(f, data, flags, 0, 0, nil)
+}
+
+func (*icmp) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	return p.icmpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])), nil)
+}
+
+func (*icmp) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	var beside []byte
+	if h.beside != 0 && h.room != 0 {
+		beside = p.read(h.beside, uint64(h.room))
+	}
+	return p.icmpSend(f, p.readMessage(h), a[2], h.name, uint64(h.nameSize), beside)
+}
+
+func (*icmp) trySend(p *Process, op *pipeOp) (int64, bool) {
+	p.icmpStops(op.f.(*socketFD).sock, "a send that waited", nil)
+	return -eNOSYS, true
+}
+
+func (*icmp) recvfrom(p *Process, f *socketFD, a []uint64) int64 { return recvfromWithAddr(p, f, a) }
+func (*icmp) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	return p.icmpTryReceive(op)
+}
+
+func (*icmp) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	said, errno, measured := p.icmpOption(f, a)
+	if !measured {
+		p.icmpStops(f.sock, fmt.Sprintf("getsockopt level %d option %#x", a[1], a[2]), a)
+		return -eNOSYS
+	}
+	return p.writeDgramOpt(a, said, errno)
+}
+
+func (ic *icmp) getsockname(p *Process, _ *socket, a []uint64) int64 {
+	return p.socketName(a, ic.name())
+}
+
+func (ic *icmp) getpeername(p *Process, _ *socket, a []uint64) int64 {
+	if !ic.connected {
+		return -eNOTCONN
+	}
+	return p.socketName(a, ic.distant)
+}
+
+func (ic *icmp) stat(p *Process, _ *socketFD) []byte { return p.icmpStat(ic) }
+func (ic *icmp) ready(s *socket, sending bool) bool {
+	return sending || len(ic.waiting) > 0 || ic.failed != 0 || s.cantReceive
+}
+func (ic *icmp) polled(s *socket, events uint16) uint16 {
+	return dgramSocketPolled(s, events, len(ic.waiting) > 0 || ic.failed != 0)
+}
+func (*icmp) filtered(s *socket, filter int16, _ int64) (int64, bool, int64, bool) {
+	return s.icmpFiltered(filter)
+}
+func (ic *icmp) preWrite(s *socket) int64 {
+	if !ic.connected && !s.cantSend && ic.failed == 0 {
+		return -eDESTADDRREQ
+	}
+	return 0
 }
 
 func (ic *icmp) name() []byte {
@@ -185,8 +248,7 @@ func (m *Machine) icmpBeside(ic *icmp, ttl, tclass uint32) (stamp, monoStamp, co
 	return stamp, monoStamp, contStamp, out
 }
 
-func (p *Process) icmpBind(s *socket, a []uint64) int64 {
-	ic := s.icmp
+func (ic *icmp) bind(p *Process, s *socket, a []uint64) int64 {
 	want := uint64(16)
 	if ic.six {
 		want = 28
@@ -220,7 +282,7 @@ func (p *Process) icmpBind(s *socket, a []uint64) int64 {
 }
 
 func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
-	ic := s.icmp
+	ic := s.icmpProto()
 	want := uint64(16)
 	if ic.six {
 		want = 28
@@ -275,8 +337,8 @@ func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
 	return p.icmpOutboundConnect(s, dst)
 }
 
-func (p *Process) icmpSend(f *fd, data []byte, flags, addr, size uint64, beside []byte) int64 {
-	s, ic := f.sock, f.sock.icmp
+func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, beside []byte) int64 {
+	s, ic := f.sock, f.sock.icmpProto()
 	if flags&^messageDontWait != 0 {
 		p.icmpStops(s, fmt.Sprintf("send with flags %#x", flags), []uint64{flags})
 		return -eNOSYS
@@ -421,7 +483,7 @@ func (ic *icmp) enqueue(d icmpDatagram) bool {
 }
 
 func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
-	ic := s.icmp
+	ic := s.icmpProto()
 	var replyICMP []byte
 	switch data[0] {
 	case 8: // ICMP_ECHO -> ICMP_ECHOREPLY (0)
@@ -486,7 +548,7 @@ func (p *Process) icmpLoopbackV4(s *socket, data []byte) {
 }
 
 func (p *Process) icmpLoopbackV6(s *socket, data []byte, hopsOverride uint32, hasHops bool, tclassOverride uint32, hasTclass bool) {
-	ic := s.icmp
+	ic := s.icmpProto()
 	if data[0] != 128 { // Only Echo Request gets a loopback reply; Node Info (139) is silent.
 		return
 	}
@@ -525,8 +587,8 @@ func (p *Process) icmpLoopbackV6(s *socket, data []byte, hopsOverride uint32, ha
 	}
 }
 
-func (p *Process) icmpReceive(f *fd, op *pipeOp) int64 {
-	s, ic := f.sock, f.sock.icmp
+func (ic *icmp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	s := f.sock
 	for _, part := range op.into {
 		op.room += part.size
 	}
@@ -565,7 +627,8 @@ func (p *Process) icmpReceive(f *fd, op *pipeOp) int64 {
 }
 
 func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {
-	s, ic := op.f.sock, op.f.sock.icmp
+	s := op.f.(*socketFD).sock
+	ic := s.icmpProto()
 	if ic.failed != 0 {
 		r := -ic.failed
 		if op.flags&messagePeek == 0 {
@@ -632,8 +695,8 @@ func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {
 	return op.done, true
 }
 
-func (p *Process) icmpOption(f *fd, a []uint64) (said []byte, errno int64, measured bool) {
-	ic := f.sock.icmp
+func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64, measured bool) {
+	ic := f.sock.icmpProto()
 	flag := func(on bool) []byte { return le32(uint32(a[2]) * uint32(truth(on))) }
 	switch {
 	case a[1] == levelSocket:
@@ -699,8 +762,8 @@ func (p *Process) icmpOption(f *fd, a []uint64) (said []byte, errno int64, measu
 	return nil, 0, false
 }
 
-func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
-	s, ic := f.sock, f.sock.icmp
+func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
+	s := f.sock
 	if a[1] == protoICMPv6 && a[2] == optionICMP6Filter {
 		if !ic.six || a[4] != 32 {
 			return -eINVAL
@@ -747,7 +810,7 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 	case a[1] == 0 && (a[2] == 3 || a[2] == 4) && value <= 255:
 		ic.kept[[2]uint64{0, a[2]}] = value
 		if ic.host != nil {
-			ic.host.applyIPOpts(ic)
+			ic.host.applyIPOpts(ic.kept)
 		}
 	case a[1] == levelSix && !ic.six:
 		return -eINVAL
@@ -758,17 +821,17 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 	case a[1] == levelSix && a[2] == 4 && (value <= 255 || value == 0xFFFFFFFF):
 		ic.kept[[2]uint64{levelSix, 4}] = value
 		if ic.host != nil {
-			ic.host.applyIPOpts(ic)
+			ic.host.applyIPOpts(ic.kept)
 		}
 	case a[1] == levelSix && a[2] == 36 && value <= 255:
 		ic.kept[[2]uint64{levelSix, 36}] = value
 		if ic.host != nil {
-			ic.host.applyIPOpts(ic)
+			ic.host.applyIPOpts(ic.kept)
 		}
 	case a[1] == levelSix && a[2] == 36 && value == 0xFFFFFFFF:
 		ic.kept[[2]uint64{levelSix, 36}] = 0
 		if ic.host != nil {
-			ic.host.applyIPOpts(ic)
+			ic.host.applyIPOpts(ic.kept)
 		}
 	default:
 		p.icmpStops(s, fmt.Sprintf("setsockopt level %d option %#x", a[1], a[2]), a)
@@ -777,20 +840,17 @@ func (p *Process) icmpSetsockopt(f *fd, a []uint64) int64 {
 	return 0
 }
 
-func (p *Process) icmpIoctl(f *fd, a []uint64) int64 {
+func (ic *icmp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlAvailable:
 		var avail uint32
-		if len(f.sock.icmp.waiting) > 0 {
-			avail = uint32(len(f.sock.icmp.waiting[0].data))
+		if len(ic.waiting) > 0 {
+			avail = uint32(len(ic.waiting[0].data))
 		}
 		p.write(a[2], le32(avail))
 		return 0
 	case ioctlNonblocking:
-		f.flags &^= flagNonblock
-		if p.u32(a[2]) != 0 {
-			f.flags |= flagNonblock
-		}
+		f.setNonblock(p, a[2])
 		return 0
 	case ioctlDeviceKind, ioctlGetTerm, ioctlGetSize, 0:
 		return -eNXIO
@@ -803,7 +863,7 @@ func (p *Process) icmpIoctl(f *fd, a []uint64) int64 {
 		p.write(a[2], le32(0))
 		return 0
 	}
-	if answer, ok := p.interfaceIoctl(f.sock.icmp.six, uint32(a[1]), a[2]); ok {
+	if answer, ok := p.interfaceIoctl(ic.six, uint32(a[1]), a[2]); ok {
 		return answer
 	}
 	p.icmpStops(f.sock, "an ioctl", a)
@@ -819,8 +879,8 @@ func (p *Process) icmpStat(ic *icmp) []byte {
 	return b
 }
 
-func (p *Process) icmpShutdown(s *socket, a []uint64) int64 {
-	if !s.icmp.connected {
+func (ic *icmp) shutdown(p *Process, s *socket, a []uint64) int64 {
+	if !ic.connected {
 		return -eNOTCONN
 	}
 	switch how := uint32(a[1]); {
@@ -838,7 +898,7 @@ func (p *Process) icmpShutdown(s *socket, a []uint64) int64 {
 }
 
 func (p *Process) icmpClosed(s *socket) {
-	ic := s.icmp
+	ic := s.icmpProto()
 	if ic.host != nil {
 		ic.host.close()
 		ic.host = nil
@@ -847,7 +907,7 @@ func (p *Process) icmpClosed(s *socket) {
 }
 
 func (s *socket) icmpFiltered(filter int16) (data int64, ended bool, least int64, applies bool) {
-	ic := s.icmp
+	ic := s.icmpProto()
 	if filter != filterRead {
 		return int64(ic.sends), s.cantSend, 1, true
 	}

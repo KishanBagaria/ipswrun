@@ -27,9 +27,24 @@ const (
 
 // userKqueue is a kqueue with a descriptor.
 type userKqueue struct {
-	notes   []*knote
-	size    uint64 // of the events it was first asked with: it is asked with no other
-	changes uint64 // monotonic count of mutations/triggers on this kqueue (for nested EV_CLEAR watches)
+	fdBase
+	notes     []*knote
+	eventSize uint64 // of the events it was first asked with: it is asked with no other
+	changes   uint64 // monotonic count of mutations/triggers on this kqueue (for nested EV_CLEAR watches)
+}
+
+func (userKqueue) accessMode() uint64 { return 2 }
+func (q *userKqueue) polled(p *Process, events uint16) (uint16, bool) {
+	if events&0x1E00 != 0 || events&pollWriting != 0 {
+		// As measured on macOS 27.2.1: four unknown bits or any write event immediately reports POLLNVAL.
+		return pollInvalid, true
+	}
+	if events&pollReading != 0 {
+		if count, _ := p.userKqueueReadyCount(q, p.m.clock.now()); count > 0 {
+			return events & pollReading, true
+		}
+	}
+	return 0, true
 }
 
 // knote is one thing a kqueue watches.
@@ -58,7 +73,7 @@ func sysKqueue(p *Process, a []uint64) int64 {
 	if p.full() {
 		return -eMFILE
 	}
-	n := p.newFD(&fd{kind: dataFD, kq: &userKqueue{}})
+	n := p.newFD(&userKqueue{})
 	// Kqueue descriptors are born close-on-exec and close-on-fork (F_GETFD == 0x3 on macOS 27.2.1).
 	p.cloexec[n] = true
 	if p.clofork == nil {
@@ -86,15 +101,15 @@ func sysKevent64(p *Process, a []uint64) int64 {
 
 // userKevent is kevent/kevent64/kevent_qos on a user kqueue descriptor.
 func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
-	f := p.fds[a[0]]
-	if f == nil || f.kq == nil {
+	q, ok := p.fds[a[0]].(*userKqueue)
+	if !ok {
 		return -eBADF
 	}
-	q, nchanges, room := f.kq, int(int32(a[2])), int(int32(a[4]))
-	if nchanges < 0 || room < 0 || q.size != 0 && q.size != size {
+	nchanges, room := int(int32(a[2])), int(int32(a[4]))
+	if nchanges < 0 || room < 0 || q.eventSize != 0 && q.eventSize != size {
 		return -eINVAL
 	}
-	q.size = size
+	q.eventSize = size
 	// A change that fails, or that asks for a receipt, is answered in the events if there is
 	// room, and otherwise the first failure is the call's.
 	var answers []kevent
@@ -149,8 +164,8 @@ func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
 	// bytes cannot be woken by level-triggered host poll without consuming bytes.
 	for _, n := range q.notes {
 		if !n.disabled && n.event.filter == filterRead {
-			if f := p.fds[n.event.ident]; f.isWaitableHostStdin() {
-				if readable, ended := f.hostReadable(); readable && !ended {
+			if sf, ok := p.fds[n.event.ident].(*stdioFile); ok && sf.isWaitableHostStdin() {
+				if readable, ended := hostFDInput(sf.host, sf.input()).hostReadable(); readable && !ended {
 					p.unimplemented("kevent EV_CLEAR/NOTE_LOWAT waiting on a non-empty host stdin pipe", a)
 					return -eNOSYS
 				}
@@ -224,7 +239,7 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	case at < 0 && c.flags&evAdd == 0:
 		return -eNOENT
 	case at < 0:
-		if (c.filter == filterRead || c.filter == filterWrite) && p.fds[c.ident] != nil && p.fds[c.ident].kq == q {
+		if (c.filter == filterRead || c.filter == filterWrite) && p.fds[c.ident] == q {
 			return -eINVAL // self-watching a kqueue fd returns EINVAL, as measured on macOS 27.2.1
 		}
 		// That it is to be told when what it watches goes (EV_VANISHED) is a request, not a flag
@@ -296,20 +311,21 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 // newNote sets up a note that was just asked for.
 func (p *Process) newNote(n *knote) int64 {
 	c := n.event
-	if f := p.fds[c.ident]; f != nil && f.kind == socketFD && (c.filter == -1 || c.filter == -2) { // EVFILT_READ, EVFILT_WRITE
-		f.sock.lastPID = p.pid // from the source (soo_kqfilter; see peerPID)
+	if sf, ok := p.fds[c.ident].(*socketFD); ok && (c.filter == -1 || c.filter == -2) { // EVFILT_READ, EVFILT_WRITE
+		sf.sock.lastPID = p.pid // from the source (soo_kqfilter; see peerPID)
 	}
 	// The watches that are of a descriptor and not for reading or writing, as measured of
 	// fifteen kinds: of a file's changes (EVFILT_VNODE), a pipe, a socket and a kqueue are none
 	// (EINVAL); for what is out of the ordinary (EVFILT_EXCEPT) a socket is watched and nothing
 	// is told, there being nothing sent out of band here; of a socket's own events
 	// (EVFILT_SOCK) a Mac tells at once, and that stops.
-	if f := p.fds[c.ident]; f != nil && f.noFile() && (c.filter == filterVnode || c.filter == -13 || c.filter == -15) {
+	if f := p.fds[c.ident]; f != nil && isNoFileFD(f) && (c.filter == filterVnode || c.filter == -13 || c.filter == -15) {
+		sf, isSock := f.(*socketFD)
 		switch {
 		case c.filter == filterVnode:
 			return -eINVAL
-		case f.kind != socketFD: // by the last case below
-		case c.filter == -13, f.sock.control != nil:
+		case !isSock: // by the last case below
+		case c.filter == -13, !sf.sock.proto.acceptsExcept():
 			p.unimplemented("a kqueue's watch of a socket's own events (EVFILT_SOCK), or of a control socket for what is out of the ordinary", nil)
 			return -eNOSYS
 		default:
@@ -331,7 +347,7 @@ func (p *Process) newNote(n *knote) int64 {
 		}
 		// Watching a kqueue fd: EVFILT_WRITE returns EINVAL; EVFILT_READ on another
 		// kqueue reports its pending ready event count (as measured on macOS 27.2.1).
-		if f.kq != nil {
+		if _, isKQ := f.(*userKqueue); isKQ {
 			if c.filter == filterWrite {
 				return -eINVAL
 			}
@@ -339,7 +355,10 @@ func (p *Process) newNote(n *knote) int64 {
 			break
 		}
 		// /dev/tty, /dev/null and directories are nothing a kqueue watches for reading or writing, as measured.
-		if f.kind == ttyFD && f.own || f.kind == stdioFD && f.input() == inputNothing || f.kind == hostFD && f.path == "/dev/null" || f.isDirectory() {
+		tf, isTTY := f.(*ttyFD)
+		sf, isStdio := f.(*stdioFile)
+		hf, isHost := f.(*hostFileFD)
+		if isTTY && tf.own || isStdio && sf.input() == inputNothing || isHost && hf.path == "/dev/null" || f.isDirectory() {
 			return -eINVAL
 		}
 		n.never = !f.watchable()
@@ -508,9 +527,9 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 				gone = true
 				break
 			}
-			if f.kq != nil {
-				count, _ := p.userKqueueReadyCount(f.kq, now)
-				told := f.kq.changes + uint64(count)
+			if innerKQ, ok := f.(*userKqueue); ok {
+				count, _ := p.userKqueueReadyCount(innerKQ, now)
+				told := innerKQ.changes + uint64(count)
 				fresh := n.fresh || n.seen != told
 				n.fresh, n.seen = false, told
 				if count == 0 {
@@ -530,7 +549,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			// One watched for what is new is told when it is first watched and when
 			// something has since happened that could make it ready; what happened while
 			// it was not ready is not told later, as measured.
-			told := p.told(f, n.event.filter)
+			told := f.told(p, n.event.filter)
 			fresh := n.fresh || n.seen != told
 			n.fresh, n.seen = false, told
 			if event.data = data; !ended && data < least {
@@ -541,7 +560,9 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			}
 			if ended {
 				event.flags |= evEOF
-				event.fflags |= f.wrong()
+				if sf, ok := f.(*socketFD); ok {
+					event.fflags |= sf.sock.proto.wrong()
+				}
 			}
 		case filterVnode:
 			// What has happened to the file since it was last told, or, of a watch that is not
@@ -690,7 +711,7 @@ func (p *Process) serveKevents() (next time.Time) {
 			continue
 		}
 		if events := p.pollNotes(w.q, int(w.room)); len(events) > 0 {
-			p.writeUserKevents(w.events, events, w.q.size)
+			p.writeUserKevents(w.events, events, w.q.eventSize)
 			t.kevent = nil
 			t.answer = &result{x0: uint64(len(events))}
 			t.wake()
@@ -706,10 +727,11 @@ func (p *Process) serveKevents() (next time.Time) {
 // later open reusing the same descriptor number does not inherit stale watches, as measured.
 func (p *Process) fdClosedKevents(n uint64) {
 	for _, f := range p.fds {
-		if f.kq == nil {
+		q, ok := f.(*userKqueue)
+		if !ok {
 			continue
 		}
-		f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool {
+		q.notes = slices.DeleteFunc(q.notes, func(note *knote) bool {
 			return (note.event.filter == filterRead || note.event.filter == filterWrite || note.event.filter == filterSock) && note.event.ident == n
 		})
 	}

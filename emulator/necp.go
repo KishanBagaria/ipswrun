@@ -11,9 +11,19 @@ import "slices"
 // Only a program that is part of the system may open a session (the source's test is that it is
 // a platform binary), which no probe is, so what the kernel answers it was seen and not asked.
 type necpSession struct {
+	fdBase
 	last     uint32
 	policies map[uint32][]byte
 	priority uint32 // where it stands among the sessions; kept, and nothing is ordered by it
+}
+
+func (necpSession) selectCheck(bool) (bool, bool)                        { return true, true }
+func (necpSession) read(p *Process, a []uint64) int64                    { return p.sessionOnly(a) }
+func (necpSession) write(p *Process, a []uint64) int64                   { return p.sessionOnly(a) }
+func (necpSession) lseek(p *Process, _ int64, _ int32, a []uint64) int64 { return p.sessionOnly(a) }
+func (necpSession) ioctl(p *Process, a []uint64) int64                   { return p.sessionOnly(a) }
+func (necpSession) polled(_ *Process, events uint16) (uint16, bool) {
+	return events & (pollReading | pollWriting), true
 }
 
 const (
@@ -38,7 +48,7 @@ func sysNecpSessionOpen(p *Process, a []uint64) int64 {
 	case p.full():
 		return -eMFILE
 	}
-	n := p.newFD(&fd{kind: dataFD, necp: &necpSession{policies: map[uint32][]byte{}}})
+	n := p.newFD(&necpSession{policies: map[uint32][]byte{}})
 	p.cloexec[uint64(n)] = true
 	return int64(n)
 }
@@ -49,13 +59,13 @@ func sysNecpSessionOpen(p *Process, a []uint64) int64 {
 // where its session stands among the others; any other action stops.
 func sysNecpSessionAction(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	switch {
-	case f == nil:
+	if f == nil {
 		return -eBADF
-	case f.necp == nil:
+	}
+	s, ok := f.(*necpSession)
+	if !ok {
 		return -eNODEV
 	}
-	s := f.necp
 	switch uint32(a[1]) {
 	case necpPolicyAdd:
 		in, inSize, out, outSize := a[2], a[3], a[4], a[5]

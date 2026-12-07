@@ -90,7 +90,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 		stopf("looking for the build's daemons that have sockets: %v", err)
 	}
 	if m.jobSockets == nil {
-		m.jobSockets, m.socketJobs = map[string]map[string][]*fd{}, map[*socket]*SocketJob{}
+		m.jobSockets, m.socketJobs = map[string]map[string][]*socketFD{}, map[*socket]*SocketJob{}
 	}
 	for i := range jobs {
 		job := &jobs[i]
@@ -99,7 +99,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 			if !ok {
 				continue
 			}
-			var files []*fd
+			var files []*socketFD
 			for _, s := range list {
 				f, ok := m.makeJobSocket(p, s, job.Label)
 				if !ok {
@@ -112,7 +112,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 				continue
 			}
 			if m.jobSockets[job.Label] == nil {
-				m.jobSockets[job.Label] = map[string][]*fd{}
+				m.jobSockets[job.Label] = map[string][]*socketFD{}
 			}
 			m.jobSockets[job.Label][name] = files
 			for _, f := range files {
@@ -160,11 +160,11 @@ func (m *Machine) makeJobSockets(p *Process) {
 		return
 	}
 	if m.jobSockets == nil {
-		m.jobSockets = map[string]map[string][]*fd{}
+		m.jobSockets = map[string]map[string][]*socketFD{}
 	}
 	label := p.plist.Label
 	if m.jobSockets[label] == nil {
-		m.jobSockets[label] = map[string][]*fd{}
+		m.jobSockets[label] = map[string][]*socketFD{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.plist.plist.Sockets)) {
 		if _, made := m.jobSockets[label][name]; made {
@@ -174,7 +174,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 		if !ok {
 			continue
 		}
-		var files []*fd
+		var files []*socketFD
 		for _, s := range list {
 			f, ok := m.makeJobSocket(p, s, label)
 			if !ok {
@@ -191,7 +191,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 
 // makeJobSocket makes one socket as launchd does: bound to its path and, a stream socket,
 // listening, the file root's and the group daemon's with the mode asked.
-func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*fd, bool) {
+func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, bool) {
 	t, ok := p.writableTarget(s.path)
 	if !ok || len(s.path) > localAddress-3 {
 		return nil, false
@@ -208,28 +208,32 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*fd, boo
 	}
 	m.pipes++
 	pair := &socketPair{id: m.pipes}
-	one, nobody := &socket{pair: pair, lone: !s.datagram}, &socket{pair: pair, second: true}
-	one.peer, nobody.peer = nobody, one
+	nobody := &socket{pair: pair, second: true}
+	name := make([]byte, localAddress) // a whole sockaddr_un, as the job is told its name is
+	name[0], name[1] = localAddress, domainLocal
+	copy(name[2:], s.path)
+	lb := localBase{name: name, bound: true}
+	var one *socket
 	if s.datagram {
-		one.datagram = &datagrams{}
+		one = &socket{proto: &datagrams{localBase: lb}, pair: pair, lastPID: launchdPID}
 	} else {
-		one.listening, one.backlog = true, mostWaiting
 		// launchd is who listens: root, in the one group 0, as a connection to cupsd's socket
 		// has it in a virtual machine (macOS 27.2).
-		one.listenCred = make([]byte, 76)
-		one.listenCred[8], one.listenCred[12] = 1, 0
+		cred := make([]byte, 76)
+		cred[8], cred[12] = 1, 0
+		one = &socket{
+			proto:   &localStream{localBase: lb, lone: true, listening: true, backlog: mostWaiting, listenCred: cred},
+			pair:    pair,
+			lastPID: launchdPID,
+		}
 	}
-	one.name = make([]byte, localAddress) // a whole sockaddr_un, as the job is told its name is
-	one.name[0], one.name[1] = localAddress, domainLocal
-	copy(one.name[2:], s.path)
-	one.bound = true
-	one.lastPID = launchdPID
+	one.peer, nobody.peer = nobody, one
 	m.sockets[hostFileOf(&st)] = one
 	p.created(t)
 	m.own(hostFileOf(&st), Owner{0, 1})
 	p.note("  launchd listens at %s for %s", s.path, label)
 	const readWrite = 2 // O_RDWR
-	return &fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}, true
+	return newSocketFD(one, readWrite), true
 }
 
 // activateSocket answers a process that asks launchd for its sockets of a name.
@@ -260,7 +264,7 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 	}
 	var ports []any
 	for _, f := range slices.Backward(files) {
-		dup, err := f.duplicate()
+		dup, err := duplicateFD(f)
 		if err != nil {
 			return false
 		}

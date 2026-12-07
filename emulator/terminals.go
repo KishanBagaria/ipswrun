@@ -187,7 +187,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 			t.pinned = true
 			t.seconds++
 		}
-		n := p.newFD(&fd{kind: ttyFD, tty: t, own: true, flags: uint32(flags) & (3 | flagNonblock), refs: 1})
+		n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, own: true})
 		if flags&0x1000000 != 0 { // O_CLOEXEC
 			p.cloexec[n] = true
 		}
@@ -254,7 +254,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 			p.takeTerminal(t)
 		}
 	}
-	n := p.newFD(&fd{kind: ttyFD, tty: t, first: first, flags: uint32(flags) & (3 | flagNonblock), refs: 1})
+	n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, first: first})
 	if flags&0x1000000 != 0 { // O_CLOEXEC
 		p.cloexec[n] = true
 	}
@@ -272,7 +272,69 @@ func (p *Process) terminalChanged(t *terminal) {
 // seconds as measured, and then goes too; a close waits that long (see closeFD), and a process
 // that ends does not, though under the kernel its ending does. All as measured, but that what
 // the second wrote goes at once with the first end, which is from the source.
-func (p *Process) terminalClosed(f *fd) {
+// ttyFD is an open descriptor to a pseudo-terminal master, slave, or /dev/tty.
+type ttyFD struct {
+	refFD
+	tty   *terminal
+	first bool
+	own   bool
+	dead  bool
+}
+
+func (f *ttyFD) watchable() bool                   { return !f.own }
+func (ttyFD) fsync(*Process) int64                 { return 0 }
+func (ttyFD) ftruncate(*Process, uint64) int64     { return -eBADF }
+func (f *ttyFD) drop(p *Process)                   { p.terminalClosed(f) }
+func (f *ttyFD) read(p *Process, a []uint64) int64 { return p.terminalRead(f, []stretch{{a[1], a[2]}}) }
+func (f *ttyFD) write(p *Process, a []uint64) int64 {
+	return p.terminalWrite(f, p.read(a[1], a[2]))
+}
+func (f *ttyFD) ioctl(p *Process, a []uint64) int64 { return p.terminalIoctl(f, a) }
+func (f *ttyFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
+	return p.pipeFcntl(&f.fdBase, false, cmd, arg)
+}
+func (f *ttyFD) statBytes(p *Process) []byte {
+	if f.own {
+		return ownTerminalStat()
+	}
+	return p.terminalStat(f.tty, f.first)
+}
+func (f *ttyFD) fstat(p *Process, buf uint64) int64 {
+	if f.dead {
+		p.unimplemented("fstat of a terminal that was taken from the descriptor", nil)
+		return -eNOSYS
+	}
+	p.write(buf, f.statBytes(p))
+	return 0
+}
+func (f *ttyFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
+	if f.own {
+		return 0, false, 0, false
+	}
+	data, ended, ready := f.terminalFiltered(filter)
+	if !ended && !ready {
+		return data, false, data + 1, true
+	}
+	return data, ended, data, true
+}
+func (f *ttyFD) told(*Process, int16) uint64 { return f.tty.changes }
+func (f *ttyFD) polled(_ *Process, events uint16) (uint16, bool) {
+	if f.own {
+		return pollInvalid, true
+	}
+	return f.terminalPolled(events), true
+}
+func (f *ttyFD) selectCheck(writing bool) (bool, bool) {
+	if f.own {
+		return false, false
+	}
+	return true, f.tty != nil && f.terminalReady(writing)
+}
+func (f *ttyFD) tryOp(p *Process, op *pipeOp) (int64, bool) {
+	return p.tryTerminal(op)
+}
+
+func (p *Process) terminalClosed(f *ttyFD) {
 	if f.refs--; f.refs > 0 {
 		return
 	}
@@ -325,23 +387,23 @@ func (p *Process) terminalLastClose(t *terminal) {
 // time last set for it, which is none; measured of a leader that ended with its echo unread and
 // its parent waiting for it, neither going on). It gives a descriptor of the terminal to wait
 // on, or none.
-func (p *Process) leaderDrains() *fd {
+func (p *Process) leaderDrains() *ttyFD {
 	t := p.m.sessionTerminals[p.pid]
 	if t == nil || p.sessionOf() != p.pid || !t.pinned || len(t.shown) == 0 || t.firsts == 0 {
 		return nil
 	}
-	return &fd{kind: ttyFD, tty: t}
+	return &ttyFD{tty: t}
 }
 
 // leavesTerminal closes, for a process that is ending, the descriptors of a terminal's second
 // end that are the last of it, where what was written there has not been read, and gives one
 // of them: the process's end waits for that as a close does. One that ends another way (a
 // signal, its last thread) does not wait here, though under the kernel it does.
-func (p *Process) leavesTerminal() *fd {
-	held := map[*fd]int{}
+func (p *Process) leavesTerminal() *ttyFD {
+	held := map[*ttyFD]int{}
 	for _, f := range p.fds {
-		if f.kind == ttyFD && !f.first && !f.own && !f.dead {
-			held[f]++
+		if tf, ok := f.(*ttyFD); ok && !tf.first && !tf.own && !tf.dead {
+			held[tf]++
 		}
 	}
 	for f, n := range held {
@@ -349,9 +411,9 @@ func (p *Process) leavesTerminal() *fd {
 			delete(held, f)
 		}
 	}
-	var left *fd
+	var left *ttyFD
 	for _, n := range slices.Sorted(maps.Keys(p.fds)) {
-		f := p.fds[n]
+		f, _ := p.fds[n].(*ttyFD)
 		if held[f] == 0 {
 			continue
 		}
@@ -599,7 +661,7 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 // terminalGone says that nobody is at the other end, where somebody has been: the first end's
 // descriptor closed, or the second's all closed after one was opened and what it wrote read
 // or let go. Before the second is first opened the first end waits for it.
-func (f *fd) terminalGone() bool {
+func (f *ttyFD) terminalGone() bool {
 	t := f.tty
 	t.settle()
 	return f.dead || f.first && t.seconds == 0 && t.was && t.until.IsZero() || !f.first && t.firsts == 0
@@ -609,7 +671,7 @@ func (f *fd) terminalGone() bool {
 // at the first before the second is opened waits for it; what the second writes waits for room,
 // the first end reading. A descriptor that does not wait takes what there is room for, or is
 // EAGAIN. All as measured.
-func (p *Process) terminalWrite(f *fd, data []byte) int64 {
+func (p *Process) terminalWrite(f *ttyFD, data []byte) int64 {
 	if f.flags&3 == 0 {
 		return -eBADF
 	}
@@ -640,7 +702,8 @@ func (p *Process) terminalWrite(f *fd, data []byte) int64 {
 }
 
 func (p *Process) tryTerminalWrite(op *pipeOp) (int64, bool) {
-	f, t := op.f, op.f.tty
+	f := op.f.(*ttyFD)
+	t := f.tty
 	switch {
 	case f.terminalGone() && op.done > 0:
 		return op.done, true
@@ -683,7 +746,7 @@ func (t *terminal) waiting() int {
 // terminalReady says whether an end can be read, or written, without waiting, as select has
 // it: either once nobody is at the other end, and neither at the first end before the second
 // is first opened. The second can be written while little waits for the first to read.
-func (f *fd) terminalReady(writing bool) bool {
+func (f *ttyFD) terminalReady(writing bool) bool {
 	t := f.tty
 	switch {
 	case f.terminalGone():
@@ -701,7 +764,7 @@ func (f *fd) terminalReady(writing bool) bool {
 // terminalRead is read of either end: at the first what is there to see; at the second a line,
 // or with lines off what was typed. With nothing there it waits, or for a descriptor that does
 // not wait is EAGAIN; with nobody at the other end it is the end, as measured.
-func (p *Process) terminalRead(f *fd, into []stretch) int64 {
+func (p *Process) terminalRead(f *ttyFD, into []stretch) int64 {
 	if f.flags&3 == 1 {
 		return -eBADF
 	}
@@ -744,7 +807,7 @@ func (p *Process) terminalRead(f *fd, into []stretch) int64 {
 // tryTerminal gives a read, a write or a setting that waits what it can have now, and says
 // whether that is the end of it. What it changes wakes whoever waits on the terminal.
 func (p *Process) tryTerminal(op *pipeOp) (int64, bool) {
-	t := op.f.tty
+	t := op.f.(*ttyFD).tty
 	defer func(was uint64, shown, typed, lines int) {
 		if len(t.shown) != shown || len(t.typed) != typed || len(t.lines) != lines || t.changes != was {
 			p.terminalChanged(t)
@@ -768,7 +831,8 @@ func (p *Process) tryTerminal(op *pipeOp) (int64, bool) {
 // of input that ended a line goes with a read that had room for more than the line, and is
 // otherwise the next read's, of nothing. As measured.
 func (p *Process) tryTerminalRead(op *pipeOp) (int64, bool) {
-	f, t := op.f, op.f.tty
+	f := op.f.(*ttyFD)
+	t := f.tty
 	take := func(from *[]byte, n uint64) uint64 {
 		n = min(n, op.room)
 		p.put(op, (*from)[:n])
@@ -802,7 +866,7 @@ func (p *Process) tryTerminalRead(op *pipeOp) (int64, bool) {
 // terminalPolled is what poll answers of an end: readable with something to read, writable
 // (the first end even before the second is opened), and once nobody is at the other end hung
 // up, with a read that will not wait, and not writable. As measured.
-func (f *fd) terminalPolled(events uint16) uint16 {
+func (f *ttyFD) terminalPolled(events uint16) uint16 {
 	var answer uint16
 	if events&pollReading != 0 && f.terminalReady(false) {
 		answer |= events & pollReading
@@ -820,7 +884,7 @@ func (f *fd) terminalPolled(events uint16) uint16 {
 // event, its count, and whether it says the end has come. The second's counts are what waits
 // to be read and the room there is to write; the first's what waits to be read, and to write
 // none, with an event all the same, even before the second end is opened. As measured.
-func (f *fd) terminalFiltered(filter int16) (data int64, ended, ready bool) {
+func (f *ttyFD) terminalFiltered(filter int16) (data int64, ended, ready bool) {
 	t, reading := f.tty, filter == filterRead
 	switch {
 	case f.terminalGone():
@@ -839,7 +903,7 @@ func (f *fd) terminalFiltered(filter int16) (data int64, ended, ready bool) {
 // set, its size, how much waits to be read, and at the first end the three of grantpt,
 // unlockpt and ptsname. Before the second end is first opened the first is no terminal to the
 // requests of one (ENOTTY, as measured of four of them). Any other stops.
-func (p *Process) terminalIoctl(f *fd, a []uint64) int64 {
+func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 	if !p.ownDescriptor(f) {
 		return -eIO
 	}
@@ -954,9 +1018,7 @@ func (p *Process) terminalIoctl(f *fd, a []uint64) int64 {
 	case ioctlDeviceType: // what isatty asks: both ends are of the kind D_TTY (the source's two device switches)
 		p.write(a[2], le32(3))
 	case ioctlNonblock:
-		if f.flags &^= flagNonblock; p.u32(a[2]) != 0 {
-			f.flags |= flagNonblock
-		}
+		f.setNonblock(p, a[2])
 	case ioctlGrant, ioctlUnlock, ioctlName:
 		if !f.first {
 			return -eNOTTY
@@ -981,7 +1043,7 @@ func (p *Process) terminalIoctl(f *fd, a []uint64) int64 {
 // second of them then lets go what was typed and not read. Lines turned off, what was typed of
 // a line can be read with the lines that had ended, as measured.
 func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
-	t, b, request := op.f.tty, op.setting, uint32(op.flags)
+	t, b, request := op.f.(*ttyFD).tty, op.setting, uint32(op.flags)
 	if request != ioctlSetTerm && len(t.shown) > 0 && t.firsts > 0 {
 		return 0, false
 	}
@@ -1016,7 +1078,7 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 
 // terminalTaken stops the run for the first end of a terminal that was taken from those who had
 // its second end open: what it is then was not measured.
-func (p *Process) terminalTaken(f *fd) bool {
+func (p *Process) terminalTaken(f *ttyFD) bool {
 	if f.first && f.tty.revoked {
 		p.unimplemented("the first end of a terminal used after the terminal was taken from those who had it, its session's leader having ended", nil)
 		return true
@@ -1120,8 +1182,8 @@ func (p *Process) leaveSession() {
 	t.session, t.front = 0, 0
 	for _, q := range p.m.procs {
 		for _, f := range q.fds {
-			if f.kind == ttyFD && f.tty == t && !f.first && !f.own {
-				f.dead = true
+			if tf, ok := f.(*ttyFD); ok && tf.tty == t && !tf.first && !tf.own {
+				tf.dead = true
 			}
 		}
 	}
@@ -1133,7 +1195,7 @@ func (p *Process) leaveSession() {
 // ownDescriptor makes a descriptor of /dev/tty one of the terminal its user's session has now,
 // which it is looked up as at each use; false where there is none (EIO to a read, a write and
 // a request, as measured).
-func (p *Process) ownDescriptor(f *fd) bool {
+func (p *Process) ownDescriptor(f *ttyFD) bool {
 	if f.own {
 		if f.tty = p.ownTerminal(); f.tty == nil {
 			return false
@@ -1173,4 +1235,4 @@ func (p *Process) terminalStat(t *terminal, first bool) []byte {
 }
 
 // waitTerminal has the running thread wait on a terminal with no end to the wait.
-func (p *Process) waitTerminal(f *fd) { p.wait(waitPipe, f.tty.id, time.Time{}, result{}) }
+func (p *Process) waitTerminal(f *ttyFD) { p.wait(waitPipe, f.tty.id, time.Time{}, result{}) }

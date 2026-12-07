@@ -77,7 +77,7 @@ func TestDevIoctls(t *testing.T) {
 			t.Fatalf("host open /dev/null: %v", err)
 		}
 		defer syscall.Close(nh)
-		stdFD := p.newFD(&fd{kind: stdioFD, host: nh})
+		stdFD := p.newFD(&stdioFile{host: nh})
 		if r := sysIoctl(p, []uint64{stdFD, ioctlDeviceKind, dataAddr}); r != 0 || p.u32(dataAddr) != 2 {
 			t.Errorf("stdio /dev/null FIODTYPE = (%d, %d), want (0, 2)", r, p.u32(dataAddr))
 		}
@@ -505,7 +505,7 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 		// 1. EVFILT_PROC: NOTE_FORK alone, standalone NOTE_EXEC (exec & exit-without-exec), and combo.
 		kqFD := sysKqueue(p, nil)
 		defer p.closeFD(uint64(kqFD))
-		kq := p.fds[uint64(kqFD)].kq
+		kq := p.fds[uint64(kqFD)].(*userKqueue)
 
 		child := &Process{m: p.m, pid: 5001, parent: p}
 		p.m.procs = append(p.m.procs, child)
@@ -574,7 +574,7 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 			t.Errorf("EVFILT_READ on pipe write end = %d, want 0", err)
 		}
 		// While both ends are open (even with buffered data), neither wrong-end watch fires.
-		p.fds[pWrite].pipe.data = append(p.fds[pWrite].pipe.data, "abc"...)
+		p.fds[pWrite].(*pipeFD).pipe.data = append(p.fds[pWrite].(*pipeFD).pipe.data, "abc"...)
 		if evs := p.pollNotes(kq, 4); len(evs) != 0 {
 			t.Errorf("wrong-end pipe watches while open = %+v, want empty", evs)
 		}
@@ -602,8 +602,8 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 		outerFD := sysKqueue(p, nil)
 		defer p.closeFD(uint64(innerFD))
 		defer p.closeFD(uint64(outerFD))
-		innerKQ := p.fds[uint64(innerFD)].kq
-		outerKQ := p.fds[uint64(outerFD)].kq
+		innerKQ := p.fds[uint64(innerFD)].(*userKqueue)
+		outerKQ := p.fds[uint64(outerFD)].(*userKqueue)
 
 		if err := p.changeNote(outerKQ, kevent{ident: uint64(innerFD), filter: filterWrite, flags: evAdd}); err != -eINVAL {
 			t.Errorf("EVFILT_WRITE on kqueue fd = %d, want -EINVAL", err)

@@ -13,11 +13,14 @@ import (
 func TestLocalSocketShutdownReadWrite(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
-		a := &socket{pair: &socketPair{id: 1}, sends: socketSize, takes: socketSize}
-		b := &socket{pair: a.pair, second: true, peer: a, sends: socketSize, takes: socketSize}
+		a := newLocalStreamSocket(&socketPair{id: 1}, false, false)
+		b := newLocalStreamSocket(a.pair, true, false)
+		b.peer = a
+		a.local().sends, a.local().takes = socketSize, socketSize
+		b.local().sends, b.local().takes = socketSize, socketSize
 		a.peer = b
-		fa := &fd{kind: socketFD, sock: a, flags: 2, refs: 1}
-		fb := &fd{kind: socketFD, sock: b, flags: 2, refs: 1}
+		fa := &socketFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, sock: a}
+		fb := &socketFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, sock: b}
 		p.fds[3] = fa
 		p.fds[4] = fb
 
@@ -68,11 +71,14 @@ func TestLocalSocketShutdownReadWrite(t *testing.T) {
 		}
 
 		// Fresh pair: SHUT_RDWR closes both sides; a second SHUT_RDWR is ENOTCONN.
-		c := &socket{pair: &socketPair{id: 2}, sends: socketSize, takes: socketSize}
-		d := &socket{pair: c.pair, second: true, peer: c, sends: socketSize, takes: socketSize}
+		c := newLocalStreamSocket(&socketPair{id: 2}, false, false)
+		d := newLocalStreamSocket(c.pair, true, false)
+		d.peer = c
+		c.local().sends, c.local().takes = socketSize, socketSize
+		d.local().sends, d.local().takes = socketSize, socketSize
 		c.peer = d
-		p.fds[5] = &fd{kind: socketFD, sock: c, flags: 2, refs: 1}
-		p.fds[6] = &fd{kind: socketFD, sock: d, flags: 2, refs: 1}
+		p.fds[5] = &socketFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, sock: c}
+		p.fds[6] = &socketFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, sock: d}
 		if got := sysShutdown(p, []uint64{5, 2}); got != 0 {
 			t.Errorf("fresh shutdown(SHUT_RDWR) = %d, want 0", got)
 			return
@@ -108,14 +114,14 @@ func TestFsyncTTYAndFsctlPurgeable(t *testing.T) {
 	defer root.Close()
 
 	onMain(func() {
-		p.fds[3] = &fd{kind: ttyFD, tty: &terminal{id: 1}, flags: 2, refs: 1}
+		p.fds[3] = &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, tty: &terminal{id: 1}}
 		if got := sysFsync(p, []uint64{3}); got != 0 {
 			t.Errorf("fsync(ttyFD) = %d, want 0", got)
 			return
 		}
 
 		p.m.mounts = []mounted{{guest: "/Users/emu", root: root}}
-		p.fds[4] = &fd{kind: hostFD, host: hfd, path: "/Users/emu/cache.bin", flags: 2}
+		p.fds[4] = &hostFileFD{fdBase: fdBase{path: "/Users/emu/cache.bin", flags: 2}, host: hfd}
 		const dataAddr2 = dataAddr + 0x200
 		p.write(dataAddr2, le64(0x10001))
 		if got := sysFfsctl(p, []uint64{4, 0xc0084a44, dataAddr2, 0}); got != 0 {
@@ -254,7 +260,7 @@ func TestSyscallEfaultOnProtectedMemory(t *testing.T) {
 			return
 		}
 		// read(hostFD, PROT_READ, 4) must return -eFAULT and NOT advance host file position.
-		p.fds[3] = &fd{kind: hostFD, host: hfd, path: "/Users/emu/data.txt", flags: 0}
+		p.fds[3] = &hostFileFD{fdBase: fdBase{path: "/Users/emu/data.txt", flags: 0}, host: hfd}
 		if got := p.call(handler{3, sysRead}, []uint64{3, roAddr, 4}, -eFAULT); got != -eFAULT {
 			t.Errorf("read(hostFD, PROT_READ) = %d, want %d", got, -eFAULT)
 			return
@@ -266,7 +272,7 @@ func TestSyscallEfaultOnProtectedMemory(t *testing.T) {
 		}
 		// write(pipe_read_end, PROT_NONE, 4) must return -eBADF before faulting (matching macOS 27.2.1).
 		q := &pipe{id: 99, readers: 1, writers: 1}
-		p.fds[4] = &fd{kind: pipeFD, pipe: q, flags: 0, refs: 1}
+		p.fds[4] = &pipeFD{refFD: refFD{refs: 1}, pipe: q}
 		if got := p.call(handler{3, sysWrite}, []uint64{4, noneAddr, 4}, -eFAULT); got != -eBADF {
 			t.Errorf("write(pipe_read_end, PROT_NONE) = %d, want %d", got, -eBADF)
 			return
@@ -292,7 +298,7 @@ func TestOutboundUDPErrorSignsAndCleanup(t *testing.T) {
 			t.Errorf("socket(AF_INET, SOCK_DGRAM) = %d", fdNum)
 			return
 		}
-		s := p.fds[uint64(fdNum)].sock
+		s := p.fds[uint64(fdNum)].(*socketFD).sock
 		// Port 0 outbound connect returns -eADDRNOTAVAIL and leaves u.host nil.
 		addr := make([]byte, 16)
 		addr[0], addr[1] = 16, domainInternet
@@ -302,8 +308,8 @@ func TestOutboundUDPErrorSignsAndCleanup(t *testing.T) {
 			t.Errorf("udpConnect(1.1.1.1:0) = %d, want %d", got, -eADDRNOTAVAIL)
 			return
 		}
-		if s.udp.host != nil || len(p.m.udpHosts) != 0 {
-			t.Errorf("failed connect leaked host socket: host=%v udpHosts=%d", s.udp.host, len(p.m.udpHosts))
+		if s.udpProto().host != nil || len(p.m.dgramHosts) != 0 {
+			t.Errorf("failed connect leaked host socket: host=%v dgramHosts=%d", s.udpProto().host, len(p.m.dgramHosts))
 			return
 		}
 	})
@@ -316,10 +322,10 @@ func TestOutboundUDPTellsTheHostHowFar(t *testing.T) {
 	onMain(func() {
 		p.m.cfg.Network = true
 		fdNum := sysSocket(p, []uint64{domainInternet, 2, 0})
-		f := p.fds[uint64(fdNum)]
+		f := p.fds[uint64(fdNum)].(*socketFD)
 		far := func(want int) {
 			var got int
-			f.sock.udp.host.raw.Control(func(fd uintptr) { got, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TTL) })
+			f.sock.udpProto().host.raw.Control(func(fd uintptr) { got, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TTL) })
 			if got != want {
 				t.Errorf("the host's socket sends %d far, want %d", got, want)
 			}
@@ -365,7 +371,8 @@ func TestHostStdinReadinessAndKqueue(t *testing.T) {
 			t.Errorf("m.stdinChanges = 0, want > 0")
 			return
 		}
-		if avail := (&fd{kind: stdioFD, host: int(r.Fd())}).hostBytesAvailable(); avail != 5 {
+		sf := &stdioFile{host: int(r.Fd())}
+		if avail := hostFDInput(sf.host, sf.input()).hostBytesAvailable(); avail != 5 {
 			t.Errorf("hostBytesAvailable = %d, want 5", avail)
 			return
 		}
@@ -398,7 +405,7 @@ func TestHostStdinReadinessAndKqueue(t *testing.T) {
 			return
 		}
 		defer syscall.Close(dn)
-		p.fds[7] = &fd{kind: stdioFD, host: dn}
+		p.fds[7] = &stdioFile{host: dn}
 		n := &knote{event: kevent{ident: 7, filter: filterRead, flags: evAdd}}
 		if got := p.newNote(n); got != -eINVAL {
 			t.Errorf("newNote(/dev/null, EVFILT_READ) = %d, want %d", got, -eINVAL)
@@ -417,7 +424,7 @@ func TestTerminalRecanonOnModeSwitch(t *testing.T) {
 		term.input &^= termReturnNewline
 		term.local &^= termLines | termEcho
 		term.typed = []byte("ab\x7fc\rdef")
-		f := &fd{kind: ttyFD, tty: term, flags: 2, refs: 1}
+		f := &ttyFD{refFD: refFD{fdBase: fdBase{flags: 2}, refs: 1}, tty: term}
 
 		// Build canonical termios with ICANON | ICRNL | ECHO.
 		setting := make([]byte, 72)
@@ -453,7 +460,7 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		if fd6 < 0 || fd4 < 0 {
 			t.Fatalf("socket failed: fd6=%d fd4=%d", fd6, fd4)
 		}
-		f6, f4 := p.fds[uint64(fd6)], p.fds[uint64(fd4)]
+		f6, f4 := p.fds[uint64(fd6)].(*socketFD), p.fds[uint64(fd4)].(*socketFD)
 
 		// SO_TRAFFIC_CLASS: legacy 1/2/3 map to 200/700/800, 100..900 kept, invalid -> EINVAL.
 		p.write(dataAddr, le32(1))
@@ -528,7 +535,7 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		}
 		cid := [16]byte(unknown)
 		ncFD := sysNecpOpen(p, []uint64{0})
-		p.fds[uint64(ncFD)].necpClient.clients[cid] = &necpClientEntry{id: cid}
+		p.fds[uint64(ncFD)].(*necpClientFD).clients[cid] = &necpClientEntry{id: cid}
 		if got := necpSet(optionNecpListenUUID, cid[:], 16); got != -eINVAL {
 			t.Errorf("SO_NECP_LISTENUUID of a client = %d, want EINVAL", got)
 		}
@@ -588,15 +595,15 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		// TCP bind < 1024 as non-root: non-wildcard -> EACCES, unowned -> EADDRNOTAVAIL, wildcard -> 0.
 		t4 := sysSocket(p, []uint64{domainInternet, 1, 0})
 		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0})
-		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != -eACCES {
+		if got := p.tcpBind(p.fds[uint64(t4)].(*socketFD).sock, []uint64{uint64(t4), dataAddr, 16}); got != -eACCES {
 			t.Errorf("TCP bind 127.0.0.1:111 = %d, want EACCES", got)
 		}
 		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0})
-		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != -eADDRNOTAVAIL {
+		if got := p.tcpBind(p.fds[uint64(t4)].(*socketFD).sock, []uint64{uint64(t4), dataAddr, 16}); got != -eADDRNOTAVAIL {
 			t.Errorf("TCP bind 192.0.2.1:111 = %d, want EADDRNOTAVAIL", got)
 		}
 		p.write(dataAddr, []byte{16, domainInternet, 0, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
-		if got := p.tcpBind(p.fds[uint64(t4)].sock, []uint64{uint64(t4), dataAddr, 16}); got != 0 {
+		if got := p.tcpBind(p.fds[uint64(t4)].(*socketFD).sock, []uint64{uint64(t4), dataAddr, 16}); got != 0 {
 			t.Errorf("TCP bind 0.0.0.0:111 = %d, want 0", got)
 		}
 	})

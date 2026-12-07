@@ -327,22 +327,19 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 }
 
 func (p *Process) inheritFDs(parent *Process, actions []byte, closeAll, forExec bool) int64 {
-	p.fds = map[uint64]*fd{}
+	p.fds = map[uint64]fd{}
 	for n, f := range parent.fds {
-		switch {
-		case f.kq != nil, !forExec && parent.clofork[n]:
-			continue // a kqueue is its process's alone, and so is what is marked not to be handed on across fork
-		case f.kind == hostFD:
-			var err error
-			if f, err = f.hostDup(); err != nil {
-				return hostErrno(err)
-			}
-		case f.streams(), f.kind == ttyFD, f.kind == semFD, f.fse != nil, f.fseDevice:
-			f.refs++
-		case f.shared != nil:
-			f.shared.retain()
+		if !forExec && parent.clofork[n] {
+			continue // what is marked not to be handed on across fork
 		}
-		p.fds[n] = f
+		dup, keep, err := inheritFD(f, forExec)
+		if err != nil {
+			return hostErrno(err)
+		}
+		if !keep {
+			continue
+		}
+		p.fds[n] = dup
 		if forExec && parent.clofork[n] {
 			if p.clofork == nil {
 				p.clofork = map[uint64]bool{}
@@ -744,11 +741,12 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.semEnds()
 	if !customFDs {
 		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
-			if p.cloexec[n] || p.fds[n].kq != nil {
+			_, isKQ := p.fds[n].(*userKqueue)
+			if p.cloexec[n] || isKQ {
 				p.closeFD(n)
 			}
 		}
-		next.fds, p.fds = p.fds, map[uint64]*fd{}
+		next.fds, p.fds = p.fds, map[uint64]fd{}
 		next.clofork = p.clofork // the marks go with the descriptors (not measured: what F_GETFD says of one after)
 		next.inherits()
 	} else {
@@ -786,23 +784,22 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 // locks, non-host descriptors moved to next drop only the temporary refcount bump without firing
 // close/unlock side effects, and descriptors not kept by next close normally.
 func (p *Process) releaseForExec(next *Process) {
-	keptPtrs := make(map[*fd]bool, len(next.fds))
+	keptPtrs := make(map[fd]bool, len(next.fds))
 	keptHost := map[hostFile]bool{}
 	for _, f := range next.fds {
 		keptPtrs[f] = true
-		if f.kind == hostFD {
+		if hf, ok := f.(*hostFileFD); ok {
 			var st syscall.Stat_t
-			if syscall.Fstat(f.host, &st) == nil {
+			if syscall.Fstat(hf.host, &st) == nil {
 				keptHost[hostFileOf(&st)] = true
 			}
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(p.fds)) {
 		f := p.fds[n]
-		switch {
-		case f.kind == hostFD:
+		if hf, ok := f.(*hostFileFD); ok {
 			var st syscall.Stat_t
-			hasStat := syscall.Fstat(f.host, &st) == nil
+			hasStat := syscall.Fstat(hf.host, &st) == nil
 			delete(p.fds, n)
 			delete(p.cloexec, n)
 			delete(p.clofork, n)
@@ -811,24 +808,19 @@ func (p *Process) releaseForExec(next *Process) {
 			if hasStat && len(p.m.ranges) != 0 && !keptHost[hostFileOf(&st)] {
 				p.m.unlockOwner(hostFileOf(&st), lockOwner{pid: p.pid})
 			}
-			p.hostClose(f)
-		case keptPtrs[f]:
+			p.hostClose(hf)
+		} else if keptPtrs[f] {
 			delete(p.fds, n)
 			delete(p.cloexec, n)
 			delete(p.clofork, n)
 			p.vnodeClosed(n)
 			p.fdClosedKevents(n)
-			if f.streams() || f.kind == ttyFD || f.kind == semFD || f.fse != nil || f.fseDevice {
-				f.refs--
-			}
-			if f.shared != nil {
-				f.shared.release()
-			}
-		default:
+			releaseExecFD(f)
+		} else {
 			p.closeFD(n)
 		}
 	}
-	p.fds = map[uint64]*fd{}
+	p.fds = map[uint64]fd{}
 }
 
 // handOn gives a process what every process that comes of p has of it, whether a copy (fork), a
@@ -1035,13 +1027,14 @@ func (m *Machine) notifyUserProc(pid uint32, bit uint32) {
 		}
 		changed := false
 		for _, f := range p.fds {
-			if f.kq == nil {
+			uq, ok := f.(*userKqueue)
+			if !ok {
 				continue
 			}
-			for _, n := range f.kq.notes {
+			for _, n := range uq.notes {
 				if n.event.filter == filterProc && uint32(n.event.ident) == pid && n.flags&bit != 0 {
 					n.procEvents |= bit
-					f.kq.changes++
+					uq.changes++
 					changed = true
 				}
 			}
@@ -1247,22 +1240,19 @@ func (p *Process) fork() *Process {
 	child.carry(false)
 
 	// Its descriptors: the parent's, each still marked as it is. A kqueue is not a copy's.
-	child.fds = map[uint64]*fd{}
+	child.fds = map[uint64]fd{}
 	for n, f := range p.fds {
-		switch {
-		case f.kq != nil, f.necp != nil, f.necpClient != nil, p.clofork[n]: // nor is a session with the network's policy, by the source, nor what is marked not to be a copy's
+		if p.clofork[n] {
 			continue
-		case f.kind == hostFD:
-			var err error
-			if f, err = f.hostDup(); err != nil {
-				stopf("fork: %v", err)
-			}
-		case f.streams(), f.kind == ttyFD, f.kind == semFD, f.fse != nil, f.fseDevice:
-			f.refs++
-		case f.shared != nil:
-			f.shared.retain()
 		}
-		child.fds[n] = f
+		dup, keep, err := inheritFD(f, false)
+		if err != nil {
+			stopf("fork: %v", err)
+		}
+		if !keep {
+			continue
+		}
+		child.fds[n] = dup
 		if p.cloexec[n] {
 			child.cloexec[n] = true
 		}

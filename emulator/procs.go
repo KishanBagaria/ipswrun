@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"sort"
@@ -331,32 +330,6 @@ func (p *Process) inherits() {
 	}
 }
 
-// listed is the kind proc_pidinfo says a descriptor is of. What the run itself was given to
-// read and write is what the host says it is.
-func (f *fd) listed() uint32 {
-	switch {
-	case f.kind == pipeFD:
-		return listedPipe
-	case f.kind == socketFD:
-		return listedSocket
-	case f.kq != nil:
-		return listedKqueue
-	case f.shared != nil:
-		return listedShared
-	case f.kind == stdioFD:
-		var st syscall.Stat_t
-		if syscall.Fstat(f.host, &st) == nil {
-			switch st.Mode & syscall.S_IFMT {
-			case syscall.S_IFIFO:
-				return listedPipe
-			case syscall.S_IFSOCK:
-				return listedSocket
-			}
-		}
-	}
-	return listedFile
-}
-
 // listFDs is PROC_PIDLISTFDS of a process, for the caller's own user or root (as measured on macOS 27.2.1).
 func (p *Process) listFDs(about *Process, buf, size uint64, a []uint64) int64 {
 	if p.uid != 0 && about.uid != p.uid {
@@ -378,7 +351,7 @@ func (p *Process) listFDs(about *Process, buf, size uint64, a []uint64) int64 {
 		if int32(len(out))+8 > bufsize {
 			break
 		}
-		out = append(out, le32(uint32(n), about.fds[n].listed())...)
+		out = append(out, le32(uint32(n), fdListed(about.fds[n]))...)
 	}
 	p.write(buf, out)
 	return int64(len(out))
@@ -430,26 +403,76 @@ func (p *Process) vnodeInfoPath(sb []byte, path string) []byte {
 }
 
 // fileInfoOpenFlags converts open(2) access/status flags into XNU FFLAGS (FREAD=1, FWRITE=2, ...).
-func fileInfoOpenFlags(f *fd) uint32 {
+func fileInfoOpenFlags(f fd) uint32 {
 	var raw uint32
-	switch {
-	case f.kind == pipeFD:
-		raw = f.flags
-		if f.both {
+	switch ff := f.(type) {
+	case *pipeFD:
+		raw = ff.flags
+		if ff.both {
 			raw |= 2
 		}
-	case f.kind == socketFD:
-		raw = 2 | f.flags
+	case *socketFD:
+		raw = 2 | ff.flags
 	default:
-		raw = uint32(f.fileFlags())
+		raw = uint32(fdFileFlags(f))
 	}
 	return (raw &^ 3) | (((raw & 3) + 1) & 3)
 }
 
+func fdShared(f fd) bool {
+	switch ff := f.(type) {
+	case *hostFileFD:
+		return ff.status().descriptors > 1
+	case interface{ isShared() bool }:
+		return ff.isShared()
+	}
+	return false
+}
+
+func fdListed(f fd) uint32 {
+	switch ff := f.(type) {
+	case *pipeFD:
+		return listedPipe
+	case *socketFD:
+		return listedSocket
+	case *userKqueue:
+		return listedKqueue
+	case *shmFile:
+		return listedShared
+	case *stdioFile:
+		var st syscall.Stat_t
+		if syscall.Fstat(ff.host, &st) == nil {
+			switch st.Mode & syscall.S_IFMT {
+			case syscall.S_IFIFO:
+				return listedPipe
+			case syscall.S_IFSOCK:
+				return listedSocket
+			}
+		}
+	}
+	return listedFile
+}
+
+func fdInfoOffset(f fd) int64 {
+	switch ff := f.(type) {
+	case *hostFileFD:
+		if off, err := syscall.Seek(ff.host, 0, 1); err == nil {
+			return off
+		}
+	case *stdioFile:
+		if off, err := syscall.Seek(ff.host, 0, 1); err == nil {
+			return off
+		}
+	case *dataFile, *cacheFile, *shmFile:
+		return f.base().pos
+	}
+	return 0
+}
+
 // fillFileInfo builds struct proc_fileinfo (24 bytes), matching XNU fill_fileinfo.
-func (about *Process) fillFileInfo(n uint64, f *fd, fdType int32) []byte {
+func (about *Process) fillFileInfo(n uint64, f fd, fdType int32) []byte {
 	var status uint32
-	if (f.kind == hostFD && f.status().descriptors > 1) || f.refs > 1 {
+	if fdShared(f) {
 		status |= 1 // PROC_FP_SHARED
 	}
 	if about.cloexec[n] {
@@ -458,15 +481,7 @@ func (about *Process) fillFileInfo(n uint64, f *fd, fdType int32) []byte {
 	if about.clofork[n] {
 		status |= 8 // PROC_FP_CLFORK
 	}
-	var offset int64
-	switch f.kind {
-	case hostFD, stdioFD:
-		if off, err := syscall.Seek(f.host, 0, io.SeekCurrent); err == nil {
-			offset = off
-		}
-	case cacheFD, dataFD:
-		offset = f.pos
-	}
+	offset := fdInfoOffset(f)
 	b := make([]byte, 24)
 	le.PutUint32(b[0:], fileInfoOpenFlags(f))
 	le.PutUint32(b[4:], status)
@@ -518,7 +533,7 @@ func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
 		if len(out)+8 > int(int32(size)) {
 			break
 		}
-		out = append(out, le32(name, files[i].listed())...)
+		out = append(out, le32(name, fdListed(files[i]))...)
 	}
 	p.write(buf, out)
 	return int64(len(out))
@@ -659,27 +674,31 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 	}
 	switch flavor {
 	case fdVnodePathInfo:
-		if f.listed() != listedFile || f.kind == semFD || f.fse != nil || f.necp != nil || f.necpClient != nil {
+		if fdListed(f) != listedFile {
+			return -eBADF
+		}
+		switch f.(type) {
+		case *semFD, *fseWatcher, *necpSession, *necpClientFD:
 			return -eBADF
 		}
 		var sb []byte
-		path := f.path
-		switch {
-		case f.fseDevice:
+		path := f.base().path
+		switch td := f.(type) {
+		case *fseDeviceFD:
 			sb = fseventsStat()
 			path = "/dev/fsevents"
-		case f.kind == ttyFD && f.own:
-			sb = ownTerminalStat()
-			path = ownTerminal
-		case f.kind == ttyFD:
-			sb = about.terminalStat(f.tty, f.first)
+		case *ttyFD:
+			sb = td.statBytes(about)
+			if td.own {
+				path = ownTerminal
+			}
 		default:
 			info, errno := about.describeFD(f)
 			if errno != 0 {
 				return errno
 			}
 			sb = statBuf(info, about.m.user)
-			if f.kind == stdioFD && path == "" && f.input() == inputNothing {
+			if sf, ok := f.(*stdioFile); ok && path == "" && sf.input() == inputNothing {
 				path = "/dev/null"
 			}
 			if rdev := darwinCharRdev(path); rdev != 0 {
@@ -692,16 +711,16 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 		p.write(buf, out)
 		return vnodePathSize
 	case fdPipeInfo:
-		if f.listed() != listedPipe {
+		if fdListed(f) != listedPipe {
 			return -eBADF
 		}
 		out := make([]byte, pipeInfoSize)
 		copy(out[0:24], about.fillFileInfo(n, f, listedPipe))
-		if f.kind == pipeFD {
-			q := f.pipe
-			copy(out[24:160], mungeVinfoStat(about.pipeStat(f)))
+		if pf, ok := f.(*pipeFD); ok {
+			q := pf.pipe
+			copy(out[24:160], mungeVinfoStat(about.pipeStat(pf)))
 			rHandle, wHandle := q.id<<2|1, q.id<<2|2
-			if f.writing() {
+			if pf.writing() {
 				le.PutUint64(out[160:], wHandle)
 				if q.readers > 0 {
 					le.PutUint64(out[168:], rHandle)
@@ -719,7 +738,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 			le.PutUint32(sb[16:], about.uid)
 			le.PutUint32(sb[20:], about.gid)
 			le.PutUint32(sb[112:], pipeSize)
-			if syscall.Fstat(f.host, &st) == nil {
+			if sf, ok := f.(*stdioFile); ok && syscall.Fstat(sf.host, &st) == nil {
 				le.PutUint64(sb[8:], st.Ino)
 				le.PutUint64(sb[96:], uint64(st.Size))
 			}

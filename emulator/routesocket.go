@@ -21,6 +21,55 @@ const domainRoute = 17 // PF_ROUTE
 // routeRoom is how much a routing socket says it sends and holds, as measured.
 const routeRoom = 8192
 
+// routeSock is a PF_ROUTE raw socket.
+type routeSock struct {
+	baseProto
+	kernelQueue
+	family uint32
+}
+
+func (*routeSock) kernelRoom() int                     { return routeRoom }
+func (*routeSock) told(s *socket, filter int16) uint64 { return s.told[truth(filter == filterWrite)] }
+
+func (*routeSock) bind(*Process, *socket, []uint64) int64      { return -eINVAL }
+func (*routeSock) connect(*Process, *socketFD, []uint64) int64 { return -eINVAL }
+func (*routeSock) accept(p *Process, _ *socketFD, a []uint64) int64 {
+	p.unimplemented("accept on a routing socket, which was not measured", a)
+	return -eNOSYS
+}
+func (*routeSock) send(p *Process, _ *socketFD, data []byte, _ uint64, _ bool) int64 {
+	return p.routeSend(data)
+}
+func (*routeSock) sendmsg(p *Process, _ *socketFD, h messageHeader, a []uint64) int64 {
+	if h.name != 0 {
+		p.unimplemented("sendmsg to an address, on a stream socket", a)
+		return -eNOSYS
+	}
+	p.unimplemented("sendmsg on a routing socket, which was not measured", a)
+	return -eNOSYS
+}
+func (*routeSock) shutdown(p *Process, _ *socket, a []uint64) int64 {
+	p.unimplemented("shutdown of a routing socket, after which what it answers was not measured", a)
+	return -eNOSYS
+}
+func (r *routeSock) getsockopt(p *Process, _ *socketFD, a []uint64) int64 {
+	if a[1] != levelSocket {
+		p.unimplemented("getsockopt of an option that was not measured", a)
+		return -eNOSYS
+	}
+	value, errno := p.routeOption(r, a)
+	if errno != 0 {
+		return errno
+	}
+	return p.writeSockOptU32(a, value)
+}
+func (*routeSock) setsockopt(p *Process, _ *socketFD, a []uint64) int64 { return p.routeSetOption(a) }
+func (*routeSock) getsockname(*Process, *socket, []uint64) int64        { return -eINVAL }
+func (*routeSock) getpeername(p *Process, _ *socket, a []uint64) int64 {
+	return p.socketName(a, []byte{2, domainRoute})
+}
+func (r *routeSock) ioctl(p *Process, f *socketFD, a []uint64) int64 { return p.routeIoctl(f, r, a) }
+
 // routeSocket is socket(PF_ROUTE, SOCK_RAW, any protocol).
 func (p *Process) routeSocket(family uint32) int64 {
 	if p.full() {
@@ -28,10 +77,10 @@ func (p *Process) routeSocket(family uint32) int64 {
 	}
 	p.m.pipes++
 	pair := &socketPair{id: p.m.pipes}
-	one, never := &socket{pair: pair, route: true, family: family}, &socket{pair: pair, second: true}
+	one, never := &socket{proto: &routeSock{family: family}, pair: pair}, &socket{pair: pair, second: true}
 	one.peer, never.peer = never, one
 	const readWrite = 2 // O_RDWR
-	return int64(p.newFD(&fd{kind: socketFD, sock: one, flags: readWrite, refs: 1}))
+	return int64(p.newFD(newSocketFD(one, readWrite)))
 }
 
 // routeSend is a write to a routing socket: of less than a message's first word there is no
@@ -63,7 +112,7 @@ func (p *Process) routeSend(data []byte) int64 {
 	}
 	tell := func(message []byte, internet bool) {
 		for _, other := range p.kernelSockets() {
-			if other.route && (other.family == 0 || internet && other.family == 2) {
+			if r, ok := other.proto.(*routeSock); ok && (r.family == 0 || internet && r.family == 2) {
 				p.kernelTells(other, message, []byte{2, domainRoute})
 			}
 		}
@@ -160,7 +209,7 @@ var multicastRouteGone = func() []byte {
 // 8192 bytes, with no error and nothing to read, that is given back what it sends
 // (SO_USELOOPBACK, said as the option's own bit), and that is asked in vain whether it
 // listens (ENOPROTOOPT).
-func (p *Process) routeOption(s *socket, a []uint64) (uint32, int64) {
+func (p *Process) routeOption(r *routeSock, a []uint64) (uint32, int64) {
 	const useLoopback, toRead, listens = 0x40, 0x1020, 0x2 // SO_USELOOPBACK, SO_NREAD, SO_ACCEPTCONN
 	if a[1] == levelSocket {
 		switch a[2] {
@@ -171,7 +220,7 @@ func (p *Process) routeOption(s *socket, a []uint64) (uint32, int64) {
 		case optionError:
 			return 0, 0
 		case toRead:
-			return s.firstKernelMessage(), 0 // the first that waits, as measured
+			return r.firstKernelMessage(), 0 // the first that waits, as measured
 		case useLoopback:
 			return useLoopback, 0
 		case listens:
@@ -195,18 +244,14 @@ func (p *Process) routeSetOption(a []uint64) int64 {
 
 // routeIoctl is ioctl of a routing socket: whether it waits, and how much there is to read,
 // which is nothing.
-func (p *Process) routeIoctl(f *fd, a []uint64) int64 {
+func (p *Process) routeIoctl(f *socketFD, r *routeSock, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlNonblocking:
-		if p.u32(a[2]) != 0 {
-			f.flags |= flagNonblock
-		} else {
-			f.flags &^= flagNonblock
-		}
+		f.setNonblock(p, a[2])
 		return 0
 	case 0x4004667f: // FIONREAD: what waits, and two bytes of whom each message is from, as measured
 		n := len(f.sock.data)
-		for _, m := range f.sock.kernel {
+		for _, m := range r.messages {
 			n += len(m.from)
 		}
 		p.write(a[2], le32(uint32(n)))

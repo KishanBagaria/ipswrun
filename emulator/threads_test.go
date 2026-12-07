@@ -458,7 +458,7 @@ func TestTimerDurationAndDeadlineOverflow(t *testing.T) {
 
 		// armNote with an overflowing relative interval sets a distant-future deadline and does not fire immediately.
 		kqFD := uint64(sysKqueue(p, nil))
-		uq := p.fds[kqFD].kq
+		uq := p.fds[kqFD].(*userKqueue)
 		if errno := p.changeNote(uq, kevent{ident: 1, filter: filterTimer, flags: evAdd, fflags: noteSeconds, data: math.MaxInt64/int64(time.Second) + 100}); errno != 0 {
 			t.Fatalf("add huge NOTE_SECONDS timer: %d", errno)
 		}
@@ -512,7 +512,7 @@ func TestKqueueFDReuseAndSchedulerWantedContended(t *testing.T) {
 		}
 
 		// Arming a future EVFILT_TIMER on watched kq1 makes wanted() true.
-		uq1 := p.fds[kq1].kq
+		uq1 := p.fds[kq1].(*userKqueue)
 		if errno := p.changeNote(uq1, kevent{ident: 10, filter: filterTimer, flags: evAdd, fflags: noteSeconds, data: 60}); errno != 0 {
 			t.Fatalf("add timer on kq1: %d", errno)
 		}
@@ -548,7 +548,7 @@ func TestKqueueFDReuseAndSchedulerWantedContended(t *testing.T) {
 		if kq2 != kq1 {
 			t.Fatalf("expected kqueue() to reuse fd %d, got %d", kq1, kq2)
 		}
-		p.changeNote(p.fds[kq2].kq, kevent{ident: 99, filter: filterUser, flags: evAdd | evClear, fflags: noteTrigger})
+		p.changeNote(p.fds[kq2].(*userKqueue), kevent{ident: 99, filter: filterUser, flags: evAdd | evClear, fflags: noteTrigger})
 		p.watchedKQs(wl, p.m.clock.now())
 		if len(wl.ready) != 0 {
 			t.Errorf("stale q.kqs watch attached to reused kq fd %d: ready=%+v", kq2, wl.ready)

@@ -25,6 +25,14 @@ type namedWaiter struct {
 	order uint64
 }
 
+// semFD is an open descriptor for a named POSIX semaphore.
+type semFD struct {
+	refFD
+	sem *namedSemaphore
+}
+
+func (semFD) write(*Process, []uint64) int64 { return -eBADF }
+
 const (
 	semNameMost  = 30    // a semaphore's name, as measured (31 is refused); the source's limit counts the name's end
 	shmNameMost  = 31    // shared memory's
@@ -58,13 +66,13 @@ func sysSemOpen(p *Process, a []uint64) int64 {
 	case !p.allowed(s.mode, s.uid, s.gid, false): // one that its mode does not let be read is not opened, as measured of its owner
 		return -eACCES
 	}
-	return int64(p.newFD(&fd{kind: semFD, sem: s, refs: 1}))
+	return int64(p.newFD(&semFD{refFD: refFD{refs: 1}, sem: s}))
 }
 
 // semaphoreOf is the semaphore a descriptor holds; none for any other descriptor (EBADF, as
 // measured of one that was closed).
 func (p *Process) semaphoreOf(n uint64) *namedSemaphore {
-	if f := p.fds[n]; f != nil && f.kind == semFD {
+	if f, ok := p.fds[n].(*semFD); ok {
 		return f.sem
 	}
 	return nil

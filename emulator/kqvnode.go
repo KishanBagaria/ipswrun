@@ -57,32 +57,33 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 	switch {
 	case f == nil:
 		return nil, -eBADF
-	case f.noFile():
+	case isNoFileFD(f):
 		return nil, -eINVAL
 	case c.fflags&^vnodeMeasured != 0:
 		p.unimplemented(fmt.Sprintf("a kqueue's watch of a file for changes that were not measured (fflags %#x)", c.fflags), nil)
 		return nil, -eNOSYS
 	}
 	w := &vnodeWatch{ident: c.ident, want: c.fflags}
-	switch {
-	case f.fse != nil || f.fseDevice || f.necp != nil || f.necpClient != nil || f.shared != nil:
-	case f.kind == hostFD:
+	switch k, path := fdKindOf(f), f.base().path; {
+	case k == specialFD:
+	case k == hostFD:
+		hf := f.(*hostFileFD)
 		var st syscall.Stat_t
-		if err := syscall.Fstat(f.host, &st); err != nil {
+		if err := syscall.Fstat(hf.host, &st); err != nil {
 			return nil, hostErrno(err)
 		}
 		kind := st.Mode & syscall.S_IFMT
-		if kind == syscall.S_IFREG && !p.m.fifos[hostFileOf(&st)] || kind == syscall.S_IFDIR || f.path == "/dev/null" {
+		if kind == syscall.S_IFREG && !p.m.fifos[hostFileOf(&st)] || kind == syscall.S_IFDIR || path == "/dev/null" {
 			w.file = hostFileOf(&st)
 			p.m.vnodeWatched = true
 			return w, 0
 		}
-	case (f.kind == dirFD || f.kind == cacheFD || f.kind == dataFD) && f.path != "":
-		w.path = f.path
+	case (k == dirFD || k == cacheFD || k == dataFD) && path != "":
+		w.path = path
 		p.m.vnodeWatched = true
 		return w, 0
 	}
-	p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of what is no file or directory of the home, a mount or the system volume: "+f.path, nil)
+	p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of what is no file or directory of the home, a mount or the system volume: "+f.base().path, nil)
 	return nil, -eNOSYS
 }
 
@@ -105,10 +106,11 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 			continue
 		}
 		for _, f := range p.fds {
-			if f.kq == nil {
+			uq, ok := f.(*userKqueue)
+			if !ok {
 				continue
 			}
-			for _, n := range f.kq.notes {
+			for _, n := range uq.notes {
 				if n.vnode != nil {
 					each(n.vnode)
 				}
@@ -141,15 +143,17 @@ func (m *Machine) vnodeWatching(id hostFile) (is bool) {
 
 // vnodeUnmeasured stops the run if a descriptor's file is watched, for something that happened
 // to it that a watch would be told of in a way that was not measured.
-func (p *Process) vnodeUnmeasured(f *fd, what string) {
+func (p *Process) vnodeUnmeasured(f fd, what string) {
 	if f == nil || !p.m.vnodeWatched {
 		return
 	}
 	watched := false
 	if id, _, ok := p.vnodeOf(f); ok {
 		watched = p.m.vnodeWatching(id)
-	} else if f.path != "" && f.kind != hostFD {
-		p.m.vnodeWatches(func(w *vnodeWatch) { watched = watched || w.path == f.path })
+	} else if _, isHost := f.(*hostFileFD); !isHost {
+		if path := f.base().path; path != "" {
+			p.m.vnodeWatches(func(w *vnodeWatch) { watched = watched || w.path == path })
+		}
 	}
 	if watched {
 		p.unimplemented(what+", of a file a kqueue watches for its changes (EVFILT_VNODE): what the watch is told was not measured", nil)
@@ -157,9 +161,10 @@ func (p *Process) vnodeUnmeasured(f *fd, what string) {
 }
 
 // vnodeOf is the host's file of a descriptor, and how long it is.
-func (p *Process) vnodeOf(f *fd) (hostFile, int64, bool) {
+func (p *Process) vnodeOf(f fd) (hostFile, int64, bool) {
+	hf, ok := f.(*hostFileFD)
 	var st syscall.Stat_t
-	if f == nil || f.kind != hostFD || syscall.Fstat(f.host, &st) != nil {
+	if !ok || syscall.Fstat(hf.host, &st) != nil {
 		return hostFile{}, 0, false
 	}
 	return hostFileOf(&st), st.Size, true
@@ -185,8 +190,8 @@ func (p *Process) vnodeClosed(n uint64) {
 		return
 	}
 	for _, f := range p.fds {
-		if f.kq != nil {
-			f.kq.notes = slices.DeleteFunc(f.kq.notes, func(note *knote) bool {
+		if uq, ok := f.(*userKqueue); ok {
+			uq.notes = slices.DeleteFunc(uq.notes, func(note *knote) bool {
 				if note.event.filter != filterVnode || note.event.ident != n || note.vnode == nil {
 					return false
 				}
@@ -194,7 +199,7 @@ func (p *Process) vnodeClosed(n uint64) {
 					return true
 				}
 				note.vnode, note.vanished = nil, !note.deferred
-				f.kq.changes++
+				uq.changes++
 				return false
 			})
 		}
@@ -516,10 +521,12 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 	case "mknod", "mkdir_extended", "mkfifo_extended":
 		return other.made(path(0), noteWrite)
 	case "bind":
-		if f := p.fds[a[0]]; f != nil && f.kind == socketFD && a[2] > 2 && a[2] <= 256 {
-			if name := p.read(a[1], a[2]); name[1] == 1 { // of the local domain: a name in a directory
-				at, _, _ := bytesCut(name[2:])
-				return v.made(at, noteWrite)
+		if f := p.fds[a[0]]; f != nil && a[2] > 2 && a[2] <= 256 {
+			if _, ok := f.(*socketFD); ok {
+				if name := p.read(a[1], a[2]); name[1] == 1 { // of the local domain: a name in a directory
+					at, _, _ := bytesCut(name[2:])
+					return v.made(at, noteWrite)
+				}
 			}
 		}
 	case "link":
@@ -657,7 +664,7 @@ func (v vnodeTeller) mapped(n uint64, shared bool) func(int64) {
 		}
 		id, _, ok := v.p.vnodeOf(f)
 		switch {
-		case !ok || f.path == "/dev/null":
+		case !ok || f.base().path == "/dev/null":
 			v.p.vnodeUnmeasured(f, "mmap")
 		default: // one shared with the file to be written through too, as measured; what is written through it is told of at msync
 			v.told(id, noteAttrib)

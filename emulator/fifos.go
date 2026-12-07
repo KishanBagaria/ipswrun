@@ -35,7 +35,7 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 		q = &pipe{id: p.m.pipes, size: fifoSize, made: now, written: now, fifo: true, named: id, mode: mode, path: path}
 		p.m.fifoPipes[id] = q
 	}
-	f := &fd{kind: pipeFD, pipe: q, refs: 1, flags: uint32(flags) & flagNonblock}
+	f := &pipeFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & flagNonblock}, refs: 1}, pipe: q}
 	switch flags & 3 {
 	case writeOnly:
 		if q.readers == 0 && flags&nonblock != 0 {
@@ -72,7 +72,8 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 
 // tryOpenFifo says whether an open that waits for the other end has it: the descriptor then.
 func (p *Process) tryOpenFifo(op *pipeOp) (int64, bool) {
-	q, f := op.f.pipe, op.f
+	f := op.f.(*pipeFD)
+	q := f.pipe
 	if f.both || f.writing() && q.readers > 0 || !f.writing() && q.writers > 0 {
 		return int64(op.number), true
 	}

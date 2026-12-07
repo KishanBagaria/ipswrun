@@ -17,8 +17,18 @@ import (
 // nexusController is what a controller's descriptor is of: the providers registered on it, by
 // UUID. Its providers and their instances go with it, and nothing else can name them.
 type nexusController struct {
+	fdBase
 	providers map[[16]byte]*nexusProvider
 	instances map[[16]byte]*nexusProvider // of each instance, its provider
+}
+
+func (nexusController) selectCheck(bool) (bool, bool) { return true, true }
+func (nexusController) ioctl(p *Process, a []uint64) int64 {
+	p.unimplemented("ioctl of a nexus controller's descriptor", a)
+	return -eNOSYS
+}
+func (nexusController) polled(_ *Process, events uint16) (uint16, bool) {
+	return events & (pollReading | pollWriting), true
 }
 
 // nexusProvider is a registered provider: its parameters as the kernel kept them, after it
@@ -171,10 +181,10 @@ func sysNexusOpen(p *Process, a []uint64) int64 {
 	if !p.writes(at, out) {
 		return -eFAULT
 	}
-	n := p.newFD(&fd{kind: dataFD, nexus: &nexusController{
+	n := p.newFD(&nexusController{
 		providers: map[[16]byte]*nexusProvider{},
 		instances: map[[16]byte]*nexusProvider{},
-	}})
+	})
 	p.cloexec[n] = true
 	if p.clofork == nil {
 		p.clofork = map[uint64]bool{}
@@ -187,13 +197,14 @@ func sysNexusOpen(p *Process, a []uint64) int64 {
 // nexusOf is the controller a descriptor is of, or the error asking it of another is.
 func (p *Process) nexusOf(n uint64) (*nexusController, int64) {
 	f := p.fds[n]
-	switch {
-	case f == nil:
+	if f == nil {
 		return nil, -eBADF
-	case f.nexus == nil:
+	}
+	c, ok := f.(*nexusController)
+	if !ok {
 		return nil, -eNODEV
 	}
-	return f.nexus, 0
+	return c, 0
 }
 
 // nexusUUIDArg is a UUID the call is given, or the error its being too short, not there or

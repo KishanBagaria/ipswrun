@@ -129,8 +129,8 @@ func (h *hostStdin) close() {
 
 // isWaitableHostStdin reports whether f is a host piped/socket stdin descriptor that can become
 // readable later from the host.
-func (f *fd) isWaitableHostStdin() bool {
-	if f == nil || f.kind != stdioFD {
+func (f *stdioFile) isWaitableHostStdin() bool {
+	if f == nil {
 		return false
 	}
 	k := f.input()
@@ -141,8 +141,8 @@ func (f *fd) isWaitableHostStdin() bool {
 // waiter's stdin already became readable or EOF since parking, it wakes it via streamChanged(0)
 // and returns true; if any waiter is blocked on a currently-empty stdin, it arms hostStdin.
 func (m *Machine) checkHostStdin() bool {
-	empty := func(hostFD int) bool {
-		readable, _ := (&fd{kind: stdioFD, host: hostFD}).hostReadable()
+	empty := func(host int) bool {
+		readable, _ := hostFDInput(host, inputPipe).hostReadable()
 		return !readable
 	}
 	armFD := -1
@@ -173,10 +173,10 @@ func (m *Machine) checkHostStdin() bool {
 			if t.kevent != nil {
 				for _, note := range t.kevent.q.notes {
 					if !note.disabled && note.event.filter == filterRead {
-						if f := p.fds[note.event.ident]; f.isWaitableHostStdin() {
-							if empty(f.host) {
+						if sf, ok := p.fds[note.event.ident].(*stdioFile); ok && sf.isWaitableHostStdin() {
+							if empty(sf.host) {
 								if armFD < 0 {
-									armFD = f.host
+									armFD = sf.host
 								}
 							} else if note.event.flags&evClear == 0 && note.event.fflags&noteLowWater == 0 {
 								m.stdinChanges++
@@ -191,8 +191,8 @@ func (m *Machine) checkHostStdin() bool {
 			for _, q := range p.kqueues {
 				for key, w := range q.pipes {
 					if w.flags&evDisable == 0 && key.filter == filterRead {
-						if f := p.fds[key.ident]; f.isWaitableHostStdin() && empty(f.host) {
-							armFD = f.host
+						if sf, ok := p.fds[key.ident].(*stdioFile); ok && sf.isWaitableHostStdin() && empty(sf.host) {
+							armFD = sf.host
 							break
 						}
 					}
@@ -210,8 +210,8 @@ func (m *Machine) checkHostStdin() bool {
 // host stdin descriptor, or -1 if no thread or kqueue is waiting or stdin is already readable/EOF
 // (preventing level-triggered unix.Poll busy-spins on EV_CLEAR/EOF or NOTE_LOWAT).
 func (m *Machine) stdinWaiterFD() int {
-	empty := func(hostFD int) bool {
-		readable, _ := (&fd{kind: stdioFD, host: hostFD}).hostReadable()
+	empty := func(host int) bool {
+		readable, _ := hostFDInput(host, inputPipe).hostReadable()
 		return !readable
 	}
 	for _, p := range m.procs {
@@ -231,8 +231,8 @@ func (m *Machine) stdinWaiterFD() int {
 			if t.kevent != nil {
 				for _, note := range t.kevent.q.notes {
 					if !note.disabled && note.event.filter == filterRead {
-						if f := p.fds[note.event.ident]; f.isWaitableHostStdin() && empty(f.host) {
-							return f.host
+						if sf, ok := p.fds[note.event.ident].(*stdioFile); ok && sf.isWaitableHostStdin() && empty(sf.host) {
+							return sf.host
 						}
 					}
 				}
@@ -241,8 +241,8 @@ func (m *Machine) stdinWaiterFD() int {
 		for _, q := range p.kqueues {
 			for key, w := range q.pipes {
 				if w.flags&evDisable == 0 && key.filter == filterRead {
-					if f := p.fds[key.ident]; f.isWaitableHostStdin() && empty(f.host) {
-						return f.host
+					if sf, ok := p.fds[key.ident].(*stdioFile); ok && sf.isWaitableHostStdin() && empty(sf.host) {
+						return sf.host
 					}
 				}
 			}
@@ -275,34 +275,39 @@ var nothingDevices = sync.OnceValue(func() map[uint64]bool {
 	return are
 })
 
-// input says what kind of thing the run's own standard I/O is, for a descriptor of it; and
-// that a descriptor is of /dev/null or /dev/zero, however it was come by.
-func (f *fd) input() hostInput {
-	if f.kind != hostFD && f.kind != stdioFD {
-		return inputOther
-	}
+type hostFDIO struct {
+	host int
+	in   hostInput
+}
+
+func hostFDInput(host int, in hostInput) hostFDIO {
+	return hostFDIO{host: host, in: in}
+}
+
+// hostInputOf says what kind of thing a host or stdio descriptor is connected to.
+func hostInputOf(host int, isStdio bool) hostInput {
 	var st syscall.Stat_t
-	if syscall.Fstat(f.host, &st) != nil {
-		if f.kind == stdioFD && (f.host == 1 || f.host == 2) {
+	if syscall.Fstat(host, &st) != nil {
+		if isStdio && (host == 1 || host == 2) {
 			return inputOutPipe
 		}
 		return inputOther
 	}
 	switch st.Mode & syscall.S_IFMT {
 	case syscall.S_IFREG:
-		if f.kind == stdioFD {
+		if isStdio {
 			return inputFile
 		}
 	case syscall.S_IFCHR:
 		if nothingDevices()[uint64(st.Rdev)] {
 			return inputNothing
 		}
-		if f.kind == stdioFD && term.IsTerminal(f.host) {
+		if isStdio && term.IsTerminal(host) {
 			return inputStream
 		}
 	case syscall.S_IFIFO, syscall.S_IFSOCK:
-		if f.kind == stdioFD {
-			if f.host == 0 {
+		if isStdio {
+			if host == 0 {
 				if st.Mode&syscall.S_IFMT == syscall.S_IFIFO {
 					return inputPipe
 				}
@@ -317,7 +322,7 @@ func (f *fd) input() hostInput {
 // hostReadable asks the host whether its pipe can be read now, and whether nobody is left to
 // write to it. Hosts differ in what they say of an ended pipe with nothing in it; either way it
 // can be read, of nothing.
-func (f *fd) hostReadable() (readable, ended bool) {
+func (f hostFDIO) hostReadable() (readable, ended bool) {
 	asked := []unix.PollFd{{Fd: int32(f.host), Events: unix.POLLIN}}
 	if n, err := unix.Poll(asked, 0); err != nil || n == 0 {
 		return false, false
@@ -327,7 +332,7 @@ func (f *fd) hostReadable() (readable, ended bool) {
 }
 
 // hostBytesAvailable returns how many bytes are queued to read on a host pipe/socket descriptor.
-func (f *fd) hostBytesAvailable() int64 {
+func (f hostFDIO) hostBytesAvailable() int64 {
 	if n, err := unix.IoctlGetInt(f.host, hostFIONREAD); err == nil && n > 0 {
 		return int64(n)
 	}
@@ -335,7 +340,7 @@ func (f *fd) hostBytesAvailable() int64 {
 }
 
 // hostOutEnded returns whether the reader of a host stdout/stderr pipe has closed.
-func (f *fd) hostOutEnded() bool {
+func (f hostFDIO) hostOutEnded() bool {
 	asked := []unix.PollFd{{Fd: int32(f.host), Events: unix.POLLOUT}}
 	if n, err := unix.Poll(asked, 0); err != nil || n == 0 {
 		return false
@@ -344,8 +349,8 @@ func (f *fd) hostOutEnded() bool {
 }
 
 // inputFiltered returns kqueue EVFILT_READ / EVFILT_WRITE state for a stdioFD, matching macOS 27.2.1.
-func (f *fd) inputFiltered(filter int16, least int64) (data int64, ended bool, minData int64, applies bool) {
-	switch f.input() {
+func (f hostFDIO) inputFiltered(filter int16, least int64) (data int64, ended bool, minData int64, applies bool) {
+	switch f.in {
 	case inputPipe:
 		if filter != filterRead {
 			return 0, false, 0, false
@@ -391,8 +396,8 @@ func (f *fd) inputFiltered(filter int16, least int64) (data int64, ended bool, m
 
 // inputPolled is what poll answers of the run's standard input, or of /dev/null; false where
 // nothing here says.
-func (f *fd) inputPolled(events uint16) (uint16, bool) {
-	switch f.input() {
+func (f hostFDIO) inputPolled(events uint16) (uint16, bool) {
+	switch f.in {
 	case inputFile:
 		return events & (pollReading | pollWriting), true
 	case inputNothing:
@@ -427,8 +432,8 @@ func (f *fd) inputPolled(events uint16) (uint16, bool) {
 // inputSelected says whether select finds the run's standard I/O, or /dev/null, ready to be
 // read or written, and whether anything here says: a read-end pipe is found writable too, and a
 // write-end pipe is writable only, as measured on macOS 27.2.1.
-func (f *fd) inputSelected(writing bool) (ready, known bool) {
-	switch f.input() {
+func (f hostFDIO) inputSelected(writing bool) (ready, known bool) {
+	switch f.in {
 	case inputFile, inputNothing:
 		return true, true
 	case inputPipe, inputStream:
@@ -443,7 +448,7 @@ func (f *fd) inputSelected(writing bool) (ready, known bool) {
 	return false, false
 }
 
-func (f *fd) inputReady(writing bool) bool {
+func (f hostFDIO) inputReady(writing bool) bool {
 	ready, _ := f.inputSelected(writing)
 	return ready
 }

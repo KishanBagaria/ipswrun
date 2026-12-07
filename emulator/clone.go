@@ -290,7 +290,8 @@ func sysFclonefileat(p *Process, a []uint64) int64 {
 	if flags&^(cloneNoFollow|cloneNoOwnerCopy|cloneACL|cloneNoFollowAny|cloneBeneath) != 0 {
 		return -eINVAL
 	}
-	if f.kind != hostFD || f.path == "" {
+	hf, ok := f.(*hostFileFD)
+	if !ok || hf.path == "" {
 		p.unimplemented("fclonefileat of what is not a file of the home's or a mount's", a)
 		return -eNOSYS
 	}
@@ -301,6 +302,6 @@ func sysFclonefileat(p *Process, a []uint64) int64 {
 		return -eLOOP
 	}
 	return p.atPath(a[1], a[2], func(to string) int64 {
-		return p.clone(f.path, to, flags&^(cloneNoFollow|cloneNoFollowAny|cloneBeneath), a)
+		return p.clone(hf.path, to, flags&^(cloneNoFollow|cloneNoFollowAny|cloneBeneath), a)
 	})
 }

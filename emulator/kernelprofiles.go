@@ -665,16 +665,21 @@ func (p *Process) protectedVolume(a []uint64, byFD bool) int64 {
 	var path string
 	if byFD {
 		f := p.fds[uint64(uint32(subject))]
-		switch {
-		case f == nil:
+		switch f.(type) {
+		case nil:
 			return -eBADF
-		case f.noFile(), f.kind == dataFD && f.shared != nil:
+		case *shmFile:
 			return -eNOTSUP
-		case f.kind == semFD, f.necp != nil, f.necpClient != nil, f.fse != nil, f.path == "":
-			p.unimplemented("whether the volume of a descriptor that is of no file on one is protected", a)
-			return -eNOSYS
+		default:
+			switch {
+			case isNoFileFD(f):
+				return -eNOTSUP
+			case f.base().path == "":
+				p.unimplemented("whether the volume of a descriptor that is of no file on one is protected", a)
+				return -eNOSYS
+			}
 		}
-		path = f.path
+		path = f.base().path
 	} else {
 		if subject == 0 {
 			return -eFAULT

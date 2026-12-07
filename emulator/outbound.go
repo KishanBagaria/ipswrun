@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -31,20 +30,259 @@ import (
 // host (for a connection to be made, for bytes to come, for bytes to be taken) does so in a
 // goroutine that then posts what happened as a function for the machine to run between two
 // stretches of emulation (hostEvents), or while no thread can run (hostWait).
+type hostConn struct {
+	m    *Machine
+	s    *socket
+	file *os.File
+	raw  syscall.RawConn
+	gone bool
+}
+
+func openHostSocket(six bool, sockType, proto int, name string, onlySix bool) (*os.File, error) {
+	domain := unix.AF_INET
+	if six {
+		domain = unix.AF_INET6
+	}
+	fd, err := unix.Socket(domain, sockType, proto)
+	if err != nil {
+		return nil, err
+	}
+	unix.CloseOnExec(fd)
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	if six && onlySix {
+		_ = unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 1)
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func (h *hostConn) control(fn func(fd int)) error {
+	return h.raw.Control(func(fd uintptr) { fn(int(fd)) })
+}
+
+type dgramHostConfig struct {
+	six         bool
+	onlySix     bool
+	skipZeroTTL bool
+	proto       int
+	bufSize     int
+	name        string
+	what        string
+	defaultErr  int64 // positive Darwin errno fallback when host error has no errno
+	kept        map[[2]uint64]uint32
+	onError     func(mapped int64)
+	// onPacket takes a datagram the host yielded; true is that it was queued for the guest.
+	onPacket func(payload, fromName []byte) bool
+}
+
+// outboundDgram shares host-socket lifecycle, IP option forwarding, connect/send error mapping,
+// and background recvfrom polling between outbound UDP and ICMP sockets.
+type outboundDgram struct {
+	hostConn
+	dgramHostConfig
+	started bool
+}
+
+// newHostConn opens a host socket for s beyond the machine and readies the machine for what
+// its goroutines post. Only the host's refusal to give a socket is returned.
+func (m *Machine) newHostConn(s *socket, six bool, sockType, proto int, name, what string, onlySix bool) (hostConn, error) {
+	file, err := openHostSocket(six, sockType, proto, name, onlySix)
+	if err != nil {
+		return hostConn{}, err
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		file.Close()
+		stopf("the host's socket for %s beyond this machine: %v", what, err)
+	}
+	m.ensureEvents()
+	return hostConn{m: m, s: s, file: file, raw: raw}, nil
+}
+
+func (p *Process) openOutboundDgram(s *socket, cfg dgramHostConfig) (*outboundDgram, int64) {
+	h, err := p.m.newHostConn(s, cfg.six, unix.SOCK_DGRAM, cfg.proto, cfg.name, cfg.what, cfg.onlySix)
+	if err != nil {
+		if errno, ok := err.(syscall.Errno); ok {
+			return nil, -hostFailure(errno)
+		}
+		stopf("the host gave no socket for %s beyond this machine: %v", cfg.what, err)
+	}
+	o := &outboundDgram{hostConn: h, dgramHostConfig: cfg}
+	p.m.dgramHosts[o] = true
+	o.applyIPOpts(cfg.kept)
+	return o, 0
+}
+
+// ensureDgramHost is the host socket in *slot, opened with cfg when there is none yet. undo
+// closes one that was opened here, for a caller whose first use of it failed.
+func (p *Process) ensureDgramHost(slot **outboundDgram, s *socket, cfg func() dgramHostConfig) (o *outboundDgram, undo func(), errno int64) {
+	if *slot != nil {
+		return *slot, func() {}, 0
+	}
+	o, errno = p.openOutboundDgram(s, cfg())
+	if errno != 0 {
+		return nil, nil, errno
+	}
+	*slot = o
+	return o, func() { o.close(); *slot = nil }, 0
+}
+
+func (o *outboundDgram) applyIPOpts(kept map[[2]uint64]uint32) {
+	_ = o.control(func(fd int) {
+		for _, option := range []struct {
+			kept        [2]uint64
+			level, name int
+			six         bool
+		}{
+			{[2]uint64{0, 3}, unix.IPPROTO_IP, unix.IP_TOS, false},
+			{[2]uint64{0, 4}, unix.IPPROTO_IP, unix.IP_TTL, false},
+			{[2]uint64{levelSix, 4}, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, true},
+			{[2]uint64{levelSix, 36}, unix.IPPROTO_IPV6, unix.IPV6_TCLASS, true},
+		} {
+			if option.six != o.six {
+				continue
+			}
+			value, ok := kept[option.kept]
+			if !ok || (o.skipZeroTTL && option.name == unix.IP_TTL && value == 0) {
+				continue
+			}
+			_ = unix.SetsockoptInt(fd, option.level, option.name, int(int32(value)))
+		}
+	})
+}
+
+func (o *outboundDgram) start() {
+	if !o.started && !o.gone {
+		o.started = true
+		go o.readLoop()
+	}
+}
+
+func (o *outboundDgram) close() {
+	if o.gone {
+		return
+	}
+	o.gone = true
+	o.file.Close()
+	delete(o.m.dgramHosts, o)
+}
+
+// hostErr is what a host call on the socket came to as a guest is answered: ctl that the
+// socket could not be reached, err what the call itself said.
+func (o *outboundDgram) hostErr(ctl, err error) int64 {
+	if ctl != nil {
+		return -o.defaultErr
+	}
+	if err == nil {
+		return 0
+	}
+	if e, ok := err.(syscall.Errno); ok {
+		return -hostFailure(e)
+	}
+	return -o.defaultErr
+}
+
+func (o *outboundDgram) connect(sa unix.Sockaddr) int64 {
+	var cerr error
+	ctl := o.control(func(fd int) { cerr = unix.Connect(fd, sa) })
+	return o.hostErr(ctl, cerr)
+}
+
+func (o *outboundDgram) send(data []byte, sa unix.Sockaddr, connectedWrite bool) int64 {
+	var serr error
+	ctl := o.control(func(fd int) {
+		switch {
+		case connectedWrite:
+			_, serr = unix.Write(fd, data)
+		case sa != nil:
+			serr = unix.Sendto(fd, data, 0, sa)
+		default:
+			serr = unix.Send(fd, data, 0)
+		}
+	})
+	if errno := o.hostErr(ctl, serr); errno != 0 {
+		return errno
+	}
+	return int64(len(data))
+}
+
+// wake tells the guest's socket and whoever waits on it that there is something to read.
+func (o *outboundDgram) wake() {
+	o.s.tell(true, false)
+	o.m.streamChanged(o.s.pair.id)
+}
+
+func (o *outboundDgram) readLoop() {
+	buf := make([]byte, o.bufSize)
+	var n int
+	var from unix.Sockaddr
+	var rerr syscall.Errno
+	recv := func(fd uintptr) bool {
+		var e error
+		n, from, e = unix.Recvfrom(int(fd), buf, 0)
+		if e == nil {
+			rerr = 0
+			return true
+		}
+		if errno, ok := e.(syscall.Errno); ok {
+			if errno == unix.EAGAIN || errno == unix.EWOULDBLOCK {
+				return false
+			}
+			rerr = errno
+			return true
+		}
+		rerr = unix.EIO
+		return true
+	}
+	for {
+		if err := o.raw.Read(recv); err != nil {
+			return
+		}
+		if rerr != 0 {
+			if rerr == unix.EBADF {
+				return
+			}
+			mapped, ok := hostSocketErrno(rerr)
+			if !ok {
+				e := rerr
+				o.m.post(func() {
+					if !o.gone {
+						stopf("receiving on the host's %s socket failed in a way the host says as %d (%v), which has no number of a Mac's here", o.what, int(e), e)
+					}
+				})
+				return
+			}
+			o.m.post(func() {
+				if !o.gone {
+					o.onError(mapped)
+					o.wake()
+				}
+			})
+			continue
+		}
+		payload := append([]byte(nil), buf[:n]...)
+		fromName := darwinName(from)
+		o.m.post(func() {
+			if !o.gone && o.onPacket(payload, fromName) {
+				o.wake()
+			}
+		})
+	}
+}
+
 type outbound struct {
-	m      *Machine
-	s      *socket // the guest's
+	hostConn
 	remote *socket // the end that stands for the other, once there is a connection
-	file   *os.File
-	raw    syscall.RawConn
 	// connecting says the connection is on its way; writing that some of what the guest sent is
 	// with the host now; held that what the host last yielded has not all been taken by the
 	// guest's socket, for which the reading waits; ended that the host has said no more comes;
-	// shut that the host was told the guest sends no more; gone that the host's socket is closed.
-	connecting, writing, held, ended, shut, gone bool
-	said                                         [2][]byte     // what the host said of its socket (TCP_INFO, TCP_CONNECTION_INFO) as it was closed
-	taken                                        chan struct{} // told when what was held is taken
-	done                                         chan struct{} // closed with the host's socket
+	// shut that the host was told the guest sends no more.
+	connecting, writing, held, ended, shut bool
+	said                                   [2][]byte     // what the host said of its socket (TCP_INFO, TCP_CONNECTION_INFO) as it was closed
+	taken                                  chan struct{} // told when what was held is taken
+	done                                   chan struct{} // closed with the host's socket
 }
 
 // hostChunk is the most read from the host, or written to it, at once.
@@ -58,6 +296,9 @@ func (m *Machine) ensureEvents() {
 	}
 	if m.hosts == nil {
 		m.hosts = map[*outbound]bool{}
+	}
+	if m.dgramHosts == nil {
+		m.dgramHosts = map[*outboundDgram]bool{}
 	}
 }
 
@@ -103,7 +344,7 @@ func (m *Machine) hostWait(limit time.Time) bool {
 // connection is on its way, or one is there that has not ended, or has more to take, or an
 // interactive host terminal or armed host-stdin waiter is still open.
 func (m *Machine) hostLive() bool {
-	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.udpHosts) > 0 || len(m.icmpHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}
 	for o := range m.hosts {
@@ -118,7 +359,7 @@ func (m *Machine) hostLive() bool {
 // run that is over waits for as a kernel goes on sending what a program that exited had sent.
 func (m *Machine) hostOwes() bool {
 	for o := range m.hosts {
-		if o.remote != nil && (o.writing || len(o.remote.data) > 0 || o.s.tcp.closed && len(o.s.tcp.out) > 0) {
+		if ot := o.s.tcpProto(); o.remote != nil && (o.writing || len(o.remote.data) > 0 || ot.closed && len(ot.out) > 0) {
 			return true
 		}
 	}
@@ -140,10 +381,7 @@ func (m *Machine) hostClose() {
 	for o := range m.hosts {
 		o.close()
 	}
-	for o := range m.udpHosts {
-		o.close()
-	}
-	for o := range m.icmpHosts {
+	for o := range m.dgramHosts {
 		o.close()
 	}
 }
@@ -181,7 +419,7 @@ func darwinName(address unix.Sockaddr) []byte {
 func hostFailure(errno syscall.Errno) int64 {
 	said, ok := hostSocketErrno(errno)
 	if !ok {
-		stopf("a TCP connection beyond this machine failed in a way the host says as %d (%v), which has no number of a Mac's here", int(errno), errno)
+		stopf("a socket beyond this machine failed in a way the host says as %d (%v), which has no number of a Mac's here", int(errno), errno)
 	}
 	return said
 }
@@ -199,30 +437,25 @@ func hostFailure(errno syscall.Errno) int64 {
 // kernel gave up after the time it was told (TCP_CONNECTIONTIMEOUT, then ETIMEDOUT), and for
 // any other reason (ECONNREFUSED, EHOSTUNREACH) from the source, the Mac this was measured on
 // answering nothing at a port nobody has.
-func (p *Process) tcpOutbound(f *fd, to unix.Sockaddr, a []uint64) int64 {
-	s, t, m := f.sock, f.sock.tcp, p.m
+func (p *Process) tcpOutbound(f *socketFD, to unix.Sockaddr, a []uint64) int64 {
+	s, t, m := f.sock, f.sock.tcpProto(), p.m
 	if t.port != 0 || t.lone != loneNot {
 		p.unimplemented("a TCP connection beyond this machine from a socket that has a name: not built", a)
 		return -eNOSYS
 	}
 	o := t.host
 	if o == nil {
-		file, err := hostSocket(t.six)
+		h, err := m.newHostConn(s, t.six, unix.SOCK_STREAM, 0, "tcp", "a TCP connection", false)
 		if err != nil {
 			stopf("the host gave no socket for a TCP connection beyond this machine: %v", err)
 		}
-		raw, err := file.SyscallConn()
-		if err != nil {
-			stopf("the host's socket for a TCP connection beyond this machine: %v", err)
-		}
-		m.ensureEvents()
-		o = &outbound{m: m, s: s, file: file, raw: raw, taken: make(chan struct{}, 1), done: make(chan struct{})}
+		o = &outbound{hostConn: h, taken: make(chan struct{}, 1), done: make(chan struct{})}
 		t.host, m.hosts[o] = o, true
 		o.options()
 	}
 	if t.patience != 0 {
 		told := false
-		o.raw.Control(func(fd uintptr) { told = hostConnectTime(int(fd), int(t.patience)) })
+		_ = o.control(func(fd int) { told = hostConnectTime(fd, int(t.patience)) })
 		if !told {
 			p.unimplemented("a TCP connection beyond this machine that may be on its way no longer than it was told (TCP_CONNECTIONTIMEOUT), which this host has no word for", a)
 			return -eNOSYS
@@ -230,13 +463,13 @@ func (p *Process) tcpOutbound(f *fd, to unix.Sockaddr, a []uint64) int64 {
 	}
 	var failed error
 	for {
-		o.raw.Control(func(fd uintptr) { failed = unix.Connect(int(fd), to) })
+		_ = o.control(func(fd int) { failed = unix.Connect(fd, to) })
 		if failed != unix.EINTR {
 			break
 		}
 	}
-	o.raw.Control(func(fd uintptr) {
-		if own, err := unix.Getsockname(int(fd)); err == nil {
+	_ = o.control(func(fd int) {
+		if own, err := unix.Getsockname(fd); err == nil {
 			t.local = darwinName(own)
 		}
 	})
@@ -263,7 +496,7 @@ func (p *Process) tcpOutbound(f *fd, to unix.Sockaddr, a []uint64) int64 {
 
 // tryConnect answers a thread that waits in connect, once the host has said what came of it.
 func (p *Process) tryConnect(op *pipeOp) (int64, bool) {
-	t := op.f.sock.tcp
+	t := op.f.(*socketFD).sock.tcpProto()
 	switch t.state {
 	case tcpConnecting:
 		return 0, false
@@ -280,13 +513,13 @@ func (p *Process) tryConnect(op *pipeOp) (int64, bool) {
 // how many times. What the host makes of being told is not looked at: what the guest is
 // answered is what was measured of a Mac.
 func (o *outbound) options() {
-	t := o.s.tcp
-	o.raw.Control(func(fd uintptr) {
-		unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NODELAY, int(truth(t.nodelay)))
-		unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_KEEPALIVE, int(truth(t.alive)))
+	t := o.s.tcpProto()
+	_ = o.control(func(fd int) {
+		unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_NODELAY, int(truth(t.nodelay)))
+		unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_KEEPALIVE, int(truth(t.alive)))
 		for i, option := range [3]int{hostKeepIdle, unix.TCP_KEEPINTVL, unix.TCP_KEEPCNT} {
 			if t.keep[i] != 0 {
-				unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, option, int(t.keep[i]))
+				unix.SetsockoptInt(fd, unix.IPPROTO_TCP, option, int(t.keep[i]))
 			}
 		}
 	})
@@ -298,7 +531,7 @@ func (o *outbound) options() {
 func (o *outbound) number(level, option int) (uint32, bool) {
 	var value int
 	var err error
-	if o.gone || o.raw.Control(func(fd uintptr) { value, err = unix.GetsockoptInt(int(fd), level, option) }) != nil || err != nil {
+	if o.gone || o.control(func(fd int) { value, err = unix.GetsockoptInt(fd, level, option) }) != nil || err != nil {
 		return 0, false
 	}
 	return uint32(value), true
@@ -326,7 +559,7 @@ func (o *outbound) arrived(failed syscall.Errno) {
 	if o.gone {
 		return
 	}
-	s, t, p := o.s, o.s.tcp, o.m.procs[0]
+	s, t, p := o.s, o.s.tcpProto(), o.m.procs[0]
 	o.connecting = false
 	if failed != 0 {
 		t.state, s.cantSend, s.cantReceive, t.failed = tcpRefused, true, true, hostFailure(failed)
@@ -336,7 +569,8 @@ func (o *outbound) arrived(failed syscall.Errno) {
 		return
 	}
 	end := o.m.tcpEnd()
-	end.tcp.state, end.tcp.six, end.tcp.host, end.peer = tcpConnected, t.six, o, s
+	et := end.tcpProto()
+	et.state, et.six, et.host, end.peer = tcpConnected, t.six, o, s
 	t.state, s.peer, o.remote = tcpConnected, end, end
 	go o.read()
 	s.tell(false, true)
@@ -371,11 +605,12 @@ func (o *outbound) came(data []byte) {
 		return
 	}
 	s, r := o.s, o.remote
-	if s.tcp.closed || s.tcp.state != tcpConnected { // nobody is there to read them
+	st := s.tcpProto()
+	if st.closed || st.state != tcpConnected { // nobody is there to read them
 		o.taken <- struct{}{}
 		return
 	}
-	r.tcp.out, o.held = append(r.tcp.out, data...), true
+	r.tcpProto().out, o.held = append(r.tcpProto().out, data...), true
 	o.m.procs[0].tcpFlush(r)
 	o.settle()
 }
@@ -389,7 +624,7 @@ func (o *outbound) over(err error) {
 	var errno syscall.Errno
 	switch {
 	case err == io.EOF:
-		if o.ended = true; !o.s.tcp.closed && o.remote.tcp.state == tcpConnected {
+		if o.ended = true; !o.s.tcpProto().closed && o.remote.tcpProto().state == tcpConnected {
 			o.m.procs[0].tcpEnds(o.remote)
 		}
 		o.settle()
@@ -432,10 +667,12 @@ func (o *outbound) wrote(n int, err error) {
 // fail is the connection being no more by the host's word: the guest's socket is reset, with
 // what the host said for why.
 func (o *outbound) fail(errno int64) {
-	s, r, held := o.s, o.remote, o.remote.tcp.out
+	s, r := o.s, o.remote
+	rt := r.tcpProto()
+	held := rt.out
 	o.close()
-	r.tcp.out, r.tcp.state, r.tcp.ended = nil, tcpDropped, true
-	if !s.tcp.closed && s.tcp.state == tcpConnected {
+	rt.out, rt.state, rt.ended = nil, tcpDropped, true
+	if st := s.tcpProto(); !st.closed && st.state == tcpConnected {
 		s.data = append(s.data, held...) // it had come before
 		o.m.procs[0].tcpReset(s, errno)
 	}
@@ -445,11 +682,11 @@ func (o *outbound) fail(errno int64) {
 // receives or asks that itself: nothing reads from the host's socket once it has said no more
 // comes, or while the guest has not taken what came, and a reset would not be heard of.
 func (o *outbound) ask() {
-	if o.gone || o.remote == nil || o.s.tcp.state != tcpConnected {
+	if o.gone || o.remote == nil || o.s.tcpProto().state != tcpConnected {
 		return
 	}
 	var wrong int
-	o.raw.Control(func(fd uintptr) { wrong, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR) })
+	_ = o.control(func(fd int) { wrong, _ = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR) })
 	if wrong == int(unix.EPIPE) { // as a write's (see wrote)
 		o.fail(eCONNRESET)
 	} else if wrong != 0 {
@@ -464,11 +701,12 @@ func (o *outbound) settle() {
 		return
 	}
 	s, r := o.s, o.remote
-	if r.tcp.state == tcpDropped && !r.tcp.ended {
+	rt := r.tcpProto()
+	if rt.state == tcpDropped && !rt.ended {
 		// The guest's end reset it: closed with something unread or told to linger for no
 		// time, or sent to after it said it receives no more.
-		o.raw.Control(func(fd uintptr) {
-			unix.SetsockoptLinger(int(fd), unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1})
+		_ = o.control(func(fd int) {
+			unix.SetsockoptLinger(fd, unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1})
 		})
 		o.close()
 		return
@@ -480,13 +718,13 @@ func (o *outbound) settle() {
 		go o.write(slices.Clone(r.data[:min(len(r.data), hostChunk)]))
 	case r.cantReceive && !o.shut: // the guest sends no more, and all it sent is with the host
 		o.shut = true
-		o.raw.Control(func(fd uintptr) { unix.Shutdown(int(fd), unix.SHUT_WR) })
+		_ = o.control(func(fd int) { unix.Shutdown(fd, unix.SHUT_WR) })
 	}
-	if o.held && len(r.tcp.out) == 0 {
+	if o.held && len(rt.out) == 0 {
 		o.held = false
 		o.taken <- struct{}{}
 	}
-	if s.tcp.closed && o.shut {
+	if s.tcpProto().closed && o.shut {
 		o.close()
 	}
 }
@@ -505,29 +743,11 @@ func (o *outbound) close() {
 		return
 	}
 	// What TCP said of the socket, which a Mac goes on saying of one whose connection is over or failed.
-	o.raw.Control(func(fd uintptr) {
-		o.said = [2][]byte{hostTCPInfo(int(fd), 0x200, 424), hostTCPInfo(int(fd), 0x106, 112)}
+	_ = o.control(func(fd int) {
+		o.said = [2][]byte{hostTCPInfo(fd, 0x200, 424), hostTCPInfo(fd, 0x106, 112)}
 	})
 	o.gone, o.connecting = true, false
 	close(o.done)
 	o.file.Close()
 	delete(o.m.hosts, o)
-}
-
-// hostSocket is a socket of the host's that does not wait, as a file the runtime waits for.
-func hostSocket(six bool) (*os.File, error) {
-	domain := unix.AF_INET
-	if six {
-		domain = unix.AF_INET6
-	}
-	fd, err := unix.Socket(domain, unix.SOCK_STREAM, 0)
-	if err != nil {
-		return nil, err
-	}
-	unix.CloseOnExec(fd)
-	if err := unix.SetNonblock(fd, true); err != nil {
-		unix.Close(fd)
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), fmt.Sprintf("a TCP socket of the host's (%d)", fd)), nil
 }

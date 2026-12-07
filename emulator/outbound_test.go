@@ -21,7 +21,7 @@ type outboundTest struct {
 	t *testing.T
 	m *Machine
 	p *Process
-	f *fd
+	f *socketFD
 	l *net.TCPListener
 }
 
@@ -36,7 +36,7 @@ func newOutbound(t *testing.T) *outboundTest {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	return &outboundTest{t: t, m: m, p: p, l: l, f: &fd{kind: socketFD, sock: m.tcpEnd(), flags: flagNonblock | 2, refs: 1, noSigpipe: true}}
+	return &outboundTest{t: t, m: m, p: p, l: l, f: &socketFD{refFD: refFD{fdBase: fdBase{flags: flagNonblock | 2, noSigpipe: true}, refs: 1}, sock: m.tcpEnd()}}
 }
 
 // connect begins a connection to a port of 127.0.0.1.
@@ -68,7 +68,7 @@ func (o *outboundTest) connected() *net.TCPConn {
 		o.t.Fatal(err)
 	}
 	o.t.Cleanup(func() { c.Close() })
-	o.until("the connection", func() bool { return o.f.sock.tcp.state == tcpConnected })
+	o.until("the connection", func() bool { return o.f.sock.tcpProto().state == tcpConnected })
 	return c
 }
 
@@ -88,8 +88,9 @@ func TestOutboundTalks(t *testing.T) {
 	if r := o.connect(o.port()); r != -eINPROGRESS {
 		t.Fatalf("connect of a socket that does not wait is %d", r)
 	}
-	if s.tcp.state != tcpConnecting || s.tcpPolled(pollIn|pollOut) != 0 || !o.m.hostLive() {
-		t.Fatalf("a connection on its way: state %d, poll %#x, live %v", s.tcp.state, s.tcpPolled(pollIn|pollOut), o.m.hostLive())
+	st := s.tcpProto()
+	if st.state != tcpConnecting || s.polled(pollIn|pollOut) != 0 || !o.m.hostLive() {
+		t.Fatalf("a connection on its way: state %d, poll %#x, live %v", st.state, s.polled(pollIn|pollOut), o.m.hostLive())
 	}
 	if r := o.p.tcpSend(o.f, []byte("x"), 0, false); r != -eNOTCONN {
 		t.Errorf("a send while the connection is on its way is %d", r)
@@ -99,17 +100,17 @@ func TestOutboundTalks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	o.until("the connection", func() bool { return s.tcp.state == tcpConnected })
+	o.until("the connection", func() bool { return st.state == tcpConnected })
 	// The two names are the host's.
 	from := c.RemoteAddr().(*net.TCPAddr)
-	if want := tcpName(false, uint16(from.Port)); !bytes.Equal(s.tcp.local, want) {
-		t.Errorf("its own name is %x, not %x", s.tcp.local, want)
+	if want := tcpName(false, uint16(from.Port)); !bytes.Equal(st.local, want) {
+		t.Errorf("its own name is %x, not %x", st.local, want)
 	}
-	if want := tcpName(false, uint16(o.port())); !bytes.Equal(s.tcp.distant, want) {
-		t.Errorf("the other's name is %x, not %x", s.tcp.distant, want)
+	if want := tcpName(false, uint16(o.port())); !bytes.Equal(st.distant, want) {
+		t.Errorf("the other's name is %x, not %x", st.distant, want)
 	}
-	if s.tcpPolled(pollIn|pollOut) != pollOut {
-		t.Errorf("poll of a connection is %#x", s.tcpPolled(pollIn|pollOut))
+	if s.polled(pollIn|pollOut) != pollOut {
+		t.Errorf("poll of a connection is %#x", s.polled(pollIn|pollOut))
 	}
 	if r := o.p.tcpSend(o.f, []byte("hello"), 0, false); r != 5 {
 		t.Fatalf("send is %d", r)
@@ -134,8 +135,8 @@ func TestOutboundTalks(t *testing.T) {
 	if got := o.take(); string(got) != "last" {
 		t.Errorf("received %q before the end", got)
 	}
-	if s.tcpPolled(pollIn)&pollHangup == 0 || o.m.hostLive() {
-		t.Errorf("an ended connection: poll %#x, live %v", s.tcpPolled(pollIn), o.m.hostLive())
+	if s.polled(pollIn)&pollHangup == 0 || o.m.hostLive() {
+		t.Errorf("an ended connection: poll %#x, live %v", s.polled(pollIn), o.m.hostLive())
 	}
 	o.p.tcpClosed(s, false)
 	if len(o.m.hosts) != 0 {
@@ -152,7 +153,8 @@ func TestOutboundNewer(t *testing.T) {
 	defer l.Close()
 	o := newOutbound(t)
 	s := o.f.sock
-	s.tcp.six = true
+	st := s.tcpProto()
+	st.six = true
 	to := &unix.SockaddrInet6{Port: l.Addr().(*net.TCPAddr).Port, Addr: [16]byte{15: 1}}
 	if r := o.p.tcpOutbound(o.f, to, nil); r != -eINPROGRESS && r != 0 {
 		t.Fatalf("connect is %d", r)
@@ -162,19 +164,19 @@ func TestOutboundNewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	o.until("the connection", func() bool { return s.tcp.state == tcpConnected })
+	o.until("the connection", func() bool { return st.state == tcpConnected })
 	want := make([]byte, 28)
 	want[0], want[1], want[2], want[3], want[23] = 28, domainSix, byte(to.Port>>8), byte(to.Port), 1
-	if !bytes.Equal(s.tcp.distant, want) {
-		t.Errorf("the other's name is %x, not %x", s.tcp.distant, want)
+	if !bytes.Equal(st.distant, want) {
+		t.Errorf("the other's name is %x, not %x", st.distant, want)
 	}
 	from := c.RemoteAddr().(*net.TCPAddr).Port
-	if want[2], want[3] = byte(from>>8), byte(from); !bytes.Equal(s.tcp.local, want) {
-		t.Errorf("its own name is %x, not %x", s.tcp.local, want)
+	if want[2], want[3] = byte(from>>8), byte(from); !bytes.Equal(st.local, want) {
+		t.Errorf("its own name is %x, not %x", st.local, want)
 	}
 	c.Write([]byte("six"))
 	o.until("what was sent", func() bool { return len(s.data) == 3 })
-	if s.peer.tcp.segment() != s.tcp.segment() {
+	if s.peer.tcpProto().segment() != st.segment() {
 		t.Errorf("the two ends are not of one domain")
 	}
 }
@@ -184,19 +186,20 @@ func TestOutboundRefused(t *testing.T) {
 	port := o.port()
 	o.l.Close() // nobody has the port now
 	s := o.f.sock
+	st := s.tcpProto()
 	if r := o.connect(port); r != -eINPROGRESS && r != -eCONNREFUSED {
 		t.Fatalf("connect is %d", r)
 	}
-	o.until("the refusal", func() bool { return s.tcp.state != tcpConnecting })
-	if s.tcp.state != tcpRefused || s.tcp.failed != eCONNREFUSED || !s.cantSend || !s.cantReceive {
-		t.Errorf("a refused connection: state %d, wrong %d", s.tcp.state, s.tcp.failed)
+	o.until("the refusal", func() bool { return st.state != tcpConnecting })
+	if st.state != tcpRefused || st.failed != eCONNREFUSED || !s.cantSend || !s.cantReceive {
+		t.Errorf("a refused connection: state %d, wrong %d", st.state, st.failed)
 	}
 	if len(o.m.hosts) != 0 || o.m.hostLive() {
 		t.Errorf("the host's socket is still open after it was refused")
 	}
 	if runtime.GOOS == "darwin" { // a Mac says what TCP has of it all the same, in the state of one closed
 		for _, option := range []uint64{0x200, 0x106} {
-			if said, has := tcpInfo(s.tcp, option); !has || said[0] != 0 {
+			if said, has := tcpInfo(st, option); !has || said[0] != 0 {
 				t.Errorf("of a refused connection TCP says (option %#x) %v, %x", option, has, said)
 			}
 		}
@@ -211,38 +214,40 @@ func TestOutboundOnItsWay(t *testing.T) {
 	}
 	o := newOutbound(t)
 	s := o.f.sock
+	st := s.tcpProto()
 	if r := o.connect(o.port()); r != -eINPROGRESS && r != 0 {
 		t.Fatalf("connect is %d", r)
 	}
-	o.until("the connection", func() bool { return s.tcp.state != tcpConnecting })
-	arrived := s.tcp.state
-	s.tcp.state = tcpConnecting // the loopback is never caught on its way
+	o.until("the connection", func() bool { return st.state != tcpConnecting })
+	arrived := st.state
+	st.state = tcpConnecting // the loopback is never caught on its way
 	for _, option := range []uint64{0x200, 0x106} {
-		if said, has := tcpInfo(s.tcp, option); !has || len(said) == 0 {
+		if said, has := tcpInfo(st, option); !has || len(said) == 0 {
 			t.Errorf("of a connection on its way TCP says (option %#x) %v, %d bytes", option, has, len(said))
 		}
 	}
-	s.tcp.state = arrived
+	st.state = arrived
 }
 
 func TestOutboundReset(t *testing.T) {
 	o := newOutbound(t)
 	s := o.f.sock
+	st := s.tcpProto()
 	c := o.connected()
 	c.Write([]byte("before"))
 	o.until("what came before", func() bool { return len(s.data) == 6 })
 	c.SetLinger(0)
 	c.Close()
-	o.until("the reset", func() bool { return s.tcp.state == tcpDropped })
-	if s.tcp.failed != eCONNRESET || string(s.data) != "before" {
-		t.Errorf("a reset connection says %d went wrong and has %q to read", s.tcp.failed, s.data)
+	o.until("the reset", func() bool { return st.state == tcpDropped })
+	if st.failed != eCONNRESET || string(s.data) != "before" {
+		t.Errorf("a reset connection says %d went wrong and has %q to read", st.failed, s.data)
 	}
 	if r := o.p.tcpSend(o.f, []byte("x"), 0, false); r != -ePIPE {
 		t.Errorf("a send after the reset is %d", r)
 	}
 	if runtime.GOOS == "darwin" { // a Mac goes on saying what TCP has of it, in the state of one closed
 		for _, option := range []uint64{0x200, 0x106} {
-			if said, has := tcpInfo(s.tcp, option); !has || said[0] != 0 {
+			if said, has := tcpInfo(st, option); !has || said[0] != 0 {
 				t.Errorf("of a reset connection TCP says (option %#x) %v, %x", option, has, said)
 			}
 		}
@@ -253,6 +258,7 @@ func TestOutboundReset(t *testing.T) {
 func TestOutboundHolds(t *testing.T) {
 	o := newOutbound(t)
 	s := o.f.sock
+	st := s.tcpProto()
 	c := o.connected()
 	const much = 8 << 20
 	sent := make(chan error, 1)
@@ -261,10 +267,10 @@ func TestOutboundHolds(t *testing.T) {
 		c.Close()
 		sent <- err
 	}()
-	o.until("as much as the socket takes", func() bool { return len(s.data) >= s.tcp.takes()-s.tcp.segment() })
+	o.until("as much as the socket takes", func() bool { return len(s.data) >= st.takes()-st.segment() })
 	for o.m.hostWait(o.m.clock.now().Add(300 * time.Millisecond)) {
 	}
-	if held := len(s.data) + len(s.peer.tcp.out); held > s.tcp.takes()+hostChunk {
+	if held := len(s.data) + len(s.peer.tcpProto().out); held > st.takes()+hostChunk {
 		t.Fatalf("%d bytes are held for a guest that reads nothing", held)
 	}
 	select {

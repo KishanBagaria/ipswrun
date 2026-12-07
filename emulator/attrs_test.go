@@ -147,7 +147,7 @@ func testMountsProcess(t *testing.T, exe string, mounts []Mount) *Process {
 		cwd:     "/",
 		exePath: exe,
 		path:    GuestExe,
-		fds:     map[uint64]*fd{0: {kind: stdioFD, host: 0}, 1: {kind: stdioFD, host: 1}, 2: {kind: stdioFD, host: 2}},
+		fds:     map[uint64]fd{0: &stdioFile{host: 0}, 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
 		inodes:  map[string]uint64{},
 		cache:   &dyldcache.Cache{},
 	}
@@ -285,13 +285,13 @@ func TestSystemDirListing(t *testing.T) {
 	if fdn < 0 {
 		t.Fatalf("open system dir: %d", fdn)
 	}
-	f := p.fds[uint64(fdn)]
-	if errno := p.list(f); errno != 0 {
+	c, errno := p.list(p.fds[uint64(fdn)])
+	if errno != 0 {
 		t.Fatalf("list system dir: %d", errno)
 	}
 	want := []string{".", "..", "Domain", "Global.plist"}
-	if !slices.Equal(f.names, want) {
-		t.Fatalf("listed %v, want %v", f.names, want)
+	if !slices.Equal(c.names, want) {
+		t.Fatalf("listed %v, want %v", c.names, want)
 	}
 	// ATTR_DIR_ENTRYCOUNT reflects the listed entries too.
 	out, ok := packAttrs(&attrContext{fileInfo: fileInfo{mode: modeDir}, p: p, path: "/System/Library/FeatureFlags"}, [5]uint32{0, 0, 0x2, 0, 0}, 0)

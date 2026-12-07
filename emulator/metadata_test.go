@@ -617,8 +617,8 @@ func TestPipe(t *testing.T) {
 		// The writing end twice: the pipe ends for its reader when both are closed.
 		again := uint64(p.result(t, "dup", w))
 		p.result(t, "close", w)
-		if p.fds[r].pipe.writers != 1 {
-			t.Errorf("writers with a duplicate open: %d", p.fds[r].pipe.writers)
+		if p.fds[r].(*pipeFD).pipe.writers != 1 {
+			t.Errorf("writers with a duplicate open: %d", p.fds[r].(*pipeFD).pipe.writers)
 		}
 		p.result(t, "close", again)
 		if left, end := p.result(t, "read", r, buf, 16), p.result(t, "read", r, buf, 16); left != 2 || end != 0 {

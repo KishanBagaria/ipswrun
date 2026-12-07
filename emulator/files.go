@@ -54,91 +54,716 @@ const (
 type fdKind uint8
 
 const (
-	hostFD   fdKind = iota // a real descriptor: a file under the home or a mount, the guest exe, or a device
-	stdioFD                // guest stdin (0), stdout (1) or stderr (2), even when duplicated
-	dirFD                  // a directory that exists only as a name, or on the system volume
-	dataFD                 // read-only bytes, or shm_open shared memory
-	cacheFD                // a file of the build read by range: of the dyld shared cache or the system volume
-	pipeFD                 // one end of a pipe (see pipes.go)
-	socketFD               // one of a pair of connected sockets (see sockets.go)
-	ttyFD                  // an end of a terminal (see terminals.go)
-	semFD                  // a semaphore that has a name (see semaphores.go)
+	hostFD    fdKind = iota // a real descriptor: a file under the home or a mount, the guest exe, or a device
+	stdioFD                 // guest stdin (0), stdout (1) or stderr (2), even when duplicated
+	dirFD                   // a directory that exists only as a name, or on the system volume
+	dataFD                  // read-only bytes, or a system file
+	cacheFD                 // a file of the build read by range: of the dyld shared cache or the system volume
+	specialFD               // descriptors with no backing volume entry (pipes, sockets, terminals, semaphores, kqueues, etc.)
 )
 
-type fd struct {
-	kind    fdKind
-	host    int
-	data    []byte
-	cache   dyldcache.File
-	readDir func() ([]string, error) // of a system-volume directory
-	path    string                   // canonical; stdio descriptors have none
-	inode   *Inode                   // of a file or directory of the system volume: its owner and permissions there
-	pos     int64
-	names   []string        // of a directory being listed, read on the first getdirentries
-	kinds   map[string]byte // of a host directory's names, the kind the host's listing has by each
-	// shared, of a descriptor from shm_open, is the memory it names; data is then what it holds.
-	shared *sharedMemory
-	// Of an end of a pipe: the pipe, the flags fcntl reads of it, the writing end's among them,
-	// and whether a write with nobody to read it is to raise no signal.
-	pipe       *pipe
-	sock       *socket // of a socket: the socket, with the same flags
-	flags      uint32
-	noSigpipe  bool
-	kq         *userKqueue      // of a kqueue: what it watches (see kqueue.go)
-	necp       *necpSession     // of a session with the kernel's network policy (see necp.go)
-	necpClient *necpClientFD    // of an NECP client descriptor (see necp_client.go)
-	nexus      *nexusController // of a controller of Skywalk's nexuses (see nexus.go)
-	fse        *fseWatcher      // of a watcher of the files' changes (see fsevents.go)
-	fseDevice  bool             // of /dev/fsevents itself
-	fseGone    *fsePart         // of a file unlinked while it was open and its changes watched: what it was
-	state      *status          // of what is no pipe and no socket: what fcntl reads and sets of it (see fileflags.go)
-	refs       int              // the descriptors it is, in every process: a duplicate and a child's are the same end
-	both       bool             // of a named pipe's: it was opened to read and to write
-	sem        *namedSemaphore  // of a semaphore's: which
-	own        bool             // of a terminal's: it was opened as /dev/tty, the session's own
-	dead       bool             // of a terminal's: the terminal was taken from it when its session's leader ended
-	tty        *terminal        // of an end of a terminal: which, and
-	first      bool             // that it is the first end, the one that is typed at
+// fd is an open entry in a Process's descriptor table. Concrete implementations are pointers so
+// interface equality identifies shared open descriptors across duplicates and forks.
+type fd interface {
+	base() *fdBase
+	accessMode() uint64
+	isRegularFile() bool
+	isDirectory() bool
+	watchable() bool
+	drop(p *Process)
+
+	// Content & syscalls
+	size() int64
+	pread(p *Process, off, n uint64) ([]byte, int64)
+	read(p *Process, a []uint64) int64
+	readv(p *Process, into []stretch) (int64, bool)
+	write(p *Process, a []uint64) int64
+	writev(p *Process, iovAddr, iovcnt uint64) (int64, bool)
+	pwrite(p *Process, a []uint64) int64
+	lseek(p *Process, off int64, whence int32, a []uint64) int64
+	fsync(p *Process) int64
+	ftruncate(p *Process, length uint64) int64
+	ioctl(p *Process, a []uint64) int64
+	fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool)
+
+	// Event readiness
+	filtered(filter int16, asked kevent) (data int64, ended bool, least int64, applies bool)
+	told(p *Process, filter int16) uint64
+	polled(p *Process, events uint16) (uint16, bool)
+	selectCheck(writing bool) (supported, ready bool)
 }
 
-func (f *fd) size() int64 {
-	if f.kind == cacheFD {
-		return f.cache.Size()
-	}
-	return int64(len(f.bytes()))
+// customStatter is implemented by descriptors whose fstat(2) writes custom stat bytes rather than
+// describing the underlying file via describeFD.
+type customStatter interface {
+	fstat(p *Process, buf uint64) int64
 }
 
-// bytes are what a descriptor of bytes holds: the shared memory it names, if it names any.
-func (f *fd) bytes() []byte {
-	if f.shared != nil {
-		return f.shared.data
-	}
-	return f.data
+type refCounted interface {
+	retain()
+	release()
 }
 
-// pread returns up to n bytes of a file at off, or a negated errno.
-func (p *Process) pread(f *fd, off, n uint64) ([]byte, int64) {
-	switch f.kind {
-	case hostFD:
-		p.m.beforeRead(f.host)
-		data := hostBuffer(n)
-		got, err := syscall.Pread(f.host, data, int64(off))
-		if err != nil {
-			return nil, hostErrno(err)
-		}
-		return data[:got], 0
-	case cacheFD:
-		data, err := away(p.m.clock, func() ([]byte, error) { return f.cache.Pread(int64(min(off, 1<<62)), int64(min(n, 1<<40))) })
-		if err != nil {
-			stopf("read %s: %v", f.path, err)
-		}
-		return data, 0
-	case dataFD:
-		data := f.bytes()
-		off = min(off, uint64(len(data)))
-		return data[off:min(off+min(n, 1<<40), uint64(len(data)))], 0
+func fdKindOf(f fd) fdKind {
+	switch f.(type) {
+	case *hostFileFD:
+		return hostFD
+	case *stdioFile:
+		return stdioFD
+	case *dirFile:
+		return dirFD
+	case *dataFile:
+		return dataFD
+	case *cacheFile:
+		return cacheFD
+	default:
+		return specialFD
 	}
+}
+
+func isStreamFD(f fd) bool {
+	switch f.(type) {
+	case *pipeFD, *socketFD:
+		return true
+	}
+	return false
+}
+
+func isNoFileFD(f fd) bool {
+	switch f.(type) {
+	case *pipeFD, *socketFD, *userKqueue:
+		return true
+	}
+	return false
+}
+
+func isPlainFD(f fd) bool {
+	switch f.(type) {
+	case *hostFileFD, *dataFile, *cacheFile:
+		return true
+	}
+	return false
+}
+
+// fdBase holds common descriptor state and default fd behaviors shared across descriptor kinds.
+type fdBase struct {
+	path      string // canonical; stdio and anonymous descriptors have none
+	pos       int64
+	flags     uint32
+	noSigpipe bool
+	state     *status // what fcntl reads and sets of an open file (see fileflags.go)
+}
+
+func (b *fdBase) base() *fdBase                 { return b }
+func (fdBase) accessMode() uint64               { return 0 }
+func (fdBase) isRegularFile() bool              { return false }
+func (fdBase) isDirectory() bool                { return false }
+func (fdBase) watchable() bool                  { return false }
+func (fdBase) drop(*Process)                    {}
+func (fdBase) size() int64                      { return 0 }
+func (fdBase) pwrite(*Process, []uint64) int64  { return -eBADF }
+func (fdBase) fsync(*Process) int64             { return -eINVAL }
+func (fdBase) ftruncate(*Process, uint64) int64 { return -eINVAL }
+func (fdBase) ioctl(*Process, []uint64) int64   { return -eNOTTY }
+func (fdBase) pread(*Process, uint64, uint64) ([]byte, int64) {
 	return nil, -eISDIR
+}
+func (fdBase) read(*Process, []uint64) int64                 { return -eNXIO }
+func (fdBase) readv(*Process, []stretch) (int64, bool)       { return 0, false }
+func (fdBase) write(*Process, []uint64) int64                { return -eNXIO }
+func (fdBase) writev(*Process, uint64, uint64) (int64, bool) { return 0, false }
+func (fdBase) lseek(*Process, int64, int32, []uint64) int64  { return -eSPIPE }
+func (fdBase) fcntlSpecial(*Process, uint64, uint64) (int64, bool) {
+	return 0, false
+}
+func (fdBase) filtered(int16, kevent) (int64, bool, int64, bool) {
+	return 0, false, 0, false
+}
+func (fdBase) told(*Process, int16) uint64            { return 0 }
+func (fdBase) polled(*Process, uint16) (uint16, bool) { return 0, false }
+func (fdBase) selectCheck(bool) (bool, bool)          { return false, false }
+
+// seeks returns the open file's seek count for EV_CLEAR regular-file watches.
+func (b *fdBase) seeks() uint64 {
+	if b.state != nil {
+		return b.state.seeks
+	}
+	return 0
+}
+
+// setNonblock updates the descriptor's O_NONBLOCK flag from a guest FIONBIO int pointer.
+func (b *fdBase) setNonblock(p *Process, addr uint64) {
+	if p.u32(addr) != 0 {
+		b.flags |= flagNonblock
+	} else {
+		b.flags &^= flagNonblock
+	}
+}
+
+// refFD is embedded in reference-counted descriptors whose ends share a count across duplicates
+// and child processes (pipes, sockets, terminals, semaphores, fsevents).
+type refFD struct {
+	fdBase
+	refs int
+}
+
+func (r *refFD) retain()        { r.refs++ }
+func (r *refFD) release()       { r.refs-- }
+func (r *refFD) drop(*Process)  { r.refs-- }
+func (r *refFD) isShared() bool { return r.refs > 1 }
+
+// dirCursor caches listed directory entries across getdirentries64 / getattrlistbulk calls.
+type dirCursor struct {
+	names []string
+	kinds map[string]byte
+}
+
+func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) int64 {
+	if path != "" {
+		p.from(path) // what is in it is looked for from it, whatever leads to it now (see blockedAt)
+	}
+	if c.names != nil {
+		return 0
+	}
+	if path == devFDs {
+		// The process's descriptors by their numbers, this one among them, and no names for
+		// the directory itself or the one above: as measured.
+		numbers := slices.Sorted(maps.Keys(p.fds))
+		c.names = make([]string, 0, len(numbers))
+		for _, n := range numbers {
+			if p.fds[n] != nil {
+				c.names = append(c.names, strconv.FormatUint(n, 10))
+			}
+		}
+		return 0
+	}
+	t, isDirFD := load()
+	names, kinds, ok := p.dirNames(t)
+	if !ok {
+		return -eNOTDIR
+	}
+	c.kinds = kinds
+	for _, m := range p.mounts { // what is on the way to a mount is there, though the volume has no such name
+		if dir := pathpkg.Clean(path); isDirFD && m.guest != dir && under(m.guest, dir) {
+			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.guest, dir), "/"), "/")
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+				slices.Sort(names)
+			}
+		}
+	}
+	c.names = append([]string{".", ".."}, names...)
+	if pathpkg.Clean(path) == "/dev" {
+		// The devices that are answered here, of the hundreds a Mac has, and the terminals.
+		for _, name := range append([]string{"fd", "null", "random", "stderr", "stdin", "stdout", "tty", "urandom", "zero"}, p.terminalNames()...) {
+			if !slices.Contains(c.names, name) {
+				c.names = append(c.names, name)
+			}
+		}
+	}
+	return 0
+}
+
+func (c *dirCursor) seek(b *fdBase, resetOnZero bool, p *Process, off int64, whence int32, a []uint64) int64 {
+	// A directory's place is the entry that is next, as getdirentries counts them. Back at the
+	// start it is read anew, so what was made or taken away since is seen: as measured of
+	// rewinddir (tests/kernel/dev/devfdlist.c).
+	switch {
+	case whence == 0 && off >= 0:
+		if b.pos = off; off == 0 && resetOnZero { // the system volume's do not change
+			c.names = nil
+		}
+		return off
+	case whence == 1 && off == 0:
+		return b.pos
+	}
+	p.unimplemented("lseek of a directory from where it is or from its end", a)
+	return -eNOSYS
+}
+
+type dirLister interface {
+	fd
+	dir() *dirCursor
+	listDir(p *Process) int64
+}
+
+// hostFileFD is an open descriptor backed by a host OS descriptor: a home/mount file or directory,
+// the guest exe, or a character device (/dev/null, /dev/zero, /dev/random, /dev/urandom).
+type hostFileFD struct {
+	fdBase
+	dirCursor
+	host    int
+	fseGone *fsePart // of a file unlinked while it was open and its changes watched: what it was
+}
+
+func (f *hostFileFD) accessMode() uint64 { return hostAccessMode(f.host) }
+func (f *hostFileFD) watchable() bool    { return f.isRegularFile() }
+func (f *hostFileFD) input() hostInput   { return hostInputOf(f.host, false) }
+func (f *hostFileFD) selectCheck(writing bool) (bool, bool) {
+	if f.isRegularFile() {
+		return true, true
+	}
+	if k := f.input(); k != inputOther {
+		return true, hostFDInput(f.host, k).inputReady(writing)
+	}
+	return false, false
+}
+func (f *hostFileFD) dir() *dirCursor { return &f.dirCursor }
+func (f *hostFileFD) listDir(p *Process) int64 {
+	return f.dirCursor.list(p, f.path, func() (target, bool) {
+		t, _ := p.writableTarget(f.path)
+		return t, false
+	})
+}
+
+func (f *hostFileFD) isRegularFile() bool {
+	var st syscall.Stat_t
+	return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG
+}
+
+func (f *hostFileFD) isDirectory() bool {
+	var st syscall.Stat_t
+	return syscall.Fstat(f.host, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFDIR
+}
+
+func (f *hostFileFD) device() bool {
+	switch f.path {
+	case "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom":
+		return true
+	}
+	return false
+}
+
+func (f *hostFileFD) drop(p *Process) { p.hostClose(f) }
+func (f *hostFileFD) unlockOnClose(p *Process) {
+	if len(p.m.ranges) == 0 {
+		return
+	}
+	// The process's own locks on the file go with any descriptor of it that it closes.
+	var st syscall.Stat_t
+	if syscall.Fstat(f.host, &st) == nil && !p.keeps(hostFileOf(&st)) {
+		p.m.unlockOwner(hostFileOf(&st), lockOwner{pid: p.pid})
+	}
+}
+
+func (f *hostFileFD) pread(p *Process, off, n uint64) ([]byte, int64) {
+	p.m.beforeRead(f.host)
+	data := hostBuffer(n)
+	got, err := syscall.Pread(f.host, data, int64(off))
+	if err != nil {
+		return nil, hostErrno(err)
+	}
+	return data[:got], 0
+}
+
+func (f *hostFileFD) read(p *Process, a []uint64) int64 {
+	p.m.beforeRead(f.host)
+	data := hostBuffer(a[2])
+	n, err := syscall.Read(f.host, data)
+	if err != nil {
+		return hostErrno(err)
+	}
+	data = data[:n]
+	if len(data) > 0 {
+		written := false
+		defer func() {
+			if !written {
+				_, _ = syscall.Seek(f.host, -int64(len(data)), 1)
+			}
+		}()
+		p.write(a[1], data)
+		written = true
+		if f.device() {
+			f.status().at += int64(len(data))
+		}
+	}
+	return int64(len(data))
+}
+
+func (f *hostFileFD) write(p *Process, a []uint64) int64 {
+	// Held to the limit from where the descriptor is, though one that adds to the file's end
+	// writes there: as measured.
+	at, _ := syscall.Seek(f.host, 0, 1)
+	room, errno := p.fileRoom(f.host, at, a[2])
+	if errno != 0 {
+		return errno
+	}
+	return p.hostWrite(f, a[1], room)
+}
+
+func (f *hostFileFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
+	var all uint64
+	for i := uint64(0); i < iovcnt; i++ {
+		all += min(p.u64(iovAddr+16*i+8), 1<<62)
+	}
+	at, _ := syscall.Seek(f.host, 0, 1)
+	room, errno := p.fileRoom(f.host, at, all)
+	if errno != 0 {
+		return errno, true
+	}
+	var written int64
+	for i := uint64(0); i < iovcnt; i++ {
+		base, length := p.u64(iovAddr+16*i), p.u64(iovAddr+16*i+8)
+		length = min(length, room)
+		n := p.hostWrite(f, base, length)
+		room -= uint64(max(n, 0))
+		switch {
+		case n < 0 && written == 0:
+			return n, true
+		case n < 0:
+			return written, true
+		}
+		if written += n; uint64(n) < length {
+			break
+		}
+	}
+	return written, true
+}
+
+func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
+	if f.path == "/dev/urandom" && f.device() { // as a write where it is; by the source, not measured
+		return -ePERM
+	}
+	room, errno := p.fileRoom(f.host, int64(a[3]), a[2])
+	if errno != 0 {
+		return errno
+	}
+	p.m.beforeRead(f.host)
+	n, err := syscall.Pwrite(f.host, p.read(a[1], room), int64(a[3]))
+	p.m.afterWrite(f.host)
+	if err != nil {
+		return hostErrno(err)
+	}
+	if n > 0 {
+		f.wrote()
+	}
+	p.m.fileChangedHost(f.host)
+	return int64(n)
+}
+
+func (f *hostFileFD) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
+	if f.isDirectory() {
+		return f.dirCursor.seek(&f.fdBase, true, p, off, whence, a)
+	}
+	if f.device() {
+		return p.deviceSeek(f, off, whence, a)
+	}
+	pos, err := syscall.Seek(f.host, off, hostWhence(int(whence)))
+	if err != nil {
+		return hostErrno(err)
+	}
+	f.status().seeks++
+	if p.m.fileWatched {
+		p.serveKevents()
+	}
+	return pos
+}
+
+func (f *hostFileFD) fsync(p *Process) int64 {
+	if f.device() { // as measured
+		return 0
+	}
+	p.m.synced(f.host)
+	if err := syscall.Fsync(f.host); err != nil {
+		return hostErrno(err)
+	}
+	return 0
+}
+
+func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
+	if f.device() { // nothing is cut, and it is no error where it may be written: as measured
+		if f.accessMode() == 0 {
+			return -eINVAL
+		}
+		return 0
+	}
+	p.m.beforeRead(f.host)
+	r := hostCall(syscall.Ftruncate(f.host, int64(length)))
+	p.m.afterWrite(f.host)
+	if r == 0 {
+		f.wrote()
+		p.m.fileChangedHost(f.host)
+	}
+	return r
+}
+
+func (f *hostFileFD) ioctl(p *Process, a []uint64) int64 {
+	switch f.path {
+	case "/dev/null", "/dev/zero":
+		return p.devIoctl(f, 2, a)
+	case "/dev/random", "/dev/urandom":
+		return p.devIoctl(f, 0, a)
+	}
+	return -eNOTTY
+}
+
+func (f *hostFileFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
+	var st syscall.Stat_t
+	if syscall.Fstat(f.host, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return 0, false, 0, false
+	}
+	var pos, size int64
+	if filter == filterRead {
+		if cur, err := syscall.Seek(f.host, 0, 1); err == nil { // SEEK_CUR
+			pos, size = cur, st.Size
+		}
+	}
+	// Regular files report ready whenever size != offset (even negative when past EOF),
+	// ignoring NOTE_LOWAT, as measured on macOS 27.2.1.
+	return filterRegularSize(pos, size, filter)
+}
+
+func (f *hostFileFD) told(p *Process, _ int16) uint64 {
+	var changes uint64
+	if p.m.fileChanges != nil {
+		var st syscall.Stat_t
+		if syscall.Fstat(f.host, &st) == nil {
+			changes = p.m.fileChanges[hostFileOf(&st)]
+		}
+	}
+	return changes + f.seeks()
+}
+
+func (f *hostFileFD) polled(p *Process, events uint16) (uint16, bool) {
+	if f.isRegularFile() {
+		return events & (pollReading | pollWriting), true
+	}
+	if k := f.input(); k != inputOther {
+		return hostFDInput(f.host, k).inputPolled(events)
+	}
+	return 0, false
+}
+
+// stdioFile represents guest stdin (0), stdout (1) or stderr (2), even when duplicated.
+type stdioFile struct {
+	fdBase
+	host int
+}
+
+func (f *stdioFile) accessMode() uint64 { return hostAccessMode(f.host) }
+func (f *stdioFile) input() hostInput   { return hostInputOf(f.host, true) }
+func (f *stdioFile) pread(*Process, uint64, uint64) ([]byte, int64) {
+	return nil, -eSPIPE
+}
+func (f *stdioFile) ftruncate(*Process, uint64) int64 { return -eBADF }
+func (f *stdioFile) watchable() bool {
+	k := f.input()
+	return k != inputOther && k != inputNothing
+}
+func (f *stdioFile) selectCheck(writing bool) (bool, bool) {
+	if k := f.input(); k != inputOther {
+		return true, hostFDInput(f.host, k).inputReady(writing)
+	}
+	return false, false
+}
+func (f *stdioFile) read(p *Process, a []uint64) int64 {
+	if f.host != 0 {
+		return -eBADF
+	}
+	if f.status().flags&flagNonblock != 0 {
+		if k := f.input(); k == inputPipe || k == inputStream {
+			if readable, _ := hostFDInput(f.host, k).hostReadable(); !readable {
+				return -eAGAIN
+			}
+		}
+	}
+	p.m.beforeRead(f.host)
+	data := hostBuffer(a[2])
+	n, err := syscall.Read(f.host, data)
+	if err != nil {
+		return hostErrno(err)
+	}
+	p.m.stdinChanges++
+	data = data[:n]
+	p.write(a[1], data)
+	return int64(len(data))
+}
+func (f *stdioFile) write(p *Process, a []uint64) int64 {
+	if f.host != 1 && f.host != 2 {
+		return -eBADF
+	}
+	data := p.read(a[1], a[2])
+	// A process started by another writes where that one does, unless it was given somewhere
+	// else to.
+	owner := p.stdio
+	kept, live := &owner.stdout, p.m.cfg.Stdout
+	if f.host == 2 {
+		kept, live = &owner.stderr, p.m.cfg.Stderr
+	}
+	if live != nil && owner == p.m.procs[0].stdio {
+		// As it is written, and as it is: whoever reads it is the guest's own reader.
+		if _, err := live.Write(data); err != nil {
+			stopf("the guest's output could not be written: %v", err)
+		}
+		return int64(a[2])
+	}
+	text := strings.ToValidUTF8(string(data), "\uFFFD")
+	if owner.stdout.Len()+owner.stderr.Len()+len(text) > maxKeptOutput {
+		stopf("%s wrote more than %d MB, and what a guest writes is kept until the run ends, unless it is the one guest of a run against one release, whose output is passed on as it is written", p.Label(), maxKeptOutput>>20)
+	}
+	kept.WriteString(text)
+	if p.trace {
+		syscall.Write(2, []byte(text))
+	}
+	return int64(a[2])
+}
+func (f *stdioFile) fsync(p *Process) int64 {
+	p.m.synced(f.host)
+	if err := syscall.Fsync(f.host); err != nil {
+		return hostErrno(err)
+	}
+	return 0
+}
+func (f *stdioFile) ioctl(p *Process, a []uint64) int64 {
+	if f.input() == inputNothing {
+		return p.devIoctl(f, 2, a)
+	}
+	return -eNOTTY
+}
+func (f *stdioFile) filtered(filter int16, asked kevent) (int64, bool, int64, bool) {
+	least := readLeast(filter, asked)
+	return hostFDInput(f.host, f.input()).inputFiltered(filter, least)
+}
+func (f *stdioFile) told(p *Process, _ int16) uint64 { return p.m.stdinChanges }
+func (f *stdioFile) polled(_ *Process, events uint16) (uint16, bool) {
+	if k := f.input(); k != inputOther {
+		return hostFDInput(f.host, k).inputPolled(events)
+	}
+	return 0, false
+}
+
+// dirFile represents a synthetic or system-volume directory descriptor (/dev, /dev/fd, build dirs).
+type dirFile struct {
+	fdBase
+	dirCursor
+	readDir func() ([]string, error)
+	inode   *Inode
+}
+
+func (f *dirFile) isDirectory() bool              { return true }
+func (f *dirFile) write(*Process, []uint64) int64 { return -eBADF }
+func (f *dirFile) ftruncate(*Process, uint64) int64 {
+	return -eBADF
+}
+func (f *dirFile) dir() *dirCursor { return &f.dirCursor }
+func (f *dirFile) listDir(p *Process) int64 {
+	return f.dirCursor.list(p, f.path, func() (target, bool) {
+		return target{kind: dirFD, path: f.path, readDir: f.readDir}, true
+	})
+}
+func (f *dirFile) read(p *Process, a []uint64) int64 { return -eISDIR }
+func (f *dirFile) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
+	return f.dirCursor.seek(&f.fdBase, f.path == devFDs, p, off, whence, a)
+}
+func (f *dirFile) fsync(*Process) int64 {
+	if f.path != "" {
+		return 0
+	}
+	return -eINVAL
+}
+
+// memFile is shared implementation for read-only in-memory / build-image files (dataFile, cacheFile).
+type memFile struct {
+	fdBase
+	inode *Inode
+}
+
+func (memFile) isRegularFile() bool            { return true }
+func (memFile) watchable() bool                { return true }
+func (memFile) write(*Process, []uint64) int64 { return -eBADF }
+func (memFile) selectCheck(bool) (bool, bool)  { return true, true }
+func (m *memFile) told(*Process, int16) uint64 { return m.seeks() }
+func (m *memFile) fsync(*Process) int64 {
+	if m.path != "" {
+		return 0
+	}
+	return -eINVAL
+}
+func (memFile) polled(_ *Process, events uint16) (uint16, bool) {
+	return events & (pollReading | pollWriting), true
+}
+
+func readAtPos(f fd, p *Process, a []uint64) int64 {
+	b := f.base()
+	data, errno := f.pread(p, uint64(max(b.pos, 0)), a[2])
+	if errno != 0 {
+		return errno
+	}
+	p.write(a[1], data)
+	b.pos += int64(len(data))
+	return int64(len(data))
+}
+
+func seekInMemory(b *fdBase, size int64, p *Process, off int64, whence int32) int64 {
+	switch whence {
+	case 0:
+		b.pos = off
+	case 1:
+		b.pos += off
+	default:
+		b.pos = size + off
+	}
+	b.status().seeks++
+	if p.m.fileWatched {
+		p.serveKevents()
+	}
+	return b.pos
+}
+
+func filterRegularSize(pos, size int64, filter int16) (int64, bool, int64, bool) {
+	if filter == filterWrite {
+		return 1, false, 1, true
+	}
+	if filter != filterRead {
+		return 0, false, 0, false
+	}
+	if data := size - pos; data != 0 {
+		return data, false, data, true
+	}
+	return 0, false, 1, true
+}
+
+// dataFile holds fixed read-only bytes (synthetic /etc files, guest binary, or embedded data).
+type dataFile struct {
+	memFile
+	data []byte
+}
+
+func (f *dataFile) size() int64                       { return int64(len(f.data)) }
+func (f *dataFile) read(p *Process, a []uint64) int64 { return readAtPos(f, p, a) }
+func (f *dataFile) pread(_ *Process, off, n uint64) ([]byte, int64) {
+	off = min(off, uint64(len(f.data)))
+	return f.data[off:min(off+min(n, 1<<40), uint64(len(f.data)))], 0
+}
+func (f *dataFile) lseek(p *Process, off int64, whence int32, _ []uint64) int64 {
+	return seekInMemory(&f.fdBase, f.size(), p, off, whence)
+}
+func (f *dataFile) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
+	return filterRegularSize(f.pos, f.size(), filter)
+}
+
+// cacheFile reads pages on demand from a dyld shared cache or system-volume range-backed file.
+type cacheFile struct {
+	memFile
+	cache dyldcache.File
+}
+
+func (f *cacheFile) size() int64                       { return f.cache.Size() }
+func (f *cacheFile) read(p *Process, a []uint64) int64 { return readAtPos(f, p, a) }
+func (f *cacheFile) pread(p *Process, off, n uint64) ([]byte, int64) {
+	data, err := away(p.m.clock, func() ([]byte, error) {
+		return f.cache.Pread(int64(min(off, 1<<62)), int64(min(n, 1<<40)))
+	})
+	if err != nil {
+		stopf("read %s: %v", f.path, err)
+	}
+	return data, 0
+}
+func (f *cacheFile) lseek(p *Process, off int64, whence int32, _ []uint64) int64 {
+	return seekInMemory(&f.fdBase, f.size(), p, off, whence)
+}
+func (f *cacheFile) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
+	return filterRegularSize(f.pos, f.size(), filter)
 }
 
 // target is what a guest path resolves to.
@@ -160,9 +785,24 @@ type target struct {
 	leads string
 }
 
-// fd is the descriptor for a target that is not a host file.
-func (t target) fd() *fd {
-	return &fd{kind: t.kind, data: t.data, cache: t.cache, readDir: t.readDir, path: t.path, inode: t.inode}
+// size returns the content byte length of cache and data targets.
+func (t target) size() int64 {
+	if t.kind == cacheFD {
+		return t.cache.Size()
+	}
+	return int64(len(t.data))
+}
+
+// fd is the open descriptor for a target that is not a host file.
+func (t target) fd() fd {
+	switch t.kind {
+	case dirFD:
+		return &dirFile{fdBase: fdBase{path: t.path}, readDir: t.readDir, inode: t.inode}
+	case cacheFD:
+		return &cacheFile{memFile: memFile{fdBase: fdBase{path: t.path}, inode: t.inode}, cache: t.cache}
+	default:
+		return &dataFile{memFile: memFile{fdBase: fdBase{path: t.path}, inode: t.inode}, data: t.data}
+	}
 }
 
 // hostErrno is the negated errno of a failed host call.
@@ -1096,67 +1736,20 @@ func sysLstat64Extended(p *Process, a []uint64) int64 {
 
 func sysFstat64Extended(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	return p.statExtended(a, func() int64 { return sysFstat64(p, a) }, f == nil || !f.streams(), func() (hostFile, bool) {
+	return p.statExtended(a, func() int64 { return sysFstat64(p, a) }, f == nil || !isStreamFD(f), func() (hostFile, bool) {
 		_, id, errno := p.changeableFD(a[0])
 		return id, errno == 0
 	})
 }
 
-func sysFstat64(p *Process, a []uint64) (r int64) {
+func sysFstat64(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	if f == nil {
+	switch f.(type) {
+	case nil, *semFD, *necpSession, *necpClientFD, *nexusController, *fseWatcher:
 		return -eBADF
 	}
-	if f.kind == semFD { // as measured
-		return -eBADF
-	}
-	if s := f.shared; f.kind == dataFD && s != nil {
-		// Shared memory with a name: its mode with no kind of file, whose it is and its size,
-		// and nothing else, as measured.
-		b := make([]byte, 144)
-		le.PutUint16(b[4:], s.mode)
-		le.PutUint32(b[16:], s.uid)
-		le.PutUint32(b[20:], s.gid)
-		le.PutUint64(b[96:], uint64(len(s.data)))
-		p.write(a[1], b)
-		return 0
-	}
-	if f.necp != nil || f.necpClient != nil || f.nexus != nil {
-		// A descriptor of the network's policy is none that fstat knows: as measured of a
-		// client's (tests/kernel/io/fileportnecp.c) and of a session's (as root in a virtual
-		// Mac with SIP off, of a program signed with the entitlement to open one). Nor is a
-		// nexus controller's (tests/kernel/system/nexus.c).
-		return -eBADF
-	}
-	if f.fseDevice {
-		p.write(a[1], fseventsStat())
-		return 0
-	}
-	if f.fse != nil { // as measured
-		return -eBADF
-	}
-	if q := f.pipe; f.kind == pipeFD && q.fifo && p.m.fifoPipes[q.named] == q {
-		return p.doStat(q.path, a[1], true) // a named pipe is its file, as measured, while it has the name
-	}
-	if f.kind == pipeFD {
-		p.write(a[1], p.pipeStat(f))
-		return 0
-	}
-	if f.kind == ttyFD {
-		if f.dead {
-			p.unimplemented("fstat of a terminal that was taken from the descriptor", nil)
-			return -eNOSYS
-		}
-		if f.own {
-			p.write(a[1], ownTerminalStat())
-			return 0
-		}
-		p.write(a[1], p.terminalStat(f.tty, f.first))
-		return 0
-	}
-	if f.kind == socketFD {
-		p.write(a[1], p.socketStat(f))
-		return 0
+	if st, ok := f.(customStatter); ok {
+		return st.fstat(p, a[1])
 	}
 	info, errno := p.describeFD(f)
 	return p.putStat(a[1], info, errno)
@@ -1329,14 +1922,14 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			p.note("  open %s failed: %v", path, err)
 			return hostErrno(err)
 		}
-		opened = &fd{kind: hostFD, host: h, path: t.path}
-		opened.status().descriptors = 1
+		opened = &hostFileFD{fdBase: fdBase{path: t.path}, host: h}
+		opened.base().status().descriptors = 1
 		if flags&0x400 != 0 {
 			p.m.fileChangedHost(h)
 		}
 	}
-	if !opened.streams() {
-		opened.opened(flags)
+	if !isStreamFD(opened) {
+		opened.base().opened(flags)
 	}
 	n := p.newFD(opened)
 	p.note("  open %s -> %d", path, n)
@@ -1414,25 +2007,10 @@ func sysUmask(p *Process, a []uint64) int64 {
 // kernel answers is not known here.
 func sysFsync(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	switch {
-	case f == nil:
+	if f == nil {
 		return -eBADF
-	case f.device(): // as measured
-		return 0
-	case f.kind == hostFD || f.kind == stdioFD:
-		p.m.synced(f.host)
-		if err := syscall.Fsync(f.host); err != nil {
-			return hostErrno(err)
-		}
-		return 0
-	case f.kind == ttyFD: // as measured on macOS 27.2.1
-		return 0
-	case f.shared == nil && f.path != "":
-		return 0
-	case f.noFile(), f.kind == dataFD && f.shared != nil: // pipes, sockets, kqueues, and POSIX shared memory: EINVAL as measured on macOS 27.2.1
-		return -eINVAL
 	}
-	return -eINVAL
+	return f.fsync(p)
 }
 
 // sysSync flushes what the guests wrote, which is the host's to write: through the host's sync.
@@ -1457,7 +2035,7 @@ func (p *Process) allocFD(minFD uint64) uint64 {
 }
 
 // newFD gives a descriptor the lowest unused number.
-func (p *Process) newFD(f *fd) uint64 {
+func (p *Process) newFD(f fd) uint64 {
 	n := p.allocFD(0)
 	p.fds[n] = f
 	p.holds(n)
@@ -1621,12 +2199,8 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.guards, n)
 	p.vnodeClosed(n)
 	p.fdClosedKevents(n)
-	if f.kind == hostFD && len(p.m.ranges) != 0 {
-		// The process's own locks on the file go with any descriptor of it that it closes.
-		var st syscall.Stat_t
-		if syscall.Fstat(f.host, &st) == nil && !p.keeps(hostFileOf(&st)) {
-			p.m.unlockOwner(hostFileOf(&st), lockOwner{pid: p.pid})
-		}
+	if hf, ok := f.(*hostFileFD); ok {
+		hf.unlockOnClose(p)
 	}
 	p.dropFD(f)
 	return 0
@@ -1641,7 +2215,7 @@ func (p *Process) keeps(id hostFile) bool {
 	}
 	for n, f := range p.fds {
 		var st syscall.Stat_t
-		if f.kind == hostFD && !p.cloexec[n] && syscall.Fstat(f.host, &st) == nil && hostFileOf(&st) == id {
+		if hf, ok := f.(*hostFileFD); ok && !p.cloexec[n] && syscall.Fstat(hf.host, &st) == nil && hostFileOf(&st) == id {
 			return true
 		}
 	}
@@ -1650,41 +2224,26 @@ func (p *Process) keeps(id hostFile) bool {
 
 // dropFD lets go of what a descriptor was of, once it is in no table: closed, or sent over a
 // socket and never received.
-func (p *Process) dropFD(f *fd) {
-	if f.kind == hostFD {
-		p.hostClose(f)
-	}
-	if f.kind != hostFD && f.state != nil {
-		if f.state.locked {
-			p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
+func (p *Process) dropFD(f fd) {
+	if _, isHost := f.(*hostFileFD); !isHost {
+		if b := f.base(); b.state != nil {
+			if b.state.locked {
+				p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
+			}
+			p.m.unlockRanges(b.state) // a lock on the whole of it goes with its last descriptor
 		}
-		p.m.unlockRanges(f.state) // a lock on the whole of it goes with its last descriptor
 	}
-	if f.shared != nil {
-		f.shared.release()
-	}
-	if f.kind == pipeFD {
-		p.pipeClosed(f)
-	}
-	if f.kind == socketFD {
-		p.socketClosed(f)
-	}
-	if f.kind == ttyFD {
-		p.terminalClosed(f)
-	}
-	if f.fse != nil || f.fseDevice {
-		p.fseventsClosed(f)
-	}
+	f.drop(p)
 }
 
 func sysClose(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	r := p.closeFD(a[0])
-	if f != nil && f.kind == ttyFD && f.refs == 0 && !f.first && !f.tty.until.IsZero() {
+	if tf, ok := f.(*ttyFD); ok && tf.refs == 0 && !tf.first && !tf.tty.until.IsZero() {
 		// The last close of a terminal's second end waits for what it wrote to be read, as
 		// long as the terminal keeps it (see terminals.go).
-		p.current.pipeOp = &pipeOp{f: f, closing: true}
-		p.wait(waitPipe, f.tty.id, f.tty.until, result{})
+		p.current.pipeOp = &pipeOp{f: tf, closing: true}
+		p.wait(waitPipe, tf.tty.id, tf.tty.until, result{})
 	}
 	return r
 }
@@ -1697,68 +2256,7 @@ func sysRead(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.necp != nil {
-		return p.sessionOnly(a)
-	}
-	if f.fse != nil || f.fseDevice {
-		return p.fseventsRead(f, a[1], a[2])
-	}
-	if f.kind == dataFD && f.shared != nil || f.kind == semFD || f.kq != nil || f.necpClient != nil || f.nexus != nil { // shared memory is mapped, not read or written, as measured; a semaphore likewise
-		return -eNXIO
-	}
-	var data []byte
-	switch {
-	case f.kind == pipeFD:
-		return p.pipeRead(f, []stretch{{a[1], a[2]}})
-	case f.kind == socketFD:
-		return p.socketReceive(f, []stretch{{a[1], a[2]}}, 0)
-	case f.kind == ttyFD:
-		return p.terminalRead(f, []stretch{{a[1], a[2]}})
-	case f.kind == hostFD || (f.kind == stdioFD && f.host == 0): // the host keeps the position
-		if f.kind == stdioFD && f.status().flags&flagNonblock != 0 {
-			if k := f.input(); k == inputPipe || k == inputStream {
-				if readable, _ := f.hostReadable(); !readable {
-					return -eAGAIN
-				}
-			}
-		}
-		p.m.beforeRead(f.host)
-		data = hostBuffer(a[2])
-		n, err := syscall.Read(f.host, data)
-		if err != nil {
-			return hostErrno(err)
-		}
-		if f.kind == stdioFD && f.host == 0 {
-			p.m.stdinChanges++
-		}
-		data = data[:n]
-		if len(data) > 0 && f.kind == hostFD {
-			written := false
-			defer func() {
-				if !written {
-					_, _ = syscall.Seek(f.host, -int64(len(data)), 1)
-				}
-			}()
-			p.write(a[1], data)
-			written = true
-			if f.device() {
-				f.status().at += int64(len(data))
-			}
-			return int64(len(data))
-		}
-	case f.kind == stdioFD:
-		return -eBADF
-	default:
-		var errno int64
-		if data, errno = p.pread(f, uint64(max(f.pos, 0)), a[2]); errno != 0 {
-			return errno
-		}
-		p.write(a[1], data)
-		f.pos += int64(len(data))
-		return int64(len(data))
-	}
-	p.write(a[1], data)
-	return int64(len(data))
+	return f.read(p, a)
 }
 
 func sysPread(p *Process, a []uint64) int64 {
@@ -1766,10 +2264,10 @@ func sysPread(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.kind == stdioFD || f.streams() || f.kind == dataFD && f.shared != nil {
+	if _, isShm := f.(*shmFile); isShm {
 		return -eSPIPE
 	}
-	data, errno := p.pread(f, a[3], a[2])
+	data, errno := f.pread(p, a[3], a[2])
 	if errno != 0 {
 		return errno
 	}
@@ -1786,114 +2284,11 @@ func sysWrite(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.necp != nil {
-		return p.sessionOnly(a)
-	}
-	if f.fse != nil || f.necpClient != nil || f.nexus != nil { // as measured
-		return -eNXIO
-	}
-	if f.fseDevice {
-		if f.flags&3 == 0 {
-			return -eBADF
-		}
-		p.unimplemented("a write to /dev/fsevents, which tells the kernel of changes it is to tell of", a)
-		return -eNOSYS
-	}
-	if f.kind == socketFD && f.sock.udp != nil && !f.sock.udp.connected && !f.sock.cantSend && f.sock.udp.failed == 0 { // it is connected to nobody, which is said before what is written is looked at: as measured
-		return -eDESTADDRREQ
-	}
-	if f.kind == socketFD && f.sock.icmp != nil && !f.sock.icmp.connected && !f.sock.cantSend && f.sock.icmp.failed == 0 {
-		return -eDESTADDRREQ
-	}
-	if f.kind == dataFD && f.shared != nil {
-		return -eNXIO
-	}
-	if f.kind == semFD { // as measured
-		return -eBADF
-	}
-	if f.kq != nil { // as measured
-		return -eNXIO
-	}
-	if f.streams() && a[2] != 0 && !p.readableAll(a[1], a[2]) {
-		// What cannot be written there at all is said before what was to be written is looked
-		// for, as measured: the end of a pipe that is read from, a socket that is not
-		// connected, one that takes no writes. Otherwise it is EFAULT.
-		var r int64
-		switch k := f.sock; {
-		case f.kind == pipeFD:
-			r = p.pipeWrite(f, nil)
-		case k.tcp != nil || k.udp != nil || k.icmp != nil || k.control != nil:
-			r = p.socketSend(f, nil, 0, true)
-		case k.route:
-			r = p.routeSend(nil)
-		case k.events != nil:
-			r = -eOPNOTSUPP
-		case k.lone:
-			r = -eNOTCONN
-		case k.datagram != nil && k.datagram.to == nil:
-			r = -eDESTADDRREQ
-		case k.cantSend:
-			p.unimplemented("a write from memory that is not there to a socket of the local domain that sends no more", a)
-			return -eNOSYS
-		}
-		if r < 0 && r != -eAGAIN {
-			return r
-		}
-		return -eFAULT
-	}
-	if f.kind == pipeFD {
-		return p.pipeWrite(f, p.read(a[1], a[2]))
-	}
-	if f.kind == socketFD {
-		return p.socketSend(f, p.read(a[1], a[2]), 0, true)
-	}
-	if f.kind == ttyFD {
-		return p.terminalWrite(f, p.read(a[1], a[2]))
-	}
-	if f.kind == stdioFD {
-		if f.host != 1 && f.host != 2 {
-			return -eBADF
-		}
-		data := p.read(a[1], a[2])
-		// A process started by another writes where that one does, unless it was given
-		// somewhere else to.
-		owner := p.stdio
-		kept, live := &owner.stdout, p.m.cfg.Stdout
-		if f.host == 2 {
-			kept, live = &owner.stderr, p.m.cfg.Stderr
-		}
-		if live != nil && owner == p.m.procs[0].stdio {
-			// As it is written, and as it is: whoever reads it is the guest's own reader.
-			if _, err := live.Write(data); err != nil {
-				stopf("the guest's output could not be written: %v", err)
-			}
-			return int64(a[2])
-		}
-		text := strings.ToValidUTF8(string(data), "�")
-		if owner.stdout.Len()+owner.stderr.Len()+len(text) > maxKeptOutput {
-			stopf("%s wrote more than %d MB, and what a guest writes is kept until the run ends, unless it is the one guest of a run against one release, whose output is passed on as it is written", p.Label(), maxKeptOutput>>20)
-		}
-		kept.WriteString(text)
-		if p.trace {
-			syscall.Write(2, []byte(text))
-		}
-		return int64(a[2])
-	}
-	if f.kind != hostFD {
-		return -eBADF
-	}
-	// Held to the limit from where the descriptor is, though one that adds to the file's end
-	// writes there: as measured.
-	at, _ := syscall.Seek(f.host, 0, 1)
-	room, errno := p.fileRoom(f.host, at, a[2])
-	if errno != 0 {
-		return errno
-	}
-	return p.hostWrite(f, a[1], room)
+	return f.write(p, a)
 }
 
 // hostWrite writes guest memory to a host file where its descriptor is.
-func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
+func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 	if f.path == "/dev/urandom" && f.device() { // only /dev/random takes what is written: as measured, and by the source for root
 		return -ePERM
 	}
@@ -1918,41 +2313,31 @@ func (p *Process) hostWrite(f *fd, addr, size uint64) int64 {
 // (including stdio backed by /dev/null), as measured on macOS 27.2.1: FIODTYPE returns 2 for
 // /dev/null and /dev/zero and 0 for /dev/random and /dev/urandom, FIONBIO updates O_NONBLOCK, and
 // TIOCGETA, TIOCGWINSZ and other ioctls fail with ENODEV (matching XNU spec_ioctl).
-func (p *Process) devIoctl(f *fd, a []uint64) (int64, bool) {
-	var dtype uint32
-	switch {
-	case f.kind == hostFD && (f.path == "/dev/null" || f.path == "/dev/zero"),
-		f.kind == stdioFD && f.input() == inputNothing:
-		dtype = 2
-	case f.kind == hostFD && (f.path == "/dev/random" || f.path == "/dev/urandom"):
-		dtype = 0
-	default:
-		return 0, false
-	}
+func (p *Process) devIoctl(f fd, dtype uint32, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlDeviceKind: // FIODTYPE
 		p.write(a[2], le32(dtype))
-		return 0, true
+		return 0
 	case ioctlNonblock: // FIONBIO
-		s := f.status()
+		s := f.base().status()
 		if p.u32(a[2]) != 0 {
 			s.flags |= flagNonblock
 		} else {
 			s.flags &^= flagNonblock
 		}
-		return 0, true
+		return 0
 	case 0x20006601, 0x20006602: // FIOCLEX, FIONCLEX (as measured on macOS 27.2.1)
 		if uint32(a[1]) == 0x20006601 {
 			p.cloexec[a[0]] = true
 		} else {
 			delete(p.cloexec, a[0])
 		}
-		return 0, true
+		return 0
 	case 0x8004667d: // FIOASYNC: returns 0 on macOS 27.2.1; stop rather than fake or return inaccurate ENODEV
 		p.unimplemented("FIOASYNC ioctl on /dev device", a)
-		return -eNOSYS, true
+		return -eNOSYS
 	default:
-		return -eNODEV, true
+		return -eNODEV
 	}
 }
 
@@ -1963,18 +2348,18 @@ func sysReadv(p *Process, a []uint64) int64 {
 	if iovcnt < 0 || iovcnt > 1024 {
 		return -eINVAL
 	}
-	if iovcnt == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
+	f := p.fds[a[0]]
+	if iovcnt == 0 && f != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
 	var into []stretch
 	for i := uint64(0); i < uint64(iovcnt); i++ {
 		into = append(into, stretch{p.u64(a[1] + 16*i), p.u64(a[1] + 16*i + 8)})
 	}
-	switch f := p.fds[a[0]]; {
-	case f != nil && f.kind == pipeFD:
-		return p.pipeRead(f, into)
-	case f != nil && f.kind == socketFD:
-		return p.socketReceive(f, into, 0)
+	if f != nil {
+		if r, handled := f.readv(p, into); handled {
+			return r
+		}
 	}
 	var got int64
 	for _, s := range into {
@@ -1998,45 +2383,19 @@ func sysWritev(p *Process, a []uint64) int64 {
 	if iovcnt < 0 || iovcnt > 1024 {
 		return -eINVAL
 	}
-	if iovcnt == 0 && p.fds[a[0]] != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
+	f := p.fds[a[0]]
+	if iovcnt == 0 && f != nil { // no pieces: as measured of pipes, sockets and a kqueue, and of anything by the source
 		return -eINVAL
 	}
-	if f := p.fds[a[0]]; f != nil && f.streams() { // one write, which may wait
-		var all []byte
-		for i := uint64(0); i < uint64(iovcnt); i++ {
-			all = append(all, p.read(p.u64(a[1]+16*i), p.u64(a[1]+16*i+8))...)
-		}
-		if f.kind == socketFD {
-			return p.socketSend(f, all, 0, true)
-		}
-		return p.pipeWrite(f, all)
-	}
-	// The pieces are one write to the limit on a file's size: it is asked once, of all of
-	// them, and they are cut short where it ends, as measured of two that pass it and of two
-	// of which the first ends at it.
-	room, host := ^uint64(0), p.fds[a[0]]
-	if host != nil && host.kind == hostFD {
-		var all uint64
-		for i := uint64(0); i < uint64(iovcnt); i++ {
-			all += min(p.u64(a[1]+16*i+8), 1<<62)
-		}
-		at, _ := syscall.Seek(host.host, 0, 1)
-		var errno int64
-		if room, errno = p.fileRoom(host.host, at, all); errno != 0 {
-			return errno
+	if f != nil {
+		if r, handled := f.writev(p, a[1], uint64(iovcnt)); handled {
+			return r
 		}
 	}
 	var written int64
 	for i := uint64(0); i < uint64(iovcnt); i++ {
 		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
-		var n int64
-		if host != nil && host.kind == hostFD {
-			length = min(length, room)
-			n = p.hostWrite(host, base, length)
-			room -= uint64(max(n, 0))
-		} else {
-			n = sysWrite(p, []uint64{a[0], base, length})
-		}
+		n := sysWrite(p, []uint64{a[0], base, length})
 		switch {
 		case n < 0 && written == 0:
 			return n
@@ -2052,30 +2411,10 @@ func sysWritev(p *Process, a []uint64) int64 {
 
 func sysPwrite(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	if f != nil && (f.streams() || f.kind == dataFD && f.shared != nil) {
-		return -eSPIPE
-	}
-	if f == nil || f.kind != hostFD {
+	if f == nil {
 		return -eBADF
 	}
-	if f.path == "/dev/urandom" && f.device() { // as a write where it is; by the source, not measured
-		return -ePERM
-	}
-	room, errno := p.fileRoom(f.host, int64(a[3]), a[2])
-	if errno != 0 {
-		return errno
-	}
-	p.m.beforeRead(f.host)
-	n, err := syscall.Pwrite(f.host, p.read(a[1], room), int64(a[3]))
-	p.m.afterWrite(f.host)
-	if err != nil {
-		return hostErrno(err)
-	}
-	if n > 0 {
-		f.wrote()
-	}
-	p.m.fileChangedHost(f.host)
-	return int64(n)
+	return f.pwrite(p, a)
 }
 
 func sysLseek(p *Process, a []uint64) int64 {
@@ -2083,88 +2422,12 @@ func sysLseek(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.necp != nil {
-		return p.sessionOnly(a)
-	}
-	if f.fse != nil || f.kq != nil || f.necpClient != nil || f.nexus != nil { // as measured
-		return -eSPIPE
-	}
-	whence := int32(a[2])
-	if f.fseDevice {
-		if a[1] != 0 || whence != 1 {
-			p.unimplemented("lseek of /dev/fsevents to anywhere but where it is", a)
-		}
-		return 0
-	}
-	off := int64(a[1])
-	if f.kind == dataFD && f.shared != nil || f.kind == semFD { // as measured
-		return -eSPIPE
-	}
-	if f.kind == dirFD || f.kind == hostFD && f.isDirectory() {
-		// A directory's place is the entry that is next, as getdirentries counts them. Back at
-		// the start it is read anew, so what was made or taken away since is seen: as measured
-		// of rewinddir (tests/kernel/dev/devfdlist.c).
-		switch {
-		case whence == 0 && off >= 0:
-			if f.pos = off; off == 0 && (f.kind == hostFD || f.path == devFDs) { // the system volume's do not change
-				f.names = nil
-			}
-			return off
-		case whence == 1 && off == 0:
-			return f.pos
-		}
-		p.unimplemented("lseek of a directory from where it is or from its end", a)
-		return -eNOSYS
-	}
-	if f.device() {
-		return p.deviceSeek(f, off, whence, a)
-	}
-	switch f.kind {
-	case hostFD:
-		pos, err := syscall.Seek(f.host, off, hostWhence(int(whence)))
-		if err != nil {
-			return hostErrno(err)
-		}
-		f.status().seeks++
-		if p.m.fileWatched {
-			p.serveKevents()
-		}
-		return pos
-	case dataFD, cacheFD:
-		switch a[2] {
-		case 0:
-			f.pos = off
-		case 1:
-			f.pos += off
-		default:
-			f.pos = f.size() + off
-		}
-		f.status().seeks++
-		if p.m.fileWatched {
-			p.serveKevents()
-		}
-		return f.pos
-	}
-	return -eSPIPE
-}
-
-// device is whether a descriptor is of one of the devices of characters that the host's own
-// stand in for: what they read and take is the host's, and where such a descriptor is, is kept
-// here, since a host that is no Mac keeps none.
-func (f *fd) device() bool {
-	if f == nil || f.kind != hostFD {
-		return false
-	}
-	switch f.path {
-	case "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom":
-		return true
-	}
-	return false
+	return f.lseek(p, int64(a[1]), int32(a[2]), a)
 }
 
 // deviceSeek is lseek of such a device, as measured on macOS 27.2.1: where it is counts what
 // was read and written through it, its end is at nothing, and it may be put anywhere.
-func (p *Process) deviceSeek(f *fd, off int64, whence int32, a []uint64) int64 {
+func (p *Process) deviceSeek(f *hostFileFD, off int64, whence int32, a []uint64) int64 {
 	at := f.status().at
 	switch whence {
 	case 0, 2:
@@ -2191,32 +2454,10 @@ func sysFtruncate(p *Process, a []uint64) int64 {
 		return errno
 	}
 	f := p.fds[a[0]]
-	if f != nil && (f.kind == semFD || f.noFile()) { // as measured, of a semaphore, a pipe, a kqueue and a socket of any kind
-		return -eINVAL
-	}
-	if f != nil && f.shared != nil {
-		return f.shared.resize(a[1])
-	}
-	if f != nil && (f.kind == cacheFD || f.kind == dataFD) { // a file that is not open to be written, as one of the system's never is: as measured
-		return -eINVAL
-	}
-	if f == nil || f.kind != hostFD {
+	if f == nil {
 		return -eBADF
 	}
-	if f.device() { // nothing is cut, and it is no error where it may be written: as measured
-		if f.accessMode() == 0 {
-			return -eINVAL
-		}
-		return 0
-	}
-	p.m.beforeRead(f.host)
-	r := hostCall(syscall.Ftruncate(f.host, int64(a[1])))
-	p.m.afterWrite(f.host)
-	if r == 0 {
-		f.wrote()
-		p.m.fileChangedHost(f.host)
-	}
-	return r
+	return f.ftruncate(p, a[1])
 }
 
 func (p *Process) doAccess(path string) int64 {
@@ -2481,7 +2722,7 @@ func (p *Process) directoryOf(path string) (fileInfo, bool) {
 // (EISDIR); nothing of the system volume is written, emptied or added to (EPERM); and what its
 // mode does not let who asks read is not read (EACCES).
 func (p *Process) mayOpen(t target, flags uint64) int64 {
-	info, errno := p.describe(t.kind, t.path, t.fd().size(), t.inode, nil)
+	info, errno := p.describe(t.kind, t.path, t.size(), t.inode, nil)
 	if errno != 0 {
 		return errno
 	}
@@ -2756,10 +2997,11 @@ func (p *Process) descriptorDirectory(n uint64) (string, int64) {
 	if f == nil {
 		return "", -eBADF
 	}
-	if f.noFile() { // as measured of fchdir
+	if isNoFileFD(f) { // as measured of fchdir
 		return "", -eINVAL
 	}
-	if f.path == "" {
+	path := f.base().path
+	if path == "" {
 		return "", -eNOTDIR
 	}
 	info, errno := p.describeFD(f)
@@ -2769,7 +3011,7 @@ func (p *Process) descriptorDirectory(n uint64) (string, int64) {
 	if info.mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return "", -eNOTDIR
 	}
-	return f.path, 0
+	return path, 0
 }
 
 // writableTarget resolves a guest path to a writable target under the home or a mount.
@@ -3415,53 +3657,15 @@ func sysReadlinkat(p *Process, a []uint64) int64 {
 
 // list reads the names in an open directory, once: directories under the home or a mount, and
 // allowed directories on the build's system volume.
-func (p *Process) list(f *fd) int64 {
-	if f.path != "" {
-		p.from(f.path) // what is in it is looked for from it, whatever leads to it now (see blockedAt)
-	}
-	if f.names != nil {
-		return 0
-	}
-	if f.path == devFDs {
-		// The process's descriptors by their numbers, this one among them, and no names for
-		// the directory itself or the one above: as measured.
-		numbers := slices.Sorted(maps.Keys(p.fds))
-		f.names = make([]string, 0, len(numbers))
-		for _, n := range numbers {
-			if p.fds[n] != nil {
-				f.names = append(f.names, strconv.FormatUint(n, 10))
-			}
-		}
-		return 0
-	}
-	t := target{kind: f.kind, path: f.path, readDir: f.readDir}
-	if f.kind == hostFD {
-		t, _ = p.writableTarget(f.path)
-	}
-	names, kinds, ok := p.dirNames(t)
+func (p *Process) list(f fd) (*dirCursor, int64) {
+	dl, ok := f.(dirLister)
 	if !ok {
-		return -eNOTDIR
+		return nil, -eNOTDIR
 	}
-	f.kinds = kinds
-	for _, m := range p.mounts { // what is on the way to a mount is there, though the volume has no such name
-		if dir := pathpkg.Clean(f.path); f.kind == dirFD && m.guest != dir && under(m.guest, dir) {
-			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.guest, dir), "/"), "/")
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-				slices.Sort(names)
-			}
-		}
+	if errno := dl.listDir(p); errno != 0 {
+		return nil, errno
 	}
-	f.names = append([]string{".", ".."}, names...)
-	if pathpkg.Clean(f.path) == "/dev" {
-		// The devices that are answered here, of the hundreds a Mac has, and the terminals.
-		for _, name := range append([]string{"fd", "null", "random", "stderr", "stdin", "stdout", "tty", "urandom", "zero"}, p.terminalNames()...) {
-			if !slices.Contains(f.names, name) {
-				f.names = append(f.names, name)
-			}
-		}
-	}
-	return 0
+	return dl.dir(), 0
 }
 
 // dirNames reads the names in a directory target, and says whether it is one that can be listed.
@@ -3490,33 +3694,35 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if errno := p.list(f); errno != 0 {
+	dir, errno := p.list(f)
+	if errno != 0 {
 		return errno
 	}
+	b := f.base()
 	size := a[2]
 	if size >= 1024 {
 		size -= 4
 	}
 	var out []byte
-	for ; f.pos < int64(len(f.names)); f.pos++ {
-		name := f.names[f.pos]
+	for ; b.pos < int64(len(dir.names)); b.pos++ {
+		name := dir.names[b.pos]
 		entry := make([]byte, align(uint64(21+len(name)+1), 8))
 		if uint64(len(out)+len(entry)) > size {
 			break
 		}
 		kind := byte(syscall.DT_DIR)
-		child := pathpkg.Join(f.path, name)
-		if f.path == devFDs {
+		child := pathpkg.Join(b.path, name)
+		if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
 		} else if _, link := standardLink(child); link {
 			kind = syscall.DT_LNK
-		} else if f.pos >= 2 && pathpkg.Clean(f.path) == "/dev" && name == "fd" {
+		} else if b.pos >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
 			kind = 0 // as measured
-		} else if f.pos >= 2 && pathpkg.Clean(f.path) == "/dev" {
+		} else if b.pos >= 2 && pathpkg.Clean(b.path) == "/dev" {
 			kind = syscall.DT_CHR
-		} else if f.pos >= 2 && p.terminalNamed(child) != nil {
+		} else if b.pos >= 2 && p.terminalNamed(child) != nil {
 			kind = syscall.DT_CHR
-		} else if f.pos >= 2 {
+		} else if b.pos >= 2 {
 			if t, ok := p.resolveMeta(child); ok {
 				switch {
 				case t.root != nil:
@@ -3529,7 +3735,7 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 						if p.m.sockets[hostFileOf(&st)] != nil {
 							kind = syscall.DT_SOCK
 						}
-					} else if k := f.kinds[name]; k != 0 { // a host that does not say a kind says none // not to be looked at: the directory may not be searched
+					} else if k := dir.kinds[name]; k != 0 { // a host that does not say a kind says none // not to be looked at: the directory may not be searched
 						kind = k
 					}
 				case t.kind == cacheFD || t.kind == dataFD:
@@ -3538,7 +3744,7 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 			}
 		}
 		le.PutUint64(entry[0:], crcInode(child)|1)
-		le.PutUint64(entry[8:], uint64(f.pos+1))
+		le.PutUint64(entry[8:], uint64(b.pos+1))
 		le.PutUint16(entry[16:], uint16(len(entry)))
 		le.PutUint16(entry[18:], uint16(len(name)))
 		entry[20] = kind
@@ -3547,12 +3753,66 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 	}
 	p.write(a[1], out)
 	if a[2] >= 1024 {
-		p.write(a[1]+a[2]-4, le32(uint32(truth(f.pos == int64(len(f.names))))))
+		p.write(a[1]+a[2]-4, le32(uint32(truth(b.pos == int64(len(dir.names))))))
 	}
 	if a[3] != 0 {
-		p.write(a[3], le64(uint64(f.pos)))
+		p.write(a[3], le64(uint64(b.pos)))
 	}
 	return int64(len(out))
+}
+
+// duplicateFD creates one more descriptor for f, sharing the underlying open file.
+func duplicateFD(f fd) (fd, error) {
+	switch ff := f.(type) {
+	case *hostFileFD:
+		d, err := ff.hostDup()
+		if err != nil {
+			return nil, err
+		}
+		return d, nil
+	case *stdioFile:
+		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host}, nil
+	case *shmFile:
+		return &shmFile{fdBase: fdBase{path: ff.path, pos: ff.pos, flags: ff.flags, state: ff.status()}, shared: ff.shared.retain()}, nil
+	case refCounted:
+		ff.retain()
+	}
+	return f, nil
+}
+
+// inheritFD returns the descriptor for a child process (or exec), with keep=false if omitted.
+func inheritFD(f fd, forExec bool) (fd, bool, error) {
+	switch ff := f.(type) {
+	case *userKqueue:
+		return nil, false, nil
+	case *necpSession, *necpClientFD:
+		if !forExec {
+			return nil, false, nil
+		}
+		return f, true, nil
+	case *hostFileFD:
+		d, err := ff.hostDup()
+		if err != nil {
+			return nil, false, err
+		}
+		return d, true, nil
+	case *shmFile:
+		ff.shared.retain()
+		return f, true, nil
+	case refCounted:
+		ff.retain()
+	}
+	return f, true, nil
+}
+
+// releaseExecFD drops the temporary retain/ref bump on a non-host descriptor moved to exec's child.
+func releaseExecFD(f fd) {
+	switch ff := f.(type) {
+	case *shmFile:
+		ff.shared.release()
+	case refCounted:
+		ff.release()
+	}
 }
 
 // dupFD duplicates oldfd to target (if exact) or to the lowest unused number >= minFD.
@@ -3570,21 +3830,18 @@ func (p *Process) dupFD(oldfd, minFD uint64, exact bool) int64 {
 	if exact && oldfd == minFD {
 		return int64(minFD)
 	}
-	dup, err := f.duplicate()
+	n := minFD
+	if !exact {
+		if n = p.allocFD(minFD); n >= p.fdLimit() {
+			return -eMFILE
+		}
+	}
+	dup, err := duplicateFD(f)
 	if err != nil {
 		return hostErrno(err)
 	}
-	n := minFD
 	if exact {
 		p.closeFD(n) // if open
-	} else if n = p.allocFD(minFD); n >= p.fdLimit() {
-		if dup.kind == hostFD {
-			p.hostClose(dup)
-		}
-		if dup == f {
-			dup.refs--
-		}
-		return -eMFILE
 	}
 	p.fds[n] = dup
 	p.holds(n)
@@ -3593,40 +3850,23 @@ func (p *Process) dupFD(oldfd, minFD uint64, exact bool) int64 {
 	return int64(n)
 }
 
-// duplicate is one more descriptor for what a descriptor is of, to be put in a table or sent to
-// another process: it shares the open file, and its place in it, as a real duplicate does.
-func (f *fd) duplicate() (*fd, error) {
-	switch {
-	case f.kind == hostFD:
-		return f.hostDup()
-	case f.kind == stdioFD:
-		return &fd{kind: stdioFD, host: f.host, path: f.path, state: f.status()}, nil
-	case f.shared != nil:
-		return &fd{kind: f.kind, shared: f.shared.retain(), path: f.path, pos: f.pos, flags: f.flags, state: f.status()}, nil
-	}
-	f.refs++
-	return f, nil
-}
-
 func sysFcntl(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	if f == nil {
 		return -eBADF
 	}
 	cmd, arg := uint64(int64(int32(a[1]))), a[2]
-	if f.streams() || f.kind == ttyFD {
-		if r, ok := p.pipeFcntl(f, cmd, arg); ok {
-			return r
-		}
+	if r, ok := f.fcntlSpecial(p, cmd, arg); ok {
+		return r
 	}
 	switch cmd {
 	case 50: // F_GETPATH
-		if f.noFile() { // it has none, as measured
+		if isNoFileFD(f) { // it has none, as measured
 			return -eBADF
 		}
 		path := devFDs
-		if f.path != "" {
-			path = f.path
+		if f.base().path != "" {
+			path = f.base().path
 		}
 		p.write(arg, str(path))
 	case 0, 67: // F_DUPFD, F_DUPFD_CLOEXEC
@@ -3646,13 +3886,14 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		p.noFork(a[0], arg&2 != 0)
 		return 0
 	case 3: // F_GETFL
-		return f.fileFlags()
+		return fdFileFlags(f)
 	case 4: // F_SETFL
 		return p.setFileFlags(f, arg)
 	case 97: // F_ADDFILESIGS_RETURN: the signature covers the file up to the blob
 		p.write(arg, p.read(arg+8, 8))
 	case 105: // F_GETSIGSINFO: files of the build are platform binaries, the guest's own are not
-		p.write(arg+12, le32(uint32(truth(f.kind != hostFD))))
+		_, isHost := f.(*hostFileFD)
+		p.write(arg+12, le32(uint32(truth(!isHost))))
 	case 92, 7: // F_OFD_GETLK, F_GETLK
 		return p.getRange(f, arg, cmd == 7, a)
 	case 90, 91, 8, 9: // F_OFD_SETLK, F_OFD_SETLKW, F_SETLK, F_SETLKW
@@ -3660,7 +3901,7 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
 	case 45, 48, 51, 85: // F_RDAHEAD, F_NOCACHE, F_FULLFSYNC, F_BARRIERFSYNC
-		if f.device() && (cmd == 51 || cmd == 85) { // as measured
+		if hf, ok := f.(*hostFileFD); ok && hf.device() && (cmd == 51 || cmd == 85) { // as measured
 			return -eNODEV
 		}
 		return p.fcntlCaching(f, cmd, arg, a)
@@ -3689,22 +3930,16 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// plain is whether a descriptor is of a file and nothing else: one of the host's or of the
-// build, and no directory, pipe, socket, kqueue or shared memory.
-func (f *fd) plain() bool {
-	return f.kind == hostFD || f.kind == cacheFD || f.kind == dataFD && f.kq == nil && f.shared == nil && f.necp == nil && f.necpClient == nil && f.nexus == nil
-}
-
 // fcntlCaching answers what is asked of how a file is read and written out, which a shell asks
 // of each script it reads and a database of each file it writes, as measured (tests/kernel/files/fileflags.c):
 // not keeping it in memory and not reading ahead of it, which here are only said back by F_GETFL,
 // there being no such memory to keep it in; and writing it out to the disk, which is the host's
 // to do for a file of its own. A pipe is EBADF.
-func (p *Process) fcntlCaching(f *fd, cmd, arg uint64, a []uint64) int64 {
-	if f.streams() {
+func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
+	if isStreamFD(f) {
 		return -eBADF
 	}
-	if !f.plain() && f.kind != dirFD {
+	if _, isDir := f.(*dirFile); !isPlainFD(f) && !isDir {
 		p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)
 		return -eINVAL
 	}
@@ -3715,7 +3950,7 @@ func (p *Process) fcntlCaching(f *fd, cmd, arg uint64, a []uint64) int64 {
 	case 51, 85:
 		return sysFsync(p, a)
 	}
-	if s := f.status(); set {
+	if s := f.base().status(); set {
 		s.flags |= flag
 	} else {
 		s.flags &^= flag
@@ -3728,8 +3963,8 @@ func (p *Process) fcntlCaching(f *fd, cmd, arg uint64, a []uint64) int64 {
 // here, and it is told what a Mac tells it. A part that starts at or past the file's end is
 // EFBIG, one from before its start or of less than nothing EINVAL, as is a directory; a pipe is
 // EBADF. Of a file that holds nothing it was not measured, and stops.
-func (p *Process) readAdvise(f *fd, arg uint64, a []uint64) int64 {
-	if f.streams() {
+func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
+	if isStreamFD(f) {
 		return -eBADF
 	}
 	// What is asked is read before the file is looked at, by the source: so nowhere to read it
@@ -3740,16 +3975,16 @@ func (p *Process) readAdvise(f *fd, arg uint64, a []uint64) int64 {
 	switch {
 	case from < 0 || count < 0:
 		return -eINVAL
-	case f.kind == dirFD || f.kind == hostFD && p.isDirectory(f):
+	case f.isDirectory():
 		return -eINVAL
-	case !f.plain():
+	case !isPlainFD(f):
 		p.unimplemented("fcntl request 44 of this kind of descriptor", a)
 		return -eINVAL
 	}
 	size := f.size()
-	if f.kind == hostFD {
+	if hf, ok := f.(*hostFileFD); ok {
 		var st syscall.Stat_t
-		if err := syscall.Fstat(f.host, &st); err != nil {
+		if err := syscall.Fstat(hf.host, &st); err != nil {
 			return hostErrno(err)
 		}
 		size = st.Size
@@ -3769,14 +4004,16 @@ func (p *Process) readAdvise(f *fd, arg uint64, a []uint64) int64 {
 // room is said to be had, all that was asked: none is kept for it on the host, so what stat says
 // the file takes on the disk does not grow as a Mac's does. Asked from anywhere but the end of
 // the file, or for less than nothing, it is EINVAL; of what is not a file open to write, EBADF.
-func (p *Process) preallocate(f *fd, arg uint64, a []uint64) int64 {
+func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 	const fromEnd = 3        // F_PEOFPOSMODE
 	asked := p.read(arg, 32) // how, from where (a mode and an offset), how much, and how much was had
 	mode, offset, length := le.Uint32(asked[4:]), int64(le.Uint64(asked[8:])), int64(le.Uint64(asked[16:]))
+	hf, isHost := f.(*hostFileFD)
+	_, isDir := f.(*dirFile)
 	switch {
-	case f.streams() || f.kind == dirFD || f.kind == hostFD && f.accessMode() == 0:
+	case isStreamFD(f) || isDir || isHost && hf.accessMode() == 0:
 		return -eBADF
-	case f.kind != hostFD:
+	case !isHost:
 		p.unimplemented("room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's", a)
 		return -eNOSYS
 	case mode != fromEnd || offset != 0:
@@ -3792,8 +4029,8 @@ func (p *Process) preallocate(f *fd, arg uint64, a []uint64) int64 {
 // fcntlMeasured answers the requests SQLite and dyld make of every file they open, as a Mac's
 // kernel of macOS 27.2.1 was measured to answer a user's process (tests/kernel/locks/rangelocks.c). What
 // was not measured, of a request or of a kind of descriptor, stops.
-func (p *Process) fcntlMeasured(f *fd, cmd, arg uint64, a []uint64) int64 {
-	file := f.plain()
+func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
+	file := isPlainFD(f)
 	switch cmd {
 	case 95: // F_SETCONFINED: keeping it from being moved out
 		switch {
@@ -3807,15 +4044,16 @@ func (p *Process) fcntlMeasured(f *fd, cmd, arg uint64, a []uint64) int64 {
 			return 0
 		}
 	case 98: // F_CHECK_LV: whether a library is signed
-		if !f.streams() {
+		if !isStreamFD(f) {
 			return p.checkLibrary(f, arg)
 		}
 	case 101: // F_SPECULATIVE_READ: a part it will read soon, which there is nothing to do about here
 		hint := p.read(arg, 24) // flags, a word kept back, where from and how much
+		_, isDir := f.(*dirFile)
 		switch {
-		case f.streams():
+		case isStreamFD(f):
 			return -eBADF
-		case f.kind == dirFD, int64(le.Uint64(hint[8:])) < 0, int64(le.Uint64(hint[16:])) < 0:
+		case isDir, int64(le.Uint64(hint[8:])) < 0, int64(le.Uint64(hint[16:])) < 0:
 			return -eINVAL
 		case file:
 			return 0
@@ -3955,10 +4193,10 @@ func sysFstatfs64(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if f.noFile() { // it is on no volume, as measured
+	if isNoFileFD(f) { // it is on no volume, as measured
 		return -eINVAL
 	}
-	return p.statfs(f.path, a[1])
+	return p.statfs(f.base().path, a[1])
 }
 
 // pathLimits are the answers of pathconf and fpathconf, the same for every file: an APFS volume
@@ -3970,9 +4208,10 @@ var pathLimits = map[uint64]int64{1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 
 // of a kqueue all three are.
 func sysFpathconf(p *Process, a []uint64) int64 {
 	name := uint64(int64(int32(a[1])))
-	if f := p.fds[a[0]]; f != nil && f.noFile() {
+	if f := p.fds[a[0]]; f != nil && isNoFileFD(f) {
+		_, isKQ := f.(*userKqueue)
 		switch {
-		case name == 6 && f.kq == nil:
+		case name == 6 && !isKQ:
 			return 512
 		case name == 6, name == 4, name == 1: // and how many links
 			return -eINVAL
