@@ -23,14 +23,33 @@ func init() { runtime.LockOSThread() }
 func TestMain(m *testing.M) {
 	code := make(chan int)
 	go func() { code <- m.Run() }()
+	serveMain(code)
+}
+
+// serveMain runs what tests give the main thread until they are done.
+func serveMain(code chan int) {
 	for {
 		select {
 		case f := <-mainThread:
-			f()
+			runOnMain(f, code)
 		case c := <-code:
 			os.Exit(c)
 		}
 	}
+}
+
+// runOnMain runs f, and goes on serving the main thread if f ends it: a test that fails on the
+// main thread (t.Fatal) ends the goroutine it is on, and the tests after it would otherwise
+// wait for the main thread forever.
+func runOnMain(f func(), code chan int) {
+	ended := true
+	defer func() {
+		if ended {
+			serveMain(code)
+		}
+	}()
+	f()
+	ended = false
 }
 
 func onMain(f func()) {

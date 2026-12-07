@@ -229,9 +229,10 @@ func TestDNSSDFraming(t *testing.T) {
 		}
 		client.data = nil
 
-		// 2. query_request (op=8) for unsupported RR type (e.g. SRV=33) with SCM_RIGHTS err socket.
-		// Replies synchronously without network access: init err 0 on errPeer, query_reply_op (68) with
-		// cb_flags=0x2 (dnssdFlagAdd) and cb_err=-65554 (NoSuchRecord) on client.
+		// 2. query_request (op=8) for a record other than an address (SRV=33) with SCM_RIGHTS err
+		// socket: init err 0 on errPeer at once, then, once the host's resolver has answered,
+		// query_reply_op (68) with cb_flags=0x2 (dnssdFlagAdd) and cb_err=-65554 (NoSuchRecord) on
+		// client, as a name under .invalid has none.
 		errPeer := &socket{pair: &socketPair{id: 2}, sends: socketSize, takes: socketSize}
 		errEnd := &socket{pair: errPeer.pair, peer: errPeer, sends: socketSize, takes: socketSize}
 		errPeer.peer = errEnd
@@ -263,6 +264,11 @@ func TestDNSSDFraming(t *testing.T) {
 
 		if len(errPeer.data) != 4 || binary.BigEndian.Uint32(errPeer.data) != 0 {
 			t.Fatalf("query_request init err = %x, want 00000000", errPeer.data)
+		}
+		for limit := p.m.clock.now().Add(10 * time.Second); p.m.dnsActive > 0; {
+			if !p.m.hostWait(limit) {
+				t.Fatalf("no answer from the host's resolver for an SRV record")
+			}
 		}
 		if len(client.data) < dnssdHdrSize+12 {
 			t.Fatalf("short query_reply_op: %d bytes", len(client.data))
