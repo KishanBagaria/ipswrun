@@ -1,0 +1,7 @@
+{
+  "build": "19H117",
+  "cache_uuid": "375B6D72-3337-3608-BE0C-E434918EB3A3",
+  "exit_code": 0,
+  "output": "contended: 160000 of 160000 rounds, a writer beside another holder 0 times\ntime zone: read on 8 threads while one set it again\n",
+  "version": "15.7.1"
+}

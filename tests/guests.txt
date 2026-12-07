@@ -186,6 +186,7 @@ threadinfo	tests/kernel/mach	macos,ios
 tasktoken	tests/kernel/mach	macos,ios
 threadpolicy	tests/kernel/mach	macos,ios
 threads	tests/kernel/mach	macos,ios
+rwcontend	tests/kernel/mach	macos,ios	--cpus 8
 trailing	tests/kernel/files	macos,ios
 unique	tests/kernel/proc	macos,ios
 usage	tests/kernel/proc	macos,ios

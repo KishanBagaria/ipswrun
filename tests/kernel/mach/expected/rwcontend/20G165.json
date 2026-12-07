@@ -1,0 +1,7 @@
+{
+  "build": "20G165",
+  "cache_uuid": "5F50D953-A228-3416-A982-9FDE102DB036",
+  "exit_code": 0,
+  "output": "contended: 160000 of 160000 rounds, a writer beside another holder 0 times\ntime zone: read on 8 threads while one set it again\n",
+  "version": "11.6"
+}

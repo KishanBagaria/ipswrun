@@ -845,123 +845,329 @@ func sysPsynchCvclrprepost(p *Process, a []uint64) int64 {
 
 // libpthread takes and releases a read-write lock by itself for as long as nobody has to wait,
 // counting locks (L), unlocks (U) and what the kernel last granted up to (S) in the lock's words.
-// It comes here to wait, and to unlock once everything granted has been released: by then every
-// lock that is still out is a waiter here, and the oldest of them get the lock: one writer, or
-// the readers up to the next writer. What a call returns is how many were let in, with bits, for
-// libpthread to merge into those words.
+// It comes here to wait, and to unlock once everything granted has been released. This is the
+// kernel's side as libpthread's kern_synch.c has it (__psynch_rw_lock, _psynch_rw_unlock,
+// kwq_handle_unlock and what they call), each waiter queued by its place in the lock's sequence:
+// an unlock lets in the oldest waiters, one writer or the readers before the next writer, and
+// tells each, and itself, how many were let in with bits for libpthread to merge into its words.
+// An unlock that comes before all the waiters it is for is kept (preposted) for the last of them
+// to arrive; readers that come while only readers were let in last may join them (overlap).
+//
+// The kernel forgets a lock it has not been asked about for ten seconds or more; here what it
+// knows of one is kept, which only an unlock older than the last one it took (which it ignores)
+// could tell apart. A waiter here is never interrupted, signals ending the run, so the kernel's
+// handling of a waiter that was woken and was gone is not here.
 
 const (
-	rwCount   = 0xFFFFFF00
-	rwKernel  = 0x01 // K: cannot be taken without asking
-	rwExclude = 0x02 // E: a writer has it
-	rwWriters = 0x04 // W: writers are waiting; in S, saved by an unlock that saw them
-	rwOverlap = 0x40 // M: a reader let in alongside the readers already granted
-	rwReset   = 0x80 // I: the lock's words were reset since the kernel last saw it
+	rwCount     = 0xFFFFFF00 // PTHRW_COUNT_MASK
+	rwInc       = 0x100      // PTHRW_INC
+	rwKernel    = 0x01       // PTH_RWL_KBIT: cannot be taken without asking
+	rwExclude   = 0x02       // PTH_RWL_EBIT: a writer has it
+	rwWriters   = 0x04       // PTH_RWL_WBIT: writers are waiting; in S, PTH_RWS_WSVBIT
+	rwOverlap   = 0x40       // PTH_RWL_MBIT: a reader let in alongside the readers already granted
+	rwReset     = 0x80       // PTH_RWL_IBIT, PTHRW_RWL_INIT: the lock's words were reset
+	rwSeqUnset  = 0x01       // PTH_RWS_SBIT, PTHRW_RWS_INIT: no sequence set yet
+	rwHalfRange = rwCount / 2
 )
 
-type rwWaiter struct {
-	seq uint32
-	t   *thread
+// seqLower and the rest compare places in a lock's sequence, which wraps (is_seqlower and the
+// rest of synch_internal.h).
+func seqLower(x, y uint32) bool {
+	x, y = x&rwCount, y&rwCount
+	if x < y {
+		return y-x < rwHalfRange
+	}
+	return x-y > rwHalfRange
 }
+
+func seqHigher(x, y uint32) bool {
+	x, y = x&rwCount, y&rwCount
+	if x > y {
+		return x-y < rwHalfRange
+	}
+	return y-x > rwHalfRange
+}
+
+func seqLowerEq(x, y uint32) bool  { return x&rwCount == y&rwCount || seqLower(x, y) }
+func seqHigherEq(x, y uint32) bool { return x&rwCount == y&rwCount || seqHigher(x, y) }
+
+// seqDiff is how many places in the sequence lie between two words, either way (find_diff).
+func seqDiff(upto, lowest uint32) uint32 {
+	if upto == lowest {
+		return 0
+	}
+	if seqLower(upto, lowest) {
+		upto, lowest = lowest, upto
+	}
+	x, y := upto&rwCount, lowest&rwCount
+	var diff uint32
+	switch {
+	case x == y:
+	case x > y:
+		diff = x - y
+	default:
+		diff = rwCount - y + x + rwInc
+	}
+	return diff >> 8
+}
+
+type rwWaiter struct {
+	seq  uint32 // its place in the lock's sequence
+	t    *thread
+	bits uint32 // what it is told when it is let in
+}
+
+const (
+	rwRead  = 0
+	rwWrite = 1
+)
 
 type rwlock struct {
-	readers, writers []rwWaiter // in the order of their lock counts
-	overlap          bool       // only readers were granted last: more may join them
-	next, last       uint32     // S after the last grant, and at the unlock that made it
-	owed             int        // an unlock came before this many of its waiters had
-	owedS            uint32
-	// resetSeen is that a call has seen the lock's words reset (I) and forgotten what was owed,
-	// which only the first to see it does: the bit stays in the words until an unlock is
-	// taken, and those after it may be the waiters an unlock that came first owes the lock to.
-	// As libpthread's kernel side has it (KSYN_KWF_INITCLEARED): cleared once what was owed is
-	// given, or an unlock finds all its waiters there.
-	resetSeen bool
+	queues       [2][]rwWaiter // readers and writers waiting, each in sequence order
+	lastUnlock   uint32        // the last unlock taken (kw_lastunlockseq)
+	lastSeqWord  uint32        // the S that unlock came with (kw_lastseqword)
+	nextSeqWord  uint32        // S after the last grant (kw_nextseqword)
+	overlapGuard bool          // only readers were let in last: more may join (KSYN_KWF_OVERLAP_GUARD)
+	resetSeen    bool          // a call has seen the lock's words reset (KSYN_KWF_INITCLEARED)
+	preposts     uint32        // waiters an unlock that came first is still kept for
+	prepostL     uint32        // ... its place in the sequence
+	prepostS     uint32        // ... and the S it came with
 }
 
-// rwlock is what is known of the lock at addr, given the L word its caller came with.
-func (p *Process) rwlock(addr uint64, lgen uint32) *rwlock {
+func newRWLock() *rwlock {
+	l := &rwlock{}
+	l.clear()
+	return l
+}
+
+// clear is what the kernel knows of a lock forgotten (CLEAR_REINIT_BITS), but its waiters.
+func (l *rwlock) clear() {
+	l.nextSeqWord, l.overlapGuard = rwSeqUnset, false
+	l.clearPrepost()
+	l.lastUnlock, l.lastSeqWord = rwReset, rwSeqUnset
+}
+
+func (l *rwlock) clearPrepost() { l.preposts, l.prepostL, l.prepostS = 0, 0, rwSeqUnset }
+
+// checkReset is whether the lock's words say it was reset; the first call to see it forgets
+// what was known (_ksyn_check_init).
+func (l *rwlock) checkReset(lgen uint32) bool {
+	if lgen&rwReset == 0 {
+		return false
+	}
+	if !l.resetSeen {
+		l.clear()
+		l.resetSeen = true
+	}
+	return true
+}
+
+// countTo is how many of a queue wait at or before a place in the sequence
+// (ksyn_queue_count_tolowest).
+func countTo(q []rwWaiter, upto uint32) uint32 {
+	if len(q) == 0 || seqHigher(q[0].seq, upto) {
+		return 0
+	}
+	if upto == q[0].seq {
+		return 1
+	}
+	var n uint32
+	for _, w := range q {
+		if seqHigher(w.seq, upto) {
+			break
+		}
+		n++
+		if w.seq == upto {
+			break
+		}
+	}
+	return n
+}
+
+// insert queues a waiter at its place in the sequence (ksyn_queue_insert, SEQFIT): one whose
+// place is already some waiter's is refused with EBUSY, and one with no place found with ESRCH.
+func (l *rwlock) insert(kind int, w rwWaiter) int64 {
+	q := l.queues[kind]
+	switch {
+	case len(q) == 0:
+		q = append(q, w)
+	case w.seq == q[0].seq || w.seq == q[len(q)-1].seq:
+		return -eBUSY
+	case seqLower(q[len(q)-1].seq, w.seq):
+		q = append(q, w)
+	case seqLower(w.seq, q[0].seq):
+		q = append([]rwWaiter{w}, q...)
+	default:
+		i := slices.IndexFunc(q, func(o rwWaiter) bool { return seqHigher(o.seq, w.seq) })
+		if i < 0 {
+			return -eSRCH
+		}
+		q = slices.Insert(q, i, w)
+	}
+	l.queues[kind] = q
+	return 0
+}
+
+// signal lets in the first waiter of a queue, telling it bits (ksyn_signal).
+func (l *rwlock) signal(kind int, bits uint32) {
+	w := l.queues[kind][0]
+	l.queues[kind] = l.queues[kind][1:]
+	w.t.wake()
+	w.t.answer = &result{x0: uint64(bits)}
+}
+
+// grant lets in the next waiters once the lock is all released, or once all that an unlock was
+// kept for are there, returning what each of them is told, and whether the caller, which may be
+// one of those an unlock was kept for, has to wait (kwq_handle_unlock).
+func (l *rwlock) grant(s uint32, prepost int, premgen uint32) (bits uint32, block bool) {
+	l.lastSeqWord, l.lastUnlock, l.overlapGuard = s, s&rwCount, false
+	readers, writers := l.queues[rwRead], l.queues[rwWrite]
+	prepostRead, prepostWrite := prepost == 1+rwRead, prepost == 1+rwWrite
+
+	// Which come next: the oldest of readers and writers (kwq_find_rw_lowest).
+	var lowReader, lowWriter uint32
+	hasRead, hasWrite := len(readers) > 0 || prepostRead, len(writers) > 0 || prepostWrite
+	lowType := -1
+	var low uint32
+	if hasRead {
+		lowReader = premgen
+		if len(readers) > 0 {
+			lowReader = readers[0].seq
+			if prepostRead && seqLower(premgen, lowReader) {
+				lowReader = premgen
+			}
+		}
+		low, lowType = lowReader, rwRead
+	}
+	if hasWrite {
+		lowWriter = premgen
+		if len(writers) > 0 {
+			lowWriter = writers[0].seq
+			if prepostWrite && seqLower(premgen, lowWriter) {
+				lowWriter = premgen
+			}
+		}
+		if lowType < 0 || seqLower(lowWriter, low) {
+			lowType = rwWrite
+		}
+	}
+
+	block = true
+	switch lowType {
+	case rwRead:
+		var needed uint32
+		current := false
+		if hasWrite {
+			bits |= rwWriters | rwKernel
+			needed = countTo(readers, lowWriter)
+			if prepostRead && seqLower(premgen, lowWriter) {
+				current = true
+				needed++
+			}
+		} else {
+			l.overlapGuard = true
+			needed = uint32(len(readers))
+			if prepostRead {
+				current = true
+				needed++
+			}
+		}
+		bits += needed << 8
+		l.nextSeqWord = s&rwCount + bits
+		if current {
+			block = false
+		}
+		for len(l.queues[rwRead]) > 0 && (!hasWrite || seqLower(l.queues[rwRead][0].seq, lowWriter)) {
+			l.signal(rwRead, bits)
+		}
+	case rwWrite:
+		bits = rwInc | rwKernel | rwExclude
+		if prepostWrite && lowWriter == premgen {
+			block = false
+			if len(writers) > 0 {
+				bits |= rwWriters
+			}
+		} else {
+			if len(writers) > 1 || prepostWrite {
+				bits |= rwWriters
+			}
+			l.signal(rwWrite, bits)
+		}
+		l.nextSeqWord = s&rwCount + bits
+	}
+	return bits, block
+}
+
+// rwlock is what is known of the lock at addr.
+func (p *Process) rwlock(addr uint64) *rwlock {
 	l := p.rwlocks[addr]
 	if l == nil {
-		l = &rwlock{}
+		l = newRWLock()
 		p.rwlocks[addr] = l
-	}
-	if lgen&rwReset != 0 && !l.resetSeen {
-		l.owed, l.resetSeen = 0, true
 	}
 	return l
 }
 
-func psynchRWLock(p *Process, a []uint64, write bool) int64 {
+// psynchRWLock is psynch_rw_rdlock and psynch_rw_wrlock(lock, L, U, S, flags): a reader or a
+// writer that has to wait (__psynch_rw_lock).
+func psynchRWLock(p *Process, a []uint64, kind int) int64 {
 	lgen, s := uint32(a[1]), uint32(a[3])
-	l := p.rwlock(a[0], lgen)
-	if !write && l.overlap && s&rwWriters == 0 && lgen&rwWriters == 0 && (s&rwCount <= l.next&rwCount || l.last&rwCount >= s&rwCount) {
-		l.next += condIncrement
-		return int64(condIncrement | l.next&0xFF | rwOverlap)
+	seq := lgen & rwCount
+	l := p.rwlock(a[0])
+	l.checkReset(lgen)
+	// A reader may join the readers let in last if no writer waits (_kwq_handle_overlap).
+	if kind == rwRead && l.overlapGuard && s&rwWriters == 0 && lgen&rwWriters == 0 &&
+		(seqLowerEq(s, l.nextSeqWord) || seqHigherEq(l.lastSeqWord, s)) {
+		l.nextSeqWord += rwInc
+		return int64(rwInc | l.nextSeqWord&^rwCount | rwOverlap)
 	}
-	queue := &l.readers
-	if write {
-		queue = &l.writers
+	// The last of the waiters an unlock was kept for takes it now (_kwq_handle_preposted_wakeup).
+	if l.preposts != 0 && seqLowerEq(seq, l.prepostL) {
+		l.preposts--
+		if l.preposts == 0 {
+			ppS := l.prepostS
+			l.clearPrepost()
+			l.resetSeen = false
+			if bits, block := l.grant(ppS, 1+kind, seq); !block {
+				return int64(bits)
+			}
+		}
 	}
-	*queue = append(*queue, rwWaiter{lgen & rwCount, p.current})
-	slices.SortFunc(*queue, func(x, y rwWaiter) int { return int(int32(x.seq - y.seq)) })
+	if r := l.insert(kind, rwWaiter{seq: seq, t: p.current}); r != 0 {
+		return r
+	}
 	p.wait(waitRWLock, a[0], time.Time{}, result{})
-	if l.owed > 0 && len(l.readers)+len(l.writers) >= l.owed {
-		l.owed, l.resetSeen = 0, false
-		return int64(p.rwGrant(l, l.owedS))
-	}
 	return 0
 }
 
-func sysPsynchRWRdlock(p *Process, a []uint64) int64 { return psynchRWLock(p, a, false) }
-func sysPsynchRWWrlock(p *Process, a []uint64) int64 { return psynchRWLock(p, a, true) }
+func sysPsynchRWRdlock(p *Process, a []uint64) int64 { return psynchRWLock(p, a, rwRead) }
+func sysPsynchRWWrlock(p *Process, a []uint64) int64 { return psynchRWLock(p, a, rwWrite) }
 
+// sysPsynchRWUnlock is psynch_rw_unlock(lock, L, U, S, flags): the unlock of the last of those
+// let in, with waiters (_psynch_rw_unlock).
 func sysPsynchRWUnlock(p *Process, a []uint64) int64 {
 	lgen, ugen, s := uint32(a[1]), uint32(a[2]), uint32(a[3])
-	l := p.rwlock(a[0], lgen)
-	out := int((lgen&rwCount - ugen&rwCount) >> 8)
-	if waiting := len(l.readers) + len(l.writers); waiting == 0 || waiting < out {
-		l.owed, l.owedS = out, s
-		return int64(lgen) // nothing to merge: the waiters that are still to come get the lock
+	l := p.rwlock(a[0])
+	reset := l.checkReset(lgen)
+	if l.lastUnlock != rwReset && seqLower(ugen, l.lastUnlock) {
+		return 0 // older than one taken already
 	}
-	if lgen&rwReset != 0 {
+	// Each lock still out is to be a waiter here: if not all are yet, the unlock is kept for them.
+	out := seqDiff(lgen, ugen)
+	upto := lgen & rwCount
+	if count := countTo(l.queues[rwRead], upto) + countTo(l.queues[rwWrite], upto); count == 0 || count < out {
+		if l.prepostS&rwSeqUnset != 0 || seqHigherEq(s, l.prepostS) {
+			l.preposts, l.prepostL, l.prepostS = out-count, upto, s
+			return int64(lgen) // nothing to merge
+		}
+		return 0
+	}
+	if reset && l.resetSeen {
 		l.resetSeen = false
 	}
-	return int64(p.rwGrant(l, s))
-}
-
-// rwGrant lets in the oldest waiters and returns what each of them, and the unlock, is told.
-func (p *Process) rwGrant(l *rwlock, s uint32) uint32 {
-	l.last, l.overlap = s, false
-	var granted []rwWaiter
-	var bits uint32
-	if len(l.writers) > 0 && (len(l.readers) == 0 || int32(l.writers[0].seq-l.readers[0].seq) < 0) {
-		granted, l.writers = l.writers[:1], l.writers[1:]
-		bits = condIncrement | rwKernel | rwExclude
-		if len(l.writers) > 0 {
-			bits |= rwWriters
-		}
-	} else {
-		n := len(l.readers)
-		if len(l.writers) > 0 {
-			n = 0
-			for n < len(l.readers) && int32(l.readers[n].seq-l.writers[0].seq) < 0 {
-				n++
-			}
-			bits = rwWriters | rwKernel
-		} else {
-			l.overlap = true
-		}
-		granted, l.readers = l.readers[:n], l.readers[n:]
-		bits += uint32(n) << 8
-	}
-	l.next = s&rwCount + bits
-	for _, w := range granted {
-		w.t.wake()
-		if w.t != p.current { // the caller, if it is let in as it arrives, returns them itself
-			w.t.answer = &result{x0: uint64(bits)}
-		}
-	}
-	return bits
+	l.clearPrepost()
+	bits, _ := l.grant(s, 0, 0)
+	return int64(bits)
 }
 
 // ---- Mach semaphores ----

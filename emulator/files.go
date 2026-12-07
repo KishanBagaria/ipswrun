@@ -23,6 +23,7 @@ const (
 	eINTR     = 4
 	eNOENT    = 2
 	eSRCH     = 3
+	eBUSY     = 16
 	eIO       = 5
 	eBADF     = 9
 	eNOMEM    = 12
