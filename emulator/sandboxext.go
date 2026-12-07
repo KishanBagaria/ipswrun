@@ -237,6 +237,46 @@ func (p *Process) storageClass(whole, of string, a []uint64) (int, bool) {
 // sandbox_extension_issue_file_to_process), which a Mac's token says back after the 00.
 const toProcess = 0x30000
 
+// canonicalPath is SANDBOX_EXTENSION_CANONICAL: the path must be the file's own as written.
+// It is not said in the token (as measured).
+const canonicalPath = 0x2
+
+// systemClassNumber is the class field of a token for a file of the system volume (see
+// firstClassNumber).
+const systemClassNumber = 3
+
+// linksIn says whether a name on the way to an absolute path is a symbolic link, and whether
+// the last one is.
+func (p *Process) linksIn(path string) (through, last bool) {
+	walk := ""
+	names := strings.Split(strings.Trim(path, "/"), "/")
+	for i, name := range names {
+		if name == "" || name == "." {
+			continue
+		}
+		walk += "/" + name
+		if _, info, errno := p.describePath("lstat", walk, false); errno == 0 && info.mode&syscall.S_IFMT == syscall.S_IFLNK {
+			if i == len(names)-1 {
+				return through, true
+			}
+			through = true
+		}
+	}
+	return through, last
+}
+
+// tokenWhom is the token's fields of the process it is for: its flags, pid and version, or
+// nothing of a token for the caller.
+func (p *Process) tokenWhom(to *Process, byPid bool) string {
+	switch {
+	case to != nil:
+		return fmt.Sprintf("%08x;%08x;%08x", toProcess, to.pid, to.version)
+	case byPid:
+		return fmt.Sprintf("%08x;%08x;%08x", toProcess, 0, 0)
+	}
+	return "00000000;00000000;00000000"
+}
+
 // toPid are the flags of a token asked for a process by its pid alone
 // (sandbox_extension_issue_file_to_process_by_pid).
 const toPid = 0x10000
@@ -281,6 +321,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	w := p.read(a[2], 56)
 	class, kind, subject, flags, buffer, pid, version := le.Uint64(w), le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:]), le.Uint64(w[48:])
 	flags &^= 0x20 // changes nothing of the token, alone or with any of the others: as measured
+	asWritten := flags&canonicalPath != 0
+	flags &^= canonicalPath
 	byPid := flags&^0x10 == toPid
 	switch {
 	case kind == 9, class == 0, subject == 0:
@@ -304,10 +346,8 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		if to = p.m.process(uint32(pid)); to == nil || !byPid && to.version != uint32(version) {
 			return -eSRCH
 		}
-		if !byPid && p.uid != 0 && to.uid != p.uid {
-			p.unimplemented(fmt.Sprintf("a sandbox extension for the process %d of another user", pid), a)
-			return -eNOSYS
-		}
+		// Whoever's it is: a user's for root's or another user's is issued as for its own, as
+		// measured (macOS 27.2, uid 501 for 0 and 502).
 	}
 	name, ended := p.text(class, 255)
 	named, short := p.text(subject, 1024)
@@ -320,6 +360,25 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	case !utf8.ValidString(path) || strings.ContainsFunc(path, func(r rune) bool { return r >= 0x80 }):
 		p.unimplemented("a sandbox extension for a path with a letter that is not ASCII", a)
 		return -eNOSYS
+	}
+	whole := p.absolute(path)
+	through, last := false, false
+	if strings.HasPrefix(path, "/") {
+		through, last = p.linksIn(path)
+	}
+	if asWritten && last && !through && path == whole {
+		p.unimplemented("a sandbox extension that is to be of the path as written, for a link: "+path, a)
+		return -eNOSYS
+	}
+	if asWritten && (path != whole || through) {
+		// SANDBOX_EXTENSION_CANONICAL: a path that is not the file's own as it is written is
+		// refused, of a link on the way (/tmp) and of a step up (/private/tmp/../tmp), as
+		// measured. One relative, or with a letter of another case, was not measured.
+		if !strings.HasPrefix(path, "/") || !goesUp(path) && pathpkg.Clean(path) != path {
+			p.unimplemented("a sandbox extension that is to be of the path as written, for "+path, a)
+			return -eNOSYS
+		}
+		return -ePERM
 	}
 	there := "01"
 	of := path
@@ -337,7 +396,23 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 		return errno
 	}
 	t, info, described := p.describePath("stat", of, true)
-	whole := p.absolute(path)
+	if t.root == nil && described == 0 && p.volumeAt(whole).fsid == systemFSID {
+		// Of the system volume: the volume's own id, which statfs says and stat does not,
+		// the file's number as stat says it (or its directory's, if it is not there), and
+		// 03 for its class, whatever the kernel's map says of it (an app's bundle too). As
+		// measured of files, folders and an app there (macOS 27.2, the protection off). A
+		// path with a link in it on that volume was not measured, and stops.
+		if through || last {
+			p.unimplemented("a sandbox extension for a path of the system volume with a link in it: "+path, a)
+			return -eNOSYS
+		}
+		if buffer == 0 {
+			return -eFAULT
+		}
+		token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, uint32(systemFSID), info.ino, systemClassNumber, strings.ToLower(whole)))
+		p.write(buffer, str(token))
+		return 0
+	}
 	switch {
 	case errno != 0, described != 0, info.flags != 0 && there == "01", t.root == nil: // a flagged folder says 01 of a file that would be in it, as measured (tests/kernel/system/tokennotthere.c)
 		p.unimplemented("a sandbox extension for a file that is not the guest's own, or has flags: "+path, a)
@@ -360,13 +435,7 @@ func (p *Process) sandboxIssue(a []uint64) int64 {
 	if buffer == 0 {
 		return -eFAULT
 	}
-	whom := "00000000;00000000;00000000"
-	if to != nil {
-		whom = fmt.Sprintf("%08x;%08x;%08x", toProcess, to.pid, to.version)
-	} else if byPid {
-		whom = fmt.Sprintf("%08x;%08x;%08x", toProcess, 0, 0)
-	}
-	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", whom, len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
+	token := signed(fmt.Sprintf("00;%s;%016x;%s;%s;%08x;%016x;%02x;%s", p.tokenWhom(to, byPid), len(name), name, there, info.dev, info.ino, number, strings.ToLower(whole)))
 	p.write(buffer, str(token))
 	return 0
 }

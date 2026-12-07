@@ -1,7 +1,8 @@
 // Sandbox extensions for a process by its audit token (sandbox_extension_issue_file_to_process):
 // what the token says of the process it is for, which is told by its fields and never printed,
 // since they are one Mac's numbers. It prints the same natively on a Mac as under ipswrun, as a
-// user and as root (--root).
+// user and as root (--root). Then tokens of the system's own volume, which name the volume as
+// statfs does and not as stat does, and of a path that is to be taken as it is written.
 #include <errno.h>
 #include <mach/mach.h>
 #include <signal.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -55,6 +57,42 @@ static void shape(const char *what, char *token, audit_token_t to) {
 			*c += 'a' - 'A';
 	printf("%s: %s, %s; its pid %d, its version %d; the class \"%s\" of length %s; there %s; the directory's device and number %d %d; %s; its path %d\n", what, field[1], field[2], !strcmp(field[3], pid), !strcmp(field[4], version), field[6], field[5], field[7],
 	       !strcmp(field[8], device), !strcmp(field[9], number), field[10], !strcmp(rest, path));
+	free(token);
+}
+
+// system tells a token for a path of the system's volume by its fields: whether it names the
+// volume as statfs of the root does, the file (or the directory it would be in) by its number,
+// and the path in lower case.
+static void system_volume(const char *path, uint32_t flags) {
+	char *token = raw("com.apple.app-sandbox.read", path, flags, 0, 0);
+	if (!token) {
+		printf("%s, flags %#x: none, %s\n", path, flags, strerror(errno));
+		return;
+	}
+	char *field[11], *rest = token, number[32], device[16], lower[256];
+	int n = 0;
+	while (n < 11 && (field[n] = strsep(&rest, ";")))
+		n++;
+	struct stat st;
+	struct statfs fs;
+	statfs("/", &fs);
+	if (stat(path, &st)) {
+		char up[256];
+		snprintf(up, sizeof up, "%s", path);
+		*strrchr(up, '/') = 0;
+		stat(up, &st);
+	}
+	snprintf(device, sizeof device, "%08x", fs.f_fsid.val[0]);
+	snprintf(number, sizeof number, "%016llx", (unsigned long long)st.st_ino);
+	snprintf(lower, sizeof lower, "%s", path);
+	for (char *c = lower; *c; c++)
+		if (*c >= 'A' && *c <= 'Z')
+			*c += 'a' - 'A';
+	if (n < 11 || !rest)
+		printf("%s, flags %#x: a token of %d fields\n", path, flags, n + (rest != NULL));
+	else
+		printf("%s, flags %#x: %s, %s; there %s; the volume statfs says %d; its number %d; %s; its path %d\n", path, flags, field[1], field[2], field[7], !strcmp(field[8], device), !strcmp(field[9], number),
+		       field[10], !strcmp(rest, lower));
 	free(token);
 }
 
@@ -111,6 +149,19 @@ int main(void) {
 	shape("for a pid no process has", raw(class, dir, 0x10000, 99999, 0), nobody);
 	kill(pid, SIGKILL);
 	waitpid(pid, NULL, 0);
+
+	const char *system[] = {"/System", "/System/Library/CoreServices/Dock.app", "/System/Library/CoreServices/Dock.app/Contents/Info.plist", "/usr/bin/true", "/System/Library/CoreServices/nothere"};
+	for (int i = 0; i < 5; i++) {
+		system_volume(system[i], 0);
+		system_volume(system[i], 2);
+	}
+	// The flag 2 takes the path as it is written: one through a link, or with a step up, is refused.
+	char up[96];
+	snprintf(up, sizeof up, "/private%s/../%s", dir, dir + 5);
+	audit_token_t none = {{0}};
+	shape("by its path through a link, as written", raw(class, dir, 2, 0, 0), none);
+	shape("by its path with a step up", raw(class, up, 0, 0, 0), none);
+	shape("by its path with a step up, as written", raw(class, up, 2, 0, 0), none);
 	rmdir(dir);
 	return 0;
 }
