@@ -67,6 +67,7 @@ func ioAESExecute(src, iv []byte, op uint32, keyData []byte) (dst, nextIV []byte
 	var rawKey []byte
 	switch handle {
 	case 0x899, 0x89a, 0x89b, 0x89c: // Apple Silicon hardware UID/derived AES key slots (per-device deterministic keys)
+		// limit(diverge): IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible.
 		keyBytes := 16
 		switch keyBits {
 		case 0, 128:

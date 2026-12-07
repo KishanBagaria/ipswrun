@@ -1901,6 +1901,7 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	case "AMFI 102": // LWCR evaluation against audit_token_t (see amfi.go)
 		return p.amfiEvalLWCR(a)
 	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice
+		// limit(diverge): Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations.
 		p.confine()
 		return 0
 	case "Sandbox 5":
@@ -1920,6 +1921,7 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	case "Sandbox 16":
 		return p.sandboxInspect(a)
 	case "Sandbox 1": // putting on a profile the kernel has by name, {its name, ...}: as one that was compiled, it confines nothing
+		// limit(diverge): Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations.
 		name := p.cstr(p.u64(a[2]))
 		p.note("  the profile %q", name)
 		if !p.kernelHasProfile(name, a) {

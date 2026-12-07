@@ -260,6 +260,7 @@ func (p *Process) amfiEvalLWCR(a []uint64) int64 {
 
 // validationCategory returns Apple's LWCR validation-category integer for a process:
 // 1 = platform binary, 10 = ad-hoc signed, 0 = unsigned / other.
+// limit(diverge): AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only.
 func (p *Process) validationCategory() int64 {
 	if p.platform {
 		return 1

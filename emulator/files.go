@@ -2005,6 +2005,7 @@ func sysUmask(p *Process, a []uint64) int64 {
 // standard descriptors (EINVAL for a pipe, as here). What is read from the system volume has
 // nothing to write. Of a pipe, a socket and a kqueue it is EINVAL, as measured; of shared memory, what a
 // kernel answers is not known here.
+// limit(diverge): fsync always returns 0 on system-volume files without touching host storage.
 func sysFsync(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	if f == nil {

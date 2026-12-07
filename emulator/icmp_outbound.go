@@ -37,6 +37,7 @@ func (p *Process) icmpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 				}
 				// On Linux hosts, SOCK_DGRAM IPPROTO_ICMP strips the IPv4 header; synthesize
 				// Darwin's 20-byte IPv4 header with host-order ip_len = len(payload).
+				// limit(host:linux): Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission.
 				ttl := uint32(64)
 				if !ic.six {
 					if runtime.GOOS != "darwin" {

@@ -1,0 +1,87 @@
+// Lists binaries or LaunchDaemon ProgramArguments from inside a release (works on macOS and iOS).
+#import <Foundation/Foundation.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int is_macho(const char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) return 0;
+	unsigned int magic = 0;
+	ssize_t n = read(fd, &magic, sizeof(magic));
+	close(fd);
+	if (n != 4) return 0;
+	return magic == 0xfeedfacf || magic == 0xcffaedfe || magic == 0xbebafeca || magic == 0xcafebabe;
+}
+
+static void list_binaries(void) {
+	NSArray<NSString *> *dirs = @[@"/bin", @"/sbin", @"/usr/bin", @"/usr/sbin", @"/usr/libexec"];
+	NSFileManager *fm = [NSFileManager defaultManager];
+	for (NSString *dir in dirs) {
+		NSArray<NSString *> *items = [[fm contentsOfDirectoryAtPath:dir error:nil]
+			sortedArrayUsingSelector:@selector(compare:)];
+		for (NSString *item in items) {
+			NSString *full = [dir stringByAppendingPathComponent:item];
+			if (is_macho(full.UTF8String)) {
+				printf("%s\n", full.UTF8String);
+			}
+		}
+	}
+}
+
+static void list_daemons(void) {
+	NSString *dir = @"/System/Library/LaunchDaemons";
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSArray<NSString *> *items = [[fm contentsOfDirectoryAtPath:dir error:nil]
+		sortedArrayUsingSelector:@selector(compare:)];
+	for (NSString *item in items) {
+		if (![item hasSuffix:@".plist"]) continue;
+		NSString *full = [dir stringByAppendingPathComponent:item];
+		NSData *data = [NSData dataWithContentsOfFile:full];
+		if (!data) continue;
+		id obj = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+		if (![obj isKindOfClass:[NSDictionary class]]) continue;
+		NSDictionary *dict = obj;
+		NSString *label = dict[@"Label"];
+		if (![label isKindOfClass:[NSString class]]) continue;
+		NSArray *progArgs = dict[@"ProgramArguments"];
+		NSString *prog = dict[@"Program"];
+		NSMutableArray<NSString *> *argv = [NSMutableArray array];
+		if ([progArgs isKindOfClass:[NSArray class]] && progArgs.count > 0) {
+			for (id a in progArgs) {
+				if ([a isKindOfClass:[NSString class]]) [argv addObject:a];
+			}
+		} else if ([prog isKindOfClass:[NSString class]]) {
+			[argv addObject:prog];
+		}
+		if (argv.count == 0) continue;
+		if (!is_macho(argv[0].UTF8String)) continue;
+		printf("%s", label.UTF8String);
+		for (NSString *a in argv) {
+			printf("\t%s", a.UTF8String);
+		}
+		printf("\n");
+	}
+}
+
+int main(int argc, char **argv) {
+	@autoreleasepool {
+		if (argc < 2) {
+			fprintf(stderr, "usage: list <binaries|daemons>\n");
+			return 2;
+		}
+		if (strcmp(argv[1], "binaries") == 0) {
+			list_binaries();
+		} else if (strcmp(argv[1], "daemons") == 0) {
+			list_daemons();
+		} else {
+			fprintf(stderr, "unknown mode: %s\n", argv[1]);
+			return 2;
+		}
+	}
+	return 0;
+}

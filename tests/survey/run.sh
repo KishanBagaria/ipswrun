@@ -1,0 +1,164 @@
+#!/bin/bash
+# Reproducible `--missing` survey runner for ipswrun: uncovers missing syscalls, Mach traps, MIG
+# routines, and driver gaps across Apple frameworks, LaunchDaemons, and system binaries.
+#
+#   tests/survey/run.sh <frameworks|daemons|binaries> [options] <release>
+#
+#   frameworks   Run tests/survey/frameworks.m under `--missing` (and optionally compare with
+#                this Mac via --native).
+#   daemons      Enumerate /System/Library/LaunchDaemons/*.plist in the release, boot each daemon
+#                with its ProgramArguments under `--missing --root`, and rank blockers by how many
+#                daemons hit each missing call.
+#   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
+#                arguments under `--missing` and rank missing calls.
+#
+# Options:
+#   --device=PROD   Target device (default: Macmini9,1)
+#   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn
+#   --jobs=N        Parallel workers for daemons/binaries (default: CPU count)
+#   --timeout=S     Per-target timeout in seconds (default: 15 for daemons/binaries, 60 for frameworks)
+#   --limit=N       Cap number of daemons/binaries surveyed (0 = all; useful for quick checks)
+#   --native        (frameworks only) also build and run natively on this Mac for side-by-side output
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+[ $# -ge 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 2; }
+mode=$1
+shift
+
+device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+timeout= limit=0 native=
+while [ $# -gt 1 ]; do
+	case $1 in
+	--device=*) device=${1#--device=} ;;
+	--backend=*) backend=${1#--backend=} ;;
+	--jobs=*) jobs=${1#--jobs=} ;;
+	--timeout=*) timeout=${1#--timeout=} ;;
+	--limit=*) limit=${1#--limit=} ;;
+	--native) native=1 ;;
+	-h|--help) sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 0 ;;
+	*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+release=$1
+
+if [ -z "$timeout" ]; then
+	case $mode in
+	frameworks) timeout=60 ;;
+	*) timeout=15 ;;
+	esac
+fi
+
+cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
+results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-survey.XXXXXX")}
+mkdir -p "$results/bin" "$results/logs"
+
+go build -o "$results/bin/ipswrun" ./cmd/ipswrun
+if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
+	codesign --force --sign - --entitlements hypervisor.entitlements "$results/bin/ipswrun" >/dev/null 2>&1 || true
+fi
+
+ipsw_flags=(--cache "$cache" --timeout "$timeout")
+[ -z "$device" ] || ipsw_flags+=(--device "$device")
+[ -z "$backend" ] || ipsw_flags+=(--backend "$backend")
+
+summarize_missing() {
+	local logdir=$1
+	awk '
+	/^ipswrun: .*: not implemented/ { in_block=1; next }
+	in_block && /^  [0-9]+× / {
+		line = $0
+		sub(/^  [0-9]+× /, "", line)
+		sub(/, first from .*$/, "", line)
+		sub(/ from .*$/, "", line)
+		key = line
+		if (!seen[FILENAME SUBSEP key]++) {
+			count[key]++
+			if (examples[key] == "") examples[key] = FILENAME
+			else if (n_ex[key] < 5) examples[key] = examples[key] ", " FILENAME
+			n_ex[key]++
+		}
+		next
+	}
+	in_block && !/^  / { in_block=0 }
+	END {
+		for (k in count) {
+			ex = examples[k]
+			gsub(/[^ ,]*\//, "", ex)
+			gsub(/\.log/, "", ex)
+			printf "%d\t%s\t%s\n", count[k], k, ex
+		}
+	}
+	' "$logdir"/*.log 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2
+}
+
+case $mode in
+frameworks)
+	echo "==> ipswrun --missing (${device:-Macmini9,1} $release)"
+	"$results/bin/ipswrun" "${ipsw_flags[@]}" --missing "$release" tests/survey/frameworks.m 2>"$results/frameworks-missing.txt" | tee "$results/frameworks-guest.txt"
+	if [ -s "$results/frameworks-missing.txt" ]; then
+		echo
+		echo "==> missing calls"
+		cat "$results/frameworks-missing.txt"
+	fi
+	if [ -n "$native" ]; then
+		clang -arch arm64 -fobjc-arc -framework Foundation -o "$results/bin/frameworks-native" tests/survey/frameworks.m
+		echo
+		echo "==> native macOS"
+		"$results/bin/frameworks-native" | tee "$results/frameworks-native.txt"
+		echo
+		echo "==> diff (native vs ipswrun)"
+		diff -u "$results/frameworks-native.txt" "$results/frameworks-guest.txt" || true
+	fi
+	;;
+
+daemons|binaries)
+	listfile="$results/$mode.tsv"
+	"$results/bin/ipswrun" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
+	total=$(wc -l < "$listfile" | tr -d ' ')
+	if [ "$limit" -gt 0 ] && [ "$limit" -lt "$total" ]; then
+		head -n "$limit" "$listfile" > "$listfile.tmp" && mv "$listfile.tmp" "$listfile"
+		total=$limit
+	fi
+	echo "Surveying $total $mode on ${device:-Macmini9,1} ($release), results in $results"
+
+	# At most $jobs at once; when that many are running, wait for the oldest (as tests/matrix.sh).
+	pids=()
+	idx=0
+	while IFS=$'\t' read -r col1 rest; do
+		idx=$((idx + 1))
+		if [ ${#pids[@]} -ge "$jobs" ]; then
+			wait "${pids[0]}"
+			pids=("${pids[@]:1}")
+		fi
+		if [ "$mode" = binaries ]; then
+			name=$(basename "$col1")
+			log="$results/logs/${idx}_${name}.log"
+			("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null > "$log" 2>&1 || true) &
+		else
+			label=$col1
+			IFS=$'\t' read -r -a argv <<< "$rest"
+			prog=${argv[0]}
+			args=("${argv[@]:1}")
+			log="$results/logs/${label}.log"
+			("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
+		fi
+		pids+=($!)
+	done < "$listfile"
+	wait
+
+	summary="$results/blockers.tsv"
+	summarize_missing "$results/logs" > "$summary"
+	hit=$( (grep -l "not implemented" "$results/logs"/*.log 2>/dev/null || true) | wc -l | tr -d ' ')
+	echo "Done: $hit / $total $mode hit at least one unimplemented call."
+	echo
+	printf "COUNT\tMISSING CALL\tEXAMPLES\n"
+	cat "$summary"
+	;;
+
+*)
+	echo "unknown mode: $mode (expected frameworks, daemons, or binaries)" >&2
+	exit 2
+	;;
+esac

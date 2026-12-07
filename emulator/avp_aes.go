@@ -92,6 +92,7 @@ func (s avpAESSecurity) write(off uint64, size int, v uint64) {
 	if off != 0 || size != 4 {
 		s.d.unhandled("write", off, size)
 	}
+	// limit(diverge): VirtualMac2,1 AES security register records hardware-key disable bits without consulting them.
 	s.d.disable |= uint32(v) & 0xf
 }
 
