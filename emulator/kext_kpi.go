@@ -12,8 +12,8 @@ import (
 	"github.com/blacktop/go-macho"
 )
 
-// Symbol-based KPI boundary for running Apple's shipped kexts (com.apple.iokit.IOSurface)
-// on top of com.apple.kernel's own libkern/IOKit C++ runtime.
+// Symbol-based KPI boundary for running Apple's shipped kexts on top of com.apple.kernel's
+// own libkern/IOKit C++ runtime.
 //
 // Only the low-level kernel KPIs below libkern/IOKit (heap allocation, locks, VM/memory
 // descriptors, task/proc/copyio, Mach port object bridge, logging/boot-args, and
@@ -42,7 +42,7 @@ func (k *kextHost) firstBranchTarget(fn uint64, maxInsns int) uint64 {
 		if _, ok := k.mapped[pc/pageSize]; !ok {
 			return 0
 		}
-		w := k.u32(pc)
+		w := k.origWord(pc)
 		op := w >> 26
 		if op == 0x25 || op == 0x05 { // BL or B
 			imm := int32(w&0x03ffffff) << 6 >> 6
@@ -56,7 +56,7 @@ func (k *kextHost) firstBranchTarget(fn uint64, maxInsns int) uint64 {
 }
 
 func (k *kextHost) patchAddr(addr uint64, name string, handler kextKPIHandler) {
-	if addr == 0 {
+	if addr == 0 || k.checkingShapes {
 		return
 	}
 	if _, mapped := k.mapped[addr/pageSize]; !mapped {
@@ -76,7 +76,7 @@ func (k *kextHost) patchAddr(addr uint64, name string, handler kextKPIHandler) {
 
 // installKPITraps resolves low-level kernel KPI symbols by name and patches their entry points
 // to trap into Go.
-func (k *kextHost) installKPITraps() {
+func (k *kextHost) installKPITraps() error {
 	// Discover internal (non-exported) allocator targets from their exported KPI wrappers
 	// BEFORE patching the wrappers themselves.
 	kallocWrapper := k.symByName["_IOMallocData_external"]
@@ -103,7 +103,7 @@ func (k *kextHost) installKPITraps() {
 	if preMod := k.symByName["__ZN11OSMetaClass10preModLoadEPKc"]; preMod != 0 {
 		for i := range 32 {
 			pc := preMod + uint64(i*4)
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w>>26 == 0x25 {
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc) + int64(imm)*4)
@@ -123,7 +123,7 @@ func (k *kextHost) installKPITraps() {
 		seenKfree := false
 		for i := range 96 {
 			pc := postMod + uint64(i*4)
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w>>26 == 0x25 {
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc) + int64(imm)*4)
@@ -137,15 +137,15 @@ func (k *kextHost) installKPITraps() {
 		}
 	}
 
-	// Record internalZoneCreate on k so bootIOSurface can run __BOOTDATA __init_entry_set zone_create_startup entries.
+	// Record internalZoneCreate on k so bootKernel can run __BOOTDATA __init_entry_set zone_create_startup entries.
 	if internalZoneCreate != 0 {
 		k.internalZoneCreate = internalZoneCreate
 	}
 	// Populate gIOKitLockGroup (the global pointer loaded by IOLockAlloc's ADRP+LDR) BEFORE
 	// patching IOLockAlloc, so internal IOKit lock initializers see a valid lck_grp_t.
 	if ioLockAlloc := k.symByName["_IOLockAlloc"]; ioLockAlloc != 0 {
-		w0 := k.u32(ioLockAlloc)
-		w1 := k.u32(ioLockAlloc + 4)
+		w0 := k.origWord(ioLockAlloc)
+		w1 := k.origWord(ioLockAlloc + 4)
 		if w0&0x9F000000 == 0x90000000 && w1&0xFFC00000 == 0xF9400000 { // ADRP + LDR X, [X, #imm*8]
 			immlo := uint64((w0 >> 29) & 3)
 			immhi := uint64((w0 >> 5) & 0x7FFFF)
@@ -202,7 +202,7 @@ func (k *kextHost) installKPITraps() {
 			if _, ok := k.mapped[pc/pageSize]; !ok {
 				break
 			}
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w == 0xD65F03C0 || w == 0xD65F0FFF { // RET / RETAB
 				break
 			}
@@ -223,7 +223,7 @@ func (k *kextHost) installKPITraps() {
 	}
 	var vmTagBT uint64
 	if sites := blSites(k.symByName["_kmem_alloc"], 32); len(sites) >= 2 && k.symByAddr[sites[1].dst] == "" {
-		nextInsn := k.u32(sites[1].pc + 4)
+		nextInsn := k.origWord(sites[1].pc + 4)
 		if nextInsn&0xFFC0001F == 0xF9000001 { // STR X1, [Xn, #imm] -> returns {kr, addr} in {x0, x1}
 			vmTagBT = sites[0].dst
 			k.patchAddr(sites[1].dst, "_kmem_alloc_guard_internal", kpiKmemAllocGuard)
@@ -254,8 +254,8 @@ func (k *kextHost) installKPITraps() {
 	if fn := afterTag(k.symByName["__ZN11OSSerialize4freeEv"], 64); fn != 0 {
 		k.patchAddr(fn, "_kmem_free_guard_internal", kpiKmemFreeGuard)
 	}
-	k.patchAny([]string{"_kmem_alloc", "_kmem_alloc_kobject", "_kmem_alloc_pageable"}, kpiKmemAlloc)
-	k.patchAny([]string{"_kmem_free"}, kpiKmemFreeGuard)
+	k.patchAny([]string{"_kmem_alloc", "_kmem_alloc_kobject", "_kmem_alloc_pageable", "_kmem_alloc_external"}, kpiKmemAlloc)
+	k.patchAny([]string{"_kmem_free", "_kmem_free_external"}, kpiKmemFreeGuard)
 
 	k.patchAny([]string{"_zone_require", "_zone_require_ro"}, kpiLockNoop)
 	k.patchAny([]string{"_IOMalloc", "_IOMalloc_external", "_IOMallocData", "_IOMallocData_external", "_kern_os_malloc"}, kpiMalloc)
@@ -329,6 +329,22 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_lck_rw_lock_shared", "_IORWLockRead"}, kpiLckRWLockShared)
 	k.patchSymbol("_lck_rw_lock_exclusive_to_shared", kpiLckRWLockExclusiveToShared)
 	k.patchAny([]string{"_lck_rw_lock", "_lck_rw_lock_exclusive", "_IORWLockWrite"}, kpiLckRWLockExclusive)
+	// On macOS 12, LTO-specialized callers of lck_rw_lock(lock, LCK_RW_TYPE_SHARED/EXCLUSIVE)
+	// branch straight into the inner type targets inside _lck_rw_lock, bypassing its entry.
+	if rwFn := k.symByName["_lck_rw_lock"]; rwFn != 0 {
+		w0, w1, w2, w3, w4, w5 := k.origWord(rwFn), k.origWord(rwFn+4), k.origWord(rwFn+8), k.origWord(rwFn+12), k.origWord(rwFn+16), k.origWord(rwFn+20)
+		if w0 == 0x7100083F && w1&0xFF00001F == 0x54000000 && w2 == 0x7100043F && w3&0xFF00001F == 0x54000001 && w4>>26 == 0x05 && w5>>26 == 0x05 {
+			bTarget := func(pc uint64, w uint32) uint64 {
+				return uint64(int64(pc) + int64(int32(w&0x03ffffff)<<6>>6)*4)
+			}
+			if st := bTarget(rwFn+16, w4); k.symByAddr[st] == "" {
+				k.patchAddr(st, "_lck_rw_lock_shared_internal", kpiLckRWLockShared)
+			}
+			if et := bTarget(rwFn+20, w5); k.symByAddr[et] == "" {
+				k.patchAddr(et, "_lck_rw_lock_exclusive_internal", kpiLckRWLockExclusive)
+			}
+		}
+	}
 	k.patchAny([]string{"_lck_rw_try_lock_shared", "_IORWLockTryRead"}, kpiLckRWTryLockShared)
 	k.patchAny([]string{"_lck_rw_try_lock_exclusive", "_IORWLockTryWrite"}, kpiLckRWTryLockExclusive)
 	k.patchSymbol("_lck_rw_lock_shared_to_exclusive", kpiLckRWLockSharedToExclusive)
@@ -379,6 +395,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"}, kpiBufferMDInTaskWithOptions)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor11withOptionsEjmm"}, kpiBufferMDWithOptions)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor12withCapacityEmjb"}, kpiBufferMDWithCapacity)
+	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"}, kpiBufferMDWithBytes)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv"}, kpiBufferMDGetBytesNoCopy)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm"}, kpiBufferMDGetBytesNoCopyRange)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor11getCapacityEv", "__ZNK24IOBufferMemoryDescriptor11getCapacityEv"}, kpiBufferMDGetCapacity)
@@ -429,7 +446,7 @@ func (k *kextHost) installKPITraps() {
 	// ---- 4. Task / Proc / CopyIO / Mach Port Bridge ----
 	// Discover current_task_ro() from IOService::start (first BL before mac_iokit_check_start_service).
 	if startFn := k.symByName["__ZN9IOService5startEPS_"]; startFn != 0 {
-		if taskROFn := k.firstBranchTarget(startFn, 16); taskROFn != 0 && taskROFn != k.symByName["_mac_iokit_check_start_service"] {
+		if taskROFn := k.firstBranchTarget(startFn, 16); taskROFn != 0 && taskROFn != k.symByName["_mac_iokit_check_start_service"] && k.traps[taskROFn] == nil {
 			taskROBuf := k.mallocZero(256)
 			k.patchAddr(taskROFn, "_current_task_ro_internal", func(k *kextHost) {
 				k.write(taskROBuf, le64(k.taskFor(k.caller), k.bsdProcFor(k.caller)))
@@ -463,12 +480,25 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_vm_kernel_addrhide"}, kpiIdentityArg0)
 	k.patchAny([]string{"__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"}, kpiCopyClientEntitlement)
 	k.patchAny([]string{"__ZN12IOUserClient27copyPortNameForObjectInTaskEP4taskP8OSObjectPj"}, kpiCopyPortNameForObjectInTask)
-	k.patchAny([]string{"__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjR11OSSharedPtrI8OSObjectE"}, kpiCopyObjectForPortNameInTask)
+	k.patchAny([]string{
+		"__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjR11OSSharedPtrI8OSObjectE",
+		"__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjPP8OSObject",
+	}, kpiCopyObjectForPortNameInTask)
 	k.patchAny([]string{"__ZN12IOUserClient20exportObjectToClientEP4taskP8OSObjectPS3_"}, kpiExportObjectToClient)
 
-	// ---- 5. IOKit Registry / Service / WorkLoop / Time / Logging ----
+	// ---- 5. IOKit Registry / Service / WorkLoop / Time / Logging / RPC ----
 	k.patchAny([]string{"__ZN9IOService15registerServiceEj"}, kpiRegisterService)
+	if !k.isIOS {
+		if !k.patchSymbol("__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec", kpiWaitForService) {
+			return fmt.Errorf("missing required KPI symbol __ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec")
+		}
+	} else {
+		k.patchAny([]string{"__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec"}, kpiWaitForService)
+	}
 	k.patchAny([]string{"__ZN9IOService17addNeededResourceEPKc"}, kpiLockNoop)
+	if err := k.installRPCKPITraps(); err != nil {
+		return err
+	}
 	if !k.bootsIOKit() {
 		k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
 	}
@@ -480,6 +510,9 @@ func (k *kextHost) installKPITraps() {
 		k.patchAny([]string{"__ZN13IOCommandGate4initEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateInit)
 	}
 	if !k.bootsIOKit() {
+		if fn := k.symByName["__ZNK11IOResources11getWorkLoopEv"]; fn != 0 {
+			k.patchAddr(fn, "__ZNK11IOResources11getWorkLoopEv", kpiIOResourcesGetWorkLoop)
+		}
 		k.patchSymbol("__ZN9IOService15getPMRootDomainEv", kpiGetPMRootDomain)
 	}
 	if !k.bootsIOKit() {
@@ -489,12 +522,14 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_clock_get_uptime"}, kpiClockGetUptime)
+	k.patchAny([]string{"_clock_get_calendar_microtime"}, kpiClockGetCalendarMicrotime)
+	k.patchAny([]string{"_microuptime"}, kpiMicroUptime)
 	k.patchAny([]string{"_IOSleep", "_IODelay"}, kpiLockNoop)
 	k.patchAny([]string{"_OSSynchronizeIO", "_IOFlushProcessorCache"}, kpiLockNoop)
 	if bootArgFn := k.symByName["_PE_parse_boot_argn"]; bootArgFn != 0 {
 		for i := range 16 {
 			pc := bootArgFn + uint64(i*4)
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w>>26 == 0x05 { // B PE_parse_boot_argn_internal (often immediately adjacent)
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc) + int64(imm)*4)
@@ -508,7 +543,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_sysctl_register_oid", "_sysctl_unregister_oid"}, kpiLockNoop)
 	k.patchAny([]string{"_sysctlbyname"}, kpiSysctlByName)
 	k.patchSymbol("_IOSurface_warning_log", kpiLogNoop)
-	k.patchAny([]string{"_IOLog", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
+	k.patchAny([]string{"_IOLog", "_IOLogv", "_kprintf", "_printf", "__os_log_internal", "_kernel_debug", "_kernel_debug_filtered", "_kernel_debug_string"}, kpiLogNoop)
 	k.patchAny([]string{"_kdebug_debugid_explicitly_enabled"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN12IOUserClient18clientHasPrivilegeEPvPKc"}, kpiClientHasPrivilege)
 	k.patchAny([]string{"_thread_call_allocate", "_thread_call_allocate_with_priority", "_thread_call_allocate_with_options"}, kpiThreadCallAlloc)
@@ -553,14 +588,16 @@ func (k *kextHost) installKPITraps() {
 	if fn := k.symByName["_ml_at_interrupt_context"]; fn != 0 {
 		for i := range 12 {
 			pc := fn + uint64(i*4)
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w&0xFFFFFFE0 == 0xD538D080 { // MRS Xn, TPIDR_EL1
 				rn := w & 0x1F
-				next := k.u32(pc + 4)
+				next := k.origWord(pc + 4)
 				if next&0xFFC00000 == 0xF9400000 && (next>>5)&0x1F == rn { // LDR Xt, [Xn, #imm12*8]
 					off := uint64((next>>10)&0xFFF) * 8
-					cpuData := k.mallocZero(pageSize)
-					k.write(kextThreadAddr+off, le64(cpuData))
+					if k.u64(kextThreadAddr+off) == 0 {
+						cpuData := k.mallocZero(pageSize)
+						k.write(kextThreadAddr+off, le64(cpuData))
+					}
 					break
 				}
 			}
@@ -571,7 +608,7 @@ func (k *kextHost) installKPITraps() {
 	if addr, ok := k.symByName["_kernel_task"]; ok {
 		k.write(addr, le64(kextTaskAddr))
 	}
-	if addr, ok := k.symByName["_kernel_map"]; ok {
+	if addr, ok := k.symByName["_kernel_map"]; ok && k.u64(addr) == 0 {
 		k.write(addr, le64(k.mallocZero(256)))
 	}
 	if addr, ok := k.symByName["_page_size"]; ok {
@@ -595,6 +632,7 @@ func (k *kextHost) installKPITraps() {
 	if addr, ok := k.symByName["___stack_chk_guard"]; ok {
 		k.write(addr, le64(0x5a17c0de5a17c000))
 	}
+	return nil
 }
 
 func (k *kextHost) patchAny(names []string, handler kextKPIHandler) {
@@ -603,7 +641,7 @@ func (k *kextHost) patchAny(names []string, handler kextKPIHandler) {
 	}
 }
 
-// ---- Booting libkern/IOKit + com.apple.iokit.IOSurface ----
+// ---- Booting libkern/IOKit ----
 
 // initLibkernLocks runs the lock-initialization prefix of OSlibkernInit (every
 // `bl lck_mtx_alloc_init` + store into sAllClassesLock/loadLock/sKextLock) without running
@@ -762,7 +800,7 @@ func (k *kextHost) findPreIOServiceInit(kern *macho.File) uint64 {
 	return 0
 }
 
-func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
+func (k *kextHost) bootKernel(kern *macho.File) error {
 	k.booting = true
 	defer func() { k.booting = false }()
 
@@ -805,7 +843,7 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 			if _, ok := k.mapped[pc/pageSize]; !ok {
 				break
 			}
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			rd := w & 0x1F
 			switch {
 			case w&0x9F000000 == 0x90000000: // ADRP
@@ -837,7 +875,7 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 		seenSym := false
 		for i := range 256 {
 			pc := postModLoad + uint64(i*4)
-			w := k.u32(pc)
+			w := k.origWord(pc)
 			if w>>26 == 0x25 { // BL
 				imm := int32(w&0x03ffffff) << 6 >> 6
 				dst := uint64(int64(pc) + int64(imm)*4)
@@ -949,51 +987,7 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 		k.attachDevices()
 		k.startIOKitMatching(kern)
 	}
-
-	// 2. Run com.apple.iokit.IOSurface static C++ constructors (__DATA_CONST,__mod_init_func).
-	if err := loadModule(iosurf, "com.apple.iokit.IOSurface", nil); err != nil {
-		return err
-	}
-
-	// 4. Instantiate a provider IOService (stand-in for IOResources) and IOSurfaceRoot, then
-	//    run IOSurfaceRoot::init(dict), attach(provider), and start(provider).
-	providerProps := k.newOSDictionary(4)
-	rootProps := k.newOSDictionary(4)
-	if providerProps == 0 || rootProps == 0 {
-		return fmt.Errorf("failed to allocate OSDictionary for IOSurfaceRoot init")
-	}
-
-	provider := k.allocClass("IOService")
-	if provider == 0 {
-		return fmt.Errorf("allocClass(IOService) returned NULL")
-	}
-	if fn, ok := k.symByName["__ZN9IOService4initEP12OSDictionary"]; ok {
-		k.call(fn, provider, providerProps)
-	} else if fn, ok := k.symByName["__ZN15IORegistryEntry4initEP12OSDictionary"]; ok {
-		k.call(fn, provider, providerProps)
-	}
-
-	root := k.allocClass("IOSurfaceRoot")
-	if root == 0 {
-		return fmt.Errorf("allocClass(IOSurfaceRoot) returned NULL")
-	}
-	if fn, ok := k.symByName["__ZN13IOSurfaceRoot4initEP12OSDictionary"]; ok {
-		if k.call(fn, root, rootProps) == 0 {
-			return fmt.Errorf("IOSurfaceRoot::init returned false")
-		}
-	}
-	if fn, ok := k.symByName["__ZN9IOService6attachEPS_"]; ok {
-		k.call(fn, root, provider)
-	}
-	startFn, ok := k.symByName["__ZN13IOSurfaceRoot5startEP9IOService"]
-	if !ok {
-		return fmt.Errorf("missing IOSurfaceRoot::start symbol")
-	}
-	if k.call(startFn, root, provider) == 0 {
-		return fmt.Errorf("IOSurfaceRoot::start returned false")
-	}
-	k.iosurfaceRoot = root
-	k.services["IOSurfaceRoot"] = root
+	k.inited["com.apple.kernel"] = true
 	return nil
 }
 
@@ -1058,20 +1052,11 @@ func (k *kextHost) runModInit(sub *macho.File, label string) error {
 
 // ---- High-level IOKit bridge into live kext IOService / IOUserClient instances ----
 
-// objectClassName returns the OSMetaClass name of a live kext OSObject*, or "" if unavailable.
-func (k *kextHost) objectClassName(obj uint64) string {
-	if obj == 0 {
-		return ""
-	}
-	getMeta := k.virtualMethod(obj, "__ZTV8OSObject", "__ZNK8OSObject12getMetaClassEv")
-	if getMeta == 0 {
-		return ""
-	}
-	meta := k.call(getMeta, obj)
+func (k *kextHost) metaName(meta uint64) string {
 	if meta == 0 {
 		return ""
 	}
-	if mc := k.metaByAddr[meta]; mc != nil {
+	if mc := k.metaByAddr[meta]; mc != nil && mc.name != "" {
 		return mc.name
 	}
 	if getName := k.symByName["__ZNK11OSMetaClass12getClassNameEv"]; getName != 0 {
@@ -1080,6 +1065,150 @@ func (k *kextHost) objectClassName(obj uint64) string {
 		}
 	}
 	return ""
+}
+
+func (k *kextHost) superMeta(meta uint64) uint64 {
+	if meta == 0 {
+		return 0
+	}
+	if mc := k.metaByAddr[meta]; mc != nil && mc.superAddr != 0 {
+		return mc.superAddr
+	}
+	if getSuper := k.symByName["__ZNK11OSMetaClass13getSuperClassEv"]; getSuper != 0 {
+		return k.call(getSuper, meta)
+	}
+	return 0
+}
+
+func (k *kextHost) metaClassNamed(className string) uint64 {
+	if mc := k.metaClasses[className]; mc != nil && mc.metaAddr != 0 {
+		return mc.metaAddr
+	}
+	if ma, ok := k.metaAlloc[className]; ok && ma.metaAddr != 0 {
+		return ma.metaAddr
+	}
+	getMeta := k.symByName["__ZN11OSMetaClass20getMetaClassWithNameEPK8OSSymbol"]
+	symNoCopy := k.symByName["__ZN8OSSymbol17withCStringNoCopyEPKc"]
+	if getMeta == 0 || symNoCopy == 0 {
+		return 0
+	}
+	cs := k.allocCString(className)
+	sym := k.call(symNoCopy, cs)
+	if sym == 0 {
+		k.free(cs)
+		return 0
+	}
+	meta := k.call(getMeta, sym)
+	k.releaseOSObject(sym)
+	k.free(cs)
+	return meta
+}
+
+func (k *kextHost) superClassOf(className string) string {
+	meta := k.metaClassNamed(className)
+	if meta == 0 {
+		return ""
+	}
+	return k.metaName(k.superMeta(meta))
+}
+
+func (k *kextHost) isSubclassOf(obj uint64, className string) bool {
+	if obj == 0 {
+		return false
+	}
+	getMeta := k.virtualMethod(obj, "__ZTV8OSObject", "__ZNK8OSObject12getMetaClassEv")
+	if getMeta == 0 {
+		return false
+	}
+	meta := k.call(getMeta, obj)
+	for range 32 {
+		if meta == 0 {
+			return false
+		}
+		if k.metaName(meta) == className {
+			return true
+		}
+		meta = k.superMeta(meta)
+	}
+	return false
+}
+
+// objectClassName returns the OSMetaClass name of a live kext OSObject*, or "" if unavailable.
+func (k *kextHost) objectClassName(obj uint64) string {
+	if k == nil || obj == 0 {
+		return ""
+	}
+	getMeta := k.virtualMethod(obj, "__ZTV8OSObject", "__ZNK8OSObject12getMetaClassEv")
+	if getMeta == 0 {
+		return ""
+	}
+	return k.metaName(k.call(getMeta, obj))
+}
+
+// objectEntryName returns the IORegistryEntry name of a live IOService/IORegistryEntry*, or "".
+func (k *kextHost) objectEntryName(obj uint64) string {
+	if k == nil || obj == 0 {
+		return ""
+	}
+	getName := k.virtualMethod(obj, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane")
+	if getName == 0 {
+		return ""
+	}
+	if cs := k.call(getName, obj, 0); cs != 0 {
+		return k.cstr(cs)
+	}
+	return ""
+}
+
+// vtableSlotCount returns the number of slots (including metadata words 0..1) in a vtable,
+// stopping at the first null word (end of table / next table's offset-to-top).
+func (k *kextHost) vtableSlotCount(baseVtableSym string) uint64 {
+	vt := k.symByName[baseVtableSym]
+	if vt == 0 {
+		return 0
+	}
+	for slot := uint64(2); ; slot++ {
+		addr := vt + slot*8
+		if _, ok := k.mapped[addr/pageSize]; !ok || k.mapped[(addr+7)/pageSize] == 0 {
+			return 0
+		}
+		if k.u64(addr) == 0 {
+			return slot
+		}
+	}
+}
+
+// userClient2022ExtMethod checks whether client is an IOUserClient2022 subclass and resolves its
+// 3-arg externalMethod(uint32_t, IOExternalMethodArgumentsOpaque*) virtual entry point.
+func (k *kextHost) userClient2022ExtMethod(client uint64) (uint64, bool) {
+	is2022 := k.isSubclassOf(client, "IOUserClient2022")
+	if !is2022 {
+		uc22Compat := k.symByName["__ZN16IOUserClient202214externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv"]
+		if uc22Compat != 0 {
+			if slotFn := k.virtualMethod(client, "__ZTV12IOUserClient", "__ZN12IOUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv"); slotFn == uc22Compat {
+				is2022 = true
+			}
+		}
+	}
+	if !is2022 {
+		return 0, false
+	}
+	if fn := k.virtualMethod(client, "__ZTV16IOUserClient2022", "__ZN16IOUserClient202214externalMethodEjP31IOExternalMethodArgumentsOpaque"); fn != 0 {
+		return fn, true
+	}
+	// On macOS 13+, IOUserClient2022 introduces pure-virtual externalMethod(uint32_t, IOExternalMethodArgumentsOpaque*)
+	// at the slot immediately following IOUserClient's vtable end.
+	if ucSlots := k.vtableSlotCount("__ZTV12IOUserClient"); ucSlots != 0 && k.mapped[client/pageSize] != 0 && k.mapped[(client+7)/pageSize] != 0 {
+		if vptr := k.u64(client); vptr >= 16 {
+			addr := vptr - 16 + ucSlots*8
+			if k.mapped[addr/pageSize] != 0 && k.mapped[(addr+7)/pageSize] != 0 {
+				if fn := k.u64(addr); fn != 0 {
+					return fn, true
+				}
+			}
+		}
+	}
+	return 0, true
 }
 
 // openService opens a new IOUserClient on serviceObj for guest process p.
@@ -1092,33 +1221,34 @@ func (k *kextHost) openService(p *Process, serviceObj uint64, kind uint32) (uint
 	outPtr := k.mallocZero(8)
 	defer k.free(outPtr)
 
+	newUC5 := k.virtualMethod(serviceObj, "__ZTV9IOService", "__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient")
+	newUC4 := k.virtualMethod(serviceObj, "__ZTV9IOService", "__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient")
+	baseUC5 := k.symByName["__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"]
+	baseUC4 := k.symByName["__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient"]
+
 	var ret uint32
-	isIOSurface := serviceObj != 0 && serviceObj == k.iosurfaceRoot
-	if isIOSurface {
-		if newUC := k.symByName["__ZN13IOSurfaceRoot13newUserClientEP4taskPvjPP12IOUserClient"]; newUC != 0 {
-			ret = uint32(k.call(newUC, serviceObj, task, task, uint64(kind), outPtr))
-			goto done
-		}
-	}
-	if newUC5 := k.virtualMethod(serviceObj, "__ZTV9IOService", "__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"); newUC5 != 0 {
+	switch {
+	case newUC5 != 0 && newUC5 != baseUC5:
 		ret = uint32(k.call(newUC5, serviceObj, task, task, uint64(kind), 0, outPtr))
-	} else if newUC5 := k.symByName["__ZN9IOService13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient"]; newUC5 != 0 {
-		ret = uint32(k.call(newUC5, serviceObj, task, task, uint64(kind), 0, outPtr))
-	} else if newUC4 := k.virtualMethod(serviceObj, "__ZTV9IOService", "__ZN9IOService13newUserClientEP4taskPvjPP12IOUserClient"); newUC4 != 0 {
+	case newUC4 != 0 && newUC4 != baseUC4:
 		ret = uint32(k.call(newUC4, serviceObj, task, task, uint64(kind), outPtr))
-	} else {
+	case newUC5 != 0:
+		ret = uint32(k.call(newUC5, serviceObj, task, task, uint64(kind), 0, outPtr))
+	case baseUC5 != 0:
+		ret = uint32(k.call(baseUC5, serviceObj, task, task, uint64(kind), 0, outPtr))
+	case newUC4 != 0:
+		ret = uint32(k.call(newUC4, serviceObj, task, task, uint64(kind), outPtr))
+	case baseUC4 != 0:
+		ret = uint32(k.call(baseUC4, serviceObj, task, task, uint64(kind), outPtr))
+	default:
 		stopf("kext host: missing IOService::newUserClient symbol")
 	}
-done:
 	if ret != 0 {
 		return 0, ret
 	}
 	client := k.u64(outPtr)
 	if client == 0 {
 		return 0, ioReturnNoResources
-	}
-	if isIOSurface {
-		k.iosurfaceClients[client] = true
 	}
 	return client, 0
 }
@@ -1177,20 +1307,14 @@ func (k *kextHost) callUserClientExt(p *Process, client uint64, call Call, varOu
 	}
 
 	// Dispatch via the client's real externalMethod: IOUserClient2022 opaque-args signature for
-	// IOSurfaceRootUserClient on macOS 15+/iOS 18+, or virtual IOUserClient::externalMethod for
-	// classic IOUserClient subclasses (macOS 11 IOSurface, FairPlayIOKitUserClient, etc.).
+	// IOUserClient2022 subclasses (macOS 13+/iOS 16+), or virtual IOUserClient::externalMethod for
+	// classic IOUserClient subclasses.
 	var code uint32
-	isIOSurfaceUC := k.iosurfaceClients[client] || k.objectClassName(client) == "IOSurfaceRootUserClient"
-	if isIOSurfaceUC {
-		if extMethod := k.symByName["__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque"]; extMethod != 0 {
-			code = uint32(k.call(extMethod, client, uint64(call.Selector), argsAddr))
-		} else if extMethod := k.symByName["__ZN23IOSurfaceRootUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv"]; extMethod != 0 {
-			code = uint32(k.call(extMethod, client, uint64(call.Selector), argsAddr, 0, 0, 0))
-		} else if extMethod := k.symByName["__ZN12IOUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv"]; extMethod != 0 {
-			code = uint32(k.call(extMethod, client, uint64(call.Selector), argsAddr, 0, 0, 0))
-		} else {
-			stopf("kext host: missing IOSurfaceRootUserClient::externalMethod symbol")
+	if ext2022, is2022 := k.userClient2022ExtMethod(client); is2022 {
+		if ext2022 == 0 {
+			stopf("kext host: missing IOUserClient2022::externalMethod symbol")
 		}
+		code = uint32(k.call(ext2022, client, uint64(call.Selector), argsAddr))
 	} else {
 		extMethod := k.virtualMethod(client, "__ZTV12IOUserClient", "__ZN12IOUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv")
 		if extMethod == 0 {
@@ -1266,10 +1390,9 @@ func (k *kextHost) closeUserClient(p *Process, client uint64) {
 	prev := k.caller
 	k.caller = p
 	defer func() { k.caller = prev }()
-	delete(k.iosurfaceClients, client)
 	fn := k.virtualMethod(client, "__ZTV12IOUserClient", "__ZN12IOUserClient11clientCloseEv")
 	if fn == 0 {
-		fn = k.symByName["__ZN23IOSurfaceRootUserClient11clientCloseEv"]
+		fn = k.symByName["__ZN12IOUserClient11clientCloseEv"]
 	}
 	if fn != 0 {
 		k.call(fn, client)
@@ -1316,7 +1439,7 @@ func kpiMallocAligned(k *kextHost) {
 // struct kalloc_type_view from the binary's own __DATA_CONST,__kalloc_type entries
 // (where each entry carries a "site." name pointer and a digit-only kt_signature string whose
 // length * 8 equals kt_size in bytes).
-func (k *kextHost) discoverKallocTypeSizeOff(kern, iosurf *macho.File) {
+func (k *kextHost) discoverKallocTypeSizeOff(subs ...*macho.File) {
 	isDigits := func(s string) bool {
 		if len(s) == 0 || len(s) > 256 {
 			return false
@@ -1328,7 +1451,10 @@ func (k *kextHost) discoverKallocTypeSizeOff(kern, iosurf *macho.File) {
 		}
 		return true
 	}
-	for _, sub := range []*macho.File{iosurf, kern} {
+	for _, sub := range subs {
+		if sub == nil {
+			continue
+		}
 		sec := sub.Section("__DATA_CONST", "__kalloc_type")
 		if sec == nil || sec.Size < 0x80 {
 			continue
@@ -1635,7 +1761,7 @@ func (k *kextHost) firstBL(fn uint64, maxInsns int) uint64 {
 		if _, ok := k.mapped[pc/pageSize]; !ok {
 			return 0
 		}
-		w := k.u32(pc)
+		w := k.origWord(pc)
 		if w>>26 == 0x25 { // BL
 			imm := int32(w&0x03ffffff) << 6 >> 6
 			return uint64(int64(pc) + int64(imm)*4)
@@ -1656,7 +1782,7 @@ func (k *kextHost) tailBranchTarget(fn uint64, maxInsns int) uint64 {
 		if _, ok := k.mapped[pc/pageSize]; !ok {
 			return 0
 		}
-		w := k.u32(pc)
+		w := k.origWord(pc)
 		if w>>26 == 0x05 { // B
 			imm := int32(w&0x03ffffff) << 6 >> 6
 			dst := uint64(int64(pc) + int64(imm)*4)
@@ -2132,6 +2258,65 @@ func kpiBufferMDWithOptions(k *kextHost) {
 	// withOptions(IOOptionBits options, vm_size_t capacity, vm_offset_t alignment)
 	obj := k.allocBufferMD(kextTaskAddr, uint32(k.x(0)), k.x(1), k.x(2))
 	k.setX(0, obj)
+}
+
+func kpiBufferMDWithBytes(k *kextHost) {
+	// IOBufferMemoryDescriptor::withBytes(const void *bytes, vm_size_t withLength, IODirection withDirection, bool withContiguousMemory)
+	bytesAddr, length, direction := k.x(0), k.x(1), uint32(k.x(2))
+	if bytesAddr == 0 && length > 0 {
+		k.setX(0, 0)
+		return
+	}
+	obj := k.allocBufferMD(kextTaskAddr, direction, length, pageSize)
+	if obj != 0 && length > 0 {
+		k.writeMemDesc(k.memDescs[obj], 0, k.read(bytesAddr, length))
+	}
+	k.setX(0, obj)
+}
+
+func (k *kextHost) readMemDesc(md *kextMemDesc, offset, length uint64) ([]byte, bool) {
+	if md == nil || offset > md.capacity || length > md.capacity-offset {
+		return nil, false
+	}
+	if md.shared != nil {
+		dataLen := uint64(len(md.shared.data))
+		if md.subOffset > dataLen || offset > dataLen-md.subOffset || length > dataLen-md.subOffset-offset {
+			return nil, false
+		}
+		out := make([]byte, length)
+		copy(out, md.shared.data[md.subOffset+offset:md.subOffset+offset+length])
+		return out, true
+	}
+	if md.kextAddr != 0 {
+		return k.read(md.kextAddr+offset, length), true
+	}
+	if md.userProc != nil && md.userAddr != 0 {
+		return guardedGuestRead(md.userProc, md.userAddr+offset, length)
+	}
+	return nil, false
+}
+
+func (k *kextHost) writeMemDesc(md *kextMemDesc, offset uint64, data []byte) bool {
+	length := uint64(len(data))
+	if md == nil || offset > md.capacity || length > md.capacity-offset {
+		return false
+	}
+	if md.shared != nil {
+		dataLen := uint64(len(md.shared.data))
+		if md.subOffset > dataLen || offset > dataLen-md.subOffset || length > dataLen-md.subOffset-offset {
+			return false
+		}
+		copy(md.shared.data[md.subOffset+offset:], data)
+		return true
+	}
+	if md.kextAddr != 0 {
+		k.write(md.kextAddr+offset, data)
+		return true
+	}
+	if md.userProc != nil && md.userAddr != 0 {
+		return guardedGuestWrite(md.userProc, md.userAddr+offset, data)
+	}
+	return false
 }
 
 func kpiBufferMDWithCapacity(k *kextHost) {
@@ -3070,33 +3255,192 @@ func kpiRegisterService(k *kextHost) {
 	thisObj := k.x(0)
 	if thisObj != 0 {
 		k.registered[thisObj] = true
-		name := k.objectClassName(thisObj)
-		if name == "" && k.iosurfaceRoot == 0 {
-			// Stripped iOS kernelcache during initial IOSurfaceRoot boot (before getMetaClass is resolved).
-			name = "IOSurfaceRoot"
-		}
-		if name != "" {
+		if name := k.objectClassName(thisObj); name != "" {
 			k.services[name] = thisObj
-			switch name {
-			case "IOSurfaceRoot":
-				k.iosurfaceRoot = thisObj
-			case "com_apple_driver_FairPlayIOKit":
-				k.fairplayRoot = thisObj
-			}
+		}
+		if entryName := k.objectEntryName(thisObj); entryName != "" {
+			k.serviceNames[entryName] = thisObj
 		}
 	}
 	// The kernel's own registerService runs on: the service is registered, and matched.
 	k.passThrough = true
 }
 
+func kpiWaitForService(k *kextHost) {
+	// IOService::waitForService(LIBKERN_CONSUMED OSDictionary *matching, mach_timespec_t *timeout) -> IOService* (not retained)
+	if k.bootsIOKit() {
+		// On machines that boot the real kernel IOKit (e.g. VirtualMac2,1, which runs real
+		// AppleS8000AESAccelerator and IOCatalogue matching), let XNU's own waitForService run
+		// unmodified without consuming matching.
+		k.passThrough = true
+		return
+	}
+	matching := k.x(0)
+	if matching == 0 {
+		stopKind(StopUnimplemented, "kext IOService::waitForService: NULL matching dictionary")
+	}
+	getCount := k.symByName["__ZNK12OSDictionary8getCountEv"]
+	if getCount == 0 {
+		k.releaseOSObject(matching)
+		stopKind(StopUnimplemented, "kext IOService::waitForService: OSDictionary::getCount not found")
+	}
+	if n := uint32(k.call(getCount, matching)); n != 1 {
+		k.releaseOSObject(matching)
+		stopKind(StopUnimplemented, "kext IOService::waitForService: unsupported matching dictionary with %d entries", n)
+	}
+	var found uint64
+	var searched string
+	getObj := k.symByName["__ZNK12OSDictionary9getObjectEPKc"]
+	getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	if getObj != 0 && getCStr != 0 {
+		for _, propKey := range []string{"IOProviderClass", "IONameMatch"} {
+			ks := k.allocCString(propKey)
+			valObj := k.call(getObj, matching, ks)
+			k.free(ks)
+			if valObj != 0 {
+				if cs := k.call(getCStr, valObj); cs != 0 {
+					name := k.cstr(cs)
+					searched = name
+					if svc, _ := k.findMatchingService(name); svc != 0 {
+						found = svc
+						break
+					}
+					if name == "IOAESAccelerator" {
+						found = k.ensureIOAESAccelerator()
+						break
+					}
+					if k.m != nil {
+						k.m.startDriverOf(k.caller, name)
+						if svc, _ := k.findMatchingService(name); svc != 0 {
+							found = svc
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if found == 0 {
+		k.releaseOSObject(matching)
+		if searched == "" {
+			stopKind(StopUnimplemented, "kext IOService::waitForService: unsupported matching dictionary")
+		}
+		stopKind(StopUnimplemented, "kext IOService::waitForService: no service matched %q", searched)
+	}
+	k.releaseOSObject(matching)
+	k.setX(0, found)
+}
+
+// workLoopFields discovers IOWorkLoop::{gateLock, reserved} offsets dynamically from
+// IOWorkLoop::closeGate() (first load from `this` is gateLock, second distinct load from
+// `this` is ExpansionData *reserved; zero hardcoded struct offsets).
+func (k *kextHost) workLoopFields() (gateLockOff, reservedOff uint64, ok bool) {
+	fn := k.symByName["__ZN10IOWorkLoop9closeGateEv"]
+	if fn == 0 {
+		return 0, 0, false
+	}
+	thisMask := uint32(1 << 0) // x0 initially holds `this`
+	for i := range 48 {
+		w := k.origWord(fn + uint64(i*4))
+		if i > 1 && isPrologueStart(w) {
+			break
+		}
+		if w&0xFFE0FFE0 == 0xAA0003E0 { // mov xd, xm
+			rd, rm := w&0x1F, (w>>16)&0x1F
+			if thisMask&(1<<rm) != 0 {
+				thisMask |= 1 << rd
+			} else {
+				thisMask &^= 1 << rd
+			}
+			continue
+		}
+		if w&0xFFC00000 == 0xF9400000 { // ldr Xt, [Xn, #imm12*8]
+			rd, rn := w&0x1F, (w>>5)&0x1F
+			off := uint64((w>>10)&0xFFF) * 8
+			if thisMask&(1<<rn) != 0 && off != 0 {
+				if gateLockOff == 0 {
+					gateLockOff = off
+				} else if off != gateLockOff {
+					reservedOff = off
+					return gateLockOff, reservedOff, true
+				}
+			}
+			thisMask &^= 1 << rd
+		}
+		if isReturnInsn(w) {
+			break
+		}
+	}
+	return gateLockOff, reservedOff, gateLockOff != 0
+}
+
+// workLoopReservedSize reads sizeof(IOWorkLoop::ExpansionData) dynamically from
+// IOWorkLoop::init()'s kalloc_type_view or bzero argument when available.
+func (k *kextHost) workLoopReservedSize() uint64 {
+	fn := k.symByName["__ZN10IOWorkLoop4initEv"]
+	if fn == 0 {
+		return 0
+	}
+	kallocType := k.symByName["_kalloc_type_impl_external"]
+	ioMallocType := k.symByName["_IOMallocTypeImpl"]
+	bzero := k.symByName["_bzero"]
+	var regs [32]uint64
+	for i := range 32 {
+		pc := fn + uint64(i*4)
+		w := k.origWord(pc)
+		if i > 1 && isPrologueStart(w) {
+			break
+		}
+		if rd, page, ok := decodeADRP(pc, w); ok {
+			regs[rd] = page
+		} else if rd, rn, imm, ok := decodeADDImm(w); ok {
+			regs[rd] = regs[rn] + imm
+		} else if w&0xFFE00000 == 0x52800000 { // movz wD, #imm16
+			regs[w&0x1F] = uint64((w >> 5) & 0xFFFF)
+		} else if isBL, _, dst := decodeBranch(pc, w); isBL {
+			if ((kallocType != 0 && dst == kallocType) || (ioMallocType != 0 && dst == ioMallocType)) && regs[0] != 0 {
+				if sz := k.kallocTypeSize(regs[0], "IOWorkLoop::init"); sz > 0 && sz <= pageSize {
+					return sz
+				}
+			}
+			if bzero != 0 && dst == bzero && regs[1] > 0 && regs[1] <= pageSize {
+				return regs[1]
+			}
+		}
+		if isReturnInsn(w) {
+			break
+		}
+	}
+	return 0
+}
+
 func kpiWorkLoopAlloc(k *kextHost) {
 	obj := k.allocClass("IOWorkLoop")
 	if obj == 0 {
-		k.setX(0, k.mallocZero(128))
-		return
+		stopKind(StopUnimplemented, "kext IOWorkLoop::workLoop: allocClass(IOWorkLoop) returned NULL")
 	}
 	if fn, ok := k.symByName["__ZN8OSObject4initEv"]; ok {
 		k.call(fn, obj)
+	}
+	gateOff, resOff, ok := k.workLoopFields()
+	if !ok {
+		stopKind(StopUnimplemented, "kext IOWorkLoop::workLoop: cannot determine IOWorkLoop::gateLock offset")
+	}
+	allocLock := k.symByName["_IORecursiveLockAlloc"]
+	if allocLock == 0 {
+		stopKind(StopUnimplemented, "kext IOWorkLoop::workLoop: _IORecursiveLockAlloc not found")
+	}
+	lock := k.call(allocLock)
+	if lock == 0 {
+		stopKind(StopUnimplemented, "kext IOWorkLoop::workLoop: _IORecursiveLockAlloc returned NULL")
+	}
+	k.write(obj+gateOff, le64(lock))
+	if resOff != 0 {
+		resSize := k.workLoopReservedSize()
+		if resSize == 0 {
+			stopKind(StopUnimplemented, "kext IOWorkLoop::workLoop: cannot determine IOWorkLoop::ExpansionData size")
+		}
+		k.write(obj+resOff, le64(k.mallocZero(resSize)))
 	}
 	k.setX(0, obj)
 }
@@ -3174,6 +3518,51 @@ func kpiClockGetUptime(k *kextHost) {
 		k.write(out, le64(now))
 	}
 	k.setX(0, 0)
+}
+
+func kpiClockGetCalendarMicrotime(k *kextHost) {
+	// clock_get_calendar_microtime(clock_sec_t *secs, clock_usec_t *microsecs):
+	// on LP64, clock_sec_t is unsigned long (8 bytes) and clock_usec_t is unsigned int (4 bytes).
+	now := k.m.clock.now()
+	if secPtr := k.x(0); secPtr != 0 {
+		k.write(secPtr, le64(uint64(now.Unix())))
+	}
+	if usecPtr := k.x(1); usecPtr != 0 {
+		k.write(usecPtr, le32(uint32(now.Nanosecond()/1000)))
+	}
+	k.setX(0, 0)
+}
+
+func kpiMicroUptime(k *kextHost) {
+	if tvPtr := k.x(0); tvPtr != 0 {
+		d := k.m.clock.now().Sub(k.m.clock.boot)
+		if d < 0 {
+			d = 0
+		}
+		k.write(tvPtr, le64(uint64(d/time.Second)))
+		k.write(tvPtr+8, le32(uint32((d%time.Second)/time.Microsecond)))
+		k.write(tvPtr+12, le32(0))
+	}
+	k.setX(0, 0)
+}
+
+func kpiReadRandom(k *kextHost) {
+	buf, n := k.x(0), uint64(uint32(k.x(1)))
+	if buf != 0 && n > 0 {
+		if n > 64<<20 {
+			stopf("kext read_random size %d exceeds limit", n)
+		}
+		b := make([]byte, n)
+		_, _ = rand.Read(b)
+		k.write(buf, b)
+	}
+	k.setX(0, 0)
+}
+
+func kpiRandom(k *kextHost) {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	k.setX(0, uint64(le.Uint32(b[:])&0x7fffffff))
 }
 
 // kextThreadCall is a thread call (osfmk/kern/thread_call.c): a function the kernel runs on a
@@ -3578,9 +3967,13 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		conforms := class == s.class || class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
+		conforms := class == s.class || class == "IOService" || class == "IORegistryEntry" || class == "OSObject" ||
+			(s.k != nil && s.k.isSubclassOf(s.obj, class))
 		return migData(le32(uint32(truth(conforms)))), true
 	case 2810: // io_registry_entry_get_name
+		if name := s.k.objectEntryName(s.obj); name != "" {
+			return migName(name), true
+		}
 		return migName(s.class), true
 	case 2828: // io_registry_entry_set_properties
 		data, ok, code := p.readSetProperties(body)
@@ -3614,10 +4007,29 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			return migData(le32(code)), true
 		}
 		return migData(le32(ioReturnUnsupported)), true
-	case 2829: // io_registry_entry_in_plane (measured on macOS 27.2.1 for IOSurfaceRoot and com_apple_driver_FairPlayIOKit)
+	case 2829: // io_registry_entry_in_plane
 		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
+		}
+		if s.k != nil && s.obj != 0 {
+			if getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]; getPlane != 0 {
+				if inPlane := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry7inPlaneEPK15IORegistryPlane"); inPlane != 0 {
+					prev := s.k.caller
+					s.k.caller = p
+					defer func() { s.k.caller = prev }()
+					var planePtr uint64
+					if plane != "" {
+						cs := s.k.allocCString(plane)
+						planePtr = s.k.call(getPlane, cs)
+						s.k.free(cs)
+					}
+					if plane != "" && planePtr == 0 {
+						return migData(le32(0)), true
+					}
+					return migData(le32(uint32(s.k.call(inPlane, s.obj, planePtr) & 1))), true
+				}
+			}
 		}
 		if s.class != "IOSurfaceRoot" && s.class != "com_apple_driver_FairPlayIOKit" {
 			return migReply{}, false
@@ -3634,6 +4046,9 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		_ = r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
+		}
+		if name := s.k.objectEntryName(s.obj); name != "" {
+			return migName(name), true
 		}
 		return migName(s.class), true
 	case 2854: // io_registry_entry_get_location_in_plane
@@ -3777,7 +4192,7 @@ func (c *kextUserClient) Trap(p *Process, index uint32, args [6]uint64) uint32 {
 	prev := c.k.caller
 	c.k.caller = p
 	defer func() { c.k.caller = prev }()
-	getTrap := c.k.symByName["__ZN23IOSurfaceRootUserClient24getTargetAndTrapForIndexEPP9IOServicej"]
+	getTrap := c.k.virtualMethod(c.ptr, "__ZTV12IOUserClient", "__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej")
 	if getTrap == 0 {
 		getTrap = c.k.symByName["__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej"]
 	}
@@ -3852,20 +4267,6 @@ func (c *kextUserClient) MapMemory(p *Process, into *Process, memType uint32, ad
 	return mm.guestAddr, mm.length, 0
 }
 
-// isIOSurfaceMatch reports whether an IOKit matching dictionary asks for IOSurfaceRoot
-// (either via IOProviderClass or IONameMatch; iOS uses "IOCoreSurfaceRoot" as IONameMatch).
-func isIOSurfaceMatch(d map[string]any) bool {
-	if len(d) != 1 {
-		return false
-	}
-	for _, key := range []string{"IOProviderClass", "IONameMatch"} {
-		if v, ok := d[key].(string); ok && (v == "IOSurfaceRoot" || v == "IOCoreSurfaceRoot") {
-			return true
-		}
-	}
-	return false
-}
-
 // callsWithin reports whether fn calls target, with a link or as its tail, before its first
 // return, looking at no more than maxInsns instructions.
 func (k *kextHost) callsWithin(fn, target uint64, maxInsns int) bool {
@@ -3877,7 +4278,7 @@ func (k *kextHost) callsWithin(fn, target uint64, maxInsns int) bool {
 		if _, ok := k.mapped[pc/pageSize]; !ok {
 			return false
 		}
-		w := k.u32(pc)
+		w := k.origWord(pc)
 		if w == 0xd65f03c0 || w == 0xd65f0bff || w == 0xd65f0fff { // ret, retaa, retab
 			return false
 		}

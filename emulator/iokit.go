@@ -121,6 +121,11 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		if class == "OSObject" {
 			return migCode(ioReturnNotFound), true
 		}
+		if p.m.kext != nil {
+			if sup := p.m.kext.superClassOf(class); sup != "" {
+				return migName(sup), true
+			}
+		}
 		if sup, ok := ioSuperclasses[class]; ok {
 			return migName(sup), true
 		}
@@ -166,63 +171,80 @@ func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	return p.registryRequest(id, body)
 }
 
-// matching are the services a search describes: drivers, and the device itself, which is the
-// one service the kernel makes with no driver (see registry.go). The description is a dictionary
-// in the kernel's binary serialization, and the one key understood in it is the class.
-func (m *Machine) matching(p *Process, description []byte) []ioFound {
-	d, ok := ioDictionary(description)
-	p.note("  IOKit search for %v", d)
-	if !ok {
-		return nil
-	}
-	if isIOSurfaceMatch(d) {
-		if k := m.ensureKext(p); k != nil && k.iosurfaceRoot != 0 {
-			return []ioFound{kextService{k: k, class: "IOSurfaceRoot", obj: k.iosurfaceRoot}}
+// findMatchingService looks up an already-started and registered kext IOService by class name
+// or runtime registry entry name (resolving serviceAliases such as IOCoreSurfaceRoot -> IOSurfaceRoot).
+func (k *kextHost) findMatchingService(target string) (uint64, string) {
+	canonical := canonicalServiceName(target)
+	for _, obj := range []uint64{
+		k.services[target],
+		k.serviceNames[target],
+		k.services[canonical],
+		k.drivers[target],
+		k.drivers[canonical],
+	} {
+		if obj != 0 && k.registered[obj] {
+			class := k.objectClassName(obj)
+			if class == "" {
+				class = canonical
+			}
+			return obj, class
 		}
-		return nil
 	}
-	if isFairPlayMatch(d) {
-		if k := m.ensureKext(p); k != nil {
-			prev := k.caller
-			k.caller = p
-			fp := k.ensureFairPlay()
-			k.caller = prev
-			if fp != 0 {
-				return []ioFound{kextService{k: k, class: "com_apple_driver_FairPlayIOKit", obj: fp}}
+	return 0, ""
+}
+
+func (m *Machine) matchKextService(p *Process, target string) []ioFound {
+	find := func() []ioFound {
+		if k := m.kext; k != nil {
+			if obj, class := k.findMatchingService(target); obj != 0 {
+				return []ioFound{kextService{k: k, class: class, obj: obj}}
 			}
 		}
 		return nil
 	}
-	class, _ := d["IOProviderClass"].(string)
-	if class == "" || len(d) != 1 {
+	if found := find(); found != nil {
+		return found
+	}
+	m.startDriverOf(p, target)
+	return find()
+}
+
+// matching are the services a search describes: drivers, and the device itself, which is the
+// one service the kernel makes with no driver (see registry.go). The description is a dictionary
+// in the kernel's binary serialization, matching IOProviderClass or IONameMatch.
+func (m *Machine) matching(p *Process, description []byte) []ioFound {
+	d, ok := ioDictionary(description)
+	p.note("  IOKit search for %v", d)
+	if !ok || len(d) != 1 {
 		return nil
 	}
-	var found []ioFound
-	if class == deviceClass {
-		if device := m.device(); device != nil {
-			found = append(found, device)
+	if class, isClass := d["IOProviderClass"].(string); isClass && class != "" {
+		var found []ioFound
+		if class == deviceClass {
+			if device := m.device(); device != nil {
+				found = append(found, device)
+			}
 		}
-	}
-	if class == powerClass {
-		found = append(found, powerRoot{})
-	}
-	if class == resourcesClass {
-		found = append(found, ioResources{})
-	}
-	if class != deviceClass && class != powerClass && class != resourcesClass {
-		m.startDriverOf(p, class)
-	}
-	if k := m.kext; k != nil {
-		if obj := k.drivers[class]; obj != 0 && k.registered[obj] {
-			found = append(found, kextService{k: k, class: class, obj: obj})
+		if class == powerClass {
+			found = append(found, powerRoot{})
 		}
-	}
-	for i, driver := range m.cfg.Drivers {
-		if driver.Class() == class {
-			found = append(found, ioService{driver: driver, index: i})
+		if class == resourcesClass {
+			found = append(found, ioResources{})
 		}
+		if class != deviceClass && class != powerClass && class != resourcesClass {
+			found = append(found, m.matchKextService(p, class)...)
+		}
+		for i, driver := range m.cfg.Drivers {
+			if driver.Class() == class {
+				found = append(found, ioService{driver: driver, index: i})
+			}
+		}
+		return found
 	}
-	return found
+	if name, isName := d["IONameMatch"].(string); isName && name != "" {
+		return m.matchKextService(p, name)
+	}
+	return nil
 }
 
 // ioFound is what an iterator hands out: a service, or an entry of the registry.

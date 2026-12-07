@@ -8,23 +8,62 @@ import (
 	"testing"
 )
 
-func TestIsIOSurfaceMatch(t *testing.T) {
+func TestCanonicalServiceNameAndMatching(t *testing.T) {
 	cases := []struct {
-		dict map[string]any
-		want bool
+		in   string
+		want string
 	}{
-		{map[string]any{"IOProviderClass": "IOSurfaceRoot"}, true},
-		{map[string]any{"IOProviderClass": "IOCoreSurfaceRoot"}, true},
-		{map[string]any{"IONameMatch": "IOSurfaceRoot"}, true},
-		{map[string]any{"IONameMatch": "IOCoreSurfaceRoot"}, true},
-		{map[string]any{"IOProviderClass": "AppleKeyStore"}, false},
-		{map[string]any{"IONameMatch": "AppleSPU"}, false},
-		{map[string]any{}, false},
-		{nil, false},
+		{"IOSurfaceRoot", "IOSurfaceRoot"},
+		{"IOCoreSurfaceRoot", "IOSurfaceRoot"},
+		{"AppleKeyStore", "AppleKeyStore"},
+		{"com_apple_driver_FairPlayIOKit", "com_apple_driver_FairPlayIOKit"},
 	}
 	for _, tc := range cases {
-		if got := isIOSurfaceMatch(tc.dict); got != tc.want {
-			t.Errorf("isIOSurfaceMatch(%v) = %v, want %v", tc.dict, got, tc.want)
+		if got := canonicalServiceName(tc.in); got != tc.want {
+			t.Errorf("canonicalServiceName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	p.m.kext = k
+	const surfObj, fpObj = 0x111000, 0x222000
+	k.services["IOSurfaceRoot"] = surfObj
+	k.services["com_apple_driver_FairPlayIOKit"] = fpObj
+	k.registered[surfObj] = true
+	k.registered[fpObj] = true
+
+	matchDict := func(key, val string) []byte {
+		d := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|1, ioSymbolType<<24|uint32(len(key)+1))
+		d = xpcPadded(append(append(d, key...), 0))
+		d = append(d, le32(ioLast|ioStringType<<24|uint32(len(val)))...)
+		return xpcPadded(append(d, val...))
+	}
+	for _, tc := range []struct {
+		key, val string
+		wantObj  uint64
+		wantCls  string
+	}{
+		{"IOProviderClass", "IOSurfaceRoot", surfObj, "IOSurfaceRoot"},
+		{"IOProviderClass", "IOCoreSurfaceRoot", surfObj, "IOSurfaceRoot"},
+		{"IONameMatch", "IOCoreSurfaceRoot", surfObj, "IOSurfaceRoot"},
+		{"IOProviderClass", "com_apple_driver_FairPlayIOKit", fpObj, "com_apple_driver_FairPlayIOKit"},
+		{"IONameMatch", "com_apple_driver_FairPlayIOKit", fpObj, "com_apple_driver_FairPlayIOKit"},
+		{"IOProviderClass", "AppleSPU", 0, ""},
+	} {
+		got := p.m.matching(p, matchDict(tc.key, tc.val))
+		if tc.wantObj == 0 {
+			if len(got) != 0 {
+				t.Errorf("matching(%s=%s) = %d items, want 0", tc.key, tc.val, len(got))
+			}
+			continue
+		}
+		if len(got) != 1 {
+			t.Fatalf("matching(%s=%s) = %d items, want 1", tc.key, tc.val, len(got))
+		}
+		ks, ok := got[0].(kextService)
+		if !ok || ks.obj != tc.wantObj || ks.class != tc.wantCls {
+			t.Errorf("matching(%s=%s) = %#v, want kextService{obj:%#x class:%s}", tc.key, tc.val, got[0], tc.wantObj, tc.wantCls)
 		}
 	}
 }
@@ -61,40 +100,47 @@ func TestKextLazyActivation(t *testing.T) {
 func newTestKextHost(t *testing.T, p *Process) *kextHost {
 	t.Helper()
 	k := &kextHost{
-		m:                p.m,
-		mapped:           map[uint64]uint32{},
-		symByName:        map[string]uint64{},
-		symByAddr:        map[uint64]string{},
-		traps:            map[uint64]*kextTrap{},
-		nextStub:         kextStubStart,
-		heapNext:         kextHeapBase,
-		heapMapped:       kextHeapBase,
-		allocs:           map[uint64]uint64{},
-		freeLists:        map[uint64][]uint64{},
-		sharedNext:       kextSharedBase,
-		procToTask:       map[*Process]uint64{},
-		taskToProc:       map[uint64]*Process{},
-		taskRefs:         map[uint64]int{},
-		procToBSD:        map[*Process]uint64{},
-		bsdToProc:        map[uint64]*Process{},
-		memDescs:         map[uint64]*kextMemDesc{},
-		memMaps:          map[uint64]*kextMemMap{},
-		sharedMaps:       map[*sharedMemory]*kextSharedMap{},
-		objPorts:         map[uint64]*port{},
-		services:         map[string]uint64{},
-		loadedKexts:      map[string]bool{},
-		iosurfaceClients: map[uint64]bool{},
-		servicePorts:     map[string]*port{},
-		ipcPorts:         map[uint64]*port{},
-		portToIPC:        map[*port]uint64{},
-		vmCopies:         map[uint64][]byte{},
-		zoneSizes:        map[uint64]uint64{},
-		rwLocks:          map[uint64]kextRWLock{},
-		recLocks:         map[uint64]int{},
-		semaphores:       map[uint64]int64{},
-		cmdGates:         map[uint64]kextCmdGate{},
-		threadCalls:      map[uint64]*kextThreadCall{},
-		sp:               kextStackTop - 0x100,
+		m:            p.m,
+		mapped:       map[uint64]uint32{},
+		symByName:    map[string]uint64{},
+		symByAddr:    map[uint64]string{},
+		traps:        map[uint64]*kextTrap{},
+		nextStub:     kextStubStart,
+		heapNext:     kextHeapBase,
+		heapMapped:   kextHeapBase,
+		allocs:       map[uint64]uint64{},
+		freeLists:    map[uint64][]uint64{},
+		sharedNext:   kextSharedBase,
+		procToTask:   map[*Process]uint64{},
+		taskToProc:   map[uint64]*Process{},
+		taskRefs:     map[uint64]int{},
+		procToBSD:    map[*Process]uint64{},
+		bsdToProc:    map[uint64]*Process{},
+		memDescs:     map[uint64]*kextMemDesc{},
+		memMaps:      map[uint64]*kextMemMap{},
+		sharedMaps:   map[*sharedMemory]*kextSharedMap{},
+		objPorts:     map[uint64]*port{},
+		services:     map[string]uint64{},
+		serviceNames: map[string]uint64{},
+		metaClasses:  map[string]*kextMetaClass{},
+		metaByAddr:   map[uint64]*kextMetaClass{},
+		metaAlloc:    map[string]kextMetaAlloc{},
+		loadedKexts:  map[string]bool{},
+		inited:       map[string]bool{},
+		categories:   map[string]bool{},
+		drivers:      map[string]uint64{},
+		registered:   map[uint64]bool{},
+		servicePorts: map[string]*port{},
+		ipcPorts:     map[uint64]*port{},
+		portToIPC:    map[*port]uint64{},
+		vmCopies:     map[uint64][]byte{},
+		zoneSizes:    map[uint64]uint64{},
+		rwLocks:      map[uint64]kextRWLock{},
+		recLocks:     map[uint64]int{},
+		semaphores:   map[uint64]int64{},
+		cmdGates:     map[uint64]kextCmdGate{},
+		threadCalls:  map[uint64]*kextThreadCall{},
+		sp:           kextStackTop - 0x100,
 	}
 	uc, err := newEngine(p.m.backend, kextHooks{k})
 	if err != nil {
@@ -488,11 +534,11 @@ func TestKextMachineCloseWithRegisteredUserClient(t *testing.T) {
 	const closeFn = kextImageBase + 0x50000
 	k.mapZero(closeFn, pageSize, protAll)
 	closedCalled := 0
-	k.patchAddr(closeFn, "__ZN23IOSurfaceRootUserClient11clientCloseEv", func(k *kextHost) {
+	k.patchAddr(closeFn, "__ZN12IOUserClient11clientCloseEv", func(k *kextHost) {
 		closedCalled++
 		k.setX(0, 0)
 	})
-	k.registerSymbol("__ZN23IOSurfaceRootUserClient11clientCloseEv", closeFn)
+	k.registerSymbol("__ZN12IOUserClient11clientCloseEv", closeFn)
 
 	onMain(func() {
 		uc := &kextUserClient{k: k, proc: p, ptr: k.mallocZero(64)}
@@ -948,7 +994,7 @@ func TestKextCopyClientEntitlementTypes(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
 
-	const base = kextImageBase + 0x31000
+	const base = kextImageBase + 0x70000
 	k.mapZero(base, pageSize, protAll)
 
 	type fakeObj struct {
@@ -1071,16 +1117,20 @@ func TestKextVarOutputOSSerialize(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
 
-	const base = kextImageBase + 0x32000
+	const base = kextImageBase + 0x74000
 	k.mapZero(base, pageSize, protAll)
 
 	// Set up minimal OSObject vtable with getMetaClass slot + synthetic OSSerialize object.
 	const (
-		vtBase   = base + 0x200
-		metaAddr = base + 0x400
+		vtBase           = base + 0x200
+		metaAddr         = base + 0x400
+		uc22MetaAddr     = base + 0x420
+		ucClientMetaAddr = base + 0x440
+		uc22VT           = base + 0x600
+		clientVT         = base + 0x700
 	)
 	payload := []byte("bplist00-test-payload")
-	var payloadAddr, serObj uint64
+	var payloadAddr, serObj, client uint64
 	var released bool
 
 	off := uint64(0)
@@ -1092,11 +1142,25 @@ func TestKextVarOutputOSSerialize(t *testing.T) {
 		return addr
 	}
 
-	fnGetMeta := reg("__ZNK8OSObject12getMetaClassEv", func(k *kextHost) { k.setX(0, metaAddr) })
+	fnGetMeta := reg("__ZNK8OSObject12getMetaClassEv", func(k *kextHost) {
+		if k.x(0) == client {
+			k.setX(0, ucClientMetaAddr)
+			return
+		}
+		k.setX(0, metaAddr)
+	})
 	k.registerSymbol("__ZTV8OSObject", vtBase)
 	k.write(vtBase+0x10, le64(fnGetMeta))
-	k.metaByAddr = map[uint64]*kextMetaClass{metaAddr: {name: "OSSerialize", metaAddr: metaAddr}}
-	k.iosurfaceClients = map[uint64]bool{}
+	k.metaClasses = map[string]*kextMetaClass{
+		"OSSerialize":             {name: "OSSerialize", metaAddr: metaAddr},
+		"IOUserClient2022":        {name: "IOUserClient2022", metaAddr: uc22MetaAddr},
+		"IOSurfaceRootUserClient": {name: "IOSurfaceRootUserClient", metaAddr: ucClientMetaAddr, superAddr: uc22MetaAddr},
+	}
+	k.metaByAddr = map[uint64]*kextMetaClass{
+		metaAddr:         k.metaClasses["OSSerialize"],
+		uc22MetaAddr:     k.metaClasses["IOUserClient2022"],
+		ucClientMetaAddr: k.metaClasses["IOSurfaceRootUserClient"],
+	}
 
 	reg("__ZNK11OSSerialize9getLengthEv", func(k *kextHost) {
 		if k.x(0) == serObj {
@@ -1118,21 +1182,28 @@ func TestKextVarOutputOSSerialize(t *testing.T) {
 		}
 		k.setX(0, 0)
 	})
-	reg("__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque", func(k *kextHost) {
+	pureVirt := reg("___cxa_pure_virtual", func(k *kextHost) { k.setX(0, 0) })
+	k.registerSymbol("__ZTV16IOUserClient2022", uc22VT)
+	k.registerSymbol("__ZN16IOUserClient202214externalMethodEjP31IOExternalMethodArgumentsOpaque", pureVirt)
+	k.write(uc22VT+3*8, le64(pureVirt))
+
+	clientExt := reg("__ZN23IOSurfaceRootUserClient14externalMethodEjP31IOExternalMethodArgumentsOpaque", func(k *kextHost) {
 		argsAddr := k.x(2)
 		varOutPtrAddr := k.u64(argsAddr + 0x78)
 		k.write(varOutPtrAddr, le64(serObj))
 		k.setX(0, 0)
 	})
+	k.write(clientVT+2*8, le64(fnGetMeta))
+	k.write(clientVT+3*8, le64(clientExt))
 
 	onMain(func() {
 		payloadAddr = k.malloc(uint64(len(payload)))
 		k.write(payloadAddr, payload)
 		serObj = k.mallocZero(32)
-		k.write(serObj, le64(vtBase+0x10)) // vptr pointing to vtable slot 0
+		k.write(serObj, le64(vtBase+0x10)) // vptr pointing to vtable slot 2
 
-		client := k.mallocZero(32)
-		k.iosurfaceClients[client] = true
+		client = k.mallocZero(32)
+		k.write(client, le64(clientVT+0x10))
 		res, varOut := k.callUserClientExt(p, client, Call{Selector: 30}, true)
 		if res.Code != 0 {
 			t.Fatalf("callUserClientExt code = %#x, want 0", res.Code)
@@ -1147,14 +1218,17 @@ func TestKextVarOutputOSSerialize(t *testing.T) {
 }
 
 func TestFairPlayIOAESAndMatching(t *testing.T) {
-	if !isFairPlayMatch(map[string]any{"IOProviderClass": "com_apple_driver_FairPlayIOKit"}) {
-		t.Fatal("expected FairPlayIOKit IOProviderClass to match")
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	p.m.kext = k
+	const fpObj = 0x333000
+	k.services["com_apple_driver_FairPlayIOKit"] = fpObj
+	k.registered[fpObj] = true
+	if obj, cls := k.findMatchingService("com_apple_driver_FairPlayIOKit"); obj != fpObj || cls != "com_apple_driver_FairPlayIOKit" {
+		t.Fatalf("findMatchingService(FairPlay) = (%#x, %q), want (%#x, com_apple_driver_FairPlayIOKit)", obj, cls, fpObj)
 	}
-	if !isFairPlayMatch(map[string]any{"IONameMatch": "com_apple_driver_FairPlayIOKit"}) {
-		t.Fatal("expected FairPlayIOKit IONameMatch to match")
-	}
-	if isFairPlayMatch(map[string]any{"IOProviderClass": "IOSurfaceRoot"}) {
-		t.Fatal("IOSurfaceRoot must not match FairPlayIOKit")
+	if obj, _ := k.findMatchingService("IOSurfaceRoot"); obj != 0 {
+		t.Fatalf("findMatchingService(IOSurfaceRoot) = %#x, want 0", obj)
 	}
 
 	plain := []byte("0123456789abcdefFEDCBA9876543210")
@@ -1379,10 +1453,11 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 		0x14000001, // b +4
 		0xD65F03C0, // ret
 	))
-	// _microuptime: TPIDR_EL1 first, then S3_4_C15_C10_6
+	// _microuptime: TPIDR_EL1, S3_4_C15_C10_6, and tick-to-usec conversion (udiv/mul).
 	k.write(fnMicroUptime, le32(
 		0xD538D088, // mrs x8, TPIDR_EL1
 		0xD53CFACA, // mrs x10, S3_4_C15_C10_6
+		0x9AC90908, // udiv x8, x8, x9
 		0xD65F03C0, // ret
 	))
 	// _mach_absolute_time (no multiply): must NOT match _clock_interval_to_deadline
@@ -1478,23 +1553,24 @@ func TestStrippedFairPlayResolvers(t *testing.T) {
 	}
 	k.registerSymbol("_kernel_task", kernelTask)
 
-	idx := &strippedIdx{
-		k:          k,
-		kTextStart: textPage,
-		kTextEnd:   textPage + 0x300,
-	}
-	idx.resolveFairPlayGotTargets(map[uint64]bool{
-		fnCopyout:     true,
-		fnCopyin:      true,
-		fnMicroUptime: true,
-		fnMachAbs:     true,
-		fnDeadline:    true,
-		fnReadRandom:  true,
-		fnHostPriv:    true,
-		fnLockFree:    true,
-		fnRWLockFree:  true,
-		fnInTaskOpts:  true,
-		fnWithBytes:   true,
+	idx := newStrippedIdx(k, nil, nil, nil)
+	kernB := &strippedBundle{id: "com.apple.kernel", textStart: textPage, textEnd: textPage + 0x300, code: k.read(textPage, 0x300)}
+	idx.kernB = kernB
+	idx.kTextStart, idx.kTextEnd = textPage, textPage+0x300
+	idx.bundles["com.apple.kernel"] = kernB
+	idx.order = []*strippedBundle{kernB}
+	idx.resolveGOTTargets([]uint64{
+		fnCopyout,
+		fnCopyin,
+		fnMicroUptime,
+		fnMachAbs,
+		fnDeadline,
+		fnReadRandom,
+		fnHostPriv,
+		fnLockFree,
+		fnRWLockFree,
+		fnInTaskOpts,
+		fnWithBytes,
 	})
 	idx.resolveOSStringAndDictHelpers()
 

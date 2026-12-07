@@ -16,11 +16,10 @@ import (
 	"github.com/blacktop/go-macho/pkg/fixupchains"
 )
 
-// Kext host: runs Apple's shipped kernel extensions (starting with com.apple.iokit.IOSurface)
-// directly from the release's MH_FILESET kernelcache inside a dedicated EL0 address space on the
-// machine's CPU backend (Hypervisor.framework, KVM, or Unicorn).
+// Kext host: runs Apple's shipped kernel extensions directly from the release's MH_FILESET
+// kernelcache inside a dedicated EL0 address space on the machine's CPU backend (Hypervisor.framework, KVM, or Unicorn).
 //
-// Both com.apple.kernel and the target kext are mapped at a fixed EL0 TTBR0 base with all
+// com.apple.kernel and each kext loaded after it are mapped at a fixed EL0 TTBR0 base with all
 // LC_DYLD_CHAINED_FIXUPS rebased and PAC-stripped, preserving every PC-relative offset between
 // them. Apple's own libkern/IOKit C++ runtime (OSObject, OSMetaClass, OSDictionary, OSArray,
 // OSData, OSNumber, OSString, OSSymbol, OSSet, IORegistryEntry, IOService, IOUserClient) executes
@@ -80,11 +79,12 @@ type kextHost struct {
 	// threadCallsIdle is that thread calls are taken and never run (see installKPITraps).
 	threadCallsIdle bool
 	libraries       map[string][]string // the bundles each bundle says it needs
-	inited          map[string]bool     // bundles whose load-time functions were run by loadBundle or FairPlay's boot
+	inited          map[string]bool     // bundles whose load-time functions were run by loadBundle
 	categories      map[string]bool     // match categories of IOResources a started driver has taken
 	drivers         map[string]uint64   // drivers started from their personalities, by class
 	registered      map[uint64]bool     // services that have registered themselves
-	booting         bool                // true while bootIOSurface is initializing libkern/IOKit/IOSurface
+	booting         bool                // true while bootKernel is initializing libkern/IOKit
+	checkingShapes  bool                // true during checkShapes shadow resolution (leaves k.traps untouched)
 	trace           bool
 
 	// Mapped EL0 pages (by VPN = addr / pageSize).
@@ -129,7 +129,8 @@ type kextHost struct {
 	objPorts map[uint64]*port // OSObject* -> port (with object: *kextObjPort)
 
 	// Registered IOService* instances captured by IOService::registerService.
-	services map[string]uint64 // class name -> IOService* (e.g. "IOSurfaceRoot")
+	services     map[string]uint64 // class name -> IOService* (e.g. "IOSurfaceRoot")
+	serviceNames map[string]uint64 // runtime entry name -> IOService* (e.g. "IOCoreSurfaceRoot")
 
 	// Live OSMetaClass registrations captured from OSMetaClass::OSMetaClass or __mod_init_func.
 	metaClasses       map[string]*kextMetaClass
@@ -144,47 +145,49 @@ type kextHost struct {
 	ktStride   uint64            // size of struct kalloc_type_view, as __kalloc_type lays them out
 	smrPCPUOff uint64            // offset of smr_pcpu inside struct smr
 
-	// Retained kernelcache image for lazily loading additional kexts (e.g. FairPlayIOKit).
+	// Retained kernelcache image for lazily loading additional kexts.
 	kc          []byte
 	kcFile      *macho.File
+	kernFile    *macho.File
 	loadedKexts map[string]bool
+	loadedOrder []string
+	loadedFiles map[string]*macho.File
+	stripped    *strippedIdx
 
-	// Active IOService instances and their Mach service ports.
-	iosurfaceRoot    uint64
-	fairplayRoot     uint64
-	iosurfaceClients map[uint64]bool
-	servicePorts     map[string]*port
+	// Active IOService Mach service ports.
+	servicePorts map[string]*port
 	// Synthetic kernel ipc_port_t <-> *port bridge for mach_msg_rpc_from_kernel_proper.
 	ipcPorts  map[uint64]*port
 	portToIPC map[*port]uint64
 	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
-	vmCopies         map[uint64][]byte
-	ipcKernelMapAddr uint64
-	rwLocks          map[uint64]kextRWLock      // lck_rw_t* -> {readers, exclusive}
-	recLocks         map[uint64]int             // IORecursiveLock* -> recursive hold depth
-	recLockAt        *[2]uint64                 // where an IORecursiveLock keeps its holder and count (recLockFields)
-	semaphores       map[uint64]int64           // semaphore_t -> current count
-	cmdGates         map[uint64]kextCmdGate     // IOCommandGate* -> {owner, action}
-	threadCalls      map[uint64]*kextThreadCall // thread_call_t -> what it runs
-	threadCallQueue  []uint64                   // those entered and not yet run, in order
-	callDepth        int
-	kernelThreads    []*kextKernelThread          // threads kexts started once the kernel was up (kext_threads.go)
-	inPlace          []kextInPlaceFrame           // waits of code that cannot be parked, innermost last (kext_threads.go)
-	runnableThreads  []*kextKernelThread          // those of them that are to run, in order
-	thread           *kextKernelThread            // the one running, if one is
-	parking          bool                         // the running thread has gone to sleep
-	rootDomain       uint64                       // the root power domain, once a kext has asked for it (resources.go)
-	rootNub          uint64                       // the platform expert's device, the root of the service plane (kext_platform.go)
-	ro               *kextROZones                 // the kernel's read-only zones (kext_zones.go)
-	devices          []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
-	creds            map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
-	labels           map[uint64]map[uint32]uint64 // their MAC labels, by slot
-	interests        map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
-	interestHandler  uint64                       // the handler they are registered with
-	credLabelAt      uint64                       // where in a credential its label is, as AMFI reads it
-	credLabelRead    bool
-	eventSources     []uint64 // the sources added to a work loop that it has to run
-	workToDo         bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
+	vmCopies          map[uint64][]byte
+	ipcKernelMapAddr  uint64
+	rwLocks           map[uint64]kextRWLock      // lck_rw_t* -> {readers, exclusive}
+	recLocks          map[uint64]int             // IORecursiveLock* -> recursive hold depth
+	recLockAt         *[2]uint64                 // where an IORecursiveLock keeps its holder and count (recLockFields)
+	semaphores        map[uint64]int64           // semaphore_t -> current count
+	cmdGates          map[uint64]kextCmdGate     // IOCommandGate* -> {owner, action}
+	threadCalls       map[uint64]*kextThreadCall // thread_call_t -> what it runs
+	threadCallQueue   []uint64                   // those entered and not yet run, in order
+	callDepth         int
+	kernelThreads     []*kextKernelThread          // threads kexts started once the kernel was up (kext_threads.go)
+	inPlace           []kextInPlaceFrame           // waits of code that cannot be parked, innermost last (kext_threads.go)
+	runnableThreads   []*kextKernelThread          // those of them that are to run, in order
+	thread            *kextKernelThread            // the one running, if one is
+	parking           bool                         // the running thread has gone to sleep
+	rootDomain        uint64                       // the root power domain, once a kext has asked for it (resources.go)
+	resourcesWorkLoop uint64                       // shared IOWorkLoop for IOResources::getWorkLoop when !bootsIOKit()
+	rootNub           uint64                       // the platform expert's device, the root of the service plane (kext_platform.go)
+	ro                *kextROZones                 // the kernel's read-only zones (kext_zones.go)
+	devices           []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
+	creds             map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
+	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
+	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
+	interestHandler   uint64                       // the handler they are registered with
+	credLabelAt       uint64                       // where in a credential its label is, as AMFI reads it
+	credLabelRead     bool
+	eventSources      []uint64 // the sources added to a work loop that it has to run
+	workToDo          bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
 	// Trap handoff state between engine hooks and k.call loop.
 	trapKind          kextTrapKind
@@ -633,58 +636,57 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fileset entry com.apple.kernel: %w", err)
 	}
-	iosurfFile, err := f.GetFileSetFileByName("com.apple.iokit.IOSurface")
-	if err != nil {
-		return nil, fmt.Errorf("fileset entry com.apple.iokit.IOSurface: %w", err)
-	}
 
 	k := &kextHost{
-		m:                m,
-		kc:               kc,
-		kcFile:           f,
-		loadedKexts:      map[string]bool{"com.apple.kernel": true, "com.apple.iokit.IOSurface": true},
-		kcBase:           topText.Addr,
-		slide:            kextImageBase - topText.Addr,
-		trace:            m.cfg.Trace,
-		mapped:           map[uint64]uint32{},
-		symByName:        map[string]uint64{},
-		symByAddr:        map[uint64]string{},
-		traps:            map[uint64]*kextTrap{},
-		nextStub:         kextStubStart,
-		heapNext:         kextHeapBase,
-		heapMapped:       kextHeapBase,
-		allocs:           map[uint64]uint64{},
-		freeLists:        map[uint64][]uint64{},
-		sharedNext:       kextSharedBase,
-		procToTask:       map[*Process]uint64{},
-		taskToProc:       map[uint64]*Process{},
-		taskRefs:         map[uint64]int{},
-		procToBSD:        map[*Process]uint64{},
-		bsdToProc:        map[uint64]*Process{},
-		memDescs:         map[uint64]*kextMemDesc{},
-		memMaps:          map[uint64]*kextMemMap{},
-		sharedMaps:       map[*sharedMemory]*kextSharedMap{},
-		objPorts:         map[uint64]*port{},
-		services:         map[string]uint64{},
-		inited:           map[string]bool{},
-		categories:       map[string]bool{},
-		drivers:          map[string]uint64{},
-		registered:       map[uint64]bool{},
-		iosurfaceClients: map[uint64]bool{},
-		servicePorts:     map[string]*port{},
-		ipcPorts:         map[uint64]*port{},
-		portToIPC:        map[*port]uint64{},
-		vmCopies:         map[uint64][]byte{},
-		metaClasses:      map[string]*kextMetaClass{},
-		metaByAddr:       map[uint64]*kextMetaClass{},
-		metaAlloc:        map[string]kextMetaAlloc{},
-		zoneSizes:        map[uint64]uint64{},
-		rwLocks:          map[uint64]kextRWLock{},
-		recLocks:         map[uint64]int{},
-		semaphores:       map[uint64]int64{},
-		cmdGates:         map[uint64]kextCmdGate{},
-		threadCalls:      map[uint64]*kextThreadCall{},
-		sp:               kextStackTop - 0x100,
+		m:            m,
+		kc:           kc,
+		kcFile:       f,
+		kernFile:     kernFile,
+		loadedKexts:  map[string]bool{"com.apple.kernel": true},
+		loadedOrder:  []string{"com.apple.kernel"},
+		loadedFiles:  map[string]*macho.File{"com.apple.kernel": kernFile},
+		kcBase:       topText.Addr,
+		slide:        kextImageBase - topText.Addr,
+		trace:        m.cfg.Trace,
+		mapped:       map[uint64]uint32{},
+		symByName:    map[string]uint64{},
+		symByAddr:    map[uint64]string{},
+		traps:        map[uint64]*kextTrap{},
+		nextStub:     kextStubStart,
+		heapNext:     kextHeapBase,
+		heapMapped:   kextHeapBase,
+		allocs:       map[uint64]uint64{},
+		freeLists:    map[uint64][]uint64{},
+		sharedNext:   kextSharedBase,
+		procToTask:   map[*Process]uint64{},
+		taskToProc:   map[uint64]*Process{},
+		taskRefs:     map[uint64]int{},
+		procToBSD:    map[*Process]uint64{},
+		bsdToProc:    map[uint64]*Process{},
+		memDescs:     map[uint64]*kextMemDesc{},
+		memMaps:      map[uint64]*kextMemMap{},
+		sharedMaps:   map[*sharedMemory]*kextSharedMap{},
+		objPorts:     map[uint64]*port{},
+		services:     map[string]uint64{},
+		serviceNames: map[string]uint64{},
+		inited:       map[string]bool{},
+		categories:   map[string]bool{},
+		drivers:      map[string]uint64{},
+		registered:   map[uint64]bool{},
+		servicePorts: map[string]*port{},
+		ipcPorts:     map[uint64]*port{},
+		portToIPC:    map[*port]uint64{},
+		vmCopies:     map[uint64][]byte{},
+		metaClasses:  map[string]*kextMetaClass{},
+		metaByAddr:   map[uint64]*kextMetaClass{},
+		metaAlloc:    map[string]kextMetaAlloc{},
+		zoneSizes:    map[uint64]uint64{},
+		rwLocks:      map[uint64]kextRWLock{},
+		recLocks:     map[uint64]int{},
+		semaphores:   map[uint64]int64{},
+		cmdGates:     map[uint64]kextCmdGate{},
+		threadCalls:  map[uint64]*kextThreadCall{},
+		sp:           kextStackTop - 0x100,
 	}
 	if os.Getenv("IPSWRUN_KEXT_AUDIT") != "" {
 		k.auditHits = map[string]int{}
@@ -700,39 +702,68 @@ func newKextHost(m *Machine, kc []byte) (*kextHost, error) {
 		return nil, err
 	}
 
-	// Map com.apple.kernel + com.apple.iokit.IOSurface pages into EL0 TTBR0 and rebase fixups.
-	if err := k.mapFilesetEntries(kc, f, true, kernFile, iosurfFile); err != nil {
+	// Map com.apple.kernel pages into EL0 TTBR0 and rebase fixups. Additional bundles load on demand.
+	if err := k.mapFilesetEntries(kc, f, true, kernFile); err != nil {
 		k.close()
 		return nil, err
 	}
 
 	// Derive struct kalloc_type_view::kt_size offset dynamically from __DATA_CONST,__kalloc_type.
-	k.discoverKallocTypeSizeOff(kernFile, iosurfFile)
+	k.discoverKallocTypeSizeOff(kernFile)
 
 	// Load symbols from __LINKEDIT (macOS) or perform structural discovery (stripped iOS).
-	k.loadSymbols(kernFile, iosurfFile)
-	if shapes := os.Getenv("IPSWRUN_KEXT_SHAPES"); shapes != "" && shapes != "fairplay" && len(k.symByName) != 0 {
-		err := k.checkShapes(kc, f, kernFile, iosurfFile)
-		k.close()
-		return nil, err
-	}
+	k.loadSymbols(kernFile)
 	if len(k.symByName) == 0 {
 		k.isIOS = true
-		if err := k.resolveStrippedSymbols(kc, f, kernFile, iosurfFile); err != nil {
+		k.stripped = newStrippedIdx(k, kc, f, kernFile)
+		if err := k.stripped.resolveKernel(); err != nil {
 			k.close()
 			return nil, err
 		}
 	}
 
 	// Install KPI traps at resolved kernel entry points.
-	k.installKPITraps()
+	if err := k.installKPITraps(); err != nil {
+		k.close()
+		return nil, err
+	}
 
-	// Initialize libkern / IOKit static constructors and IOSurface kext!
-	if err := k.bootIOSurface(kernFile, iosurfFile); err != nil {
+	// Initialize core libkern / IOKit runtime.
+	if err := k.bootKernel(kernFile); err != nil {
 		k.close()
 		return nil, err
 	}
 	return k, nil
+}
+
+// loadAdditionalKext maps and symbol/structurally indexes another fileset entry from the retained kernelcache.
+func (k *kextHost) loadAdditionalKext(bundleID string) (*macho.File, error) {
+	if k.kcFile == nil || len(k.kc) == 0 {
+		return nil, fmt.Errorf("no retained kernelcache for loading %s", bundleID)
+	}
+	sub, err := k.kcFile.GetFileSetFileByName(bundleID)
+	if err != nil {
+		return nil, fmt.Errorf("fileset entry %s: %w", bundleID, err)
+	}
+	if err := k.mapFilesetEntries(k.kc, k.kcFile, false, sub); err != nil {
+		return nil, fmt.Errorf("map %s: %w", bundleID, err)
+	}
+	if k.ktSizeOff == 0 {
+		k.discoverKallocTypeSizeOff(sub)
+	}
+	k.loadSymbols(sub)
+	k.loadedKexts[bundleID] = true
+	k.loadedOrder = append(k.loadedOrder, bundleID)
+	k.loadedFiles[bundleID] = sub
+	if k.isIOS && k.stripped != nil {
+		if err := k.stripped.resolveBundle(bundleID, sub); err != nil {
+			return nil, fmt.Errorf("stripped resolution for %s: %w", bundleID, err)
+		}
+		if err := k.installKPITraps(); err != nil {
+			return nil, err
+		}
+	}
+	return sub, nil
 }
 
 func (k *kextHost) setupEngine() error {
@@ -1100,22 +1131,45 @@ func (k *kextHost) loadSymbols(subs ...*macho.File) {
 }
 
 // checkShapes is a measurement, asked for by IPSWRUN_KEXT_SHAPES: on a kernelcache that has
-// symbols it finds the kernel's functions by their shape, as is done of one that has none, and
-// says of each name whether the symbols have it where its shape was found. The run ends there,
-// the finder having left the host as it would be for a kernelcache with no symbols. With the
-// value 2 the instructions at both places are printed, and IPSWRUN_KEXT_DUMP=<symbol> prints
-// those of a symbol, to see what shape a function has. With the value fairplay the run goes on
-// until FairPlay's kexts are loaded, and the names found for them are checked too.
-func (k *kextHost) checkShapes(kc []byte, top, kern, iosurf *macho.File) error {
-	real, realAt := k.symByName, k.symByAddr
+// symbols it finds the kernel's functions by their shape across all loaded bundles, as is done
+// on a stripped kernelcache, and says of each name whether the symbols have it where found.
+func (k *kextHost) checkShapes() error {
+	real, realAt, savedSorted := k.symByName, k.symByAddr, k.symSorted
+	savedVTSlots, savedMeta := k.vtSlots, k.metaAlloc
+	savedClasses, savedByAddr := k.metaClasses, k.metaByAddr
+	savedZoneCreate, savedRootAddr, savedIOStart := k.internalZoneCreate, k.gRegistryRootAddr, k.ioStartIOKitAddr
 	k.symByName, k.symByAddr, k.symSorted = map[string]uint64{}, map[uint64]string{}, nil
-	if err := k.resolveStrippedSymbols(kc, top, kern, iosurf); err != nil {
+	k.vtSlots = nil
+	k.metaAlloc = map[string]kextMetaAlloc{}
+	k.metaClasses = map[string]*kextMetaClass{}
+	k.metaByAddr = map[uint64]*kextMetaClass{}
+	k.checkingShapes = true
+	defer func() {
+		k.checkingShapes = false
+		k.symByName, k.symByAddr, k.symSorted = real, realAt, savedSorted
+		k.vtSlots, k.metaAlloc = savedVTSlots, savedMeta
+		k.metaClasses, k.metaByAddr = savedClasses, savedByAddr
+		k.internalZoneCreate, k.gRegistryRootAddr, k.ioStartIOKitAddr = savedZoneCreate, savedRootAddr, savedIOStart
+	}()
+
+	idx := newStrippedIdx(k, k.kc, k.kcFile, k.kernFile)
+	if err := idx.resolveKernel(); err != nil {
 		return fmt.Errorf("kext shapes: %w", err)
+	}
+	for _, id := range k.loadedOrder {
+		if id == "com.apple.kernel" {
+			continue
+		}
+		if sub := k.loadedFiles[id]; sub != nil {
+			if err := idx.resolveBundle(id, sub); err != nil {
+				return fmt.Errorf("kext shapes (%s): %w", id, err)
+			}
+		}
 	}
 	if at := real[os.Getenv("IPSWRUN_KEXT_DUMP")]; at != 0 {
 		line := fmt.Sprintf("DUMP %#x:", at-k.slide)
 		for pc := at; pc < at+480; pc += 4 {
-			line += fmt.Sprintf(" %08x", k.u32(pc))
+			line += fmt.Sprintf(" %08x", k.origWord(pc))
 		}
 		fmt.Fprintln(os.Stderr, line)
 	}
@@ -1217,12 +1271,21 @@ func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
 		}
 		return false
 	}
+	if k.checkingShapes {
+		return true
+	}
+	if len(k.notFound) > 0 {
+		k.notFound = slices.DeleteFunc(k.notFound, func(s string) bool { return s == name })
+	}
 	if _, mapped := k.mapped[addr/pageSize]; !mapped {
 		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is at %#x, which is not loaded", name, addr-k.slide))
 		return false
 	}
-	if was := k.traps[addr]; was != nil && was.name != name && reflect.ValueOf(was.handler).Pointer() != reflect.ValueOf(handler).Pointer() {
-		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is where %s is, and is answered as itself and not as that", name, was.name))
+	if was := k.traps[addr]; was != nil {
+		if was.name != name && reflect.ValueOf(was.handler).Pointer() != reflect.ValueOf(handler).Pointer() {
+			k.unanswered = append(k.unanswered, fmt.Sprintf("%s is where %s is, and is answered as itself and not as that", name, was.name))
+		}
+		return true
 	}
 	orig := k.u32(addr)
 	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))

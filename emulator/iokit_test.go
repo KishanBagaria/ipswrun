@@ -307,8 +307,14 @@ func TestKextServiceInPlane(t *testing.T) {
 func TestKextServiceIDsAndRetainCounts(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
-	k.iosurfaceRoot = k.mallocZero(64)
-	k.fairplayRoot = k.mallocZero(64)
+	surf := k.mallocZero(64)
+	fp := k.mallocZero(64)
+	k.services["IOSurfaceRoot"] = surf
+	k.services["com_apple_driver_FairPlayIOKit"] = fp
+	k.drivers["IOSurfaceRoot"] = surf
+	k.drivers["com_apple_driver_FairPlayIOKit"] = fp
+	k.registered[surf] = true
+	k.registered[fp] = true
 	const openFn = kextImageBase + 0x10000
 	k.mapZero(openFn, pageSize, protAll)
 	var nextClient uint64 = 0x50000

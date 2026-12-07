@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -136,18 +137,33 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 // before any process is (IOKitBSDInit, from bsd_init).
 var kernelResources = []string{"IOKit", "IOBSD"}
 
+// serviceAliases maps runtime names registered via IORegistryEntry::setName in driver code
+// (outside __PRELINK_INFO personalities) back to the personality's IOClass.
+// On iOS, IOSurfaceRoot::start calls setName("IOCoreSurfaceRoot").
+var serviceAliases = map[string]string{
+	"IOCoreSurfaceRoot": "IOSurfaceRoot",
+}
+
+func canonicalServiceName(name string) string {
+	if alias, ok := serviceAliases[name]; ok {
+		return alias
+	}
+	return name
+}
+
 // startDriverOf starts the driver of a class that the kernel would have started on IOResources
 // as the system started, the first time a program looks for that class: one whose personality
 // waits only for resources the kernel publishes itself or a program has published. A driver of
 // the class that waits for any other resource stops the run, whether the machine has it being
 // unknown.
 func (m *Machine) startDriverOf(p *Process, class string) {
+	class = canonicalServiceName(class)
 	info := m.bundleInfo()
 	if info == nil || !slices.ContainsFunc(info.personalities, func(pers kextPersonality) bool { return pers.class == class }) {
 		return
 	}
 	k := m.ensureKext(p)
-	if k == nil || k.drivers[class] != 0 {
+	if k == nil || k.drivers[class] != 0 || k.services[class] != 0 {
 		return
 	}
 	prev := k.caller
@@ -246,8 +262,14 @@ func (k *kextHost) startResourceDriver(class string) {
 
 // resourcesObject is the kernel's own IOResources, which its IOService::initialize made.
 func (k *kextHost) resourcesObject() uint64 {
+	if obj := k.services["IOResources"]; obj != 0 {
+		return obj
+	}
 	if fn := k.symByName["__ZN9IOService18getResourceServiceEv"]; fn != 0 {
-		return k.call(fn)
+		if obj := k.call(fn); obj != 0 {
+			k.services["IOResources"] = obj
+			return obj
+		}
 	}
 	return 0
 }
@@ -407,8 +429,8 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 	if err != nil {
 		return err
 	}
-	if k.isIOS {
-		return fmt.Errorf("the kernelcache names none of its functions, and what %s calls of the kernel is not found by shape", id)
+	if shapes := os.Getenv("IPSWRUN_KEXT_SHAPES"); shapes != "" && shapes != "fairplay" && !k.isIOS && id == "com.apple.iokit.IOSurface" {
+		return k.checkShapes()
 	}
 	// The kernel keeps the name preModLoad is given, uncopied, until postModLoad has made a
 	// symbol of it, and that symbol until it is released there; it is the kext's own, so it
@@ -560,7 +582,31 @@ func (k *kextHost) startDriver(pers kextPersonality, provider uint64) error {
 	}
 	k.categories[pers.category] = true
 	k.drivers[pers.class] = inst
+	if os.Getenv("IPSWRUN_KEXT_SHAPES") == "fairplay" && !k.isIOS && pers.bundle == "com.apple.driver.FairPlayIOKit" {
+		return k.checkShapes()
+	}
 	return nil
+}
+
+func kpiIOResourcesGetWorkLoop(k *kextHost) {
+	// Without a platform expert (!bootsIOKit()), IOResources::getWorkLoop() would dereference a
+	// nil gPlatform pointer when invoked on the gIOResources singleton. Real XNU returns the
+	// platform's shared IOWorkLoop* (never NULL); lazily allocate and cache one via workLoop().
+	if k.rootNub == 0 && k.x(0) != 0 && k.x(0) == k.services["IOResources"] {
+		if k.resourcesWorkLoop == 0 {
+			fn := k.symByName["__ZN10IOWorkLoop8workLoopEv"]
+			if fn == 0 {
+				stopKind(StopUnimplemented, "kext IOResources::getWorkLoop: IOWorkLoop::workLoop not found")
+			}
+			k.resourcesWorkLoop = k.call(fn)
+			if k.resourcesWorkLoop == 0 {
+				stopKind(StopUnimplemented, "kext IOResources::getWorkLoop: IOWorkLoop::workLoop returned NULL")
+			}
+		}
+		k.setX(0, k.resourcesWorkLoop)
+		return
+	}
+	k.passThrough = true
 }
 
 // kpiGetPMRootDomain is IOService::getPMRootDomain: the kernel's root power domain, which the
