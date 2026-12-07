@@ -692,9 +692,15 @@ func (o *options) runAll(releases []release) (int, error) {
 		return bisectReleases(releases, o.runOne, os.Stdout, os.Stderr), nil
 	}
 	if len(releases) == 1 && len(skipped) == 0 {
-		// One run: what the guest writes is passed on as it writes it. A trace already echoes it.
+		// One run: what the guest writes is passed on as it writes it, and the guest has the
+		// terminal, if there is one. A trace on the terminal already echoes what the guest
+		// writes and keeps it from the terminal; one kept elsewhere (2>file) leaves the guest
+		// its standard output and the terminal, so that it can still be answered.
 		if !o.Trace {
-			o.liveStdout, o.liveStderr = os.Stdout, os.Stderr
+			o.liveStderr = os.Stderr
+		}
+		if !o.Trace || !term.IsTerminal(int(os.Stderr.Fd())) {
+			o.liveStdout = os.Stdout
 			o.interactive = term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 		}
 		out := o.runOne(releases[0], "")
