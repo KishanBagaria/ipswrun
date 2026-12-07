@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/blacktop/go-macho"
 	"github.com/blacktop/go-plist"
 )
 
@@ -129,6 +130,49 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 	}
 }
 
+// kernelResources are the resources the kernel itself publishes on IOResources as it starts,
+// whatever the machine: IOKit, once power management's root is published
+// (IOService::publishPMRootDomain, iokit/Kernel/IOService.cpp).
+var kernelResources = []string{"IOKit"}
+
+// startDriverOf starts the driver of a class that the kernel would have started on IOResources
+// as the system started, the first time a program looks for that class: one whose personality
+// waits only for resources the kernel publishes itself or a program has published. A driver of
+// the class that waits for any other resource stops the run, whether the machine has it being
+// unknown.
+func (m *Machine) startDriverOf(p *Process, class string) {
+	info := m.bundleInfo()
+	if info == nil || !slices.ContainsFunc(info.personalities, func(pers kextPersonality) bool { return pers.class == class }) {
+		return
+	}
+	k := m.ensureKext(p)
+	if k == nil || k.drivers[class] != 0 {
+		return
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	for _, pers := range k.resourcePersonalities() {
+		if pers.class != class || k.categories[pers.category] {
+			continue
+		}
+		for _, key := range pers.resources {
+			if _, published := m.resources[key]; !published && !slices.Contains(kernelResources, key) {
+				stopKind(StopUnimplemented, "the driver %s of %s waits for the resource %s: whether a %s has it is not known",
+					pers.class, pers.bundle, key, m.cfg.Cache.Platform)
+			}
+		}
+		provider := k.resourcesObject()
+		if provider == 0 {
+			stopKind(StopUnimplemented, "the driver %s of %s is to start on IOResources, which this kernel's image does not name", pers.class, pers.bundle)
+		}
+		p.note("  IOKit driver %s of %s started on IOResources", pers.class, pers.bundle)
+		if err := k.startDriver(pers, provider); err != nil {
+			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
+		}
+	}
+}
+
 // resourcesObject is the kernel's own IOResources, which its IOService::initialize made.
 func (k *kextHost) resourcesObject() uint64 {
 	if fn := k.symByName["__ZN9IOService18getResourceServiceEv"]; fn != 0 {
@@ -150,18 +194,48 @@ var passiveMatchKeys = []string{"IONameMatch", "IOPropertyMatch", "IOPropertyExi
 	"IOParentMatch", "IOLocationMatch", "IOMatchedServiceCountMatch", "IOResourceMatched", "IOUserServerName"}
 
 // resourcePersonalities are the personalities of the kernelcache's own bundles that wait for a
-// resource on IOResources, read from the information the kernelcache carries of each bundle
-// (__PRELINK_INFO): the kernel's catalogue starts from the same.
+// resource on IOResources (see bundleInfo).
 func (k *kextHost) resourcePersonalities() []kextPersonality {
-	if k.personalitiesRead {
-		return k.personalities
-	}
-	k.personalitiesRead = true
-	sec := k.kcFile.Section("__PRELINK_INFO", "__info")
-	if sec == nil || uint64(sec.Offset)+sec.Size > uint64(len(k.kc)) {
+	info := k.m.bundleInfo()
+	if info == nil {
 		stopKind(StopUnimplemented, "kext host: the kernelcache carries no information of its bundles (__PRELINK_INFO)")
 	}
-	raw := k.kc[sec.Offset : uint64(sec.Offset)+sec.Size]
+	k.libraries = info.libraries
+	return info.personalities
+}
+
+// kernelBundles is what the kernelcache carries of its bundles (__PRELINK_INFO), which the
+// kernel's catalogue starts from: the bundles each needs, and the personalities that wait for a
+// resource on IOResources.
+type kernelBundles struct {
+	libraries     map[string][]string
+	personalities []kextPersonality
+	byProvider    map[string][]kextPersonality // every personality, by its IOProviderClass
+}
+
+// bundleInfo reads what the kernelcache carries of its bundles, once, without starting the kext
+// host; nil where there is no kernelcache of bundles (MH_FILESET).
+func (m *Machine) bundleInfo() *kernelBundles {
+	if m.bundlesRead {
+		return m.bundles
+	}
+	m.bundlesRead = true
+	kc, err := m.readKernelCache()
+	if err != nil {
+		stopf("kext host: cannot read kernelcache: %v", err)
+	}
+	if len(kc) == 0 {
+		return nil
+	}
+	f, err := macho.NewFile(bytes.NewReader(kc))
+	if err != nil || f.FileHeader.Type != 0xc { // MH_FILESET
+		return nil
+	}
+	sec := f.Section("__PRELINK_INFO", "__info")
+	if sec == nil || uint64(sec.Offset)+sec.Size > uint64(len(kc)) {
+		return nil
+	}
+	raw := kc[sec.Offset : uint64(sec.Offset)+sec.Size]
 	if i := bytes.IndexByte(raw, 0); i >= 0 {
 		raw = raw[:i]
 	}
@@ -169,21 +243,25 @@ func (k *kextHost) resourcePersonalities() []kextPersonality {
 	if _, err := plist.Unmarshal(raw, &info); err != nil {
 		stopKind(StopUnimplemented, "kext host: the kernelcache's information of its bundles is not read: %v", err)
 	}
+	b := &kernelBundles{libraries: map[string][]string{}, byProvider: map[string][]kextPersonality{}}
 	bundles, _ := info["_PrelinkInfoDictionary"].([]any)
-	k.libraries = map[string][]string{}
-	for _, b := range bundles {
-		bundle, _ := b.(map[string]any)
+	for _, one := range bundles {
+		bundle, _ := one.(map[string]any)
 		id, _ := bundle["CFBundleIdentifier"].(string)
 		if id == "" {
 			continue
 		}
 		if libs, ok := bundle["OSBundleLibraries"].(map[string]any); ok {
-			k.libraries[id] = slices.Sorted(maps.Keys(libs))
+			b.libraries[id] = slices.Sorted(maps.Keys(libs))
 		}
 		all, _ := bundle["IOKitPersonalities"].(map[string]any)
 		for _, name := range slices.Sorted(maps.Keys(all)) {
 			table, _ := all[name].(map[string]any)
-			if provider, _ := table["IOProviderClass"].(string); provider != resourcesClass {
+			provider, _ := table["IOProviderClass"].(string)
+			if class, _ := table["IOClass"].(string); provider != "" && class != "" {
+				b.byProvider[provider] = append(b.byProvider[provider], kextPersonality{bundle: id, name: name, class: class, table: table})
+			}
+			if provider != resourcesClass {
 				continue
 			}
 			pers := kextPersonality{bundle: id, name: name, table: table}
@@ -211,11 +289,12 @@ func (k *kextHost) resourcePersonalities() []kextPersonality {
 				}
 			}
 			if pers.resources != nil {
-				k.personalities = append(k.personalities, pers)
+				b.personalities = append(b.personalities, pers)
 			}
 		}
 	}
-	return k.personalities
+	m.bundles = b
+	return b
 }
 
 // loadBundle maps a bundle of the kernelcache and runs what it runs when loaded, after the
@@ -226,6 +305,11 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 	}
 	if depth > 32 {
 		return fmt.Errorf("the bundles %s needs go round", id)
+	}
+	if k.libraries == nil && k.m != nil {
+		if info := k.m.bundleInfo(); info != nil {
+			k.libraries = info.libraries
+		}
 	}
 	for _, lib := range k.libraries[id] {
 		if err := k.loadBundle(lib, depth+1); err != nil {
@@ -239,12 +323,13 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 	if k.isIOS {
 		return fmt.Errorf("the kernelcache names none of its functions, and what %s calls of the kernel is not found by shape", id)
 	}
+	// The kernel keeps the name preModLoad is given, uncopied, until postModLoad has made a
+	// symbol of it, and that symbol until it is released there; it is the kext's own, so it
+	// stays as long as the bundle does.
 	var handle uint64
 	pre, post := k.symByName["__ZN11OSMetaClass10preModLoadEPKc"], k.symByName["__ZN11OSMetaClass11postModLoadEPv"]
 	if pre != 0 {
-		cs := k.allocCString(id)
-		handle = k.call(pre, cs)
-		k.free(cs)
+		handle = k.call(pre, k.allocCString(id))
 	}
 	if err := k.runModInit(sub, id); err != nil {
 		return err
@@ -349,4 +434,84 @@ func (k *kextHost) startDriver(pers kextPersonality, provider uint64) error {
 	k.categories[pers.category] = true
 	k.drivers[pers.class] = inst
 	return nil
+}
+
+// kpiGetPMRootDomain is IOService::getPMRootDomain: the kernel's root power domain, which the
+// platform expert makes as it starts (IOPlatformExpert::PMInstantiatePowerDomains: made, put
+// under the platform, and started). The host has no platform expert started, and no power
+// management (PMinit does nothing, see installKPITraps), which the root domain's start sets up
+// and runs on: it is made the first time a kext asks for it, and put under the root of the
+// service plane, the platform expert's device, and is not started.
+func kpiGetPMRootDomain(k *kextHost) {
+	if k.rootDomain == 0 {
+		k.rootDomain = k.makePMRootDomain()
+	}
+	k.setX(0, k.rootDomain)
+}
+
+func (k *kextHost) makePMRootDomain() uint64 {
+	construct, serviceRoot := k.symByName["__ZN14IOPMrootDomain9constructEv"], k.symByName["__ZN9IOService14getServiceRootEv"]
+	if construct == 0 || serviceRoot == 0 {
+		stopKind(StopUnimplemented, "kext host: a kext asks for the root power domain, and IOPMrootDomain::construct or IOService::getServiceRoot is not among the kernel's functions")
+	}
+	platform := k.call(serviceRoot)
+	if platform == 0 {
+		platform = k.makeServiceRoot()
+	}
+	root := k.call(construct)
+	if root == 0 {
+		stopKind(StopUnimplemented, "kext host: IOPMrootDomain::construct made no root power domain")
+	}
+	attach := k.virtualMethod(root, "__ZTV9IOService", "__ZN9IOService6attachEPS_")
+	if attach == 0 || k.call(attach, root, platform)&0xff == 0 {
+		stopKind(StopUnimplemented, "kext host: the root power domain would not attach to the platform expert's device")
+	}
+	return root
+}
+
+// makeServiceRoot makes the root of the service plane as StartIOKit does: the platform
+// expert's device, made from the device tree's root and attached to nothing, which makes it the
+// root (IOService::attach). The host has no device tree, and the device is made without one,
+// which IOPlatformExpertDevice::init(NULL) does by IOService's init alone.
+func (k *kextHost) makeServiceRoot() uint64 {
+	dev := k.allocClass("IOPlatformExpertDevice")
+	if dev == 0 {
+		stopKind(StopUnimplemented, "kext host: the root of the service plane is to be made, and IOPlatformExpertDevice is not among the kernel's classes")
+	}
+	init := k.virtualMethod(dev, "__ZTV9IOService", "__ZN9IOService4initEP12OSDictionary")
+	attach := k.virtualMethod(dev, "__ZTV9IOService", "__ZN9IOService6attachEPS_")
+	if init == 0 || attach == 0 || k.call(init, dev, 0)&0xff == 0 || k.call(attach, dev, k.rootProvider(attach))&0xff == 0 {
+		stopKind(StopUnimplemented, "kext host: the platform expert's device would not be made the root of the service plane")
+	}
+	return dev
+}
+
+// rootProvider is what IOService::attach is given to make a service the root: nothing in the
+// kernel the source is of, and in later ones the object attach first holds its provider against
+// (a global it loads and compares the provider with before all else).
+func (k *kextHost) rootProvider(attach uint64) uint64 {
+	var page [32]uint64
+	var loaded [32]uint64
+	for i := range 16 {
+		pc := attach + uint64(i*4)
+		w := k.u32(pc)
+		switch {
+		case w&0x9F000000 == 0x90000000: // adrp
+			imm := int64((w>>29&3)|(w>>5&0x7FFFF)<<2) << 43 >> 31
+			page[w&0x1F] = uint64(int64(pc&^0xFFF) + imm)
+		case w&0xFFC00000 == 0xF9400000: // ldr xt, [xn, #imm]
+			if rn := w >> 5 & 0x1F; page[rn] != 0 {
+				loaded[w&0x1F] = k.u64(page[rn] + uint64(w>>10&0xFFF)*8)
+			}
+		case w&0xFFE0FC1F == 0xEB00001F: // cmp xn, xm
+			rn, rm := w>>5&0x1F, w>>16&0x1F
+			if rn == 1 && loaded[rm] != 0 {
+				return loaded[rm]
+			}
+			if rm == 1 && loaded[rn] != 0 {
+				return loaded[rn]
+			}
+		}
+	}
+	return 0
 }

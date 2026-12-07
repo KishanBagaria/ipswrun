@@ -520,7 +520,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err

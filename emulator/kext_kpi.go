@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"crypto/rand"
 	"fmt"
 	"maps"
 	"reflect"
@@ -68,8 +69,9 @@ func (k *kextHost) patchAddr(addr uint64, name string, handler kextKPIHandler) {
 		}
 		return
 	}
+	orig := k.u32(addr)
 	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
-	k.traps[addr] = &kextTrap{name: name, handler: handler}
+	k.traps[addr] = &kextTrap{name: name, handler: handler, orig: orig}
 }
 
 // installKPITraps resolves low-level kernel KPI symbols by name and patches their entry points
@@ -167,8 +169,16 @@ func (k *kextHost) installKPITraps() {
 	k.patchAddr(internalZoneCreate, "_zone_create_ext_internal", kpiZoneCreate)
 	k.patchAddr(internalZfreeExt, "_zfree_ext_internal", kpiZfreeExt)
 	k.patchAddr(internalZfreeSMR, "_zfree_smr_internal", kpiZfree)
-	k.patchAny([]string{"_zfree_ro"}, kpiZfree)
-	k.patchAny([]string{"_zalloc_ro"}, kpiZallocFlags)
+	if k.setupROZones(); k.ro != nil {
+		k.patchSymbol("_zalloc_ro", kpiZallocRO)
+		k.patchSymbol("_zfree_ro", kpiZfreeRO)
+		k.patchSymbol("_zalloc_ro_mut", kpiZallocROMut)
+		k.patchSymbol("_zalloc_ro_mut_atomic", kpiZallocROMutAtomic)
+		k.patchSymbol("_zalloc_ro_clear", kpiZallocROClear)
+	} else {
+		k.patchAny([]string{"_zfree_ro"}, kpiZfree)
+		k.patchAny([]string{"_zalloc_ro"}, kpiZallocFlags)
+	}
 	if internalPreModAlloc != 0 && internalPreModAlloc != internalKallocExt {
 		k.patchAddr(internalPreModAlloc, "_zalloc_view_internal", kpiKallocTypeImpl)
 	}
@@ -267,6 +277,12 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_kfree_type_impl", "_kfree_type_impl_external", "_kfree_type_var_impl", "_kfree_type_var_impl_external"}, kpiKfreeTypeImpl)
 	k.patchAny([]string{"_zalloc_flags", "_zalloc_internal"}, kpiZallocFlags)
 	k.patchSymbol("_zalloc_ext", kpiZallocExt)
+	// zalloc_permanent's body (_zalloc_permanent(zone, size, mask)), which has no name the kernel
+	// exports: what kdp_register_callout and cpu_event_register_callback call first, as their
+	// source does (zalloc_permanent_type), when both call the same.
+	if a, b := k.firstBL(k.symByName["_kdp_register_callout"], 32), k.firstBL(k.symByName["_cpu_event_register_callback"], 32); a != 0 && a == b {
+		k.patchAddr(a, "_zalloc_permanent", kpiZallocPermanent)
+	}
 	k.patchAny([]string{"_zfree_ext", "_zfree_id", "_zfree"}, kpiZfree)
 	k.patchAny([]string{"_zone_create", "_zone_create_ext"}, kpiZoneCreate)
 	k.patchAny([]string{"_OSAddAtomic", "_OSAddAtomicLong"}, kpiOSAddAtomic)
@@ -329,14 +345,27 @@ func (k *kextHost) installKPITraps() {
 	if semSig := k.firstBL(k.symByName["_semaphore_signal"], 16); semSig != 0 {
 		k.patchAddr(semSig, "_semaphore_signal_internal", kpiSemaphoreSignal)
 	}
-	k.patchAny([]string{"_IOLockWakeup", "_IORecursiveLockWakeup", "_thread_wakeup_prim", "_thread_wakeup_thread"}, kpiReturnZero)
+	k.patchSymbol("_IOLockWakeup", kpiIOLockWakeup)
+	k.patchSymbol("_thread_wakeup_prim", kpiThreadWakeupPrim)
+	k.patchSymbol("_thread_wakeup_thread", kpiThreadWakeupThread)
 	if wuInt := k.firstBranchTarget(k.symByName["_wakeup_one_with_inheritor"], 8); wuInt != 0 {
 		k.patchAddr(wuInt, "_wakeup_with_inheritor_internal", kpiReturnNotWaiting)
 	}
 	k.patchAny([]string{"_wakeup_one_with_inheritor", "_wakeup_all_with_inheritor"}, kpiReturnNotWaiting)
 	// Blocking sleep/wait primitives cannot be silently faked as awakened under single-threaded
 	// cooperative kext execution; stop explicitly with StopUnimplemented if ever called.
-	k.patchAny([]string{"_IOLockSleep", "_IOLockSleepDeadline", "_IORecursiveLockSleep", "_assert_wait_deadline", "_thread_block"}, nil)
+	k.patchSymbol("_IOLockSleep", kpiIOLockSleep)
+	k.patchSymbol("_lck_mtx_sleep", kpiLckMtxSleep)
+	k.patchSymbol("_assert_wait", kpiAssertWait)
+	// thread_block and thread_block_parameter are thread_block_reason(continuation, parameter,
+	// AST_NONE), which the kernel's own code calls where it inlines them: that is answered.
+	if reason := k.firstBranchTarget(k.symByName["_thread_block_parameter"], 4); reason != 0 {
+		k.patchAddr(reason, "_thread_block_reason", kpiThreadBlockParameter)
+	} else {
+		k.patchSymbol("_thread_block", kpiThreadBlock)
+		k.patchSymbol("_thread_block_parameter", kpiThreadBlockParameter)
+	}
+	k.patchAny([]string{"_IOLockSleepDeadline", "_assert_wait_deadline"}, nil)
 
 	// ---- 3. IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap ----
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"}, kpiBufferMDInTaskWithOptions)
@@ -352,6 +381,8 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"__ZN21IOSubMemoryDescriptor12withSubRangeEP18IOMemoryDescriptoryyj"}, kpiSubMDWithSubRange)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy"}, kpiMDCreateMappingInTask)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor3mapEj"}, kpiMDMap)
+	k.patchSymbol("__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj", kpiMDWithPhysicalAddress)
+	k.patchSymbol("_pmap_find_phys", kpiPmapFindPhys)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor12setOwnershipEP4taskij", "__ZN25IOGeneralMemoryDescriptor12setOwnershipEP4taskij"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor13getPageCountsEPyS0_S0_"}, kpiMDGetPageCounts)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDescriptorIDEv"}, kpiMDGetID)
@@ -399,6 +430,11 @@ func (k *kextHost) installKPITraps() {
 	}
 	k.patchAny([]string{"_current_task"}, kpiCurrentTask)
 	k.patchAny([]string{"_current_thread"}, kpiCurrentThread)
+	// The kernel's random numbers, which it draws from corecrypto's generator once that kext has
+	// started and from the CPU's own source of entropy, are the host's.
+	k.installPRNG()
+	k.patchAny([]string{"_read_random"}, kpiReadRandom)
+	k.patchAny([]string{"_random"}, kpiRandom)
 	k.patchAny([]string{"_get_bsdtask_info"}, kpiGetBSDTaskInfo)
 	k.patchAny([]string{"_get_task_map", "_get_task_map_reference"}, kpiGetTaskMap)
 	k.patchAny([]string{"_vm_map_deallocate"}, kpiLockNoop)
@@ -410,6 +446,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"_proc_selfname"}, kpiProcSelfName)
 	k.patchAny([]string{"_proc_uniqueid"}, kpiProcUniqueID)
 	k.patchAny([]string{"_proc_rele"}, kpiReturnZero)
+	k.installCredKPIs()
 	k.patchAny([]string{"_task_reference", "_task_reference_external"}, kpiTaskReference)
 	k.patchAny([]string{"_task_deallocate", "_task_deallocate_external"}, kpiTaskDeallocate)
 	k.patchAny([]string{"_copyin"}, kpiCopyin)
@@ -423,13 +460,23 @@ func (k *kextHost) installKPITraps() {
 	// ---- 5. IOKit Registry / Service / WorkLoop / Time / Logging ----
 	k.patchAny([]string{"__ZN9IOService15registerServiceEj"}, kpiRegisterService)
 	k.patchAny([]string{"__ZN9IOService17addNeededResourceEPKc"}, kpiLockNoop)
-	k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
-	k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
-	k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
-	k.patchAny([]string{"__ZN10IOWorkLoop19signalWorkAvailableEv"}, kpiWorkLoopSignal)
-	k.patchAny([]string{"__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateAlloc)
-	k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
-	k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
+	if !k.bootsIOKit() {
+		k.patchAny([]string{"__ZN9IOService6PMinitEv", "__ZN9IOService6PMstopEv", "__ZN9IOService10joinPMtreeEPS_"}, kpiLockNoop)
+	}
+	if !k.bootsIOKit() {
+		k.patchAny([]string{"__ZN10IOWorkLoop8workLoopEv"}, kpiWorkLoopAlloc)
+		k.patchAny([]string{"__ZN10IOWorkLoop14addEventSourceEP13IOEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"}, kpiWorkLoopEventSource)
+		k.patchAny([]string{"__ZN10IOWorkLoop19signalWorkAvailableEv"}, kpiWorkLoopSignal)
+		k.patchAny([]string{"__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateAlloc)
+		k.patchAny([]string{"__ZN13IOCommandGate4initEP8OSObjectPFiS1_PvS2_S2_S2_E"}, kpiCommandGateInit)
+	}
+	if !k.bootsIOKit() {
+		k.patchSymbol("__ZN9IOService15getPMRootDomainEv", kpiGetPMRootDomain)
+	}
+	if !k.bootsIOKit() {
+		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
+		k.patchAny([]string{"__ZN13IOCommandGate10runCommandEPvS0_S0_S0_"}, kpiCommandGateRunCommand)
+	}
 	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_clock_get_uptime"}, kpiClockGetUptime)
@@ -467,6 +514,11 @@ func (k *kextHost) installKPITraps() {
 		k.patchAny([]string{"_thread_call_enter", "_thread_call_enter1"}, kpiThreadCallEnter)
 		k.patchAny([]string{"_thread_call_cancel", "_thread_call_cancel_wait"}, kpiThreadCallCancel)
 		k.patchAny([]string{"_thread_call_enter_delayed"}, kpiThreadCallLater)
+		// thread_call_enter_delayed and its kin (enter1_delayed, _with_leeway, which the kernel's
+		// IOTimerEventSource calls and does not export) are thread_call_enter_delayed_internal.
+		if internal := k.firstBranchTarget(k.symByName["_thread_call_enter_delayed"], 20); internal != 0 {
+			k.patchAddr(internal, "_thread_call_enter_delayed_internal", kpiThreadCallLaterInternal)
+		}
 	}
 	k.patchAny([]string{"_semaphore_create"}, kpiSemaphoreCreate)
 	k.patchAny([]string{"_semaphore_destroy"}, kpiSemaphoreDestroy)
@@ -710,6 +762,8 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 
 	// Initialize static ZONE_DEFINE globals (OSSymbol, etc.) and OSMetaClass mutex globals.
 	k.initStartupZones(kern)
+	k.initKallocTypeViews(kern)
+	k.initStartupHashes(kern)
 	k.initLibkernLocks()
 
 	loadModule := func(sub *macho.File, name string, afterInit func()) error {
@@ -814,11 +868,31 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 	}); err != nil {
 		return err
 	}
+	// iokit_post_constructor_init, whole, where it is found and the kernel boots IOKit itself;
+	// otherwise the parts of it the host knows by name, and IOPlatformActionsInitialize, which it
+	// calls (the queues IOService::terminate takes a service's platform actions off): after
+	// them, once the registry's initialize has made OSSymbol's pool ready for the symbols it makes.
+	postInit, regInitAt := uint64(0), uint64(0)
+	if !k.isIOS {
+		postInit, regInitAt = k.findPostConstructorInit(kern)
+	}
+	if postInit != 0 && k.bootsIOKit() {
+		k.call(postInit)
+	}
+	actionsInit := uint64(0)
+	if postInit != 0 && !k.bootsIOKit() {
+		actionsInit = k.platformActionsInit(postInit, regInitAt)
+		postInit = 0
+	}
+	registryRoot := uint64(0)
 	for _, name := range []string{
 		"__ZN15IORegistryEntry10initializeEv",
 		"__ZN9IOService10initializeEv",
 		"__ZN12IOUserClient10initializeEv",
 	} {
+		if postInit != 0 {
+			break
+		}
 		if name == "__ZN9IOService10initializeEv" {
 			// On macOS 15+/iOS 18+, IOStartIOKit runs an internal IOKit init between
 			// IORegistryEntry::initialize and IOService::initialize (setting up the lock
@@ -827,46 +901,34 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 				k.call(pre)
 			}
 		}
+		if name == "__ZN12IOUserClient10initializeEv" && k.bootsIOKit() {
+			// OSKext::initialize, which iokit_post_constructor_init runs between them.
+			if fn := k.findOSKextInitialize(kern); fn != 0 {
+				k.call(fn)
+			}
+		}
 		var initRet uint64
 		if fn, ok := k.symByName[name]; ok {
 			initRet = k.call(fn)
 		}
 		if name == "__ZN15IORegistryEntry10initializeEv" {
-			// Create gIODTPlane ("IODeviceTree") and attach a root IORegistryEntry to
-			// gRegistryRoot in gIODTPlane (matching XNU's IODeviceTreeAlloc) so
-			// IORegistryEntry::fromPath("/", gIODTPlane) in IOSurfaceRoot::start works natively.
-			if makePlane := k.symByName["__ZN15IORegistryEntry9makePlaneEPKc"]; makePlane != 0 {
-				if dtPlaneVar := k.symByName["_gIODTPlane"]; dtPlaneVar != 0 && k.u64(dtPlaneVar) == 0 {
-					dtName := k.allocCString("IODeviceTree")
-					plane := k.call(makePlane, dtName)
-					k.free(dtName)
-					if plane != 0 {
-						k.write(dtPlaneVar, le64(plane))
-						regInit := k.symByName["__ZN15IORegistryEntry4initEP12OSDictionary"]
-						getRoot := k.symByName["__ZN15IORegistryEntry15getRegistryRootEv"]
-						attachParent := k.symByName["__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane"]
-						if regInit != 0 && attachParent != 0 && (getRoot != 0 || initRet != 0 || k.gRegistryRootAddr != 0) {
-							if dtRoot := k.allocClass("IORegistryEntry"); dtRoot != 0 {
-								props := k.newOSDictionary(4)
-								k.call(regInit, dtRoot, props)
-								k.releaseOSObject(props)
-								var regRoot uint64
-								if getRoot != 0 {
-									regRoot = k.call(getRoot)
-								} else if initRet != 0 {
-									regRoot = initRet
-								} else if k.gRegistryRootAddr != 0 {
-									regRoot = k.u64(k.gRegistryRootAddr)
-								}
-								if regRoot != 0 {
-									k.call(attachParent, dtRoot, regRoot, plane)
-								}
-							}
-						}
-					}
-				}
-			}
+			registryRoot = initRet
 		}
+	}
+	if actionsInit != 0 {
+		k.call(actionsInit)
+	}
+	if !k.bootsIOKit() {
+		k.makeDTPlane(registryRoot)
+	}
+
+	// StartIOKit: the device tree, and the platform expert's device made of it.
+	if k.bootsIOKit() && !k.makeRootNub() {
+		stopKind(StopUnimplemented, "kext host: the kernel builds its device tree with IODeviceTreeAlloc, and where it keeps the tree (SecureDTInit's globals) or IOPlatformExpertDevice::init was not found in it")
+	}
+	if k.rootNub != 0 {
+		k.attachDevices()
+		k.startIOKitMatching(kern)
 	}
 
 	// 2. Run com.apple.iokit.IOSurface static C++ constructors (__DATA_CONST,__mod_init_func).
@@ -1318,8 +1380,32 @@ func (k *kextHost) discoverKallocTypeSizeOff(kern, iosurf *macho.File) {
 		}
 		if bestOff != 0 && bestVotes >= 2 {
 			k.ktSizeOff = bestOff
+			k.ktStride = stride
 			return
 		}
+	}
+}
+
+// initKallocTypeViews gives each of the kernel's own kalloc_type views (its
+// __DATA_CONST,__kalloc_type entries, each beginning with its zone view, whose first field is
+// the zone) a zone of the view's size, as kalloc_type_view_init does at boot: the kernel inlines
+// kalloc_type as zalloc_ext on the view's zone.
+func (k *kextHost) initKallocTypeViews(kern *macho.File) {
+	sec := kern.Section("__DATA_CONST", "__kalloc_type")
+	if sec == nil || k.ktStride == 0 || k.ktSizeOff == 0 {
+		return
+	}
+	base := k.toEL0(sec.Addr)
+	for off := uint64(0); off+k.ktStride <= sec.Size; off += k.ktStride {
+		view := base + off
+		size := uint64(k.u32(view+k.ktSizeOff)) & 0xFFFFFF
+		if size == 0 || k.u64(view) != 0 {
+			continue
+		}
+		z := k.mallocZero(0x40)
+		k.write(z, le64(z))
+		k.zoneSizes[z] = size
+		k.write(view, le64(z))
 	}
 }
 
@@ -1493,6 +1579,15 @@ func kpiZallocFlags(k *kextHost) {
 	k.setX(0, k.mallocZero(size))
 }
 
+// kpiZallocPermanent is _zalloc_permanent(zone, size, mask): memory, zeroed, aligned to mask+1,
+// that is never freed.
+func kpiZallocPermanent(k *kextHost) {
+	size, mask := k.x(1), k.x(2)
+	size = (size + mask) &^ mask
+	p := k.mallocZero(size + mask)
+	k.setX(0, (p+mask)&^mask)
+}
+
 func kpiZallocExt(k *kextHost) {
 	// zalloc_ext(zone_t z, zone_stats_t stats, zalloc_flags_t flags)
 	size := k.kallocTypeSize(k.x(0), "zalloc_ext")
@@ -1596,6 +1691,9 @@ func kpiZoneCreate(k *kextHost) {
 	// zone_create / zone_create_ext(name, elem_size, flags, ...) -> synthetic zone struct:
 	// [0] = self (so `ldp x0, x1, [z]` in XNU's zalloc_flags inline wrapper yields x0 = z).
 	elemSize := k.x(1)
+	if zid := uint16(k.x(3)); k.x(2)&zcReadOnly != 0 && zid != 0xFFFF {
+		k.createdROZone(zid, elemSize)
+	}
 	z := k.mallocZero(0x40)
 	k.write(z, le64(z))
 	k.zoneSizes[z] = elemSize
@@ -1716,14 +1814,31 @@ func kpiLckRWDestroy(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// An IORecursiveLock is a mutex, the thread that holds it and how many times over: where the
+// kernel keeps the thread and the count (recLockFields), the host keeps them too, as the kernel
+// reads them itself where it inlines IORecursiveLockHaveLock (IOWorkLoop::inGate) and
+// IORecursiveLockSleep lets go of and takes again the lock. Elsewhere it keeps the count.
+
 func kpiRecLockLock(k *kextHost) {
-	k.recLocks[k.x(0)]++
+	k.takeRecLock(k.x(0))
 	k.setX(0, 0)
 }
 
 func kpiRecLockTryLock(k *kextHost) {
-	k.recLocks[k.x(0)]++
+	k.takeRecLock(k.x(0))
 	k.setX(0, 1)
+}
+
+func (k *kextHost) takeRecLock(lock uint64) {
+	k.recLocks[lock]++
+	if owner, count, ok := k.recLockFields(); ok {
+		n := uint32(1)
+		if k.u64(lock+owner) == k.currentThread() {
+			n = k.u32(lock+count) + 1
+		}
+		k.write(lock+owner, le64(k.currentThread()))
+		k.write(lock+count, le32(n))
+	}
 }
 
 func kpiRecLockUnlock(k *kextHost) {
@@ -1733,15 +1848,52 @@ func kpiRecLockUnlock(k *kextHost) {
 	} else {
 		delete(k.recLocks, lock)
 	}
+	if owner, count, ok := k.recLockFields(); ok {
+		if n := k.u32(lock + count); n > 1 {
+			k.write(lock+count, le32(n-1))
+		} else {
+			k.write(lock+owner, le64(0))
+			k.write(lock+count, le32(0))
+		}
+	}
 	k.setX(0, 0)
 }
 
 func kpiRecLockHaveLock(k *kextHost) {
-	if k.recLocks[k.x(0)] > 0 {
-		k.setX(0, 1)
+	lock := k.x(0)
+	if owner, _, ok := k.recLockFields(); ok {
+		k.setX(0, uint64(truth(k.u64(lock+owner) == k.currentThread())))
 		return
 	}
-	k.setX(0, 0)
+	k.setX(0, uint64(truth(k.recLocks[lock] > 0)))
+}
+
+// recLockFields is where an IORecursiveLock keeps the thread that holds it, as
+// IORecursiveLockHaveLock reads it (mrs current_thread, then ldr x, [x0, #owner]), and its count,
+// as IORecursiveLockLock reads it (ldr w, [x0, #count]).
+func (k *kextHost) recLockFields() (owner, count uint64, ok bool) {
+	if k.recLockAt != nil {
+		return k.recLockAt[0], k.recLockAt[1], k.recLockAt[0] != 0
+	}
+	k.recLockAt = &[2]uint64{}
+	scan := func(sym string, want uint32) uint64 {
+		fn := k.symByName[sym]
+		for i := 0; fn != 0 && i < 24; i++ {
+			w := k.origWord(fn + uint64(i*4))
+			if w&0xFFC003E0 == want { // ldr x|w, [x0, #imm]
+				return uint64(w>>10&0xFFF) << (w >> 30)
+			}
+			if w == 0xD65F03C0 || w == 0xD65F0FFF {
+				break
+			}
+		}
+		return 0
+	}
+	o, c := scan("_IORecursiveLockHaveLock", 0xF9400000), scan("_IORecursiveLockLock", 0xB9400000)
+	if o != 0 && c != 0 && o+8 <= 64 && c+4 <= 64 { // within what kpiLockAlloc gives
+		*k.recLockAt = [2]uint64{o, c}
+	}
+	return k.recLockAt[0], k.recLockAt[1], k.recLockAt[0] != 0
 }
 
 const (
@@ -2442,7 +2594,7 @@ func kpiCurrentTask(k *kextHost) {
 }
 
 func kpiCurrentThread(k *kextHost) {
-	k.setX(0, kextThreadAddr)
+	k.setX(0, k.currentThread())
 }
 
 func kpiGetBSDTaskInfo(k *kextHost) {
@@ -2703,6 +2855,12 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 // on who is at the console stop the run.
 func kpiClientHasPrivilege(k *kextHost) {
 	privilege := k.cstr(k.x(1))
+	if privilege == "root" && k.x(0) == kextTaskAddr {
+		// The kernel's own task, whose security token is the kernel's (KERNEL_SECURITY_TOKEN),
+		// user 0.
+		k.setX(0, 0)
+		return
+	}
 	proc := k.procForTask(k.x(0))
 	if privilege != "root" || proc == nil {
 		stopKind(StopUnimplemented, "kext IOUserClient::clientHasPrivilege(%#x, %q)\n%s", k.x(0), privilege, k.backtrace())
@@ -2799,8 +2957,9 @@ func kpiExportObjectToClient(k *kextHost) {
 
 // ---- Registry / WorkLoop / CommandGate / Time / Logging ----
 
+// kpiRegisterService notes the service IOService::registerService(this, options) registers,
+// and lets the kernel's own run.
 func kpiRegisterService(k *kextHost) {
-	// IOService::registerService(this, IOOptionBits options)
 	thisObj := k.x(0)
 	if thisObj != 0 {
 		k.registered[thisObj] = true
@@ -2819,7 +2978,8 @@ func kpiRegisterService(k *kextHost) {
 			}
 		}
 	}
-	k.setX(0, 0)
+	// The kernel's own registerService runs on: the service is registered, and matched.
+	k.passThrough = true
 }
 
 func kpiWorkLoopAlloc(k *kextHost) {
@@ -2852,6 +3012,17 @@ func kpiCommandGateAlloc(k *kextHost) {
 	}
 	k.cmdGates[obj] = kextCmdGate{owner: owner, action: action}
 	k.setX(0, obj)
+}
+
+// kpiCommandGateInit is IOCommandGate::init(owner, action), for a gate made other than by
+// commandGate (IOCommandPool's, made inline): the gate is taken as commandGate's is.
+func kpiCommandGateInit(k *kextHost) {
+	gate := k.x(0)
+	k.cmdGates[gate] = kextCmdGate{owner: k.x(1), action: k.x(2)}
+	if fn, ok := k.symByName["__ZN8OSObject4initEv"]; ok {
+		k.call(fn, gate)
+	}
+	k.setX(0, 1)
 }
 
 func kpiCommandGateRunAction(k *kextHost) {
@@ -2919,10 +3090,55 @@ func kpiThreadCallAlloc(k *kextHost) {
 
 func (k *kextHost) threadCall(what string) *kextThreadCall {
 	tc := k.threadCalls[k.x(0)]
+	if tc == nil && !k.threadCallsIdle {
+		tc = k.adoptThreadCall(k.x(0))
+	}
 	if tc == nil {
 		stopKind(StopUnimplemented, "kext %s of a thread call the host did not make (%#x)\n%s", what, k.x(0), k.backtrace())
 	}
 	return tc
+}
+
+// adoptThreadCall takes as the host's a thread call the kernel made itself, where it inlines
+// thread_call_allocate (IOService::PMinit's): its function and first parameter are where
+// thread_call_allocate_with_options puts them, the function signed or not.
+func (k *kextHost) adoptThreadCall(call uint64) *kextThreadCall {
+	off := k.threadCallFuncOffset()
+	if off == 0 || !k.mappedRange(call+off, 16) {
+		return nil
+	}
+	fn := k.u64(call+off) & (1<<40 - 1) // a signature is above the address
+	if !k.mappedRange(fn, 4) {
+		return nil
+	}
+	tc := &kextThreadCall{fn: fn, param0: k.u64(call + off + 8)}
+	k.threadCalls[call] = tc
+	return tc
+}
+
+// threadCallFuncOffset is where a thread call keeps its function, followed by its first
+// parameter: where thread_call_allocate_with_options stores its first two arguments together
+// (mov xf, x0; mov xp, x1; then stp xf, xp, [x0, #off] in what zalloc gave it).
+func (k *kextHost) threadCallFuncOffset() uint64 {
+	fn := k.symByName["_thread_call_allocate_with_options"]
+	if fn == 0 {
+		return 0
+	}
+	f, p := uint32(32), uint32(32)
+	for i := range 40 {
+		w := k.origWord(fn + uint64(i*4))
+		switch {
+		case w&0xFFFFFFE0 == 0xAA0003E0: // mov xd, x0
+			f = w & 0x1F
+		case w&0xFFFFFFE0 == 0xAA0103E0: // mov xd, x1
+			p = w & 0x1F
+		case w&0xFFC003E0 == 0xA9000000 && w&0x1F == f && w>>10&0x1F == p: // stp xf, xp, [x0, #off]
+			return uint64(int64(int32(w>>15&0x7F)<<25>>25) * 8)
+		case w == 0xD65F0FFF || w == 0xD65F03C0: // ret
+			return 0
+		}
+	}
+	return 0
 }
 
 // kpiThreadCallEnter is thread_call_enter and thread_call_enter1(call, param1): the call is to
@@ -2971,6 +3187,23 @@ func kpiThreadCallLater(k *kextHost) {
 	was := tc.pending || !tc.due.IsZero()
 	tc.pending, tc.param1 = false, 0
 	tc.due = k.m.clock.tickTime(k.x(1))
+	if k.m.multiCore() {
+		k.m.mcUpdateWakeLocked(tc.due)
+	}
+	k.setX(0, uint64(truth(was)))
+}
+
+// kpiThreadCallLaterInternal is thread_call_enter_delayed_internal(call, alt_func, alt_param0,
+// param1, deadline, leeway, flags): the call is to be run with param1 once the deadline is past.
+// The leeway lets it run later, and the host runs it as soon as it can.
+func kpiThreadCallLaterInternal(k *kextHost) {
+	if k.x(0) == 0 {
+		stopKind(StopUnimplemented, "kext thread_call_func_delayed of %s: a function, not a thread call, to run later\n%s", k.describeAddr(k.x(1)), k.backtrace())
+	}
+	tc := k.threadCall("thread_call_enter_delayed")
+	was := tc.pending || !tc.due.IsZero()
+	tc.pending, tc.param1 = false, k.x(3)
+	tc.due = k.m.clock.tickTime(k.x(4))
 	if k.m.multiCore() {
 		k.m.mcUpdateWakeLocked(tc.due)
 	}
@@ -3120,14 +3353,20 @@ func kpiSemaphoreDestroy(k *kextHost) {
 func kpiSemaphoreSignal(k *kextHost) {
 	// semaphore_signal(semaphore_t semaphore) -> kern_return_t
 	sem := k.x(0)
-	if sem != 0 {
+	if sem != 0 && !k.wakeKernelThreads(sem, true, 0) {
 		k.semaphores[sem]++
 	}
 	k.setX(0, 0)
 }
 
 func kpiSemaphoreSignalAll(k *kextHost) {
-	// No blocked waiters exist in single-threaded cooperative execution.
+	// semaphore_signal_all(semaphore_t semaphore): every thread waiting is woken, and the count
+	// left at zero.
+	sem := k.x(0)
+	k.wakeKernelThreads(sem, false, 0)
+	if k.semaphores[sem] < 0 {
+		k.semaphores[sem] = 0
+	}
 	k.setX(0, 0)
 }
 
@@ -3139,7 +3378,8 @@ func kpiSemaphoreWait(k *kextHost) {
 		k.setX(0, 0)
 		return
 	}
-	stopKind(StopUnimplemented, "kext blocking semaphore_wait on %#x (count=%d)\n%s", sem, k.semaphores[sem], k.backtrace())
+	// The running kernel thread waits until the semaphore is signalled (KERN_SUCCESS).
+	k.sleepKernelThread(sem, "semaphore_wait")
 }
 
 func kpiSemaphoreTimedWait(k *kextHost) {
@@ -3161,25 +3401,12 @@ func kpiSemaphoreTimedWait(k *kextHost) {
 
 func kpiKernelThreadStart(k *kextHost) {
 	// kernel_thread_start(continuation, param, thread_t *new_thread) -> kern_return_t
-	// Used during kernel/IOKit boot for background service threads; stop if invoked post-boot.
-	if !k.booting {
-		stopKind(StopUnimplemented, "kext kernel_thread_start outside boot (continuation=%s)\n%s", k.describeAddr(k.x(0)), k.backtrace())
-	}
-	if out := k.x(2); out != 0 {
-		k.write(out, le64(k.mallocZero(64)))
-	}
-	k.setX(0, 0)
+	k.startKernelThread(k.x(0), k.x(1), k.x(2))
 }
 
 func kpiKernelThreadStartPriority(k *kextHost) {
 	// kernel_thread_start_priority(continuation, param, priority, thread_t *new_thread) -> kern_return_t
-	if !k.booting {
-		stopKind(StopUnimplemented, "kext kernel_thread_start_priority outside boot (continuation=%s)\n%s", k.describeAddr(k.x(0)), k.backtrace())
-	}
-	if out := k.x(3); out != 0 {
-		k.write(out, le64(k.mallocZero(64)))
-	}
-	k.setX(0, 0)
+	k.startKernelThread(k.x(0), k.x(1), k.x(3))
 }
 
 func kpiLogNoop(k *kextHost) {
@@ -3506,4 +3733,268 @@ func isIOSurfaceMatch(d map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// callsWithin reports whether fn calls target, with a link or as its tail, before its first
+// return, looking at no more than maxInsns instructions.
+func (k *kextHost) callsWithin(fn, target uint64, maxInsns int) bool {
+	if fn == 0 || target == 0 {
+		return false
+	}
+	for i := range maxInsns {
+		pc := fn + uint64(i*4)
+		if _, ok := k.mapped[pc/pageSize]; !ok {
+			return false
+		}
+		w := k.u32(pc)
+		if w == 0xd65f03c0 || w == 0xd65f0bff || w == 0xd65f0fff { // ret, retaa, retab
+			return false
+		}
+		if op := w >> 26; op == 0x25 || op == 0x05 { // bl, b
+			imm := int32(w&0x03ffffff) << 6 >> 6
+			if uint64(int64(pc)+int64(imm)*4) == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// initStartupHashes runs the kernel's boot-time STARTUP functions that make its SMR hash
+// tables (smr_hash_init), such as the os_log cache that os_log_create looks names up in: a
+// table that was never made has no buckets, and a lookup in it faults.
+func (k *kextHost) initStartupHashes(kern *macho.File) {
+	hashInit := k.symByName["_smr_hash_init"]
+	sec := kern.Section("__BOOTDATA", "__init_entry_set")
+	if hashInit == 0 || sec == nil {
+		return
+	}
+	base := k.toEL0(sec.Addr)
+	for off := uint64(0); off+24 <= sec.Size; off += 24 {
+		fn, arg := k.u64(base+off+8), k.u64(base+off+16)
+		if fn != 0 && k.callsWithin(fn, hashInit, 64) {
+			k.call(fn, arg)
+		}
+	}
+}
+
+// installPRNG puts the host's random numbers in the kernel's table of its generator's functions
+// (prng_funcs, which corecrypto fills as it starts, register_and_init_prng), where read_random
+// and the kernel's copies of it inlined elsewhere (IOPMrootDomain's boot session UUID) call them:
+// first one that refreshes the generator, taking its context, and then, a block at a time, one
+// that fills a buffer (context, CPU, length, buffer). The slots are those read_random's own
+// code calls through.
+func (k *kextHost) installPRNG() {
+	fn := k.symByName["_read_random"]
+	if fn == 0 {
+		return
+	}
+	var addr [32]uint64 // what each register holds of an address in the kernel's data
+	var slot [32]uint64 // the slot a register was loaded from
+	var slots []uint64
+	for i := range 64 {
+		pc := fn + uint64(i*4)
+		if _, ok := k.mapped[pc/pageSize]; !ok {
+			break
+		}
+		w := k.u32(pc)
+		switch {
+		case w == 0xd65f03c0 || w == 0xd65f0fff: // ret, retab
+			i = 64
+		case w&0x9F000000 == 0x90000000: // adrp
+			imm := int64((w>>29&3)|(w>>5&0x7FFFF)<<2) << 43 >> 31
+			addr[w&0x1F] = uint64(int64(pc&^0xFFF) + imm)
+		case w&0xFFC00000 == 0x91000000: // add xd, xn, #imm
+			if rn := w >> 5 & 0x1F; addr[rn] != 0 {
+				addr[w&0x1F] = addr[rn] + uint64(w>>10&0xFFF)
+			}
+		case w&0xFFC00000 == 0xF9400000: // ldr xt, [xn, #imm]
+			if rn := w >> 5 & 0x1F; addr[rn] != 0 {
+				slot[w&0x1F] = addr[rn] + uint64(w>>10&0xFFF)*8
+			}
+		case w&0xFFC00000 == 0xF8400000 && w>>10&3 == 3: // ldr xt, [xn, #simm]!
+			if rn := w >> 5 & 0x1F; addr[rn] != 0 {
+				addr[rn] += uint64(int64(int32(w<<11) >> 23))
+				slot[w&0x1F] = addr[rn]
+			}
+		case w&0xFFFFF800 == 0xD73F0800 || w&0xFFFFFC1F == 0xD63F0000: // blraa xn, xm; blr xn
+			if at := slot[w>>5&0x1F]; at != 0 && !slices.Contains(slots, at) {
+				slots = append(slots, at)
+			}
+		}
+	}
+	if len(slots) != 2 {
+		return // read_random is not the shape these are found by: it is answered as it is (kpiReadRandom)
+	}
+	k.write(slots[0], le64(k.allocStub("_prng_refresh", kpiReturnZero)))
+	k.write(slots[1], le64(k.allocStub("_prng_generate", kpiPRNGGenerate)))
+}
+
+// kpiPRNGGenerate is the generator's generate(context, cpu, length, buffer).
+func kpiPRNGGenerate(k *kextHost) {
+	if buf, n := k.x(3), k.x(2); buf != 0 && n > 0 {
+		if n > 1<<20 {
+			stopf("kext prng generate of %d bytes", n)
+		}
+		b := make([]byte, n)
+		_, _ = rand.Read(b)
+		k.write(buf, b)
+	}
+	k.setX(0, 0)
+}
+
+// findOSKextInitialize finds OSKext::initialize, which has no name in the kernelcache: one of
+// the functions iokit_post_constructor_init calls after IOService::initialize (IOCatalogue's,
+// IOStatistics', OSKext's, ...), the one that names com.apple.iokit.IOSurface, which it keeps
+// as a symbol (gIOSurfaceIdentifier).
+func (k *kextHost) findOSKextInitialize(kern *macho.File) uint64 {
+	svcInit := k.symByName["__ZN9IOService10initializeEv"]
+	regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]
+	sec := kern.Section("__TEXT_EXEC", "__text")
+	if svcInit == 0 || regInit == 0 || sec == nil {
+		return 0
+	}
+	base := k.toEL0(sec.Addr)
+	code := k.read(base, sec.Size)
+	target := func(off uint64) uint64 {
+		w := le.Uint32(code[off:])
+		if w>>26 != 0x25 {
+			return 0
+		}
+		return uint64(int64(base+off) + int64(int32(w&0x03ffffff)<<6>>6)*4)
+	}
+	for off := uint64(0); off+4 <= sec.Size; off += 4 {
+		if target(off) != regInit {
+			continue
+		}
+		after := false
+		for j := uint64(1); j <= 24 && off+j*4+4 <= sec.Size; j++ {
+			dst := target(off + j*4)
+			switch {
+			case dst == 0:
+			case dst == svcInit:
+				after = true
+			case after && k.namesCString(dst, 2048, "com.apple.iokit.IOSurface"):
+				return dst
+			}
+		}
+	}
+	return 0
+}
+
+// findPostConstructorInit finds iokit_post_constructor_init, which has no name the kernel
+// exports: the function that calls IORegistryEntry::initialize and then IOService::initialize.
+func (k *kextHost) findPostConstructorInit(kern *macho.File) (fn, regInitAt uint64) {
+	svcInit := k.symByName["__ZN9IOService10initializeEv"]
+	regInit := k.symByName["__ZN15IORegistryEntry10initializeEv"]
+	sec := kern.Section("__TEXT_EXEC", "__text")
+	if svcInit == 0 || regInit == 0 || sec == nil {
+		return 0, 0
+	}
+	base := k.toEL0(sec.Addr)
+	code := k.read(base, sec.Size)
+	target := func(off uint64) uint64 {
+		w := le.Uint32(code[off:])
+		if w>>26 != 0x25 {
+			return 0
+		}
+		return uint64(int64(base+off) + int64(int32(w&0x03ffffff)<<6>>6)*4)
+	}
+	for off := uint64(0); off+4 <= sec.Size; off += 4 {
+		if target(off) != regInit {
+			continue
+		}
+		for j := uint64(1); j <= 24 && off+j*4+4 <= sec.Size; j++ {
+			if target(off+j*4) != svcInit {
+				continue
+			}
+			for back := uint64(0); back <= 256*4 && back <= off; back += 4 {
+				if le.Uint32(code[off-back:]) == 0xD503237F { // pacibsp: its start
+					return base + off - back, base + off
+				}
+			}
+			return 0, 0
+		}
+	}
+	return 0, 0
+}
+
+// platformActionsInit is IOPlatformActionsInitialize: of what postInit calls before it reaches
+// end, the function that names the sleep actions' key ("IOPlatformSleepAction").
+func (k *kextHost) platformActionsInit(postInit, end uint64) uint64 {
+	for pc := postInit; pc < end; pc += 4 {
+		if w := k.u32(pc); w>>26 == 0x25 { // BL
+			fn := uint64(int64(pc) + int64(int32(w&0x03ffffff)<<6>>6)*4)
+			if k.namesCString(fn, 64, "IOPlatformSleepAction") {
+				return fn
+			}
+		}
+	}
+	return 0
+}
+
+// namesCString reports whether fn makes the address of the C string s (adrp, add) before its
+// first return, looking at no more than maxInsns instructions.
+func (k *kextHost) namesCString(fn uint64, maxInsns int, s string) bool {
+	var regs [32]uint64
+	for i := range maxInsns {
+		pc := fn + uint64(i*4)
+		if _, ok := k.mapped[pc/pageSize]; !ok {
+			return false
+		}
+		w := k.u32(pc)
+		switch {
+		case w == 0xd65f03c0 || w == 0xd65f0fff:
+			return false
+		case w&0x9F000000 == 0x90000000:
+			imm := int64((w>>29&3)|(w>>5&0x7FFFF)<<2) << 43 >> 31
+			regs[w&0x1F] = uint64(int64(pc&^0xFFF) + imm)
+		case w&0xFFC00000 == 0x91000000:
+			if rn := w >> 5 & 0x1F; regs[rn] != 0 {
+				addr := regs[rn] + uint64(w>>10&0xFFF)
+				if _, ok := k.mapped[addr/pageSize]; ok && k.cstr(addr) == s {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// makeDTPlane makes the device tree's plane and its root, as IODeviceTreeAlloc does, where the
+// kernel does not build its device tree itself: the plane's root attached to the registry's root
+// (registryRoot, IORegistryEntry::initialize's, where that is how it is known), so that
+// IORegistryEntry::fromPath("/", gIODTPlane) finds it.
+func (k *kextHost) makeDTPlane(registryRoot uint64) {
+	if makePlane := k.symByName["__ZN15IORegistryEntry9makePlaneEPKc"]; makePlane != 0 {
+		if dtPlaneVar := k.symByName["_gIODTPlane"]; dtPlaneVar != 0 && k.u64(dtPlaneVar) == 0 {
+			dtName := k.allocCString("IODeviceTree")
+			plane := k.call(makePlane, dtName)
+			k.free(dtName)
+			if plane != 0 {
+				k.write(dtPlaneVar, le64(plane))
+				regInit := k.symByName["__ZN15IORegistryEntry4initEP12OSDictionary"]
+				getRoot := k.symByName["__ZN15IORegistryEntry15getRegistryRootEv"]
+				attachParent := k.symByName["__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane"]
+				if regInit != 0 && attachParent != 0 && (getRoot != 0 || registryRoot != 0 || k.gRegistryRootAddr != 0) {
+					if dtRoot := k.allocClass("IORegistryEntry"); dtRoot != 0 {
+						props := k.newOSDictionary(4)
+						k.call(regInit, dtRoot, props)
+						k.releaseOSObject(props)
+						var regRoot uint64
+						if getRoot != 0 {
+							regRoot = k.call(getRoot)
+						} else if registryRoot != 0 {
+							regRoot = registryRoot
+						} else if k.gRegistryRootAddr != 0 {
+							regRoot = k.u64(k.gRegistryRootAddr)
+						}
+						if regRoot != 0 {
+							k.call(attachParent, dtRoot, regRoot, plane)
+						}
+					}
+				}
+			}
+		}
+	}
 }

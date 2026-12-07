@@ -1,0 +1,437 @@
+package emulator
+
+import (
+	"bytes"
+	"maps"
+	"strings"
+
+	"github.com/blacktop/go-macho"
+)
+
+// The device tree and the root of the service plane, as the kernel makes them at boot: the boot
+// loader hands the kernel the device's tree (SecureDTInit), and StartIOKit makes the platform
+// expert's device of it (IOPlatformExpertDevice::init, which builds the IODeviceTree plane with
+// IODeviceTreeAlloc) and makes that device the root of the service plane (attach).
+
+// secureDT is where the kernel keeps the device tree the boot loader handed it
+// (pexpert/gen/device_tree.c: DTRootNode, DTSize, DTEnd and DTInitialized, which SecureDTInit
+// sets and nothing else does).
+type secureDT struct {
+	root, size, end, initialized uint64
+}
+
+// dtGlobal is a global a function reads or writes by adrp and a load or store.
+type dtGlobal struct {
+	addr  uint64
+	wide  bool // 64-bit
+	store bool // a store of zero (str xzr/wzr)
+}
+
+// dtGlobals lists the globals fn loads, or stores zero to, before its first return.
+func (k *kextHost) dtGlobals(fn uint64, maxInsns int) []dtGlobal {
+	var page [32]uint64
+	var out []dtGlobal
+	for i := range maxInsns {
+		pc := fn + uint64(i*4)
+		if _, ok := k.mapped[pc/pageSize]; !ok {
+			break
+		}
+		w := k.u32(pc)
+		if w == 0xd65f03c0 || w == 0xd65f0bff || w == 0xd65f0fff {
+			break
+		}
+		rn := w >> 5 & 0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000: // adrp
+			imm := int64((w>>29&3)|(w>>5&0x7FFFF)<<2) << 43 >> 31
+			page[w&0x1F] = uint64(int64(pc&^0xFFF) + imm)
+			continue
+		case w&0xFFC00000 == 0xF9400000 && page[rn] != 0: // ldr x
+			out = append(out, dtGlobal{addr: page[rn] + uint64(w>>10&0xFFF)*8, wide: true})
+		case w&0xFFC00000 == 0xB9400000 && page[rn] != 0: // ldr w
+			out = append(out, dtGlobal{addr: page[rn] + uint64(w>>10&0xFFF)*4})
+		case w&0xFFC0001F == 0xF900001F && page[rn] != 0: // str xzr
+			out = append(out, dtGlobal{addr: page[rn] + uint64(w>>10&0xFFF)*8, wide: true, store: true})
+		case w&0xFFC0001F == 0xB900001F && page[rn] != 0: // str wzr
+			out = append(out, dtGlobal{addr: page[rn] + uint64(w>>10&0xFFF)*4, store: true})
+		}
+		if w&0x1F < 31 {
+			page[w&0x1F] = 0 // the destination no longer holds a page
+		}
+	}
+	return out
+}
+
+// findSecureDT finds the kernel's device-tree globals in its own functions: what
+// SecureDTInitEntryIterator reads first (DTInitialized, 32-bit, then DTRootNode), the other
+// 64-bit global SecureDTGetProperty bounds its walk by (DTEnd), and the 64-bit global
+// IODeviceTreeAlloc's inlined SecureDTInit(NULL, 0) clears besides those two (DTSize).
+func (k *kextHost) findSecureDT() (secureDT, bool) {
+	iter, getProp, alloc := k.symByName["_SecureDTInitEntryIterator"], k.symByName["_SecureDTGetProperty"], k.symByName["__Z17IODeviceTreeAllocPv"]
+	if iter == 0 || getProp == 0 || alloc == 0 {
+		return secureDT{}, false
+	}
+	var dt secureDT
+	for _, g := range k.dtGlobals(iter, 32) {
+		switch {
+		case !g.wide && dt.initialized == 0:
+			dt.initialized = g.addr
+		case g.wide && dt.initialized != 0 && dt.root == 0:
+			dt.root = g.addr
+		}
+	}
+	if dt.root == 0 {
+		return secureDT{}, false
+	}
+	for _, g := range k.dtGlobals(getProp, 64) {
+		if g.wide && !g.store && g.addr != dt.root {
+			dt.end = g.addr
+			break
+		}
+	}
+	cleared := map[uint64]bool{}
+	for _, g := range k.dtGlobals(alloc, 2048) {
+		if g.store {
+			cleared[g.addr] = true
+		}
+	}
+	if dt.end == 0 || !cleared[dt.root] || !cleared[dt.end] || !cleared[dt.initialized] {
+		return secureDT{}, false
+	}
+	for addr := range cleared {
+		if addr != dt.root && addr != dt.end && addr != dt.initialized {
+			if dt.size != 0 {
+				return secureDT{}, false
+			}
+			dt.size = addr
+		}
+	}
+	return dt, dt.size != 0
+}
+
+// platformDeviceInit is IOPlatformExpertDevice::init(void *dtRoot), which has no name the
+// kernel exports: the method of IOPlatformExpertDevice's own table, past IOService's, that
+// calls IODeviceTreeAlloc.
+func (k *kextHost) platformDeviceInit() uint64 {
+	vt, svcVT, alloc := k.symByName["__ZTV22IOPlatformExpertDevice"], k.symByName["__ZTV9IOService"], k.symByName["__Z17IODeviceTreeAllocPv"]
+	if vt == 0 || svcVT == 0 || alloc == 0 {
+		return 0
+	}
+	// IOService's table ends where its first slot that is not a function is.
+	slots := uint64(0)
+	for ; slots < 1024; slots++ {
+		if f := k.u64(svcVT + 16 + slots*8); f == 0 || k.mapped[f/pageSize] == 0 {
+			break
+		}
+	}
+	for i := slots; i < slots+64; i++ {
+		f := k.u64(vt + 16 + i*8)
+		if f == 0 || k.mapped[f/pageSize] == 0 {
+			break
+		}
+		if k.callsWithin(f, alloc, 64) {
+			return f
+		}
+	}
+	return 0
+}
+
+// makeRootNub makes the root of the service plane as StartIOKit does on a device with a
+// device tree: the tree handed to the kernel as the boot loader hands it, and the platform
+// expert's device made of it and attached as the root. It reports false, having changed
+// nothing, when the kernel or the device does not have what that takes.
+func (k *kextHost) makeRootNub() bool {
+	if k.m == nil {
+		return false
+	}
+	device := k.m.device()
+	dt, ok := k.findSecureDT()
+	init := k.platformDeviceInit()
+	if device == nil || !ok || init == 0 {
+		return false
+	}
+	blob := device.flatten()
+	base := k.mallocZero(uint64(len(blob)))
+	k.write(base, blob)
+	k.write(dt.root, le64(base))
+	k.write(dt.size, le64(uint64(len(blob))))
+	k.write(dt.end, le64(base+uint64(len(blob))))
+	k.write(dt.initialized, le32(1))
+	dev := k.allocClass("IOPlatformExpertDevice")
+	attach := k.virtualMethod(dev, "__ZTV9IOService", "__ZN9IOService6attachEPS_")
+	if dev == 0 || attach == 0 {
+		stopKind(StopUnimplemented, "kext host: the platform expert's device is to be made, and IOPlatformExpertDevice or its attach is not among the kernel's")
+	}
+	if k.call(init, dev, base)&0xff == 0 {
+		stopKind(StopUnimplemented, "kext host: IOPlatformExpertDevice::init would not make the platform expert's device of the device tree")
+	}
+	if k.call(attach, dev, k.rootProvider(attach))&0xff == 0 {
+		stopKind(StopUnimplemented, "kext host: the platform expert's device would not be made the root of the service plane")
+	}
+	k.rootNub = dev
+	return true
+}
+
+// findStartIOKitMatching finds StartIOKitMatching, which has no name the kernel exports, and
+// the global it keeps the root nub in (gRootNub): the function that gives the root nub its work
+// loop (startIOServiceMatching, inlined) is the one that calls IOWorkLoop::workLoop with an
+// object loaded from a global at hand, and stores what it returns in that object's field that
+// IOPlatformExpertDevice::getWorkLoop reads.
+func (k *kextHost) findStartIOKitMatching(kern *macho.File, dev uint64) (fn, rootNub uint64) {
+	workLoop := k.symByName["__ZN10IOWorkLoop8workLoopEv"]
+	resVT, resGet := k.symByName["__ZTV11IOResources"], k.symByName["__ZNK11IOResources11getWorkLoopEv"]
+	sec := kern.Section("__TEXT_EXEC", "__text")
+	if workLoop == 0 || resVT == 0 || resGet == 0 || sec == nil || dev == 0 {
+		return 0, 0
+	}
+	// getWorkLoop's slot is where IOResources has its own.
+	vptr := k.u64(dev)
+	var get uint64
+	for i := uint64(0); i < 1024; i++ {
+		if k.u64(resVT+16+i*8) == resGet {
+			get = k.u64(vptr + i*8)
+			break
+		}
+	}
+	if get == 0 {
+		return 0, 0
+	}
+	field := ^uint64(0)
+	for i := range 4 {
+		w := k.u32(get + uint64(i*4))
+		if w&0xFFFFF01F == 0xD503201F { // a hint: bti, pacibsp
+			continue
+		}
+		if w&0xFFC003FF == 0xF9400000 { // ldr x0, [x0, #imm]
+			field = uint64(w>>10&0xFFF) * 8
+		}
+		break
+	}
+	if field == ^uint64(0) {
+		return 0, 0
+	}
+	base := k.toEL0(sec.Addr)
+	code := k.read(base, sec.Size)
+	at := func(off uint64) uint32 { return le.Uint32(code[off:]) }
+	for off := uint64(16); off+8 <= sec.Size; off += 4 {
+		w := at(off)
+		if w>>26 != 0x25 || uint64(int64(base+off)+int64(int32(w&0x03ffffff)<<6>>6)*4) != workLoop {
+			continue
+		}
+		// str x0, [xR, #field] after the call, and xR loaded from a global before it.
+		st := at(off + 4)
+		if st&0xFFC0001F != 0xF9000000 || uint64(st>>10&0xFFF)*8 != field {
+			continue
+		}
+		r := st >> 5 & 0x1F
+		var global uint64
+		for back := uint64(1); back <= 4 && back*4 <= off; back++ {
+			ld := at(off - back*4)
+			if ld&0xFFC00000 != 0xF9400000 || ld&0x1F != r {
+				continue
+			}
+			adrp := at(off - back*4 - 4)
+			if adrp&0x9F000000 != 0x90000000 || adrp&0x1F != ld>>5&0x1F {
+				break
+			}
+			pc := base + off - back*4 - 4
+			page := uint64(int64(pc&^0xFFF) + int64((adrp>>29&3)|(adrp>>5&0x7FFFF)<<2)<<43>>31)
+			global = page + uint64(ld>>10&0xFFF)*8
+			break
+		}
+		if global == 0 {
+			continue
+		}
+		for back := uint64(0); back <= 64*4 && back <= off; back += 4 {
+			if at(off-back) == 0xD503237F { // pacibsp: the function's start
+				return base + off - back, global
+			}
+		}
+	}
+	return 0, 0
+}
+
+// startIOKitMatching is StartIOKitMatching: the root nub is given its work loop and registered,
+// and matching runs on it.
+func (k *kextHost) startIOKitMatching(kern *macho.File) {
+	fn, global := k.findStartIOKitMatching(kern, k.rootNub)
+	if fn == 0 {
+		stopKind(StopUnimplemented, "kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel")
+	}
+	k.hookKextLoading(kern)
+	k.catalogPlatformExperts(kern)
+	k.write(global, le64(k.rootNub))
+	k.call(fn)
+	k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
+}
+
+// secureBSDRoot is bsd_init's IOSecureBSDRoot(rootdevice), once the root is mounted: the
+// platform expert is told the root device's name (callPlatformFunction("SecureRootName")),
+// which says whether the root is secure (a RAM disk, on an Apple silicon platform) and lets what
+// waits for the secure root (AppleKeyStore, callPlatformFunction("SecureRoot")) go on. It is
+// made on a thread of its own, as bsd_init makes it on the boot thread, which waits there for
+// the first that waited to have been told (its SecureRootCallBack).
+func (k *kextHost) secureBSDRoot(rootName string) {
+	pe := k.call(k.symByName["__ZN9IOService11getPlatformEv"])
+	if pe == 0 {
+		stopKind(StopUnimplemented, "kext host: bsd_init tells the platform expert the root device's name, and no platform expert started")
+	}
+	fn := k.virtualMethod(pe, "__ZTV9IOService", "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_")
+	withCString := k.symByName["__ZN8OSSymbol11withCStringEPKc"]
+	if fn == 0 || withCString == 0 {
+		stopKind(StopUnimplemented, "kext host: bsd_init tells the platform expert the root device's name, and IOService::callPlatformFunction or OSSymbol::withCString was not found")
+	}
+	what := k.allocCString("SecureRootName")
+	sym := k.call(withCString, what)
+	k.free(what)
+	k.startKernelCall(fn, pe, sym, 0, k.allocCString(rootName), 0, 0, 0)
+}
+
+// functionNaming finds the kernel's function that makes the address of the C string s (adrp,
+// add), such as a message only it logs: its start, the pacibsp before that, or 0.
+func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
+	var str uint64
+	want := append([]byte(s), 0)
+	for _, sec := range kern.Sections {
+		if sec.Name != "__cstring" && sec.Name != "__const" {
+			continue
+		}
+		data, err := sec.Data()
+		if err != nil {
+			continue
+		}
+		for i := 0; ; {
+			j := bytes.Index(data[i:], want)
+			if j < 0 {
+				break
+			}
+			if at := i + j; at == 0 || data[at-1] == 0 {
+				str = k.toEL0(sec.Addr + uint64(at))
+				break
+			}
+			i += j + 1
+		}
+		if str != 0 {
+			break
+		}
+	}
+	text := kern.Section("__TEXT_EXEC", "__text")
+	if str == 0 || text == nil {
+		return 0
+	}
+	base := k.toEL0(text.Addr)
+	code := k.read(base, text.Size)
+	for off := uint64(0); off+8 <= text.Size; off += 4 {
+		adrp := le.Uint32(code[off:])
+		if adrp&0x9F000000 != 0x90000000 {
+			continue
+		}
+		page := uint64(int64((base+off)&^0xFFF) + int64((adrp>>29&3)|(adrp>>5&0x7FFFF)<<2)<<43>>31)
+		if page != str&^0xFFF {
+			continue
+		}
+		add := le.Uint32(code[off+4:])
+		if add&0xFFC00000 != 0x91000000 || add>>5&0x1F != adrp&0x1F || page+uint64(add>>10&0xFFF) != str {
+			continue
+		}
+		for back := uint64(0); back <= 2048*4 && back <= off; back += 4 {
+			if le.Uint32(code[off-back:]) == 0xD503237F {
+				return base + off - back
+			}
+		}
+	}
+	return 0
+}
+
+// catalogPlatformExperts puts in the kernel's catalogue what OSKext sends it of the
+// kernelcache's personalities at boot for the platform expert's device: those the kernel
+// itself matches to the root nub (IOService::passiveMatch), with the bundle each is of, which
+// the host loads for it as the kernel would when it matched them (IOCatalogue::addDrivers).
+func (k *kextHost) catalogPlatformExperts(kern *macho.File) {
+	info := k.m.bundleInfo()
+	if info == nil || k.rootNub == 0 {
+		return
+	}
+	addDrivers := k.functionNaming(kern, "IOCatalogue::addDrivers() encountered non-dictionary; bailing.\n")
+	passive, catalogue := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"], k.symByName["_gIOCatalogue"]
+	if addDrivers == 0 || passive == 0 || catalogue == 0 || k.u64(catalogue) == 0 {
+		stopKind(StopUnimplemented, "kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOCatalogue::addDrivers, IOService::passiveMatch or the catalogue was not found")
+	}
+	var matched []any
+	for _, pers := range info.byProvider[deviceClass] {
+		table := maps.Clone(pers.table)
+		// OSKext gives a personality its bundle's identifier where it has none, and the bundle
+		// that published it where it names another (OSKext::copyPersonalitiesArray).
+		switch id, _ := table["CFBundleIdentifier"].(string); {
+		case id == "":
+			table["CFBundleIdentifier"] = pers.bundle
+		case id != pers.bundle:
+			table["IOPersonalityPublisher"] = pers.bundle
+		}
+		dict := k.goToOSObject(table)
+		if dict == 0 {
+			stopKind(StopUnimplemented, "kext host: the personality %s of %s is not made into the kernel's objects", pers.name, pers.bundle)
+		}
+		ok := k.call(passive, k.rootNub, dict, 0)&0xff != 0
+		k.releaseOSObject(dict)
+		if !ok {
+			continue
+		}
+		if err := k.loadBundle(pers.bundle, 0); err != nil {
+			stopKind(StopUnimplemented, "kext host: loading %s, whose %s matches the platform expert's device: %v", pers.bundle, pers.name, err)
+		}
+		matched = append(matched, table)
+	}
+	if len(matched) == 0 {
+		return
+	}
+	arr := k.goToOSObject(matched)
+	k.call(addDrivers, k.u64(catalogue), arr, 0)
+	k.releaseOSObject(arr)
+}
+
+// hookKextLoading answers the kernel's kext loader, OSKext::loadKextWithIdentifier(identifier,
+// &kextRef, ...), which has no name the kernel exports (the function that logs that a kext was
+// not found and its load queued to user space): a bundle of the kernelcache is loaded by the
+// host, which maps and links the kernelcache's bundles, and is loaded; the kernel holds no
+// record of it to give back (kextRef is left empty), which only its unloading uses. Any other
+// identifier goes to the kernel's own, which queues the request to user space.
+func (k *kextHost) hookKextLoading(kern *macho.File) {
+	fn := k.functionNaming(kern, "Kext %s not found; queued load request to user space.")
+	if fn == 0 {
+		stopKind(StopUnimplemented, "kext host: OSKext::loadKextWithIdentifier, which loads the kexts matching asks for, was not found in the kernel")
+	}
+	k.patchAddr(fn, "OSKext::loadKextWithIdentifier", func(k *kextHost) {
+		getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+		id := ""
+		if str := k.x(0); str != 0 && getCStr != 0 {
+			saved := k.saveRegs()
+			id = k.cstr(k.call(getCStr, str))
+			k.restoreRegs(saved)
+		}
+		if _, known := k.libraries[id]; !known {
+			k.passThrough = true
+			return
+		}
+		if ref := k.x(1); ref != 0 {
+			k.write(ref, le64(0))
+		}
+		if err := k.loadBundle(id, 0); err != nil {
+			stopKind(StopUnimplemented, "kext host: loading %s, which the kernel asks for: %v", id, err)
+		}
+		k.setX(0, 0) // kOSReturnSuccess
+	})
+}
+
+// bootsIOKit says whether IOKit is brought up as the kernel's StartIOKit does: the device tree
+// the boot loader hands over, the platform expert matched on its root and started, and with it
+// the kernel's own power management. It is, for a machine that has a device, and a kernel that
+// builds its device tree with IODeviceTreeAlloc, on a device whose boot loader's values the
+// platform expert starts from are known (the NVRAM's layout, see bootNVRAM).
+func (k *kextHost) bootsIOKit() bool {
+	if k.m == nil || k.m.device() == nil || k.symByName["__Z17IODeviceTreeAllocPv"] == 0 {
+		return false
+	}
+	_, known := k.m.nvramBanks()
+	return known
+}

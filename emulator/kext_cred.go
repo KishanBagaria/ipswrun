@@ -1,0 +1,147 @@
+package emulator
+
+// Credentials (kauth_cred_t) as kexts see them: a credential is what a process acts as when it
+// is taken, and does not change after; a kext holds it by reference and reads its ids only
+// through the kernel's functions. The host's are tokens, as its procs are, each with the ids it
+// was made with, and with a MAC label where AMFI reads one (cr_label, read in its own code): the
+// label's slots are the host's (mac_label_get, mac_label_set), and AMFI's holds the
+// entitlements AMFI makes of the process's signature (OSEntitlements::withEntitlements of its
+// DER entitlements, put there with amfi_cslot_set), as AMFI's exec hook does.
+
+type kextCred struct {
+	uid, gid uint32 // effective
+	ids      otherIDs
+	refs     int
+	label    uint64
+}
+
+const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
+
+func (k *kextHost) newCred(p *Process) uint64 {
+	if p == nil {
+		return 0
+	}
+	off, labeled := k.credLabelOffset()
+	c := k.mallocZero(max(0x100, off+8))
+	cred := &kextCred{uid: p.uid, gid: p.gid, ids: p.ids(), refs: 1}
+	k.creds[c] = cred
+	if labeled {
+		cred.label = k.mallocZero(0x40)
+		k.labels[cred.label] = map[uint32]uint64{}
+		k.write(c+off, le64(cred.label))
+		k.labelEntitlements(p, cred.label)
+	}
+	return c
+}
+
+// credLabelOffset is where in a credential AMFI reads its label: the first load from the
+// credential in getOSEntitlements(ucred).
+func (k *kextHost) credLabelOffset() (uint64, bool) {
+	if k.credLabelRead {
+		return k.credLabelAt, k.credLabelAt != 0
+	}
+	k.credLabelRead = true
+	fn := k.symByName["__Z17getOSEntitlementsP5ucred"]
+	for i := 0; fn != 0 && i < 16 && k.credLabelAt == 0; i++ {
+		switch w := k.u32(fn + uint64(i*4)); {
+		case w&0xFFC003E0 == 0xF9400000: // ldr xt, [x0, #imm]
+			k.credLabelAt = uint64(w>>10&0xFFF) * 8
+		case w&0xFFE00FE0 == 0xF8400C00: // ldr xt, [x0, #simm]!
+			k.credLabelAt = uint64(int64(int32(w<<11) >> 23))
+		}
+	}
+	return k.credLabelAt, k.credLabelAt != 0
+}
+
+// labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
+// process's signature, when AMFI is loaded.
+func (k *kextHost) labelEntitlements(p *Process, label uint64) {
+	with, set := k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"], k.symByName["__Z14amfi_cslot_setP5labell"]
+	if !k.inited[amfiBundle] || with == 0 || set == 0 {
+		return
+	}
+	if len(p.entitlementsDER) == 0 {
+		if p.entitlements != "" {
+			stopKind(StopUnimplemented, "kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation)", p.name)
+		}
+		return
+	}
+	der := k.malloc(uint64(len(p.entitlementsDER)))
+	k.write(der, p.entitlementsDER)
+	obj := k.call(with, der, uint64(len(p.entitlementsDER)))
+	k.free(der)
+	if obj == 0 {
+		stopKind(StopUnimplemented, "kext host: AMFI made no entitlements of %s's signature", p.name)
+	}
+	k.call(set, label, obj)
+}
+
+func (k *kextHost) cred(at uint64, what string) *kextCred {
+	c := k.creds[at]
+	if c == nil {
+		stopKind(StopUnimplemented, "kext %s of a credential the host did not make (%#x)\n%s", what, at, k.backtrace())
+	}
+	return c
+}
+
+func (k *kextHost) installCredKPIs() {
+	k.creds, k.labels = map[uint64]*kextCred{}, map[uint64]map[uint32]uint64{}
+	// mac_label_get(label, slot) and mac_label_set(label, slot, value) of the host's labels.
+	label := func(name string) map[uint32]uint64 {
+		l := k.labels[k.x(0)]
+		if l == nil {
+			stopKind(StopUnimplemented, "kext %s of a label the host did not make (%#x)\n%s", name, k.x(0), k.backtrace())
+		}
+		return l
+	}
+	k.patchSymbol("_mac_label_get", func(k *kextHost) {
+		k.setX(0, label("mac_label_get")[uint32(k.x(1))])
+	})
+	k.patchSymbol("_mac_label_set", func(k *kextHost) {
+		label("mac_label_set")[uint32(k.x(1))] = k.x(2)
+		k.setX(0, 0)
+	})
+	// kauth_cred_proc_ref(proc): the process's credential, with a reference.
+	k.patchSymbol("_kauth_cred_proc_ref", func(k *kextHost) {
+		k.setX(0, k.newCred(k.bsdToProc[k.x(0)]))
+	})
+	// kauth_cred_get_with_ref(): the calling thread's, with a reference.
+	k.patchSymbol("_kauth_cred_get_with_ref", func(k *kextHost) {
+		k.setX(0, k.newCred(k.caller))
+	})
+	k.patchSymbol("_kauth_cred_ref", func(k *kextHost) {
+		k.cred(k.x(0), "kauth_cred_ref").refs++
+		k.setX(0, 0)
+	})
+	// kauth_cred_unref(kauth_cred_t *credp): the reference is let go and *credp made NOCRED.
+	k.patchSymbol("_kauth_cred_unref", func(k *kextHost) {
+		at := k.u64(k.x(0))
+		c := k.cred(at, "kauth_cred_unref")
+		if c.refs--; c.refs == 0 {
+			if c.label != 0 {
+				for _, v := range k.labels[c.label] {
+					k.releaseOSObject(v)
+				}
+				delete(k.labels, c.label)
+				k.free(c.label)
+			}
+			delete(k.creds, at)
+			k.free(at)
+		}
+		k.write(k.x(0), le64(0))
+		k.setX(0, 0)
+	})
+	id := func(name string, get func(c *kextCred) uint32) {
+		k.patchSymbol(name, func(k *kextHost) {
+			k.setX(0, uint64(get(k.cred(k.x(0), name[1:]))))
+		})
+	}
+	id("_kauth_cred_getuid", func(c *kextCred) uint32 { return c.uid })
+	id("_kauth_cred_getruid", func(c *kextCred) uint32 { return c.ids.ruid })
+	id("_kauth_cred_getsvuid", func(c *kextCred) uint32 { return c.ids.svuid })
+	id("_kauth_cred_getgid", func(c *kextCred) uint32 { return c.gid })
+	id("_kauth_cred_getrgid", func(c *kextCred) uint32 { return c.ids.rgid })
+	id("_kauth_cred_getsvgid", func(c *kextCred) uint32 { return c.ids.svgid })
+	// kauth_cred_issuser: whether it acts as root.
+	id("_kauth_cred_issuser", func(c *kextCred) uint32 { return uint32(truth(c.uid == 0)) })
+}

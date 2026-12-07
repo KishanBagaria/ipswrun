@@ -29,7 +29,8 @@ func TestIsIOSurfaceMatch(t *testing.T) {
 	}
 }
 
-// Non-IOSurface IOKit lookups must never fetch the kernelcache or spin up the kext CPU engine.
+// An IOKit lookup of a class no driver of the kernelcache's IOResources personalities has
+// never spins up the kext CPU engine: at most the kernelcache is read for its personalities.
 func TestKextLazyActivation(t *testing.T) {
 	p := newProcess(t)
 	fetched := 0
@@ -46,8 +47,8 @@ func TestKextLazyActivation(t *testing.T) {
 			t.Fatalf("unexpected match for AppleKeyStore: %d", len(ports))
 		}
 	})
-	if fetched != 0 {
-		t.Fatalf("KernelCache fetched %d times for non-IOSurface lookup, want 0", fetched)
+	if fetched > 1 {
+		t.Fatalf("KernelCache fetched %d times for one lookup, want at most once", fetched)
 	}
 	if p.m.kext != nil {
 		t.Fatalf("kextHost initialized for non-IOSurface lookup")
@@ -454,20 +455,27 @@ func TestKextKernelThreadStartPriority(t *testing.T) {
 			t.Fatalf("kernel_thread_start_priority: ret=%d out=%#x", k.x(0), k.u64(out3))
 		}
 
-		// Post-boot calls must stop with StopUnimplemented.
-		k.booting = false
-		var caught any
-		func() {
-			defer func() { caught = recover() }()
-			k.setX(0, kextImageBase)
-			k.setX(2, 31)
-			k.setX(3, out3)
-			kpiKernelThreadStartPriority(k)
-		}()
-		st, ok := caught.(stop)
-		if !ok || st.kind != StopUnimplemented {
-			t.Fatalf("post-boot kernel_thread_start_priority caught %#v, want StopUnimplemented", caught)
+		// Each is a thread made to run, as one started once the kernel is up is.
+		if len(k.runnableThreads) != 2 || k.u64(out2) != k.runnableThreads[0].obj || k.u64(out3) != k.runnableThreads[1].obj {
+			t.Fatalf("kernel_thread_start(_priority) during boot: runnable %+v", k.runnableThreads)
 		}
+		k.runnableThreads, k.kernelThreads = nil, nil
+
+		// A kext's thread started once the kernel is up is made, to run, with its own thread_t.
+		k.booting = false
+		k.write(out3, le64(0))
+		k.setX(0, kextImageBase)
+		k.setX(1, 0x1234)
+		k.setX(2, 31)
+		k.setX(3, out3)
+		kpiKernelThreadStartPriority(k)
+		if len(k.runnableThreads) != 1 || k.runnableThreads[0].fn != kextImageBase || k.runnableThreads[0].param != 0x1234 {
+			t.Fatalf("post-boot kernel_thread_start_priority: runnable %+v, want one running %#x with 0x1234", k.runnableThreads, kextImageBase)
+		}
+		if k.x(0) != 0 || k.u64(out3) != k.runnableThreads[0].obj || k.u64(out3) == 0 {
+			t.Fatalf("post-boot kernel_thread_start_priority: ret=%d out=%#x", k.x(0), k.u64(out3))
+		}
+		k.runnableThreads, k.kernelThreads = nil, nil
 	})
 }
 

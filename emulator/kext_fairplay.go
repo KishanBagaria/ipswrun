@@ -188,9 +188,7 @@ func (k *kextHost) installFairPlayKPITraps() error {
 		return err
 	}
 
-	// Random, time, logging, memory, and lock KPIs used by FairPlayIOKit / IOCryptoAcceleratorFamily.
-	k.patchAny([]string{"_read_random"}, kpiReadRandom)
-	k.patchAny([]string{"_random"}, kpiRandom)
+	// Time, logging, memory, and lock KPIs used by FairPlayIOKit / IOCryptoAcceleratorFamily.
 	k.patchAny([]string{"_clock_get_calendar_microtime"}, kpiClockGetCalendarMicrotime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_microuptime"}, kpiMicroUptime)

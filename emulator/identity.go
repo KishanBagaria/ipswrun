@@ -149,7 +149,9 @@ func (m *Machine) chooseIdentity(device *ioEntry) {
 	for _, chosen := range device.children {
 		if chosen.name == "chosen" {
 			if _, ok := property(chosen.properties, "boot-uuid"); !ok {
-				chosen.properties = append(chosen.properties, ioProperty{name: "boot-uuid", value: append([]byte(id.BootUUID), 0)})
+				uuid := ioProperty{name: "boot-uuid", value: append([]byte(id.BootUUID), 0)}
+				chosen.properties = append(chosen.properties, uuid)
+				chosen.loaded = append(chosen.loaded, uuid)
 			}
 		}
 	}

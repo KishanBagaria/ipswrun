@@ -75,6 +75,7 @@ type ioEntry struct {
 	location            string // unit address from AAPL,unit-string or reg (IODeviceTreeSupport.cpp)
 	placeholderLocation bool   // true if AAPL,unit-string or reg was omitted as a boot-loader placeholder
 	properties          []ioProperty
+	loaded              []ioProperty // what the boot loader hands the kernel: placeholders filled or left out
 	children            []*ioEntry
 	parent              *ioEntry
 	root                bool  // the registry's root, which the device tree hangs from
@@ -176,6 +177,15 @@ func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, e
 				}
 			}
 		}
+		// A processor's number (reg, and cpu-id with it) is the tree's own, the first's zero
+		// (cpu0@0, measured on a Mac and in a virtual machine), and is not the boot loader's to fill.
+		if slices.ContainsFunc(rawProps, func(rp rawProp) bool { return rp.name == "device_type" && string(rp.value) == "cpu\x00" }) {
+			for i, rp := range rawProps {
+				if (rp.name == "reg" || rp.name == "cpu-id") && rp.placeholder && !slices.ContainsFunc(rp.value, func(b byte) bool { return b != 0 }) {
+					rawProps[i].placeholder = false
+				}
+			}
+		}
 		// Derive the device-tree location from raw bytes before kernel-only masking, matching XNU
 		// IODeviceTreeSupport.cpp MakeReferenceTable: AAPL,unit-string (capped at 31 chars, and
 		// removed from the property table) takes precedence over the first 32-bit LE cell of reg
@@ -195,6 +205,9 @@ func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, e
 				} else {
 					e.location = ""
 				}
+				if !rp.placeholder {
+					e.loaded = append(e.loaded, ioProperty{name: rp.name, value: rp.value})
+				}
 				continue
 			}
 			if !hasUnit && rp.name == "reg" && len(rp.value) >= 4 {
@@ -205,6 +218,9 @@ func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, e
 					e.placeholderLocation = false
 					e.location = fmt.Sprintf("%X", le.Uint32(rp.value))
 				}
+			}
+			if !rp.placeholder {
+				e.loaded = append(e.loaded, ioProperty{name: rp.name, value: rp.value})
 			}
 			if e.kernelOnly {
 				// On a release kernel, IODeviceTreeSupport marks every OSData of a kernel-only node
@@ -244,12 +260,36 @@ func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, e
 						buf := make([]byte, platformNameLen)
 						copy(buf, plat)
 						tree.properties = append(tree.properties, ioProperty{name: "platform-name", value: buf})
+						tree.loaded = append(tree.loaded, ioProperty{name: "platform-name", value: buf})
 					}
 				}
 			}
 		}
 	}
 	return tree, nil
+}
+
+// flatten is the device tree as the boot loader hands it to the kernel, in the form
+// parseDeviceTree reads: each node's properties as loaded, then its children.
+func (e *ioEntry) flatten() []byte {
+	var out []byte
+	var node func(*ioEntry)
+	node = func(e *ioEntry) {
+		out = append(out, le32(uint32(len(e.loaded)), uint32(len(e.children)))...)
+		for _, p := range e.loaded {
+			var name [32]byte
+			copy(name[:31], p.name)
+			out = append(out, name[:]...)
+			out = append(out, le32(uint32(len(p.value)))...)
+			out = append(out, p.value...)
+			out = append(out, make([]byte, align(uint64(len(p.value)), 4)-uint64(len(p.value)))...)
+		}
+		for _, c := range e.children {
+			node(c)
+		}
+	}
+	node(e)
+	return out
 }
 
 // bootValues are what the boot loader puts in /chosen that the emulator knows: the chip and board
@@ -282,6 +322,10 @@ func (m *Machine) bootValues() map[string][]byte {
 		// the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual
 		// machine (macOS 27.2). Not measured on an iPhone, where it stays left out.
 		values["osenvironment"] = nil
+	}
+	if nv, ok := m.nvramBanks(); ok {
+		values["nvram-bank-size"] = le32(nv.size)
+		values["nvram-bank-count"] = le32(nv.count)
 	}
 	return values
 }
@@ -346,6 +390,7 @@ func (m *Machine) registry() *ioEntry {
 		stopf("the I/O Registry is the device's tree: %v", err)
 	}
 	m.chooseIdentity(tree)
+	m.handNVRAM(tree)
 	tree.properties = append(tree.properties, platformProperties(tree)...)
 	m.ioRoot = &ioEntry{id: ioRegistryRootID, name: "Root", root: true, children: []*ioEntry{tree}}
 	tree.parent = m.ioRoot

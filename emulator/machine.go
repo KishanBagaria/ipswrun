@@ -62,6 +62,8 @@ type Machine struct {
 	ioPowerRoot  *port                          // the port of the root of the power plane (IOPower:/), once a process has it
 	ioResources  *port                          // the port of IOResources, once a process has it (resources.go)
 	resources    map[string]any                 // the resources programs have published on it, by name
+	bundles      *kernelBundles                 // what the kernelcache carries of its bundles, once read (resources.go)
+	bundlesRead  bool                           // bundles was read, or the kernelcache has none
 	kext         *kextHost                      // lazily loaded EL0 real-kext host (kext.go)
 	stepping     bool                           // a thread of the running process is on the CPU now, and not between two turns
 	asked        map[string]bool                // the services that were looked for among the build's own, once each
@@ -155,6 +157,7 @@ type Machine struct {
 	launchdPlatform      *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
 	started              uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
 	ioRoot               *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
+	utilStore            *utilStore               // the device's own storage, once opened (see avp.go)
 	ioLastID             uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
 	ioPowerID            uint64                   // registry entry ID of IOPMrootDomain
 	ioPowerIterRefs      int                      // live iterators referencing IOPMrootDomain

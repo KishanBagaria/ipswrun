@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/blacktop/go-macho"
 	"github.com/blacktop/go-macho/pkg/fixupchains"
@@ -63,6 +64,7 @@ type kextKPIHandler func(k *kextHost)
 type kextTrap struct {
 	name    string
 	handler kextKPIHandler // nil means explicitly recognized but unimplemented -> stop and name symbol
+	orig    uint32         // the instruction the trap took the place of
 }
 
 // kextHost is a single Machine's lazily initialized EL0 kext execution environment.
@@ -76,16 +78,14 @@ type kextHost struct {
 	// with no symbols in which the class's own vtable is not found (an abstract class's).
 	vtSlots map[string]vtSlot
 	// threadCallsIdle is that thread calls are taken and never run (see installKPITraps).
-	threadCallsIdle   bool
-	personalitiesRead bool // resources.go: the kernelcache's personalities that wait on IOResources, once read
-	personalities     []kextPersonality
-	libraries         map[string][]string // the bundles each bundle says it needs
-	inited            map[string]bool     // bundles whose load-time functions were run by loadBundle or FairPlay's boot
-	categories        map[string]bool     // match categories of IOResources a started driver has taken
-	drivers           map[string]uint64   // drivers started from their personalities, by class
-	registered        map[uint64]bool     // services that have registered themselves
-	booting           bool                // true while bootIOSurface is initializing libkern/IOKit/IOSurface
-	trace             bool
+	threadCallsIdle bool
+	libraries       map[string][]string // the bundles each bundle says it needs
+	inited          map[string]bool     // bundles whose load-time functions were run by loadBundle or FairPlay's boot
+	categories      map[string]bool     // match categories of IOResources a started driver has taken
+	drivers         map[string]uint64   // drivers started from their personalities, by class
+	registered      map[uint64]bool     // services that have registered themselves
+	booting         bool                // true while bootIOSurface is initializing libkern/IOKit/IOSurface
+	trace           bool
 
 	// Mapped EL0 pages (by VPN = addr / pageSize).
 	mapped map[uint64]uint32 // vpn -> prot
@@ -141,6 +141,7 @@ type kextHost struct {
 	// Dynamically discovered allocator/SMR metadata (zero hardcoded struct offsets).
 	zoneSizes  map[uint64]uint64 // synthetic zone_t* -> element size
 	ktSizeOff  uint64            // offset of kt_size inside struct kalloc_type_view
+	ktStride   uint64            // size of struct kalloc_type_view, as __kalloc_type lays them out
 	smrPCPUOff uint64            // offset of smr_pcpu inside struct smr
 
 	// Retained kernelcache image for lazily loading additional kexts (e.g. FairPlayIOKit).
@@ -161,11 +162,24 @@ type kextHost struct {
 	ipcKernelMapAddr uint64
 	rwLocks          map[uint64]kextRWLock      // lck_rw_t* -> {readers, exclusive}
 	recLocks         map[uint64]int             // IORecursiveLock* -> recursive hold depth
+	recLockAt        *[2]uint64                 // where an IORecursiveLock keeps its holder and count (recLockFields)
 	semaphores       map[uint64]int64           // semaphore_t -> current count
 	cmdGates         map[uint64]kextCmdGate     // IOCommandGate* -> {owner, action}
 	threadCalls      map[uint64]*kextThreadCall // thread_call_t -> what it runs
 	threadCallQueue  []uint64                   // those entered and not yet run, in order
 	callDepth        int
+	kernelThreads    []*kextKernelThread          // threads kexts started once the kernel was up (kext_threads.go)
+	runnableThreads  []*kextKernelThread          // those of them that are to run, in order
+	thread           *kextKernelThread            // the one running, if one is
+	parking          bool                         // the running thread has gone to sleep
+	rootDomain       uint64                       // the root power domain, once a kext has asked for it (resources.go)
+	rootNub          uint64                       // the platform expert's device, the root of the service plane (kext_platform.go)
+	ro               *kextROZones                 // the kernel's read-only zones (kext_zones.go)
+	devices          []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
+	creds            map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
+	labels           map[uint64]map[uint32]uint64 // their MAC labels, by slot
+	credLabelAt      uint64                       // where in a credential its label is, as AMFI reads it
+	credLabelRead    bool
 	eventSources     []uint64 // the sources added to a work loop that it has to run
 	workToDo         bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
@@ -175,6 +189,7 @@ type kextHost struct {
 	trapNextPC  uint64
 	trapErr     string
 	earlyReturn bool
+	passThrough bool // the trapped function runs on after the handler (kextTrap.orig is a hint)
 	sp          uint64
 	auditHits   map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
 	unanswered  []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
@@ -382,6 +397,9 @@ func (h kextHooks) unmapped(address uint64, size int) bool {
 			}
 		}
 	}
+	if k.emulateMMIO(pc, address) {
+		return true
+	}
 	k.trapKind = kextTrapFault
 	k.trapPC = pc
 	k.trapErr = fmt.Sprintf("kext unmapped memory access at %#x (size %d) from %s", address, size, k.describeAddr(pc))
@@ -434,7 +452,7 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	switch {
 	// MRS Xt, TPIDR_EL1 (current_thread())
 	case insn&0xFFFFFFE0 == 0xD538D080:
-		setRt(kextThreadAddr)
+		setRt(k.currentThread())
 		return true
 	// MRS Xt, TPIDR_EL0
 	case insn&0xFFFFFFE0 == 0xD53BD040:
@@ -1115,8 +1133,9 @@ func (k *kextHost) patchSymbol(name string, handler kextKPIHandler) bool {
 	if was := k.traps[addr]; was != nil && was.name != name && reflect.ValueOf(was.handler).Pointer() != reflect.ValueOf(handler).Pointer() {
 		k.unanswered = append(k.unanswered, fmt.Sprintf("%s is where %s is, and is answered as itself and not as that", name, was.name))
 	}
+	orig := k.u32(addr)
 	k.uc.memWrite(addr, le32(arm64BRK(kextKPIImm)))
-	k.traps[addr] = &kextTrap{name: name, handler: handler}
+	k.traps[addr] = &kextTrap{name: name, handler: handler, orig: orig}
 	return true
 }
 
@@ -1177,7 +1196,11 @@ func (k *kextHost) backtrace() string {
 	lines = append(lines, "    pc: "+k.describeAddr(pc))
 	lines = append(lines, "    lr: "+k.describeAddr(lr))
 	fp := k.uc.reg(regX29)
-	for i := 0; i < 16 && fp != 0 && fp >= kextStackBase && fp+16 <= kextStackTop; i++ {
+	lo, hi := uint64(kextStackBase), uint64(kextStackTop)
+	if t := k.thread; t != nil && fp >= t.stack && fp < t.stack+kextThreadStackSize {
+		lo, hi = t.stack, t.stack+kextThreadStackSize
+	}
+	for i := 0; i < 16 && fp != 0 && fp >= lo && fp+16 <= hi; i++ {
 		frame, err := k.uc.memRead(fp, 16)
 		if err != nil {
 			break
@@ -1251,6 +1274,7 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 	k.callDepth++
 	said := k.callNow(fn, args...)
 	k.callDepth--
+again:
 	for ran := 0; k.callDepth == 0 && len(k.threadCallQueue) > 0; ran++ {
 		if ran == 1000 {
 			stopf("kext host: a thousand thread calls were run after one call, each entered by the last (the last runs %s)", k.describeAddr(k.threadCalls[k.threadCallQueue[0]].fn))
@@ -1279,6 +1303,9 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 		}
 		k.callDepth--
 	}
+	if k.callDepth == 0 && k.runKernelThreads() {
+		goto again
+	}
 	return said
 }
 
@@ -1293,8 +1320,8 @@ func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 	sp := saved.sp
 	if sp == 0 {
 		sp = k.sp
-	} else if sp > kextStackTop || sp < kextStackBase+0x4000 {
-		stopf("kext stack overflow (sp=%#x, stack=[%#x..%#x])", sp, kextStackBase, kextStackTop)
+	} else if base, top := k.stackBounds(); sp > top || sp < base+0x4000 {
+		stopf("kext stack overflow (sp=%#x, stack=[%#x..%#x])", sp, base, top)
 	}
 	sp = (sp - 0x20) &^ 0xF
 	k.uc.setReg(regSP, sp)
@@ -1308,11 +1335,30 @@ func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 		k.uc.setReg(regX0+i, v)
 	}
 
-	pc := fn
+	return k.runFrom(fn)
+}
+
+// stackBounds is the stack the code that runs now is on: the host's, or a kernel thread's.
+func (k *kextHost) stackBounds() (base, top uint64) {
+	if t := k.thread; t != nil {
+		return t.stack, t.stack + kextThreadStackSize
+	}
+	return kextStackBase, kextStackTop
+}
+
+// runFrom runs kext code from pc, its registers as they are, until it returns to the host, or
+// until the kernel thread it is sleeps.
+// kextSpinLimit is how long kernel code may run without a call into the host before the host
+// stops it and names where it is: real kernel code that spins that long waits on something the
+// host does not do.
+const kextSpinLimit = 60 * time.Second
+
+func (k *kextHost) runFrom(pc uint64) uint64 {
 	for {
 		k.trapKind = kextTrapNone
 		k.trapErr = ""
-		err := k.uc.start(pc, 0, 0)
+		began := time.Now()
+		err := k.uc.start(pc, 0, uint64(kextSpinLimit/time.Microsecond))
 		switch k.trapKind {
 		case kextTrapReturn:
 			return k.uc.reg(regX0)
@@ -1320,7 +1366,8 @@ func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 			pc = k.trapNextPC
 			continue
 		case kextTrapKPI:
-			trap := k.traps[k.trapPC]
+			trapPC := k.trapPC
+			trap := k.traps[trapPC]
 			if trap == nil || trap.handler == nil {
 				name := k.describeAddr(k.trapPC)
 				if trap != nil {
@@ -1334,15 +1381,30 @@ func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 			}
 			k.earlyReturn = false
 			trap.handler(k)
+			if k.parking {
+				return 0
+			}
 			if k.earlyReturn {
 				k.earlyReturn = false
 				return k.uc.reg(regX0)
+			}
+			if k.passThrough {
+				// The function itself runs on, past the hint its first instruction was.
+				k.passThrough = false
+				if trap.orig&0xFFFFF01F != 0xD503201F {
+					stopKind(StopUnimplemented, "kext host: %s is to run on after the host's part, and its first instruction %#08x is not a hint", trap.name, trap.orig)
+				}
+				pc = trapPC + 4
+				continue
 			}
 			pc = lr
 			continue
 		case kextTrapFault:
 			stopf("%s\n%s", k.trapErr, k.backtrace())
 		default:
+			if err == nil && time.Since(began) >= kextSpinLimit {
+				stopf("kext code ran %v without returning or calling the kernel, at %s\n%s", kextSpinLimit, k.describeAddr(k.uc.reg(regPC)), k.backtrace())
+			}
 			if err != nil {
 				stopf("kext execution error at %s: %v\n%s", k.describeAddr(k.uc.reg(regPC)), err, k.backtrace())
 			}
