@@ -305,6 +305,18 @@ func (e *unicornEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {
 	must(api.regWrite(e.uc, regCPReg, unsafe.Pointer(&reg)), "reg_write")
 }
 
+func (e *unicornEngine) idRegister(crm, op2 uint32) (uint64, bool) {
+	reg := struct {
+		crn, crm, op0, op1, op2 uint32
+		_                       uint32
+		val                     uint64
+	}{crm: crm, op0: 3, op2: op2}
+	if api.regRead(e.uc, regCPReg, unsafe.Pointer(&reg)) != 0 {
+		return 0, false
+	}
+	return reg.val, true
+}
+
 func (e *unicornEngine) memMap(addr, size uint64, prot uint32) {
 	must(api.memMap(e.uc, addr, size, prot), "mem_map %#x+%#x", addr, size)
 }

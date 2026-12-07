@@ -259,6 +259,7 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 		stopKind(StopUnimplemented, "kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel")
 	}
 	k.hookKextLoading(kern)
+	k.hookResourceMatching()
 	k.catalogPlatformExperts(kern)
 	k.write(global, le64(k.rootNub))
 	k.call(fn)

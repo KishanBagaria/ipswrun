@@ -114,6 +114,9 @@ type engine interface {
 	contextRegBytes(context uintptr, id int, v []byte)
 	setContextRegBytes(context uintptr, id int, v []byte)
 	setCPReg(crn, crm, op0, op1, op2 uint32, v uint64)
+	// idRegister is what the CPU's ID register of CRm and op2 (op0 3, op1 0, CRn 0) holds, if
+	// the engine knows it.
+	idRegister(crm, op2 uint32) (uint64, bool)
 	memMap(addr, size uint64, prot uint32)
 	// memMapData maps pages that already hold data (and zeros past it): no CPU can reach them
 	// before they do.

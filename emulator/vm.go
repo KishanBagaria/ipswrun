@@ -99,6 +99,8 @@ const (
 	vmSysCPACR
 	vmSysIDAA64MMFR0
 	vmSysCNTKCTL
+	vmSysIDAA64ISAR0
+	vmSysIDAA64PFR0
 )
 
 type vmExitKind uint8
@@ -270,6 +272,7 @@ var vm struct {
 	kernelRoot uint64
 	dataPages  [vmKernelDataPages]uint64 // IPA of each 4 KiB SIMD staging page
 	hostPage   uint64
+	idRegs     map[[2]uint32]uint64 // the vCPUs' ID registers (op0 3, op1 0, CRn 0) by CRm and op2
 
 	exits, traps, switches, flushes atomic.Uint64
 }
@@ -427,6 +430,7 @@ func vmInitOnPrimary(c0 *vmVCPU) error {
 	vm.hostPage = uint64(os.Getpagesize())
 
 	mmfr0 := c0.be.getSys(vmSysIDAA64MMFR0)
+	vm.idRegs = map[[2]uint32]uint64{{7, 0}: mmfr0, {6, 0}: c0.be.getSys(vmSysIDAA64ISAR0), {4, 0}: c0.be.getSys(vmSysIDAA64PFR0)}
 	tcr, ipaLimit, ok := stage1Config(vm.host.ipaBits(), mmfr0, vmRAMBase)
 	if !ok {
 		return fmt.Errorf("virtualization: 4 KiB Stage-1 granule or %d-bit IPA space is unsupported", vm.host.ipaBits())
@@ -1067,6 +1071,12 @@ func (e *vmEngine) setContextRegBytes(context uintptr, id int, v []byte) {
 		copy(ctx.st.v[id-regV0][:], v)
 		ctx.fpDirty = true
 	})
+}
+
+// idRegister is what the vCPUs' ID register of CRm and op2 holds, of those read.
+func (e *vmEngine) idRegister(crm, op2 uint32) (uint64, bool) {
+	v, ok := vm.idRegs[[2]uint32{crm, op2}]
+	return v, ok
 }
 
 func (e *vmEngine) setCPReg(crn, crm, op0, op1, op2 uint32, v uint64) {

@@ -132,8 +132,9 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 
 // kernelResources are the resources the kernel itself publishes on IOResources as it starts,
 // whatever the machine: IOKit, once power management's root is published
-// (IOService::publishPMRootDomain, iokit/Kernel/IOService.cpp).
-var kernelResources = []string{"IOKit"}
+// (IOService::publishPMRootDomain, iokit/Kernel/IOService.cpp), and IOBSD, once BSD is up and
+// before any process is (IOKitBSDInit, from bsd_init).
+var kernelResources = []string{"IOKit", "IOBSD"}
 
 // startDriverOf starts the driver of a class that the kernel would have started on IOResources
 // as the system started, the first time a program looks for that class: one whose personality
@@ -167,6 +168,76 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 			stopKind(StopUnimplemented, "the driver %s of %s is to start on IOResources, which this kernel's image does not name", pers.class, pers.bundle)
 		}
 		p.note("  IOKit driver %s of %s started on IOResources", pers.class, pers.bundle)
+		if err := k.startDriver(pers, provider); err != nil {
+			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
+		}
+	}
+}
+
+// hookResourceMatching runs, before the kernel makes a dictionary that matches a resource on
+// IOResources (IOService::resourceMatching, which IOService::waitForService and
+// IOPlatformExpert::callPlatformFunction wait on), the driver of that name the kernel would have
+// started on IOResources as the system started (AppleKeyStore on a VirtualMac2,1 waits for the
+// platform function AppleVirtualPlatformXART, a driver on IOResources that publishes itself).
+// The host starts such drivers when they are first looked for, not at boot; one that waits for a
+// resource neither the kernel nor a program has published is left, and the wait goes on as the
+// kernel has it.
+func (k *kextHost) hookResourceMatching() {
+	getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	for _, sym := range []string{
+		"__ZN9IOService16resourceMatchingEPK8OSStringP12OSDictionary",
+		"__ZN9IOService16resourceMatchingEPK8OSString11OSSharedPtrI12OSDictionaryE",
+		"__ZN9IOService16resourceMatchingEPKcP12OSDictionary",
+		"__ZN9IOService16resourceMatchingEPKc11OSSharedPtrI12OSDictionaryE",
+	} {
+		fn := k.symByName[sym]
+		if fn == 0 {
+			continue
+		}
+		byString := strings.Contains(sym, "OSString")
+		k.patchAddr(fn, "IOService::resourceMatching", func(k *kextHost) {
+			saved := k.saveRegs()
+			name := ""
+			if arg := k.x(0); arg != 0 && !byString {
+				name = k.cstr(arg)
+			} else if arg != 0 && getCStr != 0 {
+				name = k.cstr(k.call(getCStr, arg))
+			}
+			k.startResourceDriver(name)
+			k.restoreRegs(saved)
+			k.passThrough = true
+		})
+	}
+}
+
+// startResourceDriver starts the driver of the class on IOResources, if one is to start there,
+// has not, and waits only for resources that are there.
+func (k *kextHost) startResourceDriver(class string) {
+	if class == "" || k.drivers[class] != 0 || k.m == nil {
+		return
+	}
+	if _, published := k.m.resources[class]; published {
+		return
+	}
+	provider := uint64(0)
+	for _, pers := range k.resourcePersonalities() {
+		if pers.class != class || k.categories[pers.category] {
+			continue
+		}
+		if slices.ContainsFunc(pers.resources, func(key string) bool {
+			_, published := k.m.resources[key]
+			return !published && !slices.Contains(kernelResources, key)
+		}) {
+			continue
+		}
+		if provider == 0 {
+			if provider = k.resourcesObject(); provider == 0 {
+				return
+			}
+		}
+		if k.caller != nil {
+			k.caller.note("  IOKit driver %s of %s started on IOResources", pers.class, pers.bundle)
+		}
 		if err := k.startDriver(pers, provider); err != nil {
 			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
 		}
@@ -209,6 +280,7 @@ func (k *kextHost) resourcePersonalities() []kextPersonality {
 // resource on IOResources.
 type kernelBundles struct {
 	libraries     map[string][]string
+	kmodInfo      map[string]uint64 // where each bundle's kmod_info is, unslid (_PrelinkKmodInfo)
 	personalities []kextPersonality
 	byProvider    map[string][]kextPersonality // every personality, by its IOProviderClass
 }
@@ -243,7 +315,7 @@ func (m *Machine) bundleInfo() *kernelBundles {
 	if _, err := plist.Unmarshal(raw, &info); err != nil {
 		stopKind(StopUnimplemented, "kext host: the kernelcache's information of its bundles is not read: %v", err)
 	}
-	b := &kernelBundles{libraries: map[string][]string{}, byProvider: map[string][]kextPersonality{}}
+	b := &kernelBundles{libraries: map[string][]string{}, kmodInfo: map[string]uint64{}, byProvider: map[string][]kextPersonality{}}
 	bundles, _ := info["_PrelinkInfoDictionary"].([]any)
 	for _, one := range bundles {
 		bundle, _ := one.(map[string]any)
@@ -253,6 +325,12 @@ func (m *Machine) bundleInfo() *kernelBundles {
 		}
 		if libs, ok := bundle["OSBundleLibraries"].(map[string]any); ok {
 			b.libraries[id] = slices.Sorted(maps.Keys(libs))
+		}
+		switch at := bundle["_PrelinkKmodInfo"].(type) {
+		case uint64:
+			b.kmodInfo[id] = at
+		case int64:
+			b.kmodInfo[id] = uint64(at)
 		}
 		all, _ := bundle["IOKitPersonalities"].(map[string]any)
 		for _, name := range slices.Sorted(maps.Keys(all)) {
@@ -338,6 +416,46 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 		k.call(post, handle)
 	}
 	k.inited[id] = true
+	return k.startKmod(id)
+}
+
+// Where kmod_info keeps the kext's address and its start function: after next, info_version,
+// id, name[64], version[64], reference_count and reference_list, then address, size, hdr_size
+// and start (osfmk/mach/kmod.h, packed to 4 bytes).
+const (
+	kmodInfoAddress = 0x9c
+	kmodInfoStart   = 0xb4
+)
+
+// startKmod runs a bundle's own start function, as OSKext::start does once its C++ constructors
+// have run: kmod_info->start(kmod_info, NULL), which is the C++ kexts' stub, or the kext's own
+// (corecrypto's registers the kernel's crypto functions and random number generator).
+func (k *kextHost) startKmod(id string) error {
+	var at uint64
+	if k.m != nil {
+		if info := k.m.bundleInfo(); info != nil {
+			at = info.kmodInfo[id]
+		}
+	}
+	if at == 0 {
+		return nil
+	}
+	info := k.toEL0(at)
+	// Where the kext is, slid as the kernel slides it when it reads a prelinked kext's
+	// information (OSKext::initWithPrelinkedInfoDict); it is the kext's own header, which
+	// corecrypto's integrity test reads.
+	address := k.u64(info + kmodInfoAddress)
+	if address == 0 {
+		stopKind(StopUnimplemented, "kext host: the kmod_info of %s says not where it is, which the kernel then takes from the prelinked executable", id)
+	}
+	k.write(info+kmodInfoAddress, le64(k.toEL0(address)))
+	start := k.u64(info + kmodInfoStart)
+	if start == 0 {
+		return nil
+	}
+	if ret := uint32(k.call(start, info, 0)); ret != 0 {
+		return fmt.Errorf("its start returned %#x", ret)
+	}
 	return nil
 }
 

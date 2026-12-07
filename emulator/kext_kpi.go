@@ -1775,7 +1775,9 @@ func (k *kextHost) vtableMethodAt(derivedVT uint64, baseVtableSym, baseMethodSym
 	if derivedVT == 0 || baseVT == 0 || baseMethod == 0 {
 		return 0
 	}
-	for slot := uint64(2); slot < 256; slot++ {
+	// The table ends where its entries do (two zero words: the next table's offset-to-top and
+	// RTTI); IOService's own run past 256 slots, so the end is the bound, not a count.
+	for slot := uint64(2); ; slot++ {
 		ba := baseVT + slot*8
 		if _, ok := k.mapped[ba/pageSize]; !ok || k.mapped[(ba+7)/pageSize] == 0 {
 			return 0
@@ -1794,7 +1796,6 @@ func (k *kextHost) vtableMethodAt(derivedVT uint64, baseVtableSym, baseMethodSym
 			return k.u64(da)
 		}
 	}
-	return 0
 }
 
 // virtualMethod dispatches a virtual method on a live C++ object obj via its runtime vtable.
@@ -3454,6 +3455,8 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	switch id {
 	case 2800: // io_object_get_class
 		return migName(s.class), true
+	case 2869: // io_service_add_interest_notification_64
+		return s.addInterest(p, body)
 	case 2801: // io_object_conforms_to
 		class := r.name()
 		if r.failed {

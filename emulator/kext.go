@@ -178,6 +178,8 @@ type kextHost struct {
 	devices          []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
 	creds            map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
 	labels           map[uint64]map[uint32]uint64 // their MAC labels, by slot
+	interests        map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
+	interestHandler  uint64                       // the handler they are registered with
 	credLabelAt      uint64                       // where in a credential its label is, as AMFI reads it
 	credLabelRead    bool
 	eventSources     []uint64 // the sources added to a work loop that it has to run
@@ -506,6 +508,15 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	// MRS Xt, CTR_EL0
 	case insn&0xFFFFFFE0 == 0xD53B0020:
 		setRt(0x8444C004) // 64-byte cache line
+		return true
+	// MRS Xt, an ID register (op0 3, op1 0, CRn 0, CRm 1-7: ID_AA64ISAR0_EL1 and the rest):
+	// what the CPU the kexts run on says it has, as a kernel reads it of its own.
+	case insn&0xFFFFF000 == 0xD5380000 && insn>>8&0xF != 0:
+		v, ok := k.uc.idRegister(insn>>8&0xF, insn>>5&7)
+		if !ok {
+			return false
+		}
+		setRt(v)
 		return true
 	// Apple TPRO_EL0 (S3_6_C15_C1_5) read/write — treat as unlocked RW
 	case insn&0xFFFFFFE0 == 0xD53EF1A0:
@@ -978,7 +989,48 @@ func (k *kextHost) mapFilesetEntries(kc []byte, top *macho.File, includeTopText 
 			}
 		}
 	}
+	// The headers newly mapped say where their segments are, as the kernel has them say once it
+	// is slid (kernel_collection_adjust_mh_addrs: iBoot leaves them as linked).
+	if includeTopText {
+		if s := top.Segment("__TEXT"); s != nil && need[k.toEL0(s.Addr)/pageSize] != 0 {
+			k.slideHeader(k.toEL0(s.Addr))
+		}
+	}
+	for _, sub := range subs {
+		if s := sub.Segment("__TEXT"); s != nil && need[k.toEL0(s.Addr)/pageSize] != 0 {
+			k.slideHeader(k.toEL0(s.Addr))
+		}
+	}
 	return nil
+}
+
+// slideHeader adds the host's slide to the addresses a mapped Mach-O header's load commands
+// give: each segment's and section's, and a fileset's entries' (the symbol table, in
+// __LINKEDIT, is not mapped).
+func (k *kextHost) slideHeader(mh uint64) {
+	const (
+		lcSegment64    = 0x19
+		lcFilesetEntry = 0x80000035
+	)
+	ncmds := k.u32(mh + 0x10)
+	lc := mh + 0x20
+	for range ncmds {
+		cmd, size := k.u32(lc), uint64(k.u32(lc+4))
+		switch cmd {
+		case lcSegment64:
+			k.write(lc+0x18, le64(k.u64(lc+0x18)+k.slide))
+			for i := range uint64(k.u32(lc + 0x40)) {
+				sec := lc + 0x48 + i*0x50
+				k.write(sec+0x20, le64(k.u64(sec+0x20)+k.slide))
+			}
+		case lcFilesetEntry:
+			k.write(lc+8, le64(k.u64(lc+8)+k.slide))
+		}
+		if size < 8 {
+			return
+		}
+		lc += size
+	}
 }
 
 // loadSymbols indexes all defined symbols from the given fileset entries in EL0 coordinates.

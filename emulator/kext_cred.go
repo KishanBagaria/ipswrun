@@ -9,10 +9,11 @@ package emulator
 // DER entitlements, put there with amfi_cslot_set), as AMFI's exec hook does.
 
 type kextCred struct {
-	uid, gid uint32 // effective
-	ids      otherIDs
-	refs     int
-	label    uint64
+	uid, gid     uint32 // effective
+	ids          otherIDs
+	refs         int
+	label        uint64
+	entitlements uint64 // the OSEntitlements AMFI made for the label, if any
 }
 
 const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
@@ -29,7 +30,7 @@ func (k *kextHost) newCred(p *Process) uint64 {
 		cred.label = k.mallocZero(0x40)
 		k.labels[cred.label] = map[uint32]uint64{}
 		k.write(c+off, le64(cred.label))
-		k.labelEntitlements(p, cred.label)
+		cred.entitlements = k.labelEntitlements(p, cred.label)
 	}
 	return c
 }
@@ -55,16 +56,27 @@ func (k *kextHost) credLabelOffset() (uint64, bool) {
 
 // labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
 // process's signature, when AMFI is loaded.
-func (k *kextHost) labelEntitlements(p *Process, label uint64) {
+func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 	with, set := k.symByName["__ZN14OSEntitlements16withEntitlementsEPKhm"], k.symByName["__Z14amfi_cslot_setP5labell"]
 	if !k.inited[amfiBundle] || with == 0 || set == 0 {
-		return
+		return 0
+	}
+	// AMFI's driver has started before any process runs (it waits only for IOBSD); its start
+	// makes the zone of the entitlements it keeps.
+	if k.m != nil {
+		if info := k.m.bundleInfo(); info != nil {
+			for _, pers := range info.personalities {
+				if pers.bundle == amfiBundle && k.drivers[pers.class] == 0 {
+					k.m.startDriverOf(p, pers.class)
+				}
+			}
+		}
 	}
 	if len(p.entitlementsDER) == 0 {
 		if p.entitlements != "" {
 			stopKind(StopUnimplemented, "kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation)", p.name)
 		}
-		return
+		return 0
 	}
 	der := k.malloc(uint64(len(p.entitlementsDER)))
 	k.write(der, p.entitlementsDER)
@@ -74,6 +86,7 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) {
 		stopKind(StopUnimplemented, "kext host: AMFI made no entitlements of %s's signature", p.name)
 	}
 	k.call(set, label, obj)
+	return obj
 }
 
 func (k *kextHost) cred(at uint64, what string) *kextCred {
@@ -119,6 +132,15 @@ func (k *kextHost) installCredKPIs() {
 		c := k.cred(at, "kauth_cred_unref")
 		if c.refs--; c.refs == 0 {
 			if c.label != 0 {
+				// The entitlements are made invalid before they are let go, as the kernel has
+				// AMFI do when the signature they were made of goes (OSEntitlementsBridge_invalidateEntitlements).
+				if c.entitlements != 0 {
+					invalidate := k.symByName["__ZN14OSEntitlements22invalidateEntitlementsEv"]
+					if invalidate == 0 {
+						stopKind(StopUnimplemented, "kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found")
+					}
+					k.call(invalidate, c.entitlements)
+				}
 				for _, v := range k.labels[c.label] {
 					k.releaseOSObject(v)
 				}
