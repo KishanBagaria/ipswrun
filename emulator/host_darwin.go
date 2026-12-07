@@ -305,6 +305,84 @@ func hostLookupFamily(ctx context.Context, name string, protocol uint32) ([]reso
 	return hostAddrInfoReplies(conn, asked)
 }
 
+// hostQuery asks the host's own mDNSResponder for the records of one type of a name, of the
+// Internet's class (a query_request, 8, answered by 68), with kDNSServiceFlagsReturnIntermediates
+// so that their being none is said too, and gives them as it answered them: each record's data
+// as it came, and for how long it holds. The names it is another name for are not given, a
+// guest that asks without that flag not being told of them either.
+func hostQuery(ctx context.Context, name string, rrtype uint16) ([]dnsRecord, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", "/var/run/mDNSResponder")
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if until, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(until)
+	}
+	be := binary.BigEndian
+	body := be.AppendUint32(nil, dnssdFlagReturnIntermediates)
+	body = be.AppendUint32(body, 0) // any interface
+	body = append(append(body, name...), 0)
+	body = be.AppendUint16(body, rrtype)
+	body = be.AppendUint16(body, dnssdClassIN)
+	request := be.AppendUint32(nil, dnssdVersion)
+	request = be.AppendUint32(request, uint32(len(body)))
+	request = be.AppendUint32(request, 0)
+	request = be.AppendUint32(request, dnssdOpQuery)
+	request = append(request, make([]byte, 12)...) // the context and the index, which are the asker's own
+	if _, err := conn.Write(append(request, body...)); err != nil {
+		return nil, err
+	}
+	var taken [4]byte
+	if _, err := io.ReadFull(conn, taken[:]); err != nil {
+		return nil, err
+	}
+	if refused := int32(be.Uint32(taken[:])); refused != 0 {
+		return nil, fmt.Errorf("the host's resolver refused the question: %d", refused)
+	}
+	var found []dnsRecord
+	answered := false
+	for {
+		var header [dnssdHdrSize]byte
+		if _, err := io.ReadFull(conn, header[:]); err != nil {
+			return nil, err
+		}
+		size := be.Uint32(header[4:])
+		if be.Uint32(header[12:]) != dnssdReplyQuery || size > 1<<16 {
+			return nil, fmt.Errorf("the host's resolver answered with something else")
+		}
+		reply := make([]byte, size)
+		if _, err := io.ReadFull(conn, reply); err != nil {
+			return nil, err
+		}
+		// Flags, interface, error, the name and its 0, type, class, length, the data, seconds.
+		if len(reply) < 12 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		flags, failed := be.Uint32(reply), int32(be.Uint32(reply[8:]))
+		end := bytes.IndexByte(reply[12:], 0)
+		if end < 0 || len(reply) < 12+end+1+6 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		rest := reply[12+end+1:]
+		kind, length := be.Uint16(rest), int(be.Uint16(rest[4:]))
+		if len(rest) < 6+length+4 {
+			return nil, fmt.Errorf("the host's resolver answered too little")
+		}
+		data, seconds := rest[6:6+length], be.Uint32(rest[6+length:])
+		if kind == rrtype {
+			answered = true
+			if failed == 0 && flags&dnssdFlagAdd != 0 {
+				found = append(found, dnsRecord{rrtype: kind, rdata: append([]byte(nil), data...), ttl: seconds})
+			}
+		}
+		if answered && flags&dnssdFlagMoreComing == 0 {
+			return found, nil
+		}
+	}
+}
+
 // hostAddrInfoReplies reads the host's mDNSResponder's answers (72) to an addrinfo_request for
 // one type of address, asked with kDNSServiceFlagsReturnIntermediates, until they are all there.
 func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error) {

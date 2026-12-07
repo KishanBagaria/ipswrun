@@ -12,7 +12,7 @@ import (
 // DNS name resolution for runs given --network (Config.Network): connects to
 // /var/run/mDNSResponder speak Apple's dnssd_ipc protocol (mDNSShared/dnssd_ipc.h, measured on
 // macOS 27.2.1), answering connection_request (1), query_request (8, used by libsystem_info's
-// getaddrinfo), addrinfo_request (15), release_request (18), and cancel_request (63) via the
+// getaddrinfo, and by DNSServiceQueryRecord for a record of any kind), addrinfo_request (15), release_request (18), and cancel_request (63) via the
 // host's resolver (hostLookup), whose addresses and how long each holds are passed on. Without
 // --network, /var/run/mDNSResponder does not exist and libinfo resolves only /etc/hosts.
 
@@ -241,11 +241,27 @@ func (p *Process) dnsSendReplies(client *socket, replyOp, iface uint32, host str
 }
 
 func (p *Process) dnsQueryAsync(end, client *socket, replyOp, flags, iface uint32, rrtype uint16, host string, ctxBytes [8]byte, regIndex uint32) {
+	m := p.m
 	if rrtype != dnssdTypeA && rrtype != dnssdTypeAAAA {
-		p.dnsSendReplies(client, replyOp, iface, host, ctxBytes, regIndex, []dnsRecord{{rrtype: rrtype, err: dnssdErrNoSuchRecord}})
+		// Another kind of record: as the host's resolver has it (see hostQuery).
+		m.dnsActive++
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			recs, err := hostQuery(ctx, strings.TrimSuffix(host, "."), rrtype)
+			m.post(func() {
+				m.dnsActive--
+				if end.dns == nil || end.dns.closed || client.cantReceive {
+					return
+				}
+				if err != nil || len(recs) == 0 {
+					recs = []dnsRecord{{rrtype: rrtype, err: dnssdErrNoSuchRecord}}
+				}
+				p.dnsSendReplies(client, replyOp, iface, host, ctxBytes, regIndex, recs)
+			})
+		}()
 		return
 	}
-	m := p.m
 	m.dnsActive++
 	protocols := uint32(dnssdProtoIPv4)
 	if rrtype == dnssdTypeAAAA {

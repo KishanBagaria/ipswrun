@@ -187,6 +187,12 @@ func hostInterfaceIoctl(six bool, request uint32, asked, list []byte, where int)
 
 // hostLookup asks the host's resolver for the addresses of a name. It does not say how long
 // they hold, and each is said to hold a minute.
+// hostQuery would ask the host for records other than addresses, which this host's resolver is
+// not asked for: there are said to be none.
+func hostQuery(ctx context.Context, name string, rrtype uint16) ([]dnsRecord, error) {
+	return nil, nil
+}
+
 func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedAddress, error) {
 	network := "ip"
 	switch protocols {
