@@ -291,6 +291,24 @@ func checkPerRelease(releases int, flag, value string) error {
 		flag, value, releases, flag, strings.TrimSuffix(value, ext), ext)
 }
 
+// parseHooks reads each --hook as <program>=<library>, the library by its whole path on the host.
+func parseHooks(values []string) (hooks []emulator.Hook, err error) {
+	for _, value := range values {
+		program, library, ok := strings.Cut(value, "=")
+		if !ok || program == "" || library == "" {
+			return nil, fmt.Errorf("--hook %s is not <program>=<library>, as in --hook identityservicesd=hooks.dylib", value)
+		}
+		if library, err = filepath.Abs(library); err != nil {
+			return nil, err
+		}
+		hooks = append(hooks, emulator.Hook{Program: program, Library: library})
+	}
+	if err := emulator.CheckHooks(hooks); err != nil {
+		return nil, fmt.Errorf("--hook: %w", err)
+	}
+	return hooks, nil
+}
+
 // parseMounts reads each --mount as <guest dir>=<host dir>, and refuses one that several releases
 // would share or that the emulator would not take beside the guest's home.
 func parseMounts(releases int, values []string, home string) (mounts []emulator.Mount, err error) {
@@ -477,6 +495,7 @@ type runOptions struct {
 	Services               []string
 	Daemons                []emulator.Guest
 	Mounts                 []emulator.Mount // the host side may contain {build} and {version}
+	Hooks                  []emulator.Hook
 	Stream, Trace, Missing bool
 	Network                bool
 	OnDemand               []string
@@ -564,7 +583,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	ephemeral := o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network
-	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Services: o.Services, Executable: o.Guest, Args: o.Args,
+	machine, dyldCache, err := emulator.RunBuild(image, emulator.Run{Backend: o.Backend, CPUs: o.CPUs, Unicorn: o.Unicorn, Home: home, Data: data, Mounts: mounts, Hooks: o.Hooks, Services: o.Services, Executable: o.Guest, Args: o.Args,
 		Daemons: o.Daemons, Env: runEnv, System: o.System, Timeout: time.Duration(o.Timeout * float64(time.Second)), Trace: o.Trace, Survey: o.Missing, Network: o.Network, OnDemand: o.OnDemand, Root: o.Root, Identity: o.Identity, Notes: status,
 		Stdout: live(status, o.liveStdout), Stderr: live(status, o.liveStderr), Terminal: hostTerm, SkipSettle: ephemeral})
 	status.stop()
@@ -974,12 +993,13 @@ watchOS 26+.`)
 	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run)")
 	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release has for a new device's is not there")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
-	var env, system, mountValues, services, daemonValues, agentValues, onDemand list
+	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
 	flag.Var(&onDemand, "on-demand", "<service>: start the release's own daemon or agent for this Mach service when it is first looked up, as its launchd plist says to; a pattern names several (com.apple.cfprefsd.*), and * every one (repeatable); dirhelper and containermanagerd are started so in every run")
 	flag.Var(&services, "service", "name of a Mach service the guest provides, as a daemon does: it can check that name in, and look it up (repeatable)")
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
+	flag.Var(&hookValues, "hook", "<program>=<library>: a dynamic library of the host's, built for the guest's platform, that dyld loads into every program of that name (a pattern names several) before its own code runs, by DYLD_INSERT_LIBRARIES, as a Mac whose AMFI lets it does: a way for a run to change what the release's own programs do, which is then not as shipped (repeatable)")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
 	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
@@ -1085,6 +1105,7 @@ watchOS 26+.`)
 	var releases []release
 	var guest string
 	var mounts []emulator.Mount
+	var hooks []emulator.Hook
 	var daemons []emulator.Guest
 	if !*setup {
 		if flag.NArg() == 0 {
@@ -1111,6 +1132,9 @@ watchOS 26+.`)
 			}
 			if err == nil {
 				mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
+			}
+			if err == nil {
+				hooks, err = parseHooks(hookValues)
 			}
 			if err == nil {
 				daemons, err = parseDaemons("agent", agentValues)
@@ -1176,7 +1200,7 @@ watchOS 26+.`)
 		}
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
-		Env: env, System: system, Mounts: mounts, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
 }

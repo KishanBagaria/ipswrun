@@ -88,6 +88,7 @@ type Machine struct {
 	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
+	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	socketsLoaded        bool
 	closing              bool                        // the run is over and its processes are being let go
 	jobSockets           map[string]map[string][]*fd // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
@@ -239,6 +240,30 @@ type Job struct {
 	plist        *launchdJob // the plist it was read from (see jobAttrs)
 }
 
+// LoadedJob is a job of the build's that launchd starts as it loads it (RunAtLoad): its label,
+// the Mach services launchd has it for, and whether it is an agent, of the user's domain.
+type LoadedJob struct {
+	Label    string
+	Services []string
+	Agent    bool
+}
+
+// startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
+// starts: as if one of each job's services had been looked up in its domain.
+func (m *Machine) startLoaded() {
+	if m.loadedStarted || m.cfg.AtLoad == nil {
+		return
+	}
+	m.loadedStarted = true
+	jobs, err := away(m.clock, m.cfg.AtLoad)
+	if err != nil {
+		stopf("looking for the build's jobs that start as they are loaded: %v", err)
+	}
+	for _, job := range jobs {
+		m.onDemand(nil, job.Services[0], job.Agent)
+	}
+}
+
 // SocketJob is a daemon of the build's that has sockets launchd listens at: its label, the
 // Sockets of its plist, and how it is found to be started.
 type SocketJob struct {
@@ -328,6 +353,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		m.attachHostTTY(p, m.cfg.Terminal)
 	}
 	m.loadJobSockets(p)
+	m.startLoaded()
 	p.lineage = m.descend(launchdLineage, p.uuid)
 	if g.Root {
 		p.uid, p.gid = 0, 0

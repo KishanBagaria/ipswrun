@@ -847,6 +847,10 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	switch {
 	case path == GuestExe && p.path == GuestExe: // a file of the host's
 		return target{kind: hostFD, host: p.exePath}, true
+	case strings.HasPrefix(path, GuestHooks):
+		if hook := p.m.hookAt(path); hook != nil {
+			return target{kind: hostFD, host: hook.Library}, true
+		}
 	case path == p.path: // one of the build's
 		return target{kind: dataFD, data: p.exe, inode: p.systemInode(path)}, true
 	case path == guestDyld:
@@ -1226,7 +1230,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 	opened := t.fd()
 	switch t.kind {
 	case hostFD:
-		if t.path == GuestExe && flags&(3|0x200|0x400) != 0 { // the user's file: not written, created or truncated
+		if (t.path == GuestExe || strings.HasPrefix(t.path, GuestHooks)) && flags&(3|0x200|0x400) != 0 { // the user's file: not written, created or truncated
 			return -eACCES
 		}
 		if mf := p.m.mappedAt(t); mf != nil && flags&0x400 != 0 { // O_TRUNC of a file that is mapped

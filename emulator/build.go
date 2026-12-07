@@ -72,6 +72,7 @@ type Run struct {
 	// launchd's is, or as the guest's user, as an agent. Their environment is the guest's.
 	Daemons []Guest
 	Drivers []Driver      // the kernel's services, which guests reach through IOKit: none unless given
+	Hooks   []Hook        // libraries dyld loads into programs of a name (see Hook)
 	Env     []string      // for every guest: KEY=VALUE is added to BaseEnv, and KEY alone is taken out of it
 	System  []string      // system-volume files and directory prefixes (ending in "/") the guest may read; all of it if empty
 	Timeout time.Duration // for the whole run
@@ -444,7 +445,25 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
-	find, hostPort, serviceOwner, socketed := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded := launcher(image, program, env, cache.Platform.Embedded())
+	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
+	// service of theirs, started as the first program starts: only the build's daemons and
+	// agents a run asks for are its.
+	atLoad := func() ([]LoadedJob, error) {
+		if len(run.OnDemand) == 0 {
+			return nil, nil
+		}
+		all, err := loaded()
+		var named []LoadedJob
+		for _, job := range all {
+			if slices.ContainsFunc(job.Services, func(service string) bool {
+				return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, service); return ok })
+			}) {
+				named = append(named, job)
+			}
+		}
+		return named, err
+	}
 	// The daemons launchd listens at sockets for are those a pattern names by their label.
 	socketJobs := func() ([]SocketJob, error) {
 		if len(run.OnDemand) == 0 {
@@ -501,7 +520,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -626,6 +645,7 @@ type launchdJob struct {
 	Disabled               bool              `plist:"Disabled"`
 	EnableTransactions     bool              `plist:"EnableTransactions"`
 	KeepAlive              any               `plist:"KeepAlive"`
+	RunAtLoad              bool              `plist:"RunAtLoad"`
 	Sockets                map[string]any    `plist:"Sockets"`
 	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
@@ -794,6 +814,7 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	job.LimitLoadToSessionType = m["LimitLoadToSessionType"]
 	job.EnableTransactions, _ = m["EnableTransactions"].(bool)
 	job.KeepAlive = m["KeepAlive"]
+	job.RunAtLoad, _ = m["RunAtLoad"].(bool)
 	if socks, ok := m["Sockets"].(map[string]any); ok {
 		job.Sockets = socks
 	}
@@ -1101,7 +1122,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error)) {
 	var daemons, agents map[string]*launchdJob
 	socketed := map[string]*launchdJob{} // the daemons that have sockets for launchd to listen at, by label
 	var specialPorts map[uint32]string
@@ -1435,7 +1456,28 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return list, nil
 	}
-	return find, hostPort, owner, sockets
+	atLoad := func() ([]LoadedJob, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		// Each job by the services it is the one launchd has for, in its domain.
+		services := map[*launchdJob][]string{}
+		for _, jobs := range []map[string]*launchdJob{daemons, agents} {
+			for service, job := range jobs {
+				if job.RunAtLoad {
+					services[job] = append(services[job], service)
+				}
+			}
+		}
+		var list []LoadedJob
+		for job, names := range services {
+			slices.Sort(names)
+			list = append(list, LoadedJob{Label: job.Label, Services: names, Agent: job.agent})
+		}
+		slices.SortFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
+		return list, nil
+	}
+	return find, hostPort, owner, sockets, atLoad
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

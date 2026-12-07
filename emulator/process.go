@@ -60,7 +60,10 @@ const (
 	GuestHomeIOS = "/var/mobile"
 	// GuestExe is the path a guest executable of the host's has inside the guest. One of the
 	// build's own is at its path there.
-	GuestExe    = "/emu/guest"
+	GuestExe = "/emu/guest"
+	// GuestHooks is the directory the libraries of the run's hooks are in inside the guest, each
+	// by its own name.
+	GuestHooks  = "/emu/hooks/"
 	guestDyld   = "/usr/lib/dyld"
 	cryptex     = "/System/Volumes/Preboot/Cryptexes/OS"
 	cryptexLink = "/System/Cryptexes/OS"
@@ -285,6 +288,7 @@ type Config struct {
 	Mounts   []Mount          // more host directories the guests may change (see CheckMounts)
 	Dyld     []byte           // the build's /usr/lib/dyld
 	Drivers  []Driver         // the kernel's services, which guests reach through IOKit: none unless given
+	Hooks    []Hook           // libraries of the host's that dyld loads into programs of a name (see Hook)
 	// Stdout and Stderr, if not nil, are given what the first guest writes to its standard output
 	// and error as it writes it, and none of it is kept (Process.Stdout). What the other guests
 	// write is always kept.
@@ -296,6 +300,9 @@ type Config struct {
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs func() ([]SocketJob, error)
+	// AtLoad are the build's jobs that launchd starts as it loads them (RunAtLoad), for it to
+	// start as the first program starts; nil for none.
+	AtLoad func() ([]LoadedJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.
 	HostSpecialPort func(which uint32) (string, error)
@@ -1488,6 +1495,7 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 // kernel leaves a new process: at dyld's entry point, with its arguments and environment on the
 // stack.
 func (p *Process) load(argv, env []string) error {
+	env = p.hooked(env)
 	// A guest built for this is arm64. On arm64e devices, what Apple ships has only arm64e,
 	// which runs the same here (the keys are off, as dyld is told below). On plain arm64
 	// devices (A8-A11), only the arm64 slice matches the hardware.
