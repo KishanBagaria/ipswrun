@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "IOResources: found 1\nits class: 0 \"IOResources\"; a service 1, a connection 0\nanother name for its class: 0\nas root: 1\na string for its properties: 0xe00002c2\nthe SCSI subsystem's resource published: 0\nthe driver that waited for it: found 1\nits class: 0 \"AppleSCSISubsystemGlobals\"; a service 1\nan empty table of masked units: 0\na string for its properties: 0\n",
+  "version": "11.0.1"
+}
