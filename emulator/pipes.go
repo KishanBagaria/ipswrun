@@ -664,15 +664,24 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	key := pipeWatch{c.filter, c.ident, c.udata}
 	w, ok := q.pipes[key]
 	f := p.fds[c.ident]
+	// A note taken away or disabled takes its event that was not yet delivered with it, as
+	// xnu's knote_drop and knote_disable dequeue it (from the source).
+	dropReady := func() {
+		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
+			return e.filter == c.filter && e.ident == c.ident && e.udata == c.udata
+		})
+	}
 	switch {
 	case c.flags&evDelete != 0 && ok:
 		delete(q.pipes, key)
+		dropReady()
 	case ok && c.flags&evAdd == 0 && c.flags&evEnable != 0:
 		w.flags &^= evDisable
 		q.pipes[key] = w
 	case ok && c.flags&evAdd == 0 && c.flags&evDisable != 0:
 		w.flags |= evDisable
 		q.pipes[key] = w
+		dropReady()
 	case f == nil || !f.watchable():
 		return ok
 	case c.filter == filterSock && (f.kind != socketFD || f.sock.tcp == nil):
