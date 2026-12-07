@@ -43,7 +43,7 @@ func BaseEnv(home string) []string {
 		"CFFIXED_USER_HOME=" + home, "TMPDIR=" + home + "/tmp/"}
 }
 
-// ClosedSystem is what a guest may read from the build's system volume when it is closed (--closed-system):
+// ClosedSystem is what a guest may read from the build's system volume when narrowed with --system minimal:
 // the feature flags, the system version, ICU's data (locales, calendars, time zones), the
 // Objective-C runtime's block trampolines, which are not in the shared cache, and the sandbox
 // profiles, which a daemon that cannot read its own gives up over, and the programs, which a

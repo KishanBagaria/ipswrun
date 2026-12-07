@@ -28,12 +28,23 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// command runs ipswrun with its libunicorn directory pointed at an empty one, and reports the
-// exit status, stderr and whether anything was put in that directory.
+// command runs ipswrun with --cache pointed at an empty directory (unless the caller already
+// passed --cache), and reports the exit status, stderr and whether anything was put in that directory.
 func command(t *testing.T, args ...string) (status int, stderr string, fetched bool) {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command(os.Args[0], append([]string{"--unicorn", dir}, args...)...)
+	hasCache := false
+	for _, a := range args {
+		if a == "--cache" || a == "-cache" || strings.HasPrefix(a, "--cache=") || strings.HasPrefix(a, "-cache=") {
+			hasCache = true
+			break
+		}
+	}
+	full := args
+	if !hasCache {
+		full = append([]string{"--cache", dir}, args...)
+	}
+	cmd := exec.Command(os.Args[0], full...)
 	cmd.Env = append(os.Environ(), "IPSWRUN_TEST_AS_COMMAND=1")
 	var out bytes.Buffer
 	cmd.Stderr = &out
@@ -72,6 +83,7 @@ func TestArgumentsAreCheckedBeforeAnythingIsFetched(t *testing.T) {
 		"shared report":       {[]string{"--report", "r.json", "11.0.1,11.6,12.6", guest}, "as in --report 'r-{build}.json'"},
 		"missing guest":       {[]string{url, guest + "-typo"}, "guest executable: stat " + guest + "-typo: no such file or directory"},
 		"guest is dir":        {[]string{url, filepath.Dir(guest)}, "is a directory"},
+		"identity no data":    {[]string{"--identity", "--data=none", url, guest}, "--identity is kept with the data volume, which --data=none leaves out"},
 	} {
 		status, stderr, fetched := command(t, c.args...)
 		if status != 2 || !strings.Contains(stderr, c.want) {
@@ -523,14 +535,14 @@ func TestSection(t *testing.T) {
 	}
 }
 
-// --setup takes no arguments (CI runs it that way), so the argument checks must not apply to it.
-func TestSetupNeedsNoArguments(t *testing.T) {
-	if testing.Short() {
-		t.Skip("downloads libunicorn")
+func TestExpandSystem(t *testing.T) {
+	if got := expandSystem(nil); len(got) != 0 {
+		t.Fatalf("expandSystem(nil) = %q, want empty", got)
 	}
-	status, stderr, fetched := command(t, "--setup")
-	if status != 0 || !fetched {
-		t.Fatalf("exit %d, fetched %v, stderr %q", status, fetched, stderr)
+	got := expandSystem([]string{"minimal", "/usr/share/zoneinfo/"})
+	want := append(slices.Clone(emulator.ClosedSystem), "/usr/share/zoneinfo/")
+	if !slices.Equal(got, want) {
+		t.Fatalf("expandSystem = %q, want %q", got, want)
 	}
 }
 
@@ -623,6 +635,14 @@ func TestPruneCacheFlag(t *testing.T) {
 	if err := os.WriteFile(keep, []byte("stay"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	unicornDir := filepath.Join(cacheDir, "unicorn", "2.1.4")
+	if err := os.MkdirAll(unicornDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unicornLib := filepath.Join(unicornDir, "libunicorn")
+	if err := os.WriteFile(unicornLib, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	status, stderr, fetched := command(t, "--cache", cacheDir, "--prune-cache")
 	if status != 0 || fetched {
@@ -639,6 +659,9 @@ func TestPruneCacheFlag(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("unrelated file was deleted: %v", err)
+	}
+	if _, err := os.Stat(unicornLib); err != nil {
+		t.Fatalf("cached libunicorn was deleted: %v", err)
 	}
 }
 

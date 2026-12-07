@@ -36,11 +36,11 @@ jobs:
       - name: Sign binary for Hypervisor.framework
         if: runner.os == 'macOS'
         run: codesign --force --sign - --entitlements hypervisor.entitlements ipswrun
-      # Fetches the pinned libunicorn, so that the tests that need the engine run instead of skipping.
-      - run: ./ipswrun --setup
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: tests/test-hypervisor.sh ./...
       - name: Test (Linux)
         if: runner.os != 'macOS'
+        env:
+          IPSWRUN_FETCH_UNICORN: "1"
         run: go test ./...

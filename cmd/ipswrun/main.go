@@ -973,13 +973,25 @@ func defaultCacheDir() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("ipswrun-%d", os.Getuid()))
 }
 
+// expandSystem replaces the "minimal" preset in --system values with emulator.ClosedSystem.
+func expandSystem(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if v == "minimal" {
+			out = append(out, emulator.ClosedSystem...)
+		} else {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // run returns the exit status, or an error when a single guest never got to exit.
 func run() (int, error) {
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: "+usage+`
        ipswrun --releases
        ipswrun --prune-cache
-       ipswrun --setup
        ipswrun --version
 <release> is the version or build of any macOS release since 11 (15.2, 24C101), latest, all (the first
 and last release of each major version), a major version (15, for those of all under it, or 15.* for
@@ -990,8 +1002,7 @@ the releases of tvOS, with a Vision Pro (RealityDevice14,1) visionOS, and with a
 watchOS 26+.`)
 		flag.PrintDefaults()
 	}
-	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's (default: a temporary one, new for each run)")
-	noData := flag.Bool("no-data", false, "give the machine no data volume: only the home and the mounts can be written, and what the release has for a new device's is not there")
+	data := flag.String("data", "", "host directory to be the machine's data volume, where a device keeps what changes (/Library, /private/var, /Users and the rest a macOS release names; /private/var of iOS, tvOS, visionOS and watchOS): what the release has for a new one, and then what the guests make of it, kept for the next run; {build} and {version} in it become the release's, or 'none' for no data volume (default: a temporary one, new for each run)")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
@@ -1001,12 +1012,11 @@ watchOS 26+.`)
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
 	flag.Var(&hookValues, "hook", "<program>=<library>: a dynamic library of the host's, built for the guest's platform, that dyld loads into every program of that name (a pattern names several) before its own code runs, by DYLD_INSERT_LIBRARIES, as a Mac whose AMFI lets it does: a way for a run to change what the release's own programs do, which is then not as shipped (repeatable)")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
-	flag.Var(&system, "system", "system-volume file, or directory ending in /, the guest may read (repeatable; default: all of it; giving any closes the rest)")
+	flag.Var(&system, "system", "system-volume file, directory ending in /, or 'minimal' (feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, sandbox profiles, and system programs) that the guest may read (repeatable; default: all of it; giving any closes the rest)")
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
-	closedSystem := flag.Bool("closed-system", false, "close the system volume but for what a program needs to start: feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, the sandbox profiles and the programs; --system adds to it")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
-	cache := flag.String("cache", "", "directory that keeps what was downloaded between runs (default: the user cache directory)")
+	cache := flag.String("cache", "", "directory that keeps downloaded image ranges and pinned libunicorn between runs (default: ipswrun/cache in the user cache directory)")
 	pruneCache := flag.Bool("prune-cache", false, "remove cached restore image downloads from --cache (skipping any a running ipswrun has open), then exit")
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
 	timeout := flag.Float64("timeout", 900, "seconds the guest may run on each release, counted from when it starts (opening the image and fetching its pages are not counted)")
@@ -1018,8 +1028,6 @@ watchOS 26+.`)
 	cpus := flag.Int("cpus", 1, "virtual CPUs for the emulated machine (values > 1 run guest threads and processes in parallel on Hypervisor.framework or KVM)")
 	reportPath := flag.String("report", "", "write a JSON summary of the run (build, cache UUID, exit code, transfer) to this file; {build} and {version} in it become the release's")
 	backendFlag := flag.String("backend", "auto", "CPU execution backend: auto (Hypervisor.framework on macOS arm64 or /dev/kvm on Linux arm64 when available, else unicorn), hypervisor, kvm, or unicorn")
-	unicornDir := flag.String("unicorn", "", "directory the pinned libunicorn is kept in (default: the user cache directory)")
-	setup := flag.Bool("setup", false, "only fetch and verify libunicorn")
 	listReleases := flag.Bool("releases", false, "print the releases all stands for (version, build, URL): the first and last of each major version, and the one Apple currently offers")
 	showVersion := flag.Bool("version", false, "print the version, then exit")
 	flag.Parse()
@@ -1027,17 +1035,16 @@ watchOS 26+.`)
 		fmt.Println("ipswrun " + versionString())
 		return 0, nil
 	}
-	if *noData && *data != "" {
-		fmt.Fprintln(os.Stderr, "ipswrun: --no-data and --data are one or the other")
-		os.Exit(2)
+	noData := *data == "none"
+	dataDir := *data
+	if noData {
+		dataDir = ""
 	}
-	if *identity && *noData {
-		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --no-data leaves out")
-		os.Exit(2)
+	if *identity && noData {
+		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --data=none leaves out")
+		return 2, nil
 	}
-	if *closedSystem {
-		system = append(slices.Clone(emulator.ClosedSystem), system...)
-	}
+	system = expandSystem(system)
 	defaultCache := *cache == ""
 	if defaultCache {
 		*cache = defaultCacheDir()
@@ -1101,105 +1108,93 @@ watchOS 26+.`)
 		fmt.Fprintf(os.Stderr, "ipswrun: --backend: %v\nusage: %s (--help lists the flags)\n", err, usage)
 		return 2, nil
 	}
-	// Nothing is fetched for a command line that cannot run. --setup takes no arguments.
+	// Nothing is fetched for a command line that cannot run.
+	if flag.NArg() == 0 {
+		flag.Usage()
+		return 2, nil
+	}
 	var releases []release
-	var guest string
 	var mounts []emulator.Mount
 	var hooks []emulator.Hook
 	var daemons []emulator.Guest
-	if !*setup {
-		if flag.NArg() == 0 {
-			flag.Usage()
-			return 2, nil
-		}
-		var note, err error
-		if *jobs < 1 {
-			err = fmt.Errorf("--jobs must be at least 1, got %d", *jobs)
-		}
-		if err == nil && *cpus < 1 {
-			err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
+	var note error
+	if *jobs < 1 {
+		err = fmt.Errorf("--jobs must be at least 1, got %d", *jobs)
+	}
+	if err == nil && *cpus < 1 {
+		err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
+	}
+	if err == nil {
+		releases, note, err = checkArgs(known, parseByDevice(betasText, *device), flag.Args(), current, index)
+	}
+	if err == nil {
+		feedNote(note)
+		if *bisect && len(releases) < 2 {
+			err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(releases))
 		}
 		if err == nil {
-			releases, note, err = checkArgs(known, parseByDevice(betasText, *device), flag.Args(), current, index)
+			err = cmp.Or(checkPerRelease(len(releases), "home", *home), checkPerRelease(len(releases), "data", dataDir), checkPerRelease(len(releases), "report", *reportPath))
 		}
 		if err == nil {
-			feedNote(note)
-			if *bisect && len(releases) < 2 {
-				err = fmt.Errorf("--bisect needs at least 2 releases, got %d", len(releases))
-			}
-			if err == nil {
-				err = cmp.Or(checkPerRelease(len(releases), "home", *home), checkPerRelease(len(releases), "data", *data), checkPerRelease(len(releases), "report", *reportPath))
-			}
-			if err == nil {
-				mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
-			}
-			if err == nil {
-				hooks, err = parseHooks(hookValues)
-			}
-			if err == nil {
-				daemons, err = parseDaemons("agent", agentValues)
-			}
-			if err == nil {
-				var more []emulator.Guest
-				more, err = parseDaemons("daemon", daemonValues)
-				daemons = append(daemons, more...)
-			}
+			mounts, err = parseMounts(len(releases), mountValues, emulator.HomeOf(platformOf(guestOS)))
 		}
-		if errors.Is(err, errSource) {
+		if err == nil {
+			hooks, err = parseHooks(hookValues)
+		}
+		if err == nil {
+			daemons, err = parseDaemons("agent", agentValues)
+		}
+		if err == nil {
+			var more []emulator.Guest
+			more, err = parseDaemons("daemon", daemonValues)
+			daemons = append(daemons, more...)
+		}
+	}
+	if errors.Is(err, errSource) {
+		return 0, err
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ipswrun: %v\nusage: %s (--help lists the flags)\n", err, usage)
+		return 2, nil
+	}
+	for i := range releases {
+		releases[i].OS = guestOS
+	}
+	guest, err := compile(flag.Arg(1), guestOS)
+	if err != nil {
+		return 0, err
+	}
+	for i := range daemons {
+		if daemons[i].Executable, err = compile(daemons[i].Executable, guestOS); err != nil {
 			return 0, err
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ipswrun: %v\nusage: %s (--help lists the flags)\n", err, usage)
-			return 2, nil
-		}
-		for i := range releases {
-			releases[i].OS = guestOS
-		}
-		if guest, err = compile(flag.Arg(1), guestOS); err != nil {
-			return 0, err
-		}
-		for i := range daemons {
-			if daemons[i].Executable, err = compile(daemons[i].Executable, guestOS); err != nil {
-				return 0, err
-			}
 		}
 	}
 	// The status line is for someone watching a terminal: never when stderr is redirected, and
 	// not under --trace, which writes there throughout.
 	showStatus := !*trace && term.IsTerminal(int(os.Stderr.Fd()))
 
-	if !*setup {
-		if backend, err = emulator.ResolveBackend(backend); err != nil {
-			return 0, err
-		}
-		if *cpus > 1 && backend == emulator.BackendUnicorn {
-			return 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
-		}
+	if backend, err = emulator.ResolveBackend(backend); err != nil {
+		return 0, err
 	}
-
-	var unicorn string
-	if *setup || backend == emulator.BackendUnicorn {
-		if *unicornDir == "" {
-			base, err := os.UserCacheDir()
-			if err != nil {
-				return 0, err
-			}
-			*unicornDir = filepath.Join(base, "ipswrun")
-		}
-		status := newProgress(os.Stderr, showStatus)
-		status.set("preparing libunicorn", nil, nil)
-		unicorn, err = emulator.EnsureUnicorn(*unicornDir)
-		status.stop()
-		if err != nil || *setup {
-			return 0, err
-		}
+	if *cpus > 1 && backend == emulator.BackendUnicorn {
+		return 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
 	}
 	if defaultCache {
 		if err := os.MkdirAll(*cache, 0o700); err != nil {
 			return 0, err
 		}
 	}
-	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: *data, NoData: *noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
+	var unicorn string
+	if backend == emulator.BackendUnicorn {
+		status := newProgress(os.Stderr, showStatus)
+		status.set("preparing libunicorn", nil, nil)
+		unicorn, err = emulator.EnsureUnicorn(*cache)
+		status.stop()
+		if err != nil {
+			return 0, err
+		}
+	}
+	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, NoData: noData, Report: *reportPath, Guest: guest, Args: flag.Args()[2:],
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
