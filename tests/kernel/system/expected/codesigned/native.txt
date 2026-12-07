@@ -20,6 +20,9 @@ this program: status 0, errno 0, flags 0x22020201 of 0xffffffff
     category 10
   operation 7 with room for 8: 0, errno 0, wrote 0
   operation 16 with room for 8: 0, errno 0, wrote 0
+  operation 10 with room for 4: -1, errno 34, wrote 0
+  operation 10 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00; with room for all of it: 0, errno 0, nothing past it: 1, the file's: 1
 this program, as process 0: status 0, errno 0, flags 0x22020201 of 0xffffffff
   operation 5 with room for 8: -1, errno 22, wrote 0
   operation 5 with room for 20: 0, errno 0, wrote 20
@@ -38,6 +41,9 @@ this program, as process 0: status 0, errno 0, flags 0x22020201 of 0xffffffff
     category 10
   operation 7 with room for 8: 0, errno 0, wrote 0
   operation 16 with room for 8: 0, errno 0, wrote 0
+  operation 10 with room for 4: -1, errno 34, wrote 0
+  operation 10 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00; with room for all of it: 0, errno 0, nothing past it: 1, the file's: 1
 /bin/cat: status 0, errno 0, flags 0x26010b01 of 0x26010b01
   operation 5 with room for 8: -1, errno 22, wrote 0
   operation 5 with room for 20: 0, errno 0, wrote 20
@@ -56,6 +62,9 @@ this program, as process 0: status 0, errno 0, flags 0x22020201 of 0xffffffff
     category 1
   operation 7 with room for 8: 0, errno 0, wrote 0
   operation 16 with room for 8: 0, errno 0, wrote 0
+  operation 10 with room for 4: -1, errno 34, wrote 0
+  operation 10 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00; with room for all of it: 0, errno 0, nothing past it: 1, the file's: 1
 /usr/bin/plutil: status 0, errno 0, flags 0x26010b01 of 0x26010b01
   operation 5 with room for 8: -1, errno 22, wrote 0
   operation 5 with room for 20: 0, errno 0, wrote 20
@@ -76,4 +85,7 @@ this program, as process 0: status 0, errno 0, flags 0x22020201 of 0xffffffff
     a header of 00 00 00 00
   operation 16 with room for 8: -1, errno 34, wrote 8
     a header of 00 00 00 00
+  operation 10 with room for 4: -1, errno 34, wrote 0
+  operation 10 with room for 8: -1, errno 34, wrote 8
+    a header of 00 00 00 00; with room for all of it: 0, errno 0, nothing past it: 1, the file's: 1
 a process there is none of: -1, errno 3

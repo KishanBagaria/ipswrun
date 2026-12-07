@@ -1163,7 +1163,7 @@ func (p *Process) fork() *Process {
 		amxCopy := *p.current.amx
 		child.current.amx = &amxCopy
 	}
-	child.identity, child.entitlements, child.entitlementsDER = p.identity, p.entitlements, p.entitlementsDER
+	child.identity, child.entitlements, child.entitlementsDER, child.signature = p.identity, p.entitlements, p.entitlementsDER, p.signature
 	child.signed, child.platform, child.platformID, child.sdk, child.signedFlags, child.textOff, child.team, child.cdhash = p.signed, p.platform, p.platformID, p.sdk, p.signedFlags, p.textOff, p.team, p.cdhash
 	child.started, child.argc = p.started, p.argc // a copy has its parent's stack
 	p.handOn(child, true)

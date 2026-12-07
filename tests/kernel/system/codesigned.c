@@ -7,11 +7,14 @@
 // macOS 27 plutil had no entitlements, and the last lines say so.
 #include <bsm/audit.h>
 #include <errno.h>
+#include <libproc.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,6 +31,32 @@ static int asked(pid_t pid, int op, uint8_t *b, size_t size) {
 		if (b[k] != 0xee) n = k + 1;
 	printf("  operation %d with room for %zu: %d, errno %d, wrote %d\n", op, size, r, e, n);
 	return n;
+}
+
+// signature reads the region of its executable that the code signature's load command gives,
+// of the slice the process runs.
+static uint8_t *signature(pid_t pid, uint32_t *size) {
+	char path[PROC_PIDPATHINFO_MAXSIZE];
+	uint64_t slice = 0;
+	if (proc_pidpath(pid ? pid : getpid(), path, sizeof path) <= 0 || csops(pid, 6, &slice, sizeof slice)) return NULL;
+	FILE *f = fopen(path, "r");
+	if (!f) return NULL;
+	struct mach_header_64 h;
+	uint8_t *found = NULL;
+	if (fseeko(f, slice, SEEK_SET) == 0 && fread(&h, sizeof h, 1, f) == 1) {
+		uint8_t *commands = malloc(h.sizeofcmds);
+		if (fread(commands, h.sizeofcmds, 1, f) == 1)
+			for (uint32_t k = 0, at = 0; k < h.ncmds; k++, at += ((struct load_command *)(commands + at))->cmdsize) {
+				struct linkedit_data_command *c = (struct linkedit_data_command *)(commands + at);
+				if (c->cmd != LC_CODE_SIGNATURE) continue;
+				found = malloc(c->datasize);
+				*size = c->datasize;
+				if (fseeko(f, slice + c->dataoff, SEEK_SET) || fread(found, c->datasize, 1, f) != 1) found = NULL;
+			}
+		free(commands);
+	}
+	fclose(f);
+	return found;
 }
 
 // What every one of the system's own programs is said to be, of 1,001 asked: the rest of what
@@ -58,6 +87,19 @@ static void said(const char *what, pid_t pid, uint32_t of) {
 	// Its entitlements, as a property list and as DER.
 	if (asked(pid, 7, b, 8) == 8) printf("    a header of %02x %02x %02x %02x\n", b[0], b[1], b[2], b[3]);
 	if (asked(pid, 16, b, 8) == 8) printf("    a header of %02x %02x %02x %02x\n", b[0], b[1], b[2], b[3]);
+	// The signature itself, all of the region its file gives it, under no header of its own.
+	asked(pid, 10, b, 4);
+	if (asked(pid, 10, b, 8) == 8) {
+		uint32_t length = (uint32_t)b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7], size = 0;
+		uint8_t *all = malloc(length + 1), *file = signature(pid, &size);
+		all[length] = 0xee;
+		errno = 0;
+		int r = csops(pid, 10, all, length + 1);
+		printf("    a header of %02x %02x %02x %02x; with room for all of it: %d, errno %d, nothing past it: %d, the file's: %d\n", b[0], b[1], b[2], b[3], r, r ? errno : 0,
+		       all[length] == 0xee, file && size == length && memcmp(file, all, length) == 0);
+		free(all);
+		free(file);
+	}
 }
 
 // started runs a program that waits to read what it is never sent, and asks of it.

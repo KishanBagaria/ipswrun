@@ -387,6 +387,7 @@ type Process struct {
 	sdk              uint32 // Mach-O LC_BUILD_VERSION / LC_VERSION_MIN_* SDK version (proc_sdk)
 	textOff          uint64 // byte offset of the active Mach-O slice within a fat executable (CS_OPS_PIDOFFSET)
 	team, cdhash     string
+	signature        []byte           // the signature as it is in the file: the region its load command gives (CS_OPS_BLOB)
 	qtnID            []byte           // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
 	qtnFlags         uint64           // quarantine flags set via Quarantine 87, read by Quarantine 84
 	responsible      responsibleToken // responsible process audit identity, inherited across fork/spawn/exec
@@ -1523,6 +1524,9 @@ func (p *Process) load(argv, env []string) error {
 			}
 		}
 		p.entitlements, p.entitlementsDER, p.cdhash = signed.Entitlements, signed.EntitlementsDER, cdhash
+		if end := uint64(signed.Offset) + uint64(signed.Size); end <= uint64(len(exe)) {
+			p.signature = exe[signed.Offset:end]
+		}
 	}
 	// The kernel's own strings, in a Mac's order where it has them: those the libraries erase
 	// once read (the guard, the entropy, and the first thread's port) before others that stay.

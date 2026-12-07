@@ -1261,7 +1261,7 @@ func sysCsopsAuditToken(p *Process, a []uint64) int64 {
 }
 
 func sysCsopsWithToken(p *Process, a []uint64, tokenAddr uint64) int64 {
-	const csValid = 0x00000001
+	const csValid, csDebugged = 0x00000001, 0x10000000
 	op, addr, size := a[1], a[2], a[3]
 	p.note("  csops pid %d op %d size %d", a[0], op, size)
 	pid := uint32(a[0])
@@ -1361,6 +1361,30 @@ func sysCsopsWithToken(p *Process, a []uint64, tokenAddr uint64) int64 {
 			return -eNOENT
 		}
 		return blob(0xFADE7172, about.entitlementsDER)
+	case csOpsBlob: // the signature as the file has it, all its load command says, padding too
+		// As measured on macOS 27.2 of a program's own, /bin/sleep's and launchd's, against
+		// their files.
+		flags, ok := about.signatureStatus()
+		if !ok {
+			p.unimplemented("csops CS_OPS_BLOB of a signature of a kind that was not measured", a)
+			return -eINVAL
+		}
+		if flags&(csValid|csDebugged) == 0 {
+			return -eINVAL
+		}
+		if size < 8 {
+			return -eRANGE
+		}
+		if about.signature == nil {
+			p.unimplemented("csops CS_OPS_BLOB of a process whose signature was not read", a)
+			return -eINVAL
+		}
+		if size < uint64(len(about.signature)) {
+			p.write(addr, binary.BigEndian.AppendUint32(make([]byte, 4), uint32(len(about.signature))))
+			return -eRANGE
+		}
+		p.write(addr, about.signature)
+		return 0
 	case csOpsIdentity:
 		if about.identity == "" {
 			return -eNOENT
@@ -1400,6 +1424,7 @@ const (
 	csOpsPIDOffset          = 6  // off_t byte offset of active Mach-O slice
 	csOpsEntitlements       = 7  // as a property list
 	csOpsSetStatus          = 9  // sticky subset of csflags
+	csOpsBlob               = 10 // the signature itself
 	csOpsIdentity           = 11 // the name the code was signed under
 	csOpsTeamID             = 14
 	csOpsEntitlementsDER    = 16 // as DER, which is what Security reads
