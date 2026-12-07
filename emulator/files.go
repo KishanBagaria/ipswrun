@@ -810,6 +810,18 @@ func (p *Process) upward(path, from string) string {
 // it reached if it was given from one.
 type walk struct{ to, top string }
 
+// pathWalk is what the system call being answered has found as it walked its paths: cleared before
+// each call and kept aside while another walk is made within one (see blockedAt, upward).
+type pathWalk struct {
+	blocked  int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
+	refusals map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
+	walks    map[string]walk  // and the paths with steps up it has walked, by how they were given
+	starts   []string         // the directories names of the call being answered were given from (see blockedAt)
+}
+
+// reset clears what a call found as it walked its paths, ready for the next call or a nested walk.
+func (w *pathWalk) reset() { *w = pathWalk{} }
+
 // physical is the directory a path names when the path is a link to one: where it leads.
 func (p *Process) physical(dir string) string {
 	dir = canonical(dir) // /tmp, /var and /etc are links to the same under /private

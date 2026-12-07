@@ -225,9 +225,9 @@ func (p *Process) quarantineFileInfo(path string) (uint32, uint64, bool) {
 	if path == "" {
 		return 0, 0, false
 	}
-	blocked, starts, refusals, walks := p.blocked, p.starts, p.refusals, p.walks
-	p.blocked, p.starts, p.refusals, p.walks = 0, nil, nil, nil
-	defer func() { p.blocked, p.starts, p.refusals, p.walks = blocked, starts, refusals, walks }()
+	saved := p.pathWalk
+	p.pathWalk.reset()
+	defer func() { p.pathWalk = saved }()
 	if _, info, errno := p.describePath("stat", path, true); errno == 0 {
 		return info.dev, info.ino, true
 	}

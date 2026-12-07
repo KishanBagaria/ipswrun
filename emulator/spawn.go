@@ -301,7 +301,6 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	child.cwd = cwd // the directory of the thread that started it
 	p.handOn(child, false)
 	child.raise(raising)
-	child.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	// What a new program keeps of its parent's signals: those it ignores, and those the thread
 	// that started it blocks, unless it is told otherwise.
 	p.keepIgnored(child, sigdefault)
@@ -694,7 +693,6 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.handOn(next, false)
 	next.role = p.role
 	next.raise(raising)
-	next.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
 		o.svuid, o.svgid = next.uid, next.gid
 		next.setIDs(next.uid, next.gid, o)
@@ -858,6 +856,8 @@ func (p *Process) handOn(to *Process, threads bool) {
 	to.qtnID, to.qtnFlags = bytes.Clone(p.qtnID), p.qtnFlags
 	if threads {
 		to.extraCSFlags = p.extraCSFlags
+	} else {
+		to.extraCSFlags = execInheritedCSFlags(p.extraCSFlags)
 	}
 	to.rlimits = maps.Clone(p.rlimits)
 	to.iopolicies = maps.Clone(p.iopolicies)

@@ -393,8 +393,8 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 	if !any {
 		return nil
 	}
-	blocked, starts, refusals, walks := p.blocked, p.starts, p.refusals, p.walks
-	restore := func() { p.blocked, p.starts, p.refusals, p.walks = blocked, starts, refusals, walks }
+	saved := p.pathWalk
+	restore := func() { p.pathWalk = saved }
 	defer restore()
 	defer func() { // an argument that is nowhere is the call's to refuse
 		if r := recover(); r != nil {
@@ -409,7 +409,7 @@ func (p *Process) vnodeChanging(name string, a []uint64) (after func(r int64)) {
 		return nil
 	}
 	return func(r int64) {
-		blocked, starts, refusals, walks = p.blocked, p.starts, p.refusals, p.walks
+		saved = p.pathWalk
 		defer restore()
 		then(r)
 	}

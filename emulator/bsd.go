@@ -273,7 +273,7 @@ func (p *Process) bsd(n int64) {
 		}
 	}
 	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again
-	p.blocked, p.starts, p.refusals, p.walks = 0, nil, nil, nil
+	p.pathWalk.reset()
 	changed, watched := p.changing(base, args), p.vnodeChanging(base, args)
 	if len(p.m.hosts) > 0 { // a thread that asks again and again without waiting hears of it too
 		p.m.hostEvents()
