@@ -870,6 +870,12 @@ type rwlock struct {
 	next, last       uint32     // S after the last grant, and at the unlock that made it
 	owed             int        // an unlock came before this many of its waiters had
 	owedS            uint32
+	// resetSeen is that a call has seen the lock's words reset (I) and forgotten what was owed,
+	// which only the first to see it does: the bit stays in the words until an unlock is
+	// taken, and those after it may be the waiters an unlock that came first owes the lock to.
+	// As libpthread's kernel side has it (KSYN_KWF_INITCLEARED): cleared once what was owed is
+	// given, or an unlock finds all its waiters there.
+	resetSeen bool
 }
 
 // rwlock is what is known of the lock at addr, given the L word its caller came with.
@@ -879,8 +885,8 @@ func (p *Process) rwlock(addr uint64, lgen uint32) *rwlock {
 		l = &rwlock{}
 		p.rwlocks[addr] = l
 	}
-	if lgen&rwReset != 0 {
-		l.owed = 0
+	if lgen&rwReset != 0 && !l.resetSeen {
+		l.owed, l.resetSeen = 0, true
 	}
 	return l
 }
@@ -900,7 +906,7 @@ func psynchRWLock(p *Process, a []uint64, write bool) int64 {
 	slices.SortFunc(*queue, func(x, y rwWaiter) int { return int(int32(x.seq - y.seq)) })
 	p.wait(waitRWLock, a[0], time.Time{}, result{})
 	if l.owed > 0 && len(l.readers)+len(l.writers) >= l.owed {
-		l.owed = 0
+		l.owed, l.resetSeen = 0, false
 		return int64(p.rwGrant(l, l.owedS))
 	}
 	return 0
@@ -916,6 +922,9 @@ func sysPsynchRWUnlock(p *Process, a []uint64) int64 {
 	if waiting := len(l.readers) + len(l.writers); waiting == 0 || waiting < out {
 		l.owed, l.owedS = out, s
 		return int64(lgen) // nothing to merge: the waiters that are still to come get the lock
+	}
+	if lgen&rwReset != 0 {
+		l.resetSeen = false
 	}
 	return int64(p.rwGrant(l, s))
 }

@@ -518,3 +518,19 @@ func TestPsynchCondPrepost(t *testing.T) {
 		t.Fatalf("cvwait after clrprepost: ret=%#x state=%v, want 0/waiting", got, p.current.state)
 	}
 }
+
+// An unlock that comes before the reader it lets in, of a lock whose words were reset (I, which
+// stays in L until an unlock is taken): the reader that then comes with the same L gets the lock
+// and does not wait, the reset having been seen already. As opendirectoryd met it with libc's
+// lock of the time zone, read from L and S as it called.
+func TestPsynchRWResetOwed(t *testing.T) {
+	p := newMultiCoreProcess(t, 2)
+	const rw = dataAddr
+	if got := sysPsynchRWUnlock(p, []uint64{rw, 0x19e83, 0x19d00, 0x19d02, 0x20}); got != 0x19e83 {
+		t.Fatalf("unlock before its waiter = %#x, want L back", got)
+	}
+	got := sysPsynchRWRdlock(p, []uint64{rw, 0x19e83, 0x19c00, 0x19d00, 0x20})
+	if got == 0 || p.current.state == waiting {
+		t.Fatalf("rdlock owed the lock: ret=%#x state=%v, want it let in", got, p.current.state)
+	}
+}
