@@ -169,6 +169,7 @@ type kextHost struct {
 	threadCallQueue  []uint64                   // those entered and not yet run, in order
 	callDepth        int
 	kernelThreads    []*kextKernelThread          // threads kexts started once the kernel was up (kext_threads.go)
+	inPlace          []kextInPlaceFrame           // waits of code that cannot be parked, innermost last (kext_threads.go)
 	runnableThreads  []*kextKernelThread          // those of them that are to run, in order
 	thread           *kextKernelThread            // the one running, if one is
 	parking          bool                         // the running thread has gone to sleep
@@ -186,17 +187,28 @@ type kextHost struct {
 	workToDo         bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
 	// Trap handoff state between engine hooks and k.call loop.
-	trapKind     kextTrapKind
-	trapPC       uint64
-	trapNextPC   uint64
-	trapErr      string
-	earlyReturn  bool
-	passThrough  bool // the trapped function runs on after the handler (kextTrap.orig is a hint)
-	answersSleep bool // the kernel's lck_mtx_sleep and assert_wait were found and are answered (kext_threads.go)
-	sp           uint64
-	auditHits    map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
-	unanswered   []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
-	notFound     []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
+	trapKind          kextTrapKind
+	trapPC            uint64
+	trapNextPC        uint64
+	trapErr           string
+	earlyReturn       bool
+	passThrough       bool                 // the trapped function runs on after the handler (kextTrap.orig is a hint)
+	dtPers            []dtPersonality      // personalities that name device tree nodes (kext_matching.go)
+	lookedFor         map[string]bool      // classes and interrupt controllers whose drivers were catalogued
+	catalogued        map[string]bool      // personalities put in the catalogue, by bundle and name
+	addDriversFn      uint64               // IOCatalogue::addDrivers
+	supers            map[string][2]string // each class's superclass, and the bundle that has it
+	platformIC        uint64               // the platform's interrupt controller (kext_interrupts.go)
+	externalInterrupt uint64               // its externalInterrupt, which takes the processor's interrupt
+	gic               *avpGIC              // the device's interrupt controller, where it is modelled (avp_gic.go)
+	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
+	cpuCallbacks      []kextCPUCallback    // cpu_event_register_callback's (kext_interrupts.go)
+	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
+	answersSleep      bool                 // the kernel's lck_mtx_sleep and assert_wait were found and are answered (kext_threads.go)
+	sp                uint64
+	auditHits         map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
+	unanswered        []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
+	notFound          []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
 }
 
 type kextMetaClass struct {
@@ -452,6 +464,19 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 			k.uc.setReg(xrID(rt), v)
 		}
 	}
+	// HVC #0: a call of the hypervisor (avp_psci.go).
+	if insn == 0xD4000002 {
+		return k.hvc()
+	}
+	// The GIC's CPU interface (MRS/MSR S3_0_C4_C6_0 and S3_0_C12_C8..C12_*).
+	if k.gic != nil && insn&0xFFD80000 == 0xD5180000 && k.gic.sysReg(insn, func() uint64 {
+		if rt == 31 {
+			return 0
+		}
+		return k.uc.reg(xrID(rt))
+	}, setRt) {
+		return true
+	}
 	switch {
 	// MRS Xt, TPIDR_EL1 (current_thread())
 	case insn&0xFFFFFFE0 == 0xD538D080:
@@ -461,13 +486,26 @@ func (k *kextHost) emulateSysInsn(pc uint64) bool {
 	case insn&0xFFFFFFE0 == 0xD53BD040:
 		setRt(0)
 		return true
-	// MRS Xt, TPIDRRO_EL0
+	// MRS Xt, TPIDRRO_EL0 / MSR TPIDRRO_EL0, Xt: what the kernel keeps there for user space
+	// (ml_parse_cpu_topology clears it on the boot processor), which code at EL0 cannot write.
 	case insn&0xFFFFFFE0 == 0xD53BD060:
-		setRt(0)
+		setRt(k.tpidrro)
 		return true
-	// MRS Xt, DAIF (debug exceptions masked in kernel mode: D=1<<9)
+	case insn&0xFFFFFFE0 == 0xD51BD060:
+		if rt == 31 {
+			k.tpidrro = 0
+		} else {
+			k.tpidrro = k.uc.reg(xrID(rt))
+		}
+		return true
+	// MRS Xt, DAIF (debug exceptions masked in kernel mode: D=1<<9; and A, I and F too while an
+	// interrupt is taken)
 	case insn&0xFFFFFFE0 == 0xD53B4220:
-		setRt(0x200)
+		if k.irqMasked {
+			setRt(0x3c0)
+		} else {
+			setRt(0x200)
+		}
 		return true
 	// MSR DAIF, Xt
 	case insn&0xFFFFFFE0 == 0xD51B4220:
@@ -1217,7 +1255,7 @@ func (k *kextHost) read(addr, n uint64) []byte {
 	}
 	b, err := k.uc.memRead(addr, int(n))
 	if err != nil {
-		stopf("kext read %#x+%#x: %v", addr, n, err)
+		stopf("kext read %#x+%#x: %v\n%s", addr, n, err, k.backtrace())
 	}
 	return b
 }
@@ -1327,9 +1365,18 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 	k.callDepth++
 	said := k.callNow(fn, args...)
 	k.callDepth--
-again:
-	for ran := 0; k.callDepth == 0 && len(k.threadCallQueue) > 0; ran++ {
-		if ran == 1000 {
+	for k.callDepth == 0 && k.runPending() {
+	}
+	return said
+}
+
+// runPending runs what is to run once the code running now lets go of the processor: the
+// thread calls entered, the work the event sources have, and the kernel threads that are to run;
+// it says whether anything ran.
+func (k *kextHost) runPending() bool {
+	ran := false
+	for n := 0; len(k.threadCallQueue) > 0; n++ {
+		if n == 1000 {
 			stopf("kext host: a thousand thread calls were run after one call, each entered by the last (the last runs %s)", k.describeAddr(k.threadCalls[k.threadCallQueue[0]].fn))
 		}
 		addr := k.threadCallQueue[0]
@@ -1342,8 +1389,9 @@ again:
 		k.callDepth++
 		k.callNow(tc.fn, tc.param0, tc.param1)
 		k.callDepth--
+		ran = true
 	}
-	for k.callDepth == 0 && k.workToDo {
+	for k.workToDo {
 		k.workToDo = false
 		k.callDepth++
 		for _, source := range slices.Clone(k.eventSources) {
@@ -1355,11 +1403,12 @@ again:
 			}
 		}
 		k.callDepth--
+		ran = true
 	}
-	if k.callDepth == 0 && k.runKernelThreads() {
-		goto again
+	if k.takeInterrupt() {
+		ran = true
 	}
-	return said
+	return k.runKernelThreads() || ran
 }
 
 func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {

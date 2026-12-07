@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"bytes"
-	"maps"
 	"strings"
 
 	"github.com/blacktop/go-macho"
@@ -258,12 +257,91 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	if fn == 0 {
 		stopKind(StopUnimplemented, "kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel")
 	}
+	k.parseCPUTopology(kern)
 	k.hookKextLoading(kern)
 	k.hookResourceMatching()
-	k.catalogPlatformExperts(kern)
+	k.hookServiceMatching()
+	k.hookCPUEvents()
+	k.addDriversFn = k.functionNaming(kern, "IOCatalogue::addDrivers() encountered non-dictionary; bailing.\n")
+	k.catalogPlatformExperts()
 	k.write(global, le64(k.rootNub))
 	k.call(fn)
+	k.makePlatformInterruptController()
+	k.devfsInit(kern)
+	k.bsdInit()
 	k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
+}
+
+// devfsInit is bsd_init's vfsinit for devfs, the file system the kernel's drivers make their
+// device nodes in (devfs_make_node, which makes none before it): its vfs_init, devfs_init, which
+// has no name the kernel exports and is the one function that calls devfs_sinit (the function
+// that logs that dev_add_entry failed). Its vfsconf it does not read.
+func (k *kextHost) devfsInit(kern *macho.File) {
+	sinit := k.functionNaming(kern, "devfs_sinit: dev_add_entry failed ")
+	init := uint64(0)
+	if sinit != 0 {
+		init = k.callerOf(kern, sinit)
+	}
+	if init == 0 {
+		stopKind(StopUnimplemented, "kext host: bsd_init's vfsinit brings devfs up, and devfs_init (the one caller of devfs_sinit) was not found in the kernel")
+	}
+	if err := k.call(init, 0); err&0xffffffff != 0 {
+		stopKind(StopUnimplemented, "kext host: devfs_init failed (%d)", int32(err))
+	}
+}
+
+// callerOf is the one function of the kernel's that calls fn (a BL to it), or 0 if none or
+// more than one does.
+func (k *kextHost) callerOf(kern *macho.File, fn uint64) uint64 {
+	text := kern.Section("__TEXT_EXEC", "__text")
+	if text == nil {
+		return 0
+	}
+	base := k.toEL0(text.Addr)
+	code := k.read(base, text.Size)
+	caller := uint64(0)
+	for off := uint64(0); off+4 <= text.Size; off += 4 {
+		w := le.Uint32(code[off:])
+		if w&0xFC000000 != 0x94000000 || base+off+uint64(int64(int32(w<<6))>>4) != fn {
+			continue
+		}
+		start := uint64(0)
+		for back := uint64(0); back <= 2048*4 && back <= off; back += 4 {
+			if le.Uint32(code[off-back:]) == 0xD503237F {
+				start = base + off - back
+				break
+			}
+		}
+		if start == 0 || caller != 0 && caller != start {
+			return 0
+		}
+		caller = start
+	}
+	return caller
+}
+
+// bsdInit is bsd_init's IOKitBSDInit, once BSD is up: the IOBSD resource published, which
+// drivers that use BSD's services wait for.
+func (k *kextHost) bsdInit() {
+	publish := k.symByName["__ZN9IOService15publishResourceEPKcP8OSObject"]
+	if publish == 0 {
+		stopKind(StopUnimplemented, "kext host: IOKitBSDInit publishes the IOBSD resource, and IOService::publishResource is not among the kernel's")
+	}
+	key := k.allocCString("IOBSD")
+	k.call(publish, key, 0)
+	k.free(key)
+}
+
+// parseCPUTopology is arm_init's ml_parse_cpu_topology, which has no name the kernel exports
+// (the function that reads a CPU's cpu-uttdbg-reg): the kernel's record of its processors,
+// clusters and the boot processor (topology_info, which ml_get_topology_info and the like give
+// out), made of the device tree's /cpus as the boot loader hands it over.
+func (k *kextHost) parseCPUTopology(kern *macho.File) {
+	fn := k.functionNaming(kern, "cpu-uttdbg-reg")
+	if fn == 0 {
+		stopKind(StopUnimplemented, "kext host: ml_parse_cpu_topology, which reads the device tree's processors, was not found in the kernel")
+	}
+	k.call(fn)
 }
 
 // secureBSDRoot is bsd_init's IOSecureBSDRoot(rootdevice), once the root is mounted: the
@@ -348,27 +426,18 @@ func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
 // kernelcache's personalities at boot for the platform expert's device: those the kernel
 // itself matches to the root nub (IOService::passiveMatch), with the bundle each is of, which
 // the host loads for it as the kernel would when it matched them (IOCatalogue::addDrivers).
-func (k *kextHost) catalogPlatformExperts(kern *macho.File) {
+func (k *kextHost) catalogPlatformExperts() {
 	info := k.m.bundleInfo()
 	if info == nil || k.rootNub == 0 {
 		return
 	}
-	addDrivers := k.functionNaming(kern, "IOCatalogue::addDrivers() encountered non-dictionary; bailing.\n")
-	passive, catalogue := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"], k.symByName["_gIOCatalogue"]
-	if addDrivers == 0 || passive == 0 || catalogue == 0 || k.u64(catalogue) == 0 {
-		stopKind(StopUnimplemented, "kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOCatalogue::addDrivers, IOService::passiveMatch or the catalogue was not found")
+	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
+	if passive == 0 {
+		stopKind(StopUnimplemented, "kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOService::passiveMatch was not found")
 	}
 	var matched []any
 	for _, pers := range info.byProvider[deviceClass] {
-		table := maps.Clone(pers.table)
-		// OSKext gives a personality its bundle's identifier where it has none, and the bundle
-		// that published it where it names another (OSKext::copyPersonalitiesArray).
-		switch id, _ := table["CFBundleIdentifier"].(string); {
-		case id == "":
-			table["CFBundleIdentifier"] = pers.bundle
-		case id != pers.bundle:
-			table["IOPersonalityPublisher"] = pers.bundle
-		}
+		table := catalogueTable(pers)
 		dict := k.goToOSObject(table)
 		if dict == 0 {
 			stopKind(StopUnimplemented, "kext host: the personality %s of %s is not made into the kernel's objects", pers.name, pers.bundle)
@@ -383,12 +452,9 @@ func (k *kextHost) catalogPlatformExperts(kern *macho.File) {
 		}
 		matched = append(matched, table)
 	}
-	if len(matched) == 0 {
-		return
+	if len(matched) > 0 {
+		k.addDrivers(matched, false)
 	}
-	arr := k.goToOSObject(matched)
-	k.call(addDrivers, k.u64(catalogue), arr, 0)
-	k.releaseOSObject(arr)
 }
 
 // hookKextLoading answers the kernel's kext loader, OSKext::loadKextWithIdentifier(identifier,

@@ -29,7 +29,8 @@ type kextKernelThread struct {
 	woken      bool   // woken between assert_wait and thread_block, which then does not wait
 	cont       uint64 // where it starts again when woken, if it blocked with a continuation
 	contParam  uint64
-	args       []uint64 // what it is started with, where it is not a continuation (startKernelCall)
+	args       []uint64         // what it is started with, where it is not a continuation (startKernelCall)
+	done       func(ret uint64) // the host's part, once fn has returned what it returns
 }
 
 // startKernelThread is kernel_thread_start(continuation, parameter, &thread) once the kernel
@@ -132,6 +133,9 @@ func (k *kextHost) resumeKernelThread(t *kextKernelThread) {
 		return
 	}
 	// The continuation returned: the thread is done (thread_terminate).
+	if t.done != nil {
+		t.done(k.uc.reg(regX0))
+	}
 	k.kernelThreads = slices.DeleteFunc(k.kernelThreads, func(o *kextKernelThread) bool { return o == t })
 	k.free(t.stack)
 }
@@ -152,10 +156,14 @@ func kpiLckMtxSleep(k *kextHost) {
 	k.sleepKernelThread(k.x(2), "lck_mtx_sleep")
 }
 
-// sleepKernelThread parks the running kernel thread on event, or stops: a sleep from anything
-// but a kernel thread's own code could only be woken by what runs after it.
+// sleepKernelThread parks the running kernel thread on event; code that cannot be parked waits
+// in place (see waitInPlace).
 func (k *kextHost) sleepKernelThread(event uint64, what string) {
-	t := k.ownKernelThread(what, event)
+	t := k.thread
+	if !k.parks() {
+		k.setX(0, k.waitInPlace(event, what))
+		return
+	}
 	t.regs = k.saveRegs()
 	t.regs.pc = k.uc.reg(regLR)
 	t.event, t.sleeping = event, true
@@ -166,6 +174,20 @@ func (k *kextHost) sleepKernelThread(event uint64, what string) {
 // calls with THREAD_AWAKENED: the threads asleep on the event, or the first of them, are to run.
 func (k *kextHost) wakeKernelThreads(event uint64, one bool, result uint64) bool {
 	woke := false
+	for _, f := range k.inPlace {
+		w := f.w
+		switch {
+		case !w.woken && w.event == event && event != 0:
+		case !w.woken && w.asserted == event && event != 0:
+			w.asserted = 0
+		default:
+			continue
+		}
+		w.woken, w.result, woke = true, result, true
+		if one {
+			return true
+		}
+	}
 	for _, t := range k.kernelThreads {
 		if !k.wakeKernelThread(t, event, result) {
 			continue
@@ -209,7 +231,13 @@ func kpiThreadWakeupThread(k *kextHost) {
 // kpiAssertWait is assert_wait(event, interruptible): the running kernel thread is to wait on
 // the event when it next blocks (THREAD_WAITING).
 func kpiAssertWait(k *kextHost) {
-	t := k.ownKernelThread("assert_wait", k.x(0))
+	if !k.parks() {
+		w := k.inPlaceWaiter()
+		w.asserted, w.woken = k.x(0), false
+		k.setX(0, ^uint64(0))
+		return
+	}
+	t := k.thread
 	t.asserted, t.woken = k.x(0), false
 	k.setX(0, ^uint64(0)) // THREAD_WAITING
 }
@@ -223,7 +251,11 @@ func kpiThreadBlock(k *kextHost) { k.blockKernelThread(k.x(0), 0) }
 func kpiThreadBlockParameter(k *kextHost) { k.blockKernelThread(k.x(0), k.x(1)) }
 
 func (k *kextHost) blockKernelThread(cont, param uint64) {
-	t := k.ownKernelThread("thread_block", 0)
+	if !k.parks() {
+		k.blockInPlace(cont, param)
+		return
+	}
+	t := k.thread
 	t.regs = k.saveRegs()
 	t.regs.pc = k.uc.reg(regLR)
 	t.cont, t.contParam = cont, param
@@ -239,14 +271,83 @@ func (k *kextHost) blockKernelThread(cont, param uint64) {
 	k.parking = true
 }
 
-// ownKernelThread is the kernel thread running its own code, or stops: anything else that
-// waits could only be woken by what runs after it.
-func (k *kextHost) ownKernelThread(what string, event uint64) *kextKernelThread {
-	t := k.thread
-	if t == nil || k.callDepth != t.depth {
-		stopKind(StopUnimplemented, "kext %s on %#x not from a kernel thread's own code: what would wake it runs after it\n%s", what, event, k.backtrace())
+// parks says whether the code running now is a kernel thread's own, which a wait parks to run
+// on later; anything else (a program's call into the kexts, or the host's call made from a
+// kernel thread) has the host's frames above it, and waits in place.
+func (k *kextHost) parks() bool {
+	return k.thread != nil && k.callDepth == k.thread.depth
+}
+
+// kextInPlaceWait is a wait of code that cannot be parked: the event it waits on, or has said
+// it will (assert_wait), and whether a wakeup has named it.
+type kextInPlaceWait struct {
+	event, asserted uint64
+	woken           bool
+	result          uint64
+}
+
+// inPlaceWaiter is the in-place wait of the code running now, made when it first asserts.
+func (k *kextHost) inPlaceWaiter() *kextInPlaceWait {
+	if n := len(k.inPlace); n > 0 && k.inPlace[n-1].depth == k.callDepth {
+		return k.inPlace[n-1].w
 	}
-	return t
+	w := &kextInPlaceWait{}
+	k.inPlace = append(k.inPlace, kextInPlaceFrame{depth: k.callDepth, w: w})
+	return w
+}
+
+// kextInPlaceFrame is an in-place wait and the depth of the call that waits.
+type kextInPlaceFrame struct {
+	depth int
+	w     *kextInPlaceWait
+}
+
+// waitInPlace is a sleep on event of code that cannot be parked: as the processor would run
+// other things while it sleeps, what is to run runs here (thread calls, work loops' sources,
+// kernel threads) until a wakeup names the event; its result is the wakeup's. If nothing is left
+// to run and none has, nothing will wake it, and the run stops.
+func (k *kextHost) waitInPlace(event uint64, what string) uint64 {
+	w := k.inPlaceWaiter()
+	w.asserted, w.woken = 0, false
+	w.event = event
+	return k.runUntilWoken(w, what)
+}
+
+// blockInPlace is thread_block of code that cannot be parked: it waits on what it asserted, or,
+// having asserted nothing or been woken since, lets what is to run run once. A continuation,
+// which a parked thread would start again at, is called once the wait is done, as the thread's
+// own would be (continuation(parameter, result)), and never returns to the caller.
+func (k *kextHost) blockInPlace(cont, param uint64) {
+	w := k.inPlaceWaiter()
+	result := w.result
+	switch {
+	case w.asserted != 0:
+		w.event, w.asserted = w.asserted, 0
+		result = k.runUntilWoken(w, "thread_block")
+	case !w.woken:
+		result = 0 // THREAD_AWAKENED
+		k.runPending()
+	}
+	w.woken = false
+	if cont != 0 {
+		stopKind(StopUnimplemented, "kext thread_block with a continuation (%s), not from a kernel thread's own code\n%s", k.describeAddr(cont), k.backtrace())
+	}
+	k.dropInPlace(w)
+	k.setX(0, result)
+}
+
+func (k *kextHost) runUntilWoken(w *kextInPlaceWait, what string) uint64 {
+	for !w.woken {
+		if !k.runPending() {
+			stopKind(StopUnimplemented, "kext %s on %#x not from a kernel thread's own code, and nothing that runs wakes it\n%s", what, w.event, k.backtrace())
+		}
+	}
+	k.dropInPlace(w)
+	return w.result
+}
+
+func (k *kextHost) dropInPlace(w *kextInPlaceWait) {
+	k.inPlace = slices.DeleteFunc(k.inPlace, func(f kextInPlaceFrame) bool { return f.w == w })
 }
 
 // currentThread is current_thread(): the running kernel thread, or the host's own.

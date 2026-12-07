@@ -339,11 +339,19 @@ func (k *kextHost) installKPITraps() {
 		"_IOLockTryLock",
 		"_IOSimpleLockTryLock", "_lck_mtx_try_lock",
 	}, kpiReturnOne)
+	// thread_wakeup_prim is waitq_wakeup64_nthreads(the event's global wait queue, event,
+	// result, flags, 1 or -1 for all), which the kernel's own code calls where it inlines a
+	// wakeup (IORecursiveLockWakeup in IOService's notification handlers).
 	if wqWake := k.firstBL(k.symByName["_thread_wakeup_prim"], 48); wqWake != 0 {
-		k.patchAddr(wqWake, "_waitq_wakeup64_nthreads_internal", kpiReturnZero)
+		k.patchAddr(wqWake, "_waitq_wakeup64_nthreads", kpiWaitqWakeupNThreads)
 	}
 	if semSig := k.firstBL(k.symByName["_semaphore_signal"], 16); semSig != 0 {
 		k.patchAddr(semSig, "_semaphore_signal_internal", kpiSemaphoreSignal)
+	}
+	// semaphore_wait is semaphore_wait_internal(semaphore, NULL, 0, SEMAPHORE_OPTION_NONE, NULL),
+	// which the kernel's own code (PassthruInterruptController::waitForChildController) calls.
+	if semWait := k.tailBranchTarget(k.symByName["_semaphore_wait"], 8); semWait != 0 {
+		k.patchAddr(semWait, "_semaphore_wait_internal", kpiSemaphoreWaitInternal)
 	}
 	k.patchSymbol("_IOLockWakeup", kpiIOLockWakeup)
 	k.patchSymbol("_thread_wakeup_prim", kpiThreadWakeupPrim)
@@ -387,6 +395,7 @@ func (k *kextHost) installKPITraps() {
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor13getPageCountsEPyS0_S0_"}, kpiMDGetPageCounts)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDescriptorIDEv"}, kpiMDGetID)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDMAMapLengthEPy"}, kpiMDGetDMAMapLength)
+	k.patchAny([]string{"__ZNK25IOGeneralMemoryDescriptor19dmaCommandOperationEjPvj"}, kpiMDDMACommandOperation)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor10setContextEP8OSObject"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor26ktraceEmitPhysicalSegmentsEv"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor7prepareEj", "__ZN18IOMemoryDescriptor7prepareEj", "__ZN21IOSubMemoryDescriptor7prepareEj"}, kpiReturnZero)
@@ -767,6 +776,7 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 	k.initLibkernLocks()
 
 	loadModule := func(sub *macho.File, name string, afterInit func()) error {
+		k.inited[name] = true
 		var handle uint64
 		if preModLoad != 0 {
 			cs := k.allocCString(name)
@@ -922,7 +932,16 @@ func (k *kextHost) bootIOSurface(kern, iosurf *macho.File) error {
 		k.makeDTPlane(registryRoot)
 	}
 
-	// StartIOKit: the device tree, and the platform expert's device made of it.
+	// InitIOKit: interruptAccountingInit (which has no name the kernel exports: the function
+	// that reads the interrupt_accounting boot argument), the list of interrupt event sources'
+	// statistics and its lock, then the device tree, and the platform expert's device made of it.
+	if k.bootsIOKit() {
+		fn := k.functionNaming(kern, "interrupt_accounting")
+		if fn == 0 {
+			stopKind(StopUnimplemented, "kext host: InitIOKit's interruptAccountingInit, which reads the interrupt_accounting boot argument, was not found in the kernel")
+		}
+		k.call(fn)
+	}
 	if k.bootsIOKit() && !k.makeRootNub() {
 		stopKind(StopUnimplemented, "kext host: the kernel builds its device tree with IODeviceTreeAlloc, and where it keeps the tree (SecureDTInit's globals) or IOPlatformExpertDevice::init was not found in it")
 	}
@@ -2195,8 +2214,13 @@ func kpiMDWithAddressRange(k *kextHost) {
 		userAddr:  addr,
 	}
 	if proc == nil {
-		// Kernel address range.
+		// Kernel address range; with no task, a physical one (kIOMemoryTypePhysical64), as
+		// IODeviceMemory gives a device's registers: those are where the devices' are mapped,
+		// the host's memory where it is (see kext_mmio.go).
 		md.kextAddr = addr
+		if task == 0 && k.deviceAt(addr, length) != nil {
+			md.kextAddr = kextMMIOBase + addr
+		}
 	} else if sp := proc.share(addr, length); sp != nil {
 		sp.of.retain()
 		md.shared = sp.of
@@ -2400,6 +2424,72 @@ func kpiMDGetDirection(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// kpiMDDMACommandOperation is IOGeneralMemoryDescriptor::dmaCommandOperation(op, data, size),
+// which IODMACommand asks a descriptor of what it covers (IOMemoryDescriptor.h,
+// IOMemoryDescriptor.cpp): its characteristics (IOMDDMACharacteristics: length, ranges, pages,
+// page alignment, highest page, direction, prepared), that a command uses it or no longer does,
+// and its segments in turn (IOMDDMAWalkSegmentArgs, the offset in, the address and length out,
+// then the walk's own state: the offset of the range found, the offset after it and its index).
+// A descriptor the host made is one range of the host's memory, which is physical, wired as long
+// as it is there; with no system mapper (a DART), its addresses are the device's.
+func kpiMDDMACommandOperation(k *kextHost) {
+	const (
+		opMask          = 0xff000000
+		walkSegments    = 0x01000000
+		characteristics = 0x02000000
+		dmaActive       = 0x03000000
+		ioReturnOverrun = 0xe00002e8
+		ioReturnBadArg  = 0xe00002c2
+		ioReturnUnder   = 0xe00002e7
+	)
+	md, op, data, size := k.memDescs[k.x(0)], uint32(k.x(1)), k.x(2), k.x(3)
+	if md == nil {
+		k.passThrough = true
+		return
+	}
+	phys := md.kextAddr
+	if phys >= kextMMIOBase {
+		phys -= kextMMIOBase
+	}
+	if phys == 0 {
+		stopKind(StopUnimplemented, "kext a DMA command over memory that is not the kernel's (a program's, not mapped)\n%s", k.backtrace())
+	}
+	switch op & opMask {
+	case characteristics:
+		if size < 32 {
+			k.setX(0, ioReturnUnder)
+			return
+		}
+		first, last := phys/pageSize, (phys+max(md.size, 1)-1)/pageSize
+		b := make([]byte, 32)
+		le.PutUint64(b, md.size)
+		le.PutUint32(b[8:], 1)
+		le.PutUint32(b[12:], uint32(last-first+1))
+		le.PutUint32(b[16:], uint32(phys&(pageSize-1))|^uint32(pageSize-1))
+		le.PutUint32(b[20:], uint32(last))
+		le.PutUint32(b[24:], md.options&ioDirectionMask)
+		b[28] = 1
+		k.write(data, b)
+	case dmaActive:
+	case walkSegments:
+		if size < 64 {
+			k.setX(0, ioReturnUnder)
+			return
+		}
+		off := k.u64(data)
+		if off >= md.size {
+			k.setX(0, map[bool]uint64{true: ioReturnOverrun, false: 0xe00002bd}[off == md.size]) // kIOReturnInternalError
+			return
+		}
+		k.write(data+8, le64(phys+off, md.size-off))
+		k.write(data+40, le64(0, off+md.size-off, 0))
+	default:
+		k.setX(0, ioReturnBadArg)
+		return
+	}
+	k.setX(0, 0)
+}
+
 func kpiMDGetPageCounts(k *kextHost) {
 	md := k.memDescs[k.x(0)]
 	resPtr, dirtyPtr := k.x(1), k.x(2)
@@ -2477,7 +2567,11 @@ func kpiMDWriteBytes(k *kextHost) {
 		return
 	}
 	n := min(length, md.size-offset)
-	data := k.read(src, n)
+	// No bytes zero the range (bzero_phys), as the kernel's writeBytes does.
+	data := make([]byte, n)
+	if src != 0 {
+		data = k.read(src, n)
+	}
 	if md.shared != nil {
 		dataLen := uint64(len(md.shared.data))
 		if md.subOffset > dataLen || offset > dataLen-md.subOffset || n > dataLen-md.subOffset-offset {
@@ -3393,6 +3487,28 @@ func kpiSemaphoreWait(k *kextHost) {
 	}
 	// The running kernel thread waits until the semaphore is signalled (KERN_SUCCESS).
 	k.sleepKernelThread(sem, "semaphore_wait")
+}
+
+// kpiWaitqWakeupNThreads is waitq_wakeup64_nthreads(waitq, event, result, flags, nthreads):
+// how many threads waiting on the event it woke, one or all.
+func kpiWaitqWakeupNThreads(k *kextHost) {
+	n := int32(k.x(4))
+	if n != 1 && n != -1 {
+		stopKind(StopUnimplemented, "kext waitq_wakeup64_nthreads of %d threads\n%s", n, k.backtrace())
+	}
+	if k.wakeKernelThreads(k.x(1), n == 1, k.x(2)&0xffffffff) {
+		k.setX(0, 1)
+		return
+	}
+	k.setX(0, 0)
+}
+
+func kpiSemaphoreWaitInternal(k *kextHost) {
+	// semaphore_wait_internal(wait_semaphore, signal_semaphore, deadline, option, caller_cont)
+	if k.x(1) != 0 || k.x(2) != 0 || k.x(3) != 0 || k.x(4) != 0 {
+		stopKind(StopUnimplemented, "kext semaphore_wait_internal with a semaphore to signal (%#x), a deadline (%#x), options (%#x) or a continuation (%#x)\n%s", k.x(1), k.x(2), k.x(3), k.x(4), k.backtrace())
+	}
+	kpiSemaphoreWait(k)
 }
 
 func kpiSemaphoreTimedWait(k *kextHost) {

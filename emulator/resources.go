@@ -281,6 +281,7 @@ func (k *kextHost) resourcePersonalities() []kextPersonality {
 type kernelBundles struct {
 	libraries     map[string][]string
 	kmodInfo      map[string]uint64 // where each bundle's kmod_info is, unslid (_PrelinkKmodInfo)
+	codeless      map[string]bool   // bundles with no executable (no CFBundleExecutable), only personalities
 	personalities []kextPersonality
 	byProvider    map[string][]kextPersonality // every personality, by its IOProviderClass
 }
@@ -315,13 +316,16 @@ func (m *Machine) bundleInfo() *kernelBundles {
 	if _, err := plist.Unmarshal(raw, &info); err != nil {
 		stopKind(StopUnimplemented, "kext host: the kernelcache's information of its bundles is not read: %v", err)
 	}
-	b := &kernelBundles{libraries: map[string][]string{}, kmodInfo: map[string]uint64{}, byProvider: map[string][]kextPersonality{}}
+	b := &kernelBundles{libraries: map[string][]string{}, kmodInfo: map[string]uint64{}, codeless: map[string]bool{}, byProvider: map[string][]kextPersonality{}}
 	bundles, _ := info["_PrelinkInfoDictionary"].([]any)
 	for _, one := range bundles {
 		bundle, _ := one.(map[string]any)
 		id, _ := bundle["CFBundleIdentifier"].(string)
 		if id == "" {
 			continue
+		}
+		if exe, _ := bundle["CFBundleExecutable"].(string); exe == "" {
+			b.codeless[id] = true
 		}
 		if libs, ok := bundle["OSBundleLibraries"].(map[string]any); ok {
 			b.libraries[id] = slices.Sorted(maps.Keys(libs))
@@ -378,7 +382,7 @@ func (m *Machine) bundleInfo() *kernelBundles {
 // loadBundle maps a bundle of the kernelcache and runs what it runs when loaded, after the
 // bundles it says it needs. The kernel's own parts (com.apple.kpi.*) are in the kernel.
 func (k *kextHost) loadBundle(id string, depth int) error {
-	if k.inited[id] || k.loadedKexts[id] || strings.HasPrefix(id, "com.apple.kpi.") || id == "com.apple.kernel" {
+	if k.inited[id] || strings.HasPrefix(id, "com.apple.kpi.") || id == "com.apple.kernel" {
 		return nil
 	}
 	if depth > 32 {
@@ -393,6 +397,11 @@ func (k *kextHost) loadBundle(id string, depth int) error {
 		if err := k.loadBundle(lib, depth+1); err != nil {
 			return err
 		}
+	}
+	// A bundle with no executable has nothing to load (OSKext::load of a codeless kext).
+	if info := k.m.bundleInfo(); info != nil && info.codeless[id] {
+		k.inited[id] = true
+		return nil
 	}
 	sub, err := k.loadAdditionalKext(id)
 	if err != nil {

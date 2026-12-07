@@ -318,6 +318,18 @@ func (k *kextHost) attachDevices() {
 		stopKind(StopUnimplemented, "kext the virtual platform's storage: %v", err)
 	}
 	k.devices = append(k.devices, kextDeviceRange{name: "util storage", base: at, size: pageSize, dev: &avpUtilStorage{k: k, store: store}})
+	if at, ok := avpGICAt[model]; ok {
+		k.gic = newAVPGIC(k)
+		k.devices = append(k.devices,
+			kextDeviceRange{name: "GIC distributor", base: at[0], size: gicDistSize, dev: gicDistributor{k.gic}},
+			kextDeviceRange{name: "GIC redistributors", base: at[1], size: gicRedistStride * uint64(len(k.gic.affinities)), dev: gicRedistributors{k.gic}})
+	}
+	if at, ok := avpAESAt[model]; ok {
+		aes := newAVPAES(k)
+		k.devices = append(k.devices,
+			kextDeviceRange{name: "AES engine", base: at[0], size: aesEngineSize, dev: aes},
+			kextDeviceRange{name: "AES engine's security register", base: at[1], size: aesEngineSize, dev: avpAESSecurity{aes}})
+	}
 	if at, ok := avpConfigRegistersAt[model]; ok {
 		k.devices = append(k.devices, kextDeviceRange{name: "configuration registers", base: at, size: pageSize, dev: &avpConfigRegisters{k: k}})
 	}

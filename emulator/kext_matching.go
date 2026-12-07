@@ -1,0 +1,338 @@
+package emulator
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Drivers of the device tree's devices, started when they are first looked for. At boot the
+// kernel's catalogue holds every personality of the kernelcache and matching runs on every nub
+// the platform makes: the platform expert's device, the I/O nubs its drivers make of the device
+// tree's nodes, and so on down. The host starts only what is looked for: when a kext asks for a
+// class of service (IOService::serviceMatching) that a driver of a device in the device tree is
+// a kind of, or for an interrupt controller by the name a device's interrupts give it
+// (IOPlatformExpert::lookUpInterruptController), the personalities that match that device's
+// node, and each node above it, are put in the kernel's catalogue, and the kernel's own matching
+// starts, from the nubs that are there, the drivers that make the rest.
+
+// dtPersonality is a personality that names device tree nodes (IONameMatch) and a node it names.
+type dtPersonality struct {
+	pers kextPersonality
+	node *ioEntry
+}
+
+// nameMatches are a personality's IONameMatch names.
+func nameMatches(table map[string]any) []string {
+	switch v := table["IONameMatch"].(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, one := range v {
+			if s, ok := one.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// dtNameMatches says whether name is one of node's, as IODTCompareNubName holds it: its name,
+// compatible, device_type or model, each a list of strings; a name that ends in * matches any
+// that begins with the rest.
+func dtNameMatches(node *ioEntry, name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, key := range []string{"name", "compatible", "device_type", "model"} {
+		raw, ok := property(node.loaded, key)
+		if !ok {
+			continue
+		}
+		for _, have := range strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00") {
+			if prefix, wild := strings.CutSuffix(name, "*"); wild {
+				if strings.HasPrefix(have, prefix) {
+					return true
+				}
+			} else if have == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dtPersonalities are the kernelcache's personalities that name a node of the device tree, with
+// each node they name.
+func (k *kextHost) dtPersonalities() []dtPersonality {
+	if k.dtPers != nil {
+		return k.dtPers
+	}
+	k.dtPers = []dtPersonality{}
+	info, device := k.m.bundleInfo(), k.m.device()
+	if info == nil || device == nil {
+		return k.dtPers
+	}
+	var nodes []*ioEntry
+	var walk func(e *ioEntry)
+	walk = func(e *ioEntry) {
+		nodes = append(nodes, e)
+		for _, c := range e.children {
+			walk(c)
+		}
+	}
+	for _, c := range device.children {
+		walk(c)
+	}
+	for _, provider := range slices.Sorted(maps.Keys(info.byProvider)) {
+		for _, pers := range info.byProvider[provider] {
+			names := nameMatches(pers.table)
+			for _, node := range nodes {
+				if slices.ContainsFunc(names, func(n string) bool { return dtNameMatches(node, n) }) {
+					k.dtPers = append(k.dtPers, dtPersonality{pers, node})
+				}
+			}
+		}
+	}
+	return k.dtPers
+}
+
+// hookServiceMatching runs, before the kernel makes a dictionary that matches a class of
+// service (IOService::serviceMatching, which waitForMatchingService and the like are given),
+// the drivers of the device tree's devices that are of that class.
+func (k *kextHost) hookServiceMatching() {
+	k.lookedFor, k.catalogued = map[string]bool{}, map[string]bool{}
+	getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	for _, sym := range []string{
+		"__ZN9IOService15serviceMatchingEPK8OSStringP12OSDictionary",
+		"__ZN9IOService15serviceMatchingEPK8OSString11OSSharedPtrI12OSDictionaryE",
+		"__ZN9IOService15serviceMatchingEPKcP12OSDictionary",
+		"__ZN9IOService15serviceMatchingEPKc11OSSharedPtrI12OSDictionaryE",
+	} {
+		fn := k.symByName[sym]
+		if fn == 0 {
+			continue
+		}
+		byString := strings.Contains(sym, "OSString")
+		k.patchAddr(fn, "IOService::serviceMatching", func(k *kextHost) {
+			saved := k.saveRegs()
+			name := ""
+			if arg := k.x(0); arg != 0 && !byString {
+				name = k.cstr(arg)
+			} else if arg != 0 && getCStr != 0 {
+				name = k.cstr(k.call(getCStr, arg))
+			}
+			k.startDeviceDrivers(name)
+			k.restoreRegs(saved)
+			k.passThrough = true
+		})
+	}
+	if fn := k.symByName["__ZN16IOPlatformExpert25lookUpInterruptControllerEP8OSSymbol"]; fn != 0 && getCStr != 0 {
+		k.patchAddr(fn, "IOPlatformExpert::lookUpInterruptController", func(k *kextHost) {
+			saved := k.saveRegs()
+			name := ""
+			if arg := k.x(1); arg != 0 {
+				name = k.cstr(k.call(getCStr, arg))
+			}
+			k.startInterruptController(name)
+			k.restoreRegs(saved)
+			k.passThrough = true
+		})
+	}
+}
+
+// startDeviceDrivers catalogues, once for each class, the drivers of the device tree's devices
+// that are a kind of class, and the drivers of the nodes above each.
+func (k *kextHost) startDeviceDrivers(class string) {
+	if class == "" || k.lookedFor[class] {
+		return
+	}
+	k.lookedFor[class] = true
+	var nodes []*ioEntry
+	for _, dp := range k.dtPersonalities() {
+		if slices.Contains(nodes, dp.node) || !k.kindOf(dp.pers, class) {
+			continue
+		}
+		nodes = append(nodes, dp.node)
+	}
+	for _, node := range nodes {
+		k.catalogueDevice(node, "a "+class)
+	}
+}
+
+// startInterruptController catalogues the driver of the interrupt controller of that name, the
+// name IODTMapInterrupts gives a controller of a device's interrupts: IOInterruptController and
+// the phandle of its node, in eight hexadecimal digits.
+func (k *kextHost) startInterruptController(name string) {
+	hex, ok := strings.CutPrefix(name, "IOInterruptController")
+	if !ok || len(hex) != 8 || k.lookedFor[name] {
+		return
+	}
+	k.lookedFor[name] = true
+	phandle, err := strconv.ParseUint(hex, 16, 32)
+	if err != nil {
+		return
+	}
+	if node := k.dtNodeWithPhandle(uint32(phandle)); node != nil {
+		k.catalogueDevice(node, "the interrupt controller "+name)
+	}
+}
+
+// dtNodeWithPhandle is the device tree's node of that phandle (AAPL,phandle).
+func (k *kextHost) dtNodeWithPhandle(phandle uint32) *ioEntry {
+	device := k.m.device()
+	var find func(e *ioEntry) *ioEntry
+	find = func(e *ioEntry) *ioEntry {
+		if raw, ok := property(e.loaded, "AAPL,phandle"); ok && len(raw) == 4 && le.Uint32(raw) == phandle {
+			return e
+		}
+		for _, c := range e.children {
+			if f := find(c); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	if device == nil {
+		return nil
+	}
+	return find(device)
+}
+
+// kindOf says whether the personality's class is class or one of its subclasses, as the
+// kernelcache says: each class's metaclass is made (its MetaClass constructor) with its
+// superclass's (OSMetaClass::OSMetaClass(name, superclass's gMetaClass, size)). Only the
+// bundles are mapped to read them; none of their code runs.
+func (k *kextHost) kindOf(pers kextPersonality, class string) bool {
+	bundle := pers.bundle
+	for c, n := pers.class, 0; c != "" && n < 64; n++ {
+		if c == class {
+			return true
+		}
+		c, bundle = k.superClass(c, bundle)
+	}
+	return false
+}
+
+// superClass is the superclass of class, which bundle (or a bundle it needs) has, and the
+// bundle of the superclass's own constructor; "" where that is not found.
+func (k *kextHost) superClass(class, bundle string) (string, string) {
+	if k.supers == nil {
+		k.supers = map[string][2]string{}
+	}
+	if s, ok := k.supers[class]; ok {
+		return s[0], s[1]
+	}
+	k.supers[class] = [2]string{}
+	mangled := fmt.Sprintf("__ZN%d%s9MetaClassC2Ev", len(class), class)
+	ctor, in := k.symByName[mangled], bundle
+	for _, id := range append([]string{bundle}, k.m.bundleInfo().libraries[bundle]...) {
+		if ctor != 0 {
+			break
+		}
+		if strings.HasPrefix(id, "com.apple.kpi.") || id == "com.apple.kernel" || id == "" {
+			continue
+		}
+		if _, err := k.loadAdditionalKext(id); err != nil {
+			continue
+		}
+		ctor, in = k.symByName[mangled], id
+	}
+	if ctor == 0 {
+		return "", ""
+	}
+	// adrp, add and ldr are followed to the first call, which is OSMetaClass's constructor; its
+	// third argument is the superclass's gMetaClass.
+	var regs [32]uint64
+	for i := uint64(0); i < 32; i++ {
+		pc := ctor + i*4
+		w := k.u32(pc)
+		rd, rn := w&0x1F, w>>5&0x1F
+		switch {
+		case w&0x9F000000 == 0x90000000: // adrp
+			imm := int64((w>>29&3)|(w>>5&0x7FFFF)<<2) << 43 >> 31
+			regs[rd] = uint64(int64(pc&^0xFFF) + imm)
+		case w&0xFFC00000 == 0x91000000: // add (immediate, 64-bit)
+			regs[rd] = regs[rn] + uint64(w>>10&0xFFF)
+		case w&0xFFC00000 == 0xF9400000: // ldr (unsigned immediate, 64-bit)
+			if at := regs[rn] + uint64(w>>10&0xFFF)*8; k.mappedRange(at, 8) {
+				regs[rd] = k.u64(at)
+			}
+		case w>>26 == 0x25: // bl
+			sym := k.symByAddr[regs[2]]
+			name, ok := strings.CutSuffix(strings.TrimPrefix(sym, "__ZN"), "10gMetaClassE")
+			if !ok {
+				return "", ""
+			}
+			digits := len(name) - len(strings.TrimLeft(name, "0123456789"))
+			if n, err := strconv.Atoi(name[:digits]); err != nil || n != len(name)-digits {
+				return "", ""
+			}
+			k.supers[class] = [2]string{name[digits:], in}
+			return name[digits:], in
+		}
+	}
+	return "", ""
+}
+
+// catalogueDevice puts in the kernel's catalogue the personalities that match node and each
+// node above it, those not there yet, with their bundles loaded, and has the kernel match them
+// to the nubs there are (IOCatalogue::addDrivers).
+func (k *kextHost) catalogueDevice(node *ioEntry, why string) {
+	var path []*ioEntry
+	for e := node; e != nil && !e.isDevice() && !e.root; e = e.parent {
+		path = append([]*ioEntry{e}, path...)
+	}
+	var tables []any
+	for _, e := range path {
+		for _, dp := range k.dtPersonalities() {
+			key := dp.pers.bundle + "\x00" + dp.pers.name
+			if dp.node != e || k.catalogued[key] {
+				continue
+			}
+			k.catalogued[key] = true
+			if err := k.loadBundle(dp.pers.bundle, 0); err != nil {
+				stopKind(StopUnimplemented, "kext host: loading %s, whose %s matches %s: %v", dp.pers.bundle, dp.pers.name, e.name, err)
+			}
+			if k.caller != nil {
+				k.caller.note("  IOKit driver %s of %s catalogued for %s, for %s", dp.pers.class, dp.pers.bundle, e.name, why)
+			}
+			tables = append(tables, catalogueTable(dp.pers))
+		}
+	}
+	if len(tables) > 0 {
+		k.addDrivers(tables, true)
+	}
+}
+
+// catalogueTable is a personality as OSKext gives it to the catalogue: with its bundle's
+// identifier where it has none, and the bundle that published it where it names another
+// (OSKext::copyPersonalitiesArray).
+func catalogueTable(pers kextPersonality) map[string]any {
+	table := maps.Clone(pers.table)
+	switch id, _ := table["CFBundleIdentifier"].(string); {
+	case id == "":
+		table["CFBundleIdentifier"] = pers.bundle
+	case id != pers.bundle:
+		table["IOPersonalityPublisher"] = pers.bundle
+	}
+	return table
+}
+
+// addDrivers is IOCatalogue::addDrivers(tables, doNubMatching).
+func (k *kextHost) addDrivers(tables []any, nubMatching bool) {
+	catalogue := k.symByName["_gIOCatalogue"]
+	if k.addDriversFn == 0 || catalogue == 0 || k.u64(catalogue) == 0 {
+		stopKind(StopUnimplemented, "kext host: personalities are to be put in the kernel's catalogue, and IOCatalogue::addDrivers or the catalogue was not found")
+	}
+	arr := k.goToOSObject(tables)
+	if arr == 0 {
+		stopKind(StopUnimplemented, "kext host: personalities are not made into the kernel's objects: %s", fmt.Sprint(tables))
+	}
+	k.call(k.addDriversFn, k.u64(catalogue), arr, uint64(truth(nubMatching)))
+	k.releaseOSObject(arr)
+}
