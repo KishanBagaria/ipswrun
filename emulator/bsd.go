@@ -1121,6 +1121,15 @@ var bootSession = func() string {
 	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:16]))
 }()
 
+// sandboxSentinel is what the Sandbox kext makes up each time it boots, ".sb-" and eight hex
+// digits (security.mac.sandbox.sentinel, measured on macOS 27.2.1; the iPad's Sandbox has the
+// same): libsystem_sandbox names the temporary files of an atomic write after it, which is how
+// the keychain writes its files. Here the one boot there is, the same on every run.
+var sandboxSentinel = func() string {
+	u := sha256.Sum256([]byte("ipswrun sandbox sentinel"))
+	return fmt.Sprintf(".sb-%x", u[:4])
+}()
+
 func sysGethostuuid(p *Process, a []uint64) int64 {
 	p.write(a[0], hostUUID[:])
 	return 0
@@ -2957,6 +2966,7 @@ var sysctlFormats = map[string]struct {
 	"security.mac.amfi.developer_mode_resolved": {0x80400002, "I"},
 	"security.mac.amfi.developer_mode_status":   {0x83c00002, "I"},
 	"security.mac.lockdown_mode_state":          {0x80e00002, "I"},
+	"security.mac.sandbox.sentinel":             {0x80400003, "A"},
 	"sysctl.proc_translated":                    {0x80e00002, "I"},
 	"vm.pagesize":                               {0x80e00002, "I"},
 	"vm.vm_page_free_target":                    {0x80e00002, "I"},
@@ -3332,7 +3342,8 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(crc),
 			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(crc), "hw.optional.AdvSIMD": n(1),
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
-			"vm.vm_page_free_target": n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
+			"security.mac.sandbox.sentinel": sandboxSentinel,
+			"vm.vm_page_free_target":        n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
 		}
 		// The board, as the restore image's build manifest names it (J274AP), and less its suffix.
 		board := os("board", "")

@@ -1,7 +1,8 @@
 // What a machine says of the time it has been up: when it booted, by what name that boot goes,
-// and that its chip keeps no world apart from the kernel (as none before the A18 and the M4
+// the name its Sandbox gives the temporary files of an atomic write for that boot, and that its chip keeps no world apart from the kernel (as none before the A18 and the M4
 // does). It prints the same natively on such a Mac as under ipswrun, for a release that has
 // the call the last line makes.
+#include <errno.h>
 #include <mach/mach.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +39,20 @@ int main(void) {
 	size = sizeof again;
 	sysctlbyname("kern.bootsessionuuid", again, &size, NULL, 0);
 	printf("; the same when asked again: %d\n", !strcmp(session, again));
+
+	// The Sandbox's sentinel: ".sb-" and eight hex digits, made up as it boots.
+	char sentinel[64] = "", short_[5];
+	size = sizeof sentinel;
+	r = sysctlbyname("security.mac.sandbox.sentinel", sentinel, &size, NULL, 0);
+	shaped = strlen(sentinel) == 12 && !strncmp(sentinel, ".sb-", 4);
+	for (int i = 4; shaped && i < 12; i++)
+		shaped = strchr("0123456789abcdef", sentinel[i]) != NULL;
+	printf("security.mac.sandbox.sentinel: %d, %zu bytes, .sb- and eight hex digits: %d", r, size, shaped);
+	size = sizeof short_;
+	r = sysctlbyname("security.mac.sandbox.sentinel", short_, &size, NULL, 0);
+	printf("; into 5 bytes: %d (%s)", r, r ? strerror(errno) : "");
+	r = sysctlbyname("security.mac.sandbox.sentinel", NULL, NULL, ".sb-00000000", 13);
+	printf("; set: %d (%s)\n", r, r ? strerror(errno) : "");
 
 	char buffer[0x98] = "";
 	if (!_exclaves_ctl_trap) { // a release from before there were any
