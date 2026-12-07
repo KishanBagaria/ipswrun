@@ -269,6 +269,12 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	k.makePlatformInterruptController()
 	k.devfsInit(kern)
 	k.bsdInit()
+	if k.pcie != nil {
+		// The bus is there, as at boot: its host bridge's driver starts, as the kernel starts it,
+		// and enumerates its functions, whose own drivers the kernel's matching starts.
+		k.startDeviceDrivers("IOPCIBridge")
+		k.catalogueBusDrivers("IOPCIDevice")
+	}
 	k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
 }
 

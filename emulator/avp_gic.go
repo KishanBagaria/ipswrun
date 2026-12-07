@@ -50,6 +50,7 @@ type avpGIC struct {
 	ctlr       uint32
 	lines      [gicLines]gicLine // the first 32 are the first processor's own
 	affinities []uint64          // each redistributor's processor, from the device tree's /cpus
+	msiFrame   uint64            // where its MSI frame is
 
 	pmr, bpr0, bpr1, iccCtlr uint32
 	grpen0, grpen1           bool

@@ -243,7 +243,7 @@ func (k *kextHost) superClass(class, bundle string) (string, string) {
 		ctor, in = k.symByName[mangled], id
 	}
 	if ctor == 0 {
-		return "", ""
+		return k.loadedSuperClass(class, bundle)
 	}
 	// adrp, add and ldr are followed to the first call, which is OSMetaClass's constructor; its
 	// third argument is the superclass's gMetaClass.
@@ -277,6 +277,36 @@ func (k *kextHost) superClass(class, bundle string) (string, string) {
 		}
 	}
 	return "", ""
+}
+
+// loadedSuperClass is the superclass of class as the kernel's registry of classes has it, once
+// bundle is loaded and its classes made (OSMetaClass::getMetaClassWithName, getSuperClass): for
+// a class whose metaclass's constructor has no name of its own (made inline in its file's
+// initializer).
+func (k *kextHost) loadedSuperClass(class, bundle string) (string, string) {
+	withName, super, name := k.symByName["__ZN11OSMetaClass20getMetaClassWithNameEPK8OSSymbol"], k.symByName["__ZNK11OSMetaClass13getSuperClassEv"], k.symByName["__ZNK11OSMetaClass12getClassNameEv"]
+	withCString := k.symByName["__ZN8OSSymbol11withCStringEPKc"]
+	if withName == 0 || super == 0 || name == 0 || withCString == 0 || k.loadBundle(bundle, 0) != nil {
+		return "", ""
+	}
+	s := k.allocCString(class)
+	sym := k.call(withCString, s)
+	k.free(s)
+	if sym == 0 {
+		return "", ""
+	}
+	mc := k.call(withName, sym)
+	k.releaseOSObject(sym)
+	if mc == 0 {
+		return "", ""
+	}
+	sup := k.call(super, mc)
+	if sup == 0 {
+		return "", ""
+	}
+	n := k.cstr(k.call(name, sup))
+	k.supers[class] = [2]string{n, bundle}
+	return n, bundle
 }
 
 // catalogueDevice puts in the kernel's catalogue the personalities that match node and each
@@ -335,4 +365,49 @@ func (k *kextHost) addDrivers(tables []any, nubMatching bool) {
 	}
 	k.call(k.addDriversFn, k.u64(catalogue), arr, uint64(truth(nubMatching)))
 	k.releaseOSObject(arr)
+}
+
+// catalogueBusDrivers puts in the kernel's catalogue the personalities of the drivers of a
+// bus's functions (whose provider is a kind of class), and of what those drivers make: each
+// whose provider is a kind of a class catalogued so far (but IOService, which any is), until
+// no more are; the kernel's own matching starts those that match what there is.
+func (k *kextHost) catalogueBusDrivers(class string) {
+	info := k.m.bundleInfo()
+	if info == nil {
+		return
+	}
+	classes := []kextPersonality{{class: class}}
+	providers := map[string]bool{"IOService": true}
+	var tables []any
+	for changed := true; changed; {
+		changed = false
+		for _, provider := range slices.Sorted(maps.Keys(info.byProvider)) {
+			if providers[provider] {
+				continue
+			}
+			match := false
+			for _, c := range classes {
+				if c.class == provider || (c.bundle != "" && k.kindOf(c, provider)) {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			providers[provider], changed = true, true
+			for _, pers := range info.byProvider[provider] {
+				key := pers.bundle + "\x00" + pers.name
+				if k.catalogued[key] {
+					continue
+				}
+				k.catalogued[key] = true
+				classes = append(classes, pers)
+				tables = append(tables, catalogueTable(pers))
+			}
+		}
+	}
+	if len(tables) > 0 {
+		k.addDrivers(tables, true)
+	}
 }

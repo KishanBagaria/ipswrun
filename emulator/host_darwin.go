@@ -432,3 +432,23 @@ func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error
 		}
 	}
 }
+
+// hostPunchHole deallocates [off, off+n) of f's blocks (F_PUNCHHOLE), which then read as zeros.
+func hostPunchHole(f *os.File, off, n int64) error {
+	arg := struct {
+		flags, reserved uint32
+		offset, length  int64
+	}{offset: off, length: n}
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), 99, uintptr(unsafe.Pointer(&arg))); e != 0 {
+		return e
+	}
+	return nil
+}
+
+// hostFullSync is F_FULLFSYNC of f: its data on the medium.
+func hostFullSync(f *os.File) error {
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_FULLFSYNC, 0); e != 0 {
+		return e
+	}
+	return nil
+}

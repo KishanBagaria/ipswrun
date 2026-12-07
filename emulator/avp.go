@@ -320,6 +320,7 @@ func (k *kextHost) attachDevices() {
 	k.devices = append(k.devices, kextDeviceRange{name: "util storage", base: at, size: pageSize, dev: &avpUtilStorage{k: k, store: store}})
 	if at, ok := avpGICAt[model]; ok {
 		k.gic = newAVPGIC(k)
+		k.gic.msiFrame = at[2]
 		k.devices = append(k.devices,
 			kextDeviceRange{name: "GIC distributor", base: at[0], size: gicDistSize, dev: gicDistributor{k.gic}},
 			kextDeviceRange{name: "GIC redistributors", base: at[1], size: gicRedistStride * uint64(len(k.gic.affinities)), dev: gicRedistributors{k.gic}})
@@ -330,6 +331,7 @@ func (k *kextHost) attachDevices() {
 			kextDeviceRange{name: "AES engine", base: at[0], size: aesEngineSize, dev: aes},
 			kextDeviceRange{name: "AES engine's security register", base: at[1], size: aesEngineSize, dev: avpAESSecurity{aes}})
 	}
+	k.attachPCIe(model, store)
 	if at, ok := avpConfigRegistersAt[model]; ok {
 		k.devices = append(k.devices, kextDeviceRange{name: "configuration registers", base: at, size: pageSize, dev: &avpConfigRegisters{k: k}})
 	}

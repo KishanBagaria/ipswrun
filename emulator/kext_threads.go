@@ -31,6 +31,7 @@ type kextKernelThread struct {
 	contParam  uint64
 	args       []uint64         // what it is started with, where it is not a continuation (startKernelCall)
 	done       func(ret uint64) // the host's part, once fn has returned what it returns
+	terminated bool             // it has ended itself (thread_terminate)
 }
 
 // startKernelThread is kernel_thread_start(continuation, parameter, &thread) once the kernel
@@ -130,14 +131,26 @@ func (k *kextHost) resumeKernelThread(t *kextKernelThread) {
 	k.runFrom(pc)
 	if k.parking {
 		k.parking = false
-		return
-	}
-	// The continuation returned: the thread is done (thread_terminate).
-	if t.done != nil {
+		if !t.terminated {
+			return
+		}
+	} else if t.done != nil {
+		// The continuation returned: the thread is done (thread_terminate).
 		t.done(k.uc.reg(regX0))
 	}
 	k.kernelThreads = slices.DeleteFunc(k.kernelThreads, func(o *kextKernelThread) bool { return o == t })
 	k.free(t.stack)
+}
+
+// kpiThreadTerminate is thread_terminate(thread) of the running kernel thread's own: it ends,
+// never to run again, as when its continuation returns. Another thread's is not answered.
+func kpiThreadTerminate(k *kextHost) {
+	t := k.thread
+	if t == nil || !k.parks() || k.x(0) != t.obj {
+		stopKind(StopUnimplemented, "kext thread_terminate(%#x), not of the running kernel thread by its own code\n%s", k.x(0), k.backtrace())
+	}
+	t.terminated = true
+	k.parking = true
 }
 
 // kpiIOLockSleep is IOLockSleep(lock, event, interruptible): the running kernel thread lets

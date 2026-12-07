@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"reflect"
@@ -26,9 +27,10 @@ const (
 	ioExternalMethodArgsVersion = 2
 	ioExternalMethodArgsSize    = 0xF8
 
-	ioDirectionMask = 0x00000003
-	ioMapAnywhere   = 0x00000001
-	ioMapReadOnly   = 0x00000100
+	ioDirectionMask     = 0x00000003
+	ioMemoryAutoPrepare = 0x00000008 // kIOMemoryAutoPrepare (IOMemoryDescriptor.h)
+	ioMapAnywhere       = 0x00000001
+	ioMapReadOnly       = 0x00000100
 )
 
 // firstBranchTarget scans up to maxInsns instructions starting at fn for the first direct
@@ -403,6 +405,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor11appendBytesEPKvm"}, kpiBufferMDAppendBytes)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor4freeEv"}, kpiMemDescFree)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"}, kpiMDWithAddressRange)
+	k.patchAny([]string{"__ZN18IOMemoryDescriptor11withAddressEPvyj"}, kpiMDWithAddress)
 	k.patchAny([]string{"__ZN21IOSubMemoryDescriptor12withSubRangeEP18IOMemoryDescriptoryyj"}, kpiSubMDWithSubRange)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor19createMappingInTaskEP4taskyjyy"}, kpiMDCreateMappingInTask)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor3mapEj"}, kpiMDMap)
@@ -413,6 +416,8 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDescriptorIDEv"}, kpiMDGetID)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor15getDMAMapLengthEPy"}, kpiMDGetDMAMapLength)
 	k.patchAny([]string{"__ZNK25IOGeneralMemoryDescriptor19dmaCommandOperationEjPvj"}, kpiMDDMACommandOperation)
+	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor18getPhysicalSegmentEyPyj"}, kpiMDGetPhysicalSegment)
+	k.patchAny([]string{"__ZN21IOSubMemoryDescriptor18getPhysicalSegmentEyPyj"}, kpiMDGetPhysicalSegment)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor10setContextEP8OSObject"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN18IOMemoryDescriptor26ktraceEmitPhysicalSegmentsEv"}, kpiReturnZero)
 	k.patchAny([]string{"__ZN25IOGeneralMemoryDescriptor7prepareEj", "__ZN18IOMemoryDescriptor7prepareEj", "__ZN21IOSubMemoryDescriptor7prepareEj"}, kpiReturnZero)
@@ -471,6 +476,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_proc_name", "_proc_best_name"}, kpiProcName)
 	k.patchAny([]string{"_proc_selfname"}, kpiProcSelfName)
 	k.patchAny([]string{"_proc_uniqueid"}, kpiProcUniqueID)
+	k.patchAny([]string{"_cs_get_cdhash"}, kpiCSGetCDHash)
 	k.patchAny([]string{"_proc_rele"}, kpiReturnZero)
 	k.installCredKPIs()
 	k.patchAny([]string{"_task_reference", "_task_reference_external"}, kpiTaskReference)
@@ -579,6 +585,7 @@ func (k *kextHost) installKPITraps() error {
 	}
 	k.patchSymbol("_kernel_thread_start_priority_internal", kpiKernelThreadStartPriority)
 	k.patchSymbol("_kernel_thread_start", kpiKernelThreadStart)
+	k.patchSymbol("_thread_terminate", kpiThreadTerminate)
 	k.patchSymbol("_kernel_thread_start_priority", kpiKernelThreadStartPriority)
 	k.patchAny([]string{"_thread_deallocate", "_thread_reference"}, kpiLockNoop)
 	k.patchAny([]string{"_panic", "___stack_chk_fail", "___cxa_pure_virtual"}, kpiPanic)
@@ -2378,9 +2385,20 @@ func kpiBufferMDAppendBytes(k *kextHost) {
 	k.setX(0, 1)
 }
 
+// kpiMDWithAddress is IOMemoryDescriptor::withAddress(void *address, IOByteCount length,
+// IODirection direction), which is withAddressRange(address, length, direction |
+// kIOMemoryAutoPrepare, kernel_task) (IOMemoryDescriptor.cpp); a kernel inlines that call, so it
+// is answered as itself.
+func kpiMDWithAddress(k *kextHost) {
+	k.mdWithAddressRange(k.x(0), k.x(1), uint32(k.x(2))|ioMemoryAutoPrepare, kextTaskAddr)
+}
+
 func kpiMDWithAddressRange(k *kextHost) {
 	// withAddressRange(mach_vm_address_t address, mach_vm_size_t withLength, IOOptionBits withOptions, task_t withTask)
-	addr, length, options, task := k.x(0), k.x(1), uint32(k.x(2)), k.x(3)
+	k.mdWithAddressRange(k.x(0), k.x(1), uint32(k.x(2)), k.x(3))
+}
+
+func (k *kextHost) mdWithAddressRange(addr, length uint64, options uint32, task uint64) {
 	obj := k.allocClass("IOGeneralMemoryDescriptor")
 	if obj == 0 {
 		k.setX(0, 0)
@@ -2675,6 +2693,37 @@ func kpiMDDMACommandOperation(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// kpiMDGetPhysicalSegment is getPhysicalSegment(offset, &length, options) of a descriptor the
+// host keeps: its memory is one run, at the physical address it is at (as the DMA commands
+// over it have it), or with _kIOMemorySourceSegment the kernel's address of it; past its end
+// there is none (IOMemoryDescriptor.cpp). The host's memory has no system mapper in front of it.
+func kpiMDGetPhysicalSegment(k *kextHost) {
+	const sourceSegment = 0x2000 // _kIOMemorySourceSegment
+	md, off, lenOut, options := k.memDescs[k.x(0)], k.x(1), k.x(2), uint32(k.x(3))
+	if md == nil {
+		k.passThrough = true
+		return
+	}
+	if lenOut != 0 {
+		k.write(lenOut, le64(0))
+	}
+	if off >= md.size {
+		k.setX(0, 0)
+		return
+	}
+	at := md.kextAddr
+	if at == 0 {
+		stopKind(StopUnimplemented, "kext a physical segment of memory that is not the kernel's (a program's, not mapped)\n%s", k.backtrace())
+	}
+	if at >= kextMMIOBase && options&sourceSegment == 0 {
+		at -= kextMMIOBase
+	}
+	if lenOut != 0 {
+		k.write(lenOut, le64(md.size-off))
+	}
+	k.setX(0, at+off)
+}
+
 func kpiMDGetPageCounts(k *kextHost) {
 	md := k.memDescs[k.x(0)]
 	resPtr, dirtyPtr := k.x(1), k.x(2)
@@ -2813,9 +2862,15 @@ func kpiMemMapGetLength(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// kpiMemMapGetPhysicalAddress is IOMemoryMap::getPhysicalAddress: the host's memory is at its
+// physical address, and a device's registers, mapped in the devices' window, are at theirs.
 func kpiMemMapGetPhysicalAddress(k *kextHost) {
 	if mm := k.memMaps[k.x(0)]; mm != nil {
-		k.setX(0, mm.kextAddr)
+		at := mm.kextAddr
+		if at >= kextMMIOBase && k.deviceAt(at-kextMMIOBase, 1) != nil {
+			at -= kextMMIOBase
+		}
+		k.setX(0, at)
 		return
 	}
 	k.setX(0, 0)
@@ -2962,6 +3017,35 @@ func kpiProcUniqueID(k *kextHost) {
 		return
 	}
 	k.setX(0, 0)
+}
+
+// kpiCSGetCDHash is cs_get_cdhash(proc): the code directory hash of the signature of the
+// process's executable (its code signing blob's csb_cdhash, the one csops says), which stays as
+// long as the blob does, or none if it is not signed (kern_cs.c).
+func kpiCSGetCDHash(k *kextHost) {
+	p := k.bsdToProc[k.x(0)]
+	if p == nil {
+		stopKind(StopUnimplemented, "kext cs_get_cdhash of a process the host did not make (%#x)\n%s", k.x(0), k.backtrace())
+	}
+	if !p.signed || p.cdhash == "" {
+		k.setX(0, 0)
+		return
+	}
+	if at, ok := k.cdhashes[p.cdhash]; ok {
+		k.setX(0, at)
+		return
+	}
+	hash, err := hex.DecodeString(p.cdhash)
+	if err != nil {
+		stopKind(StopUnimplemented, "kext cs_get_cdhash: %s's code directory hash %q", p.name, p.cdhash)
+	}
+	at := k.malloc(uint64(len(hash)))
+	k.write(at, hash)
+	if k.cdhashes == nil {
+		k.cdhashes = map[string]uint64{}
+	}
+	k.cdhashes[p.cdhash] = at
+	k.setX(0, at)
 }
 
 const copyIOMaxSize = 0x4000000 // XNU COPYIO_MAX_SIZE (64 MiB)
@@ -3261,9 +3345,33 @@ func kpiRegisterService(k *kextHost) {
 		if entryName := k.objectEntryName(thisObj); entryName != "" {
 			k.serviceNames[entryName] = thisObj
 		}
+		if k.objectClassName(thisObj) == "AppleNVMeEAN" {
+			k.formatEAN(thisObj)
+		}
 	}
 	// The kernel's own registerService runs on: the service is registered, and matched.
 	k.passThrough = true
+}
+
+// formatEAN is what a restore does to the machine's EAN (the area of its storage that
+// AppleNVMeEAN keeps images in), which nothing on the installed system does: formats it, through
+// the driver's user client, whose format is the driver's eanFormat. A machine the host makes has
+// not been restored, so one whose EAN is not formatted when its driver registers (isEanFormatted)
+// is formatted then, by the driver's own code. The images a restore then writes (its AP ticket)
+// are not known, and are left out.
+func (k *kextHost) formatEAN(ean uint64) {
+	isFormatted, format := k.symByName["__ZN12AppleNVMeEAN14isEanFormattedEv"], k.symByName["__ZN12AppleNVMeEAN9eanFormatEv"]
+	if isFormatted == 0 || format == 0 {
+		stopKind(StopUnimplemented, "kext host: AppleNVMeEAN registers, and its isEanFormatted or eanFormat, which a restore formats its storage with, is not among the kernel's")
+	}
+	saved := k.saveRegs()
+	defer k.restoreRegs(saved)
+	if k.call(isFormatted, ean)&0xff != 0 {
+		return
+	}
+	if ret := uint32(k.call(format, ean)); ret != 0 {
+		stopKind(StopUnimplemented, "kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x", ret)
+	}
 }
 
 func kpiWaitForService(k *kextHost) {

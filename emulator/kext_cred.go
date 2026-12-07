@@ -14,6 +14,7 @@ type kextCred struct {
 	refs         int
 	label        uint64
 	entitlements uint64 // the OSEntitlements AMFI made for the label, if any
+	audit        uint64 // the audit session it points to (cr_audit.as_aia_p)
 }
 
 const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
@@ -23,7 +24,7 @@ func (k *kextHost) newCred(p *Process) uint64 {
 		return 0
 	}
 	off, labeled := k.credLabelOffset()
-	c := k.mallocZero(max(0x100, off+8))
+	c := k.mallocZero(max(0x100, off+24)) // to the end of cr_audit
 	cred := &kextCred{uid: p.uid, gid: p.gid, ids: p.ids(), refs: 1}
 	k.creds[c] = cred
 	if labeled {
@@ -31,8 +32,27 @@ func (k *kextHost) newCred(p *Process) uint64 {
 		k.labels[cred.label] = map[uint32]uint64{}
 		k.write(c+off, le64(cred.label))
 		cred.entitlements = k.labelEntitlements(p, cred.label)
+		cred.audit = k.credAudit(p, c+off+8)
 	}
 	return c
+}
+
+// credAudit puts in a credential its audit data (cr_audit), which the kernel's struct ucred has
+// right after the label and kexts read in their own code (AppleKeyStore's session user): the
+// session the process is in (as_aia_p, an auditinfo_addr, as getaudit_addr copies it out: its
+// user, terminal, number and flags) and the process's own masks (as_mask). The session's own
+// masks, which nothing reads back, are left as none.
+func (k *kextHost) credAudit(p *Process, at uint64) uint64 {
+	session := p.auditSessionOf()
+	info := p.m.auditInfoOf(session)
+	if info == nil {
+		stopKind(StopUnimplemented, "kext host: a credential of %s, whose audit session %d the host does not know", p.name, session)
+	}
+	aia := k.mallocZero(48)
+	k.write(aia, append(le32(info.auid, 0, 0, info.port, info.kind, info.addr[0], info.addr[1], info.addr[2], info.addr[3], session), le64(info.flags)...))
+	k.write(at, le64(aia))
+	k.write(at+8, le32(p.auditMasks[0], p.auditMasks[1]))
+	return aia
 }
 
 // credLabelOffset is where in a credential AMFI reads its label: the first load from the
@@ -146,6 +166,9 @@ func (k *kextHost) installCredKPIs() {
 				}
 				delete(k.labels, c.label)
 				k.free(c.label)
+			}
+			if c.audit != 0 {
+				k.free(c.audit)
 			}
 			delete(k.creds, at)
 			k.free(at)

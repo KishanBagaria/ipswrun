@@ -208,3 +208,9 @@ func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedA
 	}
 	return found, err
 }
+
+// hostPunchHole is not offered on Linux, whose hole punching is not F_PUNCHHOLE's.
+func hostPunchHole(f *os.File, off, n int64) error { return syscall.ENOTSUP }
+
+// hostFullSync is fsync of f.
+func hostFullSync(f *os.File) error { return f.Sync() }

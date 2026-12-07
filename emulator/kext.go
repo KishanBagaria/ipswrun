@@ -119,6 +119,7 @@ type kextHost struct {
 	// Synthetic BSD proc pointers <-> *Process.
 	procToBSD map[*Process]uint64
 	bsdToProc map[uint64]*Process
+	cdhashes  map[string]uint64 // the code directory hashes cs_get_cdhash gave, by hash
 
 	// Kext-managed shared memory buffers and IOMemoryDescriptor / IOMemoryMap records.
 	memDescs   map[uint64]*kextMemDesc // IOMemoryDescriptor* -> backing info
@@ -204,6 +205,7 @@ type kextHost struct {
 	platformIC        uint64               // the platform's interrupt controller (kext_interrupts.go)
 	externalInterrupt uint64               // its externalInterrupt, which takes the processor's interrupt
 	gic               *avpGIC              // the device's interrupt controller, where it is modelled (avp_gic.go)
+	pcie              *pcieHost            // the device's PCIe, where it is modelled (avp_pcie.go), whose drivers start at boot
 	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
 	cpuCallbacks      []kextCPUCallback    // cpu_event_register_callback's (kext_interrupts.go)
 	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
@@ -1623,11 +1625,15 @@ func (k *kextHost) malloc(size uint64) uint64 {
 		size = 16
 	}
 	size = align(size, 16)
-	// Reuse freed block of matching power-of-two/exact bucket if available.
+	// Reuse freed block of matching power-of-two/exact bucket if available. The kernel's zones
+	// zero what is freed and check it is still zero when it is handed out again (zalloc.c's
+	// zone zeroing), and what kmem gives is fresh pages, so every allocation starts zeroed, as
+	// a reused block does here.
 	if list := k.freeLists[size]; len(list) > 0 {
 		addr := list[len(list)-1]
 		k.freeLists[size] = list[:len(list)-1]
 		k.allocs[addr] = size
+		k.write(addr, make([]byte, size))
 		return addr
 	}
 	// Ensure heap is mapped up to heapNext + size.
@@ -1644,11 +1650,7 @@ func (k *kextHost) malloc(size uint64) uint64 {
 }
 
 func (k *kextHost) mallocZero(size uint64) uint64 {
-	addr := k.malloc(size)
-	if n := k.allocs[addr]; n > 0 {
-		k.write(addr, make([]byte, n))
-	}
-	return addr
+	return k.malloc(size)
 }
 
 // mallocAlignedZero allocates a zeroed kext heap block whose returned address is aligned to at
