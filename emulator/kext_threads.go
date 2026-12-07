@@ -32,6 +32,9 @@ type kextKernelThread struct {
 	args       []uint64         // what it is started with, where it is not a continuation (startKernelCall)
 	done       func(ret uint64) // the host's part, once fn has returned what it returns
 	terminated bool             // it has ended itself (thread_terminate)
+	again      uint64           // the recursive lock it waits to take, calling IORecursiveLockLock again when woken
+	reacquire  uint64           // the recursive lock's mutex a sleep let go of, to be taken again once free
+	slept      *uint64          // the sleep's own wakeup result, while it waits to take the mutex again
 }
 
 // startKernelThread is kernel_thread_start(continuation, parameter, &thread) once the kernel
@@ -123,8 +126,26 @@ func (k *kextHost) resumeKernelThread(t *kextKernelThread) {
 			k.uc.setReg(regX0+i, a)
 		}
 	} else {
+		if t.reacquire != 0 && k.recLockHeldByAnother(t.reacquire) {
+			// Woken from lck_mtx_sleep, it takes the mutex again, which another thread holds:
+			// it waits on until that thread lets it go.
+			if t.slept == nil {
+				r := t.wakeResult
+				t.slept = &r
+			}
+			t.event, t.sleeping = t.reacquire, true
+			return
+		}
+		if t.slept != nil {
+			t.wakeResult, t.slept = *t.slept, nil
+		}
+		t.reacquire = 0
 		k.restoreRegs(t.regs)
 		k.uc.setReg(regX0, t.wakeResult)
+		if t.again != 0 {
+			k.uc.setReg(regX0, t.again)
+			t.again = 0
+		}
 		pc = t.regs.pc
 	}
 	k.parking = false
@@ -166,7 +187,28 @@ func kpiIOLockSleep(k *kextHost) {
 // where it is inlined: the same sleep, the lock taken again after it unless the action says
 // LCK_SLEEP_UNLOCK.
 func kpiLckMtxSleep(k *kextHost) {
-	k.sleepKernelThread(k.x(2), "lck_mtx_sleep")
+	k.sleepOnMutex(k.x(0), k.x(2), "lck_mtx_sleep")
+}
+
+// sleepOnMutex is lck_mtx_sleep's sleep where the mutex is a recursive lock's (IORecursiveLockSleep,
+// which has let go of the lock it holds): those waiting for the lock may take it while the
+// sleeper sleeps, and the sleeper, woken, takes it again once it is free.
+func (k *kextHost) sleepOnMutex(mutex, event uint64, what string) {
+	if _, rec := k.recLocks[mutex]; !rec {
+		k.sleepKernelThread(event, what)
+		return
+	}
+	k.wakeKernelThreads(mutex, false, 0)
+	if k.parks() {
+		k.sleepKernelThread(event, what)
+		k.thread.reacquire = mutex
+		return
+	}
+	result := k.waitInPlace(event, what)
+	for k.recLockHeldByAnother(mutex) {
+		k.waitInPlace(mutex, what)
+	}
+	k.setX(0, result)
 }
 
 // sleepKernelThread parks the running kernel thread on event; code that cannot be parked waits

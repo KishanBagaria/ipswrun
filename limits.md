@@ -100,12 +100,14 @@ Only the restore image's device tree (`IODeviceTree`), `IOPMrootDomain` (macOS),
   - The virtual platform's config register answers only register 1, the strong identity, and has none to give (`ENOENT`): it is the host's Apple-certified key, which only Apple's entitled Virtualization service is given (`lskdd`). So `AppleVirtualPlatformIdentityService` does not start, and nothing vouches for the device (IDS registration for iMessage). Any other register stops.
   - Which NVRAM bank a store written more than twice keeps in use (the newest generation) is from the format, not measured.
   - A kernel thread's process and credentials are left empty; a kext that reads them gets zeros.
-  - `AppleKeyStore` opens and runs its keybag code over the xART, whose effaceable storage (`AppleNVMeEAN`) is on the auxiliary storage, a virtio block device (`0:8:0`) behind the PCIe host (`pcie@30000000`, MSI-X through the GIC). A new data volume's EAN is formatted as a restore does, but without the restore's AP ticket (`aptk`) or the system keybag an install leaves in the xART (no D-key), and no user's keybag is made or, as `applekeystored` does for `loginwindow` at login, loaded and unlocked: so data-protection keychain items fail (`errSecInteractionNotAllowed`, as on a Mac before its user first logs in).
+  - `AppleKeyStore` opens and runs its keybag code over the xART, whose effaceable storage (`AppleNVMeEAN`) is on the auxiliary storage, a virtio block device (`0:8:0`) behind the PCIe host (`pcie@30000000`, MSI-X through the GIC). A new data volume's EAN is formatted as a restore does, but without the restore's AP ticket (`aptk`) or the system keybag an install leaves in the xART (no D-key).
+  - There is no `loginwindow` (it needs `WindowServer`): before the run's program starts, the user, whose password is empty, logs in as the release's `security` does it (`unlock-keychain`, or `create-keychain` on a new home), which has `securityd` and `applekeystored` load or make the user's keybag and unlock it, as measured in a VM. `loginwindow`'s own login (`AKSIdentityLogin`), a password, and what else a login starts are not done.
   - The virtio block device stops on a read into a buffer the driver did not mark device-writable, and on legacy INTx (only MSI-X is modelled). The other processors are not booted, and of the platform's devices only the AES engine, the GIC (as `hv_gic` reports it) and the PCIe host with the auxiliary storage are modelled.
 - **Notifications:** `io_service_add_notification_bin` delivers existing matches only (no later arrivals). `io_service_add_interest_notification_64` delivers events only from a service a kext runs, none from the services the host models (missing `IOPMrootDomain`'s initial message).
 - **Real kext execution (`IOSurface`, `IOCryptoAcceleratorFamily`, `FairPlayIOKit`):**
   - Only `MH_FILESET` kernelcaches (macOS 11+, iOS 16+); pre-fileset iOS 14–15 and further kexts (`Sandbox`; `AMFI` but to answer the entitlements a kext asks of a credential; `AppleKeyStore` but on `VirtualMac2,1`) are not supported.
   - On a kernelcache without symbols where the kernel's `lck_mtx_sleep` and `assert_wait` are not found, the threads kexts start do not run.
+  - Of the kernel's locks only an `IORecursiveLock` (a work loop's gate) is waited for when another thread holds it; an `IOLock`, `lck_mtx` or spin lock is taken at once, as no two of the kexts' threads run at the same time.
   - Broken/untested releases: iOS 18.0 panics in `zone_require`; macOS 12.0.1 is untested (`12.6` starts `IOSurfaceRoot` and `FairPlayIOKit`, though `iosurface` has not been run to completion offline due to a missing `ExtensionFoundation` range); stripped iOS releases other than 18.7.12 and 27.2.1 (and `FairPlayIOKit`→`fairplayd` RPC on iOS) are untested.
   - Unpatched kernel functions execute against an absent kernel; on stripped kernelcaches, unfound thread-call/event-source hooks are accepted and never run, and the kext's own `OSKext` handle returns 0 for every method.
   - **Deliberate exception (`IOAESAccelerator`):** Hardware UID key slots (`0x899`–`0x89c`) are inaccessible silicon fuses, so `performAES` derives a deterministic per-machine key from `hostUUID` (using `IOAESKeyData` offsets `+32`/`+36` from `IOCryptoAcceleratorFamily` disassembly).
@@ -121,7 +123,7 @@ Surveys run every Mach-O directly in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `
 
 - **448 binaries (20s limit, not compared with an iPhone):** 8 hit missing calls (`meminfo`/`zprint` host `227`, `ltop` `ledger`, `managedassetsd` `fsctl 0x80084a02`, `spotlightknowledged.updater` `fsctl 0xc1104a71`, `nlcd` sandboxed check-in, `polarisd` `mlock`, `runningboardd` `memorystatus_control 28`).
 - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null/fallbacks.
-- **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; on `VirtualMac2,1` it fails with `errSecInteractionNotAllowed` (`-25308`): the user (501) has no keybag loaded (`AppleKeyStore` selector 7 answers `kIOReturnNotFound`), as on a Mac before the user's first login ([the I/O Registry](#the-io-registry)).
+- **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; it runs only on `VirtualMac2,1` ([the I/O Registry](#the-io-registry)).
 - **Buffered output cap:** Multi-release runs and auxiliary guests cap captured stdout/stderr at 64 MB.
 
 ## Everyday tools
@@ -291,7 +293,7 @@ Physical hardware peripherals without a software model (and pre-arm64 releases) 
 
 - **GUI:** AppKit (`WindowServer`) and UIKit (`SpringBoard`/`backboardd`) need display/GPU hardware drivers.
 - **Metal & GPU:** `MTLCreateSystemDefaultDevice` returns nil (CoreImage/CoreML fall back to CPU where available).
-- **Hardware keychain:** Persistent data-protection keychain needs `AppleKeyStore` (and Secure Enclave for hardware keys).
+- **Hardware keychain:** Data-protection keychain on a Mac with a Secure Enclave or an iPhone needs `AppleKeyStore` over the Secure Enclave (`AppleSEPKeyStore`), as do hardware keys everywhere.
 - **Sandbox / AMFI / TCC enforcement:** Requires running the real `Sandbox` and `AMFI` kexts from the kernelcache.
 - **macOS before 11:** No arm64 code.
 

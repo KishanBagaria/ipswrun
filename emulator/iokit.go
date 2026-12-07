@@ -572,6 +572,41 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 			return migCode(code), true
 		}
 		return migData(le64(addr, size)), true
+	case 2867: // io_connect_set_notification_port_64
+		if o.closed {
+			return migCode(ioReturnBadArgument), true
+		}
+		// The port to tell, as a right the caller makes (or none, to tell no one), then the
+		// kind of notification and the caller's reference for it: IOUserClient's
+		// registerNotificationPort, under the connection's lock (is_io_connect_set_notification_port_64).
+		var name uint32
+		var hasPort bool
+		at, ok := descriptors(body, func(pos int, kind byte) {
+			if kind == 0 && !hasPort {
+				name = le.Uint32(body[pos:])
+				hasPort = true
+			}
+		})
+		r := ioReader{data: body, at: at + 8}
+		typ, ref := r.u32(), r.u64()
+		if !ok || !hasPort || r.failed {
+			return migCode(migBadArguments), true
+		}
+		var q *port
+		if name != 0 {
+			if e := p.names[name]; e != nil && e.port != nil && !e.port.dead {
+				q = e.port
+			}
+		}
+		registrar, ok := o.client.(interface {
+			RegisterNotificationPort(p *Process, q *port, typ uint32, ref uint64) uint32
+		})
+		if !ok {
+			stopf("IOKit: a notification port (type %d) is set on a connection to a driver the host models, which does not say what it does with one", typ)
+		}
+		code := registrar.RegisterNotificationPort(p, q, typ, ref)
+		p.note("  IOKit notification port %#x type %d ref %#x: %#x", name, typ, ref, code)
+		return migCode(code), true
 	case 2865: // io_connect_method
 		if o.closed {
 			return migCode(ioReturnBadArgument), true

@@ -445,6 +445,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		mounts = append(slices.Clone(mounts), volume...)
 	}
+	logsIn := LogsIn(image.Device(), cache.Platform)
 	find, hostPort, serviceOwner, socketed, loaded := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
@@ -479,7 +480,11 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		return named, err
 	}
 	launch := func(service string, system bool) (*Guest, error) {
-		for _, pattern := range append(slices.Clone(run.OnDemand), alwaysOnDemand...) {
+		patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+		if logsIn {
+			patterns = append(patterns, loginServices...)
+		}
+		for _, pattern := range patterns {
 			if ok, _ := pathpkg.Match(pattern, service); ok {
 				return find(service, system)
 			}
@@ -549,6 +554,22 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		if _, err := m.Spawn(g); err != nil {
 			return m, cache, fmt.Errorf("%s: %w", g.Executable, err)
+		}
+	}
+	if logsIn { // the user logs in before the run's program starts (login.go)
+		f, err := image.Open(rangefs.FileSystem, loginProgram)
+		if err == nil && f == nil {
+			err = fmt.Errorf("the system volume has no file %s", loginProgram)
+		}
+		var data []byte
+		if err == nil {
+			data, err = f.ReadAll()
+		}
+		if err == nil {
+			err = m.LogIn(Guest{Executable: loginProgram, Image: data, Args: loginArgs(run.Home, cache.Platform), Env: env})
+		}
+		if err != nil {
+			return m, cache, fmt.Errorf("the user's login: %w", err)
 		}
 	}
 	return m, cache, m.Run(run.Timeout)

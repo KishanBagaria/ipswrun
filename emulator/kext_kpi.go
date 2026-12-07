@@ -1984,14 +1984,47 @@ func kpiLckRWDestroy(k *kextHost) {
 // reads them itself where it inlines IORecursiveLockHaveLock (IOWorkLoop::inGate) and
 // IORecursiveLockSleep lets go of and takes again the lock. Elsewhere it keeps the count.
 
+// kpiRecLockLock is IORecursiveLockLock: a lock another thread holds is waited for, as its
+// mutex is (lck_mtx_lock), until that thread lets it go; a kernel thread is parked and calls
+// again once woken, other code waits in place.
 func kpiRecLockLock(k *kextHost) {
-	k.takeRecLock(k.x(0))
+	lock := k.x(0)
+	for k.recLockHeldByAnother(lock) {
+		if k.parks() {
+			t := k.thread
+			t.regs = k.saveRegs()
+			t.regs.pc = k.trapPC
+			t.again = lock
+			t.event, t.sleeping = lock, true
+			k.parking = true
+			return
+		}
+		k.waitInPlace(lock, "IORecursiveLockLock")
+	}
+	k.takeRecLock(lock)
 	k.setX(0, 0)
 }
 
+// kpiRecLockTryLock is IORecursiveLockTryLock: false, without waiting, when another thread
+// holds the lock.
 func kpiRecLockTryLock(k *kextHost) {
+	if k.recLockHeldByAnother(k.x(0)) {
+		k.setX(0, 0)
+		return
+	}
 	k.takeRecLock(k.x(0))
 	k.setX(0, 1)
+}
+
+// recLockHeldByAnother says whether a thread other than the running one holds the lock, where
+// the kernel keeps which thread does.
+func (k *kextHost) recLockHeldByAnother(lock uint64) bool {
+	owner, _, ok := k.recLockFields()
+	if !ok {
+		return false
+	}
+	held := k.u64(lock + owner)
+	return held != 0 && held != k.currentThread()
 }
 
 func (k *kextHost) takeRecLock(lock uint64) {
@@ -2019,6 +2052,7 @@ func kpiRecLockUnlock(k *kextHost) {
 		} else {
 			k.write(lock+owner, le64(0))
 			k.write(lock+count, le32(0))
+			k.wakeKernelThreads(lock, false, 0) // those waiting for it take it in turn
 		}
 	}
 	k.setX(0, 0)
@@ -2424,6 +2458,8 @@ func (k *kextHost) mdWithAddressRange(addr, length uint64, options uint32, task 
 		if task == 0 && k.deviceAt(addr, length) != nil {
 			md.kextAddr = kextMMIOBase + addr
 		}
+	} else if length == 0 {
+		// A range of no bytes, which initWithOptions takes: a descriptor with nothing to map.
 	} else if sp := proc.share(addr, length); sp != nil {
 		sp.of.retain()
 		md.shared = sp.of
@@ -4333,6 +4369,20 @@ func (c *kextUserClient) Trap(p *Process, index uint32, args [6]uint64) uint32 {
 		return ioReturnBadArgument
 	}
 	return uint32(c.k.call(fn, target, args[0], args[1], args[2], args[3], args[4], args[5]))
+}
+
+// RegisterNotificationPort implements io_connect_set_notification_port_64 (MIG 2867) on a kext
+// user client: its registerNotificationPort(port, type, reference), the port as the kernel's
+// ipc_port, or none.
+func (c *kextUserClient) RegisterNotificationPort(p *Process, q *port, typ uint32, ref uint64) uint32 {
+	prev := c.k.caller
+	c.k.caller = p
+	defer func() { c.k.caller = prev }()
+	fn := c.k.virtualMethod(c.ptr, "__ZTV12IOUserClient", "__ZN12IOUserClient24registerNotificationPortEP8ipc_portjy")
+	if fn == 0 {
+		stopKind(StopUnimplemented, "kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's")
+	}
+	return uint32(c.k.call(fn, c.ptr, c.k.ipcPortFor(q), uint64(typ), ref))
 }
 
 // MapMemory implements io_connect_map_memory_into_task (MIG 2864) on a kext user client.

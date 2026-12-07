@@ -467,6 +467,10 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 
 		p, t := m.mcNextRunnableLocked()
 		if t == nil {
+			// Nothing to run here: a context this vCPU has loaded (the kext host's, after its
+			// timers ran in the maintenance above) goes back to RAM before the vCPU waits, as
+			// another vCPU that needs it cannot have this one give it up while it waits.
+			c.detachLoaded()
 			if m.activeCores > 0 {
 				m.mcUpdateWakeLocked(until)
 				m.schedCond.Wait()

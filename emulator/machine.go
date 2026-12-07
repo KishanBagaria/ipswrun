@@ -72,6 +72,8 @@ type Machine struct {
 	askedOfUser  map[string]bool
 	replaced     []*Process // processes that are no longer among procs, to be closed with them
 	deferred     []func()   // what a system call left to be done between stretches of emulation (see spawn.go)
+	login        *Process   // the user's login, while the run's first program waits for it (login.go)
+	loginVerb    string
 	// The sandbox profiles the kernel has by name, once its kernelcache has been read for them
 	// (see kernelprofiles.go), or why they could not be.
 	profiles             []string
@@ -494,7 +496,10 @@ func (m *Machine) exit(p *Process, how string) {
 		return
 	}
 	p.exitedDone = true
-	p.early = p != m.procs[0] && !m.procs[0].exited && p.parent == nil
+	if p == m.login {
+		defer m.loggedIn(p, how)
+	}
+	p.early = p != m.procs[0] && p != m.login && !m.procs[0].exited && p.parent == nil // the login ends before the run's program goes on
 	p.exited = true
 	p.quiesce(false)
 	p.note("exited %s", how)
