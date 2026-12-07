@@ -348,8 +348,9 @@ func ioConnectReply(scalars []uint64, scalarRoom uint32) migReply {
 	return migData(append(out, le64(0)...))
 }
 
-// lidless says whether the device is a Mac of a kind that has no lid: a Mac mini, an iMac or a
-// Mac Pro, by what its tree says its model is. Of any other it says no, without knowing: newer
+// lidless says whether the device is a Mac of a kind that has no lid: a Mac mini, an iMac, a
+// Mac Pro, or a virtual Mac (VirtualMac2,1's power root has no AppleClamshellState, measured in
+// a Virtualization.framework VM on macOS 27.2), by what its tree says its model is. Of any other it says no, without knowing: newer
 // Macs' models (Mac14,2) do not say what they are.
 func (m *Machine) lidless() bool {
 	device := m.device()
@@ -357,7 +358,7 @@ func (m *Machine) lidless() bool {
 		return false
 	}
 	model, _ := property(device.properties, "model")
-	for _, kind := range []string{"Macmini", "iMac", "MacPro"} {
+	for _, kind := range []string{"Macmini", "iMac", "MacPro", "VirtualMac"} {
 		if strings.HasPrefix(string(model), kind) {
 			return true
 		}

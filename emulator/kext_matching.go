@@ -127,6 +127,7 @@ func (k *kextHost) hookServiceMatching() {
 				name = k.cstr(k.call(getCStr, arg))
 			}
 			k.startDeviceDrivers(name)
+			k.startResourceDriver(name)
 			k.restoreRegs(saved)
 			k.passThrough = true
 		})

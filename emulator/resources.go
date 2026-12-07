@@ -227,7 +227,10 @@ func (k *kextHost) hookResourceMatching() {
 }
 
 // startResourceDriver starts the driver of the class on IOResources, if one is to start there,
-// has not, and waits only for resources that are there.
+// has not, and waits only for resources that are there: one a kext waits for by its resource
+// (IOService::resourceMatching) or by its class (IOService::serviceMatching, as AppleKeyStore
+// waits for AppleCredentialManager). A driver of a subclass of the class looked for is not
+// started: telling a bundle's classes apart needs its code run.
 func (k *kextHost) startResourceDriver(class string) {
 	if class == "" || k.drivers[class] != 0 || k.m == nil {
 		return
@@ -277,7 +280,7 @@ func (k *kextHost) resourcesObject() uint64 {
 // kextPersonality is one of a bundle's IOKitPersonalities whose provider is IOResources.
 type kextPersonality struct {
 	bundle, name, class, category string
-	resources                     []string // IOResourceMatch
+	resources                     []string // IOResourceMatch; none: started at boot
 	table                         map[string]any
 }
 
@@ -286,8 +289,8 @@ type kextPersonality struct {
 var passiveMatchKeys = []string{"IONameMatch", "IOPropertyMatch", "IOPropertyExistsMatch", "IOPathMatch", "IORegistryEntryID",
 	"IOParentMatch", "IOLocationMatch", "IOMatchedServiceCountMatch", "IOResourceMatched", "IOUserServerName"}
 
-// resourcePersonalities are the personalities of the kernelcache's own bundles that wait for a
-// resource on IOResources (see bundleInfo).
+// resourcePersonalities are the personalities of the kernelcache's own bundles on IOResources,
+// those that start at boot and those that wait for a resource (see bundleInfo).
 func (k *kextHost) resourcePersonalities() []kextPersonality {
 	info := k.m.bundleInfo()
 	if info == nil {
@@ -298,8 +301,8 @@ func (k *kextHost) resourcePersonalities() []kextPersonality {
 }
 
 // kernelBundles is what the kernelcache carries of its bundles (__PRELINK_INFO), which the
-// kernel's catalogue starts from: the bundles each needs, and the personalities that wait for a
-// resource on IOResources.
+// kernel's catalogue starts from: the bundles each needs, and the personalities on IOResources,
+// with the resources each waits for.
 type kernelBundles struct {
 	libraries     map[string][]string
 	kmodInfo      map[string]uint64 // where each bundle's kmod_info is, unslid (_PrelinkKmodInfo)
@@ -384,17 +387,12 @@ func (m *Machine) bundleInfo() *kernelBundles {
 					}
 				}
 			}
-			if len(pers.resources) == 0 || pers.class == "" {
+			// One that asks for no resource matches IOResources itself, which the kernel
+			// registers as it starts, so it starts at boot.
+			if pers.class == "" || slices.ContainsFunc(passiveMatchKeys, func(key string) bool { _, has := table[key]; return has }) {
 				continue
 			}
-			for _, key := range passiveMatchKeys {
-				if _, has := table[key]; has {
-					pers.resources = nil
-				}
-			}
-			if pers.resources != nil {
-				b.personalities = append(b.personalities, pers)
-			}
+			b.personalities = append(b.personalities, pers)
 		}
 	}
 	m.bundles = b
