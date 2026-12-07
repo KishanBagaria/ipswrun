@@ -1,0 +1,39 @@
+tcp4
+fresh: get 0 (0) len 4
+ set 1 len 4: 0
+after 1: get 0 (200) len 4
+ set 2 len 8: 0
+after 2 len 8: get 0 (700) len 4
+ set 3 len 4: 0
+after 3: get 0 (800) len 4
+ set 50 len 4: -22
+ set 0 len 2: -22
+ set 900 len 4: 0
+after 900: get 0 (900) len 4
+ set 1000 len 4: -22
+ set -1 len 4: -22
+ set 0 len 4: 0
+after 0: get 0 (0) len 4
+tcp6
+fresh: get 0 (0) len 4
+ set 1 len 4: 0
+after 1: get 0 (200) len 4
+ set 2 len 8: 0
+after 2 len 8: get 0 (700) len 4
+ set 3 len 4: 0
+after 3: get 0 (800) len 4
+ set 50 len 4: -22
+ set 0 len 2: -22
+ set 900 len 4: 0
+after 900: get 0 (900) len 4
+ set 1000 len 4: -22
+ set -1 len 4: -22
+ set 0 len 4: 0
+after 0: get 0 (0) len 4
+ set 700 len 4: 0
+listening after 700: get 0 (700) len 4
+ set 300 len 4: 0
+connected after 300: get 0 (300) len 4
+accepted: get 0 (0) len 4
+ set 400 len 4: -22
+shut: get 0 (300) len 4

@@ -100,6 +100,7 @@ loopback	tests/kernel/sockets	macos,ios
 loopback6	tests/kernel/sockets	macos,ios
 udpfresh	tests/kernel/sockets	macos,ios
 udpmarks	tests/kernel/sockets	macos,ios
+tcpclass	tests/kernel/sockets	macos,ios
 udploop	tests/kernel/sockets	macos,ios
 icmpdual	tests/kernel/sockets	macos,ios
 sockasks	tests/kernel/sockets	macos,ios

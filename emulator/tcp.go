@@ -134,6 +134,7 @@ type tcp struct {
 	// to the host for a connection beyond the machine, none within it being on its way.
 	patience     uint32
 	notSentLowat uint32   // TCP_NOTSENT_LOWAT
+	traffic      uint32   // SO_TRAFFIC_CLASS: what it was given, an accepted one's 0 (see trafficClass)
 	necpUUID     [16]byte // SO_NECP_CLIENTUUID: the NECP client it was given to, or nothing
 	delegatedPID uint32   // SO_DELEGATED (write-only attribution pid)
 }
@@ -1431,6 +1432,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return t.patience, 0
 	case live && a[1] == levelTCP && a[2] == 0x201: // TCP_NOTSENT_LOWAT, as measured on macOS 27.2.1
 		return t.notSentLowat, 0
+	case a[1] == levelSocket && a[2] == optionTrafficClass: // kept even once ended both ways, as measured
+		return t.traffic, 0
 	case live && a[1] == 0 && a[2] == 0x25e0: // IP_OUT_IF (outbound interface index), as measured on macOS 27.2.1
 		if t.host != nil {
 			return 2, 0
@@ -1732,6 +1735,18 @@ func (p *Process) tcpSet(f *fd, a []uint64) int64 {
 		}
 		p.unimplemented("setsockopt SO_DELEGATED_UUID by root/entitled", a)
 		return -eNOSYS
+	case a[1] == levelSocket && a[2] == optionTrafficClass:
+		// As of a datagram socket (see trafficClass), of one fresh, listening or connected, and
+		// told in at least four bytes: as measured on macOS 27.2.1, of each family.
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		class, ok := trafficClass(p.u32(a[3]))
+		if !ok {
+			return -eINVAL
+		}
+		t.traffic = class
+		return 0
 	case tcpMarkOption(a) && (t.state == tcpFresh || t.state == tcpConnecting || t.state == tcpConnected): // as measured on macOS 27.2.1, of 0 and 1 as the connection is on its way
 		_ = p.u32(a[3])
 		return 0

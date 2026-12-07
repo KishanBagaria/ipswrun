@@ -1084,18 +1084,11 @@ func (p *Process) dgramCommonSetsockopt(six bool, kept map[[2]uint64]uint32, giv
 			kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 			return 0, true
 		}
-		switch int32(value) {
-		case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
-			kept[[2]uint64{a[1], a[2]}] = value
-		case 1:
-			kept[[2]uint64{a[1], a[2]}] = 200
-		case 2:
-			kept[[2]uint64{a[1], a[2]}] = 700
-		case 3:
-			kept[[2]uint64{a[1], a[2]}] = 800
-		default:
+		class, ok := trafficClass(value)
+		if !ok {
 			return -eINVAL, true
 		}
+		kept[[2]uint64{a[1], a[2]}] = class
 		return 0, true
 	case a[1] == levelSix && a[2] == optionIPv6UseMinMTU && a[4] == 4:
 		value := p.u32(a[3])
@@ -1122,6 +1115,23 @@ func (p *Process) dgramCommonSetsockopt(six bool, kept map[[2]uint64]uint32, giv
 // options that are kept; how much it sends at once and holds (0 is EINVAL, and more than
 // 8 MB is 8 MB); how long a receive waits; IPV6_V6ONLY before it has a port (EINVAL after); and
 // the older domain's kind of service of one of the newer is EINVAL.
+// trafficClass is the class of service a socket keeps for what setsockopt SO_TRAFFIC_CLASS was
+// given: one of the ten there are, or one of the three older numbers for three of them, as
+// measured on macOS 27.2.1.
+func trafficClass(value uint32) (uint32, bool) {
+	switch int32(value) {
+	case 0, 100, 200, 300, 400, 500, 600, 700, 800, 900:
+		return value, true
+	case 1:
+		return 200, true
+	case 2:
+		return 700, true
+	case 3:
+		return 800, true
+	}
+	return 0, false
+}
+
 func (p *Process) udpSetsockopt(f *fd, a []uint64) int64 {
 	errno := p.udpKeeps(f, a)
 	if u := f.sock.udp; errno == 0 && u.host != nil {

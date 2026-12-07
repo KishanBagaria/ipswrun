@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "tcp4\nfresh: get 0 (0) len 4\n set 1 len 4: 0\nafter 1: get 0 (200) len 4\n set 2 len 8: 0\nafter 2 len 8: get 0 (700) len 4\n set 3 len 4: 0\nafter 3: get 0 (800) len 4\n set 50 len 4: -22\n set 0 len 2: -22\n set 900 len 4: 0\nafter 900: get 0 (900) len 4\n set 1000 len 4: -22\n set -1 len 4: -22\n set 0 len 4: 0\nafter 0: get 0 (0) len 4\ntcp6\nfresh: get 0 (0) len 4\n set 1 len 4: 0\nafter 1: get 0 (200) len 4\n set 2 len 8: 0\nafter 2 len 8: get 0 (700) len 4\n set 3 len 4: 0\nafter 3: get 0 (800) len 4\n set 50 len 4: -22\n set 0 len 2: -22\n set 900 len 4: 0\nafter 900: get 0 (900) len 4\n set 1000 len 4: -22\n set -1 len 4: -22\n set 0 len 4: 0\nafter 0: get 0 (0) len 4\n set 700 len 4: 0\nlistening after 700: get 0 (700) len 4\n set 300 len 4: 0\nconnected after 300: get 0 (300) len 4\naccepted: get 0 (0) len 4\n set 400 len 4: -22\nshut: get 0 (300) len 4\n",
+  "version": "26.0"
+}
