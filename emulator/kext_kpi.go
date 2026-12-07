@@ -355,8 +355,8 @@ func (k *kextHost) installKPITraps() {
 	// Blocking sleep/wait primitives cannot be silently faked as awakened under single-threaded
 	// cooperative kext execution; stop explicitly with StopUnimplemented if ever called.
 	k.patchSymbol("_IOLockSleep", kpiIOLockSleep)
-	k.patchSymbol("_lck_mtx_sleep", kpiLckMtxSleep)
-	k.patchSymbol("_assert_wait", kpiAssertWait)
+	k.answersSleep = k.patchSymbol("_lck_mtx_sleep", kpiLckMtxSleep)
+	k.answersSleep = k.patchSymbol("_assert_wait", kpiAssertWait) && k.answersSleep
 	// thread_block and thread_block_parameter are thread_block_reason(continuation, parameter,
 	// AST_NONE), which the kernel's own code calls where it inlines them: that is answered.
 	if reason := k.firstBranchTarget(k.symByName["_thread_block_parameter"], 4); reason != 0 {
@@ -1406,6 +1406,18 @@ func (k *kextHost) initKallocTypeViews(kern *macho.File) {
 		k.write(z, le64(z))
 		k.zoneSizes[z] = size
 		k.write(view, le64(z))
+		// Its zone_view's zv_stats, the zone's statistics, per CPU (kalloc_type_assign_zone_fixed),
+		// which an allocation inlined from the view reads: the kexts run on one CPU, whose
+		// statistics are the first page. The kernel has no early zone here, so the view allocates
+		// from its own zone from the first (zs_alloc_not_early, struct zone_stats in
+		// osfmk/kern/zalloc_internal.h, set for every CPU as kalloc_type_assign_zone_fixed does
+		// when there is no early zone).
+		if k.u64(view+8) == 0 {
+			const zsAllocNotEarly = 0x1c
+			stats := k.mallocZero(pageSize)
+			k.write(stats+zsAllocNotEarly, le32(1))
+			k.write(view+8, le64(stats))
+		}
 	}
 }
 

@@ -70,6 +70,11 @@ func (k *kextHost) newKernelThread(fn, param uint64) *kextKernelThread {
 
 // runKernelThreads runs, one after another, the threads that are to run, and says whether any did.
 func (k *kextHost) runKernelThreads() bool {
+	// A thread waits (lck_mtx_sleep, assert_wait), which the host answers where it has found the
+	// kernel's: on a kernelcache without symbols where it has not, the threads are not run.
+	if !k.answersSleep {
+		return false
+	}
 	ran := false
 	for len(k.runnableThreads) > 0 {
 		t := k.runnableThreads[0]

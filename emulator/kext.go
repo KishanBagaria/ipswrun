@@ -184,16 +184,17 @@ type kextHost struct {
 	workToDo         bool     // a source has said it has work (IOWorkLoop::signalWorkAvailable)
 
 	// Trap handoff state between engine hooks and k.call loop.
-	trapKind    kextTrapKind
-	trapPC      uint64
-	trapNextPC  uint64
-	trapErr     string
-	earlyReturn bool
-	passThrough bool // the trapped function runs on after the handler (kextTrap.orig is a hint)
-	sp          uint64
-	auditHits   map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
-	unanswered  []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
-	notFound    []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
+	trapKind     kextTrapKind
+	trapPC       uint64
+	trapNextPC   uint64
+	trapErr      string
+	earlyReturn  bool
+	passThrough  bool // the trapped function runs on after the handler (kextTrap.orig is a hint)
+	answersSleep bool // the kernel's lck_mtx_sleep and assert_wait were found and are answered (kext_threads.go)
+	sp           uint64
+	auditHits    map[string]int // populated only when IPSWRUN_KEXT_AUDIT=1
+	unanswered   []string       // what was to be answered and is not, or not as asked, for the audit (see patchSymbol and patchAddr)
+	notFound     []string       // names of kernel functions the host answers that a kernelcache with no symbols was not found to have (one may be there by another name, or run as the kernelcache has it)
 }
 
 type kextMetaClass struct {
