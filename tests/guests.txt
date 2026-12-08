@@ -284,3 +284,4 @@ nexus	tests/kernel/system	macos
 oldcalls	tests/kernel/files	macos
 gated	tests/kernel/system	macos
 aio	tests/kernel/files	macos
+linkpaths	tests/kernel/files	macos

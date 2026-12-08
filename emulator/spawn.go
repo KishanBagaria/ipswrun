@@ -59,8 +59,12 @@ type waiting4 struct {
 
 // program is the executable at a path, and the name to run it under; or the error posix_spawn
 // answers with for a path that cannot be run.
-func (p *Process) fileToRun(path string) ([]byte, int64) {
-	abs := p.absolute(path)
+func (p *Process) fileToRun(path string) ([]byte, int64) { return p.fileToRunAt(p.absolute(path), 0) }
+
+// fileToRunAt is fileToRun of a path that so many links under the home or a mount led to: one
+// that leads out of its folder, to the system's files or another mount, is followed as any name
+// is (measured of links to /usr/bin/true, to /usr/bin and to the root), and one too many is ELOOP.
+func (p *Process) fileToRunAt(abs string, links int) ([]byte, int64) {
 	if abs == p.path {
 		return p.exe, 0
 	}
@@ -71,6 +75,18 @@ func (p *Process) fileToRun(path string) ([]byte, int64) {
 		return nil, -eACCES
 	}
 	var image []byte
+	for _, m := range p.mounts {
+		if !under(abs, m.guest) {
+			continue
+		}
+		if to, _, leads := m.leadsOut(m.rel(abs)); leads {
+			if links == 32 { // MAXSYMLINKS
+				return nil, -eLOOP
+			}
+			return p.fileToRunAt(canonical(to), links+1)
+		}
+		break
+	}
 	switch t, ok := p.lookup(abs); {
 	case ok && t.kind == dirFD:
 		return nil, -eACCES

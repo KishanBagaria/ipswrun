@@ -1362,6 +1362,12 @@ func (p *Process) absoluteLink(path string) string {
 	if !strings.HasPrefix(path, "/") {
 		path = p.workingDirectory() + "/" + path
 	}
+	// A step up is from where a link leads, not from where it is (see upward): the name that
+	// is left is looked for in the directory the steps before it come to, so /etc/../var is
+	// /private/var, a directory, and no link (as measured of lstat and readlink).
+	if dir, name := pathpkg.Split(strings.TrimRight(path, "/")); goesUp(dir) && name != ".." && name != "." && name != "" {
+		return pathpkg.Join(p.absolute(dir), name)
+	}
 	return pathpkg.Clean(path)
 }
 
@@ -1545,7 +1551,11 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 					return target{}, false
 				}
 				if !last {
-					return p.lookupThrough(canonical(to), links+1, materialize)
+					t, ok := p.lookupThrough(canonical(to), links+1, materialize)
+					if t.path == "" { // what is there is where the link led, not under the link
+						t.path = canonical(to)
+					}
+					return t, ok
 				}
 				t.leads = to // the link itself is what is named: where it leads is for whoever follows it
 			}
