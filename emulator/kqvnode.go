@@ -64,6 +64,25 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 		return nil, -eNOSYS
 	}
 	w := &vnodeWatch{ident: c.ident, want: c.fflags}
+	if sf, ok := f.(*symlinkFD); ok {
+		// A link opened itself (O_SYMLINK), as notifyd opens /etc and /etc/localtime to watch
+		// them. One of the system volume nothing changes, so its watch, like one of a system
+		// file's, is never told anything; one of the home, a mount or the data volume is the
+		// host's link, which a call that removes or renames its name tells by the link's own
+		// file and not what it leads to.
+		var st syscall.Stat_t
+		switch {
+		case sf.system:
+			w.path = sf.path
+		case sf.root != nil && statInRoot(sf.root, sf.rel, false, &st) == nil:
+			w.file = hostFileOf(&st)
+		default:
+			p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of a link that is no file of the system volume, the home or a mount: "+sf.path, nil)
+			return nil, -eNOSYS
+		}
+		p.m.vnodeWatched = true
+		return w, 0
+	}
 	switch k, path := fdKindOf(f), f.base().path; {
 	case k == specialFD:
 	case k == hostFD:

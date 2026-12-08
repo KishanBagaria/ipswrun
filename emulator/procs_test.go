@@ -193,3 +193,32 @@ func TestListDynKqueues(t *testing.T) {
 		}
 	})
 }
+
+// A link opened itself (O_SYMLINK), as notifyd opens /etc and /etc/localtime to watch them, can
+// be watched for its changes: one of the system volume is never told anything, and one of the
+// home is told by the link's own file, so that removing its name tells it so.
+func TestVnodeWatchOfSymlink(t *testing.T) {
+	p := newProcess(t)
+	p.fds[20] = &symlinkFD{fdBase: fdBase{path: "/etc"}, target: "private/etc", system: true}
+	w, errno := p.watchVnode(kevent{ident: 20, filter: filterVnode, fflags: noteWrite})
+	if errno != 0 || w == nil || w.path != "/etc" {
+		t.Fatalf("watch of /etc: %+v, errno %d; want a watch of its path", w, errno)
+	}
+	onMain(func() {
+		const target, link = dataAddr, dataAddr + 0x100
+		p.write(target, str("elsewhere"))
+		p.write(link, str(GuestHome+"/sym"))
+		p.result(t, "symlink", target, link)
+		lfd := uint64(p.result(t, "open", link, 0x8000|0x200000, 0)) // O_EVTONLY|O_SYMLINK
+		w, errno := p.watchVnode(kevent{ident: lfd, filter: filterVnode, fflags: noteDelete})
+		if errno != 0 || w == nil || w.path != "" {
+			t.Fatalf("watch of a link of the home: %+v, errno %d; want a watch of its file", w, errno)
+		}
+		p.m.vnodeWatched = true
+		p.kqueue(0).vnodes = map[pipeWatch]*vnodeSource{{filterVnode, lfd, 0}: {event: kevent{ident: lfd, filter: filterVnode, fflags: noteDelete}, watch: w}}
+		p.result(t, "unlink", link)
+		if w.got&noteDelete == 0 {
+			t.Errorf("the link's name removed: told %#x, want NOTE_DELETE", w.got)
+		}
+	})
+}
