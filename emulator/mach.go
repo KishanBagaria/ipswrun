@@ -1457,9 +1457,9 @@ func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
 			head = append(head, le64(0, 0, 0, 0)...)                       // decompressions, compressions, swapins, swapouts
 			head = append(head, le32(0, 0, pagesInactive, pagesActive)...) // compressor, throttled, file-backed and anonymous pages
 			copy(b, head)
-			le.PutUint64(b[312:], pagesActive)            // active_internal_count
-			le.PutUint64(b[336:], pagesInactive)          // inactive_external_count
-			le.PutUint64(b[392:], guestMemory/pageSize)   // max_mem_count
+			le.PutUint64(b[312:], pagesActive)          // active_internal_count
+			le.PutUint64(b[336:], pagesInactive)        // inactive_external_count
+			le.PutUint64(b[392:], guestMemory/pageSize) // max_mem_count
 			return b, []uint64{24, 0}
 		}
 		return nil, nil

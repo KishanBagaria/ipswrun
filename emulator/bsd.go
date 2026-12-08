@@ -135,71 +135,71 @@ var descriptorArgs = func() map[string]uint8 {
 // vs unsigned uint32_t / mode_t / socklen_t / bitmask flags) so upper 32 bits of ARM64 registers
 // are ignored as on XNU.
 var int32Args = map[string]uint8{
-	"fcntl":             2,         // cmd
-	"flock":             2,         // operation
-	"lseek":             4,         // whence
-	"readv":             4,         // iovcnt
-	"writev":            4,         // iovcnt
-	"preadv":            4,         // iovcnt
-	"pwritev":           4,         // iovcnt
-	"guarded_writev_np": 8,         // iovcnt
-	"pipe2":             2,         // flags
-	"dup3":              4,         // flags
-	"fchflagsat":        8,         // atflags
-	"shmsys":            1,         // which
-	"semsys":            1,         // which
-	"msgsys":            1,         // which
-	"pathconf":          2,         // name
-	"fpathconf":         2,         // name
-	"socket":            1 | 2 | 4, // domain, type, protocol
-	"socketpair":        1 | 2 | 4, // domain, type, protocol
-	"shutdown":          2,         // how
-	"listen":            2,         // backlog
-	"getsockopt":        2 | 4,     // level, optname
-	"setsockopt":        2 | 4,     // level, optname
-	"madvise":           4,         // behav
-	"sigaction":         1,         // signum
-	"sigprocmask":       1,         // how
-	"__pthread_sigmask": 1,         // how
-	"kill":              1 | 2,     // pid, signum
-	"__pthread_kill":    2,         // signum
-	"getpriority":       1 | 2,     // which, who
-	"setpriority":       1 | 2 | 4, // which, who, prio
-	"setitimer":         1,         // which
-	"getitimer":         1,         // which
-	"iopolicysys":       1,         // cmd
-	"ptrace":            1,         // req
-	"select":            1,         // nfds
-	"pselect":           1,         // nfds
-	"poll":              4,         // timeout
-	"wait4":             1,         // pid
-	"waitid":            1 | 2 | 8, // idtype, id, options
-	"getpgid":           1,         // pid
-	"getsid":            1,         // pid
-	"setpgid":           1 | 2,     // pid, pgid
-	"getrusage":         1,         // who
-	"getgroups":         1,         // gidsetsize
-	"initgroups":        1,         // gidsetsize
-	"setgroups":         1,
-	"__mac_syscall":     2,          // call
-	"proc_info":         1 | 2 | 32, // callnum, pid, buffersize
-	"csops":             1,          // pid
-	"csops_audittoken":  1,          // pid
-	"kevent":            4 | 16,     // nchanges, nevents
-	"kevent64":          4 | 16,     // nchanges, nevents
-	"kevent_qos":        4 | 16,     // nchanges, nevents
-	"kevent_id":         4 | 16,     // nchanges, nevents
-	"getfsstat64":       2 | 4,      // bufsize, flags
-	"exit":              1,          // rval
-	"access":            2,          // flags
-	"faccessat":         4,          // amode
-	"workq_kernreturn":     1 | 4 | 8, // options, affinity, prio
-	"bsdthread_ctl":        1,         // cmd
-	"setprivexec":          1,         // flag
-	"pid_suspend":          1,         // pid
-	"pid_resume":           1,         // pid
-	"pid_shutdown_sockets": 1 | 2,     // pid, level
-	"sendfile":             32,        // flags
+	"fcntl":                2,         // cmd
+	"flock":                2,         // operation
+	"lseek":                4,         // whence
+	"readv":                4,         // iovcnt
+	"writev":               4,         // iovcnt
+	"preadv":               4,         // iovcnt
+	"pwritev":              4,         // iovcnt
+	"guarded_writev_np":    8,         // iovcnt
+	"pipe2":                2,         // flags
+	"dup3":                 4,         // flags
+	"fchflagsat":           8,         // atflags
+	"shmsys":               1,         // which
+	"semsys":               1,         // which
+	"msgsys":               1,         // which
+	"pathconf":             2,         // name
+	"fpathconf":            2,         // name
+	"socket":               1 | 2 | 4, // domain, type, protocol
+	"socketpair":           1 | 2 | 4, // domain, type, protocol
+	"shutdown":             2,         // how
+	"listen":               2,         // backlog
+	"getsockopt":           2 | 4,     // level, optname
+	"setsockopt":           2 | 4,     // level, optname
+	"madvise":              4,         // behav
+	"sigaction":            1,         // signum
+	"sigprocmask":          1,         // how
+	"__pthread_sigmask":    1,         // how
+	"kill":                 1 | 2,     // pid, signum
+	"__pthread_kill":       2,         // signum
+	"getpriority":          1 | 2,     // which, who
+	"setpriority":          1 | 2 | 4, // which, who, prio
+	"setitimer":            1,         // which
+	"getitimer":            1,         // which
+	"iopolicysys":          1,         // cmd
+	"ptrace":               1,         // req
+	"select":               1,         // nfds
+	"pselect":              1,         // nfds
+	"poll":                 4,         // timeout
+	"wait4":                1,         // pid
+	"waitid":               1 | 2 | 8, // idtype, id, options
+	"getpgid":              1,         // pid
+	"getsid":               1,         // pid
+	"setpgid":              1 | 2,     // pid, pgid
+	"getrusage":            1,         // who
+	"getgroups":            1,         // gidsetsize
+	"initgroups":           1,         // gidsetsize
+	"setgroups":            1,
+	"__mac_syscall":        2,          // call
+	"proc_info":            1 | 2 | 32, // callnum, pid, buffersize
+	"csops":                1,          // pid
+	"csops_audittoken":     1,          // pid
+	"kevent":               4 | 16,     // nchanges, nevents
+	"kevent64":             4 | 16,     // nchanges, nevents
+	"kevent_qos":           4 | 16,     // nchanges, nevents
+	"kevent_id":            4 | 16,     // nchanges, nevents
+	"getfsstat64":          2 | 4,      // bufsize, flags
+	"exit":                 1,          // rval
+	"access":               2,          // flags
+	"faccessat":            4,          // amode
+	"workq_kernreturn":     1 | 4 | 8,  // options, affinity, prio
+	"bsdthread_ctl":        1,          // cmd
+	"setprivexec":          1,          // flag
+	"pid_suspend":          1,          // pid
+	"pid_resume":           1,          // pid
+	"pid_shutdown_sockets": 1 | 2,      // pid, level
+	"sendfile":             32,         // flags
 }
 
 var uint32Args = map[string]uint8{
