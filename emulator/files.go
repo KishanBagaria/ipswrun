@@ -766,6 +766,18 @@ func (f *cacheFile) filtered(filter int16, _ kevent) (int64, bool, int64, bool) 
 	return filterRegularSize(f.pos, f.size(), filter)
 }
 
+// symlinkFD is an open descriptor to a symbolic link itself (opened with O_SYMLINK),
+// supporting fstat, fchflags, and freadlink on both macOS and Linux hosts.
+type symlinkFD struct {
+	fdBase
+	target string
+	root   *os.Root
+	rel    string
+	inode  *Inode
+}
+
+func (f *symlinkFD) size() int64 { return int64(len(f.target)) }
+
 // target is what a guest path resolves to.
 type target struct {
 	kind    fdKind
@@ -1807,6 +1819,17 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		return n
 	}
 	const noFollow, symlink = 0x100, 0x200000 // O_NOFOLLOW, O_SYMLINK
+	if flags&symlink != 0 && !asDirectory(path) {
+		if sf, errno, matched := p.openSymlink(path, flags); matched {
+			if errno != 0 {
+				return errno
+			}
+			sf.base().opened(flags)
+			n := p.newFD(sf)
+			p.note("  open(O_SYMLINK) %s -> %d", path, n)
+			return int64(n)
+		}
+	}
 	t, ok := p.resolve(path)
 	if (flags&(noFollow|symlink) == 0 || asDirectory(path)) && flags&0xA00 != 0xA00 { // to be made and only if nothing is there: the link is there, wherever it leads, as measured
 		t, ok = p.followed(t, ok)
@@ -2001,6 +2024,14 @@ func sysUmask(p *Process, a []uint64) int64 {
 	return int64(old)
 }
 
+// sysGetumask is getumask() (syscall 215, macOS/iOS 27+): returns the current file mode
+// creation mask without modifying it, as measured on macOS 27.2.1.
+func sysGetumask(p *Process, _ []uint64) int64 { return int64(p.umask()) }
+
+// sysFdatasync is fdatasync(fd) (syscall 187), measured identical to fsync on macOS 27.2.1
+// across regular files, directories, /dev/null, system-volume files, pipes, sockets, and bad fds.
+func sysFdatasync(p *Process, a []uint64) int64 { return sysFsync(p, a) }
+
 // sysFsync writes a host file's data out, through the host's fsync, which also answers for the
 // standard descriptors (EINVAL for a pipe, as here). What is read from the system volume has
 // nothing to write. Of a pipe, a socket and a kqueue it is EINVAL, as measured; of shared memory, what a
@@ -2141,6 +2172,12 @@ func sysGuardedClose(p *Process, a []uint64) int64 { return sysClose(p, a[:1]) }
 func sysGuardedWrite(p *Process, a []uint64) int64 { return sysWrite(p, []uint64{a[0], a[2], a[3]}) }
 func sysGuardedPwrite(p *Process, a []uint64) int64 {
 	return sysPwrite(p, []uint64{a[0], a[2], a[3], a[4]})
+}
+func sysGuardedWritev(p *Process, a []uint64) int64 {
+	return sysWritev(p, []uint64{a[0], a[2], a[3]})
+}
+func sysGuardedFtruncate(p *Process, a []uint64) int64 {
+	return sysFtruncate(p, []uint64{a[0], a[2]})
 }
 
 // sysChangeFdguard is change_fdguard_np(fd, guard, guardflags, nguard, nguardflags, fdflagsp),
@@ -2416,6 +2453,76 @@ func sysPwrite(p *Process, a []uint64) int64 {
 		return -eBADF
 	}
 	return f.pwrite(p, a)
+}
+
+// sysPreadv is preadv(fd, iov, iovcnt, offset) (syscalls 540/542), as in XNU bsd/kern/sys_generic.c
+// and measured on macOS 27.2.1: reads into iovecs starting at offset without changing the file
+// position (ESPIPE on pipes/sockets/shm, EINVAL on negative offset or iovcnt <= 0 or > 1024).
+func sysPreadv(p *Process, a []uint64) int64 {
+	iovcnt := int32(a[2])
+	off := int64(a[3])
+	if iovcnt < 0 || iovcnt > 1024 || off < 0 {
+		return -eINVAL
+	}
+	f := p.fds[a[0]]
+	if f == nil {
+		return -eBADF
+	}
+	if iovcnt == 0 {
+		return -eINVAL
+	}
+	var got int64
+	for i := uint64(0); i < uint64(iovcnt); i++ {
+		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
+		n := sysPread(p, []uint64{a[0], base, length, uint64(off)})
+		switch {
+		case n < 0 && got == 0:
+			return n
+		case n < 0:
+			return got
+		}
+		got += n
+		off += n
+		if uint64(n) < length {
+			break
+		}
+	}
+	return got
+}
+
+// sysPwritev is pwritev(fd, iov, iovcnt, offset) (syscalls 541/543), as in XNU bsd/kern/sys_generic.c
+// and measured on macOS 27.2.1: writes iovecs starting at offset without changing the file
+// position (ESPIPE on pipes/sockets/shm, EINVAL on negative offset or iovcnt <= 0 or > 1024).
+func sysPwritev(p *Process, a []uint64) int64 {
+	iovcnt := int32(a[2])
+	off := int64(a[3])
+	if iovcnt < 0 || iovcnt > 1024 || off < 0 {
+		return -eINVAL
+	}
+	f := p.fds[a[0]]
+	if f == nil {
+		return -eBADF
+	}
+	if iovcnt == 0 {
+		return -eINVAL
+	}
+	var written int64
+	for i := uint64(0); i < uint64(iovcnt); i++ {
+		base, length := p.u64(a[1]+16*i), p.u64(a[1]+16*i+8)
+		n := sysPwrite(p, []uint64{a[0], base, length, uint64(off)})
+		switch {
+		case n < 0 && written == 0:
+			return n
+		case n < 0:
+			return written
+		}
+		written += n
+		off += n
+		if uint64(n) < length {
+			break
+		}
+	}
+	return written
 }
 
 func sysLseek(p *Process, a []uint64) int64 {
@@ -3097,8 +3204,19 @@ func sysUnlink(p *Process, a []uint64) int64 { return p.doUnlink(p.cstr(a[0]), f
 func sysRmdir(p *Process, a []uint64) int64  { return p.doUnlink(p.cstr(a[0]), true) }
 func sysUnlinkat(p *Process, a []uint64) int64 {
 	// As a directory if told so (AT_REMOVEDIR, or AT_REMOVEDIR_DATALESS as rm tells it); a
-	// flag there is not is not minded.
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.doUnlink(path, a[2]&(0x80|0x100) != 0) })
+	// flag there is not is not minded. Check the uncollapsed path for trailing "." / ".."
+	// before p.at resolves upward components, matching macOS 27.2.1 EINVAL.
+	dir := a[2]&(0x80|0x100) != 0
+	raw := strings.TrimRight(p.cstr(a[1]), "/")
+	return p.atPath(a[0], a[1], func(path string) int64 {
+		if dir && (raw == ".." || strings.HasSuffix(raw, "/..") || raw == "." || strings.HasSuffix(raw, "/.")) {
+			if _, _, errno := p.describePath("rmdir", path, true); errno != 0 {
+				return errno
+			}
+			return -eINVAL
+		}
+		return p.doUnlink(path, dir)
+	})
 }
 
 // doSymlink makes a symbolic link at a path, to whatever text it is given.
@@ -3656,6 +3774,73 @@ func sysReadlinkat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doReadlink(path, a[2], a[3]) })
 }
 
+// openSymlink handles open(..., O_SYMLINK) when path itself names a symbolic link (on either
+// the system volume or under the home/mounts), returning matched=false if path is not a symlink.
+func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, bool) {
+	const createExcl, wantDir = 0xA00, 0x100000 // O_CREAT|O_EXCL, O_DIRECTORY
+	var sf *symlinkFD
+	switch {
+	case p.rootLink(path) != "":
+		sf = &symlinkFD{fdBase: fdBase{path: pathpkg.Clean(path)}, target: p.rootLink(path), inode: p.systemFile(p.absoluteLink(path)).LinkInode}
+	default:
+		if to, ok := standardLink(path); ok {
+			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: to}
+			break
+		}
+		t, ok := p.resolveMeta(path)
+		if !ok {
+			return nil, 0, false
+		}
+		switch {
+		case t.link != "":
+			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: t.link, inode: t.linkInode}
+		case t.root != nil:
+			var st syscall.Stat_t
+			if statInRoot(t.root, t.rel, false, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+				return nil, 0, false
+			}
+			to, err := t.root.Readlink(t.rel)
+			if err != nil {
+				return nil, hostErrno(err), true
+			}
+			sf = &symlinkFD{fdBase: fdBase{path: t.path}, target: to, root: t.root, rel: t.rel}
+		default:
+			return nil, 0, false
+		}
+	}
+	if flags&createExcl == createExcl {
+		return nil, -eEXIST, true
+	}
+	if flags&wantDir != 0 {
+		return nil, -eNOTDIR, true
+	}
+	return sf, 0, true
+}
+
+// sysFreadlink is freadlink(fd, buf, bufsize) (syscall 551), as in XNU bsd/vfs/vfs_syscalls.c
+// and measured on macOS 27.2.1: EBADF on bad fd, EINVAL on non-symlink fd (regular/dir/pipe),
+// 0 when bufsize == 0 (even with NULL buf), EFAULT on bad buf with bufsize > 0, and truncates
+// without NUL termination when bufsize < len(target).
+func sysFreadlink(p *Process, a []uint64) int64 {
+	f := p.fds[a[0]]
+	if f == nil {
+		return -eBADF
+	}
+	sf, ok := f.(*symlinkFD)
+	if !ok {
+		return -eINVAL
+	}
+	size := a[2]
+	if size == 0 {
+		return 0
+	}
+	n := min(uint64(len(sf.target)), size)
+	if !p.writes(a[1], []byte(sf.target)[:n]) {
+		return -eFAULT
+	}
+	return int64(n)
+}
+
 // list reads the names in an open directory, once: directories under the home or a mount, and
 // allowed directories on the build's system volume.
 func (p *Process) list(f fd) (*dirCursor, int64) {
@@ -4066,6 +4251,37 @@ func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
 
 func sysDup(p *Process, a []uint64) int64  { return p.dupFD(a[0], 0, false) }
 func sysDup2(p *Process, a []uint64) int64 { return p.dupFD(a[0], a[1], true) }
+
+// sysDup3 is dup3(oldfd, newfd, flags) (syscall 149, macOS/iOS 27+), as measured on macOS 27.2.1:
+// accepts O_CLOEXEC (0x01000000) and O_CLOFORK (0x08000000), rejects any other flag or
+// oldfd == newfd with EINVAL, and bad oldfd/newfd with EBADF.
+func sysDup3(p *Process, a []uint64) int64 {
+	const cloexec, clofork = 0x01000000, 0x08000000
+	oldfd, newfd, flags := a[0], a[1], uint32(a[2])
+	if flags&^(cloexec|clofork) != 0 {
+		return -eINVAL
+	}
+	if p.fds[oldfd] == nil || int64(newfd) < 0 || newfd >= p.fdLimit() {
+		return -eBADF
+	}
+	if oldfd == newfd {
+		return -eINVAL
+	}
+	r := p.dupFD(oldfd, newfd, true)
+	if r < 0 {
+		return r
+	}
+	if flags&cloexec != 0 {
+		p.cloexec[uint64(r)] = true
+	}
+	if flags&clofork != 0 {
+		if p.clofork == nil {
+			p.clofork = map[uint64]bool{}
+		}
+		p.clofork[uint64(r)] = true
+	}
+	return r
+}
 
 // volume is a mounted file system. There are two, as on a real system, because callers that list
 // the mounts (CarbonCore) insist that each has its own device id.

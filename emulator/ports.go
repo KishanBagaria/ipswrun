@@ -585,12 +585,52 @@ func migPortSetAttributes(p *Process, body []byte) migReply {
 	return migCode(0)
 }
 
-func migPortGetContext(p *Process, body []byte) migReply {
-	var context uint64
-	if q := p.owned(le.Uint32(body[32:])); q != nil {
-		context = q.context
+// portContextTarget resolves a Mach port name for mach_port_get_context / mach_port_set_context,
+// matching XNU ipc_port_translate_receive and macOS 27.2.1 measurements:
+// MACH_PORT_NULL (0) and MACH_PORT_DEAD (0xffffffff) -> KERN_INVALID_RIGHT (17);
+// unknown or dead names -> KERN_INVALID_NAME (15); port sets or non-receive rights -> KERN_INVALID_RIGHT (17).
+func (p *Process) portContextTarget(name uint32) (*port, uint32) {
+	if name == 0 || name == portDead {
+		return nil, kernInvalidRight
 	}
-	return migData(le64(context))
+	r := p.names[name]
+	if r == nil || r.port.dead {
+		return nil, kernInvalidName
+	}
+	if !r.receive || r.port.set {
+		return nil, kernInvalidRight
+	}
+	return r.port, 0
+}
+
+func migPortGetContext(p *Process, body []byte) migReply {
+	if len(body) < 36 {
+		return migCode(migBadArguments)
+	}
+	q, code := p.portContextTarget(le.Uint32(body[32:]))
+	if code != 0 {
+		return migCode(code)
+	}
+	return migData(le64(q.context))
+}
+
+// migPortSetContext is mach_port_set_context(task, name, context) (MIG 3229), as in XNU
+// osfmk/ipc/mach_port.c and measured on macOS 27.2.1. Setting the context of a strictly guarded
+// port raises a fatal guard exception on macOS and stops here as unimplemented.
+func migPortSetContext(p *Process, body []byte) migReply {
+	if len(body) < 44 {
+		return migCode(migBadArguments)
+	}
+	q, code := p.portContextTarget(le.Uint32(body[32:]))
+	if code != 0 {
+		return migCode(code)
+	}
+	if q.guarded && q.strict {
+		p.unimplemented("mach_port_set_context of a strictly guarded port, which raises a fatal guard exception", nil)
+		return migCode(kernInvalidArg)
+	}
+	q.context = le.Uint64(body[36:])
+	return migCode(0)
 }
 
 // machPortDestruct ends a receive right, and with it some of the send rights that share its name.

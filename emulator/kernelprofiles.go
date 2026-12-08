@@ -688,6 +688,9 @@ func (p *Process) protectedVolume(a []uint64, byFD bool) int64 {
 		if name == "" {
 			return -eNOENT
 		}
+		if pathTooLong(name) {
+			return -eNAMETOOLONG
+		}
 		t, _, errno := p.describePath("rootless_protected_volume", name, true)
 		if errno != 0 {
 			return errno
@@ -712,4 +715,20 @@ func (p *Process) protectedVolume(a []uint64, byFD bool) int64 {
 	}
 	p.write(answer, le64(protected))
 	return 0
+}
+
+// pathTooLong reports whether path exceeds Darwin's PATH_MAX (1024 including NUL) or has any
+// path component longer than NAME_MAX (255), matching XNU copyinstr/lookup ENAMETOOLONG checks.
+func pathTooLong(path string) bool {
+	if len(path) >= 1024 {
+		return true
+	}
+	for rest := path; rest != ""; {
+		comp, after, _ := strings.Cut(rest, "/")
+		if len(comp) > 255 {
+			return true
+		}
+		rest = after
+	}
+	return false
 }

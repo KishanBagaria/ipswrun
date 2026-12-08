@@ -316,7 +316,6 @@ func TestDispatch(t *testing.T) {
 		for number, want := range map[int64]string{
 			167: "unimplemented syscall 167 mount(",
 			999: "unimplemented syscall 999 999(",
-			-90: "unimplemented mach trap 90 mach_wait_until(",
 			-99: "unimplemented mach trap 99 99(",
 		} {
 			if _, _, stopped := p.trap(number, 1, 2); !strings.HasPrefix(stopped, want) || !strings.Contains(stopped, "0x1, 0x2, 0x0") {
@@ -333,12 +332,12 @@ func TestDispatch(t *testing.T) {
 				t.Errorf("mount under a survey: x0 %d carry %v stopped %q", x0, carry, stopped)
 			}
 		}
-		if x0, _, stopped := p.trap(-90); x0 != kernInvalidArg || stopped != "" {
-			t.Errorf("mach_wait_until under a survey: x0 %d stopped %q", x0, stopped)
+		if x0, _, stopped := p.trap(-99); x0 != kernInvalidArg || stopped != "" {
+			t.Errorf("mach trap 99 under a survey: x0 %d stopped %q", x0, stopped)
 		}
 		p.unknown[unknownMIG{id: 3400, port: 0x707}] = 5
 		list := strings.Split(p.Unimplemented(), "\n")
-		for i, want := range []string{"2× syscall 167 mount, first from ", "1× mach trap 90 mach_wait_until, first from ", "5× mach message 3400 to port 0x707 from "} {
+		for i, want := range []string{"2× syscall 167 mount, first from ", "1× mach trap 99 99, first from ", "5× mach message 3400 to port 0x707 from "} {
 			if i >= len(list) || !strings.Contains(list[i], want) {
 				t.Errorf("survey line %d: want %q in %q", i, want, list)
 			}

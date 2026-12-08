@@ -32,24 +32,24 @@ func init() {
 		"stat64": {2, sysStat64}, "lstat64": {2, sysLstat64}, "fstatat64": {4, sysFstatat64}, "fstat64": {2, sysFstat64},
 		"open": {3, sysOpen}, "openat": {4, sysOpenat}, "guarded_open_np": {5, sysGuardedOpen}, "open_dprotected_np": {5, sysOpenDprotected}, "openat_dprotected_np": {7, sysOpenatDprotected}, "guarded_open_dprotected_np": {7, sysGuardedOpenDprotected}, "guarded_close_np": {2, sysGuardedClose},
 		"fileport_makeport": {2, sysFileportMakeport}, "fileport_makefd": {1, sysFileportMakefd},
-		"guarded_write_np": {4, sysGuardedWrite}, "guarded_pwrite_np": {5, sysGuardedPwrite}, "change_fdguard_np": {6, sysChangeFdguard}, "close": {1, sysClose},
-		"read": {3, sysRead}, "pread": {4, sysPread}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "readv": {3, sysReadv}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
-		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink},
-		"mkdir": {2, sysMkdir}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat},
+		"guarded_write_np": {4, sysGuardedWrite}, "guarded_pwrite_np": {5, sysGuardedPwrite}, "guarded_writev_np": {4, sysGuardedWritev}, "guarded_ftruncate_np": {3, sysGuardedFtruncate}, "change_fdguard_np": {6, sysChangeFdguard}, "close": {1, sysClose},
+		"read": {3, sysRead}, "pread": {4, sysPread}, "preadv": {4, sysPreadv}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "pwritev": {4, sysPwritev}, "readv": {3, sysReadv}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
+		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "fdatasync": {1, sysFdatasync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "getumask": {0, sysGetumask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink},
+		"mkdir": {2, sysMkdir}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat}, "freadlink": {3, sysFreadlink},
 		"mkdirat": {3, sysMkdirat}, "rmdir": {1, sysRmdir}, "unlinkat": {3, sysUnlinkat}, "renameat": {4, sysRenameat},
-		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2},
-		"chdir": {1, sysChdir}, "chroot": {1, sysChroot}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
+		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2}, "dup3": {3, sysDup3},
+		"chdir": {1, sysChdir}, "chroot": {1, sysChroot}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchflagsat": {4, sysFchflagsat}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
 		"lchown": {3, sysLchown}, "fchown": {3, sysFchown}, "utimes": {2, sysUtimes}, "futimes": {2, sysFutimes},
 		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
 		"getxattr": {6, sysGetxattr}, "fgetxattr": {6, sysFgetxattr}, "setxattr": {6, sysSetxattr}, "fsetxattr": {6, sysFsetxattr},
 		"listxattr": {4, sysListxattr}, "flistxattr": {4, sysFlistxattr}, "removexattr": {3, sysRemovexattr}, "fremovexattr": {3, sysFremovexattr},
-		"ioctl": {3, sysIoctl}, "pipe": {0, sysPipe}, "poll": {3, sysPoll}, "fsctl": {4, sysFsctl}, "ffsctl": {4, sysFfsctl}, "statfs64": {2, sysStatfs64}, "fstatfs64": {2, sysFstatfs64},
+		"ioctl": {3, sysIoctl}, "pipe": {0, sysPipe}, "pipe2": {2, sysPipe2}, "poll": {3, sysPoll}, "fsctl": {4, sysFsctl}, "ffsctl": {4, sysFfsctl}, "statfs64": {2, sysStatfs64}, "fstatfs64": {2, sysFstatfs64},
 		"getattrlist": {5, sysGetattrlist}, "getattrlistat": {6, sysGetattrlistat}, "fgetattrlist": {5, sysFgetattrlist},
 		"getattrlistbulk": {5, sysGetattrlistbulk}, "fsgetpath": {4, sysFsgetpath}, "openbyid_np": {3, sysOpenbyidNp}, "shm_open": {3, sysShmOpen}, "shmget": {3, sysShmget}, "shmat": {3, sysShmat}, "shmdt": {1, sysShmdt}, "shmctl": {3, sysShmctl}, "semget": {3, sysSemget}, "semop": {3, sysSemop}, "semctl": {4, sysSemctl}, "msgget": {2, sysMsgget}, "msgsnd": {4, sysMsgsnd}, "msgrcv": {5, sysMsgrcv}, "msgctl": {3, sysMsgctl}, "shm_unlink": {1, sysShmUnlink}, "msync": {3, sysMsync},
 		"sem_open": {4, sysSemOpen}, "sem_close": {1, sysSemClose}, "sem_unlink": {1, sysSemUnlink}, "sem_wait": {1, sysSemWait}, "sem_trywait": {1, sysSemTrywait}, "sem_post": {1, sysSemPost},
 		"getfsstat64": {3, sysGetfsstat64}, "pathconf": {2, sysPathconf}, "fpathconf": {2, sysFpathconf}, "getdirentries64": {4, sysGetdirentries64},
 		// memory
-		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise}, "mincore": {3, sysMincore},
+		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise}, "mincore": {3, sysMincore}, "mlock": {2, sysMlock}, "munlock": {2, sysMunlock},
 		"shared_region_check_np":           {1, sysSharedRegionCheck},
 		"shared_region_map_and_slide_np":   {6, sysSharedRegionMapLegacy},
 		"shared_region_map_and_slide_2_np": {4, sysSharedRegionMap}, "map_with_linking_np": {4, constant(-eNOTSUP)},
@@ -57,7 +57,7 @@ func init() {
 		"exit": {1, sysExit}, "getpid": {0, sysGetpid}, "getppid": {0, sysGetppid}, "posix_spawn": {5, sysPosixSpawn}, "wait4": {4, sysWait4}, "waitid": {4, sysWaitid}, "fork": {0, sysFork}, "vfork": {0, sysVfork}, "__pthread_chdir": {1, sysPthreadChdir}, "__pthread_fchdir": {1, sysPthreadFchdir}, "execve": {3, sysExecve}, "getuid": {0, sysGetuid},
 		"geteuid": {0, sysGeteuid}, "getgid": {0, sysGetgid}, "getegid": {0, sysGetegid}, "settid": {2, sysSettid}, "gettid": {2, sysGettid},
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
-		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getaudit_addr": {2, sysGetauditAddr}, "setaudit_addr": {2, sysSetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
+		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getauid": {1, sysGetauid}, "setauid": {1, sysSetauid}, "getaudit_addr": {2, sysGetauditAddr}, "setaudit_addr": {2, sysSetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
 		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
@@ -113,10 +113,10 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 // A descriptor is an int, and the kernel reads an int's low half only: a program may leave
 // anything in the rest of the register, and the shell does.
 var descriptorArgs = func() map[string]uint8 {
-	m := map[string]uint8{"dup2": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
-	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np close read pread write writev readv
-		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync readlinkat mkdirat mkfifoat unlinkat faccessat
-		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
+	m := map[string]uint8{"dup2": 1 | 2, "dup3": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
+	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np guarded_writev_np guarded_ftruncate_np close read pread preadv write writev pwritev readv
+		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat unlinkat faccessat
+		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
 		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
 		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport`) {
 		m[name] = 1
@@ -133,6 +133,12 @@ var int32Args = map[string]uint8{
 	"lseek":             4,         // whence
 	"readv":             4,         // iovcnt
 	"writev":            4,         // iovcnt
+	"preadv":            4,         // iovcnt
+	"pwritev":           4,         // iovcnt
+	"guarded_writev_np": 8,         // iovcnt
+	"pipe2":             2,         // flags
+	"dup3":              4,         // flags
+	"fchflagsat":        8,         // atflags
 	"pathconf":          2,         // name
 	"fpathconf":         2,         // name
 	"socket":            1 | 2 | 4, // domain, type, protocol
@@ -202,6 +208,7 @@ var uint32Args = map[string]uint8{
 	"umask":                      1,                // newmask
 	"chflags":                    2,                // flags
 	"fchflags":                   2,                // flags
+	"fchflagsat":                 4,                // flags
 	"chown":                      2 | 4,            // uid, gid
 	"lchown":                     2 | 4,            // uid, gid
 	"fchown":                     2 | 4,            // uid, gid
@@ -749,6 +756,73 @@ func sysGetauditAddr(p *Process, a []uint64) int64 {
 	info := p.auditRecord(p.auditSessionOf())
 	if n := min(a[1], uint64(len(info))); n > 0 {
 		p.write(a[0], info[:n])
+	}
+	return 0
+}
+
+// sysGetauid is getauid(auid) (syscall 353), as in XNU bsd/security/audit/audit_syscalls.c
+// and measured on macOS 27.2.1: writes the caller's session audit UID (EFAULT on bad pointer;
+// ENOSYS on embedded platforms built without audit).
+func sysGetauid(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
+	}
+	info := p.m.auditInfoOf(p.auditSessionOf())
+	if !p.writes(a[0], le32(info.auid)) {
+		return -eFAULT
+	}
+	return 0
+}
+
+// sysSetauid is setauid(auid) (syscall 354), as in XNU bsd/security/audit/audit_syscalls.c
+// and measured on macOS 27.2.1 (user): copies in the 4-byte auid first (EFAULT on bad pointer),
+// then requires root (EPERM for non-root; ENOSYS on embedded platforms built without audit).
+func sysSetauid(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
+	}
+	if !p.readableAll(a[0], 4) {
+		return -eFAULT
+	}
+	auid := p.u32(a[0])
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.m.auditInfoOf(p.auditSessionOf()).auid = auid
+	return 0
+}
+
+// sysMlock is mlock(addr, len) (syscall 203), and sysMunlock is munlock(addr, len) (syscall 204),
+// as in XNU bsd/vm/vm_unix.c and measured on macOS 27.2.1: zero length is 0; address wraparound
+// is EINVAL; ranges past user VA limit are ENOMEM; mlock exceeding wired limit is EPERM (non-root)
+// or ENOMEM (root) while munlock is ENOMEM. Guest pages are backed in host RAM and never paged out.
+func sysMlock(p *Process, a []uint64) int64   { return p.memLock(a[0], a[1], true) }
+func sysMunlock(p *Process, a []uint64) int64 { return p.memLock(a[0], a[1], false) }
+
+func (p *Process) memLock(addr, size uint64, lock bool) int64 {
+	if size == 0 {
+		return 0
+	}
+	if addr+size < addr {
+		return -eINVAL
+	}
+	base := addr & tbiMask
+	if base+size < base {
+		return -eINVAL
+	}
+	start := base &^ (pageSize - 1)
+	end := align(base+size, pageSize)
+	if end == 0 || end < start {
+		return -eINVAL
+	}
+	if end > vaLimit {
+		return -eNOMEM
+	}
+	if end-start > guestMemory {
+		if lock && p.uid != 0 {
+			return -ePERM
+		}
+		return -eNOMEM
 	}
 	return 0
 }

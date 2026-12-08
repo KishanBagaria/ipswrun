@@ -1,0 +1,454 @@
+package emulator
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+func TestMachWaitUntil(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Past deadlines return KERN_SUCCESS (0) immediately without sleeping.
+		if x0, _, stopped := p.trap(-90, 1); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(1) = %#x %q, want 0", x0, stopped)
+		}
+		now := p.m.clock.ticks()
+		if x0, _, stopped := p.trap(-90, now); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(now) = %#x %q, want 0", x0, stopped)
+		}
+
+		// Deadline 0 waits indefinitely until interrupted by a signal -> KERN_ABORTED (14).
+		p.current.state = runnable
+		if x0, _, stopped := p.trap(-90, 0); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(0) trap = %#x %q", x0, stopped)
+		}
+		if p.current.state != waiting || p.current.kind != waitMachSleep || !p.current.deadline.IsZero() {
+			t.Fatalf("mach_wait_until(0) state=%v kind=%v deadline=%v", p.current.state, p.current.kind, p.current.deadline)
+		}
+		if !p.interrupt4(p.current, 30) { // SIGUSR1
+			t.Fatalf("interrupt4 did not wake waitMachSleep")
+		}
+		if p.current.answer == nil || p.current.answer.x0 != kernAborted || p.current.answer.carry {
+			t.Fatalf("interrupted mach_wait_until(0) answer = %+v, want {x0:%d carry:false}", p.current.answer, kernAborted)
+		}
+
+		// Future deadline sets a non-zero deadline and wakes with KERN_SUCCESS (0) on expiry.
+		p.current.answer = nil
+		future := p.m.clock.ticks() + 240000 // ~10ms at 24 MHz
+		if x0, _, stopped := p.trap(-90, future); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(future) = %#x %q", x0, stopped)
+		}
+		if p.current.state != waiting || p.current.kind != waitMachSleep || p.current.deadline.IsZero() {
+			t.Fatalf("mach_wait_until(future) state=%v kind=%v deadline=%v", p.current.state, p.current.kind, p.current.deadline)
+		}
+		if d := p.current.deadline.Sub(p.m.clock.now()); d <= 0 || d > time.Second {
+			t.Fatalf("unexpected deadline delta %v", d)
+		}
+		p.current.wake()
+		p.current.answer = nil
+	})
+}
+
+func TestMachPortSetAndGetContext(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const out = dataAddr + 0x40
+		self := uint64(machTaskSelf(p, nil))
+		p.trap(-16, self, rightReceive, out)
+		portName := p.u32(out)
+
+		getCtx := func(name uint32) (uint32, uint64) {
+			req := append(make([]byte, 32), le32(name)...)
+			rep := migPortGetContext(p, req).body
+			code := le.Uint32(rep[8:])
+			if code != 0 {
+				return code, 0
+			}
+			return 0, le.Uint64(rep[12:])
+		}
+		setCtx := func(name uint32, ctx uint64) uint32 {
+			req := append(make([]byte, 32), le32(name)...)
+			req = append(req, le64(ctx)...)
+			return le.Uint32(migPortSetContext(p, req).body[8:])
+		}
+
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0 {
+			t.Fatalf("initial get_context = (%d, %#x), want (0, 0)", code, ctx)
+		}
+		if code := setCtx(portName, 0x123456789abcdef0); code != 0 {
+			t.Fatalf("set_context = %d, want 0", code)
+		}
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0x123456789abcdef0 {
+			t.Fatalf("get_context after set = (%d, %#x)", code, ctx)
+		}
+		// Error codes matching macOS 27.2.1 measurements.
+		if code := setCtx(0, 1); code != kernInvalidRight {
+			t.Errorf("set_context(0) = %d, want %d", code, kernInvalidRight)
+		}
+		if code := setCtx(portDead, 1); code != kernInvalidRight {
+			t.Errorf("set_context(MACH_PORT_DEAD) = %d, want %d", code, kernInvalidRight)
+		}
+		if code := setCtx(0xdead, 1); code != kernInvalidName {
+			t.Errorf("set_context(0xdead) = %d, want %d", code, kernInvalidName)
+		}
+		if code := setCtx(uint32(machHostSelf(p, nil)), 1); code != kernInvalidRight {
+			t.Errorf("set_context(host_self) = %d, want %d", code, kernInvalidRight)
+		}
+		// Port set is KERN_INVALID_RIGHT.
+		p.trap(-16, self, rightPortSet, out)
+		pset := p.u32(out)
+		if code := setCtx(pset, 1); code != kernInvalidRight {
+			t.Errorf("set_context(port_set) = %d, want %d", code, kernInvalidRight)
+		}
+		if code, _ := getCtx(pset); code != kernInvalidRight {
+			t.Errorf("get_context(port_set) = %d, want %d", code, kernInvalidRight)
+		}
+		// Non-strict guarded port allows updating context.
+		p.trap(-41, self, uint64(portName), 0x42, 0)
+		if code := setCtx(portName, 0x99); code != 0 {
+			t.Errorf("set_context(non-strict guarded) = %d, want 0", code)
+		}
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0x99 {
+			t.Errorf("get_context(non-strict guarded) = (%d, %#x), want (0, 0x99)", code, ctx)
+		}
+	})
+}
+
+func TestHostProcessorSetsAndIOResources2888(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const out, msg, in_ = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000
+		p.trap(-16, uint64(machTaskSelf(p, nil)), rightReceive, out)
+		answers := p.u32(out)
+
+		ask := func(to, id uint32, body []byte) []byte {
+			request := append(header(copySend|makeSendOnce<<8, uint32(24+len(body)), answers, id), body...)
+			le.PutUint32(request[8:], to)
+			p.write(msg, request)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d to %#x: %#x %s", id, to, x0, stopped)
+			}
+			p.write(in_, make([]byte, 8192))
+			if x0, _, _ := p.trap(-31, in_, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0); x0 != 0 || p.u32(in_+20) != id+100 {
+				t.Fatalf("answer to request %d: %#x, id %d", id, x0, p.u32(in_+20))
+			}
+			return p.read(in_+24, uint64(p.u32(in_+4)-24))
+		}
+
+		host := uint32(machHostSelf(p, nil))
+		// Non-root gets KERN_INVALID_ARGUMENT for host_processor_sets (419).
+		p.uid = 501
+		if rep := ask(host, 419, nil); le.Uint32(rep[8:]) != kernInvalidArg {
+			t.Fatalf("non-root host_processor_sets = %d, want %d", le.Uint32(rep[8:]), kernInvalidArg)
+		}
+		// Root gets 1 default processor set matching processor_set_default (213).
+		p.uid = 0
+		defPset := le.Uint32(ask(host, 213, nil)[4:])
+		rep := ask(host, 419, nil)
+		// Complex reply: descriptor_count(4) + ool_ports_desc(16: addr8 + pad/copy/disp/type4 + count4) + NDR(8) + count(4)
+		if descCnt := le.Uint32(rep[0:]); descCnt != 1 {
+			t.Fatalf("host_processor_sets descriptor_count = %d, want 1", descCnt)
+		}
+		oolAddr := le.Uint64(rep[4:])
+		count := le.Uint32(rep[28:])
+		if count != 1 {
+			t.Fatalf("host_processor_sets count = %d, want 1", count)
+		}
+		gotPset := p.u32(oolAddr)
+		if gotPset != defPset {
+			t.Errorf("host_processor_sets[0] = %#x, want default %#x", gotPset, defPset)
+		}
+
+		// IOResources 2888 (io_registry_entry_get_properties_bin_buf) returns IOKit, IOBSD, and published resources.
+		p.m.resources = map[string]any{"CustomRes": true}
+		main := le.Uint32(ask(host, 205, nil)[4:])
+		match := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|1, ioSymbolType<<24|16)
+		match = append(append(match, "IOProviderClass\x00"...), le32(ioLast|ioStringType<<24|11)...)
+		match = xpcPadded(append(match, "IOResources"...))
+		searchBody := append(append(bytes.Clone(ndr), le32(uint32(len(match)))...), match...)
+		resPort := le.Uint32(ask(main, 2880, searchBody)[4:])
+		if resPort == 0 {
+			t.Fatalf("IOResources service port is 0")
+		}
+		const bufAddr = dataAddr + 0x6000
+		req2888 := append(bytes.Clone(ndr), le64(bufAddr, 4096)...)
+		rep2888 := ask(resPort, 2888, req2888)
+		if code := le.Uint32(rep2888[8:]); code != 0 {
+			t.Fatalf("IOResources 2888 ret=%#x", code)
+		}
+		outSize := le.Uint32(rep2888[12:])
+		val, _, ok := ioUnserialize(p.read(bufAddr, uint64(outSize)))
+		if !ok {
+			t.Fatalf("IOResources 2888 invalid serialized dict")
+		}
+		dict := val.(map[string]any)
+		for _, k := range []string{"IOKit", "IOBSD", "CustomRes"} {
+			if dict[k] != true {
+				t.Errorf("IOResources 2888[%q] = %v, want true", k, dict[k])
+			}
+		}
+	})
+}
+
+func TestNewBSDSyscallsAndDivergences(t *testing.T) {
+	p := newProcess(t)
+	home := p.m.user.home
+	onMain(func() {
+		// 1. getumask (215)
+		oldMask, _, _ := p.trap(60, 0o077) // umask
+		got, _, stopped := p.trap(215)    // getumask
+		if stopped != "" || got != 0o077 {
+			t.Fatalf("getumask = %#o %q, want 077", got, stopped)
+		}
+		got2, _, _ := p.trap(60, oldMask) // verify getumask didn't alter umask
+		if got2 != 0o077 {
+			t.Fatalf("umask after getumask = %#o, want 077", got2)
+		}
+
+		// 2. pipe2 (148) and dup3 (149)
+		const oNonblock, oCloexec, oClofork = 0x4, 0x01000000, 0x08000000
+		r0, carry, stopped := p.trap(148, 0, oCloexec|oNonblock|oClofork)
+		if carry || stopped != "" {
+			t.Fatalf("pipe2 failed: r0=%d carry=%v %q", r0, carry, stopped)
+		}
+		r1 := p.uc.reg(regX0 + 1)
+		if !p.cloexec[r0] || !p.cloexec[r1] || !p.clofork[r0] || !p.clofork[r1] {
+			t.Errorf("pipe2 did not set cloexec/clofork on both ends")
+		}
+		if p.fds[r0].base().flags&flagNonblock == 0 || p.fds[r1].base().flags&flagNonblock == 0 {
+			t.Errorf("pipe2 did not set O_NONBLOCK on both ends")
+		}
+		if errc, c, _ := p.trap(148, 0, 0x100); !c || errc != eINVAL {
+			t.Errorf("pipe2 invalid flag = (%d,%v), want EINVAL", errc, c)
+		}
+		// dup3
+		if errc, c, _ := p.trap(149, r0, r0, 0); !c || errc != eINVAL {
+			t.Errorf("dup3(same) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(149, r0, 50, oNonblock); !c || errc != eINVAL {
+			t.Errorf("dup3(O_NONBLOCK) = (%d,%v), want EINVAL", errc, c)
+		}
+		if d3, c, _ := p.trap(149, r0, 50, oCloexec|oClofork); c || d3 != 50 || !p.cloexec[50] || !p.clofork[50] {
+			t.Errorf("dup3(r0, 50, CLOEXEC|CLOFORK) = (%d,%v) cloexec=%v clofork=%v", d3, c, p.cloexec[50], p.clofork[50])
+		}
+		// fdatasync on pipe -> EINVAL
+		if errc, c, _ := p.trap(187, r0); !c || errc != eINVAL {
+			t.Errorf("fdatasync(pipe) = (%d,%v), want EINVAL", errc, c)
+		}
+		// preadv / pwritev on pipe -> ESPIPE
+		const iovAddr, bufA, bufB = dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
+		p.write(bufA, []byte("hello "))
+		p.write(bufB, []byte("world"))
+		p.write(iovAddr, slices.Concat(le64(bufA, 6), le64(bufB, 5)))
+		if errc, c, _ := p.trap(540, r0, iovAddr, 1, 0); !c || errc != eSPIPE {
+			t.Errorf("preadv(pipe) = (%d,%v), want ESPIPE", errc, c)
+		}
+		if errc, c, _ := p.trap(541, r1, iovAddr, 1, 0); !c || errc != eSPIPE {
+			t.Errorf("pwritev(pipe) = (%d,%v), want ESPIPE", errc, c)
+		}
+		p.trap(6, 50)
+		p.trap(6, r0)
+		p.trap(6, r1)
+
+		// 3. Regular file: pwritev, preadv, fdatasync, guarded_writev_np, guarded_ftruncate_np
+		const pathAddr = dataAddr + 0x400
+		p.write(pathAddr, str(home+"/pv.bin"))
+		fd, c, _ := p.trap(5, pathAddr, 0x202, 0o644) // O_CREAT|O_RDWR
+		if c {
+			t.Fatalf("open pv.bin failed: %d", fd)
+		}
+		if wn, c, _ := p.trap(541, fd, iovAddr, 2, 4); c || wn != 11 {
+			t.Fatalf("pwritev = (%d,%v), want 11", wn, c)
+		}
+		if cur, c, _ := p.trap(199, fd, 0, 1); c || cur != 0 { // lseek SEEK_CUR
+			t.Errorf("offset after pwritev = (%d,%v), want 0", cur, c)
+		}
+		const rbuf1, rbuf2, riov = dataAddr + 0x500, dataAddr + 0x600, dataAddr + 0x700
+		p.write(riov, slices.Concat(le64(rbuf1, 5), le64(rbuf2, 6)))
+		if rn, c, _ := p.trap(540, fd, riov, 2, 4); c || rn != 11 {
+			t.Fatalf("preadv = (%d,%v), want 11", rn, c)
+		}
+		if got := string(p.read(rbuf1, 5)) + string(p.read(rbuf2, 6)); got != "hello world" {
+			t.Errorf("preadv data = %q, want %q", got, "hello world")
+		}
+		if errc, c, _ := p.trap(540, fd, riov, 2, ^uint64(0)); !c || errc != eINVAL {
+			t.Errorf("preadv(-1 off) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(540, fd, riov, 0, 0); !c || errc != eINVAL {
+			t.Errorf("preadv(iovcnt=0) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(187, fd); c || errc != 0 {
+			t.Errorf("fdatasync(reg) = (%d,%v), want 0", errc, c)
+		}
+		// guarded_writev_np (487) and guarded_ftruncate_np (352)
+		const guardAddr = dataAddr + 0x800
+		p.write(guardAddr, le64(0x1234))
+		if wn, c, _ := p.trap(487, fd, guardAddr, iovAddr, 2); c || wn != 11 {
+			t.Errorf("guarded_writev_np = (%d,%v), want 11", wn, c)
+		}
+		if tr, c, _ := p.trap(352, fd, guardAddr, 4); c || tr != 0 {
+			t.Errorf("guarded_ftruncate_np = (%d,%v), want 0", tr, c)
+		}
+		if info, errno := p.describeFD(p.fds[fd]); errno != 0 || info.size != 4 {
+			t.Errorf("size after guarded_ftruncate_np = (%d, errno=%d), want 4", info.size, errno)
+		}
+		// MAP_SHARED coherence with preadv/pwritev
+		const mapProt, mapShared = 3, 1 // PROT_READ|PROT_WRITE, MAP_SHARED
+		mapped, mc, _ := p.trap(197, 0, pageSize, mapProt, mapShared, fd, 0)
+		if mc {
+			t.Fatalf("mmap MAP_SHARED failed: %d", mapped)
+		}
+		p.write(bufA, []byte("XY"))
+		p.write(bufB, []byte("ZW"))
+		p.write(iovAddr, slices.Concat(le64(bufA, 2), le64(bufB, 2)))
+		if wn, c, _ := p.trap(541, fd, iovAddr, 2, 0); c || wn != 4 {
+			t.Fatalf("pwritev on MAP_SHARED = (%d,%v), want 4", wn, c)
+		}
+		if got := string(p.read(mapped, 4)); got != "XYZW" {
+			t.Errorf("MAP_SHARED after pwritev = %q, want XYZW", got)
+		}
+		p.write(mapped, []byte("1234"))
+		p.write(riov, slices.Concat(le64(rbuf1, 2), le64(rbuf2, 2)))
+		if rn, c, _ := p.trap(540, fd, riov, 2, 0); c || rn != 4 {
+			t.Fatalf("preadv on MAP_SHARED = (%d,%v), want 4", rn, c)
+		}
+		if got := string(p.read(rbuf1, 2)) + string(p.read(rbuf2, 2)); got != "1234" {
+			t.Errorf("preadv after MAP_SHARED write = %q, want 1234", got)
+		}
+		p.trap(73, mapped, pageSize) // munmap
+		p.trap(6, fd)
+
+		// 4. O_SYMLINK + freadlink (551) + fchflagsat (214)
+		const symPath, symTarget, linkBuf = dataAddr + 0x900, dataAddr + 0xa00, dataAddr + 0xb00
+		p.write(symTarget, str("abcdefghij"))
+		p.write(symPath, str(home+"/sym"))
+		if r, c, _ := p.trap(57, symTarget, symPath); c || r != 0 {
+			t.Fatalf("symlink = (%d,%v)", r, c)
+		}
+		lfd, c, _ := p.trap(5, symPath, 0x200000, 0) // O_SYMLINK
+		if c {
+			t.Fatalf("open(O_SYMLINK) failed: %d", lfd)
+		}
+		info, errno := p.describeFD(p.fds[lfd])
+		if errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFLNK {
+			t.Errorf("fstat(O_SYMLINK) mode=%#o errno=%d, want S_IFLNK", info.mode, errno)
+		}
+		if rn, c, _ := p.trap(551, lfd, linkBuf, 4); c || rn != 4 || string(p.read(linkBuf, 4)) != "abcd" {
+			t.Errorf("freadlink trunc 4 = (%d,%v) %q", rn, c, string(p.read(linkBuf, 4)))
+		}
+		if rn, c, _ := p.trap(551, lfd, linkBuf, 64); c || rn != 10 || string(p.read(linkBuf, 10)) != "abcdefghij" {
+			t.Errorf("freadlink full = (%d,%v)", rn, c)
+		}
+		if rn, c, _ := p.trap(551, lfd, 0, 0); c || rn != 0 {
+			t.Errorf("freadlink(NULL, 0) = (%d,%v), want 0", rn, c)
+		}
+		if errc, c, _ := p.trap(551, lfd, 0, 10); !c || errc != eFAULT {
+			t.Errorf("freadlink(NULL, 10) = (%d,%v), want EFAULT", errc, c)
+		}
+		p.trap(6, lfd)
+		// freadlink on regular file -> EINVAL
+		rfd, _, _ := p.trap(5, pathAddr, 0, 0)
+		if errc, c, _ := p.trap(551, rfd, linkBuf, 16); !c || errc != eINVAL {
+			t.Errorf("freadlink(reg) = (%d,%v), want EINVAL", errc, c)
+		}
+		p.trap(6, rfd)
+
+		// fchflagsat (214): UF_HIDDEN on file, UF_NODUMP on symlink with AT_SYMLINK_NOFOLLOW, bad atflags -> EINVAL
+		atCwd := ^uint64(1) // AT_FDCWD (-2)
+		if r, c, _ := p.trap(214, atCwd, pathAddr, 0x8000, 0); c || r != 0 {
+			t.Errorf("fchflagsat(UF_HIDDEN) = (%d,%v), want 0", r, c)
+		}
+		if r, c, _ := p.trap(214, atCwd, symPath, 0x1, 0x20); c || r != 0 {
+			t.Errorf("fchflagsat(sym, NOFOLLOW) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(214, atCwd, pathAddr, 0, 0x1); !c || errc != eINVAL {
+			t.Errorf("fchflagsat(bad atflag) = (%d,%v), want EINVAL", errc, c)
+		}
+
+		// 5. unlinkat on dir ending in .. / . with AT_REMOVEDIR -> EINVAL
+		const subDir, dotDot = dataAddr + 0xc00, dataAddr + 0xd00
+		p.write(subDir, str(home+"/sub"))
+		p.trap(136, subDir, 0o755) // mkdir
+		p.write(dotDot, str(home+"/sub/.."))
+		if errc, c, _ := p.trap(472, atCwd, dotDot, 0x80); !c || errc != eINVAL {
+			t.Errorf("unlinkat(sub/.., AT_REMOVEDIR) = (%d,%v), want EINVAL", errc, c)
+		}
+		p.write(dotDot, str(home+"/sub/."))
+		if errc, c, _ := p.trap(472, atCwd, dotDot, 0x80); !c || errc != eINVAL {
+			t.Errorf("unlinkat(sub/., AT_REMOVEDIR) = (%d,%v), want EINVAL", errc, c)
+		}
+
+		// 6. mlock (203) / munlock (204)
+		if r, c, _ := p.trap(203, dataAddr, pageSize); c || r != 0 {
+			t.Errorf("mlock(valid) = (%d,%v), want 0", r, c)
+		}
+		if r, c, _ := p.trap(204, dataAddr, pageSize); c || r != 0 {
+			t.Errorf("munlock(valid) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(203, ^uint64(0xfff), 0x20000); !c || errc != eINVAL {
+			t.Errorf("mlock(overflow) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(203, vaLimit, pageSize); !c || errc != eNOMEM {
+			t.Errorf("mlock(>vaLimit) = (%d,%v), want ENOMEM", errc, c)
+		}
+		p.uid = 501
+		if errc, c, _ := p.trap(203, dataAddr, guestMemory+pageSize); !c || errc != ePERM {
+			t.Errorf("mlock(>guestMemory, user) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(204, dataAddr, guestMemory+pageSize); !c || errc != eNOMEM {
+			t.Errorf("munlock(>guestMemory) = (%d,%v), want ENOMEM", errc, c)
+		}
+
+		// 7. getauid (353) / setauid (354)
+		const auidAddr = dataAddr + 0xe00
+		p.uid = 501
+		if r, c, _ := p.trap(353, auidAddr); c || r != 0 || p.u32(auidAddr) != p.m.user.uid {
+			t.Errorf("getauid = (%d,%v) val=%d, want %d", r, c, p.u32(auidAddr), p.m.user.uid)
+		}
+		if errc, c, _ := p.trap(353, 0); !c || errc != eFAULT {
+			t.Errorf("getauid(NULL) = (%d,%v), want EFAULT", errc, c)
+		}
+		p.write(auidAddr, le32(42))
+		if errc, c, _ := p.trap(354, auidAddr); !c || errc != ePERM {
+			t.Errorf("setauid(user) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(354, 0); !c || errc != eFAULT {
+			t.Errorf("setauid(NULL) = (%d,%v), want EFAULT", errc, c)
+		}
+		p.uid = 0
+		if r, c, _ := p.trap(354, auidAddr); c || r != 0 {
+			t.Errorf("setauid(root) = (%d,%v), want 0", r, c)
+		}
+		p.write(auidAddr, le32(0))
+		if r, c, _ := p.trap(353, auidAddr); c || r != 0 || p.u32(auidAddr) != 42 {
+			t.Errorf("getauid after root setauid = (%d,%v) val=%d, want 42", r, c, p.u32(auidAddr))
+		}
+		// Embedded platforms return ENOSYS for audit calls.
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		if errc, c, _ := p.trap(353, auidAddr); !c || errc != eNOSYS {
+			t.Errorf("getauid(iOS) = (%d,%v), want ENOSYS", errc, c)
+		}
+		if errc, c, _ := p.trap(354, auidAddr); !c || errc != eNOSYS {
+			t.Errorf("setauid(iOS) = (%d,%v), want ENOSYS", errc, c)
+		}
+		p.cache = nil
+
+		// 8. rootless_protected_volume overlong path -> ENAMETOOLONG
+		const longAddr, argAddr, outAddr = dataAddr + 0x1000, dataAddr + 0x1800, dataAddr + 0x1820
+		p.write(longAddr, str("/"+strings.Repeat("a", 1050)))
+		p.write(argAddr, append(le64(longAddr), le64(outAddr)...))
+		if r := p.protectedVolume([]uint64{0, 0, argAddr}, false); r != -eNAMETOOLONG {
+			t.Errorf("protectedVolume(>1024) = %d, want %d", r, -eNAMETOOLONG)
+		}
+		p.write(longAddr, str("/"+strings.Repeat("b", 260)))
+		if r := p.protectedVolume([]uint64{0, 0, argAddr}, false); r != -eNAMETOOLONG {
+			t.Errorf("protectedVolume(comp>255) = %d, want %d", r, -eNAMETOOLONG)
+		}
+	})
+}

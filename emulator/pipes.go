@@ -304,14 +304,41 @@ type selecting struct {
 
 // sysPipe makes a pipe, and answers with its two descriptors in the two result registers.
 func sysPipe(p *Process, a []uint64) int64 {
+	return p.makePipe(0)
+}
+
+// sysPipe2 is pipe2(fds, flags) (syscall 148): as measured on macOS 27.2.1, takes flags in a[1]
+// (valid bits: O_NONBLOCK, O_CLOEXEC, O_CLOFORK; any other bit is EINVAL) and returns the two
+// descriptors in x0 and x1 just like pipe(2).
+func sysPipe2(p *Process, a []uint64) int64 {
+	const cloexec, clofork = 0x01000000, 0x08000000
+	flags := uint32(a[1])
+	if flags&^(flagNonblock|cloexec|clofork) != 0 {
+		return -eINVAL
+	}
+	return p.makePipe(flags)
+}
+
+func (p *Process) makePipe(flags uint32) int64 {
+	const cloexec, clofork = 0x01000000, 0x08000000
 	if p.allocFD(p.allocFD(0)+1) >= p.fdLimit() {
 		return -eMFILE
 	}
 	p.m.pipes++
 	now := p.m.clock.now()
 	q := &pipe{id: p.m.pipes, size: pipeSize, readers: 1, writers: 1, made: now, written: now}
-	r := p.newFD(&pipeFD{refFD: refFD{refs: 1}, pipe: q})
-	w := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly}, refs: 1}, pipe: q})
+	nb := flags & flagNonblock
+	r := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: nb}, refs: 1}, pipe: q})
+	w := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly | nb}, refs: 1}, pipe: q})
+	if flags&cloexec != 0 {
+		p.cloexec[r], p.cloexec[w] = true, true
+	}
+	if flags&clofork != 0 {
+		if p.clofork == nil {
+			p.clofork = map[uint64]bool{}
+		}
+		p.clofork[r], p.clofork[w] = true, true
+	}
 	p.setX(1, w)
 	return int64(r)
 }

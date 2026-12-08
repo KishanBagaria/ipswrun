@@ -212,11 +212,39 @@ func sysChflags(p *Process, a []uint64) int64 {
 }
 
 func sysFchflags(p *Process, a []uint64) int64 {
+	if sf, ok := p.fds[a[0]].(*symlinkFD); ok {
+		if sf.root == nil {
+			return p.systemVolume()
+		}
+		var st syscall.Stat_t
+		if err := statInRoot(sf.root, sf.rel, false, &st); err != nil {
+			return hostErrno(err)
+		}
+		return p.chflags(hostFileOf(&st), uint32(a[1]), a)
+	}
 	_, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
 	}
 	return p.chflags(id, uint32(a[1]), a)
+}
+
+// sysFchflagsat is fchflagsat(dirfd, path, flags, atflags) (syscall 214), as measured on
+// macOS 27.2.1: accepts AT_SYMLINK_NOFOLLOW (0x20), rejects any other atflag with EINVAL, and
+// applies chflags to the resolved target (or symlink itself with AT_SYMLINK_NOFOLLOW).
+func sysFchflagsat(p *Process, a []uint64) int64 {
+	const atSymlinkNoFollow = 0x20
+	if a[3]&^atSymlinkNoFollow != 0 {
+		return -eINVAL
+	}
+	follow := a[3]&atSymlinkNoFollow == 0
+	return p.atPath(a[0], a[1], func(path string) int64 {
+		_, id, errno := p.changeableMeta(path, follow)
+		if errno != 0 {
+			return errno
+		}
+		return p.chflags(id, uint32(a[2]), a)
+	})
 }
 
 // systemVolume is why a file of the system volume cannot be changed: its files are root's, so a

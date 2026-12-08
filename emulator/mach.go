@@ -59,7 +59,7 @@ func init() {
 		"port_move_member": {3, machPortMoveMember}, "port_extract_member": {3, machPortExtractMember}, "port_type": {3, machPortType},
 		"port_request_notification":         {7, machPortRequestNotification},
 		"task_dyld_process_info_notify_get": {2, constant(kernFailure)}, // nobody is watching
-		"timebase_info":                     {1, machTimebaseInfo}, "generate_activity_id": {3, machGenerateActivityID},
+		"timebase_info":                     {1, machTimebaseInfo}, "mach_wait_until": {1, machWaitUntil}, "generate_activity_id": {3, machGenerateActivityID},
 		"host_create_mach_voucher": {4, machVoucher}, "swtch_pri": {1, sysYield}, "swtch": {0, sysYield}, "thread_switch": {3, sysYield},
 		"exclaves_ctl_trap": {8, machExclaves}, "mk_timer_create": {0, machNewReceive}, "mk_timer_destroy": {1, machTimerDestroy}, "mk_timer_arm": {2, machTimerArm},
 		"mk_timer_arm_leeway": {4, machTimerArmLeeway}, "mk_timer_cancel": {2, machTimerCancel}, "semaphore_signal": {1, machSemaphoreSignal},
@@ -316,6 +316,30 @@ func (r *right) kind() uint32 {
 
 func machTimebaseInfo(p *Process, a []uint64) int64 {
 	p.write(a[0], le32(125, 3))
+	return 0
+}
+
+// machWaitUntil is mach_wait_until(deadline) (Mach trap 90), as in XNU osfmk/kern/clock.c and
+// measured on macOS 27.2.1: deadline == 0 sleeps indefinitely until interrupted by a signal
+// (returning KERN_ABORTED = 14); a non-zero deadline at or before now returns KERN_SUCCESS (0)
+// immediately; a future deadline sleeps until reached (KERN_SUCCESS) or interrupted (KERN_ABORTED).
+func machWaitUntil(p *Process, a []uint64) int64 {
+	deadline := a[0]
+	if deadline == 0 {
+		p.wait(waitMachSleep, 0, time.Time{}, result{})
+		return 0
+	}
+	nowTicks := p.m.clock.ticks()
+	if deadline <= nowTicks {
+		return 0
+	}
+	diff := deadline - nowTicks
+	const maxDiffTicks = math.MaxInt64 / 125
+	var due time.Time
+	if diff <= maxDiffTicks {
+		due = p.m.clock.now().Add(time.Duration(diff) * 125 / 3)
+	}
+	p.wait(waitMachSleep, 0, due, result{})
 	return 0
 }
 
@@ -634,6 +658,7 @@ func init() {
 		3207: migPortGetRefs,
 		3218: migPortSetAttributes,
 		3228: migPortGetContext,
+		3229: migPortSetContext,
 		3240: func(*Process, []byte) migReply { return migData(le64(0)) }, // mach_port_is_connection_for_service: it is, under no sandbox filter
 		3409: migTaskGetSpecialPort,
 		3410: migTaskSetSpecialPort,
@@ -1361,6 +1386,14 @@ func hostFlavor(p *Process, body []byte, call string, info func(flavor int32) (o
 	if revisions == nil {
 		return counted(out[:min(count*4, uint64(len(out)))])
 	}
+	if len(revisions) == 2 && revisions[0] > 0 && revisions[1] == 0 {
+		// Minimum word count only (HOST_VM_INFO64 on macOS 27.2.1 accepts any count >= 24,
+		// returning min(count, len(out)/4) words).
+		if count < revisions[0] {
+			return migCode(kernFailure)
+		}
+		return counted(out[:min(count*4, uint64(len(out)))])
+	}
 	if count < revisions[0] {
 		return migCode(kernFailure)
 	}
@@ -1416,12 +1449,17 @@ func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
 			return append(pages, le32(0, 0)...), []uint64{12, 14, 15}
 		case flavor == 3: // HOST_CPU_LOAD_INFO: ticks spent in user, system, idle and nice
 			return le32(0, 0, 0, 0), []uint64{4}
-		case flavor == 4 && wide: // HOST_VM_INFO64
-			b := append(pages, le64(vmCounters...)...)
-			b = append(b, le32(0, 0)...)                             // purgeable, speculative
-			b = append(b, le64(0, 0, 0, 0)...)                       // decompressions, compressions, swapins, swapouts
-			b = append(b, le32(0, 0, pagesInactive, pagesActive)...) // compressor, throttled, file-backed and anonymous pages
-			return append(b, le64(0)...), []uint64{24, 38}           // pages held compressed
+		case flavor == 4 && wide: // HOST_VM_INFO64 (rev0..rev6, 24..104 words on macOS 27.2.1)
+			b := make([]byte, 104*4)
+			head := append(pages, le64(vmCounters...)...)
+			head = append(head, le32(0, 0)...)                             // purgeable, speculative
+			head = append(head, le64(0, 0, 0, 0)...)                       // decompressions, compressions, swapins, swapouts
+			head = append(head, le32(0, 0, pagesInactive, pagesActive)...) // compressor, throttled, file-backed and anonymous pages
+			copy(b, head)
+			le.PutUint64(b[312:], pagesActive)            // active_internal_count
+			le.PutUint64(b[336:], pagesInactive)          // inactive_external_count
+			le.PutUint64(b[392:], guestMemory/pageSize)   // max_mem_count
+			return b, []uint64{24, 0}
 		}
 		return nil, nil
 	}

@@ -443,7 +443,7 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 				}
 			}
 		}
-	case "ftruncate":
+	case "ftruncate", "guarded_ftruncate_np":
 		return v.written(a[0], noteAttrib)
 	case "truncate":
 		return v.resized(path(0))
@@ -465,7 +465,7 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return v.touched(path(0), true)
 	case "lchown":
 		return v.touched(path(0), false)
-	case "fchmodat":
+	case "fchmodat", "fchflagsat":
 		return v.touched(at(0), a[3]&noFollow == 0)
 	case "fchownat":
 		return v.touched(at(0), a[4]&noFollow == 0)

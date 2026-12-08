@@ -21,11 +21,30 @@ func TestHostStatistics64(t *testing.T) {
 		t.Errorf("file-backed %d and anonymous %d pages are not the active and inactive ones", external, internal)
 	}
 
-	// A caller with room for less is given an older revision, and one with room for none of
-	// them is refused; host_statistics64 answers host_statistics's 32-bit HOST_VM_INFO too.
-	copy(request[32:], le32(4, 30))
+	// On macOS 27.2.1 HOST_VM_INFO64 accepts any count >= 24 up to 104 (clamping larger counts to
+	// 104), refuses counts < 24 with KERN_FAILURE, and host_statistics64 answers HOST_VM_INFO too.
+	copy(request[32:], le32(4, 24))
 	if n := le.Uint32(migRoutines[219](&Process{}, request).body[12:]); n != 24 {
-		t.Errorf("count %d with room for 30, want 24", n)
+		t.Errorf("count %d with room for 24, want 24", n)
+	}
+	copy(request[32:], le32(4, 30))
+	if n := le.Uint32(migRoutines[219](&Process{}, request).body[12:]); n != 30 {
+		t.Errorf("count %d with room for 30, want 30", n)
+	}
+	copy(request[32:], le32(4, 104))
+	reply104 := migRoutines[219](&Process{}, request).body
+	if code, n := le.Uint32(reply104[8:]), le.Uint32(reply104[12:]); code != 0 || n != 104 {
+		t.Errorf("room 104: code=%d count=%d, want 0, 104", code, n)
+	} else if maxMem := le.Uint64(reply104[16+392:]); maxMem*pageSize != guestMemory {
+		t.Errorf("max_mem_count=%d (%d bytes), want %d", maxMem, maxMem*pageSize, guestMemory)
+	}
+	copy(request[32:], le32(4, 120))
+	if n := le.Uint32(migRoutines[219](&Process{}, request).body[12:]); n != 104 {
+		t.Errorf("count %d with room for 120, want 104", n)
+	}
+	copy(request[32:], le32(4, 23))
+	if code := le.Uint32(migRoutines[219](&Process{}, request).body[8:]); code != kernFailure {
+		t.Errorf("code %d with room for 23, want %d", code, kernFailure)
 	}
 	copy(request[32:], le32(4, 4))
 	if code := le.Uint32(migRoutines[219](&Process{}, request).body[8:]); code != kernFailure {

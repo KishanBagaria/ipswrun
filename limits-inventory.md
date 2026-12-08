@@ -8,28 +8,26 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 320 / 466 implemented (146 unimplemented) |
-| Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 49 / 50 implemented (1 unimplemented) |
-| Kernel MIG routines (`migRoutines`) | 62 implemented |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 336 / 466 implemented (130 unimplemented) |
+| Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
+| Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 92 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 652 sites across 83 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 653 sites across 83 files |
 | Structured `// limit(...)` annotations | 12 |
 | Source-comment epistemic caveats | 200 (77 source-only, 11 sip-off, 19 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-146 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+130 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`14` mknod, `18` getfsstat, `56` revoke, `85` swapon, `122` settimeofday, `140` adjtime, `148` pipe2, `149` dup3, `152` setprivexec, `157` statfs, `158` fstatfs, `159` unmount, `161` getfh, `164` funmount, `167` mount, `185` panic_with_data, `186` thread_selfcounts, `187` fdatasync, `188` stat, `189` fstat, `190` lstat, `196` getdirentries, `203` mlock, `204` munlock, `205` undelete, `214` fchflagsat, `215` getumask, `217` fsgetpath_ext, `222` getdirentriesattr, `223` exchangedata, `225` searchfs, `226` delete, `227` copyfile, `246` aio_readv, `247` aio_writev, `248` fhopen, `249` fsctlat, `251` semsys, `252` msgsys, `253` shmsys, `277` open_extended, `278` umask_extended, `279` stat_extended, `280` lstat_extended, `281` fstat_extended, `287` setsgroups, `288` getsgroups, `289` setwgroups, `290` getwgroups, `291` mkfifo_extended, `292` mkdir_extended, `296` vm_pressure_monitor, `297` psynch_rw_longrdlock, `298` psynch_rw_yieldwrlock, `299` psynch_rw_downgrade, `300` psynch_rw_upgrade, `309` psynch_rw_unlock2, `311` settid_with_pid, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `324` mlockall, `325` munlockall, `332` __pthread_markcancel, `337` sendfile, `350` audit, `352` guarded_ftruncate_np, `353` getauid, `354` setauid, `359` auditctl, `373` ledger, `380` __mac_execve, `382` __mac_get_file, `383` __mac_set_file, `384` __mac_get_link, `385` __mac_set_link, `386` __mac_get_proc, `387` __mac_set_proc, `388` __mac_get_fd, `389` __mac_set_fd, `390` __mac_get_pid, `421` aio_suspend_nocancel, `424` __mac_mount, `425` __mac_get_mount, `426` __mac_getfsstat, `429` audit_session_join, `433` pid_suspend, `434` pid_resume, `435` pid_hibernate, `436` pid_shutdown_sockets, `439` kas_info, `445` usrctl, `448` disconnectx, `449` peeloff, `450` socket_delegate, `451` telemetry, `452` proc_uuid_policy, `454` system_override, `456` sfi_ctl, `457` sfi_pidctl, `458` coalition, `460` necp_match_policy, `469` fstatat, `477` proc_trace_log, `480` recvmsg_x, `481` sendmsg_x, `487` guarded_writev_np, `489` mremap_encrypted, `490` netagent_trigger, `491` stack_snapshot_with_config, `492` microstackshot, `493` grab_pgo_data, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `518` fs_snapshot, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `527` ntp_adjtime, `528` ntp_gettime, `531` __mach_bridge_remote_time, `532` coalition_ledger, `534` memorystatus_available_memory, `537` pivot_root, `540` preadv, `541` pwritev, `542` preadv_nocancel, `543` pwritev_nocancel, `546` tracker_action, `549` graftdmg, `551` freadlink, `554` mknodat, `555` ungraftdmg
+`14` mknod, `18` getfsstat, `56` revoke, `85` swapon, `122` settimeofday, `140` adjtime, `152` setprivexec, `157` statfs, `158` fstatfs, `159` unmount, `161` getfh, `164` funmount, `167` mount, `185` panic_with_data, `186` thread_selfcounts, `188` stat, `189` fstat, `190` lstat, `196` getdirentries, `205` undelete, `217` fsgetpath_ext, `222` getdirentriesattr, `223` exchangedata, `225` searchfs, `226` delete, `227` copyfile, `246` aio_readv, `247` aio_writev, `248` fhopen, `249` fsctlat, `251` semsys, `252` msgsys, `253` shmsys, `277` open_extended, `278` umask_extended, `279` stat_extended, `280` lstat_extended, `281` fstat_extended, `287` setsgroups, `288` getsgroups, `289` setwgroups, `290` getwgroups, `291` mkfifo_extended, `292` mkdir_extended, `296` vm_pressure_monitor, `297` psynch_rw_longrdlock, `298` psynch_rw_yieldwrlock, `299` psynch_rw_downgrade, `300` psynch_rw_upgrade, `309` psynch_rw_unlock2, `311` settid_with_pid, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `324` mlockall, `325` munlockall, `332` __pthread_markcancel, `337` sendfile, `350` audit, `359` auditctl, `373` ledger, `380` __mac_execve, `382` __mac_get_file, `383` __mac_set_file, `384` __mac_get_link, `385` __mac_set_link, `386` __mac_get_proc, `387` __mac_set_proc, `388` __mac_get_fd, `389` __mac_set_fd, `390` __mac_get_pid, `421` aio_suspend_nocancel, `424` __mac_mount, `425` __mac_get_mount, `426` __mac_getfsstat, `429` audit_session_join, `433` pid_suspend, `434` pid_resume, `435` pid_hibernate, `436` pid_shutdown_sockets, `439` kas_info, `445` usrctl, `448` disconnectx, `449` peeloff, `450` socket_delegate, `451` telemetry, `452` proc_uuid_policy, `454` system_override, `456` sfi_ctl, `457` sfi_pidctl, `458` coalition, `460` necp_match_policy, `469` fstatat, `477` proc_trace_log, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `491` stack_snapshot_with_config, `492` microstackshot, `493` grab_pgo_data, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `518` fs_snapshot, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `527` ntp_adjtime, `528` ntp_gettime, `531` __mach_bridge_remote_time, `532` coalition_ledger, `534` memorystatus_available_memory, `537` pivot_root, `546` tracker_action, `549` graftdmg, `554` mknodat, `555` ungraftdmg
 
 ## Unimplemented Mach traps
 
-1 Mach trap listed in [`emulator/mach.go`](emulator/mach.go) `machNames` has no handler in `machHandlers` (and any trap number outside `machNames` stops the run):
-
-`90` mach_wait_until
+Every Mach trap named in [`emulator/mach.go`](emulator/mach.go) `machNames` has a handler in `machHandlers`. Any trap number outside `machNames` stops the run.
 
 ## Implemented MIG and launchd routines
 
@@ -37,7 +35,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Kernel MIG routines (`migRoutines`)
 
-`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize
+`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize
 
 ### Kernel-object MIG dispatchers
 
@@ -48,7 +46,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |
 | `ioIterator` | [`emulator/iokit.go`](emulator/iokit.go) | `2802`, `2803`, `2834` |
 | `ioMain` | [`emulator/iokit.go`](emulator/iokit.go) | `2860`, `2877`, `2880`, `2881`, `2884` |
-| `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2828`, `2889` |
+| `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2828`, `2888`, `2889` |
 | `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
 | `ioWalk` | [`emulator/registry.go`](emulator/registry.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
@@ -120,7 +118,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nstat.go`](emulator/nstat.go) | 2 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
-| [`emulator/ports.go`](emulator/ports.go) | 3 | unimplemented |
+| [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 11 | unimplemented |
@@ -962,13 +960,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/ports.go</code> (3)</summary>
+<summary><code>emulator/ports.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `machPortGetAttributes` | `unimplemented` | mach_port_get_attributes flavor %d |
 | `machPortUnguard` | `unimplemented` | unguarding a port with a value that is not its guard |
 | `migPortDestroy` | `unimplemented` | mach_port_destroy of a name that is nothing, or of a guarded port |
+| `migPortSetContext` | `unimplemented` | mach_port_set_context of a strictly guarded port, which raises a fatal guard exception |
 
 </details>
 

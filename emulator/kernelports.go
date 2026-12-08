@@ -98,6 +98,18 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		}
 		return migReply{}, false
 	}
+	if id == 419 && k.kind == kindHost {
+		// host_processor_sets(host_priv, &processor_sets, &count): requires privileged host
+		// port (KERN_INVALID_ARGUMENT for non-root, as measured on macOS 27.2.1); for root,
+		// returns an out-of-line port array with the single default processor set name port
+		// (per XNU osfmk/kern/processor.c).
+		if p.uid != 0 {
+			return migCode(kernInvalidArg), true
+		}
+		names := le32(p.kernelSelf(&p.m.pset, kindPsetName))
+		reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(1), ndr, le32(1))
+		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
+	}
 	if k.of != nil && k.of != p {
 		return k.read(p, id, body)
 	}
@@ -506,7 +518,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		// A wait of any other kind was not measured.
 		state = waitingState
 		switch {
-		case t.kind == waitCond, t.kind == waitChild, t.kind == waitSleep, t.kind == waitSemaphore && t.sleeping, t.kind == waitPort, t.kind == waitKevent,
+		case t.kind == waitCond, t.kind == waitChild, t.kind == waitSleep, t.kind == waitMachSleep, t.kind == waitSemaphore && t.sleeping, t.kind == waitPort, t.kind == waitKevent,
 			t.kind == waitSelect && t.selecting != nil && t.polling == nil, t.kind == waitSignal && t.suspended != nil && t.sigwait == 0:
 			flags = swapped
 		case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil && isPipeOpID(t.pipeOp.f, t.key),

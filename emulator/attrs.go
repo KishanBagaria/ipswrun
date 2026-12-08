@@ -205,6 +205,15 @@ func (p *Process) describeFD(f fd) (fileInfo, int64) {
 		inode = ff.inode
 	case *cacheFile:
 		inode = ff.inode
+	case *symlinkFD:
+		if ff.root != nil {
+			return p.describe(hostFD, ff.path, int64(len(ff.target)), nil, func(st *syscall.Stat_t) error {
+				return statInRoot(ff.root, ff.rel, false, st)
+			})
+		}
+		info, errno := p.describe(dirFD, ff.path, int64(len(ff.target)), ff.inode, nil)
+		info.mode, info.size = linkMode(ff.inode), int64(len(ff.target))
+		return info, errno
 	}
 	return p.describe(fdKindOf(f), f.base().path, f.size(), inode, hostStat)
 }

@@ -51,6 +51,21 @@ func (o ioResources) request(p *Process, id uint32, body []byte) (migReply, bool
 		}
 		conforms := class == resourcesClass || class == "IOService" || class == "IORegistryEntry" || class == "OSObject"
 		return migData(le32(uint32(truth(conforms)))), true
+	case 2888: // io_registry_entry_get_properties_bin_buf
+		buf, room := r.u64(), r.u64()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		all := make(map[string]any, len(kernelResources)+len(p.m.resources))
+		for _, key := range kernelResources {
+			all[key] = true
+		}
+		maps.Copy(all, p.m.resources)
+		props := make([]ioProp, 0, len(all))
+		for _, key := range slices.Sorted(maps.Keys(all)) {
+			props = append(props, ioProp{key, all[key]})
+		}
+		return p.migSerialized(serializeIODict(props), buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
 		_, name := r.name(), r.name()
 		options := r.u32()
