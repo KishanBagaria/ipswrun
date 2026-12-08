@@ -1017,12 +1017,12 @@ func TestExtendedCreateDeleteAndExchangedata(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		const (
-			p1, p2, pMiss, pDir = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
-			fsecAddr, badSec    = dataAddr + 0x400, dataAddr + 0x500
-			extFile, extDir     = dataAddr + 0x600, dataAddr + 0x700
-			extFifo             = dataAddr + 0x800
+			p1, p2, pMiss, pDir  = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
+			fsecAddr, badSec     = dataAddr + 0x400, dataAddr + 0x500
+			extFile, extDir      = dataAddr + 0x600, dataAddr + 0x700
+			extFifo              = dataAddr + 0x800
 			stBuf, secOut, secSz = dataAddr + 0x900, dataAddr + 0xa00, dataAddr + 0xb00
-			kNone               = uint64(kauthUIDNone)
+			kNone                = uint64(kauthUIDNone)
 		)
 		p.write(p1, str(GuestHome+"/del_f1"))
 		p.write(p2, str(GuestHome+"/del_f2"))

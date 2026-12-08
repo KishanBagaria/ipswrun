@@ -3419,7 +3419,7 @@ func sysExchangedata(p *Process, a []uint64) int64 {
 	}
 	return -eNOTSUP
 }
-func sysRmdir(p *Process, a []uint64) int64  { return p.doUnlink(p.cstr(a[0]), true) }
+func sysRmdir(p *Process, a []uint64) int64 { return p.doUnlink(p.cstr(a[0]), true) }
 func sysUnlinkat(p *Process, a []uint64) int64 {
 	// As a directory if told so (AT_REMOVEDIR, or AT_REMOVEDIR_DATALESS as rm tells it); a
 	// flag there is not is not minded. Check the uncollapsed path for trailing "." / ".."
@@ -4739,8 +4739,8 @@ func devfsStatfs() []byte {
 		devfsFlags  = 0x4101000 // MNT_LOCAL | MNT_DONTBROWSE | MNT_MULTILABEL | ...
 	)
 	b := make([]byte, statfsSize)
-	le.PutUint32(b[0:], 512)        // f_bsize
-	le.PutUint32(b[4:], 512)        // f_iosize
+	le.PutUint32(b[0:], 512) // f_bsize
+	le.PutUint32(b[4:], 512) // f_iosize
 	le.PutUint32(b[48:], deviceID+3)
 	le.PutUint32(b[52:], fsTypeDevfs)
 	le.PutUint32(b[60:], fsTypeDevfs) // f_type
