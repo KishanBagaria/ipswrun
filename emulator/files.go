@@ -774,6 +774,7 @@ type symlinkFD struct {
 	root   *os.Root
 	rel    string
 	inode  *Inode
+	system bool // a link of the system volume, which nothing changes
 }
 
 func (f *symlinkFD) size() int64 { return int64(len(f.target)) }
@@ -4068,7 +4069,7 @@ func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, boo
 	var sf *symlinkFD
 	switch {
 	case p.rootLink(path) != "":
-		sf = &symlinkFD{fdBase: fdBase{path: pathpkg.Clean(path)}, target: p.rootLink(path), inode: p.systemFile(p.absoluteLink(path)).LinkInode}
+		sf = &symlinkFD{fdBase: fdBase{path: pathpkg.Clean(path)}, target: p.rootLink(path), inode: p.systemFile(p.absoluteLink(path)).LinkInode, system: true}
 	default:
 		if to, ok := standardLink(path); ok {
 			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: to}
@@ -4080,7 +4081,7 @@ func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, boo
 		}
 		switch {
 		case t.link != "":
-			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: t.link, inode: t.linkInode}
+			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: t.link, inode: t.linkInode, system: true}
 		case t.root != nil:
 			var st syscall.Stat_t
 			if statInRoot(t.root, t.rel, false, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
