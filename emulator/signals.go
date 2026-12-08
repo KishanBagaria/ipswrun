@@ -932,7 +932,11 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	case waitPipe:
 		// A connect beyond the machine is not made again, as measured.
 		again = again && t.pipeOp != nil && t.pipeOp.done == 0 && !t.pipeOp.connecting
-		if t.pipeOp != nil && t.pipeOp.done > 0 { // what went in before the signal is the call's answer
+		if t.pipeOp != nil && t.pipeOp.sendfileLen != 0 {
+			p.write(t.pipeOp.sendfileLen, le64(uint64(max(t.pipeOp.done, 0))))
+			again = false
+			t.answer = &result{x0: eINTR, carry: true}
+		} else if t.pipeOp != nil && t.pipeOp.done > 0 { // what went in before the signal is the call's answer
 			t.answer = &result{x0: uint64(t.pipeOp.done)}
 			again = false
 		}

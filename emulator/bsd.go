@@ -30,17 +30,17 @@ func init() {
 	bsdHandlers = map[string]handler{
 		// files
 		"stat64": {2, sysStat64}, "lstat64": {2, sysLstat64}, "fstatat64": {4, sysFstatat64}, "fstat64": {2, sysFstat64},
-		"open": {3, sysOpen}, "openat": {4, sysOpenat}, "guarded_open_np": {5, sysGuardedOpen}, "open_dprotected_np": {5, sysOpenDprotected}, "openat_dprotected_np": {7, sysOpenatDprotected}, "guarded_open_dprotected_np": {7, sysGuardedOpenDprotected}, "guarded_close_np": {2, sysGuardedClose},
+		"open": {3, sysOpen}, "openat": {4, sysOpenat}, "open_extended": {6, sysOpenExtended}, "guarded_open_np": {5, sysGuardedOpen}, "open_dprotected_np": {5, sysOpenDprotected}, "openat_dprotected_np": {7, sysOpenatDprotected}, "guarded_open_dprotected_np": {7, sysGuardedOpenDprotected}, "guarded_close_np": {2, sysGuardedClose},
 		"fileport_makeport": {2, sysFileportMakeport}, "fileport_makefd": {1, sysFileportMakefd},
 		"guarded_write_np": {4, sysGuardedWrite}, "guarded_pwrite_np": {5, sysGuardedPwrite}, "guarded_writev_np": {4, sysGuardedWritev}, "guarded_ftruncate_np": {3, sysGuardedFtruncate}, "change_fdguard_np": {6, sysChangeFdguard}, "close": {1, sysClose},
-		"read": {3, sysRead}, "pread": {4, sysPread}, "preadv": {4, sysPreadv}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "pwritev": {4, sysPwritev}, "readv": {3, sysReadv}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
-		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "fdatasync": {1, sysFdatasync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "getumask": {0, sysGetumask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink},
-		"mkdir": {2, sysMkdir}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat}, "freadlink": {3, sysFreadlink},
+		"read": {3, sysRead}, "pread": {4, sysPread}, "preadv": {4, sysPreadv}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "pwritev": {4, sysPwritev}, "readv": {3, sysReadv}, "sendfile": {6, sysSendfile}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
+		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "fdatasync": {1, sysFdatasync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "umask_extended": {2, sysUmaskExtended}, "getumask": {0, sysGetumask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink}, "delete": {1, sysDelete}, "exchangedata": {3, sysExchangedata},
+		"mkdir": {2, sysMkdir}, "mkdir_extended": {5, sysMkdirExtended}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat}, "freadlink": {3, sysFreadlink},
 		"mkdirat": {3, sysMkdirat}, "rmdir": {1, sysRmdir}, "unlinkat": {3, sysUnlinkat}, "renameat": {4, sysRenameat},
 		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2}, "dup3": {3, sysDup3},
 		"chdir": {1, sysChdir}, "chroot": {1, sysChroot}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchflagsat": {4, sysFchflagsat}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
 		"lchown": {3, sysLchown}, "fchown": {3, sysFchown}, "utimes": {2, sysUtimes}, "futimes": {2, sysFutimes},
-		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "mknod": {3, sysMknod}, "mknodat": {4, sysMknodat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
+		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "mkfifo_extended": {5, sysMkfifoExtended}, "mknod": {3, sysMknod}, "mknodat": {4, sysMknodat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
 		"getxattr": {6, sysGetxattr}, "fgetxattr": {6, sysFgetxattr}, "setxattr": {6, sysSetxattr}, "fsetxattr": {6, sysFsetxattr},
 		"listxattr": {4, sysListxattr}, "flistxattr": {4, sysFlistxattr}, "removexattr": {3, sysRemovexattr}, "fremovexattr": {3, sysFremovexattr},
 		"ioctl": {3, sysIoctl}, "pipe": {0, sysPipe}, "pipe2": {2, sysPipe2}, "poll": {3, sysPoll}, "fsctl": {4, sysFsctl}, "fsctlat": {5, sysFsctlat}, "ffsctl": {4, sysFfsctl}, "statfs64": {2, sysStatfs64}, "fstatfs64": {2, sysFstatfs64},
@@ -69,7 +69,7 @@ func init() {
 		"workq_kernreturn": {4, sysWorkqKernreturn}, "kdebug_trace64": {0, constant(0)}, "kdebug_trace": {0, constant(0)},
 		"kdebug_trace_string": {0, constant(0)}, "kdebug_typefilter": {2, sysKdebugTypefilter}, "getentropy": {2, sysGetentropy},
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
-		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "__mac_syscall": {3, sysMacSyscall},
+		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "settimeofday": {2, sysSettimeofday}, "adjtime": {2, sysAdjtime}, "ntp_gettime": {1, sysNtpGettime}, "ntp_adjtime": {1, sysNtpAdjtime}, "setprivexec": {1, sysSetprivexec}, "pid_suspend": {1, sysPidSuspend}, "pid_resume": {1, sysPidResume}, "pid_shutdown_sockets": {2, sysPidShutdownSockets}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
 		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "setgroups": {2, sysSetgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "memorystatus_available_memory": {0, sysMemorystatusAvailableMemory}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "__nexus_open": {2, sysNexusOpen}, "__nexus_register": {5, sysNexusRegister}, "__nexus_deregister": {3, sysNexusDeregister}, "__nexus_create": {5, sysNexusCreate}, "__nexus_destroy": {3, sysNexusDestroy}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "task_inspect_for_pid": {3, sysTaskInspectForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
@@ -91,8 +91,13 @@ func init() {
 // core without the hardware that assists Objective-C breakpoints, which the emulated one is.
 var trivial = map[string]int64{
 	"objc_bp_assist_cfg_np": -eNOTSUP,
-	"mlockall":              -eNOSYS, // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
-	"munlockall":            -eNOSYS, // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
+	"mlockall":              -eNOSYS,  // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
+	"munlockall":            -eNOSYS,  // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
+	"swapon":                -eNOTSUP, // unimplemented on Darwin (measured ENOTSUP on macOS 27.2.1)
+	"setsgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
+	"getsgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
+	"setwgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
+	"getwgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
 }
 
 // call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
@@ -115,7 +120,7 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 // A descriptor is an int, and the kernel reads an int's low half only: a program may leave
 // anything in the rest of the register, and the shell does.
 var descriptorArgs = func() map[string]uint8 {
-	m := map[string]uint8{"dup2": 1 | 2, "dup3": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
+	m := map[string]uint8{"dup2": 1 | 2, "dup3": 1 | 2, "sendfile": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
 	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np guarded_writev_np guarded_ftruncate_np close read pread preadv write writev pwritev readv
 		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
@@ -188,13 +193,23 @@ var int32Args = map[string]uint8{
 	"exit":              1,          // rval
 	"access":            2,          // flags
 	"faccessat":         4,          // amode
-	"workq_kernreturn":  1 | 4 | 8,  // options, affinity, prio
-	"bsdthread_ctl":     1,          // cmd
+	"workq_kernreturn":     1 | 4 | 8, // options, affinity, prio
+	"bsdthread_ctl":        1,         // cmd
+	"setprivexec":          1,         // flag
+	"pid_suspend":          1,         // pid
+	"pid_resume":           1,         // pid
+	"pid_shutdown_sockets": 1 | 2,     // pid, level
+	"sendfile":             32,        // flags
 }
 
 var uint32Args = map[string]uint8{
 	"open":                       2 | 4,            // flags, mode
 	"openat":                     4 | 8,            // flags, mode
+	"open_extended":              2 | 4 | 8 | 16,   // flags, uid, gid, mode
+	"umask_extended":             1,                // newmask
+	"mkfifo_extended":            2 | 4 | 8,        // uid, gid, mode
+	"mkdir_extended":             2 | 4 | 8,        // uid, gid, mode
+	"exchangedata":               4,                // options
 	"guarded_open_np":            8 | 16,           // flags, mode
 	"open_dprotected_np":         2 | 4 | 8 | 16,   // flags, class, dpflags, mode
 	"openat_dprotected_np":       4 | 8 | 16 | 32,  // flags, class, dpflags, mode
@@ -618,8 +633,7 @@ func (p *Process) groupList() []uint32 {
 }
 
 // sysIssetugid is issetugid: whether the program's file raised whom the process acts as (see
-// raise). A Mac's kernel also says so of a process that has since changed whom it is by the
-// calls for that, which is not kept here.
+// raise) or a setuid-family / setgroups call changed its credentials since exec.
 func sysIssetugid(p *Process, a []uint64) int64 {
 	if p.sugid {
 		return 1
@@ -658,6 +672,16 @@ func (p *Process) setIDs(uid, gid uint32, o otherIDs) {
 	}
 }
 
+// changeIDs updates process credentials for setuid-family syscalls, setting P_SUGID (issetugid)
+// whenever any real, effective, or saved ID actually changes (matching XNU bsd/kern/kern_prot.c
+// and macOS 27.2.1 measurements where no-op setuid(getuid()) leaves issetugid == 0).
+func (p *Process) changeIDs(uid, gid uint32, o otherIDs) {
+	if uid != p.uid || gid != p.gid || o != p.ids() {
+		p.sugid = true
+	}
+	p.setIDs(uid, gid, o)
+}
+
 func sysGetuid(p *Process, a []uint64) int64  { return int64(p.ids().ruid) }
 func sysGetgid(p *Process, a []uint64) int64  { return int64(p.ids().rgid) }
 func sysGeteuid(p *Process, a []uint64) int64 { return int64(p.uid) }
@@ -671,7 +695,7 @@ func sysSetuid(p *Process, a []uint64) int64 {
 	case id != o.ruid && id != o.svuid:
 		return -ePERM
 	}
-	p.setIDs(id, p.gid, o)
+	p.changeIDs(id, p.gid, o)
 	return 0
 }
 
@@ -680,7 +704,7 @@ func sysSeteuid(p *Process, a []uint64) int64 {
 	if p.uid != 0 && id != o.ruid && id != o.svuid {
 		return -ePERM
 	}
-	p.setIDs(id, p.gid, o)
+	p.changeIDs(id, p.gid, o)
 	return 0
 }
 
@@ -692,7 +716,7 @@ func sysSetgid(p *Process, a []uint64) int64 {
 	case id != o.rgid && id != o.svgid:
 		return -ePERM
 	}
-	p.setIDs(p.uid, id, o)
+	p.changeIDs(p.uid, id, o)
 	return 0
 }
 
@@ -701,7 +725,7 @@ func sysSetegid(p *Process, a []uint64) int64 {
 	if p.uid != 0 && id != o.rgid && id != o.svgid {
 		return -ePERM
 	}
-	p.setIDs(p.uid, id, o)
+	p.changeIDs(p.uid, id, o)
 	return 0
 }
 
@@ -731,7 +755,7 @@ func sysSetreuid(p *Process, a []uint64) int64 {
 	if errno := p.bothIDs(&o.ruid, &uid, &o.svuid, uint32(a[0]), uint32(a[1])); errno != 0 {
 		return errno
 	}
-	p.setIDs(uid, p.gid, o)
+	p.changeIDs(uid, p.gid, o)
 	return 0
 }
 
@@ -740,7 +764,7 @@ func sysSetregid(p *Process, a []uint64) int64 {
 	if errno := p.bothIDs(&o.rgid, &gid, &o.svgid, uint32(a[0]), uint32(a[1])); errno != 0 {
 		return errno
 	}
-	p.setIDs(p.uid, gid, o)
+	p.changeIDs(p.uid, gid, o)
 	return 0
 }
 
@@ -1933,6 +1957,123 @@ func sysGettimeofday(p *Process, a []uint64) int64 {
 		p.write(a[2], le64(p.m.clock.ticks()))
 	}
 	return 0
+}
+
+// sysSettimeofday (122) and sysAdjtime (140): XNU checks suser() before copyin (measured EPERM
+// even on NULL/bad pointers for non-root on macOS 27.2.1); root calls stop as unimplemented.
+func sysSettimeofday(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("settimeofday as root", a)
+	return -eNOSYS
+}
+
+func sysAdjtime(p *Process, a []uint64) int64 {
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("adjtime as root", a)
+	return -eNOSYS
+}
+
+// sysNtpGettime is ntp_gettime(struct ntptimeval *ntvp) (syscall 528), as measured on macOS 27.2.1.
+// Writes the 48-byte struct ntptimeval (timespec at +0, maxerror +16, esterror +24, tai +32,
+// time_state +40) and returns TIME_OK (0).
+func sysNtpGettime(p *Process, a []uint64) int64 {
+	if a[0] == 0 {
+		return -eFAULT
+	}
+	now := p.m.clock.now()
+	buf := make([]byte, 48)
+	le.PutUint64(buf[0:], uint64(now.Unix()))
+	le.PutUint64(buf[8:], uint64(now.Nanosecond()))
+	le.PutUint64(buf[16:], 500000) // maxerror (usec)
+	le.PutUint64(buf[24:], 500000) // esterror (usec)
+	// tai (+32) = 0, time_state (+40) = TIME_OK (0)
+	p.write(a[0], buf)
+	return 0
+}
+
+// sysNtpAdjtime is ntp_adjtime(struct timex *tp) (syscall 527), as measured on macOS 27.2.1.
+// modes == 0 is a read-only query of the 136-byte struct timex; modes != 0 requires root (EPERM
+// for non-root, stops as unimplemented for root).
+func sysNtpAdjtime(p *Process, a []uint64) int64 {
+	if a[0] == 0 {
+		return -eFAULT
+	}
+	raw := p.read(a[0], 136)
+	modes := le.Uint32(raw[0:])
+	if modes != 0 {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("ntp_adjtime with modes != 0 as root", a)
+		return -eNOSYS
+	}
+	buf := make([]byte, 136)
+	le.PutUint64(buf[24:], 500000)   // maxerror
+	le.PutUint64(buf[32:], 500000)   // esterror
+	le.PutUint32(buf[40:], 0x2000)   // STA_NANO
+	le.PutUint64(buf[56:], 1)        // precision
+	le.PutUint64(buf[64:], 32768000) // tolerance (500 ppm)
+	p.write(a[0], buf)
+	return 0
+}
+
+// sysSetprivexec is setprivexec(int flag) (syscall 152): toggles the per-process p_debugger flag
+// and returns the previous value (0 or 1), as measured on macOS 27.2.1.
+func sysSetprivexec(p *Process, a []uint64) int64 {
+	var old int64
+	if p.privexec {
+		old = 1
+	}
+	p.privexec = int32(a[0]) != 0
+	return old
+}
+
+func (p *Process) pidExists(pid uint32) bool {
+	return pid == launchdPID || p.m.process(pid) != nil
+}
+
+// sysPidSuspend (433), sysPidResume (434), sysPidShutdownSockets (436): validate arguments and
+// target existence (ESRCH) before permission check (EPERM for non-root, as measured on macOS
+// 27.2.1); root calls stop as unimplemented.
+func sysPidSuspend(p *Process, a []uint64) int64 {
+	if !p.pidExists(uint32(a[0])) {
+		return -eSRCH
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("pid_suspend as root", a)
+	return -eNOSYS
+}
+
+func sysPidResume(p *Process, a []uint64) int64 {
+	if !p.pidExists(uint32(a[0])) {
+		return -eSRCH
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("pid_resume as root", a)
+	return -eNOSYS
+}
+
+func sysPidShutdownSockets(p *Process, a []uint64) int64 {
+	level := int32(a[1])
+	if level != 1 && level != 2 { // SHUTDOWN_SOCKET_LEVEL_DISCONNECT_SVC / _ALL
+		return -eINVAL
+	}
+	if !p.pidExists(uint32(a[0])) {
+		return -eSRCH
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented("pid_shutdown_sockets as root", a)
+	return -eNOSYS
 }
 
 // sysMacSyscall answers the __mac_syscall calls guests make as a Mac's kernel answers them for a

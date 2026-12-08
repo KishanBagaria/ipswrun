@@ -1686,7 +1686,24 @@ func (p *Process) doStat(path string, buf uint64, follow bool) int64 {
 		return p.putStat(buf, info, errno)
 	}
 	if n, ok := p.descriptorAt(path); ok { // what the descriptor is, followed or not
-		return sysFstat64(p, []uint64{n, buf})
+		if errno := sysFstat64(p, []uint64{n, buf}); errno != 0 {
+			return errno
+		}
+		// On Darwin, stat/lstat/fstatat on /dev/fd/N clears execute bits and any read/write
+		// bits not granted by the descriptor's open access mode (fdesc_getattr, measured on
+		// macOS 27.2.1 for regular files, pipes, and directories).
+		if f := p.fds[n]; f != nil {
+			mode := le.Uint16(p.read(buf+4, 2))
+			mode &^= 0o111
+			switch f.accessMode() {
+			case 0: // O_RDONLY
+				mode &^= 0o222
+			case 1: // O_WRONLY
+				mode &^= 0o444
+			}
+			p.write(buf+4, le16(mode))
+		}
+		return 0
 	}
 	if p.absolute(path) == ownTerminal {
 		p.write(buf, ownTerminalStat())
@@ -2032,6 +2049,10 @@ func sysUmask(p *Process, a []uint64) int64 {
 	return int64(old)
 }
 
+// sysUmaskExtended is umask_extended(newmask, xsecurity) (syscall 278): XNU ignores xsecurity
+// (even an invalid pointer, as measured on macOS 27.2.1) and updates the process umask.
+func sysUmaskExtended(p *Process, a []uint64) int64 { return sysUmask(p, a) }
+
 // sysGetumask is getumask() (syscall 215, macOS/iOS 27+): returns the current file mode
 // creation mask without modifying it, as measured on macOS 27.2.1.
 func sysGetumask(p *Process, _ []uint64) int64 { return int64(p.umask()) }
@@ -2132,6 +2153,56 @@ func (p *Process) atPath(dirfd, path uint64, f func(string) int64) int64 {
 func sysOpen(p *Process, a []uint64) int64 { return p.doOpen(p.cstr(a[0]), a[1], a[2]) }
 func sysOpenat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doOpen(path, a[2], a[3]) })
+}
+
+const kauthGIDNone = kauthUIDNone // KAUTH_GID_NONE (-101)
+
+// applyCreateExtended sets explicit owner (for root) and ACL on a newly created host file.
+func (p *Process) applyCreateExtended(id hostFile, uid, gid uint32, list *acl) {
+	if p.uid == 0 && (uid != kauthUIDNone || gid != kauthGIDNone) {
+		owner := p.m.owned(id)
+		if uid != kauthUIDNone {
+			owner.UID = uid
+		}
+		if gid != kauthGIDNone {
+			owner.GID = gid
+		}
+		p.m.owners[id] = owner
+	}
+	if list != nil {
+		p.m.setACL(id, list)
+	}
+}
+
+// sysOpenExtended is open_extended(path, flags, uid, gid, mode, xsecurity) (syscall 277), as
+// measured on macOS 27.2.1. Validates xsecurity upfront; when creating a new file, checks
+// non-root uid/gid permissions (EPERM) and applies explicit uid/gid (root) and ACL.
+func sysOpenExtended(p *Process, a []uint64) int64 {
+	list, errno := p.readCreateFilesec(a[5])
+	if errno != 0 {
+		return errno
+	}
+	path, flags, uid, gid, mode := p.cstr(a[0]), a[1], uint32(a[2]), uint32(a[3]), a[4]
+	creating := false
+	if flags&oCreate != 0 {
+		_, _, err := p.describePath("lstat", path, flags&0x200100 == 0)
+		creating = err != 0
+		if creating && p.uid != 0 {
+			if (uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid)) {
+				return -ePERM
+			}
+		}
+	}
+	n := p.doOpen(path, flags, mode)
+	if n < 0 {
+		return n
+	}
+	if creating {
+		if _, id, err := p.changeableFD(uint64(n)); err == 0 {
+			p.applyCreateExtended(id, uid, gid, list)
+		}
+	}
+	return n
 }
 
 func sysGuardedOpen(p *Process, a []uint64) int64 {
@@ -3209,6 +3280,74 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 }
 
 func sysUnlink(p *Process, a []uint64) int64 { return p.doUnlink(p.cstr(a[0]), false) }
+
+// fileOpen reports whether any live process in the machine currently holds an open descriptor
+// referring to host file id.
+func (m *Machine) fileOpen(id hostFile) bool {
+	for _, proc := range m.procs {
+		if proc.exited {
+			continue
+		}
+		for _, f := range proc.fds {
+			hf, ok := f.(*hostFileFD)
+			if !ok {
+				continue
+			}
+			var st syscall.Stat_t
+			if syscall.Fstat(hf.host, &st) == nil && hostFileOf(&st) == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sysDelete is delete(path) (syscall 226, Carbon delete): returns EBUSY if the file is open in
+// any process (VNODE_REMOVE_NODELETEBUSY), otherwise unlinks it as unlink(2) does, as measured
+// on macOS 27.2.1.
+func sysDelete(p *Process, a []uint64) int64 {
+	path := p.cstr(a[0])
+	if _, id, errno := p.changeableMeta(path, false); errno == 0 && p.m.fileOpen(id) {
+		return -eBUSY
+	}
+	return p.doUnlink(path, false)
+}
+
+// sysExchangedata is exchangedata(path1, path2, options) (syscall 223): validates paths,
+// FSOPT_NOFOLLOW / FSOPT_NOFOLLOW_ANY, regular-file kinds, and distinctness, then returns
+// ENOTSUP as APFS does on macOS 27.2.1.
+func sysExchangedata(p *Process, a []uint64) int64 {
+	const (
+		fsoptNoFollow    = 0x1
+		fsoptNoFollowAny = 0x800
+	)
+	p1, p2, opts := p.cstr(a[0]), p.cstr(a[1]), a[2]
+	if opts&fsoptNoFollowAny != 0 {
+		cwd := ^uint64(1) // AT_FDCWD (-2)
+		if p.linkOnTheWay(cwd, a[0]) || p.linkOnTheWay(cwd, a[1]) {
+			return -eLOOP
+		}
+	}
+	follow := opts&fsoptNoFollow == 0
+	_, i1, err1 := p.describePath("exchangedata", p1, follow)
+	if err1 != 0 {
+		return err1
+	}
+	_, i2, err2 := p.describePath("exchangedata", p2, follow)
+	if err2 != 0 {
+		return err2
+	}
+	if i1.mode&syscall.S_IFMT != syscall.S_IFREG || i2.mode&syscall.S_IFMT != syscall.S_IFREG {
+		return -eINVAL
+	}
+	if i1.dev == i2.dev && i1.ino == i2.ino {
+		return -eINVAL
+	}
+	if i1.dev != i2.dev {
+		return -eXDEV
+	}
+	return -eNOTSUP
+}
 func sysRmdir(p *Process, a []uint64) int64  { return p.doUnlink(p.cstr(a[0]), true) }
 func sysUnlinkat(p *Process, a []uint64) int64 {
 	// As a directory if told so (AT_REMOVEDIR, or AT_REMOVEDIR_DATALESS as rm tells it); a
@@ -3418,6 +3557,26 @@ func sysMkfifoat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doMkfifo(path, a[2]) })
 }
 
+// sysMkfifoExtended is mkfifo_extended(path, uid, gid, mode, xsecurity) (syscall 291), as
+// measured on macOS 27.2.1.
+func sysMkfifoExtended(p *Process, a []uint64) int64 {
+	list, errno := p.readCreateFilesec(a[4])
+	if errno != 0 {
+		return errno
+	}
+	path, uid, gid, mode := p.cstr(a[0]), uint32(a[1]), uint32(a[2]), a[3]
+	if p.uid != 0 && ((uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid))) {
+		return -ePERM
+	}
+	if r := p.doMkfifo(path, mode); r < 0 {
+		return r
+	}
+	if _, id, err := p.changeableMeta(path, false); err == 0 {
+		p.applyCreateExtended(id, uid, gid, list)
+	}
+	return 0
+}
+
 // doMknod implements mknod(path, mode, dev) (14) and mknodat(dirfd, path, mode, dev) (554),
 // as measured on macOS 27.2.1: S_IFIFO creates a FIFO as mkfifo does; any other file type is
 // EPERM for non-root and stops as unimplemented for root.
@@ -3440,6 +3599,24 @@ func sysMknodat(p *Process, a []uint64) int64 {
 func sysMkdir(p *Process, a []uint64) int64 { return p.doMkdir(p.cstr(a[0]), a[1]) }
 func sysMkdirat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doMkdir(path, a[2]) })
+}
+
+// sysMkdirExtended is mkdir_extended(path, uid, gid, mode, xsecurity) (syscall 292), as
+// measured on macOS 27.2.1: non-root ignores non-none uid/gid (creates owned by caller); root
+// applies them; xsecurity ACL is attached if present.
+func sysMkdirExtended(p *Process, a []uint64) int64 {
+	list, errno := p.readCreateFilesec(a[4])
+	if errno != 0 {
+		return errno
+	}
+	path, uid, gid, mode := p.cstr(a[0]), uint32(a[1]), uint32(a[2]), a[3]
+	if r := p.doMkdir(path, mode); r < 0 {
+		return r
+	}
+	if _, id, err := p.changeableMeta(path, false); err == 0 {
+		p.applyCreateExtended(id, uid, gid, list)
+	}
+	return 0
 }
 
 func (p *Process) doRename(from, to string) int64 {

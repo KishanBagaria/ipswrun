@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 346 / 466 implemented (120 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 366 / 466 implemented (100 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 655 sites across 83 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 662 sites across 84 files |
 | Structured `// limit(...)` annotations | 12 |
 | Source-comment epistemic caveats | 200 (77 source-only, 11 sip-off, 19 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-120 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+100 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`18` getfsstat, `56` revoke, `85` swapon, `122` settimeofday, `140` adjtime, `152` setprivexec, `157` statfs, `158` fstatfs, `159` unmount, `161` getfh, `164` funmount, `167` mount, `185` panic_with_data, `186` thread_selfcounts, `188` stat, `189` fstat, `190` lstat, `196` getdirentries, `205` undelete, `222` getdirentriesattr, `223` exchangedata, `225` searchfs, `226` delete, `227` copyfile, `246` aio_readv, `247` aio_writev, `248` fhopen, `277` open_extended, `278` umask_extended, `279` stat_extended, `280` lstat_extended, `281` fstat_extended, `287` setsgroups, `288` getsgroups, `289` setwgroups, `290` getwgroups, `291` mkfifo_extended, `292` mkdir_extended, `296` vm_pressure_monitor, `297` psynch_rw_longrdlock, `298` psynch_rw_yieldwrlock, `299` psynch_rw_downgrade, `300` psynch_rw_upgrade, `309` psynch_rw_unlock2, `311` settid_with_pid, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `332` __pthread_markcancel, `337` sendfile, `350` audit, `359` auditctl, `373` ledger, `380` __mac_execve, `382` __mac_get_file, `383` __mac_set_file, `384` __mac_get_link, `385` __mac_set_link, `386` __mac_get_proc, `387` __mac_set_proc, `388` __mac_get_fd, `389` __mac_set_fd, `390` __mac_get_pid, `421` aio_suspend_nocancel, `424` __mac_mount, `425` __mac_get_mount, `426` __mac_getfsstat, `429` audit_session_join, `433` pid_suspend, `434` pid_resume, `435` pid_hibernate, `436` pid_shutdown_sockets, `439` kas_info, `445` usrctl, `448` disconnectx, `449` peeloff, `450` socket_delegate, `451` telemetry, `452` proc_uuid_policy, `454` system_override, `456` sfi_ctl, `457` sfi_pidctl, `458` coalition, `460` necp_match_policy, `469` fstatat, `477` proc_trace_log, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `491` stack_snapshot_with_config, `492` microstackshot, `493` grab_pgo_data, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `518` fs_snapshot, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `527` ntp_adjtime, `528` ntp_gettime, `531` __mach_bridge_remote_time, `532` coalition_ledger, `537` pivot_root, `546` tracker_action, `549` graftdmg, `555` ungraftdmg
+`18` getfsstat, `56` revoke, `157` statfs, `158` fstatfs, `159` unmount, `161` getfh, `164` funmount, `167` mount, `185` panic_with_data, `186` thread_selfcounts, `188` stat, `189` fstat, `190` lstat, `196` getdirentries, `205` undelete, `222` getdirentriesattr, `225` searchfs, `227` copyfile, `246` aio_readv, `247` aio_writev, `248` fhopen, `279` stat_extended, `280` lstat_extended, `281` fstat_extended, `296` vm_pressure_monitor, `297` psynch_rw_longrdlock, `298` psynch_rw_yieldwrlock, `299` psynch_rw_downgrade, `300` psynch_rw_upgrade, `309` psynch_rw_unlock2, `311` settid_with_pid, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `332` __pthread_markcancel, `350` audit, `359` auditctl, `373` ledger, `380` __mac_execve, `382` __mac_get_file, `383` __mac_set_file, `384` __mac_get_link, `385` __mac_set_link, `386` __mac_get_proc, `387` __mac_set_proc, `388` __mac_get_fd, `389` __mac_set_fd, `390` __mac_get_pid, `421` aio_suspend_nocancel, `424` __mac_mount, `425` __mac_get_mount, `426` __mac_getfsstat, `429` audit_session_join, `435` pid_hibernate, `439` kas_info, `445` usrctl, `448` disconnectx, `449` peeloff, `450` socket_delegate, `451` telemetry, `452` proc_uuid_policy, `454` system_override, `456` sfi_ctl, `457` sfi_pidctl, `458` coalition, `460` necp_match_policy, `469` fstatat, `477` proc_trace_log, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `491` stack_snapshot_with_config, `492` microstackshot, `493` grab_pgo_data, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `518` fs_snapshot, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time, `532` coalition_ledger, `537` pivot_root, `546` tracker_action, `549` graftdmg, `555` ungraftdmg
 
 ## Unimplemented Mach traps
 
@@ -74,11 +74,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 45 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 12 | unimplemented |
+| [`emulator/devfd.go`](emulator/devfd.go) | 1 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
@@ -291,7 +292,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (45)</summary>
+<summary><code>emulator/bsd.go</code> (51)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -311,6 +312,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.zeroPages` | `unimplemented` | madvise to zero pages (MADV_ZERO) of memory of a kind that was not measured: <name> |
 | `machExclaves` | `unimplemented` | exclaves_ctl_trap on a chip that may have exclaves |
 | `sysAcct` | `unimplemented` | acct as root |
+| `sysAdjtime` | `unimplemented` | adjtime as root |
 | `sysAuditon` | `unimplemented` | auditon as root |
 | `sysAuditon` | `unimplemented` | auditon setting the flags of the caller's audit session |
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_BLOB of a process whose signature was not read |
@@ -330,7 +332,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
+| `sysNtpAdjtime` | `unimplemented` | ntp_adjtime with modes != 0 as root |
 | `sysPersona` | `unimplemented` | persona request %d |
+| `sysPidResume` | `unimplemented` | pid_resume as root |
+| `sysPidShutdownSockets` | `unimplemented` | pid_shutdown_sockets as root |
+| `sysPidSuspend` | `unimplemented` | pid_suspend as root |
 | `sysProcInfo` | `unimplemented` | proc_info call %d, flavor %d |
 | `sysProcInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
 | `sysProcInfo` | `unimplemented` | proc_info_extended_id of the kernel, pid 0 |
@@ -339,6 +345,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysReboot` | `unimplemented` | <what> |
 | `sysSetpriority` | `unimplemented` | setpriority of another process of the caller's own |
 | `sysSetrlimit` | `unimplemented` | setrlimit of how much memory a process may have, to a size |
+| `sysSettimeofday` | `unimplemented` | settimeofday as root |
 | `sysVfsPurge` | `unimplemented` | vfs_purge as root |
 
 </details>
@@ -413,6 +420,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `datagrams.sendmsg` | `unimplemented` | something beside the bytes of a message sent over a datagram socket |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
 | `datagrams.shutdown` | `unimplemented` | shutdown of a datagram socket |
+
+</details>
+
+<details>
+<summary><code>emulator/devfd.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `init` | `unimplemented` | fchmodat with flags other than AT_SYMLINK_NOFOLLOW |
 
 </details>
 

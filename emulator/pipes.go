@@ -64,8 +64,9 @@ type pipeOp struct {
 	timed *thread
 	had   int
 	// Of a socket's (see sockets.go): that it sends, and how it was asked to.
-	sending bool
-	flags   uint64
+	sending     bool
+	flags       uint64
+	sendfileLen uint64 // non-zero for sendfile(2): user address of off_t *len out-parameter
 	// Of an accept: that it is one, and where the address of who connected is wanted.
 	accepting       bool
 	address, length uint64
@@ -506,6 +507,16 @@ func (m *Machine) streamChanged(id uint64) {
 			r, done := owner.tryPipeOp(waiter, op)
 			if op.trying = false; done {
 				t.pipeOp = nil
+				if op.sendfileLen != 0 {
+					sent := op.done
+					if r >= 0 {
+						sent = r
+					}
+					owner.write(op.sendfileLen, le64(uint64(max(sent, 0))))
+					if r >= 0 {
+						r = 0
+					}
+				}
 				t.answer = &result{x0: uint64(max(r, -r)), carry: r < 0}
 				t.wake()
 			}

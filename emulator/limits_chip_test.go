@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -619,6 +620,348 @@ func TestWave2SyscallsSysctlsAndDivergences(t *testing.T) {
 			t.Errorf("vfs.generic.maxtypenum missing")
 		} else if b, isBytes := v.([]byte); !isBytes || len(b) != 4 || le.Uint32(b) != 30 {
 			t.Errorf("vfs.generic.maxtypenum = %v, want le32(30)", v)
+		}
+	})
+}
+
+func TestWave3SyscallsAndDivergences(t *testing.T) {
+	p := newProcess(t)
+	home := p.m.user.home
+	onMain(func() {
+		str := func(s string) []byte { return append([]byte(s), 0) }
+
+		// 1. Constant ENOTSUP syscalls: swapon(85), set/get{s,w}groups(287..290)
+		for _, num := range []int64{85, 287, 288, 289, 290} {
+			if errc, c, _ := p.trap(num, 0, 0); !c || errc != eNOTSUP {
+				t.Errorf("syscall %d = (%d,%v), want ENOTSUP", num, errc, c)
+			}
+		}
+
+		// 2. settimeofday(122) & adjtime(140) -> EPERM for non-root even on NULL
+		for _, num := range []int64{122, 140} {
+			if errc, c, _ := p.trap(num, 0, 0); !c || errc != ePERM {
+				t.Errorf("syscall %d(NULL) = (%d,%v), want EPERM", num, errc, c)
+			}
+		}
+
+		// 3. setprivexec(152) toggles 0 -> 1 -> 0 -> 42 -> 0
+		for _, tc := range [][2]uint64{{0, 0}, {1, 0}, {0, 1}, {42, 0}, {0, 1}} {
+			if r, c, _ := p.trap(152, tc[0]); c || r != tc[1] {
+				t.Errorf("setprivexec(%d) = (%d,%v), want %d", tc[0], r, c, tc[1])
+			}
+		}
+
+		// 4. pid_suspend(433), pid_resume(434), pid_shutdown_sockets(436)
+		if errc, c, _ := p.trap(433, 999999); !c || errc != eSRCH {
+			t.Errorf("pid_suspend(999999) = (%d,%v), want ESRCH", errc, c)
+		}
+		if errc, c, _ := p.trap(433, uint64(p.pid)); !c || errc != ePERM {
+			t.Errorf("pid_suspend(self) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(434, uint64(p.pid)); !c || errc != ePERM {
+			t.Errorf("pid_resume(self) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(436, uint64(p.pid), 0); !c || errc != eINVAL {
+			t.Errorf("pid_shutdown_sockets(self,0) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(436, 999999, 1); !c || errc != eSRCH {
+			t.Errorf("pid_shutdown_sockets(999999,1) = (%d,%v), want ESRCH", errc, c)
+		}
+		if errc, c, _ := p.trap(436, uint64(p.pid), 1); !c || errc != ePERM {
+			t.Errorf("pid_shutdown_sockets(self,1) = (%d,%v), want EPERM", errc, c)
+		}
+
+		// 5. ntp_gettime(528) & ntp_adjtime(527)
+		const ntpBuf, txBuf = dataAddr + 0x100, dataAddr + 0x200
+		if errc, c, _ := p.trap(528, 0); !c || errc != eFAULT {
+			t.Errorf("ntp_gettime(NULL) = (%d,%v), want EFAULT", errc, c)
+		}
+		if r, c, _ := p.trap(528, ntpBuf); c || r != 0 {
+			t.Errorf("ntp_gettime = (%d,%v), want 0", r, c)
+		} else if p.u64(ntpBuf) == 0 || p.u64(ntpBuf+16) != 500000 {
+			t.Errorf("ntp_gettime fields sec=%d maxerr=%d", p.u64(ntpBuf), p.u64(ntpBuf+16))
+		}
+		p.write(txBuf, make([]byte, 136))
+		if r, c, _ := p.trap(527, txBuf); c || r != 0 {
+			t.Errorf("ntp_adjtime(modes=0) = (%d,%v), want 0", r, c)
+		}
+		p.write(txBuf, le32(1)) // MOD_OFFSET
+		if errc, c, _ := p.trap(527, txBuf); !c || errc != ePERM {
+			t.Errorf("ntp_adjtime(modes=1) = (%d,%v), want EPERM", errc, c)
+		}
+
+		// 6. delete(226) & exchangedata(223)
+		const p1, p2, pMiss, pDir = dataAddr + 0x400, dataAddr + 0x500, dataAddr + 0x600, dataAddr + 0x700
+		p.write(p1, str(home+"/w3_f1"))
+		p.write(p2, str(home+"/w3_f2"))
+		p.write(pMiss, str(home+"/w3_missing"))
+		p.write(pDir, str(home+"/w3_dir"))
+		fd1, c, _ := p.trap(5, p1, 0x202, 0o644) // O_CREAT|O_RDWR
+		if c {
+			t.Fatalf("open w3_f1 failed: %d", fd1)
+		}
+		fd2, c, _ := p.trap(5, p2, 0x202, 0o644)
+		if c {
+			t.Fatalf("open w3_f2 failed: %d", fd2)
+		}
+		p.trap(136, pDir, 0o755) // mkdir
+
+		if errc, c, _ := p.trap(226, p1); !c || errc != eBUSY {
+			t.Errorf("delete(open) = (%d,%v), want EBUSY", errc, c)
+		}
+		if errc, c, _ := p.trap(226, pDir); !c || errc != ePERM {
+			t.Errorf("delete(dir) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(223, 0, 0, 0); !c || errc != eFAULT {
+			t.Errorf("exchangedata(NULL) = (%d,%v), want EFAULT", errc, c)
+		}
+		if errc, c, _ := p.trap(223, p1, pMiss, 0); !c || errc != eNOENT {
+			t.Errorf("exchangedata(missing) = (%d,%v), want ENOENT", errc, c)
+		}
+		if errc, c, _ := p.trap(223, p1, p1, 0); !c || errc != eINVAL {
+			t.Errorf("exchangedata(same) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(223, pDir, p1, 0); !c || errc != eINVAL {
+			t.Errorf("exchangedata(dir) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(223, p1, p2, 0); !c || errc != eNOTSUP {
+			t.Errorf("exchangedata(f1,f2) = (%d,%v), want ENOTSUP", errc, c)
+		}
+		p.trap(6, fd1)
+		p.trap(6, fd2)
+		if r, c, _ := p.trap(226, p1); c || r != 0 {
+			t.Errorf("delete(closed) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(226, p1); !c || errc != eNOENT {
+			t.Errorf("delete(missing) = (%d,%v), want ENOENT", errc, c)
+		}
+
+		// 7. open_extended(277), umask_extended(278), mkfifo_extended(291), mkdir_extended(292)
+		const fsecAddr, badSec, extFile, extDir, extFifo = dataAddr + 0x800, dataAddr + 0x900, dataAddr + 0xA00, dataAddr + 0xB00, dataAddr + 0xC00
+		fsec := make([]byte, filesecHeader+aceSize)
+		le.PutUint32(fsec[0:], filesecMagic)
+		le.PutUint32(fsec[36:], 1)
+		copy(fsec[44:], groupPrefix)
+		fsec[44+15] = 0x0c // everybody
+		le.PutUint32(fsec[44+16:], acePermit)
+		le.PutUint32(fsec[44+20:], rightReadData)
+		p.write(fsecAddr, fsec)
+		p.write(badSec, make([]byte, filesecHeader)) // magic 0 -> EINVAL
+		p.write(extFile, str(home+"/w3_ext_f"))
+		p.write(extDir, str(home+"/w3_ext_d"))
+		p.write(extFifo, str(home+"/w3_ext_p"))
+
+		const kNone = uint64(kauthUIDNone)
+		if errc, c, _ := p.trap(277, extFile, 0x202, kNone, kNone, 0o640, badSec); !c || errc != eINVAL {
+			t.Errorf("open_extended(badmagic) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(277, extFile, 0x202, kNone, kNone, 0o640, 1); !c || errc != eFAULT {
+			t.Errorf("open_extended(xsec=1) = (%d,%v), want EFAULT", errc, c)
+		}
+		if errc, c, _ := p.trap(277, extFile, 0x202, 0, kNone, 0o640, 0); !c || errc != ePERM {
+			t.Errorf("open_extended(uid=0 nonroot) = (%d,%v), want EPERM", errc, c)
+		}
+		efd, c, _ := p.trap(277, extFile, 0x202, kNone, kNone, 0o640, fsecAddr)
+		if c {
+			t.Fatalf("open_extended(ACL) failed: %d", efd)
+		}
+		const stBuf, secOut, secSz = dataAddr + 0xD00, dataAddr + 0xE00, dataAddr + 0xF00
+		p.write(secSz, le64(256))
+		if r, c, _ := p.trap(343, efd, stBuf, secOut, secSz); c || r != 0 {
+			t.Fatalf("fstat64_extended = (%d,%v)", r, c)
+		}
+		if got := p.u32(secOut + 36); got != 1 {
+			t.Errorf("open_extended ACL count = %d, want 1", got)
+		}
+		p.trap(6, efd)
+
+		if errc, c, _ := p.trap(291, extFifo, 0, kNone, 0o640, 0); !c || errc != ePERM {
+			t.Errorf("mkfifo_extended(uid=0 nonroot) = (%d,%v), want EPERM", errc, c)
+		}
+		if r, c, _ := p.trap(291, extFifo, kNone, kNone, 0o640, fsecAddr); c || r != 0 {
+			t.Errorf("mkfifo_extended(ACL) = (%d,%v), want 0", r, c)
+		}
+		if r, c, _ := p.trap(292, extDir, 0, kNone, 0o750, fsecAddr); c || r != 0 {
+			t.Errorf("mkdir_extended(ACL) = (%d,%v), want 0", r, c)
+		}
+		if old, c, _ := p.trap(278, 0o077, 0x1000); c || old != 0o022 {
+			t.Errorf("umask_extended(077, 0x1000) = (%d,%v), want 022", old, c)
+		}
+		if old, c, _ := p.trap(278, 0o022, 0); c || old != 0o077 {
+			t.Errorf("umask_extended(022, 0) = (%d,%v), want 077", old, c)
+		}
+
+		// 8. sendfile(337) over AF_UNIX SOCK_STREAM
+		const sfPath, sfData, spAddr, lenAddr, hdtrAddr, iovAddr, rxBuf = dataAddr + 0x1000, dataAddr + 0x1100, dataAddr + 0x1200, dataAddr + 0x1220, dataAddr + 0x1240, dataAddr + 0x1280, dataAddr + 0x1300
+		p.write(sfPath, str(home+"/w3_sf"))
+		sfd, c, _ := p.trap(5, sfPath, 0x202, 0o644)
+		if c {
+			t.Fatalf("open w3_sf: %d", sfd)
+		}
+		p.write(sfData, []byte("0123456789abcdefghij"))
+		p.trap(4, sfd, sfData, 20)
+		p.trap(199, sfd, 0, 0) // lseek 0
+		if r, c, _ := p.trap(135, 1, 1, 0, spAddr); c || r != 0 {
+			t.Fatalf("socketpair: (%d,%v)", r, c)
+		}
+		s0, s1 := uint64(p.u32(spAddr)), uint64(p.u32(spAddr+4))
+
+		// Full file
+		p.write(lenAddr, le64(0))
+		if r, c, _ := p.trap(337, sfd, s0, 0, lenAddr, 0, 0); c || r != 0 {
+			t.Fatalf("sendfile full = (%d,%v)", r, c)
+		}
+		if sent := p.u64(lenAddr); sent != 20 {
+			t.Errorf("sendfile full len = %d, want 20", sent)
+		}
+		n, _, _ := p.trap(3, s1, rxBuf, 64)
+		if got := string(p.read(rxBuf, n)); got != "0123456789abcdefghij" {
+			t.Errorf("sendfile full data = %q", got)
+		}
+		// hdtr with len=7 (4 hdr + 3 file + 4 trl = 11)
+		const hdrData, trlData = dataAddr + 0x1400, dataAddr + 0x1420
+		p.write(hdrData, []byte("HDR:"))
+		p.write(trlData, []byte(":TRL"))
+		p.write(iovAddr, le64(hdrData, 4, trlData, 4))
+		p.write(hdtrAddr, le64(iovAddr, 1, iovAddr+16, 1))
+		p.write(lenAddr, le64(7))
+		if r, c, _ := p.trap(337, sfd, s0, 0, lenAddr, hdtrAddr, 0); c || r != 0 {
+			t.Fatalf("sendfile hdtr = (%d,%v)", r, c)
+		}
+		if sent := p.u64(lenAddr); sent != 11 {
+			t.Errorf("sendfile hdtr len = %d, want 11", sent)
+		}
+		n, _, _ = p.trap(3, s1, rxBuf, 64)
+		if got := string(p.read(rxBuf, n)); got != "HDR:012:TRL" {
+			t.Errorf("sendfile hdtr data = %q, want HDR:012:TRL", got)
+		}
+		// Error cases
+		if errc, c, _ := p.trap(337, sfd, s0, 0, 0, 0, 0); !c || errc != eINVAL {
+			t.Errorf("sendfile(NULL len) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(337, sfd, s0, 0, lenAddr, 0, 1); !c || errc != eINVAL {
+			t.Errorf("sendfile(flags=1) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(337, sfd, sfd, 0, lenAddr, 0, 0); !c || errc != eNOTSOCK {
+			t.Errorf("sendfile(non-sock) = (%d,%v), want ENOTSOCK", errc, c)
+		}
+		if pr, c, _ := p.trap(42); !c {
+			pw := p.uc.reg(regX0 + 1)
+			if errc, c, _ := p.trap(337, pr, s0, 0, lenAddr, 0, 0); !c || errc != eNOTSUP {
+				t.Errorf("sendfile(pipe) = (%d,%v), want ENOTSUP", errc, c)
+			}
+			p.trap(6, pr)
+			p.trap(6, pw)
+		}
+		p.trap(6, s0)
+		p.trap(6, s1)
+		p.trap(6, sfd)
+
+		// 9. /dev/fd/* *at syscalls & stat mode masking
+		const devfdPath, f755Path, relFd, relBad, otherPath = dataAddr + 0x1500, dataAddr + 0x1540, dataAddr + 0x1580, dataAddr + 0x15A0, dataAddr + 0x15C0
+		p.write(devfdPath, str("/dev/fd"))
+		p.write(f755Path, str(home+"/w3_755"))
+		p.write(otherPath, str(home+"/w3_other"))
+		p.write(relBad, str("9999"))
+		f755, c, _ := p.trap(5, f755Path, 0x202, 0o755)
+		if c {
+			t.Fatalf("open w3_755: %d", f755)
+		}
+		p.trap(124, f755, 0o755) // fchmod 0755
+		p.trap(6, f755)
+
+		fdfd, c, _ := p.trap(5, devfdPath, 0x100000, 0) // O_RDONLY|O_DIRECTORY
+		if c {
+			t.Fatalf("open /dev/fd: %d", fdfd)
+		}
+		for _, tc := range []struct {
+			flags    uint64
+			wantMode uint16
+		}{
+			{0, 0o100444}, // O_RDONLY
+			{1, 0o100200}, // O_WRONLY
+			{2, 0o100644}, // O_RDWR
+		} {
+			fd, c, _ := p.trap(5, f755Path, tc.flags, 0)
+			if c {
+				t.Fatalf("open(%d): %d", tc.flags, fd)
+			}
+			p.write(relFd, str(strconv.FormatUint(fd, 10)))
+			if r, c, _ := p.trap(470, fdfd, relFd, stBuf, 0); c || r != 0 {
+				t.Fatalf("fstatat64(/dev/fd/%d) = (%d,%v)", fd, r, c)
+			}
+			if got := le.Uint16(p.read(stBuf+4, 2)); got != tc.wantMode {
+				t.Errorf("stat(/dev/fd/N) flags=%d mode=%#o, want %#o", tc.flags, got, tc.wantMode)
+			}
+			// fstat still reports 0100755
+			if r, c, _ := p.trap(339, fd, stBuf); c || r != 0 {
+				t.Fatalf("fstat64(%d) = (%d,%v)", fd, r, c)
+			}
+			if got := le.Uint16(p.read(stBuf+4, 2)); got != 0o100755 {
+				t.Errorf("fstat(%d) mode=%#o, want 0100755", fd, got)
+			}
+			p.trap(6, fd)
+		}
+		// *at operations on /dev/fd/N
+		rwfd, _, _ := p.trap(5, f755Path, 2, 0)
+		p.write(relFd, str(strconv.FormatUint(rwfd, 10)))
+		atCwd := ^uint64(1)
+		if r, c, _ := p.trap(467, fdfd, relFd, 0o600, 0); c || r != 0 {
+			t.Errorf("fchmodat(/dev/fd/N) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(467, fdfd, relBad, 0o600, 0); !c || errc != eBADF {
+			t.Errorf("fchmodat(/dev/fd/9999) = (%d,%v), want EBADF", errc, c)
+		}
+		if r, c, _ := p.trap(214, fdfd, relFd, 0, 0); c || r != 0 {
+			t.Errorf("fchflagsat(/dev/fd/N) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(472, fdfd, relFd, 0); !c || errc != ePERM {
+			t.Errorf("unlinkat(/dev/fd/N, 0) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(472, fdfd, relFd, 0x80); !c || errc != eNOTDIR {
+			t.Errorf("unlinkat(/dev/fd/N, REMOVEDIR) = (%d,%v), want ENOTDIR", errc, c)
+		}
+		if errc, c, _ := p.trap(473, fdfd, relFd, rxBuf, 64); !c || errc != eINVAL {
+			t.Errorf("readlinkat(/dev/fd/N) = (%d,%v), want EINVAL", errc, c)
+		}
+		if errc, c, _ := p.trap(465, fdfd, relFd, atCwd, otherPath); !c || errc != eXDEV {
+			t.Errorf("renameat(/dev/fd/N, other) = (%d,%v), want EXDEV", errc, c)
+		}
+		if errc, c, _ := p.trap(488, fdfd, relFd, atCwd, otherPath, 0); !c || errc != eXDEV {
+			t.Errorf("renameatx_np(/dev/fd/N, other) = (%d,%v), want EXDEV", errc, c)
+		}
+		if errc, c, _ := p.trap(471, fdfd, relFd, atCwd, otherPath, 0); !c || errc != ePERM {
+			t.Errorf("linkat(/dev/fd/N, other) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(474, otherPath, fdfd, relFd); !c || errc != ePERM {
+			t.Errorf("symlinkat(x, /dev/fd/N) = (%d,%v), want EPERM", errc, c)
+		}
+		if errc, c, _ := p.trap(475, fdfd, relFd, 0o755); !c || errc != eEXIST {
+			t.Errorf("mkdirat(/dev/fd/N) = (%d,%v), want EEXIST", errc, c)
+		}
+		if errc, c, _ := p.trap(553, fdfd, relFd, 0o600); !c || errc != eEXIST {
+			t.Errorf("mkfifoat(/dev/fd/N) = (%d,%v), want EEXIST", errc, c)
+		}
+		if errc, c, _ := p.trap(554, fdfd, relFd, syscall.S_IFIFO|0o600, 0); !c || errc != eEXIST {
+			t.Errorf("mknodat(/dev/fd/N) = (%d,%v), want EEXIST", errc, c)
+		}
+		p.trap(6, rwfd)
+		p.trap(6, fdfd)
+
+		// 10. issetugid tracks setuid-family credential changes (and stays 0 on no-op)
+		if r, c, _ := p.trap(327); c || r != 0 {
+			t.Fatalf("initial issetugid = (%d,%v), want 0", r, c)
+		}
+		uid := p.uid
+		p.trap(23, uint64(uid)) // setuid(self) -> no-op
+		if r, c, _ := p.trap(327); c || r != 0 {
+			t.Errorf("issetugid after no-op setuid = (%d,%v), want 0", r, c)
+		}
+		// Become root and drop to uid 501 -> sets P_SUGID
+		p.setIDs(0, 0, otherIDs{0, 0, 0, 0})
+		p.trap(183, 501) // seteuid(501)
+		if r, c, _ := p.trap(327); c || r != 1 {
+			t.Errorf("issetugid after seteuid(501) = (%d,%v), want 1", r, c)
 		}
 	})
 }

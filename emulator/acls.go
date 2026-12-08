@@ -73,6 +73,31 @@ func (p *Process) readFilesec(addr uint64) (list *acl, remove, noList bool, errn
 	return list, false, false, 0
 }
 
+// readCreateFilesec reads a filesec_t passed to creation syscalls (open_extended, mkdir_extended,
+// mkfifo_extended). Unlike chmod_extended, addr == 1 is NOT FILESEC_REMOVE_ACL and faults as a
+// bad user address (EFAULT), as measured on macOS 27.2.1.
+func (p *Process) readCreateFilesec(addr uint64) (*acl, int64) {
+	if addr == 0 {
+		return nil, 0
+	}
+	head := p.read(addr, filesecHeader)
+	count := le.Uint32(head[36:])
+	switch {
+	case le.Uint32(head) != filesecMagic:
+		return nil, -eINVAL
+	case count == filesecNoACL:
+		return nil, 0
+	case count > aclMost:
+		return nil, -eINVAL
+	}
+	list := &acl{flags: le.Uint32(head[40:])}
+	entries := p.read(addr+filesecHeader, uint64(count)*aceSize)
+	for i := uint32(0); i < count; i++ {
+		list.entries = append(list.entries, entries[i*aceSize:(i+1)*aceSize])
+	}
+	return list, 0
+}
+
 // setACL gives a host file a list, or takes its list off: a list of no entries is none, as a
 // Mac says of a file that was given one.
 func (m *Machine) setACL(id hostFile, list *acl) {

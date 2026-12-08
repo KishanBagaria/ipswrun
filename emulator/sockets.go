@@ -761,3 +761,131 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 	}
 	return f.sock.proto.getpeername(p, f.sock, a)
 }
+
+// sysSendfile is sendfile(fd, s, offset, *len, hdtr, flags) (syscall 337), as measured on
+// macOS 27.2.1: sends optional hdtr headers, regular-file bytes from offset (without advancing
+// fd's seek position), and optional hdtr trailers to a connected stream socket (AF_UNIX
+// SOCK_STREAM or TCP), writing the total byte count sent into *len. Headers count toward a
+// positive *len; trailers are always sent in full; *len == 0 sends through EOF.
+func sysSendfile(p *Process, a []uint64) int64 {
+	if int32(a[5]) != 0 {
+		return -eINVAL
+	}
+	lenAddr := a[3]
+	if lenAddr == 0 {
+		return -eINVAL
+	}
+	offset := int64(a[2])
+	if offset < 0 {
+		return -eINVAL
+	}
+	want := int64(p.u64(lenAddr))
+	src := p.fds[a[0]]
+	if src == nil || src.accessMode() == 1 { // O_WRONLY
+		return -eBADF
+	}
+	sf, errno := p.socketOf(a[1])
+	if errno != 0 {
+		return errno
+	}
+	if sf.sock.local() == nil && sf.sock.tcpProto() == nil {
+		return -eINVAL
+	}
+	if _, custom := src.(customStatter); custom {
+		return -eNOTSUP
+	}
+	info, errno := p.describeFD(src)
+	if errno != 0 {
+		return errno
+	}
+	if info.mode&syscall.S_IFMT != syscall.S_IFREG {
+		return -eNOTSUP
+	}
+	readIOVs := func(iovAddr uint64, cnt int32) ([]byte, int64) {
+		if cnt < 0 {
+			return nil, -eINVAL
+		}
+		if cnt == 0 {
+			return nil, 0
+		}
+		var out []byte
+		for i := int32(0); i < cnt; i++ {
+			base := p.u64(iovAddr + 16*uint64(i))
+			size := p.u64(iovAddr + 16*uint64(i) + 8)
+			if size > 0 {
+				out = append(out, p.read(base, size)...)
+			}
+		}
+		return out, 0
+	}
+	var payload []byte
+	var hdrLen int64
+	var trlAddr uint64
+	var trlCnt int32
+	if hdtr := a[4]; hdtr != 0 {
+		hdrAddr := p.u64(hdtr)
+		hdrCnt := int32(p.u32(hdtr + 8))
+		trlAddr = p.u64(hdtr + 16)
+		trlCnt = int32(p.u32(hdtr + 24))
+		hdrs, err := readIOVs(hdrAddr, hdrCnt)
+		if err != 0 {
+			return err
+		}
+		payload = append(payload, hdrs...)
+		hdrLen = int64(len(hdrs))
+	}
+	var fileWant int64
+	if remain := info.size - offset; remain > 0 {
+		switch {
+		case want == 0:
+			fileWant = remain
+		case want > hdrLen:
+			fileWant = min(remain, want-hdrLen)
+		}
+	}
+	for pos, left := uint64(offset), uint64(fileWant); left > 0; {
+		chunk := min(left, 1<<20)
+		data, err := src.pread(p, pos, chunk)
+		if err != 0 {
+			return err
+		}
+		if len(data) == 0 {
+			break
+		}
+		payload = append(payload, data...)
+		pos += uint64(len(data))
+		left -= uint64(len(data))
+	}
+	if trlCnt != 0 || a[4] != 0 {
+		trls, err := readIOVs(trlAddr, trlCnt)
+		if err != 0 {
+			return err
+		}
+		payload = append(payload, trls...)
+	}
+	if len(payload) == 0 {
+		if t := sf.sock.tcpProto(); t != nil {
+			if t.state != tcpConnected {
+				return -eNOTCONN
+			}
+		} else if sf.sock.peer == nil {
+			return -eNOTCONN
+		}
+		p.write(lenAddr, le64(0))
+		return 0
+	}
+	r := p.socketSend(sf, payload, 0, false)
+	if p.current.state == waiting && p.current.pipeOp != nil {
+		p.current.pipeOp.sendfileLen = lenAddr
+		return 0
+	}
+	if r < 0 {
+		p.write(lenAddr, le64(0))
+		return r
+	}
+	p.write(lenAddr, le64(uint64(r)))
+	if uint64(r) < uint64(len(payload)) && sf.flags&flagNonblock != 0 {
+		return -eAGAIN
+	}
+	return 0
+}
