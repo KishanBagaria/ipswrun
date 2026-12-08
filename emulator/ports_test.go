@@ -397,3 +397,99 @@ func TestTaskVMInfoTaskNameAndThreadGetExceptionPorts(t *testing.T) {
 		}
 	})
 }
+
+func TestMachPortContextAndHostProcessorSets(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const out, msg, in = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000
+		self := uint64(machTaskSelf(p, nil))
+		if x0, _, stopped := p.trap(-16, self, rightReceive, out); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_port_allocate: %#x %q", x0, stopped)
+		}
+		portName := p.u32(out)
+
+		getCtx := func(name uint32) (uint32, uint64) {
+			req := append(make([]byte, 32), le32(name)...)
+			rep := migPortGetContext(p, req).body
+			if code := le.Uint32(rep[8:]); code != 0 {
+				return code, 0
+			}
+			return 0, le.Uint64(rep[12:])
+		}
+		setCtx := func(name uint32, ctx uint64) uint32 {
+			req := append(append(make([]byte, 32), le32(name)...), le64(ctx)...)
+			return le.Uint32(migPortSetContext(p, req).body[8:])
+		}
+
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0 {
+			t.Fatalf("initial get_context = (%d, %#x), want (0, 0)", code, ctx)
+		}
+		if code := setCtx(portName, 0x123456789abcdef0); code != 0 {
+			t.Fatalf("set_context = %d, want 0", code)
+		}
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0x123456789abcdef0 {
+			t.Fatalf("get_context after set = (%d, %#x)", code, ctx)
+		}
+		for _, tc := range []struct {
+			label string
+			name  uint32
+			want  uint32
+		}{
+			{"null", 0, kernInvalidRight},
+			{"dead", portDead, kernInvalidRight},
+			{"unknown", 0xdead, kernInvalidName},
+			{"host_self", uint32(machHostSelf(p, nil)), kernInvalidRight},
+		} {
+			if code := setCtx(tc.name, 1); code != tc.want {
+				t.Errorf("set_context(%s) = %d, want %d", tc.label, code, tc.want)
+			}
+		}
+		p.trap(-16, self, rightPortSet, out)
+		pset := p.u32(out)
+		if code := setCtx(pset, 1); code != kernInvalidRight {
+			t.Errorf("set_context(port_set) = %d, want %d", code, kernInvalidRight)
+		}
+		if code, _ := getCtx(pset); code != kernInvalidRight {
+			t.Errorf("get_context(port_set) = %d, want %d", code, kernInvalidRight)
+		}
+		// Non-strict guarded port allows updating context.
+		p.trap(-41, self, uint64(portName), 0x42, 0)
+		if code := setCtx(portName, 0x99); code != 0 {
+			t.Errorf("set_context(non-strict guarded) = %d, want 0", code)
+		}
+		if code, ctx := getCtx(portName); code != 0 || ctx != 0x99 {
+			t.Errorf("get_context(non-strict guarded) = (%d, %#x), want (0, 0x99)", code, ctx)
+		}
+
+		// host_processor_sets (419): KERN_INVALID_ARGUMENT for non-root, single default pset for root.
+		p.trap(-16, self, rightReceive, out)
+		answers := p.u32(out)
+		ask := func(to, id uint32) []byte {
+			req := header(copySend|makeSendOnce<<8, 24, answers, id)
+			le.PutUint32(req[8:], to)
+			p.write(msg, req)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(req))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d: %#x %q", id, x0, stopped)
+			}
+			p.write(in, make([]byte, 4096))
+			if x0, _, stopped := p.trap(-31, in, machRcvMsg|machRcvTimeout, 0, 4096, uint64(answers), 0); x0 != 0 || stopped != "" || p.u32(in+20) != id+100 {
+				t.Fatalf("reply %d: %#x %q id=%d", id, x0, stopped, p.u32(in+20))
+			}
+			return p.read(in+24, uint64(p.u32(in+4)-24))
+		}
+		host := uint32(machHostSelf(p, nil))
+		p.uid = 501
+		if rep := ask(host, 419); le.Uint32(rep[8:]) != kernInvalidArg {
+			t.Fatalf("non-root host_processor_sets = %d, want %d", le.Uint32(rep[8:]), kernInvalidArg)
+		}
+		p.uid = 0
+		defPset := le.Uint32(ask(host, 213)[4:])
+		rep := ask(host, 419)
+		if descCnt, count := le.Uint32(rep[0:]), le.Uint32(rep[28:]); descCnt != 1 || count != 1 {
+			t.Fatalf("host_processor_sets desc=%d count=%d, want 1, 1", descCnt, count)
+		}
+		if gotPset := p.u32(le.Uint64(rep[4:])); gotPset != defPset {
+			t.Errorf("host_processor_sets[0] = %#x, want default %#x", gotPset, defPset)
+		}
+	})
+}

@@ -668,3 +668,50 @@ func TestIOKitSetProperties(t *testing.T) {
 		}
 	})
 }
+
+func TestIOResourcesPropertiesBinBuf(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const out, msg, in, bufAddr = dataAddr + 0x40, dataAddr + 0x100, dataAddr + 0x2000, dataAddr + 0x6000
+		p.trap(-16, uint64(machTaskSelf(p, nil)), rightReceive, out)
+		answers := p.u32(out)
+		ask := func(to, id uint32, body []byte) []byte {
+			request := append(header(copySend|makeSendOnce<<8, uint32(24+len(body)), answers, id), body...)
+			le.PutUint32(request[8:], to)
+			p.write(msg, request)
+			if x0, _, stopped := p.trap(-31, msg, machSendMsg, uint64(len(request))); x0 != 0 || stopped != "" {
+				t.Fatalf("request %d to %#x: %#x %q", id, to, x0, stopped)
+			}
+			p.write(in, make([]byte, 8192))
+			if x0, _, stopped := p.trap(-31, in, machRcvMsg|machRcvTimeout, 0, 8192, uint64(answers), 0); x0 != 0 || stopped != "" || p.u32(in+20) != id+100 {
+				t.Fatalf("answer to request %d: %#x %q id %d", id, x0, stopped, p.u32(in+20))
+			}
+			return p.read(in+24, uint64(p.u32(in+4)-24))
+		}
+
+		p.m.resources = map[string]any{"CustomRes": true}
+		main := le.Uint32(ask(uint32(machHostSelf(p, nil)), 205, nil)[4:])
+		match := le32(ioSerializeMagic, ioLast|ioDictionaryType<<24|1, ioSymbolType<<24|16)
+		match = append(append(match, "IOProviderClass\x00"...), le32(ioLast|ioStringType<<24|11)...)
+		match = xpcPadded(append(match, "IOResources"...))
+		searchBody := append(append(bytes.Clone(ndr), le32(uint32(len(match)))...), match...)
+		resPort := le.Uint32(ask(main, 2880, searchBody)[4:])
+		if resPort == 0 {
+			t.Fatalf("IOResources service port is 0")
+		}
+		rep := ask(resPort, 2888, append(bytes.Clone(ndr), le64(bufAddr, 4096)...))
+		if code := le.Uint32(rep[8:]); code != 0 {
+			t.Fatalf("IOResources 2888 ret=%#x", code)
+		}
+		val, _, ok := ioUnserialize(p.read(bufAddr, uint64(le.Uint32(rep[12:]))))
+		if !ok {
+			t.Fatalf("IOResources 2888 invalid serialized dict")
+		}
+		dict := val.(map[string]any)
+		for _, k := range []string{"IOKit", "IOBSD", "CustomRes"} {
+			if dict[k] != true {
+				t.Errorf("IOResources 2888[%q] = %v, want true", k, dict[k])
+			}
+		}
+	})
+}

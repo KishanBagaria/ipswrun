@@ -781,3 +781,46 @@ func TestThreadSuspendAndResume(t *testing.T) {
 		}
 	})
 }
+
+func TestMachWaitUntil(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		// Past and current deadlines return KERN_SUCCESS (0) immediately without sleeping.
+		if x0, _, stopped := p.trap(-90, 1); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(1) = %#x %q, want 0", x0, stopped)
+		}
+		if x0, _, stopped := p.trap(-90, p.m.clock.ticks()); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(now) = %#x %q, want 0", x0, stopped)
+		}
+
+		// Deadline 0 waits indefinitely until interrupted by a signal -> KERN_ABORTED (14).
+		p.current.state = runnable
+		if x0, _, stopped := p.trap(-90, 0); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(0) trap = %#x %q", x0, stopped)
+		}
+		if p.current.state != waiting || p.current.kind != waitMachSleep || !p.current.deadline.IsZero() {
+			t.Fatalf("mach_wait_until(0) state=%v kind=%v deadline=%v", p.current.state, p.current.kind, p.current.deadline)
+		}
+		if !p.interrupt4(p.current, 30) { // SIGUSR1
+			t.Fatalf("interrupt4 did not wake waitMachSleep")
+		}
+		if p.current.answer == nil || p.current.answer.x0 != kernAborted || p.current.answer.carry {
+			t.Fatalf("interrupted mach_wait_until(0) answer = %+v, want {x0:%d carry:false}", p.current.answer, kernAborted)
+		}
+
+		// Future deadline sets a non-zero deadline and wakes cleanly.
+		p.current.answer = nil
+		future := p.m.clock.ticks() + 240000 // ~10ms at 24 MHz
+		if x0, _, stopped := p.trap(-90, future); x0 != 0 || stopped != "" {
+			t.Fatalf("mach_wait_until(future) = %#x %q", x0, stopped)
+		}
+		if p.current.state != waiting || p.current.kind != waitMachSleep || p.current.deadline.IsZero() {
+			t.Fatalf("mach_wait_until(future) state=%v kind=%v deadline=%v", p.current.state, p.current.kind, p.current.deadline)
+		}
+		if d := p.current.deadline.Sub(p.m.clock.now()); d <= 0 || d > time.Second {
+			t.Fatalf("unexpected deadline delta %v", d)
+		}
+		p.current.wake()
+		p.current.answer = nil
+	})
+}

@@ -3,6 +3,8 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -655,6 +657,504 @@ func TestKqueuePollProcPipeAndNestedKQ(t *testing.T) {
 		p.serveKevents()
 		if p.current.state != runnable || p.current.answer == nil || p.current.answer.x0 != 1 || le.Uint16(p.read(pfdAddr+6, 2)) != pollIn|pollRdNorm {
 			t.Errorf("poll(kq) after trigger: state=%v answer=%+v revents=%#x", p.current.state, p.current.answer, le.Uint16(p.read(pfdAddr+6, 2)))
+		}
+	})
+}
+
+func TestPipe2Dup3AndVectorIO(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			oNonblock, oCloexec, oClofork = 0x4, 0x01000000, 0x08000000
+			iovAddr, bufA, bufB           = dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
+			pathAddr, rbuf1, rbuf2, riov  = dataAddr + 0x400, dataAddr + 0x500, dataAddr + 0x600, dataAddr + 0x700
+			guardAddr                     = dataAddr + 0x800
+		)
+		// pipe2 and dup3
+		r0 := uint64(p.result(t, "pipe2", 0, oCloexec|oNonblock|oClofork))
+		r1 := p.x(1)
+		if !p.cloexec[r0] || !p.cloexec[r1] || !p.clofork[r0] || !p.clofork[r1] {
+			t.Errorf("pipe2 did not set cloexec/clofork on both ends")
+		}
+		if p.fds[r0].base().flags&flagNonblock == 0 || p.fds[r1].base().flags&flagNonblock == 0 {
+			t.Errorf("pipe2 did not set O_NONBLOCK on both ends")
+		}
+		if got := p.result(t, "pipe2", 0, 0x100); got != -eINVAL {
+			t.Errorf("pipe2 invalid flag = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "dup3", r0, r0, 0); got != -eINVAL {
+			t.Errorf("dup3(same) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "dup3", r0, 50, oNonblock); got != -eINVAL {
+			t.Errorf("dup3(O_NONBLOCK) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "dup3", r0, 50, oCloexec|oClofork); got != 50 || !p.cloexec[50] || !p.clofork[50] {
+			t.Errorf("dup3(r0, 50, CLOEXEC|CLOFORK) = %d cloexec=%v clofork=%v", got, p.cloexec[50], p.clofork[50])
+		}
+		p.write(bufA, []byte("hello "))
+		p.write(bufB, []byte("world"))
+		p.write(iovAddr, slices.Concat(le64(bufA, 6), le64(bufB, 5)))
+		if got := p.result(t, "preadv", r0, iovAddr, 1, 0); got != -eSPIPE {
+			t.Errorf("preadv(pipe) = %d, want -ESPIPE", got)
+		}
+		if got := p.result(t, "pwritev", r1, iovAddr, 1, 0); got != -eSPIPE {
+			t.Errorf("pwritev(pipe) = %d, want -ESPIPE", got)
+		}
+		p.result(t, "close", 50)
+		p.result(t, "close", r0)
+		p.result(t, "close", r1)
+
+		// Regular file: pwritev, preadv, guarded_writev_np, guarded_ftruncate_np, and MAP_SHARED coherence.
+		p.write(pathAddr, str(GuestHome+"/pv.bin"))
+		fd := uint64(p.result(t, "open", pathAddr, 0x202, 0o644))
+		if got := p.result(t, "pwritev", fd, iovAddr, 2, 4); got != 11 {
+			t.Fatalf("pwritev = %d, want 11", got)
+		}
+		if got := p.result(t, "lseek", fd, 0, 1); got != 0 {
+			t.Errorf("offset after pwritev = %d, want 0", got)
+		}
+		p.write(riov, slices.Concat(le64(rbuf1, 5), le64(rbuf2, 6)))
+		if got := p.result(t, "preadv", fd, riov, 2, 4); got != 11 {
+			t.Fatalf("preadv = %d, want 11", got)
+		}
+		if got := string(p.read(rbuf1, 5)) + string(p.read(rbuf2, 6)); got != "hello world" {
+			t.Errorf("preadv data = %q, want %q", got, "hello world")
+		}
+		if got := p.result(t, "preadv", fd, riov, 2, ^uint64(0)); got != -eINVAL {
+			t.Errorf("preadv(-1 off) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "preadv", fd, riov, 0, 0); got != -eINVAL {
+			t.Errorf("preadv(iovcnt=0) = %d, want -EINVAL", got)
+		}
+		p.write(guardAddr, le64(0x1234))
+		if got := p.result(t, "guarded_writev_np", fd, guardAddr, iovAddr, 2); got != 11 {
+			t.Errorf("guarded_writev_np = %d, want 11", got)
+		}
+		if got := p.result(t, "guarded_ftruncate_np", fd, guardAddr, 4); got != 0 {
+			t.Errorf("guarded_ftruncate_np = %d, want 0", got)
+		}
+		if info, errno := p.describeFD(p.fds[fd]); errno != 0 || info.size != 4 {
+			t.Errorf("size after guarded_ftruncate_np = (%d, errno=%d), want 4", info.size, errno)
+		}
+		mapped := uint64(p.result(t, "mmap", 0, pageSize, 3, 1, fd, 0)) // PROT_READ|PROT_WRITE, MAP_SHARED
+		p.write(bufA, []byte("XY"))
+		p.write(bufB, []byte("ZW"))
+		p.write(iovAddr, slices.Concat(le64(bufA, 2), le64(bufB, 2)))
+		if got := p.result(t, "pwritev", fd, iovAddr, 2, 0); got != 4 {
+			t.Fatalf("pwritev on MAP_SHARED = %d, want 4", got)
+		}
+		if got := string(p.read(mapped, 4)); got != "XYZW" {
+			t.Errorf("MAP_SHARED after pwritev = %q, want XYZW", got)
+		}
+		p.write(mapped, []byte("1234"))
+		p.write(riov, slices.Concat(le64(rbuf1, 2), le64(rbuf2, 2)))
+		if got := p.result(t, "preadv", fd, riov, 2, 0); got != 4 {
+			t.Fatalf("preadv on MAP_SHARED = %d, want 4", got)
+		}
+		if got := string(p.read(rbuf1, 2)) + string(p.read(rbuf2, 2)); got != "1234" {
+			t.Errorf("preadv after MAP_SHARED write = %q, want 1234", got)
+		}
+		p.result(t, "munmap", mapped, pageSize)
+		p.result(t, "close", fd)
+	})
+}
+
+func TestMlockAndMemorystatus(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		if got := p.result(t, "mlock", dataAddr, pageSize); got != 0 {
+			t.Errorf("mlock(valid) = %d, want 0", got)
+		}
+		if got := p.result(t, "munlock", dataAddr, pageSize); got != 0 {
+			t.Errorf("munlock(valid) = %d, want 0", got)
+		}
+		if got := p.result(t, "mlock", ^uint64(0xfff), 0x20000); got != -eINVAL {
+			t.Errorf("mlock(overflow) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "mlock", vaLimit, pageSize); got != -eNOMEM {
+			t.Errorf("mlock(>vaLimit) = %d, want -ENOMEM", got)
+		}
+		if got := p.result(t, "mlock", dataAddr, guestMemory+pageSize); got != -ePERM {
+			t.Errorf("mlock(>guestMemory, user) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "munlock", dataAddr, guestMemory+pageSize); got != -eNOMEM {
+			t.Errorf("munlock(>guestMemory) = %d, want -ENOMEM", got)
+		}
+		if got := p.result(t, "mlockall", 1); got != -eNOSYS {
+			t.Errorf("mlockall = %d, want -ENOSYS", got)
+		}
+		if got := p.result(t, "munlockall"); got != -eNOSYS {
+			t.Errorf("munlockall = %d, want -ENOSYS", got)
+		}
+		if got := p.result(t, "memorystatus_available_memory"); got != 0 {
+			t.Errorf("memorystatus_available_memory(macOS) = %d, want 0", got)
+		}
+	})
+}
+
+func TestSymlinkFreadlinkLoopAndUnlinkat(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			pathAddr, symTarget, symPath, linkBuf = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
+			subDir, dotDot, loopPath, stBuf       = dataAddr + 0x400, dataAddr + 0x500, dataAddr + 0x600, dataAddr + 0x700
+			longAddr, argAddr, outAddr            = dataAddr + 0x1000, dataAddr + 0x1800, dataAddr + 0x1820
+		)
+		atCwd := ^uint64(1)
+		p.write(pathAddr, str(GuestHome+"/reg.txt"))
+		rfd := uint64(p.result(t, "open", pathAddr, 0x202, 0o644))
+		p.write(symTarget, str("abcdefghij"))
+		p.write(symPath, str(GuestHome+"/sym"))
+		p.result(t, "symlink", symTarget, symPath)
+
+		// open(O_SYMLINK) + freadlink
+		lfd := uint64(p.result(t, "open", symPath, 0x200000, 0))
+		if info, errno := p.describeFD(p.fds[lfd]); errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFLNK {
+			t.Errorf("fstat(O_SYMLINK) mode=%#o errno=%d, want S_IFLNK", info.mode, errno)
+		}
+		if got := p.result(t, "freadlink", lfd, linkBuf, 4); got != 4 || string(p.read(linkBuf, 4)) != "abcd" {
+			t.Errorf("freadlink trunc 4 = %d %q", got, string(p.read(linkBuf, 4)))
+		}
+		if got := p.result(t, "freadlink", lfd, linkBuf, 64); got != 10 || string(p.read(linkBuf, 10)) != "abcdefghij" {
+			t.Errorf("freadlink full = %d", got)
+		}
+		if got := p.result(t, "freadlink", lfd, 0, 0); got != 0 {
+			t.Errorf("freadlink(NULL, 0) = %d, want 0", got)
+		}
+		if got := p.result(t, "freadlink", lfd, 0, 10); got != -eFAULT {
+			t.Errorf("freadlink(NULL, 10) = %d, want -EFAULT", got)
+		}
+		if got := p.result(t, "freadlink", rfd, linkBuf, 16); got != -eINVAL {
+			t.Errorf("freadlink(reg) = %d, want -EINVAL", got)
+		}
+		p.result(t, "close", lfd)
+		p.result(t, "close", rfd)
+
+		// unlinkat(..., AT_REMOVEDIR) on trailing "." / ".." returns EINVAL.
+		p.write(subDir, str(GuestHome+"/sub"))
+		p.result(t, "mkdir", subDir, 0o755)
+		for _, suffix := range []string{"/sub/..", "/sub/."} {
+			p.write(dotDot, str(GuestHome+suffix))
+			if got := p.result(t, "unlinkat", atCwd, dotDot, 0x80); got != -eINVAL {
+				t.Errorf("unlinkat(%s, AT_REMOVEDIR) = %d, want -EINVAL", suffix, got)
+			}
+		}
+
+		// Self-referential full-path symlink returns ELOOP.
+		p.write(loopPath, str(GuestHome+"/selfloop"))
+		p.result(t, "symlink", loopPath, loopPath)
+		if got := p.result(t, "stat64", loopPath, stBuf); got != -eLOOP {
+			t.Errorf("stat64(selfloop) = %d, want -ELOOP", got)
+		}
+		if got := p.result(t, "open", loopPath, 0, 0); got != -eLOOP {
+			t.Errorf("open(selfloop) = %d, want -ELOOP", got)
+		}
+		if got := p.result(t, "access", loopPath, 0); got != -eLOOP {
+			t.Errorf("access(selfloop) = %d, want -ELOOP", got)
+		}
+
+		// rootless_protected_volume overlong path/component returns ENAMETOOLONG.
+		p.write(longAddr, str("/"+strings.Repeat("a", 1050)))
+		p.write(argAddr, append(le64(longAddr), le64(outAddr)...))
+		if r := p.protectedVolume([]uint64{0, 0, argAddr}, false); r != -eNAMETOOLONG {
+			t.Errorf("protectedVolume(>1024) = %d, want -ENAMETOOLONG", r)
+		}
+		p.write(longAddr, str("/"+strings.Repeat("b", 260)))
+		if r := p.protectedVolume([]uint64{0, 0, argAddr}, false); r != -eNAMETOOLONG {
+			t.Errorf("protectedVolume(comp>255) = %d, want -ENAMETOOLONG", r)
+		}
+	})
+}
+
+func TestSysVMultiplexers(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const ipcPrivate, ipcCreat, ipcRmid = 0, 0o1000, 0
+		shmid := uint64(p.result(t, "shmsys", 3, ipcPrivate, 4096, ipcCreat|0o600))
+		addr := uint64(p.result(t, "shmsys", 0, shmid, 0, 0))
+		if addr == 0 {
+			t.Fatalf("shmsys(shmat) returned 0")
+		}
+		if got := p.result(t, "shmsys", 2, addr); got != 0 {
+			t.Errorf("shmsys(shmdt) = %d, want 0", got)
+		}
+		if got := p.result(t, "shmsys", 1, shmid, ipcRmid, 0); got != 0 {
+			t.Errorf("shmsys(shmctl RMID) = %d, want 0", got)
+		}
+		if got := p.result(t, "shmsys", 99, 0, 0, 0); got != -eINVAL {
+			t.Errorf("shmsys(99) = %d, want -EINVAL", got)
+		}
+
+		semid := uint64(p.result(t, "semsys", 1, ipcPrivate, 1, ipcCreat|0o600))
+		if got := p.result(t, "semsys", 0, semid, 0, ipcRmid, 0); got != 0 {
+			t.Errorf("semsys(semctl RMID) = %d, want 0", got)
+		}
+		if got := p.result(t, "semsys", 99, 0, 0, 0, 0); got != -eINVAL {
+			t.Errorf("semsys(99) = %d, want -EINVAL", got)
+		}
+
+		msgid := uint64(p.result(t, "msgsys", 1, ipcPrivate, ipcCreat|0o600))
+		if got := p.result(t, "msgsys", 0, msgid, ipcRmid, 0); got != 0 {
+			t.Errorf("msgsys(msgctl RMID) = %d, want 0", got)
+		}
+		if got := p.result(t, "msgsys", 99, 0, 0, 0, 0, 0); got != -eINVAL {
+			t.Errorf("msgsys(99) = %d, want -EINVAL", got)
+		}
+	})
+}
+
+func TestMknodFsgetpathExtAndFsctlat(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			p1, p2, fPath, relName = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x280
+			stBuf, outPath, sfsBuf = dataAddr + 0x300, dataAddr + 0x400, dataAddr + 0x600
+			uuidBuf                = dataAddr + 0x1400
+		)
+		atCwd := ^uint64(1)
+		p.write(p1, str(GuestHome+"/mk_f1"))
+		p.write(p2, str(GuestHome+"/mk_f2"))
+		if got := p.result(t, "mknod", p1, syscall.S_IFIFO|0o600, 0); got != 0 {
+			t.Errorf("mknod(S_IFIFO) = %d, want 0", got)
+		}
+		if got := p.result(t, "mknod", p1, syscall.S_IFIFO|0o600, 0); got != -eEXIST {
+			t.Errorf("mknod(existing) = %d, want -EEXIST", got)
+		}
+		if got := p.result(t, "mknod", p2, syscall.S_IFCHR|0o600, 0); got != -ePERM {
+			t.Errorf("mknod(S_IFCHR non-root) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "mknodat", atCwd, p2, syscall.S_IFIFO|0o600, 0); got != 0 {
+			t.Errorf("mknodat(S_IFIFO) = %d, want 0", got)
+		}
+
+		p.write(fPath, str(GuestHome+"/fsx.txt"))
+		p.write(relName, str("fsx.txt"))
+		fd := uint64(p.result(t, "open", fPath, 0x202, 0o644))
+		p.result(t, "close", fd)
+		p.result(t, "stat64", fPath, stBuf)
+		p.result(t, "statfs64", fPath, sfsBuf)
+		ino := p.u64(stBuf + 8)
+		if n := p.result(t, "fsgetpath_ext", outPath, 256, sfsBuf+48, ino, 0); n <= 1 {
+			t.Errorf("fsgetpath_ext(0) = %d", n)
+		} else if got := p.cstr(outPath); got != GuestHome+"/fsx.txt" {
+			t.Errorf("fsgetpath_ext(0) = %q, want %q", got, GuestHome+"/fsx.txt")
+		}
+		if got := p.result(t, "fsgetpath_ext", outPath, 256, sfsBuf+48, ino, 1); got != -eINVAL {
+			t.Errorf("fsgetpath_ext(1) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "fsctlat", atCwd, fPath, fsctlVolumeUUID, uuidBuf, 0); got != 0 {
+			t.Errorf("fsctlat(voluuid) = %d, want 0", got)
+		}
+		if got := p.result(t, "fsctlat", 9999, relName, fsctlVolumeUUID, uuidBuf, 0); got != -eBADF {
+			t.Errorf("fsctlat(badfd, rel) = %d, want -EBADF", got)
+		}
+	})
+}
+
+func TestExtendedCreateDeleteAndExchangedata(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			p1, p2, pMiss, pDir = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x300
+			fsecAddr, badSec    = dataAddr + 0x400, dataAddr + 0x500
+			extFile, extDir     = dataAddr + 0x600, dataAddr + 0x700
+			extFifo             = dataAddr + 0x800
+			stBuf, secOut, secSz = dataAddr + 0x900, dataAddr + 0xa00, dataAddr + 0xb00
+			kNone               = uint64(kauthUIDNone)
+		)
+		p.write(p1, str(GuestHome+"/del_f1"))
+		p.write(p2, str(GuestHome+"/del_f2"))
+		p.write(pMiss, str(GuestHome+"/del_missing"))
+		p.write(pDir, str(GuestHome+"/del_dir"))
+		fd1 := uint64(p.result(t, "open", p1, 0x202, 0o644))
+		fd2 := uint64(p.result(t, "open", p2, 0x202, 0o644))
+		p.result(t, "mkdir", pDir, 0o755)
+
+		if got := p.result(t, "delete", p1); got != -eBUSY {
+			t.Errorf("delete(open) = %d, want -EBUSY", got)
+		}
+		if got := p.result(t, "delete", pDir); got != -ePERM {
+			t.Errorf("delete(dir) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "exchangedata", 0, 0, 0); got != -eFAULT {
+			t.Errorf("exchangedata(NULL) = %d, want -EFAULT", got)
+		}
+		if got := p.result(t, "exchangedata", p1, pMiss, 0); got != -eNOENT {
+			t.Errorf("exchangedata(missing) = %d, want -ENOENT", got)
+		}
+		if got := p.result(t, "exchangedata", p1, p1, 0); got != -eINVAL {
+			t.Errorf("exchangedata(same) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "exchangedata", pDir, p1, 0); got != -eINVAL {
+			t.Errorf("exchangedata(dir) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "exchangedata", p1, p2, 0); got != -eNOTSUP {
+			t.Errorf("exchangedata(f1,f2) = %d, want -ENOTSUP", got)
+		}
+		p.result(t, "close", fd1)
+		p.result(t, "close", fd2)
+		if got := p.result(t, "delete", p1); got != 0 {
+			t.Errorf("delete(closed) = %d, want 0", got)
+		}
+		if got := p.result(t, "delete", p1); got != -eNOENT {
+			t.Errorf("delete(missing) = %d, want -ENOENT", got)
+		}
+
+		// open_extended, mkfifo_extended, mkdir_extended
+		fsec := make([]byte, filesecHeader+aceSize)
+		le.PutUint32(fsec[0:], filesecMagic)
+		le.PutUint32(fsec[36:], 1)
+		copy(fsec[44:], groupPrefix)
+		fsec[44+15] = 0x0c // everybody
+		le.PutUint32(fsec[44+16:], acePermit)
+		le.PutUint32(fsec[44+20:], rightReadData)
+		p.write(fsecAddr, fsec)
+		p.write(badSec, make([]byte, filesecHeader))
+		p.write(extFile, str(GuestHome+"/ext_f"))
+		p.write(extDir, str(GuestHome+"/ext_d"))
+		p.write(extFifo, str(GuestHome+"/ext_p"))
+
+		if got := p.result(t, "open_extended", extFile, 0x202, kNone, kNone, 0o640, badSec); got != -eINVAL {
+			t.Errorf("open_extended(badmagic) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "open_extended", extFile, 0x202, kNone, kNone, 0o640, 1); got != -eFAULT {
+			t.Errorf("open_extended(xsec=1) = %d, want -EFAULT", got)
+		}
+		if got := p.result(t, "open_extended", extFile, 0x202, 0, kNone, 0o640, 0); got != -ePERM {
+			t.Errorf("open_extended(uid=0 nonroot) = %d, want -EPERM", got)
+		}
+		efd := uint64(p.result(t, "open_extended", extFile, 0x202, kNone, kNone, 0o640, fsecAddr))
+		p.write(secSz, le64(256))
+		if got := p.result(t, "fstat64_extended", efd, stBuf, secOut, secSz); got != 0 || p.u32(secOut+36) != 1 {
+			t.Errorf("fstat64_extended = %d count=%d, want 0, 1", got, p.u32(secOut+36))
+		}
+		p.result(t, "close", efd)
+		if got := p.result(t, "mkfifo_extended", extFifo, 0, kNone, 0o640, 0); got != -ePERM {
+			t.Errorf("mkfifo_extended(uid=0 nonroot) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "mkfifo_extended", extFifo, kNone, kNone, 0o640, fsecAddr); got != 0 {
+			t.Errorf("mkfifo_extended(ACL) = %d, want 0", got)
+		}
+		if got := p.result(t, "mkdir_extended", extDir, 0, kNone, 0o750, fsecAddr); got != 0 {
+			t.Errorf("mkdir_extended(ACL) = %d, want 0", got)
+		}
+	})
+}
+
+func TestSendfile(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const (
+			sfPath, sfData, spAddr, lenAddr = dataAddr, dataAddr + 0x100, dataAddr + 0x200, dataAddr + 0x220
+			hdtrAddr, iovAddr, rxBuf        = dataAddr + 0x240, dataAddr + 0x280, dataAddr + 0x300
+			hdrData, trlData                = dataAddr + 0x400, dataAddr + 0x420
+		)
+		p.write(sfPath, str(GuestHome+"/sf.bin"))
+		sfd := uint64(p.result(t, "open", sfPath, 0x202, 0o644))
+		p.write(sfData, []byte("0123456789abcdefghij"))
+		p.result(t, "write", sfd, sfData, 20)
+		p.result(t, "lseek", sfd, 0, 0)
+		p.result(t, "socketpair", domainLocal, socketStream, 0, spAddr)
+		s0, s1 := uint64(p.u32(spAddr)), uint64(p.u32(spAddr+4))
+
+		// Full file (len=0)
+		p.write(lenAddr, le64(0))
+		if got := p.result(t, "sendfile", sfd, s0, 0, lenAddr, 0, 0); got != 0 || p.u64(lenAddr) != 20 {
+			t.Fatalf("sendfile full = %d len=%d, want 0, 20", got, p.u64(lenAddr))
+		}
+		n := uint64(p.result(t, "read", s1, rxBuf, 64))
+		if got := string(p.read(rxBuf, n)); got != "0123456789abcdefghij" {
+			t.Errorf("sendfile full data = %q", got)
+		}
+
+		// Headers + file + trailers (len=7 -> 4 hdr + 3 file + 4 trl = 11)
+		p.write(hdrData, []byte("HDR:"))
+		p.write(trlData, []byte(":TRL"))
+		p.write(iovAddr, le64(hdrData, 4, trlData, 4))
+		p.write(hdtrAddr, le64(iovAddr, 1, iovAddr+16, 1))
+		p.write(lenAddr, le64(7))
+		if got := p.result(t, "sendfile", sfd, s0, 0, lenAddr, hdtrAddr, 0); got != 0 || p.u64(lenAddr) != 11 {
+			t.Fatalf("sendfile hdtr = %d len=%d, want 0, 11", got, p.u64(lenAddr))
+		}
+		n = uint64(p.result(t, "read", s1, rxBuf, 64))
+		if got := string(p.read(rxBuf, n)); got != "HDR:012:TRL" {
+			t.Errorf("sendfile hdtr data = %q, want HDR:012:TRL", got)
+		}
+
+		// Error cases
+		if got := p.result(t, "sendfile", sfd, s0, 0, 0, 0, 0); got != -eINVAL {
+			t.Errorf("sendfile(NULL len) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "sendfile", sfd, s0, 0, lenAddr, 0, 1); got != -eINVAL {
+			t.Errorf("sendfile(flags=1) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "sendfile", sfd, sfd, 0, lenAddr, 0, 0); got != -eNOTSOCK {
+			t.Errorf("sendfile(non-sock) = %d, want -ENOTSOCK", got)
+		}
+		pr := uint64(p.result(t, "pipe"))
+		pw := p.x(1)
+		if got := p.result(t, "sendfile", pr, s0, 0, lenAddr, 0, 0); got != -eNOTSUP {
+			t.Errorf("sendfile(pipe) = %d, want -ENOTSUP", got)
+		}
+		p.result(t, "close", pr)
+		p.result(t, "close", pw)
+		p.result(t, "close", s0)
+		p.result(t, "close", s1)
+		p.result(t, "close", sfd)
+	})
+}
+
+func TestTimePrivexecAndPidSyscalls(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		for _, name := range []string{"swapon", "setsgroups", "getsgroups", "setwgroups", "getwgroups"} {
+			if got := p.result(t, name, 0, 0); got != -eNOTSUP {
+				t.Errorf("%s = %d, want -ENOTSUP", name, got)
+			}
+		}
+		for _, name := range []string{"settimeofday", "adjtime"} {
+			if got := p.result(t, name, 0, 0); got != -ePERM {
+				t.Errorf("%s(NULL) = %d, want -EPERM", name, got)
+			}
+		}
+		for _, tc := range [][2]int64{{0, 0}, {1, 0}, {0, 1}, {42, 0}, {0, 1}} {
+			if got := p.result(t, "setprivexec", uint64(tc[0])); got != tc[1] {
+				t.Errorf("setprivexec(%d) = %d, want %d", tc[0], got, tc[1])
+			}
+		}
+		if got := p.result(t, "pid_suspend", 999999); got != -eSRCH {
+			t.Errorf("pid_suspend(999999) = %d, want -ESRCH", got)
+		}
+		if got := p.result(t, "pid_suspend", uint64(p.pid)); got != -ePERM {
+			t.Errorf("pid_suspend(self) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "pid_resume", uint64(p.pid)); got != -ePERM {
+			t.Errorf("pid_resume(self) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "pid_shutdown_sockets", uint64(p.pid), 0); got != -eINVAL {
+			t.Errorf("pid_shutdown_sockets(self, 0) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "pid_shutdown_sockets", 999999, 1); got != -eSRCH {
+			t.Errorf("pid_shutdown_sockets(999999, 1) = %d, want -ESRCH", got)
+		}
+		if got := p.result(t, "pid_shutdown_sockets", uint64(p.pid), 1); got != -ePERM {
+			t.Errorf("pid_shutdown_sockets(self, 1) = %d, want -EPERM", got)
+		}
+
+		const ntpBuf, txBuf = dataAddr + 0x100, dataAddr + 0x200
+		if got := p.result(t, "ntp_gettime", 0); got != -eFAULT {
+			t.Errorf("ntp_gettime(NULL) = %d, want -EFAULT", got)
+		}
+		if got := p.result(t, "ntp_gettime", ntpBuf); got != 0 || p.u64(ntpBuf) == 0 || p.u64(ntpBuf+16) != 500000 {
+			t.Errorf("ntp_gettime = %d sec=%d maxerr=%d", got, p.u64(ntpBuf), p.u64(ntpBuf+16))
+		}
+		p.write(txBuf, make([]byte, 136))
+		if got := p.result(t, "ntp_adjtime", txBuf); got != 0 {
+			t.Errorf("ntp_adjtime(modes=0) = %d, want 0", got)
+		}
+		p.write(txBuf, le32(1))
+		if got := p.result(t, "ntp_adjtime", txBuf); got != -ePERM {
+			t.Errorf("ntp_adjtime(modes=1) = %d, want -EPERM", got)
 		}
 	})
 }

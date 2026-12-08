@@ -362,3 +362,17 @@ func TestCommPageDiagnosticDefaultZero(t *testing.T) {
 		}
 	})
 }
+
+func TestMonotonicClockAndMaxTypeNumSysctls(t *testing.T) {
+	p := newProcess(t)
+	if v, ok := p.sysctlValue("kern.monotonicclock_usecs"); !ok {
+		t.Errorf("kern.monotonicclock_usecs missing")
+	} else if b, isBytes := v.([]byte); !isBytes || len(b) != 16 {
+		t.Errorf("kern.monotonicclock_usecs = %T len=%d, want 16-byte slice", v, len(b))
+	}
+	if v, ok := p.sysctlValue("vfs.generic.maxtypenum"); !ok {
+		t.Errorf("vfs.generic.maxtypenum missing")
+	} else if b, isBytes := v.([]byte); !isBytes || len(b) != 4 || le.Uint32(b) != 30 {
+		t.Errorf("vfs.generic.maxtypenum = %v, want le32(30)", v)
+	}
+}

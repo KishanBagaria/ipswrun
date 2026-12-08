@@ -444,3 +444,25 @@ func TestKevent64FlagsAndKeventQosUserKqueue(t *testing.T) {
 		}
 	})
 }
+
+// sigwait consumes SIGCONT and stop signals (SIGTSTP/SIGTTIN/SIGTTOU) even under SIG_DFL in an
+// orphaned process group, as measured on macOS 27.2.1.
+func TestSigwaitStopAndContinue(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const maskAddr, gotSigAddr = dataAddr + 0x100, dataAddr + 0x110
+		for _, sig := range []uint64{18, 19, 21, 22} { // SIGTSTP, SIGCONT, SIGTTIN, SIGTTOU
+			p.write(maskAddr, le32(1<<(sig-1)))
+			p.write(gotSigAddr, le32(0))
+			p.current.state = runnable
+			if got := p.result(t, "__sigwait", maskAddr, gotSigAddr); got != 0 {
+				t.Fatalf("sigwait(%d) setup = %d", sig, got)
+			}
+			p.sendSignal(pendingSignal{sig: sig})
+			if p.current.state != runnable || p.u32(gotSigAddr) != uint32(sig) {
+				t.Errorf("sigwait(%d): state=%v got=%d", sig, p.current.state, p.u32(gotSigAddr))
+			}
+			p.current.answer = nil
+		}
+	})
+}

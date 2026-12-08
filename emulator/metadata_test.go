@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 // What a guest changes about a file in its home lands on the host file, and reads back.
@@ -325,8 +327,11 @@ func TestUmask(t *testing.T) {
 		if old := p.result(t, "umask", 0o077); old != 0o22 {
 			t.Errorf("umask starts at %o", old)
 		}
-		if old := p.result(t, "umask", 0o002); old != 0o077 {
-			t.Errorf("umask read back %o", old)
+		if cur := p.result(t, "getumask"); cur != 0o077 {
+			t.Errorf("getumask = %o, want 077", cur)
+		}
+		if old := p.result(t, "umask_extended", 0o002, 0x1000); old != 0o077 {
+			t.Errorf("umask_extended(002, 0x1000) = %o, want 077", old)
 		}
 		p.write(dataAddr, []byte(GuestHome+"/f\x00"))
 		p.write(dataAddr+0x100, []byte(GuestHome+"/d\x00"))
@@ -354,6 +359,9 @@ func TestFsync(t *testing.T) {
 		if got := p.result(t, "fsync", uint64(fd)); got != 0 {
 			t.Errorf("fsync of a home file: %d", got)
 		}
+		if got := p.result(t, "fdatasync", uint64(fd)); got != 0 {
+			t.Errorf("fdatasync of a home file: %d", got)
+		}
 		if got := p.result(t, "fsync", 99); got != -eBADF {
 			t.Errorf("fsync of no descriptor: %d", got)
 		}
@@ -363,6 +371,9 @@ func TestFsync(t *testing.T) {
 		kq, _, _ := p.trap(number(t, "kqueue"))
 		if got := p.result(t, "fsync", kq); got != -eINVAL { // as measured on a Mac
 			t.Errorf("fsync of a kqueue: %d", got)
+		}
+		if got := p.result(t, "fdatasync", kq); got != -eINVAL {
+			t.Errorf("fdatasync of a kqueue: %d", got)
 		}
 	})
 }
@@ -550,11 +561,18 @@ func TestIdentityCalls(t *testing.T) {
 				t.Errorf("%s to itself %d, to wheel %d, to another %d", call, own, wheel, other)
 			}
 		}
+		// No-op credential calls leave issetugid == 0; changing credentials sets it to 1.
+		if got := p.result(t, "issetugid"); got != 0 {
+			t.Errorf("issetugid after no-op setuid/setgid = %d, want 0", got)
+		}
 		// Root acts as another user and is still root, to go back to; by setuid it is that
 		// user wholly, and cannot.
 		p.uid = 0
 		if got := p.result(t, "seteuid", 501); got != 0 || p.result(t, "geteuid") != 501 || p.result(t, "getuid") != 0 {
 			t.Errorf("root acting as 501: %d, and is %d acting as %d", got, p.result(t, "getuid"), p.result(t, "geteuid"))
+		}
+		if got := p.result(t, "issetugid"); got != 1 {
+			t.Errorf("issetugid after seteuid(501) = %d, want 1", got)
 		}
 		if refused, back := p.result(t, "setgid", 88), p.result(t, "seteuid", 0); refused != -ePERM || back != 0 || p.others != nil {
 			t.Errorf("acting as 501: setgid %d, back to root %d, and it has others kept: %v", refused, back, p.others != nil)
@@ -565,6 +583,38 @@ func TestIdentityCalls(t *testing.T) {
 		if wholly, back := p.result(t, "setuid", 501), p.result(t, "setuid", 0); wholly != 0 || back != -ePERM || p.result(t, "getuid") != 501 {
 			t.Errorf("root become 501: %d, back %d, and is %d", wholly, back, p.result(t, "getuid"))
 		}
+
+		// getauid / setauid: user reads login auid and gets EPERM on set; root updates; iOS returns ENOSYS.
+		const auidAddr = dataAddr + 0x300
+		if got := p.result(t, "getauid", auidAddr); got != 0 || p.u32(auidAddr) != p.m.user.uid {
+			t.Errorf("getauid = %d val=%d, want 0, %d", got, p.u32(auidAddr), p.m.user.uid)
+		}
+		if got := p.result(t, "getauid", 0); got != -eFAULT {
+			t.Errorf("getauid(NULL) = %d, want -EFAULT", got)
+		}
+		p.write(auidAddr, le32(42))
+		if got := p.result(t, "setauid", auidAddr); got != -ePERM {
+			t.Errorf("setauid(user) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "setauid", 0); got != -eFAULT {
+			t.Errorf("setauid(NULL) = %d, want -EFAULT", got)
+		}
+		p.setIDs(0, 0, otherIDs{0, 0, 0, 0})
+		if got := p.result(t, "setauid", auidAddr); got != 0 {
+			t.Errorf("setauid(root) = %d, want 0", got)
+		}
+		p.write(auidAddr, le32(0))
+		if got := p.result(t, "getauid", auidAddr); got != 0 || p.u32(auidAddr) != 42 {
+			t.Errorf("getauid after root setauid = %d val=%d, want 0, 42", got, p.u32(auidAddr))
+		}
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		if got := p.result(t, "getauid", auidAddr); got != -eNOSYS {
+			t.Errorf("getauid(iOS) = %d, want -ENOSYS", got)
+		}
+		if got := p.result(t, "setauid", auidAddr); got != -eNOSYS {
+			t.Errorf("setauid(iOS) = %d, want -ENOSYS", got)
+		}
+		p.cache = nil
 	})
 }
 
@@ -707,6 +757,30 @@ func TestVectorRegisters(t *testing.T) {
 		p.uc.setReg(regNZCV, 0x60000000)
 		if flags := run(mrsNZCV); flags != 0x60000000 {
 			t.Errorf("flags %#x", flags)
+		}
+	})
+}
+
+func TestFchflagsat(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const pathAddr, symTarget, symPath = dataAddr, dataAddr + 0x100, dataAddr + 0x200
+		atCwd := ^uint64(1)
+		p.write(pathAddr, str(GuestHome+"/fchf.txt"))
+		p.write(symTarget, str("fchf.txt"))
+		p.write(symPath, str(GuestHome+"/fchf.lnk"))
+		fd := uint64(p.result(t, "open", pathAddr, 0x202, 0o644))
+		p.result(t, "close", fd)
+		p.result(t, "symlink", symTarget, symPath)
+
+		if got := p.result(t, "fchflagsat", atCwd, pathAddr, 0x8000, 0); got != 0 { // UF_HIDDEN
+			t.Errorf("fchflagsat(UF_HIDDEN) = %d, want 0", got)
+		}
+		if got := p.result(t, "fchflagsat", atCwd, symPath, 0x1, 0x20); got != 0 { // UF_NODUMP, AT_SYMLINK_NOFOLLOW
+			t.Errorf("fchflagsat(sym, NOFOLLOW) = %d, want 0", got)
+		}
+		if got := p.result(t, "fchflagsat", atCwd, pathAddr, 0, 0x1); got != -eINVAL {
+			t.Errorf("fchflagsat(bad atflag) = %d, want -EINVAL", got)
 		}
 	})
 }
