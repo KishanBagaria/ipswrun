@@ -78,6 +78,49 @@ func init() {
 		"debug_syscall_reject": {2, sysDebugSyscallReject}, "debug_syscall_reject_config": {3, sysDebugSyscallReject},
 		"log_data": {4, sysLogData}, "record_system_event": {4, sysRecordSystemEvent},
 		"oslog_coproc_reg": {4, sysOslogCoprocReg}, "oslog_coproc": {4, sysOslogCoproc},
+		// the calls of before a file's number had 64 bits (legacy.go)
+		"stat": {2, sysStat}, "lstat": {2, sysLstat}, "fstat": {2, sysFstat}, "fstatat": {4, sysFstatat},
+		"stat_extended": {4, sysStatExtended}, "lstat_extended": {4, sysLstatExtended}, "fstat_extended": {4, sysFstatExtended},
+		"statfs": {2, sysStatfs}, "fstatfs": {2, sysFstatfs}, "getfsstat": {3, sysGetfsstat}, "getdirentries": {4, sysGetdirentries},
+		// The reader and writer locks' calls the pthread kernel extension keeps and no longer does
+		// anything in, each with the one answer measured on macOS 27.2.1 whatever it is given:
+		// turning a lock held for writing into one for reading and back is done (0) with nothing
+		// done (the others, which fail, are in trivial). peeloff, of a multipath socket's subflows,
+		// is the same: xnu's source has it return 0 and nothing else, and so it measured for
+		// descriptors there are and are not.
+		"psynch_rw_downgrade": {5, constant(0)}, "psynch_rw_upgrade": {5, constant(0)}, "peeloff": {2, constant(0)},
+		// calls a kernel keeps for those it trusts, and a few more of the system's (gated.go)
+		"undelete":   {1, constant(-ePERM)},
+		"coalition":  {3, constant(-ePERM)},
+		"usrctl":     {1, constant(-ePERM)},
+		"pivot_root": {2, constant(-ePERM)},
+
+		"system_override":            {2, refused("system_override", ePERM, true)},
+		"proc_trace_log":             {2, refused("proc_trace_log", ePERM, true)},
+		"fs_snapshot":                {6, refused("fs_snapshot", ePERM, true)},
+		"stack_snapshot_with_config": {3, refused("stack_snapshot_with_config", ePERM, true)},
+		"microstackshot":             {3, refused("microstackshot", ePERM, true)},
+		"grab_pgo_data":              {4, refused("grab_pgo_data", ePERM, true)},
+		"tracker_action":             {3, refused("tracker_action", ePERM, true)},
+		"graftdmg":                   {4, refused("graftdmg", ePERM, true)},
+		"ungraftdmg":                 {2, refused("ungraftdmg", ePERM, true)},
+
+		"kas_info":         {3, refused("kas_info", ePERM, false)},
+		"audit":            {2, embeddedNoAudit(refused("audit", ePERM, false))},
+		"auditctl":         {1, embeddedNoAudit(refused("auditctl", ePERM, false))},
+		"getfh":            {2, refused("getfh", ePERM, false)},
+		"fhopen":           {2, refused("fhopen", ePERM, false)},
+		"proc_uuid_policy": {4, refused("proc_uuid_policy", ePERM, false)},
+		"coalition_ledger": {4, refused("coalition_ledger", ePERM, false)},
+		"socket_delegate":  {4, refused("socket_delegate", eACCES, false)},
+
+		"settid_with_pid": {2, sysSettidWithPid}, "pid_hibernate": {1, sysPidHibernate},
+		"revoke": {1, sysRevoke}, "unmount": {2, sysUnmount}, "funmount": {2, sysFunmount}, "copyfile": {4, sysCopyfile},
+		"vm_pressure_monitor": {3, sysVMPressureMonitor},
+
+		"__mac_get_proc": {1, sysMacGetProc}, "__mac_get_pid": {2, sysMacGetPid}, "__mac_get_file": {2, sysMacGetFile}, "__mac_get_link": {2, sysMacGetLink},
+		"__mac_get_fd": {2, sysMacGetFD}, "__mac_get_mount": {2, sysMacGetMount},
+		"__mac_set_proc": {1, sysMacSetProc}, "__mac_set_file": {2, sysMacSetFile}, "__mac_set_link": {2, sysMacSetFile}, "__mac_set_fd": {2, sysMacSetFD},
 		"crossarch_trap": {4, sysCrossarchTrap}, "work_interval_ctl": {4, sysWorkIntervalCtl}, "coalition_info": {4, sysCoalitionInfo}, "coalition_policy_set": {3, sysCoalitionPolicy(true)}, "coalition_policy_get": {2, sysCoalitionPolicy(false)},
 	}
 	for name, v := range trivial {
@@ -98,6 +141,9 @@ var trivial = map[string]int64{
 	"getsgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
 	"setwgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
 	"getwgroups":            -eNOTSUP, // unimplemented in XNU (measured ENOTSUP on macOS 27.2.1)
+	"psynch_rw_longrdlock":  -eSRCH,   // no longer done by the pthread kernel extension (measured ESRCH on macOS 27.2.1)
+	"psynch_rw_yieldwrlock": -eSRCH,   // the same
+	"psynch_rw_unlock2":     -eNOTSUP, // the same (measured ENOTSUP on macOS 27.2.1)
 }
 
 // call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
@@ -125,7 +171,8 @@ var descriptorArgs = func() map[string]uint8 {
 		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
 		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
-		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport`) {
+		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport
+		fstat fstatat fstat_extended fstatfs getdirentries`) {
 		m[name] = 1
 	}
 	return m
@@ -190,6 +237,7 @@ var int32Args = map[string]uint8{
 	"kevent_qos":        4 | 16,     // nchanges, nevents
 	"kevent_id":         4 | 16,     // nchanges, nevents
 	"getfsstat64":       2 | 4,      // bufsize, flags
+	"getfsstat":         2 | 4,      // bufsize, flags
 	"exit":              1,          // rval
 	"access":            2,          // flags
 	"faccessat":         4,          // amode
@@ -215,6 +263,8 @@ var uint32Args = map[string]uint8{
 	"openat_dprotected_np":       4 | 8 | 16 | 32,  // flags, class, dpflags, mode
 	"guarded_open_dprotected_np": 8 | 16 | 32 | 64, // flags, class, dpflags, mode
 	"fstatat64":                  8,                // flag
+	"fstatat":                    8,                // flag
+	"getdirentries":              4,                // count (getdirentries64's is a size_t)
 	"unlinkat":                   4,                // flag
 	"faccessat":                  8,                // flag
 	"linkat":                     16,               // flag

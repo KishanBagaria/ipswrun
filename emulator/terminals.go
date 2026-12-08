@@ -299,13 +299,12 @@ func (f *ttyFD) statBytes(p *Process) []byte {
 	}
 	return p.terminalStat(f.tty, f.first)
 }
-func (f *ttyFD) fstat(p *Process, buf uint64) int64 {
+func (f *ttyFD) fstat(p *Process) ([]byte, int64) {
 	if f.dead {
 		p.unimplemented("fstat of a terminal that was taken from the descriptor", nil)
-		return -eNOSYS
+		return nil, -eNOSYS
 	}
-	p.write(buf, f.statBytes(p))
-	return 0
+	return f.statBytes(p), 0
 }
 func (f *ttyFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
 	if f.own {

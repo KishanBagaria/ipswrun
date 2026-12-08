@@ -196,10 +196,7 @@ func (f *socketFD) write(p *Process, a []uint64) int64 {
 func (f *socketFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
 	return p.socketSend(f, p.readIovecs(iovAddr, iovcnt), 0, true), true
 }
-func (f *socketFD) fstat(p *Process, buf uint64) int64 {
-	p.write(buf, p.socketStat(f))
-	return 0
-}
+func (f *socketFD) fstat(p *Process) ([]byte, int64) { return p.socketStat(f), 0 }
 func (f *socketFD) ioctl(p *Process, a []uint64) int64 {
 	return f.sock.proto.ioctl(p, f, a)
 }

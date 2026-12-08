@@ -131,12 +131,11 @@ func (f *pipeFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
 	return p.pipeWrite(f, p.readIovecs(iovAddr, iovcnt)), true
 }
 func (pipeFD) pwrite(*Process, []uint64) int64 { return -eSPIPE }
-func (f *pipeFD) fstat(p *Process, buf uint64) int64 {
+func (f *pipeFD) fstat(p *Process) ([]byte, int64) {
 	if q := f.pipe; q.fifo && p.m.fifoPipes[q.named] == q {
-		return p.doStat(q.path, buf, true) // a named pipe is its file, as measured, while it has the name
+		return p.statOf(q.path, true) // a named pipe is its file, as measured, while it has the name
 	}
-	p.write(buf, p.pipeStat(f))
-	return 0
+	return p.pipeStat(f), 0
 }
 func (f *pipeFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
 	return p.pipeFcntl(&f.fdBase, f.both, cmd, arg)

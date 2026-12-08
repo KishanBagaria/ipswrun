@@ -41,7 +41,7 @@ type takenPlace struct {
 var unmeasuredTaken = map[string]bool{
 	"fork": true, "vfork": true, "posix_spawn": true, "execve": true, "__mac_execve": true,
 	"setuid": true, "seteuid": true, "setreuid": true, "setgid": true, "setegid": true, "setregid": true,
-	"setsgroups": true, "setwgroups": true, "setlogin": true, "settid_with_pid": true,
+	"setsgroups": true, "setwgroups": true, "setlogin": true,
 }
 
 func (p *Process) whoItIs() identity {

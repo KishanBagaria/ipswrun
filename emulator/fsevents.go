@@ -114,10 +114,7 @@ func (fseDeviceFD) lseek(p *Process, off int64, whence int32, a []uint64) int64 
 	}
 	return 0
 }
-func (fseDeviceFD) fstat(p *Process, buf uint64) int64 {
-	p.write(buf, fseventsStat())
-	return 0
-}
+func (fseDeviceFD) fstat(*Process) ([]byte, int64) { return fseventsStat(), 0 }
 func (f *fseDeviceFD) ioctl(p *Process, a []uint64) int64 {
 	return p.fseventsIoctl(f, a)
 }

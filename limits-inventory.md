@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 366 / 466 implemented (100 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 421 / 466 implemented (45 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 665 sites across 84 files |
-| Structured `// limit(...)` annotations | 19 |
-| Source-comment epistemic caveats | 200 (77 source-only, 11 sip-off, 19 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 674 sites across 85 files |
+| Structured `// limit(...)` annotations | 25 |
+| Source-comment epistemic caveats | 203 (78 source-only, 11 sip-off, 20 ios-unmeasured, 93 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-100 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+45 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`18` getfsstat, `56` revoke, `157` statfs, `158` fstatfs, `159` unmount, `161` getfh, `164` funmount, `167` mount, `185` panic_with_data, `186` thread_selfcounts, `188` stat, `189` fstat, `190` lstat, `196` getdirentries, `205` undelete, `222` getdirentriesattr, `225` searchfs, `227` copyfile, `246` aio_readv, `247` aio_writev, `248` fhopen, `279` stat_extended, `280` lstat_extended, `281` fstat_extended, `296` vm_pressure_monitor, `297` psynch_rw_longrdlock, `298` psynch_rw_yieldwrlock, `299` psynch_rw_downgrade, `300` psynch_rw_upgrade, `309` psynch_rw_unlock2, `311` settid_with_pid, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `332` __pthread_markcancel, `350` audit, `359` auditctl, `373` ledger, `380` __mac_execve, `382` __mac_get_file, `383` __mac_set_file, `384` __mac_get_link, `385` __mac_set_link, `386` __mac_get_proc, `387` __mac_set_proc, `388` __mac_get_fd, `389` __mac_set_fd, `390` __mac_get_pid, `421` aio_suspend_nocancel, `424` __mac_mount, `425` __mac_get_mount, `426` __mac_getfsstat, `429` audit_session_join, `435` pid_hibernate, `439` kas_info, `445` usrctl, `448` disconnectx, `449` peeloff, `450` socket_delegate, `451` telemetry, `452` proc_uuid_policy, `454` system_override, `456` sfi_ctl, `457` sfi_pidctl, `458` coalition, `460` necp_match_policy, `469` fstatat, `477` proc_trace_log, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `491` stack_snapshot_with_config, `492` microstackshot, `493` grab_pgo_data, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `518` fs_snapshot, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time, `532` coalition_ledger, `537` pivot_root, `546` tracker_action, `549` graftdmg, `555` ungraftdmg
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `421` aio_suspend_nocancel, `424` __mac_mount, `426` __mac_getfsstat, `429` audit_session_join, `448` disconnectx, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -84,6 +84,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
+| [`emulator/gated.go`](emulator/gated.go) | 9 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
@@ -493,6 +494,23 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.unmeasuredChange` | `unimplemented` | <name> while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built |
 | `fseDeviceFD.lseek` | `unimplemented` | lseek of /dev/fsevents to anywhere but where it is |
 | `fseDeviceFD.write` | `unimplemented` | a write to /dev/fsevents, which tells the kernel of changes it is to tell of |
+
+</details>
+
+<details>
+<summary><code>emulator/gated.go</code> (9)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.fdLabelled` | `unimplemented` | the labels of a descriptor that is no file (__mac_get_fd, __mac_set_fd) |
+| `Process.unmounted` | `unimplemented` | unmount by root |
+| `refused` | `unimplemented` | <name> by root or a process with private entitlements, which was not measured |
+| `sysCopyfile` | `unimplemented` | copyfile with flags that were not measured |
+| `sysFunmount` | `unimplemented` | funmount of what is no file |
+| `sysPidHibernate` | `unimplemented` | pid_hibernate on an embedded platform, which was not measured |
+| `sysRevoke` | `unimplemented` | revoke of a device by its owner or root |
+| `sysSettidWithPid` | `unimplemented` | settid_with_pid over a place already taken, or back with none taken, which was not measured |
+| `sysVMPressureMonitor` | `unimplemented` | vm_pressure_monitor that waits for pressure |
 
 </details>
 
@@ -1504,21 +1522,27 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end). |
+| `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
+| `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
+| `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
+| `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 
 ## Epistemic caveats from source comments
 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (77)</summary>
+<summary>From XNU source (unmeasured) (78)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1539,6 +1563,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root may read and write anything, and run what anyone may run and any directory. |
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root passes any directory. |
 | [`emulator/files.go`](emulator/files.go) | In a directory that is sticky, which who asks may write, only the owner of the file or of the directory takes a name out, moves it or moves another over it (EACCES), as measured in a virtual machine (macOS 27.2) of a file and a directory… |
+| [`emulator/gated.go`](emulator/gated.go) | embeddedNoAudit is a call of the audit system's, which an iPhone's kernel is built without (ENOSYS, from xnu's source, as audit_session_self is). |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | From the source, not measured: how long a neighbour is taken to be there (the fourth number of SIOCGIFINFO_IN6), which the kernel draws when the interface comes up (ND_COMPUTE_RTIME in bsd/netinet6/nd6.h: between 14 and 44 seconds of a… |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | recvfrom, as of a datagram (from the source) |
 | [`emulator/kevent.go`](emulator/kevent.go) | A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is given nothing that is ready: xnu's kevent_args_requesting_events, from the source and not measured of a workloop, as it is measured of a kqueue. |
@@ -1622,7 +1647,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (19)</summary>
+<summary>Unmeasured on iOS (20)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1633,6 +1658,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/bsd.go`](emulator/bsd.go) | NOT MEASURED: what a device answers, and of which processes, is not known; this is what containermanagerd needs of its clients to give them their containers. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Of iOS it was not measured, and is left out. |
 | [`emulator/data.go`](emulator/data.go) | What an iPhone keeps of the same was not measured, and it is given none. |
+| [`emulator/gated.go`](emulator/gated.go) | sysPidHibernate is pid_hibernate, which a Mac's kernel has not: the call that is no call (ENOSYS, and SIGSYS to the thread first), as measured. An iPhone's kernel has it, and what it says there was not measured. |
 | [`emulator/kernelprofiles.go`](emulator/kernelprofiles.go) | Stopping: an iPhone, a file under a mount of the run's own, which is no volume of a Mac's, and a descriptor of a kind that was not measured. |
 | [`emulator/launchd.go`](emulator/launchd.go) | Not measured, and answered as on a Mac: iOS and its kin. |
 | [`emulator/machine.go`](emulator/machine.go) | The session of a Mac's daemon is logged in as the user its job runs as, by name: root, or the plist's UserName (as getlogin has it in daemons run as root, _lp and _audiomxd in a virtual machine, macOS 27.2). An iPhone's was not measured. |
@@ -1658,7 +1684,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (92)</summary>
+<summary>Other unmeasured (93)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1687,6 +1713,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/fsevents.go`](emulator/fsevents.go) | Other attributes, and several of them at once, were not measured. |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | linking is link and linkat, a second name given a file: the new name is told as a file made (0), with the mark of a file that has several names, and then the directory the file was in as changed (2), as measured as root in a virtual… |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | unmeasuredChanges are calls that change a file in ways that were not measured, or that were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy that shares its content, a rename that says how, attributes set… |
+| [`emulator/gated.go`](emulator/gated.go) | Flags above 4 were not measured and stop. |
 | [`emulator/hostinput.go`](emulator/hostinput.go) | what was not measured |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | As measured: a family other than 0 leaves out the addresses of the other families, and one that no address has leaves the interface alone; an interface there is not is nothing, in no bytes; the third number is not looked at; with no room… |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | root not measured; fall through to unimplemented stop |
