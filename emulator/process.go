@@ -447,6 +447,7 @@ type Process struct {
 	streamsAsked                 map[string]bool                      // the streams of events it has asked launchd for (see jobAttrs)
 	coalitions                   [2]uint64                            // the coalitions it is in, of each kind (see newCoalitions)
 	systemAudit                  bool                                 // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)
+	aio                          []*aioEntry                          // what it asked to be done behind its back and has not taken back (see aio.go)
 	auditAsid                    uint32                               // the audit session it put itself in, if it did (see sysSetauditAddr)
 	auditMasks                   [2]uint32                            // its audit masks, as root is told them
 	exitCode                     int

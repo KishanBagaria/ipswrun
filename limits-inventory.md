@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 421 / 466 implemented (45 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 430 / 466 implemented (36 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 675 sites across 85 files |
-| Structured `// limit(...)` annotations | 25 |
-| Source-comment epistemic caveats | 203 (78 source-only, 11 sip-off, 20 ios-unmeasured, 93 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 683 sites across 86 files |
+| Structured `// limit(...)` annotations | 29 |
+| Source-comment epistemic caveats | 204 (78 source-only, 11 sip-off, 20 ios-unmeasured, 94 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-45 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+36 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `313` aio_fsync, `314` aio_return, `315` aio_suspend, `316` aio_cancel, `317` aio_error, `318` aio_read, `319` aio_write, `320` lio_listio, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `421` aio_suspend_nocancel, `424` __mac_mount, `426` __mac_getfsstat, `429` audit_session_join, `448` disconnectx, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `429` audit_session_join, `448` disconnectx, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -67,6 +67,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | ---: | --- |
 | [`dyldcache/cache.go`](dyldcache/cache.go) | 1 | unsupported |
 | [`emulator/acls.go`](emulator/acls.go) | 2 | unimplemented |
+| [`emulator/aio.go`](emulator/aio.go) | 8 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
 | [`emulator/attrs.go`](emulator/attrs.go) | 2 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
@@ -167,6 +168,22 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.evaluateACL` | `unimplemented` | an access control list's entry for a user, or a group the process is not in, of which opendirectoryd would say whether it is who asks |
 | `Process.evaluateACL` | `unimplemented` | an access control list's entry of generic rights |
+
+</details>
+
+<details>
+<summary><code>emulator/aio.go</code> (8)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.aioAsk` | `unimplemented` | asynchronous I/O that tells a kqueue when it is done (SIGEV_KEVENT) |
+| `Process.aioAsk` | `unimplemented` | lio_listio of a control block to do nothing (LIO_NOP) whose buffer, size or place is none, which was not measured |
+| `Process.aioAsk` | `unimplemented` | lio_listio of a read or a write of several buffers (LIO_READV, LIO_WRITEV) |
+| `Process.aioUnknownFD` | `unimplemented` | asynchronous I/O of what is no file of the home, a mount or the system volume: <path> |
+| `sysLioListio` | `unimplemented` | lio_listio of a control block that cannot be read, which was not measured |
+| `sysLioListio` | `unimplemented` | lio_listio that tells a kqueue when it is done (SIGEV_KEVENT) |
+| `sysLioListio` | `unimplemented` | lio_listio that waits, of a control block with a signal of its own, which was not measured |
+| `sysLioListio` | `unimplemented` | lio_listio with a control block the process may not take on (one it has already, or past its 256), which was not measured |
 
 </details>
 
@@ -1513,6 +1530,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | Kind | File | Note |
 | --- | --- | --- |
 | `diverge` | [`emulator/acls.go`](emulator/acls.go) | owner and group GUIDs in the filesec_t header are ignored on create; only the ACL entries are applied. |
+| `diverge` | [`emulator/aio.go`](emulator/aio.go) | asynchronous I/O (aio_read, aio_write, aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns. |
+| `diverge` | [`emulator/aio.go`](emulator/aio.go) | kern.aiomax, the 1024 asynchronous requests all processes may have between them, is not held to. |
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
@@ -1530,6 +1549,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
+| `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
+| `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
@@ -1685,11 +1706,12 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (93)</summary>
+<summary>Other unmeasured (94)</summary>
 
 | File | Comment |
 | --- | --- |
 | [`emulator/acls.go`](emulator/acls.go) | A record that says it has no list is taken, as measured of a file that has none; what it does to a file that has one was not measured (none says whether the list stays), so it is told apart for the caller to stop there. |
+| [`emulator/aio.go`](emulator/aio.go) | aioUnknownFD stops at a descriptor that is neither a pipe, a socket or a kqueue (no file) nor a file of the home, a mount or the system volume, which asynchronous I/O was not measured of. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Anything not measured stops. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Filter types not measured stop. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Not measured on a device. |

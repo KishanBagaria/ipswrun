@@ -114,6 +114,8 @@ type thread struct {
 	kevent    *keventWait // of a thread waiting in kevent: on which kqueue, and where its events go
 	cwd       string      // its working directory, if it has one of its own (see sysPthreadChdir)
 	waiting4  *waiting4   // of a thread waiting for a child to end: which, and where to say how
+	// aioSuspend, of a thread waiting in aio_suspend, is the control blocks one of which done wakes it.
+	aioSuspend []uint64
 
 	sigmask   uint32    // the signals it blocks
 	deaf      bool      // it takes no more signals at all (__disable_threadsignal)
