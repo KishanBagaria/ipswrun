@@ -96,7 +96,7 @@ type fd interface {
 // customStatter is implemented by descriptors whose fstat(2) writes custom stat bytes rather than
 // describing the underlying file via describeFD.
 type customStatter interface {
-	fstat(p *Process, buf uint64) int64
+	fstat(p *Process) ([]byte, int64)
 }
 
 type refCounted interface {
@@ -1674,53 +1674,63 @@ const (
 	modeLink   = syscall.S_IFLNK | 0o755
 )
 
-// putStat writes the struct stat64 of a file that was described without an error.
-func (p *Process) putStat(buf uint64, info fileInfo, errno int64) int64 {
-	if errno == 0 {
-		p.write(buf, statBuf(info, p.m.user))
+// statOf is the struct stat64 of what a path names, the link itself if it is one that is not to
+// be followed.
+func (p *Process) statOf(path string, follow bool) ([]byte, int64) {
+	described := func(call string, follow bool) ([]byte, int64) {
+		_, info, errno := p.describePath(call, path, follow)
+		if errno != 0 {
+			return nil, errno
+		}
+		return statBuf(info, p.m.user), 0
 	}
-	return errno
-}
-
-func (p *Process) doStat(path string, buf uint64, follow bool) int64 {
 	if _, link := standardLink(p.absoluteLink(path)); link && !follow && !asDirectory(path) { // the link itself
-		_, info, errno := p.describePath("lstat", path, false)
-		return p.putStat(buf, info, errno)
+		return described("lstat", false)
 	}
 	if n, ok := p.descriptorAt(path); ok { // what the descriptor is, followed or not
-		if errno := sysFstat64(p, []uint64{n, buf}); errno != 0 {
-			return errno
+		b, errno := p.fstatOf(n)
+		if errno != 0 {
+			return nil, errno
 		}
 		// On Darwin, stat/lstat/fstatat on /dev/fd/N clears execute bits and any read/write
 		// bits not granted by the descriptor's open access mode (fdesc_getattr, measured on
 		// macOS 27.2.1 for regular files, pipes, and directories).
 		if f := p.fds[n]; f != nil {
-			mode := le.Uint16(p.read(buf+4, 2))
-			mode &^= 0o111
+			b = slices.Clone(b)
+			mode := le.Uint16(b[4:]) &^ 0o111
 			switch f.accessMode() {
 			case 0: // O_RDONLY
 				mode &^= 0o222
 			case 1: // O_WRONLY
 				mode &^= 0o444
 			}
-			p.write(buf+4, le16(mode))
+			le.PutUint16(b[4:], mode)
 		}
-		return 0
+		return b, 0
 	}
 	if p.absolute(path) == ownTerminal {
-		p.write(buf, ownTerminalStat())
-		return 0
+		return ownTerminalStat(), 0
 	}
 	if p.fseventsNamed(path) {
-		p.write(buf, fseventsStat())
-		return 0
+		return fseventsStat(), 0
 	}
 	if t := p.terminalNamed(path); t != nil {
-		p.write(buf, p.terminalStat(t, false))
-		return 0
+		return p.terminalStat(t, false), 0
 	}
-	_, info, errno := p.describePath("stat", path, follow)
-	return p.putStat(buf, info, errno)
+	return described("stat", follow)
+}
+
+// found writes what a call found where the caller wants it, if it found it.
+func (p *Process) found(buf uint64, b []byte, errno int64) int64 {
+	if errno == 0 {
+		p.write(buf, b)
+	}
+	return errno
+}
+
+func (p *Process) doStat(path string, buf uint64, follow bool) int64 {
+	b, errno := p.statOf(path, follow)
+	return p.found(buf, b, errno)
 }
 
 func sysStat64(p *Process, a []uint64) int64  { return p.doStat(p.cstr(a[0]), a[1], true) }
@@ -1781,17 +1791,26 @@ func sysFstat64Extended(p *Process, a []uint64) int64 {
 	})
 }
 
-func sysFstat64(p *Process, a []uint64) int64 {
-	f := p.fds[a[0]]
+// fstatOf is the struct stat64 of what a descriptor has open.
+func (p *Process) fstatOf(n uint64) ([]byte, int64) {
+	f := p.fds[n]
 	switch f.(type) {
 	case nil, *semFD, *necpSession, *necpClientFD, *nexusController, *fseWatcher:
-		return -eBADF
+		return nil, -eBADF
 	}
 	if st, ok := f.(customStatter); ok {
-		return st.fstat(p, a[1])
+		return st.fstat(p)
 	}
 	info, errno := p.describeFD(f)
-	return p.putStat(a[1], info, errno)
+	if errno != 0 {
+		return nil, errno
+	}
+	return statBuf(info, p.m.user), 0
+}
+
+func sysFstat64(p *Process, a []uint64) int64 {
+	b, errno := p.fstatOf(a[0])
+	return p.found(a[1], b, errno)
 }
 
 // noFork marks a descriptor as one that a copy of the process (fork) and a program it starts
@@ -4152,24 +4171,49 @@ func (p *Process) dirNames(t target) ([]string, map[string]byte, bool) {
 
 // sysGetdirentries64 lists a directory under the home, a mount, or an allowed system directory.
 // A buffer of 1024 bytes or more ends in flags, where 1 says the listing is complete.
-func sysGetdirentries64(p *Process, a []uint64) int64 {
+func sysGetdirentries64(p *Process, a []uint64) int64 { return p.getdirentries(a, false) }
+
+// getdirentries is getdirentries64, and the getdirentries before it (old), whose entries have
+// the file's number in 32 bits and no place in the directory, and which says where the
+// directory was read from before it read. As measured on macOS 27.2.1: a file or a device that
+// is no directory is EINVAL and what is no file at all (a pipe) ENOTSUP; from the start, a
+// buffer the first entry does not fit in is EINVAL (see below).
+func (p *Process) getdirentries(a []uint64, old bool) int64 {
 	f := p.fds[a[0]]
 	if f == nil {
 		return -eBADF
 	}
+	if _, ok := f.(dirLister); !ok {
+		if isNoFileFD(f) {
+			return -eNOTSUP
+		}
+		return -eINVAL
+	}
 	dir, errno := p.list(f)
+	if errno == -eNOTDIR {
+		return -eINVAL
+	}
 	if errno != 0 {
 		return errno
 	}
 	b := f.base()
-	size := a[2]
-	if size >= 1024 {
+	size, from := a[2], b.pos
+	if size >= 1024 && !old {
 		size -= 4
 	}
 	var out []byte
 	for ; b.pos < int64(len(dir.names)); b.pos++ {
 		name := dir.names[b.pos]
 		entry := make([]byte, align(uint64(21+len(name)+1), 8))
+		if old {
+			entry = make([]byte, align(uint64(8+len(name)+1), 4))
+		}
+		// From the start the directory itself and the one above it come together or not at all
+		// (EINVAL), as measured of the call of before; further on, a name there is no room for
+		// is not read, and the call reads nothing (0).
+		if b.pos == 0 && (old && size < 24 || uint64(len(entry)) > size) {
+			return -eINVAL
+		}
 		if uint64(len(out)+len(entry)) > size {
 			break
 		}
@@ -4206,15 +4250,30 @@ func sysGetdirentries64(p *Process, a []uint64) int64 {
 				}
 			}
 		}
-		le.PutUint64(entry[0:], crcInode(child)|1)
-		le.PutUint64(entry[8:], uint64(b.pos+1))
-		le.PutUint16(entry[16:], uint16(len(entry)))
-		le.PutUint16(entry[18:], uint16(len(name)))
-		entry[20] = kind
-		copy(entry[21:], name)
+		if old {
+			le.PutUint32(entry[0:], uint32(crcInode(child)|1))
+			le.PutUint16(entry[4:], uint16(len(entry)))
+			entry[6], entry[7] = kind, byte(len(name))
+			copy(entry[8:], name)
+		} else {
+			le.PutUint64(entry[0:], crcInode(child)|1)
+			le.PutUint64(entry[8:], uint64(b.pos+1))
+			le.PutUint16(entry[16:], uint16(len(entry)))
+			le.PutUint16(entry[18:], uint16(len(name)))
+			entry[20] = kind
+			copy(entry[21:], name)
+		}
 		out = append(out, entry...)
 	}
 	p.write(a[1], out)
+	if old {
+		// limit(diverge): getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end).
+		if a[3] == 0 {
+			return -eFAULT
+		}
+		p.write(a[3], le64(uint64(from)))
+		return int64(len(out))
+	}
 	if a[2] >= 1024 {
 		p.write(a[1]+a[2]-4, le32(uint32(truth(b.pos == int64(len(dir.names))))))
 	}
@@ -4622,19 +4681,18 @@ func (p *Process) volumeAt(path string) volume {
 	return volumeOf(path)
 }
 
-func (p *Process) statfs(path string, buf uint64) int64 {
+// statfsAt is the struct statfs of the volume a canonical path is on.
+func (p *Process) statfsAt(path string) []byte {
 	if under(path, "/dev") {
-		p.write(buf, devfsStatfs())
-		return 0
+		return devfsStatfs()
 	}
-	p.write(buf, p.volumeAt(path).statfs())
-	return 0
+	return p.volumeAt(path).statfs(p.cache.Platform.Embedded())
 }
 
 const statfsSize = 2168
 
 // statfs is the struct statfs of a volume.
-func (v volume) statfs() []byte {
+func (v volume) statfs(embedded bool) []byte {
 	b := make([]byte, statfsSize)
 	le.PutUint32(b[0:], volumeBlockSize)  // f_bsize
 	le.PutUint32(b[4:], 1<<20)            // f_iosize
@@ -4645,7 +4703,12 @@ func (v volume) statfs() []byte {
 	le.PutUint64(b[40:], volumeObjects/2) // f_ffree
 	le.PutUint32(b[48:], v.fsid)
 	le.PutUint32(b[52:], fsTypeAPFS)
-	le.PutUint32(b[64:], v.flags) // f_flags
+	le.PutUint32(b[60:], fsTypeAPFS) // f_type: the number the kernel also makes the second half of the id of
+	le.PutUint32(b[64:], v.flags)    // f_flags
+	if !embedded {
+		// limit(unmeasured): f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0.
+		le.PutUint32(b[68:], 1)
+	}
 	copy(b[72:], "apfs")
 	copy(b[88:], v.mount)
 	copy(b[1112:], v.device)
@@ -4658,18 +4721,23 @@ func (v volume) statfs() []byte {
 // are left out. Of an iPhone's only the root is known to be, and is all that is listed, as
 // statfs says it there (its dyld asks as it starts).
 func sysGetfsstat64(p *Process, a []uint64) int64 {
-	list := []volume{p.volumeAt("/")}
-	if !p.cache.Platform.Embedded() {
-		list = []volume{volumeOf("/"), volumeOf(preboot), dataFiles}
-	}
+	list := p.mounted()
 	if a[0] == 0 {
 		return int64(len(list))
 	}
 	n := min(uint64(len(list)), a[1]/statfsSize)
 	for i := range n {
-		p.write(a[0]+i*statfsSize, list[i].statfs())
+		p.write(a[0]+i*statfsSize, list[i].statfs(p.cache.Platform.Embedded()))
 	}
 	return int64(n)
+}
+
+// mounted are the volumes getfsstat lists.
+func (p *Process) mounted() []volume {
+	if p.cache.Platform.Embedded() {
+		return []volume{p.volumeAt("/")}
+	}
+	return []volume{volumeOf("/"), volumeOf(preboot), dataFiles}
 }
 
 // devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
@@ -4692,36 +4760,45 @@ func devfsStatfs() []byte {
 	return b
 }
 
-func sysStatfs64(p *Process, a []uint64) int64 {
-	path := p.cstr(a[0])
+// statfsOf is the struct statfs of the volume a path's file is on.
+func (p *Process) statfsOf(path string) ([]byte, int64) {
 	if n, ok := p.descriptorAt(path); ok {
 		if p.fds[n] == nil {
-			return -eBADF
+			return nil, -eBADF
 		}
-		p.write(a[1], devfsStatfs())
-		return 0
+		return devfsStatfs(), 0
 	}
 	t, ok := p.resolveMeta(path)
 	if !ok {
 		p.note("  ENOENT statfs %s", path)
-		return -eNOENT
+		return nil, -eNOENT
 	}
-	if under(t.path, "/dev") {
-		p.write(a[1], devfsStatfs())
-		return 0
+	if _, errno := p.statOf(path, true); errno == -eNOENT || errno == -eNOTDIR { // a file there is not is on no volume
+		return nil, errno
 	}
-	return p.statfs(t.path, a[1])
+	return p.statfsAt(t.path), 0
+}
+
+// fstatfsOf is the struct statfs of the volume a descriptor's file is on.
+func (p *Process) fstatfsOf(n uint64) ([]byte, int64) {
+	f := p.fds[n]
+	if f == nil {
+		return nil, -eBADF
+	}
+	if isNoFileFD(f) { // it is on no volume, as measured
+		return nil, -eINVAL
+	}
+	return p.statfsAt(f.base().path), 0
+}
+
+func sysStatfs64(p *Process, a []uint64) int64 {
+	b, errno := p.statfsOf(p.cstr(a[0]))
+	return p.found(a[1], b, errno)
 }
 
 func sysFstatfs64(p *Process, a []uint64) int64 {
-	f := p.fds[a[0]]
-	if f == nil {
-		return -eBADF
-	}
-	if isNoFileFD(f) { // it is on no volume, as measured
-		return -eINVAL
-	}
-	return p.statfs(f.base().path, a[1])
+	b, errno := p.fstatfsOf(a[0])
+	return p.found(a[1], b, errno)
 }
 
 // pathLimits are the answers of pathconf and fpathconf, the same for every file: an APFS volume

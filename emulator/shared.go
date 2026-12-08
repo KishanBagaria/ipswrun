@@ -212,7 +212,7 @@ func (f *shmFile) drop(*Process) { f.shared.release() }
 func (f *shmFile) ftruncate(_ *Process, length uint64) int64 {
 	return f.shared.resize(length)
 }
-func (f *shmFile) fstat(p *Process, buf uint64) int64 {
+func (f *shmFile) fstat(*Process) ([]byte, int64) {
 	// Shared memory with a name: its mode with no kind of file, whose it is and its size,
 	// and nothing else, as measured.
 	b := make([]byte, 144)
@@ -220,8 +220,7 @@ func (f *shmFile) fstat(p *Process, buf uint64) int64 {
 	le.PutUint32(b[16:], f.shared.uid)
 	le.PutUint32(b[20:], f.shared.gid)
 	le.PutUint64(b[96:], uint64(len(f.shared.data)))
-	p.write(buf, b)
-	return 0
+	return b, 0
 }
 
 // sysShmOpen opens memory by name, making it if asked to. Nothing has any before a guest makes it.
