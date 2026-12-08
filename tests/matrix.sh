@@ -113,7 +113,11 @@ run_one() {
 		'{version: (.version // $version), build: (.build // $build), cache_uuid, exit_code: (.exit_code // $status), output: $output}' \
 		"$report" >"$out/$build.json"
 
-	if [ -n "$update" ]; then
+	if [ "$status" -eq 70 ] && grep -q 'requires the hypervisor or kvm backend' "$out/$build.err"; then
+		# A guest run on several CPUs (--cpus), where the only backend is unicorn's one: it is
+		# not run here, and nothing is said of it.
+		verdict='skipped (needs several CPUs: the hypervisor or kvm backend)'
+	elif [ -n "$update" ]; then
 		mkdir -p "$expected" && cp "$out/$build.json" "$expected/"
 		verdict=recorded
 	elif [ ! -e "$expected/$build.json" ]; then
@@ -126,7 +130,7 @@ run_one() {
 	{
 		printf '%-8s %-8s exit %-3s %s\n' "$version" "$build" "$status" "$verdict"
 		[ "$verdict" != DIFFERS ] || sed 's/^/    /' "$out/$build.diff"
-		[ "$status" -ne 70 ] || [ "$verdict" = ok ] || tail -n 5 "$out/$build.err" | sed 's/^/    /'
+		[ "$status" -ne 70 ] || [ "$verdict" = ok ] || [ "${verdict#skipped}" != "$verdict" ] || tail -n 5 "$out/$build.err" | sed 's/^/    /'
 	} >"$out/$build.verdict"
 }
 
