@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "opened with O_EXLOCK: opened, its flags 0x14002; again with O_EXLOCK, not to wait: -1 (Resource temporarily unavailable); with O_SHLOCK: -1 (Resource temporarily unavailable); plainly: opened; flock by another open: -1 (Resource temporarily unavailable)\nto cut it to nothing, with O_EXLOCK and not to wait: -1 (Resource temporarily unavailable), and it is 12 bytes; to make it anew: -1 (File exists); another to be made, locked: opened, and one more of it: -1 (Resource temporarily unavailable)\nwhile one waits it is 12 bytes\none that waits to cut it: opened, and it is 0 bytes; another may not have it meanwhile: -1 (Resource temporarily unavailable)\nopened with O_SHLOCK: opened, its flags 0x4000; again with O_SHLOCK: opened; with O_EXLOCK, not to wait: -1 (Resource temporarily unavailable); with both: -1 (Resource temporarily unavailable)\nlet go by flock: 0, then with O_EXLOCK: opened; closed, then: opened\nwith both, of one nobody has: opened; then another with O_SHLOCK: -1 (Resource temporarily unavailable)\na directory with O_SHLOCK: opened; a file that is not there, with O_EXLOCK: -1 (No such file or directory)\n",
+  "version": "27.0"
+}

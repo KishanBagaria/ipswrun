@@ -1153,8 +1153,8 @@ func (p *Process) resolveMode(path string, materialize bool) (target, bool) {
 		p.block(errno)
 		return target{path: path}, false
 	}
-	if p.blockedAt(path) {
-		p.block(eACCES)
+	if errno := p.refusedAt(path); errno != 0 {
+		p.block(errno)
 		return target{path: path}, false
 	}
 	t, ok := p.lookupThrough(path, 0, materialize)
@@ -1195,16 +1195,23 @@ func (p *Process) lastLinkClosed(path string) bool {
 // directory whose parent has since been closed to it, as measured
 // (tests/kernel/files/relsearch.c). Not as a Mac has it: a name that goes up from there
 // through a closed directory and down again by another way is let through.
-func (p *Process) blockedAt(path string) bool {
-	if p.uid == 0 || path == "/" || slices.Contains(p.starts, path) {
-		return false
+func (p *Process) blockedAt(path string) bool { return p.refusedAt(path) == eACCES }
+
+// refusedAt is that, and a name on the way to a path being of what is no directory: ENOTDIR,
+// whatever the call and whoever asks, as measured of names under a file of the home, a link to
+// one, a file of the system and a device (tests/kernel/files/underfile.c). The highest such on
+// the way is what the call is answered with.
+func (p *Process) refusedAt(path string) int64 {
+	if path == "/" || slices.Contains(p.starts, path) {
+		return 0
 	}
+	errno := int64(0)
 	for dir := pathpkg.Dir(path); ; dir = pathpkg.Dir(dir) {
-		if !p.searchable(dir) {
-			return true
+		if e := p.passing(dir); e != 0 {
+			errno = e
 		}
 		if dir == "/" || slices.Contains(p.starts, dir) {
-			return false
+			return errno
 		}
 	}
 }
@@ -1249,26 +1256,30 @@ type passKey struct {
 // until a directory's mode or owner changes or a name is made, moved or taken away that could
 // be one (Machine.changed). A name that is no directory, or is not there, is not what stands
 // in the way: the call finds that out for itself.
-func (p *Process) searchable(dir string) bool {
+func (p *Process) searchable(dir string) bool { return p.passing(dir) != eACCES }
+
+// passing is what stands in the way of going through a name to what is under it: nothing, that
+// who asks may not search it (EACCES), or that it is there and no directory (ENOTDIR).
+func (p *Process) passing(dir string) int64 {
 	m := p.m
 	if m.passSeen != m.passChanges {
 		clear(m.pass)
 		m.passSeen = m.passChanges
 	}
 	key := passKey{p.uid, p.gid, string(le32(p.groups...)), dir}
-	if ok, known := m.pass[key]; known {
-		return ok
+	if errno, known := m.pass[key]; known {
+		return errno
 	}
 	if m.pass == nil {
-		m.pass = map[passKey]bool{}
+		m.pass = map[passKey]int64{}
 	}
 	// Taken to be passable while it is looked at, which may come back here, and where looking
 	// has led through several links already: a link that leads under itself, or two that
 	// lead to each other, which the call finds out for itself.
 	if p.searching >= 4 {
-		return true
+		return 0
 	}
-	m.pass[key] = true
+	m.pass[key] = 0
 	was, starts := p.blocked, p.starts
 	p.blocked = 0
 	p.searching++
@@ -1290,7 +1301,15 @@ func (p *Process) searchable(dir string) bool {
 	}
 	p.searching--
 	p.blocked = was
-	m.pass[key] = !beyond && (errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFDIR || p.permits(info, 1))
+	switch {
+	case beyond:
+		m.pass[key] = eACCES
+	case errno != 0:
+	case info.mode&syscall.S_IFMT != syscall.S_IFDIR:
+		m.pass[key] = eNOTDIR
+	case p.uid != 0 && !p.permits(info, 1):
+		m.pass[key] = eACCES
+	}
 	return m.pass[key]
 }
 
@@ -1846,14 +1865,77 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 			return -ePERM
 		}
 	}
-	n := p.openPath(path, flags, mode)
+	locks, cuts := flags&(oSharedLock|oExclusiveLock) != 0, uint64(0)
+	if locks { // what is to be cut to nothing is cut once the lock is had
+		cuts = flags & oTruncate
+	}
+	n := p.openPath(path, flags&^cuts, mode)
 	if n >= 0 && flags&oCloexec != 0 && p.current.state == runnable { // one that waits to open a named pipe has marked its own
 		p.cloexec[uint64(n)] = true
 	}
 	if n >= 0 && flags&oClofork != 0 && p.current.state == runnable {
 		p.noFork(uint64(n), true)
 	}
+	if n >= 0 && locks {
+		return p.openLocked(path, uint64(n), flags, mode, cuts != 0)
+	}
 	return n
+}
+
+const (
+	oSharedLock    = 0x10 // O_SHLOCK
+	oExclusiveLock = 0x20 // O_EXLOCK
+)
+
+// openLocked is the end of an open that asked for a lock on the whole of what it opens
+// (O_SHLOCK, O_EXLOCK), as measured on macOS 27.2.1 (tests/kernel/files/openlock.c) and as the
+// source has it (open1 in bsd/vfs/vfs_syscalls.c): the lock is flock's, exclusive if both are
+// asked for; an open told not to wait is EAGAIN where another has it, and nothing is open; one
+// that waits is given its descriptor when it has the lock; and a file to be cut to nothing is
+// cut only then.
+func (p *Process) openLocked(path string, n, flags, mode uint64, cuts bool) int64 {
+	if p.current.state != runnable {
+		p.unimplemented("an open that waits for the other end of a named pipe and asks for a lock", []uint64{flags})
+		return -eNOSYS
+	}
+	how := uint64(lockShared)
+	if flags&oExclusiveLock != 0 {
+		how = lockExclusive
+	}
+	r := p.lockWhole([]uint64{n, how | lockNonblock}, true)
+	switch {
+	case r == -eAGAIN && flags&flagNonblock != 0:
+		p.closeFD(n)
+		return r
+	case r == -eAGAIN:
+		if r = p.lockWhole([]uint64{n, how}, true); r < 0 {
+			p.closeFD(n)
+			return r
+		}
+		if w := p.current.rangeWait; w != nil && cuts {
+			w.then = func() int64 { return p.cutOpened(path, n, flags, mode) }
+		}
+		return int64(n)
+	case r < 0:
+		p.closeFD(n)
+		return r
+	case cuts:
+		return p.cutOpened(path, n, flags, mode)
+	}
+	return int64(n)
+}
+
+// cutOpened cuts to nothing a file that was opened to be, now that the lock on it is had: by
+// an open of it again that does nothing else and is closed. The descriptor is the answer, or
+// what went wrong with nothing left open.
+func (p *Process) cutOpened(path string, n, flags, mode uint64) int64 {
+	again := p.openPath(path, flags&^(oCreate|0x800|oSharedLock|oExclusiveLock), mode)
+	if again < 0 {
+		p.closeFD(n)
+		return again
+	}
+	p.closeFD(uint64(again))
+	return int64(n)
 }
 
 func (p *Process) openPath(path string, flags, mode uint64) int64 {

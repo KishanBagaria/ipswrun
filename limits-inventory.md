@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 692 sites across 87 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 693 sites across 87 files |
 | Structured `// limit(...)` annotations | 30 |
 | Source-comment epistemic caveats | 206 (80 source-only, 11 sip-off, 20 ios-unmeasured, 94 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -83,7 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 9 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -471,7 +471,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (17)</summary>
+<summary><code>emulator/files.go</code> (18)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -481,6 +481,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.fcntlMeasured` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
+| `Process.openLocked` | `unimplemented` | an open that waits for the other end of a named pipe and asks for a lock |
 | `Process.permits` | `unimplemented` | whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out |
 | `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
 | `Process.readAdvise` | `unimplemented` | fcntl request 44 of a file that holds nothing |
@@ -1125,10 +1126,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
+| `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
 | `Process.rangeAsked` | `unimplemented` | a lock on part of what is no file of the home's or a mount's |
 | `Process.setRangeTimed` | `unimplemented` | fcntl request 93 with a time to wait that is partly below zero, or of more than 2^32 seconds |
-| `sysFlock` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
-| `sysFlock` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
 
 </details>
 

@@ -49,6 +49,11 @@ type rangeWait struct {
 	seq     uint64
 	follows *rangeWait
 	woken   bool
+	// Of an open that asked for a lock on the whole file (O_SHLOCK, O_EXLOCK): the descriptor
+	// it opened, which is its answer once it has the lock and is closed if it never does.
+	opening bool
+	number  uint64
+	then    func() int64 // and what it has still to do then, which may fail (see cutOpened)
 }
 
 const (
@@ -239,6 +244,9 @@ func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind 
 	if kind != lockNone {
 		if owner.file != nil {
 			owner.file.locked = true // which a watch of the file is told of when the open file is closed (see kqvnode.go)
+			if owner.whole {         // and F_GETFL says ever after, of flock's and an open's and no other: as measured
+				owner.file.flags |= flagWasLocked
+			}
 		}
 		mine := rangeLock{owner, from, to, kind == lockWrite}
 		kept = slices.DeleteFunc(kept, func(l rangeLock) bool {
@@ -372,7 +380,15 @@ func (m *Machine) retryRanges() {
 			m.queue(b, w.owner)
 		}
 		next.rangeWait, next.answer = nil, &result{}
+		if w.opening {
+			next.answer.x0 = w.number
+		}
 		next.wake()
+		if w.then != nil {
+			if r := w.then(); r < 0 {
+				next.answer = &result{x0: uint64(-r), carry: true}
+			}
+		}
 	}
 	// One that still waits looks again at whom it waits for, as the source has it do each time
 	// it is woken: it may be one that now waits for it.
@@ -511,7 +527,11 @@ func (r descriptorReader) ReadAt(b []byte, at int64) (int, error) {
 // directory and a device among them, a file or directory of the system volume, and either end
 // of a terminal; of what is no file (a pipe, a socket, a kqueue, memory with a name) it is not
 // supported; of the rest it is not there.
-func sysFlock(p *Process, a []uint64) int64 {
+func sysFlock(p *Process, a []uint64) int64 { return p.lockWhole(a, false) }
+
+// lockWhole is flock, and the lock an open takes on what it opened (see openLocked): an open
+// that has to wait for it answers with its descriptor once it has it.
+func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 	f, how := p.fds[a[0]], int32(a[1])
 	switch {
 	case f == nil:
@@ -578,7 +598,7 @@ func sysFlock(p *Process, a []uint64) int64 {
 		if kind == lockWrite {
 			m.takeRange(id, owner, 0, toTheEnd, lockNone)
 		}
-		p.current.rangeWait = &rangeWait{id: id, owner: owner, to: toTheEnd, write: kind == lockWrite}
+		p.current.rangeWait = &rangeWait{id: id, owner: owner, to: toTheEnd, write: kind == lockWrite, opening: opening, number: a[0]}
 		m.queue(p.current.rangeWait, on)
 		m.retryRanges()
 		p.wait(waitRange, 0, time.Time{}, result{})

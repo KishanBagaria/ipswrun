@@ -28,6 +28,8 @@ const (
 	flagDsync   = 0x400000 // O_DSYNC
 	oTruncate   = 0x400
 
+	flagWasLocked = 0x4000 // FWASLOCKED: it has had a lock on the whole of its file
+
 	// Those of an open's flags that the file keeps, and those that may be set afterwards: the
 	// rest of what F_SETFL is given is left alone and is no error.
 	keptAtOpen   = flagNonblock | flagAppend | flagAsync | flagFsync | flagEvtOnly | flagDsync

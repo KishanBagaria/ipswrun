@@ -964,6 +964,9 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	if t.pipeOp != nil && t.pipeOp.opening { // an open that was waiting is no open
 		p.closeFD(t.pipeOp.number)
 	}
+	if t.rangeWait != nil && t.rangeWait.opening { // nor is one that was waiting for the lock it asked for
+		p.closeFD(t.rangeWait.number)
+	}
 	if t.pipeOp != nil { // descriptors that were to go with a message go nowhere now
 		for _, file := range t.pipeOp.files {
 			p.dropFD(file)
