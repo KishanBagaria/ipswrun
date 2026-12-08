@@ -2,13 +2,14 @@ package emulator
 
 import (
 	"bytes"
-	"github.com/KishanBagaria/ipswrun/dyldcache"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
 )
 
 func testFile(mode uint16) *attrContext {

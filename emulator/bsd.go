@@ -1115,7 +1115,8 @@ func sysGetdtablesize(p *Process, a []uint64) int64 {
 	return int64(soft)
 }
 
-// hostUUID is the machine's own identifier: the same on every run, as everything else about it is.
+// hostUUID is the machine's identifier when its device has none (IOPlatformUUID): the same on
+// every run and every machine. A Mac's is its platform UUID (see sysGethostuuid).
 var hostUUID = [16]byte{0x1F, 0x5A, 0xE3, 0x70, 0x9C, 0x42, 0x4D, 0x1B, 0x8E, 0x6D, 0x49, 0x50, 0x53, 0x57, 0x52, 0x4E}
 
 // bootSession is what a kernel makes up each time it boots to tell that boot from any other
@@ -1135,8 +1136,22 @@ var sandboxSentinel = func() string {
 	return fmt.Sprintf(".sb-%x", u[:4])
 }()
 
+// sysGethostuuid is the machine's UUID: as xnu's gethostuuid has it (sys_generic.c, by
+// IOBSDGetPlatformUUID), the platform device's IOPlatformUUID, read from its text. That is the
+// device's own when it has an identity (--identity, or an iOS-family device's made-up one), so
+// a program sees the same UUID here as in the I/O Registry, as on a Mac (measured: gethostuuid
+// and ioreg's IOPlatformUUID agree on macOS 27.2.1).
+// limit(diverge): a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK).
 func sysGethostuuid(p *Process, a []uint64) int64 {
-	p.write(a[0], hostUUID[:])
+	uuid := hostUUID[:]
+	if device := p.m.device(); device != nil {
+		if text, ok := property(device.properties, "IOPlatformUUID"); ok {
+			if u := parseUUID(string(text)); u != nil {
+				uuid = u
+			}
+		}
+	}
+	p.write(a[0], uuid)
 	return 0
 }
 

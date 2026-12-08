@@ -98,8 +98,9 @@ static void addCancelling(Class c, Protocol *proto) {
             if (replyCount < 1 || replyCount > 4 || replyIndex > 2) continue;
             // Taking a sheet away that this guest never showed is done: its reply is (YES, nil).
             BOOL dismissing = strncmp(sel_getName(sel), "dismiss", 7) == 0 && strstr(types, "<v@?B@");
-            id imp = ^(id me, id a, id b, id d) {
-                id reply = ((id[]){a, b, d})[replyIndex];
+            // The arguments before the reply may be numbers, not objects, so none is taken as one but the reply.
+            id imp = ^(id me, void *a, void *b, void *d) {
+                id reply = (__bridge id)((void *[]){a, b, d})[replyIndex];
                 if (dismissing) return ((void (^)(BOOL, id))reply)(YES, nil);
                 fprintf(stderr, "AuthKit asked for %s, which this guest does not show\n", sel_getName(sel));
                 NSError *e = cancelled();
