@@ -1118,3 +1118,19 @@ func TestParseDeviceTreeChosen(t *testing.T) {
 		t.Errorf("chip-revision = %x", v)
 	}
 }
+
+// A placeholder's directive to the boot loader names the size of what fills it; zeros name none.
+func TestDirectiveSize(t *testing.T) {
+	for text, want := range map[string]int{
+		"macaddr/wifiaddr,syscfg/WMac/6\x00": 6,
+		"syscfg/SBVr/0x10,zeroes/0x10\x00":   16,
+		"syscfg/rpcp\x00":                    -1,
+		"macaddr/wifiaddr\x00":               -1,
+		"syscfg/A/6,zeroes/8\x00":            -1,
+		"\x00\x00\x00\x00":                   -1,
+	} {
+		if got := directiveSize([]byte(text)); got != want {
+			t.Errorf("directiveSize(%q) = %d, want %d", text, got, want)
+		}
+	}
+}

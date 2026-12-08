@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,6 +25,9 @@ type Identity struct {
 	BoardSerial string // 17, as an Apple silicon Mac's main logic board's is
 	ECID        uint64 // of 53 bits, as an Apple silicon Mac's is
 	BootUUID    string // /chosen's boot-uuid: a Mac's APFS volume group's, in capitals (measured)
+	// MACs are its network addresses, by the name of the property of /chosen the boot loader
+	// puts each in (mac-address-wifi0), as many as a device of its kind has (macForm).
+	MACs map[string][]byte
 }
 
 // identityFile is where in the data volume's directory its identity is kept.
@@ -34,7 +39,9 @@ const serialLetters = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 // DataIdentity is the identity kept in a data volume's directory, made and kept there first if
 // there is none.
-func DataIdentity(dir string) (Identity, error) {
+// The device is of the model named; an identity kept before network addresses were has them
+// made and kept with it.
+func DataIdentity(dir, model string) (Identity, error) {
 	path := filepath.Join(dir, identityFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -46,14 +53,25 @@ func DataIdentity(dir string) (Identity, error) {
 			return Identity{}, err
 		}
 		text := fmt.Sprintf("serial-number %s\nmlb-serial-number %s\nunique-chip-id %#x\nboot-uuid %s\n", id.Serial, id.BoardSerial, id.ECID, id.BootUUID)
-		return id, os.WriteFile(path, []byte(text), 0o644)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			return Identity{}, err
+		}
+		return id, keepMACs(path, &id, model)
 	}
 	if err != nil {
 		return Identity{}, err
 	}
-	var id Identity
+	id := Identity{MACs: map[string][]byte{}}
 	for line := range strings.Lines(string(text)) {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.HasPrefix(key, "mac-address-") {
+			mac, err := hex.DecodeString(strings.ReplaceAll(value, ":", ""))
+			if err != nil || len(mac) != 6 {
+				return Identity{}, fmt.Errorf("%s: %s: not a network address", path, key)
+			}
+			id.MACs[key] = mac
+			continue
+		}
 		switch key {
 		case "serial-number":
 			id.Serial = value
@@ -70,7 +88,73 @@ func DataIdentity(dir string) (Identity, error) {
 	if len(id.Serial) == 0 || len(id.Serial) > 31 || len(id.BoardSerial) == 0 || len(id.BoardSerial) > 31 || id.ECID == 0 || parseUUID(id.BootUUID) == nil {
 		return Identity{}, fmt.Errorf("%s: a serial-number, an mlb-serial-number (each at most 31 letters), a unique-chip-id and a boot-uuid are wanted", path)
 	}
-	return id, nil
+	return id, keepMACs(path, &id, model)
+}
+
+// keepMACs gives the identity kept at path the network addresses a device of the model has, if
+// it has none, and keeps them with it.
+func keepMACs(path string, id *Identity, model string) error {
+	if len(id.MACs) > 0 {
+		return nil
+	}
+	macs, err := newMACs(model)
+	if err != nil || len(macs) == 0 {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	names := slices.Sorted(maps.Keys(macs))
+	for _, name := range names {
+		mac := macs[name]
+		if _, err := fmt.Fprintf(f, "%s %02x:%02x:%02x:%02x:%02x:%02x\n", name, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	id.MACs = macs
+	return f.Close()
+}
+
+// newMACs makes up the network addresses a device of the model has, each in the form a real
+// one's takes. A virtual Mac's boot loader gives it four in a row, ethernet0's first, then
+// ethernet1's, wifi0's and bluetooth0's, of a locally administered address (measured in a
+// Virtualization.framework VM, macOS 27.2). A Mac's are its Wi-Fi's and its Bluetooth's, each
+// under one of Apple's own prefixes, not in a row (measured on a Mac15,9, macOS 27.2.1).
+// limit(unmeasured): a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured.
+// limit(unmeasured): an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured.
+func newMACs(model string) (map[string][]byte, error) {
+	random := func() ([]byte, error) {
+		b := make([]byte, 6)
+		_, err := rand.Read(b)
+		return b, err
+	}
+	if strings.HasPrefix(model, "VirtualMac") {
+		base, err := random()
+		if err != nil {
+			return nil, err
+		}
+		base[0] = base[0]&^1 | 2 // one address, not a group's; locally administered
+		base[5] &^= 3
+		macs := map[string][]byte{}
+		for i, name := range []string{"mac-address-ethernet0", "mac-address-ethernet1", "mac-address-wifi0", "mac-address-bluetooth0"} {
+			mac := slices.Clone(base)
+			mac[5] += byte(i)
+			macs[name] = mac
+		}
+		return macs, nil
+	}
+	macs := map[string][]byte{}
+	for _, name := range []string{"mac-address-wifi0", "mac-address-bluetooth0"} {
+		mac, err := random()
+		if err != nil {
+			return nil, err
+		}
+		copy(mac, []byte{0x60, 0x3e, 0x5f}) // one of Apple's prefixes (as measured on a Mac15,9)
+		macs[name] = mac
+	}
+	return macs, nil
 }
 
 func newIdentity() (Identity, error) {

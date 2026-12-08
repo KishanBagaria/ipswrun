@@ -2770,7 +2770,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 // ---- sysctl ----
 
 var sysctlMIBs = map[[2]int32]string{
-	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
+	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
@@ -2961,6 +2961,7 @@ var sysctlFormats = map[string]struct {
 	"kern.osproductversion":                     {0xc1e00003, "A"},
 	"kern.osproductversioncompat":               {0xc1e00003, "A"},
 	"kern.osrelease":                            {0x81e00003, "A"},
+	"kern.osrevision":                           {0x81e00002, "I"},
 	"kern.ostype":                               {0x81e00003, "A"},
 	"kern.osvariant_status":                     {0xc4e00004, "Q"},
 	"kern.osversion":                            {0xc1e00003, "A"},
@@ -3334,6 +3335,8 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		if p.hasCRC32() {
 			crc = 1
 		}
+		// kern.osrevision is xnu's BSD (199506), as measured on macOS 27.2.1.
+		// limit(unmeasured): kern.osrevision on iOS is the same constant in xnu's source; not measured on a device.
 		p.sysctls = map[string]any{
 			"hw.pagesize": n(16384), "hw.pagesize32": n(16384), "vm.pagesize": n(16384), "hw.ncpu": n(ncpu), "hw.activecpu": n(ncpu),
 			"hw.physicalcpu": n(ncpu), "hw.physicalcpu_max": n(ncpu), "hw.logicalcpu": n(ncpu), "hw.logicalcpu_max": n(ncpu),
@@ -3341,7 +3344,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
 			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
-			"kern.ostype": "Darwin", "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
+			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
 			"kern.hv_vmm_present": n(0), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),

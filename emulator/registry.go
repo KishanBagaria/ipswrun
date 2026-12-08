@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -172,7 +174,7 @@ func parseDeviceTree(data []byte, chosen, device map[string][]byte) (*ioEntry, e
 				switch v, ok := chosen[rp.name]; {
 				case ok && rp.placeholder && v == nil: // zeros that the boot loader leaves as they are
 					rawProps[i].placeholder = false
-				case ok && rp.placeholder && len(v) == len(rp.value):
+				case ok && rp.placeholder && (len(v) == len(rp.value) || len(v) == directiveSize(rp.value)):
 					rawProps[i] = rawProp{rp.name, v, false}
 				}
 			}
@@ -292,6 +294,28 @@ func (e *ioEntry) flatten() []byte {
 	return out
 }
 
+// directiveSize is the size of the value a placeholder's directive to the boot loader names: of
+// its sources, the ones that name a size (syscfg/WMac/6 of macaddr/wifiaddr,syscfg/WMac/6, a
+// network address of 6 bytes) all name the same. It is -1 if the placeholder holds none.
+func directiveSize(value []byte) int {
+	text, ok := strings.CutSuffix(string(value), "\x00")
+	if !ok || !strings.Contains(text, "/") {
+		return -1
+	}
+	size := -1
+	for _, source := range strings.Split(text, ",") {
+		n, err := strconv.ParseUint(source[strings.LastIndex(source, "/")+1:], 0, 16)
+		if err != nil {
+			continue // names no size (macaddr/wifiaddr)
+		}
+		if size >= 0 && int(n) != size {
+			return -1
+		}
+		size = int(n)
+	}
+	return size
+}
+
 // bootValues are what the boot loader puts in /chosen that the emulator knows: the chip and board
 // the restore image's manifest names for the device, as 32-bit little-endian words (a Mac15,9's
 // chip-id <31600000> and board-id <46000000>, measured on macOS 27.2.1, are its manifest's
@@ -314,6 +338,7 @@ func (m *Machine) bootValues() map[string][]byte {
 	embedded := m.cfg.Cache != nil && m.cfg.Cache.Platform.Embedded()
 	if id := m.cfg.Identity; id != nil {
 		values["unique-chip-id"] = le64(id.ECID)
+		maps.Copy(values, id.MACs) // each where the device's tree holds a place for it
 	} else if embedded {
 		values["unique-chip-id"] = le64(madeUpECID)
 	}

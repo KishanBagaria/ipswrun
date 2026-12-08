@@ -519,7 +519,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		if run.Data == "" {
 			return nil, cache, fmt.Errorf("an identity is kept with the data volume, and there is none")
 		}
-		id, err := DataIdentity(run.Data)
+		id, err := DataIdentity(run.Data, image.Device())
 		if err != nil {
 			return nil, cache, err
 		}
