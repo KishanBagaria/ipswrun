@@ -35,9 +35,9 @@ import (
 
 const (
 	pageSize = dyldcache.PageSize
-	// blockSize is how much of a file's memory, or the shared cache's, comes in at once: a
-	// fault of each page is slow under an emulated CPU. Memory of no file comes in a page at a
-	// time, so that a page of it that is here is one that was touched (see mincore.go).
+	// blockSize is how much memory comes in at once when a page of it is first touched: a fault
+	// of each page is slow under an emulated CPU. Which page of it was touched is kept (along),
+	// and memory of no file comes in a page at a time once the process asks mincore.
 	blockSize = 16 * pageSize
 	commPage  = 0xFFFFFC000
 	// commPageDiagnostic is where in the commpage the word is that says what programs log for
@@ -411,10 +411,11 @@ type Process struct {
 	survey           bool
 	vaultPassed      bool // the call being answered is one a user may make of a data vault (see describe)
 
-	regions []*region // sorted by start
-	mapped  map[uint64]struct{}
-	along   map[uint64]struct{} // of mapped, the pages that came in with another touched beside them (see blockOf)
-	brk     uint64
+	regions  []*region // sorted by start
+	mapped   map[uint64]struct{}
+	along    map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
+	pageWise bool                // memory of no file comes in a page at a time: the process has asked mincore
+	brk      uint64
 
 	fds      map[uint64]fd
 	nextPort uint32
@@ -843,6 +844,17 @@ func (p *Process) unmap(start, end uint64) {
 			defer r.shared.release() // once the engine no longer maps it
 		}
 	}
+	if n := (end - start) / pageSize; n < uint64(len(p.along)) {
+		for a := start; a < end; a += pageSize {
+			delete(p.along, a/pageSize)
+		}
+	} else {
+		for page := range p.along {
+			if page >= start/pageSize && page < end/pageSize {
+				delete(p.along, page)
+			}
+		}
+	}
 	for a := start; a < end; {
 		if !p.isMapped(a) {
 			a += pageSize
@@ -1001,35 +1013,17 @@ func (p *Process) cachePages(a, n uint64) []byte {
 	return data
 }
 
-// blockOf is what comes in when the page at addr is first touched: of a file's memory or the
-// shared cache's, the blockSize of it the page is in; of memory of no file, as a program's data
-// past what its file has, the page alone.
-func (p *Process) blockOf(r *region, addr uint64) (uint64, uint64) {
-	page := addr &^ (pageSize - 1)
-	switch r.kind {
-	case cacheRegion, sharedRegion:
-	case fileRegion:
-		if r.file == nil {
-			held := r.start + align(uint64(len(r.data))-min(r.off, uint64(len(r.data))), pageSize)
-			if page >= held {
-				return page, page + pageSize
-			}
-			b0 := r.start + (addr-r.start)/blockSize*blockSize
-			return b0, min(b0+blockSize, r.end, held)
-		}
-	default:
-		return page, min(page+pageSize, r.end)
-	}
-	b0 := r.start + (addr-r.start)/blockSize*blockSize
-	return b0, min(b0+blockSize, r.end)
-}
-
 func (p *Process) materialize(addr uint64) bool {
 	r := p.findRegion(addr)
 	if r == nil {
 		return false
 	}
-	b0, b1 := p.blockOf(r, addr)
+	b0 := r.start + (addr-r.start)/blockSize*blockSize
+	b1 := min(b0+blockSize, r.end)
+	if p.pageWise && anonymousAt(r, addr) {
+		b0 = addr &^ (pageSize - 1)
+		b1 = min(b0+pageSize, r.end)
+	}
 	if !r.touched && r.data == nil && r.file == nil && r.shared == nil {
 		// Memory of no file gets something of its own to be when it is first touched, which
 		// starts where the region then does: as measured (tests/kernel/memory/vmregion.c).

@@ -30,9 +30,8 @@ const (
 //     read or run is 0x03, and one it has written is its own copy, 0xc7, though it wrote what
 //     was there.
 //
-// Memory of no file comes in a page at a time, so a page of it that is here is one the process
-// touched, or the kernel for it; a file's comes in blockSize at a time, and of its pages only the
-// one touched is known to have been (see blockOf). What was written is known by what the page holds, so a page
+// Memory comes in blockSize at a time, and of what comes in only the page touched, by the
+// process or the kernel for it, is known to have been: one that came in beside it stops. What was written is known by what the page holds, so a page
 // that holds what its file does is one read or run only where it may never be written (code,
 // constants), and stops where it may: it may have been written as it was. Of a file's page
 // that this process did not touch a Mac says what its other processes have read (0x03 of the
@@ -53,6 +52,7 @@ func sysMincore(p *Process, a []uint64) int64 {
 		p.unimplemented("mincore of this many pages", a)
 		return -eNOSYS
 	}
+	p.mincorePageWise()
 	out := make([]byte, 0, (end-start)/pageSize)
 	for at := start; at < end; at += pageSize {
 		out = append(out, p.mincorePage(at, a))
@@ -79,8 +79,11 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 		return stops("which is shared")
 	}
 	const touched, copy, read = mincoreAnonymous | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreAnonymous | mincoreCopied | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreLookedAt | mincoreIn
+	if _, beside := p.along[at/pageSize]; beside {
+		return stops("which came in with a page beside it that was touched: whether it was too is not known")
+	}
 	o := r.off + (at - r.start)
-	if r.kind == zeroRegion || r.kind == fileRegion && r.file == nil && o >= uint64(len(r.data)) {
+	if anonymousAt(r, at) {
 		if p.isMapped(at) {
 			return touched
 		}
@@ -88,9 +91,6 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	}
 	if !p.isMapped(at) {
 		return stops("of a file's that this process has not touched: a Mac says what its other processes have read")
-	}
-	if _, beside := p.along[at/pageSize]; beside {
-		return stops("of a file's that came in with a page beside it that was touched: whether it was too is not known")
 	}
 	held, err := p.uc.memRead(at, pageSize)
 	if err != nil {
@@ -121,3 +121,46 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 }
 
 var zeroPage [pageSize]byte
+
+// anonymousAt says whether the page at addr is memory of no file: anonymous memory, or a
+// program's own data past what its file has.
+func anonymousAt(r *region, addr uint64) bool {
+	return r.kind == zeroRegion || r.kind == fileRegion && r.file == nil && r.off+(addr&^(pageSize-1)-r.start) >= uint64(len(r.data))
+}
+
+// mincorePageWise is a process asking mincore for the first time: from then on its memory of no
+// file comes in a page at a time, so a page of it that is here is one that was touched. Of what
+// came in beside a page touched before, a page that holds anything but zeros was written; one
+// of zeros is let go, to come back when it is touched, and until then is not known to have been.
+func (p *Process) mincorePageWise() {
+	if p.pageWise {
+		return
+	}
+	p.pageWise = true
+	gone := false
+	for page := range p.along {
+		at := page * pageSize
+		r := p.findRegion(at)
+		if r == nil || !p.isMapped(at) {
+			delete(p.along, page)
+			continue
+		}
+		if !anonymousAt(r, at) {
+			continue
+		}
+		held, err := p.uc.memRead(at, pageSize)
+		if err != nil {
+			stopf("mincore: reading the page at %#x: %v", at, err)
+		}
+		if !bytes.Equal(held, zeroPage[:]) {
+			delete(p.along, page)
+			continue
+		}
+		p.uc.memUnmap(at, pageSize)
+		delete(p.mapped, page)
+		gone = true
+	}
+	if gone {
+		p.uc.forgetTranslations()
+	}
+}
