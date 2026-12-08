@@ -3746,10 +3746,9 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		return le32(p.m.agentCount(name == "net.netagent.active_count")), true
 	}
 	if name == "kern.boottime" {
-		// When the machine's own counter was at nothing, as a struct timeval: the guests' time
-		// since boot (mach_absolute_time) counts from then. A Mac's kernel says a time some
-		// seconds later, those it took to come up, which no machine here spends.
-		boot := p.m.clock.boot
+		// When the machine came up, as a struct timeval: a little after the guests' time since
+		// boot (mach_absolute_time) began to count, as on a Mac (see reportedBoot).
+		boot := p.m.clock.reportedBoot()
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
 	}
 	if name == "kern.monotonicclock_usecs" {

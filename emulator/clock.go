@@ -56,6 +56,12 @@ func away[T any](c *clock, fetch func() (T, error)) (T, error) {
 	return fetch()
 }
 
+// reportedBoot is when the machine says it came up (kern.boottime): a Mac's kernel says a time
+// some seconds after its counter began, those it took to come up. Here it is a whole second
+// one to two after the counter's start, so that no host clock's adjustment puts it before the
+// start: the guests' time since boot is never more than the counter has counted.
+func (c *clock) reportedBoot() time.Time { return c.boot.Add(2 * time.Second).Truncate(time.Second) }
+
 // ticks is the guests' mach_absolute_time now.
 func (c *clock) ticks() uint64 { return uint64(c.now().Sub(c.boot)) * 3 / 125 }
 

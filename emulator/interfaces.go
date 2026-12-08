@@ -81,7 +81,7 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 	family, newer, index := mib[3], mib[4] == netRouteList2, mib[5]
 	var list []byte
 	if index == 0 || index == 1 {
-		changed := uint32(p.m.clock.boot.Unix() + 1)
+		changed := uint32(p.m.clock.reportedBoot().Unix() + 1)
 		if newer {
 			list = append(list, loopbackInterface2...)
 			le.PutUint32(list[152:], changed)

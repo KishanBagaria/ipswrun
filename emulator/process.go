@@ -1329,7 +1329,7 @@ func (p *Process) setupCommpage() {
 			// anywhere, before zero included), no time asleep, no approximate time.
 			clear(page[0x88:0x90]) // TIMEBASE_OFFSET
 			clear(page[0x98:0xB0]) // CONT_TIMEBASE, BOOTTIME_USEC, CONT_HW_TIMEBASE
-			le.PutUint64(page[0xA0:], uint64(p.m.clock.boot.UnixMicro()))
+			le.PutUint64(page[0xA0:], uint64(p.m.clock.reportedBoot().UnixMicro()))
 			clear(page[0xC0:0xD0])                   // APPROX_TIME and whether it is supported
 			page[0x90] = 0                           // USER_TIMEBASE_NONE: mach_absolute_time is a trap, not the counter
 			page[0x91] = 0                           // nor does the counter keep mach_continuous_time
