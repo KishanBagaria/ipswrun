@@ -126,6 +126,26 @@ func (p *Process) shmPermits(seg *segment, want uint16) int64 {
 	return p.ipcPermits(seg.mode, seg.uid, seg.gid, seg.cuid, seg.cgid, want)
 }
 
+// sysShmsys is shmsys(which, a2, a3, a4) (syscall 253), the legacy SysV shared-memory multiplexer
+// (0=shmat, 1=shmctl, 2=shmdt, 3=shmget; EINVAL otherwise), as in XNU bsd/kern/sysv_shm.c.
+func sysShmsys(p *Process, a []uint64) int64 {
+	if p.noSysV("shmsys", a) {
+		return -eNOSYS
+	}
+	switch int32(a[0]) {
+	case 0:
+		return sysShmat(p, a[1:])
+	case 1:
+		return sysShmctl(p, a[1:])
+	case 2:
+		return sysShmdt(p, a[1:])
+	case 3:
+		return sysShmget(p, a[1:])
+	default:
+		return -eINVAL
+	}
+}
+
 // sysShmget is shmget(key, size, flags): the number of the segment a key has, or of one made.
 func sysShmget(p *Process, a []uint64) int64 {
 	if p.noSysV("shmget", a) {

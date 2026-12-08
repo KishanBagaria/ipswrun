@@ -492,17 +492,28 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 
 // sysFsctl is fsctl(path, what, data, options): something asked of the file system a file is
 // on. Of nothing it is ENOENT, as measured.
-func sysFsctl(p *Process, a []uint64) int64 {
-	follow := a[3]&1 == 0 // FSOPT_NOFOLLOW
-	t, info, errno := p.describePath("fsctl", p.cstr(a[0]), follow)
+func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) int64 {
+	follow := options&1 == 0 // FSOPT_NOFOLLOW
+	t, info, errno := p.describePath("fsctl", path, follow)
 	if errno != 0 {
 		return errno
 	}
-	path := p.cstr(a[0])
 	return p.fsctlOf(p.ctlOfPath(t, info.mode), t.path, true, func() (hostFile, int64) {
 		_, id, errno := p.changeable(path, follow)
 		return id, errno
-	}, a[1], a[2], a[3], a)
+	}, cmd, data, options, a)
+}
+
+func sysFsctl(p *Process, a []uint64) int64 {
+	return p.doFsctl(p.cstr(a[0]), a[1], a[2], a[3], a)
+}
+
+// sysFsctlat is fsctlat(dirfd, path, what, data, options) (syscall 249): fsctl resolved relative
+// to dirfd, as in XNU bsd/vfs/vfs_syscalls.c.
+func sysFsctlat(p *Process, a []uint64) int64 {
+	return p.atPath(a[0], a[1], func(path string) int64 {
+		return p.doFsctl(path, a[2], a[3], a[4], a)
+	})
 }
 
 // sysFfsctl is ffsctl(fd, what, data, options), the same of an open file. A pipe and a socket

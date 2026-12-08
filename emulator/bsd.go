@@ -40,12 +40,12 @@ func init() {
 		"renameatx_np": {5, sysRenameatx}, "faccessat": {4, sysFaccessat}, "truncate": {2, sysTruncate}, "fcntl": {3, sysFcntl}, "dup": {1, sysDup}, "dup2": {2, sysDup2}, "dup3": {3, sysDup3},
 		"chdir": {1, sysChdir}, "chroot": {1, sysChroot}, "fchdir": {1, sysFchdir}, "chmod": {2, sysChmod}, "identitysvc": {2, sysIdentitysvc}, "necp_session_open": {1, sysNecpSessionOpen}, "necp_session_action": {6, sysNecpSessionAction}, "socket": {3, sysSocket}, "chflags": {2, sysChflags}, "fchflags": {2, sysFchflags}, "fchflagsat": {4, sysFchflagsat}, "fchmod": {2, sysFchmod}, "fchmodat": {4, sysFchmodat}, "fchmod_extended": {5, sysFchmodExtended}, "chmod_extended": {5, sysChmodExtended}, "symlink": {2, sysSymlink}, "symlinkat": {3, sysSymlinkat}, "link": {2, sysLink}, "linkat": {5, sysLinkat}, "stat64_extended": {4, sysStat64Extended}, "lstat64_extended": {4, sysLstat64Extended}, "fstat64_extended": {4, sysFstat64Extended}, "chown": {3, sysChown}, "fchownat": {5, sysFchownat},
 		"lchown": {3, sysLchown}, "fchown": {3, sysFchown}, "utimes": {2, sysUtimes}, "futimes": {2, sysFutimes},
-		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
+		"setattrlist": {5, sysSetattrlist}, "setattrlistat": {6, sysSetattrlistat}, "mkfifo": {2, sysMkfifo}, "mkfifoat": {3, sysMkfifoat}, "mknod": {3, sysMknod}, "mknodat": {4, sysMknodat}, "getgroups": {2, sysGetgroups}, "fsetattrlist": {5, sysFsetattrlist}, "flock": {2, sysFlock},
 		"getxattr": {6, sysGetxattr}, "fgetxattr": {6, sysFgetxattr}, "setxattr": {6, sysSetxattr}, "fsetxattr": {6, sysFsetxattr},
 		"listxattr": {4, sysListxattr}, "flistxattr": {4, sysFlistxattr}, "removexattr": {3, sysRemovexattr}, "fremovexattr": {3, sysFremovexattr},
-		"ioctl": {3, sysIoctl}, "pipe": {0, sysPipe}, "pipe2": {2, sysPipe2}, "poll": {3, sysPoll}, "fsctl": {4, sysFsctl}, "ffsctl": {4, sysFfsctl}, "statfs64": {2, sysStatfs64}, "fstatfs64": {2, sysFstatfs64},
+		"ioctl": {3, sysIoctl}, "pipe": {0, sysPipe}, "pipe2": {2, sysPipe2}, "poll": {3, sysPoll}, "fsctl": {4, sysFsctl}, "fsctlat": {5, sysFsctlat}, "ffsctl": {4, sysFfsctl}, "statfs64": {2, sysStatfs64}, "fstatfs64": {2, sysFstatfs64},
 		"getattrlist": {5, sysGetattrlist}, "getattrlistat": {6, sysGetattrlistat}, "fgetattrlist": {5, sysFgetattrlist},
-		"getattrlistbulk": {5, sysGetattrlistbulk}, "fsgetpath": {4, sysFsgetpath}, "openbyid_np": {3, sysOpenbyidNp}, "shm_open": {3, sysShmOpen}, "shmget": {3, sysShmget}, "shmat": {3, sysShmat}, "shmdt": {1, sysShmdt}, "shmctl": {3, sysShmctl}, "semget": {3, sysSemget}, "semop": {3, sysSemop}, "semctl": {4, sysSemctl}, "msgget": {2, sysMsgget}, "msgsnd": {4, sysMsgsnd}, "msgrcv": {5, sysMsgrcv}, "msgctl": {3, sysMsgctl}, "shm_unlink": {1, sysShmUnlink}, "msync": {3, sysMsync},
+		"getattrlistbulk": {5, sysGetattrlistbulk}, "fsgetpath": {4, sysFsgetpath}, "fsgetpath_ext": {5, sysFsgetpathExt}, "openbyid_np": {3, sysOpenbyidNp}, "shm_open": {3, sysShmOpen}, "shmget": {3, sysShmget}, "shmat": {3, sysShmat}, "shmdt": {1, sysShmdt}, "shmctl": {3, sysShmctl}, "shmsys": {4, sysShmsys}, "semget": {3, sysSemget}, "semop": {3, sysSemop}, "semctl": {4, sysSemctl}, "semsys": {5, sysSemsys}, "msgget": {2, sysMsgget}, "msgsnd": {4, sysMsgsnd}, "msgrcv": {5, sysMsgrcv}, "msgctl": {3, sysMsgctl}, "msgsys": {6, sysMsgsys}, "shm_unlink": {1, sysShmUnlink}, "msync": {3, sysMsync},
 		"sem_open": {4, sysSemOpen}, "sem_close": {1, sysSemClose}, "sem_unlink": {1, sysSemUnlink}, "sem_wait": {1, sysSemWait}, "sem_trywait": {1, sysSemTrywait}, "sem_post": {1, sysSemPost},
 		"getfsstat64": {3, sysGetfsstat64}, "pathconf": {2, sysPathconf}, "fpathconf": {2, sysFpathconf}, "getdirentries64": {4, sysGetdirentries64},
 		// memory
@@ -72,7 +72,7 @@ func init() {
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
-		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "setgroups": {2, sysSetgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "__nexus_open": {2, sysNexusOpen}, "__nexus_register": {5, sysNexusRegister}, "__nexus_deregister": {3, sysNexusDeregister}, "__nexus_create": {5, sysNexusCreate}, "__nexus_destroy": {3, sysNexusDestroy}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "task_inspect_for_pid": {3, sysTaskInspectForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
+		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "setgroups": {2, sysSetgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "memorystatus_available_memory": {0, sysMemorystatusAvailableMemory}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "__nexus_open": {2, sysNexusOpen}, "__nexus_register": {5, sysNexusRegister}, "__nexus_deregister": {3, sysNexusDeregister}, "__nexus_create": {5, sysNexusCreate}, "__nexus_destroy": {3, sysNexusDestroy}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "task_inspect_for_pid": {3, sysTaskInspectForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
 		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon}, "process_policy": {7, sysProcessPolicy},
 		"thread_selfusage": {0, sysThreadSelfusage}, "audit_session_self": {0, sysAuditSessionSelf}, "audit_session_port": {2, sysAuditSessionPort},
 		"debug_syscall_reject": {2, sysDebugSyscallReject}, "debug_syscall_reject_config": {3, sysDebugSyscallReject},
@@ -91,6 +91,8 @@ func init() {
 // core without the hardware that assists Objective-C breakpoints, which the emulated one is.
 var trivial = map[string]int64{
 	"objc_bp_assist_cfg_np": -eNOTSUP,
+	"mlockall":              -eNOSYS, // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
+	"munlockall":            -eNOSYS, // unimplemented in XNU (measured ENOSYS on macOS 27.2.1)
 }
 
 // call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
@@ -115,7 +117,7 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 var descriptorArgs = func() map[string]uint8 {
 	m := map[string]uint8{"dup2": 1 | 2, "dup3": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
 	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np guarded_writev_np guarded_ftruncate_np close read pread preadv write writev pwritev readv
-		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat unlinkat faccessat
+		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
 		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
 		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport`) {
@@ -139,6 +141,9 @@ var int32Args = map[string]uint8{
 	"pipe2":             2,         // flags
 	"dup3":              4,         // flags
 	"fchflagsat":        8,         // atflags
+	"shmsys":            1,         // which
+	"semsys":            1,         // which
+	"msgsys":            1,         // which
 	"pathconf":          2,         // name
 	"fpathconf":         2,         // name
 	"socket":            1 | 2 | 4, // domain, type, protocol
@@ -205,6 +210,9 @@ var uint32Args = map[string]uint8{
 	"mkdirat":                    4,                // mode
 	"mkfifo":                     2,                // mode
 	"mkfifoat":                   4,                // mode
+	"mknod":                      2 | 4,            // mode, dev
+	"mknodat":                    4 | 8,            // mode, dev
+	"fsgetpath_ext":              16,               // flags
 	"umask":                      1,                // newmask
 	"chflags":                    2,                // flags
 	"fchflags":                   2,                // flags
@@ -2860,7 +2868,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 
 var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
-	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
+	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 303}: "kern.monotonicclock_usecs", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }
@@ -2912,6 +2920,8 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	switch {
 	case len(mib) >= 2 && mib[0] == 0x7FFF && int(mib[1]) >= 0 && int(mib[1]) < len(p.oids):
 		s = p.oids[mib[1]]
+	case about != 1 && len(mib) == 3 && mib[0] == 3 && mib[1] == 0 && mib[2] == 1: // CTL_VFS, VFS_GENERIC, VFS_MAXTYPENUM
+		s = "vfs.generic.maxtypenum"
 	case about != 1 && len(mib) >= 2 && sysctlMIBs[[2]int32{mib[0], mib[1]}] != "":
 		// By its numbers a name is asked only of one that was given by name: the numbers in
 		// sysctlMIBs are the old ones, some of which a Mac now calls something else.
@@ -3029,6 +3039,8 @@ var sysctlFormats = map[string]struct {
 	"kern.bootuuid":                             {0x81e00003, "A"},
 	"kern.apfsprebootuuid":                      {0x81e00003, "A"},
 	"kern.boottime":                             {0x81e00005, "S,timeval"},
+	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
+	"vfs.generic.maxtypenum":                    {0x81e00002, "I"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
 	"kern.hostname":                             {0xc0e00003, "A"},
@@ -3549,6 +3561,14 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		// seconds later, those it took to come up, which no machine here spends.
 		boot := p.m.clock.boot
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
+	}
+	if name == "kern.monotonicclock_usecs" {
+		// Two uint64s: microseconds since boot and mach_absolute_time ticks, as measured on macOS 27.2.1.
+		usecs := uint64(p.m.clock.now().Sub(p.m.clock.boot).Microseconds())
+		return le64(usecs, p.m.clock.ticks()), true
+	}
+	if name == "vfs.generic.maxtypenum" {
+		return le32(30), true
 	}
 	if name == "vm.loadavg" {
 		// How much the machine has had to do over the last one, five and fifteen minutes, as a

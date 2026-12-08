@@ -131,6 +131,24 @@ func (set *semSet) waiting(num uint16, none bool) int {
 	return n
 }
 
+// sysSemsys is semsys(which, a2, a3, a4, a5) (syscall 251), the legacy SysV semaphore multiplexer
+// (0=semctl, 1=semget, 2=semop; EINVAL otherwise), as in XNU bsd/kern/sysv_sem.c.
+func sysSemsys(p *Process, a []uint64) int64 {
+	if p.noSysV("semsys", a) {
+		return -eNOSYS
+	}
+	switch int32(a[0]) {
+	case 0:
+		return sysSemctl(p, a[1:])
+	case 1:
+		return sysSemget(p, a[1:])
+	case 2:
+		return sysSemop(p, a[1:])
+	default:
+		return -eINVAL
+	}
+}
+
 // sysSemget is semget(key, counters, flags): the number of the set a key has, or of one made.
 func sysSemget(p *Process, a []uint64) int64 {
 	if p.noSysV("semget", a) {

@@ -829,7 +829,11 @@ func (p *Process) sendSignal(s pendingSignal) {
 	if !s.threadOnly {
 		p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
 	}
-	if s.sig != sigKill && s.sig != sigCont && !signalsStop[s.sig] && p.handed(s) {
+	if s.sig == sigCont && p.stopped {
+		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return signalsStop[w.sig] })
+		p.goOn()
+	}
+	if s.sig != sigKill && s.sig != sigStop && p.handed(s) {
 		return // a thread that waited for it in sigwait has it, and nothing else is done with it
 	}
 	handler := p.sigactions[s.sig].handler
@@ -845,7 +849,8 @@ func (p *Process) sendSignal(s pendingSignal) {
 	// A signal that stops, unless it is ignored or is one of a terminal's sent to a group
 	// with nobody to see to it, lets go a SIGCONT that waited, as measured.
 	stops := signalsStop[s.sig] && (handler == 0 || s.sig == sigStop)
-	left := stops && s.sig != sigStop && p.m.orphaned(p.group())
+	takes := slices.ContainsFunc(p.threads, s.takes)
+	left := stops && s.sig != sigStop && p.m.orphaned(p.group()) && takes
 	if signalsStop[s.sig] && handler != sigIgnore && !left {
 		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return w.sig == sigCont })
 	}
@@ -855,13 +860,18 @@ func (p *Process) sendSignal(s pendingSignal) {
 		return
 	case left: // nobody would set it going again
 		return
-	case stops && (s.sig == sigStop || slices.ContainsFunc(p.threads, s.takes)):
+	case stops && (s.sig == sigStop || takes):
 		p.stop(s.sig)
 		return
-	case stops: // every thread blocks it: it waits, and stops the process when one lets it through
+	case stops: // every thread blocks it: it waits, and stops the process when one lets it through (or sigwait takes it)
 		p.pend(s)
 		return
-	case handler == sigIgnore, handler == 0 && signalsIgnored[s.sig]:
+	case handler == sigIgnore:
+		return
+	case handler == 0 && signalsIgnored[s.sig]:
+		if !takes {
+			p.pend(s)
+		}
 		return
 	}
 	var takers []*thread

@@ -300,6 +300,17 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	return -ePERM
 }
 
+// sysMemorystatusAvailableMemory is memorystatus_available_memory() (syscall 534): on macOS
+// (built without CONFIG_JETSAM) XNU returns 0, as measured on macOS 27.2.1; embedded jetsam
+// behavior was not measured and stops.
+func sysMemorystatusAvailableMemory(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		p.unimplemented("memorystatus_available_memory on embedded platform", a)
+		return -eNOSYS
+	}
+	return 0
+}
+
 // sysIdentitysvc is identitysvc(opcode, message), by which opendirectoryd makes itself the one
 // the kernel asks who a user or a group is, and takes the kernel's questions. The kernel looks
 // first for the entitlement for it: a program without is refused whatever it asks (EPERM), as

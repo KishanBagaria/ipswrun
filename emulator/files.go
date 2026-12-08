@@ -936,6 +936,10 @@ func (p *Process) followedMode(t target, ok, materialize bool) (target, bool) {
 	for links := 0; ok && t.leads != "" && links < 16; links++ {
 		t, ok = p.resolveMode(t.leads, materialize)
 	}
+	if ok && t.leads != "" {
+		p.block(eLOOP)
+		return target{}, false
+	}
 	// A link under the home or a mount, which the host follows with nothing said: what it
 	// leads to, and what that leads to if it is a link too, is reached by the way to it, which
 	// may be closed, as measured (a link to a file in a directory since closed). Asked only
@@ -1533,7 +1537,11 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 			rel := m.rel(path)
 			p.m.populate(&p.mounts[i], rel, materialize)
 			t := target{kind: hostFD, root: m.root, rel: rel, dataOn: m.dataOn}
-			if to, last, ok := m.leadsOut(rel); ok && links < 16 {
+			if to, last, ok := m.leadsOut(rel); ok {
+				if links >= 16 {
+					p.block(eLOOP)
+					return target{}, false
+				}
 				if !last {
 					return p.lookupThrough(canonical(to), links+1, materialize)
 				}
@@ -3272,6 +3280,9 @@ func (p *Process) readLinkGuest(cur string) (string, bool) {
 // target is behind an unreadable directory.
 func (p *Process) followGuestLink(from string) (string, int64) {
 	if p.lastLinkClosed(from) {
+		if p.blocked != 0 {
+			return "", -p.blocked
+		}
 		return "", -eACCES
 	}
 	cur := p.absolute(from)
@@ -3405,6 +3416,25 @@ func sysMkfifo(p *Process, a []uint64) int64 { return p.doMkfifo(p.cstr(a[0]), a
 // sysMkfifoat is mkfifoat(dirfd, path, mode) (syscall 553), as measured on macOS 27.2.1.
 func sysMkfifoat(p *Process, a []uint64) int64 {
 	return p.atPath(a[0], a[1], func(path string) int64 { return p.doMkfifo(path, a[2]) })
+}
+
+// doMknod implements mknod(path, mode, dev) (14) and mknodat(dirfd, path, mode, dev) (554),
+// as measured on macOS 27.2.1: S_IFIFO creates a FIFO as mkfifo does; any other file type is
+// EPERM for non-root and stops as unimplemented for root.
+func (p *Process) doMknod(path string, mode uint64, a []uint64) int64 {
+	if mode&syscall.S_IFMT == syscall.S_IFIFO {
+		return p.doMkfifo(path, mode&0o7777)
+	}
+	if p.uid != 0 {
+		return -ePERM
+	}
+	p.unimplemented(fmt.Sprintf("mknod of type %#o as root", mode&syscall.S_IFMT), a)
+	return -eNOSYS
+}
+
+func sysMknod(p *Process, a []uint64) int64 { return p.doMknod(p.cstr(a[0]), a[1], a) }
+func sysMknodat(p *Process, a []uint64) int64 {
+	return p.atPath(a[0], a[1], func(path string) int64 { return p.doMknod(path, a[2], a) })
 }
 
 func sysMkdir(p *Process, a []uint64) int64 { return p.doMkdir(p.cstr(a[0]), a[1]) }
@@ -4350,6 +4380,10 @@ func (p *Process) volumeAt(path string) volume {
 }
 
 func (p *Process) statfs(path string, buf uint64) int64 {
+	if under(path, "/dev") {
+		p.write(buf, devfsStatfs())
+		return 0
+	}
 	p.write(buf, p.volumeAt(path).statfs())
 	return 0
 }
@@ -4395,12 +4429,41 @@ func sysGetfsstat64(p *Process, a []uint64) int64 {
 	return int64(n)
 }
 
+// devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
+func devfsStatfs() []byte {
+	const (
+		fsTypeDevfs = 19        // VT_DEVFS
+		devfsFlags  = 0x4101000 // MNT_LOCAL | MNT_DONTBROWSE | MNT_MULTILABEL | ...
+	)
+	b := make([]byte, statfsSize)
+	le.PutUint32(b[0:], 512)        // f_bsize
+	le.PutUint32(b[4:], 512)        // f_iosize
+	le.PutUint32(b[48:], deviceID+3)
+	le.PutUint32(b[52:], fsTypeDevfs)
+	le.PutUint32(b[64:], devfsFlags)
+	copy(b[72:], "devfs")
+	copy(b[88:], "/dev")
+	copy(b[1112:], "devfs")
+	return b
+}
+
 func sysStatfs64(p *Process, a []uint64) int64 {
 	path := p.cstr(a[0])
+	if n, ok := p.descriptorAt(path); ok {
+		if p.fds[n] == nil {
+			return -eBADF
+		}
+		p.write(a[1], devfsStatfs())
+		return 0
+	}
 	t, ok := p.resolveMeta(path)
 	if !ok {
 		p.note("  ENOENT statfs %s", path)
 		return -eNOENT
+	}
+	if under(t.path, "/dev") {
+		p.write(a[1], devfsStatfs())
+		return 0
 	}
 	return p.statfs(t.path, a[1])
 }
@@ -4529,4 +4592,13 @@ func sysFsgetpath(p *Process, a []uint64) int64 {
 	}
 	p.write(a[0], str(path))
 	return int64(len(path) + 1)
+}
+
+// sysFsgetpathExt is fsgetpath_ext(buf, bufsize, fsid, objid, flags) (syscall 217): as measured
+// on macOS 27.2.1, flags == 0 behaves identically to fsgetpath and non-zero flags return EINVAL.
+func sysFsgetpathExt(p *Process, a []uint64) int64 {
+	if uint32(a[4]) != 0 {
+		return -eINVAL
+	}
+	return sysFsgetpath(p, a[:4])
 }

@@ -99,6 +99,26 @@ func (s *sysvMsg) forget(m queued) {
 	s.segments -= pieces(uint64(len(m.data)))
 }
 
+// sysMsgsys is msgsys(which, a2, a3, a4, a5, a6) (syscall 252), the legacy SysV message-queue
+// multiplexer (0=msgctl, 1=msgget, 2=msgsnd, 3=msgrcv; EINVAL otherwise), as in XNU bsd/kern/sysv_msg.c.
+func sysMsgsys(p *Process, a []uint64) int64 {
+	if p.noSysV("msgsys", a) {
+		return -eNOSYS
+	}
+	switch int32(a[0]) {
+	case 0:
+		return sysMsgctl(p, a[1:])
+	case 1:
+		return sysMsgget(p, a[1:])
+	case 2:
+		return sysMsgsnd(p, a[1:])
+	case 3:
+		return sysMsgrcv(p, a[1:])
+	default:
+		return -eINVAL
+	}
+}
+
 // sysMsgget is msgget(key, flags): the number of the queue a key has, or of one made.
 func sysMsgget(p *Process, a []uint64) int64 {
 	if p.noSysV("msgget", a) {

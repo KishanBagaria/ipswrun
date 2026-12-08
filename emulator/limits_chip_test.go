@@ -452,3 +452,173 @@ func TestNewBSDSyscallsAndDivergences(t *testing.T) {
 		}
 	})
 }
+
+func TestWave2SyscallsSysctlsAndDivergences(t *testing.T) {
+	p := newProcess(t)
+	home := p.m.user.home
+	onMain(func() {
+		atCwd := ^uint64(1)
+
+		// 1. shmsys (253), semsys (251), msgsys (252)
+		const ipcPrivate, ipcCreat, ipcRmid = 0, 0o1000, 0
+		shmid, c, stopped := p.trap(253, 3, ipcPrivate, 4096, ipcCreat|0o600) // shmget
+		if c || stopped != "" {
+			t.Fatalf("shmsys(shmget) = (%d,%v,%q)", shmid, c, stopped)
+		}
+		addr, c, _ := p.trap(253, 0, shmid, 0, 0) // shmat
+		if c || addr == 0 {
+			t.Fatalf("shmsys(shmat) = (%#x,%v)", addr, c)
+		}
+		if r, c, _ := p.trap(253, 2, addr); c || r != 0 { // shmdt
+			t.Errorf("shmsys(shmdt) = (%d,%v)", r, c)
+		}
+		if r, c, _ := p.trap(253, 1, shmid, ipcRmid, 0); c || r != 0 { // shmctl
+			t.Errorf("shmsys(shmctl RMID) = (%d,%v)", r, c)
+		}
+		if errc, c, _ := p.trap(253, 99, 0, 0, 0); !c || errc != eINVAL {
+			t.Errorf("shmsys(99) = (%d,%v), want EINVAL", errc, c)
+		}
+
+		semid, c, _ := p.trap(251, 1, ipcPrivate, 1, ipcCreat|0o600) // semget
+		if c {
+			t.Fatalf("semsys(semget) = (%d,%v)", semid, c)
+		}
+		if r, c, _ := p.trap(251, 0, semid, 0, ipcRmid, 0); c || r != 0 { // semctl
+			t.Errorf("semsys(semctl RMID) = (%d,%v)", r, c)
+		}
+		if errc, c, _ := p.trap(251, 99, 0, 0, 0, 0); !c || errc != eINVAL {
+			t.Errorf("semsys(99) = (%d,%v), want EINVAL", errc, c)
+		}
+
+		msgid, c, _ := p.trap(252, 1, ipcPrivate, ipcCreat|0o600) // msgget
+		if c {
+			t.Fatalf("msgsys(msgget) = (%d,%v)", msgid, c)
+		}
+		if r, c, _ := p.trap(252, 0, msgid, ipcRmid, 0); c || r != 0 { // msgctl
+			t.Errorf("msgsys(msgctl RMID) = (%d,%v)", r, c)
+		}
+		if errc, c, _ := p.trap(252, 99, 0, 0, 0, 0, 0); !c || errc != eINVAL {
+			t.Errorf("msgsys(99) = (%d,%v), want EINVAL", errc, c)
+		}
+
+		// 2. mlockall (324) / munlockall (325) -> ENOSYS; memorystatus_available_memory (534) -> 0 on macOS
+		if errc, c, _ := p.trap(324, 1); !c || errc != eNOSYS {
+			t.Errorf("mlockall = (%d,%v), want ENOSYS", errc, c)
+		}
+		if errc, c, _ := p.trap(325); !c || errc != eNOSYS {
+			t.Errorf("munlockall = (%d,%v), want ENOSYS", errc, c)
+		}
+		if r, c, _ := p.trap(534); c || r != 0 {
+			t.Errorf("memorystatus_available_memory(macOS) = (%d,%v), want 0", r, c)
+		}
+
+		// 3. mknod (14) & mknodat (554)
+		const mkPath = dataAddr + 0x100
+		p.write(mkPath, str(home+"/fifo_mknod"))
+		if r, c, _ := p.trap(14, mkPath, syscall.S_IFIFO|0o644, 0); c || r != 0 {
+			t.Errorf("mknod(FIFO) = (%d,%v), want 0", r, c)
+		}
+		p.write(mkPath, str(home+"/fifo_mknodat"))
+		if r, c, _ := p.trap(554, atCwd, mkPath, syscall.S_IFIFO|0o644, 0); c || r != 0 {
+			t.Errorf("mknodat(FIFO) = (%d,%v), want 0", r, c)
+		}
+		p.uid = 501
+		p.write(mkPath, str(home+"/chr_denied"))
+		if errc, c, _ := p.trap(554, atCwd, mkPath, syscall.S_IFCHR|0o644, 0); !c || errc != ePERM {
+			t.Errorf("mknodat(CHR, user) = (%d,%v), want EPERM", errc, c)
+		}
+
+		// 4. fsgetpath_ext (217) & fsctlat (249)
+		const fPath, stBuf, sfsBuf, outPath, uuidBuf = dataAddr + 0x200, dataAddr + 0x300, dataAddr + 0x500, dataAddr + 0x1000, dataAddr + 0x1500
+		p.write(fPath, str(home+"/fsx.txt"))
+		fd, c, _ := p.trap(5, fPath, 0x202, 0o644)
+		if c {
+			t.Fatalf("open fsx.txt failed: %d", fd)
+		}
+		p.trap(6, fd)
+		p.trap(338, fPath, stBuf)   // stat64 (populates m.seen)
+		p.trap(345, fPath, sfsBuf)  // statfs64
+		ino := p.u64(stBuf + 8)
+		const fsidAddr uint64 = sfsBuf + 48
+		if n, c, _ := p.trap(217, outPath, 256, fsidAddr, ino, 0); c || n <= 1 {
+			t.Errorf("fsgetpath_ext(0) = (%d,%v)", n, c)
+		} else if got := p.cstr(outPath); got != home+"/fsx.txt" {
+			t.Errorf("fsgetpath_ext(0) path = %q, want %q", got, home+"/fsx.txt")
+		}
+		if errc, c, _ := p.trap(217, outPath, 256, fsidAddr, ino, 1); !c || errc != eINVAL {
+			t.Errorf("fsgetpath_ext(1) = (%d,%v), want EINVAL", errc, c)
+		}
+		if r, c, _ := p.trap(249, atCwd, fPath, fsctlVolumeUUID, uuidBuf, 0); c || r != 0 {
+			t.Errorf("fsctlat(voluuid) = (%d,%v), want 0", r, c)
+		}
+		if errc, c, _ := p.trap(249, 9999, fPath, fsctlVolumeUUID, uuidBuf, 0); !c || errc != eBADF {
+			// Note: absolute path skips dirfd lookup; test with relative name:
+			const relName = dataAddr + 0x280
+			p.write(relName, str("fsx.txt"))
+			if errc, c, _ := p.trap(249, 9999, relName, fsctlVolumeUUID, uuidBuf, 0); !c || errc != eBADF {
+				t.Errorf("fsctlat(badfd, rel) = (%d,%v), want EBADF", errc, c)
+			}
+		}
+
+		// 5. statfs64 on /dev/fd/0 -> devfs, /dev/fd/9999 -> EBADF
+		const devPath = dataAddr + 0x1600
+		p.write(devPath, str("/dev/fd/0"))
+		if r, c, _ := p.trap(345, devPath, sfsBuf); c || r != 0 {
+			t.Fatalf("statfs64(/dev/fd/0) = (%d,%v)", r, c)
+		}
+		if fstype := p.cstr(sfsBuf + 72); fstype != "devfs" {
+			t.Errorf("statfs64(/dev/fd/0) f_fstypename = %q, want devfs", fstype)
+		}
+		if mnton := p.cstr(sfsBuf + 88); mnton != "/dev" {
+			t.Errorf("statfs64(/dev/fd/0) f_mntonname = %q, want /dev", mnton)
+		}
+		p.write(devPath, str("/dev/fd/9999"))
+		if errc, c, _ := p.trap(345, devPath, sfsBuf); !c || errc != eBADF {
+			t.Errorf("statfs64(/dev/fd/9999) = (%d,%v), want EBADF", errc, c)
+		}
+
+		// 6. Self-referential full-path symlink returns ELOOP instead of EACCES
+		const loopPath = dataAddr + 0x1700
+		p.write(loopPath, str(home+"/selfloop"))
+		if r, c, _ := p.trap(57, loopPath, loopPath); c || r != 0 {
+			t.Fatalf("symlink self = (%d,%v)", r, c)
+		}
+		if errc, c, _ := p.trap(338, loopPath, stBuf); !c || errc != eLOOP {
+			t.Errorf("stat64(selfloop) = (%d,%v), want ELOOP (%d)", errc, c, eLOOP)
+		}
+		if errc, c, _ := p.trap(5, loopPath, 0, 0); !c || errc != eLOOP {
+			t.Errorf("open(selfloop) = (%d,%v), want ELOOP (%d)", errc, c, eLOOP)
+		}
+		if errc, c, _ := p.trap(33, loopPath, 0); !c || errc != eLOOP {
+			t.Errorf("access(selfloop) = (%d,%v), want ELOOP (%d)", errc, c, eLOOP)
+		}
+
+		// 7. sigwait consumes SIGCONT and stop signals (SIGTSTP/SIGTTIN/SIGTTOU)
+		const maskAddr, gotSigAddr = dataAddr + 0x1800, dataAddr + 0x1810
+		for _, sig := range []uint64{18, 19, 21, 22} { // SIGTSTP, SIGCONT, SIGTTIN, SIGTTOU
+			p.write(maskAddr, le32(1<<(sig-1)))
+			p.write(gotSigAddr, le32(0))
+			p.current.state = runnable
+			if r, c, _ := p.trap(330, maskAddr, gotSigAddr); c || r != 0 {
+				t.Fatalf("sigwait(%d) setup = (%d,%v)", sig, r, c)
+			}
+			p.sendSignal(pendingSignal{sig: sig})
+			if p.current.state != runnable || p.u32(gotSigAddr) != uint32(sig) {
+				t.Errorf("sigwait(%d) state=%v got=%d", sig, p.current.state, p.u32(gotSigAddr))
+			}
+			p.current.answer = nil
+		}
+
+		// 8. sysctls: kern.monotonicclock_usecs & vfs.generic.maxtypenum
+		if v, ok := p.sysctlValue("kern.monotonicclock_usecs"); !ok {
+			t.Errorf("kern.monotonicclock_usecs missing")
+		} else if b, isBytes := v.([]byte); !isBytes || len(b) != 16 {
+			t.Errorf("kern.monotonicclock_usecs = %T len=%d, want 16-byte slice", v, len(b))
+		}
+		if v, ok := p.sysctlValue("vfs.generic.maxtypenum"); !ok {
+			t.Errorf("vfs.generic.maxtypenum missing")
+		} else if b, isBytes := v.([]byte); !isBytes || len(b) != 4 || le.Uint32(b) != 30 {
+			t.Errorf("vfs.generic.maxtypenum = %v, want le32(30)", v)
+		}
+	})
+}
