@@ -22,15 +22,15 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// releases.tsv is every release ipswrun resolves without asking anyone, oldest first: each restore
+// macos.tsv is every release ipswrun resolves without asking anyone, oldest first: each restore
 // image Apple has published for Macmini9,1. Add a release when it ships; Apple's feed names it while
 // it is the current one, and after that only the index does.
 //
-//go:embed releases.tsv
-var releasesText string
+//go:embed macos.tsv
+var macosText string
 
 // ios.tsv is the same for iOS and iPadOS from 14 on, for the iPhones from iPhone11,2 and iPads from
-// iPad8,1 on: a snapshot of AppleDB's, with the columns of betas.tsv. One image restores several
+// iPad8,1 on: a snapshot of AppleDB's, with the columns of macos-betas.tsv. One image restores several
 // devices, and each device has its own images, so a release is kept for a --device only where
 // that device is among those its image restores.
 //
@@ -156,8 +156,8 @@ func splitSelector(selector string) []string {
 	return out
 }
 
-// parseReleases reads releases.tsv: a line of column names, then one release a line.
-func parseReleases(text string) []release {
+// parseMacOS reads macos.tsv: a line of column names, then one release a line.
+func parseMacOS(text string) []release {
 	var out []release
 	for _, line := range strings.Split(text, "\n")[1:] {
 		if fields := strings.Split(line, "\t"); len(fields) == 3 {
@@ -323,13 +323,13 @@ func fetchIndex(device string) ([]release, error) {
 	return parseIndex(data)
 }
 
-// betas.tsv is a snapshot of AppleDB's macOS beta restore images: the columns of releases.tsv, then
+// macos-betas.tsv is a snapshot of AppleDB's macOS beta restore images: the columns of macos.tsv, then
 // the devices each image restores, separated by spaces.
 //
-//go:embed betas.tsv
-var betasText string
+//go:embed macos-betas.tsv
+var macosBetasText string
 
-// parseByDevice reads betas.tsv or ios.tsv, keeping the releases there are for device.
+// parseByDevice reads macos-betas.tsv or ios.tsv, keeping the releases there are for device.
 func parseByDevice(text, device string) []release {
 	var out []release
 	for _, line := range strings.Split(text, "\n")[1:] {
@@ -370,7 +370,7 @@ func filter(pool []release, keep func(release) bool) []release {
 // version no release has ("11.0"), which is every release under it; the build of a beta
 // ("26C5047e"); the https URL of any image; or the path of a local .ipsw file.
 //
-// Nothing is fetched for a version or build in releases.tsv, a local file, nor for the build of a
+// Nothing is fetched for a version or build in macos.tsv, a local file, nor for the build of a
 // beta, which is one of betas or an error. Any other name asks current, at most once, for what
 // Apple offers now, and a version or build that this does not settle either asks index, at most
 // once, for every release there has been. When current fails and the names can do without it, the

@@ -192,14 +192,14 @@ func TestIOSReleases(t *testing.T) {
 }
 
 func TestReleasesByName(t *testing.T) {
-	known := parseReleases(releasesText)
+	known := parseMacOS(macosText)
 	builds := map[string]bool{}
 	for _, r := range known {
 		if builds[r.Build] {
-			t.Errorf("releases.tsv: %s is listed twice", r.Build)
+			t.Errorf("macos.tsv: %s is listed twice", r.Build)
 		}
 		if !strings.HasPrefix(r.URL, "https://") || !strings.HasSuffix(r.URL, "_"+r.Version+"_"+r.Build+"_Restore.ipsw") {
-			t.Errorf("releases.tsv: the URL of %s is not that release's image: %s", r.name(), r.URL)
+			t.Errorf("macos.tsv: the URL of %s is not that release's image: %s", r.name(), r.URL)
 		}
 		builds[r.Build] = true
 	}
@@ -217,7 +217,7 @@ func TestReleasesByName(t *testing.T) {
 	}
 	// Built in is all the index had that day, in its order; "all" is the ends of each major version.
 	if !slices.Equal(known, every) {
-		t.Errorf("releases.tsv has %d releases, and they are not the %d of the index oldest first", len(known), len(every))
+		t.Errorf("macos.tsv has %d releases, and they are not the %d of the index oldest first", len(known), len(every))
 	}
 	var ends []string
 	for _, r := range sampled(known) {
@@ -352,7 +352,7 @@ func TestFeed(t *testing.T) {
 		t.Error("a page that is not the feed was accepted")
 	}
 	// Apple's current release is already the last one listed, so it is not listed twice.
-	known := parseReleases(releasesText)
+	known := parseMacOS(macosText)
 	current, _ := parseFeed(data, "Macmini9,1")
 	if all := withCurrent(known, current); len(all) != len(known) {
 		t.Errorf("%d releases with the feed's, %d without", len(all), len(known))
@@ -675,11 +675,11 @@ func TestBetaSelectionOffline(t *testing.T) {
 		t.Fatal("beta selection attempted a network lookup")
 		return nil, nil
 	}
-	got, _, err := selectReleases(nil, parseByDevice(betasText, "Macmini9,1"), "26c5047E", offline, offline)
+	got, _, err := selectReleases(nil, parseByDevice(macosBetasText, "Macmini9,1"), "26c5047E", offline, offline)
 	if err != nil || len(got) != 1 || got[0].Build != "26C5047e" || !onApple(got[0].URL) {
 		t.Fatalf("beta selection returned %v, %v", got, err)
 	}
-	if _, _, err := selectReleases(nil, parseByDevice(betasText, "unsupported"), "26C5047e", offline, offline); err == nil {
+	if _, _, err := selectReleases(nil, parseByDevice(macosBetasText, "unsupported"), "26C5047e", offline, offline); err == nil {
 		t.Fatal("accepted a beta for an unsupported device")
 	}
 }
@@ -701,7 +701,7 @@ func TestLocalIPSWAndRangeSelection(t *testing.T) {
 		}
 	}
 
-	known := parseReleases(releasesText)
+	known := parseMacOS(macosText)
 	got, _, err := selectReleases(known, nil, "15.0..15.2", offline, offline)
 	if err != nil {
 		t.Fatalf("15.0..15.2: %v", err)
@@ -720,14 +720,14 @@ func TestLocalIPSWAndRangeSelection(t *testing.T) {
 		t.Fatalf("24a335..24c101 = %v (err %v), want %v", got2, err, got)
 	}
 
-	// Wildcard major version 15.* returns every macOS 15 release in releases.tsv.
+	// Wildcard major version 15.* returns every macOS 15 release in macos.tsv.
 	all15, _, err := selectReleases(known, nil, "15.*", func() ([]release, error) { return nil, nil }, offline)
 	if err != nil || len(all15) <= 2 || all15[0].Build != "24A335" || all15[len(all15)-1].Build != "24G90" {
 		t.Fatalf("15.* selected %d releases (%v), err %v", len(all15), all15, err)
 	}
 
 	// Beta build range resolves offline.
-	betas := parseByDevice(betasText, "Macmini9,1")
+	betas := parseByDevice(macosBetasText, "Macmini9,1")
 	if len(betas) >= 3 {
 		bgot, _, err := selectReleases(known, betas, betas[0].Build+".."+betas[2].Build, offline, offline)
 		if err != nil || len(bgot) != 3 {

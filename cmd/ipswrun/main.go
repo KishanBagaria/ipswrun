@@ -1050,7 +1050,7 @@ watchOS 26+.`)
 		*cache = defaultCacheDir()
 	}
 
-	known := parseReleases(releasesText)
+	known := parseMacOS(macosText)
 	current := func() ([]release, error) { return fetchCurrent(*device) }
 	index := func() ([]release, error) { return fetchIndex(*device) }
 	guestOS := osOf(*device)
@@ -1125,7 +1125,7 @@ watchOS 26+.`)
 		err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
 	}
 	if err == nil {
-		releases, note, err = checkArgs(known, parseByDevice(betasText, *device), flag.Args(), current, index)
+		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), current, index)
 	}
 	if err == nil {
 		feedNote(note)
