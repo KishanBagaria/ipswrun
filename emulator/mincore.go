@@ -30,8 +30,9 @@ const (
 //     read or run is 0x03, and one it has written is its own copy, 0xc7, though it wrote what
 //     was there.
 //
-// Memory comes in a page at a time (blockSize), so a page that is here is one the process
-// touched, or the kernel for it. What was written is known by what the page holds, so a page
+// Memory of no file comes in a page at a time, so a page of it that is here is one the process
+// touched, or the kernel for it; a file's comes in blockSize at a time, and of its pages only the
+// one touched is known to have been (see blockOf). What was written is known by what the page holds, so a page
 // that holds what its file does is one read or run only where it may never be written (code,
 // constants), and stops where it may: it may have been written as it was. Of a file's page
 // that this process did not touch a Mac says what its other processes have read (0x03 of the
@@ -87,6 +88,9 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	}
 	if !p.isMapped(at) {
 		return stops("of a file's that this process has not touched: a Mac says what its other processes have read")
+	}
+	if _, beside := p.along[at/pageSize]; beside {
+		return stops("of a file's that came in with a page beside it that was touched: whether it was too is not known")
 	}
 	held, err := p.uc.memRead(at, pageSize)
 	if err != nil {
