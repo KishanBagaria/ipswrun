@@ -285,3 +285,4 @@ oldcalls	tests/kernel/files	macos
 gated	tests/kernel/system	macos
 aio	tests/kernel/files	macos
 linkpaths	tests/kernel/files	macos
+manymsgs	tests/kernel/sockets	macos

@@ -95,6 +95,7 @@ type Machine struct {
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	socketsLoaded        bool
 	closing              bool                              // the run is over and its processes are being let go
+	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
 	tcpPorts             map[uint16]*tcpPort               // who has each TCP port of this machine (see tcp.go)

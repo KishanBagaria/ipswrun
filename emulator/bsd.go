@@ -33,7 +33,7 @@ func init() {
 		"open": {3, sysOpen}, "openat": {4, sysOpenat}, "open_extended": {6, sysOpenExtended}, "guarded_open_np": {5, sysGuardedOpen}, "open_dprotected_np": {5, sysOpenDprotected}, "openat_dprotected_np": {7, sysOpenatDprotected}, "guarded_open_dprotected_np": {7, sysGuardedOpenDprotected}, "guarded_close_np": {2, sysGuardedClose},
 		"fileport_makeport": {2, sysFileportMakeport}, "fileport_makefd": {1, sysFileportMakefd},
 		"guarded_write_np": {4, sysGuardedWrite}, "guarded_pwrite_np": {5, sysGuardedPwrite}, "guarded_writev_np": {4, sysGuardedWritev}, "guarded_ftruncate_np": {3, sysGuardedFtruncate}, "change_fdguard_np": {6, sysChangeFdguard}, "close": {1, sysClose},
-		"read": {3, sysRead}, "pread": {4, sysPread}, "preadv": {4, sysPreadv}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "pwritev": {4, sysPwritev}, "readv": {3, sysReadv}, "sendfile": {6, sysSendfile}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
+		"read": {3, sysRead}, "pread": {4, sysPread}, "preadv": {4, sysPreadv}, "write": {3, sysWrite}, "writev": {3, sysWritev}, "pwritev": {4, sysPwritev}, "readv": {3, sysReadv}, "sendfile": {6, sysSendfile}, "socketpair": {4, sysSocketpair}, "sendto": {6, sysSendto}, "recvfrom": {6, sysRecvfrom}, "shutdown": {2, sysShutdown}, "getsockopt": {5, sysGetsockopt}, "setsockopt": {5, sysSetsockopt}, "getsockname": {3, sysGetsockname}, "getpeername": {3, sysGetpeername}, "sendmsg": {3, sysSendmsg}, "recvmsg": {3, sysRecvmsg}, "bind": {3, sysBind}, "listen": {2, sysListen}, "connect": {3, sysConnect}, "connectx": {8, sysConnectx}, "disconnectx": {3, sysDisconnectx}, "sendmsg_x": {4, sysSendmsgX}, "recvmsg_x": {4, sysRecvmsgX}, "accept": {3, sysAccept}, "pwrite": {4, sysPwrite}, "lseek": {3, sysLseek},
 		"ftruncate": {2, sysFtruncate}, "fsync": {1, sysFsync}, "fdatasync": {1, sysFdatasync}, "sync": {0, sysSync}, "umask": {1, sysUmask}, "umask_extended": {2, sysUmaskExtended}, "getumask": {0, sysGetumask}, "iopolicysys": {2, sysIopolicysys}, "memorystatus_get_level": {1, sysMemorystatusGetLevel}, "getpriority": {2, sysGetpriority}, "setpriority": {3, sysSetpriority}, "access": {2, sysAccess}, "access_extended": {4, sysAccessExtended}, "unlink": {1, sysUnlink}, "delete": {1, sysDelete}, "exchangedata": {3, sysExchangedata},
 		"mkdir": {2, sysMkdir}, "mkdir_extended": {5, sysMkdirExtended}, "rename": {2, sysRename}, "readlink": {3, sysReadlink}, "readlinkat": {4, sysReadlinkat}, "freadlink": {3, sysFreadlink},
 		"mkdirat": {3, sysMkdirat}, "rmdir": {1, sysRmdir}, "unlinkat": {3, sysUnlinkat}, "renameat": {4, sysRenameat},
@@ -170,7 +170,7 @@ func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
 var descriptorArgs = func() map[string]uint8 {
 	m := map[string]uint8{"dup2": 1 | 2, "dup3": 1 | 2, "sendfile": 1 | 2, "renameat": 1 | 4, "clonefileat": 1 | 4, "fclonefileat": 1 | 2, "renameatx_np": 1 | 4, "linkat": 1 | 4, "symlinkat": 2, "mmap": 16}
 	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np guarded_writev_np guarded_ftruncate_np close read pread preadv write writev pwritev readv
-		sendto recvfrom shutdown getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
+		sendto recvfrom shutdown disconnectx sendmsg_x recvmsg_x getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
 		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
 		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport
@@ -302,6 +302,9 @@ var uint32Args = map[string]uint8{
 	"sendto":                     8 | 32,           // flags, tolen
 	"recvfrom":                   8,                // flags
 	"sendmsg":                    4,                // flags
+	"sendmsg_x":                  4 | 8,            // how many, flags
+	"recvmsg_x":                  4 | 8,            // how many, flags
+	"disconnectx":                2 | 4,            // association, connection
 	"recvmsg":                    4,                // flags
 	"poll":                       2,                // nfds
 	"wait4":                      4,                // options

@@ -84,6 +84,7 @@ type pipeOp struct {
 	from       []byte
 	named      bool
 	marks      uint32
+	list       *messageList // of a recvmsg_x that waits for its first message: the rest of them (see manymessages.go)
 	files      []fd
 	besideSize int // how much room what is beside the bytes takes in the socket
 	message    uint64
@@ -482,6 +483,12 @@ func (m *Machine) streamChanged(id uint64) {
 	if m.closing {
 		return
 	}
+	if m.held != nil { // a list of datagrams is being sent: who waits is told once all are there
+		if !containsU64(*m.held, id) {
+			*m.held = append(*m.held, id)
+		}
+		return
+	}
 	for _, owner := range m.procs {
 		if owner.exited {
 			continue
@@ -502,6 +509,9 @@ func (m *Machine) streamChanged(id uint64) {
 			r, done := owner.tryPipeOp(waiter, op)
 			if op.trying = false; done {
 				t.pipeOp = nil
+				if op.list != nil {
+					r = owner.receivedList(op, r)
+				}
 				if op.sendfileLen != 0 {
 					sent := op.done
 					if r >= 0 {

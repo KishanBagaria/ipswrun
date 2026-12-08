@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 430 / 466 implemented (36 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 433 / 466 implemented (33 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 683 sites across 86 files |
-| Structured `// limit(...)` annotations | 29 |
-| Source-comment epistemic caveats | 204 (78 source-only, 11 sip-off, 20 ios-unmeasured, 94 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 692 sites across 87 files |
+| Structured `// limit(...)` annotations | 30 |
+| Source-comment epistemic caveats | 206 (80 source-only, 11 sip-off, 20 ios-unmeasured, 94 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-36 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+33 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `429` audit_session_join, `448` disconnectx, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `480` recvmsg_x, `481` sendmsg_x, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `429` audit_session_join, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -111,6 +111,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | 9 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 12 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
@@ -900,6 +901,23 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/manymessages.go</code> (9)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.listMessage` | `unimplemented` | recvmsg_x with a message of no places for bytes, or with a place for what comes beside them |
+| `Process.receivedList` | `unimplemented` | recvmsg_x that fails after its first message |
+| `sysDisconnectx` | `unimplemented` | disconnectx of a socket that is not UDP's or local |
+| `sysDisconnectx` | `unimplemented` | disconnectx of one of the newer domain, or connected beyond the machine |
+| `sysRecvmsgX` | `unimplemented` | recvmsg_x of a socket that is not of datagrams |
+| `sysRecvmsgX` | `unimplemented` | recvmsg_x with messages that are not all there |
+| `sysSendmsgX` | `unimplemented` | sendmsg_x by a connected datagram socket to an address or with something beside the bytes |
+| `sysSendmsgX` | `unimplemented` | sendmsg_x of more than 1024 messages |
+| `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
+
+</details>
+
+<details>
 <summary><code>emulator/messages.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -1558,13 +1576,14 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
+| `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 
 ## Epistemic caveats from source comments
 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (78)</summary>
+<summary>From XNU source (unmeasured) (80)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1597,6 +1616,8 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | closed by another thread meanwhile: from the source, not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | each time it is told to: from the source (unp_listen) |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | From the source and not measured: no more than 256 are received at once. |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | From the source, and not measured: after the first is sent, that the next would wait, is too long or has no places for bytes is no error, and the answer is how many went. |
 | [`emulator/messages.go`](emulator/messages.go) | From the source: the places are counted before the socket is looked at, what is beside is looked at after the socket is found able to send, a kqueue is not to be sent (EINVAL), nor more than 254 descriptors. Not measured, and stopping: a… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A directory of root's stays one that may be filled as well: its owner's bits are root's, whom a Mac's kernel lets past them (from the source and not measured), and the host's refusal would be everyone's. |
 | [`emulator/metadata.go`](emulator/metadata.go) | From the source and not measured: a list is its owner's and root's to set (EPERM). |
