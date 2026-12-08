@@ -1957,6 +1957,14 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 					return errno
 				}
 			}
+			if !missing && hostFlags&syscall.O_CREAT != 0 && hostFlags&syscall.O_ACCMODE == syscall.O_RDONLY {
+				// A directory that is there is opened to be read whatever O_CREAT says, as
+				// measured on a Mac; Linux says EISDIR, so the host is not asked to make it.
+				var is syscall.Stat_t
+				if statInRoot(t.root, t.rel, flags&(noFollow|symlink) == 0, &is) == nil && is.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+					hostFlags &^= syscall.O_CREAT
+				}
+			}
 			h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
 			if err == nil && created {
 				if err = syscall.Fchmod(h, uint32(mode&0o777)&^p.umask()); err != nil {
