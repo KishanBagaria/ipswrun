@@ -14,7 +14,9 @@ static void conn(const char *name, uint64_t flags) {
 	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
 	xpc_dictionary_set_string(m, "probe", "x");
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
-	__block const char *said = "no answer in 2 s";
+	// A service that is there answers at once on a Mac; started under an emulated CPU, cfprefsd
+	// takes most of a minute to, so it is given two.
+	__block const char *said = "no answer in 2 minutes";
 	xpc_connection_send_message_with_reply(c, m, dispatch_get_global_queue(0, 0), ^(xpc_object_t r) {
 		if (r == XPC_ERROR_CONNECTION_INVALID) said = "no such service (connection invalid)";
 		else if (r == XPC_ERROR_CONNECTION_INTERRUPTED) said = "there, and hung up (interrupted)";
@@ -22,7 +24,7 @@ static void conn(const char *name, uint64_t flags) {
 		else said = "there, and answered";
 		dispatch_semaphore_signal(done);
 	});
-	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2000000000ll));
+	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC));
 	printf("  %s, %s: %s\n", name, flags ? "of the system's (privileged)" : "its own", said);
 	xpc_connection_cancel(c);
 }
