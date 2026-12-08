@@ -922,9 +922,22 @@ func (p *Process) renaming(from, to string) func(int64) {
 		old, ok = p.part(from, false)
 		there, replaced = p.part(to, false)
 	}
+	// A file that had several names and whose last is renamed over is gone, and its number is
+	// not to mark the next file given it (as a Linux host gives it at once).
+	var gone [2]uint64
+	if len(p.m.fse.linked) != 0 {
+		_, info, errno := p.describePath("lstat", to, false)
+		_, moved, movedErr := p.describePath("lstat", from, false)
+		if errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && info.links == 1 && (movedErr != 0 || moved.dev != info.dev || moved.ino != info.ino) {
+			gone = [2]uint64{uint64(info.dev), uint64(info.ino)}
+		}
+	}
 	return func(r int64) {
 		if r != 0 || was == now { // a file renamed to itself is not told of, by the source
 			return
+		}
+		if gone != ([2]uint64{}) {
+			delete(p.m.fse.linked, gone)
 		}
 		for _, q := range p.m.procs {
 			for _, fdEntry := range q.fds {
