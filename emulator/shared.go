@@ -15,6 +15,8 @@ const (
 	oCreate    = 0x200
 	oExcl      = 0x800
 	oDirectory = 0x100000
+	oCloexec   = 0x01000000
+	oClofork   = 0x08000000
 	mapShared  = 0x1
 )
 

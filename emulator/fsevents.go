@@ -627,7 +627,8 @@ var changes = map[string]func(p *Process, a []uint64) func(r int64){
 // that shares its content, a rename that says how, attributes set together, a file written
 // through memory.
 var unmeasuredChanges = []string{"fclonefileat", "setattrlistat", "exchangedata", "copyfile", "fcopyfile",
-	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "pwritev", "guarded_writev_np", "fsctl", "ffsctl"}
+	"open_extended", "mkdir_extended", "mkfifo_extended", "mknod", "mknodat", "delete",
+	"pwritev", "guarded_writev_np", "guarded_ftruncate_np", "fchflagsat", "fsctl", "ffsctl", "fsctlat"}
 
 // settingAttributes is setattrlist(path, list, values, size, options) and fsetattrlist of a
 // descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
@@ -702,16 +703,26 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		// (HFSIOC_SET_HOTFILE_STATE), of which nothing is told, as measured.
 		return nil
 	}
-	if (name == "fsctl" || name == "ffsctl") && a[1] == fsctlCASFlags && a[2] != 0 {
+	if name == "fsctlat" && (a[2] == fsctlVolumeUUID || a[2] == fsctlGraftInfo || a[2] == fsctlMarkPurgeable || a[2] == 0xc004682f) {
+		return nil
+	}
+	if (name == "fsctl" || name == "ffsctl" || name == "fsctlat") && ((name != "fsctlat" && a[1] == fsctlCASFlags && a[2] != 0) || (name == "fsctlat" && a[2] == fsctlCASFlags && a[3] != 0)) {
 		// Flags set only if they are what the caller thinks: where they were, the file's status
 		// is other, though the flags be the same; where they were not, nothing is told. As measured.
-		expected := le.Uint32(p.read(a[2], 4))
-		tell := p.touchingFD(a[0], fseStatChanged)
-		if name == "fsctl" {
+		dataArg := a[2]
+		var tell func(int64)
+		switch name {
+		case "ffsctl":
+			tell = p.touchingFD(a[0], fseStatChanged)
+		case "fsctl":
 			tell = p.touching(p.cstr(a[0]), a[3]&1 == 0, fseStatChanged)
+		case "fsctlat":
+			dataArg = a[3]
+			tell = p.touching(p.pathAt(a[0], a[1]), a[4]&1 == 0, fseStatChanged)
 		}
+		expected := le.Uint32(p.read(dataArg, 4))
 		return func(r int64) {
-			if r == 0 && le.Uint32(p.read(a[2]+8, 4)) == expected {
+			if r == 0 && le.Uint32(p.read(dataArg+8, 4)) == expected {
 				tell(r)
 			}
 		}

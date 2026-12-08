@@ -768,28 +768,11 @@ func sysGetpeername(p *Process, a []uint64) int64 {
 // SOCK_STREAM or TCP), writing the total byte count sent into *len. Headers count toward a
 // positive *len; trailers are always sent in full; *len == 0 sends through EOF.
 func sysSendfile(p *Process, a []uint64) int64 {
-	if int32(a[5]) != 0 {
-		return -eINVAL
-	}
-	lenAddr := a[3]
-	if lenAddr == 0 {
-		return -eINVAL
-	}
-	offset := int64(a[2])
-	if offset < 0 {
-		return -eINVAL
-	}
-	want := int64(p.u64(lenAddr))
+	// Validation order matches XNU bsd/kern/uipc_syscalls.c and macOS 27.2.1 measurements:
+	// fd -> regular file -> socket -> stream socket -> offset -> len ptr -> flags -> read *len.
 	src := p.fds[a[0]]
 	if src == nil || src.accessMode() == 1 { // O_WRONLY
 		return -eBADF
-	}
-	sf, errno := p.socketOf(a[1])
-	if errno != 0 {
-		return errno
-	}
-	if sf.sock.local() == nil && sf.sock.tcpProto() == nil {
-		return -eINVAL
 	}
 	if _, custom := src.(customStatter); custom {
 		return -eNOTSUP
@@ -801,6 +784,25 @@ func sysSendfile(p *Process, a []uint64) int64 {
 	if info.mode&syscall.S_IFMT != syscall.S_IFREG {
 		return -eNOTSUP
 	}
+	sf, errno := p.socketOf(a[1])
+	if errno != 0 {
+		return errno
+	}
+	if sf.sock.local() == nil && sf.sock.tcpProto() == nil {
+		return -eINVAL
+	}
+	offset := int64(a[2])
+	if offset < 0 {
+		return -eINVAL
+	}
+	lenAddr := a[3]
+	if lenAddr == 0 {
+		return -eINVAL
+	}
+	if int32(a[5]) != 0 {
+		return -eINVAL
+	}
+	want := int64(p.u64(lenAddr))
 	readIOVs := func(iovAddr uint64, cnt int32) ([]byte, int64) {
 		if cnt < 0 {
 			return nil, -eINVAL

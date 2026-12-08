@@ -76,6 +76,7 @@ func (p *Process) readFilesec(addr uint64) (list *acl, remove, noList bool, errn
 // readCreateFilesec reads a filesec_t passed to creation syscalls (open_extended, mkdir_extended,
 // mkfifo_extended). Unlike chmod_extended, addr == 1 is NOT FILESEC_REMOVE_ACL and faults as a
 // bad user address (EFAULT), as measured on macOS 27.2.1.
+// limit(diverge): owner and group GUIDs in the filesec_t header are ignored on create; only the ACL entries are applied.
 func (p *Process) readCreateFilesec(addr uint64) (*acl, int64) {
 	if addr == 0 {
 		return nil, 0

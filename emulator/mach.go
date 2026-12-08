@@ -337,7 +337,7 @@ func machWaitUntil(p *Process, a []uint64) int64 {
 	const maxDiffTicks = math.MaxInt64 / 125
 	var due time.Time
 	if diff <= maxDiffTicks {
-		due = p.m.clock.now().Add(time.Duration(diff) * 125 / 3)
+		due = p.m.clock.now().Add(tickDuration(int64(diff)))
 	}
 	p.wait(waitMachSleep, 0, due, result{})
 	return 0
@@ -1450,6 +1450,7 @@ func hostStatistics(wide bool) func(flavor int32) ([]byte, []uint64) {
 		case flavor == 3: // HOST_CPU_LOAD_INFO: ticks spent in user, system, idle and nice
 			return le32(0, 0, 0, 0), []uint64{4}
 		case flavor == 4 && wide: // HOST_VM_INFO64 (rev0..rev6, 24..104 words on macOS 27.2.1)
+			// limit(diverge): HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed.
 			b := make([]byte, 104*4)
 			head := append(pages, le64(vmCounters...)...)
 			head = append(head, le32(0, 0)...)                             // purgeable, speculative

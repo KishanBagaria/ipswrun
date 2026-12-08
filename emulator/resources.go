@@ -56,9 +56,10 @@ func (o ioResources) request(p *Process, id uint32, body []byte) (migReply, bool
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
+		// limit(diverge): IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources.
 		all := make(map[string]any, len(kernelResources)+len(p.m.resources))
 		for _, key := range kernelResources {
-			all[key] = true
+			all[key] = "IOService"
 		}
 		maps.Copy(all, p.m.resources)
 		props := make([]ioProp, 0, len(all))

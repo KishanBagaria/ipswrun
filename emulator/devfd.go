@@ -162,13 +162,21 @@ func init() {
 						}
 						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2]})
 					case "fchownat":
-						if a[4]&^0x20 != 0 {
+						if a[4]&^0x3FFF != 0 {
 							return -eINVAL
+						}
+						if a[4]&^0x20 != 0 {
+							p.unimplemented("fchownat with flags other than AT_SYMLINK_NOFOLLOW", a)
+							return -eNOSYS
 						}
 						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2], a[3]})
 					case "fchflagsat":
-						if a[3]&^0x20 != 0 {
+						if a[3]&^(0x20|0x800|0x2000) != 0 {
 							return -eINVAL
+						}
+						if a[3]&(0x800|0x2000) != 0 {
+							p.unimplemented("fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH", a)
+							return -eNOSYS
 						}
 						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2]})
 					}

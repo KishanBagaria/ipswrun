@@ -127,20 +127,24 @@ func (p *Process) shmPermits(seg *segment, want uint16) int64 {
 }
 
 // sysShmsys is shmsys(which, a2, a3, a4) (syscall 253), the legacy SysV shared-memory multiplexer
-// (0=shmat, 1=shmctl, 2=shmdt, 3=shmget; EINVAL otherwise), as in XNU bsd/kern/sysv_shm.c.
+// (0=shmat, 1=oshmctl -> EINVAL, 2=shmdt, 3=shmget, 4=shmctl; EINVAL otherwise), as in XNU
+// bsd/kern/sysv_shm.c and measured on macOS 27.2.1.
 func sysShmsys(p *Process, a []uint64) int64 {
 	if p.noSysV("shmsys", a) {
 		return -eNOSYS
 	}
+	i32 := func(v uint64) uint64 { return uint64(int64(int32(v))) }
 	switch int32(a[0]) {
-	case 0:
-		return sysShmat(p, a[1:])
-	case 1:
-		return sysShmctl(p, a[1:])
-	case 2:
+	case 0: // shmat(shmid, shmaddr, shmflg)
+		return sysShmat(p, []uint64{i32(a[1]), a[2], i32(a[3])})
+	case 1: // oshmctl: always EINVAL in XNU
+		return -eINVAL
+	case 2: // shmdt(shmaddr)
 		return sysShmdt(p, a[1:])
-	case 3:
-		return sysShmget(p, a[1:])
+	case 3: // shmget(key, size, shmflg)
+		return sysShmget(p, []uint64{i32(a[1]), a[2], i32(a[3])})
+	case 4: // shmctl(shmid, cmd, buf)
+		return sysShmctl(p, []uint64{i32(a[1]), i32(a[2]), a[3]})
 	default:
 		return -eINVAL
 	}

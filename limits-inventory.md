@@ -13,9 +13,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 662 sites across 84 files |
-| Structured `// limit(...)` annotations | 12 |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 665 sites across 84 files |
+| Structured `// limit(...)` annotations | 19 |
 | Source-comment epistemic caveats | 200 (77 source-only, 11 sip-off, 19 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -74,15 +74,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 50 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 12 | unimplemented |
-| [`emulator/devfd.go`](emulator/devfd.go) | 1 | unimplemented |
+| [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
@@ -110,7 +110,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
-| [`emulator/metadata.go`](emulator/metadata.go) | 11 | unimplemented |
+| [`emulator/metadata.go`](emulator/metadata.go) | 12 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
@@ -292,7 +292,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (51)</summary>
+<summary><code>emulator/bsd.go</code> (50)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -302,6 +302,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, which its file does not give: <call> |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, with no launchd in the release to read it from |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
+| `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
 | `Process.priorityOf` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.regionPath` | `unimplemented` | proc_pidinfo of the file a region of memory is of, for <name> |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check of the operation <name>, which was not measured to be one |
@@ -312,7 +313,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.zeroPages` | `unimplemented` | madvise to zero pages (MADV_ZERO) of memory of a kind that was not measured: <name> |
 | `machExclaves` | `unimplemented` | exclaves_ctl_trap on a chip that may have exclaves |
 | `sysAcct` | `unimplemented` | acct as root |
-| `sysAdjtime` | `unimplemented` | adjtime as root |
+| `sysAdjtime` | `unimplemented` | adjtime as root or entitled |
 | `sysAuditon` | `unimplemented` | auditon as root |
 | `sysAuditon` | `unimplemented` | auditon setting the flags of the caller's audit session |
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_BLOB of a process whose signature was not read |
@@ -332,11 +333,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
-| `sysNtpAdjtime` | `unimplemented` | ntp_adjtime with modes != 0 as root |
+| `sysNtpAdjtime` | `unimplemented` | ntp_adjtime with modes != 0 as root or entitled |
 | `sysPersona` | `unimplemented` | persona request %d |
-| `sysPidResume` | `unimplemented` | pid_resume as root |
-| `sysPidShutdownSockets` | `unimplemented` | pid_shutdown_sockets as root |
-| `sysPidSuspend` | `unimplemented` | pid_suspend as root |
 | `sysProcInfo` | `unimplemented` | proc_info call %d, flavor %d |
 | `sysProcInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
 | `sysProcInfo` | `unimplemented` | proc_info_extended_id of the kernel, pid 0 |
@@ -345,7 +343,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysReboot` | `unimplemented` | <what> |
 | `sysSetpriority` | `unimplemented` | setpriority of another process of the caller's own |
 | `sysSetrlimit` | `unimplemented` | setrlimit of how much memory a process may have, to a size |
-| `sysSettimeofday` | `unimplemented` | settimeofday as root |
+| `sysSettimeofday` | `unimplemented` | settimeofday as root or entitled |
+| `sysSettimeofday` | `unimplemented` | settimeofday on embedded platform |
 | `sysVfsPurge` | `unimplemented` | vfs_purge as root |
 
 </details>
@@ -424,11 +423,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/devfd.go</code> (1)</summary>
+<summary><code>emulator/devfd.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `init` | `unimplemented` | fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH |
 | `init` | `unimplemented` | fchmodat with flags other than AT_SYMLINK_NOFOLLOW |
+| `init` | `unimplemented` | fchownat with flags other than AT_SYMLINK_NOFOLLOW |
 
 </details>
 
@@ -451,7 +452,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (16)</summary>
+<summary><code>emulator/files.go</code> (17)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -471,6 +472,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysFcntl` | `unimplemented` | fcntl request %d |
 | `sysFcntl` | `unimplemented` | fcntl request 84 by a program that may handle dataless files |
 | `sysFpathconf` | `unimplemented` | fpathconf of a pipe, a socket or a kqueue, of a limit that was not measured |
+| `sysFsgetpathExt` | `unimplemented` | fsgetpath_ext with flags %#x |
 
 </details>
 
@@ -871,7 +873,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/metadata.go</code> (11)</summary>
+<summary><code>emulator/metadata.go</code> (12)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -882,6 +884,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.chmodExtended` | `unimplemented` | root giving a file to the user or group that is all ones |
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
 | `Process.setattrlist` | `unimplemented` | setattrlist of attributes the emulator cannot keep |
+| `sysFchflagsat` | `unimplemented` | fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH |
 | `sysFchmodat` | `unimplemented` | fchmodat with flags other than AT_SYMLINK_NOFOLLOW |
 | `sysFchownat` | `unimplemented` | fchownat with flags other than AT_SYMLINK_NOFOLLOW |
 | `sysSetattrlistat` | `unimplemented` | setattrlistat beneath a directory by a path that goes up |
@@ -1490,13 +1493,20 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 
 | Kind | File | Note |
 | --- | --- | --- |
+| `diverge` | [`emulator/acls.go`](emulator/acls.go) | owner and group GUIDs in the filesec_t header are ignored on create; only the ACL entries are applied. |
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
+| `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
+| `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |

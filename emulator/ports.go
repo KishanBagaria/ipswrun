@@ -611,6 +611,11 @@ func migPortGetContext(p *Process, body []byte) migReply {
 	if code != 0 {
 		return migCode(code)
 	}
+	// XNU osfmk/ipc/mach_port.c returns 0 for strictly guarded ports so the guard is not revealed
+	// (measured on macOS 27.2.1).
+	if q.guarded && q.strict {
+		return migData(le64(0))
+	}
 	return migData(le64(q.context))
 }
 

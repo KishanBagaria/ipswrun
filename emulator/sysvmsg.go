@@ -105,15 +105,16 @@ func sysMsgsys(p *Process, a []uint64) int64 {
 	if p.noSysV("msgsys", a) {
 		return -eNOSYS
 	}
+	i32 := func(v uint64) uint64 { return uint64(int64(int32(v))) }
 	switch int32(a[0]) {
-	case 0:
-		return sysMsgctl(p, a[1:])
-	case 1:
-		return sysMsgget(p, a[1:])
-	case 2:
-		return sysMsgsnd(p, a[1:])
-	case 3:
-		return sysMsgrcv(p, a[1:])
+	case 0: // msgctl(msqid, cmd, buf)
+		return sysMsgctl(p, []uint64{i32(a[1]), i32(a[2]), a[3]})
+	case 1: // msgget(key, msgflg)
+		return sysMsgget(p, []uint64{i32(a[1]), i32(a[2])})
+	case 2: // msgsnd(msqid, msgp, msgsz, msgflg)
+		return sysMsgsnd(p, []uint64{i32(a[1]), a[2], a[3], i32(a[4])})
+	case 3: // msgrcv(msqid, msgp, msgsz, msgtyp, msgflg)
+		return sysMsgrcv(p, []uint64{i32(a[1]), a[2], a[3], a[4], i32(a[5])})
 	default:
 		return -eINVAL
 	}

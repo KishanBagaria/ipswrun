@@ -312,16 +312,14 @@ func sysPipe(p *Process, a []uint64) int64 {
 // (valid bits: O_NONBLOCK, O_CLOEXEC, O_CLOFORK; any other bit is EINVAL) and returns the two
 // descriptors in x0 and x1 just like pipe(2).
 func sysPipe2(p *Process, a []uint64) int64 {
-	const cloexec, clofork = 0x01000000, 0x08000000
 	flags := uint32(a[1])
-	if flags&^(flagNonblock|cloexec|clofork) != 0 {
+	if flags&^(flagNonblock|oCloexec|oClofork) != 0 {
 		return -eINVAL
 	}
 	return p.makePipe(flags)
 }
 
 func (p *Process) makePipe(flags uint32) int64 {
-	const cloexec, clofork = 0x01000000, 0x08000000
 	if p.allocFD(p.allocFD(0)+1) >= p.fdLimit() {
 		return -eMFILE
 	}
@@ -331,14 +329,12 @@ func (p *Process) makePipe(flags uint32) int64 {
 	nb := flags & flagNonblock
 	r := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: nb}, refs: 1}, pipe: q})
 	w := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly | nb}, refs: 1}, pipe: q})
-	if flags&cloexec != 0 {
+	if flags&oCloexec != 0 {
 		p.cloexec[r], p.cloexec[w] = true, true
 	}
-	if flags&clofork != 0 {
-		if p.clofork == nil {
-			p.clofork = map[uint64]bool{}
-		}
-		p.clofork[r], p.clofork[w] = true, true
+	if flags&oClofork != 0 {
+		p.noFork(r, true)
+		p.noFork(w, true)
 	}
 	p.setX(1, w)
 	return int64(r)

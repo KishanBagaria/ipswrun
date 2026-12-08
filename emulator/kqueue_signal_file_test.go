@@ -464,5 +464,13 @@ func TestSigwaitStopAndContinue(t *testing.T) {
 			}
 			p.current.answer = nil
 		}
+
+		// Sending SIGCONT to a stopped process wakes it once without duplicating continued events.
+		p.stopped = true
+		p.continued = false
+		p.sendSignal(pendingSignal{sig: 19}) // SIGCONT
+		if p.stopped || !p.continued {
+			t.Errorf("SIGCONT to stopped process: stopped=%v continued=%v", p.stopped, p.continued)
+		}
 	})
 }

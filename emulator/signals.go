@@ -829,9 +829,11 @@ func (p *Process) sendSignal(s pendingSignal) {
 	if !s.threadOnly {
 		p.signalled(s.sig) // whoever watches for it with a kqueue is told, whatever it then does
 	}
+	woke := false
 	if s.sig == sigCont && p.stopped {
 		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return signalsStop[w.sig] })
 		p.goOn()
+		woke = true
 	}
 	if s.sig != sigKill && s.sig != sigStop && p.handed(s) {
 		return // a thread that waited for it in sigwait has it, and nothing else is done with it
@@ -842,7 +844,7 @@ func (p *Process) sendSignal(s pendingSignal) {
 		// with the signal; one that is going is marked as sent it unless every thread
 		// blocks it. As measured.
 		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return signalsStop[w.sig] })
-		if p.stopped || slices.ContainsFunc(p.threads, s.takes) {
+		if !woke && (p.stopped || slices.ContainsFunc(p.threads, s.takes)) {
 			p.goOn()
 		}
 	}

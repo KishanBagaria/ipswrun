@@ -727,15 +727,35 @@ func TestPipe2Dup3AndVectorIO(t *testing.T) {
 			t.Errorf("preadv(iovcnt=0) = %d, want -EINVAL", got)
 		}
 		p.write(guardAddr, le64(0x1234))
-		if got := p.result(t, "guarded_writev_np", fd, guardAddr, iovAddr, 2); got != 11 {
+		// Unguarded fd is refused with EINVAL by guarded_writev_np / guarded_ftruncate_np.
+		if got := p.result(t, "guarded_writev_np", fd, guardAddr, iovAddr, 2); got != -eINVAL {
+			t.Errorf("guarded_writev_np(unguarded) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "guarded_ftruncate_np", fd, guardAddr, 4); got != -eINVAL {
+			t.Errorf("guarded_ftruncate_np(unguarded) = %d, want -EINVAL", got)
+		}
+		// Open with guarded_open_np and test right guard, wrong guard (EPERM), and NULL guard (EFAULT).
+		gfd := uint64(p.result(t, "guarded_open_np", pathAddr, guardAddr, 3, 0x202|oCloexec, 0o644))
+		p.write(guardAddr+8, le64(0x9999))
+		if got := p.result(t, "guarded_writev_np", gfd, 0, iovAddr, 2); got != -eFAULT {
+			t.Errorf("guarded_writev_np(NULL) = %d, want -EFAULT", got)
+		}
+		if got := p.result(t, "guarded_writev_np", gfd, guardAddr+8, iovAddr, 2); got != -ePERM {
+			t.Errorf("guarded_writev_np(wrong guard) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "guarded_ftruncate_np", gfd, guardAddr+8, 4); got != -ePERM {
+			t.Errorf("guarded_ftruncate_np(wrong guard) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "guarded_writev_np", gfd, guardAddr, iovAddr, 2); got != 11 {
 			t.Errorf("guarded_writev_np = %d, want 11", got)
 		}
-		if got := p.result(t, "guarded_ftruncate_np", fd, guardAddr, 4); got != 0 {
+		if got := p.result(t, "guarded_ftruncate_np", gfd, guardAddr, 4); got != 0 {
 			t.Errorf("guarded_ftruncate_np = %d, want 0", got)
 		}
-		if info, errno := p.describeFD(p.fds[fd]); errno != 0 || info.size != 4 {
+		if info, errno := p.describeFD(p.fds[gfd]); errno != 0 || info.size != 4 {
 			t.Errorf("size after guarded_ftruncate_np = (%d, errno=%d), want 4", info.size, errno)
 		}
+		p.result(t, "guarded_close_np", gfd, guardAddr)
 		mapped := uint64(p.result(t, "mmap", 0, pageSize, 3, 1, fd, 0)) // PROT_READ|PROT_WRITE, MAP_SHARED
 		p.write(bufA, []byte("XY"))
 		p.write(bufB, []byte("ZW"))
@@ -789,6 +809,12 @@ func TestMlockAndMemorystatus(t *testing.T) {
 		if got := p.result(t, "memorystatus_available_memory"); got != 0 {
 			t.Errorf("memorystatus_available_memory(macOS) = %d, want 0", got)
 		}
+		// Embedded platforms stop on memorystatus_available_memory rather than returning 0.
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		if _, _, stopped := p.trap(number(t, "memorystatus_available_memory")); stopped == "" {
+			t.Errorf("memorystatus_available_memory(iOS) did not stop")
+		}
+		p.cache = nil
 	})
 }
 
@@ -840,7 +866,7 @@ func TestSymlinkFreadlinkLoopAndUnlinkat(t *testing.T) {
 			}
 		}
 
-		// Self-referential full-path symlink returns ELOOP.
+		// Self-referential full-path symlink returns ELOOP, and Darwin MAXSYMLINKS=32 allows 20-link chains while rejecting 33.
 		p.write(loopPath, str(GuestHome+"/selfloop"))
 		p.result(t, "symlink", loopPath, loopPath)
 		if got := p.result(t, "stat64", loopPath, stBuf); got != -eLOOP {
@@ -851,6 +877,32 @@ func TestSymlinkFreadlinkLoopAndUnlinkat(t *testing.T) {
 		}
 		if got := p.result(t, "access", loopPath, 0); got != -eLOOP {
 			t.Errorf("access(selfloop) = %d, want -ELOOP", got)
+		}
+		chainBase := GuestHome + "/chain"
+		p.write(pathAddr, str(chainBase+"_0"))
+		cfd := uint64(p.result(t, "open", pathAddr, 0x202, 0o644))
+		p.result(t, "close", cfd)
+		for i := 1; i <= 33; i++ {
+			p.write(symTarget, str(chainBase+"_"+string(rune('0'+i/10))+string(rune('0'+i%10))))
+			if i-1 < 10 {
+				p.write(symTarget, str(chainBase+"_"+string(rune('0'+(i-1)))))
+			} else {
+				p.write(symTarget, str(chainBase+"_"+string(rune('0'+(i-1)/10))+string(rune('0'+(i-1)%10))))
+			}
+			if i < 10 {
+				p.write(symPath, str(chainBase+"_"+string(rune('0'+i))))
+			} else {
+				p.write(symPath, str(chainBase+"_"+string(rune('0'+i/10))+string(rune('0'+i%10))))
+			}
+			p.result(t, "symlink", symTarget, symPath)
+		}
+		p.write(symPath, str(chainBase+"_20"))
+		if got := p.result(t, "stat64", symPath, stBuf); got != 0 {
+			t.Errorf("stat64(20-link chain) = %d, want 0", got)
+		}
+		p.write(symPath, str(chainBase+"_33"))
+		if got := p.result(t, "stat64", symPath, stBuf); got != -eLOOP {
+			t.Errorf("stat64(33-link chain) = %d, want -ELOOP", got)
 		}
 
 		// rootless_protected_volume overlong path/component returns ENAMETOOLONG.
@@ -878,8 +930,12 @@ func TestSysVMultiplexers(t *testing.T) {
 		if got := p.result(t, "shmsys", 2, addr); got != 0 {
 			t.Errorf("shmsys(shmdt) = %d, want 0", got)
 		}
-		if got := p.result(t, "shmsys", 1, shmid, ipcRmid, 0); got != 0 {
-			t.Errorf("shmsys(shmctl RMID) = %d, want 0", got)
+		// XNU shmsys: 1 is legacy oshmctl (always EINVAL), 4 is shmctl.
+		if got := p.result(t, "shmsys", 1, shmid, ipcRmid, 0); got != -eINVAL {
+			t.Errorf("shmsys(1=oshmctl) = %d, want -EINVAL", got)
+		}
+		if got := p.result(t, "shmsys", 4, shmid, ipcRmid, 0); got != 0 {
+			t.Errorf("shmsys(4=shmctl RMID) = %d, want 0", got)
 		}
 		if got := p.result(t, "shmsys", 99, 0, 0, 0); got != -eINVAL {
 			t.Errorf("shmsys(99) = %d, want -EINVAL", got)
@@ -941,6 +997,12 @@ func TestMknodFsgetpathExtAndFsctlat(t *testing.T) {
 		}
 		if got := p.result(t, "fsgetpath_ext", outPath, 256, sfsBuf+48, ino, 1); got != -eINVAL {
 			t.Errorf("fsgetpath_ext(1) = %d, want -EINVAL", got)
+		}
+		// FSOPT_NOFIRMLINKPATH (0x80) and FSOPT_ISREALFSID (0x200) are valid flags that stop as unimplemented.
+		for _, fl := range []uint64{0x80, 0x200} {
+			if _, _, stopped := p.trap(number(t, "fsgetpath_ext"), outPath, 256, sfsBuf+48, ino, fl); stopped == "" {
+				t.Errorf("fsgetpath_ext(%#x) did not stop", fl)
+			}
 		}
 		if got := p.result(t, "fsctlat", atCwd, fPath, fsctlVolumeUUID, uuidBuf, 0); got != 0 {
 			t.Errorf("fsctlat(voluuid) = %d, want 0", got)
@@ -1023,6 +1085,17 @@ func TestExtendedCreateDeleteAndExchangedata(t *testing.T) {
 		if got := p.result(t, "open_extended", extFile, 0x202, 0, kNone, 0o640, 0); got != -ePERM {
 			t.Errorf("open_extended(uid=0 nonroot) = %d, want -EPERM", got)
 		}
+		const noParent = dataAddr + 0xc00
+		p.write(noParent, str(GuestHome+"/missing_parent/x"))
+		if got := p.result(t, "open_extended", noParent, 0x202, 0, kNone, 0o640, 0); got != -eNOENT {
+			t.Errorf("open_extended(missing parent, uid=0) = %d, want -ENOENT", got)
+		}
+		if got := p.result(t, "mkfifo_extended", noParent, 0, kNone, 0o640, 0); got != -eNOENT {
+			t.Errorf("mkfifo_extended(missing parent, uid=0) = %d, want -ENOENT", got)
+		}
+		if got := p.result(t, "mkfifo_extended", p2, 0, kNone, 0o640, 0); got != -eEXIST {
+			t.Errorf("mkfifo_extended(existing, uid=0) = %d, want -EEXIST", got)
+		}
 		efd := uint64(p.result(t, "open_extended", extFile, 0x202, kNone, kNone, 0o640, fsecAddr))
 		p.write(secSz, le64(256))
 		if got := p.result(t, "fstat64_extended", efd, stBuf, secOut, secSz); got != 0 || p.u32(secOut+36) != 1 {
@@ -1081,20 +1154,23 @@ func TestSendfile(t *testing.T) {
 			t.Errorf("sendfile hdtr data = %q, want HDR:012:TRL", got)
 		}
 
-		// Error cases
+		// Error cases and XNU validation order (fd -> regular file -> socket -> offset/len/flags).
+		if got := p.result(t, "sendfile", 9999, 9999, ^uint64(0), 0, 0, 1); got != -eBADF {
+			t.Errorf("sendfile(bad fd, bad s, bad flags) = %d, want -EBADF", got)
+		}
 		if got := p.result(t, "sendfile", sfd, s0, 0, 0, 0, 0); got != -eINVAL {
 			t.Errorf("sendfile(NULL len) = %d, want -EINVAL", got)
 		}
 		if got := p.result(t, "sendfile", sfd, s0, 0, lenAddr, 0, 1); got != -eINVAL {
 			t.Errorf("sendfile(flags=1) = %d, want -EINVAL", got)
 		}
-		if got := p.result(t, "sendfile", sfd, sfd, 0, lenAddr, 0, 0); got != -eNOTSOCK {
-			t.Errorf("sendfile(non-sock) = %d, want -ENOTSOCK", got)
+		if got := p.result(t, "sendfile", sfd, sfd, ^uint64(0), 0, 0, 1); got != -eNOTSOCK {
+			t.Errorf("sendfile(non-sock, bad off/len/flags) = %d, want -ENOTSOCK", got)
 		}
 		pr := uint64(p.result(t, "pipe"))
 		pw := p.x(1)
-		if got := p.result(t, "sendfile", pr, s0, 0, lenAddr, 0, 0); got != -eNOTSUP {
-			t.Errorf("sendfile(pipe) = %d, want -ENOTSUP", got)
+		if got := p.result(t, "sendfile", pr, sfd, 0, lenAddr, 0, 0); got != -eNOTSUP {
+			t.Errorf("sendfile(pipe, non-sock) = %d, want -ENOTSUP", got)
 		}
 		p.result(t, "close", pr)
 		p.result(t, "close", pw)
@@ -1122,14 +1198,23 @@ func TestTimePrivexecAndPidSyscalls(t *testing.T) {
 				t.Errorf("setprivexec(%d) = %d, want %d", tc[0], got, tc[1])
 			}
 		}
+		if got := p.result(t, "pid_suspend", 0); got != -ePERM {
+			t.Errorf("pid_suspend(0) = %d, want -EPERM", got)
+		}
 		if got := p.result(t, "pid_suspend", 999999); got != -eSRCH {
 			t.Errorf("pid_suspend(999999) = %d, want -ESRCH", got)
 		}
 		if got := p.result(t, "pid_suspend", uint64(p.pid)); got != -ePERM {
 			t.Errorf("pid_suspend(self) = %d, want -EPERM", got)
 		}
+		if got := p.result(t, "pid_resume", 0); got != -ePERM {
+			t.Errorf("pid_resume(0) = %d, want -EPERM", got)
+		}
 		if got := p.result(t, "pid_resume", uint64(p.pid)); got != -ePERM {
 			t.Errorf("pid_resume(self) = %d, want -EPERM", got)
+		}
+		if got := p.result(t, "pid_shutdown_sockets", 0, 1); got != -ePERM {
+			t.Errorf("pid_shutdown_sockets(0, 1) = %d, want -EPERM", got)
 		}
 		if got := p.result(t, "pid_shutdown_sockets", uint64(p.pid), 0); got != -eINVAL {
 			t.Errorf("pid_shutdown_sockets(self, 0) = %d, want -EINVAL", got)
@@ -1140,6 +1225,21 @@ func TestTimePrivexecAndPidSyscalls(t *testing.T) {
 		if got := p.result(t, "pid_shutdown_sockets", uint64(p.pid), 1); got != -ePERM {
 			t.Errorf("pid_shutdown_sockets(self, 1) = %d, want -EPERM", got)
 		}
+
+		// settimeofday on iOS and entitled settimeofday/adjtime/ntp_adjtime stop as unimplemented.
+		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
+		if _, _, stopped := p.trap(number(t, "settimeofday"), 0, 0); stopped == "" {
+			t.Errorf("settimeofday(iOS) did not stop")
+		}
+		p.cache = nil
+		p.entitlements = "<plist><dict><key>com.apple.private.settime</key><true/></dict></plist>"
+		if _, _, stopped := p.trap(number(t, "settimeofday"), 0, 0); stopped == "" {
+			t.Errorf("settimeofday(entitled) did not stop")
+		}
+		if _, _, stopped := p.trap(number(t, "adjtime"), 0, 0); stopped == "" {
+			t.Errorf("adjtime(entitled) did not stop")
+		}
+		p.entitlements = ""
 
 		const ntpBuf, txBuf = dataAddr + 0x100, dataAddr + 0x200
 		if got := p.result(t, "ntp_gettime", 0); got != -eFAULT {

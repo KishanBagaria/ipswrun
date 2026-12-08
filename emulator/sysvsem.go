@@ -137,13 +137,14 @@ func sysSemsys(p *Process, a []uint64) int64 {
 	if p.noSysV("semsys", a) {
 		return -eNOSYS
 	}
+	i32 := func(v uint64) uint64 { return uint64(int64(int32(v))) }
 	switch int32(a[0]) {
-	case 0:
-		return sysSemctl(p, a[1:])
-	case 1:
-		return sysSemget(p, a[1:])
-	case 2:
-		return sysSemop(p, a[1:])
+	case 0: // semctl(semid, semnum, cmd, arg)
+		return sysSemctl(p, []uint64{i32(a[1]), i32(a[2]), i32(a[3]), a[4]})
+	case 1: // semget(key, nsems, semflg)
+		return sysSemget(p, []uint64{i32(a[1]), i32(a[2]), i32(a[3])})
+	case 2: // semop(semid, sops, nsops)
+		return sysSemop(p, []uint64{i32(a[1]), a[2], a[3]})
 	default:
 		return -eINVAL
 	}

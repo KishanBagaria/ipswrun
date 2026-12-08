@@ -828,6 +828,7 @@ func sysSetauid(p *Process, a []uint64) int64 {
 // as in XNU bsd/vm/vm_unix.c and measured on macOS 27.2.1: zero length is 0; address wraparound
 // is EINVAL; ranges past user VA limit are ENOMEM; mlock exceeding wired limit is EPERM (non-root)
 // or ENOMEM (root) while munlock is ENOMEM. Guest pages are backed in host RAM and never paged out.
+// limit(diverge): mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1.
 func sysMlock(p *Process, a []uint64) int64   { return p.memLock(a[0], a[1], true) }
 func sysMunlock(p *Process, a []uint64) int64 { return p.memLock(a[0], a[1], false) }
 
@@ -1959,27 +1960,34 @@ func sysGettimeofday(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// sysSettimeofday (122) and sysAdjtime (140): XNU checks suser() before copyin (measured EPERM
-// even on NULL/bad pointers for non-root on macOS 27.2.1); root calls stop as unimplemented.
+// sysSettimeofday (122) and sysAdjtime (140): on macOS, XNU checks suser() or the
+// com.apple.private.settime entitlement before copyin (measured EPERM even on NULL/bad pointers
+// for non-root on macOS 27.2.1). On embedded platforms settimeofday has no root check. Calls
+// that would modify the system clock stop as unimplemented.
 func sysSettimeofday(p *Process, a []uint64) int64 {
-	if p.uid != 0 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		p.unimplemented("settimeofday on embedded platform", a)
+		return -eNOSYS
+	}
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.settime") {
 		return -ePERM
 	}
-	p.unimplemented("settimeofday as root", a)
+	p.unimplemented("settimeofday as root or entitled", a)
 	return -eNOSYS
 }
 
 func sysAdjtime(p *Process, a []uint64) int64 {
-	if p.uid != 0 {
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.settime") {
 		return -ePERM
 	}
-	p.unimplemented("adjtime as root", a)
+	p.unimplemented("adjtime as root or entitled", a)
 	return -eNOSYS
 }
 
 // sysNtpGettime is ntp_gettime(struct ntptimeval *ntvp) (syscall 528), as measured on macOS 27.2.1.
 // Writes the 48-byte struct ntptimeval (timespec at +0, maxerror +16, esterror +24, tai +32,
 // time_state +40) and returns TIME_OK (0).
+// limit(diverge): ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock.
 func sysNtpGettime(p *Process, a []uint64) int64 {
 	if a[0] == 0 {
 		return -eFAULT
@@ -1996,8 +2004,9 @@ func sysNtpGettime(p *Process, a []uint64) int64 {
 }
 
 // sysNtpAdjtime is ntp_adjtime(struct timex *tp) (syscall 527), as measured on macOS 27.2.1.
-// modes == 0 is a read-only query of the 136-byte struct timex; modes != 0 requires root (EPERM
-// for non-root, stops as unimplemented for root).
+// modes == 0 is a read-only query of the 136-byte struct timex; modes != 0 requires root or
+// com.apple.private.settime (EPERM otherwise, stops as unimplemented when permitted).
+// limit(diverge): ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state.
 func sysNtpAdjtime(p *Process, a []uint64) int64 {
 	if a[0] == 0 {
 		return -eFAULT
@@ -2005,10 +2014,10 @@ func sysNtpAdjtime(p *Process, a []uint64) int64 {
 	raw := p.read(a[0], 136)
 	modes := le.Uint32(raw[0:])
 	if modes != 0 {
-		if p.uid != 0 {
+		if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.settime") {
 			return -ePERM
 		}
-		p.unimplemented("ntp_adjtime with modes != 0 as root", a)
+		p.unimplemented("ntp_adjtime with modes != 0 as root or entitled", a)
 		return -eNOSYS
 	}
 	buf := make([]byte, 136)
@@ -2036,29 +2045,29 @@ func (p *Process) pidExists(pid uint32) bool {
 	return pid == launchdPID || p.m.process(pid) != nil
 }
 
-// sysPidSuspend (433), sysPidResume (434), sysPidShutdownSockets (436): validate arguments and
-// target existence (ESRCH) before permission check (EPERM for non-root, as measured on macOS
-// 27.2.1); root calls stop as unimplemented.
-func sysPidSuspend(p *Process, a []uint64) int64 {
-	if !p.pidExists(uint32(a[0])) {
-		return -eSRCH
-	}
-	if p.uid != 0 {
+// sysPidSuspend (433), sysPidResume (434), sysPidShutdownSockets (436): pid 0 is EPERM
+// (XNU bsd/kern/kern_proc.c:6198, measured on macOS 27.2.1); missing pid is ESRCH; non-root
+// without entitlement is EPERM; root or entitled calls stop as unimplemented.
+func (p *Process) pidControlAuth(call string, pid uint32, a []uint64) int64 {
+	if pid == 0 {
 		return -ePERM
 	}
-	p.unimplemented("pid_suspend as root", a)
+	if !p.pidExists(pid) {
+		return -eSRCH
+	}
+	if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.MemoryStatus", "com.apple.private.suspend-resume") {
+		return -ePERM
+	}
+	p.unimplemented(call+" as root or entitled", a)
 	return -eNOSYS
 }
 
+func sysPidSuspend(p *Process, a []uint64) int64 {
+	return p.pidControlAuth("pid_suspend", uint32(a[0]), a)
+}
+
 func sysPidResume(p *Process, a []uint64) int64 {
-	if !p.pidExists(uint32(a[0])) {
-		return -eSRCH
-	}
-	if p.uid != 0 {
-		return -ePERM
-	}
-	p.unimplemented("pid_resume as root", a)
-	return -eNOSYS
+	return p.pidControlAuth("pid_resume", uint32(a[0]), a)
 }
 
 func sysPidShutdownSockets(p *Process, a []uint64) int64 {
@@ -2066,14 +2075,7 @@ func sysPidShutdownSockets(p *Process, a []uint64) int64 {
 	if level != 1 && level != 2 { // SHUTDOWN_SOCKET_LEVEL_DISCONNECT_SVC / _ALL
 		return -eINVAL
 	}
-	if !p.pidExists(uint32(a[0])) {
-		return -eSRCH
-	}
-	if p.uid != 0 {
-		return -ePERM
-	}
-	p.unimplemented("pid_shutdown_sockets as root", a)
-	return -eNOSYS
+	return p.pidControlAuth("pid_shutdown_sockets", uint32(a[0]), a)
 }
 
 // sysMacSyscall answers the __mac_syscall calls guests make as a Mac's kernel answers them for a
@@ -3009,7 +3011,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 
 var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
-	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {1, 303}: "kern.monotonicclock_usecs", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
+	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
 }
@@ -3061,8 +3063,6 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	switch {
 	case len(mib) >= 2 && mib[0] == 0x7FFF && int(mib[1]) >= 0 && int(mib[1]) < len(p.oids):
 		s = p.oids[mib[1]]
-	case about != 1 && len(mib) == 3 && mib[0] == 3 && mib[1] == 0 && mib[2] == 1: // CTL_VFS, VFS_GENERIC, VFS_MAXTYPENUM
-		s = "vfs.generic.maxtypenum"
 	case about != 1 && len(mib) >= 2 && sysctlMIBs[[2]int32{mib[0], mib[1]}] != "":
 		// By its numbers a name is asked only of one that was given by name: the numbers in
 		// sysctlMIBs are the old ones, some of which a Mac now calls something else.
@@ -3181,7 +3181,6 @@ var sysctlFormats = map[string]struct {
 	"kern.apfsprebootuuid":                      {0x81e00003, "A"},
 	"kern.boottime":                             {0x81e00005, "S,timeval"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
-	"vfs.generic.maxtypenum":                    {0x81e00002, "I"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
 	"kern.hostname":                             {0xc0e00003, "A"},
@@ -3704,12 +3703,12 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		return append(le64(uint64(boot.Unix())), le64(uint64(boot.Nanosecond()/1000))...), true
 	}
 	if name == "kern.monotonicclock_usecs" {
+		if p.cache != nil && p.cache.Platform.Embedded() {
+			return nil, false // not measured on iOS
+		}
 		// Two uint64s: microseconds since boot and mach_absolute_time ticks, as measured on macOS 27.2.1.
 		usecs := uint64(p.m.clock.now().Sub(p.m.clock.boot).Microseconds())
 		return le64(usecs, p.m.clock.ticks()), true
-	}
-	if name == "vfs.generic.maxtypenum" {
-		return le32(30), true
 	}
 	if name == "vm.loadavg" {
 		// How much the machine has had to do over the last one, five and fifteen minutes, as a

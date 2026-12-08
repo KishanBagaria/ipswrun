@@ -708,9 +708,9 @@ func TestIOResourcesPropertiesBinBuf(t *testing.T) {
 			t.Fatalf("IOResources 2888 invalid serialized dict")
 		}
 		dict := val.(map[string]any)
-		for _, k := range []string{"IOKit", "IOBSD", "CustomRes"} {
-			if dict[k] != true {
-				t.Errorf("IOResources 2888[%q] = %v, want true", k, dict[k])
+		for k, want := range map[string]any{"IOKit": "IOService", "IOBSD": "IOService", "CustomRes": true} {
+			if dict[k] != want {
+				t.Errorf("IOResources 2888[%q] = %#v, want %#v", k, dict[k], want)
 			}
 		}
 	})

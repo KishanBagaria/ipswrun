@@ -229,13 +229,22 @@ func sysFchflags(p *Process, a []uint64) int64 {
 	return p.chflags(id, uint32(a[1]), a)
 }
 
-// sysFchflagsat is fchflagsat(dirfd, path, flags, atflags) (syscall 214), as measured on
-// macOS 27.2.1: accepts AT_SYMLINK_NOFOLLOW (0x20), rejects any other atflag with EINVAL, and
-// applies chflags to the resolved target (or symlink itself with AT_SYMLINK_NOFOLLOW).
+// sysFchflagsat is fchflagsat(dirfd, path, flags, atflags) (syscall 214), as measured across
+// every bit 0x1..0x4000 on macOS 27.2.1: AT_SYMLINK_NOFOLLOW (0x20) is handled,
+// AT_SYMLINK_NOFOLLOW_ANY (0x800) and AT_RESOLVE_BENEATH (0x2000) stop as unimplemented, and
+// any other bit returns EINVAL.
 func sysFchflagsat(p *Process, a []uint64) int64 {
-	const atSymlinkNoFollow = 0x20
-	if a[3]&^atSymlinkNoFollow != 0 {
+	const (
+		atSymlinkNoFollow    = 0x20
+		atSymlinkNoFollowAny = 0x800
+		atResolveBeneath     = 0x2000
+	)
+	switch {
+	case a[3]&^(atSymlinkNoFollow|atSymlinkNoFollowAny|atResolveBeneath) != 0:
 		return -eINVAL
+	case a[3]&(atSymlinkNoFollowAny|atResolveBeneath) != 0:
+		p.unimplemented("fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH", a)
+		return -eNOSYS
 	}
 	follow := a[3]&atSymlinkNoFollow == 0
 	return p.atPath(a[0], a[1], func(path string) int64 {

@@ -460,6 +460,13 @@ func TestMachPortContextAndHostProcessorSets(t *testing.T) {
 		if code, ctx := getCtx(portName); code != 0 || ctx != 0x99 {
 			t.Errorf("get_context(non-strict guarded) = (%d, %#x), want (0, 0x99)", code, ctx)
 		}
+		// Strictly guarded port returns 0 from get_context without revealing the guard.
+		p.trap(-16, self, rightReceive, out)
+		strictPort := p.u32(out)
+		p.trap(-41, self, uint64(strictPort), 0x1122334455, 1)
+		if code, ctx := getCtx(strictPort); code != 0 || ctx != 0 {
+			t.Errorf("get_context(strict guarded) = (%d, %#x), want (0, 0)", code, ctx)
+		}
 
 		// host_processor_sets (419): KERN_INVALID_ARGUMENT for non-root, single default pset for root.
 		p.trap(-16, self, rightReceive, out)

@@ -485,6 +485,8 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return other.touchedFD(a[0])
 	case "fsctl":
 		return other.touched(path(0), a[3]&1 == 0)
+	case "fsctlat":
+		return other.touched(at(0), a[4]&1 == 0)
 	case "exchangedata":
 		one, two := other.touched(path(0), true), other.touched(path(1), true)
 		return func(r int64) { one(r); two(r) }
@@ -498,6 +500,8 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		}
 	case "unlink":
 		return v.removed(path(0), false)
+	case "delete":
+		return other.removed(path(0), false)
 	case "rmdir":
 		return v.removed(path(0), true)
 	case "unlinkat":
@@ -520,6 +524,8 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		return other.made(at(1), noteWrite)
 	case "mknod", "mkdir_extended", "mkfifo_extended":
 		return other.made(path(0), noteWrite)
+	case "mknodat":
+		return other.made(at(0), noteWrite)
 	case "bind":
 		if f := p.fds[a[0]]; f != nil && a[2] > 2 && a[2] <= 256 {
 			if _, ok := f.(*socketFD); ok {

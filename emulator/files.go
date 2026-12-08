@@ -933,7 +933,8 @@ func (p *Process) followedMeta(t target, ok bool) (target, bool) {
 }
 
 func (p *Process) followedMode(t target, ok, materialize bool) (target, bool) {
-	for links := 0; ok && t.leads != "" && links < 16; links++ {
+	const maxSymlinks = 32 // MAXSYMLINKS in Darwin <sys/param.h>
+	for links := 0; ok && t.leads != "" && links < maxSymlinks; links++ {
 		t, ok = p.resolveMode(t.leads, materialize)
 	}
 	if ok && t.leads != "" {
@@ -1538,7 +1539,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 			p.m.populate(&p.mounts[i], rel, materialize)
 			t := target{kind: hostFD, root: m.root, rel: rel, dataOn: m.dataOn}
 			if to, last, ok := m.leadsOut(rel); ok {
-				if links >= 16 {
+				if links >= 32 { // MAXSYMLINKS in Darwin <sys/param.h>
 					p.block(eLOOP)
 					return target{}, false
 				}
@@ -1810,17 +1811,16 @@ func (p *Process) noFork(n uint64, marked bool) {
 // doOpen opens a path, and marks the descriptor as one a program the process starts is not to
 // have, if the flags say so.
 func (p *Process) doOpen(path string, flags, mode uint64) int64 {
-	const cloexec = 0x1000000 // O_CLOEXEC
-	if p.uid != 0 {           // a user opens no data vault, whatever for: as measured (see describe)
+	if p.uid != 0 { // a user opens no data vault, whatever for: as measured (see describe)
 		if _, id, errno := p.changeableMeta(path, flags&0x200100 == 0); errno == 0 && p.m.flags[id]&flagVault != 0 {
 			return -ePERM
 		}
 	}
 	n := p.openPath(path, flags, mode)
-	if n >= 0 && flags&cloexec != 0 && p.current.state == runnable { // one that waits to open a named pipe has marked its own
+	if n >= 0 && flags&oCloexec != 0 && p.current.state == runnable { // one that waits to open a named pipe has marked its own
 		p.cloexec[uint64(n)] = true
 	}
-	if n >= 0 && flags&0x8000000 != 0 && p.current.state == runnable { // O_CLOFORK
+	if n >= 0 && flags&oClofork != 0 && p.current.state == runnable {
 		p.noFork(uint64(n), true)
 	}
 	return n
@@ -2187,10 +2187,15 @@ func sysOpenExtended(p *Process, a []uint64) int64 {
 	if flags&oCreate != 0 {
 		_, _, err := p.describePath("lstat", path, flags&0x200100 == 0)
 		creating = err != 0
-		if creating && p.uid != 0 {
-			if (uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid)) {
-				return -ePERM
+		if creating && p.uid != 0 && ((uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid))) {
+			// XNU resolves the parent directory before checking non-root uid/gid (measured
+			// ENOENT on missing parent on macOS 27.2.1).
+			if _, pinfo, perr := p.describePath("stat", pathpkg.Dir(p.absolute(path)), true); perr != 0 {
+				return perr
+			} else if pinfo.mode&syscall.S_IFMT != syscall.S_IFDIR {
+				return -eNOTDIR
 			}
+			return -ePERM
 		}
 	}
 	n := p.doOpen(path, flags, mode)
@@ -2209,11 +2214,11 @@ func sysGuardedOpen(p *Process, a []uint64) int64 {
 	return p.guarded(p.doOpen(p.cstr(a[0]), a[3], a[4]), a[1], a[2])
 }
 
-// guarded keeps the flags of the guard a guarded open put on the descriptor it made, if it made
-// one: the guard itself is not kept.
+// guarded records the guard flags and identifier value on a newly opened guarded descriptor.
 func (p *Process) guarded(r int64, guard, flags uint64) int64 {
 	if r >= 0 && guard != 0 {
 		p.guard(uint64(r), uint32(flags))
+		p.setGuardVal(uint64(r), p.u64(guard))
 	}
 	return r
 }
@@ -2223,6 +2228,34 @@ func (p *Process) guard(n uint64, flags uint32) {
 		p.guards = map[uint64]uint32{}
 	}
 	p.guards[n] = flags
+}
+
+func (p *Process) setGuardVal(n, val uint64) {
+	if p.guardVals == nil {
+		p.guardVals = map[uint64]uint64{}
+	}
+	p.guardVals[n] = val
+}
+
+// checkGuard validates a guarded descriptor operation's guard pointer and identifier value:
+// EFAULT on bad/NULL guard pointer, EBADF on closed fd, EINVAL on unguarded fd, and EPERM on
+// guard mismatch (as measured on macOS 27.2.1).
+func (p *Process) checkGuard(n, guardAddr uint64) int64 {
+	if guardAddr == 0 {
+		return -eFAULT
+	}
+	want := p.u64(guardAddr)
+	if p.fds[n] == nil {
+		return -eBADF
+	}
+	have, ok := p.guardVals[n]
+	if !ok {
+		return -eINVAL
+	}
+	if have != want {
+		return -ePERM
+	}
+	return 0
 }
 
 // sysOpenDprotected (open_dprotected_np) opens a file with a class of protection, which only a
@@ -2253,9 +2286,15 @@ func sysGuardedPwrite(p *Process, a []uint64) int64 {
 	return sysPwrite(p, []uint64{a[0], a[2], a[3], a[4]})
 }
 func sysGuardedWritev(p *Process, a []uint64) int64 {
+	if errno := p.checkGuard(a[0], a[1]); errno != 0 {
+		return errno
+	}
 	return sysWritev(p, []uint64{a[0], a[2], a[3]})
 }
 func sysGuardedFtruncate(p *Process, a []uint64) int64 {
+	if errno := p.checkGuard(a[0], a[1]); errno != 0 {
+		return errno
+	}
 	return sysFtruncate(p, []uint64{a[0], a[2]})
 }
 
@@ -2274,11 +2313,12 @@ func sysChangeFdguard(p *Process, a []uint64) int64 {
 	if (guardAddr == 0 && guardFlags != 0) || (nguardAddr == 0 && nguardFlags != 0) {
 		return -eINVAL
 	}
+	var newVal uint64
 	if guardAddr != 0 {
 		_ = p.u64(guardAddr)
 	}
 	if nguardAddr != 0 {
-		_ = p.u64(nguardAddr)
+		newVal = p.u64(nguardAddr)
 	}
 	var oldFlags uint32
 	if p.cloexec[n] {
@@ -2289,8 +2329,10 @@ func sysChangeFdguard(p *Process, a []uint64) int64 {
 	}
 	if nguardAddr != 0 {
 		p.guard(n, nguardFlags)
+		p.setGuardVal(n, newVal)
 	} else if guardAddr != 0 {
 		delete(p.guards, n)
+		delete(p.guardVals, n)
 	}
 	if nguardAddr != 0 {
 		p.cloexec[n] = true
@@ -2314,6 +2356,7 @@ func (p *Process) closeFD(n uint64) int64 {
 	delete(p.cloexec, n)
 	delete(p.clofork, n)
 	delete(p.guards, n)
+	delete(p.guardVals, n)
 	p.vnodeClosed(n)
 	p.fdClosedKevents(n)
 	if hf, ok := f.(*hostFileFD); ok {
@@ -3329,22 +3372,31 @@ func sysExchangedata(p *Process, a []uint64) int64 {
 		}
 	}
 	follow := opts&fsoptNoFollow == 0
-	_, i1, err1 := p.describePath("exchangedata", p1, follow)
+	t1, i1, err1 := p.describePath("exchangedata", p1, follow)
 	if err1 != 0 {
 		return err1
 	}
-	_, i2, err2 := p.describePath("exchangedata", p2, follow)
+	t2, i2, err2 := p.describePath("exchangedata", p2, follow)
 	if err2 != 0 {
 		return err2
 	}
-	if i1.mode&syscall.S_IFMT != syscall.S_IFREG || i2.mode&syscall.S_IFMT != syscall.S_IFREG {
-		return -eINVAL
-	}
+	// XNU checks same file (EINVAL), different volume (EXDEV), non-regular file (EINVAL),
+	// write/ownership permission (EPERM/EROFS on sealed system volume, measured on macOS 27.2.1),
+	// then VNOP_EXCHANGE -> ENOTSUP on APFS.
 	if i1.dev == i2.dev && i1.ino == i2.ino {
 		return -eINVAL
 	}
 	if i1.dev != i2.dev {
 		return -eXDEV
+	}
+	if i1.mode&syscall.S_IFMT != syscall.S_IFREG || i2.mode&syscall.S_IFMT != syscall.S_IFREG {
+		return -eINVAL
+	}
+	if t1.root == nil || t2.root == nil {
+		return p.systemVolume()
+	}
+	if !p.permits(i1, 2) || !p.permits(i2, 2) {
+		return -eACCES
 	}
 	return -eNOTSUP
 }
@@ -3558,7 +3610,8 @@ func sysMkfifoat(p *Process, a []uint64) int64 {
 }
 
 // sysMkfifoExtended is mkfifo_extended(path, uid, gid, mode, xsecurity) (syscall 291), as
-// measured on macOS 27.2.1.
+// measured on macOS 27.2.1: path lookup (EEXIST / missing parent ENOENT) happens before
+// non-root uid/gid permission check (EPERM).
 func sysMkfifoExtended(p *Process, a []uint64) int64 {
 	list, errno := p.readCreateFilesec(a[4])
 	if errno != 0 {
@@ -3566,6 +3619,14 @@ func sysMkfifoExtended(p *Process, a []uint64) int64 {
 	}
 	path, uid, gid, mode := p.cstr(a[0]), uint32(a[1]), uint32(a[2]), a[3]
 	if p.uid != 0 && ((uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid))) {
+		if _, _, err := p.describePath("lstat", path, false); err == 0 {
+			return -eEXIST
+		}
+		if _, pinfo, perr := p.describePath("stat", pathpkg.Dir(p.absolute(path)), true); perr != 0 {
+			return perr
+		} else if pinfo.mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return -eNOTDIR
+		}
 		return -ePERM
 	}
 	if r := p.doMkfifo(path, mode); r < 0 {
@@ -4463,9 +4524,8 @@ func sysDup2(p *Process, a []uint64) int64 { return p.dupFD(a[0], a[1], true) }
 // accepts O_CLOEXEC (0x01000000) and O_CLOFORK (0x08000000), rejects any other flag or
 // oldfd == newfd with EINVAL, and bad oldfd/newfd with EBADF.
 func sysDup3(p *Process, a []uint64) int64 {
-	const cloexec, clofork = 0x01000000, 0x08000000
 	oldfd, newfd, flags := a[0], a[1], uint32(a[2])
-	if flags&^(cloexec|clofork) != 0 {
+	if flags&^(oCloexec|oClofork) != 0 {
 		return -eINVAL
 	}
 	if p.fds[oldfd] == nil || int64(newfd) < 0 || newfd >= p.fdLimit() {
@@ -4478,14 +4538,11 @@ func sysDup3(p *Process, a []uint64) int64 {
 	if r < 0 {
 		return r
 	}
-	if flags&cloexec != 0 {
+	if flags&oCloexec != 0 {
 		p.cloexec[uint64(r)] = true
 	}
-	if flags&clofork != 0 {
-		if p.clofork == nil {
-			p.clofork = map[uint64]bool{}
-		}
-		p.clofork[uint64(r)] = true
+	if flags&oClofork != 0 {
+		p.noFork(uint64(r), true)
 	}
 	return r
 }
@@ -4607,6 +4664,7 @@ func sysGetfsstat64(p *Process, a []uint64) int64 {
 }
 
 // devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
+// limit(diverge): devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev.
 func devfsStatfs() []byte {
 	const (
 		fsTypeDevfs = 19        // VT_DEVFS
@@ -4617,6 +4675,7 @@ func devfsStatfs() []byte {
 	le.PutUint32(b[4:], 512)        // f_iosize
 	le.PutUint32(b[48:], deviceID+3)
 	le.PutUint32(b[52:], fsTypeDevfs)
+	le.PutUint32(b[60:], fsTypeDevfs) // f_type
 	le.PutUint32(b[64:], devfsFlags)
 	copy(b[72:], "devfs")
 	copy(b[88:], "/dev")
@@ -4771,11 +4830,22 @@ func sysFsgetpath(p *Process, a []uint64) int64 {
 	return int64(len(path) + 1)
 }
 
-// sysFsgetpathExt is fsgetpath_ext(buf, bufsize, fsid, objid, flags) (syscall 217): as measured
-// on macOS 27.2.1, flags == 0 behaves identically to fsgetpath and non-zero flags return EINVAL.
+// sysFsgetpathExt is fsgetpath_ext(buf, bufsize, fsid, objid, flags) (syscall 217): as in XNU
+// bsd/vfs/vfs_syscalls.c and measured on macOS 27.2.1, flags == 0 behaves identically to
+// fsgetpath, FSOPT_NOFIRMLINKPATH (0x80) and FSOPT_ISREALFSID (0x200) are valid flags (stopped
+// as unimplemented here), and any other bit returns EINVAL.
 func sysFsgetpathExt(p *Process, a []uint64) int64 {
-	if uint32(a[4]) != 0 {
+	const (
+		fsoptNoFirmlinkPath = 0x80
+		fsoptIsRealFsid     = 0x200
+	)
+	flags := uint32(a[4])
+	if flags&^(fsoptNoFirmlinkPath|fsoptIsRealFsid) != 0 {
 		return -eINVAL
+	}
+	if flags != 0 {
+		p.unimplemented(fmt.Sprintf("fsgetpath_ext with flags %#x", flags), a)
+		return -eNOSYS
 	}
 	return sysFsgetpath(p, a[:4])
 }
