@@ -12,8 +12,6 @@ const (
 	manyMost     = 1024    // UIO_MAXIOV: more messages than this are not asked for
 	manyAtOnce   = 256     // kern.ipc.maxrecvmsgx: more than this are not received in one call
 	messageNBIO  = 0x20000 // MSG_NBIO: not to wait, as the kernel asks of itself
-	messageOOB   = 0x1     // MSG_OOB
-	messageEOR   = 0x8     // MSG_EOR
 	associateAny = 0       // SAE_ASSOCID_ANY
 	associateAll = 0xffffffff
 )
@@ -23,6 +21,15 @@ const (
 type messageList struct {
 	at    uint64
 	count uint64
+}
+
+// datagramWaits says whether a datagram socket has a datagram to be received.
+func datagramWaits(s *socket) bool {
+	if u := s.udpProto(); u != nil {
+		return len(u.waiting) > 0
+	}
+	d, ok := s.proto.(*datagrams)
+	return ok && len(d.messages) > 0
 }
 
 // sendsAtOnce says whether a socket's list of messages is gathered whole before any of it is
@@ -53,6 +60,11 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 	count := a[2]
 	if count == 0 {
 		return 0
+	}
+	// From the source and not measured but for MSG_OOB and MSG_EOR: a list sent at once is to
+	// be asked for in no way but not to wait (sosend_list).
+	if sendsAtOnce(f.sock) && a[3]&^(messageDontWait|messageNBIO) != 0 {
+		return -eINVAL
 	}
 	if count > manyMost {
 		p.unimplemented("sendmsg_x of more than 1024 messages", a)
@@ -85,9 +97,7 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 	}
 	waits, how := f.flags&flagNonblock == 0 && a[3]&messageDontWait == 0, a[3]|messageDontWait
 	if f.sock.udpProto() != nil { // which never waits to send, and is not asked not to
-		if how &^= messageDontWait; how == messageOOB || how == messageEOR { // as measured of a connected one
-			return -eINVAL
-		}
+		how &^= messageDontWait | messageNBIO
 	}
 	sent := int64(0)
 	for i := uint64(0); i < count; i++ {
@@ -167,25 +177,49 @@ func sysRecvmsgX(p *Process, a []uint64) int64 {
 // listMessage is the receive of one message of a list, or that it is one not done here.
 func (p *Process) listMessage(f *socketFD, at, flags uint64) (*pipeOp, bool) {
 	h := p.messageHeader(at)
-	if int32(h.count) <= 0 || h.count > 1024 || h.beside != 0 {
-		p.unimplemented("recvmsg_x with a message of no places for bytes, or with a place for what comes beside them", []uint64{at})
+	valid, room := int32(h.count) > 0 && h.count <= 1024 && h.beside == 0 && (h.name == 0 || h.nameSize != 0), uint64(0)
+	var into []stretch
+	if valid {
+		into = p.stretches(h)
+		for _, part := range into {
+			room += part.size
+		}
+	}
+	if !valid || room == 0 {
+		p.unimplemented("recvmsg_x with a message of no room for bytes, with a place for what comes beside them, or with a place of no length for a name", []uint64{at})
 		return nil, false
 	}
-	return &pipeOp{f: f, into: p.stretches(h), flags: flags, message: at}, true
+	return &pipeOp{f: f, into: into, flags: flags, message: at}, true
 }
 
 // receivedList ends a recvmsg_x whose first message was given r bytes: that message is told
 // so, and the rest are given what waits, none of them waiting for more.
-func (p *Process) receivedList(op *pipeOp, r int64) int64 {
+func (p *Process) receivedList(op *pipeOp, r int64) (got int64) {
 	if r < 0 {
 		return r
 	}
+	// It may be the sender's call that this is the end of: memory of the receiver's that is
+	// not there is the receiver's EFAULT, as it is of a receive that did not wait.
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() {
+		p.checkProt = prev
+		if rec := recover(); rec != nil {
+			if _, isFault := rec.(fault); !isFault {
+				panic(rec)
+			}
+			got = -eFAULT
+		}
+	}()
 	f, list := op.f.(*socketFD), op.list
 	for got := uint64(0); ; {
 		at := list.at + manyHeader*got
 		p.write(at+44, le32(0))
 		p.write(at+48, le64(uint64(r)))
 		if got++; got == list.count {
+			return int64(got)
+		}
+		if !datagramWaits(f.sock) { // what has gone wrong meanwhile is left for the next call: from the source
 			return int64(got)
 		}
 		next, ok := p.listMessage(f, at+manyHeader, messageDontWait)

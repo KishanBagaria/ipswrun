@@ -1153,9 +1153,12 @@ func (p *Process) resolveMode(path string, materialize bool) (target, bool) {
 		p.block(errno)
 		return target{path: path}, false
 	}
-	if errno := p.refusedAt(path); errno != 0 {
-		p.block(errno)
+	if p.blockedAt(path) {
+		p.block(eACCES)
 		return target{path: path}, false
+	}
+	if len(p.pathsGiven) < 8 && !slices.Contains(p.pathsGiven, path) {
+		p.pathsGiven = append(p.pathsGiven, path)
 	}
 	t, ok := p.lookupThrough(path, 0, materialize)
 	if t.path == "" {
@@ -1195,25 +1198,42 @@ func (p *Process) lastLinkClosed(path string) bool {
 // directory whose parent has since been closed to it, as measured
 // (tests/kernel/files/relsearch.c). Not as a Mac has it: a name that goes up from there
 // through a closed directory and down again by another way is let through.
-func (p *Process) blockedAt(path string) bool { return p.refusedAt(path) == eACCES }
-
-// refusedAt is that, and a name on the way to a path being of what is no directory: ENOTDIR,
-// whatever the call and whoever asks, as measured of names under a file of the home, a link to
-// one, a file of the system and a device (tests/kernel/files/underfile.c). The highest such on
-// the way is what the call is answered with.
-func (p *Process) refusedAt(path string) int64 {
-	if path == "/" || slices.Contains(p.starts, path) {
-		return 0
+func (p *Process) blockedAt(path string) bool {
+	if p.uid == 0 || path == "/" || slices.Contains(p.starts, path) {
+		return false
 	}
-	errno := int64(0)
 	for dir := pathpkg.Dir(path); ; dir = pathpkg.Dir(dir) {
-		if e := p.passing(dir); e != 0 {
-			errno = e
+		if !p.searchable(dir) {
+			return true
 		}
 		if dir == "/" || slices.Contains(p.starts, dir) {
-			return errno
+			return false
 		}
 	}
+}
+
+// underNoDirectory says whether a name the call being answered was given is under what is there
+// and is no directory: a call that failed is then answered ENOTDIR, whatever it was to do and
+// whoever asks, as measured of names under a file of the home, a link to one, a file of the
+// system and a device (tests/kernel/files/underfile.c). It is looked for only once the call
+// has failed, from the name upward to the first thing that is there.
+func (p *Process) underNoDirectory() bool {
+	named, saved := p.pathsGiven, p.pathWalk
+	defer func() { p.pathWalk = saved }()
+	for _, path := range named {
+		for dir := pathpkg.Dir(path); dir != "/" && dir != "."; dir = pathpkg.Dir(dir) {
+			p.pathWalk.reset()
+			_, info, errno := p.describePath("search", dir, true)
+			if errno == -eNOENT || errno == -eNOTDIR {
+				continue // nothing of that name: what is above it says
+			}
+			if errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR {
+				return true
+			}
+			break
+		}
+	}
+	return false
 }
 
 // from is a name of the call being answered having been given from a directory: it is looked
@@ -1256,30 +1276,26 @@ type passKey struct {
 // until a directory's mode or owner changes or a name is made, moved or taken away that could
 // be one (Machine.changed). A name that is no directory, or is not there, is not what stands
 // in the way: the call finds that out for itself.
-func (p *Process) searchable(dir string) bool { return p.passing(dir) != eACCES }
-
-// passing is what stands in the way of going through a name to what is under it: nothing, that
-// who asks may not search it (EACCES), or that it is there and no directory (ENOTDIR).
-func (p *Process) passing(dir string) int64 {
+func (p *Process) searchable(dir string) bool {
 	m := p.m
 	if m.passSeen != m.passChanges {
 		clear(m.pass)
 		m.passSeen = m.passChanges
 	}
 	key := passKey{p.uid, p.gid, string(le32(p.groups...)), dir}
-	if errno, known := m.pass[key]; known {
-		return errno
+	if ok, known := m.pass[key]; known {
+		return ok
 	}
 	if m.pass == nil {
-		m.pass = map[passKey]int64{}
+		m.pass = map[passKey]bool{}
 	}
 	// Taken to be passable while it is looked at, which may come back here, and where looking
 	// has led through several links already: a link that leads under itself, or two that
 	// lead to each other, which the call finds out for itself.
 	if p.searching >= 4 {
-		return 0
+		return true
 	}
-	m.pass[key] = 0
+	m.pass[key] = true
 	was, starts := p.blocked, p.starts
 	p.blocked = 0
 	p.searching++
@@ -1301,15 +1317,7 @@ func (p *Process) passing(dir string) int64 {
 	}
 	p.searching--
 	p.blocked = was
-	switch {
-	case beyond:
-		m.pass[key] = eACCES
-	case errno != 0:
-	case info.mode&syscall.S_IFMT != syscall.S_IFDIR:
-		m.pass[key] = eNOTDIR
-	case p.uid != 0 && !p.permits(info, 1):
-		m.pass[key] = eACCES
-	}
+	m.pass[key] = !beyond && (errno != 0 || info.mode&syscall.S_IFMT != syscall.S_IFDIR || p.permits(info, 1))
 	return m.pass[key]
 }
 
@@ -1496,10 +1504,11 @@ type walk struct{ to, top string }
 // pathWalk is what the system call being answered has found as it walked its paths: cleared before
 // each call and kept aside while another walk is made within one (see blockedAt, upward).
 type pathWalk struct {
-	blocked  int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
-	refusals map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
-	walks    map[string]walk  // and the paths with steps up it has walked, by how they were given
-	starts   []string         // the directories names of the call being answered were given from (see blockedAt)
+	blocked    int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
+	refusals   map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
+	walks      map[string]walk  // and the paths with steps up it has walked, by how they were given
+	starts     []string         // the directories names of the call being answered were given from (see blockedAt)
+	pathsGiven []string         // the names it was given, as far as they were looked for (see underNoDirectory)
 }
 
 // reset clears what a call found as it walked its paths, ready for the next call or a nested walk.
@@ -1866,6 +1875,9 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 		}
 	}
 	locks, cuts := flags&(oSharedLock|oExclusiveLock) != 0, uint64(0)
+	if _, descriptor := p.descriptorAt(path); descriptor {
+		locks = false // one more of an open file, which is neither locked nor cut: from the source (dupfdopen)
+	}
 	if locks { // what is to be cut to nothing is cut once the lock is had
 		cuts = flags & oTruncate
 	}
@@ -1877,7 +1889,7 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 		p.noFork(uint64(n), true)
 	}
 	if n >= 0 && locks {
-		return p.openLocked(path, uint64(n), flags, mode, cuts != 0)
+		return p.openLocked(uint64(n), flags, cuts != 0)
 	}
 	return n
 }
@@ -1892,15 +1904,34 @@ const (
 // source has it (open1 in bsd/vfs/vfs_syscalls.c): the lock is flock's, exclusive if both are
 // asked for; an open told not to wait is EAGAIN where another has it, and nothing is open; one
 // that waits is given its descriptor when it has the lock; and a file to be cut to nothing is
-// cut only then.
-func (p *Process) openLocked(path string, n, flags, mode uint64, cuts bool) int64 {
-	if p.current.state != runnable {
-		p.unimplemented("an open that waits for the other end of a named pipe and asks for a lock", []uint64{flags})
+// cut only then, the file that was opened whatever has its name by then. Not measured, and
+// stopping: a named pipe, and cutting what is no file of the home's or a mount's opened to be
+// written, which the kernel refuses or allows before it asks for the lock.
+func (p *Process) openLocked(n, flags uint64, cuts bool) int64 {
+	_, pipe := p.fds[n].(*pipeFD)
+	hf, host := p.fds[n].(*hostFileFD)
+	switch {
+	case p.current.state != runnable || pipe:
+		if p.current.state == runnable {
+			p.closeFD(n)
+		}
+		p.unimplemented("an open of a named pipe that asks for a lock", []uint64{flags})
+		return -eNOSYS
+	case cuts && (!host || hf.device() || hf.accessMode() == 0):
+		p.closeFD(n)
+		p.unimplemented("an open that asks for a lock and is to cut to nothing what is no file opened to be written", []uint64{flags})
 		return -eNOSYS
 	}
 	how := uint64(lockShared)
 	if flags&oExclusiveLock != 0 {
 		how = lockExclusive
+	}
+	cut := func() int64 {
+		if r := hf.ftruncate(p, 0); r < 0 {
+			p.closeFD(n)
+			return r
+		}
+		return int64(n)
 	}
 	r := p.lockWhole([]uint64{n, how | lockNonblock}, true)
 	switch {
@@ -1913,28 +1944,15 @@ func (p *Process) openLocked(path string, n, flags, mode uint64, cuts bool) int6
 			return r
 		}
 		if w := p.current.rangeWait; w != nil && cuts {
-			w.then = func() int64 { return p.cutOpened(path, n, flags, mode) }
+			w.then = cut
 		}
 		return int64(n)
 	case r < 0:
 		p.closeFD(n)
 		return r
 	case cuts:
-		return p.cutOpened(path, n, flags, mode)
+		return cut()
 	}
-	return int64(n)
-}
-
-// cutOpened cuts to nothing a file that was opened to be, now that the lock on it is had: by
-// an open of it again that does nothing else and is closed. The descriptor is the answer, or
-// what went wrong with nothing left open.
-func (p *Process) cutOpened(path string, n, flags, mode uint64) int64 {
-	again := p.openPath(path, flags&^(oCreate|0x800|oSharedLock|oExclusiveLock), mode)
-	if again < 0 {
-		p.closeFD(n)
-		return again
-	}
-	p.closeFD(uint64(again))
 	return int64(n)
 }
 

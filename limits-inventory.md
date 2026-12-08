@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 693 sites across 87 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 694 sites across 87 files |
 | Structured `// limit(...)` annotations | 30 |
-| Source-comment epistemic caveats | 206 (80 source-only, 11 sip-off, 20 ios-unmeasured, 94 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 210 (83 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -83,7 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 18 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 19 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 9 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -471,7 +471,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (18)</summary>
+<summary><code>emulator/files.go</code> (19)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -481,7 +481,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.fcntlMeasured` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
-| `Process.openLocked` | `unimplemented` | an open that waits for the other end of a named pipe and asks for a lock |
+| `Process.openLocked` | `unimplemented` | an open of a named pipe that asks for a lock |
+| `Process.openLocked` | `unimplemented` | an open that asks for a lock and is to cut to nothing what is no file opened to be written |
 | `Process.permits` | `unimplemented` | whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out |
 | `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
 | `Process.readAdvise` | `unimplemented` | fcntl request 44 of a file that holds nothing |
@@ -906,7 +907,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.listMessage` | `unimplemented` | recvmsg_x with a message of no places for bytes, or with a place for what comes beside them |
+| `Process.listMessage` | `unimplemented` | recvmsg_x with a message of no room for bytes, with a place for what comes beside them, or with a place of no length for a name |
 | `Process.receivedList` | `unimplemented` | recvmsg_x that fails after its first message |
 | `sysDisconnectx` | `unimplemented` | disconnectx of a socket that is not UDP's or local |
 | `sysDisconnectx` | `unimplemented` | disconnectx of one of the newer domain, or connected beyond the machine |
@@ -1584,7 +1585,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (80)</summary>
+<summary>From XNU source (unmeasured) (83)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1605,6 +1606,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root may read and write anything, and run what anyone may run and any directory. |
 | [`emulator/files.go`](emulator/files.go) | From the source and not measured: root passes any directory. |
 | [`emulator/files.go`](emulator/files.go) | In a directory that is sticky, which who asks may write, only the owner of the file or of the directory takes a name out, moves it or moves another over it (EACCES), as measured in a virtual machine (macOS 27.2) of a file and a directory… |
+| [`emulator/files.go`](emulator/files.go) | one more of an open file, which is neither locked nor cut: from the source (dupfdopen) |
 | [`emulator/gated.go`](emulator/gated.go) | embeddedNoAudit is a call of the audit system's, which an iPhone's kernel is built without (ENOSYS, from xnu's source, as audit_session_self is). |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | From the source, not measured: how long a neighbour is taken to be there (the fourth number of SIOCGIFINFO_IN6), which the kernel draws when the interface comes up (ND_COMPUTE_RTIME in bsd/netinet6/nd6.h: between 14 and 44 seconds of a… |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | recvfrom, as of a datagram (from the source) |
@@ -1617,8 +1619,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | closed by another thread meanwhile: from the source, not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | each time it is told to: from the source (unp_listen) |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | From the source and not measured but for MSG_OOB and MSG_EOR: a list sent at once is to be asked for in no way but not to wait (sosend_list). |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | From the source and not measured: no more than 256 are received at once. |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | From the source, and not measured: after the first is sent, that the next would wait, is too long or has no places for bytes is no error, and the answer is how many went. |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | what has gone wrong meanwhile is left for the next call: from the source |
 | [`emulator/messages.go`](emulator/messages.go) | From the source: the places are counted before the socket is looked at, what is beside is looked at after the socket is found able to send, a kqueue is not to be sent (EINVAL), nor more than 254 descriptors. Not measured, and stopping: a… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A directory of root's stays one that may be filled as well: its owner's bits are root's, whom a Mac's kernel lets past them (from the source and not measured), and the host's refusal would be everyone's. |
 | [`emulator/metadata.go`](emulator/metadata.go) | From the source and not measured: a list is its owner's and root's to set (EPERM). |
@@ -1728,7 +1732,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (94)</summary>
+<summary>Other unmeasured (95)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1749,6 +1753,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | What it holds is what it was told to (SO_RCVBUF), and the memory eight times that, as measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the memory was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
+| [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: a named pipe, and cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
 | [`emulator/files.go`](emulator/files.go) | Nothing where the place was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Of a file that holds nothing it was not measured, and stops. |
 | [`emulator/files.go`](emulator/files.go) | What is asked is read before the file is looked at, by the source: so nowhere to read it from is EFAULT and a part of less than nothing EINVAL whatever the file (not measured of a directory, which is EINVAL with a part that is right). |

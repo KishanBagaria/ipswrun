@@ -53,7 +53,7 @@ type rangeWait struct {
 	// it opened, which is its answer once it has the lock and is closed if it never does.
 	opening bool
 	number  uint64
-	then    func() int64 // and what it has still to do then, which may fail (see cutOpened)
+	then    func() int64 // and what it has still to do then, which may fail (see openLocked)
 }
 
 const (

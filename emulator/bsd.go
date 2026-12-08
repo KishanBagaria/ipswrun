@@ -379,6 +379,8 @@ func (p *Process) bsd(n int64) {
 	}
 	if r < 0 && p.blocked != 0 { // a directory on the way to a name it was given may not be searched, or a step up in it not taken (see blockedAt, upward)
 		r = -p.blocked
+	} else if r < 0 && r != -eNOTDIR && len(p.pathsGiven) > 0 && p.underNoDirectory() {
+		r = -eNOTDIR
 	}
 	p.setX(0, uint64(max(r, -r)))
 	p.carry(r < 0)

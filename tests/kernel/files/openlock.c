@@ -70,6 +70,27 @@ int main(void) {
 	int both = open(tmp, O_RDWR | O_EXLOCK | O_SHLOCK);
 	printf("with both, of one nobody has: %s; then another with O_SHLOCK: %s\n", said(both), shut(open(tmp, O_RDONLY | O_SHLOCK | O_NONBLOCK)));
 	close(both);
+	// One that nobody has is cut at once; and one that waits cuts the file it opened, though its
+	// name is gone by then.
+	int w = open(tmp, O_WRONLY);
+	write(w, "some bytes", 10);
+	close(w);
+	int held = open(tmp, O_RDWR | O_TRUNC | O_EXLOCK);
+	printf("to cut one nobody has, with O_EXLOCK: %s, and it is %ld bytes\n", said(held), size(tmp));
+	write(held, "old", 3);
+	child = fork();
+	if (!child) {
+		close(held);
+		int fd = open(tmp, O_RDWR | O_TRUNC | O_EXLOCK);
+		struct stat st;
+		fstat(fd, &st);
+		printf("one that waits while the name is taken away: %s; what it opened is %ld bytes, and the name is %s\n", said(fd), (long)st.st_size, size(tmp) < 0 ? "gone" : "there");
+		_exit(0);
+	}
+	usleep(200000);
+	printf("its name taken away: %s\n", said(unlink(tmp)));
+	close(held);
+	waitpid(child, &status, 0);
 	int dir = open(getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", O_RDONLY | O_SHLOCK);
 	printf("a directory with O_SHLOCK: %s; a file that is not there, with O_EXLOCK: %s\n", shut(dir), shut(open("/nowhere/at/all", O_RDONLY | O_EXLOCK)));
 	unlink(tmp), unlink(made);
