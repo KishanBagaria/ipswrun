@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 674 sites across 85 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 675 sites across 85 files |
 | Structured `// limit(...)` annotations | 25 |
 | Source-comment epistemic caveats | 203 (78 source-only, 11 sip-off, 20 ios-unmeasured, 93 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -105,7 +105,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 4 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
-| [`emulator/kqvnode.go`](emulator/kqvnode.go) | 5 | unimplemented |
+| [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 10 | unimplemented |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
@@ -806,13 +806,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kqvnode.go</code> (5)</summary>
+<summary><code>emulator/kqvnode.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.touchVnode` | `unimplemented` | a kqueue's watch of a file for changes that were not measured (fflags %#x) |
 | `Process.vnodeUnmeasured` | `unimplemented` | <what>, of a file a kqueue watches for its changes (EVFILT_VNODE): what the watch is told was not measured |
 | `Process.watchVnode` | `unimplemented` | a kqueue's watch of a file for changes that were not measured (fflags %#x) |
+| `Process.watchVnode` | `unimplemented` | a kqueue's watch of the changes (EVFILT_VNODE) of a link that is no file of the system volume, the home or a mount: <path> |
 | `Process.watchVnode` | `unimplemented` | a kqueue's watch of the changes (EVFILT_VNODE) of what is no file or directory of the home, a mount or the system volume: <path> |
 | `vnodeTeller.stop` | `unimplemented` | <what> to a file or a directory that a kqueue watches for its changes (EVFILT_VNODE), in a way that was not measured |
 
