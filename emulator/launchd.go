@@ -126,6 +126,17 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	}
 	s := m.serviceIn(name, user)
+	// The process's own domain (pid/<pid>), where the lookup a connection makes looks first:
+	// the Application service bundles of the images it loaded (see serviceBundles). A process
+	// started to provide one checks it in there.
+	if routine == routineLookUp || routine == routineLookUpLegacy {
+		if own := m.appService(p, name, request); own != nil {
+			s = own
+		}
+	}
+	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name] != nil {
+		s = c.appServices[name]
+	}
 	if s != nil && s.port == nil {
 		s.port = &port{m: m}
 	}
@@ -149,7 +160,16 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		reply.set("events", []any{})
 	case routine == routineStarted, routine == routineUncork, routine == routineImages:
 		// An answer is all the process waits for, and it reads nothing in it. Without one it
-		// stops, or, unanswered after it started, finds no service at all.
+		// stops, or, unanswered after it started, finds no service at all. What launchd keeps
+		// is the images the process names, whose Application service bundles it may then
+		// connect to (see appService).
+		if paths, ok := request.values["paths"].(*xpcDictionary); ok {
+			for _, image := range paths.keys {
+				if !slices.Contains(p.images, image) {
+					p.images = append(p.images, image)
+				}
+			}
+		}
 	case routine == routineJobValue:
 		// Which of launchd's domains the process is in: the system's, or the one of a user who is
 		// logged in at the screen. A program that serves both takes from it which it is to be.
@@ -807,7 +827,8 @@ func (m *Machine) serviceIn(name string, user bool) *service {
 	return m.services[name]
 }
 
-// everyService is each service launchd has, the system's and the user's.
+// everyService is each service launchd has, the system's, the user's and those of each
+// process's own domain.
 func (m *Machine) everyService(each func(*service)) {
 	for _, s := range m.services {
 		each(s)
@@ -815,6 +836,58 @@ func (m *Machine) everyService(each func(*service)) {
 	for _, s := range m.userServices {
 		each(s)
 	}
+	for _, p := range m.procs {
+		for _, s := range p.appServices {
+			each(s)
+		}
+	}
+}
+
+// appService is the service of a process's own domain (pid/<pid>) that a lookup in that domain
+// finds: an Application service bundle of an image the process told launchd it loaded (see
+// serviceBundles), whose process launchd starts for it at the first lookup, as its own user,
+// and again at the next lookup once that process has ended (as measured of one killed, in a
+// virtual machine, macOS 27.2). nil for a lookup of another domain (bootstrap_look_up's finds none of them, as measured) and
+// for a name of no such bundle.
+func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *service {
+	const ofPID = 5
+	if request.uint("type") != ofPID || request.uint("handle") != uint64(p.pid) || name == "" {
+		return nil
+	}
+	if s := p.appServices[name]; s != nil && (s.provider == nil || !s.provider.exited) {
+		return s // started, or to be
+	}
+	if m.cfg.AppService == nil || len(p.images) == 0 {
+		return nil
+	}
+	images := slices.Clone(p.images)
+	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.AppService(images, name) })
+	if err != nil {
+		stopf("looking for the service bundle %s of %s: %v", name, p.path, err)
+	}
+	if g == nil {
+		return nil
+	}
+	g.client = p
+	if g.Root = p.uid == 0; !g.Root {
+		g.Owner = &Owner{UID: p.uid, GID: p.gid}
+	}
+	if p.appServices == nil {
+		p.appServices = map[string]*service{}
+	}
+	for _, provided := range g.Services {
+		p.appServices[provided] = &service{demanded: true}
+	}
+	p.note("  launchd starts %s for %s, of its own domain", g.Executable, name)
+	m.deferred = append(m.deferred, func() {
+		if p.exited {
+			return
+		}
+		if _, err := m.start(*g); err != nil {
+			stopf("starting %s for the service %s: %v", g.Executable, name, err)
+		}
+	})
+	return p.appServices[name]
 }
 
 // jobRefused is what launchd answers a program started from a shell that asks it for the values

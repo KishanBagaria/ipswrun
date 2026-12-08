@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "before UIFoundation is loaded, bootstrap_look_up: 1102\nbefore UIFoundation is loaded, a connection: Connection invalid\nafter, bootstrap_look_up: 1102\nafter, a connection: Connection interrupted\n",
+  "version": "15.6.1"
+}

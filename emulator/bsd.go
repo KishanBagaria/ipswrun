@@ -2458,7 +2458,7 @@ var (
 		"lsopen", "nvram*", "pseudo-tty", "system-kext-load", "device-camera", "default",
 		"mach*", "mach-task*", "mach-task-name", "mach-task-read", "mach-task-inspect", "mach-task-special-port-get",
 		"mach-task-special-port-set", "mach-task-exception-port-set", "process-info-dirtycontrol", "process-info-setcontrol",
-		"process-info-rusage", "process-info-listpids", "process-info-codesignature"}
+		"process-info-rusage", "process-info-listpids", "process-info-codesignature", "device-microphone"}
 	sandboxNotOperations = []string{"no-such-operation", "process-exec", "ipc-posix-shm", "ipc-posix-sem", "process-fork ", "Process-Fork", "", "file", "network-outbound*", "mach-task", "mach-host-special-port-get", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x", strings.Repeat("a", 52)}
 )
 

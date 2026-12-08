@@ -227,7 +227,8 @@ type Guest struct {
 	Groups []uint32
 	// Job, if not nil, is what its launchd plist says of it that launchd says back to a job that
 	// checks in the old way (see launchdCheckIn).
-	Job *Job
+	Job    *Job
+	client *Process // the process it is an Application service bundle's process of, whose own its services are
 }
 
 // Job is what a launchd plist says of a daemon, of what launchd says back to it.
@@ -376,6 +377,8 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	switch {
 	case g.Job == nil:
 		p.kind = 0x100
+	case g.Job.plist != nil && g.Job.plist.application:
+		p.kind = 0x100 // an app, as launchctl says of nsattributedstringagent (spawn type 1) in a virtual machine (macOS 27.2)
 	case g.Job.plist == nil || g.Job.plist.xpcService:
 		p.kindUnknown = "a job with no plist to say its kind"
 	default:
@@ -409,6 +412,10 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	services := m.services
 	if g.userDomain { // an agent launchd started for the user (see userDomain)
 		services = m.userServices
+	}
+	if g.client != nil { // an Application service bundle's, its client's alone
+		services, p.appClient = g.client.appServices, g.client
+		g.client.appInstances = append(g.client.appInstances, p)
 	}
 	for _, name := range g.Services {
 		if s := services[name]; s != nil { // looked up already, and waited for (see onDemand)
@@ -526,6 +533,12 @@ func (m *Machine) exit(p *Process, how string) {
 	m.childExited(p)
 	m.exitWatched(p)
 	m.jobEnded(p)
+	for _, instance := range p.appInstances { // its Application services' processes, which launchd ends with SIGKILL
+		if !instance.exited {
+			instance.note("sent SIGKILL, as the process it was started for has ended")
+			instance.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: launchdPID})
+		}
+	}
 	if p == m.procs[0] {
 		if m.skipSettle {
 			return

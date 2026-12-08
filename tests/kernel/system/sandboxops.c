@@ -12,7 +12,7 @@ int main(void) {
 	static const char *names[] = {"mach*", "mach-task*", "mach-task", "mach-task-name", "mach-task-read", "mach-task-inspect",
 		"mach-task-special-port-get", "mach-task-special-port-set", "mach-task-exception-port-set", "mach-host-special-port-get",
 		"process-info-dirtycontrol", "process-info-setcontrol", "process-info-rusage", "process-info-listpids",
-		"process-info-codesignature",
+		"process-info-codesignature", "device-microphone",
 		// Any name that begins "forbidden-" is taken, whatever follows.
 		"forbidden-remote-device-admin", "forbidden-tcc-manage", "forbidden-nonsense", "forbidden-", "forbidden-a b",
 		"forbidden-file-read-data", "forbidden", "forbiddenx", "Forbidden-x", "xforbidden-x"};

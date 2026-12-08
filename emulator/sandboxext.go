@@ -297,7 +297,9 @@ const toPid = 0x10000
 // of a file of the data volume, a field that is 01 of most files there, and the path with its
 // links followed, its letters taken apart from their accents and made small. That one field
 // is something else (3a, 7a, 5c, 7f, 80, 63) of the folders of a home that are guarded, 02 or
-// 1f of a file with the flag not to be unlinked, 03 of the system volume, where the device is
+// 1f of a file with the flag not to be unlinked (of /private/var/folders 02, and 1f of a user's
+// folder there, its T and C and a name not there in it, where a file or folder without the
+// flag in T is 01: the flag, not the path, as measured on macOS 27.2.1), 03 of the system volume, where the device is
 // not what stat says either, and 0a under /private/var/empty, by rules that were not found:
 // those stop, as do a path with a link in it (a Mac's token names where it leads) or with a
 // letter that is not ASCII, the other kinds (which are not of files), and other flags.

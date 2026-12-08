@@ -1,0 +1,7 @@
+{
+  "build": "21G115",
+  "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
+  "exit_code": 0,
+  "output": "before UIFoundation is loaded, bootstrap_look_up: 1102\nbefore UIFoundation is loaded, a connection: Connection invalid\nafter, bootstrap_look_up: 1102\nafter, a connection: Connection interrupted\n",
+  "version": "12.6"
+}

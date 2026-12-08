@@ -302,6 +302,10 @@ type Config struct {
 	// that no guest provides, for launchd to start: nil if the build has none. system says the
 	// one who asks is root, and sees only the daemons.
 	Launch func(service string, system bool) (*Guest, error)
+	// AppService, if not nil, finds the service bundle of the type Application that a process
+	// finds by the images it told launchd it loaded, for launchd to start one of for it alone
+	// (see serviceBundles): nil if those images carry none of that name.
+	AppService func(images []string, service string) (*Guest, error)
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs func() ([]SocketJob, error)
@@ -488,6 +492,10 @@ type Process struct {
 	darwinBGExt     bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
 	kind            uint32               // the kind of process it was started as (posix_spawn's process type), handed on (see sysSetpriority)
 	kindUnknown     string               // why its kind is not known, where it is not
+	images          []string             // the images it told launchd it loaded (routine 800), whose Application services it may connect to
+	appServices     map[string]*service  // the services of its own launchd domain (pid/<pid>): Application service bundles, by name
+	appClient       *Process             // the process an Application service bundle's process was started for
+	appInstances    []*Process           // and those started for this one, which end with it
 	role            int32                // the role it has before the user (PRIO_DARWIN_ROLE)
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread

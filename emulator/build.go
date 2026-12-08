@@ -8,6 +8,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -446,7 +447,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		mounts = append(slices.Clone(mounts), volume...)
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, application := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -525,7 +526,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, AppService: application, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -671,6 +672,7 @@ type launchdJob struct {
 	LaunchEvents           map[string]any    `plist:"LaunchEvents"`
 	agent                  bool
 	xpcService             bool                          // it is a service bundle of a framework's (see serviceBundles)
+	application            bool                          // and of the type Application: each process that has the framework its own
 	service                map[string]any                // and what its Info.plist has as XPCService
 	path                   string                        // the plist it is of
 	raw                    map[string]any                // the plist, with what it has conditions on settled
@@ -905,7 +907,16 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[st
 // it runs as, a sandbox profile, a session to join); one named as another bundle or as a
 // service a plist already provides; and the bundles that are an application's own, which
 // only that application's processes find.
-func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob) {
+//
+// A bundle of the type Application is each process's own and is in apps, by the framework's
+// image that carries it and the service: as measured in a virtual machine (macOS 27.2, of
+// UIFoundation's nsattributedstringagent), launchd finds it for the connection of a process
+// that has told it it loaded that image, in the process's own domain (pid/<pid>), and for no
+// other: not before the image is loaded, and not by bootstrap_look_up even after. Each process
+// that connects is given a process of the service of its own, as its own user, an app by its
+// kind (launchctl's spawn type 1) and with the environment of a System bundle's (see launcher).
+// When the process ends, launchd ends it with SIGKILL.
+func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob, apps map[string]map[string]*launchdJob) {
 	seen, twice := map[string]*launchdJob{}, map[string]bool{}
 	for _, at := range slices.Sorted(maps.Keys(tree)) {
 		of, _ := tree[at].(map[string]any)
@@ -917,14 +928,19 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob)
 			name, _ := info["CFBundleIdentifier"].(string)
 			service, _ := info["XPCService"].(map[string]any)
 			kind, _ := service["ServiceType"].(string)
-			if program == "" || name == "" || kind != "System" && kind != "User" {
+			if program == "" || name == "" || kind != "System" && kind != "User" && kind != "Application" {
 				continue
 			}
-			job := &launchdJob{Label: name, Program: program, MachServices: map[string]any{name: true}, agent: kind == "User", xpcService: true, service: service, path: at}
+			application := kind == "Application"
+			job := &launchdJob{Label: name, Program: program, MachServices: map[string]any{name: true}, agent: kind != "System", xpcService: true, application: application, service: service, path: at}
 			known := true
 			for key, v := range service {
 				switch key {
 				case "ServiceType", "RunLoopType":
+				case "_AdditionalProperties":
+					// What RunningBoard is told of the process: only that it neither manages
+					// nor is told of it is known, as there is nothing for launchd to do.
+					known = known && application && reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": false, "Reported": false}})
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}
@@ -938,6 +954,13 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob)
 				}
 			}
 			if !known {
+				continue
+			}
+			if application {
+				if apps[at] == nil {
+					apps[at] = map[string]*launchdJob{}
+				}
+				apps[at][name] = job
 				continue
 			}
 			if seen[name] != nil {
@@ -1143,9 +1166,10 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func([]string, string) (*Guest, error)) {
 	var daemons, agents map[string]*launchdJob
-	socketed := map[string]*launchdJob{} // the daemons that have sockets for launchd to listen at, by label
+	apps := map[string]map[string]*launchdJob{} // the service bundles of the type Application, by image (see serviceBundles)
+	socketed := map[string]*launchdJob{}        // the daemons that have sockets for launchd to listen at, by label
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
@@ -1306,7 +1330,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return nil, nil, false, err
 		}
 		if tree, ok := root["SystemLibraryTreeState"].(map[string]any); ok {
-			serviceBundles(tree, d, a)
+			serviceBundles(tree, d, a, apps)
 		}
 		for _, jobs := range []map[string]*launchdJob{d, a} {
 			for _, job := range jobs {
@@ -1498,7 +1522,19 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		slices.SortFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
 		return list, nil
 	}
-	return find, hostPort, owner, sockets, atLoad
+	// The service of the type Application a process finds of the images it has told launchd of.
+	application := func(images []string, service string) (*Guest, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		for _, at := range images {
+			if job := apps[at][service]; job != nil {
+				return guestOf(job)
+			}
+		}
+		return nil, nil
+	}
+	return find, hostPort, owner, sockets, atLoad, application
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the
