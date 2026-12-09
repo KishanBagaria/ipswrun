@@ -7,9 +7,9 @@
 #   frameworks   Run tests/survey/frameworks.m under `--missing` (and optionally compare with
 #                this Mac via --native).
 #   daemons      Enumerate /System/Library/LaunchDaemons/*.plist in the release, boot each daemon
-#                with its ProgramArguments under `--missing --root`, its MachServices its own to
-#                check in (`--service`) as when launchd starts it, and rank blockers by how many
-#                daemons hit each missing call.
+#                under `--missing --root`, one with MachServices as launchd starts it (a lookup
+#                of its first service with `--on-demand`), another by its ProgramArguments, and
+#                rank blockers by how many daemons hit each missing call.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
 #                arguments under `--missing` and rank missing calls.
 #
@@ -116,6 +116,9 @@ frameworks)
 
 daemons|binaries)
 	listfile="$results/$mode.tsv"
+	if [ "$mode" = daemons ]; then
+		clang -arch arm64 -o "$results/bin/lookup" tests/survey/lookup.c
+	fi
 	"$results/bin/ipswrun" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
 	total=$(wc -l < "$listfile" | tr -d ' ')
 	if [ "$limit" -gt 0 ] && [ "$limit" -lt "$total" ]; then
@@ -140,16 +143,17 @@ daemons|binaries)
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"
-			# Its Mach services are its own to check in, as they are when launchd starts it.
-			services=()
-			if [ "${argv[0]}" != - ]; then
-				IFS=, read -r -a names <<< "${argv[0]}"
-				for name in "${names[@]}"; do services+=(--service "$name"); done
-			fi
-			prog=${argv[1]}
-			args=("${argv[@]:2}")
 			log="$results/logs/${label}.log"
-			("$results/bin/ipswrun" "${ipsw_flags[@]}" ${services[@]+"${services[@]}"} --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
+			if [ "${argv[0]}" != - ]; then
+				# One with Mach services is started as launchd starts it, as its job and from
+				# its plist, by a lookup of the first of them (tests/survey/lookup.c).
+				name=${argv[0]%%,*}
+				("$results/bin/ipswrun" "${ipsw_flags[@]}" --on-demand "$name" --missing --root "$release" "$results/bin/lookup" "$name" < /dev/null > "$log" 2>&1 || true) &
+			else
+				prog=${argv[1]}
+				args=("${argv[@]:2}")
+				("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
+			fi
 		fi
 		pids+=($!)
 	done < "$listfile"

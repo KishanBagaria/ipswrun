@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 693 sites across 87 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 694 sites across 87 files |
 | Structured `// limit(...)` annotations | 32 |
 | Source-comment epistemic caveats | 211 (84 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -137,7 +137,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
-| [`emulator/spawn.go`](emulator/spawn.go) | 8 | unimplemented |
+| [`emulator/spawn.go`](emulator/spawn.go) | 9 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 10 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
@@ -342,7 +342,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysCsopsWithToken` | `unimplemented` | csops operation %d |
 | `sysCsopsWithToken` | `unimplemented` | csops status of a signature of a kind that was not measured |
 | `sysGetdtablesize` | `unimplemented` | getdtablesize with a limit above the system's own |
-| `sysGetlogin` | `unimplemented` | getlogin as root outside a daemon, or on iOS |
+| `sysGetlogin` | `unimplemented` | getlogin on iOS, of a process whose session was given no name |
 | `sysGetpriority` | `unimplemented` | getpriority of a negative nice value |
 | `sysIopolicysys` | `unimplemented` | iopolicysys of a policy that changes what files show |
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
@@ -1275,12 +1275,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/spawn.go</code> (8)</summary>
+<summary><code>emulator/spawn.go</code> (9)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.changeProc` | `unimplemented` | a kqueue watching a process for unmeasured notes (%#x) |
 | `Process.inheritFDs` | `unimplemented` | posix_spawn file action %d |
+| `sysPosixSpawn` | `unimplemented` | posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn of a process of kind %#x |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with file actions laid out another way |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with the flags %#x |

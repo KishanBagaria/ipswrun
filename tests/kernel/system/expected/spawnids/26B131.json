@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "without: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\nwith the flag: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\n",
+  "version": "27.2.1"
+}

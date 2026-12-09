@@ -29,6 +29,7 @@ const (
 	waitContinued = 0x10 // WCONTINUED: and of those that went on again
 
 	// What a child is to be started with, of its attributes' flags (POSIX_SPAWN_…).
+	spawnResetIDs       = 0x1
 	spawnSetPgroup      = 0x2
 	spawnSetSigdef      = 0x4
 	spawnSetSigmask     = 0x8
@@ -223,7 +224,15 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("posix_spawn of a process of kind %#x", kind), a)
 		return -eNOSYS
 	}
-	if other := flags &^ (spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
+	// POSIX_SPAWN_RESETIDS has the child act as who its parent really is, user and group, and
+	// not as whom the parent acts as: of a parent that acts as itself, which spindump is, that
+	// is the child it would have had, as measured (tests/kernel/system/spawnids.c). Of one
+	// that acts as another it stops.
+	if flags&spawnResetIDs != 0 && p.others != nil {
+		p.unimplemented("posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another", a)
+		return -eNOSYS
+	}
+	if other := flags &^ (spawnResetIDs | spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
 	}

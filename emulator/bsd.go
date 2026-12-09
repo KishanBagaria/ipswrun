@@ -1217,8 +1217,9 @@ const maxLogName = 255
 // sysGetlogin is getlogin(buffer, size): the name the process's session was logged in under,
 // copied with the zeros after it for as much of the kernel's own buffer as there is room for.
 // A program run by hand on a Mac is in its user's session, and a Mac's daemon in one named for
-// the user its job runs as (see Machine.start). What a program run by hand as root is in, and
-// everything on an iPhone, is not known here.
+// the user its job runs as (see Machine.start). One run by hand as root, as sudo runs it, is in
+// its user's session still and is told the user's name, as measured in a virtual machine (macOS
+// 27.2) of sudo, of sudo -i and of su under it. What anything on an iPhone is in is not known here.
 func sysGetlogin(p *Process, a []uint64) int64 {
 	if set, ok := p.m.logins[p.sessionOf()]; ok {
 		name := make([]byte, maxLogName)
@@ -1226,8 +1227,8 @@ func sysGetlogin(p *Process, a []uint64) int64 {
 		p.write(a[0], name[:min(a[1], maxLogName)])
 		return 0
 	}
-	if p.uid == 0 || p.cache.Platform.Embedded() {
-		p.unimplemented("getlogin as root outside a daemon, or on iOS", a)
+	if p.cache.Platform.Embedded() {
+		p.unimplemented("getlogin on iOS, of a process whose session was given no name", a)
 		return -eNOENT
 	}
 	name := make([]byte, maxLogName)
