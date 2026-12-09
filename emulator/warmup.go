@@ -219,7 +219,7 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 			return nil, pb.cache, err
 		}
 	}
-	skipSettle := run.SkipSettle || (run.Home == "" && run.Data == "" && len(run.Mounts) == 0 && len(run.Daemons) == 0 && !run.Trace && !run.Network)
+	skipSettle := run.SkipSettle || (run.Home == "" && run.Data == "" && len(run.Mounts) == 0 && len(run.Daemons) == 0 && !run.Trace)
 	scfg := SnapshotRunConfig{Config: pb.machineConfig(image, run, run.Mounts), Templates: templates}
 	scfg.Identity = identity
 	scfg.SkipSettle = skipSettle

@@ -459,7 +459,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		}
 		main := m.procs[0]
 		now := m.clock.now()
-		owed := main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
+		owed := main.exited && (m.skipSettle || now.Before(m.settling)) && m.hostOwes() // as in run
 		if main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
 			m.mcFinishLocked(c)
 			return

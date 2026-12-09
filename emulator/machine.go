@@ -727,9 +727,9 @@ func (m *Machine) schedule() bool {
 			return false
 		}
 		// What a guest sent beyond the machine and the host has not taken yet is waited for, for
-		// as long as the daemons are, as a kernel goes on sending what a program that exited
-		// had sent.
-		owed := !m.warming && main.exited && !m.skipSettle && now.Before(m.settling) && m.hostOwes()
+		// as long as the daemons are (or, for a run that does not wait for them, as long as the
+		// run may go on), as a kernel goes on sending what a program that exited had sent.
+		owed := !m.warming && main.exited && (m.skipSettle || now.Before(m.settling)) && m.hostOwes()
 		if !m.warming && main.exited && (!live || m.skipSettle || !now.Before(m.settling)) && !owed {
 			return false
 		}

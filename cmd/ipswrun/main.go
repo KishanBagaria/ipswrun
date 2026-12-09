@@ -621,7 +621,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Stdout:     live(status, o.liveStdout),
 		Stderr:     live(status, o.liveStderr),
 		Terminal:   hostTerm,
-		SkipSettle: o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.Network,
+		SkipSettle: o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace,
 	}
 	if saveSnapDir != "" {
 		var warmGuest *emulator.Guest

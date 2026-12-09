@@ -363,7 +363,9 @@ type Config struct {
 	// host terminal (see hosttty.go).
 	Terminal *HostTerminal
 	// SkipSettle exits as soon as the main guest finishes without sending SIGTERM to background
-	// daemons or waiting for post-exit flush (safe when home/data/mounts are ephemeral).
+	// daemons or waiting for them (safe when home/data/mounts are ephemeral: nothing they would
+	// still write is kept). What was sent beyond the machine and not yet taken by the host is
+	// still waited for.
 	SkipSettle bool
 }
 
