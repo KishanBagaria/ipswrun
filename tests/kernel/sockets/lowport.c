@@ -39,7 +39,7 @@ int main(void) {
 			if (i && port == last + 1) up++;
 			last = port;
 		}
-		if (!bad && k < 2) printf("%s bind: 40 ports within %d..%d, each one below the last %d times, one above %d times\n", names[k], lo, hi, down, up);
+		if (!bad && k < 2) printf("%s bind: 40 ports in 600..1023 %d, each one below the last %d times, one above %d times\n", names[k], lo >= 600 && hi <= 1023, down, up);
 		else if (!bad) printf("%s bind: 40 ports in 600..1023 %d\n", names[k], lo >= 600 && hi <= 1023);
 	}
 	for (int six = 0; six < 2; six++)

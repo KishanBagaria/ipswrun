@@ -2,6 +2,6 @@
   "build": "25A354",
   "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
   "exit_code": 0,
-  "output": "without: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\nwith the flag: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\n",
+  "output": "the parent is of more groups than one: 0\nwithout: the parent's user 1, group 1; acts as its own user 1, group 1; of one group alone 1 or of its parent's 1, the first its own 1\nended 0\nwith the flag: the parent's user 1, group 1; acts as its own user 1, group 1; of one group alone 1 or of its parent's 1, the first its own 1\nended 0\n",
   "version": "26.0"
 }

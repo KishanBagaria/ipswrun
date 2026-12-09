@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 694 sites across 87 files |
-| Structured `// limit(...)` annotations | 32 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 696 sites across 87 files |
+| Structured `// limit(...)` annotations | 33 |
 | Source-comment epistemic caveats | 211 (84 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -147,7 +147,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
 | [`emulator/udp.go`](emulator/udp.go) | 47 | unimplemented |
-| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 3 | unimplemented |
+| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
 | [`rangefs/image.go`](rangefs/image.go) | 1 | unsupported |
@@ -1281,7 +1281,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.changeProc` | `unimplemented` | a kqueue watching a process for unmeasured notes (%#x) |
 | `Process.inheritFDs` | `unimplemented` | posix_spawn file action %d |
-| `sysPosixSpawn` | `unimplemented` | posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another |
+| `sysPosixSpawn` | `unimplemented` | posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another or is of more groups than its own |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn of a process of kind %#x |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with file actions laid out another way |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with the flags %#x |
@@ -1494,10 +1494,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp_outbound.go</code> (3)</summary>
+<summary><code>emulator/udp_outbound.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
+| `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
@@ -1568,6 +1570,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
+| `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |

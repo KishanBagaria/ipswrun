@@ -522,7 +522,8 @@ func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 // kernel's choosing (IP_PORTRANGE_LOW): from 1023 down to 600 and round again, each one below
 // the last, whichever the domain, as measured of TCP by root in a virtual machine (macOS 27.2),
 // where 80 in a row went from 1023 to 944. A Mac's for datagram sockets are scattered over the
-// same 600 to 1023, as measured there, and here go down alike. 0 when every one is taken.
+// same 600 to 1023, as measured there. 0 when every one is taken.
+// limit(diverge): a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023.
 func lowChosen(last *uint16, taken func(uint16) bool) uint16 {
 	const first, least = 1023, 600
 	for range first - least + 1 {

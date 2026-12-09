@@ -429,7 +429,6 @@ func (u *udp) bind(p *Process, s *socket, a []uint64) int64 {
 		if port = lowChosen(&p.m.udpLow, func(port uint16) bool { return len(p.m.udpPorts[port]) != 0 }); port == 0 {
 			return -eADDRNOTAVAIL
 		}
-		u.ephemeral = where == toAny
 	case port == 0:
 		if port = p.m.udpChosen(); port == 0 {
 			return -eADDRNOTAVAIL

@@ -225,11 +225,12 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	}
 	// POSIX_SPAWN_RESETIDS has the child act as who its parent really is, user and group, and
-	// not as whom the parent acts as: of a parent that acts as itself, which spindump is, that
-	// is the child it would have had, as measured (tests/kernel/system/spawnids.c). Of one
-	// that acts as another it stops.
-	if flags&spawnResetIDs != 0 && p.others != nil {
-		p.unimplemented("posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another", a)
+	// not as whom the parent acts as, and of that one group alone: a Mac's child was of fewer
+	// groups than its parent, as measured (tests/kernel/system/spawnids.c) and as the source
+	// has it (kauth_cred_model_setuidgid). Of a parent that acts as itself and is of its one
+	// group, that is the child it would have had; of another it stops.
+	if flags&spawnResetIDs != 0 && (p.others != nil || len(p.groupList()) != 1) {
+		p.unimplemented("posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another or is of more groups than its own", a)
 		return -eNOSYS
 	}
 	if other := flags &^ (spawnResetIDs | spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {

@@ -1227,6 +1227,7 @@ func (p *Process) slashedFile(path string) bool {
 	saved := p.pathWalk
 	defer func() { p.pathWalk = saved }()
 	p.pathWalk.reset()
+	p.starts = saved.starts // the directory a name was given from is still where it starts
 	_, info, errno := p.describePath("search", p.absolute(path), true)
 	return errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR
 }

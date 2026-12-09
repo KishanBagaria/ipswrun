@@ -2,6 +2,6 @@
   "build": "21G115",
   "cache_uuid": "049B583E-D4DC-3B2B-88DA-E52D6E18313D",
   "exit_code": 0,
-  "output": "without: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\nwith the flag: the parent's user 1, group 1; acts as its own user 1, group 1\nended 0\n",
+  "output": "the parent is of more groups than one: 0\nwithout: the parent's user 1, group 1; acts as its own user 1, group 1; of one group alone 1 or of its parent's 1, the first its own 1\nended 0\nwith the flag: the parent's user 1, group 1; acts as its own user 1, group 1; of one group alone 1 or of its parent's 1, the first its own 1\nended 0\n",
   "version": "12.6"
 }

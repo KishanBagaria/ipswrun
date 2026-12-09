@@ -64,7 +64,7 @@ int main(void) {
 	set("of 2 bytes", s, 1, 2), kept("then", s);
 	set("of 0 bytes", s, 1, 0), kept("then", s);
 	set("of 8 bytes", s, 1, 8), kept("then", s);
-	char small;
+	char small = 0;
 	socklen_t n = 1;
 	int r = getsockopt(s, IPPROTO_IP, IP_RECVPKTINFO, &small, &n);
 	printf("asked into 1 byte: %s size %d value %d\n", r ? strerror(errno) : "0", (int)n, small);

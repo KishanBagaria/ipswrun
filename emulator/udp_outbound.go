@@ -84,6 +84,14 @@ func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool 
 			return false
 		}
 	}
+	switch {
+	case u.host == nil && u.port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2):
+		p.udpStops(s, what+" beyond this machine from a socket that is to have a port below 1024", nil)
+		return false
+	case u.kept[[2]uint64{0, 26}] != 0: // what is said beside a datagram is the loopback's (see udpBeside)
+		p.udpStops(s, what+" beyond this machine by a socket to be told how each datagram came (IP_RECVPKTINFO)", nil)
+		return false
+	}
 	if u.host == nil && u.port != 0 && !(u.any && u.ephemeral) {
 		p.udpStops(s, what+" beyond this machine from a socket that already has a local port", nil)
 		return false
