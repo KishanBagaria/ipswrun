@@ -1732,6 +1732,18 @@ func sysIopolicysys(p *Process, a []uint64) int64 {
 	switch {
 	case scope > 2:
 		return -eINVAL
+	case a[0] == set && kind == 7 && !strings.Contains(p.entitlements, "com.apple.private.vfs.authorized-access"):
+		// IGNORE_PERMISSIONS is for a program entitled to it: any other is refused, root's
+		// too, as measured (macOS 27.2.1).
+		return -ePERM
+	case a[0] == set && kind == 7 && p.uid == 0:
+		// It lets the owner of a file past the file's permissions (vnode_authorize in
+		// bsd/vfs/vfs_subr.c), and root is past them without it.
+		// limit(unmeasured): that root with IGNORE_PERMISSIONS set sees files as root without it does is from the source; no program here can be signed with the entitlement.
+		if p.iopolicies == nil {
+			p.iopolicies = map[[2]uint32]uint32{}
+		}
+		p.iopolicies[key] = policy
 	case a[0] == set && (kind == 2 || kind == 7 || kind == 8): // ATIME_UPDATES, IGNORE_PERMISSIONS, SKIP_MTIME_UPDATE
 		p.unimplemented("iopolicysys of a policy that changes what files show", a)
 		return -eNOSYS

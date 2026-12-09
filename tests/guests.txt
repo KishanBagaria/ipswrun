@@ -292,3 +292,4 @@ lowport	tests/kernel/sockets	macos	--root
 pktinfo	tests/kernel/sockets	macos
 noaddrerr	tests/kernel/sockets	macos
 spawnids	tests/kernel/system	macos
+iopolperm	tests/kernel/proc	macos

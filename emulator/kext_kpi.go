@@ -4077,7 +4077,17 @@ func kpiLogNoop(k *kextHost) {
 
 func kpiPanic(k *kextHost) {
 	msg := k.cstr(k.x(0))
-	stopf("kext panic(%q) at %s\n%s", msg, k.describeAddr(k.trapPC), k.backtrace())
+	// A panic that is all one string to put in ("%s") has that string where arm64 puts what
+	// comes after a format, on the stack: it is said too, when it can be read.
+	said := ""
+	if msg == "%s" {
+		if at, err := k.uc.memRead(k.uc.reg(regSP), 8); err == nil {
+			if text := k.cstr(le.Uint64(at)); text != "" {
+				said = fmt.Sprintf(": %q", text)
+			}
+		}
+	}
+	stopf("kext panic(%q)%s at %s\n%s", msg, said, k.describeAddr(k.trapPC), k.backtrace())
 }
 
 // ---- kextDriver / kextUserClient adapters for emulator/iokit.go ----

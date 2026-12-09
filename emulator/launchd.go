@@ -68,6 +68,7 @@ const (
 	jobManagerUID  = 3 // the user of the launchd domain the process is in
 	jobManagerName = 6 // and the name of that domain
 	jobManagerPID  = 4 // the launchd that manages it
+	jobLastExit    = 1 // how its last run ended
 	jobOther       = 9 // what it is of is not known: 0, of a program started from a shell
 
 	noSuchService  = 3    // ESRCH, as launchd says it
@@ -184,6 +185,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("out", int64(p.uid))
 		case key == jobManagerPID:
 			reply.set("out", int64(launchdPID))
+		case key == jobLastExit && p.plist != nil && !p.plist.Agent && m.jobStarts[p.plist.Label] <= 1:
+			// How the job's last run ended, which warmd asks as it starts: 0 of a daemon's
+			// first run, as measured in a virtual machine (macOS 27.2) of two daemons made for
+			// it; of its second, what wait says of the first (768 of one that ended with 3).
+			// A run after the first, and an agent, stop being answered.
+			reply.set("out", int64(0))
 		case jobRefused[key] != 0 && !p.m.job(p):
 			reply.set("error", jobRefused[key])
 		case key == jobOther && !p.m.job(p):
@@ -695,6 +702,9 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 // whose plist was not read.
 func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool {
 	job := p.plist
+	if asked, ok := request.values["request"].(*xpcDictionary); ok {
+		return m.launchdGetJob(p, request, asked, reply)
+	}
 	switch {
 	case request.uint("type") != 7:
 		return false
@@ -726,6 +736,53 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 		response.set("EnableTransactions", true)
 	}
 	response.set("Sockets", &xpcDictionary{}).set("LimitLoadToSessionType", "System").set("MachServices", services)
+	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0)).set("PID", int64(p.pid))
+	response.set("Program", job.Program).set("ProgramArguments", arguments)
+	reply.set("response", response)
+	return true
+}
+
+// launchdGetJob is launch_msg with the request {GetJob: label}, which mdmclient asks of its own
+// job as it starts. As measured in a virtual machine (macOS 27.2) of daemons made for it, each
+// asking of itself in its first run, in the system's domain (type 1) and in its own (type 7)
+// alike: the answer is as a check-in's (see launchdCheckIn), but with no word of sockets, each
+// Mach service a right to send to no port, and that it has transactions where the plist says
+// so or says it may be ended under pressure (EnablePressuredExit) and does not say otherwise.
+// A program launchd did not start is told there is no such process (3), whatever it asks of, as
+// measured there of a user's and of root's.
+//
+// Asked of another job the answer is that job's, without a pid if it does not run, and of no
+// job 3, as measured; here a job does not know the others, and that stops being answered, as do
+// an agent, a daemon limited to another session, and one that was started before and ended.
+func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary) bool {
+	job := p.plist
+	label, ok := asked.values["GetJob"].(string)
+	switch kind := request.uint("type"); {
+	case !ok || len(asked.keys) != 1 || kind != 1 && kind != 7:
+		return false
+	case !m.job(p) && job == nil && !p.detached:
+		reply.set("error", int64(noSuchService))
+		return true
+	case job == nil || job.plist == nil || label != job.Label || job.Agent || job.Session != "" && job.Session != "System" || m.jobStarts[job.Label] > 1:
+		return false
+	}
+	services := &xpcDictionary{}
+	for _, name := range slices.Sorted(maps.Keys(job.plist.MachServices)) {
+		services.set(name, xpcPort{xpcSend, 0})
+	}
+	arguments := make([]any, len(job.Arguments))
+	for i, argument := range job.Arguments {
+		arguments[i] = argument
+	}
+	transactions, _ := job.plist.raw["EnablePressuredExit"].(bool)
+	if said, is := job.plist.raw["EnableTransactions"]; is {
+		transactions, _ = said.(bool)
+	}
+	response := &xpcDictionary{}
+	if transactions {
+		response.set("EnableTransactions", true)
+	}
+	response.set("LimitLoadToSessionType", "System").set("MachServices", services)
 	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0)).set("PID", int64(p.pid))
 	response.set("Program", job.Program).set("ProgramArguments", arguments)
 	reply.set("response", response)

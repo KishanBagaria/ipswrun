@@ -116,9 +116,6 @@ frameworks)
 
 daemons|binaries)
 	listfile="$results/$mode.tsv"
-	if [ "$mode" = daemons ]; then
-		clang -arch arm64 -o "$results/bin/lookup" tests/survey/lookup.c
-	fi
 	"$results/bin/ipswrun" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
 	total=$(wc -l < "$listfile" | tr -d ' ')
 	if [ "$limit" -gt 0 ] && [ "$limit" -lt "$total" ]; then
@@ -148,7 +145,7 @@ daemons|binaries)
 				# One with Mach services is started as launchd starts it, as its job and from
 				# its plist, by a lookup of the first of them (tests/survey/lookup.c).
 				name=${argv[0]%%,*}
-				("$results/bin/ipswrun" "${ipsw_flags[@]}" --on-demand "$name" --missing --root "$release" "$results/bin/lookup" "$name" < /dev/null > "$log" 2>&1 || true) &
+				("$results/bin/ipswrun" "${ipsw_flags[@]}" --on-demand "$name" --missing --root "$release" tests/survey/lookup.c "$name" < /dev/null > "$log" 2>&1 || true) &
 			else
 				prog=${argv[1]}
 				args=("${argv[@]:2}")

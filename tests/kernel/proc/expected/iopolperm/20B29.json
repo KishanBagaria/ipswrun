@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "the process's, to set it off: Operation not permitted, and it is -1\nthe process's, to set it on: Operation not permitted, and it is -1\nthe thread's, to set it off: Operation not permitted, and it is -1\nthe thread's, to set it on: Operation not permitted, and it is -1\n",
+  "version": "11.0.1"
+}
