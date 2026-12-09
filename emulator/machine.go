@@ -331,8 +331,10 @@ func NewMachine(cfg Config) (*Machine, error) {
 }
 
 // Spawn makes a process of a guest, ready to run from dyld's entry point. Two guests may not
-// provide the same service.
+// provide the same service. A stop raised as the process is made, launchd starting the jobs it
+// starts as it loads them among it, is the error.
 func (m *Machine) Spawn(g Guest) (p *Process, err error) {
+	defer guard(&err)
 	for _, name := range g.Services {
 		if s := m.services[name]; s != nil && s.provider != nil {
 			return nil, fmt.Errorf("the service %s is provided by both %s and %s", name, s.provider.exePath, g.Executable)

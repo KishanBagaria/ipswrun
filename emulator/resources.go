@@ -169,9 +169,11 @@ func canonicalServiceName(name string) string {
 
 // startDriverOf starts the driver of a class that the kernel would have started on IOResources
 // as the system started, the first time a program looks for that class: one whose personality
-// waits only for resources the kernel publishes itself or a program has published. A driver of
-// the class that waits for any other resource stops the run, whether the machine has it being
-// unknown.
+// waits only for resources the kernel publishes itself or a program has published. One that
+// waits for a resource no code of the kernelcache names (see namedByCode) is not started, the
+// resource being a program's to publish, and the search finds nothing, as a Mac's does before
+// scsid publishes the SCSI subsystem's. A driver of the class that waits for any other resource
+// stops the run, whether the machine has it being unknown.
 func (m *Machine) startDriverOf(p *Process, class string) {
 	class = canonicalServiceName(class)
 	info := m.bundleInfo()
@@ -189,11 +191,20 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		if pers.class != class || k.categories[pers.category] {
 			continue
 		}
+		waits := false
 		for _, key := range pers.resources {
-			if _, published := m.resources[key]; !published && !slices.Contains(kernelResources, key) {
-				stopKind(StopUnimplemented, "the driver %s of %s waits for the resource %s: whether a %s has it is not known",
-					pers.class, pers.bundle, key, m.cfg.Cache.Platform)
+			if _, published := m.resources[key]; published || slices.Contains(kernelResources, key) {
+				continue
 			}
+			if !info.namedByCode[key] { // only a program publishes it, and none has
+				waits = true
+				continue
+			}
+			stopKind(StopUnimplemented, "the driver %s of %s waits for the resource %s: whether a %s has it is not known",
+				pers.class, pers.bundle, key, m.cfg.Cache.Platform)
+		}
+		if waits {
+			continue
 		}
 		provider := k.resourcesObject()
 		if provider == 0 {
@@ -325,6 +336,14 @@ type kernelBundles struct {
 	codeless      map[string]bool   // bundles with no executable (no CFBundleExecutable), only personalities
 	personalities []kextPersonality
 	byProvider    map[string][]kextPersonality // every personality, by its IOProviderClass
+	// namedByCode is whether a resource a personality on IOResources waits for is named
+	// anywhere in the kernelcache but its bundles' information: one that is not can be published
+	// by no kext of it (IOService::publishResource takes the name), only by a program. On macOS
+	// 27.2.1 com.apple.iokit.SCSISubsystemGlobals is named once in the kernelcache, by the
+	// personality that waits for it, and on the system volume by that kext's Info.plist and by
+	// scsid alone.
+	// limit(unmeasured): a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish.
+	namedByCode map[string]bool
 }
 
 // bundleInfo reads what the kernelcache carries of its bundles, once, without starting the kext
@@ -409,6 +428,15 @@ func (m *Machine) bundleInfo() *kernelBundles {
 				continue
 			}
 			b.personalities = append(b.personalities, pers)
+		}
+	}
+	b.namedByCode = map[string]bool{}
+	for _, pers := range b.personalities {
+		for _, key := range pers.resources {
+			if _, done := b.namedByCode[key]; !done {
+				name := []byte(key)
+				b.namedByCode[key] = bytes.Count(kc, name) > bytes.Count(raw, name)
+			}
 		}
 	}
 	m.bundles = b

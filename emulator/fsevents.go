@@ -270,7 +270,7 @@ func (p *Process) fseventsClosed(w *fseWatcher) {
 // waiting is the thread that waits in read for the watcher's changes, if it still does.
 func (w *fseWatcher) waiting() *fseReader {
 	r := w.reader
-	if r == nil || r.p.exited || r.p.becoming || r.t.state != waiting || r.t.kind != waitFsevents || r.t.order != r.order {
+	if r == nil || r.p.m.closing || r.p.exited || r.p.becoming || r.t.state != waiting || r.t.kind != waitFsevents || r.t.order != r.order {
 		return nil
 	}
 	return r
