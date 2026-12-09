@@ -819,6 +819,9 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 	k.initKallocTypeViews(kern)
 	k.initStartupHashes(kern)
 	k.initLibkernLocks()
+	if k.stripped != nil {
+		k.stripped.initMACPolicies()
+	}
 
 	loadModule := func(sub *macho.File, name string, afterInit func()) error {
 		k.inited[name] = true

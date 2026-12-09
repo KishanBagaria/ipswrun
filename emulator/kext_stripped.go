@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/blacktop/go-macho"
 )
@@ -2336,6 +2337,84 @@ func (s *strippedIdx) initThreadCpuDataStripped() {
 				return
 			}
 		}
+	}
+}
+
+// initMACPolicies does what the kernel does at boot before any kext is started, mac_policy_init
+// (security/mac_base.c): it gives the list of MAC policies its room. A kernel of iOS has that
+// room in itself and never more, so a kext that registers a policy with a list not set up is
+// told there is none left (ENOMEM), and AppleSEPKeyStore panics of it. (A kernel of macOS
+// makes the list larger as it fills, the first time too.)
+//
+// It is found by what the kernel's bootstrap says before it, the string "mac_policy_init" it
+// logs: what follows that log, to the next call, is mac_policy_init, a call of it or, where the
+// compiler has put it in the bootstrap itself, its instructions, which store what the kernel
+// has for them and call nothing. They are run as they are. Where neither is found nothing is
+// done, and a kext that registers a policy says so itself.
+func (s *strippedIdx) initMACPolicies() {
+	k, kb := s.k, s.kernB
+	if k.checkingShapes || len(kb.strXrefs["mac_policy_init"]) != 1 {
+		return
+	}
+	said := kb.strXrefs["mac_policy_init"][0]
+	// The log is the calls that the log after it makes too: the same ones, in the same order.
+	next := uint64(0)
+	for _, pcs := range kb.strXrefs {
+		for _, pc := range pcs {
+			if pc > said && pc-said <= 256*4 && (next == 0 || pc < next) {
+				next = pc
+			}
+		}
+	}
+	if next == 0 {
+		return
+	}
+	calls := func(from uint64, most int) (at, to []uint64) {
+		for pc := from; pc < from+256*4 && len(at) < most && s.mapped4(pc); pc += 4 {
+			if isBL, _, dst := decodeBranch(pc, s.u32(pc)); isBL {
+				at, to = append(at, pc), append(to, dst)
+			}
+		}
+		return
+	}
+	at, to := calls(said, 4)
+	_, after := calls(next, 4)
+	logged := 0
+	for logged < len(to) && logged < len(after) && at[logged] < next && to[logged] == after[logged] {
+		logged++
+	}
+	if logged == 0 {
+		return
+	}
+	begin := at[logged-1] + 4
+	if isBL, _, dst := decodeBranch(begin, s.u32(begin)); isBL {
+		k.call(s.followStub(dst))
+		return
+	}
+	end, stores := begin, 0
+	for ; end < next && s.mapped4(end); end += 4 {
+		w := s.u32(end)
+		isBL, isB, _ := decodeBranch(end, w)
+		if isBL {
+			break
+		}
+		// Anything that leaves the line (B, B.cond, CBZ, TBZ, BR, RET) is not it.
+		if isB || w&0xFF000010 == 0x54000000 || w&0x7E000000 == 0x34000000 || w&0x7E000000 == 0x36000000 || w&0xFE000000 == 0xD6000000 {
+			return
+		}
+		if w&0x3B000000 == 0x39000000 && w&0x00400000 == 0 || w&0x3A000000 == 0x28000000 && w&0x00400000 == 0 {
+			stores++ // STR of a register, or STP
+		}
+	}
+	if end == next || stores == 0 {
+		return
+	}
+	if k.callDepth == 0 {
+		unlock := k.m.mcEnterKext()
+		defer unlock()
+	}
+	if err := k.uc.start(begin, end, uint64(kextSpinLimit/time.Microsecond)); err != nil {
+		stopf("kext host: the kernel's mac_policy_init at %#x: %v", begin, err)
 	}
 }
 
