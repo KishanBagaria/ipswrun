@@ -79,11 +79,13 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 		return stops("which is shared")
 	}
 	const touched, copy, read = mincoreAnonymous | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreAnonymous | mincoreCopied | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreLookedAt | mincoreIn
-	if _, beside := p.along[at/pageSize]; beside {
-		return stops("which came in with a page beside it that was touched: whether it was too is not known")
-	}
+	_, beside := p.along[at/pageSize]
+	const besideWhy = "which came in with a page beside it that was touched: whether it was too is not known"
 	o := r.off + (at - r.start)
 	if anonymousAt(r, at) {
+		if beside {
+			return stops(besideWhy)
+		}
 		if p.isMapped(at) {
 			return touched
 		}
@@ -112,7 +114,10 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 		was = r.data[o:min(o+pageSize, uint64(len(r.data)))]
 	}
 	if n := len(was); !bytes.Equal(held[:n], was) || !bytes.Equal(held[n:], zeroPage[n:]) {
-		return copy
+		return copy // written by the process, so touched, whether or not it came in beside another
+	}
+	if beside {
+		return stops(besideWhy)
 	}
 	if r.maxProt()&protWrite == 0 {
 		return read
