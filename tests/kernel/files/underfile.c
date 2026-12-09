@@ -34,6 +34,10 @@ int main(void) {
 	all("under a device", "/dev/null/x");
 	all("under a file of the system", "/bin/ls/x");
 	all("under a file, two down", "nd.file/x/y");
+	all("a file with a slash after", "nd.file/");
+	all("a link to a file with a slash after", "nd.link/");
+	all("a device with a slash after", "/dev/null/");
+	all("a file of the system with a slash after", "/bin/ls/");
 	all("under nothing", "nd.nothing/x");
 	unlink("nd.file"), unlink("nd.link");
 	return 0;

@@ -291,8 +291,37 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 		// told of: a Mac's kernel has no such command (the source has it only where processes
 		// are ended for memory, CONFIG_JETSAM) and says EINVAL whatever is asked, of itself, of
 		// launchd, of pid 0 and of no process, with a buffer, none or one too big, as measured of root in a
-		// virtual machine (macOS 27.2). On iOS the source answers, and none was measured: it stops.
+		// virtual machine (macOS 27.2).
 		return -eINVAL
+	case command == 28 && may:
+		// limit(unmeasured): on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device.
+		// A limit above nothing is itself; one of nothing or less is what a task is held to when
+		// it is given no limit of its own, the device tree's kern.max_task_pmem, or as much as
+		// can be said where there is none. A process whose entitlements raise that, by amounts
+		// the device says elsewhere, stops, and so does pid 0, which is the kernel's.
+		pid, limit := uint32(a[1]), int32(a[2])
+		about := p.m.process(pid)
+		switch {
+		case a[4] > 65536:
+			return -eINVAL
+		case pid == 0:
+			p.unimplemented("memorystatus_control command 28 of the kernel", a)
+			return -eNOSYS
+		case about == nil:
+			return -eSRCH
+		case limit > 0:
+			return int64(limit)
+		}
+		for _, raises := range []string{"com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.increased-debugging-memory-limit", "com.apple.private.memory.legacy_footprint", "com.apple.developer.memory.ios13extended_footprint"} {
+			if strings.Contains(about.entitlements, raises) {
+				p.unimplemented("memorystatus_control command 28 of a process whose entitlements raise its limit", a)
+				return -eNOSYS
+			}
+		}
+		if mb := p.defaultTaskMemlimitMB(); mb > 0 {
+			return int64(mb)
+		}
+		return 1<<31 - 1 // INT32_MAX
 	case command == 18 || command == 19 || command == 24, p.uid == 0, strings.Contains(p.entitlements, entitlement):
 		p.unimplemented(fmt.Sprintf("memorystatus_control command %d", command), a)
 		return -eNOSYS

@@ -1148,7 +1148,12 @@ func (p *Process) resolveMode(path string, materialize bool) (target, bool) {
 	if path == "" {
 		return target{}, false
 	}
+	slashed := p.slashedFile(path)
 	path = p.absolute(path)
+	if slashed {
+		p.block(eNOTDIR)
+		return target{path: path}, false
+	}
 	if errno := p.refusals[path]; errno != 0 { // a step up in it could not be taken (see upward)
 		p.block(errno)
 		return target{path: path}, false
@@ -1210,6 +1215,20 @@ func (p *Process) blockedAt(path string) bool {
 			return false
 		}
 	}
+}
+
+// slashedFile says whether a name as it was given has a slash after it and is of what is there
+// and is no directory, links followed: a name with a slash after it is a directory's, and any
+// call is ENOTDIR of one that is not, as measured (tests/kernel/files/underfile.c).
+func (p *Process) slashedFile(path string) bool {
+	if !strings.HasSuffix(path, "/") || strings.Trim(path, "/") == "" {
+		return false
+	}
+	saved := p.pathWalk
+	defer func() { p.pathWalk = saved }()
+	p.pathWalk.reset()
+	_, info, errno := p.describePath("search", p.absolute(path), true)
+	return errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR
 }
 
 // underNoDirectory says whether a name the call being answered was given is under what is there
@@ -3638,6 +3657,9 @@ func (p *Process) followGuestLink(from string) (string, int64) {
 // doLink gives a file a second name. Of a symbolic link it is the link that gets it, unless the
 // link is to be followed first.
 func (p *Process) doLink(from, to string, follow bool) int64 {
+	if p.slashedFile(from) {
+		return -eNOTDIR
+	}
 	if s := p.placeOf(from); !s.there && p.blocked == 0 { // what is to be named is asked of first, as measured
 		return -eNOENT
 	}

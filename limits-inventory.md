@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 694 sites across 87 files |
-| Structured `// limit(...)` annotations | 30 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 696 sites across 87 files |
+| Structured `// limit(...)` annotations | 31 |
 | Source-comment epistemic caveats | 210 (83 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -124,7 +124,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
-| [`emulator/procctl.go`](emulator/procctl.go) | 15 | unimplemented |
+| [`emulator/procctl.go`](emulator/procctl.go) | 17 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 11 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
@@ -1064,7 +1064,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procctl.go</code> (15)</summary>
+<summary><code>emulator/procctl.go</code> (17)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1077,6 +1077,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysIdentitysvc` | `unimplemented` | identitysvc with the resolver's answer to a question the kernel never asked |
 | `sysMemorystatusAvailableMemory` | `unimplemented` | memorystatus_available_memory on embedded platform |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command %d |
+| `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of a process whose entitlements raise its limit |
+| `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 8 of launchd |
 | `sysProcInfoExtendedID` | `unimplemented` | proc_info_extended_id told to compare %#x |
 | `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of kind %d |
@@ -1579,6 +1581,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
+| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 
 ## Epistemic caveats from source comments
 
