@@ -1,5 +1,5 @@
-github.com/KishanBagaria/go-apfs v1.0.34-0.20261128035835-798751f65afd h1:gGUnUuiAhsg91vnOGaeyE2wrzM3DJK6IBXTiEdpRewc=
-github.com/KishanBagaria/go-apfs v1.0.34-0.20261128035835-798751f65afd/go.mod h1:vzHI+uGiw5KGoVKb+gRM425juzZ1jB2OYe6hk9CKWNo=
+github.com/KishanBagaria/go-apfs v1.0.34-0.20261209135221-df177c9a1281 h1:Jl4T0qSg1i7+FPR0Il0mzIbaSP0DzWa6GdZH36S86PI=
+github.com/KishanBagaria/go-apfs v1.0.34-0.20261209135221-df177c9a1281/go.mod h1:SA/gxjFQrfOgbEU3fDNeMzkI4G6CcsO698oH7l6OFhE=
 github.com/VividCortex/ewma v1.2.0 h1:f58SaIzcDXrSy3kWaHNvuJgJ3Nmz59Zji6XoJR/q1ow=
 github.com/VividCortex/ewma v1.2.0/go.mod h1:nz4BbCtbLyFDeC9SUHbtcT5644juEuWfUAUnGx7j5l4=
 github.com/acarl005/stripansi v0.0.0-20180116102854-5a71ef0e047d h1:licZJFw2RwpHMqeKTCYkitsPqHNxTmd4SNR5r94FGM8=
@@ -84,8 +84,8 @@ github.com/tj/go-buffer v1.1.0/go.mod h1:iyiJpfFcR2B9sXu7KvjbT9fpM4mOelRSDTbntVj
 github.com/tj/go-elastic v0.0.0-20171221160941-36157cbbebc2/go.mod h1:WjeM0Oo1eNAjXGDx2yma7uG2XoyRZTq1uv3M/o7imD0=
 github.com/tj/go-kinesis v0.0.0-20171128231115-08b17f58cb1b/go.mod h1:/yhzCV0xPfx6jb1bBgRFjl5lytqVqZXEaeqWP8lTEao=
 github.com/tj/go-spin v1.1.0/go.mod h1:Mg1mzmePZm4dva8Qz60H2lHwmJ2loum4VIrLgVnKwh4=
-github.com/ulikunitz/xz v0.5.17 h1:flR0y/x1hgM8EGV1AW3Xll6T413G0glV8UfBwR617V4=
-github.com/ulikunitz/xz v0.5.17/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
+github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=
+github.com/ulikunitz/xz v0.5.18/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
 github.com/vbauerster/mpb/v7 v7.5.3 h1:BkGfmb6nMrrBQDFECR/Q7RkKCw7ylMetCb4079CGs4w=
 github.com/vbauerster/mpb/v7 v7.5.3/go.mod h1:i+h4QY6lmLvBNK2ah1fSreiw3ajskRlBp9AhY/PnuOE=
 github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 h1:nIPpBwaJSVYIxUFsDv3M8ofmx9yWTog9BfvIu0q41lo=

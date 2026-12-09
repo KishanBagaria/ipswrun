@@ -9,6 +9,7 @@ require (
 	github.com/blacktop/lzfse-cgo v1.3.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/hashicorp/golang-lru/v2 v2.0.7
+	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 )
@@ -26,9 +27,8 @@ require (
 	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
-	github.com/ulikunitz/xz v0.5.17 // indirect
+	github.com/ulikunitz/xz v0.5.18 // indirect
 	github.com/vbauerster/mpb/v7 v7.5.3 // indirect
-	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 // indirect
 )
 
-replace github.com/blacktop/go-apfs => github.com/KishanBagaria/go-apfs v1.0.34-0.20261128035835-798751f65afd
+replace github.com/blacktop/go-apfs => github.com/KishanBagaria/go-apfs v1.0.34-0.20261209135221-df177c9a1281
