@@ -30,6 +30,9 @@ func (m *Machine) RunUntilIdle(timeout time.Duration, warmTarget *Process) error
 	return m.run(timeout, true, warmTarget)
 }
 
+// WarmKexts are the kernel extensions WarmOptions.Kexts may name.
+var WarmKexts = []string{"iosurface", "fairplay"}
+
 // WarmBuild boots daemons, services, kernel extensions, and an optional warmup guest on image,
 // waits for the machine to settle cleanly into an idle state, captures a reusable Snapshot, and
 // closes the transient warmup Machine.
@@ -52,34 +55,9 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 	if err != nil {
 		return nil, nil, err
 	}
-	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
+	m, err := pb.newMachine(image, run)
 	if err != nil {
 		return nil, pb.cache, err
-	}
-	identity, err := resolveRunIdentity(run, image.Device(), ownedOverlayDir)
-	if err != nil {
-		if ownedOverlayDir != "" {
-			_ = os.RemoveAll(ownedOverlayDir)
-		}
-		return nil, pb.cache, err
-	}
-	cfg := pb.machineConfig(run, mounts)
-	cfg.Identity = identity
-	cfg.DeviceTree = image.DeviceTree
-	cfg.ChipBoard = image.ChipBoard
-	cfg.KernelCache = image.KernelCache
-	cfg.KernelReading = image.KernelReading
-	cfg.TrustCaches = image.TrustCaches
-
-	m, err := NewMachine(cfg)
-	if err != nil {
-		if ownedOverlayDir != "" {
-			_ = os.RemoveAll(ownedOverlayDir)
-		}
-		return nil, pb.cache, err
-	}
-	if ownedOverlayDir != "" {
-		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
 	defer m.Close()
 
@@ -105,7 +83,7 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 				return nil, pb.cache, fpErr
 			}
 		default:
-			return nil, pb.cache, fmt.Errorf("unknown warm kext %q (supported: iosurface, fairplay)", kname)
+			return nil, pb.cache, fmt.Errorf("unknown warm kext %q (supported: %s)", kname, strings.Join(WarmKexts, ", "))
 		}
 	}
 
@@ -242,44 +220,9 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 		}
 	}
 	skipSettle := run.SkipSettle || (run.Home == "" && run.Data == "" && len(run.Mounts) == 0 && len(run.Daemons) == 0 && !run.Trace && !run.Network)
-	scfg := SnapshotRunConfig{
-		Backend:         run.Backend,
-		CPUs:            run.CPUs,
-		Unicorn:         run.Unicorn,
-		Identity:        identity,
-		Home:            run.Home,
-		Data:            run.Data,
-		Mounts:          run.Mounts,
-		Hooks:           run.Hooks,
-		Templates:       templates,
-		SkipSettle:      skipSettle,
-		Cache:           pb.cache,
-		CacheDir:        pb.guestDir,
-		Dyld:            pb.dyld,
-		System:          pb.system,
-		Program:         pb.program,
-		Passwd:          pb.passwd,
-		Launch:          pb.launch,
-		AppService:      pb.appService,
-		SocketJobs:      pb.socketJobs,
-		AtLoad:          pb.atLoad,
-		HostSpecialPort: pb.hostPort,
-		ServiceOwner:    pb.serviceOwner,
-		JobByLabel:      pb.jobByLabel,
-		Drivers:         run.Drivers,
-		DeviceTree:      image.DeviceTree,
-		ChipBoard:       image.ChipBoard,
-		KernelCache:     image.KernelCache,
-		KernelReading:   image.KernelReading,
-		TrustCaches:     image.TrustCaches,
-		Stdout:          run.Stdout,
-		Stderr:          run.Stderr,
-		Trace:           run.Trace,
-		Survey:          run.Survey,
-		Network:         run.Network,
-		Terminal:        run.Terminal,
-		OS:              pb.osInfo,
-	}
+	scfg := SnapshotRunConfig{Config: pb.machineConfig(image, run, run.Mounts), Templates: templates}
+	scfg.Identity = identity
+	scfg.SkipSettle = skipSettle
 
 	m, err := snap.Instantiate(scfg)
 	if err != nil {

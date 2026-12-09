@@ -22,7 +22,6 @@ import (
 	"unsafe"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
-	"golang.org/x/sys/unix"
 )
 
 const snapshotMagic = "ipswrun-snapshot-v1"
@@ -36,7 +35,6 @@ func init() {
 	gob.Register(time.Time{})
 }
 
-
 // Snapshot is an immutable, reusable checkpoint of a booted Machine (guest RAM pages,
 // processes, threads, kextHost, Mach ports, pipes, sockets, launchd services, and CoW base data).
 type Snapshot struct {
@@ -45,7 +43,6 @@ type Snapshot struct {
 	mmapBacked     bool
 	mountsDir      string // directory containing mount_<idx>/ trees and optional filled record
 	ownedMountsDir bool
-	dir            string // disk directory if saved/loaded from disk
 }
 
 // SnapshotStats reports summary metrics for a captured or loaded Snapshot.
@@ -124,44 +121,12 @@ func (s *Snapshot) pageBytes(blobIdx int32) []byte {
 	return s.pageData[off : off+pageSize]
 }
 
-// SnapshotRunConfig supplies runtime callbacks and mutable overlay/home paths when
-// instantiating a Snapshot into a live runnable Machine.
+// SnapshotRunConfig is the Config a Snapshot is instantiated with into a live runnable Machine.
+// Home and Data are the writable upper directories over the snapshot's trees (temporary ones
+// when empty); DataBase is not used.
 type SnapshotRunConfig struct {
-	Backend         Backend
-	CPUs            int
-	Unicorn         string
-	Identity        *Identity
-	Home            string // writable upper home dir (ephemeral temp created if empty)
-	Data            string // writable upper data root (ephemeral temp created if empty)
-	Mounts          []Mount
-	Hooks           []Hook
-	Templates       map[string]func(rel string) (TemplateEntry, error) // optional per-guest data volume template readers
-	Cache           *dyldcache.Cache
-	CacheDir        string
-	Dyld            []byte
-	System          func(path string) (SystemFile, error)
-	Program         func(path string) (data []byte, dir bool, err error)
-	Passwd          func(master bool) ([]byte, error)
-	Launch          func(service string, system bool) (*Guest, error)
-	AppService      func(images []string, service string) (*Guest, error)
-	SocketJobs      func() ([]SocketJob, error)
-	AtLoad          func() ([]LoadedJob, error)
-	HostSpecialPort func(which uint32) (string, error)
-	ServiceOwner    func(service string) (ServiceOwner, error)
-	JobByLabel      func(label string) (daemon *Job, agent bool, err error)
-	Drivers         []Driver
-	DeviceTree      func() ([]byte, error)
-	ChipBoard       func() (chip, board uint32, err error)
-	KernelCache     func() ([]byte, error)
-	KernelReading   func(reading string, compute func([]byte) ([]byte, error)) ([]byte, error)
-	TrustCaches     func() (map[string][]byte, error)
-	Stdout, Stderr  io.Writer
-	Trace           bool
-	Survey          bool
-	Network         bool
-	Terminal        *HostTerminal
-	OS              map[string]string
-	SkipSettle      bool
+	Config
+	Templates map[string]func(rel string) (TemplateEntry, error) // optional per-guest data volume template readers
 }
 
 type hostFileLoc struct {
@@ -177,11 +142,9 @@ type snapHostFileKV[V any] struct {
 }
 
 type snapMount struct {
-	Idx        int
 	Guest      string
 	Data       bool
 	SubDir     string // relative under snapshot mountsDir (e.g. "0", "1")
-	FilledName string // relative under snapshot mountsDir if this mount uses a filled record
 	BaseDev    uint64 // stat(".") dev/ino at snapshot time for fast exact-disk match
 	BaseIno    uint64
 	HasHome    bool   // true when Guest == user.home
@@ -201,24 +164,24 @@ type threadRegsSnap struct {
 }
 
 type regionSnap struct {
-	NoRead, ReadOnly, NoRun  bool
-	Copied, Forked           bool
-	Start, End               uint64
-	Kind                     regionKind
-	DataKind                 string // "dyld", "exe", "raw", ""
-	DataOff, DataLen         int
-	RawData                  []byte
-	SharedID                 uint32
-	FilePath                 string // reattached from System(FilePath) when Kind == fileRegion && File != nil
-	Off                      uint64
-	Name                     string
-	Deny                     uint32
-	Into                     uint64
-	Touched                  bool
-	Behavior                 uint32
-	Inherits                 uint8
-	Purgeable                bool
-	Volatile                 uint32
+	NoRead, ReadOnly, NoRun bool
+	Copied, Forked          bool
+	Start, End              uint64
+	Kind                    regionKind
+	DataKind                string // "dyld", "exe", "raw", ""
+	DataOff, DataLen        int
+	RawData                 []byte
+	SharedID                uint32
+	FilePath                string // reattached from System(FilePath) when Kind == fileRegion && File != nil
+	Off                     uint64
+	Name                    string
+	Deny                    uint32
+	Into                    uint64
+	Touched                 bool
+	Behavior                uint32
+	Inherits                uint8
+	Purgeable               bool
+	Volatile                uint32
 }
 
 type snapRight struct {
@@ -252,39 +215,39 @@ type snapMachMessage struct {
 type snapPortObject struct {
 	Kind string
 	// Kind-specific fields:
-	IOEntryID   uint32
-	IOMain      bool
-	IOResources bool
-	IOPower     bool
-	PowerConn   bool
-	AuditSess   uint32
-	TaskTokPID  uint32
-	KernelKind  portKind
-	KernelOfID  uint32
-	KernelThID  uint32
-	KernelSlot  string // "m.host", "m.clocks", "m.pset", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
-	FileportPID uint32
-	FileportFD  uint32
-	KextObjPtr  uint64
-	KextObjRefs int
-	KextSvcCls  string
-	KextSvcObj  uint64
-	IOIterNext  int
-	IOIterItems []snapIOFound
-	IOSvcIndex  int
-	KextUCPtr   uint64
-	KextUCMaps  []uint64
-	KextUCSvc   string
-	IOConnClos  bool
-	IOConnKind  string // "power", "driver", "kext"
-	IOWalkFrom  uint32
-	IOWalkPlane string
-	IOWalkOpts  uint32
-	IOWalkLvls  []snapIOCursor
-	ExcProcID        uint32
-	ExcThreadID      uint32
-	ExcDone          bool
-	KextIntNotifier  uint64
+	IOEntryID       uint32
+	IOMain          bool
+	IOResources     bool
+	IOPower         bool
+	PowerConn       bool
+	AuditSess       uint32
+	TaskTokPID      uint32
+	KernelKind      portKind
+	KernelOfID      uint32
+	KernelThID      uint32
+	KernelSlot      string // "m.host", "m.clocks", "m.pset", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
+	FileportPID     uint32
+	FileportFD      uint32
+	KextObjPtr      uint64
+	KextObjRefs     int
+	KextSvcCls      string
+	KextSvcObj      uint64
+	IOIterNext      int
+	IOIterItems     []snapIOFound
+	IOSvcIndex      int
+	KextUCPtr       uint64
+	KextUCMaps      []uint64
+	KextUCSvc       string
+	IOConnClos      bool
+	IOConnKind      string // "power", "driver", "kext"
+	IOWalkFrom      uint32
+	IOWalkPlane     string
+	IOWalkOpts      uint32
+	IOWalkLvls      []snapIOCursor
+	ExcProcID       uint32
+	ExcThreadID     uint32
+	ExcDone         bool
+	KextIntNotifier uint64
 }
 
 type snapIOCursor struct {
@@ -334,44 +297,44 @@ type snapDnssdPort struct {
 }
 
 type snapFD struct {
-	Access     uint64 // of a host file: what its host descriptor was open for (O_RDONLY, O_WRONLY, O_RDWR)
-	ID         uint32
-	FDType     string // "hostFile", "stdio", "dir", "data", "cache", "shm", "symlink", "pipe", "socket", "tty", "sem", "kqueue", "necp", "necpClient", "nexus", "fseWatcher", "fseDevice"
-	HostKind   string // "", "dev", "mount", "guestExe", "unlinked"
-	HostLoc    hostFileLoc
-	DevPath    string
-	SeekPos    int64
-	OpenMode   uint32
-	Unlinked   []byte
-	StdioHost  int
-	Data       []byte
-	Path       string
-	Inode      *Inode
-	Pos        int64
-	Names      []string
-	Kinds      map[string]byte
-	SymTarget  string
-	SymLoc     hostFileLoc
-	SymSystem  bool
-	SharedID   uint32
-	PipeID     uint32
-	SockID     uint32
-	Flags      uint32
-	NoSigpipe  bool
-	KQID       uint32
-	Necp       *snapNecpSession
-	NecpCli    *snapNecpClientFD
-	Nexus      *snapNexusController
-	FSEID      uint32
-	FSEGone    *snapFSEPart
-	StatusID   uint32
-	Refs       int
-	Both       bool
-	SemID      uint32
-	Own        bool
-	Dead       bool
-	TTYID      uint32
-	First      bool
+	Access    uint64 // of a host file: what its host descriptor was open for (O_RDONLY, O_WRONLY, O_RDWR)
+	ID        uint32
+	FDType    string // "hostFile", "stdio", "dir", "data", "cache", "shm", "symlink", "pipe", "socket", "tty", "sem", "kqueue", "necp", "necpClient", "nexus", "fseWatcher", "fseDevice"
+	HostKind  string // "", "dev", "mount", "guestExe", "unlinked"
+	HostLoc   hostFileLoc
+	DevPath   string
+	SeekPos   int64
+	OpenMode  uint32
+	Unlinked  []byte
+	StdioHost int
+	Data      []byte
+	Path      string
+	Inode     *Inode
+	Pos       int64
+	Names     []string
+	Kinds     map[string]byte
+	SymTarget string
+	SymLoc    hostFileLoc
+	SymSystem bool
+	SharedID  uint32
+	PipeID    uint32
+	SockID    uint32
+	Flags     uint32
+	NoSigpipe bool
+	KQID      uint32
+	Necp      *snapNecpSession
+	NecpCli   *snapNecpClientFD
+	Nexus     *snapNexusController
+	FSEID     uint32
+	FSEGone   *snapFSEPart
+	StatusID  uint32
+	Refs      int
+	Both      bool
+	SemID     uint32
+	Own       bool
+	Dead      bool
+	TTYID     uint32
+	First     bool
 }
 
 type snapShared struct {
@@ -909,18 +872,18 @@ type snapProcess struct {
 	PortOffset      uint64
 	DispatchQOffset uint64
 
-	Log         []string
-	SysctlsGob  []byte
-	Entropy     int
-	Stdout      string
-	Stderr      string
-	UsageUser   time.Duration
-	UsageSys    time.Duration
-	UsageMinor  uint64
-	UsageMajor  uint64
-	UsagePeak   int
-	Charged     [2]time.Duration
-	ChildUsed   snapUsed
+	Log        []string
+	SysctlsGob []byte
+	Entropy    int
+	Stdout     string
+	Stderr     string
+	UsageUser  time.Duration
+	UsageSys   time.Duration
+	UsageMinor uint64
+	UsageMajor uint64
+	UsagePeak  int
+	Charged    [2]time.Duration
+	ChildUsed  snapUsed
 
 	ParentID    uint32
 	PGroup      uint32
@@ -1229,18 +1192,18 @@ type snapFilterNames struct {
 }
 
 type snapshotMachine struct {
-	Magic        string
-	Platform     dyldcache.Platform
-	CacheUUID    [16]byte
-	HasMain      bool
-	OS           map[string]string
-	User         snapUser
-	CacheDir     string
-	CacheName    string
-	Dyld         []byte
-	ClockElapNs  int64 // snapNow.Sub(clock.boot)
-	DeadlineNs   int64
-	SettlingNs   int64
+	Magic       string
+	Platform    dyldcache.Platform
+	CacheUUID   [16]byte
+	HasMain     bool
+	OS          map[string]string
+	User        snapUser
+	CacheDir    string
+	CacheName   string
+	Dyld        []byte
+	ClockElapNs int64 // snapNow.Sub(clock.boot)
+	DeadlineNs  int64
+	SettlingNs  int64
 
 	Mounts     []snapMount
 	MountsData bool // true when filled record exists in mountsDir
@@ -1253,60 +1216,60 @@ type snapshotMachine struct {
 	HasKext   bool
 	Kext      *kextHostSnap
 
-	Shared         []snapShared
-	NamedShared    map[string]uint32
-	Spans          []snapSpan
-	FDs            []snapFD
-	Statuses       []snapStatus
-	Pipes          []snapPipe
-	SockPairs      []snapSocketPair
-	Sockets        []snapSocket
-	Ports          []snapPort
-	UserKqueues    []snapUserKqueue
-	NamedSems      []snapNamedSem
-	NamedSemsMap   map[string]uint32
-	Terminals      []snapTerminal
-	Shm            snapSysvShm
-	Sem            snapSysvSem
-	Msg            snapSysvMsg
-	SessTerms      map[uint32]uint32
-	FSEWatchers    []snapFSEWatcher
-	FSE            snapFSEvents
-	IOEntries      []snapIOEntry
-	IORootID       uint32
-	IOLastID       uint64
-	IOPowerID      uint64
-	IOPowerIter    int
-	IOPowerConn    int
-	IOKextIDs      map[string]uint64
-	IOKextIter     map[string]int
-	IOKextConn     map[string]int
-	IODriverIDs    []uint64
-	IODriverIter   []int
-	IODriverConn   []int
+	Shared            []snapShared
+	NamedShared       map[string]uint32
+	Spans             []snapSpan
+	FDs               []snapFD
+	Statuses          []snapStatus
+	Pipes             []snapPipe
+	SockPairs         []snapSocketPair
+	Sockets           []snapSocket
+	Ports             []snapPort
+	UserKqueues       []snapUserKqueue
+	NamedSems         []snapNamedSem
+	NamedSemsMap      map[string]uint32
+	Terminals         []snapTerminal
+	Shm               snapSysvShm
+	Sem               snapSysvSem
+	Msg               snapSysvMsg
+	SessTerms         map[uint32]uint32
+	FSEWatchers       []snapFSEWatcher
+	FSE               snapFSEvents
+	IOEntries         []snapIOEntry
+	IORootID          uint32
+	IOLastID          uint64
+	IOPowerID         uint64
+	IOPowerIter       int
+	IOPowerConn       int
+	IOKextIDs         map[string]uint64
+	IOKextIter        map[string]int
+	IOKextConn        map[string]int
+	IODriverIDs       []uint64
+	IODriverIter      []int
+	IODriverConn      []int
 	IOMainID          uint32
 	IOPowerPortID     uint32
 	IOPowerRootPortID uint32
 	IOResPortID       uint32
 	Identity          *Identity
 	IdentityBlob      []byte
-	MappedFiles    []snapMappedFile
-	Services       map[string]snapService
-	UserServices   map[string]snapService
-	Asked          map[string]bool
-	AskedOfUser    map[string]bool
-	Coalitions     uint64
-	CoalitionsHeld map[uint64]bool
-	AuditSessions  []snapAuditSessionKV
-	AuditNext      uint32
-	AuditPorts     map[uint32]uint32
-	JobHandles     map[uint32]xpcUUIDValue
-	JobMonitors    map[uint32][]uint32
-	Marks          map[string]map[uint32]bool
-	AgentSessions  []*snapKernControl
-	Default6       uint32
-	ExceptionsID   uint32
-	ResourcesGob   []byte
+	MappedFiles       []snapMappedFile
+	Services          map[string]snapService
+	UserServices      map[string]snapService
+	Asked             map[string]bool
+	AskedOfUser       map[string]bool
+	Coalitions        uint64
+	CoalitionsHeld    map[uint64]bool
+	AuditSessions     []snapAuditSessionKV
+	AuditNext         uint32
+	AuditPorts        map[uint32]uint32
+	JobHandles        map[uint32]xpcUUIDValue
+	JobMonitors       map[uint32][]uint32
+	Marks             map[string]map[uint32]bool
+	AgentSessions     []*snapKernControl
+	Default6          uint32
+	ExceptionsID      uint32
+	ResourcesGob      []byte
 
 	Profiles     []string
 	ProfilesErr  string
@@ -1433,30 +1396,30 @@ func (pb *pageBuilder) add(page []byte) int32 {
 const noSnapTime = math.MinInt64
 
 type snapEncoder struct {
-	m       *Machine
-	snapNow time.Time
-	pages   *pageBuilder
+	m         *Machine
+	snapNow   time.Time
+	pages     *pageBuilder
 	rwThreads map[*rangeWait]*thread
 
-	procIDs     map[*Process]uint32
-	threadIDs   map[*thread]uint32
-	portIDs     map[*port]uint32
-	portQueue   []*port
-	sharedIDs   map[*sharedMemory]uint32
-	spanIDs     map[*span]uint32
-	fdIDs       map[fd]uint32
-	fdQueue     []fd
-	statusIDs   map[*status]uint32
-	pipeIDs     map[*pipe]uint32
-	pairIDs     map[*socketPair]uint32
-	sockIDs     map[*socket]uint32
-	sockQueue   []*socket
-	kqIDs       map[*userKqueue]uint32
-	semIDs      map[*namedSemaphore]uint32
-	ttyIDs      map[*terminal]uint32
-	fseIDs      map[*fseWatcher]uint32
-	ioEntryIDs  map[*ioEntry]uint32
-	ioList      []*ioEntry
+	procIDs    map[*Process]uint32
+	threadIDs  map[*thread]uint32
+	portIDs    map[*port]uint32
+	portQueue  []*port
+	sharedIDs  map[*sharedMemory]uint32
+	spanIDs    map[*span]uint32
+	fdIDs      map[fd]uint32
+	fdQueue    []fd
+	statusIDs  map[*status]uint32
+	pipeIDs    map[*pipe]uint32
+	pairIDs    map[*socketPair]uint32
+	sockIDs    map[*socket]uint32
+	sockQueue  []*socket
+	kqIDs      map[*userKqueue]uint32
+	semIDs     map[*namedSemaphore]uint32
+	ttyIDs     map[*terminal]uint32
+	fseIDs     map[*fseWatcher]uint32
+	ioEntryIDs map[*ioEntry]uint32
+	ioList     []*ioEntry
 
 	hostIndex  map[hostFile]hostFileLoc
 	hostRemap  map[hostFile]hostFile // oldID in live mount -> cloned baseID in snap mountsDir
@@ -1485,166 +1448,56 @@ func (e *snapEncoder) threadID(t *thread) uint32 {
 	return e.threadIDs[t]
 }
 
-func (e *snapEncoder) portID(q *port) uint32 {
-	if q == nil {
+// assignID is v's id in ids, numbering it next (from 1) the first time it is seen and then
+// adding it to queue, when there is one. The zero value's id is 0.
+func assignID[T comparable](ids map[T]uint32, v T, queue *[]T) uint32 {
+	var zero T
+	if v == zero {
 		return 0
 	}
-	if id, ok := e.portIDs[q]; ok {
+	if id, ok := ids[v]; ok {
 		return id
 	}
-	id := uint32(len(e.portIDs) + 1)
-	e.portIDs[q] = id
-	e.portQueue = append(e.portQueue, q)
+	id := uint32(len(ids) + 1)
+	ids[v] = id
+	if queue != nil {
+		*queue = append(*queue, v)
+	}
 	return id
 }
 
-func (e *snapEncoder) sharedID(s *sharedMemory) uint32 {
-	if s == nil {
-		return 0
-	}
-	if id, ok := e.sharedIDs[s]; ok {
-		return id
-	}
-	id := uint32(len(e.sharedIDs) + 1)
-	e.sharedIDs[s] = id
-	return id
-}
+func (e *snapEncoder) portID(q *port) uint32 { return assignID(e.portIDs, q, &e.portQueue) }
+
+func (e *snapEncoder) sharedID(s *sharedMemory) uint32 { return assignID(e.sharedIDs, s, nil) }
 
 func (e *snapEncoder) spanID(sp *span) uint32 {
-	if sp == nil {
-		return 0
+	if sp != nil {
+		if _, ok := e.spanIDs[sp]; !ok {
+			e.sharedID(sp.of)
+		}
 	}
-	if id, ok := e.spanIDs[sp]; ok {
-		return id
-	}
-	e.sharedID(sp.of)
-	id := uint32(len(e.spanIDs) + 1)
-	e.spanIDs[sp] = id
-	return id
+	return assignID(e.spanIDs, sp, nil)
 }
 
-func (e *snapEncoder) statusID(st *status) uint32 {
-	if st == nil {
-		return 0
-	}
-	if id, ok := e.statusIDs[st]; ok {
-		return id
-	}
-	id := uint32(len(e.statusIDs) + 1)
-	e.statusIDs[st] = id
-	return id
-}
+func (e *snapEncoder) statusID(st *status) uint32 { return assignID(e.statusIDs, st, nil) }
 
-func (e *snapEncoder) pipeID(p *pipe) uint32 {
-	if p == nil {
-		return 0
-	}
-	if id, ok := e.pipeIDs[p]; ok {
-		return id
-	}
-	id := uint32(len(e.pipeIDs) + 1)
-	e.pipeIDs[p] = id
-	return id
-}
+func (e *snapEncoder) pipeID(p *pipe) uint32 { return assignID(e.pipeIDs, p, nil) }
 
-func (e *snapEncoder) pairID(sp *socketPair) uint32 {
-	if sp == nil {
-		return 0
-	}
-	if id, ok := e.pairIDs[sp]; ok {
-		return id
-	}
-	id := uint32(len(e.pairIDs) + 1)
-	e.pairIDs[sp] = id
-	return id
-}
+func (e *snapEncoder) pairID(sp *socketPair) uint32 { return assignID(e.pairIDs, sp, nil) }
 
-func (e *snapEncoder) sockID(s *socket) uint32 {
-	if s == nil {
-		return 0
-	}
-	if id, ok := e.sockIDs[s]; ok {
-		return id
-	}
-	id := uint32(len(e.sockIDs) + 1)
-	e.sockIDs[s] = id
-	e.sockQueue = append(e.sockQueue, s)
-	return id
-}
+func (e *snapEncoder) sockID(s *socket) uint32 { return assignID(e.sockIDs, s, &e.sockQueue) }
 
-func (e *snapEncoder) fdID(f fd) uint32 {
-	if f == nil {
-		return 0
-	}
-	if id, ok := e.fdIDs[f]; ok {
-		return id
-	}
-	id := uint32(len(e.fdIDs) + 1)
-	e.fdIDs[f] = id
-	e.fdQueue = append(e.fdQueue, f)
-	return id
-}
+func (e *snapEncoder) fdID(f fd) uint32 { return assignID(e.fdIDs, f, &e.fdQueue) }
 
-func (e *snapEncoder) kqID(q *userKqueue) uint32 {
-	if q == nil {
-		return 0
-	}
-	if id, ok := e.kqIDs[q]; ok {
-		return id
-	}
-	id := uint32(len(e.kqIDs) + 1)
-	e.kqIDs[q] = id
-	return id
-}
+func (e *snapEncoder) kqID(q *userKqueue) uint32 { return assignID(e.kqIDs, q, nil) }
 
-func (e *snapEncoder) semID(s *namedSemaphore) uint32 {
-	if s == nil {
-		return 0
-	}
-	if id, ok := e.semIDs[s]; ok {
-		return id
-	}
-	id := uint32(len(e.semIDs) + 1)
-	e.semIDs[s] = id
-	return id
-}
+func (e *snapEncoder) semID(s *namedSemaphore) uint32 { return assignID(e.semIDs, s, nil) }
 
-func (e *snapEncoder) ttyID(t *terminal) uint32 {
-	if t == nil {
-		return 0
-	}
-	if id, ok := e.ttyIDs[t]; ok {
-		return id
-	}
-	id := uint32(len(e.ttyIDs) + 1)
-	e.ttyIDs[t] = id
-	return id
-}
+func (e *snapEncoder) ttyID(t *terminal) uint32 { return assignID(e.ttyIDs, t, nil) }
 
-func (e *snapEncoder) fseID(w *fseWatcher) uint32 {
-	if w == nil {
-		return 0
-	}
-	if id, ok := e.fseIDs[w]; ok {
-		return id
-	}
-	id := uint32(len(e.fseIDs) + 1)
-	e.fseIDs[w] = id
-	return id
-}
+func (e *snapEncoder) fseID(w *fseWatcher) uint32 { return assignID(e.fseIDs, w, nil) }
 
-func (e *snapEncoder) ioEntryID(en *ioEntry) uint32 {
-	if en == nil {
-		return 0
-	}
-	if id, ok := e.ioEntryIDs[en]; ok {
-		return id
-	}
-	id := uint32(len(e.ioEntryIDs) + 1)
-	e.ioEntryIDs[en] = id
-	e.ioList = append(e.ioList, en)
-	return id
-}
+func (e *snapEncoder) ioEntryID(en *ioEntry) uint32 { return assignID(e.ioEntryIDs, en, &e.ioList) }
 
 func (e *snapEncoder) locOf(id hostFile) (snapHostFile, hostFileLoc) {
 	if id == (hostFile{}) {
@@ -1775,20 +1628,12 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 			}
 		}
 
-		var dirModes []struct {
-			rel  string
-			mode os.FileMode
-			mtim time.Time
-		}
+		var dirModes []dirMode
 		if err := e.flattenSubtree(i, mt, dstRoot, ".", &dirModes); err != nil {
 			dstRoot.Close()
 			return nil, false, err
 		}
-		for j := len(dirModes) - 1; j >= 0; j-- {
-			dm := dirModes[j]
-			_ = dstRoot.Chmod(dm.rel, dm.mode)
-			_ = dstRoot.Chtimes(dm.rel, time.Time{}, dm.mtim)
-		}
+		applyDirModes(dstRoot, dirModes)
 		dstRoot.Close()
 
 		// Record any filled metadata belonging to this mount using remapped inodes.
@@ -1828,7 +1673,6 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 		}
 
 		out[i] = snapMount{
-			Idx:        i,
 			Guest:      mt.guest,
 			Data:       mt.dataOn != 0,
 			SubDir:     subName,
@@ -1842,18 +1686,11 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 		if err := os.WriteFile(filledPath, []byte(strings.Join(filledLines, "\n")+"\n"), 0o600); err != nil {
 			return nil, false, err
 		}
-		for i := range out {
-			out[i].FilledName = "filled"
-		}
 	}
 	return out, hasFilled, nil
 }
 
-func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root, rel string, dirModes *[]struct {
-	rel  string
-	mode os.FileMode
-	mtim time.Time
-}) error {
+func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root, rel string, dirModes *[]dirMode) error {
 	names, _, err := mt.readDir(rel, e.m.said)
 	if err != nil {
 		return err
@@ -1870,7 +1707,7 @@ func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root
 		}
 		oldID := hostFileOf(&srcSt)
 		e.hostIndex[oldID] = hostFileLoc{MountIdx: mountIdx, Rel: child}
-		mtim := time.Unix(srcSt.Mtimespec.Sec, srcSt.Mtimespec.Nsec)
+		mtim := modTime(&srcSt)
 		switch srcSt.Mode & syscall.S_IFMT {
 		case syscall.S_IFDIR:
 			if err := dstRoot.Mkdir(child, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -1881,11 +1718,7 @@ func (e *snapEncoder) flattenSubtree(mountIdx int, mt *mounted, dstRoot *os.Root
 				return err
 			}
 			e.hostRemap[oldID] = hostFileOf(&dstSt)
-			*dirModes = append(*dirModes, struct {
-				rel  string
-				mode os.FileMode
-				mtim time.Time
-			}{child, os.FileMode(srcSt.Mode & 0o7777), mtim})
+			*dirModes = append(*dirModes, dirMode{child, os.FileMode(srcSt.Mode & 0o7777), mtim})
 			if err := e.flattenSubtree(mountIdx, mt, dstRoot, child, dirModes); err != nil {
 				return err
 			}
@@ -1967,115 +1800,115 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		osMap = map[string]string{}
 	}
 	sm := snapshotMachine{
-		Magic:        snapshotMagic,
-		Platform:     platform,
-		CacheUUID:    cacheUUID,
-		HasMain:      m.hasMain && len(m.procs) > 0,
-		OS:           osMap,
-		User:         toSnapUser(m.user),
-		CacheDir:     m.cfg.CacheDir,
-		CacheName:    cacheName,
-		Dyld:         m.dyld,
-		ClockElapNs:  int64(e.snapNow.Sub(m.clock.boot)),
-		DeadlineNs:   e.relTime(m.deadline),
-		SettlingNs:   e.relTime(m.settling),
-		Mounts:       mounts,
-		MountsData:   hasFilled,
-		RunningID:    e.procID(m.running),
-		HasKext:      m.kext != nil,
-		Services:     map[string]snapService{},
-		UserServices: map[string]snapService{},
-		NamedShared:  map[string]uint32{},
-		NamedSemsMap: map[string]uint32{},
-		Asked:        maps.Clone(m.asked),
-		AskedOfUser:  maps.Clone(m.askedOfUser),
-		Coalitions:   m.coalitions,
-		CoalitionsHeld: maps.Clone(m.coalitionsHeld),
-		AuditNext:    m.auditNext,
-		AuditPorts:   map[uint32]uint32{},
-		JobHandles:   map[uint32]xpcUUIDValue{},
-		JobMonitors:  map[uint32][]uint32{},
-		Marks:        cloneBoolUint32Map(m.marks),
-		Default6:     m.default6,
-		ExceptionsID: e.portID(m.exceptions),
-		Profiles:     slices.Clone(m.profiles),
-		ProfilesErr:  errText(m.profilesErr),
-		SetClassCall: m.sandboxSetClassCall,
-		SetClassDone: m.sandboxSetClassDone,
-		BastionCall:  m.sandboxBastionCall,
-		BastionDone:  m.sandboxBastionDone,
-		ProtVolCalls: m.protectedVolumeCalls,
-		ProtVolDone:  m.protectedVolumeDone,
-		Bastion:      slices.Clone(m.bastion),
-		ClassMapErr:  errText(m.classMapErr),
-		ClassMapRead: m.classMapRead,
-		ClassNums:    maps.Clone(m.classNumbers),
-		SocketsLoaded: m.socketsLoaded,
-		LoadedStarted: m.loadedStarted,
-		ControlUnits: m.controlUnits,
-		TCPTried6:    m.tcpTried6,
-		TCPMade6:     m.tcpMade6,
-		TCPTried:     m.tcpTried,
-		TCPMade:      m.tcpMade,
-		TCPPorts:     map[uint16]*snapTCPPort{},
-		TCPListeners: map[snapTCPSlot]uint32{},
-		UDPPorts:     map[uint16][]uint32{},
-		UDPLast:      m.udpLast,
-		TCPLast:      m.tcpLast,
-		TCPLow:       m.tcpLow,
-		UDPLow:       m.udpLow,
-		VnodeWatched: m.vnodeWatched,
-		FileWatched:  m.fileWatched,
-		Version:      m.version,
-		VersionErr:   errText(m.versionErr),
-		UUID:         slices.Clone(m.uuid),
-		UUIDErr:      errText(m.uuidErr),
-		LogStrings:   slices.Clone(m.logStrings),
-		LogStringsErr: errText(m.logStringsErr),
-		CPUType:      m.cpuType,
-		CPUSubtype:   m.cpuSubtype,
-		CPURead:      m.cpuRead,
-		CPUErr:       errText(m.cpuErr),
-		Layout:       slices.Clone(m.layout),
-		LayoutErr:    errText(m.layoutErr),
-		ZoneOffset:   m.zoneOffset,
-		PowerAggr:    maps.Clone(m.powerAggressiveness),
-		PowerAssert:  m.powerUserAssertions,
-		PowerClamshell: m.powerClamshellState,
-		Logins:       maps.Clone(m.logins),
-		Resolver:     m.resolver,
-		Caches:       m.caches,
-		MulticastRoute: m.multicastRoute,
-		EventID:      m.eventID,
-		PipeCounter:  m.pipes,
-		HostPortID:   e.portID(m.host),
-		ClocksPortID: e.portID(m.clocks),
-		PsetPortID:   e.portID(m.pset),
-		Seen:         map[snapFileID]string{},
-		LockNames:    maps.Clone(m.lockNames),
-		SystemWritten: m.systemWritten,
-		LockSeq:      m.lockSeq,
-		Uniques:      m.uniques,
-		Versions:     m.versions,
-		Started:      m.started,
-		JobStarts:    maps.Clone(m.jobStarts),
-		SessTerms:    map[uint32]uint32{},
-		IOPowerID:    m.ioPowerID,
-		IOPowerIter:  m.ioPowerIterRefs,
-		IOPowerConn:  m.ioPowerConns,
-		IOKextIDs:    maps.Clone(m.ioKextIDs),
-		IOKextIter:   maps.Clone(m.ioKextIterRefs),
-		IOKextConn:   maps.Clone(m.ioKextConns),
-		IODriverIDs:  slices.Clone(m.ioDriverIDs),
-		IODriverIter: slices.Clone(m.ioDriverIterRefs),
-		IODriverConn: slices.Clone(m.ioDriverConns),
+		Magic:             snapshotMagic,
+		Platform:          platform,
+		CacheUUID:         cacheUUID,
+		HasMain:           m.hasMain && len(m.procs) > 0,
+		OS:                osMap,
+		User:              toSnapUser(m.user),
+		CacheDir:          m.cfg.CacheDir,
+		CacheName:         cacheName,
+		Dyld:              m.dyld,
+		ClockElapNs:       int64(e.snapNow.Sub(m.clock.boot)),
+		DeadlineNs:        e.relTime(m.deadline),
+		SettlingNs:        e.relTime(m.settling),
+		Mounts:            mounts,
+		MountsData:        hasFilled,
+		RunningID:         e.procID(m.running),
+		HasKext:           m.kext != nil,
+		Services:          map[string]snapService{},
+		UserServices:      map[string]snapService{},
+		NamedShared:       map[string]uint32{},
+		NamedSemsMap:      map[string]uint32{},
+		Asked:             maps.Clone(m.asked),
+		AskedOfUser:       maps.Clone(m.askedOfUser),
+		Coalitions:        m.coalitions,
+		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
+		AuditNext:         m.auditNext,
+		AuditPorts:        map[uint32]uint32{},
+		JobHandles:        map[uint32]xpcUUIDValue{},
+		JobMonitors:       map[uint32][]uint32{},
+		Marks:             cloneValues(m.marks, maps.Clone),
+		Default6:          m.default6,
+		ExceptionsID:      e.portID(m.exceptions),
+		Profiles:          slices.Clone(m.profiles),
+		ProfilesErr:       errText(m.profilesErr),
+		SetClassCall:      m.sandboxSetClassCall,
+		SetClassDone:      m.sandboxSetClassDone,
+		BastionCall:       m.sandboxBastionCall,
+		BastionDone:       m.sandboxBastionDone,
+		ProtVolCalls:      m.protectedVolumeCalls,
+		ProtVolDone:       m.protectedVolumeDone,
+		Bastion:           slices.Clone(m.bastion),
+		ClassMapErr:       errText(m.classMapErr),
+		ClassMapRead:      m.classMapRead,
+		ClassNums:         maps.Clone(m.classNumbers),
+		SocketsLoaded:     m.socketsLoaded,
+		LoadedStarted:     m.loadedStarted,
+		ControlUnits:      m.controlUnits,
+		TCPTried6:         m.tcpTried6,
+		TCPMade6:          m.tcpMade6,
+		TCPTried:          m.tcpTried,
+		TCPMade:           m.tcpMade,
+		TCPPorts:          map[uint16]*snapTCPPort{},
+		TCPListeners:      map[snapTCPSlot]uint32{},
+		UDPPorts:          map[uint16][]uint32{},
+		UDPLast:           m.udpLast,
+		TCPLast:           m.tcpLast,
+		TCPLow:            m.tcpLow,
+		UDPLow:            m.udpLow,
+		VnodeWatched:      m.vnodeWatched,
+		FileWatched:       m.fileWatched,
+		Version:           m.version,
+		VersionErr:        errText(m.versionErr),
+		UUID:              slices.Clone(m.uuid),
+		UUIDErr:           errText(m.uuidErr),
+		LogStrings:        slices.Clone(m.logStrings),
+		LogStringsErr:     errText(m.logStringsErr),
+		CPUType:           m.cpuType,
+		CPUSubtype:        m.cpuSubtype,
+		CPURead:           m.cpuRead,
+		CPUErr:            errText(m.cpuErr),
+		Layout:            slices.Clone(m.layout),
+		LayoutErr:         errText(m.layoutErr),
+		ZoneOffset:        m.zoneOffset,
+		PowerAggr:         maps.Clone(m.powerAggressiveness),
+		PowerAssert:       m.powerUserAssertions,
+		PowerClamshell:    m.powerClamshellState,
+		Logins:            maps.Clone(m.logins),
+		Resolver:          m.resolver,
+		Caches:            m.caches,
+		MulticastRoute:    m.multicastRoute,
+		EventID:           m.eventID,
+		PipeCounter:       m.pipes,
+		HostPortID:        e.portID(m.host),
+		ClocksPortID:      e.portID(m.clocks),
+		PsetPortID:        e.portID(m.pset),
+		Seen:              map[snapFileID]string{},
+		LockNames:         maps.Clone(m.lockNames),
+		SystemWritten:     m.systemWritten,
+		LockSeq:           m.lockSeq,
+		Uniques:           m.uniques,
+		Versions:          m.versions,
+		Started:           m.started,
+		JobStarts:         maps.Clone(m.jobStarts),
+		SessTerms:         map[uint32]uint32{},
+		IOPowerID:         m.ioPowerID,
+		IOPowerIter:       m.ioPowerIterRefs,
+		IOPowerConn:       m.ioPowerConns,
+		IOKextIDs:         maps.Clone(m.ioKextIDs),
+		IOKextIter:        maps.Clone(m.ioKextIterRefs),
+		IOKextConn:        maps.Clone(m.ioKextConns),
+		IODriverIDs:       slices.Clone(m.ioDriverIDs),
+		IODriverIter:      slices.Clone(m.ioDriverIterRefs),
+		IODriverConn:      slices.Clone(m.ioDriverConns),
 		IOMainID:          e.portID(m.ioMain),
 		IOPowerPortID:     e.portID(m.ioPower),
 		IOPowerRootPortID: e.portID(m.ioPowerRoot),
 		IOResPortID:       e.portID(m.ioResources),
 		IdentityBlob:      slices.Clone(m.identityBlob),
-		IORootID:     e.ioEntryID(m.ioRoot),
-		IOLastID:     m.ioLastID,
+		IORootID:          e.ioEntryID(m.ioRoot),
+		IOLastID:          m.ioLastID,
 	}
 	if m.cfg.Identity != nil {
 		id := *m.cfg.Identity
@@ -3021,33 +2854,33 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
 			Most: p.childrenUsed.most, Minor: p.childrenUsed.minor, Major: p.childrenUsed.major, Waits: p.childrenUsed.waits,
 		},
-		ParentID:        e.procID(p.parent),
-		PGroup:          p.pgroup,
-		Session:         p.session,
-		Execed:          p.execed,
-		BeganNs:         e.relTime(p.began),
-		TaskReadID:      e.portID(p.taskRead),
-		MustBe:          toSnapSameProcess(p.mustBe),
-		Policy:          snapTaskPolicy{Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
-		TargetTID:       e.threadID(p.target),
-		Dirtying:        uint32(p.dirtying),
-		FDRoom:          p.fdRoom,
+		ParentID:   e.procID(p.parent),
+		PGroup:     p.pgroup,
+		Session:    p.session,
+		Execed:     p.execed,
+		BeganNs:    e.relTime(p.began),
+		TaskReadID: e.portID(p.taskRead),
+		MustBe:     toSnapSameProcess(p.mustBe),
+		Policy:     snapTaskPolicy{Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
+		TargetTID:  e.threadID(p.target),
+		Dirtying:   uint32(p.dirtying),
+		FDRoom:     p.fdRoom,
 		Lineage: snapLineage{
 			UUID: p.lineage.uuid, Unique: p.lineage.unique, ParentUnique: p.lineage.parentUnique,
 			Version: p.lineage.version, ParentVersion: p.lineage.parentVersion,
 		},
-		TaskID:          e.portID(p.task),
-		Started:         p.started,
-		Argc:            p.argc,
-		PPID:            p.ppid,
-		Reaped:          p.reaped,
-		StdioID:         e.procID(p.stdio),
-		Cloexec:         maps.Clone(p.cloexec),
-		Guards:          maps.Clone(p.guards),
-		GuardVals:       maps.Clone(p.guardVals),
-		Special:         map[int32]uint32{},
-		ExcPorts:        map[int]snapExcAction{},
-		Clofork:         maps.Clone(p.clofork),
+		TaskID:    e.portID(p.task),
+		Started:   p.started,
+		Argc:      p.argc,
+		PPID:      p.ppid,
+		Reaped:    p.reaped,
+		StdioID:   e.procID(p.stdio),
+		Cloexec:   maps.Clone(p.cloexec),
+		Guards:    maps.Clone(p.guards),
+		GuardVals: maps.Clone(p.guardVals),
+		Special:   map[int32]uint32{},
+		ExcPorts:  map[int]snapExcAction{},
+		Clofork:   maps.Clone(p.clofork),
 		CPU: snapCPUTimes{
 			Timers: [2]snapCPUTimer{
 				{Left: int64(p.cpu.timers[0].left), Interval: int64(p.cpu.timers[0].interval)},
@@ -3056,15 +2889,15 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Limit: p.cpu.limit, Limited: p.cpu.limited, Seen: p.cpu.seen,
 			LookedNs: e.relTime(p.cpu.looked), Spun: p.cpu.spun, Counting: p.cpu.counting, UntilNs: e.relTime(p.cpu.until),
 		},
-		Sugid:      p.sugid,
-		Privexec:   p.privexec,
-		Others:     toSnapOtherIDs(p.others),
-		PageWise:   p.pageWise,
-		CacheDir:   p.cacheDir,
-		Inodes:     maps.Clone(p.inodes),
-		Slide:      p.slide,
-		SlideSet:   p.slideSet,
-		ImageInfo:  p.imageInfo,
+		Sugid:     p.sugid,
+		Privexec:  p.privexec,
+		Others:    toSnapOtherIDs(p.others),
+		PageWise:  p.pageWise,
+		CacheDir:  p.cacheDir,
+		Inodes:    maps.Clone(p.inodes),
+		Slide:     p.slide,
+		SlideSet:  p.slideSet,
+		ImageInfo: p.imageInfo,
 	}
 	if len(p.along) > 0 {
 		sp.Along = slices.Sorted(maps.Keys(p.along))
@@ -3714,32 +3547,18 @@ func (s *Snapshot) Save(dir string) error {
 		return err
 	}
 
-	// Copy/clone each mount tree cleanly and note exact new disk dev/ino if changed.
+	// Clone each mount tree, keeping the old→new inode map for the filled record.
+	remap := map[hostFile]hostFile{}
 	for i := range s.state.Mounts {
 		sm := &s.state.Mounts[i]
-		src := filepath.Join(s.mountsDir, sm.SubDir)
-		dst := filepath.Join(mountsOut, sm.SubDir)
-		remap, err := cloneMountTree(src, dst)
+		mRemap, err := cloneMountTree(filepath.Join(s.mountsDir, sm.SubDir), filepath.Join(mountsOut, sm.SubDir))
 		if err != nil {
 			return fmt.Errorf("save snapshot mount %s: %w", sm.Guest, err)
 		}
-		_ = remap
+		maps.Copy(remap, mRemap)
 	}
 	if s.state.MountsData {
-		srcFilled := filepath.Join(s.mountsDir, "filled")
-		dstFilled := filepath.Join(mountsOut, "filled")
-		// Remap any mount inodes inside filled when cloned onto another filesystem/directory.
-		fullRemap := map[hostFile]hostFile{}
-		for i := range s.state.Mounts {
-			sm := &s.state.Mounts[i]
-			src := filepath.Join(s.mountsDir, sm.SubDir)
-			dst := filepath.Join(mountsOut, sm.SubDir)
-			mRemap, err := collectTreeRemap(src, dst)
-			if err == nil {
-				maps.Copy(fullRemap, mRemap)
-			}
-		}
-		if err := rewriteFilledRecord(srcFilled, dstFilled, fullRemap); err != nil {
+		if err := rewriteFilledRecord(filepath.Join(s.mountsDir, "filled"), filepath.Join(mountsOut, "filled"), remap); err != nil {
 			return fmt.Errorf("save snapshot filled record: %w", err)
 		}
 	}
@@ -3755,33 +3574,6 @@ func (s *Snapshot) Save(dir string) error {
 		return fmt.Errorf("encode snapshot state: %w", err)
 	}
 	return os.WriteFile(filepath.Join(dir, "state.gob"), stateBuf.Bytes(), 0o600)
-}
-
-func collectTreeRemap(srcDir, dstDir string) (map[hostFile]hostFile, error) {
-	remap := map[hostFile]hostFile{}
-	var walk func(rel string) error
-	walk = func(rel string) error {
-		srcPath, dstPath := filepath.Join(srcDir, rel), filepath.Join(dstDir, rel)
-		var sSt, dSt syscall.Stat_t
-		if syscall.Lstat(srcPath, &sSt) != nil || syscall.Lstat(dstPath, &dSt) != nil {
-			return nil
-		}
-		remap[hostFileOf(&sSt)] = hostFileOf(&dSt)
-		if sSt.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-			return nil
-		}
-		entries, err := os.ReadDir(srcPath)
-		if err != nil {
-			return err
-		}
-		for _, ent := range entries {
-			if err := walk(filepath.Join(rel, ent.Name())); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return remap, walk(".")
 }
 
 // LoadSnapshot reads a saved snapshot directory from disk, memory-mapping pages.bin when non-empty.
@@ -3827,14 +3619,13 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 		pageData:   pageData,
 		mmapBacked: mmapBacked,
 		mountsDir:  filepath.Join(dir, "mounts"),
-		dir:        dir,
 	}, nil
 }
 
 // ---- Restore / Instantiate ----
 
 type snapDecoder struct {
-	beyond []*socket // the guest's ends of connections beyond the machine, reset once restored
+	beyond     []*socket // the guest's ends of connections beyond the machine, reset once restored
 	snap       *Snapshot
 	m          *Machine
 	cfg        SnapshotRunConfig
@@ -3866,33 +3657,13 @@ func (d *snapDecoder) absTime(relNs int64) time.Time {
 	return d.now.Add(time.Duration(relNs))
 }
 
-func (d *snapDecoder) proc(id uint32) *Process {
-	if id == 0 {
-		return nil
-	}
-	return d.procs[id]
-}
+func (d *snapDecoder) proc(id uint32) *Process { return d.procs[id] } // 0 is never an id
 
-func (d *snapDecoder) thread(id uint32) *thread {
-	if id == 0 {
-		return nil
-	}
-	return d.threads[id]
-}
+func (d *snapDecoder) thread(id uint32) *thread { return d.threads[id] } // 0 is never an id
 
-func (d *snapDecoder) port(id uint32) *port {
-	if id == 0 {
-		return nil
-	}
-	return d.ports[id]
-}
+func (d *snapDecoder) port(id uint32) *port { return d.ports[id] } // 0 is never an id
 
-func (d *snapDecoder) shared(id uint32) *sharedMemory {
-	if id == 0 {
-		return nil
-	}
-	return d.shareds[id]
-}
+func (d *snapDecoder) shared(id uint32) *sharedMemory { return d.shareds[id] } // 0 is never an id
 
 func (d *snapDecoder) remapHF(orig snapHostFile, loc hostFileLoc) hostFile {
 	ohf := fromSnapHostFile(orig)
@@ -3920,26 +3691,9 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	if cfg.Cache != nil && s.state.CacheUUID != ([16]byte{}) && cfg.Cache.UUID != s.state.CacheUUID {
 		return nil, fmt.Errorf("snapshot cache UUID %x does not match open cache %x", s.state.CacheUUID, cfg.Cache.UUID)
 	}
-	backend, err := ResolveBackend(cfg.Backend)
+	backend, cpus, err := machineBackend(cfg.Config)
 	if err != nil {
 		return nil, err
-	}
-	if backend == BackendUnicorn {
-		if err := loadUnicorn(cfg.Unicorn); err != nil {
-			return nil, err
-		}
-	}
-	cpus := cfg.CPUs
-	if cpus <= 0 {
-		cpus = 1
-	}
-	if cpus > 1 {
-		if backend == BackendUnicorn {
-			return nil, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", cpus)
-		}
-		if maxN := vmMaxHostVCPUs(); cpus > maxN {
-			return nil, fmt.Errorf("--cpus %d exceeds the host hypervisor limit of %d", cpus, maxN)
-		}
 	}
 
 	now := time.Now()
@@ -3957,7 +3711,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	}()
 
 	// Prepare writable overlay mounts layered over immutable s.mountsDir/<subDir>.
-	mountsSpec, mountOwned, relocated, baseRemap, err := s.prepareInstantiateMounts(cfg)
+	mountsSpec, mountOwned, relocated, err := s.prepareInstantiateMounts(cfg)
 	ownedDirs = append(ownedDirs, mountOwned...)
 	if err != nil {
 		return nil, err
@@ -3993,50 +3747,14 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		id := *s.state.Identity
 		identity = &id
 	}
-	mCfg := Config{
-		Backend:         cfg.Backend,
-		CPUs:            cpus,
-		Unicorn:         cfg.Unicorn,
-		Identity:        identity,
-		Cache:           cfg.Cache,
-		CacheDir:        cmp.Or(cfg.CacheDir, s.state.CacheDir),
-		Home:            cfg.Home,
-		Mounts:          cfg.Mounts,
-		Hooks:           cfg.Hooks,
-		Dyld:            dyld,
-		Drivers:         cfg.Drivers,
-		DeviceTree:      cfg.DeviceTree,
-		ChipBoard:       cfg.ChipBoard,
-		KernelCache:     cfg.KernelCache,
-		KernelReading:   cfg.KernelReading,
-		TrustCaches:     cfg.TrustCaches,
-		Stdout:          cfg.Stdout,
-		Stderr:          cfg.Stderr,
-		System:          cfg.System,
-		Program:         cfg.Program,
-		Passwd:          cfg.Passwd,
-		Launch:          cfg.Launch,
-		AppService:      cfg.AppService,
-		SocketJobs:      cfg.SocketJobs,
-		AtLoad:          cfg.AtLoad,
-		HostSpecialPort: cfg.HostSpecialPort,
-		ServiceOwner:    cfg.ServiceOwner,
-		JobByLabel:      cfg.JobByLabel,
-		Trace:           cfg.Trace,
-		Survey:          cfg.Survey,
-		Network:         cfg.Network,
-		Terminal:        cfg.Terminal,
-		OS:              osMap,
-	}
+	mCfg := cfg.Config
+	mCfg.CPUs = cpus
+	mCfg.Identity = identity
+	mCfg.CacheDir = cmp.Or(cfg.CacheDir, s.state.CacheDir)
+	mCfg.Dyld = dyld
+	mCfg.OS = osMap
+	mCfg.Data, mCfg.DataBase, mCfg.SkipSettle = "", "", false // the mounts above are the data; settling is skipSettle below
 
-	asked := maps.Clone(s.state.Asked)
-	if asked == nil {
-		asked = map[string]bool{}
-	}
-	askedOfUser := maps.Clone(s.state.AskedOfUser)
-	if askedOfUser == nil {
-		askedOfUser = map[string]bool{}
-	}
 	m = &Machine{
 		cfg:                  mCfg,
 		cpus:                 cpus,
@@ -4046,8 +3764,8 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		mounts:               mounts,
 		services:             map[string]*service{},
 		userServices:         map[string]*service{},
-		asked:                asked,
-		askedOfUser:          askedOfUser,
+		asked:                cloneMapOrNew(s.state.Asked),
+		askedOfUser:          cloneMapOrNew(s.state.AskedOfUser),
 		named:                map[string]*sharedMemory{},
 		xattrs:               map[hostFile]map[string][]byte{},
 		owners:               map[hostFile]Owner{},
@@ -4067,7 +3785,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		auditPorts:           map[uint32]*port{},
 		jobHandles:           map[*Process]xpcUUIDValue{},
 		jobMonitors:          map[*Process][]*port{},
-		marks:                cloneBoolUint32Map(s.state.Marks),
+		marks:                cloneValues(s.state.Marks, maps.Clone),
 		default6:             s.state.Default6,
 		profiles:             slices.Clone(s.state.Profiles),
 		profilesErr:          errFromText(s.state.ProfilesErr),
@@ -4245,7 +3963,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		ttys:      map[uint32]*terminal{},
 		fses:      map[uint32]*fseWatcher{},
 		ioEntries: map[uint32]*ioEntry{},
-		baseRemap: baseRemap,
+		baseRemap: map[hostFile]hostFile{},
 	}
 
 	m.deadline = dec.absTime(s.state.DeadlineNs)
@@ -4261,15 +3979,14 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	return m, nil
 }
 
-func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Mount, owned []string, relocated []bool, hfRemap map[hostFile]hostFile, err error) {
-	hfRemap = map[hostFile]hostFile{}
+func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Mount, owned []string, relocated []bool, err error) {
 	relocated = make([]bool, len(s.state.Mounts))
 
 	upperDataRoot := cfg.Data
 	if upperDataRoot == "" && len(s.state.Mounts) > 0 {
 		d, err := os.MkdirTemp("", "ipswrun-snap-upper-*")
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		upperDataRoot = d
 		owned = append(owned, d)
@@ -4281,7 +3998,7 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 	} else {
 		h, err := os.MkdirTemp("", "ipswrun-snap-home-*")
 		if err != nil {
-			return nil, owned, nil, nil, err
+			return nil, owned, nil, err
 		}
 		homeHost = h
 		owned = append(owned, h)
@@ -4303,14 +4020,14 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 		if sm.HasHome {
 			upperHost = homeHost
 			if err := os.MkdirAll(upperHost, 0o755); err != nil {
-				return nil, owned, nil, nil, err
+				return nil, owned, nil, err
 			}
 		} else if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
 			upperHost = em.Host
 		} else {
 			upperHost = filepath.Join(upperDataRoot, "volume", sm.SubDir)
 			if err := os.MkdirAll(upperHost, 0o755); err != nil {
-				return nil, owned, nil, nil, err
+				return nil, owned, nil, err
 			}
 		}
 		mtSpec := Mount{
@@ -4319,8 +4036,8 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 			Base:  baseSub,
 			Data:  sm.Data,
 		}
-		if sm.FilledName != "" {
-			mtSpec.BaseRecord = filepath.Join(s.mountsDir, sm.FilledName)
+		if s.state.MountsData {
+			mtSpec.BaseRecord = filepath.Join(s.mountsDir, "filled")
 			mtSpec.Record = filepath.Join(upperDataRoot, "filled")
 		}
 		if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
@@ -4335,13 +4052,7 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 				tmplPrefix = ""
 			}
 			mtSpec.Template = func(rel string) (TemplateEntry, error) {
-				var p string
-				if tmplPrefix != "" {
-					p = pathpkg.Join(tmplPrefix, guestMount, rel)
-				} else {
-					p = pathpkg.Join(guestMount, rel)
-				}
-				sf, err := cfg.System(p)
+				sf, err := cfg.System(pathpkg.Join(tmplPrefix, guestMount, rel))
 				if err != nil {
 					if errors.Is(err, fs.ErrNotExist) {
 						return TemplateEntry{}, nil
@@ -4363,7 +4074,7 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 		}
 		specs = append(specs, mtSpec)
 	}
-	return specs, owned, relocated, hfRemap, nil
+	return specs, owned, relocated, nil
 }
 
 func (d *snapDecoder) decode() error {
@@ -5843,10 +5554,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		if ts.RangeWait != nil {
 			rw := ts.RangeWait
 			th.rangeWait = &rangeWait{
-				id: d.remapHF(rw.ID, rw.Loc),
+				id:    d.remapHF(rw.ID, rw.Loc),
 				owner: lockOwner{pid: rw.OwnerPID, file: d.statuses[rw.OwnerStID], whole: rw.OwnerWhole},
-				from: rw.From, to: rw.To, write: rw.Write,
-				on: lockOwner{pid: rw.OnPID, file: d.statuses[rw.OnStID], whole: rw.OnWhole},
+				from:  rw.From, to: rw.To, write: rw.Write,
+				on:  lockOwner{pid: rw.OnPID, file: d.statuses[rw.OnStID], whole: rw.OnWhole},
 				seq: rw.Seq, woken: rw.Woken,
 			}
 		}
@@ -6017,24 +5728,14 @@ func cloneMapOrNew[M ~map[K]V, K comparable, V any](src M) M {
 	return maps.Clone(src)
 }
 
-func cloneBoolUint32Map(in map[string]map[uint32]bool) map[string]map[uint32]bool {
+// cloneValues copies a map one level deeper than maps.Clone, cloning each value with c.
+func cloneValues[M ~map[K]V, K comparable, V any](in M, c func(V) V) M {
 	if in == nil {
 		return nil
 	}
-	out := make(map[string]map[uint32]bool, len(in))
+	out := make(M, len(in))
 	for k, v := range in {
-		out[k] = maps.Clone(v)
-	}
-	return out
-}
-
-func cloneByteSliceMap32(in map[uint32][]byte) map[uint32][]byte {
-	if in == nil {
-		return nil
-	}
-	out := make(map[uint32][]byte, len(in))
-	for k, v := range in {
-		out[k] = slices.Clone(v)
+		out[k] = c(v)
 	}
 	return out
 }
@@ -6164,7 +5865,6 @@ func (m *Machine) portsForKextFixup() []*port {
 }
 
 // Keep reference to unix package used for platform-portable alignment or future mmap hints.
-var _ = unix.MAP_PRIVATE
 
 // hostSaid is what the host says of a connection's socket now (TCP_INFO, TCP_CONNECTION_INFO),
 // or said as it was closed.
@@ -6185,10 +5885,9 @@ func hostSaid(o *outbound) [2][]byte {
 // nonZeroPages are the pages of data that are not all zero, each a copy.
 func nonZeroPages(data []byte) []snapStoreChunk {
 	var out []snapStoreChunk
-	var zero [pageSize]byte
 	for off := 0; off < len(data); off += pageSize {
 		b := data[off:min(off+pageSize, len(data))]
-		if !bytes.Equal(b, zero[:len(b)]) {
+		if !isAllZero(b) {
 			out = append(out, snapStoreChunk{Off: uint64(off), Data: slices.Clone(b)})
 		}
 	}

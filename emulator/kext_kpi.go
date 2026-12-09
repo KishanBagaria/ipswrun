@@ -1424,7 +1424,7 @@ func (k *kextHost) retainOSObject(obj uint64) {
 
 // ---- KPI Handler Implementations ----
 
-func kpiReturnZero(k *kextHost)       { k.setX(0, 0) }
+func kpiReturnZero(k *kextHost) { k.setX(0, 0) }
 
 func kpiMemMapTaggedRelease(k *kextHost) {
 	if osTR := k.symByName["__ZNK8OSObject13taggedReleaseEPKv"]; osTR != 0 {

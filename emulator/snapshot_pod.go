@@ -83,10 +83,10 @@ func fromSnapDatagram(d snapDatagram) datagram {
 }
 
 type snapUDPDatagram struct {
-	Data                    []byte
-	Port                    uint16
-	Older                   bool
-	From                    []byte
+	Data                     []byte
+	Port                     uint16
+	Older                    bool
+	From                     []byte
 	Stamp, ContStamp, Beside []byte
 }
 
@@ -129,14 +129,14 @@ func toSnapNecpSession(s *necpSession) *snapNecpSession {
 	if s == nil {
 		return nil
 	}
-	return &snapNecpSession{Last: s.last, Policies: cloneByteSliceMap32(s.policies), Priority: s.priority}
+	return &snapNecpSession{Last: s.last, Policies: cloneValues(s.policies, slices.Clone), Priority: s.priority}
 }
 
 func fromSnapNecpSession(s *snapNecpSession) *necpSession {
 	if s == nil {
 		return nil
 	}
-	return &necpSession{last: s.Last, policies: cloneByteSliceMap32(s.Policies), priority: s.Priority}
+	return &necpSession{last: s.Last, policies: cloneValues(s.Policies, slices.Clone), priority: s.Priority}
 }
 
 type snapNecpClientEntry struct {
@@ -207,13 +207,6 @@ func toSnapDNSConn(c *dnsConn) *snapDNSConn {
 	return &snapDNSConn{Shared: c.shared, Closed: c.closed}
 }
 
-func fromSnapDNSConn(c *snapDNSConn) *dnsConn {
-	if c == nil {
-		return nil
-	}
-	return &dnsConn{shared: c.Shared, closed: c.Closed}
-}
-
 type snapNetAgent struct {
 	Body     []byte
 	Uses     uint64
@@ -244,14 +237,14 @@ func fromSnapNetAgent(a *snapNetAgent) *netAgent {
 }
 
 type snapKevent struct {
-	Ident         uint64
-	Filter        int16
-	Flags         uint16
-	Qos           uint32
-	Udata         uint64
+	Ident          uint64
+	Filter         int16
+	Flags          uint16
+	Qos            uint32
+	Udata          uint64
 	Fflags, Xflags uint32
-	Data          int64
-	Ext           [4]uint64
+	Data           int64
+	Ext            [4]uint64
 }
 
 func toSnapKevent(k kevent) snapKevent {
@@ -523,7 +516,7 @@ type snapSemaphore struct {
 }
 
 type snapSemDone struct {
-	Num      uint16
+	Num       uint16
 	By, Flags int16
 }
 

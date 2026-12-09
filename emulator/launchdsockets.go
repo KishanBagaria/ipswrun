@@ -207,7 +207,7 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketF
 		p.note("  launchd could not make the socket %s: %v", s.path, err)
 		return nil, false
 	}
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)

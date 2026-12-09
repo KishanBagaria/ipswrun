@@ -186,12 +186,12 @@ type Machine struct {
 	// hostStdin, if non-nil, watches host stdin (fd 0) for readiness when a guest waits on a
 	// piped/socket standard input in poll, select, or kqueue (see hostinput.go).
 	hostStdin    *hostStdin
-	stdinChanges uint64 // monotonic counter bumped on host stdin reads and readiness wakeups
-	dnsActive    int    // in-flight host DNS lookups under --network (see dns.go)
-	hasMain      bool      // whether m.procs[0] is the foreground Main guest (false before Main or after warmup cleanup)
-	warming      bool      // true while warming a Machine before taking a snapshot
-	skipSettle   bool      // exit immediately when Main exits instead of waiting for background daemon SIGTERM settle
-	warmTarget   *Process  // temporary warmup guest being waited on during RunUntilIdle
+	stdinChanges uint64   // monotonic counter bumped on host stdin reads and readiness wakeups
+	dnsActive    int      // in-flight host DNS lookups under --network (see dns.go)
+	hasMain      bool     // whether m.procs[0] is the foreground Main guest (false before Main or after warmup cleanup)
+	warming      bool     // true while warming a Machine before taking a snapshot
+	skipSettle   bool     // exit immediately when Main exits instead of waiting for background daemon SIGTERM settle
+	warmTarget   *Process // temporary warmup guest being waited on during RunUntilIdle
 	warmIdleAt   time.Time
 	ownedDirs    []string
 	// jobStarts is how often a job was started from its plist, by its label.
@@ -301,28 +301,34 @@ func thinDyld(raw []byte, cacheName string) ([]byte, error) {
 	return dyld, nil
 }
 
-// NewMachine makes a machine with no process yet.
-func NewMachine(cfg Config) (*Machine, error) {
+// machineBackend is the backend and number of CPUs cfg asks for, with the backend loaded.
+func machineBackend(cfg Config) (Backend, int, error) {
 	backend, err := ResolveBackend(cfg.Backend)
 	if err != nil {
-		return nil, err
+		return backend, 0, err
 	}
-	cpus := cfg.CPUs
-	if cpus <= 0 {
-		cpus = 1
-	}
+	cpus := max(cfg.CPUs, 1)
 	if cpus > 1 {
 		if backend == BackendUnicorn {
-			return nil, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", cpus)
+			return backend, 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", cpus)
 		}
 		if maxN := vmMaxHostVCPUs(); cpus > maxN {
-			return nil, fmt.Errorf("--cpus %d exceeds the host hypervisor limit of %d", cpus, maxN)
+			return backend, 0, fmt.Errorf("--cpus %d exceeds the host hypervisor limit of %d", cpus, maxN)
 		}
 	}
 	if backend == BackendUnicorn {
 		if err := loadUnicorn(cfg.Unicorn); err != nil {
-			return nil, err
+			return backend, 0, err
 		}
+	}
+	return backend, cpus, nil
+}
+
+// NewMachine makes a machine with no process yet.
+func NewMachine(cfg Config) (*Machine, error) {
+	backend, cpus, err := machineBackend(cfg)
+	if err != nil {
+		return nil, err
 	}
 	var cacheName string
 	if cfg.Cache != nil {

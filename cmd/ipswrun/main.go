@@ -1093,7 +1093,7 @@ watchOS 26+.`)
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
 	flag.Var(&onDemand, "on-demand", "<service>: start the release's own daemon or agent for this Mach service when it is first looked up, as its launchd plist says to; a pattern names several (com.apple.cfprefsd.*), and * every one (repeatable); dirhelper and containermanagerd are started so in every run")
 	flag.Var(&services, "service", "name of a Mach service the guest provides, as a daemon does: it can check that name in, and look it up (repeatable)")
-	flag.Var(&warmKexts, "warm-kext", "kernel extension to preload when creating a --save-snapshot (iosurface, fairplay; repeatable)")
+	flag.Var(&warmKexts, "warm-kext", "kernel extension to preload when creating a --save-snapshot ("+strings.Join(emulator.WarmKexts, ", ")+"; repeatable)")
 	flag.Var(&warmServices, "warm-service", "Mach service whose daemon or agent is pre-launched and settled when creating a --save-snapshot (repeatable)")
 	flag.Var(&mountValues, "mount", "<guest dir>=<host dir>: a host directory the guest sees, and may change, at that guest path (repeatable); {build} and {version} in the host directory become the release's")
 	flag.Var(&hookValues, "hook", "<program>=<library>: a dynamic library of the host's, built for the guest's platform, that dyld loads into every program of that name (a pattern names several) before its own code runs, by DYLD_INSERT_LIBRARIES, as a Mac whose AMFI lets it does: a way for a run to change what the release's own programs do, which is then not as shipped (repeatable)")
@@ -1142,8 +1142,8 @@ watchOS 26+.`)
 	for _, item := range warmKexts {
 		for _, k := range strings.Split(item, ",") {
 			if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
-				if k != "iosurface" && k != "fairplay" {
-					fmt.Fprintf(os.Stderr, "ipswrun: unknown --warm-kext %q (supported: iosurface, fairplay)\n", k)
+				if !slices.Contains(emulator.WarmKexts, k) {
+					fmt.Fprintf(os.Stderr, "ipswrun: unknown --warm-kext %q (supported: %s)\n", k, strings.Join(emulator.WarmKexts, ", "))
 					return 2, nil
 				}
 				expandedKexts = append(expandedKexts, k)

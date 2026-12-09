@@ -208,12 +208,13 @@ func sysChflags(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	if err := t.ensureUpper(p); err != nil {
+	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
-	}
-	_, id, errno = p.changeable(p.cstr(a[0]), true)
-	if errno != 0 {
-		return errno
+	} else if up {
+		_, id, errno = p.changeable(p.cstr(a[0]), true)
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.chflags(id, uint32(a[1]), a)
 }
@@ -233,10 +234,11 @@ func sysFchflags(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	p.ensureFDUpper(f)
-	_, id, errno = p.changeableFD(a[0])
-	if errno != 0 {
-		return errno
+	if p.ensureFDUpper(f) {
+		_, id, errno = p.changeableFD(a[0])
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.chflags(id, uint32(a[1]), a)
 }
@@ -356,11 +358,12 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 	if host := p.hostMode(&st, bits); host != bits {
 		mode |= os.FileMode(host &^ bits & 0o777)
 	}
-	if err := t.ensureUpper(p); err != nil {
+	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
-	}
-	if err := statInRoot(t.root, t.rel, follow, &st); err != nil {
-		return hostErrno(err)
+	} else if up {
+		if err := statInRoot(t.root, t.rel, follow, &st); err != nil {
+			return hostErrno(err)
+		}
 	}
 	errno := hostCall(t.root.Chmod(t.rel, mode))
 	if errno == 0 {
@@ -441,10 +444,11 @@ func sysFchmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	p.ensureFDUpper(f)
-	f, id, errno = p.changeableFD(a[0])
-	if errno != 0 {
-		return errno
+	if p.ensureFDUpper(f) {
+		f, id, errno = p.changeableFD(a[0])
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.ownerChangedFD(f, id, func() int64 {
 		return p.chmodExtended(id, a, change, func(mode uint32) int64 {
@@ -463,12 +467,13 @@ func sysChmodExtended(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	if err := t.ensureUpper(p); err != nil {
+	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
-	}
-	t, id, errno = p.changeable(p.cstr(a[0]), true)
-	if errno != 0 {
-		return errno
+	} else if up {
+		t, id, errno = p.changeable(p.cstr(a[0]), true)
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.ownerChanged(t, id, func() int64 {
 		return p.chmodExtended(id, a, change, func(mode uint32) int64 { return p.chmodAt(t, fileMode(uint64(mode)), true) })
@@ -531,10 +536,11 @@ func sysFchmod(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	p.ensureFDUpper(f)
-	f, id, errno = p.changeableFD(a[0])
-	if errno != 0 {
-		return errno
+	if p.ensureFDUpper(f) {
+		f, id, errno = p.changeableFD(a[0])
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, uint32(a[1]&0o7777)) })
 }
@@ -631,11 +637,12 @@ func (p *Process) chownAt(path string, uid, gid uint64, follow bool, a []uint64)
 	if errno != 0 {
 		return errno
 	}
-	if err := t.ensureUpper(p); err != nil {
+	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
-	}
-	if _, id, errno = p.changeable(path, follow); errno != 0 {
-		return errno
+	} else if up {
+		if _, id, errno = p.changeable(path, follow); errno != 0 {
+			return errno
+		}
 	}
 	return p.ownerChanged(t, id, func() int64 { return p.chown(id, uint32(uid), uint32(gid), a) })
 }
@@ -689,10 +696,11 @@ func sysFchown(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	p.ensureFDUpper(f)
-	_, id, errno = p.changeableFD(a[0])
-	if errno != 0 {
-		return errno
+	if p.ensureFDUpper(f) {
+		_, id, errno = p.changeableFD(a[0])
+		if errno != 0 {
+			return errno
+		}
 	}
 	return p.ownerChangedFD(f, id, func() int64 { return p.chown(id, uint32(a[1]), uint32(a[2]), a) })
 }
@@ -750,12 +758,13 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if errno != 0 {
 		return errno
 	}
-	if err := t.ensureUpper(p); err != nil {
+	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
-	}
-	t, id, errno = p.changeable(path, options&optNoFollow == 0)
-	if errno != 0 {
-		return errno
+	} else if up {
+		t, id, errno = p.changeable(path, options&optNoFollow == 0)
+		if errno != 0 {
+			return errno
+		}
 	}
 	values := p.read(buf, min(size, 128))
 	value := func(n int) []byte {
@@ -899,8 +908,9 @@ func (p *Process) xattrFile(path uint64, fdn int64, options uint64, want uint16)
 				return id, -eACCES
 			}
 			if want != 4 {
-				p.ensureFDUpper(f)
-				_, id, errno = p.changeableFD(uint64(fdn))
+				if p.ensureFDUpper(f) {
+					_, id, errno = p.changeableFD(uint64(fdn))
+				}
 			}
 		}
 		return id, errno
@@ -911,10 +921,11 @@ func (p *Process) xattrFile(path uint64, fdn int64, options uint64, want uint16)
 			return id, -eACCES
 		}
 		if want != 4 {
-			if err := t.ensureUpper(p); err != nil {
+			if up, err := t.copyUp(p); err != nil {
 				return id, hostErrno(err)
+			} else if up {
+				_, id, errno = p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, true)
 			}
-			_, id, errno = p.changeableMode(p.cstr(path), options&xattrNoFollow == 0, true)
 		}
 	}
 	return id, errno

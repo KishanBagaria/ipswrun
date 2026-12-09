@@ -653,7 +653,8 @@ func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, err
 	return &id, nil
 }
 
-func (pb *preparedBuild) machineConfig(run Run, mounts []Mount) Config {
+// machineConfig is the Config of a machine for run on image, with mounts.
+func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []Mount) Config {
 	return Config{
 		Backend:         run.Backend,
 		CPUs:            run.CPUs,
@@ -667,10 +668,11 @@ func (pb *preparedBuild) machineConfig(run Run, mounts []Mount) Config {
 		Dyld:            pb.dyld,
 		Drivers:         run.Drivers,
 		Hooks:           run.Hooks,
-		DeviceTree:      nil,
-		KernelCache:     nil,
-		KernelReading:   nil,
-		TrustCaches:     nil,
+		DeviceTree:      image.DeviceTree,
+		ChipBoard:       image.ChipBoard,
+		KernelCache:     image.KernelCache,
+		KernelReading:   image.KernelReading,
+		TrustCaches:     image.TrustCaches,
 		Stdout:          run.Stdout,
 		Stderr:          run.Stderr,
 		System:          pb.system,
@@ -692,6 +694,35 @@ func (pb *preparedBuild) machineConfig(run Run, mounts []Mount) Config {
 	}
 }
 
+// newMachine makes the machine for run on image, with its mounts and identity, and no process yet.
+func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, error) {
+	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
+	if err != nil {
+		return nil, err
+	}
+	removeOverlay := func() {
+		if ownedOverlayDir != "" {
+			_ = os.RemoveAll(ownedOverlayDir)
+		}
+	}
+	identity, err := resolveRunIdentity(run, image.Device(), ownedOverlayDir)
+	if err != nil {
+		removeOverlay()
+		return nil, err
+	}
+	cfg := pb.machineConfig(image, run, mounts)
+	cfg.Identity = identity
+	m, err := NewMachine(cfg)
+	if err != nil {
+		removeOverlay()
+		return nil, err
+	}
+	if ownedOverlayDir != "" {
+		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
+	}
+	return m, nil
+}
+
 func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error) {
 	pb, err := prepareBuild(image, run)
 	if err != nil {
@@ -701,33 +732,9 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		return nil, cache, err
 	}
-	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
+	m, err := pb.newMachine(image, run)
 	if err != nil {
 		return nil, pb.cache, err
-	}
-	identity, err := resolveRunIdentity(run, image.Device(), ownedOverlayDir)
-	if err != nil {
-		if ownedOverlayDir != "" {
-			_ = os.RemoveAll(ownedOverlayDir)
-		}
-		return nil, pb.cache, err
-	}
-	cfg := pb.machineConfig(run, mounts)
-	cfg.Identity = identity
-	cfg.DeviceTree = image.DeviceTree
-	cfg.ChipBoard = image.ChipBoard
-	cfg.KernelCache = image.KernelCache
-	cfg.KernelReading = image.KernelReading
-	cfg.TrustCaches = image.TrustCaches
-	m, err := NewMachine(cfg)
-	if err != nil {
-		if ownedOverlayDir != "" {
-			_ = os.RemoveAll(ownedOverlayDir)
-		}
-		return nil, pb.cache, err
-	}
-	if ownedOverlayDir != "" {
-		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
 	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: pb.env, Services: run.Services, Root: run.Root}}
 	for _, d := range run.Daemons {

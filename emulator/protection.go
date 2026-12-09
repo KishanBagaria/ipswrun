@@ -503,7 +503,7 @@ func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) in
 		if errno != 0 {
 			return id, errno
 		}
-		if ct.mt != nil && ct.mt.hasOverlay() {
+		if ct.mt.hasOverlay() {
 			if err := ct.ensureUpper(p); err != nil {
 				return hostFile{}, hostErrno(err)
 			}

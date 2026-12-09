@@ -469,7 +469,7 @@ func spelled(t target) bool {
 			err   error
 		)
 		dirRel := pathpkg.Dir(step)
-		if t.mt != nil && t.mt.hasOverlay() {
+		if t.mt.hasOverlay() {
 			names, _, err = t.mt.readDir(dirRel, nil)
 		} else {
 			dir, openErr := t.root.Open(dirRel)

@@ -820,8 +820,10 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	if errno := t.ensureParentUpper(p); errno != nil {
 		return hostErrno(errno)
 	}
-	if _, err := t.lstat(); err == nil {
-		return -eADDRINUSE
+	if t.mt.hasOverlay() { // a name only in the base is one the host does not see
+		if _, err := t.lstat(); err == nil {
+			return -eADDRINUSE
+		}
 	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
@@ -830,7 +832,7 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 		}
 		return -eADDRINUSE
 	}
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)

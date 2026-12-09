@@ -852,8 +852,8 @@ type mounted struct {
 	template   func(rel string) (TemplateEntry, error)
 	templateAt string
 	populated  map[string]bool
-	deferred  map[uint64]deferredFile
-	record    *os.File
+	deferred   map[uint64]deferredFile
+	record     *os.File
 	// kept is who the template says owns what earlier runs filled in, by path, with the host's
 	// number for the file it was said of.
 	kept       map[string]kept
@@ -2203,7 +2203,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				}
 			}
 			needsUpper := flags&(3|0x200|0x400|0x8) != 0
-			if t.mt != nil && t.mt.hasOverlay() {
+			if t.mt.hasOverlay() {
 				if needsUpper {
 					if err = t.ensureUpper(p); err == nil {
 						h, err = openInRoot(t.root, t.rel, hostFlags, uint32(mode&0o777))
@@ -3575,7 +3575,7 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 		return errno
 	}
 	forget := p.forgetting(t)
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		if dir {
 			empty, e := t.mt.isDirEmpty(t.rel, p.m.said)
 			if e != nil {
@@ -3711,7 +3711,7 @@ func (p *Process) doSymlink(text, path string) int64 {
 	if err := t.root.Symlink(text, t.rel); err != nil {
 		return hostErrno(err)
 	}
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		t.mt.clearWhiteout(t.rel)
 	}
 	p.m.changed() // a name that may lead to a directory
@@ -3833,7 +3833,7 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if r := p.linkHost(t1, t2); r != 0 {
 		return r
 	}
-	if t2.mt != nil && t2.mt.hasOverlay() {
+	if t2.mt.hasOverlay() {
 		t2.mt.clearWhiteout(t2.rel)
 	}
 	return 0
@@ -3873,13 +3873,15 @@ func (p *Process) doMkdir(path string, mode uint64) int64 {
 	if err := t.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
 	}
-	if _, err := t.lstat(); err == nil {
-		return -eEXIST
+	if t.mt.hasOverlay() { // a name only in the base is one the host does not see
+		if _, err := t.lstat(); err == nil {
+			return -eEXIST
+		}
 	}
 	if err := t.root.Mkdir(t.rel, os.FileMode(mode&0o777)); err != nil {
 		return hostErrno(err)
 	}
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		t.mt.setOpaque(t.rel)
 	}
 	p.created(t)
@@ -3898,14 +3900,16 @@ func (p *Process) doMkfifo(path string, mode uint64) int64 {
 	if err := t.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
 	}
-	if _, err := t.lstat(); err == nil {
-		return -eEXIST
+	if t.mt.hasOverlay() { // a name only in the base is one the host does not see
+		if _, err := t.lstat(); err == nil {
+			return -eEXIST
+		}
 	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
 		return hostErrno(err)
 	}
-	if t.mt != nil && t.mt.hasOverlay() {
+	if t.mt.hasOverlay() {
 		t.mt.clearWhiteout(t.rel)
 	}
 	defer syscall.Close(h)
@@ -4046,7 +4050,7 @@ func (p *Process) doRename(from, to string) int64 {
 	} else if errno := p.mayAdd(t2, to); errno != 0 {
 		return errno
 	}
-	if errMoved == nil && moved.IsDir() && t1.mt != nil && t1.mt.hasOverlay() {
+	if errMoved == nil && moved.IsDir() && t1.mt.hasOverlay() {
 		if err := t1.copySubtreeUpper(p); err != nil {
 			return hostErrno(err)
 		}
@@ -4056,7 +4060,7 @@ func (p *Process) doRename(from, to string) int64 {
 	if err := t2.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
 	}
-	if errOver == nil && t2.mt != nil && t2.mt.hasOverlay() {
+	if errOver == nil && t2.mt.hasOverlay() {
 		if over.IsDir() {
 			empty, e := t2.mt.isDirEmpty(t2.rel, p.m.said)
 			if e != nil {
@@ -4082,7 +4086,7 @@ func (p *Process) doRename(from, to string) int64 {
 	if fromHadBase {
 		t1.mt.setWhiteout(t1.rel)
 	}
-	if t2.mt != nil && t2.mt.hasOverlay() {
+	if t2.mt.hasOverlay() {
 		if errMoved == nil && moved.IsDir() {
 			t2.mt.setOpaque(t2.rel)
 		} else {
@@ -4289,12 +4293,12 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 					_ = t2.root.Remove(tmpRel)
 					return r
 				}
-				if t2.mt != nil && t2.mt.hasOverlay() {
+				if t2.mt.hasOverlay() {
 					t2.mt.clearWhiteout(t2.rel)
 				}
 				var after syscall.Stat_t
 				if t1.statRaw(false, &after) == nil && hostFileOf(&after) == hostFileOf(&st) {
-					if t1.mt != nil && t1.mt.hasOverlay() {
+					if t1.mt.hasOverlay() {
 						if t1.mt.inUpper(t1.rel) {
 							_ = t1.root.Remove(t1.rel)
 						}
@@ -4503,7 +4507,7 @@ func (p *Process) list(f fd) (*dirCursor, int64) {
 // dirNames reads the names in a directory target, and says whether it is one that can be listed.
 func (p *Process) dirNames(t target) ([]string, map[string]byte, bool) {
 	switch {
-	case t.mt != nil && t.mt.hasOverlay():
+	case t.mt.hasOverlay():
 		names, kinds, err := t.mt.readDir(t.rel, p.m.said)
 		return names, kinds, err == nil
 	case t.root != nil:

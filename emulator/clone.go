@@ -139,7 +139,7 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 	if err := t2.root.Mkdir(t2.rel, 0o700); err != nil {
 		return hostErrno(err)
 	}
-	if t2.mt != nil && t2.mt.hasOverlay() {
+	if t2.mt.hasOverlay() {
 		t2.mt.setOpaque(t2.rel)
 	}
 	var made syscall.Stat_t
@@ -152,7 +152,7 @@ func (p *Process) cloneDir(t1, t2 target, from, to string, st *syscall.Stat_t, f
 		names []string
 		err   error
 	)
-	if t1.mt != nil && t1.mt.hasOverlay() {
+	if t1.mt.hasOverlay() {
 		names, _, err = t1.mt.readDir(t1.rel, p.m.said)
 	} else {
 		dir, openErr := t1.root.Open(t1.rel)
@@ -231,7 +231,7 @@ func (p *Process) copyRegularToTarget(t1, t2 target, st *syscall.Stat_t, copyOwn
 	if err != nil {
 		return hostErrno(err)
 	}
-	if t2.mt != nil && t2.mt.hasOverlay() {
+	if t2.mt.hasOverlay() {
 		t2.mt.clearWhiteout(t2.rel)
 	}
 	// The copying is the host's work, which a Mac's file system does not have: not the guest's time.
