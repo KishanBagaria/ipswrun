@@ -216,6 +216,9 @@ func (r *refFD) isShared() bool { return r.refs > 1 }
 type dirCursor struct {
 	names []string
 	kinds map[string]byte
+	// at, of a directory under the home or a mount, is what it was found to be when it was
+	// listed: where the names in it are, without each being looked for from the root again.
+	at target
 }
 
 func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) int64 {
@@ -243,6 +246,10 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 		return -eNOTDIR
 	}
 	c.kinds = kinds
+	c.at = target{}
+	if t.root != nil && t.mt != nil && t.leads == "" && pathpkg.Join(t.mt.guest, t.rel) == pathpkg.Clean(path) {
+		c.at = t
+	}
 	for _, m := range p.mounts { // what is on the way to a mount is there, though the volume has no such name
 		if dir := pathpkg.Clean(path); isDirFD && m.guest != dir && under(m.guest, dir) {
 			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.guest, dir), "/"), "/")
@@ -4587,7 +4594,11 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		} else if b.pos >= 2 && p.terminalNamed(child) != nil {
 			kind = syscall.DT_CHR
 		} else if b.pos >= 2 {
-			if t, ok := p.resolveMeta(child); ok {
+			t, ok := p.inListed(dir, child, name)
+			if !ok {
+				t, ok = p.resolveMeta(child)
+			}
+			if ok {
 				switch {
 				case t.root != nil:
 					var st syscall.Stat_t
@@ -4638,6 +4649,34 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		p.write(a[3], le64(uint64(b.pos)))
 	}
 	return int64(len(out))
+}
+
+// inListed is what a name in a directory that was listed under the home or a mount is, found
+// from the directory as it was found when listed: what resolveMeta finds of it, without every
+// directory on the way being looked at again for each name, which is most of the time a large
+// directory takes to list. A name that resolveMeta would find elsewhere (another mount at or
+// under it, a file answered here, one that may not be reached) is not found here.
+func (p *Process) inListed(dir *dirCursor, child, name string) (target, bool) {
+	at := dir.at
+	if at.mt == nil || p.refusals[child] != 0 || p.blockedAt(child) {
+		return target{}, false
+	}
+	switch {
+	case child == GuestExe, child == p.path, child == guestDyld, child == passwdFile, child == masterPasswdFile, strings.HasPrefix(child, GuestHooks):
+		return target{}, false
+	}
+	if _, ok := p.cachePaths[child]; ok {
+		return target{}, false
+	}
+	for i := range p.mounts { // the first mount resolveMeta would take it to
+		if m := &p.mounts[i]; under(child, m.guest) || under(m.guest, child) {
+			if m != at.mt || !under(child, m.guest) {
+				return target{}, false
+			}
+			break
+		}
+	}
+	return target{kind: hostFD, root: at.root, mt: at.mt, rel: pathpkg.Join(at.rel, name), dataOn: at.dataOn, path: child}, true
 }
 
 // duplicateFD creates one more descriptor for f, sharing the underlying open file.
