@@ -14,6 +14,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -772,8 +773,9 @@ type snapRWWaiter struct {
 }
 
 type snapXPCDict struct {
-	Data  []byte
-	Ports []uint32
+	Data    []byte
+	Ports   []uint32
+	Removed bool // an event a job took away, which launchd keeps as nil (gob keeps no nil in a map)
 }
 
 type snapService struct {
@@ -3115,7 +3117,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 				}
 				m2[name] = &snapXPCDict{Data: data, Ports: ports}
 			} else {
-				m2[name] = nil
+				m2[name] = &snapXPCDict{Removed: true}
 			}
 		}
 		sp.Events[k] = m2
@@ -3738,6 +3740,9 @@ func (s *Snapshot) Save(dir string) error {
 	}
 	var stateBuf bytes.Buffer
 	if err := gob.NewEncoder(&stateBuf).Encode(s.state); err != nil {
+		if path := nilElement(reflect.ValueOf(s.state), "state"); path != "" {
+			return fmt.Errorf("encode snapshot state: %w (at %s)", err, path)
+		}
 		return fmt.Errorf("encode snapshot state: %w", err)
 	}
 	return os.WriteFile(filepath.Join(dir, "state.gob"), stateBuf.Bytes(), 0o600)
@@ -4829,7 +4834,9 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 		m.kext = k
-		m.setKextServicePorts()
+		if err := m.setKextServicePorts(); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -4925,14 +4932,9 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 	case "kextObjPort":
 		return &kextObjPort{objAddr: o.KextObjPtr}, nil // k attached via setKextServicePorts
 	case "kextInterest":
-		if d.m.kext == nil {
-			return nil, fmt.Errorf("kextInterest port object without kextHost")
-		}
-		ni := d.m.kext.interests[o.KextIntNotifier]
-		if ni == nil {
-			return nil, fmt.Errorf("missing kextInterest notifier %#x during restore", o.KextIntNotifier)
-		}
-		return ni, nil
+		// The kext host, whose interests name ports, is restored after the ports: the interest is
+		// found once it is (setKextServicePorts).
+		return kextInterestRef(o.KextIntNotifier), nil
 	case "kextService":
 		return kextService{class: o.KextSvcCls, obj: o.KextSvcObj}, nil
 	case "ioService":
@@ -5419,7 +5421,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	for k, ev := range ps.Events {
 		em := map[string]*xpcDictionary{}
 		for nm, sd := range ev {
-			if sd != nil {
+			if sd != nil && !sd.Removed {
 				if dict, err := xpcDecode(sd.Data, sd.Ports); err == nil {
 					em[nm] = dict
 				}
@@ -6036,11 +6038,27 @@ func errFromText(s string) error {
 	return errors.New(s)
 }
 
-func (m *Machine) setKextServicePorts() {
+// kextInterestRef stands, while a snapshot is restored, for the kext interest of that notifier.
+type kextInterestRef uint64
+
+func (kextInterestRef) released() {}
+func (kextInterestRef) request(*Process, uint32, []byte) (migReply, bool) {
+	stopf("a kext interest's port was used before the kext host was restored")
+	return migReply{}, false
+}
+
+func (m *Machine) setKextServicePorts() error {
 	if m.kext == nil {
-		return
+		return nil
 	}
 	for _, q := range m.portsForKextFixup() {
+		if ref, ok := q.object.(kextInterestRef); ok {
+			ni := m.kext.interests[uint64(ref)]
+			if ni == nil {
+				return fmt.Errorf("missing kextInterest notifier %#x during restore", uint64(ref))
+			}
+			q.object = ni
+		}
 		if kop, ok := q.object.(*kextObjPort); ok {
 			kop.k = m.kext
 		}
@@ -6054,6 +6072,7 @@ func (m *Machine) setKextServicePorts() {
 			}
 		}
 	}
+	return nil
 }
 
 func (m *Machine) portsForKextFixup() []*port {

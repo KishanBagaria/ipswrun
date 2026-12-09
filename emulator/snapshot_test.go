@@ -509,7 +509,9 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 			onMain(func() {
 				k = newTestKextHost(t, p)
 				m.kext = k
-				m.setKextServicePorts()
+				if err := m.setKextServicePorts(); err != nil {
+					t.Fatal(err)
+				}
 
 				// Register a KPI trap (`kpiMalloc`) + helper guest ARM64 code calling it!
 				const mallocStub = kextStubStart + 0x100

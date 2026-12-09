@@ -147,6 +147,7 @@ Reproducible framework, LaunchDaemon, and binary `--missing` surveys live in [te
 - **Compressed image members & formats (`rangefs`, `dyldcache`):** Disk images in deflate-compressed ZIP members (macOS 13–14, iOS/tvOS 16–17, OTAs) cannot be read by HTTP range and require `--stream-compressed` (`rangefs/member.go`). iOS 12–13 root directories cannot be read by range. `dyldcache` supports slide info v2, v3, and v5 only (`dyldcache/cache.go`).
 - **Interactive host terminal & buffered output:** Only single-release interactive runs on a host TTY attach `/dev/ttys000` (`emulator/hosttty.go`). Multi-release runs and auxiliary guests cap captured stdout/stderr at 64 MB.
 - **Cross-backend warm snapshots with `pacga`:** snapshots that hold live CoreFoundation/Foundation objects signed with `pacga` fail authentication checks (`brk #0xc470` / Foundation trap) if restored on another CPU backend (`--backend`), because Unicorn computes software `pacga` hashes while Hypervisor executes `pacga` with the hardware `APGAKey` (KVM/cross-host restores not measured); use matching backends for warmed system daemons.
+- **A warm snapshot's device storage:** a run from a snapshot of a VirtualMac2,1 has its own copy of what the device's storage (`auxiliary-storage`: NVRAM, xART) held when the snapshot was saved, and keeps nothing written to it, even with `--data`.
 
 ## Out of reach under the current rules
 
