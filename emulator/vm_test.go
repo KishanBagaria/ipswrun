@@ -221,6 +221,58 @@ func TestNativeSharedMemoryReclaim(t *testing.T) {
 	}
 }
 
+// Two spaces that point at one frame read the same; a page made writable, or written by the
+// host, gets its own frame first, and the other still reads what it did; the frame is freed when
+// the last lets go.
+func TestNativeCommonFrames(t *testing.T) {
+	p1 := newNativeProcess(t)
+	p2 := newNativeProcess(t)
+	const va = dataAddr + 0x10000
+	data := make([]byte, pageSize)
+	copy(data, le64(0x1111))
+	ipa := vmNewFrame(data)
+	p1.uc.(*vmEngine).memMapFrames(va, []uint64{ipa}, 1) // read-only
+	p2.uc.(*vmEngine).memMapFrames(va, []uint64{ipa}, 1)
+	vmReleaseFrame(ipa) // the two spaces hold it now
+
+	load := func(p *Process) uint64 {
+		t.Helper()
+		p.setX(0, va)
+		p.write(codeAddr, le32(0xF9400001)) // ldr x1, [x0]
+		if err := p.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+			t.Fatal(err)
+		}
+		return p.x(1)
+	}
+	if a, b := load(p1), load(p2); a != 0x1111 || b != 0x1111 {
+		t.Fatalf("shared frame: p1 %#x p2 %#x, want 0x1111", a, b)
+	}
+
+	// Made writable and written by the guest: p1's own.
+	p1.uc.memProtect(va, pageSize, protAll)
+	p1.setX(0, va)
+	p1.setX(1, 0x2222)
+	p1.write(codeAddr, le32(0xF9000001)) // str x1, [x0]
+	if err := p1.uc.start(codeAddr, codeAddr+4, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := load(p1), load(p2); a != 0x2222 || b != 0x1111 {
+		t.Fatalf("after p1 wrote: p1 %#x p2 %#x, want 0x2222 and 0x1111", a, b)
+	}
+
+	// Written by the host while read-only: p2's own.
+	p2.uc.memWrite(va, le64(0x3333))
+	if b := load(p2); b != 0x3333 {
+		t.Fatalf("after the host wrote p2's page: %#x, want 0x3333", b)
+	}
+	vm.memMu.Lock()
+	_, held := vm.frames[ipa]
+	vm.memMu.Unlock()
+	if held {
+		t.Errorf("frame %#x still held after both spaces have their own", ipa)
+	}
+}
+
 type testVMHooks struct {
 	onInterrupt func(uint32)
 }

@@ -3625,6 +3625,7 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 // ---- Restore / Instantiate ----
 
 type snapDecoder struct {
+	frames     map[int32]uint64 // the frames of saved pages that processes may not write, by their data (BlobIdx), held while decoding (see vmNewFrame)
 	beyond     []*socket // the guest's ends of connections beyond the machine, reset once restored
 	snap       *Snapshot
 	m          *Machine
@@ -3969,7 +3970,11 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	m.deadline = dec.absTime(s.state.DeadlineNs)
 	m.settling = dec.absTime(s.state.SettlingNs)
 
-	if err := dec.decode(); err != nil {
+	err = dec.decode()
+	for _, f := range dec.frames { // the processes hold them now
+		vmReleaseFrame(f)
+	}
+	if err != nil {
 		m.Close()
 		return nil, err
 	}
@@ -5450,6 +5455,21 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				var data []byte
 				if ref.BlobIdx >= 0 {
 					data = d.snap.pageBytes(ref.BlobIdx)
+				}
+				if ref.Prot&2 == 0 && ref.BlobIdx >= -1 {
+					// Not to be written: one frame for every process that has these bytes
+					// there, as the shared cache's pages were before the save (shareCachePages).
+					f, ok := d.frames[ref.BlobIdx]
+					if !ok {
+						if d.frames == nil {
+							d.frames = map[int32]uint64{}
+						}
+						f = vmNewFrame(data)
+						d.frames[ref.BlobIdx] = f
+					}
+					batch = append(batch, vmPageRestore{vpn: ref.VPN, prot: ref.Prot, frame: f})
+					p.mapped[ref.VPN] = struct{}{}
+					continue
 				}
 				batch = append(batch, vmPageRestore{vpn: ref.VPN, prot: ref.Prot, data: data})
 				p.mapped[ref.VPN] = struct{}{}

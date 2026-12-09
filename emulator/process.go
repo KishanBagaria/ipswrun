@@ -1027,6 +1027,46 @@ func (p *Process) cachePages(a, n uint64) []byte {
 	return data
 }
 
+// frameSharer is an engine whose address spaces can point at one frame together (vmEngine).
+type frameSharer interface {
+	newFrame(data []byte) uint64
+	releaseFrame(ipa uint64)
+	memMapFrames(addr uint64, frames []uint64, prot uint32)
+}
+
+// shareCachePages maps the pages of the shared cache from a to b, which the process may not
+// write, to the frames the machine keeps for them: one frame for each page however many
+// processes have it, as a Mac's processes have the shared region's. Nothing of it is seen by
+// the guests: what they are told of their memory comes from the regions and the pages they
+// have (p.mapped), not from the frames. A page that is made writable gets a frame of its own
+// first (ownLocked). It says whether the engine can share frames.
+func (p *Process) shareCachePages(a, b uint64, prot uint32) bool {
+	fs, ok := p.uc.(frameSharer)
+	if !ok {
+		return false
+	}
+	m := p.m
+	if m.cacheFrames == nil {
+		m.cacheFrames, m.framer = map[cachePage]uint64{}, fs
+	}
+	frames := make([]uint64, 0, (b-a)/pageSize)
+	var data []byte
+	for o := a; o < b; o += pageSize {
+		key := cachePage{p.cache, o - p.slide, p.slide}
+		ipa, ok := m.cacheFrames[key]
+		if !ok {
+			if data == nil {
+				data = p.cachePages(a, b-a)
+			}
+			ipa = fs.newFrame(data[min(o-a, uint64(len(data))):min(o-a+pageSize, uint64(len(data)))])
+			m.cacheFrames[key] = ipa
+		}
+		frames = append(frames, ipa)
+	}
+	fs.memMapFrames(a, frames, prot)
+	return true
+}
+
 func (p *Process) materialize(addr uint64) bool {
 	r := p.findRegion(addr)
 	if r == nil {
@@ -1092,6 +1132,11 @@ func (p *Process) materialize(addr uint64) bool {
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
 			p.uc.memMapHost(a, r.shared.data, o, b-a, r.prot())
+			a = b
+			continue
+		}
+		if r.kind == cacheRegion && r.prot()&2 == 0 && p.shareCachePages(a, b, r.prot()) {
+			read = true
 			a = b
 			continue
 		}

@@ -28,6 +28,10 @@ type Machine struct {
 	procs   []*Process
 	// The pages of a shared cache that a process has read from the build (see cachePages).
 	cachePages     map[cachePage][]byte
+	// The frames the processes point at for the pages of a shared cache they may not write, held
+	// here until the machine closes (see shareCachePages).
+	cacheFrames map[cachePage]uint64
+	framer      frameSharer
 	coalitions     uint64                     // how many coalitions launchd has made for what it started (see newCoalitions)
 	coalitionsHeld map[uint64]bool            // the coalitions held in the background (see sysCoalitionPolicy)
 	auditSessions  map[uint32]*auditInfo      // the audit sessions there are (see auditInfoOf)
@@ -511,6 +515,10 @@ func (m *Machine) Close() {
 		s.free()
 	}
 	m.shared = nil
+	for _, ipa := range m.cacheFrames {
+		m.framer.releaseFrame(ipa)
+	}
+	m.cacheFrames = nil
 	closeMounts(m.mounts)
 	m.mounts = nil
 	for _, dir := range m.ownedDirs {

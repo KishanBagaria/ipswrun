@@ -262,6 +262,9 @@ var vm struct {
 	ramSize uint64
 	next    uint64   // 16 KiB pages handed out from ram so far
 	free    []uint64 // returned 16 KiB page IPAs
+	// frames counts who points at each frame that several may point at (see vmNewFrame): what
+	// none of them may write, freed when the last lets go.
+	frames map[uint64]int32
 
 	asids     *asidAllocator
 	sharedIPA *ipaAllocator
@@ -553,6 +556,55 @@ func vmReleasePageLocked(ipa uint64) {
 	vm.free = append(vm.free, ipa)
 }
 
+// vmNewFrame is a frame holding data (zeros past it), which address spaces may point at
+// together for as long as none of them writes it (memMapFrames), and its one reference, the
+// caller's, which vmReleaseFrame gives back. Many processes have the same pages of the shared
+// cache's code and read-only data: each pointing at its own copy is most of a machine's memory.
+// The frame's code is made visible to instruction fetch, as a page that may be run must be.
+func vmNewFrame(data []byte) uint64 {
+	ipa := vmAllocPage()
+	mem := vmPageAt(ipa)
+	copy(mem, data)
+	vm.host.icacheInvalidate(unsafe.Pointer(&mem[0]), vmPageSize)
+	vm.memMu.Lock()
+	if vm.frames == nil {
+		vm.frames = map[uint64]int32{}
+	}
+	vm.frames[ipa] = 1
+	vm.memMu.Unlock()
+	return ipa
+}
+
+func vmReleaseFrame(ipa uint64) {
+	vm.memMu.Lock()
+	defer vm.memMu.Unlock()
+	vmReleaseFrameLocked(ipa)
+}
+
+func vmReleaseFrameLocked(ipa uint64) {
+	switch n := vm.frames[ipa]; {
+	case n <= 0:
+		stopf("virtualization: frame %#x let go of more often than taken", ipa)
+	case n == 1:
+		delete(vm.frames, ipa)
+		vmReleasePageLocked(ipa)
+	default:
+		vm.frames[ipa] = n - 1
+	}
+}
+
+// releasePageLocked gives back what a page points at (caller holds vm.memMu).
+func (e *vmEngine) releasePageLocked(pg *vmPage) {
+	switch {
+	case pg.shared != nil:
+		e.releaseSharedPageLocked(pg)
+	case pg.common:
+		vmReleaseFrameLocked(pg.ipa)
+	default:
+		vmReleasePageLocked(pg.ipa)
+	}
+}
+
 func (c *vmVCPU) getSlot(slot int) uint64 {
 	switch slot {
 	case slotSP:
@@ -776,6 +828,7 @@ type vmPage struct {
 	ipa    uint64
 	prot   uint32
 	shared *vmSharedChunk
+	common bool // a frame others may point at too (vmNewFrame), which this space may not write until it has its own (ownLocked)
 }
 
 type vmEngine struct {
@@ -880,11 +933,7 @@ func (e *vmEngine) close() {
 	vm.memMu.Lock()
 	defer vm.memMu.Unlock()
 	for _, pg := range pages {
-		if pg.shared != nil {
-			e.releaseSharedPageLocked(pg)
-		} else {
-			vmReleasePageLocked(pg.ipa)
-		}
+		e.releasePageLocked(pg)
 	}
 	for _, chunk := range tablePages {
 		vmReleasePageLocked(chunk)
@@ -1143,6 +1192,9 @@ func (e *vmEngine) pointLocked(vpn uint64, pg *vmPage) {
 	va := vpn * vmPageSize
 	baseIdx := (va >> 12) & 0x1FF // always a multiple of 4 since vmPageSize == 16 KiB
 	var baseBits uint64
+	if pg != nil && pg.common && pg.prot&2 != 0 {
+		stopf("virtualization: %#x would be written in a frame others point at", vpn*vmPageSize)
+	}
 	if pg != nil && pg.prot != 0 {
 		// Valid page (3), SH=3 (Inner Shareable), AF=1, nG=1 (ASID), PXN=1.
 		baseBits = 3 | 3<<8 | 1<<10 | 1<<11 | 1<<53
@@ -1173,10 +1225,11 @@ func vmPages(addr, size uint64, what string) (first, count uint64) {
 }
 
 type vmPageRestore struct {
-	vpn  uint64
-	prot uint32
-	data []byte // nil means zero-filled page
-	zero bool   // explicitly zero if already mapped and data == nil
+	vpn   uint64
+	prot  uint32
+	data  []byte // nil means zero-filled page
+	zero  bool   // explicitly zero if already mapped and data == nil
+	frame uint64 // if not 0, a frame others may point at too (vmNewFrame), held by the caller, that the page points at instead of data
 }
 
 // restorePagesBatch maps, protects, and populates a batch of snapshot pages under one memMu
@@ -1197,6 +1250,20 @@ func (e *vmEngine) restorePagesBatch(pages []vmPageRestore) {
 	fills := make([]fill, 0, len(pages))
 	for _, item := range pages {
 		pg := e.pages[item.vpn]
+		if pg == nil && item.frame != 0 {
+			vm.memMu.Lock()
+			if vm.frames[item.frame] <= 0 {
+				vm.memMu.Unlock()
+				stopf("virtualization restore %#x: frame %#x is no frame that is held", item.vpn*vmPageSize, item.frame)
+			}
+			vm.frames[item.frame]++
+			vm.memMu.Unlock()
+			pg = &vmPage{mem: vmPageAt(item.frame), ipa: item.frame, prot: item.prot, common: true}
+			e.pages[item.vpn] = pg
+			e.pointLocked(item.vpn, pg)
+			icacheChanged = icacheChanged || item.prot&4 != 0
+			continue
+		}
 		if pg == nil {
 			ipa := vmAllocPage()
 			pg = &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: item.prot}
@@ -1207,6 +1274,9 @@ func (e *vmEngine) restorePagesBatch(pages []vmPageRestore) {
 			e.pages[item.vpn] = pg
 			e.pointLocked(item.vpn, pg)
 			continue
+		}
+		if (len(item.data) > 0 || item.zero || item.prot&2 != 0) && e.ownLocked(item.vpn, pg) {
+			tlbChanged = true
 		}
 		if pg.prot != item.prot {
 			pg.prot = item.prot
@@ -1286,6 +1356,70 @@ func (e *vmEngine) memMapData(addr, size uint64, data []byte, prot uint32) {
 	}
 }
 
+// memMapFrames points pages at frames others may point at too (vmNewFrame), one each, taking
+// a reference to each. They are not writable: prot has no write.
+func (e *vmEngine) memMapFrames(addr uint64, frames []uint64, prot uint32) {
+	first, _ := vmPages(addr, uint64(len(frames))*vmPageSize, "mem_map")
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	vm.memMu.Lock()
+	for _, ipa := range frames {
+		if vm.frames[ipa] <= 0 {
+			vm.memMu.Unlock()
+			stopf("virtualization mem_map %#x: frame %#x is no frame that is held", addr, ipa)
+		}
+		vm.frames[ipa]++
+	}
+	vm.memMu.Unlock()
+	for i, ipa := range frames {
+		vpn := first + uint64(i)
+		if e.pages[vpn] != nil {
+			stopf("virtualization mem_map %#x: %#x is mapped", addr, vpn*vmPageSize)
+		}
+		pg := &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: prot, common: true}
+		e.pages[vpn] = pg
+		e.pointLocked(vpn, pg)
+	}
+	if prot&4 != 0 {
+		e.icacheGen.Add(1)
+	}
+}
+
+func (e *vmEngine) newFrame(data []byte) uint64 { return vmNewFrame(data) }
+func (e *vmEngine) releaseFrame(ipa uint64)     { vmReleaseFrame(ipa) }
+
+// ownLocked gives a page that points at a frame others may point at too a frame of its own,
+// with what that one holds, before the page is written or made writable; and says whether it
+// did. The caller makes the space forget its translations (tlbGen, then vmQuiesceSpace) before
+// the page is written: until then a vCPU of the space may read the old frame, which holds the
+// same.
+func (e *vmEngine) ownLocked(vpn uint64, pg *vmPage) bool {
+	if !pg.common {
+		return false
+	}
+	ipa := vmAllocPage()
+	mem := vmPageAt(ipa)
+	copy(mem, pg.mem)
+	if pg.prot&4 != 0 {
+		vm.host.icacheInvalidate(unsafe.Pointer(&mem[0]), vmPageSize)
+	}
+	vmReleaseFrame(pg.ipa)
+	pg.ipa, pg.mem, pg.common = ipa, mem, false
+	e.pointLocked(vpn, pg)
+	return true
+}
+
+// ownRangeLocked is ownLocked of every page of n bytes at addr that is mapped.
+func (e *vmEngine) ownRangeLocked(addr uint64, n int) bool {
+	owned := false
+	for vpn := addr / vmPageSize; n > 0 && vpn <= (addr+uint64(n)-1)/vmPageSize; vpn++ {
+		if pg := e.pages[vpn]; pg != nil && e.ownLocked(vpn, pg) {
+			owned = true
+		}
+	}
+	return owned
+}
+
 func (e *vmEngine) memMapHost(addr uint64, backing []byte, off, size uint64, prot uint32) {
 	first, count := vmPages(addr, size, "mem_map_ptr")
 	if len(backing) == 0 || off%vmPageSize != 0 || off+size > uint64(len(backing)) {
@@ -1363,6 +1497,9 @@ func (e *vmEngine) memProtect(addr, size uint64, prot uint32) {
 			e.memMu.Unlock()
 			stopf("virtualization mem_protect %#x+%#x: %#x is not mapped", addr, size, vpn*vmPageSize)
 		}
+		if prot&2 != 0 {
+			e.ownLocked(vpn, pg) // made writable: its own, before it can be written
+		}
 		pg.prot = prot
 		e.pointLocked(vpn, pg)
 		if prot&4 != 0 {
@@ -1407,11 +1544,7 @@ func (e *vmEngine) memUnmap(addr, size uint64) {
 	vm.memMu.Lock()
 	defer vm.memMu.Unlock()
 	for _, pg := range removed {
-		if pg.shared != nil {
-			e.releaseSharedPageLocked(pg)
-		} else {
-			vmReleasePageLocked(pg.ipa)
-		}
+		e.releasePageLocked(pg)
 	}
 }
 
@@ -1447,6 +1580,12 @@ func (e *vmEngine) memReadInto(addr uint64, out []byte) error {
 
 func (e *vmEngine) memWrite(addr uint64, data []byte) {
 	e.memMu.Lock()
+	if e.ownRangeLocked(addr, len(data)) {
+		e.tlbGen.Add(1)
+		e.memMu.Unlock()
+		vmQuiesceSpace(e, vmCurrentVCPU(), false)
+		e.memMu.Lock()
+	}
 	defer e.memMu.Unlock()
 	at, src := addr, data
 	wroteExec := false
@@ -1691,6 +1830,9 @@ func (e *vmEngine) runOnVCPU(c *vmVCPU, ctx *vmContext, begin, until, timeoutMic
 		u := until & tbiMask
 		e.memMu.Lock()
 		pg := e.pages[u/vmPageSize]
+		if pg != nil && e.ownLocked(u/vmPageSize, pg) {
+			e.tlbGen.Add(1)
+		}
 		e.memMu.Unlock()
 		if pg != nil && u%vmPageSize+4 <= vmPageSize {
 			off := u % vmPageSize
