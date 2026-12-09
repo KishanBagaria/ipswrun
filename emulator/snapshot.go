@@ -376,7 +376,8 @@ type snapFD struct {
 
 type snapShared struct {
 	ID    uint32
-	Data  []byte
+	Size  uint64           // what the memory holds room for, all of it zero but Pages
+	Pages []snapStoreChunk // its pages that are not all zero: most of a mapped file's room is never written
 	Refs  int
 	Mode  uint16
 	UID   uint32
@@ -3584,7 +3585,7 @@ func (e *snapEncoder) encodeSpans() []snapSpan {
 func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
-		out[id-1] = snapShared{ID: id, Data: slices.Clone(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
+		out[id-1] = snapShared{ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
 	}
 	return out
 }
@@ -4372,12 +4373,17 @@ func (d *snapDecoder) decode() error {
 	// 1. Pre-allocate object tables so forward/cyclic references resolve cleanly.
 	for _, sh := range sm.Shared {
 		var s *sharedMemory
-		if len(sh.Data) > 0 {
-			s = m.newSharedUnbounded(uint64(len(sh.Data)))
+		if sh.Size > 0 {
+			s = m.newSharedUnbounded(sh.Size) // zero, as a fresh mapping is
 			if s == nil {
 				return errors.New("mmap sharedMemory during restore failed")
 			}
-			copy(s.data, sh.Data)
+			for _, pg := range sh.Pages {
+				if pg.Off+uint64(len(pg.Data)) > uint64(len(s.data)) {
+					return fmt.Errorf("shared memory %d: a saved page at %#x is past its %#x bytes", sh.ID, pg.Off, len(s.data))
+				}
+				copy(s.data[pg.Off:], pg.Data)
+			}
 		} else {
 			s = &sharedMemory{}
 			m.shared = append(m.shared, s)
@@ -6174,4 +6180,17 @@ func hostSaid(o *outbound) [2][]byte {
 	var said [2][]byte
 	_ = o.control(func(fd int) { said = [2][]byte{hostTCPInfo(fd, 0x200, 424), hostTCPInfo(fd, 0x106, 112)} })
 	return said
+}
+
+// nonZeroPages are the pages of data that are not all zero, each a copy.
+func nonZeroPages(data []byte) []snapStoreChunk {
+	var out []snapStoreChunk
+	var zero [pageSize]byte
+	for off := 0; off < len(data); off += pageSize {
+		b := data[off:min(off+pageSize, len(data))]
+		if !bytes.Equal(b, zero[:len(b)]) {
+			out = append(out, snapStoreChunk{Off: uint64(off), Data: slices.Clone(b)})
+		}
+	}
+	return out
 }
