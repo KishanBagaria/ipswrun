@@ -662,6 +662,7 @@ func (pb *preparedBuild) machineConfig(run Run, mounts []Mount) Config {
 		CacheDir:        pb.guestDir,
 		Home:            run.Home,
 		Data:            run.Data,
+		DataBase:        run.DataBase,
 		Mounts:          mounts,
 		Dyld:            pb.dyld,
 		Drivers:         run.Drivers,

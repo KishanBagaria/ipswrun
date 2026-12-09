@@ -210,7 +210,9 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		if provider == 0 {
 			stopKind(StopUnimplemented, "the driver %s of %s is to start on IOResources, which this kernel's image does not name", pers.class, pers.bundle)
 		}
-		p.note("  IOKit driver %s of %s started on IOResources", pers.class, pers.bundle)
+		if p != nil { // a snapshot's warmup starts drivers before any program runs
+			p.note("  IOKit driver %s of %s started on IOResources", pers.class, pers.bundle)
+		}
 		if err := k.startDriver(pers, provider); err != nil {
 			stopKind(StopUnimplemented, "kext host: starting %s of %s: %v", pers.class, pers.bundle, err)
 		}
@@ -226,31 +228,37 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 // resource neither the kernel nor a program has published is left, and the wait goes on as the
 // kernel has it.
 func (k *kextHost) hookResourceMatching() {
-	getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
 	for _, sym := range []string{
 		"__ZN9IOService16resourceMatchingEPK8OSStringP12OSDictionary",
 		"__ZN9IOService16resourceMatchingEPK8OSString11OSSharedPtrI12OSDictionaryE",
 		"__ZN9IOService16resourceMatchingEPKcP12OSDictionary",
 		"__ZN9IOService16resourceMatchingEPKc11OSSharedPtrI12OSDictionaryE",
 	} {
-		fn := k.symByName[sym]
-		if fn == 0 {
-			continue
+		if fn := k.symByName[sym]; fn != 0 && strings.Contains(sym, "OSString") {
+			k.patchAddr(fn, "IOService::resourceMatching", kpiResourceMatchingOSString)
+		} else if fn != 0 {
+			k.patchAddr(fn, "IOService::resourceMatching", kpiResourceMatchingCString)
 		}
-		byString := strings.Contains(sym, "OSString")
-		k.patchAddr(fn, "IOService::resourceMatching", func(k *kextHost) {
-			saved := k.saveRegs()
-			name := ""
-			if arg := k.x(0); arg != 0 && !byString {
-				name = k.cstr(arg)
-			} else if arg != 0 && getCStr != 0 {
-				name = k.cstr(k.call(getCStr, arg))
-			}
-			k.startResourceDriver(name)
-			k.restoreRegs(saved)
-			k.passThrough = true
-		})
 	}
+}
+
+// kpiResourceMatchingOSString and kpiResourceMatchingCString are IOService::resourceMatching of a
+// name given as an OSString and as a C string: they start the driver of that name, and the kernel's
+// own resourceMatching then goes on.
+func kpiResourceMatchingOSString(k *kextHost) { k.resourceMatching(true) }
+func kpiResourceMatchingCString(k *kextHost)  { k.resourceMatching(false) }
+
+func (k *kextHost) resourceMatching(byString bool) {
+	saved := k.saveRegs()
+	name := ""
+	if arg := k.x(0); arg != 0 && !byString {
+		name = k.cstr(arg)
+	} else if getCStr := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]; arg != 0 && getCStr != 0 {
+		name = k.cstr(k.call(getCStr, arg))
+	}
+	k.startResourceDriver(name)
+	k.restoreRegs(saved)
+	k.passThrough = true
 }
 
 // startResourceDriver starts the driver of the class on IOResources, if one is to start there,

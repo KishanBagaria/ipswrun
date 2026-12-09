@@ -52,9 +52,9 @@ func TestSnapshotAllFieldsExported(t *testing.T) {
 }
 
 // TestSnapshotKextHandlerCoverage verifies every package-level KPI handler func(*kextHost)
-// declared in emulator/kext*.go is registered in kextHandlers so snapshots rebind all traps.
+// declared in the emulator package is registered in kextHandlers so snapshots rebind all traps.
 func TestSnapshotKextHandlerCoverage(t *testing.T) {
-	files, err := filepath.Glob("kext*.go")
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}

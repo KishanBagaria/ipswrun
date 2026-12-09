@@ -1663,8 +1663,8 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 	if m.login != nil {
 		return nil, errors.New("cannot snapshot machine while user login is in progress")
 	}
-	if m.utilStore != nil {
-		return nil, errors.New("cannot snapshot machine with active AVP device storage")
+	if m.utilStore != nil && m.kext == nil {
+		return nil, errors.New("cannot snapshot a machine whose device storage is open and whose kexts are not")
 	}
 	for _, p := range append(slices.Clone(m.procs), m.replaced...) {
 		if p != nil && p.inKextRPC {

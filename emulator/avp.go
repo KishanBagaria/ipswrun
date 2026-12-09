@@ -3,6 +3,7 @@ package emulator
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -89,13 +90,25 @@ func (m *Machine) utilStorage(device *ioEntry) (*utilStore, error) {
 	fresh := func(write func([]byte, int64) error) error {
 		return write(nv.freshBank(), nvramAt+int64(nv.current)*int64(nv.size))
 	}
+	// A data volume over a base (--data-base) starts from the base's storage, as from its files.
+	var base *os.File
+	if m.cfg.DataBase != "" {
+		if f, err := os.Open(filepath.Join(m.cfg.DataBase, utilStoreFile)); err == nil {
+			defer f.Close()
+			base = f
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("the base's storage: %w", err)
+		}
+	}
 	if dir := m.cfg.Data; dir != "" {
 		path := filepath.Join(dir, utilStoreFile)
 		f, err := os.OpenFile(path, os.O_RDWR, 0)
 		if os.IsNotExist(err) {
 			if f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
 				err = f.Truncate(int64(utilStoreHeader + s.size))
-				if err == nil {
+				if err == nil && base != nil {
+					_, err = io.Copy(f, base)
+				} else if err == nil {
 					err = fresh(func(b []byte, at int64) error { _, err := f.WriteAt(b, utilStoreHeader+at); return err })
 				}
 			}
@@ -104,8 +117,11 @@ func (m *Machine) utilStorage(device *ioEntry) (*utilStore, error) {
 			return nil, fmt.Errorf("the machine's storage, %s: %w", path, err)
 		}
 		s.file = f
+	} else if s.mem = make([]byte, s.size); base != nil {
+		if _, err := base.ReadAt(s.mem, utilStoreHeader); err != nil && err != io.EOF {
+			return nil, fmt.Errorf("the base's storage: %w", err)
+		}
 	} else {
-		s.mem = make([]byte, s.size)
 		fresh(func(b []byte, at int64) error { copy(s.mem[at:], b); return nil })
 	}
 	m.utilStore = s

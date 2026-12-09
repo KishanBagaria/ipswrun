@@ -290,6 +290,7 @@ type Config struct {
 	CacheDir string           // guest directory the cache files appear in
 	Home     string           // host directory behind the guest's home (see HomeOf)
 	Data     string           // host directory the machine's own state is kept in (--data), if any
+	DataBase string           // a read-only one beneath it (--data-base), whose state the machine starts from
 	Mounts   []Mount          // more host directories the guests may change (see CheckMounts)
 	Dyld     []byte           // the build's /usr/lib/dyld
 	Drivers  []Driver         // the kernel's services, which guests reach through IOKit: none unless given

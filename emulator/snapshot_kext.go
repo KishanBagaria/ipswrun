@@ -214,6 +214,11 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiLookUpInterruptController":   kpiLookUpInterruptController,
 	// kext_platform.go
 	"kpiOSKextLoadKextWithIdentifier": kpiOSKextLoadKextWithIdentifier,
+	// resources.go
+	"kpiIOResourcesGetWorkLoop":      kpiIOResourcesGetWorkLoop,
+	"kpiGetPMRootDomain":             kpiGetPMRootDomain,
+	"kpiResourceMatchingOSString":    kpiResourceMatchingOSString,
+	"kpiResourceMatchingCString":     kpiResourceMatchingCString,
 }
 
 func kextHandlerName(h kextKPIHandler) (string, error) {
@@ -394,6 +399,7 @@ type snapKextCmdGate struct {
 }
 
 type kextHostSnap struct {
+	AVP               *avpSnap // the virtual platform's devices, where it has them (snapshot_avp.go)
 	KCBase            uint64
 	Slide             uint64
 	IsIOS             bool
@@ -499,10 +505,15 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	if k.thread != nil || len(k.inPlace) != 0 {
 		return nil, fmt.Errorf("cannot snapshot kextHost while a kernel thread is running")
 	}
+	var avp *avpSnap
 	if k.gic != nil || k.pcie != nil || len(k.devices) != 0 {
-		return nil, fmt.Errorf("cannot snapshot kextHost with active MMIO/GIC/PCIe devices")
+		var err error
+		if avp, err = k.avpSnapshot(); err != nil {
+			return nil, err
+		}
 	}
 	ks := &kextHostSnap{
+		AVP:               avp,
 		KCBase:            k.kcBase,
 		Slide:             k.slide,
 		IsIOS:             k.isIOS,
@@ -1171,6 +1182,11 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 			notifier:  ni.Notifier,
 			self:      d.port(ni.SelfPortID),
 			removed:   ni.Removed,
+		}
+	}
+	if ks.AVP != nil {
+		if err := k.restoreAVP(ks.AVP); err != nil {
+			return nil, err
 		}
 	}
 	k.ktraceNote()
