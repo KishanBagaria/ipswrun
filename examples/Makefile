@@ -25,6 +25,12 @@ $(BIN)/findmy: appleid.h
 
 # idslookup asks identityservicesd whether handles are registered with IDS, entitled as Messages is to.
 $(BIN)/idslookup: private.h idslookup.entitlements
+comma = ,
+# What the IDS examples ask a run to load into identityservicesd and apsd (--hook), as the system's
+# programs are: arm64e, which is what a Mac runs them as.
+$(BIN)/ids-hooks.dylib: ids-hooks.m | $(BIN)
+	$(XCRUN) clang $(filter-out -Wl$(comma)-no_fixup_chains,$(subst -arch arm64,-arch arm64e,$(TARGET))) -dynamiclib -fobjc-arc -framework Foundation -framework CoreGraphics -o $@ $<
+	codesign -s - -f $@
 
 # Swift concurrency is part of the system from macOS 12 and iOS 15.
 $(BIN)/swiftasync: swiftasync.swift | $(BIN)

@@ -47,8 +47,10 @@ findmy)
 	flags=(--network --data "${DATA:-$HOME/appleid/$build}" --home "${HOME_DIR:-$HOME/appleid/$build-home}"
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*') ;;
 idslookup)
-	# The machine the iMessage example registered.
+	# The machine the iMessage example registered, with a user at its screen (examples/ids-hooks.m):
+	# without one, identityservicesd and apsd send no lookup to Apple.
 	flags=(--device VirtualMac2,1 --network --identity
+		--hook identityservicesd=$bin/ids-hooks.dylib --hook apsd=$bin/ids-hooks.dylib
 		--data "${DATA:-$HOME/Library/Caches/ipswrun-appleid/$build-vma2}"
 		--home "${HOME_DIR:-$HOME/Library/Caches/ipswrun-appleid/$build-vma2-home}"
 		--on-demand 'com.apple.identityservicesd.*' --on-demand com.apple.apsd --on-demand 'com.apple.aps.*'
