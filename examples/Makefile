@@ -23,6 +23,9 @@ $(BIN)/anisette $(BIN)/findmy: authkit.h private.h authkit.entitlements
 $(BIN)/anisette $(BIN)/findmy: ENTITLEMENTS = authkit.entitlements
 $(BIN)/findmy: appleid.h
 
+# idslookup asks identityservicesd whether handles are registered with IDS, entitled as Messages is to.
+$(BIN)/idslookup: private.h idslookup.entitlements
+
 # Swift concurrency is part of the system from macOS 12 and iOS 15.
 $(BIN)/swiftasync: swiftasync.swift | $(BIN)
 	$(XCRUN) swiftc -target $(ASYNC_TARGET) -O -parse-as-library -Xlinker -no_fixup_chains -o $@ $<

@@ -112,7 +112,7 @@ clang -arch arm64 -mmacosx-version-min=11.0 -Wl,-no_fixup_chains -o guest guest.
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=14.0 -Wl,-no_fixup_chains -o guest guest.c
 ```
 
-`-no_fixup_chains` is what lets every release's dyld load it. A binary with only arm64e code, as Apple's own are, is loaded too. [`tests/guests.mk`](tests/guests.mk) has the flags for Objective-C and Swift too; `make -C examples PLATFORM=ios` builds the examples for iOS into `examples/bin/ios`.
+`-no_fixup_chains` is what lets every release's dyld load it. A binary with only arm64e code, as Apple's own are, is loaded too. [`tests/guests.mk`](tests/guests.mk) has the flags for Objective-C and Swift too; `make -C examples PLATFORM=ios` builds the examples for iOS into `examples/bin/ios`. [`examples/run.sh`](examples/run.sh) builds ipswrun and one of the examples and runs it on macOS with the flags it needs: `examples/run.sh prefs`.
 
 An executable can also be the release's own, by `system:` and its path there: `system:/usr/libexec/dirhelper`.
 
