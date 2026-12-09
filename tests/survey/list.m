@@ -60,7 +60,13 @@ static void list_daemons(void) {
 		}
 		if (argv.count == 0) continue;
 		if (!is_macho(argv[0].UTF8String)) continue;
-		printf("%s", label.UTF8String);
+		// The label, the Mach services launchd would hold for it (or "-"), then what it is run as.
+		NSDictionary *services = dict[@"MachServices"];
+		NSString *names = @"-";
+		if ([services isKindOfClass:[NSDictionary class]] && services.count > 0) {
+			names = [[services.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","];
+		}
+		printf("%s\t%s", label.UTF8String, names.UTF8String);
 		for (NSString *a in argv) {
 			printf("\t%s", a.UTF8String);
 		}

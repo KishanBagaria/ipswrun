@@ -641,17 +641,18 @@ func sysShutdown(p *Process, a []uint64) int64 {
 
 // What getsockopt and setsockopt are asked about a socket.
 const (
-	optionSendSize     = 0x1001 // SO_SNDBUF
-	optionReceiveSize  = 0x1002 // SO_RCVBUF
-	optionExtensions   = 0x1083 // SO_NP_EXTENSIONS
-	optionSendLeast    = 0x1003 // SO_SNDLOWAT
-	optionReceiveLeast = 0x1004 // SO_RCVLOWAT
-	optionError        = 0x1007 // SO_ERROR
-	optionType         = 0x1008 // SO_TYPE
-	optionToRead       = 0x1020 // SO_NREAD
-	optionNoSignal     = 0x1022 // SO_NOSIGPIPE
-	optionDefunct      = 0x1100 // SO_DEFUNCTOK
-	optionToSend       = 0x1024 // SO_NWRITE
+	optionSendSize       = 0x1001 // SO_SNDBUF
+	optionReceiveSize    = 0x1002 // SO_RCVBUF
+	optionExtensions     = 0x1083 // SO_NP_EXTENSIONS
+	optionSendLeast      = 0x1003 // SO_SNDLOWAT
+	optionReceiveLeast   = 0x1004 // SO_RCVLOWAT
+	optionError          = 0x1007 // SO_ERROR
+	optionType           = 0x1008 // SO_TYPE
+	optionToRead         = 0x1020 // SO_NREAD
+	optionNoSignal       = 0x1022 // SO_NOSIGPIPE
+	optionNoAddressError = 0x1023 // SO_NOADDRERR
+	optionDefunct        = 0x1100 // SO_DEFUNCTOK
+	optionToSend         = 0x1024 // SO_NWRITE
 )
 
 // optionPeerCred is LOCAL_PEERCRED, which a local socket is asked at any level but the socket's

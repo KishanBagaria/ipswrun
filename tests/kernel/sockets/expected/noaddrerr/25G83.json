@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "-- TCP of the older domain\nnew: kept as 0 size 4\nto 1: 0\nthen: kept as 2 size 4\nto 7: 0\nthen: kept as 2 size 4\nto 0: 0\nthen: kept as 0 size 4\nto -1: 0\nthen: kept as 2 size 4\nof 1 byte, to 0: Invalid argument\nthen: kept as 2 size 4\nof 8 bytes, to 0: 0\nthen: kept as 0 size 4\nof 0 bytes: Invalid argument\nthen: kept as 0 size 4\nto 1: 0\nlistening: kept as 2 size 4\nconnect: 0\nthe one accepted: kept as 2 size 4\nthe one that connected: kept as 0 size 4\nthe one that connected, to 1: 0\nthen: kept as 2 size 4\n-- TCP of the newer domain\nnew: kept as 0 size 4\nto 1: 0\nthen: kept as 2 size 4\nto 7: 0\nthen: kept as 2 size 4\nto 0: 0\nthen: kept as 0 size 4\nto -1: 0\nthen: kept as 2 size 4\nof 1 byte, to 0: Invalid argument\nthen: kept as 2 size 4\nof 8 bytes, to 0: 0\nthen: kept as 0 size 4\nof 0 bytes: Invalid argument\nthen: kept as 0 size 4\nto 1: 0\nlistening: kept as 2 size 4\nconnect: 0\nthe one accepted: kept as 2 size 4\nthe one that connected: kept as 0 size 4\nthe one that connected, to 1: 0\nthen: kept as 2 size 4\n",
+  "version": "26.6.2"
+}

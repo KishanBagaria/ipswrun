@@ -7,7 +7,8 @@
 #   frameworks   Run tests/survey/frameworks.m under `--missing` (and optionally compare with
 #                this Mac via --native).
 #   daemons      Enumerate /System/Library/LaunchDaemons/*.plist in the release, boot each daemon
-#                with its ProgramArguments under `--missing --root`, and rank blockers by how many
+#                with its ProgramArguments under `--missing --root`, its MachServices its own to
+#                check in (`--service`) as when launchd starts it, and rank blockers by how many
 #                daemons hit each missing call.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
 #                arguments under `--missing` and rank missing calls.
@@ -139,10 +140,16 @@ daemons|binaries)
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"
-			prog=${argv[0]}
-			args=("${argv[@]:1}")
+			# Its Mach services are its own to check in, as they are when launchd starts it.
+			services=()
+			if [ "${argv[0]}" != - ]; then
+				IFS=, read -r -a names <<< "${argv[0]}"
+				for name in "${names[@]}"; do services+=(--service "$name"); done
+			fi
+			prog=${argv[1]}
+			args=("${argv[@]:2}")
 			log="$results/logs/${label}.log"
-			("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
+			("$results/bin/ipswrun" "${ipsw_flags[@]}" ${services[@]+"${services[@]}"} --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
 		fi
 		pids+=($!)
 	done < "$listfile"

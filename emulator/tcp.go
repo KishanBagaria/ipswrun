@@ -120,6 +120,7 @@ type tcp struct {
 	closed  bool      // no descriptor has it any more
 	waits   time.Time // of the end that ended first: until when its port stays taken once it is closed
 	nodelay bool      // TCP_NODELAY, which changes nothing here: nothing waits to be sent
+	noGone  bool      // SO_NOADDRERR: not to be told its address went away, which here none does
 	reuse   bool      // SO_REUSEADDR
 	share   bool      // SO_REUSEPORT
 	// Whether it asks the other now and then if it is still there (SO_KEEPALIVE), after how
@@ -517,6 +518,24 @@ func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 	return true, ""
 }
 
+// lowChosen is a port below 1024 that nothing has, for root's socket that asked for one of the
+// kernel's choosing (IP_PORTRANGE_LOW): from 1023 down to 600 and round again, each one below
+// the last, whichever the domain, as measured of TCP by root in a virtual machine (macOS 27.2),
+// where 80 in a row went from 1023 to 944. A Mac's for datagram sockets are scattered over the
+// same 600 to 1023, as measured there, and here go down alike. 0 when every one is taken.
+func lowChosen(last *uint16, taken func(uint16) bool) uint16 {
+	const first, least = 1023, 600
+	for range first - least + 1 {
+		if *last--; *last > first || *last < least {
+			*last = first
+		}
+		if !taken(*last) {
+			return *last
+		}
+	}
+	return 0
+}
+
 // tcpChosen is a port nothing has, for a socket that asked for none: the next one up from the
 // last, where a Mac's are scattered; 0 when every one is taken.
 func (m *Machine) tcpChosen() uint16 {
@@ -596,8 +615,9 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 	case port == 0 && t.ports == 2 && p.uid != 0: // a port below 1024 is root's to have: as measured
 		return -ePERM
 	case port == 0 && t.ports == 2:
-		p.unimplemented("bind of a TCP socket to a port of the kernel's choosing below 1024, by root", a)
-		return -eNOSYS
+		if port = lowChosen(&p.m.tcpLow, func(port uint16) bool { return p.m.tcpTaken(port, false) }); port == 0 {
+			return -eADDRNOTAVAIL // every one is taken: from the source
+		}
 	case port == 0:
 		if port = p.m.tcpChosen(); port == 0 {
 			return -eADDRNOTAVAIL // every one is taken: from the source
@@ -805,6 +825,7 @@ func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 	// The end made for the one that listens has its options, as measured, but for after how
 	// long it asks whether the other is still there.
 	et.alive, et.reuse, et.share, et.nodelay, et.keep[1], et.keep[2] = with.alive, with.reuse, with.share, with.nodelay, with.keep[1], with.keep[2]
+	et.noGone = with.noGone
 	// And how it lingers and its kind of service, but not how long it waits at most. One whose
 	// listener lingers for no time lingers for 12000 hundredths of a second: as measured.
 	et.class = with.class // and its class, but not how far a packet goes: as measured
@@ -1516,6 +1537,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return optionStamp * uint32(truth(t.stamps)), 0
 	case live && a[1] == 0 && a[2] == 4: // IP_TTL
 		return 64, 0
+	case live && a[1] == levelSocket && a[2] == optionNoAddressError: // said back as the flag it sets, as measured (tests/kernel/sockets/noaddrerr.c)
+		return uint32(truth(t.noGone)) * 2, 0
 	case a[1] == levelTCP && a[2] == 1: // TCP_NODELAY: said back as the flag it sets, as measured
 		return uint32(truth(t.nodelay)) * 4, 0
 	case a[1] == levelTCP && a[2] == 2: // TCP_MAXSEG
@@ -1682,6 +1705,17 @@ func (p *Process) tcpSet(f *socketFD, a []uint64) int64 {
 		// A socket that can neither send nor receive takes none, as measured of one that has
 		// ended both ways and of one that was reset; of one refused, from the source.
 		return -eINVAL
+	case a[1] == levelSocket && a[2] == optionNoAddressError && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected):
+		// SO_NOADDRERR, which smbd tells the socket it listens on: a socket is then not failed
+		// (EADDRNOTAVAIL) when the address it sends from is gone. It is kept, and the one a
+		// listener accepts has it; of less than four bytes EINVAL, of more the first four: as
+		// measured (tests/kernel/sockets/noaddrerr.c).
+		// limit(diverge): no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it.
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		t.noGone = p.u32(a[3]) != 0
+		return 0
 	case a[4] == 4 && a[1] == levelSocket && a[2] == optionAlive && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected):
 		t.alive = p.u32(a[3]) != 0
 		return 0

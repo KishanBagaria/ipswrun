@@ -1,0 +1,7 @@
+{
+  "build": "24G90",
+  "cache_uuid": "4C1223E5-CACE-3982-A003-6110A7A8A25C",
+  "exit_code": 0,
+  "output": "tcp4 bind: 40 ports within 984..1023, each one below the last 39 times, one above 0 times\ntcp6 bind: 40 ports within 944..983, each one below the last 39 times, one above 0 times\nudp4 bind: 40 ports in 600..1023 1\nudp6 bind: 40 ports in 600..1023 1\nudp4 connect: in 600..1023 1\nudp4 send: in 600..1023 1\nudp6 connect: in 600..1023 1\nudp6 send: in 600..1023 1\n",
+  "version": "15.6.1"
+}

@@ -288,3 +288,6 @@ linkpaths	tests/kernel/files	macos
 manymsgs	tests/kernel/sockets	macos
 openlock	tests/kernel/files	macos
 underfile	tests/kernel/files	macos
+lowport	tests/kernel/sockets	macos	--root
+pktinfo	tests/kernel/sockets	macos
+noaddrerr	tests/kernel/sockets	macos

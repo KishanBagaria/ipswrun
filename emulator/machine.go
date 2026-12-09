@@ -108,6 +108,7 @@ type Machine struct {
 	udpPorts             map[uint16][]*socket       // who has each UDP port of this machine (see udp.go)
 	udpLast              uint16                     // the last port the kernel chose for one
 	tcpLast              uint16                     // the last port the kernel chose
+	tcpLow, udpLow       uint16                     // the last port below 1024 it chose, of each
 	fifoPipes            map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles          map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
 	vnodeWatched         bool                       // a kqueue has watched a file for its changes (see kqvnode.go)

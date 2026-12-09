@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 696 sites across 87 files |
-| Structured `// limit(...)` annotations | 31 |
-| Source-comment epistemic caveats | 210 (83 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 693 sites across 87 files |
+| Structured `// limit(...)` annotations | 32 |
+| Source-comment epistemic caveats | 211 (84 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -141,12 +141,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 10 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 48 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 47 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 49 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 47 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 3 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
@@ -1327,13 +1327,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (48)</summary>
+<summary><code>emulator/tcp.go</code> (47)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket that has tried to connect beyond this machine |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket to <unmeasured> |
-| `Process.tcpBind` | `unimplemented` | bind of a TCP socket to a port of the kernel's choosing below 1024, by root |
 | `Process.tcpClosed` | `unimplemented` | a close told to linger of a TCP socket with more sent than the other has taken |
 | `Process.tcpConnect` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
 | `Process.tcpConnect` | `unimplemented` | a TCP connection from a socket with no name that is to have a port below 1024 |
@@ -1439,7 +1438,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (49)</summary>
+<summary><code>emulator/udp.go</code> (47)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1455,7 +1454,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpKeeps` | `unimplemented` | setsockopt of a newer option to be told more beside a datagram, after an older one, |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of the range a port is chosen from, in a way that was not measured |
 | `Process.udpKeeps` | `unimplemented` | setsockopt with a value that is not four bytes |
-| `Process.udpPlaced` | `unimplemented` | a port of the kernel's choosing below 1024 for one that sends or connects |
 | `Process.udpSend` | `unimplemented` | a datagram between the two Internet domains to a socket that asked to be told more beside it |
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
 | `Process.udpSend` | `unimplemented` | a datagram of more than 9216 bytes by the newer domain |
@@ -1478,7 +1476,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `udp.bind` | `unimplemented` | bind of one of the newer domain with an address that says another family of itself |
 | `udp.bind` | `unimplemented` | bind to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |
-| `udp.bind` | `unimplemented` | bind to a port of the kernel's choosing below 1024, by root |
 | `udp.bind` | `unimplemented` | bind to an address of the newer Internet domain that was not measured |
 | `udp.bind` | `unimplemented` | bind with an address of a size that was not measured |
 | `udp.bind` | `unimplemented` | bind with no address |
@@ -1570,6 +1567,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
+| `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
@@ -1588,7 +1586,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (83)</summary>
+<summary>From XNU source (unmeasured) (84)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1666,6 +1664,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/tcp.go`](emulator/tcp.go) | The other is reset, if it is still there, and the port is free of this one at once (the second from the source, not measured). |
 | [`emulator/tcp.go`](emulator/tcp.go) | as measured of a fresh one; that it stays once connected is from the source |
 | [`emulator/tcp.go`](emulator/tcp.go) | closed by another thread meanwhile: from the source, not measured |
+| [`emulator/tcp.go`](emulator/tcp.go) | every one is taken: from the source |
 | [`emulator/tcp.go`](emulator/tcp.go) | every one is taken: from the source |
 | [`emulator/tcp.go`](emulator/tcp.go) | the closed end is no more: from the source |
 | [`emulator/terminals.go`](emulator/terminals.go) | All as measured, but that what the second wrote goes at once with the first end, which is from the source. |
