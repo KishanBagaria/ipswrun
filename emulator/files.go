@@ -1417,7 +1417,7 @@ func (p *Process) searchable(dir string) bool {
 	if t, ok := p.lookup(dir); ok && t.leads != "" {
 		_, beyond = p.leadsBehind(dir, t.leads)
 	} else if ok && t.root != nil {
-		if text, err := t.root.Readlink(t.rel); err == nil {
+		if text, err := t.readlink(); err == nil {
 			_, beyond = p.leadsBehind(dir, text)
 		}
 	}
@@ -3745,7 +3745,7 @@ func (p *Process) readLinkGuest(cur string) (string, bool) {
 		return "", false
 	}
 	if t.root != nil {
-		text, err := t.root.Readlink(t.rel)
+		text, err := t.readlink()
 		if err != nil {
 			return "", false
 		}
@@ -4403,7 +4403,7 @@ func (p *Process) doReadlink(path string, buf, size uint64) int64 {
 	switch {
 	case t.root != nil && link == "": // one a guest made, or the data volume's
 		var err error
-		if link, err = t.root.Readlink(t.rel); err != nil {
+		if link, err = t.readlink(); err != nil {
 			return hostErrno(err)
 		}
 		// A link is read by who its own mode lets read it (chmod -h), as measured; it is
@@ -4453,10 +4453,10 @@ func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, boo
 			sf = &symlinkFD{fdBase: fdBase{path: p.absolute(path)}, target: t.link, inode: t.linkInode, system: true}
 		case t.root != nil:
 			var st syscall.Stat_t
-			if statInRoot(t.root, t.rel, false, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
+			if t.statRaw(false, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK {
 				return nil, 0, false
 			}
-			to, err := t.root.Readlink(t.rel)
+			to, err := t.readlink()
 			if err != nil {
 				return nil, hostErrno(err), true
 			}
