@@ -334,6 +334,7 @@ type snapDnssdPort struct {
 }
 
 type snapFD struct {
+	Access     uint64 // of a host file: what its host descriptor was open for (O_RDONLY, O_WRONLY, O_RDWR)
 	ID         uint32
 	FDType     string // "hostFile", "stdio", "dir", "data", "cache", "shm", "symlink", "pipe", "socket", "tty", "sem", "kqueue", "necp", "necpClient", "nexus", "fseWatcher", "fseDevice"
 	HostKind   string // "", "dev", "mount", "guestExe", "unlinked"
@@ -468,6 +469,8 @@ type snapTCP struct {
 	Keep         [3]uint32
 	Local        []byte
 	Distant      []byte
+	Beyond       bool      // a guest's end of a connection the host made beyond the machine, which is not kept
+	Said         [2][]byte // what the host said of that connection's socket (TCP_INFO, TCP_CONNECTION_INFO)
 	Patience     uint32
 	NotSentLowat uint32
 	NecpUUID     [16]byte
@@ -2597,6 +2600,9 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 		NoSigpipe: b.noSigpipe,
 		StatusID:  e.statusID(b.state),
 	}
+	if hf, ok := f.(*hostFileFD); ok {
+		sfd.Access = hf.accessMode()
+	}
 	switch v := f.(type) {
 	case *hostFileFD:
 		sfd.FDType = "hostFile"
@@ -2810,6 +2816,8 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Linger: pr.linger, Gives: pr.gives, Tos: pr.tos, Traffic: pr.traffic, Failed: pr.failed, Closed: pr.closed,
 			WaitsNs: e.relTime(pr.waits), Nodelay: pr.nodelay, NoGone: pr.noGone, Reuse: pr.reuse, Share: pr.share,
 			Alive: pr.alive, Keep: pr.keep, Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant),
+			Beyond:   pr.host != nil && pr.host.s == s,
+			Said:     hostSaid(pr.host),
 			Patience: pr.patience, NotSentLowat: pr.notSentLowat, NecpUUID: pr.necpUUID, DelegatedPID: pr.delegatedPID,
 		}
 	case *udp:
@@ -3825,6 +3833,7 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 // ---- Restore / Instantiate ----
 
 type snapDecoder struct {
+	beyond []*socket // the guest's ends of connections beyond the machine, reset once restored
 	snap       *Snapshot
 	m          *Machine
 	cfg        SnapshotRunConfig
@@ -4817,8 +4826,18 @@ func (d *snapDecoder) decode() error {
 		hostFDNum := -1
 		if !mf.HostLoc.Unresolved && mf.HostLoc.MountIdx >= 0 && mf.HostLoc.MountIdx < len(m.mounts) {
 			mt := &m.mounts[mf.HostLoc.MountIdx]
-			if h, err := mt.overlayOpenRead(mf.HostLoc.Rel, syscall.O_RDONLY|syscall.O_CLOEXEC); err == nil {
-				hostFDNum = h
+			// Written back through, as the descriptor it was made from was (see mappedFor), where
+			// the run's own writes go: a file of a base under the run's layer is copied up first,
+			// as one opened for writing is, and never written in the base.
+			if mt.ensureUpper(m, mf.HostLoc.Rel) == nil && (!mt.hasOverlay() || mt.inUpper(cleanRel(mf.HostLoc.Rel))) {
+				if h, err := mt.overlayOpenRead(mf.HostLoc.Rel, syscall.O_RDWR|syscall.O_CLOEXEC); err == nil {
+					hostFDNum = h
+				}
+			}
+			if hostFDNum < 0 {
+				if h, err := mt.overlayOpenRead(mf.HostLoc.Rel, syscall.O_RDONLY|syscall.O_CLOEXEC); err == nil {
+					hostFDNum = h
+				}
 			}
 		}
 		m.mappedFiles[nhf] = &mappedFile{
@@ -4838,8 +4857,27 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 	}
+	m.resetBeyond(d.beyond)
 
 	return nil
+}
+
+// resetBeyond resets the guest's ends of the connections the host had made beyond the machine
+// when the snapshot was taken (ECONNRESET), which a restored machine does not have: as a
+// kernel tells of a connection the other end dropped, so a program that keeps one makes it
+// again.
+func (m *Machine) resetBeyond(socks []*socket) {
+	for _, s := range socks {
+		t := s.tcpProto()
+		if end := s.peer; end != nil && end.proto != nil {
+			et := end.tcpProto()
+			et.out, et.state, et.ended, et.host = nil, tcpDropped, true, t.host
+			t.host.remote = end
+		}
+		if !t.closed && (t.state == tcpConnected || t.state == tcpConnecting) && len(m.procs) > 0 {
+			m.procs[0].tcpReset(s, eCONNRESET)
+		}
+	}
 }
 
 func (d *snapDecoder) decodeCarried(c snapCarried) carried {
@@ -5113,6 +5151,12 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				tp.pending = append(tp.pending, d.sockets[pid])
 			}
 			s.proto = tp
+			if t.Beyond {
+				d.beyond = append(d.beyond, s)
+				// A connection whose host's socket is closed, as one the host reset is: it says
+				// what the host said of it last.
+				tp.host = &outbound{hostConn: hostConn{m: d.m, s: s, gone: true}, said: t.Said, done: make(chan struct{})}
+			}
 		}
 	case "udp":
 		if u := sk.UDP; u != nil {
@@ -5229,12 +5273,13 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 			if fdS.HostLoc.MountIdx >= 0 && fdS.HostLoc.MountIdx < len(d.m.mounts) {
 				mt := &d.m.mounts[fdS.HostLoc.MountIdx]
 				rel := cleanRel(fdS.HostLoc.Rel)
-				hostFlags := int(v.flags&3) | syscall.O_CLOEXEC
+				// The guest's descriptor holds no access mode: the host's does (see accessMode).
+				hostFlags := int(fdS.Access&3) | syscall.O_CLOEXEC
 				var (
 					h   int
 					err error
 				)
-				if v.flags&3 != 0 && mt.hasOverlay() {
+				if fdS.Access&3 != 0 && mt.hasOverlay() {
 					if err = mt.ensureUpper(d.m, rel); err == nil {
 						h, err = openInRoot(mt.root, rel, hostFlags, 0)
 					}
@@ -6114,3 +6159,19 @@ func (m *Machine) portsForKextFixup() []*port {
 
 // Keep reference to unix package used for platform-portable alignment or future mmap hints.
 var _ = unix.MAP_PRIVATE
+
+// hostSaid is what the host says of a connection's socket now (TCP_INFO, TCP_CONNECTION_INFO),
+// or said as it was closed.
+// limit(snapshot): a restored connection beyond the machine is reset, and goes on saying what the
+// host said of it when the snapshot was taken, where a Mac says what it did as it was reset.
+func hostSaid(o *outbound) [2][]byte {
+	if o == nil {
+		return [2][]byte{}
+	}
+	if o.gone {
+		return o.said
+	}
+	var said [2][]byte
+	_ = o.control(func(fd int) { said = [2][]byte{hostTCPInfo(fd, 0x200, 424), hostTCPInfo(fd, 0x106, 112)} })
+	return said
+}

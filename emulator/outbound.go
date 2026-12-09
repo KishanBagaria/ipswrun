@@ -355,6 +355,22 @@ func (m *Machine) hostLive() bool {
 	return false
 }
 
+// hostBusy says whether the host is in the middle of something for the machine: a connection on
+// its way, something sent or come not yet passed on, or a lookup or datagram socket open. A
+// connection that is made and has nothing in flight is not: a warmup settles with it, and the
+// snapshot taken then has it reset (see resetBeyond).
+func (m *Machine) hostBusy() bool {
+	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
+		return true
+	}
+	for o := range m.hosts {
+		if o.connecting || o.writing || o.held || o.remote != nil && len(o.remote.data) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // hostOwes says whether something a guest sent has not been given to the host yet, which a
 // run that is over waits for as a kernel goes on sending what a program that exited had sent.
 func (m *Machine) hostOwes() bool {

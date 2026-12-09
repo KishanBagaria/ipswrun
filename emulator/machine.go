@@ -732,7 +732,7 @@ func (m *Machine) schedule() bool {
 			m.running = p
 			return true
 		}
-		if warmSettled && !m.hostLive() && (until.IsZero() || until.Sub(now) > warmIdleTimerWindow || m.warmIdlePast(now)) {
+		if warmSettled && !m.hostBusy() && (until.IsZero() || until.Sub(now) > warmIdleTimerWindow || m.warmIdlePast(now)) {
 			return false
 		}
 		// A thread that waits for what the host may yet bring from beyond the machine is not
