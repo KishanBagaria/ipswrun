@@ -48,10 +48,12 @@ const (
 	// aeaCacheBudget is how much decoded plaintext an AEA reader keeps, in whole segments (1 MiB
 	// in the restore images seen), for each of the two a macOS run opens (system volume and
 	// cryptex). Each segment decoded again costs about 2 ms of decryption, decompression and
-	// checksum. Starting identityservicesd on macOS 27.2.1 reads 1,525 distinct segments, 4,294
-	// times decoded with 32 MiB; with 128 MiB its busy part takes 16 s of CPU instead of 19-20,
-	// for some 400 MB more at its peak.
-	aeaCacheBudget = 128 << 20
+	// checksum. A cold idslookup on macOS 27.2.1 reads 1,678 distinct segments (921 of the
+	// cryptex, 757 of the system volume) and decodes 2,945 with 128 MiB per reader, 2,392 with
+	// 256 MiB and 1,962 with 512 MiB: 256 MiB takes 1.2-1.6 s off decoding for some 550 MB more
+	// at its peak, 512 MiB 2.0-2.4 s for 1.6 GB. One budget shared by both readers would let the
+	// cryptex, the smaller image, have the most, but saves only 6% of the decodes of two halves.
+	aeaCacheBudget = 256 << 20
 )
 
 const (
