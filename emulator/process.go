@@ -318,6 +318,8 @@ type Config struct {
 	// ServiceOwner, if not nil, says whose a Mach service is by the build's launchd plists,
 	// whether or not anything here starts that job.
 	ServiceOwner func(service string) (ServiceOwner, error)
+	// JobByLabel, if not nil, is the build's daemon of a label, or that the label is an agent's.
+	JobByLabel func(label string) (daemon *Job, agent bool, err error)
 	// Program reads a program of the build for a guest to start, whatever of the system volume
 	// guests may read: nil for a path with no file, and true for a directory.
 	Program func(path string) (image []byte, dir bool, err error)

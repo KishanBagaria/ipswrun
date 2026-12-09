@@ -447,7 +447,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		mounts = append(slices.Clone(mounts), volume...)
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, application := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, application, jobByLabel := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -526,7 +526,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 		}
 		identity = &id
 	}
-	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, AppService: application, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
+	m, err := NewMachine(Config{Identity: identity, Backend: run.Backend, CPUs: run.CPUs, Program: program, Launch: launch, AppService: application, SocketJobs: socketJobs, AtLoad: atLoad, HostSpecialPort: hostPort, ServiceOwner: serviceOwner, JobByLabel: jobByLabel, Unicorn: run.Unicorn, Cache: cache, CacheDir: guestDir, Home: run.Home, Data: run.Data, Mounts: mounts, Dyld: dyld, Drivers: run.Drivers, Hooks: run.Hooks, DeviceTree: image.DeviceTree, ChipBoard: image.ChipBoard, KernelCache: image.KernelCache, KernelReading: image.KernelReading, TrustCaches: image.TrustCaches, Stdout: run.Stdout, Stderr: run.Stderr, System: system, Passwd: passwdReader, Trace: run.Trace, Survey: run.Survey, Network: run.Network, Terminal: run.Terminal, SkipSettle: run.SkipSettle,
 		OS: osInfo})
 	if err != nil {
 		return nil, cache, err
@@ -851,7 +851,7 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 // parseLaunchdBundle splits a /System/Library/xpc/launchd.plist LaunchDaemons dictionary into
 // daemon (*/LaunchDaemons/) and agent (*/LaunchAgents/) maps, skipping known angel/watch/developer
 // sub-collections and failing on unrecognized key shapes or an empty result from a non-empty bundle.
-func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[string]*launchdJob, err error) {
+func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJob)) (daemons, agents map[string]*launchdJob, err error) {
 	daemons, agents = map[string]*launchdJob{}, map[string]*launchdJob{}
 	for _, k := range slices.Sorted(maps.Keys(ld)) {
 		raw, ok := ld[k].(map[string]any)
@@ -881,6 +881,9 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv) (daemons, agents map[st
 			continue
 		}
 		job.path = k
+		for _, tell := range each { // every job, with services or without
+			tell(job)
+		}
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
 				continue
@@ -1166,10 +1169,11 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func([]string, string) (*Guest, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error)) {
 	var daemons, agents map[string]*launchdJob
-	apps := map[string]map[string]*launchdJob{} // the service bundles of the type Application, by image (see serviceBundles)
-	socketed := map[string]*launchdJob{}        // the daemons that have sockets for launchd to listen at, by label
+	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
+	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
+	socketed := map[string]*launchdJob{}          // the daemons that have sockets for launchd to listen at, by label
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
@@ -1260,6 +1264,15 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return priority, nil
 	}
+	label := func(job *launchdJob) {
+		of := labelled[0]
+		if job.agent {
+			of = labelled[1]
+		}
+		if of[job.Label] == nil {
+			of[job.Label] = job
+		}
+	}
 	addJob := func(jobs map[string]*launchdJob, raw map[string]any, agent bool, path string) error {
 		job, err := parseLaunchdJob(raw, agent, penv)
 		if err != nil {
@@ -1273,6 +1286,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if !agent && len(job.Sockets) > 0 {
 			socketed[job.Label] = job
 		}
+		label(job)
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
 				continue
@@ -1325,7 +1339,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if !ok {
 			return nil, nil, false, fmt.Errorf("/System/Library/xpc/launchd.plist missing LaunchDaemons dictionary")
 		}
-		d, a, err := parseLaunchdBundle(ld, penv)
+		d, a, err := parseLaunchdBundle(ld, penv, label)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -1423,6 +1437,26 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return guestOf(job)
 	}
+	jobOf := func(job *launchdJob) *Job {
+		path := job.Program
+		if path == "" && len(job.ProgramArguments) > 0 {
+			path = job.ProgramArguments[0]
+		}
+		always, _ := job.KeepAlive.(bool)
+		session, _ := job.LimitLoadToSessionType.(string)
+		return &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents, plist: job}
+	}
+	// The daemon of a label, or that the label is an agent's.
+	byLabel := func(label string) (*Job, bool, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, false, err
+		}
+		agent := labelled[1][label] != nil
+		if job := labelled[0][label]; job != nil {
+			return jobOf(job), agent, nil
+		}
+		return nil, agent, nil
+	}
 	guestOf = func(job *launchdJob) (*Guest, error) {
 		args := job.ProgramArguments
 		path := job.Program
@@ -1433,9 +1467,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			args = args[1:]
 		}
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
-		always, _ := job.KeepAlive.(bool)
-		session, _ := job.LimitLoadToSessionType.(string)
-		g.Job = &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents, plist: job}
+		g.Job = jobOf(job)
 		if job.UserName != "" && job.UserName != "root" {
 			owner, known := users[job.UserName]
 			if !known {
@@ -1534,7 +1566,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return nil, nil
 	}
-	return find, hostPort, owner, sockets, atLoad, application
+	return find, hostPort, owner, sockets, atLoad, application, byLabel
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

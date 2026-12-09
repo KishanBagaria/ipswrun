@@ -743,27 +743,45 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 }
 
 // launchdGetJob is launch_msg with the request {GetJob: label}, which mdmclient asks of its own
-// job as it starts. As measured in a virtual machine (macOS 27.2) of daemons made for it, each
-// asking of itself in its first run, in the system's domain (type 1) and in its own (type 7)
-// alike: the answer is as a check-in's (see launchdCheckIn), but with no word of sockets, each
-// Mach service a right to send to no port, and that it has transactions where the plist says
-// so or says it may be ended under pressure (EnablePressuredExit) and does not say otherwise.
-// A program launchd did not start is told there is no such process (3), whatever it asks of, as
-// measured there of a user's and of root's.
+// job as it starts, and lockd and nfsd of statd's. As measured in a virtual machine (macOS 27.2)
+// of daemons made for it and by hand, the job is looked for in the system's domain (type 1) or
+// in the asker's own (type 7), which is the system's for a daemon and holds no daemon for a
+// program launchd did not start, a user's or root's. A label that is no job's there is answered
+// 3 (no such process), as the answer and not as an error. A job is answered as a check-in is
+// (see launchdCheckIn), but with no word of sockets, each Mach service a right to send to no
+// port, a pid only while it runs, and that it has transactions where the plist says so or says
+// it may be ended under pressure (EnablePressuredExit) and does not say otherwise.
 //
-// Asked of another job the answer is that job's, without a pid if it does not run, and of no
-// job 3, as measured; here a job does not know the others, and that stops being answered, as do
-// an agent, a daemon limited to another session, and one that was started before and ended.
+// What is not answered: an agent's asking, a label that is an agent's asked of by hand in the
+// asker's own domain, a daemon limited to another session, and a job that was started before
+// and ended or, when it is not the asker, that runs.
 func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary) bool {
-	job := p.plist
+	own := p.plist
 	label, ok := asked.values["GetJob"].(string)
-	switch kind := request.uint("type"); {
-	case !ok || len(asked.keys) != 1 || kind != 1 && kind != 7:
+	kind := request.uint("type")
+	byHand := !m.job(p) && own == nil && !p.detached
+	switch {
+	case !ok || len(asked.keys) != 1 || kind != 1 && kind != 7 || m.cfg.JobByLabel == nil:
 		return false
-	case !m.job(p) && job == nil && !p.detached:
-		reply.set("error", int64(noSuchService))
+	case !byHand && (own == nil || own.plist == nil || own.Agent):
+		return false
+	}
+	job, agent, err := m.cfg.JobByLabel(label)
+	if err != nil {
+		stopf("the build's launchd jobs: %v", err)
+	}
+	pid := int64(0)
+	switch {
+	case byHand && kind == 7 && agent:
+		return false
+	case byHand && kind == 7, job == nil:
+		reply.set("response", uint64(noSuchService))
 		return true
-	case job == nil || job.plist == nil || label != job.Label || job.Agent || job.Session != "" && job.Session != "System" || m.jobStarts[job.Label] > 1:
+	case job.plist == nil || job.Session != "" && job.Session != "System":
+		return false
+	case !byHand && label == own.Label && m.jobStarts[label] == 1:
+		pid = int64(p.pid)
+	case m.jobStarts[label] != 0:
 		return false
 	}
 	services := &xpcDictionary{}
@@ -782,8 +800,14 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	if transactions {
 		response.set("EnableTransactions", true)
 	}
-	response.set("LimitLoadToSessionType", "System").set("MachServices", services)
-	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0)).set("PID", int64(p.pid))
+	response.set("LimitLoadToSessionType", "System")
+	if len(services.keys) > 0 {
+		response.set("MachServices", services)
+	}
+	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0))
+	if pid != 0 {
+		response.set("PID", pid)
+	}
 	response.set("Program", job.Program).set("ProgramArguments", arguments)
 	reply.set("response", response)
 	return true
