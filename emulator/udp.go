@@ -599,8 +599,9 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		return -eNOSYS
 	case errno != 0:
 		return errno
-	case p.udpPlaced(s) != 0:
-		return p.udpPlaced(s)
+	}
+	if errno := p.udpPlaced(s); errno != 0 {
+		return errno
 	}
 	// One at every address is at this machine's from then on, by the domain it is connected
 	// in, for who may have its port too. And what had gone wrong before is said now, once,
@@ -1484,6 +1485,9 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 			return -eNOSYS
 		}
 		u.kept[[2]uint64{a[1], a[2]}] = value
+	case a[1] == 0 && a[2] == 26 && !u.six && value != 0 && u.host != nil: // what is said beside a datagram is the loopback's (see udpBeside)
+		p.udpStops(s, "setsockopt of IP_RECVPKTINFO on a socket beyond this machine", a)
+		return -eNOSYS
 	case (a[1] == levelSocket && (a[2] == optionNoWakeFromSleep || a[2] == optionNoAPNFallback || a[2] == optionStampContinuous) || a[1] == 0 && (a[2] == 7 || a[2] == 20 || a[2] == 24 || a[2] == 26 || a[2] == 27 || a[2] == 28) || a[1] == levelSix && (a[2] == 35 || a[2] == 37 || a[2] == 62 || a[2] == 61)) && udpKept(u, a[1], a[2]): // said back as 1 (or option flag for SOL_SOCKET)
 		u.kept[[2]uint64{a[1], a[2]}] = uint32(truth(value != 0))
 	case udpKept(u, a[1], a[2]) && value <= 255:
@@ -1705,9 +1709,11 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 	case len(beside) != 0:
 		p.udpStops(s, "sendmsg to a group with something beside the bytes", nil)
 		return -eNOSYS, true
-	case p.udpPlaced(s) != 0:
-		return p.udpPlaced(s), true
-	case !comes:
+	}
+	if errno := p.udpPlaced(s); errno != 0 {
+		return errno, true
+	}
+	if !comes {
 		return int64(len(data)), true
 	}
 	service, hops := u.kept[[2]uint64{0, 3}], u.kept[[2]uint64{0, optionIPMulticastTTL}]

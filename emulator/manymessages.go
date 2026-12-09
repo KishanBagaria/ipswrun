@@ -95,9 +95,10 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 			}
 		}()
 	}
-	waits, how := f.flags&flagNonblock == 0 && a[3]&messageDontWait == 0, a[3]|messageDontWait
+	// Treating MSG_NBIO from the caller as non-blocking is from the source (sosend) and not measured.
+	waits, how := f.flags&flagNonblock == 0 && a[3]&(messageDontWait|messageNBIO) == 0, (a[3]&^messageNBIO)|messageDontWait
 	if f.sock.udpProto() != nil { // which never waits to send, and is not asked not to
-		how &^= messageDontWait | messageNBIO
+		how &^= messageDontWait
 	}
 	sent := int64(0)
 	for i := uint64(0); i < count; i++ {
@@ -110,7 +111,11 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 				size += part.size
 			}
 			r = f.sock.proto.sendmsg(p, f, h, []uint64{a[0], at, how})
-			if waits && (r == -eAGAIN || r >= 0 && uint64(r) < size || p.current.state == waiting) {
+			if r >= 0 && uint64(r) < size {
+				p.unimplemented("sendmsg_x of a message that is only partly sent", a)
+				return -eNOSYS
+			}
+			if waits && (r == -eAGAIN || p.current.state == waiting) {
 				p.unimplemented("sendmsg_x that has to wait", a)
 				return -eNOSYS
 			}

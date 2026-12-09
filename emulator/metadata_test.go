@@ -784,3 +784,56 @@ func TestFchflagsat(t *testing.T) {
 		}
 	})
 }
+
+func TestNotDirEdgeCases(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		home := p.mounts[0].root.Name()
+		if err := os.WriteFile(filepath.Join(home, "reg"), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(home, "sealed/inner"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "sealed/inner/f"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		const pathAddr, statAddr = dataAddr, dataAddr + 0x200
+		// Trailing "/." on a regular file must fail with ENOTDIR across syscalls.
+		p.write(pathAddr, str(GuestHome+"/reg/."))
+		for _, call := range []string{"chmod", "access"} {
+			if got := p.result(t, call, pathAddr, 0); got != -eNOTDIR {
+				t.Errorf("%s(reg/.) = %d, want ENOTDIR", call, got)
+			}
+		}
+		// Special devfs devices with a trailing slash must fail with ENOTDIR.
+		for _, dev := range []string{"/dev/tty/", "/dev/fsevents/"} {
+			p.write(pathAddr, str(dev))
+			if got := p.result(t, "stat64", pathAddr, statAddr); got != -eNOTDIR {
+				t.Errorf("stat64(%s) = %d, want ENOTDIR", dev, got)
+			}
+		}
+		// fileToRun must reject a trailing slash and a path under a non-directory with ENOTDIR.
+		p.pathWalk.reset()
+		if _, errno := p.fileToRun(GuestHome + "/reg/"); errno != -eNOTDIR {
+			t.Errorf("fileToRun(reg/) = %d, want ENOTDIR", errno)
+		}
+		p.pathWalk.reset()
+		if _, errno := p.fileToRun("/dev/null/x"); errno != -eNOENT || !p.underNoDirectory() {
+			t.Errorf("fileToRun(/dev/null/x) = %d, underNoDirectory=%v", errno, p.underNoDirectory())
+		}
+		// underNoDirectory preserves p.starts when an ancestor directory is unsearchable.
+		p.write(pathAddr, str(GuestHome+"/sealed/inner"))
+		dirFD := uint64(p.result(t, "open", pathAddr, 0, 0))
+		p.write(pathAddr, str(GuestHome+"/sealed"))
+		if got := p.result(t, "chmod", pathAddr, 0); got != 0 {
+			t.Fatalf("chmod sealed 0 = %d", got)
+		}
+		p.write(pathAddr, str("f/child"))
+		if got := p.result(t, "fstatat64", dirFD, pathAddr, statAddr, 0); got != -eNOTDIR {
+			t.Errorf("fstatat64(inner, f/child) under unsearchable ancestor = %d, want ENOTDIR", got)
+		}
+		p.write(pathAddr, str(GuestHome+"/sealed"))
+		p.result(t, "chmod", pathAddr, 0o755)
+	})
+}

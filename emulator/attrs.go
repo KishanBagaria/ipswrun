@@ -131,6 +131,18 @@ func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo,
 		info.mode = syscall.S_IFCHR | 0o666
 		return t, info, errno
 	}
+	if p.fseventsNamed(path) { // /dev/fsevents, as stat has it (see fseventsStat)
+		t := target{kind: dirFD, path: fseventsDevice}
+		info, errno := p.describe(t.kind, t.path, 0, &Inode{Mode: 0o644}, nil)
+		info.mode = syscall.S_IFCHR | 0o644
+		return t, info, errno
+	}
+	if term := p.terminalNamed(path); term != nil { // /dev/ttysNNN, as stat has it (see terminalStat)
+		t := target{kind: dirFD, path: p.absolute(path)}
+		info, errno := p.describe(t.kind, t.path, 0, &Inode{Mode: 0o620, UID: term.owner, GID: 4}, nil)
+		info.mode = syscall.S_IFCHR | 0o620
+		return t, info, errno
+	}
 	if n, ok := standardLink(p.absoluteLink(path)); ok && !follow {
 		// /dev/stdin, stdout and stderr are links to fd/0, 1 and 2, as the source has them
 		// and as measured: the link itself is asked about.

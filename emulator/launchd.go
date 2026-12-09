@@ -890,6 +890,19 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	return p.appServices[name]
 }
 
+// endAppInstances ends each Application service bundle's process started for p with SIGKILL,
+// as launchd does when its client ends (measured) or becomes another program.
+// limit(unmeasured): ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured.
+func (p *Process) endAppInstances() {
+	for _, instance := range p.appInstances {
+		if !instance.exited {
+			instance.note("sent SIGKILL, as the process it was started for has ended")
+			instance.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: launchdPID})
+		}
+	}
+	p.appInstances = nil
+}
+
 // jobRefused is what launchd answers a program started from a shell that asks it for the values
 // it does not give, by key, as measured on macOS 27.2.1 (whether launchd manages the process,
 // key 5, is one: libxpc answers that itself). What it answers a job of its own was not measured,

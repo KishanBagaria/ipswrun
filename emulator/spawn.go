@@ -60,7 +60,16 @@ type waiting4 struct {
 
 // program is the executable at a path, and the name to run it under; or the error posix_spawn
 // answers with for a path that cannot be run.
-func (p *Process) fileToRun(path string) ([]byte, int64) { return p.fileToRunAt(p.absolute(path), 0) }
+func (p *Process) fileToRun(path string) ([]byte, int64) {
+	if p.slashedFile(path) {
+		return nil, -eNOTDIR
+	}
+	abs := p.absolute(path)
+	if len(p.pathsGiven) < 8 && !slices.Contains(p.pathsGiven, abs) {
+		p.pathsGiven = append(p.pathsGiven, abs)
+	}
+	return p.fileToRunAt(abs, 0)
+}
 
 // fileToRunAt is fileToRun of a path that so many links under the home or a mount led to: one
 // that leads out of its folder, to the system's files or another mount, is followed as any name
@@ -793,6 +802,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.note("is now %s", abs)
 	m.execWatched(p.pid)
 	p.finishVfork()
+	p.endAppInstances()
 	p.exited = true
 	p.reap()
 	m.procs[at] = next

@@ -323,8 +323,8 @@ func sysAioSuspend(p *Process, a []uint64) int64 {
 // one and more than 32 are EINVAL; a way to be told that cannot be read, or a list that cannot, EAGAIN.
 // One block that may not be asked (see aioAsk) fails the call with its error and none is
 // taken on. To wait (LIO_WAIT) tells nobody; not to (LIO_NOWAIT) sends the call's signal, if it
-// has one, once, when all are done, and the blocks' own ways to be told are not looked at
-// again.
+// has one, once, when all are done (the source's lio_listio replaces each block's signal with
+// the list's). A block with a signal of its own was not measured and stops.
 func sysLioListio(p *Process, a []uint64) int64 {
 	mode, n := int32(a[0]), int32(a[2])
 	if mode != lioNowait && mode != lioWait || n < 1 || n > aioListMax {
@@ -362,8 +362,8 @@ func sysLioListio(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			return errno
 		}
-		if q.signo != 0 && mode == lioWait {
-			p.unimplemented("lio_listio that waits, of a control block with a signal of its own, which was not measured", a)
+		if q.signo != 0 {
+			p.unimplemented("lio_listio of a control block with a signal of its own, which was not measured", a)
 			return -eNOSYS
 		}
 		asked = append(asked, q)

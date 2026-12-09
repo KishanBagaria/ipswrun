@@ -222,3 +222,17 @@ func TestVnodeWatchOfSymlink(t *testing.T) {
 		}
 	})
 }
+
+func TestEndAppInstances(t *testing.T) {
+	p := newProcess(t)
+	inst := newProcess(t)
+	inst.m = p.m
+	p.appInstances = []*Process{inst}
+	p.endAppInstances()
+	if len(p.appInstances) != 0 {
+		t.Errorf("appInstances not cleared: %d", len(p.appInstances))
+	}
+	if inst.endSignal != sigKill {
+		t.Errorf("instance endSignal = %d, want SIGKILL (%d)", inst.endSignal, sigKill)
+	}
+}

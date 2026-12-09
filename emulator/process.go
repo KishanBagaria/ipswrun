@@ -1029,9 +1029,14 @@ func (p *Process) materialize(addr uint64) bool {
 	}
 	b0 := r.start + (addr-r.start)/blockSize*blockSize
 	b1 := min(b0+blockSize, r.end)
-	if p.pageWise && anonymousAt(r, addr) {
-		b0 = addr &^ (pageSize - 1)
-		b1 = min(b0+pageSize, r.end)
+	if p.pageWise {
+		if anonymousAt(r, addr) {
+			b0 = addr &^ (pageSize - 1)
+			b1 = min(b0+pageSize, r.end)
+		} else if r.kind == fileRegion && r.file == nil {
+			// Keep trailing anonymous (BSS) pages out of a file-backed fault once pageWise is on.
+			b1 = min(b1, r.start+align(uint64(len(r.data))-r.off, pageSize))
+		}
 	}
 	if !r.touched && r.data == nil && r.file == nil && r.shared == nil {
 		// Memory of no file gets something of its own to be when it is first touched, which

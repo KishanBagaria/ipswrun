@@ -186,6 +186,7 @@ func (p *Process) vmProtect(addr, size uint64, setMax bool, rawProt uint32) int6
 							p.uc.memUnmap(a, pageSize)
 							delete(p.mapped, a/pageSize)
 						}
+						delete(p.along, a/pageSize)
 					}
 					p.uc.forgetTranslations()
 					r.shared.release()

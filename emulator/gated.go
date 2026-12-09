@@ -81,8 +81,15 @@ func sysSettidWithPid(p *Process, a []uint64) int64 {
 	if !root {
 		return -ePERM
 	}
-	if assume == (t.taken != nil) || assume && target == nil {
+	switch {
+	case assume && target == nil:
+		p.unimplemented("settid_with_pid of launchd, which was not measured", a)
+		return -eNOSYS
+	case assume == (t.taken != nil):
 		p.unimplemented("settid_with_pid over a place already taken, or back with none taken, which was not measured", a)
+		return -eNOSYS
+	case assume && target.others != nil:
+		p.unimplemented("settid_with_pid of a process whose real, saved, and effective IDs differ, which was not measured", a)
 		return -eNOSYS
 	}
 	if !assume {
@@ -187,6 +194,9 @@ func sysCopyfile(p *Process, a []uint64) int64 {
 		return errno
 	}
 	to := p.cstr(a[1]) // read once the file to copy is found, as xnu's source looks the names up
+	if to == "" {
+		return -eNOENT
+	}
 	parent := pathpkg.Dir(to)
 	if strings.HasSuffix(to, "/") {
 		parent = to

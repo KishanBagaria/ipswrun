@@ -135,6 +135,7 @@ func TestAio(t *testing.T) {
 		stops("lio_listio of one control block twice", "lio_listio", lioWait, list, 2, 0)
 		p.write(list, le64(block(fd, 1, 0, lioRead, sigevSignal, 30)))
 		stops("lio_listio that waits, of one with a signal", "lio_listio", lioWait, list, 1, 0)
+		stops("lio_listio not waiting, of one with a signal", "lio_listio", lioNowait, list, 1, 0)
 
 		// 256 at most, and whose they are.
 		var kept []uint64

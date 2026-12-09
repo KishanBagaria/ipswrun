@@ -304,8 +304,8 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 		switch {
 		case a[4] > 65536:
 			return -eINVAL
-		case pid == 0:
-			p.unimplemented("memorystatus_control command 28 of the kernel", a)
+		case pid == 0 || pid == launchdPID:
+			p.unimplemented("memorystatus_control command 28 of the kernel or launchd", a)
 			return -eNOSYS
 		case about == nil:
 			return -eSRCH

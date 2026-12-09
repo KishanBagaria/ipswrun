@@ -535,12 +535,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.childExited(p)
 	m.exitWatched(p)
 	m.jobEnded(p)
-	for _, instance := range p.appInstances { // its Application services' processes, which launchd ends with SIGKILL
-		if !instance.exited {
-			instance.note("sent SIGKILL, as the process it was started for has ended")
-			instance.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: launchdPID})
-		}
-	}
+	p.endAppInstances()
 	if p == m.procs[0] {
 		if m.skipSettle {
 			return

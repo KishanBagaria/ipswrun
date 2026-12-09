@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 696 sites across 87 files |
-| Structured `// limit(...)` annotations | 33 |
-| Source-comment epistemic caveats | 211 (84 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 700 sites across 87 files |
+| Structured `// limit(...)` annotations | 34 |
+| Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -85,7 +85,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 19 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
-| [`emulator/gated.go`](emulator/gated.go) | 9 | unimplemented |
+| [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
@@ -111,7 +111,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
-| [`emulator/manymessages.go`](emulator/manymessages.go) | 9 | unimplemented |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 12 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
@@ -146,7 +146,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 47 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 48 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
@@ -182,8 +182,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.aioAsk` | `unimplemented` | lio_listio of a read or a write of several buffers (LIO_READV, LIO_WRITEV) |
 | `Process.aioUnknownFD` | `unimplemented` | asynchronous I/O of what is no file of the home, a mount or the system volume: <path> |
 | `sysLioListio` | `unimplemented` | lio_listio of a control block that cannot be read, which was not measured |
+| `sysLioListio` | `unimplemented` | lio_listio of a control block with a signal of its own, which was not measured |
 | `sysLioListio` | `unimplemented` | lio_listio that tells a kqueue when it is done (SIGEV_KEVENT) |
-| `sysLioListio` | `unimplemented` | lio_listio that waits, of a control block with a signal of its own, which was not measured |
 | `sysLioListio` | `unimplemented` | lio_listio with a control block the process may not take on (one it has already, or past its 256), which was not measured |
 
 </details>
@@ -518,7 +518,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/gated.go</code> (9)</summary>
+<summary><code>emulator/gated.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -529,6 +529,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysFunmount` | `unimplemented` | funmount of what is no file |
 | `sysPidHibernate` | `unimplemented` | pid_hibernate on an embedded platform, which was not measured |
 | `sysRevoke` | `unimplemented` | revoke of a device by its owner or root |
+| `sysSettidWithPid` | `unimplemented` | settid_with_pid of a process whose real, saved, and effective IDs differ, which was not measured |
+| `sysSettidWithPid` | `unimplemented` | settid_with_pid of launchd, which was not measured |
 | `sysSettidWithPid` | `unimplemented` | settid_with_pid over a place already taken, or back with none taken, which was not measured |
 | `sysVMPressureMonitor` | `unimplemented` | vm_pressure_monitor that waits for pressure |
 
@@ -903,7 +905,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/manymessages.go</code> (9)</summary>
+<summary><code>emulator/manymessages.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -914,6 +916,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysRecvmsgX` | `unimplemented` | recvmsg_x of a socket that is not of datagrams |
 | `sysRecvmsgX` | `unimplemented` | recvmsg_x with messages that are not all there |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x by a connected datagram socket to an address or with something beside the bytes |
+| `sysSendmsgX` | `unimplemented` | sendmsg_x of a message that is only partly sent |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x of more than 1024 messages |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
 
@@ -1078,7 +1081,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysMemorystatusAvailableMemory` | `unimplemented` | memorystatus_available_memory on embedded platform |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command %d |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of a process whose entitlements raise its limit |
-| `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel |
+| `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel or launchd |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 8 of launchd |
 | `sysProcInfoExtendedID` | `unimplemented` | proc_info_extended_id told to compare %#x |
 | `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of kind %d |
@@ -1439,7 +1442,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (47)</summary>
+<summary><code>emulator/udp.go</code> (48)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1452,6 +1455,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
 | `Process.udpKeeps` | `unimplemented` | IP_MULTICAST_IFINDEX of the interface that leads outside |
 | `Process.udpKeeps` | `unimplemented` | setsockopt |
+| `Process.udpKeeps` | `unimplemented` | setsockopt of IP_RECVPKTINFO on a socket beyond this machine |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of a newer option to be told more beside a datagram, after an older one, |
 | `Process.udpKeeps` | `unimplemented` | setsockopt of the range a port is chosen from, in a way that was not measured |
 | `Process.udpKeeps` | `unimplemented` | setsockopt with a value that is not four bytes |
@@ -1581,6 +1585,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
@@ -1590,7 +1595,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (84)</summary>
+<summary>From XNU source (unmeasured) (85)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1627,6 +1632,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/manymessages.go`](emulator/manymessages.go) | From the source and not measured but for MSG_OOB and MSG_EOR: a list sent at once is to be asked for in no way but not to wait (sosend_list). |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | From the source and not measured: no more than 256 are received at once. |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | From the source, and not measured: after the first is sent, that the next would wait, is too long or has no places for bytes is no error, and the answer is how many went. |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | Treating MSG_NBIO from the caller as non-blocking is from the source (sosend) and not measured. |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | what has gone wrong meanwhile is left for the next call: from the source |
 | [`emulator/messages.go`](emulator/messages.go) | From the source: the places are counted before the socket is looked at, what is beside is looked at after the socket is found able to send, a kqueue is not to be sent (EINVAL), nor more than 254 descriptors. Not measured, and stopping: a… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A directory of root's stays one that may be filled as well: its owner's bits are root's, whom a Mac's kernel lets past them (from the source and not measured), and the host's refusal would be everyone's. |

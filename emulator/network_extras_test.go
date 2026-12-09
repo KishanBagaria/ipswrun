@@ -606,5 +606,36 @@ func TestUDPSockoptAndInterfaceIoctls(t *testing.T) {
 		if got := p.tcpBind(p.fds[uint64(t4)].(*socketFD).sock, []uint64{uint64(t4), dataAddr, 16}); got != 0 {
 			t.Errorf("TCP bind 0.0.0.0:111 = %d, want 0", got)
 		}
+
+		// IP_RECVPKTINFO enabled after a UDP socket already has a host outbound socket must stop.
+		outFD := uint64(sysSocket(p, []uint64{domainInternet, 2, 0}))
+		p.fds[outFD].(*socketFD).sock.udpProto().host = &outboundDgram{}
+		p.write(dataAddr, le32(1))
+		if _, _, stopped := p.trap(number(t, "setsockopt"), outFD, 0, 26, dataAddr, 4); stopped == "" {
+			t.Errorf("setsockopt(IP_RECVPKTINFO) on outbound UDP socket did not stop")
+		}
+		p.fds[outFD].(*socketFD).sock.udpProto().host = nil
+
+		// sendmsg_x with MSG_NBIO succeeds on a local stream socket, and stops on a partial write.
+		const svAddr, iovAddr, msgAddr, payloadAddr = dataAddr + 0x400, dataAddr + 0x500, dataAddr + 0x600, dataAddr + 0x800
+		if got := p.result(t, "socketpair", 1, 1, 0, svAddr); got != 0 {
+			t.Fatalf("socketpair = %d", got)
+		}
+		s0 := uint64(p.u32(svAddr))
+		p.write(payloadAddr, []byte("hi"))
+		p.write(iovAddr, append(le64(payloadAddr), le64(2)...))
+		hdr := make([]byte, manyHeader)
+		le.PutUint64(hdr[16:], iovAddr)
+		le.PutUint32(hdr[24:], 1)
+		p.write(msgAddr, hdr)
+		if got := p.result(t, "sendmsg_x", s0, msgAddr, 1, messageNBIO); got != 1 {
+			t.Errorf("sendmsg_x(MSG_NBIO) = %d, want 1", got)
+		}
+		// Fill the peer buffer to within 1 byte of full so a 2-byte non-blocking sendmsg_x is partial.
+		peer := p.fds[s0].(*socketFD).sock.peer
+		peer.data = make([]byte, peer.local().takes-1)
+		if _, _, stopped := p.trap(number(t, "sendmsg_x"), s0, msgAddr, 1, messageDontWait); stopped == "" {
+			t.Errorf("partial non-blocking sendmsg_x on stream socket did not stop")
+		}
 	})
 }

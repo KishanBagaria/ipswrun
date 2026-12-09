@@ -253,3 +253,33 @@ func TestVMMapZeroAndShareProtNone(t *testing.T) {
 		}
 	})
 }
+
+func TestMincorePageWiseMixedDataAndBSS(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const vec = dataAddr + 0x100
+		// Enable pageWise via an initial mincore call on an unmapped address.
+		if got := p.result(t, "mincore", 0, pageSize, vec); got != 0 {
+			t.Fatalf("initial mincore = %d", got)
+		}
+		// Map a 4-page fileRegion with 1 page of initialized data and 3 pages of trailing BSS.
+		initData := make([]byte, pageSize)
+		initData[0] = 0x42
+		base, ok := p.alloc(4*pageSize, allocation{kind: fileRegion, data: initData, name: "data+bss"})
+		if !ok {
+			t.Fatal("alloc failed")
+		}
+		// Fault the initialized page; trailing BSS pages must not be pulled into mapped/along.
+		if got := p.read(base, 1)[0]; got != 0x42 {
+			t.Fatalf("data[0] = %#x, want 0x42", got)
+		}
+		if got := p.result(t, "mincore", base+pageSize, 3*pageSize, vec); got != 0 {
+			t.Fatalf("mincore on untouched BSS = %d, want 0", got)
+		}
+		for i, b := range p.read(vec, 3) {
+			if b != mincoreAnonymous {
+				t.Errorf("BSS page %d mincore = %#x, want %#x", i, b, mincoreAnonymous)
+			}
+		}
+	})
+}

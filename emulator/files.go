@@ -1217,11 +1217,11 @@ func (p *Process) blockedAt(path string) bool {
 	}
 }
 
-// slashedFile says whether a name as it was given has a slash after it and is of what is there
-// and is no directory, links followed: a name with a slash after it is a directory's, and any
-// call is ENOTDIR of one that is not, as measured (tests/kernel/files/underfile.c).
+// slashedFile says whether a name as it was given ends as a directory ("/" or "/.") and is of
+// what is there and is no directory, links followed: any call is ENOTDIR of one that is not, as
+// measured (tests/kernel/files/underfile.c).
 func (p *Process) slashedFile(path string) bool {
-	if !strings.HasSuffix(path, "/") || strings.Trim(path, "/") == "" {
+	if !asDirectory(path) {
 		return false
 	}
 	saved := p.pathWalk
@@ -1243,6 +1243,7 @@ func (p *Process) underNoDirectory() bool {
 	for _, path := range named {
 		for dir := pathpkg.Dir(path); dir != "/" && dir != "."; dir = pathpkg.Dir(dir) {
 			p.pathWalk.reset()
+			p.starts = saved.starts // the directory a name was given from is still where it starts
 			_, info, errno := p.describePath("search", dir, true)
 			if errno == -eNOENT || errno == -eNOTDIR {
 				continue // nothing of that name: what is above it says
@@ -1767,12 +1768,21 @@ func (p *Process) statOf(path string, follow bool) ([]byte, int64) {
 		return b, 0
 	}
 	if p.absolute(path) == ownTerminal {
+		if asDirectory(path) {
+			return nil, -eNOTDIR
+		}
 		return ownTerminalStat(), 0
 	}
 	if p.fseventsNamed(path) {
+		if asDirectory(path) {
+			return nil, -eNOTDIR
+		}
 		return fseventsStat(), 0
 	}
 	if t := p.terminalNamed(path); t != nil {
+		if asDirectory(path) {
+			return nil, -eNOTDIR
+		}
 		return p.terminalStat(t, false), 0
 	}
 	return described("stat", follow)

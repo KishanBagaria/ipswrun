@@ -229,8 +229,9 @@ func TestGatedCalls(t *testing.T) {
 			t.Errorf("settid_with_pid by a user: of the kernel %d, back of no process %d", a, b) // giving back looks no process up
 		}
 		p.uid = 0
-		if got := p.result(t, "settid_with_pid", self, 1); got != 0 || p.current.taken == nil {
-			t.Errorf("settid_with_pid by root = %d, taken %v", got, p.current.taken)
+		p.groups = []uint32{p.gid, 12, 80}
+		if got := p.result(t, "settid_with_pid", self, 1); got != 0 || p.current.taken == nil || len(p.current.taken.groups) != 1 || p.current.taken.groups[0] != p.gid {
+			t.Errorf("settid_with_pid by root = %d, taken %+v", got, p.current.taken)
 		}
 		if got := p.result(t, "settid_with_pid", self, 0); got != 0 || p.current.taken != nil {
 			t.Errorf("settid_with_pid back = %d, taken %v", got, p.current.taken)
@@ -238,6 +239,10 @@ func TestGatedCalls(t *testing.T) {
 		if _, _, stopped := p.trap(number(t, "settid_with_pid"), self, 0); stopped == "" {
 			t.Errorf("settid_with_pid back with none taken did not stop")
 		}
+		if _, _, stopped := p.trap(number(t, "settid_with_pid"), 1, 1); stopped == "" {
+			t.Errorf("settid_with_pid of launchd did not stop")
+		}
+		p.groups = nil
 		p.uid = p.m.user.uid
 
 		// pid_hibernate is no call of a Mac's: ENOSYS, and SIGSYS, which is not caught and ends it.
@@ -248,6 +253,11 @@ func TestGatedCalls(t *testing.T) {
 		if got := p.result(t, "audit", 0, 0); got != -eNOSYS {
 			t.Errorf("audit on iOS = %d, want ENOSYS", got)
 		}
+		p.uid = 0
+		if _, _, stopped := p.trap(number(t, "memorystatus_control"), 28, 1, 0, 0, 0); stopped == "" {
+			t.Errorf("memorystatus_control cmd 28 of launchd on iOS did not stop")
+		}
+		p.uid = p.m.user.uid
 		p.cache = &dyldcache.Cache{}
 
 		// revoke, unmount, copyfile.
@@ -294,6 +304,11 @@ func TestGatedCalls(t *testing.T) {
 			if got := copyfile(c.from, c.to, c.flags); got != c.want {
 				t.Errorf("copyfile %s to %s with %d = %d, want %d", c.from, c.to, c.flags, got, c.want)
 			}
+		}
+		p.write(path, str(GuestHome+"/f"))
+		p.write(to, str(""))
+		if got := p.result(t, "copyfile", path, to, 0, 0); got != -eNOENT {
+			t.Errorf("copyfile to empty path = %d, want ENOENT", got)
 		}
 		const pages = dataAddr + 0x300
 		p.write(pages, le32(0xaaaaaaaa))
