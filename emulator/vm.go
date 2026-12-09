@@ -1188,17 +1188,21 @@ func (e *vmEngine) restorePagesBatch(pages []vmPageRestore) {
 	e.memMu.Lock()
 	defer e.memMu.Unlock()
 	var icacheChanged, tlbChanged bool
+	// The pages are placed one by one, and their contents copied after, in parallel: the copying
+	// is most of a restore's time, and each page's is its own.
+	type fill struct {
+		mem, data []byte // data nil: zero mem
+		exec      bool
+	}
+	fills := make([]fill, 0, len(pages))
 	for _, item := range pages {
 		pg := e.pages[item.vpn]
 		if pg == nil {
 			ipa := vmAllocPage()
 			pg = &vmPage{mem: vmPageAt(ipa), ipa: ipa, prot: item.prot}
 			if len(item.data) > 0 {
-				copy(pg.mem, item.data)
-				if item.prot&4 != 0 {
-					vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
-					icacheChanged = true
-				}
+				fills = append(fills, fill{pg.mem, item.data, item.prot&4 != 0})
+				icacheChanged = icacheChanged || item.prot&4 != 0
 			}
 			e.pages[item.vpn] = pg
 			e.pointLocked(item.vpn, pg)
@@ -1209,20 +1213,29 @@ func (e *vmEngine) restorePagesBatch(pages []vmPageRestore) {
 			e.pointLocked(item.vpn, pg)
 			tlbChanged = true
 		}
-		if len(item.data) > 0 {
-			copy(pg.mem, item.data)
-			if pg.prot&4 != 0 {
-				vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
-				icacheChanged = true
-			}
-		} else if item.zero {
-			clear(pg.mem)
-			if pg.prot&4 != 0 {
-				vm.host.icacheInvalidate(unsafe.Pointer(&pg.mem[0]), vmPageSize)
-				icacheChanged = true
-			}
+		if len(item.data) > 0 || item.zero {
+			fills = append(fills, fill{pg.mem, item.data, pg.prot&4 != 0})
+			icacheChanged = icacheChanged || pg.prot&4 != 0
 		}
 	}
+	workers := min(runtime.NumCPU(), (len(fills)+255)/256)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := w; i < len(fills); i += workers {
+				f := fills[i]
+				if f.data != nil {
+					copy(f.mem, f.data)
+				} else {
+					clear(f.mem)
+				}
+				if f.exec {
+					vm.host.icacheInvalidate(unsafe.Pointer(&f.mem[0]), vmPageSize)
+				}
+			}
+		})
+	}
+	wg.Wait()
 	if icacheChanged {
 		e.icacheGen.Add(1)
 	}
