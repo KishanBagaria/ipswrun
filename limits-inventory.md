@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 87 files |
-| Structured `// limit(...)` annotations | 37 |
+| Structured `// limit(...)` annotations | 38 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1591,6 +1591,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
+| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 

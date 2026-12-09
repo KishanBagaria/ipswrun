@@ -632,10 +632,14 @@ func (m *Machine) exit(p *Process, how string) {
 			return
 		}
 		// The others are asked to end, as launchd asks its daemons when they are no longer
-		// wanted, and have a while to do what they do about that.
+		// wanted, and have a while to do what they do about that. One that keeps track of its
+		// work in hand and has none is killed, as the kernel does it for launchd (terminate).
 		m.settling = m.clock.now().Add(settleTime)
 		for _, other := range m.live() {
-			if other.signalled(sigTERM) {
+			if other.terminate() == sigKill {
+				other.note("sent SIGKILL, as it keeps track of its work in hand and has none")
+				other.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: launchdPID})
+			} else if other.signalled(sigTERM) {
 				other.note("sent SIGTERM")
 			}
 		}

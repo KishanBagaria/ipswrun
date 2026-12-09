@@ -32,19 +32,40 @@ func (p *Process) procSetControl(pid uint32, flavor, buf, size uint64, a []uint6
 
 // dirtyTracking is what a process has told the kernel of having work in hand, so that it may
 // be ended when it has none and memory is short, which it never is here: it is kept and said
-// back, as the bits proc_get_dirty answers with, and nothing is ended.
+// back, as the bits proc_get_dirty answers with. It is also how launchd ends a job (see
+// terminate): one that keeps track and has no work is killed, and one that had work is killed
+// once it says it has none. dirtyTerminated, that it was asked to end, is the kernel's own and
+// not said back.
 type dirtyTracking uint32
 
 const (
 	dirtyTracked, dirtyIdleExit, dirtyHasWork, dirtyLaunching dirtyTracking = 1, 2, 4, 8
+	dirtyTerminated                                           dirtyTracking = 0x100
 )
+
+// terminate is the kernel's part when launchd ends a job (proc_terminate, and xnu's
+// memorystatus_on_terminate): the process is marked as asked to end, and the signal it is sent
+// is SIGKILL if it keeps track of its work in hand and has none, else SIGTERM. As measured in a
+// VM (macOS 27.2): launchctl stop of accountsd, which keeps track and had no work, ended it by
+// SIGKILL at once, where a SIGTERM of its own it outlives, saying every half second that it has
+// no work left (libxpc).
+func (p *Process) terminate() int {
+	p.dirtying |= dirtyTerminated
+	if p.dirtying&dirtyTracked != 0 && p.dirtying&dirtyHasWork == 0 {
+		return sigKill
+	}
+	return sigTERM
+}
 
 // procDirtyControl is proc_info's call 8, of the caller's own process: keeping track (1), having
 // work or none (2), what it is (3), and giving up that it is starting or put off (4). Before it
 // keeps track there is nothing to set or give up (EINVAL), and what it says is 0; saying again
 // what it has said of its work is EALREADY. Being put off is taken and changes nothing that is
 // said back. Of launchd and of the kernel a user is refused keeping track (EPERM), and the
-// kernel says 0; of no process it is ESRCH. What was not measured stops: any other process,
+// kernel says 0; of no process it is ESRCH. One that was asked to end (see terminate) may not
+// start keeping track or say it has work (EBUSY), and is killed when it says it has none, as
+// xnu's memorystatus_dirty_track and memorystatus_dirty_set have it. What was not measured
+// stops: any other process,
 // one that has ended, and being ended as soon as it has no work (0x20), which a Mac's kernel
 // does at once to one that has none.
 func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) int64 {
@@ -66,6 +87,10 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 	d, with := &p.dirtying, uint32(arg)
 	switch flavor {
 	case track:
+		// limit(unmeasured): EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source.
+		if *d&dirtyTerminated != 0 {
+			return -eBUSY
+		}
 		// To be ended when idle, and to be starting, are for one that keeps track; being put
 		// off is one way or the other, and for one that may be ended when idle.
 		off := with & (deferred | deferAlways)
@@ -89,12 +114,18 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 		switch has := *d&dirtyHasWork != 0; {
 		case *d&dirtyTracked == 0:
 			return -eINVAL
+		case with != 0 && *d&dirtyTerminated != 0:
+			return -eBUSY
 		case has == (with != 0):
 			return -eALREADY
 		}
 		*d ^= dirtyHasWork
+		if *d&(dirtyHasWork|dirtyTerminated) == dirtyTerminated {
+			p.note("  killed, as it was asked to end and has no more work in hand")
+			p.sendSignal(pendingSignal{sig: sigKill, status: sigKill})
+		}
 	case get:
-		return int64(*d)
+		return int64(*d &^ dirtyTerminated)
 	case clear:
 		if *d&dirtyTracked == 0 || with&(launching|deferred|deferAlways) == 0 {
 			return -eINVAL
