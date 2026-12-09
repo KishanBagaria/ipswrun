@@ -1374,20 +1374,33 @@ func (k *kextHost) backtrace() string {
 	if t := k.thread; t != nil && fp >= t.stack && fp < t.stack+kextThreadStackSize {
 		lo, hi = t.stack, t.stack+kextThreadStackSize
 	}
-	for i := 0; i < 16 && fp != 0 && fp >= lo && fp+16 <= hi; i++ {
+	for i, ret := range k.frames(fp, lo, hi, 16) {
+		lines = append(lines, fmt.Sprintf("    #%d: %s", i, k.describeAddr(ret)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// frames are the return addresses of a frame-pointer walk from fp on the stack [lo, hi), up to
+// limit of them, as far as where the outermost function returns to the host.
+func (k *kextHost) frames(fp, lo, hi uint64, limit int) []uint64 {
+	var out []uint64
+	for len(out) < limit && fp != 0 && fp >= lo && fp+16 <= hi {
 		frame, err := k.uc.memRead(fp, 16)
 		if err != nil {
 			break
 		}
-		nextFP := le.Uint64(frame)
-		retPC := le.Uint64(frame[8:]) & 0xFFFFFFFFFFFF
-		lines = append(lines, fmt.Sprintf("    #%d: %s", i, k.describeAddr(retPC)))
-		if nextFP <= fp {
+		ret := le.Uint64(frame[8:]) & 0xFFFFFFFFFFFF
+		if ret == 0 || ret == kextReturnPC {
 			break
 		}
-		fp = nextFP
+		out = append(out, ret)
+		next := le.Uint64(frame)
+		if next <= fp {
+			break
+		}
+		fp = next
 	}
-	return strings.Join(lines, "\n")
+	return out
 }
 
 // kextSavedRegs preserves CPU register state (including FP/SIMD) across reentrant k.call invocations.

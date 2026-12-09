@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sort"
+	"sync"
 )
 
 // PageSize is the page size of arm64 macOS and iOS.
@@ -87,7 +88,9 @@ type Cache struct {
 	Name     string   // file name of the main cache (dyld_shared_cache_arm64e or dyld_shared_cache_arm64)
 
 	textsOff, textsCount uint64
-	texts                []imageText // sorted by address; read on first use
+	texts                []imageText              // sorted by address; read on first use
+	symbols              map[uint64]*imageSymbols // by image header, once Symbol has read them
+	symbolsMu            sync.Mutex
 }
 
 // imageText is the text segment of one image in the cache.

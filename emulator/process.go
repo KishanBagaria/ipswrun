@@ -575,6 +575,9 @@ type Process struct {
 	slide      uint64 // of the shared region, once dyld maps the cache into it
 	slideSet   bool
 	imageInfo  [2]uint64 // address and size of dyld's __all_image_info, for TASK_DYLD_INFO
+
+	// dumpSymbols are the symbols of the images the host loaded, once a thread dump has read them.
+	dumpSymbols map[string]*machoSymbols
 }
 
 // unknownMIG is a Mach message nothing handles, and the return address of its sender.
@@ -1525,20 +1528,44 @@ func (p *Process) Diagnostics() string {
 }
 
 func (p *Process) backtrace() []uint64 {
-	out := []uint64{p.uc.reg(regPC), p.uc.reg(regLR)}
-	fp := p.uc.reg(regX29)
-	for i := 0; i < 24 && fp != 0 && p.isMapped(fp) && p.isMapped(fp+15); i++ {
+	return append([]uint64{p.uc.reg(regPC), p.uc.reg(regLR)}, p.frames(p.uc.reg(regX29), 24)...)
+}
+
+// frames are the return addresses of a frame-pointer walk from fp, up to limit of them. The walk
+// stops at a frame pointer that is not in mapped memory, or that does not go up the stack.
+func (p *Process) frames(fp uint64, limit int) []uint64 {
+	var out []uint64
+	for len(out) < limit && fp != 0 && fp&7 == 0 && p.isMapped(fp) && p.isMapped(fp+15) {
 		frame, err := p.uc.memRead(fp, 16)
 		if err != nil {
 			break
 		}
-		fp = le.Uint64(frame)
-		out = append(out, le.Uint64(frame[8:])&0xFFFFFFFFFFFF)
+		ret := le.Uint64(frame[8:]) & 0xFFFFFFFFFFFF
+		if ret == 0 {
+			break
+		}
+		out = append(out, ret)
+		next := le.Uint64(frame)
+		if next <= fp {
+			break
+		}
+		fp = next
 	}
 	return out
 }
 
 // ---- loading ----
+
+// lowestSegment is the address of a Mach-O's lowest segment, its __PAGEZERO aside.
+func lowestSegment(f *macho.File) uint64 {
+	lowest := ^uint64(0)
+	for _, s := range f.Segments() {
+		if s.Name != "__PAGEZERO" {
+			lowest = min(lowest, s.Addr)
+		}
+	}
+	return lowest
+}
 
 // loadMachO maps a Mach-O's segments the way the kernel does. base, if not zero, is where its
 // lowest segment goes. It returns the slide and the LC_UNIXTHREAD entry point, if any.
@@ -1548,14 +1575,8 @@ func (p *Process) loadMachO(data []byte, name string, base uint64) (f *macho.Fil
 		stopf("%s: %v", name, err)
 	}
 	segments := f.Segments()
-	lowest := ^uint64(0)
-	for _, s := range segments {
-		if s.Name != "__PAGEZERO" {
-			lowest = min(lowest, s.Addr)
-		}
-	}
 	if base != 0 {
-		slide = base - lowest
+		slide = base - lowestSegment(f)
 	}
 	for _, s := range segments {
 		if s.Name == "__PAGEZERO" || s.Memsz == 0 {
@@ -1793,6 +1814,10 @@ func (p *Process) interrupt(number uint32) {
 		}
 		p.uc.stop()
 		return
+	}
+	// A thread that does not give up its turn is dumped as it enters the kernel.
+	if p.m.dumpAsked.Load() && !p.m.multiCore() {
+		p.m.dumpIfAsked()
 	}
 	switch n := int64(p.uc.reg(regX0 + 16)); {
 	case uint32(n) == 0xFFFFFFFD, uint32(n) == 0xFFFFFFFC:

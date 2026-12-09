@@ -352,23 +352,10 @@ func (p *Process) switchTo(t *thread) {
 func (p *Process) threadList() string {
 	var out []string
 	for _, t := range p.threads {
-		var what string
-		switch t.state {
-		case dead:
+		if t.state == dead {
 			continue
-		case runnable:
-			what = "can run"
-		case parked:
-			what = "work queue thread with nothing to do"
-		case waiting:
-			what = fmt.Sprintf("waiting for %s (%#x)", waitNames[t.kind], t.key)
-			if !t.deadline.IsZero() {
-				what += fmt.Sprintf(", for at most %.1fs more", t.deadline.Sub(p.m.clock.now()).Seconds())
-			}
 		}
-		if t.suspendCount > 0 {
-			what += fmt.Sprintf(" (suspended x%d)", t.suspendCount)
-		}
+		what := p.threadState(t)
 		pc, lr := t.pc, uint64(0)
 		if t == p.current {
 			pc, lr = p.uc.reg(regPC), p.uc.reg(regLR)
@@ -379,14 +366,8 @@ func (p *Process) threadList() string {
 		if t.state == waiting && t != p.current && t.ctx != 0 {
 			// Who called what it waits in: the frames above, a few of them.
 			var callers []string
-			fp := p.uc.contextReg(t.ctx, regX29)
-			for i := 0; i < 8 && fp != 0 && p.isMapped(fp) && p.isMapped(fp+15); i++ {
-				frame, err := p.uc.memRead(fp, 16)
-				if err != nil {
-					break
-				}
-				fp = le.Uint64(frame)
-				callers = append(callers, p.where(le.Uint64(frame[8:])&0xFFFFFFFFFFFF))
+			for _, ret := range p.frames(p.uc.contextReg(t.ctx, regX29), 8) {
+				callers = append(callers, p.where(ret))
 			}
 			if len(callers) != 0 {
 				out = append(out, "      called from "+strings.Join(callers, " < "))
@@ -394,6 +375,26 @@ func (p *Process) threadList() string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// threadState says whether a thread can run or waits, and for what.
+func (p *Process) threadState(t *thread) string {
+	var what string
+	switch t.state {
+	case runnable:
+		what = "can run"
+	case parked:
+		what = "work queue thread with nothing to do"
+	case waiting:
+		what = fmt.Sprintf("waiting for %s (%#x)", waitNames[t.kind], t.key)
+		if !t.deadline.IsZero() {
+			what += fmt.Sprintf(", for at most %.1fs more", t.deadline.Sub(p.m.clock.now()).Seconds())
+		}
+	}
+	if t.suspendCount > 0 {
+		what += fmt.Sprintf(" (suspended x%d)", t.suspendCount)
+	}
+	return what
 }
 
 // relative is a timeout given as seconds and nanoseconds.

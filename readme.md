@@ -180,6 +180,8 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--releases` | print the releases `all` stands for (version, build, URL), then exit |
 | `--version` | print the version, then exit |
 
+A run that hangs can be looked into while it goes on: Ctrl-T (SIGINFO, on a Mac) or `kill -USR1 <ipswrun's pid>` writes to standard error, for every guest process and thread, what it waits for and in which call, and a backtrace named by image and symbol; the run goes on after it.
+
 ## Requirements
 
 - **Host:** macOS on Apple silicon, or Linux on arm64 or x86-64 with glibc.

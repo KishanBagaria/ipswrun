@@ -948,6 +948,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 	cmd.Stdin = bytes.NewReader(payload)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	cmd.ExtraFiles = []*os.File{os.Stderr} // at workerDumpFD
 	if err := cmd.Start(); err != nil {
 		return outcome{name: r.name(), err: fmt.Errorf("worker start: %w", err)}
 	}
@@ -974,6 +975,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 
 func runWorker() int {
 	dieOnSignal()
+	workerDumps()
 	defer removeTemps()
 	var job workerJob
 	if err := json.NewDecoder(os.Stdin).Decode(&job); err != nil {
@@ -1328,6 +1330,7 @@ func main() {
 		os.Exit(runWorker())
 	}
 	dieOnSignal()
+	dumpOnSignal(os.Stderr)
 	code, err := run()
 	removeTemps()
 	if err != nil {

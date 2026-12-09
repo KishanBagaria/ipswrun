@@ -26,6 +26,8 @@ type Machine struct {
 	dyld    []byte      // the build's dyld, as the emulated CPU runs it
 	mounts  []mounted   // the home among them; longest guest path first
 	procs   []*Process
+	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
+	dumpAsked atomic.Bool
 	// The pages of a shared cache that a process has read from the build (see cachePages).
 	cachePages     map[cachePage][]byte
 	// The frames the processes point at for the pages of a shared cache they may not write, held
@@ -532,6 +534,7 @@ func (m *Machine) Close() {
 // timeout is time the guests had: what the host spends fetching for them is not counted (see
 // clock).
 func (m *Machine) Run(timeout time.Duration) (err error) {
+	defer m.watchDumps()()
 	if m.multiCore() {
 		return m.runMultiCore(timeout)
 	}
