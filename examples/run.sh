@@ -25,6 +25,13 @@
 # which no test runs, those below. RELEASE is the release (27.2.1), and DATA and HOME_DIR the data volume
 # and home of findmy and idslookup ({build} in them becomes the release's). A run is stopped after ten
 # minutes.
+#
+# anisette and idslookup run from a snapshot of their machine, booted and with its daemons started,
+# made by their first run (about a minute) and kept in SNAPSHOTS (~/Library/Caches/ipswrun-snapshots,
+# about 1 GB each): a run from it takes seconds. It is made again when the flags, ipswrun, what the
+# run loads or the data volume change. Nothing a run from it writes is kept, and making it writes
+# nothing to the data volume. SNAPSHOT=1 does the same for any example, SNAPSHOT=0 boots afresh
+# without one, and SNAPSHOT=new makes it again.
 cd "$(dirname "$0")/.." || exit
 name=$1
 [ -n "$name" ] && shift
@@ -40,9 +47,11 @@ fi
 # AuthKit's daemons and the anisette they make, which every Apple ID sign-in needs.
 authkit=(--on-demand 'com.apple.ak.*' --on-demand com.apple.adid --on-demand com.apple.unfreed --on-demand 'com.apple.trustd*')
 quiet= # set for an example whose answers are all on standard output: the daemons' output then goes to $log
+snapshot= # set for an example that runs from a snapshot unless SNAPSHOT says otherwise
 case $name in
 anisette)
-	flags=(--network "${authkit[@]}") ;;
+	flags=(--network "${authkit[@]}")
+	snapshot=1 ;;
 findmy)
 	flags=(--network --data "${DATA:-$HOME/appleid/$build}" --home "${HOME_DIR:-$HOME/appleid/$build-home}"
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*') ;;
@@ -57,7 +66,7 @@ idslookup)
 		"${authkit[@]}" --on-demand 'com.apple.accountsd.*' --on-demand 'com.apple.tccd*'
 		--on-demand com.apple.SystemConfiguration.configd --on-demand com.apple.securityd.xpc
 		--on-demand 'com.apple.ctkd.*' --on-demand 'com.apple.system.opendirectoryd.*')
-	quiet=1 ;;
+	quiet=1 snapshot=1 ;;
 *)
 	how=$(awk -F'\t' -v n="$name" '$1 == n && $2 == "examples" && $3 ~ /macos/ { print $4; exit }' tests/guests.txt)
 	if [ "$how" = beside ]; then
@@ -79,6 +88,52 @@ done
 make -s -C examples "${targets[@]}" 2> >(grep -v ": replacing existing signature$" >&2) || exit
 go build -o "$bin/ipswrun" ./cmd/ipswrun || exit
 codesign --force --sign - --entitlements hypervisor.entitlements "$bin/ipswrun" >/dev/null 2>&1 || exit
+
+# The snapshot: made with the data volume as the base of a layer of the run's own, so that nothing
+# is written to it, and run from with neither data volume nor home, which are in the snapshot.
+snapshot=${SNAPSHOT:-$snapshot}
+case $snapshot in
+1 | new)
+	save=() keep=() data=()
+	for ((i = 0; i < ${#flags[@]}; i++)); do
+		case ${flags[i]} in
+		--data)
+			save+=(--data-base "${flags[i + 1]}") data+=("${flags[i + 1]//\{build\}/*}")
+			i=$((i + 1)) ;;
+		--home)
+			save+=(--home "${flags[i + 1]}")
+			i=$((i + 1)) ;;
+		*) save+=("${flags[i]}") keep+=("${flags[i]}") ;;
+		esac
+	done
+	# What the snapshot is of: the flags, ipswrun and what the run loads, and when each data volume
+	# was last written.
+	key=$({
+		printf '%s\n' "$release" "${flags[@]}"
+		cd examples && shasum bin/ipswrun "${targets[@]:1}"
+		for volume in "${data[@]}"; do
+			for filled in $volume/filled; do [ -e "$filled" ] && /usr/bin/stat -f '%m %N' "$filled"; done
+		done
+	} | shasum | cut -c1-12)
+	snapshots=${SNAPSHOTS:-$HOME/Library/Caches/ipswrun-snapshots}
+	dir=$snapshots/$name-$build-$key
+	have=$(ls -d "$snapshots/$name"-*-"$key"/state.gob 2>/dev/null | head -1)
+	if [ "$snapshot" = new ] || [ -z "$have" ]; then
+		rm -rf "$snapshots/$name"-* # this one's, made again, and those of what is no more
+		mkdir -p "$snapshots" || exit
+		echo "making a snapshot of $name's machine, once: about a minute" >&2
+		"$bin/ipswrun" --timeout 600 "${save[@]}" --save-snapshot "$dir" "$release" "$bin/$name" "$@" >/dev/null 2> >(head -c 100000000 >"$log")
+		status=$?
+		wait
+		if [ $status != 0 ]; then
+			rm -rf "$snapshots/$name"-*
+			tail -20 "$log" >&2
+			echo "the snapshot of $name's machine could not be made ($status); the run's output is in $log" >&2
+			exit $status
+		fi
+	fi
+	flags=("${keep[@]}" --snapshot "$dir") ;;
+esac
 
 # The daemons' output, which is on standard error, is cut at 100 MB.
 if [ -z "$quiet" ]; then
