@@ -12,11 +12,11 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
-| Launchd routines (`emulator/launchd.go`) | 30 implemented |
+| Launchd routines (`emulator/launchd.go`) | 31 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 728 sites across 90 files |
-| Structured `// limit(...)` annotations | 80 |
-| Source-comment epistemic caveats | 214 (85 source-only, 11 sip-off, 22 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 730 sites across 90 files |
+| Structured `// limit(...)` annotations | 81 |
+| Source-comment epistemic caveats | 215 (86 source-only, 11 sip-off, 22 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -57,7 +57,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `403` routineEventStream, `406` routineEventPoll, `712` routineServiceAttrs, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1001` routineJobOfHandle, `1004` routineJobsOfManager, `1008` routineJobOfPID
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `403` routineEventStream, `406` routineEventPoll, `712` routineServiceAttrs, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1008` routineJobOfPID
 
 ## Hard stop sites by file
 
@@ -108,7 +108,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 16 | unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 18 | unimplemented |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
@@ -871,13 +871,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (16)</summary>
+<summary><code>emulator/launchd.go</code> (18)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name> by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name>, which is another guest's |
 | `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which has ended or has no plist: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) with no right to send once |
 | `Machine.launchd` | `unimplemented` | launchd 400 (xpc_set_event) of an event that is no dictionary, or holds a right |
 | `Machine.launchd` | `unimplemented` | launchd 400 (xpc_set_event) with flags %#x, which were not measured |
 | `Machine.launchd` | `unimplemented` | launchd 401 non-dictionary LaunchEvents entry %q/%q (%T) |
@@ -1673,6 +1675,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to _spawn_via_launchd (routine 817) is read from libxpc's use of it, not measured: that a job already running is answered with its pid, and the answer for a label of no job or from any process but the login window after a login, were not found |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to load_launchd_jobs_at_loginwindow_prompt (routine 823) is read from libxpc's use of it, not measured: it takes root on a Mac that is at its login window |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
@@ -1696,7 +1699,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (85)</summary>
+<summary>From XNU source (unmeasured) (86)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1724,6 +1727,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kevent.go`](emulator/kevent.go) | A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is given nothing that is ready: xnu's kevent_args_requesting_events, from the source and not measured of a workloop, as it is measured of a kqueue. |
 | [`emulator/kevent.go`](emulator/kevent.go) | From XNU bsd/pthread/pthread_workqueue.c (workq_kernreturn) and bsd/kern/kern_event.c (kevent_workq_internal): when a returning workqueue/workloop thread passes changes that produce error events (e.g. |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | powerPlaneRootClasses are what it is, from the kernel's source: a service, so an entry of the registry and an object. |
+| [`emulator/kqueue.go`](emulator/kqueue.go) | Taken through a set, the port goes to the back of the set's line, as for a receive: the kernel's filter receives by the same routine (from the source, filt_machportprocess; not measured of a kevent). |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | from the source (soo_kqfilter; see peerPID) |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | From the source, not measured: ENOTSOCK of a path that is no socket's and EOPNOTSUPP of a socket that itself listens. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | From the source: one longer than an address may be is ENAMETOOLONG, one too short to hold a path EINVAL, and one of another family EAFNOSUPPORT. |

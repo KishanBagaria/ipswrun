@@ -33,11 +33,12 @@ const (
 	xpcDict     = 0xF000
 	xpcEndpoint = 0x12000
 	xpcReceive  = 0x15000
+	xpcSendOnce = 0x1B000 // a right to send once (xpc_mach_send_once_create)
 )
 
 // xpcPort is a port in an XPC object: the right it arrives as, and its name.
 type xpcPort struct {
-	kind uint32 // xpcSend, xpcReceive, xpcEndpoint or xpcFD
+	kind uint32 // xpcSend, xpcSendOnce, xpcReceive, xpcEndpoint or xpcFD
 	name uint32
 }
 
@@ -163,7 +164,7 @@ func (r *xpcReader) object() any {
 		return strings.TrimRight(string(r.take(int(align(uint64(n), 4)))[:n]), "\x00")
 	case xpcUUID:
 		return slices.Clone(r.take(16))
-	case xpcSend, xpcReceive, xpcEndpoint, xpcFD:
+	case xpcSend, xpcSendOnce, xpcReceive, xpcEndpoint, xpcFD:
 		return r.port(kind)
 	case xpcArray:
 		r.u32() // its length in bytes

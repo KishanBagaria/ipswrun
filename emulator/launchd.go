@@ -63,6 +63,7 @@ const (
 	routineServiceStatsUnreg = 906  // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
 	routineJobsOfManager     = 1004 // in no source; the handles of the jobs a manager gave launchd, as runningboardd asks as it starts
 	routineJobOfHandle       = 1001 // in no source; a job by its handle, with a port that is told when it ends
+	routineJobMonitorAgain   = 1002 // in no source; a job's monitor asking to be told of the job once more (OSLaunchdJob, after each time it is told)
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
 	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
@@ -513,6 +514,41 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
 		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
 			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
+	case routine == routineJobMonitorAgain:
+		// A job's monitor asking to be told once more (routine 1002, which AppServerSupport's
+		// OSLaunchdJob sends each time it has been told of its job, as its code reads: the
+		// job's handle, a right to send to the port it was given by 1001, and a right to send
+		// there once, by which launchd says what next becomes of the job). It is sent to be
+		// answered by nothing but that, and so is answered by nothing here: the right is kept
+		// with the job's others, and a job that has ended is one launchd has no more to say of
+		// (see jobEnded).
+		// limit(unmeasured): routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended.
+		handle, isHandle := request.values["job-handle"].([]byte)
+		var target *Process
+		for job, h := range m.jobHandles {
+			if isHandle && bytes.Equal(h[:], handle) {
+				target = job
+			}
+		}
+		_, entitled := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager")
+		once, _ := request.values["client-reply-port"].(xpcPort)
+		again, _ := request.values["client-port"].(xpcPort)
+		if msg.id>>28 != 1 || !entitled || target == nil || once.kind != xpcSendOnce || again.kind != xpcSend {
+			p.unimplemented("launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured", nil)
+			return false
+		}
+		told := p.takeIn(once.name, moveSendOnce)
+		p.takeIn(again.name, makeSend) // launchd's own right to the port, which it keeps
+		if told.port == nil {
+			p.unimplemented("launchd 1002 (a job's monitor asking again) with no right to send once", nil)
+			return false
+		}
+		if m.jobMonitors == nil {
+			m.jobMonitors = map[*Process][]*port{}
+		}
+		m.jobMonitors[target] = append(m.jobMonitors[target], told.port)
+		p.note("  to launchd, routine %d: %v, answered by nothing", routine, request)
+		return true
 	case routine == routineServiceAttrs:
 		// Launchd service attributes for a pid (routine 712, msg id 1073742536): as measured on
 		// macOS 27.2.1, a missing, non-int64, or zero pid returns EINVAL (22); a non-existent pid,

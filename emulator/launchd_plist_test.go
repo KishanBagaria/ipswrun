@@ -362,3 +362,40 @@ func TestHostSpecialPortsExtraction(t *testing.T) {
 		t.Errorf("len(hostSpecialPorts) = %d, want 2", len(got))
 	}
 }
+
+// A job's monitor that asks to be told again (routine 1002) is answered by nothing: launchd
+// keeps the right to send once, and the right to send that came with it.
+func TestLaunchdJobMonitorAgain(t *testing.T) {
+	p := newProcess(t)
+	p.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><true/></dict></plist>"
+	handle := p.m.jobHandle(p)
+	monitor := p.newReceive()
+	monitor.onces++
+	once := p.newPort()
+	p.names[once] = &right{port: monitor, once: true}
+	send := func(id uint32, req *xpcDictionary) bool {
+		body, rights := xpcEncode(req)
+		descriptors := le32(uint32(len(rights)))
+		for _, r := range rights {
+			disposition := byte(makeSend)
+			if r.kind == xpcSendOnce {
+				disposition = moveSendOnce
+			}
+			descriptors = append(descriptors, portDescriptor(r.name, disposition)...)
+		}
+		bits := uint32(0x80000013)
+		raw := append(header(bits, uint32(24+len(descriptors)+len(body)), 0, id), append(descriptors, body...)...)
+		return p.m.launchd(p, message{bits: bits, id: id}, raw)
+	}
+	request := (&xpcDictionary{}).set("client-reply-port", xpcPort{xpcSendOnce, once}).
+		set("job-handle", handle).set("client-port", xpcPort{xpcSend, monitor.name})
+	if !send(0x10000000|routineJobMonitorAgain, request) {
+		t.Fatal("launchd had no answer to routine 1002")
+	}
+	if len(monitor.queue) != 0 || p.names[once] != nil || monitor.sends != 1 {
+		t.Fatalf("after routine 1002: %d messages, the right to send once %v, %d rights to send", len(monitor.queue), p.names[once], monitor.sends)
+	}
+	if list := p.m.jobMonitors[p]; len(list) != 1 || list[0] != monitor {
+		t.Fatalf("the job's monitors are %v", list)
+	}
+}
