@@ -89,6 +89,11 @@ type Run struct {
 	// Identity gives the device an identity of its own (see Identity), made up and kept in the
 	// data volume's directory, which it needs.
 	Identity bool
+	// Disk is a raw disk image (its sectors, with no header) to be the machine's disk: a virtual
+	// Mac's virtio block device, which Apple's own drivers read its partitions and its APFS
+	// containers and volumes from, into the I/O Registry. The guests' files are not on it (see
+	// Data); what the drivers write to it is written to the image.
+	Disk string
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
 	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
@@ -747,6 +752,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		TraceFilter:     run.TraceFilter,
 		Survey:          run.Survey,
 		Network:         run.Network,
+		Disk:            run.Disk,
 		Terminal:        run.Terminal,
 		SkipSettle:      run.SkipSettle,
 		FastClock:       run.FastClock,

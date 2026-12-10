@@ -26,6 +26,7 @@ type utilStore struct {
 	file *os.File
 	mem  []byte
 	size uint64 // the device's
+	head uint64 // where the device's first byte is in the file
 }
 
 // utilRegion is a region of the storage.
@@ -76,7 +77,7 @@ func (m *Machine) utilStorage(device *ioEntry) (*utilStore, error) {
 	if !ok || len(regions) == 0 {
 		return nil, fmt.Errorf("the device has no storage of its own that is known")
 	}
-	s := &utilStore{}
+	s := &utilStore{head: utilStoreHeader}
 	nvramAt := int64(-1)
 	for _, r := range regions {
 		s.size = max(s.size, uint64(r.offset)+uint64(r.size))
@@ -136,7 +137,7 @@ func (s *utilStore) readAt(b []byte, at uint64) error {
 		copy(b, s.mem[at:])
 		return nil
 	}
-	_, err := s.file.ReadAt(b, int64(utilStoreHeader+at))
+	_, err := s.file.ReadAt(b, int64(s.head+at))
 	return err
 }
 
@@ -148,7 +149,7 @@ func (s *utilStore) writeAt(b []byte, at uint64) error {
 		copy(s.mem[at:], b)
 		return nil
 	}
-	_, err := s.file.WriteAt(b, int64(utilStoreHeader+at))
+	_, err := s.file.WriteAt(b, int64(s.head+at))
 	return err
 }
 

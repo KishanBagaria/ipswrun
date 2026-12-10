@@ -3,6 +3,7 @@ package emulator
 import (
 	"encoding/binary"
 	"errors"
+	"os"
 	"syscall"
 )
 
@@ -19,14 +20,15 @@ import (
 // (AppleVirtIOUtilStorageDevice: the NVRAM, the effaceable storage) lives.
 
 // avpPCIe is where each device's PCIe is: its ECAM, its 32-bit memory window, and the
-// auxiliary storage's device number on bus 0.
+// auxiliary storage's device number on bus 0, and its disk's (a VirtualMac2,1's disk is the
+// function at 0:7:0, as measured on macOS 27.2).
 type avpPCIeLayout struct {
 	ecam, ecamSize, mem32, mem32Size uint64
-	auxDevice                        int
+	auxDevice, diskDevice            int
 }
 
 var avpPCIeAt = map[string]avpPCIeLayout{
-	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8},
+	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8, diskDevice: 7},
 }
 
 // The host bridge's identity (measured: pci106b,1a05, class 060000, revision 0, no
@@ -40,6 +42,7 @@ type pcieHost struct {
 	k      *kextHost
 	layout avpPCIeLayout
 	funcs  map[uint64]*pciFunction // bus 0's, by device<<3 | function
+	disk   *virtioBlock            // the machine's disk, where the run was given one
 }
 
 func newPCIeHost(k *kextHost, layout avpPCIeLayout) *pcieHost {
@@ -817,6 +820,7 @@ const (
 	virtioBlkWriteZeroes = 1 << 14
 	virtioRingPacked     = 1 << 34
 	virtioBlkRoleAux     = 2
+	virtioBlkRoleDisk    = 1 // the Mac's own disk: its driver's AvpVirtioBlockDeviceRole, as measured on macOS 27.2
 )
 
 type virtioBlock struct {
@@ -834,6 +838,37 @@ func (h *pcieHost) newAuxStorage(store *utilStore) *virtioBlock {
 	v.f.set16(2, 0x1a00)
 	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: virtioBlkRoleAux}
 	b.punch = store.file != nil && hostPunchHole(store.file, 0, 0) == nil
+	v.blk = b
+	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioBlkFlush | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
+	if b.punch {
+		v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
+	}
+	v.config = make([]byte, 0x40)
+	b.fill()
+	return b
+}
+
+// newDisk is the machine's disk on the bus, over an image the run was given (Config.Disk): the
+// same device as the auxiliary storage's, in the disk's role. What the guests write to it is
+// written to the image.
+func (h *pcieHost) newDisk(path string) *virtioBlock {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		stopf("the machine's disk: %v", err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		stopf("the machine's disk: %v", err)
+	}
+	if st.Size() == 0 || st.Size()%virtioBlkSector != 0 {
+		stopf("the machine's disk: %s is %d bytes, which is not a whole number of %d-byte sectors", path, st.Size(), virtioBlkSector)
+	}
+	v := h.newVirtioPCI("disk", h.layout.diskDevice, virtioBlkType, 0x018000, 1)
+	v.f.set16(0, pciAppleVendor)
+	v.f.set16(2, 0x1a00)
+	store := &utilStore{file: f, size: uint64(st.Size())}
+	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: virtioBlkRoleDisk}
+	b.punch = hostPunchHole(f, 0, 0) == nil
 	v.blk = b
 	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioBlkFlush | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
 	if b.punch {
@@ -936,7 +971,7 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 				first, n := binary.LittleEndian.Uint64(raw[i:]), uint64(binary.LittleEndian.Uint32(raw[i+8:]))
 				if first+n > b.sectors || first+n < first {
 					status = 1
-				} else if err := hostPunchHole(b.store.file, int64(utilStoreHeader+first*virtioBlkSector), int64(n*virtioBlkSector)); err != nil {
+				} else if err := hostPunchHole(b.store.file, int64(b.store.head+first*virtioBlkSector), int64(n*virtioBlkSector)); err != nil {
 					status = 1
 					if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) {
 						status = 2
@@ -967,6 +1002,9 @@ func (k *kextHost) attachPCIe(model string, store *utilStore) {
 	h := newPCIeHost(k, layout)
 	h.newPCIFunction("host bridge", 0, pciAppleVendor, pciHostBridgeDevice, 0, 0x060000)
 	h.newAuxStorage(store)
+	if path := k.m.cfg.Disk; path != "" {
+		h.disk = h.newDisk(path)
+	}
 	k.pcie = h
 	k.devices = append(k.devices,
 		kextDeviceRange{name: "PCIe configuration space", base: layout.ecam, size: layout.ecamSize, dev: pcieECAM{h}},

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 754 sites across 92 files |
-| Structured `// limit(...)` annotations | 94 |
+| Structured `// limit(...)` annotations | 96 |
 | Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -806,8 +806,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.catalogPlatformExperts` | `stopKind` | kext host: loading %s, whose %s matches the platform expert's device: %v |
 | `kextHost.catalogPlatformExperts` | `stopKind` | kext host: the kernelcache's personalities are to be put in the kernel's catalogue, and IOService::passiveMatch was not found |
 | `kextHost.catalogPlatformExperts` | `stopKind` | kext host: the personality %s of %s is not made into the kernel's objects |
-| `kextHost.devfsInit` | `stopKind` | kext host: bsd_init's vfsinit brings devfs up, and devfs_init (the one caller of devfs_sinit) was not found in the kernel |
-| `kextHost.devfsInit` | `stopKind` | kext host: devfs_init failed (%d) |
 | `kextHost.hookKextLoading` | `stopKind` | kext host: OSKext::loadKextWithIdentifier, which loads the kexts matching asks for, was not found in the kernel |
 | `kextHost.makeRootNub` | `stopKind` | kext host: IOPlatformExpertDevice::init would not make the platform expert's device of the device tree |
 | `kextHost.makeRootNub` | `stopKind` | kext host: the platform expert's device is to be made, and IOPlatformExpertDevice or its attach is not among the kernel's |
@@ -816,6 +814,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.secureBSDRoot` | `stopKind` | kext host: bsd_init tells the platform expert the root device's name, and IOService::callPlatformFunction or OSSymbol::withCString was not found |
 | `kextHost.secureBSDRoot` | `stopKind` | kext host: bsd_init tells the platform expert the root device's name, and no platform expert started |
 | `kextHost.startIOKitMatching` | `stopKind` | kext host: StartIOKitMatching, which registers the platform expert's device, was not found in the kernel |
+| `kextHost.vfsInit` | `stopKind` | kext host: bsd_init's vfsinit (the one caller of vfs_opv_init, which names the table of the vnode operations) was not found in the kernel |
+| `kextHost.vfsInit` | `stopKind` | kext host: bsd_init's vfsinit is to run, and more than one function besides vfs_fsadd names the table of the vnode operations: which is vfs_opv_init is not… |
 | `kpiOSKextLoadKextWithIdentifier` | `stopKind` | kext host: loading %s, which the kernel asks for: %v |
 
 </details>
@@ -1685,6 +1685,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
+| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
@@ -1698,6 +1699,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
+| `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |

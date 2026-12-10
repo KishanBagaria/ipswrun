@@ -353,6 +353,9 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, has := avpPCIeAt[cfg.OS["model"]]; cfg.Disk != "" && !has {
+		return nil, fmt.Errorf("a disk is given to a machine with a bus it is a device of (VirtualMac2,1), which %s is not", cfg.OS["model"])
+	}
 	var cacheName string
 	if cfg.Cache != nil {
 		cacheName = cfg.Cache.Name

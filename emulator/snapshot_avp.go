@@ -112,6 +112,10 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 	if store == nil {
 		return nil, fmt.Errorf("cannot snapshot a virtual platform's devices without its storage")
 	}
+	if k.pcie != nil && k.pcie.disk != nil {
+		// limit(snapshot): a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was
+		return nil, fmt.Errorf("cannot snapshot a machine that was given a disk")
+	}
 	s.StoreSize, s.StoreFile = store.size, store.file != nil
 	zero := make([]byte, snapStoreChunkSize)
 	for off := uint64(0); off < store.size; off += snapStoreChunkSize {
@@ -165,7 +169,7 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 // over storage that holds what it held, and then holding what each did. The storage is the run's
 // own copy, a file that is gone once the run is (a snapshot's run keeps nothing in it).
 func (k *kextHost) restoreAVP(s *avpSnap) error {
-	store := &utilStore{size: s.StoreSize}
+	store := &utilStore{size: s.StoreSize, head: utilStoreHeader}
 	if s.StoreFile {
 		f, err := os.CreateTemp("", "ipswrun-snap-storage-*")
 		if err != nil {
