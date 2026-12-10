@@ -173,6 +173,7 @@ type preparedBuild struct {
 	system       func(path string) (SystemFile, error)
 	program      func(path string) ([]byte, bool, error)
 	launch       func(service string, system bool) (*Guest, error)
+	agent        func(label string) (*Guest, bool, error)
 	appService   func(images []string, service string) (*Guest, error)
 	socketJobs   func() ([]SocketJob, error)
 	atLoad       func() ([]LoadedJob, error)
@@ -487,7 +488,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -552,6 +553,20 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		return named, err
 	}
+	// The agent the login window has launchd start by its label is one a pattern names, by the
+	// label or by a service of its.
+	agent := func(label string) (*Guest, bool, error) {
+		g, err := agentOf(label)
+		if g == nil || err != nil {
+			return nil, false, err
+		}
+		if !slices.ContainsFunc(append([]string{label}, g.Services...), func(name string) bool {
+			return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+		}) {
+			return nil, true, nil
+		}
+		return g, true, nil
+	}
 	launch := func(service string, system bool) (*Guest, error) {
 		patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
 		if logsIn {
@@ -600,6 +615,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		system:       system,
 		program:      program,
 		launch:       launch,
+		agent:        agent,
 		appService:   application,
 		socketJobs:   socketJobs,
 		atLoad:       atLoad,
@@ -713,6 +729,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Program:         pb.program,
 		Passwd:          pb.passwd,
 		Launch:          pb.launch,
+		Agent:           pb.agent,
 		AppService:      pb.appService,
 		SocketJobs:      pb.socketJobs,
 		AtLoad:          pb.atLoad,
@@ -1461,7 +1478,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1920,7 +1937,18 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return nil, nil
 	}
-	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel
+	// The agent of a label, as launchd would start it: nil if no agent has the label.
+	agentOf := func(label string) (*Guest, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		job := labelled[1][label]
+		if job == nil {
+			return nil, nil
+		}
+		return guestOf(job)
+	}
+	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel, agentOf
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

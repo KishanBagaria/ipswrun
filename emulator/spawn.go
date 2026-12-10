@@ -870,6 +870,7 @@ func (p *Process) releaseForExec(next *Process) {
 func (p *Process) handOn(to *Process, threads bool) {
 	to.uid, to.gid, to.stdio, to.session, to.systemSession = p.uid, p.gid, p.stdio, p.sessionOf(), p.systemSession
 	to.loginPrompt = p.loginPrompt // the domain is the bootstrap port's, which goes with the process
+	to.userSession = p.userSession
 	to.systemAudit, to.responsible, to.coalitions = p.systemAudit, p.responsible, p.coalitions
 	to.auditAsid, to.auditMasks = p.auditAsid, p.auditMasks
 	to.others = p.others

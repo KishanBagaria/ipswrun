@@ -56,6 +56,7 @@ const (
 	routineUncork            = 803  // and then that launchd may start the services the process declares (_xpc_uncork_domain)
 	routineSession           = 824  // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
 	routineUserSessions      = 904  // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineStart             = 817  // a job started by its label, as the login window starts the Dock, the Finder and the rest once a user is logged in (_spawn_via_launchd)
 	routineLoginPrompt       = 823  // the login window asking for a domain of its own and the jobs of its prompt (load_launchd_jobs_at_loginwindow_prompt)
 	routineCoalitionInfo     = 829  // what launchd says of a coalition: the job it made it for (xpc_coalition_copy_info)
 	routineServiceAttrs      = 712  // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
@@ -182,7 +183,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		case key == jobManagerName && p.loginPrompt:
 			// limit(unmeasured): that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement
 			reply.set("out", "LoginWindow")
-		case key == jobManagerName && p.uid == 0:
+		case key == jobManagerName && p.uid == 0 && !p.userSession:
 			reply.set("out", "System")
 		case key == jobManagerName:
 			reply.set("out", "Aqua")
@@ -537,6 +538,48 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		reply.set("attrs", attrs)
+	case routine == routineStart:
+		// _spawn_via_launchd, as libxpc has it now: a label and nothing else (anything else it
+		// was once given stops the caller), in the caller's domain (type 7, handle 0), answered
+		// with an error, which the caller has as errno, or with the pid of the job. loginwindow
+		// starts the programs of the desktop so once it has moved to the user's domain, and
+		// logs the user out if too few of them start.
+		// limit(unmeasured): launchd's answer to _spawn_via_launchd (routine 817) is read from libxpc's use of it, not measured: that a job already running is answered with its pid, and the answer for a label of no job or from any process but the login window after a login, were not found
+		label := request.string("label")
+		if !p.userSession || request.uint("type") != 7 || request.uint("handle") != 0 || label == "" || len(request.keys) != 3 || m.cfg.Agent == nil {
+			p.unimplemented(fmt.Sprintf("launchd 817 asked by uid %d with %v: only the login window's own call, once it has logged the guests' user in, was read", p.uid, request), nil)
+			return false
+		}
+		g, known, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+		if err != nil {
+			stopf("looking for the build's agent %s: %v", label, err)
+		}
+		if !known {
+			p.unimplemented("launchd 817 of "+label+", which is no agent's label: launchd's answer was not measured", nil)
+			return false
+		}
+		if g == nil {
+			p.unimplemented("launchd 817 of the agent "+label+", which --on-demand does not name: launchd would start it", nil)
+			return false
+		}
+		answer := func(job *Process) {
+			if p.exited {
+				return
+			}
+			reply.set("pid", int64(job.pid))
+			p.note("  to launchd, routine %d: %v, answered %v", routine, request, reply)
+			body, _ := xpcEncode(reply)
+			p.answer(msg, xpcReply, migReply{body: body}, launchdPID)
+		}
+		for _, q := range m.procs {
+			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+				answer(q)
+				return true
+			}
+		}
+		// The answer waits for the process, which is made between two stretches of emulation.
+		m.demandThen(p, label, g, true, answer)
+		return true
 	case routine == routineLoginPrompt:
 		// load_launchd_jobs_at_loginwindow_prompt, which loginwindow calls as it starts: launchd
 		// makes a domain for the login window's prompt, loads the agents of the LoginWindow
@@ -547,8 +590,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// daemons' (see launchdpaths.go for the agents of the login window that a path starts).
 		// limit(unmeasured): launchd's answer to load_launchd_jobs_at_loginwindow_prompt (routine 823) is read from libxpc's use of it, not measured: it takes root on a Mac that is at its login window
 		// limit(divergence): the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts
+		// create_and_switch_to_per_session_launchd, which loginwindow calls once it has logged a
+		// user in, is the same routine asked another way: libxpc sends type 7, handle 0 and the
+		// flags it was given (2 of loginwindow, which launchd's old header calls
+		// LAUNCH_GLOBAL_ON_DEMAND) and no uid, the caller being the user by then, and takes an
+		// answer without an error as done, reading nothing in it. launchd moves the caller to
+		// the domain of the user at the screen and loads the agents of the Aqua session there.
+		// Here that domain is the guests' user's, whose agents start when one is looked up.
+		// limit(unmeasured): launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen
+		// limit(divergence): a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login
+		if request.uint("flags") == 2 && p.loginPrompt && p.uid == m.user.uid &&
+			request.uint("type") == 7 && request.uint("handle") == 0 && request.values["uid"] == nil {
+			p.loginPrompt, p.userSession = false, true
+			break
+		}
 		if p.uid != 0 || request.uint("type") != 7 || request.uint("handle") != 0 || request.uint("uid") != 0xffffffff || request.values["flags"] != nil {
-			p.unimplemented(fmt.Sprintf("launchd 823 asked by uid %d with %v: only the login window's own call was read", p.uid, request), nil)
+			p.unimplemented(fmt.Sprintf("launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read", p.uid, request), nil)
 			return false
 		}
 		p.loginPrompt = true
@@ -912,6 +969,11 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 // demand has launchd hold the services of a job of the build's own, in the user's domain or
 // the system's, and start the job.
 func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
+	m.demandThen(p, name, g, user, nil)
+}
+
+// demandThen is demand, and then, once the job's process is made, what is to be done with it.
+func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then func(*Process)) {
 	services, asked := m.services, m.asked
 	if user {
 		services, asked = m.userServices, m.askedOfUser
@@ -933,6 +995,9 @@ func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
 		}
 		started.demanded = true
 		m.makeJobSockets(started)
+		if then != nil {
+			then(started)
+		}
 	})
 }
 
@@ -956,7 +1021,7 @@ func (m *Machine) userDomain(p *Process, request *xpcDictionary) bool {
 	case kind == ofUser && request.uint("handle") == uint64(m.user.uid):
 		return true
 	}
-	return p.uid != 0 && !(p.plist != nil && !p.plist.Agent)
+	return p.userSession || p.uid != 0 && !(p.plist != nil && !p.plist.Agent)
 }
 
 // serviceIn is what launchd has of a name: the user's if it is looked for there and the user

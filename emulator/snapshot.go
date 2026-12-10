@@ -833,6 +833,7 @@ type snapProcess struct {
 	BootNames   map[string]bool
 	SysSession  bool
 	LoginPrompt bool
+	UserSession bool
 	StreamsAsk  map[string]bool
 	Coalitions  [2]uint64
 	SysAudit    bool
@@ -2829,6 +2830,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		BootNames:       maps.Clone(p.bootstrapNames),
 		SysSession:      p.systemSession,
 		LoginPrompt:     p.loginPrompt,
+		UserSession:     p.userSession,
 		StreamsAsk:      maps.Clone(p.streamsAsked),
 		Coalitions:      p.coalitions,
 		SysAudit:        p.systemAudit,
@@ -5282,6 +5284,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.bootstrapNames = cloneMapOrNew(ps.BootNames)
 	p.systemSession = ps.SysSession
 	p.loginPrompt = ps.LoginPrompt
+	p.userSession = ps.UserSession
 	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)
 	p.coalitions, p.systemAudit, p.auditAsid, p.auditMasks = ps.Coalitions, ps.SysAudit, ps.AuditAsid, ps.AuditMasks
 	p.exitCode, p.exitWhole, p.endSignal = ps.ExitCode, ps.ExitWhole, ps.EndSignal

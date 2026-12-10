@@ -165,6 +165,37 @@ func TestPorts(t *testing.T) {
 			t.Errorf("launchd's domains: %q for the user, %q for root", user, system)
 		}
 		p.uid = guestUID
+		// The login window asks for the domain of its prompt, and once it has logged the user
+		// in to be moved to the user's, where it has launchd start the desktop's agents by label.
+		asked := func(routine uint32, request *xpcDictionary) *xpcDictionary {
+			reply := allocate()
+			body, _ := xpcEncode(request.set("type", uint64(7)).set("handle", uint64(0)))
+			if !p.m.launchd(p, message{bits: makeSendOnce << 8, id: 0x40000000 | routine, local: reply}, append(header(0, 0, bootstrapPort, 0), body...)) {
+				t.Fatalf("launchd has no answer to routine %d of %v", routine, request)
+			}
+			answer := p.owned(reply).queue[0]
+			ports, payload, _ := xpcBody(le.Uint32(answer.data), answer.data)
+			d, _ := xpcDecode(payload, ports)
+			return d
+		}
+		p.uid = 0
+		prompt, _ := asked(routineLoginPrompt, (&xpcDictionary{}).set("uid", uint64(0xffffffff))).values["port"].(xpcPort)
+		if at := domain(); prompt.kind != xpcSend || !p.loginPrompt || at != "LoginWindow" {
+			t.Errorf("the login window's prompt: port %+v, in its domain %v, which is %q", prompt, p.loginPrompt, at)
+		}
+		p.uid = guestUID
+		if d := asked(routineLoginPrompt, (&xpcDictionary{}).set("flags", uint64(2))); d.values["error"] != nil || p.loginPrompt || !p.userSession {
+			t.Errorf("the login window moving to the user's domain: %v, prompt %v, user's %v", d, p.loginPrompt, p.userSession)
+		}
+		p.uid = 0
+		if at := domain(); at != "Aqua" {
+			t.Errorf("the login window's domain once a user is logged in: %q", at)
+		}
+		p.plist, p.m.cfg.Agent = &Job{Label: "com.example.agent", Agent: true}, func(label string) (*Guest, bool, error) { return &Guest{}, label == "com.example.agent", nil }
+		if d := asked(routineStart, (&xpcDictionary{}).set("label", "com.example.agent")); d.values["error"] != nil || d.uint("pid") != uint64(p.pid) {
+			t.Errorf("starting an agent that runs by its label: %v", d)
+		}
+		p.plist, p.m.cfg.Agent, p.userSession, p.uid = nil, nil, false, guestUID
 		if d := ask(routineLookUp, "com.example.other"); d.uint("error") != unknownService {
 			t.Errorf("looking up a service nobody provides: %v", d)
 		}

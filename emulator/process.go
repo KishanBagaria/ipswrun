@@ -306,6 +306,10 @@ type Config struct {
 	// that no guest provides, for launchd to start: nil if the build has none. system says the
 	// one who asks is root, and sees only the daemons.
 	Launch func(service string, system bool) (*Guest, error)
+	// Agent, if not nil, finds the build's agent of a label, for launchd to start when it is
+	// asked to by the label: known is whether an agent has the label, and the guest is nil for
+	// one the run does not have launchd start.
+	Agent func(label string) (g *Guest, known bool, err error)
 	// AppService, if not nil, finds the service bundle of the type Application that a process
 	// finds by the images it told launchd it loaded, for launchd to start one of for it alone
 	// (see serviceBundles): nil if those images carry none of that name.
@@ -459,6 +463,7 @@ type Process struct {
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)
 	loginPrompt                  bool                                 // it is in the domain launchd made for the login window's prompt (see routineLoginPrompt)
+	userSession                  bool                                 // the login window had launchd move it to the domain of the user it logged in (see routineLoginPrompt)
 	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
 	streamsAsked                 map[string]bool                      // the streams of events it has asked launchd for (see jobAttrs)
 	coalitions                   [2]uint64                            // the coalitions it is in, of each kind (see newCoalitions)
