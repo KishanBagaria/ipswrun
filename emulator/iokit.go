@@ -245,7 +245,16 @@ func (m *Machine) matchKextService(p *Process, target string) []ioFound {
 func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	d, ok := ioDictionary(description)
 	p.note("  IOKit search for %v", d)
-	if !ok || len(d) != 1 {
+	if !ok {
+		return nil
+	}
+	if len(d) != 1 {
+		if class, isClass := d["IOProviderClass"].(string); isClass && class != "" && class != deviceClass && class != powerClass && class != resourcesClass {
+			m.startDriverOf(p, class) // as a search for the class alone starts it
+		}
+		if k := m.kext; k != nil {
+			return k.servicesMatching(p, d)
+		}
 		return nil
 	}
 	if class, isClass := d["IOProviderClass"].(string); isClass && class != "" {
@@ -274,7 +283,37 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	if name, isName := d["IONameMatch"].(string); isName && name != "" {
 		return m.matchKextService(p, name)
 	}
+	if k := m.kext; k != nil {
+		return k.servicesMatching(p, d)
+	}
 	return nil
+}
+
+// servicesMatching are the kexts' registered services that the kernel itself says a description
+// matches (IOService::passiveMatch, which has each service's class compare what it compares: a
+// medium its BSD name, which IOBSDNameMatching describes), the earliest made first.
+//
+// limit(divergence): a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names.
+func (k *kextHost) servicesMatching(p *Process, d map[string]any) []ioFound {
+	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
+	if passive == 0 || len(k.registered) == 0 || k.callDepth != 0 {
+		return nil
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	dict := k.goToOSObject(d)
+	if dict == 0 {
+		return nil
+	}
+	defer k.releaseOSObject(dict)
+	var found []ioFound
+	for _, obj := range slices.Sorted(maps.Keys(k.registered)) {
+		if k.registered[obj] && k.call(passive, obj, dict, 0)&0xff != 0 {
+			found = append(found, kextService{k: k, class: k.objectClassName(obj), obj: obj})
+		}
+	}
+	return found
 }
 
 // ioFound is what an iterator hands out: a service, or an entry of the registry.
