@@ -1,0 +1,7 @@
+{
+  "build": "25G83",
+  "cache_uuid": "F2E86C53-6052-388B-BA71-5A0C9B569413",
+  "exit_code": 0,
+  "output": "without /etc/crontab: 0 cron\nwith /etc/crontab made: 1 cron\nwith another file made: 1 cron\nkilled: 0 cron\ntwo seconds later: 0 cron\nstarted again: 1 cron, ten seconds after its first start\nkilled with /etc/crontab gone: 0 cron\ntwelve seconds later: 0 cron\n",
+  "version": "26.6.2"
+}

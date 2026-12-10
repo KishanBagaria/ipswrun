@@ -1,0 +1,175 @@
+package emulator
+
+import "time"
+
+// launchd keeps a job alive by what paths are there when its plist's KeepAlive is a dictionary
+// with PathState: each path with whether it is to be there. As measured of a Mac's launchd
+// (macOS 27.2, agents of a user's own with one path and with two, to be there and not):
+//
+//   - a job is started as it is loaded if a path is as its plist says, and is not otherwise;
+//   - it is started at once when a path comes to be as said while it does not run;
+//   - one path of several being as said is enough;
+//   - when the job exits with a path as said it is started again, whatever becomes of the path
+//     after, and with none as said it is not;
+//   - no start is sooner than ten seconds after the job's last.
+//
+// The jobs are those of the build's a run names (Config.PathJobs). The paths are looked at as
+// launchd loads the jobs, when a call that makes, removes or renames a name has succeeded, and
+// when a job exits.
+
+// PathJob is a job of the build's that launchd keeps alive by what paths are there: its label,
+// each path with whether it is to be there, whether it is of the user's domain rather than the
+// system's, and how it is found to be started.
+type PathJob struct {
+	Label string
+	Paths map[string]bool
+	User  bool
+	Start func() (*Guest, error)
+}
+
+// pathJob is such a job as launchd has it: when it was last started, when it is to be started
+// next if it is, and whether a start of it is on its way.
+type pathJob struct {
+	PathJob
+	last, due time.Time
+	starting  bool
+}
+
+// pathJobThrottle is how long launchd lets pass between two starts of a job.
+const pathJobThrottle = 10 * time.Second
+
+// pathNaming are the calls that make, remove or rename a name.
+var pathNaming = map[string]bool{
+	"open": true, "openat": true, "open_extended": true, "open_dprotected_np": true, "openat_dprotected_np": true,
+	"guarded_open_np": true, "guarded_open_dprotected_np": true,
+	"unlink": true, "unlinkat": true, "delete": true, "rmdir": true,
+	"mkdir": true, "mkdirat": true, "mkdir_extended": true,
+	"symlink": true, "symlinkat": true, "link": true, "linkat": true,
+	"mkfifo": true, "mkfifoat": true, "mkfifo_extended": true, "mknod": true, "mknodat": true,
+	"rename": true, "renameat": true, "renameatx_np": true, "exchangedata": true,
+	"clonefileat": true, "fclonefileat": true, "copyfile": true, "bind": true,
+}
+
+// loadPathJobs has launchd load the jobs it keeps alive by paths, once, as the first program
+// starts, and start those whose paths are as said.
+func (m *Machine) loadPathJobs() {
+	if m.pathsLoaded || m.cfg.PathJobs == nil {
+		return
+	}
+	m.pathsLoaded = true
+	jobs, err := away(m.clock, m.cfg.PathJobs)
+	if err != nil {
+		stopf("looking for the build's jobs that paths keep alive: %v", err)
+	}
+	for _, job := range jobs {
+		m.pathJobs = append(m.pathJobs, &pathJob{PathJob: job})
+	}
+	m.pathsChanged()
+}
+
+// pathsChanged is a name made, removed or renamed: a job that does not run and has a path as
+// its plist says is to be started, now or when ten seconds have passed since its last start.
+func (m *Machine) pathsChanged() {
+	if len(m.pathJobs) == 0 {
+		return
+	}
+	now := m.clock.now()
+	for _, j := range m.pathJobs {
+		if j.starting || !j.due.IsZero() || m.pathJobRuns(j, nil) || !m.pathsHold(j) {
+			continue
+		}
+		j.due = m.pathJobNext(j, now)
+	}
+	m.startPathJobs(now)
+}
+
+// pathJobNext is when a job that is to be started may be: now, or ten seconds after its last
+// start.
+func (m *Machine) pathJobNext(j *pathJob, now time.Time) time.Time {
+	if next := j.last.Add(pathJobThrottle); !j.last.IsZero() && next.After(now) {
+		return next
+	}
+	return now
+}
+
+// pathJobRuns is whether a process of the job's is there, other than one that is ending.
+func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
+	for _, p := range m.procs {
+		if p != ending && !p.exited && p.plist != nil && p.plist.Label == j.Label {
+			return true
+		}
+	}
+	return false
+}
+
+// pathsHold is whether one of a job's paths is as its plist says: there, or not there. launchd
+// is root, so it is a root's process that looks if there is one.
+func (m *Machine) pathsHold(j *pathJob) bool {
+	var p *Process
+	for _, q := range m.procs {
+		if !q.exited && (p == nil || p.uid != 0 && q.uid == 0) {
+			p = q
+		}
+	}
+	if p == nil {
+		return false
+	}
+	saved := p.pathWalk
+	defer func() { p.pathWalk = saved }()
+	for path, wanted := range j.Paths {
+		if _, _, errno := p.describePath("stat", path, true); (errno == 0) == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+// startPathJobs starts the jobs whose time has come, and gives the nearest time still ahead.
+func (m *Machine) startPathJobs(now time.Time) (until time.Time) {
+	for _, j := range m.pathJobs {
+		switch {
+		case j.due.IsZero():
+			continue
+		case j.due.After(now):
+			until = earlier(until, j.due)
+			continue
+		}
+		j.due = time.Time{}
+		if m.pathJobRuns(j, nil) { // started meanwhile for a service of its own
+			continue
+		}
+		g, err := away(m.clock, j.Start)
+		if err != nil {
+			stopf("looking for the build's %s: %v", j.Label, err)
+		}
+		if g == nil {
+			continue
+		}
+		j.starting = true
+		m.demand(nil, j.Label, g, j.User)
+	}
+	return until
+}
+
+// pathJobStarted is a job started from its plist, by its paths or otherwise.
+func (m *Machine) pathJobStarted(label string) {
+	for _, j := range m.pathJobs {
+		if j.Label == label {
+			j.last, j.starting = m.clock.now(), false
+		}
+	}
+}
+
+// pathJobEnded is a process's end: if it was the job's last and a path is as the plist says,
+// the job is to be started again.
+func (m *Machine) pathJobEnded(p *Process) {
+	if p.plist == nil {
+		return
+	}
+	for _, j := range m.pathJobs {
+		if j.Label != p.plist.Label || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
+			continue
+		}
+		j.due = m.pathJobNext(j, m.clock.now())
+	}
+}

@@ -56,6 +56,7 @@ const (
 	routineUncork            = 803  // and then that launchd may start the services the process declares (_xpc_uncork_domain)
 	routineSession           = 824  // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
 	routineUserSessions      = 904  // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineCoalitionInfo     = 829  // what launchd says of a coalition: the job it made it for (xpc_coalition_copy_info)
 	routineServiceAttrs      = 712  // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
 	routineServiceStatsUnreg = 906  // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
 	routineJobsOfManager     = 1004 // in no source; the handles of the jobs a manager gave launchd, as runningboardd asks as it starts
@@ -532,6 +533,45 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		reply.set("attrs", attrs)
+	case routine == routineCoalitionInfo:
+		// What launchd says of a coalition (routine 829, msg id 1073742653): as measured on
+		// macOS 27.2 of a user's program, without a type or without a cid that is a uint64 and
+		// not 0 it is EINVAL (22); asked of a domain other than the system's (type 7, and type 2
+		// with the user) 125; of the kernel's own coalition (1) and of one there is not ESRCH
+		// (3); and of a job's, of either kind, the pid launchd started for it, the coalition, the
+		// job's label and, where the job's plist has a CFBundleIdentifier, that (Finder's has
+		// one; the Dock's and the notification agent's, apps too, have none and none is said).
+		// The answer has that and nothing else.
+		bare = true
+		kind, typed := request.values["type"].(uint64)
+		cid, ok := request.values["cid"].(uint64)
+		switch {
+		case !typed || !ok || cid == 0:
+			reply.set("error", int64(eINVAL))
+		case kind == 7 || kind == 2:
+			reply.set("error", int64(125))
+		case kind != 1 || request.uint("handle") != 0:
+			p.unimplemented(fmt.Sprintf("launchd 829 asked of a domain of type %d and handle %d: not measured", kind, request.uint("handle")), nil)
+			return false
+		case cid == 1 || cid > 4+m.coalitions:
+			reply.set("error", int64(eSRCH))
+		default:
+			var leader *Process
+			for _, q := range m.procs { // the first of the coalition is the one launchd started
+				if q.coalitions[0] == cid || q.coalitions[1] == cid {
+					leader = q
+					break
+				}
+			}
+			if leader == nil || leader.exited || leader.plist == nil || leader.plist.plist == nil || leader.plist.plist.xpcService {
+				p.unimplemented(fmt.Sprintf("launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured", cid), nil)
+				return false
+			}
+			reply.set("leader-pid", int64(leader.pid)).set("cid", cid).set("name", leader.plist.Label)
+			if id, has := leader.plist.plist.raw["CFBundleIdentifier"].(string); has {
+				reply.set("bundle_identifier", id)
+			}
+		}
 	case routine == routineServiceStatsUnreg:
 		// Service-stats monitor unregister (routine 906, msg id 1073742730, called by
 		// hangtracerd): requires com.apple.private.xpc.launchd.service-stats entitlement

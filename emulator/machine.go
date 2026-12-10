@@ -100,6 +100,8 @@ type Machine struct {
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
+	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
+	pathsLoaded          bool
 	socketsLoaded        bool
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
@@ -421,6 +423,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	}
 	m.loadJobSockets(p)
 	m.startLoaded()
+	m.loadPathJobs()
 	p.lineage = m.descend(launchdLineage, p.uuid)
 	if g.Root {
 		p.uid, p.gid = 0, 0
@@ -470,6 +473,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			m.jobStarts = map[string]int{}
 		}
 		m.jobStarts[g.Job.Label]++
+		m.pathJobStarted(g.Job.Label)
 	}
 	services := m.services
 	if g.userDomain { // an agent launchd started for the user (see userDomain)
@@ -635,6 +639,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.childExited(p)
 	m.exitWatched(p)
 	m.jobEnded(p)
+	m.pathJobEnded(p)
 	p.endAppInstances()
 	if !m.warming && len(m.procs) > 0 && p == m.procs[0] {
 		if m.skipSettle {
@@ -806,6 +811,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 			until = m.kext.runTimers(now) // what a driver left to be run at a later time
 		}
 	}
+	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	for _, p := range m.procs {
 		if p.exited {
 			continue

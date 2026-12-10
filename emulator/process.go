@@ -316,6 +316,9 @@ type Config struct {
 	// AtLoad are the build's jobs that launchd starts as it loads them (RunAtLoad), for it to
 	// start as the first program starts; nil for none.
 	AtLoad func() ([]LoadedJob, error)
+	// PathJobs are the build's jobs that launchd keeps alive by what paths are there (KeepAlive
+	// with PathState), for it to start when a path is as their plist says; nil for none.
+	PathJobs func() ([]PathJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.
 	HostSpecialPort func(which uint32) (string, error)

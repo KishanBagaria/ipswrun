@@ -374,6 +374,9 @@ func (p *Process) bsd(n int64) {
 	if changed != nil {
 		changed(r)
 	}
+	if r >= 0 && len(p.m.pathJobs) > 0 && pathNaming[base] {
+		p.m.pathsChanged() // launchd sees a path it keeps a job alive by
+	}
 	if watched != nil {
 		watched(r)
 	}

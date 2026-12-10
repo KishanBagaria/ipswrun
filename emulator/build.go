@@ -176,6 +176,7 @@ type preparedBuild struct {
 	appService   func(images []string, service string) (*Guest, error)
 	socketJobs   func() ([]SocketJob, error)
 	atLoad       func() ([]LoadedJob, error)
+	pathJobs     func() ([]PathJob, error)
 	hostPort     func(uint32) (string, error)
 	serviceOwner func(string) (ServiceOwner, error)
 	jobByLabel   func(string) (*Job, bool, error)
@@ -486,7 +487,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, application, jobByLabel := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -502,6 +503,38 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			}) {
 				named = append(named, job)
 			}
+		}
+		return named, err
+	}
+	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
+	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
+	// home: as measured of a Mac's launchd (macOS 27.2).
+	pathJobs := func() ([]PathJob, error) {
+		if len(run.OnDemand) == 0 {
+			return nil, nil
+		}
+		all, err := pathed()
+		var named []PathJob
+	jobs:
+		for _, job := range all {
+			if !slices.ContainsFunc(append([]string{job.Label}, job.services...), func(name string) bool {
+				return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+			}) {
+				continue
+			}
+			at := map[string]bool{}
+			for path, there := range job.Paths {
+				if rest, home := strings.CutPrefix(path, "~/"); home || path == "~" {
+					if !job.User {
+						// limit(unmeasured): a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one)
+						continue jobs
+					}
+					path = pathpkg.Join(HomeOf(cache.Platform), rest)
+				}
+				at[path] = there
+			}
+			job.Paths = at
+			named = append(named, job.PathJob)
 		}
 		return named, err
 	}
@@ -570,6 +603,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		appService:   application,
 		socketJobs:   socketJobs,
 		atLoad:       atLoad,
+		pathJobs:     pathJobs,
 		hostPort:     hostPort,
 		serviceOwner: serviceOwner,
 		jobByLabel:   jobByLabel,
@@ -682,6 +716,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		AppService:      pb.appService,
 		SocketJobs:      pb.socketJobs,
 		AtLoad:          pb.atLoad,
+		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
 		ServiceOwner:    pb.serviceOwner,
 		JobByLabel:      pb.jobByLabel,
@@ -920,13 +955,22 @@ type launchdJob struct {
 	jetsam                 func(app bool) (int64, error) // the priority the build's jetsam properties give it, as an app or as not one
 }
 
+// pathed is a job launchd keeps alive by paths, with the services a run may name it by.
+type pathed struct {
+	PathJob
+	services []string
+}
+
 // isSystemSession says whether a plist's LimitLoadToSessionType limits the job to the System session.
-func isSystemSession(v any) bool {
+func isSystemSession(v any) bool { return isSession(v, "System") }
+
+// isSession says whether a plist's LimitLoadToSessionType limits the job to one session, by name.
+func isSession(v any, name string) bool {
 	switch s := v.(type) {
 	case string:
-		return s == "System"
+		return s == name
 	case []any:
-		return len(s) == 1 && s[0] == "System"
+		return len(s) == 1 && s[0] == name
 	}
 	return false
 }
@@ -1417,7 +1461,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1802,6 +1846,49 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		slices.SortFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
 		return list, nil
 	}
+	// The jobs launchd keeps alive by what paths are there: those whose KeepAlive says nothing
+	// but PathState, each path with whether it is to be there.
+	paths := func() ([]pathed, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		var list []pathed
+		for _, jobs := range labelled {
+			for _, label := range slices.Sorted(maps.Keys(jobs)) {
+				job := jobs[label]
+				when, _ := job.KeepAlive.(map[string]any)
+				states, _ := when["PathState"].(map[string]any)
+				if len(when) != 1 || len(states) == 0 {
+					continue
+				}
+				at := map[string]bool{}
+				for path, v := range states {
+					there, ok := v.(bool)
+					if !ok {
+						at = nil
+						break
+					}
+					at[path] = there
+				}
+				if at == nil {
+					continue
+				}
+				// An agent of the login window's session alone is not a user's: the login window's
+				// agents run as root (Apple's Technical Note TN2083, "pre-login trust agents").
+				// limit(divergence): the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are
+				// limit(unmeasured): that the login window's agents run as root is Apple's documentation (TN2083), not a measurement
+				login := job.agent && isSession(job.LimitLoadToSessionType, "LoginWindow")
+				list = append(list, pathed{PathJob: PathJob{Label: label, Paths: at, User: job.agent && !login, Start: func() (*Guest, error) {
+					g, err := guestOf(job)
+					if g != nil && login {
+						g.Root = true
+					}
+					return g, err
+				}}, services: slices.Sorted(maps.Keys(job.MachServices))})
+			}
+		}
+		return list, nil
+	}
 	// The service of the type Application a process finds of the images it has told launchd of.
 	application := func(images []string, service string) (*Guest, error) {
 		if err := ensureLoaded(); err != nil {
@@ -1818,7 +1905,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return nil, nil
 	}
-	return find, hostPort, owner, sockets, atLoad, application, byLabel
+	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

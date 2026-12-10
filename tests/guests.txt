@@ -224,6 +224,8 @@ setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 jobattrs	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
+pathstate	tests/kernel/system	macos	--root --on-demand com.vix.cron
+coalitioninfo	tests/kernel/system	macos	--on-demand com.apple.system.notification_center
 darwinrole	tests/kernel/system	macos
 servicecheckin	tests/kernel/system	macos	--on-demand 'com.apple.cfprefsd.*'
 grafts	tests/kernel/files	macos

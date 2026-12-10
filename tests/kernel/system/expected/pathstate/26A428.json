@@ -1,0 +1,7 @@
+{
+  "build": "26A428",
+  "cache_uuid": "EA2C265E-297C-39C2-8646-7D8A2DFF648A",
+  "exit_code": 0,
+  "output": "without /etc/crontab: 0 cron\nwith /etc/crontab made: 1 cron\nwith another file made: 1 cron\nkilled: 0 cron\ntwo seconds later: 0 cron\nstarted again: 1 cron, ten seconds after its first start\nkilled with /etc/crontab gone: 0 cron\ntwelve seconds later: 0 cron\n",
+  "version": "27.0"
+}

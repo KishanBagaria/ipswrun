@@ -1185,6 +1185,14 @@ type snapSocketJobItem struct {
 	Label  string
 }
 
+// snapPathJob is a job launchd keeps alive by paths: when it was last started, when it is to be
+// started next, and whether a start of it is on its way. The job itself is the build's.
+type snapPathJob struct {
+	Label         string
+	LastNs, DueNs int64
+	Starting      bool
+}
+
 type snapAuditSessionKV struct {
 	ID   uint32
 	Info snapAuditInfo
@@ -1306,6 +1314,8 @@ type snapshotMachine struct {
 	SocketJobs     []snapSocketJobItem
 	SocketsLoaded  bool
 	LoadedStarted  bool
+	PathsLoaded    bool
+	PathJobs       []snapPathJob
 	JobSockets     []snapJobSocketMap
 	BoundSockets   []snapHostFileKV[uint32]
 	TCPPorts       map[uint16]*snapTCPPort
@@ -1862,6 +1872,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		ClassNums:         maps.Clone(m.classNumbers),
 		SocketsLoaded:     m.socketsLoaded,
 		LoadedStarted:     m.loadedStarted,
+		PathsLoaded:       m.pathsLoaded,
 		ControlUnits:      m.controlUnits,
 		TCPTried6:         m.tcpTried6,
 		TCPMade6:          m.tcpMade6,
@@ -2058,6 +2069,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			item.Names[nm] = ids
 		}
 		sm.JobSockets = append(sm.JobSockets, item)
+	}
+	for _, j := range m.pathJobs {
+		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for s, sj := range m.socketJobs {
 		if sj != nil {
@@ -3847,6 +3861,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		classNumbers:         maps.Clone(s.state.ClassNums),
 		socketsLoaded:        s.state.SocketsLoaded,
 		loadedStarted:        s.state.LoadedStarted,
+		pathsLoaded:          s.state.PathsLoaded,
 		jobSockets:           map[string]map[string][]*socketFD{},
 		socketJobs:           map[*socket]*SocketJob{},
 		tcpPorts:             map[uint16]*tcpPort{},
@@ -4015,6 +4030,22 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 
 	m.deadline = dec.absTime(s.state.DeadlineNs)
 	m.settling = dec.absTime(s.state.SettlingNs)
+	if len(s.state.PathJobs) > 0 {
+		if m.cfg.PathJobs == nil {
+			return nil, fmt.Errorf("the snapshot has jobs launchd keeps alive by paths, and the run names none")
+		}
+		jobs, err := m.cfg.PathJobs()
+		if err != nil {
+			return nil, err
+		}
+		for _, saved := range s.state.PathJobs {
+			at := slices.IndexFunc(jobs, func(j PathJob) bool { return j.Label == saved.Label })
+			if at < 0 {
+				return nil, fmt.Errorf("the snapshot has launchd keeping %s alive by paths, and the run does not name it", saved.Label)
+			}
+			m.pathJobs = append(m.pathJobs, &pathJob{PathJob: jobs[at], last: dec.absTime(saved.LastNs), due: dec.absTime(saved.DueNs), starting: saved.Starting})
+		}
+	}
 
 	err = dec.decode()
 	for _, f := range dec.frames { // the processes hold them now

@@ -1,0 +1,12 @@
+notifyd: found, coalitions a pair of its own
+its coalition of what it uses: 3 things: name com.apple.notifyd, bundle_identifier (none), leader-pid the job's pid, cid the one asked of
+its coalition of what is put out of memory together: 3 things: name com.apple.notifyd, bundle_identifier (none), leader-pid the job's pid, cid the one asked of
+the kernel's coalition: error 3
+coalition 0: error 22
+a coalition there is not: error 3
+no cid: error 22
+a cid that is an int64: error 22
+a cid that is a string: error 22
+asked of the caller's own domain (type 7): error 125
+asked of the user's domain (type 2): error 125
+asked of no domain: error 22
