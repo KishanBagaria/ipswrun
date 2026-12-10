@@ -1662,3 +1662,28 @@ func TestKextThreadCallRunsAfterTheCall(t *testing.T) {
 		}
 	})
 }
+
+// Two services of one class are two ports: a search that finds both hands a program both, not
+// the first twice.
+func TestKextServicesOfOneClassHaveTheirOwnPorts(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	first, second := kextService{k: k, class: "AppleAPFSVolume", obj: 0x1000}, kextService{k: k, class: "AppleAPFSVolume", obj: 0x2000}
+	first.found(p)
+	second.found(p)
+	first.found(p)
+	if len(k.servicePorts) != 2 {
+		t.Fatalf("two services of a class have %d ports, want 2", len(k.servicePorts))
+	}
+	for _, s := range []kextService{first, second} {
+		held := 0
+		for _, q := range k.servicePorts {
+			if q.object == any(s) {
+				held++
+			}
+		}
+		if held != 1 {
+			t.Errorf("service %#x is the object of %d ports, want 1", s.obj, held)
+		}
+	}
+}

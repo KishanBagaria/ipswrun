@@ -4355,11 +4355,20 @@ type kextService struct {
 
 func (s kextService) released() {}
 
+// found hands over a right to the service's port: one port for each service, the first of a
+// class kept by the class's name and each other of that class by its object too (a container's
+// volumes are all of one class).
 func (s kextService) found(p *Process) migReply {
-	q := s.k.servicePorts[s.class]
+	key := s.class
+	if q := s.k.servicePorts[key]; q != nil && !q.dead {
+		if held, isService := q.object.(kextService); isService && held.obj != s.obj {
+			key = fmt.Sprintf("%s\x00%#x", s.class, s.obj)
+		}
+	}
+	q := s.k.servicePorts[key]
 	if q == nil || q.dead {
 		q = &port{m: p.m, object: s}
-		s.k.servicePorts[s.class] = q
+		s.k.servicePorts[key] = q
 	}
 	return migPort(p.sendRight(q))
 }

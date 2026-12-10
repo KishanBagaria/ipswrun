@@ -194,12 +194,13 @@ func (k *kextHost) findMatchingService(target string) (uint64, string) {
 	return 0, ""
 }
 
-// servicesOfKind are the registered services of the kexts that are of a subclass of the class,
-// as the kernel's own metaclasses say (OSMetaClass::checkMetaCastWithName), the earliest made
-// first: what a search for IOAccelerator finds in AppleParavirtGPU.
+// servicesOfKind are the registered services of the kexts that are of the class or a subclass
+// of it, as the kernel's own metaclasses say (OSMetaClass::checkMetaCastWithName), the earliest
+// made first and but one, which the caller has: what a search for IOAccelerator finds in
+// AppleParavirtGPU, and each function of a bus that a search for IOPCIDevice finds.
 //
 // limit(divergence): a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none)
-func (k *kextHost) servicesOfKind(p *Process, target string) []ioFound {
+func (k *kextHost) servicesOfKind(p *Process, target string, but uint64) []ioFound {
 	check := k.symByName["__ZN11OSMetaClass21checkMetaCastWithNameEPKcPK15OSMetaClassBase"]
 	if check == 0 || len(k.registered) == 0 || k.callDepth != 0 {
 		return nil
@@ -214,7 +215,7 @@ func (k *kextHost) servicesOfKind(p *Process, target string) []ioFound {
 		if !k.registered[obj] || k.call(check, name, obj) == 0 {
 			continue
 		}
-		if class := k.objectClassName(obj); class != "" && class != target {
+		if class := k.objectClassName(obj); class != "" && obj != but {
 			found = append(found, kextService{k: k, class: class, obj: obj})
 		}
 	}
@@ -225,9 +226,9 @@ func (m *Machine) matchKextService(p *Process, target string) []ioFound {
 	find := func() []ioFound {
 		if k := m.kext; k != nil {
 			if obj, class := k.findMatchingService(target); obj != 0 {
-				return []ioFound{kextService{k: k, class: class, obj: obj}}
+				return append([]ioFound{kextService{k: k, class: class, obj: obj}}, k.servicesOfKind(p, target, obj)...)
 			}
-			return k.servicesOfKind(p, target)
+			return k.servicesOfKind(p, target, 0)
 		}
 		return nil
 	}
