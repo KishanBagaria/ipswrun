@@ -1,0 +1,10 @@
+its own session: its own session's number, no error, and it is in its own session still
+the right is held 1 times after
+its own session again: its own session's number, no error, and it is in its own session still
+no port: -1, Invalid argument, and it is in its own session still
+a dead name: -1, Invalid argument, and it is in its own session still
+its task's port: -1, Invalid argument, and it is in its own session still
+the task's port is held 1 times after
+a port of its own with no right to send: -1, Invalid argument, and it is in its own session still
+a port of its own with one: -1, Invalid argument, and it is in its own session still
+a name that is none: -1, Invalid argument, and it is in its own session still

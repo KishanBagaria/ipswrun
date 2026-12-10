@@ -244,6 +244,7 @@ essnotify	tests/kernel/system	macos
 sbright	tests/kernel/system	macos
 sandboxed	tests/kernel/system	macos
 sessionport	tests/kernel/system	macos
+sessionjoin	tests/kernel/system	macos
 sessionportroot	tests/kernel/system	macos	--root
 coalitions	tests/kernel/proc	macos,ios
 deadrefs	tests/kernel/mach	macos,ios

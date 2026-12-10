@@ -1,0 +1,7 @@
+{
+  "build": "25A354",
+  "cache_uuid": "52E4EEC0-379E-31C7-AC62-BFED14D90F52",
+  "exit_code": 0,
+  "output": "its own session: its own session's number, no error, and it is in its own session still\nthe right is held 1 times after\nits own session again: its own session's number, no error, and it is in its own session still\nno port: -1, Invalid argument, and it is in its own session still\na dead name: -1, Invalid argument, and it is in its own session still\nits task's port: -1, Invalid argument, and it is in its own session still\nthe task's port is held 1 times after\na port of its own with no right to send: -1, Invalid argument, and it is in its own session still\na port of its own with one: -1, Invalid argument, and it is in its own session still\na name that is none: -1, Invalid argument, and it is in its own session still\n",
+  "version": "26.0"
+}

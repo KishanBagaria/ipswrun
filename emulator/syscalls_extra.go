@@ -85,6 +85,35 @@ func sysAuditSessionPort(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// sysAuditSessionJoin is audit_session_join(port): the caller is put in the audit session a
+// right to send names the port of, and told the session's number. As measured on macOS 27.2.1
+// (tests/kernel/system/sessionjoin.c): the right audit_session_self gives joins one's own
+// session, which changes nothing, and is not used up; a name that is no right to send to a
+// session's port (none, a dead one, a task's, one's own port) is EINVAL. That it takes no
+// more than the right to join another's session, as SecurityAgent joins the one of the login
+// window it is to ask for, is from the kernel's source (audit_session_join_internal), such a
+// right being root's alone to get. An iPhone's kernel is built without audit (ENOSYS, from the
+// source).
+// limit(unmeasured): joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured
+// limit(divergence): a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here
+func sysAuditSessionJoin(p *Process, a []uint64) int64 {
+	if p.cache != nil && p.cache.Platform.Embedded() {
+		return -eNOSYS
+	}
+	r := p.names[uint32(a[0])]
+	if r == nil || r.sends == 0 || r.port == nil {
+		return -eINVAL
+	}
+	of, isSession := r.port.object.(auditSessionObject)
+	if !isSession || p.m.auditInfoOf(of.session) == nil {
+		return -eINVAL
+	}
+	if of.session != p.auditSessionOf() {
+		p.auditAsid = of.session
+	}
+	return int64(of.session)
+}
+
 // sysDebugSyscallReject implements debug_syscall_reject(547) and debug_syscall_reject_config(548):
 // unconditionally returns ENOTSUP on release macOS and iOS kernels (#if !CONFIG_DEBUG_SYSCALL_REJECTION),
 // without dereferencing user pointers, as measured on macOS 27.2.1.
