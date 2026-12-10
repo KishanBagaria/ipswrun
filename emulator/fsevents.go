@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"fmt"
 	pathpkg "path"
 	"slices"
 	"strings"
@@ -641,28 +642,33 @@ var unmeasuredChanges = []string{"fclonefileat", "setattrlistat", "exchangedata"
 // descriptor, which the library's lchmod and lchflags are made of: of the one attribute set, a
 // mode is told of as chmod's is, and flags or the time it was written as chflags' and utimes'
 // are, of the link itself where it is not to be followed, as measured as root in a virtual
-// machine (macOS 27.2; tests/kernel/files/fsevents.c), and so are its times together. Other
-// attributes, and several of them at once, were not measured.
+// machine (macOS 27.2; tests/kernel/files/fsevents.c), and so are its times together, but for
+// the time it was read alone, of which nothing is told. Several at once are told of as the
+// kernel's source has it (vnode_setattr, bsd/vfs/kpi_vfs.c), which is one telling for them all:
+// as chown's if an owner, a group, a mode or an access list is among them, and else as a
+// changed status.
+// Finder info, which is told of in a way of its own, is not built.
+//
+// limit(unmeasured): what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured
 func (p *Process) settingAttributes(a []uint64, descriptor bool) func(int64) {
-	const mode, flags, written, noFollow = 0x20000, 0x40000, 0x400, 1 // ATTR_CMN_ACCESSMASK, ATTR_CMN_FLAGS, ATTR_CMN_MODTIME; FSOPT_NOFOLLOW
+	const noFollow = 1 // FSOPT_NOFOLLOW
+	// ATTR_CMN_CRTIME, MODTIME, ACCTIME, OWNERID, GRPID, ACCESSMASK, FLAGS, EXTENDED_SECURITY
+	const made, written, read, owner, group, mode, flags, security = 0x200, 0x400, 0x1000, 0x8000, 0x10000, 0x20000, 0x40000, 0x400000
 	list := p.read(a[1], 24)
-	const made, read = 0x200, 0x1000 // ATTR_CMN_CRTIME, ATTR_CMN_ACCTIME
 	common := le.Uint32(list[4:])
-	kind, known := map[uint32]int32{mode: fseChown, flags: fseStatChanged, written: fseStatChanged}[common]
-	if times := common&^(made|written|read) == 0 && common != 0; times && bytes.Equal(list[8:], make([]byte, 16)) && a[4]&^noFollow == 0 {
-		// A file's times, alone or together, as a copy sets those its original had: its status
-		// is other, but for the time it was read alone, of which nothing is told.
-		if common == read {
-			return nil
-		}
-		kind, known = fseStatChanged, true
-	}
-	if !known || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
+	if common == 0 || common&^(made|written|read|owner|group|mode|flags|security) != 0 || !bytes.Equal(list[8:], make([]byte, 16)) || a[4]&^noFollow != 0 {
 		return func(r int64) {
 			if r >= 0 {
-				p.unimplemented("setattrlist of other than a mode, flags or a file's times, while the files' changes are watched (/dev/fsevents)", a)
+				p.unimplemented(fmt.Sprintf("setattrlist of other than an owner, a mode, flags, an access list or a file's times (common attributes %#x), while the files' changes are watched (/dev/fsevents)", common), a)
 			}
 		}
+	}
+	kind := int32(fseStatChanged)
+	switch {
+	case common&(owner|group|mode|security) != 0:
+		kind = fseChown
+	case common == read:
+		return nil
 	}
 	if descriptor {
 		return p.touchingFD(a[0], kind)

@@ -1,0 +1,13 @@
+a new file: no security record
+a list of one entry: set
+after: a record of 68 bytes, its mark right 1, entries 1, the first of flags 0x2 and rights 0x10
+a list of two with a mode: set
+after: a record of 92 bytes, its mark right 1, entries 2, the first of flags 0x2 and rights 0x10
+a record that starts as none does: Invalid argument
+a record said to be longer than it is: Invalid argument
+more entries than a list may have: Invalid argument
+after those: a record of 92 bytes, its mark right 1, entries 2, the first of flags 0x2 and rights 0x10
+a record that has no list: set
+after: no security record
+a list of no entries: set
+after: a record of 44 bytes, its mark right 1, entries 0

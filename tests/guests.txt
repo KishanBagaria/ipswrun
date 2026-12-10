@@ -302,3 +302,4 @@ noaddrerr	tests/kernel/sockets	macos
 spawnids	tests/kernel/system	macos
 iopolperm	tests/kernel/proc	macos
 sbrestricted	tests/kernel/system	macos
+listsec	tests/kernel/files	macos

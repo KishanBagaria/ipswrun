@@ -15,8 +15,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 30 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 728 sites across 90 files |
-| Structured `// limit(...)` annotations | 74 |
-| Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Structured `// limit(...)` annotations | 78 |
+| Source-comment epistemic caveats | 213 (85 source-only, 11 sip-off, 22 ios-unmeasured, 94 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -528,7 +528,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.partOf` | `unimplemented` | a change to a file that has more than one name while the files' changes are watched (/dev/fsevents), which a Mac tells of oddly: <path> |
 | `Process.removing` | `unimplemented` | the last name of a file that had several removed while it is open and written to, while the files' changes are watched (/dev/fsevents): <whole> |
 | `Process.renaming` | `unimplemented` | a file renamed over one that is open and was written to, whose close is then to be told of (/dev/fsevents) |
-| `Process.settingAttributes` | `unimplemented` | setattrlist of other than a mode, flags or a file's times, while the files' changes are watched (/dev/fsevents) |
+| `Process.settingAttributes` | `unimplemented` | setattrlist of other than an owner, a mode, flags, an access list or a file's times (common attributes %#x), while the files' changes are watched… |
 | `Process.unmeasuredChange` | `unimplemented` | <name> while the files' changes are watched (/dev/fsevents), which tells of it in a way that is not built |
 | `fseDeviceFD.lseek` | `unimplemented` | lseek of /dev/fsevents to anywhere but where it is |
 | `fseDeviceFD.write` | `unimplemented` | a write to /dev/fsevents, which tells the kernel of changes it is to tell of |
@@ -1653,6 +1653,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
+| `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
+| `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | that root with IGNORE_PERMISSIONS set sees files as root without it does is from the source; no program here can be signed with the entitlement. |
@@ -1661,6 +1663,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
+| `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
@@ -1677,6 +1680,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured |
+| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
@@ -1802,10 +1806,11 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (20)</summary>
+<summary>Unmeasured on iOS (22)</summary>
 
 | File | Comment |
 | --- | --- |
+| [`emulator/attrs.go`](emulator/attrs.go) | Its subtype, which is statfs's f_fssubtype: 1 on a Mac, and not measured on an iPhone. |
 | [`emulator/bsd.go`](emulator/bsd.go) | A team's signature, the other flags a signature may ask for and the other entitlements that are flags were not measured. |
 | [`emulator/bsd.go`](emulator/bsd.go) | An iPhone is not until its owner says so, and what its kernel then says was not measured. |
 | [`emulator/bsd.go`](emulator/bsd.go) | As measured on macOS 27.2.1; of iOS and its kin, whose kernel has the same code for it (bsd/kern/kern_proc.c), not measured. |
@@ -1818,6 +1823,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/launchd.go`](emulator/launchd.go) | Not measured, and answered as on a Mac: iOS and its kin. |
 | [`emulator/machine.go`](emulator/machine.go) | The session of a Mac's daemon is logged in as the user its job runs as, by name: root, or the plist's UserName (as getlogin has it in daemons run as root, _lp and _audiomxd in a virtual machine, macOS 27.2). An iPhone's was not measured. |
 | [`emulator/process.go`](emulator/process.go) | libxpc has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone too, where it was not measured. |
+| [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/protection.go`](emulator/protection.go) | Of an iPhone, which keeps such statistics of its apps' containers, not measured: it is answered as on a Mac. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
@@ -1839,7 +1845,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (95)</summary>
+<summary>Other unmeasured (94)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1867,7 +1873,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | What was not measured, of a request or of a kind of descriptor, stops. |
 | [`emulator/files.go`](emulator/files.go) | as a write where it is; by the source, not measured |
 | [`emulator/files.go`](emulator/files.go) | keeps says whether a process that is becoming another program keeps a descriptor of a file: its own locks on the file then stay, whatever else of it is closed for the new program, by the kernel's source (not measured). |
-| [`emulator/fsevents.go`](emulator/fsevents.go) | Other attributes, and several of them at once, were not measured. |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | linking is link and linkat, a second name given a file: the new name is told as a file made (0), with the mark of a file that has several names, and then the directory the file was in as changed (2), as measured as root in a virtual… |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | unmeasuredChanges are calls that change a file in ways that were not measured, or that were and are not built yet: a name for a file (link, which a Mac tells oddly of), a copy that shares its content, a rename that says how, attributes set… |
 | [`emulator/gated.go`](emulator/gated.go) | Flags above 4 were not measured and stop. |

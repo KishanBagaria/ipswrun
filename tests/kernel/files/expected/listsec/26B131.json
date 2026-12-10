@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "a new file: no security record\na list of one entry: set\nafter: a record of 68 bytes, its mark right 1, entries 1, the first of flags 0x2 and rights 0x10\na list of two with a mode: set\nafter: a record of 92 bytes, its mark right 1, entries 2, the first of flags 0x2 and rights 0x10\na record that starts as none does: Invalid argument\na record said to be longer than it is: Invalid argument\nmore entries than a list may have: Invalid argument\nafter those: a record of 92 bytes, its mark right 1, entries 2, the first of flags 0x2 and rights 0x10\na record that has no list: set\nafter: no security record\na list of no entries: set\nafter: a record of 44 bytes, its mark right 1, entries 0\n",
+  "version": "27.2.1"
+}

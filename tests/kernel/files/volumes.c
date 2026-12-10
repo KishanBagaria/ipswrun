@@ -38,6 +38,16 @@ static void volume(const char *what, const char *path, int named) {
 	printf("%s: mounted on %s, as an %s volume, flags %#x (read-only %d, local %d)\n", what, f.f_mntonname, f.f_fstypename, f.f_flags, (f.f_flags & MNT_RDONLY) != 0, (f.f_flags & MNT_LOCAL) != 0);
 	printf("   its device to stat is the first file's %d, and to getattrlist that too %d, as is the volume getattrlist names %d; the volume statfs names is that device %d\n", s.st_dev == first,
 	       attrs.dev == s.st_dev, attrs.fsid.val[0] == s.st_dev, f.f_fsid.val[0] == s.st_dev);
+	// The volume a file is really on is another pair of attributes, which say what statfs does.
+	struct attrlist really = {.bitmapcount = ATTR_BIT_MAP_COUNT, .forkattr = ATTR_CMNEXT_REALDEVID | ATTR_CMNEXT_REALFSID};
+	struct {
+		uint32_t length;
+		dev_t dev;
+		fsid_t fsid;
+	} __attribute__((packed)) real = {0};
+	int asked = getattrlist(path, &really, &real, sizeof real, FSOPT_ATTR_CMN_EXTENDED);
+	printf("   its real device and volume to getattrlist: %d, the volume statfs names %d %d, of the kind statfs says %d\n", asked, (int32_t)real.dev == f.f_fsid.val[0], real.fsid.val[0] == f.f_fsid.val[0],
+	       real.fsid.val[1] == f.f_fsid.val[1]);
 	struct attrlist ofVolume = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME | ATTR_VOL_MOUNTFLAGS};
 	struct {
 		uint32_t length;

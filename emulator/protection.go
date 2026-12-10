@@ -3,6 +3,7 @@ package emulator
 import (
 	"fmt"
 	pathpkg "path"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -459,6 +460,45 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 			break
 		}
 		return -eNOTSUP
+	case 0x80104102: // FSIOC_SET_PACKAGE_EXTS (_IOW('A', 2, a table's address, how many and how wide))
+		// The endings of the names of the directories that are packages, which lsd tells the
+		// kernel as it starts: a table of so many names of one width, kept for the one call
+		// that asks whether a path is in a package (fcntl F_PATHPKG_CHECK, which is not built
+		// and stops). A program without the entitlement is EPERM, and a table of none, of more
+		// than 1024 or wider than 255 is EINVAL.
+		//
+		// limit(unmeasured): fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have
+		if !p.hasEntitlementAny("com.apple.private.kernel.set-package-extensions") {
+			return -ePERM
+		}
+		if data == 0 {
+			break
+		}
+		req := p.read(data, 16)
+		count, width := int32(le.Uint32(req[8:])), int32(le.Uint32(req[12:]))
+		if count <= 0 || count > 1024 || width <= 0 || width > 255 {
+			return -eINVAL
+		}
+		p.m.packageExts = packageExtensions{Width: int(width), Names: slices.Clone(p.read(le.Uint64(req), uint64(count)*uint64(width)))}
+		return 0
+	case 0xc1204a43: // an APFS request (_IOWR('J', 67, 288 bytes)) that Time Machine's framework makes
+		// The snapshot a file's volume is mounted from. As measured (macOS 27.2, a user's
+		// program): a directory of /dev is ENOTSUP; with a record of zeros, a file of the data
+		// volume or of Preboot, which are not mounted from one, is answered 0 and nothing is
+		// written, and a file of the system volume is told its snapshot's identifier and name
+		// (com.apple.os.update- and the system's own digest), which are not known here, so that
+		// stops; a record that is not zeros is EINVAL of the system volume, and which part of
+		// it is looked at was not found. Not measured on iOS.
+		if kind == ctlDevDir {
+			return -eNOTSUP
+		}
+		if data == 0 || p.cache.Platform.Embedded() || slices.ContainsFunc(p.read(data, 288), func(c byte) bool { return c != 0 }) {
+			break
+		}
+		if mount := p.volumeAt(path).mount; mount != dataMount && mount != preboot {
+			break
+		}
+		return 0
 	case fsctlGraftInfo:
 		// Which images are grafted into a file's volume and whether the file is in one, which
 		// lsd asks. As measured (macOS 27.2.1, and 27.2 in a virtual machine with a probe signed
@@ -541,4 +581,11 @@ func sysFfsctl(p *Process, a []uint64) int64 {
 		_, id, errno := p.changeableFD(a[0])
 		return id, errno
 	}, a[1], a[2], a[3], a)
+}
+
+// packageExtensions is the kernel's table of the endings of packages' names: so many names of
+// one width, each ended with a zero byte if it is shorter.
+type packageExtensions struct {
+	Width int
+	Names []byte
 }

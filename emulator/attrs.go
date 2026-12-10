@@ -8,19 +8,20 @@ import (
 
 // fileInfo is what the emulator knows about a file, however the guest asks: stat or getattrlist.
 type fileInfo struct {
-	dev     uint32
-	mode    uint16
-	size    int64
-	ino     uint64
-	mtime   int64
-	times   [4]int64 // when it was last read, written, changed and made, in nanoseconds: of a host file, and of a file of the system volume as the image has them
-	timed   bool     // times says them; mtime, in seconds, is all four otherwise
-	blocks  int64    // of a host file, the 512-byte blocks the host has set aside for it
-	counted bool     // blocks says them; they are reckoned from its size otherwise
-	links   uint16   // the names it has, if more than the one
-	owner   *Owner   // if it is not the guests' user's (see Machine.owners)
-	flags   uint32   // those it carries beside its mode (see chflags)
-	acl     *acl     // its access control list, if it has one (see acls.go)
+	dev      uint32
+	mode     uint16
+	size     int64
+	ino      uint64
+	mtime    int64
+	times    [4]int64 // when it was last read, written, changed and made, in nanoseconds: of a host file, and of a file of the system volume as the image has them
+	timed    bool     // times says them; mtime, in seconds, is all four otherwise
+	blocks   int64    // of a host file, the 512-byte blocks the host has set aside for it
+	counted  bool     // blocks says them; they are reckoned from its size otherwise
+	links    uint16   // the names it has, if more than the one
+	owner    *Owner   // if it is not the guests' user's (see Machine.owners)
+	flags    uint32   // those it carries beside its mode (see chflags)
+	acl      *acl     // its access control list, if it has one (see acls.go)
+	ofVolume bool     // asked of with a volume's attributes
 }
 
 // describe looks at a resolved path or an open descriptor. Paths with a pinned inode number
@@ -257,6 +258,10 @@ type attrContext struct {
 }
 
 // volume is the volume the file is on, as statfs names it.
+// attrReferenceIfAny is the size of an attribute that is a reference to what it has, and that
+// is left out, or all zeros, when it has nothing.
+const attrReferenceIfAny = -1 << 16
+
 func (c *attrContext) volume() volume { return c.p.volumeAt(c.path) }
 
 func (c *attrContext) isDir() bool { return c.mode&syscall.S_IFMT == syscall.S_IFDIR }
@@ -332,8 +337,29 @@ const (
 // The five attribute groups, in the order their values are packed.
 var (
 	commonAttrs = []attr{
-		{0x1, 0, func(c *attrContext) []byte { return str(pathpkg.Base(c.path)) }}, // name
-		{0x2, 4, attrDevID}, {0x4, 8, attrFSID},
+		// Its name, which of a Mac's volume's root is the volume's (measured on macOS 27.2).
+		//
+		// limit(unmeasured): the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there
+		{0x1, 0, func(c *attrContext) []byte {
+			if c.mounted() {
+				return str(c.volume().name)
+			}
+			return str(pathpkg.Base(c.path))
+		}},
+		// Its device and its volume, which asked with a volume's attributes are the volume's own
+		// as statfs has it: the system volume's then, not the data volume's its files have.
+		{0x2, 4, func(c *attrContext) []byte {
+			if c.ofVolume {
+				return le32(c.volume().fsid)
+			}
+			return attrDevID(c)
+		}},
+		{0x4, 8, func(c *attrContext) []byte {
+			if c.ofVolume {
+				return le32(c.volume().fsid, fsTypeAPFS)
+			}
+			return attrFSID(c)
+		}},
 		{0x8, 4, func(c *attrContext) []byte { // object type, as the kernel numbers them: VREG, VDIR, VBLK, VCHR, VLNK, VSOCK or VFIFO
 			switch c.mode & syscall.S_IFMT {
 			case syscall.S_IFDIR:
@@ -364,11 +390,13 @@ var (
 		{0x200000, 4, func(c *attrContext) []byte { // user access: what the owner bits allow
 			return le32(uint32(c.mode) >> 6 & 7)
 		}},
-		{0x400000, -8, func(c *attrContext) []byte { // extended security (a reference): none
-			if c.acl != nil {
-				c.p.unimplemented("getattrlist of the security of a file that has an access control list", nil)
+		// Its security record, by reference, if it has an access list: the list, and no owner's
+		// or group's identifiers (tests/kernel/files/listsec.c).
+		{0x400000, attrReferenceIfAny, func(c *attrContext) []byte {
+			if c.acl == nil {
+				return nil
 			}
-			return nil
+			return append(append(le32(filesecMagic), make([]byte, 32)...), c.acl.bytes()...)
 		}},
 		{0x800000, 16, nil}, {0x1000000, 16, nil}, // owner and group UUIDs
 		{0x2000000, 8, attrIno},
@@ -376,11 +404,16 @@ var (
 		{0x8000000, 0, attrPath}, {0x10000000, 16, attrTime},
 		{0x20000000, -4, nil}, {0x40000000, 4, nil}, // error (bulk only), data protection
 	}
+	// volumeAttrs are a volume's attributes in the order the kernel packs them, which is not
+	// that of their bits: the space used comes with the other sizes, and the type's name, the
+	// subtype and the owner last (getvolattrlist in the kernel's source, and as lsd reads them).
 	volumeAttrs = []attr{
-		{0x1, 4, always(le32(fsTypeAPFS))}, {0x2, 4, nil},
+		{0x1, 4, always(le32(fsTypeAPFS))},
+		{0x2, 4, always(le32(0x4244))}, // the signature of a file system that states none
 		{0x4, 8, always(le64(volumeBlocks * volumeBlockSize))},
 		{0x8, 8, always(le64(volumeFree * volumeBlockSize))},
 		{0x10, 8, always(le64(volumeFree * volumeBlockSize))},
+		{0x800000, 8, always(le64((volumeBlocks - volumeFree) * volumeBlockSize))},
 		{0x20, 8, always(le64(volumeBlockSize))}, {0x40, 8, always(le64(volumeBlockSize))},
 		{0x80, 4, attrBlock},
 		{0x100, 4, always(le32(volumeObjects / 2))}, {0x200, 4, nil}, {0x400, 4, nil},
@@ -390,16 +423,28 @@ var (
 		{0x2000, 0, func(c *attrContext) []byte { return str(c.volume().name) }},
 		{0x4000, 4, func(c *attrContext) []byte { return le32(c.volume().flags) }},
 		{0x8000, 0, func(c *attrContext) []byte { return str(c.volume().device) }}, {0x10000, -8, nil},
-		// Capabilities, then which of them are valid: a case-preserving volume with persistent 64-bit
-		// object ids, links, sparse files and attribute lists; nothing that renames atomically in
-		// more than one step, so callers fall back to plain rename.
-		{0x20000, 32, always(le32(0x26E47, 0x2, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0))},
+		// Capabilities, then which of them are valid: a Mac's volume's as measured.
+		//
+		// limit(unmeasured): the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else
+		{0x20000, 32, func(c *attrContext) []byte {
+			if v := c.volume(); v.caps != [2]uint32{} {
+				return le32(v.caps[0], v.caps[1], 0, 0, 0x07FFFFFF, 0x01FFFFFF, 0, 0)
+			}
+			return le32(0x26E47, 0x2, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0)
+		}},
 		{0x40000, 16, func(c *attrContext) []byte { return []byte(c.volume().uuid) }}, // its own, as each volume of a Mac's has
-		{0x80000, 4, nil}, {0x100000, 0, always(str("apfs"))}, // extended mount flags, type name
-		{0x200000, 4, nil}, {0x400000, 4, nil}, // subtype, owner
-		{0x800000, 8, always(le64((volumeBlocks - volumeFree) * volumeBlockSize))},
+		{0x80000, 4, func(c *attrContext) []byte { return le32(c.volume().ext) }},     // extended mount flags
 		{0x10000000, 8, nil}, {0x20000000, 8, nil}, // quota and reserved sizes
 		{0x40000000, 40, func(*attrContext) []byte { return supportedAttrs }},
+		{0x100000, 0, always(str("apfs"))}, // the type's name
+		// Its subtype, which is statfs's f_fssubtype: 1 on a Mac, and not measured on an iPhone.
+		{0x200000, 4, func(c *attrContext) []byte {
+			if c.p.cache.Platform.Embedded() {
+				return le32(0)
+			}
+			return le32(1)
+		}},
+		{0x400000, 4, nil}, // owner
 	}
 	dirAttrs = []attr{
 		{0x1, 4, attrOne},
@@ -411,7 +456,14 @@ var (
 			}
 			return le32(0)
 		}},
-		{0x4, 4, nil}, {0x8, 8, nil}, {0x10, 4, attrBlock}, {0x20, 8, nil},
+		// Whether a volume is mounted there (DIR_MNTSTATUS_MNTPOINT), which of a volume's root it is.
+		{0x4, 4, func(c *attrContext) []byte {
+			if c.mounted() {
+				return le32(1)
+			}
+			return le32(0)
+		}},
+		{0x8, 8, nil}, {0x10, 4, attrBlock}, {0x20, 8, nil},
 	}
 	fileAttrs = []attr{
 		{0x1, 4, attrOne}, {0x2, 8, attrSize}, {0x4, 8, attrAlloc}, {0x8, 4, attrBlock},
@@ -419,7 +471,12 @@ var (
 	}
 	extendedAttrs = []attr{
 		{0x4, 0, func(c *attrContext) []byte { return str(strings.TrimPrefix(c.path, "/")) }}, {0x8, 8, attrAlloc}, {0x10, 8, attrIno},
-		{0x20, 0, attrPath}, {0x40, 4, attrDevID}, {0x80, 8, attrFSID}, {0x100, 8, nil}, {0x200, 8, nil}, {0x400, 8, nil},
+		{0x20, 0, attrPath},
+		// The volume the file is really on, which statfs names: a file of a Mac's system volume
+		// has the data volume's device everywhere else (measured on macOS 27.2).
+		{0x40, 4, func(c *attrContext) []byte { return le32(c.volume().fsid) }},
+		{0x80, 8, func(c *attrContext) []byte { return le32(c.volume().fsid, fsTypeAPFS) }},
+		{0x100, 8, nil}, {0x200, 8, nil}, {0x400, 8, nil},
 		{0x800, 8, nil}, {0x1000, 4, nil},
 	}
 )
@@ -441,6 +498,11 @@ func init() {
 // parent is the number of the directory the file is in, which is the number that directory
 // says of itself, and a volume's root's is its own (measured on macOS 27.2). Asking makes the
 // directory one the machine has seen, so it is found by that number (fsgetpath).
+// mounted says whether the file is the root of one of a Mac's volumes.
+func (c *attrContext) mounted() bool {
+	return c.p.cache != nil && !c.p.cache.Platform.Embedded() && (c.path == volumeOf(c.path).mount || c.path == dataMount)
+}
+
 func (c *attrContext) parent() uint64 {
 	if c.path == volumeOf(c.path).mount || c.path == dataMount {
 		return c.ino
@@ -460,6 +522,7 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 	ignore := [5]uint32{attrReturned, attrVolInfo} // bits that are not attributes
 	if want[1] != 0 {
 		groups[1] = volumeAttrs
+		c.ofVolume = true
 	}
 	if c.isDir() { // a file has no directory attributes and a directory no file attributes
 		groups[2], ignore[3] = dirAttrs, ^uint32(0)
@@ -487,6 +550,15 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 				var value []byte
 				if a.value != nil {
 					value = a.value(c)
+				}
+				if a.size == attrReferenceIfAny {
+					if value != nil {
+						references = append(references, reference{len(fixed), value})
+						fixed = append(fixed, make([]byte, 8)...)
+						returned[g] |= a.bit
+						continue
+					}
+					a.size = -8
 				}
 				if want[0]&attrReturned == 0 || options&optPackInvalid != 0 || value != nil {
 					fixed = append(append(fixed, value...), make([]byte, -a.size-len(value))...)

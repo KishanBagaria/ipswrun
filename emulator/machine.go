@@ -152,6 +152,7 @@ type Machine struct {
 	classes              map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
 	containers           map[hostFile]bool        // the folders that are apps' containers (see containers.go)
 	acls                 map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
+	packageExts          packageExtensions        // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
 	resolver             uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
 	caches               [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
 	polls                []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)

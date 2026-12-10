@@ -44,7 +44,8 @@ const (
 	attrCmnGroupID  = 0x10000
 	attrCmnAccMask  = 0x20000
 	attrCmnFlags    = 0x40000
-	attrSetSupports = attrCmnCrTime | attrCmnModTime | attrCmnAccTime | attrCmnFndrInfo | attrCmnOwnerID | attrCmnGroupID | attrCmnAccMask | attrCmnFlags
+	attrCmnSecurity = 0x400000
+	attrSetSupports = attrCmnCrTime | attrCmnModTime | attrCmnAccTime | attrCmnFndrInfo | attrCmnOwnerID | attrCmnGroupID | attrCmnAccMask | attrCmnFlags | attrCmnSecurity
 )
 
 // hostFile is a host file as the host knows it, whatever the guest calls it.
@@ -769,6 +770,42 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		}
 	}
 	values := p.read(buf, min(size, 128))
+	// Its access list comes as a security record the values point at, of which only the list is
+	// taken: one that says it has none takes the file's off, and a record that does not start
+	// as one does, or is not as long as it is said to be, or does not fit, is EINVAL before
+	// anything is set (the kernel's source, setattrlist_internal; tests/kernel/files/listsec.c).
+	var (
+		security *acl
+		listSet  bool
+	)
+	if common&attrCmnSecurity != 0 {
+		at := uint64(0)
+		for _, part := range []struct{ bit, size uint32 }{{attrCmnCrTime, 16}, {attrCmnModTime, 16}, {attrCmnAccTime, 16}, {attrCmnFndrInfo, 32}, {attrCmnOwnerID, 4}, {attrCmnGroupID, 4}, {attrCmnAccMask, 4}, {attrCmnFlags, 4}} {
+			if common&part.bit != 0 {
+				at += uint64(part.size)
+			}
+		}
+		if at+8 > size {
+			return -eINVAL
+		}
+		ref := p.read(buf+at, 8)
+		offset, length := int32(le.Uint32(ref)), uint64(le.Uint32(ref[4:]))
+		if offset < 0 || at+uint64(offset)+filesecHeader > size {
+			return -eINVAL
+		}
+		var errno int64
+		if security, _, _, errno = p.readFilesec(buf + at + uint64(offset)); errno != 0 {
+			return errno
+		}
+		whole := uint64(filesecHeader)
+		if security != nil {
+			whole += uint64(len(security.entries)) * aceSize
+		}
+		if whole != length || at+uint64(offset)+whole > size {
+			return -eINVAL
+		}
+		listSet = true
+	}
 	value := func(n int) []byte {
 		if len(values) < n {
 			panic(fault{"setattrlist: buffer too short"})
@@ -837,6 +874,14 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if common&attrCmnFlags != 0 {
 		if errno := p.chflags(id, le.Uint32(value(4)), a); errno != 0 {
 			return errno
+		}
+	}
+	if listSet {
+		// A list of no entries stays one, set this way: the file has a record of none (measured).
+		if security == nil {
+			delete(p.m.acls, id)
+		} else {
+			p.m.acls[id] = security
 		}
 	}
 	switch {

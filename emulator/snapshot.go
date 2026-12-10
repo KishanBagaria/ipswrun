@@ -1361,6 +1361,7 @@ type snapshotMachine struct {
 	Classes        []snapHostFileKV[int8]
 	Containers     []snapHostFileKV[bool]
 	ACLs           []snapHostFileKV[*snapACL]
+	PackageExts    packageExtensions
 	Resolver       uint32
 	Caches         [2]uint32
 	Polls          []snapCarried
@@ -2183,6 +2184,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		nhf, loc := e.locOf(hf)
 		sm.Containers = append(sm.Containers, snapHostFileKV[bool]{ID: nhf, Loc: loc, Val: v})
 	}
+	sm.PackageExts = m.packageExts
 	for hf, a := range m.acls {
 		if a == nil {
 			continue
@@ -4608,6 +4610,7 @@ func (d *snapDecoder) decode() error {
 		}
 		m.containers[d.remapHF(kv.ID, kv.Loc)] = kv.Val
 	}
+	m.packageExts = sm.PackageExts
 	for _, kv := range sm.ACLs {
 		if kv.Val != nil {
 			acopy := &acl{flags: kv.Val.Flags, entries: make([][]byte, len(kv.Val.Entries))}

@@ -5031,6 +5031,12 @@ type volume struct {
 	// What statfs says besides: the volume's own id, and how a Mac has it mounted (measured on
 	// macOS 27.2.1; not known for iOS, and left out there).
 	fsid, flags uint32
+	// Its extended mount flags, which say of a Mac's data volume that it is the root's
+	// (MNT_EXT_ROOT_DATA_VOL), and what it can do (VOL_CAP_FMT_*, VOL_CAP_INT_*): the system
+	// volume is sealed and takes no snapshots, it and the data volume are a group, and the rest
+	// is every APFS volume's (measured on macOS 27.2).
+	ext  uint32
+	caps [2]uint32
 }
 
 const (
@@ -5044,11 +5050,11 @@ const (
 // system's has an id of its own there, and either id finds a file of either (fsgetpath).
 var (
 	volumes = []volume{
-		{dev: deviceID + 1, mount: preboot, device: "/dev/disk1s2", name: "Preboot", uuid: "ipswrun preboot\x00", fsid: deviceID + 1, flags: 0x4909000},
-		{dev: deviceID, mount: "/", device: "/dev/disk1", name: "Macintosh HD", uuid: "ipswrun volume \x00", fsid: systemFSID, flags: 0x4480d001},
+		{dev: deviceID + 1, mount: preboot, device: "/dev/disk1s2", name: "Preboot", uuid: "ipswrun preboot\x00", fsid: deviceID + 1, flags: 0x4909000, caps: [2]uint32{0x009b6edf, 0x01af6fc7}},
+		{dev: deviceID, mount: "/", device: "/dev/disk1", name: "Macintosh HD", uuid: "ipswrun volume \x00", fsid: systemFSID, flags: 0x4480d001, caps: [2]uint32{0x039b6edf, 0x01ad6fc7}},
 	}
 	// dataFiles is the volume the home and the paths of the data volume are on.
-	dataFiles = volume{dev: deviceID, mount: dataMount, device: "/dev/disk1s1", name: "Data", uuid: "ipswrun data   \x00", fsid: deviceID, flags: 0x4909080}
+	dataFiles = volume{dev: deviceID, mount: dataMount, device: "/dev/disk1s1", name: "Data", uuid: "ipswrun data   \x00", fsid: deviceID, flags: 0x4909080, ext: 1, caps: [2]uint32{0x019b6edf, 0x01af6fc7}}
 )
 
 // volumeOf is the volume a canonical guest path is on, by where it is.
@@ -5067,7 +5073,7 @@ func volumeOf(path string) volume {
 func (p *Process) volumeAt(path string) volume {
 	if p.cache.Platform.Embedded() {
 		v := volumeOf(path)
-		v.flags = 0
+		v.flags, v.ext, v.caps = 0, 0, [2]uint32{}
 		return v
 	}
 	if under(path, dataMount) { // where a Mac has its data volume mounted
@@ -5118,6 +5124,7 @@ func (v volume) statfs(embedded bool) []byte {
 	copy(b[72:], "apfs")
 	copy(b[88:], v.mount)
 	copy(b[1112:], v.device)
+	le.PutUint32(b[2136:], v.ext) // f_flags_ext
 	return b
 }
 
