@@ -60,6 +60,16 @@ int main(void) {
 	T("resolve/64 a file", "/.resolve/64%s/one", d);
 	T("resolve twice", "/.resolve/1/.resolve/1%s/one", d);
 	T("not at the start", "%s/.resolve/1/one", d);
+	/* What a link leads to is kept as it is written, and is looked for as it says when followed. */
+	snprintf(q, sizeof q, "%s/prefixed", dir);
+	snprintf(p, sizeof p, "/.nofollow%s/one", d);
+	printf("a link to a path with a prefix: %s", e(symlink(p, q)));
+	char text[1200]; ssize_t n = readlink(q, text, sizeof text - 1);
+	printf(", reads back %s", n > 0 && (text[n] = 0, strncmp(text, "/.nofollow/", 11) == 0) ? "with it" : "without it");
+	struct stat st; printf(", stat through it %s\n", e(stat(q, &st)));
+	snprintf(q, sizeof q, "%s/prefixedlink", dir);
+	snprintf(p, sizeof p, "/.nofollow%s/dirlink/in", d);
+	symlink(p, q); printf("a link to a path with a prefix and a link in it: stat through it %s\n", e(stat(q, &st)));
 	chdir("/");
 	T("relative .resolve", ".resolve/1%s/one", d);
 	T("relative .nofollow", ".nofollow%s/one", d);

@@ -201,7 +201,7 @@ func (p *Process) strings(addr uint64) []string {
 		if at == 0 {
 			break
 		}
-		out = append(out, p.cstr(at))
+		out = append(out, p.written(at)) // an argument is no path to the kernel, whatever it begins with
 	}
 	return out
 }

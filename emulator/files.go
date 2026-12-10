@@ -3729,9 +3729,10 @@ func (p *Process) doSymlink(text, path string) int64 {
 	return 0
 }
 
-func sysSymlink(p *Process, a []uint64) int64 { return p.doSymlink(p.cstr(a[0]), p.cstr(a[1])) }
+// What a link is to lead to is kept as it is written, and is no path until the link is followed.
+func sysSymlink(p *Process, a []uint64) int64 { return p.doSymlink(p.written(a[0]), p.cstr(a[1])) }
 func sysSymlinkat(p *Process, a []uint64) int64 {
-	return p.atPath(a[1], a[2], func(path string) int64 { return p.doSymlink(p.cstr(a[0]), path) })
+	return p.atPath(a[1], a[2], func(path string) int64 { return p.doSymlink(p.written(a[0]), path) })
 }
 
 // readLinkGuest reads the target of a symbolic link at guest path cur, returning ("", false) if

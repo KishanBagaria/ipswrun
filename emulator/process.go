@@ -1325,7 +1325,12 @@ func (p *Process) write(addr uint64, data []byte) {
 	p.uc.memWrite(addr, data)
 }
 
-func (p *Process) cstr(addr uint64) string {
+// cstr is a string a system call was given, read as a path is: without the prefix that says
+// how a path is to be looked for, if it begins with one (see resolveprefix.go).
+func (p *Process) cstr(addr uint64) string { return p.unprefixed(p.written(addr)) }
+
+// written is a string of the guest's memory as it is written there.
+func (p *Process) written(addr uint64) string {
 	const limit = 4096
 	var out []byte
 	for len(out) < limit {
@@ -1337,7 +1342,7 @@ func (p *Process) cstr(addr uint64) string {
 		}
 		out = append(out, chunk...)
 	}
-	return p.unprefixed(strings.ToValidUTF8(string(out), "�"))
+	return strings.ToValidUTF8(string(out), "�")
 }
 
 func (p *Process) u32(addr uint64) uint32 { return le.Uint32(p.read(addr, 4)) }

@@ -27,6 +27,8 @@ resolve/16 a file                            stat ok | lstat ok | open ok | acce
 resolve/64 a file                            stat ok | lstat ok | open ok | access ok | readlink Invalid argument
 resolve twice                                stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
 not at the start                             stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+a link to a path with a prefix: ok, reads back with it, stat through it No such file or directory
+a link to a path with a prefix and a link in it: stat through it No such file or directory
 relative .resolve                            stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
 relative .nofollow                           stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
 //.resolve                                   stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
