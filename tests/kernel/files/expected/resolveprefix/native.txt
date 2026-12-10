@@ -1,0 +1,32 @@
+resolve/0 a file                             stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/33 a file                            stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/127 a file                           stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/01 (leading zero)                    stat Invalid argument | lstat Invalid argument | open Invalid argument | access Invalid argument | readlink Invalid argument
+resolve/x (no number)                        stat Invalid argument | lstat Invalid argument | open Invalid argument | access Invalid argument | readlink Invalid argument
+resolve/1 with no more                       stat Invalid argument | lstat Invalid argument | open Invalid argument | access Invalid argument | readlink Invalid argument
+resolve/1/ the root                          stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/1 nothing there                      stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+resolve/1 last is a link                     stat Too many levels of symbolic links | lstat ok | open Too many levels of symbolic links | access Too many levels of symbolic links | readlink ok
+resolve/1 a link on the way                  stat Too many levels of symbolic links | lstat Too many levels of symbolic links | open Too many levels of symbolic links | access Too many levels of symbolic links | readlink Too many levels of symbolic links
+resolve/1 through /tmp                       stat Too many levels of symbolic links | lstat Too many levels of symbolic links | open Too many levels of symbolic links | access Too many levels of symbolic links | readlink Too many levels of symbolic links
+nofollow a file                              stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+nofollow last is a link                      stat Too many levels of symbolic links | lstat ok | open Too many levels of symbolic links | access Too many levels of symbolic links | readlink ok
+nofollow a link on the way                   stat Too many levels of symbolic links | lstat Too many levels of symbolic links | open Too many levels of symbolic links | access Too many levels of symbolic links | readlink Too many levels of symbolic links
+resolve/2 a step up                          stat Capabilities insufficient | lstat Capabilities insufficient | open Capabilities insufficient | access Capabilities insufficient | readlink Capabilities insufficient
+resolve/2 no step up                         stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/2 a dot                              stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/8 /dev/null                          stat Capabilities insufficient | lstat Capabilities insufficient | open Capabilities insufficient | access Capabilities insufficient | readlink Capabilities insufficient
+resolve/8 /dev                               stat Capabilities insufficient | lstat Capabilities insufficient | open Capabilities insufficient | access Capabilities insufficient | readlink Capabilities insufficient
+resolve/8 a file                             stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/32 two links                         stat Capabilities insufficient | lstat Capabilities insufficient | open Capabilities insufficient | access Capabilities insufficient | readlink Capabilities insufficient
+resolve/32 one link                          stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/32 a directory                       stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/32 link to one-link file             stat ok | lstat ok | open ok | access ok | readlink ok
+resolve/4 a file                             stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/16 a file                            stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve/64 a file                            stat ok | lstat ok | open ok | access ok | readlink Invalid argument
+resolve twice                                stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+not at the start                             stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+relative .resolve                            stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+relative .nofollow                           stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory
+//.resolve                                   stat No such file or directory | lstat No such file or directory | open No such file or directory | access No such file or directory | readlink No such file or directory

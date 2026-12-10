@@ -483,8 +483,10 @@ type Process struct {
 	current         *thread
 	nextThread      int
 	yield           bool // the running thread offered its turn
-	pathWalk             // what the call being answered found as it walked its paths (see files.go)
-	searching       int  // how deep in finding whether directories may be searched (see searchable)
+	inCall          bool // a BSD system call is being answered, by the name calling (see bsd)
+	calling         string
+	pathWalk            // what the call being answered found as it walked its paths (see files.go)
+	searching       int // how deep in finding whether directories may be searched (see searchable)
 	waits           uint64
 	semaphores      map[uint32]int
 	handoffs        map[uint64]int      // mutexes unlocked for a waiter that had not arrived
@@ -1335,7 +1337,7 @@ func (p *Process) cstr(addr uint64) string {
 		}
 		out = append(out, chunk...)
 	}
-	return strings.ToValidUTF8(string(out), "�")
+	return p.unprefixed(strings.ToValidUTF8(string(out), "�"))
 }
 
 func (p *Process) u32(addr uint64) uint32 { return le.Uint32(p.read(addr, 4)) }

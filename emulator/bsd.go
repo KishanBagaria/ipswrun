@@ -369,7 +369,9 @@ func (p *Process) bsd(n int64) {
 		return
 	}
 	takeOff := p.wear()
+	p.inCall, p.calling = true, base
 	r := p.call(h, args, -eFAULT)
+	p.inCall = false
 	takeOff()
 	if changed != nil {
 		changed(r)
@@ -380,7 +382,12 @@ func (p *Process) bsd(n int64) {
 	if watched != nil {
 		watched(r)
 	}
-	if r < 0 && p.blocked != 0 { // a directory on the way to a name it was given may not be searched, or a step up in it not taken (see blockedAt, upward)
+	if p.prefixRefused != 0 { // a path it was given is refused by the prefix it was given with (see resolveprefix.go)
+		if r >= 0 {
+			stopf("%s did what it was asked with a path its /.resolve or /.nofollow prefix refuses", name)
+		}
+		r = -p.prefixRefused
+	} else if r < 0 && p.blocked != 0 { // a directory on the way to a name it was given may not be searched, or a step up in it not taken (see blockedAt, upward)
 		r = -p.blocked
 	} else if r < 0 && r != -eNOTDIR && len(p.pathsGiven) > 0 && p.underNoDirectory() {
 		r = -eNOTDIR

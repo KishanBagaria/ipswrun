@@ -1610,11 +1610,13 @@ type walk struct{ to, top string }
 // pathWalk is what the system call being answered has found as it walked its paths: cleared before
 // each call and kept aside while another walk is made within one (see blockedAt, upward).
 type pathWalk struct {
-	blocked    int64            // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
-	refusals   map[string]int64 // the paths of the call being answered in which a step up could not be taken, and why (see upward)
-	walks      map[string]walk  // and the paths with steps up it has walked, by how they were given
-	starts     []string         // the directories names of the call being answered were given from (see blockedAt)
-	pathsGiven []string         // the names it was given, as far as they were looked for (see underNoDirectory)
+	blocked       int64             // the call being answered came upon a directory it may not search, or could not take a step up: the error (see blockedAt, upward)
+	refusals      map[string]int64  // the paths of the call being answered in which a step up could not be taken, and why (see upward)
+	walks         map[string]walk   // and the paths with steps up it has walked, by how they were given
+	starts        []string          // the directories names of the call being answered were given from (see blockedAt)
+	pathsGiven    []string          // the names it was given, as far as they were looked for (see underNoDirectory)
+	prefixed      map[string]string // the paths it was given with a prefix that says how they are looked for, and what each is looked for as (see resolveprefix.go)
+	prefixRefused int64             // and the error of one such prefix refused its path with
 }
 
 // reset clears what a call found as it walked its paths, ready for the next call or a nested walk.

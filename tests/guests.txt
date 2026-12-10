@@ -124,6 +124,7 @@ searchmay	tests/kernel/files	macos,ios
 sysvolume	tests/kernel/files	macos,ios
 xattrmay	tests/kernel/files	macos,ios
 relsearch	tests/kernel/files	macos,ios
+resolveprefix	tests/kernel/files	macos
 fsizelimit	tests/kernel/files	macos,ios
 openpty	tests/kernel/tty	macos,ios
 # oslog needs a data volume too, for the release's own logd to keep its files on, with the notifyd logd asks.
