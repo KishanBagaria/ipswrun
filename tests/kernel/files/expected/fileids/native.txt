@@ -1,0 +1,6 @@
+getattrlist 0: fsid is statfs's 1; object id is the inode 1, permanent 1, file id 1; parent is the directory's inode: 1, 1
+the file by its id: found
+its directory by the parent id: found
+a file renamed over another, by its id: found under its new name
+the root's parent is itself: 1; a directory in it names the root: 1
+once removed: No such file or directory

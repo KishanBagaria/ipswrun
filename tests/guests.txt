@@ -197,6 +197,7 @@ purgemap	tests/kernel/memory	macos,ios
 vmregion	tests/kernel/memory	macos,ios
 # volumes prints how a Mac's volumes are mounted, which is not known of an iPhone's.
 volumes	tests/kernel/files	macos
+fileids	tests/kernel/files	macos
 workloops	tests/kernel/mach	macos,ios
 sysvshm	tests/kernel/memory	macos
 sysvsem	tests/kernel/memory	macos

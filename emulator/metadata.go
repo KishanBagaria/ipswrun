@@ -1083,6 +1083,7 @@ func (p *Process) forgetting(t target) func() {
 	id, kind := hostFileOf(&st), st.Mode&syscall.S_IFMT
 	last := st.Nlink <= 1 || kind == syscall.S_IFDIR // a directory has the one name
 	return func() {
+		p.m.unsaw(t.path, last)
 		if kind != syscall.S_IFREG {
 			p.m.changed() // a directory, or a link that may lead to one
 		}

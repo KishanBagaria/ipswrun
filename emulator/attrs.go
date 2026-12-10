@@ -305,7 +305,7 @@ var (
 	attrIno   = func(c *attrContext) []byte { return le64(c.ino) }
 	attrPath  = func(c *attrContext) []byte { return str(c.path) }
 	attrObjID = func(c *attrContext) []byte { return le32(uint32(c.ino), 0) }
-	attrPar32 = func(c *attrContext) []byte { return le32(uint32(crcInode(pathpkg.Dir(c.path))), 0) }
+	attrPar32 = func(c *attrContext) []byte { return le32(uint32(c.parent()), 0) }
 )
 
 const (
@@ -372,7 +372,7 @@ var (
 		}},
 		{0x800000, 16, nil}, {0x1000000, 16, nil}, // owner and group UUIDs
 		{0x2000000, 8, attrIno},
-		{0x4000000, 8, func(c *attrContext) []byte { return le64(crcInode(pathpkg.Dir(c.path))) }},
+		{0x4000000, 8, func(c *attrContext) []byte { return le64(c.parent()) }},
 		{0x8000000, 0, attrPath}, {0x10000000, 16, attrTime},
 		{0x20000000, -4, nil}, {0x40000000, 4, nil}, // error (bulk only), data protection
 	}
@@ -436,6 +436,20 @@ func init() {
 		}
 	}
 	supportedAttrs = append(le32(set[:]...), le32(set[:]...)...)
+}
+
+// parent is the number of the directory the file is in, which is the number that directory
+// says of itself, and a volume's root's is its own (measured on macOS 27.2). Asking makes the
+// directory one the machine has seen, so it is found by that number (fsgetpath).
+func (c *attrContext) parent() uint64 {
+	if c.path == volumeOf(c.path).mount || c.path == dataMount {
+		return c.ino
+	}
+	dir := pathpkg.Dir(c.path)
+	if _, info, errno := c.p.describePath("getattrlist", dir, true); errno == 0 {
+		return info.ino
+	}
+	return crcInode(dir)
 }
 
 // packAttrs is the attribute buffer for one file: its length, the attributes that were returned

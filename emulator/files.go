@@ -4094,6 +4094,7 @@ func (p *Process) doRename(from, to string) int64 {
 	if errno := p.renameHost(t1, t2); errno != 0 {
 		return errno
 	}
+	p.m.renamed(t1.path, t2.path)
 	if fromHadBase {
 		t1.mt.setWhiteout(t1.rel)
 	}
@@ -4319,6 +4320,7 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 					} else {
 						_ = t1.root.Remove(t1.rel)
 					}
+					p.m.unsaw(t1.path, true)
 				}
 				return 0
 			}
@@ -5235,10 +5237,78 @@ func sysPathconf(p *Process, a []uint64) int64 {
 // is the machine's to know and so any process's to ask, as a Mac's kernel finds a file by its
 // number for whoever asks (tests/kernel/proc/spawngroup.c). One no guest has looked at is not found here.
 func (m *Machine) saw(id fileID, path string) {
+	at := m.seenNames()
+	if was, ok := at[path]; ok && was != id && m.seen[was] == path {
+		delete(m.seen, was) // another file had the name, and is gone from it
+	}
+	m.seen[id], at[path] = path, id
+}
+
+// seenNames is every name a file the machine has seen was seen under, with the file's number: a
+// file with several names (links) is found by the last it was seen under while that is there,
+// and by another once it is not.
+func (m *Machine) seenNames() map[string]fileID {
 	if m.seen == nil {
 		m.seen = map[fileID]string{}
 	}
-	m.seen[id] = path
+	if m.seenAt == nil {
+		m.seenAt = make(map[string]fileID, len(m.seen))
+		for id, path := range m.seen { // after a snapshot, which keeps the one name of each
+			m.seenAt[path] = id
+		}
+	}
+	return m.seenAt
+}
+
+// unsaw is a name's going, by its removal or by another file's taking it: the file is no
+// longer found by its number under that name, as a Mac's kernel does not find a file that was
+// removed (ENOENT, measured on macOS 27.2). One that has another name the machine saw it
+// under is found by that, where last says there is none.
+//
+// limit(divergence): a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked
+func (m *Machine) unsaw(path string, last bool) {
+	at := m.seenNames()
+	id, ok := at[path]
+	if !ok {
+		return
+	}
+	delete(at, path)
+	if m.seen[id] != path {
+		return
+	}
+	delete(m.seen, id)
+	if last {
+		return
+	}
+	other := ""
+	for name, of := range at {
+		if of == id && (other == "" || name < other) {
+			other = name
+		}
+	}
+	if other != "" {
+		m.seen[id] = other
+	}
+}
+
+// renamed is a file's or a directory's change of name: it, and what is under a directory, are
+// found by their numbers where they now are (measured on macOS 27.2).
+func (m *Machine) renamed(from, to string) {
+	at := m.seenNames()
+	var under []string
+	for name := range at {
+		if name == from || strings.HasPrefix(name, from+"/") {
+			under = append(under, name)
+		}
+	}
+	for _, name := range under {
+		id, now := at[name], to+name[len(from):]
+		delete(at, name)
+		at[now] = id
+		if m.seen[id] == name {
+			m.seen[id] = now
+		}
+	}
 }
 
 // sysOpenbyidNp is openbyid_np(volume, number, flags): a file opened by the volume it is on

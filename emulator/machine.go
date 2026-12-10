@@ -159,6 +159,7 @@ type Machine struct {
 	eventID              uint32                   // how many events the kernel has told of on its event sockets: the last one's number
 	pipes                uint64                   // how many pipes were ever made: the next one's number
 	host, clocks, pset   *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
+	seenAt               map[string]fileID        // the names those files were seen under (see seenNames)
 	seen                 map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
 	ranges               map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
 	lockNames            map[string]uint64        // the files of the system volume that were locked whole, by name
