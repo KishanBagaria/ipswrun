@@ -153,7 +153,7 @@ func migRestartableSynchronize(p *Process, body []byte) migReply {
 // machPurgableControl is vm_purgable_control(task, address, what, &state), the trap: of memory
 // made to be emptied (vm_allocate with VM_FLAGS_PURGABLE) it says whether it may be (0: no, 1:
 // yes) or sets that and says what it was. Memory is never short here, so what may be emptied
-// never is. Of other memory it is KERN_INVALID_ARGUMENT, as of a thing to do that there is not,
+// never is, but for what is set to be empty (2). Of other memory it is KERN_INVALID_ARGUMENT, as of a thing to do that there is not,
 // and of memory that is not there KERN_INVALID_ADDRESS.
 func machPurgableControl(p *Process, a []uint64) int64 {
 	const set, get = 0, 1
@@ -175,6 +175,9 @@ func machPurgableControl(p *Process, a []uint64) int64 {
 	was := r.volatile
 	if a[2] == set {
 		r.volatile = p.u32(a[3]) & 3
+		if r.volatile == 2 { // VM_PURGABLE_EMPTY: it is emptied now, and reads as zeroes after, as measured
+			p.write(r.start, make([]byte, r.end-r.start))
+		}
 	}
 	p.write(a[3], le32(was))
 	return 0

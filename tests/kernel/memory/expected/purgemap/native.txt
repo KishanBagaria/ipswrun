@@ -1,0 +1,16 @@
+shared, to be emptied, tag 70: its state is asked 0 and is 0; 2 pages, tag 70, share mode 2, inherited 0; let be emptied 0, was 0; emptied 0, was 1; kept 0, was 2, and its first byte is 0
+private, to be emptied, tag 70: its state is asked 0 and is 0; 2 pages, tag 70, share mode 2, inherited 1; let be emptied 0, was 0; emptied 0, was 1; kept 0, was 2, and its first byte is 0
+private, to be emptied, no tag: its state is asked 0 and is 0; 2 pages, tag 0, share mode 2, inherited 1; let be emptied 0, was 0; emptied 0, was 1; kept 0, was 2, and its first byte is 0
+shared, to be emptied, one byte: its state is asked 0 and is 0; 1 pages, tag 0, share mode 2, inherited 0; let be emptied 0, was 0; emptied 0, was 1; kept 0, was 2, and its first byte is 0
+shared, to be emptied, to read only: its state is asked 0 and is 0; 2 pages, tag 0, share mode 2, inherited 0
+private, to be emptied, to read only: its state is asked 0 and is 0; 2 pages, tag 0, share mode 2, inherited 1
+private, to be emptied, for nothing: its state is asked 0 and is 0; 2 pages, tag 0, share mode 2, inherited 1
+shared, tag 70, not to be emptied: its state is asked 0x4 and is 0; 2 pages, tag 70, share mode 3, inherited 0; let be emptied 0x4, was 1; emptied 0x4, was 2; kept 0x4, was 0, and its first byte is 7
+private, tag 70, not to be emptied: its state is asked 0x4 and is 0; 2 pages, tag 70, share mode 3, inherited 1; let be emptied 0x4, was 1; emptied 0x4, was 2; kept 0x4, was 0, and its first byte is 7
+to be emptied, over half of other memory: mapped; its state is asked 0, the other half's 0x4
+share modes, never touched: shared 3, private 3, shared to be emptied 2, private to be emptied 2
+touched: shared 2, private 2, shared to be emptied 2, private to be emptied 2
+in a copy of the process: shared 4, private 1, shared to be emptied 4, private to be emptied 2
+after the copy is gone: shared 2, private 1, shared to be emptied 2, private to be emptied 2
+while another copy runs: shared 4, private 1, shared to be emptied 4, private to be emptied 2
+after it: shared 2, private 1, shared to be emptied 2, private to be emptied 2

@@ -186,6 +186,9 @@ type region struct {
 	// Memory made to be emptied, and whether it may be now (see taskkeeps.go).
 	purgeable bool
 	volatile  uint32
+	// What the memory was said to be for when it was made (a VM_MEMORY_ tag of mmap's or
+	// vm_allocate's), which mach_vm_region says back.
+	tag uint8
 }
 
 func (r *region) prot() uint32 { return protAll &^ r.deny }

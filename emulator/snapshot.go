@@ -181,6 +181,7 @@ type regionSnap struct {
 	Behavior                uint32
 	Inherits                uint8
 	Purgeable               bool
+	Tag                     uint8
 	Volatile                uint32
 }
 
@@ -3060,7 +3061,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			NoRead: r.noRead, ReadOnly: r.readOnly, NoRun: r.noRun, Copied: r.copied, Forked: r.forked,
 			Start: r.start, End: r.end, Kind: r.kind, SharedID: e.sharedID(r.shared),
 			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched,
-			Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, Volatile: r.volatile,
+			Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, Volatile: r.volatile, Tag: r.tag,
 		}
 		if r.file != nil {
 			rs.FilePath = p.regionFilePath(r)
@@ -5445,7 +5446,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			noRead: rs.NoRead, readOnly: rs.ReadOnly, noRun: rs.NoRun, copied: rs.Copied, forked: rs.Forked,
 			start: rs.Start, end: rs.End, kind: rs.Kind, shared: d.shared(rs.SharedID),
 			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched,
-			behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, volatile: rs.Volatile,
+			behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, volatile: rs.Volatile, tag: rs.Tag,
 		}
 		switch rs.DataKind {
 		case "dyld":

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 718 sites across 89 files |
-| Structured `// limit(...)` annotations | 54 |
+| Structured `// limit(...)` annotations | 55 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -365,7 +365,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
 | `sysMacSyscall` | `unimplemented` | __mac_syscall <name> |
 | `sysMacSyscall` | `unimplemented` | putting on a sandbox profile by a name the kernel has none for |
-| `sysMmap` | `unimplemented` | mmap of memory that can be emptied, or of large pages |
+| `sysMmap` | `unimplemented` | mmap of memory in chunks, or of large pages |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
@@ -1642,6 +1642,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | work intervals are answered on every release as macOS 27.2 answers them: which a user may make was measured there alone, and the kernel's source of older releases was not read for it |

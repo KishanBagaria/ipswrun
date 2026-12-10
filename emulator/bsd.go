@@ -402,6 +402,8 @@ func sysMmap(p *Process, a []uint64) int64 {
 		return -eNOMEM
 	}
 	if flags&0x1000 != 0 { // MAP_ANON
+		var canEmpty bool
+		var tagged uint8
 		// What is given for a descriptor is read as how the memory is to be had, if it is not
 		// -1: a tag to know it by, and nothing else here; a bit that names nothing is EINVAL,
 		// as the source has it and as measured of 99.
@@ -410,11 +412,16 @@ func sysMmap(p *Process, a []uint64) int64 {
 			switch {
 			case how&^(tag|purgeable|chunk|superpage) != 0:
 				return -eINVAL
-			case how&^tag != 0:
-				p.unimplemented("mmap of memory that can be emptied, or of large pages", a)
+			case how&^(tag|purgeable) != 0:
+				p.unimplemented("mmap of memory in chunks, or of large pages", a)
 				return -eNOSYS
 			}
+			// VM_FLAGS_PURGABLE: memory that may be let be emptied, as vm_allocate's is (see
+			// taskkeeps.go), shared or not and whatever may be done with it, as measured
+			// (macOS 27.2).
+			canEmpty, tagged = how&purgeable != 0, uint8(how>>24)
 		}
+		var start int64
 		if flags&mapShared != 0 && length > 0 {
 			// Memory of no file that is shared: a copy of the process has the same memory and
 			// not a copy of it, as measured (tests/kernel/memory/vmregion.c).
@@ -422,13 +429,18 @@ func sysMmap(p *Process, a []uint64) int64 {
 			if shared == nil {
 				return -eNOMEM
 			}
-			return p.mapShared(shared, addr, align(length, pageSize), 0, fixed, deny)
+			start = p.mapShared(shared, addr, align(length, pageSize), 0, fixed, deny)
+		} else {
+			at, ok := p.alloc(length, allocation{addr: addr, fixed: fixed, name: "mmap", deny: deny})
+			if !ok {
+				return -eNOMEM
+			}
+			start = int64(at)
 		}
-		start, ok := p.alloc(length, allocation{addr: addr, fixed: fixed, name: "mmap", deny: deny})
-		if !ok {
-			return -eNOMEM
+		if r := p.findRegion(uint64(start)); start > 0 && r != nil {
+			r.purgeable, r.tag = canEmpty, tagged
 		}
-		return int64(start)
+		return start
 	}
 	f := p.fds[fdn&0xFFFFFFFF]
 	if f == nil {

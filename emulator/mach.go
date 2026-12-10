@@ -104,8 +104,9 @@ func (p *Process) vmAllocate(addrp, size, mask, flags uint64, prot uint32, name 
 	if !ok {
 		return kernNoSpace
 	}
-	if r := p.findRegion(start); r != nil && name == "vm_allocate" && flags&2 != 0 { // VM_FLAGS_PURGABLE: it may be let be emptied (see taskkeeps.go)
-		r.purgeable = true
+	if r := p.findRegion(start); r != nil && name == "vm_allocate" {
+		r.purgeable = flags&2 != 0 // VM_FLAGS_PURGABLE: it may be let be emptied (see taskkeeps.go)
+		r.tag = uint8(flags >> 24)
 	}
 	p.write(addrp, le64(start))
 	return 0

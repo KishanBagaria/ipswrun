@@ -126,24 +126,50 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 	if at.kind == fileRegion || at.kind == cacheRegion || (at.shared != nil && p.m.mappedOwner(at.shared) != nil) {
 		extPager = 1
 	}
+	// SM_COW, SM_PRIVATE, SM_EMPTY, SM_SHARED and SM_TRUESHARED of vm_region.h. Memory of no
+	// file is as measured (macOS 27.2): what was never touched is empty, unless it was made to
+	// be let be emptied (VM_FLAGS_PURGABLE), which has its pages' object from the start; what
+	// only this process has is private, shared with its copies or not; what a copy of the
+	// process was made of is copy-on-write from then on, the copy gone or not, but for what may
+	// be emptied; and what processes share is shared while more than one has it.
+	// limit(unmeasured): the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's
 	const (
 		smCOW        = 1
-		smShared     = 2
+		smPrivate    = 2
 		smEmpty      = 3
-		smPrivate    = 4
+		smShared     = 4
 		smTrueShared = 5
 	)
+	anonShared := at.shared != nil && at.name == "shared memory" && p.m.mappedOwner(at.shared) == nil
+	var have int // the processes still running that have the memory
+	if anonShared {
+		for _, other := range p.m.procs {
+			if !other.exited && slices.ContainsFunc(other.regions, func(r *region) bool { return r.shared == at.shared }) {
+				have++
+			}
+		}
+	}
 	switch {
+	case anonShared && have > 1:
+		shareMode = smShared
+	case anonShared && resident == 0 && !at.purgeable:
+		shareMode = smEmpty
+	case anonShared:
+		shareMode = smPrivate
 	case at.shared != nil && at.copied:
 		shareMode = smTrueShared
 	case at.shared != nil:
-		shareMode = smShared
+		shareMode = smPrivate
+	case at.kind == zeroRegion && at.purgeable:
+		shareMode = smPrivate
 	case at.forked:
 		shareMode = smCOW
 	case resident == 0 && at.kind == zeroRegion:
 		shareMode = smEmpty
-	default:
+	case at.kind == zeroRegion:
 		shareMode = smPrivate
+	default:
+		shareMode = smShared
 	}
 
 	var info []byte
@@ -154,7 +180,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		le.PutUint32(info[4:], most)
 		le.PutUint32(info[8:], inherit)
 		le.PutUint64(info[12:], into)
-		le.PutUint32(info[20:], 0) // user_tag
+		le.PutUint32(info[20:], uint32(at.tag)) // user_tag
 		le.PutUint32(info[24:], refCount)
 		le.PutUint16(info[28:], 0) // shadow_depth
 		info[30] = extPager
@@ -171,7 +197,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		le.PutUint32(full[4:], most)
 		le.PutUint32(full[8:], inherit)
 		le.PutUint64(full[12:], into)
-		le.PutUint32(full[20:], 0) // user_tag
+		le.PutUint32(full[20:], uint32(at.tag)) // user_tag
 		le.PutUint32(full[24:], resident)
 		le.PutUint32(full[28:], 0) // pages_shared_now_private
 		le.PutUint32(full[32:], 0) // pages_swapped_out
