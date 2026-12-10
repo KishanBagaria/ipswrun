@@ -681,6 +681,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// A lookup of a name nobody has, as launchd's own answer was read on macOS 27.2.1 (the
 		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
 		// which a connection goes on to call "No such process".
+		m.recordMissingService(p, name, user)
 		reply.set("error", int64(unknownService))
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))

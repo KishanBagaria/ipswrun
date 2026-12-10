@@ -3818,6 +3818,13 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	mCfg.OS = osMap
 	mCfg.Data, mCfg.DataBase, mCfg.SkipSettle = "", "", false // the mounts above are the data; settling is skipSettle below
 
+	if err := CheckTraceConfig(mCfg.TraceFilter); err != nil {
+		return nil, err
+	}
+	sw, err := newStopWatch(mCfg.Stop)
+	if err != nil {
+		return nil, err
+	}
 	m = &Machine{
 		cfg:                  mCfg,
 		cpus:                 cpus,
@@ -3825,6 +3832,8 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		user:                 fromSnapUser(s.state.User),
 		dyld:                 dyld,
 		mounts:               mounts,
+		traceState:           newTraceState(mCfg.Trace, mCfg.TraceFilter),
+		stopWatch:            sw,
 		services:             map[string]*service{},
 		userServices:         map[string]*service{},
 		asked:                cloneMapOrNew(s.state.Asked),

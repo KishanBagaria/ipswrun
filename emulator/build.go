@@ -72,13 +72,14 @@ type Run struct {
 	Root       bool     // the guest runs as root, as one started with sudo does
 	// Daemons are more guests, started beside it to provide services: as root, as a daemon of
 	// launchd's is, or as the guest's user, as an agent. Their environment is the guest's.
-	Daemons []Guest
-	Drivers []Driver      // the kernel's services, which guests reach through IOKit: none unless given
-	Hooks   []Hook        // libraries dyld loads into programs of a name (see Hook)
-	Env     []string      // for every guest: KEY=VALUE is added to BaseEnv, and KEY alone is taken out of it
-	System  []string      // system-volume files and directory prefixes (ending in "/") the guest may read; all of it if empty
-	Timeout time.Duration // for the whole run
-	Trace   bool          // print every system call to stderr
+	Daemons     []Guest
+	Drivers     []Driver      // the kernel's services, which guests reach through IOKit: none unless given
+	Hooks       []Hook        // libraries dyld loads into programs of a name (see Hook)
+	Env         []string      // for every guest: KEY=VALUE is added to BaseEnv, and KEY alone is taken out of it
+	System      []string      // system-volume files and directory prefixes (ending in "/") the guest may read; all of it if empty
+	Timeout     time.Duration // for the whole run
+	Trace       bool          // print every system call to stderr
+	TraceFilter TraceConfig   // optional scoped or ring-buffered tracing (see trace.go)
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
 	// every one), that the build's own daemon or agent is started for when one is first looked
 	// up, from its launchd plist. Those of alwaysOnDemand are started so without being named.
@@ -90,9 +91,11 @@ type Run struct {
 	Identity bool
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
-	Notes          io.Writer     // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
-	Terminal       *HostTerminal // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
-	SkipSettle     bool          // exit as soon as Main exits without sending SIGTERM to background daemons (safe for ephemeral runs)
+	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
+	Terminal       *HostTerminal  // attaches the main guest's controlling terminal to the host terminal (see hosttty.go)
+	SkipSettle     bool           // exit as soon as Main exits without sending SIGTERM to background daemons (safe for ephemeral runs)
+	FastClock      bool           // warp virtual clock to next timer deadline whenever all threads are idle
+	Stop           StopConditions // early event-driven stop conditions (see stopcond.go)
 }
 
 var leadingDigits = regexp.MustCompile(`^\d+`)
@@ -738,10 +741,13 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		ServiceOwner:    pb.serviceOwner,
 		JobByLabel:      pb.jobByLabel,
 		Trace:           run.Trace,
+		TraceFilter:     run.TraceFilter,
 		Survey:          run.Survey,
 		Network:         run.Network,
 		Terminal:        run.Terminal,
 		SkipSettle:      run.SkipSettle,
+		FastClock:       run.FastClock,
+		Stop:            run.Stop,
 		OS:              pb.osInfo,
 	}
 }

@@ -175,6 +175,10 @@ func readAEAMetadata(source io.ReaderAt, size int64) (map[string][]byte, error) 
 // resolveAEAKey obtains the 32-byte symmetric key from AEA metadata: either an embedded
 // encryption_key or an HPKE-wrapped FCS key unwrapped with the public key at fcs-key-url.
 func resolveAEAKey(md map[string][]byte, cacheDir string) ([]byte, error) {
+	return resolveAEAKeyMode(md, cacheDir, false)
+}
+
+func resolveAEAKeyMode(md map[string][]byte, cacheDir string, offline bool) ([]byte, error) {
 	if encKey, ok := md["encryption_key"]; ok {
 		key, err := hex.DecodeString(string(encKey))
 		if err != nil {
@@ -205,7 +209,7 @@ func resolveAEAKey(md map[string][]byte, cacheDir string) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("fcs-key-url not found in AEA metadata")
 	}
-	ecdhKey, err := loadFCSPrivateKey(string(keyURLBytes), cacheDir)
+	ecdhKey, err := loadFCSPrivateKey(string(keyURLBytes), cacheDir, offline)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +229,7 @@ func resolveAEAKey(md map[string][]byte, cacheDir string) ([]byte, error) {
 
 var fcsHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
-func loadFCSPrivateKey(keyURL, cacheDir string) (*ecdh.PrivateKey, error) {
+func loadFCSPrivateKey(keyURL, cacheDir string, offline bool) (*ecdh.PrivateKey, error) {
 	u, err := url.Parse(keyURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("fcs-key-url must be an https URL, got %q", keyURL)
@@ -238,6 +242,9 @@ func loadFCSPrivateKey(keyURL, cacheDir string) (*ecdh.PrivateKey, error) {
 				return priv, nil
 			}
 		}
+	}
+	if offline {
+		return nil, fmt.Errorf("%w: fcs-key %s", ErrOfflineMiss, keyURL)
 	}
 	resp, err := fcsHTTPClient.Get(keyURL)
 	if err != nil {

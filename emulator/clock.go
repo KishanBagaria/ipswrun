@@ -22,8 +22,9 @@ import (
 type clock struct {
 	mu      sync.Mutex // the alarm of a stretch of emulation reads the clock from a goroutine of its own
 	lost    time.Duration
-	stopped time.Time // by the host's clock, while the host is away; zero otherwise
-	boot    time.Time // when Mach time was zero
+	warped  time.Duration // virtual time jumped ahead while idle under FastClock
+	stopped time.Time     // by the host's clock, while the host is away; zero otherwise
+	boot    time.Time     // when Mach time was zero
 }
 
 func newClock() *clock {
@@ -38,7 +39,26 @@ func (c *clock) now() time.Time {
 	if t.IsZero() {
 		t = time.Now()
 	}
-	return t.Add(-c.lost)
+	return t.Add(c.warped - c.lost)
+}
+
+// advanceTo warps the virtual clock forward to target when target is in the future.
+func (c *clock) advanceTo(target time.Time) bool {
+	if target.IsZero() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.stopped
+	if t.IsZero() {
+		t = time.Now()
+	}
+	now := t.Add(c.warped - c.lost)
+	if !target.After(now) {
+		return false
+	}
+	c.warped += target.Sub(now)
+	return true
 }
 
 // away is what the host fetches for a guest, and not the guest's time: what backs its memory and

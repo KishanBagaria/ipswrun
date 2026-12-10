@@ -44,6 +44,8 @@ type pgHost struct {
 	metal, display objc.ID
 	frames         atomic.Uint64 // frames the guest's compositor has had ready
 	mode           atomic.Uint64 // the mode it draws in: width, height (16 bits each) and pixel format (32)
+	onFrameMu      sync.Mutex
+	onFrame        func(uint64)
 }
 
 // pgCoord is PGDisplayCoord_t.
@@ -198,7 +200,15 @@ func (h *pgHost) plug() error {
 	purego.RegisterLibFunc(&queueCreate, lib, "dispatch_queue_create")
 	dd := objc.ID(objc.GetClass("PGDisplayDescriptor")).Send(sel("new"))
 	dd.Send(sel("setQueue:"), queueCreate("ipswrun.display", 0))
-	frame := objc.NewBlock(func(_ objc.Block) { h.frames.Add(1) })
+	frame := objc.NewBlock(func(_ objc.Block) {
+		n := h.frames.Add(1)
+		h.onFrameMu.Lock()
+		fn := h.onFrame
+		h.onFrameMu.Unlock()
+		if fn != nil {
+			fn(n)
+		}
+	})
 	mode := objc.NewBlock(func(_ objc.Block, size pgCoord, format uint32) {
 		h.mode.Store(uint64(size.x) | uint64(size.y)<<16 | uint64(format)<<32)
 	})
@@ -267,6 +277,12 @@ func (h *pgHost) writeGPU(off uint64, v uint32)  { h.gpuWrite(h.gpu, h.selWrite,
 func (h *pgHost) readSurfaces(off uint64) uint64 { return h.surfRead(h.surfaces, h.selRead, off) }
 func (h *pgHost) writeSurfaces(off uint64, v uint64) {
 	h.surfWrite(h.surfaces, h.selWrite, off, v)
+}
+
+func (h *pgHost) setOnFrame(fn func(uint64)) {
+	h.onFrameMu.Lock()
+	h.onFrame = fn
+	h.onFrameMu.Unlock()
 }
 
 // newGfxHost makes the host's devices over the guest's physical memory from base on.

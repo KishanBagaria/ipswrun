@@ -407,6 +407,42 @@ func writeCachedSize(cacheDir, url string, size int64) {
 	_ = writeFileAtomic(cacheDir, "head-*.tmp", metaPath(cacheDir, url), []byte(fmt.Sprintf("%d\n", size)))
 }
 
+// CacheStatus describes what is already present locally for a restore image location without
+// making any network requests.
+type CacheStatus struct {
+	Local       bool  `json:"local"`
+	Cached      bool  `json:"cached"`
+	TotalBytes  int64 `json:"total_bytes,omitempty"`
+	CachedBytes int64 `json:"cached_bytes,omitempty"`
+}
+
+// InspectCache reports whether location is a local file or has cached bytes under cacheDir.
+// It never performs network I/O.
+func InspectCache(location, cacheDir string) CacheStatus {
+	if !IsRemote(location) {
+		p := strings.TrimPrefix(location, "file://")
+		st := CacheStatus{Local: true}
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			st.Cached = true
+			st.TotalBytes = info.Size()
+			st.CachedBytes = info.Size()
+		}
+		return st
+	}
+	size, ok := readCachedSize(cacheDir, location)
+	if !ok {
+		return CacheStatus{}
+	}
+	st := CacheStatus{TotalBytes: size}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\n%d", location, size)))
+	dir := filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
+	if info, err := os.Stat(filepath.Join(dir, "data")); err == nil && info.Size() > 0 {
+		st.Cached = true
+		st.CachedBytes = info.Size()
+	}
+	return st
+}
+
 // PruneCache removes every cached restore image under cacheDir, along with remembered sizes,
 // cached AEA keys and kept readings of kernelcaches, leaving anything else there alone. An image another process has open is skipped.
 // It reports how many images it removed, how many it skipped, and the disk bytes it freed.

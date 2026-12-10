@@ -242,6 +242,7 @@ func (m *Machine) mcFinishLocked(self *vmVCPU) {
 
 func (m *Machine) mcFailLocked(self *vmVCPU, err error) {
 	if m.mcErr == nil {
+		m.enrichStopError(err)
 		m.mcErr = err
 	}
 	m.mcFinishLocked(self)
@@ -453,8 +454,16 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		if m.mcDone {
 			return
 		}
+		if m.stopTriggered.Load() {
+			m.mcFinishLocked(c)
+			return
+		}
 		until, live, stuck := m.mcMaintenanceLocked()
 		if m.mcDone {
+			return
+		}
+		if m.stopTriggered.Load() {
+			m.mcFinishLocked(c)
 			return
 		}
 		main := m.procs[0]
@@ -495,6 +504,11 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 			if m.idle(until, stuck) {
 				m.mcFinishLocked(c)
 				return
+			}
+			if m.cfg.FastClock && !until.IsZero() {
+				if m.clock.advanceTo(earlier(until, m.deadline)) {
+					continue
+				}
 			}
 			m.mcUpdateWakeLocked(until)
 			m.schedCond.Wait()
@@ -686,7 +700,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 			stopf("%v: %s at %s lr %s", dispErr, reason, p.where(t.pc), p.where(p.uc.reg(regLR)))
 		}
 		if p.fault != "" {
-			stopKind(p.faultKind, "%s", p.fault)
+			panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere})
 		}
 
 		if len(m.deferred) > 0 {

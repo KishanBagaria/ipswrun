@@ -223,6 +223,8 @@ type (
 	stop struct {
 		message string
 		kind    StopKind
+		call    string
+		where   string
 	}
 	fault struct{ message string }
 )
@@ -231,7 +233,7 @@ func stopf(format string, args ...any) { panic(stop{message: fmt.Sprintf(format,
 
 // stopKind is stopf for a stop whose remedy differs from the rest.
 func stopKind(kind StopKind, format string, args ...any) {
-	panic(stop{fmt.Sprintf(format, args...), kind})
+	panic(stop{message: fmt.Sprintf(format, args...), kind: kind})
 }
 
 // StopKind tells apart the stops a caller can do something about.
@@ -247,9 +249,14 @@ const (
 
 // StopError reports why a guest could not run to completion.
 type StopError struct {
-	Message string
-	Kind    StopKind
-	Cause   error // what led to it, when something else did
+	Message   string   `json:"message"`
+	Kind      StopKind `json:"kind"`
+	Cause     error    `json:"-"` // what led to it, when something else did
+	Process   string   `json:"process,omitempty"`
+	PID       uint32   `json:"pid,omitempty"`
+	Call      string   `json:"call,omitempty"`
+	Where     string   `json:"where,omitempty"`
+	Backtrace []string `json:"backtrace,omitempty"`
 }
 
 func (e *StopError) Error() string { return e.Message }
@@ -359,9 +366,10 @@ type Config struct {
 	// System serves read-only files from the build's system volume; a lookup failure stops the run.
 	System func(path string) (SystemFile, error)
 	// Passwd lazily reads the release's template passwd or master.passwd file (nil if unavailable).
-	Passwd func(master bool) ([]byte, error)
-	OS     map[string]string // "version", "build" and "release" reported by sysctl
-	Trace  bool              // print every system call to stderr
+	Passwd      func(master bool) ([]byte, error)
+	OS          map[string]string // "version", "build" and "release" reported by sysctl
+	Trace       bool              // print every system call to stderr
+	TraceFilter TraceConfig       // optional scoped or ring-buffered tracing (see trace.go)
 	// Survey answers a system call or Mach trap nothing implements with an error (ENOSYS,
 	// KERN_INVALID_ARGUMENT) instead of stopping the run, so that one run finds them all.
 	Survey bool
@@ -377,6 +385,11 @@ type Config struct {
 	// still write is kept). What was sent beyond the machine and not yet taken by the host is
 	// still waited for.
 	SkipSettle bool
+	// FastClock warps the virtual clock directly to the next timer deadline whenever every guest
+	// thread is idle/sleeping, eliminating real wall-clock waits during long sleeps or timers.
+	FastClock bool
+	// Stop configures early event-driven stop conditions (see stopcond.go).
+	Stop StopConditions
 }
 
 // responsibleToken identifies the process responsible for a process (Quarantine 180/182): set to
@@ -480,6 +493,7 @@ type Process struct {
 	itimer                       intervalTimer   // the timer that sends it SIGALRM, if it set one
 	fault                        string
 	faultKind                    StopKind // of the stop that set fault, carried out of the hook it happened in
+	faultCall, faultWhere        string   // call name and caller location carried out of the hook
 	checkProt                    bool     // enforce region read/write protections in Process.read and Process.write during syscalls
 	resume                       bool
 
@@ -615,7 +629,13 @@ type missingCall struct {
 func (p *Process) unimplemented(name string, args []uint64) bool {
 	lr := p.uc.reg(regLR)
 	if !p.survey {
-		stopKind(StopUnimplemented, "unimplemented %s(%s) from %s", name, hexArgs(args[:min(6, len(args))]), p.where(lr))
+		where := p.where(lr)
+		panic(stop{
+			message: fmt.Sprintf("unimplemented %s(%s) from %s", name, hexArgs(args[:min(6, len(args))]), where),
+			kind:    StopUnimplemented,
+			call:    name,
+			where:   where,
+		})
 	}
 	i := slices.IndexFunc(p.missing, func(m *missingCall) bool { return m.name == name })
 	if i < 0 {
@@ -659,7 +679,7 @@ func guard(err *error) {
 func stopErr(r any) error {
 	switch r := r.(type) {
 	case stop:
-		return &StopError{Message: r.message, Kind: r.kind}
+		return &StopError{Message: r.message, Kind: r.kind, Call: r.call, Where: r.where}
 	case fault:
 		return &StopError{Message: r.message}
 	}
@@ -782,6 +802,12 @@ func (p *Process) Close() {
 
 // Label is what the process is called in traces and diagnostics: the name of its executable.
 func (p *Process) Label() string { return p.label }
+
+// PID returns the process's guest PID.
+func (p *Process) PID() uint32 { return p.pid }
+
+// Path returns the process's guest executable path.
+func (p *Process) Path() string { return p.path }
 
 // ExitCode is the guest's exit status; ok is false if it never exited.
 func (p *Process) ExitCode() (code int, ok bool) {
@@ -1231,7 +1257,7 @@ func (p *Process) hookGuard(after func()) {
 	}
 	switch r := r.(type) {
 	case stop:
-		p.fault, p.faultKind = r.message, r.kind
+		p.fault, p.faultKind, p.faultCall, p.faultWhere = r.message, r.kind, r.call, r.where
 	case fault:
 		p.fault = r.message
 	default:
@@ -1781,7 +1807,7 @@ func (p *Process) step() bool {
 		stopKind(StopTimeout, "timed out at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR)))
 	}
 	if p.fault != "" {
-		stopKind(p.faultKind, "%s", p.fault)
+		panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere})
 	}
 	if counted && !p.exited && !p.resume {
 		// It has run its instructions. With a timer of its own it is looked at now; with
@@ -2111,7 +2137,8 @@ func (p *Process) machdep() {
 }
 
 func (p *Process) note(format string, args ...any) {
-	s := fmt.Sprintf(format, args...)
+	raw := fmt.Sprintf(format, args...)
+	s := raw
 	if len(p.threads) > 1 {
 		s = "[" + strconv.Itoa(p.current.id) + "] " + s
 	}
@@ -2121,6 +2148,12 @@ func (p *Process) note(format string, args ...any) {
 	p.log = append(p.log, s)
 	if len(p.log) > 400 {
 		p.log = append(p.log[:0], p.log[200:]...)
+	}
+	if p.m != nil && p.m.traceState != nil {
+		if p.m.traceState.matchesProc(p.label, p.path) {
+			p.m.traceState.emit(raw, s)
+		}
+		return
 	}
 	if p.trace {
 		fmt.Fprintln(os.Stderr, "  "+s)

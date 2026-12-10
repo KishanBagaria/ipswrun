@@ -359,6 +359,8 @@ func fix(err error, timeout float64, stream bool) string {
 	switch {
 	case errors.As(err, &status):
 		return "fix: pass the direct https URL of a restore image (.ipsw), like those ipswrun --releases prints; retrying this URL will not help"
+	case errors.Is(err, rangefs.ErrOfflineMiss):
+		return "fix: rerun without --offline to download the missing range or key into --cache"
 	case errors.Is(err, rangefs.ErrCompressedMember) && !stream:
 		return "fix: rerun with --stream-compressed, which downloads the compressed member or OTA payload whole (3.6-4.5 GB for macOS 13 and 14, 1.1-1.4 GB for iOS 16 and 17, 2-4.5 GB for OTAs)"
 	case errors.As(err, &stopped) && stopped.Kind == emulator.StopTimeout:
@@ -485,8 +487,8 @@ func (p *progress) stop() {
 // options is what every release of a command line is run with.
 type options struct {
 	runOptions
-	showStatus, bisect, interactive bool
-	jobs                            int
+	showStatus, bisect, interactive, jsonOut bool
+	jobs                                     int
 	// Where the guest's output goes as it is written, for the one run of a command line that
 	// has one; nil for output that is kept until the run ends.
 	liveStdout, liveStderr io.Writer
@@ -508,6 +510,11 @@ type runOptions struct {
 	Mounts                  []emulator.Mount // the host side may contain {build} and {version}
 	Hooks                   []emulator.Hook
 	Stream, Trace, Missing  bool
+	TraceFilter             emulator.TraceConfig
+	MissingServices         bool
+	Offline                 bool
+	FastClock               bool
+	Stop                    emulator.StopConditions
 	Screenshot              string // where what the guest last showed on its display is written, as a PNG; may contain {build} and {version}
 	Network                 bool
 	OnDemand                []string
@@ -518,11 +525,28 @@ type runOptions struct {
 
 // outcome is one release's run. A run that failed may still have output from before it stopped.
 type outcome struct {
-	name           string // "macOS 15.6.1 (24G90)", or the URL of an image that never opened
-	stdout, stderr string
-	missing        string // under --missing, the calls the guest made that are not implemented
-	code           int
-	err            error
+	name            string // "macOS 15.6.1 (24G90)", or the URL of an image that never opened
+	version         string
+	build           string
+	cacheUUID       string
+	stdout, stderr  string
+	missing         string // under --missing, the calls the guest made that are not implemented
+	missingCalls    []emulator.MissingCall
+	missingServices []emulator.MissingService
+	processes       []jsonProcess
+	traceTail       []string
+	stopTrigger     string
+	frames          uint64
+	screenshot      string
+	signal          int
+	crash           string
+	stop            *jsonStopError
+	pages           int
+	requests        int64
+	bytes           int64
+	seconds         float64
+	code            int
+	err             error
 }
 
 // runOne runs the guest against one release. label starts the status line.
@@ -532,6 +556,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	defer status.stop()
 	// A failure ends with what to do about it, after everything that describes it.
 	failed := func(err error) outcome {
+		out.stop = stopSummaryOf(err, o.Timeout, o.Stream)
 		if line := fix(err, o.Timeout, o.Stream); line != "" {
 			err = fmt.Errorf("%w\n%s", err, line)
 		}
@@ -540,7 +565,15 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	}
 	started := time.Now()
 	status.set(label+"opening the restore image", nil, nil)
-	image, err := rangefs.Open(r.URL, o.Cache, o.Device)
+	var (
+		image *rangefs.Image
+		err   error
+	)
+	if o.Offline {
+		image, err = rangefs.OpenOffline(r.URL, o.Cache, o.Device)
+	} else {
+		image, err = rangefs.Open(r.URL, o.Cache, o.Device)
+	}
 	if err != nil {
 		return failed(err)
 	}
@@ -598,32 +631,35 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		}
 	}
 	runCfg := emulator.Run{
-		Backend:    o.Backend,
-		CPUs:       o.CPUs,
-		Unicorn:    o.Unicorn,
-		Home:       home,
-		Data:       data,
-		DataBase:   dataBase,
-		Mounts:     mounts,
-		Hooks:      o.Hooks,
-		Services:   o.Services,
-		Executable: o.Guest,
-		Args:       o.Args,
-		Daemons:    o.Daemons,
-		Env:        runEnv,
-		System:     o.System,
-		Timeout:    time.Duration(o.Timeout * float64(time.Second)),
-		Trace:      o.Trace,
-		Survey:     o.Missing,
-		Network:    o.Network,
-		OnDemand:   o.OnDemand,
-		Root:       o.Root,
-		Identity:   o.Identity,
-		Notes:      status,
-		Stdout:     live(status, o.liveStdout),
-		Stderr:     live(status, o.liveStderr),
-		Terminal:   hostTerm,
-		SkipSettle: o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace,
+		Backend:     o.Backend,
+		CPUs:        o.CPUs,
+		Unicorn:     o.Unicorn,
+		Home:        home,
+		Data:        data,
+		DataBase:    dataBase,
+		Mounts:      mounts,
+		Hooks:       o.Hooks,
+		Services:    o.Services,
+		Executable:  o.Guest,
+		Args:        o.Args,
+		Daemons:     o.Daemons,
+		Env:         runEnv,
+		System:      o.System,
+		Timeout:     time.Duration(o.Timeout * float64(time.Second)),
+		Trace:       o.Trace,
+		TraceFilter: o.TraceFilter,
+		Survey:      o.Missing,
+		Network:     o.Network,
+		OnDemand:    o.OnDemand,
+		Root:        o.Root,
+		Identity:    o.Identity,
+		Notes:       status,
+		Stdout:      live(status, o.liveStdout),
+		Stderr:      live(status, o.liveStderr),
+		Terminal:    hostTerm,
+		SkipSettle:  o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.TraceFilter.Active(),
+		FastClock:   o.FastClock,
+		Stop:        o.Stop,
 	}
 	if saveSnapDir != "" {
 		var warmGuest *emulator.Guest
@@ -670,14 +706,50 @@ func (o *options) runOne(r release, label string) (out outcome) {
 }
 
 func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *strings.Replacer, image *rangefs.Image, machine *emulator.Machine, dyldCache *dyldcache.Cache, err error, failed func(error) outcome) outcome {
+	out.version = image.Version()
+	out.build = image.Build()
+	if dyldCache != nil {
+		out.cacheUUID = formatUUID(dyldCache.UUID)
+	}
+	out.requests, out.bytes = image.Stats()
+	out.seconds = time.Since(started).Seconds()
 	pages := 0
+	tracingStream := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0 && len(o.TraceFilter.Procs) == 0 && len(o.TraceFilter.Kinds) == 0
 	if machine != nil {
 		defer machine.Close()
-		if o.Screenshot != "" {
-			out.stderr += saveScreenshot(machine, perRelease.Replace(o.Screenshot))
+		out.stopTrigger = machine.StopTrigger()
+		if _, frames, _ := machine.Screen(); frames > 0 {
+			out.frames = frames
 		}
+		if o.Screenshot != "" {
+			shotPath := perRelease.Replace(o.Screenshot)
+			if msg := saveScreenshot(machine, shotPath); msg != "" {
+				out.stderr += msg
+			} else {
+				out.screenshot = shotPath
+			}
+		}
+		out.missingServices = machine.MissingServices()
+		out.traceTail = machine.TraceTail()
 		for i, process := range machine.Processes() {
 			pages += process.MappedPages()
+			code, exited := process.ExitCode()
+			sig := process.Signal()
+			crash := process.Crash()
+			mc := process.MissingCalls()
+			out.processes = append(out.processes, jsonProcess{
+				PID:       process.PID(),
+				Label:     process.Label(),
+				Path:      process.Path(),
+				OnDemand:  process.OnDemand(),
+				Exited:    exited,
+				ExitCode:  code,
+				Signal:    sig,
+				LeftEarly: process.LeftEarly(),
+				Crash:     crash,
+				Missing:   mc,
+			})
+			out.missingCalls = append(out.missingCalls, mc...)
 			// Of the guest, what it wrote where it wrote it. A daemon has nobody to write to: what
 			// it wrote is shown on standard error, under its name.
 			who, stderr := "the guest", process.Stderr()
@@ -686,16 +758,21 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			} else {
 				who = process.Label()
 				stderr = labelled(who, process.Stdout()+stderr)
-				if code, _ := process.ExitCode(); process.LeftEarly() {
+				if process.LeftEarly() {
 					stderr += fmt.Sprintf("ipswrun: %s exited with status %d while the guest was running\n", who, code)
+					if crash != "" {
+						stderr += labelled(who, crash)
+					}
 				}
 			}
 			// A daemon launchd started for a service that was looked up writes to nowhere, as
 			// on a Mac, where launchd gives a job no terminal unless its plist names a file,
 			// and comes and goes as it will: what it wrote and that it ended are a trace's to
 			// show.
-			if !o.Trace && !(i > 0 && process.OnDemand()) { // tracing already echoed it
+			if !tracingStream && !(i > 0 && process.OnDemand()) { // tracing already echoed it
 				out.stderr += stderr
+			} else if i > 0 && process.OnDemand() && crash != "" && (o.Missing || o.MissingServices || out.stopTrigger != "") {
+				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, crash))
 			}
 			if o.Missing {
 				if list := process.Unimplemented(); list != "" {
@@ -703,28 +780,47 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				}
 			}
 		}
+		out.pages = pages
 		if o.Missing && out.missing == "" {
 			out.missing = "ipswrun: " + out.name + ": every call made is implemented\n"
 		}
+		if o.MissingServices && len(out.missingServices) > 0 {
+			out.missing += "ipswrun: " + out.name + ": refused launchd service lookups (1102):\n" + emulator.FormatMissingServices(out.missingServices)
+		}
+		if len(out.traceTail) > 0 && !o.jsonOut {
+			out.stderr += "ipswrun: " + out.name + fmt.Sprintf(": last %d trace line(s):\n", len(out.traceTail))
+			for _, line := range out.traceTail {
+				out.stderr += "  " + line + "\n"
+			}
+		}
+		if out.stopTrigger != "" && !o.jsonOut {
+			out.stderr += fmt.Sprintf("ipswrun: %s: stopped on trigger %s\n", out.name, out.stopTrigger)
+		}
 	}
 	if err != nil {
+		out.stop = stopSummaryOf(err, o.Timeout, o.Stream)
 		var stopped *emulator.StopError
 		if machine != nil && errors.As(err, &stopped) {
 			err = fmt.Errorf("%w\n%s", err, machine.Diagnostics())
 		}
-		return failed(err)
+		if line := fix(err, o.Timeout, o.Stream); line != "" {
+			err = fmt.Errorf("%w\n%s", err, line)
+		}
+		out.err = err
+		return out
 	}
 	out.code, _ = machine.Main().ExitCode()
-	if sig := machine.Main().Signal(); sig != 0 {
-		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, sig)
-		if crash := machine.Main().Crash(); crash != "" {
-			out.stderr += "ipswrun: " + crash + "\n"
+	out.signal = machine.Main().Signal()
+	out.crash = machine.Main().Crash()
+	if out.signal != 0 {
+		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, out.signal)
+		if out.crash != "" {
+			out.stderr += "ipswrun: " + out.crash + "\n"
 		}
 	}
 	if o.Report != "" {
-		requests, fetched := image.Stats()
-		data, _ := json.MarshalIndent(report{Version: image.Version(), Build: image.Build(), CacheUUID: formatUUID(dyldCache.UUID), ExitCode: out.code,
-			Pages: pages, Requests: requests, Bytes: fetched, Seconds: int(time.Since(started).Seconds())}, "", "  ")
+		data, _ := json.MarshalIndent(report{Version: out.version, Build: out.build, CacheUUID: out.cacheUUID, ExitCode: out.code,
+			Pages: pages, Requests: out.requests, Bytes: out.bytes, Seconds: int(out.seconds)}, "", "  ")
 		if err := os.WriteFile(perRelease.Replace(o.Report), append(data, '\n'), 0o666); err != nil {
 			return failed(err)
 		}
@@ -794,17 +890,29 @@ func (o *options) runAll(releases []release) (int, error) {
 		if len(releases) < 2 {
 			return 0, fmt.Errorf("--bisect needs at least 2 runnable releases (got %d after skipping compressed releases)", len(releases))
 		}
+		if o.jsonOut {
+			return bisectReleasesJSON(releases, skipped, o.runOne, os.Stdout), nil
+		}
 		return bisectReleases(releases, o.runOne, os.Stdout, os.Stderr), nil
 	}
 	if len(releases) == 1 && len(skipped) == 0 {
+		if o.jsonOut {
+			out := o.runOne(releases[0], "")
+			writeJSON(os.Stdout, outcomeToJSON(out, ""))
+			if out.err != nil {
+				return 70, nil
+			}
+			return out.code, nil
+		}
 		// One run: what the guest writes is passed on as it writes it, and the guest has the
 		// terminal, if there is one. A trace on the terminal already echoes what the guest
 		// writes and keeps it from the terminal; one kept elsewhere (2>file) leaves the guest
 		// its standard output and the terminal, so that it can still be answered.
-		if !o.Trace {
+		streamingTrace := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0
+		if !streamingTrace {
 			o.liveStderr = os.Stderr
 		}
-		if !o.Trace || !term.IsTerminal(int(os.Stderr.Fd())) {
+		if !streamingTrace || !term.IsTerminal(int(os.Stderr.Fd())) {
 			o.liveStdout = os.Stdout
 			o.interactive = term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 		}
@@ -813,7 +921,10 @@ func (o *options) runAll(releases []release) (int, error) {
 		os.Stderr.WriteString(out.stderr + out.missing)
 		return out.code, out.err
 	}
-	if o.jobs > 1 && !o.Trace && len(releases) > 1 {
+	if o.jsonOut {
+		return o.runMultiJSON(releases, skipped, os.Stdout), nil
+	}
+	if o.jobs > 1 && !o.Trace && !o.TraceFilter.Active() && len(releases) > 1 {
 		return o.runParallel(releases, o.runWorkerProcess, os.Stdout, os.Stderr), nil
 	}
 	shown := sections{stdout: os.Stdout, stderr: os.Stderr}
@@ -931,12 +1042,29 @@ type workerJob struct {
 }
 
 type workerResult struct {
-	Name    string `json:"name"`
-	Stdout  string `json:"stdout"`
-	Stderr  string `json:"stderr"`
-	Missing string `json:"missing"`
-	Code    int    `json:"code"`
-	Err     string `json:"err,omitempty"`
+	Name            string                    `json:"name"`
+	Version         string                    `json:"version,omitempty"`
+	Build           string                    `json:"build,omitempty"`
+	CacheUUID       string                    `json:"cache_uuid,omitempty"`
+	Stdout          string                    `json:"stdout"`
+	Stderr          string                    `json:"stderr"`
+	Missing         string                    `json:"missing"`
+	MissingCalls    []emulator.MissingCall    `json:"missing_calls,omitempty"`
+	MissingServices []emulator.MissingService `json:"missing_services,omitempty"`
+	Processes       []jsonProcess             `json:"processes,omitempty"`
+	TraceTail       []string                  `json:"trace_tail,omitempty"`
+	StopTrigger     string                    `json:"stop_trigger,omitempty"`
+	Frames          uint64                    `json:"frames,omitempty"`
+	Screenshot      string                    `json:"screenshot,omitempty"`
+	Signal          int                       `json:"signal,omitempty"`
+	Crash           string                    `json:"crash,omitempty"`
+	Stop            *jsonStopError            `json:"stop,omitempty"`
+	Pages           int                       `json:"pages,omitempty"`
+	Requests        int64                     `json:"requests,omitempty"`
+	Bytes           int64                     `json:"bytes,omitempty"`
+	Seconds         float64                   `json:"seconds,omitempty"`
+	Code            int                       `json:"code"`
+	Err             string                    `json:"err,omitempty"`
 }
 
 func (o *options) runWorkerProcess(r release) outcome {
@@ -971,7 +1099,15 @@ func (o *options) runWorkerProcess(r release) outcome {
 	if err := json.Unmarshal(outBuf.Bytes(), &res); err != nil {
 		return outcome{name: r.name(), err: fmt.Errorf("worker reply: %w", err)}
 	}
-	out := outcome{name: res.Name, stdout: res.Stdout, stderr: res.Stderr, missing: res.Missing, code: res.Code}
+	out := outcome{
+		name: res.Name, version: res.Version, build: res.Build, cacheUUID: res.CacheUUID,
+		stdout: res.Stdout, stderr: res.Stderr, missing: res.Missing,
+		missingCalls: res.MissingCalls, missingServices: res.MissingServices,
+		processes: res.Processes, traceTail: res.TraceTail, stopTrigger: res.StopTrigger,
+		frames: res.Frames, screenshot: res.Screenshot, signal: res.Signal, crash: res.Crash,
+		stop: res.Stop, pages: res.Pages, requests: res.Requests, bytes: res.Bytes, seconds: res.Seconds,
+		code: res.Code,
+	}
 	if res.Err != "" {
 		out.err = errors.New(res.Err)
 	}
@@ -988,7 +1124,15 @@ func runWorker() int {
 		return 70
 	}
 	out := (&options{runOptions: job.Options}).runOne(job.Release, "")
-	res := workerResult{Name: out.name, Stdout: out.stdout, Stderr: out.stderr, Missing: out.missing, Code: out.code}
+	res := workerResult{
+		Name: out.name, Version: out.version, Build: out.build, CacheUUID: out.cacheUUID,
+		Stdout: out.stdout, Stderr: out.stderr, Missing: out.missing,
+		MissingCalls: out.missingCalls, MissingServices: out.missingServices,
+		Processes: out.processes, TraceTail: out.traceTail, StopTrigger: out.stopTrigger,
+		Frames: out.frames, Screenshot: out.screenshot, Signal: out.signal, Crash: out.crash,
+		Stop: out.stop, Pages: out.pages, Requests: out.requests, Bytes: out.bytes, Seconds: out.seconds,
+		Code: out.code,
+	}
 	if out.err != nil {
 		res.Err = out.err.Error()
 	}
@@ -1095,7 +1239,7 @@ watchOS 26+.`)
 	snapshotPath := flag.String("snapshot", "", "load a warm machine snapshot saved by --save-snapshot instead of cold-booting; {build} and {version} in it become the release's")
 	saveSnapshotPath := flag.String("save-snapshot", "", "boot and warm daemons / kernel extensions (and optional guest), then save a reusable machine snapshot to this directory and exit; {build} and {version} in it become the release's")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
-	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues, warmKexts, warmServices list
+	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues, warmKexts, warmServices, traceProcs, traceKinds, stopOnExit list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
 	flag.Var(&daemonValues, "daemon", "like --agent, for a guest that runs as root, as a daemon of the system does (repeatable)")
 	flag.Var(&onDemand, "on-demand", "<service>: start the release's own daemon or agent for this Mach service when it is first looked up, as its launchd plist says to; a pattern names several (com.apple.cfprefsd.*), and * every one (repeatable); dirhelper and containermanagerd are started so in every run")
@@ -1106,6 +1250,17 @@ watchOS 26+.`)
 	flag.Var(&hookValues, "hook", "<program>=<library>: a dynamic library of the host's, built for the guest's platform, that dyld loads into every program of that name (a pattern names several) before its own code runs, by DYLD_INSERT_LIBRARIES, as a Mac whose AMFI lets it does: a way for a run to change what the release's own programs do, which is then not as shipped (repeatable)")
 	flag.Var(&env, "env", "KEY=VALUE added to the environment of every guest, or KEY alone taken out of it (repeatable)")
 	flag.Var(&system, "system", "system-volume file, directory ending in /, or 'minimal' (feature flags, SystemVersion.plist, /usr/share/icu/, libobjc-trampolines.dylib, sandbox profiles, and system programs) that the guest may read (repeatable; default: all of it; giving any closes the rest)")
+	flag.Var(&traceProcs, "trace-proc", "trace only processes whose label or basename matches this path.Match pattern (repeatable; implies tracing)")
+	flag.Var(&traceKinds, "trace-kind", "trace only calls in these categories, comma-separated or repeatable ("+strings.Join(emulator.ValidTraceKinds, ", ")+"; implies tracing)")
+	traceRing := flag.Int("trace-ring", 0, "keep only the last `n` trace lines in memory and emit them at exit/stop instead of streaming (implies tracing)")
+	flag.Var(&stopOnExit, "stop-on-exit", "stop the run cleanly when any process whose label or basename matches this path.Match pattern exits (repeatable)")
+	stopOnFrame := flag.Uint64("stop-on-frame", 0, "stop the run cleanly once the paravirtualized display has rendered at least `n` frames")
+	stopOnLog := flag.String("stop-on-log", "", "stop the run cleanly when any guest stdout/stderr matches this regular expression")
+	fastClock := flag.Bool("fast-clock", false, "warp the virtual clock directly to the next timer deadline whenever all guest threads are idle")
+	missingServices := flag.Bool("missing-services", false, "list every Mach service lookup that launchd refused with 1102 and whether the release has a plist for it")
+	offline := flag.Bool("offline", false, "refuse network requests: resolve releases from built-in tables and serve restore images only from --cache")
+	planOnly := flag.Bool("plan", false, "resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit")
+	jsonOut := flag.Bool("json", false, "emit structured JSON on stdout (for single/multi runs, --bisect, --releases, --plan, and errors)")
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
@@ -1171,6 +1326,12 @@ watchOS 26+.`)
 	known := parseMacOS(macosText)
 	current := func() ([]release, error) { return fetchCurrent(*device) }
 	index := func() ([]release, error) { return fetchIndex(*device) }
+	if *offline || *planOnly {
+		current = func() ([]release, error) { return nil, nil }
+		index = func() ([]release, error) {
+			return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
+		}
+	}
 	guestOS := osOf(*device)
 	if guestOS != "" {
 		if err := checkDevice(*device); err != nil {
@@ -1180,15 +1341,19 @@ watchOS 26+.`)
 		switch guestOS {
 		case iOS:
 			known = parseByDevice(iosText, *device)
-			index = func() ([]release, error) {
-				every, err := fetchIndex(*device)
-				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
+			if !*offline && !*planOnly {
+				index = func() ([]release, error) {
+					every, err := fetchIndex(*device)
+					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
+				}
 			}
 		case tvOS:
 			known = parseByDevice(tvosText, *device)
-			index = func() ([]release, error) {
-				every, err := fetchIndex(*device)
-				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
+			if !*offline && !*planOnly {
+				index = func() ([]release, error) {
+					every, err := fetchIndex(*device)
+					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
+				}
 			}
 		case visionOS:
 			known = parseByDevice(visionosText, *device)
@@ -1205,7 +1370,16 @@ watchOS 26+.`)
 		}
 		offered, err := current()
 		feedNote(err)
-		for _, r := range withCurrent(sampled(base), offered) {
+		list := withCurrent(sampled(base), offered)
+		if *jsonOut {
+			entries := make([]jsonReleaseEntry, 0, len(list))
+			for _, r := range list {
+				entries = append(entries, jsonReleaseEntry{Version: r.Version, Build: r.Build, URL: r.URL, Compressed: r.compressed()})
+			}
+			writeJSON(os.Stdout, entries)
+			return 0, nil
+		}
+		for _, r := range list {
 			fmt.Printf("%s\t%s\t%s\n", r.Version, r.Build, r.URL)
 		}
 		return 0, nil
@@ -1236,6 +1410,16 @@ watchOS 26+.`)
 	var hooks []emulator.Hook
 	var daemons []emulator.Guest
 	var note error
+	traceFilter := emulator.TraceConfig{
+		Procs: expandCSV(traceProcs),
+		Kinds: expandCSV(traceKinds),
+		Ring:  *traceRing,
+	}
+	stopConds := emulator.StopConditions{
+		OnExit:  expandCSV(stopOnExit),
+		OnFrame: *stopOnFrame,
+		OnLog:   *stopOnLog,
+	}
 	if *jobs < 1 {
 		err = fmt.Errorf("--jobs must be at least 1, got %d", *jobs)
 	}
@@ -1243,7 +1427,13 @@ watchOS 26+.`)
 		err = fmt.Errorf("--cpus must be at least 1, got %d", *cpus)
 	}
 	if err == nil {
-		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), *saveSnapshotPath == "", current, index)
+		err = emulator.CheckTraceConfig(traceFilter)
+	}
+	if err == nil {
+		err = emulator.CheckStopConditions(stopConds)
+	}
+	if err == nil {
+		releases, note, err = checkArgs(known, parseByDevice(macosBetasText, *device), flag.Args(), *saveSnapshotPath == "" && !*planOnly, current, index)
 	}
 	if err == nil {
 		feedNote(note)
@@ -1285,6 +1475,15 @@ watchOS 26+.`)
 	for i := range releases {
 		releases[i].OS = guestOS
 	}
+	if *planOnly {
+		resolvedBackend, berr := emulator.ResolveBackend(backend)
+		if berr == nil {
+			backend = resolvedBackend
+		}
+		plan := buildPlan(*device, backend, *cpus, *cache, *snapshotPath, *offline, *stream, releases)
+		printPlan(os.Stdout, plan, *jsonOut)
+		return 0, nil
+	}
 	var guest string
 	if flag.NArg() >= 2 {
 		if guest, err = compile(flag.Arg(1), guestOS); err != nil {
@@ -1297,8 +1496,8 @@ watchOS 26+.`)
 		}
 	}
 	// The status line is for someone watching a terminal: never when stderr is redirected, and
-	// not under --trace, which writes there throughout.
-	showStatus := !*trace && term.IsTerminal(int(os.Stderr.Fd()))
+	// not under --trace (or --json), which writes there throughout.
+	showStatus := !*trace && !traceFilter.Active() && !*jsonOut && term.IsTerminal(int(os.Stderr.Fd()))
 
 	if backend, err = emulator.ResolveBackend(backend); err != nil {
 		return 0, err
@@ -1326,8 +1525,8 @@ watchOS 26+.`)
 		guestArgs = flag.Args()[2:]
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
-		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
-		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
+		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	return o.runAll(releases)
 }
 

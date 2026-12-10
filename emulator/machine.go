@@ -205,10 +205,16 @@ type Machine struct {
 	warmIdleAt   time.Time
 	ownedDirs    []string
 	// jobStarts is how often a job was started from its plist, by its label.
-	jobStarts map[string]int
-	events    chan func()
-	quit      chan struct{}
-	quitted   bool
+	jobStarts       map[string]int
+	events          chan func()
+	quit            chan struct{}
+	quitted         bool
+	traceState      *traceState
+	missingServices map[missingServiceKey]int
+	stopWatch       *stopWatch
+	stopTriggered   atomic.Bool
+	stopMu          sync.Mutex
+	stopReason      string
 	// Multi-core execution state (used when cpus > 1 on native hypervisor/KVM backends).
 	mu            sync.Mutex
 	schedCond     *sync.Cond
@@ -360,7 +366,14 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	if err := CheckTraceConfig(cfg.TraceFilter); err != nil {
+		return nil, err
+	}
+	sw, err := newStopWatch(cfg.Stop)
+	if err != nil {
+		return nil, err
+	}
+	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, traceState: newTraceState(cfg.Trace, cfg.TraceFilter), stopWatch: sw, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	for i := range m.mounts {
 		mt := &m.mounts[i]
 		if mt.hasOverlay() && mt.baseRootID != (hostFile{}) && mt.upperRootID != (hostFile{}) {
@@ -553,7 +566,14 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 }
 
 func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
-	defer guard(&err)
+	defer func() {
+		if r := recover(); r != nil {
+			if err = stopErr(r); err == nil {
+				panic(r)
+			}
+			m.enrichStopError(err)
+		}
+	}()
 	if !warm && len(m.procs) == 0 {
 		return fmt.Errorf("machine has no runnable processes")
 	}
@@ -579,6 +599,9 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 		return nil
 	}
 	for {
+		if m.stopTriggered.Load() {
+			return nil
+		}
 		p := m.running
 		if t := p.current; t.leaving != nil && t.canRun() { // its exit has waited long enough
 			p.exitCode, p.exited = *t.leaving, true
@@ -587,6 +610,9 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 		}
 		if p.exited {
 			m.exitWith(p)
+		}
+		if m.stopTriggered.Load() {
+			return nil
 		}
 		if (p.exited || p.reschedule()) && !m.schedule() {
 			return nil
@@ -642,6 +668,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.jobEnded(p)
 	m.pathJobEnded(p)
 	p.endAppInstances()
+	m.checkExitStop(p, how)
 	if !m.warming && len(m.procs) > 0 && p == m.procs[0] {
 		if m.skipSettle {
 			return
@@ -736,16 +763,25 @@ func (m *Machine) schedule() bool {
 	}
 	for {
 		m.hostEvents() // what the host has brought meanwhile
+		if m.stopTriggered.Load() {
+			return false
+		}
 		// What a system call left to be done. The thread that made it has not given up its
 		// turn for that: it goes on, as a parent does before the child it started first runs.
 		did := len(m.deferred) > 0
 		m.runDeferred()
+		if m.stopTriggered.Load() {
+			return false
+		}
 		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 			p.switchTo(p.current)
 			return true
 		}
 		now := m.clock.now()
 		until, live, stuck := m.sweep(now)
+		if m.stopTriggered.Load() {
+			return false
+		}
 		if len(m.deferred) > 0 {
 			continue // what serving the processes left to be done, such as the end of one a timer's signal ended
 		}
@@ -780,6 +816,23 @@ func (m *Machine) schedule() bool {
 			if !m.warming && main.exited {
 				limit = earlier(limit, m.settling)
 			}
+			if m.cfg.FastClock && !m.warming && !owed && !m.hostLiveExternal() && !limit.IsZero() {
+				// Only paravirtualized graphics is live: wait briefly for any in-flight GPU
+				// completion interrupt, then warp directly to the next timer deadline.
+				grace := earlier(limit, m.clock.now().Add(15*time.Millisecond))
+				if m.hostWait(grace) {
+					continue
+				}
+				if m.stopTriggered.Load() {
+					return false
+				}
+				if m.clock.advanceTo(limit) {
+					if !m.clock.now().Before(m.deadline) && !main.exited {
+						stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
+					}
+					continue
+				}
+			}
 			if !m.hostWait(limit) && !m.clock.now().Before(m.deadline) && (m.warming || !main.exited) {
 				stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
 			}
@@ -787,6 +840,11 @@ func (m *Machine) schedule() bool {
 		}
 		if m.idle(until, stuck) {
 			return false
+		}
+		if m.cfg.FastClock && !m.warming && !until.IsZero() {
+			if m.clock.advanceTo(earlier(until, m.deadline)) {
+				continue
+			}
 		}
 		m.hostWait(until) // or for what the host brings sooner
 	}

@@ -42,6 +42,7 @@ type Image struct {
 	manifestPrefix string      // "" for IPSW, "AssetData/boot/" for OTA
 	manifest       *buildManifest
 	device         string
+	offline        bool
 	identities     []buildIdentity // cached device-filtered identities
 	streaming      bool            // see AllowStreaming
 	volumes        map[string]*apfs.Reader
@@ -55,19 +56,30 @@ type Image struct {
 // BuildManifest product type or device class used to choose disk images; cacheDir, when not
 // empty, keeps what was downloaded or inflated between runs.
 func Open(location, cacheDir, device string) (*Image, error) {
+	return openImage(location, cacheDir, device, false)
+}
+
+// OpenOffline opens a local restore image or a previously cached remote image without making any
+// network requests. Any remote metadata, range, or AEA key absent from cacheDir fails with
+// ErrOfflineMiss.
+func OpenOffline(location, cacheDir, device string) (*Image, error) {
+	return openImage(location, cacheDir, device, true)
+}
+
+func openImage(location, cacheDir, device string, offline bool) (*Image, error) {
 	if !IsRemote(location) {
 		return OpenFile(strings.TrimPrefix(location, "file://"), cacheDir, device)
 	}
-	remote, err := newRangeReader(location, cacheDir)
+	remote, err := newRangeReaderMode(location, cacheDir, offline)
 	if err != nil {
 		return nil, err
 	}
-	m, err := openArchive(remote, remote.size, cacheDir)
+	m, err := openArchive(remote, remote.size, cacheDir, offline)
 	if err != nil {
 		remote.Close()
 		return nil, err
 	}
-	m.remote, m.source, m.device = remote, remote, device
+	m.remote, m.source, m.device, m.offline = remote, remote, device, offline
 	return m, nil
 }
 
@@ -93,7 +105,7 @@ func OpenFile(path, cacheDir, device string) (*Image, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s is a directory", path)
 	}
-	m, err := openArchive(f, st.Size(), cacheDir)
+	m, err := openArchive(f, st.Size(), cacheDir, false)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -104,8 +116,8 @@ func OpenFile(path, cacheDir, device string) (*Image, error) {
 
 // openArchive reads a restore image's archive directory (ZIP, or AEA1 wrapping AA01/ZIP) and
 // build manifest, returning an Image with the archive fields set.
-func openArchive(source io.ReaderAt, size int64, cacheDir string) (*Image, error) {
-	source, size, err := unwrapAEA(source, size, cacheDir)
+func openArchive(source io.ReaderAt, size int64, cacheDir string, offline bool) (*Image, error) {
+	source, size, err := unwrapAEA(source, size, cacheDir, offline)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +144,7 @@ func openArchive(source io.ReaderAt, size int64, cacheDir string) (*Image, error
 
 // unwrapAEA returns the decrypted plaintext of source when it is an AEA1 archive, and source
 // itself otherwise.
-func unwrapAEA(source io.ReaderAt, size int64, cacheDir string) (io.ReaderAt, int64, error) {
+func unwrapAEA(source io.ReaderAt, size int64, cacheDir string, offline bool) (io.ReaderAt, int64, error) {
 	magic := make([]byte, 4)
 	if size < 4 {
 		return source, size, nil
@@ -147,7 +159,7 @@ func unwrapAEA(source io.ReaderAt, size int64, cacheDir string) (io.ReaderAt, in
 	if err != nil {
 		return nil, 0, err
 	}
-	key, err := resolveAEAKey(metadata, cacheDir)
+	key, err := resolveAEAKeyMode(metadata, cacheDir, offline)
 	if err != nil {
 		return nil, 0, fmt.Errorf("resolve AEA key: %w", err)
 	}
@@ -438,7 +450,7 @@ func (m *Image) image(name string) (*apfs.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if source, size, err = unwrapAEA(source, size, m.cacheDir); err != nil {
+	if source, size, err = unwrapAEA(source, size, m.cacheDir, m.offline); err != nil {
 		return nil, err
 	}
 	if size >= 512 {

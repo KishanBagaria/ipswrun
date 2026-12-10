@@ -169,11 +169,22 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--prune-cache` | remove cached restore image downloads from `--cache`, skipping any a running ipswrun has open, then exit |
 | `--stream-compressed` | allow downloading one compressed disk image member front to back, for macOS 13 and 14 and iOS 16 and 17 |
 | `--report <file>` | write a JSON summary: version, build, shared cache UUID, exit code, pages mapped, requests, bytes and seconds. `{build}` and `{version}` as in `--home` |
+| `--json` | emit structured JSON on stdout (for single/multi runs, `--bisect`, `--releases`, `--plan`, and errors), including typed stop diagnostics, refused launchd services, child crashes, and ring-buffered traces |
+| `--plan` | resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit |
+| `--offline` | refuse network requests: resolve releases from built-in tables and serve restore images only from `--cache` |
 | `--timeout <seconds>` | how long the guest may run on each release, counted from when it starts (default 900). Time the host spends fetching is not counted, here or on any clock the guests see |
+| `--fast-clock` | warp the virtual clock directly to the next timer deadline whenever all guest threads are idle/sleeping |
+| `--stop-on-exit <pattern>` | stop the run cleanly when any process whose label or basename matches `<pattern>` exits (`path.Match`; repeatable) |
+| `--stop-on-frame <n>` | stop the run cleanly once the paravirtualized display has rendered at least `n` frames |
+| `--stop-on-log <regex>` | stop the run cleanly when any guest stdout/stderr matches `<regex>` |
 | `--bisect` | binary-search the selected releases for where the guest's output or exit status changed (exits 0 when found, 1 when both endpoints match, 70 on failure) |
 | `--jobs <n>` | releases to run concurrently when running several (default 1); output is still printed in release order |
 | `--trace` | print every emulated system call |
+| `--trace-proc <pattern>` | trace only processes whose label or basename matches `<pattern>` (`path.Match`; repeatable; implies tracing) |
+| `--trace-kind <kind[,kind...]>` | trace only calls in the listed categories (`launchd`, `xpc`, `mach`, `iokit`, `kext`, `files`, `net`, `proc`, `sandbox`, `errors`, `io`; repeatable; implies tracing) |
+| `--trace-ring <n>` | keep only the last `n` trace lines in memory and emit them at exit/stop instead of streaming (implies tracing) |
 | `--missing` | answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all, with how often each was made and from where, when the guest ends |
+| `--missing-services` | list every Mach service lookup that launchd refused with `1102`, with caller, domain, count, and whether the release has a daemon or agent plist for it |
 | `--device <product>` | the device whose releases run (default `Macmini9,1`): Mac (macOS), iPhone/iPad (iOS), Apple TV (tvOS), Vision Pro (visionOS), or `Watch7,1`+ (watchOS 26+) |
 | `--backend <name>` | CPU execution backend: `auto` (default), `hypervisor` (Apple silicon macOS), `kvm` (arm64 Linux), or `unicorn`. `auto` uses the native hypervisor when available and falls back to Unicorn; `IPSWRUN_ENGINE` overrides `auto` |
 | `--cpus <n>` | virtual CPUs for the emulated machine (default 1); values > 1 run guest threads and processes in parallel across hardware vCPUs on Hypervisor.framework or KVM (not supported on Unicorn) |

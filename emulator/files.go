@@ -602,6 +602,9 @@ func (f *stdioFile) write(p *Process, a []uint64) int64 {
 		if _, err := live.Write(data); err != nil {
 			stopf("the guest's output could not be written: %v", err)
 		}
+		if p.m.stopWatch != nil && p.m.stopWatch.onLogRe != nil {
+			p.m.checkLogStop(p, strings.ToValidUTF8(string(data), "\uFFFD"))
+		}
 		return int64(a[2])
 	}
 	text := strings.ToValidUTF8(string(data), "\uFFFD")
@@ -609,9 +612,10 @@ func (f *stdioFile) write(p *Process, a []uint64) int64 {
 		stopf("%s wrote more than %d MB, and what a guest writes is kept until the run ends, unless it is the one guest of a run against one release, whose output is passed on as it is written", p.Label(), maxKeptOutput>>20)
 	}
 	kept.WriteString(text)
-	if p.trace {
+	if p.m.traceStreamStdio(p) {
 		syscall.Write(2, []byte(text))
 	}
+	p.m.checkLogStop(p, text)
 	return int64(a[2])
 }
 func (f *stdioFile) fsync(p *Process) int64 {

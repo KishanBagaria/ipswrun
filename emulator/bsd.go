@@ -2320,7 +2320,7 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 	case "Quarantine 80":
 		return p.quarantineOf(a, true)
 	}
-	if a[2] != 0 && p.trace { // what it was given, for whoever measures it on a Mac
+	if a[2] != 0 && p.traceActive() { // what it was given, for whoever measures it on a Mac
 		p.note("  mac_syscall %s is given %s", name, hexArgs(func() []uint64 {
 			b, w := p.read(a[2], 64), make([]uint64, 8)
 			for i := range w {
@@ -2518,7 +2518,7 @@ var (
 func (p *Process) sandboxCheck(a []uint64) int64 {
 	w := p.read(a[2], 48)
 	pid, op, kind, arg, flags := le.Uint64(w[8:]), le.Uint64(w[16:]), le.Uint64(w[24:]), le.Uint64(w[32:]), le.Uint64(w[40:])
-	if p.trace {
+	if p.traceActive() {
 		what := "no operation"
 		if op != 0 && p.isMapped(op) {
 			what = p.cstr(op)

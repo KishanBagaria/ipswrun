@@ -40,6 +40,7 @@ type gfxHost interface {
 	// frame is what the guest last showed on its display (blue, green, red and alpha of each
 	// pixel, row after row), none before the first, and how many frames it has had ready.
 	frame() (width, height int, pixels []byte, frames uint64, err error)
+	setOnFrame(fn func(frames uint64))
 }
 
 // Screen is what the machine's display last showed, nil if it has none or has shown nothing,
@@ -129,6 +130,7 @@ func (k *kextHost) gfxHost() gfxHost {
 	if err != nil {
 		stopKind(StopUnimplemented, "kext the virtual platform's graphics: %v\n%s", err, k.backtrace())
 	}
+	host.setOnFrame(m.onDisplayFrame)
 	k.gfx, k.gfxMemory = host, memory
 	for shared, sm := range k.sharedMaps {
 		k.gfxAdopt(shared, sm.addr)

@@ -50,6 +50,7 @@ type rangeReader struct {
 	loaded      []*extent // in-memory extents, oldest first (when disk == nil)
 	held        int64
 	lastEnd     int64 // where the previous read ended
+	offline     bool  // refuse any network fetch; serve only cached bytes
 	requests    atomic.Int64
 	bytes       atomic.Int64
 	streamDone  atomic.Int64 // compressed bytes read by the member being streamed
@@ -65,31 +66,47 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("remote size unavailable: %s answered %s", e.URL, e.Status)
 }
 
+// ErrOfflineMiss is returned when an offline open or read needs remote metadata, bytes, or a key
+// that are not present in the local cache.
+var ErrOfflineMiss = errors.New("not in local cache (offline)")
+
 func newRangeReader(url, cacheDir string) (*rangeReader, error) {
-	r := &rangeReader{client: &http.Client{Timeout: 5 * time.Minute}, url: url, lastEnd: -1}
-	req, err := http.NewRequest(http.MethodHead, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		// Fall back to cached Content-Length so warm caches remain usable offline.
-		if cached, ok := readCachedSize(cacheDir, url); ok {
-			r.size = cached
-		} else {
+	return newRangeReaderMode(url, cacheDir, false)
+}
+
+func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error) {
+	r := &rangeReader{client: &http.Client{Timeout: 5 * time.Minute}, url: url, lastEnd: -1, offline: offline}
+	if offline {
+		cached, ok := readCachedSize(cacheDir, url)
+		if !ok {
+			return nil, fmt.Errorf("%w: no cached size for %s", ErrOfflineMiss, url)
+		}
+		r.size = cached
+	} else {
+		req, err := http.NewRequest(http.MethodHead, url, nil)
+		if err != nil {
 			return nil, err
 		}
-	} else {
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
-			return nil, &StatusError{URL: url, Status: resp.Status}
+		req.Header.Set("Accept-Encoding", "identity")
+		resp, err := r.client.Do(req)
+		if err != nil {
+			// Fall back to cached Content-Length so warm caches remain usable offline.
+			if cached, ok := readCachedSize(cacheDir, url); ok {
+				r.size = cached
+			} else {
+				return nil, err
+			}
+		} else {
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
+				return nil, &StatusError{URL: url, Status: resp.Status}
+			}
+			if resp.Header.Get("Accept-Ranges") != "bytes" {
+				return nil, errors.New("server does not advertise byte ranges")
+			}
+			r.size = resp.ContentLength
+			writeCachedSize(cacheDir, url, r.size)
 		}
-		if resp.Header.Get("Accept-Ranges") != "bytes" {
-			return nil, errors.New("server does not advertise byte ranges")
-		}
-		r.size = resp.ContentLength
-		writeCachedSize(cacheDir, url, r.size)
 	}
 	if cacheDir != "" {
 		dc, err := openDiskCache(cacheDir, url, r.size)
@@ -162,6 +179,9 @@ func (r *rangeReader) hold(e *extent, b []byte) {
 // fetch downloads [start, end), stores it in the disk cache (or in memory when uncached) and
 // returns it.
 func (r *rangeReader) fetch(start, end int64) ([]byte, error) {
+	if r.offline {
+		return nil, fmt.Errorf("%w: range [%d, %d) of %s", ErrOfflineMiss, start, end, r.url)
+	}
 	b := make([]byte, end-start)
 	body := r.open(r.client, start, end)
 	_, err := io.ReadFull(body, b)

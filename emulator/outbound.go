@@ -340,13 +340,9 @@ func (m *Machine) hostWait(limit time.Time) bool {
 	}
 }
 
-// hostLive says whether the host may yet bring something for a thread that waits: a
-// connection is on its way, or one is there that has not ended, or has more to take, or an
-// interactive host terminal or armed host-stdin waiter is still open.
-func (m *Machine) hostLive() bool {
-	if m.kext != nil && m.kext.gfx != nil { // the host's graphics devices answer the kexts when they are done
-		return true
-	}
+// hostLiveExternal reports whether non-GPU external host I/O (network sockets, DNS, host TTY,
+// or armed host stdin) is active.
+func (m *Machine) hostLiveExternal() bool {
 	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}
@@ -356,6 +352,16 @@ func (m *Machine) hostLive() bool {
 		}
 	}
 	return false
+}
+
+// hostLive says whether the host may yet bring something for a thread that waits: a
+// connection is on its way, or one is there that has not ended, or has more to take, or an
+// interactive host terminal or armed host-stdin waiter is still open.
+func (m *Machine) hostLive() bool {
+	if m.kext != nil && m.kext.gfx != nil { // the host's graphics devices answer the kexts when they are done
+		return true
+	}
+	return m.hostLiveExternal()
 }
 
 // hostBusy says whether the host is in the middle of something for the machine: a connection on
