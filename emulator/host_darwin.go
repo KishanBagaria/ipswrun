@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -449,6 +450,25 @@ func hostPunchHole(f *os.File, off, n int64) error {
 func hostFullSync(f *os.File) error {
 	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_FULLFSYNC, 0); e != 0 {
 		return e
+	}
+	return nil
+}
+
+// hostSetMade sets when the file of a name in an open directory was made, as setattrlist does
+// (setattrlistat with ATTR_CMN_CRTIME), of a symbolic link's own if it is not followed.
+func hostSetMade(dir *os.File, name string, at time.Time, follow bool) error {
+	path, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	list := [24]byte{0: 5, 5: 0x2} // ATTR_BIT_MAP_COUNT, and ATTR_CMN_CRTIME (0x200) of the common ones
+	spec := syscall.NsecToTimespec(at.UnixNano())
+	var options uintptr
+	if !follow {
+		options = 1 // FSOPT_NOFOLLOW
+	}
+	if _, _, errno := syscall.Syscall6(524, dir.Fd(), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&list[0])), uintptr(unsafe.Pointer(&spec)), unsafe.Sizeof(spec), options); errno != 0 {
+		return errno
 	}
 	return nil
 }

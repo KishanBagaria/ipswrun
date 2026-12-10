@@ -3,10 +3,12 @@ package emulator
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"strconv"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -214,3 +216,6 @@ func hostPunchHole(f *os.File, off, n int64) error { return syscall.ENOTSUP }
 
 // hostFullSync is fsync of f.
 func hostFullSync(f *os.File) error { return f.Sync() }
+
+// hostSetMade sets when a file was made, which Linux gives no way to do.
+func hostSetMade(*os.File, string, time.Time, bool) error { return errors.ErrUnsupported }

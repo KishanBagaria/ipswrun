@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -34,6 +35,7 @@ const (
 	xattrMaxName    = 127                      // XATTR_MAXNAMELEN
 	xattrMaxValue   = 1 << 20                  // what this emulator keeps of one attribute
 	resourceFork    = "com.apple.ResourceFork" // the one attribute read and written at a position
+	attrCmnCrTime   = 0x200
 	attrCmnModTime  = 0x400
 	attrCmnAccTime  = 0x1000
 	attrCmnFndrInfo = 0x4000
@@ -42,7 +44,7 @@ const (
 	attrCmnGroupID  = 0x10000
 	attrCmnAccMask  = 0x20000
 	attrCmnFlags    = 0x40000
-	attrSetSupports = attrCmnModTime | attrCmnAccTime | attrCmnFndrInfo | attrCmnOwnerID | attrCmnGroupID | attrCmnAccMask | attrCmnFlags
+	attrSetSupports = attrCmnCrTime | attrCmnModTime | attrCmnAccTime | attrCmnFndrInfo | attrCmnOwnerID | attrCmnGroupID | attrCmnAccMask | attrCmnFlags
 )
 
 // hostFile is a host file as the host knows it, whatever the guest calls it.
@@ -751,7 +753,7 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	}
 	common := le.Uint32(b[4:])
 	if common&^attrSetSupports != 0 || slices.ContainsFunc(b[8:24], func(c byte) bool { return c != 0 }) {
-		p.unimplemented("setattrlist of attributes the emulator cannot keep", a)
+		p.unimplemented(fmt.Sprintf("setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x)", common&^attrSetSupports, le.Uint32(b[8:]), le.Uint32(b[12:]), le.Uint32(b[16:]), le.Uint32(b[20:])), a)
 		return -eNOSYS
 	}
 	t, id, errno := p.changeable(path, options&optNoFollow == 0)
@@ -778,6 +780,23 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	timespec := func() time.Time {
 		v := value(16)
 		return time.Unix(int64(le.Uint64(v)), int64(le.Uint64(v[8:])))
+	}
+	// When it was made is the host's to keep, with the file: a Mac's file system has it and
+	// sets it as told, a time after the file was last written too (measured on macOS 27.2).
+	if common&attrCmnCrTime != 0 {
+		dir, name, err := t.parent()
+		if err != nil {
+			return hostErrno(err)
+		}
+		err = hostSetMade(dir, name, timespec(), options&optNoFollow == 0)
+		dir.Close()
+		if errors.Is(err, errors.ErrUnsupported) {
+			p.unimplemented("setattrlist of when a file was made, which this host's file system does not keep", a)
+			return -eNOSYS
+		}
+		if err != nil {
+			return hostErrno(err)
+		}
 	}
 	var mtime, atime time.Time // zero: left as they are
 	if common&attrCmnModTime != 0 {

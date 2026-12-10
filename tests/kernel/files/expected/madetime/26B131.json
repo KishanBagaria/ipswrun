@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "a file's making set to a time long past: 0; stat says it 1; written when it was 1, read when it was 1\ngetattrlist says it: 1\nset to a day after it was written: 0; stat says it 1; written when it was 1\nits making and its writing set together: 0; made 1, written 1\nwritten, by utimensat, before it was made: made then too 1 (made 900000000)\nrenamed, it keeps when it was made: 1\n",
+  "version": "27.2.1"
+}
