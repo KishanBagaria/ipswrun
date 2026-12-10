@@ -25,6 +25,7 @@ type port struct {
 	set     bool
 	sets    []*port       // the sets it is a member of: one message, for whichever is received from first
 	queue   []machMessage // as they were sent
+	line    []*port       // of a set: its members that had a message waiting, in the order it gives them (see next)
 	due     time.Time     // of a timer (mk_timer) that is armed: when; zero otherwise
 	context uint64        // what it was made or guarded with, which its owner reads back
 	dead    bool          // its receive right is gone
@@ -175,21 +176,54 @@ func (p *Process) forget(name uint32) {
 }
 
 // readable is the port with the next message for a receive from q: itself, or for a set the
-// member with the lowest name that has one.
+// member that is first in its line.
 func (p *Process) readable(q *port) *port {
+	return q.next(false)
+}
+
+// next is the port a receive from q gets its message from: q itself, or of a set the first member
+// in its line that has one. A set keeps its members in a line, as the kernel does (a wait queue
+// set's preposts, osfmk/kern/waitq.c): a port joins the back when a message is left waiting in it
+// and it is not in the line; it keeps its place when it is emptied, and is only dropped once it
+// is found empty at the front; and the one a message is taken from through the set goes to the
+// back. So a member that always has a message does not keep the others from being heard, and
+// the order is by neither name nor age alone: all as measured (macOS 27.2, tests/kernel/mach's
+// setorder). Asking without taking drops the empty ones at the front too, as the kernel's does.
+func (q *port) next(take bool) *port {
 	if !q.set {
 		if len(q.queue) > 0 {
 			return q
 		}
 		return nil
 	}
-	var first *port
-	for _, r := range p.names {
-		if member := r.port; r.receive && slices.Contains(member.sets, q) && len(member.queue) > 0 && (first == nil || member.name < first.name) {
-			first = member
+	for len(q.line) > 0 {
+		first := q.line[0]
+		if len(first.queue) == 0 {
+			q.line = q.line[1:]
+			continue
+		}
+		if take {
+			q.line = append(q.line[1:len(q.line):len(q.line)], first)
+		}
+		return first
+	}
+	return nil
+}
+
+// waits is q with a message left waiting in it: it joins the line of each set it is in.
+func (q *port) waits() {
+	for _, set := range q.sets {
+		if len(q.queue) > 0 && !slices.Contains(set.line, q) {
+			set.line = append(set.line, q)
 		}
 	}
-	return first
+}
+
+// leaves is q taken out of sets: it is in their lines no more.
+func (q *port) leaves(sets ...*port) {
+	for _, set := range sets {
+		set.line = slices.DeleteFunc(set.line, func(member *port) bool { return member == q })
+	}
 }
 
 // destination is the port a message to name goes to, if the process has a right to send there.
@@ -398,11 +432,13 @@ func (p *Process) portGone(q *port) {
 		for _, r := range p.names {
 			r.port.sets = slices.DeleteFunc(r.port.sets, func(set *port) bool { return set == q })
 		}
+		q.line = nil
 	}
 	for _, t := range p.waiters(waitPort, uint64(q.name)) {
 		t.answer = &result{x0: rcvPortDied}
 		t.wake()
 	}
+	q.leaves(q.sets...)
 	q.owner, q.sets = nil, nil
 }
 
@@ -808,6 +844,7 @@ func machPortInsertMember(p *Process, a []uint64) int64 {
 	}
 	q.sets = append(q.sets, set)
 	p.wakePortSet(q, set)
+	q.waits()
 	return 0
 }
 
@@ -817,12 +854,15 @@ func machPortMoveMember(p *Process, a []uint64) int64 {
 	q, set, ok := p.member(uint32(a[1]), uint32(a[2]))
 	switch {
 	case a[2] == 0 && q != nil && !q.set:
+		q.leaves(q.sets...)
 		q.sets = nil
 	case !ok:
 		return kernInvalidArg
 	default:
+		q.leaves(q.sets...) // the set it goes to among them: it joins anew, at the back
 		q.sets = []*port{set}
 		p.wakePortSet(q, set)
+		q.waits()
 	}
 	return 0
 }
@@ -837,6 +877,7 @@ func machPortExtractMember(p *Process, a []uint64) int64 {
 		return kernNotInSet
 	}
 	q.sets = slices.DeleteFunc(q.sets, func(s *port) bool { return s == set })
+	q.leaves(set)
 	return 0
 }
 
@@ -1004,6 +1045,7 @@ func post(q *port, m machMessage) {
 	}
 	q.queue = append(q.queue, m)
 	q.enqueued++
+	defer q.waits() // if no receive that was waiting takes it
 	if q.onPost != nil {
 		q.onPost()
 	}
@@ -1136,7 +1178,7 @@ func (p *Process) receive(m message) int64 {
 	if q == nil {
 		return rcvInvalidName
 	}
-	if from := p.readable(q); from != nil {
+	if from := q.next(true); from != nil {
 		return p.hand(from, m)
 	}
 	var deadline time.Time

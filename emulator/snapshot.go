@@ -297,6 +297,7 @@ type snapPort struct {
 	Onces      int
 	Seqno      uint32
 	Enqueued   uint64
+	LineIDs    []uint32 // of a set: its members in the order it gives their messages
 	Limit      uint32
 	Guarded    bool
 	Strict     bool
@@ -2322,6 +2323,9 @@ func (e *snapEncoder) encodePort(q *port, id uint32) (snapPort, error) {
 	}
 	for _, setP := range q.sets {
 		sp.SetIDs = append(sp.SetIDs, e.portID(setP))
+	}
+	for _, member := range q.line {
+		sp.LineIDs = append(sp.LineIDs, e.portID(member))
 	}
 	for _, msg := range q.queue {
 		sm := snapMachMessage{
@@ -4724,6 +4728,9 @@ func (d *snapDecoder) decodePort(pt *snapPort) error {
 	}
 	for _, sid := range pt.SetIDs {
 		q.sets = append(q.sets, d.port(sid))
+	}
+	for _, id := range pt.LineIDs {
+		q.line = append(q.line, d.port(id))
 	}
 	for _, msg := range pt.Queue {
 		mem := make([]outOfLine, len(msg.Memory))

@@ -1,0 +1,8 @@
+three to the first, then one to each other: a1 b4 c5 a2 a3 nothing(0x10004003)
+one each, the last port first: c1 a2 b3
+two each: a1 b3 a2 b4
+ a1one more to a port that was received from, and one to another: b2 a3 c4
+received from the port itself between: a1 b3 a2
+the second emptied by itself, then filled again: b1 b4 a2 a3
+a port put in the set with messages already, after another had one: a3 d1 d2
+the first taken out and put back: b2 a1

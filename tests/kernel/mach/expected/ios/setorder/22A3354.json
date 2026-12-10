@@ -1,0 +1,7 @@
+{
+  "build": "22A3354",
+  "cache_uuid": "4D95BD3E-6831-3A99-A66C-B4DDB316E2E0",
+  "exit_code": 0,
+  "output": "three to the first, then one to each other: a1 b4 c5 a2 a3 nothing(0x10004003)\none each, the last port first: c1 a2 b3\ntwo each: a1 b3 a2 b4\n a1one more to a port that was received from, and one to another: b2 a3 c4\nreceived from the port itself between: a1 b3 a2\nthe second emptied by itself, then filled again: b1 b4 a2 a3\na port put in the set with messages already, after another had one: a3 d1 d2\nthe first taken out and put back: b2 a1\n",
+  "version": "18.0"
+}
