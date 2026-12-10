@@ -1004,6 +1004,7 @@ func isSession(v any, name string) bool {
 type plistEnv struct {
 	flag    func(string) (bool, error)
 	variant func(string) (bool, error)
+	angels  bool // a Mac's: the jobs of /System/Library/LaunchAngels are the user's (see parseLaunchdBundle)
 }
 
 // customerVariant answers launchd's #IfVariant for customer restore images.
@@ -1157,7 +1158,7 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 }
 
 // parseLaunchdBundle splits a /System/Library/xpc/launchd.plist LaunchDaemons dictionary into
-// daemon (*/LaunchDaemons/) and agent (*/LaunchAgents/) maps, skipping known angel/watch/developer
+// daemon (*/LaunchDaemons/) and agent (*/LaunchAgents/, and a Mac's */LaunchAngels/) maps, skipping known angel/watch/developer
 // sub-collections and failing on unrecognized key shapes or an empty result from a non-empty bundle.
 func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJob)) (daemons, agents map[string]*launchdJob, err error) {
 	daemons, agents = map[string]*launchdJob{}, map[string]*launchdJob{}
@@ -1172,6 +1173,11 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJo
 		case strings.Contains(k, "/LaunchDaemons/"):
 			target, agent = daemons, false
 		case strings.Contains(k, "/LaunchAgents/"):
+			target, agent = agents, true
+		case strings.Contains(k, "/LaunchAngels/") && env.angels:
+			// A Mac's launchd has the jobs of /System/Library/LaunchAngels in the domain of
+			// the user at the screen, with its agents: as launchctl prints all seven of them
+			// of gui/501 and of no other domain (macOS 27.2, a virtual Mac at its desktop).
 			target, agent = agents, true
 		case strings.Contains(k, "/LaunchAngels/"),
 			strings.Contains(k, "/NanoLaunchDaemons/"),
@@ -1492,7 +1498,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
-	penv := plistEnv{flag: featureFlags(image), variant: customerVariant}
+	penv := plistEnv{flag: featureFlags(image), variant: customerVariant, angels: !embedded}
 	// The priority launchd gives a job is the one the build's jetsam properties have for its
 	// label, in whichever of their parts, or 40: as held against launchd's own account of 433
 	// jobs of a Mac (macOS 27.2.1). A build has one such file on a Mac and one for each device
@@ -1580,6 +1586,8 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		return priority, nil
 	}
 	label := func(job *launchdJob) {
+		// Every job, one with no service among them (the Finder), has its priority.
+		job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 		of := labelled[0]
 		if job.agent {
 			of = labelled[1]
@@ -1783,7 +1791,11 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
 		g.Job = jobOf(job)
-		if job.UserName != "" && job.UserName != "root" {
+		// A job of a user's domain runs as that user, whatever its plist says: UserName is of
+		// the system's domain alone (launchd.plist(5)), and a Mac runs AccessibilityUIServer,
+		// whose plist says "mobile", a user a Mac has not, as the user at the screen (macOS
+		// 27.2, in a virtual Mac). A build of the embedded kind has its agents as it had.
+		if job.UserName != "" && job.UserName != "root" && (embedded || !job.agent) {
 			owner, known := users[job.UserName]
 			if !known {
 				return nil, nil

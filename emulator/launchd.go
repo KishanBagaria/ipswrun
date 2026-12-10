@@ -64,6 +64,11 @@ const (
 	routineJobsOfManager     = 1004 // in no source; the handles of the jobs a manager gave launchd, as runningboardd asks as it starts
 	routineJobOfHandle       = 1001 // in no source; a job by its handle, with a port that is told when it ends
 	routineJobMonitorAgain   = 1002 // in no source; a job's monitor asking to be told of the job once more (OSLaunchdJob, after each time it is told)
+	routineJobOfLabel        = 1005 // in no source; a job's handle by its label and domain (OSLaunchdJob copyJobWithLabel:domain:)
+	routineJobStart          = 1006 // in no source; a job started by its handle (OSLaunchdJob start:)
+	routineJobHandleKnown    = 1013 // in no source; a handle asked back by itself (OSLaunchdJob copyJobWithHandle:)
+	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
+	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
 	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
@@ -494,8 +499,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		var target *Process
 		for job, h := range m.jobHandles {
-			if bytes.Equal(h[:], handle) {
-				target = job
+			if bytes.Equal(h[:], handle) && (target == nil || target.exited) {
+				target = job // of an agent started again, the one that runs
 			}
 		}
 		if target == nil {
@@ -514,6 +519,118 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
 		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
 			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
+	case routine == routineJobOfLabel || routine == routineJobHandleKnown || routine == routineJobStart:
+		// The jobs runningboardd finds by label and starts itself (AppServerSupport's
+		// OSLaunchdJob: copyJobWithLabel:domain:, copyJobWithHandle: and start:). What is asked
+		// is as runningboardd asks it here, and what each answer holds is what that code reads
+		// of it: a handle for a label, the same handle for a handle, and for a start what 1001
+		// says of a job that runs. A Mac's own log (macOS 27.2, 26B123, a virtual Mac at its
+		// desktop) has runningboardd find com.apple.AccessibilityUIServer by its label among
+		// the user's agents, ask its handle back, and start it: "start succeeded,
+		// info=running", with its pid.
+		// limit(unmeasured): launchd's answers to routines 1005, 1013 and 1006 are from the code that reads them and a Mac's log of what it read, not from the messages: no probe may hold the entitlement that manages jobs. What it says of a label that is no agent's, of a handle it does not have, of any domain but the user's at the screen, and of the start of a job that runs or was not found by its label, was not found, and each stops the run
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144)) // as measured of 1001, 1004 and 1008, before anything else
+			break
+		}
+		label := request.string("label")
+		if routine == routineJobOfLabel {
+			if request.uint("type") != 8 || request.uint("handle") != uint64(m.user.uid) || label == "" || len(request.keys) != 3 || m.cfg.Agent == nil {
+				p.unimplemented(fmt.Sprintf("launchd 1005 (a job by its label) with %v: only an agent of the user at the screen was read", request), nil)
+				return false
+			}
+		} else {
+			handle, _ := request.values["job-handle"].([]byte)
+			for l, h := range m.labelHandles {
+				if bytes.Equal(h[:], handle) {
+					label = l
+				}
+			}
+			if routine == routineJobHandleKnown && len(handle) == 16 && len(request.keys) == 1 && label == "" {
+				// The handle of a job that runs, as 1008 or 1012 gave it.
+				for _, h := range m.jobHandles {
+					if bytes.Equal(h[:], handle) {
+						label = "\x00"
+					}
+				}
+				if label != "" {
+					reply.set("job-handle", xpcUUIDValue(handle))
+					break
+				}
+			}
+			if label == "" || len(request.keys) != 1 || m.cfg.Agent == nil {
+				p.unimplemented(fmt.Sprintf("launchd %d of a handle that was not given for a label: not measured", routine), nil)
+				return false
+			}
+		}
+		g, known, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+		if err != nil {
+			stopf("looking for the build's agent %s: %v", label, err)
+		}
+		if !known {
+			p.unimplemented("launchd 1005 of "+label+", which is no agent's label: launchd's answer was not measured", nil)
+			return false
+		}
+		if routine != routineJobStart {
+			reply.set("job-handle", m.labelHandle(label))
+			break
+		}
+		for _, q := range m.procs {
+			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+				p.unimplemented("launchd 1006 (a job's start) of "+label+", which runs: not measured", nil)
+				return false
+			}
+		}
+		if g == nil {
+			p.unimplemented("launchd 1006 (a job's start) of the agent "+label+", which --on-demand does not name: launchd would start it", nil)
+			return false
+		}
+		// The answer waits for the process, which is made between two stretches of emulation.
+		m.demandThen(p, label, g, true, func(job *Process) {
+			if p.exited {
+				return
+			}
+			reply.set("job-state", uint64(1)).set("program", jobProgram(job)).set("removing", false).set("pid", int64(job.pid)).
+				set("req_pid", uint64(p.pid)).set("rec_execcnt", uint64(p.version))
+			p.note("  to launchd, routine %d: %v, answered %v", routine, request, reply)
+			body, _ := xpcEncode(reply)
+			p.answer(msg, xpcReply, migReply{body: body}, launchdPID)
+		})
+		return true
+	case routine == routineJobOfEndpoint:
+		// The job a service's port is of (routine 1012, xpc_endpoint_get_bs_job_handle, as
+		// runningboardd asks of the endpoints it is given): a right to send to the port, and
+		// the answer is the job's handle, or 113, the one error libxpc takes without a word.
+		// limit(unmeasured): launchd's answer to routine 1012 is from libxpc's code, not measured: 113 of a port that is no service's of a job that runs is what that code expects of a port launchd has no job for
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		var of *Process
+		if at, ok := request.values["endpoint"].(xpcPort); ok && at.kind == xpcSend && len(request.keys) == 1 {
+			if r := p.names[at.name]; r != nil {
+				idle := false
+				m.everyService(func(s *service) {
+					if s.port == r.port && s.provider != nil && !s.provider.exited {
+						of = s.provider
+					} else if s.port == r.port {
+						idle = true
+					}
+				})
+				if of == nil && idle {
+					p.unimplemented("launchd 1012 (the job of an endpoint) of a service whose job does not run: its handle is not kept", nil)
+					return false
+				}
+			}
+		} else {
+			p.unimplemented(fmt.Sprintf("launchd 1012 (the job of an endpoint) with %v", request), nil)
+			return false
+		}
+		if of == nil {
+			reply.set("error", int64(113))
+			break
+		}
+		reply.set("job-handle", m.jobHandle(of))
 	case routine == routineJobMonitorAgain:
 		// A job's monitor asking to be told once more (routine 1002, which AppServerSupport's
 		// OSLaunchdJob sends each time it has been told of its job, as its code reads: the
@@ -570,7 +687,59 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		attrs, why := m.jobAttrs(target)
 		if attrs == nil {
-			p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d: %s", pid, why), nil)
+			p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d (%s): %s", pid, target.name, why), nil)
+			return false
+		}
+		reply.set("attrs", attrs)
+	case routine == routineJobAttrs:
+		// What launchd says of a job, by its handle (routine 1009, AppServerSupport's
+		// propertiesForJob:, which reads of the answer what it reads of 712's: see jobAttrs).
+		// limit(unmeasured): launchd's answer to routine 1009 is from the code that reads it, which reads 712's answer the same way: of a job that does not run, or a handle launchd has not, it was not found, and stops the run
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		handle, _ := request.values["job-handle"].([]byte)
+		var target *Process
+		for job, h := range m.jobHandles {
+			if bytes.Equal(h[:], handle) && !job.exited {
+				target = job
+			}
+		}
+		var attrs *xpcDictionary
+		var why string
+		if target == nil && len(request.keys) == 1 && m.cfg.Agent != nil {
+			// An agent that was found by its label and does not run.
+			for label, h := range m.labelHandles {
+				if !bytes.Equal(h[:], handle) {
+					continue
+				}
+				g, _, err := away3(m.clock, func() (*Guest, bool, error) { return m.cfg.Agent(label) })
+				if err != nil {
+					stopf("looking for the build's agent %s: %v", label, err)
+				}
+				if g == nil || g.Job == nil || g.Job.plist == nil {
+					p.unimplemented("launchd 1009 (a job's attributes by its handle) of the agent "+label+", which --on-demand does not name", nil)
+					return false
+				}
+				attrs, why = m.plistAttrs(g.Job.plist, nil)
+				if attrs == nil {
+					p.unimplemented(fmt.Sprintf("launchd 1009 attrs for the job %s: %s", label, why), nil)
+					return false
+				}
+				reply.set("attrs", attrs)
+			}
+			if attrs != nil {
+				break
+			}
+		}
+		if target == nil || len(request.keys) != 1 {
+			p.unimplemented("launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured", nil)
+			return false
+		}
+		attrs, why = m.jobAttrs(target)
+		if attrs == nil {
+			p.unimplemented(fmt.Sprintf("launchd 1009 attrs for the job of pid %d: %s", target.pid, why), nil)
 			return false
 		}
 		reply.set("attrs", attrs)
@@ -976,6 +1145,19 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 	if m.cfg.Launch == nil || name == "" {
 		return
 	}
+	// A service its plist says no lookup starts the job for (_ExperimentalNonLaunching) is not
+	// there until the job runs: as measured natively (macOS 27.2, of three launch angels that
+	// were not running), the lookup is told there is no such service (1102) and the job stays
+	// as it was.
+	if user && m.cfg.ServiceOwner != nil {
+		owner, err := away(m.clock, func() (ServiceOwner, error) { return m.cfg.ServiceOwner(name) })
+		if err != nil {
+			stopf("looking for the build's provider of %s: %v", name, err)
+		}
+		if owner == QuietAgents {
+			return
+		}
+	}
 	launch := func(system bool) *Guest {
 		g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, system) })
 		if err != nil {
@@ -1240,13 +1422,42 @@ func (m *Machine) jobHandle(p *Process) xpcUUIDValue {
 	if h, ok := m.jobHandles[p]; ok {
 		return h
 	}
-	var h xpcUUIDValue
-	_, _ = rand.Read(h[:])
-	h[6], h[8] = h[6]&0x0F|0x40, h[8]&0x3F|0x80
+	h := newJobHandle()
+	if p.plist != nil && p.plist.Agent {
+		// An agent that was asked for by its label has its handle already.
+		if known, ok := m.labelHandles[p.plist.Label]; ok {
+			h = known
+		}
+	}
 	if m.jobHandles == nil {
 		m.jobHandles = map[*Process]xpcUUIDValue{}
 	}
 	m.jobHandles[p] = h
+	return h
+}
+
+func newJobHandle() (h xpcUUIDValue) {
+	_, _ = rand.Read(h[:])
+	h[6], h[8] = h[6]&0x0F|0x40, h[8]&0x3F|0x80
+	return h
+}
+
+// labelHandle is the handle of a user's agent by its label (routine 1005), which is the one its
+// process has if it runs.
+func (m *Machine) labelHandle(label string) xpcUUIDValue {
+	if h, ok := m.labelHandles[label]; ok {
+		return h
+	}
+	h := newJobHandle()
+	for _, q := range m.procs {
+		if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+			h = m.jobHandle(q)
+		}
+	}
+	if m.labelHandles == nil {
+		m.labelHandles = map[string]xpcUUIDValue{}
+	}
+	m.labelHandles[label] = h
 	return h
 }
 
@@ -1275,6 +1486,26 @@ func (m *Machine) job(p *Process) bool {
 // order of their names, where launchd has an order of its own; a stream an event has come by no
 // longer needs activation on a Mac, and no event comes here; and one job in several hundred
 // said it was kept alive, or had no transactions, where its plist said otherwise.
+// xpcOfPlist is a plist's value as launchd says it in an answer: a dictionary of dictionaries,
+// truths and strings; nil of anything else, which was not seen.
+func xpcOfPlist(v any) any {
+	switch v := v.(type) {
+	case bool, string:
+		return v
+	case map[string]any:
+		d := &xpcDictionary{}
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			each := xpcOfPlist(v[key])
+			if each == nil {
+				return nil
+			}
+			d.set(key, each)
+		}
+		return d
+	}
+	return nil
+}
+
 // kind is the kind of process a job's plist says it is (ProcessType, or POSIXSpawnType however
 // that is spelt), as posix_spawn has the kinds and as launchd says them (see jobAttrs): 256 an
 // app, 768 standard or unsaid, 1024 interactive, 1280 background, 1536 adaptive. Spelt any
@@ -1296,12 +1527,18 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if target.plist == nil || target.plist.plist == nil {
 		return nil, "a job with no plist to say it by"
 	}
-	job := target.plist.plist
-	if job.raw == nil || job.jetsam == nil || job.path == "" {
-		return nil, "a job with no plist to say it by"
-	}
 	if target.cache != nil && target.cache.Platform.Embedded() {
 		return nil, "not measured on iOS"
+	}
+	return m.plistAttrs(target.plist.plist, target)
+}
+
+// plistAttrs is jobAttrs by the job's plist: of a job that runs, or of one that does not
+// (target nil), of which launchd is asked by its handle (routine 1009).
+// limit(unmeasured): what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active
+func (m *Machine) plistAttrs(job *launchdJob, target *Process) (*xpcDictionary, string) {
+	if job.raw == nil || job.jetsam == nil || job.path == "" {
+		return nil, "a job with no plist to say it by"
 	}
 	kind, spelt, known := job.kind()
 	if !known {
@@ -1328,10 +1565,26 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if job.agent {
 		serviceType = 2
 	}
+	if strings.Contains(job.path, "/LaunchAngels/") {
+		serviceType = 3 // as measured natively of AccessibilityUIServer (macOS 27.2)
+	}
 	attrs := (&xpcDictionary{}).set("label", job.Label).set("path", job.path).set("program", program).
 		set("run-at-load", truth("RunAtLoad")).set("keep-alive", keepAlive).set("enable-transactions", transactions).
 		set("process-type", kind).set("service-type", serviceType).set("jp-priority", priority).
-		set("extension", false).set("XPCExtensionXPCBundle", false).set("XPCExtensionPID", int64(target.pid))
+		set("extension", false).set("XPCExtensionXPCBundle", false)
+	if target != nil {
+		attrs.set("XPCExtensionPID", int64(target.pid))
+	}
+	// What the plist has for those who manage processes (_AdditionalProperties) is said as it
+	// is: as measured natively (macOS 27.2) of loginwindow, a daemon, and of
+	// AccessibilityUIServer, an angel, whose plists tell RunningBoard of them.
+	if more, said := job.raw["_AdditionalProperties"]; said {
+		as, ok := xpcOfPlist(more).(*xpcDictionary)
+		if !ok {
+			return nil, "a plist whose _AdditionalProperties are not known to say"
+		}
+		attrs.set("additional-properties", as)
+	}
 	if id, ok := job.raw["CFBundleIdentifier"].(string); ok {
 		attrs.set("bundle-id", id)
 	}
@@ -1350,12 +1603,12 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 		quiet, _ := options["_ExperimentalNonLaunching"].(bool)
 		s := m.serviceIn(name, job.agent)
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", name).
-			set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
+			set("XPCServiceEndpointActive", target != nil && s != nil && s.provider == target && s.active).
 			set("XPCServiceEndpointNeedsActivation", !hidden).set("XPCServiceEndpointNonLaunching", quiet).set("XPCServiceEndpointEvent", false))
 	}
 	for _, stream := range slices.Sorted(maps.Keys(job.LaunchEvents)) {
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
-			set("XPCServiceEndpointActive", target.streamsAsked[stream]).
+			set("XPCServiceEndpointActive", target != nil && target.streamsAsked[stream]).
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
 	}
 	if len(endpoints) > 0 {

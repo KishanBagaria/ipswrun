@@ -1291,6 +1291,7 @@ type snapshotMachine struct {
 	AuditNext         uint32
 	AuditPorts        map[uint32]uint32
 	JobHandles        map[uint32]xpcUUIDValue
+	LabelHandles      map[string]xpcUUIDValue
 	JobMonitors       map[uint32][]uint32
 	Marks             map[string]map[uint32]bool
 	AgentSessions     []*snapKernControl
@@ -2013,6 +2014,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	for p, h := range m.jobHandles {
 		sm.JobHandles[e.procID(p)] = h
 	}
+	sm.LabelHandles = maps.Clone(m.labelHandles)
 	for p, list := range m.jobMonitors {
 		pids := make([]uint32, len(list))
 		for i, q := range list {
@@ -4378,6 +4380,7 @@ func (d *snapDecoder) decode() error {
 	for pid, uuid := range sm.JobHandles {
 		m.jobHandles[d.proc(pid)] = uuid
 	}
+	m.labelHandles = maps.Clone(sm.LabelHandles)
 	for pid, pl := range sm.JobMonitors {
 		list := make([]*port, len(pl))
 		for i, portID := range pl {

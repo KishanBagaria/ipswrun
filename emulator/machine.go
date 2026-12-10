@@ -41,6 +41,7 @@ type Machine struct {
 	auditNext      uint32                     // the number the next audit session of the kernel's numbering has
 	auditPorts     map[uint32]*port           // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
 	jobHandles     map[*Process]xpcUUIDValue  // the handles of launchd's jobs that were asked for (see jobHandle)
+	labelHandles   map[string]xpcUUIDValue    // the handles of the user's agents that were asked for by label (see labelHandle)
 	jobMonitors    map[*Process][]*port       // the ports that are told when a job ends (see jobEnded)
 	marks          map[string]map[uint32]bool // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
 	agentSessions  []*kernControl             // the connections to the network's agents (see netagents.go)

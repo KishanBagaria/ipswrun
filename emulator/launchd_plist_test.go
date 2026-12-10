@@ -260,6 +260,13 @@ func TestParseLaunchdBundle(t *testing.T) {
 		t.Errorf("agents/angels/nano misclassified")
 	}
 
+	// A Mac's angels are the user's.
+	penv.angels = true
+	if _, macAgents, err := parseLaunchdBundle(ld, penv); err != nil || macAgents["com.apple.angel"] == nil || !macAgents["com.apple.angel"].agent {
+		t.Errorf("a Mac's angel is not among the agents: %v", err)
+	}
+	penv.angels = false
+
 	// Unrecognized key path must fail rather than silently dropping.
 	if _, _, err := parseLaunchdBundle(map[string]any{"com.apple.flat": map[string]any{"Label": "x"}}, penv); err == nil {
 		t.Errorf("expected error for unrecognized LaunchDaemons key shape")
