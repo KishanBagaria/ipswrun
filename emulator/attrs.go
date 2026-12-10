@@ -525,10 +525,12 @@ func (p *Process) attrList(addr uint64) (want [5]uint32, ok bool) {
 func (p *Process) getattr(c *attrContext, a []uint64) int64 {
 	list, buf, size, options := a[0], a[1], a[2], a[3]
 	want, ok := p.attrList(list)
-	if !ok || want[1] != 0 && want[1]&attrVolInfo == 0 || want[4] != 0 && options&optCmnExt == 0 {
+	p.note("  getattrlist %s %#x options %#x", c.path, want, options)
+	// A volume's attributes are asked for with ATTR_VOL_INFO or without, and never with a file's
+	// or a directory's (measured on macOS 27.2).
+	if !ok || want[1] != 0 && (want[2] != 0 || want[3] != 0) || want[4] != 0 && options&optCmnExt == 0 {
 		return -eINVAL
 	}
-	p.note("  getattrlist %s %#x options %#x", c.path, want, options)
 	out, ok := packAttrs(c, want, options)
 	if !ok {
 		return -eINVAL

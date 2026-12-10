@@ -11,4 +11,6 @@ a file of the user's own: mounted on /System/Volumes/Data, as an apfs volume, fl
    its volume to getattrlist: "Data", mounted on what statfs says 1, with its flags 1
    found again by the volume statfs names: 1; by its device: 1
 mounted: as many listed as counted 1; the root first 1, read-only 1; the data volume among them 1, as statfs says of a file on it 1
+a volume's name asked of a file on it: 0, without ATTR_VOL_INFO 0, the same answer 1
+with a file's attribute among them: -1 (Invalid argument); with a directory's: -1 (Invalid argument)
 with room for one: 1; for less than one: 0; told to wait for each to answer: as many 1

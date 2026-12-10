@@ -78,6 +78,23 @@ int main(void) {
 	}
 	printf("mounted: as many listed as counted %d; the root first %d, read-only %d; the data volume among them %d, as statfs says of a file on it %d\n", count > 0 && listed == count, root == 0,
 	       root >= 0 && (mounts[root].f_flags & MNT_RDONLY) != 0, data > 0, data > 0 && mounts[data].f_fsid.val[0] == first);
+	// A volume's attributes are asked for with ATTR_VOL_INFO among them or without, and answered
+	// alike; with a file's or a directory's among them they are not answered at all.
+	struct {
+		uint32_t length;
+		attrreference_t name;
+		char text[512];
+	} __attribute__((packed)) with = {0}, without = {0}, mixed = {0};
+	struct attrlist marked = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_NAME}, bare = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_NAME};
+	struct attrlist ofFile = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_NAME, .fileattr = ATTR_FILE_LINKCOUNT}, ofDir = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_NAME, .dirattr = ATTR_DIR_LINKCOUNT};
+	int a = getattrlist("/usr/lib/dyld", &marked, &with, sizeof with, 0), b = getattrlist("/usr/lib/dyld", &bare, &without, sizeof without, 0);
+	printf("a volume's name asked of a file on it: %d, without ATTR_VOL_INFO %d, the same answer %d\n", a, b, with.length == without.length && !memcmp(&with, &without, with.length));
+	errno = 0;
+	int c = getattrlist("/usr/lib/dyld", &ofFile, &mixed, sizeof mixed, 0);
+	printf("with a file's attribute among them: %d (%s)", c, strerror(errno));
+	errno = 0;
+	c = getattrlist("/", &ofDir, &mixed, sizeof mixed, 0);
+	printf("; with a directory's: %d (%s)\n", c, strerror(errno));
 	printf("with room for one: %d; for less than one: %d; told to wait for each to answer: as many %d\n", getfsstat(mounts, sizeof *mounts, MNT_NOWAIT), getfsstat(mounts, 100, MNT_NOWAIT),
 	       getfsstat(NULL, 0, MNT_WAIT) == count);
 	return 0;
