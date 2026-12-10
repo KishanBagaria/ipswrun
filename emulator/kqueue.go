@@ -612,6 +612,10 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 					event.data = int64(from.name)
 					event.ext[1] = msgLen
 				} else {
+					// Taken through a set, the port goes to the back of the set's line, as for a
+					// receive: the kernel's filter receives by the same routine (from the source,
+					// filt_machportprocess; not measured of a kevent).
+					target.next(true)
 					into := handler{fn: func(p *Process, _ []uint64) int64 {
 						return p.hand(from, message{
 							option:  uint64(n.event.fflags),
