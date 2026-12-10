@@ -364,10 +364,14 @@ func (p *Process) threadList() string {
 			lr = p.uc.contextReg(t.ctx, regLR)
 		}
 		out = append(out, fmt.Sprintf("    thread %d: %s, at %s lr %s", t.id, what, p.where(pc), p.where(lr)))
-		if t.state == waiting && t != p.current && t.ctx != 0 {
-			// Who called what it waits in: the frames above, a few of them.
+		if t.state == waiting && (t == p.current || t.ctx != 0) {
+			// Who called what it waits in: the frames above.
+			fp := p.uc.reg(regX29)
+			if t != p.current {
+				fp = p.uc.contextReg(t.ctx, regX29)
+			}
 			var callers []string
-			for _, ret := range p.frames(p.uc.contextReg(t.ctx, regX29), 8) {
+			for _, ret := range p.frames(fp, 48) {
 				callers = append(callers, p.where(ret))
 			}
 			if len(callers) != 0 {
@@ -1401,4 +1405,32 @@ func (p *Process) relaunchWorker(t *thread, priority uint64, q *kqueue, events [
 		t.answer = &result{x0: t.pthread}
 		p.yield = true
 	}
+}
+
+// unreceived describes the messages that wait in a process's ports for it to receive them, one
+// port per line: what a program that has stopped answering has been asked.
+func (p *Process) unreceived() string {
+	var names []uint32
+	for name, r := range p.names {
+		if r.receive && !r.port.set && len(r.port.queue) > 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var out []string
+	for _, name := range names {
+		q := p.names[name].port
+		var ids []string
+		for _, msg := range q.queue[:min(len(q.queue), 4)] {
+			if len(msg.data) >= 24 {
+				ids = append(ids, fmt.Sprint(le.Uint32(msg.data[20:])))
+			}
+		}
+		in := ""
+		if len(q.sets) > 0 {
+			in = fmt.Sprintf(", in the set %#x", q.sets[0].name)
+		}
+		out = append(out, fmt.Sprintf("    %d not received from port %#x%s: the first with ids %s", len(q.queue), name, in, strings.Join(ids, ", ")))
+	}
+	return strings.Join(out, "\n")
 }

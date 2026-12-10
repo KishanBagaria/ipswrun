@@ -925,9 +925,15 @@ func (m *Machine) Diagnostics() string {
 		return ""
 	}
 	out := []string{m.running.Diagnostics()}
+	if waiting := m.running.unreceived(); waiting != "" {
+		out = append(out, waiting)
+	}
 	for _, p := range m.live() {
 		if p != m.running {
 			out = append(out, fmt.Sprintf("  threads of %s (pid %d):", p.label, p.pid), p.threadList())
+			if waiting := p.unreceived(); waiting != "" {
+				out = append(out, waiting)
+			}
 		}
 	}
 	if len(m.procs) > 1 {
