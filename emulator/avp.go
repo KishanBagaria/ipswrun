@@ -348,6 +348,7 @@ func (k *kextHost) attachDevices() {
 			kextDeviceRange{name: "AES engine's security register", base: at[1], size: aesEngineSize, dev: avpAESSecurity{aes}})
 	}
 	k.attachPCIe(model, store)
+	k.attachGfx(model)
 	if at, ok := avpConfigRegistersAt[model]; ok {
 		k.devices = append(k.devices, kextDeviceRange{name: "configuration registers", base: at, size: pageSize, dev: &avpConfigRegisters{k: k}})
 	}

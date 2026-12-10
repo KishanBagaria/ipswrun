@@ -74,6 +74,7 @@ type thread struct {
 	sigwait      uint32            // the signals it waits to be handed, in sigwait
 	sigwaitOut   uint64            // and where the one it is handed is to be written
 	fixed        bool              // it said it does not share time
+	work         *workInterval     // the work interval it is in, if any (see workintervals.go)
 	darwinBG     bool              // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
 	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
 	exc          *pendingException // in-flight Mach exception awaiting reply

@@ -344,6 +344,9 @@ func (m *Machine) hostWait(limit time.Time) bool {
 // connection is on its way, or one is there that has not ended, or has more to take, or an
 // interactive host terminal or armed host-stdin waiter is still open.
 func (m *Machine) hostLive() bool {
+	if m.kext != nil && m.kext.gfx != nil { // the host's graphics devices answer the kexts when they are done
+		return true
+	}
 	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}

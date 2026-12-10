@@ -1664,6 +1664,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case path == p.path: // one of the build's
 		return target{kind: dataFD, data: p.exe, inode: p.systemInode(path)}, true
 	case path == guestDyld:
+		// limit(divergence): /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not)
 		return target{kind: dataFD, data: p.dyld}, true
 	case path == passwdFile:
 		return target{kind: dataFD, data: p.passwdData(false), inode: p.madeUp(0o644)}, true

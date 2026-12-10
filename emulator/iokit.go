@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -193,12 +194,40 @@ func (k *kextHost) findMatchingService(target string) (uint64, string) {
 	return 0, ""
 }
 
+// servicesOfKind are the registered services of the kexts that are of a subclass of the class,
+// as the kernel's own metaclasses say (OSMetaClass::checkMetaCastWithName), the earliest made
+// first: what a search for IOAccelerator finds in AppleParavirtGPU.
+//
+// limit(divergence): a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none)
+func (k *kextHost) servicesOfKind(p *Process, target string) []ioFound {
+	check := k.symByName["__ZN11OSMetaClass21checkMetaCastWithNameEPKcPK15OSMetaClassBase"]
+	if check == 0 || len(k.registered) == 0 || k.callDepth != 0 {
+		return nil
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	name := k.allocCString(target)
+	defer k.free(name)
+	var found []ioFound
+	for _, obj := range slices.Sorted(maps.Keys(k.registered)) {
+		if !k.registered[obj] || k.call(check, name, obj) == 0 {
+			continue
+		}
+		if class := k.objectClassName(obj); class != "" && class != target {
+			found = append(found, kextService{k: k, class: class, obj: obj})
+		}
+	}
+	return found
+}
+
 func (m *Machine) matchKextService(p *Process, target string) []ioFound {
 	find := func() []ioFound {
 		if k := m.kext; k != nil {
 			if obj, class := k.findMatchingService(target); obj != 0 {
 				return []ioFound{kextService{k: k, class: class, obj: obj}}
 			}
+			return k.servicesOfKind(p, target)
 		}
 		return nil
 	}
@@ -528,7 +557,7 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 	case 2816: // io_service_close
 		o.released()
 		return migCode(0), true
-	case 2864: // io_connect_map_memory_into_task
+	case 2863: // io_connect_map_memory_into_task
 		if o.closed {
 			return migCode(ioReturnBadArgument), true
 		}

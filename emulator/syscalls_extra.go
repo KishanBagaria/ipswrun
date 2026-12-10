@@ -1,7 +1,6 @@
 package emulator
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -163,87 +162,6 @@ func sysCrossarchTrap(p *Process, a []uint64) int64 {
 		return -eNOTSUP
 	}
 	return -eINVAL
-}
-
-// sysWorkIntervalCtl is work_interval_ctl(operation, id, arg, length), by which a thread's work
-// is told to the scheduler as intervals. No work interval is ever made here (a user is refused,
-// and root's making one stops), so every operation on one finds none. As the kernel's source
-// orders it (bsd/kern/sys_work_interval.c) and as measured of a user on macOS 27.2.1
-// (tests/kernel/system/userasks.c):
-//
-//   - to make one (4): EINVAL with nothing to read, with a number given, or in fewer bytes than
-//     its record (16); EFAULT from nowhere; and then a user is refused (EPERM).
-//   - its flags (9), its name (10) and its workload (11): EINVAL with nothing beside, in too
-//     few bytes (16, 32 and 32), or of no port; the name and the workload are then read (EFAULT
-//     from nowhere); and what the port is is no work interval (EINVAL).
-//   - to end one (2): EINVAL with something beside or of none, and of one there is not.
-//   - to tell of one (3): EINVAL with nothing or of none or in fewer than 40 bytes, EFAULT from
-//     nowhere, and EINVAL of one there is not.
-//   - to join one (5): EINVAL with something beside; none is to leave, which succeeds whatever
-//     the length; a port is no work interval (EINVAL).
-//   - operations 6, 7 and 8, which the source does not have, are EINVAL asked with nothing, and
-//     stop asked with anything; every other number is ENOTSUP.
-//
-// Not measured, and stopping: root, or a program with an entitlement that names work intervals,
-// making one; a name of 32 bytes that does not end; a workload with a name.
-func sysWorkIntervalCtl(p *Process, a []uint64) int64 {
-	op, id, arg, length := uint32(a[0]), a[1], a[2], a[3]
-	noPort := uint32(id) == 0 || uint32(id) == ^uint32(0) // MACH_PORT_VALID
-	switch op {
-	case 2: // DESTROY
-		return -eINVAL
-	case 3: // NOTIFY
-		if arg == 0 || id == 0 || length < 40 {
-			return -eINVAL
-		}
-		p.read(arg, 40)
-		return -eINVAL
-	case 4: // CREATE2
-		if arg == 0 || id != 0 || length < 16 {
-			return -eINVAL
-		}
-		p.read(arg, 16)
-		if p.uid != 0 && !strings.Contains(p.entitlements, "work-interval") {
-			return -ePERM
-		}
-		p.unimplemented("work_interval_ctl making a work interval, by root or a program entitled to", a)
-		return -eNOSYS
-	case 5: // JOIN
-		if arg != 0 {
-			return -eINVAL
-		}
-		if id == 0 {
-			return 0
-		}
-		return -eINVAL
-	case 9: // GET_FLAGS
-		return -eINVAL
-	case 10: // SET_NAME
-		if arg == 0 || length < 32 || noPort {
-			return -eINVAL
-		}
-		if !slices.Contains(p.read(arg, 32), 0) {
-			p.unimplemented("work_interval_ctl naming a work interval with a name of 32 bytes that does not end", a)
-			return -eNOSYS
-		}
-		return -eINVAL
-	case 11: // SET_WORKLOAD_ID
-		if arg == 0 || length < 32 || noPort {
-			return -eINVAL
-		}
-		if le.Uint64(p.read(arg, 32)[8:]) != 0 {
-			p.unimplemented("work_interval_ctl giving a work interval a workload by name", a)
-			return -eNOSYS
-		}
-		return -eINVAL
-	case 6, 7, 8:
-		if id != 0 || arg != 0 || length != 0 {
-			p.unimplemented(fmt.Sprintf("work_interval_ctl operation %d, which the kernel's source does not have, asked with something", op), a)
-			return -eNOSYS
-		}
-		return -eINVAL
-	}
-	return -eNOTSUP
 }
 
 // newCoalitions are the two coalitions launchd makes for a thing it starts, one of each kind

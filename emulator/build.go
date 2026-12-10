@@ -913,6 +913,7 @@ type launchdJob struct {
 	agent                  bool
 	xpcService             bool                          // it is a service bundle of a framework's (see serviceBundles)
 	application            bool                          // and of the type Application: each process that has the framework its own
+	instances              bool                          // and one a process may have several of, each by an instance it names (_MultipleInstances)
 	service                map[string]any                // and what its Info.plist has as XPCService
 	path                   string                        // the plist it is of
 	raw                    map[string]any                // the plist, with what it has conditions on settled
@@ -1181,9 +1182,16 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 				switch key {
 				case "ServiceType", "RunLoopType":
 				case "_AdditionalProperties":
-					// What RunningBoard is told of the process: only that it neither manages
-					// nor is told of it is known, as there is nothing for launchd to do.
-					known = known && application && reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": false, "Reported": false}})
+					// What RunningBoard is told of the process: that it neither manages nor
+					// is told of it, or that it is not to freeze it, for neither of which
+					// there is anything for launchd to do.
+					// limit(unmeasured): a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running
+					known = known && application && (reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": false, "Reported": false}}) ||
+						reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"DisableFreezing": true}}))
+				case "_MultipleInstances":
+					several, ok := v.(bool)
+					known = known && ok && application
+					job.instances = several
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}
@@ -1801,7 +1809,11 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		for _, at := range images {
 			if job := apps[at][service]; job != nil {
-				return guestOf(job)
+				g, err := guestOf(job)
+				if g != nil {
+					g.instances = job.instances
+				}
+				return g, err
 			}
 		}
 		return nil, nil

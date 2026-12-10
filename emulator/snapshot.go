@@ -248,6 +248,17 @@ type snapPortObject struct {
 	ExcThreadID     uint32
 	ExcDone         bool
 	KextIntNotifier uint64
+	Work            *snapWorkInterval
+}
+
+// snapWorkInterval is a work interval, as each port of it and each thread in it has it: those
+// of one number are one.
+type snapWorkInterval struct {
+	ID      uint64
+	Flags   uint32
+	Creator uint32
+	Joined  bool
+	Waiting bool
 }
 
 type snapIOCursor struct {
@@ -665,6 +676,7 @@ type snapThread struct {
 	SigWaitOut   uint64
 	Fixed        bool
 	DarwinBG     bool
+	Work         *snapWorkInterval
 	ExcPorts     map[int]snapExcAction
 	SelfPortID   uint32
 	ReadPortID   uint32
@@ -857,11 +869,13 @@ type snapProcess struct {
 	Nice            int64
 	DarwinBG        bool
 	DarwinBGExt     bool
+	CAClientWork    bool
 	Kind            uint32
 	KindUnknown     string
 	Images          []string
 	AppServices     map[string]snapService
 	AppClientID     uint32
+	AppInstance     string
 	AppInstanceIDs  []uint32
 	Role            int32
 	IOPolicies      map[[2]uint32]uint32
@@ -1259,6 +1273,7 @@ type snapshotMachine struct {
 	Asked             map[string]bool
 	AskedOfUser       map[string]bool
 	Coalitions        uint64
+	WorkIntervals     uint64
 	CoalitionsHeld    map[uint64]bool
 	AuditSessions     []snapAuditSessionKV
 	AuditNext         uint32
@@ -1823,6 +1838,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Asked:             maps.Clone(m.asked),
 		AskedOfUser:       maps.Clone(m.askedOfUser),
 		Coalitions:        m.coalitions,
+		WorkIntervals:     m.workIntervals,
 		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
 		AuditNext:         m.auditNext,
 		AuditPorts:        map[uint32]uint32{},
@@ -2331,6 +2347,8 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 		return snapPortObject{Kind: "powerPlaneRoot"}, nil
 	case interestObject:
 		return snapPortObject{Kind: "interestObject"}, nil
+	case *workInterval:
+		return snapPortObject{Kind: "workInterval", Work: e.workInterval(v)}, nil
 	case *powerConnection:
 		return snapPortObject{Kind: "powerConnection", IOConnClos: v.closed}, nil
 	case auditSessionObject:
@@ -2827,11 +2845,13 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Nice:            p.nice,
 		DarwinBG:        p.darwinBG,
 		DarwinBGExt:     p.darwinBGExt,
+		CAClientWork:    p.caClientWork,
 		Kind:            p.kind,
 		KindUnknown:     p.kindUnknown,
 		Role:            p.role,
 		Images:          slices.Clone(p.images),
 		AppClientID:     e.procID(p.appClient),
+		AppInstance:     p.appInstance,
 		IOPolicies:      maps.Clone(p.iopolicies),
 		ThreadStart:     p.threadStart,
 		WQThread:        p.wqThread,
@@ -3103,6 +3123,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			SigWaitOut:   th.sigwaitOut,
 			Fixed:        th.fixed,
 			DarwinBG:     th.darwinBG,
+			Work:         e.workInterval(th.work),
 			ExcPorts:     map[int]snapExcAction{},
 			SelfPortID:   e.portID(th.self),
 			ReadPortID:   e.portID(th.read),
@@ -3626,7 +3647,7 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 
 type snapDecoder struct {
 	frames     map[int32]uint64 // the frames of saved pages that processes may not write, by their data (BlobIdx), held while decoding (see vmNewFrame)
-	beyond     []*socket // the guest's ends of connections beyond the machine, reset once restored
+	beyond     []*socket        // the guest's ends of connections beyond the machine, reset once restored
 	snap       *Snapshot
 	m          *Machine
 	cfg        SnapshotRunConfig
@@ -3634,6 +3655,7 @@ type snapDecoder struct {
 	procs      map[uint32]*Process
 	threads    map[uint32]*thread
 	ports      map[uint32]*port
+	works      map[uint64]*workInterval
 	shareds    map[uint32]*sharedMemory
 	spans      map[uint32]*span
 	fds        map[uint32]fd
@@ -3659,6 +3681,27 @@ func (d *snapDecoder) absTime(relNs int64) time.Time {
 }
 
 func (d *snapDecoder) proc(id uint32) *Process { return d.procs[id] } // 0 is never an id
+
+// workInterval is a saved work interval as it is saved by whatever holds it.
+func (e *snapEncoder) workInterval(w *workInterval) *snapWorkInterval {
+	if w == nil {
+		return nil
+	}
+	return &snapWorkInterval{ID: w.id, Flags: w.flags, Creator: e.procID(w.creator), Joined: w.joined, Waiting: w.waiting}
+}
+
+// workInterval is the one work interval that everything saved with its number held.
+func (d *snapDecoder) workInterval(s *snapWorkInterval) *workInterval {
+	if s == nil {
+		return nil
+	}
+	w := d.works[s.ID]
+	if w == nil {
+		w = &workInterval{id: s.ID, flags: s.Flags, creator: d.proc(s.Creator), joined: s.Joined, waiting: s.Waiting}
+		d.works[s.ID] = w
+	}
+	return w
+}
 
 func (d *snapDecoder) thread(id uint32) *thread { return d.threads[id] } // 0 is never an id
 
@@ -3780,6 +3823,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		fifoPipes:            map[hostFile]*pipe{},
 		clock:                clk,
 		coalitions:           s.state.Coalitions,
+		workIntervals:        s.state.WorkIntervals,
 		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),
 		auditSessions:        map[uint32]*auditInfo{},
 		auditNext:            s.state.AuditNext,
@@ -3952,6 +3996,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		procs:     map[uint32]*Process{},
 		threads:   map[uint32]*thread{},
 		ports:     map[uint32]*port{},
+		works:     map[uint64]*workInterval{},
 		shareds:   map[uint32]*sharedMemory{},
 		spans:     map[uint32]*span{},
 		fds:       map[uint32]fd{},
@@ -4669,6 +4714,8 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		return powerPlaneRoot{}, nil
 	case "interestObject":
 		return interestObject{}, nil
+	case "workInterval":
+		return d.workInterval(o.Work), nil
 	case "powerConnection":
 		return &powerConnection{m: d.m, closed: o.IOConnClos}, nil
 	case "auditSession":
@@ -5260,7 +5307,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.rlimits = cloneMapOrNew(ps.Rlimits)
 	p.cmask, p.cmaskSet = ps.Cmask, ps.CmaskSet
-	p.nice, p.darwinBG, p.darwinBGExt = ps.Nice, ps.DarwinBG, ps.DarwinBGExt
+	p.nice, p.darwinBG, p.darwinBGExt, p.caClientWork = ps.Nice, ps.DarwinBG, ps.DarwinBGExt, ps.CAClientWork
 	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
 	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
@@ -5302,6 +5349,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.guardVals = cloneMapOrNew(ps.GuardVals)
 	p.images = slices.Clone(ps.Images)
 	p.appClient = d.proc(ps.AppClientID)
+	p.appInstance = ps.AppInstance
 	for _, aid := range ps.AppInstanceIDs {
 		if ap := d.proc(aid); ap != nil {
 			p.appInstances = append(p.appInstances, ap)
@@ -5508,6 +5556,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.importance, th.sigwait, th.sigwaitOut = ts.Importance, ts.SigWait, ts.SigWaitOut
 		th.fixed, th.darwinBG = ts.Fixed, ts.DarwinBG
+		th.work = d.workInterval(ts.Work)
 		th.excPorts = map[int]excAction{}
 		for k, ea := range ts.ExcPorts {
 			th.excPorts[k] = excAction{port: d.port(ea.PortID), behavior: ea.Behavior, flavor: ea.Flavor}

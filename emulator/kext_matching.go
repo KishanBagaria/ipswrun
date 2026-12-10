@@ -112,15 +112,22 @@ func (k *kextHost) hookServiceMatching() {
 		"__ZN9IOService15serviceMatchingEPK8OSString11OSSharedPtrI12OSDictionaryE",
 		"__ZN9IOService15serviceMatchingEPKcP12OSDictionary",
 		"__ZN9IOService15serviceMatchingEPKc11OSSharedPtrI12OSDictionaryE",
+		// A service's name is its class's unless its driver gives it another, so one looked
+		// for by name (IOService::nameMatching) is looked for as a class is.
+		// limit(divergence): a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started
+		"__ZN9IOService12nameMatchingEPK8OSStringP12OSDictionary",
+		"__ZN9IOService12nameMatchingEPK8OSString11OSSharedPtrI12OSDictionaryE",
+		"__ZN9IOService12nameMatchingEPKcP12OSDictionary",
+		"__ZN9IOService12nameMatchingEPKc11OSSharedPtrI12OSDictionaryE",
 	} {
 		fn := k.symByName[sym]
 		if fn == 0 {
 			continue
 		}
 		if strings.Contains(sym, "OSString") {
-			k.patchAddr(fn, "IOService::serviceMatching", kpiServiceMatchingOSString)
+			k.patchAddr(fn, "IOService::serviceMatching or nameMatching", kpiServiceMatchingOSString)
 		} else {
-			k.patchAddr(fn, "IOService::serviceMatching", kpiServiceMatchingCString)
+			k.patchAddr(fn, "IOService::serviceMatching or nameMatching", kpiServiceMatchingCString)
 		}
 	}
 	if fn := k.symByName["__ZN16IOPlatformExpert25lookUpInterruptControllerEP8OSSymbol"]; fn != 0 && getCStr != 0 {
@@ -180,6 +187,52 @@ func (k *kextHost) startDeviceDrivers(class string) {
 	for _, node := range nodes {
 		k.catalogueDevice(node, "a "+class)
 	}
+	if len(nodes) == 0 {
+		k.startDriversOver(class, 0)
+	}
+}
+
+// startDriversOver catalogues the drivers of the class that are to start on what a device
+// tree's device's driver makes (as IOSurfaceParavirtMapperService is, on the
+// IOSurfaceParavirtMapperDevice of iosurface-mapper), and that device's with them: a
+// personality of exactly the class, whose provider is a kind a device's driver is, or is itself
+// such a personality's class. It says whether any was.
+func (k *kextHost) startDriversOver(class string, depth int) bool {
+	info := k.m.bundleInfo()
+	if info == nil || depth > 4 {
+		return false
+	}
+	var tables []any
+	for _, provider := range slices.Sorted(maps.Keys(info.byProvider)) {
+		if provider == "IOService" || provider == resourcesClass || provider == class {
+			continue
+		}
+		for _, pers := range info.byProvider[provider] {
+			key := pers.bundle + "\x00" + pers.name
+			if pers.class != class || k.catalogued[key] {
+				continue
+			}
+			under := false
+			for _, dp := range k.dtPersonalities() {
+				if k.kindOf(dp.pers, provider) {
+					k.catalogueDevice(dp.node, "a "+class+", which is on a "+provider)
+					under = true
+				}
+			}
+			if !under && !k.startDriversOver(provider, depth+1) {
+				continue
+			}
+			k.catalogued[key] = true
+			if err := k.loadBundle(pers.bundle, 0); err != nil {
+				stopKind(StopUnimplemented, "kext host: loading %s, whose %s is on a %s: %v", pers.bundle, pers.name, provider, err)
+			}
+			tables = append(tables, catalogueTable(pers))
+		}
+	}
+	if len(tables) > 0 {
+		k.addDrivers(tables, true)
+	}
+	return len(tables) > 0
 }
 
 // startInterruptController catalogues the driver of the interrupt controller of that name, the

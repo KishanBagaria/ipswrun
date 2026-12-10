@@ -33,6 +33,20 @@ func migVMRegion(p *Process, body []byte) migReply {
 	if count < 9 {
 		return migCode(kernInvalidArg)
 	}
+	at, info := p.regionBasicInfo(addr)
+	if at == nil {
+		return migCode(kernInvalidAddress)
+	}
+	return migReply{
+		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(9), info),
+		complex: true,
+	}
+}
+
+// regionBasicInfo is the region of a process an address is in, or the next one after it (nil
+// where there is none), and what mach_vm_region says of it in its basic kind of 64 bits: nine
+// words (see migVMRegion).
+func (p *Process) regionBasicInfo(addr uint64) (*region, []byte) {
 	var at *region
 	for _, r := range p.regions {
 		if r.end > addr && (at == nil || r.start < at.start) {
@@ -40,7 +54,7 @@ func migVMRegion(p *Process, body []byte) migReply {
 		}
 	}
 	if at == nil {
-		return migCode(kernInvalidAddress)
+		return nil, nil
 	}
 	most, inherit := at.maxProt(), at.inheritance()
 	shared := uint32(0)
@@ -51,11 +65,7 @@ func migVMRegion(p *Process, body []byte) migReply {
 	if at.shared != nil {
 		into = at.off
 	}
-	info := slices.Concat(le32(at.prot(), most, inherit, shared, 0), le64(into), le32(at.behavior, 0))
-	return migReply{
-		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(9), info[:36]),
-		complex: true,
-	}
+	return at, slices.Concat(le32(at.prot(), most, inherit, shared, 0), le64(into), le32(at.behavior, 0))[:36]
 }
 
 // migVMRegionRecurse is mach_vm_region_recurse (4815): returns vm_region_submap_short_info_64

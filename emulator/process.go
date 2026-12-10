@@ -494,12 +494,14 @@ type Process struct {
 	cmaskSet        bool
 	nice            int64                // setpriority's, of the process
 	darwinBG        bool                 // setpriority(PRIO_DARWIN_PROCESS, 0/self, PRIO_DARWIN_BG) (TASK_POLICY_INTERNAL)
+	caClientWork    bool                 // it has made the work interval of an application's drawing, which is made once (see workintervals.go)
 	darwinBGExt     bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
 	kind            uint32               // the kind of process it was started as (posix_spawn's process type), handed on (see sysSetpriority)
 	kindUnknown     string               // why its kind is not known, where it is not
 	images          []string             // the images it told launchd it loaded (routine 800), whose Application services it may connect to
 	appServices     map[string]*service  // the services of its own launchd domain (pid/<pid>): Application service bundles, by name
 	appClient       *Process             // the process an Application service bundle's process was started for
+	appInstance     string               // and which of its client's instances of the service it is, if the client names them
 	appInstances    []*Process           // and those started for this one, which end with it
 	role            int32                // the role it has before the user (PRIO_DARWIN_ROLE)
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}

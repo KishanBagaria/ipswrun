@@ -29,12 +29,13 @@ type Machine struct {
 	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
 	dumpAsked atomic.Bool
 	// The pages of a shared cache that a process has read from the build (see cachePages).
-	cachePages     map[cachePage][]byte
+	cachePages map[cachePage][]byte
 	// The frames the processes point at for the pages of a shared cache they may not write, held
 	// here until the machine closes (see shareCachePages).
-	cacheFrames map[cachePage]uint64
-	framer      frameSharer
+	cacheFrames    map[cachePage]uint64
+	framer         frameSharer
 	coalitions     uint64                     // how many coalitions launchd has made for what it started (see newCoalitions)
+	workIntervals  uint64                     // how many work intervals have been made (see workintervals.go)
 	coalitionsHeld map[uint64]bool            // the coalitions held in the background (see sysCoalitionPolicy)
 	auditSessions  map[uint32]*auditInfo      // the audit sessions there are (see auditInfoOf)
 	auditNext      uint32                     // the number the next audit session of the kernel's numbering has
@@ -241,6 +242,10 @@ type Guest struct {
 	// checks in the old way (see launchdCheckIn).
 	Job    *Job
 	client *Process // the process it is an Application service bundle's process of, whose own its services are
+	// Of an Application service bundle's: that its client may have several processes of it,
+	// and which of them this is, as its client named it (see appService).
+	instances bool
+	instance  string
 }
 
 // Job is what a launchd plist says of a daemon, of what launchd says back to it.
@@ -471,10 +476,11 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		services = m.userServices
 	}
 	if g.client != nil { // an Application service bundle's, its client's alone
-		services, p.appClient = g.client.appServices, g.client
+		services, p.appClient, p.appInstance = g.client.appServices, g.client, g.instance
 		g.client.appInstances = append(g.client.appInstances, p)
 	}
 	for _, name := range g.Services {
+		name += g.instance
 		if s := services[name]; s != nil { // looked up already, and waited for (see onDemand)
 			s.provider = p
 		} else {

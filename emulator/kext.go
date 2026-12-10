@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/blacktop/go-macho"
@@ -166,6 +167,7 @@ type kextHost struct {
 	rwLocks           map[uint64]kextRWLock      // lck_rw_t* -> {readers, exclusive}
 	recLocks          map[uint64]int             // IORecursiveLock* -> recursive hold depth
 	recLockAt         *[2]uint64                 // where an IORecursiveLock keeps its holder and count (recLockFields)
+	wlGateLockOff     uint64                     // IOWorkLoop::gateLock offset (workLoopFields)
 	semaphores        map[uint64]int64           // semaphore_t -> current count
 	cmdGates          map[uint64]kextCmdGate     // IOCommandGate* -> {owner, action}
 	threadCalls       map[uint64]*kextThreadCall // thread_call_t -> what it runs
@@ -182,6 +184,7 @@ type kextHost struct {
 	ro                *kextROZones                 // the kernel's read-only zones (kext_zones.go)
 	devices           []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
 	creds             map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
+	procCred          map[*Process]uint64          // each process's own credential (p_ucred), holding one reference
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
 	interestHandler   uint64                       // the handler they are registered with
@@ -204,6 +207,10 @@ type kextHost struct {
 	supers            map[string][2]string // each class's superclass, and the bundle that has it
 	platformIC        uint64               // the platform's interrupt controller (kext_interrupts.go)
 	externalInterrupt uint64               // its externalInterrupt, which takes the processor's interrupt
+	gfx               gfxHost              // the host's graphics devices, once a kext has touched one (avp_gfx.go)
+	gfxMemory         []byte               // the guest's physical memory as the host's graphics devices see it, from kextSharedBase on
+	allocationNames   map[uint64]uint64    // by kernel thread, whom its allocations are counted for while a kext has said (thread_set_allocation_name)
+	gfxRaised         atomic.Uint32        // the graphics devices whose interrupt the host has raised and the machine has not taken
 	gic               *avpGIC              // the device's interrupt controller, where it is modelled (avp_gic.go)
 	pcie              *pcieHost            // the device's PCIe, where it is modelled (avp_pcie.go), whose drivers start at boot
 	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
@@ -1514,6 +1521,15 @@ func (k *kextHost) callNow(fn uint64, args ...uint64) uint64 {
 	saved := k.saveRegs()
 	defer k.restoreRegs(saved)
 
+	if k.ro != nil && k.thread == nil {
+		if tro := k.u64(kextThreadAddr + k.ro.threadOff); tro != 0 {
+			at := tro + k.ro.taskOff
+			prev := k.u64(at)
+			k.write(at, le64(k.taskFor(k.caller)))
+			defer k.write(at, le64(prev))
+		}
+	}
+
 	// Align stack below current SP so nested calls never overlap caller frames.
 	sp := saved.sp
 	if sp == 0 {
@@ -1745,9 +1761,13 @@ func (k *kextHost) mapSharedInKext(s *sharedMemory) uint64 {
 		return sm.addr
 	}
 	size := uint64(len(s.data))
-	addr := k.sharedNext
-	k.sharedNext = align(addr+size+pageSize, pageSize) // 1 guard page between buffers
+	addr := s.home // where the host's graphics devices have it, if they were shown it (see gfxAdopt)
+	if addr == 0 {
+		addr = k.sharedNext
+		k.sharedNext = align(addr+size+pageSize, pageSize) // 1 guard page between buffers
+	}
 	s.retain()
+	k.gfxAdopt(s, addr)
 	k.uc.memMapHost(addr, s.data, 0, size, 3)
 	for a := addr; a < addr+size; a += pageSize {
 		k.mapped[a/pageSize] = 3
@@ -1817,6 +1837,12 @@ func (k *kextHost) bsdProcFor(p *Process) uint64 {
 func (k *kextHost) releaseProcess(p *Process) {
 	if k == nil || p == nil {
 		return
+	}
+	if at, ok := k.procCred[p]; ok {
+		delete(k.procCred, p)
+		if k.uc != nil {
+			k.unrefCred(at)
+		}
 	}
 	if b, ok := k.procToBSD[p]; ok {
 		delete(k.procToBSD, p)

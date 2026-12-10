@@ -135,6 +135,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiExportObjectToClient":             kpiExportObjectToClient,
 	"kpiRegisterService":                  kpiRegisterService,
 	"kpiWorkLoopAlloc":                    kpiWorkLoopAlloc,
+	"kpiWorkLoopOpenGate":                 kpiWorkLoopOpenGate,
 	"kpiCommandGateAlloc":                 kpiCommandGateAlloc,
 	"kpiCommandGateRunAction":             kpiCommandGateRunAction,
 	"kpiCommandGateRunCommand":            kpiCommandGateRunCommand,
@@ -160,31 +161,48 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiLogNoop":                          kpiLogNoop,
 	"kpiPanic":                            kpiPanic,
 	// kext_kpi.go additions
-	"kpiZallocPermanent":         kpiZallocPermanent,
-	"kpiMDWithAddress":           kpiMDWithAddress,
-	"kpiMDDMACommandOperation":   kpiMDDMACommandOperation,
-	"kpiMDGetPhysicalSegment":    kpiMDGetPhysicalSegment,
-	"kpiCSGetCDHash":             kpiCSGetCDHash,
-	"kpiCommandGateInit":         kpiCommandGateInit,
-	"kpiThreadCallLaterInternal": kpiThreadCallLaterInternal,
-	"kpiWaitqWakeupNThreads":     kpiWaitqWakeupNThreads,
-	"kpiSemaphoreWaitInternal":   kpiSemaphoreWaitInternal,
-	"kpiPRNGGenerate":            kpiPRNGGenerate,
+	"kpiZallocPermanent":                     kpiZallocPermanent,
+	"kpiMDWithAddress":                       kpiMDWithAddress,
+	"kpiMDDMACommandOperation":               kpiMDDMACommandOperation,
+	"kpiMDGetPhysicalSegment":                kpiMDGetPhysicalSegment,
+	"kpiCSGetCDHash":                         kpiCSGetCDHash,
+	"kpiProcGetCDHash":                       kpiProcGetCDHash,
+	"kpiThreadSetAllocationName":             kpiThreadSetAllocationName,
+	"kpiWireLevelMonitor":                    kpiWireLevelMonitor,
+	"kpiAbsolutetimeToNanoseconds":           kpiAbsolutetimeToNanoseconds,
+	"kpiNanosecondsToAbsolutetime":           kpiNanosecondsToAbsolutetime,
+	"kpiNanotimeToAbsolutetime":              kpiNanotimeToAbsolutetime,
+	"kpiClockIntervalToAbsolutetimeInterval": kpiClockIntervalToAbsolutetimeInterval,
+	"kpiClockAbsolutetimeIntervalToDeadline": kpiClockAbsolutetimeIntervalToDeadline,
+	"kpiAbsolutetimeToMicrotime":             kpiAbsolutetimeToMicrotime,
+	"kpiClockGetSystemMicrotime":             kpiClockGetSystemMicrotime,
+	"kpiClockGetSystemNanotime":              kpiClockGetSystemNanotime,
+	"kpiSetAsyncReference64Task":             kpiSetAsyncReference64Task,
+	"kpiCommandGateInit":                     kpiCommandGateInit,
+	"kpiThreadCallLaterInternal":             kpiThreadCallLaterInternal,
+	"kpiWaitqWakeupNThreads":                 kpiWaitqWakeupNThreads,
+	"kpiSemaphoreWaitInternal":               kpiSemaphoreWaitInternal,
+	"kpiPRNGGenerate":                        kpiPRNGGenerate,
 	// kext_interest.go
 	"kpiInterestHandler": kpiInterestHandler,
 	// kext_mmio.go
 	"kpiMDWithPhysicalAddress": kpiMDWithPhysicalAddress,
 	"kpiPmapFindPhys":          kpiPmapFindPhys,
 	// kext_threads.go
-	"kpiThreadTerminate":      kpiThreadTerminate,
-	"kpiIOLockSleep":          kpiIOLockSleep,
-	"kpiLckMtxSleep":          kpiLckMtxSleep,
-	"kpiThreadWakeupThread":   kpiThreadWakeupThread,
-	"kpiAssertWait":           kpiAssertWait,
-	"kpiThreadBlock":          kpiThreadBlock,
-	"kpiThreadBlockParameter": kpiThreadBlockParameter,
-	"kpiIOLockWakeup":         kpiIOLockWakeup,
-	"kpiThreadWakeupPrim":     kpiThreadWakeupPrim,
+	"kpiThreadTerminate":                     kpiThreadTerminate,
+	"kpiIOLockSleep":                         kpiIOLockSleep,
+	"kpiLckMtxSleep":                         kpiLckMtxSleep,
+	"kpiThreadWakeupThread":                  kpiThreadWakeupThread,
+	"kpiAssertWait":                          kpiAssertWait,
+	"kpiAssertWaitDeadline":                  kpiAssertWaitDeadline,
+	"kpiMachVMRegion":                        kpiMachVMRegion,
+	"kpiMachMsgSendFromKernel":               kpiMachMsgSendFromKernel,
+	"kpiMachMsgSendFromKernelProper":         kpiMachMsgSendFromKernelProper,
+	"kpiKernelMachMsgSendWithBuilderOptions": kpiKernelMachMsgSendWithBuilderOptions,
+	"kpiThreadBlock":                         kpiThreadBlock,
+	"kpiThreadBlockParameter":                kpiThreadBlockParameter,
+	"kpiIOLockWakeup":                        kpiIOLockWakeup,
+	"kpiThreadWakeupPrim":                    kpiThreadWakeupPrim,
 	// kext_zones.go
 	"kpiZallocRO":          kpiZallocRO,
 	"kpiZfreeRO":           kpiZfreeRO,
@@ -335,6 +353,8 @@ type snapKextCred struct {
 	Label        uint64
 	Entitlements uint64
 	Audit        uint64
+	AuditSession uint32
+	AuditMasks   [2]uint32
 }
 
 type snapKextInterest struct {
@@ -368,6 +388,7 @@ type snapKextKernelThread struct {
 	Sleeping   bool
 	Depth      int
 	WakeResult uint64
+	DeadlineNs int64
 	Asserted   uint64
 	Woken      bool
 	Cont       uint64
@@ -460,6 +481,7 @@ type kextHostSnap struct {
 	RWLocks           map[uint64]snapKextRWLock
 	RecLocks          map[uint64]int
 	RecLockAt         *[2]uint64
+	WlGateLockOff     uint64
 	Semaphores        map[uint64]int64
 	CmdGates          map[uint64]snapKextCmdGate
 	ThreadCalls       []kextThreadCallSnap
@@ -473,6 +495,7 @@ type kextHostSnap struct {
 	RootNub           uint64
 	RO                *snapKextROZones
 	Creds             map[uint64]snapKextCred
+	ProcCred          map[uint32]uint64
 	Labels            map[uint64]map[uint32]uint64
 	Interests         []snapKextInterest
 	CredLabelAt       uint64
@@ -503,6 +526,11 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	}
 	if k.thread != nil || len(k.inPlace) != 0 {
 		return nil, fmt.Errorf("cannot snapshot kextHost while a kernel thread is running")
+	}
+	if k.gfx != nil {
+		// What the host's devices hold of the guest (its tasks, its surfaces, what it has
+		// drawn) is the host's framework's, which gives no way to take it or put it back.
+		return nil, fmt.Errorf("cannot snapshot kextHost once the host's graphics devices are in use")
 	}
 	var avp *avpSnap
 	if k.gic != nil || k.pcie != nil || len(k.devices) != 0 {
@@ -555,6 +583,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		IPCKernelMapAddr:   k.ipcKernelMapAddr,
 		RWLocks:            make(map[uint64]snapKextRWLock, len(k.rwLocks)),
 		RecLocks:           maps.Clone(k.recLocks),
+		WlGateLockOff:      k.wlGateLockOff,
 		Semaphores:         maps.Clone(k.semaphores),
 		CmdGates:           make(map[uint64]snapKextCmdGate, len(k.cmdGates)),
 		ThreadCallQueue:    slices.Clone(k.threadCallQueue),
@@ -623,6 +652,16 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 				Label:        c.label,
 				Entitlements: c.entitlements,
 				Audit:        c.audit,
+				AuditSession: c.auditSession,
+				AuditMasks:   c.auditMasks,
+			}
+		}
+	}
+	if len(k.procCred) > 0 {
+		ks.ProcCred = make(map[uint32]uint64, len(k.procCred))
+		for p, at := range k.procCred {
+			if pid := e.procID(p); pid != 0 {
+				ks.ProcCred[pid] = at
 			}
 		}
 	}
@@ -660,6 +699,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 			Sleeping:   t.sleeping,
 			Depth:      t.depth,
 			WakeResult: t.wakeResult,
+			DeadlineNs: e.relTime(t.deadline),
 			Asserted:   t.asserted,
 			Woken:      t.woken,
 			Cont:       t.cont,
@@ -905,6 +945,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		ipcKernelMapAddr:   ks.IPCKernelMapAddr,
 		rwLocks:            make(map[uint64]kextRWLock, len(ks.RWLocks)),
 		recLocks:           maps.Clone(ks.RecLocks),
+		wlGateLockOff:      ks.WlGateLockOff,
 		semaphores:         maps.Clone(ks.Semaphores),
 		cmdGates:           make(map[uint64]kextCmdGate, len(ks.CmdGates)),
 		threadCalls:        map[uint64]*kextThreadCall{},
@@ -915,6 +956,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		resourcesWorkLoop:  ks.ResourcesWorkLoop,
 		rootNub:            ks.RootNub,
 		creds:              map[uint64]*kextCred{},
+		procCred:           map[*Process]uint64{},
 		labels:             map[uint64]map[uint32]uint64{},
 		interests:          map[uint64]*kextInterest{},
 		credLabelAt:        ks.CredLabelAt,
@@ -973,6 +1015,13 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 			label:        c.Label,
 			entitlements: c.Entitlements,
 			audit:        c.Audit,
+			auditSession: c.AuditSession,
+			auditMasks:   c.AuditMasks,
+		}
+	}
+	for pid, at := range ks.ProcCred {
+		if p := d.proc(pid); p != nil {
+			k.procCred[p] = at
 		}
 	}
 	for addr, slots := range ks.Labels {
@@ -1001,6 +1050,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 			sleeping:   kt.Sleeping,
 			depth:      kt.Depth,
 			wakeResult: kt.WakeResult,
+			deadline:   d.absTime(kt.DeadlineNs),
 			asserted:   kt.Asserted,
 			woken:      kt.Woken,
 			cont:       kt.Cont,

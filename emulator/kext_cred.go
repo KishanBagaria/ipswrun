@@ -15,6 +15,8 @@ type kextCred struct {
 	label        uint64
 	entitlements uint64 // the OSEntitlements AMFI made for the label, if any
 	audit        uint64 // the audit session it points to (cr_audit.as_aia_p)
+	auditSession uint32
+	auditMasks   [2]uint32
 }
 
 const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
@@ -25,7 +27,7 @@ func (k *kextHost) newCred(p *Process) uint64 {
 	}
 	off, labeled := k.credLabelOffset()
 	c := k.mallocZero(max(0x100, off+24)) // to the end of cr_audit
-	cred := &kextCred{uid: p.uid, gid: p.gid, ids: p.ids(), refs: 1}
+	cred := &kextCred{uid: p.uid, gid: p.gid, ids: p.ids(), refs: 1, auditSession: p.auditSessionOf(), auditMasks: p.auditMasks}
 	k.creds[c] = cred
 	if labeled {
 		cred.label = k.mallocZero(0x40)
@@ -118,7 +120,7 @@ func (k *kextHost) cred(at uint64, what string) *kextCred {
 }
 
 func (k *kextHost) installCredKPIs() {
-	k.creds, k.labels = map[uint64]*kextCred{}, map[uint64]map[uint32]uint64{}
+	k.creds, k.procCred, k.labels = map[uint64]*kextCred{}, map[*Process]uint64{}, map[uint64]map[uint32]uint64{}
 	k.patchSymbol("_mac_label_get", kpiMacLabelGet)
 	k.patchSymbol("_mac_label_set", kpiMacLabelSet)
 	k.patchSymbol("_kauth_cred_proc_ref", kpiKauthCredProcRef)
@@ -153,14 +155,45 @@ func kpiMacLabelSet(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// credFor returns a retained reference to p's current credential (proc->p_ucred), keeping one
+// reference on the process itself so callers that borrow from cr_label after unref (as AMFI's
+// getOSEntitlements(proc) does) still see a live object while p runs.
+func (k *kextHost) credFor(p *Process) uint64 {
+	if p == nil {
+		return 0
+	}
+	ids := p.ids()
+	session := p.auditSessionOf()
+	if at := k.procCred[p]; at != 0 {
+		if c := k.creds[at]; c != nil && c.uid == p.uid && c.gid == p.gid && c.ids == ids &&
+			c.auditSession == session && c.auditMasks == p.auditMasks &&
+			!(c.entitlements == 0 && k.inited[amfiBundle] && len(p.entitlementsDER) > 0) {
+			c.refs++
+			return at
+		}
+		delete(k.procCred, p)
+		k.unrefCred(at)
+	}
+	at := k.newCred(p)
+	if at == 0 {
+		return 0
+	}
+	if k.procCred == nil {
+		k.procCred = map[*Process]uint64{}
+	}
+	k.procCred[p] = at
+	k.creds[at].refs++
+	return at
+}
+
 // kauth_cred_proc_ref(proc): the process's credential, with a reference.
 func kpiKauthCredProcRef(k *kextHost) {
-	k.setX(0, k.newCred(k.bsdToProc[k.x(0)]))
+	k.setX(0, k.credFor(k.bsdToProc[k.x(0)]))
 }
 
 // kauth_cred_get_with_ref(): the calling thread's, with a reference.
 func kpiKauthCredGetWithRef(k *kextHost) {
-	k.setX(0, k.newCred(k.caller))
+	k.setX(0, k.credFor(k.caller))
 }
 
 func kpiKauthCredRef(k *kextHost) {
@@ -168,9 +201,7 @@ func kpiKauthCredRef(k *kextHost) {
 	k.setX(0, 0)
 }
 
-// kauth_cred_unref(kauth_cred_t *credp): the reference is let go and *credp made NOCRED.
-func kpiKauthCredUnref(k *kextHost) {
-	at := k.u64(k.x(0))
+func (k *kextHost) unrefCred(at uint64) {
 	c := k.cred(at, "kauth_cred_unref")
 	if c.refs--; c.refs == 0 {
 		if c.label != 0 {
@@ -195,6 +226,11 @@ func kpiKauthCredUnref(k *kextHost) {
 		delete(k.creds, at)
 		k.free(at)
 	}
+}
+
+// kauth_cred_unref(kauth_cred_t *credp): the reference is let go and *credp made NOCRED.
+func kpiKauthCredUnref(k *kextHost) {
+	k.unrefCred(k.u64(k.x(0)))
 	k.write(k.x(0), le64(0))
 	k.setX(0, 0)
 }

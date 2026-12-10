@@ -114,6 +114,22 @@ func (k *kextHost) installRPCKPITraps() error {
 		k.patchAny([]string{"_mach_msg_rpc_from_kernel_proper"}, kpiMachMsgRPCFromKernelProper)
 	}
 	k.patchAny([]string{"_ipc_port_release_send"}, kpiLockNoop)
+	k.patchAny([]string{"_mach_msg_send_from_kernel_proper"}, kpiMachMsgSendFromKernelProper)
+	k.patchAny([]string{"_mach_msg_send_from_kernel_with_options"}, kpiMachMsgSendFromKernel)
+	if b := k.symByName["_kernel_mach_msg_send_with_builder"]; b != 0 {
+		if inner := k.tailBranchTarget(b, 8); inner != 0 {
+			k.patchAddr(inner, "_kernel_mach_msg_send_with_builder_options", kpiKernelMachMsgSendWithBuilderOptions)
+		}
+	}
+	if k.symByName["_mach_msg_send_from_kernel_with_options"] == 0 {
+		// A kernel that keeps the call to itself has it where its data queue's notification,
+		// which makes no other call, calls it (IODataQueue.cpp).
+		if notify := k.symByName["__ZN11IODataQueue29sendDataAvailableNotificationEv"]; notify != 0 {
+			if send := k.firstBL(notify, 24); send != 0 && k.symByAddr[send] == "" {
+				k.patchAddr(send, "_mach_msg_send_from_kernel_with_options", kpiMachMsgSendFromKernel)
+			}
+		}
+	}
 	k.patchAny([]string{"_mach_msg_destroy_from_kernel_proper"}, kpiMachMsgDestroyFromKernelProper)
 
 	k.patchAny([]string{"_vm_map_copyin"}, kpiVMMapCopyin)
@@ -480,5 +496,86 @@ func kpiMachMsgRPCFromKernelProper(k *kextHost) {
 	if len(kReplyBody) > 0 {
 		k.write(msgAddr+32, kReplyBody)
 	}
+	k.setX(0, 0)
+}
+
+// kpiMachMsgSendFromKernel is mach_msg_send_from_kernel_with_options(msg, size, option,
+// timeout): a message the kernel sends and waits for no answer to, as a data queue's that
+// tells whoever reads it that there is something in it (IODataQueue). Only a message of
+// nothing but its header and bytes is sent, with a send right the kernel keeps
+// (MACH_MSG_TYPE_COPY_SEND) and no port to answer to; any other stops the run. A port that is
+// gone is MACH_SEND_INVALID_DEST. One whose queue is full, where the sender will not wait
+// (MACH_SEND_TIMEOUT, and no time), is MACH_SEND_TIMED_OUT, as ipc_mqueue_send has it; where
+// it would wait, the run stops.
+func kpiMachMsgSendFromKernel(k *kextHost) {
+	k.sendFromKernel(k.x(0), uint64(uint32(k.x(1))), k.x(2), uint32(k.x(3)))
+}
+
+// kpiMachMsgSendFromKernelProper is mach_msg_send_from_kernel_proper(msg, send_size): the same
+// send with no options, so one that would wait for room in the queue stops the run.
+func kpiMachMsgSendFromKernelProper(k *kextHost) {
+	k.sendFromKernel(k.x(0), uint64(uint32(k.x(1))), 0, 0)
+}
+
+// kpiKernelMachMsgSendWithBuilderOptions is kernel_mach_msg_send_with_builder_internal(
+// desc_count, payload_size, option, timeout, message_moved, builder), which
+// kernel_mach_msg_send_with_builder goes on to (osfmk/kern/ipc_mig.c): the kernel makes the
+// message, a header and after it the payload, has the block fill it in, and sends it.
+// message_moved is made false and left so, as the kernel leaves it. A message with descriptors
+// stops the run.
+func kpiKernelMachMsgSendWithBuilderOptions(k *kextHost) {
+	const header = 32 // mach_msg_header_t as the kernel has it, its ports pointers
+	descCount, payloadSize, option, timeout, moved, block := uint64(uint32(k.x(0))), uint64(uint32(k.x(1))), k.x(2), uint32(k.x(3)), k.x(4), k.x(5)
+	if moved != 0 {
+		k.write(moved, le32(0))
+	}
+	if descCount != 0 || block == 0 || payloadSize > 1<<20 {
+		stopKind(StopUnimplemented, "kext kernel_mach_msg_send_with_builder: %d descriptors, a payload of %d bytes, block %#x\n%s", descCount, payloadSize, block, k.backtrace())
+	}
+	size := header + payloadSize
+	buf := k.mallocZero(size)
+	defer k.free(buf)
+	var payload uint64
+	if payloadSize != 0 {
+		payload = buf + header
+	}
+	// The block's invoke pointer is signed where the kernel is; kexts run with nothing checking
+	// signatures, and what is left above an address is taken off.
+	invoke := k.u64(block+16) & 0xFFFFFFFFFFFF
+	k.call(invoke, block, buf, 0, payload)
+	k.write(buf, le32(k.u32(buf)&^bitsComplex))
+	k.sendFromKernel(buf, size, option, timeout)
+}
+
+func (k *kextHost) sendFromKernel(msg, size, option uint64, timeout uint32) {
+	const (
+		sendInvalidData = 0x10000002
+		sendInvalidDest = 0x10000003
+		sendTimedOut    = 0x10000004
+		sendTimeout     = 0x10 // MACH_SEND_TIMEOUT
+	)
+	if msg == 0 || size < 32 || size > 1<<20 {
+		k.setX(0, sendInvalidData)
+		return
+	}
+	header := k.read(msg, 32)
+	bits, remote, local, id := le.Uint32(header), le.Uint64(header[8:]), le.Uint64(header[16:]), le.Uint32(header[28:])
+	if bits&bitsComplex != 0 || bits&0x1f != copySend || bits>>8&0x1f != 0 || local != 0 {
+		stopKind(StopUnimplemented, "kext mach_msg_send_from_kernel_with_options: a message of bits %#x (id %d) with a port to answer to %#x\n%s", bits, id, local, k.backtrace())
+	}
+	q := k.ipcPorts[remote]
+	if q == nil || q.dead {
+		k.setX(0, sendInvalidDest)
+		return
+	}
+	if uint32(len(q.queue)) >= q.queueLimit() {
+		if option&sendTimeout == 0 || timeout != 0 {
+			stopKind(StopUnimplemented, "kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms)\n%s", option, timeout, k.backtrace())
+		}
+		k.setX(0, sendTimedOut)
+		return
+	}
+	data := append(le32(arriving(copySend)<<8, uint32(size-8), 0, 0, 0, id), k.read(msg+32, size-32)...)
+	post(q, machMessage{data: data})
 	k.setX(0, 0)
 }

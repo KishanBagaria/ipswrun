@@ -135,8 +135,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			s = own
 		}
 	}
-	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name] != nil {
-		s = c.appServices[name]
+	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name+p.appInstance] != nil {
+		s = c.appServices[name+p.appInstance]
 	}
 	if s != nil && s.port == nil {
 		s.port = &port{m: m}
@@ -935,8 +935,18 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	if request.uint("type") != ofPID || request.uint("handle") != uint64(p.pid) || name == "" {
 		return nil
 	}
-	if s := p.appServices[name]; s != nil && (s.provider == nil || !s.provider.exited) {
-		return s // started, or to be
+	// A bundle that says a process may have several of it (_MultipleInstances) has one for
+	// each instance the connection names (xpc_connection_set_instance, a UUID), which is kept
+	// here by the service's name and the instance's.
+	// limit(unmeasured): a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process)
+	instance := ""
+	if id, ok := request.values["instance"].([]byte); ok {
+		instance = fmt.Sprintf(" %x", id)
+	}
+	for _, key := range []string{name + instance, name} {
+		if s := p.appServices[key]; s != nil && (s.provider == nil || !s.provider.exited) {
+			return s // started, or to be
+		}
 	}
 	if m.cfg.AppService == nil || len(p.images) == 0 {
 		return nil
@@ -956,8 +966,11 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 	if p.appServices == nil {
 		p.appServices = map[string]*service{}
 	}
+	if g.instances {
+		g.instance = instance
+	}
 	for _, provided := range g.Services {
-		p.appServices[provided] = &service{demanded: true}
+		p.appServices[provided+g.instance] = &service{demanded: true}
 	}
 	p.note("  launchd starts %s for %s, of its own domain", g.Executable, name)
 	m.deferred = append(m.deferred, func() {
@@ -968,7 +981,7 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 			stopf("starting %s for the service %s: %v", g.Executable, name, err)
 		}
 	})
-	return p.appServices[name]
+	return p.appServices[name+g.instance]
 }
 
 // endAppInstances ends each Application service bundle's process started for p with SIGKILL,

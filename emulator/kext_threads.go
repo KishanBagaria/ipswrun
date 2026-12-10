@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"slices"
+	"time"
 )
 
 // Kernel threads a kext starts once the kernel is up (kernel_thread_start), run one at a time
@@ -35,6 +36,7 @@ type kextKernelThread struct {
 	again      uint64           // the recursive lock it waits to take, calling IORecursiveLockLock again when woken
 	reacquire  uint64           // the recursive lock's mutex a sleep let go of, to be taken again once free
 	slept      *uint64          // the sleep's own wakeup result, while it waits to take the mutex again
+	deadline   time.Time        // when its wait ends unwoken (assert_wait_deadline); zero for never
 }
 
 // startKernelThread is kernel_thread_start(continuation, parameter, &thread) once the kernel
@@ -139,6 +141,11 @@ func (k *kextHost) resumeKernelThread(t *kextKernelThread) {
 		if t.slept != nil {
 			t.wakeResult, t.slept = *t.slept, nil
 		}
+		if t.reacquire != 0 {
+			if k.recLocks[t.reacquire] == 0 {
+				k.recLocks[t.reacquire] = 1
+			}
+		}
 		t.reacquire = 0
 		k.restoreRegs(t.regs)
 		k.uc.setReg(regX0, t.wakeResult)
@@ -208,6 +215,9 @@ func (k *kextHost) sleepOnMutex(mutex, event uint64, what string) {
 	for k.recLockHeldByAnother(mutex) {
 		k.waitInPlace(mutex, what)
 	}
+	if k.recLocks[mutex] == 0 {
+		k.recLocks[mutex] = 1
+	}
 	k.setX(0, result)
 }
 
@@ -260,10 +270,10 @@ func (k *kextHost) wakeKernelThreads(event uint64, one bool, result uint64) bool
 func (k *kextHost) wakeKernelThread(t *kextKernelThread, event, result uint64) bool {
 	switch {
 	case t.sleeping && t.event == event:
-		t.sleeping, t.wakeResult = false, result
+		t.sleeping, t.wakeResult, t.deadline = false, result, time.Time{}
 		k.runnableThreads = append(k.runnableThreads, t)
 	case !t.sleeping && t.asserted == event && event != 0:
-		t.asserted, t.woken, t.wakeResult = 0, true, result
+		t.asserted, t.woken, t.wakeResult, t.deadline = 0, true, result, time.Time{}
 	default:
 		return false
 	}
@@ -339,6 +349,7 @@ type kextInPlaceWait struct {
 	event, asserted uint64
 	woken           bool
 	result          uint64
+	deadline        time.Time // when the wait ends unwoken (assert_wait_deadline); zero for never
 }
 
 // inPlaceWaiter is the in-place wait of the code running now, made when it first asserts.
@@ -392,13 +403,69 @@ func (k *kextHost) blockInPlace(cont, param uint64) {
 }
 
 func (k *kextHost) runUntilWoken(w *kextInPlaceWait, what string) uint64 {
+	const timedOut = 1 // THREAD_TIMED_OUT
 	for !w.woken {
-		if !k.runPending() {
+		if k.runPending() {
+			continue
+		}
+		// Nothing of the kexts' is left to run. What may yet wake the wait is the host's: a
+		// device of its own (the graphics devices, see avp_gfx.go), whose interrupt the machine
+		// is brought; or time, where the wait has an end.
+		limit := w.deadline
+		if k.gfx != nil && (limit.IsZero() || limit.Sub(k.m.clock.now()) > gfxPatience) {
+			limit = k.m.clock.now().Add(gfxPatience)
+		}
+		switch {
+		case limit.IsZero():
 			stopKind(StopUnimplemented, "kext %s on %#x not from a kernel thread's own code, and nothing that runs wakes it\n%s", what, w.event, k.backtrace())
+		case k.m.hostWait(limit):
+		case limit.Equal(w.deadline):
+			w.woken, w.result = true, timedOut
+		default:
+			stopKind(StopUnimplemented, "kext %s on %#x not from a kernel thread's own code: nothing that runs wakes it, and the host's graphics devices have not in %v\n%s", what, w.event, gfxPatience, k.backtrace())
 		}
 	}
+	w.deadline = time.Time{}
 	k.dropInPlace(w)
 	return w.result
+}
+
+// gfxPatience is how long a wait in place is held for the host's graphics devices to wake.
+const gfxPatience = 30 * time.Second
+
+// kpiAssertWaitDeadline is assert_wait_deadline(event, interruptible, deadline): assert_wait
+// with an end, the Mach time at which the wait is over with THREAD_TIMED_OUT (none if zero).
+func kpiAssertWaitDeadline(k *kextHost) {
+	deadline, parks := k.x(2), k.parks()
+	kpiAssertWait(k)
+	switch {
+	case deadline == 0:
+	case parks:
+		k.thread.deadline = k.m.clock.tickTime(deadline)
+		if k.m.multiCore() {
+			k.m.mcUpdateWakeLocked(k.thread.deadline)
+		}
+	default:
+		k.inPlaceWaiter().deadline = k.m.clock.tickTime(deadline)
+	}
+}
+
+// endTimedWaits wakes the kernel threads whose wait's end has come, with THREAD_TIMED_OUT, and
+// says when the next ends. A thread that did not block on what it asserted has no end to come.
+func (k *kextHost) endTimedWaits(now time.Time) (next time.Time) {
+	const timedOut = 1
+	for _, t := range k.kernelThreads {
+		switch {
+		case t.deadline.IsZero():
+		case !t.sleeping && t.asserted == 0:
+			t.deadline = time.Time{}
+		case t.sleeping && !t.deadline.After(now):
+			k.wakeKernelThread(t, t.event, timedOut)
+		default:
+			next = earlier(next, t.deadline)
+		}
+	}
+	return next
 }
 
 func (k *kextHost) dropInPlace(w *kextInPlaceWait) {

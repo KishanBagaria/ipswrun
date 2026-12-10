@@ -1,5 +1,5 @@
-github.com/KishanBagaria/go-apfs v1.0.34-0.20261209135221-df177c9a1281 h1:Jl4T0qSg1i7+FPR0Il0mzIbaSP0DzWa6GdZH36S86PI=
-github.com/KishanBagaria/go-apfs v1.0.34-0.20261209135221-df177c9a1281/go.mod h1:SA/gxjFQrfOgbEU3fDNeMzkI4G6CcsO698oH7l6OFhE=
+github.com/KishanBagaria/go-apfs v1.0.34-0.20261209175824-6e2deda05a05 h1:x2DyghH7n57ilMeYiAu1JJr0e+p+YpjUMqyvkjsgbns=
+github.com/KishanBagaria/go-apfs v1.0.34-0.20261209175824-6e2deda05a05/go.mod h1:SA/gxjFQrfOgbEU3fDNeMzkI4G6CcsO698oH7l6OFhE=
 github.com/VividCortex/ewma v1.2.0 h1:f58SaIzcDXrSy3kWaHNvuJgJ3Nmz59Zji6XoJR/q1ow=
 github.com/VividCortex/ewma v1.2.0/go.mod h1:nz4BbCtbLyFDeC9SUHbtcT5644juEuWfUAUnGx7j5l4=
 github.com/acarl005/stripansi v0.0.0-20180116102854-5a71ef0e047d h1:licZJFw2RwpHMqeKTCYkitsPqHNxTmd4SNR5r94FGM8=

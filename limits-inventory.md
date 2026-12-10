@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 27 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 87 files |
-| Structured `// limit(...)` annotations | 38 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 718 sites across 89 files |
+| Structured `// limit(...)` annotations | 54 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -42,7 +42,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | Object | File | Routine IDs |
 | --- | --- | --- |
 | `interestObject` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2810`, `2856`, `2889` |
-| `ioConnection` | [`emulator/iokit.go`](emulator/iokit.go) | `2816`, `2864`, `2865`, `2867`, `2872` |
+| `ioConnection` | [`emulator/iokit.go`](emulator/iokit.go) | `2816`, `2863`, `2865`, `2867`, `2872` |
 | `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |
 | `ioIterator` | [`emulator/iokit.go`](emulator/iokit.go) | `2802`, `2803`, `2834` |
 | `ioMain` | [`emulator/iokit.go`](emulator/iokit.go) | `2860`, `2877`, `2880`, `2881`, `2884` |
@@ -50,7 +50,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
 | `ioWalk` | [`emulator/registry.go`](emulator/registry.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
-| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2889` |
+| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2885`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
 | `powerPlaneRoot` | [`emulator/kext_identity.go`](emulator/kext_identity.go) | `2800`, `2801`, `2812`, `2889` |
 | `powerRoot` | [`emulator/power.go`](emulator/power.go) | `2800`, `2801`, `2810`, `2812`, `2826`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2888`, `2889` |
@@ -72,6 +72,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/attrs.go`](emulator/attrs.go) | 2 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
+| [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 7 | stopKind |
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
@@ -98,12 +99,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 28 | stopKind |
-| [`emulator/kext_matching.go`](emulator/kext_matching.go) | 3 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 33 | stopKind |
+| [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
-| [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 7 | stopKind |
-| [`emulator/kext_threads.go`](emulator/kext_threads.go) | 4 | stopKind |
+| [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 10 | stopKind |
+| [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
@@ -138,7 +139,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 9 | unimplemented |
-| [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 10 | unimplemented |
+| [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
 | [`emulator/tcp.go`](emulator/tcp.go) | 47 | unimplemented |
@@ -149,6 +150,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/udp.go`](emulator/udp.go) | 48 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
+| [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
 | [`rangefs/image.go`](rangefs/image.go) | 1 | unsupported |
 | [`rangefs/ota.go`](rangefs/ota.go) | 1 | unsupported |
@@ -254,6 +256,21 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `avpAES.write` | `stopKind` | write of control bits 2 and 3 |
 | `avpAESSecurity.read` | `stopKind` | read |
 | `avpAESSecurity.write` | `stopKind` | write |
+
+</details>
+
+<details>
+<summary><code>emulator/avp_gfx.go</code> (7)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `avpGfx.read` | `stopKind` | kext the virtual platform's graphics: a read of %d bytes of %s |
+| `avpGfx.write` | `stopKind` | kext the virtual platform's graphics: a write of %d bytes of %s |
+| `avpGfx.write` | `stopKind` | kext the virtual platform's graphics: a write of %s, past what the host's device answers |
+| `kextHost.gfxAdopt` | `stopKind` | kext the virtual platform's graphics: shared memory at %#x (%#x bytes, kept at %#x) is not where the host's devices can be shown it |
+| `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: %v |
+| `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: the host gives no room for the guest's memory as its devices see it: %v |
+| `kextHost.gfxInterrupt` | `stopKind` | kext the virtual platform's graphics: an interrupt is raised, and the device tree gives it no line the host's GIC has |
 
 </details>
 
@@ -642,7 +659,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI made no entitlements of %s's signature |
 | `kextHost.labelFor` | `stopKind` | kext %s of a label the host did not make (%#x) |
-| `kpiKauthCredUnref` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
+| `kextHost.unrefCred` | `stopKind` | kext host: AMFI's entitlements are to be let go, and OSEntitlements::invalidateEntitlements is not found |
 
 </details>
 
@@ -696,7 +713,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (28)</summary>
+<summary><code>emulator/kext_kpi.go</code> (33)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -704,15 +721,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.bootKernel` | `stopKind` | kext host: the kernel builds its device tree with IODeviceTreeAlloc, and where it keeps the tree (SecureDTInit's globals) or IOPlatformExpertDevice::init was… |
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN registers, and its isEanFormatted or eanFormat, which a restore formats its storage with, is not among the kernel's |
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x |
+| `kextHost.kmemAlloc` | `stopKind` | kext kmem_alloc of %#x bytes: the host has no memory for it |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash of a process the host did not make (%#x) |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash: %s's code directory hash %q |
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
+| `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, not mapped) |
 | `kpiMDGetPhysicalSegment` | `stopKind` | kext a physical segment of memory that is not the kernel's (a program's, not mapped) |
+| `kpiMachVMRegion` | `stopKind` | kext mach_vm_region of map %#x, flavor %d |
+| `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash of a process the host did not make (%#x) |
+| `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash: %s's code directory hash %q |
 | `kpiSemaphoreTimedWait` | `stopKind` | kext blocking semaphore_timedwait on %#x (count=%d, timeout=%#x) |
 | `kpiSemaphoreWaitInternal` | `stopKind` | kext semaphore_wait_internal with a semaphore to signal (%#x), a deadline (%#x), options (%#x) or a continuation (%#x) |
 | `kpiThreadCallLaterInternal` | `stopKind` | kext thread_call_func_delayed of %s: a function, not a thread call, to run later |
@@ -732,13 +754,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_matching.go</code> (3)</summary>
+<summary><code>emulator/kext_matching.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kextHost.addDrivers` | `stopKind` | kext host: personalities are not made into the kernel's objects: |
 | `kextHost.addDrivers` | `stopKind` | kext host: personalities are to be put in the kernel's catalogue, and IOCatalogue::addDrivers or the catalogue was not found |
 | `kextHost.catalogueDevice` | `stopKind` | kext host: loading %s, whose %s matches %s: %v |
+| `kextHost.startDriversOver` | `stopKind` | kext host: loading %s, whose %s is on a %s: %v |
 
 </details>
 
@@ -775,10 +798,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_rpc.go</code> (7)</summary>
+<summary><code>emulator/kext_rpc.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: a message of bits %#x (id %d) with a port to answer to %#x |
+| `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms) |
+| `kpiKernelMachMsgSendWithBuilderOptions` | `stopKind` | kext kernel_mach_msg_send_with_builder: %d descriptors, a payload of %d bytes, block %#x |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: OOL descriptor %#x (size %d) is not a vm_map_copy_t |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: unsupported descriptor type (byte+11=%d) in msg id %d |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: unsupported reply descriptor type %d in msg id %d |
@@ -790,13 +816,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_threads.go</code> (4)</summary>
+<summary><code>emulator/kext_threads.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kextHost.blockInPlace` | `stopKind` | kext thread_block with a continuation (%s), not from a kernel thread's own code |
 | `kextHost.newKernelThread` | `stopKind` | kext kernel_thread_start: %v |
 | `kextHost.runUntilWoken` | `stopKind` | kext %s on %#x not from a kernel thread's own code, and nothing that runs wakes it |
+| `kextHost.runUntilWoken` | `stopKind` | kext %s on %#x not from a kernel thread's own code: nothing that runs wakes it, and the host's graphics devices have not in %v |
 | `kpiThreadTerminate` | `stopKind` | kext thread_terminate(%#x), not of the running kernel thread by its own code |
 
 </details>
@@ -1296,7 +1323,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/syscalls_extra.go</code> (10)</summary>
+<summary><code>emulator/syscalls_extra.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1306,10 +1333,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysCoalitionPolicy` | `unimplemented` | coalition policy of the coalition of what crashed |
 | `sysLogData` | `unimplemented` | log_data by root or entitled caller |
 | `sysRecordSystemEvent` | `unimplemented` | record_system_event by root or entitled caller |
-| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl giving a work interval a workload by name |
-| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl making a work interval, by root or a program entitled to |
-| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl naming a work interval with a name of 32 bytes that does not end |
-| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl operation %d, which the kernel's source does not have, asked with something |
 
 </details>
 
@@ -1521,6 +1544,18 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/workintervals.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl giving a work interval a workload by name |
+| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl making a work interval that is anybody's with flags %#x, which a user is refused, by root or a program entitled to |
+| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl naming a work interval with a name of 32 bytes that does not end |
+| `sysWorkIntervalCtl` | `unimplemented` | work_interval_ctl operation %d, which the kernel's source does not have, asked with something |
+
+</details>
+
+<details>
 <summary><code>rangefs/aea.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -1572,28 +1607,44 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end). |
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
+| `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
+| `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
+| `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
+| `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
+| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
+| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
+| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
+| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |
+| `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | that root with IGNORE_PERMISSIONS set sees files as root without it does is from the source; no program here can be signed with the entitlement. |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
+| `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
+| `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured |
+| `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | work intervals are answered on every release as macOS 27.2 answers them: which a user may make was measured there alone, and the kernel's source of older releases was not read for it |
 
 ## Epistemic caveats from source comments
 
@@ -1825,7 +1876,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/spawn.go`](emulator/spawn.go) | the marks go with the descriptors (not measured: what F_GETFD says of one after) |
 | [`emulator/storageclass.go`](emulator/storageclass.go) | what was not measured: where a file provider has its root, where a volume is mounted, and any other |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | Any unmeasured MIG message sent to it stops cleanly via unimplemented. |
-| [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | Not measured, and stopping: root, or a program with an entitlement that names work intervals, making one; a name of 32 bytes that does not end; a workload with a name. |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | to empty everything, and the kernel's own setting: not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac was seen to wait and then give up (ETIMEDOUT); for how long was not measured. |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac's sender, held up with more than this end would take, hears of nothing for some seconds and is then reset: when was not measured to the second. |
@@ -1848,6 +1898,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/udp.go`](emulator/udp.go) | The source refuses the other newer options to be told things beside a datagram of such a socket alike, which was not measured: those stop. |
 | [`emulator/udp.go`](emulator/udp.go) | not told how far a packet goes: not measured of this kind |
 | [`emulator/vmregion.go`](emulator/vmregion.go) | the other kinds there are, which were not measured |
+| [`emulator/workintervals.go`](emulator/workintervals.go) | Stopping, as not measured: a name of 32 bytes that does not end; a workload with a name (which the kernel looks up in a table launchd gives it); root's or an entitled program's asking for one that is anybody's (UNRESTRICTED) in a way a… |
 
 </details>
 

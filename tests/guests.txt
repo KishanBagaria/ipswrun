@@ -42,6 +42,7 @@ kernelnames	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos
 tailprobe	tests/kernel/system	macos
 userasks	tests/kernel/system	macos
+workintervals	tests/kernel/system	macos
 calledges	tests/kernel/system	macos
 containers	tests/kernel/system	macos
 userdirs	tests/kernel/system	macos
@@ -293,3 +294,4 @@ pktinfo	tests/kernel/sockets	macos
 noaddrerr	tests/kernel/sockets	macos
 spawnids	tests/kernel/system	macos
 iopolperm	tests/kernel/proc	macos
+sbrestricted	tests/kernel/system	macos

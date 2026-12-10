@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -507,6 +508,7 @@ type runOptions struct {
 	Mounts                  []emulator.Mount // the host side may contain {build} and {version}
 	Hooks                   []emulator.Hook
 	Stream, Trace, Missing  bool
+	Screenshot              string // where what the guest last showed on its display is written, as a PNG; may contain {build} and {version}
 	Network                 bool
 	OnDemand                []string
 	NoData, Root            bool
@@ -671,6 +673,9 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 	pages := 0
 	if machine != nil {
 		defer machine.Close()
+		if o.Screenshot != "" {
+			out.stderr += saveScreenshot(machine, perRelease.Replace(o.Screenshot))
+		}
 		for i, process := range machine.Processes() {
 			pages += process.MappedPages()
 			// Of the guest, what it wrote where it wrote it. A daemon has nobody to write to: what
@@ -1109,6 +1114,7 @@ watchOS 26+.`)
 	stream := flag.Bool("stream-compressed", false, "download a compressed disk image member front to back when it cannot be read by range")
 	timeout := flag.Float64("timeout", 900, "seconds the guest may run on each release, counted from when it starts (opening the image and fetching its pages are not counted)")
 	trace := flag.Bool("trace", false, "print every emulated system call")
+	screenshot := flag.String("screenshot", "", "`file` to write what the guest last showed on its display to when the run ends, as a PNG (a machine with a display: --device VirtualMac2,1 on an Apple silicon Mac, once its window server has drawn); {build} and {version} in it are the release's")
 	network := flag.Bool("network", false, "let the guests make TCP, UDP and ICMP connections and DNS lookups beyond the emulated machine, by sockets of this computer's: without it the machine is one with no network, and there is no way to any address but its own (127.0.0.1, ::1)")
 	missing := flag.Bool("missing", false, "answer a system call or Mach trap that is not implemented with an error instead of stopping, and list them all when the guest ends")
 	bisect := flag.Bool("bisect", false, "binary-search the selected releases for where the guest's output or exit status changed")
@@ -1320,7 +1326,7 @@ watchOS 26+.`)
 		guestArgs = flag.Args()[2:]
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
-		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, Missing: *missing, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus}
 	return o.runAll(releases)
 }
@@ -1338,4 +1344,24 @@ func main() {
 		os.Exit(70)
 	}
 	os.Exit(code)
+}
+
+// saveScreenshot writes what a machine's display last showed to a file as a PNG, and says what
+// it could not do.
+func saveScreenshot(machine *emulator.Machine, path string) string {
+	shown, frames, err := machine.Screen()
+	switch {
+	case err != nil:
+		return fmt.Sprintf("ipswrun: --screenshot: %v\n", err)
+	case shown == nil:
+		return fmt.Sprintf("ipswrun: --screenshot: the guest showed nothing on a display (%d frames)\n", frames)
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, shown); err != nil {
+		return fmt.Sprintf("ipswrun: --screenshot: %v\n", err)
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0o644); err != nil {
+		return fmt.Sprintf("ipswrun: --screenshot: %v\n", err)
+	}
+	return ""
 }

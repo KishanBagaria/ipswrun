@@ -2547,6 +2547,20 @@ func (p *Process) sandboxCheck(a []uint64) int64 {
 			result = 2
 		} else if op != 0 && slices.Contains(sandboxNotOperations, name) {
 			return -eINVAL
+		} else if name == "file-write-data" {
+			// The system's integrity protection is the Sandbox's too, and of every process,
+			// confined or not: writing what a file that is restricted (SF_RESTRICTED) holds is
+			// denied, which is how a path is found to be one of the system's own
+			// (rootless_check_trusted, which Metal asks of a GPU's bundle). As measured of
+			// sixteen paths, by a user of itself and of launchd, on macOS 27.2: the seven with
+			// the flag denied (/System, /bin/ls, /Library/Apple, a bundle of
+			// /System/Library/Extensions), the nine without allowed (/, /Library, /private/tmp,
+			// /System/Library/Extensions itself).
+			// limit(unmeasured): a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed
+			const restricted = 0x80000 // SF_RESTRICTED
+			if _, info, errno := p.describePath("stat", p.cstr(arg), true); errno == 0 && info.flags&restricted != 0 {
+				result = 1
+			}
 		}
 	case kind == 0 && op != 0:
 		// An operation by its name, of anything: no process here is confined, and a Mac's kernel
@@ -3646,6 +3660,10 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 		if p.hasCRC32() {
 			crc = 1
 		}
+		var vmmPresent uint64
+		if strings.HasPrefix(os("model", ""), "VirtualMac") {
+			vmmPresent = 1
+		}
 		// kern.osrevision is xnu's BSD (199506), as measured on macOS 27.2.1.
 		// limit(unmeasured): kern.osrevision on iOS is the same constant in xnu's source; not measured on a device.
 		p.sysctls = map[string]any{
@@ -3658,7 +3676,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
-			"kern.hv_vmm_present": n(0), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
+			"kern.hv_vmm_present": n(vmmPresent), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
 			"kern.osversion": os("build", "22A400"), "kern.osproductversion": os("version", "13.0.1"),
 			"hw.optional.arm64": n(1), "hw.optional.floatingpoint": n(1),
 			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(crc),

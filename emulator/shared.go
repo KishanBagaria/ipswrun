@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"golang.org/x/sys/unix"
 	"os"
 	"syscall"
 )
@@ -26,6 +27,9 @@ const (
 type sharedMemory struct {
 	data []byte // a whole number of pages
 	refs int
+	// home is the kexts' address of the memory once the host's graphics devices were shown
+	// it: data is then of the devices' memory, not the memory's own (see gfxAdopt).
+	home uint64
 	// Of one with a name: what it was made with and whose it is, and that it has been given
 	// its size, which is done once, be it none.
 	mode     uint16
@@ -78,10 +82,16 @@ func (s *sharedMemory) release() {
 }
 
 func (s *sharedMemory) free() {
-	if s.data != nil {
+	switch {
+	case s.data == nil:
+	case s.home != 0:
+		// The span it is in stays the devices': its pages are given back, and the address is
+		// not used again.
+		unix.Madvise(s.data, unix.MADV_FREE)
+	default:
 		syscall.Munmap(s.data)
-		s.data = nil
 	}
+	s.data = nil
 }
 
 // window reports whether whole pages from off, length long, are all within the memory.
@@ -110,6 +120,9 @@ func (m *Machine) growShared(s *sharedMemory, size uint64, keepOld bool) bool {
 	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
 	if err != nil {
 		return false
+	}
+	if s.home != 0 {
+		stopf("shared memory the host's graphics devices were shown (at %#x) is grown: it cannot be moved from where they have it", s.home)
 	}
 	old := s.data
 	s.data = data

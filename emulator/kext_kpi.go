@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math/bits"
 	"os"
 	"reflect"
 	"slices"
@@ -326,6 +327,13 @@ func (k *kextHost) installKPITraps() error {
 	k.patchSymbol("_IORecursiveLockUnlock", kpiRecLockUnlock)
 	k.patchSymbol("_IORecursiveLockTryLock", kpiRecLockTryLock)
 	k.patchSymbol("_IORecursiveLockHaveLock", kpiRecLockHaveLock)
+	// LTO inlines IORecursiveLockUnlock and the fast path of lck_mtx_unlock into
+	// IOWorkLoop::openGate, bypassing _IORecursiveLockUnlock so waiters parked in
+	// IORecursiveLockLock would never be woken.
+	if gateOff, _, ok := k.workLoopFields(); ok {
+		k.wlGateLockOff = gateOff
+		k.patchSymbol("__ZN10IOWorkLoop8openGateEv", kpiWorkLoopOpenGate)
+	}
 	k.patchSymbol("_lck_rw_destroy", kpiLckRWDestroy)
 	// IORWLockRead and its kin are the lck_rw functions by other names where the kernelcache has
 	// them at one address, and functions that go on to them where it does not.
@@ -392,11 +400,15 @@ func (k *kextHost) installKPITraps() error {
 		k.patchSymbol("_thread_block", kpiThreadBlock)
 		k.patchSymbol("_thread_block_parameter", kpiThreadBlockParameter)
 	}
-	k.patchAny([]string{"_IOLockSleepDeadline", "_assert_wait_deadline"}, nil)
+	k.patchAny([]string{"__ZN12IOUserClient19setAsyncReference64EPyP8ipc_portyyP4task"}, kpiSetAsyncReference64Task)
+	k.patchAny([]string{"_IOLockSleepDeadline"}, nil)
+	k.patchAny([]string{"_assert_wait_deadline"}, kpiAssertWaitDeadline)
 
 	// ---- 3. IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap ----
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm"}, kpiBufferMDInTaskWithOptions)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor11withOptionsEjmm"}, kpiBufferMDWithOptions)
+	// A subclass's own allocation (IOGPUBufferMemoryDescriptor) initialises itself here.
+	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor20initWithPhysicalMaskEP4taskjyyy"}, kpiBufferMDInitTaskWithPhysicalMask)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor12withCapacityEmjb"}, kpiBufferMDWithCapacity)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor9withBytesEPKvmjb"}, kpiBufferMDWithBytes)
 	k.patchAny([]string{"__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv"}, kpiBufferMDGetBytesNoCopy)
@@ -457,6 +469,7 @@ func (k *kextHost) installKPITraps() error {
 	}
 	k.patchAny([]string{"_current_task"}, kpiCurrentTask)
 	k.patchAny([]string{"_current_thread"}, kpiCurrentThread)
+	k.patchAny([]string{"_thread_set_allocation_name"}, kpiThreadSetAllocationName)
 	// The kernel's random numbers, which it draws from corecrypto's generator once that kext has
 	// started and from the CPU's own source of entropy, are the host's.
 	k.installPRNG()
@@ -473,6 +486,9 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_proc_selfname"}, kpiProcSelfName)
 	k.patchAny([]string{"_proc_uniqueid"}, kpiProcUniqueID)
 	k.patchAny([]string{"_cs_get_cdhash"}, kpiCSGetCDHash)
+	k.patchAny([]string{"_proc_getcdhash"}, kpiProcGetCDHash)
+	k.patchAny([]string{"_mach_vm_wire_level_monitor"}, kpiWireLevelMonitor)
+	k.patchAny([]string{"_mach_vm_region"}, kpiMachVMRegion)
 	k.patchAny([]string{"_proc_rele"}, kpiReturnZero)
 	k.installCredKPIs()
 	k.patchAny([]string{"_task_reference", "_task_reference_external"}, kpiTaskReference)
@@ -524,6 +540,14 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_mach_absolute_time", "_mach_continuous_time"}, kpiMachAbsoluteTime)
 	k.patchAny([]string{"_clock_interval_to_deadline"}, kpiClockIntervalToDeadline)
 	k.patchAny([]string{"_clock_get_uptime"}, kpiClockGetUptime)
+	k.patchAny([]string{"_absolutetime_to_nanoseconds"}, kpiAbsolutetimeToNanoseconds)
+	k.patchAny([]string{"_nanoseconds_to_absolutetime"}, kpiNanosecondsToAbsolutetime)
+	k.patchAny([]string{"_nanotime_to_absolutetime"}, kpiNanotimeToAbsolutetime)
+	k.patchAny([]string{"_clock_interval_to_absolutetime_interval"}, kpiClockIntervalToAbsolutetimeInterval)
+	k.patchAny([]string{"_clock_absolutetime_interval_to_deadline"}, kpiClockAbsolutetimeIntervalToDeadline)
+	k.patchAny([]string{"_absolutetime_to_microtime"}, kpiAbsolutetimeToMicrotime)
+	k.patchAny([]string{"_clock_get_system_microtime"}, kpiClockGetSystemMicrotime)
+	k.patchAny([]string{"_clock_get_system_nanotime"}, kpiClockGetSystemNanotime)
 	k.patchAny([]string{"_clock_get_calendar_microtime"}, kpiClockGetCalendarMicrotime)
 	k.patchAny([]string{"_microuptime"}, kpiMicroUptime)
 	k.patchAny([]string{"_IOSleep", "_IODelay"}, kpiLockNoop)
@@ -1842,21 +1866,19 @@ func kpiKmemAlloc(k *kextHost) {
 func kpiKmemAllocGuard(k *kextHost) {
 	// kmem_alloc_guard(vm_map_t map, vm_size_t size, vm_offset_t mask, kma_flags_t flags, kmem_guard_t guard)
 	// -> struct kmem_return { kern_return_t kmr_return (x0); vm_address_t kmr_address (x1); }
-	size := k.x(1)
-	ptr := k.mallocZero(size)
+	k.setX(1, k.kmemAlloc(k.x(1)))
 	k.setX(0, 0)
-	k.setX(1, ptr)
 }
 
 func kpiKmemReallocGuard(k *kextHost) {
 	// kmem_realloc_guard(vm_map_t map, vm_address_t oldaddr, vm_size_t oldsize, vm_size_t newsize, ...)
 	// -> struct kmem_return { kern_return_t (x0); vm_address_t (x1); }
 	oldAddr, oldSize, newSize := k.x(1), k.x(2), k.x(3)
-	newAddr := k.mallocZero(newSize)
+	newAddr := k.kmemAlloc(newSize)
 	if oldAddr != 0 && oldSize > 0 {
 		n := min(oldSize, newSize)
 		k.write(newAddr, k.read(oldAddr, n))
-		k.free(oldAddr)
+		k.kmemFree(oldAddr)
 	}
 	k.setX(0, 0)
 	k.setX(1, newAddr)
@@ -1864,8 +1886,46 @@ func kpiKmemReallocGuard(k *kextHost) {
 
 func kpiKmemFreeGuard(k *kextHost) {
 	// kmem_free(vm_map_t map, vm_offset_t addr, vm_size_t size)
-	k.free(k.x(1))
+	k.kmemFree(k.x(1))
 	k.setX(0, 0)
+}
+
+// kmemAlloc is memory of the kernel's map, zeroed: whole pages of its own where a page or more
+// is asked for, as kmem gives, which a driver may then map into a task (a queue it shares
+// with a program is made so: IOSharedDataQueue); less than a page is of the heap.
+//
+// limit(divergence): kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task
+func (k *kextHost) kmemAlloc(size uint64) uint64 {
+	if size < pageSize || size > 1<<30 {
+		return k.mallocZero(size)
+	}
+	s := k.m.newShared(size)
+	if s == nil {
+		stopKind(StopUnimplemented, "kext kmem_alloc of %#x bytes: the host has no memory for it\n%s", size, k.backtrace())
+	}
+	return k.mapSharedInKext(s)
+}
+
+func (k *kextHost) kmemFree(addr uint64) {
+	if s, sm := k.sharedAt(addr, 1); s != nil && sm.addr == addr {
+		k.unmapSharedInKext(s)
+		return
+	}
+	k.free(addr)
+}
+
+// sharedAt is the shared memory a kext has mapped over a whole range of its addresses, if one
+// is.
+func (k *kextHost) sharedAt(addr, length uint64) (*sharedMemory, *kextSharedMap) {
+	if addr < kextSharedBase || addr >= kextMMIOBase {
+		return nil, nil
+	}
+	for s, sm := range k.sharedMaps {
+		if addr >= sm.addr && length <= sm.size && addr-sm.addr <= sm.size-length {
+			return s, sm
+		}
+	}
+	return nil, nil
 }
 
 func kpiZoneCreate(k *kextHost) {
@@ -2056,8 +2116,17 @@ func (k *kextHost) takeRecLock(lock uint64) {
 	}
 }
 
+func kpiWorkLoopOpenGate(k *kextHost) {
+	k.unlockRecLock(k.u64(k.x(0) + k.wlGateLockOff))
+	k.setX(0, 0)
+}
+
 func kpiRecLockUnlock(k *kextHost) {
-	lock := k.x(0)
+	k.unlockRecLock(k.x(0))
+	k.setX(0, 0)
+}
+
+func (k *kextHost) unlockRecLock(lock uint64) {
 	if n := k.recLocks[lock]; n > 1 {
 		k.recLocks[lock] = n - 1
 	} else {
@@ -2069,10 +2138,10 @@ func kpiRecLockUnlock(k *kextHost) {
 		} else {
 			k.write(lock+owner, le64(0))
 			k.write(lock+count, le32(0))
+			delete(k.recLocks, lock)
 			k.wakeKernelThreads(lock, false, 0) // those waiting for it take it in turn
 		}
 	}
-	k.setX(0, 0)
 }
 
 func kpiRecLockHaveLock(k *kextHost) {
@@ -2474,6 +2543,12 @@ func (k *kextHost) mdWithAddressRange(addr, length uint64, options uint32, task 
 		md.kextAddr = addr
 		if task == 0 && k.deviceAt(addr, length) != nil {
 			md.kextAddr = kextMMIOBase + addr
+		} else if s, sm := k.sharedAt(addr, length); s != nil && length > 0 {
+			// Pages of the kernel's own (see kmemAlloc), which a task can be given too.
+			s.retain()
+			md.shared = s
+			md.subOffset = addr - sm.addr
+			k.mapSharedInKext(s)
 		}
 	} else if length == 0 {
 		// A range of no bytes, which initWithOptions takes: a descriptor with nothing to map.
@@ -2797,15 +2872,29 @@ func kpiMDGetID(k *kextHost) {
 	k.setX(0, k.x(0))
 }
 
+// kpiMDGetDMAMapLength is getDMAMapLength(&offset) of a descriptor the host keeps: the length
+// of the whole pages its one run of memory lies in, and how far into the first of them it
+// starts; of one with no memory, its length and none (IOMemoryDescriptor.cpp).
 func kpiMDGetDMAMapLength(k *kextHost) {
-	if md := k.memDescs[k.x(0)]; md != nil {
-		if out := k.x(1); out != 0 {
-			k.write(out, le64(md.size))
-		}
-		k.setX(0, md.size)
+	md := k.memDescs[k.x(0)]
+	if md == nil {
+		k.setX(0, 0)
 		return
 	}
-	k.setX(0, 0)
+	at := md.kextAddr
+	if md.userProc != nil {
+		at = md.userAddr
+	}
+	into, length := at&(pageSize-1), md.size
+	if md.size == 0 || at == 0 {
+		into = 0
+	} else {
+		length = align(into+md.size, pageSize)
+	}
+	if out := k.x(1); out != 0 {
+		k.write(out, le64(into))
+	}
+	k.setX(0, length)
 }
 
 func kpiMDReadBytes(k *kextHost) {
@@ -3279,9 +3368,10 @@ func (k *kextHost) goToOSObject(v any) uint64 {
 }
 
 // kpiClientHasPrivilege is IOUserClient::clientHasPrivilege(securityToken, privilegeName) for
-// the administrator's privilege ("root"): the token is a task, and it has the privilege if the
-// user of its security token is root (iokit/Kernel/IOUserClient.cpp). The privileges that hang
-// on who is at the console stop the run.
+// the administrator's privilege ("root") and local-user privilege ("local"): the token is a
+// task, "root" checks that its user is 0, and "local" checks CopyConsoleUser(uid) against the
+// registry root's IOConsoleUsers (which has no logged-in console users, so it returns
+// kIOReturnNotPrivileged, per iokit/Kernel/IOUserClient.cpp). Other privileges stop the run.
 func kpiClientHasPrivilege(k *kextHost) {
 	privilege := k.cstr(k.x(1))
 	if privilege == "root" && k.x(0) == kextTaskAddr {
@@ -3291,14 +3381,22 @@ func kpiClientHasPrivilege(k *kextHost) {
 		return
 	}
 	proc := k.procForTask(k.x(0))
-	if privilege != "root" || proc == nil {
+	if proc == nil {
 		stopKind(StopUnimplemented, "kext IOUserClient::clientHasPrivilege(%#x, %q)\n%s", k.x(0), privilege, k.backtrace())
 	}
-	if proc.uid != 0 {
+	switch privilege {
+	case "root":
+		if proc.uid != 0 {
+			k.setX(0, ioReturnNotPrivileged)
+			return
+		}
+		k.setX(0, 0)
+	case "local":
+		// limit(diverge): IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root.
 		k.setX(0, ioReturnNotPrivileged)
-		return
+	default:
+		stopKind(StopUnimplemented, "kext IOUserClient::clientHasPrivilege(%#x, %q)\n%s", k.x(0), privilege, k.backtrace())
 	}
-	k.setX(0, 0)
 }
 
 func kpiCopyClientEntitlement(k *kextHost) {
@@ -3871,6 +3969,11 @@ func (k *kextHost) nextTimer() (next time.Time) {
 	for _, tc := range k.threadCalls {
 		next = earlier(next, tc.due)
 	}
+	for _, t := range k.kernelThreads {
+		if t.sleeping {
+			next = earlier(next, t.deadline)
+		}
+	}
 	return next
 }
 
@@ -3899,6 +4002,14 @@ func (k *kextHost) runTimers(now time.Time) (next time.Time) {
 	}
 	for _, tc := range k.threadCalls {
 		next = earlier(next, tc.due)
+	}
+	next = earlier(next, k.endTimedWaits(now))
+	if len(k.runnableThreads) > 0 && k.callDepth == 0 {
+		prev := k.caller
+		k.caller = nil
+		for k.runPending() {
+		}
+		k.caller = prev
 	}
 	return next
 }
@@ -4089,7 +4200,47 @@ func kpiKernelThreadStartPriority(k *kextHost) {
 }
 
 func kpiLogNoop(k *kextHost) {
+	if kextLogs {
+		k.sayLog()
+	}
 	k.setX(0, 0)
+}
+
+// kextLogs is whether what the kexts log (IOLog, kprintf, os_log) is said, for whoever works
+// on the host: IPSWRUN_KEXT_LOG=1.
+var kextLogs = os.Getenv("IPSWRUN_KEXT_LOG") != ""
+
+// sayLog says a line a kext logs: the first of its arguments that is a format, and what the
+// stack holds for it, where arm64 puts what comes after a format.
+func (k *kextHost) sayLog() {
+	for i := 0; i < 5; i++ {
+		at := k.x(i)
+		if _, ok := k.mapped[at/pageSize]; !ok || at < 0x1000 {
+			continue
+		}
+		format := k.cstr(at)
+		if len(format) < 2 || strings.IndexFunc(format, func(r rune) bool { return r < 9 || r > 126 }) >= 0 {
+			continue
+		}
+		var args []string
+		sp := k.uc.reg(regSP)
+		for j, verbs := 0, strings.Count(format, "%"); j < verbs && j < 8; j++ {
+			raw, err := k.uc.memRead(sp+uint64(8*j), 8)
+			if err != nil {
+				break
+			}
+			v := le.Uint64(raw)
+			if _, ok := k.mapped[v/pageSize]; ok && v > 0x1000 {
+				if text := k.cstr(v); len(text) > 0 && len(text) < 200 && strings.IndexFunc(text, func(r rune) bool { return r < 9 || r > 126 }) < 0 {
+					args = append(args, fmt.Sprintf("%q", text))
+					continue
+				}
+			}
+			args = append(args, fmt.Sprintf("%#x", v))
+		}
+		fmt.Fprintf(os.Stderr, "  kext log: %q %s\n", format, strings.Join(args, " "))
+		return
+	}
 }
 
 func kpiPanic(k *kextHost) {
@@ -4126,6 +4277,32 @@ func (s kextService) found(p *Process) migReply {
 	return migPort(p.sendRight(q))
 }
 
+// pathInPlane is the entry's path in a plane as the kernel's registry gives it into a buffer of
+// room bytes (IORegistryEntry::getPath), and whether it gave one; have is false where the
+// kernel's own calls for it are not to be found.
+func (s kextService) pathInPlane(p *Process, plane string, room int) (path string, ok, have bool) {
+	k := s.k
+	getPlane := k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
+	getPath := k.symByName["__ZNK15IORegistryEntry7getPathEPcPiPK15IORegistryPlane"]
+	if getPlane == 0 || getPath == 0 || s.obj == 0 {
+		return "", false, false
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	cs := k.allocCString(plane)
+	planePtr := k.call(getPlane, cs)
+	k.free(cs)
+	buf := k.mallocZero(uint64(room) + 8)
+	defer k.free(buf)
+	length := buf + uint64(room)
+	k.write(length, le32(uint32(room)))
+	if k.call(getPath, s.obj, buf, length, planePtr)&0xff == 0 {
+		return "", false, true
+	}
+	return k.cstr(buf), true, true
+}
+
 func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
@@ -4141,6 +4318,43 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		conforms := class == s.class || class == "IOService" || class == "IORegistryEntry" || class == "OSObject" ||
 			(s.k != nil && s.k.isSubclassOf(s.obj, class))
 		return migData(le32(uint32(truth(conforms)))), true
+	case 2826: // io_registry_entry_get_path
+		// Where the entry is in a plane, as the kernel's own registry says it
+		// (IORegistryEntry::getPath): a path that does not fit an io_string_t, or a plane there
+		// is none of, is kIOReturnBadArgument (is_io_registry_entry_get_path).
+		plane := r.name()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		path, ok, have := s.pathInPlane(p, plane, ioStringMax)
+		if !have {
+			return migReply{}, false
+		}
+		if !ok {
+			return migCode(ioReturnBadArgument), true
+		}
+		return migString(path), true
+	case 2885: // io_registry_entry_get_path_ool
+		// The same, for a path of any length: one that fits the 4096 bytes of the message comes
+		// in it, with no memory beside it; a longer one, to 16384 bytes, in memory of its own;
+		// none at all is kIOReturnError (is_io_registry_entry_get_path_ool).
+		const inband, most = 4096, 16384
+		plane := r.name()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		path, ok, have := s.pathInPlane(p, plane, inband)
+		if !have {
+			return migReply{}, false
+		}
+		if ok {
+			return migMemory(nil, append(ioBoundedText(path, inband), le32(0)...)), true
+		}
+		if path, ok, _ = s.pathInPlane(p, plane, most); !ok {
+			return migCode(ioReturnError), true
+		}
+		data := append([]byte(path), 0)
+		return migMemory(data, append(ioText(""), le32(uint32(len(data)))...)), true
 	case 2810: // io_registry_entry_get_name
 		if name := s.k.objectEntryName(s.obj); name != "" {
 			return migName(name), true
@@ -4211,6 +4425,69 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		default:
 			return migData(le32(1)), true
 		}
+	case 2814: // io_registry_entry_get_parent_iterator
+		// limit(divergence): the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out
+		plane := r.name()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		if !isPlane(plane) {
+			return migPort(0), true
+		}
+		getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
+		getParent := s.k.symByName["__ZNK15IORegistryEntry14getParentEntryEPK15IORegistryPlane"]
+		if getPlane == 0 || getParent == 0 || s.obj == 0 {
+			return migReply{}, false
+		}
+		prev := s.k.caller
+		s.k.caller = p
+		defer func() { s.k.caller = prev }()
+		cs := s.k.allocCString(plane)
+		planePtr := s.k.call(getPlane, cs)
+		s.k.free(cs)
+		var next []ioFound
+		if planePtr != 0 {
+			if parent := s.k.call(getParent, s.obj, planePtr); parent != 0 {
+				next = append(next, kextService{k: s.k, class: s.k.objectClassName(parent), obj: parent})
+			}
+		}
+		return p.migObject(newIOIterator(p.m, next)), true
+	case 2833: // io_registry_entry_create_iterator
+		// What is under one of a kext's entries in a plane, or over it, each level or all of
+		// them, as the kernel's own iterator of the registry (IORegistryIterator) walks it:
+		// the whole walk is made here, where the kernel makes it as the program asks for the
+		// next.
+		// limit(divergence): an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's
+		plane := r.name()
+		options := r.u32()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		if !isPlane(plane) {
+			return migCode(migBadArguments), true
+		}
+		getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
+		iterateOver := s.k.symByName["__ZN18IORegistryIterator11iterateOverEP15IORegistryEntryPK15IORegistryPlanej"]
+		nextObject := s.k.symByName["__ZN18IORegistryIterator13getNextObjectEv"]
+		if getPlane == 0 || iterateOver == 0 || nextObject == 0 || s.obj == 0 {
+			return migReply{}, false
+		}
+		prev := s.k.caller
+		s.k.caller = p
+		defer func() { s.k.caller = prev }()
+		cs := s.k.allocCString(plane)
+		planePtr := s.k.call(getPlane, cs)
+		s.k.free(cs)
+		var next []ioFound
+		if planePtr != 0 {
+			if iter := s.k.call(iterateOver, s.obj, planePtr, uint64(options)); iter != 0 {
+				for obj := s.k.call(nextObject, iter); obj != 0; obj = s.k.call(nextObject, iter) {
+					next = append(next, kextService{k: s.k, class: s.k.objectClassName(obj), obj: obj})
+				}
+				s.k.releaseOSObject(iter)
+			}
+		}
+		return p.migObject(newIOIterator(p.m, next)), true
 	case 2830: // io_object_get_retain_count: IOService link (1) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
 		return migData(le32(uint32(3 + p.m.ioKextIterRefs[s.class] + p.m.ioKextConns[s.class]))), true
 	case 2843: // io_registry_entry_get_name_in_plane
@@ -4277,7 +4554,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			return migCode(ioReturnNotFound), true
 		}
 		defer s.k.releaseOSObject(obj)
-		binCap := s.k.symByName["__ZN11OSSerialize18binaryWithCapacityEjPFPvjS0_jES0_"]
+		binCap := s.k.binarySerializer()
 		serText := s.k.symByName["__ZNK11OSSerialize4textEv"]
 		serLen := s.k.symByName["__ZNK11OSSerialize9getLengthEv"]
 		serFn := s.k.virtualMethod(obj, "__ZTV8OSObject", "__ZNK8OSObject9serializeEP11OSSerialize")
@@ -4413,7 +4690,7 @@ func (c *kextUserClient) RegisterNotificationPort(p *Process, q *port, typ uint3
 	return uint32(c.k.call(fn, c.ptr, c.k.ipcPortFor(q), uint64(typ), ref))
 }
 
-// MapMemory implements io_connect_map_memory_into_task (MIG 2864) on a kext user client.
+// MapMemory implements io_connect_map_memory_into_task (MIG 2863) on a kext user client.
 func (c *kextUserClient) MapMemory(p *Process, into *Process, memType uint32, address, size uint64, options uint32) (addr, mappedSize uint64, code uint32) {
 	prev := c.k.caller
 	c.k.caller = p
@@ -4715,4 +4992,202 @@ func (k *kextHost) makeDTPlane(registryRoot uint64) {
 			}
 		}
 	}
+}
+
+// binarySerializer is OSSerialize::binaryWithCapacity(capacity, editor, reference), by the
+// names the releases give it.
+func (k *kextHost) binarySerializer() uint64 {
+	for _, name := range []string{
+		"__ZN11OSSerialize18binaryWithCapacityEjPFPvjS0_jES0_",
+		"__ZN11OSSerialize18binaryWithCapacityEjPvS0_",
+		"__ZN11OSSerialize18binaryWithCapacityEjPFPK15OSMetaClassBasePvPS_P12OSCollectionPK8OSSymbolS2_ES3_",
+	} {
+		if at := k.symByName[name]; at != 0 {
+			return at
+		}
+	}
+	return 0
+}
+
+// kpiSetAsyncReference64Task is IOUserClient::setAsyncReference64(asyncRef, wakePort, callback,
+// refcon, task): the reference is given the port (in the place of all but the low two bits of
+// its first word), the callback and the refcon, and is marked as a 64-bit task's
+// (kIOUCAsync64Flag), which the kernel reads from the task's map and every task here is.
+func kpiSetAsyncReference64Task(k *kextHost) {
+	ref, port, callback, refcon := k.x(0), k.x(1), k.x(2), k.x(3)
+	const async0Flags, async64 = 3, 1
+	first := le.Uint64(k.read(ref, 8))&async0Flags | port | async64
+	k.write(ref, le64(first, callback, refcon))
+}
+
+// kpiProcGetCDHash is proc_getcdhash(proc, cdhash): the 20 bytes of the code directory hash of
+// the process's executable are put where asked; EBADEXEC if it has no signature, as the
+// kernel's has no blob for it then (ubc_cs_getcdhash).
+func kpiProcGetCDHash(k *kextHost) {
+	const eBadExec = 85
+	p := k.bsdToProc[k.x(0)]
+	switch {
+	case p == nil:
+		stopKind(StopUnimplemented, "kext proc_getcdhash of a process the host did not make (%#x)\n%s", k.x(0), k.backtrace())
+	case !p.signed || p.cdhash == "":
+		k.setX(0, eBadExec)
+		return
+	}
+	hash, err := hex.DecodeString(p.cdhash)
+	if err != nil || len(hash) < 20 {
+		stopKind(StopUnimplemented, "kext proc_getcdhash: %s's code directory hash %q", p.name, p.cdhash)
+	}
+	k.write(k.x(1), hash[:20])
+	k.setX(0, 0)
+}
+
+// kpiMachVMRegion is mach_vm_region(map, &address, &size, flavor, info, &count, &object_name)
+// asked of a process's memory by a driver, which IOGPUFamily does of a buffer a program gives
+// it to make a resource of: what the program itself is told (see migVMRegion), of the basic
+// kind in 64 bits and the older kind answered as it; another kind, or the kernel's own
+// memory, stops the run.
+func kpiMachVMRegion(k *kextHost) {
+	p := k.procForTask(k.x(0))
+	flavor := uint32(k.x(3))
+	if p == nil || flavor != 9 && flavor != 10 {
+		stopKind(StopUnimplemented, "kext mach_vm_region of map %#x, flavor %d\n%s", k.x(0), flavor, k.backtrace())
+	}
+	if k.u32(k.x(5)) < 9 {
+		k.setX(0, kernInvalidArg)
+		return
+	}
+	at, info := p.regionBasicInfo(k.u64(k.x(1)))
+	if at == nil {
+		k.setX(0, kernInvalidAddress)
+		return
+	}
+	k.write(k.x(1), le64(at.start))
+	k.write(k.x(2), le64(at.end-at.start))
+	k.write(k.x(4), info)
+	k.write(k.x(5), le32(9))
+	if k.x(6) != 0 { // the name of what it maps is no port, said where one is asked for (vm_map_region)
+		k.write(k.x(6), le32(0))
+	}
+	k.setX(0, 0)
+}
+
+// kpiWireLevelMonitor is mach_vm_wire_level_monitor(pages): whether that many more pages may be
+// wired, which a driver asks before it wires what a command of the GPU's names. They may while
+// they and what is wired already (as host_statistics tells it) are no more than the limit on
+// what all may wire, which the kernel makes of the memory there is (kmem_set_user_wire_limits):
+// a share of it that grows with its size, and never less than all but 32 GiB of it. None or
+// fewer is no argument (vm_pageout.c).
+func kpiWireLevelMonitor(k *kextHost) {
+	const kernInvalidArgument, kernResourceShortage = 4, 6
+	pages := int64(k.x(0))
+	if pages <= 0 {
+		k.setX(0, kernInvalidArgument)
+		return
+	}
+	if pages > int64(wireLimit(k.isIOS)/pageSize)-pagesWired {
+		k.setX(0, kernResourceShortage)
+		return
+	}
+	k.setX(0, 0)
+}
+
+// wireLimit is the kernel's vm_global_user_wire_limit for guestMemory: a percentage of it by
+// the power of two it reaches, from 4 GiB up, those of a kernel that ends processes for
+// memory (an iPhone's) higher at the small end, and what is left unwireable capped at 32 GiB
+// (vm_kern.c). On a Mac of 128 GiB it is measured as that makes it: 116823110451.
+func wireLimit(jetsam bool) uint64 {
+	percents := [...]uint64{70, 73, 76, 79, 82, 85, 88, 91, 94, 97}
+	if jetsam {
+		percents = [...]uint64{80, 80, 80, 80, 82, 85, 88, 91, 94, 97}
+	}
+	memory := uint64(guestMemory)
+	n := max(bits.Len64(memory)-1, 32) - 32
+	limit := memory * percents[min(n, len(percents)-1)] / 100
+	if memory-limit > 32<<30 {
+		limit = memory - 32<<30
+	}
+	return limit
+}
+
+// The kernel's conversions between Mach time and seconds, which divide by the ticks of a second
+// its clock found when it started (rtclock_sec_divisor) and are nothing without it: here a
+// second is the 24 million ticks the machine's clock has (see clock.ticks), and each is as
+// rtclock.c and clock.c have it, whole seconds first and then the rest.
+const ticksPerSecond = 24_000_000
+
+func ticksToNanoseconds(ticks uint64) uint64 {
+	return ticks/ticksPerSecond*1e9 + ticks%ticksPerSecond*1e9/ticksPerSecond
+}
+
+func nanosecondsToTicks(ns uint64) uint64 {
+	return ns/1e9*ticksPerSecond + ns%1e9*ticksPerSecond/1e9
+}
+
+// absolutetime_to_nanoseconds(abstime, *result)
+func kpiAbsolutetimeToNanoseconds(k *kextHost) {
+	k.write(k.x(1), le64(ticksToNanoseconds(k.x(0))))
+}
+
+// nanoseconds_to_absolutetime(nanoseconds, *result)
+func kpiNanosecondsToAbsolutetime(k *kextHost) {
+	k.write(k.x(1), le64(nanosecondsToTicks(k.x(0))))
+}
+
+// nanotime_to_absolutetime(secs, nanosecs, *result)
+func kpiNanotimeToAbsolutetime(k *kextHost) {
+	k.write(k.x(2), le64(k.x(0)*ticksPerSecond+uint64(uint32(k.x(1)))*ticksPerSecond/1e9))
+}
+
+// clock_interval_to_absolutetime_interval(interval, scale_factor, *result)
+func kpiClockIntervalToAbsolutetimeInterval(k *kextHost) {
+	k.write(k.x(2), le64(nanosecondsToTicks(uint64(uint32(k.x(0)))*uint64(uint32(k.x(1))))))
+}
+
+// clock_absolutetime_interval_to_deadline(abstime, *result): that long from now, or the last
+// time there is if that is past it.
+func kpiClockAbsolutetimeIntervalToDeadline(k *kextHost) {
+	deadline, carry := bits.Add64(k.m.clock.ticks(), k.x(0), 0)
+	if carry != 0 {
+		deadline = ^uint64(0)
+	}
+	k.write(k.x(1), le64(deadline))
+}
+
+// absolutetime_to_microtime(abstime, *secs, *microsecs): the seconds are 64 bits, the rest 32.
+func kpiAbsolutetimeToMicrotime(k *kextHost) {
+	k.microtime(k.x(0), k.x(1), k.x(2), 1e6)
+}
+
+// clock_get_system_microtime(*secs, *microsecs): the time since the machine started.
+func kpiClockGetSystemMicrotime(k *kextHost) {
+	k.microtime(k.m.clock.ticks(), k.x(0), k.x(1), 1e6)
+}
+
+// clock_get_system_nanotime(*secs, *nanosecs)
+func kpiClockGetSystemNanotime(k *kextHost) {
+	k.microtime(k.m.clock.ticks(), k.x(0), k.x(1), 1e9)
+}
+
+func (k *kextHost) microtime(ticks, secs, rest, perSecond uint64) {
+	k.write(secs, le64(ticks/ticksPerSecond))
+	k.write(rest, le32(uint32(ticks%ticksPerSecond*perSecond/ticksPerSecond)))
+}
+
+// kpiThreadSetAllocationName is thread_set_allocation_name(name): whom the memory the thread
+// allocates is counted for, which a driver sets around what it allocates for another and
+// puts back after. The first set stays until it is cleared, and what was there is returned
+// (thread.c). It is kept for a thread while it is set.
+func kpiThreadSetAllocationName(k *kextHost) {
+	thread, name := k.currentThread(), k.x(0)
+	was := k.allocationNames[thread]
+	switch {
+	case name == 0:
+		delete(k.allocationNames, thread)
+	case was == 0:
+		if k.allocationNames == nil {
+			k.allocationNames = map[uint64]uint64{}
+		}
+		k.allocationNames[thread] = name
+	}
+	k.setX(0, was)
 }
