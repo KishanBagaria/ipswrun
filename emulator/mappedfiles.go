@@ -59,6 +59,21 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 		return nil, -eNODEV
 	}
 	if mf := p.m.mappedFiles[id]; mf != nil {
+		// The file is written by the machine's own descriptor of it, which is a copy of the
+		// one it was first mapped by: if that one could only read and this one can write, as
+		// the first to map a file to write to it after another mapped it to read, this one's
+		// takes its place.
+		const accessMode = syscall.O_RDONLY | syscall.O_WRONLY | syscall.O_RDWR
+		had, _ := unix.FcntlInt(uintptr(mf.host), unix.F_GETFL, 0)
+		has, _ := unix.FcntlInt(uintptr(f.host), unix.F_GETFL, 0)
+		if had&accessMode == syscall.O_RDONLY && has&accessMode == syscall.O_RDWR {
+			host, err := syscall.Dup(f.host)
+			if err != nil {
+				return nil, hostErrno(err)
+			}
+			syscall.Close(mf.host)
+			mf.host = host
+		}
 		return mf, 0
 	}
 	room := max(mappedInitialRoom, align(uint64(size), mappedGrowAlign))

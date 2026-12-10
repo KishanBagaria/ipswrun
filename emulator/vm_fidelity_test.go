@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -189,6 +190,52 @@ func TestMappedFileDynamicGrowth(t *testing.T) {
 			t.Fatalf("host file after write through grown mapping = %q (%v), want DONE", string(check), err)
 		}
 		p.closeFD(n)
+	})
+}
+
+func TestMappedFileReadThenWritten(t *testing.T) {
+	// A file mapped to be read, and then mapped again by a descriptor that can write it: what
+	// is written through the second mapping reaches the file.
+	p := newProcess(t)
+	stored := false // a write that cannot be stored stops the machine, and the rest is not come to
+	defer func() {
+		if !stored {
+			t.Error("what was written through the second mapping was not stored")
+		}
+	}()
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "index.bin")
+		if err := os.WriteFile(path, make([]byte, pageSize), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reader, err := syscall.Open(path, syscall.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(reader)
+		writer, err := syscall.Open(path, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(writer)
+		r, w := p.newFD(&hostFileFD{fdBase: fdBase{path: path}, host: reader}), p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: writer})
+		read := sysMmap(p, []uint64{0, pageSize, protRead, mapShared, r, 0})
+		written := sysMmap(p, []uint64{0, pageSize, protRead | protWrite, mapShared, w, 0})
+		if read < 0 || written < 0 {
+			t.Fatalf("mmap shared: %d to read, %d to write", read, written)
+		}
+		p.write(uint64(written), []byte("DONE"))
+		if got := string(p.read(uint64(read), 4)); got != "DONE" {
+			t.Errorf("the mapping to read after a write through the other = %q", got)
+		}
+		p.m.beforeRead(reader)
+		check := make([]byte, 4)
+		if _, err := syscall.Pread(reader, check, 0); err != nil || string(check) != "DONE" {
+			t.Errorf("the file after a write through the second mapping = %q (%v)", check, err)
+		}
+		stored = true
+		p.closeFD(r)
+		p.closeFD(w)
 	})
 }
 
