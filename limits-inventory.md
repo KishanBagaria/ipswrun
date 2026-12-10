@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 754 sites across 92 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 93 files |
 | Structured `// limit(...)` annotations | 96 |
 | Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -107,6 +107,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 10 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
+| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 1 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
@@ -848,6 +849,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.runUntilWoken` | `stopKind` | kext %s on %#x not from a kernel thread's own code, and nothing that runs wakes it |
 | `kextHost.runUntilWoken` | `stopKind` | kext %s on %#x not from a kernel thread's own code: nothing that runs wakes it, and the host's graphics devices have not in %v |
 | `kpiThreadTerminate` | `stopKind` | kext thread_terminate(%#x), not of the running kernel thread by its own code |
+
+</details>
+
+<details>
+<summary><code>emulator/kext_vnodes.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): the kernel has no files or processes of its own here to open a path with |
 
 </details>
 

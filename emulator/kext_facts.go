@@ -6,6 +6,7 @@ func (k *kextHost) hookKernelFacts() {
 	k.sizeVnodes()
 	k.patchSymbol("_kernel_sysctlbyname", kpiKernelSysctlByName)
 	k.patchSymbol("__get_commpage_priv_address", kpiCommpagePrivAddress)
+	k.patchSymbol("_vnode_open", kpiVnodeOpen)
 }
 
 // sizeVnodes sets how many vnodes the kernel is to keep (desiredvnodes, what kern.maxvnodes
