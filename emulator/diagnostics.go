@@ -100,7 +100,7 @@ func (o ServiceOwner) label() string {
 }
 
 func (m *Machine) recordMissingService(p *Process, name string, userDomain bool) {
-	if name == "" {
+	if name == "" || m.warming {
 		return
 	}
 	if m.missingServices == nil {
@@ -159,14 +159,11 @@ func FormatMissingServices(list []MissingService) string {
 	return b.String()
 }
 
-// enrichStopError attaches process identity and a symbolized backtrace to a StopError when missing.
-func (m *Machine) enrichStopError(err error) {
+// enrichStopError attaches process identity and a symbolized backtrace to a StopError when a
+// specific process p caused the stop. Machine-wide stops (idle, wait-timeout, deadlock) pass p == nil.
+func (m *Machine) enrichStopError(err error, p *Process) {
 	var se *StopError
-	if m == nil || !errors.As(err, &se) {
-		return
-	}
-	p := m.running
-	if p == nil {
+	if m == nil || p == nil || !errors.As(err, &se) {
 		return
 	}
 	if se.Process == "" {

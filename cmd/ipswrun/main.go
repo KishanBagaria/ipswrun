@@ -546,6 +546,7 @@ type outcome struct {
 	bytes           int64
 	seconds         float64
 	code            int
+	mainExited      bool
 	err             error
 }
 
@@ -714,7 +715,6 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 	out.requests, out.bytes = image.Stats()
 	out.seconds = time.Since(started).Seconds()
 	pages := 0
-	tracingStream := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0 && len(o.TraceFilter.Procs) == 0 && len(o.TraceFilter.Kinds) == 0
 	if machine != nil {
 		defer machine.Close()
 		out.stopTrigger = machine.StopTrigger()
@@ -729,7 +729,9 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				out.screenshot = shotPath
 			}
 		}
-		out.missingServices = machine.MissingServices()
+		if o.MissingServices || o.jsonOut {
+			out.missingServices = machine.MissingServices()
+		}
 		out.traceTail = machine.TraceTail()
 		for i, process := range machine.Processes() {
 			pages += process.MappedPages()
@@ -769,7 +771,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			// on a Mac, where launchd gives a job no terminal unless its plist names a file,
 			// and comes and goes as it will: what it wrote and that it ended are a trace's to
 			// show.
-			if !tracingStream && !(i > 0 && process.OnDemand()) { // tracing already echoed it
+			if !machine.TraceStreamedStdio(process) && !(i > 0 && process.OnDemand()) { // tracing already echoed it
 				out.stderr += stderr
 			} else if i > 0 && process.OnDemand() && crash != "" && (o.Missing || o.MissingServices || out.stopTrigger != "") {
 				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, crash))
@@ -796,6 +798,9 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 		if out.stopTrigger != "" && !o.jsonOut {
 			out.stderr += fmt.Sprintf("ipswrun: %s: stopped on trigger %s\n", out.name, out.stopTrigger)
 		}
+		if o.Stop.OnFrame > 0 && out.frames == 0 && out.stopTrigger == "" && !o.jsonOut {
+			out.stderr += fmt.Sprintf("ipswrun: %s: --stop-on-frame=%d did not fire (0 display frames rendered)\n", out.name, o.Stop.OnFrame)
+		}
 	}
 	if err != nil {
 		out.stop = stopSummaryOf(err, o.Timeout, o.Stream)
@@ -809,7 +814,10 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 		out.err = err
 		return out
 	}
-	out.code, _ = machine.Main().ExitCode()
+	out.code, out.mainExited = machine.Main().ExitCode()
+	if !out.mainExited && out.stopTrigger != "" {
+		out.code = exitStopTrigger
+	}
 	out.signal = machine.Main().Signal()
 	out.crash = machine.Main().Crash()
 	if out.signal != 0 {
@@ -909,7 +917,8 @@ func (o *options) runAll(releases []release) (int, error) {
 		// writes and keeps it from the terminal; one kept elsewhere (2>file) leaves the guest
 		// its standard output and the terminal, so that it can still be answered.
 		streamingTrace := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0
-		if !streamingTrace {
+		streamingFull := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0 && len(o.TraceFilter.Procs) == 0 && len(o.TraceFilter.Kinds) == 0
+		if !streamingFull {
 			o.liveStderr = os.Stderr
 		}
 		if !streamingTrace || !term.IsTerminal(int(os.Stderr.Fd())) {
@@ -1064,6 +1073,7 @@ type workerResult struct {
 	Bytes           int64                     `json:"bytes,omitempty"`
 	Seconds         float64                   `json:"seconds,omitempty"`
 	Code            int                       `json:"code"`
+	MainExited      bool                      `json:"main_exited"`
 	Err             string                    `json:"err,omitempty"`
 }
 
@@ -1106,7 +1116,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 		processes: res.Processes, traceTail: res.TraceTail, stopTrigger: res.StopTrigger,
 		frames: res.Frames, screenshot: res.Screenshot, signal: res.Signal, crash: res.Crash,
 		stop: res.Stop, pages: res.Pages, requests: res.Requests, bytes: res.Bytes, seconds: res.Seconds,
-		code: res.Code,
+		code: res.Code, mainExited: res.MainExited,
 	}
 	if res.Err != "" {
 		out.err = errors.New(res.Err)
@@ -1131,7 +1141,7 @@ func runWorker() int {
 		Processes: out.processes, TraceTail: out.traceTail, StopTrigger: out.stopTrigger,
 		Frames: out.frames, Screenshot: out.screenshot, Signal: out.signal, Crash: out.crash,
 		Stop: out.stop, Pages: out.pages, Requests: out.requests, Bytes: out.bytes, Seconds: out.seconds,
-		Code: out.code,
+		Code: out.code, MainExited: out.mainExited,
 	}
 	if out.err != nil {
 		res.Err = out.err.Error()
@@ -1218,8 +1228,8 @@ func expandSystem(values []string) []string {
 	return out
 }
 
-// run returns the exit status, or an error when a single guest never got to exit.
-func run() (int, error) {
+// run returns the exit status, whether --json was requested, or an error when a single guest never got to exit.
+func run() (int, bool, error) {
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: "+usage+`
        ipswrun --releases
@@ -1280,9 +1290,21 @@ watchOS 26+.`)
 	listReleases := flag.Bool("releases", false, "print the releases all stands for (version, build, URL): the first and last of each major version, and the one Apple currently offers")
 	showVersion := flag.Bool("version", false, "print the version, then exit")
 	flag.Parse()
+	usageErr := func(msg string) (int, bool, error) {
+		if *jsonOut {
+			writeJSON(os.Stdout, jsonErrorResult{Error: msg, Status: 2})
+			return 2, true, nil
+		}
+		fmt.Fprintf(os.Stderr, "ipswrun: %s\n", msg)
+		return 2, false, nil
+	}
 	if *showVersion {
+		if *jsonOut {
+			writeJSON(os.Stdout, map[string]string{"version": versionString()})
+			return 0, true, nil
+		}
 		fmt.Println("ipswrun " + versionString())
-		return 0, nil
+		return 0, false, nil
 	}
 	noData := *data == "none"
 	dataDir := *data
@@ -1290,32 +1312,30 @@ watchOS 26+.`)
 		dataDir = ""
 	}
 	if noData && *dataBase != "" {
-		fmt.Fprintln(os.Stderr, "ipswrun: --data=none and --data-base are one or the other")
-		return 2, nil
+		return usageErr("--data=none and --data-base are one or the other")
 	}
 	if *identity && noData {
-		fmt.Fprintln(os.Stderr, "ipswrun: --identity is kept with the data volume, which --data=none leaves out")
-		return 2, nil
+		return usageErr("--identity is kept with the data volume, which --data=none leaves out")
 	}
 	if *snapshotPath != "" && *saveSnapshotPath != "" {
-		fmt.Fprintln(os.Stderr, "ipswrun: --snapshot and --save-snapshot are one or the other")
-		return 2, nil
+		return usageErr("--snapshot and --save-snapshot are one or the other")
+	}
+	if *offline && *network {
+		return usageErr("--offline and --network are one or the other")
 	}
 	var expandedKexts []string
 	for _, item := range warmKexts {
 		for _, k := range strings.Split(item, ",") {
 			if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
 				if !slices.Contains(emulator.WarmKexts, k) {
-					fmt.Fprintf(os.Stderr, "ipswrun: unknown --warm-kext %q (supported: %s)\n", k, strings.Join(emulator.WarmKexts, ", "))
-					return 2, nil
+					return usageErr(fmt.Sprintf("unknown --warm-kext %q (supported: %s)", k, strings.Join(emulator.WarmKexts, ", ")))
 				}
 				expandedKexts = append(expandedKexts, k)
 			}
 		}
 	}
 	if (len(expandedKexts) > 0 || len(warmServices) > 0) && *saveSnapshotPath == "" {
-		fmt.Fprintln(os.Stderr, "ipswrun: --warm-kext and --warm-service require --save-snapshot")
-		return 2, nil
+		return usageErr("--warm-kext and --warm-service require --save-snapshot")
 	}
 	system = expandSystem(system)
 	defaultCache := *cache == ""
@@ -1326,8 +1346,10 @@ watchOS 26+.`)
 	known := parseMacOS(macosText)
 	current := func() ([]release, error) { return fetchCurrent(*device) }
 	index := func() ([]release, error) { return fetchIndex(*device) }
-	if *offline || *planOnly {
-		current = func() ([]release, error) { return nil, nil }
+	if *offline {
+		current = func() ([]release, error) {
+			return nil, fmt.Errorf("%w: skipped Apple's release feed", rangefs.ErrOfflineMiss)
+		}
 		index = func() ([]release, error) {
 			return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
 		}
@@ -1335,13 +1357,12 @@ watchOS 26+.`)
 	guestOS := osOf(*device)
 	if guestOS != "" {
 		if err := checkDevice(*device); err != nil {
-			fmt.Fprintf(os.Stderr, "ipswrun: %v\n", err)
-			return 2, nil
+			return usageErr(err.Error())
 		}
 		switch guestOS {
 		case iOS:
 			known = parseByDevice(iosText, *device)
-			if !*offline && !*planOnly {
+			if !*offline {
 				index = func() ([]release, error) {
 					every, err := fetchIndex(*device)
 					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
@@ -1349,7 +1370,7 @@ watchOS 26+.`)
 			}
 		case tvOS:
 			known = parseByDevice(tvosText, *device)
-			if !*offline && !*planOnly {
+			if !*offline {
 				index = func() ([]release, error) {
 					every, err := fetchIndex(*device)
 					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
@@ -1377,33 +1398,43 @@ watchOS 26+.`)
 				entries = append(entries, jsonReleaseEntry{Version: r.Version, Build: r.Build, URL: r.URL, Compressed: r.compressed()})
 			}
 			writeJSON(os.Stdout, entries)
-			return 0, nil
+			return 0, true, nil
 		}
 		for _, r := range list {
 			fmt.Printf("%s\t%s\t%s\n", r.Version, r.Build, r.URL)
 		}
-		return 0, nil
+		return 0, false, nil
 	}
 	if *pruneCache {
 		removed, inUse, freed, err := rangefs.PruneCache(*cache)
 		if err != nil {
-			return 0, err
+			return 0, *jsonOut, err
+		}
+		if *jsonOut {
+			writeJSON(os.Stdout, map[string]any{"removed": removed, "in_use": inUse, "freed_bytes": freed, "cache_dir": *cache})
+			return 0, true, nil
 		}
 		fmt.Printf("removed %d cached image(s) (%.1f MB) from %s\n", removed, float64(freed)/1e6, *cache)
 		if inUse > 0 {
 			fmt.Printf("left %d image(s) in use by a running ipswrun\n", inUse)
 		}
-		return 0, nil
+		return 0, false, nil
 	}
 	backend, err := emulator.ParseBackend(*backendFlag)
 	if err != nil {
+		if *jsonOut {
+			return usageErr(fmt.Sprintf("--backend: %v", err))
+		}
 		fmt.Fprintf(os.Stderr, "ipswrun: --backend: %v\nusage: %s (--help lists the flags)\n", err, usage)
-		return 2, nil
+		return 2, false, nil
 	}
 	// Nothing is fetched for a command line that cannot run.
 	if flag.NArg() == 0 {
+		if *jsonOut {
+			return usageErr("expected a release and a guest executable")
+		}
 		flag.Usage()
-		return 2, nil
+		return 2, false, nil
 	}
 	var releases []release
 	var mounts []emulator.Mount
@@ -1466,11 +1497,14 @@ watchOS 26+.`)
 		}
 	}
 	if errors.Is(err, errSource) {
-		return 0, err
+		return 0, *jsonOut, err
 	}
 	if err != nil {
+		if *jsonOut {
+			return usageErr(err.Error())
+		}
 		fmt.Fprintf(os.Stderr, "ipswrun: %v\nusage: %s (--help lists the flags)\n", err, usage)
-		return 2, nil
+		return 2, false, nil
 	}
 	for i := range releases {
 		releases[i].OS = guestOS
@@ -1482,17 +1516,17 @@ watchOS 26+.`)
 		}
 		plan := buildPlan(*device, backend, *cpus, *cache, *snapshotPath, *offline, *stream, releases)
 		printPlan(os.Stdout, plan, *jsonOut)
-		return 0, nil
+		return 0, *jsonOut, nil
 	}
 	var guest string
 	if flag.NArg() >= 2 {
 		if guest, err = compile(flag.Arg(1), guestOS); err != nil {
-			return 0, err
+			return 0, *jsonOut, err
 		}
 	}
 	for i := range daemons {
 		if daemons[i].Executable, err = compile(daemons[i].Executable, guestOS); err != nil {
-			return 0, err
+			return 0, *jsonOut, err
 		}
 	}
 	// The status line is for someone watching a terminal: never when stderr is redirected, and
@@ -1500,24 +1534,28 @@ watchOS 26+.`)
 	showStatus := !*trace && !traceFilter.Active() && !*jsonOut && term.IsTerminal(int(os.Stderr.Fd()))
 
 	if backend, err = emulator.ResolveBackend(backend); err != nil {
-		return 0, err
+		return 0, *jsonOut, err
 	}
 	if *cpus > 1 && backend == emulator.BackendUnicorn {
-		return 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
+		return 0, *jsonOut, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
 	}
 	if defaultCache {
 		if err := os.MkdirAll(*cache, 0o700); err != nil {
-			return 0, err
+			return 0, *jsonOut, err
 		}
 	}
 	var unicorn string
 	if backend == emulator.BackendUnicorn {
-		status := newProgress(os.Stderr, showStatus)
-		status.set("preparing libunicorn", nil, nil)
-		unicorn, err = emulator.EnsureUnicorn(*cache)
-		status.stop()
+		if *offline {
+			unicorn, err = emulator.CachedUnicorn(*cache)
+		} else {
+			status := newProgress(os.Stderr, showStatus)
+			status.set("preparing libunicorn", nil, nil)
+			unicorn, err = emulator.EnsureUnicorn(*cache)
+			status.stop()
+		}
 		if err != nil {
-			return 0, err
+			return 0, *jsonOut, err
 		}
 	}
 	var guestArgs []string
@@ -1527,7 +1565,8 @@ watchOS 26+.`)
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
-	return o.runAll(releases)
+	code, runErr := o.runAll(releases)
+	return code, *jsonOut, runErr
 }
 
 func main() {
@@ -1536,9 +1575,13 @@ func main() {
 	}
 	dieOnSignal()
 	dumpOnSignal(os.Stderr)
-	code, err := run()
+	code, jsonOut, err := run()
 	removeTemps()
 	if err != nil {
+		if jsonOut {
+			writeJSON(os.Stdout, jsonErrorResult{Error: err.Error(), Stop: stopSummaryOf(err, 0, false), Status: 70})
+			os.Exit(70)
+		}
 		fmt.Fprintf(os.Stderr, "ipswrun: %v\n", err)
 		os.Exit(70)
 	}

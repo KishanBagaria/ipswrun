@@ -13,6 +13,16 @@ import (
 	"github.com/KishanBagaria/ipswrun/rangefs"
 )
 
+// exitStopTrigger is the CLI exit status when a --stop-on-* trigger ends a run before the main
+// guest exits (EX_TEMPFAIL, distinct from guest exit 0, bad CLI 2, and run failure 70).
+const exitStopTrigger = 75
+
+type jsonErrorResult struct {
+	Error  string         `json:"error"`
+	Stop   *jsonStopError `json:"stop,omitempty"`
+	Status int            `json:"status"`
+}
+
 type jsonProcess struct {
 	PID       uint32                 `json:"pid"`
 	Label     string                 `json:"label"`
@@ -42,7 +52,8 @@ type jsonRunResult struct {
 	Version         string                    `json:"version,omitempty"`
 	Build           string                    `json:"build,omitempty"`
 	CacheUUID       string                    `json:"cache_uuid,omitempty"`
-	ExitCode        int                       `json:"exit_code"`
+	Exited          bool                      `json:"exited"`
+	ExitCode        *int                      `json:"exit_code,omitempty"`
 	Signal          int                       `json:"signal,omitempty"`
 	Crash           string                    `json:"crash,omitempty"`
 	StopTrigger     string                    `json:"stop_trigger,omitempty"`
@@ -155,12 +166,18 @@ func stopSummaryOf(err error, timeout float64, stream bool) *jsonStopError {
 }
 
 func outcomeToJSON(out outcome, sameAs string) jsonRunResult {
+	var exitCode *int
+	if out.mainExited {
+		c := out.code
+		exitCode = &c
+	}
 	r := jsonRunResult{
 		Name:            out.name,
 		Version:         out.version,
 		Build:           out.build,
 		CacheUUID:       out.cacheUUID,
-		ExitCode:        out.code,
+		Exited:          out.mainExited,
+		ExitCode:        exitCode,
 		Signal:          out.signal,
 		Crash:           out.crash,
 		StopTrigger:     out.stopTrigger,

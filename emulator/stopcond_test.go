@@ -80,6 +80,8 @@ func TestStopConditions(t *testing.T) {
 		t.Fatalf("frame 1 should not trigger OnFrame=2")
 	}
 	m3.onDisplayFrame(2)
+	m3.onDisplayFrame(3)
+	m3.onDisplayFrame(4)
 	select {
 	case fn := <-m3.events:
 		fn()
@@ -88,5 +90,11 @@ func TestStopConditions(t *testing.T) {
 	}
 	if got := m3.StopTrigger(); got != "frame:2" {
 		t.Fatalf("StopTrigger = %q, want frame:2", got)
+	}
+	// Subsequent frames after threshold must not enqueue additional events.
+	select {
+	case <-m3.events:
+		t.Fatalf("unexpected extra frame stop event enqueued")
+	default:
 	}
 }

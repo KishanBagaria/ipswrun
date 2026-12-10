@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/KishanBagaria/ipswrun/rangefs"
 )
 
 // The Unicorn builds the emulator is validated against, by host: the library inside the official
@@ -54,6 +56,20 @@ func sha256Hex(b []byte) string {
 func unicornPath(dir string) string {
 	build, _ := unicorn()
 	return filepath.Join(dir, "unicorn", "2.1.4", build.librarySHA256, filepath.Base(build.member))
+}
+
+// CachedUnicorn returns the path of a verified libunicorn already present under dir without
+// touching the network, or an error wrapping rangefs.ErrOfflineMiss if it is not cached.
+func CachedUnicorn(dir string) (string, error) {
+	build, ok := unicorn()
+	if !ok {
+		return "", fmt.Errorf("the emulator needs an Apple silicon Mac, or Linux on arm64 or x86-64 (this is %s/%s)", runtime.GOOS, runtime.GOARCH)
+	}
+	path := unicornPath(dir)
+	if existing, err := os.ReadFile(path); err == nil && sha256Hex(existing) == build.librarySHA256 {
+		return path, nil
+	}
+	return "", fmt.Errorf("%w: pinned libunicorn is not cached in %s", rangefs.ErrOfflineMiss, dir)
 }
 
 // EnsureUnicorn returns the path of the pinned libunicorn under dir, downloading it on first use.

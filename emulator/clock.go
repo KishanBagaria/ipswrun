@@ -43,6 +43,8 @@ func (c *clock) now() time.Time {
 }
 
 // advanceTo warps the virtual clock forward to target when target is in the future.
+//
+// limit(divergence): --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock
 func (c *clock) advanceTo(target time.Time) bool {
 	if target.IsZero() {
 		return false

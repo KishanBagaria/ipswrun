@@ -196,6 +196,11 @@ func (m *Machine) FlushTrace(w io.Writer) {
 	}
 }
 
+// TraceStreamedStdio reports whether p's stdout/stderr was already echoed to stderr during trace.
+func (m *Machine) TraceStreamedStdio(p *Process) bool {
+	return m.traceStreamStdio(p)
+}
+
 // traceStreamStdio reports whether stdio writes should be echoed immediately to stderr during trace.
 func (m *Machine) traceStreamStdio(p *Process) bool {
 	if m == nil || m.traceState == nil {
@@ -218,31 +223,95 @@ func (p *Process) traceActive() bool {
 	return p.trace
 }
 
+// traceToken extracts the leading syscall/event identifier from a raw p.note line (before '(' or whitespace).
+func traceToken(raw string) string {
+	s := strings.TrimLeft(raw, " \t")
+	if i := strings.IndexAny(s, "( \t:"); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
 func lineMatchesKind(raw, kind string) bool {
+	tok := traceToken(raw)
 	switch kind {
 	case "launchd":
-		return strings.Contains(raw, "launchd") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "on-demand")
+		return strings.Contains(raw, "to launchd") || strings.Contains(raw, "launchd") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "on-demand")
 	case "xpc":
-		return strings.Contains(raw, "launchd") || strings.Contains(raw, "mach_msg") || strings.Contains(raw, "xpc") || strings.Contains(raw, "XPC")
+		return strings.Contains(raw, "to launchd") || tok == "mach_msg" || strings.Contains(raw, "mach_msg") || strings.Contains(raw, "xpc") || strings.Contains(raw, "XPC")
 	case "mach":
-		return strings.Contains(raw, "mach") || strings.Contains(raw, "MIG") || strings.Contains(raw, "mig ") || strings.Contains(raw, "port ") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "voucher") || strings.Contains(raw, "semaphore")
+		return strings.HasPrefix(tok, "mach_") || strings.HasPrefix(tok, "_kernelrpc_") || tok == "semaphore_signal_trap" || tok == "semaphore_wait_trap" ||
+			strings.Contains(raw, "mach_msg") || strings.Contains(raw, "mach exception") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "MIG")
 	case "iokit":
-		return strings.Contains(raw, "IOKit") || strings.Contains(raw, "iokit") || strings.Contains(raw, "IORegistry") || strings.Contains(raw, "IOService") || strings.Contains(raw, "kext")
+		return strings.Contains(raw, "IOKit") || strings.Contains(raw, "IORegistry") || strings.Contains(raw, "IOService") || strings.Contains(raw, "kext")
 	case "kext":
 		return strings.Contains(raw, "kext")
 	case "files":
-		return containsAny(raw, "open", "stat", "read", "write", "unlink", "rename", "mkdir", "rmdir", "fcntl", "fsctl", "mmap", "chmod", "chown", "xattr", "getattr", "setattr", "fsevents", "clonefile", "truncate", "link", "flock", "dup", "close")
+		return isFileSyscall(tok) || hasWordPrefix(raw, "  open ", "  stat ", "  lstat ", "  fstat ", "  unlink ", "  rename ", "  mkdir ", "  rmdir ", "  fcntl ", "  fsctl ", "  mmap ", "  xattr ", "  clonefile ", "  fsevents")
 	case "net":
-		return containsAny(raw, "socket", "connect", "bind", "listen", "accept", "send", "recv", "dns", "DNS", "tcp", "TCP", "udp", "UDP", "icmp", "ICMP", "necp", "NECP", "route", "interface", "setsockopt", "getsockopt")
+		return isNetSyscall(tok) || hasWordPrefix(raw, "  socket ", "  connect ", "  bind ", "  listen ", "  accept ", "  dns ", "  DNS ", "  necp ", "  route ")
 	case "proc":
-		return containsAny(raw, "fork", "exec", "spawn", "exited", "signal", "wait", "kill", "thread", "sent SIG", "abort", "exit ")
+		return isProcSyscall(tok) || hasWordPrefix(raw, "exited ", "sent SIG", "  spawn ", "  exec ", "  fork ", "  signal ", "  thread ")
 	case "sandbox":
-		return containsAny(raw, "sandbox", "Sandbox", "__mac_syscall", "AMFI", "amfi", "csops", "Quarantine", "quarantine", "MAC ")
+		return tok == "__mac_syscall" || tok == "csops" || tok == "csops_audittoken" ||
+			containsAny(raw, "sandbox", "Sandbox", "AMFI", "amfi", "Quarantine", "quarantine")
 	case "errors":
-		return containsAny(raw, "errno ", "error: ", "failed", "not implemented", "refused", "denied", "killed", "by signal ", "a trap at", "a touch of memory", "an illegal instruction") ||
+		return containsAny(raw, "errno ", "error: ", " failed", "not implemented", "refused", "denied", "killed", "by signal ", "a trap at", "a touch of memory", "an illegal instruction") ||
 			(strings.Contains(raw, "exited with status ") && !strings.Contains(raw, "exited with status 0"))
 	case "io":
 		return lineMatchesKind(raw, "files") || lineMatchesKind(raw, "net") || lineMatchesKind(raw, "iokit")
+	}
+	return false
+}
+
+func isFileSyscall(tok string) bool {
+	switch tok {
+	case "open", "open_nocancel", "openat", "openat_nocancel", "open_dprotected_np", "openbyid_np",
+		"close", "close_nocancel", "read", "read_nocancel", "pread", "pread_nocancel", "readv", "preadv",
+		"write", "write_nocancel", "pwrite", "pwrite_nocancel", "writev", "pwritev",
+		"stat", "stat64", "lstat", "lstat64", "fstat", "fstat64", "fstatat", "fstatat64",
+		"statfs", "statfs64", "fstatfs", "fstatfs64", "getfsstat", "getfsstat64",
+		"access", "faccessat", "unlink", "unlinkat", "rename", "renameat", "renameatx_np",
+		"mkdir", "mkdirat", "rmdir", "link", "linkat", "symlink", "symlinkat", "readlink", "readlinkat",
+		"chmod", "fchmod", "fchmodat", "chown", "fchown", "lchown", "fchownat", "chflags", "fchflags",
+		"truncate", "ftruncate", "lseek", "fcntl", "fcntl_nocancel", "fsctl", "ffsctl", "ioctl",
+		"mmap", "munmap", "msync", "mprotect", "dup", "dup2", "flock", "fsync", "fsync_nocancel",
+		"getattrlist", "fgetattrlist", "getattrlistat", "getattrlistbulk", "setattrlist", "fsetattrlist", "setattrlistat",
+		"getxattr", "fgetxattr", "setxattr", "fsetxattr", "removexattr", "fremovexattr", "listxattr", "flistxattr",
+		"getdirentries", "getdirentries64", "clonefileat", "fclonefileat", "fsgetpath", "chdir", "fchdir":
+		return true
+	}
+	return false
+}
+
+func isNetSyscall(tok string) bool {
+	switch tok {
+	case "socket", "socketpair", "connect", "connect_nocancel", "connectx", "bind", "listen",
+		"accept", "accept_nocancel", "sendto", "sendto_nocancel", "sendmsg", "sendmsg_nocancel", "sendmsg_x",
+		"recvfrom", "recvfrom_nocancel", "recvmsg", "recvmsg_nocancel", "recvmsg_x",
+		"getsockopt", "setsockopt", "getsockname", "getpeername", "shutdown",
+		"necp_open", "necp_client_action", "necp_session_open", "necp_session_action":
+		return true
+	}
+	return false
+}
+
+func isProcSyscall(tok string) bool {
+	switch tok {
+	case "fork", "vfork", "posix_spawn", "execve", "exit", "wait4", "wait4_nocancel", "waitid", "waitid_nocancel",
+		"kill", "sigaction", "sigprocmask", "sigreturn", "proc_info", "bsdthread_create", "bsdthread_terminate",
+		"bsdthread_register", "bsdthread_ctl", "workq_kernreturn", "workq_open",
+		"abort_with_payload", "terminate_with_payload", "getpid", "getppid", "setpgid", "setsid":
+		return true
+	}
+	return false
+}
+
+func hasWordPrefix(raw string, prefixes ...string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(raw, p) {
+			return true
+		}
 	}
 	return false
 }

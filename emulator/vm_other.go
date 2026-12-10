@@ -31,6 +31,8 @@ func (p *Process) kickForSignal(pendingSignal)  {}
 func (p *Process) syncThread(*thread)           {}
 func (m *Machine) mcEnterKext() func()          { return func() {} }
 func (m *Machine) mcUpdateWakeLocked(time.Time) {}
+func (m *Machine) mcKickAllLocked(*vmVCPU)      {}
+func (m *Machine) mcSignalCoordinator()         {}
 func (m *Machine) mcWaitKextReply(*Process, *port) (machMessage, bool) {
 	return machMessage{}, false
 }

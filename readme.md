@@ -123,7 +123,7 @@ What the guest gets:
 - **A home directory**: `/Users/emu` on macOS, as the user `emu`, and `/var/mobile` on iOS, as the user `mobile`. By default it is a temporary directory that is deleted after the run. Pass `--home <dir>` to keep what the guest writes there, which is the usual way to get results out. With several releases, give each its own: `--home 'out/{build}'`.
 - **The device it asked for.** `hw.machine` and `hw.model` name the `--device`, and on iOS its board.
 - **Standard output and error.** Run against one release, what the guest writes is passed on as it writes it. With several releases, and for a guest started beside the first, it is kept until the run ends, which is what lets a release that repeats an earlier one say `same as`; a guest that writes more than 64 MB then stops the run.
-- **Its exit status**, which becomes ipswrun's: 128 and the signal's number for a guest that a signal ended, as a shell reports it, a fault of its own among them (139 for memory that is not there), with what the fault was and where on standard error. ipswrun itself exits 2 for a bad command line and 70 for a run that failed. With several releases it exits 70 if any run failed, otherwise 1 if any guest exited nonzero.
+- **Its exit status**, which becomes ipswrun's: 128 and the signal's number for a guest that a signal ended, as a shell reports it, a fault of its own among them (139 for memory that is not there), with what the fault was and where on standard error. ipswrun itself exits 2 for a bad command line, 70 for a run that failed, and 75 when a `--stop-on-*` trigger ended the run before the main guest exited. With several releases it exits 70 if any run failed, otherwise 1 if any guest exited nonzero.
 
 ## Several guests
 
@@ -171,7 +171,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--report <file>` | write a JSON summary: version, build, shared cache UUID, exit code, pages mapped, requests, bytes and seconds. `{build}` and `{version}` as in `--home` |
 | `--json` | emit structured JSON on stdout (for single/multi runs, `--bisect`, `--releases`, `--plan`, and errors), including typed stop diagnostics, refused launchd services, child crashes, and ring-buffered traces |
 | `--plan` | resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit |
-| `--offline` | refuse network requests: resolve releases from built-in tables and serve restore images only from `--cache` |
+| `--offline` | refuse network requests: resolve releases from built-in tables, require cached `libunicorn` (when using Unicorn) and cached image ranges/keys, and disallow `--network` |
 | `--timeout <seconds>` | how long the guest may run on each release, counted from when it starts (default 900). Time the host spends fetching is not counted, here or on any clock the guests see |
 | `--fast-clock` | warp the virtual clock directly to the next timer deadline whenever all guest threads are idle/sleeping |
 | `--stop-on-exit <pattern>` | stop the run cleanly when any process whose label or basename matches `<pattern>` exits (`path.Match`; repeatable) |

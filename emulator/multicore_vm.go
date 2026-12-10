@@ -240,9 +240,9 @@ func (m *Machine) mcFinishLocked(self *vmVCPU) {
 	m.mcSignalCoordinator()
 }
 
-func (m *Machine) mcFailLocked(self *vmVCPU, err error) {
+func (m *Machine) mcFailLocked(self *vmVCPU, proc *Process, err error) {
 	if m.mcErr == nil {
-		m.enrichStopError(err)
+		m.enrichStopError(err, proc)
 		m.mcErr = err
 	}
 	m.mcFinishLocked(self)
@@ -332,11 +332,11 @@ func (m *Machine) mcCoordinator() {
 func (m *Machine) mcRunGuardedLocked(fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			err := stopErr(r)
+			err, proc := stopErrProc(r)
 			if err == nil {
 				err = fmt.Errorf("emulator bug: %v\n%s", r, debug.Stack())
 			}
-			m.mcFailLocked(nil, err)
+			m.mcFailLocked(nil, proc, err)
 		}
 	}()
 	fn()
@@ -439,11 +439,13 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 			locked = true
 		}
 		if r := recover(); r != nil {
-			err := stopErr(r)
+			err, proc := stopErrProc(r)
 			if err == nil {
 				err = fmt.Errorf("emulator bug on cpu %d: %v\n%s", cpuID, r, debug.Stack())
+			} else if proc == nil {
+				proc = curProc
 			}
-			m.mcFailLocked(c, err)
+			m.mcFailLocked(c, proc, err)
 		}
 		release()
 		c.markLeaveGuest()
@@ -700,7 +702,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 			stopf("%v: %s at %s lr %s", dispErr, reason, p.where(t.pc), p.where(p.uc.reg(regLR)))
 		}
 		if p.fault != "" {
-			panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere})
+			panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere, proc: p})
 		}
 
 		if len(m.deferred) > 0 {

@@ -111,3 +111,21 @@ func TestBisectReleasesJSON(t *testing.T) {
 		t.Fatalf("error bisect status = %d, want 70", status)
 	}
 }
+
+func TestOutcomeToJSONStopTriggerNotExited(t *testing.T) {
+	got := outcomeToJSON(outcome{
+		name:        "macOS 27.2.1 (26B131)",
+		code:        exitStopTrigger,
+		mainExited:  false,
+		stopTrigger: "log:error (guest)",
+	}, "")
+	if got.Exited {
+		t.Fatalf("expected Exited=false when main guest did not exit")
+	}
+	if got.ExitCode != nil {
+		t.Fatalf("expected ExitCode=nil when main guest did not exit, got %d", *got.ExitCode)
+	}
+	if got.StopTrigger != "log:error (guest)" {
+		t.Fatalf("StopTrigger = %q", got.StopTrigger)
+	}
+}

@@ -141,11 +141,15 @@ func (m *Machine) checkLogStop(p *Process, text string) {
 }
 
 func (m *Machine) onDisplayFrame(frames uint64) {
-	if m == nil || m.stopWatch == nil || m.stopWatch.onFrame == 0 || m.warming {
+	if m == nil || m.stopWatch == nil || m.stopWatch.onFrame == 0 {
 		return
 	}
-	if frames >= m.stopWatch.onFrame {
+	if frames >= m.stopWatch.onFrame && !m.stopPosted.Swap(true) {
 		go m.post(func() {
+			if m.warming {
+				m.stopPosted.Store(false)
+				return
+			}
 			m.triggerStop(fmt.Sprintf("frame:%d", frames))
 		})
 	}

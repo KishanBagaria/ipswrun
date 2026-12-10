@@ -35,6 +35,14 @@ func TestTraceFilterAndRing(t *testing.T) {
 	pLogin.note("  to launchd, routine 800: name: com.apple.foo, answered error: 1102")
 	pLogin.note("  stat(/missing) = errno 2")
 
+	// Verify "files" does not falsely match "thread" via substring "read".
+	if lineMatchesKind("  thread 1 waiting on port", "files") {
+		t.Fatalf("files trace kind falsely matched thread line")
+	}
+	if !lineMatchesKind("openat(0xfffffffffffffffe, 0x100, 0, 0) = 3", "files") {
+		t.Fatalf("files trace kind missed openat syscall")
+	}
+
 	got := buf.String()
 	if strings.Contains(got, "cfprefsd") || strings.Contains(got, "open(/tmp/a)") {
 		t.Fatalf("unexpected lines in filtered trace:\n%s", got)
@@ -100,5 +108,22 @@ func TestMissingServicesTracking(t *testing.T) {
 	formatted := FormatMissingServices(got)
 	if !strings.Contains(formatted, "com.apple.foo (caller=loginwindow, domain=system, release=daemon)") {
 		t.Fatalf("unexpected formatted output:\n%s", formatted)
+	}
+	// Warming skips missing-service recording so cold and snapshot runs match.
+	m.warming = true
+	m.recordMissingService(p1, "com.apple.warmonly", false)
+	m.warming = false
+	for _, s := range m.MissingServices() {
+		if s.Service == "com.apple.warmonly" {
+			t.Fatalf("warmup lookup leaked into MissingServices")
+		}
+	}
+
+	// Machine-wide stop errors (p == nil) must not be attributed to m.running.
+	m.running = p1
+	se := &StopError{Kind: StopIdle, Message: "nothing left to run"}
+	m.enrichStopError(se, nil)
+	if se.Process != "" || se.PID != 0 || len(se.Backtrace) != 0 {
+		t.Fatalf("machine-wide stop wrongly attributed: %+v", se)
 	}
 }

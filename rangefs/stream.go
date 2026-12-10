@@ -36,6 +36,9 @@ func (m *Image) inflate(member *zip.File) (*os.File, error) {
 
 func (r *rangeReader) inflated(member *zip.File) (*os.File, error) {
 	return inflateStream(r.dir, member, func() (io.ReadCloser, error) {
+		if r.offline {
+			return nil, fmt.Errorf("%w: compressed member %s of %s", ErrOfflineMiss, member.Name, r.url)
+		}
 		offset, err := member.DataOffset()
 		if err != nil {
 			return nil, err

@@ -213,6 +213,7 @@ type Machine struct {
 	missingServices map[missingServiceKey]int
 	stopWatch       *stopWatch
 	stopTriggered   atomic.Bool
+	stopPosted      atomic.Bool
 	stopMu          sync.Mutex
 	stopReason      string
 	// Multi-core execution state (used when cpus > 1 on native hypervisor/KVM backends).
@@ -568,10 +569,11 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if err = stopErr(r); err == nil {
+			var proc *Process
+			if err, proc = stopErrProc(r); err == nil {
 				panic(r)
 			}
-			m.enrichStopError(err)
+			m.enrichStopError(err, proc)
 		}
 	}()
 	if !warm && len(m.procs) == 0 {
@@ -816,10 +818,11 @@ func (m *Machine) schedule() bool {
 			if !m.warming && main.exited {
 				limit = earlier(limit, m.settling)
 			}
-			if m.cfg.FastClock && !m.warming && !owed && !m.hostLiveExternal() && !limit.IsZero() {
-				// Only paravirtualized graphics is live: wait briefly for any in-flight GPU
-				// completion interrupt, then warp directly to the next timer deadline.
-				grace := earlier(limit, m.clock.now().Add(15*time.Millisecond))
+			if m.cfg.FastClock && !m.warming && !owed && !m.hostLiveExternal() && !until.IsZero() && until.Sub(m.clock.now()) > 100*time.Millisecond {
+				// Only paravirtualized graphics is live and a real guest timer is pending:
+				// wait briefly for in-flight GPU completion, then warp to the guest timer (never
+				// directly to m.deadline when no guest timer is pending).
+				grace := earlier(limit, m.clock.now().Add(50*time.Millisecond))
 				if m.hostWait(grace) {
 					continue
 				}
@@ -827,9 +830,6 @@ func (m *Machine) schedule() bool {
 					return false
 				}
 				if m.clock.advanceTo(limit) {
-					if !m.clock.now().Before(m.deadline) && !main.exited {
-						stopKind(StopTimeout, "timed out with every thread waiting, and nothing come from beyond the machine")
-					}
 					continue
 				}
 			}

@@ -225,6 +225,7 @@ type (
 		kind    StopKind
 		call    string
 		where   string
+		proc    *Process
 	}
 	fault struct{ message string }
 )
@@ -635,6 +636,7 @@ func (p *Process) unimplemented(name string, args []uint64) bool {
 			kind:    StopUnimplemented,
 			call:    name,
 			where:   where,
+			proc:    p,
 		})
 	}
 	i := slices.IndexFunc(p.missing, func(m *missingCall) bool { return m.name == name })
@@ -677,13 +679,18 @@ func guard(err *error) {
 
 // stopErr is the error a stop or fault panic stands for, and nil for any other panic.
 func stopErr(r any) error {
+	err, _ := stopErrProc(r)
+	return err
+}
+
+func stopErrProc(r any) (error, *Process) {
 	switch r := r.(type) {
 	case stop:
-		return &StopError{Message: r.message, Kind: r.kind, Call: r.call, Where: r.where}
+		return &StopError{Message: r.message, Kind: r.kind, Call: r.call, Where: r.where}, r.proc
 	case fault:
-		return &StopError{Message: r.message}
+		return &StopError{Message: r.message}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // user is who every guest that is not root's runs as, and owns every file of the home and the
@@ -1798,16 +1805,16 @@ func (p *Process) step() bool {
 		if reason == "" {
 			reason = "no hook reported a cause"
 		}
-		stopf("%v: %s at %s lr %s", err, reason, p.where(pc), p.where(p.uc.reg(regLR)))
+		panic(stop{message: fmt.Sprintf("%v: %s at %s lr %s", err, reason, p.where(pc), p.where(p.uc.reg(regLR))), proc: p})
 	}
 	if timedOut && settling {
 		return false
 	}
 	if timedOut {
-		stopKind(StopTimeout, "timed out at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR)))
+		panic(stop{message: fmt.Sprintf("timed out at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR))), kind: StopTimeout, proc: p})
 	}
 	if p.fault != "" {
-		panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere})
+		panic(stop{message: p.fault, kind: p.faultKind, call: p.faultCall, where: p.faultWhere, proc: p})
 	}
 	if counted && !p.exited && !p.resume {
 		// It has run its instructions. With a timer of its own it is looked at now; with
@@ -1821,7 +1828,7 @@ func (p *Process) step() bool {
 		return true
 	}
 	if !p.exited && !p.resume {
-		stopf("emulation stopped without a cause at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR)))
+		panic(stop{message: fmt.Sprintf("emulation stopped without a cause at %s lr %s", p.where(pc), p.where(p.uc.reg(regLR))), proc: p})
 	}
 	p.current.pc = pc
 	return true
