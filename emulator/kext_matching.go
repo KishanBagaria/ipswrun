@@ -447,6 +447,7 @@ func (k *kextHost) catalogueBusDrivers(class string) {
 	if info == nil {
 		return
 	}
+	k.busCatalogued = true
 	classes := []kextPersonality{{class: class}}
 	providers := map[string]bool{"IOService": true}
 	var tables []any
@@ -480,5 +481,36 @@ func (k *kextHost) catalogueBusDrivers(class string) {
 	}
 	if len(tables) > 0 {
 		k.addDrivers(tables, true)
+	}
+}
+
+// catalogueDriversOf puts in the kernel's catalogue, before a service of a machine with a bus
+// is registered and matched, the personalities of the drivers of what it is: those whose
+// provider is its class or a class above it, as the catalogue of a kernel that has booted has
+// them all. What a bus's drivers make is not always a class any personality is of (a disk's
+// driver makes an IOMedia, which the partition schemes and the filesystems are drivers of), so
+// catalogueBusDrivers, which follows the personalities' classes, does not reach those.
+// IOService's own and IOResources' are left to the searches that start them
+// (hookResourceMatching, startDeviceDrivers).
+func (k *kextHost) catalogueDriversOf(service uint64) {
+	info := k.m.bundleInfo()
+	if info == nil {
+		return
+	}
+	var tables []any
+	for class := k.objectClassName(service); class != "" && class != "IOService" && class != resourcesClass; class = k.superClassOf(class) {
+		for _, pers := range info.byProvider[class] {
+			key := pers.bundle + "\x00" + pers.name
+			if k.catalogued[key] {
+				continue
+			}
+			k.catalogued[key] = true
+			tables = append(tables, catalogueTable(pers))
+		}
+	}
+	if len(tables) > 0 {
+		saved := k.saveRegs()
+		k.addDrivers(tables, false)
+		k.restoreRegs(saved)
 	}
 }

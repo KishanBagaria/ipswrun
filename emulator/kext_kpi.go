@@ -3587,6 +3587,9 @@ func kpiRegisterService(k *kextHost) {
 			k.formatEAN(thisObj)
 		}
 	}
+	if thisObj != 0 && k.busCatalogued {
+		k.catalogueDriversOf(thisObj)
+	}
 	// The kernel's own registerService runs on: the service is registered, and matched.
 	k.passThrough = true
 }

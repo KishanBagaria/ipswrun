@@ -512,6 +512,7 @@ type kextHostSnap struct {
 	Tpidrro           uint64
 	AnswersSleep      bool
 	PerfController    bool
+	BusCatalogued     bool
 	CommpagePriv      uint64
 	LookedFor         map[string]bool
 	Catalogued        map[string]bool
@@ -607,6 +608,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		Tpidrro:            k.tpidrro,
 		AnswersSleep:       k.answersSleep,
 		PerfController:     k.perfController,
+		BusCatalogued:      k.busCatalogued,
 		CommpagePriv:       k.commpagePriv,
 		LookedFor:          maps.Clone(k.lookedFor),
 		Catalogued:         maps.Clone(k.catalogued),
@@ -979,6 +981,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		tpidrro:            ks.Tpidrro,
 		answersSleep:       ks.AnswersSleep,
 		perfController:     ks.PerfController,
+		busCatalogued:      ks.BusCatalogued,
 		commpagePriv:       ks.CommpagePriv,
 		lookedFor:          maps.Clone(ks.LookedFor),
 		catalogued:         maps.Clone(ks.Catalogued),
