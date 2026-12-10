@@ -740,6 +740,11 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 			}
 		}
 	}
+	// What fsctl asks that changes no file tells nothing: the table of packages' names, the
+	// snapshot a volume is mounted from, the images grafted into it.
+	if (name == "fsctl" || name == "ffsctl") && slices.Contains([]uint64{0x80104102, 0xc1204a43, fsctlGraftInfo}, a[1]) {
+		return nil
+	}
 	if slices.Contains(unmeasuredChanges, name) {
 		return p.unmeasuredChange(name, a)
 	}

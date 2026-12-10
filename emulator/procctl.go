@@ -465,11 +465,18 @@ func (p *Process) sandboxStorageClass(a []uint64, set bool) int64 {
 		return -eINVAL
 	case p.fds[fd] == nil:
 		return -eBADF
-	case p.uid != 0 && set:
-		return -eACCES
 	}
 	name := p.cstr(class)
-	if p.uid != 0 {
+	// A user's program that holds the entitlement for the class sets it, as a user's lsd does
+	// of the data vault it makes for its database (com.apple.LaunchServices.dv, which a Mac's
+	// user has, marked, in the folder kept for them); any other user's program is refused.
+	//
+	// limit(unmeasured): that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement
+	entitled := p.hasEntitlementAny("com.apple.rootless.storage." + name)
+	if p.uid != 0 && set && !entitled {
+		return -eACCES
+	}
+	if p.uid != 0 && !set && !entitled {
 		p.unimplemented("a class of storage ("+name+") checked by a user", a)
 		return -eNOSYS
 	}

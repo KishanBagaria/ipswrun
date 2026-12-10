@@ -1992,7 +1992,7 @@ func (p *Process) noFork(n uint64, marked bool) {
 // have, if the flags say so.
 func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 	if p.uid != 0 { // a user opens no data vault, whatever for: as measured (see describe)
-		if _, id, errno := p.changeableMeta(path, flags&0x200100 == 0); errno == 0 && p.m.flags[id]&flagVault != 0 {
+		if _, id, errno := p.changeableMeta(path, flags&0x200100 == 0); errno == 0 && p.m.flags[id]&flagVault != 0 && !p.keepsVault(path) {
 			return -ePERM
 		}
 	}

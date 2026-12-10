@@ -292,11 +292,12 @@ func TestSandbox260And261Dispatch(t *testing.T) {
 				if x0, carry, _ := p.trap(number(t, "lstat64"), insideAddr, statAddr); carry {
 					t.Fatalf("lstat in a vault by root without its class: errno %d", x0)
 				}
-				p.entitlements = kept
 				p.uid = p.m.user.uid
 				p.survey = true
 				p.missing = nil
-				// What a user is answered about a vault, as measured on a Mac of its own folder's.
+				// What a user is answered about a vault, as measured on a Mac of its own folder's:
+				// a user's program that does not hold the vault's class.
+				defer func() { p.entitlements = kept }()
 				for _, c := range []struct {
 					call string
 					args []uint64

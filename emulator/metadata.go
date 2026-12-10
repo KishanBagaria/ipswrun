@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -116,7 +117,16 @@ func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
 		return -eNOSYS
 	}
 	if p.uid != 0 && flags&flagVault != 0 {
-		return -ePERM // a user may not make a vault of its own file or directory, as measured
+		// A user may not make a vault of its own file or directory, as measured, but for one
+		// it has marked with a class of storage it holds the entitlement for: so a user's lsd
+		// makes the vault its database is kept in (see sandboxStorageClass, and not measured
+		// either, for the same reason).
+		class, marked := p.m.xattrs[id][rootlessAttribute]
+		if !marked || flags != flagVault || !p.hasEntitlementAny("com.apple.rootless.storage."+string(class)) {
+			return -ePERM
+		}
+		p.m.flags[id] = flags
+		return 0
 	}
 	// Root sets and clears both, of a file of any class of storage or of none, as measured in a
 	// virtual machine with SIP off (macOS 27.2) and not with it on.
@@ -162,6 +172,27 @@ const flagRestricted = 0x80000
 // reads and writes a vault, sets the flag on any directory and clears it, as measured in a
 // virtual machine with SIP off and not with it on.
 const flagVault = 0x80
+
+// keepsVault says whether a user's program keeps the class of storage of the data vault a path
+// is, or is in: it holds the entitlement for the class the vault's directory is marked with, as
+// a user's lsd does for the vault of its database.
+//
+// limit(unmeasured): that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement
+func (p *Process) keepsVault(path string) bool {
+	for at := p.absolute(path); ; at = pathpkg.Dir(at) {
+		if _, id, errno := p.changeableMeta(at, false); errno == 0 {
+			if class, marked := p.m.xattrs[id][rootlessAttribute]; marked {
+				return p.hasEntitlementAny("com.apple.rootless.storage." + string(class))
+			}
+			if p.m.flags[id]&flagVault == 0 {
+				return false
+			}
+		}
+		if at == "/" || at == "." {
+			return false
+		}
+	}
+}
 
 // keepsStorageOf is whether the program keeps the class of storage a file is of: its own, or
 // that of the nearest directory above it that has one, as the files in a Mac's vaults have
