@@ -1,7 +1,8 @@
 // mmap makes memory of no file that may be let be emptied when it is asked to with
 // VM_FLAGS_PURGABLE where a descriptor would be, and gives it the tag asked there too; and
 // mach_vm_region_recurse says how each kind of memory of no file is had (its share mode): never
-// touched, a process's own, copied when written, or shared by more than one.
+// touched, a process's own, copied when written, or shared by more than one. mach_vm_map of
+// nothing takes the same flag and a tag.
 #include <errno.h>
 #include <mach/mach.h>
 #include <stdint.h>
@@ -13,6 +14,7 @@
 
 extern kern_return_t mach_vm_region_recurse(vm_map_read_t, mach_vm_address_t *, mach_vm_size_t *, natural_t *, vm_region_recurse_info_t, mach_msg_type_number_t *);
 extern kern_return_t mach_vm_purgable_control(vm_map_t, mach_vm_address_t, vm_purgable_t, int *);
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t, int, mem_entry_name_port_t, memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
 
 static struct vm_region_submap_info_64 region(void *p, mach_vm_size_t *size) {
 	mach_vm_address_t address = (mach_vm_address_t)p;
@@ -74,6 +76,16 @@ int main(void) {
 	printf("to be emptied, over half of other memory: %s", over == MAP_FAILED ? strerror(errno) : "mapped");
 	printf("; its state is asked %#x", mach_vm_purgable_control(mach_task_self(), (mach_vm_address_t)at, VM_PURGABLE_GET_STATE, &state));
 	printf(", the other half's %#x\n", mach_vm_purgable_control(mach_task_self(), (mach_vm_address_t)at + 0x8000, VM_PURGABLE_GET_STATE, &state));
+
+	// mach_vm_map of nothing: the tag, and whether it may be emptied.
+	for (int emptied = 0; emptied < 2; emptied++) {
+		mach_vm_address_t mapped = 0;
+		kern_return_t got = mach_vm_map(mach_task_self(), &mapped, 0x8000, 0, VM_FLAGS_ANYWHERE | VM_MAKE_TAG(240 + emptied) | (emptied ? VM_FLAGS_PURGABLE : 0), MACH_PORT_NULL, 0, 0, VM_PROT_DEFAULT, VM_PROT_ALL, VM_INHERIT_DEFAULT);
+		mach_vm_size_t size = 0;
+		struct vm_region_submap_info_64 info = region((void *)mapped, &size);
+		printf("mach_vm_map of nothing, tag %d, %s: %#x, tag %u, share mode %d", 240 + emptied, emptied ? "to be emptied" : "not to be emptied", got, info.user_tag, info.share_mode);
+		printf("; its state is asked %#x and is %d\n", mach_vm_purgable_control(mach_task_self(), mapped, VM_PURGABLE_GET_STATE, &state), state);
+	}
 
 	// How memory of no file is had.
 	char *shared = mmap(0, 0x8000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0), *own = mmap(0, 0x8000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);

@@ -724,6 +724,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	}
 	next.charged = [2]time.Duration{p.usage.user, p.usage.system} // all of it by threads that are gone
 	p.handOn(next, false)
+	next.plist, next.demanded = p.plist, p.demanded // launchd's job is the process, whatever program it becomes
 	next.role = p.role
 	next.raise(raising)
 	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source

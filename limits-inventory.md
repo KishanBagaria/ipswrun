@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 28 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 720 sites across 89 files |
-| Structured `// limit(...)` annotations | 58 |
+| Structured `// limit(...)` annotations | 59 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1624,6 +1624,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
+| `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |

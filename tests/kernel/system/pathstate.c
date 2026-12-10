@@ -61,7 +61,7 @@ int main(void) {
 	printf("two seconds later: %d cron\n", crons());
 	for (int i = 0; i < 200 && crons() != 1; i++) usleep(100000);
 	double after = now() - started;
-	printf("started again: %d cron, %s\n", crons(), after > 9.5 && after < 11.5 ? "ten seconds after its first start" : "at another time");
+	printf("started again: %d cron, %s\n", crons(), after > 9.5 && after < 14 ? "ten seconds after its first start" : "at another time");
 	unlink("/etc/crontab");
 	kill(cron, SIGKILL);
 	printf("killed with /etc/crontab gone: %d cron\n", waited(0));

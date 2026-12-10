@@ -8,6 +8,8 @@ private, to be emptied, for nothing: its state is asked 0 and is 0; 2 pages, tag
 shared, tag 70, not to be emptied: its state is asked 0x4 and is 0; 2 pages, tag 70, share mode 3, inherited 0; let be emptied 0x4, was 1; emptied 0x4, was 2; kept 0x4, was 0, and its first byte is 7
 private, tag 70, not to be emptied: its state is asked 0x4 and is 0; 2 pages, tag 70, share mode 3, inherited 1; let be emptied 0x4, was 1; emptied 0x4, was 2; kept 0x4, was 0, and its first byte is 7
 to be emptied, over half of other memory: mapped; its state is asked 0, the other half's 0x4
+mach_vm_map of nothing, tag 240, not to be emptied: 0, tag 240, share mode 3; its state is asked 0x4 and is 0
+mach_vm_map of nothing, tag 241, to be emptied: 0, tag 241, share mode 2; its state is asked 0 and is 0
 share modes, never touched: shared 3, private 3, shared to be emptied 2, private to be emptied 2
 touched: shared 2, private 2, shared to be emptied 2, private to be emptied 2
 in a copy of the process: shared 4, private 1, shared to be emptied 4, private to be emptied 2

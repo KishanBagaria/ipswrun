@@ -176,9 +176,25 @@ func machPurgableControl(p *Process, a []uint64) int64 {
 	if a[2] == set {
 		r.volatile = p.u32(a[3]) & 3
 		if r.volatile == 2 { // VM_PURGABLE_EMPTY: it is emptied now, and reads as zeroes after, as measured
-			p.write(r.start, make([]byte, r.end-r.start))
+			p.empty(r)
 		}
 	}
 	p.write(a[3], le32(was))
 	return 0
+}
+
+// empty is memory that may be emptied being emptied: it reads as zeroes after. Of memory that is
+// the process's alone only the pages it has touched are written, the others being zeroes yet.
+// limit(divergence): the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again
+func (p *Process) empty(r *region) {
+	if r.shared != nil {
+		p.write(r.start, make([]byte, r.end-r.start))
+		return
+	}
+	zeroes := make([]byte, pageSize)
+	for at := r.start; at < r.end; at += pageSize {
+		if p.isMapped(at) {
+			p.write(at, zeroes)
+		}
+	}
 }

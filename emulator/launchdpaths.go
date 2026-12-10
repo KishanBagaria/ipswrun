@@ -33,21 +33,35 @@ type pathJob struct {
 	PathJob
 	last, due time.Time
 	starting  bool
+	absent    bool // the build has no program for it, or no user: launchd does not have the job
 }
 
 // pathJobThrottle is how long launchd lets pass between two starts of a job.
 const pathJobThrottle = 10 * time.Second
 
-// pathNaming are the calls that make, remove or rename a name.
+// pathNaming are the calls that make, remove or rename a name, and pathOpening those that make
+// one only if their flags say so (O_CREAT), with which argument the flags are.
 var pathNaming = map[string]bool{
-	"open": true, "openat": true, "open_extended": true, "open_dprotected_np": true, "openat_dprotected_np": true,
-	"guarded_open_np": true, "guarded_open_dprotected_np": true,
 	"unlink": true, "unlinkat": true, "delete": true, "rmdir": true,
 	"mkdir": true, "mkdirat": true, "mkdir_extended": true,
 	"symlink": true, "symlinkat": true, "link": true, "linkat": true,
 	"mkfifo": true, "mkfifoat": true, "mkfifo_extended": true, "mknod": true, "mknodat": true,
 	"rename": true, "renameat": true, "renameatx_np": true, "exchangedata": true,
-	"clonefileat": true, "fclonefileat": true, "copyfile": true, "bind": true,
+	"clonefileat": true, "fclonefileat": true, "bind": true,
+}
+
+var pathOpening = map[string]int{
+	"open": 1, "openat": 2, "open_extended": 1, "open_dprotected_np": 1, "openat_dprotected_np": 2,
+	"guarded_open_np": 3, "guarded_open_dprotected_np": 3,
+}
+
+// pathsNamed is a call that succeeded: launchd looks at its paths if the call may have made,
+// removed or renamed a name.
+func (m *Machine) pathsNamed(call string, a []uint64) {
+	const create = 0x200 // O_CREAT
+	if flags, opens := pathOpening[call]; pathNaming[call] || opens && flags < len(a) && a[flags]&create != 0 {
+		m.pathsChanged()
+	}
 }
 
 // loadPathJobs has launchd load the jobs it keeps alive by paths, once, as the first program
@@ -75,7 +89,7 @@ func (m *Machine) pathsChanged() {
 	}
 	now := m.clock.now()
 	for _, j := range m.pathJobs {
-		if j.starting || !j.due.IsZero() || m.pathJobRuns(j, nil) || !m.pathsHold(j) {
+		if j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, nil) || !m.pathsHold(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, now)
@@ -143,6 +157,7 @@ func (m *Machine) startPathJobs(now time.Time) (until time.Time) {
 			stopf("looking for the build's %s: %v", j.Label, err)
 		}
 		if g == nil {
+			j.absent = true
 			continue
 		}
 		j.starting = true
@@ -167,7 +182,7 @@ func (m *Machine) pathJobEnded(p *Process) {
 		return
 	}
 	for _, j := range m.pathJobs {
-		if j.Label != p.plist.Label || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
+		if j.Label != p.plist.Label || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, m.clock.now())
