@@ -1556,6 +1556,10 @@ func (m *Machine) Snapshot() (*Snapshot, error) {
 	if m.utilStore != nil && m.kext == nil {
 		return nil, errors.New("cannot snapshot a machine whose device storage is open and whose kexts are not")
 	}
+	if len(m.extensions) != 0 {
+		// limit(snapshot): a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved
+		return nil, errors.New("cannot snapshot a machine in which launchd has an app extension's job")
+	}
 	for _, p := range append(slices.Clone(m.procs), m.replaced...) {
 		if p != nil && p.inKextRPC {
 			return nil, fmt.Errorf("cannot snapshot while %s is inside a kext RPC", p.name)

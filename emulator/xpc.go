@@ -63,6 +63,22 @@ func (d *xpcDictionary) set(key string, value any) *xpcDictionary {
 	return d
 }
 
+// valueOrNil is a key's value, and nil of a nil dictionary.
+func (d *xpcDictionary) valueOrNil(key string) any {
+	if d == nil {
+		return nil
+	}
+	return d.values[key]
+}
+
+// keysOrNone is the dictionary's keys in their order, and none of a nil dictionary.
+func (d *xpcDictionary) keysOrNone() []string {
+	if d == nil {
+		return nil
+	}
+	return d.keys
+}
+
 func (d *xpcDictionary) uint(key string) uint64 {
 	switch v := d.values[key].(type) {
 	case uint64:

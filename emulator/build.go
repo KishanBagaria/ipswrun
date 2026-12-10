@@ -178,6 +178,7 @@ type preparedBuild struct {
 	launch       func(service string, system bool) (*Guest, error)
 	agent        func(label string) (*Guest, bool, error)
 	appService   func(images []string, service string) (*Guest, error)
+	extension    func(path string, service *xpcDictionary) (*Guest, string, error)
 	socketJobs   func() ([]SocketJob, error)
 	atLoad       func() ([]LoadedJob, error)
 	pathJobs     func() ([]PathJob, error)
@@ -491,7 +492,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -620,6 +621,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		launch:       launch,
 		agent:        agent,
 		appService:   application,
+		extension:    extensionOf,
 		socketJobs:   socketJobs,
 		atLoad:       atLoad,
 		pathJobs:     pathJobs,
@@ -734,6 +736,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Launch:          pb.launch,
 		Agent:           pb.agent,
 		AppService:      pb.appService,
+		Extension:       pb.extension,
 		SocketJobs:      pb.socketJobs,
 		AtLoad:          pb.atLoad,
 		PathJobs:        pb.pathJobs,
@@ -976,6 +979,16 @@ type launchdJob struct {
 	path                   string                        // the plist it is of
 	raw                    map[string]any                // the plist, with what it has conditions on settled
 	jetsam                 func(app bool) (int64, error) // the priority the build's jetsam properties give it, as an app or as not one
+	ext                    *extensionBundle              // it is an app extension a manager of processes gave launchd (see extensionOf)
+}
+
+// extensionBundle is what launchd says of an app extension's job that no plist of launchd's
+// has: from the bundle's Info.plist and from what it was submitted with.
+type extensionBundle struct {
+	version  string         // the bundle's CFBundleVersion
+	kind     uint64         // the kind of process it was submitted as (see launchdJob.kind)
+	priority int64          // its jetsam priority
+	more     *xpcDictionary // _AdditionalProperties, as submitted
 }
 
 // pathed is a job launchd keeps alive by paths, with the services a run may name it by.
@@ -1490,7 +1503,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1966,7 +1979,158 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return guestOf(job)
 	}
-	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel, agentOf
+	// The job launchd makes of an app extension that a manager of processes submits (routine
+	// 1007): the program's path and what the manager says of its service. As a Mac's launchd
+	// says of such jobs (macOS 27.2, launchctl print of WallpaperAgent's aerials extension and
+	// of chronod's widgets in a virtual Mac, and routine 712 of two of them natively): the
+	// job's label is the bundle's identifier and its path the bundle; it is of the domain of
+	// the process it was submitted for; its endpoints are the label and the label with each
+	// additional sub-service after a dot; its arguments and environment are those submitted,
+	// with XPC_SERVICE_NAME; and its priority is 30 where the build's jetsam properties have
+	// none for the extension point. The second answer is why it is not known, if it is not.
+	// limit(unmeasured): what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, the profile "application", no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension
+	extensionOf := func(path string, service *xpcDictionary) (*Guest, string, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, "", err
+		}
+		bundle, tail, cut := strings.Cut(path, ".appex/Contents/MacOS/")
+		if !cut || tail == "" || strings.Contains(tail, "/") {
+			return nil, "a program that is not an extension bundle's", nil
+		}
+		bundle += ".appex"
+		data, _, err := program(bundle + "/Contents/Info.plist")
+		if err != nil || data == nil {
+			return nil, "a bundle with no Info.plist", err
+		}
+		var info map[string]any
+		if _, err := plist.Unmarshal(data, &info); err != nil {
+			return nil, "", fmt.Errorf("parsing %s/Contents/Info.plist: %w", bundle, err)
+		}
+		label, _ := info["CFBundleIdentifier"].(string)
+		version, _ := info["CFBundleVersion"].(string)
+		point := ""
+		for _, key := range []string{"EXAppExtensionAttributes", "NSExtension"} {
+			of, _ := info[key].(map[string]any)
+			for _, name := range []string{"EXExtensionPointIdentifier", "NSExtensionPointIdentifier"} {
+				if id, _ := of[name].(string); id != "" && point == "" {
+					point = id
+				}
+			}
+		}
+		if label == "" || point == "" {
+			return nil, "a bundle whose Info.plist has no identifier or extension point", nil
+		}
+		job := &launchdJob{Label: label, Program: path, MachServices: map[string]any{label: true}, agent: true, xpcService: true, application: true, path: bundle,
+			ext: &extensionBundle{version: version, kind: 1024}}
+		// An extension with no kind of process said is interactive (1024, the aerials
+		// extension's); "AppNonUI" is 512 (a widget's), both as routine 712 says natively.
+		is := func(key string, want any) bool { return reflect.DeepEqual(service.values[key], want) }
+		subs := []string{label}
+		var managed []string
+		for _, key := range service.keys {
+			known := false
+			switch v := service.values[key]; key {
+			case "ServiceType":
+				known = is(key, "Application")
+			case "_ManagedBy":
+				known = is(key, "com.apple.runningboard")
+			case "_SandboxProfile":
+				known = is(key, "application")
+			case "JoinExistingSession", "_OmitSandboxParameters", "_AbandonCoalition":
+				known = is(key, true)
+			case "_LaunchWatchdogTimeOut":
+				known = is(key, int64(0)) || is(key, uint64(0))
+			case "Platform":
+				// The platform the process is spawned as, which the kernel asks of only for
+				// a program that is iOS's own (xnu's exec_mach_imgact, read and not
+				// measured): such a program is not started here (see below).
+				_, signed := v.(int64)
+				_, unsigned := v.(uint64)
+				known = signed || unsigned
+			case "RunLoopType", "_SandboxContainer":
+				_, known = v.(string)
+			case "_MultipleInstances":
+				job.instances, known = v.(bool)
+			case "_ProcessType":
+				if known = is(key, "AppNonUI"); known {
+					job.ext.kind = 512
+				}
+			case "_AdditionalProperties":
+				job.ext.more, known = v.(*xpcDictionary)
+			case "EnvironmentVariables":
+				vars, ok := v.(*xpcDictionary)
+				known = ok
+				job.EnvironmentVariables = map[string]string{}
+				for _, name := range vars.keysOrNone() {
+					text, ok := vars.values[name].(string)
+					known = known && ok
+					job.EnvironmentVariables[name] = text
+				}
+			case "ProgramArguments":
+				list, ok := v.([]any)
+				known = ok && len(list) > 0
+				for _, each := range list {
+					text, ok := each.(string)
+					known = known && ok
+					job.ProgramArguments = append(job.ProgramArguments, text)
+				}
+				known = known && job.ProgramArguments[0] == path
+			case "_AdditionalSubServices":
+				of, ok := v.(*xpcDictionary)
+				known = ok
+				for _, name := range of.keysOrNone() {
+					known = known && reflect.DeepEqual(of.values[name], true)
+					subs = append(subs, label+"."+name)
+					job.MachServices[label+"."+name] = true
+				}
+			case "_ManagedBy_Services":
+				list, ok := v.([]any)
+				known = ok
+				for _, each := range list {
+					text, ok := each.(string)
+					known = known && ok
+					managed = append(managed, text)
+				}
+			}
+			if !known {
+				return nil, fmt.Sprintf("a service whose %s is %v", key, service.values[key]), nil
+			}
+		}
+		slices.Sort(subs)
+		slices.Sort(managed)
+		if !slices.Equal(subs, managed) || len(job.ProgramArguments) == 0 || !is("ServiceType", "Application") || !is("_ManagedBy", "com.apple.runningboard") {
+			return nil, fmt.Sprintf("a service managed for %v, with the endpoints %v", managed, subs), nil
+		}
+		// The priority: the build's jetsam properties' for the extension point, or 30.
+		// limit(unmeasured): an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured
+		job.ext.priority = 30
+		if _, err := jetsam(label, false); err != nil {
+			return nil, "", err
+		}
+		for _, version := range slices.Sorted(maps.Keys(jetsamFile)) {
+			parts, _ := jetsamFile[version].(map[string]any)
+			of, _ := parts["Extension"].(map[string]any)
+			overrides, _ := of["Override"].(map[string]any)
+			entry, _ := overrides[point].(map[string]any)
+			if raw, has := entry["JetsamPriority"]; has {
+				n, ok := plistInt(raw)
+				if !ok {
+					return nil, "an extension point whose jetsam priority is no number", nil
+				}
+				job.ext.priority = n
+			}
+		}
+		g, err := guestOf(job)
+		if g == nil || err != nil {
+			return nil, "a program the build has not", err
+		}
+		if platform, err := platformOf(g.Image); err != nil || platform == 2 {
+			return nil, "a program that is iOS's own, or whose platform is not read", err
+		}
+		g.instances = job.instances
+		return g, "", nil
+	}
+	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel, agentOf, extensionOf
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the

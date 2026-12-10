@@ -322,6 +322,10 @@ type Config struct {
 	// finds by the images it told launchd it loaded, for launchd to start one of for it alone
 	// (see serviceBundles): nil if those images carry none of that name.
 	AppService func(images []string, service string) (*Guest, error)
+	// Extension, if not nil, is the job launchd makes of an app extension that a manager of
+	// processes submits: by the path of its program and what the manager says of its service.
+	// A nil guest is an extension that is not known, and the word says why.
+	Extension func(path string, service *xpcDictionary) (*Guest, string, error)
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs func() ([]SocketJob, error)

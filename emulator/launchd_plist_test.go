@@ -406,3 +406,59 @@ func TestLaunchdJobMonitorAgain(t *testing.T) {
 		t.Fatalf("the job's monitors are %v", list)
 	}
 }
+
+// An app extension a manager of processes submits is a job of its host's domain: the same job
+// when it is submitted again, an instance of it by a UUID, and nothing to one that does not
+// hold the entitlement.
+func TestLaunchdExtensionJobs(t *testing.T) {
+	p := newProcess(t)
+	path := "/Applications/Some.app/Contents/PlugIns/Widget.appex/Contents/MacOS/Widget"
+	asked := 0
+	p.m.cfg.Extension = func(at string, service *xpcDictionary) (*Guest, string, error) {
+		asked++
+		if at != path || service.string("ServiceType") != "Application" {
+			return nil, "another extension", nil
+		}
+		job := &launchdJob{Label: "com.example.widget", Program: at, agent: true, xpcService: true, ext: &extensionBundle{kind: 512, priority: 30}}
+		return &Guest{Executable: at, Services: []string{"com.example.widget"}, instances: true, Job: &Job{Label: job.Label, Agent: true, plist: job}}, "", nil
+	}
+	send := func(routine uint32, req *xpcDictionary) bool {
+		body, _ := xpcEncode(req)
+		bits := uint32(0x13)
+		id := 0x40000000 | routine
+		return p.m.launchd(p, message{bits: bits, id: id}, append(header(bits, uint32(24+len(body)), 0, id), body...))
+	}
+	submit := func() *xpcDictionary {
+		return (&xpcDictionary{}).set("handle", uint64(p.pid)).set("type", uint64(5)).set("path", path).
+			set("overlay", (&xpcDictionary{}).set("XPCService", (&xpcDictionary{}).set("ServiceType", "Application")).set("CFBundlePackageType", "XPC!"))
+	}
+	if !send(routineJobSubmitExt, submit()) || asked != 0 || len(p.m.extensions) != 0 {
+		t.Fatalf("without the entitlement: asked %d times, %d jobs", asked, len(p.m.extensions))
+	}
+	p.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><true/></dict></plist>"
+	for range 2 {
+		if !send(routineJobSubmitExt, submit()) {
+			t.Fatal("launchd had no answer to routine 1007")
+		}
+	}
+	if len(p.m.extensions) != 1 {
+		t.Fatalf("an extension submitted twice is %d jobs", len(p.m.extensions))
+	}
+	var job *extensionJob
+	for _, e := range p.m.extensions {
+		job = e
+	}
+	if job.host != p || job.of != nil || job.guest.Job.Label != "com.example.widget" {
+		t.Fatalf("the job is %+v", job)
+	}
+	id := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	instance := (&xpcDictionary{}).set("job-handle", job.handle).set("instance-uuid", xpcUUIDValue(id)).set("sandbox-profile", "application")
+	if !send(routineJobInstance, instance) || len(p.m.extensions) != 2 {
+		t.Fatalf("after routine 1010 there are %d jobs", len(p.m.extensions))
+	}
+	for _, e := range p.m.extensions {
+		if e != job && (e.of != job || string(e.instance) != string(id) || e.host != p) {
+			t.Fatalf("the instance is %+v", e)
+		}
+	}
+}

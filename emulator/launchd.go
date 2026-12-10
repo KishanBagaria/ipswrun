@@ -69,6 +69,9 @@ const (
 	routineJobHandleKnown    = 1013 // in no source; a handle asked back by itself (OSLaunchdJob copyJobWithHandle:)
 	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
 	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
+	routineExtensionLive     = 716  // an app extension telling launchd it is up (launch_extension_check_in_live_4UIKit)
+	routineJobSubmitExt      = 1007 // in no source; an app extension given to launchd as a job of its host's domain (OSLaunchdJob submitExtension:overlay:domain:)
+	routineJobInstance       = 1010 // in no source; an instance of such a job (OSLaunchdJob createInstance:properties:)
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
 	routineServiceBundle     = 718  // libxpc's xpc_main asking what the bundle of the service it is in says of it (see servicecheckin.c)
 	routineImages            = 800  // and, as it loads more (dlopen), the paths of those images, as 802 gives those it started with
@@ -266,6 +269,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			}
 			reply.set("identifier", p.plist.Label)
 			reply.set("xpcservice-dict", said)
+		}
+	case routine == routineExtensionLive && request.uint("type") == 5 && request.uint("handle") == uint64(p.pid) && request.values["self"] == true && len(request.keys) == 3:
+		// An app extension telling launchd that it is up (launch_extension_check_in_live_4UIKit,
+		// which reads nothing of the answer but that there was one): launchctl then has the
+		// job as "extension alive" (macOS 27.2, of the aerials extension in a virtual Mac). A
+		// process launchd did not start is told 135, as measured natively (macOS 27.2).
+		// limit(unmeasured): launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for; what it says to a daemon or an agent of a plist's, which is no extension, was not measured and stops the run
+		bare = true
+		switch {
+		case p.plist == nil:
+			reply.set("error", int64(135))
+		case m.extensionProcs[p] != nil:
+			m.extensionProcs[p].alive = true
+		default:
+			p.unimplemented("launchd 716 (an extension saying it is up) of "+p.plist.Label+", which is no extension: not measured", nil)
+			return false
 		}
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
 		// bootstrap_parent(bp, &parent): on macOS 27.2.1 walking bootstrap_parent terminates when
@@ -519,6 +538,187 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
 		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
 			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
+	case routine == routineJobSubmitExt || routine == routineJobInstance || routine == routineJobStart && m.extensionOf(request) != nil:
+		// The app extensions runningboardd has launchd run (AppServerSupport's OSLaunchdJob:
+		// submitExtension:overlay:domain:, createInstance:properties: and start:). A Mac's own
+		// log of what that code read (macOS 27.2, 26B123, a virtual Mac at its desktop) has,
+		// of an extension that is one process, "submitExtension created a job" and then its
+		// start, "info=running" with its pid; and of one a host may have several of, a job
+		// submitted, then "createInstance created a job" with a handle of its own, which is
+		// the one started. launchctl has the submitted job in the domain of the process it was
+		// submitted for (pid/<pid>), by the bundle's identifier, not running, and each
+		// instance beside it by that and the instance's UUID.
+		// limit(unmeasured): launchd's answers to routines 1007 and 1010, and to 1006 of an extension, are from the code that reads them and a Mac's log and launchctl's account of the jobs, not from the messages: no probe may hold the entitlement that manages jobs. An extension whose process has ended is kept as a job that does not run (launchctl, of the aerials extension killed in a virtual Mac), and its start then is taken to run it again, which was not seen. An instance with a profile, an environment or a constraint of its own, the start of a job that runs or that takes instances, and a host that has ended, were not seen and each stops the run
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+	jobs:
+		switch routine {
+		case routineJobSubmitExt:
+			overlay, _ := request.values["overlay"].(*xpcDictionary)
+			service, _ := overlay.valueOrNil("XPCService").(*xpcDictionary)
+			var host *Process
+			for _, q := range m.procs {
+				if !q.exited && uint64(q.pid) == request.uint("handle") {
+					host = q
+				}
+			}
+			path := request.string("path")
+			if request.uint("type") != 5 || host == nil || path == "" || service == nil || len(request.keys) != 4 || len(overlay.keys) != 2 ||
+				overlay.string("CFBundlePackageType") != "XPC!" || m.cfg.Extension == nil {
+				p.unimplemented(fmt.Sprintf("launchd 1007 (an extension submitted) with %v: only a bundle's service for a process that runs was read", request), nil)
+				return false
+			}
+			type found struct {
+				g   *Guest
+				why string
+			}
+			got, err := away(m.clock, func() (found, error) {
+				g, why, err := m.cfg.Extension(path, service)
+				return found{g, why}, err
+			})
+			if err != nil {
+				stopf("looking for the extension %s: %v", path, err)
+			}
+			if got.g == nil {
+				p.unimplemented("launchd 1007 (an extension submitted) of "+path+": "+got.why, nil)
+				return false
+			}
+			// An extension its host has already is the job it was: the same handle, as that
+			// log has of the widgets chronod has started again (five times, of one).
+			var e *extensionJob
+			for _, had := range m.extensions {
+				if had.host == host && had.of == nil && had.guest.Job.Label == got.g.Job.Label {
+					e = had
+				}
+			}
+			said, _ := xpcEncode(service)
+			switch {
+			case e == nil:
+				e = &extensionJob{handle: newJobHandle(), host: host, guest: got.g, said: said}
+				if m.extensions == nil {
+					m.extensions = map[xpcUUIDValue]*extensionJob{}
+				}
+				m.extensions[e.handle] = e
+			case !bytes.Equal(e.said, said):
+				// limit(unmeasured): an extension submitted again with a service that says other than the first did is from then on started as the later says; whether launchd takes the later or keeps the first could not be measured
+				e.guest, e.said = got.g, said
+			}
+			reply.set("job-handle", e.handle)
+		case routineJobInstance:
+			of := m.extensionOf(request)
+			id, _ := request.values["instance-uuid"].([]byte)
+			// What runningboardd says of the instance beside its UUID is what it said of the
+			// job: the profile "application", a container, and the job's own environment.
+			if of == nil {
+				p.unimplemented(fmt.Sprintf("launchd 1010 (an instance of a job) with %v, of a handle that is no extension's: not measured", request), nil)
+				return false
+			}
+			same := true
+			for _, key := range request.keys {
+				switch v := request.values[key]; key {
+				case "job-handle", "instance-uuid":
+				case "sandbox-profile":
+					same = same && v == "application"
+				case "sandbox-container":
+					_, is := v.(string)
+					same = same && is
+				case "envvars":
+					vars, is := v.(*xpcDictionary)
+					same = same && is
+					for _, name := range vars.keysOrNone() {
+						had, has := of.guest.Job.plist.EnvironmentVariables[name]
+						same = same && has && vars.values[name] == had
+					}
+				default:
+					same = false
+				}
+			}
+			if !same || of.of != nil || !of.guest.instances || len(id) != 16 {
+				p.unimplemented(fmt.Sprintf("launchd 1010 (an instance of a job) with %v: only an instance by its UUID, with the profile and the environment of its job, of an extension that takes instances, was read", request), nil)
+				return false
+			}
+			// An instance by a UUID the job had an instance of before is a new job, with a
+			// handle of its own, once that one's process has ended: as the log has of the
+			// widgets, which chronod names by the one UUID each time.
+			for _, e := range m.extensions {
+				if e.of == of && bytes.Equal(e.instance, id) && (e.proc == nil || !e.proc.exited) {
+					p.unimplemented("launchd 1010 (an instance of a job) of an instance "+of.guest.Job.Label+" has already, which has not ended: not measured", nil)
+					return false
+				}
+			}
+			e := &extensionJob{handle: newJobHandle(), host: of.host, guest: of.guest, of: of, instance: slices.Clone(id)}
+			m.extensions[e.handle] = e
+			reply.set("job-handle", e.handle)
+		default:
+			e := m.extensionOf(request)
+			label := e.guest.Job.Label
+			switch {
+			case len(request.keys) != 1:
+				p.unimplemented(fmt.Sprintf("launchd 1006 (a job's start) with %v", request), nil)
+				return false
+			case e.guest.instances && e.of == nil:
+				p.unimplemented("launchd 1006 (a job's start) of "+label+", which takes instances and is none: not measured", nil)
+				return false
+			case e.proc != nil && !e.proc.exited:
+				// runningboardd starts an extension twice when two of its host's requests
+				// for it come together, the second while the first's process runs.
+				// limit(unmeasured): the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured
+				reply.set("job-state", uint64(1)).set("program", jobProgram(e.proc)).set("removing", false).set("pid", int64(e.proc.pid))
+				break jobs
+			case e.host.exited:
+				p.unimplemented("launchd 1006 (a job's start) of the extension "+label+", whose host has ended: not measured", nil)
+				return false
+			}
+			// It is its host's own, as an Application service bundle's process is (see
+			// appService): of the host's domain and user, found there by its endpoints, and
+			// by the instance's UUID if it is one.
+			g := *e.guest
+			g.client = e.host
+			if g.Root = e.host.uid == 0; !g.Root {
+				g.Owner = &Owner{UID: e.host.uid, GID: e.host.gid}
+			}
+			if e.of != nil {
+				g.instance = fmt.Sprintf(" %x", e.instance)
+			}
+			if e.host.appServices == nil {
+				e.host.appServices = map[string]*service{}
+			}
+			for _, provided := range g.Services {
+				if at := e.host.appServices[provided+g.instance]; at != nil && at.provider != nil && !at.provider.exited {
+					p.unimplemented("launchd 1006 (a job's start) of the extension "+label+", whose service "+provided+" its host has of another process", nil)
+					return false
+				}
+				e.host.appServices[provided+g.instance] = &service{demanded: true}
+			}
+			p.note("  launchd starts %s for %s, the extension %s", g.Executable, e.host.name, label)
+			// The answer waits for the process, which is made between two stretches of emulation.
+			m.deferred = append(m.deferred, func() {
+				started, err := m.start(g)
+				if err != nil {
+					stopf("starting the extension %s: %v", g.Executable, err)
+				}
+				e.proc, e.alive = started, false
+				if m.jobHandles == nil {
+					m.jobHandles = map[*Process]xpcUUIDValue{}
+				}
+				m.jobHandles[started] = e.handle
+				if m.extensionProcs == nil {
+					m.extensionProcs = map[*Process]*extensionJob{}
+				}
+				m.extensionProcs[started] = e
+				if p.exited {
+					return
+				}
+				reply.set("job-state", uint64(1)).set("program", jobProgram(started)).set("removing", false).set("pid", int64(started.pid)).
+					set("req_pid", uint64(p.pid)).set("rec_execcnt", uint64(p.version))
+				p.note("  to launchd, routine %d: %v, answered %v", routine, request, reply)
+				body, _ := xpcEncode(reply)
+				p.answer(msg, xpcReply, migReply{body: body}, launchdPID)
+			})
+			return true
+		}
 	case routine == routineJobOfLabel || routine == routineJobHandleKnown || routine == routineJobStart:
 		// The jobs runningboardd finds by label and starts itself (AppServerSupport's
 		// OSLaunchdJob: copyJobWithLabel:domain:, copyJobWithHandle: and start:). What is asked
@@ -1416,6 +1616,28 @@ func (m *Machine) jobEnded(p *Process) {
 	}
 }
 
+// extensionJob is a job a manager of processes gave launchd for an app extension (routine 1007),
+// or an instance of one (1010): of the domain of the process that hosts it.
+type extensionJob struct {
+	handle   xpcUUIDValue
+	host     *Process
+	guest    *Guest        // as launchd starts it
+	of       *extensionJob // of an instance: the job it is an instance of
+	instance []byte        // and the UUID the instance is named by
+	proc     *Process      // its process, once it was started
+	alive    bool          // which has told launchd that it is up (routine 716)
+	said     []byte        // what its service was submitted as
+}
+
+// extensionOf is the extension's job a request names by its handle; nil if it names none.
+func (m *Machine) extensionOf(request *xpcDictionary) *extensionJob {
+	handle, _ := request.values["job-handle"].([]byte)
+	if len(handle) != 16 {
+		return nil
+	}
+	return m.extensions[xpcUUIDValue(handle)]
+}
+
 // jobHandle is the UUID launchd knows a job by: one made up when it is first asked for, as a
 // Mac's are (of version 4, each job's its own).
 func (m *Machine) jobHandle(p *Process) xpcUUIDValue {
@@ -1530,7 +1752,51 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if target.cache != nil && target.cache.Platform.Embedded() {
 		return nil, "not measured on iOS"
 	}
+	if target.plist.plist.ext != nil {
+		return m.extensionAttrs(target)
+	}
 	return m.plistAttrs(target.plist.plist, target)
+}
+
+// extensionAttrs is jobAttrs of an app extension's process, as measured natively (macOS 27.2) of
+// two: WallpaperAgent's aerials extension, which is one process, and a widget of chronod's,
+// which is an instance. Beside what every job has said of it: that it is an extension and an
+// XPC bundle, the pid of its host, service type 6, its bundle's identifier, that it has
+// transactions, what it was submitted with for those who manage processes, and its endpoints,
+// none of them non-launching, with the event streams it has asked for. The one that is no
+// instance had its bundle's version, and the instance its instance's UUID and no version.
+func (m *Machine) extensionAttrs(target *Process) (*xpcDictionary, string) {
+	e := m.extensionProcs[target]
+	job := target.plist.plist
+	if e == nil || job.ext.more == nil {
+		return nil, "an extension launchd did not start, or one submitted with nothing for those who manage processes"
+	}
+	if e.of == nil && job.ext.version == "" {
+		return nil, "an extension that is no instance and whose bundle has no version: not measured"
+	}
+	attrs := (&xpcDictionary{}).set("label", job.Label).set("path", job.path).set("program", job.Program).
+		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", true).
+		set("process-type", job.ext.kind).set("service-type", uint64(6)).set("jp-priority", job.ext.priority).
+		set("extension", true).set("XPCExtensionXPCBundle", true).set("XPCExtensionPID", int64(target.pid)).
+		set("XPCExtensionHostPID", int64(e.host.pid)).set("bundle-id", job.Label).set("additional-properties", job.ext.more)
+	if e.of != nil {
+		attrs.set("instance", xpcUUIDValue(e.instance))
+	} else {
+		attrs.set("version", job.ext.version)
+	}
+	var endpoints []any
+	for _, name := range slices.Sorted(maps.Keys(job.MachServices)) {
+		s := e.host.appServices[name+target.appInstance]
+		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", name).
+			set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
+			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false))
+	}
+	for _, stream := range slices.Sorted(maps.Keys(target.streamsAsked)) {
+		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
+			set("XPCServiceEndpointActive", true).
+			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
+	}
+	return attrs.set("XPCServiceEndpoints", endpoints), ""
 }
 
 // plistAttrs is jobAttrs by the job's plist: of a job that runs, or of one that does not
