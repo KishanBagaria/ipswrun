@@ -634,3 +634,28 @@ func TestPersonaByAuditToken(t *testing.T) {
 		}
 	})
 }
+
+// The user's domain is of the audit session the login window is in as it moves to it: what
+// launchd starts there afterwards is in that session, what of the user's ran before keeps its
+// own, and the system's daemons stay in launchd's (see loggedInAt).
+func TestLoginGivesTheUsersDomainTheLoginWindowsAuditSession(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		p.systemAudit, p.auditAsid = false, 0
+		if got := p.auditSessionOf(); got != loginSession {
+			t.Fatalf("a user's program before a login is in session %d, want %d", got, loginSession)
+		}
+		const made = loginSession + 1
+		m.loggedInAt(&Process{m: m, auditAsid: made})
+		if got := p.auditSessionOf(); got != loginSession {
+			t.Errorf("a user's program from before the login is in session %d, want the %d it was in", got, loginSession)
+		}
+		if got := (&Process{m: m}).auditSessionOf(); got != made {
+			t.Errorf("an agent started after the login is in session %d, want the login window's %d", got, made)
+		}
+		if got := (&Process{m: m, systemAudit: true}).auditSessionOf(); got != auditSession {
+			t.Errorf("a daemon after the login is in session %d, want launchd's %d", got, auditSession)
+		}
+	})
+}

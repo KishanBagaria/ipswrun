@@ -1289,6 +1289,7 @@ type snapshotMachine struct {
 	CoalitionsHeld    map[uint64]bool
 	AuditSessions     []snapAuditSessionKV
 	AuditNext         uint32
+	LoginAudit        uint32
 	AuditPorts        map[uint32]uint32
 	JobHandles        map[uint32]xpcUUIDValue
 	LabelHandles      map[string]xpcUUIDValue
@@ -1861,6 +1862,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		WorkIntervals:     m.workIntervals,
 		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
 		AuditNext:         m.auditNext,
+		LoginAudit:        m.loginAudit,
 		AuditPorts:        map[uint32]uint32{},
 		JobHandles:        map[uint32]xpcUUIDValue{},
 		JobMonitors:       map[uint32][]uint32{},
@@ -3867,6 +3869,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),
 		auditSessions:        map[uint32]*auditInfo{},
 		auditNext:            s.state.AuditNext,
+		loginAudit:           s.state.LoginAudit,
 		auditPorts:           map[uint32]*port{},
 		jobHandles:           map[*Process]xpcUUIDValue{},
 		jobMonitors:          map[*Process][]*port{},

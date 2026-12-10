@@ -1505,7 +1505,26 @@ func (p *Process) auditSessionOf() uint32 {
 	if p.systemAudit {
 		return auditSession
 	}
+	if p.m.loginAudit != 0 {
+		return p.m.loginAudit
+	}
 	return loginSession
+}
+
+// loggedInAt has the user's domain be of the audit session the login window is in as it moves
+// to it: launchd starts the user's agents in that session. As measured in a virtual Mac (macOS
+// 27.2, launchctl procinfo and launchctl print gui/501), loginwindow, the Finder, the Dock and
+// the user's other agents are in one session, the domain's own. Launch Services keeps its
+// applications and which is in front by that session, and the window server asks it of the
+// login window's: in two sessions, no application of the user's is ever in front. What of the
+// user's was started before the login stays in the session it was in.
+func (m *Machine) loggedInAt(p *Process) {
+	for _, q := range m.procs {
+		if q.auditAsid == 0 && !q.systemAudit {
+			q.auditAsid = loginSession
+		}
+	}
+	m.loginAudit = p.auditSessionOf()
 }
 
 // auditSessionOf is the same by a process's number: the kernel's, launchd's and one that is

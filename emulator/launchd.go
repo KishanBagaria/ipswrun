@@ -1007,6 +1007,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		if request.uint("flags") == 2 && p.loginPrompt && p.uid == m.user.uid &&
 			request.uint("type") == 7 && request.uint("handle") == 0 && request.values["uid"] == nil {
 			p.loginPrompt, p.userSession = false, true
+			m.loggedInAt(p)
 			break
 		}
 		if p.uid != 0 || request.uint("type") != 7 || request.uint("handle") != 0 || request.uint("uid") != 0xffffffff || request.values["flags"] != nil {

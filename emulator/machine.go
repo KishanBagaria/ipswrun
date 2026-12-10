@@ -39,6 +39,7 @@ type Machine struct {
 	coalitionsHeld map[uint64]bool                // the coalitions held in the background (see sysCoalitionPolicy)
 	auditSessions  map[uint32]*auditInfo          // the audit sessions there are (see auditInfoOf)
 	auditNext      uint32                         // the number the next audit session of the kernel's numbering has
+	loginAudit     uint32                         // the audit session of the login at the screen, once the login window has made one (see auditSessionOf)
 	auditPorts     map[uint32]*port               // the ports of the audit's sessions that somebody has a right to (see auditSessionPort)
 	jobHandles     map[*Process]xpcUUIDValue      // the handles of launchd's jobs that were asked for (see jobHandle)
 	labelHandles   map[string]xpcUUIDValue        // the handles of the user's agents that were asked for by label (see labelHandle)
