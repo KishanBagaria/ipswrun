@@ -116,6 +116,10 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiTaskReference":                    kpiTaskReference,
 	"kpiTaskDeallocate":                   kpiTaskDeallocate,
 	"kpiCurrentTask":                      kpiCurrentTask,
+	"kpiKernelSysctlByName":               kpiKernelSysctlByName,
+	"kpiCommpagePrivAddress":              kpiCommpagePrivAddress,
+	"kpiPerfControlSubmit":                kpiPerfControlSubmit,
+	"kpiPerfControlRegister":              kpiPerfControlRegister,
 	"kpiCurrentThread":                    kpiCurrentThread,
 	"kpiGetBSDTaskInfo":                   kpiGetBSDTaskInfo,
 	"kpiGetTaskMap":                       kpiGetTaskMap,
@@ -507,6 +511,8 @@ type kextHostSnap struct {
 	CPUCallbacks      []snapKextCPUCallback
 	Tpidrro           uint64
 	AnswersSleep      bool
+	PerfController    bool
+	CommpagePriv      uint64
 	LookedFor         map[string]bool
 	Catalogued        map[string]bool
 	Supers            map[string][2]string
@@ -600,6 +606,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		ExternalInterrupt:  k.externalInterrupt,
 		Tpidrro:            k.tpidrro,
 		AnswersSleep:       k.answersSleep,
+		PerfController:     k.perfController,
+		CommpagePriv:       k.commpagePriv,
 		LookedFor:          maps.Clone(k.lookedFor),
 		Catalogued:         maps.Clone(k.catalogued),
 		Supers:             maps.Clone(k.supers),
@@ -970,6 +978,8 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		externalInterrupt:  ks.ExternalInterrupt,
 		tpidrro:            ks.Tpidrro,
 		answersSleep:       ks.AnswersSleep,
+		perfController:     ks.PerfController,
+		commpagePriv:       ks.CommpagePriv,
 		lookedFor:          maps.Clone(ks.LookedFor),
 		catalogued:         maps.Clone(ks.Catalogued),
 		supers:             maps.Clone(ks.Supers),

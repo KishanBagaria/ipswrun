@@ -217,6 +217,8 @@ type kextHost struct {
 	irqMasked         bool                 // in an interrupt's handler (kext_interrupts.go)
 	cpuCallbacks      []kextCPUCallback    // cpu_event_register_callback's (kext_interrupts.go)
 	tpidrro           uint64               // TPIDRRO_EL0 as the kernel last set it
+	perfController    bool                 // a kext has registered a performance controller
+	commpagePriv      uint64               // the kernel's own copy of the page of the machine's facts, once asked for
 	answersSleep      bool                 // the kernel's lck_mtx_sleep and assert_wait were found and are answered (kext_threads.go)
 	sp                uint64
 	taskROBuf         uint64

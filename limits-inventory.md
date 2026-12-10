@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 90 files |
-| Structured `// limit(...)` annotations | 92 |
-| Source-comment epistemic caveats | 216 (86 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 754 sites across 92 files |
+| Structured `// limit(...)` annotations | 94 |
+| Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -95,6 +95,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_cred.go`](emulator/kext_cred.go) | 7 | stopKind |
+| [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
@@ -102,6 +103,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 33 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
+| [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 10 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
@@ -666,6 +668,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kext_facts.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kpiCommpagePrivAddress` | `stopKind` | kext _get_commpage_priv_address with no program yet, whose page of the machine's facts the kernel's is |
+| `kpiKernelSysctlByName` | `stopKind` | kext kernel_sysctlbyname(%q) (a value set: %v), which the machine has no answer for |
+
+</details>
+
+<details>
 <summary><code>emulator/kext_fairplay.go</code> (2)</summary>
 
 | Function | Kind | Message |
@@ -773,6 +785,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kpiMDWithPhysicalAddress` | `stopKind` | kext IOMemoryDescriptor::withPhysicalAddress(%#x, %#x): no device or memory there |
+
+</details>
+
+<details>
+<summary><code>emulator/kext_perfcontrol.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kpiPerfControlSubmit` | `stopKind` | kext host: a driver submits work to the performance controller a kext has registered, which is told the thread group of the thread the work is on: the host's… |
 
 </details>
 
@@ -1648,6 +1669,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end). |
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
+| `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the kernel's count of vnodes (desiredvnodes, which APFS sizes its tables by) is made of all the machine's memory, not of the memory less what the kernel's own start takes (a VirtualMac2,1 with 8 GB says kern.maxvnodes is 129791; here the kernel has 132096), and is not set on iOS, whose kernels' most is not known. |
+| `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the page of the machine's facts a kext reads at the kernel's own address for it is a copy of a program's, taken when a kext first asks: what changes in it after that (the diagnostic flags) it does not see. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
@@ -1731,7 +1754,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (86)</summary>
+<summary>From XNU source (unmeasured) (87)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1759,6 +1782,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kevent.go`](emulator/kevent.go) | A call that asked only for what was refused of its changes (KEVENT_FLAG_ERROR_EVENTS) is given nothing that is ready: xnu's kevent_args_requesting_events, from the source and not measured of a workloop, as it is measured of a kqueue. |
 | [`emulator/kevent.go`](emulator/kevent.go) | From XNU bsd/pthread/pthread_workqueue.c (workq_kernreturn) and bsd/kern/kern_event.c (kevent_workq_internal): when a returning workqueue/workloop thread passes changes that produce error events (e.g. |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | powerPlaneRootClasses are what it is, from the kernel's source: a service, so an entry of the registry and an object. |
+| [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | The kexts here run on the host's threads, which the kernel's scheduler does not have and so has put in no thread group; and no performance controller registers on a virtual Mac (macOS 27.2: no kext of its 127 is one), where the kernel… |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | Taken through a set, the port goes to the back of the set's line, as for a receive: the kernel's filter receives by the same routine (from the source, filt_machportprocess; not measured of a kevent). |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | from the source (soo_kqfilter; see peerPID) |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | From the source, not measured: ENOTSOCK of a path that is no socket's and EOPNOTSUPP of a socket that itself listens. |

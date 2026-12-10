@@ -468,6 +468,8 @@ func (k *kextHost) installKPITraps() error {
 		}
 	}
 	k.patchAny([]string{"_current_task"}, kpiCurrentTask)
+	k.hookPerfControl()
+	k.hookKernelFacts()
 	k.patchAny([]string{"_current_thread"}, kpiCurrentThread)
 	k.patchAny([]string{"_thread_set_allocation_name"}, kpiThreadSetAllocationName)
 	// The kernel's random numbers, which it draws from corecrypto's generator once that kext has
