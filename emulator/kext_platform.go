@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/blacktop/go-macho"
@@ -267,7 +268,7 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	k.write(global, le64(k.rootNub))
 	k.call(fn)
 	k.makePlatformInterruptController()
-	k.devfsInit(kern)
+	k.vfsInit(kern)
 	k.bsdInit()
 	if k.pcie != nil {
 		// The bus is there, as at boot: its host bridge's driver starts, as the kernel starts it,
@@ -278,22 +279,31 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 	k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
 }
 
-// devfsInit is bsd_init's vfsinit for devfs, the file system the kernel's drivers make their
-// device nodes in (devfs_make_node, which makes none before it): its vfs_init, devfs_init, which
-// has no name the kernel exports and is the one function that calls devfs_sinit (the function
-// that logs that dev_add_entry failed). Its vfsconf it does not read.
-func (k *kextHost) devfsInit(kern *macho.File) {
-	sinit := k.functionNaming(kern, "devfs_sinit: dev_add_entry failed ")
-	init := uint64(0)
-	if sinit != 0 {
-		init = k.callerOf(kern, sinit)
+// vfsInit is bsd_init's vfsinit, the kernel's own: it numbers the vnode operations, which a
+// filesystem's kext is registered by (vfs_fsadd, which panics at an operation with no number),
+// and brings up each filesystem the kernel itself has, devfs among them, which the kernel's
+// drivers make their device nodes in (devfs_make_node, which makes none before it). It has no
+// name the kernel exports and is the one function that calls vfs_opv_init, which is the one
+// function besides vfs_fsadd that names the table of the operations ("vfs_op_descs") when it
+// says an operation is not in it.
+func (k *kextHost) vfsInit(kern *macho.File) {
+	var opvInit, init uint64
+	for _, fn := range k.functionsNaming(kern, "vfs_op_descs", 3) {
+		if fn == k.symByName["_vfs_fsadd"] {
+			continue
+		}
+		if opvInit != 0 {
+			stopKind(StopUnimplemented, "kext host: bsd_init's vfsinit is to run, and more than one function besides vfs_fsadd names the table of the vnode operations: which is vfs_opv_init is not known")
+		}
+		opvInit = fn
+	}
+	if opvInit != 0 {
+		init = k.callerOf(kern, opvInit)
 	}
 	if init == 0 {
-		stopKind(StopUnimplemented, "kext host: bsd_init's vfsinit brings devfs up, and devfs_init (the one caller of devfs_sinit) was not found in the kernel")
+		stopKind(StopUnimplemented, "kext host: bsd_init's vfsinit (the one caller of vfs_opv_init, which names the table of the vnode operations) was not found in the kernel")
 	}
-	if err := k.call(init, 0); err&0xffffffff != 0 {
-		stopKind(StopUnimplemented, "kext host: devfs_init failed (%d)", int32(err))
-	}
+	k.call(init)
 }
 
 // callerOf is the one function of the kernel's that calls fn (a BL to it), or 0 if none or
@@ -375,6 +385,15 @@ func (k *kextHost) secureBSDRoot(rootName string) {
 // functionNaming finds the kernel's function that makes the address of the C string s (adrp,
 // add), such as a message only it logs: its start, the pacibsp before that, or 0.
 func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
+	if fns := k.functionsNaming(kern, s, 1); len(fns) > 0 {
+		return fns[0]
+	}
+	return 0
+}
+
+// functionsNaming finds the kernel's functions that make the address of the C string s, the
+// first most of them in the order they are in.
+func (k *kextHost) functionsNaming(kern *macho.File, s string, most int) []uint64 {
 	var str uint64
 	want := append([]byte(s), 0)
 	for _, sec := range kern.Sections {
@@ -402,8 +421,9 @@ func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
 	}
 	text := kern.Section("__TEXT_EXEC", "__text")
 	if str == 0 || text == nil {
-		return 0
+		return nil
 	}
+	var fns []uint64
 	base := k.toEL0(text.Addr)
 	code := k.read(base, text.Size)
 	for off := uint64(0); off+8 <= text.Size; off += 4 {
@@ -421,11 +441,17 @@ func (k *kextHost) functionNaming(kern *macho.File, s string) uint64 {
 		}
 		for back := uint64(0); back <= 2048*4 && back <= off; back += 4 {
 			if le.Uint32(code[off-back:]) == 0xD503237F {
-				return base + off - back
+				if fn := base + off - back; !slices.Contains(fns, fn) {
+					fns = append(fns, fn)
+				}
+				break
 			}
 		}
+		if len(fns) >= most {
+			break
+		}
 	}
-	return 0
+	return fns
 }
 
 // catalogPlatformExperts puts in the kernel's catalogue what OSKext sends it of the
