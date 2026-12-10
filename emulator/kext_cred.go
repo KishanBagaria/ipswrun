@@ -1,5 +1,7 @@
 package emulator
 
+import "slices"
+
 // Credentials (kauth_cred_t) as kexts see them: a credential is what a process acts as when it
 // is taken, and does not change after; a kext holds it by reference and reads its ids only
 // through the kernel's functions. The host's are tokens, as its procs are, each with the ids it
@@ -76,6 +78,42 @@ func (k *kextHost) credLabelOffset() (uint64, bool) {
 	return k.credLabelAt, k.credLabelAt != 0
 }
 
+// startAMFI starts AMFI's driver, which has started before any process runs (it waits only for
+// IOBSD); its start makes the zone of the entitlements it keeps.
+func (k *kextHost) startAMFI(p *Process) {
+	if k.m == nil {
+		return
+	}
+	if info := k.m.bundleInfo(); info != nil {
+		for _, pers := range info.personalities {
+			if pers.bundle == amfiBundle && k.drivers[pers.class] == 0 {
+				k.m.startDriverOf(p, pers.class)
+			}
+		}
+	}
+}
+
+// amfiFor has AMFI loaded and started before the kernel's own code is given a process to ask
+// of, where IOKit is brought up as the kernel does (bootsIOKit): what the kernel asks of a
+// process's entitlements there it asks through the table AMFI hands it when it loads
+// (amfi_interface_register), which it does not look for being there, AMFI being in every
+// kernel before the first process. Elsewhere AMFI is loaded when a kext that needs it is.
+func (k *kextHost) amfiFor(p *Process) {
+	if p == nil || k.amfiAsked || !k.bootsIOKit() {
+		return
+	}
+	k.amfiAsked = true
+	if info := k.m.bundleInfo(); info == nil || !slices.ContainsFunc(info.personalities, func(pers kextPersonality) bool { return pers.bundle == amfiBundle }) {
+		return // a kernelcache without it
+	}
+	saved := k.saveRegs()
+	defer k.restoreRegs(saved)
+	if err := k.loadBundle(amfiBundle, 0); err != nil {
+		stopKind(StopUnimplemented, "kext host: loading AMFI, which the kernel asks of %s's entitlements: %v", p.name, err)
+	}
+	k.startAMFI(p)
+}
+
 // labelEntitlements puts in AMFI's slot of the label the entitlements AMFI makes of the
 // process's signature, when AMFI is loaded.
 func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
@@ -83,17 +121,7 @@ func (k *kextHost) labelEntitlements(p *Process, label uint64) uint64 {
 	if !k.inited[amfiBundle] || with == 0 || set == 0 {
 		return 0
 	}
-	// AMFI's driver has started before any process runs (it waits only for IOBSD); its start
-	// makes the zone of the entitlements it keeps.
-	if k.m != nil {
-		if info := k.m.bundleInfo(); info != nil {
-			for _, pers := range info.personalities {
-				if pers.bundle == amfiBundle && k.drivers[pers.class] == 0 {
-					k.m.startDriverOf(p, pers.class)
-				}
-			}
-		}
-	}
+	k.startAMFI(p)
 	if len(p.entitlementsDER) == 0 {
 		if p.entitlements != "" {
 			stopKind(StopUnimplemented, "kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation)", p.name)

@@ -393,6 +393,46 @@ func (m *Machine) recordOwner(t target, id hostFile) {
 	}
 }
 
+// recordMoved has the record of a kept data volume say of a file that was given another name,
+// and of everything under it if it is a directory, what it said of them by the name they had:
+// the record knows a file by its path and the host's number for it, and the next run would
+// else find nothing said of the path a file is now at, and take it for the user's (a directory
+// dirhelper makes for another user by one name and then gives its own, say).
+func (m *Machine) recordMoved(t1, t2 target) {
+	var from, to *mounted
+	for i := range m.mounts {
+		if mt := &m.mounts[i]; mt.record != nil {
+			if mt.root == t1.root {
+				from = mt
+			}
+			if mt.root == t2.root {
+				to = mt
+			}
+		}
+	}
+	if from == nil {
+		return
+	}
+	moved := map[string]kept{}
+	for rel, k := range from.kept {
+		if rest, under := strings.CutPrefix(rel, t1.rel); under && (rest == "" || rest[0] == '/') {
+			moved[rest] = k
+			delete(from.kept, rel)
+		}
+	}
+	if to == nil {
+		return
+	}
+	for _, rest := range slices.Sorted(maps.Keys(moved)) {
+		rel := t2.rel + rest
+		to.kept[rel] = moved[rest]
+		to.ownerLines++
+		if _, err := to.record.WriteString(to.ownerText(rel, moved[rest]) + "\n"); err != nil {
+			stopf("the data volume: recording the owner of %s: %v", pathpkg.Join(to.guest, rel), err)
+		}
+	}
+}
+
 // modeChanged is a file given a mode: where the record says something of the file, or the mode
 // is one the host's file does not say, the record is told, so that the next run does not say
 // the mode the record had.
@@ -529,6 +569,42 @@ func (m *Machine) setUp(mt *mounted) {
 	m.inherit(mt, rel, &Inode{Mode: 0o400})
 }
 
+// bootEmptied are the directories of a Mac's data volume that hold nothing from before it
+// started, as measured (macOS 27.2: nothing in /private/var/run, at any depth, or in
+// /private/tmp is older than the boot, and the directories themselves are). A daemon keeps
+// there what is to last as long as the machine is up: logind's mark that it has run this boot
+// (/var/run/com.apple.logind.didRunThisBoot), without which it starts the login window.
+// limit(unmeasured): what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are
+var bootEmptied = []string{"var/run", "tmp"}
+
+// emptyAtBoot takes out of a directory of a data volume kept from an earlier run all that is in
+// it, as a Mac's start does (see bootEmptied): the template's own first, so that it is not put
+// back, and through an overlay what its base has is hidden and not removed.
+func (m *Machine) emptyAtBoot(mt *mounted, rel string) {
+	failed := func(name string, err error) {
+		stopf("the data volume: emptying %s for the machine's start: %v", pathpkg.Join(mt.guest, rel, name), err)
+	}
+	m.populate(mt, rel, false)
+	if st, err := mt.lstat(rel); err != nil || !st.IsDir() {
+		return
+	}
+	names, _, err := mt.readDir(rel, m.said)
+	if err != nil {
+		failed("", err)
+	}
+	for _, name := range names {
+		at := pathpkg.Join(rel, name)
+		if !mt.hasOverlay() || mt.inUpper(at) {
+			if err := mt.root.RemoveAll(at); err != nil {
+				failed(name, err)
+			}
+		}
+		if mt.hasOverlay() && mt.hasUnmaskedBase(at) {
+			mt.setWhiteout(at)
+		}
+	}
+}
+
 // boot gives a data volume what a Mac that has started has and its template has not: root's
 // per-user folders. launchd is no program here to have made them, and a daemon that finds them
 // missing asks dirhelper for them, which asks opendirectoryd who root is: opendirectoryd, asking
@@ -538,6 +614,9 @@ func (m *Machine) boot(mt *mounted) {
 		return
 	}
 	m.setUp(mt)
+	for _, rel := range bootEmptied {
+		m.emptyAtBoot(mt, rel)
+	}
 	m.populate(mt, "var/folders", false)
 	if st, err := mt.lstat("var/folders"); err != nil || !st.IsDir() {
 		return // a release whose template has no such directory

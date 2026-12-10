@@ -12,10 +12,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 63 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
-| Launchd routines (`emulator/launchd.go`) | 28 implemented |
+| Launchd routines (`emulator/launchd.go`) | 29 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 720 sites across 89 files |
-| Structured `// limit(...)` annotations | 59 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 722 sites across 89 files |
+| Structured `// limit(...)` annotations | 64 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -57,7 +57,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `403` routineEventStream, `406` routineEventPoll, `712` routineServiceAttrs, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1001` routineJobOfHandle, `1004` routineJobsOfManager, `1008` routineJobOfPID
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `403` routineEventStream, `406` routineEventPoll, `712` routineServiceAttrs, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1001` routineJobOfHandle, `1004` routineJobsOfManager, `1008` routineJobOfPID
 
 ## Hard stop sites by file
 
@@ -94,7 +94,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kernelprofiles.go`](emulator/kernelprofiles.go) | 4 | unimplemented |
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
-| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 6 | stopKind |
+| [`emulator/kext_cred.go`](emulator/kext_cred.go) | 7 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
@@ -108,7 +108,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 12 | unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 13 | unimplemented |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
@@ -650,10 +650,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_cred.go</code> (6)</summary>
+<summary><code>emulator/kext_cred.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.amfiFor` | `stopKind` | kext host: loading AMFI, which the kernel asks of %s's entitlements: %v |
 | `kextHost.cred` | `stopKind` | kext %s of a credential the host did not make (%#x) |
 | `kextHost.credAudit` | `stopKind` | kext host: a credential of %s, whose audit session %d the host does not know |
 | `kextHost.labelEntitlements` | `stopKind` | kext host: AMFI is to have the entitlements of %s, whose signature has them only as a property list (AMFI's transmutation) |
@@ -869,7 +870,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (12)</summary>
+<summary><code>emulator/launchd.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -883,6 +884,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 401 unsupported LaunchEvents value in %q/%q |
 | `Machine.launchd` | `unimplemented` | launchd 712 attrs for launchd job pid %d: |
 | `Machine.launchd` | `unimplemented` | launchd 718 with an XPCService dictionary of %q that has a value XPC has no kind for |
+| `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own call was read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
 
@@ -1624,6 +1626,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
+| `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
@@ -1635,6 +1638,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one) |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
+| `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
@@ -1642,11 +1646,14 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to load_launchd_jobs_at_loginwindow_prompt (routine 823) is read from libxpc's use of it, not measured: it takes root on a Mac that is at its login window |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
+| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |

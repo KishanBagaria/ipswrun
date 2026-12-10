@@ -3087,7 +3087,9 @@ func kpiCurrentThread(k *kextHost) {
 }
 
 func kpiGetBSDTaskInfo(k *kextHost) {
-	k.setX(0, k.bsdProcFor(k.procForTask(k.x(0))))
+	p := k.procForTask(k.x(0))
+	k.amfiFor(p)
+	k.setX(0, k.bsdProcFor(p))
 }
 
 func kpiGetTaskMap(k *kextHost) {

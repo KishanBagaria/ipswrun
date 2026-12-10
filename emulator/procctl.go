@@ -13,12 +13,21 @@ import (
 
 // procSetControl is proc_info's call 5, of which the one thing asked is a name for the thread
 // that asks (pthread_setname_np): of up to 63 bytes (ENAMETOOLONG), and of the caller's own
-// process (EINVAL). The name is kept for the thread. The other things it may set stop.
+// process (EINVAL). The name is kept for the thread. A process may also say that it is one that
+// sees to what others use when memory is short (3, PROC_SELFSET_VMRSRCOWNER, as loginwindow
+// does): root's alone to say, EPERM of a user whatever else is passed, as measured; of root the
+// source sets a mark that lets the process undo what was done to others for memory's sake
+// (proc_resetpcontrol), which nothing here does to any. The other things it may set stop.
 func (p *Process) procSetControl(pid uint32, flavor, buf, size uint64, a []uint64) int64 {
-	const threadName, longest = 2, 63
+	const threadName, resourceOwner, longest = 2, 3, 63
 	switch {
 	case pid != p.pid:
 		return -eINVAL
+	case flavor == resourceOwner && p.uid != 0:
+		return -ePERM
+	case flavor == resourceOwner:
+		// limit(unmeasured): root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured
+		return 0
 	case flavor != threadName:
 		p.unimplemented(fmt.Sprintf("proc_info call 5 (what a process sets of itself), flavor %d", flavor), a)
 		return -eNOSYS

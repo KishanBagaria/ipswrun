@@ -1782,6 +1782,21 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if g.Image, _, err = program(path); err != nil || g.Image == nil {
 			return nil, err
 		}
+		// A job whose program is a script is run by the program its first line names, as any
+		// script is when it is started (see Process.program): launchd starts a job as any
+		// process starts a program.
+		if words, script := scriptLine(g.Image); script {
+			if len(words) == 0 {
+				return nil, nil
+			}
+			if g.Image, _, err = program(words[0]); err != nil || g.Image == nil {
+				return nil, err
+			}
+			if _, nested := scriptLine(g.Image); nested {
+				return nil, nil
+			}
+			g.Executable, g.Args = words[0], append(append(slices.Clone(words[1:]), path), g.Args...)
+		}
 		g.Env = slices.Clone(env)
 		for _, name := range slices.Sorted(maps.Keys(job.EnvironmentVariables)) {
 			g.Env = append(g.Env, name+"="+job.EnvironmentVariables[name])

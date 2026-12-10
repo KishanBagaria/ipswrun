@@ -56,6 +56,7 @@ const (
 	routineUncork            = 803  // and then that launchd may start the services the process declares (_xpc_uncork_domain)
 	routineSession           = 824  // a process asking to be moved to another of launchd's sessions, as nohup does to leave the console's (_vprocmgr_detach_from_console)
 	routineUserSessions      = 904  // libxpc of iOS 16 and later asking whether user sessions are on and which user's session the process is in (xpc_user_sessions_enabled)
+	routineLoginPrompt       = 823  // the login window asking for a domain of its own and the jobs of its prompt (load_launchd_jobs_at_loginwindow_prompt)
 	routineCoalitionInfo     = 829  // what launchd says of a coalition: the job it made it for (xpc_coalition_copy_info)
 	routineServiceAttrs      = 712  // launchd service attributes by pid (xpc_domain/launch_copy_attributes_for_pid)
 	routineServiceStatsUnreg = 906  // launchd service-stats monitor unregister (com.apple.private.xpc.launchd.service-stats)
@@ -178,6 +179,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		switch key := request.uint("outgsk"); {
 		case !request.bool("get"):
 			reply.set("error", int64(noSuchService))
+		case key == jobManagerName && p.loginPrompt:
+			// limit(unmeasured): that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement
+			reply.set("out", "LoginWindow")
 		case key == jobManagerName && p.uid == 0:
 			reply.set("out", "System")
 		case key == jobManagerName:
@@ -533,6 +537,22 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		reply.set("attrs", attrs)
+	case routine == routineLoginPrompt:
+		// load_launchd_jobs_at_loginwindow_prompt, which loginwindow calls as it starts: launchd
+		// makes a domain for the login window's prompt, loads the agents of the LoginWindow
+		// session into it, and answers with the domain's port, which libxpc makes the process's
+		// bootstrap port (as its code reads: the request is type 7, handle 0 and a uid of 0xffffffff,
+		// and the answer is taken only if it has a port under "port"). The domain here is the
+		// system's own, known by the same port: what is looked up in it is looked up among the
+		// daemons' (see launchdpaths.go for the agents of the login window that a path starts).
+		// limit(unmeasured): launchd's answer to load_launchd_jobs_at_loginwindow_prompt (routine 823) is read from libxpc's use of it, not measured: it takes root on a Mac that is at its login window
+		// limit(divergence): the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts
+		if p.uid != 0 || request.uint("type") != 7 || request.uint("handle") != 0 || request.uint("uid") != 0xffffffff || request.values["flags"] != nil {
+			p.unimplemented(fmt.Sprintf("launchd 823 asked by uid %d with %v: only the login window's own call was read", p.uid, request), nil)
+			return false
+		}
+		p.loginPrompt = true
+		reply.set("port", xpcPort{xpcSend, bootstrapPort})
 	case routine == routineCoalitionInfo:
 		// What launchd says of a coalition (routine 829, msg id 1073742653): as measured on
 		// macOS 27.2 of a user's program, without a type or without a cid that is a uint64 and

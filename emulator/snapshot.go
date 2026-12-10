@@ -813,42 +813,43 @@ type snapProcess struct {
 	FDs      map[uint64]uint32
 	NextPort uint32
 
-	Exited     bool
-	ExitedDone bool
-	Early      bool
-	TaskNameID uint32
-	TaskInspID uint32
-	Becoming   bool
-	Stopped    bool
-	StopTold   bool
-	Continued  bool
-	StopSig    uint64
-	PastEnd    bool
-	ControlT   bool
-	Detached   bool
-	Demanded   bool
-	SocksTaken map[string]bool
-	Plist      *snapJob
-	Events     map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
-	BootNames  map[string]bool
-	SysSession bool
-	StreamsAsk map[string]bool
-	Coalitions [2]uint64
-	SysAudit   bool
-	AIO        []snapAIOEntry
-	AuditAsid  uint32
-	AuditMasks [2]uint32
-	ExitCode   int
-	ExitWhole  uint32
-	EndSignal  int
-	Pending    []snapPendingSignal
-	Crash      string
-	ITimerDue  int64
-	ITimerInt  time.Duration
-	Fault      string
-	FaultKind  StopKind
-	CheckProt  bool
-	Resume     bool
+	Exited      bool
+	ExitedDone  bool
+	Early       bool
+	TaskNameID  uint32
+	TaskInspID  uint32
+	Becoming    bool
+	Stopped     bool
+	StopTold    bool
+	Continued   bool
+	StopSig     uint64
+	PastEnd     bool
+	ControlT    bool
+	Detached    bool
+	Demanded    bool
+	SocksTaken  map[string]bool
+	Plist       *snapJob
+	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
+	BootNames   map[string]bool
+	SysSession  bool
+	LoginPrompt bool
+	StreamsAsk  map[string]bool
+	Coalitions  [2]uint64
+	SysAudit    bool
+	AIO         []snapAIOEntry
+	AuditAsid   uint32
+	AuditMasks  [2]uint32
+	ExitCode    int
+	ExitWhole   uint32
+	EndSignal   int
+	Pending     []snapPendingSignal
+	Crash       string
+	ITimerDue   int64
+	ITimerInt   time.Duration
+	Fault       string
+	FaultKind   StopKind
+	CheckProt   bool
+	Resume      bool
 
 	Threads         []snapThread
 	CurrentTID      uint32
@@ -2827,6 +2828,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Events:          map[string]map[string]*snapXPCDict{},
 		BootNames:       maps.Clone(p.bootstrapNames),
 		SysSession:      p.systemSession,
+		LoginPrompt:     p.loginPrompt,
 		StreamsAsk:      maps.Clone(p.streamsAsked),
 		Coalitions:      p.coalitions,
 		SysAudit:        p.systemAudit,
@@ -5279,6 +5281,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.bootstrapNames = cloneMapOrNew(ps.BootNames)
 	p.systemSession = ps.SysSession
+	p.loginPrompt = ps.LoginPrompt
 	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)
 	p.coalitions, p.systemAudit, p.auditAsid, p.auditMasks = ps.Coalitions, ps.SysAudit, ps.AuditAsid, ps.AuditMasks
 	p.exitCode, p.exitWhole, p.endSignal = ps.ExitCode, ps.ExitWhole, ps.EndSignal

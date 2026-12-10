@@ -52,10 +52,16 @@ func (t target) parent() (*os.File, string, error) {
 // renameHost moves a file to another name of its volume.
 func (p *Process) renameHost(t1, t2 target) int64 {
 	p.m.changed()
+	var errno int64
 	if t1.root == t2.root {
-		return hostCall(t1.root.Rename(t1.rel, t2.rel))
+		errno = hostCall(t1.root.Rename(t1.rel, t2.rel))
+	} else {
+		errno = p.between(t1, t2, unix.Renameat)
 	}
-	return p.between(t1, t2, unix.Renameat)
+	if errno == 0 {
+		p.m.recordMoved(t1, t2)
+	}
+	return errno
 }
 
 // linkHost gives a file another name on its volume.

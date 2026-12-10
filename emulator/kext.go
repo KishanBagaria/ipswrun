@@ -188,6 +188,7 @@ type kextHost struct {
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
 	interestHandler   uint64                       // the handler they are registered with
+	amfiAsked         bool                         // AMFI was loaded and started for the kernel's own asking (see amfiFor)
 	credLabelAt       uint64                       // where in a credential its label is, as AMFI reads it
 	credLabelRead     bool
 	eventSources      []uint64 // the sources added to a work loop that it has to run

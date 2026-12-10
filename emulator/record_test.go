@@ -72,3 +72,60 @@ func TestRecordOwners(t *testing.T) {
 		t.Fatalf("a file given back to the user is still kept: %+v", mt.kept)
 	}
 }
+
+// TestRecordMoved: the record follows a file, and what is under a directory, to another name,
+// so that the next run says the owner it had.
+func TestRecordMoved(t *testing.T) {
+	dir, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
+	open := func() (*Machine, *mounted) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { root.Close() })
+		mt := mounted{guest: "/private", root: root}
+		if err := mt.openRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { mt.record.Close() })
+		m := &Machine{user: user{uid: 501, gid: 20}, mounts: []mounted{mt}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}}
+		m.claim(&m.mounts[0])
+		return m, &m.mounts[0]
+	}
+	owner := func(m *Machine, mt *mounted, rel string) Owner {
+		var st syscall.Stat_t
+		if err := statInRoot(mt.root, rel, false, &st); err != nil {
+			t.Fatal(err)
+		}
+		return m.owned(hostFileOf(&st))
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "temp/in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "temporary"), 0o755); err != nil { // a name that only begins as the moved one does
+		t.Fatal(err)
+	}
+	m, mt := open()
+	for _, rel := range []string{"temp", "temp/in", "temporary"} {
+		var st syscall.Stat_t
+		if err := statInRoot(mt.root, rel, false, &st); err != nil {
+			t.Fatal(err)
+		}
+		m.own(hostFileOf(&st), Owner{88, 88})
+		m.recordOwner(target{root: mt.root, rel: rel}, hostFileOf(&st))
+	}
+	p := &Process{m: m}
+	if errno := p.renameHost(target{root: mt.root, rel: "temp"}, target{root: mt.root, rel: "kept"}); errno != 0 {
+		t.Fatalf("rename: %d", errno)
+	}
+
+	m, mt = open()
+	for _, rel := range []string{"kept", "kept/in", "temporary"} {
+		if got := owner(m, mt, rel); got != (Owner{88, 88}) {
+			t.Errorf("%s in the next run is %+v's; want the user's it was made by", rel, got)
+		}
+	}
+	if _, has := mt.kept["temp"]; has {
+		t.Error("the record still says something of the name the directory had")
+	}
+}
