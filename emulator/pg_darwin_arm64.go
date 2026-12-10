@@ -279,6 +279,8 @@ func (h *pgHost) writeSurfaces(off uint64, v uint64) {
 	h.surfWrite(h.surfaces, h.selWrite, off, v)
 }
 
+func (h *pgHost) frameCount() uint64 { return h.frames.Load() }
+
 func (h *pgHost) setOnFrame(fn func(uint64)) {
 	h.onFrameMu.Lock()
 	h.onFrame = fn

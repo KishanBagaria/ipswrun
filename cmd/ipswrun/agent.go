@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/KishanBagaria/ipswrun/emulator"
 	"github.com/KishanBagaria/ipswrun/rangefs"
@@ -47,22 +46,18 @@ type jsonStopError struct {
 	Fix       string   `json:"fix,omitempty"`
 }
 
-type jsonRunResult struct {
-	Name            string                    `json:"name"`
+// runDetails is what a run reports beyond its output and exit status: kept in an outcome, sent
+// back by a --jobs worker, and printed under --json.
+type runDetails struct {
 	Version         string                    `json:"version,omitempty"`
 	Build           string                    `json:"build,omitempty"`
 	CacheUUID       string                    `json:"cache_uuid,omitempty"`
-	Exited          bool                      `json:"exited"`
-	ExitCode        *int                      `json:"exit_code,omitempty"`
+	MainExited      bool                      `json:"exited"`
 	Signal          int                       `json:"signal,omitempty"`
 	Crash           string                    `json:"crash,omitempty"`
 	StopTrigger     string                    `json:"stop_trigger,omitempty"`
-	SameAs          string                    `json:"same_as,omitempty"`
-	Stdout          string                    `json:"stdout,omitempty"`
-	Stderr          string                    `json:"stderr,omitempty"`
-	Error           string                    `json:"error,omitempty"`
 	Stop            *jsonStopError            `json:"stop,omitempty"`
-	Missing         []emulator.MissingCall    `json:"missing,omitempty"`
+	MissingCalls    []emulator.MissingCall    `json:"missing,omitempty"`
 	MissingServices []emulator.MissingService `json:"missing_services,omitempty"`
 	Processes       []jsonProcess             `json:"processes,omitempty"`
 	TraceTail       []string                  `json:"trace_tail,omitempty"`
@@ -72,6 +67,16 @@ type jsonRunResult struct {
 	Requests        int64                     `json:"range_requests,omitempty"`
 	Bytes           int64                     `json:"bytes_fetched,omitempty"`
 	Seconds         float64                   `json:"seconds,omitempty"`
+}
+
+type jsonRunResult struct {
+	Name     string `json:"name"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	SameAs   string `json:"same_as,omitempty"`
+	Stdout   string `json:"stdout,omitempty"`
+	Stderr   string `json:"stderr,omitempty"`
+	Error    string `json:"error,omitempty"`
+	runDetails
 }
 
 type jsonMultiResult struct {
@@ -144,57 +149,20 @@ func stopSummaryOf(err error, timeout float64, stream bool) *jsonStopError {
 	if err == nil {
 		return nil
 	}
-	fixLine := fix(err, timeout, stream)
+	summary := &jsonStopError{Kind: "error", Message: err.Error(), Fix: fix(err, timeout, stream)}
 	var se *emulator.StopError
 	if errors.As(err, &se) {
-		return &jsonStopError{
-			Kind:      se.Kind.String(),
-			Message:   se.Message,
-			Process:   se.Process,
-			PID:       se.PID,
-			Call:      se.Call,
-			Where:     se.Where,
-			Backtrace: se.Backtrace,
-			Fix:       fixLine,
-		}
+		summary.Kind, summary.Message = se.Kind.String(), se.Message
+		summary.Process, summary.PID, summary.Call, summary.Where, summary.Backtrace = se.Process, se.PID, se.Call, se.Where, se.Backtrace
 	}
-	return &jsonStopError{
-		Kind:    "error",
-		Message: err.Error(),
-		Fix:     fixLine,
-	}
+	return summary
 }
 
 func outcomeToJSON(out outcome, sameAs string) jsonRunResult {
-	var exitCode *int
-	if out.mainExited {
-		c := out.code
-		exitCode = &c
-	}
-	r := jsonRunResult{
-		Name:            out.name,
-		Version:         out.version,
-		Build:           out.build,
-		CacheUUID:       out.cacheUUID,
-		Exited:          out.mainExited,
-		ExitCode:        exitCode,
-		Signal:          out.signal,
-		Crash:           out.crash,
-		StopTrigger:     out.stopTrigger,
-		SameAs:          sameAs,
-		Stdout:          out.stdout,
-		Stderr:          out.stderr,
-		Stop:            out.stop,
-		Missing:         out.missingCalls,
-		MissingServices: out.missingServices,
-		Processes:       out.processes,
-		TraceTail:       out.traceTail,
-		Frames:          out.frames,
-		Screenshot:      out.screenshot,
-		Pages:           out.pages,
-		Requests:        out.requests,
-		Bytes:           out.bytes,
-		Seconds:         out.seconds,
+	r := jsonRunResult{Name: out.name, SameAs: sameAs, Stdout: out.stdout, Stderr: out.stderr, runDetails: out.runDetails}
+	if out.MainExited {
+		code := out.code
+		r.ExitCode = &code
 	}
 	if out.err != nil {
 		r.Error = out.err.Error()
@@ -224,12 +192,9 @@ func buildPlan(device string, backend emulator.Backend, cpus int, cacheDir, snap
 			Cache:      rangefs.InspectCache(r.URL, cacheDir),
 		}
 		if snapshotTmpl != "" {
-			rep := strings.NewReplacer("{build}", r.Build, "{version}", r.Version)
-			sp := rep.Replace(snapshotTmpl)
-			rp.SnapshotPath = sp
-			if _, err := os.Stat(sp); err == nil {
-				rp.SnapshotPresent = true
-			}
+			rp.SnapshotPath = strings.NewReplacer("{build}", r.Build, "{version}", r.Version).Replace(snapshotTmpl)
+			_, err := os.Stat(rp.SnapshotPath)
+			rp.SnapshotPresent = err == nil
 		}
 		p.Releases = append(p.Releases, rp)
 	}
@@ -266,105 +231,18 @@ func printPlan(w io.Writer, plan jsonPlanResult, asJSON bool) {
 	}
 }
 
-func (o *options) runMultiJSON(releases []release, skipped []string, w io.Writer) int {
-	outcomes := make([]outcome, len(releases))
-	if o.jobs > 1 && !o.Trace && !o.TraceFilter.Active() && len(releases) > 1 {
-		sem := make(chan struct{}, min(o.jobs, len(releases)))
-		var wg sync.WaitGroup
-		for i, r := range releases {
-			sem <- struct{}{}
-			wg.Add(1)
-			go func(i int, r release) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				outcomes[i] = o.runWorkerProcess(r)
-			}(i, r)
-		}
-		wg.Wait()
-	} else {
-		for i, r := range releases {
-			outcomes[i] = o.runOne(r, fmt.Sprintf("%d/%d ", i+1, len(releases)))
-		}
-	}
-	res := jsonMultiResult{
-		Results: make([]jsonRunResult, 0, len(outcomes)),
-		Skipped: skipped,
-	}
-	var shown *outcome
-	for i := range outcomes {
-		out := outcomes[i]
-		sameAs := ""
-		switch {
-		case out.err != nil:
-			res.Status = 70
-		case out.repeats(shown):
-			sameAs = shown.name
-		default:
-			shown = &outcomes[i]
-		}
-		if out.code != 0 && res.Status == 0 {
-			res.Status = 1
-		}
-		res.Results = append(res.Results, outcomeToJSON(out, sameAs))
-	}
-	writeJSON(w, res)
-	return res.Status
-}
-
 func bisectReleasesJSON(releases []release, skipped []string, run func(release, string) outcome, w io.Writer) int {
-	results := make([]outcome, len(releases))
-	tried := make([]bool, len(releases))
-	runs := 0
-	anyErr := false
-	var ordered []jsonRunResult
-	eval := func(i int) outcome {
-		runs++
-		out := run(releases[i], fmt.Sprintf("bisect %d/%d ", runs, len(releases)))
-		results[i], tried[i] = out, true
-		if out.err != nil {
-			anyErr = true
-		}
-		ordered = append(ordered, outcomeToJSON(out, ""))
-		return out
+	b := bisect(releases, run, nil)
+	br := jsonBisectResult{Runs: b.runs, Total: len(releases), Skipped: skipped, Status: b.status()}
+	for _, out := range b.ordered {
+		br.Results = append(br.Results, outcomeToJSON(out, ""))
 	}
-
-	lo, hi := 0, len(releases)-1
-	first := eval(lo)
-	last := eval(hi)
-	br := jsonBisectResult{Total: len(releases), Skipped: skipped}
-	if first.err != nil || last.err != nil {
-		br.Runs, br.Results, br.Status = runs, ordered, 70
-		writeJSON(w, br)
-		return 70
-	}
-	if last.repeats(&first) {
-		br.Changed, br.From, br.To, br.Runs, br.Results, br.Status = false, first.name, last.name, runs, ordered, 1
-		writeJSON(w, br)
-		return 1
-	}
-	for hi-lo > 1 {
-		mid := pickMid(lo, hi, tried)
-		if mid < 0 {
-			break
+	if !b.endpointErr {
+		br.Changed = !b.same
+		br.From, br.To = b.results[b.lo].name, b.results[b.hi].name
+		if br.Changed {
+			br.FailedMid = b.hi - b.lo - 1
 		}
-		out := eval(mid)
-		if out.err != nil {
-			continue
-		}
-		if out.repeats(&results[lo]) {
-			lo = mid
-		} else {
-			hi = mid
-		}
-	}
-	br.Changed = true
-	br.From = results[lo].name
-	br.To = results[hi].name
-	br.FailedMid = hi - lo - 1
-	br.Runs = runs
-	br.Results = ordered
-	if anyErr {
-		br.Status = 70
 	}
 	writeJSON(w, br)
 	return br.Status

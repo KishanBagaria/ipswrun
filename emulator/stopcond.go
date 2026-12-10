@@ -2,7 +2,6 @@ package emulator
 
 import (
 	"fmt"
-	pathpkg "path"
 	"regexp"
 	"strings"
 )
@@ -26,20 +25,8 @@ func (sc StopConditions) Active() bool {
 
 // CheckStopConditions validates glob patterns and regular expressions in sc.
 func CheckStopConditions(sc StopConditions) error {
-	for _, pat := range sc.OnExit {
-		if pat == "" {
-			return fmt.Errorf("empty --stop-on-exit pattern")
-		}
-		if _, err := pathpkg.Match(pat, ""); err != nil {
-			return fmt.Errorf("invalid --stop-on-exit pattern %q: %w", pat, err)
-		}
-	}
-	if sc.OnLog != "" {
-		if _, err := regexp.Compile(sc.OnLog); err != nil {
-			return fmt.Errorf("invalid --stop-on-log regex %q: %w", sc.OnLog, err)
-		}
-	}
-	return nil
+	_, err := newStopWatch(sc)
+	return err
 }
 
 type stopWatch struct {
@@ -49,23 +36,22 @@ type stopWatch struct {
 	logTail map[*Process]string
 }
 
+// newStopWatch validates sc and compiles it; nil when no condition is configured.
 func newStopWatch(sc StopConditions) (*stopWatch, error) {
+	if err := checkPatterns("stop-on-exit", sc.OnExit); err != nil {
+		return nil, err
+	}
+	var re *regexp.Regexp
+	if sc.OnLog != "" {
+		var err error
+		if re, err = regexp.Compile(sc.OnLog); err != nil {
+			return nil, fmt.Errorf("invalid --stop-on-log regex %q: %w", sc.OnLog, err)
+		}
+	}
 	if !sc.Active() {
 		return nil, nil
 	}
-	if err := CheckStopConditions(sc); err != nil {
-		return nil, err
-	}
-	sw := &stopWatch{onExit: sc.OnExit, onFrame: sc.OnFrame}
-	if sc.OnLog != "" {
-		re, err := regexp.Compile(sc.OnLog)
-		if err != nil {
-			return nil, err
-		}
-		sw.onLogRe = re
-		sw.logTail = map[*Process]string{}
-	}
-	return sw, nil
+	return &stopWatch{onExit: sc.OnExit, onFrame: sc.OnFrame, onLogRe: re, logTail: map[*Process]string{}}, nil
 }
 
 // StopTrigger returns the event that ended the run early under StopConditions, or "".
@@ -73,55 +59,47 @@ func (m *Machine) StopTrigger() string {
 	if m == nil {
 		return ""
 	}
-	m.stopMu.Lock()
-	defer m.stopMu.Unlock()
-	return m.stopReason
+	if r := m.stopReason.Load(); r != nil {
+		return *r
+	}
+	return ""
 }
 
+// stopTriggered reports whether a stop condition has fired.
+func (m *Machine) stopTriggered() bool { return m.stopReason.Load() != nil }
+
 func (m *Machine) triggerStop(reason string) {
-	if m == nil {
+	if !m.stopReason.CompareAndSwap(nil, &reason) {
 		return
 	}
-	m.stopMu.Lock()
-	if m.stopReason == "" {
-		m.stopReason = reason
+	if m.running != nil {
+		m.running.yield = true
 	}
-	m.stopMu.Unlock()
-	if !m.stopTriggered.Swap(true) {
-		if m.running != nil {
-			m.running.yield = true
+	if m.multiCore() && len(m.mcVCPUs) > 0 {
+		m.mcKickAllLocked(nil)
+		if m.schedCond != nil {
+			m.schedCond.Broadcast()
 		}
-		if m.multiCore() && len(m.mcVCPUs) > 0 {
-			m.mcKickAllLocked(nil)
-			if m.schedCond != nil {
-				m.schedCond.Broadcast()
-			}
-			m.mcSignalCoordinator()
-		}
+		m.mcSignalCoordinator()
 	}
 }
 
 func (m *Machine) checkExitStop(p *Process, how string) {
-	if m == nil || m.stopWatch == nil || len(m.stopWatch.onExit) == 0 || m.warming {
+	sw := m.stopWatch
+	if sw == nil {
 		return
 	}
-	base := pathpkg.Base(p.path)
-	for _, pat := range m.stopWatch.onExit {
-		if ok, _ := pathpkg.Match(pat, p.label); ok {
-			m.triggerStop(fmt.Sprintf("exit:%s (%s)", p.label, how))
-			return
-		}
-		if base != "" && base != p.label {
-			if ok, _ := pathpkg.Match(pat, base); ok {
-				m.triggerStop(fmt.Sprintf("exit:%s (%s)", base, how))
-				return
-			}
-		}
+	delete(sw.logTail, p)
+	if m.warming {
+		return
+	}
+	if name, ok := matchProcess(sw.onExit, p.label, p.path); ok {
+		m.triggerStop(fmt.Sprintf("exit:%s (%s)", name, how))
 	}
 }
 
 func (m *Machine) checkLogStop(p *Process, text string) {
-	if m == nil || m.stopWatch == nil || m.stopWatch.onLogRe == nil || m.warming || text == "" {
+	if m.stopWatch == nil || m.stopWatch.onLogRe == nil || m.warming || text == "" {
 		return
 	}
 	const maxTail = 4096
@@ -141,9 +119,6 @@ func (m *Machine) checkLogStop(p *Process, text string) {
 }
 
 func (m *Machine) onDisplayFrame(frames uint64) {
-	if m == nil || m.stopWatch == nil || m.stopWatch.onFrame == 0 {
-		return
-	}
 	if frames >= m.stopWatch.onFrame && !m.stopPosted.Swap(true) {
 		go m.post(func() {
 			if m.warming {

@@ -250,14 +250,14 @@ const (
 
 // StopError reports why a guest could not run to completion.
 type StopError struct {
-	Message   string   `json:"message"`
-	Kind      StopKind `json:"kind"`
-	Cause     error    `json:"-"` // what led to it, when something else did
-	Process   string   `json:"process,omitempty"`
-	PID       uint32   `json:"pid,omitempty"`
-	Call      string   `json:"call,omitempty"`
-	Where     string   `json:"where,omitempty"`
-	Backtrace []string `json:"backtrace,omitempty"`
+	Message   string
+	Kind      StopKind
+	Cause     error  // what led to it, when something else did
+	Process   string // the process that stopped, and its pid, when one did
+	PID       uint32
+	Call      string // the call that is not implemented, and where it was made from
+	Where     string
+	Backtrace []string // symbolized
 }
 
 func (e *StopError) Error() string { return e.Message }
@@ -674,6 +674,17 @@ func guard(err *error) {
 		if *err = stopErr(r); *err == nil {
 			panic(r)
 		}
+	}
+}
+
+// guard is guard for a run of the machine, whose stops also say which process made them and where.
+func (m *Machine) guard(err *error) {
+	if r := recover(); r != nil {
+		var proc *Process
+		if *err, proc = stopErrProc(r); *err == nil {
+			panic(r)
+		}
+		m.enrichStopError(*err, proc)
 	}
 }
 

@@ -860,7 +860,7 @@ func TestRunParallelOrdersOutputAndRunsConcurrently(t *testing.T) {
 			return outcome{name: r.name(), stdout: "v1\n", code: 0}
 		}
 		return outcome{name: r.name(), stdout: "v2\n", code: 0}
-	}, &stdout, &stderr)
+	}, &sections{stdout: &stdout, stderr: &stderr})
 	if status != 0 {
 		t.Fatalf("runParallel status = %d, stderr = %q", status, stderr.String())
 	}

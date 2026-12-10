@@ -612,7 +612,7 @@ func (f *stdioFile) write(p *Process, a []uint64) int64 {
 		stopf("%s wrote more than %d MB, and what a guest writes is kept until the run ends, unless it is the one guest of a run against one release, whose output is passed on as it is written", p.Label(), maxKeptOutput>>20)
 	}
 	kept.WriteString(text)
-	if p.m.traceStreamStdio(p) {
+	if p.m.TraceStreamedStdio(p) {
 		syscall.Write(2, []byte(text))
 	}
 	p.m.checkLogStop(p, text)

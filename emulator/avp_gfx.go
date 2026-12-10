@@ -41,6 +41,7 @@ type gfxHost interface {
 	// pixel, row after row), none before the first, and how many frames it has had ready.
 	frame() (width, height int, pixels []byte, frames uint64, err error)
 	setOnFrame(fn func(frames uint64))
+	frameCount() uint64 // frame's count, without reading the display
 }
 
 // Screen is what the machine's display last showed, nil if it has none or has shown nothing,
@@ -59,6 +60,14 @@ func (m *Machine) Screen() (*image.NRGBA, uint64, error) {
 		shown.Pix[i], shown.Pix[i+1], shown.Pix[i+2], shown.Pix[i+3] = pixels[i+2], pixels[i+1], pixels[i], 0xff
 	}
 	return shown, frames, nil
+}
+
+// Frames is how many frames the guest's compositor has had ready for the display, 0 if it has none.
+func (m *Machine) Frames() uint64 {
+	if m.kext == nil || m.kext.gfx == nil {
+		return 0
+	}
+	return m.kext.gfx.frameCount()
 }
 
 // avpGfx is one of the two devices' registers.
@@ -130,7 +139,9 @@ func (k *kextHost) gfxHost() gfxHost {
 	if err != nil {
 		stopKind(StopUnimplemented, "kext the virtual platform's graphics: %v\n%s", err, k.backtrace())
 	}
-	host.setOnFrame(m.onDisplayFrame)
+	if m.stopWatch != nil && m.stopWatch.onFrame > 0 {
+		host.setOnFrame(m.onDisplayFrame)
+	}
 	k.gfx, k.gfxMemory = host, memory
 	for shared, sm := range k.sharedMaps {
 		k.gfxAdopt(shared, sm.addr)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -76,14 +77,12 @@ func CachedUnicorn(dir string) (string, error) {
 // The file is hashed on every call, so a library that was replaced or damaged is fetched again
 // rather than loaded.
 func EnsureUnicorn(dir string) (string, error) {
-	build, ok := unicorn()
-	if !ok {
-		return "", fmt.Errorf("the emulator needs an Apple silicon Mac, or Linux on arm64 or x86-64 (this is %s/%s)", runtime.GOOS, runtime.GOARCH)
+	path, err := CachedUnicorn(dir)
+	if !errors.Is(err, rangefs.ErrOfflineMiss) {
+		return path, err
 	}
-	path := unicornPath(dir)
-	if existing, err := os.ReadFile(path); err == nil && sha256Hex(existing) == build.librarySHA256 {
-		return path, nil
-	}
+	build, _ := unicorn()
+	path = unicornPath(dir)
 	library, err := fetchUnicorn(build)
 	if err != nil {
 		return "", fmt.Errorf("fetch unicorn: %w", err)

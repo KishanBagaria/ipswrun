@@ -497,7 +497,7 @@ func (p *Process) send(m message) int64 {
 	}
 	if q != nil {
 		said := ""
-		if p.traceActive() && (p.m == nil || p.m.traceState == nil || p.m.traceState.allowsAnyKind("mach", "xpc", "launchd")) { // what the message says, read before its rights are taken out of it
+		if p.traceActive("mach", "xpc", "launchd") { // what the message says, read before its rights are taken out of it
 			ports, payload, ok := xpcBody(m.bits, body)
 			if d, err := xpcDecode(payload, ports); ok && err == nil {
 				said = ": " + d.String()

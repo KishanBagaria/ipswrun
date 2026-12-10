@@ -212,10 +212,8 @@ type Machine struct {
 	traceState      *traceState
 	missingServices map[missingServiceKey]int
 	stopWatch       *stopWatch
-	stopTriggered   atomic.Bool
+	stopReason      atomic.Pointer[string] // why a stop condition ended the run; nil until one does
 	stopPosted      atomic.Bool
-	stopMu          sync.Mutex
-	stopReason      string
 	// Multi-core execution state (used when cpus > 1 on native hypervisor/KVM backends).
 	mu            sync.Mutex
 	schedCond     *sync.Cond
@@ -567,15 +565,7 @@ func (m *Machine) Run(timeout time.Duration) (err error) {
 }
 
 func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			var proc *Process
-			if err, proc = stopErrProc(r); err == nil {
-				panic(r)
-			}
-			m.enrichStopError(err, proc)
-		}
-	}()
+	defer m.guard(&err)
 	if !warm && len(m.procs) == 0 {
 		return fmt.Errorf("machine has no runnable processes")
 	}
@@ -601,7 +591,7 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 		return nil
 	}
 	for {
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			return nil
 		}
 		p := m.running
@@ -613,7 +603,7 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 		if p.exited {
 			m.exitWith(p)
 		}
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			return nil
 		}
 		if (p.exited || p.reschedule()) && !m.schedule() {
@@ -765,14 +755,14 @@ func (m *Machine) schedule() bool {
 	}
 	for {
 		m.hostEvents() // what the host has brought meanwhile
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			return false
 		}
 		// What a system call left to be done. The thread that made it has not given up its
 		// turn for that: it goes on, as a parent does before the child it started first runs.
 		did := len(m.deferred) > 0
 		m.runDeferred()
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			return false
 		}
 		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
@@ -781,7 +771,7 @@ func (m *Machine) schedule() bool {
 		}
 		now := m.clock.now()
 		until, live, stuck := m.sweep(now)
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			return false
 		}
 		if len(m.deferred) > 0 {
@@ -826,7 +816,7 @@ func (m *Machine) schedule() bool {
 				if m.hostWait(grace) {
 					continue
 				}
-				if m.stopTriggered.Load() {
+				if m.stopTriggered() {
 					return false
 				}
 				if m.clock.advanceTo(limit) {

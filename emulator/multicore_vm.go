@@ -456,7 +456,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		if m.mcDone {
 			return
 		}
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			m.mcFinishLocked(c)
 			return
 		}
@@ -464,7 +464,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		if m.mcDone {
 			return
 		}
-		if m.stopTriggered.Load() {
+		if m.stopTriggered() {
 			m.mcFinishLocked(c)
 			return
 		}

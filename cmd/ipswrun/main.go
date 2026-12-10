@@ -523,31 +523,17 @@ type runOptions struct {
 	Timeout                 float64
 }
 
+// tracing reports whether the run traces system calls, all of them or some.
+func (o *runOptions) tracing() bool { return o.Trace || o.TraceFilter.Active() }
+
 // outcome is one release's run. A run that failed may still have output from before it stopped.
 type outcome struct {
-	name            string // "macOS 15.6.1 (24G90)", or the URL of an image that never opened
-	version         string
-	build           string
-	cacheUUID       string
-	stdout, stderr  string
-	missing         string // under --missing, the calls the guest made that are not implemented
-	missingCalls    []emulator.MissingCall
-	missingServices []emulator.MissingService
-	processes       []jsonProcess
-	traceTail       []string
-	stopTrigger     string
-	frames          uint64
-	screenshot      string
-	signal          int
-	crash           string
-	stop            *jsonStopError
-	pages           int
-	requests        int64
-	bytes           int64
-	seconds         float64
-	code            int
-	mainExited      bool
-	err             error
+	name           string // "macOS 15.6.1 (24G90)", or the URL of an image that never opened
+	stdout, stderr string
+	missing        string // under --missing, the calls the guest made that are not implemented
+	code           int
+	err            error
+	runDetails
 }
 
 // runOne runs the guest against one release. label starts the status line.
@@ -555,32 +541,19 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	out.name = r.name()
 	status := newProgress(os.Stderr, o.showStatus)
 	defer status.stop()
-	// A failure ends with what to do about it, after everything that describes it.
-	failed := func(err error) outcome {
-		out.stop = stopSummaryOf(err, o.Timeout, o.Stream)
-		if line := fix(err, o.Timeout, o.Stream); line != "" {
-			err = fmt.Errorf("%w\n%s", err, line)
-		}
-		out.err = err
-		return out
-	}
 	started := time.Now()
 	status.set(label+"opening the restore image", nil, nil)
-	var (
-		image *rangefs.Image
-		err   error
-	)
+	open := rangefs.Open
 	if o.Offline {
-		image, err = rangefs.OpenOffline(r.URL, o.Cache, o.Device)
-	} else {
-		image, err = rangefs.Open(r.URL, o.Cache, o.Device)
+		open = rangefs.OpenOffline
 	}
+	image, err := open(r.URL, o.Cache, o.Device)
 	if err != nil {
-		return failed(err)
+		return o.failed(out, err)
 	}
 	defer image.Close()
 	if r.Build != "" && r.Build != image.Build() {
-		return failed(fmt.Errorf("the image at %s is build %s, not the %s it is listed as", r.URL, image.Build(), r.Build))
+		return o.failed(out, fmt.Errorf("the image at %s is build %s, not the %s it is listed as", r.URL, image.Build(), r.Build))
 	}
 	if o.Stream {
 		image.AllowStreaming()
@@ -590,7 +563,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	home := perRelease.Replace(o.Home)
 	if home == "" {
 		if home, err = tempDir("home-"); err != nil {
-			return failed(err)
+			return o.failed(out, err)
 		}
 		defer os.RemoveAll(home)
 	}
@@ -601,7 +574,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	if data == "" && !o.NoData {
 		// A device has a data volume: a new one for the run, as the release has it for a new device.
 		if data, err = tempDir("data-"); err != nil {
-			return failed(err)
+			return o.failed(out, err)
 		}
 		defer os.RemoveAll(data)
 	}
@@ -609,7 +582,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	for i := range mounts {
 		mounts[i].Host = perRelease.Replace(mounts[i].Host)
 		if err := os.MkdirAll(mounts[i].Host, 0o777); err != nil {
-			return failed(err)
+			return o.failed(out, err)
 		}
 	}
 	var stats, stream func() (int64, int64)
@@ -658,7 +631,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Stdout:      live(status, o.liveStdout),
 		Stderr:      live(status, o.liveStderr),
 		Terminal:    hostTerm,
-		SkipSettle:  o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.Trace && !o.TraceFilter.Active(),
+		SkipSettle:  o.Home == "" && o.Data == "" && len(o.Mounts) == 0 && len(o.Daemons) == 0 && !o.tracing(),
 		FastClock:   o.FastClock,
 		Stop:        o.Stop,
 	}
@@ -679,11 +652,11 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		})
 		status.stop()
 		if werr != nil {
-			return failed(werr)
+			return o.failed(out, werr)
 		}
 		defer snap.Close()
 		if err := snap.Save(saveSnapDir); err != nil {
-			return failed(err)
+			return o.failed(out, err)
 		}
 		st := snap.Stats()
 		out.stdout = fmt.Sprintf("saved snapshot %s (%d process(es), %d unique pages, kext=%v)\n",
@@ -694,52 +667,50 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		snap, serr := emulator.LoadSnapshot(snapDir)
 		if serr != nil {
 			status.stop()
-			return failed(serr)
+			return o.failed(out, serr)
 		}
 		defer snap.Close()
 		machine, dyldCache, err := emulator.RunFromSnapshot(image, runCfg, snap)
 		status.stop()
-		return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err, failed)
+		return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err)
 	}
 	machine, dyldCache, err := emulator.RunBuild(image, runCfg)
 	status.stop()
-	return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err, failed)
+	return finishRunOutcome(out, started, o, perRelease, image, machine, dyldCache, err)
 }
 
-func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *strings.Replacer, image *rangefs.Image, machine *emulator.Machine, dyldCache *dyldcache.Cache, err error, failed func(error) outcome) outcome {
-	out.version = image.Version()
-	out.build = image.Build()
+func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *strings.Replacer, image *rangefs.Image, machine *emulator.Machine, dyldCache *dyldcache.Cache, err error) outcome {
+	out.Version = image.Version()
+	out.Build = image.Build()
 	if dyldCache != nil {
-		out.cacheUUID = formatUUID(dyldCache.UUID)
+		out.CacheUUID = formatUUID(dyldCache.UUID)
 	}
-	out.requests, out.bytes = image.Stats()
-	out.seconds = time.Since(started).Seconds()
+	out.Requests, out.Bytes = image.Stats()
+	out.Seconds = time.Since(started).Seconds()
 	pages := 0
 	if machine != nil {
 		defer machine.Close()
-		out.stopTrigger = machine.StopTrigger()
-		if _, frames, _ := machine.Screen(); frames > 0 {
-			out.frames = frames
-		}
+		out.StopTrigger = machine.StopTrigger()
+		out.Frames = machine.Frames()
 		if o.Screenshot != "" {
 			shotPath := perRelease.Replace(o.Screenshot)
 			if msg := saveScreenshot(machine, shotPath); msg != "" {
 				out.stderr += msg
 			} else {
-				out.screenshot = shotPath
+				out.Screenshot = shotPath
 			}
 		}
 		if o.MissingServices || o.jsonOut {
-			out.missingServices = machine.MissingServices()
+			out.MissingServices = machine.MissingServices()
 		}
-		out.traceTail = machine.TraceTail()
+		out.TraceTail = machine.TraceTail()
 		for i, process := range machine.Processes() {
 			pages += process.MappedPages()
 			code, exited := process.ExitCode()
 			sig := process.Signal()
 			crash := process.Crash()
 			mc := process.MissingCalls()
-			out.processes = append(out.processes, jsonProcess{
+			out.Processes = append(out.Processes, jsonProcess{
 				PID:       process.PID(),
 				Label:     process.Label(),
 				Path:      process.Path(),
@@ -751,7 +722,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				Crash:     crash,
 				Missing:   mc,
 			})
-			out.missingCalls = append(out.missingCalls, mc...)
+			out.MissingCalls = append(out.MissingCalls, mc...)
 			// Of the guest, what it wrote where it wrote it. A daemon has nobody to write to: what
 			// it wrote is shown on standard error, under its name.
 			who, stderr := "the guest", process.Stderr()
@@ -773,7 +744,7 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 			// show.
 			if !machine.TraceStreamedStdio(process) && !(i > 0 && process.OnDemand()) { // tracing already echoed it
 				out.stderr += stderr
-			} else if i > 0 && process.OnDemand() && crash != "" && (o.Missing || o.MissingServices || out.stopTrigger != "") {
+			} else if i > 0 && process.OnDemand() && crash != "" && (o.Missing || o.MissingServices || out.StopTrigger != "") {
 				out.stderr += fmt.Sprintf("ipswrun: %s (pid %d) ended by signal %d:\n%s", who, process.PID(), sig, labelled(who, crash))
 			}
 			if o.Missing {
@@ -782,57 +753,59 @@ func finishRunOutcome(out outcome, started time.Time, o *options, perRelease *st
 				}
 			}
 		}
-		out.pages = pages
+		out.Pages = pages
 		if o.Missing && out.missing == "" {
 			out.missing = "ipswrun: " + out.name + ": every call made is implemented\n"
 		}
-		if o.MissingServices && len(out.missingServices) > 0 {
-			out.missing += "ipswrun: " + out.name + ": refused launchd service lookups (1102):\n" + emulator.FormatMissingServices(out.missingServices)
+		if o.MissingServices && len(out.MissingServices) > 0 {
+			out.missing += "ipswrun: " + out.name + ": refused launchd service lookups (1102):\n" + emulator.FormatMissingServices(out.MissingServices)
 		}
-		if len(out.traceTail) > 0 && !o.jsonOut {
-			out.stderr += "ipswrun: " + out.name + fmt.Sprintf(": last %d trace line(s):\n", len(out.traceTail))
-			for _, line := range out.traceTail {
-				out.stderr += "  " + line + "\n"
-			}
+		if len(out.TraceTail) > 0 && !o.jsonOut {
+			out.stderr += fmt.Sprintf("ipswrun: %s: last %d trace line(s):\n  %s\n", out.name, len(out.TraceTail), strings.Join(out.TraceTail, "\n  "))
 		}
-		if out.stopTrigger != "" && !o.jsonOut {
-			out.stderr += fmt.Sprintf("ipswrun: %s: stopped on trigger %s\n", out.name, out.stopTrigger)
+		if out.StopTrigger != "" && !o.jsonOut {
+			out.stderr += fmt.Sprintf("ipswrun: %s: stopped on trigger %s\n", out.name, out.StopTrigger)
 		}
-		if o.Stop.OnFrame > 0 && out.frames == 0 && out.stopTrigger == "" && !o.jsonOut {
+		if o.Stop.OnFrame > 0 && out.Frames == 0 && out.StopTrigger == "" && !o.jsonOut {
 			out.stderr += fmt.Sprintf("ipswrun: %s: --stop-on-frame=%d did not fire (0 display frames rendered)\n", out.name, o.Stop.OnFrame)
 		}
 	}
 	if err != nil {
-		out.stop = stopSummaryOf(err, o.Timeout, o.Stream)
 		var stopped *emulator.StopError
 		if machine != nil && errors.As(err, &stopped) {
 			err = fmt.Errorf("%w\n%s", err, machine.Diagnostics())
 		}
-		if line := fix(err, o.Timeout, o.Stream); line != "" {
-			err = fmt.Errorf("%w\n%s", err, line)
-		}
-		out.err = err
-		return out
+		return o.failed(out, err)
 	}
-	out.code, out.mainExited = machine.Main().ExitCode()
-	if !out.mainExited && out.stopTrigger != "" {
+	out.code, out.MainExited = machine.Main().ExitCode()
+	if !out.MainExited && out.StopTrigger != "" {
 		out.code = exitStopTrigger
 	}
-	out.signal = machine.Main().Signal()
-	out.crash = machine.Main().Crash()
-	if out.signal != 0 {
-		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, out.signal)
-		if out.crash != "" {
-			out.stderr += "ipswrun: " + out.crash + "\n"
+	out.Signal = machine.Main().Signal()
+	out.Crash = machine.Main().Crash()
+	if out.Signal != 0 {
+		out.stderr += fmt.Sprintf("ipswrun: %s: the guest was ended by signal %d\n", out.name, out.Signal)
+		if out.Crash != "" {
+			out.stderr += "ipswrun: " + out.Crash + "\n"
 		}
 	}
 	if o.Report != "" {
-		data, _ := json.MarshalIndent(report{Version: out.version, Build: out.build, CacheUUID: out.cacheUUID, ExitCode: out.code,
-			Pages: pages, Requests: out.requests, Bytes: out.bytes, Seconds: int(out.seconds)}, "", "  ")
+		data, _ := json.MarshalIndent(report{Version: out.Version, Build: out.Build, CacheUUID: out.CacheUUID, ExitCode: out.code,
+			Pages: pages, Requests: out.Requests, Bytes: out.Bytes, Seconds: int(out.Seconds)}, "", "  ")
 		if err := os.WriteFile(perRelease.Replace(o.Report), append(data, '\n'), 0o666); err != nil {
-			return failed(err)
+			return o.failed(out, err)
 		}
 	}
+	return out
+}
+
+// failed is out ended by err, which ends with what to do about it, after everything that describes it.
+func (o *options) failed(out outcome, err error) outcome {
+	out.Stop = stopSummaryOf(err, o.Timeout, o.Stream)
+	if line := fix(err, o.Timeout, o.Stream); line != "" {
+		err = fmt.Errorf("%w\n%s", err, line)
+	}
+	out.err = err
 	return out
 }
 
@@ -916,8 +889,8 @@ func (o *options) runAll(releases []release) (int, error) {
 		// terminal, if there is one. A trace on the terminal already echoes what the guest
 		// writes and keeps it from the terminal; one kept elsewhere (2>file) leaves the guest
 		// its standard output and the terminal, so that it can still be answered.
-		streamingTrace := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0
-		streamingFull := (o.Trace || o.TraceFilter.Active()) && o.TraceFilter.Ring == 0 && len(o.TraceFilter.Procs) == 0 && len(o.TraceFilter.Kinds) == 0
+		streamingTrace := o.tracing() && o.TraceFilter.Ring == 0
+		streamingFull := streamingTrace && len(o.TraceFilter.Procs) == 0 && len(o.TraceFilter.Kinds) == 0
 		if !streamingFull {
 			o.liveStderr = os.Stderr
 		}
@@ -930,15 +903,16 @@ func (o *options) runAll(releases []release) (int, error) {
 		os.Stderr.WriteString(out.stderr + out.missing)
 		return out.code, out.err
 	}
+	shown := &sections{stdout: os.Stdout, stderr: os.Stderr, asJSON: o.jsonOut}
+	if o.jobs > 1 && !o.tracing() && len(releases) > 1 {
+		o.runParallel(releases, o.runWorkerProcess, shown)
+	} else {
+		for i, r := range releases {
+			shown.add(o.runOne(r, fmt.Sprintf("%d/%d ", i+1, len(releases))))
+		}
+	}
 	if o.jsonOut {
-		return o.runMultiJSON(releases, skipped, os.Stdout), nil
-	}
-	if o.jobs > 1 && !o.Trace && !o.TraceFilter.Active() && len(releases) > 1 {
-		return o.runParallel(releases, o.runWorkerProcess, os.Stdout, os.Stderr), nil
-	}
-	shown := sections{stdout: os.Stdout, stderr: os.Stderr}
-	for i, r := range releases {
-		shown.add(o.runOne(r, fmt.Sprintf("%d/%d ", i+1, len(releases))))
+		writeJSON(os.Stdout, jsonMultiResult{Results: shown.results, Skipped: skipped, Status: shown.status})
 	}
 	return shown.status, nil
 }
@@ -947,18 +921,31 @@ func (o *options) runAll(releases []release) (int, error) {
 // a line saying so, and keeps the exit status: 70 if a run failed, 1 if a guest exited nonzero.
 type sections struct {
 	stdout, stderr io.Writer
+	asJSON         bool // keep the runs in results, for --json, instead of printing them
+	results        []jsonRunResult
 	shown          *outcome
 	status         int
 }
 
 func (s *sections) add(out outcome) {
-	fmt.Fprint(s.stdout, section(out, s.shown))
-	fmt.Fprint(s.stderr, out.stderr+out.missing)
+	same := s.shown
+	if s.asJSON {
+		sameAs := ""
+		if out.err == nil && out.repeats(same) {
+			sameAs = same.name
+		}
+		s.results = append(s.results, outcomeToJSON(out, sameAs))
+	} else {
+		fmt.Fprint(s.stdout, section(out, same))
+		fmt.Fprint(s.stderr, out.stderr+out.missing)
+		if out.err != nil {
+			fmt.Fprintf(s.stderr, "ipswrun: %s: %v\n", out.name, out.err)
+		}
+	}
 	switch {
 	case out.err != nil:
-		fmt.Fprintf(s.stderr, "ipswrun: %s: %v\n", out.name, out.err)
 		s.status = 70
-	case !out.repeats(s.shown):
+	case !out.repeats(same):
 		s.shown = &out
 	}
 	if out.code != 0 && s.status == 0 {
@@ -966,40 +953,59 @@ func (s *sections) add(out outcome) {
 	}
 }
 
-// bisectReleases binary-searches releases for the first release whose output or exit status
-// differs from the first release's. It returns 0 when a change is found, 1 when both endpoints
-// behave identically, and 70 if an endpoint or intermediate run failed.
-func bisectReleases(releases []release, run func(release, string) outcome, stdout, stderr io.Writer) int {
-	results := make([]outcome, len(releases))
+// bisection is what a binary search of releases found.
+type bisection struct {
+	results     []outcome // by release index, for those run
+	ordered     []outcome // in the order they were run
+	lo, hi      int       // the last release that behaved as the first, and the first that did not
+	runs        int
+	anyErr      bool
+	endpointErr bool // the first or last release failed, so nothing was searched
+	same        bool // the first and last releases behaved alike
+}
+
+// status is 0 when a change is found, 1 when both endpoints behave identically, and 70 if an
+// endpoint or intermediate run failed.
+func (b bisection) status() int {
+	switch {
+	case b.endpointErr:
+		return 70
+	case b.same:
+		return 1
+	case b.anyErr:
+		return 70
+	}
+	return 0
+}
+
+// bisect binary-searches releases for the first release whose output or exit status differs from
+// the first release's, telling each about every run as it ends.
+func bisect(releases []release, run func(release, string) outcome, each func(outcome)) bisection {
+	b := bisection{results: make([]outcome, len(releases))}
 	tried := make([]bool, len(releases))
-	runs := 0
-	anyErr := false
 	eval := func(i int) outcome {
-		runs++
-		out := run(releases[i], fmt.Sprintf("bisect %d/%d ", runs, len(releases)))
-		results[i], tried[i] = out, true
-		fmt.Fprint(stdout, section(out, nil))
-		fmt.Fprint(stderr, out.stderr+out.missing)
-		if out.err != nil {
-			fmt.Fprintf(stderr, "ipswrun: %s: %v\n", out.name, out.err)
-			anyErr = true
+		b.runs++
+		out := run(releases[i], fmt.Sprintf("bisect %d/%d ", b.runs, len(releases)))
+		b.results[i], tried[i] = out, true
+		b.ordered = append(b.ordered, out)
+		b.anyErr = b.anyErr || out.err != nil
+		if each != nil {
+			each(out)
 		}
 		return out
 	}
-
-	lo, hi := 0, len(releases)-1
-	first := eval(lo)
-	last := eval(hi)
+	b.lo, b.hi = 0, len(releases)-1
+	first, last := eval(b.lo), eval(b.hi)
 	if first.err != nil || last.err != nil {
-		return 70
+		b.endpointErr = true
+		return b
 	}
 	if last.repeats(&first) {
-		fmt.Fprintf(stdout, "bisect: no change between %s and %s (%d of %d releases run)\n", first.name, last.name, runs, len(releases))
-		return 1
+		b.same = true
+		return b
 	}
-
-	for hi-lo > 1 {
-		mid := pickMid(lo, hi, tried)
+	for b.hi-b.lo > 1 {
+		mid := pickMid(b.lo, b.hi, tried)
 		if mid < 0 {
 			break
 		}
@@ -1007,22 +1013,36 @@ func bisectReleases(releases []release, run func(release, string) outcome, stdou
 		if out.err != nil {
 			continue
 		}
-		if out.repeats(&results[lo]) {
-			lo = mid
+		if out.repeats(&b.results[b.lo]) {
+			b.lo = mid
 		} else {
-			hi = mid
+			b.hi = mid
 		}
 	}
-	if hi-lo == 1 {
-		fmt.Fprintf(stdout, "bisect: changed between %s and %s (%d of %d releases run)\n", results[lo].name, results[hi].name, runs, len(releases))
-	} else {
+	return b
+}
+
+// bisectReleases bisects releases, printing each run as a section and then what was found.
+func bisectReleases(releases []release, run func(release, string) outcome, stdout, stderr io.Writer) int {
+	b := bisect(releases, run, func(out outcome) {
+		fmt.Fprint(stdout, section(out, nil))
+		fmt.Fprint(stderr, out.stderr+out.missing)
+		if out.err != nil {
+			fmt.Fprintf(stderr, "ipswrun: %s: %v\n", out.name, out.err)
+		}
+	})
+	lo, hi := b.results[b.lo].name, b.results[b.hi].name
+	switch {
+	case b.endpointErr:
+	case b.same:
+		fmt.Fprintf(stdout, "bisect: no change between %s and %s (%d of %d releases run)\n", lo, hi, b.runs, len(releases))
+	case b.hi-b.lo == 1:
+		fmt.Fprintf(stdout, "bisect: changed between %s and %s (%d of %d releases run)\n", lo, hi, b.runs, len(releases))
+	default:
 		fmt.Fprintf(stdout, "bisect: narrowed to %s .. %s; %d release(s) between them failed (%d of %d releases run)\n",
-			results[lo].name, results[hi].name, hi-lo-1, runs, len(releases))
+			lo, hi, b.hi-b.lo-1, b.runs, len(releases))
 	}
-	if anyErr {
-		return 70
-	}
-	return 0
+	return b.status()
 }
 
 // pickMid chooses an untested index strictly between lo and hi, closest to the midpoint.
@@ -1051,30 +1071,13 @@ type workerJob struct {
 }
 
 type workerResult struct {
-	Name            string                    `json:"name"`
-	Version         string                    `json:"version,omitempty"`
-	Build           string                    `json:"build,omitempty"`
-	CacheUUID       string                    `json:"cache_uuid,omitempty"`
-	Stdout          string                    `json:"stdout"`
-	Stderr          string                    `json:"stderr"`
-	Missing         string                    `json:"missing"`
-	MissingCalls    []emulator.MissingCall    `json:"missing_calls,omitempty"`
-	MissingServices []emulator.MissingService `json:"missing_services,omitempty"`
-	Processes       []jsonProcess             `json:"processes,omitempty"`
-	TraceTail       []string                  `json:"trace_tail,omitempty"`
-	StopTrigger     string                    `json:"stop_trigger,omitempty"`
-	Frames          uint64                    `json:"frames,omitempty"`
-	Screenshot      string                    `json:"screenshot,omitempty"`
-	Signal          int                       `json:"signal,omitempty"`
-	Crash           string                    `json:"crash,omitempty"`
-	Stop            *jsonStopError            `json:"stop,omitempty"`
-	Pages           int                       `json:"pages,omitempty"`
-	Requests        int64                     `json:"requests,omitempty"`
-	Bytes           int64                     `json:"bytes,omitempty"`
-	Seconds         float64                   `json:"seconds,omitempty"`
-	Code            int                       `json:"code"`
-	MainExited      bool                      `json:"main_exited"`
-	Err             string                    `json:"err,omitempty"`
+	Name    string     `json:"name"`
+	Stdout  string     `json:"stdout"`
+	Stderr  string     `json:"stderr"`
+	Missing string     `json:"missing"`
+	Code    int        `json:"code"`
+	Err     string     `json:"err,omitempty"`
+	Details runDetails `json:"details"`
 }
 
 func (o *options) runWorkerProcess(r release) outcome {
@@ -1109,15 +1112,7 @@ func (o *options) runWorkerProcess(r release) outcome {
 	if err := json.Unmarshal(outBuf.Bytes(), &res); err != nil {
 		return outcome{name: r.name(), err: fmt.Errorf("worker reply: %w", err)}
 	}
-	out := outcome{
-		name: res.Name, version: res.Version, build: res.Build, cacheUUID: res.CacheUUID,
-		stdout: res.Stdout, stderr: res.Stderr, missing: res.Missing,
-		missingCalls: res.MissingCalls, missingServices: res.MissingServices,
-		processes: res.Processes, traceTail: res.TraceTail, stopTrigger: res.StopTrigger,
-		frames: res.Frames, screenshot: res.Screenshot, signal: res.Signal, crash: res.Crash,
-		stop: res.Stop, pages: res.Pages, requests: res.Requests, bytes: res.Bytes, seconds: res.Seconds,
-		code: res.Code, mainExited: res.MainExited,
-	}
+	out := outcome{name: res.Name, stdout: res.Stdout, stderr: res.Stderr, missing: res.Missing, code: res.Code, runDetails: res.Details}
 	if res.Err != "" {
 		out.err = errors.New(res.Err)
 	}
@@ -1134,15 +1129,7 @@ func runWorker() int {
 		return 70
 	}
 	out := (&options{runOptions: job.Options}).runOne(job.Release, "")
-	res := workerResult{
-		Name: out.name, Version: out.version, Build: out.build, CacheUUID: out.cacheUUID,
-		Stdout: out.stdout, Stderr: out.stderr, Missing: out.missing,
-		MissingCalls: out.missingCalls, MissingServices: out.missingServices,
-		Processes: out.processes, TraceTail: out.traceTail, StopTrigger: out.stopTrigger,
-		Frames: out.frames, Screenshot: out.screenshot, Signal: out.signal, Crash: out.crash,
-		Stop: out.stop, Pages: out.pages, Requests: out.requests, Bytes: out.bytes, Seconds: out.seconds,
-		Code: out.code, MainExited: out.mainExited,
-	}
+	res := workerResult{Name: out.name, Stdout: out.stdout, Stderr: out.stderr, Missing: out.missing, Code: out.code, Details: out.runDetails}
 	if out.err != nil {
 		res.Err = out.err.Error()
 	}
@@ -1155,16 +1142,16 @@ func runWorker() int {
 
 // runParallel runs releases with up to o.jobs concurrent workers, printing sections in release
 // order as contiguous results arrive so output and "same as" deduplication match serial runs.
-func (o *options) runParallel(releases []release, run func(release) outcome, stdout, stderr io.Writer) int {
-	prog := newProgress(stderr, o.showStatus)
+func (o *options) runParallel(releases []release, run func(release) outcome, shown *sections) int {
+	prog := newProgress(shown.stderr, o.showStatus)
 	defer prog.stop()
+	shown.stderr = prog
 	results := make([]outcome, len(releases))
 	ready := make([]bool, len(releases))
 	var (
 		mu        sync.Mutex
 		nextPrint int
 		done      int
-		shown     = sections{stdout: stdout, stderr: prog}
 	)
 	updateStatus := func(running int) {
 		prog.set(fmt.Sprintf("running %d release(s) (%d/%d done)", running, done, len(releases)), nil, nil)
@@ -1228,8 +1215,8 @@ func expandSystem(values []string) []string {
 	return out
 }
 
-// run returns the exit status, whether --json was requested, or an error when a single guest never got to exit.
-func run() (int, bool, error) {
+// run returns the exit status, or an error when a single guest never got to exit.
+func run() (int, error) {
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: "+usage+`
        ipswrun --releases
@@ -1290,21 +1277,21 @@ watchOS 26+.`)
 	listReleases := flag.Bool("releases", false, "print the releases all stands for (version, build, URL): the first and last of each major version, and the one Apple currently offers")
 	showVersion := flag.Bool("version", false, "print the version, then exit")
 	flag.Parse()
-	usageErr := func(msg string) (int, bool, error) {
+	usageErr := func(msg string) (int, error) {
 		if *jsonOut {
 			writeJSON(os.Stdout, jsonErrorResult{Error: msg, Status: 2})
-			return 2, true, nil
+			return 2, nil
 		}
 		fmt.Fprintf(os.Stderr, "ipswrun: %s\n", msg)
-		return 2, false, nil
+		return 2, nil
 	}
 	if *showVersion {
 		if *jsonOut {
 			writeJSON(os.Stdout, map[string]string{"version": versionString()})
-			return 0, true, nil
+			return 0, nil
 		}
 		fmt.Println("ipswrun " + versionString())
-		return 0, false, nil
+		return 0, nil
 	}
 	noData := *data == "none"
 	dataDir := *data
@@ -1346,14 +1333,6 @@ watchOS 26+.`)
 	known := parseMacOS(macosText)
 	current := func() ([]release, error) { return fetchCurrent(*device) }
 	index := func() ([]release, error) { return fetchIndex(*device) }
-	if *offline {
-		current = func() ([]release, error) {
-			return nil, fmt.Errorf("%w: skipped Apple's release feed", rangefs.ErrOfflineMiss)
-		}
-		index = func() ([]release, error) {
-			return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
-		}
-	}
 	guestOS := osOf(*device)
 	if guestOS != "" {
 		if err := checkDevice(*device); err != nil {
@@ -1362,24 +1341,28 @@ watchOS 26+.`)
 		switch guestOS {
 		case iOS:
 			known = parseByDevice(iosText, *device)
-			if !*offline {
-				index = func() ([]release, error) {
-					every, err := fetchIndex(*device)
-					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
-				}
+			index = func() ([]release, error) {
+				every, err := fetchIndex(*device)
+				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
 			}
 		case tvOS:
 			known = parseByDevice(tvosText, *device)
-			if !*offline {
-				index = func() ([]release, error) {
-					every, err := fetchIndex(*device)
-					return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
-				}
+			index = func() ([]release, error) {
+				every, err := fetchIndex(*device)
+				return filter(every, func(r release) bool { return supportedIOS(r.Version) }), err
 			}
 		case visionOS:
 			known = parseByDevice(visionosText, *device)
 		case watchOS:
 			known = parseByDevice(watchosText, *device)
+		}
+	}
+	if *offline {
+		current = func() ([]release, error) {
+			return nil, fmt.Errorf("%w: skipped Apple's release feed", rangefs.ErrOfflineMiss)
+		}
+		index = func() ([]release, error) {
+			return nil, fmt.Errorf("%w: cannot query remote release index", rangefs.ErrOfflineMiss)
 		}
 	}
 	if *listReleases {
@@ -1398,27 +1381,27 @@ watchOS 26+.`)
 				entries = append(entries, jsonReleaseEntry{Version: r.Version, Build: r.Build, URL: r.URL, Compressed: r.compressed()})
 			}
 			writeJSON(os.Stdout, entries)
-			return 0, true, nil
+			return 0, nil
 		}
 		for _, r := range list {
 			fmt.Printf("%s\t%s\t%s\n", r.Version, r.Build, r.URL)
 		}
-		return 0, false, nil
+		return 0, nil
 	}
 	if *pruneCache {
 		removed, inUse, freed, err := rangefs.PruneCache(*cache)
 		if err != nil {
-			return 0, *jsonOut, err
+			return 0, err
 		}
 		if *jsonOut {
 			writeJSON(os.Stdout, map[string]any{"removed": removed, "in_use": inUse, "freed_bytes": freed, "cache_dir": *cache})
-			return 0, true, nil
+			return 0, nil
 		}
 		fmt.Printf("removed %d cached image(s) (%.1f MB) from %s\n", removed, float64(freed)/1e6, *cache)
 		if inUse > 0 {
 			fmt.Printf("left %d image(s) in use by a running ipswrun\n", inUse)
 		}
-		return 0, false, nil
+		return 0, nil
 	}
 	backend, err := emulator.ParseBackend(*backendFlag)
 	if err != nil {
@@ -1426,7 +1409,7 @@ watchOS 26+.`)
 			return usageErr(fmt.Sprintf("--backend: %v", err))
 		}
 		fmt.Fprintf(os.Stderr, "ipswrun: --backend: %v\nusage: %s (--help lists the flags)\n", err, usage)
-		return 2, false, nil
+		return 2, nil
 	}
 	// Nothing is fetched for a command line that cannot run.
 	if flag.NArg() == 0 {
@@ -1434,7 +1417,7 @@ watchOS 26+.`)
 			return usageErr("expected a release and a guest executable")
 		}
 		flag.Usage()
-		return 2, false, nil
+		return 2, nil
 	}
 	var releases []release
 	var mounts []emulator.Mount
@@ -1497,14 +1480,14 @@ watchOS 26+.`)
 		}
 	}
 	if errors.Is(err, errSource) {
-		return 0, *jsonOut, err
+		return 0, err
 	}
 	if err != nil {
 		if *jsonOut {
 			return usageErr(err.Error())
 		}
 		fmt.Fprintf(os.Stderr, "ipswrun: %v\nusage: %s (--help lists the flags)\n", err, usage)
-		return 2, false, nil
+		return 2, nil
 	}
 	for i := range releases {
 		releases[i].OS = guestOS
@@ -1516,17 +1499,17 @@ watchOS 26+.`)
 		}
 		plan := buildPlan(*device, backend, *cpus, *cache, *snapshotPath, *offline, *stream, releases)
 		printPlan(os.Stdout, plan, *jsonOut)
-		return 0, *jsonOut, nil
+		return 0, nil
 	}
 	var guest string
 	if flag.NArg() >= 2 {
 		if guest, err = compile(flag.Arg(1), guestOS); err != nil {
-			return 0, *jsonOut, err
+			return 0, err
 		}
 	}
 	for i := range daemons {
 		if daemons[i].Executable, err = compile(daemons[i].Executable, guestOS); err != nil {
-			return 0, *jsonOut, err
+			return 0, err
 		}
 	}
 	// The status line is for someone watching a terminal: never when stderr is redirected, and
@@ -1534,14 +1517,14 @@ watchOS 26+.`)
 	showStatus := !*trace && !traceFilter.Active() && !*jsonOut && term.IsTerminal(int(os.Stderr.Fd()))
 
 	if backend, err = emulator.ResolveBackend(backend); err != nil {
-		return 0, *jsonOut, err
+		return 0, err
 	}
 	if *cpus > 1 && backend == emulator.BackendUnicorn {
-		return 0, *jsonOut, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
+		return 0, fmt.Errorf("--cpus %d requires the hypervisor or kvm backend (unicorn runs on a single CPU)", *cpus)
 	}
 	if defaultCache {
 		if err := os.MkdirAll(*cache, 0o700); err != nil {
-			return 0, *jsonOut, err
+			return 0, err
 		}
 	}
 	var unicorn string
@@ -1555,7 +1538,7 @@ watchOS 26+.`)
 			status.stop()
 		}
 		if err != nil {
-			return 0, *jsonOut, err
+			return 0, err
 		}
 	}
 	var guestArgs []string
@@ -1566,7 +1549,7 @@ watchOS 26+.`)
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	code, runErr := o.runAll(releases)
-	return code, *jsonOut, runErr
+	return code, runErr
 }
 
 func main() {
@@ -1575,10 +1558,10 @@ func main() {
 	}
 	dieOnSignal()
 	dumpOnSignal(os.Stderr)
-	code, jsonOut, err := run()
+	code, err := run()
 	removeTemps()
 	if err != nil {
-		if jsonOut {
+		if f := flag.Lookup("json"); f != nil && f.Value.String() == "true" {
 			writeJSON(os.Stdout, jsonErrorResult{Error: err.Error(), Stop: stopSummaryOf(err, 0, false), Status: 70})
 			os.Exit(70)
 		}

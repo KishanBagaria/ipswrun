@@ -43,9 +43,14 @@ type span struct {
 	fileOff  int64
 }
 
-func openDiskCache(cacheDir, url string, size int64) (*diskCache, error) {
+// cacheImageDir is where the image of url, size bytes long, is cached under cacheDir.
+func cacheImageDir(cacheDir, url string, size int64) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\n%d", url, size)))
-	dir := filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
+	return filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
+}
+
+func openDiskCache(cacheDir, url string, size int64) (*diskCache, error) {
+	dir := cacheImageDir(cacheDir, url, size)
 	lockFile, err := lockInUse(dir)
 	if err != nil {
 		return nil, err
@@ -434,9 +439,7 @@ func InspectCache(location, cacheDir string) CacheStatus {
 		return CacheStatus{}
 	}
 	st := CacheStatus{TotalBytes: size}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\n%d", location, size)))
-	dir := filepath.Join(cacheDir, hex.EncodeToString(sum[:8]))
-	if info, err := os.Stat(filepath.Join(dir, "data")); err == nil && info.Size() > 0 {
+	if info, err := os.Stat(filepath.Join(cacheImageDir(cacheDir, location, size), "data")); err == nil && info.Size() > 0 {
 		st.Cached = true
 		st.CachedBytes = info.Size()
 	}

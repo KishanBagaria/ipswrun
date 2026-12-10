@@ -23,8 +23,7 @@ type TraceConfig struct {
 	// Kinds filters traced lines to the listed categories from ValidTraceKinds (empty matches all).
 	Kinds []string `json:"kinds,omitempty"`
 	// Ring, when > 0, buffers only the last Ring matching trace lines in memory instead of
-	// streaming them to stderr during execution; call Machine.FlushTrace or Machine.TraceTail
-	// when the run ends.
+	// streaming them to stderr during execution; Machine.TraceTail returns them when the run ends.
 	Ring int `json:"ring,omitempty"`
 	// Out is where streaming trace lines are written (os.Stderr if nil).
 	Out io.Writer `json:"-"`
@@ -35,15 +34,39 @@ func (tc TraceConfig) Active() bool {
 	return len(tc.Procs) > 0 || len(tc.Kinds) > 0 || tc.Ring > 0
 }
 
-// CheckTraceConfig validates patterns and category names in tc.
-func CheckTraceConfig(tc TraceConfig) error {
-	for _, pat := range tc.Procs {
+// checkPatterns validates the path.Match patterns given to a flag.
+func checkPatterns(flag string, pats []string) error {
+	for _, pat := range pats {
 		if pat == "" {
-			return fmt.Errorf("empty --trace-proc pattern")
+			return fmt.Errorf("empty --%s pattern", flag)
 		}
 		if _, err := pathpkg.Match(pat, ""); err != nil {
-			return fmt.Errorf("invalid --trace-proc pattern %q: %w", pat, err)
+			return fmt.Errorf("invalid --%s pattern %q: %w", flag, pat, err)
 		}
+	}
+	return nil
+}
+
+// matchProcess reports which of a process's label and executable basename matches one of pats.
+func matchProcess(pats []string, label, execPath string) (string, bool) {
+	base := pathpkg.Base(execPath)
+	for _, pat := range pats {
+		if ok, _ := pathpkg.Match(pat, label); ok {
+			return label, true
+		}
+		if base != "" && base != label {
+			if ok, _ := pathpkg.Match(pat, base); ok {
+				return base, true
+			}
+		}
+	}
+	return "", false
+}
+
+// CheckTraceConfig validates patterns and category names in tc.
+func CheckTraceConfig(tc TraceConfig) error {
+	if err := checkPatterns("trace-proc", tc.Procs); err != nil {
+		return err
 	}
 	for _, k := range tc.Kinds {
 		if !slices.Contains(ValidTraceKinds, strings.ToLower(strings.TrimSpace(k))) {
@@ -56,85 +79,73 @@ func CheckTraceConfig(tc TraceConfig) error {
 	return nil
 }
 
-// traceState holds runtime filtering and ring-buffer state on Machine.
+// traceState holds runtime filtering and ring-buffer state on Machine; nil when nothing is traced.
 type traceState struct {
-	enabled bool
 	procs   []string
-	kinds   map[string]bool
-	ringCap int
+	matched map[procKey]bool // matchesProc's answers, so a process is not matched on every call
+	kinds   map[string]bool  // "io" is kept as files, net and iokit
 	ring    []string
-	ringPos int
-	ringLen int
+	pos     int
+	full    bool
 	out     io.Writer
 }
+
+type procKey struct{ label, path string }
 
 func newTraceState(traceAll bool, tc TraceConfig) *traceState {
 	if !traceAll && !tc.Active() {
 		return nil
 	}
-	ts := &traceState{
-		enabled: true,
-		procs:   slices.Clone(tc.Procs),
-		ringCap: tc.Ring,
-		out:     tc.Out,
+	ts := &traceState{procs: slices.Clone(tc.Procs), matched: map[procKey]bool{}, out: tc.Out}
+	if ts.out == nil {
+		ts.out = os.Stderr
 	}
 	if len(tc.Kinds) > 0 {
 		ts.kinds = make(map[string]bool, len(tc.Kinds))
 		for _, k := range tc.Kinds {
-			k = strings.ToLower(strings.TrimSpace(k))
-			if k != "" {
+			switch k = strings.ToLower(strings.TrimSpace(k)); k {
+			case "":
+			case "io":
+				ts.kinds["files"], ts.kinds["net"], ts.kinds["iokit"] = true, true, true
+			default:
 				ts.kinds[k] = true
 			}
 		}
 	}
-	if ts.ringCap > 0 {
-		ts.ring = make([]string, ts.ringCap)
+	if tc.Ring > 0 {
+		ts.ring = make([]string, tc.Ring)
 	}
 	return ts
 }
 
 func (ts *traceState) matchesProc(label, execPath string) bool {
-	if ts == nil || !ts.enabled {
-		return false
-	}
 	if len(ts.procs) == 0 {
 		return true
 	}
-	base := pathpkg.Base(execPath)
-	for _, pat := range ts.procs {
-		if ok, _ := pathpkg.Match(pat, label); ok {
-			return true
-		}
-		if base != "" && base != label {
-			if ok, _ := pathpkg.Match(pat, base); ok {
-				return true
-			}
-		}
+	key := procKey{label, execPath}
+	ok, seen := ts.matched[key]
+	if !seen {
+		_, ok = matchProcess(ts.procs, label, execPath)
+		ts.matched[key] = ok
 	}
-	return false
+	return ok
 }
 
+// allowsAnyKind reports whether lines of any of kinds are traced (every line is when no kinds are given).
 func (ts *traceState) allowsAnyKind(kinds ...string) bool {
-	if ts == nil || !ts.enabled {
-		return false
-	}
-	if len(ts.kinds) == 0 {
+	if len(ts.kinds) == 0 || len(kinds) == 0 {
 		return true
 	}
-	for _, k := range kinds {
-		if ts.kinds[k] {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(kinds, func(k string) bool { return ts.kinds[k] })
 }
 
 func (ts *traceState) matchesLine(raw string) bool {
 	if len(ts.kinds) == 0 {
 		return true
 	}
+	tok := traceToken(raw)
 	for k := range ts.kinds {
-		if lineMatchesKind(raw, k) {
+		if kindMatches(raw, tok, k) {
 			return true
 		}
 	}
@@ -142,40 +153,16 @@ func (ts *traceState) matchesLine(raw string) bool {
 }
 
 func (ts *traceState) emit(raw, formatted string) {
-	if ts == nil || !ts.enabled {
-		return
-	}
 	if !ts.matchesLine(raw) {
 		return
 	}
-	if ts.ringCap > 0 {
-		ts.ring[ts.ringPos] = formatted
-		ts.ringPos = (ts.ringPos + 1) % ts.ringCap
-		if ts.ringLen < ts.ringCap {
-			ts.ringLen++
-		}
+	if len(ts.ring) > 0 {
+		ts.ring[ts.pos] = formatted
+		ts.pos = (ts.pos + 1) % len(ts.ring)
+		ts.full = ts.full || ts.pos == 0
 		return
 	}
-	out := ts.out
-	if out == nil {
-		out = os.Stderr
-	}
-	fmt.Fprintln(out, "  "+formatted)
-}
-
-func (ts *traceState) tail() []string {
-	if ts == nil || ts.ringLen == 0 {
-		return nil
-	}
-	out := make([]string, 0, ts.ringLen)
-	start := 0
-	if ts.ringLen == ts.ringCap {
-		start = ts.ringPos
-	}
-	for i := range ts.ringLen {
-		out = append(out, ts.ring[(start+i)%ts.ringCap])
-	}
-	return out
+	fmt.Fprintln(ts.out, "  "+formatted)
 }
 
 // TraceTail returns buffered trace lines when TraceConfig.Ring > 0, oldest first.
@@ -183,44 +170,30 @@ func (m *Machine) TraceTail() []string {
 	if m == nil || m.traceState == nil {
 		return nil
 	}
-	return m.traceState.tail()
+	ts := m.traceState
+	if ts.full {
+		return append(slices.Clone(ts.ring[ts.pos:]), ts.ring[:ts.pos]...)
+	}
+	return slices.Clone(ts.ring[:ts.pos])
 }
 
-// FlushTrace writes any ring-buffered trace lines to w.
-func (m *Machine) FlushTrace(w io.Writer) {
-	if w == nil {
-		return
-	}
-	for _, line := range m.TraceTail() {
-		fmt.Fprintln(w, "  "+line)
-	}
-}
-
-// TraceStreamedStdio reports whether p's stdout/stderr was already echoed to stderr during trace.
+// TraceStreamedStdio reports whether p's stdout/stderr was echoed to stderr as the trace went.
 func (m *Machine) TraceStreamedStdio(p *Process) bool {
-	return m.traceStreamStdio(p)
-}
-
-// traceStreamStdio reports whether stdio writes should be echoed immediately to stderr during trace.
-func (m *Machine) traceStreamStdio(p *Process) bool {
 	if m == nil || m.traceState == nil {
 		return p.trace
 	}
-	if m.traceState.ringCap > 0 {
-		return false
-	}
-	if !m.traceState.matchesProc(p.label, p.path) {
-		return false
-	}
-	return len(m.traceState.kinds) == 0
+	ts := m.traceState
+	return len(ts.ring) == 0 && len(ts.kinds) == 0 && ts.matchesProc(p.label, p.path)
 }
 
-// traceActive reports whether p is currently emitting trace output (including scoped/ring trace).
-func (p *Process) traceActive() bool {
-	if p.m != nil && p.m.traceState != nil {
-		return p.m.traceState.matchesProc(p.label, p.path)
+// traceActive reports whether p's trace lines are kept (including scoped/ring trace), and, when
+// kinds are given, whether lines of any of them are.
+func (p *Process) traceActive(kinds ...string) bool {
+	if p.m == nil || p.m.traceState == nil {
+		return p.trace
 	}
-	return p.trace
+	ts := p.m.traceState
+	return ts.matchesProc(p.label, p.path) && ts.allowsAnyKind(kinds...)
 }
 
 // traceToken extracts the leading syscall/event identifier from a raw p.note line (before '(' or whitespace).
@@ -233,25 +206,29 @@ func traceToken(raw string) string {
 }
 
 func lineMatchesKind(raw, kind string) bool {
-	tok := traceToken(raw)
+	return kindMatches(raw, traceToken(raw), kind)
+}
+
+// kindMatches reports whether a trace line, whose leading identifier is tok, is of kind.
+func kindMatches(raw, tok, kind string) bool {
 	switch kind {
 	case "launchd":
-		return strings.Contains(raw, "to launchd") || strings.Contains(raw, "launchd") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "on-demand")
+		return containsAny(raw, "launchd", "bootstrap", "on-demand")
 	case "xpc":
-		return strings.Contains(raw, "to launchd") || tok == "mach_msg" || strings.Contains(raw, "mach_msg") || strings.Contains(raw, "xpc") || strings.Contains(raw, "XPC")
+		return containsAny(raw, "to launchd", "mach_msg", "xpc", "XPC")
 	case "mach":
 		return strings.HasPrefix(tok, "mach_") || strings.HasPrefix(tok, "_kernelrpc_") || tok == "semaphore_signal_trap" || tok == "semaphore_wait_trap" ||
-			strings.Contains(raw, "mach_msg") || strings.Contains(raw, "mach exception") || strings.Contains(raw, "bootstrap") || strings.Contains(raw, "MIG")
+			containsAny(raw, "mach_msg", "mach exception", "bootstrap", "MIG")
 	case "iokit":
-		return strings.Contains(raw, "IOKit") || strings.Contains(raw, "IORegistry") || strings.Contains(raw, "IOService") || strings.Contains(raw, "kext")
+		return containsAny(raw, "IOKit", "IORegistry", "IOService", "kext")
 	case "kext":
 		return strings.Contains(raw, "kext")
 	case "files":
-		return isFileSyscall(tok) || hasWordPrefix(raw, "  open ", "  stat ", "  lstat ", "  fstat ", "  unlink ", "  rename ", "  mkdir ", "  rmdir ", "  fcntl ", "  fsctl ", "  mmap ", "  xattr ", "  clonefile ", "  fsevents")
+		return isFileSyscall(tok) || hasWordPrefix(raw, "  xattr ", "  clonefile ", "  fsevents")
 	case "net":
-		return isNetSyscall(tok) || hasWordPrefix(raw, "  socket ", "  connect ", "  bind ", "  listen ", "  accept ", "  dns ", "  DNS ", "  necp ", "  route ")
+		return isNetSyscall(tok) || hasWordPrefix(raw, "  dns ", "  DNS ", "  necp ", "  route ")
 	case "proc":
-		return isProcSyscall(tok) || hasWordPrefix(raw, "exited ", "sent SIG", "  spawn ", "  exec ", "  fork ", "  signal ", "  thread ")
+		return isProcSyscall(tok) || hasWordPrefix(raw, "exited ", "sent SIG", "  spawn ", "  exec ", "  signal ", "  thread ")
 	case "sandbox":
 		return tok == "__mac_syscall" || tok == "csops" || tok == "csops_audittoken" ||
 			containsAny(raw, "sandbox", "Sandbox", "AMFI", "amfi", "Quarantine", "quarantine")
@@ -259,7 +236,7 @@ func lineMatchesKind(raw, kind string) bool {
 		return containsAny(raw, "errno ", "error: ", " failed", "not implemented", "refused", "denied", "killed", "by signal ", "a trap at", "a touch of memory", "an illegal instruction") ||
 			(strings.Contains(raw, "exited with status ") && !strings.Contains(raw, "exited with status 0"))
 	case "io":
-		return lineMatchesKind(raw, "files") || lineMatchesKind(raw, "net") || lineMatchesKind(raw, "iokit")
+		return kindMatches(raw, tok, "files") || kindMatches(raw, tok, "net") || kindMatches(raw, tok, "iokit")
 	}
 	return false
 }
