@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 30 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 727 sites across 90 files |
-| Structured `// limit(...)` annotations | 71 |
+| Structured `// limit(...)` annotations | 72 |
 | Source-comment epistemic caveats | 212 (85 source-only, 11 sip-off, 20 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -732,7 +732,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
-| `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, not mapped) |
+| `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, %s) |
 | `kpiMDGetPhysicalSegment` | `stopKind` | kext a physical segment of memory that is not the kernel's (a program's, not mapped) |
 | `kpiMachVMRegion` | `stopKind` | kext mach_vm_region of map %#x, flavor %d |
 | `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash of a process the host did not make (%#x) |
@@ -1636,6 +1636,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
+| `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |

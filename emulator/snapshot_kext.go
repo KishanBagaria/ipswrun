@@ -799,6 +799,9 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	}
 	for _, addr := range mdAddrs {
 		md := k.memDescs[addr]
+		if md.pieces != nil {
+			return nil, fmt.Errorf("cannot snapshot kextHost with a descriptor of a program's memory that is in several shared memories")
+		}
 		var subParentKey uint64
 		if md.subParent != nil {
 			subParentKey = mdPtrs[md.subParent]

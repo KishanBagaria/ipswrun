@@ -251,6 +251,68 @@ type kextMemDesc struct {
 	// Guest userland address if created via withAddressRange in a user task.
 	userProc *Process
 	userAddr uint64
+	// A program's memory that is in several shared memories, in order, where no one has it
+	// all (see mdWithAddressRange): shared and kextAddr are then not set.
+	pieces []mdPiece
+}
+
+// mdPiece is a run of a descriptor's bytes that one shared memory has: where it begins in the
+// descriptor, how long it is, and where the kexts have it.
+type mdPiece struct {
+	off, size uint64
+	shared    *sharedMemory
+	kextAddr  uint64
+}
+
+// limit(divergence): a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted
+// sharePieces makes a stretch of a program's memory, part of which is shared already, memory
+// the kexts have, run by run: what is shared stays whose it is, and what is between is shared
+// anew. Nil for a stretch that is not all memory the program has, or that is of the shared cache.
+func (k *kextHost) sharePieces(p *Process, addr, length uint64) []mdPiece {
+	var pieces []mdPiece
+	for at, end := addr, addr+length; at < end; {
+		r := p.findRegion(at)
+		if r == nil || r.kind == cacheRegion {
+			k.dropPieces(pieces)
+			return nil
+		}
+		to := min(r.end, end)
+		if r.kind != sharedRegion {
+			for to < end {
+				if next := p.findRegion(to); next == nil || next.kind == cacheRegion || next.kind == sharedRegion {
+					break
+				} else {
+					to = min(next.end, end)
+				}
+			}
+		}
+		sp := p.share(at, to-at)
+		if sp == nil {
+			k.dropPieces(pieces)
+			return nil
+		}
+		sp.of.retain()
+		pieces = append(pieces, mdPiece{off: at - addr, size: to - at, shared: sp.of, kextAddr: k.mapSharedInKext(sp.of) + sp.off + at&(pageSize-1)})
+		at = to
+	}
+	return pieces
+}
+
+func (k *kextHost) dropPieces(pieces []mdPiece) {
+	for _, piece := range pieces {
+		k.unmapSharedInKext(piece.shared)
+		piece.shared.release()
+	}
+}
+
+// pieceAt is the run of a descriptor in pieces that has the byte at an offset, and which it is.
+func (md *kextMemDesc) pieceAt(off uint64) (mdPiece, int) {
+	for i, piece := range md.pieces {
+		if off < piece.off+piece.size {
+			return piece, i
+		}
+	}
+	return mdPiece{}, -1
 }
 
 type kextRWLock struct {

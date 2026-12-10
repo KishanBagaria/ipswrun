@@ -2557,6 +2557,10 @@ func (k *kextHost) mdWithAddressRange(addr, length uint64, options uint32, task 
 		md.shared = sp.of
 		md.subOffset = sp.off + (addr & (pageSize - 1))
 		md.kextAddr = k.mapSharedInKext(sp.of) + md.subOffset
+	} else {
+		// Memory that is shared in part already, as the buffers a program gives the GPU one
+		// after another out of the same pages are.
+		md.pieces = k.sharePieces(proc, addr, length)
 	}
 	k.memDescs[obj] = md
 	k.setX(0, obj)
@@ -2782,8 +2786,25 @@ func kpiMDDMACommandOperation(k *kextHost) {
 	if phys >= kextMMIOBase {
 		phys -= kextMMIOBase
 	}
+	if phys == 0 && md.pieces != nil {
+		k.dmaOfPieces(md, op, data, size)
+		return
+	}
 	if phys == 0 {
-		stopKind(StopUnimplemented, "kext a DMA command over memory that is not the kernel's (a program's, not mapped)\n%s", k.backtrace())
+		what := "not mapped"
+		if md.userProc != nil {
+			what = fmt.Sprintf("%#x bytes at %#x of %s:", md.size, md.userAddr, md.userProc.name)
+			for at := md.userAddr &^ (pageSize - 1); at < md.userAddr+max(md.size, 1); {
+				r := md.userProc.findRegion(at)
+				if r == nil {
+					what += fmt.Sprintf(" nothing at %#x", at)
+					break
+				}
+				what += fmt.Sprintf(" %#x-%#x kind %d %s", r.start, r.end, r.kind, r.name)
+				at = r.end
+			}
+		}
+		stopKind(StopUnimplemented, "kext a DMA command over memory that is not the kernel's (a program's, %s)\n%s", what, k.backtrace())
 	}
 	switch op & opMask {
 	case characteristics:
@@ -2821,6 +2842,59 @@ func kpiMDDMACommandOperation(k *kextHost) {
 	k.setX(0, 0)
 }
 
+// dmaOfPieces is dmaCommandOperation of a descriptor whose memory is in several runs: its
+// characteristics are of them all (one range, as the program gave it, of so many pages, the
+// highest of them), and a walk gives the run an offset is in, from that offset to the run's end.
+func (k *kextHost) dmaOfPieces(md *kextMemDesc, op uint32, data, size uint64) {
+	const (
+		opMask          = 0xff000000
+		walkSegments    = 0x01000000
+		characteristics = 0x02000000
+		dmaActive       = 0x03000000
+		ioReturnOverrun = 0xe00002e8
+		ioReturnBadArg  = 0xe00002c2
+		ioReturnUnder   = 0xe00002e7
+	)
+	k.setX(0, 0)
+	switch op & opMask {
+	case characteristics:
+		if size < 32 {
+			k.setX(0, ioReturnUnder)
+			return
+		}
+		var pages, highest uint64
+		for _, piece := range md.pieces {
+			first, last := piece.kextAddr/pageSize, (piece.kextAddr+piece.size-1)/pageSize
+			pages, highest = pages+last-first+1, max(highest, last)
+		}
+		b := make([]byte, 32)
+		le.PutUint64(b, md.size)
+		le.PutUint32(b[8:], 1)
+		le.PutUint32(b[12:], uint32(pages))
+		le.PutUint32(b[16:], uint32(md.pieces[0].kextAddr&(pageSize-1))|^uint32(pageSize-1))
+		le.PutUint32(b[20:], uint32(highest))
+		le.PutUint32(b[24:], md.options&ioDirectionMask)
+		b[28] = 1
+		k.write(data, b)
+	case dmaActive:
+	case walkSegments:
+		if size < 64 {
+			k.setX(0, ioReturnUnder)
+			return
+		}
+		off := k.u64(data)
+		if off >= md.size {
+			k.setX(0, map[bool]uint64{true: ioReturnOverrun, false: 0xe00002bd}[off == md.size]) // kIOReturnInternalError
+			return
+		}
+		piece, _ := md.pieceAt(off)
+		k.write(data+8, le64(piece.kextAddr+off-piece.off, piece.off+piece.size-off))
+		k.write(data+40, le64(0, md.size, 0))
+	default:
+		k.setX(0, ioReturnBadArg)
+	}
+}
+
 // kpiMDGetPhysicalSegment is getPhysicalSegment(offset, &length, options) of a descriptor the
 // host keeps: its memory is one run, at the physical address it is at (as the DMA commands
 // over it have it), or with _kIOMemorySourceSegment the kernel's address of it; past its end
@@ -2840,6 +2914,14 @@ func kpiMDGetPhysicalSegment(k *kextHost) {
 		return
 	}
 	at := md.kextAddr
+	if piece, i := md.pieceAt(off); at == 0 && i >= 0 {
+		// A program's memory in several runs: the run the offset is in, to its end.
+		if lenOut != 0 {
+			k.write(lenOut, le64(piece.off+piece.size-off))
+		}
+		k.setX(0, piece.kextAddr+off-piece.off)
+		return
+	}
 	if at == 0 {
 		stopKind(StopUnimplemented, "kext a physical segment of memory that is not the kernel's (a program's, not mapped)\n%s", k.backtrace())
 	}
@@ -2978,6 +3060,7 @@ func kpiMemDescFree(k *kextHost) {
 			k.unmapSharedInKext(md.shared)
 			md.shared.release()
 		}
+		k.dropPieces(md.pieces)
 		if p := k.procForTask(md.ownerTask); p != nil && p.exited {
 			k.tryReleaseTask(p)
 		}
