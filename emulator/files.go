@@ -3137,7 +3137,8 @@ func (p *Process) permits(info fileInfo, want uint16) bool {
 			if result.residual&rightExecute != 0 {
 				left |= 1
 			}
-			verdicts = append(verdicts, result.allowed || !result.denied && p.permitsByMode(info, uid, gid, left))
+			owners := p.uid == uid && p.ignoresPermissions() // past a denial, as past the mode
+			verdicts = append(verdicts, result.allowed || owners || !result.denied && p.permitsByMode(info, uid, gid, left))
 		}
 		if slices.Contains(verdicts, true) && slices.Contains(verdicts, false) {
 			p.unimplemented("whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out", []uint64{uint64(want)})
@@ -3159,6 +3160,9 @@ func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) boo
 		}
 	case p.uid == uid:
 		bits = info.mode >> 6 & 7
+		if p.ignoresPermissions() {
+			bits = 7
+		}
 	case p.inGroup(gid):
 		bits = info.mode >> 3 & 7
 	}

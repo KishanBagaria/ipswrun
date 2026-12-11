@@ -1740,8 +1740,18 @@ func sysPtrace(p *Process, a []uint64) int64 {
 
 // sysIopolicysys sets and reads back a process's or thread's I/O policies (iopolicy_set and
 // _get). A disk policy only changes how soon I/O is done, which nothing here can tell. The
-// policies of what a file system shows (access times, modification times, permissions) would
-// change what the guest sees, and stop the run when set.
+// policy of what a file system shows of access times would change what the guest sees, and
+// stops the run when set. IGNORE_PERMISSIONS is kept, and asked of where a
+// file's permissions are.
+// ignoresPermissions says whether the process, or the thread asking, has set IGNORE_PERMISSIONS:
+// the kernel then lets a file's owner past its mode and past a denial of its list.
+func (p *Process) ignoresPermissions() bool {
+	if p.iopolicies[[2]uint32{0, 7}] == 1 {
+		return true
+	}
+	return p.current != nil && p.iopolicies[[2]uint32{1<<16 | uint32(p.current.port), 7}] == 1
+}
+
 func sysIopolicysys(p *Process, a []uint64) int64 {
 	const get, set = 1, 2 // IOPOL_CMD_GET and _SET
 	b := p.read(a[1], 12) // struct _iopol_param_t: scope, type, policy
@@ -1754,19 +1764,51 @@ func sysIopolicysys(p *Process, a []uint64) int64 {
 	switch {
 	case scope > 2:
 		return -eINVAL
+	case kind == 7 && scope == 2:
+		// IGNORE_PERMISSIONS is a process's or a thread's (iopolicysys_vfs_ignore_node_permissions).
+		return -eINVAL
 	case a[0] == set && kind == 7 && !strings.Contains(p.entitlements, "com.apple.private.vfs.authorized-access"):
 		// IGNORE_PERMISSIONS is for a program entitled to it: any other is refused, root's
 		// too, as measured (macOS 27.2.1).
 		return -ePERM
-	case a[0] == set && kind == 7 && p.uid == 0:
-		// It lets the owner of a file past the file's permissions (vnode_authorize in
-		// bsd/vfs/vfs_subr.c), and root is past them without it.
-		// limit(unmeasured): that root with IGNORE_PERMISSIONS set sees files as root without it does is from the source; no program here can be signed with the entitlement.
+	case a[0] == set && kind == 7:
+		// It lets the owner of a file past the file's mode and its access control list
+		// (vnode_authorize in bsd/vfs/vfs_subr.c; see ignoresPermissions), and any policy but
+		// on and off changes nothing.
+		// limit(unmeasured): what IGNORE_PERMISSIONS lets a file's owner do is from the source; no program here can be signed with the entitlement.
+		if policy > 1 {
+			break
+		}
 		if p.iopolicies == nil {
 			p.iopolicies = map[[2]uint32]uint32{}
 		}
 		p.iopolicies[key] = policy
-	case a[0] == set && (kind == 2 || kind == 7 || kind == 8): // ATIME_UPDATES, IGNORE_PERMISSIONS, SKIP_MTIME_UPDATE
+	case kind == 8 && scope == 2:
+		return -eINVAL // SKIP_MTIME_UPDATE is a process's or a thread's too
+	case a[0] == set && kind == 8:
+		// iopolicysys_vfs_skip_mtime_update: on, off, or for a thread to be apart from its
+		// process's (2), and for the entitled, as measured of a program that is not (macOS 27.2).
+		switch {
+		case policy > 2:
+			return -eINVAL
+		case !strings.Contains(p.entitlements, "com.apple.private.vfs.skip-mtime-updates"):
+			return -ePERM
+		case scope == 0 && policy == 2:
+			return -eINVAL
+		}
+		// limit(diverge): a process that has set SKIP_MTIME_UPDATE (fileproviderd) still moves the modification time of a file it writes: the times are the host's, and where the file system leaves them is not in the kernel's source.
+		if p.iopolicies == nil {
+			p.iopolicies = map[[2]uint32]uint32{}
+		}
+		p.iopolicies[key] = policy
+	case a[0] == get && kind == 8:
+		on := uint32(0) // on or off; a thread set apart reads off
+		if p.iopolicies[key] == 1 {
+			on = 1
+		}
+		p.write(a[1]+8, le32(on))
+	case a[0] == set && kind == 2: // ATIME_UPDATES
+
 		p.unimplemented("iopolicysys of a policy that changes what files show", a)
 		return -eNOSYS
 	case a[0] == set:

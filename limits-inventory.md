@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 96 files |
-| Structured `// limit(...)` annotations | 114 |
+| Structured `// limit(...)` annotations | 115 |
 | Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1718,6 +1718,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a process that has set SKIP_MTIME_UPDATE (fileproviderd) still moves the modification time of a file it writes: the times are the host's, and where the file system leaves them is not in the kernel's source. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
@@ -1775,7 +1776,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
-| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | that root with IGNORE_PERMISSIONS set sees files as root without it does is from the source; no program here can be signed with the entitlement. |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | what IGNORE_PERMISSIONS lets a file's owner do is from the source; no program here can be signed with the entitlement. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one) |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |

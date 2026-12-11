@@ -428,9 +428,44 @@ func TestIOPolicy(t *testing.T) {
 		if got := p.u32(param + 8); got != 0 {
 			t.Errorf("an unset policy reads %d", got)
 		}
-		p.write(param, le32(0, 8, 1)) // IOPOL_TYPE_VFS_SKIP_MTIME_UPDATE
+		// IGNORE_PERMISSIONS, for the entitled: a file's owner is then past its mode.
+		mine := fileInfo{mode: 0o100000, owner: &Owner{UID: 501, GID: 20}}
+		p.uid, p.entitlements = 501, "com.apple.private.vfs.authorized-access"
+		p.write(param, le32(0, 7, 1))
+		if p.permits(mine, 6) {
+			t.Error("a file of mode 0 let its owner in before the policy was set")
+		}
+		if got := p.result(t, "iopolicysys", 2, param); got != 0 || !p.permits(mine, 6) {
+			t.Errorf("IGNORE_PERMISSIONS set: %d, and the owner let in: %v", got, p.permits(mine, 6))
+		}
+		if theirs := (fileInfo{mode: 0o100000, owner: &Owner{UID: 502, GID: 20}}); p.permits(theirs, 4) {
+			t.Error("IGNORE_PERMISSIONS let in one who is not the file's owner")
+		}
+		p.write(param, le32(2, 7, 1))
+		if got := p.result(t, "iopolicysys", 2, param); got != -eINVAL {
+			t.Errorf("IGNORE_PERMISSIONS of a scope that is neither a process nor a thread: %d", got)
+		}
+		p.uid, p.entitlements = 0, ""
+		p.write(param, le32(0, 8, 1)) // IOPOL_TYPE_VFS_SKIP_MTIME_UPDATE, for the entitled
+		if got := p.result(t, "iopolicysys", 2, param); got != -ePERM {
+			t.Errorf("skipping mtime updates without the entitlement: %d", got)
+		}
+		p.entitlements = "com.apple.private.vfs.skip-mtime-updates"
+		if got := p.result(t, "iopolicysys", 2, param); got != 0 {
+			t.Errorf("skipping mtime updates: %d", got)
+		}
+		p.write(param, le32(0, 8, 2)) // apart from the process's: a thread's alone
+		if got := p.result(t, "iopolicysys", 2, param); got != -eINVAL {
+			t.Errorf("a process set apart from itself: %d", got)
+		}
+		p.result(t, "iopolicysys", 1, param)
+		if got := p.u32(param + 8); got != 1 {
+			t.Errorf("skipping mtime updates reads back %d", got)
+		}
+		p.entitlements = ""
+		p.write(param, le32(0, 2, 1)) // IOPOL_TYPE_VFS_ATIME_UPDATES
 		if _, _, stopped := p.trap(number(t, "iopolicysys"), 2, param); !strings.Contains(stopped, "changes what files show") {
-			t.Errorf("skipping mtime updates stopped with %q", stopped)
+			t.Errorf("turning access times off stopped with %q", stopped)
 		}
 		p.result(t, "memorystatus_get_level", param)
 		if got := p.u32(param); got != 50 {
