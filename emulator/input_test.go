@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"encoding/hex"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +142,46 @@ func TestLiveAddress(t *testing.T) {
 			m.stopLive()
 			t.Errorf("a page was served at %s", at)
 		}
+	}
+}
+
+// The live page is at a path made up for the run: the address alone is answered with nothing,
+// and neither the display nor what is done at it is had without the path.
+func TestLiveSecret(t *testing.T) {
+	m := &Machine{cfg: Config{Live: "127.0.0.1:0"}}
+	if err := m.startLive(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.stopLive()
+	v := m.liveView
+	if len(v.secret) != 34 {
+		t.Fatalf("the page's path is %q", v.secret)
+	}
+	get := func(path string) int {
+		got, err := http.Get("http://" + v.host + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Body.Close()
+		return got.StatusCode
+	}
+	for _, path := range []string{"/", "/frame", "/input", "/0123456789abcdef0123456789abcdef/"} {
+		if code := get(path); code != http.StatusNotFound {
+			t.Errorf("%s was answered with %d", path, code)
+		}
+	}
+	if code := get(v.secret); code != http.StatusOK {
+		t.Errorf("the page was answered with %d", code)
+	}
+	// All of what is sent is taken or none of it: a line that is nothing done refuses the lot.
+	req, _ := http.NewRequest("POST", "http://"+v.host+v.secret+"input", strings.NewReader("k 40 1\nnothing\n"))
+	req.Header.Set("X-Ipswrun-Live", "1")
+	got, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Body.Close()
+	if got.StatusCode != http.StatusBadRequest || len(m.events) != 0 {
+		t.Errorf("a line that is nothing done: %d, %d things taken", got.StatusCode, len(m.events))
 	}
 }

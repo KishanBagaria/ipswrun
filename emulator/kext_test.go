@@ -1663,6 +1663,27 @@ func TestKextThreadCallRunsAfterTheCall(t *testing.T) {
 	})
 }
 
+// A service that was found after the first of its class keeps its one port when that first is
+// gone and the class's name is free again.
+func TestKextServiceKeepsItsPortOnceTheFirstIsGone(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	first, second := kextService{k: k, class: "AppleAPFSVolume", obj: 0x1000}, kextService{k: k, class: "AppleAPFSVolume", obj: 0x2000}
+	first.found(p)
+	second.found(p)
+	k.servicePorts["AppleAPFSVolume"].dead = true
+	second.found(p)
+	held := 0
+	for _, q := range k.servicePorts {
+		if !q.dead && q.object == any(second) {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("the second service has %d ports, want 1", held)
+	}
+}
+
 // Two services of one class are two ports: a search that finds both hands a program both, not
 // the first twice.
 func TestKextServicesOfOneClassHaveTheirOwnPorts(t *testing.T) {

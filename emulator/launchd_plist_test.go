@@ -371,13 +371,15 @@ func TestHostSpecialPortsExtraction(t *testing.T) {
 }
 
 // A job's monitor that asks to be told again (routine 1002) is answered by nothing: launchd
-// keeps the right to send once, and the right to send that came with it.
+// keeps the right to send once, and has no more rights to send to the port, which it has one
+// to since it made it (routine 1001), than it had.
 func TestLaunchdJobMonitorAgain(t *testing.T) {
 	p := newProcess(t)
 	p.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><true/></dict></plist>"
 	handle := p.m.jobHandle(p)
 	monitor := p.newReceive()
 	monitor.onces++
+	monitor.sends++ // launchd's own, of routine 1001
 	once := p.newPort()
 	p.names[once] = &right{port: monitor, once: true}
 	send := func(id uint32, req *xpcDictionary) bool {

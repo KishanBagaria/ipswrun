@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 96 files |
-| Structured `// limit(...)` annotations | 115 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 774 sites across 96 files |
+| Structured `// limit(...)` annotations | 122 |
 | Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -72,7 +72,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/attrs.go`](emulator/attrs.go) | 2 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
-| [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 7 | stopKind |
+| [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 9 | stopKind |
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
@@ -267,7 +267,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/avp_gfx.go</code> (7)</summary>
+<summary><code>emulator/avp_gfx.go</code> (9)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -276,7 +276,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `avpGfx.write` | `stopKind` | kext the virtual platform's graphics: a write of %s, past what the host's device answers |
 | `kextHost.gfxAdopt` | `stopKind` | kext the virtual platform's graphics: shared memory at %#x (%#x bytes, kept at %#x) is not where the host's devices can be shown it |
 | `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: %v |
+| `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: %v |
 | `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: the host gives no room for the guest's memory as its devices see it: %v |
+| `kextHost.gfxHost` | `stopKind` | kext the virtual platform's graphics: the host's display has no window to be given |
 | `kextHost.gfxInterrupt` | `stopKind` | kext the virtual platform's graphics: an interrupt is raised, and the device tree gives it no line the host's GIC has |
 
 </details>
@@ -1712,6 +1714,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/aio.go`](emulator/aio.go) | asynchronous I/O (aio_read, aio_write, aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns. |
 | `diverge` | [`emulator/aio.go`](emulator/aio.go) | kern.aiomax, the 1024 asynchronous requests all processes may have between them, is not held to. |
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
+| `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | a volume's attributes asked of a file that is not its root come with the file's own common attributes (its name, its kind, its id); the kernel's source answers with the volume's root's (getvolattrlist), which was not measured |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties are serialized in this order and without the ID attributes |
@@ -1736,6 +1739,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
+| `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
@@ -1765,10 +1769,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
 | `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
+| `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
+| `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's input, its live page and its window are for a machine of one CPU (--cpus 1): they were not tried with more |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
+| `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
@@ -1804,6 +1811,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1007 and 1010, and to 1006 of an extension, are from the code that reads them and a Mac's log and launchctl's account of the jobs, not from the messages: no probe may hold the entitlement that manages jobs. An extension whose process has ended is kept as a job that does not run (launchctl, of the aerials extension killed in a virtual Mac), and its start then is taken to run it again, which was not seen. An instance with a profile, an environment or a constraint of its own, the start of a job that runs or that takes instances, and a host that has ended, were not seen and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that launchd's own answer to an XPC listener's second check-in is the 1103 bootstrap_check_in gives was not read, only that the listener is invalid |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
@@ -1811,6 +1819,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
+| `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured |

@@ -4365,17 +4365,21 @@ func (s kextService) released() {}
 // class kept by the class's name and each other of that class by its object too (a container's
 // volumes are all of one class).
 func (s kextService) found(p *Process) migReply {
-	key := s.class
-	if q := s.k.servicePorts[key]; q != nil && !q.dead {
-		if held, isService := q.object.(kextService); isService && held.obj != s.obj {
-			key = fmt.Sprintf("%s\x00%#x", s.class, s.obj)
+	// The port the service has already, by whichever name it was kept, before another is made.
+	own := fmt.Sprintf("%s\x00%#x", s.class, s.obj)
+	for _, key := range []string{s.class, own} {
+		if q := s.k.servicePorts[key]; q != nil && !q.dead {
+			if held, isService := q.object.(kextService); isService && held.obj == s.obj {
+				return migPort(p.sendRight(q))
+			}
 		}
 	}
-	q := s.k.servicePorts[key]
-	if q == nil || q.dead {
-		q = &port{m: p.m, object: s}
-		s.k.servicePorts[key] = q
+	key := s.class
+	if q := s.k.servicePorts[key]; q != nil && !q.dead {
+		key = own // the class's name is another service's
 	}
+	q := &port{m: p.m, object: s}
+	s.k.servicePorts[key] = q
 	return migPort(p.sendRight(q))
 }
 

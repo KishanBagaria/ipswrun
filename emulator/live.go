@@ -2,6 +2,8 @@ package emulator
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,6 +31,8 @@ type liveView struct {
 	listener net.Listener
 	server   *http.Server
 	host     string       // what the page is asked for by: nothing else is answered
+	secret   string       // the page's own path, which nothing that was not told it can ask for
+	encoding sync.Mutex   // one picture of the display is made at a time
 	input    atomic.Int64 // when something was last done at the page, in nanoseconds
 }
 
@@ -47,15 +52,24 @@ func (m *Machine) startLive() error {
 	if err != nil {
 		return err
 	}
-	v := &liveView{m: m, listener: listener, host: listener.Addr().String()}
+	// The page is at a path made up for the run, so that another program or user of this
+	// computer, which can reach the address, cannot watch the display or type at it unless it
+	// was told the path.
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		listener.Close()
+		return err
+	}
+	m.ensureEvents()
+	v := &liveView{m: m, listener: listener, host: listener.Addr().String(), secret: "/" + hex.EncodeToString(secret) + "/"}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", v.page)
-	mux.HandleFunc("/frame", v.frame)
-	mux.HandleFunc("/input", v.typed)
+	mux.HandleFunc(v.secret, v.page)
+	mux.HandleFunc(v.secret+"frame", v.frame)
+	mux.HandleFunc(v.secret+"input", v.typed)
 	v.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	m.liveView = v
 	go v.server.Serve(listener)
-	fmt.Fprintf(os.Stderr, "ipswrun: the display is live at http://%s/\n", v.host)
+	fmt.Fprintf(os.Stderr, "ipswrun: the display is live at http://%s%s\n", v.host, v.secret)
 	return nil
 }
 
@@ -80,7 +94,7 @@ func (v *liveView) page(w http.ResponseWriter, r *http.Request) {
 	if !v.ours(w, r) {
 		return
 	}
-	if r.URL.Path != "/" {
+	if r.URL.Path != v.secret {
 		http.NotFound(w, r)
 		return
 	}
@@ -138,6 +152,8 @@ func (v *liveView) frame(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+	v.encoding.Lock()
+	defer v.encoding.Unlock()
 	width, height, pixels, frames, err := host.frame()
 	if err != nil || pixels == nil {
 		http.Error(w, "the display shows nothing yet", http.StatusServiceUnavailable)
@@ -193,11 +209,13 @@ func (v *liveView) typed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not the page's", http.StatusForbidden)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<16))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "more than is done at a keyboard and a trackpad at once", http.StatusRequestEntityTooLarge)
 		return
 	}
+	// All of it is something done, or none of it is taken.
+	var events []InputEvent
 	for _, line := range strings.Split(string(body), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -207,6 +225,9 @@ func (v *liveView) typed(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not something done at a keyboard or a trackpad: "+line, http.StatusBadRequest)
 			return
 		}
+		events = append(events, e)
+	}
+	for _, e := range events {
 		v.m.post(func() { v.m.input(e) })
 	}
 	v.input.Store(time.Now().UnixNano())
@@ -223,7 +244,7 @@ const livePage = `<!doctype html>
 <style>
 html, body { margin: 0; height: 100%; background: #111; color: #999; font: 13px system-ui, sans-serif; }
 body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-canvas { max-width: 100vw; max-height: calc(100vh - 24px); outline: none; cursor: none; background: #000; }
+canvas { max-width: 100vw; max-height: calc(100vh - 24px); outline: none; background: #000; }
 p { margin: 4px; height: 16px; }
 </style>
 <canvas id="display" tabindex="0" width="1920" height="1080"></canvas>
@@ -235,7 +256,7 @@ let seen = 0, ended = false;
 async function frames() {
   while (!ended) {
     try {
-      const got = await fetch('/frame?seen=' + seen, {cache: 'no-store'});
+      const got = await fetch('frame?seen=' + seen, {cache: 'no-store'});
       if (got.status == 410) { ended = true; state.textContent = 'the run has ended'; break; }
       if (!got.ok) { state.textContent = await got.text(); await new Promise(r => setTimeout(r, 500)); continue; }
       seen = got.headers.get('X-Frames');
@@ -254,7 +275,7 @@ async function send() {
   sending = true;
   while (waiting.length && !ended) {
     const lines = waiting.join('\n'); waiting = [];
-    try { await fetch('/input', {method: 'POST', headers: {'X-Ipswrun-Live': '1'}, body: lines}); } catch (e) { break; }
+    try { await fetch('input', {method: 'POST', headers: {'X-Ipswrun-Live': '1'}, body: lines}); } catch (e) { break; }
   }
   sending = false;
 }

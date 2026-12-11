@@ -896,3 +896,20 @@ func TestVersionFlag(t *testing.T) {
 		t.Errorf("--version output = %q, want prefix %q", string(out), "ipswrun ")
 	}
 }
+
+// A run wants a window where its own flags ask for one, not where the guest's arguments do.
+func TestWantsWindow(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--window", "27.2.1", "system:/bin/ls"}, true},
+		{[]string{"-window=true", "27.2.1"}, true},
+		{[]string{"27.2.1", "system:/bin/ls"}, false},
+		{[]string{"27.2.1", "--", "system:/bin/echo", "--window"}, false},
+	} {
+		if got := wantsWindow(c.args); got != c.want {
+			t.Errorf("%v: %v", c.args, got)
+		}
+	}
+}

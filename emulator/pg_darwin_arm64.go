@@ -46,6 +46,7 @@ type pgHost struct {
 	mode           atomic.Uint64 // the mode it draws in: width, height (16 bits each) and pixel format (32)
 	onFrameMu      sync.Mutex
 	onFrame        func(uint64)
+	window         atomic.Pointer[pgWindow] // the display's window, if it has one (window_darwin_arm64.go)
 }
 
 // pgCoord is PGDisplayCoord_t.
@@ -208,13 +209,43 @@ func (h *pgHost) plug() error {
 		if fn != nil {
 			fn(n)
 		}
+		if w := h.window.Load(); w != nil {
+			w.draw()
+		}
 	})
 	mode := objc.NewBlock(func(_ objc.Block, size pgCoord, format uint32) {
+		// The framework also says a size that is no mode of the display's (128 by 128, as
+		// the guest's pointer becomes another picture): the display stays in the one mode
+		// it was given, and its frame is asked for in that.
+		// limit(unmeasured): what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held.
+		if size.x != pgWidth || size.y != pgHeight {
+			return
+		}
 		h.mode.Store(uint64(size.x) | uint64(size.y)<<16 | uint64(format)<<32)
 	})
 	dd.Send(sel("setNewFrameEventHandler:"), frame)
 	dd.Send(sel("setModeChangeHandler:"), mode)
 	h.blocks = append(h.blocks, frame, mode)
+	// The guest's pointer is the host's to draw where it is told of it, as a Mac that runs a
+	// virtual one is: a display that is not told has the pointer's picture put into what it
+	// shows, which here came as frames of the pointer alone. Nothing draws it here: whoever
+	// looks at the display has a pointer of their own over it.
+	shown := objc.NewBlock(func(_ objc.Block, show bool) {})
+	moved := objc.NewBlock(func(_ objc.Block) {})
+	for name, block := range map[string]objc.Block{"setCursorShowHandler:": shown, "setCursorMoveHandler:": moved} {
+		if !objc.Send[bool](dd, sel("respondsToSelector:"), sel(name)) {
+			return fmt.Errorf("the host's ParavirtualizedGraphics does not answer %s", name)
+		}
+		dd.Send(sel(name), block)
+	}
+	h.blocks = append(h.blocks, shown, moved)
+	// The pointer's picture, where this Mac's framework has a way to give it: what it is
+	// given with is not read, the picture not being drawn.
+	if name := "setCursorGlyphHandler2:"; objc.Send[bool](dd, sel("respondsToSelector:"), sel(name)) {
+		glyph := objc.NewBlock(func(_ objc.Block) {})
+		dd.Send(sel(name), glyph)
+		h.blocks = append(h.blocks, glyph)
+	}
 	var newDisplay func(id objc.ID, sel objc.SEL, descriptor objc.ID, port uint64, serial uint32) objc.ID
 	purego.RegisterFunc(&newDisplay, pgLib.msgSend)
 	if h.display = newDisplay(h.gpu, sel("newDisplayWithDescriptor:port:serialNum:"), dd, 0, 1); h.display == 0 {

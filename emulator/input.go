@@ -272,6 +272,7 @@ func (m *Machine) startInput() {
 	if len(events) == 0 {
 		return
 	}
+	m.ensureEvents()
 	m.inputLeft = len(events)
 	start := m.clock.now()
 	go func() {

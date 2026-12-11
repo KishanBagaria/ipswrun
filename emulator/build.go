@@ -102,6 +102,10 @@ type Run struct {
 	// the run serves a page that shows the machine's display as it runs and takes what is done
 	// at the page's keyboard and pointer (see live.go).
 	Live string
+	// Window gives the machine's display a window of the host's own, which shows each frame as
+	// it is ready and whose keyboard and pointer are the machine's (a VirtualMac2,1's, on a Mac
+	// with Apple silicon). The program's first thread is to be AppKit's: see WindowLoop.
+	Window bool
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
 	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
@@ -593,8 +597,12 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		if g == nil || err != nil {
 			return nil, false, err
 		}
+		patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+		if logsIn {
+			patterns = append(patterns, loginServices...)
+		}
 		if !slices.ContainsFunc(append([]string{label}, g.Services...), func(name string) bool {
-			return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
+			return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
 		}) {
 			return nil, true, nil
 		}
@@ -781,6 +789,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Disk:            run.Disk,
 		Input:           run.Input,
 		Live:            run.Live,
+		Window:          run.Window,
 		Terminal:        run.Terminal,
 		SkipSettle:      run.SkipSettle,
 		FastClock:       run.FastClock,

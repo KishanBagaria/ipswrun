@@ -142,6 +142,17 @@ func (k *kextHost) gfxHost() gfxHost {
 	if m.stopWatch != nil && m.stopWatch.onFrame > 0 {
 		host.setOnFrame(m.onDisplayFrame)
 	}
+	if m.cfg.Window {
+		opener, ok := host.(interface {
+			openWindow(m *Machine, title string) error
+		})
+		if !ok {
+			stopKind(StopUnimplemented, "kext the virtual platform's graphics: the host's display has no window to be given\n%s", k.backtrace())
+		}
+		if err := opener.openWindow(m, "ipswrun: "+m.cfg.OS["model"]); err != nil {
+			stopKind(StopUnimplemented, "kext the virtual platform's graphics: %v\n%s", err, k.backtrace())
+		}
+	}
 	k.gfx, k.gfxMemory = host, memory
 	for shared, sm := range k.sharedMaps {
 		k.gfxAdopt(shared, sm.addr)

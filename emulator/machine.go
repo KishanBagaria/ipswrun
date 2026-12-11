@@ -374,6 +374,21 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if _, has := avpGfxAt[cfg.OS["model"]]; cfg.Live != "" && !has {
 		return nil, fmt.Errorf("a live display is for a device with a display that is modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
 	}
+	if cpus > 1 && (cfg.Live != "" || cfg.Window || len(cfg.Input) != 0) {
+		// limit(resource): a run's input, its live page and its window are for a machine of one CPU (--cpus 1): they were not tried with more
+		return nil, fmt.Errorf("a run's input, its live display and its window are for a machine of one CPU, and this has %d", cpus)
+	}
+	if cfg.Window {
+		if _, has := avpGfxAt[cfg.OS["model"]]; !has {
+			return nil, fmt.Errorf("a window is for a device with a display that is modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
+		}
+		if backend == BackendUnicorn {
+			return nil, fmt.Errorf("a window has the program's first thread, which the unicorn backend needs: it is for the hypervisor backend")
+		}
+		if err := windowAvailable(); err != nil {
+			return nil, err
+		}
+	}
 	if _, has := avpPCIeAt[cfg.OS["model"]]; cfg.Disk != "" && !has {
 		return nil, fmt.Errorf("a disk is given to a machine with a bus it is a device of (VirtualMac2,1), which %s is not", cfg.OS["model"])
 	}
@@ -486,6 +501,8 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	switch {
 	case g.Job == nil:
 		p.kind = 0x100
+	case g.Job.plist != nil && g.Job.plist.ext != nil:
+		p.kind = uint32(g.Job.plist.ext.kind) // an extension is the kind launchd says it is (see extensionAttrs)
 	case g.Job.plist != nil && g.Job.plist.application:
 		p.kind = 0x100 // an app, as launchctl says of nsattributedstringagent (spawn type 1) in a virtual machine (macOS 27.2)
 	case g.Job.plist != nil && g.Job.plist.xpcService:

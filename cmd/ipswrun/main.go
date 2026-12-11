@@ -523,6 +523,7 @@ type runOptions struct {
 	Disk                    string
 	Input                   string
 	Live                    string // the address the run's display is served at as it runs
+	Window                  bool   // the run's display has a window of the host's
 	Timeout                 float64
 }
 
@@ -644,6 +645,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Disk:        o.Disk,
 		Input:       input,
 		Live:        o.Live,
+		Window:      o.Window,
 		Notes:       status,
 		Stdout:      live(status, o.liveStdout),
 		Stderr:      live(status, o.liveStderr),
@@ -895,6 +897,12 @@ func (o *options) runAll(releases []release) (int, error) {
 	}
 	if o.Live != "" && len(releases) > 1 {
 		return 0, fmt.Errorf("--live is for one release, and %d were chosen", len(releases))
+	}
+	if o.Disk != "" && len(releases) > 1 {
+		return 0, fmt.Errorf("--disk is one machine's disk, and %d releases were chosen", len(releases))
+	}
+	if o.Window && len(releases) > 1 {
+		return 0, fmt.Errorf("--window is for one release, and %d were chosen", len(releases))
 	}
 	if len(releases) == 1 && len(skipped) == 0 {
 		if o.jsonOut {
@@ -1281,6 +1289,7 @@ watchOS 26+.`)
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
 	input := flag.String("input", "", "a script of what is done at the machine's keyboard and trackpad (a VirtualMac2,1's), a line each: a time in seconds since the run started, and move <x> <y>, button <left|right|middle> <down|up>, click [button], key <name|character|usage> [down|up], or type <text>")
 	live := flag.Int("live", 0, "a `port` of this computer's own (127.0.0.1) at which the run serves a page that shows the machine's display as it runs and takes the keyboard and the pointer over it for the machine's (a VirtualMac2,1's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge --on-demand): open http://127.0.0.1:<port>/ in a browser. For one release")
+	window := flag.Bool("window", false, "give the machine's display (a VirtualMac2,1's) a window on this Mac, which shows each frame as it is ready and whose keyboard and pointer are the machine's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge named --on-demand; closing it ends the run. For one release, on a Mac with Apple silicon and the hypervisor backend")
 	disk := flag.String("disk", "", "a raw disk image to be the machine's disk (a VirtualMac2,1's): Apple's own drivers read its partitions and its APFS containers and volumes from it, into the I/O Registry. The guests' files are not on it (see --data), and what the drivers write is written to the image")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
@@ -1573,7 +1582,7 @@ watchOS 26+.`)
 		liveAt = fmt.Sprintf("127.0.0.1:%d", *live)
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
-		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, Input: *input, Live: liveAt, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, Input: *input, Live: liveAt, Window: *window, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	code, runErr := o.runAll(releases)
 	return code, runErr
@@ -1585,7 +1594,33 @@ func main() {
 	}
 	dieOnSignal()
 	dumpOnSignal(os.Stderr)
-	code, err := run()
+	if wantsWindow(os.Args[1:]) {
+		// A window's is the program's first thread, so the run has another, and ends the
+		// program when it is done.
+		err := emulator.WindowLoop(func() { finish(run()) })
+		fmt.Fprintf(os.Stderr, "ipswrun: --window: %v\n", err)
+		os.Exit(70)
+	}
+	finish(run())
+}
+
+// wantsWindow says whether the run is asked to have a window, before its flags are read: the
+// flag is among the arguments, ahead of any "--". A guest's own argument of that name is
+// taken for it too, which costs the run nothing but its first thread.
+func wantsWindow(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "-window", "--window", "-window=true", "--window=true":
+			return true
+		}
+	}
+	return false
+}
+
+// finish ends the program as the run ended.
+func finish(code int, err error) {
 	removeTemps()
 	if err != nil {
 		if f := flag.Lookup("json"); f != nil && f.Value.String() == "true" {

@@ -112,8 +112,10 @@ func kpiKernelSysctlByName(k *kextHost) {
 		data = v
 	case uint64:
 		data = le64(v)
-		if want := k.u64(oldlenp); oldlenp != 0 && (want == 4 || (want != 8 && v < 1<<31) || sysctlFormats[name].kind&0xF == 2) {
-			data = data[:4]
+		if oldlenp != 0 {
+			if want := k.u64(oldlenp); want == 4 || (want != 8 && v < 1<<31) || sysctlFormats[name].kind&0xF == 2 {
+				data = data[:4]
+			}
 		}
 	}
 	const eNOMEMErr = 12

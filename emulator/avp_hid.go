@@ -112,10 +112,16 @@ func (s avpHIDService) attachment(index int) []byte {
 	return append(append(msg, s.properties...), 0)
 }
 
+// avpHIDPendingMost is how many events wait for the driver's buffers at most.
+const avpHIDPendingMost = 4096
+
 // send is an IOHIDEvent of the service's, for the guest.
 func (d *virtioHID) send(service int, event []byte) {
 	if !d.attached {
 		return // no driver is there to take it, as on a Mac whose system has not started
+	}
+	if len(d.pending) >= avpHIDPendingMost {
+		return // the driver is not taking them: what is done now is lost, as at a machine that is stuck
 	}
 	d.pending = append(d.pending, append([]byte{byte(service), avpHIDEvent}, event...))
 	d.deliver()

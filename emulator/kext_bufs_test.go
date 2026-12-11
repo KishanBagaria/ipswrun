@@ -73,7 +73,7 @@ func TestKextDeviceNodeBuffers(t *testing.T) {
 		}
 		v.usecount, v.iocount = 1, 1
 
-		// A read, waited for.
+		// A read, which the driver finishes before it is waited for.
 		copy(device[:], "the device's own")
 		b := getblk()
 		if call(kpiBufValid, b) != 0 {

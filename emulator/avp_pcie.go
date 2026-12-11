@@ -895,6 +895,10 @@ func (h *pcieHost) newDisk(path string) *virtioBlock {
 	if err != nil {
 		stopf("the machine's disk: %v", err)
 	}
+	// The image is one machine's at a time: two would each write it as if the other did not.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		stopf("the machine's disk: %s is another run's (%v)", path, err)
+	}
 	st, err := f.Stat()
 	if err != nil {
 		stopf("the machine's disk: %v", err)

@@ -1911,7 +1911,7 @@ func (k *kextHost) releaseProcess(p *Process) {
 		return
 	}
 	for at, c := range k.contexts {
-		if c.p == p {
+		if c.p == p && !c.made { // one a kext made is its own to give back (vfs_context_rele), whenever
 			delete(k.contexts, at)
 		}
 	}

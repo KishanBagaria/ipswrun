@@ -391,6 +391,8 @@ type Config struct {
 	Input []InputEvent
 	// Live is where the run's display is served as it runs (see Run.Live).
 	Live string
+	// Window gives the run's display a window of the host's (see Run.Window).
+	Window bool
 	// Terminal, if non-nil, attaches the main guest's controlling terminal (/dev/ttys000) to the
 	// host terminal (see hosttty.go).
 	Terminal *HostTerminal

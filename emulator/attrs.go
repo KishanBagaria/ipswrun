@@ -522,6 +522,7 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 	ignore := [5]uint32{attrReturned, attrVolInfo} // bits that are not attributes
 	if want[1] != 0 {
 		groups[1] = volumeAttrs
+		// limit(diverge): a volume's attributes asked of a file that is not its root come with the file's own common attributes (its name, its kind, its id); the kernel's source answers with the volume's root's (getvolattrlist), which was not measured
 		c.ofVolume = true
 	}
 	if c.isDir() { // a file has no directory attributes and a directory no file attributes

@@ -837,6 +837,14 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		}
 		listSet = true
 	}
+	// Its dates, its Finder info, its mode and its access list are its owner's to set, and
+	// the superuser's: anyone else is refused before anything is set (EACCES of each, measured
+	// natively on macOS 27.2 of a file of root's). Its owner and its flags have their own
+	// answers, below.
+	// limit(diverge): a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist
+	if common&(attrCmnCrTime|attrCmnModTime|attrCmnAccTime|attrCmnFndrInfo|attrCmnAccMask|attrCmnSecurity) != 0 && p.uid != 0 && p.m.owned(id).UID != p.uid {
+		return -eACCES
+	}
 	value := func(n int) []byte {
 		if len(values) < n {
 			panic(fault{"setattrlist: buffer too short"})

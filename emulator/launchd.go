@@ -32,6 +32,20 @@ func xpcBody(bits uint32, raw []byte) (ports []uint32, payload []byte, ok bool) 
 	return ports, raw[at:], len(raw) >= 24
 }
 
+// xpcDisposition is how a message carries its right to the port a process names name: its
+// descriptor's own word for it, and fallback if the message has no such descriptor.
+func xpcDisposition(bits uint32, raw []byte, name, fallback uint32) uint32 {
+	found := fallback
+	if bits&bitsComplex != 0 {
+		descriptors(raw, func(at int, kind byte) {
+			if kind == 0 && le.Uint32(raw[at:]) == name {
+				found = uint32(raw[at+10])
+			}
+		})
+	}
+	return found
+}
+
 const (
 	xpcReply = 0x20000000 // the id of an answer
 
@@ -117,6 +131,10 @@ func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
 				p.forget(q.name)
 			}
 			p.portGone(q)
+			// A receive right that leaves a space is no longer guarded, and counts the rights
+			// made of it and what was received from it anew (ipc_port_prepare_move).
+			// limit(unmeasured): that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source
+			q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
 			s.active = false
 			p.note("  launchd has the port of %s again, its job having given it up", name)
 			return true
@@ -868,8 +886,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		handle, isHandle := request.values["job-handle"].([]byte)
 		var target *Process
 		for job, h := range m.jobHandles {
-			if isHandle && bytes.Equal(h[:], handle) {
-				target = job
+			if isHandle && bytes.Equal(h[:], handle) && (target == nil || target.exited) {
+				target = job // of a job started again, the one that runs
 			}
 		}
 		_, entitled := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager")
@@ -880,7 +898,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			return false
 		}
 		told := p.takeIn(once.name, moveSendOnce)
-		p.takeIn(again.name, makeSend) // launchd's own right to the port, which it keeps
+		// The right to the port comes as the message carries it. It is the port launchd was
+		// given by 1001 and has a right to since, so this one is let go.
+		if again := p.takeIn(again.name, xpcDisposition(msg.bits, raw, again.name, copySend)); again.port != nil {
+			release(again.port)
+		}
 		if told.port == nil {
 			p.unimplemented("launchd 1002 (a job's monitor asking again) with no right to send once", nil)
 			return false
@@ -1432,8 +1454,8 @@ func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then 
 	}
 	for _, provided := range g.Services {
 		asked[provided] = true
-		if services[provided] == nil {
-			services[provided] = &service{demanded: true}
+		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
+			services[provided] = &service{demanded: true} // the port of a job that ended is gone with it
 		}
 	}
 	g.userDomain = user
@@ -1632,6 +1654,16 @@ func jobProgram(p *Process) string {
 // removed. Measured of an exit with 0 and with 3, and of SIGTERM, SIGKILL and SIGABRT; nothing
 // more came when the job was started again or taken away.
 func (m *Machine) jobEnded(p *Process) {
+	// A service's port that the job gave back to launchd (see serviceGivenBack) and did not
+	// check in again ends with the job, as the ports it holds do: nothing more is to receive
+	// from it.
+	for _, services := range []map[string]*service{m.services, m.userServices} {
+		for _, s := range services {
+			if s.provider == p && s.port != nil && s.port.owner == nil && !s.active && !s.port.dead {
+				destroy(s.port)
+			}
+		}
+	}
 	monitors := m.jobMonitors[p]
 	delete(m.jobMonitors, p)
 	for _, q := range monitors {

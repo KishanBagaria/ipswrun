@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -483,6 +484,15 @@ type snapKextCmdGate struct {
 	Owner, Action uint64
 }
 
+// kextContextSnap is a saved file context: whose it is, by the process's saved id (0 the
+// kernel's or one whose process ended).
+type kextContextSnap struct {
+	At     uint64
+	Proc   uint32
+	Made   bool
+	Kernel bool
+}
+
 type kextHostSnap struct {
 	AVP             *avpSnap // the virtual platform's devices, where it has them (snapshot_avp.go)
 	KCBase          uint64
@@ -561,6 +571,8 @@ type kextHostSnap struct {
 	RO                *snapKextROZones
 	Creds             map[uint64]snapKextCred
 	ProcCred          map[uint32]uint64
+	Contexts          []kextContextSnap // the file contexts the kexts were given (kext_vnodes.go)
+	ContextNext       uint64
 	Labels            map[uint64]map[uint32]uint64
 	Interests         []snapKextInterest
 	CredLabelAt       uint64
@@ -599,6 +611,10 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		// What the host's devices hold of the guest (its tasks, its surfaces, what it has
 		// drawn) is the host's framework's, which gives no way to take it or put it back.
 		return nil, fmt.Errorf("cannot snapshot kextHost once the host's graphics devices are in use")
+	}
+	if len(k.vnodes) != 0 || len(k.bufs) != 0 {
+		// limit(snapshot): a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk)
+		return nil, fmt.Errorf("cannot snapshot kextHost while a kext has a file open or a buffer out")
 	}
 	var avp *avpSnap
 	if k.gic != nil || k.pcie != nil || len(k.devices) != 0 {
@@ -728,6 +744,11 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 			}
 		}
 	}
+	ks.ContextNext = k.contextNext
+	for at, c := range k.contexts {
+		ks.Contexts = append(ks.Contexts, kextContextSnap{At: at, Proc: e.procID(c.p), Made: c.made, Kernel: c.kernel})
+	}
+	slices.SortFunc(ks.Contexts, func(a, b kextContextSnap) int { return cmp.Compare(a.At, b.At) })
 	if len(k.procCred) > 0 {
 		ks.ProcCred = make(map[uint32]uint64, len(k.procCred))
 		for p, at := range k.procCred {
@@ -1100,6 +1121,13 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		if p := d.proc(pid); p != nil {
 			k.procCred[p] = at
 		}
+	}
+	k.contextNext = ks.ContextNext
+	for _, c := range ks.Contexts {
+		if k.contexts == nil {
+			k.contexts = map[uint64]*kextContext{}
+		}
+		k.contexts[c.At] = &kextContext{p: d.proc(c.Proc), made: c.Made, kernel: c.Kernel}
 	}
 	for addr, slots := range ks.Labels {
 		k.labels[addr] = maps.Clone(slots)
