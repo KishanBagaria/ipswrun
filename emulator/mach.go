@@ -670,6 +670,7 @@ func init() {
 		3418: migSemaphoreCreate,
 		3419: migSemaphoreDestroy,
 		4802: migVMProtect,
+		4804: migVMRead,
 		4807: migVMCopy,
 		4811: migVMMap,
 		4815: migVMRegionRecurse,
@@ -1150,6 +1151,27 @@ func migVMCopy(p *Process, body []byte) migReply {
 	}
 	p.write(to, p.read(from, size))
 	return migCode(0)
+}
+
+// migVMRead is mach_vm_read(task, address, size): so many bytes of the task's memory, given as
+// memory of the message's own, as measured (tests/kernel/memory/vmread.c). No bytes is no error
+// and no memory. Memory that is not there, or that may not be read, is KERN_INVALID_ADDRESS, and
+// a size that is more than the count of the answer can say is KERN_INVALID_ARGUMENT.
+func migVMRead(p *Process, body []byte) migReply {
+	if len(body) < 48 {
+		return migCode(migBadArguments)
+	}
+	from, size := le.Uint64(body[32:]), le.Uint64(body[40:])
+	if size > math.MaxUint32 {
+		return migCode(kernInvalidArg)
+	}
+	if size == 0 {
+		return migMemory(nil, le32(0))
+	}
+	if !p.may(from, size, 1) { // VM_PROT_READ
+		return migCode(kernInvalidAddress)
+	}
+	return migMemory(p.read(from, size), le32(uint32(size)))
 }
 
 // may is whether all of a stretch of memory is there and may be accessed so.

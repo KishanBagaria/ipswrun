@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "100 bytes within a page: 0, 100 bytes, the same as there are 1, at the start of a page 1\ntwo pages: 0, 32768 bytes, the same as there are 1, at the start of a page 1\ntwo bytes across the edge of a page: 0, 2 bytes, the same as there are 1, at the start of a page 1\nno bytes: 0, 0 bytes, and no memory\nno bytes of memory that is not there: 0, 0 bytes, and no memory\nwhat was given once what is there is changed: 0, as it was 1\na page that is not there: 1, the count left 1, memory given 0\nbytes that run into a page that is not there: 1, the count left 1, memory given 0\nbytes that begin in a page that is not there: 1, the count left 1, memory given 0\nat nothing: 1, the count left 1, memory given 0\na page that may not be read: 1, the count left 1, memory given 0\na page that may only be read: 0, 16 bytes, the same as there are 1, at the start of a page 1\na size of more than four gigabytes: 4, the count left 1, memory given 0\na stretch that runs past the last address: 1, the count left 1, memory given 0\n",
+  "version": "14.0"
+}

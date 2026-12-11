@@ -194,6 +194,7 @@ trailing	tests/kernel/files	macos,ios
 unique	tests/kernel/proc	macos,ios
 usage	tests/kernel/proc	macos,ios
 vmcopy	tests/kernel/memory	macos,ios
+vmread	tests/kernel/memory	macos,ios
 purgemap	tests/kernel/memory	macos,ios
 vmregion	tests/kernel/memory	macos,ios
 # volumes prints how a Mac's volumes are mounted, which is not known of an iPhone's.
