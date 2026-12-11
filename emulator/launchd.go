@@ -885,7 +885,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(113))
 			break
 		}
-		attrs, why := m.jobAttrs(target)
+		attrs, why := m.jobAttrs(target, p)
 		if attrs == nil {
 			p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d (%s): %s", pid, target.name, why), nil)
 			return false
@@ -937,7 +937,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.unimplemented("launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured", nil)
 			return false
 		}
-		attrs, why = m.jobAttrs(target)
+		attrs, why = m.jobAttrs(target, nil)
 		if attrs == nil {
 			p.unimplemented(fmt.Sprintf("launchd 1009 attrs for the job of pid %d: %s", target.pid, why), nil)
 			return false
@@ -1746,7 +1746,7 @@ func (job *launchdJob) kind() (uint64, string, bool) {
 	return kind, spelt, known
 }
 
-func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
+func (m *Machine) jobAttrs(target, asker *Process) (*xpcDictionary, string) {
 	if target.plist == nil || target.plist.plist == nil {
 		return nil, "a job with no plist to say it by"
 	}
@@ -1754,7 +1754,7 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 		return nil, "not measured on iOS"
 	}
 	if target.plist.plist.ext != nil {
-		return m.extensionAttrs(target)
+		return m.extensionAttrs(target, asker)
 	}
 	if target.plist.plist.xpcService {
 		return m.serviceBundleAttrs(target.plist.plist, target)
@@ -1769,7 +1769,15 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 // transactions, what it was submitted with for those who manage processes, and its endpoints,
 // none of them non-launching, with the event streams it has asked for. The one that is no
 // instance had its bundle's version, and the instance its instance's UUID and no version.
-func (m *Machine) extensionAttrs(target *Process) (*xpcDictionary, string) {
+// To the one that manages the extension's processes launchd also gives each endpoint's port, a
+// right to send to the service (XPCServiceEndpointPort): runningboardd makes of each named
+// endpoint that has one what it answers a launch with (-[RBLaunchdProperties
+// _parseEndpoints:withAdditionalProperties:], which leaves out an endpoint with no port), and the
+// host makes its connection to the extension of that (xpc_endpoint_create_bs_from_port). One
+// that is not the manager gets none, as measured natively of a wallpaper extension (macOS 27.2).
+//
+// limit(unmeasured): launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other: read from what runningboardd makes of the answer, the answer to it not measured
+func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string) {
 	e := m.extensionProcs[target]
 	job := target.plist.plist
 	if e == nil || job.ext.more == nil {
@@ -1788,12 +1796,26 @@ func (m *Machine) extensionAttrs(target *Process) (*xpcDictionary, string) {
 	} else {
 		attrs.set("version", job.ext.version)
 	}
+	// The manager: the one entitled to manage jobs under the name the extension was submitted
+	// as managed by (_ManagedBy, which is com.apple.runningboard of every one taken: see submit).
+	manager := false
+	if asker != nil {
+		name, _ := asker.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager")
+		manager = name == "com.apple.runningboard"
+	}
 	var endpoints []any
 	for _, name := range slices.Sorted(maps.Keys(job.MachServices)) {
 		s := e.host.appServices[name+target.appInstance]
-		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", name).
+		endpoint := (&xpcDictionary{}).set("XPCServiceEndpointName", name).
 			set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
-			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false))
+			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
+		if s != nil && manager {
+			if s.port == nil {
+				s.port = &port{m: m}
+			}
+			endpoint.set("XPCServiceEndpointPort", xpcPort{xpcSend, asker.sendRight(s.port)})
+		}
+		endpoints = append(endpoints, endpoint)
 	}
 	for _, stream := range slices.Sorted(maps.Keys(target.streamsAsked)) {
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
