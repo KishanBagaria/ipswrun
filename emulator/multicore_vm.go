@@ -137,10 +137,16 @@ func (m *Machine) mcWaitKextReply(caller *Process, replyPort *port) (machMessage
 // runMultiCore runs the guests in parallel across m.cpus hardware vCPUs until the main guest exits
 // (and any settle period finishes) or a fatal stop/timeout occurs.
 func (m *Machine) runMultiCore(timeout time.Duration) (err error) {
-	vcpus, err := vmEnsureVCPUs(m.cpus)
+	// One more than the machine has, where the host allows it: the workers run guests and
+	// nothing else, and what the coordinator has to run on a virtual CPU (the kexts, for an
+	// interrupt the host raised) is run on the spare (see vmDo).
+	vcpus, err := vmEnsureVCPUs(m.cpus + 1)
 	if err != nil {
-		return err
+		if vcpus, err = vmEnsureVCPUs(m.cpus); err != nil {
+			return err
+		}
 	}
+	vcpus = vcpus[:m.cpus]
 	m.ensureEvents()
 	if m.hostTTY != nil {
 		if err := m.hostTTY.start(); err != nil {

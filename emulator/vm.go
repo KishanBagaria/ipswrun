@@ -299,6 +299,15 @@ func vmDo(fn func()) {
 		fn()
 		return
 	}
+	// A thread that is no virtual CPU's (the multi-core coordinator, as it brings the kexts
+	// an interrupt of the host's) has its work done by one that is not running guests: every
+	// worker's is, and would never take it.
+	for i := range int(vm.vcpuCount.Load()) {
+		if c := vm.vcpus[i]; !c.inWorker.Load() {
+			c.do(fn)
+			return
+		}
+	}
 	vm.vcpus[0].do(fn)
 }
 
