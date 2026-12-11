@@ -84,6 +84,7 @@ const (
 	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
 	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
 	routineExtensionLive     = 716  // an app extension telling launchd it is up (launch_extension_check_in_live_4UIKit)
+	routineJobSubmit         = 1000 // in no source; an app's job given to launchd whole and started (OSLaunchdJob submitAndStart:)
 	routineJobSubmitExt      = 1007 // in no source; an app extension given to launchd as a job of its host's domain (OSLaunchdJob submitExtension:overlay:domain:)
 	routineJobInstance       = 1010 // in no source; an instance of such a job (OSLaunchdJob createInstance:properties:)
 	routineJobOfPID          = 1008 // in no source; a job's handle by the pid of its process, as runningboardd asks of every process it is told of
@@ -581,6 +582,60 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		m.jobMonitors[target] = append(m.jobMonitors[target], monitor)
 		reply.set("monitor", xpcPort{xpcReceive, p.giveOut(carried{port: monitor, disposition: moveReceive}, nil)}).
 			set("job-state", uint64(1)).set("program", program).set("removing", false).set("pid", int64(target.pid))
+	case routine == routineJobSubmit:
+		// An app a manager of processes has launchd run (OSLaunchdJob submitAndStart:, as
+		// runningboardd does for an app the Dock opens): the job's whole description, for the
+		// domain of the user at the screen (type 8, the handle the user's id), and whether a
+		// monitor of it is wanted with the answer. The code that reads the answer takes the
+		// job's handle and what 1006 says of a job it started; a Mac's log of it (macOS 27.2,
+		// a virtual Mac, of Calculator) is "submitAndStart completed, info=running" with the
+		// pid, and then the job's monitor asked for by the handle (1001).
+		// limit(unmeasured): launchd's answer to routine 1000 is from the code that reads it and a Mac's log, not from the message; a job submitted with a monitor, for another domain than the user's at the screen, or by a label that runs was not seen and stops the run
+		if _, ok := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager"); !ok {
+			reply.set("error", int64(144))
+			break
+		}
+		plist, _ := request.values["plist"].(*xpcDictionary)
+		monitor, isBool := request.values["monitor"].(bool)
+		if plist == nil || !isBool || monitor || request.uint("type") != 8 || uint32(request.uint("handle")) != m.user.uid || m.user.uid == 0 || len(request.keys) != 4 || m.cfg.Submitted == nil {
+			p.unimplemented(fmt.Sprintf("launchd 1000 (a job submitted and started) with %v: only an app's job for the user at the screen, with no monitor, was read", request), nil)
+			return false
+		}
+		type found struct {
+			g   *Guest
+			why string
+		}
+		got, err := away(m.clock, func() (found, error) {
+			g, why, err := m.cfg.Submitted(plist)
+			return found{g, why}, err
+		})
+		if err != nil {
+			stopf("looking for the app of the job %v: %v", plist.values["Label"], err)
+		}
+		if got.g == nil {
+			p.unimplemented(fmt.Sprintf("launchd 1000 (a job submitted and started) of %v: %s", plist.values["Label"], got.why), nil)
+			return false
+		}
+		label := got.g.Job.Label
+		for _, q := range m.procs {
+			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
+				p.unimplemented("launchd 1000 (a job submitted and started) of "+label+", which runs: not measured", nil)
+				return false
+			}
+		}
+		// The answer waits for the process, which is made between two stretches of emulation.
+		m.demandThen(p, label, got.g, true, func(job *Process) {
+			handle := m.jobHandle(job)
+			if p.exited {
+				return
+			}
+			reply.set("job-handle", handle).set("job-state", uint64(1)).set("program", jobProgram(job)).set("removing", false).set("pid", int64(job.pid)).
+				set("req_pid", uint64(p.pid)).set("rec_execcnt", uint64(p.version))
+			p.note("  to launchd, routine %d: %v, answered %v", routine, request, reply)
+			body, _ := xpcEncode(reply)
+			p.answer(msg, xpcReply, migReply{body: body}, launchdPID)
+		})
+		return true
 	case routine == routineJobSubmitExt || routine == routineJobInstance || routine == routineJobStart && m.extensionOf(request) != nil:
 		// The app extensions runningboardd has launchd run (AppServerSupport's OSLaunchdJob:
 		// submitExtension:overlay:domain:, createInstance:properties: and start:). A Mac's own
@@ -932,6 +987,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(113))
 			break
 		}
+		if target.plist != nil && target.plist.plist != nil && target.plist.plist.submitted != nil && !jobManager(p) {
+			// An app its manager gave launchd whole is said of to the manager alone: 144 to
+			// any other, as measured natively of four apps opened from the Dock (macOS 27.2.1).
+			reply.set("error", int64(144))
+			break
+		}
 		attrs, why := m.jobAttrs(target, p)
 		if attrs == nil {
 			p.unimplemented(fmt.Sprintf("launchd 712 attrs for launchd job pid %d (%s): %s", pid, target.name, why), nil)
@@ -984,7 +1045,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.unimplemented("launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured", nil)
 			return false
 		}
-		attrs, why = m.jobAttrs(target, nil)
+		attrs, why = m.jobAttrs(target, p)
 		if attrs == nil {
 			p.unimplemented(fmt.Sprintf("launchd 1009 attrs for the job of pid %d: %s", target.pid, why), nil)
 			return false
@@ -1820,10 +1881,46 @@ func (m *Machine) jobAttrs(target, asker *Process) (*xpcDictionary, string) {
 	if target.plist.plist.ext != nil {
 		return m.extensionAttrs(target, asker)
 	}
+	if target.plist.plist.submitted != nil {
+		return m.submittedAttrs(target, asker)
+	}
 	if target.plist.plist.xpcService {
 		return m.serviceBundleAttrs(target.plist.plist, target)
 	}
 	return m.plistAttrs(target.plist.plist, target)
+}
+
+// jobManager is whether a process is the one entitled to manage jobs as runningboardd is: the
+// manager of the apps and extensions that say they are managed by com.apple.runningboard.
+func jobManager(p *Process) bool {
+	if p == nil {
+		return false
+	}
+	name, _ := p.targetEntitlements().get("com.apple.private.xpc.launchd.job-manager")
+	return name == "com.apple.runningboard"
+}
+
+// submittedAttrs is jobAttrs of an app its manager gave launchd whole (routine 1000), for the
+// manager: no other is told (see routine 712). What is said is what launchctl says of such a
+// job on a Mac (macOS 27.2, of System Settings in a virtual Mac and of four apps natively):
+// its label and program as given, an app (spawn type app, 256), not run at load nor kept
+// alive, at jetsam priority 100, with what it was given for those who manage processes.
+// Its service type is 4: the manager's code (-[RBLaunchdProperties _initWithProperties:]) takes
+// a job as an app's only by that, 1 and 2 being a daemon's or an agent's, 3 an angel's, 5 an XPC
+// service's and 6 an extension's, as measured of those, and falls over one with none.
+// limit(unmeasured): what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager
+func (m *Machine) submittedAttrs(target, asker *Process) (*xpcDictionary, string) {
+	job := target.plist.plist
+	if !jobManager(asker) {
+		return nil, "an app's job asked of by other than its manager"
+	}
+	attrs := (&xpcDictionary{}).set("label", job.Label).set("program", job.Program).
+		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", job.EnableTransactions).
+		set("process-type", uint64(256)).set("service-type", uint64(4)).set("jp-priority", int64(100))
+	if more, ok := job.submitted.values["_AdditionalProperties"].(*xpcDictionary); ok {
+		attrs.set("additional-properties", more)
+	}
+	return attrs, ""
 }
 
 // extensionAttrs is jobAttrs of an app extension's process, as measured natively (macOS 27.2) of
@@ -1840,7 +1937,7 @@ func (m *Machine) jobAttrs(target, asker *Process) (*xpcDictionary, string) {
 // host makes its connection to the extension of that (xpc_endpoint_create_bs_from_port). One
 // that is not the manager gets none, as measured natively of a wallpaper extension (macOS 27.2).
 //
-// limit(unmeasured): launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other: read from what runningboardd makes of the answer, the answer to it not measured
+// limit(unmeasured): launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other, and of an extension that says which of its endpoints are managed only those (an assumption: one such, System Settings' panes, was seen and not measured): read from what runningboardd makes of the answer, the answer to it not measured
 func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string) {
 	e := m.extensionProcs[target]
 	job := target.plist.plist
@@ -1873,7 +1970,7 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 		endpoint := (&xpcDictionary{}).set("XPCServiceEndpointName", name).
 			set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
-		if s != nil && manager {
+		if s != nil && manager && (job.ext.managed == nil || slices.Contains(job.ext.managed, name)) {
 			if s.port == nil {
 				s.port = &port{m: m}
 			}

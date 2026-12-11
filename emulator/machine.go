@@ -57,6 +57,7 @@ type Machine struct {
 	// what goes wrong in it to.
 	exceptions   *port
 	running      *Process                 // the process whose thread has, or last had, the turn
+	stayed       int                      // how many turns in a row went to another thread of the running process (see next)
 	services     map[string]*service      // what launchd knows (see launchd.go)
 	shared       []*sharedMemory          // every memory of the host's that mappings share (see shared.go)
 	named        map[string]*sharedMemory // those shm_open knows by a name
@@ -503,6 +504,8 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.kind = 0x100
 	case g.Job.plist != nil && g.Job.plist.ext != nil:
 		p.kind = uint32(g.Job.plist.ext.kind) // an extension is the kind launchd says it is (see extensionAttrs)
+	case g.Job.plist != nil && g.Job.plist.submitted != nil:
+		p.kind = 0x100 // an app a manager of processes had launchd start: spawn type app, as launchctl says of System Settings opened from the Dock (macOS 27.2, a virtual Mac)
 	case g.Job.plist != nil && g.Job.plist.application:
 		p.kind = 0x100 // an app, as launchctl says of nsattributedstringagent (spawn type 1) in a virtual machine (macOS 27.2)
 	case g.Job.plist != nil && g.Job.plist.xpcService:
@@ -767,17 +770,32 @@ func (m *Machine) live() []*Process {
 }
 
 // next is the thread whose turn it is once the running one gave its turn up: the next that can
-// run in its process, else in the processes after it, and last itself again.
+// run in its process, else in the processes after it, and last itself again. A process whose
+// threads keep each other running (the window server's, as it draws frame after frame) does
+// not keep the turn among them for good: after sameProcessTurns in a row the processes after
+// it come first, so that one that waits for a turn (notifyd, with every program's
+// registrations) gets it.
+const sameProcessTurns = 16
+
 func (m *Machine) next() (*Process, *thread) {
 	at := slices.Index(m.procs, m.running)
-	for k := range m.procs {
-		p := m.procs[(at+k)%len(m.procs)]
+	first := 0
+	if m.stayed >= sameProcessTurns {
+		first = 1 // the others before the running one's own
+	}
+	for k := range len(m.procs) + first {
+		p := m.procs[(at+first+k)%len(m.procs)]
 		if p.exited || p.stopped || p.inKextRPC {
 			continue
 		}
 		current := slices.Index(p.threads, p.current)
 		for i := range p.threads {
 			if t := p.threads[(current+1+i)%len(p.threads)]; t.canRun() && (p != m.running || t != p.current) {
+				if p == m.running {
+					m.stayed++
+				} else {
+					m.stayed = 0
+				}
 				return p, t
 			}
 		}

@@ -876,6 +876,7 @@ type snapProcess struct {
 	CAClientWork    bool
 	Kind            uint32
 	KindUnknown     string
+	Managed         bool
 	Images          []string
 	AppServices     map[string]snapService
 	AppClientID     uint32
@@ -2883,6 +2884,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		CAClientWork:    p.caClientWork,
 		Kind:            p.kind,
 		KindUnknown:     p.kindUnknown,
+		Managed:         p.managed,
 		Role:            p.role,
 		Images:          slices.Clone(p.images),
 		AppClientID:     e.procID(p.appClient),
@@ -5379,6 +5381,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.cmask, p.cmaskSet = ps.Cmask, ps.CmaskSet
 	p.nice, p.darwinBG, p.darwinBGExt, p.caClientWork = ps.Nice, ps.DarwinBG, ps.DarwinBGExt, ps.CAClientWork
 	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
+	p.managed = ps.Managed
 	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
 	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset

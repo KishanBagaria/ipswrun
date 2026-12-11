@@ -326,6 +326,9 @@ type Config struct {
 	// processes submits: by the path of its program and what the manager says of its service.
 	// A nil guest is an extension that is not known, and the word says why.
 	Extension func(path string, service *xpcDictionary) (*Guest, string, error)
+	// Submitted is the job launchd makes of an app a manager of processes gives it whole
+	// (routine 1000), from what the manager says of it; and why not, if it makes none.
+	Submitted func(plist *xpcDictionary) (*Guest, string, error)
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs func() ([]SocketJob, error)
@@ -542,6 +545,7 @@ type Process struct {
 	darwinBGExt     bool                 // setpriority(PRIO_DARWIN_PROCESS, other, PRIO_DARWIN_BG) (TASK_POLICY_EXTERNAL)
 	kind            uint32               // the kind of process it was started as (posix_spawn's process type), handed on (see sysSetpriority)
 	kindUnknown     string               // why its kind is not known, where it is not
+	managed         bool                 // a manager of processes said it manages it (memorystatus_control 16)
 	images          []string             // the images it told launchd it loaded (routine 800), whose Application services it may connect to
 	appServices     map[string]*service  // the services of its own launchd domain (pid/<pid>): Application service bundles, by name
 	appClient       *Process             // the process an Application service bundle's process was started for

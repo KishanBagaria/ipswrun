@@ -326,15 +326,15 @@ func TestMemorystatusAndProcessPolicy(t *testing.T) {
 			t.Errorf("memorystatus 8 (iOS DT) = %x, want 3072 MB", gotDT)
 		}
 		p.m.ioRoot = nil
-		// Command 8 on launchd and unimplemented command 18 still stop.
+		// Command 8 on launchd and unimplemented command 24 still stop.
 		p.survey = true
 		p.missing = nil
 		if x0, carry, _ := p.trap(msNum, 8, launchdPID, 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
 			t.Errorf("entitled memorystatus 8 launchd = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
 		}
 		p.missing = nil
-		if x0, carry, _ := p.trap(msNum, 18, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
-			t.Errorf("entitled memorystatus 18 = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
+		if x0, carry, _ := p.trap(msNum, 24, uint64(p.pid), 0, msBuf, 16); !carry || x0 != eNOSYS || len(p.missing) == 0 {
+			t.Errorf("entitled memorystatus 24 = carry:%v x0:%d missing=%d, want ENOSYS", carry, x0, len(p.missing))
 		}
 		p.survey = false
 
@@ -1170,6 +1170,44 @@ func TestKeventReadOnUserKqueue(t *testing.T) {
 		p.change(wl, []kevent{{ident: kqFD, filter: filterRead, flags: evDelete, udata: 0xbeef}})
 		if len(wl.ready) != 0 || !wl.idle() {
 			t.Errorf("workloop should drop stale ready and be idle after deleting kqueue watch: ready=%+v", wl.ready)
+		}
+	})
+}
+
+// Whether a process is managed is set and asked by root or the entitled, as measured; a Mac
+// has no freezing of processes to set or ask.
+func TestMemorystatusManaged(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.uid = 501
+		ms := number(t, "memorystatus_control")
+		call := func(command, pid, flags uint64) (uint64, bool) {
+			x0, carry, _ := p.trap(ms, command, pid, flags, 0, 0)
+			return x0, carry
+		}
+		me := uint64(p.pid)
+		for _, command := range []uint64{16, 17} {
+			if x0, carry := call(command, me, 1); !carry || x0 != ePERM {
+				t.Errorf("unentitled memorystatus %d = carry:%v x0:%d, want EPERM", command, carry, x0)
+			}
+		}
+		for _, command := range []uint64{18, 19} {
+			if x0, carry := call(command, me, 1); !carry || x0 != eINVAL {
+				t.Errorf("memorystatus %d = carry:%v x0:%d, want EINVAL", command, carry, x0)
+			}
+		}
+		p.entitlements = "<key>com.apple.private.memorystatus</key><true/>"
+		for _, step := range []struct {
+			command, pid, flags, want uint64
+			fails                     bool
+		}{
+			{17, me, 0, 0, false}, {16, me, 1, 0, false}, {17, me, 0, 1, false}, {16, me, 7, 0, false}, {17, me, 0, 0, false},
+			{16, 0, 1, eINVAL, true}, {17, 0, 0, eINVAL, true}, {16, 999999, 1, eSRCH, true}, {17, 999999, 0, eSRCH, true},
+			{16, 1, 0, 0, false}, {17, 1, 0, 0, false},
+		} {
+			if x0, carry := call(step.command, step.pid, step.flags); carry != step.fails || x0 != step.want {
+				t.Errorf("memorystatus %d of %d with flags %d = carry:%v x0:%d, want carry:%v x0:%d", step.command, step.pid, step.flags, carry, x0, step.fails, step.want)
+			}
 		}
 	})
 }

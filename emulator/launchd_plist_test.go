@@ -464,3 +464,51 @@ func TestLaunchdExtensionJobs(t *testing.T) {
 		}
 	}
 }
+
+// An app a manager of processes gives launchd whole is a job of the user's at the screen, made
+// from what the manager says of it and started; what launchd says of it is for the manager
+// alone.
+func TestLaunchdSubmittedApp(t *testing.T) {
+	p := newProcess(t)
+	p.m.user.uid = 501
+	program := "/System/Applications/Some.app/Contents/MacOS/Some"
+	more := (&xpcDictionary{}).set("RunningBoard", (&xpcDictionary{}).set("RunningBoardLaunched", true))
+	plist := (&xpcDictionary{}).set("Label", "application.com.example.some.1.2").set("Program", program).set("_AdditionalProperties", more)
+	asked := 0
+	job := &launchdJob{Label: "application.com.example.some.1.2", Program: program, agent: true, submitted: plist}
+	p.m.cfg.Submitted = func(said *xpcDictionary) (*Guest, string, error) {
+		asked++
+		if said.string("Label") != job.Label {
+			return nil, "another app", nil
+		}
+		return &Guest{Executable: program, Job: &Job{Label: job.Label, Agent: true, plist: job}}, "", nil
+	}
+	send := func(req *xpcDictionary) bool {
+		body, _ := xpcEncode(req)
+		bits := uint32(0x13)
+		id := uint32(0x40000000 | routineJobSubmit)
+		return p.m.launchd(p, message{bits: bits, id: id}, append(header(bits, uint32(24+len(body)), 0, id), body...))
+	}
+	submit := (&xpcDictionary{}).set("handle", uint64(501)).set("type", uint64(8)).set("monitor", false).set("plist", plist)
+	if !send(submit) || asked != 0 || len(p.m.deferred) != 0 {
+		t.Fatalf("without the entitlement: asked %d times, %d starts", asked, len(p.m.deferred))
+	}
+	p.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><string>com.apple.runningboard</string></dict></plist>"
+	if !send(submit) || asked != 1 || len(p.m.deferred) != 1 {
+		t.Fatalf("with the entitlement: asked %d times, %d starts", asked, len(p.m.deferred))
+	}
+
+	app := siblingProcess(t, p, 501)
+	app.plist = &Job{Label: job.Label, Agent: true, plist: job}
+	if attrs, _ := p.m.jobAttrs(app, app); attrs != nil {
+		t.Fatalf("one that is not the manager is told %v", attrs)
+	}
+	attrs, why := p.m.jobAttrs(app, p)
+	if attrs == nil {
+		t.Fatalf("the manager is told nothing: %s", why)
+	}
+	if attrs.string("label") != job.Label || attrs.string("program") != program || attrs.uint("process-type") != 256 ||
+		attrs.values["jp-priority"] != int64(100) || attrs.values["additional-properties"] != more || attrs.uint("service-type") != 4 || attrs.values["path"] != nil {
+		t.Fatalf("the manager is told %v", attrs)
+	}
+}

@@ -326,6 +326,38 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 			return -eSRCH
 		}
 		return 0
+	case (command == 16 || command == 17) && may:
+		// MEMORYSTATUS_CMD_SET_PROCESS_IS_MANAGED (16) and _GET_ (17): whether a process is one
+		// a manager of processes manages, which runningboardd says of each app it has launchd
+		// start. As measured of root in a virtual machine (macOS 27.2), of itself and of
+		// launchd (which was only said not to be): set with flags of 1 it is managed, with any other flags (0, 7) it is not,
+		// and asked it is 1 or 0; of pid 0 EINVAL and of no process ESRCH, both ways. Nothing
+		// else here turns on it: memory is never short, and no process is frozen.
+		pid := uint32(a[1])
+		about := p.m.process(pid)
+		switch {
+		case a[4] > 65536 || pid == 0:
+			return -eINVAL
+		case pid == launchdPID && (command == 17 || a[2]&0xffffffff != 1):
+			return 0 // launchd, which is no process here, is not managed
+		case pid == launchdPID:
+			p.unimplemented("memorystatus_control command 16 of launchd, to say it is managed", a)
+			return -eNOSYS
+		case about == nil:
+			return -eSRCH
+		case command == 16:
+			about.managed = a[2]&0xffffffff == 1
+			return 0
+		case about.managed:
+			return 1
+		}
+		return 0
+	case (command == 18 || command == 19) && !(p.cache != nil && p.cache.Platform.Embedded()):
+		// MEMORYSTATUS_CMD_SET_PROCESS_IS_FREEZABLE (18) and _GET_ (19), which the source lets
+		// anyone ask: a Mac's kernel freezes no process (the source has them only under
+		// CONFIG_FREEZE) and says EINVAL, to root and to a user alike, of itself and of no
+		// process, as measured in a virtual machine (macOS 27.2).
+		return -eINVAL
 	case command == 28 && may && !(p.cache != nil && p.cache.Platform.Embedded()):
 		// MEMORYSTATUS_CMD_CONVERT_MEMLIMIT_MB, which runningboardd asks of each process it is
 		// told of: a Mac's kernel has no such command (the source has it only where processes

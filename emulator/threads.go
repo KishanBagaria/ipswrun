@@ -1430,7 +1430,25 @@ func (p *Process) unreceived() string {
 		if len(q.sets) > 0 {
 			in = fmt.Sprintf(", in the set %#x", q.sets[0].name)
 		}
-		out = append(out, fmt.Sprintf("    %d not received from port %#x%s: the first with ids %s", len(q.queue), name, in, strings.Join(ids, ", ")))
+		// Who may send to it: where a port has many messages, who sends them.
+		var senders []string
+		for _, other := range p.m.procs {
+			if other == p || other.exited {
+				continue
+			}
+			for _, r := range other.names {
+				if r.port == q && r.sends > 0 {
+					senders = append(senders, other.name)
+					break
+				}
+			}
+		}
+		slices.Sort(senders)
+		from := ""
+		if len(q.queue) > 8 && len(senders) > 0 {
+			from = ", which " + strings.Join(senders[:min(len(senders), 4)], ", ") + " may send to"
+		}
+		out = append(out, fmt.Sprintf("    %d not received from port %#x%s%s: the first with ids %s", len(q.queue), name, in, from, strings.Join(ids, ", ")))
 	}
 	return strings.Join(out, "\n")
 }
