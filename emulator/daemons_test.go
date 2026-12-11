@@ -708,3 +708,41 @@ func TestWrittenPlistWithAControlCharacter(t *testing.T) {
 		t.Fatalf("a binary list was changed: %q", got)
 	}
 }
+
+// launchd gives an extension's endpoints' ports to the one entitled to manage jobs as its
+// manager, and to no other (see extensionAttrs).
+func TestExtensionEndpointPortsAreTheManagers(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		host, manager, other := &Process{m: m, pid: 700}, &Process{m: m, pid: 701}, &Process{m: m, pid: 702}
+		manager.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><string>com.apple.runningboard</string></dict></plist>"
+		other.entitlements = "<plist><dict><key>com.apple.private.xpc.launchd.job-manager</key><string>com.apple.other</string></dict></plist>"
+		host.appServices = map[string]*service{"com.example.ext": {demanded: true}}
+		job := &launchdJob{Label: "com.example.ext", Program: "/x.appex/Contents/MacOS/x", path: "/x.appex", MachServices: map[string]any{"com.example.ext": true},
+			ext: &extensionBundle{more: &xpcDictionary{}, version: "1"}}
+		p.plist = &Job{plist: job}
+		m.extensionProcs = map[*Process]*extensionJob{p: {host: host, proc: p}}
+		port := func(asker *Process) (xpcPort, bool) {
+			attrs, why := m.extensionAttrs(p, asker)
+			if attrs == nil {
+				t.Fatalf("no attributes: %s", why)
+			}
+			endpoints := attrs.valueOrNil("XPCServiceEndpoints").([]any)
+			if len(endpoints) != 1 {
+				t.Fatalf("%d endpoints", len(endpoints))
+			}
+			got, ok := endpoints[0].(*xpcDictionary).valueOrNil("XPCServiceEndpointPort").(xpcPort)
+			return got, ok
+		}
+		for _, asker := range []*Process{nil, other} {
+			if _, ok := port(asker); ok {
+				t.Errorf("a port was given to one that is not the manager")
+			}
+		}
+		got, ok := port(manager)
+		if !ok || got.kind != xpcSend || got.name == 0 || host.appServices["com.example.ext"].port == nil {
+			t.Errorf("the manager got %v, %v", got, ok)
+		}
+	})
+}
