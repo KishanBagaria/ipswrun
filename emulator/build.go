@@ -1038,6 +1038,7 @@ type extensionBundle struct {
 	priority int64          // its jetsam priority
 	more     *xpcDictionary // _AdditionalProperties, as submitted
 	managed  []string       // the endpoints its manager manages (_ManagedBy_Services): the others are the extension's alone
+	said     *xpcDictionary // its XPCService dictionary as its manager submitted it
 }
 
 // pathed is a job launchd keeps alive by paths, with the services a run may name it by.
@@ -2101,6 +2102,8 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		job := &launchdJob{Label: label, Program: path, MachServices: map[string]any{label: true}, agent: true, xpcService: true, application: true, path: bundle,
 			ext: &extensionBundle{version: version, kind: 1024}}
+		job.ext.said = service
+		job.service, _ = info["XPCService"].(map[string]any)
 		// An extension with no kind of process said is interactive (1024, the aerials
 		// extension's); "AppNonUI" is 512 (a widget's), both as routine 712 says natively.
 		is := func(key string, want any) bool { return reflect.DeepEqual(service.values[key], want) }

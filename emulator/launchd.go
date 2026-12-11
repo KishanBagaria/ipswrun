@@ -84,6 +84,7 @@ const (
 	routineJobOfEndpoint     = 1012 // in no source; the handle of the job a service's port is of (xpc_endpoint_get_bs_job_handle)
 	routineJobAttrs          = 1009 // in no source; what 712 says of a job, asked by its handle (LASSProperties4RB propertiesForJob:)
 	routineExtensionLive     = 716  // an app extension telling launchd it is up (launch_extension_check_in_live_4UIKit)
+	routineStartedWith       = 711  // what a service was started with: who had it started and the bootstrap they gave (xpc_copy_bootstrap)
 	routineJobSubmit         = 1000 // in no source; an app's job given to launchd whole and started (OSLaunchdJob submitAndStart:)
 	routineJobSubmitExt      = 1007 // in no source; an app extension given to launchd as a job of its host's domain (OSLaunchdJob submitExtension:overlay:domain:)
 	routineJobInstance       = 1010 // in no source; an instance of such a job (OSLaunchdJob createInstance:properties:)
@@ -307,6 +308,23 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(113))
 		default:
 			said, ok := plistToXPC(p.plist.plist.service)
+			if ext := p.plist.plist.ext; ok && ext != nil && ext.said != nil {
+				// An extension's is its bundle's with what its manager submitted over it:
+				// libxpc takes the endpoints an extension may listen on beside its own
+				// (_AdditionalSubServices, which only the submission has) from this
+				// dictionary, and stops the process on one that lacks them.
+				// limit(unmeasured): what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured
+				merged := &xpcDictionary{}
+				if of, isDict := said.(*xpcDictionary); isDict {
+					for _, key := range of.keysOrNone() {
+						merged.set(key, of.values[key])
+					}
+				}
+				for _, key := range ext.said.keys {
+					merged.set(key, ext.said.values[key])
+				}
+				said = merged
+			}
 			if !ok {
 				p.unimplemented(fmt.Sprintf("launchd 718 with an XPCService dictionary of %q that has a value XPC has no kind for", p.plist.Label), nil)
 				return false
@@ -328,6 +346,26 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			m.extensionProcs[p].alive = true
 		default:
 			p.unimplemented("launchd 716 (an extension saying it is up) of "+p.plist.Label+", which is no extension: not measured", nil)
+			return false
+		}
+	case routine == routineStartedWith && request.values["self"] == true && (request.uint("type") == 5 && request.uint("handle") == uint64(p.pid) || request.uint("type") == 7 && request.uint("handle") == 0) && len(request.keys) == 3:
+		// xpc_copy_bootstrap(): what a service was started with. As measured natively (macOS
+		// 27.2) of an app's own XPC service, asking as libxpc does (its pid's domain) and of
+		// the domain it is in: the audit token of the process that had it started ("creator"),
+		// and the dictionary that one gave its connection (xpc_connection_set_bootstrap) if it
+		// gave one ("bootstrap"; libxpc makes an empty one of none). A process launchd did not
+		// start is told 135.
+		// limit(diverge): a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none
+		bare = true
+		switch {
+		case p.plist == nil && p.appClient == nil:
+			reply.set("error", int64(135))
+		case p.appClient != nil:
+			// limit(unmeasured): an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one
+			c := p.appClient
+			reply.set("creator", auditToken(c.uid, c.gid, c.pid, c.version, c.auditSessionOf()))
+		default:
+			p.unimplemented("launchd 711 (what a service was started with) of "+p.plist.Label+", which is no service of an app's own: not measured", nil)
 			return false
 		}
 	case routine == routineParent && request.uint("type") == 7 && request.uint("handle") == 0:
