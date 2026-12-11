@@ -98,6 +98,10 @@ type Run struct {
 	// Input is what is done at the machine's keyboard and trackpad, and when (see ParseInput),
 	// for a device that has them: a virtual Mac's.
 	Input []InputEvent
+	// Live, if not empty, is an address of this computer's own (127.0.0.1 and a port) at which
+	// the run serves a page that shows the machine's display as it runs and takes what is done
+	// at the page's keyboard and pointer (see live.go).
+	Live string
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
 	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
@@ -776,6 +780,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Network:         run.Network,
 		Disk:            run.Disk,
 		Input:           run.Input,
+		Live:            run.Live,
 		Terminal:        run.Terminal,
 		SkipSettle:      run.SkipSettle,
 		FastClock:       run.FastClock,

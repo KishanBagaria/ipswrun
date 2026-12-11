@@ -287,7 +287,7 @@ func (m *Machine) startInput() {
 				case <-time.After(min(left, 20*time.Millisecond)):
 				}
 			}
-			m.post(func() { m.input(e) })
+			m.post(func() { m.inputLeft--; m.input(e) })
 		}
 	}()
 }
@@ -295,7 +295,6 @@ func (m *Machine) startInput() {
 // input is an event at the keyboard or the trackpad: the machine's device has it for the
 // guest, if the kernel's driver has started on it.
 func (m *Machine) input(e InputEvent) {
-	m.inputLeft--
 	before := m.inputButtons
 	if e.Pointer {
 		m.inputButtons = e.Buttons
@@ -306,7 +305,8 @@ func (m *Machine) input(e InputEvent) {
 	hid := m.kext.pcie.hid
 	if e.Pointer {
 		hid.send(avpHIDTrackpad, hidPointerEventData(e.X, e.Y, e.Buttons, before))
-		return
+	} else {
+		hid.send(avpHIDKeyboard, hidKeyboardEventData(e.Usage, e.Down))
 	}
-	hid.send(avpHIDKeyboard, hidKeyboardEventData(e.Usage, e.Down))
+	m.kext.hostRaised() // the driver takes the device's interrupt now, and not with the next
 }

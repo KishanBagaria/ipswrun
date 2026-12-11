@@ -156,6 +156,13 @@ func (k *kextHost) gfxInterrupt(line int) {
 		stopKind(StopUnimplemented, "kext the virtual platform's graphics: an interrupt is raised, and the device tree gives it no line the host's GIC has")
 	}
 	k.gic.lines[line].latched = true
+	k.hostRaised()
+}
+
+// hostRaised has the kexts take an interrupt a device raised for something that came from
+// beyond the machine, and do what follows from it: no guest's call into the kexts is there to
+// do it, as there is for one a device raises in answering a kext.
+func (k *kextHost) hostRaised() {
 	if k.callDepth == 0 && !k.m.kextBusy {
 		unlock := k.m.mcEnterKext()
 		for k.runPending() {

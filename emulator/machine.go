@@ -107,6 +107,7 @@ type Machine struct {
 	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
 	pathsLoaded          bool
 	socketsLoaded        bool
+	liveView             *liveView                         // the run's page of its display (live.go)
 	inputLeft            int                               // the run's input not yet given to the machine (input.go)
 	inputButtons         uint32                            // the trackpad's buttons held, as the input last had them
 	matchLoaded          bool                              // launchd knows the daemons an I/O Registry match starts (launchdmatch.go)
@@ -370,6 +371,9 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if _, has := avpPCIeAt[cfg.OS["model"]]; len(cfg.Input) != 0 && !has {
 		return nil, fmt.Errorf("a run's input is for a device with a keyboard and a trackpad that are modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
 	}
+	if _, has := avpGfxAt[cfg.OS["model"]]; cfg.Live != "" && !has {
+		return nil, fmt.Errorf("a live display is for a device with a display that is modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
+	}
 	if _, has := avpPCIeAt[cfg.OS["model"]]; cfg.Disk != "" && !has {
 		return nil, fmt.Errorf("a disk is given to a machine with a bus it is a device of (VirtualMac2,1), which %s is not", cfg.OS["model"])
 	}
@@ -612,6 +616,10 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 	defer func() { m.warming = false; m.warmTarget = nil; m.warmIdleAt = time.Time{} }()
 	m.deadline = m.clock.now().Add(timeout)
 	if !warm {
+		if err := m.startLive(); err != nil {
+			return fmt.Errorf("the live display: %w", err)
+		}
+		defer m.stopLive()
 		m.startInput()
 	}
 	if warmTarget != nil {

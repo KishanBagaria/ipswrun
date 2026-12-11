@@ -113,3 +113,33 @@ func TestMatchJobClass(t *testing.T) {
 		}
 	}
 }
+
+// What the live page says was done is a pointer's place and buttons or a key, and nothing
+// else is taken for input.
+func TestLiveInput(t *testing.T) {
+	if e, ok := liveInput("p 0.25 0.75 1"); !ok || !e.Pointer || e.X != 0.25 || e.Y != 0.75 || e.Buttons != 1 {
+		t.Errorf("a pointer's line gave %+v, %v", e, ok)
+	}
+	if e, ok := liveInput("k 40 1"); !ok || e.Pointer || e.Usage != 0x28 || !e.Down {
+		t.Errorf("a key's line gave %+v, %v", e, ok)
+	}
+	if e, ok := liveInput("k 231 0"); !ok || e.Usage != 0xe7 || e.Down {
+		t.Errorf("the last key's line gave %+v, %v", e, ok)
+	}
+	for _, line := range []string{"", "p 1.5 0 0", "p -0.1 0 0", "p NaN 0 0", "p 0 0 8", "p 0 0", "k 3 1", "k 232 1", "k 40 2", "k 40", "move 0 0", "k 0x28 1"} {
+		if e, ok := liveInput(line); ok {
+			t.Errorf("%q was taken for %+v", line, e)
+		}
+	}
+}
+
+// The live page is served only at an address of this computer's own.
+func TestLiveAddress(t *testing.T) {
+	for _, at := range []string{"0.0.0.0:0", "192.0.2.1:0", "example.com:0", "nothing"} {
+		m := &Machine{cfg: Config{Live: at}}
+		if err := m.startLive(); err == nil {
+			m.stopLive()
+			t.Errorf("a page was served at %s", at)
+		}
+	}
+}

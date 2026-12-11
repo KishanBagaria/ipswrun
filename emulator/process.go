@@ -389,6 +389,8 @@ type Config struct {
 	Disk string
 	// Input is what is done at the machine's keyboard and trackpad, and when (see Run.Input).
 	Input []InputEvent
+	// Live is where the run's display is served as it runs (see Run.Live).
+	Live string
 	// Terminal, if non-nil, attaches the main guest's controlling terminal (/dev/ttys000) to the
 	// host terminal (see hosttty.go).
 	Terminal *HostTerminal
