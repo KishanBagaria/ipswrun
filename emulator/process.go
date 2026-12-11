@@ -517,24 +517,38 @@ type Process struct {
 	resume                       bool
 
 	// Threads: see threads.go.
-	threads         []*thread
-	current         *thread
-	nextThread      int
-	yield           bool // the running thread offered its turn
-	inCall          bool // a BSD system call is being answered, by the name calling (see bsd)
-	calling         string
-	pathWalk            // what the call being answered found as it walked its paths (see files.go)
-	searching       int // how deep in finding whether directories may be searched (see searchable)
-	waits           uint64
-	semaphores      map[uint32]int
-	handoffs        map[uint64]int      // mutexes unlocked for a waiter that had not arrived
-	conds           map[uint64]*condvar // condition variables with pending kernel preposts
-	kqueues         map[uint64]*kqueue
-	rwlocks         map[uint64]*rwlock
-	names           map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
-	named           map[*port]uint32  // the name it has for a port it can receive from or send to
-	eventData       uint64            // where a kevent says a message it did not deliver is
-	ignored         map[int]int       // kevent filters nothing emulates, and how many changes each was sent
+	threads    []*thread
+	current    *thread
+	nextThread int
+	yield      bool // the running thread offered its turn
+	inCall     bool // a BSD system call is being answered, by the name calling (see bsd)
+	calling    string
+	pathWalk       // what the call being answered found as it walked its paths (see files.go)
+	searching  int // how deep in finding whether directories may be searched (see searchable)
+	waits      uint64
+	semaphores map[uint32]int
+	handoffs   map[uint64]int      // mutexes unlocked for a waiter that had not arrived
+	conds      map[uint64]*condvar // condition variables with pending kernel preposts
+	kqueues    map[uint64]*kqueue
+	rwlocks    map[uint64]*rwlock
+	names      map[uint32]*right // the port rights it holds, by the name it has for each (see ports.go)
+	named      map[*port]uint32  // the name it has for a port it can receive from or send to
+	// What serve keeps of a process between two servings that nothing stirred it between: that
+	// it is still, the queues it had in the order they are served in, those of them that are
+	// looked at while it is still, and the ports of its own whose timers were set.
+	still      bool
+	served     []*kqueue
+	lively     []*kqueue
+	timerPorts []*port
+
+	// The files its kqueues watch, while it has done nothing since they were looked for and
+	// no watch was made (see vnodeWatches).
+	vnodes      []*vnodeWatch
+	vnodesKnown bool
+	vnodesMade  uint64
+
+	eventData       uint64      // where a kevent says a message it did not deliver is
+	ignored         map[int]int // kevent filters nothing emulates, and how many changes each was sent
 	sigactions      [numSignals]sigAction
 	rlimits         map[uint64][2]uint64 // what setrlimit changed, by resource: {soft, hard}
 	cmask           uint32               // umask, once changed (cmaskSet)
@@ -1867,6 +1881,7 @@ func (p *Process) step() bool {
 // ---- traps ----
 
 func (p *Process) interrupt(number uint32) {
+	p.stir()
 	defer p.hookGuard(nil)
 	if number == 1 && p.undefined() {
 		if !p.uc.nativeMMU() && p.guestFault == nil {
@@ -2204,3 +2219,8 @@ func hexArgs(args []uint64) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// stir says that something was done by the process or to it since it was last served, so that
+// what it waits for is looked at afresh (see serve): it ran, a handler was run for it, a
+// message was left on a port of its own, or an event with a queue of its own.
+func (p *Process) stir() { p.still, p.vnodesKnown = false, false }

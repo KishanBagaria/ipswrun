@@ -27,7 +27,7 @@ type WarmOptions struct {
 // timers settle into an idle waiting state (no runnable threads and no pending timers within the
 // short startup window).
 func (m *Machine) RunUntilIdle(timeout time.Duration, warmTarget *Process) error {
-	return m.run(timeout, true, warmTarget)
+	return m.runThere(timeout, true, warmTarget)
 }
 
 // WarmKexts are the kernel extensions WarmOptions.Kexts may name.

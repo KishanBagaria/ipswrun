@@ -922,11 +922,19 @@ func machTimerCancel(p *Process, a []uint64) int64 {
 }
 
 // fireTimers sends the message of every timer that is due, and reports when the next one is.
-func (p *Process) fireTimers(now time.Time) (next time.Time) {
+func (p *Process) fireTimers(now time.Time, still bool) (next time.Time) {
 	var due []*port
-	for _, r := range p.names {
-		switch q := r.port; {
-		case !r.receive || q.due.IsZero():
+	if !still { // the timers it has are found again: it may have made, set, stopped or given away some
+		p.timerPorts = p.timerPorts[:0]
+		for _, r := range p.names {
+			if q := r.port; r.receive && !q.due.IsZero() {
+				p.timerPorts = append(p.timerPorts, q)
+			}
+		}
+	}
+	for _, q := range p.timerPorts {
+		switch {
+		case q.due.IsZero() || q.owner != p:
 		case !q.due.After(now):
 			due = append(due, q)
 		default:
@@ -1054,6 +1062,9 @@ func post(q *port, m machMessage) {
 	}
 	q.queue = append(q.queue, m)
 	q.enqueued++
+	if q.owner != nil {
+		q.owner.stir()
+	}
 	defer q.waits() // if no receive that was waiting takes it
 	if q.onPost != nil {
 		q.onPost()
@@ -1240,6 +1251,17 @@ func (p *Process) changeMachport(q *kqueue, c kevent) {
 // directly. One that asked for the message itself is told it is too large for the room it gave,
 // which is none, and comes for it with a receive: libdispatch's own path for a large message.
 func (p *Process) watched(q *kqueue) {
+	// Most of the time none of them has a message, and there is no order to put them in.
+	any := false
+	for key, w := range q.ports {
+		if target := p.owned(uint32(key.ident)); w.flags&evDisable == 0 && target != nil && p.readable(target) != nil {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return
+	}
 	for _, key := range slices.SortedFunc(maps.Keys(q.ports), func(a, b watchKey) int {
 		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
 	}) {

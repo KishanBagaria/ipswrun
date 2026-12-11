@@ -323,6 +323,7 @@ func (p *Process) charge() {
 // switchTo gives a thread of the process the engine: the registers of the one that had it are
 // put away, unless they are still its own, and the answer the thread was waiting for is delivered.
 func (p *Process) switchTo(t *thread) {
+	p.stir()
 	run := func() {
 		if p.m.turnOf != t {
 			p.m.turnOf, p.m.turnSince = t, p.m.clock.now()

@@ -331,6 +331,8 @@ func (m *Machine) hostWait(limit time.Time) bool {
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	began := time.Now()
+	defer func() { spent.idle.Add(int64(time.Since(began))) }()
 	select {
 	case f := <-m.events:
 		f()

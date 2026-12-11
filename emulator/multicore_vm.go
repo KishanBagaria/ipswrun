@@ -755,6 +755,7 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		if runnable && (cap.deadlineExpired || m.clock.now().Sub(turnStart) >= 5*time.Millisecond) {
 			return
 		}
+		p.stir()
 		// Keep coordinator timer updated if this syscall armed a new timer or kqueue work.
 		if until := p.serve(m.clock.now()); !until.IsZero() {
 			m.mcUpdateWakeLocked(until)

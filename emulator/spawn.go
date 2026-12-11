@@ -1052,6 +1052,7 @@ func (m *Machine) watched(pid uint32, tell func(q *kqueue, key watchKey, w keven
 			for _, key := range slices.SortedFunc(maps.Keys(q.procs), func(a, b watchKey) int { return cmp.Compare(a.udata, b.udata) }) {
 				if key.ident == uint64(pid) {
 					tell(q, key, q.procs[key])
+					p.stir()
 				}
 			}
 		}

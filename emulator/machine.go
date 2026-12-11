@@ -132,6 +132,7 @@ type Machine struct {
 	fifoPipes            map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles          map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
 	vnodeWatched         bool                       // a kqueue has watched a file for its changes (see kqvnode.go)
+	vnodesMade           uint64                     // how many such watches were ever made (see vnodeWatches)
 	fileWatched          bool                       // a kqueue has watched a regular file for reading or writing
 	fileChanges          map[hostFile]uint64        // monotonic write/truncate counter per regular host file for EV_CLEAR & waking kevent waiters
 	semaphores           map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
@@ -611,10 +612,22 @@ func (m *Machine) Close() {
 // clock).
 func (m *Machine) Run(timeout time.Duration) (err error) {
 	defer m.watchDumps()()
+	m.profile()
 	if m.multiCore() {
 		return m.runMultiCore(timeout)
 	}
-	return m.run(timeout, false, nil)
+	return m.runThere(timeout, false, nil)
+}
+
+// runThere is run, on the thread of the virtual CPU where the machine has one of the host's
+// (see vmDo): what the run does between a guest's turns, to its registers above all, is then
+// done where they are, and not handed over to that thread piece by piece.
+func (m *Machine) runThere(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
+	if m.backend == BackendUnicorn || vm.host == nil || vm.vcpuCount.Load() == 0 {
+		return m.run(timeout, warm, warmTarget)
+	}
+	vmDo(func() { err = m.run(timeout, warm, warmTarget) })
+	return err
 }
 
 func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (err error) {
@@ -822,6 +835,7 @@ const warmIdleTimerWindow = 250 * time.Millisecond
 func (m *Machine) schedule() bool {
 	if m.running != nil {
 		m.running.yield = false
+		m.running.stir()
 	}
 	warmTarget := m.warmTarget
 	var main *Process
@@ -845,7 +859,10 @@ func (m *Machine) schedule() bool {
 			return true
 		}
 		now := m.clock.now()
+		began := time.Now()
 		until, live, stuck := m.sweep(now)
+		spent.sweep.Add(int64(time.Since(began)))
+		spent.sweeps.Add(1)
 		if m.stopTriggered() {
 			return false
 		}

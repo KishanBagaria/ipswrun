@@ -1890,7 +1890,9 @@ func (e *vmEngine) runOnVCPU(c *vmVCPU, ctx *vmContext, begin, until, timeoutMic
 			c.needICache = c.needICache || needICache
 			return nil
 		}
+		began := time.Now()
 		exit, err := c.be.run(true)
+		spent.guest.Add(int64(time.Since(began)))
 		e.running.Store(false)
 		if err != nil {
 			return err

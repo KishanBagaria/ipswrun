@@ -150,6 +150,7 @@ var trivial = map[string]int64{
 
 // call runs a handler; touching unmapped or inaccessible guest memory yields onFault instead of ending the run.
 func (p *Process) call(h handler, args []uint64, onFault int64) (result int64) {
+	p.stir()
 	prev := p.checkProt
 	p.checkProt = true
 	defer func() {

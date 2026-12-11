@@ -80,7 +80,7 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 			p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of a link that is no file of the system volume, the home or a mount: "+sf.path, nil)
 			return nil, -eNOSYS
 		}
-		p.m.vnodeWatched = true
+		p.m.vnodeWatched, p.m.vnodesMade = true, p.m.vnodesMade+1
 		return w, 0
 	}
 	switch k, path := fdKindOf(f), f.base().path; {
@@ -94,12 +94,12 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 		kind := st.Mode & syscall.S_IFMT
 		if kind == syscall.S_IFREG && !p.m.fifos[hostFileOf(&st)] || kind == syscall.S_IFDIR || path == "/dev/null" {
 			w.file = hostFileOf(&st)
-			p.m.vnodeWatched = true
+			p.m.vnodeWatched, p.m.vnodesMade = true, p.m.vnodesMade+1
 			return w, 0
 		}
 	case (k == dirFD || k == cacheFD || k == dataFD) && path != "":
 		w.path = path
-		p.m.vnodeWatched = true
+		p.m.vnodeWatched, p.m.vnodesMade = true, p.m.vnodesMade+1
 		return w, 0
 	}
 	p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of what is no file or directory of the home, a mount or the system volume: "+f.base().path, nil)
@@ -124,23 +124,32 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 		if p.exited {
 			continue
 		}
-		for _, f := range p.fds {
-			uq, ok := f.(*userKqueue)
-			if !ok {
-				continue
-			}
-			for _, n := range uq.notes {
-				if n.vnode != nil {
-					each(n.vnode)
+		// A process's watches are its own to make and to end, so they are looked for again
+		// only once it has done something (see stir).
+		if !p.vnodesKnown || p.vnodesMade != m.vnodesMade { // or a watch was made since, which may be in a queue it shares
+			p.vnodes = p.vnodes[:0]
+			for _, f := range p.fds {
+				uq, ok := f.(*userKqueue)
+				if !ok {
+					continue
+				}
+				for _, n := range uq.notes {
+					if n.vnode != nil {
+						p.vnodes = append(p.vnodes, n.vnode)
+					}
 				}
 			}
+			for _, q := range p.kqueues {
+				for _, s := range q.vnodes {
+					if s.watch != nil {
+						p.vnodes = append(p.vnodes, s.watch)
+					}
+				}
+			}
+			p.vnodesKnown, p.vnodesMade = true, m.vnodesMade
 		}
-		for _, q := range p.kqueues {
-			for _, s := range q.vnodes {
-				if s.watch != nil {
-					each(s.watch)
-				}
-			}
+		for _, w := range p.vnodes {
+			each(w)
 		}
 	}
 }
@@ -322,6 +331,9 @@ func (p *Process) changeVnode(q *kqueue, c kevent) {
 
 // watchedVnodes makes an event of every file a kqueue watches that something has happened to.
 func (p *Process) watchedVnodes(q *kqueue) {
+	if len(q.vnodes) == 0 {
+		return
+	}
 	keys := slices.SortedFunc(maps.Keys(q.vnodes), func(a, b pipeWatch) int {
 		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
 	})

@@ -801,6 +801,9 @@ func hasSockEvents(f fd) bool {
 // watchedPipes makes an event of every end of a pipe a kqueue watches that can be read, or
 // written: with how much there is to read, or room to write, and whether the other end has gone.
 func (p *Process) watchedPipes(q *kqueue) {
+	if len(q.pipes) == 0 {
+		return
+	}
 	keys := slices.SortedFunc(maps.Keys(q.pipes), func(a, b pipeWatch) int {
 		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(b.filter, a.filter), cmp.Compare(a.udata, b.udata))
 	})

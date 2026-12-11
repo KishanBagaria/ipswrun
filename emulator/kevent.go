@@ -600,6 +600,7 @@ func (q *kqueue) deliverSignal(key watchKey, s *signalWatch) {
 // for a signal that it was sent, and reports whether any does.
 func (p *Process) signalled(number uint64) bool {
 	told := false
+	p.stir() // the events are left with its queues
 	for _, q := range p.kqueues {
 		keys := slices.SortedFunc(maps.Keys(q.signals), func(a, b watchKey) int {
 			return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(a.udata, b.udata))
@@ -638,9 +639,33 @@ func (p *Process) signalled(number uint64) bool {
 // the next timer is due (zero: none is armed).
 func (p *Process) serve(now time.Time) (next time.Time) {
 	p.cpuLook()
-	next = earlier(earlier(p.fireTimers(now), p.serveKevents()), p.ringTimer(now))
-	for _, id := range slices.Sorted(maps.Keys(p.kqueues)) {
-		q := p.kqueues[id]
+	// A process nothing has touched since it was last served (see stir) has the queues and the
+	// timers it had then, so they are not looked for again; and of its queues only those are
+	// looked at that time, or the state of a descriptor, a file or another queue, can make
+	// ready. Whatever else leaves a queue of its an event, or a port of its a message, stirs it.
+	still := p.still
+	p.still = true
+	timers := p.fireTimers(now, still)
+	still = still && p.still // a timer of its own that fired left a message, which stirs it
+	p.still = true           // unless serving it stirs it, which the next serving then sees
+	next = earlier(earlier(timers, p.serveKevents()), p.ringTimer(now))
+	queues := p.lively
+	if !still {
+		p.served = p.served[:0]
+		for _, id := range slices.Sorted(maps.Keys(p.kqueues)) {
+			p.served = append(p.served, p.kqueues[id])
+		}
+		queues = p.served
+		defer func() { // what of them time alone, or a descriptor's or a file's state, can make ready
+			p.lively = p.lively[:0]
+			for _, q := range p.served {
+				if len(q.timers) != 0 || len(q.pipes) != 0 || len(q.kqs) != 0 || len(q.vnodes) != 0 {
+					p.lively = append(p.lively, q)
+				}
+			}
+		}()
+	}
+	for _, q := range queues {
 		for ident, t := range q.timers {
 			if !t.armed {
 				continue
@@ -828,6 +853,9 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 
 // watchedKQs delivers EVFILT_READ events to q when a watched user kqueue has pending events.
 func (p *Process) watchedKQs(q *kqueue, now time.Time) (next time.Time) {
+	if len(q.kqs) == 0 {
+		return next
+	}
 	keys := slices.SortedFunc(maps.Keys(q.kqs), func(a, b pipeWatch) int {
 		return cmp.Or(cmp.Compare(a.ident, b.ident), cmp.Compare(b.filter, a.filter), cmp.Compare(a.udata, b.udata))
 	})
