@@ -100,6 +100,31 @@ type service struct {
 	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
 }
 
+// serviceGivenBack is a job giving up the receive right launchd gave it for a service of its
+// when it checked in: launchd has the right again. As measured of a Mac's launchd (macOS 27.2,
+// in a virtual machine, of a daemon that ends its right with mach_port_mod_refs): the send
+// rights there are for the port still name it, the job and any other process still find the
+// service, and the job is given the right again when it checks in again. WindowServer does so
+// with the HID event system's port as it starts. What was sent to the port waits.
+func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
+	for _, services := range []map[string]*service{m.services, m.userServices} {
+		for name, s := range services {
+			if s.port != q || s.provider != p || s.holder != nil || !s.active || q.owner != p {
+				continue
+			}
+			if r := p.names[q.name]; r != nil && r.port == q {
+				r.receive = false
+				p.forget(q.name)
+			}
+			p.portGone(q)
+			s.active = false
+			p.note("  launchd has the port of %s again, its job having given it up", name)
+			return true
+		}
+	}
+	return false
+}
+
 // launchd answers a message a process sent to its bootstrap port; false if it has no answer.
 func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	ports, payload, ok := xpcBody(msg.bits, raw)
@@ -1091,6 +1116,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		reply.set("error", int64(unknownService))
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
+	case checkIn && s.active && s.port.owner == p:
+		// The job has the service's right already. As measured of a Mac's launchd (macOS 27.2,
+		// in a virtual machine): a daemon that checks in again by bootstrap_check_in is told the
+		// service is already active (1103), and a second XPC listener by the name is given
+		// "Connection invalid" while the first goes on serving, as usermanagerd's second is.
+		// limit(unmeasured): that launchd's own answer to an XPC listener's second check-in is the 1103 bootstrap_check_in gives was not read, only that the listener is invalid
+		reply.set("error", int64(1103))
 	case checkIn:
 		s.active = true
 		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})

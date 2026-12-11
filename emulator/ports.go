@@ -381,6 +381,15 @@ func discard(m machMessage) {
 	}
 }
 
+// giveUp is the process ending its receive right to q, as destroy has it, unless the port is
+// one launchd has for a service of the process's job: launchd then has the right again.
+func (p *Process) giveUp(q *port) {
+	if q != nil && !q.dead && p.m.serviceGivenBack(p, q) {
+		return
+	}
+	destroy(q)
+}
+
 // destroy ends a port's receive right: what was queued is gone, whoever waits on it is told, and
 // so is every process that asked to know that its send rights now name nothing.
 func destroy(q *port) {
@@ -689,7 +698,7 @@ func machPortDestruct(p *Process, a []uint64) int64 {
 	for delta := int32(a[2]); delta < 0; delta++ {
 		p.releaseSend(name)
 	}
-	destroy(q)
+	p.giveUp(q)
 	return 0
 }
 
@@ -708,7 +717,7 @@ func migPortDestroy(p *Process, body []byte) migReply {
 			p.releaseSend(name)
 		}
 		if r.receive {
-			destroy(r.port)
+			p.giveUp(r.port)
 		}
 	}
 	return migCode(0)
@@ -729,7 +738,7 @@ func machPortModRefs(p *Process, a []uint64) int64 {
 		p.dropOnce(name)
 	case r == nil:
 	case a[2] == rightReceive && delta < 0 && r.receive:
-		destroy(r.port)
+		p.giveUp(r.port)
 	case a[2] == rightSend && delta > 0:
 		r.sends += int(delta)
 		r.port.sends += int(delta)

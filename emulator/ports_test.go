@@ -207,9 +207,24 @@ func TestPorts(t *testing.T) {
 		if checked.kind != xpcReceive || found.kind != xpcSend || checked.name != found.name || p.owned(found.name) == nil || p.owned(found.name).sends != 1 {
 			t.Errorf("checked in as %+v, found as %+v", checked, found)
 		}
-		// bootstrap_check_in asks with a routine of its own, and gets the same port.
-		if again, _ := ask(routineCheckInMach, "com.example.provided").values["port"].(xpcPort); again != checked {
-			t.Errorf("checked in as %+v, and by bootstrap_check_in as %+v", checked, again)
+		// A service the job has checked in is already active when it checks in again, by
+		// either routine.
+		for _, routine := range []uint32{routineCheckInMach, routineCheckIn} {
+			if d := ask(routine, "com.example.provided"); d.uint("error") != 1103 || d.values["port"] != nil {
+				t.Errorf("checking in again by routine %d: %v", routine, d)
+			}
+		}
+		// The job gives the right up, and launchd has it again: the service is still found, by
+		// the port it was, and the job is given the right when it checks in again.
+		p.giveUp(p.owned(checked.name))
+		if p.owned(checked.name) != nil {
+			t.Errorf("the job still has the right it gave up")
+		}
+		if again, _ := ask(routineLookUpLegacy, "com.example.provided").values["port"].(xpcPort); again.kind != xpcSend || p.names[again.name] == nil || p.names[again.name].port.dead {
+			t.Errorf("found once given up as %+v", again)
+		}
+		if again, _ := ask(routineCheckInMach, "com.example.provided").values["port"].(xpcPort); again.kind != xpcReceive || p.owned(again.name) == nil {
+			t.Errorf("checked in again as %+v", again)
 		}
 		if d := ask(routineCheckInMach, "com.example.other"); d.uint("error") != noSuchService {
 			t.Errorf("bootstrap_check_in of a service the guest does not provide: %v", d)
