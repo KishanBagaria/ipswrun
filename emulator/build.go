@@ -982,6 +982,7 @@ type launchdJob struct {
 	application            bool                          // and of the type Application: each process that has the framework its own
 	instances              bool                          // and one a process may have several of, each by an instance it names (_MultipleInstances)
 	service                map[string]any                // and what its Info.plist has as XPCService
+	bundleVersion          string                        // and its bundle's version (CFBundleVersion), if it says one
 	path                   string                        // the plist it is of
 	raw                    map[string]any                // the plist, with what it has conditions on settled
 	jetsam                 func(app bool) (int64, error) // the priority the build's jetsam properties give it, as an app or as not one
@@ -1269,6 +1270,7 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 			}
 			application := kind == "Application"
 			job := &launchdJob{Label: name, Program: program, MachServices: map[string]any{name: true}, agent: kind != "System", xpcService: true, application: application, service: service, path: at}
+			job.bundleVersion, _ = info["CFBundleVersion"].(string)
 			known := true
 			for key, v := range service {
 				switch key {

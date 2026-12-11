@@ -1756,6 +1756,9 @@ func (m *Machine) jobAttrs(target *Process) (*xpcDictionary, string) {
 	if target.plist.plist.ext != nil {
 		return m.extensionAttrs(target)
 	}
+	if target.plist.plist.xpcService {
+		return m.serviceBundleAttrs(target.plist.plist, target)
+	}
 	return m.plistAttrs(target.plist.plist, target)
 }
 
@@ -1798,6 +1801,35 @@ func (m *Machine) extensionAttrs(target *Process) (*xpcDictionary, string) {
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
 	}
 	return attrs.set("XPCServiceEndpoints", endpoints), ""
+}
+
+// serviceBundleAttrs is jobAttrs of the process of a framework's service bundle that is a job
+// of the system's or of a user's (the type System or User: see serviceBundles), as measured
+// natively (macOS 27.2) of ViewBridgeAuxiliary, a user's and root's, and of the others such a
+// Mac runs: named and identified as its bundle is, its path the bundle's, an XPC bundle and no
+// extension, service type 5, adaptive (1536), with transactions, never run at load or kept
+// alive, its one endpoint the service named as it is, and its bundle's version, which is 1.0.0
+// of a bundle that says none.
+//
+// limit(unmeasured): launchd is said to hold a framework's service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two)
+func (m *Machine) serviceBundleAttrs(job *launchdJob, target *Process) (*xpcDictionary, string) {
+	bundle, _, found := strings.Cut(job.Program, "/Contents/MacOS/")
+	if job.application || !found {
+		return nil, "an application's own service bundle, or one whose program is not in its bundle: not measured"
+	}
+	version := job.bundleVersion
+	if version == "" {
+		version = "1.0.0"
+	}
+	s := m.serviceIn(job.Label, job.agent)
+	endpoint := (&xpcDictionary{}).set("XPCServiceEndpointName", job.Label).
+		set("XPCServiceEndpointActive", s != nil && s.provider == target && s.active).
+		set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
+	return (&xpcDictionary{}).set("label", job.Label).set("bundle-id", job.Label).set("path", bundle).set("program", job.Program).
+		set("run-at-load", false).set("keep-alive", false).set("enable-transactions", true).
+		set("process-type", uint64(1536)).set("service-type", uint64(5)).set("jp-priority", int64(40)).
+		set("extension", false).set("XPCExtensionXPCBundle", true).set("XPCExtensionPID", int64(target.pid)).
+		set("version", version).set("XPCServiceEndpoints", []any{endpoint}), ""
 }
 
 // plistAttrs is jobAttrs by the job's plist: of a job that runs, or of one that does not

@@ -659,3 +659,38 @@ func TestLoginGivesTheUsersDomainTheLoginWindowsAuditSession(t *testing.T) {
 		}
 	})
 }
+
+// launchd says of a framework's service bundle's process what it was measured to say of
+// ViewBridgeAuxiliary's (routine 712, macOS 27.2): see serviceBundleAttrs.
+func TestServiceBundleAttrs(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const program = "/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary"
+		job := &launchdJob{Label: "com.apple.ViewBridgeAuxiliary", Program: program, MachServices: map[string]any{"com.apple.ViewBridgeAuxiliary": true}, agent: true, xpcService: true}
+		attrs, why := p.m.serviceBundleAttrs(job, p)
+		if attrs == nil {
+			t.Fatalf("no attributes: %s", why)
+		}
+		if n := len(attrs.keys); n != 15 {
+			t.Errorf("%d keys, want the 15 measured: %v", n, attrs.keys)
+		}
+		for key, want := range map[string]any{
+			"label": "com.apple.ViewBridgeAuxiliary", "bundle-id": "com.apple.ViewBridgeAuxiliary", "program": program,
+			"path": program[:len(program)-len("/Contents/MacOS/ViewBridgeAuxiliary")], "version": "1.0.0",
+			"process-type": uint64(1536), "service-type": uint64(5), "jp-priority": int64(40), "XPCExtensionPID": int64(p.pid),
+			"extension": false, "XPCExtensionXPCBundle": true, "run-at-load": false, "keep-alive": false, "enable-transactions": true,
+		} {
+			if got := attrs.valueOrNil(key); got != want {
+				t.Errorf("%s = %v, want %v", key, got, want)
+			}
+		}
+		job.bundleVersion = "371.8"
+		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs.valueOrNil("version") != "371.8" {
+			t.Errorf("version = %v, want the bundle's", attrs.valueOrNil("version"))
+		}
+		job.application = true
+		if attrs, _ = p.m.serviceBundleAttrs(job, p); attrs != nil {
+			t.Errorf("an application's own service bundle is said, unmeasured")
+		}
+	})
+}

@@ -459,13 +459,17 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	p.systemSession, p.plist = g.SystemSession, g.Job
 	// A job is the kind of process its plist says. A program run by hand is of its terminal's
 	// kind, an app's, as measured in a terminal of a Mac's (over ssh it is none, sshd being
-	// none). What a service bundle's process is was not measured.
+	// none). A framework's service bundle's process that is a job of the system's or a user's
+	// is adaptive: launchd says so of each such a Mac runs (routine 712's process-type 1536,
+	// macOS 27.2: see serviceBundleAttrs).
 	switch {
 	case g.Job == nil:
 		p.kind = 0x100
 	case g.Job.plist != nil && g.Job.plist.application:
 		p.kind = 0x100 // an app, as launchctl says of nsattributedstringagent (spawn type 1) in a virtual machine (macOS 27.2)
-	case g.Job.plist == nil || g.Job.plist.xpcService:
+	case g.Job.plist != nil && g.Job.plist.xpcService:
+		p.kind = 0x600
+	case g.Job.plist == nil:
 		p.kindUnknown = "a job with no plist to say its kind"
 	default:
 		kind, spelt, known := g.Job.plist.kind()
