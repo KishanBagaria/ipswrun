@@ -1193,14 +1193,22 @@ func (p *Process) may(start, size uint64, prot uint32) bool {
 const (
 	memNamedCreate = 0x020000 // new memory, of no address
 	memCopy        = 0x200000 // a copy of the caller's, made now
+	protIsMask     = 0x40     // VM_PROT_IS_MASK: as much of what is asked as the memory allows
 )
 
 // migMakeMemoryEntry (mach_make_memory_entry_64) names a stretch of memory with a port, by which
 // it can be mapped again, here or in a process the port is sent to: how large data is passed
 // along without copying it into a message. Unless a copy is asked for, the port names the
 // caller's memory itself, and a mapping of it that is not a copy is the same memory.
-// Enforces source max_protection (returning KERN_PROTECTION_FAILURE if permission exceeds it)
-// and records maxProt on the entry so mach_vm_map cannot elevate beyond it, as measured on macOS 27.2.1.
+// What is asked must be what the memory allows as it stands, its protection now and not the most
+// it may be given: more is KERN_PROTECTION_FAILURE. Asked as a mask (VM_PROT_IS_MASK, as
+// launchservicesd asks of the page it gives the window server to read), the entry is of as much
+// of what was asked as the memory allows, and fails so only if that is nothing. The entry holds
+// what it was made with, so mach_vm_map cannot go beyond it. As measured on macOS 27.2: of
+// memory held to reading by its maximum or by its protection alone, asked for reading and
+// writing, the failure, and with the mask an entry that maps for reading only; of memory that
+// allows nothing, and of a mask of nothing, the failure; and asked for nothing, with no mask,
+// an entry that maps for nothing.
 func migMakeMemoryEntry(p *Process, body []byte) migReply {
 	if len(body) < 68 {
 		return migCode(kernInvalidArg)
@@ -1223,25 +1231,30 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 	var entry *span
 	switch {
 	case how&(memNamedCreate|memCopy) == 0:
-		srcMax := uint32(protAll)
+		srcNow := uint32(protAll)
 		for at := start; at < start+size; {
 			r := p.findRegion(at)
 			if r == nil {
+				p.note("  mach_make_memory_entry(%#x, %#x, %#x): no memory at %#x", offset, size, how, at)
 				return migCode(kernInvalidArg)
 			}
-			srcMax &= r.maxProt()
+			srcNow &= r.prot()
 			at = r.end
 		}
-		if reqProt&^srcMax != 0 {
+		if how&protIsMask != 0 {
+			if reqProt &= srcNow; reqProt == 0 {
+				p.note("  mach_make_memory_entry(%#x, %#x, %#x): nothing of what was asked is allowed (%#x)", offset, size, how, srcNow)
+				return migCode(kernProtFailure)
+			}
+		}
+		if reqProt&^srcNow != 0 {
+			p.note("  mach_make_memory_entry(%#x, %#x, %#x): more than the memory allows (%#x)", offset, size, how, srcNow)
 			return migCode(kernProtFailure)
 		}
 		entry = p.share(start, size)
 		if entry != nil {
-			if reqProt != 0 {
-				entry.maxProt = reqProt
-			} else {
-				entry.maxProt = srcMax
-			}
+			// Asked for nothing it is made, and maps for nothing (measured).
+			entry.maxProt = reqProt
 		}
 	case how&memNamedCreate != 0:
 		if s := p.m.newShared(size); s != nil {
@@ -1272,6 +1285,7 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 		}
 	}
 	if entry == nil {
+		p.note("  mach_make_memory_entry(%#x, %#x, %#x): memory that cannot be shared", offset, size, how)
 		return migCode(kernInvalidArg)
 	}
 	entry.of.retain()
@@ -1300,9 +1314,22 @@ func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 	if r := asker.names[le.Uint32(body[28:])]; r != nil && r.port.memory != nil {
 		entry, from, copied := r.port.memory, le.Uint64(body[76:]), le.Uint32(body[84:]) != 0
 		if from > entry.size || align(size, pageSize) > entry.size-from || !entry.of.window(entry.off+from, size) {
+			asker.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d) of an entry of %#x from %#x: more than the entry has", addr, size, flags, curProt, maxProt, entry.size, from)
 			return migCode(kernInvalidArg)
 		}
+		// A protection asked as a mask (VM_PROT_IS_MASK, as the window server maps the page
+		// launchservicesd gives it) is as much of it as the entry allows; asked outright, more
+		// than the entry allows is KERN_INVALID_RIGHT. Each of the two is its own: as measured
+		// natively (macOS 27.2) of entries for reading, for reading and writing and for
+		// nothing, each mapped with and without the mask in either.
+		if le.Uint32(body[88:])&protIsMask != 0 {
+			curProt &= entry.maxProt
+		}
+		if le.Uint32(body[92:])&protIsMask != 0 {
+			maxProt &= entry.maxProt
+		}
 		if curProt&^entry.maxProt != 0 || maxProt&^entry.maxProt != 0 {
+			asker.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d) of an entry: more than the entry allows (%d)", addr, size, flags, curProt, maxProt, entry.maxProt)
 			return migCode(kernInvalidRight)
 		}
 		what = allocation{kind: sharedRegion, shared: entry.of, off: entry.off + from, name: "memory entry"}
@@ -1315,6 +1342,7 @@ func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 	what.deny = denied(curProt)
 	start, ok := p.vmMap(addr, size, mask, flags, what)
 	if !ok {
+		asker.note("  mach_vm_map(%#x, %#x, flags %#x, prot %d/%d): no room", addr, size, flags, curProt, maxProt)
 		return migCode(kernNoSpace)
 	}
 	if mapped := p.findRegion(start); mapped != nil {
@@ -1377,7 +1405,7 @@ func migVMRemap(p *Process, body []byte) migReply {
 	if !ok {
 		return migCode(kernNoSpace)
 	}
-	p.note("  mach_vm_remap(%#x, %#x, prot %d/%d) = %#x", source, size, curProt, maxProt, start)
+	p.note("  mach_vm_remap(%#x, %#x, prot %d/%d) = %#x (%s, kind %d, copy asked %v, shared %v)", source, size, curProt, maxProt, start, r.name, r.kind, copied, what.kind == sharedRegion)
 	if second := p.findRegion(start); second != nil {
 		second.setMaxProt(maxProt)
 		if inh := le.Uint32(body[88:]); inh <= inheritNone {

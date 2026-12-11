@@ -270,33 +270,85 @@ func TestVMMapZeroAndShareProtNone(t *testing.T) {
 		if kr := p.vmProtect(base, 2*pageSize, false, 0); kr != 0 {
 			t.Fatalf("vmProtect(PROT_NONE) = %d", kr)
 		}
-		// mach_make_memory_entry_64 with RW (<= maxProt RW) on PROT_NONE region must succeed.
+		// An entry is of what the memory allows as it stands (measured natively, macOS 27.2):
+		// asked for reading or writing of memory that allows nothing it fails; asked for
+		// nothing it is made, and maps for nothing.
 		entryBody := make([]byte, 68)
 		le.PutUint64(entryBody[48:], 2*pageSize)
 		le.PutUint64(entryBody[56:], base)
-		le.PutUint32(entryBody[64:], protRead|protWrite)
+		for _, how := range []uint32{protRead | protWrite, protRead, protIsMask | protRead | protWrite} {
+			le.PutUint32(entryBody[64:], how)
+			if rep := migMakeMemoryEntry(p, entryBody); rep.complex || le.Uint32(rep.body[8:]) != kernProtFailure {
+				t.Fatalf("migMakeMemoryEntry(%#x) on PROT_NONE = %x, want KERN_PROTECTION_FAILURE", how, rep.body)
+			}
+		}
+		le.PutUint32(entryBody[64:], 0)
 		entryRep := migMakeMemoryEntry(p, entryBody)
 		if !entryRep.complex {
-			t.Fatalf("migMakeMemoryEntry on PROT_NONE failed: %x", entryRep.body)
+			t.Fatalf("migMakeMemoryEntry for nothing on PROT_NONE failed: %x", entryRep.body)
 		}
 		entryPort := le.Uint32(entryRep.body[4:])
-		// Map the memory entry readable and verify materialized page 0 preserved and page 1 zero.
 		mb := make([]byte, 100)
 		le.PutUint32(mb[28:], entryPort)
 		le.PutUint64(mb[56:], 2*pageSize)
 		le.PutUint32(mb[72:], 1)
 		le.PutUint32(mb[88:], protRead)
 		le.PutUint32(mb[92:], protRead)
+		if kr := le.Uint32(migVMMap(p, mb).body[8:]); kr != kernInvalidRight {
+			t.Fatalf("migVMMap for reading of an entry made for nothing = %d, want KERN_INVALID_RIGHT", kr)
+		}
+
+		// Memory held to reading, asked for reading and writing: the failure, and with the mask
+		// an entry that maps for reading and no more, of the same memory.
+		ro, ok := p.vmMap(0, pageSize, protRead|protWrite, 1, allocation{name: "held to reading"})
+		if !ok {
+			t.Fatal("vmMap failed")
+		}
+		p.write(ro, []byte("secret"))
+		if kr := p.vmProtect(ro, pageSize, true, protRead); kr != 0 {
+			t.Fatalf("vmProtect(max read) = %d", kr)
+		}
+		le.PutUint64(entryBody[48:], pageSize)
+		le.PutUint64(entryBody[56:], ro)
+		le.PutUint32(entryBody[64:], 0x400000|protRead|protWrite)
+		if rep := migMakeMemoryEntry(p, entryBody); rep.complex || le.Uint32(rep.body[8:]) != kernProtFailure {
+			t.Fatalf("migMakeMemoryEntry for writing of memory held to reading = %x", rep.body)
+		}
+		le.PutUint32(entryBody[64:], 0x400000|protIsMask|protRead|protWrite)
+		masked := migMakeMemoryEntry(p, entryBody)
+		if !masked.complex {
+			t.Fatalf("migMakeMemoryEntry as a mask of memory held to reading failed: %x", masked.body)
+		}
+		le.PutUint32(mb[28:], le.Uint32(masked.body[4:]))
+		le.PutUint64(mb[56:], pageSize)
+		le.PutUint32(mb[88:], protRead|protWrite)
+		le.PutUint32(mb[92:], protRead|protWrite)
+		if kr := le.Uint32(migVMMap(p, mb).body[8:]); kr != kernInvalidRight {
+			t.Fatalf("migVMMap for writing of a masked entry = %d, want KERN_INVALID_RIGHT", kr)
+		}
+		// Mapped with a mask it is as much as the entry allows, each protection by its own.
+		le.PutUint32(mb[88:], protRead|protWrite)
+		le.PutUint32(mb[92:], protIsMask|protRead|protWrite)
+		if kr := le.Uint32(migVMMap(p, mb).body[8:]); kr != kernInvalidRight {
+			t.Fatalf("migVMMap for writing, with the mask in the maximum alone = %d, want KERN_INVALID_RIGHT", kr)
+		}
+		le.PutUint32(mb[88:], protIsMask|protRead|protWrite)
+		le.PutUint32(mb[92:], protIsMask|protRead|protWrite)
 		mrep := migVMMap(p, mb)
 		if kr := le.Uint32(mrep.body[8:]); kr != 0 {
-			t.Fatalf("migVMMap of PROT_NONE memory entry = %d", kr)
+			t.Fatalf("migVMMap as a mask of a masked entry = %d", kr)
 		}
-		mapped := le.Uint64(mrep.body[12:])
-		if got := string(p.read(mapped, 6)); got != "secret" {
-			t.Fatalf("mapped page 0 = %q, want secret", got)
+		if r := p.findRegion(le.Uint64(mrep.body[12:])); r == nil || r.prot() != protRead || r.maxProt() != protRead {
+			t.Fatalf("mapped as a mask, the memory is not for reading alone")
 		}
-		if got := p.read(mapped+pageSize, 8); string(got) != "\x00\x00\x00\x00\x00\x00\x00\x00" {
-			t.Fatalf("mapped page 1 = %x, want zeros", got)
+		le.PutUint32(mb[88:], protRead)
+		le.PutUint32(mb[92:], protRead)
+		mrep = migVMMap(p, mb)
+		if kr := le.Uint32(mrep.body[8:]); kr != 0 {
+			t.Fatalf("migVMMap for reading of a masked entry = %d", kr)
+		}
+		if got := string(p.read(le.Uint64(mrep.body[12:]), 6)); got != "secret" {
+			t.Fatalf("the masked entry's memory = %q, want secret", got)
 		}
 	})
 }
