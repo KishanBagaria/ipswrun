@@ -1,13 +1,425 @@
 package emulator
 
-// kpiVnodeOpen is vnode_open(path, fmode, cmode, flags, &vnode, context): a kext's opening of a
-// file by its path, as the APFS container opens its own device node (/dev/disk1) when a program
-// asks its user client for what it reads the container again for. The kernel's own walks the
-// path from the root of the files as the process the thread is of has it, and the vnode it
-// would give is of a device opened through the kernel's own processes and their read-only
-// parts (spec_open asks the thread's process): the files and the processes here are the
-// emulator's, and the kernel has none of its own (no kernproc, no root). It stops the run by
-// name, where the kernel's code would fault on what is not there.
+import (
+	"slices"
+	"strings"
+)
+
+// The kernel's files, as a kext sees them through the BSD KPI: here the kernel has no root
+// filesystem and no process of its own, so its own vnode layer cannot be run (a path walk needs
+// the root, a vnode's making and a device's opening need the kernel's process). What a kext
+// reaches a file by are the kernel's exported calls, a vnode being opaque to it, and those are
+// answered here for the one kind of file there is beneath them: a disk's device node, which is
+// the device switch entry Apple's storage driver registered (bdevsw_add, cdevsw_add: the
+// kernel's own tables), opened, asked and closed as the kernel's spec layer does.
+//
+// A vnode is an address nothing is mapped at, so that a call that is not answered here faults
+// on it and is named, where it would read something made up.
+
+const kextVnodeBase uint64 = 0x0000_0050_0000_0000
+
+const (
+	vnodeBlock = 3 // VBLK
+	vnodeChar  = 4 // VCHR
+	modeChar   = 0o020000
+	modeBlock  = 0o060000
+)
+
+type kextVnode struct {
+	name      string
+	dev       uint32
+	kind      int // vnodeBlock or vnodeChar
+	iocount   int
+	usecount  int
+	opens     int  // si_opencount
+	mountedOn bool // SI_MOUNTEDON
+}
+
+// deviceNode is the vnode of the device node /dev/<name>, which there is one of for a node.
+// A disk's nodes are what its medium's BSD client made (IOMediaBSDClient: devfs_make_node for
+// the block and the raw device), which says of the medium what it made them as: its BSD name
+// and the device switch's major and minor.
+//
+// limit(divergence): the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run
+func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
+	name, isDev := strings.CutPrefix(path, "/dev/")
+	if !isDev || name == "" || strings.Contains(name, "/") {
+		return 0, nil
+	}
+	for at, v := range k.vnodes {
+		if v.name == name {
+			return at, v
+		}
+	}
+	bsd, kind := name, vnodeBlock
+	if raw, isRaw := strings.CutPrefix(name, "rdisk"); isRaw {
+		bsd, kind = "disk"+raw, vnodeChar
+	}
+	copyProp := k.symByName["__ZNK15IORegistryEntry12copyPropertyEPKc"]
+	str := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	num := k.symByName["__ZNK8OSNumber18unsigned32BitValueEv"]
+	if copyProp == 0 || str == 0 || num == 0 {
+		stopKind(StopUnimplemented, "kext host: a device node is found by its medium's properties, and the kernel's calls that read them are not all among its symbols")
+	}
+	property := func(obj uint64, key string, class ...string) uint64 {
+		c := k.allocCString(key)
+		defer k.free(c)
+		v := k.call(copyProp, obj, c)
+		if v != 0 && !slices.Contains(class, k.objectClassName(v)) {
+			k.releaseOSObject(v)
+			return 0
+		}
+		return v
+	}
+	for obj, registered := range k.registered {
+		if !registered {
+			continue
+		}
+		n := property(obj, "BSD Name", "OSString", "OSSymbol")
+		if n == 0 {
+			continue
+		}
+		is := k.cstr(k.call(str, n)) == bsd
+		k.releaseOSObject(n)
+		if !is {
+			continue
+		}
+		major, minor := property(obj, "BSD Major", "OSNumber"), property(obj, "BSD Minor", "OSNumber")
+		if major == 0 || minor == 0 {
+			return 0, nil
+		}
+		v := &kextVnode{name: name, kind: kind, dev: uint32(k.call(num, major))<<24 | uint32(k.call(num, minor))&0xFFFFFF}
+		k.releaseOSObject(major)
+		k.releaseOSObject(minor)
+		if k.vnodes == nil {
+			k.vnodes = map[uint64]*kextVnode{}
+		}
+		at := kextVnodeBase + uint64(len(k.vnodes)+1)<<12
+		k.vnodes[at] = v
+		return at, v
+	}
+	return 0, nil
+}
+
+// vnodeAt is the vnode a kext hands a call, which stops the run at one that is none of these.
+func (k *kextHost) vnodeAt(at uint64, call string) *kextVnode {
+	v := k.vnodes[at]
+	if v == nil {
+		stopKind(StopUnimplemented, "kext %s of %#x, which is not a vnode the host made\n%s", call, at, k.backtrace())
+	}
+	return v
+}
+
+// deviceSwitch is the entry of the kernel's device switch a vnode's device has: bdevsw or
+// cdevsw, which are the kernel's own tables (sys/conf.h, what bdevsw_add and cdevsw_add fill),
+// and in it the function at a field of struct bdevsw or cdevsw.
+func (k *kextHost) deviceSwitch(v *kextVnode, blockField, charField uint64) uint64 {
+	table, size, field := "_bdevsw", uint64(56), blockField
+	if v.kind == vnodeChar {
+		table, size, field = "_cdevsw", 112, charField
+	}
+	at := k.symByName[table]
+	if at == 0 {
+		stopKind(StopUnimplemented, "kext host: the kernel's device switch (%s) is not among its symbols\n%s", table[1:], k.backtrace())
+	}
+	fn := k.u64(at+uint64(v.dev>>24)*size+field) & 0x0000_FFFF_FFFF_FFFF
+	if fn == 0 {
+		stopKind(StopUnimplemented, "kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch\n%s", v.name, v.dev>>24, v.dev&0xFFFFFF, k.backtrace())
+	}
+	return fn
+}
+
+func (v *kextVnode) mode() uint64 {
+	if v.kind == vnodeChar {
+		return modeChar
+	}
+	return modeBlock
+}
+
+// openDevice is spec_open: the device's own open, counted, which a block device that a
+// filesystem is mounted on refuses (vfs_mountedon).
+//
+// limit(divergence): opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back
+func (k *kextHost) openDevice(v *kextVnode, mode, ctx uint64) uint64 {
+	if v.kind == vnodeBlock && v.mountedOn {
+		return 16 // EBUSY
+	}
+	if err := k.call(k.deviceSwitch(v, 0, 0), uint64(v.dev), mode, v.mode(), k.contextProc(ctx)) & 0xFFFFFFFF; err != 0 {
+		return err
+	}
+	v.opens++
+	return 0
+}
+
+// kpiVnodeOpen is vnode_open(path, fmode, cmode, flags, &vnode, context): an in-kernel open,
+// which hands the vnode over opened, with a use and an I/O reference (vn_open_auth).
 func kpiVnodeOpen(k *kextHost) {
-	stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): the kernel has no files or processes of its own here to open a path with\n%s", k.cstr(k.x(0)), k.x(1), k.backtrace())
+	path, mode, vpp, ctx := k.cstr(k.x(0)), k.x(1)&0xFFFFFFFF, k.x(4), k.x(5)
+	at, v := k.deviceNode(path)
+	if v == nil {
+		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): the kernel has no files of its own here but the disks' device nodes\n%s", path, mode, k.backtrace())
+	}
+	if mode&^3 != 0 {
+		stopKind(StopUnimplemented, "kext vnode_open(%q, mode %#x): only an open to read or write is known\n%s", path, mode, k.backtrace())
+	}
+	if err := k.openDevice(v, mode, ctx); err != 0 {
+		k.setX(0, err)
+		return
+	}
+	v.usecount++
+	v.iocount++
+	k.write(vpp, le64(at))
+	k.setX(0, 0)
+}
+
+// kpiVnodeLookup is vnode_lookup(path, flags, &vnode, context): the vnode a path names, with an
+// I/O reference.
+func kpiVnodeLookup(k *kextHost) {
+	path, flags := k.cstr(k.x(0)), k.x(1)&0xFFFFFFFF
+	at, v := k.deviceNode(path)
+	if v == nil || flags != 0 {
+		stopKind(StopUnimplemented, "kext vnode_lookup(%q, flags %#x): the kernel has no files of its own here but the disks' device nodes\n%s", path, flags, k.backtrace())
+	}
+	v.iocount++
+	k.write(k.x(2), le64(at))
+	k.setX(0, 0)
+}
+
+func kpiVnodeVtype(k *kextHost) { k.setX(0, uint64(k.vnodeAt(k.x(0), "vnode_vtype").kind)) }
+
+func kpiVnodeSpecRdev(k *kextHost) { k.setX(0, uint64(k.vnodeAt(k.x(0), "vnode_specrdev").dev)) }
+
+// kpiVnodePut is vnode_put: an I/O reference given back.
+func kpiVnodePut(k *kextHost) {
+	v := k.vnodeAt(k.x(0), "vnode_put")
+	if v.iocount == 0 {
+		stopf("kext vnode_put of /dev/%s, which has no I/O reference\n%s", v.name, k.backtrace())
+	}
+	v.iocount--
+	k.setX(0, 0)
+}
+
+// kpiVnodeGetWithRef is vnode_getwithref: an I/O reference taken by one that holds a use
+// reference, which a device node's vnode, never reclaimed here, always gives.
+func kpiVnodeGetWithRef(k *kextHost) {
+	v := k.vnodeAt(k.x(0), "vnode_getwithref")
+	if v.usecount == 0 {
+		stopf("kext vnode_getwithref of /dev/%s, which has no use reference\n%s", v.name, k.backtrace())
+	}
+	v.iocount++
+	k.setX(0, 0)
+}
+
+// kpiVnodeRef and kpiVnodeRele are vnode_ref and vnode_rele: a use reference taken (by one
+// holding an I/O reference) and given back.
+func kpiVnodeRef(k *kextHost) {
+	k.vnodeAt(k.x(0), "vnode_ref").usecount++
+	k.setX(0, 0)
+}
+
+func kpiVnodeRele(k *kextHost) {
+	v := k.vnodeAt(k.x(0), "vnode_rele")
+	if v.usecount == 0 {
+		stopf("kext vnode_rele of /dev/%s, which has no use reference\n%s", v.name, k.backtrace())
+	}
+	v.usecount--
+}
+
+// kpiVnodeClose is vnode_close(vnode, flags, context): vn_close, which gives the open's use
+// reference back and closes the device at its last close (spec_close), and then the I/O
+// reference.
+func kpiVnodeClose(k *kextHost) {
+	v, flags, ctx := k.vnodeAt(k.x(0), "vnode_close"), k.x(1)&0xFFFFFFFF, k.x(2)
+	if v.opens == 0 || v.usecount == 0 || v.iocount == 0 {
+		stopf("kext vnode_close of /dev/%s, which is not open (%d opens, %d uses, %d I/O references)\n%s", v.name, v.opens, v.usecount, v.iocount, k.backtrace())
+	}
+	v.usecount--
+	v.opens--
+	err := uint64(0)
+	if v.opens == 0 {
+		err = k.call(k.deviceSwitch(v, 8, 8), uint64(v.dev), flags, v.mode(), k.contextProc(ctx)) & 0xFFFFFFFF
+	}
+	v.iocount--
+	k.setX(0, err)
+}
+
+// kpiVnodeSetMountedOn is vnode_setmountedon: a filesystem says a device is mounted on, which
+// has a later open of it refused.
+func kpiVnodeSetMountedOn(k *kextHost) { k.vnodeAt(k.x(0), "vnode_setmountedon").mountedOn = true }
+
+func kpiVnodeClearMountedOn(k *kextHost) {
+	k.vnodeAt(k.x(0), "vnode_clearmountedon").mountedOn = false
+}
+
+// kpiVnopIoctl is VNOP_IOCTL(vnode, command, data, fflag, context), which for a device is the
+// device's own ioctl (spec_ioctl).
+//
+// limit(divergence): a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads)
+func kpiVnopIoctl(k *kextHost) {
+	v := k.vnodeAt(k.x(0), "VNOP_IOCTL")
+	k.setX(0, k.call(k.deviceSwitch(v, 24, 32), uint64(v.dev), k.x(1), k.x(2), k.x(3)&0xFFFFFFFF, k.contextProc(k.x(4)))&0xFFFFFFFF)
+}
+
+// A context (vfs_context_t) is who a call on a file is made for: a thread and the credential it
+// acts as. It is opaque to a kext, which gets the current one, the kernel's, or a copy of one,
+// and asks it for its process and whether it is the superuser's. Here one is a process, or the
+// kernel, and like a vnode an address nothing is mapped at.
+
+const kextContextBase uint64 = 0x0000_0051_0000_0000
+
+type kextContext struct {
+	p      *Process // nil: the kernel's
+	made   bool     // by vfs_context_create, which vfs_context_rele gives back
+	kernel bool     // vfs_context_kernel's own, and not the current one of a kernel thread
+}
+
+func (k *kextHost) newContext(c kextContext) uint64 {
+	if k.contexts == nil {
+		k.contexts = map[uint64]*kextContext{}
+	}
+	k.contextNext++
+	at := kextContextBase + k.contextNext<<4
+	k.contexts[at] = &c
+	return at
+}
+
+// currentContext is vfs_context_current: the calling process's, one for each.
+func (k *kextHost) currentContext() uint64 {
+	for at, c := range k.contexts {
+		if !c.made && !c.kernel && c.p == k.caller {
+			return at
+		}
+	}
+	return k.newContext(kextContext{p: k.caller})
+}
+
+// kernelContext is vfs_context_kernel: the kernel's own, which is the kernel's (its code names
+// it without a call, and makes copies of it for itself, which are the kernel's too).
+func (k *kextHost) kernelContext() uint64 {
+	if k.kernelCtx == 0 {
+		fn := k.symByName["_vfs_context_kernel"]
+		if fn == 0 {
+			stopKind(StopUnimplemented, "kext host: the kernel's vfs_context_kernel is not among its symbols\n%s", k.backtrace())
+		}
+		k.kernelCtx = k.call(fn)
+	}
+	return k.kernelCtx
+}
+
+// contextAt is the context a kext hands a call: one the host made, the kernel's own, or nil for
+// one the kernel's own code made for itself, which the kernel's own code is left to answer.
+func (k *kextHost) contextAt(at uint64) *kextContext {
+	if c := k.contexts[at]; c != nil {
+		return c
+	}
+	if at != 0 && at == k.kernelContext() {
+		return &kextContext{kernel: true}
+	}
+	if at&^0xFFFF_FFFF == kextContextBase {
+		stopf("kext host: a context the host made is used after it was given back (%#x)\n%s", at, k.backtrace())
+	}
+	return nil
+}
+
+// contextProc is vfs_context_proc: the process a context is of. The kernel's own process there
+// is none of here, as current_proc says in a kernel thread.
+func (k *kextHost) contextProc(at uint64) uint64 {
+	if at == 0 {
+		return k.bsdProcFor(k.caller) // a call that takes no context takes the current one
+	}
+	c := k.contextAt(at)
+	if c == nil {
+		stopKind(StopUnimplemented, "kext host: a device is opened or asked for a context of the kernel's own making (%#x)\n%s", at, k.backtrace())
+	}
+	return k.bsdProcFor(c.p)
+}
+
+func kpiVfsContextCurrent(k *kextHost) { k.setX(0, k.currentContext()) }
+
+// kpiVfsContextCreate is vfs_context_create(context): a copy of one, or of the current one.
+func kpiVfsContextCreate(k *kextHost) {
+	of := &kextContext{p: k.caller}
+	if at := k.x(0); at != 0 {
+		if of = k.contextAt(at); of == nil || of.kernel {
+			k.passThrough = true // the kernel's own, copied by the kernel's own code
+			return
+		}
+	}
+	k.setX(0, k.newContext(kextContext{p: of.p, made: true}))
+}
+
+func kpiVfsContextRele(k *kextHost) {
+	at := k.x(0)
+	c := k.contextAt(at)
+	if c == nil || c.kernel {
+		k.passThrough = true
+		return
+	}
+	if !c.made {
+		stopf("kext vfs_context_rele of a context that vfs_context_create did not make\n%s", k.backtrace())
+	}
+	delete(k.contexts, at)
+	k.setX(0, 0)
+}
+
+func kpiVfsContextProc(k *kextHost) {
+	if k.contextAt(k.x(0)) == nil {
+		k.passThrough = true
+		return
+	}
+	k.setX(0, k.contextProc(k.x(0)))
+}
+
+func kpiVfsContextPid(k *kextHost) {
+	c := k.contextAt(k.x(0))
+	if c == nil {
+		k.passThrough = true
+		return
+	}
+	if c.p != nil {
+		k.setX(0, uint64(c.p.pid))
+		return
+	}
+	k.setX(0, 0)
+}
+
+// kpiVfsContextSuser is vfs_context_suser: 0 for the superuser, as the kernel is, and EPERM.
+func kpiVfsContextSuser(k *kextHost) {
+	c := k.contextAt(k.x(0))
+	switch {
+	case c == nil:
+		k.passThrough = true
+	case c.p == nil || c.p.uid == 0:
+		k.setX(0, 0)
+	default:
+		k.setX(0, 1)
+	}
+}
+
+func kpiVfsContextIsSuser(k *kextHost) {
+	c := k.contextAt(k.x(0))
+	switch {
+	case c == nil:
+		k.passThrough = true
+	case c.p == nil || c.p.uid == 0:
+		k.setX(0, 1)
+	default:
+		k.setX(0, 0)
+	}
+}
+
+// kpiVfsContextUcred is vfs_context_ucred: the credential a context acts as, which is lent and
+// not given (the process keeps it).
+func kpiVfsContextUcred(k *kextHost) {
+	c := k.contextAt(k.x(0))
+	if c == nil || c.kernel {
+		k.passThrough = true // the kernel's own credential, which the kernel's context has
+		return
+	}
+	if c.p == nil {
+		stopKind(StopUnimplemented, "kext vfs_context_ucred in a kernel thread: the kernel has no credential of its own here\n%s", k.backtrace())
+	}
+	at := k.credFor(c.p)
+	k.unrefCred(at)
+	k.setX(0, at)
 }

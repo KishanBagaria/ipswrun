@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 93 files |
-| Structured `// limit(...)` annotations | 96 |
-| Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 769 sites across 94 files |
+| Structured `// limit(...)` annotations | 102 |
+| Source-comment epistemic caveats | 216 (87 source-only, 11 sip-off, 23 ios-unmeasured, 94 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -94,6 +94,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kernelprofiles.go`](emulator/kernelprofiles.go) | 4 | unimplemented |
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
+| [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
 | [`emulator/kext_cred.go`](emulator/kext_cred.go) | 7 | stopKind |
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
@@ -107,7 +108,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 10 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
-| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 1 | stopKind |
+| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 10 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
@@ -654,6 +655,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kext_bufs.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kextHost.bufAt` | `stopKind` | kext %s of %#x, which is not a buffer the host made |
+| `kextHost.strategy` | `stopKind` | kext %s of a buffer of /dev/%s, which is not a block device |
+| `kpiBufBrelse` | `stopKind` | kext buf_brelse of a buffer to be written later, locked, or with a callback still to run (flags %#x) |
+| `kpiBufGetblk` | `stopKind` | kext buf_getblk(/dev/%s, block %d) while a buffer of the block is busy: the wait for it is not modelled |
+| `kpiBufGetblk` | `stopKind` | kext buf_getblk(/dev/%s, block %d, %d bytes, operation %#x): only a block device's metadata buffer is known |
+
+</details>
+
+<details>
 <summary><code>emulator/kext_cred.go</code> (7)</summary>
 
 | Function | Kind | Message |
@@ -853,11 +867,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_vnodes.go</code> (1)</summary>
+<summary><code>emulator/kext_vnodes.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): the kernel has no files or processes of its own here to open a path with |
+| `kextHost.contextProc` | `stopKind` | kext host: a device is opened or asked for a context of the kernel's own making (%#x) |
+| `kextHost.deviceNode` | `stopKind` | kext host: a device node is found by its medium's properties, and the kernel's calls that read them are not all among its symbols |
+| `kextHost.deviceSwitch` | `stopKind` | kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch |
+| `kextHost.deviceSwitch` | `stopKind` | kext host: the kernel's device switch (%s) is not among its symbols |
+| `kextHost.kernelContext` | `stopKind` | kext host: the kernel's vfs_context_kernel is not among its symbols |
+| `kextHost.vnodeAt` | `stopKind` | kext %s of %#x, which is not a vnode the host made |
+| `kpiVfsContextUcred` | `stopKind` | kext vfs_context_ucred in a kernel thread: the kernel has no credential of its own here |
+| `kpiVnodeLookup` | `stopKind` | kext vnode_lookup(%q, flags %#x): the kernel has no files of its own here but the disks' device nodes |
+| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): only an open to read or write is known |
+| `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): the kernel has no files of its own here but the disks' device nodes |
 
 </details>
 
@@ -1697,10 +1720,15 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
+| `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
+| `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |
+| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads) |
+| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back |
+| `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
@@ -1732,6 +1760,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an extension submitted again with a service that says other than the first did is from then on started as the later says; whether launchd takes the later or keeps the first could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to hold a framework's service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to _spawn_via_launchd (routine 817) is read from libxpc's use of it, not measured: that a job already running is answered with its pid, and the answer for a label of no job or from any process but the login window after a login, were not found |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for; what it says to a daemon or an agent of a plist's, which is no extension, was not measured and stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen |
@@ -1920,7 +1949,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (95)</summary>
+<summary>Other unmeasured (94)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1973,7 +2002,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | One whose other end has gone is connected no more, to the source, and may connect again, which was not measured. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | the second waits, on a Mac, and for how long was not measured |
 | [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |
-| [`emulator/machine.go`](emulator/machine.go) | A job is the kind of process its plist says. A program run by hand is of its terminal's kind, an app's, as measured in a terminal of a Mac's (over ssh it is none, sshd being none). What a service bundle's process is was not measured. |
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/mincore.go`](emulator/mincore.go) | Of a file's page that this process did not touch a Mac says what its other processes have read (0x03 of the shared cache in use, 0 of a file not read, as measured): that stops, and so does what was not measured to be told from here: memory… |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |

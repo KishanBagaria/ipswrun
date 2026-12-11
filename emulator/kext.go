@@ -173,17 +173,23 @@ type kextHost struct {
 	threadCalls       map[uint64]*kextThreadCall // thread_call_t -> what it runs
 	threadCallQueue   []uint64                   // those entered and not yet run, in order
 	callDepth         int
-	kernelThreads     []*kextKernelThread          // threads kexts started once the kernel was up (kext_threads.go)
-	inPlace           []kextInPlaceFrame           // waits of code that cannot be parked, innermost last (kext_threads.go)
-	runnableThreads   []*kextKernelThread          // those of them that are to run, in order
-	thread            *kextKernelThread            // the one running, if one is
-	parking           bool                         // the running thread has gone to sleep
-	rootDomain        uint64                       // the root power domain, once a kext has asked for it (resources.go)
-	resourcesWorkLoop uint64                       // shared IOWorkLoop for IOResources::getWorkLoop when !bootsIOKit()
-	rootNub           uint64                       // the platform expert's device, the root of the service plane (kext_platform.go)
-	ro                *kextROZones                 // the kernel's read-only zones (kext_zones.go)
-	devices           []kextDeviceRange            // devices whose registers kexts map (kext_mmio.go)
-	creds             map[uint64]*kextCred         // the credentials kexts hold (kext_cred.go)
+	kernelThreads     []*kextKernelThread     // threads kexts started once the kernel was up (kext_threads.go)
+	inPlace           []kextInPlaceFrame      // waits of code that cannot be parked, innermost last (kext_threads.go)
+	runnableThreads   []*kextKernelThread     // those of them that are to run, in order
+	thread            *kextKernelThread       // the one running, if one is
+	parking           bool                    // the running thread has gone to sleep
+	rootDomain        uint64                  // the root power domain, once a kext has asked for it (resources.go)
+	resourcesWorkLoop uint64                  // shared IOWorkLoop for IOResources::getWorkLoop when !bootsIOKit()
+	rootNub           uint64                  // the platform expert's device, the root of the service plane (kext_platform.go)
+	ro                *kextROZones            // the kernel's read-only zones (kext_zones.go)
+	devices           []kextDeviceRange       // devices whose registers kexts map (kext_mmio.go)
+	creds             map[uint64]*kextCred    // the credentials kexts hold (kext_cred.go)
+	vnodes            map[uint64]*kextVnode   // the device nodes kexts hold vnodes of (kext_vnodes.go)
+	contexts          map[uint64]*kextContext // the file contexts kexts hold (kext_vnodes.go)
+	contextNext       uint64
+	kernelCtx         uint64              // vfs_context_kernel, the kernel's own
+	bufs              map[uint64]*kextBuf // the buffers kexts hold (kext_bufs.go)
+	bufNext           uint64
 	procCred          map[*Process]uint64          // each process's own credential (p_ucred), holding one reference
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
@@ -1903,6 +1909,11 @@ func (k *kextHost) bsdProcFor(p *Process) uint64 {
 func (k *kextHost) releaseProcess(p *Process) {
 	if k == nil || p == nil {
 		return
+	}
+	for at, c := range k.contexts {
+		if c.p == p {
+			delete(k.contexts, at)
+		}
 	}
 	if at, ok := k.procCred[p]; ok {
 		delete(k.procCred, p)
