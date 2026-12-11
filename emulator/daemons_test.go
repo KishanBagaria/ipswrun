@@ -694,3 +694,17 @@ func TestServiceBundleAttrs(t *testing.T) {
 		}
 	})
 }
+
+// An XML property list with a control character in its text is read as Apple's parser reads
+// it, but for the character (see writtenPlist).
+func TestWrittenPlistWithAControlCharacter(t *testing.T) {
+	data := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>a</key><string>\x03\xc2\xa9 b</string></dict></plist>")
+	var m map[string]any
+	if _, err := plist.Unmarshal(writtenPlist(data), &m); err != nil || m["a"] != "\u00a9 b" {
+		t.Fatalf("read %q, %v", m["a"], err)
+	}
+	binary := []byte("bplist00\x03")
+	if got := writtenPlist(binary); !bytes.Equal(got, binary) {
+		t.Fatalf("a binary list was changed: %q", got)
+	}
+}

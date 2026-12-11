@@ -2745,8 +2745,33 @@ func sysAbortWithPayload(p *Process, a []uint64) int64 {
 	return 0
 }
 
+// sysTerminateWithPayload is terminate_with_payload(pid, namespace, code, payload, size, reason,
+// flags), from the kernel's source (terminate_with_payload_internal): a pid that is not positive
+// is EINVAL, one that is no process ESRCH, one the caller may not kill EPERM, and the process is
+// sent SIGKILL with the reason. A process that ends itself so has crashed, which stops the run
+// with what it said.
+//
+// limit(diverge): the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL
 func sysTerminateWithPayload(p *Process, a []uint64) int64 {
-	stopf("terminate_with_payload: %s", p.reason(a[5]))
+	pid := int32(a[0])
+	if pid <= 0 {
+		return -eINVAL
+	}
+	if uint32(pid) == p.pid {
+		stopf("terminate_with_payload: %s", p.reason(a[5]))
+	}
+	target := p.m.process(uint32(pid))
+	if target == nil {
+		return -eSRCH
+	}
+	if uint32(pid) == launchdPID {
+		p.unimplemented("terminate_with_payload of launchd", a)
+		return -ePERM
+	}
+	p.note("  terminate_with_payload of %s (pid %d): %s", target.name, pid, p.reason(a[5]))
+	if !p.signals(target, sigKill) {
+		return -ePERM
+	}
 	return 0
 }
 

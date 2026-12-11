@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 39 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 769 sites across 94 files |
-| Structured `// limit(...)` annotations | 102 |
-| Source-comment epistemic caveats | 216 (87 source-only, 11 sip-off, 23 ios-unmeasured, 94 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 770 sites across 94 files |
+| Structured `// limit(...)` annotations | 105 |
+| Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -76,7 +76,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_gic.go`](emulator/avp_gic.go) | 10 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 50 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
@@ -333,7 +333,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (50)</summary>
+<summary><code>emulator/bsd.go</code> (51)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -386,6 +386,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSetrlimit` | `unimplemented` | setrlimit of how much memory a process may have, to a size |
 | `sysSettimeofday` | `unimplemented` | settimeofday as root or entitled |
 | `sysSettimeofday` | `unimplemented` | settimeofday on embedded platform |
+| `sysTerminateWithPayload` | `unimplemented` | terminate_with_payload of launchd |
 | `sysVfsPurge` | `unimplemented` | vfs_purge as root |
 
 </details>
@@ -1698,6 +1699,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end). |
@@ -1760,6 +1763,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an extension submitted again with a service that says other than the first did is from then on started as the later says; whether launchd takes the later or keeps the first could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | ending a process's Application XPC service instances with SIGKILL on execve, as on exit, was not measured. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to give an extension's endpoints' ports to the one entitled to manage jobs as the extension's manager (com.apple.runningboard) and to no other: read from what runningboardd makes of the answer, the answer to it not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd is said to hold a framework's service bundle's process at the priority it starts one at (jp-priority 40, as measured of most), where a real one's moves with what the system holds it at (140 was seen of two) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to _spawn_via_launchd (routine 817) is read from libxpc's use of it, not measured: that a job already running is answered with its pid, and the answer for a label of no job or from any process but the login window after a login, were not found |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answer to an extension's routine 716 is taken to be one with no error and nothing else, which is all libxpc looks for; what it says to a daemon or an agent of a plist's, which is no extension, was not measured and stops the run |
@@ -1949,7 +1953,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (94)</summary>
+<summary>Other unmeasured (95)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -1965,6 +1969,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/bsd.go`](emulator/bsd.go) | Unentitled EPERM is measured on macOS 27.2.1; entitled behavior follows macOS 27.2.1's Sandbox kext (not measured with the entitlement): ref == 0 or ref > 0xffffffff -> EINVAL, unknown handle -> ENOENT, otherwise deletes handle and returns… |
 | [`emulator/bsd.go`](emulator/bsd.go) | not measured by reference |
 | [`emulator/build.go`](emulator/build.go) | A build has one such file on a Mac and one for each device elsewhere, which was not measured: there, and where two parts disagree, it is not known. |
+| [`emulator/build.go`](emulator/build.go) | Of the bundles that are everyone's it is still left out, as not measured. |
 | [`emulator/build.go`](emulator/build.go) | plistEnv evaluates launchd plist conditional directives (#IfFeatureFlagEnabled, #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error rather than guessing. |
 | [`emulator/clone.go`](emulator/clone.go) | The copy's list is the original's entries and then what its directory hands down, by the kernel's source; it was not measured. |
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |

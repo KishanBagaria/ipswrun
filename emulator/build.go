@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -1241,7 +1242,7 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJo
 // from the bundle of launchd's own plists, where each framework lists its service bundles.
 // Left out, what they come to not being known: a bundle that says more of its service than
 // its type, how its main thread runs and its environment (whom it lets connect, the account
-// it runs as, a sandbox profile, a session to join); one named as another bundle or as a
+// it runs as, a session to join, or of one that is everyone's a sandbox profile); one named as another bundle or as a
 // service a plist already provides; and the bundles that are an application's own, which
 // only that application's processes find.
 //
@@ -1282,6 +1283,13 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					// limit(unmeasured): a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running
 					known = known && application && (reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"Managed": false, "Reported": false}}) ||
 						reflect.DeepEqual(v, map[string]any{"RunningBoard": map[string]any{"DisableFreezing": true}}))
+				case "_SandboxProfile":
+					// The profile the service's process confines itself by: launchd tells it the
+					// dictionary as it is written (routine 718) and the process's own libxpc
+					// applies it as it starts, so there is nothing of it for launchd to do. Of
+					// the bundles that are everyone's it is still left out, as not measured.
+					_, ok := v.(string)
+					known = known && ok && application
 				case "_MultipleInstances":
 					several, ok := v.(bool)
 					known = known && ok && application
@@ -2011,7 +2019,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return nil, "a bundle with no Info.plist", err
 		}
 		var info map[string]any
-		if _, err := plist.Unmarshal(data, &info); err != nil {
+		if _, err := plist.Unmarshal(writtenPlist(data), &info); err != nil {
 			return nil, "", fmt.Errorf("parsing %s/Contents/Info.plist: %w", bundle, err)
 		}
 		label, _ := info["CFBundleIdentifier"].(string)
@@ -2276,4 +2284,27 @@ func plistInt(v any) (int64, bool) {
 		return int64(n), true
 	}
 	return 0, false
+}
+
+// writtenPlist is a property list's bytes as the parser here takes them. Apple's reads an XML
+// one whose text has control characters XML does not allow (plutil says NeptuneOneWallpaper's
+// Info.plist, whose copyright line has a U+0003, is OK), which Go's XML does not, so they are
+// left out of one written as XML. A binary one is as it is.
+//
+// limit(diverge): a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it
+func writtenPlist(data []byte) []byte {
+	if !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n\xef\xbb\xbf"), []byte("<")) {
+		return data
+	}
+	clean := func(b byte) bool { return b < 0x20 && b != '\t' && b != '\n' && b != '\r' }
+	if bytes.IndexFunc(data, func(r rune) bool { return r < 0x80 && clean(byte(r)) }) < 0 {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	for _, b := range data {
+		if !clean(b) {
+			out = append(out, b)
+		}
+	}
+	return out
 }
