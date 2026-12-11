@@ -521,6 +521,7 @@ type runOptions struct {
 	NoData, Root            bool
 	Identity                bool
 	Disk                    string
+	Input                   string
 	Timeout                 float64
 }
 
@@ -605,6 +606,17 @@ func (o *options) runOne(r release, label string) (out outcome) {
 			runEnv = append([]string{"TERM=" + hostTermName}, runEnv...)
 		}
 	}
+	var input []emulator.InputEvent
+	if o.Input != "" {
+		script, err := os.ReadFile(o.Input)
+		if err == nil {
+			input, err = emulator.ParseInput(string(script))
+		}
+		if err != nil {
+			out.err = fmt.Errorf("--input %s: %w", o.Input, err)
+			return out
+		}
+	}
 	runCfg := emulator.Run{
 		Backend:     o.Backend,
 		CPUs:        o.CPUs,
@@ -629,6 +641,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Root:        o.Root,
 		Identity:    o.Identity,
 		Disk:        o.Disk,
+		Input:       input,
 		Notes:       status,
 		Stdout:      live(status, o.liveStdout),
 		Stderr:      live(status, o.liveStderr),
@@ -1261,6 +1274,7 @@ watchOS 26+.`)
 	planOnly := flag.Bool("plan", false, "resolve releases, backend, cache status, and snapshot readiness without downloading or running, then exit")
 	jsonOut := flag.Bool("json", false, "emit structured JSON on stdout (for single/multi runs, --bisect, --releases, --plan, and errors)")
 	identity := flag.Bool("identity", false, "give the machine a device's identity of its own (serial numbers, ECID, the UUIDs the kernel makes of them), which no restore image has: made up the first time in the form a real device's takes and kept in the --data directory for the next run")
+	input := flag.String("input", "", "a script of what is done at the machine's keyboard and trackpad (a VirtualMac2,1's), a line each: a time in seconds since the run started, and move <x> <y>, button <left|right|middle> <down|up>, click [button], key <name|character|usage> [down|up], or type <text>")
 	disk := flag.String("disk", "", "a raw disk image to be the machine's disk (a VirtualMac2,1's): Apple's own drivers read its partitions and its APFS containers and volumes from it, into the I/O Registry. The guests' files are not on it (see --data), and what the drivers write is written to the image")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
@@ -1549,7 +1563,7 @@ watchOS 26+.`)
 		guestArgs = flag.Args()[2:]
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
-		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, Input: *input, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	code, runErr := o.runAll(releases)
 	return code, runErr

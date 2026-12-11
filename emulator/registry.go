@@ -772,6 +772,12 @@ func (p *Process) registryRequest(id uint32, body []byte) (migReply, bool) {
 			return powerPlaneRoot{}.found(p), true
 		}
 		e := p.fromPath(root, path)
+		if e == nil && p.m.kext != nil {
+			if s, ok := p.m.kext.serviceAtPath(p, path); ok {
+				p.note("  I/O Registry entry at %s: the kexts' %s", path, s.class)
+				return s.found(p), true
+			}
+		}
 		p.note("  I/O Registry entry at %s: found %t", path, e != nil)
 		return p.migEntry(e), true
 	case 2827: // io_registry_get_root_entry

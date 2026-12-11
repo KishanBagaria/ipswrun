@@ -24,11 +24,11 @@ import (
 // function at 0:7:0, as measured on macOS 27.2).
 type avpPCIeLayout struct {
 	ecam, ecamSize, mem32, mem32Size uint64
-	auxDevice, diskDevice            int
+	auxDevice, diskDevice, hidDevice int
 }
 
 var avpPCIeAt = map[string]avpPCIeLayout{
-	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8, diskDevice: 7},
+	"VirtualMac2,1": {ecam: 0x40000000, ecamSize: 0x10000000, mem32: 0x50000000, mem32Size: 0x1ffe0000, auxDevice: 8, diskDevice: 7, hidDevice: 0x12},
 }
 
 // The host bridge's identity (measured: pci106b,1a05, class 060000, revision 0, no
@@ -43,6 +43,7 @@ type pcieHost struct {
 	layout avpPCIeLayout
 	funcs  map[uint64]*pciFunction // bus 0's, by device<<3 | function
 	disk   *virtioBlock            // the machine's disk, where the run was given one
+	hid    *virtioHID              // its keyboard and trackpad (avp_hid.go)
 }
 
 func newPCIeHost(k *kextHost, layout avpPCIeLayout) *pcieHost {
@@ -401,11 +402,12 @@ type virtioPCI struct {
 	queues                      []virtqueue
 	config                      []byte
 	blk                         *virtioBlock
+	hid                         *virtioHID
 }
 
 // newVirtioPCI makes the function a virtio device of that type (the PCI IDs 0x1af4 and
 // 0x40 + type, which the device may override), with these features and device configuration.
-func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint32, nq int) *virtioPCI {
+func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint32, nq int, barSize uint64) *virtioPCI {
 	f := h.newPCIFunction(name, device, 0x1af4, 0x1040+typ, 1, class)
 	f.set16(0x2c, 0x1af4)
 	f.set16(0x2e, 0x40+typ)
@@ -428,13 +430,18 @@ func (h *pcieHost) newVirtioPCI(name string, device int, typ uint16, class uint3
 		{0x60, 0x74, 0x14, 2, virtioNotifyOff, 4 * uint32(nq), []byte{4, 0, 0, 0}},
 		{0x74, 0x84, 0x10, 4, virtioDeviceOff, 0x40, nil},
 	}
+	if barSize <= virtioDeviceOff {
+		// A device with no configuration of its own has no capability for one.
+		caps = caps[:3]
+		caps[2].next = 0x84
+	}
 	for _, c := range caps {
 		f.cfg[c.at], f.cfg[c.at+1], f.cfg[c.at+2], f.cfg[c.at+3] = 9, c.next, c.length, c.typ
 		f.set32(int(c.at)+8, c.off)
 		f.set32(int(c.at)+12, c.size)
 		copy(f.cfg[c.at+16:], c.extra)
 	}
-	f.addBAR(0, barMem64, 0x10000, v)
+	f.addBAR(0, barMem64, barSize, v)
 	v.msix = f.addMSIX(0x84, nq+1, 2, 0x20)
 	f.addBAR(2, barMem32, 0x40, pciMSIXBar{v.msix})
 	return v
@@ -653,7 +660,12 @@ func (v *virtioPCI) setStatus(s uint8) {
 		for i := range v.queues {
 			v.queues[i].reset()
 		}
-		v.blk.fill()
+		if v.blk != nil {
+			v.blk.fill()
+		}
+		if v.hid != nil {
+			v.hid.reset()
+		}
 		return
 	case s&virtioFeaturesOK != 0 && v.status&virtioFeaturesOK == 0:
 		if v.driverFeatures&^v.deviceFeatures != 0 || v.driverFeatures&virtioFeatVersion1 == 0 {
@@ -661,6 +673,9 @@ func (v *virtioPCI) setStatus(s uint8) {
 		}
 	}
 	v.status = s
+	if v.hid != nil {
+		v.hid.statusSet()
+	}
 }
 
 // interrupt is the queue's interrupt, or the configuration's (q < 0): its MSI-X vector's
@@ -733,62 +748,56 @@ func (v *virtioPCI) chain(q *virtqueue, head uint16) []vringBuf {
 	}
 }
 
-// notify carries out what the driver made available on the queue, each request in turn, and
-// raises the queue's interrupt as the driver asked (its used_event, with EVENT_IDX).
-func (v *virtioPCI) notify(qi int) {
+// take is the next chain the driver made available on the queue: its head and its buffers.
+// ok is false when there is none; the buffers are nil when the queue cannot be read or the
+// chain is malformed, for which the device needs a reset.
+func (v *virtioPCI) take(q *virtqueue) (head uint16, bufs []vringBuf, ok bool) {
+	k := v.f.h.k
+	size := uint64(q.size)
+	raw, err := k.dmaRead(q.driver, 4)
+	if err != nil {
+		return 0, nil, true
+	}
+	if q.lastAvail == binary.LittleEndian.Uint16(raw[2:]) {
+		return 0, nil, false
+	}
+	hr, err := k.dmaRead(q.driver+4+2*(uint64(q.lastAvail)%size), 2)
+	if err != nil {
+		return 0, nil, true
+	}
+	head = binary.LittleEndian.Uint16(hr)
+	q.lastAvail++
+	return head, v.chain(q, head), true
+}
+
+// put gives the chain back to the driver as used, with that many bytes written to it.
+func (v *virtioPCI) put(q *virtqueue, head uint16, written uint32) bool {
+	k := v.f.h.k
+	var used [8]byte
+	binary.LittleEndian.PutUint32(used[:], uint32(head))
+	binary.LittleEndian.PutUint32(used[4:], written)
+	if k.dmaWrite(q.device+4+8*(uint64(q.usedIdx)%uint64(q.size)), used[:]) != nil {
+		return false
+	}
+	q.usedIdx++
+	var idx [2]byte
+	binary.LittleEndian.PutUint16(idx[:], q.usedIdx)
+	return k.dmaWrite(q.device+2, idx[:]) == nil
+}
+
+// signal raises the queue's interrupt for what was used since old, as the driver asked (its
+// used_event, with EVENT_IDX).
+func (v *virtioPCI) signal(qi int, old uint16) {
 	k := v.f.h.k
 	q := &v.queues[qi]
-	if !q.enabled {
-		return
-	}
-	size := uint64(q.size)
-	old := q.usedIdx
-	for {
-		raw, err := k.dmaRead(q.driver, 4)
-		if err != nil {
-			v.needsReset()
-			return
-		}
-		availIdx := binary.LittleEndian.Uint16(raw[2:])
-		if q.lastAvail == availIdx {
-			break
-		}
-		hr, err := k.dmaRead(q.driver+4+2*(uint64(q.lastAvail)%size), 2)
-		if err != nil {
-			v.needsReset()
-			return
-		}
-		head := binary.LittleEndian.Uint16(hr)
-		q.lastAvail++
-		bufs := v.chain(q, head)
-		if bufs == nil {
-			v.needsReset()
-			return
-		}
-		written, ok := v.blk.request(bufs)
-		if !ok {
-			v.needsReset()
-			return
-		}
-		var used [8]byte
-		binary.LittleEndian.PutUint32(used[:], uint32(head))
-		binary.LittleEndian.PutUint32(used[4:], written)
-		if k.dmaWrite(q.device+4+8*(uint64(q.usedIdx)%size), used[:]) != nil {
-			v.needsReset()
-			return
-		}
-		q.usedIdx++
-		var idx [2]byte
-		binary.LittleEndian.PutUint16(idx[:], q.usedIdx)
-		if k.dmaWrite(q.device+2, idx[:]) != nil {
-			v.needsReset()
-			return
-		}
-	}
 	if q.usedIdx == old {
 		return
 	}
-	raw, _ := k.dmaRead(q.driver, 4)
+	size := uint64(q.size)
+	raw, err := k.dmaRead(q.driver, 4)
+	if err != nil {
+		return
+	}
 	if v.driverFeatures&virtioFeatEventIdx != 0 {
 		var ae [2]byte
 		binary.LittleEndian.PutUint16(ae[:], q.lastAvail)
@@ -805,6 +814,36 @@ func (v *virtioPCI) notify(qi int) {
 		return
 	}
 	v.interrupt(qi)
+}
+
+// notify carries out what the driver made available on the queue, each request in turn, and
+// raises the queue's interrupt.
+func (v *virtioPCI) notify(qi int) {
+	q := &v.queues[qi]
+	if !q.enabled {
+		return
+	}
+	if v.hid != nil {
+		v.hid.notified(qi)
+		return
+	}
+	old := q.usedIdx
+	for {
+		head, bufs, ok := v.take(q)
+		if !ok {
+			break
+		}
+		if bufs == nil {
+			v.needsReset()
+			return
+		}
+		written, ok := v.blk.request(bufs)
+		if !ok || !v.put(q, head, written) {
+			v.needsReset()
+			return
+		}
+	}
+	v.signal(qi, old)
 }
 
 // The block device (Virtualization's VirtioBlockDeviceBase, as its AVP block device makes it
@@ -833,7 +872,7 @@ type virtioBlock struct {
 
 // newAuxStorage is the auxiliary storage's device on the bus.
 func (h *pcieHost) newAuxStorage(store *utilStore) *virtioBlock {
-	v := h.newVirtioPCI("auxiliary storage", h.layout.auxDevice, virtioBlkType, 0x018000, 1)
+	v := h.newVirtioPCI("auxiliary storage", h.layout.auxDevice, virtioBlkType, 0x018000, 1, 0x10000)
 	v.f.set16(0, pciAppleVendor)
 	v.f.set16(2, 0x1a00)
 	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: virtioBlkRoleAux}
@@ -863,7 +902,7 @@ func (h *pcieHost) newDisk(path string) *virtioBlock {
 	if st.Size() == 0 || st.Size()%virtioBlkSector != 0 {
 		stopf("the machine's disk: %s is %d bytes, which is not a whole number of %d-byte sectors", path, st.Size(), virtioBlkSector)
 	}
-	v := h.newVirtioPCI("disk", h.layout.diskDevice, virtioBlkType, 0x018000, 1)
+	v := h.newVirtioPCI("disk", h.layout.diskDevice, virtioBlkType, 0x018000, 1, 0x10000)
 	v.f.set16(0, pciAppleVendor)
 	v.f.set16(2, 0x1a00)
 	store := &utilStore{file: f, size: uint64(st.Size())}
@@ -1005,6 +1044,7 @@ func (k *kextHost) attachPCIe(model string, store *utilStore) {
 	if path := k.m.cfg.Disk; path != "" {
 		h.disk = h.newDisk(path)
 	}
+	h.hid = h.newHIDBridge()
 	k.pcie = h
 	k.devices = append(k.devices,
 		kextDeviceRange{name: "PCIe configuration space", base: layout.ecam, size: layout.ecamSize, dev: pcieECAM{h}},

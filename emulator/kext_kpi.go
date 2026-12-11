@@ -32,7 +32,7 @@ const (
 	ioDirectionMask     = 0x00000003
 	ioMemoryAutoPrepare = 0x00000008 // kIOMemoryAutoPrepare (IOMemoryDescriptor.h)
 	ioMapAnywhere       = 0x00000001
-	ioMapReadOnly       = 0x00000100
+	ioMapReadOnly       = 0x00001000 // kIOMapReadOnly (IOMapTypes.h); 0x100 to 0xf00 say how it is cached
 )
 
 // firstBranchTarget scans up to maxInsns instructions starting at fn for the first direct
@@ -3590,6 +3590,9 @@ func kpiRegisterService(k *kextHost) {
 	if thisObj != 0 && k.busCatalogued {
 		k.catalogueDriversOf(thisObj)
 	}
+	if thisObj != 0 && k.m != nil {
+		k.m.serviceRegistered(k, thisObj)
+	}
 	// The kernel's own registerService runs on: the service is registered, and matched.
 	k.passThrough = true
 }
@@ -4631,6 +4634,41 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 			})
 		}
 		return migPortData(connection, le32(code)), true
+	case 2888: // io_registry_entry_get_properties_bin_buf
+		// The entry serializes its properties into a binary serializer, as the kernel's routine
+		// has it do (is_io_registry_entry_get_properties_bin_buf).
+		// limit(diverge): the kernel's routine leaves out the properties the caller's sandbox
+		// hides from it (its GetPropertiesEditor); every property is given here.
+		buf, room := r.u64(), r.u64()
+		if r.failed {
+			return migCode(migBadArguments), true
+		}
+		binCap := s.k.binarySerializer()
+		serText := s.k.symByName["__ZNK11OSSerialize4textEv"]
+		serLen := s.k.symByName["__ZNK11OSSerialize9getLengthEv"]
+		serFn := s.k.virtualMethod(s.obj, "__ZTV15IORegistryEntry", "__ZNK15IORegistryEntry19serializePropertiesEP11OSSerialize")
+		if binCap == 0 || serText == 0 || serLen == 0 || serFn == 0 {
+			return migReply{}, false
+		}
+		prev := s.k.caller
+		s.k.caller = p
+		defer func() { s.k.caller = prev }()
+		ser := s.k.call(binCap, 4096, 0, 0)
+		if ser == 0 {
+			return migCode(ioReturnNoResources), true
+		}
+		defer s.k.releaseOSObject(ser)
+		if s.k.call(serFn, s.obj, ser)&0xff == 0 {
+			return migCode(ioReturnUnsupported), true
+		}
+		n := s.k.call(serLen, ser)
+		txt := s.k.call(serText, ser)
+		if n == 0 || txt == 0 {
+			return migCode(ioReturnNoResources), true
+		}
+		data := s.k.read(txt, n)
+		p.note("  IOKit kext properties of %s: %d bytes", s.class, len(data))
+		return p.migSerialized(data, buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
 		_, name := r.name(), r.name()
 		_ = r.u32() // options
@@ -4686,6 +4724,24 @@ type kextUserClient struct {
 	ptr     uint64
 	maps    []uint64
 	service string
+}
+
+// serviceOf is the service the user client says it is a client of, where that is one of the
+// kexts' registered services.
+func (c *kextUserClient) serviceOf(p *Process) (kextService, bool) {
+	k := c.k
+	get := k.virtualMethod(c.ptr, "__ZTV12IOUserClient", "__ZN12IOUserClient10getServiceEv")
+	if get == 0 || k.callDepth != 0 {
+		return kextService{}, false
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	obj := k.call(get, c.ptr)
+	if obj == 0 || !k.registered[obj] {
+		return kextService{}, false
+	}
+	return kextService{k: k, class: k.objectClassName(obj), obj: obj}, true
 }
 
 func (c *kextUserClient) Call(call Call) Result {

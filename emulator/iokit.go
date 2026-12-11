@@ -316,6 +316,34 @@ func (k *kextHost) servicesMatching(p *Process, d map[string]any) []ioFound {
 	return found
 }
 
+// serviceAtPath is the kexts' registered service at a path of the registry that the emulator's
+// own registry has nothing at, as the kernel's own registry of them finds it
+// (IORegistryEntry::fromPath): NXOpenEventStatus finds IOHIDSystem so, at
+// IOService:/IOResources/IOHIDSystem, and without it WindowServer asks the HID event system for
+// what the service's properties say.
+//
+// limit(divergence): a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found
+func (k *kextHost) serviceAtPath(p *Process, path string) (kextService, bool) {
+	fromPath := k.symByName["__ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_"]
+	if fromPath == 0 || len(k.registered) == 0 || k.callDepth != 0 {
+		return kextService{}, false
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	name := k.allocCString(path)
+	obj := k.call(fromPath, name, 0, 0, 0, 0)
+	k.free(name)
+	if obj == 0 {
+		return kextService{}, false
+	}
+	defer k.releaseOSObject(obj)
+	if !k.registered[obj] {
+		return kextService{}, false
+	}
+	return kextService{k: k, class: k.objectClassName(obj), obj: obj}, true
+}
+
 // ioFound is what an iterator hands out: a service, or an entry of the registry.
 type ioFound interface {
 	// found is a reply that hands over a right to it.
@@ -597,6 +625,19 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 	case 2816: // io_service_close
 		o.released()
 		return migCode(0), true
+	case 2817: // io_connect_get_service
+		// Of a kext's user client, the service the client itself names (IOUserClient::getService,
+		// as is_io_connect_get_service has it). NXClickTime and its kin read the HID system's
+		// parameters from that service's properties.
+		kc, isKext := o.client.(*kextUserClient)
+		if !isKext || o.closed {
+			return migReply{}, false
+		}
+		s, ok := kc.serviceOf(p)
+		if !ok {
+			return migReply{}, false
+		}
+		return s.found(p), true
 	case 2863: // io_connect_map_memory_into_task
 		if o.closed {
 			return migCode(ioReturnBadArgument), true

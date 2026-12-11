@@ -107,6 +107,11 @@ type Machine struct {
 	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
 	pathsLoaded          bool
 	socketsLoaded        bool
+	inputLeft            int                               // the run's input not yet given to the machine (input.go)
+	inputButtons         uint32                            // the trackpad's buttons held, as the input last had them
+	matchLoaded          bool                              // launchd knows the daemons an I/O Registry match starts (launchdmatch.go)
+	matchJobs            []MatchJob                        // those daemons
+	matchStarted         map[string]bool                   // and the ones started, by label
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
@@ -307,6 +312,14 @@ type SocketJob struct {
 	Start   func() (*Guest, error)
 }
 
+// MatchJob is a daemon launchd starts when a service is matched in the I/O Registry: its
+// label, the matching dictionary of each of its events, and what makes its guest.
+type MatchJob struct {
+	Label    string
+	Matching []map[string]any
+	Start    func() (*Guest, error)
+}
+
 // Owner is a user and its group, by their numbers.
 type Owner struct{ UID, GID uint32 }
 
@@ -353,6 +366,9 @@ func NewMachine(cfg Config) (*Machine, error) {
 	backend, cpus, err := machineBackend(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if _, has := avpPCIeAt[cfg.OS["model"]]; len(cfg.Input) != 0 && !has {
+		return nil, fmt.Errorf("a run's input is for a device with a keyboard and a trackpad that are modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
 	}
 	if _, has := avpPCIeAt[cfg.OS["model"]]; cfg.Disk != "" && !has {
 		return nil, fmt.Errorf("a disk is given to a machine with a bus it is a device of (VirtualMac2,1), which %s is not", cfg.OS["model"])
@@ -443,6 +459,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		m.attachHostTTY(p, m.cfg.Terminal)
 	}
 	m.loadJobSockets(p)
+	m.loadMatchJobs()
 	m.startLoaded()
 	m.loadPathJobs()
 	p.lineage = m.descend(launchdLineage, p.uuid)
@@ -594,6 +611,9 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 	m.warmTarget = warmTarget
 	defer func() { m.warming = false; m.warmTarget = nil; m.warmIdleAt = time.Time{} }()
 	m.deadline = m.clock.now().Add(timeout)
+	if !warm {
+		m.startInput()
+	}
 	if warmTarget != nil {
 		m.running = warmTarget
 	} else {

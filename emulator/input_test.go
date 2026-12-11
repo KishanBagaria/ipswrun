@@ -1,0 +1,115 @@
+package emulator
+
+import (
+	"encoding/hex"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The bytes of the events are those IOKit's IOHIDEventCreateData gave on macOS 27.2 for the
+// events IOHIDEventCreateKeyboardEvent and IOHIDEventCreateRelativePointerEvent made, with no
+// time, as Virtualization calls them.
+func TestHIDEventData(t *testing.T) {
+	const header = "00000000 00000000 00000000 00000000 01000000 00000000 "
+	for _, c := range []struct {
+		what string
+		got  []byte
+		want string
+	}{
+		{"a key down", hidKeyboardEventData(4, true), header + "01000000 20000000 03000000 01000000 00000000 07000400 01000000 00000000 01000000"},
+		{"a key up", hidKeyboardEventData(4, false), header + "01000000 20000000 03000000 01000000 00000000 07000400 00000000 00000000 01000000"},
+		{"the pointer, a button held on", hidPointerEventData(0.5, 0.25, 1, 1), header + "01000000 20000000 11000000 01000000 00000000 00800000 00400000 00000000 01000000 00000000 00000000 00000000 00000000"},
+		{"the left button pressed", hidPointerEventData(0.5, 0.25, 1, 0), header + "02000000 20000000 11000000 01000000 00000000 00800000 00400000 00000000 01000000 20000000 02000000 01000000 01000000 01000000 00000100 01010000 01000000 00000000 00000000 00000000 00000000"},
+		{"the left button let go", hidPointerEventData(0.5, 0.25, 0, 1), header + "02000000 20000000 11000000 01000000 00000000 00800000 00400000 00000000 00000000 20000000 02000000 01000000 01000000 00000000 00000000 01010000 00000000 00000000 00000000 00000000 00000000"},
+		{"the right button pressed with the left held", hidPointerEventData(0.5, 0.25, 3, 1), header + "02000000 20000000 11000000 01000000 00000000 00800000 00400000 00000000 03000000 20000000 02000000 01000000 01000000 03000000 00000100 01010000 01000000 00000000 00000000 00000000 00000000"},
+		{"two buttons let go", hidPointerEventData(0.5, 0.25, 0, 3), header + "03000000 20000000 11000000 01000000 00000000 00800000 00400000 00000000 00000000 20000000 02000000 01000000 01000000 00000000 00000000 01010000 00000000 20000000 02000000 01000000 01000000 00000000 00000000 01010000 00000000 00000000 00000000 00000000 00000000"},
+		{"the middle button pressed", hidPointerEventData(1, 0, 4, 0), header + "02000000 20000000 11000000 01000000 00000000 00000100 00000000 00000000 04000000 20000000 02000000 01000000 01000000 04000000 00000100 01010000 01000000 00000000 00000000 00000000 00000000"},
+	} {
+		if got := hex.EncodeToString(c.got); got != strings.ReplaceAll(c.want, " ", "") {
+			t.Errorf("%s: %s, not %s", c.what, got, strings.ReplaceAll(c.want, " ", ""))
+		}
+	}
+}
+
+func TestParseInput(t *testing.T) {
+	events, err := ParseInput("# a comment\n2 type aB\n1 move 0.5 0.25\n1.5 click\n3 key command down\n3 key 0x2c\n3.2 key command up\n4 button right down\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := time.Millisecond
+	want := []InputEvent{
+		{At: 1000 * ms, Pointer: true, X: 0.5, Y: 0.25},
+		{At: 1500 * ms, Pointer: true, X: 0.5, Y: 0.25, Buttons: 1},
+		{At: 1550 * ms, Pointer: true, X: 0.5, Y: 0.25},
+		{At: 2000 * ms, Usage: 0x04, Down: true},
+		{At: 2050 * ms, Usage: 0x04},
+		{At: 2100 * ms, Usage: 0xe1, Down: true},
+		{At: 2100 * ms, Usage: 0x05, Down: true},
+		{At: 2150 * ms, Usage: 0x05},
+		{At: 2150 * ms, Usage: 0xe1},
+		{At: 3000 * ms, Usage: 0xe3, Down: true},
+		{At: 3000 * ms, Usage: 0x2c, Down: true},
+		{At: 3050 * ms, Usage: 0x2c},
+		{At: 3200 * ms, Usage: 0xe3},
+		{At: 4000 * ms, Pointer: true, X: 0.5, Y: 0.25, Buttons: 2},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("%d events, not %d: %+v", len(events), len(want), events)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Errorf("event %d is %+v, not %+v", i, events[i], want[i])
+		}
+	}
+	for _, bad := range []string{"move 1 2", "1 move 1", "1 jump", "1 key nokey", "1 type \x01", "1 button left", "-1 click", "1 click up"} {
+		if _, err := ParseInput(bad); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+	for c, usage := range map[byte]uint32{'a': 0x04, 'z': 0x1d, '1': 0x1e, '0': 0x27, '-': 0x2d, '=': 0x2e, '[': 0x2f, ']': 0x30, '\\': 0x31, ';': 0x33, '\'': 0x34, '`': 0x35, ',': 0x36, '.': 0x37, '/': 0x38, ' ': 0x2c} {
+		if got, shift, ok := inputKey(c); !ok || shift || got != usage {
+			t.Errorf("%q is key %#x (shift %v, %v), not %#x", c, got, shift, ok, usage)
+		}
+	}
+	for c, usage := range map[byte]uint32{'A': 0x04, '!': 0x1e, ')': 0x27, '_': 0x2d, '?': 0x38, ':': 0x33, '~': 0x35} {
+		if got, shift, ok := inputKey(c); !ok || !shift || got != usage {
+			t.Errorf("%q is key %#x (shift %v, %v), not shifted %#x", c, got, shift, ok, usage)
+		}
+	}
+}
+
+// A service's attachment is its index, the kind, its vendor, product, usage page and usage,
+// and its properties with the NUL that ends them, as the driver reads them
+// (AppleVirtualPlatformHIDBridge::handleServiceAttachedEvent).
+func TestHIDServiceAttachment(t *testing.T) {
+	msg := avpHIDServices[avpHIDTrackpad].attachment(avpHIDTrackpad)
+	if got := hex.EncodeToString(msg[:14]); got != "0101"+"ac05"+"0200"+"01000000"+"02000000" {
+		t.Errorf("the trackpad's attachment begins %s", got)
+	}
+	if props := string(msg[14:]); !strings.HasPrefix(props, "<dict><key>Manufacturer</key>") || !strings.HasSuffix(props, "</dict>\x00") || len(msg) > 0x800 {
+		t.Errorf("the trackpad's properties are %q (%d bytes in all)", props, len(msg))
+	}
+	if msg := avpHIDServices[avpHIDKeyboard].attachment(avpHIDKeyboard); hex.EncodeToString(msg[:14]) != "0001"+"ac05"+"0100"+"01000000"+"06000000" {
+		t.Errorf("the keyboard's attachment begins %x", msg[:14])
+	}
+}
+
+func TestMatchJobClass(t *testing.T) {
+	for _, c := range []struct {
+		matching map[string]any
+		class    string
+		ok       bool
+	}{
+		{map[string]any{"IOProviderClass": "AppleVirtualPlatformHIDInterface"}, "AppleVirtualPlatformHIDInterface", true},
+		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchLaunchStream": true}, "IOMedia", true},
+		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchLaunchStream": false}, "", false},
+		{map[string]any{"IOProviderClass": "IOUSBHostDevice", "idVendor": int64(1452)}, "", false},
+		{map[string]any{"IOMatchLaunchStream": true}, "", false},
+		{nil, "", false},
+	} {
+		if class, ok := matchJobClass(c.matching); class != c.class || ok != c.ok {
+			t.Errorf("%v: %q, %v", c.matching, class, ok)
+		}
+	}
+}

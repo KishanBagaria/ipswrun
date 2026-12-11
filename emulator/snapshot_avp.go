@@ -76,6 +76,8 @@ type virtioSnap struct {
 	Config                         []byte
 	Punch                          bool
 	Role                           uint32
+	HIDAttached                    bool     // the keyboard and trackpad's: its services were attached
+	HIDPending                     [][]byte // and its events that wait for the driver's buffers
 }
 
 type pciFunctionSnap struct {
@@ -153,6 +155,9 @@ func (k *kextHost) avpSnapshot() (*avpSnap, error) {
 					}
 					if v.blk != nil {
 						fs.Virtio.Punch, fs.Virtio.Role = v.blk.punch, v.blk.role
+					}
+					if v.hid != nil {
+						fs.Virtio.HIDAttached, fs.Virtio.HIDPending = v.hid.attached, slices.Clone(v.hid.pending)
 					}
 				}
 			}
@@ -254,6 +259,9 @@ func (k *kextHost) restoreAVP(s *avpSnap) error {
 						return fmt.Errorf("the snapshot's %s punched holes in its storage, which this host's cannot", f.name)
 					}
 					v.blk.role = vs.Role
+				}
+				if v.hid != nil {
+					v.hid.attached, v.hid.pending = vs.HIDAttached, slices.Clone(vs.HIDPending)
 				}
 			}
 			if f.msix != nil {

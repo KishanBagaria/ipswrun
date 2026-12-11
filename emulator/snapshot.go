@@ -1318,6 +1318,7 @@ type snapshotMachine struct {
 	FIFOs          []snapHostFileKV[bool]
 	SocketJobs     []snapSocketJobItem
 	SocketsLoaded  bool
+	MatchStarted   []string // the daemons an I/O Registry match has started, by label
 	LoadedStarted  bool
 	PathsLoaded    bool
 	PathJobs       []snapPathJob
@@ -1882,6 +1883,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		ClassMapRead:      m.classMapRead,
 		ClassNums:         maps.Clone(m.classNumbers),
 		SocketsLoaded:     m.socketsLoaded,
+		MatchStarted:      slices.Sorted(maps.Keys(m.matchStarted)),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
 		ControlUnits:      m.controlUnits,
@@ -3888,6 +3890,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		classMapRead:         s.state.ClassMapRead,
 		classNumbers:         maps.Clone(s.state.ClassNums),
 		socketsLoaded:        s.state.SocketsLoaded,
+		matchStarted:         matchStartedOf(s.state.MatchStarted),
 		loadedStarted:        s.state.LoadedStarted,
 		pathsLoaded:          s.state.PathsLoaded,
 		jobSockets:           map[string]map[string][]*socketFD{},

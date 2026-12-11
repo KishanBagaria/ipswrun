@@ -329,6 +329,9 @@ type Config struct {
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs func() ([]SocketJob, error)
+	// MatchJobs are the build's daemons that launchd is to start when a service is matched in
+	// the I/O Registry (their events of the com.apple.iokit.matching stream); nil for none.
+	MatchJobs func() ([]MatchJob, error)
 	// AtLoad are the build's jobs that launchd starts as it loads them (RunAtLoad), for it to
 	// start as the first program starts; nil for none.
 	AtLoad func() ([]LoadedJob, error)
@@ -384,6 +387,8 @@ type Config struct {
 	Network bool
 	// Disk is a raw disk image that is the machine's disk, where it has one (see Run.Disk).
 	Disk string
+	// Input is what is done at the machine's keyboard and trackpad, and when (see Run.Input).
+	Input []InputEvent
 	// Terminal, if non-nil, attaches the main guest's controlling terminal (/dev/ttys000) to the
 	// host terminal (see hosttty.go).
 	Terminal *HostTerminal

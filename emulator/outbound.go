@@ -346,6 +346,9 @@ func (m *Machine) hostLiveExternal() bool {
 	if m.hostTTY != nil && !m.hostTTY.eof || m.dnsActive > 0 || len(m.dgramHosts) > 0 || (m.hostStdin != nil && m.hostStdin.armed && m.stdinWaiterFD() >= 0) {
 		return true
 	}
+	if m.inputLeft > 0 { // the run's input is yet to come (input.go)
+		return true
+	}
 	for o := range m.hosts {
 		if o.connecting || o.remote != nil && (!o.ended || o.writing || len(o.remote.data) > 0) {
 			return true

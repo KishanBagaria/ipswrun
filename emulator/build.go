@@ -95,6 +95,9 @@ type Run struct {
 	// containers and volumes from, into the I/O Registry. The guests' files are not on it (see
 	// Data); what the drivers write to it is written to the image.
 	Disk string
+	// Input is what is done at the machine's keyboard and trackpad, and when (see ParseInput),
+	// for a device that has them: a virtual Mac's.
+	Input []InputEvent
 	// Stdout and Stderr, if not nil, are given the guest's output as it writes it (see Config).
 	Stdout, Stderr io.Writer
 	Notes          io.Writer      // told about a cache location that could not be read, unless the release has none there; os.Stderr if nil
@@ -186,6 +189,7 @@ type preparedBuild struct {
 	appService   func(images []string, service string) (*Guest, error)
 	extension    func(path string, service *xpcDictionary) (*Guest, string, error)
 	socketJobs   func() ([]SocketJob, error)
+	matchJobs    func() ([]MatchJob, error)
 	atLoad       func() ([]LoadedJob, error)
 	pathJobs     func() ([]PathJob, error)
 	hostPort     func(uint32) (string, error)
@@ -498,7 +502,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf, matched := launcher(image, program, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -556,6 +560,21 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		all, err := socketed()
 		var named []SocketJob
+		for _, job := range all {
+			if slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
+				named = append(named, job)
+			}
+		}
+		return named, err
+	}
+	// The daemons launchd starts when a service is matched in the I/O Registry are those a
+	// pattern names by their label.
+	matchJobs := func() ([]MatchJob, error) {
+		if len(run.OnDemand) == 0 {
+			return nil, nil
+		}
+		all, err := matched()
+		var named []MatchJob
 		for _, job := range all {
 			if slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, job.Label); return ok }) {
 				named = append(named, job)
@@ -629,6 +648,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		appService:   application,
 		extension:    extensionOf,
 		socketJobs:   socketJobs,
+		matchJobs:    matchJobs,
 		atLoad:       atLoad,
 		pathJobs:     pathJobs,
 		hostPort:     hostPort,
@@ -744,6 +764,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		AppService:      pb.appService,
 		Extension:       pb.extension,
 		SocketJobs:      pb.socketJobs,
+		MatchJobs:       pb.matchJobs,
 		AtLoad:          pb.atLoad,
 		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
@@ -754,6 +775,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Survey:          run.Survey,
 		Network:         run.Network,
 		Disk:            run.Disk,
+		Input:           run.Input,
 		Terminal:        run.Terminal,
 		SkipSettle:      run.SkipSettle,
 		FastClock:       run.FastClock,
@@ -1519,7 +1541,7 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error)) {
+func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1904,6 +1926,28 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return list, nil
 	}
+	// The daemons launchd starts when a service is matched in the I/O Registry: those with
+	// events of the com.apple.iokit.matching stream, each event a matching dictionary.
+	matched := func() ([]MatchJob, error) {
+		if err := ensureLoaded(); err != nil {
+			return nil, err
+		}
+		var list []MatchJob
+		for _, label := range slices.Sorted(maps.Keys(labelled[0])) {
+			job := labelled[0][label]
+			events, _ := job.LaunchEvents["com.apple.iokit.matching"].(map[string]any)
+			if len(events) == 0 {
+				continue
+			}
+			mj := MatchJob{Label: label, Start: func() (*Guest, error) { return guestOf(job) }}
+			for _, name := range slices.Sorted(maps.Keys(events)) {
+				matching, _ := events[name].(map[string]any)
+				mj.Matching = append(mj.Matching, matching)
+			}
+			list = append(list, mj)
+		}
+		return list, nil
+	}
 	atLoad := func() ([]LoadedJob, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
@@ -2146,7 +2190,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g.instances = job.instances
 		return g, "", nil
 	}
-	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel, agentOf, extensionOf
+	return find, hostPort, owner, sockets, atLoad, paths, application, byLabel, agentOf, extensionOf, matched
 }
 
 // loadSystemVersionSysctls reads kern.iossupportversion and kern.osproductversioncompat from the
