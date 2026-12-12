@@ -843,6 +843,7 @@ type snapService struct {
 	HolderID   uint32
 	Given      bool
 	Active     bool
+	Hidden     bool
 }
 
 type snapJobSocketMap struct {
@@ -2179,6 +2180,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			HolderID:   e.procID(svc.holder),
 			Given:      svc.given,
 			Active:     svc.active,
+			Hidden:     svc.hidden,
 		}
 	}
 	for name, svc := range m.userServices {
@@ -2189,6 +2191,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			HolderID:   e.procID(svc.holder),
 			Given:      svc.given,
 			Active:     svc.active,
+			Hidden:     svc.hidden,
 		}
 	}
 
@@ -2236,7 +2239,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: jobKey(sj.Label, sj.Agent)})
 		}
 	}
-	for key, due := range m.socketDue {
+	for key, due := range m.activationDue {
 		if sm.SocketDue == nil {
 			sm.SocketDue = map[string]int64{}
 		}
@@ -4401,6 +4404,13 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		return nil, err
 	}
 
+	for _, domain := range []map[string]*service{m.services, m.userServices} {
+		for name, s := range domain {
+			if s.provider != nil && s.provider.exited && s.canRestart(name) && s.port != nil && !s.port.dead && s.port.owner == nil {
+				m.watchService(s)
+			}
+		}
+	}
 	cleanupOwned = false
 	m.warming = false
 	return m, nil
@@ -4787,13 +4797,13 @@ func (d *snapDecoder) decode() error {
 	for name, svc := range sm.Services {
 		m.services[name] = &service{
 			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
-			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active,
+			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
 		}
 	}
 	for name, svc := range sm.UserServices {
 		m.userServices[name] = &service{
 			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
-			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active,
+			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
 		}
 	}
 	for _, c := range sm.Polls {
@@ -4914,7 +4924,7 @@ func (d *snapDecoder) decode() error {
 		}
 	}
 	for key, due := range sm.SocketDue {
-		m.scheduleSocket(key, d.absTime(due))
+		m.scheduleActivation(key, d.absTime(due))
 	}
 	for pnum, tp := range sm.TCPPorts {
 		out := &tcpPort{held: map[*socket]bool{}, lingers: map[*socket]time.Time{}}

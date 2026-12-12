@@ -33,6 +33,25 @@ func (m *Machine) RunUntilIdle(timeout time.Duration, warmTarget *Process) error
 // WarmKexts are the kernel extensions WarmOptions.Kexts may name.
 var WarmKexts = []string{"iosurface", "fairplay"}
 
+// Use the same service reservations and check-in state as an on-demand
+// launch. WarmBuild needs the initial process before RunUntilIdle.
+func (m *Machine) warmService(name string, g *Guest) (err error) {
+	defer guard(&err)
+	user := g.Job != nil && g.Job.Agent
+	for _, provided := range g.Services {
+		at := m.services[provided]
+		if user {
+			at = m.userServices[provided]
+		}
+		if at != nil && at.provider != nil && !at.provider.exited {
+			return fmt.Errorf("service %s already provided by %s", provided, at.provider.exePath)
+		}
+	}
+	m.demand(nil, name, g, user)
+	m.flushDeferred()
+	return nil
+}
+
 // WarmBuild boots daemons, services, kernel extensions, and an optional warmup guest on image,
 // waits for the machine to settle cleanly into an idle state, captures a reusable Snapshot, and
 // closes the transient warmup Machine.
@@ -100,7 +119,7 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 			return nil, pb.cache, fmt.Errorf("%s: %w", d.Executable, err)
 		}
 		if d.Job != nil {
-			startedLabels[d.Job.Label] = true
+			startedLabels[jobKey(d.Job.Label, d.Job.Agent)] = true
 		}
 	}
 
@@ -122,18 +141,18 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 		if g == nil {
 			return nil, pb.cache, fmt.Errorf("warm service %s: no launchd provider found (check --on-demand)", svc)
 		}
-		if g.Job != nil && startedLabels[g.Job.Label] {
+		if g.Job != nil && startedLabels[jobKey(g.Job.Label, g.Job.Agent)] {
 			continue
 		}
 		gg, rerr := pb.readSystem(*g, read)
 		if rerr != nil {
 			return nil, pb.cache, rerr
 		}
-		if _, err := m.Spawn(gg); err != nil {
+		if err := m.warmService(svc, &gg); err != nil {
 			return nil, pb.cache, fmt.Errorf("warm service %s (%s): %w", svc, gg.Executable, err)
 		}
 		if g.Job != nil {
-			startedLabels[g.Job.Label] = true
+			startedLabels[jobKey(g.Job.Label, g.Job.Agent)] = true
 		}
 	}
 

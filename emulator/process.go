@@ -319,6 +319,9 @@ type Config struct {
 	// that no guest provides, for launchd to start: nil if the build has none. system says the
 	// one who asks is root, and sees only the daemons.
 	Launch func(service string, system bool) (*Guest, error)
+	// Resolve an already launched job by any of its services, even if a
+	// different name or its socket originally selected it.
+	restart func(service string, system bool) (*Guest, error)
 	// Agent, if not nil, finds the build's agent of a label, for launchd to start when it is
 	// asked to by the label: known is whether an agent has the label, and the guest is nil for
 	// one the run does not have launchd start.

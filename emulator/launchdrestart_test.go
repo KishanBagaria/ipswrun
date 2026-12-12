@@ -1,0 +1,162 @@
+package emulator
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLaunchdMachRestart(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		name := "send after restore"
+		if queued {
+			name = "queued before exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+			onMain(func() {
+				const label, serviceName = "test.mach", "test.mach.listener"
+				key := jobKey(label, true)
+				j := &Job{Label: label, Agent: true, plist: &launchdJob{Label: label, agent: true, MachServices: map[string]any{serviceName: true, "other": true}, raw: map[string]any{"ThrottleInterval": int64(2)}}}
+				child := siblingProcess(t, p, m.user.uid)
+				child.plist, child.demanded, child.began = j, true, p.began
+				m.jobStarts = map[string]int{key: 1}
+				q := &port{m: m}
+				child.giveOut(carried{port: q, disposition: moveReceive}, nil)
+				right := p.sendRight(q)
+				m.userServices[serviceName] = &service{provider: child, demanded: true, port: q, active: true, given: true}
+				m.userServices["other"] = &service{provider: child, demanded: true}
+				if queued {
+					enqueue(q, 0, 1001, nil, 0)
+				}
+				m.exit(child, "clean")
+				s := m.userServices[serviceName]
+				if q.dead || q.owner != nil || s.active || s.given || p.sendRight(q) != right {
+					t.Error("lost service or active after exit")
+					return
+				}
+				if (len(m.activationDue) != 0) != queued {
+					t.Error("wrong activation at exit")
+				}
+				snap, err := m.Snapshot()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer snap.Close()
+				starts := 0
+				launch := func(name string, system bool) (*Guest, error) {
+					if system || name != serviceName {
+						t.Errorf("wrong lookup %q system=%v", name, system)
+					}
+					starts++
+					return &Guest{Job: j, Executable: "/test", Services: []string{serviceName, "other"}}, nil
+				}
+				r, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Backend: BackendUnicorn, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, Launch: launch}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer r.Close()
+				at := r.serviceIn(serviceName, true).port
+				if r.Main().sendRight(at) != right || (len(r.activationDue) != 0) != queued {
+					t.Error("lookup changed the port or woke the service")
+				}
+				if !queued {
+					enqueue(at, 0, 1001, nil, 0)
+				}
+				enqueue(at, 0, 1002, nil, 0)
+				due := r.Main().began.Add(2 * time.Second)
+				if next := r.startActivationJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 {
+					t.Errorf("wrong deadline %v want %v, starts %d", next, due, starts)
+				}
+				r.startActivationJobs(due)
+				enqueue(r.userServices["other"].port, 0, 1003, nil, 0)
+				r.startActivationJobs(due.Add(time.Second))
+				if starts != 1 || len(r.deferred) != 1 || len(at.queue) != 2 || le.Uint32(at.queue[0].data[20:]) != 1001 || le.Uint32(at.queue[1].data[20:]) != 1002 {
+					t.Errorf("starts %d deferred %d queued %d", starts, len(r.deferred), len(at.queue))
+				}
+			})
+		})
+	}
+}
+
+func TestLaunchdMachPortReturn(t *testing.T) {
+	for _, mode := range []string{"reset at exit", "reset on release", "exec", "in transit", "login window"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newProcess(t)
+			onMain(func() {
+				m := p.m
+				m.hasMain = true
+				const name = "test.port"
+				pl := &launchdJob{Label: name, MachServices: map[string]any{name: true}}
+				if mode == "reset at exit" || mode == "reset on release" {
+					pl.MachServices[name] = map[string]any{"ResetAtClose": true}
+				}
+				pl.agent = mode == "login window"
+				if pl.agent {
+					pl.LimitLoadToSessionType = "LoginWindow"
+				}
+				child := siblingProcess(t, p, 0)
+				child.plist = &Job{Label: name, Agent: pl.agent, plist: pl}
+				child.demanded = true
+				q := &port{m: m}
+				receive := child.giveOut(carried{port: q, disposition: moveReceive}, nil)
+				right := p.sendRight(q)
+				s := &service{provider: child, demanded: true, port: q, active: true}
+				m.services[name] = s
+				enqueue(q, 0, 1001, nil, 0)
+				switch mode {
+				case "in transit":
+					child.takeIn(receive, moveReceive)
+					var err error
+					func() { defer guard(&err); m.returnJobPorts(child, true) }()
+					if err == nil || q.onPost != nil {
+						t.Error("reissued a receive right still in transit")
+					}
+				case "exec":
+					m.returnJobPorts(child, false)
+					child.reap()
+					if s.active || q.dead || q.owner != nil || q.onPost != nil || len(q.queue) != 1 || len(m.activationDue) != 0 {
+						t.Error("exec lost queued message or started another process")
+					}
+				case "login window":
+					g := &Guest{Job: child.plist, Services: []string{name}}
+					m.cfg.Launch = func(_ string, system bool) (*Guest, error) {
+						if system {
+							t.Error("attempted to resolve the agent as a daemon")
+						}
+						return g, nil
+					}
+					m.exit(child, "clean")
+					m.startActivationJobs(child.nextJobStart())
+					if !g.Root || g.userDomain || len(m.deferred) != 1 {
+						t.Error("login agent lost its original domain or user")
+					}
+				default:
+					if mode == "reset on release" {
+						// Routine 100 transfers the receive right using given.
+						s.active, s.given = false, true
+						child.giveUp(q)
+						if !q.dead {
+							t.Error("explicit release kept send right alive")
+						}
+						enqueue(s.port, 0, 1002, nil, 0)
+					}
+					m.exit(child, "clean")
+					if !q.dead || len(q.queue) != 0 || s.port == q || s.port.dead || p.sendRight(s.port) == right {
+						t.Error("reset retained old port or messages")
+					}
+					if mode == "reset at exit" {
+						if len(m.activationDue) != 0 {
+							t.Error("discarded message woke service")
+						}
+						enqueue(s.port, 0, 1002, nil, 0)
+					}
+					if len(s.port.queue) != 1 || !m.activationDue[name].Equal(child.nextJobStart()) {
+						t.Error("replacement port did not arm restart")
+					}
+				}
+			})
+		})
+	}
+}

@@ -50,12 +50,12 @@ func TestLaunchdMulticastRestart(t *testing.T) {
 			}
 		}
 		send(4, 140)
-		if starts != 0 || len(u.waiting) != 0 || len(m.socketDue) != 0 {
+		if starts != 0 || len(u.waiting) != 0 || len(m.activationDue) != 0 {
 			t.Error("unrelated group triggered job")
 		}
 		u.kept[[2]uint64{levelSocket, optionReceiveLeast}] = 128
 		send(3, 1)
-		if starts != 0 || len(m.socketDue) != 0 || len(u.waiting) != 1 {
+		if starts != 0 || len(m.activationDue) != 0 || len(u.waiting) != 1 {
 			t.Error("relaunched below receive low water mark")
 		}
 		send(3, 140)

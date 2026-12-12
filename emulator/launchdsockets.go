@@ -205,7 +205,7 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 		return
 	}
 	key := jobKey(job.Label, job.Agent)
-	if _, pending := m.socketDue[key]; pending {
+	if _, pending := m.activationDue[key]; pending {
 		return
 	}
 	if m.jobStarts[key] != 0 {
@@ -219,7 +219,7 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 			return
 		}
 		if due := prev.nextJobStart(); due.After(m.clock.now()) {
-			m.scheduleSocket(key, due)
+			m.scheduleActivation(key, due)
 			return
 		}
 	}
@@ -258,11 +258,11 @@ func (p *Process) nextJobStart() time.Time {
 }
 
 // A zero deadline reserves a launch until the deferred start runs.
-func (m *Machine) scheduleSocket(key string, due time.Time) {
-	if m.socketDue == nil {
-		m.socketDue = make(map[string]time.Time)
+func (m *Machine) scheduleActivation(key string, due time.Time) {
+	if m.activationDue == nil {
+		m.activationDue = make(map[string]time.Time)
 	}
-	m.socketDue[key] = due
+	m.activationDue[key] = due
 }
 
 func (m *Machine) readySocketJob(key string) *SocketJob {
@@ -282,20 +282,20 @@ func (m *Machine) socketJobEnded(p *Process) {
 	}
 	key := jobKey(p.plist.Label, p.plist.Agent)
 	if m.readySocketJob(key) != nil {
-		m.scheduleSocket(key, p.nextJobStart())
+		m.scheduleActivation(key, p.nextJobStart())
 	}
 }
 
-func (m *Machine) startSocketJobs(now time.Time) (until time.Time) {
-	if len(m.socketDue) == 0 {
+func (m *Machine) startActivationJobs(now time.Time) (until time.Time) {
+	if len(m.activationDue) == 0 {
 		return
 	}
 	main := m.Main()
 	if !m.warming && (main == nil || main.exited) {
 		return
 	}
-	for _, key := range slices.Sorted(maps.Keys(m.socketDue)) {
-		due := m.socketDue[key]
+	for _, key := range slices.Sorted(maps.Keys(m.activationDue)) {
+		due := m.activationDue[key]
 		if due.IsZero() {
 			continue
 		}
@@ -303,9 +303,11 @@ func (m *Machine) startSocketJobs(now time.Time) (until time.Time) {
 			until = earlier(until, due)
 			continue
 		}
-		delete(m.socketDue, key)
+		delete(m.activationDue, key)
 		if job := m.readySocketJob(key); job != nil {
 			m.launchSocketJob(main, key, job)
+		} else {
+			m.restartMachJob(key)
 		}
 	}
 	return
@@ -326,7 +328,7 @@ func (m *Machine) launchSocketJob(p *Process, key string, job *SocketJob) {
 	if p != nil {
 		p.note("  launchd starts %s for its socket", g.Executable)
 	}
-	m.scheduleSocket(key, time.Time{})
+	m.scheduleActivation(key, time.Time{})
 	m.demand(nil, job.Label, g, job.Agent)
 }
 

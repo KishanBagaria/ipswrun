@@ -146,24 +146,34 @@ func (j *Job) hides(name string) bool {
 func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
 	for _, services := range []map[string]*service{m.services, m.userServices} {
 		for name, s := range services {
-			if s.port != q || s.provider != p || s.holder != nil || !s.active || q.owner != p {
+			if s.port != q || s.provider != p || s.holder != nil || (!s.active && !s.given) || q.owner != p {
 				continue
 			}
-			if r := p.names[q.name]; r != nil && r.port == q {
-				r.receive = false
-				p.forget(q.name)
-			}
-			p.portGone(q)
-			// A receive right that leaves a space is no longer guarded, and counts the rights
-			// made of it and what was received from it anew (ipc_port_prepare_move).
-			// limit(unmeasured): that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source
-			q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
-			s.active = false
-			p.note("  launchd has the port of %s again, its job having given it up", name)
+			s.returnPort(p, name)
 			return true
 		}
 	}
 	return false
+}
+
+func (s *service) returnPort(p *Process, name string) {
+	q := s.port
+	if r := p.names[q.name]; r != nil && r.port == q {
+		r.receive = false
+		p.forget(q.name)
+	}
+	p.portGone(q)
+	// A receive right that leaves a space is no longer guarded, and counts the rights
+	// made of it and what was received from it anew (ipc_port_prepare_move).
+	// limit(unmeasured): that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source
+	q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
+	s.active, s.given = false, false
+	if s.resetAtClose(name) {
+		s.port = &port{m: p.m}
+		destroy(q)
+		return
+	}
+	p.note("  launchd has the port of %s again, its job having given it up", name)
 }
 
 // Attribute bootstrap dispatch to the server. Suspend only the caller's
@@ -1476,7 +1486,7 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 //
 // Socket groups are shared with routine 101 (see socketCheckIn).
 // Still unanswered: a job limited to another session, a plist job
-// that was started before and ended, a request in another of
+// with no recorded previous status, a request in another of
 // launchd's domains than the caller's own (type 7), and a job the run was given by a flag,
 // whose plist was not read.
 func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool {
@@ -1694,8 +1704,8 @@ func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
 
 // demandThen is demand, and then, once the job's process is made, what is to be done with it.
 func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then func(*Process)) {
-	if g.Job != nil && g.Job.Sockets && !g.Job.legacy {
-		m.scheduleSocket(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
+	if g.Job != nil && (g.Job.Sockets || len(g.Services) != 0) && !g.Job.legacy && g.instance == "" && g.client == nil {
+		m.scheduleActivation(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
 	}
 	services, asked := m.services, m.asked
 	if user {
@@ -1956,16 +1966,6 @@ func jobProgram(p *Process) string {
 func (m *Machine) jobEnded(p *Process) {
 	if main := m.Main(); p.plist != nil && p.plist.legacy && p.legacyKillAt.IsZero() && (m.warming || main != nil && !main.exited) {
 		m.legacyRestarts = append(m.legacyRestarts, p)
-	}
-	// A service's port that the job gave back to launchd (see serviceGivenBack) and did not
-	// check in again ends with the job, as the ports it holds do: nothing more is to receive
-	// from it.
-	for _, services := range []map[string]*service{m.services, m.userServices} {
-		for _, s := range services {
-			if s.provider == p && s.port != nil && s.port.owner == nil && !s.active && !s.port.dead {
-				destroy(s.port)
-			}
-		}
 	}
 	monitors := m.jobMonitors[p]
 	delete(m.jobMonitors, p)

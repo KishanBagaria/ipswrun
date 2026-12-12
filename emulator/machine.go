@@ -107,7 +107,7 @@ type Machine struct {
 	classNumbers         map[string]int         // the number each storage class was given when it was first met
 	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
-	socketDue            map[string]time.Time   // socket launches delayed by launchd, by domain and label
+	activationDue        map[string]time.Time   // socket and Mach launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
@@ -580,7 +580,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		}
 		key := jobKey(g.Job.Label, g.Job.Agent)
 		m.jobStarts[key]++
-		delete(m.socketDue, key)
+		delete(m.activationDue, key)
 		m.pathJobStarted(key)
 	}
 	services := m.services
@@ -600,6 +600,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	for _, name := range g.Services {
 		name += g.instance
 		if s := services[name]; s != nil { // looked up already, and waited for (see onDemand)
+			if s.port != nil {
+				s.port.onPost = nil
+			}
 			s.provider = p
 		} else {
 			services[name] = &service{provider: p}
@@ -755,6 +758,7 @@ func (m *Machine) exit(p *Process, how string) {
 	p.exited = true
 	p.quiesce(false)
 	p.note("exited %s", how)
+	m.returnJobPorts(p, true)
 	p.reap()
 	if m.kext != nil {
 		m.kext.releaseProcess(p)
@@ -997,7 +1001,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	if len(m.tcpProbes) != 0 {
 		until = earlier(until, m.tcpProbeTimers(now))
 	}
-	until = earlier(until, m.startSocketJobs(now))
+	until = earlier(until, m.startActivationJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
 	many := m.multiCore()

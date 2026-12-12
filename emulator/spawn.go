@@ -842,6 +842,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 			q.parent = next
 		}
 	}
+	m.returnJobPorts(p, false)
 	m.everyService(func(s *service) {
 		if s.provider == p {
 			s.provider = next

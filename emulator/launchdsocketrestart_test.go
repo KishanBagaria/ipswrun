@@ -55,13 +55,13 @@ func testSocketRestart(t *testing.T, backend Backend) {
 					}
 				}
 				if queued {
-					if len(m.socketDue) != 0 {
+					if len(m.activationDue) != 0 {
 						t.Error("scheduled while still running")
 					}
 					m.exit(child, "with status 7")
 				}
-				if starts != 0 || !m.socketDue[key].Equal(p.began.Add(8*time.Second)) {
-					t.Errorf("premature launch or wrong deadline: %d %v", starts, m.socketDue)
+				if starts != 0 || !m.activationDue[key].Equal(p.began.Add(8*time.Second)) {
+					t.Errorf("premature launch or wrong deadline: %d %v", starts, m.activationDue)
 					return
 				}
 				paths := func() ([]PathJob, error) {
@@ -69,7 +69,7 @@ func testSocketRestart(t *testing.T, backend Backend) {
 				}
 				m.cfg.PathJobs = paths
 				m.loadPathJobs()
-				m.pathJobs[1].due = m.socketDue[key]
+				m.pathJobs[1].due = m.activationDue[key]
 				snap, err := m.Snapshot()
 				if err != nil {
 					t.Error(err)
@@ -87,11 +87,11 @@ func testSocketRestart(t *testing.T, backend Backend) {
 					t.Error("lost path job domain or deadline")
 					return
 				}
-				if next := r.startSocketJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 {
+				if next := r.startActivationJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 {
 					t.Errorf("restored deadline %v want %v", next, due)
 				}
-				r.startSocketJobs(due)
-				r.startSocketJobs(due.Add(time.Second))
+				r.startActivationJobs(due)
+				r.startActivationJobs(due.Add(time.Second))
 				if starts != 1 || len(r.deferred) != 1 {
 					t.Errorf("scheduled %d starts, deferred %d", starts, len(r.deferred))
 					return
@@ -100,7 +100,7 @@ func testSocketRestart(t *testing.T, backend Backend) {
 				next := siblingProcess(t, r.Main(), r.user.uid)
 				next.plist = j
 				r.jobStarts[key]++
-				delete(r.socketDue, key)
+				delete(r.activationDue, key)
 				reply := r.jobCheckInResponse(next)
 				if reply == nil || reply.values["LastExitStatus"] != int64(1792) {
 					t.Errorf("check-in: %v", reply)
@@ -114,7 +114,7 @@ func testSocketRestart(t *testing.T, backend Backend) {
 				}
 				u.waiting = nil
 				r.exit(next, "clean")
-				if len(r.socketDue) != 0 {
+				if len(r.activationDue) != 0 {
 					t.Error("empty socket rescheduled job")
 				}
 			})
@@ -146,8 +146,8 @@ func TestLaunchdSocketAndPathStartOnce(t *testing.T) {
 			return
 		}
 		due := previous.began.Add(2 * time.Second)
-		if !m.socketDue[label].Equal(due) {
-			t.Errorf("custom interval: %v", m.socketDue)
+		if !m.activationDue[label].Equal(due) {
+			t.Errorf("custom interval: %v", m.activationDue)
 		}
 		path := &pathJob{PathJob: PathJob{Label: label, Paths: map[string]bool{"/": true}, Start: start}}
 		agent := &pathJob{PathJob: PathJob{Label: label, User: true, Start: start}}
@@ -156,7 +156,7 @@ func TestLaunchdSocketAndPathStartOnce(t *testing.T) {
 		if !path.due.Equal(due) || !agent.due.IsZero() {
 			t.Errorf("path deadlines: system %v agent %v, want %v and none", path.due, agent.due, due)
 		}
-		m.startSocketJobs(due)
+		m.startActivationJobs(due)
 		m.startPathJobs(due)
 		if starts != 1 || len(m.deferred) != 1 {
 			t.Errorf("overlapping triggers: %d starts, %d deferred", starts, len(m.deferred))

@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 729 sites across 120 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 732 sites across 121 files |
 | Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -120,6 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
+| [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 9 | stopKind, unimplemented |
 | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
@@ -1036,6 +1037,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.loadMatchJobs` | `stopKind` | launchd: %s has an unsupported I/O Registry match %v |
 | `Machine.serviceEvent` | `stopKind` | launchd: IOService::passiveMatch unavailable for %v |
 | `Machine.serviceEvent` | `stopKind` | launchd: cannot build I/O Registry match %v |
+
+</details>
+
+<details>
+<summary><code>emulator/launchdrestart.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.restartMachJob` | `stopKind` | launchd could not resolve the previous provider of |
+| `Machine.restartMachJob` | `stopKind` | launchd has no loader to restart |
+| `Machine.returnJobPorts` | `stopKind` | launchd provider changing with the receive right for %s transferred elsewhere |
 
 </details>
 

@@ -193,6 +193,7 @@ type preparedBuild struct {
 	env          []string
 	system       func(path string) (SystemFile, error)
 	program      func(path string) ([]byte, bool, error)
+	restart      func(service string, system bool) (*Guest, error)
 	launch       func(service string, system bool) (*Guest, error)
 	agent        func(label string) (*Guest, bool, error)
 	appService   func(images []string, service string) (*Guest, error)
@@ -659,6 +660,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		system:       system,
 		program:      program,
 		launch:       launch,
+		restart:      find,
 		agent:        agent,
 		appService:   application,
 		extension:    extensionOf,
@@ -786,6 +788,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		jobEnv:          pb.env,
 		Passwd:          pb.passwd,
 		Launch:          pb.launch,
+		restart:         pb.restart,
 		Agent:           pb.agent,
 		AppService:      pb.appService,
 		Extension:       pb.extension,
