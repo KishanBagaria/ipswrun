@@ -1,3 +1,36 @@
+short mapped connect 0/mm 0/mtsent1got-35err0 0/mtsent1got-35err0 0/mtsent1got-35err0 0/mm
+mapped 127.0.0.0 sendto -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- 1/*-got-35
+short bound v4 send -65/-65 -65/-65 -65/-65 1/1got-35 1/1got-35 1/1got-35 1/1got1
+scope v6 state0 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope v6 state0 send v6 1/*-got1 1/*-got1 1/*-got1 -65/0- -65/0- -65/0-
+scope v6 state0 connect mapped 0/mm 0/mm 0/mm 0/mm 0/mm 0/mm
+scope v6 state0 send mapped 1/*-got1 1/*-got1 1/*-got1 -65/*- -65/*- -65/*-
+scope v6 state1 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope v6 state1 send v6 1/6-got1 1/6-got1 1/6-got1 -65/6- -65/6- -65/6-
+scope v6 state1 connect mapped -22/6- -22/6- -22/6- -22/6- -22/6- -22/6-
+scope v6 state1 send mapped -49/6- -49/6- -49/6- -49/6- -49/6- -49/6-
+scope v6 state2 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope v6 state2 connect mapped -22/*- -22/*- -22/*- -22/*- -22/*- -22/*-
+scope mapped state0 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope mapped state0 send v6 1/*-got1 1/*-got1 1/*-got1 -65/0- -65/0- -65/0-
+scope mapped state0 connect mapped 0/mm 0/mm 0/mm 0/mm 0/mm 0/mm
+scope mapped state0 send mapped 1/*-got1 1/*-got1 1/*-got1 -65/*- -65/*- -65/*-
+scope mapped state1 connect v6 -22/m- -22/m- -22/m- 0/mm 0/mm 0/mm
+scope mapped state1 send v6 -65/m- -65/m- -65/m- -65/m- -65/m- -65/m-
+scope mapped state1 connect mapped 0/mm 0/mm 0/mm 0/mm 0/mm 0/mm
+scope mapped state1 send mapped 1/m-got1 1/m-got1 1/m-got1 -65/m- -65/m- -65/m-
+scope mapped state2 connect v6 -22/*- -22/*- -22/*- 0/mm 0/mm 0/mm
+scope mapped state2 connect mapped 0/mm 0/mm 0/mm 0/mm 0/mm 0/mm
+scope only6 state0 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope only6 state0 send v6 1/*-got1 1/*-got1 1/*-got1 -65/0- -65/0- -65/0-
+scope only6 state0 connect mapped -65/0- -65/0- -65/0- -65/0- -65/0- -65/0-
+scope only6 state0 send mapped 1/*-got1 1/*-got1 1/*-got1 -65/*- -65/*- -65/*-
+scope only6 state1 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope only6 state1 send v6 1/6-got1 1/6-got1 1/6-got1 -65/6- -65/6- -65/6-
+scope only6 state1 connect mapped 0/6mwrite-22 0/6mwrite-22 0/6mwrite-22 0/6zwrite-22 0/6zwrite-22 0/6zwrite-22
+scope only6 state1 send mapped -49/6- -49/6- -49/6- -49/6- -49/6- -49/6-
+scope only6 state2 connect v6 0/66 0/66 0/66 0/66 0/66 0/66
+scope only6 state2 connect mapped -65/*- -65/*- -65/*- -65/*- -65/*- -65/*-
 mapped state1 reconnect zero -22/m- -22/m- -49/m- -49/m- -49/m- -49/m- -49/m- -49/m- -49/m- -22/m- -22/m- -22/m- -22/m- -22/m- -22/m- -22/m- -63/m-
 mapped state2 reconnect zero -22/mm -22/mm -49/*- -49/*- -49/*- -49/*- -49/*- -49/*- -49/*- -22/*- -22/*- -22/*- -22/*- -22/*- -22/*- -22/*- -63/mm
 v4 connect zero family-1 -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -22/0- -14/0- -14/0- -63/0-

@@ -64,6 +64,7 @@ type udp struct {
 	sends, takes uint32
 	gives        [2]time.Duration
 	// For sockets that send or connect beyond the machine under --network (see udp_outbound.go).
+	// distant also retains local mapped peers whose low IPv4 bytes differ from 127.0.0.1.
 	host           *outboundDgram
 	local, distant []byte
 	sent           bool // a datagram has gone out by it (see udpConnInfo)
@@ -389,13 +390,16 @@ func (p *Process) udpWhere(u *udp, addr, size uint64) (port uint16, where int, f
 	b := p.read(addr, size)
 	port, family = uint16(b[2])<<8|uint16(b[3]), b[1]
 	if size == 28 {
-		at, scope := [16]byte(b[8:24]), le.Uint32(b[24:])
-		switch {
-		case at == [16]byte{15: 1} && scope == 0:
+		// in6_embedscope does not embed a zone for loopback or the
+		// unspecified address. Conversion to IPv4 also drops the scope.
+		switch at := [16]byte(b[8:24]); {
+		case at == [16]byte{15: 1}:
 			return port, toLoop, family
-		case at == [16]byte{} && scope == 0:
+		case at == [16]byte{}:
 			return port, toAny, family
-		case at == [16]byte{10: 0xFF, 11: 0xFF, 12: 127, 15: 1} && scope == 0:
+		case at == [16]byte{10: 0xff, 11: 0xff, 12: 127} && u.kept[u.interfaceKey()] == 1:
+			return port, toMapped, family
+		case at == [16]byte{10: 0xFF, 11: 0xFF, 12: 127, 15: 1}, at == [16]byte{10: 0xff, 11: 0xff}:
 			return port, toMapped, family
 		}
 		return port, toElse, family
@@ -540,14 +544,13 @@ func (p *Process) udpNowhere(s *socket, addr uint64, what string, stop func(stri
 	return 0, false, errno, false
 }
 
-// udpTo reads where a datagram is to go, or a socket to be connected: the port, and whether by
-// the older domain. Errno is what a Mac says of an address it does not take, as measured, and
-// stopped says the run stopped at one that was not.
-func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool) (port uint16, older bool, errno int64, stopped bool) {
+// udpTo validates a destination and selects the destination port and IP version.
+// Keep 127.0.0.0 distinct from 127.0.0.1, including after sockaddr truncation.
+func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool) (port uint16, older bool, errno int64, to127Zero bool) {
 	u := s.udpProto()
 	stop := func(of string) (uint16, bool, int64, bool) {
 		p.udpStops(s, what+" "+of, []uint64{addr, size})
-		return 0, false, -eNOSYS, true
+		return 0, false, -eNOSYS, false
 	}
 	connect := what == "connect"
 	bound := u.port != 0 && !u.any
@@ -557,7 +560,17 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 		// even for a wrong length, wrong family or zero port (udpdest.c).
 		direct := !connect && bound
 		if direct && size < 8 {
-			return stop("with a truncated IPv4 destination and a bound source address")
+			var dst [8]byte
+			copy(dst[:], p.read(addr, size))
+			// getsockaddr_s zero-fills missing address bytes. A bound
+			// source skips in_pcbladdr even when the port is zero.
+			if [4]byte(dst[4:]) == [4]byte{} {
+				return 0, false, -eHOSTUNREACH, false
+			}
+			if [4]byte(dst[4:]) == [4]byte{127} && u.kept[u.interfaceKey()] == 1 {
+				return uint16(dst[2])<<8 | uint16(dst[3]), true, 0, true
+			}
+			return stop("with a truncated IPv4 destination outside the measured loopback cases")
 		}
 		if !direct && size != 16 {
 			return 0, false, -eINVAL, false
@@ -611,15 +624,22 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 		return 0, false, -eADDRNOTAVAIL, false
 	}
 	var where int
-	switch {
-	case converted && ip == [16]byte{}:
-		where = toMapped
-	case converted && size != 28:
-		if [4]byte(ip[12:]) != [4]byte{127, 0, 0, 1} {
-			return stop("with a nonstandard length and a mapped destination other than loopback")
+	if converted {
+		switch [4]byte(ip[12:]) {
+		case [4]byte{}, [4]byte{127, 0, 0, 1}:
+			where = toMapped
+		case [4]byte{127}:
+			if u.kept[u.interfaceKey()] != 1 {
+				return stop("to 127.0.0.0 without a loopback interface binding")
+			}
+			where = toMapped
+		default:
+			if size != 28 {
+				return stop("with a nonstandard length and a mapped destination outside loopback")
+			}
+			where = toElse
 		}
-		where = toMapped
-	default:
+	} else {
 		_, where, _ = p.udpWhere(u, addr, size)
 	}
 	switch {
@@ -635,8 +655,18 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 		return 0, false, -eHOSTUNREACH, false
 	case !connect && bound && !u.mapped && where == toMapped:
 		return 0, false, -eADDRNOTAVAIL, false
+	case !connect && where == toMapped && [4]byte(ip[12:]) == [4]byte{}:
+		// udp_output allocates a port before failing the send to 0.0.0.0.
+		if err := p.udpPlaced(s); err != 0 {
+			return 0, false, err, false
+		}
+		return 0, false, -eHOSTUNREACH, false
 	}
-	return port, where == toMapped, 0, false
+	to127Zero = where == toMapped && [4]byte(ip[12:]) == [4]byte{127}
+	if to127Zero && u.only {
+		return stop("to mapped 127.0.0.0 with IPV6_V6ONLY")
+	}
+	return port, where == toMapped, 0, to127Zero
 }
 
 // udp_disconnect and udp6_disconnect release the local address even if
@@ -688,11 +718,8 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 		p.udpStops(s, "connect to a local address on an outbound UDP socket", a)
 		return -eNOSYS
 	}
-	port, older, errno, stopped := p.udpTo(s, a[1], uint64(size), "connect", extended)
-	switch {
-	case stopped:
-		return -eNOSYS
-	case errno != 0:
+	port, older, errno, to127Zero := p.udpTo(s, a[1], uint64(size), "connect", extended)
+	if errno != 0 {
 		return errno
 	}
 	if errno := p.udpPlaced(s); errno != 0 {
@@ -703,6 +730,15 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	// connected though it is: as measured.
 	if u.any {
 		u.any, u.mapped = false, u.six && older
+	}
+	if to127Zero {
+		u.distant = u.address(port, false, true)
+		u.distant[23] = 0
+	} else if u.only && older {
+		// An explicitly bound V6ONLY socket keeps the literal mapped
+		// peer, including ::ffff:0.0.0.0. udp6_output rejects both.
+		u.distant = u.address(port, false, true)
+		copy(u.distant[20:24], p.read(a[1]+20, 4))
 	}
 	failed := u.failed
 	u.connected, u.far, u.farOlder, u.failed = true, port, older, 0
@@ -789,10 +825,10 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		}
 	}
 	port, older := u.far, u.farOlder
+	to127Zero := u.connected && u.six && len(u.distant) == 28 && [4]byte(u.distant[20:24]) == [4]byte{127}
 	if addr != 0 {
 		var errno int64
-		var stopped bool
-		if port, older, errno, stopped = p.udpTo(s, addr, size, "a send", false); stopped || errno != 0 {
+		if port, older, errno, to127Zero = p.udpTo(s, addr, size, "a send", false); errno != 0 {
 			return errno
 		}
 	}
@@ -811,6 +847,18 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	u.tracked = true
 	var to []*socket
 	held := p.m.udpPorts[port]
+	if to127Zero {
+		// Scoped sends to 127.0.0.0 do not reach 127.0.0.1. The
+		// connected case also leaves SO_ERROR clear (udpdest.c).
+		for _, r := range held {
+			if r.udpProto().any {
+				p.udpStops(s, "a send to 127.0.0.0 with a wildcard receiver", nil)
+				return -eNOSYS
+			}
+		}
+		p.m.nstatDatagram(s, nil, len(data))
+		return int64(len(data))
+	}
 	for _, r := range held {
 		o := r.udpProto()
 		takes := !o.six && older || o.six && older && (o.mapped || o.any && !o.only) || o.six && !older && !o.mapped
@@ -819,7 +867,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 			// selected family. Sending to either family remains possible.
 			takes = o.farOlder == older
 		}
-		if takes && (!o.connected || o.far == u.port && o.farOlder == older) {
+		if takes && (!o.connected || o.distant == nil && o.far == u.port && o.farOlder == older) {
 			to = append(to, r)
 		}
 	}
