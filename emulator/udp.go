@@ -16,9 +16,9 @@ type udpDatagram struct {
 	port  uint16
 	older bool
 	from  []byte // exact Darwin sockaddr for datagrams received from beyond the machine
-	// What comes beside it for a recvmsg (see udpBeside): made as it arrives, by what the
-	// socket asks for then; when it came is left out again if the socket asks for that no
-	// longer when it is received, as measured.
+	// The address and ancillary data count toward sb_cc at arrival, even
+	// if the receiver changes options or disconnects before recvmsg.
+	overhead                 int
 	stamp, contStamp, beside []byte
 }
 
@@ -45,6 +45,7 @@ type udp struct {
 	connected bool
 	far       uint16
 	farOlder  bool
+	tracked   bool // flow tracking has started (see recordOverhead)
 	waiting   []udpDatagram
 	failed    int64    // what went wrong, to be said once: nobody had the port it is connected to
 	reuse     bool     // SO_REUSEADDR
@@ -150,6 +151,9 @@ func (*udp) sendto(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (*udp) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	var beside []byte
 	if h.beside != 0 && h.room != 0 {
 		if h.room != 16 {
@@ -333,6 +337,12 @@ func (m *Machine) udpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 	for _, other := range m.udpPorts[port] {
 		o := other.udpProto()
 		switch {
+		case !o.connected && !o.any && !any:
+			// Exclusive loopback binds occupy the same port namespace
+			// for IPv4 and mapped IPv4. Native IPv6 is separate.
+			if (o.six && !o.mapped) == (u.six && !mapped) && !(o.share && u.share) {
+				return false, ""
+			}
 		case o.mapped || mapped:
 			return false, "a port shared with a socket of the newer Internet domain that has an address of the older"
 		case o.six != u.six && (o.six && o.only || u.six && u.only): // IPV6_V6ONLY separates the two domains, with or without SO_REUSEADDR/SO_REUSEPORT (measured)
@@ -387,44 +397,74 @@ func (p *Process) udpWhere(u *udp, addr, size uint64) (port uint16, where int, f
 	return port, toElse, family
 }
 
-// bind is bind. As measured of the older domain: an address of 16 bytes, of whatever family
-// it says, at 127.0.0.1 or at every address; of another size, or
-// EINVAL; an address that is not the machine's EADDRNOTAVAIL.
-// Of the newer: 28 bytes, at ::1, every address or ::ffff:127.0.0.1; 16 bytes EINVAL. What
-// length an address says of itself is not looked at, as measured of 0 and of 16. One
-// that has a port already is EINVAL, and a port that is taken EADDRINUSE (see udpBindable).
+// udpBindAddress follows bind and getsockaddr_s in uipc_syscalls.c,
+// then udp_bind or udp6_bind. The IPv4 entry point checks family first.
+// A dual-stack socket converts a mapped address to sockaddr_in before
+// in6_pcbbind checks the IPv6 length and family. See udpbind.c.
+func (u *udp) udpBindAddress(p *Process, s *socket, a []uint64) (uint16, int, int64) {
+	addr, size := a[1], uint32(a[2])
+	if addr == 0 {
+		return 0, 0, -eDESTADDRREQ
+	}
+	if errno := streamDestination(p, addr, size); errno != 0 {
+		return 0, 0, errno
+	}
+	if !u.six {
+		switch p.read(addr, 2)[1] {
+		case 0, domainInternet, domainSix:
+		default:
+			return 0, 0, -eAFNOSUPPORT
+		}
+		if size != 16 || u.port != 0 {
+			return 0, 0, -eINVAL
+		}
+		port, where, _ := p.udpWhere(u, addr, 16)
+		return port, where, 0
+	}
+	if u.port != 0 {
+		return 0, 0, -eINVAL
+	}
+	// getsockaddr_s zeroes sockaddr_storage before copying a short
+	// address. In particular a mapped address can omit the scope ID.
+	var b [28]byte
+	copy(b[:], p.read(addr, min(uint64(size), 28)))
+	port := uint16(b[2])<<8 | uint16(b[3])
+	ip := [16]byte(b[8:24])
+	mapped := [12]byte(ip[:12]) == [12]byte{10: 0xff, 11: 0xff}
+	if !mapped || u.only {
+		if size != 28 {
+			return 0, 0, -eINVAL
+		}
+		if b[1] != domainSix {
+			return 0, 0, -eAFNOSUPPORT
+		}
+	}
+	switch {
+	case ip == [16]byte{15: 1}:
+		return port, toLoop, 0
+	case ip == [16]byte{} && le.Uint32(b[24:]) == 0:
+		return port, toAny, 0
+	case ip == [16]byte{15: 2}, mapped && u.only:
+		return 0, 0, -eADDRNOTAVAIL
+	case mapped && [4]byte(ip[12:]) == [4]byte{127, 0, 0, 1}:
+		return port, toMapped, 0
+	case mapped && [4]byte(ip[12:]) == [4]byte{127, 0, 0, 0}:
+		return 0, 0, -eADDRNOTAVAIL
+	}
+	p.udpStops(s, "bind to an address of the newer Internet domain that was not measured", a)
+	return 0, 0, -eNOSYS
+}
+
 func (u *udp) bind(p *Process, s *socket, a []uint64) int64 {
-	want := uint64(16)
-	if u.six {
-		want = 28
+	port, where, errno := u.udpBindAddress(p, s, a)
+	if errno != 0 {
+		return errno
 	}
 	switch {
-	case a[1] == 0 || a[2] < 2:
-		p.udpStops(s, "bind with no address", a)
-		return -eNOSYS
-	case a[2] != want && (a[2] == 8 || a[2] == 15 || a[2] == 16 || a[2] == 17):
-		return -eINVAL
-	case a[2] != want:
-		p.udpStops(s, "bind with an address of a size that was not measured", a)
-		return -eNOSYS
-	case u.six && p.read(a[1], 2)[1] != domainSix:
-		p.udpStops(s, "bind of one of the newer domain with an address that says another family of itself", a)
-		return -eNOSYS
-	case u.port != 0:
-		return -eINVAL
-	}
-	port, where, _ := p.udpWhere(u, a[1], a[2])
-	switch {
-	case port != 0 && port < 1024 && p.uid != 0: // as measured of one who is not root; root has it as any other port (tests/kernel/sockets/lowportroot.c)
-		return -eACCES
-	case where == toElse && u.six && p.read(a[1]+8, 16)[15] != 2 || where == toElse && u.six && [15]byte(p.read(a[1]+8, 15)) != [15]byte{}:
-		p.udpStops(s, "bind to an address of the newer Internet domain that was not measured", a)
-		return -eNOSYS
-	case where == toElse: // 127.0.0.2, 8.8.8.8 and ::2 were measured
+	case where == toElse:
 		return -eADDRNOTAVAIL
-	case where == toMapped && u.only:
-		p.udpStops(s, "bind to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain", a)
-		return -eNOSYS
+	case port != 0 && port < 1024 && p.uid != 0:
+		return -eACCES
 	case port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2) && p.uid != 0: // a port below 1024 is root's to have: as measured
 		return -ePERM
 	case port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2):
@@ -618,19 +658,24 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 
 // udpSend is a send, to the address given or to whom the socket is connected. As measured: one
 // connected to nobody and given no address is EDESTADDRREQ, and a connected one given an
-// address EISCONN; more than it sends at once (SO_SNDBUF), or than 65507 bytes, is EMSGSIZE; a
+// address EISCONN; more than SO_SNDBUF, or than 65507 bytes on IPv4, is EMSGSIZE; a
 // socket with no port is given one; and in that order, that it sends no more and what went
 // wrong before being said first. A datagram to a port nobody has is sent all the same, and
 // a connected socket finds at its next send or receive that it was refused (ECONNREFUSED),
 // once.
 func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, beside []byte) int64 {
 	s, u := f.sock, f.sock.udpProto()
+	if flags&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	if err := streamDestination(p, addr, uint32(size)); err != 0 {
+		return err
+	}
 	switch {
-	case flags != 0:
-		p.udpStops(s, "a send with flags", []uint64{flags})
-		return -eNOSYS
-	case s.cantSend: // EPIPE, and the signal: as measured, and before anything else
-		return p.brokenPipe(f, false)
+	case flags&messageOOB != 0:
+		return -eOPNOTSUPP
+	case s.cantSend:
+		return p.brokenPipe(f, flags&messageNoSignal != 0)
 	case u.failed != 0: // what the last one came to is said, and this one is not sent
 		errno := u.failed
 		u.failed = 0
@@ -638,18 +683,10 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		return -errno
 	case addr == 0 && !u.connected:
 		return -eDESTADDRREQ
-	case len(data) > int(u.sends) || len(data) > udpLongest:
+	case len(data) > int(u.sends) || (!u.six || u.connected && u.farOlder) && len(data) > udpLongest:
 		return -eMSGSIZE
-	case addr != 0 && size == 0: // an address of no length, connected or not
-		return -eINVAL
-	case addr != 0 && u.connected && !u.six:
-		return -eISCONN
 	case addr != 0 && u.connected:
-		p.udpStops(s, "a send to an address by one of the newer domain that is connected", nil)
-		return -eNOSYS
-	case u.six && len(data) > udpSends:
-		p.udpStops(s, "a datagram of more than 9216 bytes by the newer domain", nil)
-		return -eNOSYS
+		return -eISCONN
 	}
 	if addr != 0 && !u.connected {
 		if n, is := p.udpSendGroup(f, data, addr, size, beside); is {
@@ -657,8 +694,8 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		}
 	}
 	if addr == 0 && u.host != nil && u.connected {
-		if len(beside) != 0 {
-			p.udpStops(s, "sendmsg with ancillary data on an outbound UDP socket", nil)
+		if len(beside) != 0 || flags&4 != 0 {
+			p.udpStops(s, "outbound UDP with ancillary data or MSG_DONTROUTE", nil)
 			return -eNOSYS
 		}
 		return p.udpOutboundSend(s, data, 0, 0)
@@ -671,8 +708,8 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		if size == want {
 			_, where, family := p.udpWhere(u, addr, size)
 			if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
-				if len(beside) != 0 {
-					p.udpStops(s, "sendmsg with ancillary data on an outbound UDP socket", nil)
+				if len(beside) != 0 || flags&4 != 0 {
+					p.udpStops(s, "outbound UDP with ancillary data or MSG_DONTROUTE", nil)
 					return -eNOSYS
 				}
 				return p.udpOutboundSend(s, data, addr, size)
@@ -690,6 +727,16 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	if errno := p.udpPlaced(s); errno != 0 {
 		return errno
 	}
+	if older && len(data) > udpLongest {
+		return -eMSGSIZE
+	}
+	// udp6_output accepts a zero UDP length for jumbograms. They
+	// never reached the loopback receiver in udpflags.c.
+	if !older && len(data) > 65535-8 {
+		p.m.nstatDatagram(s, nil, len(data))
+		return int64(len(data))
+	}
+	u.tracked = true
 	var to []*socket
 	held := p.m.udpPorts[port]
 	for _, r := range held {
@@ -726,10 +773,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		least, most = least+uint64(len(d.data))+16, most+uint64(len(d.data))+32
 	}
 	switch {
-	case r.cantReceive || r.cantSend:
-		p.udpStops(s, "a datagram to a socket that receives no more", nil)
-		return -eNOSYS
-	case least > uint64(ru.takes): // lost, and the sender is not told: as measured
+	case r.cantReceive || least > uint64(ru.takes): // lost, and the sender is not told: as measured
 		p.m.nstatDatagram(s, r, len(data))
 		return int64(len(data))
 	case most > uint64(ru.takes), len(ru.waiting) >= 1000, uint64(len(ru.waiting)+1)*256 > uint64(ru.takes): // a Mac told to hold 4096 kept 17 to 22 small ones, and 171 told 32768
@@ -770,7 +814,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	}
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, hops)
 	p.m.nstatDatagram(s, r, len(data))
-	ru.waiting = append(ru.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
+	ru.waiting = append(ru.waiting, udpDatagram{overhead: ru.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
 	r.tell(true, false)
 	p.socketChanged(r)
 	return int64(len(data))
@@ -787,28 +831,13 @@ func (u *udp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	for _, part := range op.into {
 		op.room += part.size
 	}
-	switch {
-	case op.flags&^(messageDontWait|messagePeek) != 0:
-		p.udpStops(s, "a receive with flags", []uint64{op.flags})
-		return -eNOSYS
-	case s.cantReceive && op.message == 0 && op.address == 0 && op.flags == 0 && u.failed == 0: // the end, as measured of a read
-		return 0
-	case s.cantReceive:
-		p.udpStops(s, "a receive by one that receives no more, asked in a way that was not measured", nil)
-		return -eNOSYS
-	case op.room == 0 && len(u.waiting) == 0 && u.failed == 0:
-		if op.message != 0 { // marked with nothing, as measured
-			p.write(op.message+44, le32(0))
-		}
-		return 0
-	case op.room == 0 && u.failed != 0:
-		p.udpStops(s, "a receive with room for nothing while something gone wrong waits", nil)
-		return -eNOSYS
-	} // with room for nothing a datagram that waits is taken all the same, and said to be cut short: as measured
+	if op.flags&messageOOB != 0 {
+		return -eOPNOTSUPP
+	}
 	if r, ok := p.udpTryReceive(op); ok {
 		return r
 	}
-	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
+	if f.flags&flagNonblock != 0 || op.flags&(messageDontWait|messageNBIO) != 0 {
 		return -eAGAIN
 	}
 	waiter := p.current
@@ -829,16 +858,21 @@ func (u *udp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	u := s.udpProto()
-	switch {
-	case u.failed != 0 && len(u.waiting) > 0:
-		p.udpStops(s, "a receive with both a datagram and something gone wrong waiting", nil)
-		return -eNOSYS, true
-	case u.failed != 0:
-		errno := u.failed
-		u.failed = 0
-		p.socketChanged(s)
-		return -errno, true
-	case len(u.waiting) == 0:
+	if len(u.waiting) == 0 {
+		if u.failed != 0 {
+			errno := u.failed
+			if op.flags&messagePeek == 0 {
+				u.failed = 0
+				p.socketChanged(s)
+			}
+			return -errno, true
+		}
+		if s.cantReceive || op.room == 0 {
+			if op.address != 0 && op.length != 0 && op.message == 0 {
+				p.write(op.length, le32(0))
+			}
+			return p.received(op), true
+		}
 		return 0, false
 	}
 	d := u.waiting[0]
@@ -864,21 +898,8 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 		}
 		marks := uint32(op.flags)
 		if op.list != nil || h.beside != 0 && h.room != 0 {
-			var beside []byte
-			switch asks := u.kept[[2]uint64{levelSocket, optionStamp}] != 0; {
-			case asks && d.stamp == nil:
-				p.udpStops(s, "a recvmsg by a socket that asks when a datagram came, of one that came before it asked", nil)
-				return -eNOSYS, true
-			case asks:
-				beside = append(beside, d.stamp...)
-			}
-			switch asks := u.kept[[2]uint64{levelSocket, optionStampContinuous}] != 0; {
-			case asks && d.contStamp == nil:
-				p.udpStops(s, "a recvmsg by a socket that asks for a continuous timestamp, of one that came before it asked", nil)
-				return -eNOSYS, true
-			case asks:
-				beside = append(beside, d.contStamp...)
-			}
+			beside := append([]byte(nil), d.stamp...)
+			beside = append(beside, d.contStamp...)
 			beside = append(beside, d.beside...)
 			if op.list != nil {
 				op.list.from, op.beside = from, beside
@@ -906,18 +927,35 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 	return op.done, true
 }
 
-// ioctl is ioctl, as measured: nothing waits (FIONREAD), whether it waits is set (FIONBIO),
-// what is asked of a terminal or a device is ENXIO, FIOCLEX and FIONCLEX are taken, it is at
-// no mark (SIOCATMARK), and the request 0 is ENXIO too. How much waits, where something does,
-// is by what a Mac's kernel keeps a datagram in, and stops.
+// XNU ip_savecontrol and ip6_savecontrol keep the destination for
+// flow tracking even when copyout hides it. sbappendaddr creates
+// the flow after saving control data on the first unconnected receive.
+func (u *udp) recordOverhead() int {
+	tracked := u.tracked || u.connected || u.sent
+	u.tracked = true
+	address, destination := 16, 16 // sockaddr_in and IP_RECVDSTADDR
+	requested := u.kept[[2]uint64{0, 7}] != 0
+	if u.six {
+		address, destination = 28, 32 // sockaddr_in6 and IPV6_PKTINFO
+		requested = u.kept[[2]uint64{levelSix, 61}] != 0
+		if u.mapped {
+			address = 16
+		}
+	}
+	if tracked && !requested {
+		return address + destination
+	}
+	return address
+}
+
 func (u *udp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlAvailable:
-		if len(u.waiting) > 0 {
-			p.udpStops(f.sock, "how much waits (FIONREAD) where something does, which a Mac counts with more than the datagrams", a)
-			return -eNOSYS
+		var n uint32
+		for _, d := range u.waiting {
+			n += uint32(d.overhead + len(d.data) + len(d.stamp) + len(d.contStamp) + len(d.beside))
 		}
-		p.write(a[2], le32(0))
+		p.write(a[2], le32(n))
 		return 0
 	case ioctlNonblocking:
 		f.setNonblock(p, a[2])
@@ -1515,23 +1553,28 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	return 0
 }
 
-// udpShutdown is shutdown of one that is connected, as measured: to send no more, after which
-// a send is EPIPE with its signal and poll says only that it hung up; to receive no more,
-// after which a read says the end and poll that it can be read and hung up. Both at once, and
-// either after the other, were not measured, but that both after receiving no more is
-// ENOTCONN.
+// soshutdownlock_final flushes the read side before checking the
+// write side. SHUT_RDWR can therefore change state even on ENOTCONN.
 func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
-	u := s.udpProto()
-	switch how := uint32(a[1]); {
-	case how == 2 && s.cantReceive && !s.cantSend:
-		return -eNOTCONN
-	case how > 1, s.cantSend, s.cantReceive, len(u.waiting) > 0, u.failed != 0 && how != 1: // to send no more with something gone wrong waiting is taken, as measured
-		p.udpStops(s, "shutdown of one that is connected, in a way that was not measured", a)
-		return -eNOSYS
-	case how == 1:
-		s.cantSend = true
-	default:
+	how := uint32(a[1])
+	if how > 2 {
+		return -eINVAL
+	}
+	if how != 1 {
+		if s.cantReceive {
+			return -eNOTCONN
+		}
 		s.cantReceive = true
+		s.udpProto().waiting = nil
+	}
+	if how != 0 {
+		if s.cantSend {
+			if how == 2 {
+				p.socketChanged(s)
+			}
+			return -eNOTCONN
+		}
+		s.cantSend = true
 	}
 	p.socketChanged(s)
 	return 0
@@ -1755,7 +1798,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			continue
 		}
 		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
-		o.waiting = append(o.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
+		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
 		r.tell(true, false)
 		p.socketChanged(r)
 	}

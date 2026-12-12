@@ -460,7 +460,8 @@ func TestUDPExtraOptionsAndCmsgs(t *testing.T) {
 			t.Errorf("cmsg[4] IP_RECVTOS = %x", cb[84:100])
 		}
 
-		// Disabling SO_TIMESTAMP_CONTINUOUS after arrival omits its cmsg at recvmsg time.
+		// As measured after poll in udpflags.c, disabling continuous timestamps
+		// leaves the timestamp already queued with this datagram.
 		setU32(s4, 0, 7, 0)
 		setU32(s4, 0, 20, 0)
 		setU32(s4, 0, 24, 0)
@@ -468,8 +469,8 @@ func TestUDPExtraOptionsAndCmsgs(t *testing.T) {
 		sysSendto(p, []uint64{uint64(tx4), dataAddr, 2, 0, saAddr, 16})
 		setU32(s4, levelSocket, 0x40000, 0)
 		p.write(msgAddr, mh)
-		if r := sysRecvmsg(p, []uint64{uint64(s4), msgAddr, 0}); r != 2 || p.u32(msgAddr+40) != 0 {
-			t.Errorf("disabled SO_TIMESTAMP_CONTINUOUS recvmsg = (%d, controllen=%d), want (2, 0)", r, p.u32(msgAddr+40))
+		if r := sysRecvmsg(p, []uint64{uint64(s4), msgAddr, 0}); r != 2 || p.u32(msgAddr+40) != 20 {
+			t.Errorf("disabled SO_TIMESTAMP_CONTINUOUS recvmsg = (%d, controllen=%d), want (2, 20)", r, p.u32(msgAddr+40))
 		}
 
 		// IPv6 recvmsg with IPV6_RECVPKTINFO + IPV6_RECVHOPLIMIT + IPV6_RECVTCLASS.

@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 761 sites across 114 files |
-| Structured `// limit(...)` annotations | 193 |
-| Source-comment epistemic caveats | 194 (77 source-only, 11 sip-off, 21 ios-unmeasured, 84 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 740 sites across 114 files |
+| Structured `// limit(...)` annotations | 194 |
+| Source-comment epistemic caveats | 192 (77 source-only, 11 sip-off, 20 ios-unmeasured, 83 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -93,7 +93,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
-| [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 8 | unimplemented |
+| [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 6 | unimplemented |
 | [`emulator/kernelprofiles.go`](emulator/kernelprofiles.go) | 4 | unimplemented |
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
@@ -154,7 +154,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
-| [`emulator/routesocket.go`](emulator/routesocket.go) | 10 | unimplemented |
+| [`emulator/routesocket.go`](emulator/routesocket.go) | 7 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
@@ -172,7 +172,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 48 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 32 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
@@ -627,18 +627,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kernelmessages.go</code> (8)</summary>
+<summary><code>emulator/kernelmessages.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.kernelTells` | `unimplemented` | more from the kernel than a socket of its events or routes holds, of which what is lost was not measured |
-| `Process.tryKernelMessage` | `unimplemented` | a receive that waits for all it asked for (MSG_WAITALL) of what the kernel tells on a socket of its own |
 | `eventSock.getsockopt` | `unimplemented` | getsockopt of an option that was not measured |
 | `eventSock.getsockopt` | `unimplemented` | getsockopt of an unmeasured event socket option |
 | `eventSock.ioctl` | `unimplemented` | ioctl of the kernel's event socket that was not measured |
 | `eventSock.ioctl` | `unimplemented` | ioctl of the kernel's event socket that was not measured |
 | `eventSock.setsockopt` | `unimplemented` | setsockopt of the kernel's event socket other than what it holds |
-| `kernelQueue.receive` | `unimplemented` | a receive from a socket asked for in a way that was not measured |
 
 </details>
 
@@ -1461,20 +1459,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/routesocket.go</code> (10)</summary>
+<summary><code>emulator/routesocket.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.routeGet` | `unimplemented` | routing lookup outside the measured loopback routes |
 | `Process.routeIoctl` | `unimplemented` | ioctl of a routing socket that was not measured |
 | `Process.routeOption` | `unimplemented` | getsockopt of a routing socket that was not measured |
 | `Process.routeSend` | `unimplemented` | a message written to a routing socket, which asks about or changes the machine's routes |
 | `Process.routeSend` | `unimplemented` | a route that is not there asked to be taken away, which was not measured |
-| `Process.routeSetOption` | `unimplemented` | setsockopt of a routing socket that was not measured |
-| `routeSock.accept` | `unimplemented` | accept on a routing socket, which was not measured |
 | `routeSock.getsockopt` | `unimplemented` | getsockopt of an option that was not measured |
-| `routeSock.sendmsg` | `unimplemented` | sendmsg on a routing socket, which was not measured |
-| `routeSock.sendmsg` | `unimplemented` | sendmsg to an address, on a stream socket |
-| `routeSock.shutdown` | `unimplemented` | shutdown of a routing socket, after which what it answers was not measured |
+| `routeSock.setsockopt` | `unimplemented` | setsockopt of a routing socket that was not measured |
 
 </details>
 
@@ -1734,7 +1729,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (48)</summary>
+<summary><code>emulator/udp.go</code> (32)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1753,39 +1748,23 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpKeeps` | `unimplemented` | setsockopt with a value that is not four bytes |
 | `Process.udpSend` | `unimplemented` | a datagram between the two Internet domains to a socket that asked to be told more beside it |
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
-| `Process.udpSend` | `unimplemented` | a datagram of more than 9216 bytes by the newer domain |
 | `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
 | `Process.udpSend` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
-| `Process.udpSend` | `unimplemented` | a datagram to a socket that receives no more |
-| `Process.udpSend` | `unimplemented` | a send to an address by one of the newer domain that is connected |
-| `Process.udpSend` | `unimplemented` | a send with flags |
-| `Process.udpSend` | `unimplemented` | sendmsg with ancillary data on an outbound UDP socket |
-| `Process.udpSend` | `unimplemented` | sendmsg with ancillary data on an outbound UDP socket |
+| `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
+| `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | sendmsg with something beside the bytes that was not measured |
 | `Process.udpSendGroup` | `unimplemented` | a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more |
 | `Process.udpSendGroup` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
 | `Process.udpSendGroup` | `unimplemented` | sendmsg to a group with something beside the bytes |
-| `Process.udpShutdown` | `unimplemented` | shutdown of one that is connected, in a way that was not measured |
 | `Process.udpTo` | `unimplemented` | *(dynamic)* |
-| `Process.udpTryReceive` | `unimplemented` | a receive with both a datagram and something gone wrong waiting |
-| `Process.udpTryReceive` | `unimplemented` | a recvmsg by a socket that asks for a continuous timestamp, of one that came before it asked |
-| `Process.udpTryReceive` | `unimplemented` | a recvmsg by a socket that asks when a datagram came, of one that came before it asked |
-| `udp.bind` | `unimplemented` | bind of one of the newer domain with an address that says another family of itself |
-| `udp.bind` | `unimplemented` | bind to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |
-| `udp.bind` | `unimplemented` | bind to an address of the newer Internet domain that was not measured |
-| `udp.bind` | `unimplemented` | bind with an address of a size that was not measured |
-| `udp.bind` | `unimplemented` | bind with no address |
 | `udp.connectx` | `unimplemented` | connectx that fails, with a place to say which connection |
 | `udp.connectx` | `unimplemented` | connectx to an address of no family |
 | `udp.getsockopt` | `unimplemented` | getsockopt of an option |
 | `udp.ioctl` | `unimplemented` | an ioctl |
-| `udp.ioctl` | `unimplemented` | how much waits (FIONREAD) where something does, which a Mac counts with more than the datagrams |
-| `udp.receive` | `unimplemented` | a receive by one that receives no more, asked in a way that was not measured |
-| `udp.receive` | `unimplemented` | a receive with flags |
-| `udp.receive` | `unimplemented` | a receive with room for nothing while something gone wrong waits |
 | `udp.sendmsg` | `unimplemented` | sendmsg with something beside the bytes that is not one number |
 | `udp.trySend` | `unimplemented` | a send that waited |
+| `udp.udpBindAddress` | `unimplemented` | bind to an address of the newer Internet domain that was not measured |
 
 </details>
 
@@ -1914,6 +1893,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
 | `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
+| `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
@@ -1991,7 +1971,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
-| `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC keeps MSG_WAITALL and MSG_WAITSTREAM within one event. Only the empty queue was measured with these flags. |
+| `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
@@ -2162,7 +2142,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (21)</summary>
+<summary>Unmeasured on iOS (20)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2183,7 +2163,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
-| [`emulator/routesocket.go`](emulator/routesocket.go) | A message written to it, which a Mac's kernel would answer from its table of routes, stops the run, as does what was not measured. Not measured on an iPhone. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <= 0xffffffff (EINVAL) and… |
 | [`emulator/terminals.go`](emulator/terminals.go) | The device's number is the terminal's with, above it, which kind of device: 16 for the second ends and 15 for the first, as measured on macOS 27.2.1 (the kernel gives them out as it starts, and they were not measured on iOS). |
@@ -2200,7 +2179,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (84)</summary>
+<summary>Other unmeasured (83)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2282,7 +2261,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/trustcache.go`](emulator/trustcache.go) | A hash that only another of the release's lists has stops: the system cryptex's, which was not measured, and those a running Mac may not have loaded. |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | A process under a profile stops: which of them have a name was not measured. |
 | [`emulator/udp.go`](emulator/udp.go) | A datagram to no address has no way there and nobody hears it, and the socket has a port for having tried: as measured on two Macs of different networks (tests/kernel/sockets/udpany.c). Of a Mac with no network it was not measured. |
-| [`emulator/udp.go`](emulator/udp.go) | Both at once, and either after the other, were not measured, but that both after receiving no more is ENOTCONN. |
 | [`emulator/udp.go`](emulator/udp.go) | The rest was not measured, and is false with a word of what. |
 | [`emulator/udp.go`](emulator/udp.go) | The source refuses the other newer options to be told things beside a datagram of such a socket alike, which was not measured: those stop. |
 | [`emulator/udp.go`](emulator/udp.go) | not told how far a packet goes: not measured of this kind |

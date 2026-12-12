@@ -24,14 +24,24 @@ func (k *kernelQueue) close(p *Process, s *socket, _ bool) {
 }
 
 func (k *kernelQueue) receive(p *Process, f *socketFD, op *pipeOp) int64 {
-	flags := op.flags
-	waits := f.flags&flagNonblock == 0 && flags&messageDontWait == 0
-	if flags&^(messagePeek|messageWaitAll|messageDontWait) != 0 ||
-		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits) {
-		p.unimplemented("a receive from a socket asked for in a way that was not measured", []uint64{flags})
-		return -eNOSYS
+	if op.flags&messageOOB != 0 {
+		return -eOPNOTSUPP
 	}
-	return p.receiveOp(op, waits)
+	// limit(unmeasured): XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event.
+	// Even an empty receive returns the source length and recvmsg flags.
+	for _, part := range op.into {
+		if part.size != 0 {
+			waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
+			return p.receiveOp(op, waits)
+		}
+	}
+	if r, ok := p.tryKernelMessage(op, k); ok {
+		return r
+	}
+	if op.address != 0 && op.length != 0 {
+		p.write(op.length, le32(0))
+	}
+	return p.received(op)
 }
 
 func (k *kernelQueue) tryReceive(p *Process, op *pipeOp) (int64, bool) {
@@ -152,27 +162,6 @@ func (*eventSock) shutdown(_ *Process, _ *socket, a []uint64) int64 {
 
 func (*eventSock) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
 	return recvfromWithAddr(p, f, a)
-}
-
-func (e *eventSock) receive(p *Process, f *socketFD, op *pipeOp) int64 {
-	if op.flags&messageOOB != 0 {
-		return -eOPNOTSUPP
-	}
-	// limit(unmeasured): XNU's PR_ATOMIC keeps MSG_WAITALL and MSG_WAITSTREAM within one event. Only the empty queue was measured with these flags.
-	// Even an empty receive returns the source length and recvmsg flags.
-	for _, part := range op.into {
-		if part.size != 0 {
-			waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
-			return p.receiveOp(op, waits)
-		}
-	}
-	if r, ok := p.tryKernelMessage(op, &e.kernelQueue); ok {
-		return r
-	}
-	if op.address != 0 && op.length != 0 {
-		p.write(op.length, le32(0))
-	}
-	return p.received(op)
 }
 
 func (e *eventSock) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
@@ -329,8 +318,12 @@ func (p *Process) kernelEvent(class, subclass, code uint32, data []byte) {
 
 // routeMessage tells the routing sockets that take every family's messages or this one's.
 func (p *Process) routeMessage(family uint32, message []byte) {
+	p.routeReply(nil, family, message)
+}
+
+func (p *Process) routeReply(writer *socket, family uint32, message []byte) {
 	for _, s := range p.kernelSockets() {
-		if r, ok := s.proto.(*routeSock); ok && (r.family == 0 || r.family == family) {
+		if r, ok := s.proto.(*routeSock); ok && !s.cantReceive && (s != writer || !r.skipSelf) && (r.family == 0 || r.family == family) {
 			p.kernelTells(s, message, []byte{2, domainRoute})
 		}
 	}
@@ -340,11 +333,13 @@ func (p *Process) routeMessage(family uint32, message []byte) {
 func (p *Process) tryKernelMessage(op *pipeOp, k *kernelQueue) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	if len(k.messages) == 0 {
+		if s.cantReceive {
+			if op.address != 0 && op.length != 0 {
+				p.write(op.length, le32(0))
+			}
+			return p.received(op), true
+		}
 		return 0, false
-	}
-	if _, event := s.proto.(*eventSock); !event && op.flags&messageWaitAll != 0 {
-		p.unimplemented("a receive that waits for all it asked for (MSG_WAITALL) of what the kernel tells on a socket of its own", nil)
-		return -eNOSYS, true
 	}
 	m := k.messages[0]
 	n := min(uint64(len(m.data)), op.room)

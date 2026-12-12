@@ -493,6 +493,7 @@ type snapICMP struct {
 }
 
 type snapUDP struct {
+	Tracked           bool
 	Six, Only, Mapped bool
 	Port              uint16
 	Any, Connected    bool
@@ -529,6 +530,8 @@ type snapSocket struct {
 	Rights     []snapRights
 	Datagram   *snapDatagrams
 	Route      bool
+	RouteSkip  bool
+	RouteLost  bool
 	Family     uint32
 	Kernel     []snapDatagram
 	TCP        *snapTCP
@@ -2808,7 +2811,8 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			m6[snapIPv6McastKey{Addr: k.addr, Ifindex: k.ifindex}] = v
 		}
 		ss.UDP = &snapUDP{
-			Six: pr.six, Only: pr.only, Mapped: pr.mapped, Port: pr.port, Any: pr.any, Connected: pr.connected,
+			Tracked: pr.tracked,
+			Six:     pr.six, Only: pr.only, Mapped: pr.mapped, Port: pr.port, Any: pr.any, Connected: pr.connected,
 			Far: pr.far, FarOlder: pr.farOlder, Waiting: wait, Failed: pr.failed,
 			Reuse: pr.reuse, Share: pr.share, NecpUUID: pr.necpUUID, Kept: maps.Clone(pr.kept),
 			Mcast4: m4, Mcast6: m6,
@@ -2832,6 +2836,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 	case *routeSock:
 		ss.ProtoKind = "route"
 		ss.Route = true
+		ss.RouteSkip, ss.RouteLost = pr.skipSelf, pr.disconnected
 		ss.Family = pr.family
 		for _, kdg := range pr.messages {
 			ss.Kernel = append(ss.Kernel, toSnapDatagram(kdg))
@@ -5200,7 +5205,8 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				m6[ipv6McastKey{addr: k.Addr, ifindex: k.Ifindex}] = v
 			}
 			s.proto = &udp{
-				six: u.Six, only: u.Only, mapped: u.Mapped, port: u.Port, any: u.Any, connected: u.Connected,
+				tracked: u.Tracked,
+				six:     u.Six, only: u.Only, mapped: u.Mapped, port: u.Port, any: u.Any, connected: u.Connected,
 				far: u.Far, farOlder: u.FarOlder, waiting: wait, failed: u.Failed,
 				reuse: u.Reuse, share: u.Share, necpUUID: u.NecpUUID, kept: maps.Clone(u.Kept),
 				mcast4: m4, mcast6: m6,
@@ -5231,7 +5237,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			s.proto = kc
 		}
 	case "route":
-		rs := &routeSock{family: sk.Family}
+		rs := &routeSock{family: sk.Family, skipSelf: sk.RouteSkip, disconnected: sk.RouteLost}
 		for _, kd := range sk.Kernel {
 			rs.messages = append(rs.messages, fromSnapDatagram(kd))
 		}

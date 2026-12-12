@@ -8,13 +8,9 @@ import (
 // A routing socket (PF_ROUTE, raw) is how a program is told of changes to the machine's routes
 // and interfaces, and asks about them by writing a message. Anyone may open one, with any
 // protocol number, as measured on macOS 27.2.1 of 0, 2, 17, 30, 255, 256 and -1
-// (tests/kernel/sockets/routesock.c). Nothing about the network of a machine here changes
-// while it runs, so nothing ever arrives to be read: a read waits, or is EAGAIN for one that
-// does not wait, and poll and kevent never say there is something. What was measured of one
-// that nothing was written to is answered: what it says of itself (getsockopt), that it has no
-// name and is connected to the routing domain, and what it refuses. A message written to it,
-// which a Mac's kernel would answer from its table of routes, stops the run, as does what was
-// not measured. Not measured on an iPhone.
+// (tests/kernel/sockets/routesock.c). XNU route_output and raw_usend,
+// measured with loopback queries in routeops.c, deliver messages to all
+// matching listeners unless the writer requests otherwise.
 
 const domainRoute = 17 // PF_ROUTE
 
@@ -25,47 +21,127 @@ const routeRoom = 8192
 type routeSock struct {
 	baseProto
 	kernelQueue
-	family uint32
+	family       uint32
+	skipSelf     bool // SO_USELOOPBACK cleared
+	disconnected bool // connect dropped the routing peer before raw_uconnect failed
 }
 
 func (*routeSock) kernelRoom() int                     { return routeRoom }
 func (*routeSock) told(s *socket, filter int16) uint64 { return s.told[truth(filter == filterWrite)] }
 
-func (*routeSock) bind(*Process, *socket, []uint64) int64      { return -eINVAL }
-func (*routeSock) connect(*Process, *socketFD, []uint64) int64 { return -eINVAL }
-func (*routeSock) accept(p *Process, _ *socketFD, a []uint64) int64 {
-	p.unimplemented("accept on a routing socket, which was not measured", a)
-	return -eNOSYS
-}
-func (*routeSock) send(p *Process, _ *socketFD, data []byte, _ uint64, _ bool) int64 {
-	return p.routeSend(data)
-}
-func (*routeSock) sendmsg(p *Process, _ *socketFD, h messageHeader, a []uint64) int64 {
-	if h.name != 0 {
-		p.unimplemented("sendmsg to an address, on a stream socket", a)
-		return -eNOSYS
+func (*routeSock) bind(*Process, *socket, []uint64) int64 { return -eINVAL }
+func (r *routeSock) connect(p *Process, f *socketFD, a []uint64) int64 {
+	if a[1] == 0 {
+		return -eINVAL
 	}
-	p.unimplemented("sendmsg on a routing socket, which was not measured", a)
-	return -eNOSYS
+	if errno := streamDestination(p, a[1], uint32(a[2])); errno != 0 {
+		return errno
+	}
+	// soconnect first disconnects the connected raw socket. Unlike
+	// SHUT_RD, soisdisconnected leaves the receive buffer intact.
+	r.disconnected = true
+	f.sock.cantReceive, f.sock.cantSend = true, true
+	f.sock.tell(true, true)
+	p.socketChanged(f.sock)
+	return -eINVAL
 }
-func (*routeSock) shutdown(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("shutdown of a routing socket, after which what it answers was not measured", a)
-	return -eNOSYS
+
+func (r *routeSock) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
+	if f.sock.cantSend {
+		return p.brokenPipe(f, flags&messageNoSignal != 0)
+	}
+	if len(data) > routeRoom {
+		return -eMSGSIZE
+	}
+	if flags&messageOOB != 0 {
+		return -eOPNOTSUPP
+	}
+	n := p.routeSend(f.sock, data)
+	if written && n > 0 {
+		f.flags |= flagWritten
+	}
+	return n
 }
-func (r *routeSock) getsockopt(p *Process, _ *socketFD, a []uint64) int64 {
+
+func (r *routeSock) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	if a[3]&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	if errno := streamDestination(p, a[4], uint32(a[5])); errno != 0 {
+		return errno
+	}
+	if a[4] != 0 && !f.sock.cantSend {
+		return -eISCONN
+	}
+	return r.send(p, f, p.read(a[1], a[2]), a[3], false)
+}
+
+func (r *routeSock) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
+		return errno
+	}
+	if h.beside != 0 {
+		if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
+			return -eINVAL
+		}
+		if !p.readableAll(h.beside, uint64(h.room)) {
+			return -eFAULT
+		}
+		return -eOPNOTSUPP
+	}
+	if h.name != 0 && !f.sock.cantSend {
+		return -eISCONN
+	}
+	return r.send(p, f, p.readMessage(h), a[2], false)
+}
+
+func (*routeSock) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
+	return recvfromWithAddr(p, f, a)
+}
+
+func (r *routeSock) shutdown(p *Process, s *socket, a []uint64) int64 {
+	how := uint32(a[1])
+	if how > 2 {
+		return -eINVAL
+	}
+	if how != 1 {
+		if s.cantReceive {
+			return -eNOTCONN
+		}
+		s.cantReceive = true
+		r.messages, s.data = nil, nil
+		s.tell(true, false)
+		p.socketChanged(s)
+	}
+	if how != 0 {
+		if s.cantSend {
+			return -eNOTCONN
+		}
+		s.cantSend = true
+		s.tell(false, true)
+		p.socketChanged(s)
+	}
+	return 0
+}
+func (r *routeSock) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if a[1] != levelSocket {
 		p.unimplemented("getsockopt of an option that was not measured", a)
 		return -eNOSYS
 	}
-	value, errno := p.routeOption(r, a)
+	value, errno := p.routeOption(f, r, a)
 	if errno != 0 {
 		return errno
 	}
 	return p.writeSockOptU32(a, value)
 }
-func (*routeSock) setsockopt(p *Process, _ *socketFD, a []uint64) int64 { return p.routeSetOption(a) }
-func (*routeSock) getsockname(*Process, *socket, []uint64) int64        { return -eINVAL }
-func (*routeSock) getpeername(p *Process, _ *socket, a []uint64) int64 {
+func (*routeSock) getsockname(*Process, *socket, []uint64) int64 { return -eINVAL }
+func (r *routeSock) getpeername(p *Process, _ *socket, a []uint64) int64 {
+	if r.disconnected {
+		return -eINVAL
+	}
 	return p.socketName(a, []byte{2, domainRoute})
 }
 func (r *routeSock) ioctl(p *Process, f *socketFD, a []uint64) int64 { return p.routeIoctl(f, r, a) }
@@ -83,9 +159,8 @@ func (p *Process) routeSocket(family uint32) int64 {
 	return int64(p.newFD(newSocketFD(one, readWrite)))
 }
 
-// routeSend is a write to a routing socket: of less than a message's first word there is no
-// room for it (ENOBUFS, as measured of nothing and of three bytes). Two routes are answered
-// for, the two configd asks for when it starts on a machine with no network but the loopback,
+// routeSend follows XNU route_output. Besides looking up the loopback and
+// its network, it handles two changes configd asks for at startup,
 // each by the one message that it writes, as measured natively and as root in a virtual
 // machine of macOS 27.2 (tests/kernel/sockets/routesock.c and ifaddr.c):
 //
@@ -101,21 +176,30 @@ func (p *Process) routeSocket(family uint32) int64 {
 // went wrong in it, or that it was done, and, where root wrote, who did. Of a route taken away
 // the kernel tells what it had of it, to the sockets that take the Internet's messages too.
 // Taking away a route that is not there, and every other message, stops.
-func (p *Process) routeSend(data []byte) int64 {
-	if len(data) < 4 {
+func (p *Process) routeSend(writer *socket, data []byte) int64 {
+	if len(data) < 8 { // m_pullup of sizeof(intptr_t)
 		return -eNOBUFS
 	}
-	kind := int(data[3])                 // rtm_type
+	// A malformed header is returned unchanged to wildcard listeners.
+	// Version errors have an errno but no PID. Only after permission
+	// checks does route_output set the PID (routeops.c).
+	if len(data) < 92 || int(le.Uint16(data)) != len(data) {
+		p.routeReply(writer, 0, data)
+		return -eINVAL
+	}
+	if data[2] != 5 {
+		reply := slices.Clone(data)
+		le.PutUint32(reply[24:], ePROTONOSUPPORT)
+		p.routeReply(writer, 0, reply)
+		return -ePROTONOSUPPORT
+	}
+	kind := int(data[3])
+	if kind == 4 || kind == 0x11 { // RTM_GET, RTM_GET_SILENT
+		return p.routeGet(writer, data)
+	}
 	const add, remove, done = 1, 2, 0x40 // RTM_ADD, RTM_DELETE, RTF_DONE
 	is := func(route []byte) bool {      // but for what is asked, who wrote it and the number they gave it
 		return len(data) == len(route) && bytes.Equal(data[:3], route[:3]) && bytes.Equal(data[4:16], route[4:16]) && bytes.Equal(data[24:], route[24:])
-	}
-	tell := func(message []byte, internet bool) {
-		for _, other := range p.kernelSockets() {
-			if r, ok := other.proto.(*routeSock); ok && (r.family == 0 || internet && r.family == 2) {
-				p.kernelTells(other, message, []byte{2, domainRoute})
-			}
-		}
 	}
 	local, many := is(loopbackNetRoute), is(multicastRoute)
 	if (local || many) && (kind == add || many && kind == remove) {
@@ -135,22 +219,96 @@ func (p *Process) routeSend(data []byte) int64 {
 		le.PutUint32(told[24:], uint32(errno))
 		switch {
 		case errno != 0:
-			tell(told, false)
+			p.routeReply(writer, 0, told)
 			return -errno
 		case kind == add:
 			p.m.multicastRoute = true
 			told[8] |= done
-			tell(told, false)
+			p.routeReply(writer, 0, told)
 		default:
 			p.m.multicastRoute = false
 			gone := slices.Clone(multicastRouteGone)
 			copy(gone[16:24], told[16:24])
-			tell(gone, true)
+			p.routeReply(writer, domainInternet, gone)
 		}
 		return int64(len(data))
 	}
 	p.unimplemented("a message written to a routing socket, which asks about or changes the machine's routes", []uint64{uint64(len(data)), uint64(kind)})
 	return -eNOSYS
+}
+
+// routeGet reports the host route and the cloning route for 127/8.
+// RTM_GET_SILENT changes the type in the answer and delivers it only
+// to the requester, regardless of its protocol filter.
+func (p *Process) routeGet(writer *socket, data []byte) int64 {
+	const dst, gateway, mask, ifp, ifa = 1, 2, 4, 16, 32
+	silent := data[3] == 0x11
+	reply := slices.Clone(data)
+	if silent && writer.proto.(*routeSock).skipSelf {
+		// XNU rejects this before it changes the type or sets the PID.
+		le.PutUint32(reply[24:], eINVAL)
+		p.routeReply(writer, 0, reply)
+		return -eINVAL
+	}
+	if silent && writer.cantReceive {
+		return -eINVAL
+	}
+	reply[3] = 4
+	le.PutUint32(reply[16:], p.pid)
+	want := le.Uint32(data[12:])
+	addr := data[92:]
+	var errno int64
+	var family uint32
+	switch {
+	case want&dst == 0 || len(addr) == 0 || int(addr[0]) > len(addr):
+		errno = eINVAL
+	case len(addr) == 16 && addr[0] == 16 && addr[1] == domainInternet && addr[4] == 127 &&
+		want & ^uint32(dst|ifp|ifa) == 0 && le.Uint32(data[8:]) & ^uint32(4) == 0: // optional RTF_HOST
+		family = domainInternet
+		host := inetAddress(127, 0, 0, 1)
+		target := host
+		flags, have := uint32(0x200045), uint32(dst|gateway) // UP, HOST, LOCAL, DONE
+		if [4]byte(addr[4:8]) != [4]byte(host[4:8]) {
+			target = inetAddress(127, 0, 0, 0)
+			flags, have = 0x941, have|mask // UP, CLONING, STATIC, DONE
+		}
+		le.PutUint16(reply[4:], 1) // lo0
+		le.PutUint32(reply[8:], flags)
+		// limit(diverge): Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics.
+		clear(reply[36:92])
+		le.PutUint32(reply[40:], 16384)
+		le.PutUint32(reply[52:], 49152)
+		le.PutUint32(reply[56:], 49152)
+		reply = append(reply[:92], target...)
+		reply = append(reply, host...)
+		if have&mask != 0 {
+			reply = append(reply, 5, 255, 255, 255, 255, 0, 0, 0)
+		}
+		if want&(ifp|ifa) != 0 {
+			have |= ifp | ifa
+			reply = append(reply, routeLoopbackLink...)
+			reply = append(reply, host...)
+		}
+		le.PutUint32(reply[12:], have)
+		le.PutUint16(reply, uint16(len(reply)))
+	default:
+		p.unimplemented("routing lookup outside the measured loopback routes", []uint64{uint64(want), uint64(len(addr))})
+		return -eNOSYS
+	}
+	if errno != 0 {
+		le.PutUint32(reply[24:], uint32(errno))
+	}
+	if silent {
+		// The send reports the result of queuing the answer, even when
+		// the answer itself reports a malformed request.
+		p.kernelTells(writer, reply, []byte{2, domainRoute})
+		return int64(len(data))
+	}
+	p.routeReply(writer, family, reply)
+	if errno != 0 {
+		return -errno
+	}
+	return int64(len(data))
 }
 
 // inetAddress is an address of the Internet as a routing message has it, and loopbackLink the
@@ -159,6 +317,7 @@ func inetAddress(a ...byte) []byte {
 	return append(append([]byte{16, 2, 0, 0}, a...), make([]byte, 8)...)
 }
 
+var routeLoopbackLink = []byte{20, 18, 1, 0, 24, 3, 0, 0, 'l', 'o', '0', 0, 0, 0, 0, 0, 0, 0, 0, 0}
 var loopbackLink = append([]byte{20, 18, 1, 0}, make([]byte, 16)...)
 
 // routeMessageHead is the struct rt_msghdr (version 5) that starts a routing message.
@@ -201,28 +360,42 @@ var multicastRouteGone = func() []byte {
 	m = append(m, inetAddress(224, 0, 0, 0)...)
 	m = append(m, loopbackLink...)
 	m = append(m, 7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0)
-	m = append(m, 20, 18, 1, 0, 24, 3, 0, 0, 'l', 'o', '0', 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	m = append(m, routeLoopbackLink...)
 	return append(m, inetAddress(127, 0, 0, 1)...)
 }()
 
-// routeOption is getsockopt of a routing socket, as measured: a raw socket that sends and holds
-// 8192 bytes, with no error and nothing to read, that is given back what it sends
-// (SO_USELOOPBACK, said as the option's own bit), and that is asked in vain whether it
-// listens (ENOPROTOOPT).
-func (p *Process) routeOption(r *routeSock, a []uint64) (uint32, int64) {
+// routeOption reports SO_USELOOPBACK as its own bit. SHUT_RD clears
+// both receive watermarks, unlike a failed connect.
+func (p *Process) routeOption(f *socketFD, r *routeSock, a []uint64) (uint32, int64) {
 	const useLoopback, toRead, listens = 0x40, 0x1020, 0x2 // SO_USELOOPBACK, SO_NREAD, SO_ACCEPTCONN
 	if a[1] == levelSocket {
 		switch a[2] {
 		case optionType:
 			return socketRaw, 0
-		case optionSendSize, optionReceiveSize:
+		case optionSendSize:
 			return routeRoom, 0
+		case optionReceiveSize, optionReceiveLeast:
+			if f.sock.cantReceive && !r.disconnected {
+				return 0, 0
+			}
+			if a[2] == optionReceiveLeast {
+				return 1, 0
+			}
+			return routeRoom, 0
+		case optionSendLeast:
+			return socketLeast, 0
+		case optionToSend:
+			return 0, 0
+		case optionDatagramCount:
+			return uint32(len(r.messages)), 0
+		case optionNoSignal:
+			return uint32(truth(f.noSigpipe)), 0
 		case optionError:
 			return 0, 0
 		case toRead:
 			return r.firstKernelMessage(), 0 // the first that waits, as measured
 		case useLoopback:
-			return useLoopback, 0
+			return useLoopback * uint32(truth(!r.skipSelf)), 0
 		case listens:
 			return 0, -eNOPROTOOPT
 		}
@@ -231,12 +404,21 @@ func (p *Process) routeOption(r *routeSock, a []uint64) (uint32, int64) {
 	return 0, -eNOSYS
 }
 
-// routeSetOption is setsockopt of a routing socket: not to be given back what it sends is
-// refused (EINVAL, as measured of SO_USELOOPBACK set to 0), and nothing else was measured.
-func (p *Process) routeSetOption(a []uint64) int64 {
+func (r *routeSock) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	const useLoopback = 0x40
-	if a[1] == levelSocket && a[2] == useLoopback && a[4] == 4 && p.u32(a[3]) == 0 {
+	if f.sock.cantSend && f.sock.cantReceive {
 		return -eINVAL
+	}
+	if a[1] == levelSocket && (a[2] == useLoopback || a[2] == optionNoSignal) {
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if a[2] == useLoopback {
+			r.skipSelf = p.u32(a[3]) == 0
+		} else {
+			f.noSigpipe = p.u32(a[3]) != 0
+		}
+		return 0
 	}
 	p.unimplemented("setsockopt of a routing socket that was not measured", a)
 	return -eNOSYS

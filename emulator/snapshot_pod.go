@@ -86,6 +86,7 @@ func fromSnapDatagram(d snapDatagram) datagram {
 }
 
 type snapUDPDatagram struct {
+	Overhead                 int
 	Data                     []byte
 	Port                     uint16
 	Older                    bool
@@ -95,14 +96,16 @@ type snapUDPDatagram struct {
 
 func toSnapUDPDatagram(d udpDatagram) snapUDPDatagram {
 	return snapUDPDatagram{
-		Data: slices.Clone(d.data), Port: d.port, Older: d.older, From: slices.Clone(d.from),
+		Overhead: d.overhead,
+		Data:     slices.Clone(d.data), Port: d.port, Older: d.older, From: slices.Clone(d.from),
 		Stamp: slices.Clone(d.stamp), ContStamp: slices.Clone(d.contStamp), Beside: slices.Clone(d.beside),
 	}
 }
 
 func fromSnapUDPDatagram(d snapUDPDatagram) udpDatagram {
 	return udpDatagram{
-		data: slices.Clone(d.Data), port: d.Port, older: d.Older, from: slices.Clone(d.From),
+		overhead: d.Overhead,
+		data:     slices.Clone(d.Data), port: d.Port, older: d.Older, from: slices.Clone(d.From),
 		stamp: slices.Clone(d.Stamp), contStamp: slices.Clone(d.ContStamp), beside: slices.Clone(d.Beside),
 	}
 }

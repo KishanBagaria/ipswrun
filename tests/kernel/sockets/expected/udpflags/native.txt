@@ -1,0 +1,98 @@
+unconnected queued 19 recv 3 name 16 control 0 flags 80 again 34 recv 2 name 16 control 0 flags 80 again 34 recv 2 name 16 control 0 flags 80 continuous 54 recv 2 name 16 control 20 flags 80
+connected queued 33 recv 1 name 16 control 0 flags 80
+family 2 sendto -56
+1 sent -102 recv -102 recv 2 name 16 control 0 flags 80
+2 sent 2 recv 1 name 16 control 0 flags 92 recv 2 name 16 control 0 flags 80
+4 sent 2 recv 1 name 16 control 0 flags 94
+8 sent 2 recv 1 name 16 control 0 flags 98
+10 sent 2 recv 1 name 16 control 0 flags 90
+20 sent 2 recv 1 name 16 control 0 flags b0
+40 sent 2 recv 1 name 16 control 0 flags d0
+80 sent 2 recv 1 name 16 control 0 flags 90
+100 sent 2 recv 1 name 16 control 0 flags 190
+200 sent 2 recv 1 name 16 control 0 flags 290
+400 sent 2 recv 1 name 16 control 0 flags 490
+800 sent 2 recv 1 name 16 control 0 flags 890
+1000 sent 2 recv 1 name 16 control 0 flags 1090
+2000 sent 2 recv 1 name 16 control 0 flags 2090
+4000 sent 2 recv 1 name 16 control 0 flags 4090
+8000 sent 2 recv 1 name 16 control 0 flags 8090
+10000 sent 2 recv 1 name 16 control 0 flags 10090
+20000 sent 2 recv 1 name 16 control 0 flags 20090
+40000 sent -1 recv 1 name 16 control 0 flags 40090
+80000 sent 2 recv 1 name 16 control 0 flags 80090
+100000 sent 2 recv 1 name 16 control 0 flags 100090
+200000 sent 2 recv 1 name 16 control 0 flags 200090
+400000 sent 2 recv 1 name 16 control 0 flags 400090
+800000 sent 2 recv 1 name 16 control 0 flags 800090
+1000000 sent 2 recv 1 name 16 control 0 flags 1000090
+2000000 sent 2 recv 1 name 16 control 0 flags 2000090
+4000000 sent 2 recv 1 name 16 control 0 flags 4000090
+8000000 sent 2 recv 1 name 16 control 0 flags 8000090
+10000000 sent 2 recv 1 name 16 control 0 flags 10000090
+20000000 sent 2 recv 1 name 16 control 0 flags 20000090
+40000000 sent 2 recv 1 name 16 control 0 flags 40000090
+80000000 sent 2 recv 1 name 16 control 0 flags 80000090
+ recv 0 name 0 control 0 flags 82
+empty 32 with stamp 95 recv 0 name 16 control 0 flags 82 recv 0 name 16 control 0 flags 80 left 63 recv 2 name 16 control 28 flags 90
+buffer 0
+size 9217 sent 9217 recv 1 name 16 control 0 flags 90
+size 65507 sent 65507 recv 1 name 16 control 0 flags 90
+size 65508 sent -40 recv -35
+size 65527 sent -40 recv -35
+size 65528 sent -40 recv -35
+size 131072 sent -40 recv -35
+size 131073 sent -40 recv -35
+shutdown 0 queued 34 invalid -22 result 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
+closed send 1 recv 0 name 16 control 0 flags 92 recv 1 name 16 control 0 flags 80 recv -61 recv -61 recv -35
+unconnected queued 31 recv 3 name 28 control 0 flags 80 again 62 recv 2 name 28 control 0 flags 80 again 62 recv 2 name 28 control 0 flags 80 continuous 82 recv 2 name 28 control 20 flags 80
+connected queued 61 recv 1 name 28 control 0 flags 80
+family 30 sendto -56
+1 sent -102 recv -102 recv 2 name 28 control 0 flags 80
+2 sent 2 recv 1 name 28 control 0 flags 92 recv 2 name 28 control 0 flags 80
+4 sent 2 recv 1 name 28 control 0 flags 94
+8 sent 2 recv 1 name 28 control 0 flags 98
+10 sent 2 recv 1 name 28 control 0 flags 90
+20 sent 2 recv 1 name 28 control 0 flags b0
+40 sent 2 recv 1 name 28 control 0 flags d0
+80 sent 2 recv 1 name 28 control 0 flags 90
+100 sent 2 recv 1 name 28 control 0 flags 190
+200 sent 2 recv 1 name 28 control 0 flags 290
+400 sent 2 recv 1 name 28 control 0 flags 490
+800 sent 2 recv 1 name 28 control 0 flags 890
+1000 sent 2 recv 1 name 28 control 0 flags 1090
+2000 sent 2 recv 1 name 28 control 0 flags 2090
+4000 sent 2 recv 1 name 28 control 0 flags 4090
+8000 sent 2 recv 1 name 28 control 0 flags 8090
+10000 sent 2 recv 1 name 28 control 0 flags 10090
+20000 sent 2 recv 1 name 28 control 0 flags 20090
+40000 sent -1 recv 1 name 28 control 0 flags 40090
+80000 sent 2 recv 1 name 28 control 0 flags 80090
+100000 sent 2 recv 1 name 28 control 0 flags 100090
+200000 sent 2 recv 1 name 28 control 0 flags 200090
+400000 sent 2 recv 1 name 28 control 0 flags 400090
+800000 sent 2 recv 1 name 28 control 0 flags 800090
+1000000 sent 2 recv 1 name 28 control 0 flags 1000090
+2000000 sent 2 recv 1 name 28 control 0 flags 2000090
+4000000 sent 2 recv 1 name 28 control 0 flags 4000090
+8000000 sent 2 recv 1 name 28 control 0 flags 8000090
+10000000 sent 2 recv 1 name 28 control 0 flags 10000090
+20000000 sent 2 recv 1 name 28 control 0 flags 20000090
+40000000 sent 2 recv 1 name 28 control 0 flags 40000090
+80000000 sent 2 recv 1 name 28 control 0 flags 80000090
+ recv 0 name 0 control 0 flags 82
+empty 60 with stamp 151 recv 0 name 28 control 0 flags 82 recv 0 name 28 control 0 flags 80 left 91 recv 2 name 28 control 28 flags 90
+buffer 0
+size 9217 sent 9217 recv 1 name 28 control 0 flags 90
+size 65507 sent 65507 recv 1 name 28 control 0 flags 90
+size 65508 sent 65508 recv 1 name 28 control 0 flags 90
+size 65527 sent 65527 recv 1 name 28 control 0 flags 90
+size 65528 sent 65528 recv -35
+size 131072 sent 131072 recv -35
+size 131073 sent -40 recv -35
+shutdown 0 queued 62 invalid -22 result 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
+closed send 1 recv 0 name 28 control 0 flags 92 recv 1 name 28 control 0 flags 80 recv -61 recv -61 recv -35
+shutdown 1 queued 34 invalid -22 result 0 queued 34 send 3 reply -32 recv 2 name 16 control 0 flags 82 recv 2 name 16 control 0 flags 80 recv 3 name 16 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 1 queued 62 invalid -22 result 0 queued 62 send 3 reply -32 recv 2 name 28 control 0 flags 82 recv 2 name 28 control 0 flags 80 recv 3 name 28 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 2 queued 34 invalid -22 result 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 2 queued 62 invalid -22 result 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57

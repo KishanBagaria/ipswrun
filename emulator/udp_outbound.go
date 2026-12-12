@@ -15,7 +15,7 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 			six:        u.six,
 			onlySix:    u.only,
 			proto:      unix.IPPROTO_UDP,
-			bufSize:    udpLongest + 1,
+			bufSize:    65535 - 8 + 1,
 			name:       "udp",
 			what:       "UDP",
 			defaultErr: eHOSTUNREACH,
@@ -44,6 +44,7 @@ func (p *Process) udpEnsureHost(s *socket) (*outboundDgram, func(), int64) {
 				}
 				stamp, contStamp, rest := m.udpBeside(u, 0, 64)
 				u.waiting = append(u.waiting, udpDatagram{
+					overhead:  u.recordOverhead(),
 					data:      payload,
 					port:      port,
 					older:     !u.six,
