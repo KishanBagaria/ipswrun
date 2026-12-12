@@ -234,14 +234,22 @@ func hostReadAdvice(fd int, advice []byte) error {
 	return unix.Fadvise(fd, int64(le.Uint64(advice)), int64(n), unix.FADV_WILLNEED)
 }
 
+// Anonymous Linux pipes live on pipefs. A named FIFO lives on the
+// filesystem containing its directory entry, even after an unlink.
+func hostNamedFIFO(fd int, _ *syscall.Stat_t) (bool, error) {
+	var fs unix.Statfs_t
+	err := unix.Fstatfs(fd, &fs)
+	return fs.Type != unix.PIPEFS_MAGIC, err
+}
+
 // limit(diverge): Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation.
 func hostPreallocate(fd int, request []byte) error {
 	length := int64(le.Uint64(request[16:]))
-	if le.Uint32(request[4:]) != 3 || length < 0 {
-		return syscall.EINVAL
-	}
 	if length == 0 {
 		return nil
+	}
+	if le.Uint32(request[4:]) != 3 || length < 0 {
+		return syscall.EINVAL
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {

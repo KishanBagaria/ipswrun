@@ -856,7 +856,8 @@ type symlinkFD struct {
 	system bool // a link of the system volume, which nothing changes
 }
 
-func (f *symlinkFD) size() int64 { return int64(len(f.target)) }
+func (f *symlinkFD) size() int64        { return int64(len(f.target)) }
+func (f *symlinkFD) accessMode() uint64 { return uint64(f.flags & 3) }
 
 // target is what a guest path resolves to.
 type target struct {
@@ -4721,6 +4722,7 @@ func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, boo
 	if flags&wantDir != 0 {
 		return nil, -eNOTDIR, true
 	}
+	sf.flags = uint32(flags) & 3
 	return sf, 0, true
 }
 
@@ -5248,21 +5250,52 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 // call is reached is fst_bytesalloc copied back, even on failure. Reserving
 // blocks does not extend the file or invoke RLIMIT_FSIZE (reserve.c).
 func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
-	if !adviceVnode(f) || f.isDirectory() {
-		return -eBADF
-	}
+	// Check DTYPE_VNODE and FWRITE before touching the request. In particular,
+	// a named FIFO has a vnode but an anonymous pipe does not (allocfd.c).
+	var kind uint32
+	var host int
 	switch ff := f.(type) {
 	case *pipeFD:
-		if !ff.writes() {
+		kind = syscall.S_IFIFO
+		if !ff.pipe.fifo || !ff.writes() {
 			return -eBADF
 		}
-	case *ttyFD, *symlinkFD:
+	case *ttyFD, *fseDeviceFD:
+		// limit(unmeasured): F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices.
+		kind = syscall.S_IFCHR
 		if ff.base().flags&3 == 0 {
 			return -eBADF
 		}
-	default:
-		if isPlainFD(f) && f.accessMode() == 0 {
+	case *symlinkFD:
+		kind = syscall.S_IFLNK
+		if ff.accessMode() == 0 {
 			return -eBADF
+		}
+	case *hostFileFD:
+		host = ff.host
+	case *stdioFile:
+		host = ff.host
+	default:
+		return -eBADF
+	}
+
+	if kind == 0 {
+		var st syscall.Stat_t
+		if e := syscall.Fstat(host, &st); e != nil {
+			return hostErrno(e)
+		}
+		kind = uint32(st.Mode) & syscall.S_IFMT
+		if f.accessMode() == 0 || kind == syscall.S_IFSOCK || kind == syscall.S_IFDIR {
+			return -eBADF
+		}
+		if kind == syscall.S_IFIFO {
+			named, e := hostNamedFIFO(host, &st)
+			if e != nil {
+				return hostErrno(e)
+			}
+			if !named {
+				return -eBADF
+			}
 		}
 	}
 	asked := p.read(arg, 32)
@@ -5272,20 +5305,26 @@ func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 	}
 	clear(asked[24:])
 	var err error
-	switch hf := f.(type) {
-	case *pipeFD, *ttyFD:
+	switch kind {
+	case syscall.S_IFLNK:
+		err = syscall.EPERM
+	case syscall.S_IFCHR, syscall.S_IFIFO:
 		err = syscall.ENOTSUP
-	case *hostFileFD:
-		if hf.device() {
-			err = syscall.ENOTSUP
-		} else {
-			err = hostPreallocate(hf.host, asked)
+	case syscall.S_IFREG:
+		if _, ok := f.(*stdioFile); ok {
+			p.unimplemented("F_PREALLOCATE on a writable host standard file", a)
+			return -eNOSYS
 		}
+		err = hostPreallocate(host, asked)
 	default:
-		p.unimplemented("room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's", a)
+		p.unimplemented("F_PREALLOCATE on a special host file", a)
 		return -eNOSYS
 	}
-	p.write(arg+24, asked[24:])
+	// XNU copies back the whole fstore_t. A failed copyout does not
+	// supersede a failure of VNOP_ALLOCATE.
+	if !p.writes(arg, asked) && err == nil {
+		return -eFAULT
+	}
 	if err != nil {
 		return hostErrno(err)
 	}

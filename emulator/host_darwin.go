@@ -449,6 +449,11 @@ func hostReadAdvice(fd int, advice []byte) error {
 	return nil
 }
 
+// XNU pipe_stat leaves st_dev zero for anonymous pipes.
+func hostNamedFIFO(_ int, st *syscall.Stat_t) (bool, error) {
+	return st.Dev != 0, nil
+}
+
 // The Darwin fstore_t contains only fixed-width integers, no guest pointers.
 func hostPreallocate(fd int, request []byte) error {
 	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_PREALLOCATE, uintptr(unsafe.Pointer(&request[0]))); err != 0 {

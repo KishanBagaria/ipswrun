@@ -1,0 +1,20 @@
+new null 14 22/-7 0/0 22/0 0/4096 0/0
+read null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+events null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+directory null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+mode 0 link read null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+mode 1 link write null 14 22/-7 1/0 1/0 1/0 1/0
+mode 2 link both null 14 22/-7 1/0 1/0 1/0 1/0
+fifo read null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+fifo both null 14 22/-7 45/0 45/0 45/0 45/0
+null read null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+null write null 14 22/-7 45/0 45/0 45/0 45/0
+zero null 14 22/-7 45/0 45/0 45/0 45/0
+queue null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+socket null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+pipe read null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+pipe write null 9 9/-7 9/-7 9/-7 9/-7 9/-7
+slave null 14 22/-7 45/0 45/0 45/0 45/0
+master null 14 22/-7 45/0 45/0 45/0 45/0
+file copyout 14/-7 14/-7
+device copyout 45/-7 45/-7
