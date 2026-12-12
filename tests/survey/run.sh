@@ -140,7 +140,8 @@ daemons|binaries)
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"
-			log="$results/logs/${label}.log"
+			# Multiple plists can share a label and advertise different services.
+			log="$results/logs/${idx}_${label}.log"
 			if [ "${argv[0]}" != - ]; then
 				# One with Mach services is started as launchd starts it, as its job and from
 				# its plist, by a lookup of the first of them (tests/survey/lookup.c).
