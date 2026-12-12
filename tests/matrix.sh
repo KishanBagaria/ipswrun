@@ -3,13 +3,14 @@
 # against what is recorded for it in <where>/expected/<guest>/<build>.json, <where> being the folder
 # tests/guests.txt says the guest is in.
 #
-#   tests/matrix.sh [--guest=NAME,...] [--device=PRODUCT] [--backend=NAME] [--jobs=N] [--stream-compressed] [--update] [version prefix...]
+#   tests/matrix.sh [--guest=NAME,...] [--device=PRODUCT] [--backend=NAME] [--jobs=N] [--runner=PATH] [--stream-compressed] [--update] [version prefix...]
 #
 #   --guest=NAME,...     of tests/guests.txt, instead of guest; all for every one
 #   --device=PRODUCT     a device (iPhone11,2, AppleTV5,3, RealityDevice14,1, Watch7,1) to run its
 #                        platform's guests (<where>/bin/ios, bin/tvos, bin/visionos, bin/watchos)
 #                        against its releases, recorded in <where>/expected/<platform> (default: macOS)
 #   --backend=NAME       CPU backend: auto, hypervisor, kvm, or unicorn (default: auto)
+#   --runner=PATH        reuse a prebuilt ipswrun executable (already signed on macOS), relative to the repo root or absolute
 #   --jobs=N             runs at once, of any guest and release (default: one per processor)
 #   --stream-compressed  also run macOS 13 and 14, iOS 16 and 17, or watchOS, which download a 1.1–4.5 GB
 #                        member each
@@ -24,26 +25,32 @@ set -u
 cd "$(dirname "$0")/.."
 list=tests/guests.txt
 
-guests=guest device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) stream= update= prefixes=()
+executable= guests=guest device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) stream= update= prefixes=()
 for arg; do
 	case $arg in
 	--guest=*) guests=${arg#--guest=} ;;
 	--device=*) device=${arg#--device=} ;;
 	--backend=*) backend=${arg#--backend=} ;;
+	--runner=*) executable=${arg#--runner=}
+		[ -f "$executable" ] && [ -x "$executable" ] || { echo "$0: not an executable: $executable" >&2; exit 2; }
+		case $executable in /*) ;; *) executable=$PWD/$executable ;; esac ;;
 	--jobs=*) jobs=${arg#--jobs=} ;;
 	--stream-compressed) stream=1 ;;
 	--update) update=1 ;;
-	-*) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	-*) sed -n '2,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
 	*) prefixes+=("$arg") ;;
 	esac
 done
 
 cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
 results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-matrix.XXXXXX")} || exit
-mkdir -p "$results/bin" || exit
-go build -o "$results/bin/ipswrun" ./cmd/ipswrun || exit
-if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
-	codesign --force --sign - --entitlements hypervisor.entitlements "$results/bin/ipswrun" >/dev/null 2>&1 || true
+if [ -z "$executable" ]; then
+	executable=$results/bin/ipswrun
+	mkdir -p "$results/bin" || exit
+	go build -o "$executable" ./cmd/ipswrun || exit
+	if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
+		codesign --force --sign - --entitlements hypervisor.entitlements "$executable" >/dev/null 2>&1 || true
+	fi
 fi
 # all is every guest of the list that is run by itself.
 [ "$guests" != all ] || guests=$(awk -F'\t' '$2 != "" && $1 !~ /^#/ && $4 != "beside" { print $1 }' $list | sort -u | tr '\n' ' ')
@@ -75,8 +82,10 @@ compressed() {
 }
 
 # The releases to run, as "version build" lines, and those left out.
+release_list=$("$executable" ${device_flags[@]+"${device_flags[@]}"} --releases) || exit 1
 releases=() skipped=()
 while IFS=$'\t' read -r version build _; do
+	[ -n "$version" ] && [ -n "$build" ] || { echo "$0: invalid release list from $executable" >&2; exit 1; }
 	if [ ${#prefixes[@]} -gt 0 ]; then
 		wanted=
 		for prefix in "${prefixes[@]}"; do
@@ -89,7 +98,7 @@ while IFS=$'\t' read -r version build _; do
 		continue
 	fi
 	releases+=("$version $build")
-done < <("$results/bin/ipswrun" ${device_flags[@]+"${device_flags[@]}"} --releases)
+done <<<"$release_list"
 
 # run_one runs $guest against one release and leaves its verdict, and what to show with it, in
 # $out/$build.verdict. Each release has its own cache directory, which several runs can share.
@@ -101,7 +110,7 @@ run_one() {
 	rm -rf "$home" "$report"
 	mkdir -p "$home" "$cache/$build"
 	# ${flags[@]+…}: an empty array is "unbound" to the bash 3.2 that macOS ships.
-	local runner=("$results/bin/ipswrun" ${flags[@]+"${flags[@]}"} ${options[@]+"${options[@]}"} --cache "$cache/$build" --home "$home")
+	local runner=("$executable" ${flags[@]+"${flags[@]}"} ${options[@]+"${options[@]}"} --cache "$cache/$build" --home "$home")
 	if [ "${#args[@]}" -eq 1 ] && [ "${args[0]}" = @first-output ]; then
 		local first
 		if ! first=$("${runner[@]}" "$build" "$bin/$guest" 2>"$out/$build.first.err" </dev/null); then
