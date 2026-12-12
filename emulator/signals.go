@@ -823,6 +823,7 @@ func (s pendingSignal) takes(t *thread) bool {
 // what it does. One with a handler, or that every thread it could go to blocks, waits for a
 // thread to take it, and a thread that waits in a call a signal interrupts is brought back.
 func (p *Process) sendSignal(s pendingSignal) {
+	p.quiet = false
 	if p.exited {
 		return
 	}

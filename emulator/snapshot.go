@@ -3911,6 +3911,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		udpLow:               s.state.UDPLow,
 		vnodeWatched:         s.state.VnodeWatched,
 		fileWatched:          s.state.FileWatched,
+		stdinWatched:         true, // not kept: a restored machine looks
 		fileChanges:          map[hostFile]uint64{},
 		semaphores:           map[string]*namedSemaphore{},
 		sessionTerminals:     map[uint32]*terminal{},

@@ -25,6 +25,12 @@ type clock struct {
 	warped  time.Duration // virtual time jumped ahead while idle under FastClock
 	stopped time.Time     // by the host's clock, while the host is away; zero otherwise
 	boot    time.Time     // when Mach time was zero
+
+	alarmMu   sync.Mutex
+	alarms    map[*alarmed]struct{} // those that are set (see alarm)
+	alarmWake chan struct{}
+	watching  bool      // a goroutine watches them
+	watched   time.Time // the soonest it knows of; zero if it knows of none that is not due
 }
 
 func newClock() *clock {
@@ -93,29 +99,96 @@ func tickDuration(ticks int64) time.Duration { return time.Duration(ticks * 125 
 // tickTime is when the guests' mach_absolute_time is, or was, ticks.
 func (c *clock) tickTime(ticks uint64) time.Time { return c.boot.Add(tickDuration(int64(ticks))) }
 
+// alarmed is an alarm that is set: off and rang are under mu, which the watcher holds while it
+// rings, so that an alarm turned off does not ring after.
+type alarmed struct {
+	mu        sync.Mutex
+	t         time.Time
+	ring      func()
+	off, rang bool
+}
+
 // alarm calls ring once the clock has reached t, and again every millisecond for as long as it
 // is left on: what it rings for may not have started yet. The function returned turns it off,
-// and says whether it rang.
+// and says whether it rang. Every stretch of emulation sets one and turns it off, thousands of
+// times a second, so setting one is not a goroutine of its own: one goroutine watches all that
+// are set, and ends when none has been for a while.
 func (c *clock) alarm(t time.Time, ring func()) (off func() bool) {
-	quit, rang := make(chan struct{}), make(chan bool)
-	go func() {
-		due := false
-		for {
-			left := t.Sub(c.now())
-			if left <= 0 {
-				due = true
-				ring()
-			}
-			select {
-			case <-quit:
-				rang <- due
-				return
-			case <-time.After(max(left, time.Millisecond)):
+	a := &alarmed{t: t, ring: ring}
+	c.alarmMu.Lock()
+	if c.alarms == nil {
+		c.alarms, c.alarmWake = map[*alarmed]struct{}{}, make(chan struct{}, 1)
+	}
+	c.alarms[a] = struct{}{}
+	if !c.watching {
+		c.watching = true
+		go c.watch()
+	} else if (c.watched.IsZero() || t.Before(c.watched)) && t.Sub(c.now()) < alarmLook {
+		// Sooner than the watcher will next look: it looks again.
+		select {
+		case c.alarmWake <- struct{}{}:
+		default:
+		}
+	}
+	c.alarmMu.Unlock()
+	return func() bool {
+		a.mu.Lock()
+		a.off = true
+		rang := a.rang
+		a.mu.Unlock()
+		c.alarmMu.Lock()
+		delete(c.alarms, a)
+		c.alarmMu.Unlock()
+		return rang
+	}
+}
+
+// alarmLook is how long the watcher goes without looking at the alarms that are set.
+const alarmLook = 20 * time.Millisecond
+
+// watch rings the alarms that are set as they come due.
+func (c *clock) watch() {
+	idle := 0
+	for {
+		now := c.now()
+		var due []*alarmed
+		var soonest time.Time
+		c.alarmMu.Lock()
+		for a := range c.alarms {
+			if !a.t.After(now) {
+				due = append(due, a)
+			} else if soonest.IsZero() || a.t.Before(soonest) {
+				soonest = a.t
 			}
 		}
-	}()
-	return func() bool {
-		close(quit)
-		return <-rang
+		if len(c.alarms) != 0 {
+			idle = 0
+		} else if idle++; idle > 50 {
+			c.watching = false
+			c.alarmMu.Unlock()
+			return
+		}
+		c.watched = soonest
+		c.alarmMu.Unlock()
+		for _, a := range due {
+			a.mu.Lock()
+			if !a.off {
+				a.rang = true
+				a.ring()
+			}
+			a.mu.Unlock()
+		}
+		// The clock can be warped ahead, and stands still while the host is away: what is
+		// left of it is looked at again before long, whatever it was.
+		wait := alarmLook
+		if len(due) != 0 {
+			wait = time.Millisecond
+		} else if !soonest.IsZero() {
+			wait = min(wait, max(soonest.Sub(now), time.Millisecond))
+		}
+		select {
+		case <-c.alarmWake:
+		case <-time.After(wait):
+		}
 	}
 }

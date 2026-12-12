@@ -1109,6 +1109,9 @@ func migThreadSuspend(p *Process, _ []byte) migReply {
 		return migCode(kernResourceShortage)
 	}
 	t.suspendCount++
+	if t.of != nil {
+		t.of.quiet = false
+	}
 	p.syncThread(t)
 	p.note("  thread_suspend thread %d -> count %d", t.id, t.suspendCount)
 	return migCode(0)
@@ -1125,6 +1128,9 @@ func migThreadResume(p *Process, _ []byte) migReply {
 		return migCode(kernFailure)
 	}
 	t.suspendCount--
+	if t.of != nil {
+		t.of.quiet = false
+	}
 	p.note("  thread_resume thread %d -> count %d", t.id, t.suspendCount)
 	if t.suspendCount == 0 && t.state == waiting {
 		for _, s := range p.pending {

@@ -141,6 +141,8 @@ type Machine struct {
 	nextDue, dueTold    time.Time
 	vnodesMade          uint64                     // how many such watches were ever made (see vnodeWatches)
 	fileWatched         bool                       // a kqueue has watched a regular file for reading or writing
+	wasIdle             bool                       // nothing could run when the scheduler last looked: the thread that next can is one the machine woke for (profile)
+	stdinWatched        bool                       // a poll, a select or a kqueue has waited for one of the host's standard files to be read: until one has, no wait of the machine's looks for such (checkHostStdin)
 	fileChanges         map[hostFile]uint64        // monotonic write/truncate counter per regular host file for EV_CLEAR & waking kevent waiters
 	semaphores          map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
 	sessionTerminals    map[uint32]*terminal       // the terminal each session has for its own, by the session's number
@@ -877,10 +879,15 @@ func (m *Machine) schedule() bool {
 			return false
 		}
 		if p, t := m.next(); t != nil {
+			if m.wasIdle {
+				m.wasIdle = false
+				profileWoke(p, t)
+			}
 			p.switchTo(t)
 			m.running = p
 			return true
 		}
+		m.wasIdle = true
 		if warmSettled && !m.hostBusy() && (until.IsZero() || until.Sub(now) > warmIdleTimerWindow || m.warmIdlePast(now)) {
 			return false
 		}
@@ -949,25 +956,38 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		}
 	}
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
+	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
+	many := m.multiCore()
 	for _, p := range m.procs {
 		if p.exited {
 			continue
 		}
-		until = earlier(until, p.serve(now))
+		// A process that nothing has touched since it was last looked at (see quiet), and
+		// that has nothing due yet, is as it was then: with some sixty processes of which a
+		// few are at work, most looks at most of them found nothing.
+		if p.quiet && !many && (p.quietUntil.IsZero() || p.quietUntil.After(now)) {
+			until, stuck, live = earlier(until, p.quietUntil), stuck || p.quietStuck, true
+			continue
+		}
+		p.quiet = true // unless serving it, or waking a thread of it, ends that
+		next, own, polls := p.serve(now), false, p.inKextRPC
 		ended := true
 		for _, t := range p.threads {
+			t.of = p
 			ended = ended && t.state == dead
 			if t.state != dead && t.suspendCount > 0 {
-				stuck = true
+				own = true
 			}
 			if t.state != waiting {
 				continue
 			}
+			// A wait in kevent, or in poll with a kqueue, is looked at each time (serveKevents).
+			polls = polls || t.kind == waitKevent || t.kind == waitSelect && t.polling != nil && t.polling.hasKQ
 			switch {
 			case t.deadline.IsZero():
 				// A wait for a message or a signal, or for the kernel to ask the resolver of
 				// users something, may go on for good: that is a service with no client. Any other wait with no end is one that nothing can end.
-				stuck = stuck || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
+				own = own || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
 			case !t.deadline.After(now):
 				late := t.late
 				if t.expired != nil {
@@ -976,12 +996,25 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 				t.answer = &late
 				t.wake()
 			default:
-				until = earlier(until, t.deadline)
+				next = earlier(next, t.deadline)
 			}
 		}
 		if ended {
 			m.exit(p, "with its last thread") // as if main had returned 0
 		}
+		// And a queue that the state of a descriptor or another queue can make ready is
+		// looked at each time, as nothing says when that state changes. (A watch of a file
+		// is told what happened to it, which ends the quiet: see vnodeWatches.)
+		for _, q := range p.lively {
+			polls = polls || len(q.pipes) != 0 || len(q.kqs) != 0
+		}
+		// And one that has events and no thread for them yet is tried again each time.
+		for _, q := range p.kqueues {
+			polls = polls || (len(q.ready) != 0 || q.request != nil) && q.servicer == nil && q.owner == nil
+		}
+		p.quiet = p.quiet && p.still && !polls
+		p.quietUntil, p.quietStuck = next, own
+		until, stuck = earlier(until, next), stuck || own
 		live = live || !p.exited
 	}
 	return until, live, stuck

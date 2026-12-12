@@ -149,7 +149,10 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 			p.vnodesKnown, p.vnodesMade = true, m.vnodesMade
 		}
 		for _, w := range p.vnodes {
-			each(w)
+			got := w.got
+			if each(w); w.got != got {
+				p.quiet = false // it has an event to be given (watchedVnodes)
+			}
 		}
 	}
 }

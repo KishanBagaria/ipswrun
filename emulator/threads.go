@@ -62,6 +62,7 @@ type excAction struct {
 // thread is one guest thread. Its registers are in ctx whenever it is not the one running.
 type thread struct {
 	id int
+	of *Process // whose it is, once a sweep has seen it or newThread made it: for wake, which ends the process's quiet
 	// What it has had of the CPU, as the user and in the kernel: its part of the process's usage.
 	user, system time.Duration
 	since        time.Time         // multi-core: when this thread entered user/kernel execution; zero when not running
@@ -180,6 +181,7 @@ func (p *Process) newThread() *thread {
 	t.port = p.threadSelf(t)
 	t.ready = runnableSeq.Add(1)
 	p.threads = append(p.threads, t)
+	t.of, p.quiet = p, false
 	return t
 }
 
@@ -245,6 +247,9 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 func (t *thread) wake() {
 	if t.state != runnable {
 		t.ready = runnableSeq.Add(1)
+	}
+	if t.of != nil {
+		t.of.quiet = false
 	}
 	if w := t.waited; w != nil {
 		t.waited = nil
@@ -516,6 +521,9 @@ func (t *thread) releaseExcPorts() {
 func (p *Process) end(t *thread) {
 	p.note("  thread %d ended", t.id)
 	t.state = dead
+	if t.of != nil {
+		t.of.quiet = false
+	}
 	t.suspendCount = 0
 	t.ulockAddr = 0
 	t.exc, t.excFallback = nil, nil

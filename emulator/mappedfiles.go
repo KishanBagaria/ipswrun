@@ -318,7 +318,18 @@ func sysMsync(p *Process, a []uint64) int64 {
 		at = r.end
 	}
 	if flags&(msKillPages|msDeactivate) == 0 {
-		p.m.settle(true)
+		// The files mapped in the range are written out, and no other: a program that asks
+		// this many times a second (a database's) is not made to wait for every mapped file
+		// of every process to be compared with what it was.
+		var stored []*mappedFile
+		for at, end := addr, addr+rounded; at < end; {
+			r := p.findRegion(at)
+			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" && !slices.Contains(stored, mf) {
+				mf.store(true)
+				stored = append(stored, mf)
+			}
+			at = r.end
+		}
 		// The pages of the range that were written through a mapping are now written out,
 		// which a watch of the file is told of as a write (see vnodeChanges), by whichever
 		// mapping of the file and whichever of these flags it is asked: as measured.
@@ -346,7 +357,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 // watch of the file is told nothing, then or when msync is asked after: as measured.
 func (m *Machine) synced(host int) {
 	if mf := m.mappedOf(host); mf != nil {
-		m.settleMapped()
+		mf.store(false)
 		clear(mf.unsynced)
 	}
 }

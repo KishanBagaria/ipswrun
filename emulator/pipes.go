@@ -679,6 +679,7 @@ func (p *Process) selectPipes(a []uint64, nanoseconds uint64) (int64, bool) {
 				if i == 0 {
 					if sf, ok := f.(*stdioFile); ok && sf.isWaitableHostStdin() {
 						s.stdinFD = sf.host
+						p.m.stdinWatched = true
 					}
 				}
 			}
@@ -782,6 +783,9 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	case c.flags&evAdd != 0:
 		c.ext[0] = 0
 		q.pipes[key] = c
+		if _, ok := f.(*stdioFile); ok {
+			p.m.stdinWatched = true
+		}
 		if f.isRegularFile() {
 			p.m.fileWatched = true
 		}
@@ -942,6 +946,7 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 		case *stdioFile:
 			if fdNum >= 0 && events&pollReading != 0 && f.isWaitableHostStdin() {
 				w.stdinFD = f.host
+				p.m.stdinWatched = true
 			}
 		case *userKqueue:
 			if fdNum >= 0 {

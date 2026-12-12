@@ -141,6 +141,9 @@ func (f *stdioFile) isWaitableHostStdin() bool {
 // waiter's stdin already became readable or EOF since parking, it wakes it via streamChanged(0)
 // and returns true; if any waiter is blocked on a currently-empty stdin, it arms hostStdin.
 func (m *Machine) checkHostStdin() bool {
+	if !m.stdinWatched {
+		return false // nothing has ever waited for one: there is none to find, in any process
+	}
 	empty := func(host int) bool {
 		readable, _ := hostFDInput(host, inputPipe).hostReadable()
 		return !readable

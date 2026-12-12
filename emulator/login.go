@@ -55,6 +55,7 @@ func (m *Machine) LogIn(g Guest) error {
 	m.login, m.loginVerb = p, g.Args[0]
 	for _, t := range main.threads {
 		t.suspendCount++
+		main.quiet = false
 	}
 	return nil
 }
@@ -70,6 +71,7 @@ func (m *Machine) loggedIn(p *Process, how string) {
 	for _, t := range main.threads {
 		if t.suspendCount > 0 {
 			t.suspendCount--
+			main.quiet = false
 		}
 		main.syncThread(t)
 	}

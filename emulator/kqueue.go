@@ -255,6 +255,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		}
 		q.notes = append(q.notes, n)
 		q.changes++
+		if _, ok := p.fds[c.ident].(*stdioFile); ok && c.filter == filterRead {
+			p.m.stdinWatched = true
+		}
 		return 0
 	}
 	// A note that is there: it keeps the flags it was added with, and is told the rest.

@@ -536,7 +536,15 @@ type Process struct {
 	// What serve keeps of a process between two servings that nothing stirred it between: that
 	// it is still, the queues it had in the order they are served in, those of them that are
 	// looked at while it is still, and the ports of its own whose timers were set.
-	still      bool
+	still bool
+	// quiet is a process the sweep need not look at before quietUntil: nothing has touched it
+	// since the sweep last did (it has not had the turn, been stirred or signalled, had a
+	// thread made, woken, ended or suspended), and nothing of it is looked at each time. What
+	// the sweep found then stands: when its next timer or wait is due, and whether a thread
+	// of it waits for what nothing brings.
+	quiet      bool
+	quietUntil time.Time
+	quietStuck bool
 	served     []*kqueue
 	lively     []*kqueue
 	timerPorts []*port
@@ -1812,6 +1820,7 @@ func (p *Process) step() bool {
 	// stands still while the host fetches what a hook asked for, and Unicorn's own timeout counts
 	// the host's: so the clock's alarm stops the engine instead, as Unicorn's timer would.
 	p.resume = false
+	p.quiet = false // it has the turn: what it waits for after is not what it waited for before
 	limit, settling := p.m.deadline, !p.m.warming && len(p.m.procs) > 0 && p.m.procs[0].exited
 	if settling && p.m.settling.Before(limit) {
 		limit = p.m.settling
@@ -2240,4 +2249,4 @@ func hexArgs(args []uint64) string {
 // stir says that something was done by the process or to it since it was last served, so that
 // what it waits for is looked at afresh (see serve): it ran, a handler was run for it, a
 // message was left on a port of its own, or an event with a queue of its own.
-func (p *Process) stir() { p.still, p.vnodesKnown = false, false }
+func (p *Process) stir() { p.still, p.vnodesKnown, p.quiet = false, false, false }
