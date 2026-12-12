@@ -61,6 +61,7 @@ workintervals	tests/kernel/system	macos
 calledges	tests/kernel/system	macos
 containers	tests/kernel/system	macos
 userdirs	tests/kernel/system	macos
+legacysubmit	tests/kernel/system	macos	-- --guest-only
 oldcheckin	tests/kernel/system	macos
 checkin	tests/kernel/system	macos
 bsdflags	tests/kernel/files	macos,ios

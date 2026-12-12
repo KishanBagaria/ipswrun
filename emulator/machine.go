@@ -309,6 +309,7 @@ type Job struct {
 	Program      string   // the plist's, or the first of its arguments
 	Arguments    []string // ProgramArguments as the plist has them
 	Transactions bool     // EnableTransactions is true
+	legacy       bool     // started by launch_msg SubmitJob
 	KeepAlive    bool     // KeepAlive is true (not a dictionary of conditions)
 	Sockets      bool     // it has sockets launchd is to listen at
 	Agent        bool     // it is an agent's plist
@@ -570,7 +571,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
 	p.coalitions = m.newCoalitions()
-	if g.Job != nil {
+	if g.Job != nil && !g.Job.legacy {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}

@@ -354,6 +354,7 @@ type Config struct {
 	ServiceOwner func(service string) (ServiceOwner, error)
 	// JobByLabel, if not nil, is the build's daemon of a label, or that the label is an agent's.
 	JobByLabel func(label string) (daemon *Job, agent bool, err error)
+	jobEnv     []string // base environment for dynamically submitted launchd jobs
 	// Program reads a program of the build for a guest to start, whatever of the system volume
 	// guests may read: nil for a path with no file, and true for a directory.
 	Program func(path string) (image []byte, dir bool, err error)

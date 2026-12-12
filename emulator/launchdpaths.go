@@ -109,7 +109,7 @@ func (m *Machine) pathJobNext(j *pathJob, now time.Time) time.Time {
 // pathJobRuns is whether a process of the job's is there, other than one that is ending.
 func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
 	for _, p := range m.procs {
-		if p != ending && !p.exited && p.plist != nil && p.plist.Label == j.Label {
+		if p != ending && !p.exited && p.plist != nil && !p.plist.legacy && p.plist.Label == j.Label {
 			return true
 		}
 	}
@@ -178,7 +178,7 @@ func (m *Machine) pathJobStarted(label string) {
 // pathJobEnded is a process's end: if it was the job's last and a path is as the plist says,
 // the job is to be started again.
 func (m *Machine) pathJobEnded(p *Process) {
-	if p.plist == nil {
+	if p.plist == nil || p.plist.legacy {
 		return
 	}
 	for _, j := range m.pathJobs {

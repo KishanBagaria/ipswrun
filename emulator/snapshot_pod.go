@@ -607,12 +607,12 @@ type snapLaunchdJob struct {
 }
 
 type snapJob struct {
-	Label, Program, Session string
-	Arguments               []string
-	Transactions, KeepAlive bool
-	Sockets, Agent          bool
-	EventsGob               []byte
-	Plist                   *snapLaunchdJob
+	Label, Program, Session         string
+	Arguments                       []string
+	Transactions, KeepAlive, Legacy bool
+	Sockets, Agent                  bool
+	EventsGob                       []byte
+	Plist                           *snapLaunchdJob
 }
 
 func toSnapJob(j *Job) (*snapJob, error) {
@@ -625,7 +625,7 @@ func toSnapJob(j *Job) (*snapJob, error) {
 	}
 	out := &snapJob{
 		Label: j.Label, Program: j.Program, Session: j.Session, Arguments: slices.Clone(j.Arguments),
-		Transactions: j.Transactions, KeepAlive: j.KeepAlive, Sockets: j.Sockets, Agent: j.Agent, EventsGob: evGob,
+		Transactions: j.Transactions, KeepAlive: j.KeepAlive, Legacy: j.legacy, Sockets: j.Sockets, Agent: j.Agent, EventsGob: evGob,
 	}
 	if j.plist != nil {
 		lp := j.plist
@@ -684,7 +684,7 @@ func fromSnapJob(sj *snapJob) (*Job, error) {
 	evMap, _ := evAny.(map[string]any)
 	out := &Job{
 		Label: sj.Label, Program: sj.Program, Session: sj.Session, Arguments: slices.Clone(sj.Arguments),
-		Transactions: sj.Transactions, KeepAlive: sj.KeepAlive, Sockets: sj.Sockets, Agent: sj.Agent, events: evMap,
+		Transactions: sj.Transactions, KeepAlive: sj.KeepAlive, legacy: sj.Legacy, Sockets: sj.Sockets, Agent: sj.Agent, events: evMap,
 	}
 	if sj.Plist != nil {
 		sp := sj.Plist

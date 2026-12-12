@@ -338,7 +338,23 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("exc-port", xpcPort{xpcSend, p.sendRight(m.exceptions)})
 		}
 	case routine == routineOldCheckIn:
-		if !m.launchdCheckIn(p, request, reply) {
+		asked, _ := request.values["request"].(*xpcDictionary)
+		if asked != nil && len(asked.keys) == 1 && asked.values["SubmitJob"] != nil {
+			g, known := m.legacySubmit(p, request, asked.values["SubmitJob"], reply)
+			if !known {
+				p.note("  to launchd, routine %d: %v", routine, request)
+				return false
+			}
+			if g != nil {
+				// GetJob may follow immediately. Reply only once the PID exists.
+				m.demandThen(p, g.Job.Label, g, g.Job.Agent, func(_ *Process) {
+					if !p.exited {
+						p.answerLaunchd(msg, routine, request, reply, false)
+					}
+				})
+				return true
+			}
+		} else if !m.launchdCheckIn(p, request, reply) {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
@@ -1307,6 +1323,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	default:
 		reply.set("port", xpcPort{xpcSend, p.sendRight(s.port)})
 	}
+	p.answerLaunchd(msg, routine, request, reply, bare)
+	return true
+}
+
+func (p *Process) answerLaunchd(msg message, routine uint64, request, reply *xpcDictionary, bare bool) {
 	// libxpc takes an answer only from launchd (root, pid 1, as the message's trailer says) and
 	// only if it names the process that asked and which of its executions.
 	// The answer to a move between sessions was measured to hold neither, and is taken without.
@@ -1327,7 +1348,6 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		body = append(descriptors, body...)
 	}
 	p.answer(msg, xpcReply, migReply{body: body, complex: len(rights) > 0}, launchdPID)
-	return true
 }
 
 // ServiceOwner is whose a Mach service is, by the launchd plists of a build that are loaded.
@@ -1497,7 +1517,16 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	switch {
 	case !ok || len(asked.keys) != 1 || kind != 1 && kind != 7 || m.cfg.JobByLabel == nil:
 		return false
-	case !byHand && (own == nil || own.plist == nil || own.Agent):
+	}
+	if kind == 7 && request.uint("handle") == 0 {
+		if proc := m.legacyProcess(label, m.userDomain(p, request)); proc != nil {
+			if proc.exited {
+				return false
+			}
+			return legacyGetJob(proc, reply)
+		}
+	}
+	if !byHand && (own == nil || own.plist == nil || own.Agent) {
 		return false
 	}
 	job, agent, err := m.cfg.JobByLabel(label)
@@ -1856,6 +1885,9 @@ func jobProgram(p *Process) string {
 // removed. Measured of an exit with 0 and with 3, and of SIGTERM, SIGKILL and SIGABRT; nothing
 // more came when the job was started again or taken away.
 func (m *Machine) jobEnded(p *Process) {
+	if main := m.Main(); p.plist != nil && p.plist.legacy && (m.warming || main != nil && !main.exited) {
+		p.unimplemented("launchd restart of legacy job "+p.plist.Label, nil)
+	}
 	// A service's port that the job gave back to launchd (see serviceGivenBack) and did not
 	// check in again ends with the job, as the ports it holds do: nothing more is to receive
 	// from it.
@@ -2018,6 +2050,9 @@ func (m *Machine) jobAttrs(target, asker *Process) (*xpcDictionary, string) {
 	}
 	if target.cache != nil && target.cache.Platform.Embedded() {
 		return nil, "not measured on iOS"
+	}
+	if target.plist.legacy {
+		return nil, "attributes of a legacy submission were not measured"
 	}
 	if target.plist.plist.ext != nil {
 		return m.extensionAttrs(target, asker)

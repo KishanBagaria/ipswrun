@@ -773,6 +773,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Stderr:          run.Stderr,
 		System:          pb.system,
 		Program:         pb.program,
+		jobEnv:          pb.env,
 		Passwd:          pb.passwd,
 		Launch:          pb.launch,
 		Agent:           pb.agent,
