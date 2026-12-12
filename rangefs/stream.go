@@ -3,10 +3,12 @@ package rangefs
 import (
 	"archive/zip"
 	"compress/flate"
+	"context"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,10 +16,10 @@ import (
 )
 
 // AllowStreaming lets the image read deflate-compressed disk image members. A deflate stream has
-// one exact entry point, its start, so such a member is downloaded front to back as one range
-// (requested again from the byte reached if the connection breaks) and inflated to a file: kept
-// in the cache directory when there is one (later opens reuse it), otherwise unlinked as soon as
-// it is created.
+// one exact entry point, its start, so such a member is downloaded front to back (fetching chunks
+// in parallel through a bounded sliding window when larger than one chunk, resuming any broken
+// chunk from the byte reached) and inflated to a file: kept in the cache directory when there is
+// one (later opens reuse it), otherwise unlinked as soon as it is created.
 func (m *Image) AllowStreaming() { m.streaming = true }
 
 func (m *Image) inflate(member *zip.File) (*os.File, error) {
@@ -47,12 +49,49 @@ func (r *rangeReader) inflated(member *zip.File) (*os.File, error) {
 		end := offset + total
 		client := *r.client
 		client.Timeout = 0 // gigabytes; the transfer is bounded by its length instead
-		body := r.open(&client, offset, end)
+		body := r.openStream(&client, offset, end)
 		r.streamDone.Store(0)
 		r.streamTotal.Store(total)
 		counted := &countingReader{Reader: body, n: &r.streamDone}
 		return &inflateBody{ReadCloser: flate.NewReader(counted), underlying: body, r: r}, nil
 	})
+}
+
+// openStream reads [offset, end) in order. A span longer than one chunk is fetched by
+// fetchOrdered, chunks in parallel, into a pipe; a shorter one is a single rangeBody.
+func (r *rangeReader) openStream(client *http.Client, offset, end int64) io.ReadCloser {
+	if end-offset <= r.chunkSize || r.workers <= 1 {
+		return r.open(r.ctx, client, offset, end)
+	}
+	var ranges []byteRange
+	for pos := offset; pos < end; pos += r.chunkSize {
+		ranges = append(ranges, byteRange{start: pos, end: min(pos+r.chunkSize, end)})
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pw.CloseWithError(r.fetchOrdered(ctx, client, ranges, r.workers, func(_ int, data []byte) error {
+			_, err := pw.Write(data)
+			return err
+		}))
+	}()
+	return &pipeStream{PipeReader: pr, cancel: cancel, done: done}
+}
+
+// pipeStream is the reading end of openStream's pipe; closing it stops the fetches behind it.
+type pipeStream struct {
+	*io.PipeReader
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (s *pipeStream) Close() error {
+	s.cancel()
+	s.PipeReader.Close()
+	<-s.done
+	return nil
 }
 
 // countingReader adds the bytes read through it to n.

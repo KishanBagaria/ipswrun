@@ -13,17 +13,56 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // origin serves one blob by range and records what was asked of it.
 type origin struct {
+	mu     sync.Mutex
 	data   []byte
 	ranges [][2]int64 // start and length of each GET
 	// breakAfter, when positive, cuts each of the next breaks bodies after that many bytes.
 	breakAfter, breaks int
 	// shift makes the server answer with a range other than the one requested.
 	shift int64
+	// shiftAfter, when positive, applies shift only to requests whose start >= shiftAfter.
+	shiftAfter int64
+	// delay, when positive, pauses each GET before replying so concurrent requests overlap.
+	delay            time.Duration
+	inFlight, maxFly int // GETs being answered now, and the most there have been at once
+}
+
+// set changes o's settings under its lock, as its handlers may be running.
+func (o *origin) set(f func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	f()
+}
+
+// checkPeak fails t unless the most GETs o has answered at once is in [lo, hi].
+func checkPeak(t *testing.T, o *origin, lo, hi int) {
+	t.Helper()
+	o.mu.Lock()
+	peak := o.maxFly
+	o.mu.Unlock()
+	if peak < lo || peak > hi {
+		t.Fatalf("peak concurrent range requests = %d, want %d to %d", peak, lo, hi)
+	}
+}
+
+// parallelReader opens url with chunks and workers small enough for tests to see parallel fetches.
+func parallelReader(t *testing.T, url, dir string) *rangeReader {
+	t.Helper()
+	r, err := newRangeReader(url, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	r.chunkSize = 64 << 10
+	r.workers = 4
+	return r
 }
 
 func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,15 +76,39 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(o.data)
 		return
 	}
+	defer o.set(func() { o.inFlight-- })
+	o.mu.Lock()
+	o.inFlight++
+	o.maxFly = max(o.maxFly, o.inFlight)
 	o.ranges = append(o.ranges, [2]int64{start, last + 1 - start})
-	start, last = start+o.shift, last+o.shift
+	shift := o.shift
+	if o.shiftAfter > 0 && start < o.shiftAfter {
+		shift = 0
+	}
+	delay := o.delay
+	doBreak := false
+	breakAfter := o.breakAfter
+	if o.breaks > 0 && int64(o.breakAfter) < last+1-start {
+		o.breaks--
+		doBreak = true
+	}
+	o.mu.Unlock()
+
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+
+	start, last = start+shift, last+shift
 	body := o.data[start : last+1]
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, last, len(o.data)))
 	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 	w.WriteHeader(http.StatusPartialContent)
-	if o.breaks > 0 && o.breakAfter < len(body) {
-		o.breaks--
-		w.Write(body[:o.breakAfter])
+	if doBreak {
+		w.Write(body[:breakAfter])
 		w.(http.Flusher).Flush()
 		panic(http.ErrAbortHandler) // drops the connection mid-body
 	}
@@ -357,7 +420,7 @@ func TestPruneCache(t *testing.T) {
 }
 
 func TestMemoryIsBounded(t *testing.T) {
-	o, url := serve(t, memBytes+3*maxRequest)
+	o, url := serve(t, memBytes+3*parallelChunk)
 	r, err := newRangeReader(url, "")
 	if err != nil {
 		t.Fatal(err)
@@ -597,4 +660,205 @@ func TestCacheSharedBetweenReaders(t *testing.T) {
 	if len(o.ranges) != 0 {
 		t.Fatalf("expected hits for the other reader's put, got ranges %v", o.ranges)
 	}
+}
+
+func TestParallelReadAtAndCoalescing(t *testing.T) {
+	o, url := serve(t, 1<<20)
+	o.delay = 25 * time.Millisecond
+	r := parallelReader(t, url, t.TempDir())
+
+	read(t, r, o, 0, 512<<10) // 8 chunks of 64 KiB
+	checkPeak(t, o, 2, 4)
+	if reqs, fetched := r.requests.Load(), r.bytes.Load(); reqs != 8 || fetched != 512<<10 {
+		t.Fatalf("counted %d requests and %d bytes, want 8 and %d", reqs, fetched, 512<<10)
+	}
+	// Chunks must be committed in offset order so diskCache coalesces them into a single span.
+	if len(r.disk.spans) != 1 || r.disk.spans[0] != (span{off: 0, end: 512 << 10, fileOff: 0}) {
+		t.Fatalf("disk spans = %v, want single coalesced span [0, %d)", r.disk.spans, 512<<10)
+	}
+	// Second read hits cache with zero extra requests.
+	o.set(func() { o.ranges = nil })
+	read(t, r, o, 0, 512<<10)
+	if len(o.ranges) != 0 {
+		t.Fatalf("expected cache hits, got %d requests", len(o.ranges))
+	}
+}
+
+func TestConcurrentReadAtDisjointAndDedup(t *testing.T) {
+	o, url := serve(t, 2<<20)
+	o.delay = 40 * time.Millisecond
+	r, err := newRangeReader(url, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// 4 disjoint concurrent ReadAt calls must overlap in flight.
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func(off int64) {
+			defer wg.Done()
+			read(t, r, o, off, 32<<10)
+		}(int64(i) * (256 << 10))
+	}
+	wg.Wait()
+	checkPeak(t, o, 2, 4)
+
+	// 4 concurrent ReadAt calls for the exact same uncached range must deduplicate to 1 HTTP GET.
+	o.set(func() { o.ranges = nil })
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			read(t, r, o, 1<<20, 64<<10)
+		}()
+	}
+	wg.Wait()
+	o.mu.Lock()
+	gotRanges := len(o.ranges)
+	o.mu.Unlock()
+	if gotRanges != 1 {
+		t.Fatalf("overlapping concurrent ReadAt made %d requests, want 1", gotRanges)
+	}
+}
+
+func TestParallelReadAtRefusedCancelsSiblings(t *testing.T) {
+	o, url := serve(t, 1<<20)
+	o.delay = 20 * time.Millisecond
+	o.shift = 1
+	o.shiftAfter = 128 << 10 // chunk 2+ returns a shifted Content-Range
+	r := parallelReader(t, url, "")
+
+	_, err := r.ReadAt(make([]byte, 512<<10), 0)
+	if err == nil || !strings.Contains(err.Error(), "did not honor") {
+		t.Fatalf("expected refused range error, got %v", err)
+	}
+	r.mu.Lock()
+	remaining := len(r.inflight)
+	r.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d inflight entries after error", remaining)
+	}
+}
+
+func TestParallelStreamedMemberAndResume(t *testing.T) {
+	content := make([]byte, 600<<10)
+	rand.New(rand.NewSource(7)).Read(content) // incompressible so compressed member spans many chunks
+	var archive bytes.Buffer
+	w := zip.NewWriter(&archive)
+	member, err := w.Create("disk.dmg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o := &origin{data: archive.Bytes(), delay: 20 * time.Millisecond}
+	server := httptest.NewServer(o)
+	t.Cleanup(server.Close)
+	r := parallelReader(t, server.URL, t.TempDir())
+
+	files, err := zip.NewReader(r, r.size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.set(func() {
+		o.ranges = nil
+		o.breakAfter, o.breaks = 20000, 3 // break 3 chunk bodies mid-flight; each must resume
+		o.maxFly = 0
+	})
+
+	f, err := r.inflated(files.File[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	checkPeak(t, o, 2, 4)
+	got, err := io.ReadAll(io.NewSectionReader(f, 0, int64(len(content))+1))
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("parallel inflated copy differs (err=%v, len=%d want %d)", err, len(got), len(content))
+	}
+	img := &Image{remote: r}
+	if done, total := img.StreamProgress(); done != 0 || total != 0 {
+		t.Fatalf("post-stream progress = (%d, %d), want (0, 0)", done, total)
+	}
+}
+
+func TestParallelStreamEarlyCloseAndRefused(t *testing.T) {
+	o, url := serve(t, 1<<20)
+	o.delay = 20 * time.Millisecond
+	r := parallelReader(t, url, "")
+
+	// Early Close after reading a single byte must stop workers cleanly without hanging.
+	stream := r.openStream(r.client, 0, int64(len(o.data)))
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(stream, one); err != nil {
+		t.Fatalf("read first byte: %v", err)
+	}
+	if one[0] != o.data[0] {
+		t.Fatalf("first byte = %x, want %x", one[0], o.data[0])
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("early Close: %v", err)
+	}
+
+	// A refused range mid-stream must surface the refusal error rather than context.Canceled.
+	o.set(func() { o.shift, o.shiftAfter = 1, 128<<10 })
+	stream2 := r.openStream(r.client, 0, int64(len(o.data)))
+	defer stream2.Close()
+	_, err := io.ReadAll(stream2)
+	if err == nil || !strings.Contains(err.Error(), "did not honor") {
+		t.Fatalf("expected refused range error, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestReadAtPartialErrorReturnsContiguousPrefix(t *testing.T) {
+	o, url := serve(t, 512<<10)
+	r := parallelReader(t, url, "")
+
+	// Pre-populate the suffix [128 KiB, 192 KiB), then fail the prefix [0, 64 KiB):
+	// ReadAt must report 0 contiguous prefix bytes, not the cached suffix length.
+	read(t, r, o, 128<<10, 64<<10)
+	o.set(func() { o.shift = 1 })
+	buf := make([]byte, 192<<10)
+	if n, err := r.ReadAt(buf, 0); err == nil || n != 0 {
+		t.Fatalf("cached suffix with failing prefix = (%d, %v), want (0, err)", n, err)
+	}
+
+	// Pre-populate prefix [256 KiB, 320 KiB) and suffix [384 KiB, 448 KiB), fail middle [320 KiB, 384 KiB):
+	// ReadAt must report exactly the 64 KiB contiguous prefix.
+	o.set(func() { o.shift = 0 })
+	read(t, r, o, 256<<10, 64<<10)
+	read(t, r, o, 384<<10, 64<<10)
+	o.set(func() { o.shift = 1 })
+	buf = make([]byte, 192<<10)
+	n, err := r.ReadAt(buf, 256<<10)
+	if err == nil || n != 64<<10 || !bytes.Equal(buf[:n], o.data[256<<10:320<<10]) {
+		t.Fatalf("cached prefix+suffix with failing middle = (%d, %v), want (%d, err) with matching prefix", n, err, 64<<10)
+	}
+}
+
+func TestCustomDefaultTransportDoesNotPanic(t *testing.T) {
+	orig := http.DefaultTransport
+	defer func() { http.DefaultTransport = orig }()
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return orig.RoundTrip(req)
+	})
+
+	o, url := serve(t, 64<<10)
+	r, err := newRangeReader(url, "")
+	if err != nil {
+		t.Fatalf("newRangeReader with custom RoundTripper: %v", err)
+	}
+	defer r.Close()
+	read(t, r, o, 0, 4096)
 }

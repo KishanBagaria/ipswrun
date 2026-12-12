@@ -5,10 +5,12 @@
 package rangefs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -17,16 +19,30 @@ import (
 )
 
 const (
-	smallRead  = 32 << 10  // a read this small that continues the previous one earns read-ahead
-	readAhead  = 256 << 10 // what such a read fetches
-	maxRequest = 8 << 20   // longest range asked for at once
-	memBytes   = 64 << 20  // fetched data kept in memory when no disk cache is used
+	smallRead        = 32 << 10  // a read this small that continues the previous one earns read-ahead
+	readAhead        = 256 << 10 // what such a read fetches
+	parallelChunk    = 4 << 20   // longest range asked for at once; large reads and streams split into these
+	parallelMinBytes = 256 << 10 // minimum uncached bytes in one ReadAt before parallelizing multiple gaps
+	parallelWorkers  = 6         // concurrent range requests per large ReadAt or streamed member
+	memBytes         = 64 << 20  // fetched data kept in memory when no disk cache is used
 
 	// A range is given up after this many requests in a row that brought nothing, or this many
 	// requests in all.
 	stalledRequests = 4
 	rangeRequests   = 32
 )
+
+// byteRange is a half-open remote byte interval [start, end).
+type byteRange struct {
+	start, end int64
+}
+
+// inflightFetch tracks a remote range currently being fetched so concurrent ReadAt calls for
+// overlapping ranges wait for the active fetch instead of downloading the same bytes twice.
+type inflightFetch struct {
+	byteRange
+	done chan struct{}
+}
 
 // extent is a run of remote bytes held in memory when no disk cache is configured.
 type extent struct {
@@ -36,21 +52,29 @@ type extent struct {
 
 // rangeReader is an HTTP io.ReaderAt. A read fetches the bytes it asks for and no more, unless it
 // is small and starts where the previous read ended: scattered lookups stay exact, and only a
-// sequential stream of small reads is read ahead. With a cache directory, fetched bytes are kept
-// packed in an append-only data file plus a compact binary index; without one, they are kept in
-// memory up to memBytes. A response that is not exactly the requested range is an error.
+// sequential stream of small reads is read ahead. Large reads and concurrent callers fetch
+// disjoint ranges in parallel while committing contiguous chunks in offset order. With a cache
+// directory, fetched bytes are kept packed in an append-only data file plus a compact binary
+// index; without one, they are kept in memory up to memBytes. A response that is not exactly the
+// requested range is an error.
 type rangeReader struct {
 	mu          sync.Mutex
 	client      *http.Client
+	ctx         context.Context
+	cancel      context.CancelFunc
+	closed      bool
 	url         string
 	size        int64
 	dir         string
 	disk        *diskCache
-	extents     []*extent // in-memory extents by offset (when disk == nil)
-	loaded      []*extent // in-memory extents, oldest first (when disk == nil)
+	extents     []*extent        // in-memory extents by offset (when disk == nil)
+	loaded      []*extent        // in-memory extents, oldest first (when disk == nil)
+	inflight    []*inflightFetch // ranges currently being fetched over HTTP
 	held        int64
 	lastEnd     int64 // where the previous read ended
 	offline     bool  // refuse any network fetch; serve only cached bytes
+	chunkSize   int64 // parallelChunk, smaller in tests
+	workers     int   // parallelWorkers, fewer in tests
 	requests    atomic.Int64
 	bytes       atomic.Int64
 	streamDone  atomic.Int64 // compressed bytes read by the member being streamed
@@ -75,17 +99,37 @@ func newRangeReader(url, cacheDir string) (*rangeReader, error) {
 }
 
 func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error) {
-	r := &rangeReader{client: &http.Client{Timeout: 5 * time.Minute}, url: url, lastEnd: -1, offline: offline}
+	transport := http.DefaultTransport
+	if base, ok := transport.(*http.Transport); ok {
+		cloned := base.Clone()
+		cloned.MaxIdleConnsPerHost = max(cloned.MaxIdleConnsPerHost, parallelWorkers*2) // room for parallel requests
+		transport = cloned
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &rangeReader{
+		client:    &http.Client{Timeout: 5 * time.Minute, Transport: transport},
+		ctx:       ctx,
+		cancel:    cancel,
+		url:       url,
+		lastEnd:   -1,
+		offline:   offline,
+		chunkSize: parallelChunk,
+		workers:   parallelWorkers,
+	}
+	fail := func(err error) (*rangeReader, error) {
+		r.Close()
+		return nil, err
+	}
 	if offline {
 		cached, ok := readCachedSize(cacheDir, url)
 		if !ok {
-			return nil, fmt.Errorf("%w: no cached size for %s", ErrOfflineMiss, url)
+			return fail(fmt.Errorf("%w: no cached size for %s", ErrOfflineMiss, url))
 		}
 		r.size = cached
 	} else {
-		req, err := http.NewRequest(http.MethodHead, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := r.client.Do(req)
@@ -94,15 +138,15 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 			if cached, ok := readCachedSize(cacheDir, url); ok {
 				r.size = cached
 			} else {
-				return nil, err
+				return fail(err)
 			}
 		} else {
 			resp.Body.Close()
 			if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
-				return nil, &StatusError{URL: url, Status: resp.Status}
+				return fail(&StatusError{URL: url, Status: resp.Status})
 			}
 			if resp.Header.Get("Accept-Ranges") != "bytes" {
-				return nil, errors.New("server does not advertise byte ranges")
+				return fail(errors.New("server does not advertise byte ranges"))
 			}
 			r.size = resp.ContentLength
 			writeCachedSize(cacheDir, url, r.size)
@@ -111,7 +155,7 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 	if cacheDir != "" {
 		dc, err := openDiskCache(cacheDir, url, r.size)
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 		r.disk, r.dir = dc, dc.dir
 	}
@@ -119,8 +163,11 @@ func newRangeReaderMode(url, cacheDir string, offline bool) (*rangeReader, error
 }
 
 func (r *rangeReader) Close() error {
+	r.cancel()
+	r.client.CloseIdleConnections()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	if r.disk == nil {
 		return nil
 	}
@@ -176,28 +223,49 @@ func (r *rangeReader) hold(e *extent, b []byte) {
 	}
 }
 
-// fetch downloads [start, end), stores it in the disk cache (or in memory when uncached) and
-// returns it.
-func (r *rangeReader) fetch(start, end int64) ([]byte, error) {
-	if r.offline {
-		return nil, fmt.Errorf("%w: range [%d, %d) of %s", ErrOfflineMiss, start, end, r.url)
+// storeLocked records fetched bytes [start, start+len(b)) in the disk or memory cache.
+// Caller must hold r.mu.
+func (r *rangeReader) storeLocked(start int64, b []byte) error {
+	if r.closed {
+		return os.ErrClosed
 	}
+	if r.disk != nil {
+		if err := r.disk.put(start, b); err != nil {
+			return fmt.Errorf("write cache: %w", err)
+		}
+		return nil
+	}
+	e := &extent{off: start, n: int64(len(b))}
+	r.add(e)
+	r.hold(e, b)
+	return nil
+}
+
+func (r *rangeReader) overlappingInflightLocked(start, end int64) *inflightFetch {
+	for _, f := range r.inflight {
+		if f.start < end && start < f.end {
+			return f
+		}
+	}
+	return nil
+}
+
+func (r *rangeReader) removeInflightLocked(target *inflightFetch) {
+	if i := slices.Index(r.inflight, target); i >= 0 {
+		r.inflight = slices.Delete(r.inflight, i, i+1)
+		close(target.done)
+	}
+}
+
+// fetchRange downloads [start, end) using client and ctx without touching r.mu or caches.
+func (r *rangeReader) fetchRange(ctx context.Context, client *http.Client, start, end int64) ([]byte, error) {
 	b := make([]byte, end-start)
-	body := r.open(r.client, start, end)
+	body := r.open(ctx, client, start, end)
 	_, err := io.ReadFull(body, b)
 	body.Close()
 	if err != nil {
 		return nil, err
 	}
-	if r.disk != nil {
-		if err := r.disk.put(start, b); err != nil {
-			return nil, fmt.Errorf("write cache: %w", err)
-		}
-		return b, nil
-	}
-	e := &extent{off: start, n: end - start}
-	r.add(e)
-	r.hold(e, b)
 	return b, nil
 }
 
@@ -213,34 +281,233 @@ func (r *rangeReader) cached(p []byte, pos int64) (int, int64) {
 	return copy(p, e.data[pos-e.off:]), 0
 }
 
+type chunkResult struct {
+	data []byte
+	err  error
+}
+
+type chunkTask struct {
+	byteRange
+	ch chan chunkResult
+}
+
+// fetchOrdered downloads ranges using up to workers concurrent range requests with a bounded
+// sliding window, calling deliver in strict index order as each chunk completes. The first error,
+// from a fetch or from deliver, cancels the rest and is returned.
+func (r *rangeReader) fetchOrdered(ctx context.Context, client *http.Client, ranges []byteRange, workers int, deliver func(i int, data []byte) error) error {
+	workers = min(workers, len(ranges))
+	if workers <= 1 {
+		for i, br := range ranges {
+			data, err := r.fetchRange(ctx, client, br.start, br.end)
+			if err == nil {
+				err = deliver(i, data)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var errMu sync.Mutex
+	var firstErr error
+	recordErr := func(err error) error {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		err = firstErr
+		errMu.Unlock()
+		cancel()
+		return err
+	}
+
+	slots := make(chan chan chunkResult, min(len(ranges), workers*2))
+	tasks := make(chan chunkTask)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for task := range tasks {
+				data, err := r.fetchRange(fetchCtx, client, task.start, task.end)
+				if err != nil {
+					recordErr(err)
+				}
+				task.ch <- chunkResult{data: data, err: err}
+			}
+		})
+	}
+	wg.Go(func() {
+		defer close(tasks)
+		defer close(slots)
+		for _, br := range ranges {
+			ch := make(chan chunkResult, 1)
+			select {
+			case <-fetchCtx.Done():
+				return
+			case slots <- ch:
+			}
+			select {
+			case <-fetchCtx.Done():
+				ch <- chunkResult{err: fetchCtx.Err()}
+				return
+			case tasks <- chunkTask{byteRange: br, ch: ch}:
+			}
+		}
+	})
+
+	var retErr error
+	for i := range ranges {
+		ch, ok := <-slots
+		if !ok {
+			retErr = recordErr(fetchCtx.Err())
+			break
+		}
+		res := <-ch
+		if res.err == nil {
+			res.err = deliver(i, res.data)
+		}
+		if res.err != nil {
+			retErr = recordErr(res.err)
+			break
+		}
+	}
+	cancel()
+	wg.Wait()
+	return retErr
+}
+
 func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off >= r.size {
 		return 0, io.EOF
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	end := min(off+int64(len(p)), r.size)
-	ahead := off == r.lastEnd && len(p) <= smallRead
-	r.lastEnd = end
-	n := 0
-	for pos := off; pos < end; {
-		want := p[n : end-off]
-		c, next := r.cached(want, pos)
-		if c == 0 {
-			// Exactly the gap this read needs, or up to readAhead of it; never what is already here.
-			stop := min(end, next)
-			if ahead {
-				stop = min(max(stop, pos+readAhead), next)
-			}
-			b, err := r.fetch(pos, min(stop, pos+maxRequest))
-			if err != nil {
-				return n, err
-			}
-			c = copy(want, b)
-		}
-		n += c
-		pos += int64(c)
+	if end == off {
+		return 0, nil
 	}
+
+	remaining := []byteRange{{start: off, end: end}}
+	firstPass := true
+	// filled is how much of p is filled from its start when nothing before low is still pending.
+	filled := func(low int64) int { return int(min(max(low, off), end) - off) }
+
+	for len(remaining) > 0 {
+		var toFetch []*inflightFetch
+		var ranges, nextRemaining []byteRange
+		var waitCh chan struct{}
+		var fetchBytes int64
+
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return filled(remaining[0].start), os.ErrClosed
+		}
+		ahead := firstPass && off == r.lastEnd && len(p) <= smallRead
+		if firstPass {
+			r.lastEnd = end
+			firstPass = false
+		}
+		for _, rem := range remaining {
+			for pos := rem.start; pos < rem.end; {
+				c, next := r.cached(p[pos-off:rem.end-off], pos)
+				if c > 0 {
+					pos += int64(c)
+					continue
+				}
+				gapEnd := min(rem.end, next)
+				fetchStop := gapEnd
+				if ahead {
+					fetchStop = min(max(fetchStop, pos+readAhead), next)
+					// Never let speculative read-ahead collide with an active fetch past gapEnd.
+					for _, f := range r.inflight {
+						if f.start >= gapEnd && f.start < fetchStop {
+							fetchStop = f.start
+						}
+					}
+				}
+				if r.offline {
+					// An offline reader never fetches, so nothing is in flight or registered yet.
+					r.mu.Unlock()
+					return filled(pos), fmt.Errorf("%w: range [%d, %d) of %s", ErrOfflineMiss, pos, min(pos+r.chunkSize, fetchStop), r.url)
+				}
+				for cs := pos; cs < fetchStop; {
+					br := byteRange{start: cs, end: min(cs+r.chunkSize, fetchStop)}
+					if f := r.overlappingInflightLocked(br.start, br.end); f != nil {
+						if waitCh == nil {
+							waitCh = f.done
+						}
+						if cs < gapEnd {
+							nextRemaining = append(nextRemaining, byteRange{start: cs, end: min(br.end, gapEnd)})
+						}
+					} else {
+						in := &inflightFetch{byteRange: br, done: make(chan struct{})}
+						r.inflight = append(r.inflight, in)
+						toFetch = append(toFetch, in)
+						ranges = append(ranges, br)
+						fetchBytes += br.end - br.start
+					}
+					cs = br.end
+				}
+				pos = gapEnd
+			}
+		}
+		r.mu.Unlock()
+
+		if len(toFetch) == 0 {
+			if len(nextRemaining) == 0 {
+				break
+			}
+			select {
+			case <-waitCh:
+			case <-r.ctx.Done():
+				return filled(nextRemaining[0].start), r.ctx.Err()
+			}
+			remaining = nextRemaining
+			continue
+		}
+
+		committed := 0
+		deliver := func(i int, data []byte) error {
+			in := toFetch[i]
+			r.mu.Lock()
+			err := r.storeLocked(in.start, data)
+			r.removeInflightLocked(in)
+			r.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			if lo, hi := max(in.start, off), min(in.end, end); lo < hi {
+				copy(p[lo-off:hi-off], data[lo-in.start:hi-in.start])
+			}
+			committed = i + 1
+			return nil
+		}
+		workers := 1
+		if fetchBytes >= parallelMinBytes {
+			workers = r.workers
+		}
+		if err := r.fetchOrdered(r.ctx, r.client, ranges, workers, deliver); err != nil {
+			low := end
+			if len(nextRemaining) > 0 {
+				low = nextRemaining[0].start
+			}
+			if committed < len(toFetch) {
+				low = min(low, toFetch[committed].start)
+				r.mu.Lock()
+				for _, in := range toFetch[committed:] {
+					r.removeInflightLocked(in)
+				}
+				r.mu.Unlock()
+			}
+			return filled(low), err
+		}
+		remaining = nextRemaining
+	}
+
+	n := int(end - off)
 	if n < len(p) {
 		return n, io.EOF
 	}
@@ -252,6 +519,7 @@ func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 // does after a request that failed or met a server error. Every response has to be exactly the
 // range asked for; one that is not ends the read at once.
 type rangeBody struct {
+	ctx      context.Context
 	r        *rangeReader
 	client   *http.Client
 	off, end int64
@@ -261,12 +529,12 @@ type rangeBody struct {
 	refused  error // an answer that was not the range asked for: final, never retried
 }
 
-func (r *rangeReader) open(client *http.Client, off, end int64) *rangeBody {
-	return &rangeBody{r: r, client: client, off: off, end: end}
+func (r *rangeReader) open(ctx context.Context, client *http.Client, off, end int64) *rangeBody {
+	return &rangeBody{ctx: ctx, r: r, client: client, off: off, end: end}
 }
 
 func (b *rangeBody) request() error {
-	req, err := http.NewRequest(http.MethodGet, b.r.url, nil)
+	req, err := http.NewRequestWithContext(b.ctx, http.MethodGet, b.r.url, nil)
 	if err != nil {
 		return err
 	}
@@ -298,6 +566,9 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 		if b.refused != nil {
 			return 0, b.refused
 		}
+		if err := b.ctx.Err(); err != nil {
+			return 0, err
+		}
 		var n int
 		var err error
 		if b.body == nil {
@@ -305,7 +576,13 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 				return 0, fmt.Errorf("range request abandoned at byte %d", b.off)
 			}
 			if b.stalled > 0 {
-				time.Sleep(time.Duration(b.stalled) * time.Second)
+				timer := time.NewTimer(time.Duration(b.stalled) * time.Second)
+				select {
+				case <-b.ctx.Done():
+					timer.Stop()
+					return 0, b.ctx.Err()
+				case <-timer.C:
+				}
 			}
 			b.requests++
 			b.stalled++
@@ -321,6 +598,9 @@ func (b *rangeBody) Read(p []byte) (int, error) {
 		}
 		if err != nil {
 			b.Close()
+			if cerr := b.ctx.Err(); cerr != nil {
+				return n, cerr
+			}
 			if b.off < b.end && b.refused == nil && (b.requests == rangeRequests || b.stalled == stalledRequests) {
 				if err == io.EOF {
 					err = io.ErrUnexpectedEOF

@@ -24,7 +24,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/blacktop/lzfse-cgo"
 )
@@ -188,12 +190,12 @@ func encodeAEAAuthData(entries map[string][]byte) []byte {
 type countingReaderAt struct {
 	io.ReaderAt
 	size  int64
-	bytes int64
+	bytes atomic.Int64
 }
 
 func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	n, err := c.ReaderAt.ReadAt(p, off)
-	c.bytes += int64(n)
+	c.bytes.Add(int64(n))
 	// Return (n, io.EOF) at exact end-of-archive to exercise io.ReaderAt's EOF contract.
 	if err == nil && c.size > 0 && off+int64(n) == c.size {
 		return n, io.EOF
@@ -310,15 +312,15 @@ func TestAEASparseAuthenticatedReadsAndKeyResolution(t *testing.T) {
 	if _, err := r.ReadAt(buf, off); err != nil || !bytes.Equal(buf, plain[off:off+64]) {
 		t.Fatalf("compressed segment read failed: %v", err)
 	}
-	if src.bytes > int64(len(encoded))/2 {
-		t.Fatalf("not sparse: read %d of %d", src.bytes, len(encoded))
+	if src.bytes.Load() > int64(len(encoded))/2 {
+		t.Fatalf("not sparse: read %d of %d", src.bytes.Load(), len(encoded))
 	}
-	before := src.bytes
+	before := src.bytes.Load()
 	if _, err := r.ReadAt(buf, off); err != nil {
 		t.Fatal(err)
 	}
-	if src.bytes != before {
-		t.Fatalf("segment LRU cache missed: read %d more bytes", src.bytes-before)
+	if src.bytes.Load() != before {
+		t.Fatalf("segment LRU cache missed: read %d more bytes", src.bytes.Load()-before)
 	}
 	if _, err := r.ReadAt(buf, int64(segSize-16)); err != nil || !bytes.Equal(buf, plain[segSize-16:segSize+48]) {
 		t.Fatalf("cross-segment read failed: %v", err)
@@ -354,6 +356,40 @@ func TestAEASparseAuthenticatedReadsAndKeyResolution(t *testing.T) {
 	if len(matches) != 0 {
 		t.Fatalf("PruneCache left fcs files behind: %v", matches)
 	}
+}
+
+func TestAEAParallelSegmentRead(t *testing.T) {
+	const segSize = 128 << 10
+	plain := make([]byte, 8*segSize+123)
+	mrand.New(mrand.NewSource(99)).Read(plain)
+	// Make segments 1 and 5 compressible so LZFSE and stored segments mix in the same batch.
+	copy(plain[segSize:2*segSize], bytes.Repeat([]byte("parallel-aea-segment-"), segSize/21))
+	copy(plain[5*segSize:6*segSize], bytes.Repeat([]byte("second-compressible-"), segSize/20))
+
+	symKey := bytes.Repeat([]byte{9}, 32)
+	encoded := buildTestAEA(t, plain, symKey, nil, segSize, 4)
+
+	o := &origin{data: encoded, delay: 25 * time.Millisecond}
+	srv := httptest.NewServer(o)
+	t.Cleanup(srv.Close)
+
+	rr := parallelReader(t, srv.URL, t.TempDir())
+
+	aea, err := openAEA(rr, rr.size, symKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.set(func() { o.maxFly = 0 })
+
+	got := make([]byte, len(plain))
+	n, err := aea.ReadAt(got, 0)
+	if err != nil || n != len(plain) {
+		t.Fatalf("ReadAt all segments = (%d, %v), want (%d, nil)", n, err, len(plain))
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("parallel AEA read returned wrong bytes")
+	}
+	checkPeak(t, o, 2, 4)
 }
 
 func buildTestIM4PDeviceTree(t *testing.T, model, board string, compress bool) []byte {

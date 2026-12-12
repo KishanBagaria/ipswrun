@@ -54,6 +54,9 @@ const (
 	// at its peak, 512 MiB 2.0-2.4 s for 1.6 GB. One budget shared by both readers would let the
 	// cryptex, the smaller image, have the most, but saves only 6% of the decodes of two halves.
 	aeaCacheBudget = 256 << 20
+	// aeaReadBatch is the most source bytes one read of several uncached segments fetches at once:
+	// enough for a remote source to fetch them as several ranges in parallel.
+	aeaReadBatch = 32 << 20
 )
 
 const (
@@ -297,6 +300,7 @@ type aeaReader struct {
 	root     aeaRootHeader
 	segments []aeaSegment
 	cache    *simplelru.LRU[int, []byte]
+	cacheCap int    // segments the cache holds
 	spare    []byte // buffer of the last evicted segment, reused for the next decode
 	dataBuf  []byte
 	scratch  []byte
@@ -317,8 +321,8 @@ func openAEA(source io.ReaderAt, size int64, key []byte) (*aeaReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &aeaReader{source: source, root: root, segments: segments}
-	r.cache, err = simplelru.NewLRU(max(1, aeaCacheBudget/int(root.SegmentSize)), func(_ int, data []byte) { r.spare = data })
+	r := &aeaReader{source: source, root: root, segments: segments, cacheCap: max(1, aeaCacheBudget/int(root.SegmentSize))}
+	r.cache, err = simplelru.NewLRU(r.cacheCap, func(_ int, data []byte) { r.spare = data })
 	if err != nil {
 		return nil, err
 	}
@@ -331,19 +335,18 @@ func (r *aeaReader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("negative AEA offset")
 	}
+	end := min(off+int64(len(p)), r.Size())
+	segSize := int64(r.root.SegmentSize)
 	n := 0
-	for n < len(p) && off < r.Size() {
-		index := int(off / int64(r.root.SegmentSize))
+	for n < len(p) && off < end {
+		index := int(off / segSize)
 		seg := r.segments[index]
 		data, ok := r.cache.Get(index)
 		if !ok {
-			out := r.spare
-			r.spare = nil
 			var err error
-			if data, err = r.decryptSegment(seg, out); err != nil {
+			if data, err = r.decodeRun(index, end); err != nil {
 				return n, err
 			}
-			r.cache.Add(index, data)
 		}
 		count := copy(p[n:], data[off-seg.output:])
 		n += count
@@ -355,23 +358,62 @@ func (r *aeaReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// decryptSegment returns the plaintext of seg in out (reallocated if too small), which the caller
-// then owns. One spare byte past the segment lets the decoders report overlong output.
-func (r *aeaReader) decryptSegment(seg aeaSegment, out []byte) ([]byte, error) {
+// decodeRun decodes segment index and the uncached segments after it that this read, ending at
+// end, also needs and that lie next to it in the source, up to aeaReadBatch source bytes and
+// what the cache holds, and caches them all. Their source bytes are read at once, so a remote
+// source fetches them in parallel. It returns segment index's plaintext.
+func (r *aeaReader) decodeRun(index int, end int64) ([]byte, error) {
+	first := r.segments[index]
+	last := index
+	for next := last + 1; next < len(r.segments) && next-index < r.cacheCap; next++ {
+		prev, seg := r.segments[last], r.segments[next]
+		if seg.output >= end || seg.input != prev.input+int64(prev.compressedSize) ||
+			seg.input+int64(seg.compressedSize)-first.input > aeaReadBatch {
+			break
+		}
+		if _, hit := r.cache.Peek(next); hit {
+			break
+		}
+		last = next
+	}
+	lastSeg := r.segments[last]
+	span := int(lastSeg.input + int64(lastSeg.compressedSize) - first.input)
+	if cap(r.dataBuf) < span {
+		r.dataBuf = make([]byte, span)
+	}
+	raw := r.dataBuf[:span]
+	if err := readExactAt(r.source, raw, first.input); err != nil {
+		return nil, fmt.Errorf("read AEA segment data: %w", err)
+	}
+	var data []byte
+	for i := index; i <= last; i++ {
+		seg := r.segments[i]
+		at := seg.input - first.input
+		out := r.spare
+		r.spare = nil
+		plain, err := r.decodeSegment(seg, raw[at:at+int64(seg.compressedSize)], out)
+		if err != nil {
+			return nil, err
+		}
+		r.cache.Add(i, plain)
+		if i == index {
+			data = plain
+		}
+	}
+	return data, nil
+}
+
+// decodeSegment authenticates, decrypts and decompresses seg from data, which it overwrites, into
+// out (reallocated if too small) and returns the plaintext, which the caller then owns. One spare
+// byte past the segment lets the decoders report overlong output.
+func (r *aeaReader) decodeSegment(seg aeaSegment, data, out []byte) ([]byte, error) {
 	compSize, decSize := int(seg.compressedSize), int(seg.decompressedSize)
+	compressed := compSize != decSize
 	if cap(out) < decSize+1 {
 		out = make([]byte, decSize+1, int(r.root.SegmentSize)+1)
 	}
-	compressed := compSize != decSize
-	data := out[:compSize]
-	if compressed {
-		if cap(r.dataBuf) < compSize {
-			r.dataBuf = make([]byte, compSize)
-		}
-		data = r.dataBuf[:compSize]
-	}
-	if err := readExactAt(r.source, data, seg.input); err != nil {
-		return nil, fmt.Errorf("read AEA segment data: %w", err)
+	if !compressed {
+		data = out[:copy(out[:compSize], data)]
 	}
 	var keyInfo [len(aeaSegmentKeyInfo) + 4]byte
 	copy(keyInfo[:], aeaSegmentKeyInfo)
