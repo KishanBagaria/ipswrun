@@ -344,5 +344,10 @@ searchfs	tests/kernel/files	macos,ios
 aioreap	tests/kernel/files	macos,ios
 telemetry	tests/kernel/system	macos,ios
 ledger	tests/kernel/system	macos,ios
+hostzones	tests/kernel/mach	macos,ios
 selfcounts	tests/kernel/system	macos,ios
 uexc	tests/kernel/system	macos,ios
+controlrecv	tests/kernel/sockets	macos,ios
+remapcheck	tests/kernel/memory	macos,ios
+spawnreset	tests/kernel/system	macos,ios	--root
+chgrp	tests/kernel/files	macos,ios	--root

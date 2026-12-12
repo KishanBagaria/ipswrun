@@ -1,0 +1,5 @@
+memory on task 22
+zones on task 22
+named on task 22
+named on host 22
+empty on host 22

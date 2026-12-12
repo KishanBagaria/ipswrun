@@ -1,0 +1,14 @@
+empty command: 0 errno 0
+unaligned: -1 errno 22
+empty unaligned: -1 errno 22
+partial: 0 errno 0
+high bits: 0 errno 0
+last empty: 0 errno 0
+last partial: -1 errno 22
+overflow: -1 errno 22
+unknown ID: -1 errno 22
+missing app: -1 errno 22
+missing model: -1 errno 22
+missing pager: -1 errno 22
+empty app: 0 errno 0
+empty model: 0 errno 0

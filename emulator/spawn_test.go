@@ -3,6 +3,7 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -159,4 +160,22 @@ func TestPosixSpawnSetSIDAndVfork(t *testing.T) {
 		}
 		child.uc.close()
 	})
+}
+
+func TestSpawnCredentialOrder(t *testing.T) {
+	parent := &Process{uid: 501, gid: 20, groups: []uint32{80, 80}, listed: []uint32{20, 80, 80},
+		others: &otherIDs{ruid: 502, svuid: 503, rgid: 21, svgid: 22}}
+	var child Process
+	parent.handOn(&child, false)
+	child.execIDs(0, nil)
+	if child.ids() != (otherIDs{502, 501, 21, 20}) || !slices.Equal(child.groupList(), parent.groupList()) {
+		t.Fatalf("inherited IDs %+v groups %v", child.ids(), child.groupList())
+	}
+	child.execIDs(spawnResetIDs, &Owner{UID: 503, GID: 80})
+	if child.ids() != (otherIDs{502, 503, 21, 80}) || !child.sugid || !slices.Equal(child.groupList(), []uint32{80}) {
+		t.Fatalf("set-ID executable after reset: %+v groups %v", child.ids(), child.groupList())
+	}
+	if parent.uid != 501 || parent.gid != 20 || !slices.Equal(parent.groupList(), []uint32{20, 80, 80}) {
+		t.Fatal("changed parent credentials")
+	}
 }

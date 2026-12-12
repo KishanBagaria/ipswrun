@@ -1,0 +1,7 @@
+member: 0 errno 0 expected group 1 mode 600
+outside: -1 errno 1 expected group 1 mode 600
+primary: 0 errno 0 expected group 1 mode 600
+set bits: 0 errno 0 expected group 1 mode 6600
+repeat: 0 errno 0 expected group 1 mode 600
+set again: 0 errno 0 expected group 1 mode 6600
+change: 0 errno 0 expected group 1 mode 600

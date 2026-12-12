@@ -8,22 +8,20 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 464 / 466 implemented (2 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 466 / 466 have handlers (0 missing) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 68 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 104 files |
-| Structured `// limit(...)` annotations | 149 |
-| Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 105 files |
+| Structured `// limit(...)` annotations | 150 |
+| Source-comment epistemic caveats | 213 (86 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-2 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
-
-`185` panic_with_data, `489` mremap_encrypted
+Every named BSD syscall has a handler. Unsupported arguments and operations can still stop a run. See the hard stop sites below.
 
 ## Unimplemented Mach traps
 
@@ -143,6 +141,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
+| [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 10 | unimplemented |
@@ -153,7 +152,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
-| [`emulator/spawn.go`](emulator/spawn.go) | 7 | unimplemented |
+| [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
@@ -447,7 +446,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.controlIoctl` | `unimplemented` | the number of the part <call> |
 | `Process.controlPeer` | `unimplemented` | getpeername before it is connected |
 | `Process.controlReceive` | `unimplemented` | a receive that waits with nothing asked |
-| `Process.controlReceive` | `unimplemented` | a receive with flags, or as a message, or asking from whom |
+| `Process.controlReceive` | `unimplemented` | a receive with unmeasured flags |
 | `Process.controlSend` | `unimplemented` | a request about a destination that is not this machine's by an interface: from which address it would be reached is the host's to say, which is not built |
 | `Process.controlSend` | `unimplemented` | a request for the interface %d |
 | `Process.controlSend` | `unimplemented` | a request of more than 36 bytes |
@@ -1353,6 +1352,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/remap.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysMremapEncrypted` | `unimplemented` | mremap_encrypted file pager |
+
+</details>
+
+<details>
 <summary><code>emulator/resolveprefix.go</code> (2)</summary>
 
 | Function | Kind | Message |
@@ -1496,13 +1504,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/spawn.go</code> (7)</summary>
+<summary><code>emulator/spawn.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.changeProc` | `unimplemented` | a kqueue watching a process for unmeasured notes (%#x) |
 | `Process.inheritFDs` | `unimplemented` | posix_spawn file action %d |
-| `sysPosixSpawn` | `unimplemented` | posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another or is of more groups than its own |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn of a process of kind %#x |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with file actions laid out another way |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with the flags %#x |
@@ -1922,6 +1929,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
+| `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
@@ -1943,7 +1951,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (87)</summary>
+<summary>From XNU source (unmeasured) (86)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2009,7 +2017,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/signals.go`](emulator/signals.go) | a read of the files' changes is made again, by the source; // a lock on part of a file as measured (EINTR); // the last from the source (the worker sleeps so that a signal ends it), not measured |
 | [`emulator/sockets.go`](emulator/sockets.go) | From the source, not measured: to write, its own saying it sends no more, and its being connected. |
 | [`emulator/spawn.go`](emulator/spawn.go) | From the source (exec_handle_sugid) and not measured: where one bit does raise, the other is taken too, though by itself it would change nothing. |
-| [`emulator/spawn.go`](emulator/spawn.go) | a program it becomes has saved what it acts as: from the source |
 | [`emulator/spawn.go`](emulator/spawn.go) | a script's bits are not taken: from the source (kern.sugid_scripts is 0) |
 | [`emulator/spawn.go`](emulator/spawn.go) | from the source and not measured: a program is found as any name is |
 | [`emulator/spawn.go`](emulator/spawn.go) | from the source: a copy has what the task had the kernel keep |

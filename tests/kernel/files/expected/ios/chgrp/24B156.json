@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "member: 0 errno 0 expected group 1 mode 600\noutside: -1 errno 1 expected group 1 mode 600\nprimary: 0 errno 0 expected group 1 mode 600\nset bits: 0 errno 0 expected group 1 mode 6600\nrepeat: 0 errno 0 expected group 1 mode 600\nset again: 0 errno 0 expected group 1 mode 6600\nchange: 0 errno 0 expected group 1 mode 600\n",
+  "version": "27.2.1"
+}

@@ -235,15 +235,6 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		p.unimplemented(fmt.Sprintf("posix_spawn of a process of kind %#x", kind), a)
 		return -eNOSYS
 	}
-	// POSIX_SPAWN_RESETIDS has the child act as who its parent really is, user and group, and
-	// not as whom the parent acts as, and of that one group alone: a Mac's child was of fewer
-	// groups than its parent, as measured (tests/kernel/system/spawnids.c) and as the source
-	// has it (kauth_cred_model_setuidgid). Of a parent that acts as itself and is of its one
-	// group, that is the child it would have had; of another it stops.
-	if flags&spawnResetIDs != 0 && (p.others != nil || len(p.groupList()) != 1) {
-		p.unimplemented("posix_spawn of a child to act as who its parent really is (POSIX_SPAWN_RESETIDS), by one that acts as another or is of more groups than its own", a)
-		return -eNOSYS
-	}
 	if other := flags &^ (spawnResetIDs | spawnSetPgroup | spawnSetSigdef | spawnSetSigmask | spawnSetExec | spawnSetSID | spawnCloexecDefault); other != 0 {
 		p.unimplemented(fmt.Sprintf("posix_spawn with the flags %#x", other), a)
 		return -eINVAL
@@ -285,7 +276,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 			if kind != 0 {
 				p.kind, p.kindUnknown = kind, ""
 			}
-			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, flags&spawnSetPgroup != 0, group, ownGroup, flags&spawnSetSID != 0, raising); errno != 0 {
+			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, group, ownGroup, raising); errno != 0 {
 				p.kind, p.kindUnknown = was, why
 				t.answer = &result{x0: uint64(-errno), carry: true}
 				t.wake()
@@ -302,7 +293,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		return -ePERM
 	}
 	p.m.deferred = append(p.m.deferred, func() {
-		child, errno := p.spawn(abs, cwd, image, argv, env, actions, flags&spawnCloexecDefault != 0, sigdefault, sigmask, raising)
+		child, errno := p.spawn(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, raising)
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
@@ -326,7 +317,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 }
 
 // spawn makes the process, or returns the error it could not be started for.
-func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, raising *Owner) (*Process, int64) {
+func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask uint32, raising *Owner) (*Process, int64) {
 	child, err := p.m.newProcess(abs, image, abs)
 	if err != nil {
 		stopf("posix_spawn of %s: %v", abs, err)
@@ -337,15 +328,15 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 	child.lineage = p.m.descend(p.lineage, child.uuid)
 	child.cwd = cwd // the directory of the thread that started it
 	p.handOn(child, false)
-	child.raise(raising)
 	// What a new program keeps of its parent's signals: those it ignores, and those the thread
 	// that started it blocks, unless it is told otherwise.
 	p.keepIgnored(child, sigdefault)
 	child.current.sigmask = sigmask
-	if errno := child.inherit(p, actions, closeAll); errno != 0 {
+	if errno := child.inherit(p, actions, flags&spawnCloexecDefault != 0); errno != 0 {
 		p.m.discard(child)
 		return nil, errno
 	}
+	child.execIDs(flags, raising)
 	if err := child.load(argv, env); err != nil {
 		p.m.discard(child)
 		return nil, -eNOEXEC
@@ -691,7 +682,7 @@ func sysExecve(p *Process, a []uint64) int64 {
 
 // exec puts a new process in the place of p in the machine.
 func (p *Process) exec(abs string, image []byte, argv, env []string, raising *Owner) int64 {
-	return p.execWith(abs, p.cwd, image, argv, env, nil, false, 0, p.current.sigmask, false, 0, false, false, raising)
+	return p.execWith(abs, p.cwd, image, argv, env, nil, 0, 0, p.current.sigmask, 0, false, raising)
 }
 
 // execInheritedCSFlags translates sticky CS_EXEC_SET_* flags from a parent/prior image into
@@ -721,7 +712,8 @@ func execInheritedCSFlags(from uint32) uint32 {
 
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
 // image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, pgroup, and setsid.
-func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, closeAll bool, sigdefault, sigmask uint32, setPgroup bool, group uint32, ownGroup, setSID bool, raising *Owner) int64 {
+func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask, group uint32, ownGroup bool, raising *Owner) int64 {
+	closeAll, setPgroup, setSID := flags&spawnCloexecDefault != 0, flags&spawnSetPgroup != 0, flags&spawnSetSID != 0
 	p.quiesce(true)
 	m := p.m
 	at := slices.Index(m.procs, p)
@@ -743,11 +735,6 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.handOn(next, false)
 	next.plist, next.demanded = p.plist, p.demanded // launchd's job is the process, whatever program it becomes
 	next.role = p.role
-	next.raise(raising)
-	if o := next.ids(); o.svuid != next.uid || o.svgid != next.gid { // a program it becomes has saved what it acts as: from the source
-		o.svuid, o.svgid = next.uid, next.gid
-		next.setIDs(next.uid, next.gid, o)
-	}
 	next.controlt = p.controlt // the same process
 	p.keepIgnored(next, sigdefault)
 	next.current.sigmask, next.itimer, next.execed = sigmask, p.itimer, true
@@ -765,6 +752,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 			return errno
 		}
 	}
+	next.execIDs(flags, raising)
 	if err := next.load(argv, env); err != nil {
 		m.discard(next)
 		return -eNOEXEC
@@ -888,12 +876,12 @@ func (p *Process) releaseForExec(next *Process) {
 // from XNU source and macOS 27.2.1 measurements). The policies of single threads go with them
 // only to a copy, which has the thread.
 func (p *Process) handOn(to *Process, threads bool) {
-	to.uid, to.gid, to.stdio, to.session, to.systemSession = p.uid, p.gid, p.stdio, p.sessionOf(), p.systemSession
+	to.become(p.whoItIs())
+	to.stdio, to.session, to.systemSession = p.stdio, p.sessionOf(), p.systemSession
 	to.loginPrompt = p.loginPrompt // the domain is the bootstrap port's, which goes with the process
 	to.userSession = p.userSession
 	to.systemAudit, to.responsible, to.coalitions = p.systemAudit, p.responsible, p.coalitions
 	to.auditAsid, to.auditMasks = p.auditAsid, p.auditMasks
-	to.others = p.others
 	to.sugid = threads && p.sugid // a copy is as its parent; a program started says anew (see raise)
 	to.extensions = p.extensions
 	// The session's terminal is the newcomer's to use if it is p's and the session has one
@@ -1352,6 +1340,21 @@ func (p *Process) raisedBy(path string) *Owner {
 }
 
 const noID = ^uint32(0)
+
+// XNU kern_exec.c runs file actions under the inherited credentials,
+// resets IDs and groups, then applies the executable's set-ID bits.
+// kauth_cred_model_setuidgid also drops supplementary groups when the
+// effective IDs already equal the real ones (spawnids.c, spawnreset.c).
+func (p *Process) execIDs(flags uint16, raising *Owner) {
+	if flags&spawnResetIDs != 0 {
+		o := p.ids()
+		p.become(identity{uid: o.ruid, gid: o.rgid})
+	}
+	p.raise(raising)
+	o := p.ids()
+	o.svuid, o.svgid = p.uid, p.gid
+	p.setIDs(p.uid, p.gid, o)
+}
 
 // raise makes a process that has just become a program, or been started as one, whom the
 // program's file says: it acts as the file's owner if the file has the set-user-ID bit and as

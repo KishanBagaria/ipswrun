@@ -639,34 +639,67 @@ func (p *Process) inheritFlags(id, dir hostFile) {
 	}
 }
 
-// chown gives a file to a user and a group, either left as it is if all ones. Leaving both is
-// anyone's to ask. Anything else is root's: a Mac's kernel also lets an owner give a file to
-// another group of its own, and which groups a user is in is not kept here.
-func (p *Process) chown(id hostFile, uid, gid uint32, a []uint64) int64 {
-	owner := p.m.owned(id)
-	was := owner
-	if uid != ^uint32(0) {
+// XNU vnode_authattr permits a file owner to change its group to one
+// they belong to. A uid or gid request also strips both set-ID bits,
+// even when the value is unchanged (chgrp.c). An explicit mode supplied
+// with setattrlist takes precedence.
+func (p *Process) chown(id hostFile, uid, gid uint32, clearIDs func() int64) int64 {
+	if uid == noID && gid == noID {
+		return 0
+	}
+	was := p.m.owned(id)
+	owner := was
+	if uid != noID {
 		owner.UID = uid
 	}
-	if gid != ^uint32(0) {
+	if gid != noID {
 		owner.GID = gid
 	}
-	switch {
-	case owner == was:
-		return 0
-	case p.uid != 0:
+	if p.uid != 0 && owner != was && (p.uid != was.UID || owner.UID != was.UID || !p.inGroup(owner.GID)) {
 		return -ePERM
+	}
+	if clearIDs != nil {
+		if errno := clearIDs(); errno != 0 {
+			return errno
+		}
 	}
 	p.m.own(id, owner)
 	return 0
 }
 
-// chownPath is chown and lchown, which follows a final symbolic link or not.
-func (p *Process) chownPath(a []uint64, follow bool) int64 {
-	return p.chownAt(p.cstr(a[0]), a[1], a[2], follow, a)
+func (p *Process) clearSetIDs(id hostFile, t target, follow bool, f *hostFileFD) int64 {
+	var st syscall.Stat_t
+	var err error
+	if f != nil {
+		err = syscall.Fstat(f.host, &st)
+	} else {
+		err = t.statRaw(follow, &st)
+	}
+	if err != nil {
+		return hostErrno(err)
+	}
+	if hostFileOf(&st) != id {
+		return -eNOENT
+	}
+	mode, ok := p.m.said[id]
+	if !ok {
+		mode = uint16(st.Mode)
+	}
+	if mode&0o6000 == 0 {
+		return 0
+	}
+	mode &= 0o1777
+	if f != nil {
+		return p.modeChangedFD(f, id, func() int64 { return p.chmodFD(f.host, uint32(mode)) })
+	}
+	return p.chmodAt(t, fileMode(uint64(mode)), follow)
 }
 
-func (p *Process) chownAt(path string, uid, gid uint64, follow bool, a []uint64) int64 {
+func (p *Process) chownPath(a []uint64, follow bool) int64 {
+	return p.chownAt(p.cstr(a[0]), a[1], a[2], follow)
+}
+
+func (p *Process) chownAt(path string, uid, gid uint64, follow bool) int64 {
 	t, id, errno := p.changeable(path, follow)
 	if errno != 0 {
 		return errno
@@ -678,7 +711,9 @@ func (p *Process) chownAt(path string, uid, gid uint64, follow bool, a []uint64)
 			return errno
 		}
 	}
-	return p.ownerChanged(t, id, func() int64 { return p.chown(id, uint32(uid), uint32(gid), a) })
+	return p.ownerChanged(t, id, func() int64 {
+		return p.chown(id, uint32(uid), uint32(gid), func() int64 { return p.clearSetIDs(id, t, follow, nil) })
+	})
 }
 
 // ownerChanged does what may give a file to another and, where it did, records that for the
@@ -719,7 +754,7 @@ func sysFchownat(p *Process, a []uint64) int64 {
 		p.unimplemented("fchownat with flags other than AT_SYMLINK_NOFOLLOW", a)
 		return -eNOSYS
 	}
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.chownAt(path, a[2], a[3], a[4]&noFollow == 0, a) })
+	return p.atPath(a[0], a[1], func(path string) int64 { return p.chownAt(path, a[2], a[3], a[4]&noFollow == 0) })
 }
 
 func sysChown(p *Process, a []uint64) int64  { return p.chownPath(a, true) }
@@ -736,7 +771,9 @@ func sysFchown(p *Process, a []uint64) int64 {
 			return errno
 		}
 	}
-	return p.ownerChangedFD(f, id, func() int64 { return p.chown(id, uint32(a[1]), uint32(a[2]), a) })
+	return p.ownerChangedFD(f, id, func() int64 {
+		return p.chown(id, uint32(a[1]), uint32(a[2]), func() int64 { return p.clearSetIDs(id, target{}, false, f) })
+	})
 }
 
 // times reads the access and modification times of utimes, two struct timevals; with none it is
@@ -902,7 +939,11 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if common&attrCmnGroupID != 0 {
 		gid = le.Uint32(value(4))
 	}
-	if errno := p.chown(id, uid, gid, a); errno != 0 {
+	var clearIDs func() int64
+	if common&attrCmnAccMask == 0 {
+		clearIDs = func() int64 { return p.clearSetIDs(id, t, options&optNoFollow == 0, nil) }
+	}
+	if errno := p.chown(id, uid, gid, clearIDs); errno != 0 {
 		return errno
 	}
 	if common&attrCmnAccMask != 0 {

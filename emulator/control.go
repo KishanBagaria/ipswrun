@@ -93,24 +93,48 @@ func (c *kernControl) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	return p.controlReceive(f, op)
 }
 
+func (*kernControl) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
+	if a[5] != 0 {
+		p.u32(a[5]) // recvfrom copies in the address length before receiving
+	}
+	return recvfromWithAddr(p, f, a)
+}
+
+// netsrc, network statistics and network agents use CTL_DATA_EOR. As
+// measured with netsrc, a whole record carries MSG_EOR, a partial one
+// MSG_TRUNC instead, and there is neither a source address nor ancillary data.
 func (c *kernControl) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	if s.gone {
 		return -eBADF, true
 	}
 	if len(c.answers) == 0 {
-		return 0, s.cantReceive
+		if !s.cantReceive && op.room != 0 {
+			return 0, false
+		}
+	} else {
+		answer := c.answers[0]
+		n := min(uint64(len(answer)), op.room)
+		p.put(op, answer[:n])
+		op.done = int64(n)
+		if n < uint64(len(answer)) {
+			op.marks |= messageShort
+		} else {
+			op.marks |= 0x8 // MSG_EOR
+		}
+		if op.flags&messagePeek == 0 {
+			c.answers = c.answers[1:]
+			p.socketChanged(s)
+		}
 	}
-	answer := c.answers[0]
-	c.answers = c.answers[1:]
-	answer = answer[:min(uint64(len(answer)), op.room)] // what there is no room for is lost, as measured
-	p.put(op, answer)
-	p.socketChanged(s)
-	return int64(len(answer)), true
+	if op.address != 0 && op.length != 0 {
+		p.write(op.length, le32(0))
+	}
+	return p.received(op), true
 }
 
 func (c *kernControl) shutdown(p *Process, s *socket, a []uint64) int64 {
-	if c.part != agentsID {
+	if c.part != agentsID && c.part != netsrcID {
 		p.controlStops(s, "shutdown", a)
 		return -eNOSYS
 	}
@@ -466,8 +490,8 @@ func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
 	switch {
 	case c.unit == 0: // as measured
 		return -eNOTCONN
-	case op.flags&^messageDontWait != 0 || op.message != 0 || op.address != 0:
-		p.controlStops(f.sock, "a receive with flags, or as a message, or asking from whom", nil)
+	case op.flags&^(messageDontWait|messagePeek|messageWaitAll) != 0:
+		p.controlStops(f.sock, "a receive with unmeasured flags", []uint64{op.flags})
 		return -eNOSYS
 	}
 	if n, done := c.tryReceive(p, op); done {
@@ -519,7 +543,10 @@ func (p *Process) controlOption(s *socket, a []uint64) (uint32, bool) {
 		return c.holds, true
 	case a[2] == optionSendSize:
 		return 2048 * uint32(truth(c.unit != 0)), true
-	case a[2] == optionToRead && len(c.answers) > 0:
+	case a[2] == optionToRead:
+		if len(c.answers) == 0 {
+			return 0, true
+		}
 		return uint32(len(c.answers[0])), true
 	}
 	return 0, false

@@ -1,0 +1,14 @@
+before connect: 0
+empty: 0
+nonblocking: errno 35
+empty no room: 0 bytes, flags 0x80, first 0 0, name 0, control 0, untouched 1, pending 0
+short peek: 8 bytes, flags 0x92, first 16 2, name 0, control 0, untouched 1, pending 56
+full peek: 56 bytes, flags 0xa, first 16 2, name 0, control 0, untouched 1, pending 56
+short: 8 bytes, flags 0x10, first 16 2, name 0, control 0, untouched 1, pending 56
+full: 56 bytes, flags 0x88, first 16 2, name 0, control 0, untouched 1, pending 0
+no room: 0 bytes, flags 0x10, first 0 0, name 0, control 0, untouched 1, pending 0
+peek from: 56 name 0 untouched 1 pending 56
+wait all: 56 bytes, flags 0x48, first 16 2, name 0, control 0, untouched 1, pending 0
+timeout: errno 35
+shut: 0 bytes, flags 0x80, first 0 0, name 0, control 0, untouched 1, pending 0
+after shutdown: send -55

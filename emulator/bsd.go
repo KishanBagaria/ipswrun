@@ -71,6 +71,7 @@ func init() {
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "settimeofday": {2, sysSettimeofday}, "adjtime": {2, sysAdjtime}, "ntp_gettime": {1, sysNtpGettime}, "ntp_adjtime": {1, sysNtpAdjtime}, "setprivexec": {1, sysSetprivexec}, "pid_suspend": {1, sysPidSuspend}, "pid_resume": {1, sysPidResume}, "pid_shutdown_sockets": {2, sysPidShutdownSockets}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
+		"panic_with_data": {5, sysPanicWithData}, "mremap_encrypted": {5, sysMremapEncrypted},
 		"ledger":         {4, sysLedger},
 		"__channel_open": {2, sysChannelOpen}, "__channel_get_info": {3, sysChannelFD},
 		"__channel_sync": {3, sysChannelFD}, "__channel_get_opt": {4, sysChannelFD}, "__channel_set_opt": {4, sysChannelFD},

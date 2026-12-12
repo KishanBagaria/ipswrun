@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "inherit: groups and IDs match\nreset: groups and IDs match\nsetexec: groups and IDs match\nfork: groups match\n",
+  "version": "27.2.1"
+}

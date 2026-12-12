@@ -57,6 +57,26 @@ func routineKind(id uint32) portKind {
 }
 
 func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool) {
+	// XNU's zalloc.c accepts either host port for mach_zone_info
+	// and mach_memory_info, but requires the privileged one even to
+	// look up a nonexistent zone by name (hostzones.c). A wrong port
+	// is KERN_INVALID_HOST rather than the generic KERN_INVALID_ARGUMENT.
+	if id == 220 || id == 227 || id == 231 {
+		const kernInvalidHost = 22
+		size := 24 // header only
+		if id == 231 {
+			size += 8 + 80 // NDR and mach_zone_name_t
+		}
+		if len(body) != size || le.Uint32(body)&bitsComplex != 0 {
+			return migReply{}, false
+		}
+		if k.kind != kindHostPriv && (k.kind != kindHost || id == 231 && p.uid != 0) {
+			return migCode(kernInvalidHost), true
+		}
+		// Even a redacted reply contains live zone names, element sizes,
+		// and counts. No guest kernel allocator maintains these tables.
+		return migReply{}, false
+	}
 	kind := routineKind(id)
 	if k.kind == kindTaskInspect || k.kind == kindTaskName {
 		// What a port to look at a task by, or only to name it by, answers of it via task_info

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "before connect: 0\nempty: 0\nnonblocking: errno 35\nempty no room: 0 bytes, flags 0x80, first 0 0, name 0, control 0, untouched 1, pending 0\nshort peek: 8 bytes, flags 0x92, first 16 2, name 0, control 0, untouched 1, pending 56\nfull peek: 56 bytes, flags 0xa, first 16 2, name 0, control 0, untouched 1, pending 56\nshort: 8 bytes, flags 0x10, first 16 2, name 0, control 0, untouched 1, pending 56\nfull: 56 bytes, flags 0x88, first 16 2, name 0, control 0, untouched 1, pending 0\nno room: 0 bytes, flags 0x10, first 0 0, name 0, control 0, untouched 1, pending 0\npeek from: 56 name 0 untouched 1 pending 56\nwait all: 56 bytes, flags 0x48, first 16 2, name 0, control 0, untouched 1, pending 0\ntimeout: errno 35\nshut: 0 bytes, flags 0x80, first 0 0, name 0, control 0, untouched 1, pending 0\nafter shutdown: send -55\n",
+  "version": "27.2.1"
+}

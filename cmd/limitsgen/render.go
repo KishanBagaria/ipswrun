@@ -59,7 +59,7 @@ func Render(inv *Inventory) string {
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Surface | Coverage / Count |\n")
 	b.WriteString("| --- | --- |\n")
-	fmt.Fprintf(&b, "| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | %d / %d implemented (%d unimplemented) |\n",
+	fmt.Fprintf(&b, "| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | %d / %d have handlers (%d missing) |\n",
 		bsdImplCount, len(inv.BSDKnown), len(inv.BSDMissing))
 	fmt.Fprintf(&b, "| Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | %d / %d implemented (%d unimplemented) |\n",
 		machImplCount, len(inv.MachKnown), len(inv.MachMissing))
@@ -80,9 +80,17 @@ func Render(inv *Inventory) string {
 
 	// Section 1: Unimplemented BSD syscalls.
 	b.WriteString("## Unimplemented BSD syscalls\n\n")
-	fmt.Fprintf(&b, "%d syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):\n\n", len(inv.BSDMissing))
-	writeNamedNumList(&b, inv.BSDMissing)
-	b.WriteString("\n")
+	if len(inv.BSDMissing) == 0 {
+		b.WriteString("Every named BSD syscall has a handler. Unsupported arguments and operations can still stop a run. See the hard stop sites below.\n\n")
+	} else {
+		noun, verb := "syscalls", "have"
+		if len(inv.BSDMissing) == 1 {
+			noun, verb = "syscall", "has"
+		}
+		fmt.Fprintf(&b, "%d %s listed in [`emulator/names.go`](emulator/names.go) %s no handler in [`emulator/bsd.go`](emulator/bsd.go), excluding `_nocancel` aliases with a base handler.\n\n", len(inv.BSDMissing), noun, verb)
+		writeNamedNumList(&b, inv.BSDMissing)
+		b.WriteString("\n")
+	}
 
 	// Section 2: Unimplemented Mach traps.
 	b.WriteString("## Unimplemented Mach traps\n\n")

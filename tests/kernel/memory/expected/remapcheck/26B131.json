@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "empty command: 0 errno 0\nunaligned: -1 errno 22\nempty unaligned: -1 errno 22\npartial: 0 errno 0\nhigh bits: 0 errno 0\nlast empty: 0 errno 0\nlast partial: -1 errno 22\noverflow: -1 errno 22\nunknown ID: -1 errno 22\nmissing app: -1 errno 22\nmissing model: -1 errno 22\nmissing pager: -1 errno 22\nempty app: 0 errno 0\nempty model: 0 errno 0\n",
+  "version": "27.2.1"
+}
