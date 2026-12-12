@@ -69,6 +69,9 @@ func (d *datagrams) accountQueue(m *Machine) {
 		return
 	}
 	d.payload = m.localMbufPayload()
+	if d.payload <= 0 {
+		return
+	}
 	for _, msg := range d.messages {
 		d.memory += d.charge(msg)
 	}
@@ -78,13 +81,13 @@ func (m *Machine) localMbufPayload() int {
 	if m.mbufPayload != 0 {
 		return m.mbufPayload
 	}
-	m.mbufPayload = -1
 	if m.cfg.KernelReading == nil {
 		return -1
 	}
 	room, err := away(m.clock, func() ([]byte, error) {
 		return m.cfg.KernelReading("local datagram mbuf layout, 1", kernelDatagramRoom)
 	})
+	m.mbufPayload = -1
 	if err == nil && len(room) == 4 {
 		m.mbufPayload = int(le.Uint32(room))
 	}

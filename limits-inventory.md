@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 710 sites across 114 files |
-| Structured `// limit(...)` annotations | 210 |
-| Source-comment epistemic caveats | 181 (73 source-only, 11 sip-off, 20 ios-unmeasured, 76 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 709 sites across 114 files |
+| Structured `// limit(...)` annotations | 211 |
+| Source-comment epistemic caveats | 180 (73 source-only, 11 sip-off, 20 ios-unmeasured, 75 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -144,10 +144,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
-| [`emulator/prockqueue.go`](emulator/prockqueue.go) | 3 | unimplemented |
+| [`emulator/prockqueue.go`](emulator/prockqueue.go) | 2 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
-| [`emulator/procsocket.go`](emulator/procsocket.go) | 5 | unimplemented |
+| [`emulator/procsocket.go`](emulator/procsocket.go) | 6 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
@@ -168,7 +168,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
 | [`emulator/tcp.go`](emulator/tcp.go) | 32 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
-| [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
+| [`emulator/terminals.go`](emulator/terminals.go) | 17 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
@@ -1246,7 +1246,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
 | `Process.selectPipes` | `unimplemented` | select of /dev/fsevents or a watcher of the files' changes for anything but reading |
-| `Process.watchedPipes` | `unimplemented` | a kqueue watching the wrong end of a pipe |
+| `Process.watchedPipes` | `unimplemented` | a workqueue descriptor with no readiness filter |
 | `sysPoll` | `unimplemented` | poll that waits for a descriptor that is no pipe's and no file's |
 
 </details>
@@ -1311,12 +1311,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/prockqueue.go</code> (3)</summary>
+<summary><code>emulator/prockqueue.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.procKnotes` | `unimplemented` | proc_info extended knote filter %d |
-| `Process.procKnotes` | `unimplemented` | proc_info extended knote with deferred deletion, vanish or QoS |
 | `Process.procKqueueInfo` | `unimplemented` | proc_info of an active workqueue kqueue |
 
 </details>
@@ -1345,13 +1344,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procsocket.go</code> (5)</summary>
+<summary><code>emulator/procsocket.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.procSocketInfo` | `unimplemented` | proc_info local datagram with unknown mbuf layout |
 | `Process.procSocketInfo` | `unimplemented` | proc_info local stream with a non-local peer |
-| `Process.procSocketInfo` | `unimplemented` | proc_info local stream with queued mbufs |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local stream with unknown receive mbuf layout |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local stream with unknown send buffer charges |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for %T |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for a host descriptor |
 
@@ -1647,7 +1647,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/terminals.go</code> (18)</summary>
+<summary><code>emulator/terminals.go</code> (17)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1662,7 +1662,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.terminalIoctl` | `unimplemented` | the group in front asked of a terminal that has none |
 | `Process.terminalPut` | `unimplemented` | a tab written to a terminal set to make tabs spaces |
 | `Process.terminalPut` | `unimplemented` | output to a terminal with settings that were not measured |
-| `Process.terminalRead` | `unimplemented` | a read of a terminal set to wait for other than one byte and no time |
 | `Process.terminalRub` | `unimplemented` | a byte rubbed out at a terminal that was not measured: a tab, a newline, one above 127, or with the erased shown between marks |
 | `Process.terminalShow` | `unimplemented` | typing echoed at a terminal whose first end has not read what waits for it |
 | `Process.terminalTaken` | `unimplemented` | the first end of a terminal used after the terminal was taken from those who had it, its session's leader having ended |
@@ -2007,6 +2006,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
+| `unmeasured` | [`emulator/streambuffers.go`](emulator/streambuffers.go) | Local stream mbuf charges assume normal allocation without cluster fallback on kernels with the measured non-mcache layout. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
 | `unmeasured` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | PURGE_ALL follows XNU vm_purgeable.c across guest tasks. Native probes avoid the host-wide purge. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | Privileged policy state follows XNU for ordinary guest tasks. No inherited importance donations or assertion transitions are modeled. |
@@ -2161,7 +2161,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (76)</summary>
+<summary>Other unmeasured (75)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2210,7 +2210,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
-| [`emulator/pipes.go`](emulator/pipes.go) | The end that is not read, or not written: what a Mac's kernel says of it to a kqueue was not measured. |
 | [`emulator/power.go`](emulator/power.go) | Of one who has it, what powerd sets as it starts is taken, as the source has it (iokit/Kernel/IOPMrootDomain.cpp), not measured: the kernel hands the time zone on to the drivers that asked to be told of it, and nothing here asked. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
