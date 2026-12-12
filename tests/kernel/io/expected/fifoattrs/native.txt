@@ -1,0 +1,24 @@
+empty size -93 get -93 '' listed 0
+set 0
+linked size 3 get 3 'one' listed 1
+path get 3
+null value -22
+create again -17
+short -34 list -34
+nofollow -22 -22 -22 -22
+survivor chmod 0 stat 0 mode 640 links 1
+survivor size 3 get 3 'one' listed 1
+path replace 0
+replaced size 3 get 3 'two' listed 1
+denied size -13 get -13 '' listed -13
+write denied -13
+unlinked size 3 get 3 'two' listed 1
+detached denied size -13 get -13 '' listed -13
+replace 0
+replace ctime 1
+changed size 3 get 3 'new' listed 1
+new files -93 -93
+remove 0
+remove ctime 1
+removed size -93 get -93 '' listed 0
+remove again -93

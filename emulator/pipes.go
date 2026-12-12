@@ -46,11 +46,13 @@ type pipe struct {
 	owner            [2]int32  // SIGIO recipients by end (read then write)
 	async            [2]bool   // O_ASYNC on each file description
 	// Of a named pipe (see fifos.go): the file that names it, and the file's mode.
-	fifo     bool
-	named    hostFile
-	mode     uint16
-	path     string // as it was opened by
-	detached []byte // stat of a FIFO after its last name was removed
+	fifo            bool
+	named           hostFile
+	mode            uint16
+	path            string // as it was opened by
+	detached        []byte // stat of a FIFO after its last name was removed
+	detachedAttrs   map[string][]byte
+	detachedEntries [][]byte // ACL entries used in permission checks
 	// ended is that its last writer has gone and nobody has been told so yet by a read or seen
 	// another come: select then says it can be read (from the source, not measured).
 	ended bool

@@ -4067,6 +4067,12 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if t2.mt.hasOverlay() {
 		t2.mt.clearWhiteout(t2.rel)
 	}
+	if len(p.m.fifos) != 0 {
+		var st syscall.Stat_t
+		if t2.statRaw(false, &st) == nil && p.m.fifos[hostFileOf(&st)] {
+			p.m.saw(fileID{volumeOf(t2.path).dev, p.listedInode(t2.path, st.Ino)}, t2.path)
+		}
+	}
 	return 0
 }
 

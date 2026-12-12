@@ -13,7 +13,12 @@ func TestFIFODetachedSnapshot(t *testing.T) {
 		t.Fatalf("mkfifo %d", r)
 	}
 	n := p.doOpen(path, 2, 0)
-	if n < 0 || p.doUnlink(path, false) != 0 {
+	if n < 0 {
+		t.Fatalf("open %d", n)
+	}
+	id := p.fds[uint64(n)].(*pipeFD).pipe.named
+	m.xattrs[id] = map[string][]byte{"test.fifo": []byte("one")}
+	if p.doUnlink(path, false) != 0 {
 		t.Fatalf("open/unlink fd %d", n)
 	}
 	var snap *Snapshot
@@ -32,6 +37,14 @@ func TestFIFODetachedSnapshot(t *testing.T) {
 	}
 	defer onMain(restored.Close)
 	after := restored.Main()
+	attrs, errno := after.xattrTarget(0, n, 0, 4)
+	if errno != 0 || string(attrs.attrs["test.fifo"]) != "one" {
+		t.Fatalf("restored xattrs: %v, errno %d", attrs.attrs, errno)
+	}
+	attrs.attrs["test.fifo"][0] = 'X'
+	if got := p.fds[uint64(n)].(*pipeFD).pipe.detachedAttrs["test.fifo"]; string(got) != "one" {
+		t.Fatalf("shared xattr storage across snapshot: %q", got)
+	}
 	if r := sysFchmod(after, []uint64{uint64(n), 0610}); r != 0 {
 		t.Fatalf("fchmod %d", r)
 	}
@@ -52,6 +65,37 @@ func TestFIFODetachedSnapshot(t *testing.T) {
 		proc.closeFD(uint64(n))
 		if proc.m.fifoPipes[old.named] != proc.fds[uint64(next)].(*pipeFD).pipe {
 			t.Fatal("closing the detached FIFO removed its replacement")
+		}
+	}
+}
+
+func TestFIFOUnseenHardlink(t *testing.T) {
+	_, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	const path = "/var/mobile/test/fifo"
+	if r := p.doMkfifo(path, 0600); r != 0 {
+		t.Fatalf("mkfifo %d", r)
+	}
+	n := p.doOpen(path, 2, 0)
+	if n < 0 {
+		t.Fatalf("open %d", n)
+	}
+	original, ok := p.writableTarget(path)
+	if !ok {
+		t.Fatal("no writable target")
+	}
+	if err := original.root.Link(original.rel, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if p.doUnlink(path, false) != 0 || p.doMkfifo(path, 0600) != 0 {
+		t.Fatal("replace FIFO")
+	}
+	if errno := sysFchmod(p, []uint64{uint64(n), 0640}); errno != 0 {
+		t.Fatalf("fchmod %d", errno)
+	}
+	for name, mode := range map[string]uint16{path: 0600, "/var/mobile/test/other": 0640} {
+		b, errno := p.statOf(name, true)
+		if errno != 0 || le.Uint16(b[4:])&07777 != mode {
+			t.Fatalf("%s: got %x errno %d, want %o", name, b, errno, mode)
 		}
 	}
 }

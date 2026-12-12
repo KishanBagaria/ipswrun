@@ -1240,13 +1240,29 @@ func (p *Process) xattrName(addr uint64) (string, int64) {
 // change: it can still be read, and has none.
 func readOnly(errno int64) bool { return errno == -eROFS || errno == -ePERM }
 
+// An open FIFO retains its attributes after the host releases the
+// inode. Never consult the inode map for a detached descriptor.
+type xattrTarget struct {
+	id       hostFile
+	attrs    map[string][]byte
+	detached *pipe
+}
+
+func (p *Process) xattrTarget(path uint64, fdn int64, options uint64, want uint16) (xattrTarget, int64) {
+	if f, ok := p.fds[uint64(fdn)].(*pipeFD); fdn >= 0 && ok && f.pipe.fifo {
+		return p.fifoXattrs(f.pipe, options, want)
+	}
+	id, errno := p.xattrFile(path, fdn, options, want)
+	return xattrTarget{id: id, attrs: p.m.xattrs[id]}, errno
+}
+
 func (p *Process) getxattr(path uint64, fdn int64, a []uint64) int64 {
 	value, size, position, options := a[2], a[3], a[4], a[5]
 	name, errno := p.xattrName(a[1])
 	if errno != 0 {
 		return errno
 	}
-	id, errno := p.xattrFile(path, fdn, options, 4)
+	target, errno := p.xattrTarget(path, fdn, options, 4)
 	if readOnly(errno) {
 		return -eNOATTR
 	}
@@ -1256,7 +1272,7 @@ func (p *Process) getxattr(path uint64, fdn int64, a []uint64) int64 {
 	if position != 0 && name != resourceFork {
 		return -eINVAL
 	}
-	v, ok := p.m.xattrs[id][name]
+	v, ok := target.attrs[name]
 	if !ok {
 		return -eNOATTR
 	}
@@ -1277,7 +1293,10 @@ func (p *Process) setxattr(path uint64, fdn int64, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	id, errno := p.xattrFile(path, fdn, options, 2)
+	if fdn >= 0 && size != 0 && value == 0 {
+		return -eINVAL // fsetxattr checks this before file_vnode
+	}
+	target, errno := p.xattrTarget(path, fdn, options, 2)
 	if errno != 0 {
 		return errno
 	}
@@ -1289,7 +1308,7 @@ func (p *Process) setxattr(path uint64, fdn int64, a []uint64) int64 {
 	case name == finderInfo && size != 32:
 		return -eRANGE
 	}
-	attrs := p.m.xattrs[id]
+	attrs := target.attrs
 	old, exists := attrs[name]
 	switch {
 	case exists && options&xattrCreate != 0:
@@ -1308,15 +1327,22 @@ func (p *Process) setxattr(path uint64, fdn int64, a []uint64) int64 {
 	}
 	if attrs == nil {
 		attrs = map[string][]byte{}
-		p.m.xattrs[id] = attrs
+		if target.detached != nil {
+			target.detached.detachedAttrs = attrs
+		} else {
+			p.m.xattrs[target.id] = attrs
+		}
 	}
 	attrs[name] = v
+	if target.detached != nil {
+		target.detached.fifoChanged()
+	}
 	return 0
 }
 
 func (p *Process) listxattr(path uint64, fdn int64, a []uint64) int64 {
 	buf, size, options := a[1], a[2], a[3]
-	id, errno := p.xattrFile(path, fdn, options, 4)
+	target, errno := p.xattrTarget(path, fdn, options, 4)
 	if readOnly(errno) {
 		return 0
 	}
@@ -1324,7 +1350,7 @@ func (p *Process) listxattr(path uint64, fdn int64, a []uint64) int64 {
 		return errno
 	}
 	var names []byte
-	for _, name := range slices.Sorted(maps.Keys(p.m.xattrs[id])) {
+	for _, name := range slices.Sorted(maps.Keys(target.attrs)) {
 		names = append(names, str(name)...)
 	}
 	if buf == 0 {
@@ -1342,14 +1368,17 @@ func (p *Process) removexattr(path uint64, fdn int64, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	id, errno := p.xattrFile(path, fdn, a[2], 2)
+	target, errno := p.xattrTarget(path, fdn, a[2], 2)
 	if errno != 0 {
 		return errno
 	}
-	if _, ok := p.m.xattrs[id][name]; !ok {
+	if _, ok := target.attrs[name]; !ok {
 		return -eNOATTR
 	}
-	delete(p.m.xattrs[id], name)
+	delete(target.attrs, name)
+	if target.detached != nil {
+		target.detached.fifoChanged()
+	}
 	return 0
 }
 
@@ -1384,6 +1413,10 @@ func (p *Process) forgetting(t target) func() {
 				return nil
 			}); errno == 0 {
 				q.detached = statBuf(info, p.m.user)
+				q.detachedAttrs = p.m.xattrs[id]
+				if info.acl != nil {
+					q.detachedEntries = info.acl.entries
+				}
 				le.PutUint16(q.detached[6:], 0)
 				q.fifoChanged()
 			}

@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"path"
 	"syscall"
 	"time"
 )
@@ -29,8 +30,56 @@ func (p *Process) fifoTarget(q *pipe) (target, int64) {
 				return t, 0
 			}
 		}
+		if alias := p.fifoAlias(q); alias != "" {
+			p.from(alias)
+			if t, got, errno := p.changeableMeta(alias, false); errno == 0 && got == q.named {
+				q.path = t.path
+				return t, 0
+			}
+		}
 	}
 	return target{}, -eNOENT
+}
+
+// Links made by the guest are recorded at link time. A preexisting
+// alias can be missing from that cache (including after a checkpoint).
+// Only on a cache miss, search this FIFO's writable volume, without
+// following symlinks or descending into the system image.
+func (p *Process) fifoAlias(q *pipe) string {
+	var source target
+	for i := range p.m.mounts {
+		mt := &p.m.mounts[i]
+		if under(q.path, mt.guest) {
+			source = target{root: mt.root, dataOn: mt.dataOn}
+			break
+		}
+	}
+	for i := range p.m.mounts {
+		mt := &p.m.mounts[i]
+		if !sameVolume(source, target{root: mt.root, dataOn: mt.dataOn}) {
+			continue
+		}
+		dirs := []string{"."}
+		for len(dirs) > 0 {
+			dir := dirs[len(dirs)-1]
+			dirs = dirs[:len(dirs)-1]
+			names, _, _ := mt.readDir(dir, p.m.said)
+			for _, name := range names {
+				child := path.Join(dir, name)
+				var st syscall.Stat_t
+				if mt.statRaw(child, false, &st) != nil {
+					continue
+				}
+				if hostFileOf(&st) == q.named {
+					return path.Join(mt.guest, child)
+				}
+				if st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+					dirs = append(dirs, child)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (p *Process) fifoStat(f *pipeFD) ([]byte, int64) {
@@ -91,4 +140,39 @@ func (p *Process) fifoChown(f *pipeFD, uid, gid uint32) int64 {
 		return errno
 	}
 	return p.chownAt(t.path, uint64(uid), uint64(gid), true)
+}
+
+// XATTR_VNODE_SUPPORTED includes VFIFO. As with a regular file,
+// permissions come from the current mode, not the end's access mode.
+func (p *Process) fifoXattrs(q *pipe, options uint64, want uint16) (xattrTarget, int64) {
+	if options & ^uint64(xattrCreate|xattrReplace|0x20) != 0 { // XATTR_SHOWCOMPRESSION
+		return xattrTarget{}, -eINVAL
+	}
+	if b := q.detached; len(b) == 144 {
+		info := fileInfo{mode: le.Uint16(b[4:]), owner: &Owner{le.Uint32(b[16:]), le.Uint32(b[20:])}}
+		if len(q.detachedEntries) != 0 {
+			info.acl = &acl{entries: q.detachedEntries}
+		}
+		if !p.permits(info, want) {
+			return xattrTarget{}, -eACCES
+		}
+		return xattrTarget{attrs: q.detachedAttrs, detached: q}, 0
+	}
+	t, errno := p.fifoTarget(q)
+	if errno != 0 {
+		return xattrTarget{}, errno
+	}
+	_, info, errno := p.describePath("xattr", t.path, true)
+	if errno != 0 {
+		return xattrTarget{}, errno
+	}
+	if !p.permits(info, want) {
+		return xattrTarget{}, -eACCES
+	}
+	if want == 2 {
+		if _, err := t.copyUp(p); err != nil {
+			return xattrTarget{}, hostErrno(err)
+		}
+	}
+	return xattrTarget{id: q.named, attrs: p.m.xattrs[q.named]}, 0
 }
