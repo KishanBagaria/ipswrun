@@ -94,18 +94,40 @@ func (p *Process) procKnotes(about *Process, q *userKqueue, buf uint64, size uin
 	for i, n := range notes[:room] {
 		e := n.event
 		var state uint32
-		if n.deferred || n.vanished || n.vanish || e.qos != 0 {
-			p.unimplemented("proc_info extended knote with deferred deletion, vanish or QoS", a)
-			return -eNOSYS
+		// kevent_extinfo_emit exposes the stored priority, which is
+		// unspecified on ordinary descriptor kqueues.
+		e.qos = 0
+		if n.deferred {
+			state |= 0x80 // KN_DEFERDELETE
+		}
+		if n.vanish {
+			state |= 0x200 // KN_REQVANISH
 		}
 		saved := e.fflags
 		e.fflags = 0
 		switch e.filter {
 		case filterUser:
 			saved = n.flags
-		case filterRead, filterWrite:
+		case filterRead, filterWrite, filterExcept:
+		case filterMachport:
+			e.ext[3] = 0 // filt_machportsanitizedcopyout
 		case filterVnode:
-			saved, e.fflags = n.vnode.want, n.vnode.got
+			if n.vnode != nil {
+				saved, e.fflags = n.vnode.want, n.vnode.got
+			} else {
+				state |= 0x400 // KN_VANISHED survives delivery until deletion
+				e.fflags = n.flags
+			}
+		case filterFS, filterProc:
+			e.data = 0
+			e.flags |= evClear
+			if e.filter == filterProc {
+				saved, e.fflags = n.flags, n.procEvents
+				if about.m.ended(uint32(e.ident)) != nil {
+					e.flags |= evEOF | evOneshot
+					e.fflags |= saved & (noteExit | noteExitStatus)
+				}
+			}
 		case filterTimer:
 			about.procTimerNote(n, &e)
 		case filterSignal:
@@ -114,15 +136,22 @@ func (p *Process) procKnotes(about *Process, q *userKqueue, buf uint64, size uin
 			p.unimplemented(fmt.Sprintf("proc_info extended knote filter %d", e.filter), a)
 			return -eNOSYS
 		}
-		if n.disabled {
-			state = 4 // KN_DISABLED
+		disabled := n.disabled && !n.last
+		if disabled {
+			state |= 4 // KN_DISABLED
 		}
 		// Reuse the non-consuming poll path, including edge-triggered watches.
 		note := *n
 		note.disabled = false
-		if ready, _ := about.userKqueueReadyCount(&userKqueue{notes: []*knote{&note}}, now); ready != 0 {
+		ready, _ := about.userKqueueReadyCount(&userKqueue{notes: []*knote{&note}}, now)
+		// Dispatch deactivates a knote even when the filter retains
+		// its trigger or flags for the next enable.
+		if disabled && (n.vnode != nil && n.vnode.dispatched || e.filter == filterUser && !n.fresh) {
+			ready = 0
+		}
+		if ready != 0 {
 			state |= 1 // KN_ACTIVE
-			if !n.disabled {
+			if !disabled {
 				state |= 2 // KN_QUEUED
 			}
 		}

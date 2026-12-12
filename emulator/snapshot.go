@@ -605,12 +605,13 @@ type snapKnote struct {
 }
 
 type snapVnodeWatch struct {
-	File    snapHostFile
-	FileLoc hostFileLoc
-	Path    string
-	Ident   uint64
-	Want    uint32
-	Got     uint32
+	File       snapHostFile
+	FileLoc    hostFileLoc
+	Path       string
+	Ident      uint64
+	Want       uint32
+	Got        uint32
+	Dispatched bool
 }
 
 type snapUserKqueue struct {
@@ -3696,7 +3697,7 @@ func (e *snapEncoder) encodeUserKqueues() []snapUserKqueue {
 			var sv *snapVnodeWatch
 			if kn.vnode != nil {
 				nhf, loc := e.locOf(kn.vnode.file)
-				sv = &snapVnodeWatch{File: nhf, FileLoc: loc, Path: kn.vnode.path, Ident: kn.vnode.ident, Want: kn.vnode.want, Got: kn.vnode.got}
+				sv = &snapVnodeWatch{File: nhf, FileLoc: loc, Path: kn.vnode.path, Ident: kn.vnode.ident, Want: kn.vnode.want, Got: kn.vnode.got, Dispatched: kn.vnode.dispatched}
 			}
 			notes[i] = snapKnote{
 				Event: toSnapKevent(kn.event), Flags: kn.flags, Disabled: kn.disabled, Deferred: kn.deferred, Last: kn.last, Active: kn.active,
@@ -5396,7 +5397,7 @@ func (d *snapDecoder) decodeUserKqueue(uq *snapUserKqueue) {
 		if n.Vnode != nil {
 			vw = &vnodeWatch{
 				file: d.remapHF(n.Vnode.File, n.Vnode.FileLoc),
-				path: n.Vnode.Path, ident: n.Vnode.Ident, want: n.Vnode.Want, got: n.Vnode.Got,
+				path: n.Vnode.Path, ident: n.Vnode.Ident, want: n.Vnode.Want, got: n.Vnode.Got, dispatched: n.Vnode.Dispatched,
 			}
 		}
 		k.notes = append(k.notes, &knote{

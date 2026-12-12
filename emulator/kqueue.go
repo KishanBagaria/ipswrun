@@ -50,7 +50,7 @@ func (q *userKqueue) polled(p *Process, events uint16) (uint16, bool) {
 // knote is one thing a kqueue watches.
 type knote struct {
 	event      kevent // as it was asked for, which is how it is returned
-	flags      uint32 // of a user's event, or what to watch a process for
+	flags      uint32 // user flags, process mask, or detached vnode notifications
 	disabled   bool
 	deferred   bool          // taken away while disabled, to go when it is enabled (see takenAwayLater), and
 	last       bool          // enabled since, so its last event is due
@@ -288,6 +288,8 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		// its events carry (xnu's kevent_register, and measured, tests/kernel/io/kqlater.c).
 		vanish := c.flags&evVanished != 0 && c.flags&dispatched == dispatched
 		c.flags &^= evVanished
+		// knote_reset_priority discards submitted priorities on a descriptor kqueue.
+		c.qos = 0
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0, vanish: vanish}
 		if c.filter == filterMachport {
 			n.port = p.owned(uint32(c.ident))
@@ -332,6 +334,8 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			n.active = true
 			q.changes++
 		}
+		// A touch reposts a retained trigger even when NOTE_TRIGGER is absent.
+		n.fresh = n.active
 	case filterTimer:
 		// filt_timertouch rearms even on an enable without EV_ADD.
 		n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
@@ -408,6 +412,7 @@ func (p *Process) newNote(n *knote) int64 {
 		return -ePERM // only the kernel registers AIO completions
 	case filterUser:
 		n.active = c.fflags&noteTrigger != 0
+		n.fresh = n.active
 	case filterTimer:
 		n.event.flags |= evClear
 		if c.fflags&noteAbsolute != 0 {
@@ -616,6 +621,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 				continue
 			}
 			event.fflags = n.flags
+			n.fresh = false
 			if edge {
 				n.active = false
 			}
@@ -687,6 +693,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			if n.vnode.got == 0 {
 				continue
 			}
+			n.vnode.dispatched = n.event.flags&evDispatch != 0
 			if event.fflags = n.vnode.got; edge {
 				n.vnode.got = 0
 			}

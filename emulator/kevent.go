@@ -778,6 +778,10 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 		visited[uq] = true
 	}
 	for _, n := range uq.notes {
+		if n.last {
+			count++
+			continue
+		}
 		if n.disabled || n.never {
 			continue
 		}

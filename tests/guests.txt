@@ -221,6 +221,7 @@ procnotes	tests/kernel/proc	macos,ios
 procdgram	tests/kernel/proc	macos,ios
 keventflags	tests/kernel/io	macos,ios
 prockqueue	tests/kernel/proc	macos,ios
+knstatus	tests/kernel/proc	macos,ios
 procsocket	tests/kernel/proc	macos,ios
 streamstate	tests/kernel/proc	macos,ios
 dirtychild	tests/kernel/proc	macos,ios

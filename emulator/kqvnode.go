@@ -35,10 +35,11 @@ const (
 // vnodeWatch is a watch of a file: which file, what it is to be told of, and what has happened
 // that it has not been given yet.
 type vnodeWatch struct {
-	file      hostFile // of a file under the home or a mount, or /dev/null
-	path      string   // of any other: nothing here changes it
-	ident     uint64   // the descriptor it was asked by, with which it goes
-	want, got uint32
+	file       hostFile // of a file under the home or a mount, or /dev/null
+	path       string   // of any other: nothing here changes it
+	ident      uint64   // the descriptor it was asked by, with which it goes
+	want, got  uint32
+	dispatched bool // EV_DISPATCH delivered the retained flags, with no subsequent post
 }
 
 // vnodeSource is such a watch in a kqueue of the work queue's or a workloop's, kept with the
@@ -162,6 +163,7 @@ func (m *Machine) vnodeTold(id hostFile, hint uint32) {
 	m.vnodeWatches(func(w *vnodeWatch) {
 		if w.path == "" && w.file == id && w.want&hint != 0 {
 			w.got |= hint
+			w.dispatched = false
 		}
 	})
 }
@@ -229,7 +231,9 @@ func (p *Process) vnodeClosed(n uint64) {
 				if !note.vanish || p.exited {
 					return true
 				}
-				note.vnode, note.vanished = nil, !note.deferred
+				// The detached knote retains both flag words for proc_info.
+				note.event.fflags, note.flags = note.vnode.want, note.vnode.got
+				note.vnode, note.vanished = nil, true
 				uq.changes++
 				return false
 			})
