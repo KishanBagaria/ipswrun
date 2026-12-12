@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 723 sites across 120 files |
-| Structured `// limit(...)` annotations | 240 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 725 sites across 120 files |
+| Structured `// limit(...)` annotations | 241 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -119,7 +119,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
-| [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
+| [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 6 | unimplemented |
 | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
@@ -1029,11 +1029,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdmatch.go</code> (1)</summary>
+<summary><code>emulator/launchdmatch.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.loadMatchJobs` | `stopKind` | launchd: %s is started by a match of %v in the I/O Registry, and only a match of a class alone is modelled |
+| `Machine.loadMatchJobs` | `stopKind` | launchd: %s has an unsupported I/O Registry match %v |
+| `Machine.serviceRegistered` | `stopKind` | launchd: IOService::passiveMatch unavailable for %v |
+| `Machine.serviceRegistered` | `stopKind` | launchd: cannot build I/O Registry match %v |
 
 </details>
 
@@ -1965,7 +1967,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/files.go`](emulator/files.go) | a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
-| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
+| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources except for a property existence test) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
@@ -2066,6 +2068,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |
+| `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | IOMatchAll=true does not change IOService property existence matching on a Mac. UserEventAgent event delivery with this flag was not measured. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |

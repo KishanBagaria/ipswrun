@@ -110,6 +110,7 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 		m.resources = map[string]any{}
 	}
 	m.resources[key] = value
+	m.resourcesRegistered(p)
 	k := m.ensureKext(p)
 	if k == nil {
 		return
@@ -153,6 +154,21 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 // before any process is (IOKitBSDInit, from bsd_init).
 var kernelResources = []string{"IOKit", "IOBSD"}
 
+// matchesResources checks a validated class and optional property name.
+// XNU IOService::matchInternal checks presence even for a false value.
+func (m *Machine) matchesResources(d map[string]any) bool {
+	if d["IOProviderClass"] != resourcesClass {
+		return false
+	}
+	name, required := d["IOPropertyExistsMatch"].(string)
+	return !required || m.hasResource(name)
+}
+
+func (m *Machine) hasResource(name string) bool {
+	_, published := m.resources[name]
+	return published || slices.Contains(kernelResources, name)
+}
+
 // serviceAliases maps runtime names registered via IORegistryEntry::setName in driver code
 // (outside __PRELINK_INFO personalities) back to the personality's IOClass.
 // On iOS, IOSurfaceRoot::start calls setName("IOCoreSurfaceRoot").
@@ -194,7 +210,7 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		}
 		waits := false
 		for _, key := range pers.resources {
-			if _, published := m.resources[key]; published || slices.Contains(kernelResources, key) {
+			if m.hasResource(key) {
 				continue
 			}
 			if !info.namedByCode[key] { // only a program publishes it, and none has

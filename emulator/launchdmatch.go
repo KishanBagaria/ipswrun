@@ -17,14 +17,18 @@ import (
 // limit(diverge): a job is started once in a run; a Mac's is started again by a later match
 // after it has exited.
 
-// matchJobClass is the class of the services a job's event matches, where the event's
-// dictionary names only a class (IOProviderClass), with or without IOMatchLaunchStream.
+// Validate before subscribing so unknown predicates never become class-only matches.
+// limit(unmeasured): IOMatchAll=true does not change IOService property existence matching on a Mac. UserEventAgent event delivery with this flag was not measured.
 func matchJobClass(matching map[string]any) (string, bool) {
 	class, _ := matching["IOProviderClass"].(string)
 	for key, v := range matching {
 		switch key {
 		case "IOProviderClass":
-		case "IOMatchLaunchStream":
+		case "IOPropertyExistsMatch":
+			if name, ok := v.(string); !ok || name == "" {
+				return "", false
+			}
+		case "IOMatchLaunchStream", "IOMatchAll":
 			if on, ok := v.(bool); !ok || !on {
 				return "", false
 			}
@@ -49,11 +53,12 @@ func (m *Machine) loadMatchJobs() {
 	for _, job := range jobs {
 		for _, matching := range job.Matching {
 			if _, ok := matchJobClass(matching); !ok {
-				stopKind(StopUnimplemented, "launchd: %s is started by a match of %v in the I/O Registry, and only a match of a class alone is modelled", job.Label, matching)
+				stopKind(StopUnimplemented, "launchd: %s has an unsupported I/O Registry match %v", job.Label, matching)
 			}
 		}
 	}
 	m.matchJobs = jobs
+	m.resourcesRegistered(nil)
 	if k := m.kext; k != nil {
 		for _, obj := range slices.Sorted(maps.Keys(k.registered)) {
 			m.serviceRegistered(k, obj)
@@ -64,15 +69,41 @@ func (m *Machine) loadMatchJobs() {
 // serviceRegistered is a service's registration (IOService::registerService): launchd starts
 // the daemons that a match of it starts.
 func (m *Machine) serviceRegistered(k *kextHost, obj uint64) {
+	m.startMatching(k.caller, func(d map[string]any) bool {
+		class := d["IOProviderClass"].(string)
+		if class == resourcesClass || !k.isSubclassOf(obj, class) {
+			return false
+		}
+		name, exists := d["IOPropertyExistsMatch"]
+		if !exists {
+			return true
+		}
+		// Let this release's IOService::passiveMatch obtain the properties
+		// (including IOUserServiceProperties) from the actual service.
+		passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
+		if passive == 0 {
+			stopKind(StopUnimplemented, "launchd: IOService::passiveMatch unavailable for %v", d)
+		}
+		dict := k.goToOSObject(map[string]any{"IOProviderClass": class, "IOPropertyExistsMatch": name})
+		if dict == 0 {
+			stopKind(StopUnimplemented, "launchd: cannot build I/O Registry match %v", d)
+		}
+		defer k.releaseOSObject(dict)
+		return k.call(passive, obj, dict, 0)&0xff != 0
+	})
+}
+
+func (m *Machine) resourcesRegistered(p *Process) {
+	m.startMatching(p, m.matchesResources)
+}
+
+func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 	for i := range m.matchJobs {
 		job := &m.matchJobs[i]
 		if m.matchStarted[job.Label] {
 			continue
 		}
-		if !slices.ContainsFunc(job.Matching, func(matching map[string]any) bool {
-			class, _ := matchJobClass(matching)
-			return k.isSubclassOf(obj, class)
-		}) {
+		if !slices.ContainsFunc(job.Matching, matches) {
 			continue
 		}
 		g, err := away(m.clock, job.Start)
@@ -83,7 +114,7 @@ func (m *Machine) serviceRegistered(k *kextHost, obj uint64) {
 			m.matchStarted = map[string]bool{}
 		}
 		m.matchStarted[job.Label] = true
-		m.demand(k.caller, job.Label, g, false)
+		m.demand(p, job.Label, g, false)
 	}
 }
 

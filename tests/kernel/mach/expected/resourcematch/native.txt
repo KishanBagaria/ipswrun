@@ -1,0 +1,2 @@
+all 0 absent 0 present 1
+all 1 absent 0 present 1

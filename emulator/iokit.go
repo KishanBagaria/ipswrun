@@ -253,6 +253,12 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 		return nil
 	}
 	if len(d) != 1 {
+		if class, ok := matchJobClass(d); ok && class == resourcesClass {
+			if m.matchesResources(d) {
+				return []ioFound{ioResources{}}
+			}
+			return nil
+		}
 		if class, isClass := d["IOProviderClass"].(string); isClass && class != "" && class != deviceClass && class != powerClass && class != resourcesClass {
 			m.startDriverOf(p, class) // as a search for the class alone starts it
 		}
@@ -297,7 +303,7 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 // matches (IOService::passiveMatch, which has each service's class compare what it compares: a
 // medium its BSD name, which IOBSDNameMatching describes), the earliest made first.
 //
-// limit(divergence): a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names.
+// limit(divergence): a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources except for a property existence test) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names.
 func (k *kextHost) servicesMatching(p *Process, d map[string]any) []ioFound {
 	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
 	if passive == 0 || len(k.registered) == 0 || k.callDepth != 0 {
