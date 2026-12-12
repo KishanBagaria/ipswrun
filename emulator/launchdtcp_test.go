@@ -6,7 +6,7 @@ func TestLaunchdTCPListener(t *testing.T) {
 	m := &Machine{clock: &clock{}}
 	p := &Process{m: m, uid: 501}
 	// The caller's uid does not prevent launchd from binding a low port.
-	f, ok := m.makeJobTCP(p, 631, false)
+	f, ok := m.makeJobTCP(p, 631, jobSocket{})
 	if !ok {
 		t.Fatal("could not create listener")
 	}
@@ -17,7 +17,7 @@ func TestLaunchdTCPListener(t *testing.T) {
 		!l.reuse || l.share || l.alive || l.nodelay || s.tcpSize(true) != 131072 || s.tcpSize(false) != 131072 {
 		t.Fatalf("listener %+v, flags %#x", l, f.flags)
 	}
-	if _, ok := m.makeJobTCP(p, 631, false); ok {
+	if _, ok := m.makeJobTCP(p, 631, jobSocket{}); ok {
 		t.Fatal("duplicate listener")
 	}
 	if m.tcpListeners[tcpSlot{port: 631}] != s || len(m.tcpPorts[631].held) != 1 || m.nstatSources[s.pair.id] != nstatTCP {
@@ -33,7 +33,7 @@ func TestLaunchdTCPActivation(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		m := p.m
-		f, ok := m.makeJobTCP(p, 0, false)
+		f, ok := m.makeJobTCP(p, 0, jobSocket{})
 		if !ok {
 			t.Error("could not create listener")
 			return

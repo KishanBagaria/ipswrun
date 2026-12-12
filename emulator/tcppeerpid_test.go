@@ -12,7 +12,7 @@ func TestTCPPeerPID(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		listener, ok := client.m.makeJobTCP(server, 0, false)
+		listener, ok := client.m.makeJobTCP(server, 0, jobSocket{})
 		if !ok {
 			t.Error("could not create listener")
 			return

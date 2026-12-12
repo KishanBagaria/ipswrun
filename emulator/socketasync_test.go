@@ -73,7 +73,7 @@ func TestAsyncIoctlFaults(t *testing.T) {
 func TestTCPAsyncAccept(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
-		f, ok := p.m.makeJobTCP(p, 0, false)
+		f, ok := p.m.makeJobTCP(p, 0, jobSocket{})
 		if !ok {
 			t.Error("could not create listener")
 			return

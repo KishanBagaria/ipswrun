@@ -143,7 +143,7 @@ func TestLaunchdSocketCheckInUnsupportedGroup(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		socketCheckInJob(t, p)
-		p.plist.plist.Sockets["unsupported"] = map[string]any{"SockServiceName": "http"}
+		p.plist.plist.Sockets["unsupported"] = map[string]any{"SockServiceName": "http", "Bonjour": true}
 		p.survey = true
 		if p.m.socketCheckIn(p, &xpcDictionary{}) {
 			t.Error("mixed unsupported group reported success")

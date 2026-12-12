@@ -27,15 +27,17 @@ import (
 // (Config.SocketJobs), from when the first program starts; of another job they are made when
 // it starts. A job that has ended is not started a second time by its sockets. For how many
 // launchd lets wait on a Unix socket was not measured, and is as many as may.
-// For TCP and UDP, only listeners explicitly bound to localhost are made.
+// Internet listeners use only the guest network stack.
 
-// jobSocket describes a Unix path or a TCP or UDP service on loopback.
+// jobSocket describes a Unix path or a TCP or UDP service.
 type jobSocket struct {
-	service  string
-	path     string
-	mode     uint32
-	six      bool
-	datagram bool
+	service    string
+	path       string
+	mode       uint32
+	six        bool
+	wildcard   bool
+	packetInfo bool
+	datagram   bool
 }
 
 // Reject an entire group if any entry has options we cannot reproduce.
@@ -49,14 +51,12 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		if !isDict {
 			return nil, false
 		}
-		six := keys["SockFamily"] == "IPv6"
-		if (six || keys["SockFamily"] == "IPv4") && keys["SockNodeName"] == "localhost" {
-			service, ok := keys["SockServiceName"].(string)
-			dgram := keys["SockType"] == "dgram"
-			if !ok || service == "" || !(len(keys) == 3 || len(keys) == 4 && (dgram || keys["SockType"] == "stream")) {
+		if _, internet := keys["SockServiceName"]; internet {
+			sockets, ok := internetJobSockets(keys)
+			if !ok {
 				return nil, false
 			}
-			list = append(list, jobSocket{service: service, datagram: dgram, six: six})
+			list = append(list, sockets...)
 			continue
 		}
 		s := jobSocket{mode: 0o666}
@@ -89,6 +89,59 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		list = append(list, s)
 	}
 	return list, true
+}
+
+// With no family specified, launch_activate_socket returned IPv6
+// (V6ONLY) then IPv4 on macOS 27.2.1, both for localhost and when no
+// node was specified. Each socket got a separate port for service "0".
+// takeJobSockets reverses the whole list when returning descriptors.
+func internetJobSockets(keys map[string]any) ([]jobSocket, bool) {
+	var s jobSocket
+	var family, node string
+	for key, value := range keys {
+		switch text, _ := value.(string); {
+		case key == "SockServiceName" && text != "":
+			s.service = text
+		case key == "SockFamily" && (text == "IPv4" || text == "IPv6"):
+			family = text
+		case key == "SockNodeName" && text != "":
+			node = text
+		case key == "SockType" && text == "dgram":
+			s.datagram = true
+		case key == "ReceivePacketInfo" && value == true:
+			s.packetInfo = true
+		case key == "SockProtocol" && text == "UDP" && keys["SockType"] == "dgram":
+		case key == "SockType" && text == "stream", key == "SockPassive" && value == true:
+		default:
+			return nil, false
+		}
+	}
+	if s.packetInfo && !s.datagram {
+		return nil, false
+	}
+	switch node {
+	case "0.0.0.0", "127.0.0.1":
+		if family == "IPv6" {
+			return nil, false
+		}
+		family = "IPv4"
+	case "::", "::1":
+		if family == "IPv4" {
+			return nil, false
+		}
+		family = "IPv6"
+	case "", "localhost":
+	default:
+		return nil, false
+	}
+	s.wildcard = node == "" || node == "0.0.0.0" || node == "::"
+	if family == "" {
+		v6 := s
+		v6.six = true
+		return []jobSocket{s, v6}, true
+	}
+	s.six = family == "IPv6"
+	return []jobSocket{s}, true
 }
 
 // Labels are unique within a domain. Keep the existing daemon and
@@ -255,9 +308,9 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string, agent boo
 			return nil, nil
 		}
 		if s.datagram {
-			return m.makeJobUDP(p, port, s.six), nil
+			return m.makeJobUDP(p, port, s), nil
 		}
-		f, _ := m.makeJobTCP(p, port, s.six)
+		f, _ := m.makeJobTCP(p, port, s)
 		return f, nil
 	}
 	t, ok := p.writableTarget(s.path)
@@ -450,24 +503,35 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 // A localhost dgram launch agent on macOS 27.2.1 received a blocking
 // O_RDWR socket with SO_REUSEADDR, no SO_REUSEPORT, ordinary UDP buffers
 // and the first datagram still queued. Both TCP and UDP on ::1 had IPV6_V6ONLY.
-func (m *Machine) makeJobUDP(p *Process, port uint16, six bool) *socketFD {
-	s := m.udpEnd(six, true)
+func (m *Machine) makeJobUDP(p *Process, port uint16, spec jobSocket) *socketFD {
+	s := m.udpEnd(spec.six, true)
 	s.lastPID = launchdPID
 	u := s.udpProto()
-	u.only, u.reuse = six, true
+	u.only, u.reuse = spec.six, true
+	// Measured on macOS 27.2.1. IPv4 uses IP_RECVDSTADDR and
+	// IP_RECVIF separately. IPv6 uses IPV6_RECVPKTINFO.
+	if spec.packetInfo {
+		if spec.six {
+			u.kept[[2]uint64{levelSix, 61}] = 1
+		} else {
+			u.kept[[2]uint64{0, 7}] = 1
+			u.kept[[2]uint64{0, 20}] = 1
+		}
+	}
 	u.info.Anonymous = port == 0
+	u.ephemeral = spec.wildcard && port == 0
 	if port == 0 {
 		port = m.udpChosen()
 		if port == 0 {
 			return nil
 		}
-	} else if may, unmeasured := m.udpBindable(s, port, false, false); !may {
+	} else if may, unmeasured := m.udpBindable(s, port, spec.wildcard, false); !may {
 		if unmeasured != "" {
 			p.unimplemented("launchd binding a UDP socket to "+unmeasured, []uint64{uint64(port)})
 		}
 		return nil
 	}
-	m.udpHold(s, port, false)
+	m.udpHold(s, port, spec.wildcard)
 	p.nstatOpened(s, nstatUDP)
 	const readWrite = 2 // O_RDWR
 	return newSocketFD(s, readWrite)
