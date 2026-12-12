@@ -297,8 +297,9 @@ type Guest struct {
 	Groups []uint32
 	// Job, if not nil, is what its launchd plist says of it that launchd says back to a job that
 	// checks in the old way (see launchdCheckIn).
-	Job    *Job
-	client *Process // the process it is an Application service bundle's process of, whose own its services are
+	Job       *Job
+	client    *Process               // the process it is an Application service bundle's process of, whose own its services are
+	readImage func() ([]byte, error) // reserved Mach service whose executable is still in the restore image
 	// Of an Application service bundle's: that its client may have several processes of it,
 	// and which of them this is, as its client named it (see appService).
 	instances bool
@@ -498,6 +499,14 @@ func (m *Machine) Spawn(g Guest) (p *Process, err error) {
 
 // start makes the process of a guest, and makes it the provider of its services.
 func (m *Machine) start(g Guest) (p *Process, err error) {
+	if g.readImage != nil {
+		if g.Image, err = away(m.clock, g.readImage); err != nil {
+			return nil, err
+		}
+		if g.Image == nil {
+			return nil, fmt.Errorf("missing service executable %s in the restore image", g.Executable)
+		}
+	}
 	image := g.Image
 	if image == nil {
 		if image, err = os.ReadFile(g.Executable); err != nil {

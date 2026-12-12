@@ -470,8 +470,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return f, nil
 	}
 
-	// program reads a program of the build for a guest to start.
-	program := func(path string) ([]byte, bool, error) {
+	var openProgram programOpener = func(path string) (dyldcache.File, bool, error) {
 		// The directories on the way may be links too, as a framework's are: a daemon's program
 		// is named through them (coreservicesd's is a link into CarbonCore's framework).
 		through := func(path string) string {
@@ -499,8 +498,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		case entry.Kind != rangefs.Regular || entry.File == nil:
 			return nil, false, nil
 		}
-		data, err := entry.File.Pread(0, entry.File.Size())
-		return data, false, err
+		return entry.File, false, nil
 	}
 
 	env := BaseEnv(HomeOf(cache.Platform))
@@ -512,7 +510,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, program, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded())
 	// The jobs launchd starts as it loads them (RunAtLoad) are, of those a run names by a
 	// service of theirs, started as the first program starts: only the build's daemons and
 	// agents a run asks for are its.
@@ -585,6 +583,11 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return named, err
 	}
 	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+	// logd and its helper keep their trace stores under /private/var.
+	// The default temporary data volume works too.
+	if run.Data != "" || run.DataBase != "" {
+		patterns = append(patterns, "com.apple.logd*")
+	}
 	if logsIn {
 		patterns = append(patterns, loginServices...)
 	}
@@ -644,7 +647,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		dyld:         dyld,
 		env:          env,
 		system:       system,
-		program:      program,
+		program:      openProgram.read,
 		launch:       launch,
 		restart:      find,
 		agent:        agent,
@@ -1633,6 +1636,52 @@ func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
 	return named
 }
 
+type programOpener func(path string) (dyldcache.File, bool, error)
+
+func (open programOpener) read(path string) ([]byte, bool, error) {
+	f, dir, err := open(path)
+	if err != nil || f == nil {
+		return nil, dir, err
+	}
+	data, err := f.Pread(0, f.Size())
+	return data, false, err
+}
+
+// prepareProgram resolves scripts and interpreters at lookup, so a missing
+// program or nested script still leaves the service unavailable. A port
+// reservation only needs the bytes scriptLine examines. Fetch the rest
+// when launchd starts the job, which may never happen.
+func (g *Guest) prepareProgram(open programOpener, lazy bool) (bool, error) {
+	for interpreter := false; ; interpreter = true {
+		f, _, err := open(g.Executable)
+		if err != nil || f == nil {
+			return false, err
+		}
+		n := f.Size()
+		if lazy {
+			n = min(n, scriptLineBytes)
+		}
+		data, err := f.Pread(0, n)
+		if err != nil || data == nil {
+			return false, err
+		}
+		if words, script := scriptLine(data); script {
+			if len(words) == 0 || interpreter {
+				return false, nil
+			}
+			g.Args = append(append(slices.Clone(words[1:]), g.Executable), g.Args...)
+			g.Executable = words[0]
+			continue
+		}
+		if n == f.Size() {
+			g.Image = data
+		} else {
+			g.readImage = func() ([]byte, error) { return f.Pread(0, f.Size()) }
+		}
+		return true, nil
+	}
+}
+
 // launcher finds the build's provider of a Mach service among its launchd plists, which are read
 // once, when the first service is asked for: the daemons, which run as root or as the user their
 // plist names, and the agents, which run as the guests' user. A daemon of a user the build's
@@ -1641,7 +1690,7 @@ func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
+func launcher(image *rangefs.Image, openProgram programOpener, env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1871,7 +1920,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return specialPorts[which], nil
 	}
-	var guestOf func(job *launchdJob) (*Guest, error)
+	var makeGuest func(job *launchdJob, lazy bool) (*Guest, error)
 	find := func(service string, system bool) (*Guest, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
@@ -1883,7 +1932,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if job == nil {
 			return nil, nil
 		}
-		return guestOf(job)
+		return makeGuest(job, true)
 	}
 	jobOf := func(job *launchdJob) *Job {
 		path := job.Program
@@ -1905,7 +1954,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		return nil, agent, nil
 	}
-	guestOf = func(job *launchdJob) (*Guest, error) {
+	makeGuest = func(job *launchdJob, lazy bool) (*Guest, error) {
 		args := job.ProgramArguments
 		path := job.Program
 		if path == "" && len(args) > 0 {
@@ -1938,24 +1987,8 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if path == "" {
 			return nil, nil
 		}
-		var err error
-		if g.Image, _, err = program(path); err != nil || g.Image == nil {
+		if ok, err := g.prepareProgram(openProgram, lazy); !ok || err != nil {
 			return nil, err
-		}
-		// A job whose program is a script is run by the program its first line names, as any
-		// script is when it is started (see Process.program): launchd starts a job as any
-		// process starts a program.
-		if words, script := scriptLine(g.Image); script {
-			if len(words) == 0 {
-				return nil, nil
-			}
-			if g.Image, _, err = program(words[0]); err != nil || g.Image == nil {
-				return nil, err
-			}
-			if _, nested := scriptLine(g.Image); nested {
-				return nil, nil
-			}
-			g.Executable, g.Args = words[0], append(append(slices.Clone(words[1:]), path), g.Args...)
 		}
 		g.Env = slices.Clone(env)
 		for _, name := range slices.Sorted(maps.Keys(job.EnvironmentVariables)) {
@@ -1972,6 +2005,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		g.Env = append(g.Env, "XPC_SERVICE_NAME="+job.Label, "XPC_FLAGS=1")
 		return g, nil
 	}
+	guestOf := func(job *launchdJob) (*Guest, error) { return makeGuest(job, false) }
 	owner := func(service string) (ServiceOwner, error) {
 		if err := ensureLoaded(); err != nil {
 			return NoJobs, err
@@ -2136,7 +2170,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return nil, "a program that is not an extension bundle's", nil
 		}
 		bundle += ".appex"
-		data, _, err := program(bundle + "/Contents/Info.plist")
+		data, _, err := openProgram.read(bundle + "/Contents/Info.plist")
 		if err != nil || data == nil {
 			return nil, "a bundle with no Info.plist", err
 		}

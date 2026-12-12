@@ -174,9 +174,11 @@ func (p *Process) program(path string, argv []string) ([]byte, string, []string,
 	return image, p.absolute(path), argv, 0
 }
 
+const scriptLineBytes = 512
+
 // scriptLine is the words of a script's first line after its #!, and whether the file is one.
 func scriptLine(file []byte) ([]string, bool) {
-	line, ok := bytes.CutPrefix(file[:min(len(file), 512)], []byte("#!"))
+	line, ok := bytes.CutPrefix(file[:min(len(file), scriptLineBytes)], []byte("#!"))
 	if !ok {
 		return nil, false
 	}
