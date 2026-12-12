@@ -224,6 +224,10 @@ func TestMappedFileReadThenWritten(t *testing.T) {
 		if read < 0 || written < 0 {
 			t.Fatalf("mmap shared: %d to read, %d to write", read, written)
 		}
+		p.read(uint64(read), 1)
+		if p.writeFilePage(uint64(read)/pageSize) || p.mincorePage(uint64(read), nil) != mincoreIn|mincoreLookedAt {
+			t.Fatal("a denied store dirtied the read-only mapping")
+		}
 		p.write(uint64(written), []byte("DONE"))
 		if got := string(p.read(uint64(read), 4)); got != "DONE" {
 			t.Errorf("the mapping to read after a write through the other = %q", got)

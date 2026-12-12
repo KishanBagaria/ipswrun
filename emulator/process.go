@@ -1357,12 +1357,19 @@ func (p *Process) unmapped(addr uint64, size int, writing bool) (ok bool) {
 // would be the end of the process with no handler for its signal.
 func (p *Process) protected(kind int32, addr uint64, size int) bool {
 	defer p.hookGuard(nil)
-	if kind == 22 && p.writeFilePage((addr&tbiMask)/pageSize) {
+	page := (addr & tbiMask) / pageSize
+	if kind == 22 && p.writeFilePage(page) {
 		// Unicorn must leave its translated block before retrying
 		// a store after the protection hook changes a mapping.
-		if !p.uc.nativeMMU() {
+		if uc, ok := p.uc.(*unicornEngine); ok {
 			p.resume = true
-			p.uc.stop()
+			uc.stop()
+			if p.mapped[page] == writableSharedFilePage {
+				// Returning true lets Unicorn retry against a stale host
+				// pointer before leaving the block. Resume at the store.
+				uc.retrySharedWrite = true
+				return false
+			}
 		}
 		return true
 	}

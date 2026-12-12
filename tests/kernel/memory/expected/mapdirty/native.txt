@@ -15,7 +15,11 @@ last 1
 middle 0
 first 1
 unmapped writer 1
-pwrite 1
+pwrite flag 16 fsync 1 event 0
 clean again 0
-pwrite fsync 0
+pwrite flag 1 fsync 0 event 1
+clean again 0
+pwrite flag 2 fsync 0 event 1
+clean again 0
+pwrite flag 16 fsync 0 event 1
 clean again 0

@@ -174,7 +174,8 @@ func hooksFor(id uintptr) hooks {
 
 // unicornEngine is one Unicorn arm64 instance.
 type unicornEngine struct {
-	uc, id uintptr
+	uc, id           uintptr
+	retrySharedWrite bool
 }
 
 type ucError int32
@@ -380,12 +381,22 @@ func (e *unicornEngine) memWrite(addr uint64, data []byte) {
 // is not zero. After a stop that no hook asked for (the timeout's, or one from another goroutine)
 // the engine's state is not reliable and it must not be started again.
 func (e *unicornEngine) start(begin, until, timeoutMicros uint64) error {
-	return check(api.emuStart(e.uc, begin, until, timeoutMicros, 0))
+	return e.run(begin, until, timeoutMicros, 0)
+}
+
+func (e *unicornEngine) run(begin, until, timeoutMicros, count uint64) error {
+	const writeProtected = 12 // UC_ERR_WRITE_PROT
+	e.retrySharedWrite = false
+	status := api.emuStart(e.uc, begin, until, timeoutMicros, count)
+	if status == writeProtected && e.retrySharedWrite {
+		return nil // Process.protected handled this fault and requested a retry.
+	}
+	return check(status)
 }
 
 func (e *unicornEngine) stop() { api.emuStop(e.uc) }
 
 // startFor is start for so many instructions at most.
 func (e *unicornEngine) startFor(begin, count uint64) error {
-	return check(api.emuStart(e.uc, begin, 0, 0, count))
+	return e.run(begin, 0, 0, count)
 }

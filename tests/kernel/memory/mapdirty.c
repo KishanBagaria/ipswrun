@@ -73,11 +73,15 @@ int main(void) {
 	check(munmap((void *)mid, size));
 	syncPage("unmapped writer", ro);
 	// Drain pwrite's own event before checking the subsequent msync.
-	for (int flush = 0; flush <= 1; flush++) {
+	int flags[] = {MS_SYNC, MS_ASYNC, MS_INVALIDATE, MS_SYNC};
+	for (int i = 0; i < 4; i++) {
 		check(pwrite(fd, "v", 1, size));
-		if (flush) check(fsync(fd));
+		if (i == 0) check(fsync(fd));
 		check(kevent(q, NULL, 0, &e, 1, &(struct timespec){0}));
-		syncPage(flush ? "pwrite fsync" : "pwrite", ro);
+		check(msync((void *)ro, 1, flags[i]));
+		int n = kevent(q, NULL, 0, &e, 1, &(struct timespec){0, 50000000});
+		check(n);
+		printf("pwrite flag %d fsync %d event %d\n", flags[i], i == 0, n && (e.fflags & NOTE_WRITE));
 		syncPage("clean again", ro);
 	}
 	check(munmap((void *)ro, size));

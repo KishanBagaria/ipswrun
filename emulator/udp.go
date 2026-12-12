@@ -628,6 +628,8 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 	case where == toAny && !connect:
 		return 0, false, -eHOSTUNREACH, false
 	case where == toMapped && u.only && connect && !bound:
+		// On an unbound V6ONLY socket, udpdest.c measures a failed connect
+		// but successful delivery to IPv4 via sendto.
 		return 0, false, -eHOSTUNREACH, false
 	case !connect && bound && u.mapped && where != toMapped:
 		return 0, false, -eHOSTUNREACH, false
