@@ -78,6 +78,7 @@ diraclops	tests/kernel/files	macos,ios
 cloneacl	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
+ttytime	tests/kernel/tty	macos,ios
 procsem	tests/kernel/proc	macos,ios
 procshm	tests/kernel/proc	macos,ios
 fileportinfo	tests/kernel/proc	macos,ios

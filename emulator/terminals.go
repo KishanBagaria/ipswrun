@@ -23,8 +23,7 @@ import (
 // Not here yet, and stopping the run when asked for: a terminal as a session's own (signals
 // from the keys that interrupt, quit and suspend, the group in front, hanging up), flow
 // control, the keys that discard output and ask for the status, tabs made spaces or rubbed
-// out, a wait for fewer or more bytes than one or for a time, more typed than a terminal
-// holds, and what was not measured of the rest.
+// out, more typed than a terminal holds, and what was not measured of the rest.
 
 const (
 	// Input.
@@ -286,6 +285,9 @@ func (ttyFD) fsync(*Process) int64                 { return 0 }
 func (ttyFD) ftruncate(*Process, uint64) int64     { return -eBADF }
 func (f *ttyFD) drop(p *Process)                   { p.terminalClosed(f) }
 func (f *ttyFD) read(p *Process, a []uint64) int64 { return p.terminalRead(f, []stretch{{a[1], a[2]}}) }
+func (f *ttyFD) readv(p *Process, into []stretch) (int64, bool) {
+	return p.terminalRead(f, into), true
+}
 func (f *ttyFD) write(p *Process, a []uint64) int64 {
 	return p.terminalWrite(f, p.read(a[1], a[2]))
 }
@@ -729,10 +731,14 @@ func (p *Process) tryTerminalWrite(op *pipeOp) (int64, bool) {
 }
 
 // waiting is how much of what was typed the second end can read now: the lines that have
-// ended, each with the end of input that ended it, or with lines off all of it. FIONREAD
+// ended, each with the end of input that ended it, or the ready raw queue. FIONREAD
 // answers it at either end, and a kqueue.
 func (t *terminal) waiting() int {
 	if !t.is(termLines) {
+		// ttnread hides a partial queue only without a timer.
+		if t.characters[ccTime] == 0 && len(t.typed) < int(t.characters[ccLeast]) {
+			return 0
+		}
 		return len(t.typed)
 	}
 	n := 0
@@ -761,8 +767,8 @@ func (f *ttyFD) terminalReady(writing bool) bool {
 }
 
 // terminalRead is read of either end: at the first what is there to see; at the second a line,
-// or with lines off what was typed. With nothing there it waits, or for a descriptor that does
-// not wait is EAGAIN; with nobody at the other end it is the end, as measured.
+// or with lines off what was typed. readv uses a single threshold and
+// timer over the entire vector, like ttread in bsd/kern/tty.c.
 func (p *Process) terminalRead(f *ttyFD, into []stretch) int64 {
 	if f.flags&3 == 1 {
 		return -eBADF
@@ -781,13 +787,9 @@ func (p *Process) terminalRead(f *ttyFD, into []stretch) int64 {
 			return r
 		}
 	}
-	op := &pipeOp{f: f, into: into}
+	op := &pipeOp{f: f, into: into, flags: uint64(f.flags & flagNonblock)}
 	for _, s := range into {
 		op.room += s.size
-	}
-	if t := f.tty; !f.first && !t.is(termLines) && (t.characters[ccLeast] != 1 || t.characters[ccTime] != 0) {
-		p.unimplemented("a read of a terminal set to wait for other than one byte and no time", []uint64{uint64(t.characters[ccLeast]), uint64(t.characters[ccTime])})
-		return -eNOSYS
 	}
 	if op.room == 0 {
 		return 0
@@ -800,7 +802,49 @@ func (p *Process) terminalRead(f *ttyFD, into []stretch) int64 {
 	}
 	p.current.pipeOp = op
 	p.wait(waitPipe, f.tty.id, time.Time{}, result{})
+	if !f.first {
+		op.timed = p.current
+		p.terminalReadTimer(op)
+	}
 	return 0
+}
+
+// VTIME runs from read when VMIN is zero. With a positive VMIN, start
+// on the first byte and restart only when the queue grows. Flushes,
+// other readers, and changes to the settings can disarm a pending timer.
+func (p *Process) terminalReadTimer(op *pipeOp) {
+	w := op.timed
+	t := op.f.(*ttyFD).tty
+	n := len(t.typed)
+	more := n > op.had
+	op.had = n
+	delay := time.Duration(t.characters[ccTime]) * 100 * time.Millisecond
+	if t.is(termLines) || delay == 0 || t.characters[ccLeast] != 0 && n == 0 {
+		if w.deadline.IsZero() {
+			return
+		}
+		w.deadline, w.timerDelay, w.expired = time.Time{}, 0, nil
+	} else {
+		if !w.deadline.IsZero() && !more {
+			return
+		}
+		w.deadline, w.timerDelay = p.after(delay), delay
+		p.armTerminalExpiry(w)
+	}
+	p.quiet = false
+}
+
+func (p *Process) armTerminalExpiry(w *thread) {
+	w.expired = func() result {
+		op := w.pipeOp
+		w.pipeOp = nil // copying out may wake other readers on this terminal
+		// Like a nonblocking read, take all available bytes even below
+		// VMIN. An empty timeout returns zero. Use the normal deferred
+		// copyout path in case the buffer was unmapped during the wait.
+		op.flags |= flagNonblock
+		r, _ := p.tryPipeOp(op.f.(*ttyFD), op)
+		return result{x0: uint64(max(r, -r)), carry: r < 0}
+	}
 }
 
 // tryTerminal gives a read, a write or a setting that waits what it can have now, and says
@@ -856,8 +900,22 @@ func (p *Process) tryTerminalRead(op *pipeOp) (int64, bool) {
 			t.lines = t.lines[1:]
 		}
 		return int64(n), true
-	case !t.is(termLines) && len(t.typed) > 0:
-		return int64(take(&t.typed, uint64(len(t.typed)))), true
+	case !t.is(termLines):
+		// VMIN counts queued bytes even when the caller supplied a
+		// smaller buffer. O_NONBLOCK ignores it for nonempty input.
+		n, least := len(t.typed), int(t.characters[ccLeast])
+		if op.flags&flagNonblock != 0 {
+			if n == 0 && least != 0 && !gone {
+				return -eAGAIN, true
+			}
+			return int64(take(&t.typed, uint64(n))), true
+		}
+		if n >= least && (n != 0 || t.characters[ccTime] == 0) {
+			return int64(take(&t.typed, uint64(n))), true
+		}
+	}
+	if !gone && op.timed != nil {
+		p.terminalReadTimer(op)
 	}
 	return 0, gone
 }

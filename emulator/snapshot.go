@@ -6177,6 +6177,9 @@ func restoreExpired(m *Machine, p *Process, t *thread) {
 			return timedOut
 		}
 	case t.kind == waitPipe && t.pipeOp != nil && t.pipeOp.f != nil:
+		if _, ok := t.pipeOp.f.(*ttyFD); ok && t.pipeOp.timed == t {
+			p.armTerminalExpiry(t)
+		}
 		if sf, ok := t.pipeOp.f.(*socketFD); ok && sf.sock != nil {
 			op := t.pipeOp
 			s := sf.sock
