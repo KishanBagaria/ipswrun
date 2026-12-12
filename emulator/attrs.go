@@ -9,6 +9,7 @@ import (
 // fileInfo is what the emulator knows about a file, however the guest asks: stat or getattrlist.
 type fileInfo struct {
 	dev      uint32
+	rdev     uint32 // device number of a special file
 	mode     uint16
 	size     int64
 	ino      uint64
@@ -171,23 +172,10 @@ func (p *Process) describePath(op, path string, follow bool) (target, fileInfo, 
 
 // describeNamed is describePath of a path as it is written, with no thought of how it ends.
 func (p *Process) describeNamed(op, path string, follow bool) (target, fileInfo, int64) {
-	if p.absolute(path) == ownTerminal { // /dev/tty, as stat has it (see ownTerminalStat)
-		t := target{kind: dirFD, path: ownTerminal}
-		info, errno := p.describe(t.kind, t.path, 0, &Inode{Mode: 0o666}, nil)
-		info.mode = syscall.S_IFCHR | 0o666
-		return t, info, errno
-	}
-	if p.fseventsNamed(path) { // /dev/fsevents, as stat has it (see fseventsStat)
-		t := target{kind: dirFD, path: fseventsDevice}
-		info, errno := p.describe(t.kind, t.path, 0, &Inode{Mode: 0o644}, nil)
-		info.mode = syscall.S_IFCHR | 0o644
-		return t, info, errno
-	}
-	if term := p.terminalNamed(path); term != nil { // /dev/ttysNNN, as stat has it (see terminalStat)
-		t := target{kind: dirFD, path: p.absolute(path)}
-		info, errno := p.describe(t.kind, t.path, 0, &Inode{Mode: 0o620, UID: term.owner, GID: 4}, nil)
-		info.mode = syscall.S_IFCHR | 0o620
-		return t, info, errno
+	if abs := p.absolute(path); strings.HasPrefix(abs, "/dev/") {
+		if info, ok := p.devfsDevice(abs); ok {
+			return target{kind: dirFD, path: abs}, info, 0
+		}
 	}
 	if n, ok := standardLink(p.absoluteLink(path)); ok && !follow {
 		// /dev/stdin, stdout and stderr are links to fd/0, 1 and 2, as the source has them
@@ -283,6 +271,13 @@ func (p *Process) describeFD(f fd) (fileInfo, int64) {
 	var inode *Inode
 	var hostStat func(*syscall.Stat_t) error
 	switch ff := f.(type) {
+	case *ttyFD:
+		if ff.dead {
+			return fileInfo{}, -eBADF
+		}
+		return ff.deviceInfo(), 0
+	case *fseDeviceFD:
+		return fseventsInfo(), 0
 	case *hostFileFD:
 		// The descriptor can outlive its name. Only a path lookup or
 		// creation proves that this name still identifies this file.

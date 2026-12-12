@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "ptmx: listed 1 mode 20666 uid 0 gid 4 access 0\nclone: first 1 next 1 same inode 1\nvolume: devfs devfs block size 512 nonempty 1 same counts 1\ngrowth: 64 nodes 37 blocks\nrestored: 1\n",
+  "version": "14.0"
+}

@@ -142,7 +142,7 @@ func (p *Process) legacyMounts(out uint64, size int32, mac uint64, macSize int32
 		return int64(len(list))
 	}
 	for i, v := range list[:n] {
-		p.write(out+uint64(i)*oldStatfsSize, oldStatfs(v.statfs(p.cache.Platform.Embedded())))
+		p.write(out+uint64(i)*oldStatfsSize, oldStatfs(p.mountStatfs(v)))
 		if mac != 0 {
 			if errno := p.macGet(le.Uint64(labels[i*8:]), func() int64 { return 0 }); errno != 0 {
 				return errno

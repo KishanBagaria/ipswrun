@@ -1,0 +1,5 @@
+ptmx: listed 1 mode 20666 uid 0 gid 4 access 0
+clone: first 1 next 1 same inode 1
+volume: devfs devfs block size 512 nonempty 1 same counts 1
+growth: 64 nodes 37 blocks
+restored: 1

@@ -149,16 +149,14 @@ type fsEvents struct {
 
 func (m *Machine) filesWatched() bool { return len(m.fse.watchers) != 0 }
 
-// fseventsStat is the struct stat64 of the device: a device of characters, root's, for
+// fseventsInfo describes the device: a device of characters, root's, for
 // anybody to read, of kind 14, as measured on macOS 27.2 (the kernel gives the kinds out as it
 // starts, so another release may have another).
-func fseventsStat() []byte {
-	b := make([]byte, 144)
-	le.PutUint16(b[4:], syscall.S_IFCHR|0o644)
-	le.PutUint16(b[6:], 1)
-	le.PutUint32(b[24:], 14<<24)
-	return b
+func fseventsInfo() fileInfo {
+	return devfsChar(fseventsDevice, 0o644, Owner{}, 14<<24)
 }
+
+func fseventsStat() []byte { return statBuf(fseventsInfo(), user{}) }
 
 // fseventsNamed says whether a path names the device, which only a Mac has here.
 func (p *Process) fseventsNamed(path string) bool {

@@ -1937,7 +1937,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
-| `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies. |
 | `diverge` | [`emulator/footprint.go`](emulator/footprint.go) | Guest purgeable objects are charged per materialized view. XNU can charge a different owner for a shared object. |
@@ -2068,6 +2067,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured. |
@@ -2285,7 +2285,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <= 0xffffffff (EINVAL) and… |
-| [`emulator/terminals.go`](emulator/terminals.go) | The device's number is the terminal's with, above it, which kind of device: 16 for the second ends and 15 for the first, as measured on macOS 27.2.1 (the kernel gives them out as it starts, and they were not measured on iOS). |
+| [`emulator/terminals.go`](emulator/terminals.go) | PTY controllers share the clone node. Their device numbers distinguish the open instances. Replica ownership changes on grantpt. Majors 15 and 16 were measured on macOS 27.2.1 and were not measured on iOS. |
 
 </details>
 

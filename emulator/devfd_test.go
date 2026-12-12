@@ -115,3 +115,32 @@ func TestDevFDAtStatModeAndStatfs(t *testing.T) {
 		p.result(t, "close", fdfd)
 	})
 }
+
+func TestDevfsMountCounts(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const buf = dataAddr + 0x1000
+		before := p.devfsStatfs()
+		fd, ok := p.openTerminal(ptmxDevice, 2)
+		if !ok || fd < 0 {
+			t.Errorf("open ptmx: %d", fd)
+			return
+		}
+		mounted := p.devfsStatfs()
+		nodes, blocks := le.Uint64(mounted[32:]), le.Uint64(mounted[8:])
+		if nodes != le.Uint64(before[32:])+2 || blocks == 0 {
+			t.Errorf("node count %d, blocks %d", nodes, blocks)
+		}
+		if n := p.result(t, "getfsstat64", buf, 2*statfsSize, 1); n != 2 ||
+			p.u64(buf+statfsSize+32) != nodes || p.u64(buf+statfsSize+8) != blocks {
+			t.Errorf("modern mount list disagrees with statfs, n=%d", n)
+		}
+		if n := p.result(t, "getfsstat", buf, 2*oldStatfsSize, 1); n != 2 ||
+			p.u64(buf+oldStatfsSize+48) != nodes || p.u64(buf+oldStatfsSize+24) != blocks {
+			t.Errorf("legacy mount list disagrees with statfs, n=%d", n)
+		}
+		if got := p.result(t, "close", uint64(fd)); got != 0 || p.nextTerminal() != 0 {
+			t.Errorf("release ptmx: %d, next %d", got, p.nextTerminal())
+		}
+	})
+}

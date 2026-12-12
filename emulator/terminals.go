@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -63,6 +62,7 @@ const (
 	termLocalLine                                                              = 0x8000     // CLOCAL, of the control flags
 	sigHangup, sigInterrupt, sigQuit, sigTerminalIn, sigTerminalOut, sigWindow = 1, 2, 3, 21, 22, 28
 	ownTerminal                                                                = "/dev/tty"
+	ptmxDevice                                                                 = "/dev/ptmx"
 )
 
 // terminalDefaults are what a terminal is set to when its second end is first opened, from the
@@ -162,15 +162,27 @@ func (p *Process) terminalNamed(path string) *terminal {
 	return p.m.terminals[n]
 }
 
-// terminalNames are the names in /dev of the terminals there are.
-func (p *Process) terminalNames() []string {
-	var names []string
+// deviceNames is shared by /dev enumeration and devfs accounting.
+func (p *Process) deviceNames() []string {
+	names := []string{"fd", "null", "ptmx", "random", "stderr", "stdin", "stdout", "tty", "urandom", "zero"}
+	if !p.cache.Platform.Embedded() {
+		names = append(names, pathpkg.Base(fseventsDevice))
+	}
 	for _, t := range p.m.terminals {
 		if t != nil {
 			names = append(names, pathpkg.Base(t.name()))
 		}
 	}
 	return names
+}
+
+// ptmx_clone selects the first unused minor even for a lookup. Only
+// opening the device reserves it and publishes the replica.
+func (p *Process) nextTerminal() int {
+	if n := slices.Index(p.m.terminals, nil); n >= 0 {
+		return n
+	}
+	return len(p.m.terminals)
 }
 
 // openTerminal opens /dev/ptmx or the second end of a terminal by its name; false if the path
@@ -200,7 +212,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 		}
 		return int64(n), true
 	}
-	first := p.absolute(path) == "/dev/ptmx"
+	first := p.absolute(path) == ptmxDevice
 	t := p.terminalNamed(path)
 	if !first && t == nil {
 		return 0, false
@@ -209,14 +221,15 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 		t.settle()
 	}
 	switch {
+	case asDirectory(path):
+		return -eNOTDIR, true
 	case flags&3 == 3:
 		return -eINVAL, true
 	case first:
 		p.m.pipes++
 		// The lowest number no terminal has (the source's ptmx_get_ioctl).
-		number := slices.Index(p.m.terminals, nil)
-		if number < 0 {
-			number = len(p.m.terminals)
+		number := p.nextTerminal()
+		if number == len(p.m.terminals) {
 			p.m.terminals = append(p.m.terminals, nil)
 		}
 		t = &terminal{id: p.m.pipes, number: number, clock: p.m.clock, firsts: 1}
@@ -414,12 +427,20 @@ func (p *Process) terminalSetFront(f *ttyFD, group uint32) int64 {
 	return 0
 }
 
-func (f *ttyFD) statBytes(p *Process) []byte {
+func (f *ttyFD) deviceInfo() fileInfo {
 	if f.own {
-		return ownTerminalStat()
+		return ownTerminalInfo()
 	}
-	return p.terminalStat(f.tty, f.first)
+	if f.first {
+		return ptmxInfo(f.tty.number)
+	}
+	return terminalInfo(f.tty)
 }
+
+func (f *ttyFD) statBytes(p *Process) []byte {
+	return statBuf(f.deviceInfo(), p.m.user)
+}
+
 func (f *ttyFD) fstat(p *Process) ([]byte, int64) {
 	if f.dead {
 		return nil, -eBADF
@@ -1371,34 +1392,21 @@ func (p *Process) ownDescriptor(f *ttyFD) bool {
 	return true
 }
 
-// ownTerminalStat is the struct stat64 of /dev/tty: a device of characters, root's and
-// anybody's to read and write, of kind 2 and number 0, as measured on macOS 27.2.1.
-func ownTerminalStat() []byte {
-	b := make([]byte, 144)
-	le.PutUint16(b[4:], syscall.S_IFCHR|0o666)
-	le.PutUint16(b[6:], 1)
-	le.PutUint32(b[24:], 2<<24)
-	return b
+// /dev/tty is root's and anybody's to read and write, of kind 2
+// and number 0, as measured on macOS 27.2.1.
+func ownTerminalInfo() fileInfo {
+	return devfsChar(ownTerminal, 0o666, Owner{}, 2<<24)
 }
 
-// terminalStat is the struct stat64 of an end: a device of characters of the group tty, the
-// first end root's and anybody's to read and write, the second root's until grantpt makes it
-// the user's, to be written to by the group. The device's number is the terminal's with, above
-// it, which kind of device: 16 for the second ends and 15 for the first, as measured on macOS
-// 27.2.1 (the kernel gives them out as it starts, and they were not measured on iOS). ttyname
-// finds a terminal's name by it. The times and the rest are not known and are left out.
-func (p *Process) terminalStat(t *terminal, first bool) []byte {
-	b := make([]byte, 144)
-	mode, kind := uint16(syscall.S_IFCHR|0o666), uint32(15)
-	if !first {
-		mode, kind = syscall.S_IFCHR|0o620, 16
-		le.PutUint32(b[16:], t.owner)
-	}
-	le.PutUint16(b[4:], mode)
-	le.PutUint16(b[6:], 1)
-	le.PutUint32(b[20:], 4)
-	le.PutUint32(b[24:], kind<<24|uint32(t.number))
-	return b
+// PTY controllers share the clone node. Their device numbers distinguish
+// the open instances. Replica ownership changes on grantpt. Majors 15 and
+// 16 were measured on macOS 27.2.1 and were not measured on iOS.
+func ptmxInfo(number int) fileInfo {
+	return devfsChar(ptmxDevice, 0o666, Owner{GID: 4}, 15<<24|uint32(number))
+}
+
+func terminalInfo(t *terminal) fileInfo {
+	return devfsChar(t.name(), 0o620, Owner{UID: t.owner, GID: 4}, 16<<24|uint32(t.number))
 }
 
 // waitTerminal has the running thread wait on a terminal with no end to the wait.

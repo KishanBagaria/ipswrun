@@ -112,6 +112,7 @@ datavolume	tests/kernel/files	macos	--data "$out/data-{build}"
 detach	tests/kernel/proc	macos
 # dev is devnames, devzero, devfd, devfdlist and devfdpaths, each a part of it (tests/suite.h).
 dev	tests/kernel/dev	macos,ios
+devspace	tests/kernel/dev	macos,ios
 everyday	tests/kernel/files	macos,ios
 pathedges	tests/kernel/files	macos
 cancelstate	tests/kernel/signals	macos,ios

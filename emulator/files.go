@@ -290,7 +290,7 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 	c.names = append([]string{".", ".."}, names...)
 	if pathpkg.Clean(path) == "/dev" {
 		// The devices that are answered here, of the hundreds a Mac has, and the terminals.
-		for _, name := range append([]string{"fd", "null", "random", "stderr", "stdin", "stdout", "tty", "urandom", "zero"}, p.terminalNames()...) {
+		for _, name := range p.deviceNames() {
 			if !slices.Contains(c.names, name) {
 				c.names = append(c.names, name)
 			}
@@ -1943,6 +1943,10 @@ func statBuf(i fileInfo, owner user) []byte {
 		}
 	}
 	le.PutUint32(b[112:], volumeBlockSize)
+	if i.dev == devfsID && i.mode&syscall.S_IFMT == syscall.S_IFCHR {
+		le.PutUint32(b[24:], i.rdev)
+		le.PutUint32(b[112:], 65536) // devfs_getattr: MAXPHYSIO
+	}
 	le.PutUint32(b[116:], i.flags)
 	return b
 }
@@ -1988,24 +1992,6 @@ func (p *Process) statOf(path string, follow bool) ([]byte, int64) {
 			le.PutUint16(b[4:], mode)
 		}
 		return b, 0
-	}
-	if p.absolute(path) == ownTerminal {
-		if asDirectory(path) {
-			return nil, -eNOTDIR
-		}
-		return ownTerminalStat(), 0
-	}
-	if p.fseventsNamed(path) {
-		if asDirectory(path) {
-			return nil, -eNOTDIR
-		}
-		return fseventsStat(), 0
-	}
-	if t := p.terminalNamed(path); t != nil {
-		if asDirectory(path) {
-			return nil, -eNOTDIR
-		}
-		return p.terminalStat(t, false), 0
 	}
 	return described("stat", follow)
 }
@@ -5668,17 +5654,17 @@ func (p *Process) volumeAt(path string) volume {
 // statfsAt is the struct statfs of the volume a canonical path is on.
 func (p *Process) statfsAt(path string) []byte {
 	if under(path, "/dev") {
-		return devfsStatfs()
+		return p.devfsStatfs()
 	}
-	return p.volumeAt(path).statfs(p.cache.Platform.Embedded())
+	return p.mountStatfs(p.volumeAt(path))
 }
 
 const statfsSize = 2168
 
-// statfs is the struct statfs of a volume.
-func (v volume) statfs(embedded bool) []byte {
+// mountStatfs is the struct statfs of a volume.
+func (p *Process) mountStatfs(v volume) []byte {
 	if v.mount == "/dev" {
-		return devfsStatfs()
+		return p.devfsStatfs()
 	}
 	b := make([]byte, statfsSize)
 	le.PutUint32(b[0:], volumeBlockSize)  // f_bsize
@@ -5692,7 +5678,7 @@ func (v volume) statfs(embedded bool) []byte {
 	le.PutUint32(b[52:], fsTypeAPFS)
 	le.PutUint32(b[60:], fsTypeAPFS) // f_type: the number the kernel also makes the second half of the id of
 	le.PutUint32(b[64:], v.flags)    // f_flags
-	if !embedded {
+	if !p.cache.Platform.Embedded() {
 		// limit(unmeasured): f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0.
 		le.PutUint32(b[68:], 1)
 	}
@@ -5711,7 +5697,7 @@ func sysGetfsstat64(p *Process, a []uint64) int64 {
 	}
 	n := min(uint64(len(list)), a[1]/statfsSize)
 	for i := range n {
-		p.write(a[0]+i*statfsSize, list[i].statfs(p.cache.Platform.Embedded()))
+		p.write(a[0]+i*statfsSize, p.mountStatfs(list[i]))
 	}
 	return int64(n)
 }
@@ -5725,9 +5711,30 @@ func (p *Process) mounted() []volume {
 	return []volume{volumeOf("/"), {mount: "/dev"}, volumeOf(preboot), dataFiles}
 }
 
+const devfsID = deviceID + 3
+
+func devfsChar(path string, mode uint16, owner Owner, rdev uint32) fileInfo {
+	return fileInfo{dev: devfsID, rdev: rdev, ino: crcInode(path) | 1, mode: syscall.S_IFCHR | mode, owner: &owner}
+}
+
+// Devices implemented in the guest, without a host file to stat.
+func (p *Process) devfsDevice(path string) (fileInfo, bool) {
+	switch path {
+	case ptmxDevice:
+		return ptmxInfo(p.nextTerminal()), true
+	case ownTerminal:
+		return ownTerminalInfo(), true
+	case fseventsDevice:
+		return fseventsInfo(), !p.cache.Platform.Embedded()
+	}
+	if term := p.terminalNamed(path); term != nil {
+		return terminalInfo(term), true
+	}
+	return fileInfo{}, false
+}
+
 // devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
-// limit(diverge): devfs statfs reports zero f_blocks/f_files.
-func devfsStatfs() []byte {
+func (p *Process) devfsStatfs() []byte {
 	const (
 		fsTypeDevfs = 19        // VT_DEVFS
 		devfsFlags  = 0x4101000 // MNT_LOCAL | MNT_DONTBROWSE | MNT_MULTILABEL | ...
@@ -5735,7 +5742,22 @@ func devfsStatfs() []byte {
 	b := make([]byte, statfsSize)
 	le.PutUint32(b[0:], 512) // f_bsize
 	le.PutUint32(b[4:], 512) // f_iosize
-	le.PutUint32(b[48:], deviceID+3)
+	// XNU devfs_vfsops.c counts the backing tree and the mounted
+	// copy, including their roots. /dev/fd entries are virtual.
+	// Each node has one dirent here. On arm64 a devnode is 216
+	// bytes and a devdirent 80, matching 37 blocks per 32 PTYs.
+	// limit(unmeasured): devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only.
+	names := p.deviceNames()
+	nodes := 2 * uint64(1+len(names))
+	space := uint64(16) // one struct devfsmount
+	for _, name := range names {
+		if target, ok := standardLink("/dev/" + name); ok {
+			space += 2 * uint64(len(target)+1)
+		}
+	}
+	le.PutUint64(b[8:], (space+nodes*(216+80))/512)
+	le.PutUint64(b[32:], nodes)
+	le.PutUint32(b[48:], devfsID)
 	le.PutUint32(b[52:], fsTypeDevfs)
 	le.PutUint32(b[60:], fsTypeDevfs) // f_type
 	le.PutUint32(b[64:], devfsFlags)
@@ -5751,7 +5773,13 @@ func (p *Process) statfsOf(path string) ([]byte, int64) {
 		if p.fds[n] == nil {
 			return nil, -eBADF
 		}
-		return devfsStatfs(), 0
+		return p.devfsStatfs(), 0
+	}
+	if _, ok := p.devfsDevice(p.absolute(path)); ok {
+		if asDirectory(path) {
+			return nil, -eNOTDIR
+		}
+		return p.devfsStatfs(), 0
 	}
 	t, ok := p.resolveMeta(path)
 	if !ok {
@@ -5772,6 +5800,9 @@ func (p *Process) fstatfsOf(n uint64) ([]byte, int64) {
 	}
 	if isNoFileFD(f) { // it is on no volume, as measured
 		return nil, -eINVAL
+	}
+	if _, ok := f.(*ttyFD); ok {
+		return p.devfsStatfs(), 0
 	}
 	return p.statfsAt(f.base().path), 0
 }

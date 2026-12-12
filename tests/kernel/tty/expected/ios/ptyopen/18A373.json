@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "mode 0 open 0 flags 4 poll 5 read 1 write -9 received -35\nmode 1 open 0 flags 5 poll 5 read -9 write 1 received 1\nmode 2 open 0 flags 6 poll 5 read 1 write 1 received 1\nleader first own -6 take -25 foreground 1 own 0\nrevoked fstat -9 poll 20 read 0 write -5 attr -25\nprimary fstat 0 poll 11 read 0 write -5 attr 0\nreopen 0 attr 0 write 1 read 1 old -9 after 1\npending nonblock timeout poll 5 type 1 open 0 waited 1 cloexec 0 rows 0 old -35 write 1 new 1\npending blocking timeout poll 5 type 1 open 0 waited 1 cloexec 0 rows 0 old -35 write 1 new 1\npending nonblock drain poll 5 type 1 open 0 waited 0 cloexec 1 rows 0 old -35 write 1 new 1\n",
+  "version": "14.0"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "ptmx: listed 1 mode 20666 uid 0 gid 4 access 0\nclone: first 1 next 1 same inode 1\nvolume: devfs devfs block size 512 nonempty 1 same counts 1\ngrowth: 64 nodes 37 blocks\nrestored: 1\n",
+  "version": "27.2.1"
+}
