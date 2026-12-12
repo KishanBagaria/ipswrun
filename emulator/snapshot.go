@@ -543,12 +543,13 @@ type snapSocket struct {
 }
 
 type snapKernControl struct {
-	Part       uint32
-	Unit       uint32
-	Holds      uint32
-	Answers    [][]byte
-	Agents     []*snapNetAgent
-	ManyAgents bool
+	ReceiveTime time.Duration
+	Part        uint32
+	Unit        uint32
+	Holds       uint32
+	Answers     [][]byte
+	Agents      []*snapNetAgent
+	ManyAgents  bool
 }
 
 type snapKnote struct {
@@ -2785,10 +2786,11 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 
 func (e *snapEncoder) encodeKernControl(kc *kernControl) *snapKernControl {
 	out := &snapKernControl{
-		Part:       kc.part,
-		Unit:       kc.unit,
-		Holds:      kc.holds,
-		ManyAgents: kc.manyAgents,
+		ReceiveTime: kc.receiveTime,
+		Part:        kc.part,
+		Unit:        kc.unit,
+		Holds:       kc.holds,
+		ManyAgents:  kc.manyAgents,
 	}
 	for _, ans := range kc.answers {
 		out.Answers = append(out.Answers, slices.Clone(ans))
@@ -4488,6 +4490,11 @@ func (d *snapDecoder) decode() error {
 	for _, sk := range sm.Sockets {
 		d.decodeSocket(&sk)
 	}
+	for _, c := range m.agentSessions {
+		if c.agentSocket == nil {
+			return fmt.Errorf("snapshot network agent unit %d has no control socket", c.unit)
+		}
+	}
 	// User kqueues.
 	for _, uq := range sm.UserKqueues {
 		d.decodeUserKqueue(&uq)
@@ -5109,7 +5116,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 }
 
 func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
-	kc := &kernControl{part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
+	kc := &kernControl{receiveTime: skc.ReceiveTime, part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
 	if kc.part == agentsID {
 		if prev := d.agentUnits[kc.unit]; prev != nil {
 			return prev
@@ -5902,7 +5909,7 @@ func restoreExpired(m *Machine, p *Process, t *thread) {
 					}
 					return result{x0: eAGAIN, carry: true}
 				}
-			case *udp, *icmp:
+			case *udp, *icmp, *kernControl:
 				t.expired = func() result {
 					t.pipeOp = nil
 					return result{x0: eAGAIN, carry: true}

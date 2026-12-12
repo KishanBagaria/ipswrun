@@ -14,6 +14,9 @@ func TestTelemetryVoucherLifetime(t *testing.T) {
 			t.Fatalf("bind returned %d, voucher %p want %p", r, p.current.voucher, q)
 		}
 		p.releaseSend(name)
+		if q.dead || q.sends != 0 || p.names[name] != nil {
+			t.Fatal("last send right must leave only the thread binding")
+		}
 		if r := p.result(t, "telemetry", 2, uint64(name)); r != -eINVAL || p.current.voucher != q {
 			t.Fatalf("stale name returned %d, retained voucher %p want %p", r, p.current.voucher, q)
 		}

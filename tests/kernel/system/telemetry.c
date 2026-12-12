@@ -65,6 +65,14 @@ int main(void) {
 	show("after swap", 0);
 	printf("MIG task %d\n", thread_set_mach_voucher(self, task));
 	show("after task", 0);
+	mach_port_t dead;
+	if (mach_port_allocate(task, MACH_PORT_RIGHT_DEAD_NAME, &dead)) return 3;
+	if (call(2, voucher)) return 4;
+	printf("dead name bind %d\n", call(2, dead));
+	show("after dead bind", 0);
+	printf("MIG dead name %d\n", thread_set_mach_voucher(self, dead));
+	show("after dead name", 0);
+	mach_port_deallocate(task, dead);
 	printf("high name %d\n", call(2, (1ull<<32)|voucher));
 	show("high bits", 0);
 	mach_port_deallocate(task, voucher);

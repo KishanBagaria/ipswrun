@@ -41,17 +41,19 @@ type kernControl struct {
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
 	answers [][]byte // what it was answered and has not received yet
 
-	agentSocket *socket     // where trigger requests for these agents are delivered
-	agents      []*netAgent // what it registered with the network's agents (see netagents.go)
-	manyAgents  bool        // whether it may register more than one
+	receiveTime time.Duration // SO_RCVTIMEO
+	agentSocket *socket       // where trigger requests for these agents are delivered
+	agents      []*netAgent   // what it registered with the network's agents (see netagents.go)
+	manyAgents  bool          // whether it may register more than one
 }
 
 func (*kernControl) acceptsExcept() bool { return false }
 
-func (c *kernControl) close(p *Process, _ *socket, _ bool) {
+func (c *kernControl) close(p *Process, s *socket, _ bool) {
 	if c.part == agentsID {
 		p.agentsClosed(c)
 	}
+	s.closePair(p) // wake a reader on the last close (soo_drain)
 }
 
 func (c *kernControl) bind(p *Process, s *socket, a []uint64) int64 {
@@ -92,25 +94,53 @@ func (c *kernControl) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 }
 
 func (c *kernControl) tryReceive(p *Process, op *pipeOp) (int64, bool) {
+	s := op.f.(*socketFD).sock
+	if s.gone {
+		return -eBADF, true
+	}
 	if len(c.answers) == 0 {
-		return 0, false
+		return 0, s.cantReceive
 	}
 	answer := c.answers[0]
 	c.answers = c.answers[1:]
 	answer = answer[:min(uint64(len(answer)), op.room)] // what there is no room for is lost, as measured
 	p.put(op, answer)
-	p.socketChanged(op.f.(*socketFD).sock)
+	p.socketChanged(s)
 	return int64(len(answer)), true
 }
 
 func (c *kernControl) shutdown(p *Process, s *socket, a []uint64) int64 {
-	p.controlStops(s, "shutdown", a)
-	return -eNOSYS
+	if c.part != agentsID {
+		p.controlStops(s, "shutdown", a)
+		return -eNOSYS
+	}
+	// soshutdownlock_final first flushes the read side, then calls the
+	// protocol's write shutdown, unsupported on control sockets.
+	how := uint32(a[1])
+	if how > 2 {
+		return -eINVAL
+	}
+	if how != 1 {
+		if s.cantReceive {
+			return -eNOTCONN
+		}
+		s.cantReceive = true
+		c.answers, c.holds, c.receiveTime = nil, 0, 0 // sorflush
+		p.socketChanged(s)
+	}
+	if how != 0 {
+		return -eOPNOTSUPP
+	}
+	return 0
 }
 
 func (c *kernControl) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if c.part == agentsID && a[1] == protocolControl {
 		return p.agentsGetOption(c, a)
+	}
+	if a[1] == levelSocket && a[2] == optionReceiveTime {
+		p.writeSockOptBytes(a, le64(uint64(c.receiveTime/time.Second), uint64(c.receiveTime%time.Second/time.Microsecond)))
+		return 0
 	}
 	said, measured := p.controlOption(f.sock, a)
 	if a[1] == levelSocket && a[2] == optionNoSignal {
@@ -125,6 +155,21 @@ func (c *kernControl) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 
 func (c *kernControl) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	switch {
+	case a[1] == levelSocket && a[2] == optionReceiveTime:
+		if a[4] < 16 {
+			return -eINVAL
+		}
+		tv := p.read(a[3], 16)
+		sec, usec := int64(le.Uint64(tv)), int32(le.Uint32(tv[8:]))
+		if sec < 0 || usec < 0 || usec >= 1000000 {
+			return -eDOM
+		}
+		if sec > (1<<63-1-int64(usec)*1000)/1e9 {
+			p.controlStops(f.sock, "a receive timeout beyond the clock's range", a)
+			return -eNOSYS
+		}
+		c.receiveTime = time.Duration(sec)*time.Second + time.Duration(usec)*time.Microsecond
+		return 0
 	case c.unit != 0 && a[1] == levelSocket && a[2] == optionReceiveSize && a[4] == 4 && p.u32(a[3]) >= 300 && p.u32(a[3]) <= 1<<20: // kept as it is given, as measured from 300 to 1 MB
 		c.holds = p.u32(a[3])
 		return 0
@@ -146,8 +191,8 @@ func (c *kernControl) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	return p.controlIoctl(f, a)
 }
 func (c *kernControl) stat(p *Process, _ *socketFD) []byte { return p.controlStat(c) }
-func (c *kernControl) ready(_ *socket, sending bool) bool {
-	return sending == (c.unit != 0) || !sending && len(c.answers) > 0
+func (c *kernControl) ready(s *socket, sending bool) bool {
+	return sending == (c.unit != 0) || !sending && (len(c.answers) > 0 || s.cantReceive)
 }
 func (c *kernControl) polled(s *socket, events uint16) uint16 { return s.controlPolled(events) }
 
@@ -424,18 +469,32 @@ func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
 	case op.flags&^messageDontWait != 0 || op.message != 0 || op.address != 0:
 		p.controlStops(f.sock, "a receive with flags, or as a message, or asking from whom", nil)
 		return -eNOSYS
-	case len(c.answers) == 0 && (f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0):
+	}
+	if n, done := c.tryReceive(p, op); done {
+		return n
+	}
+	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
 		return -eAGAIN
-	case len(c.answers) == 0 && c.part == agentsID:
-		p.current.pipeOp = op
-		p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
-		return 0
-	case len(c.answers) == 0:
+	}
+	if c.part != agentsID && c.receiveTime == 0 {
 		p.controlStops(f.sock, "a receive that waits with nothing asked", nil)
 		return -eNOSYS
 	}
-	n, _ := c.tryReceive(p, op)
-	return n
+	waiter := p.current
+	waiter.pipeOp = op
+	var deadline time.Time
+	if c.receiveTime != 0 {
+		deadline = p.m.clock.now().Add(c.receiveTime)
+		op.timed = waiter
+	}
+	p.wait(waitPipe, f.sock.pair.id, deadline, result{})
+	if !deadline.IsZero() {
+		waiter.expired = func() result {
+			waiter.pipeOp = nil
+			return result{x0: eAGAIN, carry: true}
+		}
+	}
+	return 0
 }
 
 // waiting is how many bytes of answers wait to be received.
@@ -474,7 +533,7 @@ func (s *socket) controlPolled(events uint16) uint16 {
 		return events & (pollIn | pollRdNorm)
 	}
 	answer := events & pollWriting
-	if len(c.answers) > 0 {
+	if len(c.answers) > 0 || s.cantReceive {
 		answer |= events & (pollIn | pollRdNorm)
 	}
 	return answer
@@ -496,14 +555,14 @@ func (p *Process) controlStat(c *kernControl) []byte {
 // that it can be read, with nothing to read, and not that it can be written; of a connected
 // one how much waits to be read, and that 2048 can be written. Of more than one answer
 // waiting it is all of them, from the source and not measured.
-func (c *kernControl) filtered(_ *socket, filter int16, _ int64) (data int64, ended bool, least int64, applies bool) {
+func (c *kernControl) filtered(s *socket, filter int16, _ int64) (data int64, ended bool, least int64, applies bool) {
 	switch {
 	case c.unit == 0 && filter == filterRead:
 		return 0, false, 0, true
 	case c.unit == 0:
 		return 0, false, 1, true
 	case filter == filterRead:
-		return int64(c.waiting()), false, 1, true
+		return int64(c.waiting()), s.cantReceive, 1, true
 	}
 	return 2048, false, 1, true
 }

@@ -20,6 +20,10 @@ MIG swap 46
 after swap: 0 null 0 same 1
 MIG task 0
 after task: 0 null 1 same 0
+dead name bind 22
+after dead bind: 0 null 0 same 1
+MIG dead name 0
+after dead name: 0 null 1 same 0
 high name 0
 high bits: 0 null 0 same 1
 after last right 0 nonzero 1

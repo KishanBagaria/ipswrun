@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestNetagentTrigger(t *testing.T) {
@@ -11,9 +12,15 @@ func TestNetagentTrigger(t *testing.T) {
 		const addr, body, buf = dataAddr, dataAddr + 256, dataAddr + 512
 		p.write(addr, append([]byte{32, domainSystem, 2, 0}, le32(agentsID, 0, 0, 0, 0, 0, 0)...))
 		p.lineage.uuid = [16]byte{42}
+		q, err := p.m.newProcess(p.exePath, p.exe, GuestExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.lineage.uuid = [16]byte{99}
 		name := [16]byte{1, 2, 3}
 		p.write(body, make([]byte, agentHeader))
 		p.write(body, name[:])
+		q.write(body, name[:])
 		check := func(want int64, call string, args ...uint64) {
 			t.Helper()
 			if got := p.result(t, call, args...); got != want {
@@ -56,6 +63,8 @@ func TestNetagentTrigger(t *testing.T) {
 			if got := p.read(buf, uint64(len(want))); !bytes.Equal(got, want) {
 				t.Fatalf("trigger = %x, want %x", got, want)
 			}
+			p.write(buf, le64(1, 123))
+			check(0, "setsockopt", fd, levelSocket, optionReceiveTime, buf, 16)
 			var e snapEncoder
 			d := snapDecoder{sockets: map[uint32]*socket{1: {}}}
 			session := d.decodeKernControl(e.encodeKernControl(c))
@@ -63,13 +72,22 @@ func TestNetagentTrigger(t *testing.T) {
 			if session != d.sockets[1].proto || session.agentSocket != d.sockets[1] || session.waiting() != len(want) {
 				t.Fatal("restored agent and control socket lost their shared queue")
 			}
+			if len(session.agents) != 1 || session.agents[0].name() != name ||
+				session.receiveTime != time.Second+123*time.Microsecond || !bytes.Equal(session.answers[0], want) {
+				t.Fatal("restored session lost agent, timeout or trigger data")
+			}
 			check(int64(len(want)), "read", fd, buf, 64)
 			p.write(buf, make([]byte, 64))
 			check(0, "read", fd, buf, 64)
 			if p.current.state != waiting || p.current.pipeOp == nil {
 				t.Fatal("read did not wait on the empty agent queue")
 			}
-			if r := sysNetagentTrigger(p, []uint64{body, 16}); r != 0 {
+			if p.current.deadline.IsZero() || p.current.expired == nil {
+				t.Fatal("receive timeout did not set a deadline")
+			}
+			le.PutUint32(tail[8:], q.pid)
+			tail[12] = 99
+			if r := q.result(t, "netagent_trigger", body, 16); r != 0 {
 				t.Fatalf("trigger while waiting: %d", r)
 			}
 			if p.current.state == waiting || p.current.answer == nil || p.current.answer.x0 != uint64(len(want)) ||
@@ -77,7 +95,30 @@ func TestNetagentTrigger(t *testing.T) {
 				t.Fatal("trigger did not deliver a message to the waiting reader")
 			}
 			p.current.answer = nil
-			check(0, "close", fd)
+			check(0, "read", fd, buf, 64)
+			if r := p.current.expired(); !r.carry || r.x0 != eAGAIN || p.current.pipeOp != nil {
+				t.Fatal("timed-out receive did not release the reader with EAGAIN")
+			}
+			p.current.wake()
+			check(0, "read", fd, buf, 64)
+			if many {
+				if r := c.shutdown(p, c.agentSocket, []uint64{fd, 0}); r != 0 {
+					t.Fatalf("read shutdown: %d", r)
+				}
+				if r := p.current.answer; p.current.state == waiting || r == nil || r.carry || r.x0 != 0 {
+					t.Fatal("shutdown did not wake the reader with EOF")
+				}
+				p.current.answer = nil
+				check(0, "read", fd, buf, 64)
+				check(-eNOBUFS, "netagent_trigger", body, 16)
+				check(0, "close", fd)
+			} else {
+				p.closeFD(fd)
+				if r := p.current.answer; p.current.state == waiting || r == nil || !r.carry || r.x0 != eBADF {
+					t.Fatal("close did not wake the reader with EBADF")
+				}
+				p.current.answer = nil
+			}
 			check(-eNOENT, "netagent_trigger", body, 16)
 		}
 	})
@@ -91,6 +132,8 @@ func TestTransferGuideline(t *testing.T) {
 		xflags, eflags uint64
 		want           int64
 	}{
+		{5 << 20, 1, false, 0, 0, 1},
+		{5 << 20, 4, true, 0, 0, 1},
 		{0, 0, false, 0x20, 0, 1},
 		{0, 2, false, 0x20, 0, 0},
 		{0, 2, false, 0x10, 0, 1},

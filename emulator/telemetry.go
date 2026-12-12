@@ -43,13 +43,15 @@ func migThreadGetVoucher(p *Process, body []byte) migReply {
 	if len(body) != 36 {
 		return migReply{none: true}
 	}
-	// XNU ignores the selector. Reopen the voucher's port if the last
-	// send right has gone away since the voucher was bound.
-	q := p.targetThread().voucher
+	// XNU ignores the selector.
+	t := p.targetThread()
+	if t == nil {
+		return migCode(kernInvalidArg)
+	}
+	q := t.voucher
 	if q == nil {
 		return migPort(0)
 	}
-	q.dead = false
 	return migPort(p.sendRight(q))
 }
 
@@ -67,7 +69,9 @@ func voucherDescriptors(p *Process, body []byte, count int) *migReply {
 		if name == 0 || name == portDead {
 			continue
 		}
-		if r := p.names[name]; r == nil || r.sends == 0 || r.port.dead {
+		// An allocated dead name is valid for COPY_SEND in a body
+		// descriptor (ipc_object_copyin, DEADOK). It conveys no voucher.
+		if r := p.names[name]; r == nil || r.sends == 0 {
 			return &migReply{refused: sendInvalidRight}
 		}
 	}
@@ -78,10 +82,13 @@ func migThreadSetVoucher(p *Process, body []byte) migReply {
 	if fail := voucherDescriptors(p, body, 1); fail != nil {
 		return *fail
 	}
-	if p.targetThread() != p.current {
+	// XNU also allows a not-yet-started target. All threads created
+	// here have started before a caller can obtain their ports.
+	t := p.targetThread()
+	if t == nil || t != p.current {
 		return migCode(kernInvalidArg)
 	}
-	p.current.voucher = p.voucherPort(le.Uint32(body[28:]))
+	t.voucher = p.voucherPort(le.Uint32(body[28:]))
 	return migCode(0)
 }
 
@@ -94,7 +101,8 @@ func migThreadSwapVoucher(p *Process, body []byte) migReply {
 
 // register_uexc_handler (519) refuses an ordinary macOS process before
 // examining its arguments. XNU's public syscalls.master lists enosys at
-// this number even on versions whose macOS SDK names it.
+// this number even on versions whose macOS SDK names it. In subr_xxx.c
+// enosys returns ENOSYS directly. Only nosys can also send SIGSYS.
 // limit(unmeasured): register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration.
 func sysRegisterUEXC(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {

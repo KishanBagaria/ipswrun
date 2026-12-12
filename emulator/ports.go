@@ -344,8 +344,13 @@ func release(q *port) {
 	switch {
 	case q.sends > 0 || q.dead:
 	case q.object != nil:
-		q.dead = true
-		q.object.released()
+		// ipc_voucher_no_senders gives up a reference, not the port.
+		// A thread binding can still retain the voucher and its port.
+		// With neither a binding nor a sender, both become unreachable.
+		if k, ok := q.object.(kernelPort); !ok || k.kind != kindVoucher {
+			q.dead = true
+			q.object.released()
+		}
 	case q.memory != nil:
 		q.dead = true
 		q.memory.of.release()

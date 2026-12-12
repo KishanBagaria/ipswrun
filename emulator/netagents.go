@@ -321,7 +321,7 @@ func sysNetagentTrigger(p *Process, args []uint64) int64 {
 	}
 	message = append(message, le32(24, 1, p.pid)...) // payload length, NETAGENT_TRIGGER_FLAG_USER, pid
 	message = append(message, p.lineage.uuid[:]...)
-	if c.waiting()+len(message) > int(c.holds) {
+	if c.agentSocket.cantReceive || c.waiting()+len(message) > int(c.holds) {
 		return -eNOBUFS
 	}
 	c.answers = append(c.answers, message)
