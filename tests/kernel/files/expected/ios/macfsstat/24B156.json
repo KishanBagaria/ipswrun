@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "count matches 1\nplain: 1 errno 0 record 1 label [*]\nnegative: -1 errno 22 record 0 label [*]\nnegative mac: -1 errno 22 record 0 label [*]\nno array: 1 errno 0 record 1 label [*]\nzero slots: 0 errno 0 record 0 label [*]\nno full pointer: 0 errno 0 record 0 label [*]\nshort record: -1 errno 22 record 0 label [*]\nshort array: -1 errno 22 record 0 label [*]\nlong array: -1 errno 22 record 0 label [*]\nbad array: -1 errno 14 record 0 label [*]\nbad record: -1 errno 14 record 0 label [*]\nwildcard: 1 errno 0 record 1 label []\ntrailing byte: 1 errno 0 record 1 label []\nunknown: -1 errno 2 record 1 label [missing]\nempty: -1 errno 2 record 1 label []\nzero length: -1 errno 22 record 1 label [*]\nnull label: -1 errno 14 record 1 label [*]\n",
+  "version": "27.2.1"
+}

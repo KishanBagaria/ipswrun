@@ -5188,6 +5188,9 @@ const statfsSize = 2168
 
 // statfs is the struct statfs of a volume.
 func (v volume) statfs(embedded bool) []byte {
+	if v.mount == "/dev" {
+		return devfsStatfs()
+	}
 	b := make([]byte, statfsSize)
 	le.PutUint32(b[0:], volumeBlockSize)  // f_bsize
 	le.PutUint32(b[4:], 1<<20)            // f_iosize
@@ -5211,11 +5214,7 @@ func (v volume) statfs(embedded bool) []byte {
 	return b
 }
 
-// sysGetfsstat64 is getfsstat(buffer, its size, flags): the volumes that are mounted, the root
-// first, as many as there is room for, or with no buffer how many there are. They are the three
-// of a Mac's that are here: a Mac has more (/dev, and the volumes it keeps for itself), which
-// are left out. Of an iPhone's only the root is known to be, and is all that is listed, as
-// statfs says it there (its dyld asks as it starts).
+// sysGetfsstat64 lists whole records, or counts all mounts for a null buffer.
 func sysGetfsstat64(p *Process, a []uint64) int64 {
 	list := p.mounted()
 	if a[0] == 0 {
@@ -5233,11 +5232,12 @@ func (p *Process) mounted() []volume {
 	if p.cache.Platform.Embedded() {
 		return []volume{p.volumeAt("/")}
 	}
-	return []volume{volumeOf("/"), volumeOf(preboot), dataFiles}
+	// On macOS devfs follows the root in both ABIs (devmount.c).
+	return []volume{volumeOf("/"), {mount: "/dev"}, volumeOf(preboot), dataFiles}
 }
 
 // devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
-// limit(diverge): devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev.
+// limit(diverge): devfs statfs reports zero f_blocks/f_files.
 func devfsStatfs() []byte {
 	const (
 		fsTypeDevfs = 19        // VT_DEVFS

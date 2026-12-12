@@ -111,16 +111,43 @@ func sysFstatfs(p *Process, a []uint64) int64 {
 // whole room for, or with no buffer how many there are; a size below nothing is EINVAL, with a
 // buffer as measured, and before the buffer is looked at as xnu's source has it.
 func sysGetfsstat(p *Process, a []uint64) int64 {
-	if int32(a[1]) < 0 {
+	return p.legacyMounts(a[0], int32(a[1]), 0, 0)
+}
+
+func sysMacGetfsstat(p *Process, a []uint64) int64 {
+	return p.legacyMounts(a[0], int32(a[1]), a[2], int32(a[3]))
+}
+
+// XNU bsd/vfs/vfs_syscalls.c copies the entire label pointer array before
+// enumeration, then gets each label after copying out its statfs record.
+// The two buffers can overlap. Keep only pointers for mounts we can visit.
+func (p *Process) legacyMounts(out uint64, size int32, mac uint64, macSize int32) int64 {
+	if size < 0 || macSize < 0 {
 		return -eINVAL
 	}
 	list := p.mounted()
-	if a[0] == 0 {
+	slots := int(size) / oldStatfsSize
+	n := min(len(list), slots)
+	var labels []byte
+	if mac != 0 {
+		if int(macSize)/8 != slots {
+			return -eINVAL
+		}
+		if !p.readableAll(mac, uint64(macSize)) {
+			return -eFAULT
+		}
+		labels = p.read(mac, uint64(n)*8)
+	}
+	if out == 0 {
 		return int64(len(list))
 	}
-	n := min(uint64(len(list)), uint64(uint32(a[1]))/oldStatfsSize)
-	for i := range n {
-		p.write(a[0]+i*oldStatfsSize, oldStatfs(list[i].statfs(p.cache.Platform.Embedded())))
+	for i, v := range list[:n] {
+		p.write(out+uint64(i)*oldStatfsSize, oldStatfs(v.statfs(p.cache.Platform.Embedded())))
+		if mac != 0 {
+			if errno := p.macGet(le.Uint64(labels[i*8:]), func() int64 { return 0 }); errno != 0 {
+				return errno
+			}
+		}
 	}
 	return int64(n)
 }

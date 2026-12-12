@@ -120,7 +120,7 @@ func init() {
 		"vm_pressure_monitor": {3, sysVMPressureMonitor},
 
 		"__mac_get_proc": {1, sysMacGetProc}, "__mac_get_pid": {2, sysMacGetPid}, "__mac_get_file": {2, sysMacGetFile}, "__mac_get_link": {2, sysMacGetLink},
-		"__mac_get_fd": {2, sysMacGetFD}, "__mac_get_mount": {2, sysMacGetMount},
+		"__mac_get_fd": {2, sysMacGetFD}, "__mac_get_mount": {2, sysMacGetMount}, "__mac_getfsstat": {5, sysMacGetfsstat},
 		"aio_readv": {1, sysAioReadv}, "aio_writev": {1, sysAioWritev},
 		"aio_read": {1, sysAioRead}, "aio_write": {1, sysAioWrite}, "aio_fsync": {2, sysAioFsync}, "aio_error": {1, sysAioError}, "aio_return": {1, sysAioReturn},
 		"aio_cancel": {2, sysAioCancel}, "aio_suspend": {3, sysAioSuspend}, "lio_listio": {4, sysLioListio},

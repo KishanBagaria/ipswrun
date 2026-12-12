@@ -327,3 +327,5 @@ sbrestricted	tests/kernel/system	macos
 listsec	tests/kernel/files	macos
 eventlink	tests/kernel/mach	macos,ios
 eventwait	tests/kernel/mach	macos,ios
+macfsstat	tests/kernel/files	macos,ios
+devmount	tests/kernel/files	macos

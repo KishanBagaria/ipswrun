@@ -122,8 +122,8 @@ func TestLegacyStatFamily(t *testing.T) {
 				}
 			}
 		}
-		if a, b := p.result(t, "getfsstat", 0, 0, 2), p.result(t, "getfsstat64", 0, 0, 2); a != b || a != 3 {
-			t.Errorf("getfsstat, getfsstat64 with no buffer = %d, %d, want 3", a, b)
+		if a, b := p.result(t, "getfsstat", 0, 0, 2), p.result(t, "getfsstat64", 0, 0, 2); a != b || a != 4 {
+			t.Errorf("getfsstat, getfsstat64 with no buffer = %d, %d, want 4", a, b)
 		}
 		if got := p.result(t, "getfsstat", 0, ^uint64(4), 2); got != -eINVAL { // the size is looked at first (xnu's source)
 			t.Errorf("getfsstat with no buffer and a size below nothing = %d, want EINVAL", got)
