@@ -371,6 +371,7 @@ udpany	tests/kernel/sockets	macos
 bootuuid	tests/kernel/system	macos
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios
+dgsend	tests/kernel/sockets	macos,ios
 personainfo	tests/kernel/system	macos
 personainforoot	tests/kernel/system	macos	--root
 npx	tests/kernel/sockets	macos,ios

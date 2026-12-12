@@ -13,7 +13,7 @@ import "time"
 // use bounds on the mbuf charge and stop when they disagree on admission.
 
 const (
-	datagramMost        = 2048   // the most bytes in one message (SO_SNDBUF)
+	datagramMost        = 2048   // the default limit for one message (SO_SNDBUF)
 	datagramRoom        = 4096   // the bytes a socket holds, addresses counted (SO_RCVBUF)
 	bufferLeast         = 256    // what a buffer takes at least, of the two sizes the source has
 	bufferMost          = 512    // and at most
@@ -33,6 +33,8 @@ type datagrams struct {
 	baseProto
 	localBase
 	messages        []datagram
+	sends           int
+	sendTimeout     time.Duration
 	bytes           int
 	payload, memory int // inline mbuf capacity and allocated receive memory
 	to              *socket
@@ -75,7 +77,7 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 
 func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
 	f.sock.lastPID = p.pid
-	n := p.datagramSend(f, data, flags, 0, 0, nil)
+	n, _ := d.sendRecord(p, &pipeOp{f: f, data: data, room: uint64(len(data)), flags: flags}, false)
 	if written && n > 0 { // FWASWRITTEN in XNU sys_generic.c, unlike send(2)
 		f.flags |= flagWritten
 	}
@@ -87,30 +89,76 @@ func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
 		return -ePERM
 	}
 	f.sock.lastPID = p.pid
-	if a[2] > datagramMost { // too long to be sent: what it holds is not read
-		return p.datagramSend(f, make([]byte, datagramMost+1), a[3], a[4], a[5], nil)
+	size := uint32(a[5])
+	if errno := streamDestination(p, a[4], size); errno != 0 {
+		return errno
 	}
-	return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5], nil)
+	op := &pipeOp{f: f, flags: a[3], room: a[2], into: []stretch{{a[1], a[2]}}}
+	if a[4] != 0 {
+		op.from = p.read(a[4], uint64(size))
+	}
+	n, _ := d.sendRecord(p, op, false) // Without controls the record cannot wait.
+	return n
 }
 
 func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
-	if a[2]&messageSkipFilter != 0 {
+	return d.sendMessage(p, f, h, a[2], false)
+}
+
+func (d *datagrams) sendMessage(p *Process, f *socketFD, h messageHeader, flags uint64, many bool) int64 {
+	if flags&messageSkipFilter != 0 {
 		return -ePERM
 	}
 	f.sock.lastPID = p.pid
 	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
 		return errno
 	}
-	data := p.readMessage(h)
-	with, errno := p.sendRights(h, a)
+	op := &pipeOp{f: f, sending: true, flags: flags, into: p.stretches(h)}
+	for _, part := range op.into {
+		if part.size > 1<<31-1-op.room {
+			return -eINVAL
+		}
+		op.room += part.size
+	}
+	if h.name != 0 {
+		op.from = p.read(h.name, uint64(h.nameSize))
+	}
+	control, errno := p.copyRights(h)
 	if errno != 0 {
 		return errno
 	}
-	n := p.datagramSend(f, data, a[2], h.name, uint64(h.nameSize), with)
-	if n < 0 && with != nil {
-		with.discard(p)
+	op.beside = control
+	if n, ok := d.sendRecord(p, op, many && d.to != nil); ok {
+		return n
 	}
-	return n
+	if many {
+		// Unconnected sendmsg_x uses sendit for each record and needs
+		// the unsent portion of the list to continue after a wakeup.
+		p.unimplemented("sendmsg_x that has to wait", nil)
+		return -eNOSYS
+	}
+	waiter := p.current
+	waiter.pipeOp, op.timed = op, waiter
+	p.wait(waitPipe, f.sock.pair.id, d.sendDeadline(p), result{})
+	waiter.expired = func() result {
+		waiter.pipeOp = nil
+		return result{x0: eAGAIN, carry: true}
+	}
+	return 0
+}
+
+func (d *datagrams) sendDeadline(p *Process) time.Time {
+	if d.sendTimeout == 0 {
+		return time.Time{}
+	}
+	return p.m.clock.now().Add(d.sendTimeout)
+}
+
+func (d *datagrams) sendLimit() int {
+	if d.sends == 0 {
+		return datagramMost
+	}
+	return d.sends
 }
 
 func (d *datagrams) receive(p *Process, f *socketFD, op *pipeOp) int64 {
@@ -178,7 +226,10 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	case optionError: // SO_ERROR reads and clears the pending error.
 		value, d.reset = d.wrong(), false
 	case optionSendSize:
-		value = datagramMost
+		value = uint32(d.sendLimit())
+	case optionSendTime:
+		p.writeSockOptBytes(a, le64(uint64(d.sendTimeout/time.Second), uint64(d.sendTimeout%time.Second/time.Microsecond)))
+		return 0
 	case optionToRead: // SO_NREAD counts data in the first record only.
 		if len(d.messages) != 0 {
 			value = uint32(len(d.messages[0].data))
@@ -203,12 +254,36 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
-	if ret, ok := d.setsockoptCommon(p, f, a, datagramMost); ok {
+	if ret, ok := d.setsockoptCommon(p, f, a, d.sendLimit()); ok {
 		if ret == 0 && a[2] == optionSendLeast && d.sendSpace(f.sock) >= d.least {
 			f.sock.tell(false, true)
 			p.socketChanged(f.sock)
 		}
 		return ret
+	}
+	if a[1] == levelSocket && a[2] == optionSendTime {
+		if a[4] < 16 {
+			return -eINVAL
+		}
+		tv := p.read(a[3], 16)
+		sec, usec := int64(le.Uint64(tv)), int32(le.Uint32(tv[8:]))
+		if sec < 0 || usec < 0 || usec >= 1000000 {
+			return -eDOM
+		}
+		if sec >= (1<<63-1)/int64(time.Second) {
+			p.unimplemented("local datagram send timeout beyond the emulated clock range", a)
+			return -eNOSYS
+		}
+		d.sendTimeout = time.Duration(sec)*time.Second + time.Duration(usec)*time.Microsecond
+		return 0
+	}
+	if a[1] == levelSocket && a[2] == optionSendSize {
+		size, errno := p.localBufferSize(a, d.sends)
+		if errno != 0 {
+			return errno
+		}
+		d.sends, d.least = size, min(size, d.least)
+		return 0
 	}
 	if a[1] == levelSocket && a[2] == optionReceiveSize {
 		size, errno := p.localBufferSize(a, d.takes)
@@ -238,14 +313,14 @@ func (d *datagrams) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 // limit(diverge): With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space.
 func (d *datagrams) sendSpace(s *socket) int {
 	if s.cantSend || d.reset || d.to == nil {
-		return datagramMost
+		return d.sendLimit()
 	}
 	q := d.to.proto.(*datagrams)
 	room := q.takes
 	if room == 0 && !d.to.cantReceive {
 		room = datagramRoom
 	}
-	return min(datagramMost, q.space(room))
+	return min(d.sendLimit(), q.space(room))
 }
 
 func (d *datagrams) ready(s *socket, sending bool) bool {
@@ -413,43 +488,84 @@ func (p *Process) datagramClosed(s *socket) {
 	d.discardQueue(p)
 }
 
-// datagramSend sends one message: to the address named, or to the socket connected to. As
-// measured: with nobody to send to it is EDESTADDRREQ, more than 2048 bytes EMSGSIZE, an
-// address named by one that is connected EISCONN, and a socket with no room ENOBUFS, at once
-// and without waiting. From the source: what went wrong before is said first, and once.
-func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64, with *rights) int64 {
+// A change elsewhere on the pair is not a write wakeup. In particular,
+// increasing SO_SNDBUF alone does not wake an existing sbwait.
+func (d *datagrams) trySend(p *Process, op *pipeOp) (int64, bool) {
+	s := op.f.(*socketFD).sock
+	if s.gone {
+		return -eBADF, true
+	}
+	if op.had == int(s.told[1]) {
+		return 0, false
+	}
+	n, ok := d.sendRecord(p, op, false)
+	if !ok {
+		op.timed.deadline = d.sendDeadline(p)
+	}
+	return n, ok
+}
+
+// sosendcheck rejects each part above the high-water mark, but waits
+// for space if only their sum exceeds it. MSG_DONTWAIT alone still
+// waits here. sendit_x passes the already gathered list to sosend_list.
+func (d *datagrams) sendRecord(p *Process, op *pipeOp, batch bool) (int64, bool) {
+	f := op.f.(*socketFD)
 	s := f.sock
-	d := s.proto.(*datagrams)
-	// sosend rejects MSG_OOB on datagrams. Only MSG_EOR travels with
-	// the data (dgflags.c checks each flag separately).
-	if flags&messageOOB != 0 {
-		return -eOPNOTSUPP
-	}
-	if addr != 0 && size > mostOfAddress {
-		return -eNAMETOOLONG
-	}
+	limit := uint64(d.sendLimit())
 	switch {
+	case op.flags&messageOOB != 0:
+		return -eOPNOTSUPP, true
+	case op.room > 1<<31-1:
+		return -eINVAL, true
 	case s.cantSend:
-		return p.brokenPipe(f, flags&messageNoSignal != 0)
+		if !f.noSigpipe && op.flags&messageNoSignal == 0 {
+			to := p.current
+			if op.timed != nil {
+				to = op.timed
+			}
+			p.sendSignal(pendingSignal{sig: sigPipe, status: sigPipe, pid: p.pid, uid: p.uid, to: to})
+		}
+		return -ePIPE, true
 	case d.reset:
 		d.reset = false
-		return -eCONNRESET
-	case addr == 0 && d.to == nil:
-		return -eDESTADDRREQ
-	case len(data) > datagramMost:
-		return -eMSGSIZE
-	case with != nil && len(data)+with.size > datagramMost:
-		if f.flags&flagNonblock != 0 || flags&messageNBIO != 0 {
-			return -eAGAIN
+		return -eCONNRESET, true
+	case len(op.from) == 0 && d.to == nil:
+		return -eDESTADDRREQ, true
+	case op.room > limit || !batch && uint64(len(op.beside)) > limit:
+		return -eMSGSIZE, true
+	case !batch && op.room+uint64(len(op.beside)) > limit:
+		if f.flags&flagNonblock != 0 || op.flags&messageNBIO != 0 {
+			return -eAGAIN, true
 		}
-		p.unimplemented("blocking local datagram larger than SO_SNDBUF including control data", nil)
-		return -eNOSYS
-	case addr != 0 && d.to != nil:
-		return -eISCONN
+		op.had = int(s.told[1])
+		return 0, false
 	}
+	data := op.data
+	for _, part := range op.into {
+		if len(data) == 0 {
+			data = p.read(part.addr, part.size)
+		} else {
+			data = append(data, p.read(part.addr, part.size)...)
+		}
+	}
+	with, errno := p.internalizeRights(op.beside, nil)
+	if errno != 0 {
+		return errno, true
+	}
+	n := d.enqueue(p, data, op.flags, op.from, with)
+	if n < 0 && with != nil {
+		with.discard(p)
+	}
+	return n, true
+}
+
+func (d *datagrams) enqueue(p *Process, data []byte, flags uint64, name []byte, with *rights) int64 {
 	to := d.to
-	if addr != 0 { // the address is judged last, by the source
-		path, _, errno := p.localPath(addr, size, false)
+	if len(name) != 0 {
+		if to != nil {
+			return -eISCONN
+		}
+		path, _, errno := localPathBytes(name)
 		if errno != 0 {
 			return errno
 		}
@@ -493,7 +609,10 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 			}
 			least += buffers * bufferLeast
 			most += buffers * bufferMost
-			if len(m.data) > 0 {
+			if len(m.data) > clusterSize {
+				// Bound both a chain of ordinary clusters and big clusters.
+				most += ((len(m.data) + 4095) / 4096) * (4096 + 2*bufferMost)
+			} else if len(m.data) > 0 {
 				most += clusterSize
 			}
 		}

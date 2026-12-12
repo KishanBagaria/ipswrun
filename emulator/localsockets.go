@@ -909,7 +909,11 @@ func (p *Process) localPath(addr, size uint64, binding bool) (string, []byte, in
 	case size < 2 || addr == 0 && size <= 128:
 		return "", nil, -eINVAL
 	}
-	given := p.read(addr, size)
+	return localPathBytes(p.read(addr, size))
+}
+
+func localPathBytes(given []byte) (string, []byte, int64) {
+	size := len(given)
 	if given[1] != domainLocal && given[1] != 0 {
 		return "", nil, -eAFNOSUPPORT
 	}

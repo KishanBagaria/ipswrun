@@ -93,17 +93,33 @@ func sysRecvmsg(p *Process, a []uint64) int64 {
 // for a fileglob pointer in place of every 32-bit descriptor, but the
 // length charged to the socket is still the original control length.
 func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
+	b, errno := p.copyRights(h)
+	if errno != 0 {
+		return nil, errno
+	}
+	return p.internalizeRights(b, a)
+}
+
+// sockargs copies the control bytes before sosend can wait. unp_internalize
+// resolves the descriptor numbers only when the protocol gets the record.
+func (p *Process) copyRights(h messageHeader) ([]byte, int64) {
 	if h.beside == 0 {
 		return nil, 0
 	}
 	if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
 		return nil, -eINVAL
 	}
-	b := p.read(h.beside, uint64(h.room))
-	if le.Uint32(b) != h.room || le.Uint32(b[4:]) != levelSocket || le.Uint32(b[8:]) != rightsKind {
+	return p.read(h.beside, uint64(h.room)), 0
+}
+
+func (p *Process) internalizeRights(b []byte, a []uint64) (*rights, int64) {
+	if len(b) == 0 {
+		return nil, 0
+	}
+	if le.Uint32(b) != uint32(len(b)) || le.Uint32(b[4:]) != levelSocket || le.Uint32(b[8:]) != rightsKind {
 		return nil, -eINVAL
 	}
-	files := make([]fd, (h.room-besideHeader)/4)
+	files := make([]fd, (len(b)-besideHeader)/4)
 	for i := range files {
 		n := uint64(le.Uint32(b[besideHeader+4*i:]))
 		files[i] = p.fds[n]
@@ -133,7 +149,7 @@ func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
 		}
 		files[i] = dup
 	}
-	return &rights{files: files, size: int(h.room)}, 0
+	return &rights{files: files, size: len(b)}, 0
 }
 
 func (r *rights) discard(p *Process) {

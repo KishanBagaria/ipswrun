@@ -101,9 +101,11 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 	}
 	batch := sendsAtOnce(f.sock)
 	if batch {
-		limit := uint64(datagramMost)
+		var limit uint64
 		if u := f.sock.udpProto(); u != nil {
 			limit = uint64(u.sends)
+		} else {
+			limit = uint64(f.sock.proto.(*datagrams).sendLimit())
 		}
 		for i := uint64(0); i < count; i++ {
 			h, parts, size, err := p.batchHeader(a[1] + manyHeader*i)
@@ -151,7 +153,13 @@ func sysSendmsgX(p *Process, a []uint64) int64 {
 					h.beside = 0
 				}
 			}
-			r = f.sock.proto.sendmsg(p, f, h, []uint64{a[0], at, how})
+			if d, ok := f.sock.proto.(*datagrams); ok {
+				// sendit_x checks only the payload against sb_hiwat before
+				// appending the controls and handing the list to sosend_list.
+				r = d.sendMessage(p, f, h, flags, true)
+			} else {
+				r = f.sock.proto.sendmsg(p, f, h, []uint64{a[0], at, how})
+			}
 			if waits && (r == -eAGAIN || r >= 0 && uint64(r) < size || p.current.state == waiting) {
 				p.unimplemented("sendmsg_x that has to wait", a)
 				return -eNOSYS

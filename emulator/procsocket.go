@@ -105,7 +105,7 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 		l.receiveBufferInfo(out[208:], room, int(truth(!l.flushed)))
 		le.PutUint32(out[208:], uint32(l.bytes))
 		le.PutUint32(out[216:], uint32(l.memory))
-		localBufferInfo(out[232:], datagramMost, max(l.least, 1), 0, false)
+		udpBufferInfo(out[232:], uint32(l.sendLimit()), uint32(max(l.least, 1)), 0x100, l.sends != 0, l.sendTimeout)
 	default:
 		p.unimplemented(fmt.Sprintf("proc_info socket information for %T", s.proto), a)
 		return -eNOSYS

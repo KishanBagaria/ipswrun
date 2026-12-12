@@ -430,12 +430,14 @@ type snapRights struct {
 }
 
 type snapDatagrams struct {
-	Messages []snapDatagram
-	Bytes    int
-	ToID     uint32
-	FromIDs  []uint32
-	Reset    bool
-	Closed   bool
+	Sends       int
+	SendTimeout time.Duration
+	Messages    []snapDatagram
+	Bytes       int
+	ToID        uint32
+	FromIDs     []uint32
+	Reset       bool
+	Closed      bool
 }
 
 type snapTCP struct {
@@ -2813,11 +2815,13 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			}
 		}
 		dg := &snapDatagrams{
-			Messages: dgs,
-			Bytes:    pr.bytes,
-			ToID:     e.sockID(pr.to),
-			Reset:    pr.reset,
-			Closed:   pr.closed,
+			Sends:       pr.sends,
+			SendTimeout: pr.sendTimeout,
+			Messages:    dgs,
+			Bytes:       pr.bytes,
+			ToID:        e.sockID(pr.to),
+			Reset:       pr.reset,
+			Closed:      pr.closed,
 		}
 		for _, f := range pr.from {
 			dg.FromIDs = append(dg.FromIDs, e.sockID(f))
@@ -5334,6 +5338,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			}
 			dg.messages = msgs
 			dg.bytes = sk.Datagram.Bytes
+			dg.sends, dg.sendTimeout = sk.Datagram.Sends, sk.Datagram.SendTimeout
 			if len(msgs) != 0 {
 				dg.accountQueue(d.m)
 			}
@@ -6302,7 +6307,7 @@ func restoreExpired(m *Machine, p *Process, t *thread) {
 					}
 					return result{x0: eAGAIN, carry: true}
 				}
-			case *udp, *icmp, *kernControl:
+			case *udp, *icmp, *kernControl, *datagrams:
 				t.expired = func() result {
 					t.pipeOp = nil
 					return result{x0: eAGAIN, carry: true}

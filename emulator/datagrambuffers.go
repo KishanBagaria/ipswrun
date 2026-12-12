@@ -106,15 +106,17 @@ func (m datagram) bytes() int {
 }
 
 // sbappendaddr adds an address mbuf even for an empty datagram. sosend
-// uses a cluster when the payload exceeds MHLEN. Measured for all lengths
-// through 2048 on macOS 27.2.1.
+// uses a cluster above MHLEN and 4 KiB clusters above MCLBYTES.
+// Measured through 2048 and at larger boundaries (dgsend.c).
 // limit(unmeasured): Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters.
 func (d *datagrams) charge(m datagram) int {
 	if d.payload <= 0 {
 		return 0
 	}
 	memory := bufferMost
-	if len(m.data) > d.payload {
+	if len(m.data) > clusterSize {
+		memory = ((len(m.data) + 4095) / 4096) * (bufferMost + 4096)
+	} else if len(m.data) > d.payload {
 		memory += clusterSize
 	}
 	if !m.stripped {

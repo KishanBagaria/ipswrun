@@ -1,0 +1,38 @@
+send 2048 low 1 record 2048/16384/1 flags100 timeout0
+data 2033 fd flags0 = -4 queued 0/0
+time 0.1/8 = -22 now 0.0/16
+time 0.1000/18 = 0 now 0.1000/16
+time -1.0/16 = -33 now 0.1000/16
+time 0.-1/16 = -33 now 0.1000/16
+time 0.1000000/16 = -33 now 0.1000/16
+time 0.30000/16 = 0 now 0.30000/16
+send 2048 low 1 record 2048/16384/1 flags100 timeout3
+data 2032 fd flags0 = 2032 queued 2064/3584
+data 2033 fd flags0 = -35 queued 0/0
+data 2048 fd flags80 = -35 queued 0/0
+data 2048 fd flags20000 = -35 queued 0/0
+data 2049 fd flags0 = -40 queued 0/0
+data 2032 invalid flags0 = -9 queued 0/0
+data 2033 invalid flags0 = -35 queued 0/0
+data 2049 invalid flags0 = -40 queued 0/0
+batch 2048 = 1
+batch 2049 = -40
+data 2033 fd flags0 = -35 queued 0/0
+zero buffer -22
+send 32 low 32 record 32/256/32 flags300 timeout3
+data 16 fd flags0 = 16 queued 48/1536
+data 17 fd flags0 = -35 queued 0/0
+send 15 low 15 record 15/120/15 flags300 timeout3
+data 0 fd flags0 = -40 queued 0/0
+send 8192 low 15 record 8192/65536/15 flags300 timeout3
+batch 2049 = 1
+send 8192 recv 8192 over -40
+data 2049 fd flags0 = 2049 queued 2081/5632
+data 3000 fd flags0 = 3000 queued 3032/5632
+data 4096 fd flags0 = 4096 queued 4128/5632
+data 4097 fd flags0 = 4097 queued 4129/10240
+data 7000 fd flags0 = 7000 queued 7032/10240
+data 8176 fd flags0 = 8176 queued 8208/10240
+data 8177 fd flags0 = -35 queued 0/0
+time 0.30000/16 = 0 now 0.30000/16
+unconnected NBIO -35 control -40
