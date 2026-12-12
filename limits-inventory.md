@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 740 sites across 114 files |
 | Structured `// limit(...)` annotations | 194 |
-| Source-comment epistemic caveats | 192 (77 source-only, 11 sip-off, 20 ios-unmeasured, 83 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 191 (76 source-only, 11 sip-off, 20 ios-unmeasured, 83 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2038,7 +2038,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (77)</summary>
+<summary>From XNU source (unmeasured) (76)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2118,7 +2118,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/terminals.go`](emulator/terminals.go) | reset sets a terminal as one is when its second end is opened with no other open: the settings from the source and as measured, the size none, as measured. |
 | [`emulator/terminals.go`](emulator/terminals.go) | tcgetsid: the leader of the session whose it is (none: ENOTTY, from the source) |
 | [`emulator/terminals.go`](emulator/terminals.go) | terminalDefaults are what a terminal is set to when its second end is first opened, from the source (TTYDEF_IFLAG and the rest, and ttydefchars) and as measured of the flags, the speeds and eight of the characters. |
-| [`emulator/udp.go`](emulator/udp.go) | That something gone wrong makes it ready to read is from the source. |
 
 </details>
 

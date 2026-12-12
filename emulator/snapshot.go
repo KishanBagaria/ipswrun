@@ -4406,6 +4406,15 @@ func (d *snapDecoder) decode() error {
 		d.pairs[pr.ID] = &socketPair{id: pr.SysID, changes: pr.Changes}
 	}
 	for _, sk := range sm.Sockets {
+		// Older checkpoints lack the flow state at each packet's
+		// arrival. Current options cannot reconstruct that history.
+		if sk.UDP != nil {
+			for _, dg := range sk.UDP.Waiting {
+				if dg.Overhead == 0 {
+					return fmt.Errorf("socket %d: snapshot lacks UDP queue metadata", sk.ID)
+				}
+			}
+		}
 		d.sockets[sk.ID] = &socket{}
 	}
 	for _, uq := range sm.UserKqueues {

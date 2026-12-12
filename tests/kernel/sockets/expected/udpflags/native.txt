@@ -1,5 +1,11 @@
+mapped queued 18 recv 2 name 16 control 0 flags 80
+mapped queued 50 recv 2 name 16 control 0 flags 80
 unconnected queued 19 recv 3 name 16 control 0 flags 80 again 34 recv 2 name 16 control 0 flags 80 again 34 recv 2 name 16 control 0 flags 80 continuous 54 recv 2 name 16 control 20 flags 80
+low 33 note 0 queued 33 poll 1 kqueue 1 data 1
+low 1 note 34 queued 33 poll 1 kqueue 0
+low 34 note 1 queued 33 poll 0 kqueue 0
 connected queued 33 recv 1 name 16 control 0 flags 80
+low 1 note 0 queued 0 poll 0 kqueue 0
 family 2 sendto -56
 1 sent -102 recv -102 recv 2 name 16 control 0 flags 80
 2 sent 2 recv 1 name 16 control 0 flags 92 recv 2 name 16 control 0 flags 80
@@ -43,10 +49,14 @@ size 65527 sent -40 recv -35
 size 65528 sent -40 recv -35
 size 131072 sent -40 recv -35
 size 131073 sent -40 recv -35
-shutdown 0 queued 34 invalid -22 result 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
+shutdown 0 queued 34 invalid -22 result 0 buffer 0 low 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
 closed send 1 recv 0 name 16 control 0 flags 92 recv 1 name 16 control 0 flags 80 recv -61 recv -61 recv -35
 unconnected queued 31 recv 3 name 28 control 0 flags 80 again 62 recv 2 name 28 control 0 flags 80 again 62 recv 2 name 28 control 0 flags 80 continuous 82 recv 2 name 28 control 20 flags 80
+low 61 note 0 queued 61 poll 1 kqueue 1 data 1
+low 1 note 62 queued 61 poll 1 kqueue 0
+low 62 note 1 queued 61 poll 0 kqueue 0
 connected queued 61 recv 1 name 28 control 0 flags 80
+low 1 note 0 queued 0 poll 0 kqueue 0
 family 30 sendto -56
 1 sent -102 recv -102 recv 2 name 28 control 0 flags 80
 2 sent 2 recv 1 name 28 control 0 flags 92 recv 2 name 28 control 0 flags 80
@@ -90,9 +100,9 @@ size 65527 sent 65527 recv 1 name 28 control 0 flags 90
 size 65528 sent 65528 recv -35
 size 131072 sent 131072 recv -35
 size 131073 sent -40 recv -35
-shutdown 0 queued 62 invalid -22 result 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
+shutdown 0 queued 62 invalid -22 result 0 buffer 0 low 0 queued 0 send 3 reply 1 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr 0
 closed send 1 recv 0 name 28 control 0 flags 92 recv 1 name 28 control 0 flags 80 recv -61 recv -61 recv -35
-shutdown 1 queued 34 invalid -22 result 0 queued 34 send 3 reply -32 recv 2 name 16 control 0 flags 82 recv 2 name 16 control 0 flags 80 recv 3 name 16 control 0 flags 80 both -57 rd -57 wr -57
-shutdown 1 queued 62 invalid -22 result 0 queued 62 send 3 reply -32 recv 2 name 28 control 0 flags 82 recv 2 name 28 control 0 flags 80 recv 3 name 28 control 0 flags 80 both -57 rd -57 wr -57
-shutdown 2 queued 34 invalid -22 result 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57
-shutdown 2 queued 62 invalid -22 result 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 1 queued 34 invalid -22 result 0 buffer 786896 low 1 queued 34 send 3 reply -32 recv 2 name 16 control 0 flags 82 recv 2 name 16 control 0 flags 80 recv 3 name 16 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 1 queued 62 invalid -22 result 0 buffer 786896 low 1 queued 62 send 3 reply -32 recv 2 name 28 control 0 flags 82 recv 2 name 28 control 0 flags 80 recv 3 name 28 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 2 queued 34 invalid -22 result 0 buffer 0 low 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57
+shutdown 2 queued 62 invalid -22 result 0 buffer 0 low 0 queued 0 send 3 reply -32 recv 0 name 0 control 0 flags 82 recv 0 name 0 control 0 flags 80 recv 0 name 0 control 0 flags 80 both -57 rd -57 wr -57

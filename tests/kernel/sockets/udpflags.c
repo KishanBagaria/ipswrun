@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -45,6 +46,25 @@ static int endpoint(int family, struct sockaddr_storage *where) {
 	if (bind(s, a, a->sa_len) || getsockname(s, (void *)where, &l)) { perror("bind"); exit(3); }
 	return s;
 }
+static int option(int s, int which) {
+	int n;
+	socklen_t size = sizeof n;
+	if (getsockopt(s, SOL_SOCKET, which, &n, &size)) exit(11);
+	return n;
+}
+static void readiness(int s, int low, int note) {
+	if (setsockopt(s, SOL_SOCKET, SO_RCVLOWAT, &low, 4)) exit(12);
+	struct pollfd fd = {s, POLLIN, 0};
+	struct kevent change, event;
+	int k = kqueue();
+	EV_SET(&change, s, EVFILT_READ, EV_ADD, note ? NOTE_LOWAT : 0, note, NULL);
+	struct timespec now = {0};
+	int n = kevent(k, &change, 1, &event, 1, &now);
+	printf("low %d note %d queued %d poll %d kqueue %d", low, note, queued(s), poll(&fd, 1, 0), n);
+	if (n == 1) printf(" data %ld", (long)event.data);
+	puts("");
+	close(k);
+}
 static void probe(int family, int how) {
 	struct sockaddr_storage x, y;
 	int a = endpoint(family, &x), b = endpoint(family, &y);
@@ -73,9 +93,14 @@ static void probe(int family, int how) {
 	if (!how) {
 		send(a, "q", 1, 0);
 		ready(b);
+		int bytes = queued(b);
+		readiness(b, bytes, 0);
+		readiness(b, 1, bytes + 1);
+		readiness(b, bytes + 1, 1);
 		printf("connected queued %d", queued(b));
 		take(b, 0, 1);
 		puts("");
+		readiness(b, 1, 0);
 		printf("family %d sendto %d\n", family, result(sendto(a, "x", 1, 0, (void *)&y, y.ss_len)));
 		for (int i = 0; i < 32; i++) {
 			unsigned flag = 1u << i;
@@ -124,6 +149,7 @@ static void probe(int family, int how) {
 	printf("shutdown %d queued %d", how, queued(b));
 	printf(" invalid %d", result(shutdown(b, 3)));
 	printf(" result %d", result(shutdown(b, how)));
+	printf(" buffer %d low %d", option(b, SO_RCVBUF), option(b, SO_RCVLOWAT));
 	int before = queued(b);
 	printf(" queued %d", before);
 	printf(" send %d", result(send(a, "abc", 3, 0)));
@@ -155,7 +181,28 @@ static void probe(int family, int how) {
 	close(a);
 	close(b);
 }
+static void mapped(void) {
+	struct sockaddr_storage x;
+	int a = endpoint(AF_INET, &x), b = socket(AF_INET6, SOCK_DGRAM, 0);
+	struct sockaddr_in6 v6 = {sizeof v6, AF_INET6, 0, 0, IN6ADDR_ANY_INIT};
+	v6.sin6_addr.s6_addr[10] = v6.sin6_addr.s6_addr[11] = 255;
+	v6.sin6_addr.s6_addr[12] = 127;
+	v6.sin6_addr.s6_addr[15] = 1;
+	socklen_t size = sizeof v6;
+	if (bind(b, (void *)&v6, size) || getsockname(b, (void *)&v6, &size)) exit(13);
+	struct sockaddr_in dst = {sizeof dst, AF_INET, v6.sin6_port, {htonl(INADDR_LOOPBACK)}};
+	for (int i = 0; i < 2; i++) {
+		if (sendto(a, "xy", 2, 0, (void *)&dst, sizeof dst) != 2) exit(14);
+		ready(b);
+		printf("mapped queued %d", queued(b));
+		take(b, 0, 2);
+		puts("");
+	}
+	close(a);
+	close(b);
+}
 int main(void) {
+	mapped();
 	signal(SIGPIPE, SIG_IGN);
 	for (int how = 0; how <= 2; how++) {
 		probe(AF_INET, how);

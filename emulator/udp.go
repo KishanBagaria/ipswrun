@@ -211,15 +211,43 @@ func (u *udp) getpeername(p *Process, _ *socket, a []uint64) int64 {
 }
 
 func (u *udp) stat(p *Process, _ *socketFD) []byte { return p.udpStat(u) }
+
+// soreadable and filt_soread compare sb_cc (including addresses
+// and control data) with the low-water mark. EVFILT_READ reports
+// only the payload, even for a readable zero-length datagram.
+func (u *udp) queuedBytes() (total, payload int64) {
+	for _, d := range u.waiting {
+		payload += int64(len(d.data))
+		total += int64(d.overhead + len(d.stamp) + len(d.contStamp) + len(d.beside))
+	}
+	return total + payload, payload
+}
+
+func (u *udp) readThreshold(asked int64) int64 {
+	if u.failed != 0 {
+		return 0
+	}
+	low := int64(u.kept[[2]uint64{levelSocket, optionReceiveLeast}])
+	return max(low, min(asked, int64(u.takes)))
+}
+
 func (u *udp) ready(s *socket, sending bool) bool {
-	// it can always be sent from, as measured of select, and received from when something waits
-	return sending || len(u.waiting) > 0 || u.failed != 0 || s.cantReceive
+	if sending || s.cantReceive {
+		return true
+	}
+	total, _ := u.queuedBytes()
+	return total >= u.readThreshold(1)
 }
 func (u *udp) polled(s *socket, events uint16) uint16 {
-	return dgramSocketPolled(s, events, len(u.waiting) > 0 || u.failed != 0)
+	return dgramSocketPolled(s, events, u.ready(s, false))
 }
-func (*udp) filtered(s *socket, filter int16, _ int64) (int64, bool, int64, bool) {
-	return s.udpFiltered(filter)
+func (u *udp) filtered(s *socket, filter int16, asked int64) (int64, bool, int64, bool) {
+	if filter != filterRead {
+		return int64(u.sends), s.cantSend, 1, true
+	}
+	total, data := u.queuedBytes()
+	metadata := total - data
+	return data, s.cantReceive, max(0, u.readThreshold(asked)-metadata), true
 }
 func (u *udp) preWrite(s *socket) int64 {
 	if !u.connected && !s.cantSend && u.failed == 0 {
@@ -951,11 +979,8 @@ func (u *udp) recordOverhead() int {
 func (u *udp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlAvailable:
-		var n uint32
-		for _, d := range u.waiting {
-			n += uint32(d.overhead + len(d.data) + len(d.stamp) + len(d.contStamp) + len(d.beside))
-		}
-		p.write(a[2], le32(n))
+		n, _ := u.queuedBytes()
+		p.write(a[2], le32(uint32(n)))
 		return 0
 	case ioctlNonblocking:
 		f.setNonblock(p, a[2])
@@ -1482,8 +1507,7 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		u.takes = min(value, udpMost)
 	case a[1] == levelSocket && (a[2] == optionReceiveLeast || a[2] == optionSendLeast):
 		// SO_RCVLOWAT and SO_SNDLOWAT (tests/kernel/sockets/udpleast.c, as measured): kept and
-		// said back, no more than the size it goes with; none and less are EINVAL. A poll and a
-		// kqueue say a datagram shorter than it is there all the same.
+		// said back, no more than the size it goes with; none and less are EINVAL.
 		most := u.takes
 		if a[2] == optionSendLeast {
 			most = u.sends
@@ -1565,7 +1589,9 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 			return -eNOTCONN
 		}
 		s.cantReceive = true
-		s.udpProto().waiting = nil
+		u := s.udpProto()
+		u.waiting, u.takes, u.gives[1] = nil, 0, 0
+		u.kept[[2]uint64{levelSocket, optionReceiveLeast}] = 0
 	}
 	if how != 0 {
 		if s.cantSend {
@@ -1606,27 +1632,6 @@ func (p *Process) udpClosed(s *socket) {
 	}
 	p.m.udpDropPort(s)
 	u.waiting = nil
-}
-
-// udpFiltered is what a kqueue's two filters say, as measured: to read, how many bytes the
-// datagrams that wait have in all; to write, how much it sends at once. That something gone
-// wrong makes it ready to read is from the source. One that sends no more, or receives no
-// more, is said to have ended that way, as measured.
-func (s *socket) udpFiltered(filter int16) (data int64, ended bool, least int64, applies bool) {
-	u := s.udpProto()
-	switch {
-	case filter != filterRead:
-		return int64(u.sends), s.cantSend, 1, true
-	case s.cantReceive: // the end, with nothing: as measured
-		return 0, true, 0, true
-	}
-	for _, d := range u.waiting {
-		data += int64(len(d.data))
-	}
-	if len(u.waiting) > 0 || u.failed != 0 {
-		return data, false, 0, true
-	}
-	return 0, false, 1, true
 }
 
 // necpSocketUUID is setsockopt of the NECP client a socket of the internet is given to
