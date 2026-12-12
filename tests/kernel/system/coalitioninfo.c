@@ -1,8 +1,7 @@
 // What launchd says of a coalition (the routine xpc_coalition_copy_info asks, 829): of the
 // coalitions of a job it started (notifyd, started by a registration), the pid it started, the
 // coalition and the job's label; of the kernel's own and of one there is not, that there is
-// none; and of what is asked wrongly, that it is. Run with launchd told of notifyd
-// (--on-demand com.apple.system.notification_center).
+// none; and of what is asked wrongly, that it is.
 #include <libproc.h>
 #include <mach/mach.h>
 #include <notify.h>

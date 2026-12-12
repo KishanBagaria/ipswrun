@@ -1,6 +1,6 @@
 // Notifications between processes, kept by the system's notifyd: a name is registered for, has
 // a state that is set and read, and is posted to those who wait for it. Under ipswrun the
-// daemon is the release's own, started when it is first asked for (--on-demand). It prints the
+// daemon is the release's own, started when it is first asked for. It prints the
 // same natively on a Mac as under ipswrun.
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>

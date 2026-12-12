@@ -38,12 +38,10 @@ var cacheLocations = []struct{ volume, dir string }{
 	{rangefs.FileSystem, "/System/Library/dyld"}, {rangefs.FileSystem, "/System/Library/Caches/com.apple.dyld"},
 }
 
-// BaseEnv is the environment every guest gets: no preference daemon, no allocator features that
-// need address space or kernel support the emulator lacks, and the emulated home (see HomeOf). A
-// run that has what one of these stands in for takes it out again (see Run.Env).
+// BaseEnv sets the guest's home and temporary directory. Leave preference
+// routing to CoreFoundation and the release's cfprefsd.
 func BaseEnv(home string) []string {
-	return []string{"__CFPREFERENCES_AVOID_DAEMON=1", "MallocNanoZone=0", "HOME=" + home,
-		"CFFIXED_USER_HOME=" + home, "TMPDIR=" + home + "/tmp/"}
+	return []string{"MallocNanoZone=0", "HOME=" + home, "TMPDIR=" + home + "/tmp/"}
 }
 
 // ClosedSystem is what a guest may read from the build's system volume when narrowed with --system minimal:
@@ -586,16 +584,16 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		return named, err
 	}
+	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+	if logsIn {
+		patterns = append(patterns, loginServices...)
+	}
 	// The agent the login window has launchd start by its label is one a pattern names, by the
 	// label or by a service of its.
 	agent := func(label string) (*Guest, bool, error) {
 		g, err := agentOf(label)
 		if g == nil || err != nil {
 			return nil, false, err
-		}
-		patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
-		if logsIn {
-			patterns = append(patterns, loginServices...)
 		}
 		if !slices.ContainsFunc(append([]string{label}, g.Services...), func(name string) bool {
 			return slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
@@ -605,10 +603,6 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return g, true, nil
 	}
 	launch := func(service string, system bool) (*Guest, error) {
-		patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
-		if logsIn {
-			patterns = append(patterns, loginServices...)
-		}
 		for _, pattern := range patterns {
 			if ok, _ := pathpkg.Match(pattern, service); ok {
 				return find(service, system)
@@ -2504,14 +2498,16 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 	return users, nil
 }
 
-// alwaysOnDemand are the services whose daemon is started on a message in every run,
-// as launchd starts every daemon: those that libSystem itself asks, so that a call of the C
-// library answers as on a Mac. dirhelper makes a user's own folders, for temporary files and
-// caches, which confstr asks it for (_CS_DARWIN_USER_TEMP_DIR and its kin) and says cannot be
-// had (EIO) of a machine without it. containermanagerd keeps the folders of containers and of
-// app groups, which a program asks it for by libsystem_containermanager, by either name its
-// daemon's job has: a privileged one, such as tccd, by com.apple.containermanagerd.system.
-var alwaysOnDemand = []string{"com.apple.bsd.dirhelper", "com.apple.containermanagerd", "com.apple.containermanagerd.system"}
+// alwaysOnDemand names the services that libSystem and CoreFoundation
+// can message without a run opting in. The release's plists select the
+// providers in each domain. iOS preferences also use the system daemon.
+var alwaysOnDemand = []string{
+	"com.apple.bsd.dirhelper",
+	"com.apple.containermanagerd",
+	"com.apple.containermanagerd.system",
+	"com.apple.system.notification_center",
+	"com.apple.cfprefsd.*",
+}
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.
 func plistInt(v any) (int64, bool) {

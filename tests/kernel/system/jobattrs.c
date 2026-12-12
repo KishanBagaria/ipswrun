@@ -2,7 +2,7 @@
 // a process by its number): of cfprefsd, the user's agent and the system's daemon, each found by
 // a connection to its service; and of what is no job.
 //
-//   ipswrun --on-demand 'com.apple.cfprefsd.*' latest tests/kernel/system/jobattrs.c
+//   ipswrun latest tests/kernel/system/jobattrs.c
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>

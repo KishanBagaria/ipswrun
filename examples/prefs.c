@@ -1,12 +1,9 @@
 // Preferences guest: it keeps a count in its preferences, as NSUserDefaults would, and says what
 // it found there. Run twice with the same --home directory to see the saved count.
 //
-// Under ipswrun the release's own cfprefsd is started on demand from its launchd plists, and the
-// two variables are taken away by which ipswrun otherwise has CoreFoundation keep preferences in
-// the process itself:
+// CoreFoundation asks the release's own cfprefsd on the first request.
 //
-//   ipswrun --on-demand 'com.apple.cfprefsd.*' \
-//           --env __CFPREFERENCES_AVOID_DAEMON --env CFFIXED_USER_HOME <release> examples/bin/prefs
+//   ipswrun --home ./prefs-home <release> examples/bin/prefs
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 
