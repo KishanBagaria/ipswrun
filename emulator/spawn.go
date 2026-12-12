@@ -236,12 +236,18 @@ func (p *Process) processLimitReached() bool {
 func sysPosixSpawn(p *Process, a []uint64) int64 {
 	path := p.cstr(a[1])
 	var flags uint16
+	var policy uint32
 	var kind uint32 // psa_apptype: the kind of process to start it as, if one is said
 	var actions []byte
 	if a[2] != 0 {
 		desc := p.read(a[2], 32)
 		if size, attr := le.Uint64(desc), le.Uint64(desc[8:]); attr != 0 && size >= 2 {
 			flags = uint16(p.u32(attr))
+			if size >= 36 { // psa_pcontrol
+				if action := p.u32(attr + 32); action <= 3 {
+					policy = action
+				}
+			}
 			if size >= 40 {
 				kind = p.u32(attr + 36)
 			}
@@ -301,7 +307,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 			if kind != 0 {
 				p.kind, p.kindUnknown = kind, ""
 			}
-			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, group, ownGroup, raising); errno != 0 {
+			if errno := p.execWith(abs, cwd, image, argv, env, actions, flags, sigdefault, sigmask, group, ownGroup, raising, policy); errno != 0 {
 				p.kind, p.kindUnknown = was, why
 				t.answer = &result{x0: uint64(-errno), carry: true}
 				t.wake()
@@ -322,6 +328,7 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 		var pid uint32
 		if errno == 0 {
 			pid = child.pid
+			child.control.Policy = policy
 			if kind != 0 {
 				child.kind, child.kindUnknown = kind, ""
 			}
@@ -711,7 +718,7 @@ func sysExecve(p *Process, a []uint64) int64 {
 
 // exec puts a new process in the place of p in the machine.
 func (p *Process) exec(abs string, image []byte, argv, env []string, raising *Owner) int64 {
-	return p.execWith(abs, p.cwd, image, argv, env, nil, 0, 0, p.current.sigmask, 0, false, raising)
+	return p.execWith(abs, p.cwd, image, argv, env, nil, 0, 0, p.current.sigmask, 0, false, raising, 0)
 }
 
 // execInheritedCSFlags translates sticky CS_EXEC_SET_* flags from a parent/prior image into
@@ -741,7 +748,7 @@ func execInheritedCSFlags(from uint32) uint32 {
 
 // execWith implements execve and posix_spawn(POSIX_SPAWN_SETEXEC): replaces p in place with a new
 // image, optionally applying spawn file actions, CLOEXEC_DEFAULT, signal defaults/mask, pgroup, and setsid.
-func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask, group uint32, ownGroup bool, raising *Owner) int64 {
+func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask, group uint32, ownGroup bool, raising *Owner, policy uint32) int64 {
 	closeAll, setPgroup, setSID := flags&spawnCloexecDefault != 0, flags&spawnSetPgroup != 0, flags&spawnSetSID != 0
 	p.quiesce(true)
 	m := p.m
@@ -751,6 +758,10 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		stopf("execve of %s: %v", abs, err)
 	}
 	m.procs = m.procs[:len(m.procs)-1] // where newProcess put it
+	// forkproc clears p_pcaction. Plain exec retains the delay flag;
+	// POSIX_SPAWN_SETEXEC installs the supplied policy and clears delay.
+	next.control.Policy = policy
+	next.control.DelayIdleSleep = flags&spawnSetExec == 0 && p.control.DelayIdleSleep
 	next.pid, next.parent, next.ppid, next.began = p.pid, p.parent, p.ppid, p.began
 	next.cwd, next.usage, next.early, next.pgroup, next.childrenUsed = cwd, p.usage, p.early, p.pgroup, p.childrenUsed
 	if setPgroup {
@@ -1255,6 +1266,7 @@ func (p *Process) fork() *Process {
 	child.signed, child.platform, child.platformID, child.sdk, child.signedFlags, child.textOff, child.team, child.cdhash = p.signed, p.platform, p.platformID, p.sdk, p.signedFlags, p.textOff, p.team, p.cdhash
 	child.started, child.argc = p.started, p.argc // a copy has its parent's stack
 	p.handOn(child, true)
+	child.control.DelayIdleSleep = p.control.DelayIdleSleep
 	child.sigactions = p.sigactions
 	child.threadStart, child.wqThread, child.pthreadSize, child.tsdOffset, child.portOffset = p.threadStart, p.wqThread, p.pthreadSize, p.tsdOffset, p.portOffset
 	child.inodes = maps.Clone(p.inodes)

@@ -953,6 +953,7 @@ type snapProcess struct {
 	Policy      snapTaskPolicy
 	TargetTID   uint32
 	Registered  [3]snapCarried
+	Control     procControl
 	Dirtying    uint32
 	FDRoom      int
 	Lineage     snapLineage
@@ -3004,6 +3005,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		TaskReadID: e.portID(p.taskRead),
 		Policy:     snapTaskPolicy{Suppression: p.policy.suppression, Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
 		TargetTID:  e.threadID(p.target),
+		Control:    p.control,
 		Dirtying:   uint32(p.dirtying),
 		FDRoom:     p.fdRoom,
 		Lineage: snapLineage{
@@ -5579,6 +5581,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	for i, c := range ps.Registered {
 		p.registered[i] = d.decodeCarried(c)
 	}
+	p.control = ps.Control
 	p.dirtying, p.fdRoom = dirtyTracking(ps.Dirtying), ps.FDRoom
 	p.lineage = lineage{
 		uuid: ps.Lineage.UUID, unique: ps.Lineage.Unique, parentUnique: ps.Lineage.ParentUnique,

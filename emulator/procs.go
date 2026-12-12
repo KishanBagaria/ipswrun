@@ -36,6 +36,7 @@ const (
 
 // procRecord is what a struct kinfo_proc says of one process.
 type procRecord struct {
+	control            procControl
 	pid, parent, group uint32
 	uid, gid           uint32 // effective
 	otherIDs                  // real and saved
@@ -56,6 +57,9 @@ func (r procRecord) bytes() []byte {
 	le.PutUint64(b[0:], uint64(r.began.Unix())) // p_starttime
 	le.PutUint32(b[8:], uint32(r.began.Nanosecond()/1000))
 	flags := uint32(procLP64)
+	if r.control.DelayIdleSleep {
+		flags |= delayIdleSleep
+	}
 	if r.execed {
 		flags |= procExeced
 	}
@@ -87,7 +91,7 @@ func (r procRecord) bytes() []byte {
 
 // record is what the kernel says of a process that is there.
 func (p *Process) record() procRecord {
-	r := procRecord{pid: p.pid, parent: p.parentPID(), group: p.group(), uid: p.uid, gid: p.gid, otherIDs: p.ids(),
+	r := procRecord{control: p.control, pid: p.pid, parent: p.parentPID(), group: p.group(), uid: p.uid, gid: p.gid, otherIDs: p.ids(),
 		name: p.name, began: p.began, state: procRunning + 2*uint8(truth(p.stopped)), // SSTOP is 4, as measured
 		execed: p.execed || p.parent == nil, nice: int8(p.nice), leads: p.sessionOf() == p.pid, files: len(p.fds)}
 	if p.exited {
@@ -643,6 +647,10 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, name uint32, buf, size ui
 		fdSemInfo       = 4
 		fdShmInfo       = 5
 		fdPipeInfo      = 6
+		fdKqueueInfo    = 7
+		fdAppleTalkInfo = 8
+		fdKqueueExtInfo = 9
+		fdChannelInfo   = 10
 	)
 	byPort := a[0] == 6
 	var need uint32
@@ -665,12 +673,22 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, name uint32, buf, size ui
 		need = 1192
 	case fdPipeInfo:
 		need = 184
-	case 7, 8, 10:
+	case fdKqueueInfo, fdAppleTalkInfo, fdKqueueExtInfo, fdChannelInfo:
 		if byPort {
 			return -eINVAL
 		}
-		p.unimplemented(fmt.Sprintf("proc_info call 3, flavor %d", flavor), a)
-		return -eNOSYS
+		switch flavor {
+		case fdKqueueInfo:
+			need = 168
+		case fdAppleTalkInfo:
+			need = 160
+		case fdKqueueExtInfo:
+			if buf != 0 {
+				need = knoteInfoSize
+			}
+		case fdChannelInfo:
+			need = 56
+		}
 	default:
 		return -eINVAL
 	}
@@ -690,6 +708,14 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, name uint32, buf, size ui
 	}
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
+	}
+	switch flavor {
+	case fdAppleTalkInfo:
+		return -eINVAL // XNU checks the size but has no handler.
+	case fdChannelInfo:
+		return -eBADF // No DTYPE_CHANNEL descriptors.
+	case fdKqueueInfo, fdKqueueExtInfo:
+		return p.procKqueueInfo(about, name, flavor == fdKqueueExtInfo, buf, uint32(size), a)
 	}
 	n := uint64(name)
 	var f fd
@@ -717,8 +743,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, name uint32, buf, size ui
 			}
 			return -eNOTSOCK
 		}
-		p.unimplemented(fmt.Sprintf("proc_info call %d, socket information", a[0]), a)
-		return -eNOSYS
+		return p.procSocketInfo(f, about.fillFileInfo(n, f, byPort), buf, a)
 	case fdSemInfo:
 		sf, ok := f.(*semFD)
 		if !ok {

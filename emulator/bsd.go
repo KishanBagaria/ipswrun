@@ -3044,12 +3044,8 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	if callnum == 15 { // PROC_INFO_CALL_SET_DYLD_IMAGES
 		return 0
 	}
-	// Everything else is asked about a process, which may be another: a daemon asks about its
-	// client. One that has ended is not there to ask of, waited for or not. launchd is, and being
-	// root's says less of itself to a user: what it says in short, and where its program is.
-	// That (call 2, PROC_INFO_CALL_PIDINFO) and what a process sets of itself (5) and of its
-	// work in hand (8, see procctl.go) are answered: any other call stops and names itself,
-	// whatever its second argument is, which is not always a pid.
+	// The second argument is a selector for LISTPIDS and a PID for
+	// process queries. Each call has its own lookup and permission rules.
 	switch callnum {
 	case 1:
 		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size)
@@ -3063,9 +3059,11 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 		p.unimplemented(fmt.Sprintf("proc_info call 4, flavor %d (as root)", flavor), a)
 		return -eNOSYS
 	case 5:
-		return p.procSetControl(uint32(a[1]), flavor, buf, size, a)
+		return p.procSetControl(uint32(a[1]), flavor, a[3], buf, size)
+	case 7:
+		return p.procTerminate(uint32(a[1]))
 	case 8:
-		return p.procDirtyControl(uint32(a[1]), flavor, a[3], a)
+		return p.procDirtyControl(uint32(a[1]), flavor, a[3])
 	case 9: // PROC_INFO_CALL_PIDRUSAGE (proc_pid_rusage)
 		return p.pidRusage(uint32(a[1]), flavor, buf, a)
 	default:
@@ -3263,10 +3261,14 @@ func (p *Process) listDynKqueues(about *Process, buf, size uint64) int64 {
 
 // infoFlags are a process's flags as proc_pidinfo has them.
 func (r procRecord) infoFlags() uint32 {
+	flags := uint32(procInfoLP64) | r.control.Policy<<9
 	if r.execed {
-		return procInfoLP64 | procInfoExec
+		flags |= procInfoExec
 	}
-	return procInfoLP64
+	if r.control.DelayIdleSleep {
+		flags |= delayIdleSleep
+	}
+	return flags
 }
 
 // shortInfo is a struct proc_bsdshortinfo: pid, parent, group, state, the name, flags, and the

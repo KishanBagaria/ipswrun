@@ -53,9 +53,7 @@ func (p *Process) memoryPriority(command, pid uint32, buf, size uint64, a []uint
 	// or an idle-exit process whose aging band is not modeled.
 	out := make([]byte, 0, uint64(len(tasks))*entry)
 	for _, q := range tasks {
-		if q.plist != nil || q.dirtying&dirtyIdleExit != 0 || q.hasEntitlementAny(
-			"com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.increased-debugging-memory-limit",
-			"com.apple.private.memory.legacy_footprint", "com.apple.developer.memory.ios13extended_footprint") {
+		if q.plist != nil || q.dirtying&dirtyIdleExit != 0 || q.hasMemoryLimitOverride() {
 			p.unimplemented("memorystatus_control priority with job, aging or memory limit overrides", a)
 			return -eNOSYS
 		}
@@ -63,7 +61,7 @@ func (p *Process) memoryPriority(command, pid uint32, buf, size uint64, a []uint
 		var state uint32
 		if q.dirtying&dirtyTracked != 0 {
 			state = tracked
-			if q.dirtying&dirtyHasWork != 0 {
+			if q.dirtying&dirtyBusy != 0 {
 				state |= dirty | active
 			}
 		} else if !q.managed {

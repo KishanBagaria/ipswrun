@@ -1,0 +1,4 @@
+before available 0
+resident available 0
+released available 0
+tracked available 0

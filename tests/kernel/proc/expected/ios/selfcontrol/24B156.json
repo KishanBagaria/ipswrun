@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "flavor 0 arg 0 result -45 full 0 short 0 delay 0\nflavor 1 arg 0 result 0 full 0 short 0 delay 0\nflavor 1 arg 1 result 0 full 200 short 200 delay 0\nflavor 1 arg 2 result 0 full 400 short 400 delay 0\nflavor 1 arg 3 result 0 full 600 short 600 delay 0\nflavor 1 arg 4 result -22 full 600 short 600 delay 0\nflavor 1 arg 100000001 result 0 full 200 short 200 delay 0\nflavor 4 arg 1 result -45 full 200 short 200 delay 0\nfork full 0 short 0 delay 0\nflavor 1 arg 2 result 0 full 400 short 400 delay 0\nexec full 0 short 0 delay 0\nspawn full 600 short 600 delay 0\nflavor 1 arg 0 result 0 full 0 short 0 delay 0\nflavor 4 arg 0 result -45 full 0 short 0 delay 0\nflavor 5 arg 0 result -45 full 0 short 0 delay 0\nflavor 99 arg 0 result -45 full 0 short 0 delay 0\n",
+  "version": "27.2.1"
+}

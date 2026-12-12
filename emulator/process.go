@@ -618,11 +618,12 @@ type Process struct {
 	// The port its own task may be read by (task_read_for_pid of itself), while it has a right
 	// to it.
 	taskRead   *port
-	policy     taskPolicy    // what it asked of how it is run (see taskpolicy.go)
-	target     *thread       // of a request to a thread's port: the thread
-	asked      message       // the request to a port of the kernel's that is being answered
-	registered [3]carried    // the ports it keeps for whoever asks (see kernelports.go)
-	msynced    []hostFile    // the files whose pages the msync being answered wrote out
+	policy     taskPolicy // what it asked of how it is run (see taskpolicy.go)
+	target     *thread    // of a request to a thread's port: the thread
+	asked      message    // the request to a port of the kernel's that is being answered
+	registered [3]carried // the ports it keeps for whoever asks (see kernelports.go)
+	msynced    []hostFile // the files whose pages the msync being answered wrote out
+	control    procControl
 	dirtying   dirtyTracking // what it told the kernel of having work in hand (see procctl.go)
 	fdRoom     int           // how many places its table of descriptors has (see procs.go)
 	lineage                  // what tells it from every other process there has been (see lineage.go)

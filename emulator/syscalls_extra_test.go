@@ -812,10 +812,26 @@ func TestMlockAndMemorystatus(t *testing.T) {
 		if got := p.result(t, "memorystatus_available_memory"); got != 0 {
 			t.Errorf("memorystatus_available_memory(macOS) = %d, want 0", got)
 		}
-		// Embedded platforms stop on memorystatus_available_memory rather than returning 0.
 		p.cache = &dyldcache.Cache{Platform: dyldcache.IOS}
-		if _, _, stopped := p.trap(number(t, "memorystatus_available_memory")); stopped == "" {
-			t.Errorf("memorystatus_available_memory(iOS) did not stop")
+		for _, tc := range []struct {
+			tracked, managed bool
+			used, want       uint64
+		}{
+			{false, false, 0, 2047 << 20},
+			{false, false, pageSize, 2047<<20 - pageSize},
+			{false, false, 2048 << 20, 0},
+			{true, false, 0, 0},
+			{true, true, pageSize, 2047<<20 - pageSize},
+		} {
+			p.dirtying = 0
+			if tc.tracked {
+				p.dirtying = dirtyTracked
+			}
+			p.managed = tc.managed
+			p.footprint.Total = pageLedger{Credit: tc.used}
+			if got := sysMemorystatusAvailableMemory(p, nil); got != int64(tc.want) {
+				t.Errorf("available memory %+v: got %d", tc, got)
+			}
 		}
 		p.cache = nil
 	})

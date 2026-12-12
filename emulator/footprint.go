@@ -13,7 +13,7 @@ type physicalMemory struct {
 }
 
 func (p *Process) settleDirtyTime(now uint64) {
-	if p.dirtying&dirtyHasWork != 0 {
+	if p.dirtying&dirtyBusy != 0 {
 		p.footprint.DirtyTime += uint64(tickDuration(int64(now - p.footprint.DirtyStart)))
 		p.footprint.DirtyStart = now
 	}

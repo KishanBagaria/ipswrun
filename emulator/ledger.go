@@ -177,7 +177,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 					// receive a spawn-time conclave limit.
 					l = pageLedger{}
 				case "phys_footprint":
-					if task.hasEntitlementAny("com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.increased-debugging-memory-limit", "com.apple.private.memory.legacy_footprint", "com.apple.developer.memory.ios13extended_footprint") {
+					if task.hasMemoryLimitOverride() {
 						p.unimplemented("ledger footprint limit with memory entitlement", a)
 						return -eNOSYS
 					}

@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 788 sites across 112 files |
-| Structured `// limit(...)` annotations | 189 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 789 sites across 114 files |
+| Structured `// limit(...)` annotations | 190 |
 | Source-comment epistemic caveats | 204 (83 source-only, 11 sip-off, 21 ios-unmeasured, 88 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -142,9 +142,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
-| [`emulator/procctl.go`](emulator/procctl.go) | 19 | unimplemented |
-| [`emulator/procs.go`](emulator/procs.go) | 8 | unimplemented |
+| [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
+| [`emulator/prockqueue.go`](emulator/prockqueue.go) | 3 | unimplemented |
+| [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
+| [`emulator/procsocket.go`](emulator/procsocket.go) | 5 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
@@ -1321,41 +1323,45 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procctl.go</code> (19)</summary>
+<summary><code>emulator/procctl.go</code> (14)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.procDirtyControl` | `unimplemented` | proc_info call 8 (keeping track of work in hand) of another process, flavor %d |
-| `Process.procDirtyControl` | `unimplemented` | proc_info call 8 (keeping track of work in hand), flavor %d |
-| `Process.procDirtyControl` | `unimplemented` | proc_info call 8 keeping track with %#x, to be ended as soon as it has no work or what is beyond that |
-| `Process.procSetControl` | `unimplemented` | proc_info call 5 (what a process sets of itself), flavor %d |
 | `Process.sandboxStorageClass` | `unimplemented` | a class of storage (<name>) checked by a user |
 | `Process.sandboxStorageClass` | `unimplemented` | the class of storage of a file that is not under the home or a mount |
 | `Process.sandboxStorageClass` | `unimplemented` | the class of storage of a file that is not under the home or a mount |
 | `sysIdentitysvc` | `unimplemented` | identitysvc with the resolver's answer to a question the kernel never asked |
-| `sysMemorystatusAvailableMemory` | `unimplemented` | memorystatus_available_memory on embedded platform |
+| `sysMemorystatusAvailableMemory` | `unimplemented` | memorystatus_available_memory with job or entitlement memory limits |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command %d |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 16 of launchd, to say it is managed |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of a process whose entitlements raise its limit |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel or launchd |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 8 of launchd |
-| `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of kind %d |
-| `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of the kernel, pid 0 |
-| `sysProcRlimitControl` | `unimplemented` | resetting launchd footprint interval |
+| `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control CPUMON_MAKE_FATAL |
+| `sysProcRlimitControl` | `unimplemented` | resetting footprint interval of system pid %d |
 | `sysProcessPolicy` | `unimplemented` | process_policy of launchd as root |
 | `sysProcessPolicy` | `unimplemented` | process_policy scope %d action %d policy %d subtype %d |
 
 </details>
 
 <details>
-<summary><code>emulator/procs.go</code> (8)</summary>
+<summary><code>emulator/prockqueue.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.procKnotes` | `unimplemented` | proc_info extended knote filter %d |
+| `Process.procKnotes` | `unimplemented` | proc_info extended knote with deferred deletion, vanish or QoS |
+| `Process.procKqueueInfo` | `unimplemented` | proc_info of an active workqueue kqueue |
+
+</details>
+
+<details>
+<summary><code>emulator/procs.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.listFDs` | `unimplemented` | descriptor table size missing from an older snapshot |
 | `Process.pidFDInfo` | `unimplemented` | proc_info call %d of pid %d as root, flavor %d |
-| `Process.pidFDInfo` | `unimplemented` | proc_info call %d, socket information |
-| `Process.pidFDInfo` | `unimplemented` | proc_info call 3, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of launchd as root, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of pid 0 as root, flavor %d |
 | `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid by root |
@@ -1369,6 +1375,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.procShmInfo` | `unimplemented` | POSIX shared memory record missing from an older snapshot |
+
+</details>
+
+<details>
+<summary><code>emulator/procsocket.go</code> (5)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local datagram with queued mbufs or a flushed receive buffer |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local stream with queued mbufs |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local stream without a live receive side |
+| `Process.procSocketInfo` | `unimplemented` | proc_info socket information for %T |
+| `Process.procSocketInfo` | `unimplemented` | proc_info socket information for a host descriptor |
 
 </details>
 
@@ -1918,6 +1937,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
+| `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
+| `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
 | `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
@@ -2038,9 +2059,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
-| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
+| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
-| `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |

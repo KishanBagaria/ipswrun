@@ -78,9 +78,13 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 	return p.datagramConnect(f.sock, path)
 }
 
-func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
+func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
 	f.sock.lastPID = p.pid
-	return p.datagramSend(f, data, flags, 0, 0)
+	n := p.datagramSend(f, data, flags, 0, 0)
+	if written && n > 0 { // FWASWRITTEN in XNU sys_generic.c, unlike send(2)
+		f.flags |= flagWritten
+	}
+	return n
 }
 
 func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {

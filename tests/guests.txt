@@ -48,6 +48,7 @@ entrycontrol	tests/kernel/system	macos,ios
 namedpurge	tests/kernel/system	macos,ios
 tagledger	tests/kernel/system	macos,ios
 uplledger	tests/kernel/system	macos,ios
+availablemem	tests/kernel/system	macos,ios
 dirtyledger	tests/kernel/system	macos,ios
 purgeledger	tests/kernel/system	macos,ios
 footledger	tests/kernel/system	macos,ios
@@ -182,6 +183,11 @@ posixipc	tests/kernel/memory	macos,ios
 # power registers for the system's power by a library an iPhone's SDK does not give, and none was there to measure.
 power	tests/kernel/mach	macos
 procargs	tests/kernel/proc	macos,ios
+rlimitctl	tests/kernel/proc	macos,ios
+prockqueue	tests/kernel/proc	macos,ios
+procsocket	tests/kernel/proc	macos,ios
+dirtychild	tests/kernel/proc	macos,ios
+selfcontrol	tests/kernel/proc	macos,ios
 procctl	tests/kernel/proc	macos,ios
 # procinfo is built against a header the iOS SDK does not have.
 procinfo	tests/kernel/proc	macos

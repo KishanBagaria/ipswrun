@@ -11,31 +11,51 @@ import (
 // it (xnu's proc_setcontrol, proc_dirtycontrol and memorystatus_dirty_*) and as macOS 27.2.1
 // was measured to answer each thing (tests/kernel/proc/procctl.c).
 
-// procSetControl is proc_info's call 5, of which the one thing asked is a name for the thread
-// that asks (pthread_setname_np): of up to 63 bytes (ENAMETOOLONG), and of the caller's own
-// process (EINVAL). The name is kept for the thread. A process may also say that it is one that
-// sees to what others use when memory is short (3, PROC_SELFSET_VMRSRCOWNER, as loginwindow
-// does): root's alone to say, EPERM of a user whatever else is passed, as measured; of root the
-// source sets a mark that lets the process undo what was done to others for memory's sake
-// (proc_resetpcontrol), which nothing here does to any. The other things it may set stop.
-func (p *Process) procSetControl(pid uint32, flavor, buf, size uint64, a []uint64) int64 {
-	const threadName, resourceOwner, longest = 2, 3, 63
-	switch {
-	case pid != p.pid:
+// procControl records resource-starvation policy independently of an
+// action being taken. XNU exposes the policy in both BSD info records.
+// limit(diverge): Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions.
+type procControl struct {
+	Policy          uint32
+	DelayIdleSleep  bool
+	VMResourceOwner bool
+}
+
+const delayIdleSleep = 0x40000 // P_DELAYIDLESLEEP and PROC_FLAG_DELAYIDLESLEEP
+
+func (p *Process) procSetControl(pid uint32, flavor, arg, buf, size uint64) int64 {
+	if pid != p.pid {
 		return -eINVAL
-	case flavor == resourceOwner && p.uid != 0:
-		return -ePERM
-	case flavor == resourceOwner:
-		// limit(unmeasured): root's proc_info call 5 flavor 3 (PROC_SELFSET_VMRSRCOWNER) succeeds as the kernel's source has it; only a user's EPERM was measured
-		return 0
-	case flavor != threadName:
-		p.unimplemented(fmt.Sprintf("proc_info call 5 (what a process sets of itself), flavor %d", flavor), a)
-		return -eNOSYS
-	case size > longest:
-		return -eNAMETOOLONG
 	}
-	name, _, _ := bytes.Cut(p.read(buf, size), []byte{0}) // as far as its first zero
-	p.current.name = string(name)
+	switch flavor {
+	case 1: // PROC_SELFSET_PCONTROL
+		if uint32(arg) > 3 {
+			return -eINVAL
+		}
+		p.control.Policy = uint32(arg)
+	case 2: // PROC_SELFSET_THREADNAME
+		size = uint64(uint32(size))
+		if size > 63 {
+			return -eNAMETOOLONG
+		}
+		if !p.readableAll(buf, size) {
+			return -eFAULT
+		}
+		name, _, _ := bytes.Cut(p.read(buf, size), []byte{0})
+		p.current.name = string(name)
+	case 3: // PROC_SELFSET_VMRSRCOWNER
+		if p.uid != 0 {
+			return -ePERM
+		}
+		// limit(unmeasured): Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol.
+		p.control.VMResourceOwner = true
+	case 4: // CONFIG_DELAY_IDLE_SLEEP in MASTER.arm64.MacOSX
+		if p.cache != nil && p.cache.Platform.Embedded() {
+			return -eNOTSUP
+		}
+		p.control.DelayIdleSleep = uint32(arg) != 0
+	default:
+		return -eNOTSUP
+	}
 	return 0
 }
 
@@ -50,6 +70,9 @@ type dirtyTracking uint32
 const (
 	dirtyTracked, dirtyIdleExit, dirtyHasWork, dirtyLaunching dirtyTracking = 1, 2, 4, 8
 	dirtyTerminated                                           dirtyTracking = 0x100
+	dirtyExternal                                             dirtyTracking = 0x200 // P_DIRTY_SHUTDOWN, hidden from PROC_DIRTYCONTROL_GET
+	dirtyShutdownOnClean                                      dirtyTracking = 0x400
+	dirtyBusy                                                               = dirtyHasWork | dirtyExternal
 )
 
 // terminate is the kernel's part when launchd ends a job (proc_terminate, and xnu's
@@ -60,55 +83,85 @@ const (
 // no work left (libxpc).
 func (p *Process) terminate() int {
 	p.dirtying |= dirtyTerminated
-	if p.dirtying&dirtyTracked != 0 && p.dirtying&dirtyHasWork == 0 {
+	if p.dirtying&dirtyTracked != 0 && p.dirtying&dirtyBusy == 0 {
 		return sigKill
 	}
 	return sigTERM
 }
 
-// procDirtyControl is proc_info's call 8, of the caller's own process: keeping track (1), having
-// work or none (2), what it is (3), and giving up that it is starting or put off (4). Before it
-// keeps track there is nothing to set or give up (EINVAL), and what it says is 0; saying again
-// what it has said of its work is EALREADY. Being put off is taken and changes nothing that is
-// said back. Of launchd and of the kernel a user is refused keeping track (EPERM), and the
-// kernel says 0; of no process it is ESRCH. One that was asked to end (see terminate) may not
-// start keeping track or say it has work (EBUSY), and is killed when it says it has none, as
-// xnu's memorystatus_dirty_track and memorystatus_dirty_set have it. What was not measured
-// stops: any other process,
-// one that has ended, and being ended as soon as it has no work (0x20), which a Mac's kernel
-// does at once to one that has none.
-func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) int64 {
-	const track, set, get, clear = 1, 2, 3, 4
-	const tracked, idleExit, deferred, launching, deferAlways = 1, 2, 4, 8, 0x10 // what is asked for
-	if pid != p.pid {
-		about := p.m.process(pid)
-		switch {
-		case (pid == launchdPID || pid == 0) && flavor == track && p.uid != 0:
-			return -ePERM
-		case pid == 0 && flavor == get:
-			return 0
-		case pid != launchdPID && pid != 0 && about == nil && p.m.ended(pid) == nil:
-			return -eSRCH
-		}
-		p.unimplemented(fmt.Sprintf("proc_info call 8 (keeping track of work in hand) of another process, flavor %d", flavor), a)
-		return -eNOSYS
+// cansignal_nomac compares the sender's real or effective UID with the
+// target's real or saved UID for SIGKILL. The caller checks PID 1 separately.
+func (p *Process) mayTerminate(q *Process) bool {
+	sender, target := p.ids(), q.ids()
+	return p == q || p.uid == 0 || p.uid == target.ruid || p.uid == target.svuid ||
+		sender.ruid == target.ruid || sender.ruid == target.svuid
+}
+
+// PROC_INFO_CALL_TERMINATE returns the signal selected by memorystatus.
+func (p *Process) procTerminate(pid uint32) int64 {
+	if int32(pid) <= 0 {
+		return -eINVAL
 	}
-	d, with := &p.dirtying, uint32(arg)
+	if pid == launchdPID || pid == p.pid {
+		return -ePERM
+	}
+	q := p.m.process(pid)
+	if q == nil {
+		return -eSRCH
+	}
+	if !p.mayTerminate(q) {
+		return -ePERM
+	}
+	sig := q.terminate()
+	q.sendSignal(pendingSignal{sig: uint64(sig), status: int32(sig)})
+	return int64(sig)
+}
+
+// proc_dirtycontrol allows a parent to enroll its child. Only GET looks up
+// zombies. XNU keeps a separate shutdown assertion for an external SET.
+// tests/kernel/proc/dirtychild.c exercises both assertions and their release.
+func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64) int64 {
+	const track, set, get, clear = 1, 2, 3, 4
+	const tracked, idleExit, deferred, launching, deferAlways, shutdown = 1, 2, 4, 8, 0x10, 0x20
+	q := p.m.process(pid)
+	if pid == p.pid {
+		q = p
+	}
+	if q == nil && flavor == get {
+		if z := p.m.ended(pid); z != nil && z.unwaited() {
+			q = z
+		}
+	}
+	if q == nil && pid != 0 && pid != launchdPID {
+		return -eSRCH
+	}
+	if flavor < track || flavor > clear {
+		// The kernel switch has no default case (measured with flavor 99).
+		return 0
+	}
+	if q == nil {
+		// P_MEMSTAT_INTERNAL tasks cannot opt into dirty tracking.
+		if flavor == get {
+			return 0
+		}
+		return -ePERM
+	}
+	if (flavor == set || flavor == clear) && !p.mayTerminate(q) {
+		return -ePERM
+	}
+	d, with := &q.dirtying, uint32(arg)
+	kill := false
 	switch flavor {
 	case track:
-		// limit(unmeasured): EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source.
+		if p != q && q.parentPID() != p.pid && p.uid != 0 {
+			return -ePERM
+		}
 		if *d&dirtyTerminated != 0 {
 			return -eBUSY
 		}
-		// To be ended when idle, and to be starting, are for one that keeps track; being put
-		// off is one way or the other, and for one that may be ended when idle.
 		off := with & (deferred | deferAlways)
-		switch {
-		case with&(idleExit|launching) != 0 && with&tracked == 0, off == deferred|deferAlways, off != 0 && with&idleExit == 0:
+		if with&(idleExit|launching) != 0 && with&tracked == 0 || off == deferred|deferAlways || off != 0 && with&idleExit == 0 {
 			return -eINVAL
-		case with&^(tracked|idleExit|deferred|launching|deferAlways) != 0:
-			p.unimplemented(fmt.Sprintf("proc_info call 8 keeping track with %#x, to be ended as soon as it has no work or what is beyond that", with), a)
-			return -eNOSYS
 		}
 		if with&tracked != 0 {
 			*d |= dirtyTracked
@@ -119,29 +172,37 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 		if with&launching != 0 {
 			*d |= dirtyLaunching
 		}
+		if with&shutdown != 0 {
+			*d |= dirtyShutdownOnClean
+			kill = *d&dirtyTracked != 0 && *d&dirtyBusy == 0
+		}
 	case set:
-		switch has := *d&dirtyHasWork != 0; {
+		flag := dirtyHasWork
+		if p != q {
+			flag = dirtyExternal
+		}
+		switch {
 		case *d&dirtyTracked == 0:
 			return -eINVAL
 		case with != 0 && *d&dirtyTerminated != 0:
 			return -eBUSY
-		case has == (with != 0):
+		case (*d&flag != 0) == (with != 0):
 			return -eALREADY
 		}
 		now := p.m.clock.ticks()
-		if with != 0 {
-			p.footprint.DirtyStart = now
-		} else {
-			p.settleDirtyTime(now)
-			p.footprint.DirtyStart = 0
+		if *d&dirtyBusy == 0 {
+			q.footprint.DirtyStart = now
+		} else if *d&dirtyBusy == flag {
+			q.settleDirtyTime(now)
+			q.footprint.DirtyStart = 0
+			kill = flag == dirtyExternal || *d&dirtyShutdownOnClean != 0
 		}
-		*d ^= dirtyHasWork
-		if *d&(dirtyHasWork|dirtyTerminated) == dirtyTerminated {
-			p.note("  killed, as it was asked to end and has no more work in hand")
-			p.sendSignal(pendingSignal{sig: sigKill, status: sigKill})
+		*d ^= flag
+		if flag == dirtyHasWork && with == 0 && *d&dirtyTerminated != 0 {
+			kill = true
 		}
 	case get:
-		return int64(*d &^ dirtyTerminated)
+		return int64(*d & (dirtyTracked | dirtyIdleExit | dirtyLaunching | dirtyHasWork))
 	case clear:
 		if *d&dirtyTracked == 0 || with&(launching|deferred|deferAlways) == 0 {
 			return -eINVAL
@@ -149,47 +210,56 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 		if with&launching != 0 {
 			*d &^= dirtyLaunching
 		}
-	default:
-		p.unimplemented(fmt.Sprintf("proc_info call 8 (keeping track of work in hand), flavor %d", flavor), a)
-		return -eNOSYS
+	}
+	if kill {
+		*d |= dirtyTerminated
+		q.sendSignal(pendingSignal{sig: sigKill, status: sigKill})
 	}
 	return 0
 }
 
 // sysProcRlimitControl is proc_rlimit_control(pid, kind, argument).
-// Kind 1 (RLIMIT_WAKEUPS_MONITOR): the kernel takes it and keeps nothing (tests/kernel/proc/daemonasks.c).
+// Kind 1 is retired. Kind 2 takes a flag in the low word of the argument,
+// not a pointer (kern_resource.c and task_cpu_usage_monitor_ctl).
 // Kind 3 (RLIMIT_THREAD_CPULIMITS): per-thread CPU cap packed into uint32(argument) as
 // (ms_refill<<8)|percentage; as measured on macOS 27.2.1, only pid == -1 is accepted (own or child
 // pid is EINVAL), percentage must be 1..99 and ms_refill > 0 (otherwise EINVAL).
 // Kind 4 (RLIMIT_FOOTPRINT_INTERVAL): resets the footprint interval peak; as measured on macOS
 // 27.2.1, accepts pid == -1, self, or another owned process, and requires uint32(argument)&1 != 0
 // (FOOTPRINT_INTERVAL_RESET, otherwise EINVAL).
-// Another user's process is EACCES, none ESRCH, and an unknown kind is EINVAL. Kind 2 (process CPU
-// monitor) stops as unmeasured.
+// Another user's process is EACCES, none ESRCH, and an unknown kind is EINVAL.
 func sysProcRlimitControl(p *Process, a []uint64) int64 {
 	const (
 		wakeups           = 1
+		cpuUsageMonitor   = 2
 		threadCPULimits   = 3
 		footprintInterval = 4
-		last              = 4
+		makeFatal         = 0x1000
 	)
 	pid, kind := int32(a[0]), uint32(a[1])
 	about := p
-	if pid == 0 {
-		p.unimplemented("proc_rlimit_control of the kernel, pid 0", a)
-		return -eNOSYS
-	}
 	if pid != -1 && uint32(pid) != p.pid {
-		if about = p.m.process(uint32(pid)); about == nil && uint32(pid) != launchdPID {
+		// proc_find(0) returns kernproc. Like launchd, it is owned by root.
+		if about = p.m.process(uint32(pid)); about == nil && pid != 0 && uint32(pid) != launchdPID {
 			return -eSRCH
 		}
 	}
-	switch {
-	case p.uid != 0 && (about == nil || about.uid != p.uid): // launchd is root's
+	ruid := p.ids().ruid
+	if p.uid != 0 && ruid != 0 && (about == nil || (about.uid != p.uid && about.uid != ruid)) {
 		return -eACCES
-	case kind == wakeups:
+	}
+	switch kind {
+	case wakeups:
+		// XNU ignores even WAKEMON_DISABLE and WAKEMON_GET_PARAMS.
+		// Neither the argument nor the interrupt ledger changes.
 		return 0
-	case kind == threadCPULimits:
+	case cpuUsageMonitor:
+		if uint32(a[2])&makeFatal == 0 {
+			return -eINVAL
+		}
+		p.unimplemented("proc_rlimit_control CPUMON_MAKE_FATAL", a)
+		return -eNOSYS
+	case threadCPULimits:
 		if pid != -1 {
 			return -eINVAL
 		}
@@ -199,19 +269,16 @@ func sysProcRlimitControl(p *Process, a []uint64) int64 {
 			return -eINVAL
 		}
 		return 0
-	case kind == footprintInterval:
+	case footprintInterval:
 		if uint32(a[2])&1 == 0 { // FOOTPRINT_INTERVAL_RESET
 			return -eINVAL
 		}
 		if about == nil {
-			p.unimplemented("resetting launchd footprint interval", a)
+			p.unimplemented(fmt.Sprintf("resetting footprint interval of system pid %d", pid), a)
 			return -eNOSYS
 		}
 		about.footprint.Interval = about.footprint.Total.balance()
 		return 0
-	case kind > wakeups && kind <= last:
-		p.unimplemented(fmt.Sprintf("proc_rlimit_control of kind %d", kind), a)
-		return -eNOSYS
 	}
 	return -eINVAL
 }
@@ -395,11 +462,9 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 		case limit > 0:
 			return int64(limit)
 		}
-		for _, raises := range []string{"com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.increased-debugging-memory-limit", "com.apple.private.memory.legacy_footprint", "com.apple.developer.memory.ios13extended_footprint"} {
-			if strings.Contains(about.entitlements, raises) {
-				p.unimplemented("memorystatus_control command 28 of a process whose entitlements raise its limit", a)
-				return -eNOSYS
-			}
+		if about.hasMemoryLimitOverride() {
+			p.unimplemented("memorystatus_control command 28 of a process whose entitlements raise its limit", a)
+			return -eNOSYS
 		}
 		if mb := p.defaultTaskMemlimitMB(); mb > 0 {
 			return int64(mb)
@@ -412,15 +477,33 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	return -ePERM
 }
 
-// sysMemorystatusAvailableMemory is memorystatus_available_memory() (syscall 534): on macOS
-// (built without CONFIG_JETSAM) XNU returns 0, as measured on macOS 27.2.1; embedded jetsam
-// behavior was not measured and stops.
+func (p *Process) hasMemoryLimitOverride() bool {
+	return p.hasEntitlementAny("com.apple.developer.kernel.increased-memory-limit",
+		"com.apple.developer.kernel.increased-debugging-memory-limit",
+		"com.apple.private.memory.legacy_footprint",
+		"com.apple.developer.memory.ios13extended_footprint")
+}
+
+// memorystatus_available_memory_internal excludes unmanaged processes
+// enrolled in dirty tracking (isApp in kern_memorystatus.h).
+// macOS returns zero without an explicit jetsam limit. On iOS an app with
+// no per-process override uses task_convert_phys_footprint_limit(-1).
 func sysMemorystatusAvailableMemory(p *Process, a []uint64) int64 {
-	if p.cache != nil && p.cache.Platform.Embedded() {
-		p.unimplemented("memorystatus_available_memory on embedded platform", a)
+	if p.cache == nil || !p.cache.Platform.Embedded() || !p.managed && p.dirtying&dirtyTracked != 0 {
+		return 0
+	}
+	if p.plist != nil || p.hasMemoryLimitOverride() {
+		p.unimplemented("memorystatus_available_memory with job or entitlement memory limits", a)
 		return -eNOSYS
 	}
-	return 0
+	mb := p.defaultTaskMemlimitMB()
+	if mb <= 0 {
+		// LEDGER_LIMIT_INFINITY shifted to MB and converted to int32
+		// is negative. XNU then rounds INT_MAX down to whole MiB.
+		mb = (1<<31 - 1) >> 20
+	}
+	limit := uint64(mb) << 20
+	return int64(limit - min(limit, p.footprint.Total.balance()))
 }
 
 // sysIdentitysvc is identitysvc(opcode, message), by which opendirectoryd makes itself the one

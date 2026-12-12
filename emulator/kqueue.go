@@ -281,6 +281,7 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	}
 	switch n.event.filter {
 	case filterUser:
+		n.event.data = c.data // filt_usertouch updates the saved data on every change
 		switch value := c.fflags & noteFlags; c.fflags & noteControl {
 		case noteAnd:
 			n.flags &= value
@@ -300,6 +301,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			q.changes++
 		}
 	case filterRead, filterWrite:
+		if _, pipe := p.fds[c.ident].(*pipeFD); pipe {
+			// filt_pipereadtouch and filt_pipewritetouch replace both
+			// saved fields, even on an EV_ENABLE without EV_ADD.
+			n.event.fflags, n.event.data = c.fflags, c.data
+		}
 		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
 			n.fresh = true
 			n.armDatagram(p, p.fds[c.ident])
