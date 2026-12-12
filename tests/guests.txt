@@ -170,6 +170,7 @@ lookup	tests/kernel/sockets	macos,ios
 # locks is rangelocks, proclocks, locklist and getunlock, each a part of it (tests/suite.h).
 locks	tests/kernel/locks	macos,ios
 timedrange	tests/kernel/locks	macos,ios
+flockwake	tests/kernel/locks	macos,ios
 imagelocks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 reclaimledger	tests/kernel/memory	macos,ios

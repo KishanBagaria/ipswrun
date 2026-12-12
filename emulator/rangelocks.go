@@ -36,6 +36,7 @@ type rangeLock struct {
 	owner       lockOwner
 	from, to    uint64 // to is past its last byte; all ones is to the end of the file, however long it gets
 	write       bool
+	wakeAll     bool // a range request has queued behind this whole-file lock
 }
 
 // rangeWait is a lock a thread waits to be given.
@@ -193,7 +194,7 @@ func (p *Process) setRangeUntil(f fd, arg uint64, wait, ofProcess bool, deadline
 				return -eDEADLK
 			}
 			p.current.rangeWait = &rangeWait{id: id, owner: owner, from: from, to: to, write: kind == lockWrite}
-			m.queue(p.current.rangeWait, held.owner)
+			m.queueBehind(p.current.rangeWait, held)
 			p.wait(waitRange, 0, deadline, timedOut)
 			if t := p.current; !deadline.IsZero() { // it waits no more, and those put behind it look for themselves
 				t.expired = func() result {
@@ -240,23 +241,31 @@ func (m *Machine) waitsFor(holder lockOwner, pid uint32) bool {
 // side by side or over one another of one kind is one lock.
 func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind int16) {
 	var kept []rangeLock
-	touched := false
+	touched, wakeAll := false, false
 	defer func() {
 		if touched { // those that waited behind what was changed look again
-			m.wakeBehind(id, owner, kind != lockNone)
+			m.wakeBehind(id, owner, wakeAll || kind != lockNone)
 		}
 	}()
-	for _, l := range m.ranges[id] {
+	for i, l := range m.ranges[id] {
 		if l.owner != owner || l.to <= from || to <= l.from {
 			kept = append(kept, l)
 			continue
 		}
+		if owner.whole && kind != lockNone {
+			// XNU keeps the lock and its waiters on an exact replacement.
+			// Only a downgrade can let blocked readers through.
+			m.ranges[id][i].write = kind == lockWrite
+			touched = l.write && kind == lockRead
+			return
+		}
 		touched = true
+		wakeAll = wakeAll || l.wakeAll
 		if l.from < from {
-			kept = append(kept, rangeLock{l.confinedPID, owner, l.from, from, l.write})
+			kept = append(kept, rangeLock{confinedPID: l.confinedPID, owner: owner, from: l.from, to: from, write: l.write})
 		}
 		if to < l.to {
-			kept = append(kept, rangeLock{l.confinedPID, owner, to, l.to, l.write})
+			kept = append(kept, rangeLock{confinedPID: l.confinedPID, owner: owner, from: to, to: l.to, write: l.write})
 		}
 	}
 	if kind != lockNone {
@@ -303,6 +312,15 @@ func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind 
 	}
 }
 
+// XNU lf_setlock clears F_WAKE1_SAFE when a non-flock request joins
+// the blocked list. A timeout does not restore it (macOS 27.2.1).
+func (m *Machine) queueBehind(w *rangeWait, held *rangeLock) {
+	if held.owner.whole && !w.owner.whole {
+		held.wakeAll = true
+	}
+	m.queue(w, held.owner)
+}
+
 // queue puts a waiter behind a holder's lock, last of those there unless it was there already.
 func (m *Machine) queue(w *rangeWait, on lockOwner) {
 	if w.seq == 0 || w.on != on || w.follows != nil {
@@ -330,7 +348,7 @@ func (m *Machine) rangeWaiters() []*thread {
 }
 
 // wakeBehind has those that wait behind a holder's lock on a file look again. When a lock on
-// the whole file is given up and only such locks wait behind it, the first alone is woken and
+// the whole file is given up and only such locks have waited behind it, the first alone is woken and
 // the rest are put behind that one, to wait until it has had the lock and given it up, even
 // those that could share it with it: as the source has it (F_WAKE1_SAFE) and as measured, of
 // two that waited to share a file and got it one after the other. Behind a lock that is
@@ -385,10 +403,9 @@ func (m *Machine) retryRanges() {
 			}
 		}
 		if at := m.against(w.id, w.owner, w.from, w.to, w.write); at != nil {
-			on := at.owner
-			m.queue(w, on)
+			m.queueBehind(w, at)
 			for _, b := range behind {
-				m.queue(b, on)
+				m.queueBehind(b, at)
 			}
 			continue
 		}
@@ -529,14 +546,22 @@ func (m *Machine) unlockOwner(id hostFile, owner lockOwner) {
 func (m *Machine) unlockRanges(owner *status) {
 	for id, locks := range m.ranges {
 		before := len(locks)
-		if locks = slices.DeleteFunc(locks, func(l rangeLock) bool { return l.owner.file == owner }); len(locks) == 0 {
+		wakeAll := false
+		locks = slices.DeleteFunc(locks, func(l rangeLock) bool {
+			if l.owner.file != owner {
+				return false
+			}
+			wakeAll = wakeAll || l.wakeAll
+			return true
+		})
+		if len(locks) == 0 {
 			delete(m.ranges, id)
 		} else {
 			m.ranges[id] = locks
 		}
 		if len(locks) != before {
 			m.wakeBehind(id, lockOwner{file: owner}, false)
-			m.wakeBehind(id, lockOwner{file: owner, whole: true}, false)
+			m.wakeBehind(id, lockOwner{file: owner, whole: true}, wakeAll)
 		}
 	}
 	m.retryRanges()

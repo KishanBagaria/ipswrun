@@ -1278,6 +1278,7 @@ type snapFSEvents struct {
 }
 
 type snapRangeLock struct {
+	WakeAll     bool
 	ConfinedPID uint32
 	PID, StID   uint32
 	Whole       bool
@@ -2378,6 +2379,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		out := make([]snapRangeLock, len(rls))
 		for i, rl := range rls {
 			out[i] = snapRangeLock{
+				WakeAll:     rl.wakeAll,
 				ConfinedPID: rl.confinedPID,
 				PID:         rl.owner.pid,
 				StID:        e.statusID(rl.owner.file),
@@ -5110,6 +5112,7 @@ func (d *snapDecoder) decode() error {
 		list := make([]rangeLock, len(kv.Val))
 		for i, rl := range kv.Val {
 			list[i] = rangeLock{
+				wakeAll:     rl.WakeAll,
 				confinedPID: rl.ConfinedPID,
 				owner:       lockOwner{pid: rl.PID, file: d.statuses[rl.StID], whole: rl.Whole},
 				from:        rl.From, to: rl.To, write: rl.Write,
