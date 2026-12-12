@@ -71,12 +71,12 @@ func (p *Process) watchVnode(c kevent) (*vnodeWatch, int64) {
 		// file's, is never told anything; one of the home, a mount or the data volume is the
 		// host's link, which a call that removes or renames its name tells by the link's own
 		// file and not what it leads to.
-		var st syscall.Stat_t
 		switch {
 		case sf.system:
 			w.path = sf.path
-		case sf.root != nil && statInRoot(sf.root, sf.rel, false, &st) == nil:
-			w.file = hostFileOf(&st)
+		case sf.root != nil && sf.lockID != (hostFile{}):
+			// The name may now refer to another link or live only in the base layer.
+			w.file = sf.lockID
 		default:
 			p.unimplemented("a kqueue's watch of the changes (EVFILT_VNODE) of a link that is no file of the system volume, the home or a mount: "+sf.path, nil)
 			return nil, -eNOSYS

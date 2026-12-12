@@ -313,3 +313,27 @@ func strconvFormat(v uint64) string {
 	}
 	return string(buf[i:])
 }
+
+func TestWatchBaseSymlink(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	link := filepath.Join(base, "link")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Lstat(link, &st); err != nil {
+		t.Fatal(err)
+	}
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: "/Library/OverlayTest", Host: upper, Base: base, Data: true}})
+	onMain(func() {
+		fd := p.doOpen("/Library/OverlayTest/link", 0x200000, 0) // O_SYMLINK
+		if fd < 0 {
+			t.Fatalf("open link: %d", fd)
+		}
+		defer p.closeFD(uint64(fd))
+		w, errno := p.watchVnode(kevent{ident: uint64(fd), fflags: noteDelete})
+		if errno != 0 || w == nil || w.file != hostFileOf(&st) {
+			t.Fatalf("watch = %+v, errno = %d, want base link %v", w, errno, hostFileOf(&st))
+		}
+	})
+}

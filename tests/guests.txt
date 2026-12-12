@@ -135,6 +135,7 @@ localdgshutdown	tests/kernel/sockets	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios
 kqvnode	tests/kernel/io	macos,ios
+linkwatch	tests/kernel/io	macos,ios
 kqopens	tests/kernel/io	macos
 kqmsync	tests/kernel/io	macos,ios
 fsfilter	tests/kernel/io	macos,ios
