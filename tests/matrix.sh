@@ -101,8 +101,16 @@ run_one() {
 	rm -rf "$home" "$report"
 	mkdir -p "$home" "$cache/$build"
 	# ${flags[@]+…}: an empty array is "unbound" to the bash 3.2 that macOS ships.
-	"$results/bin/ipswrun" ${flags[@]+"${flags[@]}"} ${options[@]+"${options[@]}"} --cache "$cache/$build" --home "$home" --report "$report" \
-		"$build" "$bin/$guest" ${args[@]+"${args[@]}"} >"$out/$build.out" 2>"$out/$build.err" </dev/null
+	local runner=("$results/bin/ipswrun" ${flags[@]+"${flags[@]}"} ${options[@]+"${options[@]}"} --cache "$cache/$build" --home "$home")
+	if [ "${#args[@]}" -eq 1 ] && [ "${args[0]}" = @first-output ]; then
+		local first
+		if ! first=$("${runner[@]}" "$build" "$bin/$guest" 2>"$out/$build.first.err" </dev/null); then
+			echo "$version $build first run failed (see $out/$build.first.err)" >"$out/$build.verdict"
+			return 1
+		fi
+		args=("$first")
+	fi
+	"${runner[@]}" --report "$report" "$build" "$bin/$guest" ${args[@]+"${args[@]}"} >"$out/$build.out" 2>"$out/$build.err" </dev/null
 	status=$?
 
 	# What a build is expected to reproduce: its identity, the guest's exit status and its output.

@@ -5938,7 +5938,6 @@ func (m *Machine) renamed(from, to string) {
 // here. What is allowed was measured in a virtual machine with System Integrity Protection
 // off, where every program is: the file is opened as its path would be, a number there is no
 // file of is ENOENT, a volume there is none of ENOTSUP, and either that cannot be read EFAULT.
-// As with fsgetpath, other than startup IDs only names known to a guest are found.
 func sysOpenbyidNp(p *Process, a []uint64) int64 {
 	if !p.mayOpenByID() {
 		return -ePERM
@@ -6000,6 +5999,9 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 					return name, 0
 				}
 			}
+			if v.mount == "/" && p.m.cfg.systemPath != nil {
+				return p.systemObject(number)
+			}
 			return "", -eNOENT
 		}
 		if path == dataMount && id != dataFiles.fsid {
@@ -6008,6 +6010,28 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 		return path, 0
 	}
 	return "", -eNOTSUP
+}
+
+// A stored APFS name may be covered by a guest mount, excluded from
+// the exposed system paths, or have a different ID in this process.
+// limit(unmeasured): Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file.
+func (p *Process) systemObject(number uint64) (string, int64) {
+	path, err := away(p.m.clock, func() (string, error) { return p.m.cfg.systemPath(number) })
+	if err != nil {
+		stopf("APFS object %d: %v", number, err)
+	}
+	if path == "" || volumeOf(path).mount != "/" {
+		return "", -eNOENT
+	}
+	t, ok := p.resolveMeta(path)
+	inode := t.inode
+	if t.link != "" {
+		inode = t.linkInode
+	}
+	if !ok || inode == nil || inode.Cryptex || inode.ObjectID != number || p.imageInode(path, inode) != number {
+		return "", -eNOENT
+	}
+	return path, 0
 }
 
 const (

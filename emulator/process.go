@@ -386,7 +386,8 @@ type Config struct {
 	// none, the kernel has no profile by name.
 	KernelReading func(name string, read func(kernelcache []byte) ([]byte, error)) ([]byte, error)
 	// System serves read-only files from the build's system volume; a lookup failure stops the run.
-	System func(path string) (SystemFile, error)
+	System     func(path string) (SystemFile, error)
+	systemPath func(uint64) (string, error) // reverse APFS lookup before guest visibility checks
 	// Passwd lazily reads the release's template passwd or master.passwd file (nil if unavailable).
 	Passwd      func(master bool) ([]byte, error)
 	OS          map[string]string // "version", "build" and "release" reported by sysctl

@@ -1,0 +1,7 @@
+{
+  "build": "19A346",
+  "cache_uuid": "6F028D68-85D6-300F-929A-AA58CA8327AA",
+  "exit_code": 0,
+  "output": "openbyid_np: EPERM\nfsgetpath: /usr/share/zoneinfo.default/zone.tab\n",
+  "version": "15.0"
+}

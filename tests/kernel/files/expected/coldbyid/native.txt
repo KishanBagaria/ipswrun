@@ -1,0 +1,2 @@
+openbyid_np: EPERM
+fsgetpath: /usr/share/zoneinfo.default/zone.tab

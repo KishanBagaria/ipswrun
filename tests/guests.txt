@@ -7,7 +7,8 @@
 #   platforms  macos, ios, tvos, visionos, watchos, with commas between: what it is built for and run on
 #   how        the flags ipswrun runs it with, and after -- the guest's own arguments; $bin is where the
 #              guests of its folder are built and $out where the run's results go. The one word beside
-#              is for what is built to be run beside another, and never by itself.
+#              is for what is built to be run beside another, and never by itself. As the sole argument, @first-output passes
+#              the output of a separate no-argument run to a fresh machine.
 #
 # A guest with two lines is run differently on each platform. What it prints is recorded in
 # <where>/expected/<name>/<build>.json (for iOS, <where>/expected/ios/<name>, and so for each). tests/matrix.sh and
@@ -79,6 +80,7 @@ pathbyid	tests/kernel/files	macos,ios
 execbyid	tests/kernel/files	macos,ios
 unicodename	tests/kernel/files	macos,ios
 dirbyid	tests/kernel/files	macos,ios
+coldbyid	tests/kernel/files	macos,ios	-- @first-output
 lockcut	tests/kernel/files	macos,ios
 diracl	tests/kernel/files	macos,ios
 diraclops	tests/kernel/files	macos,ios
