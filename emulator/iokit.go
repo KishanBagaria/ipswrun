@@ -105,10 +105,14 @@ func (ioMain) released() {}
 
 // migHostGetIOMain gives the process the port IOKit's searches are sent to.
 func migHostGetIOMain(p *Process, _ []byte) migReply {
-	if p.m.ioMain == nil || p.m.ioMain.dead { // nobody has had it, or everybody has let go of it
-		p.m.ioMain = &port{m: p.m, object: ioMain{}}
+	return migPort(p.sendRight(p.m.ioMainPort()))
+}
+
+func (m *Machine) ioMainPort() *port {
+	if m.ioMain == nil || m.ioMain.dead {
+		m.ioMain = &port{m: m, object: ioMain{}}
 	}
-	return migPort(p.sendRight(p.m.ioMain))
+	return m.ioMain
 }
 
 func (ioMain) request(p *Process, id uint32, body []byte) (migReply, bool) {

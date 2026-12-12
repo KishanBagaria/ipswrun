@@ -23,6 +23,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiClockGetCalendarMicrotime":      kpiClockGetCalendarMicrotime,
 	"kpiMicroUptime":                    kpiMicroUptime,
 	"kpiHostPrivSelf":                   kpiHostPrivSelf,
+	"kpiIPCPortReleaseSend":             kpiIPCPortReleaseSend,
 	"kpiHostGetSpecialPort":             kpiHostGetSpecialPort,
 	"kpiVMMapCopyin":                    kpiVMMapCopyin,
 	"kpiVMMapCopyout":                   kpiVMMapCopyout,
@@ -553,6 +554,7 @@ type kextHostSnap struct {
 
 	ServicePorts     map[string]uint32
 	IPCPorts         map[uint64]uint32
+	IPCSends         map[uint64]uint64
 	VMCopies         map[uint64][]byte
 	IPCKernelMapAddr uint64
 
@@ -666,6 +668,7 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		LoadedOrder:        slices.Clone(k.loadedOrder),
 		ServicePorts:       map[string]uint32{},
 		IPCPorts:           map[uint64]uint32{},
+		IPCSends:           maps.Clone(k.ipcSends),
 		VMCopies:           cloneValues(k.vmCopies, slices.Clone),
 		IPCKernelMapAddr:   k.ipcKernelMapAddr,
 		RWLocks:            make(map[uint64]snapKextRWLock, len(k.rwLocks)),
@@ -1038,6 +1041,7 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		loadedFiles:        map[string]*macho.File{},
 		servicePorts:       map[string]*port{},
 		ipcPorts:           map[uint64]*port{},
+		ipcSends:           maps.Clone(ks.IPCSends),
 		portToIPC:          map[*port]uint64{},
 		vmCopies:           cloneValues(ks.VMCopies, slices.Clone),
 		ipcKernelMapAddr:   ks.IPCKernelMapAddr,

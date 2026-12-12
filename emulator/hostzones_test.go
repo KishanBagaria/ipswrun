@@ -22,7 +22,8 @@ func TestHostZoneRequests(t *testing.T) {
 		check(task, true)
 		check(host, id == 231)
 		p.uid = 0
-		check(host, false)
+		check(host, id == 231)
+		check(kernelPort{kind: kindHostPriv}, false)
 		check(task, true)
 		p.uid = 501
 		for _, malformed := range [][]byte{req[:size-4], append(req, le32(0)...), append(le32(bitsComplex), req[4:]...)} {

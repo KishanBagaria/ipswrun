@@ -4,10 +4,21 @@ import "fmt"
 
 // Kernel-to-userland Mach RPC and kernel VM copy KPIs for the EL0 kext host.
 
-// hostSpecialPort returns the Mach port registered for a launchd HostSpecialPort number,
-// resolved dynamically from the build's launchd plists (Config.HostSpecialPort).
+// The 27.2 SDK adds HOST_DISKIMAGESIOD_PORT after HOST_DOUBLEAGENTD_PORT.
+// limit(diverge): Host special port lookup uses the current SDK range even on earlier releases.
+const hostMaxSpecialPort = 36
+
+// Kernel slots and launchd registrations are shared by MIG and kext callers.
 func (m *Machine) hostSpecialPort(p *Process, which uint32) *port {
-	if m.cfg.HostSpecialPort == nil {
+	switch which {
+	case 1:
+		return m.kernelPortAt(&m.host, kernelPort{kind: kindHost})
+	case 2:
+		return m.kernelPortAt(&m.hostPriv, kernelPort{kind: kindHostPriv})
+	case 3:
+		return m.ioMainPort()
+	}
+	if which <= 7 || which > hostMaxSpecialPort || m.cfg.HostSpecialPort == nil {
 		return nil
 	}
 	name, err := away(m.clock, func() (string, error) { return m.cfg.HostSpecialPort(which) })
@@ -113,7 +124,7 @@ func (k *kextHost) installRPCKPITraps() error {
 	} else {
 		k.patchAny([]string{"_mach_msg_rpc_from_kernel_proper"}, kpiMachMsgRPCFromKernelProper)
 	}
-	k.patchAny([]string{"_ipc_port_release_send"}, kpiLockNoop)
+	k.patchAny([]string{"_ipc_port_release_send"}, kpiIPCPortReleaseSend)
 	k.patchAny([]string{"_mach_msg_send_from_kernel_proper"}, kpiMachMsgSendFromKernelProper)
 	k.patchAny([]string{"_mach_msg_send_from_kernel_with_options"}, kpiMachMsgSendFromKernel)
 	if b := k.symByName["_kernel_mach_msg_send_with_builder"]; b != 0 {
@@ -172,19 +183,44 @@ func kpiHostPrivSelf(k *kextHost) {
 
 func kpiHostGetSpecialPort(k *kextHost) {
 	// host_get_special_port(host_priv_t host, int node, int which, ipc_port_t *port) -> kern_return_t
-	// Per XNU osfmk/kern/host.c: reject NULL/non-host_priv, HOST_SECURITY_PORT (3), <= 0, or > HOST_MAX_SPECIAL_PORT (36).
+	// XNU osfmk/kern/host.c reserves HOST_SECURITY_PORT (0).
 	host := k.x(0)
 	which := int32(k.x(2))
 	outPort := k.x(3)
-	if host != kextHostPrivAddr || which <= 0 || which == 3 || which > 36 {
+	if host != kextHostPrivAddr || which <= 0 || which > hostMaxSpecialPort {
 		k.setX(0, kernInvalidArg)
 		return
 	}
 	q := k.m.hostSpecialPort(k.caller, uint32(which))
 	if outPort != 0 {
-		k.write(outPort, le64(k.ipcPortFor(q)))
+		ipc := k.ipcPortFor(q)
+		if ipc != 0 {
+			if k.ipcSends == nil {
+				k.ipcSends = make(map[uint64]uint64)
+			}
+			k.ipcSends[ipc]++
+			q.sends++
+		}
+		k.write(outPort, le64(ipc))
 	}
 	k.setX(0, 0)
+}
+
+// ipc_port_release_send drops a copied right, independently of any
+// rights still held by user tasks. IP_NULL and IP_DEAD are ignored.
+func kpiIPCPortReleaseSend(k *kextHost) {
+	ipc := k.x(0)
+	if ipc == 0 || ipc == ^uint64(0) {
+		return
+	}
+	if k.ipcSends[ipc] == 0 || k.ipcPorts[ipc] == nil {
+		stopKind(StopUnimplemented, "kext ipc_port_release_send without a tracked send right\n%s", k.backtrace())
+	}
+	k.ipcSends[ipc]--
+	if k.ipcSends[ipc] == 0 {
+		delete(k.ipcSends, ipc)
+	}
+	release(k.ipcPorts[ipc])
 }
 
 func (k *kextHost) isKernelVMMap(vmMap uint64) bool {

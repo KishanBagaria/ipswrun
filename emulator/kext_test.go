@@ -1424,7 +1424,7 @@ func TestFairPlayKPIEdgeCases(t *testing.T) {
 			t.Fatalf("ipcPortFor reused dead stub address %#x", a1)
 		}
 
-		// host_get_special_port rejects invalid host, <=0, HOST_SECURITY_PORT(3), and >36.
+		// host_get_special_port rejects invalid host, HOST_SECURITY_PORT (0), and out-of-range slots.
 		outPort := k.mallocZero(8)
 		for _, tc := range []struct {
 			host  uint64
@@ -1432,7 +1432,7 @@ func TestFairPlayKPIEdgeCases(t *testing.T) {
 		}{
 			{0, 17},
 			{kextHostPrivAddr, 0},
-			{kextHostPrivAddr, 3},
+			{kextHostPrivAddr, 0xffffffff},
 			{kextHostPrivAddr, 37},
 		} {
 			k.setX(0, tc.host)

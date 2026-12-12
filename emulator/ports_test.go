@@ -530,12 +530,16 @@ func TestMachPortContextAndHostProcessorSets(t *testing.T) {
 			}
 			return p.read(in+24, uint64(p.u32(in+4)-24))
 		}
-		host := uint32(machHostSelf(p, nil))
 		p.uid = 501
+		host := uint32(machHostSelf(p, nil))
 		if rep := ask(host, 419); le.Uint32(rep[8:]) != kernInvalidArg {
 			t.Fatalf("non-root host_processor_sets = %d, want %d", le.Uint32(rep[8:]), kernInvalidArg)
 		}
 		p.uid = 0
+		if rep := ask(host, 419); le.Uint32(rep[8:]) != kernInvalidArg {
+			t.Fatal("old host right gained privilege")
+		}
+		host = uint32(machHostSelf(p, nil))
 		defPset := le.Uint32(ask(host, 213)[4:])
 		rep := ask(host, 419)
 		if descCnt, count := le.Uint32(rep[0:]), le.Uint32(rep[28:]); descCnt != 1 || count != 1 {

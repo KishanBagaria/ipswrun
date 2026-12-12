@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 704 sites across 116 files |
-| Structured `// limit(...)` annotations | 223 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 705 sites across 116 files |
+| Structured `// limit(...)` annotations | 226 |
 | Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -111,7 +111,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
-| [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 10 | stopKind |
+| [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
 | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 10 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
@@ -875,12 +875,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_rpc.go</code> (10)</summary>
+<summary><code>emulator/kext_rpc.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: a message of bits %#x (id %d) with a port to answer to %#x |
 | `kextHost.sendFromKernel` | `stopKind` | kext mach_msg_send_from_kernel_with_options: the port's queue is full and the kernel would wait (options %#x, %d ms) |
+| `kpiIPCPortReleaseSend` | `stopKind` | kext ipc_port_release_send without a tracked send right |
 | `kpiKernelMachMsgSendWithBuilderOptions` | `stopKind` | kext kernel_mach_msg_send_with_builder: %d descriptors, a payload of %d bytes, block %#x |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: OOL descriptor %#x (size %d) is not a vm_map_copy_t |
 | `kpiMachMsgRPCFromKernelProper` | `stopKind` | kext mach_msg_rpc_from_kernel_proper: unsupported descriptor type (byte+11=%d) in msg id %d |
@@ -1861,6 +1862,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
+| `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
@@ -1973,6 +1975,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
+| `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
@@ -2011,6 +2014,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
+| `unmeasured` | [`emulator/nfsstats.go`](emulator/nfsstats.go) | Privileged NFS statistics follow XNU bsd/nfs/nfs_syscalls.c and nfs.h. Native unprivileged queries were denied before copyin. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |
 | `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | UDP counts follow XNU udp_usrreq.c, udp6_usrreq.c and udp6_output.c. Native tests do not subscribe to traffic. |

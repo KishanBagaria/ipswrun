@@ -160,6 +160,7 @@ type kextHost struct {
 	servicePorts map[string]*port
 	// Synthetic kernel ipc_port_t <-> *port bridge for mach_msg_rpc_from_kernel_proper.
 	ipcPorts  map[uint64]*port
+	ipcSends  map[uint64]uint64 // copied send rights held by kernel clients, by ipc_port_t
 	portToIPC map[*port]uint64
 	// Kernel vm_map_copy_t buffers for OOL Mach IPC between kexts and userland daemons.
 	vmCopies          map[uint64][]byte

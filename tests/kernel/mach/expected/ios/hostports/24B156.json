@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "task host same 1 io distinct 1\nslot -1 errors 4 4 port none repeat 1\nslot 0 errors 4 4 port none repeat 1\nslot 1 errors 4 4 port none repeat 1\nslot 2 errors 4 4 port none repeat 1\nslot 3 errors 4 4 port none repeat 1\nslot 4 errors 4 4 port none repeat 1\nslot 7 errors 4 4 port none repeat 1\nslot 37 errors 4 4 port none repeat 1\n",
+  "version": "27.2.1"
+}

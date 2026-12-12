@@ -1,0 +1,9 @@
+task host same 1 io distinct 1
+slot -1 errors 4 4 port none repeat 1
+slot 0 errors 4 4 port none repeat 1
+slot 1 errors 4 4 port none repeat 1
+slot 2 errors 4 4 port none repeat 1
+slot 3 errors 4 4 port none repeat 1
+slot 4 errors 4 4 port none repeat 1
+slot 7 errors 4 4 port none repeat 1
+slot 37 errors 4 4 port none repeat 1

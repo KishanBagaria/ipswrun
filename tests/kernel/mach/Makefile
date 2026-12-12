@@ -13,3 +13,5 @@ $(BIN)/resourcesroot: resources.c
 $(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface
 $(BIN)/ipc: $(ROOT)/examples/xpc_request.h
 $(BIN)/ipc $(BIN)/machports: $(ROOT)/examples/darwin.h
+
+$(BIN)/hostportsroot: hostports.c

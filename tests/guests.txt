@@ -447,6 +447,8 @@ aioreap	tests/kernel/files	macos,ios
 telemetry	tests/kernel/system	macos,ios
 ledger	tests/kernel/system	macos,ios
 hostzones	tests/kernel/mach	macos,ios
+hostports	tests/kernel/mach	macos,ios
+hostportsroot	tests/kernel/mach	macos,ios	--root
 selfcounts	tests/kernel/system	macos,ios
 uexc	tests/kernel/system	macos,ios
 controlrecv	tests/kernel/sockets	macos,ios
@@ -455,6 +457,8 @@ spawnreset	tests/kernel/system	macos,ios	--root
 chgrp	tests/kernel/files	macos,ios	--root
 apfsctl	tests/kernel/files	macos,ios
 snapinfo	tests/kernel/files	macos,ios
+nfsstats	tests/kernel/files	macos,ios
+nfsstatsroot	tests/kernel/files	macos,ios	--root
 pathpkg	tests/kernel/files	macos,ios
 auditflags	tests/kernel/system	macos,ios
 nstatquery	tests/kernel/sockets	macos,ios

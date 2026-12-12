@@ -3,3 +3,5 @@
 WHERE = tests/kernel/files
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
+
+$(BIN)/nfsstatsroot: nfsstats.c

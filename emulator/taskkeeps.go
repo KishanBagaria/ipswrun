@@ -40,7 +40,7 @@ func migTaskGetSpecialPort(p *Process, body []byte) migReply {
 	case 1:
 		return migCode(kernDenied)
 	case 2:
-		return migPort(p.kernelSelf(&p.m.host, kindHost))
+		return migPort(p.hostSelf())
 	case 3:
 		return migPort(p.kernelRightTo(&p.taskName, kernelPort{kind: kindTaskName, of: p}))
 	case 4:

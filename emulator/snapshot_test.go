@@ -210,6 +210,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
 			var expectedTag []byte
+			var ordinaryHost, privilegedHost uint32
 			var sharedAddr, fileAddr, taggedAddr, dirtyAddr, holeAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
@@ -225,6 +226,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.queuedSleepUUID = "queued"
 				p.networkUUID = [16]byte{7, 8, 9}
 				expectedTag = m.necpApplicationTag(p.networkUUID)
+				ordinaryHost = p.kernelSelf(&m.host, kindHost)
+				privilegedHost = p.kernelSelf(&m.hostPriv, kindHostPriv)
 				p.sfiManaged = true
 				m.sfi.configure(0, 4, 600)
 				m.sfi.configure(0, 0, 1000)
@@ -490,6 +493,11 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s released named memory from the wrong task", name)
 						return
 					}
+					if m2.host == m2.hostPriv || p2.named[m2.host] != ordinaryHost || p2.named[m2.hostPriv] != privilegedHost ||
+						m2.hostPriv.object.(kernelPort).at != &m2.hostPriv {
+						vErr = fmt.Errorf("%s lost distinct host rights", name)
+						return
+					}
 					if p2.networkUUID != p.networkUUID || !bytes.Equal(m2.necpApplicationTag(p2.networkUUID), expectedTag) {
 						vErr = fmt.Errorf("%s lost NECP identity or boot key", name)
 						return
@@ -650,7 +658,7 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 		t.Run(string(backend), func(t *testing.T) {
 			m, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
 			var k *kextHost
-			var codePage, bufAddr, shAddr uint64
+			var codePage, bufAddr, shAddr, hostIPC uint64
 			var sh *sharedMemory
 
 			onMain(func() {
@@ -670,6 +678,11 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k.write(mallocStub, le32(arm64BRK(kextKPIImm), 0xD65F03C0))
 
 				bufAddr = k.malloc(64)
+				k.setX(0, kextHostPrivAddr)
+				k.setX(2, 2)
+				k.setX(3, bufAddr)
+				kpiHostGetSpecialPort(k)
+				hostIPC = k.u64(bufAddr)
 				k.write(bufAddr, []byte("kext-heap-state-ok"))
 
 				// Attach a kextUserClient connection port, sharedMap, memDesc, memMap, servicePort.
@@ -740,6 +753,16 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k2 := m2.kext
 				if k2 == nil {
 					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				if m2.hostPriv == nil || k2.ipcPorts[hostIPC] != m2.hostPriv || k2.ipcSends[hostIPC] != 1 {
+					kvErr = fmt.Errorf("restored kernel lost its privileged host send right")
+					return
+				}
+				k2.setX(0, hostIPC)
+				kpiIPCPortReleaseSend(k2)
+				if m2.hostPriv != nil || m.hostPriv == nil || k.ipcSends[hostIPC] != 1 {
+					kvErr = fmt.Errorf("restored kernel did not release its own host send right independently")
 					return
 				}
 				if got := string(k2.read(bufAddr, 18)); got != "kext-heap-state-ok" {

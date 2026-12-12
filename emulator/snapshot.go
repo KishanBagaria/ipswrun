@@ -238,7 +238,7 @@ type snapPortObject struct {
 	KernelKind      portKind
 	KernelOfID      uint32
 	KernelThID      uint32
-	KernelSlot      string // "m.host", "m.clocks", "m.pset", "m.psetControl", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
+	KernelSlot      string // "m.host", "m.hostPriv", "m.clocks", "m.pset", "m.psetControl", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
 	FileportPID     uint32
 	FileportFD      uint32
 	KextObjPtr      uint64
@@ -1480,6 +1480,7 @@ type snapshotMachine struct {
 	VMObjectID     uint32
 	PipeCounter    uint64
 	HostPortID     uint32
+	HostPrivPortID uint32
 	ClocksPortID   uint32
 	PsetCtlID      uint32
 	PsetPortID     uint32
@@ -2040,6 +2041,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		VMObjectID:        m.vmObjectID,
 		PipeCounter:       m.pipes,
 		HostPortID:        e.portID(m.host),
+		HostPrivPortID:    e.portID(m.hostPriv),
 		ClocksPortID:      e.portID(m.clocks),
 		PsetCtlID:         e.portID(m.psetControl),
 		PsetPortID:        e.portID(m.pset),
@@ -2589,6 +2591,8 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 	case kernelPort:
 		slot := ""
 		switch {
+		case v.at == &e.m.hostPriv:
+			slot = "m.hostPriv"
 		case v.at == &e.m.host:
 			slot = "m.host"
 		case v.at == &e.m.clocks:
@@ -4706,6 +4710,7 @@ func (d *snapDecoder) decode() error {
 
 	// 3. Wire Machine-level tables referencing processes/ports/fds/sockets/files.
 	m.host = d.port(sm.HostPortID)
+	m.hostPriv = d.port(sm.HostPrivPortID)
 	m.clocks = d.port(sm.ClocksPortID)
 	m.pset = d.port(sm.PsetPortID)
 	m.psetControl = d.port(sm.PsetCtlID)
@@ -5262,6 +5267,8 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 	case "kernelPort":
 		kp := kernelPort{kind: o.KernelKind, of: d.proc(o.KernelOfID), thread: d.thread(o.KernelThID)}
 		switch o.KernelSlot {
+		case "m.hostPriv":
+			kp.at = &d.m.hostPriv
 		case "m.host":
 			kp.at = &d.m.host
 		case "m.clocks":

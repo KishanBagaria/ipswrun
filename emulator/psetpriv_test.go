@@ -23,6 +23,10 @@ func TestProcessorSetControl(t *testing.T) {
 			t.Fatal("unprivileged access")
 		}
 		p.uid = 0
+		if r := request(name); r.complex || le.Uint32(r.body[8:]) != kernInvalidArg {
+			t.Fatal("ordinary host port granted processor set control")
+		}
+		host = kernelPort{kind: kindHostPriv}
 		for _, bad := range []uint32{0, portDead, p.kernelSelf(&p.m.host, kindHost)} {
 			if r := request(bad); r.complex || le.Uint32(r.body[8:]) != kernInvalidArg {
 				t.Fatalf("accepted set %x", bad)

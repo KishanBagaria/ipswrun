@@ -194,6 +194,7 @@ type Machine struct {
 	vmObjectID          uint32                   // last opaque VM object name assigned by this machine
 	pipes               uint64                   // how many pipes were ever made: the next one's number
 	psetControl         *port                    // default processor set control port
+	hostPriv            *port                    // the privileged host port, distinct from host even in a root process
 	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
 	seenAt              map[string]fileID        // the names those files were seen under (see seenNames)
 	seen                map[fileID]string        // where each file a guest has looked at is, by its number (see saw)

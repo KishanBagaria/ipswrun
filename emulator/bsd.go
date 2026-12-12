@@ -1345,17 +1345,13 @@ func sysQuotactl(p *Process, a []uint64) int64 {
 // (488 bytes: 23 v3 RPC counts + 7 server counters + 30 common errors + 1 unknown error).
 func sysNfssvc(p *Process, a []uint64) int64 {
 	const (
-		nfssvcNFSD        = 0x004
-		nfssvcAddSock     = 0x008
-		nfssvcExportStats = 0x010
-		nfssvcUserStats   = 0x020
-		nfssvcUserCount   = 0x040
-		nfssvcZeroStats   = 0x080
-		nfssvcSrvStats    = 0x100
-		nfssvcExport      = 0x200
-		nxaCheck          = 0x010
-		nfsrvStatsSize    = 61 * 8 // sizeof(struct nfsrvstats) from XNU bsd/nfs/nfs.h
-		exportArgsSize    = 40     // sizeof(struct user_nfs_export_args) on arm64 (bsd/nfs/nfs.h)
+		nfssvcNFSD      = 0x004
+		nfssvcAddSock   = 0x008
+		nfssvcZeroStats = 0x080
+		nfssvcSrvStats  = 0x100
+		nfssvcExport    = 0x200
+		nxaCheck        = 0x010
+		exportArgsSize  = 40 // sizeof(struct user_nfs_export_args) on arm64 (bsd/nfs/nfs.h)
 	)
 	flag := uint32(a[0])
 	// XNU bsd/nfs/nfs_syscalls.c:603 checks proc_suser for NFSSVC_NFSD/ADDSOCK before MACF.
@@ -1381,30 +1377,13 @@ func sysNfssvc(p *Process, a []uint64) int64 {
 		}
 		p.unimplemented("nfssvc", a)
 		return -eNOSYS
-	case flag&(nfssvcExportStats|nfssvcUserStats|nfssvcUserCount|nfssvcZeroStats) != 0:
+	case flag&(nfssvcExportStats|nfssvcUserStats|nfssvcUserCount) != 0:
+		return p.nfsStats(flag, a[1])
+	case flag&nfssvcZeroStats != 0:
 		p.unimplemented("nfssvc", a)
 		return -eNOSYS
 	case flag&nfssvcSrvStats != 0:
-		if a[1] == 0 {
-			return -eFAULT
-		}
-		iov := p.read(a[1], 32)
-		oldp, oldlen := le.Uint64(iov[0:8]), le.Uint64(iov[8:16])
-		newlenp, newlen := le.Uint64(iov[16:24]), le.Uint64(iov[24:32])
-		if oldp == 0 {
-			if newlenp != 0 && newlen >= 8 {
-				p.write(newlenp, le64(nfsrvStatsSize))
-			}
-			return 0
-		}
-		if oldlen < nfsrvStatsSize {
-			if newlenp != 0 && newlen >= 8 {
-				p.write(newlenp, le64(nfsrvStatsSize))
-			}
-			return -eNOMEM
-		}
-		p.write(oldp, make([]byte, nfsrvStatsSize))
-		return 0
+		return p.nfsStats(flag, a[1])
 	default:
 		return -eINVAL
 	}

@@ -58,6 +58,10 @@ func routineKind(id uint32) portKind {
 }
 
 func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool) {
+	// ipc_host.c accepts both ports as host_t. A host_priv_t must
+	// also be the calling task's current privileged host port.
+	host := k.kind == kindHost || k.kind == kindHostPriv
+	privileged := k.kind == kindHostPriv && p.uid == 0
 	// XNU's zalloc.c accepts either host port for mach_zone_info
 	// and mach_memory_info, but requires the privileged one even to
 	// look up a nonexistent zone by name (hostzones.c). A wrong port
@@ -71,7 +75,7 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		if len(body) != size || le.Uint32(body)&bitsComplex != 0 {
 			return migReply{}, false
 		}
-		if k.kind != kindHostPriv && (k.kind != kindHost || id == 231 && p.uid != 0) {
+		if !host || id == 231 && !privileged {
 			return migCode(kernInvalidHost), true
 		}
 		// Even a redacted reply contains live zone names, element sizes,
@@ -102,33 +106,26 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		}
 		return migRoutines[id](k.of, body), true
 	}
-	if id == 425 && k.kind == kindHost {
+	if id == 425 && host {
 		return p.kextRequest(body)
 	}
 	if id == 3215 && k.kind == kindTask && k.of == p {
 		return migPortExtractRight(p, body), true
 	}
-	if id == 412 && k.kind == kindHost && len(body) >= 40 {
-		// host_get_special_port(host, node, which): the ports the host keeps for root. A user is
-		// refused them all (KERN_INVALID_ARGUMENT), as measured. Root gets the host's port for
-		// which 1 and 2, as measured in a virtual machine (macOS 27.2): there the second is the
-		// very port root's mach_host_self names and the first another, and here both are the
-		// one port the host has. Of none set (4) it is no port and no error, and of 0
-		// KERN_INVALID_ARGUMENT, as measured. Launchd-registered HostSpecialPort services are
-		// returned when present; unconfigured special ports stop as unimplemented.
-		switch which := le.Uint32(body[36:]); {
-		case p.uid != 0 || which == 0:
-			return migCode(kernInvalidArg), true
-		case which == 1 || which == 2:
-			return migPort(p.kernelSelf(&p.m.host, kindHost)), true
-		case which == 4:
-			return migPort(0), true
-		default:
-			if q := p.m.hostSpecialPort(p, which); q != nil {
-				return migPort(p.sendRight(q)), true
-			}
+	if id == 412 { // host_get_special_port_from_user, XNU osfmk/kern/host.c
+		if len(body) != 40 || (p.asked.bits|le.Uint32(body))&bitsComplex != 0 {
+			return migCode(migBadArguments), true
 		}
-		return migReply{}, false
+		which := le.Uint32(body[36:]) // node is unused
+		p.note("  host_get_special_port %d", which)
+		if !privileged || which == 0 || which > hostMaxSpecialPort {
+			return migCode(kernInvalidArg), true
+		}
+		if q := p.m.hostSpecialPort(p, which); q != nil {
+			return migPort(p.sendRight(q)), true
+		}
+		// Copying a null send right for an unregistered slot succeeds.
+		return migPort(0), true
 	}
 	switch id {
 	case 4005, 4010:
@@ -168,20 +165,16 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 			}
 			set = r.port
 		}
-		privileged := k.kind == kindHostPriv || k.kind == kindHost && p.uid == 0
 		if !privileged || set == nil || set != p.m.pset && set != p.m.psetControl {
 			return migCode(kernInvalidArg), true
 		}
 		return migPort(p.kernelSelf(&p.m.psetControl, kindPsetControl)), true
 	case 419:
-		if k.kind != kindHost && k.kind != kindHostPriv {
-			return migCode(kernInvalidArg), true
-		}
 		// host_processor_sets(host_priv, &processor_sets, &count): requires privileged host
 		// port (KERN_INVALID_ARGUMENT for non-root, as measured on macOS 27.2.1); for root,
 		// returns an out-of-line port array with the single default processor set name port
 		// (per XNU osfmk/kern/processor.c).
-		if k.kind == kindHost && p.uid != 0 {
+		if !privileged {
 			return migCode(kernInvalidArg), true
 		}
 		names := le32(p.kernelSelf(&p.m.pset, kindPsetName))
@@ -197,12 +190,13 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return k.read(p, id, body)
 	}
 	switch {
-	case kind == 0, kind == kindHostPriv && p.uid == 0:
-		// What root's host port answers is not known.
+	case kind == kindHostPriv && !privileged:
+		return migCode(kernInvalidArg), true
+	case kind == 0, kind == kindHostPriv:
 		return migReply{}, false
 	case kind != k.kind && (id == 8000 || id == 8001):
 		return migCode(kernFailure), true // restartable ranges are the asking task's own, as measured
-	case kind != k.kind:
+	case kind != k.kind && !(kind == kindHost && host):
 		return migCode(kernInvalidArg), true
 	}
 	routine := migRoutines[id]
@@ -267,11 +261,15 @@ func (p *Process) kernelSelf(at **port, kind portKind) uint32 {
 
 // kernelRightTo is kernelSelf for what the port is to stand for, which is made if it is not there.
 func (p *Process) kernelRightTo(at **port, k kernelPort) uint32 {
+	return p.sendRight(p.m.kernelPortAt(at, k))
+}
+
+func (m *Machine) kernelPortAt(at **port, k kernelPort) *port {
 	if *at == nil {
 		k.at = at
-		*at = &port{m: p.m, object: k}
+		*at = &port{m: m, object: k}
 	}
-	return p.sendRight(*at)
+	return *at
 }
 
 // threadSelf gives the process one more right to a thread's port, which stands for that thread.
@@ -294,7 +292,16 @@ func (p *Process) isTask(name uint32) bool {
 }
 
 func machTaskSelf(p *Process, a []uint64) int64 { return int64(p.kernelSelf(&p.task, kindTask)) }
-func machHostSelf(p *Process, a []uint64) int64 { return int64(p.kernelSelf(&p.m.host, kindHost)) }
+func machHostSelf(p *Process, a []uint64) int64 { return int64(p.hostSelf()) }
+
+// kern_prot.c updates the task's host port with its effective uid.
+// limit(unmeasured): Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac.
+func (p *Process) hostSelf() uint32 {
+	if p.uid == 0 {
+		return p.kernelSelf(&p.m.hostPriv, kindHostPriv)
+	}
+	return p.kernelSelf(&p.m.host, kindHost)
+}
 
 // machThreadSelf is the thread's name for itself, held once more each time it is asked for.
 func machThreadSelf(p *Process, a []uint64) int64 {

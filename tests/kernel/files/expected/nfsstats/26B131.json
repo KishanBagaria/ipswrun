@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "flag 0x10 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x20 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x40 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\n",
+  "version": "27.2.1"
+}
