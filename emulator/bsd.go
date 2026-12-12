@@ -563,9 +563,16 @@ func sysMmap(p *Process, a []uint64) int64 {
 		if sf.flags&3 == 0 && deny&2 == 0 { // opened to read only and mapped to write: as measured
 			return -ePERM
 		}
-		r := p.mapShared(sf.shared, addr, length, off, fixed, deny)
+		// kern_mman adds read for write or execute, then pshm_mmap
+		// caps the protection at VM_PROT_DEFAULT (shmstate.c).
+		prot := uint32(a[2]) & protAll
+		if prot != 0 {
+			prot |= protRead
+		}
+		r := p.mapShared(sf.shared, addr, length, off, fixed, denied(prot&(protRead|protWrite)))
 		if r > 0 {
 			sf.status().shmAddr = uint64(r)
+			p.findRegion(uint64(r)).noRun = true
 		}
 		if r > 0 && sf.flags&3 == 0 {
 			p.findRegion(uint64(r)).readOnly = true

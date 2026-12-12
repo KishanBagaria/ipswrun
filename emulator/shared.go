@@ -1,9 +1,10 @@
 package emulator
 
 import (
-	"golang.org/x/sys/unix"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Memory that is shared is the host's: each mapping of it, in one process or in several, is
@@ -38,6 +39,7 @@ type sharedMemory struct {
 	// Of one with a name: what it was made with and whose it is, and that it has been given
 	// its size, which is done once, be it none.
 	shmName  string
+	shmOpens int // descriptor references to the POSIX object, including duplicates
 	mode     uint16
 	uid, gid uint32
 	sized    bool
@@ -56,6 +58,9 @@ func (m *Machine) newShared(size uint64) *sharedMemory {
 
 // resize is ftruncate: it gives the memory its size, once.
 func (s *sharedMemory) resize(size uint64) int64 {
+	if int64(size) < 0 {
+		return -eINVAL
+	}
 	size = align(size, max(pageSize, uint64(os.Getpagesize())))
 	switch {
 	case s.sized: // once only, even to the size it has or from none: as measured
@@ -63,15 +68,16 @@ func (s *sharedMemory) resize(size uint64) int64 {
 	case size == 0:
 		s.sized = true
 		return 0
-	case size > 1<<30:
-		stopf("shared memory of more than a gigabyte (%d bytes): the host is not asked for that much", size)
+	case int64(size) < 0:
+		return -eNOMEM
 	}
-	s.sized = true
+	// Reserve address space only. A failed allocation leaves the object
+	// unsized, as in pshm_truncate's PSHM_ALLOCATING error path.
 	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
 	if err != nil {
 		return -eNOMEM
 	}
-	s.data = data
+	s.data, s.sized = data, true
 	return 0
 }
 
@@ -102,24 +108,12 @@ func (s *sharedMemory) free() {
 		syscall.Munmap(s.data)
 	}
 	s.data = nil
+	s.references = nil
 }
 
 // window reports whether whole pages from off, length long, are all within the memory.
 func (s *sharedMemory) window(off, length uint64) bool {
-	return off%pageSize == 0 && length > 0 && off <= uint64(len(s.data)) && align(length, pageSize) <= uint64(len(s.data))-off
-}
-
-// newSharedUnbounded is like newShared without the 1 GiB POSIX shm_open cap, used for mapped
-// files backed by MAP_NORESERVE host virtual memory that can grow dynamically.
-func (m *Machine) newSharedUnbounded(size uint64) *sharedMemory {
-	size = align(size, max(pageSize, uint64(os.Getpagesize())))
-	data, err := syscall.Mmap(-1, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE)
-	if err != nil {
-		return nil
-	}
-	s := &sharedMemory{data: data, sized: true}
-	m.shared = append(m.shared, s)
-	return s
+	return off%pageSize == 0 && length > 0 && off <= uint64(len(s.data)) && length <= uint64(len(s.data))-off
 }
 
 // grow replaces s.data with a larger MAP_NORESERVE host reservation after callers have unmapped
@@ -239,10 +233,12 @@ func (f *shmFile) pread(_ *Process, off, n uint64) ([]byte, int64) {
 }
 func (f *shmFile) retain() {
 	f.status().descriptors++
+	f.shared.shmOpens++
 	f.shared.retain()
 }
 func (f *shmFile) release() {
 	f.status().descriptors--
+	f.shared.shmOpens--
 	f.shared.release()
 }
 func (f *shmFile) isShared() bool { return f.status().descriptors > 1 }
@@ -270,7 +266,7 @@ func sysShmOpen(p *Process, a []uint64) int64 {
 	switch {
 	case len(name) > shmNameMost: // 31 bytes at most: measured of 31, 32 and 40
 		return -eNAMETOOLONG
-	case name == "" || a[1]&3 == 3: // as measured
+	case name == "" || a[1]&1 != 0: // write-only and access mode 3 both fail (shmstate.c)
 		return -eINVAL
 	case p.full():
 		return -eMFILE
@@ -279,17 +275,16 @@ func sysShmOpen(p *Process, a []uint64) int64 {
 	case s == nil:
 		s = p.m.newShared(0).retain()
 		s.shmName = name
+		s.references = make(map[uint64]bool)
 		s.mode, s.uid, s.gid = uint16(a[2]&0o7777), p.uid, p.gid
 		p.m.named[name] = s
-	case a[1]&truncate != 0 && s.sized: // as measured
-		return -eINVAL
-	case a[1]&truncate != 0:
-		p.unimplemented("shm_open with O_TRUNC of memory that has no size yet", a)
-		return -eNOSYS
-	case !p.allowed(s.mode, s.uid, s.gid, a[1]&3 != 0): // by its mode, as a file's: measured of its owner
-		return -eACCES
 	case a[1]&oCreate != 0 && a[1]&oExcl != 0:
 		return -eEXIST
+	case a[1]&truncate != 0 && s.sized:
+		// O_TRUNC before the first ftruncate leaves the size unset.
+		return -eINVAL
+	case !p.ipcAccess(s.mode, s.uid, s.gid, uint16(a[1]&3)+1):
+		return -eACCES
 	}
 	f := &shmFile{fdBase: fdBase{flags: uint32(a[1] & 3)}, shared: s}
 	f.retain()
@@ -308,25 +303,27 @@ func sysShmUnlink(p *Process, a []uint64) int64 {
 	case s == nil:
 		return -eNOENT
 	}
+	if p.uid != s.uid && !p.ipcAccess(s.mode, s.uid, s.gid, 2) {
+		return -eACCES
+	}
 	delete(p.m.named, name)
 	s.release()
 	return 0
 }
 
-// allowed says whether p may read, or read and write, what has a mode and an owner, as a file's
-// mode says: by the owner's bits for its owner, the group's for one of its group, the others'
-// for anyone else, and all to root. Measured of the owner; the rest is the source's.
-func (p *Process) allowed(mode uint16, uid, gid uint32, write bool) bool {
-	bits := mode & 7
-	switch {
-	case p.uid == 0:
+// XNU posix_cred_access first tries the owner's complete request,
+// then group or world permissions, even for the owner. It never
+// combines partial grants. Access uses FREAD and FWRITE bits.
+// limit(unmeasured): POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback.
+func (p *Process) ipcAccess(mode uint16, uid, gid uint32, access uint16) bool {
+	want := (access&1)<<2 | access&2
+	if p.uid == 0 || p.uid == uid && (mode>>6)&want == want {
 		return true
-	case p.uid == uid:
-		bits = mode >> 6 & 7
-	case p.gid == gid:
-		bits = mode >> 3 & 7
 	}
-	return bits&4 != 0 && (!write || bits&2 != 0)
+	if p.inGroup(gid) {
+		mode >>= 3
+	}
+	return mode&want == want
 }
 
 // mapShared is mmap of shared memory, shared: the mapping is the memory itself, denied deny.

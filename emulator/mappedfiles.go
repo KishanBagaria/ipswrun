@@ -80,7 +80,7 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 	if err != nil {
 		return nil, hostErrno(err)
 	}
-	s := p.m.newSharedUnbounded(room)
+	s := p.m.newShared(room)
 	if s == nil {
 		syscall.Close(host)
 		return nil, -eNOMEM

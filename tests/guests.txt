@@ -210,6 +210,7 @@ portsets	tests/kernel/mach	macos,ios
 setorder	tests/kernel/mach	macos,ios
 portstatus	tests/kernel/mach	macos,ios
 posixipc	tests/kernel/memory	macos,ios
+shmstate	tests/kernel/memory	macos,ios
 # power registers for the system's power by a library an iPhone's SDK does not give, and none was there to measure.
 power	tests/kernel/mach	macos
 procargs	tests/kernel/proc	macos,ios

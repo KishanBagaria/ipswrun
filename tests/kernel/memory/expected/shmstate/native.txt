@@ -1,0 +1,49 @@
+mode0 got0 sized0 13 22 13 13 22 13 17 17 sized1 13 22 13 22 22 22 17 17 unlink0
+mode200 got200 sized0 13 22 13 13 22 13 17 17 sized1 13 22 13 22 22 22 17 17 unlink0
+mode400 got400 sized0 0 22 13 0 22 13 17 17 sized1 0 22 13 22 22 22 17 17 unlink0
+mode600 got600 sized0 0 22 0 0 22 0 17 17 sized1 0 22 0 22 22 22 17 17 unlink0
+mode60 got60 sized0 0 22 0 0 22 0 17 17 sized1 0 22 0 22 22 22 17 17 unlink0
+mode6 got6 sized0 13 22 13 13 22 13 17 17 sized1 13 22 13 22 22 22 17 17 unlink0
+mode420 got420 sized0 0 22 13 0 22 13 17 17 sized1 0 22 13 22 22 22 17 17 unlink0
+mode777 got777 sized0 0 22 0 0 22 0 17 17 sized1 0 22 0 22 22 22 17 17 unlink0
+sem0 13 13 13 13 gone2
+sem200 13 0 13 13 gone2
+sem400 0 13 13 13 gone2
+sem600 0 0 0 0 gone2
+sem60 0 0 0 0 gone2
+sem420 0 0 13 13 gone2
+sem601 0 0 0 0 gone2
+sem602 0 0 0 0 gone2
+sem603 0 0 0 0 gone2
+missing write22 invalid22
+raw write22 invalid22 excl22
+negative22
+fd0 prot0 result0
+fd0 prot1 result0
+fd0 prot2 result1
+fd0 prot3 result1
+fd0 prot4 result0
+exec 800000 prot1/1 inherit0 off0 mode5 refs2 resident0 dirty0 top4/2/0/0
+fd0 prot5 result0
+fd0 prot6 result1
+fd0 prot7 result1
+fd1 prot0 result0
+fd1 prot1 result0
+fd1 prot2 result0
+write 800000 prot3/3 inherit0 off0 mode5 refs2 resident0 dirty0 top4/2/0/0
+fd1 prot3 result0
+fd1 prot4 result0
+exec 800000 prot1/3 inherit0 off0 mode5 refs2 resident0 dirty0 top4/2/0/0
+fd1 prot5 result0
+fd1 prot6 result0
+fd1 prot7 result0
+fresh 808080 prot3/3 inherit0 off0 mode5 refs2 resident0 dirty0 top4/2/0/0
+alias 800000 prot1/1 inherit0 off16384 mode5 refs3 resident0 dirty0 top4/3/0/0
+read 808780 prot3/3 inherit0 off0 mode5 refs3 resident1 dirty1 top4/3/0/1
+write 808787 prot3/3 inherit0 off0 mode5 refs3 resident2 dirty2 top4/3/0/2
+other 870000 prot1/1 inherit0 off16384 mode5 refs3 resident1 dirty1 top4/3/0/1
+exec13
+named 808787 prot3/3 inherit0 off0 mode5 refs3 resident2 dirty2 top4/3/0/2
+closed 808787 prot3/3 inherit0 off0 mode5 refs2 resident2 dirty2 top4/2/0/2
+last 870000 prot1/1 inherit0 off16384 mode2 refs1 resident1 dirty1 top2/1/1/0
+large 1073774592 repeat22 value37

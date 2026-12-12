@@ -65,7 +65,7 @@ func sysSemOpen(p *Process, a []uint64) int64 {
 		p.m.semaphores[name] = s
 	case a[1]&oCreate != 0 && a[1]&oExcl != 0:
 		return -eEXIST
-	case !p.allowed(s.mode, s.uid, s.gid, false): // one that its mode does not let be read is not opened, as measured of its owner
+	case !p.ipcAccess(s.mode, s.uid, s.gid, min(uint16(a[1]&3)+1, 3)): // shmstate.c
 		return -eACCES
 	}
 	f := &semFD{refFD: refFD{refs: 1}, sem: s}
@@ -99,11 +99,12 @@ func sysSemUnlink(p *Process, a []uint64) int64 {
 		return -eNAMETOOLONG
 	case p.m.semaphores[name] == nil:
 		return -eNOENT
-	case p.m.semaphores[name].mode&3 != 0:
-		// The source asks its mode of the caller as if it were what is wanted, which was
-		// not measured: it would leave a semaphore on the measuring Mac until it restarts.
-		p.unimplemented("sem_unlink of a semaphore made with a mode that lets others write or run it", a)
-		return -eNOSYS
+	}
+	// psem_access receives the creation mode itself as FREAD/FWRITE.
+	// limit(unmeasured): denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host.
+	s := p.m.semaphores[name]
+	if !p.ipcAccess(s.mode, s.uid, s.gid, s.mode) {
+		return -eACCES
 	}
 	delete(p.m.semaphores, name)
 	return 0

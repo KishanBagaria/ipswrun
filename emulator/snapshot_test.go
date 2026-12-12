@@ -320,22 +320,34 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				p.read(taggedAddr, 1)
 				p.write(taggedAddr+pageSize, []byte{0})
 
-				// 3. Shared memory mapped into guest VA + mmap'd sharedMemory object.
-				sh := m.newSharedUnbounded(pageSize)
-				if sh == nil {
-					setupErr = fmt.Errorf("newSharedUnbounded failed")
+				// 3. A sparse POSIX object with two touched pages, one
+				// unmapped before the snapshot. Preserve both across restore.
+				const high = 1<<30 + pageSize
+				p.write(dataAddr+128, str("/snap-shm"))
+				n := sysShmOpen(p, []uint64{dataAddr + 128, oCreate | 2, 0600})
+				if n < 0 || sysFtruncate(p, []uint64{uint64(n), high + 1}) != 0 {
+					setupErr = fmt.Errorf("create sparse shared memory: fd=%d", n)
 					return
 				}
-				copy(sh.data, []byte("shared-slab-payload"))
-				sh.shmName = "/snap-shm"
-				m.named[sh.shmName] = sh
-				sharedAddr = dataAddr + 0x100000
-				p.uc.memMapHost(sharedAddr, sh.data, 0, pageSize, protAll)
-				p.mapped[sharedAddr/pageSize] = untrackedPage
-				p.addRegion(&region{start: sharedAddr, end: sharedAddr + pageSize, kind: sharedRegion, shared: sh, name: "shm"})
-
-				shmFD = p.allocFD(0)
-				p.fds[shmFD] = &shmFile{fdBase: fdBase{flags: 2, state: &status{flags: 2, descriptors: 1, shmAddr: sharedAddr}}, shared: sh}
+				shmFD = uint64(n)
+				if dup := p.dupFD(shmFD, 0, false); dup < 0 {
+					setupErr = fmt.Errorf("duplicate shm: %d", dup)
+					return
+				}
+				for _, off := range []uint64{0, high} {
+					addr := sysMmap(p, []uint64{0, pageSize, 3, mapShared, shmFD, off})
+					if addr < 0 {
+						setupErr = fmt.Errorf("map sparse shared memory at %d: %d", off, addr)
+						return
+					}
+					if off == 0 {
+						p.write(uint64(addr), []byte("a"))
+						p.unmap(uint64(addr), uint64(addr)+pageSize)
+					} else {
+						sharedAddr = uint64(addr)
+						p.write(sharedAddr, []byte("shared-slab-payload"))
+					}
+				}
 
 				// 4. Pipe with buffered unread bytes.
 				pp := &pipe{id: 99, data: []byte("pipe-bytes"), size: 65536, readers: 1, writers: 1}
@@ -509,7 +521,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s [dataAddr] = %d, want 42", name, val)
 						return
 					}
-					if f, ok := p2.fds[shmFD].(*shmFile); !ok || f.shared.shmName != "/snap-shm" || f.status().shmAddr != sharedAddr || f.isShared() {
+					if f, ok := p2.fds[shmFD].(*shmFile); !ok || f.shared.shmName != "/snap-shm" || f.status().shmAddr != sharedAddr || !f.isShared() ||
+						f.shared.shmOpens != 2 || m2.shmReferences(f.shared) != 2 || len(f.shared.references) != 2 || f.shared.data[0] != 'a' {
 						vErr = fmt.Errorf("%s lost shared memory descriptor metadata", name)
 						return
 					}
@@ -642,7 +655,7 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k.write(bufAddr, []byte("kext-heap-state-ok"))
 
 				// Attach a kextUserClient connection port, sharedMap, memDesc, memMap, servicePort.
-				sh = m.newSharedUnbounded(pageSize)
+				sh = m.newShared(pageSize)
 				copy(sh.data, []byte("kext-shared-surface"))
 				shAddr = k.sharedNext
 				k.sharedNext += pageSize

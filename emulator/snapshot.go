@@ -3621,10 +3621,28 @@ func (e *snapEncoder) encodeSpans() []snapSpan {
 	return out
 }
 
+// POSIX shm can be much larger than the pages touched. Its faults
+// record object offsets even after unmapping. Drivers may also write
+// directly to backing memory, so scan the whole object with a kext host.
+func (e *snapEncoder) sharedPages(s *sharedMemory) []snapStoreChunk {
+	if s.shmName == "" || s.references == nil || e.m.kext != nil {
+		return nonZeroPages(s.data)
+	}
+	var out []snapStoreChunk
+	for page := range s.references {
+		off := page * pageSize
+		data := s.data[off : off+pageSize]
+		if !isAllZero(data) {
+			out = append(out, snapStoreChunk{Off: off, Data: slices.Clone(data)})
+		}
+	}
+	return out
+}
+
 func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
-		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized, ShmName: s.shmName}
+		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: e.sharedPages(s), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized, ShmName: s.shmName}
 		if s.references != nil {
 			out[id-1].TrackReferences = true
 			out[id-1].References = maps.Clone(s.references)
@@ -4390,7 +4408,7 @@ func (d *snapDecoder) decode() error {
 	for _, sh := range sm.Shared {
 		var s *sharedMemory
 		if sh.Size > 0 {
-			s = m.newSharedUnbounded(sh.Size) // zero, as a fresh mapping is
+			s = m.newShared(sh.Size) // zero, as a fresh mapping is
 			if s == nil {
 				return errors.New("mmap sharedMemory during restore failed")
 			}
@@ -5502,6 +5520,12 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		}
 	case *shmFile:
 		v.shared = d.shared(fdS.SharedID)
+		// Each open file is decoded once. Its status includes every
+		// duplicate, including those in snapshots predating VM tracking.
+		if v.shared == nil || b.state == nil {
+			return errors.New("missing POSIX shared memory object or open status")
+		}
+		v.shared.shmOpens += b.state.descriptors
 	case *symlinkFD:
 		v.target = fdS.SymTarget
 		if fdS.SymID != (snapHostFile{}) {

@@ -129,12 +129,23 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 	if at.shared != nil {
 		into = at.off
 	}
-	var resident, reusable uint32
-	for a := at.start; a < at.end; a += pageSize {
-		if p.isMapped(a) {
-			resident++
-			if p.mapped[a/pageSize] == reusablePage {
-				reusable++
+	var resident, reusable, dirty uint32
+	named := at.shared != nil && at.shared.shmName != "" && at.shared.references != nil
+	if named {
+		first, end := at.off/pageSize, (at.off+at.end-at.start)/pageSize
+		for page := range at.shared.references {
+			if page >= first && page < end {
+				resident++
+			}
+		}
+		dirty = resident // even a first read faults a dirty zero-fill page
+	} else {
+		for a := at.start; a < at.end; a += pageSize {
+			if p.isMapped(a) {
+				resident++
+				if p.mapped[a/pageSize] == reusablePage {
+					reusable++
+				}
 			}
 		}
 	}
@@ -152,7 +163,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 	// only this process has is private, shared with its copies or not; what a copy of the
 	// process was made of is copy-on-write from then on, the copy gone or not, but for what may
 	// be emptied; and what processes share is shared while more than one has it.
-	// limit(unmeasured): the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's
+	// limit(unmeasured): vm_region share modes for file mappings and the shared cache have not been measured.
 	const (
 		smCOW        = 1
 		smPrivate    = 2
@@ -160,7 +171,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		smShared     = 4
 		smTrueShared = 5
 	)
-	anonShared := at.shared != nil && at.name == "shared memory" && p.m.mappedOwner(at.shared) == nil
+	anonShared := !named && at.shared != nil && at.name == "shared memory" && p.m.mappedOwner(at.shared) == nil
 	var have int // the processes still running that have the memory
 	if anonShared {
 		for _, other := range p.m.procs {
@@ -170,6 +181,12 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		}
 	}
 	switch {
+	case named:
+		refCount = p.m.shmReferences(at.shared)
+		shareMode = smPrivate
+		if refCount > 1 {
+			shareMode = smTrueShared
+		}
 	case anonShared && have > 1:
 		shareMode = smShared
 	case anonShared && resident == 0 && !at.purgeable:
@@ -219,9 +236,9 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		le.PutUint64(full[12:], into)
 		le.PutUint32(full[20:], uint32(at.tag)) // user_tag
 		le.PutUint32(full[24:], resident)
-		le.PutUint32(full[28:], 0) // pages_shared_now_private
-		le.PutUint32(full[32:], 0) // pages_swapped_out
-		le.PutUint32(full[36:], 0) // pages_dirtied
+		le.PutUint32(full[28:], 0)     // pages_shared_now_private
+		le.PutUint32(full[32:], 0)     // pages_swapped_out
+		le.PutUint32(full[36:], dirty) // pages_dirtied
 		le.PutUint32(full[40:], refCount)
 		le.PutUint16(full[44:], 0) // shadow_depth
 		full[46] = extPager
@@ -266,6 +283,18 @@ func (m *Machine) vmObject(r *region) uint32 {
 	return *id
 }
 
+// XNU keeps a memory entry for the POSIX object until both its name
+// and last descriptor are gone. Every mapping adds a separate reference.
+// VM_REGION_TOP_INFO calls this SM_SHARED, recurse calls it SM_TRUESHARED
+// (shmstate.c).
+func (m *Machine) shmReferences(s *sharedMemory) uint32 {
+	refs := s.refs - s.shmOpens
+	if s.shmOpens > 0 && m.named[s.shmName] != s {
+		refs++
+	}
+	return uint32(refs)
+}
+
 // XNU vm_map_region_top_walk counts the whole object's resident pages,
 // capped by the entry size, even when the entry is just a protection split.
 // limit(unmeasured): VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings.
@@ -276,6 +305,14 @@ func (p *Process) regionTopInfo(at *region) []byte {
 		return le32(0, 0, 0, 0, empty)
 	}
 	id := p.m.vmObject(at)
+	if s := at.shared; s != nil && s.shmName != "" && s.references != nil {
+		refs := p.m.shmReferences(s)
+		pages := uint32(min(uint64(len(s.references)), (at.end-at.start)/pageSize))
+		if refs > 1 {
+			return le32(id, refs, 0, pages, shared)
+		}
+		return le32(id, refs, pages, 0, private)
+	}
 	var refs, pages uint32
 	var offsets map[uint64]bool
 	if at.shared != nil {
