@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "file -1 errno 0\nfifo -1 errno 0\ndevice -1 errno 0\ndirectory -1 errno 0\nempty -1 errno 22\nrelative -1 errno 22\nbad pointer -1 errno 14\npipe -1 errno 9\nsocket -1 errno 9\nkqueue -1 errno 9\nbad fd -1 errno 9\nraw -1 carry 0\nraw 22 carry 1\n1023 -1 errno 0\n1024 -1 errno 63\nat boundary -1 errno 0\nover boundary -1 errno 14\n/A.app -1 errno 0\n/nonexistent/Test.APP/Contents -1 errno 0\n///no///other//T.aPp/// -1 errno 0\n/.hidden.app/X.app -1 errno 0\n/./../X.tar.app/Y.bundle -1 errno 0\n/A.app.more -1 errno 0\n/A.framework -1 errno 0\n/A.bundle -1 errno 0\n/foo.pkg -1 errno 0\n/bar.rtfd -1 errno 0\n/foo.pages -1 errno 0\n",
+  "version": "27.2.1"
+}

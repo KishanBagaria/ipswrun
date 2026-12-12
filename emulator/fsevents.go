@@ -710,19 +710,22 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 	if name == "fcntl" && a[1] == 42 { // F_PREALLOCATE: the file's status is other, whatever room is asked, even none, as measured
 		return p.touchingFD(a[0], fseStatChanged)
 	}
-	if (name == "fsctl" || name == "ffsctl") && (a[1] == fsctlVolumeUUID || a[1] == fsctlGraftInfo || a[1] == fsctlMarkPurgeable || a[1] == 0xc004682f) {
-		// Two requests that ask of a volume and change no file, and a file or a directory
-		// marked as what may be purged or told where on a disk it is never to be kept
-		// (HFSIOC_SET_HOTFILE_STATE), of which nothing is told, as measured.
-		return nil
-	}
-	if name == "fsctlat" && (a[2] == fsctlVolumeUUID || a[2] == fsctlGraftInfo || a[2] == fsctlMarkPurgeable || a[2] == 0xc004682f) {
-		return nil
-	}
-	if (name == "fsctl" || name == "ffsctl" || name == "fsctlat") && ((name != "fsctlat" && a[1] == fsctlCASFlags && a[2] != 0) || (name == "fsctlat" && a[2] == fsctlCASFlags && a[3] != 0)) {
+	if name == "fsctl" || name == "ffsctl" || name == "fsctlat" {
+		cmd, dataArg := a[1], a[2]
+		if name == "fsctlat" {
+			cmd, dataArg = a[2], a[3]
+		}
+		switch cmd {
+		case fsctlVolumeUUID, fsctlGraftInfo, fsctlSnapshotInfo, fsctlSetPackageExts:
+			return nil // volume queries and the package table change no files
+		case fsctlMarkPurgeable, 0xc004682f: // HFSIOC_SET_HOTFILE_STATE
+			return nil // no events observed on macOS
+		}
+		if cmd != fsctlCASFlags || dataArg == 0 {
+			return p.unmeasuredChange(name, a)
+		}
 		// Flags set only if they are what the caller thinks: where they were, the file's status
 		// is other, though the flags be the same; where they were not, nothing is told. As measured.
-		dataArg := a[2]
 		var tell func(int64)
 		switch name {
 		case "ffsctl":
@@ -730,7 +733,6 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 		case "fsctl":
 			tell = p.touching(p.cstr(a[0]), a[3]&1 == 0, fseStatChanged)
 		case "fsctlat":
-			dataArg = a[3]
 			tell = p.touching(p.pathAt(a[0], a[1]), a[4]&1 == 0, fseStatChanged)
 		}
 		expected := le.Uint32(p.read(dataArg, 4))
@@ -739,11 +741,6 @@ func (p *Process) changing(name string, a []uint64) (after func(r int64)) {
 				tell(r)
 			}
 		}
-	}
-	// What fsctl asks that changes no file tells nothing: the table of packages' names, the
-	// snapshot a volume is mounted from, the images grafted into it.
-	if (name == "fsctl" || name == "ffsctl") && slices.Contains([]uint64{0x80104102, 0xc1204a43, fsctlGraftInfo}, a[1]) {
-		return nil
 	}
 	if slices.Contains(unmeasuredChanges, name) {
 		return p.unmeasuredChange(name, a)

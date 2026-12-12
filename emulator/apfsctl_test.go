@@ -3,6 +3,7 @@ package emulator
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
@@ -152,5 +153,33 @@ func TestAPFSOverlayTotals(t *testing.T) {
 			t.Errorf("maintain: %d", err)
 		}
 		totals(mount+"/dir", -eNOSYS, 0)
+	})
+}
+
+// Invalid lookup keys can be rejected without knowing which snapshot
+// was mounted. Valid keys must not turn into invented misses.
+func TestAPFSSnapshotMetadata(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.system = func(path string) (SystemFile, error) {
+			if path == "/" {
+				return SystemFile{Dir: true, Inode: &Inode{Mode: 0755}}, nil
+			}
+			return SystemFile{}, nil
+		}
+		const buf = dataAddr + 128
+		p.write(dataAddr, str("/"))
+		for selector := uint64(0); selector <= 3; selector++ {
+			p.write(buf, make([]byte, 288))
+			p.write(buf, le64(selector))
+			p.write(buf+8, le64(1))
+			p.write(buf+24, le64(1))
+			p.write(buf+32, str("snapshot"))
+			// A slash after the NUL is not part of the name.
+			p.write(buf+64, str("/"))
+			if _, _, stopped := p.trap(number(t, "fsctl"), dataAddr, fsctlSnapshotInfo, buf, 0); !strings.Contains(stopped, "APFS snapshot metadata") {
+				t.Errorf("selector %d: unexpected stop %q", selector, stopped)
+			}
+		}
 	})
 }

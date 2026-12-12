@@ -1,0 +1,15 @@
+bad pointers 14 14 14 25
+dev 45 null 25
+name '' path 22 fd 22 unchanged 1
+name '.' path 2 fd 2 unchanged 1
+name '..' path 2 fd 2 unchanged 1
+name '/' path 2 fd 2 unchanged 1
+name 'a/b' path 2 fd 2 unchanged 1
+name '/dev/disk1' path 2 fd 2 unchanged 1
+selector 1 err 2
+selector 2 err 2
+selector 4 err 22
+selector 4294967296 err 22
+selector 18446744073709551615 err 22
+data 0 only xid cleared 1
+extensions null 14 empty 1

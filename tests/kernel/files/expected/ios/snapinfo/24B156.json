@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "bad pointers 14 14 14 25\ndev 45 null 25\nname '' path 22 fd 22 unchanged 1\nname '.' path 2 fd 2 unchanged 1\nname '..' path 2 fd 2 unchanged 1\nname '/' path 2 fd 2 unchanged 1\nname 'a/b' path 2 fd 2 unchanged 1\nname '/dev/disk1' path 2 fd 2 unchanged 1\nselector 1 err 2\nselector 2 err 2\nselector 4 err 22\nselector 4294967296 err 22\nselector 18446744073709551615 err 22\nextensions null 14 empty 1\n",
+  "version": "27.2.1"
+}

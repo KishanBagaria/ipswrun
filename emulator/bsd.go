@@ -448,7 +448,7 @@ func (p *Process) bsd(n int64) {
 	} else if r < 0 && r != -eNOTDIR && len(p.pathsGiven) > 0 && p.underNoDirectory() {
 		r = -eNOTDIR
 	}
-	// Successful getpriority and F_GETOWN values are signed ints, even -1 with carry clear.
+	// getpriority, F_GETOWN and F_PATHPKG_CHECK can return -1 with carry clear.
 	// Keep its low word distinct from a handler's negative errno until here.
 	x0 := uint64(max(r, -r))
 	if base == "lseek" && r == seekBelowZero {
@@ -459,7 +459,7 @@ func (p *Process) bsd(n int64) {
 		// This syscall returns all 64 bits of the timestamp and cannot fail.
 		x0 = uint64(r)
 		r = 0
-	} else if r >= 0 && (base == "getpriority" || base == "fcntl" && int32(args[1]) == 5) {
+	} else if r >= 0 && (base == "getpriority" || base == "fcntl" && (int32(args[1]) == 5 || int32(args[1]) == 52)) {
 		x0 = uint64(int64(int32(r)))
 	}
 	p.finishBSD(name, args[:h.args], x0, r)

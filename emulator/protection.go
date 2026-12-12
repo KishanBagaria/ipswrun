@@ -3,7 +3,6 @@ package emulator
 import (
 	"fmt"
 	pathpkg "path"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -25,10 +24,12 @@ const (
 	classOfFiles     = 3         // PROTECTION_CLASS_C, which a file has that was given none
 	flagSingleWriter = 0x4000000 // as F_GETFL says it of a file told it has one writer
 
-	fsctlMarkPurgeable = 0xc0084a44 // APFS_MARK_PURGEABLE (_IOWR('J', 68, uint64_t))
-	fsctlGraftInfo     = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
-	fsctlVolumeUUID    = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
-	fsctlCASFlags      = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
+	fsctlSetPackageExts = 0x80104102 // FSIOC_SET_PACKAGE_EXTS
+	fsctlMarkPurgeable  = 0xc0084a44 // APFS_MARK_PURGEABLE (_IOWR('J', 68, uint64_t))
+	fsctlSnapshotInfo   = 0xc1204a43 // _IOWR('J', 67, 288 bytes)
+	fsctlGraftInfo      = 0xc0104a66 // FSIOC_GET_GRAFT_INFO (_IOWR('J', 102, 16 bytes)): the images grafted into a file's volume
+	fsctlVolumeUUID     = 0x40104a60 // _IOR('J', 96, 16 bytes), of APFS's own: the UUID of the volume a file is on
+	fsctlCASFlags       = 0xc00c4114 // FSIOC_CAS_BSDFLAGS
 
 	// systemVolumeUUID is what the system volume says its UUID is to fsctl, which on a Mac is
 	// not what getattrlist says of / (that is the mounted snapshot's), as measured.
@@ -434,45 +435,75 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		fsctlVolumeStatus, fsctlGetDesiredDisk, fsctlSetDesiredDisk, fsctlGetVeryLowDisk, fsctlSetVeryLowDisk,
 		fsctlGetLowDisk, fsctlSetLowDisk, fsctlGetNearLowDisk, fsctlSetNearLowDisk:
 		return p.apfsControl(kind, path, mode, byPath, id, cmd, data, options, a)
-	case 0x80104102: // FSIOC_SET_PACKAGE_EXTS (_IOW('A', 2, a table's address, how many and how wide))
-		// The endings of the names of the directories that are packages, which lsd tells the
-		// kernel as it starts: a table of so many names of one width, kept for the one call
-		// that asks whether a path is in a package (fcntl F_PATHPKG_CHECK, which is not built
-		// and stops). A program without the entitlement is EPERM, and a table of none, of more
-		// than 1024 or wider than 255 is EINVAL.
-		//
-		// limit(unmeasured): fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have
-		if !p.hasEntitlementAny("com.apple.private.kernel.set-package-extensions") {
-			return -ePERM
+	case fsctlSetPackageExts: // FSIOC_SET_PACKAGE_EXTS (_IOW('A', 2, a table's address, how many and how wide))
+		// fsctl_internal copies the outer record before checking the task.
+		// Only a valid, authorized request can replace F_PATHPKG_CHECK's table.
+		// limit(unmeasured): Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table.
+		if !p.readableAll(data, 16) {
+			return -eFAULT
 		}
-		if data == 0 {
-			break
+		if !p.hasBoolEntitlement("com.apple.private.kernel.set-package-extensions") {
+			return -ePERM
 		}
 		req := p.read(data, 16)
 		count, width := int32(le.Uint32(req[8:])), int32(le.Uint32(req[12:]))
 		if count <= 0 || count > 1024 || width <= 0 || width > 255 {
 			return -eINVAL
 		}
-		p.m.packageExts = packageExtensions{Width: int(width), Names: slices.Clone(p.read(le.Uint64(req), uint64(count)*uint64(width)))}
+		addr, size := le.Uint64(req), uint64(count)*uint64(width)
+		if !p.readableAll(addr, size) {
+			return -eFAULT
+		}
+		p.m.packageExts = packageExtensions{Width: int(width), Names: p.read(addr, size)}
 		return 0
-	case 0xc1204a43: // an APFS request (_IOWR('J', 67, 288 bytes)) that Time Machine's framework makes
-		// The snapshot a file's volume is mounted from. As measured (macOS 27.2, a user's
-		// program): a directory of /dev is ENOTSUP; with a record of zeros, a file of the data
-		// volume or of Preboot, which are not mounted from one, is answered 0 and nothing is
-		// written, and a file of the system volume is told its snapshot's identifier and name
-		// (com.apple.os.update- and the system's own digest), which are not known here, so that
-		// stops; a record that is not zeros is EINVAL of the system volume, and which part of
-		// it is looked at was not found. Not measured on iOS.
+	case fsctlSnapshotInfo:
+		// fsctl_internal copies all 288 bytes in, and back only on success.
+		// The APFS record is selector, UUID, transaction ID and a 256-byte
+		// name. Verified by looking up the mounted snapshot by each field.
+		// limit(ios-unmeasured): APFS snapshot query validation uses macOS 27.2.1 measurements on iOS.
+		if !p.readableAll(data, 288) {
+			return -eFAULT
+		}
 		if kind == ctlDevDir {
 			return -eNOTSUP
 		}
-		if data == 0 || p.cache.Platform.Embedded() || slices.ContainsFunc(p.read(data, 288), func(c byte) bool { return c != 0 }) {
-			break
+		req := p.read(data, 288)
+		selector := le.Uint64(req)
+		p.note("  APFS snapshot info %s selector %#x", path, selector)
+		switch selector {
+		case 0: // mounted snapshot
+			mount := p.volumeAt(path).mount
+			if p.cache.Platform.Embedded() || mount != dataMount && mount != preboot {
+				break
+			}
+			clear(req[24:32]) // no mounted snapshot, UUID and name untouched
+			if !p.writes(data, req) {
+				return -eFAULT
+			}
+			return 0
+		case 1: // transaction ID
+			if le.Uint64(req[24:]) == 0 {
+				return -eNOENT
+			}
+		case 2: // UUID
+			if [16]byte(req[8:24]) == [16]byte{} {
+				return -eNOENT
+			}
+		case 3: // name
+			name, _, _ := strings.Cut(string(req[32:]), "\x00")
+			if name == "" {
+				return -eINVAL
+			}
+			// XNU vnode_get_snapshot forbids these names. APFS lookup
+			// reports no such snapshot, including for a device path.
+			if name == "." || name == ".." || strings.Contains(name, "/") {
+				return -eNOENT
+			}
+		default:
+			return -eINVAL
 		}
-		if mount := p.volumeAt(path).mount; mount != dataMount && mount != preboot {
-			break
-		}
-		return 0
+		p.unimplemented(fmt.Sprintf("APFS snapshot metadata for %s (selector %d)", path, selector), a)
+		return -eNOSYS
 	case fsctlGraftInfo:
 		// Which images are grafted into a file's volume and whether the file is in one, which
 		// lsd asks. As measured (macOS 27.2.1, and 27.2 in a virtual machine with a probe signed

@@ -5050,6 +5050,8 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return r
 	}
 	switch cmd {
+	case 52: // F_PATHPKG_CHECK
+		return p.pathPackageCheck(f, arg)
 	case 50: // F_GETPATH
 		if isNoFileFD(f) { // it has none, as measured
 			return -eBADF

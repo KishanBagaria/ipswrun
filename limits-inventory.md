@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 115 files |
-| Structured `// limit(...)` annotations | 220 |
-| Source-comment epistemic caveats | 173 (72 source-only, 11 sip-off, 20 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 702 sites across 115 files |
+| Structured `// limit(...)` annotations | 221 |
+| Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -149,7 +149,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
 | [`emulator/procsocket.go`](emulator/procsocket.go) | 6 | unimplemented |
 | [`emulator/procudp.go`](emulator/procudp.go) | 2 | unimplemented |
-| [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
+| [`emulator/protection.go`](emulator/protection.go) | 10 | unimplemented |
 | [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
@@ -1373,10 +1373,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/protection.go</code> (9)</summary>
+<summary><code>emulator/protection.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.fsctlOf` | `unimplemented` | APFS snapshot metadata for %s (selector %d) |
 | `Process.fsctlOf` | `unimplemented` | fsctl for the UUID of the volume of what is neither the system volume's nor the home's or a mount's, or with options not measured |
 | `Process.fsctlOf` | `unimplemented` | fsctl request %#x of a file that is there |
 | `Process.fsctlOf` | `unimplemented` | fsctl setting a file's flags to %#x, which has bits that are no flag |
@@ -1912,6 +1913,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
+| `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
@@ -2007,7 +2009,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
-| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have |
+| `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | Privileged FSIOC_SET_PACKAGE_EXTS follows XNU fsctl_internal and set_package_extensions_table. |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |
@@ -2133,7 +2135,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (20)</summary>
+<summary>Unmeasured on iOS (19)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2151,7 +2153,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/launchd.go`](emulator/launchd.go) | Not measured, and answered as on a Mac: iOS and its kin. |
 | [`emulator/machine.go`](emulator/machine.go) | The session of a Mac's daemon is logged in as the user its job runs as, by name: root, or the plist's UserName (as getlogin has it in daemons run as root, _lp and _audiomxd in a virtual machine, macOS 27.2). An iPhone's was not measured. |
 | [`emulator/process.go`](emulator/process.go) | libxpc has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone too, where it was not measured. |
-| [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |

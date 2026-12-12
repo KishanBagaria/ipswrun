@@ -1,0 +1,28 @@
+file -1 errno 0
+fifo -1 errno 0
+device -1 errno 0
+directory -1 errno 0
+empty -1 errno 22
+relative -1 errno 22
+bad pointer -1 errno 14
+pipe -1 errno 9
+socket -1 errno 9
+kqueue -1 errno 9
+bad fd -1 errno 9
+raw -1 carry 0
+raw 22 carry 1
+1023 -1 errno 0
+1024 -1 errno 63
+at boundary -1 errno 0
+over boundary -1 errno 14
+/A.app 0 errno 0
+/nonexistent/Test.APP/Contents 1 errno 0
+///no///other//T.aPp/// 2 errno 0
+/.hidden.app/X.app 1 errno 0
+/./../X.tar.app/Y.bundle 2 errno 0
+/A.app.more -1 errno 0
+/A.framework -1 errno 0
+/A.bundle 0 errno 0
+/foo.pkg 0 errno 0
+/bar.rtfd 0 errno 0
+/foo.pages 0 errno 0
