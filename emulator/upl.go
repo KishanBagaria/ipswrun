@@ -44,7 +44,7 @@ func (p *Process) grabWrittenPages(id hostFile, oldSize int64, host int, offset 
 	}
 }
 
-// limit(diverge): Physical writes charge guest descriptor data at fsync or msync, including unmeasured MS_ASYNC timing. Host background writeback and filesystem metadata I/O are not attributed to guest tasks.
+// limit(diverge): Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks.
 func (p *Process) flushWrittenPages(host int) {
 	id, size, ok := fileOf(host)
 	if !ok {

@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 708 sites across 115 files |
-| Structured `// limit(...)` annotations | 206 |
-| Source-comment epistemic caveats | 184 (73 source-only, 11 sip-off, 20 ios-unmeasured, 79 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 713 sites across 116 files |
+| Structured `// limit(...)` annotations | 208 |
+| Source-comment epistemic caveats | 182 (73 source-only, 11 sip-off, 20 ios-unmeasured, 77 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -149,7 +149,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
 | [`emulator/procsocket.go`](emulator/procsocket.go) | 5 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
-| [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
+| [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
+| [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
 | [`emulator/remap.go`](emulator/remap.go) | 1 | unimplemented |
@@ -173,7 +174,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 26 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 27 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
@@ -540,8 +541,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.fcntlMeasured` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
-| `Process.openLocked` | `unimplemented` | an open that asks for a lock and is to cut to nothing what is no file opened to be written |
-| `Process.permits` | `unimplemented` | whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out |
+| `Process.openLocked` | `unimplemented` | O_TRUNC with a lock on an unmeasured device or synthetic file |
+| `Process.openPath` | `unimplemented` | O_TRUNC with a lock on a host file outside a writable mount |
 | `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
 | `Process.readAdvise` | `unimplemented` | fcntl request 44 of this kind of descriptor |
 | `sysAccessExtended` | `unimplemented` | access_extended by root for uid %d |
@@ -1376,12 +1377,24 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/rangelocks.go</code> (3)</summary>
+<summary><code>emulator/punch.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.punchHole` | `unimplemented` | F_PUNCHHOLE after a mapped file changed size outside the guest |
+| `Process.punchHole` | `unimplemented` | F_PUNCHHOLE flag 1 as root |
+| `Process.punchHole` | `unimplemented` | F_PUNCHHOLE on an unmeasured special vnode |
+
+</details>
+
+<details>
+<summary><code>emulator/rangelocks.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
 | `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
+| `Process.lockWhole` | `unimplemented` | a whole-file lock on a link without a backing inode |
 | `Process.rangeAsked` | `unimplemented` | a byte-range lock on a descriptor without a known file identity |
 
 </details>
@@ -1611,7 +1624,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket that has tried to connect beyond this machine |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket to <unmeasured> |
-| `Process.tcpClosed` | `unimplemented` | a close told to linger of a TCP socket with more sent than the other has taken |
+| `Process.tcpClosed` | `unimplemented` | a lingering close with unsent data on an external TCP socket |
 | `Process.tcpConnectData` | `unimplemented` | SO_OOBINLINE on an external TCP connection |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from a loopback-bound socket |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
@@ -1640,8 +1653,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `tcp.receive` | `unimplemented` | TCP urgent receive from an external connection |
 | `tcp.receive` | `unimplemented` | a receive that waits from a TCP socket whose connection is on its way |
 | `tcp.setsockopt` | `unimplemented` | setsockopt of a TCP socket whose connection is on its way |
+| `tcp.shutdown` | `unimplemented` | TCP receive shutdown with queued external data or after the first persist probe |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket whose connection is on its way |
-| `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket's receiving while more is on its way than it has taken |
 
 </details>
 
@@ -1711,7 +1724,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (26)</summary>
+<summary><code>emulator/udp.go</code> (27)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1728,6 +1741,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpSend` | `unimplemented` | a datagram from a connected socket to a port whose socket does not take it |
 | `Process.udpSend` | `unimplemented` | a datagram to a port more than one socket has: which of them it goes to |
 | `Process.udpSend` | `unimplemented` | a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them |
+| `Process.udpSend` | `unimplemented` | a send to 127.0.0.0 with a wildcard receiver |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | outbound UDP with ancillary data or MSG_DONTROUTE |
 | `Process.udpSend` | `unimplemented` | sendmsg with something beside the bytes that was not measured |
@@ -1886,7 +1900,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
-| `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync or msync, including unmeasured MS_ASYNC timing. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
+| `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
 | `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
@@ -1896,6 +1910,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked |
+| `divergence` | [`emulator/files.go`](emulator/files.go) | adding or removing a name skips the parent directory's ACL. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
@@ -1920,6 +1935,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a restored connection beyond the machine is reset, and goes on saying what the |
+| `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
@@ -2164,7 +2180,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (79)</summary>
+<summary>Other unmeasured (77)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2184,7 +2200,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/build.go`](emulator/build.go) | plistEnv evaluates launchd plist conditional directives (#IfFeatureFlagEnabled, #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error rather than guessing. |
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
-| [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
 | [`emulator/files.go`](emulator/files.go) | Nothing where the place was not measured. |
 | [`emulator/files.go`](emulator/files.go) | What was not measured, of a request or of a kind of descriptor, stops. |
 | [`emulator/files.go`](emulator/files.go) | as a write where it is; by the source, not measured |
@@ -2230,7 +2245,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/storageclass.go`](emulator/storageclass.go) | what was not measured: where a file provider has its root, where a volume is mounted, and any other |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | Any unmeasured MIG message sent to it stops cleanly via unimplemented. |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac was seen to wait and then give up (ETIMEDOUT); for how long was not measured. |
-| [`emulator/tcp.go`](emulator/tcp.go) | A Mac's sender, held up with more than this end would take, hears of nothing for some seconds and is then reset: when was not measured to the second. |
 | [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and stopping: the rest of 127.0.0.0/8, which a Mac sends to its loopback and waits; an address of no family; and a socket bound by the older domain said in the newer. |
 | [`emulator/tcp.go`](emulator/tcp.go) | a Mac does it; what the connection is then, once made, was not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | tcpBindable checks other holders of a port. A mapped loopback address competes with native IPv4 binds. Wildcard, connected and lingering sockets have separate sharing rules. Return a reason for unmeasured combinations. |
