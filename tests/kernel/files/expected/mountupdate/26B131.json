@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "/usr/lib 0x40000 result -1 errno 22\n/dev 0x40001 result -1 errno 45\n/dev 0 result -1 errno 1\n/ 0x81 result -1 errno 1\n/System/Volumes/Data 0x40000 result -1 errno 45\n/System/Volumes/Data 0 result -1 errno 22\n/System/Volumes/Data 0x80 result -1 errno 1\n",
+  "version": "27.2.1"
+}

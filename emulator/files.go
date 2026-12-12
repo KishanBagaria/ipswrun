@@ -269,13 +269,17 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 	if !ok {
 		return -eNOTDIR
 	}
+	if t.mt.isPreboot() && t.rel == "." && !slices.Contains(names, "Cryptexes") {
+		names = append(names, "Cryptexes")
+		slices.Sort(names)
+	}
 	c.entries = kinds
 	c.at = target{}
 	if t.root != nil && t.mt != nil && t.leads == "" && pathpkg.Join(t.mt.guest, t.rel) == pathpkg.Clean(path) {
 		c.at = t
 	}
 	for _, m := range p.mounts { // what is on the way to a mount is there, though the volume has no such name
-		if dir := pathpkg.Clean(path); isDirFD && m.guest != dir && under(m.guest, dir) {
+		if dir := pathpkg.Clean(path); (isDirFD || t.mt.isPreboot()) && m.guest != dir && under(m.guest, dir) {
 			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.guest, dir), "/"), "/")
 			if !slices.Contains(names, name) {
 				names = append(names, name)
@@ -1129,6 +1133,11 @@ func (p *Process) followedMode(t target, ok, materialize bool) (target, bool) {
 	return t, ok
 }
 
+// An explicit host mount at this path retains ordinary mount semantics.
+func (m *mounted) isPreboot() bool {
+	return m != nil && m.guest == preboot && m.templateAt == preboot
+}
+
 func (m mounted) rel(path string) string {
 	if path == m.guest {
 		return "."
@@ -1762,6 +1771,8 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	}
 	for i, m := range p.mounts {
 		switch {
+		case m.isPreboot() && under(path, preboot+"/Cryptexes"):
+			continue // the image and dyld cache supply the graft
 		case under(path, m.guest):
 			rel := m.rel(path)
 			p.m.populate(&p.mounts[i], rel, materialize)
@@ -1782,6 +1793,10 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 			}
 			return t, true
 		case under(m.guest, path): // on the way to it
+			// A nested custom mount must not hide the backing directory.
+			if path == preboot && slices.ContainsFunc(p.mounts[i+1:], func(m mounted) bool { return m.isPreboot() }) {
+				continue
+			}
 			return p.onTheWay(path), true
 		}
 	}
@@ -4954,7 +4969,7 @@ func (p *Process) inListed(dir *dirCursor, child, name string) (target, bool) {
 	}
 	for i := range p.mounts { // the first mount resolveMeta would take it to
 		if m := &p.mounts[i]; under(child, m.guest) || under(m.guest, child) {
-			if m != at.mt || !under(child, m.guest) {
+			if m != at.mt || !under(child, m.guest) || m.isPreboot() && under(child, preboot+"/Cryptexes") {
 				return target{}, false
 			}
 			break
@@ -5560,6 +5575,8 @@ func (p *Process) volumeAt(path string) volume {
 	for _, m := range p.mounts {
 		switch {
 		case !under(path, m.guest):
+		case m.isPreboot():
+			return volumeOf(path)
 		case m.dataOn != 0:
 			return dataFiles
 		default: // a mount of the run's own, which is no volume of a Mac's: the root's, and how it is mounted not said

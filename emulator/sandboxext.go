@@ -169,7 +169,7 @@ func (p *Process) storageClass(whole, of string, a []uint64) (int, bool) {
 	ownMount := func() bool { // on a mount of the run's own, which is no volume of a Mac's
 		for _, mt := range p.mounts {
 			if under(whole, mt.guest) {
-				return mt.dataOn == 0
+				return mt.dataOn == 0 && !mt.isPreboot()
 			}
 		}
 		return false

@@ -707,7 +707,7 @@ func (p *Process) protectedVolume(a []uint64, byFD bool) int64 {
 		protected = 0
 	} else {
 		for _, mt := range p.mounts {
-			if under(path, mt.guest) && mt.dataOn == 0 {
+			if under(path, mt.guest) && mt.dataOn == 0 && !mt.isPreboot() {
 				p.unimplemented("whether a mount of the run's own is a protected volume: "+path, a)
 				return -eNOSYS
 			}

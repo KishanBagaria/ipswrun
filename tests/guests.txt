@@ -454,6 +454,8 @@ netrequests	tests/kernel/sockets	macos,ios
 necpmatch	tests/kernel/sockets	macos,ios
 channels	tests/kernel/sockets	macos,ios
 mountargs	tests/kernel/files	macos,ios
+mountupdate	tests/kernel/files	macos,ios	-- --guest-only
+preboot	tests/kernel/files	macos	--root -- --guest-only
 searchfs	tests/kernel/files	macos,ios
 aioreap	tests/kernel/files	macos,ios
 telemetry	tests/kernel/system	macos,ios

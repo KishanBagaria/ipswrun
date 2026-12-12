@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "/usr/lib 0x40000 result -1 errno 22\n/dev 0x40001 result -1 errno 45\n/dev 0 result -1 errno 1\n/ 0x81 result -1 errno 1\n",
+  "version": "27.2.1"
+}

@@ -13,9 +13,12 @@ func sysFmount(p *Process, a []uint64) int64   { return p.mountRequest(a, true, 
 
 func (p *Process) mountRequest(a []uint64, byFD bool, label uint64) int64 {
 	const (
+		readOnly    = 0x1
 		union       = 0x20
+		cprotect    = 0x80
 		rootFS      = 0x4000
 		update      = 0x10000
+		reload      = 0x40000
 		noFollow    = 0x08000000
 		imageSource = 0x20000000
 	)
@@ -86,9 +89,42 @@ func (p *Process) mountRequest(a []uint64, byFD bool, label uint64) int64 {
 			return errno
 		}
 	}
-	if flags&update != 0 || path == "/" {
+	// __mac_mount on release iOS disallows union mounts and writable
+	// root updates. On macOS a union mount on / is a fresh mount.
+	if flags&union != 0 && p.cache.Platform.Embedded() {
+		return -ePERM
+	}
+	if path == "/" {
+		flags |= update
+		if p.cache.Platform.Embedded() {
+			if flags&readOnly == 0 {
+				return -ePERM
+			}
+		} else if flags&union != 0 {
+			flags &^= update
+		}
+	}
+	if flags&update != 0 {
 		if !p.mountedOn(path) {
 			return -eINVAL
+		}
+		// mount_common uses the existing mount's driver, flags and
+		// f_owner. The type was copied in but isn't looked up again.
+		stat := p.statfsAt(path)
+		current := le.Uint32(stat[64:])
+		if current == 0 && (flags&reload != 0 || flags&cprotect == 0) {
+			// volumeAt omits flags when they aren't known.
+			p.unimplemented("mount update with unknown current mount flags", a)
+			return -eNOSYS
+		}
+		if flags&reload != 0 && current&readOnly == 0 {
+			return -eNOTSUP
+		}
+		if current&cprotect != 0 && flags&cprotect == 0 {
+			return -eINVAL
+		}
+		if p.uid != 0 && p.uid != le.Uint32(stat[56:]) {
+			return -ePERM
 		}
 		p.unimplemented("update of an existing mount", a)
 		return -eNOSYS

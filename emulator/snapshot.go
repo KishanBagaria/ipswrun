@@ -4461,6 +4461,8 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 		}
 		if em, ok := extraByGuest[canonical(sm.Guest)]; ok {
 			mtSpec.Template = em.Template
+		} else if sm.Guest == preboot && sm.TemplateAt == preboot {
+			mtSpec.Template, mtSpec.TemplateAt = prebootTemplate, preboot
 		} else if tmpl, ok := cfg.Templates[canonical(sm.Guest)]; ok {
 			mtSpec.Template = tmpl
 		} else if !sm.HasHome && sm.Data && cfg.Cache != nil && cfg.System != nil {

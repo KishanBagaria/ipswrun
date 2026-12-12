@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 725 sites across 120 files |
-| Structured `// limit(...)` annotations | 245 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 726 sites across 120 files |
+| Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -131,7 +131,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 9 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
-| [`emulator/mount.go`](emulator/mount.go) | 3 | unimplemented |
+| [`emulator/mount.go`](emulator/mount.go) | 4 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
@@ -1168,12 +1168,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/mount.go</code> (3)</summary>
+<summary><code>emulator/mount.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.mountRequest` | `unimplemented` | mount image source relocation |
 | `Process.mountRequest` | `unimplemented` | mount of <kind> on a directory |
+| `Process.mountRequest` | `unimplemented` | mount update with unknown current mount flags |
 | `Process.mountRequest` | `unimplemented` | update of an existing mount |
 
 </details>
@@ -1898,6 +1899,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
+| `diverge` | [`emulator/build.go`](emulator/build.go) | Preboot contains only the cryptex graft and files created by the guest. Other boot-generated contents are absent. |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an Application service bundle without JoinExistingSession is started in the session a job of its kind is in (the login's), not in a new one of no user as a Mac's launchd starts it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |

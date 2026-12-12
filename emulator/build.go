@@ -708,6 +708,14 @@ func (pb *preparedBuild) prepareMounts(image *rangefs.Image, run Run) ([]Mount, 
 	}
 	if dataHost != "" {
 		volume, err := dataVolumeWithBase(image, dataHost, run.DataBase, pb.cache.Platform.Embedded())
+		// The SystemOS graft lives on Preboot. Keep its writable siblings
+		// separate from both the immutable image and Data's firmlinks.
+		if err == nil && !pb.cache.Platform.Embedded() && under(pb.guestDir, cryptex) &&
+			!slices.ContainsFunc(mounts, func(m Mount) bool { return under(preboot, canonical(m.Guest)) }) {
+			var mt Mount
+			mt, err = prebootMount(dataHost, run.DataBase)
+			volume = append(volume, mt)
+		}
 		if err != nil {
 			if ownedOverlayDir != "" {
 				_ = os.RemoveAll(ownedOverlayDir)
@@ -984,6 +992,32 @@ func dataVolumeWithBase(image *rangefs.Image, host, base string, embedded bool) 
 	return mounts, nil
 }
 
+// Preboot's root is root:wheel 0755 on a Mac. The restore image
+// supplies the graft, not the directories created by boot daemons.
+// limit(diverge): Preboot contains only the cryptex graft and files created by the guest. Other boot-generated contents are absent.
+func prebootTemplate(rel string) (TemplateEntry, error) {
+	if rel == "." {
+		return TemplateEntry{Dir: true, Inode: &Inode{Mode: 0o755}}, nil
+	}
+	return TemplateEntry{}, nil
+}
+
+func prebootMount(host, base string) (Mount, error) {
+	// Keep the backing tree in the set copied by CloneDataDir. Unlike a
+	// firmlink it has its own filesystem identity and no Data template.
+	mt := storedMount(host, base, preboot, strings.TrimPrefix(preboot, "/"))
+	mt.Template, mt.TemplateAt = prebootTemplate, preboot
+	root, err := os.OpenRoot(host)
+	if err != nil {
+		return Mount{}, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Join("volume", preboot), 0o755); err != nil {
+		return Mount{}, err
+	}
+	return mt, nil
+}
+
 // volumeMount is the mount of a guest path of the data volume, kept at rel in the host's
 // directory and read through to what the release has at the path at.
 func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
@@ -991,8 +1025,14 @@ func volumeMount(image *rangefs.Image, host, guest, at, rel string) Mount {
 }
 
 func volumeMountWithBase(image *rangefs.Image, host, base, guest, at, rel string) Mount {
+	m := storedMount(host, base, guest, rel)
+	m.Data, m.Template, m.TemplateAt = true, volumeTemplate(image, at), at
+	return m
+}
+
+func storedMount(host, base, guest, rel string) Mount {
 	dir := filepath.Join(host, "volume", filepath.FromSlash(rel))
-	m := Mount{Guest: guest, Host: dir, Data: true, Record: filepath.Join(host, "filled"), Template: volumeTemplate(image, at), TemplateAt: at}
+	m := Mount{Guest: guest, Host: dir, Record: filepath.Join(host, "filled")}
 	if base != "" {
 		baseVol := filepath.Join(base, "volume", filepath.FromSlash(rel))
 		if info, err := os.Stat(baseVol); err == nil && info.IsDir() {
