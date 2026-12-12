@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "padded: 0 0 stat 1 attr 1\nempty: -1 22 stat 1 attr 1\nshort: -1 22 stat 1 attr 1\nnull: -1 14 stat 1 attr 1\nshort second field: -1 22 stat 1 attr 1\nunreadable padding: -1 14 stat 1 attr 1\n8192: 0 0 stat 1 attr 1\n8193: -1 12 stat 1 attr 1\ntoo large: -1 12 stat 1 attr 1\n",
+  "version": "27.2.1"
+}

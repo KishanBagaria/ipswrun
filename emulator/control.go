@@ -41,6 +41,7 @@ type kernControl struct {
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
 	answers [][]byte // what it was answered and has not received yet
 
+	nstat       nstatWatch
 	receiveTime time.Duration // SO_RCVTIMEO
 	agentSocket *socket       // where trigger requests for these agents are delivered
 	agents      []*netAgent   // what it registered with the network's agents (see netagents.go)
@@ -52,6 +53,8 @@ func (*kernControl) acceptsExcept() bool { return false }
 func (c *kernControl) close(p *Process, s *socket, _ bool) {
 	if c.part == agentsID {
 		p.agentsClosed(c)
+	} else if c.part == nstatID {
+		delete(p.m.nstatWatchers, s)
 	}
 	s.closePair(p) // wake a reader on the last close (soo_drain)
 }
@@ -500,7 +503,7 @@ func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
 	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
 		return -eAGAIN
 	}
-	if c.part != agentsID && c.receiveTime == 0 {
+	if c.part != agentsID && c.nstat.Providers == 0 && c.receiveTime == 0 {
 		p.controlStops(f.sock, "a receive that waits with nothing asked", nil)
 		return -eNOSYS
 	}

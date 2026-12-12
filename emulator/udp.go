@@ -116,7 +116,9 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 		{levelSix, 11}:                    1,          // IPV6_MULTICAST_LOOP
 		{levelSix, optionIPv6UseMinMTU}:   0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
 	}}
-	return int64(p.newFD(newSocketFD(&socket{proto: u, pair: &socketPair{id: p.m.pipes}}, readWrite)))
+	s := &socket{proto: u, pair: &socketPair{id: p.m.pipes}}
+	p.nstatOpened(s, nstatUDP)
+	return int64(p.newFD(newSocketFD(s, readWrite)))
 }
 
 func (u *udp) close(p *Process, s *socket, _ bool)             { p.udpClosed(s) }
@@ -1543,6 +1545,7 @@ func (m *Machine) udpDropPort(s *socket) {
 // udpClosed is the last descriptor of one closing: its port is free at once, and what waited
 // is gone.
 func (p *Process) udpClosed(s *socket) {
+	p.nstatClosed(s)
 	u := s.udpProto()
 	if u.host != nil {
 		u.host.close()

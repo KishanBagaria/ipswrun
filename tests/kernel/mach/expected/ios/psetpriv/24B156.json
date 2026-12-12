@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "default 0 valid 1\nwrong host 4\nwrong set 4\nnull set 4\ndefault set 4\n",
+  "version": "27.2.1"
+}

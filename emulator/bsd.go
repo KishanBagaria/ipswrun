@@ -1018,7 +1018,8 @@ func (p *Process) memLock(addr, size uint64, lock bool) int64 {
 //   - a session by its number (A_GETSINFO_ADDR, 32) wants the 48 bytes of its record and no
 //     other length (EINVAL), and says of the caller's own session what getaudit_addr says,
 //     the masks hidden from who is not root; a session there is not is EINVAL;
-//   - the caller's own session's flags (A_GETSFLAGS, 39) want 8 bytes and no other length;
+//   - reading or changing the caller's session flags (A_GETSFLAGS, 39 and A_SETSFLAGS, 40)
+//     takes exactly 8 bytes;
 //   - every other command is root's, and a user is refused (EPERM).
 //
 // Root is told of a session by its number and of its own session's flags as a user is, the
@@ -1026,8 +1027,8 @@ func (p *Process) memLock(addr, size uint64, lock bool) int64 {
 // of the system's is told its flags from the source, not measured. Root is told whether the
 // kernel is auditing (A_GETCOND, 37, and the older 20) as four bytes or as eight and at no other
 // length (EINVAL; tests/kernel/system/auditcond.c, as root in a virtual machine, macOS 27.2).
-// Not measured, and stopping: every other command as root, and the session's flags set
-// (A_SETSFLAGS, 40), which a user may.
+// Other commands as root stop.
+// limit(unmeasured): changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host.
 func sysAuditon(p *Process, a []uint64) int64 {
 	if p.cache != nil && p.cache.Platform.Embedded() {
 		return -eNOSYS
@@ -1050,7 +1051,7 @@ func sysAuditon(p *Process, a []uint64) int64 {
 		}
 		return 0
 	}
-	if p.uid == 0 && cmd != sessionByNumber && cmd != getFlags {
+	if p.uid == 0 && cmd != sessionByNumber && cmd != getFlags && cmd != setFlags {
 		p.unimplemented("auditon as root", a)
 		return -eNOSYS
 	}
@@ -1074,10 +1075,29 @@ func sysAuditon(p *Process, a []uint64) int64 {
 		p.write(a[1], p.auditRecord(session))
 		return 0
 	case setFlags:
-		p.unimplemented("auditon setting the flags of the caller's audit session", a)
-		return -eNOSYS
+		if length != 8 {
+			return -eINVAL
+		}
+		session := p.m.auditInfoOf(p.auditSessionOf())
+		flags := le.Uint64(given)
+		if !p.canChangeAuditFlags(session.flags, flags) {
+			return -eINVAL
+		}
+		session.flags = flags
+		return 0
 	}
 	return -ePERM
+}
+
+// For an existing session root can change graphics, console and authentication
+// flags. A member can only clear authentication. Repeating the same flags
+// changes nothing and is permitted to either caller.
+func (p *Process) canChangeAuditFlags(old, next uint64) bool {
+	const graphic, console, authenticated = 0x10, 0x2000, 0x4000
+	if p.uid == 0 {
+		return (old^next)&^(graphic|console|authenticated) == 0
+	}
+	return next == old || next == old&^authenticated
 }
 
 // auditMask is what a process is told a session's masks are: root what they are, which is
@@ -1164,11 +1184,10 @@ func sysSetauditAddr(p *Process, a []uint64) int64 {
 	}
 	m := p.m
 	if was := m.auditInfoOf(session); was != nil {
-		const rootsFlags = 0x10 | 0x2000 | 0x4000 // AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS, _HAS_CONSOLE_ACCESS, _HAS_AUTHENTICATED
 		switch {
 		case was.auid != ^uint32(0) && was.auid != said.auid,
 			(was.kind != 4 || was.port != 0 || was.addr[0] != 0) && (was.port != said.port || was.kind != said.kind || was.addr != said.addr),
-			(was.flags^said.flags)&^rootsFlags != 0:
+			!p.canChangeAuditFlags(was.flags, said.flags):
 			return -eINVAL
 		}
 		*was = said

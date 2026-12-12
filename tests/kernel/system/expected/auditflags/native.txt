@@ -1,0 +1,4 @@
+get 0 short 22 long 22
+set short 22 long 22
+null short 14 exact 14 large 22
+get again 0 unchanged 1

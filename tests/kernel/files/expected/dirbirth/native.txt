@@ -1,0 +1,9 @@
+padded: 0 0 stat 1 attr 1
+empty: -1 22 stat 1 attr 1
+short: -1 22 stat 1 attr 1
+null: -1 14 stat 1 attr 1
+short second field: -1 22 stat 1 attr 1
+unreadable padding: -1 14 stat 1 attr 1
+8192: 0 0 stat 1 attr 1
+8193: -1 12 stat 1 attr 1
+too large: -1 12 stat 1 attr 1

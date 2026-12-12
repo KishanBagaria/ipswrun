@@ -11,12 +11,12 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 466 / 466 have handlers (0 missing) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 68 implemented |
-| Kernel-object MIG dispatchers (`*.request`) | 14 object types |
+| Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 780 sites across 106 files |
-| Structured `// limit(...)` annotations | 155 |
-| Source-comment epistemic caveats | 212 (86 source-only, 11 sip-off, 22 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 783 sites across 106 files |
+| Structured `// limit(...)` annotations | 159 |
+| Source-comment epistemic caveats | 211 (85 source-only, 11 sip-off, 22 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -48,6 +48,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2828`, `2888`, `2889` |
 | `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
 | `ioWalk` | [`emulator/registry.go`](emulator/registry.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
+| `kernelPort` | [`emulator/kernelports.go`](emulator/kernelports.go) | `419`, `420` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
 | `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2885`, `2888`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
@@ -77,7 +78,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 49 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
@@ -131,7 +132,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
-| [`emulator/nstat.go`](emulator/nstat.go) | 2 | unimplemented |
+| [`emulator/nstat.go`](emulator/nstat.go) | 6 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
@@ -356,7 +357,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (49)</summary>
+<summary><code>emulator/bsd.go</code> (48)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -379,7 +380,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysAcct` | `unimplemented` | acct as root |
 | `sysAdjtime` | `unimplemented` | adjtime as root or entitled |
 | `sysAuditon` | `unimplemented` | auditon as root |
-| `sysAuditon` | `unimplemented` | auditon setting the flags of the caller's audit session |
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_BLOB of a process whose signature was not read |
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_BLOB of a signature of a kind that was not measured |
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_SET_STATUS of a signature of a kind that was not measured |
@@ -1202,10 +1202,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/nstat.go</code> (2)</summary>
+<summary><code>emulator/nstat.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.nstatAddAll` | `unimplemented` | network statistics for another provider, a filter or events |
+| `Process.nstatClosed` | `unimplemented` | final network statistics for a closing source |
+| `Process.nstatQuery` | `unimplemented` | network statistics for a live source |
+| `Process.nstatQueue` | `unimplemented` | network statistics exceeding the receive buffer |
 | `Process.nstatSend` | `unimplemented` | more answers from the network's statistics than the socket holds |
 | `Process.nstatSend` | `unimplemented` | the request %d (%x) to the network's statistics |
 
@@ -1897,6 +1901,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | what IGNORE_PERMISSIONS lets a file's owner do is from the source; no program here can be signed with the entitlement. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one) |
@@ -1940,9 +1945,12 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
+| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
+| `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic. |
+| `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
@@ -1966,14 +1974,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (86)</summary>
+<summary>From XNU source (unmeasured) (85)</summary>
 
 | File | Comment |
 | --- | --- |
 | [`emulator/acls.go`](emulator/acls.go) | evaluateACL is what a file's list says of rights a process asks for, as the kernel's kauth_acl_evaluate has it (from the source and not measured): entries only for handing down are passed over; one that denies any right asked for denies… |
 | [`emulator/acls.go`](emulator/acls.go) | from the source, not measured: a link is made without what is handed down |
 | [`emulator/bsd.go`](emulator/bsd.go) | An iPhone's kernel is built without audit (ENOSYS, from the source). |
-| [`emulator/bsd.go`](emulator/bsd.go) | An iPhone's kernel is built without audit (ENOSYS, from the source). Root is told of a session by its number and of its own session's flags as a user is, the masks as they are (tests/kernel/system/rootaudit.c, as root in a virtual… |
 | [`emulator/bsd.go`](emulator/bsd.go) | From the source, not measured: memory that may be run is EPERM, and memory inherited at a fork stays ENOTSUP whatever is written to it since. |
 | [`emulator/bsd.go`](emulator/bsd.go) | sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first; with no room, how many, and with too little EINVAL (from the source). |
 | [`emulator/control.go`](emulator/control.go) | Of more than one answer waiting it is all of them, from the source and not measured. |

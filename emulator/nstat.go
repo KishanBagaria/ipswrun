@@ -1,6 +1,10 @@
 package emulator
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
 
 // The part of the kernel that tells of the network's traffic (com.apple.network.statistics,
 // the kernel's bsd/net/ntstat.c), which symptomsd and nettop ask over a control socket: anyone
@@ -19,6 +23,8 @@ import "fmt"
 //     the privilege is the kernel's to grant by rules in no source, symptomsd has that
 //     entitlement and is not root, and it was not measured, as no program made here can carry
 //     the entitlement.
+//   - watching guest TCP and UDP sources and removing them, and queries of
+//     an empty source set. Reports of live counters and descriptions stop.
 //   - a kind there is none of: EINVAL, as measured of 9999.
 //
 // Every other request stops.
@@ -39,11 +45,19 @@ func (p *Process) nstatSend(f *socketFD, data []byte) int64 {
 		return int64(len(data))
 	case kind == subscribe:
 		errno = ePERM
-	case kind >= 1001 && kind <= 1009:
+	case kind == 1002:
+		errno = p.nstatAddAll(f.sock, request)
+	case kind == 1003 || kind == 1004 || kind == 1005 || kind == 1007 || kind == 1009:
+		errno = p.nstatQuery(f.sock, request, kind)
+	case kind == 1001:
 		p.controlStops(f.sock, fmt.Sprintf("the request %d (%x) to the network's statistics", kind, request), nil)
 		return -eNOSYS
 	default:
 		errno = eINVAL
+	}
+	if errno == 0 {
+		p.socketChanged(f.sock)
+		return int64(len(data))
 	}
 	answer := append(append([]byte(nil), request[:8]...), le32(failed)...)
 	answer = append(answer, le16(uint16(24+len(request)), 0)...)
@@ -55,4 +69,144 @@ func (p *Process) nstatSend(f *socketFD, data []byte) int64 {
 	c.answers = append(c.answers, answer)
 	p.socketChanged(f.sock)
 	return int64(len(data))
+}
+
+const (
+	nstatTCP = 2
+	nstatUDP = 4
+)
+
+// Socket IDs are assigned in creation order and survive a snapshot. The
+// reference numbers in the messages, in contrast, belong to one client.
+type nstatWatch struct {
+	Providers uint32
+	Next      uint64
+	Refs      map[uint64]uint64 // socket ID -> source reference
+}
+
+func (w nstatWatch) clone() nstatWatch {
+	w.Refs = maps.Clone(w.Refs)
+	return w
+}
+
+func (m *Machine) nstatWatch(s *socket) {
+	if m.nstatWatchers == nil {
+		m.nstatWatchers = make(map[*socket]bool)
+	}
+	m.nstatWatchers[s] = true
+}
+
+func (p *Process) nstatQueue(s *socket, msg []byte) {
+	c := s.proto.(*kernControl)
+	if c.waiting()+len(msg) > int(c.holds) {
+		p.controlStops(s, "network statistics exceeding the receive buffer", nil)
+		return
+	}
+	c.answers = append(c.answers, msg)
+}
+
+func (p *Process) nstatAddSource(s *socket, id uint64, provider uint32) {
+	w := &s.proto.(*kernControl).nstat
+	w.Next++
+	w.Refs[id] = w.Next
+	msg := append(le64(0), le32(10001, 32)...)
+	msg = append(msg, le64(w.Next)...)
+	p.nstatQueue(s, append(msg, le32(provider, 0)...))
+}
+
+func (p *Process) nstatOpened(s *socket, provider uint32) {
+	if p.m.nstatSources == nil {
+		p.m.nstatSources = make(map[uint64]uint32)
+	}
+	p.m.nstatSources[s.pair.id] = provider
+	for client := range p.m.nstatWatchers {
+		if client.proto.(*kernControl).nstat.Providers&(1<<provider) != 0 {
+			p.nstatAddSource(client, s.pair.id, provider)
+			p.socketChanged(client)
+		}
+	}
+}
+
+func (p *Process) nstatClosed(s *socket) {
+	delete(p.m.nstatSources, s.pair.id)
+	if p.m.closing {
+		return
+	}
+	for client := range p.m.nstatWatchers {
+		refs := client.proto.(*kernControl).nstat.Refs
+		if _, ok := refs[s.pair.id]; ok {
+			delete(refs, s.pair.id)
+			p.controlStops(client, "final network statistics for a closing source", nil)
+		}
+	}
+}
+
+// limit(unmeasured): Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic.
+func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
+	if len(req) < 56 {
+		return eINVAL
+	}
+	provider := le.Uint32(req[32:])
+	switch provider {
+	case 0, 7:
+		return eNOENT
+	case 6: // the interface provider has no watcher
+		return eNOTSUP
+	}
+	if provider > 10 {
+		return eNOENT
+	}
+	if (p.cache.Platform.Embedded() || provider == 9 || provider == 10) && p.uid != 0 && !p.hasEntitlementAny("com.apple.private.network.statistics") {
+		return ePERM
+	}
+	w := &s.proto.(*kernControl).nstat
+	if w.Providers&(1<<provider) != 0 {
+		return eALREADY
+	}
+	// Providers 3, 5 and 8 watch userland TCP, UDP and QUIC statistics
+	// registrations (necp_client.c), distinct from ordinary NECP flows.
+	// limit(unmeasured): The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events.
+	if provider == 1 || provider >= 9 || le.Uint64(req[16:]) != 0 || le.Uint64(req[24:]) != 0 {
+		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), le.Uint64(req[16:]), le.Uint64(req[24:])})
+		return eNOSYS
+	}
+	p.m.nstatWatch(s)
+	w.Providers |= 1 << provider
+	if w.Refs == nil {
+		w.Refs = make(map[uint64]uint64)
+	}
+	// XNU inserts each PCB at the head of its provider's list.
+	ids := slices.Sorted(maps.Keys(p.m.nstatSources))
+	for _, id := range slices.Backward(ids) {
+		if p.m.nstatSources[id] == provider {
+			p.nstatAddSource(s, id, provider)
+		}
+	}
+	p.nstatQueue(s, append(le64(le.Uint64(req)), le32(0, 16)...))
+	return 0
+}
+
+func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
+	if len(req) < 24 {
+		return eINVAL
+	}
+	ref := le.Uint64(req[16:])
+	refs := s.proto.(*kernControl).nstat.Refs
+	for id, source := range refs {
+		if ref == source && kind == 1003 {
+			delete(refs, id)
+			msg := append(le64(0), le32(10002, 24)...)
+			p.nstatQueue(s, append(msg, le64(ref)...))
+			return 0
+		}
+		if ref == source || (ref == ^uint64(0) && kind != 1003) {
+			p.controlStops(s, "network statistics for a live source", []uint64{uint64(kind), ref})
+			return eNOSYS
+		}
+	}
+	if ref != ^uint64(0) || kind == 1003 {
+		return eNOENT
+	}
+	p.nstatQueue(s, append(le64(le.Uint64(req)), le32(0, 16)...))
+	return 0
 }

@@ -158,6 +158,7 @@ func (p *Process) tcpSocket(six bool) int64 {
 	const readWrite = 2 // O_RDWR
 	end := p.m.tcpEnd()
 	end.tcpProto().six = six
+	p.nstatOpened(end, nstatTCP)
 	return int64(p.newFD(newSocketFD(end, readWrite)))
 }
 
@@ -819,6 +820,7 @@ func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 		return -eCONNREFUSED
 	}
 	end := p.m.tcpEnd()
+	p.nstatOpened(end, nstatTCP)
 	p.m.tcpHold(end, port, false)
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
@@ -975,6 +977,7 @@ func (p *Process) tcpReset(s *socket, errno int64) {
 // with more on its way to it, or never accepted. The other is reset, if it is still there,
 // and the port is free of this one at once (the second from the source, not measured).
 func (p *Process) tcpAbort(s *socket) {
+	p.nstatClosed(s)
 	t, peer := s.tcpProto(), s.peer
 	pt := peer.tcpProto()
 	t.closed, t.out, s.data = true, nil, nil
@@ -1045,6 +1048,7 @@ func (p *Process) tcpFlush(s *socket) {
 // with more on its way to it, resets the other; otherwise it ends its sending, and what it
 // sent is still received.
 func (p *Process) tcpClosed(s *socket, waits bool) {
+	p.nstatClosed(s)
 	t := s.tcpProto()
 	if t.host != nil {
 		defer t.host.left()

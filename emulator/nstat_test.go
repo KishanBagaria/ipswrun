@@ -1,0 +1,75 @@
+package emulator
+
+import (
+	"bytes"
+	"testing"
+)
+
+// Keep live subscriptions inside the emulated machine. A second guest opens
+// the sockets and no network traffic is required.
+func TestNstatGuestSources(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, err := p.m.newProcess(p.exePath, p.exe, GuestExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd := uint64(p.result(t, "socket", domainSystem, socketDatagram, protocolControl))
+		p.write(dataAddr, append([]byte{32, domainSystem, 2, 0}, le32(nstatID, 0, 0, 0, 0, 0, 0)...))
+		if r := p.result(t, "connect", fd, dataAddr, 32); r != 0 {
+			t.Fatalf("connect: %d", r)
+		}
+		send := func(kind uint32, ref uint64) {
+			t.Helper()
+			b := append(le64(7), le32(kind, 24)...)
+			b = append(b, le64(ref)...)
+			if kind == 1002 {
+				b = append(b, make([]byte, 32)...)
+				le.PutUint32(b[12:], 56)
+				le.PutUint64(b[16:], 0)
+				le.PutUint32(b[32:], uint32(ref))
+			}
+			p.write(dataAddr, b)
+			if r := p.result(t, "write", fd, dataAddr, uint64(len(b))); r != int64(len(b)) {
+				t.Fatalf("send %d: %d", kind, r)
+			}
+		}
+		expect := func(want ...uint32) {
+			t.Helper()
+			n := p.result(t, "recvfrom", fd, dataAddr, 128, messageDontWait, 0, 0)
+			if n < 0 || !bytes.Equal(p.read(dataAddr, uint64(n)), le32(want...)) {
+				t.Fatalf("received %d bytes %x, want %x", n, p.read(dataAddr, uint64(max(n, 0))), le32(want...))
+			}
+		}
+		tcpFD := q.result(t, "socket", domainInternet, socketStream, 0)
+		send(1002, nstatTCP)
+		expect(0, 0, 10001, 32, 1, 0, nstatTCP, 0)
+		expect(7, 0, 0, 16)
+		send(1002, nstatTCP)
+		if n := p.result(t, "read", fd, dataAddr, 128); n != 80 || p.u32(dataAddr+16) != eALREADY {
+			t.Fatalf("duplicate watch: %d bytes, errno %d", n, p.u32(dataAddr+16))
+		}
+		send(1002, nstatUDP)
+		expect(7, 0, 0, 16)
+		udpFD := q.result(t, "socket", domainSix, socketDatagram, 0)
+		expect(0, 0, 10001, 32, 2, 0, nstatUDP, 0)
+		s := p.fds[fd].(*socketFD).sock
+		var e snapEncoder
+		state := e.encodeKernControl(s.proto.(*kernControl))
+		for _, ref := range []uint64{1, 2} {
+			send(1003, ref)
+			expect(0, 0, 10002, 24, uint32(ref), 0)
+		}
+		if len(state.Nstat.Refs) != 2 || state.Nstat.Next != 2 {
+			t.Fatal("snapshot lost watch references")
+		}
+		q.closeFD(uint64(tcpFD))
+		q.closeFD(uint64(udpFD))
+		send(1007, ^uint64(0))
+		expect(7, 0, 0, 16)
+		p.closeFD(fd)
+		if len(p.m.nstatWatchers) != 0 || len(p.m.nstatSources) != 0 {
+			t.Fatal("statistics sources or watchers survived last close")
+		}
+	})
+}

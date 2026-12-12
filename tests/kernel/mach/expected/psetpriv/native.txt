@@ -1,0 +1,5 @@
+default 0 valid 1
+wrong host 4
+wrong set 4
+null set 4
+default set 4

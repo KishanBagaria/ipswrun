@@ -233,7 +233,7 @@ type snapPortObject struct {
 	KernelKind      portKind
 	KernelOfID      uint32
 	KernelThID      uint32
-	KernelSlot      string // "m.host", "m.clocks", "m.pset", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
+	KernelSlot      string // "m.host", "m.clocks", "m.pset", "m.psetControl", "p.task", "p.taskName", "p.taskInspect", "p.taskRead", "t.self", "t.read"
 	FileportPID     uint32
 	FileportFD      uint32
 	KextObjPtr      uint64
@@ -543,6 +543,7 @@ type snapSocket struct {
 }
 
 type snapKernControl struct {
+	Nstat       nstatWatch
 	ReceiveTime time.Duration
 	Part        uint32
 	Unit        uint32
@@ -1314,6 +1315,7 @@ type snapshotMachine struct {
 	LabelHandles      map[string]xpcUUIDValue
 	JobMonitors       map[uint32][]uint32
 	Marks             map[string]map[uint32]bool
+	NstatSources      map[uint64]uint32
 	AgentSessions     []*snapKernControl
 	Default6          uint32
 	ExceptionsID      uint32
@@ -1395,6 +1397,7 @@ type snapshotMachine struct {
 	PipeCounter    uint64
 	HostPortID     uint32
 	ClocksPortID   uint32
+	PsetCtlID      uint32
 	PsetPortID     uint32
 	Seen           map[snapFileID]string
 	Ranges         []snapHostFileKV[[]snapRangeLock]
@@ -1947,6 +1950,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		PipeCounter:       m.pipes,
 		HostPortID:        e.portID(m.host),
 		ClocksPortID:      e.portID(m.clocks),
+		PsetCtlID:         e.portID(m.psetControl),
 		PsetPortID:        e.portID(m.pset),
 		Seen:              map[snapFileID]string{},
 		LockNames:         maps.Clone(m.lockNames),
@@ -2084,6 +2088,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 
 	// Agent sessions & controls.
+	sm.NstatSources = maps.Clone(m.nstatSources)
 	for _, kc := range m.agentSessions {
 		sm.AgentSessions = append(sm.AgentSessions, e.encodeKernControl(kc))
 	}
@@ -2484,6 +2489,8 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 			slot = "m.clocks"
 		case v.at == &e.m.pset:
 			slot = "m.pset"
+		case v.at == &e.m.psetControl:
+			slot = "m.psetControl"
 		case v.of != nil && v.at == &v.of.task:
 			slot = "p.task"
 		case v.of != nil && v.at == &v.of.taskName:
@@ -2793,6 +2800,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 
 func (e *snapEncoder) encodeKernControl(kc *kernControl) *snapKernControl {
 	out := &snapKernControl{
+		Nstat:       kc.nstat.clone(),
 		ReceiveTime: kc.receiveTime,
 		Part:        kc.part,
 		Unit:        kc.unit,
@@ -4417,6 +4425,7 @@ func (d *snapDecoder) decode() error {
 	m.host = d.port(sm.HostPortID)
 	m.clocks = d.port(sm.ClocksPortID)
 	m.pset = d.port(sm.PsetPortID)
+	m.psetControl = d.port(sm.PsetCtlID)
 	m.exceptions = d.port(sm.ExceptionsID)
 	m.ioMain = d.port(sm.IOMainID)
 	m.ioPower = d.port(sm.IOPowerPortID)
@@ -4471,6 +4480,7 @@ func (d *snapDecoder) decode() error {
 	for _, c := range sm.Polls {
 		m.polls = append(m.polls, d.decodeCarried(c))
 	}
+	m.nstatSources = maps.Clone(sm.NstatSources)
 	for _, skc := range sm.AgentSessions {
 		m.agentSessions = append(m.agentSessions, d.decodeKernControl(skc))
 	}
@@ -4935,6 +4945,8 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 			kp.at = &d.m.clocks
 		case "m.pset":
 			kp.at = &d.m.pset
+		case "m.psetControl":
+			kp.at = &d.m.psetControl
 		case "p.task":
 			if kp.of != nil {
 				kp.at = &kp.of.task
@@ -5108,6 +5120,8 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			kc := d.decodeKernControl(sk.Control)
 			if kc.part == agentsID {
 				kc.agentSocket = s
+			} else if kc.nstat.Providers != 0 {
+				d.m.nstatWatch(s)
 			}
 			s.proto = kc
 		}
@@ -5130,7 +5144,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 }
 
 func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
-	kc := &kernControl{receiveTime: skc.ReceiveTime, part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
+	kc := &kernControl{nstat: skc.Nstat.clone(), receiveTime: skc.ReceiveTime, part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
 	if kc.part == agentsID {
 		if prev := d.agentUnits[kc.unit]; prev != nil {
 			return prev

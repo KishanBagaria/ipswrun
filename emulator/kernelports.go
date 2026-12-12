@@ -23,6 +23,7 @@ const (
 	kindTaskName    // a task's port to those who may only name it (task_name_for_pid)
 	kindTaskInspect // a task's port to those who may look at it and no more (see tasktoken.go)
 	kindPsetName    // the default processor set's unprivileged name port (processor_set_default)
+	kindPsetControl // the same set’s control port (host_processor_set_priv)
 )
 
 // kernelPort is what such a port stands for: its kind, whose it is, for a task's or a thread's,
@@ -121,17 +122,44 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		}
 		return migReply{}, false
 	}
-	if id == 419 && k.kind == kindHost {
+	switch id {
+	case 420:
+		// XNU host.c and ipc_host.c: either set port names the set,
+		// but only a privileged host port can obtain the control right.
+		if len(body) != 40 || (p.asked.bits|le.Uint32(body))&bitsComplex == 0 ||
+			le.Uint32(body[24:]) != 1 || body[38] != copySend || body[39] != 0 {
+			return migReply{}, false
+		}
+		var set *port
+		if name := le.Uint32(body[28:]); name != 0 && name != portDead {
+			r := p.names[name]
+			if r == nil || r.sends == 0 {
+				return migReply{refused: sendInvalidRight}, true
+			}
+			set = r.port
+		}
+		privileged := k.kind == kindHostPriv || k.kind == kindHost && p.uid == 0
+		if !privileged || set == nil || set != p.m.pset && set != p.m.psetControl {
+			return migCode(kernInvalidArg), true
+		}
+		return migPort(p.kernelSelf(&p.m.psetControl, kindPsetControl)), true
+	case 419:
+		if k.kind != kindHost && k.kind != kindHostPriv {
+			return migCode(kernInvalidArg), true
+		}
 		// host_processor_sets(host_priv, &processor_sets, &count): requires privileged host
 		// port (KERN_INVALID_ARGUMENT for non-root, as measured on macOS 27.2.1); for root,
 		// returns an out-of-line port array with the single default processor set name port
 		// (per XNU osfmk/kern/processor.c).
-		if p.uid != 0 {
+		if k.kind == kindHost && p.uid != 0 {
 			return migCode(kernInvalidArg), true
 		}
 		names := le32(p.kernelSelf(&p.m.pset, kindPsetName))
 		reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(1), ndr, le32(1))
 		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
+	}
+	if k.kind == kindPsetControl && kind == kindPsetName {
+		kind = kindPsetControl
 	}
 	if k.of != nil && k.of != p {
 		if id == 716200 {

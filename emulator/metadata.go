@@ -829,15 +829,32 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if errno != 0 {
 		return errno
 	}
-	if up, err := t.copyUp(p); err != nil {
-		return hostErrno(err)
-	} else if up {
-		t, id, errno = p.changeable(path, options&optNoFollow == 0)
-		if errno != 0 {
-			return errno
+	if common == 0 {
+		return 0
+	}
+	// XNU copies the whole buffer, including padding, before unpacking
+	// any field. A short field is EINVAL and changes nothing (dirbirth.c).
+	limit := uint64(8192) // ATTR_MAX_BUFFER
+	// limit(unmeasured): the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths.
+	if p.iopolicies[[2]uint32{0, 13}] == 1 || p.current != nil && p.iopolicies[[2]uint32{1<<16 | uint32(p.current.port), 13}] == 1 {
+		limit += 8192 - 1024 // MAXLONGPATHLEN - MAXPATHLEN
+	}
+	if size > limit {
+		return -eNOMEM
+	}
+	values := p.read(buf, size)
+	var fixed uint64
+	for _, part := range []struct{ bit, size uint32 }{
+		{attrCmnCrTime, 16}, {attrCmnModTime, 16}, {attrCmnAccTime, 16}, {attrCmnFndrInfo, 32},
+		{attrCmnOwnerID, 4}, {attrCmnGroupID, 4}, {attrCmnAccMask, 4}, {attrCmnFlags, 4},
+	} {
+		if common&part.bit != 0 {
+			fixed += uint64(part.size)
 		}
 	}
-	values := p.read(buf, min(size, 128))
+	if fixed > size {
+		return -eINVAL
+	}
 	// Its access list comes as a security record the values point at, of which only the list is
 	// taken: one that says it has none takes the file's off, and a record that does not start
 	// as one does, or is not as long as it is said to be, or does not fit, is EINVAL before
@@ -847,16 +864,11 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		listSet  bool
 	)
 	if common&attrCmnSecurity != 0 {
-		at := uint64(0)
-		for _, part := range []struct{ bit, size uint32 }{{attrCmnCrTime, 16}, {attrCmnModTime, 16}, {attrCmnAccTime, 16}, {attrCmnFndrInfo, 32}, {attrCmnOwnerID, 4}, {attrCmnGroupID, 4}, {attrCmnAccMask, 4}, {attrCmnFlags, 4}} {
-			if common&part.bit != 0 {
-				at += uint64(part.size)
-			}
-		}
+		at := fixed
 		if at+8 > size {
 			return -eINVAL
 		}
-		ref := p.read(buf+at, 8)
+		ref := values[at : at+8]
 		offset, length := int32(le.Uint32(ref)), uint64(le.Uint32(ref[4:]))
 		if offset < 0 || at+uint64(offset)+filesecHeader > size {
 			return -eINVAL
@@ -882,10 +894,15 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if common&(attrCmnCrTime|attrCmnModTime|attrCmnAccTime|attrCmnFndrInfo|attrCmnAccMask|attrCmnSecurity) != 0 && p.uid != 0 && p.m.owned(id).UID != p.uid {
 		return -eACCES
 	}
-	value := func(n int) []byte {
-		if len(values) < n {
-			panic(fault{"setattrlist: buffer too short"})
+	if up, err := t.copyUp(p); err != nil {
+		return hostErrno(err)
+	} else if up {
+		t, id, errno = p.changeable(path, options&optNoFollow == 0)
+		if errno != 0 {
+			return errno
 		}
+	}
+	value := func(n int) []byte {
 		v := values[:n]
 		values = values[n:]
 		return v
@@ -920,9 +937,6 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	}
 	// Finder info is the file's attribute of that name: 32 bytes, and none if they are all zeros.
 	if common&attrCmnFndrInfo != 0 {
-		if len(values) < 32 {
-			return -eINVAL
-		}
 		if info := slices.Clone(value(32)); slices.ContainsFunc(info, func(c byte) bool { return c != 0 }) {
 			if p.m.xattrs[id] == nil {
 				p.m.xattrs[id] = map[string][]byte{}
