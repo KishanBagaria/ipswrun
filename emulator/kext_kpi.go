@@ -4477,6 +4477,12 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 	switch id {
 	case 2800: // io_object_get_class
 		return migName(s.class), true
+	case 2882: // io_service_match_property_table_bin
+		data := r.bytes(int(r.u32()))
+		if r.failed || len(data) > ioInbandMax || r.at != len(body) {
+			return migCode(migBadArguments), true
+		}
+		return s.matchPropertyTable(p, data)
 	case 2869: // io_service_add_interest_notification_64
 		return s.addInterest(p, body)
 	case 2801: // io_object_conforms_to

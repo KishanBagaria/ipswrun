@@ -755,3 +755,19 @@ func TestIOResourcesPropertiesBinBuf(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceMatchTableWire(t *testing.T) {
+	s := kextService{}
+	for _, tc := range []struct {
+		count uint32
+		size  int
+	}{
+		{8, 4}, {4, 8}, {3, 3}, {ioInbandMax + 4, ioInbandMax + 4},
+	} {
+		body := make([]byte, 36+tc.size)
+		le.PutUint32(body[32:], tc.count)
+		if reply, ok := s.request(nil, 2882, body); !ok || le.Uint32(reply.body[8:]) != migBadArguments {
+			t.Errorf("match count %d, buffer %d: %x, handled %v", tc.count, tc.size, reply.body, ok)
+		}
+	}
+}

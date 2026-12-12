@@ -1214,3 +1214,49 @@ func boundedIOMatch(d map[string]any) bool {
 	}
 	return fits(d, 0)
 }
+
+// matchPropertyTable follows internal_io_service_match_property_table in
+// IOUserClient.cpp. Let the release deserialize the table and the particular
+// service match it, including driver-specific keys such as the BSD name.
+func (s kextService) matchPropertyTable(p *Process, data []byte) (migReply, bool) {
+	k := s.k
+	if k == nil || s.obj == 0 {
+		return migReply{}, false
+	}
+	unserialize := k.symByName["__Z16OSUnserializeXMLPKcmPP8OSString"]
+	set := k.symByName["__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase"]
+	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
+	if unserialize == 0 || set == 0 || passive == 0 {
+		return migReply{}, false
+	}
+	prev := k.caller
+	k.caller = p
+	defer func() { k.caller = prev }()
+	if len(data) == 0 || !k.isSubclassOf(s.obj, "IOService") {
+		return migCode(ioReturnBadArgument), true
+	}
+	buf := k.malloc(uint64(len(data)))
+	k.write(buf, data)
+	dict := k.call(unserialize, buf, uint64(len(data)), 0)
+	k.free(buf)
+	if dict == 0 {
+		return migCode(ioReturnBadArgument), true
+	}
+	defer k.releaseOSObject(dict)
+	if !k.isSubclassOf(dict, "OSDictionary") {
+		return migCode(ioReturnBadArgument), true
+	}
+	// IOTaskRegistryCompatibilityMatching marks user matches before passiveMatch.
+	value := k.goToOSObject(true)
+	if value == 0 {
+		return migReply{}, false
+	}
+	key := k.allocCString("IOServiceNotificationUser")
+	ok := k.call(set, dict, key, value)
+	k.free(key)
+	k.releaseOSObject(value)
+	if ok&1 == 0 {
+		return migReply{}, false
+	}
+	return migData(le32(uint32(k.call(passive, s.obj, dict, 0) & 1))), true
+}

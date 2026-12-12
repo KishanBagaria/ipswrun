@@ -51,7 +51,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `kernelPort` | [`emulator/kernelports.go`](emulator/kernelports.go) | `419`, `420`, `4005`, `4010` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
 | `kextRegistryIterator` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
-| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2885`, `2888`, `2889` |
+| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2882`, `2885`, `2888`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
 | `powerPlaneRoot` | [`emulator/kext_identity.go`](emulator/kext_identity.go) | `2800`, `2801`, `2812`, `2889` |
 | `powerRoot` | [`emulator/power.go`](emulator/power.go) | `2800`, `2801`, `2810`, `2812`, `2826`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2888`, `2889` |
