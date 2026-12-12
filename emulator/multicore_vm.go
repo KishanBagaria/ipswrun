@@ -308,9 +308,14 @@ func (m *Machine) mcCoordinator() {
 			handed := false
 			for !m.mu.TryLock() {
 				if m.waitsForHost.Load() {
-					m.handed <- f
-					handed = true
-					break
+					select {
+					case m.handed <- f:
+						handed = true
+					default: // what was handed before is not taken yet
+					}
+					if handed {
+						break
+					}
 				}
 				time.Sleep(50 * time.Microsecond)
 			}
