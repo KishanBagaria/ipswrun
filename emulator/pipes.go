@@ -15,7 +15,7 @@ import (
 
 const (
 	pipeSize    = 16384 // what a pipe holds to begin with (PIPE_SIZE), and
-	pipeSizeBig = 65536 // once more than that has been asked of it
+	pipeSizeBig = 65536 // largest allocation (see grow)
 	pipeBuf     = 512   // PIPE_BUF: a write no larger goes in whole, or not at all
 
 	modePipe = syscall.S_IFIFO | 0o660
@@ -37,7 +37,8 @@ const (
 type pipe struct {
 	id               uint64
 	data             []byte
-	size             int
+	size             int       // capacity reported by stat and kevent
+	alloc            int       // current XNU buffer allocation, which may be smaller
 	readers, writers int       // descriptors open at each end, a duplicate counting once
 	made, written    time.Time // when; the first until it is written to
 	read             time.Time // when it was last read; zero until then
@@ -157,29 +158,35 @@ func (f *pipeFD) ioctl(p *Process, a []uint64) int64 {
 	return -eNOTTY
 }
 func (f *pipeFD) filtered(filter int16, asked kevent) (int64, bool, int64, bool) {
-	least := readLeast(filter, asked)
+	q := f.pipe
 	switch {
-	case f.pipe.fifo && filter == filterRead: // of a named pipe: never ended, by the source
-		return int64(len(f.pipe.data)), false, least, true
-	case f.pipe.fifo && filter == filterWrite:
-		return int64(f.pipe.size - len(f.pipe.data)), false, 1, true
-	case filter == filterRead && f.reads():
-		return int64(len(f.pipe.data)), f.pipe.writers == 0, least, true
-	case filter == filterWrite && f.writes() && f.pipe.readers == 0: // no room is said with the end, as measured
-		return 0, true, pipeBuf, true
-	case filter == filterWrite && f.writes():
-		return int64(f.pipe.size - len(f.pipe.data)), false, pipeBuf, true
-	case filter == filterWrite && !f.writes():
-		// EVFILT_WRITE on the read end of a pipe: never ready while writers exist, EV_EOF data=0
-		// once writers close, as measured on macOS 27.2.1.
-		return 0, f.pipe.writers == 0, 1, true
-	case filter == filterRead && !f.reads():
-		// EVFILT_READ on the write end of a pipe: never ready while readers exist, EV_EOF data=0
-		// once readers close, as measured on macOS 27.2.1.
-		return 0, f.pipe.readers == 0, 1, true
+	case q.fifo && filter == filterRead: // of a named pipe: never ended, by the source
+		return int64(len(q.data)), false, readLeast(filter, asked), true
+	case q.fifo && filter == filterWrite:
+		return int64(q.size - len(q.data)), false, 1, true
+	case filter != filterRead && filter != filterWrite:
+		return 0, false, 0, false
+	case filter == filterRead && !f.reads(), filter == filterWrite && !f.writes():
+		// XNU's filt_pipenotsup reports only EOF, even with bytes
+		// buffered or NOTE_LOWAT set (tests/kernel/io/pipeends.c).
+		return 0, q.readers == 0 || q.writers == 0, 1, true
 	}
-	return 0, false, 0, false
+	least := int64(1)
+	if filter == filterWrite {
+		least = pipeBuf
+	}
+	if asked.fflags&noteLowWater != 0 {
+		least = min(max(least, asked.data), int64(q.size))
+	}
+	if filter == filterRead {
+		return int64(len(q.data)), q.writers == 0, least, true
+	}
+	if q.readers == 0 {
+		return 0, true, least, true
+	}
+	return int64(q.size - len(q.data)), false, least, true
 }
+
 func (f *pipeFD) told(*Process, int16) uint64 { return f.pipe.changes }
 func (f *pipeFD) polled(_ *Process, events uint16) (uint16, bool) {
 	if events&0x1E00 != 0 { // four bits poll has no name for: as measured
@@ -329,7 +336,7 @@ func (p *Process) makePipe(flags uint32) int64 {
 	}
 	p.m.pipes++
 	now := p.m.clock.now()
-	q := &pipe{id: p.m.pipes, size: pipeSize, readers: 1, writers: 1, made: now, written: now}
+	q := &pipe{id: p.m.pipes, size: pipeSize, alloc: pipeBuf, readers: 1, writers: 1, made: now, written: now}
 	nb := flags & flagNonblock
 	r := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: nb}, refs: 1}, pipe: q})
 	w := p.newFD(&pipeFD{refFD: refFD{fdBase: fdBase{flags: flagWriteOnly | nb}, refs: 1}, pipe: q})
@@ -433,6 +440,23 @@ func (p *Process) pipeWrite(f *pipeFD, data []byte) int64 {
 	return 0
 }
 
+// XNU's choose_pipespace takes the next strictly larger block, but
+// only when the write exceeds the allocation. Thus a single 16 KiB write
+// grows the pipe to 64 KiB, while two 8 KiB writes fit in 16 KiB (pipeends.c).
+func (q *pipe) grow(need int) {
+	if need <= q.alloc || q.size == pipeSizeBig {
+		return
+	}
+	q.alloc = pipeBuf
+	for q.alloc <= need && q.alloc < pipeSize {
+		q.alloc *= 2
+	}
+	if q.alloc <= need {
+		q.alloc = pipeSizeBig
+	}
+	q.size = max(pipeSize, q.alloc)
+}
+
 // tryWrite puts in what there is room for, and says whether that is the end of the write.
 func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 	f := op.f.(*pipeFD)
@@ -449,8 +473,8 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 		if space := q.size - len(q.data); space == 0 || space < len(op.data) && space < pipeBuf {
 			return 0, false
 		}
-	} else if len(q.data)+len(op.data) > q.size {
-		q.size = pipeSizeBig
+	} else {
+		q.grow(len(q.data) + len(op.data))
 	}
 	n := min(q.size-len(q.data), len(op.data))
 	if n == 0 || len(op.data) <= pipeBuf && n < len(op.data) {
@@ -787,6 +811,9 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 		delete(q.pipes, key)
 		dropReady()
 	case ok && c.flags&evAdd == 0 && c.flags&evEnable != 0:
+		if pf, pipe := f.(*pipeFD); pipe && !pf.pipe.fifo {
+			w.ext[0] = 0
+		}
 		w.flags &^= evDisable
 		q.pipes[key] = w
 	case ok && c.flags&evAdd == 0 && c.flags&evDisable != 0:
@@ -881,9 +908,7 @@ func (p *Process) watchedPipes(q *kqueue) {
 		}
 		data, ended, least, applies := f.filtered(key.filter, w)
 		if !applies {
-			// The end that is not read, or not written: what a Mac's kernel says of it to a
-			// kqueue was not measured.
-			p.unimplemented("a kqueue watching the wrong end of a pipe", nil)
+			p.unimplemented("a workqueue descriptor with no readiness filter", []uint64{key.ident, uint64(key.filter)})
 			delete(q.pipes, key)
 			continue
 		}
@@ -894,6 +919,16 @@ func (p *Process) watchedPipes(q *kqueue) {
 			}
 		} else if data < least {
 			continue
+		}
+		if pf, pipe := f.(*pipeFD); pipe && !pf.pipe.fifo && w.flags&evClear != 0 {
+			// As for a user kqueue, only a new change can rearm an
+			// edge, including EOF. Keep the generation private.
+			generation := pf.pipe.changes + 1
+			if w.ext[0] == generation {
+				continue
+			}
+			w.ext[0], event.ext[0] = generation, 0
+			q.pipes[key] = w
 		}
 		q.ready = append(q.ready, event)
 		switch {

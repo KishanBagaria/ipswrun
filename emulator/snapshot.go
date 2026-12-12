@@ -392,6 +392,7 @@ type snapSpan struct {
 }
 
 type snapPipe struct {
+	Alloc   int
 	ID      uint32
 	SysID   uint64
 	Data    []byte
@@ -3673,7 +3674,7 @@ func (e *snapEncoder) encodePipes() []snapPipe {
 	for pp, id := range e.pipeIDs {
 		nhf, loc := e.locOf(pp.named)
 		out[id-1] = snapPipe{
-			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Readers: pp.readers, Writers: pp.writers,
+			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Alloc: pp.alloc, Readers: pp.readers, Writers: pp.writers,
 			MadeNs: e.relTime(pp.made), WritNs: e.relTime(pp.written), ReadNs: e.relTime(pp.read), Changes: pp.changes,
 			FIFO: pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
 		}
@@ -4468,8 +4469,16 @@ func (d *snapDecoder) decode() error {
 		m.terminals = append(m.terminals, t)
 	}
 	for _, sp := range sm.Pipes {
+		if sp.Alloc == 0 && !sp.FIFO {
+			// Earlier snapshots recorded only the advertised capacity.
+			// Preserve their growth behavior for partially used pipes.
+			sp.Alloc = sp.Size
+			if sp.Changes == 0 && len(sp.Data) == 0 && sp.Size == pipeSize {
+				sp.Alloc = pipeBuf
+			}
+		}
 		d.pipes[sp.ID] = &pipe{
-			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, readers: sp.Readers, writers: sp.Writers,
+			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, alloc: sp.Alloc, readers: sp.Readers, writers: sp.Writers,
 			made: d.absTime(sp.MadeNs), written: d.absTime(sp.WritNs), read: d.absTime(sp.ReadNs), changes: sp.Changes,
 			fifo: sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
 		}
