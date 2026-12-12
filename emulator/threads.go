@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,6 +94,7 @@ type thread struct {
 	condSeq   uint32    // waiter's L sequence number in psynch_cvwait
 	ulockAddr uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
 	order     uint64    // waiters on one key are woken in the order they came
+	ready     uint64    // when it came to be able to run, by runnableSeq
 	deadline  time.Time // zero: none
 	late      result    // what the wait returns once the deadline passes
 	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
@@ -175,6 +177,7 @@ func (p *Process) newThread() *thread {
 	p.nextThread++
 	t := &thread{id: p.nextThread, ctx: p.uc.newContext()}
 	t.port = p.threadSelf(t)
+	t.ready = runnableSeq.Add(1)
 	p.threads = append(p.threads, t)
 	return t
 }
@@ -235,7 +238,17 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 	return first
 }
 
-func (t *thread) wake()        { t.state = runnable }
+func (t *thread) wake() {
+	if t.state != runnable {
+		t.ready = runnableSeq.Add(1)
+	}
+	t.state = runnable
+}
+
+// runnableSeq numbers the times a thread came to be able to run, or gave its turn up while it
+// still could: the order threads take their turns in (see Machine.next).
+var runnableSeq atomic.Uint64
+
 func (t *thread) canRun() bool { return t.state == runnable && t.suspendCount == 0 }
 
 // wakeOne wakes the thread that has waited longest on key, if any has.

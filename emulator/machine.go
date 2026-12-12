@@ -57,7 +57,6 @@ type Machine struct {
 	// what goes wrong in it to.
 	exceptions   *port
 	running      *Process                 // the process whose thread has, or last had, the turn
-	stayed       int                      // how many turns in a row went to another thread of the running process (see next)
 	services     map[string]*service      // what launchd knows (see launchd.go)
 	shared       []*sharedMemory          // every memory of the host's that mappings share (see shared.go)
 	named        map[string]*sharedMemory // those shm_open knows by a name
@@ -124,80 +123,84 @@ type Machine struct {
 	tcpTried6, tcpMade6  uint32                            // and to ::1
 	outsideAsked         bool                              // the host was asked for its way out (outside.go)
 	outsideIs            *outsideInterface
-	tcpTried, tcpMade    uint32                     // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
-	udpPorts             map[uint16][]*socket       // who has each UDP port of this machine (see udp.go)
-	udpLast              uint16                     // the last port the kernel chose for one
-	tcpLast              uint16                     // the last port the kernel chose
-	tcpLow, udpLow       uint16                     // the last port below 1024 it chose, of each
-	fifoPipes            map[hostFile]*pipe         // the named pipes that are open, by the file that names each (see fifos.go)
-	mappedFiles          map[hostFile]*mappedFile   // the files that are mapped to be shared (see mappedfiles.go)
-	vnodeWatched         bool                       // a kqueue has watched a file for its changes (see kqvnode.go)
-	vnodesMade           uint64                     // how many such watches were ever made (see vnodeWatches)
-	fileWatched          bool                       // a kqueue has watched a regular file for reading or writing
-	fileChanges          map[hostFile]uint64        // monotonic write/truncate counter per regular host file for EV_CLEAR & waking kevent waiters
-	semaphores           map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
-	sessionTerminals     map[uint32]*terminal       // the terminal each session has for its own, by the session's number
-	terminals            []*terminal                // the terminals there have been, by the number in each one's name (see terminals.go)
-	owners               map[hostFile]Owner         // the owners of the home's and mounts' files that are not the guests' user's (see metadata.go)
-	version              string                     // the kernel's own line of what it is, once its kernelcache has been read for it (see kernelversion.go)
-	versionErr           error                      // or why it could not be read
-	uuid                 []byte                     // the kernel's own number, likewise (see kerneluuid.go)
-	uuidErr              error
-	logStrings           []byte // what the kernel says its messages are written from, likewise
-	logStringsErr        error
-	cpuType, cpuSubtype  uint32 // the kernel's Mach-O cputype and cpusubtype, likewise (see kerneluuid.go)
-	cpuRead              bool
-	cpuErr               error
-	layout               []byte // the kernel's unslid Mach-O load/exec address & size (24 bytes, see kerneluuid.go)
-	layoutErr            error
-	zoneOffset           int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
-	powerAggressiveness  map[uint32]uint32        // kPMSetAggressiveness / kPMGetAggressiveness values
-	powerUserAssertions  uint32                   // kPMSetUserAssertionLevels bitmask
-	powerClamshellState  uint32                   // kPMSetClamshellSleepState state
-	pass                 map[passKey]bool         // which directories who may search, as found until something changes (see searchable)
-	passChanges          uint64                   // how many times a mode, an owner or a name has changed
-	passSeen             uint64                   // and how many of those pass was found after
-	said                 map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
-	flags                map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
-	purgeable            map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
-	logins               map[uint32]string        // the login names root has given sessions (setlogin), by session
-	classes              map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
-	containers           map[hostFile]bool        // the folders that are apps' containers (see containers.go)
-	acls                 map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
-	packageExts          packageExtensions        // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
-	resolver             uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
-	caches               [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
-	polls                []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
-	multicastRoute       bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
-	eventID              uint32                   // how many events the kernel has told of on its event sockets: the last one's number
-	pipes                uint64                   // how many pipes were ever made: the next one's number
-	host, clocks, pset   *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
-	seenAt               map[string]fileID        // the names those files were seen under (see seenNames)
-	seen                 map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
-	ranges               map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
-	lockNames            map[string]uint64        // the files of the system volume that were locked whole, by name
-	systemWritten        int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
-	lockSeq              uint64                   // the last place given in a line of those that wait for such a lock
-	uniques              uint64                   // how many processes were given a number of their own, after launchd's
-	versions             uint32                   // how many versions were given, after launchd's (see lineage)
-	launchdUUID          *[16]byte                // the UUID of the release's launchd, once a process has asked for it
-	launchdPlatform      *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
-	started              uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
-	ioRoot               *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
-	utilStore            *utilStore               // the device's own storage, once opened (see avp.go)
-	ioLastID             uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
-	ioPowerID            uint64                   // registry entry ID of IOPMrootDomain
-	ioPowerIterRefs      int                      // live iterators referencing IOPMrootDomain
-	ioPowerConns         int                      // open connections attached to IOPMrootDomain
-	ioKextIDs            map[string]uint64        // registry entry IDs of kext-backed services, by class
-	ioKextIterRefs       map[string]int           // live iterators referencing each kext-backed service, by class
-	ioKextConns          map[string]int           // open connections attached to each kext-backed service, by class
-	ioDriverIDs          []uint64                 // registry entry IDs parallel to cfg.Drivers
-	ioDriverIterRefs     []int                    // live iterators referencing each Config.Drivers entry
-	ioDriverConns        []int                    // open connections attached to each Config.Drivers entry
-	clock                *clock
-	deadline             time.Time // of the run, as every time here by the machine's clock
-	settling             time.Time // once the main guest has exited: when the daemons are no longer waited for
+	tcpTried, tcpMade    uint32                   // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
+	udpPorts             map[uint16][]*socket     // who has each UDP port of this machine (see udp.go)
+	udpLast              uint16                   // the last port the kernel chose for one
+	tcpLast              uint16                   // the last port the kernel chose
+	tcpLow, udpLow       uint16                   // the last port below 1024 it chose, of each
+	fifoPipes            map[hostFile]*pipe       // the named pipes that are open, by the file that names each (see fifos.go)
+	mappedFiles          map[hostFile]*mappedFile // the files that are mapped to be shared (see mappedfiles.go)
+	vnodeWatched         bool                     // a kqueue has watched a file for its changes (see kqvnode.go)
+	// nextDue is the nearest deadline the last sweep found still ahead, and dueTold the one a
+	// turn was last ended for: a process that enters the kernel once it has passed gives up its
+	// turn, as one that a timer's interrupt finds running does on a Mac.
+	nextDue, dueTold    time.Time
+	vnodesMade          uint64                     // how many such watches were ever made (see vnodeWatches)
+	fileWatched         bool                       // a kqueue has watched a regular file for reading or writing
+	fileChanges         map[hostFile]uint64        // monotonic write/truncate counter per regular host file for EV_CLEAR & waking kevent waiters
+	semaphores          map[string]*namedSemaphore // the semaphores that have a name (see semaphores.go)
+	sessionTerminals    map[uint32]*terminal       // the terminal each session has for its own, by the session's number
+	terminals           []*terminal                // the terminals there have been, by the number in each one's name (see terminals.go)
+	owners              map[hostFile]Owner         // the owners of the home's and mounts' files that are not the guests' user's (see metadata.go)
+	version             string                     // the kernel's own line of what it is, once its kernelcache has been read for it (see kernelversion.go)
+	versionErr          error                      // or why it could not be read
+	uuid                []byte                     // the kernel's own number, likewise (see kerneluuid.go)
+	uuidErr             error
+	logStrings          []byte // what the kernel says its messages are written from, likewise
+	logStringsErr       error
+	cpuType, cpuSubtype uint32 // the kernel's Mach-O cputype and cpusubtype, likewise (see kerneluuid.go)
+	cpuRead             bool
+	cpuErr              error
+	layout              []byte // the kernel's unslid Mach-O load/exec address & size (24 bytes, see kerneluuid.go)
+	layoutErr           error
+	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
+	powerAggressiveness map[uint32]uint32        // kPMSetAggressiveness / kPMGetAggressiveness values
+	powerUserAssertions uint32                   // kPMSetUserAssertionLevels bitmask
+	powerClamshellState uint32                   // kPMSetClamshellSleepState state
+	pass                map[passKey]bool         // which directories who may search, as found until something changes (see searchable)
+	passChanges         uint64                   // how many times a mode, an owner or a name has changed
+	passSeen            uint64                   // and how many of those pass was found after
+	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
+	flags               map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
+	purgeable           map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
+	logins              map[uint32]string        // the login names root has given sessions (setlogin), by session
+	classes             map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)
+	containers          map[hostFile]bool        // the folders that are apps' containers (see containers.go)
+	acls                map[hostFile]*acl        // the access control lists of the files that have one (see acls.go)
+	packageExts         packageExtensions        // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
+	resolver            uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
+	caches              [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
+	polls               []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
+	multicastRoute      bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
+	eventID             uint32                   // how many events the kernel has told of on its event sockets: the last one's number
+	pipes               uint64                   // how many pipes were ever made: the next one's number
+	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)
+	seenAt              map[string]fileID        // the names those files were seen under (see seenNames)
+	seen                map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
+	ranges              map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
+	lockNames           map[string]uint64        // the files of the system volume that were locked whole, by name
+	systemWritten       int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
+	lockSeq             uint64                   // the last place given in a line of those that wait for such a lock
+	uniques             uint64                   // how many processes were given a number of their own, after launchd's
+	versions            uint32                   // how many versions were given, after launchd's (see lineage)
+	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
+	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
+	started             uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since
+	ioRoot              *ioEntry                 // the root of the I/O Registry, once a process has asked for it (see registry.go)
+	utilStore           *utilStore               // the device's own storage, once opened (see avp.go)
+	ioLastID            uint64                   // last assigned IORegistryEntry ID after Root's 0x100000100 (see registry.go)
+	ioPowerID           uint64                   // registry entry ID of IOPMrootDomain
+	ioPowerIterRefs     int                      // live iterators referencing IOPMrootDomain
+	ioPowerConns        int                      // open connections attached to IOPMrootDomain
+	ioKextIDs           map[string]uint64        // registry entry IDs of kext-backed services, by class
+	ioKextIterRefs      map[string]int           // live iterators referencing each kext-backed service, by class
+	ioKextConns         map[string]int           // open connections attached to each kext-backed service, by class
+	ioDriverIDs         []uint64                 // registry entry IDs parallel to cfg.Drivers
+	ioDriverIterRefs    []int                    // live iterators referencing each Config.Drivers entry
+	ioDriverConns       []int                    // open connections attached to each Config.Drivers entry
+	clock               *clock
+	deadline            time.Time // of the run, as every time here by the machine's clock
+	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.
@@ -782,41 +785,29 @@ func (m *Machine) live() []*Process {
 	return out
 }
 
-// next is the thread whose turn it is once the running one gave its turn up: the next that can
-// run in its process, else in the processes after it, and last itself again. A process whose
-// threads keep each other running (the window server's, as it draws frame after frame) does
-// not keep the turn among them for good: after sameProcessTurns in a row the processes after
-// it come first, so that one that waits for a turn (notifyd, with every program's
-// registrations) gets it.
-const sameProcessTurns = 16
-
+// next is the thread whose turn it is once the running one gave its turn up: of all that can
+// run, in any process, the one that has been able to longest, the one that just gave its turn
+// up while it still could going behind the rest. That is a Mac's run queue for threads of one
+// priority, first in and first out (osfmk/kern/sched_prim.c), and all threads are of one here
+// (limits.md): a thread a timer or a message woke waits for those that were woken before it,
+// and not for every thread of every process that happens to come after the running one.
 func (m *Machine) next() (*Process, *thread) {
-	at := slices.Index(m.procs, m.running)
-	first := 0
-	if m.stayed >= sameProcessTurns {
-		first = 1 // the others before the running one's own
+	if p := m.running; p != nil && p.current != nil && p.current.canRun() {
+		p.current.ready = runnableSeq.Add(1)
 	}
-	for k := range len(m.procs) + first {
-		p := m.procs[(at+first+k)%len(m.procs)]
+	var process *Process
+	var first *thread
+	for _, p := range m.procs {
 		if p.exited || p.stopped || p.inKextRPC {
 			continue
 		}
-		current := slices.Index(p.threads, p.current)
-		for i := range p.threads {
-			if t := p.threads[(current+1+i)%len(p.threads)]; t.canRun() && (p != m.running || t != p.current) {
-				if p == m.running {
-					m.stayed++
-				} else {
-					m.stayed = 0
-				}
-				return p, t
+		for _, t := range p.threads {
+			if t.canRun() && (first == nil || t.ready < first.ready) {
+				process, first = p, t
 			}
 		}
 	}
-	if p := m.running; !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
-		return p, p.current
-	}
-	return nil, nil
+	return process, first
 }
 
 // earlier is the one of two times that comes first, a zero time being none.
@@ -861,6 +852,7 @@ func (m *Machine) schedule() bool {
 		now := m.clock.now()
 		began := time.Now()
 		until, live, stuck := m.sweep(now)
+		m.nextDue = until
 		spent.sweep.Add(int64(time.Since(began)))
 		spent.sweeps.Add(1)
 		if m.stopTriggered() {

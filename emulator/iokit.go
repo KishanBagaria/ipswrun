@@ -751,7 +751,7 @@ func (o *ioConnection) request(p *Process, id uint32, body []byte) (migReply, bo
 		} else {
 			result = o.client.Call(call)
 		}
-		p.note("  IOKit method %d (%d numbers, %d bytes in): %#x, %d numbers, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, len(result.Scalars), len(result.Output))
+		p.note("  IOKit method %d (%d numbers, %d bytes in): %#x, numbers %#x, %d bytes out", call.Selector, len(call.Scalars), len(call.Input), result.Code, result.Scalars, len(result.Output))
 		switch {
 		case result.Code != 0:
 			return migCode(result.Code), true

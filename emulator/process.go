@@ -1944,6 +1944,9 @@ func (p *Process) interrupt(number uint32) {
 		} else if counted && p.cpu.counting && p.turnUp() {
 			p.yield, p.m.turnOf = true, nil
 		}
+		if due := p.m.nextDue; !due.IsZero() && due != p.m.dueTold && !p.yield && !p.m.clock.now().Before(due) {
+			p.yield, p.m.dueTold = true, due
+		}
 		if p.exited || p.reschedule() || counted != p.cpu.counting {
 			p.resume = true
 			p.uc.stop()
