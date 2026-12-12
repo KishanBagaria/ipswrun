@@ -523,7 +523,7 @@ func (m *mounted) statRaw(rel string, follow bool, st *syscall.Stat_t) error {
 	return syscall.ELOOP
 }
 
-func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[string]byte, error) {
+func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[string]listedEntry, error) {
 	rel = cleanRel(rel)
 	if !m.hasOverlay() {
 		return readDirInRoot(m.root, rel, said)
@@ -541,9 +541,9 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 	}
 	seen := map[string]bool{}
 	var names []string
-	var kinds map[string]byte
+	var kinds map[string]listedEntry
 	if includeKinds {
-		kinds = map[string]byte{}
+		kinds = map[string]listedEntry{}
 	}
 	readLayer := func(root *os.Root, filterWhiteout bool) error {
 		f, err := root.Open(rel)
@@ -555,9 +555,9 @@ func (m *mounted) readDir(rel string, said map[hostFile]uint16) ([]string, map[s
 		if err != nil {
 			return err
 		}
-		var lk map[string]byte
+		var lk map[string]listedEntry
 		if includeKinds {
-			lk = hostDirKinds(f)
+			lk = hostDirEntries(f)
 		}
 		for _, name := range ns {
 			if seen[name] {

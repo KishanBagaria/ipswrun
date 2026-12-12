@@ -93,6 +93,7 @@ func (p *Process) faultToSignal(s pendingSignal, pc uint64) {
 	handler := p.sigactions[s.sig].handler
 	if handler <= sigIgnore || t.sigmask>>(s.sig-1)&1 != 0 {
 		p.crash = fmt.Sprintf("%s at %s lr %s\n%s", p.faultText(s), p.where(pc), p.where(p.uc.reg(regLR)), p.Diagnostics())
+		p.nice = min(p.nice, 0)
 		p.endSignal, p.exited = int(s.sig), true
 		p.note("%s", p.crash)
 		return
@@ -457,6 +458,7 @@ func (p *Process) setThreadState(t *thread, flavor uint32, state []byte) bool {
 		t.pc = pc
 		t.answer = nil
 		t.ulockAddr = 0
+		t.ulockObject = nil
 		return true
 	case armExceptionState64, armExceptionState64V2:
 		return len(state) == armExceptionState64Words*4
@@ -709,6 +711,7 @@ func (m *Machine) inGroup(group uint32) []*Process {
 // to another thread, as measured (tests/kernel/signals/deafthread.c).
 func sysDisableThreadsignal(p *Process, a []uint64) int64 {
 	p.current.deaf = true
+	p.current.cancel.Disabled = true
 	return 0
 }
 
@@ -930,8 +933,20 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	if t.state != waiting {
 		return false
 	}
-	again := p.sigactions[sig].flags&saRestart != 0
+	// A cancellation aborts the wait without a signal handler or restart.
+	cancel := sig == 0
+	again := !cancel && p.sigactions[sig].flags&saRestart != 0
 	switch t.kind {
+	case waitCond, waitUlock:
+		if !cancel {
+			return false
+		}
+		// ULF_NO_ERRNO applies in ulock_wait_cleanup, after blocking.
+		// The earlier __pthread_testcancel(1) always returns with carry.
+		if t.kind == waitUlock {
+			interrupted := ulockError(uint64(t.ulockOp), eINTR)
+			t.answer = &interrupted
+		}
 	case waitPipe:
 		// A connect beyond the machine is not made again, as measured.
 		again = again && t.pipeOp != nil && t.pipeOp.done == 0 && !t.pipeOp.connecting
@@ -955,7 +970,12 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 		}
 		again = false
 	case waitSignal:
-		if t.suspended == nil { // sigwait, which no handler ends
+		if cancel {
+			t.sigwait, t.sigwaitOut = 0, 0
+			if t.suspended != nil {
+				t.sigmask, t.suspended = *t.suspended, nil
+			}
+		} else if t.suspended == nil { // sigwait, which no handler ends
 			return false
 		}
 		again = false
@@ -973,6 +993,7 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 			p.dropFD(file)
 		}
 	}
+	t.aioSuspend = nil
 	waited := t.rangeWait != nil
 	t.pipeOp, t.selecting, t.polling, t.kevent, t.waiting4, t.rangeWait = nil, nil, nil, nil, nil, nil
 	if waited { // those put behind it to wait for a lock look for themselves now
@@ -1169,6 +1190,9 @@ func (p *Process) endBySignal(sig int) {
 	if p.exited {
 		return
 	}
+	// XNU kern_sig.c drops a positive nice value on a fatal signal. The
+	// group still includes this process until it is reaped (nice.c).
+	p.nice = min(p.nice, 0)
 	p.endSignal = sig
 	p.kickOtherVCPUs()
 	if p == p.m.running && p.m.stepping {
@@ -1182,12 +1206,56 @@ func (p *Process) endBySignal(sig int) {
 	})
 }
 
-// sysPthreadCanceled is __pthread_canceled(what): a thread asking whether it was cancelled (0),
-// which libc does when a call of its is interrupted, or saying that it may be (1) or may not (2).
-// No thread is ever cancelled here, as nothing marks one (__pthread_markcancel is not there).
-func sysPthreadCanceled(p *Process, a []uint64) int64 {
-	if a[0] == 1 || a[0] == 2 {
-		return 0
+// XNU keeps UT_CANCEL, UT_CANCELED and UT_CANCELDISABLE on the
+// uthread. A consumed request cannot be posted again, even after enabling.
+type cancellation struct {
+	Pending, Consumed, Disabled bool
+	AtPoint                     bool // blocked inside a cancellable syscall
+}
+
+func (c cancellation) enabledRequest() bool { return c.Pending && !c.Disabled }
+
+// controlThread resolves a live thread control right belonging to this task.
+func (p *Process) controlThread(name uint32) *thread {
+	r := p.names[name]
+	if r == nil || r.sends == 0 || r.port == nil {
+		return nil
 	}
-	return -eINVAL
+	k, ok := r.port.object.(kernelPort)
+	if !ok || k.kind != kindThread || k.of != p || k.thread == nil || k.thread.self != r.port || k.thread.state == dead {
+		return nil
+	}
+	return k.thread
+}
+
+// __pthread_markcancel accepts only a thread control port in this task.
+// Apple's pthread library performs the cleanup after the interrupted call.
+func sysPthreadMarkcancel(p *Process, a []uint64) int64 {
+	t := p.controlThread(uint32(a[0]))
+	if t == nil {
+		return -eSRCH
+	}
+	if !t.cancel.Pending && !t.cancel.Consumed {
+		t.cancel.Pending, t.deaf = true, true
+		if !t.cancel.Disabled && t.cancel.AtPoint {
+			p.interrupt4(t, 0)
+		}
+	}
+	return 0
+}
+
+// __pthread_canceled consumes one enabled request. XNU treats unknown
+// actions as queries too (tests/kernel/signals/cancelstate.c).
+func sysPthreadCanceled(p *Process, a []uint64) int64 {
+	c := &p.current.cancel
+	switch int32(a[0]) {
+	case 1, 2:
+		c.Disabled = int32(a[0]) == 2
+	default:
+		if !c.enabledRequest() {
+			return -eINVAL
+		}
+		c.Pending, c.Consumed = false, true
+	}
+	return 0
 }

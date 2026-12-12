@@ -1,0 +1,16 @@
+1024: bytes -1 errno 9 base 0 advanced 0 trailer 42
+196: bad buffer errno 14 unchanged 1
+344: bad buffer errno 14 unchanged 1
+24: bytes -1 errno 22 base 0 advanced 0 trailer 42
+32: bytes -1 errno 22 base 0 advanced 0 trailer 42
+40: bytes -1 errno 22 base 0 advanced 0 trailer 42
+48: bytes -1 errno 22 base 0 advanced 0 trailer 42
+56: bytes -1 errno 22 base 0 advanced 0 trailer 42
+64: bytes 64 errno 0 base 1 advanced 1 trailer 42
+1024: bytes 64 errno 0 base 1 advanced 1 trailer 1
+1024: bytes 0 errno 0 base 1 advanced 0 trailer 1
+1024: bytes -1 errno 14 base 0 advanced 1 trailer 42
+344: matching file numbers 2
+196: matching file numbers 2
+344: matching file numbers 2
+196: matching file numbers 2

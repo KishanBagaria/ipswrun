@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "negative pid: -1 errno 22\nnegative pid to 5: -1 errno 22\nmissing: -1 errno 3\nlaunchd: 0 errno 0\nfirst to 8: 0 errno 0\nfirst: 8 errno 0\nparent: 0 errno 0\ngroup: 0 errno 0\ngroup to 4: -1 errno 13\nfirst: 8 errno 0\nsecond: 4 errno 0\ngroup: 4 errno 0\ngroup to 12: 0 errno 0\nsecond to 99: 0 errno 0\nsecond: 20 errno 0\ngroup to 15: 0 errno 0\nfirst: 15 errno 0\nsecond: 20 errno 0\ngroup: 15 errno 0\nzombie: -1 errno 3\nzombie to 20: -1 errno 3\ngroup before reap: 0 errno 0\ngroup without leader: 20 errno 0\nempty group: -1 errno 3\nempty group to 20: -1 errno 3\n",
+  "version": "18.7.12"
+}

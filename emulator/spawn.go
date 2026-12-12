@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -466,8 +467,9 @@ func (p *Process) children() []*Process {
 // for one to, unless told not to.
 func sysWait4(p *Process, a []uint64) int64 {
 	pid := int32(a[0])
-	if a[2]&^(waitNoHang|waitStopped|waitContinued) != 0 {
-		p.unimplemented(fmt.Sprintf("wait4 with the options %#x", a[2]), a)
+	// XNU ignores unrelated bits, but rejects a group it cannot negate.
+	// Measured on macOS 27.2.1 (tests/kernel/proc/waitfault.c).
+	if pid == math.MinInt32 {
 		return -eINVAL
 	}
 	// Any child (-1), one, those of the caller's group (0) or those of a group. Of several
@@ -520,6 +522,25 @@ func (w *waiting4) wants(child *Process) bool {
 	return w.pid <= 0 || uint32(w.pid) == child.pid
 }
 
+// waitCopy also checks the parent's protections when a child wakes a blocked
+// waiter, outside the parent's syscall.
+func (p *Process) waitCopy(addr uint64, data []byte) bool {
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() { p.checkProt = prev }()
+	return p.writes(addr, data)
+}
+
+func (t *thread) finishChildWait(r int64) {
+	t.waiting4 = nil
+	if r < 0 {
+		t.answer = &result{x0: uint64(-r), carry: true}
+	} else {
+		t.answer = &result{x0: uint64(r)}
+	}
+	t.wake()
+}
+
 // reapChild tells a parent how a child ended, which is the last that is heard of it.
 func (p *Process) reapChild(child *Process, w *waiting4) int64 {
 	if w.id {
@@ -529,17 +550,19 @@ func (p *Process) reapChild(child *Process, w *waiting4) int64 {
 		if child.endSignal != 0 {
 			code, status = cldKilled, uint32(child.endSignal)
 		}
-		p.write(w.info, childInfo(child, code, status))
+		if !p.waitCopy(w.info, childInfo(child, code, status)) {
+			return -eFAULT
+		}
 		if w.leave {
 			return 0
 		}
 	}
-	if w.status != 0 {
-		p.write(w.status, le32(child.status()))
+	if w.status != 0 && !p.waitCopy(w.status, le32(child.status())) {
+		return -eFAULT
 	}
 	its := child.used()
-	if w.rusage != 0 {
-		p.write(w.rusage, its.bytes())
+	if w.rusage != 0 && !p.waitCopy(w.rusage, its.bytes()) {
+		return -eFAULT
 	}
 	p.childrenUsed.add(its)
 	p.childrenUsed.add(child.childrenUsed)
@@ -548,9 +571,7 @@ func (p *Process) reapChild(child *Process, w *waiting4) int64 {
 	// source has it (the wait is begun again, and finds none): not measured.
 	for _, t := range p.waiters(waitChild, 0) {
 		if o := t.waiting4; o != nil && o != w && !slices.ContainsFunc(p.children(), o.wants) {
-			t.waiting4 = nil
-			t.answer = &result{x0: eCHILD, carry: true}
-			t.wake()
+			t.finishChildWait(-eCHILD)
 		}
 	}
 	if w.id {
@@ -587,8 +608,9 @@ func childInfo(child *Process, code, status uint32) []byte {
 // be told again if asked (WNOWAIT). It answers 0, and writes nothing when told not to wait
 // and there is nothing to tell. As measured on macOS 27.2.1 (tests/kernel/proc/waitid.c) and
 // as the source has it: a kind that is none of the three is any child; a group or a child
-// below zero, nothing asked for, and a bit that names nothing are EINVAL. The Mac took the
-// bit 0x40, which the source does not have: it stops here.
+// below zero, nothing asked for, and a bit that names nothing are EINVAL. On macOS 27.2.1,
+// 0x40 with WNOHANG alone reported a SIGSTOP but neither a continuation nor an exit.
+// The source rejects the bit and we do not know which kernels accept it.
 func sysWaitid(p *Process, a []uint64) int64 {
 	kind, id, options := uint32(a[0]), int32(a[1]), a[3]&0xFFFFFFFF
 	switch {
@@ -598,9 +620,6 @@ func sysWaitid(p *Process, a []uint64) int64 {
 		return -eINVAL
 	case options&0x40 != 0:
 		p.unimplemented("waitid with the option 0x40", a)
-		return -eNOSYS
-	case a[2] == 0:
-		p.unimplemented("waitid with nowhere to say what it finds", a)
 		return -eNOSYS
 	}
 	w := &waiting4{pid: -1, info: a[2], options: options & (waitNoHang | waitContinued), id: true, unended: options&waitExited == 0, leave: options&waitNoWait != 0}
@@ -632,9 +651,7 @@ func (m *Machine) childExited(child *Process) {
 	}
 	for _, t := range parent.waiters(waitChild, 0) {
 		if w := t.waiting4; w != nil && w.wants(child) && !child.reaped && !w.unended {
-			t.waiting4 = nil
-			t.answer = &result{x0: uint64(parent.reapChild(child, w))}
-			t.wake()
+			t.finishChildWait(parent.reapChild(child, w))
 		}
 	}
 }

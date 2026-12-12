@@ -1,0 +1,15 @@
+bad list: -1 14 unchanged 1
+bad count: -1 14 unchanged 1
+bad fd: -1 9 unchanged 1
+pipe: -1 45 unchanged 1
+queue: -1 45 unchanged 1
+file: -1 22 unchanged 1
+write only: -1 9 unchanged 1
+system: -1 45 unchanged 1
+dev: -1 45 unchanged 1
+directory: -1 45 unchanged 1
+null outputs: -1 45 unchanged 1
+bad bitmap: -1 45 unchanged 1
+read names: -1 45 unchanged 1
+read kinds: -1 13 unchanged 1
+search only: -1 13 unchanged 1

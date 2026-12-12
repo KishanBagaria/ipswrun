@@ -66,31 +66,46 @@ const (
 // rangeAsked is the part of a file a struct flock names and the kind of lock, for a descriptor
 // that may hold one: a file of the host's.
 func (p *Process) rangeAsked(f fd, arg uint64, a []uint64) (id hostFile, from, to uint64, kind int16, errno int64) {
-	if isStreamFD(f) {
+	if noVnode(f) {
 		return id, 0, 0, 0, -eBADF
-	}
-	hf, ok := f.(*hostFileFD)
-	if !ok {
-		p.unimplemented("a lock on part of what is no file of the home's or a mount's", a)
-		return id, 0, 0, 0, -eNOSYS
 	}
 	raw := p.read(arg, flockSize)
 	start, length, whence := int64(le.Uint64(raw)), int64(le.Uint64(raw[8:])), int16(le.Uint16(raw[22:]))
 	kind = int16(le.Uint16(raw[20:]))
-	var st syscall.Stat_t
-	if err := syscall.Fstat(hf.host, &st); err != nil {
-		return id, 0, 0, 0, hostErrno(err)
+	current, size := f.base().pos, f.size()
+	if hf, host := f.(*hostFileFD); host {
+		var st syscall.Stat_t
+		if err := syscall.Fstat(hf.host, &st); err != nil {
+			return id, 0, 0, 0, hostErrno(err)
+		}
+		id, size = hostFileOf(&st), st.Size
+		if whence == 1 && !hf.isDirectory() {
+			at, err := syscall.Seek(hf.host, 0, 1)
+			if err != nil {
+				return id, 0, 0, 0, hostErrno(err)
+			}
+			current = at
+		}
+	} else {
+		var ok bool
+		if id, ok = p.m.imageLockID(f, true); !ok {
+			p.unimplemented("a byte-range lock on a descriptor without a known file identity", a)
+			return id, 0, 0, 0, -eNOSYS
+		}
+		if whence == 2 && f.isDirectory() {
+			info, err := p.describeFD(f)
+			if err != 0 {
+				return id, 0, 0, 0, err
+			}
+			size = info.size
+		}
 	}
 	switch whence {
 	case 0:
 	case 1:
-		at, err := syscall.Seek(hf.host, 0, 1)
-		if err != nil {
-			return id, 0, 0, 0, hostErrno(err)
-		}
-		start += at
+		start += current
 	case 2:
-		start += st.Size
+		start += size
 	default:
 		return id, 0, 0, 0, -eINVAL
 	}
@@ -106,7 +121,7 @@ func (p *Process) rangeAsked(f fd, arg uint64, a []uint64) (id hostFile, from, t
 	if to = uint64(start + length); length == 0 {
 		to = toTheEnd
 	}
-	return hostFileOf(&st), uint64(start), to, kind, 0
+	return id, uint64(start), to, kind, 0
 }
 
 // against is the lock of another that one asked for would conflict with: the first of them
@@ -135,29 +150,31 @@ func (p *Process) lockOwnerOf(f fd, ofProcess bool) lockOwner {
 // is told so instead (EDEADLK), as measured of two, which the source looks for among
 // processes' locks only.
 func (p *Process) setRange(f fd, arg uint64, wait, ofProcess bool, a []uint64) int64 {
-	return p.setRangeUntil(f, arg, wait, ofProcess, 0, a)
+	return p.setRangeUntil(f, arg, wait, ofProcess, time.Time{}, a)
 }
 
-// setRangeTimed is F_OFD_SETLKWTIMEOUT: F_OFD_SETLKW that waits no longer than the time after
-// its flock, and is told ETIMEDOUT then, as measured; see lockTimeout for the times that are
-// no time. With nowhere to read what is asked from it is EFAULT, of a file, and EBADF of a pipe.
-func (p *Process) setRangeTimed(f fd, arg uint64, a []uint64) int64 {
-	switch {
-	case isStreamFD(f):
+// F_SETLKWTIMEOUT and F_OFD_SETLKWTIMEOUT pass the timespec following
+// the flock to msleep (XNU kern_synch.c). Only two zero fields mean no
+// deadline. The sum is unsigned and wraps, even when a field is negative.
+// Measured on macOS 27.2.1 in tests/kernel/locks/timedrange.c.
+func (p *Process) setRangeTimed(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
+	if noVnode(f) {
 		return -eBADF
-	case arg == 0:
-		return -eFAULT
 	}
-	limit, ok := p.lockTimeout(arg)
-	if !ok {
-		p.unimplemented("fcntl request 93 with a time to wait that is partly below zero, or of more than 2^32 seconds", a)
-		return -eINVAL
+	raw := p.read(arg, flockSize+16)
+	sec, nsec := le.Uint64(raw[flockSize:]), le.Uint64(raw[flockSize+8:])
+	var deadline time.Time
+	if sec != 0 || nsec != 0 {
+		ns := sec*uint64(time.Second) + nsec
+		// Even the largest uint64 interval fits in two half durations
+		// and a possible remaining nanosecond.
+		half := time.Duration(ns / 2)
+		deadline = p.m.clock.now().Add(half).Add(half).Add(time.Duration(ns % 2))
 	}
-	return p.setRangeUntil(f, arg, true, false, limit, a)
+	return p.setRangeUntil(f, arg, true, ofProcess, deadline, a)
 }
 
-// setRangeUntil is setRange that waits no longer than limit, if that is any time.
-func (p *Process) setRangeUntil(f fd, arg uint64, wait, ofProcess bool, limit time.Duration, a []uint64) int64 {
+func (p *Process) setRangeUntil(f fd, arg uint64, wait, ofProcess bool, deadline time.Time, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
 	if errno != 0 {
 		return errno
@@ -176,8 +193,8 @@ func (p *Process) setRangeUntil(f fd, arg uint64, wait, ofProcess bool, limit ti
 			}
 			p.current.rangeWait = &rangeWait{id: id, owner: owner, from: from, to: to, write: kind == lockWrite}
 			m.queue(p.current.rangeWait, held.owner)
-			p.wait(waitRange, 0, p.after(limit), timedOut)
-			if t := p.current; limit > 0 { // it waits no more, and those put behind it look for themselves
+			p.wait(waitRange, 0, deadline, timedOut)
+			if t := p.current; !deadline.IsZero() { // it waits no more, and those put behind it look for themselves
 				t.expired = func() result {
 					t.rangeWait = nil
 					m.retryRanges()
@@ -452,6 +469,43 @@ func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	return 0
 }
 
+// Whole-file and byte-range locks share one identity across independent opens.
+// limit(diverge): different hard links to one system-volume inode have distinct lock identities.
+func (m *Machine) imageLockID(f fd, create bool) (hostFile, bool) {
+	switch f.(type) {
+	case *dataFile, *cacheFile, *dirFile:
+	default:
+		return hostFile{}, false
+	}
+	path := f.base().path
+	if path == "" {
+		return hostFile{}, false
+	}
+	n, ok := m.lockNames[path]
+	if !ok {
+		if !create {
+			return hostFile{}, false
+		}
+		if m.lockNames == nil {
+			m.lockNames = map[string]uint64{}
+		}
+		n = uint64(len(m.lockNames))
+		m.lockNames[path] = n
+	}
+	return hostFile{dev: ^uint64(0) - 1, ino: n}, true
+}
+
+func (m *Machine) hasDescriptor(state *status) bool {
+	for _, q := range m.procs {
+		for _, f := range q.fds {
+			if f.base().state == state {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // unlockOwner gives up every lock an owner holds on a file: a process's when it closes any
 // descriptor of the file.
 func (m *Machine) unlockOwner(id hostFile, owner lockOwner) {
@@ -555,20 +609,11 @@ func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 	case *pipeFD, *socketFD, *shmFile, *userKqueue, *stdioFile: // as measured of a pipe, a socket, a kqueue and named memory
 		return -eNOTSUP
 	default:
-		k, path := fdKindOf(f), f.base().path
-		if (k != dirFD && k != cacheFD && k != dataFD) || path == "" {
+		var ok bool
+		if id, ok = p.m.imageLockID(f, true); !ok {
 			p.unimplemented("a lock on the whole of what is no file, no directory and no terminal", a)
 			return -eNOSYS
 		}
-		// A file or directory of the system volume, which is the one its name says, as measured
-		// of /bin/ls and /usr/share.
-		if p.m.lockNames == nil {
-			p.m.lockNames = map[string]uint64{}
-		}
-		if _, ok := p.m.lockNames[path]; !ok {
-			p.m.lockNames[path] = uint64(len(p.m.lockNames))
-		}
-		id = hostFile{dev: ^uint64(0) - 1, ino: p.m.lockNames[path]}
 	}
 	m, owner := p.m, lockOwner{file: f.base().status(), whole: true}
 	kind := int16(lockNone)

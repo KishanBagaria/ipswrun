@@ -1,0 +1,25 @@
+write: error 0, returned 7
+read: error 0, returned 7
+buffers 0ab cdef, position 8
+list write: error 0, returned 7
+list short read: error 0, returned 2
+append: error 0, returned 7
+buffers fgb cdef, file 0abcdefgfgbcdef, append position 15
+unopened: refused 9
+read only: refused 9
+write only: refused 9
+negative offset: refused 22
+no vectors: refused 22
+null vector: refused 22
+unreadable vector: error 14, returned 0
+unreadable list vector: error 14, returned 0
+1024: error 0, returned 3
+1025: refused 22
+large count: refused 22
+bad second buffer: error 14, returned 3
+bad second write buffer: error 14, returned 3
+oversized sum: error 22, returned 0
+bad buffer: error 14, returned 0
+bad write buffer: error 14, returned 0
+empty buffer: error 0, returned 0
+oversized buffer: error 22, returned 0

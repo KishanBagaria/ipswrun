@@ -98,10 +98,8 @@ func (w *waiting4) changed(child *Process) (uint32, bool) {
 	switch {
 	case child.exited:
 	case w.options&waitStopped != 0 && child.stopped && !child.stopTold:
-		child.stopTold = !w.leave
 		return uint32(child.stopSignal)<<8 | 0x7f, true
 	case w.options&waitContinued != 0 && child.continued:
-		child.continued = w.leave
 		return sigCont<<8 | 0x7f, true
 	}
 	return 0, false
@@ -116,11 +114,24 @@ func (p *Process) tellChanged(child *Process, w *waiting4, status uint32) int64 
 		if status>>8 == sigCont {
 			code = cldContinued
 		}
-		p.write(w.info, childInfo(child, code, status>>8))
+		if !p.waitCopy(w.info, childInfo(child, code, status>>8)) {
+			return -eFAULT
+		}
+	}
+	// XNU consumes a change after waitid's copyout but before wait4's,
+	// even on EFAULT (measured with waitfault.c on macOS 27.2.1).
+	if !w.leave {
+		if status>>8 == sigCont {
+			child.continued = false
+		} else {
+			child.stopTold = true
+		}
+	}
+	if w.id {
 		return 0
 	}
-	if w.status != 0 {
-		p.write(w.status, le32(status))
+	if w.status != 0 && !p.waitCopy(w.status, le32(status)) {
+		return -eFAULT
 	}
 	return int64(child.pid)
 }
@@ -138,9 +149,7 @@ func (m *Machine) childChanged(child *Process) {
 			continue
 		}
 		if status, ok := w.changed(child); ok {
-			t.waiting4 = nil
-			t.answer = &result{x0: uint64(parent.tellChanged(child, w, status))}
-			t.wake()
+			t.finishChildWait(parent.tellChanged(child, w, status))
 		}
 	}
 }

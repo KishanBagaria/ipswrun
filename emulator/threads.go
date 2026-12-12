@@ -90,14 +90,18 @@ type thread struct {
 	state        threadState
 	suspendCount uint32 // Mach user_stop_count (thread_suspend / thread_resume)
 
-	kind      waitKind
-	key       uint64    // the address or port waited on
-	condSeq   uint32    // waiter's L sequence number in psynch_cvwait
-	ulockAddr uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
-	order     uint64    // waiters on one key are woken in the order they came
-	ready     uint64    // when it came to be able to run, by runnableSeq
-	deadline  time.Time // zero: none
-	late      result    // what the wait returns once the deadline passes
+	kind        waitKind
+	key         uint64 // the address or port waited on
+	condSeq     uint32 // waiter's L sequence number in psynch_cvwait
+	ulockOwner  uint32 // current owner port for a contended unfair lock
+	ulockOp     uint32
+	ulockObject *sharedMemory
+	ulockOffset uint64
+	ulockAddr   uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
+	order       uint64    // waiters on one key are woken in the order they came
+	ready       uint64    // when it came to be able to run, by runnableSeq
+	deadline    time.Time // zero: none
+	late        result    // what the wait returns once the deadline passes
 	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
 	// send or receive of a socket), makes that answer then.
 	expired func() result
@@ -122,7 +126,8 @@ type thread struct {
 	// aioSuspend, of a thread waiting in aio_suspend, is the control blocks one of which done wakes it.
 	aioSuspend []uint64
 
-	sigmask   uint32    // the signals it blocks
+	sigmask   uint32 // the signals it blocks
+	cancel    cancellation
 	deaf      bool      // it takes no more signals at all (__disable_threadsignal)
 	altstack  [2]uint64 // its alternate signal stack, if it has one: where, and its size
 	onstack   bool      // a handler of its is running on that stack
@@ -148,6 +153,7 @@ const (
 	workerStackSize    = 512 << 10
 	workerEvents       = 16 // WQ_KEVENT_LIST_LEN
 	maxThreads         = 256
+	ulockCancelPoint   = 0x00020000
 	ulockNoErrno       = 0x01000000
 	ulockWakeAll       = 0x100
 	ulockWakeThread    = 0x200
@@ -222,15 +228,57 @@ func (p *Process) waiters(kind waitKind, key uint64) []*thread {
 	return out
 }
 
-// ulockWaiters counts live threads currently accounted for as ulock waiters on addr, excluding skip.
-func (p *Process) ulockWaiters(addr uint64, skip *thread) uint64 {
-	var n uint64
-	for _, t := range p.threads {
-		if t != skip && t.state != dead && t.ulockAddr == addr {
-			n++
+// A waiter remains counted until it resumes, even after a wake. Shared
+// operations match the backing memory and byte offset across mappings.
+// limit(diverge): ulock wake selection uses wait order within each process, without XNU priority inheritance or adaptive spinning.
+func (p *Process) ulockQueue(addr uint64, op uint32, object *sharedMemory, offset uint64, skip *thread) []*thread {
+	var queue []*thread
+	collect := func(q *Process) {
+		for _, t := range q.threads {
+			if t == skip || t.state == dead || t.ulockAddr == 0 || t.ulockObject != object {
+				continue
+			}
+			if object != nil {
+				if offset != t.ulockOffset {
+					continue
+				}
+			} else if t.ulockAddr != addr || sharedUlock(t.ulockOp) != sharedUlock(op) {
+				continue
+			}
+			queue = append(queue, t)
 		}
 	}
-	return n
+	if object == nil {
+		collect(p)
+	} else {
+		for _, q := range p.m.procs {
+			if !q.exited {
+				collect(q)
+			}
+		}
+	}
+	return queue
+}
+
+func sharedUlock(op uint32) bool { return op&255 == 3 || op&255 == 6 }
+
+func (p *Process) ulockLocation(addr uint64, op uint32) (*sharedMemory, uint64) {
+	if sharedUlock(op) {
+		if r := p.findRegion(addr); r != nil && r.shared != nil {
+			return r.shared, r.off + (addr - r.start)
+		}
+	}
+	return nil, 0
+}
+
+func (p *Process) ulockWaiters(addr uint64, skip *thread) uint64 {
+	var op uint32
+	var object *sharedMemory
+	var offset uint64
+	if skip != nil {
+		op, object, offset = skip.ulockOp, skip.ulockObject, skip.ulockOffset
+	}
+	return uint64(len(p.ulockQueue(addr, op, object, offset, skip)))
 }
 
 // firstWaiter is the thread that has waited longest on key, nil if none waits.
@@ -245,6 +293,7 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 }
 
 func (t *thread) wake() {
+	t.cancel.AtPoint = false
 	if t.state != runnable {
 		t.ready = runnableSeq.Add(1)
 	}
@@ -284,6 +333,7 @@ func (p *Process) deliver() {
 		if t.answer == nil {
 			t.answer = &result{x0: p.ulockWaiters(addr, t)}
 		}
+		t.ulockObject = nil
 	}
 	if t.answer != nil {
 		p.setX(0, t.answer.x0)
@@ -526,6 +576,7 @@ func (p *Process) end(t *thread) {
 	}
 	t.suspendCount = 0
 	t.ulockAddr = 0
+	t.ulockObject = nil
 	t.exc, t.excFallback = nil, nil
 	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now
@@ -658,21 +709,80 @@ func sysSemwaitSignal(p *Process, a []uint64) int64 {
 
 // ---- ulock: the wait and wake behind os_unfair_lock, dispatch and pthread_join ----
 
-func ulockWait(p *Process, a []uint64, timeout time.Duration) int64 {
-	op, addr, want := a[0], a[1], a[2]
+const (
+	ulockDeadline      = 0x02000000
+	ulockAllowNonOwner = 0x400
+	ulockWaitFlags     = ulockNoErrno | ulockDeadline | ulockCancelPoint | 0x50000 // contention, cancellation, adaptive spin
+	ulockWakeFlags     = ulockNoErrno | ulockWakeAll | ulockWakeThread | ulockAllowNonOwner
+)
+
+func validUlock(op, allowed uint32) bool {
+	switch op & 255 {
+	case 1, 2, 3, 5, 6:
+		return op&^(allowed|255) == 0
+	}
+	return false
+}
+
+func (p *Process) ulockFailure(op uint32, errno int64) int64 {
+	failed := ulockError(uint64(op), errno)
+	p.current.answer = &failed
+	return 0
+}
+
+// XNU compares the zero-extended 32-bit word with the full 64-bit
+// argument. Only UL_COMPARE_AND_WAIT64 and its shared variant read eight.
+func ulockWait(p *Process, a []uint64, timeout uint64) int64 {
+	op, addr, want := uint32(a[0]), a[1], a[2]
+	kind := op & 255
+	if !validUlock(op, ulockWaitFlags) || addr == 0 || addr&3 != 0 || kind >= 5 && addr&7 != 0 {
+		return p.ulockFailure(op, eINVAL)
+	}
+	object, offset := p.ulockLocation(addr, op)
+	queue := p.ulockQueue(addr, op, object, offset, nil)
+	if len(queue) != 0 && queue[0].ulockOp&255 != kind {
+		return p.ulockFailure(op, eDOM)
+	}
 	var value uint64
-	if kind := op & 0xFF; kind >= 4 { // the 64-bit kinds
-		value = p.u64(addr)
-	} else {
-		value, want = uint64(p.u32(addr)), want&0xFFFFFFFF
+	if faultedIn(func() {
+		if kind >= 5 {
+			value = p.u64(addr)
+		} else {
+			value = uint64(p.u32(addr))
+		}
+	}) {
+		return p.ulockFailure(op, eFAULT)
 	}
 	if value != want {
-		// XNU ulock_wait_cleanup returns the number of remaining waiters on addr even on mismatch
-		// so os_unfair_lock / libdispatch preserve their contended-waiters bit.
-		return int64(p.ulockWaiters(addr, p.current))
+		return int64(len(queue))
 	}
-	p.current.ulockAddr = addr
-	p.wait(waitUlock, addr, p.after(timeout), ulockError(op, eTIMEDOUT))
+	var owner uint32
+	if kind == 2 {
+		owner = uint32(value) | 3
+		if owner != portDead {
+			target := p.controlThread(owner)
+			if target == nil || target == p.current {
+				const eOWNERDEAD = 105
+				return p.ulockFailure(op, eOWNERDEAD)
+			}
+		}
+		// Every successful enqueue refreshes the owner on the whole queue.
+		for _, other := range queue {
+			other.ulockOwner = owner
+		}
+	}
+	var deadline time.Time
+	if timeout != 0 {
+		if op&ulockDeadline != 0 {
+			deadline = p.m.clock.boot.Add(ticksToDuration(int64(min(timeout, 1<<63-1))))
+		} else {
+			deadline = p.after(time.Duration(min(timeout, 1<<63-1)))
+		}
+	}
+	t := p.current
+	t.ulockOwner = owner
+	t.ulockOp, t.ulockAddr, t.ulockObject, t.ulockOffset = op, addr, object, offset
+	p.wait(waitUlock, addr, deadline, ulockError(uint64(op), eTIMEDOUT))
 	return 0
 }
 
@@ -685,45 +795,63 @@ func ulockError(op uint64, errno int64) result {
 }
 
 func sysUlockWait(p *Process, a []uint64) int64 {
-	return ulockWait(p, a, time.Duration(uint32(a[3]))*time.Microsecond)
+	return ulockWait(p, a, uint64(uint32(a[3]))*1000)
 }
 
-func sysUlockWait2(p *Process, a []uint64) int64 { return ulockWait(p, a, time.Duration(a[3])) }
+func sysUlockWait2(p *Process, a []uint64) int64 { return ulockWait(p, a, a[3]) }
 
 func sysUlockWake(p *Process, a []uint64) int64 {
-	op, addr := a[0], a[1]
-	if op&ulockWakeThread != 0 {
-		target := uint32(a[2])
-		var found *thread
-		for _, t := range p.threads {
-			if t != p.current && t.state != dead && t.port == target {
-				found = t
-				break
-			}
+	op, addr := uint32(a[0]), a[1]
+	kind := op & 255
+	targeted := op&ulockWakeThread != 0
+	if !validUlock(op, ulockWakeFlags) || addr == 0 ||
+		targeted && (op&ulockWakeAll != 0 || kind == 2) || op&ulockAllowNonOwner != 0 && kind != 2 {
+		return p.ulockFailure(op, eINVAL)
+	}
+	var target *thread
+	if targeted {
+		target = p.controlThread(uint32(a[2]))
+		if target == nil || target == p.current {
+			return p.ulockFailure(op, eSRCH)
 		}
-		if found == nil {
-			failed := ulockError(op, eSRCH)
-			p.current.answer = &failed
-			return 0
-		}
-		if found.state == waiting && found.kind == waitUlock && found.key == addr {
-			found.wake()
-			return 0
-		}
-		failed := ulockError(op, eNOENT)
-		p.current.answer = &failed
+	}
+	object, offset := p.ulockLocation(addr, op)
+	queue := p.ulockQueue(addr, op, object, offset, nil)
+	if len(queue) == 0 {
+		return p.ulockFailure(op, eNOENT)
+	}
+	if queue[0].ulockOp&255 != kind {
+		return p.ulockFailure(op, eDOM)
+	}
+	// XNU ignores a stale wake by an earlier owner. A single wake
+	// transfers ownership to the waiter it selects.
+	if kind == 2 && op&ulockAllowNonOwner == 0 && queue[0].ulockOwner != p.current.port {
 		return 0
 	}
-	woken := 0
-	for _, t := range p.waiters(waitUlock, addr) {
-		t.wake()
-		if woken++; op&ulockWakeAll == 0 {
-			break
+	var first *thread
+	for _, t := range queue {
+		if t.state != waiting || t.kind != waitUlock || target != nil && t != target {
+			continue
+		}
+		if op&ulockWakeAll != 0 {
+			t.wake()
+		} else if first == nil || t.order < first.order {
+			first = t
 		}
 	}
-	if woken == 0 {
-		failed := ulockError(op, eNOENT)
-		p.current.answer = &failed
+	if kind == 2 {
+		var owner uint32
+		if first != nil {
+			owner = first.port
+		}
+		for _, t := range queue {
+			t.ulockOwner = owner
+		}
+	}
+	if first != nil {
+		first.wake()
+	} else if targeted {
+		return p.ulockFailure(op, eALREADY)
 	}
 	return 0
 }

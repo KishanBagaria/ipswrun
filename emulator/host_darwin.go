@@ -106,15 +106,15 @@ func fileTimes(st *syscall.Stat_t) [4]int64 {
 	return [4]int64{st.Atimespec.Nano(), st.Mtimespec.Nano(), st.Ctimespec.Nano(), st.Birthtimespec.Nano()}
 }
 
-// hostDirKinds is the kind (DT_*) the host's listing has by each name of an open directory,
+// hostDirEntries returns the inode and kind (DT_*) the host's listing has by each name of an open directory,
 // read from its start by the host's own getdirentries64, which Go has no call for: its
 // libraries read a directory by opening it again by name, which one that may not be searched
 // does not let them. Nothing if it cannot be read so.
-func hostDirKinds(f *os.File) map[string]byte {
+func hostDirEntries(f *os.File) map[string]listedEntry {
 	if _, err := f.Seek(0, 0); err != nil {
 		return nil
 	}
-	kinds := map[string]byte{}
+	kinds := map[string]listedEntry{}
 	buf := make([]byte, 1<<16)
 	for {
 		var position int64
@@ -127,7 +127,7 @@ func hostDirKinds(f *os.File) map[string]byte {
 			if length < 21 || length > len(b) || 21+named > length {
 				return kinds
 			}
-			kinds[string(b[21:21+named])] = b[20]
+			kinds[string(b[21:21+named])] = listedEntry{Ino: le.Uint64(b), Kind: b[20]}
 			b = b[length:]
 		}
 	}
@@ -432,6 +432,29 @@ func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error
 			return found, nil
 		}
 	}
+}
+
+// Only the scalar caching controls and the two sync operations reach here.
+func hostCacheControl(fd int, cmd uint64, on bool) error {
+	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), uintptr(cmd), uintptr(truth(on))); err != 0 {
+		return err
+	}
+	return nil
+}
+
+func hostReadAdvice(fd int, advice []byte) error {
+	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), 44, uintptr(unsafe.Pointer(&advice[0]))); err != 0 {
+		return err
+	}
+	return nil
+}
+
+// The Darwin fstore_t contains only fixed-width integers, no guest pointers.
+func hostPreallocate(fd int, request []byte) error {
+	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_PREALLOCATE, uintptr(unsafe.Pointer(&request[0]))); err != 0 {
+		return err
+	}
+	return nil
 }
 
 // hostPunchHole deallocates [off, off+n) of f's blocks (F_PUNCHHOLE), which then read as zeros.

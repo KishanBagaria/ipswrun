@@ -338,6 +338,8 @@ func (p *Process) newNote(n *knote) int64 {
 		}
 	}
 	switch c.filter {
+	case filterAIO, filterLIO:
+		return -ePERM // only the kernel registers AIO completions
 	case filterUser:
 		n.active = c.fflags&noteTrigger != 0
 	case filterTimer:
@@ -504,6 +506,9 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 		event, edge, gone := n.event, n.event.flags&evClear != 0, false
 		event.fflags, event.data = 0, 0
 		switch n.event.filter {
+		case filterAIO, filterLIO:
+			event.fflags = n.event.fflags
+			p.removeAio(event.ident)
 		case filterUser:
 			if !n.active {
 				continue

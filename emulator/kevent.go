@@ -30,6 +30,8 @@ const (
 	keventSize = 72
 
 	filterRead     = -1
+	filterAIO      = -3
+	filterLIO      = -19
 	filterVnode    = -4 // a file's changes (see kqvnode.go)
 	filterFS       = -9 // the file systems themselves: mounts, unmounts, a volume low on room
 	filterWrite    = -2
@@ -779,7 +781,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 		}
 		edge := n.event.flags&evClear != 0
 		switch n.event.filter {
-		case filterUser:
+		case filterUser, filterAIO, filterLIO:
 			if n.active {
 				count++
 			}

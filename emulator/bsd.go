@@ -47,7 +47,7 @@ func init() {
 		"getattrlist": {5, sysGetattrlist}, "getattrlistat": {6, sysGetattrlistat}, "fgetattrlist": {5, sysFgetattrlist},
 		"getattrlistbulk": {5, sysGetattrlistbulk}, "fsgetpath": {4, sysFsgetpath}, "fsgetpath_ext": {5, sysFsgetpathExt}, "openbyid_np": {3, sysOpenbyidNp}, "shm_open": {3, sysShmOpen}, "shmget": {3, sysShmget}, "shmat": {3, sysShmat}, "shmdt": {1, sysShmdt}, "shmctl": {3, sysShmctl}, "shmsys": {4, sysShmsys}, "semget": {3, sysSemget}, "semop": {3, sysSemop}, "semctl": {4, sysSemctl}, "semsys": {5, sysSemsys}, "msgget": {2, sysMsgget}, "msgsnd": {4, sysMsgsnd}, "msgrcv": {5, sysMsgrcv}, "msgctl": {3, sysMsgctl}, "msgsys": {6, sysMsgsys}, "shm_unlink": {1, sysShmUnlink}, "msync": {3, sysMsync},
 		"sem_open": {4, sysSemOpen}, "sem_close": {1, sysSemClose}, "sem_unlink": {1, sysSemUnlink}, "sem_wait": {1, sysSemWait}, "sem_trywait": {1, sysSemTrywait}, "sem_post": {1, sysSemPost},
-		"getfsstat64": {3, sysGetfsstat64}, "pathconf": {2, sysPathconf}, "fpathconf": {2, sysFpathconf}, "getdirentries64": {4, sysGetdirentries64},
+		"getfsstat64": {3, sysGetfsstat64}, "pathconf": {2, sysPathconf}, "fpathconf": {2, sysFpathconf}, "getdirentries64": {4, sysGetdirentries64}, "getdirentriesattr": {8, sysGetdirentriesattr},
 		// memory
 		"mmap": {6, sysMmap}, "munmap": {2, sysMunmap}, "mprotect": {3, sysMprotect}, "madvise": {3, sysMadvise}, "mincore": {3, sysMincore}, "mlock": {2, sysMlock}, "munlock": {2, sysMunlock},
 		"shared_region_check_np":           {1, sysSharedRegionCheck},
@@ -59,7 +59,7 @@ func init() {
 		"setuid": {1, sysSetuid}, "seteuid": {1, sysSeteuid}, "setgid": {1, sysSetgid}, "setegid": {1, sysSetegid}, "setreuid": {2, sysSetreuid}, "setregid": {2, sysSetregid},
 		"getrusage": {2, sysGetrusage}, "getlogin": {2, sysGetlogin}, "setlogin": {1, sysSetlogin}, "getauid": {1, sysGetauid}, "setauid": {1, sysSetauid}, "getaudit_addr": {2, sysGetauditAddr}, "setaudit_addr": {2, sysSetauditAddr}, "getdtablesize": {0, sysGetdtablesize},
 		"issetugid": {0, sysIssetugid}, "persona": {6, sysPersona}, "minherit": {3, sysMinherit}, "sigaction": {3, sysSigaction}, "sigprocmask": {3, sysSigprocmask},
-		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "kill": {3, sysKill},
+		"__pthread_sigmask": {3, sysSigprocmask}, "__pthread_kill": {2, sysPthreadKill}, "__pthread_markcancel": {1, sysPthreadMarkcancel}, "kill": {3, sysKill},
 		"sigaltstack": {2, sysSigaltstack}, "setitimer": {3, sysSetitimer}, "getitimer": {2, sysGetitimer}, "__disable_threadsignal": {1, sysDisableThreadsignal}, "thread_selfid": {0, sysThreadSelfid},
 		"bsdthread_register": {6, sysBsdthreadRegister}, "bsdthread_create": {5, sysBsdthreadCreate},
 		"bsdthread_terminate": {4, sysBsdthreadTerminate}, "__semwait_signal": {6, sysSemwaitSignal},
@@ -120,6 +120,7 @@ func init() {
 
 		"__mac_get_proc": {1, sysMacGetProc}, "__mac_get_pid": {2, sysMacGetPid}, "__mac_get_file": {2, sysMacGetFile}, "__mac_get_link": {2, sysMacGetLink},
 		"__mac_get_fd": {2, sysMacGetFD}, "__mac_get_mount": {2, sysMacGetMount},
+		"aio_readv": {1, sysAioReadv}, "aio_writev": {1, sysAioWritev},
 		"aio_read": {1, sysAioRead}, "aio_write": {1, sysAioWrite}, "aio_fsync": {2, sysAioFsync}, "aio_error": {1, sysAioError}, "aio_return": {1, sysAioReturn},
 		"aio_cancel": {2, sysAioCancel}, "aio_suspend": {3, sysAioSuspend}, "lio_listio": {4, sysLioListio},
 		"__mac_set_proc": {1, sysMacSetProc}, "__mac_set_file": {2, sysMacSetFile}, "__mac_set_link": {2, sysMacSetFile}, "__mac_set_fd": {2, sysMacSetFD},
@@ -173,7 +174,7 @@ var descriptorArgs = func() map[string]uint8 {
 	for _, name := range strings.Fields(`fstat64 fstatat64 openat openat_dprotected_np guarded_close_np guarded_write_np guarded_pwrite_np guarded_writev_np guarded_ftruncate_np close read pread preadv write writev pwritev readv
 		sendto recvfrom shutdown disconnectx sendmsg_x recvmsg_x getsockopt setsockopt getsockname getpeername bind listen connect accept sendmsg recvmsg pwrite lseek ftruncate fsync fdatasync readlinkat freadlink mkdirat mkfifoat mknodat fsctlat unlinkat faccessat
 		fcntl dup fchdir __pthread_fchdir fchmod fchmodat fchflagsat fchmod_extended fstat64_extended fchownat fchown futimes setattrlistat fsetattrlist
-		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64
+		flock fgetxattr fsetxattr flistxattr fremovexattr ioctl fstatfs64 getattrlistat fgetattrlist getattrlistbulk fpathconf getdirentries64 getdirentriesattr
 		kevent kevent64 kevent_qos necp_client_action change_fdguard_np fileport_makeport
 		fstat fstatat fstat_extended fstatfs getdirentries`) {
 		m[name] = 1
@@ -320,6 +321,23 @@ var uint32Args = map[string]uint8{
 	"csops_audittoken":           2,                // ops
 }
 
+// These XNU entry points call __pthread_testcancel before checking
+// arguments. Their _nocancel counterparts do not. __semwait_signal
+// checks at the wait itself, after signaling any paired semaphore.
+func cancellationPoint(name string, op uint64) bool {
+	switch name {
+	case "ulock_wait", "ulock_wait2":
+		return op&ulockCancelPoint != 0
+	case "read", "write", "open", "close", "wait4", "recvmsg", "sendmsg", "recvfrom", "accept",
+		"msync", "fcntl", "select", "fsync", "connect", "sigsuspend", "readv", "writev", "sendto",
+		"pread", "pwrite", "waitid", "fdatasync", "poll", "msgsnd", "msgrcv", "sem_wait",
+		"aio_suspend", "__sigwait", "pselect", "connectx", "disconnectx", "peeloff", "openat",
+		"preadv", "pwritev", "__semwait_signal", "psynch_cvwait":
+		return true
+	}
+	return false
+}
+
 func (p *Process) bsd(n int64) {
 	args := p.args()
 	first := args[0]
@@ -359,6 +377,16 @@ func (p *Process) bsd(n int64) {
 		}
 	}
 	p.current.arg0, p.current.sleeping = first, name == "__semwait_signal" // what was in the first register, for a call that is made again
+	t := p.current
+	point := cancellationPoint(name, args[0])
+	// __pthread_testcancel(0) only interrupts an actual wait. In
+	// particular, the condition wait first drops its associated mutex.
+	atWait := t.sleeping || name == "psynch_cvwait"
+	if point && !atWait && t.cancel.enabledRequest() {
+		p.setX(0, eINTR)
+		p.carry(true)
+		return
+	}
 	p.pathWalk.reset()
 	changed, watched := p.changing(base, args), p.vnodeChanging(base, args)
 	if len(p.m.hosts) > 0 || len(p.m.dgramHosts) > 0 { // a thread that asks again and again without waiting hears of it too
@@ -372,6 +400,12 @@ func (p *Process) bsd(n int64) {
 	takeOff := p.wear()
 	p.inCall, p.calling = true, base
 	r := p.call(h, args, -eFAULT)
+	if point && t.state == waiting {
+		t.cancel.AtPoint = true
+		if atWait && t.cancel.enabledRequest() {
+			p.interrupt4(t, 0)
+		}
+	}
 	p.inCall = false
 	takeOff()
 	if changed != nil {
@@ -393,10 +427,16 @@ func (p *Process) bsd(n int64) {
 	} else if r < 0 && r != -eNOTDIR && len(p.pathsGiven) > 0 && p.underNoDirectory() {
 		r = -eNOTDIR
 	}
-	p.setX(0, uint64(max(r, -r)))
+	// A successful getpriority is a signed int, including -1 with carry clear.
+	// Keep its low word distinct from a handler's negative errno until here.
+	x0 := uint64(max(r, -r))
+	if base == "getpriority" && r >= 0 {
+		x0 = uint64(int64(int32(r)))
+	}
+	p.setX(0, x0)
 	p.carry(r < 0)
 	p.deliver()
-	result := fmt.Sprintf("%#x", uint64(r))
+	result := fmt.Sprintf("%#x", x0)
 	if r < 0 {
 		result = fmt.Sprintf("errno %d", -r)
 	}
@@ -1861,8 +1901,8 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 	return about, 0
 }
 
-// Priorities are a process's nice value, by PRIO_PROCESS, PRIO_PGRP or PRIO_USER of its own pid,
-// group (its pid) or user, plus Darwin's PRIO_DARWIN_THREAD (3) and PRIO_DARWIN_PROCESS (4)
+// Priorities are a process's nice value, by PRIO_PROCESS, PRIO_PGRP or PRIO_USER of a pid,
+// group or user, plus Darwin's PRIO_DARWIN_THREAD (3) and PRIO_DARWIN_PROCESS (4)
 // background flags (PRIO_DARWIN_BG = 0x1000, PRIO_DARWIN_NONUI = 0x1001 ignored on PROCESS)
 // as in XNU bsd/kern/kern_resource.c and measured on macOS 27.2.1. A user may raise its nice
 // value but not lower it again.
@@ -1915,19 +1955,71 @@ func (p *Process) darwinRole(a []uint64, set bool) int64 {
 	return 0
 }
 
-func (p *Process) priorityOf(a []uint64) int64 {
-	which, who := a[0], a[1]
-	switch {
-	case which > 2:
+// nicePriority follows XNU kern_resource.c (getpriority, setpriority and donice).
+// Read the lowest nice value. On a set, visit every target even after an error
+// and return the last result. See tests/kernel/proc/nice.c on macOS 27.2.1.
+func (p *Process) nicePriority(a []uint64, set bool) int64 {
+	which, who := a[0], uint32(a[1])
+	switch which {
+	case 0: // PRIO_PROCESS
+		if who == 0 {
+			who = p.pid
+		}
+	case 1: // PRIO_PGRP
+		if who == 0 {
+			who = p.group()
+		}
+	case 2: // PRIO_USER
+		if who == 0 {
+			who = p.uid
+		}
+	default:
 		p.unimplemented("getpriority or setpriority of a Darwin kind", a)
 		return -eNOSYS
-	case who != 0 && who != uint64(p.pid) && (which != 2 || who != uint64(p.uid)):
-		return -eSRCH
 	}
-	return 0
+
+	const minNice, maxNice = -20, 20
+	low, errno := int64(maxNice+1), int64(-eSRCH)
+	visit := func(uid uint32, nice *int64) {
+		if !set {
+			low = min(low, *nice)
+			errno = 0
+			return
+		}
+		n := min(max(int64(int32(a[2])), minNice), maxNice)
+		ruid := p.ids().ruid
+		switch {
+		case p.uid != 0 && ruid != 0 && uid != p.uid && uid != ruid:
+			errno = -ePERM
+		case n < *nice && p.uid != 0:
+			errno = -eACCES
+		default:
+			*nice, errno = n, 0
+		}
+	}
+
+	// limit(priority): newest first approximates group insertion order when processes change groups.
+	for _, q := range slices.Backward(p.m.procs) {
+		if q.exited && !(which == 1 && !set && q.unwaited()) {
+			continue
+		}
+		if which == 0 && who == q.pid || which == 1 && who == q.group() || which == 2 && who == q.uid {
+			visit(q.uid, &q.nice)
+		}
+	}
+	if which != 2 && who == launchdPID || which == 2 && who == 0 {
+		visit(0, &p.m.launchdNice)
+	}
+	if set || errno != 0 {
+		return errno
+	}
+	return int64(uint32(low))
 }
 
 func sysGetpriority(p *Process, a []uint64) int64 {
+	if int32(a[1]) < 0 {
+		return -eINVAL
+	}
 	switch a[0] {
 	case prioDarwinRole:
 		return p.darwinRole(a, false)
@@ -1957,17 +2049,13 @@ func sysGetpriority(p *Process, a []uint64) int64 {
 		}
 		return 0
 	}
-	if errno := p.priorityOf(a); errno != 0 {
-		return errno
-	}
-	if p.nice < 0 { // a negative result here is an errno: only root can have one
-		p.unimplemented("getpriority of a negative nice value", a)
-		return -eNOSYS
-	}
-	return p.nice
+	return p.nicePriority(a, false)
 }
 
 func sysSetpriority(p *Process, a []uint64) int64 {
+	if int32(a[1]) < 0 {
+		return -eINVAL
+	}
 	const prioDarwinNonUI = 0x1001
 	switch a[0] {
 	case prioDarwinRole:
@@ -1994,26 +2082,7 @@ func sysSetpriority(p *Process, a []uint64) int64 {
 		}
 		return 0
 	}
-	// Of another process that is there: one that is not the caller's own is not its to set
-	// (EPERM, as measured of the first process); one that is stops, not being measured.
-	if which, who := a[0], uint32(a[1]); which == 0 && who != 0 && who != p.pid && p.uid != 0 {
-		switch q := p.m.process(who); {
-		case who == launchdPID, q != nil && q.uid != p.uid:
-			return -ePERM
-		case q != nil:
-			p.unimplemented("setpriority of another process of the caller's own", a)
-			return -eNOSYS
-		}
-	}
-	if errno := p.priorityOf(a); errno != 0 {
-		return errno
-	}
-	nice := min(max(int64(int32(a[2])), -20), 20)
-	if nice < p.nice && p.uid != 0 {
-		return -eACCES
-	}
-	p.nice = nice
-	return 0
+	return p.nicePriority(a, true)
 }
 
 const (

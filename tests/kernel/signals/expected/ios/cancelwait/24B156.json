@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "read: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\npoll: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nselect: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsleep: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ndisabled: cancel 0 join 0 cancelled 1 cleanup 21 passed 2\ntestcancel: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ncondition: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\njoin: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigwait: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigsuspend: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsemaphore: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\n",
+  "version": "27.2.1"
+}

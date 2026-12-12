@@ -1,0 +1,15 @@
+null device: empty 19 first 19 second 19 negative 22 null 14
+null device: ahead 0 nocache 0 full 19 barrier 19 allocate 45 null 14
+empty: empty 27 first 27 second 27 negative 22 null 14
+one byte: empty 0 first 0 second 27 negative 22 null 14
+directory: empty 22 first 22 second 22 negative 22 null 14
+pipe: empty 9 first 9 second 9 negative 9 null 9
+queue: empty 9 first 9 second 9 negative 9 null 9
+read only: ahead 0 nocache 0 full 0 barrier 0 allocate 9 null 9
+pipe: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9
+queue: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9
+queue: get class 9 set class 9 single writer 9
+shared memory: empty 9 first 9 second 9 negative 9 null 9
+shared memory: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9
+shared memory: get class 9 set class 9 single writer 9
+shared memory: read 29 write 29 sync 29 cancel 9

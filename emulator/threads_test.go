@@ -164,13 +164,17 @@ func TestUlockRemainingWaiters(t *testing.T) {
 		if p.x(0) != 1 || w1.ulockAddr != 0 {
 			t.Fatalf("w1 resumed with x0=%d ulockAddr=%#x, want x0=1 ulockAddr=0", p.x(0), w1.ulockAddr)
 		}
-		p.end(w1)
-
-		// Second wake wakes w2; w2 resumes with x0 == 0.
+		// The first wake handed ownership to w1. A late wake from the
+		// previous owner succeeds without releasing the second waiter.
 		p.switchTo(main)
+		if x0, carry, _ := p.trap(wake, opUnf, lock1, 0); x0 != 0 || carry || w2.state != waiting {
+			t.Fatalf("late ulock_wake: x0=%d carry=%v w2=%d", x0, carry, w2.state)
+		}
+		p.switchTo(w1)
 		if x0, carry, _ := p.trap(wake, opUnf, lock1, 0); x0 != 0 || carry || w2.state != runnable {
 			t.Fatalf("second ulock_wake: x0=%d carry=%v w2=%d", x0, carry, w2.state)
 		}
+		p.end(w1)
 		p.switchTo(w2)
 		if p.x(0) != 0 || w2.ulockAddr != 0 {
 			t.Fatalf("w2 resumed with x0=%d ulockAddr=%#x, want x0=0 ulockAddr=0", p.x(0), w2.ulockAddr)
@@ -849,6 +853,55 @@ func TestNextIsFirstInFirstOut(t *testing.T) {
 		a.state = waiting
 		if _, next := p.m.next(); next != b {
 			t.Errorf("with a waiting the turn went to thread %d, want b", slices.Index(p.threads, next))
+		}
+	})
+}
+
+// A pending mark is checked before copying arguments. Once a ulock
+// blocks, ULF_NO_ERRNO determines how the interruption is returned.
+func TestCancellationPoints(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		main := p.current
+		const lock = dataAddr + 0x500
+		p.write(lock, le32(17))
+		for _, op := range []uint64{1, 1 | ulockCancelPoint, 1 | ulockCancelPoint | ulockNoErrno} {
+			worker := p.newThread()
+			p.launch(worker, codeAddr+0x100, dataAddr+0x900)
+			p.switchTo(worker)
+			p.trap(number(t, "ulock_wait2"), op, lock, 17, 0)
+			if worker.state != waiting {
+				t.Fatal("worker didn't enter ulock_wait2")
+			}
+			p.switchTo(main)
+			if got := p.result(t, "__pthread_markcancel", uint64(worker.port)); got != 0 {
+				t.Fatalf("mark: %d", got)
+			}
+			if op&ulockCancelPoint == 0 {
+				if worker.state != waiting {
+					t.Fatal("ordinary wait was cancelled")
+				}
+				if got := p.result(t, "ulock_wake", 1, lock, 0); got != 0 {
+					t.Fatalf("wake: %d", got)
+				}
+			} else if worker.state != runnable || worker.answer == nil || *worker.answer != ulockError(op, eINTR) {
+				t.Fatalf("op %#x: worker state %d, answer %+v", op, worker.state, worker.answer)
+			}
+			p.switchTo(worker)
+			if got := p.result(t, "read_nocancel", math.MaxUint64, 0, 0); got != -eBADF {
+				t.Fatalf("read_nocancel: %d", got)
+			}
+			if got := p.result(t, "read", math.MaxUint64, 0, 0); got != -eINTR {
+				t.Fatalf("pending read: %d", got)
+			}
+			if got := p.result(t, "__pthread_canceled", 0); got != 0 {
+				t.Fatalf("consume: %d", got)
+			}
+			if got := p.result(t, "__pthread_canceled", 0); got != -eINVAL {
+				t.Fatalf("consume twice: %d", got)
+			}
+			p.end(worker)
+			p.switchTo(main)
 		}
 	})
 }

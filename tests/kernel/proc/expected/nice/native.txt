@@ -1,0 +1,25 @@
+negative pid: -1 errno 22
+negative pid to 5: -1 errno 22
+missing: -1 errno 3
+launchd: 0 errno 0
+first to 8: 0 errno 0
+first: 8 errno 0
+parent: 0 errno 0
+group: 0 errno 0
+group to 4: -1 errno 13
+first: 8 errno 0
+second: 4 errno 0
+group: 4 errno 0
+group to 12: 0 errno 0
+second to 99: 0 errno 0
+second: 20 errno 0
+group to 15: 0 errno 0
+first: 15 errno 0
+second: 20 errno 0
+group: 15 errno 0
+zombie: -1 errno 3
+zombie to 20: -1 errno 3
+group before reap: 0 errno 0
+group without leader: 20 errno 0
+empty group: -1 errno 3
+empty group to 20: -1 errno 3

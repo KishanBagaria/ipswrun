@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "child: wake 0 waited 0\n3: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0\n6: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0\n",
+  "version": "27.2.1"
+}

@@ -1,0 +1,15 @@
+null buffer: errno 0, return 0
+negative offset: errno 0, return 0
+too large: errno 0, return 0
+unreadable: errno 14, returns -1 -1
+duplicate: errno 35, returns 1 1
+outstanding: errno 35, returns 1 1
+wait without list signal: errno 4, return 1, block 1 list 0
+wait with list signal: errno 4, return 1, block 1 list 0
+nowait without list signal: errno 0, return 1, block 0 list 0
+nowait with list signal: errno 0, return 1, block 0 list 1
+blocked: errno 0, return 1, pending 1
+ignored: errno 0, return 1
+partial: errno 35, return 1, list 1
+invalid block signal: errno 22
+one slot: errno 35, returns 1 -1

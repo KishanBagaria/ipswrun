@@ -21,12 +21,14 @@ type status struct {
 }
 
 const (
-	flagFsync   = 0x80     // O_FSYNC
-	flagEvtOnly = 0x8000   // O_EVTONLY
-	flagNoCache = 0x40000  // what it reads and writes is not to be kept in memory (F_NOCACHE)
-	flagNoAhead = 0x80000  // nor read ahead of where it is read (F_RDAHEAD)
-	flagDsync   = 0x400000 // O_DSYNC
-	oTruncate   = 0x400
+	flagFsync      = 0x80     // O_FSYNC
+	flagEvtOnly    = 0x8000   // O_EVTONLY
+	flagNoCacheExt = 0x20000  // O_NOCTTY reused on regular files by F_NOCACHE_EXT
+	flagNoDirect   = 0x800000 // F_NODIRECT
+	flagNoCache    = 0x40000  // what it reads and writes is not to be kept in memory (F_NOCACHE)
+	flagNoAhead    = 0x80000  // nor read ahead of where it is read (F_RDAHEAD)
+	flagDsync      = 0x400000 // O_DSYNC
+	oTruncate      = 0x400
 
 	flagWasLocked = 0x4000 // FWASLOCKED: it has had a lock on the whole of its file
 

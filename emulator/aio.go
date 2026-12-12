@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// What a process asks to be read, written or synced behind its back (aio_read, aio_write,
+// What a process asks to be read, written or synced behind its back (aio_read[v], aio_write[v],
 // aio_fsync, lio_listio) and then asks after (aio_error, aio_return, aio_suspend, aio_cancel),
 // from the kernel's bsd/kern/kern_aio.c and measured on macOS 27.2.1 (tests/kernel/files/aio.c).
 //
@@ -19,41 +19,45 @@ import (
 // One done stays the process's until aio_return takes it: until then its control block may not
 // be asked again (EAGAIN), and a process has 256 at most. A copy of the process (fork) has none
 // of them, nor has a program it starts.
-// limit(diverge): asynchronous I/O (aio_read, aio_write, aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns.
-// limit(diverge): kern.aiomax, the 1024 asynchronous requests all processes may have between them, is not held to.
+// limit(diverge): asynchronous I/O (aio_read[v], aio_write[v], aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns.
 type aioEntry struct {
 	cb       uint64 // where the process has its control block, which is its name
 	fd       int32
+	byEvent  bool  // only a kevent can collect this request
 	err, ret int64 // what aio_error and aio_return say of it
 }
 
 const (
 	aiocbSize  = 80 // struct aiocb
 	aioProcMax = 256
-	aioListMax = 32 // the most lio_listio takes, as measured (AIO_LISTIO_MAX is 16)
+	aioMax     = 1024 // kern.aiomax on macOS 27.2.1
+	aioListMax = 32   // the most lio_listio takes, as measured (AIO_LISTIO_MAX is 16)
 
 	aioRead = iota
 	aioWrite
+	aioReadv
+	aioWritev
 	aioFsync
 	aioList // as its aio_lio_opcode says
 
-	lioNop, lioRead, lioWrite = 0, 1, 2
-	lioNowait, lioWait        = 1, 2
-	sigevNone, sigevSignal    = 0, 1
-	sigevKevent               = 4
-	aioAllDone                = 1 // AIO_ALLDONE
-	aioSuspending             = 1 // the key of a wait in aio_suspend (the other sleeps wait on 0)
+	lioNop, lioRead, lioWrite, lioReadv, lioWritev = 0, 1, 2, 3, 4
+	lioNowait, lioWait                             = 1, 2
+	sigevNone, sigevSignal                         = 0, 1
+	sigevKevent                                    = 4
+	aioAllDone                                     = 1 // AIO_ALLDONE
+	aioSuspending                                  = 1 // the key of a wait in aio_suspend (the other sleeps wait on 0)
 )
 
-// aioAny says whether any process has asked for one that it has not taken back, which the
-// kernel looks at before anything else in the calls that ask after one.
-func (p *Process) aioAny() bool {
-	for _, q := range p.m.procs {
-		if !q.exited && len(q.aio) != 0 {
-			return true
+// aioCount includes completed requests until aio_return takes them back, as
+// in XNU's aio_proc_remove_done_locked. Exited processes hold none.
+func (m *Machine) aioCount() int {
+	var n int
+	for _, q := range m.procs {
+		if !q.exited {
+			n += len(q.aio)
 		}
 	}
-	return false
+	return n
 }
 
 func (p *Process) aioOf(cb uint64) *aioEntry {
@@ -75,7 +79,10 @@ type aioAsked struct {
 	cb, buf, n, off uint64
 	fd              uint64
 	kind            int
+	vectored        bool
 	signo           uint64
+	queueFD, udata  uint64
+	filter          int16
 }
 
 func (p *Process) aioAsk(cb uint64, kind int) (aioAsked, int64) {
@@ -88,18 +95,29 @@ func (p *Process) aioAsk(cb uint64, kind int) (aioAsked, int64) {
 			q.kind = aioRead
 		case lioWrite:
 			q.kind = aioWrite
-		case 3, 4: // LIO_READV, LIO_WRITEV
-			p.unimplemented("lio_listio of a read or a write of several buffers (LIO_READV, LIO_WRITEV)", nil)
-			return q, -eNOSYS
+		case lioReadv:
+			q.kind = aioReadv
+		case lioWritev:
+			q.kind = aioWritev
 		default:
 			return q, -eINVAL
 		}
 	}
-	if q.kind != aioFsync && (q.n > 0x7fffffff || q.buf == 0 || int64(q.off) < 0) {
-		if q.kind == aioList {
-			p.unimplemented("lio_listio of a control block to do nothing (LIO_NOP) whose buffer, size or place is none, which was not measured", nil)
-			return q, -eNOSYS
+	// The count is a size_t. The vector itself is copied at completion,
+	// so an inaccessible one is reported by aio_error (aiovec.c).
+	if q.kind == aioReadv || q.kind == aioWritev {
+		if q.n == 0 || q.n > 1024 {
+			return q, -eINVAL
 		}
+		q.vectored = true
+		if q.kind == aioReadv {
+			q.kind = aioRead
+		} else {
+			q.kind = aioWrite
+		}
+	}
+	// LIO_NOP still checks the descriptor and notification, but does no transfer.
+	if (q.kind == aioRead || q.kind == aioWrite) && (q.n > 0x7fffffff || q.buf == 0 || int64(q.off) < 0) {
 		return q, -eINVAL
 	}
 	switch notify, signo := le.Uint32(b[40:]), int32(le.Uint32(b[44:])); notify {
@@ -110,13 +128,17 @@ func (p *Process) aioAsk(cb uint64, kind int) (aioAsked, int64) {
 		}
 		q.signo = uint64(signo)
 	case sigevKevent:
-		if signo <= 0 {
+		if signo <= 0 || signo > maxFD {
 			return q, -eINVAL
 		}
-		p.unimplemented("asynchronous I/O that tells a kqueue when it is done (SIGEV_KEVENT)", nil)
-		return q, -eNOSYS
+		q.queueFD, q.udata, q.filter = uint64(signo), le.Uint64(b[48:]), filterAIO
 	default:
 		return q, -eINVAL
+	}
+	if kind != aioList && q.queueFD != 0 {
+		if _, ok := p.fds[q.queueFD].(*userKqueue); !ok {
+			return q, -eBADF
+		}
 	}
 	f := p.fds[q.fd]
 	switch {
@@ -126,35 +148,31 @@ func (p *Process) aioAsk(cb uint64, kind int) (aioAsked, int64) {
 		return q, -eNOSYS
 	case q.kind == aioRead && f.accessMode() == 1, (q.kind == aioWrite || q.kind == aioFsync) && f.accessMode() == 0: // write-only, read-only
 		return q, -eBADF
-	case isNoFileFD(f):
+	case noVnode(f):
 		return q, -eSPIPE
 	}
 	return q, 0
 }
 
-// aioUnknownFD stops at a descriptor that is neither a pipe, a socket or a kqueue (no file) nor a
+// aioUnknownFD stops at a descriptor that is neither a known non-vnode nor a
 // file of the home, a mount or the system volume, which asynchronous I/O was not measured of.
 func (p *Process) aioUnknownFD(f fd) bool {
-	if k := fdKindOf(f); isNoFileFD(f) || k != specialFD && k != stdioFD {
+	if k := fdKindOf(f); noVnode(f) || k != specialFD && k != stdioFD {
 		return false
 	}
 	return p.unimplemented("asynchronous I/O of what is no file of the home, a mount or the system volume: "+f.base().path, nil)
 }
 
 // aioTaken says whether the process may take another on: not one whose control block it
-// already has one for, and not past its 256 (EAGAIN for either).
+// already has one for, nor past the process or machine limit (EAGAIN).
 func (p *Process) aioTaken(cb uint64) bool {
-	return len(p.aio) >= aioProcMax || p.aioOf(cb) != nil
+	return len(p.aio) >= aioProcMax || p.aioOf(cb) != nil || p.m.aioCount() >= aioMax
 }
 
-// aioDo does what was asked and keeps what came of it for aio_error and aio_return: the bytes
-// read or written, or the error and no bytes. A write to a file opened to append goes to its
-// end and moves the descriptor's place, as write does; any other leaves the place alone. A
-// thread of the process waiting in aio_suspend for that control block is woken (as measured).
-// limit(unmeasured): a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do.
-func (p *Process) aioDo(q aioAsked) {
-	e := &aioEntry{cb: q.cb, fd: int32(q.fd)}
-	p.aio = append(p.aio, e)
+// aioTransfer handles one buffer. An append moves the descriptor's position,
+// while an ordinary transfer uses the supplied offset.
+// limit(unmeasured): a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes.
+func (p *Process) aioTransfer(q aioAsked) int64 {
 	var r int64
 	switch q.kind {
 	case aioRead:
@@ -175,10 +193,65 @@ func (p *Process) aioDo(q aioAsked) {
 	case aioFsync:
 		r = sysFsync(p, []uint64{q.fd})
 	}
-	if r < 0 {
+	return r
+}
+
+// aioVector copies the vector before transferring any bytes, since the read
+// buffers may overlap it. The byte count and the error are independent: on
+// macOS 27.2.1 a fault in the second buffer leaves the first buffer's count.
+func (p *Process) aioVector(q aioAsked, e *aioEntry) {
+	if !p.readableAll(q.buf, q.n*16) {
+		e.err = eFAULT
+		return
+	}
+	iov := p.read(q.buf, q.n*16)
+	var total uint64
+	for i := 0; i < len(iov); i += 16 {
+		n := le.Uint64(iov[i+8:])
+		if n > math.MaxInt32-total {
+			e.err = eINVAL
+			return
+		}
+		total += n
+	}
+	for i := 0; i < len(iov); i += 16 {
+		q.buf, q.n = le.Uint64(iov[i:]), le.Uint64(iov[i+8:])
+		if q.n == 0 {
+			continue
+		}
+		n := p.aioTransfer(q)
+		if n < 0 {
+			e.err = -n
+			return
+		}
+		e.ret += n
+		if uint64(n) < q.n {
+			break
+		}
+		q.off += uint64(n)
+	}
+}
+
+// aioDo keeps the completion for aio_error and aio_return and wakes any
+// thread waiting in aio_suspend for this control block.
+func (p *Process) aioDo(q aioAsked) {
+	e := &aioEntry{cb: q.cb, fd: int32(q.fd), byEvent: q.filter != 0}
+	p.aio = append(p.aio, e)
+	if q.vectored {
+		p.aioVector(q, e)
+	} else if r := p.aioTransfer(q); r < 0 {
 		e.err = -r
 	} else {
 		e.ret = r
+	}
+	// The kernel registers a one-shot note per request. Its extended
+	// fields carry both completion values (macOS 27.2.1, aiokqueue.c).
+	if q.queueFD != 0 {
+		kq := p.fds[q.queueFD].(*userKqueue)
+		event := kevent{ident: q.cb, filter: q.filter, flags: evAdd | evEnable | evClear | evOneshot | evSpecific | 0x1000, // EV_FLAG0
+			udata: q.udata, fflags: 1, ext: [4]uint64{uint64(e.err), uint64(e.ret)}}
+		kq.notes = append(kq.notes, &knote{event: event, active: true})
+		kq.changes++
 	}
 	for _, t := range p.threads {
 		if t.state == waiting && t.kind == waitSleep && t.key == aioSuspending && slices.Contains(t.aioSuspend, q.cb) {
@@ -205,12 +278,18 @@ func (p *Process) aioOne(cb uint64, kind int) int64 {
 		return -eAGAIN
 	}
 	p.aioDo(q)
+	if q.queueFD != 0 {
+		p.serveKevents()
+	}
 	p.aioTell(q.signo)
 	return 0
 }
 
 func sysAioRead(p *Process, a []uint64) int64  { return p.aioOne(a[0], aioRead) }
 func sysAioWrite(p *Process, a []uint64) int64 { return p.aioOne(a[0], aioWrite) }
+
+func sysAioReadv(p *Process, a []uint64) int64  { return p.aioOne(a[0], aioReadv) }
+func sysAioWritev(p *Process, a []uint64) int64 { return p.aioOne(a[0], aioWritev) }
 
 // sysAioFsync is aio_fsync(op, aiocbp): O_SYNC, O_DSYNC or nothing, which is O_SYNC, and of
 // anything else EINVAL before the control block is looked at.
@@ -235,11 +314,15 @@ func sysAioError(p *Process, a []uint64) int64 {
 // longer; of one it has not, EINVAL.
 func sysAioReturn(p *Process, a []uint64) int64 {
 	e := p.aioOf(a[0])
-	if e == nil {
+	if e == nil || e.byEvent {
 		return -eINVAL
 	}
-	p.aio = slices.DeleteFunc(p.aio, func(o *aioEntry) bool { return o == e })
+	p.removeAio(a[0])
 	return e.ret
+}
+
+func (p *Process) removeAio(cb uint64) {
+	p.aio = slices.DeleteFunc(p.aio, func(e *aioEntry) bool { return e.cb == cb })
 }
 
 // sysAioCancel is aio_cancel(fd, aiocbp). The descriptor, unless it is 0, is to be a file's
@@ -250,13 +333,13 @@ func sysAioReturn(p *Process, a []uint64) int64 {
 func sysAioCancel(p *Process, a []uint64) int64 {
 	if a[0] != 0 {
 		switch f := p.fds[a[0]]; {
-		case f == nil || isNoFileFD(f):
+		case f == nil || noVnode(f):
 			return -eBADF
 		case p.aioUnknownFD(f):
 			return -eNOSYS
 		}
 	}
-	if !p.aioAny() {
+	if p.m.aioCount() == 0 {
 		return aioAllDone
 	}
 	if a[1] != 0 {
@@ -283,7 +366,7 @@ func sysAioCancel(p *Process, a []uint64) int64 {
 // limit(unmeasured): a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to.
 func sysAioSuspend(p *Process, a []uint64) int64 {
 	n := int32(a[1])
-	if !p.aioAny() || n < 1 || n > aioProcMax {
+	if p.m.aioCount() == 0 || n < 1 || n > aioProcMax {
 		return -eINVAL
 	}
 	var deadline time.Time
@@ -321,16 +404,17 @@ func sysAioSuspend(p *Process, a []uint64) int64 {
 // sysLioListio is lio_listio(mode, list, nent, sigevent): each control block of the list that
 // is not NULL, to read, to write or to do nothing, as it says. A mode that is none, fewer than
 // one and more than 32 are EINVAL; a way to be told that cannot be read, or a list that cannot, EAGAIN.
-// One block that may not be asked (see aioAsk) fails the call with its error and none is
-// taken on. To wait (LIO_WAIT) tells nobody; not to (LIO_NOWAIT) sends the call's signal, if it
-// has one, once, when all are done (the source's lio_listio replaces each block's signal with
-// the list's). A block with a signal of its own was not measured and stops.
+// Validate the whole list before submitting any entry. Once submission starts, a
+// duplicate or a full queue fails only that entry. LIO_NOWAIT replaces each block's
+// signal with the list's. LIO_WAIT keeps the last completion's own signal, which
+// can interrupt the wait (measured on macOS 27.2.1, tests/kernel/files/aiolist.c).
+// limit(diverge): lio_listio completes in list order, so the last accepted block supplies the LIO_WAIT signal even when kernel workers could finish in a different order.
 func sysLioListio(p *Process, a []uint64) int64 {
 	mode, n := int32(a[0]), int32(a[2])
 	if mode != lioNowait && mode != lioWait || n < 1 || n > aioListMax {
 		return -eINVAL
 	}
-	var signo uint64
+	var signo, queueFD, udata uint64
 	if a[3] != 0 {
 		if !p.readableAll(a[3], 32) {
 			return -eAGAIN
@@ -338,9 +422,8 @@ func sysLioListio(p *Process, a []uint64) int64 {
 		switch notify, s := p.u32(a[3]), int32(p.u32(a[3]+4)); {
 		case notify == sigevSignal && s > 0 && s < 32 && s != sigKill && s != sigStop:
 			signo = uint64(s)
-		case notify == sigevKevent && s > 0:
-			p.unimplemented("lio_listio that tells a kqueue when it is done (SIGEV_KEVENT)", a)
-			return -eNOSYS
+		case notify == sigevKevent && s > 0 && s <= maxFD:
+			queueFD, udata = uint64(s), p.u64(a[3]+8)
 		case notify != sigevNone:
 			return -eINVAL
 		}
@@ -355,32 +438,61 @@ func sysLioListio(p *Process, a []uint64) int64 {
 			continue
 		}
 		if !p.readableAll(cb, aiocbSize) {
-			p.unimplemented("lio_listio of a control block that cannot be read, which was not measured", a)
-			return -eNOSYS
+			return -eFAULT
 		}
 		q, errno := p.aioAsk(cb, aioList)
 		if errno != 0 {
 			return errno
 		}
-		if q.signo != 0 {
-			p.unimplemented("lio_listio of a control block with a signal of its own, which was not measured", a)
-			return -eNOSYS
+		switch {
+		case mode == lioWait:
+			// No event is registered. A block marked SIGEV_KEVENT
+			// still rejects aio_return, as measured.
+			q.queueFD = 0
+		case queueFD != 0 && q.queueFD != 0:
+			return -eINVAL
+		case queueFD != 0:
+			q.queueFD, q.udata, q.filter = queueFD, udata, filterLIO
+		}
+		if q.queueFD != 0 {
+			if _, ok := p.fds[q.queueFD].(*userKqueue); !ok {
+				return -eBADF
+			}
 		}
 		asked = append(asked, q)
 	}
-	for i, q := range asked {
-		if len(p.aio)+len(asked) > aioProcMax || p.aioOf(q.cb) != nil || slices.ContainsFunc(asked[:i], func(o aioAsked) bool { return o.cb == q.cb }) {
-			p.unimplemented("lio_listio with a control block the process may not take on (one it has already, or past its 256), which was not measured", a)
-			return -eNOSYS
+
+	var result int64
+	var last *aioAsked
+	var queued bool
+	for i := range asked {
+		q := &asked[i]
+		if p.aioTaken(q.cb) {
+			result = -eAGAIN
+			continue
+		}
+		p.aioDo(*q)
+		queued = queued || q.queueFD != 0
+		last = q
+	}
+	if queued {
+		p.serveKevents()
+	}
+	if last == nil {
+		return result
+	}
+	if mode == lioWait {
+		signo = last.signo
+	}
+	p.aioTell(signo)
+	if mode == lioWait && result == 0 && signo != 0 && p.sigactions[signo].handler > sigIgnore {
+		for _, s := range p.pending {
+			if s.sig == signo && s.takes(p.current) {
+				return -eINTR
+			}
 		}
 	}
-	for _, q := range asked {
-		p.aioDo(q)
-	}
-	if mode == lioNowait && len(asked) != 0 {
-		p.aioTell(signo)
-	}
-	return 0
+	return result
 }
 
 func init() {

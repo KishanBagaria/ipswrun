@@ -409,6 +409,50 @@ func TestPriority(t *testing.T) {
 	})
 }
 
+// A negative nice value is sign extended in x0 with carry clear, as measured
+// directly with svc on macOS 27.2.1 for -1 and -5.
+func TestNegativePriority(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.uid = 0
+		for _, n := range []int64{-1, -5, -100} {
+			if got := p.result(t, "setpriority", 0, 0, uint64(n)); got != 0 {
+				t.Fatalf("setpriority(%d) = %d", n, got)
+			}
+			x0, carry, stopped := p.trap(number(t, "getpriority"), 0, 0)
+			if carry || stopped != "" || int64(x0) != max(n, -20) {
+				t.Errorf("getpriority after %d: x0=%#x carry=%v stop=%q", n, x0, carry, stopped)
+			}
+		}
+	})
+}
+
+func TestUserPriority(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.uid = 501
+		q := siblingProcess(t, p, 501)
+		other := siblingProcess(t, p, 502)
+		p.nice, q.nice = 7, 3
+		if got := p.result(t, "getpriority", 2, 0); got != 3 {
+			t.Errorf("lowest of current user = %d", got)
+		}
+		if got := p.result(t, "setpriority", 2, 501, 9); got != 0 || p.nice != 9 || q.nice != 9 || other.nice != 0 {
+			t.Errorf("set by uid = %d, nice values %d %d %d", got, p.nice, q.nice, other.nice)
+		}
+		if got := p.result(t, "setpriority", 0, uint64(other.pid), 5); got != -ePERM || other.nice != 0 {
+			t.Errorf("set other user's priority = %d, nice %d", got, other.nice)
+		}
+		if got := p.result(t, "setpriority", 2, 503, 5); got != -eSRCH {
+			t.Errorf("set absent user = %d", got)
+		}
+		p.uid = 0
+		if got := p.result(t, "setpriority", 0, launchdPID, 5); got != 0 || p.m.launchdRecord().nice != 5 {
+			t.Errorf("set launchd = %d, nice %d", got, p.m.launchdRecord().nice)
+		}
+	})
+}
+
 // I/O policies read back by scope and type, and those that would change what files show stop.
 func TestIOPolicy(t *testing.T) {
 	p := newProcess(t)

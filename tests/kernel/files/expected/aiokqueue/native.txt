@@ -1,0 +1,9 @@
+read: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 0 3, aio_error -1 errno 22
+bad buffer: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 14 0, aio_error -1 errno 22
+nowait block: events 1, ident 1 filter -3 flags 0x1135 fflags 0x1 data 0 udata 17 ext 0 3, aio_error -1 errno 22
+nowait list: events 1, ident 1 filter -19 flags 0x1135 fflags 0x1 data 0 udata 42 ext 0 3, aio_error -1 errno 22
+nowait both: refused 22
+wait block: events 0, aio_error 0 errno 0
+aio_return -1 errno 22
+wait list: events 0, aio_error 0 errno 0
+aio_return 3 errno 0

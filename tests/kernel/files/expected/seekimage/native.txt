@@ -1,0 +1,3 @@
+directory: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok errno-6 errno-6 errno-6 errno-6 errno-22 errno-22
+system directory: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok errno-6 errno-6 errno-6 errno-6 errno-22 errno-22
+system file: ok ok errno-22 errno-84 ok errno-22 errno-22 ok ok errno-84 errno-22 ok ok ok errno-6 errno-6 errno-22 errno-22

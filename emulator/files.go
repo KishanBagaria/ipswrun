@@ -137,6 +137,13 @@ func isNoFileFD(f fd) bool {
 	return false
 }
 
+// noVnode covers the non-vnode descriptors measured for file controls and
+// asynchronous I/O in tests/kernel/files/advice.c, including POSIX shm.
+func noVnode(f fd) bool {
+	_, shm := f.(*shmFile)
+	return shm || isNoFileFD(f)
+}
+
 func isPlainFD(f fd) bool {
 	switch f.(type) {
 	case *hostFileFD, *dataFile, *cacheFile:
@@ -212,10 +219,16 @@ func (r *refFD) release()       { r.refs-- }
 func (r *refFD) drop(*Process)  { r.refs-- }
 func (r *refFD) isShared() bool { return r.refs > 1 }
 
+// A directory entry supplies these even without permission to look up the child.
+type listedEntry struct {
+	Ino  uint64
+	Kind byte
+}
+
 // dirCursor caches listed directory entries across getdirentries64 / getattrlistbulk calls.
 type dirCursor struct {
-	names []string
-	kinds map[string]byte
+	names   []string
+	entries map[string]listedEntry
 	// at, of a directory under the home or a mount, is what it was found to be when it was
 	// listed: where the names in it are, without each being looked for from the root again.
 	at target
@@ -245,7 +258,7 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 	if !ok {
 		return -eNOTDIR
 	}
-	c.kinds = kinds
+	c.entries = kinds
 	c.at = target{}
 	if t.root != nil && t.mt != nil && t.leads == "" && pathpkg.Join(t.mt.guest, t.rel) == pathpkg.Clean(path) {
 		c.at = t
@@ -271,21 +284,26 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 	return 0
 }
 
-func (c *dirCursor) seek(b *fdBase, resetOnZero bool, p *Process, off int64, whence int32, a []uint64) int64 {
-	// A directory's place is the entry that is next, as getdirentries counts them. Back at the
-	// start it is read anew, so what was made or taken away since is seen: as measured of
-	// rewinddir (tests/kernel/dev/devfdlist.c).
-	switch {
-	case whence == 0 && off >= 0:
-		if b.pos = off; off == 0 && resetOnZero { // the system volume's do not change
-			c.names = nil
+func (c *dirCursor) seek(f fd, resetOnZero bool, p *Process, off int64, whence int32) int64 {
+	b := f.base()
+	var size int64
+	if whence == 2 {
+		info, errno := p.describeFD(f)
+		if errno != 0 {
+			return errno
 		}
-		return off
-	case whence == 1 && off == 0:
-		return b.pos
+		size = info.size
 	}
-	p.unimplemented("lseek of a directory from where it is or from its end", a)
-	return -eNOSYS
+	pos := seekOffset(b.pos, size, off, whence, true)
+	if pos < 0 {
+		return pos
+	}
+	// Rewind rereads a mutable directory, but querying its position does not.
+	if pos == 0 && resetOnZero && !(whence == 1 && off == 0) {
+		c.names = nil
+	}
+	b.pos = pos
+	return pos
 }
 
 type dirLister interface {
@@ -450,7 +468,7 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 
 func (f *hostFileFD) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
 	if f.isDirectory() {
-		return f.dirCursor.seek(&f.fdBase, true, p, off, whence, a)
+		return f.dirCursor.seek(f, true, p, off, whence)
 	}
 	if f.device() {
 		return p.deviceSeek(f, off, whence, a)
@@ -664,7 +682,7 @@ func (f *dirFile) listDir(p *Process) int64 {
 }
 func (f *dirFile) read(p *Process, a []uint64) int64 { return -eISDIR }
 func (f *dirFile) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
-	return f.dirCursor.seek(&f.fdBase, f.path == devFDs, p, off, whence, a)
+	return f.dirCursor.seek(f, f.path == devFDs, p, off, whence)
 }
 func (f *dirFile) fsync(*Process) int64 {
 	if f.path != "" {
@@ -705,15 +723,45 @@ func readAtPos(f fd, p *Process, a []uint64) int64 {
 	return int64(len(data))
 }
 
-func seekInMemory(b *fdBase, size int64, p *Process, off int64, whence int32) int64 {
+// XNU lseek distinguishes overflow of a positive increment from a negative
+// result. SEEK_HOLE and SEEK_DATA errors measured on APFS (seekimage.c).
+func seekOffset(current, size, off int64, whence int32, directory bool) int64 {
+	pos := off
 	switch whence {
 	case 0:
-		b.pos = off
 	case 1:
-		b.pos += off
+		pos += current
+	case 2:
+		pos += size
+	case 3, 4:
+		if off < 0 {
+			return -eINVAL
+		}
+		if directory || off >= size {
+			return -eNXIO
+		}
+		// limit(diverge): SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents.
+		if whence == 3 {
+			return size
+		}
 	default:
-		b.pos = size + off
+		return -eINVAL
 	}
+	if pos < 0 {
+		if off > 0 {
+			return -eOVERFLOW
+		}
+		return -eINVAL
+	}
+	return pos
+}
+
+func seekInMemory(b *fdBase, size int64, p *Process, off int64, whence int32) int64 {
+	pos := seekOffset(b.pos, size, off, whence, false)
+	if pos < 0 {
+		return pos
+	}
+	b.pos = pos
 	b.status().seeks++
 	if p.m.fileWatched {
 		p.serveKevents()
@@ -1095,7 +1143,7 @@ func statInRoot(root *os.Root, rel string, follow bool, st *syscall.Stat_t) erro
 // readDirInRoot is a host directory's names, in the host's order. Of one that may be read and
 // not searched it is also the kind (DT_*) the host's listing has by each name, which is all
 // that can be known of what is inside: nothing in it can be looked at.
-func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) ([]string, map[string]byte, error) {
+func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) ([]string, map[string]listedEntry, error) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, nil, err
@@ -1109,7 +1157,7 @@ func readDirInRoot(root *os.Root, rel string, said map[hostFile]uint16) ([]strin
 	if mode, odd := said[hostFileOf(&st)]; st.Mode&0o100 != 0 && (!odd || mode&0o100 != 0) {
 		return names, nil, nil // one that is searched: what is in it is looked at
 	}
-	return names, hostDirKinds(f), nil
+	return names, hostDirEntries(f), nil
 }
 
 func closeHost(fd int) { syscall.Close(fd) }
@@ -1829,10 +1877,11 @@ const (
 // be followed.
 func (p *Process) statOf(path string, follow bool) ([]byte, int64) {
 	described := func(call string, follow bool) ([]byte, int64) {
-		_, info, errno := p.describePath(call, path, follow)
+		t, info, errno := p.describePath(call, path, follow)
 		if errno != 0 {
 			return nil, errno
 		}
+		p.imageDirStat(t, &info)
 		return statBuf(info, p.m.user), 0
 	}
 	if _, link := standardLink(p.absoluteLink(path)); link && !follow && !asDirectory(path) { // the link itself
@@ -2635,6 +2684,10 @@ func (p *Process) closeFD(n uint64) int64 {
 	p.fdClosedKevents(n)
 	if hf, ok := f.(*hostFileFD); ok {
 		hf.unlockOnClose(p)
+	} else if len(p.m.ranges) != 0 {
+		if id, ok := p.m.imageLockID(f, false); ok && !p.keeps(id) {
+			p.m.unlockOwner(id, lockOwner{pid: p.pid})
+		}
 	}
 	p.dropFD(f)
 	return 0
@@ -2649,7 +2702,13 @@ func (p *Process) keeps(id hostFile) bool {
 	}
 	for n, f := range p.fds {
 		var st syscall.Stat_t
-		if hf, ok := f.(*hostFileFD); ok && !p.cloexec[n] && syscall.Fstat(hf.host, &st) == nil && hostFileOf(&st) == id {
+		if p.cloexec[n] {
+			continue
+		}
+		if other, ok := p.m.imageLockID(f, false); ok && other == id {
+			return true
+		}
+		if hf, ok := f.(*hostFileFD); ok && syscall.Fstat(hf.host, &st) == nil && hostFileOf(&st) == id {
 			return true
 		}
 	}
@@ -2660,11 +2719,9 @@ func (p *Process) keeps(id hostFile) bool {
 // socket and never received.
 func (p *Process) dropFD(f fd) {
 	if _, isHost := f.(*hostFileFD); !isHost {
-		if b := f.base(); b.state != nil {
-			if b.state.locked {
-				p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
-			}
-			p.m.unlockRanges(b.state) // a lock on the whole of it goes with its last descriptor
+		if state := f.base().state; state != nil && state.locked && !p.m.hasDescriptor(state) {
+			p.vnodeUnmeasured(f, "a lock given up by the close of the descriptor that had it")
+			p.m.unlockRanges(state)
 		}
 	}
 	f.drop(p)
@@ -4526,7 +4583,7 @@ func (p *Process) list(f fd) (*dirCursor, int64) {
 }
 
 // dirNames reads the names in a directory target, and says whether it is one that can be listed.
-func (p *Process) dirNames(t target) ([]string, map[string]byte, bool) {
+func (p *Process) dirNames(t target) ([]string, map[string]listedEntry, bool) {
 	switch {
 	case t.mt.hasOverlay():
 		names, kinds, err := t.mt.readDir(t.rel, p.m.said)
@@ -4558,14 +4615,8 @@ func sysGetdirentries64(p *Process, a []uint64) int64 { return p.getdirentries(a
 // buffer the first entry does not fit in is EINVAL (see below).
 func (p *Process) getdirentries(a []uint64, old bool) int64 {
 	f := p.fds[a[0]]
-	if f == nil {
-		return -eBADF
-	}
-	if _, ok := f.(dirLister); !ok {
-		if isNoFileFD(f) {
-			return -eNOTSUP
-		}
-		return -eINVAL
+	if errno := readableDirectory(f, -eINVAL); errno != 0 {
+		return errno
 	}
 	dir, errno := p.list(f)
 	if errno == -eNOTDIR {
@@ -4579,17 +4630,25 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 	if size >= 1024 && !old {
 		size -= 4
 	}
+	// XNU limits the directory data itself, leaving the trailer at the
+	// caller's original buffer end. APFS reserves 24 bytes before counting
+	// the name for record sizing, though d_name starts at 21 (dirrecords.c).
+	size = min(size, 128<<20)
+	apfs := !under(b.path, "/dev")
+	next := from
 	var out []byte
-	for ; b.pos < int64(len(dir.names)); b.pos++ {
-		name := dir.names[b.pos]
-		entry := make([]byte, align(uint64(21+len(name)+1), 8))
+	for ; next < int64(len(dir.names)); next++ {
+		name := dir.names[next]
+		header, alignment := 21, uint64(8)
 		if old {
-			entry = make([]byte, align(uint64(8+len(name)+1), 4))
+			header, alignment = 8, 4
+		} else if apfs {
+			header = 24
 		}
-		// From the start the directory itself and the one above it come together or not at all
-		// (EINVAL), as measured of the call of before; further on, a name there is no room for
-		// is not read, and the call reads nothing (0).
-		if b.pos == 0 && (old && size < 24 || uint64(len(entry)) > size) {
+		entry := make([]byte, align(uint64(header+len(name)+1), alignment))
+		// APFS returns both dot entries together. Later a short buffer
+		// leaves the next entry for a subsequent read.
+		if next == 0 && (old && size < 24 || !old && apfs && size < 64 || uint64(len(entry)) > size) {
 			return -eINVAL
 		}
 		if uint64(len(out)+len(entry)) > size {
@@ -4597,17 +4656,21 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		}
 		kind := byte(syscall.DT_DIR)
 		child := pathpkg.Join(b.path, name)
+		ino := p.listedInode(child, dir.entries[name].Ino)
 		if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
 		} else if _, link := standardLink(child); link {
 			kind = syscall.DT_LNK
-		} else if b.pos >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
+		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
 			kind = 0 // as measured
-		} else if b.pos >= 2 && pathpkg.Clean(b.path) == "/dev" {
+		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" {
 			kind = syscall.DT_CHR
-		} else if b.pos >= 2 && p.terminalNamed(child) != nil {
+		} else if next >= 2 && p.terminalNamed(child) != nil {
 			kind = syscall.DT_CHR
-		} else if b.pos >= 2 {
+		} else if listed, ok := dir.entries[name]; ok {
+			// The directory can be read without permission to look up its children.
+			kind = listed.Kind
+		} else if next >= 2 {
 			t, ok := p.inListed(dir, child, name)
 			if !ok {
 				t, ok = p.resolveMeta(child)
@@ -4617,6 +4680,7 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 				case t.root != nil:
 					var st syscall.Stat_t
 					if t.statRaw(false, &st) == nil {
+						ino = p.listedInode(child, st.Ino)
 						kind = byte(st.Mode >> 12) // DT_* are the file type bits of a mode
 						if p.m.fifos[hostFileOf(&st)] {
 							kind = syscall.DT_FIFO
@@ -4624,22 +4688,23 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 						if p.m.sockets[hostFileOf(&st)] != nil {
 							kind = syscall.DT_SOCK
 						}
-					} else if k := dir.kinds[name]; k != 0 { // a host that does not say a kind says none // not to be looked at: the directory may not be searched
-						kind = k
 					}
 				case t.kind == cacheFD || t.kind == dataFD:
 					kind = byte(syscall.DT_REG)
 				}
 			}
 		}
+		if ino == 0 || !apfs {
+			ino = crcInode(child) | 1
+		}
 		if old {
-			le.PutUint32(entry[0:], uint32(crcInode(child)|1))
+			le.PutUint32(entry[0:], uint32(ino))
 			le.PutUint16(entry[4:], uint16(len(entry)))
 			entry[6], entry[7] = kind, byte(len(name))
 			copy(entry[8:], name)
 		} else {
-			le.PutUint64(entry[0:], crcInode(child)|1)
-			le.PutUint64(entry[8:], uint64(b.pos+1))
+			le.PutUint64(entry[0:], ino)
+			le.PutUint64(entry[8:], uint64(next+1))
 			le.PutUint16(entry[16:], uint16(len(entry)))
 			le.PutUint16(entry[18:], uint16(len(name)))
 			entry[20] = kind
@@ -4647,20 +4712,15 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		}
 		out = append(out, entry...)
 	}
+	// A bad data buffer leaves the position alone. A bad base pointer
+	// fails after the directory has advanced (dirrecords.c).
 	p.write(a[1], out)
-	if old {
-		// limit(diverge): getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end).
-		if a[3] == 0 {
-			return -eFAULT
-		}
-		p.write(a[3], le64(uint64(from)))
-		return int64(len(out))
-	}
-	if a[2] >= 1024 {
+	b.pos = next
+	// limit(diverge): getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies.
+	// Both copy out the starting position before the optional EOF trailer.
+	p.write(a[3], le64(uint64(from)))
+	if !old && a[2] >= 1024 {
 		p.write(a[1]+a[2]-4, le32(uint32(truth(b.pos == int64(len(dir.names))))))
-	}
-	if a[3] != 0 {
-		p.write(a[3], le64(uint64(b.pos)))
 	}
 	return int64(len(out))
 }
@@ -4832,15 +4892,15 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.setRange(f, arg, cmd == 91 || cmd == 9, cmd == 8 || cmd == 9, a)
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
-	case 45, 48, 51, 85: // F_RDAHEAD, F_NOCACHE, F_FULLFSYNC, F_BARRIERFSYNC
+	case 45, 48, 51, 62, 85, 112: // read-ahead, caching and sync controls
 		if hf, ok := f.(*hostFileFD); ok && hf.device() && (cmd == 51 || cmd == 85) { // as measured
 			return -eNODEV
 		}
 		return p.fcntlCaching(f, cmd, arg, a)
 	case 44: // F_RDADVISE
 		return p.readAdvise(f, arg, a)
-	case 93: // F_OFD_SETLKWTIMEOUT
-		return p.setRangeTimed(f, arg, a)
+	case 10, 93: // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
+		return p.setRangeTimed(f, arg, cmd == 10, a)
 	case 63: // F_GETPROTECTIONCLASS
 		return p.getClass(f, a)
 	case 64: // F_SETPROTECTIONCLASS
@@ -4862,27 +4922,42 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// fcntlCaching answers what is asked of how a file is read and written out, which a shell asks
-// of each script it reads and a database of each file it writes, as measured (tests/kernel/files/fileflags.c):
-// not keeping it in memory and not reading ahead of it, which here are only said back by F_GETFL,
-// there being no such memory to keep it in; and writing it out to the disk, which is the host's
-// to do for a file of its own. A pipe is EBADF.
+// Cache controls are shared across duplicates. Clearing either form of
+// F_NOCACHE clears both bits, as measured in cacheflags.c and in XNU.
 func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
-	if isStreamFD(f) {
+	if noVnode(f) || cmd == 112 && !f.isRegularFile() {
 		return -eBADF
 	}
 	if _, isDir := f.(*dirFile); !isPlainFD(f) && !isDir {
 		p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)
 		return -eINVAL
 	}
-	flag, set := uint32(flagNoCache), int32(arg) != 0
-	switch cmd {
-	case 45: // read ahead, unless told 0
-		flag, set = flagNoAhead, int32(arg) == 0
-	case 51, 85:
-		return sysFsync(p, a)
+	on := int32(arg) != 0
+	if hf, ok := f.(*hostFileFD); ok {
+		if cmd == 51 || cmd == 85 {
+			p.m.synced(hf.host)
+		}
+		if err := hostCacheControl(hf.host, cmd, on); err != nil {
+			return hostErrno(err)
+		}
+	} else if cmd == 51 || cmd == 85 {
+		return f.fsync(p)
 	}
-	if s := f.base().status(); set {
+	var flag uint32
+	switch cmd {
+	case 45: // F_RDAHEAD
+		flag, on = flagNoAhead, !on
+	case 48, 112: // F_NOCACHE, F_NOCACHE_EXT
+		flag = flagNoCache
+		if cmd == 112 || !on {
+			flag |= flagNoCacheExt
+		}
+	case 62: // F_NODIRECT
+		flag = flagNoDirect
+	default:
+		return 0 // host sync completed
+	}
+	if s := f.base().status(); on {
 		s.flags |= flag
 	} else {
 		s.flags &^= flag
@@ -4890,18 +4965,14 @@ func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
 	return 0
 }
 
-// readAdvise is F_RDADVISE, by which a program says what part of a file it is about to read
-// ({from where, how much}), as measured (tests/kernel/files/fileflags.c): nothing is read ahead for it
-// here, and it is told what a Mac tells it. A part that starts at or past the file's end is
-// EFBIG, one from before its start or of less than nothing EINVAL, as is a directory; a pipe is
-// EBADF. Of a file that holds nothing it was not measured, and stops.
+// readAdvise validates the Darwin range before asking the host to read ahead.
+// limit(diverge): F_RDADVISE does not prefetch system-volume image data.
 func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
-	if isStreamFD(f) {
+	if noVnode(f) {
 		return -eBADF
 	}
-	// What is asked is read before the file is looked at, by the source: so nowhere to read it
-	// from is EFAULT and a part of less than nothing EINVAL whatever the file (not measured of
-	// a directory, which is EINVAL with a part that is right).
+	// XNU checks for a vnode before copying the argument, then validates
+	// the range before asking the filesystem or device.
 	advice := p.read(arg, 16)
 	from, count := int64(le.Uint64(advice)), int32(le.Uint32(advice[8:]))
 	switch {
@@ -4915,46 +4986,54 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 	}
 	size := f.size()
 	if hf, ok := f.(*hostFileFD); ok {
+		if hf.device() {
+			return -eNODEV
+		}
 		var st syscall.Stat_t
 		if err := syscall.Fstat(hf.host, &st); err != nil {
 			return hostErrno(err)
 		}
 		size = st.Size
+		if from < size {
+			if err := hostReadAdvice(hf.host, advice); err != nil {
+				return hostErrno(err)
+			}
+		}
 	}
-	switch {
-	case size == 0:
-		p.unimplemented("fcntl request 44 of a file that holds nothing", a)
-		return -eNOSYS
-	case from >= size:
+	if from >= size {
 		return -eFBIG
 	}
 	return 0
 }
 
-// preallocate is F_PREALLOCATE, by which cp and the like ask for room for what they are about to
-// write, past the end of a file (tests/kernel/files/fileflags.c). The file is no longer for it, and the
-// room is said to be had, all that was asked: none is kept for it on the host, so what stat says
-// the file takes on the disk does not grow as a Mac's does. Asked from anywhere but the end of
-// the file, or for less than nothing, it is EINVAL; of what is not a file open to write, EBADF.
+// XNU checks the position before calling VNOP_ALLOCATE. Only once that
+// call is reached is fst_bytesalloc copied back, even on failure. Reserving
+// blocks does not extend the file or invoke RLIMIT_FSIZE (reserve.c).
 func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
-	const fromEnd = 3        // F_PEOFPOSMODE
-	asked := p.read(arg, 32) // how, from where (a mode and an offset), how much, and how much was had
-	mode, offset, length := le.Uint32(asked[4:]), int64(le.Uint64(asked[8:])), int64(le.Uint64(asked[16:]))
-	hf, isHost := f.(*hostFileFD)
-	_, isDir := f.(*dirFile)
-	switch {
-	case isStreamFD(f) || isDir || isHost && hf.accessMode() == 0:
+	if noVnode(f) || f.isDirectory() || isPlainFD(f) && f.accessMode() == 0 {
 		return -eBADF
-	case !isHost:
+	}
+	asked := p.read(arg, 32)
+	mode, offset := le.Uint32(asked[4:]), int64(le.Uint64(asked[8:]))
+	hf, ok := f.(*hostFileFD)
+	if !ok {
 		p.unimplemented("room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's", a)
 		return -eNOSYS
-	case mode != fromEnd || offset != 0:
-		return -eINVAL
-	case length < 0:
-		p.write(arg+24, le64(0))
+	}
+	if !(mode == 3 && offset == 0 || mode == 4 && offset > 0) { // F_PEOFPOSMODE, F_VOLPOSMODE
 		return -eINVAL
 	}
-	p.write(arg+24, le64(uint64(length)))
+	clear(asked[24:])
+	var err error
+	if hf.device() {
+		err = syscall.ENOTSUP
+	} else {
+		err = hostPreallocate(hf.host, asked)
+	}
+	p.write(arg+24, asked[24:])
+	if err != nil {
+		return hostErrno(err)
+	}
 	return 0
 }
 

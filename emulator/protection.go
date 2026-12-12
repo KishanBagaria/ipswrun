@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // What is asked of a file besides its bytes and its mode, by the calls daemons make of the files
@@ -41,7 +40,7 @@ type ctlKind int
 
 const (
 	ctlOther  ctlKind = iota // something none of this was measured of
-	ctlNoFile                // a pipe or a socket
+	ctlNoFile                // a descriptor without a vnode
 	ctlDevice                // a device of /dev
 	ctlDevDir                // a directory of /dev
 	ctlSystem                // a file or a directory of the system volume
@@ -65,7 +64,7 @@ func (p *Process) ctlOfPath(t target, mode uint16) ctlKind {
 
 // ctlOf is the kind of what a descriptor is of, and what a stat says of it.
 func (p *Process) ctlOf(f fd) (ctlKind, fileInfo) {
-	if isStreamFD(f) {
+	if noVnode(f) {
 		return ctlNoFile, fileInfo{}
 	}
 	k, path := fdKindOf(f), f.base().path
@@ -231,21 +230,6 @@ func (p *Process) singleWriter(f fd, arg uint64, a []uint64) int64 {
 	}
 	p.unimplemented("fcntl request 76 of this kind of descriptor", a)
 	return -eINVAL
-}
-
-// lockTimeout is how long F_OFD_SETLKWTIMEOUT waits, from the timespec after its flock: no
-// time at all, or a time below zero, is to wait with no end, as measured of {0, 0}, {-1, 0}
-// and {0, -1}. ok is false for the times that were not measured.
-func (p *Process) lockTimeout(arg uint64) (wait time.Duration, ok bool) {
-	raw := p.read(arg+flockSize, 16)
-	sec, nsec := int64(le.Uint64(raw)), int64(le.Uint64(raw[8:]))
-	switch {
-	case sec < 0 && nsec == 0, sec == 0 && nsec < 0:
-		return 0, true
-	case sec < 0 || nsec < 0 || sec > 1<<32:
-		return 0, false
-	}
-	return time.Duration(sec)*time.Second + time.Duration(nsec), true
 }
 
 // openProtected is the opens that say a file's class (open_dprotected_np, openat_dprotected_np

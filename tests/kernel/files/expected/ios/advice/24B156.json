@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "null device: empty 19 first 19 second 19 negative 22 null 14\nnull device: ahead 0 nocache 0 full 19 barrier 19 allocate 45 null 14\nempty: empty 27 first 27 second 27 negative 22 null 14\none byte: empty 0 first 0 second 27 negative 22 null 14\ndirectory: empty 22 first 22 second 22 negative 22 null 14\npipe: empty 9 first 9 second 9 negative 9 null 9\nqueue: empty 9 first 9 second 9 negative 9 null 9\nread only: ahead 0 nocache 0 full 0 barrier 0 allocate 9 null 9\npipe: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9\nqueue: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9\nqueue: get class 9 set class 9 single writer 9\nshared memory: empty 9 first 9 second 9 negative 9 null 9\nshared memory: ahead 9 nocache 9 full 9 barrier 9 allocate 9 null 9\nshared memory: get class 9 set class 9 single writer 9\nshared memory: read 29 write 29 sync 29 cancel 9\n",
+  "version": "27.2.1"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "/System/Library/CoreServices/SystemVersion.plist\nwrite lock: 9\nprocess: 0\nfrom current: type 1 start 7 length 1 owner self\nafter unrelated close: clear\nopen file: 0\nfrom end: type 1 start -2 length 1 owner open file\nduplicate remains: type 1 start -2 length 1 owner open file\nlast close: clear\nwhole file: 0\nwhole file conflict: type 1 start 0 length 0 owner open file\n/System/Library/CoreServices\nwrite lock: 9\nprocess: 0\nfrom current: type 1 start 7 length 1 owner self\nafter unrelated close: clear\nopen file: 0\nfrom end: type 1 start -2 length 1 owner open file\nduplicate remains: type 1 start -2 length 1 owner open file\nlast close: clear\nwhole file: 0\nwhole file conflict: type 1 start 0 length 0 owner open file\n",
+  "version": "27.2.1"
+}

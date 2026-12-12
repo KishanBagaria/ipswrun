@@ -98,7 +98,7 @@ func (p *Process) record() procRecord {
 
 // launchdRecord is what it says of launchd, which is no process of the machine's and is there.
 func (m *Machine) launchdRecord() procRecord {
-	return procRecord{pid: launchdPID, group: launchdPID, name: "launchd", began: m.clock.boot, state: procRunning, execed: true, leads: true}
+	return procRecord{pid: launchdPID, group: launchdPID, nice: int8(m.launchdNice), name: "launchd", began: m.clock.boot, state: procRunning, execed: true, leads: true}
 }
 
 // procRecords are the processes there are, the newest first, and launchd last.

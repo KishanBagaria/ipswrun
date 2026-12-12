@@ -1,0 +1,6 @@
+mode 3 at 0 for 65536: errno 0 allocated 65536 more blocks 1 size 0 signals 0
+mode 3 at 0 for 65536: errno 0 allocated 65536 more blocks 1 size 0 signals 0
+mode 3 at 1 for 1024: errno 22 allocated -7 more blocks 0 size 0 signals 0
+mode 3 at 0 for -1: errno 22 allocated 0 more blocks 0 size 0 signals 0
+mode 4 at 0 for 1024: errno 22 allocated -7 more blocks 0 size 0 signals 0
+mode 4 at 4096 for 65536: errno 22 allocated 0 more blocks 0 size 0 signals 0

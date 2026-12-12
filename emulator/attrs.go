@@ -24,6 +24,18 @@ type fileInfo struct {
 	ofVolume bool     // asked of with a volume's attributes
 }
 
+// Directory entries and stat must agree, including for hard links. Guest
+// inode overrides take precedence over the host's low 32 bits.
+func (p *Process) listedInode(path string, host uint64) uint64 {
+	if ino := p.inodes[path]; ino != 0 {
+		return ino
+	}
+	if ino := host & 0xffffffff; ino != 0 {
+		return ino
+	}
+	return crcInode(path)
+}
+
 // describe looks at a resolved path or an open descriptor. Paths with a pinned inode number
 // report it; hostStat is consulted for a hostFD only. The inode number is remembered, so that
 // fsgetpath can turn it back into the path.
@@ -75,7 +87,7 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 			info.mode = info.mode&syscall.S_IFMT | mode
 		}
 		if info.ino == 0 {
-			info.ino = st.Ino & 0xFFFFFFFF
+			info.ino = p.listedInode(path, st.Ino)
 		}
 	case dirFD:
 		info.mode, info.size = modeDir, 0
@@ -204,6 +216,18 @@ func linkMode(inode *Inode) uint16 {
 	return syscall.S_IFLNK | inode.Mode&0o7777
 }
 
+// On APFS the link count includes the two dot entries and each name
+// accounts for 32 bytes, measured on /bin, /usr/share and CoreServices.
+// limit(diverge): image directory sizes count only entries visible to the guest.
+func (p *Process) imageDirStat(t target, info *fileInfo) {
+	if t.kind != dirFD || t.inode == nil || t.readDir == nil || info.mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return
+	}
+	names, _, _ := p.dirNames(t)
+	info.size = int64(len(names)+2) * 32
+	info.links = uint16(min(len(names)+2, 65535))
+}
+
 func (p *Process) describeFD(f fd) (fileInfo, int64) {
 	var inode *Inode
 	var hostStat func(*syscall.Stat_t) error
@@ -213,7 +237,9 @@ func (p *Process) describeFD(f fd) (fileInfo, int64) {
 	case *stdioFile:
 		hostStat = func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }
 	case *dirFile:
-		inode = ff.inode
+		info, errno := p.describe(dirFD, ff.path, f.size(), ff.inode, nil)
+		p.imageDirStat(target{kind: dirFD, path: ff.path, inode: ff.inode, readDir: ff.readDir}, &info)
+		return info, errno
 	case *dataFile:
 		inode = ff.inode
 	case *cacheFile:
@@ -655,15 +681,69 @@ func sysFgetattrlist(p *Process, a []uint64) int64 {
 	return p.getattr(&attrContext{info, p, f.base().path}, a[1:])
 }
 
+// Directory enumeration calls check fp_getfvp and FREAD. They
+// disagree on the error for a readable file that isn't a directory.
+func readableDirectory(f fd, notDir int64) int64 {
+	switch v := f.(type) {
+	case nil:
+		return -eBADF
+	case *hostFileFD, *dataFile, *cacheFile, *dirFile, *symlinkFD, *ttyFD:
+		// Vnodes.
+	case *stdioFile:
+		var st syscall.Stat_t
+		if err := syscall.Fstat(v.host, &st); err != nil {
+			return hostErrno(err)
+		}
+		if kind := st.Mode & syscall.S_IFMT; kind == syscall.S_IFSOCK || kind == syscall.S_IFIFO {
+			return -eNOTSUP
+		}
+	default:
+		return -eNOTSUP
+	}
+	if f.accessMode() == 1 {
+		return -eBADF
+	}
+	if !f.isDirectory() {
+		return notDir
+	}
+	return 0
+}
+
+// getdirentriesattr in XNU's vfs_syscalls.c copies the list and count
+// before fp_getfvp. APFS and devfs reject VNOP_READDIRATTR (direntriesattr.c),
+// so even invalid bitmaps reach the permission checks and no outputs change.
+func sysGetdirentriesattr(p *Process, a []uint64) int64 {
+	want, _ := p.attrList(a[1])
+	p.u32(a[4])
+	f := p.fds[a[0]]
+	if errno := readableDirectory(f, -eINVAL); errno != 0 {
+		return errno
+	}
+	info, errno := p.describeFD(f)
+	if errno != 0 {
+		return errno
+	}
+	rights := uint16(4)
+	if want[0]&^attrCmnName != 0 || want[2]|want[3] != 0 {
+		rights |= 1
+	}
+	if !p.permits(info, rights) {
+		return -eACCES
+	}
+	return -eNOTSUP
+}
+
 // sysGetattrlistbulk returns the attributes of as many of a directory's entries as fit, and how
 // many those were; zero ends the listing.
 func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
-	if f == nil {
-		return -eBADF
+	if errno := readableDirectory(f, -eNOTDIR); errno != 0 {
+		return errno
 	}
-	want, ok := p.attrList(a[1])
-	if !ok || want[0]&bulkRequired != bulkRequired || want[1] != 0 {
+	// XNU checks the required common bits and volume mask here, without
+	// the bitmapcount check of a single getattrlist.
+	want, _ := p.attrList(a[1])
+	if want[0]&bulkRequired != bulkRequired || want[1] != 0 {
 		return -eINVAL
 	}
 	// Asked each time, whatever the directory was when it was opened: who may not read it now
@@ -681,27 +761,37 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 			return -eACCES
 		case !searched && want[0]&attrCmnObjType == 0:
 			return 0
-		case !searched && want[0]&attrCmnFileID != 0:
-			p.unimplemented("getattrlistbulk for the kinds and the numbers of what is in a directory that may not be searched", a)
-			return -eNOSYS
 		}
-		if dl, ok := f.(dirLister); ok && !searched && dl.dir().kinds == nil && dl.dir().names != nil { // read while it could be searched: the kinds are read now
+		if dl, ok := f.(dirLister); ok && !searched && dl.dir().entries == nil && dl.dir().names != nil { // read while it could be searched: the kinds are read now
 			dl.dir().names = nil
 		}
+	}
+	if a[3] == 0 && want[0]&attrCmnObjType != 0 && !under(path, "/dev") {
+		return -eINVAL
 	}
 	dir, errno := p.list(f)
 	if errno != 0 {
 		return errno
 	}
-	if path != devFDs { // which has no names for itself and the one above (see list)
-		*pos = max(*pos, 2) // "." and ".." are not entries here
-	}
+	// Commit the new position only after a successful copyout.
+	next := *pos
+	if path != devFDs {
+		next = max(next, 2)
+	} // skip "." and ".."
 	var out []byte
 	count := int64(0)
-	for ; *pos < int64(len(dir.names)); *pos++ {
-		t, info, errno := p.describePath("getattrlistbulk", pathpkg.Join(path, dir.names[*pos]), false)
-		if kind := dir.kinds[dir.names[*pos]]; !searched && kind != 0 { // by what the listing says, nothing inside being looked at
-			t, info, errno = target{path: pathpkg.Join(path, dir.names[*pos])}, fileInfo{mode: uint16(kind) << 12}, 0
+	for ; next < int64(len(dir.names)); next++ {
+		name := dir.names[next]
+		child := pathpkg.Join(path, name)
+		var t target
+		var info fileInfo
+		if entry := dir.entries[name]; !searched && entry.Kind != 0 {
+			t.path = child
+			info.mode = uint16(entry.Kind) << 12
+			info.ino = p.listedInode(child, entry.Ino)
+			errno = 0
+		} else {
+			t, info, errno = p.describePath("getattrlistbulk", child, false)
 		}
 		if errno == -eACCES {
 			// The host does not let it be looked at, and the guest's own mode would: root,
@@ -712,19 +802,31 @@ func sysGetattrlistbulk(p *Process, a []uint64) int64 {
 		if errno != 0 {
 			continue // gone since the directory was read
 		}
-		if path == devFDs { // a descriptor's name there is its number, whatever it is of
-			t.path = pathpkg.Join(path, dir.names[*pos])
+		if path == devFDs {
+			t.path = child
 		}
-		entry, ok := packAttrs(&attrContext{info, p, t.path}, want, a[4])
+		entry, ok := packAttrs(&attrContext{info, p, t.path}, want, a[4]|optCmnExt)
 		if !ok {
 			return -eINVAL
 		}
-		if uint64(len(out)+len(entry)) > a[3] {
+		room := a[3] - uint64(len(out))
+		if uint64(len(entry)) > room {
+			if count == 0 {
+				return -eRANGE
+			}
 			break
+		}
+		// XNU aligns bulk records to eight bytes only if the padding fits.
+		if padded := align(uint64(len(entry)), 8); padded <= room && padded > uint64(len(entry)) {
+			entry = append(entry, make([]byte, int(padded)-len(entry))...)
+			le.PutUint32(entry, uint32(padded))
 		}
 		out = append(out, entry...)
 		count++
 	}
 	p.write(a[2], out)
+	if count != 0 {
+		*pos = next
+	}
 	return count
 }

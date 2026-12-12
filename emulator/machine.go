@@ -189,6 +189,7 @@ type Machine struct {
 	lockSeq             uint64                   // the last place given in a line of those that wait for such a lock
 	uniques             uint64                   // how many processes were given a number of their own, after launchd's
 	versions            uint32                   // how many versions were given, after launchd's (see lineage)
+	launchdNice         int64                    // nice value of pid 1, which has no Process
 	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
 	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
 	started             uint32                   // how many processes were ever made: a pid is not given twice, whatever has ended since

@@ -144,13 +144,13 @@ func fileTimes(st *syscall.Stat_t) [4]int64 {
 	return [4]int64{st.Atim.Nano(), st.Mtim.Nano(), st.Ctim.Nano(), st.Mtim.Nano()}
 }
 
-// hostDirKinds is the kind (DT_*) the host's listing has by each name of an open directory,
+// hostDirEntries returns the inode and kind (DT_*) the host's listing has by each name of an open directory,
 // read from its start. Nothing if it cannot be read so.
-func hostDirKinds(f *os.File) map[string]byte {
+func hostDirEntries(f *os.File) map[string]listedEntry {
 	if _, err := f.Seek(0, 0); err != nil {
 		return nil
 	}
-	kinds := map[string]byte{}
+	kinds := map[string]listedEntry{}
 	buf := make([]byte, 1<<16)
 	for {
 		n, err := syscall.ReadDirent(int(f.Fd()), buf)
@@ -163,7 +163,7 @@ func hostDirKinds(f *os.File) map[string]byte {
 				return kinds
 			}
 			name, _, _ := bytes.Cut(b[19:length], []byte{0})
-			kinds[string(name)] = b[18]
+			kinds[string(name)] = listedEntry{Ino: le.Uint64(b), Kind: b[18]}
 			b = b[length:]
 		}
 	}
@@ -209,6 +209,49 @@ func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedA
 		found = append(found, resolvedAddress{ip: ip, ttl: 60})
 	}
 	return found, err
+}
+
+// limit(diverge): Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only.
+func hostCacheControl(fd int, cmd uint64, on bool) error {
+	switch cmd {
+	case 51, 85:
+		return syscall.Fsync(fd)
+	case 45:
+		advice := unix.FADV_RANDOM
+		if on {
+			advice = unix.FADV_NORMAL
+		}
+		return unix.Fadvise(fd, 0, 0, advice)
+	}
+	return nil
+}
+
+func hostReadAdvice(fd int, advice []byte) error {
+	n := le.Uint32(advice[8:])
+	if n == 0 {
+		return nil
+	} // Linux interprets zero as the rest of the file.
+	return unix.Fadvise(fd, int64(le.Uint64(advice)), int64(n), unix.FADV_WILLNEED)
+}
+
+// limit(diverge): Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation.
+func hostPreallocate(fd int, request []byte) error {
+	length := int64(le.Uint64(request[16:]))
+	if le.Uint32(request[4:]) != 3 || length < 0 {
+		return syscall.EINVAL
+	}
+	if length == 0 {
+		return nil
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if err := unix.Fallocate(fd, unix.FALLOC_FL_KEEP_SIZE, st.Size, length); err != nil {
+		return err
+	}
+	le.PutUint64(request[24:], uint64(length))
+	return nil
 }
 
 // hostPunchHole is not offered on Linux, whose hole punching is not F_PUNCHHOLE's.

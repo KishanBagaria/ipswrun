@@ -1,0 +1,18 @@
+null list: file -20 write -9 pipe -45 directory -14
+0: -34 length 0 remaining 2
+35: -34 length 0 remaining 2
+36: 1 length 36 remaining 1
+37: 1 length 36 remaining 1
+38: 1 length 36 remaining 1
+39: 1 length 36 remaining 1
+40: 1 length 40 remaining 1
+0: -22 length 0 remaining 2
+35: -34 length 0 remaining 2
+36: -34 length 0 remaining 2
+37: -34 length 0 remaining 2
+38: -34 length 0 remaining 2
+39: -34 length 0 remaining 2
+40: 1 length 40 remaining 1
+short bitmap: 2
+ids: 2 correct 2
+ids: 2 correct 2

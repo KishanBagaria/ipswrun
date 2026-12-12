@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 434 / 466 implemented (32 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 438 / 466 implemented (28 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 64 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 13 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 96 files |
-| Structured `// limit(...)` annotations | 130 |
-| Source-comment epistemic caveats | 217 (87 source-only, 11 sip-off, 23 ios-unmeasured, 95 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 764 sites across 96 files |
+| Structured `// limit(...)` annotations | 138 |
+| Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-32 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+28 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `222` getdirentriesattr, `225` searchfs, `246` aio_readv, `247` aio_writev, `332` __pthread_markcancel, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -67,9 +67,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | ---: | --- |
 | [`dyldcache/cache.go`](dyldcache/cache.go) | 1 | unsupported |
 | [`emulator/acls.go`](emulator/acls.go) | 2 | unimplemented |
-| [`emulator/aio.go`](emulator/aio.go) | 8 | unimplemented |
+| [`emulator/aio.go`](emulator/aio.go) | 1 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
-| [`emulator/attrs.go`](emulator/attrs.go) | 2 | unimplemented |
+| [`emulator/attrs.go`](emulator/attrs.go) | 1 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
 | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | 9 | stopKind |
@@ -77,7 +77,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 49 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
@@ -85,7 +85,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 19 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -134,7 +134,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/procctl.go`](emulator/procctl.go) | 19 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 11 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
-| [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
+| [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
 | [`emulator/registry.go`](emulator/registry.go) | 6 | unimplemented |
 | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | 2 | unimplemented |
@@ -145,7 +145,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 9 | unimplemented |
-| [`emulator/spawn.go`](emulator/spawn.go) | 9 | unimplemented |
+| [`emulator/spawn.go`](emulator/spawn.go) | 7 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
@@ -182,18 +182,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/aio.go</code> (8)</summary>
+<summary><code>emulator/aio.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.aioAsk` | `unimplemented` | asynchronous I/O that tells a kqueue when it is done (SIGEV_KEVENT) |
-| `Process.aioAsk` | `unimplemented` | lio_listio of a control block to do nothing (LIO_NOP) whose buffer, size or place is none, which was not measured |
-| `Process.aioAsk` | `unimplemented` | lio_listio of a read or a write of several buffers (LIO_READV, LIO_WRITEV) |
 | `Process.aioUnknownFD` | `unimplemented` | asynchronous I/O of what is no file of the home, a mount or the system volume: <path> |
-| `sysLioListio` | `unimplemented` | lio_listio of a control block that cannot be read, which was not measured |
-| `sysLioListio` | `unimplemented` | lio_listio of a control block with a signal of its own, which was not measured |
-| `sysLioListio` | `unimplemented` | lio_listio that tells a kqueue when it is done (SIGEV_KEVENT) |
-| `sysLioListio` | `unimplemented` | lio_listio with a control block the process may not take on (one it has already, or past its 256), which was not measured |
 
 </details>
 
@@ -207,11 +200,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/attrs.go</code> (2)</summary>
+<summary><code>emulator/attrs.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysGetattrlistbulk` | `unimplemented` | getattrlistbulk for the kinds and the numbers of what is in a directory that may not be searched |
 | `sysGetattrlistbulk` | `unimplemented` | getattrlistbulk of a directory the host does not let be searched |
 
 </details>
@@ -346,7 +338,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (51)</summary>
+<summary><code>emulator/bsd.go</code> (49)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -356,8 +348,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, which its file does not give: <call> |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, with no launchd in the release to read it from |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
+| `Process.nicePriority` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
-| `Process.priorityOf` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.regionPath` | `unimplemented` | proc_pidinfo of the file a region of memory is of, for <name> |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check of the operation <name>, which was not measured to be one |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check%s of pid %d, filter type %#x, argument %#x, flags %#x |
@@ -378,7 +370,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysCsopsWithToken` | `unimplemented` | csops status of a signature of a kind that was not measured |
 | `sysGetdtablesize` | `unimplemented` | getdtablesize with a limit above the system's own |
 | `sysGetlogin` | `unimplemented` | getlogin on iOS, of a process whose session was given no name |
-| `sysGetpriority` | `unimplemented` | getpriority of a negative nice value |
 | `sysIopolicysys` | `unimplemented` | iopolicysys of a policy that changes what files show |
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
 | `sysMacSyscall` | `unimplemented` | __mac_syscall <name> |
@@ -395,7 +386,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysProcInfo` | `unimplemented` | proc_pidinfo flavor %d, of a buffer of %d bytes |
 | `sysProcInfo` | `unimplemented` | proc_pidinfo's unique record of a program with no UUID |
 | `sysReboot` | `unimplemented` | <what> |
-| `sysSetpriority` | `unimplemented` | setpriority of another process of the caller's own |
 | `sysSetrlimit` | `unimplemented` | setrlimit of how much memory a process may have, to a size |
 | `sysSettimeofday` | `unimplemented` | settimeofday as root or entitled |
 | `sysSettimeofday` | `unimplemented` | settimeofday on embedded platform |
@@ -507,7 +497,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (19)</summary>
+<summary><code>emulator/files.go</code> (17)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -521,9 +511,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.openLocked` | `unimplemented` | an open that asks for a lock and is to cut to nothing what is no file opened to be written |
 | `Process.permits` | `unimplemented` | whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out |
 | `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
-| `Process.readAdvise` | `unimplemented` | fcntl request 44 of a file that holds nothing |
 | `Process.readAdvise` | `unimplemented` | fcntl request 44 of this kind of descriptor |
-| `dirCursor.seek` | `unimplemented` | lseek of a directory from where it is or from its end |
 | `sysAccessExtended` | `unimplemented` | access_extended by root for uid %d |
 | `sysChroot` | `unimplemented` | chroot as root |
 | `sysFcntl` | `unimplemented` | fcntl request %d |
@@ -1270,14 +1258,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/rangelocks.go</code> (4)</summary>
+<summary><code>emulator/rangelocks.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
 | `Process.lockWhole` | `unimplemented` | a lock on the whole of what is no file, no directory and no terminal |
-| `Process.rangeAsked` | `unimplemented` | a lock on part of what is no file of the home's or a mount's |
-| `Process.setRangeTimed` | `unimplemented` | fcntl request 93 with a time to wait that is partly below zero, or of more than 2^32 seconds |
+| `Process.rangeAsked` | `unimplemented` | a byte-range lock on a descriptor without a known file identity |
 
 </details>
 
@@ -1430,7 +1417,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/spawn.go</code> (9)</summary>
+<summary><code>emulator/spawn.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1440,8 +1427,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysPosixSpawn` | `unimplemented` | posix_spawn of a process of kind %#x |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with file actions laid out another way |
 | `sysPosixSpawn` | `unimplemented` | posix_spawn with the flags %#x |
-| `sysWait4` | `unimplemented` | wait4 with the options %#x |
-| `sysWaitid` | `unimplemented` | waitid with nowhere to say what it finds |
 | `sysWaitid` | `unimplemented` | waitid with the option 0x40 |
 
 </details>
@@ -1716,10 +1701,11 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | Kind | File | Note |
 | --- | --- | --- |
 | `diverge` | [`emulator/acls.go`](emulator/acls.go) | owner and group GUIDs in the filesec_t header are ignored on create; only the ACL entries are applied. |
-| `diverge` | [`emulator/aio.go`](emulator/aio.go) | asynchronous I/O (aio_read, aio_write, aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns. |
-| `diverge` | [`emulator/aio.go`](emulator/aio.go) | kern.aiomax, the 1024 asynchronous requests all processes may have between them, is not held to. |
+| `diverge` | [`emulator/aio.go`](emulator/aio.go) | asynchronous I/O (aio_read[v], aio_write[v], aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns. |
+| `diverge` | [`emulator/aio.go`](emulator/aio.go) | lio_listio completes in list order, so the last accepted block supplies the LIO_WAIT signal even when kernel workers could finish in a different order. |
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | a volume's attributes asked of a file that is not its root come with the file's own common attributes (its name, its kind, its id); the kernel's source answers with the volume's root's (getvolattrlist), which was not measured |
+| `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | image directory sizes count only entries visible to the guest. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties are serialized in this order and without the ID attributes |
@@ -1733,10 +1719,14 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | F_RDADVISE does not prefetch system-volume image data. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files, and getfsstat does not list /dev. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
-| `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries says where a directory was read from as the number of entries before it; a Mac's APFS says a cookie of its own (2147483647 at the end). |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | getdirentries and getdirentries64 use entry indices for positions instead of APFS cookies. |
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
+| `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation. |
+| `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the kernel's count of vnodes (desiredvnodes, which APFS sizes its tables by) is made of all the machine's memory, not of the memory less what the kernel's own start takes (a VirtualMac2,1 with 8 GB says kern.maxvnodes is 129791; here the kernel has 132096), and is not set on iOS, whose kernels' most is not known. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the page of the machine's facts a kext reads at the kernel's own address for it is a copy of a program's, taken when a kext first asks: what changes in it after that (the diagnostic flags) it does not see. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
@@ -1747,10 +1737,12 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
+| `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
+| `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses wait order within each process, without XNU priority inheritance or adaptive spinning. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
@@ -1778,6 +1770,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
+| `priority` | [`emulator/bsd.go`](emulator/bsd.go) | newest first approximates group insertion order when processes change groups. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
@@ -1785,7 +1778,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
-| `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is: from the source, whose worker writes as they do. |
+| `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
@@ -2005,12 +1998,12 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (95)</summary>
+<summary>Other unmeasured (92)</summary>
 
 | File | Comment |
 | --- | --- |
 | [`emulator/acls.go`](emulator/acls.go) | A record that says it has no list is taken, as measured of a file that has none; what it does to a file that has one was not measured (none says whether the list stays), so it is told apart for the caller to stop there. |
-| [`emulator/aio.go`](emulator/aio.go) | aioUnknownFD stops at a descriptor that is neither a pipe, a socket or a kqueue (no file) nor a file of the home, a mount or the system volume, which asynchronous I/O was not measured of. |
+| [`emulator/aio.go`](emulator/aio.go) | aioUnknownFD stops at a descriptor that is neither a known non-vnode nor a file of the home, a mount or the system volume, which asynchronous I/O was not measured of. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Anything not measured stops. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Filter types not measured stop. |
 | [`emulator/bsd.go`](emulator/bsd.go) | Not measured on a device. |
@@ -2029,8 +2022,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: a named pipe, and cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
 | [`emulator/files.go`](emulator/files.go) | Nothing where the place was not measured. |
-| [`emulator/files.go`](emulator/files.go) | Of a file that holds nothing it was not measured, and stops. |
-| [`emulator/files.go`](emulator/files.go) | What is asked is read before the file is looked at, by the source: so nowhere to read it from is EFAULT and a part of less than nothing EINVAL whatever the file (not measured of a directory, which is EINVAL with a part that is right). |
 | [`emulator/files.go`](emulator/files.go) | What was not measured, of a request or of a kind of descriptor, stops. |
 | [`emulator/files.go`](emulator/files.go) | as a write where it is; by the source, not measured |
 | [`emulator/files.go`](emulator/files.go) | keeps says whether a process that is becoming another program keeps a descriptor of a file: its own locks on the file then stay, whatever else of it is closed for the new program, by the kernel's source (not measured). |
@@ -2068,7 +2059,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/procs.go`](emulator/procs.go) | KERN_PROC_LCID (by login context): not measured |
 | [`emulator/procs.go`](emulator/procs.go) | of a process that began with a descriptor above the first 25, which was not measured |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
-| [`emulator/protection.go`](emulator/protection.go) | ok is false for the times that were not measured. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |
 | [`emulator/reclaim.go`](emulator/reclaim.go) | a gap in what is to be unmapped: the kernel raises a guard exception, which was not measured |

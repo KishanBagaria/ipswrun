@@ -217,6 +217,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			var setupErr error
 
 			onMain(func() {
+				p.current.cancel = cancellation{Pending: true, Disabled: true}
+				p.current.deaf = true
 				// 1. ARM64 code + state paused mid-execution:
 				//    codeAddr+0x00: mov x0, #10
 				//    codeAddr+0x04: mov x1, #32      <-- snapshot stops right here!
@@ -381,6 +383,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					p2 := m2.Main()
 					if p2 == nil || len(p2.threads) != 1 {
 						vErr = fmt.Errorf("%s invalid Main/threads: %v", name, p2)
+						return
+					}
+					if !p2.current.deaf || p2.current.cancel != (cancellation{Pending: true, Disabled: true}) {
+						vErr = fmt.Errorf("%s lost disabled cancellation request: %+v", name, p2.current.cancel)
 						return
 					}
 					// Resume ARM64 execution from paused PC (codeAddr+8 -> codeAddr+16)!

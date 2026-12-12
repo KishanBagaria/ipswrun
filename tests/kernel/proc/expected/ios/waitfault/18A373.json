@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "no child: errno 10\nminimum pid: errno 22\nno event: zero\nunexpected wait4 bits: 0\nwaitid stop: errno 14\nwait4 stop: errno 14\nretry stop: zero\nwaitid continue: errno 14\nwait4 continue: errno 14\nretry continue: zero\nwaitid exit: errno 14\nwait4 status: errno 14\nwait4 usage: errno 14\nstatus before usage fault: 15\nreap with all bits: child\nalready reaped: errno 10\n",
+  "version": "14.0"
+}

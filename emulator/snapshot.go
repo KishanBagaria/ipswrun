@@ -325,7 +325,7 @@ type snapFD struct {
 	Inode     *Inode
 	Pos       int64
 	Names     []string
-	Kinds     map[string]byte
+	DirInfo   map[string]listedEntry
 	SymTarget string
 	SymLoc    hostFileLoc
 	SymSystem bool
@@ -690,6 +690,10 @@ type snapThread struct {
 	Kind         waitKind
 	Key          uint64
 	CondSeq      uint32
+	UlockOwner   uint32
+	UlockOp      uint32
+	UlockObject  uint32
+	UlockOffset  uint64
 	UlockAddr    uint64
 	Order        uint64
 	DeadlineNs   int64
@@ -708,6 +712,7 @@ type snapThread struct {
 	Waiting4     *snapWaiting4
 	SigMask      uint32
 	Deaf         bool
+	Cancel       cancellation
 	AltStack     [2]uint64
 	OnStack      bool
 	Suspended    *uint32
@@ -950,6 +955,7 @@ type snapProcess struct {
 }
 
 type snapAIOEntry struct {
+	ByEvent  bool
 	CB       uint64
 	FD       int32
 	Err, Ret int64
@@ -1383,6 +1389,7 @@ type snapshotMachine struct {
 	LockSeq        uint64
 	Uniques        uint64
 	Versions       uint32
+	LaunchdNice    int64
 	LaunchdUUID    *[16]byte
 	LaunchdPlat    *uint32
 	Started        uint32
@@ -1960,6 +1967,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.DiagnosticPtrSet = true
 		sm.DiagnosticVal = *m.diagnostic
 	}
+	sm.LaunchdNice = m.launchdNice
 	if m.launchdUUID != nil {
 		u := *m.launchdUUID
 		sm.LaunchdUUID = &u
@@ -2493,7 +2501,7 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 	case *hostFileFD:
 		sfd.FDType = "hostFile"
 		sfd.Names = slices.Clone(v.names)
-		sfd.Kinds = maps.Clone(v.kinds)
+		sfd.DirInfo = maps.Clone(v.entries)
 		sfd.FSEGone = toSnapFSEPart(v.fseGone)
 		switch {
 		case v.path == "/dev/null" || v.path == "/dev/zero" || v.path == "/dev/urandom" || v.path == "/dev/random":
@@ -2543,7 +2551,7 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 	case *dirFile:
 		sfd.FDType = "dir"
 		sfd.Names = slices.Clone(v.names)
-		sfd.Kinds = maps.Clone(v.kinds)
+		sfd.DirInfo = maps.Clone(v.entries)
 		sfd.Inode = v.inode
 	case *dataFile:
 		sfd.FDType = "data"
@@ -2961,7 +2969,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	for _, ae := range p.aio {
 		if ae != nil {
-			sp.AIO = append(sp.AIO, snapAIOEntry{CB: ae.cb, FD: ae.fd, Err: ae.err, Ret: ae.ret})
+			sp.AIO = append(sp.AIO, snapAIOEntry{ByEvent: ae.byEvent, CB: ae.cb, FD: ae.fd, Err: ae.err, Ret: ae.ret})
 		}
 	}
 	if len(p.appServices) > 0 {
@@ -3172,6 +3180,10 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Key:          th.key,
 			CondSeq:      th.condSeq,
 			UlockAddr:    th.ulockAddr,
+			UlockOwner:   th.ulockOwner,
+			UlockOp:      th.ulockOp,
+			UlockObject:  e.sharedID(th.ulockObject),
+			UlockOffset:  th.ulockOffset,
 			Order:        th.order,
 			DeadlineNs:   e.relTime(th.deadline),
 			Late:         toSnapResult(th.late),
@@ -3180,6 +3192,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Cwd:          th.cwd,
 			SigMask:      th.sigmask,
 			Deaf:         th.deaf,
+			Cancel:       th.cancel,
 			AltStack:     th.altstack,
 			OnStack:      th.onstack,
 			Sleeping:     th.sleeping,
@@ -3964,6 +3977,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		v := s.state.DiagnosticVal
 		m.diagnostic = &v
 	}
+	m.launchdNice = s.state.LaunchdNice
 	if s.state.LaunchdUUID != nil {
 		u := *s.state.LaunchdUUID
 		m.launchdUUID = &u
@@ -5100,7 +5114,7 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 	switch v := f.(type) {
 	case *hostFileFD:
 		v.names = slices.Clone(fdS.Names)
-		v.kinds = maps.Clone(fdS.Kinds)
+		v.entries = maps.Clone(fdS.DirInfo)
 		v.fseGone = fromSnapFSEPart(fdS.FSEGone)
 		switch fdS.HostKind {
 		case "dev":
@@ -5177,7 +5191,7 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		v.host = fdS.StdioHost
 	case *dirFile:
 		v.names = slices.Clone(fdS.Names)
-		v.kinds = maps.Clone(fdS.Kinds)
+		v.entries = maps.Clone(fdS.DirInfo)
 		v.inode = fdS.Inode
 		if v.path != "" && d.m.cfg.System != nil {
 			if sf, err := away(d.m.clock, func() (SystemFile, error) { return d.m.cfg.System(v.path) }); err == nil && sf.Dir {
@@ -5436,7 +5450,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 	}
 	for _, ae := range ps.AIO {
-		p.aio = append(p.aio, &aioEntry{cb: ae.CB, fd: ae.FD, err: ae.Err, ret: ae.Ret})
+		p.aio = append(p.aio, &aioEntry{byEvent: ae.ByEvent, cb: ae.CB, fd: ae.FD, err: ae.Err, ret: ae.Ret})
 	}
 	p.pageWise = ps.PageWise
 	if len(ps.Along) > 0 {
@@ -5639,6 +5653,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.pc, th.tsd = ts.PC, ts.TSD
 		th.amx = fromSnapAMX(ts.AMX)
 		th.state, th.suspendCount = ts.State, ts.SuspendCount
+		th.ulockOwner = ts.UlockOwner
+		th.ulockOp, th.ulockObject, th.ulockOffset = ts.UlockOp, d.shared(ts.UlockObject), ts.UlockOffset
 		th.kind, th.key, th.condSeq, th.ulockAddr, th.order = ts.Kind, ts.Key, ts.CondSeq, ts.UlockAddr, ts.Order
 		th.deadline, th.late = d.absTime(ts.DeadlineNs), fromSnapResult(ts.Late)
 		if ts.Answer != nil {
@@ -5705,6 +5721,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			}
 		}
 		th.cwd = ts.Cwd
+		th.cancel = ts.Cancel
 		th.sigmask, th.deaf, th.altstack, th.onstack = ts.SigMask, ts.Deaf, ts.AltStack, ts.OnStack
 		th.sleeping, th.arg0, th.pthread = ts.Sleeping, ts.Arg0, ts.Pthread
 		if ts.HasServingKQ {

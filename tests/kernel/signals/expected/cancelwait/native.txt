@@ -1,0 +1,11 @@
+read: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+poll: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+select: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+sleep: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+disabled: cancel 0 join 0 cancelled 1 cleanup 21 passed 2
+testcancel: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+condition: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+join: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+sigwait: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+sigsuspend: cancel 0 join 0 cancelled 1 cleanup 21 passed 0
+semaphore: cancel 0 join 0 cancelled 1 cleanup 21 passed 0

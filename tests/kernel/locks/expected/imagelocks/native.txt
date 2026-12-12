@@ -1,0 +1,22 @@
+/System/Library/CoreServices/SystemVersion.plist
+write lock: 9
+process: 0
+from current: type 1 start 7 length 1 owner self
+after unrelated close: clear
+open file: 0
+from end: type 1 start -2 length 1 owner open file
+duplicate remains: type 1 start -2 length 1 owner open file
+last close: clear
+whole file: 0
+whole file conflict: type 1 start 0 length 0 owner open file
+/System/Library/CoreServices
+write lock: 9
+process: 0
+from current: type 1 start 7 length 1 owner self
+after unrelated close: clear
+open file: 0
+from end: type 1 start -2 length 1 owner open file
+duplicate remains: type 1 start -2 length 1 owner open file
+last close: clear
+whole file: 0
+whole file conflict: type 1 start 0 length 0 owner open file

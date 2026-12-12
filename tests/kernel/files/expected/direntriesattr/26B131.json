@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "bad list: -1 14 unchanged 1\nbad count: -1 14 unchanged 1\nbad fd: -1 9 unchanged 1\npipe: -1 45 unchanged 1\nqueue: -1 45 unchanged 1\nfile: -1 22 unchanged 1\nwrite only: -1 9 unchanged 1\nsystem: -1 45 unchanged 1\ndev: -1 45 unchanged 1\ndirectory: -1 45 unchanged 1\nnull outputs: -1 45 unchanged 1\nbad bitmap: -1 45 unchanged 1\nread names: -1 45 unchanged 1\nread kinds: -1 13 unchanged 1\nsearch only: -1 13 unchanged 1\n",
+  "version": "27.2.1"
+}

@@ -35,13 +35,6 @@ func TestAio(t *testing.T) {
 			p.write(cb, b)
 			return cb
 		}
-		stops := func(what, name string, args ...uint64) {
-			t.Helper()
-			if _, _, stopped := p.trap(number(t, name), args...); stopped == "" {
-				t.Errorf("%s did not stop", what)
-			}
-		}
-
 		// Nothing asked by anyone.
 		cb := block(fd, 4, 3, 0, 0, 0)
 		p.write(list, le64(cb))
@@ -108,7 +101,29 @@ func TestAio(t *testing.T) {
 		if a, b := p.result(t, "aio_fsync", 99, block(fd, 0, 0, 0, 0, 0)), p.result(t, "aio_fsync", 0, block(ro, 0, 0, 0, 0, 0)); a != -eINVAL || b != -eBADF {
 			t.Errorf("aio_fsync in no way %d, of one open to read %d", a, b)
 		}
-		stops("a read that tells a kqueue", "aio_read", block(fd, 4, 0, 0, sigevKevent, 5))
+		if got := p.result(t, "aio_read", block(fd, 4, 0, 0, sigevKevent, uint32(fd))); got != -eBADF {
+			t.Errorf("regular descriptor as completion queue: %d", got)
+		}
+		kfd := p.result(t, "kqueue")
+		kq := p.fds[uint64(kfd)].(*userKqueue)
+		notify := block(fd, 4, 0, 0, sigevKevent, uint32(kfd))
+		p.write(notify+48, le64(77))
+		if got := p.result(t, "aio_read", notify); got != 0 {
+			t.Fatalf("aio_read to kqueue: %d", got)
+		}
+		if got := p.result(t, "aio_return", notify); got != -eINVAL {
+			t.Errorf("aio_return before event: %d", got)
+		}
+		if count, _ := p.userKqueueReadyCount(kq, p.m.clock.now()); count != 1 {
+			t.Errorf("ready count = %d", count)
+		}
+		events := p.pollNotes(kq, 2)
+		if len(events) != 1 || events[0] != (kevent{ident: notify, filter: filterAIO, flags: 0x1135, fflags: 1, udata: 77, ext: [4]uint64{0, 4}}) {
+			t.Errorf("completion = %+v", events)
+		}
+		if len(p.pollNotes(kq, 2)) != 0 || p.aioOf(notify) != nil {
+			t.Error("consumed event left a completion")
+		}
 
 		// Several at once.
 		l := []uint64{block(fd, 3, 0, lioRead, 0, 0), 0, block(fd, 2, 4, lioWrite, 0, 0), block(ro, 1, 0, lioNop, 0, 0)}
@@ -128,14 +143,50 @@ func TestAio(t *testing.T) {
 		if a, b, c := p.result(t, "lio_listio", lioNowait, list, 2, 0), p.result(t, "lio_listio", 9, list, 2, 0), p.result(t, "lio_listio", lioWait, list, 33, 0); a != -eINVAL || b != -eINVAL || c != -eINVAL || len(p.aio) != 0 {
 			t.Errorf("lio_listio with one to do what there is not %d, in no way %d, of 33 %d, leaving %d", a, b, c, len(p.aio))
 		}
-		p.write(list, le64(block(fd, 1, 0, 3, 0, 0)))
-		stops("lio_listio of LIO_READV", "lio_listio", lioWait, list, 1, 0)
+		// A fault can leave both a byte count and an error. Reading into
+		// the second iovec itself must not change the copied vector.
+		const iov = buf + 512
+		vector := block(fd, 2, 0, lioReadv, 0, 0)
+		p.write(vector+16, le64(iov))
+		p.write(list, le64(vector))
+		p.write(iov, le64(iov+16, 3, buf, 2))
+		if got := p.result(t, "lio_listio", lioWait, list, 1, 0); got != 0 || p.result(t, "aio_return", vector) != 5 || string(p.read(buf, 2)) != "30" {
+			t.Errorf("overlapping vector: submit %d, second buffer %q", got, p.read(buf, 2))
+		}
+		p.write(iov, le64(buf, 3, 0, 1))
+		for _, op := range []string{"aio_readv", "aio_writev"} {
+			if got := p.result(t, op, vector); got != 0 || p.result(t, "aio_error", vector) != eFAULT || p.result(t, "aio_return", vector) != 3 {
+				t.Fatalf("%s with a bad second buffer: submit %d", op, got)
+			}
+			if got := p.result(t, op, block(fd, 1025, 0, 0, 0, 0)); got != -eINVAL {
+				t.Errorf("%s of 1025 vectors: %d", op, got)
+			}
+		}
 		same := block(fd, 1, 0, lioRead, 0, 0)
 		p.write(list, le64(same, same))
-		stops("lio_listio of one control block twice", "lio_listio", lioWait, list, 2, 0)
-		p.write(list, le64(block(fd, 1, 0, lioRead, sigevSignal, 30)))
-		stops("lio_listio that waits, of one with a signal", "lio_listio", lioWait, list, 1, 0)
-		stops("lio_listio not waiting, of one with a signal", "lio_listio", lioNowait, list, 1, 0)
+		if got := p.result(t, "lio_listio", lioWait, list, 2, 0); got != -eAGAIN || len(p.aio) != 1 {
+			t.Fatalf("duplicate: got %d with %d submitted", got, len(p.aio))
+		}
+		other = block(fd, 1, 0, lioRead, 0, 0)
+		p.write(list, le64(other, 1))
+		if got := p.result(t, "lio_listio", lioWait, list, 2, 0); got != -eFAULT || p.aioOf(other) != nil {
+			t.Fatalf("unreadable second block: got %d with %d submitted", got, len(p.aio))
+		}
+		p.write(list, le64(same, other))
+		if got := p.result(t, "lio_listio", lioNowait, list, 2, 0); got != -eAGAIN || p.aioOf(other) == nil {
+			t.Fatalf("outstanding first block: got %d with %d submitted", got, len(p.aio))
+		}
+		for _, cb := range []uint64{same, other} {
+			if got := p.result(t, "aio_return", cb); got != 1 {
+				t.Errorf("partial submission returned %d", got)
+			}
+		}
+		nop := block(fd, 1<<31, ^uint64(0), lioNop, 0, 0)
+		p.write(nop+16, le64(0))
+		p.write(list, le64(nop))
+		if got := p.result(t, "lio_listio", lioWait, list, 1, 0); got != 0 || p.result(t, "aio_return", nop) != 0 {
+			t.Fatalf("NOP without transfer fields: %d", got)
+		}
 
 		// 256 at most, and whose they are.
 		var kept []uint64
@@ -155,5 +206,33 @@ func TestAio(t *testing.T) {
 			t.Errorf("with one asked by another process: error %d, cancel %d", a, b)
 		}
 		p.m.procs = p.m.procs[:len(p.m.procs)-1]
+	})
+}
+
+func TestAioMachineLimit(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		fd := uint64(p.doOpen(GuestHome+"/limit", 0x202, 0600))
+		const cb, list = dataAddr, dataAddr + 256
+		p.write(cb, make([]byte, aiocbSize))
+		p.write(cb, le32(uint32(fd)))
+		p.write(cb+16, le64(dataAddr+512))
+		p.write(list, le64(cb))
+		// Model completed requests held by other processes without exhausting
+		// the native machine's shared queue.
+		for i := range aioMax / aioProcMax {
+			q := &Process{m: p.m, pid: p.pid + uint32(i) + 1, aio: make([]*aioEntry, aioProcMax)}
+			p.m.procs = append(p.m.procs, q)
+		}
+		if got := p.result(t, "aio_read", cb); got != -eAGAIN {
+			t.Errorf("aio_read at machine limit = %d", got)
+		}
+		if got := p.result(t, "lio_listio", lioWait, list, 1, 0); got != -eAGAIN || len(p.aio) != 0 {
+			t.Errorf("lio_listio at machine limit = %d, submitted %d", got, len(p.aio))
+		}
+		p.m.procs[len(p.m.procs)-1].exited = true
+		if got := p.result(t, "lio_listio", lioWait, list, 1, 0); got != 0 {
+			t.Errorf("lio_listio after process exit = %d", got)
+		}
 	})
 }

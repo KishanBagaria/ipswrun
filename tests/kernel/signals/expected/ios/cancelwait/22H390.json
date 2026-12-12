@@ -1,0 +1,7 @@
+{
+  "build": "22H390",
+  "cache_uuid": "EF0E3993-EA01-3DB0-82D5-F671453A1235",
+  "exit_code": 0,
+  "output": "read: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\npoll: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nselect: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsleep: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ndisabled: cancel 0 join 0 cancelled 1 cleanup 21 passed 2\ntestcancel: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\ncondition: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\njoin: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigwait: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsigsuspend: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\nsemaphore: cancel 0 join 0 cancelled 1 cleanup 21 passed 0\n",
+  "version": "18.7.12"
+}

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "null buffer: errno 0, return 0\nnegative offset: errno 0, return 0\ntoo large: errno 0, return 0\nunreadable: errno 14, returns -1 -1\nduplicate: errno 35, returns 1 1\noutstanding: errno 35, returns 1 1\nwait without list signal: errno 4, return 1, block 1 list 0\nwait with list signal: errno 4, return 1, block 1 list 0\nnowait without list signal: errno 0, return 1, block 0 list 0\nnowait with list signal: errno 0, return 1, block 0 list 1\nblocked: errno 0, return 1, pending 1\nignored: errno 0, return 1\npartial: errno 35, return 1, list 1\ninvalid block signal: errno 22\none slot: errno 35, returns 1 -1\n",
+  "version": "27.2.1"
+}

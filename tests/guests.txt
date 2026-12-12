@@ -66,6 +66,8 @@ detach	tests/kernel/proc	macos
 dev	tests/kernel/dev	macos,ios
 everyday	tests/kernel/files	macos,ios
 pathedges	tests/kernel/files	macos
+cancelstate	tests/kernel/signals	macos,ios
+cancelwait	tests/kernel/signals	macos,ios
 deafthread	tests/kernel/signals	macos,ios
 faults	tests/kernel/signals	macos,ios
 fifo	tests/kernel/io	macos,ios
@@ -73,6 +75,8 @@ fileflags	tests/kernel/files	macos,ios
 recycle	tests/kernel/files	macos,ios
 files	tests/kernel/files	macos,ios
 fork	tests/kernel/proc	macos,ios
+nice	tests/kernel/proc	macos,ios
+waitfault	tests/kernel/proc	macos,ios
 waitid	tests/kernel/proc	macos,ios
 groups	tests/kernel/signals	macos,ios
 handlers	tests/kernel/signals	macos,ios
@@ -110,6 +114,8 @@ tcpinfo	tests/kernel/sockets	macos,ios
 lookup	tests/kernel/sockets	macos,ios
 # locks is rangelocks, proclocks, locklist and getunlock, each a part of it (tests/suite.h).
 locks	tests/kernel/locks	macos,ios
+timedrange	tests/kernel/locks	macos,ios
+imagelocks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 inheritmem	tests/kernel/memory	macos,ios
 reallocate	tests/kernel/memory	macos,ios
@@ -188,6 +194,9 @@ taskport	tests/kernel/mach	macos,ios
 threadinfo	tests/kernel/mach	macos,ios
 tasktoken	tests/kernel/mach	macos,ios
 threadpolicy	tests/kernel/mach	macos,ios
+ulockargs	tests/kernel/mach	macos,ios
+ulockowner	tests/kernel/mach	macos,ios
+ulockshared	tests/kernel/mach	macos,ios
 threads	tests/kernel/mach	macos,ios
 rwcontend	tests/kernel/mach	macos,ios	--cpus 8
 trailing	tests/kernel/files	macos,ios
@@ -292,9 +301,19 @@ ownprot	tests/kernel/memory	macos,ios
 mincore	tests/kernel/memory	macos
 # nexus is signed with identityservicesd's entitlements of Skywalk (nexus.entitlements).
 nexus	tests/kernel/system	macos
+dirrecords	tests/kernel/files	macos,ios
+bulkentries	tests/kernel/files	macos,ios
+direntriesattr	tests/kernel/files	macos,ios
 oldcalls	tests/kernel/files	macos
 gated	tests/kernel/system	macos
+advice	tests/kernel/files	macos,ios
+cacheflags	tests/kernel/files	macos,ios
+reserve	tests/kernel/files	macos,ios
+seekimage	tests/kernel/files	macos,ios
 aio	tests/kernel/files	macos
+aiokqueue	tests/kernel/files	macos,ios
+aiolist	tests/kernel/files	macos,ios
+aiovec	tests/kernel/files	macos,ios
 linkpaths	tests/kernel/files	macos
 manymsgs	tests/kernel/sockets	macos
 openlock	tests/kernel/files	macos

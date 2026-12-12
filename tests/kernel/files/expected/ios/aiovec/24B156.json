@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "write: error 0, returned 7\nread: error 0, returned 7\nbuffers 0ab cdef, position 8\nlist write: error 0, returned 7\nlist short read: error 0, returned 2\nappend: error 0, returned 7\nbuffers fgb cdef, file 0abcdefgfgbcdef, append position 15\nunopened: refused 9\nread only: refused 9\nwrite only: refused 9\nnegative offset: refused 22\nno vectors: refused 22\nnull vector: refused 22\nunreadable vector: error 14, returned 0\nunreadable list vector: error 14, returned 0\n1024: error 0, returned 3\n1025: refused 22\nlarge count: refused 22\nbad second buffer: error 14, returned 3\nbad second write buffer: error 14, returned 3\noversized sum: error 22, returned 0\nbad buffer: error 14, returned 0\nbad write buffer: error 14, returned 0\nempty buffer: error 0, returned 0\noversized buffer: error 22, returned 0\n",
+  "version": "27.2.1"
+}

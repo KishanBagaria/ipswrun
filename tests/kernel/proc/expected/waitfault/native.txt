@@ -1,0 +1,16 @@
+no child: errno 10
+minimum pid: errno 22
+no event: zero
+unexpected wait4 bits: 0
+waitid stop: errno 14
+wait4 stop: errno 14
+retry stop: zero
+waitid continue: errno 14
+wait4 continue: errno 14
+retry continue: zero
+waitid exit: errno 14
+wait4 status: errno 14
+wait4 usage: errno 14
+status before usage fault: 15
+reap with all bits: child
+already reaped: errno 10

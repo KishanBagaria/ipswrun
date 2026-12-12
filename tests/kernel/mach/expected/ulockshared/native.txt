@@ -1,0 +1,3 @@
+child: wake 0 waited 0
+3: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0
+6: private 2 offset 2 conflict 33 wrong 33 wake 0 waited 0
