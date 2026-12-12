@@ -156,6 +156,11 @@ func (m *Machine) runMultiCore(timeout time.Duration) (err error) {
 	}
 
 	m.deadline = m.clock.now().Add(timeout)
+	if err := m.startLive(); err != nil {
+		return fmt.Errorf("the live display: %w", err)
+	}
+	defer m.stopLive()
+	m.startInput()
 	m.running = m.procs[0]
 	m.schedCond = sync.NewCond(&m.mu)
 	m.kextCond = sync.NewCond(&m.mu)
@@ -297,7 +302,21 @@ func (m *Machine) mcCoordinator() {
 
 		select {
 		case f := <-m.events:
-			m.mu.Lock()
+			// A kext's wait in place (runUntilWoken) holds the lock while it waits for just
+			// this: what the host brought is handed to it, and not held here for a lock that
+			// is not let go until it comes.
+			handed := false
+			for !m.mu.TryLock() {
+				if m.waitsForHost.Load() {
+					m.handed <- f
+					handed = true
+					break
+				}
+				time.Sleep(50 * time.Microsecond)
+			}
+			if handed {
+				continue
+			}
 			if !m.mcDone {
 				m.mcRunGuardedLocked(func() {
 					f()

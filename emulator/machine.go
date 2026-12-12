@@ -131,6 +131,10 @@ type Machine struct {
 	fifoPipes            map[hostFile]*pipe       // the named pipes that are open, by the file that names each (see fifos.go)
 	mappedFiles          map[hostFile]*mappedFile // the files that are mapped to be shared (see mappedfiles.go)
 	vnodeWatched         bool                     // a kqueue has watched a file for its changes (see kqvnode.go)
+	// handed is what the multi-core coordinator took from events while a thread that holds the
+	// lock waited for the host (waitsForHost), given to that thread (hostWait).
+	handed       chan func()
+	waitsForHost atomic.Bool
 	// nextDue is the nearest deadline the last sweep found still ahead, and dueTold the one a
 	// turn was last ended for: a process that enters the kernel once it has passed gives up its
 	// turn, as one that a timer's interrupt finds running does on a Mac.
@@ -379,9 +383,9 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if _, has := avpGfxAt[cfg.OS["model"]]; cfg.Live != "" && !has {
 		return nil, fmt.Errorf("a live display is for a device with a display that is modelled (--device VirtualMac2,1), and this is %q", cfg.OS["model"])
 	}
-	if cpus > 1 && (cfg.Live != "" || cfg.Window || len(cfg.Input) != 0) {
-		// limit(resource): a run's input, its live page and its window are for a machine of one CPU (--cpus 1): they were not tried with more
-		return nil, fmt.Errorf("a run's input, its live display and its window are for a machine of one CPU, and this has %d", cpus)
+	if cpus > 1 && cfg.Window {
+		// limit(resource): a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing
+		return nil, fmt.Errorf("a run's window is for a machine of one CPU, and this has %d", cpus)
 	}
 	if cfg.Window {
 		if _, has := avpGfxAt[cfg.OS["model"]]; !has {

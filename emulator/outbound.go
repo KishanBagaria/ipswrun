@@ -293,6 +293,7 @@ const hostChunk = 65536
 func (m *Machine) ensureEvents() {
 	if m.events == nil {
 		m.events, m.quit = make(chan func(), 64), make(chan struct{})
+		m.handed = make(chan func(), 1)
 	}
 	if m.hosts == nil {
 		m.hosts = map[*outbound]bool{}
@@ -316,6 +317,8 @@ func (m *Machine) hostEvents() {
 		select {
 		case f := <-m.events:
 			f()
+		case f := <-m.handed:
+			f()
 		default:
 			return
 		}
@@ -333,8 +336,13 @@ func (m *Machine) hostWait(limit time.Time) bool {
 	defer timer.Stop()
 	began := time.Now()
 	defer func() { spent.idle.Add(int64(time.Since(began))) }()
+	m.waitsForHost.Store(true)
+	defer m.waitsForHost.Store(false)
 	select {
 	case f := <-m.events:
+		f()
+		return true
+	case f := <-m.handed:
 		f()
 		return true
 	case <-timer.C:
