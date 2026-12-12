@@ -339,6 +339,8 @@ type snapFD struct {
 	Names     []string
 	DirInfo   map[string]listedEntry
 	SymTarget string
+	SymID     snapHostFile
+	SymIDLoc  hostFileLoc
 	SymLoc    hostFileLoc
 	SymSystem bool
 	SharedID  uint32
@@ -694,6 +696,9 @@ type snapRangeWait struct {
 	Seq        uint64
 	FollowsTID uint32
 	Woken      bool
+	Opening    bool
+	Number     uint64
+	Cut        bool
 }
 
 type snapPolling struct {
@@ -2650,6 +2655,7 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 	case *symlinkFD:
 		sfd.FDType = "symlink"
 		sfd.SymTarget = v.target
+		sfd.SymID, sfd.SymIDLoc = e.locOf(v.lockID)
 		sfd.Inode = v.inode
 		sfd.SymSystem = v.system
 		if v.root != nil {
@@ -3382,11 +3388,16 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		if th.rangeWait != nil {
 			rw := th.rangeWait
 			nhf, loc := e.locOf(rw.id)
+			if rw.cut != nil && loc.Unresolved {
+				// limit(snapshot): the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened.
+				return snapProcess{}, fmt.Errorf("cannot snapshot %s waiting to truncate a file outside the saved mounts", p.name)
+			}
 			sth.RangeWait = &snapRangeWait{
 				ID: nhf, Loc: loc, OwnerPID: rw.owner.pid, OwnerStID: e.statusID(rw.owner.file), OwnerWhole: rw.owner.whole,
 				From: rw.from, To: rw.to, Write: rw.write,
 				OnPID: rw.on.pid, OnStID: e.statusID(rw.on.file), OnWhole: rw.on.whole,
 				Seq: rw.seq, FollowsTID: e.threadID(e.rwThreads[rw.follows]), Woken: rw.woken,
+				Opening: rw.opening, Number: rw.number, Cut: rw.cut != nil,
 			}
 		}
 		if th.serving != nil {
@@ -4360,6 +4371,21 @@ func (d *snapDecoder) decode() error {
 	sm := &d.snap.state
 	m := d.m
 
+	// Promote files with pending truncation before remapping any lock IDs
+	// or opening read-only descriptors. All must refer to the writable copy.
+	for _, ps := range sm.Procs {
+		for _, ts := range ps.Threads {
+			if rw := ts.RangeWait; rw != nil && rw.Cut {
+				if rw.Loc.Unresolved || rw.Loc.MountIdx < 0 || rw.Loc.MountIdx >= len(m.mounts) {
+					return errors.New("missing snapshot mount for pending truncation")
+				}
+				if err := m.mounts[rw.Loc.MountIdx].ensureUpper(m, rw.Loc.Rel); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
 	// 1. Pre-allocate object tables so forward/cyclic references resolve cleanly.
 	for _, sh := range sm.Shared {
 		var s *sharedMemory
@@ -4650,6 +4676,25 @@ func (d *snapDecoder) decode() error {
 	for _, fdS := range sm.FDs {
 		if err := d.decodeFD(&fdS); err != nil {
 			return err
+		}
+	}
+	for _, ps := range sm.Procs {
+		for _, ts := range ps.Threads {
+			rw := ts.RangeWait
+			if rw == nil || !rw.Cut {
+				continue
+			}
+			hf, ok := d.proc(ps.ID).fds[rw.Number].(*hostFileFD)
+			if !ok || hf.host < 0 || hf.state != d.statuses[rw.OwnerStID] {
+				return errors.New("missing snapshot descriptor for pending truncation")
+			}
+			if hf.accessMode() == 0 {
+				writer, err := openCutWriter(m.mounts[rw.Loc.MountIdx].root, rw.Loc.Rel, hf.host)
+				if err != nil {
+					return fmt.Errorf("reopen for pending truncation: %w", err)
+				}
+				hf.cutWriter = writer
+			}
 		}
 	}
 	// File descriptors & job sockets.
@@ -5459,6 +5504,9 @@ func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 		v.shared = d.shared(fdS.SharedID)
 	case *symlinkFD:
 		v.target = fdS.SymTarget
+		if fdS.SymID != (snapHostFile{}) {
+			v.lockID = d.remapHF(fdS.SymID, fdS.SymIDLoc)
+		}
 		v.inode = fdS.Inode
 		v.system = fdS.SymSystem
 		if !fdS.SymSystem && fdS.SymLoc.MountIdx >= 0 && fdS.SymLoc.MountIdx < len(d.m.mounts) {
@@ -5984,6 +6032,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				from:  rw.From, to: rw.To, write: rw.Write,
 				on:  lockOwner{pid: rw.OnPID, file: d.statuses[rw.OnStID], whole: rw.OnWhole},
 				seq: rw.Seq, woken: rw.Woken,
+				opening: rw.Opening, number: rw.Number,
+			}
+			if rw.Cut {
+				th.rangeWait.cut = p
 			}
 		}
 		th.cwd = ts.Cwd

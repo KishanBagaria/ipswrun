@@ -53,7 +53,7 @@ type rangeWait struct {
 	// it opened, which is its answer once it has the lock and is closed if it never does.
 	opening bool
 	number  uint64
-	then    func() int64 // and what it has still to do then, which may fail (see openLocked)
+	cut     *Process // process to truncate the file once it has the lock (see openLocked)
 }
 
 const (
@@ -401,8 +401,8 @@ func (m *Machine) retryRanges() {
 			next.answer.x0 = w.number
 		}
 		next.wake()
-		if w.then != nil {
-			if r := w.then(); r < 0 {
+		if w.cut != nil {
+			if r := w.cut.cutOpen(w.number, w.owner.file); r < 0 {
 				next.answer = &result{x0: uint64(-r), carry: true}
 			}
 		}
@@ -599,6 +599,12 @@ func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 			return hostErrno(err)
 		}
 		id = hostFileOf(&st)
+	case *symlinkFD:
+		id = td.lockID
+		if id == (hostFile{}) {
+			p.unimplemented("a whole-file lock on a link without a backing inode", a)
+			return -eNOSYS
+		}
 	case *ttyFD:
 		if td.own {
 			p.unimplemented("a lock on the whole of what is no file, no directory and no terminal", a)

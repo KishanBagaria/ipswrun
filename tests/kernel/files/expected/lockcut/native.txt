@@ -1,0 +1,23 @@
+held 0 result -35
+held size 6
+denied held 0 result -13
+denied 0 result -13
+denied size 6
+lock 10 size 0 mode 0 write -9 truncate -22 competing -35
+lock 20 size 0 mode 0 write -9 truncate -22 competing -35
+lock 30 size 0 mode 0 write -9 truncate -22 competing -35
+new 200 result 0
+directory 0 result -21
+directory 1 result -21
+directory 100000 result -21
+link 100 result -62
+link itself result 0 length 4 target size 6
+link conflict 200020 result -35
+link again 200020 result 0
+fifo 0 result -45
+fifo 2 result -45
+null 0 result 0
+null 1 result 0
+zero 2 result 0
+waiting size 6
+unlinked status 0

@@ -318,8 +318,9 @@ type dirLister interface {
 type hostFileFD struct {
 	fdBase
 	dirCursor
-	host    int
-	fseGone *fsePart // of a file unlinked while it was open and its changes watched: what it was
+	host      int
+	cutWriter *os.File // only while an O_RDONLY | O_TRUNC open waits for its lock
+	fseGone   *fsePart // of a file unlinked while it was open and its changes watched: what it was
 }
 
 func (f *hostFileFD) accessMode() uint64 { return hostAccessMode(f.host) }
@@ -515,8 +516,12 @@ func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
 		}
 		return 0
 	}
+	return f.truncateWith(p, f.host, length)
+}
+
+func (f *hostFileFD) truncateWith(p *Process, writer int, length uint64) int64 {
 	p.m.beforeRead(f.host)
-	r := hostCall(syscall.Ftruncate(f.host, int64(length)))
+	r := hostCall(syscall.Ftruncate(writer, int64(length)))
 	p.m.afterWrite(f.host)
 	if r == 0 {
 		p.trimWrittenPages(f.host)
@@ -844,6 +849,7 @@ func (f *cacheFile) filtered(filter int16, _ kevent) (int64, bool, int64, bool) 
 type symlinkFD struct {
 	fdBase
 	target string
+	lockID hostFile
 	root   *os.Root
 	rel    string
 	inode  *Inode
@@ -2059,14 +2065,11 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 			return -ePERM
 		}
 	}
-	locks, cuts := flags&(oSharedLock|oExclusiveLock) != 0, uint64(0)
+	locks := flags&(oSharedLock|oExclusiveLock) != 0
 	if _, descriptor := p.descriptorAt(path); descriptor {
 		locks = false // one more of an open file, which is neither locked nor cut: from the source (dupfdopen)
 	}
-	if locks { // what is to be cut to nothing is cut once the lock is had
-		cuts = flags & oTruncate
-	}
-	n := p.openPath(path, flags&^cuts, mode)
+	n := p.openPath(path, flags, mode)
 	if n >= 0 && flags&oCloexec != 0 && p.current.state == runnable { // one that waits to open a named pipe has marked its own
 		p.cloexec[uint64(n)] = true
 	}
@@ -2074,7 +2077,7 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 		p.noFork(uint64(n), true)
 	}
 	if n >= 0 && locks && p.current.state == runnable { // a waiting FIFO checks its lock on wake
-		return p.openLocked(uint64(n), flags, cuts != 0)
+		return p.openLocked(uint64(n), flags)
 	}
 	return n
 }
@@ -2089,26 +2092,30 @@ const (
 // source has it (open1 in bsd/vfs/vfs_syscalls.c): the lock is flock's, exclusive if both are
 // asked for; an open told not to wait is EAGAIN where another has it, and nothing is open; one
 // that waits is given its descriptor when it has the lock; and a file to be cut to nothing is
-// cut only then, the file that was opened whatever has its name by then. Not measured, and
-// stopping: cutting what is no file of the home's or a mount's opened to be
-// written, which the kernel refuses or allows before it asks for the lock.
-func (p *Process) openLocked(n, flags uint64, cuts bool) int64 {
-	hf, host := p.fds[n].(*hostFileFD)
-	if cuts && (!host || hf.device() || hf.accessMode() == 0) {
-		p.closeFD(n)
-		p.unimplemented("an open that asks for a lock and is to cut to nothing what is no file opened to be written", []uint64{flags})
-		return -eNOSYS
+// cut only then, the file that was opened whatever has its name by then. As measured by lockcut.c,
+// O_RDONLY still requires permission to truncate but grants no write access afterwards.
+func (p *Process) openLocked(n, flags uint64) int64 {
+	cuts := flags&oTruncate != 0
+	if cuts {
+		hf, host := p.fds[n].(*hostFileFD)
+		sf, link := p.fds[n].(*symlinkFD)
+		switch {
+		case host && hf.isRegularFile():
+			// A new read-only file was created empty. Existing ones have a writer.
+			cuts = hf.cutWriter != nil || hf.accessMode() != 0
+		case host && (hf.path == "/dev/null" || hf.path == "/dev/zero"):
+			cuts = false
+		case link && sf.root != nil:
+			cuts = false // O_SYMLINK changes neither the link nor its target
+		default:
+			p.closeFD(n)
+			p.unimplemented("O_TRUNC with a lock on an unmeasured device or synthetic file", []uint64{flags})
+			return -eNOSYS
+		}
 	}
 	how := uint64(lockShared)
 	if flags&oExclusiveLock != 0 {
 		how = lockExclusive
-	}
-	cut := func() int64 {
-		if r := hf.ftruncate(p, 0); r < 0 {
-			p.closeFD(n)
-			return r
-		}
-		return int64(n)
 	}
 	r := p.lockWhole([]uint64{n, how | lockNonblock}, true)
 	switch {
@@ -2121,16 +2128,55 @@ func (p *Process) openLocked(n, flags uint64, cuts bool) int64 {
 			return r
 		}
 		if w := p.current.rangeWait; w != nil && cuts {
-			w.then = cut
+			w.cut = p
 		}
 		return int64(n)
 	case r < 0:
 		p.closeFD(n)
 		return r
 	case cuts:
-		return cut()
+		return p.cutOpen(n, p.fds[n].base().status())
 	}
 	return int64(n)
+}
+
+func (p *Process) cutOpen(n uint64, owner *status) int64 {
+	hf, ok := p.fds[n].(*hostFileFD)
+	if !ok || hf.state != owner {
+		return -eBADF
+	}
+	writer := hf.host
+	if f := hf.cutWriter; f != nil {
+		writer = int(f.Fd())
+		hf.cutWriter = nil
+		defer f.Close()
+	}
+	if r := hf.truncateWith(p, writer, 0); r < 0 {
+		p.closeFD(n)
+		return r
+	}
+	return int64(n)
+}
+
+// Pin the same file for truncation even if it is unlinked while waiting.
+// Never give the guest this second descriptor.
+func openCutWriter(root *os.Root, rel string, h int) (*os.File, error) {
+	writer, err := root.OpenFile(rel, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	var read, write syscall.Stat_t
+	if err = syscall.Fstat(h, &read); err == nil {
+		err = syscall.Fstat(int(writer.Fd()), &write)
+	}
+	if err == nil && hostFileOf(&read) != hostFileOf(&write) {
+		err = syscall.EAGAIN
+	}
+	if err != nil {
+		writer.Close()
+		return nil, err
+	}
+	return writer, nil
 }
 
 func (p *Process) openPath(path string, flags, mode uint64) int64 {
@@ -2152,6 +2198,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 	if n, ok := p.openTerminal(path, flags); ok {
 		return n
 	}
+	delayed := flags&oTruncate != 0 && flags&(oSharedLock|oExclusiveLock) != 0
 	const noFollow, symlink = 0x100, 0x200000 // O_NOFOLLOW, O_SYMLINK
 	if flags&symlink != 0 && !asDirectory(path) {
 		if sf, errno, matched := p.openSymlink(path, flags); matched {
@@ -2195,7 +2242,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		if (t.path == GuestExe || strings.HasPrefix(t.path, GuestHooks)) && flags&(3|0x200|0x400) != 0 { // the user's file: not written, created or truncated
 			return -eACCES
 		}
-		if mf := p.m.mappedAt(t); mf != nil && flags&0x400 != 0 { // O_TRUNC of a file that is mapped
+		if mf := p.m.mappedAt(t); mf != nil && flags&0x400 != 0 && !delayed { // O_TRUNC of a file that is mapped
 			defer p.m.reload(mf)
 		}
 		hostFlags := int(flags & 3)
@@ -2207,9 +2254,13 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				hostFlags |= m.host
 			}
 		}
+		if delayed {
+			hostFlags &^= syscall.O_TRUNC
+		}
 		var (
-			h   int
-			err error
+			h      int
+			err    error
+			writer *os.File
 		)
 		if t.root != nil {
 			// A file it creates has the mode asked for less the guest's umask, not the host's.
@@ -2232,6 +2283,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				info, errno := p.describe(hostFD, t.path, 0, nil, func(is *syscall.Stat_t) error {
 					return t.statRaw(flags&(noFollow|symlink) == 0, is)
 				})
+				if errno == 0 && info.mode&syscall.S_IFMT == syscall.S_IFDIR && flags&oTruncate != 0 {
+					return -eISDIR
+				}
 				if errno == 0 && info.mode&syscall.S_IFMT != syscall.S_IFDIR && info.mode&syscall.S_IFMT != syscall.S_IFLNK && !p.permits(info, want) {
 					return -eACCES
 				}
@@ -2294,6 +2348,12 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				}
 				p.created(t)
 			}
+			if err == nil && delayed && !created && flags&3 == 0 {
+				writer, err = openCutWriter(t.root, t.rel, h)
+				if err != nil {
+					syscall.Close(h)
+				}
+			}
 		} else {
 			h, err = syscall.Open(t.host, hostFlags|syscall.O_CLOEXEC, uint32(mode&0o777))
 		}
@@ -2301,8 +2361,17 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			p.note("  open %s failed: %v", path, err)
 			return hostErrno(err)
 		}
-		opened = &hostFileFD{fdBase: fdBase{path: t.path}, host: h}
+		hf := &hostFileFD{fdBase: fdBase{path: t.path}, host: h, cutWriter: writer}
+		if delayed && t.root == nil && !hf.device() {
+			syscall.Close(h)
+			p.unimplemented("O_TRUNC with a lock on a host file outside a writable mount", []uint64{flags})
+			return -eNOSYS
+		}
+		opened = hf
 		opened.base().status().descriptors = 1
+		if delayed {
+			flags &^= oTruncate
+		}
 		if flags&0x400 != 0 {
 			p.trimWrittenPages(h)
 			p.m.fileChangedHost(h)
@@ -3232,51 +3301,48 @@ func (p *Process) onSystem(t target) bool {
 // of those asked: its owner by the owner's bits alone, its group by the group's, the rest by
 // the others', as measured. A group is the file's if the process is in it at all (from the
 // source). A file's access control list is asked first, and what it neither allows nor denies
-// is left to the mode (see evaluateACL). To write a directory is to add a file to it, or a
-// directory, or to take a name out, which a list may say apart, and which is not known here:
-// a list that says them apart stops. From the source and not measured: root may read and write
+// is left to the mode (see evaluateACL). Directory W_OK asks for both adding a file and adding a
+// subdirectory, independent of deleting a child (XNU access1, diracl.c).
+// From the source and not measured: root may read and write
 // anything, and run what anyone may run and any directory, whatever a list says.
 func (p *Process) permits(info fileInfo, want uint16) bool {
+	writes := uint32(rightWriteData)
+	if info.mode&syscall.S_IFMT == syscall.S_IFDIR {
+		writes |= rightAppendData
+	}
+	return p.permitsRights(info, want, writes)
+}
+
+// access_extended can ask for individual rights instead of W_OK.
+func (p *Process) permitsRights(info fileInfo, want uint16, writes uint32) bool {
 	uid, gid := p.m.user.uid, p.m.user.gid
 	if info.owner != nil {
 		uid, gid = info.owner.UID, info.owner.GID
 	}
 	if info.acl != nil && p.uid != 0 {
-		writes := []uint32{rightWriteData}
-		if info.mode&syscall.S_IFMT == syscall.S_IFDIR && want&2 != 0 {
-			writes = []uint32{rightWriteData, rightAppendData, rightDeleteChild}
+		rights := uint32(0)
+		if want&4 != 0 {
+			rights |= rightReadData
 		}
-		var verdicts []bool
-		for _, write := range writes {
-			rights := uint32(0)
-			if want&4 != 0 {
-				rights |= rightReadData
-			}
-			if want&2 != 0 {
-				rights |= write
-			}
-			if want&1 != 0 {
-				rights |= rightExecute
-			}
-			result := p.evaluateACL(info.acl, Owner{uid, gid}, rights)
-			left := uint16(0)
-			if result.residual&rightReadData != 0 {
-				left |= 4
-			}
-			if result.residual&(rightWriteData|rightAppendData|rightDeleteChild) != 0 {
-				left |= 2
-			}
-			if result.residual&rightExecute != 0 {
-				left |= 1
-			}
-			owners := p.uid == uid && p.ignoresPermissions() // past a denial, as past the mode
-			verdicts = append(verdicts, result.allowed || owners || !result.denied && p.permitsByMode(info, uid, gid, left))
+		if want&2 != 0 {
+			rights |= writes
 		}
-		if slices.Contains(verdicts, true) && slices.Contains(verdicts, false) {
-			p.unimplemented("whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out", []uint64{uint64(want)})
-			return false
+		if want&1 != 0 {
+			rights |= rightExecute
 		}
-		return verdicts[0]
+		result := p.evaluateACL(info.acl, Owner{uid, gid}, rights)
+		left := uint16(0)
+		if result.residual&rightReadData != 0 {
+			left |= 4
+		}
+		if result.residual&writes != 0 {
+			left |= 2
+		}
+		if result.residual&rightExecute != 0 {
+			left |= 1
+		}
+		owners := p.uid == uid && p.ignoresPermissions() // past a denial, as past the mode
+		return result.allowed || owners || !result.denied && p.permitsByMode(info, uid, gid, left)
 	}
 	return p.permitsByMode(info, uid, gid, want)
 }
@@ -3351,8 +3417,8 @@ func (p *Process) directoryOf(path string) (fileInfo, bool) {
 		return fileInfo{}, false
 	}
 	_, dir, errno := p.describePath("stat", pathpkg.Dir(whole), true)
-	// A directory with an access control list is not judged: its list is asked before its
-	// mode, and whom an entry is for only opendirectoryd says, which is not asked here.
+	// limit(divergence): adding or removing a name skips the parent directory's ACL.
+	// Those operations check individual rights, distinct from W_OK (see permits).
 	return dir, errno == 0 && dir.mode&syscall.S_IFMT == syscall.S_IFDIR && dir.acl == nil
 }
 
@@ -3370,7 +3436,7 @@ func (p *Process) mayOpen(t target, flags uint64) int64 {
 	switch directory := info.mode&syscall.S_IFMT == syscall.S_IFDIR; {
 	case flags&0xA00 == 0xA00:
 		return -eEXIST
-	case directory && how != 0:
+	case directory && (how != 0 || flags&oTruncate != 0):
 		return -eISDIR
 	case (how != 0 || flags&0x400 != 0) && p.onSystem(t):
 		return systemRefusal(t)
@@ -3494,7 +3560,7 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 					infoUID = info.owner.UID
 				}
 				switch {
-				case e.flags&(extWrite|extAppend|extRmfile) != 0 && !p.permits(info, 2):
+				case e.flags&(extWrite|extAppend|extRmfile) != 0 && !p.permitsRights(info, 2, (e.flags&(extWrite|extAppend|extRmfile))>>8):
 					errno = -eACCES
 				case e.flags&extChown != 0 && p.uid != 0:
 					errno = -eACCES
@@ -3513,7 +3579,7 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 						errno = perr
 					case p.onSystem(pt):
 						errno = -eROFS
-					case !p.permits(pinfo, 2):
+					case !p.permitsRights(pinfo, 2, rightDeleteChild):
 						errno = -eACCES
 					case pinfo.mode&0o1000 != 0 && p.uid != 0 && infoUID != p.uid && pinfoUID != p.uid:
 						errno = -eACCES
@@ -4607,7 +4673,7 @@ func (p *Process) openSymlink(path string, flags uint64) (*symlinkFD, int64, boo
 			if err != nil {
 				return nil, hostErrno(err), true
 			}
-			sf = &symlinkFD{fdBase: fdBase{path: t.path}, target: to, root: t.root, rel: t.rel}
+			sf = &symlinkFD{fdBase: fdBase{path: t.path}, target: to, root: t.root, rel: t.rel, lockID: hostFileOf(&st)}
 		default:
 			return nil, 0, false
 		}

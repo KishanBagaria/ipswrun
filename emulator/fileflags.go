@@ -102,6 +102,10 @@ func (f *hostFileFD) hostDup() (*hostFileFD, error) {
 // hostClose closes a descriptor of the host's that hostDup or an open made. The locks the open
 // file holds on parts of files go with its last descriptor.
 func (p *Process) hostClose(f *hostFileFD) {
+	if f.cutWriter != nil { // interrupted or failed open waiting for its lock
+		f.cutWriter.Close()
+		f.cutWriter = nil
+	}
 	s := f.status()
 	if s.descriptors == 1 && s.written {
 		if info, errno := p.describeFD(f); errno == 0 {
