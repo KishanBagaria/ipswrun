@@ -472,12 +472,12 @@ func TestIOPolicy(t *testing.T) {
 		}
 		p.write(param, le32(0, 3, 0)) // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, never set
 		p.result(t, "iopolicysys", 1, param)
-		if got := p.u32(param + 8); got != 0 {
-			t.Errorf("an unset policy reads %d", got)
+		if got := p.u32(param + 8); got != 2 {
+			t.Errorf("initial materialization policy reads %d, want 2", got)
 		}
 		// IGNORE_PERMISSIONS, for the entitled: a file's owner is then past its mode.
 		mine := fileInfo{mode: 0o100000, owner: &Owner{UID: 501, GID: 20}}
-		p.uid, p.entitlements = 501, "com.apple.private.vfs.authorized-access"
+		p.uid, p.entitlements = 501, "<plist><dict><key>com.apple.private.vfs.authorized-access</key><true/></dict></plist>"
 		p.write(param, le32(0, 7, 1))
 		if p.permits(mine, 6) {
 			t.Error("a file of mode 0 let its owner in before the policy was set")
@@ -497,7 +497,7 @@ func TestIOPolicy(t *testing.T) {
 		if got := p.result(t, "iopolicysys", 2, param); got != -ePERM {
 			t.Errorf("skipping mtime updates without the entitlement: %d", got)
 		}
-		p.entitlements = "com.apple.private.vfs.skip-mtime-updates"
+		p.entitlements = "<plist><dict><key>com.apple.private.vfs.skip-mtime-updates</key><true/></dict></plist>"
 		if got := p.result(t, "iopolicysys", 2, param); got != 0 {
 			t.Errorf("skipping mtime updates: %d", got)
 		}
@@ -508,6 +508,17 @@ func TestIOPolicy(t *testing.T) {
 		p.result(t, "iopolicysys", 1, param)
 		if got := p.u32(param + 8); got != 1 {
 			t.Errorf("skipping mtime updates reads back %d", got)
+		}
+		p.write(param, le32(0, 13, 1))
+		for _, value := range []string{"<false/>", "<true/>"} {
+			p.entitlements = "<plist><dict><key>com.apple.private.vfs.support-long-paths</key>" + value + "</dict></plist>"
+			want := int64(-ePERM)
+			if value == "<true/>" {
+				want = 0
+			}
+			if got := p.result(t, "iopolicysys", 2, param); got != want {
+				t.Errorf("long paths with %s: %d, want %d", value, got, want)
+			}
 		}
 		p.entitlements = ""
 		p.write(param, le32(0, 2, 1)) // IOPOL_TYPE_VFS_ATIME_UPDATES

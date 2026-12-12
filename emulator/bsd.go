@@ -1898,11 +1898,6 @@ func sysPtrace(p *Process, a []uint64) int64 {
 	return -eINVAL
 }
 
-// sysIopolicysys sets and reads back a process's or thread's I/O policies (iopolicy_set and
-// _get). A disk policy only changes how soon I/O is done, which nothing here can tell. The
-// policy of what a file system shows of access times would change what the guest sees, and
-// stops the run when set. IGNORE_PERMISSIONS is kept, and asked of where a
-// file's permissions are.
 // ignoresPermissions says whether the process, or the thread asking, has set IGNORE_PERMISSIONS:
 // the kernel then lets a file's owner past its mode and past a denial of its list.
 func (p *Process) ignoresPermissions() bool {
@@ -1912,75 +1907,147 @@ func (p *Process) ignoresPermissions() bool {
 	return p.current != nil && p.iopolicies[[2]uint32{1<<16 | uint32(p.current.port), 7}] == 1
 }
 
+// XNU kern_resource.c has separate scope, entitlement and value checks
+// per VFS policy. Their order is observable (tests/kernel/proc/iopolvfs.c).
 func sysIopolicysys(p *Process, a []uint64) int64 {
-	const get, set = 1, 2 // IOPOL_CMD_GET and _SET
-	b := p.read(a[1], 12) // struct _iopol_param_t: scope, type, policy
+	const get, set = 1, 2
+	if !p.readableAll(a[1], 12) {
+		return -eFAULT
+	}
+	b := p.read(a[1], 12)
 	scope, kind, policy := le.Uint32(b), le.Uint32(b[4:]), le.Uint32(b[8:])
+	p.note("  iopolicysys cmd %d scope %d type %d policy %d", a[0], scope, kind, policy)
+	if scope > 2 || scope == 2 && kind != 0 || kind > 15 {
+		return -eINVAL
+	}
+	switch kind {
+	case 1, 4, 5, 6, 9, 10, 11, 12:
+		if scope != 0 {
+			return -eINVAL
+		}
+	}
 	key := [2]uint32{scope, kind}
-	if scope == 1 { // IOPOL_SCOPE_THREAD: the thread's own
+	if scope == 1 {
 		key[0] = 1<<16 | uint32(p.current.port)
 	}
-	p.note("  iopolicysys cmd %d scope %d type %d policy %d", a[0], scope, kind, policy)
-	switch {
-	case scope > 2:
-		return -eINVAL
-	case kind == 7 && scope == 2:
-		// IGNORE_PERMISSIONS is a process's or a thread's (iopolicysys_vfs_ignore_node_permissions).
-		return -eINVAL
-	case a[0] == set && kind == 7 && !strings.Contains(p.entitlements, "com.apple.private.vfs.authorized-access"):
-		// IGNORE_PERMISSIONS is for a program entitled to it: any other is refused, root's
-		// too, as measured (macOS 27.2.1).
-		return -ePERM
-	case a[0] == set && kind == 7:
-		// It lets the owner of a file past the file's mode and its access control list
-		// (vnode_authorize in bsd/vfs/vfs_subr.c; see ignoresPermissions), and any policy but
-		// on and off changes nothing.
-		// limit(unmeasured): what IGNORE_PERMISSIONS lets a file's owner do is from the source; no program here can be signed with the entitlement.
-		if policy > 1 {
-			break
+	switch a[0] {
+	case get:
+		value, configured := p.iopolicies[key]
+		if kind == 3 && scope == 0 && !configured {
+			// The native command inherits materialization enabled. Resetting
+			// the process policy explicitly instead selects OFF.
+			value = 2
 		}
-		if p.iopolicies == nil {
-			p.iopolicies = map[[2]uint32]uint32{}
+		if kind == 8 && value == 2 { // thread override reads as off
+			value = 0
 		}
-		p.iopolicies[key] = policy
-	case kind == 8 && scope == 2:
-		return -eINVAL // SKIP_MTIME_UPDATE is a process's or a thread's too
-	case a[0] == set && kind == 8:
-		// iopolicysys_vfs_skip_mtime_update: on, off, or for a thread to be apart from its
-		// process's (2), and for the entitled, as measured of a program that is not (macOS 27.2).
-		switch {
-		case policy > 2:
-			return -eINVAL
-		case !strings.Contains(p.entitlements, "com.apple.private.vfs.skip-mtime-updates"):
-			return -ePERM
-		case scope == 0 && policy == 2:
-			return -eINVAL
+		le.PutUint32(b[8:], value)
+		if !p.writes(a[1], b) {
+			return -eFAULT
 		}
-		// limit(diverge): a process that has set SKIP_MTIME_UPDATE (fileproviderd) still moves the modification time of a file it writes: the times are the host's, and where the file system leaves them is not in the kernel's source.
-		if p.iopolicies == nil {
-			p.iopolicies = map[[2]uint32]uint32{}
-		}
-		p.iopolicies[key] = policy
-	case a[0] == get && kind == 8:
-		on := uint32(0) // on or off; a thread set apart reads off
-		if p.iopolicies[key] == 1 {
-			on = 1
-		}
-		p.write(a[1]+8, le32(on))
-	case a[0] == set && kind == 2: // ATIME_UPDATES
-
-		p.unimplemented("iopolicysys of a policy that changes what files show", a)
-		return -eNOSYS
-	case a[0] == set:
-		if p.iopolicies == nil {
-			p.iopolicies = map[[2]uint32]uint32{}
-		}
-		p.iopolicies[key] = policy
-	case a[0] == get:
-		p.write(a[1]+8, le32(p.iopolicies[key])) // IOPOL_DEFAULT until set
+		return 0
+	case set:
 	default:
 		return -eINVAL
 	}
+
+	switch kind {
+	case 1, 4, 6: // HFS case sensitivity, statfs data volume, content protection
+		if policy > 1 && !(kind == 6 && policy == 2) {
+			return -eINVAL
+		}
+		if p.uid != 0 && !p.hasEntitlementAny("com.apple.private.iopol.case_sensitivity") {
+			return -ePERM
+		}
+		if policy != 0 {
+			p.unimplemented("privileged VFS policy changing case, volume visibility or content protection", a)
+			return -eNOSYS
+		}
+	case 2: // ATIME_UPDATES
+		if policy > 1 {
+			return -eINVAL
+		}
+		if policy == 1 {
+			p.unimplemented("iopolicysys of a policy that changes what files show (access times)", a)
+			return -eNOSYS
+		}
+	case 3: // MATERIALIZE_DATALESS_FILES
+		if policy > 2 {
+			return -eINVAL
+		}
+		if scope == 0 && policy == 0 {
+			policy = 1
+		}
+	case 5: // TRIGGER_RESOLVE
+		if policy > 1 {
+			return -eINVAL
+		}
+	case 7: // IGNORE_PERMISSIONS
+		if !p.hasEntitlementAny("com.apple.private.vfs.authorized-access") {
+			return -ePERM
+		}
+		// limit(unmeasured): XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes.
+		if policy > 1 {
+			return 0
+		}
+	case 8: // SKIP_MTIME_UPDATE
+		if policy > 2 {
+			return -eINVAL
+		}
+		if !p.hasEntitlementAny("com.apple.private.vfs.skip-mtime-updates") {
+			return -ePERM
+		}
+		if scope == 0 && policy == 2 {
+			return -eINVAL
+		}
+		// limit(diverge): SKIP_MTIME_UPDATE still leaves modification times under host filesystem control.
+	case 9: // ALLOW_LOW_SPACE_WRITES
+		// limit(diverge): Low-space and reserve access policies are recorded, but host free-space allocation still applies.
+		if !p.hasEntitlementAny("com.apple.private.vfs.allow-low-space-writes") {
+			return -ePERM
+		}
+		if policy > 1 {
+			return 0
+		}
+	case 10: // DISALLOW_RW_FOR_O_EVTONLY
+		if !p.hasEntitlementAny("com.apple.private.vfs.disallow-rw-for-o-evtonly") {
+			return -ePERM
+		}
+		if policy != 1 {
+			return -eINVAL
+		}
+		p.unimplemented("enforcing the entitled O_EVTONLY read/write restriction", a)
+		return -eNOSYS
+	case 11, 12: // ALTLINK and NOCACHE_WRITE_FS_BLKSIZE can only be enabled.
+		// limit(diverge): ALTLINK and uncached write block size are readable but do not change host filesystem behavior.
+		if policy != 1 {
+			return -eINVAL
+		}
+	case 13: // SUPPORT_LONG_PATHS
+		if policy > 1 {
+			return -eINVAL
+		}
+		if !p.hasEntitlementAny("com.apple.private.vfs.support-long-paths") {
+			return -ePERM
+		}
+	case 14: // ENTITLED_RESERVE_ACCESS
+		if !p.hasEntitlementAny("com.apple.private.vfs.entitled-reserve-access") {
+			return -ePERM
+		}
+		if policy > 1 {
+			return -eINVAL
+		}
+	case 15: // newer than public XNU
+		if policy <= 3 {
+			return -eINVAL
+		}
+		p.unimplemented("iopolicysys type 15 with an unmeasured policy", a)
+		return -eNOSYS
+	}
+	if p.iopolicies == nil {
+		p.iopolicies = map[[2]uint32]uint32{}
+	}
+	p.iopolicies[key] = policy
 	return 0
 }
 

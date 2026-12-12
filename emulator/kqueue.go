@@ -337,7 +337,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
 		p.armNote(n)
 		q.changes++
-	case filterRead, filterWrite:
+	case filterRead, filterWrite, filterExcept:
+		if sf, ok := p.fds[c.ident].(*socketFD); ok && sf.sock.tcpProto() != nil {
+			n.event.fflags, n.event.data = c.fflags, c.data
+			n.fresh = true
+		}
 		if _, pipe := p.fds[c.ident].(*pipeFD); pipe {
 			// filt_pipereadtouch and filt_pipewritetouch replace both
 			// saved fields, even on an EV_ENABLE without EV_ADD.
@@ -378,15 +382,18 @@ func (p *Process) newNote(n *knote) int64 {
 	}
 	// The watches that are of a descriptor and not for reading or writing, as measured of
 	// fifteen kinds: of a file's changes (EVFILT_VNODE), a pipe, a socket and a kqueue are none
-	// (EINVAL); for what is out of the ordinary (EVFILT_EXCEPT) a socket is watched and nothing
-	// is told, there being nothing sent out of band here; of a socket's own events
+	// (EINVAL); for what is out of the ordinary (EVFILT_EXCEPT) TCP reports its mark
+	// and other sockets have no out-of-band data; of a socket's own events
 	// (EVFILT_SOCK) a Mac tells at once, and that stops.
-	if f := p.fds[c.ident]; f != nil && isNoFileFD(f) && (c.filter == filterVnode || c.filter == -13 || c.filter == -15) {
+	if f := p.fds[c.ident]; f != nil && isNoFileFD(f) && (c.filter == filterVnode || c.filter == -13 || c.filter == filterExcept) {
 		sf, isSock := f.(*socketFD)
 		switch {
 		case c.filter == filterVnode:
 			return -eINVAL
 		case !isSock: // by the last case below
+		case c.filter == filterExcept && sf.sock.tcpProto() != nil:
+			n.fresh = true
+			return 0
 		case c.filter == -13, !sf.sock.proto.acceptsExcept():
 			p.unimplemented("a kqueue's watch of a socket's own events (EVFILT_SOCK), or of a control socket for what is out of the ordinary", nil)
 			return -eNOSYS
@@ -624,7 +631,7 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			} else {
 				n.once = true
 			}
-		case filterRead, filterWrite:
+		case filterRead, filterWrite, filterExcept:
 			f := p.fds[n.event.ident]
 			if f == nil {
 				gone = true
@@ -648,7 +655,8 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 				gone = true
 				break
 			}
-			data, ended, least, _ := f.filtered(n.event.filter, n.event)
+			data, ended, least, flags := n.descriptorStatus(f)
+			event.fflags = flags
 			// One watched for what is new is told when it is first watched and when
 			// something has since happened that could make it ready; what happened while
 			// it was not ready is not told later, as measured.
@@ -851,7 +859,7 @@ func (p *Process) fdClosedKevents(n uint64) {
 			continue
 		}
 		q.notes = slices.DeleteFunc(q.notes, func(note *knote) bool {
-			return (note.event.filter == filterRead || note.event.filter == filterWrite || note.event.filter == filterSock) && note.event.ident == n
+			return (note.event.filter == filterRead || note.event.filter == filterWrite || note.event.filter == filterSock || note.event.filter == filterExcept) && note.event.ident == n
 		})
 	}
 	for _, q := range p.kqueues {
@@ -866,7 +874,26 @@ func (p *Process) fdClosedKevents(n uint64) {
 			}
 		}
 		q.ready = slices.DeleteFunc(q.ready, func(e kevent) bool {
-			return (e.filter == filterRead || e.filter == filterWrite || e.filter == filterSock) && e.ident == n
+			return (e.filter == filterRead || e.filter == filterWrite || e.filter == filterSock || e.filter == filterExcept) && e.ident == n
 		})
 	}
+}
+
+// filt_soread_common treats EVFILT_EXCEPT as a read. With NOTE_OOB,
+// a pending mark reports only the number of bytes beyond it, even zero.
+func (n *knote) descriptorStatus(f fd) (int64, bool, int64, uint32) {
+	filter := n.event.filter
+	if filter == filterExcept {
+		filter = filterRead
+	}
+	if filter == filterRead && n.event.fflags&noteOOB != 0 {
+		if sf, ok := f.(*socketFD); ok {
+			if t := sf.sock.tcpProto(); t.marked() {
+				data := int64(len(sf.sock.data) - t.urgent.Before)
+				return data, false, data, noteOOB
+			}
+		}
+	}
+	data, ended, least, _ := f.filtered(filter, n.event)
+	return data, ended, least, 0
 }

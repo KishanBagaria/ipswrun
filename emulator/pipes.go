@@ -728,10 +728,15 @@ func (p *Process) selected(s *selecting) int64 {
 		out[i] = make([]byte, len(asked))
 		for n := range uint64(len(asked) * 8) {
 			f := p.fds[n]
-			if asked[n/8]>>(n%8)&1 == 0 || f == nil || i == 2 {
+			if asked[n/8]>>(n%8)&1 == 0 || f == nil {
 				continue
 			}
-			if _, ready := f.selectCheck(i == 1); !ready {
+			if i == 2 {
+				sf, ok := f.(*socketFD)
+				if !ok || !sf.sock.tcpProto().marked() {
+					continue
+				}
+			} else if _, ready := f.selectCheck(i == 1); !ready {
 				continue
 			}
 			out[i][n/8] |= 1 << (n % 8)

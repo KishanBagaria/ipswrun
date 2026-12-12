@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 722 sites across 115 files |
-| Structured `// limit(...)` annotations | 197 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 728 sites across 115 files |
+| Structured `// limit(...)` annotations | 200 |
 | Source-comment epistemic caveats | 188 (75 source-only, 11 sip-off, 20 ios-unmeasured, 81 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -79,7 +79,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -167,7 +167,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 34 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 37 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
@@ -380,7 +380,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (48)</summary>
+<summary><code>emulator/bsd.go</code> (51)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -416,7 +416,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysCsopsWithToken` | `unimplemented` | csops operation %d |
 | `sysCsopsWithToken` | `unimplemented` | csops status of a signature of a kind that was not measured |
 | `sysGetlogin` | `unimplemented` | getlogin on iOS, of a process whose session was given no name |
-| `sysIopolicysys` | `unimplemented` | iopolicysys of a policy that changes what files show |
+| `sysIopolicysys` | `unimplemented` | enforcing the entitled O_EVTONLY read/write restriction |
+| `sysIopolicysys` | `unimplemented` | iopolicysys of a policy that changes what files show (access times) |
+| `sysIopolicysys` | `unimplemented` | iopolicysys type 15 with an unmeasured policy |
+| `sysIopolicysys` | `unimplemented` | privileged VFS policy changing case, volume visibility or content protection |
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
 | `sysMacSyscall` | `unimplemented` | __mac_syscall <name> |
 | `sysMacSyscall` | `unimplemented` | putting on a sandbox profile by a name the kernel has none for |
@@ -1615,13 +1618,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (34)</summary>
+<summary><code>emulator/tcp.go</code> (37)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket that has tried to connect beyond this machine |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket to <unmeasured> |
 | `Process.tcpClosed` | `unimplemented` | a close told to linger of a TCP socket with more sent than the other has taken |
+| `Process.tcpConnectData` | `unimplemented` | SO_OOBINLINE on an external TCP connection |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from a loopback-bound socket |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection from a socket with no name that is to have a port below 1024 |
@@ -1635,7 +1639,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket whose connection is on its way, but for what went wrong |
 | `Process.tcpGetsockopt` | `unimplemented` | what TCP says of a connection (TCP_INFO, TCP_CONNECTION_INFO) in state %d %s, which was not measured |
 | `Process.tcpNowhere` | `unimplemented` | a TCP connection to <said>, which is not this machine (127.0.0.1 and ::1), of a kind that was not measured of a Mac with no network: the run was not given the… |
-| `Process.tcpSend` | `unimplemented` | TCP urgent send |
+| `Process.tcpSendUrgent` | `unimplemented` | TCP urgent send outside one available loopback segment |
+| `Process.tcpSet` | `unimplemented` | SO_OOBINLINE on an external TCP connection |
 | `Process.tcpSet` | `unimplemented` | a time for a TCP socket to wait at most of more than a million seconds |
 | `Process.tcpSet` | `unimplemented` | setsockopt SO_DELEGATED_UUID by root/entitled |
 | `Process.tcpSet` | `unimplemented` | setsockopt of a TCP socket that was not measured |
@@ -1649,6 +1654,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `tcp.listen` | `unimplemented` | listen on a TCP socket that was connected |
 | `tcp.listen` | `unimplemented` | listen on a TCP socket with no name that is to have a port below 1024 |
 | `tcp.listen` | `unimplemented` | two TCP sockets that listen at one port: which of them a connection goes to was not measured |
+| `tcp.receive` | `unimplemented` | TCP urgent receive from an external connection |
 | `tcp.receive` | `unimplemented` | a receive that waits from a TCP socket whose connection is on its way |
 | `tcp.setsockopt` | `unimplemented` | setsockopt of a TCP socket whose connection is on its way |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket whose connection is on its way |
@@ -1840,11 +1846,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties are serialized in this order and without the ID attributes |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ALTLINK and uncached write block size are readable but do not change host filesystem behavior. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Low-space and reserve access policies are recorded, but host free-space allocation still applies. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | SKIP_MTIME_UPDATE still leaves modification times under host filesystem control. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
-| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a process that has set SKIP_MTIME_UPDATE (fileproviderd) still moves the modification time of a file it writes: the times are the host's, and where the file system leaves them is not in the kernel's source. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
@@ -1892,6 +1900,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
+| `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number. |
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
@@ -1939,11 +1948,11 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
-| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | what IGNORE_PERMISSIONS lets a file's owner do is from the source; no program here can be signed with the entitlement. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one) |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |

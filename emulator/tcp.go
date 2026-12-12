@@ -60,6 +60,7 @@ const (
 	tcpOrphan  = 60 * time.Second
 
 	ioctlDeviceKind   = 0x4004667a // FIODTYPE
+	optionOOBInline   = 0x100      // SO_OOBINLINE
 	ioctlAtMark       = 0x40047307 // SIOCATMARK
 	levelSix          = 41         // IPPROTO_IPV6
 	optionOnlySix     = 27         // IPV6_V6ONLY
@@ -112,6 +113,7 @@ type tcp struct {
 	// ended says that the other has been told so, and deaf that this end receives no more
 	// by its own word (SHUT_RD): what is then sent to it resets the connection.
 	ended, deaf bool
+	urgent      tcpUrgent
 	// linger is what a close is to do (SO_LINGER, its two numbers): with the first set and the
 	// second 0, to reset the other. gives is how long a send and a receive wait at most
 	// (SO_SNDTIMEO, SO_RCVTIMEO), 0 for good; tos is IP_TOS, kept and said back.
@@ -746,6 +748,9 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	case where == toElse && familyless:
 		p.unimplemented("a TCP connection beyond this machine to an address of no family", a)
 		return -eNOSYS
+	case where == toElse && t.urgent.Inline:
+		p.unimplemented("SO_OOBINLINE on an external TCP connection", a)
+		return -eNOSYS
 	case where == toElse:
 		return p.tcpOutbound(f, hostAddress(p.read(a[1], uint64(uint32(a[2]))), t.six), a)
 	case t.host != nil:
@@ -843,6 +848,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	et.alive, et.reuse, et.share, et.nodelay, et.keep[1], et.keep[2] = with.alive, with.reuse, with.share, with.nodelay, with.keep[1], with.keep[2]
 	et.ifscope = with.ifscope
 	et.noGone = with.noGone
+	et.urgent.Inline = with.urgent.Inline
 	// And how it lingers and its kind of service, but not how long it waits at most. One whose
 	// listener lingers for no time lingers for 12000 hundredths of a second: as measured.
 	et.class = with.class // and its class, but not how far a packet goes: as measured
@@ -1062,6 +1068,41 @@ func (p *Process) tcpClosed(s *socket, waits bool) {
 	p.socketChanged(s)
 }
 
+// tcpUrgent keeps the mark separate from the byte: tcp_usr_rcvoob may
+// consume the byte while ordinary reads still have to stop at the mark.
+type tcpUrgent struct {
+	Before                    int
+	Byte                      byte
+	Available, AtMark, Inline bool
+}
+
+func (t *tcp) marked() bool {
+	return t != nil && (t.urgent.Before > 0 || t.urgent.AtMark)
+}
+
+// tcp_input takes the last byte of an urgent segment out of the stream
+// unless SO_OOBINLINE is set. A later urgent pointer replaces the old one.
+func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
+	t, peer := s.tcpProto(), s.peer
+	if t.host != nil || peer == nil || len(t.out) != 0 || len(data) > t.segment() || peer.cantReceive || len(peer.data)+len(data) > peer.tcpProto().takes() {
+		p.unimplemented("TCP urgent send outside one available loopback segment", nil)
+		return -eNOSYS
+	}
+	u := &peer.tcpProto().urgent
+	// limit(diverge): the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number.
+	u.Before = len(peer.data) + len(data) - 1
+	u.AtMark, u.Available = u.Before == 0, !u.Inline
+	n := len(data)
+	if !u.Inline {
+		u.Byte, data = data[n-1], data[:n-1]
+	}
+	peer.data = append(peer.data, data...)
+	peer.tell(true, false)
+	s.tell(false, true)
+	p.tcpChanged(s)
+	return int64(n)
+}
+
 // tcpSend is a write or a send. As measured: of a socket that never tried to connect, or
 // that listens, it is ENOTCONN; of one that sends no more, or whose connection was refused
 // or reset, EPIPE and the signal; a send of nothing is 0.
@@ -1082,8 +1123,7 @@ func (p *Process) tcpSend(f *socketFD, data []byte, flags uint64, written bool) 
 	case len(data) == 0:
 		return 0
 	case flags&messageOOB != 0:
-		p.unimplemented("TCP urgent send", nil)
-		return -eNOSYS
+		return p.tcpSendUrgent(s, data)
 	}
 	op := &pipeOp{f: f, data: data, sending: true, flags: flags}
 	r, ok := p.tcpTrySend(op)
@@ -1158,8 +1198,24 @@ func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 		t.host.ask()
 	}
 	switch {
+	case flags&messageOOB != 0 && t.host != nil:
+		p.unimplemented("TCP urgent receive from an external connection", nil)
+		return -eNOSYS
 	case flags&messageOOB != 0:
-		return -eINVAL
+		u := &t.urgent
+		if !t.marked() || !u.Available || u.Inline {
+			return -eINVAL
+		}
+		u.AtMark = false // even a peek clears SS_RCVATMARK
+		if flags&messagePeek == 0 {
+			u.Available = false
+		}
+		if op.room > 0 {
+			p.put(op, []byte{u.Byte})
+			op.done = 1
+		}
+		p.socketChanged(s)
+		return p.tcpReceived(op)
 	case t.state == tcpFresh, t.state == tcpListening:
 		return -eNOTCONN
 	case t.state == tcpConnecting && waits:
@@ -1214,6 +1270,15 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 		return 0, false
 	}
 	if n := min(uint64(len(s.data)), op.room-uint64(op.done)); n > 0 {
+		u := &t.urgent
+		// soreceive_m_list detaches the whole record without advancing
+		// the mark, even if that leaves NOTE_OOB reporting negative data.
+		if op.list == nil && u.Before > 0 && uint64(u.Before) <= n {
+			n, waitAll = uint64(u.Before), false
+		}
+		if op.list == nil && u.AtMark {
+			u.AtMark, u.Available = false, false
+		}
 		p.put(op, s.data[:n])
 		if op.flags&messagePeek != 0 {
 			op.done += int64(n)
@@ -1227,6 +1292,10 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 			return p.tcpReceived(op), true
 		}
 		s.data = s.data[n:]
+		if op.list == nil && u.Before > 0 {
+			u.Before -= int(n)
+			u.AtMark = u.Before == 0
+		}
 		op.done += int64(n)
 		if s.peer != nil {
 			p.tcpFlush(s.peer) // there is room for more of what it sent
@@ -1276,6 +1345,7 @@ func (t *tcp) shutdown(p *Process, s *socket, a []uint64) int64 {
 		// To receive no more, as measured: what waited unread is gone, the socket reads the
 		// end, and the other is told nothing until it sends, which resets the connection.
 		s.cantReceive, s.data, t.deaf = true, nil, true
+		t.urgent = tcpUrgent{Inline: t.urgent.Inline}
 		s.tell(true, false)
 	}
 	p.tcpChanged(s)
@@ -1430,7 +1500,7 @@ func (*tcp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	case ioctlNonblocking:
 		f.setNonblock(p, a[2])
 	case ioctlAtMark:
-		p.write(a[2], le32(0))
+		p.write(a[2], le32(uint32(truth(f.sock.tcpProto().urgent.AtMark))))
 	case 0xc0407398: // SIOCGCONNINFO (struct so_cinforeq64), as measured on macOS 27.2.1
 		t := f.sock.tcpProto()
 		b := append([]byte(nil), p.read(a[2], 64)...)
@@ -1492,6 +1562,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 	case t.state == tcpConnecting && (a[1] != levelSocket || a[2] != optionError):
 		p.unimplemented("getsockopt of a TCP socket whose connection is on its way, but for what went wrong", a)
 		return 0, -eNOSYS
+	case a[1] == levelSocket && a[2] == optionOOBInline:
+		return uint32(truth(t.urgent.Inline)) * optionOOBInline, 0
 	case boundInterfaceOption(a):
 		if (a[1] == levelSix) != t.six {
 			return 0, -eINVAL
@@ -1575,7 +1647,7 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return uint32(truth(t.reuse)) * optionReuse, 0
 	case a[2] == 0x2 || a[2] == 0x1107 || a[2] == 0x1108: // SO_ACCEPTCONN, SO_DELEGATED, SO_DELEGATED_UUID: write-only / ENOPROTOOPT as measured on macOS 27.2.1
 		return 0, -eNOPROTOOPT
-	case live && (a[2] == 0x1 || a[2] == 0x10 || a[2] == 0x20 || a[2] == 0x100): // SO_DEBUG, SO_DONTROUTE, SO_BROADCAST, SO_OOBINLINE: nothing here sets them
+	case live && (a[2] == 0x1 || a[2] == 0x10 || a[2] == 0x20): // SO_DEBUG, SO_DONTROUTE, SO_BROADCAST: nothing here sets them
 		return 0, 0
 	case a[2] == optionShare:
 		return uint32(truth(t.share)) * optionShare, 0
@@ -1704,6 +1776,16 @@ func (p *Process) tcpSet(f *socketFD, a []uint64) int64 {
 		// A socket that can neither send nor receive takes none, as measured of one that has
 		// ended both ways and of one that was reset; of one refused, from the source.
 		return -eINVAL
+	case a[1] == levelSocket && a[2] == optionOOBInline:
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if t.host != nil {
+			p.unimplemented("SO_OOBINLINE on an external TCP connection", a)
+			return -eNOSYS
+		}
+		t.urgent.Inline = p.u32(a[3]) != 0
+		return 0
 	case boundInterfaceOption(a):
 		return p.setBoundInterface(f.sock, a, t.six, t.mapped || t.lone == loneOlder, t.host != nil)
 	case a[1] == levelSocket && a[2] == optionNoAddressError && (t.state == tcpFresh || t.state == tcpListening || t.state == tcpConnected):

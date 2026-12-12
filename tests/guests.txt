@@ -185,6 +185,7 @@ icmpflags	tests/kernel/sockets	macos,ios
 disconn	tests/kernel/sockets	macos,ios
 tcpbind	tests/kernel/sockets	macos,ios
 tcpflags	tests/kernel/sockets	macos,ios
+tcpoob	tests/kernel/sockets	macos,ios
 tcpx	tests/kernel/sockets	macos,ios
 dgflags	tests/kernel/sockets	macos,ios
 localbounds	tests/kernel/sockets	macos,ios
@@ -384,6 +385,7 @@ pktinfo	tests/kernel/sockets	macos
 noaddrerr	tests/kernel/sockets	macos
 spawnids	tests/kernel/system	macos
 iopolperm	tests/kernel/proc	macos
+iopolvfs	tests/kernel/proc	macos,ios
 sbrestricted	tests/kernel/system	macos
 listsec	tests/kernel/files	macos
 eventlink	tests/kernel/mach	macos,ios

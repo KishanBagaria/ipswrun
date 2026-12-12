@@ -30,6 +30,8 @@ const (
 	keventSize = 72
 
 	filterRead     = -1
+	filterExcept   = -15
+	noteOOB        = 2
 	filterAIO      = -3
 	filterLIO      = -19
 	filterVnode    = -4 // a file's changes (see kqvnode.go)
@@ -794,7 +796,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 			} else {
 				next = earlier(next, n.deadline)
 			}
-		case filterRead, filterWrite:
+		case filterRead, filterWrite, filterExcept:
 			f := p.fds[n.event.ident]
 			if f == nil {
 				continue
@@ -817,7 +819,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 			if !f.watchable() {
 				continue
 			}
-			data, ended, least, _ := f.filtered(n.event.filter, n.event)
+			data, ended, least, _ := n.descriptorStatus(f)
 			if !ended && data < least {
 				continue
 			}
