@@ -392,7 +392,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.bsd` | `unimplemented` | syscall %d |
-| `Process.checkSysctlWrite` | `unimplemented` | sysctl write <name> |
 | `Process.darwinPriorityTarget` | `unimplemented` | PRIO_DARWIN_PROCESS of launchd as root |
 | `Process.darwinRole` | `unimplemented` | setpriority of the role of <kindUnknown> |
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
@@ -411,6 +410,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.sandboxPassthrough` | `unimplemented` | sandbox passthrough access of descriptor %d, flags %#x |
 | `Process.sandboxQuery` | `unimplemented` | sandbox query of launchd, by root |
 | `Process.sandboxQuery` | `unimplemented` | sandbox query of pid %d |
+| `Process.sysctlWrite` | `unimplemented` | sysctl write <name> |
 | `Process.zeroPages` | `unimplemented` | madvise to zero pages (MADV_ZERO) of memory of a kind that was not measured: <name> |
 | `machExclaves` | `unimplemented` | exclaves_ctl_trap on a chip that may have exclaves |
 | `sysAcct` | `unimplemented` | acct as root |

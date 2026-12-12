@@ -3465,6 +3465,10 @@ var sysctlMIBs = map[[2]int32]string{
 
 func sysSysctl(p *Process, a []uint64) int64 {
 	name, namelen, oldp, oldlenp, newp, newlen := a[0], a[1], a[2], a[3], a[4], a[5]
+	// sysctl_create_user_req ignores newp entirely for a zero-length write.
+	if newlen == 0 {
+		newp = 0
+	}
 	if namelen > 64 {
 		return -eINVAL
 	}
@@ -3475,6 +3479,10 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	}
 	if len(mib) >= 2 && mib[0] == 1 && mib[1] == 14 { // CTL_KERN, KERN_PROC: the processes there are
 		return p.sysctlProcs(mib[2:], oldp, oldlenp, a)
+	}
+	// kern.procargs and kern.procargs2 are read-only nodes.
+	if newp != 0 && len(mib) >= 2 && mib[0] == 1 && (mib[1] == 38 || mib[1] == 49) {
+		return -ePERM
 	}
 	if len(mib) >= 2 && mib[0] == 1 && mib[1] == 49 { // KERN_PROCARGS2: what a process was started with
 		return p.sysctlProcArgs(mib[2:], oldp, oldlenp, a, true)
@@ -3504,6 +3512,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	// What the rest names is called (1) or is (4), not its value: the sysctl tool asks both.
 	about := int32(-1)
 	if len(mib) >= 2 && mib[0] == 0 && (mib[1] == 1 || mib[1] == 4) {
+		if newp != 0 {
+			return -ePERM
+		}
 		about, mib = mib[1], mib[2:]
 	}
 	var s string
@@ -3521,10 +3532,12 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	if about < 0 && p.ipcsName(s) {
 		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
 	}
-	if about < 0 && newp != 0 {
-		if err := p.checkSysctlWrite(s, a); err != 0 {
-			return err
-		}
+	// XNU rejects suffixes on scalar leaves before checking permissions.
+	if f, ok := sysctlFormats[s]; about < 0 && len(mib) > 2 && ok && f.kind&0xf != 1 {
+		return -eISDIR
+	}
+	if newp != 0 {
+		return p.sysctlWrite(s, a)
 	}
 	switch about {
 	case 1:
@@ -3545,17 +3558,10 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlPieces(oldp, oldlenp, le32(f.kind), str(f.format))
 	}
 	// XNU kern_sysctl.c fetch_process_cputype takes zero or one PID.
-	// Only proc_cputype is a node. proc_native is a scalar, so the
-	// sysctl tree rejects any suffix (tests/kernel/proc/proccpu.c).
-	if len(mib) > 2 {
-		switch s {
-		case "sysctl.proc_native":
-			return -eISDIR
-		case "sysctl.proc_cputype":
-			pid := uint32(mib[2])
-			if len(mib) != 3 || pid != 0 && pid != launchdPID && p.m.process(pid) == nil {
-				return -eINVAL
-			}
+	if len(mib) > 2 && s == "sysctl.proc_cputype" {
+		pid := uint32(mib[2])
+		if len(mib) != 3 || pid != 0 && pid != launchdPID && p.m.process(pid) == nil {
+			return -eINVAL
 		}
 	}
 	return p.sysctlOut(s, oldp, oldlenp)
@@ -3695,30 +3701,19 @@ var sysctlFormats = map[string]struct {
 	"vm.vm_page_free_target":                    {0x80e00002, "I"},
 }
 
-// These writable limits lack CTLFLAG_ANYBODY. kern_newsysctl.c checks
-// proc_suser before dispatching a write to the handler.
-func (p *Process) checkSysctlWrite(name string, args []uint64) int64 {
-	if onlyRead(name) {
+// kern_newsysctl.c checks CTLFLAG_WR and then proc_suser unless the
+// handler accepts requests from anybody. Resolve availability first:
+// some entries in the Mac format table are absent on embedded systems.
+func (p *Process) sysctlWrite(name string, args []uint64) int64 {
+	if _, ok := p.sysctlValue(name); !ok {
+		return -eNOENT
+	}
+	const writable, anybody = 0x40000000, 0x10000000
+	if f, known := sysctlFormats[name]; known && (f.kind&writable == 0 || f.kind&anybody == 0 && p.uid != 0) {
 		return -ePERM
 	}
-	switch name {
-	case "kern.maxfilesperproc", "kern.maxproc", "kern.maxprocperuid",
-		"vm.global_user_wire_limit", "vm.user_wire_limit", "vm.global_no_user_wire_amount":
-		if p.uid != 0 {
-			return -ePERM
-		}
-		p.unimplemented("sysctl write "+name, args)
-		return -eNOSYS
-	}
-	return 0
-}
-
-// onlyRead is whether a sysctl is one that is only read (no CTLFLAG_WR in its kind), which
-// refuses a new value before anything else: by xnu's source, and as measured of kern.bootuuid
-// and kern.bootsessionuuid on macOS 27.2.1.
-func onlyRead(name string) bool {
-	f, known := sysctlFormats[name]
-	return known && f.kind&0x40000000 == 0
+	p.unimplemented("sysctl write "+name, args)
+	return -eNOSYS
 }
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {
@@ -3726,10 +3721,8 @@ func sysSysctlbyname(p *Process, a []uint64) int64 {
 	if p.ipcsName(name) {
 		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
 	}
-	if a[4] != 0 {
-		if err := p.checkSysctlWrite(name, a); err != 0 {
-			return err
-		}
+	if a[4] != 0 && a[5] != 0 {
+		return p.sysctlWrite(name, a)
 	}
 	return p.sysctlOut(name, a[2], a[3])
 }
