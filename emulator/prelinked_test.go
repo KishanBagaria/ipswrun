@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"io"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -49,5 +51,44 @@ func TestPrelinkedInterfaceUUID(t *testing.T) {
 	}
 	if strings.Contains(got, "OSBundleLoadAddress") {
 		t.Errorf("unrequested address in %s", got)
+	}
+}
+
+func TestBuiltinModuleBounds(t *testing.T) {
+	const canonical uint64 = 0xfffffff000012000
+	for _, raw := range []uint64{canonical, canonical&((1<<43)-1) | 3<<51} {
+		if got := builtinAddress(raw); got != canonical {
+			t.Errorf("address %#x decoded as %#x", raw, got)
+		}
+	}
+	table := builtinTable{starts: le64(canonical, canonical+4096)}
+	for _, index := range []int64{-1, 1, 1 << 62} {
+		if _, err := table.image(nil, nil, index); err == nil {
+			t.Errorf("accepted module index %d", index)
+		}
+	}
+}
+
+func TestLogCatalogCacheScope(t *testing.T) {
+	m := &Machine{clock: newClock()}
+	m.cfg.KernelReading = func(key string, read func([]byte) ([]byte, error)) ([]byte, error) {
+		if key != "prelinked log catalog, 1" {
+			t.Fatalf("unexpected reading %q", key)
+		}
+		return []byte("catalog"), nil
+	}
+	m.cfg.KernelCache = func() ([]byte, error) { return nil, io.ErrUnexpectedEOF }
+	q := prelinkedQuery{keys: maps.Clone(logCatalogKeys)}
+	if got, err := m.prelinkedInfo(q); err != nil || got != "catalog" {
+		t.Fatalf("full catalog %q, %v", got, err)
+	}
+	q.ids = map[string]bool{"__kernel__": true}
+	if _, err := m.prelinkedInfo(q); err != io.ErrUnexpectedEOF {
+		t.Fatalf("filtered query returned %v", err)
+	}
+	q.ids = nil
+	delete(q.keys, "OSBundleTextUUID")
+	if _, err := m.prelinkedInfo(q); err != io.ErrUnexpectedEOF {
+		t.Fatalf("partial projection returned %v", err)
 	}
 }

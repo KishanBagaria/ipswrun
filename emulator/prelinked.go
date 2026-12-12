@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/blacktop/go-macho"
@@ -52,16 +53,90 @@ func parsePrelinkedQuery(question string) (prelinkedQuery, bool) {
 	return q, q.keys["OSBundleAllPrelinked"]
 }
 
-// OSKext::copyInfo includes the identifier and package type even when
-// unrequested. CacheLoadAddress and KextsInKernelText apply only to
-// static and KCGEN caches, never MH_FILESET.
+// logd_helper asks for this same catalog on every boot. Cache only
+// this fixed projection of the immutable kernelcache. Filtered queries
+// must never reuse it or create guest-selected entries on the host.
+var logCatalogKeys = map[string]bool{
+	"OSBundleAllPrelinked": true, "OSBundleKextsInKernelText": true,
+	"OSBundleExecutablePath": true, "OSBundleLogStrings": true,
+	"OSBundleTextUUID": true, "OSBundleLoadAddress": true,
+	"OSBundleExecLoadAddress": true, "OSBundleExecLoadSize": true,
+	"OSBundleCacheLoadAddress": true,
+}
+
+func (m *Machine) prelinkedInfo(q prelinkedQuery) (string, error) {
+	if len(q.ids) == 0 && maps.Equal(q.keys, logCatalogKeys) && m.cfg.KernelReading != nil {
+		data, err := away(m.clock, func() ([]byte, error) {
+			return m.cfg.KernelReading("prelinked log catalog, 1", func(kc []byte) ([]byte, error) {
+				result, err := q.answer(kc)
+				return []byte(result), err
+			})
+		})
+		return string(data), err
+	}
+	kc, err := m.readKernelCache()
+	if err != nil {
+		return "", err
+	}
+	return away(m.clock, func() (string, error) { return q.answer(kc) })
+}
+
+// Earlier static caches store one Mach-O header per built-in driver in
+// kernel text. XNU indexes __kmod_start by ModuleIndex, with a final
+// sentinel delimiting the last module (OSKext::initWithPrelinkedInfoDict).
+type builtinTable struct {
+	starts []byte
+	base   uint64
+}
+
+func readBuiltinTable(f *macho.File, kc []byte) (builtinTable, error) {
+	info, starts := f.Section("__PRELINK_INFO", "__kmod_info"), f.Section("__PRELINK_INFO", "__kmod_start")
+	text := f.Segment("__TEXT")
+	if info == nil || starts == nil || text == nil || info.Size == 0 || info.Size%8 != 0 || starts.Size < 8 || starts.Size-8 != info.Size {
+		return builtinTable{}, fmt.Errorf("invalid built-in module table")
+	}
+	// PE_get_kc_baseaddress uses segLOWESTTEXT, ignoring an empty
+	// __PRELINK_TEXT segment even if its start precedes __TEXT.
+	base := text.Addr
+	if pre := f.Segment("__PRELINK_TEXT"); pre != nil && pre.Memsz != 0 {
+		base = min(base, pre.Addr)
+	}
+	off := uint64(starts.Offset)
+	if off > uint64(len(kc)) || starts.Size > uint64(len(kc))-off {
+		return builtinTable{}, fmt.Errorf("built-in module table outside kernelcache")
+	}
+	return builtinTable{kc[off : off+starts.Size], base}, nil
+}
+
+// An arm64e non-authenticated chained rebase carries a 43-bit target.
+// Plain canonical kernel addresses already have the same sign extension.
+func builtinAddress(raw uint64) uint64 { return uint64(int64(raw<<21) >> 21) }
+
+func (t builtinTable) image(f *macho.File, kc []byte, index int64) (*macho.File, error) {
+	if index < 0 || index >= int64(len(t.starts)/8)-1 {
+		return nil, fmt.Errorf("invalid module index %d", index)
+	}
+	addr := builtinAddress(le.Uint64(t.starts[index*8:]))
+	end := builtinAddress(le.Uint64(t.starts[(index+1)*8:]))
+	off, err := f.GetOffset(addr)
+	if err != nil || end <= addr || off > uint64(len(kc)) || end-addr > uint64(len(kc))-off {
+		return nil, fmt.Errorf("invalid module bounds at index %d", index)
+	}
+	image, err := macho.NewFile(bytes.NewReader(kc[off : off+(end-addr)]))
+	if err != nil {
+		return nil, err
+	}
+	text := image.Segment("__TEXT_EXEC")
+	if text == nil || builtinAddress(text.Addr) != addr || text.Memsz > end-addr || text.Prot&4 == 0 || image.UUID() == nil {
+		return nil, fmt.Errorf("invalid built-in executable at index %d", index)
+	}
+	return image, nil
+}
+
 func (q prelinkedQuery) answer(kc []byte) (string, error) {
 	f, err := macho.NewFile(bytes.NewReader(kc))
 	if err != nil {
 		return "", err
-	}
-	if f.FileHeader.Type != 0xc {
-		return "", fmt.Errorf("expected a fileset kernelcache")
 	}
 	_, bundles, err := prelinkInfo(f, kc)
 	if err != nil {
@@ -74,7 +149,13 @@ func (q prelinkedQuery) answer(kc []byte) (string, error) {
 	for _, e := range f.FileSets() {
 		files[e.EntryID] = true
 	}
-	kernel, err := f.GetFileSetFileByName("com.apple.kernel")
+	kernel := f
+	var builtins builtinTable
+	if f.FileHeader.Type == 0xc { // MH_FILESET
+		kernel, err = f.GetFileSetFileByName("com.apple.kernel")
+	} else {
+		builtins, err = readBuiltinTable(f, kc)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -82,6 +163,7 @@ func (q prelinkedQuery) answer(kc []byte) (string, error) {
 		return "", fmt.Errorf("no kernel UUID")
 	}
 	var out kextXML
+	out.cacheBase = builtins.base
 	out.kernelUUID = kernel.UUID().UUID[:]
 	out.dict()
 	if len(q.ids) == 0 || q.ids["__kernel__"] {
@@ -99,11 +181,13 @@ func (q prelinkedQuery) answer(kc []byte) (string, error) {
 			continue
 		}
 		var image *macho.File
-		if files[id] {
+		if index, ok := plistInt(b["ModuleIndex"]); ok {
+			image, err = builtins.image(f, kc, index)
+		} else if files[id] {
 			image, err = f.GetFileSetFileByName(id)
-			if err != nil {
-				return "", err
-			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", id, err)
 		}
 		if err := q.bundle(&out, id, b, image); err != nil {
 			return "", fmt.Errorf("%s: %w", id, err)
@@ -124,7 +208,15 @@ func (q prelinkedQuery) bundle(out *kextXML, id string, b map[string]any, image 
 	var load, exec, size uint64
 	// The interface-only KPIs have a UUID but no Mach-O in the fileset.
 	// OSKext gives an unstarted DriverKit bundle an empty log header.
-	if image != nil {
+	_, builtin := plistInt(b["ModuleIndex"])
+	if builtin {
+		// Built-ins share the kernel log strings. Their own Mach-O
+		// supplies only text bounds and the text UUID.
+		text := image.Segment("__TEXT_EXEC")
+		load = builtinAddress(text.Addr)
+		exec, size = load, text.Memsz
+		uuid = image.UUID().UUID[:]
+	} else if image != nil {
 		text := image.Segment("__TEXT")
 		if text == nil {
 			return fmt.Errorf("missing __TEXT")
@@ -155,7 +247,7 @@ func (q prelinkedQuery) bundle(out *kextXML, id string, b map[string]any, image 
 	out.key(id)
 	out.dict()
 	if q.keys["OSBundleLogStrings"] {
-		if image != nil {
+		if image != nil && !builtin {
 			logs, err := imageLogStrings(image)
 			if err != nil {
 				return err
@@ -171,6 +263,8 @@ func (q prelinkedQuery) bundle(out *kextXML, id string, b map[string]any, image 
 	}
 	if q.keys["OSBundleExecutablePath"] && path != "" && (rel != "" || pkg == "DEXT") {
 		out.str("OSBundleExecutablePath", path+"/"+rel)
+	} else if q.keys["OSBundleExecutablePath"] && builtin {
+		out.str("OSBundleExecutablePath", id)
 	}
 	if q.keys["OSBundleTextUUID"] && len(uuid) != 0 {
 		if shareKernelUUID && out.kernelRef != 0 {
@@ -185,6 +279,16 @@ func (q prelinkedQuery) bundle(out *kextXML, id string, b map[string]any, image 
 	if image != nil || isInterface || pkg == "DEXT" {
 		if q.keys["OSBundleLoadAddress"] {
 			out.number("OSBundleLoadAddress", 64, load)
+		}
+		// OSKext::copyInfo emits these static-cache fields only in
+		// the block that computes the requested load addresses.
+		if out.cacheBase != 0 && (q.keys["OSBundleLoadAddress"] || q.keys["OSBundleExecLoadAddress"] || q.keys["OSBundleExecLoadSize"]) {
+			if load != 0 && q.keys["OSBundleCacheLoadAddress"] {
+				out.number("OSBundleCacheLoadAddress", 64, out.cacheBase)
+			}
+			if id == "__kernel__" && q.keys["OSBundleKextsInKernelText"] {
+				out.WriteString("<key>OSBundleKextsInKernelText</key><true/>")
+			}
 		}
 		if q.keys["OSBundleExecLoadAddress"] {
 			out.number("OSBundleExecLoadAddress", 64, exec)
@@ -204,6 +308,7 @@ type kextXML struct {
 	next       int
 	kernelUUID []byte
 	kernelRef  int
+	cacheBase  uint64
 }
 
 func (x *kextXML) dict() { fmt.Fprintf(x, `<dict ID="%d">`, x.next); x.next++ }

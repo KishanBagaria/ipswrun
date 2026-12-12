@@ -1,0 +1,7 @@
+{
+  "build": "19A346",
+  "cache_uuid": "6F028D68-85D6-300F-929A-AA58CA8327AA",
+  "exit_code": 0,
+  "output": "all: sent 0, it went 0; what the kernel logged meanwhile: \"<array ID=\"0\"></array>\"; the answer ends in a zero byte: 1, and has no other: 1\nkernel first 1\nprograms 1 interfaces 1 codeless 1 broken 0\nfiltered: sent 0, it went 0; what the kernel logged meanwhile: \"<array ID=\"0\"></array>\"; the answer ends in a zero byte: 1, and has no other: 1\nkernel only 1, UUID 1, omitted logs 1\n",
+  "version": "15.0"
+}

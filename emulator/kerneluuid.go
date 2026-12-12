@@ -250,11 +250,8 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 		if !valid {
 			break
 		}
-		kc, err := p.m.readKernelCache()
-		if err != nil {
-			stopf("reading prelinked bundles: %v", err)
-		}
-		answer, err = away(p.m.clock, func() (string, error) { return q.answer(kc) })
+		var err error
+		answer, err = p.m.prelinkedInfo(q)
 		if err != nil {
 			stopKind(StopUnimplemented, "prelinked bundle information: %v", err)
 		}

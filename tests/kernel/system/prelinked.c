@@ -43,6 +43,7 @@ int main(void) {
 		return 1;
 	int programs = 0, interfaces = 0, codeless = 0, broken = 0;
 	char *key = strstr(answer, "<key>__kernel__</key>");
+	int builtin = key && strstr(key, "<key>OSBundleKextsInKernelText</key><true/>");
 	printf("kernel first %d\n", key && key == strstr(answer, "<key>"));
 	while (key) {
 		char *end = strstr(key, "</dict>");
@@ -63,9 +64,15 @@ int main(void) {
 			     strstr(key, "<key>OSBundleExecLoadSize</key>");
 		if (logs && !strstr(key, "AQAAAAMAAA"))
 			broken++;
-		if (logs && uuid && layout && strstr(key, "<key>OSBundleExecutablePath</key>"))
+		int path = strstr(key, "<key>OSBundleExecutablePath</key>") != NULL;
+		if (uuid && layout && path) {
+			if (builtin && (logs || !strstr(key, "<key>OSBundleCacheLoadAddress</key>")))
+				broken++;
+			if (!builtin && !logs)
+				broken++;
 			programs++;
-		if (!logs && uuid && layout)
+		}
+		if (!logs && uuid && layout && !path)
 			interfaces++;
 		if (!logs && !uuid && !layout)
 			codeless++;
