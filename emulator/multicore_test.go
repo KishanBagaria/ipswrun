@@ -463,6 +463,10 @@ func TestMultiCoreCPUReporting(t *testing.T) {
 	if stopped != "" || carry || x0 != ncpus {
 		t.Errorf("bsdthread_ctl(MAX_PARALLELISM) = x0:%d carry:%v stopped:%q, want %d", x0, carry, stopped, ncpus)
 	}
+	x0, carry, stopped = p.trap(number(t, "bsdthread_ctl"), 0x800, 4, 4, 0)
+	if stopped != "" || carry || x0 != 1 {
+		t.Errorf("bsdthread_ctl(CLUSTER_COUNT) = x0:%d carry:%v stopped:%q, want 1", x0, carry, stopped)
+	}
 }
 
 func TestMultiCoreValidationErrors(t *testing.T) {

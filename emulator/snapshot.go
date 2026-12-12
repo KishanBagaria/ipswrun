@@ -767,6 +767,7 @@ type snapThread struct {
 	Cwd          string
 	Waiting4     *snapWaiting4
 	SigMask      uint32
+	BSDControl   threadControl
 	Deaf         bool
 	Cancel       cancellation
 	AltStack     [2]uint64
@@ -949,6 +950,7 @@ type snapProcess struct {
 	ThreadStart     uint64
 	WQThread        uint64
 	WQOpen          bool
+	WQAllowSigmask  uint32
 	PthreadSize     uint64
 	TSDOffset       uint64
 	PortOffset      uint64
@@ -3024,6 +3026,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		ThreadStart:     p.threadStart,
 		WQThread:        p.wqThread,
 		WQOpen:          p.wqOpen,
+		WQAllowSigmask:  p.wqAllowSigmask,
 		PthreadSize:     p.pthreadSize,
 		TSDOffset:       p.tsdOffset,
 		PortOffset:      p.portOffset,
@@ -3328,6 +3331,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Reply:      th.reply,
 			Cwd:        th.cwd,
 			SigMask:    th.sigmask,
+			BSDControl: th.control.clone(),
 			Deaf:       th.deaf,
 			Cancel:     th.cancel,
 			AltStack:   th.altstack,
@@ -5742,6 +5746,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.managed = ps.Managed
 	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
 	p.wqOpen = ps.WQOpen
+	p.wqAllowSigmask = ps.WQAllowSigmask
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
 	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset
 	p.log = slices.Clone(ps.Log)
@@ -6092,6 +6097,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.cwd = ts.Cwd
 		th.cancel = ts.Cancel
+		th.control = ts.BSDControl.clone()
 		th.sigmask, th.deaf, th.altstack, th.onstack = ts.SigMask, ts.Deaf, ts.AltStack, ts.OnStack
 		th.sleeping, th.arg0, th.pthread = ts.Sleeping, ts.Arg0, ts.Pthread
 		if ts.HasServingKQ {

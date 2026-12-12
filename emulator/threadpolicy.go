@@ -7,11 +7,12 @@ package emulator
 // to the priority it is set to, 31, and held between 0 and 63; and whether it shares time
 // (THREAD_EXTENDED_POLICY) or is scheduled at a fixed priority, which thread_info then says
 // as policy 2. Both are kept and said back, and neither changes how threads take turns here
-// (limits.md). The other kinds (a time constraint, an affinity, a quality of service and the
-// rest) stop, as does a thread that speaks of another's.
+// (limits.md). THREAD_QOS_POLICY reports the class and relative priority requested
+// through bsdthread_ctl. Direct changes go through XNU's public-policy checks.
 const (
 	threadExtendedPolicy   = 1
 	threadPrecedencePolicy = 3
+	threadQoSPolicy        = 9
 
 	policyTimeshare   = 1
 	policyRR          = 2
@@ -95,7 +96,11 @@ func migThreadPolicySet(p *Process, body []byte) migReply {
 	}
 	p.note("  thread_policy_set of kind %d: %v", kind, words)
 	switch {
-	case kind == 99:
+	case t != nil && t.pthread != 0:
+		// libsyscall's thread_policy_set translates KERN_POLICY_STATIC
+		// to success without opting workqueue threads out of QoS.
+		return migCode(51)
+	case kind == 99, kind == threadQoSPolicy: // QoS changes go through bsdthread_ctl
 		return migCode(kernInvalidArg)
 	case t == nil || kind != threadExtendedPolicy && kind != threadPrecedencePolicy:
 		return migReply{none: true}
@@ -106,6 +111,8 @@ func migThreadPolicySet(p *Process, body []byte) migReply {
 	default:
 		t.fixed = len(words) > 0 && words[0] != 1
 	}
+	// A successful public policy change opts the thread out of QoS.
+	t.control.Class, t.control.Relative = 0, 0
 	return migCode(0)
 }
 
@@ -118,6 +125,14 @@ func migThreadPolicyGet(p *Process, body []byte) migReply {
 	}
 	t, kind, count, usual := p.target, le.Uint32(body[32:]), le.Uint32(body[36:]), le.Uint32(body[40:])
 	switch {
+	case t != nil && kind == threadQoSPolicy:
+		if count < 2 {
+			return migCode(kernInvalidArg)
+		}
+		if usual != 0 {
+			return migData(le32(2, 0, 0, usual))
+		}
+		return migData(le32(2, uint32(t.control.Class), uint32(t.control.Relative), 0))
 	case kind == 99:
 		return migCode(kernInvalidArg)
 	case t == nil || kind != threadExtendedPolicy && kind != threadPrecedencePolicy:

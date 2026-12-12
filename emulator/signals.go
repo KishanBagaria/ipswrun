@@ -59,6 +59,8 @@ type pendingSignal struct {
 const (
 	sigIll   = 4
 	sigTrap  = 5
+	sigEmt   = 7
+	sigFpe   = 8
 	sigBus   = 10
 	sigSegv  = 11
 	sigAlarm = 14
@@ -705,7 +707,6 @@ func (m *Machine) inGroup(group uint32) []*Process {
 	return in
 }
 
-// sysPthreadKill is __pthread_kill(thread, signal): to a thread of the process itself.
 // sysDisableThreadsignal is __disable_threadsignal, which a thread asks as it ends: no signal
 // is given to it after, one for it alone being refused (ESRCH) and one for the process going
 // to another thread, as measured (tests/kernel/signals/deafthread.c).
@@ -737,41 +738,6 @@ func sysCsrctl(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// sysBsdthreadCtl is bsdthread_ctl(what, ...), by which the thread library tells the kernel how
-// a thread is to be scheduled and asks how many may usefully run at once. Asked that
-// (BSDTHREAD_CTL_QOS_MAX_PARALLELISM, with a class of service and whether it is logical
-// processors that are counted, or those a real-time thread may have), the answer is the
-// machine's processors that the class may use: on a Mac every one for the classes from utility
-// up, those of its least level for the two below, and those of its first level for real time,
-// as measured on one of 16 (tests/kernel/mach/maxparallel.c); here the machine has the one.
-// The class and the kind of count have to go together (EINVAL), as measured. What sets a
-// thread's class or lends it another's is taken and changes nothing: threads take turns here
-// as they ask the kernel something, whatever their class. A thing to do that there is not is
-// EINVAL.
-func sysBsdthreadCtl(p *Process, a []uint64) int64 {
-	const setQoS, getQoS, overrideStart, overrideEnd, setSelf, overrideReset, overrideDispatch, overrideAdd, overrideResetAsync = 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x401, 0x402
-	const maxParallelism, allowKill, applyAttr, allowSigmask = 0x800, 0x1000, 0x2000, 0x4000
-	switch uint32(a[0]) {
-	case maxParallelism:
-		class, how := uint32(a[1]), uint32(a[2])
-		realtime := how&2 != 0
-		switch {
-		case class > 6, how <= 4 && class == 0 && !realtime, how < 4 && class != 0 && realtime:
-			return -eINVAL
-		case how >= 4: // how many clusters of processors, and kinds of count that were not measured
-			p.unimplemented("bsdthread_ctl asked how many clusters of processors a class may use", a)
-			return -eNOSYS
-		}
-		return int64(p.cpuCount())
-	case setQoS, overrideStart, overrideEnd, setSelf, overrideReset, overrideDispatch, overrideAdd, overrideResetAsync, allowKill, applyAttr, allowSigmask:
-		return 0
-	case getQoS:
-		p.unimplemented("bsdthread_ctl asked for a thread's class of service", a)
-		return -eNOSYS
-	}
-	return -eINVAL
-}
-
 // sysKdebugTypefilter is kdebug_typefilter(&address, &size), which maps the kernel's list of
 // what is being traced: with nowhere to say where it is EINVAL, as measured. The list itself
 // is not there: nothing is traced here, and the library does not ask for it then.
@@ -783,6 +749,7 @@ func sysKdebugTypefilter(p *Process, a []uint64) int64 {
 	return -eNOSYS
 }
 
+// sysPthreadKill also checks workqueue permission for signal zero.
 func sysPthreadKill(p *Process, a []uint64) int64 {
 	sig := a[1]
 	var to *thread
@@ -796,6 +763,8 @@ func sysPthreadKill(p *Process, a []uint64) int64 {
 		return -eINVAL
 	case to == nil, to.deaf: // one that takes no more signals is as one that is not there, as measured
 		return -eSRCH
+	case to.pthread != 0 && !to.control.AllowKill && p.wqAllowSigmask == 0:
+		return -eNOTSUP
 	case sig != 0:
 		p.sendSignal(pendingSignal{sig: sig, status: int32(sig), pid: p.pid, uid: p.uid, to: to, threadOnly: true})
 	}

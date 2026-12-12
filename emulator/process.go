@@ -588,6 +588,7 @@ type Process struct {
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread        uint64
 	wqOpen          bool
+	wqAllowSigmask  uint32
 	pthreadSize     uint64
 	tsdOffset       uint64
 	portOffset      uint64
@@ -820,7 +821,8 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	if p.uc, err = newEngine(m.backend, p); err != nil {
 		return nil, err
 	}
-	p.current = &thread{port: mainThreadPort, ctx: p.uc.newContext()}
+	// The initial thread starts at user-interactive QoS (threadctl.c).
+	p.current = &thread{port: mainThreadPort, ctx: p.uc.newContext(), control: threadControl{Class: 6}}
 	p.nameThread(p.current, mainThreadPort)
 	p.threads = []*thread{p.current}
 	created := p

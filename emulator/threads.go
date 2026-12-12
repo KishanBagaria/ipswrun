@@ -140,6 +140,7 @@ type thread struct {
 	sleeping  bool      // that call is the one libc sleeps with, which a signal interrupts
 	arg0      uint64    // the first argument of the system call it is in, which the answer is put in place of
 
+	control threadControl
 	pthread uint64  // of a work queue thread: its pthread, which sits on top of its stack
 	serving *kqueue // of a work queue thread: whose events it was started for, if any
 }
@@ -524,6 +525,14 @@ func sysBsdthreadRegister(p *Process, a []uint64) int64 {
 			p.dispatchQOffset = offset
 		}
 	}
+	// libpthread reads main_qos from the registration record before
+	// setting up libdispatch (kern_support.c, threadctl.c).
+	if a[3] != 0 && a[4] >= 24 {
+		if p.current.control.Class == 0 {
+			p.current.control.Class = 4
+		}
+		p.write(a[3]+16, le64(1<<(7+p.current.control.Class)|0xff))
+	}
 	if p.dispatchQOffset == 0 && a[5] != 0 && a[5] < p.pthreadSize {
 		p.dispatchQOffset = a[5]
 	}
@@ -537,10 +546,19 @@ func sysBsdthreadCreate(p *Process, a []uint64) int64 {
 	if flags&pthreadStartCustom == 0 || p.threadStart == 0 {
 		return -eNOTSUP // the kernel allocating the stack: no libpthread since macOS 10.14 asks
 	}
+	var control threadControl
+	if flags&0x08000000 != 0 { // PTHREAD_START_QOSCLASS
+		class, relative, valid := pthreadPolicy(flags & 0xffffff)
+		if !valid {
+			return -eINVAL
+		}
+		control.Class, control.Relative = class, relative
+	}
 	t := p.newThread()
 	if t == nil {
 		return -eAGAIN
 	}
+	t.control = control
 	t.sigmask = p.current.sigmask               // a new thread blocks what the one that made it does
 	if taken := p.current.taken; taken != nil { // and has taken the place that one has (see threadidentity.go)
 		t.taken = &takenPlace{taken.uid, taken.gid, taken.groups}
@@ -1471,6 +1489,10 @@ func sysWorkqKernreturn(p *Process, a []uint64) int64 {
 		if p.current.pthread == 0 { // not a work queue thread
 			return -eINVAL
 		}
+		// workq_thread_return restores blocked signals except those for
+		// which this process opted into preserving the worker's mask.
+		p.current.sigmask |= workqBlocked &^ p.wqAllowSigmask
+		p.current.control.Dispatch = 0
 		p.finish(p.current, a[1], a[2]&0xFFFF)
 	}
 	return 0
@@ -1503,6 +1525,7 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 			return nil
 		}
 		t.pthread = base + pageSize + workerStackSize
+		t.sigmask = workqBlocked
 		p.wqOpen = true
 	}
 	p.adopt(t, t.pthread)
@@ -1519,6 +1542,8 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 		p.write(list-8, le64(q.id))
 		p.writeKevents(list, events)
 	}
+	t.control.Class, t.control.Relative = uint8(flags&0xf), 0
+	t.control.Cooperative, t.control.Manager = flags&wqCooperative != 0, flags&wqEventManager != 0
 	t.serving = q
 	p.launch(t, p.wqThread, (top-64)&^15, t.pthread, uint64(t.port), t.pthread-workerStackSize, list, flags, uint64(len(events)))
 	return t
@@ -1567,6 +1592,8 @@ func (p *Process) relaunchWorker(t *thread, priority uint64, q *kqueue, events [
 		p.write(list-8, le64(0))
 	}
 	p.writeKevents(list, events)
+	t.control.Class, t.control.Relative = uint8(flags&0xf), 0
+	t.control.Cooperative, t.control.Manager = flags&wqCooperative != 0, flags&wqEventManager != 0
 	t.serving = q
 	if q != nil && q.id != 0 {
 		q.servicer = t
