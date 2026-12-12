@@ -109,6 +109,7 @@ type Machine struct {
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
+	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
 	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
 	pathsLoaded          bool
 	socketsLoaded        bool
@@ -1055,6 +1056,9 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		p.quietUntil, p.quietStuck = next, own
 		until, stuck = earlier(until, next), stuck || own
 		live = live || !p.exited
+	}
+	if len(m.legacyRestarts) > 0 {
+		until = earlier(until, m.restartLegacy(now))
 	}
 	if m.sfi.active() {
 		until = earlier(until, m.sweepSFI(now))

@@ -2,6 +2,6 @@
   "build": "26B131",
   "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
   "exit_code": 0,
-  "output": "empty string 22\nempty dictionary 110\nlabel only 111\nempty array 0\nbefore submission 3\nsubmit 0\nGetJob 7 fields info.ipswrun.legacysubmit PID positive Aqua program /bin/sleep arguments [/bin/sleep, 5] OnDemand 0 LastExitStatus 0\nrepeat 0\nGetJob 7 fields info.ipswrun.legacysubmit PID positive Aqua program /bin/sleep arguments [/bin/sleep, 5] OnDemand 0 LastExitStatus 0\nsame PID 1\n",
+  "output": "empty string 22\nempty dictionary 110\nlabel only 111\nempty array 0\nbefore submission 3\nsubmit 0\nGetJob 7 fields info.ipswrun.legacysubmit PID positive Aqua program /bin/sleep arguments [/bin/sleep, 5] OnDemand 0 LastExitStatus 0\nrepeat 0\nGetJob 7 fields info.ipswrun.legacysubmit PID positive Aqua program /bin/sleep arguments [/bin/sleep, 5] OnDemand 0 LastExitStatus 0\nsame PID 1\nbetween runs PID absent LastExitStatus 0\nrepeat between runs 0\nrestart within 10-12 seconds new PID LastExitStatus 0\n",
   "version": "27.2.1"
 }

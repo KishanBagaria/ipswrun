@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 710 sites across 118 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 710 sites across 119 files |
 | Structured `// limit(...)` annotations | 229 |
 | Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -117,7 +117,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 45 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
+| [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
@@ -966,13 +967,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (45)</summary>
+<summary><code>emulator/launchd.go</code> (44)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name> by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name>, which is another guest's |
-| `Machine.jobEnded` | `unimplemented` | launchd restart of legacy job <Label> |
 | `Machine.launchd` | `unimplemented` | launchd %d of a handle that was not given for a label: not measured |
 | `Machine.launchd` | `stopKind` | launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
@@ -1015,6 +1015,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
+
+</details>
+
+<details>
+<summary><code>emulator/launchdlegacy.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.restartLegacy` | `stopKind` | launchd restart of legacy job %s without its program |
 
 </details>
 

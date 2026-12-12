@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 #include <xpc/xpc.h>
 
 typedef struct _xpc_pipe_s *xpc_pipe_t;
@@ -59,6 +61,40 @@ static int64_t lookup(xpc_object_t name) {
 	return pid;
 }
 
+// The job remains registered between runs. PID disappears during the
+// throttle interval, then returns with a different process number.
+static void restart(xpc_object_t name, xpc_object_t submission, int64_t original, uint64_t start) {
+	const uint64_t second = 1000000000;
+	bool gap = false;
+	for (;;) {
+		if (usleep(250000)) exit(7);
+		xpc_object_t job = ask("GetJob", name, XPC_TYPE_DICTIONARY);
+		uint64_t elapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start;
+		xpc_object_t last = xpc_dictionary_get_value(job, "LastExitStatus");
+		xpc_object_t pid = xpc_dictionary_get_value(job, "PID");
+		if (!last || xpc_get_type(last) != XPC_TYPE_INT64 || xpc_int64_get_value(last) != 0) exit(8);
+		if (elapsed > 12 * second) exit(9);
+		if (!pid) {
+			if (elapsed < 5 * second) exit(10);
+			if (!gap) {
+				printf("between runs PID absent LastExitStatus 0\n");
+				status("repeat between runs", "SubmitJob", submission, 0);
+			}
+			gap = true;
+		} else {
+			if (xpc_get_type(pid) != XPC_TYPE_INT64 || xpc_int64_get_value(pid) <= 0) exit(11);
+			if (xpc_int64_get_value(pid) != original) {
+				if (!gap || elapsed < 10 * second) exit(12);
+				printf("restart within 10-12 seconds new PID LastExitStatus 0\n");
+				xpc_release(job);
+				return;
+			}
+			if (gap) exit(13);
+		}
+		xpc_release(job);
+	}
+}
+
 int main(int argc, char **argv) {
 	if (argc != 2 || strcmp(argv[1], "--guest-only")) return 1;
 	launchd = xpc_pipe_create_from_port(bootstrap_port, 0);
@@ -81,13 +117,16 @@ int main(int argc, char **argv) {
 	xpc_dictionary_set_value(job, "ProgramArguments", args);
 	xpc_dictionary_set_bool(job, "OnDemand", false);
 	xpc_dictionary_set_bool(job, "HopefullyExitsLast", true);
+	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	status("submit", "SubmitJob", job, 0);
 	int64_t pid = lookup(name);
 	status("repeat", "SubmitJob", job, 0);
 	int same = lookup(name) == pid;
 	printf("same PID %d\n", same);
+	if (!same) return 6;
+	restart(name, job, pid, start);
 	xpc_release(name);
 	xpc_release(args);
 	xpc_release(job);
-	return same ? 0 : 6;
+	return 0;
 }

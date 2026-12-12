@@ -298,6 +298,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("out", int64(p.uid))
 		case key == jobManagerPID:
 			reply.set("out", int64(launchdPID))
+		case key == jobLastExit && p.plist != nil && p.plist.legacy && !p.plist.Agent:
+			reply.set("out", p.legacyStatus())
 		case key == jobLastExit && p.plist != nil && !p.plist.Agent && m.jobStarts[p.plist.Label] <= 1:
 			// How the job's last run ended, which warmd asks as it starts: 0 of a daemon's
 			// first run, as measured in a virtual machine (macOS 27.2) of two daemons made for
@@ -1490,7 +1492,11 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 		response.set("EnableTransactions", true)
 	}
 	response.set("Sockets", &xpcDictionary{}).set("LimitLoadToSessionType", "System").set("MachServices", services)
-	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", int64(0)).set("PID", int64(p.pid))
+	last := int64(0)
+	if job.legacy {
+		last = p.legacyStatus()
+	}
+	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", last).set("PID", int64(p.pid))
 	response.set("Program", job.Program).set("ProgramArguments", arguments)
 	reply.set("response", response)
 	return true
@@ -1520,9 +1526,6 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	}
 	if kind == 7 && request.uint("handle") == 0 {
 		if proc := m.legacyProcess(label, m.userDomain(p, request)); proc != nil {
-			if proc.exited {
-				return false
-			}
 			return legacyGetJob(proc, reply)
 		}
 	}
@@ -1886,7 +1889,7 @@ func jobProgram(p *Process) string {
 // more came when the job was started again or taken away.
 func (m *Machine) jobEnded(p *Process) {
 	if main := m.Main(); p.plist != nil && p.plist.legacy && (m.warming || main != nil && !main.exited) {
-		p.unimplemented("launchd restart of legacy job "+p.plist.Label, nil)
+		m.legacyRestarts = append(m.legacyRestarts, p)
 	}
 	// A service's port that the job gave back to launchd (see serviceGivenBack) and did not
 	// check in again ends with the job, as the ports it holds do: nothing more is to receive

@@ -1425,6 +1425,7 @@ type snapshotMachine struct {
 	MatchStarted   []string // the daemons an I/O Registry match has started, by label
 	LoadedStarted  bool
 	PathsLoaded    bool
+	LegacyRestarts []uint32
 	PathJobs       []snapPathJob
 	JobSockets     []snapJobSocketMap
 	BoundSockets   []snapHostFileKV[uint32]
@@ -2217,6 +2218,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			item.Names[nm] = ids
 		}
 		sm.JobSockets = append(sm.JobSockets, item)
+	}
+	for _, p := range m.legacyRestarts {
+		sm.LegacyRestarts = append(sm.LegacyRestarts, e.procID(p))
 	}
 	for _, j := range m.pathJobs {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
@@ -4682,6 +4686,9 @@ func (d *snapDecoder) decode() error {
 			th := &thread{id: ts.ThreadNum}
 			d.threads[ts.ID] = th
 		}
+	}
+	for _, id := range sm.LegacyRestarts {
+		m.legacyRestarts = append(m.legacyRestarts, d.proc(id))
 	}
 	for _, sh := range sm.Shared {
 		if sh.NamedEntry {

@@ -3,12 +3,13 @@ package emulator
 import (
 	"slices"
 	"strings"
+	"time"
 )
 
-// A running legacy job belongs to the caller's domain. The process and
-// its Job are already saved together by the machine snapshot.
+// The latest process represents the job even between runs. An exec
+// replaces its entry in place. A restart appends a new process.
 func (m *Machine) legacyProcess(label string, user bool) *Process {
-	for _, proc := range m.procs {
+	for _, proc := range slices.Backward(m.procs) {
 		if j := proc.plist; j != nil && j.legacy && j.Agent == user && j.Label == label {
 			return proc
 		}
@@ -82,7 +83,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	}
 	if proc := m.legacyProcess(label, user); proc != nil {
 		j := proc.plist
-		if proc.exited || !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
+		if !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
 			return nil, false
 		}
 		return nil, status(0)
@@ -92,13 +93,6 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		stopf("the build's launchd jobs: %v", err)
 	}
 	if user && agent || !user && daemon != nil {
-		return nil, false
-	}
-	image, dir, err := away3(m.clock, func() ([]byte, bool, error) { return m.cfg.Program(path) })
-	if err != nil {
-		stopf("reading a legacy launchd program: %v", err)
-	}
-	if _, script := scriptLine(image); dir || len(image) == 0 || script {
 		return nil, false
 	}
 	raw := map[string]any{"Label": label, "ProgramArguments": argv, "OnDemand": false}
@@ -111,13 +105,32 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	}
 	plist := &launchdJob{Label: label, LimitLoadToSessionType: session, ProgramArguments: args, KeepAlive: true, agent: user, raw: raw}
 	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: true, Agent: user, legacy: true, plist: plist}
+	g := m.legacyGuest(j)
+	if g == nil {
+		return nil, false
+	}
+	return g, status(0)
+}
+
+func (m *Machine) legacyGuest(j *Job) *Guest {
+	if m.cfg.Program == nil {
+		return nil
+	}
+	path := j.Program
+	image, dir, err := away3(m.clock, func() ([]byte, bool, error) { return m.cfg.Program(path) })
+	if err != nil {
+		stopf("reading a legacy launchd program: %v", err)
+	}
+	if _, script := scriptLine(image); dir || len(image) == 0 || script {
+		return nil
+	}
 	// As with jobs loaded from plists, use the build environment.
 	// limit(unmeasured): Legacy jobs use the XPC environment of ordinary launchd jobs.
 	env := slices.DeleteFunc(slices.Clone(m.cfg.jobEnv), func(entry string) bool {
 		return strings.HasPrefix(entry, "XPC_FLAGS=") || strings.HasPrefix(entry, "XPC_SERVICE_NAME=")
 	})
-	env = append(env, "XPC_SERVICE_NAME="+label, "XPC_FLAGS=1")
-	return &Guest{Job: j, Root: !user, Executable: path, Image: image, Args: args[1:], Env: env}, status(0)
+	env = append(env, "XPC_SERVICE_NAME="+j.Label, "XPC_FLAGS=1")
+	return &Guest{Job: j, Root: !j.Agent, Executable: path, Image: image, Args: j.Arguments[1:], Env: env}
 }
 
 func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
@@ -127,7 +140,49 @@ func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
 		args[i] = arg
 	}
 	response := (&xpcDictionary{}).set("LimitLoadToSessionType", j.Session).set("Label", j.Label).set("OnDemand", false).
-		set("LastExitStatus", int64(0)).set("PID", int64(proc.pid)).set("Program", j.Program).set("ProgramArguments", args)
+		set("LastExitStatus", proc.legacyStatus()).set("Program", j.Program).set("ProgramArguments", args)
+	if !proc.exited {
+		response.set("PID", int64(proc.pid))
+	}
 	reply.set("response", response)
 	return true
+}
+
+// GetJob reports wait status even while the next instance is running.
+// A temporary user job exiting with 3 on macOS 27.2.1 gave 768 both
+// during the throttle interval and after launchd assigned a new PID.
+func (p *Process) legacyStatus() int64 {
+	for _, q := range slices.Backward(p.m.procs) {
+		if j := q.plist; q.exited && j != nil && j.legacy && j.Agent == p.plist.Agent && j.Label == p.plist.Label {
+			return int64(q.status())
+		}
+	}
+	return 0
+}
+
+// OnDemand=false restarts after both successful and unsuccessful exits.
+// As measured on macOS 27.2.1 the ten seconds start at launch, and a
+// duplicate submission between runs leaves the original deadline intact.
+// began is preserved across exec and rebased when a snapshot is restored.
+func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
+	if main := m.Main(); !m.warming && (main == nil || main.exited) {
+		return until
+	}
+	pending := m.legacyRestarts[:0]
+	for _, p := range m.legacyRestarts {
+		if due := p.began.Add(pathJobThrottle); due.After(now) {
+			until = earlier(until, due)
+			pending = append(pending, p)
+			continue
+		}
+		j := p.plist
+		g := m.legacyGuest(j)
+		if g == nil {
+			stopKind(StopUnimplemented, "launchd restart of legacy job %s without its program", j.Label)
+		}
+		m.demand(nil, j.Label, g, j.Agent)
+	}
+	clear(m.legacyRestarts[len(pending):])
+	m.legacyRestarts = pending
+	return until
 }
