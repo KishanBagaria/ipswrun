@@ -4,6 +4,8 @@ WHERE = tests/kernel/system
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
+$(BIN)/fontdiscovery: LIBS = -framework CoreText
+
 $(BIN)/bastion $(BIN)/nobastion: LIBS = -lsandbox
 
 # XNU supplies executable_boothash only with a code directory.

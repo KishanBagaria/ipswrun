@@ -2541,7 +2541,7 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 	return users, nil
 }
 
-// alwaysOnDemand names the services that libSystem and CoreFoundation
+// alwaysOnDemand names the services that libSystem, CoreFoundation and CoreText
 // can message without a run opting in. The release's plists select the
 // providers in each domain. iOS preferences also use the system daemon.
 var alwaysOnDemand = []string{
@@ -2549,6 +2549,9 @@ var alwaysOnDemand = []string{
 	"com.apple.containermanagerd",
 	"com.apple.containermanagerd.system",
 	"com.apple.system.notification_center",
+	"com.apple.distributed_notifications@*",
+	"com.apple.fonts",
+	"com.apple.fontservicesd",
 	"com.apple.cfprefsd.*",
 }
 

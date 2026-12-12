@@ -184,6 +184,8 @@ mapfile	tests/kernel/memory	macos,ios
 mapdirty	tests/kernel/memory	macos,ios
 punch	tests/kernel/memory	macos,ios
 mapresident	tests/kernel/memory	macos,ios
+fontdiscovery	tests/kernel/system	macos,ios
+distnotify	tests/kernel/system	macos,ios
 # notify asks the release's own notifyd, started on the first message.
 notify	tests/kernel/system	macos,ios
 openfds	tests/kernel/io	macos,ios

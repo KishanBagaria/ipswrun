@@ -6,15 +6,15 @@
 // expected/daemons/native.txt):
 //   clang -arch arm64 -mmacosx-version-min=11.0 -Wl,-no_fixup_chains -fobjc-arc \
 //         -framework Foundation -framework CoreText -framework Security -o daemons daemons.m
-//   ipswrun --on-demand 'com.apple.distributed_notifications*' --on-demand 'com.apple.fonts' \
+//   ipswrun \
 //           --on-demand 'com.apple.containermanagerd*' --on-demand 'com.apple.system.opendirectoryd.*' \
 //           --on-demand 'com.apple.SecurityServer' --on-demand 'com.apple.securityd*' 27.2.1 ./daemons
 //
 // Build & run on iOS (recorded in expected/ios/daemons/24B156.txt):
 //   xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=14.0 -Wl,-no_fixup_chains -fobjc-arc \
 //         -framework Foundation -framework CoreText -o daemons-ios daemons.m
-//   ipswrun --device=iPhone15,2 --on-demand 'com.apple.fonts*' --on-demand 'com.apple.tccd*' \
-//           --on-demand 'com.apple.containermanagerd*' --on-demand 'com.apple.distributed_notifications*' \
+//   ipswrun --device=iPhone15,2 --on-demand 'com.apple.tccd*' \
+//           --on-demand 'com.apple.containermanagerd*' \
 //           27.2.1 ./daemons-ios
 #import <CoreText/CoreText.h>
 #import <Foundation/Foundation.h>
