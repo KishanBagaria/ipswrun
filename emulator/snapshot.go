@@ -1396,6 +1396,9 @@ type snapshotMachine struct {
 	AgentSessions     []*snapKernControl
 	Default6          uint32
 	ExceptionsID      uint32
+	PowerFlags        map[string]bool
+	PowerSettingsGob  []byte
+	QueuedSleepUUID   string
 	ResourcesGob      []byte
 
 	Profiles     []string
@@ -2020,6 +2023,8 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		CPUErr:            errText(m.cpuErr),
 		Layout:            slices.Clone(m.layout),
 		LayoutErr:         errText(m.layoutErr),
+		PowerFlags:        maps.Clone(m.powerFlags),
+		QueuedSleepUUID:   m.queuedSleepUUID,
 		ZoneOffset:        m.zoneOffset,
 		PowerAggr:         maps.Clone(m.powerAggressiveness),
 		PowerAssert:       m.powerUserAssertions,
@@ -2079,6 +2084,13 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	if m.launchdPlatform != nil {
 		v := *m.launchdPlatform
 		sm.LaunchdPlat = &v
+	}
+	if len(m.powerSettings) > 0 {
+		b, err := encodeAnyGob(m.powerSettings)
+		if err != nil {
+			return snapshotMachine{}, err
+		}
+		sm.PowerSettingsGob = b
 	}
 	if len(m.resources) > 0 {
 		b, err := encodeAnyGob(m.resources)
@@ -4175,6 +4187,8 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		cpuErr:               errFromText(s.state.CPUErr),
 		layout:               slices.Clone(s.state.Layout),
 		layoutErr:            errFromText(s.state.LayoutErr),
+		powerFlags:           maps.Clone(s.state.PowerFlags),
+		queuedSleepUUID:      s.state.QueuedSleepUUID,
 		zoneOffset:           s.state.ZoneOffset,
 		powerAggressiveness:  maps.Clone(s.state.PowerAggr),
 		powerUserAssertions:  s.state.PowerAssert,
@@ -4223,6 +4237,13 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	if s.state.LaunchdPlat != nil {
 		v := *s.state.LaunchdPlat
 		m.launchdPlatform = &v
+	}
+	if len(s.state.PowerSettingsGob) > 0 {
+		settings, err := decodeAnyGob(s.state.PowerSettingsGob)
+		if err != nil {
+			return nil, fmt.Errorf("decode snapshot power settings: %w", err)
+		}
+		m.powerSettings, _ = settings.(map[string]any)
 	}
 	if len(s.state.ResourcesGob) > 0 {
 		res, err := decodeAnyGob(s.state.ResourcesGob)

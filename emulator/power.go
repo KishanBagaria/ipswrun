@@ -30,12 +30,17 @@ const (
 var powerClasses = []string{powerClass, "IOService", "IORegistryEntry", "OSObject"}
 
 // powerAbsent are properties a program asks the power root for that it does not have: measured
-// as not there on macOS 27.2.1, and set nowhere in the kernel's source. The first is what a
+// as not there on macOS 27.2.1 unless noted below. The first is what a
 // library asks before it says an object's class (another name for it); the rest are powerd's.
 var powerAbsent = []string{"IOClassNameOverride", "IOPMBatteryPercentageFactors", "DarkWakeServices", "IOPlatformFeatureDefaults", "Power Status",
 	// What names the last time the machine slept and woke, which one that has not slept does not
 	// have (measured in a virtual machine, macOS 27.2; the source sets it at a sleep).
 	"SleepWakeUUID",
+	// Only published at registration of the NVRAM trace handler, which
+	// is absent here (IOPMrootDomain::callPlatformFunction, powerset.c).
+	"PMStatusCode",
+	// These settings go to drivers, never the registry (powerset.c).
+	"TimeZoneOffsetSeconds", "Sleep On Power Button", "PowerByCalendarDate", "WakeByCalendarDate",
 	// The battery's state in the form it had long ago, which the portable measured does not
 	// have either.
 	"IOBatteryInfo",
@@ -65,7 +70,7 @@ func (powerRoot) found(p *Process) migReply {
 // the features its drivers publish, of which there are none here. A machine's state (its
 // battery, why it woke, its lid) is omitted.
 func (p *Process) powerProperties() []ioProp {
-	return []ioProp{
+	props := []ioProp{
 		{"IOUserClientClass", "RootDomainUserClient"},
 		{"IOSleepSupported", true},
 		{"IOPMUserIsActive", true},
@@ -73,6 +78,94 @@ func (p *Process) powerProperties() []ioProp {
 		{"Supported Features", ioDict{}},
 		{"SystemPowerProfileOverrideDict", ioDict{}},
 	}
+	for _, key := range slices.Sorted(maps.Keys(p.m.powerFlags)) {
+		props = append(props, ioProp{key, p.m.powerFlags[key]})
+	}
+	return props
+}
+
+const powerSetEntitlement = "com.apple.private.iokit.rootdomain-set-property"
+
+// IOPMrootDomain::setProperties permits an administrator without the
+// entitlement to set exactly one alarm, even for the two debug keys.
+func powerAlarm(key string) bool {
+	switch key {
+	case "wake", "poweron", "WakeByCalendarDate", "PowerByCalendarDate", "WakeRelativeToSleep", "PowerRelativeToShutdown":
+		return true
+	}
+	return false
+}
+
+// setPMSetting retains these values for copyPMSetting, independently of
+// the public IORegistry. There are no registered setting callbacks here.
+func driverPowerSetting(key string) bool {
+	switch key {
+	case "Sleep On Power Button", "Wake On Modem Ring", "Automatic Restart On Power Loss",
+		"Wake On Clamshell Open", "Wake On AC Change", "TimeZoneOffsetSeconds",
+		"Display Sleep Uses Dim", "MobileMotionModule", "GPUSwitch", "ConsoleShutdown",
+		"ProModeControl", "ProModeDefer", "SilentRunning", "LowLatencyAudioMode":
+		return true
+	}
+	return powerAlarm(key)
+}
+
+// See XNU iokit/Kernel/IOPMrootDomain.cpp and tests/kernel/mach/powerset.c.
+// limit(unmeasured): Entitled power-root writes and administrator alarm writes follow XNU. Only unprivileged failures were measured natively.
+func (p *Process) setPowerProperties(body []byte) (migReply, bool) {
+	data, ok, code := p.readSetProperties(body)
+	if !ok {
+		return migCode(code), true
+	}
+	value, isDict, parsed := ioUnserialize(data)
+	if !parsed || !isDict {
+		return migData(le32(ioReturnBadArgument)), true
+	}
+	dict := value.(map[string]any)
+	keys := slices.Sorted(maps.Keys(dict))
+	entitlement, _ := p.targetEntitlements().get(powerSetEntitlement)
+	if entitlement != true {
+		if len(keys) != 1 || !powerAlarm(keys[0]) {
+			return migData(le32(ioReturnNotPermitted)), true
+		}
+		if p.uid != 0 {
+			return migData(le32(ioReturnNotPrivileged)), true
+		}
+	}
+	m := p.m
+	for _, key := range keys {
+		v := dict[key]
+		switch {
+		case driverPowerSetting(key):
+			if m.powerSettings == nil {
+				m.powerSettings = make(map[string]any)
+			}
+			m.powerSettings[key] = v
+			if offset, ok := v.(uint64); ok && key == "TimeZoneOffsetSeconds" {
+				m.zoneOffset = int64(offset)
+			}
+		case key == "SleepWakeUUID":
+			// A string is queued for the next sleep. False clears only a
+			// published UUID, which this never-sleeping guest does not have.
+			if uuid, ok := v.(string); ok {
+				m.queuedSleepUUID = uuid
+			}
+		case key == "System Shutdown" && v == false:
+			// The initial not-shutting-down event has no registry entry.
+		case key == "Standby Enabled", key == "SleepDisabled", key == "DestroyFVKeyOnStandby",
+			key == "AutoPowerOff Enabled", key == "StallSystemAtHalt":
+			// XNU ignores values that fail the OSBoolean cast.
+			if b, ok := v.(bool); ok {
+				if m.powerFlags == nil {
+					m.powerFlags = make(map[string]bool)
+				}
+				m.powerFlags[key] = b
+			}
+		default:
+			p.unimplemented("a setting of the system's power: "+key, nil)
+			return migReply{}, false
+		}
+	}
+	return migData(le32(0)), true
 }
 
 func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) {
@@ -118,44 +211,7 @@ func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) 
 	case 2871: // io_registry_entry_get_registry_entry_id
 		return migData(le64(p.m.powerRegistryID())), true
 	case 2828: // io_registry_entry_set_properties
-		// Its settings are for those with the entitlement for it: anyone else is refused
-		// whatever it sets (kIOReturnNotPermitted), as measured. Of one who has it, what powerd sets as
-		// it starts is taken, as the source has it (iokit/Kernel/IOPMrootDomain.cpp), not
-		// measured: the kernel hands the time zone on to the drivers that asked to be told
-		// of it, and nothing here asked. Any other setting is not answered.
-		if !strings.Contains(p.entitlements, "<key>com.apple.private.iokit.rootdomain-set-property</key>") {
-			return migData(le32(ioReturnNotPermitted)), true
-		}
-		if len(body) < 44 {
-			return migReply{}, false
-		}
-		set := p.read(le.Uint64(body[28:]), uint64(min(le.Uint32(body[40:]), 4096)))
-		dict, ok := ioDictionary(set)
-		if !ok {
-			p.note("  a setting of the system's power that could not be parsed: %q", set)
-			return migReply{}, false
-		}
-		// Neither is kept as a property: the kernel hands the first to its settings and acts on
-		// the second.
-		for _, k := range slices.Sorted(maps.Keys(dict)) {
-			switch v := dict[k].(type) {
-			case uint64:
-				if k != "TimeZoneOffsetSeconds" {
-					p.unimplemented("a setting of the system's power: "+k, nil)
-					return migReply{}, false
-				}
-				p.m.zoneOffset = int64(v)
-			case bool:
-				if k != "System Shutdown" || v {
-					p.unimplemented("a setting of the system's power: "+k, nil)
-					return migReply{}, false
-				}
-			default:
-				p.unimplemented("a setting of the system's power: "+k, nil)
-				return migReply{}, false
-			}
-		}
-		return migData(le32(0)), true
+		return p.setPowerProperties(body)
 	case 2800: // io_object_get_class
 		return migName(powerClass), true
 	case 2801: // io_object_conforms_to

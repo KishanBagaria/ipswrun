@@ -569,6 +569,46 @@ func TestIOKitSetProperties(t *testing.T) {
 			}
 		}
 
+		// IOPMrootDomain checks Boolean true, not just presence. Root
+		// without it can set a single alarm, never a group of settings.
+		power := powerRoot{}
+		if rep, ok := power.request(p, 2828, makeReq(buf, 10, 20, 1)); !ok || replyCode(rep) != migBadArguments {
+			t.Fatal("power root accepted mismatched property counts")
+		}
+		checkPower := func(want uint32, props ...ioProp) {
+			t.Helper()
+			if rc, res := send(power, serializeIODict(props)); rc != 0 || res != want {
+				t.Errorf("power properties %v: got %#x/%#x, want 0/%#x", props, rc, res, want)
+			}
+		}
+		flag := ioProp{"Standby Enabled", true}
+		alarm := ioProp{"PowerByCalendarDate", []byte{1, 2}}
+		uid := p.uid
+		p.uid = 501
+		p.entitlements = `<plist><dict><key>` + powerSetEntitlement + `</key><false/></dict></plist>`
+		checkPower(ioReturnNotPermitted, flag)
+		checkPower(ioReturnNotPrivileged, alarm)
+		p.uid = 0
+		checkPower(ioReturnNotPermitted, flag)
+		checkPower(ioReturnNotPermitted, alarm, flag)
+		if p.m.powerFlags != nil || p.m.powerSettings != nil {
+			t.Fatal("denied power write changed state")
+		}
+		checkPower(0, alarm)
+		p.uid = uid
+		p.entitlementsDER = derCE(derMap(derPair(powerSetEntitlement, derBool(true))))
+		checkPower(0, flag, ioProp{"SleepWakeUUID", "next"}, ioProp{"SleepDisabled", false})
+		checkPower(0, ioProp{"Standby Enabled", "wrong type"}, ioProp{"SleepWakeUUID", false})
+		decoded, _ := ioUnserializeBinary(serializeIODict(p.powerProperties()))
+		public, ok := decoded.(map[string]any)
+		if !ok || public[flag.name] != true || public["SleepDisabled"] != false || public[alarm.name] != nil || public["SleepWakeUUID"] != nil {
+			t.Fatalf("unexpected public settings: %v", public)
+		}
+		if p.m.queuedSleepUUID != "next" || !bytes.Equal(p.m.powerSettings[alarm.name].([]byte), []byte{1, 2}) {
+			t.Fatal("lost queued UUID or alarm")
+		}
+		p.entitlements, p.entitlementsDER = "", nil
+
 		// IODeviceTree:/options (IODTNVRAM) unprivileged semantics (measured natively on macOS 27.2.1).
 		if rc, res := send(options, serializeIODict(nil)); rc != 0 || res != 0 {
 			t.Errorf("options empty dict: rc=%#x res=%#x, want 0/0", rc, res)

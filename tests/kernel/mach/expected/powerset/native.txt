@@ -1,0 +1,20 @@
+published PMStatusCode 0
+published TimeZoneOffsetSeconds 0
+published Sleep On Power Button 0
+published PowerByCalendarDate 0
+published WakeByCalendarDate 0
+scalar 0xe00002c2
+empty 0xe00002e2
+SleepDisabled 0xe00002e2
+Standby Enabled 0xe00002e2
+DestroyFVKeyOnStandby 0xe00002e2
+SleepWakeUUID 0xe00002e2
+Sleep On Power Button 0xe00002e2
+TimeZoneOffsetSeconds 0xe00002e2
+PowerByCalendarDate 0xe00002c1
+WakeByCalendarDate 0xe00002c1
+wake 0xe00002c1
+poweron 0xe00002c1
+WakeRelativeToSleep 0xe00002c1
+PowerRelativeToShutdown 0xe00002c1
+pair 0xe00002e2

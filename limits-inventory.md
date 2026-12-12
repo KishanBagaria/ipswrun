@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 703 sites across 115 files |
-| Structured `// limit(...)` annotations | 218 |
-| Source-comment epistemic caveats | 174 (72 source-only, 11 sip-off, 20 ios-unmeasured, 70 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 115 files |
+| Structured `// limit(...)` annotations | 219 |
+| Source-comment epistemic caveats | 173 (72 source-only, 11 sip-off, 20 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -142,7 +142,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
-| [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
+| [`emulator/power.go`](emulator/power.go) | 6 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 14 | unimplemented |
 | [`emulator/prockqueue.go`](emulator/prockqueue.go) | 2 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
@@ -1280,17 +1280,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/power.go</code> (8)</summary>
+<summary><code>emulator/power.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.setPowerProperties` | `unimplemented` | a setting of the system's power: <key> |
 | `powerConnection.request` | `unimplemented` | RootDomainUserClient externalMethod |
 | `powerRoot.request` | `unimplemented` | I/O Registry property <name> of the power root, looked for in other entries too |
 | `powerRoot.request` | `unimplemented` | I/O Registry property <name> of the power root, whose properties are a machine's state |
 | `powerRoot.request` | `unimplemented` | I/O Registry property <name> of the power root, whose properties are a machine's state |
-| `powerRoot.request` | `unimplemented` | a setting of the system's power: <k> |
-| `powerRoot.request` | `unimplemented` | a setting of the system's power: <k> |
-| `powerRoot.request` | `unimplemented` | a setting of the system's power: <k> |
 | `powerRoot.request` | `unimplemented` | opening the power root with a type that was not measured |
 
 </details>
@@ -2004,6 +2002,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
 | `unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | SIGIO to another process or a process group follows XNU. |
+| `unmeasured` | [`emulator/power.go`](emulator/power.go) | Entitled power-root writes and administrator alarm writes follow XNU. Only unprivileged failures were measured natively. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
@@ -2170,7 +2169,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (70)</summary>
+<summary>Other unmeasured (69)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2218,7 +2217,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |
 | [`emulator/nstat.go`](emulator/nstat.go) | A program with the entitlement com.apple.private.network.statistics is taken as root is: the privilege is the kernel's to grant by rules in no source, symptomsd has that entitlement and is not root, and it was not measured, as no program… |
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
-| [`emulator/power.go`](emulator/power.go) | Of one who has it, what powerd sets as it starts is taken, as the source has it (iokit/Kernel/IOPMrootDomain.cpp), not measured: the kernel hands the time zone on to the drivers that asked to be told of it, and nothing here asked. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |

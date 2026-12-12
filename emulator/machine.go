@@ -165,6 +165,9 @@ type Machine struct {
 	cpuErr              error
 	layout              []byte // the kernel's unslid Mach-O load/exec address & size (24 bytes, see kerneluuid.go)
 	layoutErr           error
+	powerFlags          map[string]bool // published by IOPMrootDomain
+	powerSettings       map[string]any  // private settings for drivers
+	queuedSleepUUID     string
 	zoneOffset          int64                    // how far the time zone is from UTC, as powerd told the kernel's power service (see power.go)
 	powerAggressiveness map[uint32]uint32        // kPMSetAggressiveness / kPMGetAggressiveness values
 	powerUserAssertions uint32                   // kPMSetUserAssertionLevels bitmask

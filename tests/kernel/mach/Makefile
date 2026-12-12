@@ -7,7 +7,7 @@ include $(ROOT)/tests/guests.mk
 $(BIN)/ipc: LIBS = -framework CoreFoundation
 $(BIN)/interest: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/bootpolicy $(BIN)/registry: LIBS = -framework CoreFoundation -framework IOKit
-$(BIN)/power: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/power $(BIN)/powerset: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resources $(BIN)/resourcesroot: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resourcesroot: resources.c
 $(BIN)/iosurface: LIBS = -framework CoreFoundation -framework IOSurface
