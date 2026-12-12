@@ -1,0 +1,9 @@
+initial room 4 result 4 count 4 -7 -7 -7 -7 -7 -7
+initial room 5 result 28 count 5 -7 -7 -7 -7 -7 -7
+fixed room 4 result 4 count 4 -7 -7 -7 -7 -7 -7
+fixed room 5 result 0 count 5 63 31 10 0 -1 -7
+fixed room 6 result 0 count 5 63 31 10 0 -1 -7
+importance -5 fixed room 5 result 0 count 5 63 26 10 0 -1 -7
+importance 4 fixed room 5 result 0 count 5 63 35 10 0 -1 -7
+importance 0 fixed room 5 result 0 count 5 63 31 10 0 -1 -7
+timeshare room 5 result 28 count 5 -7 -7 -7 -7 -7 -7

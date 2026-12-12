@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "initial room 4 result 4 count 4 -7 -7 -7 -7 -7 -7\ninitial room 5 result 28 count 5 -7 -7 -7 -7 -7 -7\nfixed room 4 result 4 count 4 -7 -7 -7 -7 -7 -7\nfixed room 5 result 0 count 5 63 31 10 0 -1 -7\nfixed room 6 result 0 count 5 63 31 10 0 -1 -7\nimportance -5 fixed room 5 result 0 count 5 63 26 10 0 -1 -7\nimportance 4 fixed room 5 result 0 count 5 63 35 10 0 -1 -7\nimportance 0 fixed room 5 result 0 count 5 63 31 10 0 -1 -7\ntimeshare room 5 result 28 count 5 -7 -7 -7 -7 -7 -7\n",
+  "version": "27.2.1"
+}

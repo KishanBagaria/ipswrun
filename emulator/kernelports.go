@@ -552,11 +552,9 @@ func (p *Process) inheritRegistered(from *Process) {
 // time, is not worked out here and is said to be none. Room for less than the record, and a
 // kind there is none of, are KERN_INVALID_ARGUMENT; the other kinds stop.
 //
-// How it is scheduled is also asked in each of the three ways there are (kinds 10, 11 and 12),
-// of which a thread is scheduled in one: by sharing time, at most at 63, set to 31 and now
-// at 31, not held down (which says -1 for where from), as measured of a thread that runs, one
-// that has computed, one that waits and one made to be of less use; the other two ways are
-// KERN_INVALID_POLICY, and room for less than a way's record KERN_INVALID_ARGUMENT.
+// Scheduling queries check the caller's room before the thread's policy.
+// Timesharing threads answer kind 10, fixed-priority threads kind 11.
+// FIFO (kind 12) always returns KERN_INVALID_POLICY.
 func migThreadInfo(p *Process, body []byte) migReply {
 	const basic, identifier, extended, basicWords, identifierWords, extendedWords = 3, 4, 5, 10, 6, 28
 	const running, waitingState, swapped, highest = 1, 3, 1, 63
@@ -584,8 +582,12 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		return migCode(kernInvalidPolicy)
 	case kind == timeshareInfo:
 		return counted(le32(highest, priority, priority, 0, 0xffffffff))
-	case kind == roundRobinInfo && t.fixed: // what it says of a thread that does not share time was not measured
-		return migReply{none: true}
+	case kind == roundRobinInfo && t.fixed:
+		// policy_rr_info uses the standard quantum in milliseconds,
+		// measured in threadrr.c. XNU's default preemption rate is 100 Hz.
+		// limit(unmeasured): The standard 10 ms quantum was measured on macOS only.
+		const quantumMS = 10
+		return counted(le32(highest, priority, quantumMS, 0, 0xffffffff))
 	case kind == roundRobinInfo:
 		return migCode(kernInvalidPolicy)
 	}
