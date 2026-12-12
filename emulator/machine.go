@@ -658,6 +658,7 @@ func (m *Machine) Close() {
 		s.free()
 	}
 	m.shared = nil
+	m.cachePages = nil // drop views before returning frames to the allocator
 	for _, ipa := range m.cacheFrames {
 		m.framer.releaseFrame(ipa)
 	}

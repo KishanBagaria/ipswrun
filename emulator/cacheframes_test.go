@@ -32,6 +32,10 @@ func TestNativeWritableCacheFrames(t *testing.T) {
 	if !a.common || !b.common || a.ipa != b.ipa || a.prot != protRead || b.prot != protRead {
 		t.Fatal("clean writable cache pages should share one read-only frame")
 	}
+	clean := p.cachePages(va, pageSize)
+	if &clean[0] != &a.mem[0] || cap(clean) != int(pageSize) {
+		t.Fatal("cached bytes should be a bounded view of the shared frame")
+	}
 	p.setX(0, va)
 	p.setX(1, 0x2222)
 	p.write(codeAddr, le32(0xF9000001)) // str x1, [x0]
@@ -40,6 +44,9 @@ func TestNativeWritableCacheFrames(t *testing.T) {
 	}
 	if a.common || !b.common || p.mapped[vpn] != copiedFilePage || q.mapped[vpn] != privateFilePage {
 		t.Fatal("guest store should privatize only the writer's page")
+	}
+	if le.Uint64(p.cachePages(va, pageSize)) != 0x1111 {
+		t.Fatal("private write changed the clean page")
 	}
 	if p.u64(va) != 0x2222 || q.u64(va) != 0x1111 || p.u64(va+pageSize) != 0x1111 || q.u64(va+pageSize) != 0x3333 {
 		t.Fatal("private cache writes were lost or leaked to the other process")

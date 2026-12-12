@@ -1162,14 +1162,18 @@ func (p *Process) cachePages(a, n uint64) []byte {
 		m.cachePages = map[cachePage][]byte{}
 	}
 	for o := uint64(0); o+pageSize <= uint64(len(data)); o += pageSize {
-		m.cachePages[cachePage{key.cache, key.addr + o, key.slide}] = data[o : o+pageSize : o+pageSize]
+		page := cachePage{key.cache, key.addr + o, key.slide}
+		// A partial miss can reread a page already backed by a frame.
+		if _, held := m.cacheFrames[page]; !held {
+			m.cachePages[page] = data[o : o+pageSize : o+pageSize]
+		}
 	}
 	return data
 }
 
 // frameSharer is an engine whose address spaces can point at one frame together (vmEngine).
 type frameSharer interface {
-	newFrame(data []byte) uint64
+	newFrame(data []byte) (ipa uint64, contents []byte)
 	releaseFrame(ipa uint64)
 	memMapFrames(addr uint64, frames []uint64, prot uint32)
 }
@@ -1198,7 +1202,9 @@ func (p *Process) shareCachePages(a, b uint64, prot uint32) bool {
 			if data == nil {
 				data = p.cachePages(a, b-a)
 			}
-			ipa = fs.newFrame(data[min(o-a, uint64(len(data))):min(o-a+pageSize, uint64(len(data)))])
+			// The machine holds this immutable frame until Close. Reuse its
+			// bytes for later private faults instead of retaining the read buffer.
+			ipa, m.cachePages[key] = fs.newFrame(data[min(o-a, uint64(len(data))):min(o-a+pageSize, uint64(len(data)))])
 			m.cacheFrames[key] = ipa
 		}
 		frames = append(frames, ipa)

@@ -1394,8 +1394,11 @@ func (e *vmEngine) memMapFrames(addr uint64, frames []uint64, prot uint32) {
 	}
 }
 
-func (e *vmEngine) newFrame(data []byte) uint64 { return vmNewFrame(data) }
-func (e *vmEngine) releaseFrame(ipa uint64)     { vmReleaseFrame(ipa) }
+func (e *vmEngine) newFrame(data []byte) (uint64, []byte) {
+	ipa := vmNewFrame(data)
+	return ipa, vmPageAt(ipa)[:vmPageSize:vmPageSize]
+}
+func (e *vmEngine) releaseFrame(ipa uint64) { vmReleaseFrame(ipa) }
 
 // ownLocked gives a page that points at a frame others may point at too a frame of its own,
 // with what that one holds, before the page is written or made writable; and says whether it
