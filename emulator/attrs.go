@@ -27,6 +27,9 @@ type fileInfo struct {
 // Directory entries and stat must agree, including for hard links. Guest
 // inode overrides take precedence over the host's low 32 bits.
 func (p *Process) listedInode(path string, host uint64) uint64 {
+	if path == volumeOf(path).mount {
+		return rootInode
+	}
 	if ino := p.inodes[path]; ino != 0 {
 		return ino
 	}
@@ -216,6 +219,24 @@ func linkMode(inode *Inode) uint16 {
 	return syscall.S_IFLNK | inode.Mode&0o7777
 }
 
+// Only a directory read from the immutable image can retain its count.
+func (p *Process) dirEntryCount(t target) int {
+	image := t.kind == dirFD && t.readDir != nil && t.inode != nil
+	if image {
+		if count, ok := p.m.imageDirCounts[t.path]; ok {
+			return count
+		}
+	}
+	names, _, _ := p.dirNames(t)
+	if image {
+		if p.m.imageDirCounts == nil {
+			p.m.imageDirCounts = make(map[string]int)
+		}
+		p.m.imageDirCounts[t.path] = len(names)
+	}
+	return len(names)
+}
+
 // On APFS the link count includes the two dot entries and each name
 // accounts for 32 bytes, measured on /bin, /usr/share and CoreServices.
 // limit(diverge): image directory sizes count only entries visible to the guest.
@@ -223,9 +244,9 @@ func (p *Process) imageDirStat(t target, info *fileInfo) {
 	if t.kind != dirFD || t.inode == nil || t.readDir == nil || info.mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return
 	}
-	names, _, _ := p.dirNames(t)
-	info.size = int64(len(names)+2) * 32
-	info.links = uint16(min(len(names)+2, 65535))
+	entries := p.dirEntryCount(t) + 2
+	info.size = int64(entries) * 32
+	info.links = uint16(min(entries, 65535))
 }
 
 func (p *Process) describeFD(f fd) (fileInfo, int64) {
@@ -476,9 +497,7 @@ var (
 		{0x1, 4, attrOne},
 		{0x2, 4, func(c *attrContext) []byte {
 			if t, ok := c.p.resolveMeta(c.path); ok {
-				if names, _, ok := c.p.dirNames(t); ok {
-					return le32(uint32(len(names)))
-				}
+				return le32(uint32(c.p.dirEntryCount(t)))
 			}
 			return le32(0)
 		}},
@@ -489,7 +508,17 @@ var (
 			}
 			return le32(0)
 		}},
-		{0x8, 8, nil}, {0x10, 4, attrBlock}, {0x20, 8, nil},
+		{0x8, 8, nil}, {0x10, 4, attrBlock},
+		// APFS supplies st_size as ATTR_DIR_DATALENGTH but reports one
+		// for ATTR_DIR_LINKCOUNT regardless of st_nlink (dirrecords.c).
+		{0x20, 8, func(c *attrContext) []byte {
+			if c.size == 0 {
+				if t, ok := c.p.resolveMeta(c.path); ok {
+					c.p.imageDirStat(t, &c.fileInfo)
+				}
+			}
+			return attrSize(c)
+		}},
 	}
 	fileAttrs = []attr{
 		{0x1, 4, attrOne}, {0x2, 8, attrSize}, {0x4, 8, attrAlloc}, {0x8, 4, attrBlock},

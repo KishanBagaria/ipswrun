@@ -183,8 +183,11 @@ func TestKevent(t *testing.T) {
 	onMain(func() {
 		kq, _, _ := p.trap(number(t, "kqueue"))
 		change, events := uint64(dataAddr), uint64(dataAddr+0x100)
+		// A descriptor without a readiness source. Host stdin may be a
+		// watchable pipe or /dev/null, which rejects registration outright.
+		p.fds[20] = &fdBase{}
 		// struct kevent: ident, filter (EVFILT_READ), flags (EV_ADD|EV_RECEIPT), fflags, data, udata.
-		p.write(change, append(le64(0), le32(0xFFFF|uint32(evAdd|evReceipt)<<16, 0)...))
+		p.write(change, append(le64(20), le32(0xFFFF|uint32(evAdd|evReceipt)<<16, 0)...))
 		p.write(change+16, make([]byte, 16))
 		x0, carry, stopped := p.trap(number(t, "kevent"), kq, change, 1, events, 1, 0)
 		if x0 != 1 || carry || stopped != "" {

@@ -301,6 +301,36 @@ func TestSystemDirListing(t *testing.T) {
 	}
 }
 
+func TestImageDirectoryCount(t *testing.T) {
+	p := testMountsProcess(t, "", nil)
+	reads := 0
+	const dir = "/System/Library/FeatureFlags"
+	p.system = func(path string) (SystemFile, error) {
+		if path != dir {
+			return SystemFile{}, nil
+		}
+		return SystemFile{Dir: true, Inode: &Inode{Mode: 0755}, ReadDir: func() ([]string, error) {
+			reads++
+			return []string{"Domain", "Global.plist"}, nil
+		}}, nil
+	}
+	for range 2 {
+		buf, errno := p.statOf(dir, true)
+		if errno != 0 || le.Uint16(buf[6:]) != 4 || le.Uint64(buf[96:]) != 128 {
+			t.Fatalf("image stat: %d, %x", errno, buf)
+		}
+		// The bulk path has only describePath's metadata before packing.
+		_, info, errno := p.describePath("getattrlistbulk", dir, false)
+		out, ok := packAttrs(&attrContext{info, p, dir}, [5]uint32{0, 0, 0x23}, 0)
+		if errno != 0 || !ok || !bytes.Equal(out, append(le32(20, 1, 2), le64(128)...)) {
+			t.Fatalf("image directory attributes: %d, %x", errno, out)
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("listed the immutable directory %d times", reads)
+	}
+}
+
 type fakeCacheFile struct{ data []byte }
 
 func (f *fakeCacheFile) Size() int64 { return int64(len(f.data)) }

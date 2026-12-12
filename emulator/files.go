@@ -4657,7 +4657,20 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		kind := byte(syscall.DT_DIR)
 		child := pathpkg.Join(b.path, name)
 		ino := p.listedInode(child, dir.entries[name].Ino)
-		if b.path == devFDs {
+		if next < 2 && apfs {
+			// The dot entries name the opened directory and its guest
+			// parent. Never walk ".." on the host across a mount root.
+			var st syscall.Stat_t
+			if hf, ok := f.(*hostFileFD); ok && next == 0 {
+				if syscall.Fstat(hf.host, &st) == nil {
+					ino = p.listedInode(child, st.Ino)
+				}
+			} else if next == 1 {
+				if t, ok := p.resolveMeta(child); ok && t.root != nil && t.statRaw(false, &st) == nil {
+					ino = p.listedInode(child, st.Ino)
+				}
+			}
+		} else if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
 		} else if _, link := standardLink(child); link {
 			kind = syscall.DT_LNK

@@ -185,6 +185,7 @@ type Machine struct {
 	seen                map[fileID]string        // where each file a guest has looked at is, by its number (see saw)
 	ranges              map[hostFile][]rangeLock // the locks open files hold on parts of files (see rangelocks.go)
 	lockNames           map[string]uint64        // the files of the system volume that were locked whole, by name
+	imageDirCounts      map[string]int           // entry counts from the immutable system volume
 	systemWritten       int64                    // when the system volume's files were last written; -1 if the image does not say (see systemTime)
 	groupSeq            uint64                   // order in which processes enter process groups
 	waitSeq             uint64                   // wait order across processes sharing a queue
