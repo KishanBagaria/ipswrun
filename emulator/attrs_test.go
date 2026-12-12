@@ -564,3 +564,27 @@ func TestDataVolumeLazyLargeDir(t *testing.T) {
 		t.Fatalf("expected stop when deferred template entry has nil Read, got %#v", caught)
 	}
 }
+
+func TestPeerReadsGuestExecutable(t *testing.T) {
+	peer := testMountsProcess(t, "", nil)
+	peer.path = "/usr/libexec/helper"
+	main := &Process{path: GuestExe, exe: []byte("loaded executable")}
+	peer.m.procs = []*Process{main, peer}
+	peer.m.hasMain = true
+	n := peer.doOpen(GuestExe, 0, 0)
+	if n < 0 {
+		t.Fatalf("open executable: %d", n)
+	}
+	defer peer.closeFD(uint64(n))
+	data, errno := peer.fds[uint64(n)].(*dataFile).pread(peer, 0, 64)
+	if errno != 0 || !bytes.Equal(data, main.exe) {
+		t.Fatalf("read executable: %q, errno %d", data, errno)
+	}
+	if n := peer.doOpen(GuestExe, 0x401, 0); n != -eACCES {
+		t.Fatalf("truncate executable: %d", n)
+	}
+	main.path = "/bin/other"
+	if _, ok := peer.lookup(GuestExe); ok {
+		t.Fatal("exposed a system executable as the host guest")
+	}
+}

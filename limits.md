@@ -171,4 +171,4 @@ Physical hardware peripherals without a software model (and pre-arm64 releases) 
 
 - **Remaining kext scope:** Untested `IOSurface` selectors beyond create/lock/share; pre-fileset kernelcaches (iOS 14–15, A8 `AppleTV5,3`); full offline `AppleTV14,1`/visionOS/`Watch7,1` runs; further software kexts (`Sandbox`, `AMFI`).
 - **Timer-sensitive commands under host load:** Heavy host load can cause 3 timing-sensitive tests (`ualarm`, CPU limit, 0.3s sleep) to race.
-- **`os_log` output:** Without a data volume, system logging requires an explicit provider. Guest tools cannot read back the stored traces.
+- **`os_log` output:** Without a data volume, system logging requires an explicit provider. On macOS 27.2.1, `log show` warns of partial or missing metadata. The iOS 27.2.1 image lacks `/usr/bin/log`.

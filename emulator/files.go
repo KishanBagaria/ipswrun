@@ -1756,6 +1756,12 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	switch {
 	case path == GuestExe && p.path == GuestExe: // a file of the host's
 		return target{kind: hostFD, host: p.exePath}, true
+	case path == GuestExe:
+		// Other processes (including logd_helper, which reads format strings)
+		// can read the main executable without reopening a host path.
+		if main := p.m.Main(); main != nil && main.path == GuestExe && main.exe != nil {
+			return target{kind: dataFD, data: main.exe}, true
+		}
 	case strings.HasPrefix(path, GuestHooks):
 		if hook := p.m.hookAt(path); hook != nil {
 			return target{kind: hostFD, host: hook.Library}, true
@@ -2262,6 +2268,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		p.note("  ENOENT open %s", path)
 		return -eNOENT
 	}
+	if (t.path == GuestExe || strings.HasPrefix(t.path, GuestHooks)) && flags&(3|0x200|0x400) != 0 { // the user's file: not written, created or truncated
+		return -eACCES
+	}
 	if t.kind != hostFD {
 		if errno := p.mayOpen(t, flags); errno != 0 {
 			return errno
@@ -2270,9 +2279,6 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 	opened := t.fd()
 	switch t.kind {
 	case hostFD:
-		if (t.path == GuestExe || strings.HasPrefix(t.path, GuestHooks)) && flags&(3|0x200|0x400) != 0 { // the user's file: not written, created or truncated
-			return -eACCES
-		}
 		if mf := p.m.mappedAt(t); mf != nil && flags&0x400 != 0 && !delayed { // O_TRUNC of a file that is mapped
 			defer p.m.reload(mf)
 		}
