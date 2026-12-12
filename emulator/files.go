@@ -1515,6 +1515,7 @@ func (p *Process) placeOf(path string) place {
 	var pl place
 	t, ok := p.resolve(path)
 	if ok && t.root != nil { // a name under the home or a mount, which may name nothing
+		defer p.aclParentSearch(t)()
 		var st syscall.Stat_t
 		ok = t.statRaw(false, &st) == nil
 	}
@@ -2263,6 +2264,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			writer *os.File
 		)
 		if t.root != nil {
+			defer p.aclParentSearch(t)()
 			// A file it creates has the mode asked for less the guest's umask, not the host's.
 			var st syscall.Stat_t
 			missing := t.statRaw(false, &st) != nil
@@ -2315,9 +2317,10 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				}
 			}
 			if created {
-				if errno := p.mayAdd(t, path); errno != 0 {
+				if errno := p.mayAdd(t, t.path, false); errno != 0 {
 					return errno
 				}
+				defer p.aclParentWrite(t)()
 			}
 			if !missing && hostFlags&syscall.O_CREAT != 0 && hostFlags&syscall.O_ACCMODE == syscall.O_RDONLY {
 				// A directory that is there is opened to be read whatever O_CREAT says, as
@@ -3372,11 +3375,20 @@ func (p *Process) permitsByMode(info fileInfo, uid, gid uint32, want uint16) boo
 // second name, a named pipe, a socket's name and a file moved in, in directories of the data
 // volume that are root's (tests/kernel/files/dirmay.c). A name that is there is said of first
 // (EEXIST), so nothing is refused here for it.
-func (p *Process) mayAdd(t target, path string) int64 {
+func (p *Process) mayAdd(t target, path string, directory bool) int64 {
+	defer p.aclParentSearch(t)()
 	if _, err := t.lstat(); err == nil {
 		return 0
 	}
-	if dir, ok := p.directoryOf(path); ok && !p.permits(dir, 2) {
+	return p.mayAddName(path, directory)
+}
+
+func (p *Process) mayAddName(path string, directory bool) int64 {
+	right := uint32(rightWriteData)
+	if directory {
+		right = rightAppendData
+	}
+	if dir, ok := p.directoryOf(path); ok && !p.permitsRights(dir, 2, right) {
 		return -eACCES
 	}
 	return p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), false)
@@ -3390,36 +3402,29 @@ func (p *Process) mayAdd(t target, path string) int64 {
 // may is from the source.
 func (p *Process) mayTake(t target, path string) int64 {
 	dir, ok := p.directoryOf(path)
-	switch {
-	case !ok:
-		return 0
-	case !p.permits(dir, 2):
-		return -eACCES
-	}
-	if errno := p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), true); errno != 0 {
-		return errno
-	}
-	if dir.mode&syscall.S_ISVTX == 0 || p.uid == 0 || p.uid == p.m.ownerOf(dir).UID {
+	if !ok {
 		return 0
 	}
 	var st syscall.Stat_t
-	if t.statRaw(false, &st) == nil && p.m.owned(hostFileOf(&st)).UID != p.uid {
+	if err := t.statRaw(false, &st); err != nil {
+		return hostErrno(err)
+	}
+	id := hostFileOf(&st)
+	owner := p.m.owned(id)
+	if !p.permitsRemoval(dir, fileInfo{owner: &owner, acl: p.m.acls[id]}) {
 		return -eACCES
 	}
-	return 0
+	return p.restricted(pathpkg.Dir(p.absolute(strings.TrimRight(path, "/"))), true)
 }
 
-// directoryOf is the directory a path's last name is in, as the guest sees it, if it is one
-// that can be judged by its mode.
+// directoryOf is the directory a path's last name is in, as the guest sees it.
 func (p *Process) directoryOf(path string) (fileInfo, bool) {
 	whole := p.absolute(strings.TrimRight(path, "/"))
 	if whole == "/" || whole == "" {
 		return fileInfo{}, false
 	}
 	_, dir, errno := p.describePath("stat", pathpkg.Dir(whole), true)
-	// limit(divergence): adding or removing a name skips the parent directory's ACL.
-	// Those operations check individual rights, distinct from W_OK (see permits).
-	return dir, errno == 0 && dir.mode&syscall.S_IFMT == syscall.S_IFDIR && dir.acl == nil
+	return dir, errno == 0 && dir.mode&syscall.S_IFMT == syscall.S_IFDIR
 }
 
 // mayOpen is why a file or directory that is not the host's (one of the system volume, or one
@@ -3570,18 +3575,12 @@ func sysAccessExtended(p *Process, a []uint64) int64 {
 					parent := pathpkg.Dir(p.absolute(e.path))
 					p.blocked = 0
 					pt, pinfo, perr := p.describePath("access", parent, true)
-					pinfoUID := p.m.user.uid
-					if pinfo.owner != nil {
-						pinfoUID = pinfo.owner.UID
-					}
 					switch {
 					case perr != 0:
 						errno = perr
 					case p.onSystem(pt):
 						errno = -eROFS
-					case !p.permitsRights(pinfo, 2, rightDeleteChild):
-						errno = -eACCES
-					case pinfo.mode&0o1000 != 0 && p.uid != 0 && infoUID != p.uid && pinfoUID != p.uid:
+					case !p.permitsRemoval(pinfo, info):
 						errno = -eACCES
 					}
 				}
@@ -3777,6 +3776,7 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 			}
 		}
 	}
+	defer p.aclParentSearch(t)()
 	fi, err := t.lstat()
 	if err != nil {
 		return hostErrno(err)
@@ -3787,9 +3787,10 @@ func (p *Process) doUnlink(path string, dir bool) int64 {
 	case !dir && fi.IsDir():
 		return -ePERM
 	}
-	if errno := p.mayTake(t, path); errno != 0 {
+	if errno := p.mayTake(t, t.path); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t)()
 	forget := p.forgetting(t)
 	if t.mt.hasOverlay() {
 		if dir {
@@ -3918,9 +3919,10 @@ func (p *Process) doSymlink(text, path string) int64 {
 	if !ok {
 		return p.notMade(path, -eEXIST, true)
 	}
-	if errno := p.mayAdd(t, path); errno != 0 {
+	if errno := p.mayAdd(t, path, false); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t)()
 	if errno := t.ensureParentUpper(p); errno != nil {
 		return hostErrno(errno)
 	}
@@ -4038,9 +4040,10 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
-	if errno := p.mayAdd(t2, to); errno != 0 {
+	if errno := p.mayAdd(t2, to, false); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t2)()
 	if err := t1.ensureUpper(p); err != nil {
 		return hostErrno(err)
 	}
@@ -4084,9 +4087,10 @@ func (p *Process) doMkdir(path string, mode uint64) int64 {
 		}
 		return -eACCES
 	}
-	if errno := p.mayAdd(t, path); errno != 0 {
+	if errno := p.mayAdd(t, path, true); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t)()
 	if err := t.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
 	}
@@ -4111,9 +4115,10 @@ func (p *Process) doMkfifo(path string, mode uint64) int64 {
 	if !ok {
 		return p.notMade(path, -eEXIST, false)
 	}
-	if errno := p.mayAdd(t, path); errno != 0 {
+	if errno := p.mayAdd(t, path, false); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t)()
 	if err := t.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
 	}
@@ -4247,6 +4252,8 @@ func (p *Process) doRename(from, to string) int64 {
 	if !sameVolume(t1, t2) {
 		return -eXDEV
 	}
+	defer p.aclParentSearch(t1)()
+	defer p.aclParentSearch(t2)()
 	over, errOver := t2.lstat()
 	moved, errMoved := t1.lstat()
 	if errMoved == nil && errOver == nil {
@@ -4260,19 +4267,46 @@ func (p *Process) doRename(from, to string) int64 {
 	if errno := p.mayTake(t1, from); errno != 0 {
 		return errno
 	}
-	if errOver == nil {
-		if errno := p.mayTake(t2, to); errno != 0 {
+	// A rename adds the new name even if replacing a file. Replacing
+	// a directory instead checks add-subdirectory on that directory.
+	// Changing a directory's parent also changes its ".." entry.
+	isDir := errMoved == nil && moved.IsDir()
+	moveDir := isDir && (t1.root != t2.root || filepath.Dir(t1.rel) != filepath.Dir(t2.rel))
+	if moveDir {
+		if _, info, errno := p.describePath("rename", from, false); errno != 0 {
+			return errno
+		} else if !p.permitsRights(info, 2, rightAppendData) {
+			return -eACCES
+		}
+	}
+	if errOver == nil && over.IsDir() {
+		if _, info, errno := p.describePath("rename", to, false); errno != 0 {
+			return errno
+		} else if !p.permitsRights(info, 2, rightAppendData) {
+			return -eACCES
+		}
+	} else {
+		if errno := p.mayAddName(to, isDir); errno != 0 {
 			return errno
 		}
-	} else if errno := p.mayAdd(t2, to); errno != 0 {
-		return errno
+		if errOver == nil {
+			if errno := p.mayTake(t2, to); errno != 0 {
+				return errno
+			}
+		}
 	}
+	defer p.aclParentWrite(t1)()
+	defer p.aclParentWrite(t2)()
 	if errMoved == nil && moved.IsDir() && t1.mt.hasOverlay() {
 		if err := t1.copySubtreeUpper(p); err != nil {
 			return hostErrno(err)
 		}
 	} else if err := t1.ensureUpper(p); err != nil {
 		return hostErrno(err)
+	}
+	if moveDir {
+		// The host checks the moved directory's ".." entry too.
+		defer p.aclDirectoryMode(t1, t1.rel, 0o600)()
 	}
 	if err := t2.ensureParentUpper(p); err != nil {
 		return hostErrno(err)
@@ -4296,9 +4330,12 @@ func (p *Process) doRename(from, to string) int64 {
 		}
 	}
 	fromHadBase := t1.mt != nil && t1.mt.hasUnmaskedBase(t1.rel)
-	p.forgetFile(t2) // what it replaces, if anything
+	forget := p.forgetting(t2)
 	if errno := p.renameHost(t1, t2); errno != 0 {
 		return errno
+	}
+	if errOver == nil && errMoved == nil && !os.SameFile(moved, over) {
+		forget()
 	}
 	p.m.renamed(t1.path, t2.path)
 	if fromHadBase {

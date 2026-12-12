@@ -1,0 +1,52 @@
+deny 4 file -13 dir 0 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory 0
+remove 0 0 rename -13 0 in -13 0 over -13 0 out 0 0
+allow 4 file 0 dir -13 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory -13
+remove -13 -13 rename -13 -13 in 0 -13 over -13 0 out -13 -13
+deny 20 file 0 dir -13 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory -13
+remove 0 0 rename 0 -13 in 0 -13 over 0 0 out 0 0
+allow 20 file -13 dir 0 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory 0
+remove -13 -13 rename -13 -13 in -13 0 over -13 0 out -13 -13
+deny 40 file 0 dir 0 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory 0
+remove -13 -13 rename -13 -13 in 0 0 over -13 0 out -13 -13
+allow 40 file -13 dir -13 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory -13
+remove 0 0 rename -13 -13 in -13 -13 over -13 0 out 0 0
+deny 44 file -13 dir 0 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory 0
+remove -13 -13 rename -13 -13 in -13 0 over -13 0 out -13 -13
+allow 44 file 0 dir -13 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory -13
+remove 0 0 rename 0 -13 in 0 -13 over 0 0 out 0 0
+deny 60 file 0 dir -13 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory -13
+remove -13 -13 rename -13 -13 in 0 -13 over -13 0 out -13 -13
+allow 60 file -13 dir 0 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory 0
+remove 0 0 rename -13 0 in -13 0 over -13 0 out 0 0
+deny 64 file -13 dir -13 link -13 sym -13 fifo -13 exists -17
+socket -13 clone -13 directory -13
+remove -13 -13 rename -13 -13 in -13 -13 over -13 0 out -13 -13
+allow 64 file 0 dir 0 link 0 sym 0 fifo 0 exists -17
+socket 0 clone 0 directory 0
+remove 0 0 rename 0 0 in 0 0 over 0 0 out 0 0
+search only create 0 remove 0
+move allowed 0
+file over directory -21
+clone system directory -18
+clone replaced denied -13
+clone replaced allowed 0
+clone unlinked denied -13
+group 0 create -13
+group 1 create 0
+group 2 create 0
+rename directory denied source 0
+move directory denied source -13
+rename directory denied destination -13
+rename self -13
+child deny unlink -13 rmdir -13 rename -13 replace -13
+child allow unlink 0 rmdir 0 rename 0 replace 0

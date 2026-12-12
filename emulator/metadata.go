@@ -1095,6 +1095,7 @@ func (p *Process) setattrlist(path string, list, buf, size uint64, follow bool, 
 		}
 	}
 	if listSet {
+		p.m.changed() // directory search permissions may have changed
 		// A list of no entries stays one, set this way: the file has a record of none (measured).
 		if security == nil {
 			delete(p.m.acls, id)

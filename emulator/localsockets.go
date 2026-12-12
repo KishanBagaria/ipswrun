@@ -947,9 +947,10 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	if !ok {
 		return p.notMade(path, -eADDRINUSE, false)
 	}
-	if errno := p.mayAdd(t, path); errno != 0 {
+	if errno := p.mayAdd(t, path, false); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t)()
 	if errno := t.ensureParentUpper(p); errno != nil {
 		return hostErrno(errno)
 	}

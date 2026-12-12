@@ -74,6 +74,7 @@ setat	tests/kernel/files	macos,ios
 pathbyid	tests/kernel/files	macos,ios
 lockcut	tests/kernel/files	macos,ios
 diracl	tests/kernel/files	macos,ios
+diraclops	tests/kernel/files	macos,ios
 cloneacl	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios

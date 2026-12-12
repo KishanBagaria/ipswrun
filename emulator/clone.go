@@ -59,19 +59,26 @@ func (p *Process) clone(from, to string, flags uint64, opened fd) int64 {
 	case !sameVolume(t1, t2): // another volume, which the system's is of the home's too
 		return -eXDEV
 	}
-	if errno := p.mayAdd(t2, to); errno != 0 {
+	var st syscall.Stat_t
+	if src, ok := opened.(*hostFileFD); ok {
+		if err := syscall.Fstat(src.host, &st); err != nil {
+			return hostErrno(err)
+		}
+	} else if opened == nil && t1.root != nil {
+		if err := t1.statRaw(flags&cloneNoFollow == 0, &st); err != nil {
+			return hostErrno(err)
+		}
+	}
+	if errno := p.mayAdd(t2, to, st.Mode&syscall.S_IFMT == syscall.S_IFDIR); errno != 0 {
 		return errno
 	}
+	defer p.aclParentWrite(t2)()
 	// fclonefileat uses the original vnode, even after unlink or a
 	// replacement at the old name. Never reopen that name for data.
 	switch src := opened.(type) {
 	case *symlinkFD:
 		return p.doSymlink(src.target, to)
 	case *hostFileFD:
-		var st syscall.Stat_t
-		if err := syscall.Fstat(src.host, &st); err != nil {
-			return hostErrno(err)
-		}
 		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
 			p.m.beforeRead(src.host)
 			in := io.NewSectionReader(descriptorReader{p, src}, 0, st.Size)

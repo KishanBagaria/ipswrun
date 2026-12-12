@@ -55,6 +55,11 @@ func (p *Process) renameHost(t1, t2 target) int64 {
 	var errno int64
 	if t1.root == t2.root {
 		errno = hostCall(t1.root.Rename(t1.rel, t2.rel))
+		if errno == -eEXIST {
+			// os.Root.Rename rejects replacing an existing directory before
+			// asking the host. Darwin allows an empty one (diraclops.c).
+			errno = p.between(t1, t2, unix.Renameat)
+		}
 	} else {
 		errno = p.between(t1, t2, unix.Renameat)
 	}

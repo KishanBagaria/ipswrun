@@ -3,6 +3,7 @@ package emulator
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"syscall"
 )
@@ -11,8 +12,7 @@ import (
 // mode. One is kept for a file under the home or a mount, as chmod_extended and fchmod_extended
 // set it, said back by the stat calls that tell of a file's security, and handed down to what
 // is made in a directory that has one, as the kernel's source has it (kauth_acl_inherit) and as
-// measured on macOS 27.2.1. Nobody is refused by one: who may do what is the host's to say. A
-// list is kept in memory, so not for the next run of a data volume that is kept.
+// measured on macOS 27.2.1. Lists live in memory and do not persist across data volume runs.
 const (
 	filesecMagic  = 0x012CC16D // what a file's security record starts with
 	filesecNoACL  = 0xFFFFFFFF // the count of a record that has no list
@@ -102,6 +102,7 @@ func (p *Process) readCreateFilesec(addr uint64) (*acl, int64) {
 // setACL gives a host file a list, or takes its list off: a list of no entries is none, as a
 // Mac says of a file that was given one.
 func (m *Machine) setACL(id hostFile, list *acl) {
+	m.changed() // invalidate cached directory search permissions
 	if list == nil || len(list.entries) == 0 {
 		delete(m.acls, id)
 	} else {
@@ -167,6 +168,7 @@ const (
 	rightReadData    = 1 << 1 // to read a file, or list a directory
 	rightWriteData   = 1 << 2 // to write a file, or add a file to a directory
 	rightExecute     = 1 << 3 // to run a file, or search a directory
+	rightDelete      = 1 << 4 // to delete this object
 	rightAppendData  = 1 << 5 // to add a directory to a directory
 	rightDeleteChild = 1 << 6 // to take a name out of a directory
 	rightsGeneric    = 0xF << 21
@@ -233,15 +235,17 @@ func (p *Process) evaluateACL(list *acl, owner Owner, requested uint32) aclResul
 		case group && number == wellKnownEverybody:
 			applies = true
 		case group && number == wellKnownNobody:
-		case group && p.inGroup(number):
-			applies = true
+		case group:
+			// Numeric group GUIDs name the process's primary or supplemental
+			// groups (diraclops.c). A missing GUID is not a membership.
+			// limit(divergence): macOS ACL checks lack supplementary groups known only to opendirectoryd.
+			applies = p.inGroup(number)
 		case embedded && user && number == p.uid:
 			applies = true
-		case embedded && !group:
+		case embedded:
 			applies = kind == aceDeny // the kernel cannot say whose it is
-		case embedded: // a group the process is not in
 		default:
-			p.unimplemented("an access control list's entry for a user, or a group the process is not in, of which opendirectoryd would say whether it is who asks", nil)
+			p.unimplemented("an access control list's identifier requiring opendirectoryd to resolve membership", nil)
 			return aclResult{denied: true}
 		}
 		if !applies {
@@ -255,4 +259,79 @@ func (p *Process) evaluateACL(list *acl, owner Owner, requested uint32) aclResul
 		}
 	}
 	return aclResult{residual: residual}
+}
+
+// permitsRemoval follows vnode_authorize_delete in bsd/vfs/vfs_subr.c.
+// An explicit decision on the object takes precedence over its parent.
+// Only a deferral to mode bits also asks about the sticky bit. See diraclops.c.
+func (p *Process) permitsRemoval(dir, child fileInfo) bool {
+	if p.uid == 0 {
+		return true
+	}
+	for _, item := range []struct {
+		file  fileInfo
+		right uint32
+	}{{child, rightDelete}, {dir, rightDeleteChild}} {
+		if item.file.acl != nil {
+			owner := p.m.ownerOf(item.file)
+			r := p.evaluateACL(item.file.acl, owner, item.right)
+			if r.allowed || r.denied {
+				return r.allowed || p.uid == owner.UID && p.ignoresPermissions()
+			}
+		}
+	}
+	owner := p.m.ownerOf(dir)
+	return p.permitsByMode(dir, owner.UID, owner.GID, 2) &&
+		(dir.mode&syscall.S_ISVTX == 0 || p.uid == owner.UID || p.uid == p.m.ownerOf(child).UID)
+}
+
+// aclParentWrite bridges a guest ACL grant beyond the backing directory's
+// owner mode. Call only after authorization. Pin the writable mount's own
+// directory for both changes, never a snapshot base or a guest-supplied
+// absolute path. The defer runs before returning from the filesystem call.
+func (p *Process) aclParentWrite(t target) func() {
+	return p.aclDirectoryMode(t, filepath.Dir(t.rel), 0o600)
+}
+
+// os.Root needs a read handle to inspect the child of a search-only
+// backing directory. Guest traversal has already checked search permission.
+// The write grant, if any, comes separately after checking the child.
+func (p *Process) aclParentSearch(t target) func() {
+	return p.aclDirectoryMode(t, filepath.Dir(t.rel), 0o400)
+}
+
+func (p *Process) aclDirectoryMode(t target, rel string, need uint32) func() {
+	noop := func() {}
+	if len(p.m.acls) == 0 || t.root == nil || t.rel == "." || p.blocked != 0 {
+		return noop
+	}
+	if need&0o200 != 0 && t.mt.hasOverlay() && !t.mt.inUpper(rel) && t.ensureParentUpper(p) != nil {
+		return noop
+	}
+	var st syscall.Stat_t
+	if statInRoot(t.root, rel, true, &st) != nil || uint32(st.Mode)&need == need || st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return noop
+	}
+	id := hostFileOf(&st)
+	if p.m.acls[id] == nil {
+		var child syscall.Stat_t
+		if t.statRaw(false, &child) != nil || p.m.acls[hostFileOf(&child)] == nil {
+			return noop
+		}
+	}
+	h, err := openInRoot(t.root, rel, aclSearch, 0)
+	if err != nil {
+		return noop
+	}
+	if syscall.Fstat(h, &st) != nil || hostFileOf(&st) != id || st.Uid != uint32(os.Geteuid()) ||
+		st.Mode&0o6000 != 0 || chmodACLDirectory(h, uint32(st.Mode&0o1777)|need) != nil {
+		syscall.Close(h)
+		return noop
+	}
+	return func() {
+		defer syscall.Close(h)
+		if err := chmodACLDirectory(h, uint32(st.Mode&0o7777)); err != nil {
+			p.unimplemented("restoring the backing directory mode after an ACL-authorized name change", nil)
+		}
+	}
 }
