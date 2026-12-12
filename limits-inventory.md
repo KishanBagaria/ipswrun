@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 701 sites across 115 files |
-| Structured `// limit(...)` annotations | 219 |
+| Structured `// limit(...)` annotations | 220 |
 | Source-comment epistemic caveats | 173 (72 source-only, 11 sip-off, 20 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1992,6 +1992,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | Guest root bypasses owner write permission on directories as in XNU. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
+| `unmeasured` | [`emulator/necp_client.go`](emulator/necp_client.go) | Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS. |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |

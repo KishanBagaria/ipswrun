@@ -154,6 +154,7 @@ streamaddr	tests/kernel/sockets	macos,ios
 icmpdual	tests/kernel/sockets	macos,ios
 sockasks	tests/kernel/sockets	macos,ios
 necpsock	tests/kernel/sockets	macos,ios
+necpid	tests/kernel/sockets	macos,ios
 tcpinfo	tests/kernel/sockets	macos,ios
 lookup	tests/kernel/sockets	macos,ios
 # locks is rangelocks, proclocks, locklist and getunlock, each a part of it (tests/suite.h).

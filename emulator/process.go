@@ -458,6 +458,7 @@ type Process struct {
 	signature        []byte           // the signature as it is in the file: the region its load command gives (CS_OPS_BLOB)
 	qtnID            []byte           // raw quarantine identifier bytes set via Quarantine 87, read by Quarantine 84
 	qtnFlags         uint64           // quarantine flags set via Quarantine 87, read by Quarantine 84
+	networkUUID      [16]byte         // p_responsible_uuid for delegated NECP attribution
 	responsible      responsibleToken // responsible process audit identity, inherited across fork/spawn/exec
 	sandboxRefs      map[uint32]bool  // per-process retained sandbox reference handles (Sandbox 28/29/2)
 	nextSandboxRef   uint32           // monotonic counter for sandboxRefs handles (1-based)

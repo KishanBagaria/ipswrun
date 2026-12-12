@@ -209,6 +209,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			dataDir := t.TempDir()
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
+			var expectedTag []byte
 			var sharedAddr, fileAddr, taggedAddr, dirtyAddr, holeAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
@@ -222,6 +223,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
 				m.queuedSleepUUID = "queued"
+				p.networkUUID = [16]byte{7, 8, 9}
+				expectedTag = m.necpApplicationTag(p.networkUUID)
 				p.sfiManaged = true
 				m.sfi.configure(0, 4, 600)
 				m.sfi.configure(0, 0, 1000)
@@ -485,6 +488,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					p2.unmap(taggedAddr, taggedAddr+2*pageSize)
 					if p2.footprint.Tags.Charged[ledgerMedia] != 0 || p.footprint.Tags.Charged[ledgerMedia] != 2*pageSize {
 						vErr = fmt.Errorf("%s released named memory from the wrong task", name)
+						return
+					}
+					if p2.networkUUID != p.networkUUID || !bytes.Equal(m2.necpApplicationTag(p2.networkUUID), expectedTag) {
+						vErr = fmt.Errorf("%s lost NECP identity or boot key", name)
 						return
 					}
 					alarm, _ := m2.powerSettings["PowerByCalendarDate"].([]byte)

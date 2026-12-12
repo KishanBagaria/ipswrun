@@ -920,6 +920,7 @@ func (p *Process) handOn(to *Process, threads bool) {
 	to.stdio, to.session, to.systemSession = p.stdio, p.sessionOf(), p.systemSession
 	to.loginPrompt = p.loginPrompt // the domain is the bootstrap port's, which goes with the process
 	to.userSession = p.userSession
+	to.networkUUID = p.networkUUID
 	to.systemAudit, to.responsible, to.coalitions = p.systemAudit, p.responsible, p.coalitions
 	to.auditAsid, to.auditMasks = p.auditAsid, p.auditMasks
 	to.sugid = threads && p.sugid // a copy is as its parent; a program started says anew (see raise)

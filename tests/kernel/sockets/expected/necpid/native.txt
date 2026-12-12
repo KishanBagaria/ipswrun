@@ -1,0 +1,5 @@
+null -22 -22 width -22 -22 short -22
+type -2 input -14 output -14 untouched 1
+get 0 executable 1 length 32 nonzero 1 tail 1
+again 0 same 1
+set null -80 self -80

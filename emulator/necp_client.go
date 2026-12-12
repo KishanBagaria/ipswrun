@@ -1,6 +1,10 @@
 package emulator
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
 	"net"
 )
@@ -25,6 +29,8 @@ const (
 	necpClientActionCopyUpdatedResult      = 16
 	necpClientActionAddFlow                = 17
 	necpClientActionRemoveFlow             = 18
+	necpClientActionGetSignedID            = 24
+	necpClientActionSetSignedID            = 25
 	necpClientActionCopyUpdatedResultFinal = 26
 
 	necpClientParamRemoteAddr = 13
@@ -233,6 +239,66 @@ func sysNecpOpen(p *Process, a []uint64) int64 {
 	return int64(n)
 }
 
+// The NECP application ID key belongs to one guest boot. Keep the same
+// key for all processes and restored snapshots. The resolver uses a
+// different key (XNU bsd/net/necp.c).
+func (m *Machine) initNecpIDKey() {
+	rand.Read(m.necpIDKey[:])
+}
+
+func (m *Machine) necpApplicationTag(uuid [16]byte) []byte {
+	mac := hmac.New(sha256.New, m.necpIDKey[:])
+	mac.Write(bytes.Repeat([]byte{' '}, 32))
+	mac.Write([]byte("NECP Application ID\x00"))
+	mac.Write(uuid[:])
+	mac.Write(le32(1)) // NECP_CLIENT_SIGNED_CLIENT_ID_TYPE_UUID
+	return mac.Sum(nil)
+}
+
+// GET reports the caller's executable, regardless of who opened the
+// descriptor. SET changes only the network attribution UUID. See
+// necp_client_{get,set}_signed_client_id and tests/kernel/sockets/necpid.c.
+// limit(unmeasured): Privileged signed client ID delegation follows XNU. Only the unprivileged denial was measured on macOS.
+func (p *Process) necpSignedID(set bool, kind, width, buf, size uint64) int64 {
+	const auth = 80 // EAUTH
+	const recordSize = 16 + 4 + sha256.Size
+	if set && p.uid != 0 && !p.hasBoolEntitlement("com.apple.developer.web-browser-engine.networking") &&
+		!p.hasBoolEntitlement("com.apple.private.network.socket-delegate") {
+		return -auth
+	}
+	if kind == 0 || width != 4 || buf == 0 || size < recordSize {
+		return -eINVAL
+	}
+	if !p.readableAll(kind, 4) {
+		return -eFAULT
+	}
+	if p.u32(kind) != 1 {
+		return -eNOENT
+	}
+	if set {
+		if !p.readableAll(buf, recordSize) {
+			return -eFAULT
+		}
+		record := p.read(buf, recordSize)
+		id := [16]byte(record[:16])
+		// The kernel validates the full tag array regardless of the
+		// signature_length supplied in the record.
+		if !hmac.Equal(record[20:], p.m.necpApplicationTag(id)) {
+			return -auth
+		}
+		p.networkUUID = id
+		return 0
+	}
+	var record [recordSize]byte
+	copy(record[:16], p.uuid[:])
+	le.PutUint32(record[16:], sha256.Size)
+	copy(record[20:], p.m.necpApplicationTag(p.uuid))
+	if !p.writes(buf, record[:]) {
+		return -eFAULT
+	}
+	return 0
+}
+
 // sysNecpClientAction is necp_client_action(necp_fd, action, client_id, client_id_len, buffer, buffer_size).
 // Invalid fd returns EBADF and an open non-NECP-client fd returns ENODEV, as measured on macOS 27.2.1.
 func sysNecpClientAction(p *Process, a []uint64) int64 {
@@ -248,6 +314,8 @@ func sysNecpClientAction(p *Process, a []uint64) int64 {
 	cidAddr, cidLen, bufAddr, bufLen := a[2], a[3], a[4], a[5]
 
 	switch action {
+	case necpClientActionGetSignedID, necpClientActionSetSignedID:
+		return p.necpSignedID(action == necpClientActionSetSignedID, cidAddr, cidLen, bufAddr, bufLen)
 	case necpClientActionAdd:
 		if nc.openFlags&necpOpenFlagPushObserver != 0 || cidAddr == 0 || cidLen != 16 || bufAddr == 0 || bufLen == 0 || bufLen > necpMaxParamsSize {
 			return -eINVAL

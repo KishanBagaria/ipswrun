@@ -1004,6 +1004,7 @@ type snapProcess struct {
 	Control     procControl
 	Dirtying    uint32
 	FDRoom      int
+	NetworkUUID [16]byte
 	Lineage     snapLineage
 	TaskID      uint32
 	Started     uint64
@@ -1381,6 +1382,7 @@ type snapshotMachine struct {
 	Asked             map[string]bool
 	AskedOfUser       map[string]bool
 	Coalitions        uint64
+	NecpIDKey         [32]byte
 	WorkIntervals     uint64
 	CoalitionsHeld    map[uint64]bool
 	AuditSessions     []snapAuditSessionKV
@@ -1971,6 +1973,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Asked:             maps.Clone(m.asked),
 		AskedOfUser:       maps.Clone(m.askedOfUser),
 		Coalitions:        m.coalitions,
+		NecpIDKey:         m.necpIDKey,
 		WorkIntervals:     m.workIntervals,
 		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
 		AuditNext:         m.auditNext,
@@ -2986,6 +2989,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		CdHash:          p.cdhash,
 		QtnID:           slices.Clone(p.qtnID),
 		QtnFlags:        p.qtnFlags,
+		NetworkUUID:     p.networkUUID,
 		Responsible:     snapResponsibleToken{UID: p.responsible.uid, GID: p.responsible.gid, PID: p.responsible.pid, Version: p.responsible.version, Unique: p.responsible.unique},
 		SandboxRefs:     maps.Clone(p.sandboxRefs),
 		NextSBRef:       p.nextSandboxRef,
@@ -4129,6 +4133,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		fifoPipes:            map[hostFile]*pipe{},
 		clock:                clk,
 		coalitions:           s.state.Coalitions,
+		necpIDKey:            s.state.NecpIDKey,
 		workIntervals:        s.state.WorkIntervals,
 		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),
 		auditSessions:        map[uint32]*auditInfo{},
@@ -4222,6 +4227,9 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		warming:              false,
 		skipSettle:           cfg.SkipSettle,
 		ownedDirs:            ownedDirs,
+	}
+	if m.necpIDKey == [32]byte{} { // snapshots predating signed NECP IDs
+		m.initNecpIDKey()
 	}
 	if s.state.DiagnosticPtrSet {
 		v := s.state.DiagnosticVal
@@ -5885,6 +5893,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.control = ps.Control
 	p.dirtying, p.fdRoom = dirtyTracking(ps.Dirtying), ps.FDRoom
+	p.networkUUID = ps.NetworkUUID
 	p.lineage = lineage{
 		uuid: ps.Lineage.UUID, unique: ps.Lineage.Unique, parentUnique: ps.Lineage.ParentUnique,
 		version: ps.Lineage.Version, parentVersion: ps.Lineage.ParentVersion,
