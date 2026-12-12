@@ -11,7 +11,7 @@ func TestSnapshotImageLockIdentity(t *testing.T) {
 	onMain(func() {
 		const id = 1<<55 + 73
 		open := func(q *Process, path, vol string, number uint64) uint64 {
-			inode := inodeOf(rangefs.Entry{Volume: vol, ObjectID: number})
+			inode := inodeOf(rangefs.Entry{Volume: vol, ObjectID: number, Links: 10})
 			return q.newFD(&dataFile{memFile: memFile{fdBase: fdBase{path: path}, inode: inode}})
 		}
 		a := open(p, "/one", rangefs.FileSystem, id)
@@ -32,6 +32,9 @@ func TestSnapshotImageLockIdentity(t *testing.T) {
 		}
 		defer r.Close()
 		q := r.Main()
+		if info, errno := q.describeFD(q.fds[a]); errno != 0 || info.linkCount() != 10 {
+			t.Errorf("restored links = %d, errno = %d", info.linkCount(), errno)
+		}
 		b := open(q, "/two", rangefs.FileSystem, id)
 		if got := sysFlock(q, []uint64{b, lockShared | lockNonblock}); got != -eAGAIN {
 			t.Errorf("alias lost conflict: %d", got)

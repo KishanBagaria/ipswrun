@@ -569,6 +569,7 @@ type Entry struct {
 	// Archive entries without an APFS record leave these fields zero.
 	Volume   string
 	ObjectID uint64
+	Links    uint32 // number of names of a non-directory APFS inode
 	Kind     Kind
 	Target   string
 	File     *File
@@ -635,11 +636,11 @@ func (m *Image) Stat(vol, path string) (Entry, error) {
 	default:
 		return out, nil
 	}
-	info, err := v.StatID(entry.ID)
+	info, links, err := v.statID(entry.ID)
 	if err != nil {
 		return fail(err)
 	}
-	out.Volume, out.ObjectID = vol, entry.ID
+	out.Volume, out.ObjectID, out.Links = vol, entry.ID, links
 	out.Mode, out.UID, out.GID = uint32(info.RawMode)&0o7777, info.UID, info.GID
 	out.Flags, out.Times = info.Flags, [4]int64{info.Accessed, info.Modified, info.Changed, info.Created}
 	return out, nil

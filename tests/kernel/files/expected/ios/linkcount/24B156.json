@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "GMT: stat 10, getattrlist 10, fstat 10, fgetattrlist 10\nGreenwich: stat 10, getattrlist 10, fstat 10, fgetattrlist 10\nsystem version: stat 1, getattrlist 1, fstat 1, fgetattrlist 1\ncreated: stat 1, getattrlist 1, fstat 1, fgetattrlist 1\nlinked: stat 2, getattrlist 2, fstat 2, fgetattrlist 2\nsurvivor: stat 1, getattrlist 1, fstat 1, fgetattrlist 1\nunlinked: fstat 0, fgetattrlist 0\n",
+  "version": "27.2.1"
+}

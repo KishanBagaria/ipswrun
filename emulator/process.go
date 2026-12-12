@@ -290,6 +290,7 @@ type SystemFile struct {
 // Inode carries the metadata of a release file, link or directory.
 type Inode struct {
 	ObjectID uint64 // APFS object number, zero for synthetic or archive entries
+	Links    uint32 // number of hard links for a non-directory APFS inode
 	Cryptex  bool   // the number belongs to SystemOS, independently of the path used to reach it
 	Mode     uint16
 	UID, GID uint32

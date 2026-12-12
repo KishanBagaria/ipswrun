@@ -15,6 +15,9 @@ import (
 
 type apfsVolume struct {
 	*apfs.Reader
+	source          io.ReaderAt
+	size            int64
+	inodes          *inodeSource
 	normalize, fold bool
 }
 
@@ -59,7 +62,7 @@ func openVolume(src io.ReaderAt, size int64) (*apfsVolume, error) {
 	if !s.seen || s.conflict {
 		return nil, fmt.Errorf("cannot determine APFS name comparison flags")
 	}
-	return &apfsVolume{Reader: r, normalize: s.normalize, fold: s.fold}, nil
+	return &apfsVolume{Reader: r, source: src, size: size, normalize: s.normalize, fold: s.fold}, nil
 }
 
 // XNU bsd/vfs/vfs_unicode.c compares canonical decompositions, with

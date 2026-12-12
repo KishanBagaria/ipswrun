@@ -1,0 +1,7 @@
+GMT: stat 10, getattrlist 10, fstat 10, fgetattrlist 10
+Greenwich: stat 10, getattrlist 10, fstat 10, fgetattrlist 10
+system version: stat 1, getattrlist 1, fstat 1, fgetattrlist 1
+created: stat 1, getattrlist 1, fstat 1, fgetattrlist 1
+linked: stat 2, getattrlist 2, fstat 2, fgetattrlist 2
+survivor: stat 1, getattrlist 1, fstat 1, fgetattrlist 1
+unlinked: fstat 0, fgetattrlist 0

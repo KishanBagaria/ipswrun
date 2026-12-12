@@ -16,12 +16,21 @@ type fileInfo struct {
 	times    [4]int64 // when it was last read, written, changed and made, in nanoseconds: of a host file, and of a file of the system volume as the image has them
 	timed    bool     // times says them; mtime, in seconds, is all four otherwise
 	blocks   int64    // of a host file, the 512-byte blocks the host has set aside for it
-	counted  bool     // blocks says them; they are reckoned from its size otherwise
-	links    uint16   // the names it has, if more than the one
+	counted  bool     // the host supplied blocks and links, including a possible zero
+	links    uint32   // the names it has
 	owner    *Owner   // if it is not the guests' user's (see Machine.owners)
 	flags    uint32   // those it carries beside its mode (see chflags)
 	acl      *acl     // its access control list, if it has one (see acls.go)
 	ofVolume bool     // asked of with a volume's attributes
+}
+
+// An open file can lose its last name (linkcount.c). Only default to
+// one when there is no measured count.
+func (i fileInfo) linkCount() uint32 {
+	if !i.counted && i.links == 0 {
+		return 1
+	}
+	return i.links
 }
 
 // Directory entries and stat must agree, including for hard links. Guest
@@ -80,7 +89,7 @@ func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inod
 			info.mode = modeLink // as a Mac's file system has every link, whatever the host's says
 			fallthrough
 		case syscall.S_IFREG:
-			info.links = uint16(st.Nlink)
+			info.links = uint32(st.Nlink)
 			info.blocks, info.counted = int64(st.Blocks), true
 		}
 		id := hostFileOf(&st)
@@ -119,6 +128,7 @@ func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inod
 		info.mode = info.mode&syscall.S_IFMT | inode.Mode&0o7777
 		info.owner = &Owner{inode.UID, inode.GID}
 		info.flags = inode.Flags
+		info.links = inode.Links
 		// A Mac shows every file, directory and link of its system volume with one time for
 		// all four, which is when the image's files were last written, whatever the image has
 		// for a directory or a link: as measured of 1190 names on macOS 27.2.1 against that
@@ -266,7 +276,7 @@ func (p *Process) imageDirStat(t target, info *fileInfo) {
 	}
 	entries := p.dirEntryCount(t) + 2
 	info.size = int64(entries) * 32
-	info.links = uint16(min(entries, 65535))
+	info.links = uint32(entries)
 }
 
 func (p *Process) describeFD(f fd) (fileInfo, int64) {
@@ -375,7 +385,6 @@ var (
 		return le64(align(uint64(c.size), volumeBlockSize))
 	}
 	attrBlock = always(le32(volumeBlockSize))
-	attrOne   = always(le32(1)) // link count
 	attrIno   = func(c *attrContext) []byte { return le64(c.ino) }
 	attrPath  = func(c *attrContext) []byte { return str(c.path) }
 	attrObjID = func(c *attrContext) []byte { return le32(uint32(c.ino), 0) }
@@ -516,7 +525,7 @@ var (
 		{0x400000, 4, nil}, // owner
 	}
 	dirAttrs = []attr{
-		{0x1, 4, attrOne},
+		{0x1, 4, always(le32(1))},
 		{0x2, 4, func(c *attrContext) []byte {
 			if t, ok := c.p.resolveMeta(c.path); ok {
 				return le32(uint32(c.p.dirEntryCount(t)))
@@ -543,7 +552,8 @@ var (
 		}},
 	}
 	fileAttrs = []attr{
-		{0x1, 4, attrOne}, {0x2, 8, attrSize}, {0x4, 8, attrAlloc}, {0x8, 4, attrBlock},
+		{0x1, 4, func(c *attrContext) []byte { return le32(c.linkCount()) }},
+		{0x2, 8, attrSize}, {0x4, 8, attrAlloc}, {0x8, 4, attrBlock},
 		{0x10, -4, nil}, {0x20, 4, nil}, {0x200, 8, attrSize}, {0x400, 8, attrAlloc}, {0x1000, 8, nil}, {0x2000, 8, nil},
 	}
 	extendedAttrs = []attr{

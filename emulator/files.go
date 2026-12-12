@@ -1904,7 +1904,8 @@ func statBuf(i fileInfo, owner user) []byte {
 	b := make([]byte, 144)
 	le.PutUint32(b[0:], i.dev)
 	le.PutUint16(b[4:], i.mode)
-	le.PutUint16(b[6:], max(i.links, 1))
+	// limit(unmeasured): stat clamps link counts above 65535 per XNU vfs_vnops.c. Only lower counts were measured.
+	le.PutUint16(b[6:], uint16(min(i.linkCount(), 65535)))
 	le.PutUint64(b[8:], i.ino)
 	if i.owner != nil {
 		owner.uid, owner.gid = i.owner.UID, i.owner.GID
