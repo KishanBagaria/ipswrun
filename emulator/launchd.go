@@ -360,11 +360,16 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
-	case routine == routineSocketCheckIn && request.uint("type") == 6 && request.uint("handle") == 0 && !m.job(p) && p.plist == nil:
+	case routine == routineSocketCheckIn && request.uint("type") == 6 && request.uint("handle") == 0:
 		// launch_socket_service_check_in (routine 101, msg id 1073741925): a process launchd
 		// did not start has no job or sockets to check in and receives error 113 (0x71), as
 		// measured on macOS 27.2.1 (and verified in /sbin/launchd).
-		reply.set("error", int64(113))
+		if !m.job(p) && p.plist == nil {
+			reply.set("error", int64(113))
+		} else if !m.socketCheckIn(p, reply) {
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return false
+		}
 	case routine == routineServiceBundle && request.uint("type") == 6 && request.uint("handle") == 0 && request.values["self"] == true:
 		// What a process is told of the service bundle it is the program of, as measured (macOS
 		// 27.2.1): the bundle's identifier and its Info.plist's XPCService dictionary as it is
@@ -1452,8 +1457,9 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 //   - What else the plist says is not said back (its environment, when it runs, its type of
 //     process, the user it runs as).
 //
-// Not measured, and not answered: an agent, a daemon limited to another session, one with
-// sockets launchd listens at, one that was started before and ended, a request in another of
+// Socket groups are shared with routine 101 (see socketCheckIn).
+// Still unanswered: a job limited to another session, a plist job
+// that was started before and ended, a request in another of
 // launchd's domains than the caller's own (type 7), and a job the run was given by a flag,
 // whose plist was not read.
 func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool {
@@ -1470,12 +1476,18 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 	case !m.job(p) && job == nil && p.uid != 0 && !p.detached:
 		reply.set("error", int64(noSuchService))
 		return true
-	case job == nil || job.Agent || job.Sockets || job.Session != "" && job.Session != "System" || m.jobStarts[job.Label] > 1:
+	}
+	response := m.jobCheckInResponse(p)
+	if response == nil {
 		return false
 	}
+	domain := m.services
+	if job.Agent {
+		domain = m.userServices
+	}
 	services := &xpcDictionary{}
-	for _, name := range slices.Sorted(maps.Keys(m.services)) {
-		if s := m.services[name]; s.provider == p && !s.given {
+	for _, name := range slices.Sorted(maps.Keys(domain)) {
+		if s := domain[name]; s.provider == p && !s.given {
 			if s.port == nil {
 				s.port = &port{m: m}
 			}
@@ -1483,6 +1495,15 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 			services.set(name, xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
 		}
 	}
+	response.set("MachServices", services)
+	reply.set("response", response)
+	return true
+}
+
+// The two legacy check-ins share job metadata. Only routine 100
+// transfers the receive rights for Mach services.
+func (p *Process) checkInResponse(session string) *xpcDictionary {
+	job := p.plist
 	arguments := make([]any, len(job.Arguments))
 	for i, argument := range job.Arguments {
 		arguments[i] = argument
@@ -1491,15 +1512,14 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 	if job.Transactions {
 		response.set("EnableTransactions", true)
 	}
-	response.set("Sockets", &xpcDictionary{}).set("LimitLoadToSessionType", "System").set("MachServices", services)
+	response.set("LimitLoadToSessionType", session)
 	last := int64(0)
 	if job.legacy {
 		last = p.legacyStatus()
 	}
 	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", last).set("PID", int64(p.pid))
 	response.set("Program", job.Program).set("ProgramArguments", arguments)
-	reply.set("response", response)
-	return true
+	return response
 }
 
 // launchdGetJob is launch_msg with the request {GetJob: label}, which mdmclient asks of its own

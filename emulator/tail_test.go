@@ -1055,7 +1055,7 @@ func TestLaunchdRoutines101And906(t *testing.T) {
 			return dec, true
 		}
 
-		// Routine 101 (launch_socket_service_check_in): non-job gets error 113; plist job stops.
+		// Routine 101 (launch_socket_service_check_in): non-job gets error 113; a job without its plist stops.
 		req101 := (&xpcDictionary{}).set("type", uint64(6)).set("handle", uint64(0))
 		rep, ok := send(routineSocketCheckIn, req101)
 		if !ok || rep.uint("error") != 113 {
@@ -1063,7 +1063,7 @@ func TestLaunchdRoutines101And906(t *testing.T) {
 		}
 		p.plist = &Job{Label: "com.apple.test"}
 		if _, ok := send(routineSocketCheckIn, req101); ok {
-			t.Errorf("routine 101 for launchd job should remain unhandled")
+			t.Errorf("routine 101 answered without the job plist")
 		}
 		p.plist = nil
 

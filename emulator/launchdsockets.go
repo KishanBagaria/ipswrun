@@ -271,18 +271,86 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 		p.unimplemented("a socket of a job's that launchd is to listen at and that has no path, or whose path could not be had: "+name, nil)
 		return false
 	}
-	var ports []any
+	reply.set("port", p.takeJobSockets(name, files))
+	return true
+}
+
+// takeJobSockets transfers a reference to each socket via a fileport.
+// Launchd keeps its own reference. Like duplicateFD for a socket, this
+// cannot fail after validation because no host descriptor is opened.
+func (p *Process) takeJobSockets(name string, files []*socketFD) []any {
+	if p.socketsTaken[name] {
+		return []any{}
+	}
+	ports := make([]any, 0, len(files))
 	for _, f := range slices.Backward(files) {
-		dup, err := duplicateFD(f)
-		if err != nil {
-			return false
-		}
-		ports = append(ports, xpcPort{xpcFD, p.sendRight(&port{m: m, object: &fileport{p: p, file: dup}})})
+		f.retain()
+		ports = append(ports, xpcPort{xpcFD, p.sendRight(&port{m: p.m, object: &fileport{p: p, file: f}})})
 	}
 	if p.socketsTaken == nil {
 		p.socketsTaken = map[string]bool{}
 	}
 	p.socketsTaken[name] = true
-	reply.set("port", ports)
+	return ports
+}
+
+// launch_socket_service_check_in (101) returns every socket group.
+// On macOS 27.2.1 a temporary job with stream and datagram listeners
+// received descriptors last first. A name already claimed by 805 or
+// 101 remained in Sockets with an empty array. No MachServices came back.
+// limit(unmeasured): Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket.
+func (m *Machine) socketCheckIn(p *Process, reply *xpcDictionary) bool {
+	response := m.jobCheckInResponse(p)
+	if response == nil {
+		return false
+	}
+	reply.set("response", response)
 	return true
+}
+
+func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
+	job := p.plist
+	if job == nil || job.plist == nil || job.plist.xpcService || job.plist.submitted != nil || job.plist.ext != nil || !job.legacy && m.jobStarts[job.Label] > 1 {
+		return nil
+	}
+	session := "System"
+	if job.Agent {
+		if len(job.plist.Sockets) != 0 {
+			p.unimplemented("launchd socket check-in for agent "+job.Label, nil)
+			return nil
+		}
+		session = "Aqua"
+	}
+	if job.Session != "" && job.Session != session {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(job.plist.Sockets))
+	// Validate the entire reply before handing out any fileports.
+	for _, name := range names {
+		if _, ok := jobSocketsOf(job.plist.Sockets[name]); !ok {
+			p.unimplemented("launchd socket check-in for unsupported group "+job.Label+"/"+name, nil)
+			return nil
+		}
+	}
+	if len(names) > 0 {
+		m.makeJobSockets(p)
+	}
+	files := m.jobSockets[job.Label]
+	for _, name := range names {
+		if files[name] == nil {
+			p.unimplemented("launchd socket check-in for unavailable path group "+job.Label+"/"+name, nil)
+			return nil
+		}
+	}
+	sockets := &xpcDictionary{}
+	for _, name := range names {
+		sockets.set(name, p.takeJobSockets(name, files[name]))
+	}
+	response := p.checkInResponse(session).set("Sockets", sockets)
+	for _, name := range []string{"StandardOutPath", "StandardErrorPath"} {
+		if path, ok := job.plist.raw[name].(string); ok {
+			response.set(name, path)
+		}
+	}
+	return response
 }

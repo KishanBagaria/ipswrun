@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 710 sites across 119 files |
-| Structured `// limit(...)` annotations | 229 |
-| Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 713 sites across 119 files |
+| Structured `// limit(...)` annotations | 230 |
+| Source-comment epistemic caveats | 171 (72 source-only, 11 sip-off, 19 ios-unmeasured, 68 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
+| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 4 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 3 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
@@ -1037,11 +1037,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdsockets.go</code> (1)</summary>
+<summary><code>emulator/launchdsockets.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.activateSocket` | `unimplemented` | a socket of a job's that launchd is to listen at and that has no path, or whose path could not be had: <name> |
+| `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for agent <Label> |
+| `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unavailable path group <Label>/<name> |
+| `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unsupported group <Label>/<name> |
 
 </details>
 
@@ -2037,6 +2040,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | Legacy jobs use the XPC environment of ordinary launchd jobs. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
+| `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
@@ -2223,7 +2227,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (69)</summary>
+<summary>Other unmeasured (68)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2261,7 +2265,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | the call, if what it tells was not measured |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | which of the link and what it leads to has the name was not measured |
 | [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
-| [`emulator/launchd.go`](emulator/launchd.go) | Not measured, and not answered: an agent, a daemon limited to another session, one with sockets launchd listens at, one that was started before and ended, a request in another of launchd's domains than the caller's own (type 7), and a job… |
 | [`emulator/launchd.go`](emulator/launchd.go) | The process that then looks the name up is told there is none (1102), which is what a lookup of a name nobody provides says here; whether another process finds it was not measured, and none does. |
 | [`emulator/launchd.go`](emulator/launchd.go) | What it answers a job of its own was not measured, and such a question stops being answered, as before. |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait was not measured, and is as many as may. |
