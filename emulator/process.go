@@ -571,7 +571,7 @@ type Process struct {
 	images          []string             // the images it told launchd it loaded (routine 800), whose Application services it may connect to
 	appServices     map[string]*service  // the services of its own launchd domain (pid/<pid>): Application service bundles, by name
 	appClient       *Process             // the process an Application service bundle's process was started for
-	appInstance     string               // and which of its client's instances of the service it is, if the client names them
+	appInstance     string               // and which of its client's instances of the service it is, if the client names them; of a daemon that has instances, which it is (see instanceService)
 	appInstances    []*Process           // and those started for this one, which end with it
 	sfiManaged      bool                 // TASK_POLICY_SFI_MANAGED
 	role            int32                // the role it has before the user (PRIO_DARWIN_ROLE)

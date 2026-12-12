@@ -215,8 +215,16 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			s = own
 		}
 	}
+	if routine == routineLookUp || routine == routineLookUpLegacy {
+		if of := m.instanceService(p, name, request); of != nil {
+			s = of
+		}
+	}
 	if c := p.appClient; c != nil && (routine == routineCheckIn || routine == routineCheckInMach) && c.appServices[name+p.appInstance] != nil {
 		s = c.appServices[name+p.appInstance]
+	}
+	if p.appClient == nil && p.appInstance != "" && (routine == routineCheckIn || routine == routineCheckInMach) && m.services[name+p.appInstance] != nil {
+		s = m.services[name+p.appInstance] // an instance of a daemon (see instanceService)
 	}
 	if s != nil && s.port == nil {
 		s.port = &port{m: m}
@@ -1706,6 +1714,49 @@ func (m *Machine) appService(p *Process, name string, request *xpcDictionary) *s
 		}
 	})
 	return p.appServices[name+g.instance]
+}
+
+// instanceService is the service a lookup that names an instance (xpc_connection_set_instance,
+// a UUID) finds of a daemon whose plist has MultipleInstances: launchd has a job of its own for
+// each instance, with its own process, which a second connection that names the same instance
+// reaches too. As measured in a virtual machine (macOS 27.2, 26B123) of
+// com.apple.security.authhost, by connections that named two instances, one of them twice: two
+// processes, of jobs launchctl lists as the daemon's instances, <label>.<UUID>. authd names one
+// for each audit session, so a screen that is unlocked has another than the login had. And an
+// instance whose process has ended is started again when it is next asked for, as a daemon is
+// (measured of one that was killed: the name is still found, and the next message starts it).
+// nil for a lookup that names no instance and for a job that takes none.
+// limit(unmeasured): an instance of a daemon with MultipleInstances is told of its job what the daemon itself is (its label, its XPC_SERVICE_NAME), which was not read of a real instance; an agent's instances were not measured and are not made.
+func (m *Machine) instanceService(p *Process, name string, request *xpcDictionary) *service {
+	id, _ := request.values["instance"].([]byte)
+	if len(id) != 16 || name == "" || m.cfg.Launch == nil || request.uint("type") != 7 || request.uint("handle") != 0 {
+		return nil
+	}
+	instance := fmt.Sprintf(" %x", id)
+	at := m.services[name+instance]
+	if at != nil && (at.provider == nil || !at.provider.exited) && (at.port == nil || !at.port.dead) {
+		return at // started, or to be
+	}
+	g, err := away(m.clock, func() (*Guest, error) { return m.cfg.Launch(name, true) })
+	if err != nil {
+		stopf("looking for the build's provider of %s: %v", name, err)
+	}
+	if g == nil || g.Job == nil || g.Job.Agent || g.Job.plist == nil || g.Job.plist.raw["MultipleInstances"] != true {
+		return nil
+	}
+	g.instance = instance
+	for _, provided := range g.Services {
+		m.services[provided+instance] = &service{demanded: true}
+	}
+	p.note("  launchd starts %s for %s, the instance%s", g.Executable, name, instance)
+	m.deferred = append(m.deferred, func() {
+		started, err := m.start(*g)
+		if err != nil {
+			stopf("starting %s for the service %s: %v", g.Executable, name, err)
+		}
+		started.demanded = true
+	})
+	return m.services[name+instance]
 }
 
 // endAppInstances ends each Application service bundle's process started for p with SIGKILL,

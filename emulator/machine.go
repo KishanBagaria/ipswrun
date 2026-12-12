@@ -564,6 +564,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		services, p.appClient, p.appInstance = g.client.appServices, g.client, g.instance
 		g.client.appInstances = append(g.client.appInstances, p)
 	}
+	if g.client == nil {
+		p.appInstance = g.instance // of a daemon that has instances, which of them (see instanceService)
+	}
 	for _, name := range g.Services {
 		name += g.instance
 		if s := services[name]; s != nil { // looked up already, and waited for (see onDemand)
