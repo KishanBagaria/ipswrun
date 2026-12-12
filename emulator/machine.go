@@ -999,6 +999,14 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		if p.exited {
 			continue
 		}
+		if !p.legacyKillAt.IsZero() {
+			if now.Before(p.legacyKillAt) {
+				until = earlier(until, p.legacyKillAt)
+			} else {
+				p.sendSignal(pendingSignal{sig: sigKill, status: sigKill, pid: launchdPID})
+				continue
+			}
+		}
 		// A process that nothing has touched since it was last looked at (see quiet), and
 		// that has nothing due yet, is as it was then: with some sixty processes of which a
 		// few are at work, most looks at most of them found nothing.

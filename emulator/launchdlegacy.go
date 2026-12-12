@@ -11,17 +11,51 @@ import (
 func (m *Machine) legacyProcess(label string, user bool) *Process {
 	for _, proc := range slices.Backward(m.procs) {
 		if j := proc.plist; j != nil && j.legacy && j.Agent == user && j.Label == label {
+			// Removal ends the whole registration, including older runs.
+			if proc.exited && !proc.legacyKillAt.IsZero() {
+				return nil
+			}
 			return proc
 		}
 	}
 	return nil
 }
 
+// Only the caller's own domain is measured. A daemon running as
+// another user cannot submit or remove a system job through this path.
+func (m *Machine) legacyDomain(p *Process, request *xpcDictionary) (user, known bool) {
+	if request.uint("type") != 7 || request.uint("handle") != 0 || p.detached || p.cache == nil || p.cache.Platform.Embedded() {
+		return false, false
+	}
+	user = m.userDomain(p, request)
+	if user {
+		return true, p.uid != 0 && p.uid == m.user.uid
+	}
+	return false, p.uid == 0
+}
+
+// Keep operations on jobs from the build's plists distinct from
+// dynamically registered jobs with the same name in another domain.
+func (m *Machine) legacyLabelFree(label string, user bool) bool {
+	if m.cfg.JobByLabel == nil {
+		return false
+	}
+	daemon, agent, err := m.cfg.JobByLabel(label)
+	if err != nil {
+		stopf("the build's launchd jobs: %v", err)
+	}
+	if user {
+		return !agent
+	}
+	return daemon == nil
+}
+
 // Routine 100, measured on macOS 27.2.1 with a temporary user job.
 // The status is an unsigned response, including validation failures.
 // limit(unmeasured): System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured.
 func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, reply *xpcDictionary) (*Guest, bool) {
-	if request.uint("type") != 7 || request.uint("handle") != 0 || p.detached || p.cache == nil || p.cache.Platform.Embedded() {
+	user, known := m.legacyDomain(p, request)
+	if !known {
 		return nil, false
 	}
 	status := func(code uint64) bool { reply.set("response", code); return true }
@@ -62,7 +96,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		return nil, false
 	}
 	argv, ok := dict.values["ProgramArguments"].([]any)
-	if !ok || len(argv) == 0 || m.cfg.Program == nil || m.cfg.JobByLabel == nil {
+	if !ok || len(argv) == 0 {
 		return nil, false
 	}
 	args := make([]string, len(argv))
@@ -77,10 +111,6 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !strings.HasPrefix(path, "/") || canonical(path) != path {
 		return nil, false
 	}
-	user := m.userDomain(p, request)
-	if !user && p.uid != 0 || user && (p.uid == 0 || p.uid != m.user.uid) {
-		return nil, false
-	}
 	if proc := m.legacyProcess(label, user); proc != nil {
 		j := proc.plist
 		if !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
@@ -88,11 +118,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		}
 		return nil, status(0)
 	}
-	daemon, agent, err := m.cfg.JobByLabel(label)
-	if err != nil {
-		stopf("the build's launchd jobs: %v", err)
-	}
-	if user && agent || !user && daemon != nil {
+	if !m.legacyLabelFree(label, user) {
 		return nil, false
 	}
 	raw := map[string]any{"Label": label, "ProgramArguments": argv, "OnDemand": false}
@@ -154,6 +180,9 @@ func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
 func (p *Process) legacyStatus() int64 {
 	for _, q := range slices.Backward(p.m.procs) {
 		if j := q.plist; q.exited && j != nil && j.legacy && j.Agent == p.plist.Agent && j.Label == p.plist.Label {
+			if !q.legacyKillAt.IsZero() {
+				break
+			} // an earlier registration of the same label
 			return int64(q.status())
 		}
 	}
@@ -185,4 +214,39 @@ func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
 	clear(m.legacyRestarts[len(pending):])
 	m.legacyRestarts = pending
 	return until
+}
+
+// RemoveJob, measured with temporary user jobs on macOS 27.2.1.
+// A job between runs disappears immediately. A running one stays
+// visible until it exits, even after another removal request. A job
+// catching SIGTERM received it once from PID 1 and was killed after
+// five seconds. A tracked clean job received SIGKILL immediately.
+func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string, reply *xpcDictionary) bool {
+	user, known := m.legacyDomain(p, request)
+	if !known || label == "" || strings.IndexByte(label, 0) >= 0 {
+		return false
+	}
+	q := m.legacyProcess(label, user)
+	if q == nil {
+		if !m.legacyLabelFree(label, user) {
+			return false
+		}
+		reply.set("response", uint64(eSRCH))
+		return true
+	}
+	if len(m.jobMonitors[q]) != 0 {
+		return false
+	}
+	if q.legacyKillAt.IsZero() {
+		q.legacyKillAt = m.clock.now().Add(5 * time.Second)
+		if q.exited {
+			m.legacyRestarts = slices.DeleteFunc(m.legacyRestarts, func(r *Process) bool { return r == q })
+			reply.set("response", uint64(0))
+			return true
+		}
+		sig := q.terminate()
+		q.sendSignal(pendingSignal{sig: uint64(sig), status: int32(sig), pid: launchdPID})
+	}
+	reply.set("response", uint64(eINPROGRESS))
+	return true
 }

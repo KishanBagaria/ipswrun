@@ -978,7 +978,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of <label>, which runs: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) with %v: only an app's job for the user at the screen, with no monitor, was read |
-| `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which has ended or has no plist: not measured |
+| `Machine.launchd` | `unimplemented` | launchd 1001 of the job of pid %d, which is being removed, has ended or has no plist: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) but of a job it has, with the entitlement and both rights: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1002 (a job's monitor asking again) with no right to send once |
 | `Machine.launchd` | `unimplemented` | launchd 1005 (a job by its label) with %v: only an agent of the user at the screen was read |

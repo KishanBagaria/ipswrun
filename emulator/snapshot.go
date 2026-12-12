@@ -904,6 +904,7 @@ type snapProcess struct {
 	Detached    bool
 	Demanded    bool
 	SocksTaken  map[string]bool
+	KillDelay   time.Duration // relative to BeganNs, zero before RemoveJob
 	Plist       *snapJob
 	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
 	BootNames   map[string]bool
@@ -2970,7 +2971,12 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	if err != nil {
 		return snapProcess{}, fmt.Errorf("encode process %s plist: %w", p.name, err)
 	}
+	var killDelay time.Duration
+	if !p.legacyKillAt.IsZero() {
+		killDelay = p.legacyKillAt.Sub(p.began)
+	}
 	sp := snapProcess{
+		KillDelay:       killDelay,
 		ID:              e.procID(p),
 		Replaced:        replaced,
 		PID:             p.pid,
@@ -5902,6 +5908,9 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	d.m.groupSeq = max(d.m.groupSeq, p.groupOrder)
 	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
 	p.began = d.absTime(ps.BeganNs)
+	if ps.KillDelay != 0 {
+		p.legacyKillAt = p.began.Add(ps.KillDelay)
+	}
 	p.taskRead = d.port(ps.TaskReadID)
 	p.policy = taskPolicy{suppression: ps.Policy.Suppression, role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}
 	p.target = d.thread(ps.TargetTID)

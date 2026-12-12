@@ -685,8 +685,8 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			break
 		}
 		program := jobProgram(target)
-		if target.exited || program == "" {
-			p.unimplemented(fmt.Sprintf("launchd 1001 of the job of pid %d, which has ended or has no plist: not measured", target.pid), nil)
+		if target.exited || !target.legacyKillAt.IsZero() || program == "" {
+			p.unimplemented(fmt.Sprintf("launchd 1001 of the job of pid %d, which is being removed, has ended or has no plist: not measured", target.pid), nil)
 			return false
 		}
 		monitor := &port{m: m, limit: 1, sends: 1, onces: 1}
@@ -1465,6 +1465,9 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool {
 	job := p.plist
 	if asked, ok := request.values["request"].(*xpcDictionary); ok {
+		if label, ok := asked.values["RemoveJob"].(string); ok && len(asked.keys) == 1 {
+			return m.legacyRemove(p, request, label, reply)
+		}
 		return m.launchdGetJob(p, request, asked, reply)
 	}
 	switch {
@@ -1908,7 +1911,7 @@ func jobProgram(p *Process) string {
 // removed. Measured of an exit with 0 and with 3, and of SIGTERM, SIGKILL and SIGABRT; nothing
 // more came when the job was started again or taken away.
 func (m *Machine) jobEnded(p *Process) {
-	if main := m.Main(); p.plist != nil && p.plist.legacy && (m.warming || main != nil && !main.exited) {
+	if main := m.Main(); p.plist != nil && p.plist.legacy && p.legacyKillAt.IsZero() && (m.warming || main != nil && !main.exited) {
 		m.legacyRestarts = append(m.legacyRestarts, p)
 	}
 	// A service's port that the job gave back to launchd (see serviceGivenBack) and did not

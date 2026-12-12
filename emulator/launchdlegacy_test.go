@@ -152,3 +152,96 @@ func TestLaunchdLegacyRestartSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchdLegacyRemovalSnapshot(t *testing.T) {
+	backends := []Backend{BackendUnicorn}
+	if native := NativeBackend(); native != "" && vmSetup() == nil {
+		backends = append(backends, native)
+	}
+	for _, backend := range backends {
+		t.Run(string(backend), func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
+			unicorn := testUnicornForBackend(t, backend)
+			home, data := t.TempDir(), t.TempDir()
+			onMain(func() {
+				m.user.uid, p.uid = 501, 501
+				req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
+				const label = "test.remove"
+				q := siblingProcess(t, p, 501)
+				q.plist = &Job{Label: label, legacy: true, Agent: true, KeepAlive: true, plist: &launchdJob{Label: label}}
+				q.current.sigmask |= 1 << (sigTERM - 1)
+				remove := func() {
+					reply := &xpcDictionary{}
+					if !m.legacyRemove(p, req, label, reply) || reply.values["response"] != uint64(eINPROGRESS) {
+						t.Errorf("remove: %v", reply)
+					}
+				}
+				before := m.clock.now()
+				remove()
+				due := q.legacyKillAt
+				if due.Before(before.Add(5*time.Second)) || due.After(m.clock.now().Add(5*time.Second)) {
+					t.Errorf("unexpected removal deadline %v", due)
+				}
+				remove()
+				if !due.Equal(q.legacyKillAt) || len(q.pending) != 1 || q.pending[0].sig != sigTERM || q.pending[0].pid != launchdPID {
+					t.Errorf("repeated removal changed signal or deadline: %+v", q.pending)
+				}
+				snap, err := m.Snapshot()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer snap.Close()
+				r, err := snap.Instantiate(SnapshotRunConfig{Backend: backend, Unicorn: unicorn, Cache: m.cfg.Cache, Home: home, Data: data, Mounts: []Mount{{Guest: "/var/mobile/test", Host: data, Data: true}}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer r.Close()
+				live := r.legacyProcess(label, true)
+				if live == nil || live.legacyKillAt.Sub(live.began) != due.Sub(q.began) {
+					t.Error("lost kill deadline")
+					return
+				}
+				r.Main().quiet = true
+				live.quiet = true
+				until, _, _ := r.sweep(live.legacyKillAt.Add(-1))
+				if !until.Equal(live.legacyKillAt) || live.endSignal != 0 {
+					t.Errorf("next wake %v, want %v", until, live.legacyKillAt)
+				}
+				r.sweep(live.legacyKillAt)
+				r.runDeferred()
+				if !live.exited || live.endSignal != sigKill || len(r.legacyRestarts) != 0 || r.legacyProcess(label, true) != nil {
+					t.Errorf("removed job: exited %t signal %d restarts %d", live.exited, live.endSignal, len(r.legacyRestarts))
+				}
+			})
+		})
+	}
+}
+
+func TestLaunchdLegacyRemoveTracked(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		m.user.uid, p.uid = 501, 501
+		req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
+		const label = "test.tracked"
+		system := siblingProcess(t, p, 0)
+		system.plist = &Job{Label: label, legacy: true}
+		q := siblingProcess(t, p, 501)
+		q.plist = &Job{Label: label, legacy: true, Agent: true}
+		q.dirtying = dirtyTracked
+		if !m.legacyRemove(p, req, label, &xpcDictionary{}) || q.endSignal != sigKill || !system.legacyKillAt.IsZero() {
+			t.Error("clean tracked job was not killed in the caller's domain")
+		}
+		m.runDeferred()
+		if !q.exited || m.legacyProcess(label, true) != nil || m.legacyProcess(label, false) != system {
+			t.Error("wrong domain after removal")
+		}
+		fresh := siblingProcess(t, p, 501)
+		fresh.plist = &Job{Label: label, legacy: true, Agent: true}
+		if fresh.legacyStatus() != 0 {
+			t.Error("new registration inherited old exit status")
+		}
+	})
+}
