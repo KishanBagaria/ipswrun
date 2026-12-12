@@ -694,6 +694,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 		// The answer waits for the process, which is made between two stretches of emulation.
 		m.demandThen(p, label, got.g, true, func(job *Process) {
+			// limit(unmeasured): a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured
+			if allowed := got.g.Job.plist.cdhashes; len(allowed) > 0 && !slices.Contains(allowed, job.cdhash) {
+				stopKind(StopUnimplemented, "launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured", label, job.cdhash, allowed)
+			}
 			handle := m.jobHandle(job)
 			if p.exited {
 				return

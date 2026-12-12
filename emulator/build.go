@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -1028,6 +1029,7 @@ type launchdJob struct {
 	jetsam                 func(app bool) (int64, error) // the priority the build's jetsam properties give it, as an app or as not one
 	ext                    *extensionBundle              // it is an app extension a manager of processes gave launchd (see extensionOf)
 	submitted              *xpcDictionary                // it is an app's job a manager of processes gave launchd whole: as it was given (see submittedOf)
+	cdhashes               []string                      // and the code directory hashes its SpawnConstraint has its program be one of, in hex; none if it has no such constraint
 }
 
 // extensionBundle is what launchd says of an app extension's job that no plist of launchd's
@@ -2265,6 +2267,22 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			case "LimitLoadToSessionType":
 				list, ok := v.([]any)
 				known = ok && slices.Contains(list, any("Aqua"))
+			case "SpawnConstraint":
+				// A launch constraint, of which the one form seen is read: the code directory
+				// hash of what is started is to be one of those listed, {cdhash: {$in: [...]}}
+				// (Apple's documentation of launch constraints; runningboardd submits Books,
+				// Maps and Weather so, with a hash for each architecture of the app's program).
+				if of, ok := v.(*xpcDictionary); ok && len(of.keys) == 1 {
+					if in, ok := of.values["cdhash"].(*xpcDictionary); ok && len(in.keys) == 1 {
+						list, _ := in.values["$in"].([]any)
+						known = len(list) > 0
+						for _, each := range list {
+							hash, ok := each.([]byte)
+							known = known && ok && len(hash) == 20
+							job.cdhashes = append(job.cdhashes, hex.EncodeToString(hash))
+						}
+					}
+				}
 			case "Label":
 				job.Label, known = v.(string)
 			case "Program":
