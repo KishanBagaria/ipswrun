@@ -64,11 +64,22 @@ var logCatalogKeys = map[string]bool{
 	"OSBundleCacheLoadAddress": true,
 }
 
+type prelinkedInfoError struct{ error }
+
 func (m *Machine) prelinkedInfo(q prelinkedQuery) (string, error) {
+	// Only failures interpreting the kernelcache indicate unsupported
+	// metadata. Fetching its bytes can fail independently on either path.
+	answer := func(kc []byte) (string, error) {
+		result, err := q.answer(kc)
+		if err != nil {
+			return "", prelinkedInfoError{err}
+		}
+		return result, nil
+	}
 	if len(q.ids) == 0 && maps.Equal(q.keys, logCatalogKeys) && m.cfg.KernelReading != nil {
 		data, err := away(m.clock, func() ([]byte, error) {
 			return m.cfg.KernelReading("prelinked log catalog, 1", func(kc []byte) ([]byte, error) {
-				result, err := q.answer(kc)
+				result, err := answer(kc)
 				return []byte(result), err
 			})
 		})
@@ -78,7 +89,7 @@ func (m *Machine) prelinkedInfo(q prelinkedQuery) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return away(m.clock, func() (string, error) { return q.answer(kc) })
+	return away(m.clock, func() (string, error) { return answer(kc) })
 }
 
 // Earlier static caches store one Mach-O header per built-in driver in

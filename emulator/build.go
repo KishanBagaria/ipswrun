@@ -215,6 +215,15 @@ func prepareBuild(image *rangefs.Image, run Run) (*preparedBuild, error) {
 	return prepareBuildWithSnapshot(image, run, nil)
 }
 
+// On restore the saved mounts determine whether there is a data volume.
+// Data only names an optional writable upper and DataBase is ignored.
+func (run *Run) hasDataVolume(snap *Snapshot) bool {
+	if snap == nil {
+		return run.Data != "" || run.DataBase != ""
+	}
+	return slices.ContainsFunc(snap.state.Mounts, func(sm snapMount) bool { return !sm.HasHome && sm.Data })
+}
+
 func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*preparedBuild, error) {
 	if run.Home != "" {
 		if err := os.MkdirAll(filepath.Join(run.Home, "tmp"), 0o777); err != nil { // BaseEnv's TMPDIR
@@ -585,7 +594,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
 	// logd and its helper keep their trace stores under /private/var.
 	// The default temporary data volume works too.
-	if run.Data != "" || run.DataBase != "" {
+	if run.hasDataVolume(snap) {
 		patterns = append(patterns, "com.apple.logd*")
 	}
 	if logsIn {

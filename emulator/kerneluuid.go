@@ -253,7 +253,10 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 		var err error
 		answer, err = p.m.prelinkedInfo(q)
 		if err != nil {
-			stopKind(StopUnimplemented, "prelinked bundle information: %v", err)
+			if decode, ok := errors.AsType[prelinkedInfoError](err); ok {
+				stopKind(StopUnimplemented, "prelinked bundle information: %v", decode)
+			}
+			stopf("reading prelinked bundles: %v", err)
 		}
 	case question == loaded:
 		answer = `<dict ID="0"><key>__kernel__</key><dict ID="1"><key>CFBundleIdentifier</key><string ID="2">__kernel__</string><key>OSBundleTextUUID</key><data ID="3">` + number + "</data></dict></dict>"
