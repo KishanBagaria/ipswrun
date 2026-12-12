@@ -383,10 +383,11 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 			sends:     tl.sends,
 			peerCred:  p.credentials(),
 		},
-		pair:    s.pair,
-		second:  true,
-		peer:    s,
-		lastPID: to.lastPID,
+		pair:       s.pair,
+		second:     true,
+		peer:       s,
+		lastPID:    to.lastPID,
+		privileged: to.privileged,
 	}
 	s.peer, l.lone = end, false
 	l.peerCred = tl.listenCred
@@ -886,6 +887,7 @@ func (p *Process) localSocket(datagram bool) int64 {
 	} else {
 		one = newLocalStreamSocket(pair, false, true)
 	}
+	one.privileged = p.uid == 0
 	one.peer, nobody.peer = nobody, one
 	const readWrite = 2 // O_RDWR
 	return int64(p.newFD(newSocketFD(one, readWrite)))

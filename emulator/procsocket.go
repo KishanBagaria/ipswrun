@@ -46,6 +46,8 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 	var peer *socket
 	var options, state uint16
 	switch l := s.proto.(type) {
+	case *udp:
+		return p.procUDPInfo(f, l, out[:], buf, a)
 	case *localStream:
 		base = &l.localBase
 		var sent, debit int
@@ -139,7 +141,97 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 	}
 	le.PutUint16(out[188:], options)
 	le.PutUint16(out[192:], state)
-	if !p.writes(buf, out[:]) {
+	return p.writeSocketInfo(s, out[:], buf, a)
+}
+
+// Socket filters are attached to the socket, including disabled filters
+// on duplicate descriptors. XNU poll installs temporary EV_ONESHOT notes
+// (sys_generic.c), whereas soo_select sets SB_SEL until a wakeup.
+func (p *Process) socketNotes(s *socket) (notes [2]bool, known bool) {
+	matches := func(id uint64) bool {
+		f, ok := p.fds[id].(*socketFD)
+		return ok && f.sock == s
+	}
+	mark := func(id uint64, filter int16) {
+		switch filter {
+		case filterRead, filterExcept, filterWrite:
+			if matches(id) {
+				notes[truth(filter == filterWrite)] = true
+			}
+		}
+	}
+	hasSocket := false
+	for _, file := range p.fds {
+		switch f := file.(type) {
+		case *socketFD:
+			if f.sock == s {
+				hasSocket = true
+			}
+		case *userKqueue:
+			for _, n := range f.notes {
+				if !n.vanished {
+					mark(n.event.ident, n.event.filter)
+				}
+			}
+		}
+	}
+	if !hasSocket {
+		return notes, true
+	}
+	for _, q := range p.kqueues {
+		for key := range q.pipes {
+			mark(key.ident, key.filter)
+		}
+	}
+	for _, t := range p.threads {
+		w := t.polling
+		if t.state != waiting || w == nil {
+			continue
+		}
+		if !p.readableAll(w.fds, w.count*8) {
+			return notes, false
+		}
+		// limit(divergence): Like pollAll, read pending poll requests from guest memory instead of retaining a private copy.
+		fds := p.read(w.fds, w.count*8)
+		for i := uint64(0); i < w.count; i++ {
+			if matches(uint64(le.Uint32(fds[i*8:]))) {
+				events := le.Uint16(fds[i*8+4:])
+				if events&(pollReading|pollHangup) != 0 {
+					notes[0] = true
+				}
+				if events&pollWriting != 0 {
+					notes[1] = true
+				}
+			}
+		}
+	}
+	return notes, true
+}
+
+func (p *Process) writeSocketInfo(s *socket, out []byte, buf uint64, a []uint64) int64 {
+	// socreate sets SS_PRIV for a superuser. Accepted sockets inherit
+	// their listener's state in sonewconn (source only for root).
+	if s.privileged {
+		out[192] |= 0x80
+	}
+	for i, selected := range s.selecting {
+		if selected {
+			out[228+24*i] |= 8
+		}
+	}
+	for _, owner := range p.m.procs {
+		notes, known := owner.socketNotes(s)
+		if !known {
+			p.unimplemented("proc_info socket with unreadable poll registrations", a)
+			return -eNOSYS
+		}
+		for i, attached := range notes {
+			if attached {
+				out[228+24*i] |= 0x40
+			}
+		}
+	}
+	if !p.writes(buf, out) {
 		return -eFAULT
 	}
 	return int64(len(out))

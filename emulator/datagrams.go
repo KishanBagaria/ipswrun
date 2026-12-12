@@ -323,6 +323,7 @@ func (p *Process) datagramPair(out uint64) int64 {
 		p.m.pipes++
 		pair := &socketPair{id: p.m.pipes}
 		ends[i] = newDatagramSocket(pair)
+		ends[i].privileged = p.uid == 0
 		nobody := &socket{pair: pair, second: true}
 		ends[i].peer, nobody.peer = nobody, ends[i]
 	}

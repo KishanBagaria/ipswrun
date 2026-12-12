@@ -127,9 +127,10 @@ type Machine struct {
 	tcpTried6, tcpMade6  uint32                            // and to ::1
 	outsideAsked         bool                              // the host was asked for its way out (outside.go)
 	outsideIs            *outsideInterface
-	tcpTried, tcpMade    uint32                   // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
-	mbufPayload          int                      // cached kernel MLEN, -1 if unknown
-	udpPorts             map[uint16][]*socket     // who has each UDP port of this machine (see udp.go)
+	tcpTried, tcpMade    uint32               // how often a TCP connection to 127.0.0.1 was tried, and twice how often one was made
+	mbufPayload          int                  // cached kernel MLEN, -1 if unknown
+	udpPorts             map[uint16][]*socket // who has each UDP port of this machine (see udp.go)
+	udpGeneration        uint64
 	udpLast              uint16                   // the last port the kernel chose for one
 	tcpLast              uint16                   // the last port the kernel chose
 	tcpLow, udpLow       uint16                   // the last port below 1024 it chose, of each

@@ -849,7 +849,11 @@ func (p *Process) selected(s *selecting) int64 {
 			}
 			if i == 2 {
 				sf, ok := f.(*socketFD)
-				if !ok || !sf.sock.tcpProto().marked() {
+				if !ok {
+					continue
+				}
+				sf.sock.selecting[0] = !sf.sock.tcpProto().marked()
+				if sf.sock.selecting[0] {
 					continue
 				}
 			} else if _, ready := f.selectCheck(i == 1); !ready {

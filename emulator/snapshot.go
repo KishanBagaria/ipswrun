@@ -509,6 +509,7 @@ type snapICMP struct {
 }
 
 type snapUDP struct {
+	Info              udpPCBInfo
 	Tracked           bool
 	Six, Only, Mapped bool
 	Port              uint16
@@ -563,6 +564,8 @@ type snapSocket struct {
 	LastPID    uint32
 	Gone       bool
 	Told       [2]uint64
+	Privileged bool
+	Selecting  [2]bool
 	Flushed    bool
 	WasResized bool
 	ReceiveLow int
@@ -1412,6 +1415,7 @@ type snapshotMachine struct {
 	TCPTried       uint32
 	TCPMade        uint32
 	UDPPorts       map[uint16][]uint32
+	UDPGeneration  uint64
 	UDPLast        uint16
 	TCPLast        uint16
 	TCPLow         uint16
@@ -1982,6 +1986,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		TCPPorts:          map[uint16]*snapTCPPort{},
 		TCPListeners:      map[snapTCPSlot]uint32{},
 		UDPPorts:          map[uint16][]uint32{},
+		UDPGeneration:     m.udpGeneration,
 		UDPLast:           m.udpLast,
 		TCPLast:           m.tcpLast,
 		TCPLow:            m.tcpLow,
@@ -2766,16 +2771,17 @@ func (e *snapEncoder) encodeLocalStream(ss *snapSocket, l *localStream) {
 
 func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 	ss := snapSocket{
-		ID:       id,
-		PairID:   e.pairID(s.pair),
-		PeerID:   e.sockID(s.peer),
-		Data:     slices.Clone(s.data),
-		CantSend: s.cantSend,
-		CantRecv: s.cantReceive,
-		Second:   s.second,
-		LastPID:  s.lastPID,
-		Gone:     s.gone,
-		Told:     s.told,
+		ID:         id,
+		PairID:     e.pairID(s.pair),
+		PeerID:     e.sockID(s.peer),
+		Data:       slices.Clone(s.data),
+		CantSend:   s.cantSend,
+		CantRecv:   s.cantReceive,
+		Second:     s.second,
+		LastPID:    s.lastPID,
+		Gone:       s.gone,
+		Told:       s.told,
+		Privileged: s.privileged, Selecting: s.selecting,
 	}
 	switch pr := s.proto.(type) {
 	case *localStream:
@@ -2844,6 +2850,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			m6[snapIPv6McastKey{Addr: k.addr, Ifindex: k.ifindex}] = v
 		}
 		ss.UDP = &snapUDP{
+			Info:    pr.info,
 			Tracked: pr.tracked,
 			Six:     pr.six, Only: pr.only, Mapped: pr.mapped, Port: pr.port, Any: pr.any, Connected: pr.connected,
 			Far: pr.far, FarOlder: pr.farOlder, Waiting: wait, Failed: pr.failed,
@@ -4109,6 +4116,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		tcpTried:             s.state.TCPTried,
 		tcpMade:              s.state.TCPMade,
 		udpPorts:             map[uint16][]*socket{},
+		udpGeneration:        s.state.UDPGeneration,
 		udpLast:              s.state.UDPLast,
 		tcpLast:              s.state.TCPLast,
 		tcpLow:               s.state.TCPLow,
@@ -5264,6 +5272,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	s.lastPID = sk.LastPID
 	s.gone = sk.Gone
 	s.told = sk.Told
+	s.privileged, s.selecting = sk.Privileged, sk.Selecting
 
 	switch sk.ProtoKind {
 	case "localStream":
@@ -5344,6 +5353,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				m6[ipv6McastKey{addr: k.Addr, ifindex: k.Ifindex}] = v
 			}
 			s.proto = &udp{
+				info:    u.Info,
 				tracked: u.Tracked,
 				six:     u.Six, only: u.Only, mapped: u.Mapped, port: u.Port, any: u.Any, connected: u.Connected,
 				far: u.Far, farOlder: u.FarOlder, waiting: wait, failed: u.Failed,

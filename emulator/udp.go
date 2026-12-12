@@ -34,6 +34,7 @@ type ipv4McastKey struct {
 
 type udp struct {
 	baseProto
+	info   udpPCBInfo
 	six    bool // of the newer Internet domain (AF_INET6)
 	only   bool // told to have nothing to do with the older (IPV6_V6ONLY)
 	mapped bool // of the newer, bound to ::ffff:127.0.0.1
@@ -119,7 +120,9 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 		{levelSix, 11}:                    1,          // IPV6_MULTICAST_LOOP
 		{levelSix, optionIPv6UseMinMTU}:   0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
 	}}
-	s := &socket{proto: u, pair: &socketPair{id: p.m.pipes}}
+	p.m.udpGeneration += 2
+	u.info.Generation = p.m.udpGeneration
+	s := &socket{proto: u, pair: &socketPair{id: p.m.pipes}, privileged: p.uid == 0}
 	p.nstatOpened(s, nstatUDP)
 	return int64(p.newFD(newSocketFD(s, readWrite)))
 }
@@ -127,8 +130,12 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 func (u *udp) close(p *Process, s *socket, _ bool)             { p.udpClosed(s) }
 func (*udp) connect(p *Process, f *socketFD, a []uint64) int64 { return p.udpConnect(f.sock, a) }
 
-func (*udp) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
-	return p.udpSend(f, data, flags, 0, 0, nil)
+func (*udp) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
+	n := p.udpSend(f, data, flags, 0, 0, nil)
+	if written && n > 0 {
+		f.flags |= flagWritten
+	}
+	return n
 }
 
 func (*udp) sendto(p *Process, f *socketFD, a []uint64) int64 {
@@ -331,6 +338,7 @@ func (p *Process) udpPlaced(s *socket) int64 {
 	if port == 0 {
 		return -eADDRNOTAVAIL
 	}
+	u.info.Anonymous = true
 	p.m.udpHold(s, port, true)
 	return 0
 }
@@ -473,6 +481,7 @@ func (u *udp) udpBindAddress(p *Process, s *socket, a []uint64) (uint16, int, in
 
 func (u *udp) bind(p *Process, s *socket, a []uint64) int64 {
 	port, where, errno := u.udpBindAddress(p, s, a)
+	anonymous := port == 0
 	if errno != 0 {
 		return errno
 	}
@@ -501,6 +510,7 @@ func (u *udp) bind(p *Process, s *socket, a []uint64) int64 {
 			return -eADDRINUSE
 		}
 	}
+	u.info.Anonymous = anonymous
 	u.mapped = where == toMapped
 	p.m.udpHold(s, port, where == toAny)
 	return 0
@@ -729,6 +739,7 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	// in, for who may have its port too. And what had gone wrong before is said now, once,
 	// connected though it is: as measured.
 	if u.any {
+		u.info.FromAny = true
 		u.any, u.mapped = false, u.six && older
 	}
 	if to127Zero {
@@ -1601,9 +1612,15 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize) && value == 0, a[1] == levelSocket && a[2] == optionSendSize && int32(value) < 0: // 0 of both and -1 of the first were measured
 		return -eINVAL
 	case a[1] == levelSocket && a[2] == optionSendSize && int32(value) > 0:
+		u.info.SendResized = true
 		u.sends = min(value, udpMost)
+		low := [2]uint64{levelSocket, optionSendLeast}
+		u.kept[low] = min(u.kept[low], u.sends)
 	case a[1] == levelSocket && a[2] == optionReceiveSize && int32(value) > 0 && len(u.waiting) == 0:
+		u.info.ReceiveResized = true
 		u.takes = min(value, udpMost)
+		low := [2]uint64{levelSocket, optionReceiveLeast}
+		u.kept[low] = min(u.kept[low], u.takes)
 	case a[1] == levelSocket && (a[2] == optionReceiveLeast || a[2] == optionSendLeast):
 		// SO_RCVLOWAT and SO_SNDLOWAT (tests/kernel/sockets/udpleast.c, as measured): kept and
 		// said back, no more than the size it goes with; none and less are EINVAL.
@@ -1689,6 +1706,7 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 		}
 		s.cantReceive = true
 		u := s.udpProto()
+		s.selecting[0] = false
 		u.waiting, u.takes, u.gives[1] = nil, 0, 0
 		u.kept[[2]uint64{levelSocket, optionReceiveLeast}] = 0
 	}
@@ -1723,6 +1741,8 @@ func (m *Machine) udpDropPort(s *socket) {
 // udpClosed is the last descriptor of one closing: its port is free at once, and what waited
 // is gone.
 func (p *Process) udpClosed(s *socket) {
+	// limit(divergence): Count UDP PCB disposal on final close, without XNU's deferred garbage collection.
+	p.m.udpGeneration += 2
 	p.nstatClosed(s)
 	u := s.udpProto()
 	if u.host != nil {

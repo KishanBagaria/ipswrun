@@ -149,6 +149,9 @@ type socket struct {
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told [2]uint64
+	// socreate records SS_PRIV at creation, before any descriptor transfers.
+	privileged bool
+	selecting  [2]bool // SB_SEL, retained past a select timeout until sowakeup
 }
 
 func (s *socket) tcpProto() *tcp   { t, _ := s.proto.(*tcp); return t }
@@ -175,8 +178,12 @@ func (socketFD) watchable() bool                                { return true }
 func (f *socketFD) accessMode() uint64                          { return uint64(f.flags & 3) }
 func (socketFD) pread(*Process, uint64, uint64) ([]byte, int64) { return nil, -eSPIPE }
 func (socketFD) pwrite(*Process, []uint64) int64                { return -eSPIPE }
-func (f *socketFD) selectCheck(writing bool) (bool, bool)       { return true, f.sock.ready(writing) }
-func (f *socketFD) drop(p *Process)                             { p.socketClosed(f) }
+func (f *socketFD) selectCheck(writing bool) (bool, bool) {
+	ready := f.sock.ready(writing)
+	f.sock.selecting[truth(writing)] = !ready
+	return true, ready
+}
+func (f *socketFD) drop(p *Process) { p.socketClosed(f) }
 func (f *socketFD) read(p *Process, a []uint64) int64 {
 	return p.socketReceive(f, []stretch{{a[1], a[2]}}, 0)
 }
@@ -443,6 +450,7 @@ func sysSocketpair(p *Process, a []uint64) int64 {
 	one, two := newLocalStreamSocket(pair, false, false), newLocalStreamSocket(pair, true, false)
 	cred := p.credentials()
 	one.local().peerCred, two.local().peerCred = cred, cred
+	one.privileged, two.privileged = p.uid == 0, p.uid == 0
 	one.lastPID, two.lastPID = p.pid, p.pid
 	one.peer, two.peer = two, one
 	const readWrite = 2 // O_RDWR
@@ -459,6 +467,12 @@ func sysSocketpair(p *Process, a []uint64) int64 {
 // its own. From the source, not measured: to write, its own saying it sends no more, and its
 // being connected.
 func (s *socket) tell(read, write bool) {
+	if read {
+		s.selecting[0] = false
+	}
+	if write {
+		s.selecting[1] = false
+	}
 	s.told[0] += uint64(truth(read))
 	s.told[1] += uint64(truth(write))
 }
