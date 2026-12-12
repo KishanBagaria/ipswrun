@@ -283,6 +283,8 @@ threadinfo	tests/kernel/mach	macos,ios
 tasktoken	tests/kernel/mach	macos,ios
 threadpolicy	tests/kernel/mach	macos,ios
 threadrr	tests/kernel/mach	macos,ios
+threadrt	tests/kernel/mach	macos,ios
+rtjoin	tests/kernel/mach	macos,ios
 ulockargs	tests/kernel/mach	macos,ios
 ulockowner	tests/kernel/mach	macos,ios
 ulockshared	tests/kernel/mach	macos,ios

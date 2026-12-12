@@ -94,9 +94,8 @@ func (p *Process) joinWork(w *workInterval) int64 {
 		if w.waiting {
 			return -eINVAL
 		}
-		if w.flags&workKind == workCoreAudio {
-			// CoreAudio's is joined by a thread that runs in real time alone, which none here
-			// can be: to ask for a time constraint stops (threadpolicy.go).
+		// Explicit CoreAudio joins require a time constraint (rtjoin.c).
+		if w.flags&workKind == workCoreAudio && !p.current.realtime() {
 			return -eINVAL
 		}
 		w.joined = true

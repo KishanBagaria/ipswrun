@@ -1,0 +1,18 @@
+initial set -1 get 0 count 4 default 1 values 0 120000 240000 1
+short get set -1 get 4 count 3 default 0 values -7 -7 -7 -7
+large get set -1 get 0 count 16 default 1 values 0 120000 240000 1
+extra words zero 1 sentinel -7
+short set set 4 get 0 count 4 default 1 values 0 120000 240000 1
+constraint set 4 get 0 count 4 default 1 values 0 120000 240000 1
+below set 4 get 0 count 4 default 1 values 0 120000 240000 1
+minimum set 0 get 0 count 4 default 0 values 0 1200 2400 1
+maximum set 0 get 0 count 4 default 0 values 0 1200000 1200000 1
+above set 4 get 0 count 4 default 1 values 0 120000 240000 1
+rounded set 0 get 0 count 4 default 0 values 48000 6000 12001 0
+capped set 0 get 0 count 4 default 0 values 0 1200000 3000000 1
+default set 0 get 0 count 4 default 1 values 0 120000 240000 1
+extra set 0 get 0 count 5 default 0 values 0 6000 12000 1
+extra words zero 1 sentinel -7
+requested set 0 get 0 count 4 default 0 values 0 6000 12000 1
+RR 0 values 63 97 10 0 -1 extended 0 policy 2 priority 97 max 63 sharing 0/1 default 1
+restored set -1 get 0 count 4 default 1 values 0 120000 240000 1

@@ -585,9 +585,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 	case kind == roundRobinInfo && t.fixed:
 		// policy_rr_info uses the standard quantum in milliseconds,
 		// measured in threadrr.c. XNU's default preemption rate is 100 Hz.
-		// limit(unmeasured): The standard 10 ms quantum was measured on macOS only.
-		const quantumMS = 10
-		return counted(le32(highest, priority, quantumMS, 0, 0xffffffff))
+		return counted(le32(highest, priority, standardQuantumMS, 0, 0xffffffff))
 	case kind == roundRobinInfo:
 		return migCode(kernInvalidPolicy)
 	}

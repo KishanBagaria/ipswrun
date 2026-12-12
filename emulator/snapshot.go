@@ -741,6 +741,7 @@ type snapThread struct {
 	SigWait      uint32
 	SigWaitOut   uint64
 	Fixed        bool
+	Constraint   threadConstraint
 	DarwinBG     bool
 	Link         uint32
 	Voucher      uint32
@@ -3325,6 +3326,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			SigWait:      th.sigwait,
 			SigWaitOut:   th.sigwaitOut,
 			Fixed:        th.fixed,
+			Constraint:   th.constraint,
 			DarwinBG:     th.darwinBG,
 			Link:         e.portID(th.link),
 			Voucher:      e.portID(th.voucher),
@@ -6077,6 +6079,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.importance, th.sigwait, th.sigwaitOut = ts.Importance, ts.SigWait, ts.SigWaitOut
 		th.fixed, th.darwinBG = ts.Fixed, ts.DarwinBG
+		th.constraint = ts.Constraint
 		th.link = d.port(ts.Link)
 		th.voucher = d.port(ts.Voucher)
 		th.work = d.workInterval(ts.Work)

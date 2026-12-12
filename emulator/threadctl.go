@@ -212,7 +212,7 @@ func (p *Process) setThreadSelf(pp uint64, voucher, flags uint32) int64 {
 		if worker {
 			policyErr = -eNOTSUP
 		} else {
-			t.fixed = flags&fixed != 0
+			t.setFixed(flags&fixed != 0)
 		}
 	}
 	if qosErr != 0 && voucherErr != 0 {

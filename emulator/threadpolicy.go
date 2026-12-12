@@ -10,15 +10,44 @@ package emulator
 // (limits.md). THREAD_QOS_POLICY reports the class and relative priority requested
 // through bsdthread_ctl. Direct changes go through XNU's public-policy checks.
 const (
-	threadExtendedPolicy   = 1
-	threadPrecedencePolicy = 3
-	threadQoSPolicy        = 9
+	threadExtendedPolicy       = 1
+	threadTimeConstraintPolicy = 2
+	threadPrecedencePolicy     = 3
+	threadQoSPolicy            = 9
 
 	policyTimeshare   = 1
 	policyRR          = 2
 	policyFIFO        = 4
 	kernInvalidPolicy = 28
 )
+
+// XNU expresses time constraints in Mach absolute ticks. The 24 MHz
+// guest clock gives 24 ticks per microsecond. sched_rt.c bounds a
+// computation to 50 us through 50 ms, as measured in threadrt.c.
+const (
+	ticksPerUS     = 24
+	minComputation = 50 * ticksPerUS
+	maxComputation = 50_000 * ticksPerUS
+	// limit(unmeasured): The standard 10 ms quantum was measured on macOS only.
+	standardQuantumMS    = 10
+	standardQuantumTicks = standardQuantumMS * 1000 * ticksPerUS
+)
+
+// A zero computation means no time constraint. A constrained thread
+// reports POLICY_RR like a fixed thread, but with BASEPRI_RTQUEUES.
+// limit(diverge): Time constraints affect policy and priority reporting. The guest scheduler does not enforce deadlines, budgets or real-time preemption.
+type threadConstraint struct {
+	Period, Computation, Constraint, Preemptible uint32
+}
+
+func (t *thread) realtime() bool { return t.constraint.Computation != 0 }
+
+// Changing the scheduling mode via THREAD_EXTENDED_POLICY or the
+// legacy thread_policy clears a previous time constraint.
+func (t *thread) setFixed(fixed bool) {
+	t.fixed = fixed
+	t.constraint = threadConstraint{}
+}
 
 // migThreadPolicy is thread_policy(thread, policy, base, count, set_limit) (Mach routine 3616,
 // obsolete predecessor of thread_policy_set still called by iOS and macOS daemons). As measured
@@ -53,7 +82,7 @@ func migThreadPolicy(p *Process, body []byte) migReply {
 		return migCode(kernInvalidArg)
 	}
 	t.importance = min(basePriority, 63) - 31
-	t.fixed = policy != policyTimeshare
+	t.setFixed(policy != policyTimeshare)
 	return migCode(0)
 }
 
@@ -70,8 +99,12 @@ func migThreadSetPolicy(p *Process, body []byte) migReply {
 	return migCode(kernInvalidArg)
 }
 
-// priority is the priority a thread is set to: 31 and how much it said it matters.
-func (t *thread) priority() uint32 { return uint32(min(max(31+int64(t.importance), 0), 63)) }
+func (t *thread) priority() uint32 {
+	if t.realtime() {
+		return 97 // BASEPRI_RTQUEUES
+	}
+	return uint32(min(max(31+int64(t.importance), 0), 63))
+}
 
 // policy is how a thread is scheduled, as thread_info says it: sharing time (1) or not (2).
 func (t *thread) policy() uint32 {
@@ -102,14 +135,28 @@ func migThreadPolicySet(p *Process, body []byte) migReply {
 		return migCode(51)
 	case kind == 99, kind == threadQoSPolicy: // QoS changes go through bsdthread_ctl
 		return migCode(kernInvalidArg)
-	case t == nil || kind != threadExtendedPolicy && kind != threadPrecedencePolicy:
+	case t == nil:
 		return migReply{none: true}
+	case kind == threadTimeConstraintPolicy:
+		if count > 16 || len(body) != 40+4*int(count) {
+			return migCode(migBadArguments)
+		}
+		if count < 4 || words[1] < minComputation || words[1] > maxComputation || words[1] > words[2] {
+			return migCode(kernInvalidArg)
+		}
+		// XNU validates the submitted computation before raising it
+		// to at least half the constraint, up to the maximum budget.
+		computation := min(maxComputation, max(words[1], words[2]/2))
+		t.constraint = threadConstraint{words[0], computation, words[2], words[3]}
+		t.fixed = true
 	case kind == threadPrecedencePolicy && len(words) == 0:
 		return migCode(kernInvalidArg)
 	case kind == threadPrecedencePolicy:
 		t.importance = int32(words[0])
+	case kind == threadExtendedPolicy:
+		t.setFixed(len(words) > 0 && words[0] != 1)
 	default:
-		t.fixed = len(words) > 0 && words[0] != 1
+		return migReply{none: true}
 	}
 	// A successful public policy change opts the thread out of QoS.
 	t.control.Class, t.control.Relative = 0, 0
@@ -125,6 +172,22 @@ func migThreadPolicyGet(p *Process, body []byte) migReply {
 	}
 	t, kind, count, usual := p.target, le.Uint32(body[32:]), le.Uint32(body[36:]), le.Uint32(body[40:])
 	switch {
+	case t != nil && kind == threadTimeConstraintPolicy:
+		if count < 4 {
+			return migCode(kernInvalidArg)
+		}
+		c := t.constraint
+		if usual != 0 || !t.realtime() {
+			usual = 1
+			c = threadConstraint{0, standardQuantumTicks / 2, standardQuantumTicks, 1}
+		}
+		// MIG limits the reply to 16 words. Extra room is returned
+		// zero-filled, followed by the get_default flag.
+		count = min(count, 16)
+		out := make([]uint32, count+2)
+		out[0], out[1], out[2], out[3], out[4] = count, c.Period, c.Computation, c.Constraint, c.Preemptible
+		out[count+1] = usual
+		return migData(le32(out...))
 	case t != nil && kind == threadQoSPolicy:
 		if count < 2 {
 			return migCode(kernInvalidArg)
@@ -144,6 +207,9 @@ func migThreadPolicyGet(p *Process, body []byte) migReply {
 	}
 	word := uint32(t.importance)
 	if kind == threadExtendedPolicy {
+		if t.realtime() {
+			usual = 1
+		}
 		word = 2 - t.policy()
 	}
 	if usual != 0 {

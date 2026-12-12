@@ -77,6 +77,7 @@ type thread struct {
 	sigwait      uint32            // the signals it waits to be handed, in sigwait
 	sigwaitOut   uint64            // and where the one it is handed is to be written
 	fixed        bool              // it said it does not share time
+	constraint   threadConstraint  // THREAD_TIME_CONSTRAINT_POLICY
 	link         *port             // eventlink being waited on
 	voucher      *port             // thread voucher, independent of its send rights
 	work         *workInterval     // the work interval it is in, if any (see workintervals.go)
