@@ -53,6 +53,44 @@ func (n *kextInterest) request(_ *Process, id uint32, _ []byte) (migReply, bool)
 	return migReply{}, false
 }
 
+// The two wrappers in XNU's IOPMrootDomain.cpp call registerInterest on
+// gRootDomain, set by start. Without an IOKit boot, use the same root as
+// IOService::getPMRootDomain and return the service's own notifier.
+func kpiRegisterSleepWakeInterest(k *kextHost) {
+	k.registerSleepWakeInterest("IOGeneralInterest")
+}
+
+func kpiRegisterPrioritySleepWakeInterest(k *kextHost) {
+	k.registerSleepWakeInterest("IOPriorityPowerStateInterest")
+}
+
+func (k *kextHost) registerSleepWakeInterest(kind string) {
+	handler, target, ref := k.x(0), k.x(1), k.x(2)
+	kpiGetPMRootDomain(k)
+	notifier, ok := k.registerInterest(k.rootDomain, kind, handler, target, ref)
+	if !ok {
+		stopKind(StopUnimplemented, "kext host: cannot resolve IOService::registerInterest or OSSymbol::withCString for %s", kind)
+	}
+	k.setX(0, notifier)
+}
+
+func (k *kextHost) registerInterest(obj uint64, kind string, handler, target, ref uint64) (uint64, bool) {
+	register := k.virtualMethod(obj, "__ZTV9IOService", "__ZN9IOService16registerInterestEPK8OSSymbolPFiPvS3_jPS_S3_mES3_S3_")
+	withCString := k.symByName["__ZN8OSSymbol11withCStringEPKc"]
+	if register == 0 || withCString == 0 {
+		return 0, false
+	}
+	name := k.allocCString(kind)
+	sym := k.call(withCString, name)
+	k.free(name)
+	if sym == 0 {
+		return 0, true
+	}
+	notifier := k.call(register, obj, sym, handler, target, ref)
+	k.releaseOSObject(sym)
+	return notifier, true
+}
+
 // addInterest answers io_service_add_interest_notification_64 of a kext's service: the port to
 // be told on comes as a descriptor, then the kind of interest and the program's reference.
 func (s kextService) addInterest(p *Process, body []byte) (migReply, bool) {
@@ -72,11 +110,6 @@ func (s kextService) addInterest(p *Process, body []byte) (migReply, bool) {
 		return migCode(migBadArguments), true
 	}
 	k := s.k
-	register := k.virtualMethod(s.obj, "__ZTV9IOService", "__ZN9IOService16registerInterestEPK8OSSymbolPFiPvS3_jPS_S3_mES3_S3_")
-	withCString := k.symByName["__ZN8OSSymbol11withCStringEPKc"]
-	if register == 0 || withCString == 0 {
-		return migReply{}, false
-	}
 	if k.interestHandler == 0 {
 		k.interests = map[uint64]*kextInterest{}
 		k.interestHandler = k.allocStub("_IOServiceMessageUserNotification_handler", kpiInterestHandler)
@@ -84,18 +117,17 @@ func (s kextService) addInterest(p *Process, body []byte) (migReply, bool) {
 	prev := k.caller
 	k.caller = p
 	defer func() { k.caller = prev }()
-	name := k.allocCString(kind)
-	sym := k.call(withCString, name)
-	k.free(name)
 	n := &kextInterest{s: s, p: p, to: right.port, reference: append([]byte(nil), reference...)}
 	right.port.sends++
 	// The handler's target is the registration's key: the notifier, once there is one.
 	key := k.mallocZero(8)
-	notifier := k.call(register, s.obj, sym, k.interestHandler, key, 0)
-	k.releaseOSObject(sym)
+	notifier, ok := k.registerInterest(s.obj, kind, k.interestHandler, key, 0)
 	if notifier == 0 {
 		release(right.port)
 		k.free(key)
+		if !ok {
+			return migReply{}, false
+		}
 		return migCode(ioReturnNoResources), true
 	}
 	n.notifier = notifier

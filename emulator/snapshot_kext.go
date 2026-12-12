@@ -254,7 +254,9 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiSemaphoreWaitInternal":               kpiSemaphoreWaitInternal,
 	"kpiPRNGGenerate":                        kpiPRNGGenerate,
 	// kext_interest.go
-	"kpiInterestHandler": kpiInterestHandler,
+	"kpiInterestHandler":                   kpiInterestHandler,
+	"kpiRegisterSleepWakeInterest":         kpiRegisterSleepWakeInterest,
+	"kpiRegisterPrioritySleepWakeInterest": kpiRegisterPrioritySleepWakeInterest,
 	// kext_mmio.go
 	"kpiMDWithPhysicalAddress": kpiMDWithPhysicalAddress,
 	"kpiPmapFindPhys":          kpiPmapFindPhys,

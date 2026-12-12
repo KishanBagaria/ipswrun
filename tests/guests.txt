@@ -196,7 +196,7 @@ resolveprefix	tests/kernel/files	macos
 fsizelimit	tests/kernel/files	macos,ios
 openpty	tests/kernel/tty	macos,ios
 # oslog needs a data volume too, for the release's own logd to keep its files on, with the notifyd logd asks.
-oslog	tests/kernel/system	macos	--data "$out/data-{build}" --on-demand 'com.apple.logd*'
+oslog	tests/kernel/system	macos,ios	--data "$out/data-{build}" --on-demand 'com.apple.logd*'
 owners	tests/kernel/files	macos,ios
 netsrc	tests/kernel/sockets	macos,ios
 ifaces	tests/kernel/sockets	macos,ios
@@ -277,6 +277,7 @@ mapother	tests/kernel/mach	macos,ios
 registry	tests/kernel/mach	macos,ios
 resourcematch	tests/kernel/mach	macos,ios
 regroot	tests/kernel/mach	macos,ios
+networkstack	tests/kernel/mach	macos
 bootpolicy	tests/kernel/mach	macos,ios
 resources	tests/kernel/mach	macos
 resourcesroot	tests/kernel/mach	macos	--root
@@ -338,6 +339,7 @@ madvzero	tests/kernel/memory	macos,ios
 vmfidelity	tests/kernel/memory	macos
 preempt	tests/kernel/proc	macos,ios
 threadexec	tests/kernel/proc	macos,ios
+prelinked	tests/kernel/system	macos,ios
 kernelsays	tests/kernel/system	macos
 sandboxext	tests/kernel/system	macos
 sandboxto	tests/kernel/system	macos

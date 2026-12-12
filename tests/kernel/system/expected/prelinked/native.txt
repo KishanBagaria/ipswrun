@@ -1,0 +1,5 @@
+all: sent 0, it went 0; what the kernel logged meanwhile: "<array ID="0"></array>"; the answer ends in a zero byte: 1, and has no other: 1
+kernel first 1
+programs 1 interfaces 1 codeless 1 broken 0
+filtered: sent 0, it went 0; what the kernel logged meanwhile: "<array ID="0"></array>"; the answer ends in a zero byte: 1, and has no other: 1
+kernel only 1, UUID 1, omitted logs 1

@@ -539,6 +539,8 @@ func (k *kextHost) installKPITraps() error {
 			k.patchAddr(fn, "__ZNK11IOResources11getWorkLoopEv", kpiIOResourcesGetWorkLoop)
 		}
 		k.patchSymbol("__ZN9IOService15getPMRootDomainEv", kpiGetPMRootDomain)
+		k.patchSymbol("_registerSleepWakeInterest", kpiRegisterSleepWakeInterest)
+		k.patchSymbol("_registerPrioritySleepWakeInterest", kpiRegisterPrioritySleepWakeInterest)
 	}
 	if !k.bootsIOKit() {
 		k.patchAny([]string{"__ZN13IOCommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"}, kpiCommandGateRunAction)
@@ -984,10 +986,16 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 				k.call(pre)
 			}
 		}
-		if name == "__ZN12IOUserClient10initializeEv" && k.bootsIOKit() {
+		if name == "__ZN12IOUserClient10initializeEv" {
 			// OSKext::initialize, which iokit_post_constructor_init runs between them.
-			if fn := k.findOSKextInitialize(kern); fn != 0 {
-				k.call(fn)
+			if k.bootsIOKit() {
+				if fn := k.findOSKextInitialize(kern); fn != 0 {
+					k.call(fn)
+				}
+			} else if k.symByName["_registerPrioritySleepWakeInterest"] != 0 || k.symByName["_registerSleepWakeInterest"] != 0 {
+				if fn := k.findOSKextInitialize(kern); fn != 0 {
+					k.initKextCollections(fn)
+				}
 			}
 		}
 		var initRet uint64
@@ -5045,6 +5053,44 @@ func kpiPRNGGenerate(k *kextHost) {
 		k.write(buf, b)
 	}
 	k.setX(0, 0)
+}
+
+// IOPMrootDomain::registerInterest looks up the callback's OSKext by
+// address. Run OSKext::initialize through allocation of the locks and
+// collections it searches. Stop at the kextlog boot argument, before the
+// kernel and monitor objects that require a boot environment (OSKext.cpp).
+// limit(divergence): Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers.
+func (k *kextHost) initKextCollections(fn uint64) {
+	if !k.namesCString(fn, 2048, "kextlog") {
+		return
+	}
+	found := false
+	for addr, trap := range k.traps {
+		arg := 0
+		switch trap.name {
+		case "_PE_parse_boot_argn_internal":
+			arg = 1 // pexpert/gen/bootargs.c prepends the boot argument buffer
+		case "_PE_parse_boot_argn":
+		default:
+			continue
+		}
+		if !k.callsWithin(fn, addr, 2048) {
+			continue
+		}
+		found = true
+		old := trap.handler
+		defer func() { trap.handler = old }()
+		trap.handler = func(k *kextHost) {
+			if k.cstr(k.x(arg)) == "kextlog" {
+				k.earlyReturn = true
+				return
+			}
+			old(k)
+		}
+	}
+	if found {
+		k.call(fn)
+	}
 }
 
 // findOSKextInitialize finds OSKext::initialize, which has no name in the kernelcache: one of

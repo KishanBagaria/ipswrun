@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 736 sites across 121 files |
-| Structured `// limit(...)` annotations | 246 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 738 sites across 122 files |
+| Structured `// limit(...)` annotations | 248 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -97,6 +97,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
 | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | 6 | unimplemented |
 | [`emulator/kernelprofiles.go`](emulator/kernelprofiles.go) | 4 | unimplemented |
+| [`emulator/kerneluuid.go`](emulator/kerneluuid.go) | 1 | stopKind |
 | [`emulator/kevent.go`](emulator/kevent.go) | 4 | unimplemented |
 | [`emulator/kext.go`](emulator/kext.go) | 2 | stopKind |
 | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | 5 | stopKind |
@@ -104,7 +105,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_facts.go`](emulator/kext_facts.go) | 2 | stopKind |
 | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | 2 | stopKind |
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
-| [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
+| [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
 | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 35 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
@@ -674,6 +675,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/kerneluuid.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.kextRequest` | `stopKind` | prelinked bundle information: %v |
+
+</details>
+
+<details>
 <summary><code>emulator/kevent.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -756,10 +766,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_interest.go</code> (2)</summary>
+<summary><code>emulator/kext_interest.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.registerSleepWakeInterest` | `stopKind` | kext host: cannot resolve IOService::registerInterest or OSSymbol::withCString for |
 | `kextInterest.released` | `stopKind` | kext host: an interest in %s is let go, and its notifier's remove is not found |
 | `kpiInterestHandler` | `stopKind` | kext host: kIOMessageCopyClientID, and OSNumber::withNumber is not found |
 
@@ -1991,9 +2002,11 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
+| `divergence` | [`emulator/kerneluuid.go`](emulator/kerneluuid.go) | loaded-only kext queries omit active drivers and a UUID lookup only recognizes the kernel. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
+| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |

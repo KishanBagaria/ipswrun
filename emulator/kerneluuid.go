@@ -112,6 +112,10 @@ func kernelLogStrings(kc []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return imageLogStrings(f)
+}
+
+func imageLogStrings(f *macho.File) ([]byte, error) {
 	text := f.Segment("__TEXT")
 	if text == nil {
 		return nil, errors.New("the kernel in the kernelcache has no __TEXT")
@@ -218,20 +222,9 @@ func (m *Machine) kernelLogStrings() ([]byte, bool) {
 
 // kextRequest is kext_request of the host's port, which a user may ask too: a question written
 // as a property list, answered with one, with what the kernel logged meanwhile (nothing) and
-// how it went. Two questions are answered, those logd and its helper ask, and any other is
-// not:
-//
-// Which extensions are loaded, by the number of each one's program. Which of a release's
-// extensions a Mac has loaded depends on what that Mac is made of (one had 257 of the 356 its
-// kernelcache holds), which nothing here is: so the kernel itself is said, whose number is
-// known, and no extension.
-//
-// What is loaded that has a number, by where it is kept, what its messages are written from,
-// and its number: of the kernel's own number, the kernel, as measured (it has no place it is
-// kept); of any other, nothing.
-//
-// The answers are as a Mac writes them, measured of the same questions asked of the kernel
-// alone, and what they hold was held against a Mac's own kernelcache.
+// how it went. OSBundleAllPrelinked includes inactive bundles. The loaded-only
+// queries below report the kernel itself.
+// limit(divergence): loaded-only kext queries omit active drivers and a UUID lookup only recognizes the kernel.
 func (p *Process) kextRequest(body []byte) (migReply, bool) {
 	if len(body) < 60 {
 		return migReply{}, false
@@ -252,6 +245,19 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 	hasInfoKeys := strings.Contains(question, "<key>Kext Request Info Keys</key>")
 	switch asked, isByUUID := strings.CutPrefix(question, byUUID); {
 	case !ok:
+	case strings.Contains(question, "OSBundleAllPrelinked"):
+		q, valid := parsePrelinkedQuery(question)
+		if !valid {
+			break
+		}
+		kc, err := p.m.readKernelCache()
+		if err != nil {
+			stopf("reading prelinked bundles: %v", err)
+		}
+		answer, err = away(p.m.clock, func() (string, error) { return q.answer(kc) })
+		if err != nil {
+			stopKind(StopUnimplemented, "prelinked bundle information: %v", err)
+		}
 	case question == loaded:
 		answer = `<dict ID="0"><key>__kernel__</key><dict ID="1"><key>CFBundleIdentifier</key><string ID="2">__kernel__</string><key>OSBundleTextUUID</key><data ID="3">` + number + "</data></dict></dict>"
 	case question == loadedAll || question == loadedNoArgs ||

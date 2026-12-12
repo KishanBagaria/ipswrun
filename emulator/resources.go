@@ -403,6 +403,23 @@ type kernelBundles struct {
 	namedByCode map[string]bool
 }
 
+func prelinkInfo(f *macho.File, kc []byte) ([]byte, []any, error) {
+	sec := f.Section("__PRELINK_INFO", "__info")
+	if sec == nil || uint64(sec.Offset) > uint64(len(kc)) || sec.Size > uint64(len(kc))-uint64(sec.Offset) {
+		return nil, nil, nil
+	}
+	raw := kc[sec.Offset : uint64(sec.Offset)+sec.Size]
+	if i := bytes.IndexByte(raw, 0); i >= 0 {
+		raw = raw[:i]
+	}
+	var info map[string]any
+	if _, err := plist.Unmarshal(raw, &info); err != nil {
+		return nil, nil, err
+	}
+	bundles, _ := info["_PrelinkInfoDictionary"].([]any)
+	return raw, bundles, nil
+}
+
 // bundleInfo reads what the kernelcache carries of its bundles, once, without starting the kext
 // host; nil where there is no kernelcache of bundles (MH_FILESET).
 func (m *Machine) bundleInfo() *kernelBundles {
@@ -421,20 +438,14 @@ func (m *Machine) bundleInfo() *kernelBundles {
 	if err != nil || f.FileHeader.Type != 0xc { // MH_FILESET
 		return nil
 	}
-	sec := f.Section("__PRELINK_INFO", "__info")
-	if sec == nil || uint64(sec.Offset)+sec.Size > uint64(len(kc)) {
-		return nil
-	}
-	raw := kc[sec.Offset : uint64(sec.Offset)+sec.Size]
-	if i := bytes.IndexByte(raw, 0); i >= 0 {
-		raw = raw[:i]
-	}
-	var info map[string]any
-	if _, err := plist.Unmarshal(raw, &info); err != nil {
+	raw, bundles, err := prelinkInfo(f, kc)
+	if err != nil {
 		stopKind(StopUnimplemented, "kext host: the kernelcache's information of its bundles is not read: %v", err)
 	}
+	if raw == nil {
+		return nil
+	}
 	b := &kernelBundles{libraries: map[string][]string{}, kmodInfo: map[string]uint64{}, codeless: map[string]bool{}, byProvider: map[string][]kextPersonality{}}
-	bundles, _ := info["_PrelinkInfoDictionary"].([]any)
 	for _, one := range bundles {
 		bundle, _ := one.(map[string]any)
 		id, _ := bundle["CFBundleIdentifier"].(string)

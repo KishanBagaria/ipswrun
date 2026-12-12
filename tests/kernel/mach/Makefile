@@ -6,7 +6,7 @@ include $(ROOT)/tests/guests.mk
 
 $(BIN)/ipc: LIBS = -framework CoreFoundation
 $(BIN)/interest: LIBS = -framework CoreFoundation -framework IOKit
-$(BIN)/bootpolicy $(BIN)/registry $(BIN)/regroot: LIBS = -framework CoreFoundation -framework IOKit
+$(BIN)/networkstack $(BIN)/bootpolicy $(BIN)/registry $(BIN)/regroot: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/power $(BIN)/powerset: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resources $(BIN)/resourcesroot $(BIN)/resourcematch: LIBS = -framework CoreFoundation -framework IOKit
 $(BIN)/resourcesroot: resources.c
