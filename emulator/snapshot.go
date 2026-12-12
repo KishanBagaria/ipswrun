@@ -392,6 +392,8 @@ type snapSpan struct {
 }
 
 type snapPipe struct {
+	Owner   [2]int32
+	Async   [2]bool
 	Alloc   int
 	ID      uint32
 	SysID   uint64
@@ -3680,6 +3682,7 @@ func (e *snapEncoder) encodePipes() []snapPipe {
 	for pp, id := range e.pipeIDs {
 		nhf, loc := e.locOf(pp.named)
 		out[id-1] = snapPipe{
+			Owner: pp.owner, Async: pp.async,
 			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Alloc: pp.alloc, Readers: pp.readers, Writers: pp.writers,
 			MadeNs: e.relTime(pp.made), WritNs: e.relTime(pp.written), ReadNs: e.relTime(pp.read), Changes: pp.changes,
 			FIFO: pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
@@ -4484,6 +4487,7 @@ func (d *snapDecoder) decode() error {
 			}
 		}
 		d.pipes[sp.ID] = &pipe{
+			owner: sp.Owner, async: sp.Async,
 			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, alloc: sp.Alloc, readers: sp.Readers, writers: sp.Writers,
 			made: d.absTime(sp.MadeNs), written: d.absTime(sp.WritNs), read: d.absTime(sp.ReadNs), changes: sp.Changes,
 			fifo: sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,

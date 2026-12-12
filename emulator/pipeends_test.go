@@ -62,7 +62,10 @@ func TestPipeAllocationSnapshot(t *testing.T) {
 	buf := &pipe{id: 1, readers: 1, writers: 1, size: pipeSize, alloc: pipeBuf}
 	buf.grow(8191)
 	buf.data = make([]byte, 8191)
-	n := p.newFD(&pipeFD{pipe: buf, refFD: refFD{refs: 1}})
+	reader := &pipeFD{pipe: buf, refFD: refFD{refs: 1}}
+	n := p.newFD(reader)
+	reader.fcntlSpecial(p, 6, uint64(p.pid))
+	reader.fcntlSpecial(p, 4, flagAsync)
 	var snap *Snapshot
 	var err error
 	onMain(func() { snap, err = m.Snapshot() })
@@ -78,7 +81,11 @@ func TestPipeAllocationSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer onMain(restored.Close)
-	got := restored.Main().fds[n].(*pipeFD).pipe
+	f := restored.Main().fds[n].(*pipeFD)
+	got := f.pipe
+	if f.flags&flagAsync == 0 || !got.async[pipeReadEnd] || got.owner[pipeReadEnd] != int32(p.pid) {
+		t.Fatalf("restored SIGIO flags %#x async %v owners %v", f.flags, got.async, got.owner)
+	}
 	if got.alloc != 8192 || got.size != pipeSize {
 		t.Fatalf("allocation after restore: %d/%d", got.alloc, got.size)
 	}

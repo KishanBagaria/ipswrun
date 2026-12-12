@@ -43,6 +43,8 @@ type pipe struct {
 	made, written    time.Time // when; the first until it is written to
 	read             time.Time // when it was last read; zero until then
 	changes          uint64    // how often something has happened to it: written, read, or an end closed
+	owner            [2]int32  // SIGIO recipients by end (read then write)
+	async            [2]bool   // O_ASYNC on each file description
 	// Of a named pipe (see fifos.go): the file that names it, and the file's mode.
 	fifo  bool
 	named hostFile
@@ -139,10 +141,60 @@ func (f *pipeFD) fstat(p *Process) ([]byte, int64) {
 	}
 	return p.pipeStat(f), 0
 }
+
+const (
+	pipeReadEnd = iota
+	pipeWriteEnd
+)
+
+func (f *pipeFD) end() int {
+	if f.writing() {
+		return pipeWriteEnd
+	}
+	return pipeReadEnd
+}
+
+func (f *pipeFD) setAsync(on bool) {
+	f.pipe.async[f.end()] = on
+	f.flags &^= flagAsync
+	if on {
+		f.flags |= flagAsync
+	}
+}
+
 func (f *pipeFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
+	if !f.pipe.fifo {
+		switch cmd {
+		case 4: // F_SETFL
+			f.setAsync(arg&flagAsync != 0)
+			arg &^= flagAsync
+		case 5: // F_GETOWN negates TIOCGPGRP. Return the signed low word via bsd.
+			return int64(uint32(-f.pipe.owner[f.end()])), true
+		case 6: // F_SETOWN stores a signed PID directly for DTYPE_PIPE.
+			f.pipe.owner[f.end()] = int32(arg)
+			return 0, true
+		}
+	}
 	return p.pipeFcntl(&f.fdBase, f.both, cmd, arg)
 }
 func (f *pipeFD) ioctl(p *Process, a []uint64) int64 {
+	if !f.pipe.fifo {
+		switch uint32(a[1]) {
+		case ioctlAsync:
+			f.setAsync(p.u32(a[2]) != 0)
+			return 0
+		case ioctlSetFront, 0x8004667c: // TIOCSPGRP, FIOSETOWN
+			f.pipe.owner[f.end()] = int32(p.u32(a[2]))
+			return 0
+		case ioctlGetFront: // TIOCGPGRP
+			p.write(a[2], le32(uint32(f.pipe.owner[f.end()])))
+			return 0
+		case 0x4004667b: // FIOGETOWN
+			// sys_generic.c negates the owner in kernel storage but
+			// skips the default branch's copyout (pipeasync.c).
+			return 0
+		}
+	}
 	switch uint32(a[1]) {
 	case ioctlAvailable: // of its own end: nothing waits to be read from the end that is written
 		var n uint32
@@ -351,6 +403,27 @@ func (p *Process) makePipe(flags uint32) int64 {
 	return int64(r)
 }
 
+// pipeSignal follows pipeselwakeup in XNU sys_pipe.c. A positive owner
+// names a process, a negative one a process group. Only guest processes
+// receive signals. Self delivery and siginfo are measured in pipeasync.c.
+// limit(unmeasured): SIGIO to another process or a process group follows XNU.
+func (p *Process) pipeSignal(q *pipe, end int) {
+	if !q.async[end] || q.owner[end] == 0 || p.m.closing {
+		return
+	}
+	const sigIO = 23
+	s := pendingSignal{sig: sigIO, status: sigIO, pid: p.pid, uid: p.uid}
+	if owner := q.owner[end]; owner > 0 {
+		if recipient := p.m.process(uint32(owner)); recipient != nil {
+			recipient.sendSignal(s)
+		}
+	} else {
+		for _, recipient := range p.m.inGroup(uint32(-owner)) {
+			recipient.sendSignal(s)
+		}
+	}
+}
+
 // pipeClosed is the last descriptor of one end of a pipe closing, which those who wait on the
 // other are told.
 func (p *Process) pipeClosed(f *pipeFD) {
@@ -373,6 +446,13 @@ func (p *Process) pipeClosed(f *pipeFD) {
 			delete(p.m.fifoPipes, q.named)
 		}
 	}
+	// pipeclose wakes the closing end first, then any surviving peer.
+	if !f.pipe.fifo {
+		end := f.end()
+		p.pipeSignal(f.pipe, end)
+		f.pipe.async[end] = false
+		p.pipeSignal(f.pipe, 1-end)
+	}
 	p.pipeChanged(f.pipe)
 }
 
@@ -388,12 +468,16 @@ func (p *Process) pipeRead(f *pipeFD, into []stretch) int64 {
 		op.room += s.size
 	}
 	if op.room == 0 {
+		if len(f.pipe.data) < f.pipe.alloc {
+			p.pipeSignal(f.pipe, pipeWriteEnd)
+		}
 		return 0
 	}
 	if r, ok := p.tryRead(op); ok {
 		return r
 	}
 	if f.flags&flagNonblock != 0 {
+		p.pipeSignal(f.pipe, pipeWriteEnd)
 		return -eAGAIN
 	}
 	p.current.pipeOp = op
@@ -409,6 +493,7 @@ func (p *Process) tryRead(op *pipeOp) (int64, bool) {
 		p.put(op, q.data[:n])
 		q.data = q.data[n:]
 		q.read = p.m.clock.now()
+		p.pipeSignal(q, pipeWriteEnd)
 		p.pipeChanged(q)
 		return int64(n), true
 	case q.writers == 0:
@@ -465,6 +550,9 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 		return p.brokenPipe(f, false), true
 	}
 	if len(op.data) == 0 {
+		if len(q.data) != 0 {
+			p.pipeSignal(q, pipeReadEnd)
+		}
 		return op.done, true
 	}
 	if q.fifo {
@@ -478,12 +566,16 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 	}
 	n := min(q.size-len(q.data), len(op.data))
 	if n == 0 || len(op.data) <= pipeBuf && n < len(op.data) {
+		if !op.trying && len(q.data) != 0 {
+			p.pipeSignal(q, pipeReadEnd)
+		}
 		return 0, false
 	}
 	q.data = append(q.data, op.data[:n]...)
 	op.data, op.done = op.data[n:], op.done+int64(n)
 	f.flags |= flagWritten
 	q.written = p.m.clock.now()
+	p.pipeSignal(q, pipeReadEnd)
 	p.pipeChanged(q)
 	return op.done, len(op.data) == 0
 }
@@ -659,7 +751,7 @@ func (p *Process) pipeFcntl(b *fdBase, both bool, cmd, arg uint64) (int64, bool)
 		return int64(b.flags), true
 	case setFlags:
 		if arg&flagAsync != 0 {
-			p.unimplemented("a pipe that signals when it can be read or written (O_ASYNC)", nil)
+			p.unimplemented("O_ASYNC on a named pipe, terminal or socket", nil)
 			return -eINVAL, true
 		}
 		const settable = flagNonblock | flagAppend

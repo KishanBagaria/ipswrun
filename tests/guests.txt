@@ -137,6 +137,7 @@ fileportnecp	tests/kernel/io	macos
 nofile	tests/kernel/io	macos,ios
 kqueue	tests/kernel/io	macos,ios
 pipeends	tests/kernel/io	macos,ios
+pipeasync	tests/kernel/io	macos,ios
 links	tests/kernel/files	macos,ios
 listpids	tests/kernel/proc	macos,ios
 localdgram	tests/kernel/sockets	macos,ios

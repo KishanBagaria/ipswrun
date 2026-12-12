@@ -1,0 +1,76 @@
+side 0
+get 0 errno 0 fio 0/1234 tty 0/0
+asynchronous 0 io 0
+no owner 1 io 0
+owner 0 io 0
+get -1 errno 0 fio 0/1234 tty 0/1
+get 0 errno 0 fio 0/1234 tty 0/0
+raw signed 1 low 1 carry 0
+flags 44 44
+write 2 io 1 code 0 pid self uid self status 23
+write zero 0 io 1 code 0 pid self uid self status 23
+read 1 io 0
+read zero 0 io 0
+drain 2 io 0
+empty read -35 io 0
+disable 0 io 0
+disabled 0
+disabled write 1 io 0
+disabled read 1 io 0
+reset 0 io 0
+get 0 errno 0 fio 0/1234 tty 0/0
+ioctl owner 0 io 0
+get -1 errno 0 fio 0/1234 tty 0/1
+tty owner 0 io 0
+enable 0 io 0
+enabled 1
+close dup 0 io 0
+enabled write 1 io 1 code 0 pid self uid self status 23
+enabled read 1 io 0
+close peer 0 io 1 code 0 pid self uid self status 23
+close self 0 io 1 code 0 pid self uid self status 23
+side 1
+get 0 errno 0 fio 0/1234 tty 0/0
+asynchronous 0 io 0
+no owner 1 io 0
+owner 0 io 0
+get -1 errno 0 fio 0/1234 tty 0/1
+get 0 errno 0 fio 0/1234 tty 0/0
+raw signed 1 low 1 carry 0
+flags 44 44
+write 2 io 0
+write zero 0 io 0
+read 1 io 1 code 0 pid self uid self status 23
+read zero 0 io 1 code 0 pid self uid self status 23
+drain 2 io 1 code 0 pid self uid self status 23
+empty read -35 io 1 code 0 pid self uid self status 23
+disable 0 io 0
+disabled 0
+disabled write 1 io 0
+disabled read 1 io 0
+reset 0 io 0
+get 0 errno 0 fio 0/1234 tty 0/0
+ioctl owner 0 io 0
+get -1 errno 0 fio 0/1234 tty 0/1
+tty owner 0 io 0
+enable 0 io 0
+enabled 1
+close dup 0 io 0
+enabled write 1 io 0
+enabled read 1 io 1 code 0 pid self uid self status 23
+close peer 0 io 1 code 0 pid self uid self status 23
+close self 0 io 1 code 0 pid self uid self status 23
+empty write zero 0 io 0
+fill 65536 io 1 code 0 pid self uid self status 23
+full write -35 io 1 code 0 pid self uid self status 23
+full read zero 0 io 0
+partial drain 1 io 1 code 0 pid self uid self status 23
+no room -35 io 1 code 0 pid self uid self status 23
+disable reader 0 io 0
+last byte 1 io 0
+reader closed 0 io 1 code 0 pid self uid self status 23
+writer closed 0 io 1 code 0 pid self uid self status 23
+bad 0 -14/1 -14/1 -14/1 -14/1 0/1
+bad 1 -14/1 -14/1 -14/1 -14/1 0/1
+bad 2 -14/1 -14/1 -14/1 -14/1 0/1
+after faults 1 io 1 code 0 pid self uid self status 23
