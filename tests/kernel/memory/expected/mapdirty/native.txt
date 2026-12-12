@@ -1,0 +1,21 @@
+read 0
+adjacent 0
+same 1
+clean 0
+repeat 1
+restored 1
+aliases 1
+other alias 1
+fsync 0
+after fsync 1
+protect 0
+after protect 1
+copyout 1
+last 1
+middle 0
+first 1
+unmapped writer 1
+pwrite 1
+clean again 0
+pwrite fsync 0
+clean again 0

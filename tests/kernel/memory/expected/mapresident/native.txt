@@ -1,0 +1,16 @@
+anon 80 80 80
+anon touched 87 87 80
+file 01 01 01 01 00
+read 03 01 01 01 00
+alias store 03 07 01 01 00
+writer 07
+sync 03 03 01 01 00
+modified 07
+fsync 01
+reread 03
+pwrite 03 03 05 01 00
+read back 03 03 07 01 00
+fsync again 03 03 01 01 00
+dirty last 03 03 01 05 00
+synced last 03 03 01 01 00
+truncate 03 00 00 00 00

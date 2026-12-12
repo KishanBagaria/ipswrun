@@ -86,6 +86,7 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 		syscall.Close(host)
 		return nil, -eNOMEM
 	}
+	s.references = make(map[uint64]bool)
 	mf := &mappedFile{shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
 	mf.load()
 	if p.m.mappedFiles == nil {
@@ -219,7 +220,7 @@ func (m *Machine) reload(mf *mappedFile) {
 				for at := r.start; at < r.end; at += pageSize {
 					if p.isMapped(at) {
 						p.uc.memUnmap(at, pageSize)
-						p.removePage(at/pageSize)
+						p.removePage(at / pageSize)
 						taken = true
 					}
 				}
@@ -235,6 +236,16 @@ func (m *Machine) reload(mf *mappedFile) {
 	}
 	mf.load()
 	valid := mf.valid()
+	for page := range mf.shared.references {
+		if page >= valid/pageSize {
+			delete(mf.shared.references, page)
+		}
+	}
+	for page := range mf.unsynced {
+		if uint64(page) >= valid/pageSize {
+			delete(mf.unsynced, page)
+		}
+	}
 	for _, p := range m.procs {
 		if p.exited {
 			continue
@@ -247,7 +258,7 @@ func (m *Machine) reload(mf *mappedFile) {
 			for at := r.start + (max(valid, r.off) - r.off); at < r.end; at += pageSize {
 				if p.isMapped(at) {
 					p.uc.memUnmap(at, pageSize)
-					p.removePage(at/pageSize)
+					p.removePage(at / pageSize)
 					taken = true
 				}
 			}
@@ -286,6 +297,75 @@ func (m *Machine) settle(moves bool) {
 			delete(m.mappedFiles, id)
 		}
 	}
+}
+
+// cleanMapped clears write detection for the synced file range. A store
+// through any alias must fault again, including in a different process.
+// Like XNU vm_map_msync, use object offsets rather than virtual addresses.
+func (m *Machine) cleanMapped(mf *mappedFile, first, end uint64, fsync bool) bool {
+	end = min(end, mf.valid()/pageSize)
+	if first >= end {
+		return false
+	}
+	// fsync clears references on dirty pages. Unmap those translations
+	// so the next read records a reference again (mapresident.c).
+	var pages []uint64
+	for page := range mf.unsynced {
+		if uint64(page) >= first && uint64(page) < end {
+			pages = append(pages, uint64(page))
+		}
+	}
+	wrote := len(pages) != 0
+	if fsync {
+		for page, ref := range mf.shared.references {
+			if ref && page >= first && page < end && !mf.unsynced[int(page)] && m.uplPages[mf.id][page] {
+				pages = append(pages, page)
+			}
+		}
+	}
+	if len(pages) == 0 {
+		return false
+	}
+	for _, page := range pages {
+		delete(mf.unsynced, int(page))
+		if fsync && mf.shared.references != nil {
+			mf.shared.references[page] = false
+		}
+	}
+	for _, p := range m.procs {
+		if p.exited || p.uc == nil {
+			continue
+		}
+		changed := false
+		for _, r := range p.regions {
+			if r.shared != mf.shared {
+				continue
+			}
+			for _, page := range pages {
+				off := page * pageSize
+				if off < r.off || off-r.off >= r.end-r.start {
+					continue
+				}
+				at := r.start + (off - r.off)
+				if fsync && p.isMapped(at) {
+					p.uc.memUnmap(at, pageSize)
+					p.removePage(at / pageSize)
+					changed = true
+					continue
+				}
+				if p.mapped[at/pageSize] != writableSharedFilePage {
+					continue
+				}
+				p.mapped[at/pageSize] = sharedFilePage
+				p.uc.memProtect(at, pageSize, r.prot()&^protWrite)
+				changed = true
+			}
+		}
+		if changed && !p.uc.nativeMMU() {
+			p.uc.forgetTranslations()
+		}
+	}
+	return wrote
 }
 
 // sysMsync is msync(address, length, flags): what was written through a mapping of a file is
@@ -336,14 +416,11 @@ func sysMsync(p *Process, a []uint64) int64 {
 		for at, end := addr, addr+rounded; at < end; {
 			r := p.findRegion(at)
 			if mf := p.m.mappedOwner(r.shared); mf != nil && r.kind == sharedRegion && r.name == "mapped file" {
-				wrote := false
-				for page := (r.off + at - r.start) / pageSize; page < (r.off+min(end, r.end)-r.start+pageSize-1)/pageSize; page++ {
-					if mf.unsynced[int(page)] {
-						delete(mf.unsynced, int(page))
-						wrote = true
-					}
-				}
-				if wrote && !slices.Contains(p.msynced, mf.id) {
+				first := (r.off + at - r.start) / pageSize
+				last := (r.off + min(end, r.end) - r.start) / pageSize
+				descriptorWrite := p.flushWrittenRange(mf.id, uint64(len(mf.shadow)), first, last)
+				mappedWrite := p.m.cleanMapped(mf, first, last, false)
+				if (mappedWrite || descriptorWrite) && !slices.Contains(p.msynced, mf.id) {
 					p.msynced = append(p.msynced, mf.id)
 				}
 			}
@@ -358,7 +435,7 @@ func sysMsync(p *Process, a []uint64) int64 {
 func (m *Machine) synced(host int) {
 	if mf := m.mappedOf(host); mf != nil {
 		mf.store(false)
-		clear(mf.unsynced)
+		m.cleanMapped(mf, 0, mf.valid()/pageSize, true)
 	}
 }
 

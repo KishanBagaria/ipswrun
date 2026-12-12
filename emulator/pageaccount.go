@@ -15,7 +15,8 @@ const (
 	purgeablePage
 	volatilePage
 	ownedPage
-	namedPage // plain named object, billed to each mapping
+	namedPage              // plain named object, billed to each mapping
+	writableSharedFilePage // first write observed since the last sync
 )
 
 // limit(diverge): Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU.
@@ -30,7 +31,7 @@ func (l *pageLedger) add() {
 }
 
 func (p *Process) ledgerFor(source pageSource) *pageLedger {
-	if source == privateFilePage || source == sharedFilePage {
+	if source == privateFilePage || source == sharedFilePage || source == writableSharedFilePage {
 		return &p.externalPages
 	}
 	if source == reusablePage {
@@ -63,14 +64,17 @@ func (p *Process) removePage(page uint64) {
 // Only the CPU sees the write barrier. mprotect and VM queries use
 // the original region permissions.
 func (p *Process) pageProt(page uint64, prot uint32) uint32 {
-	if p.mapped[page] == privateFilePage {
+	if p.mapped[page] == privateFilePage || p.mapped[page] == sharedFilePage {
 		return prot &^ protWrite
 	}
 	return prot
 }
 
-func (p *Process) copyFilePage(page uint64) bool {
-	if p.mapped[page] != privateFilePage {
+// A private write incurs a copy. A shared write keeps the external
+// mapping and dirties the file page even if the bytes don't change.
+func (p *Process) writeFilePage(page uint64) bool {
+	source := p.mapped[page]
+	if source != privateFilePage && source != sharedFilePage {
 		return false
 	}
 	r := p.findRegion(page * pageSize)
@@ -81,12 +85,18 @@ func (p *Process) copyFilePage(page uint64) bool {
 	if !p.uc.nativeMMU() {
 		p.uc.forgetTranslations()
 	}
+	delete(p.along, page)
+	if source == sharedFilePage {
+		mf := p.m.mappedOwner(r.shared)
+		mf.unsynced[int((r.off+page*pageSize-r.start)/pageSize)] = true
+		p.mapped[page] = writableSharedFilePage
+		return true
+	}
 	p.externalPages.Debit += pageSize
 	p.internalPages.add()
 	p.footprint.enter(copiedFilePage)
 	p.footprint.Grabs++
 	p.mapped[page] = copiedFilePage
-	delete(p.along, page)
 	return true
 }
 

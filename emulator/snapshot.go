@@ -363,6 +363,8 @@ type snapFD struct {
 }
 
 type snapShared struct {
+	TrackReferences                 bool
+	References                      map[uint64]bool
 	ShmName                         string
 	NamedEntry                      bool
 	OwnerID, LedgerTag, Volatility  uint32
@@ -3604,6 +3606,10 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
 		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized, ShmName: s.shmName}
+		if s.references != nil {
+			out[id-1].TrackReferences = true
+			out[id-1].References = maps.Clone(s.references)
+		}
 		if o := s.owner; o != nil {
 			sh := &out[id-1]
 			sh.NamedEntry = true
@@ -4365,6 +4371,10 @@ func (d *snapDecoder) decode() error {
 			m.shared = append(m.shared, s)
 		}
 		s.vmID = sh.VMID
+		if sh.TrackReferences {
+			s.references = make(map[uint64]bool, len(sh.References))
+			maps.Copy(s.references, sh.References)
+		}
 		s.shmName = sh.ShmName
 		s.refs, s.mode, s.uid, s.gid, s.sized = sh.Refs, sh.Mode, sh.UID, sh.GID, sh.Sized
 		d.shareds[sh.ID] = s
@@ -5811,8 +5821,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				if ref.BlobIdx == -2 {
 					r := p.findRegion(va)
 					if r != nil && r.shared != nil {
-						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
 						p.mapped[ref.VPN] = ref.Source
+						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, p.pageProt(ref.VPN, ref.Prot))
 					}
 					continue
 				}
@@ -5848,8 +5858,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				if ref.BlobIdx == -2 {
 					r := p.findRegion(va)
 					if r != nil && r.shared != nil {
-						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
 						p.mapped[ref.VPN] = ref.Source
+						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, p.pageProt(ref.VPN, ref.Prot))
 					}
 					continue
 				}

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "read 0\nadjacent 0\nsame 1\nclean 0\nrepeat 1\nrestored 1\naliases 1\nother alias 1\nfsync 0\nafter fsync 1\nprotect 0\nafter protect 1\ncopyout 1\nlast 1\nmiddle 0\nfirst 1\nunmapped writer 1\npwrite 1\nclean again 0\npwrite fsync 0\nclean again 0\n",
+  "version": "27.2.1"
+}

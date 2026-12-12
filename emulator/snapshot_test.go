@@ -209,7 +209,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			dataDir := t.TempDir()
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
-			var sharedAddr, fileAddr, taggedAddr uint64
+			var sharedAddr, fileAddr, taggedAddr, dirtyAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
 			var shmFD uint64
@@ -266,6 +266,17 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					openReadFD = uint64(errno)
 					_, _ = syscall.Seek(p.fds[openReadFD].(*hostFileFD).host, 6, 0)
 				}
+				// Dirty a shared mapping without changing any bytes. A
+				// snapshot cannot reconstruct this from the file contents.
+				rw := p.doOpen("/var/mobile/test/greeting.txt", 2, 0)
+				mapped := sysMmap(p, []uint64{0, pageSize, 3, mapShared, uint64(rw), 0})
+				if rw < 0 || mapped < 0 {
+					setupErr = fmt.Errorf("shared mapping: fd=%d mmap=%d", rw, mapped)
+					return
+				}
+				dirtyAddr = uint64(mapped)
+				p.write(dirtyAddr, []byte("h"))
+				p.closeFD(uint64(rw))
 				hfTarget, hf, errn := p.changeable("/var/mobile/test/greeting.txt", false)
 				if errn != 0 || hfTarget.mt == nil {
 					setupErr = fmt.Errorf("changeable greeting.txt: %d", errn)
@@ -410,6 +421,15 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if p2.mapped[fileAddr/pageSize] != privateFilePage || p2.mapped[fileAddr/pageSize+1] != copiedFilePage ||
 						p2.internalPages != p.internalPages || p2.externalPages != p.externalPages || p2.footprint != p.footprint {
 						vErr = fmt.Errorf("%s lost file page accounting", name)
+						return
+					}
+					if got := p2.mincorePage(dirtyAddr, nil); got != 7 {
+						vErr = fmt.Errorf("%s restored shared page status %#x, want 7", name, got)
+						return
+					}
+					if sysMsync(p2, []uint64{dirtyAddr, 1, 16}) != 0 || len(p2.msynced) != 1 ||
+						p2.mincorePage(dirtyAddr, nil) != 3 || p2.mapped[dirtyAddr/pageSize] != sharedFilePage {
+						vErr = fmt.Errorf("%s shared write mark was not consumed and rearmed", name)
 						return
 					}
 					o := p2.findRegion(taggedAddr).shared.owner

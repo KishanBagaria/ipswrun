@@ -1253,7 +1253,13 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			source = volatilePage
 		}
 	}
-	if source == namedPage || source == ownedPage || r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
+	if r.kind == sharedRegion && r.shared.references != nil {
+		// Each fault records exactly the page touched, including a zero
+		// read through an alias before the first mincore call.
+		r.shared.references[(r.off+addr-r.start)/pageSize] = true
+		b0 = addr &^ (pageSize - 1)
+		b1 = min(b0+pageSize, r.end)
+	} else if source == namedPage || source == ownedPage || r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
 		p.pageWise && source == anonymousPage {
 		b0 = addr &^ (pageSize - 1)
 		b1 = min(b0+pageSize, r.end)
@@ -1291,7 +1297,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 		}
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
-			p.uc.memMapHost(a, r.shared.data, o, b-a, r.prot())
+			p.uc.memMapHost(a, r.shared.data, o, b-a, p.pageProt(a/pageSize, r.prot()))
 			a = b
 			continue
 		}
@@ -1351,7 +1357,7 @@ func (p *Process) unmapped(addr uint64, size int, writing bool) (ok bool) {
 // would be the end of the process with no handler for its signal.
 func (p *Process) protected(kind int32, addr uint64, size int) bool {
 	defer p.hookGuard(nil)
-	if kind == 22 && p.copyFilePage((addr&tbiMask)/pageSize) {
+	if kind == 22 && p.writeFilePage((addr&tbiMask)/pageSize) {
 		// Unicorn must leave its translated block before retrying
 		// a store after the protection hook changes a mapping.
 		if !p.uc.nativeMMU() {
@@ -1478,7 +1484,7 @@ func (p *Process) write(addr uint64, data []byte) {
 	}
 	p.ensureProt(addr, uint64(len(data)), true)
 	for page := addr / pageSize; page <= (addr+uint64(len(data))-1)/pageSize; page++ {
-		p.copyFilePage(page)
+		p.writeFilePage(page)
 	}
 	p.uc.memWrite(addr, data)
 }

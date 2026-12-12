@@ -44,19 +44,25 @@ func (p *Process) grabWrittenPages(id hostFile, oldSize int64, host int, offset 
 	}
 }
 
-// limit(diverge): Physical writes count guest data flushed by fsync. Host background writeback and filesystem metadata I/O are not attributed to guest tasks.
+// limit(diverge): Physical writes count guest descriptor data flushed by fsync or msync. Host background writeback and filesystem metadata I/O are not attributed to guest tasks.
 func (p *Process) flushWrittenPages(host int) {
 	id, size, ok := fileOf(host)
 	if !ok {
 		return
 	}
+	p.flushWrittenRange(id, uint64(size), 0, align(uint64(size), pageSize)/pageSize)
+}
+
+func (p *Process) flushWrittenRange(id hostFile, size, first, end uint64) (wrote bool) {
 	pages := p.m.uplPages[id]
 	for page, dirty := range pages {
-		if dirty && page*pageSize < uint64(size) {
-			p.usage.writes.Physical += min(pageSize, uint64(size)-page*pageSize)
+		if dirty && page >= first && page < end && page*pageSize < size {
+			p.usage.writes.Physical += min(pageSize, size-page*pageSize)
 			pages[page] = false
+			wrote = true
 		}
 	}
+	return wrote
 }
 
 // Growing a file does not acquire pages. Shrinking retains the page

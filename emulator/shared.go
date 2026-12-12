@@ -25,10 +25,13 @@ const (
 // refers to it: a mapping, an open descriptor, a port that names it, or the name shm_open knows
 // it by.
 type sharedMemory struct {
-	owner *memoryOwner
-	vmID  uint32
-	data  []byte // a whole number of pages
-	refs  int
+	// mmap tracks references by object offset. False means resident but
+	// no longer referenced after fsync. Nil is an untracked VM object.
+	references map[uint64]bool
+	owner      *memoryOwner
+	vmID       uint32
+	data       []byte // a whole number of pages
+	refs       int
 	// home is the kexts' address of the memory once the host's graphics devices were shown
 	// it: data is then of the devices' memory, not the memory's own (see gfxAdopt).
 	home uint64

@@ -2,8 +2,7 @@
 // with the file is written out: of a write, by msync of the pages that were written, whichever
 // mapping and flags it is asked with, and of nothing by fsync or the mapping's going. It prints
 // the same natively on a Mac as under ipswrun, but for a run in sixteen where the Mac had
-// written the first page out on its own and told nothing at its msync. Not asked here: a page written with what it
-// held, which a Mac tells of and ipswrun does not know of.
+// written the first page out on its own and told nothing at its msync. See mapdirty.c for repeated same-value stores.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

@@ -31,6 +31,7 @@ int main(void) {
 	pipe(to);
 	pipe(from);
 	pid_t child = fork();
+	if (child < 0) return 1;
 	if (!child) {
 		// The copy: sends its task's port, then for each address it is told reads what is there,
 		// says it, and writes over it.

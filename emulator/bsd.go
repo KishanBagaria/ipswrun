@@ -513,6 +513,9 @@ func sysMmap(p *Process, a []uint64) int64 {
 			if shared == nil {
 				return -eNOMEM
 			}
+			if !canEmpty {
+				shared.references = make(map[uint64]bool)
+			}
 			start = p.mapShared(shared, addr, align(length, pageSize), 0, fixed, deny)
 		} else {
 			at, ok := p.alloc(length, allocation{addr: addr, fixed: fixed, name: "mmap", deny: deny})

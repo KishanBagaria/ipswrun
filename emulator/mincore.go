@@ -32,7 +32,7 @@ const (
 //
 // The first private file write is tracked independently of its bytes.
 // An untouched prefetched page can still be ambiguous. File cache
-// residency outside the guest, shared mappings and fork shadows stop.
+// residency outside the guest, untracked objects and fork shadows stop.
 func sysMincore(p *Process, a []uint64) int64 {
 	addr, length, vec := a[0], a[1], a[2] // as it is: a tagged address is of no memory
 	if addr+length < addr || align(addr+length, pageSize) < addr {
@@ -67,6 +67,34 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	r := p.findRegion(at)
 	if r == nil {
 		return mincoreAnonymous
+	}
+	// vm_map_page_range_info_internal consults the underlying object.
+	// The same page can be resident or dirty through another mapping.
+	if r.kind == sharedRegion && r.shared.references != nil {
+		page := (r.off + at - r.start) / pageSize
+		referenced, resident := r.shared.references[page]
+		mf := p.m.mappedOwner(r.shared)
+		if mf == nil {
+			if !resident {
+				return mincoreAnonymous
+			}
+			return mincoreAnonymous | mincoreIn | mincoreLookedAt | mincoreWritten
+		}
+		if page >= mf.valid()/pageSize {
+			return 0
+		}
+		dirty, cached := p.m.uplPages[mf.id][page]
+		if !resident && !cached {
+			return stops("whose external file cache residency is unknown")
+		}
+		bits := byte(mincoreIn)
+		if referenced {
+			bits |= mincoreLookedAt
+		}
+		if dirty || mf.unsynced[int(page)] {
+			bits |= mincoreWritten
+		}
+		return bits
 	}
 	switch {
 	case r.forked || r.copied:
