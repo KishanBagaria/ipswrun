@@ -36,9 +36,22 @@ func TestFIFODetachedSnapshot(t *testing.T) {
 		t.Fatalf("fchmod %d", r)
 	}
 	for proc, want := range map[*Process]uint16{p: 0600, after: 0610} {
+		if len(proc.m.fifoPipes) != 0 || len(proc.m.fifos) != 0 {
+			t.Fatal("unlinked FIFO still reachable by backing inode")
+		}
+		// Simulate immediate reuse of the host inode by a new FIFO.
+		old := proc.fds[uint64(n)].(*pipeFD).pipe
+		next := proc.openFifo(old.named, 0644, 2, path)
+		if next < 0 || proc.fds[uint64(next)].(*pipeFD).pipe == old {
+			t.Fatal("reused inode reopened the detached FIFO")
+		}
 		b, errno := proc.fstatOf(uint64(n))
 		if errno != 0 || le.Uint16(b[4:])&07777 != want || le.Uint16(b[6:]) != 0 || le.Uint64(b[8:]) == 0 {
 			t.Fatalf("expected detached FIFO mode %o, got %x errno %d", want, b, errno)
+		}
+		proc.closeFD(uint64(n))
+		if proc.m.fifoPipes[old.named] != proc.fds[uint64(next)].(*pipeFD).pipe {
+			t.Fatal("closing the detached FIFO removed its replacement")
 		}
 	}
 }

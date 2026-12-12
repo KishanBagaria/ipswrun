@@ -5,9 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
-static struct stat original;
+static struct stat original, previous;
 static int r, w;
 
 static void check(const char *label, int result, const char *path) {
@@ -19,6 +20,22 @@ static void check(const char *label, int result, const char *path) {
 	       b.st_ino == a.st_ino && a.st_mode == b.st_mode,
 	       a.st_uid == original.st_uid && a.st_gid == original.st_gid,
 	       a.st_nlink, a.st_mode & 07777, stat(path, &named) ? 0 : named.st_mode & 07777);
+}
+
+static long long ns(struct timespec t) {
+	return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void detached(const char *label, int result) {
+	check(label, result, "b");
+	struct stat now;
+	if (fstat(w, &now)) exit(8);
+	printf("ctime advanced %d unchanged %d mtime unchanged %d\n",
+	       ns(now.st_ctimespec) > ns(previous.st_ctimespec),
+	       ns(now.st_ctimespec) == ns(previous.st_ctimespec),
+	       ns(now.st_mtimespec) == ns(previous.st_mtimespec));
+	previous = now;
+	usleep(2000);
 }
 
 int main(void) {
@@ -42,11 +59,16 @@ int main(void) {
 	if (rename("a", "b") || mkfifo("a", 0600)) return 3;
 	check("renamed", fchmod(w, 0610), "a");
 	check("new name", fchown(r, getuid(), -1), "b");
-	if (chmod("b", 0641) || unlink("b") || mkfifo("b", 0600)) return 4;
-	check("unlinked", 0, "b");
-	check("detached", fchmod(r, 07611), "b");
-	check("detached denied", fchown(w, getuid()+1, -1), "b");
-	check("detached owner", fchown(w, getuid(), -1), "b");
+	if (chmod("b", 0641) || fstat(r, &previous)) return 4;
+	usleep(2000);
+	if (unlink("b") || mkfifo("b", 0600)) return 4;
+	detached("unlinked", 0);
+	detached("detached", fchmod(r, 07611));
+	detached("same mode", fchmod(r, 01611));
+	detached("detached denied", fchown(w, getuid()+1, -1));
+	detached("detached owner", fchown(w, getuid(), -1));
+	detached("detached group", fchown(w, -1, original.st_gid));
+	detached("detached no change", fchown(w, -1, -1));
 	close(d);
 	close(w);
 	close(r);

@@ -1,6 +1,17 @@
 package emulator
 
-import "syscall"
+import (
+	"syscall"
+	"time"
+)
+
+// Until unlink, FIFO ctime comes from the host filesystem. Keep that
+// time base when recording later metadata changes on the open vnode.
+func (q *pipe) fifoChanged() {
+	sec, nsec := timespec(time.Now().UnixNano())
+	le.PutUint64(q.detached[64:], sec)
+	le.PutUint64(q.detached[72:], nsec)
+}
 
 // XNU fchmod1 and fchown operate on the vnode even for an open FIFO.
 // A rename may have replaced the name used to open it. Check the full
@@ -45,6 +56,7 @@ func (p *Process) fifoChmod(f *pipeFD, mode uint16) int64 {
 			return -ePERM
 		}
 		le.PutUint16(q.detached[4:], syscall.S_IFIFO|mode)
+		q.fifoChanged()
 		return 0
 	}
 	t, errno := p.fifoTarget(q)
@@ -71,6 +83,7 @@ func (p *Process) fifoChown(f *pipeFD, uid, gid uint32) int64 {
 		le.PutUint32(b[16:], owner.UID)
 		le.PutUint32(b[20:], owner.GID)
 		le.PutUint16(b[4:], le.Uint16(b[4:])&^0o6000)
+		q.fifoChanged()
 		return 0
 	}
 	t, errno := p.fifoTarget(q)

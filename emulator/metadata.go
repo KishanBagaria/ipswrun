@@ -1385,6 +1385,7 @@ func (p *Process) forgetting(t target) func() {
 			}); errno == 0 {
 				q.detached = statBuf(info, p.m.user)
 				le.PutUint16(q.detached[6:], 0)
+				q.fifoChanged()
 			}
 		}
 		p.m.unsaw(t.path, last)
