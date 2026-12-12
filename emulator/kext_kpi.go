@@ -498,6 +498,7 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_copyin"}, kpiCopyin)
 	k.patchAny([]string{"_copyout"}, kpiCopyout)
 	k.patchAny([]string{"_vm_kernel_addrhide"}, kpiIdentityArg0)
+	k.patchSymbol("_IOTaskHasEntitlement", kpiTaskHasEntitlement)
 	k.patchAny([]string{"__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"}, kpiCopyClientEntitlement)
 	k.patchAny([]string{"__ZN12IOUserClient27copyPortNameForObjectInTaskEP4taskP8OSObjectPj"}, kpiCopyPortNameForObjectInTask)
 	k.patchAny([]string{
@@ -3487,6 +3488,28 @@ func kpiClientHasPrivilege(k *kextHost) {
 	default:
 		stopKind(StopUnimplemented, "kext IOUserClient::clientHasPrivilege(%#x, %q)\n%s", k.x(0), privilege, k.backtrace())
 	}
+}
+
+// IOTaskHasEntitlement (iokit/bsddev/IOKitBSDInit.cpp) asks AMFI for
+// a Boolean on the specified task. Only a null task means the caller.
+// A string or array under the same key does not grant this check.
+func kpiTaskHasEntitlement(k *kextHost) {
+	task, key := k.x(0), k.x(1)
+	p := k.procForTask(task)
+	if task == 0 {
+		p = k.caller
+	}
+	if p == nil || key == 0 {
+		k.setX(0, 0)
+		return
+	}
+	ents, ok := p.parsedEntitlements()
+	if !ok {
+		stopKind(StopUnimplemented, "kext IOTaskHasEntitlement: unreadable entitlements of %s", p.name)
+	}
+	value, _ := ents.get(k.cstr(key))
+	granted, _ := value.(bool)
+	k.setX(0, uint64(truth(granted)))
 }
 
 func kpiCopyClientEntitlement(k *kextHost) {

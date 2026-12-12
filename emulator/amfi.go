@@ -273,17 +273,22 @@ func (p *Process) validationCategory() int64 {
 
 // targetEntitlements parses target's entitlements (preferring entitlementsDER, falling back to XML).
 func (p *Process) targetEntitlements() derDict {
+	d, _ := p.parsedEntitlements()
+	return d
+}
+
+// An empty dictionary and an unsigned process both have no keys. Keep
+// those cases distinct from a signature whose entitlements cannot be read.
+func (p *Process) parsedEntitlements() (derDict, bool) {
 	if len(p.entitlementsDER) > 0 {
 		if d, ok := parseCEDER(p.entitlementsDER); ok {
-			return d
+			return d, true
 		}
 	}
 	if p.entitlements != "" {
-		if d, ok := parseXMLEntitlements(p.entitlements); ok {
-			return d
-		}
+		return parseXMLEntitlements(p.entitlements)
 	}
-	return nil
+	return nil, len(p.entitlementsDER) == 0
 }
 
 // parseXMLEntitlements parses an Apple XML entitlements plist into a derDict.

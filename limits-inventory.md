@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 702 sites across 115 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 703 sites across 115 files |
 | Structured `// limit(...)` annotations | 218 |
 | Source-comment epistemic caveats | 174 (72 source-only, 11 sip-off, 20 ios-unmeasured, 70 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -105,7 +105,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 33 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 34 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
@@ -769,7 +769,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (33)</summary>
+<summary><code>emulator/kext_kpi.go</code> (34)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -793,6 +793,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash: %s's code directory hash %q |
 | `kpiSemaphoreTimedWait` | `stopKind` | kext blocking semaphore_timedwait on %#x (count=%d, timeout=%#x) |
 | `kpiSemaphoreWaitInternal` | `stopKind` | kext semaphore_wait_internal with a semaphore to signal (%#x), a deadline (%#x), options (%#x) or a continuation (%#x) |
+| `kpiTaskHasEntitlement` | `stopKind` | kext IOTaskHasEntitlement: unreadable entitlements of |
 | `kpiThreadCallLaterInternal` | `stopKind` | kext thread_call_func_delayed of %s: a function, not a thread call, to run later |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: NULL matching dictionary |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: OSDictionary::getCount not found |

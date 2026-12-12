@@ -195,6 +195,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiCopyin":                           kpiCopyin,
 	"kpiCopyout":                          kpiCopyout,
 	"kpiClientHasPrivilege":               kpiClientHasPrivilege,
+	"kpiTaskHasEntitlement":               kpiTaskHasEntitlement,
 	"kpiCopyClientEntitlement":            kpiCopyClientEntitlement,
 	"kpiCopyPortNameForObjectInTask":      kpiCopyPortNameForObjectInTask,
 	"kpiCopyObjectForPortNameInTask":      kpiCopyObjectForPortNameInTask,

@@ -942,6 +942,47 @@ func TestQuarantineResponsibilityGet(t *testing.T) {
 	})
 }
 
+func TestKextTaskHasEntitlement(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	const fn = kextImageBase + 0x30000
+	k.mapZero(fn, pageSize, protAll)
+	k.patchAddr(fn, "_IOTaskHasEntitlement", kpiTaskHasEntitlement)
+	onMain(func() {
+		const name = "com.example.access"
+		key := k.allocCString(name)
+		defer k.free(key)
+		task := k.taskFor(p)
+		k.caller = &Process{entitlements: `<plist><dict><key>com.example.access</key><true/></dict></plist>`}
+		if k.call(fn, 0, key) != 1 || k.call(fn, task, key) != 0 || k.call(fn, kextTaskAddr, key) != 0 || k.call(fn, 0, 0) != 0 {
+			t.Error("incorrect task selection or null key handling")
+		}
+		p.entitlementsDER = []byte{0x70}
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			k.call(fn, task, key)
+		}()
+		if st, ok := caught.(stop); !ok || st.kind != StopUnimplemented {
+			t.Errorf("malformed entitlements: caught %v, want StopUnimplemented", caught)
+		}
+		p.entitlements = k.caller.entitlements
+		p.entitlementsDER = derCE(derMap())
+		if k.call(fn, task, key) != 0 {
+			t.Error("empty DER dictionary should take precedence over XML")
+		}
+		for _, tc := range []struct {
+			value []byte
+			want  uint64
+		}{{derBool(true), 1}, {derBool(false), 0}, {derInt(1), 0}, {derStr("true"), 0}} {
+			p.entitlementsDER = derCE(derMap(derPair(name, tc.value)))
+			if got := k.call(fn, task, key); got != tc.want {
+				t.Errorf("DER value %x: got %d, want %d", tc.value, got, tc.want)
+			}
+		}
+	})
+}
+
 func TestKextCopyClientEntitlement(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
