@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 735 sites across 121 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 736 sites across 121 files |
 | Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -117,7 +117,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 47 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 48 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
@@ -969,7 +969,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (47)</summary>
+<summary><code>emulator/launchd.go</code> (48)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1020,6 +1020,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
+| `Machine.launchd` | `unimplemented` | launchd check-in of a non-launching service outside its own domain or with flags |
 
 </details>
 

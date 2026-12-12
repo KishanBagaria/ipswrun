@@ -523,15 +523,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			return nil, nil
 		}
 		all, err := loaded()
-		var named []LoadedJob
-		for _, job := range all {
-			if slices.ContainsFunc(job.Services, func(service string) bool {
-				return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, service); return ok })
-			}) {
-				named = append(named, job)
-			}
-		}
-		return named, err
+		return selectedAtLoad(all, run.OnDemand), err
 	}
 	// The jobs launchd keeps alive by paths are those a pattern names, by their label or by a
 	// service of theirs. A path of a user's agent that begins with a tilde is in the user's
@@ -1631,6 +1623,22 @@ func hostSpecialPorts(daemons map[string]*launchdJob) map[uint32]string {
 	return out
 }
 
+// startLoaded resolves each job by its first service, so that name must
+// itself pass the on-demand filter. The loader reserves all siblings.
+func selectedAtLoad(all []LoadedJob, patterns []string) []LoadedJob {
+	var named []LoadedJob
+	for _, job := range all {
+		for _, name := range job.Services {
+			if slices.ContainsFunc(patterns, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok }) {
+				job.Services = []string{name}
+				named = append(named, job)
+				break
+			}
+		}
+	}
+	return named
+}
+
 // launcher finds the build's provider of a Mach service among its launchd plists, which are read
 // once, when the first service is asked for: the daemons, which run as root or as the user their
 // plist names, and the agents, which run as the guests' user. A daemon of a user the build's
@@ -1975,10 +1983,8 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return NoJobs, err
 		}
 		if job := agents[service]; job != nil {
-			if of, _ := job.MachServices[service].(map[string]any); of != nil {
-				if quiet, _ := of["_ExperimentalNonLaunching"].(bool); quiet {
-					return QuietAgents, nil
-				}
+			if serviceOptions(job.MachServices[service]).quiet {
+				return QuietAgents, nil
 			}
 			return Agents, nil
 		}

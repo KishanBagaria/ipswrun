@@ -119,23 +119,48 @@ type service struct {
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
 }
 
-// hides is whether a job's plist hides a service of its until the job has checked it in
-// (HideUntilCheckIn). As measured of a Mac's launchd (macOS 27.2, in a virtual machine, of four
-// agents and two daemons that were not running): a lookup of such a service is told there is
-// none (1102) and the job is not started for it. And of a job that runs and has not checked in
-// yet, as the Dock's own log has it there: the Dock looks its com.apple.dock.server up before
-// it checks it in, and is told 1102.
-func (j *Job) hides(name string) bool {
-	if j == nil || j.plist == nil {
-		return false
-	}
-	options, _ := j.plist.MachServices[name].(map[string]any)
+// Service options are per name. Keep unknown options out of the
+// restart path: some, such as DrainMessagesOnCrash, affect the queue.
+type machServiceOptions struct {
+	hidden, reset, quiet, restart bool
+}
+
+func serviceOptions(value any) machServiceOptions {
+	options, dictionary := value.(map[string]any)
+	o := machServiceOptions{restart: value == true || dictionary}
 	for key, v := range options {
-		if on, _ := v.(bool); on && strings.EqualFold(key, "HideUntilCheckIn") {
-			return true
+		on, ok := v.(bool)
+		if !ok {
+			o.restart = false
+			continue
+		}
+		switch {
+		case strings.EqualFold(key, "HideUntilCheckIn"):
+			o.hidden = o.hidden || on
+		case key == "ResetAtClose":
+			o.reset = on
+		case key == "_ExperimentalNonLaunching":
+			o.quiet = on
+			o.restart = false
+		default:
+			o.restart = false
 		}
 	}
-	return false
+	return o
+}
+
+func (j *Job) serviceOptions(name string) machServiceOptions {
+	if j == nil || j.plist == nil {
+		return machServiceOptions{}
+	}
+	return serviceOptions(j.plist.MachServices[name])
+}
+
+// HideUntilCheckIn refuses lookup until the job checks in. A non-launching
+// name stays unavailable even after check-in (macOS 27.2.1).
+func (j *Job) hides(name string) bool {
+	o := j.serviceOptions(name)
+	return o.hidden || o.quiet
 }
 
 // serviceGivenBack is a job giving up the receive right launchd gave it for a service of its
@@ -169,7 +194,7 @@ func (s *service) returnPort(p *Process, name string) {
 	// limit(unmeasured): that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source
 	q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
 	s.active, s.given = false, false
-	if s.resetAtClose(name) {
+	if options := p.plist.serviceOptions(name); options.restart && options.reset {
 		s.port = &port{m: p.m}
 		destroy(q)
 		return
@@ -1347,6 +1372,15 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
+	case checkIn && p.plist.serviceOptions(name).quiet:
+		if kind := request.uint("type"); (kind != 6 && kind != 7) || request.uint("handle") != 0 || request.uint("flags") != 0 {
+			p.unimplemented("launchd check-in of a non-launching service outside its own domain or with flags", nil)
+			return false
+		}
+		// On macOS 27.2.1 both 206 and 805 returned a fresh receive
+		// right each time, without activating the registered endpoint.
+		p.detachedServicePort(reply)
+		bare = true
 	case routine == routineCheckInMach && (s == nil || s.provider != p) && !m.job(p) && p.plist == nil && request.uint("type") == 7 && request.uint("handle") == 0 && request.uint("flags") == 0 && request.string("name") != "":
 		if !m.checkInUnstarted(p, request.string("name"), s, reply) {
 			return false
@@ -1410,6 +1444,13 @@ const (
 	QuietAgents                     // an agent's that is never started for it (_ExperimentalNonLaunching)
 )
 
+// launchd holds one send right to the private port it gives the caller.
+func (p *Process) detachedServicePort(reply *xpcDictionary) *port {
+	q := &port{m: p.m, limit: 2, sends: 1}
+	reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: q, disposition: moveReceive}, nil)})
+	return q
+}
+
 // checkInUnstarted answers bootstrap_check_in (routine 206) of a program launchd did not start,
 // for a name that is not its own. As measured on macOS 27.2.1 of a user's program in the session
 // of the screen, for every name in the Mach services of the Mac's own launchd plists, 2,017 of
@@ -1440,6 +1481,8 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 	}
 	owner := NoJobs
 	switch {
+	case s != nil && s.provider != nil && s.provider.plist.serviceOptions(name).quiet:
+		owner = QuietAgents
 	case s != nil && s.provider != nil && s.provider.uid == 0:
 		owner = Daemons
 	case s != nil && s.provider != nil:
@@ -1450,16 +1493,11 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 			stopf("looking for the build's provider of %s: %v", name, err)
 		}
 	}
-	give := func() *port {
-		q := &port{m: m, limit: 2, sends: 1}
-		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: q, disposition: moveReceive}, nil)})
-		return q
-	}
 	switch owner {
 	case Agents:
 		reply.set("error", int64(1100))
 	case Daemons, QuietAgents:
-		give()
+		p.detachedServicePort(reply)
 	default:
 		if s != nil && s.holder != nil && !s.port.dead {
 			if s.holder == p {
@@ -1474,7 +1512,7 @@ func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *x
 			p.unimplemented("a check-in of the service "+name+", which is another guest's", nil)
 			return false
 		}
-		m.services[name] = &service{port: give(), holder: p}
+		m.services[name] = &service{port: p.detachedServicePort(reply), holder: p}
 	}
 	return true
 }
@@ -1533,11 +1571,14 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 	}
 	services := &xpcDictionary{}
 	for _, name := range slices.Sorted(maps.Keys(domain)) {
-		if s := domain[name]; s.provider == p && !s.given {
+		// Legacy check-in omits non-launching names and makes hidden
+		// services visible. After bootstrap_check_in, launch_msg returned
+		// only the remaining sibling on macOS 27.2.1.
+		if s := domain[name]; s.provider == p && !s.given && !s.active && !job.serviceOptions(name).quiet {
 			if s.port == nil {
 				s.port = &port{m: m}
 			}
-			s.given = true
+			s.given, s.active = true, true
 			services.set(name, xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
 		}
 	}
@@ -1668,11 +1709,9 @@ func (m *Machine) onDemand(name string, user, atLoad bool) {
 	if m.cfg.Launch == nil || name == "" {
 		return
 	}
-	// A service its plist says no lookup starts the job for (_ExperimentalNonLaunching) is not
-	// there until the job runs: as measured natively (macOS 27.2, of three launch angels that
-	// were not running), the lookup is told there is no such service (1102) and the job stays
-	// as it was.
-	if user && m.cfg.ServiceOwner != nil {
+	// A non-launching name is unavailable by lookup even while the
+	// job runs. RunAtLoad is independent of service visibility.
+	if user && !atLoad && m.cfg.ServiceOwner != nil {
 		owner, err := away(m.clock, func() (ServiceOwner, error) { return m.cfg.ServiceOwner(name) })
 		if err != nil {
 			stopf("looking for the build's provider of %s: %v", name, err)
@@ -1706,7 +1745,7 @@ func (m *Machine) onDemand(name string, user, atLoad bool) {
 	if g == nil || g.Job != nil && g.Job.Agent {
 		g = launch(true)
 	}
-	if g != nil && !(!atLoad && g.Job.hides(name)) {
+	if g != nil && (atLoad || !g.Job.hides(name)) {
 		m.registerJob(name, g, false, atLoad)
 	}
 }
@@ -2406,21 +2445,14 @@ func (m *Machine) plistAttrs(job *launchdJob, target *Process) (*xpcDictionary, 
 	}
 	var endpoints []any
 	for _, name := range slices.Sorted(maps.Keys(job.MachServices)) {
-		options, _ := job.MachServices[name].(map[string]any)
-		if on, said := job.MachServices[name].(bool); said && !on {
+		if job.MachServices[name] == false {
 			continue
 		}
-		hidden := false
-		for key, v := range options {
-			if on, _ := v.(bool); on && strings.EqualFold(key, "HideUntilCheckIn") {
-				hidden = true
-			}
-		}
-		quiet, _ := options["_ExperimentalNonLaunching"].(bool)
+		options := serviceOptions(job.MachServices[name])
 		s := m.serviceIn(name, job.agent)
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", name).
 			set("XPCServiceEndpointActive", target != nil && s != nil && s.provider == target && s.active).
-			set("XPCServiceEndpointNeedsActivation", !hidden).set("XPCServiceEndpointNonLaunching", quiet).set("XPCServiceEndpointEvent", false))
+			set("XPCServiceEndpointNeedsActivation", !options.hidden).set("XPCServiceEndpointNonLaunching", options.quiet).set("XPCServiceEndpointEvent", false))
 	}
 	for _, stream := range slices.Sorted(maps.Keys(job.LaunchEvents)) {
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).

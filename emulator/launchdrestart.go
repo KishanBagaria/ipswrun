@@ -15,19 +15,11 @@ func (s *service) canRestart(name string) bool {
 		p.plist.legacy || p.appClient != nil || p.appInstance != "" || p.plist.plist == nil {
 		return false
 	}
-	return p.plist.plist.MachServices[name] == true || s.resetAtClose(name)
-}
-
-// With ResetAtClose alone on the same Mac the old right became a dead
-// name, the queued second message was lost, and lookup returned a fresh
-// port. This happened even before exit with mach_port_mod_refs(-1).
-func (s *service) resetAtClose(name string) bool {
-	p := s.provider
-	if p == nil || p.plist == nil || p.plist.plist == nil {
-		return false
-	}
-	options, _ := p.plist.plist.MachServices[name].(map[string]any)
-	return len(options) == 1 && options["ResetAtClose"] == true
+	// Empty dictionaries and HideUntilCheckIn alone preserved the
+	// queue, even when the hidden name could no longer be looked up.
+	// Adding ResetAtClose invalidated existing send rights and discarded
+	// unread messages on release or exit (macOS 27.2.1).
+	return p.plist.serviceOptions(name).restart
 }
 
 // ipc_port_destroy transfers a receive right with a port-destroyed

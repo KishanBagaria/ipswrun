@@ -23,8 +23,10 @@ func TestLaunchdFirstMessage(t *testing.T) {
 				}
 				m.cfg.Launch = load
 				if mode == "RunAtLoad" {
+					job.plist.MachServices[selected] = map[string]any{"_ExperimentalNonLaunching": true}
+					m.cfg.ServiceOwner = func(string) (ServiceOwner, error) { return QuietAgents, nil }
 					m.cfg.AtLoad = func() ([]LoadedJob, error) {
-						return []LoadedJob{{Label: label, Agent: true, Services: []string{selected, peer}}}, nil
+						return selectedAtLoad([]LoadedJob{{Label: label, Agent: true, Services: []string{peer, selected}}}, []string{"test.sel*"}), nil
 					}
 					m.startLoaded()
 					if loads != 1 || len(m.deferred) != 1 {

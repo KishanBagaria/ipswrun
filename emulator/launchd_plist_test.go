@@ -298,11 +298,11 @@ func askLaunchdDictionary(t *testing.T, p *Process, routine uint32, req *xpcDict
 	if len(replyPort.queue) != 1 {
 		t.Fatalf("expected 1 reply message, got %d", len(replyPort.queue))
 	}
-	_, payload, ok := xpcBody(le.Uint32(replyPort.queue[0].data), replyPort.queue[0].data)
+	ports, payload, ok := xpcBody(le.Uint32(replyPort.queue[0].data), replyPort.queue[0].data)
 	if !ok {
 		t.Fatalf("invalid reply xpc body")
 	}
-	rep, err := xpcDecode(payload, nil)
+	rep, err := xpcDecode(payload, ports)
 	if err != nil {
 		t.Fatalf("xpcDecode reply: %v", err)
 	}
