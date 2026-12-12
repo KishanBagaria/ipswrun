@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 792 sites across 109 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 791 sites across 109 files |
 | Structured `// limit(...)` annotations | 176 |
-| Source-comment epistemic caveats | 210 (85 source-only, 11 sip-off, 21 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 208 (84 source-only, 11 sip-off, 21 ios-unmeasured, 91 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -125,7 +125,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
-| [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
+| [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 3 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
@@ -1134,12 +1134,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/mincore.go</code> (2)</summary>
+<summary><code>emulator/mincore.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.mincorePage` | `unimplemented` | mincore of the page at %#x, |
-| `sysMincore` | `unimplemented` | mincore of this many pages |
 
 </details>
 
@@ -1595,7 +1594,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `machPurgableControl` | `unimplemented` | vm_purgable_control to empty all, or as the kernel sets it |
+| `machPurgableControl` | `unimplemented` | vm_purgable_control VM_PURGABLE_DEBUG_FAULT |
 
 </details>
 
@@ -1866,7 +1865,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
-| `diverge` | [`emulator/files.go`](emulator/files.go) | F_RDADVISE does not prefetch system-volume image data. |
+| `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | fsync always returns 0 on system-volume files without touching host storage. |
@@ -1925,7 +1924,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
-| `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
@@ -2013,6 +2011,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
+| `unmeasured` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | PURGE_ALL follows XNU vm_purgeable.c across guest tasks. Native probes avoid the host-wide purge. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | Privileged policy state follows XNU for ordinary guest tasks. No inherited importance donations or assertion transitions are modeled. |
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | XNU rejects self-assigned roles and suppression on iOS. Only macOS was measured. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
@@ -2027,7 +2026,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (85)</summary>
+<summary>From XNU source (unmeasured) (84)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2040,7 +2039,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/cputimers.go`](emulator/cputimers.go) | cpuBecomes is what a program the process becomes has: its timers, as measured, and all of the limit again, from the source. |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | From the source: what went wrong before is said first, and once. |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | It can always be sent on, as measured, and received from when a message waits, or (from the source) when it has something gone wrong to say. |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | datagramAt is the datagram socket bound to a path: ENOENT if nothing is there, ECONNREFUSED if the one that was has closed, as measured; ENOTSOCK of a file that is no socket's and EPROTOTYPE of a stream socket's, from the source. |
 | [`emulator/fifos.go`](emulator/fifos.go) | O_DIRECTORY: from the source |
 | [`emulator/fifos.go`](emulator/fifos.go) | what one holds: from the source (PIPSIZ), not measured |
 | [`emulator/files.go`](emulator/files.go) | A group is the file's if the process is in it at all (from the source). From the source and not measured: root may read and write anything, and run what anyone may run and any directory, whatever a list says. |
@@ -2057,7 +2055,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | The kexts here run on the host's threads, which the kernel's scheduler does not have and so has put in no thread group; and no performance controller registers on a virtual Mac (macOS 27.2: no kext of its 127 is one), where the kernel… |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | Taken through a set, the port goes to the back of the set's line, as for a receive: the kernel's filter receives by the same routine (from the source, filt_machportprocess; not measured of a kevent). |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | from the source (soo_kqfilter; see peerPID) |
-| [`emulator/localsockets.go`](emulator/localsockets.go) | From the source, not measured: ENOTSOCK of a path that is no socket's and EOPNOTSUPP of a socket that itself listens. |
+| [`emulator/localsockets.go`](emulator/localsockets.go) | From the source, not measured: EOPNOTSUPP of a socket that itself listens. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | From the source: one longer than an address may be is ENAMETOOLONG, one too short to hold a path EINVAL, and one of another family EAFNOSUPPORT. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | closed by another thread meanwhile: from the source, not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |
@@ -2177,7 +2175,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (92)</summary>
+<summary>Other unmeasured (91)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2250,7 +2248,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/spawn.go`](emulator/spawn.go) | the marks go with the descriptors (not measured: what F_GETFD says of one after) |
 | [`emulator/storageclass.go`](emulator/storageclass.go) | what was not measured: where a file provider has its root, where a volume is mounted, and any other |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | Any unmeasured MIG message sent to it stops cleanly via unimplemented. |
-| [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | to empty everything, and the kernel's own setting: not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac was seen to wait and then give up (ETIMEDOUT); for how long was not measured. |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac's sender, held up with more than this end would take, hears of nothing for some seconds and is then reset: when was not measured to the second. |
 | [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and false with a word of what: the rest. |

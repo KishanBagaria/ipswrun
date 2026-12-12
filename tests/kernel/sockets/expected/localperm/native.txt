@@ -1,0 +1,13 @@
+regular 0000: stream 38, datagram 38, sendto 38
+bound 0000: stream 13, datagram 13, sendto 13
+bound 0200: stream 61, datagram 41, sendto 41
+listening 0400: stream 13, datagram 13, sendto 13
+listening 0077: stream 13, datagram 13, sendto 13
+listening 0200: stream 0, datagram 41, sendto 41
+closed 0000: stream 13, datagram 13, sendto 13
+closed 0200: stream 61, datagram 61, sendto 61
+datagram 0400: stream 13, datagram 13, sendto 13
+datagram 0077: stream 13, datagram 13, sendto 13
+datagram 0200: stream 41, datagram 0, sendto 0
+closed 0000: stream 13, datagram 13, sendto 13
+closed 0200: stream 61, datagram 61, sendto 61

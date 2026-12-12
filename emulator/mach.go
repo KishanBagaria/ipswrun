@@ -106,7 +106,10 @@ func (p *Process) vmAllocate(addrp, size, mask, flags uint64, prot uint32, name 
 		return kernNoSpace
 	}
 	if r := p.findRegion(start); r != nil { // of vm_allocate and of mach_vm_map of nothing alike, as measured (macOS 27.2)
-		r.purgeable = flags&2 != 0 // VM_FLAGS_PURGABLE: it may be let be emptied (see taskkeeps.go)
+		r.purgeable = flags&2 != 0
+		if r.purgeable {
+			p.m.vmObject(r)
+		}
 		r.tag = uint8(flags >> 24)
 	}
 	p.write(addrp, le64(start))
@@ -1356,6 +1359,9 @@ func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 		mapped.tag = uint8(flags >> 24)
 		if what.name == "vm_map" {
 			mapped.purgeable = flags&2 != 0
+			if mapped.purgeable {
+				p.m.vmObject(mapped)
+			}
 		}
 		if inherit <= inheritNone {
 			mapped.inherits = uint8(inherit + 1)

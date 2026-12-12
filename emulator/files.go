@@ -4987,30 +4987,76 @@ func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
 	return 0
 }
 
+// These three fcntl requests check DTYPE_VNODE before copying in their
+// argument (XNU kern_descrip.c). A named pipe has a vnode, unlike pipe(2).
+func adviceVnode(f fd) bool {
+	switch ff := f.(type) {
+	case *pipeFD:
+		return ff.pipe.fifo
+	case *symlinkFD, *ttyFD, *fseDeviceFD:
+		return true
+	}
+	return fdKindOf(f) != specialFD
+}
+
+// Both read hints issue VNOP_IOCTL with zero file flags after range
+// validation. In XNU fifo_ioctl that selects neither socket of the FIFO.
+func specialReadHint(f fd) (int64, bool) {
+	switch ff := f.(type) {
+	case *pipeFD:
+		return 0, true
+	case *ttyFD:
+		return -eNOTTY, true
+	case *symlinkFD, *dirFile:
+		return -eINVAL, true
+	case *hostFileFD:
+		if ff.device() {
+			return -eNODEV, true
+		}
+		if ff.isDirectory() {
+			return -eINVAL, true
+		}
+	}
+	return 0, false
+}
+
+// The range-backed reader populates the same cache used by subsequent
+// reads. dataFile already holds all its bytes in memory.
+// limit(diverge): Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously.
+func (p *Process) warmImage(f *cacheFile, from, length int64) int64 {
+	if from >= f.size() || length == 0 {
+		return 0
+	}
+	start := from &^ (pageSize - 1)
+	n := min(f.size()-start, blockSize, min(length, blockSize)+(from-start))
+	_, err := away(p.m.clock, func() ([]byte, error) { return f.cache.Pread(start, n) })
+	if err != nil {
+		return -eIO
+	}
+	return 0
+}
+
 // readAdvise validates the Darwin range before asking the host to read ahead.
-// limit(diverge): F_RDADVISE does not prefetch system-volume image data.
 func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
-	if noVnode(f) {
+	if !adviceVnode(f) {
 		return -eBADF
 	}
 	// XNU checks for a vnode before copying the argument, then validates
 	// the range before asking the filesystem or device.
 	advice := p.read(arg, 16)
 	from, count := int64(le.Uint64(advice)), int32(le.Uint32(advice[8:]))
-	switch {
-	case from < 0 || count < 0:
+	if from < 0 || count < 0 {
 		return -eINVAL
-	case f.isDirectory():
-		return -eINVAL
-	case !isPlainFD(f):
+	}
+	if r, ok := specialReadHint(f); ok {
+		return r
+	}
+	if !isPlainFD(f) {
 		p.unimplemented("fcntl request 44 of this kind of descriptor", a)
 		return -eINVAL
 	}
 	size := f.size()
 	if hf, ok := f.(*hostFileFD); ok {
-		if hf.device() {
-			return -eNODEV
-		}
 		var st syscall.Stat_t
 		if err := syscall.Fstat(hf.host, &st); err != nil {
 			return hostErrno(err)
@@ -5025,6 +5071,9 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 	if from >= size {
 		return -eFBIG
 	}
+	if image, ok := f.(*cacheFile); ok {
+		return p.warmImage(image, from, int64(count))
+	}
 	return 0
 }
 
@@ -5032,25 +5081,42 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 // call is reached is fst_bytesalloc copied back, even on failure. Reserving
 // blocks does not extend the file or invoke RLIMIT_FSIZE (reserve.c).
 func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
-	if noVnode(f) || f.isDirectory() || isPlainFD(f) && f.accessMode() == 0 {
+	if !adviceVnode(f) || f.isDirectory() {
 		return -eBADF
+	}
+	switch ff := f.(type) {
+	case *pipeFD:
+		if !ff.writes() {
+			return -eBADF
+		}
+	case *ttyFD, *symlinkFD:
+		if ff.base().flags&3 == 0 {
+			return -eBADF
+		}
+	default:
+		if isPlainFD(f) && f.accessMode() == 0 {
+			return -eBADF
+		}
 	}
 	asked := p.read(arg, 32)
 	mode, offset := le.Uint32(asked[4:]), int64(le.Uint64(asked[8:]))
-	hf, ok := f.(*hostFileFD)
-	if !ok {
-		p.unimplemented("room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's", a)
-		return -eNOSYS
-	}
 	if !(mode == 3 && offset == 0 || mode == 4 && offset > 0) { // F_PEOFPOSMODE, F_VOLPOSMODE
 		return -eINVAL
 	}
 	clear(asked[24:])
 	var err error
-	if hf.device() {
+	switch hf := f.(type) {
+	case *pipeFD, *ttyFD:
 		err = syscall.ENOTSUP
-	} else {
-		err = hostPreallocate(hf.host, asked)
+	case *hostFileFD:
+		if hf.device() {
+			err = syscall.ENOTSUP
+		} else {
+			err = hostPreallocate(hf.host, asked)
+		}
+	default:
+		p.unimplemented("room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's", a)
+		return -eNOSYS
 	}
 	p.write(arg+24, asked[24:])
 	if err != nil {
@@ -5080,16 +5146,31 @@ func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
 		if !isStreamFD(f) {
 			return p.checkLibrary(f, arg)
 		}
-	case 101: // F_SPECULATIVE_READ: a part it will read soon, which there is nothing to do about here
-		hint := p.read(arg, 24) // flags, a word kept back, where from and how much
-		_, isDir := f.(*dirFile)
-		switch {
-		case isStreamFD(f):
+	case 101: // F_SPECULATIVE_READ
+		if !adviceVnode(f) {
 			return -eBADF
-		case isDir, int64(le.Uint64(hint[8:])) < 0, int64(le.Uint64(hint[16:])) < 0:
+		}
+		hint := p.read(arg, 24)
+		from, length := int64(le.Uint64(hint[8:])), int64(le.Uint64(hint[16:]))
+		if from < 0 || length < 0 {
 			return -eINVAL
-		case file:
+		}
+		if from+length < 0 {
+			return -eOVERFLOW
+		}
+		if r, ok := specialReadHint(f); ok {
+			return r
+		}
+		switch f := f.(type) {
+		case *hostFileFD:
+			if err := hostSpeculativeRead(f.host, hint); err != nil {
+				return hostErrno(err)
+			}
 			return 0
+		case *cacheFile:
+			return p.warmImage(f, from, length)
+		case *dataFile:
+			return 0 // already resident
 		}
 	}
 	p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)

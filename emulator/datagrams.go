@@ -1,9 +1,6 @@
 package emulator
 
-import (
-	"syscall"
-	"time"
-)
+import "time"
 
 // Datagram sockets of the local domain: each send is one message, received whole or cut short,
 // to the other of a pair, to the socket it was connected to, or to the one bound to a path it
@@ -253,26 +250,12 @@ func (p *Process) datagramPair(out uint64) int64 {
 }
 
 // datagramAt is the datagram socket bound to a path: ENOENT if nothing is there, ECONNREFUSED
-// if the one that was has closed, as measured; ENOTSOCK of a file that is no socket's and
-// EPROTOTYPE of a stream socket's, from the source.
+// if the one that was has closed, ENOTSOCK of a regular file, and EPROTOTYPE of a stream socket,
+// as measured.
 func (p *Process) datagramAt(path string) (*socket, int64) {
-	t, ok := p.writableTarget(path)
-	if !ok {
-		if _, there := p.resolve(path); there {
-			return nil, -eNOTSOCK
-		}
-		return nil, -eNOENT
-	}
-	var st syscall.Stat_t
-	if err := t.statRaw(true, &st); err != nil {
-		return nil, hostErrno(err)
-	}
-	to := p.m.sockets[hostFileOf(&st)]
-	if to != nil {
-		p.m.socketAsked(p, to)
-	}
-	if to == nil {
-		return nil, -eNOTSOCK
+	to, errno := p.localSocketAt(path)
+	if errno != 0 {
+		return nil, errno
 	}
 	d, ok := to.proto.(*datagrams)
 	switch {

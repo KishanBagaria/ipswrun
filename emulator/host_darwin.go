@@ -495,3 +495,11 @@ func hostSetMade(dir *os.File, name string, at time.Time, follow bool) error {
 	}
 	return nil
 }
+
+// fspecread_t holds only flags, padding and two fixed-width offsets.
+func hostSpeculativeRead(fd int, hint []byte) error {
+	if _, _, err := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), 101, uintptr(unsafe.Pointer(&hint[0]))); err != 0 {
+		return err
+	}
+	return nil
+}

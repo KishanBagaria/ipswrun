@@ -1,0 +1,8 @@
+fifo read allocate 9/-7 invalid 9/-7 null 9 advice 0 negative 22 speculative 0 negative 22 overflow 84 null 14
+fifo write allocate 45/0 invalid 22/-7 null 14 advice 0 negative 22 speculative 0 negative 22 overflow 84 null 14
+symlink allocate 9/-7 invalid 9/-7 null 9 advice 22 negative 22 speculative 22 negative 22 overflow 84 null 14
+terminal allocate 45/0 invalid 22/-7 null 14 advice 25 negative 22 speculative 25 negative 22 overflow 84 null 14
+null allocate 45/0 invalid 22/-7 null 14 advice 19 negative 22 speculative 19 negative 22 overflow 84 null 14
+directory allocate 9/-7 invalid 9/-7 null 9 advice 22 negative 22 speculative 22 negative 22 overflow 84 null 14
+queue allocate 9/-7 invalid 9/-7 null 9 advice 9 negative 9 speculative 9 negative 9 overflow 9 null 9
+pipe allocate 9/-7 invalid 9/-7 null 9 advice 9 negative 9 speculative 9 negative 9 overflow 9 null 9

@@ -358,23 +358,9 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 	if p.m.cfg.Network && (path == "/var/run/mDNSResponder" || path == "/private/var/run/mDNSResponder") {
 		return p.dnsConnect(s)
 	}
-	t, ok := p.writableTarget(path)
-	if !ok {
-		if _, there := p.resolve(path); there {
-			return -eNOTSOCK
-		}
-		return -eNOENT
-	}
-	var st syscall.Stat_t
-	if err := t.statRaw(true, &st); err != nil {
-		return hostErrno(err)
-	}
-	to := p.m.sockets[hostFileOf(&st)]
-	if to != nil {
-		p.m.socketAsked(p, to)
-	}
-	if to == nil {
-		return -eNOTSOCK
+	to, errno := p.localSocketAt(path)
+	if errno != 0 {
+		return errno
 	}
 	if dg, ok := to.proto.(*datagrams); ok {
 		if dg.closed { // nobody has it, which is said first, by the source
@@ -793,6 +779,38 @@ func (p *Process) localPath(addr, size uint64, binding bool) (string, []byte, in
 	return string(path), given, 0
 }
 
+// localSocketAt follows unp_connect in bsd/kern/uipc_usrreq.c for both
+// streams and datagrams. Check KAUTH_VNODE_WRITE_DATA after recognizing a
+// socket but before waking a service or checking its type and listener.
+// The order and the owner's mode bits were measured in localperm.c.
+func (p *Process) localSocketAt(path string) (*socket, int64) {
+	t, ok := p.resolve(path)
+	if !ok {
+		return nil, -eNOENT
+	}
+	if t.root == nil {
+		return nil, -eNOTSOCK
+	}
+	var to *socket
+	info, errno := p.describe(hostFD, t.path, 0, nil, func(st *syscall.Stat_t) error {
+		if err := t.statRaw(true, st); err != nil {
+			return err
+		}
+		to = p.m.sockets[hostFileOf(st)]
+		return nil
+	})
+	switch {
+	case errno != 0:
+		return nil, errno
+	case to == nil:
+		return nil, -eNOTSOCK
+	case !p.permits(info, 2):
+		return nil, -eACCES
+	}
+	p.m.socketAsked(p, to)
+	return to, 0
+}
+
 // bindLocal gives a local stream or datagram socket a filesystem path name.
 func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	path, given, errno := p.localPath(a[1], a[2], true)
@@ -876,10 +894,9 @@ func sysListen(p *Process, a []uint64) int64 {
 // sysConnect is connect(socket, address, its size) to the socket bound to a path that listens
 // there: an end is made for the one that listens to accept, and the two are connected at once,
 // accepted or not, as measured. As measured: ENOENT of a path that is not there, ECONNREFUSED
-// of a socket that does not listen or has been closed, EISCONN of one connected already. From
-// ECONNREFUSED when as many wait as may. From the source, not measured: ENOTSOCK of a path that
-// is no socket's and EOPNOTSUPP of a socket that itself listens. Whether the one that connects
-// may write to the file is not asked, owners and modes not being enforced here.
+// of a socket that does not listen or has been closed or has a full backlog, EISCONN of one
+// connected already, ENOTSOCK of a regular file. From the source, not measured: EOPNOTSUPP
+// of a socket that itself listens.
 func sysConnect(p *Process, a []uint64) int64 {
 	f, errno := p.socketOf(a[0])
 	if errno != 0 {

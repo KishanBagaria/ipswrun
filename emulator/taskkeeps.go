@@ -150,18 +150,36 @@ func migRestartableSynchronize(p *Process, body []byte) migReply {
 	return migCode(0)
 }
 
-// machPurgableControl is vm_purgable_control(task, address, what, &state), the trap: of memory
-// made to be emptied (vm_allocate with VM_FLAGS_PURGABLE) it says whether it may be (0: no, 1:
-// yes) or sets that and says what it was. Memory is never short here, so what may be emptied
-// never is, but for what is set to be empty (2). Of other memory it is KERN_INVALID_ARGUMENT, as of a thing to do that there is not,
-// and of memory that is not there KERN_INVALID_ADDRESS.
+// The trap copies state in even for GET, and copies it back only on
+// success. vm_user.c rejects SET_STATE_FROM_KERNEL from user space.
 func machPurgableControl(p *Process, a []uint64) int64 {
-	const set, get = 0, 1
-	switch a[2] {
-	case set, get:
-	case 2, 3: // to empty everything, and the kernel's own setting: not measured
-		p.unimplemented("vm_purgable_control to empty all, or as the kernel sets it", a)
-		return kernInvalidArg
+	const set, get, all = 0, 1, 2
+	name, op := uint32(a[0]), uint32(a[2])
+	if !p.isTask(name) {
+		right := p.names[name]
+		if op != get || right == nil || p.taskRead == nil || right.port != p.taskRead {
+			return sendInvalidDest
+		}
+	}
+	state := p.u32(a[3])
+	switch op {
+	case set:
+		// vm_purgable.h: state, order, queue, group, debug and no-aging.
+		if state&^0x13773 != 0 {
+			return kernInvalidArg
+		}
+	case get:
+	case all:
+		// limit(unmeasured): PURGE_ALL follows XNU vm_purgeable.c across guest tasks. Native probes avoid the host-wide purge.
+		for _, q := range p.m.live() {
+			for _, r := range q.regions {
+				if r.purgeable && r.volatile == 1 {
+					q.setPurgeable(r, 2)
+				}
+			}
+		}
+		p.write(a[3], le32(state))
+		return 0
 	default:
 		return kernInvalidArg
 	}
@@ -169,32 +187,88 @@ func machPurgableControl(p *Process, a []uint64) int64 {
 	switch {
 	case r == nil:
 		return kernInvalidAddress
+	case op == set && r.deny&protWrite != 0:
+		return kernProtFailure
 	case !r.purgeable:
 		return kernInvalidArg
 	}
 	was := r.volatile
-	if a[2] == set {
-		r.volatile = p.u32(a[3]) & 3
-		if r.volatile == 2 { // VM_PURGABLE_EMPTY: it is emptied now, and reads as zeroes after, as measured
-			p.empty(r)
+	if op == set {
+		if state&3 == 3 {
+			return kernInvalidArg
 		}
+		if state&0x2000 != 0 {
+			p.unimplemented("vm_purgable_control VM_PURGABLE_DEBUG_FAULT", a)
+			return kernInvalidArg
+		}
+		p.setPurgeable(r, state)
 	}
 	p.write(a[3], le32(was))
 	return 0
 }
 
-// empty is memory that may be emptied being emptied: it reads as zeroes after. Of memory that is
-// the process's alone only the pages it has touched are written, the others being zeroes yet.
-// limit(divergence): the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again
-func (p *Process) empty(r *region) {
-	if r.shared != nil {
-		p.write(r.start, make([]byte, r.end-r.start))
-		return
+// State belongs to the object, including all protection splits. A
+// private fork copy has independent state. Only shared mappings can
+// be wired by a different task.
+func (p *Process) setPurgeable(object *region, state uint32) {
+	debug := object.debugEmpty || state&0x1000 != 0
+	next := state & 3
+	if next == 1 && (debug || object.volatile == 2) {
+		next = 2
 	}
-	zeroes := make([]byte, pageSize)
-	for at := r.start; at < r.end; at += pageSize {
-		if p.isMapped(at) {
-			p.write(at, zeroes)
+	type view struct {
+		task *Process
+		r    *region
+	}
+	var views []view
+	var pinned map[uint64]bool
+	for _, q := range p.m.live() {
+		if object.shared == nil && q != p {
+			continue
+		}
+		for _, r := range q.regions {
+			if !r.purgeable || r.shared != object.shared || (r.shared == nil && r.vmID != object.vmID) {
+				continue
+			}
+			r.volatile, r.debugEmpty = next, debug
+			if next != 2 {
+				continue
+			}
+			views = append(views, view{q, r})
+			if r.shared != nil && r.userWires != 0 {
+				if pinned == nil {
+					pinned = make(map[uint64]bool)
+				}
+				for off := r.off; off < r.off+r.end-r.start; off += pageSize {
+					pinned[off] = true
+				}
+			}
+		}
+	}
+	// vm_object_reap_pages skips wired pages. Unmap the others so
+	// residency and subsequent zero-fill faults agree with the contents.
+	for _, v := range views {
+		r := v.r
+		if r.userWires != 0 {
+			continue
+		}
+		if len(pinned) == 0 {
+			v.task.discardPages(r.start, r.end)
+		} else {
+			for a := r.start; a < r.end; a += pageSize {
+				if !pinned[r.off+a-r.start] {
+					v.task.discardPages(a, a+pageSize)
+				}
+			}
+		}
+		v.task.uc.forgetTranslations()
+	}
+	if next == 2 && object.shared != nil {
+		data := object.shared.data
+		for off := uint64(0); off < uint64(len(data)); off += pageSize {
+			if !pinned[off] {
+				clear(data[off : off+pageSize])
+			}
 		}
 	}
 }

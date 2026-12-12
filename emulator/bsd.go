@@ -519,6 +519,9 @@ func sysMmap(p *Process, a []uint64) int64 {
 		}
 		if r := p.findRegion(uint64(start)); start > 0 && r != nil {
 			r.purgeable, r.tag = canEmpty, tagged
+			if canEmpty {
+				p.m.vmObject(r)
+			}
 		}
 		return start
 	}

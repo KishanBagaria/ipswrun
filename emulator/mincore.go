@@ -38,7 +38,7 @@ const (
 // shared cache in use, 0 of a file not read, as measured): that stops, and so does what was
 // not measured to be told from here: memory a copy of the process has or is a copy of, where
 // a page written since the copy is 0xc7 while both live and 0x87 otherwise; memory that is
-// shared, or that may be emptied.
+// shared between tasks. Purgeable mappings fault one page at a time (purgestate.c).
 func sysMincore(p *Process, a []uint64) int64 {
 	addr, length, vec := a[0], a[1], a[2] // as it is: a tagged address is of no memory
 	if addr+length < addr || align(addr+length, pageSize) < addr {
@@ -48,16 +48,20 @@ func sysMincore(p *Process, a []uint64) int64 {
 	if length == 0 {
 		return 0
 	}
-	if (end-start)/pageSize > 1<<16 {
-		p.unimplemented("mincore of this many pages", a)
-		return -eNOSYS
-	}
+	// kern_mman.c copies one MAX_PAGE_RANGE_QUERY chunk at a time.
+	// Earlier chunks remain visible if a later copyout faults.
+	const chunkPages = (1 << 30) / pageSize
 	p.mincorePageWise()
-	out := make([]byte, 0, (end-start)/pageSize)
-	for at := start; at < end; at += pageSize {
-		out = append(out, p.mincorePage(at, a))
+	out := make([]byte, min((end-start)/pageSize, chunkPages))
+	for start < end {
+		n := min((end-start)/pageSize, chunkPages)
+		for i := range out[:n] {
+			out[i] = p.mincorePage(start, a)
+			start += pageSize
+		}
+		p.write(vec, out[:n])
+		vec += n
 	}
-	p.write(vec, out)
 	return 0
 }
 
@@ -73,16 +77,14 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	switch {
 	case r.forked || r.copied:
 		return stops("which a copy of the process has too: what was written since the copy is not known")
-	case r.purgeable || r.volatile != 0:
-		return stops("which may be emptied")
-	case r.kind == sharedRegion:
+	case r.kind == sharedRegion && !r.purgeable:
 		return stops("which is shared")
 	}
 	const touched, copy, read = mincoreAnonymous | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreAnonymous | mincoreCopied | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreLookedAt | mincoreIn
 	_, beside := p.along[at/pageSize]
 	const besideWhy = "which came in with a page beside it that was touched: whether it was too is not known"
 	o := r.off + (at - r.start)
-	if anonymousAt(r, at) {
+	if r.purgeable || anonymousAt(r, at) {
 		if beside {
 			return stops(besideWhy)
 		}

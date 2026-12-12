@@ -186,8 +186,9 @@ type region struct {
 	// VM_INHERIT_SHARE (0), COPY (1) or NONE (2), and 0 where it has not (see inherit.go).
 	inherits uint8
 	// Memory made to be emptied, and whether it may be now (see taskkeeps.go).
-	purgeable bool
-	volatile  uint32
+	purgeable  bool
+	debugEmpty bool
+	volatile   uint32
 	// What the memory was said to be for when it was made (a VM_MEMORY_ tag of mmap's or
 	// vm_allocate's), which mach_vm_region says back.
 	tag uint8
@@ -970,6 +971,11 @@ func (p *Process) unmap(start, end uint64) {
 			defer r.shared.release() // once the engine no longer maps it
 		}
 	}
+	p.discardPages(start, end)
+}
+
+// discardPages removes resident translations without changing the VM map.
+func (p *Process) discardPages(start, end uint64) {
 	if n := (end - start) / pageSize; n < uint64(len(p.along)) {
 		for a := start; a < end; a += pageSize {
 			delete(p.along, a/pageSize)
@@ -1186,7 +1192,7 @@ func (p *Process) materialize(addr uint64) bool {
 	}
 	b0 := r.start + (addr-r.start)/blockSize*blockSize
 	b1 := min(b0+blockSize, r.end)
-	if p.pageWise {
+	if p.pageWise || r.purgeable {
 		if anonymousAt(r, addr) || r.shared != nil && p.m.mappedOwner(r.shared) == nil {
 			b0 = addr &^ (pageSize - 1)
 			b1 = min(b0+pageSize, r.end)

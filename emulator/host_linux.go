@@ -262,3 +262,12 @@ func hostFullSync(f *os.File) error { return f.Sync() }
 
 // hostSetMade sets when a file was made, which Linux gives no way to do.
 func hostSetMade(*os.File, string, time.Time, bool) error { return errors.ErrUnsupported }
+
+func hostSpeculativeRead(fd int, hint []byte) error {
+	off, n := int64(le.Uint64(hint[8:])), int64(le.Uint64(hint[16:]))
+	start := off &^ (pageSize - 1)
+	if n += off - start; n == 0 {
+		return nil
+	} // Linux treats zero as the entire file.
+	return unix.Fadvise(fd, start, n, unix.FADV_WILLNEED)
+}
