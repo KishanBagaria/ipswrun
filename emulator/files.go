@@ -2744,6 +2744,9 @@ func (p *Process) dropFD(f fd) {
 func sysClose(p *Process, a []uint64) int64 {
 	f := p.fds[a[0]]
 	r := p.closeFD(a[0])
+	if sf, ok := f.(*socketFD); ok && sf.refs == 0 && sf.flags&flagNonblock == 0 {
+		p.tcpLinger(sf)
+	}
 	if tf, ok := f.(*ttyFD); ok && tf.refs == 0 && !tf.first && !tf.tty.until.IsZero() {
 		// The last close of a terminal's second end waits for what it wrote to be read, as
 		// long as the terminal keeps it (see terminals.go).

@@ -103,10 +103,11 @@ type tcp struct {
 	ports uint32
 	// Its name: a port of this machine, 0 while it has none, and whether it is at every
 	// address of the machine (0.0.0.0) and not at 127.0.0.1.
-	port uint16
-	any  bool
-	far  uint16 // the port of the one it is connected to
-	out  []byte // what it sent that the other has not taken yet
+	port       uint16
+	any        bool
+	far        uint16 // the port of the one it is connected to
+	out        []byte // what it sent that the other has not taken yet
+	resetBytes uint32 // SO_NWRITE retains the size of an undeliverable send queue
 	// ending says it sends no more once out is through, and first that it said so before
 	// the other did.
 	ending, first bool
@@ -123,6 +124,7 @@ type tcp struct {
 	tos     uint32
 	failed  int64     // what went wrong, to be said once (SO_ERROR)
 	closed  bool      // no descriptor has it any more
+	probe   time.Time // first zero-window probe if the send queue stays blocked
 	waits   time.Time // of the end that ended first: until when its port stays taken once it is closed
 	nodelay bool      // TCP_NODELAY, which changes nothing here: nothing waits to be sent
 	ifscope uint32    // IP_BOUND_IF or IPV6_BOUND_IF
@@ -957,12 +959,45 @@ func (t *tcp) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 // end can neither send nor receive, though what it had taken is still read, and is told
 // why once.
 func (p *Process) tcpReset(s *socket, errno int64) {
+	p.m.tcpDrop(s, errno)
+	p.socketChanged(s)
+}
+
+func (m *Machine) tcpDrop(s *socket, errno int64) {
 	t := s.tcpProto()
+	if len(t.out) != 0 {
+		t.resetBytes = uint32(len(t.out))
+	}
 	t.state, t.failed, t.out, t.ending = tcpDropped, errno, nil, false
-	p.m.tcpFree(s)
+	delete(m.tcpProbes, s)
+	m.tcpFree(s)
 	s.cantSend, s.cantReceive = true, true
 	s.tell(true, true)
-	p.socketChanged(s)
+}
+
+// A full receive window does not reopen at SHUT_RD. The first persist
+// probe (TCPTV_PERSMIN) encounters the shutdown and resets the sender.
+// Only sockets due to reset need a timer in the scheduler.
+func (m *Machine) scheduleTCPProbe(sender *socket) {
+	if m.tcpProbes == nil {
+		m.tcpProbes = make(map[*socket]bool)
+	}
+	m.tcpProbes[sender] = true
+}
+
+func (m *Machine) tcpProbeTimers(now time.Time) (next time.Time) {
+	for s := range m.tcpProbes {
+		t := s.tcpProto()
+		if t.probe.After(now) {
+			next = earlier(next, t.probe)
+			continue
+		}
+		m.tcpDrop(s, eCONNRESET)
+		m.tcpDrop(s.peer, 0)
+		m.streamChanged(s.pair.id)
+		m.streamChanged(s.peer.pair.id)
+	}
+	return next
 }
 
 // tcpAbort is an end going with no word of an ending: one closed with something unread, or
@@ -972,10 +1007,14 @@ func (p *Process) tcpAbort(s *socket) {
 	p.nstatClosed(s)
 	t, peer := s.tcpProto(), s.peer
 	pt := peer.tcpProto()
+	delete(p.m.tcpProbes, s)
 	t.closed, t.out, s.data = true, nil, nil
 	if pt.closed {
 		if use := p.m.tcpPorts[pt.port]; use != nil {
 			delete(use.lingers, peer)
+		}
+		if len(pt.out) != 0 { // the peer's last close may still be lingering
+			p.tcpReset(peer, eCONNRESET)
 		}
 	} else if pt.state == tcpConnected {
 		p.tcpReset(peer, eCONNRESET)
@@ -1003,6 +1042,9 @@ func (p *Process) tcpFlush(s *socket) {
 		return
 	}
 	if len(t.out) > 0 && pt.deaf {
+		if p.m.tcpProbes[s] && !pt.ended {
+			return // still blocked until a probe or the peer's FIN
+		}
 		// What comes to an end that receives no more is answered with a reset, as measured:
 		// the one that sent it is told so, and the other can then not send either.
 		p.tcpReset(s, eCONNRESET)
@@ -1019,11 +1061,20 @@ func (p *Process) tcpFlush(s *socket) {
 		peer.tell(true, false) // more has come to the one
 		s.tell(false, true)    // and the other has room again: its own write tells it so, as measured
 		t.out = t.out[n:]
+		t.probe = time.Time{}
+	}
+	if len(t.out) > 0 && t.host == nil && t.probe.IsZero() {
+		t.probe = p.m.clock.now().Add(5 * time.Second)
 	}
 	if len(t.out) == 0 && t.ending && !t.ended {
 		// limit(diverge): loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK.
 		t.ended, t.finDeaf = true, t.deaf
 		peer.tell(true, false)
+		if t.deaf && len(pt.out) != 0 && t.host == nil {
+			// The FIN advertises the freed receive window immediately.
+			p.tcpFlush(peer)
+			return
+		}
 		if peer.cantReceive = true; !t.first {
 			t.state = tcpDropped
 			p.m.tcpFree(s)
@@ -1036,6 +1087,25 @@ func (p *Process) tcpFlush(s *socket) {
 	p.tcpChanged(s)
 }
 
+// soclose_locked lets a blocking close wait for the queued tail after
+// removing the descriptor. Once the peer drains it (or resets), streamChanged
+// wakes the closer. Expiry is success and does not discard the tail.
+func (p *Process) tcpLinger(f *socketFD) {
+	s := f.sock
+	t := s.tcpProto()
+	if t == nil || t.host != nil || !t.closed || len(t.out) == 0 || t.linger[0] == 0 || t.linger[1] == 0 {
+		return
+	}
+	waiter := p.current
+	waiter.pipeOp = &pipeOp{f: f, closing: true}
+	until := p.m.clock.now().Add(time.Duration(t.linger[1]) * 10 * time.Millisecond)
+	p.wait(waitPipe, s.pair.id, until, result{})
+	waiter.expired = func() result {
+		waiter.pipeOp = nil
+		return result{}
+	}
+}
+
 // tcpClosed is the last descriptor of a TCP socket closing. One that listens resets those who
 // connected and were never accepted, as measured. A connected one with something unread, or
 // with more on its way to it, resets the other; otherwise it ends its sending, and what it
@@ -1046,10 +1116,8 @@ func (p *Process) tcpClosed(s *socket, waits bool) {
 	if t.host != nil {
 		defer t.host.left()
 	}
-	if waits && t.state == tcpConnected && t.linger[0] != 0 && t.linger[1] != 0 && len(t.out) > 0 {
-		// A Mac's close then waits until what was sent is taken, or for as long as it was
-		// told, or until a signal: nothing here makes a close wait.
-		p.unimplemented("a close told to linger of a TCP socket with more sent than the other has taken", nil)
+	if waits && t.host != nil && t.state == tcpConnected && t.linger[0] != 0 && t.linger[1] != 0 && len(t.out) > 0 {
+		p.unimplemented("a lingering close with unsent data on an external TCP socket", nil)
 	}
 	switch {
 	case t.listening && t.state != tcpConnected: // includes a listener disconnected with accepts still pending
@@ -1349,10 +1417,12 @@ func (t *tcp) shutdown(p *Process, s *socket, a []uint64) int64 {
 	case a[1] != sending && s.cantReceive, a[1] == sending && s.cantSend:
 		return -eNOTCONN
 	case a[1] != sending && len(s.peer.tcpProto().out) > 0:
-		// A Mac's sender, held up with more than this end would take, hears of nothing for
-		// some seconds and is then reset: when was not measured to the second.
-		p.unimplemented("shutdown of a TCP socket's receiving while more is on its way than it has taken", a)
-		return -eNOSYS
+		peer := s.peer.tcpProto()
+		if t.host != nil || peer.probe.IsZero() || !peer.probe.After(p.m.clock.now()) {
+			p.unimplemented("TCP receive shutdown with queued external data or after the first persist probe", a)
+			return -eNOSYS
+		}
+		p.m.scheduleTCPProbe(s.peer)
 	}
 	if a[1] != sending {
 		// To receive no more, as measured: what waited unread is gone, the socket reads the
@@ -1654,6 +1724,8 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		return s.tcpSize(false), 0
 	case a[2] == optionToRead:
 		return uint32(len(s.data)), 0
+	case a[2] == optionToSend && t.resetBytes != 0:
+		return t.resetBytes, 0
 	case a[2] == optionToSend && t.state != tcpRefused && t.state != tcpDropped:
 		return uint32(len(t.out)), 0
 	case a[2] == optionReuse:

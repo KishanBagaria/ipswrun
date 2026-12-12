@@ -120,6 +120,7 @@ type Machine struct {
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
+	tcpProbes            map[*socket]bool                  // blocked TCP senders whose receivers shut down
 	tcpPorts             map[uint16]*tcpPort               // who has each TCP port of this machine (see tcp.go)
 	tcpListeners         map[tcpSlot]*socket               // the TCP sockets that listen, by port
 	controlUnits         map[[2]uint32]bool                // reserved controller ID and unit pairs (see control.go)
@@ -976,6 +977,9 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		} else {
 			until = m.kext.runTimers(now) // what a driver left to be run at a later time
 		}
+	}
+	if len(m.tcpProbes) != 0 {
+		until = earlier(until, m.tcpProbeTimers(now))
 	}
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.

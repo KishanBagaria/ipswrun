@@ -1,0 +1,6 @@
+nonblock 0 linger 20 close 0 waited 1 all 1 partial 0 end 0
+nonblock 1 linger 20 close 0 waited 0 all 1 partial 0 end 0
+nonblock 0 linger 0 close 0 waited 0 all 0 partial 1 end -54
+drain close 0 waited 1 early 1 all 1 end 0
+shutdown 2 result 0 early 54 ready 1 delayed 0 late 0 queued 1 write -32
+shutdown 0 result 0 early 0 ready 1 delayed 1 late 54 queued 1 write -32

@@ -218,6 +218,8 @@ func (f *socketFD) polled(p *Process, events uint16) (uint16, bool) {
 }
 func (f *socketFD) tryOp(p *Process, op *pipeOp) (int64, bool) {
 	switch {
+	case op.closing:
+		return 0, len(f.sock.tcpProto().out) == 0
 	case op.accepting:
 		return p.tryAccept(op)
 	case op.connecting:

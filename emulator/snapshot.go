@@ -458,6 +458,9 @@ type snapTCP struct {
 	Traffic      uint32
 	Failed       int64
 	Closed       bool
+	ResetBytes   uint32
+	ProbeNs      int64
+	Probing      bool
 	WaitsNs      int64
 	Nodelay      bool
 	Ifscope      uint32
@@ -2800,6 +2803,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			FinDeaf: pr.finDeaf,
 			Urgent:  pr.urgent,
 			Linger:  pr.linger, Gives: pr.gives, Tos: pr.tos, Traffic: pr.traffic, Failed: pr.failed, Closed: pr.closed,
+			ResetBytes: pr.resetBytes, ProbeNs: e.relTime(pr.probe), Probing: e.m != nil && e.m.tcpProbes[s],
 			WaitsNs: e.relTime(pr.waits), Nodelay: pr.nodelay, Ifscope: pr.ifscope, NoGone: pr.noGone, Reuse: pr.reuse, Share: pr.share,
 			Alive: pr.alive, Keep: pr.keep, Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant),
 			Beyond:   pr.host != nil && pr.host.s == s,
@@ -5211,6 +5215,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				finDeaf: t.FinDeaf,
 				urgent:  t.Urgent,
 				linger:  t.Linger, gives: t.Gives, tos: t.Tos, traffic: t.Traffic, failed: t.Failed, closed: t.Closed,
+				resetBytes: t.ResetBytes, probe: d.absTime(t.ProbeNs),
 				waits: d.absTime(t.WaitsNs), nodelay: t.Nodelay, ifscope: t.Ifscope, noGone: t.NoGone, reuse: t.Reuse, share: t.Share,
 				alive: t.Alive, keep: t.Keep, local: slices.Clone(t.Local), distant: slices.Clone(t.Distant),
 				patience: t.Patience, notSentLowat: t.NotSentLowat, necpUUID: t.NecpUUID, delegatedPID: t.DelegatedPID,
@@ -5219,6 +5224,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				tp.pending = append(tp.pending, d.sockets[pid])
 			}
 			s.proto = tp
+			if t.Probing {
+				d.m.scheduleTCPProbe(s)
+			}
 			if t.Beyond {
 				d.beyond = append(d.beyond, s)
 				// A connection whose host's socket is closed, as one the host reset is: it says
@@ -6099,6 +6107,8 @@ func restoreExpired(m *Machine, p *Process, t *thread) {
 				t.expired = func() result {
 					t.pipeOp = nil
 					switch {
+					case op.closing:
+						return result{}
 					case op.sending && op.done > 0:
 						return result{x0: uint64(op.done)}
 					case !op.sending && op.done > 0:
