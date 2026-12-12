@@ -1,0 +1,12 @@
+d totals 0 0/0/0 extended 0 match 1 stats v0 0 match 1
+d key 0 cleared 1
+d totals 0 2/4096/0 extended 0 match 1 stats v3 0 match 1
+d key 0 cleared 1
+d/sub totals 0 1/4096/0 extended 0 match 1 stats v1 0 match 1
+d/sub key 0 cleared 1
+d/sub/file totals 22 0/0/0 extended 22 match 1 stats v2 22 match 0
+d/sub/file key 0 cleared 1
+maintained only 45 extended 45
+bad flags 22 dev 45 null 25
+d totals 0 1/0/0 extended 0 match 1 stats v2 0 match 1
+d key 0 cleared 1

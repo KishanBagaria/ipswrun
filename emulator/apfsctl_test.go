@@ -1,6 +1,8 @@
 package emulator
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/KishanBagaria/ipswrun/dyldcache"
@@ -106,5 +108,49 @@ func TestAPFSControlsSnapshot(t *testing.T) {
 		if rc := q.doUnlink(name, false); rc != 0 || len(restored.apfsFlags) != 0 {
 			t.Errorf("unlink: %d, remaining flags %v", rc, restored.apfsFlags)
 		}
+	})
+}
+
+func TestAPFSOverlayTotals(t *testing.T) {
+	base, upper := t.TempDir(), t.TempDir()
+	for _, layer := range []string{base, upper} {
+		if err := os.Mkdir(filepath.Join(layer, "dir"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{filepath.Join(base, "dir", "old"), filepath.Join(upper, "dir", "new")} {
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(base, "dir", "old"), filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	const mount = "/Library/Stats"
+	_, p := newOverlayTestMachine(t, []Mount{{Guest: mount, Host: upper, Base: base, Data: true}})
+	onMain(func() {
+		p.survey = true
+		totals := func(name string, want int64, count uint64) {
+			t.Helper()
+			if got := p.doFsctl(name, fsctlGetDirSize, dataAddr, 0, nil); got != want {
+				t.Errorf("totals(%s) returned %d, want %d", name, got, want)
+			} else if got == 0 && p.u64(dataAddr) != count {
+				t.Errorf("totals(%s) counted %d, want %d", name, p.u64(dataAddr), count)
+			}
+		}
+		totals(mount, 0, 3)
+		totals(mount+"/dir", -eNOSYS, 0)
+		if _, err := os.Stat(filepath.Join(upper, "dir", "old")); !os.IsNotExist(err) {
+			t.Errorf("stats copied up base file: %v", err)
+		}
+		if err := p.doUnlink(mount+"/dir/old", false); err != 0 {
+			t.Errorf("unlink: %d", err)
+		}
+		totals(mount+"/dir", 0, 1)
+		p.write(dataAddr, le64(0))
+		if err := p.doFsctl(mount+"/dir", fsctlMaintainSize, dataAddr, 0, nil); err != 0 {
+			t.Errorf("maintain: %d", err)
+		}
+		totals(mount+"/dir", -eNOSYS, 0)
 	})
 }

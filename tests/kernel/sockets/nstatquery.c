@@ -38,6 +38,10 @@ int main(void) {
 	if (ioctl(fd, CTLIOCGINFO, &i)) return 1;
 	struct sockaddr_ctl to = {sizeof to, AF_SYSTEM, 2, i.id};
 	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
+	// For ADD_SRC the provider is the first word after the header.
+	if (ask(1001, 23, 0, 0) || ask(1001, 24, 0, 0) || ask(1001, 24, 0, 1) ||
+	    ask(1001, 24, 0, 2) || ask(1001, 24, 0, 4) || ask(1001, 24, 0, 6) ||
+	    ask(1001, 24, 0, 7) || ask(1001, 24, 0, 8) || ask(1001, 24, 0, 10)) return 1;
 	if (ask(1002, 55, 0, 0) || ask(1002, 56, 0, 0) || ask(1002, 56, 0xffffffff, 0) ||
 	    ask(1002, 56, 6, 0) || ask(1002, 56, 7, 0)) return 1;
 	const int kinds[] = {1003, 1004, 1005, 1006, 1007, 1009};

@@ -430,6 +430,7 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		return 0
 	case fsctlDevByRole, fsctlFastPromote, fsctlDirStats, fsctlMaintainSize, fsctlInternalFlags,
+		fsctlGetDirSize, fsctlGetDirSizeExt,
 		fsctlVolumeStatus, fsctlGetDesiredDisk, fsctlSetDesiredDisk, fsctlGetVeryLowDisk, fsctlSetVeryLowDisk,
 		fsctlGetLowDisk, fsctlSetLowDisk, fsctlGetNearLowDisk, fsctlSetNearLowDisk:
 		return p.apfsControl(kind, path, mode, byPath, id, cmd, data, options, a)

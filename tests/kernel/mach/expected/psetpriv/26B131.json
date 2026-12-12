@@ -2,6 +2,6 @@
   "build": "26B131",
   "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
   "exit_code": 0,
-  "output": "default 0 valid 1\nwrong host 4\nwrong set 4\nnull set 4\ndefault set 4\n",
+  "output": "default 0 valid 1\nwrong host 4\nwrong set 4\nnull set 4\ndefault set 4\ntasks via name 4\nflavor 0 via name 4\nflavor 1 via name 4\nflavor 2 via name 4\nflavor 3 via name 4\nflavor 4 via name 4\n",
   "version": "27.2.1"
 }

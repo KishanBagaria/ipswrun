@@ -5,7 +5,7 @@ import "slices"
 // migVMRegion is mach_vm_region (4816): the region an address is in, or the next one after it
 // (KERN_INVALID_ADDRESS where there is none), and of it what it may do and at most, how a copy
 // of the process has it, how far into what it maps it starts, and how it was said it would be
-// read. Of its kinds only the basic one in 64 bits (9) is answered; one there is not, and room
+// read. For basic information (9), an unknown kind and room
 // for fewer than its nine words, are KERN_INVALID_ARGUMENT. As measured on macOS 27.2.1
 // (tests/kernel/memory/vmregion.c):
 //
@@ -20,11 +20,24 @@ import "slices"
 // A Mac's kernel makes one region of neighbours that are alike, and here each mapping is its
 // own: a program that maps side by side finds more regions here.
 func migVMRegion(p *Process, body []byte) migReply {
+	if len(body) < 48 {
+		return migCode(kernInvalidArg)
+	}
+	p.note("  mach_vm_region flavor %d", le.Uint32(body[40:]))
 	// The address as it is given: one with a mark in its top byte is past all memory, as
 	// measured (tests/kernel/memory/reallocate.c), where a program's own use of it is not.
 	addr, flavor, count := le.Uint64(body[32:]), le.Uint32(body[40:]), le.Uint32(body[44:])
 	switch {
-	case flavor == 11 || flavor == 12 || flavor == 13: // the other kinds there are, which were not measured
+	case flavor == 12: // VM_REGION_TOP_INFO
+		if count < 5 {
+			return migCode(kernInvalidArg)
+		}
+		at := p.regionFrom(addr)
+		if at == nil {
+			return migCode(kernInvalidAddress)
+		}
+		return regionReply(at, p.regionTopInfo(at))
+	case flavor == 11 || flavor == 13: // the other kinds there are, which were not measured
 		return migReply{none: true}
 	case flavor == 10: // the older kind is answered as the newer, in xnu's source and as measured
 	case flavor != 9:
@@ -37,8 +50,12 @@ func migVMRegion(p *Process, body []byte) migReply {
 	if at == nil {
 		return migCode(kernInvalidAddress)
 	}
+	return regionReply(at, info)
+}
+
+func regionReply(at *region, info []byte) migReply {
 	return migReply{
-		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(9), info),
+		body:    slices.Concat(le32(1), portDescriptor(0, moveSend), ndr, le64(at.start, at.end-at.start), le32(uint32(len(info)/4)), info),
 		complex: true,
 	}
 }
@@ -217,4 +234,105 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		info = full[:outWords*4]
 	}
 	return migData(slices.Concat(le64(at.start, at.end-at.start), le32(depth, outWords), info))
+}
+
+// vmObject names a backing object within the guest. A split of a region
+// keeps the object's name and aliases of shared memory use the same name.
+func (m *Machine) vmObject(r *region) uint32 {
+	id := &r.vmID
+	if r.shared != nil {
+		id = &r.shared.vmID
+	}
+	if *id == 0 {
+		m.vmObjectID++
+		*id = m.vmObjectID
+	}
+	return *id
+}
+
+// XNU vm_map_region_top_walk counts the whole object's resident pages,
+// capped by the entry size, even when the entry is just a protection split.
+// limit(unmeasured): VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings.
+func (p *Process) regionTopInfo(at *region) []byte {
+	p.mincorePageWise()
+	const cow, private, empty, shared = 1, 2, 3, 4
+	if at.kind == zeroRegion && !at.touched && !at.purgeable {
+		return le32(0, 0, 0, 0, empty)
+	}
+	id := p.m.vmObject(at)
+	var refs, pages uint32
+	var offsets map[uint64]bool
+	if at.shared != nil {
+		offsets = make(map[uint64]bool)
+	}
+	for _, task := range p.m.procs {
+		if task.exited {
+			continue
+		}
+		for _, r := range task.regions {
+			if r.shared != at.shared || at.shared == nil && r.vmID != id {
+				continue
+			}
+			refs++
+			// A sparse reservation can span most of the address space.
+			add := func(a uint64) {
+				if offsets != nil {
+					off := r.off + (a - r.start)
+					if offsets[off] {
+						return
+					}
+					offsets[off] = true
+				}
+				pages++
+			}
+			if (r.end-r.start)/pageSize > uint64(len(task.mapped)) {
+				for page := range task.mapped {
+					if a := page * pageSize; a >= r.start && a < r.end {
+						add(a)
+					}
+				}
+			} else {
+				for a := r.start; a < r.end; a += pageSize {
+					if task.isMapped(a) {
+						add(a)
+					}
+				}
+			}
+		}
+	}
+	pages = min(pages, uint32((at.end-at.start)/pageSize))
+	switch {
+	case pages == 0 && at.shared != nil && !at.purgeable && p.m.mappedOwner(at.shared) == nil:
+		return le32(0, 0, 0, 0, empty)
+	case at.forked:
+		return le32(id, refs, 0, pages, cow)
+	case refs > 1:
+		return le32(id, refs, 0, pages, shared)
+	default:
+		return le32(id, refs, pages, 0, private)
+	}
+}
+
+// vm_map_query_volatile in XNU visits writable entries at offset zero
+// whose objects may be discarded or have already been emptied.
+func (p *Process) purgeableInfo(out []byte) {
+	var mapped, resident, virtual uint64
+	for _, r := range p.regions {
+		if !r.purgeable || r.volatile != 1 && r.volatile != 2 || r.prot()&2 == 0 || r.into != 0 {
+			continue
+		}
+		virtual += r.end - r.start
+		for page := range p.mapped {
+			a := page * pageSize
+			if a >= r.start && a < r.end {
+				mapped += pageSize
+				resident += pageSize
+			} else if r.vmID != 0 {
+				if other := p.findRegion(a); other != nil && other.vmID == r.vmID {
+					resident += pageSize
+				}
+			}
+		}
+	}
+	copy(out, le64(mapped, resident, virtual))
 }

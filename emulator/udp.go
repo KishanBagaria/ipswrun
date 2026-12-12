@@ -707,11 +707,13 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		p.udpStops(s, "a datagram from a connected socket to a port whose socket does not take it", nil)
 		return -eNOSYS
 	case len(to) == 0 && u.connected:
+		p.m.nstatDatagram(s, nil, len(data))
 		u.failed = eCONNREFUSED
 		s.tell(true, false)
 		p.socketChanged(s)
 		return int64(len(data))
 	case len(to) == 0:
+		p.m.nstatDatagram(s, nil, len(data))
 		return int64(len(data))
 	}
 	r := to[0]
@@ -728,6 +730,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		p.udpStops(s, "a datagram to a socket that receives no more", nil)
 		return -eNOSYS
 	case least > uint64(ru.takes): // lost, and the sender is not told: as measured
+		p.m.nstatDatagram(s, r, len(data))
 		return int64(len(data))
 	case most > uint64(ru.takes), len(ru.waiting) >= 1000, uint64(len(ru.waiting)+1)*256 > uint64(ru.takes): // a Mac told to hold 4096 kept 17 to 22 small ones, and 171 told 32768
 		p.udpStops(s, "a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them", nil)
@@ -766,6 +769,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 		hops = u.kept[[2]uint64{levelSix, 4}]
 	}
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, hops)
+	p.m.nstatDatagram(s, r, len(data))
 	ru.waiting = append(ru.waiting, udpDatagram{data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
 	r.tell(true, false)
 	p.socketChanged(r)
@@ -1716,6 +1720,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 	if errno := p.udpPlaced(s); errno != 0 {
 		return errno, true
 	}
+	p.m.nstatMulticast(s)
 	if !comes {
 		return int64(len(data)), true
 	}
@@ -1734,6 +1739,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 			p.udpStops(s, "a datagram to a group with a socket in it that is connected, bound to an address of the newer domain, or receives no more", nil)
 			return -eNOSYS, true
 		}
+		p.m.nstatMulticast(r)
 		lost, stops := r.udpRoom(len(data))
 		if stops {
 			p.udpStops(s, "a datagram to a socket that holds nearly all it can, or a thousand: where a Mac's begins to lose them", nil)

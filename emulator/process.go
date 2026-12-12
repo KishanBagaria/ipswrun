@@ -161,11 +161,12 @@ const (
 
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
-	noRead     bool // it may never be read (max_protection lacks VM_PROT_READ)
-	readOnly   bool // it may never be written: shared memory with a name that was opened to read only
-	noRun      bool // it may never be run: System V shared memory
-	copied     bool // a copy of the process was made that shares it, which mach_vm_region says of both from then on
-	forked     bool // a copy of the process was made that has a copy of it, or it is that copy: to be copied when written, which madvise(MADV_ZERO) is refused for
+	vmID       uint32 // identity of the backing object, retained across protection splits
+	noRead     bool   // it may never be read (max_protection lacks VM_PROT_READ)
+	readOnly   bool   // it may never be written: shared memory with a name that was opened to read only
+	noRun      bool   // it may never be run: System V shared memory
+	copied     bool   // a copy of the process was made that shares it, which mach_vm_region says of both from then on
+	forked     bool   // a copy of the process was made that has a copy of it, or it is that copy: to be copied when written, which madvise(MADV_ZERO) is refused for
 	start, end uint64
 	kind       regionKind
 	data       []byte
@@ -578,6 +579,7 @@ type Process struct {
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread
 	wqThread        uint64
+	wqOpen          bool
 	pthreadSize     uint64
 	tsdOffset       uint64
 	portOffset      uint64
@@ -1183,7 +1185,7 @@ func (p *Process) materialize(addr uint64) bool {
 	b0 := r.start + (addr-r.start)/blockSize*blockSize
 	b1 := min(b0+blockSize, r.end)
 	if p.pageWise {
-		if anonymousAt(r, addr) {
+		if anonymousAt(r, addr) || r.shared != nil && p.m.mappedOwner(r.shared) == nil {
 			b0 = addr &^ (pageSize - 1)
 			b1 = min(b0+pageSize, r.end)
 		} else if r.kind == fileRegion && r.file == nil {
@@ -1195,6 +1197,7 @@ func (p *Process) materialize(addr uint64) bool {
 		// Memory of no file gets something of its own to be when it is first touched, which
 		// starts where the region then does: as measured (tests/kernel/memory/vmregion.c).
 		r.touched, r.into = true, 0
+		p.m.vmObject(r)
 	}
 	if r.kind == sharedRegion {
 		// Of a mapped file, only the pages the file has: one past its last faults (see

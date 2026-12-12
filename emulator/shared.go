@@ -25,6 +25,7 @@ const (
 // refers to it: a mapping, an open descriptor, a port that names it, or the name shm_open knows
 // it by.
 type sharedMemory struct {
+	vmID uint32
 	data []byte // a whole number of pages
 	refs int
 	// home is the kexts' address of the memory once the host's graphics devices were shown

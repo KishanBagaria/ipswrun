@@ -7,6 +7,7 @@ import "time"
 // the machine's clock, which stands still while the host fetches; the pages brought in for it;
 // and how often a thread of its gave the CPU up to wait.
 type usage struct {
+	events       taskEvents
 	user, system time.Duration
 	since        time.Time // when the thread that has the CPU got to where it is; zero if none has
 	kernel       bool      // it is in the kernel: a system call, a trap, or a fault
@@ -101,4 +102,18 @@ func (u used) bytes() []byte {
 	timeval(16, u.system)
 	copy(out[32:], le64(u.most, 0, 0, 0, u.minor, u.major, 0, 0, 0, 0, 0, 0, u.waits, 0))
 	return out
+}
+
+// taskEvents holds the cumulative counters not already kept for getrusage.
+type taskEvents struct {
+	Sent, Received, Mach, Unix uint64
+}
+
+// XNU task.c saturates each TASK_EVENTS_INFO field at INT32_MAX.
+// limit(diverge): Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption.
+func (p *Process) eventInfo() []byte {
+	u := p.usage
+	e := u.events
+	count := func(n uint64) uint32 { return uint32(min(n, 1<<31-1)) }
+	return le32(count(u.minor+u.major), count(u.major), 0, count(e.Sent), count(e.Received), count(e.Mach), count(e.Unix), count(p.waits))
 }

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "flavor 1 room 7 result 4 count 7\nflavor 1 room 8 result 0 count 8\nflavor 1 room 100 result 0 count 8\nflavor 2 room 7 result 4 count 7\nflavor 2 room 8 result 0 count 8\nflavor 2 room 100 result 0 count 8\nflavor 7 room 7 result 4 count 7\nflavor 21 room 11 result 4 count 11\nflavor 21 room 12 result 0 count 12\nflavor 21 room 100 result 0 count 94\nflavor 23 room 35 result 4 count 35\nflavor 23 room 36 result 0 count 36\nflavor 23 room 100 result 0 count 93\nevents sent 1 received 1 mach 1 unix 1\ncategory 0 count 1\npolicy state 15 result 4\npolicy state 16 result 2\n",
+  "version": "27.2.1"
+}

@@ -1497,6 +1497,7 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 			return nil
 		}
 		t.pthread = base + pageSize + workerStackSize
+		p.wqOpen = true
 	}
 	p.adopt(t, t.pthread)
 	// The events go on the stack under the pthread, a workloop's id in the word before them. There
@@ -1615,4 +1616,36 @@ func (p *Process) unreceived() string {
 		out = append(out, fmt.Sprintf("    %d not received from port %#x%s%s: the first with ids %s", len(q.queue), name, in, from, strings.Join(ids, ", ")))
 	}
 	return strings.Join(out, "\n")
+}
+
+// workq_open initializes a queue once libpthread has registered. A second
+// open leaves its workers in place (pthread_workqueue.c, workqinfo.c).
+func sysWorkqOpen(p *Process, _ []uint64) int64 {
+	if p.wqThread == 0 {
+		return -eINVAL
+	}
+	p.wqOpen = true
+	return 0
+}
+
+// XNU fill_procworkqueue counts parked workers in the total but only
+// scheduled workers as active or blocked.
+// limit(diverge): Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool.
+func (p *Process) workqueueInfo() []byte {
+	var total, running, blocked uint32
+	for _, t := range p.threads {
+		if t.pthread == 0 || t.state == dead {
+			continue
+		}
+		total++
+		if t.state == parked {
+			continue
+		}
+		if t.state == runnable && t.suspendCount == 0 {
+			running++
+		} else {
+			blocked++
+		}
+	}
+	return le32(total, running, blocked, 0)
 }

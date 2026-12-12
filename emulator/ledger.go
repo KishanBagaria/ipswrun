@@ -2,17 +2,6 @@ package emulator
 
 import "math"
 
-// The common prefix of the per-task template in XNU's task.c (arm64
-// releases from macOS 11), measured on macOS 27.2.1. Later entries differ
-// even between the public source and the shipping kernel.
-var ledgerTemplate = [...][3]string{
-	{"cpu_time", "sched", "ns"},
-	{"tkm_private", "physmem", "bytes"},
-	{"tkm_shared", "physmem", "bytes"},
-	{"phys_mem", "physmem", "bytes"},
-	{"wired_mem", "physmem", "bytes"},
-}
-
 // sysLedger follows bsd/kern/sys_generic.c. Copy in a signed count of
 // entries before looking up the process. Only a template has no pid.
 func sysLedger(p *Process, a []uint64) int64 {
@@ -53,22 +42,31 @@ func sysLedger(p *Process, a []uint64) int64 {
 	if r := p.findRegion(out & tbiMask); r == nil || r.deny&protWrite != 0 {
 		return -eFAULT
 	}
-	switch {
-	case cmd == info:
-		p.unimplemented("ledger task ID and complete entry count", a)
-		return -eNOSYS
-	case cmd == template:
-		if n > int32(len(ledgerTemplate)) {
-			p.unimplemented("ledger template beyond wired_mem", a)
+	records := ledgerPrefix
+	if cmd == info || cmd == template && n > int32(len(records)/ledgerRecordSize) {
+		var err error
+		records, err = p.m.taskLedgerTemplate()
+		if err != nil {
+			p.unimplemented("ledger template unavailable: "+err.Error(), a)
 			return -eNOSYS
 		}
-		buf := make([]byte, n*96)
-		for i, item := range ledgerTemplate[:n] {
-			for j, field := range item {
-				copy(buf[i*96+j*32:], field)
-			}
+	}
+	switch {
+	case cmd == info:
+		if task == nil {
+			p.unimplemented("ledger ID of a system task", a)
+			return -eNOSYS
 		}
-		p.write(out, buf)
+		// As in ledger_instantiate, the ID is assigned on task creation,
+		// including exec. The task version counts exactly those creations.
+		// limit(diverge): ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations.
+		buf := make([]byte, 32)
+		copy(buf, "Per-task ledger")
+		p.write(out, append(buf, le64(uint64(task.version), uint64(len(records)/ledgerRecordSize))...))
+		return 0
+	case cmd == template:
+		n = min(n, int32(len(records)/ledgerRecordSize))
+		p.write(out, records[:n*ledgerRecordSize])
 	case n != 1 || task == nil:
 		p.unimplemented("ledger entries beyond task CPU time or for a system task", a)
 		return -eNOSYS

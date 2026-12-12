@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "short error 4\nempty count 5 port 0 mode 3 refs 0 private 0 shared 0 id 0 same 1\none count 5 port 0 mode 2 refs 1 private 1 shared 0 id 1 same 0\ntwo count 5 port 0 mode 2 refs 1 private 2 shared 0 id 1 same 1\nsplit count 5 port 0 mode 4 refs 3 private 0 shared 1 id 1 same 1\ntail count 5 port 0 mode 4 refs 3 private 0 shared 2 id 1 same 1\nshared empty count 5 port 0 mode 3 refs 0 private 0 shared 0 id 0 same 1\nshared touched count 5 port 0 mode 2 refs 1 private 1 shared 0 id 1 same 0\n",
+  "version": "27.2.1"
+}

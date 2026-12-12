@@ -48,3 +48,67 @@ func TestProcessorSetControl(t *testing.T) {
 		}
 	})
 }
+
+func TestProcessorSetTaskRights(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, err := p.m.newProcess(p.exePath, p.exe, GuestExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := kernelPort{kind: kindPsetControl}
+		body := func(flavor uint32) []byte { return append(make([]byte, 32), le32(flavor)...) }
+		for flavor := uint32(0); flavor < 4; flavor++ {
+			r, ok := k.request(p, 4010, body(flavor))
+			if !ok || !r.complex || len(r.memory) != 1 || len(r.memory[0].data) != 8 || le.Uint32(r.body[16:]) != 2 || le.Uint32(r.body[28:]) != 2 {
+				t.Fatalf("flavor %d: %+v", flavor, r)
+			}
+			for i, task := range []*Process{p, q} {
+				name := le.Uint32(r.memory[0].data[4*i:])
+				want := []*port{task.task, task.taskRead, task.taskInspect, task.taskName}[flavor]
+				if want == nil || p.names[name].port != want {
+					t.Fatalf("flavor %d, task %d: wrong right", flavor, i)
+				}
+			}
+		}
+		if r, ok := k.request(p, 4010, body(4)); !ok || r.complex || le.Uint32(r.body[8:]) != kernInvalidArg {
+			t.Fatal("accepted unknown task flavor")
+		}
+		q.exited = true
+		defer func() { q.exited = false }()
+		r, ok := k.request(p, 4005, make([]byte, 24))
+		if !ok || len(r.memory) != 1 || len(r.memory[0].data) != 4 || p.names[le.Uint32(r.memory[0].data)].port != p.task {
+			t.Fatal("legacy query did not return only live task control rights")
+		}
+	})
+}
+
+func TestTaskPolicyUsesCallerPrivilege(t *testing.T) {
+	caller, target := &Process{uid: 501}, &Process{}
+	k := kernelPort{kind: kindTask, of: target, at: &target.taskRead}
+	body := append(make([]byte, 32), le32(4, 16, 0)...)
+	r, ok := k.request(caller, 3421, body)
+	if !ok || r.none || le.Uint32(r.body[8:]) != 2 {
+		t.Fatalf("unprivileged policy result: %+v", r)
+	}
+	caller.uid, target.uid = 0, 501
+	if r, ok = k.request(caller, 3421, body); !ok || !r.none {
+		t.Fatal("unmodeled privileged policy should stop")
+	}
+}
+
+func TestPurgeableTaskInfo(t *testing.T) {
+	p := &Process{mapped: map[uint64]struct{}{1: {}, 2: {}, 3: {}, 4: {}}}
+	p.regions = []*region{
+		{start: pageSize, end: 2 * pageSize, vmID: 1, purgeable: true, volatile: 1},
+		{start: 2 * pageSize, end: 3 * pageSize, vmID: 1, purgeable: true, volatile: 1, into: pageSize},
+		{start: 3 * pageSize, end: 4 * pageSize, vmID: 2, purgeable: true, volatile: 1, deny: protWrite},
+		{start: 4 * pageSize, end: 5 * pageSize, vmID: 3, purgeable: true},
+		{start: 5 * pageSize, end: 7 * pageSize, vmID: 4, purgeable: true, volatile: 2},
+	}
+	var buf [24]byte
+	p.purgeableInfo(buf[:])
+	if !slices.Equal(buf[:], le64(pageSize, 2*pageSize, 3*pageSize)) {
+		t.Fatalf("volatile pmap, resident, virtual: %x", buf)
+	}
+}

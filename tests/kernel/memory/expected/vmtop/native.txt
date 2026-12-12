@@ -1,0 +1,8 @@
+short error 4
+empty count 5 port 0 mode 3 refs 0 private 0 shared 0 id 0 same 1
+one count 5 port 0 mode 2 refs 1 private 1 shared 0 id 1 same 0
+two count 5 port 0 mode 2 refs 1 private 2 shared 0 id 1 same 1
+split count 5 port 0 mode 4 refs 3 private 0 shared 1 id 1 same 1
+tail count 5 port 0 mode 4 refs 3 private 0 shared 2 id 1 same 1
+shared empty count 5 port 0 mode 3 refs 0 private 0 shared 0 id 0 same 1
+shared touched count 5 port 0 mode 2 refs 1 private 1 shared 0 id 1 same 0

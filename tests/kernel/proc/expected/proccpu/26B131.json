@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "sysctl.proc_cputype format 80e00001 I\n0: 0 0 4 100000c\n1: 0 0 4 100000c\n2: 0 0 4 100000c\n3: 0 0 4 100000c\n4: -1 22 4 ffffffff\n5: -1 22 4 ffffffff\n6: -1 12 0 ffffffff\nsysctl.proc_native format 80e00002 I\n0: 0 0 4 1\n1: -1 21 4 ffffffff\n2: -1 21 4 ffffffff\n3: -1 21 4 ffffffff\n4: -1 21 4 ffffffff\n5: -1 21 4 ffffffff\n6: -1 21 3 ffffffff\n",
+  "version": "27.2.1"
+}

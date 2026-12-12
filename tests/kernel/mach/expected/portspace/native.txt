@@ -1,0 +1,3 @@
+mask 0xff, next 0, reserved 0 0
+100 new names including one with two rights: 100, table grew: 1
+released names: 100, capacity retained: 1

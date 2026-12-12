@@ -82,10 +82,15 @@ func migTaskPolicySet(p *Process, body []byte) migReply {
 // tell is KERN_INVALID_ARGUMENT; what is usual of the tiers, and the other flavours it has
 // (suppression and state), stop.
 func migTaskPolicyGet(p *Process, body []byte) migReply {
+	return p.taskPolicyGet(p, body)
+}
+
+func (p *Process) taskPolicyGet(caller *Process, body []byte) migReply {
 	if len(body) < 44 {
 		return migReply{none: true}
 	}
 	flavor, room, usual := le.Uint32(body[32:]), le.Uint32(body[36:]), le.Uint32(body[40:]) != 0
+	p.note("  task_policy_get flavor %d room %d default %t", flavor, room, usual)
 	var words []uint32
 	switch flavor {
 	case policyCategory:
@@ -96,7 +101,17 @@ func migTaskPolicyGet(p *Process, body []byte) migReply {
 		if words = p.policy.kept(flavor)[:]; usual && room >= 2 {
 			return migReply{none: true}
 		}
-	case 3, 4:
+	case 4: // TASK_POLICY_STATE, task_policy.c checks the caller after the count.
+		if room < 16 {
+			return migCode(kernInvalidArg)
+		}
+		if caller.uid != 0 {
+			const kernProtectionFailure = 2
+			return migCode(kernProtectionFailure)
+		}
+		// No task importance graph or effective policy bitfields yet.
+		return migReply{none: true}
+	case 3:
 		return migReply{none: true}
 	default:
 		return migCode(kernInvalidArg)

@@ -37,29 +37,25 @@ func (t taskToken) request(p *Process, id uint32, body []byte) (migReply, bool) 
 		return migCode(kernInvalidArg), true
 	case t.of.exited:
 		return migCode(kernNotFound), true
-	case t.of != p && p.uid == 0:
-		// Root is given each of the four, as measured where System Integrity Protection is off.
-		switch flavor {
-		case 0:
-			return migPort(p.kernelRightTo(&t.of.task, kernelPort{kind: kindTask, of: t.of})), true
-		case 1:
-			return migPort(p.kernelRightTo(&t.of.taskRead, kernelPort{kind: kindTask, of: t.of})), true
-		case 2:
-			return migPort(p.kernelRightTo(&t.of.taskInspect, kernelPort{kind: kindTaskInspect, of: t.of})), true
-		}
-		return migPort(p.kernelRightTo(&t.of.taskName, kernelPort{kind: kindTaskName, of: t.of})), true
-	case t.of != p && flavor != 3:
+	case t.of != p && p.uid != 0 && flavor != 3:
 		return migCode(kernDenied), true
-	case t.of != p:
-		return migPort(p.kernelRightTo(&t.of.taskName, kernelPort{kind: kindTaskName, of: t.of})), true
 	}
+	return migPort(p.taskRight(t.of, flavor)), true
+}
+
+// taskRight gives the caller one send right after the caller's access and
+// the flavor have been checked. Each task has a separate port per flavor.
+func (p *Process) taskRight(of *Process, flavor uint32) uint32 {
 	switch flavor {
 	case 0:
-		return migPort(p.kernelSelf(&p.task, kindTask)), true
+		return p.kernelRightTo(&of.task, kernelPort{kind: kindTask, of: of})
 	case 1:
-		return migPort(p.kernelSelf(&p.taskRead, kindTask)), true
+		return p.kernelRightTo(&of.taskRead, kernelPort{kind: kindTask, of: of})
 	case 2:
-		return migPort(p.kernelRightTo(&p.taskInspect, kernelPort{kind: kindTaskInspect, of: p})), true
+		return p.kernelRightTo(&of.taskInspect, kernelPort{kind: kindTaskInspect, of: of})
+	case 3:
+		return p.kernelRightTo(&of.taskName, kernelPort{kind: kindTaskName, of: of})
+	default:
+		panic("invalid task flavor")
 	}
-	return migPort(p.kernelRightTo(&p.taskName, kernelPort{kind: kindTaskName, of: p})), true
 }

@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -48,4 +49,49 @@ func TestLedgerUnmodeledData(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestLedgerTemplate(t *testing.T) {
+	last := ledgerRecord("fs_metadata_writes", "res", "bytes")
+	build := func(name string, tail int) (raw, public []byte) {
+		public = bytes.Join([][]byte{ledgerPrefix, ledgerRecord(name, "physmem", "bytes"), last}, nil)
+		for i := 0; i < len(public); i += ledgerRecordSize {
+			raw = append(raw, public[i:i+ledgerRecordSize]...)
+			raw = append(raw, bytes.Repeat([]byte{0xa5}, tail)...)
+		}
+		return raw, public
+	}
+	first, want := build("internal", 24)
+	second, _ := build("frozen_to_swap", 16)
+	for _, tail := range []int{16, 24, 32} {
+		raw, _ := build("internal", tail)
+		raw = append(ledgerRecord("cpu_time", "sched", "ns"), raw...)
+		if got, err := kernelLedgerTemplate(raw); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("private tail %d: got %d bytes, err %v", tail, len(got), err)
+		}
+	}
+	dup, _ := build("cpu_time", 24)
+	for _, bad := range [][]byte{nil, first[:len(first)-1], dup, append(first, second...)} {
+		if _, err := kernelLedgerTemplate(bad); err == nil {
+			t.Errorf("accepted incomplete or ambiguous %d-byte input", len(bad))
+		}
+	}
+}
+
+func TestProcessCeiling(t *testing.T) {
+	p := &Process{uid: 501, m: &Machine{}, rlimits: map[uint64][2]uint64{rlimitNproc: {2, 2}}}
+	child := &Process{uid: p.uid, parent: p, exited: true}
+	p.m.procs = []*Process{p, child, {uid: 502}}
+	if !p.processLimitReached() {
+		t.Error("unreaped child did not count")
+	}
+	child.reaped = true
+	if p.processLimitReached() {
+		t.Error("reaped child or other user counted")
+	}
+	p.uid = 0
+	p.rlimits[rlimitNproc] = [2]uint64{0, 0}
+	if p.processLimitReached() {
+		t.Error("per-user limit applied to root")
+	}
 }

@@ -1,7 +1,6 @@
 package emulator
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 )
@@ -24,7 +23,7 @@ import (
 //     entitlement and is not root, and it was not measured, as no program made here can carry
 //     the entitlement.
 //   - watching guest TCP and UDP sources and removing them, and queries of
-//     an empty source set. Reports of live counters and descriptions stop.
+//     loopback UDP packet and byte counts. Live descriptions stop.
 //   - a kind there is none of: EINVAL, as measured of 9999.
 //
 // Every other request stops.
@@ -50,8 +49,7 @@ func (p *Process) nstatSend(f *socketFD, data []byte) int64 {
 	case kind == 1003 || kind == 1004 || kind == 1005 || kind == 1007 || kind == 1009:
 		errno = p.nstatQuery(f.sock, request, kind)
 	case kind == 1001:
-		p.controlStops(f.sock, fmt.Sprintf("the request %d (%x) to the network's statistics", kind, request), nil)
-		return -eNOSYS
+		errno = p.nstatAdd(f.sock, request)
 	default:
 		errno = eINVAL
 	}
@@ -129,6 +127,7 @@ func (p *Process) nstatOpened(s *socket, provider uint32) {
 
 func (p *Process) nstatClosed(s *socket) {
 	delete(p.m.nstatSources, s.pair.id)
+	delete(p.m.udpCounts, s.pair.id)
 	if p.m.closing {
 		return
 	}
@@ -192,6 +191,9 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	}
 	ref := le.Uint64(req[16:])
 	refs := s.proto.(*kernControl).nstat.Refs
+	if kind == 1004 && len(refs) != 0 {
+		return p.nstatCounts(s, refs, ref, le.Uint64(req))
+	}
 	for id, source := range refs {
 		if ref == source && kind == 1003 {
 			delete(refs, id)
@@ -209,4 +211,32 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	}
 	p.nstatQueue(s, append(le64(le.Uint64(req)), le32(0, 16)...))
 	return 0
+}
+
+// nstat_client_handle_add_request and nstat_lookup_entry in ntstat.c.
+// The TCP, UDP, QUIC and generic providers do not offer individual lookup.
+func (p *Process) nstatAdd(s *socket, req []byte) uint32 {
+	if len(req) < 24 || len(req)-24 > 2048 {
+		return eINVAL
+	}
+	provider, param := le.Uint32(req[16:]), req[24:]
+	switch provider {
+	case 2, 3, 4, 5, 8, 9, 10:
+		return eNOTSUP
+	case 1:
+		if len(param) < 60 || param[1] == 0 {
+			return eINVAL
+		}
+	case 6:
+		if len(param) < 16 || le.Uint64(param) < 1024*1024 {
+			return eINVAL
+		}
+		if p.cache.Platform.Embedded() && p.uid != 0 && !p.hasEntitlementAny("com.apple.private.network.statistics") {
+			return ePERM
+		}
+	default:
+		return eNOENT
+	}
+	p.controlStops(s, "statistics for an individual route or interface", []uint64{uint64(provider)})
+	return eNOSYS
 }

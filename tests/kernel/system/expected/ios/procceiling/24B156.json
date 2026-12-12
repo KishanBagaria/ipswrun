@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "kern.maxproc 0 size 4 by name 0 same 1\nkern.maxprocperuid 0 size 4 by name 0 same 1\nlimits soft 1 hard 1\nclamped soft 1 hard 1\nspawn 35\n",
+  "version": "27.2.1"
+}

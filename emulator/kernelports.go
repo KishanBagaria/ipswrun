@@ -79,12 +79,20 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return migReply{}, false
 	}
 	kind := routineKind(id)
+	if id == 3421 && k.of != nil && (k.kind == kindTask || k.kind == kindTaskInspect || k.kind == kindTaskName) {
+		// ipc_tt.c accepts inspect or stronger rights, and a task name
+		// only for clients entitled to read policy through it.
+		if k.kind == kindTaskName && !p.hasEntitlementAny("com.apple.private.task_policy") {
+			return migCode(kernInvalidArg), true
+		}
+		return k.of.taskPolicyGet(p, body), true
+	}
 	if k.kind == kindTaskInspect || k.kind == kindTaskName {
 		// What a port to look at a task by, or only to name it by, answers of it via task_info
 		// (3405), as measured on macOS 27.2 of a process's own, of another of the same user's
 		// and, as root, of a daemon's (tests/kernel/mach/inspectport.c, taskname.c): what the
 		// task's own port answers, of every flavour but 17 (TASK_DYLD_INFO) and 34, which are
-		// KERN_INVALID_ARGUMENT. Any other request stops.
+		// KERN_INVALID_ARGUMENT. Other requests except task_policy_get above stop.
 		const taskInfo = 3405
 		if id != taskInfo || len(body) < 36 {
 			return migReply{}, false
@@ -123,6 +131,28 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return migReply{}, false
 	}
 	switch id {
+	case 4005, 4010:
+		// processor_set_tasks[_with_flavor] in XNU processor.c requires
+		// the control right. A set name alone fails (psetpriv.c).
+		var flavor uint32
+		if id == 4010 {
+			if len(body) != 36 {
+				return migReply{}, false
+			}
+			flavor = le.Uint32(body[32:])
+		} else if len(body) != 24 {
+			return migReply{}, false
+		}
+		if k.kind != kindPsetControl || flavor > 3 {
+			return migCode(kernInvalidArg), true
+		}
+		// limit(unmeasured): XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter.
+		var names []byte
+		p.note("  processor_set_tasks flavor %d", flavor)
+		for _, task := range p.m.live() {
+			names = le.AppendUint32(names, p.taskRight(task, flavor))
+		}
+		return migPortArray(names), true
 	case 420:
 		// XNU host.c and ipc_host.c: either set port names the set,
 		// but only a privileged host port can obtain the control right.
@@ -155,8 +185,7 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 			return migCode(kernInvalidArg), true
 		}
 		names := le32(p.kernelSelf(&p.m.pset, kindPsetName))
-		reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(1), ndr, le32(1))
-		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
+		return migPortArray(names), true
 	}
 	if k.kind == kindPsetControl && kind == kindPsetName {
 		kind = kindPsetControl
@@ -203,7 +232,7 @@ func (k kernelPort) read(p *Process, id uint32, body []byte) (migReply, bool) {
 			return migCode(kernInvalidArg), true
 		}
 		return p.vmMapInto(k.of, body), true
-	case k.kind == kindTask && k.at == &k.of.taskRead && (id == taskInfo || id == vmRegion):
+	case k.kind == kindTask && k.at == &k.of.taskRead && (id == taskInfo || id == vmRegion || id == 3235):
 		return migRoutines[id](k.of, body), true
 	case k.kind == kindTask && k.at == &k.of.taskRead && id == taskThreads:
 		var names []byte
@@ -212,9 +241,7 @@ func (k kernelPort) read(p *Process, id uint32, body []byte) (migReply, bool) {
 				names = append(names, le32(p.kernelRightTo(&t.read, kernelPort{kind: kindThread, of: k.of, thread: t}))...)
 			}
 		}
-		count := uint32(len(names) / 4)
-		reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(count), ndr, le32(count))
-		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
+		return migPortArray(names), true
 	case k.kind == kindThread && k.at == &k.thread.read && id == threadInfo:
 		k.of.target = k.thread
 		return migThreadInfo(k.of, body), true
@@ -457,16 +484,13 @@ func migPortsLookup(p *Process, body []byte) migReply {
 		}
 		return migReply{body: reply, complex: true}
 	}
-	// One array of ports beside the message, which the caller is given memory for, and how many.
-	reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(portsKept), ndr, le32(portsKept))
-	return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}
+	return migPortArray(names)
 }
 
 // migTaskThreads is task_threads(task, &list, &count) (Mach routine 3402): returns send rights
 // for every live thread of the task in an out-of-line port array, as measured on macOS 27.2.1.
 func migTaskThreads(p *Process, _ []byte) migReply {
 	var names []byte
-	var count uint32
 	for _, t := range p.threads {
 		if t.state == dead {
 			continue
@@ -474,8 +498,13 @@ func migTaskThreads(p *Process, _ []byte) migReply {
 		name := p.threadSelf(t)
 		t.port = name
 		names = append(names, le32(name)...)
-		count++
 	}
+	return migPortArray(names)
+}
+
+// migPortArray carries one out-of-line array of send rights and its count.
+func migPortArray(names []byte) migReply {
+	count := uint32(len(names) / 4)
 	reply := slices.Concat(le32(1), le64(0), []byte{0, 1, moveSend, portArray}, le32(count), ndr, le32(count))
 	var mem []outOfLine
 	if len(names) > 0 {

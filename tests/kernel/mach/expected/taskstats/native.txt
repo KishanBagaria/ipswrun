@@ -1,0 +1,17 @@
+flavor 1 room 7 result 4 count 7
+flavor 1 room 8 result 0 count 8
+flavor 1 room 100 result 0 count 8
+flavor 2 room 7 result 4 count 7
+flavor 2 room 8 result 0 count 8
+flavor 2 room 100 result 0 count 8
+flavor 7 room 7 result 4 count 7
+flavor 21 room 11 result 4 count 11
+flavor 21 room 12 result 0 count 12
+flavor 21 room 100 result 0 count 94
+flavor 23 room 35 result 4 count 35
+flavor 23 room 36 result 0 count 36
+flavor 23 room 100 result 0 count 93
+events sent 1 received 1 mach 1 unix 1
+category 0 count 1
+policy state 15 result 4
+policy state 16 result 2

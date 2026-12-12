@@ -48,6 +48,7 @@ type Machine struct {
 	jobMonitors    map[*Process][]*port           // the ports that are told when a job ends (see jobEnded)
 	marks          map[string]map[uint32]bool     // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
 	nstatSources   map[uint64]uint32              // guest TCP/UDP sockets by socket pair ID (see nstat.go)
+	udpCounts      map[uint64]udpCounters         // UDP traffic by socket pair ID (see nstat.go)
 	nstatWatchers  map[*socket]bool               // control sockets watching these sources
 	agentSessions  []*kernControl                 // the connections to the network's agents (see netagents.go)
 	default6       uint32                         // the interface that is the default of the newer domain, once root has set it
@@ -183,6 +184,7 @@ type Machine struct {
 	polls               []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
 	multicastRoute      bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
 	eventID             uint32                   // how many events the kernel has told of on its event sockets: the last one's number
+	vmObjectID          uint32                   // last opaque VM object name assigned by this machine
 	pipes               uint64                   // how many pipes were ever made: the next one's number
 	psetControl         *port                    // default processor set control port
 	host, clocks, pset  *port                    // the host's, clock's, and default processor set name ports, while any process has a right to them (see kernelports.go)

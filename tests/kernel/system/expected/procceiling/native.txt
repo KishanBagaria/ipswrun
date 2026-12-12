@@ -1,0 +1,6 @@
+kern.maxproc 0 size 4 by name 0 same 1
+kern.maxprocperuid 0 size 4 by name 0 same 1
+limits soft 1 hard 1
+clamped soft 1 hard 1
+spawn 35
+fork 35

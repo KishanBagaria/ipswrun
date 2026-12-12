@@ -1193,6 +1193,7 @@ func (p *Process) hand(q *port, m message) int64 {
 	case m.auxRcvSize >= 8:
 		p.write(m.auxRcv, make([]byte, 8)) // its header, saying there is none
 	}
+	p.usage.events.Received++
 	p.note("  mach_msg id %d received from port %#x: %d bytes", le.Uint32(next.data[20:]), q.name, len(next.data))
 	return 0
 }

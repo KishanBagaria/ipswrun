@@ -830,9 +830,7 @@ func (p *Process) taskInfo() []byte {
 	le.PutUint64(b[32:], userTicks)
 	le.PutUint64(b[40:], sysTicks)
 	le.PutUint32(b[48:], 1) // POLICY_TIMESHARE
-	le.PutUint32(b[52:], uint32(u.minor+u.major))
-	le.PutUint32(b[56:], uint32(u.major))
-	le.PutUint32(b[80:], uint32(u.waits))
+	copy(b[52:84], p.eventInfo())
 	le.PutUint32(b[84:], uint32(nThreads))
 	le.PutUint32(b[88:], uint32(nRunning))
 	le.PutUint32(b[92:], 31) // BASEPRI_DEFAULT

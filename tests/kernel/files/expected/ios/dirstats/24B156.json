@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "d totals 0 0/0/0 extended 0 match 1 stats v0 0 match 1\nd key 0 cleared 1\nd totals 0 2/4096/0 extended 0 match 1 stats v3 0 match 1\nd key 0 cleared 1\nd/sub totals 0 1/4096/0 extended 0 match 1 stats v1 0 match 1\nd/sub key 0 cleared 1\nd/sub/file totals 22 0/0/0 extended 22 match 1 stats v2 22 match 0\nd/sub/file key 0 cleared 1\nmaintained only 45 extended 45\nbad flags 22 dev 45 null 25\nd totals 0 1/0/0 extended 0 match 1 stats v2 0 match 1\nd key 0 cleared 1\n",
+  "version": "27.2.1"
+}

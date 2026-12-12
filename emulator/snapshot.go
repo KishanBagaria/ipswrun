@@ -164,6 +164,7 @@ type threadRegsSnap struct {
 }
 
 type regionSnap struct {
+	VMID                    uint32
 	NoRead, ReadOnly, NoRun bool
 	Copied, Forked          bool
 	Start, End              uint64
@@ -358,6 +359,7 @@ type snapFD struct {
 }
 
 type snapShared struct {
+	VMID  uint32
 	ID    uint32
 	Size  uint64           // what the memory holds room for, all of it zero but Pages
 	Pages []snapStoreChunk // its pages that are not all zero: most of a mapped file's room is never written
@@ -903,6 +905,7 @@ type snapProcess struct {
 	IOPolicies      map[[2]uint32]uint32
 	ThreadStart     uint64
 	WQThread        uint64
+	WQOpen          bool
 	PthreadSize     uint64
 	TSDOffset       uint64
 	PortOffset      uint64
@@ -915,6 +918,7 @@ type snapProcess struct {
 	Stderr     string
 	UsageUser  time.Duration
 	UsageSys   time.Duration
+	TaskEvents taskEvents
 	UsageMinor uint64
 	UsageMajor uint64
 	UsagePeak  int
@@ -1316,6 +1320,7 @@ type snapshotMachine struct {
 	JobMonitors       map[uint32][]uint32
 	Marks             map[string]map[uint32]bool
 	NstatSources      map[uint64]uint32
+	UDPCounts         map[uint64]udpCounters
 	AgentSessions     []*snapKernControl
 	Default6          uint32
 	ExceptionsID      uint32
@@ -1394,6 +1399,7 @@ type snapshotMachine struct {
 	Polls          []snapCarried
 	MulticastRoute bool
 	EventID        uint32
+	VMObjectID     uint32
 	PipeCounter    uint64
 	HostPortID     uint32
 	ClocksPortID   uint32
@@ -1947,6 +1953,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Caches:            m.caches,
 		MulticastRoute:    m.multicastRoute,
 		EventID:           m.eventID,
+		VMObjectID:        m.vmObjectID,
 		PipeCounter:       m.pipes,
 		HostPortID:        e.portID(m.host),
 		ClocksPortID:      e.portID(m.clocks),
@@ -2089,6 +2096,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 
 	// Agent sessions & controls.
 	sm.NstatSources = maps.Clone(m.nstatSources)
+	sm.UDPCounts = maps.Clone(m.udpCounts)
 	for _, kc := range m.agentSessions {
 		sm.AgentSessions = append(sm.AgentSessions, e.encodeKernControl(kc))
 	}
@@ -2933,6 +2941,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		IOPolicies:      maps.Clone(p.iopolicies),
 		ThreadStart:     p.threadStart,
 		WQThread:        p.wqThread,
+		WQOpen:          p.wqOpen,
 		PthreadSize:     p.pthreadSize,
 		TSDOffset:       p.tsdOffset,
 		PortOffset:      p.portOffset,
@@ -2944,6 +2953,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Stderr:          p.stderr.String(),
 		UsageUser:       p.usage.user,
 		UsageSys:        p.usage.system,
+		TaskEvents:      p.usage.events,
 		UsageMinor:      p.usage.minor,
 		UsageMajor:      p.usage.major,
 		UsagePeak:       p.usage.peak,
@@ -3138,7 +3148,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		rs := regionSnap{
 			NoRead: r.noRead, ReadOnly: r.readOnly, NoRun: r.noRun, Copied: r.copied, Forked: r.forked,
 			Start: r.start, End: r.end, Kind: r.kind, SharedID: e.sharedID(r.shared),
-			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched,
+			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched, VMID: r.vmID,
 			Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, Volatile: r.volatile, Tag: r.tag,
 		}
 		if r.file != nil {
@@ -3525,7 +3535,7 @@ func (e *snapEncoder) encodeSpans() []snapSpan {
 func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
-		out[id-1] = snapShared{ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
+		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
 	}
 	return out
 }
@@ -3996,6 +4006,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		resolver:             s.state.Resolver,
 		multicastRoute:       s.state.MulticastRoute,
 		eventID:              s.state.EventID,
+		vmObjectID:           s.state.VMObjectID,
 		pipes:                s.state.PipeCounter,
 		seen:                 map[fileID]string{},
 		lockNames:            maps.Clone(s.state.LockNames),
@@ -4278,6 +4289,7 @@ func (d *snapDecoder) decode() error {
 			s = &sharedMemory{}
 			m.shared = append(m.shared, s)
 		}
+		s.vmID = sh.VMID
 		s.refs, s.mode, s.uid, s.gid, s.sized = sh.Refs, sh.Mode, sh.UID, sh.GID, sh.Sized
 		d.shareds[sh.ID] = s
 	}
@@ -4481,6 +4493,7 @@ func (d *snapDecoder) decode() error {
 		m.polls = append(m.polls, d.decodeCarried(c))
 	}
 	m.nstatSources = maps.Clone(sm.NstatSources)
+	m.udpCounts = maps.Clone(sm.UDPCounts)
 	for _, skc := range sm.AgentSessions {
 		m.agentSessions = append(m.agentSessions, d.decodeKernControl(skc))
 	}
@@ -5482,6 +5495,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
 	p.managed = ps.Managed
 	p.iopolicies = cloneMapOrNew(ps.IOPolicies)
+	p.wqOpen = ps.WQOpen
 	p.threadStart, p.wqThread, p.pthreadSize = ps.ThreadStart, ps.WQThread, ps.PthreadSize
 	p.tsdOffset, p.portOffset, p.dispatchQOffset = ps.TSDOffset, ps.PortOffset, ps.DispatchQOffset
 	p.log = slices.Clone(ps.Log)
@@ -5490,7 +5504,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.entropy = ps.Entropy
 	p.stdout.WriteString(ps.Stdout)
 	p.stderr.WriteString(ps.Stderr)
-	p.usage = usage{user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
+	p.usage = usage{events: ps.TaskEvents, user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
 	p.charged = ps.Charged
 	p.childrenUsed = used{
 		user: time.Duration(ps.ChildUsed.User), system: time.Duration(ps.ChildUsed.System),
@@ -5618,7 +5632,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		r := &region{
 			noRead: rs.NoRead, readOnly: rs.ReadOnly, noRun: rs.NoRun, copied: rs.Copied, forked: rs.Forked,
 			start: rs.Start, end: rs.End, kind: rs.Kind, shared: d.shared(rs.SharedID),
-			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched,
+			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched, vmID: rs.VMID,
 			behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, volatile: rs.Volatile, tag: rs.Tag,
 		}
 		switch rs.DataKind {

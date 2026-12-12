@@ -2,11 +2,12 @@ package emulator
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
 // Keep live subscriptions inside the emulated machine. A second guest opens
-// the sockets and no network traffic is required.
+// the sockets and sends a datagram to its own isolated loopback.
 func TestNstatGuestSources(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
@@ -53,6 +54,25 @@ func TestNstatGuestSources(t *testing.T) {
 		expect(7, 0, 0, 16)
 		udpFD := q.result(t, "socket", domainSix, socketDatagram, 0)
 		expect(0, 0, 10001, 32, 2, 0, nstatUDP, 0)
+		q.write(dataAddr, (&udp{six: true}).address(12345, false, false))
+		q.write(dataAddr+32, []byte("ping"))
+		if n := q.result(t, "sendto", uint64(udpFD), dataAddr+32, 4, 0, dataAddr, 28); n != 4 {
+			t.Fatalf("sendto: %d", n)
+		}
+		p.write(dataAddr, append(append(le64(7), le32(1004, 24)...), le64(^uint64(0))...))
+		if _, _, stop := p.trap(number(t, "write"), fd, dataAddr, 24); !strings.Contains(stop, "outside isolated unicast UDP") {
+			t.Fatalf("poll including TCP: %q", stop)
+		}
+		send(1004, 2)
+		if n := p.result(t, "read", fd, dataAddr, 160); n != 144 || p.u64(dataAddr+48) != 1 || p.u64(dataAddr+56) != 4 {
+			t.Fatalf("UDP counts: %d bytes, tx %d packets %d bytes", n, p.u64(dataAddr+48), p.u64(dataAddr+56))
+		}
+		id := q.fds[uint64(udpFD)].(*socketFD).sock.pair.id
+		snap, err := p.m.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
 		s := p.fds[fd].(*socketFD).sock
 		var e snapEncoder
 		state := e.encodeKernControl(s.proto.(*kernControl))
@@ -65,10 +85,13 @@ func TestNstatGuestSources(t *testing.T) {
 		}
 		q.closeFD(uint64(tcpFD))
 		q.closeFD(uint64(udpFD))
+		if got := snap.state.UDPCounts[id]; got != (udpCounters{TxPackets: 1, TxBytes: 4}) {
+			t.Fatalf("snapshot lost UDP counts: %+v", got)
+		}
 		send(1007, ^uint64(0))
 		expect(7, 0, 0, 16)
 		p.closeFD(fd)
-		if len(p.m.nstatWatchers) != 0 || len(p.m.nstatSources) != 0 {
+		if len(p.m.nstatWatchers) != 0 || len(p.m.nstatSources) != 0 || len(p.m.udpCounts) != 0 {
 			t.Fatal("statistics sources or watchers survived last close")
 		}
 	})

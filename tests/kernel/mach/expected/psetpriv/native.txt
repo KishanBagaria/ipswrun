@@ -3,3 +3,9 @@ wrong host 4
 wrong set 4
 null set 4
 default set 4
+tasks via name 4
+flavor 0 via name 4
+flavor 1 via name 4
+flavor 2 via name 4
+flavor 3 via name 4
+flavor 4 via name 4

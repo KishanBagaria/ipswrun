@@ -1,4 +1,5 @@
-// Read the task ledger's stable prefix. No writable limit argument is supplied.
+// Read the per-task template and the caller's own ledger. No writable
+// limit argument is supplied.
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,6 +49,15 @@ int main(void) {
 	printf("template empty %d\n", ledger(2, 0, &n, NULL));
 	n = 1;
 	printf("template bad out %d\n", ledger(2, 0, &n, NULL));
+	struct {char name[32]; int64_t id, count;} info = {0}, again = {0};
+	if (ledger(0, pid, &info, NULL) || ledger(0, pid, &again, NULL)) return 1;
+	printf("info %s stable %d\n", info.name, info.id == again.id && info.id > 0);
+	struct {char name[32], group[32], units[32];} table[256] = {0};
+	n = 256;
+	if (ledger(2, (uintptr_t)table, &n, NULL) || n < 1 || n > 256) return 2;
+	printf("all %d matches %d\n", n, info.count == n);
+	for (int i = 0; i < n; ++i)
+		printf("%s %s %s\n", table[i].name, table[i].group, table[i].units);
 	entry(1, pid);
 	entry(4, pid);
 	return 0;

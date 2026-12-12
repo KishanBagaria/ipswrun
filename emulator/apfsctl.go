@@ -10,6 +10,8 @@ import (
 // and directions are part of the ioctl numbers, as in XNU fsctl_internal.
 const (
 	fsctlMaintainSize   = 0x80084a02
+	fsctlGetDirSize     = 0x40184a03
+	fsctlGetDirSizeExt  = 0xc0284a20
 	fsctlInternalFlags  = 0x40084a25
 	fsctlFastPromote    = 0x80044a2c
 	fsctlDevByRole      = 0xc1044a50
@@ -73,6 +75,8 @@ func (p *Process) apfsControl(kind ctlKind, name string, mode uint16, byPath boo
 		return unsupported()
 	}
 	switch cmd {
+	case fsctlGetDirSize, fsctlGetDirSizeExt:
+		return p.apfsReadStats(kind, name, mode, byPath, cmd, data, req, a)
 	case fsctlDevByRole:
 		// limit(unmeasured): APFS's get-dev-by-role entitlement and the device path for a volume group are from the release kernelcache. Only the refusal was measured natively.
 		if !p.hasEntitlementAny("com.apple.apfs.get-dev-by-role") {
@@ -162,6 +166,8 @@ func (p *Process) apfsControl(kind ctlKind, name string, mode uint16, byPath boo
 			switch {
 			case version > 3 || op > 3 || flags > 0x1ff:
 				return -eINVAL
+			case op == 0 || op == 2:
+				return p.apfsReadStats(kind, name, mode, byPath, cmd, data, req, a)
 			case version == 1 && op == 1 && flags == 28:
 				// limit(unmeasured): the container statistics options refused on macOS have not been measured on iOS.
 				return -eNOTSUP
@@ -199,4 +205,127 @@ func (p *Process) apfsControl(kind ctlKind, name string, mode uint16, byPath boo
 		p.write(data, req)
 	}
 	return 0
+}
+
+// APFS GET_DIR_SIZE, GET_DIR_SIZE_EXT and DIR_STATS_OP share a query.
+// A directory without maintained statistics gets a fresh count and size
+// with generation zero. Operation 2 asks only for a statistics key.
+func (p *Process) apfsReadStats(kind ctlKind, name string, mode uint16, byPath bool, cmd, data uint64, req []byte, a []uint64) int64 {
+	var key, maintainedOnly bool
+	switch cmd {
+	case fsctlGetDirSizeExt:
+		maintainedOnly = le.Uint64(req)&1 != 0
+	case fsctlDirStats:
+		key = le.Uint32(req[4:]) == 2
+		flags := le.Uint64(req[8:])
+		if !key && flags&0x19c != 0 || key && flags&0x1fd != 0 {
+			return -eINVAL
+		}
+		if flags&^1 != 0 {
+			p.unimplemented("fsctl DIR_STATS_OP query with alternate object or options", a)
+			return -eNOSYS
+		}
+		maintainedOnly = flags == 1
+	}
+	if !key && mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return -eINVAL
+	}
+	if kind != ctlOwn {
+		p.unimplemented("fsctl APFS directory statistics outside the home or a mount", a)
+		return -eNOSYS
+	}
+	t, file, errno := p.changeableMeta(name, true)
+	if !byPath {
+		opened, err := hostFileOfFD(p.fds[a[0]])
+		if err != 0 {
+			return err
+		}
+		if errno != 0 || file != opened {
+			p.unimplemented("ffsctl APFS statistics of a moved or unlinked object", a)
+			return -eNOSYS
+		}
+	} else if errno != 0 {
+		return errno
+	} else if p.uid != 0 {
+		if err := p.accessFor(name, 4, true); err != 0 {
+			return err
+		}
+	}
+	if p.m.apfsFlags[file]&inodeStatsOrigin != 0 || key && p.apfsInodeFlags(name, file)&inodeMaintainStats != 0 {
+		p.unimplemented("fsctl APFS maintained directory statistics key or generation", a)
+		return -eNOSYS
+	}
+	if maintainedOnly {
+		return -eNOTSUP
+	}
+	var count, size uint64
+	if !key {
+		count, size, errno = p.apfsTotals(t, a)
+		if errno != 0 {
+			return errno
+		}
+	}
+	switch cmd {
+	case fsctlGetDirSize:
+		req = le64(count, size, 0)
+	case fsctlGetDirSizeExt:
+		copy(req[16:], le64(count, size, 0))
+	case fsctlDirStats:
+		clear(req[8:])
+		copy(req[56:], le64(count, size))
+	}
+	p.write(data, req)
+	return 0
+}
+
+// Walk the merged backing tree without following symbolic links. Only
+// directories and regular files contribute, once per inode.
+// limit(diverge): On-demand APFS directory statistics use host block allocation, which may differ from APFS on other filesystems.
+func (p *Process) apfsTotals(t target, a []uint64) (uint64, uint64, int64) {
+	var count, size uint64
+	remaining := make(map[hostFile]uint64)
+	dirs := []string{t.rel}
+	for len(dirs) > 0 {
+		dir := dirs[len(dirs)-1]
+		dirs = dirs[:len(dirs)-1]
+		names, _, err := t.mt.readDir(dir, p.m.said)
+		if err != nil {
+			return 0, 0, hostErrno(err)
+		}
+		for _, name := range names {
+			rel := path.Join(dir, name)
+			var st syscall.Stat_t
+			if err := t.mt.statRaw(rel, false, &st); err != nil {
+				return 0, 0, hostErrno(err)
+			}
+			id := hostFileOf(&st)
+			if p.m.fifos[id] || p.m.sockets[id] != nil {
+				continue
+			}
+			switch st.Mode & syscall.S_IFMT {
+			case syscall.S_IFDIR:
+				dirs = append(dirs, rel)
+			case syscall.S_IFREG:
+				if st.Nlink > 1 {
+					if n, seen := remaining[id]; seen {
+						remaining[id] = n - 1
+						continue
+					}
+					remaining[id] = uint64(st.Nlink) - 1
+				}
+				size += uint64(st.Blocks) * 512
+			default:
+				continue
+			}
+			count++
+		}
+	}
+	// APFS charges just the primary link, which stat cannot identify.
+	for _, n := range remaining {
+		if n != 0 {
+			p.unimplemented("fsctl APFS directory statistics with a hard link outside the tree", a)
+			return 0, 0, -eNOSYS
+		}
+	}
+	return count, size, 0
 }

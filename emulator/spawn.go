@@ -207,6 +207,31 @@ func (p *Process) strings(addr uint64) []string {
 	return out
 }
 
+// The guest's 8 GiB qualifies for scale_setup's 4 GiB increments.
+// XNU bsd_scale_setup scales arm64's NPROC (1000) and gives a user
+// two thirds of it. The host's 128 GiB reaches the cap of 16.
+// limit(unmeasured): kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone.
+const (
+	maxProc       = 1000 * min(16, guestMemory/(4<<30))
+	maxProcPerUID = maxProc * 2 / 3
+)
+
+// XNU kern_fork.c counts the real user and reserves the last slot for
+// root. Unreaped children still count. The kernel task itself does not.
+func (p *Process) processLimitReached() bool {
+	uid := p.ids().ruid
+	total, owned := 1, uint64(0) // launchd
+	for _, q := range p.m.procs {
+		if q.there() {
+			total++
+			if q.ids().ruid == uid {
+				owned++
+			}
+		}
+	}
+	return total >= maxProc || uid != 0 && (total >= maxProc-1 || owned >= p.rlimit(rlimitNproc)[0])
+}
+
 // sysPosixSpawn is posix_spawn(&pid, path, description, arguments, environment).
 func sysPosixSpawn(p *Process, a []uint64) int64 {
 	path := p.cstr(a[1])
@@ -318,6 +343,9 @@ func sysPosixSpawn(p *Process, a []uint64) int64 {
 
 // spawn makes the process, or returns the error it could not be started for.
 func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actions []byte, flags uint16, sigdefault, sigmask uint32, raising *Owner) (*Process, int64) {
+	if p.processLimitReached() {
+		return nil, -eAGAIN
+	}
 	child, err := p.m.newProcess(abs, image, abs)
 	if err != nil {
 		stopf("posix_spawn of %s: %v", abs, err)
@@ -1161,6 +1189,11 @@ func sysVfork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
 		p.bindCurrent(t)
+		if p.processLimitReached() {
+			t.answer = &result{x0: eAGAIN, carry: true}
+			t.wake()
+			return
+		}
 		child := p.fork()
 		p.setX(1, 0)
 		t.answer = &result{x0: uint64(child.pid)}
@@ -1183,6 +1216,11 @@ func sysFork(p *Process, a []uint64) int64 {
 	t := p.current
 	p.m.deferred = append(p.m.deferred, func() {
 		p.bindCurrent(t)
+		if p.processLimitReached() {
+			t.answer = &result{x0: eAGAIN, carry: true}
+			t.wake()
+			return
+		}
 		child := p.fork()
 		p.setX(1, 0)
 		t.answer = &result{x0: uint64(child.pid)}

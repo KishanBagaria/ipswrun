@@ -65,7 +65,7 @@ func init() {
 		"bsdthread_terminate": {4, sysBsdthreadTerminate}, "__semwait_signal": {6, sysSemwaitSignal},
 		"sigsuspend": {1, sysSigsuspend}, "__sigwait": {2, sysSigwait}, "kevent_qos": {8, sysKeventQos}, "kqueue_workloop_ctl": {4, sysKqueueWorkloopCtl}, "kevent": {6, sysKevent}, "kevent64": {7, sysKevent64}, "kevent_id": {8, sysKeventID}, "psynch_mutexwait": {5, sysPsynchMutexwait}, "psynch_mutexdrop": {5, sysPsynchMutexdrop}, "psynch_cvwait": {8, sysPsynchCvwait},
 		"psynch_cvsignal": {8, sysPsynchCvsignal}, "psynch_cvbroad": {7, sysPsynchCvbroad}, "psynch_cvclrprepost": {7, sysPsynchCvclrprepost},
-		"psynch_rw_rdlock": {5, sysPsynchRWRdlock}, "psynch_rw_wrlock": {5, sysPsynchRWWrlock}, "psynch_rw_unlock": {5, sysPsynchRWUnlock}, "bsdthread_ctl": {4, sysBsdthreadCtl}, "workq_open": {0, constant(0)},
+		"psynch_rw_rdlock": {5, sysPsynchRWRdlock}, "psynch_rw_wrlock": {5, sysPsynchRWWrlock}, "psynch_rw_unlock": {5, sysPsynchRWUnlock}, "bsdthread_ctl": {4, sysBsdthreadCtl}, "workq_open": {0, sysWorkqOpen},
 		"workq_kernreturn": {4, sysWorkqKernreturn}, "kdebug_trace64": {0, constant(0)}, "kdebug_trace": {0, constant(0)},
 		"kdebug_trace_string": {0, constant(0)}, "kdebug_typefilter": {2, sysKdebugTypefilter}, "getentropy": {2, sysGetentropy},
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
@@ -352,6 +352,7 @@ func cancellationPoint(name string, op uint64) bool {
 }
 
 func (p *Process) bsd(n int64) {
+	p.usage.events.Unix++
 	args := p.args()
 	first := args[0]
 	indirect := n == 0 && int32(args[0]) != 0
@@ -2147,14 +2148,15 @@ func sysSetpriority(p *Process, a []uint64) int64 {
 const (
 	rlimInfinity = 1<<63 - 1
 	rlimitStack  = 3
+	rlimitNproc  = 7
 	rlimitNofile = 8
 	rlimitCount  = 9      // RLIM_NLIMITS
 	rlimitPOSIX  = 0x1000 // _RLIMIT_POSIX_FLAG: refuse, rather than clamp, a soft limit too high
 )
 
 // rlimit is a resource's {soft, hard} limit: what setrlimit made it, or what a process launchd
-// starts on a Mac or an iPhone has. RLIMIT_NPROC's depends on the device's memory and is not
-// known here; it is left unlimited, as the emulator starts no processes.
+// starts on a Mac or an iPhone has. XNU bsd_init.c starts RLIMIT_NPROC at
+// maxprocperuid with a hard limit of maxproc.
 func (p *Process) rlimit(resource uint64) [2]uint64 {
 	if l, ok := p.rlimits[resource]; ok {
 		return l
@@ -2164,6 +2166,8 @@ func (p *Process) rlimit(resource uint64) [2]uint64 {
 		return [2]uint64{0, rlimInfinity}
 	case rlimitStack: // 8 MB and 64 MB, less a guard page
 		return [2]uint64{8<<20 - pageSize, 64<<20 - pageSize}
+	case rlimitNproc:
+		return [2]uint64{maxProcPerUID, maxProc}
 	case rlimitNofile:
 		return [2]uint64{256, rlimInfinity}
 	}
@@ -2195,6 +2199,13 @@ func sysSetrlimit(p *Process, a []uint64) int64 {
 	}
 	if hard > p.rlimit(resource)[1] && p.uid != 0 {
 		return -ePERM
+	}
+	if resource == rlimitNproc {
+		ceiling := uint64(maxProcPerUID)
+		if p.uid == 0 {
+			ceiling = maxProc
+		}
+		soft, hard = min(soft, ceiling), min(hard, ceiling)
 	}
 	if (resource == 2 || resource == 5) && soft < rlimInfinity { // RLIMIT_DATA, RLIMIT_RSS
 		// A Mac refuses these a size up to 6 GB (EINVAL) and takes 1 TB, as measured, by a
@@ -2988,7 +2999,8 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	pid := uint32(a[1])
 	bufsize := int32(size)
 	switch {
-	case flavor == pidPlatformInfo && bufsize < 4,
+	case flavor == pidWorkqueueInfo && bufsize < 16,
+		flavor == pidPlatformInfo && bufsize < 4,
 		flavor == pidVnodePathInfo && bufsize < 2352,
 		flavor == pidListFileports && buf != 0 && bufsize < 8,
 		flavor == pidRegionPathInfo2 && bufsize < 1272:
@@ -3045,6 +3057,12 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		case flavor == pidBSDInfo && bufsize >= 136:
 			p.write(buf, r.bsdInfo())
 			return 136
+		case flavor == pidWorkqueueInfo:
+			if !about.wqOpen {
+				return -eSRCH
+			}
+			p.write(buf, about.workqueueInfo())
+			return 16
 		case flavor == pidTaskInfo && bufsize < 96:
 			return -eNOMEM
 		case flavor == pidTaskInfo:
@@ -3109,6 +3127,7 @@ const (
 	pidTaskInfo        = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
 	pidVnodePathInfo   = 9  // PROC_PIDVNODEPATHINFO: struct proc_vnodepathinfo (cwd + root)
 	pidPathInfo        = 11 // PROC_PIDPATHINFO: where its program is
+	pidWorkqueueInfo   = 12 // PROC_PIDWORKQUEUEINFO
 	pidShortBSDInfo    = 13 // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
 	pidListFileports   = 14 // PROC_PIDLISTFILEPORTS: struct proc_fileportinfo[]
 	pidUniqueInfo      = 17 // PROC_PIDUNIQIDENTIFIERINFO
@@ -3320,7 +3339,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 // ---- sysctl ----
 
 var sysctlMIBs = map[[2]int32]string{
-	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
+	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
@@ -3405,6 +3424,20 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		}
 		return p.sysctlPieces(oldp, oldlenp, le32(f.kind), str(f.format))
 	}
+	// XNU kern_sysctl.c fetch_process_cputype takes zero or one PID.
+	// Only proc_cputype is a node. proc_native is a scalar, so the
+	// sysctl tree rejects any suffix (tests/kernel/proc/proccpu.c).
+	if len(mib) > 2 {
+		switch s {
+		case "sysctl.proc_native":
+			return -eISDIR
+		case "sysctl.proc_cputype":
+			pid := uint32(mib[2])
+			if len(mib) != 3 || pid != 0 && pid != launchdPID && p.m.process(pid) == nil {
+				return -eINVAL
+			}
+		}
+	}
 	return p.sysctlOut(s, oldp, oldlenp)
 }
 
@@ -3483,6 +3516,8 @@ var sysctlFormats = map[string]struct {
 	"hw.target":                                 {0x84e00003, "A"},
 	"hw.targettype":                             {0x81e00003, "A"},
 	"kern.argmax":                               {0x81e00002, "I"},
+	"kern.maxproc":                              {0xc0e00002, "I"},
+	"kern.maxprocperuid":                        {0xc0e00002, "I"},
 	"kern.hostid":                               {0xc1e00002, "I"},
 	"kern.wq_max_threads":                       {0xc0e00002, "I"},
 	"kern.bootargs":                             {0x81e00003, "A"},
@@ -3528,6 +3563,8 @@ var sysctlFormats = map[string]struct {
 	"security.mac.amfi.developer_mode_status":   {0x83c00002, "I"},
 	"security.mac.lockdown_mode_state":          {0x80e00002, "I"},
 	"security.mac.sandbox.sentinel":             {0x80400003, "A"},
+	"sysctl.proc_cputype":                       {0x80e00001, "I"},
+	"sysctl.proc_native":                        {0x80e00002, "I"},
 	"sysctl.proc_translated":                    {0x80e00002, "I"},
 	"vm.pagesize":                               {0x80e00002, "I"},
 	"vm.vm_page_free_target":                    {0x80e00002, "I"},
@@ -3901,8 +3938,11 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
 			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
+			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
+			// All supported guest executables are native arm64.
+			"sysctl.proc_cputype": le32(cpuARM64), "sysctl.proc_native": n(1),
 			"kern.hv_vmm_present": n(vmmPresent), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
 			"kern.osversion": os("build", "22A400"), "kern.osproductversion": os("version", "13.0.1"),
 			"hw.optional.arm64": n(1), "hw.optional.floatingpoint": n(1),

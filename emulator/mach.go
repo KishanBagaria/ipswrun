@@ -72,6 +72,7 @@ func init() {
 }
 
 func (p *Process) machTrap(n int64) {
+	p.usage.events.Mach++
 	name, ok := machNames[n]
 	if !ok {
 		name = strconv.FormatInt(n, 10)
@@ -271,18 +272,7 @@ func machPortType(p *Process, a []uint64) int64 {
 // process has here is not what the same program has on a Mac, whose libraries and kernel give
 // it others besides.
 func migPortNames(p *Process, body []byte) migReply {
-	held := map[uint32]uint32{}
-	for name, r := range p.names {
-		held[name] = r.kind()
-	}
-	for name := range p.semaphores {
-		if p.isSemaphore(name) {
-			held[name] = portSend
-		}
-	}
-	if _, has := held[bootstrapPort]; !has {
-		held[bootstrapPort] = portSend
-	}
+	held := p.portNameTypes()
 	all := slices.Sorted(maps.Keys(held))
 	slices.SortStableFunc(all, func(a, b uint32) int { return cmp.Compare(a>>8, b>>8) })
 	var names, kinds []byte
@@ -451,6 +441,7 @@ func (p *Process) doMsg(m message) int64 {
 		if failed := p.send(m); failed != 0 {
 			return failed
 		}
+		p.usage.events.Sent++
 	}
 	if m.option&machRcvMsg != 0 {
 		return p.receive(m)
@@ -633,6 +624,7 @@ func init() {
 		225:  migHostSetDiagnosticFlag,
 		206:  func(p *Process, _ []byte) migReply { return migPort(p.kernelSelf(&p.m.clocks, kindClock)) }, // host_get_clock_service: the one clock there is, whichever is asked for
 		1000: migClockGetTime,
+		3235: migPortSpaceBasicInfo,
 		3403: migPortsRegister,
 		3404: migPortsLookup,
 		3402: migTaskThreads,
@@ -1614,7 +1606,28 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			return migCode(kernInvalidArg)
 		}
 		return counted(le32(uint32(31 - p.nice)))
-	case 3, 18, 20: // TASK_THREAD_TIMES_INFO and TASK_BASIC_INFO_64_2, as ps asks, and MACH_TASK_BASIC_INFO
+	case 2: // TASK_EVENTS_INFO
+		if le.Uint32(body[36:]) < 8 {
+			return migCode(kernInvalidArg)
+		}
+		return counted(p.eventInfo())
+	case 7: // TASK_KERNELMEMORY_INFO needs kernel allocation ledgers
+		if le.Uint32(body[36:]) < 8 {
+			return migCode(kernInvalidArg)
+		}
+	case 21: // TASK_POWER_INFO
+		room := le.Uint32(body[36:])
+		if room < 12 {
+			return migCode(kernInvalidArg)
+		}
+		// XNU leaves the count unchanged within the MIG reply array
+		// (task.h). No hardware interrupt or idle wakeups are modeled.
+		// limit(unmeasured): TASK_POWER_INFO reports CPU time without wakeup attribution to hardware or timer bins.
+		p.charge()
+		out := make([]byte, 4*min(room, 94))
+		copy(out, le64(durationTicks(p.charged[0]), durationTicks(p.charged[1])))
+		return counted(out)
+	case 1, 3, 18, 20: // TASK_ABSOLUTETIME_INFO, TASK_THREAD_TIMES_INFO and TASK_BASIC_INFO_64_2, as ps asks, and MACH_TASK_BASIC_INFO
 		// The memory it has mapped, and of it what it has touched, now and at the most; the time
 		// its threads have used, as the user and in the kernel: those that have ended in the
 		// basic records, and those that still run in the other, as a Mac's kernel was measured
@@ -1636,6 +1649,8 @@ func migTaskInfo(p *Process, body []byte) migReply {
 		resident := uint64(len(p.mapped)) * pageSize
 		room := le.Uint32(body[36:]) // how many words the caller has room for
 		switch {
+		case flavor == 1 && room >= 8:
+			return counted(le64(durationTicks(p.charged[0]), durationTicks(p.charged[1]), durationTicks(running[0]), durationTicks(running[1])))
 		case flavor == 3 && room >= 4:
 			return counted(times(running))
 		case flavor == 18 && room >= 10:
@@ -1644,7 +1659,7 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			return counted(slices.Concat(le64(mapped, resident, p.used().most), times(ended), le32(timeshare, 0)))
 		}
 		return migCode(kernInvalidArg)
-	case 22: // TASK_VM_INFO (rev0..rev7, 36..93 words), as measured on macOS 27.2.1
+	case 22, 23: // TASK_VM_INFO and TASK_VM_INFO_PURGEABLE (rev0..rev7, 36..93 words), as measured on macOS 27.2.1
 		room := le.Uint32(body[36:])
 		var words uint32
 		switch {
@@ -1687,10 +1702,13 @@ func migTaskInfo(p *Process, body []byte) migReply {
 		le.PutUint64(out[24:], peak)                  // resident_size_peak
 		le.PutUint64(out[48:], resident)              // internal
 		le.PutUint64(out[56:], peak)                  // internal_peak
-		le.PutUint64(out[144:], resident)             // phys_footprint (rev1)
-		le.PutUint64(out[152:], minAddr)              // min_address (rev2)
-		le.PutUint64(out[160:], maxAddr)              // max_address (rev2)
-		le.PutUint64(out[168:], peak)                 // ledger_phys_footprint_peak (rev3)
+		if flavor == 23 {
+			p.purgeableInfo(out[96:120])
+		}
+		le.PutUint64(out[144:], resident) // phys_footprint (rev1)
+		le.PutUint64(out[152:], minAddr)  // min_address (rev2)
+		le.PutUint64(out[160:], maxAddr)  // max_address (rev2)
+		le.PutUint64(out[168:], peak)     // ledger_phys_footprint_peak (rev3)
 		return counted(out[:words*4])
 	case 0, 8, 9, 14, 24: // no flavours of a Mac's, as measured, and nor is any from 36 on
 		return migCode(kernInvalidArg)

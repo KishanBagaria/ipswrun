@@ -1,0 +1,7 @@
+short 0 12 threads 0 running 0 blocked 0 state 0
+start 0 3 threads 0 running 0 blocked 0 state 0
+open 0
+opened 16 0 threads 0 running 0 blocked 0 state 0
+open 0
+opened 16 0 threads 0 running 0 blocked 0 state 0
+worker 16 0 threads 1 running 1 blocked 0 state 0

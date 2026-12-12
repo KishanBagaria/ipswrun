@@ -356,3 +356,11 @@ auditflags	tests/kernel/system	macos,ios
 nstatquery	tests/kernel/sockets	macos,ios
 psetpriv	tests/kernel/mach	macos,ios
 dirbirth	tests/kernel/files	macos,ios
+dirstats	tests/kernel/files	macos,ios
+nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
+proccpu	tests/kernel/proc	macos,ios
+procceiling	tests/kernel/system	macos,ios
+vmtop	tests/kernel/memory	macos,ios
+taskstats	tests/kernel/mach	macos,ios
+portspace	tests/kernel/mach	macos,ios
+workqinfo	tests/kernel/proc	macos,ios
