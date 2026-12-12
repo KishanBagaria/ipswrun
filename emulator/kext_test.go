@@ -319,14 +319,24 @@ func TestKextMemMapUnmapAndFreeUnmapsGuest(t *testing.T) {
 		if guestAddr1 == 0 || p.findRegion(guestAddr1) == nil {
 			t.Fatalf("expected mapped guest region at %#x", guestAddr1)
 		}
+		if p.footprint.IOKit != pageSize || p.footprint.Alternate != 0 {
+			t.Fatalf("IOKit before fault: %+v", p.footprint)
+		}
+		beforeFault := p.footprint.Total.balance() - p.footprint.Tables
 		// Touch the page so it is mapped in the CPU engine too.
 		p.write(guestAddr1, le64(0xfeedfacecafebeef))
 		if !p.isMapped(guestAddr1) {
 			t.Fatalf("expected page %#x mapped in guest engine", guestAddr1)
 		}
 
+		if p.footprint.Alternate != pageSize || p.footprint.Total.balance()-p.footprint.Tables != beforeFault {
+			t.Fatalf("IOKit double charge: %+v", p.footprint)
+		}
 		k.setX(0, mapObj1)
 		kpiMemMapUnmap(k)
+		if p.footprint.IOKit != 0 || p.footprint.Alternate != 0 || p.footprint.Total.balance()-p.footprint.Tables != beforeFault-pageSize {
+			t.Fatalf("IOKit after unmap: %+v", p.footprint)
+		}
 		if mm1.guestAddr != 0 {
 			t.Errorf("mm1.guestAddr after unmap = %#x, want 0", mm1.guestAddr)
 		}

@@ -1,0 +1,10 @@
+limits conclave 9223372036854775807 footprint 9223372036854775807
+anon credit 262144 debit 0 peak 1
+reusable credit 0 debit 262144 peak 1
+reuse credit 262144 debit 0 peak 1
+read credit 0 debit 0 peak 1
+same credit 16384 debit 0 peak 1
+write credit 0 debit 0 peak 1
+unmap file credit 0 debit 16384 peak 1
+unmap anon credit 0 debit 262144 peak 1
+grew 1 held 1 reset 1 lifetime 1

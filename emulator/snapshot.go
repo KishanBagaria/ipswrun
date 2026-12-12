@@ -184,6 +184,7 @@ type regionSnap struct {
 	Inherits                uint8
 	UserWires               uint16
 	Purgeable               bool
+	IOKit                   bool
 	DebugEmpty              bool
 	Tag                     uint8
 	Volatile                uint32
@@ -930,6 +931,7 @@ type snapProcess struct {
 	ReusablePages pageLedger
 
 	TaskDirs  taskDirectories
+	Physical  physicalMemory
 	Charged   [2]time.Duration
 	ChildUsed snapUsed
 
@@ -1396,6 +1398,7 @@ type snapshotMachine struct {
 	Xattrs         []snapHostFileKV[map[string][]byte]
 	APFSFlags      []snapHostFileKV[uint64]
 	DiskLevels     map[string][4]uint32
+	UPLPages       []snapHostFileKV[map[uint64]bool]
 	Purgeable      []snapHostFileKV[uint64]
 	Logins         map[uint32]string
 	Classes        []snapHostFileKV[int8]
@@ -2231,6 +2234,10 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		nhf, loc := e.locOf(hf)
 		sm.APFSFlags = append(sm.APFSFlags, snapHostFileKV[uint64]{ID: nhf, Loc: loc, Val: v})
 	}
+	for hf, v := range m.uplPages {
+		nhf, loc := e.locOf(hf)
+		sm.UPLPages = append(sm.UPLPages, snapHostFileKV[map[uint64]bool]{ID: nhf, Loc: loc, Val: maps.Clone(v)})
+	}
 	for hf, v := range m.purgeable {
 		nhf, loc := e.locOf(hf)
 		sm.Purgeable = append(sm.Purgeable, snapHostFileKV[uint64]{ID: nhf, Loc: loc, Val: v})
@@ -2970,6 +2977,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		ReusablePages:   p.reusablePages,
 
 		TaskDirs: p.dirs,
+		Physical: p.footprint,
 		Charged:  p.charged,
 		ChildUsed: snapUsed{
 			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
@@ -3162,7 +3170,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			NoRead: r.noRead, ReadOnly: r.readOnly, NoRun: r.noRun, Copied: r.copied, Forked: r.forked,
 			Start: r.start, End: r.end, Kind: r.kind, SharedID: e.sharedID(r.shared),
 			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched, VMID: r.vmID, FileMap: r.fileMap,
-			UserWires: r.userWires, Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, DebugEmpty: r.debugEmpty, Volatile: r.volatile, Tag: r.tag,
+			UserWires: r.userWires, Behavior: r.behavior, Inherits: r.inherits, IOKit: r.ioKit, Purgeable: r.purgeable, DebugEmpty: r.debugEmpty, Volatile: r.volatile, Tag: r.tag,
 		}
 		if r.file != nil {
 			rs.FilePath = p.regionFilePath(r)
@@ -4718,6 +4726,12 @@ func (d *snapDecoder) decode() error {
 			m.apfsFlags[d.remapHF(kv.ID, kv.Loc)] = kv.Val
 		}
 	}
+	if len(sm.UPLPages) > 0 {
+		m.uplPages = make(map[hostFile]map[uint64]bool)
+		for _, kv := range sm.UPLPages {
+			m.uplPages[d.remapHF(kv.ID, kv.Loc)] = maps.Clone(kv.Val)
+		}
+	}
 	for _, kv := range sm.Purgeable {
 		if m.purgeable == nil {
 			m.purgeable = map[hostFile]uint64{}
@@ -5631,6 +5645,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.internalPages, p.externalPages = ps.InternalPages, ps.ExternalPages
 	p.reusablePages = ps.ReusablePages
 	p.dirs = ps.TaskDirs
+	p.footprint = ps.Physical
+	p.leafPages = make(map[uint64]uint16)
 	p.mapped = map[uint64]pageSource{}
 
 	for _, sig := range ps.Pending {
@@ -5649,7 +5665,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			noRead: rs.NoRead, readOnly: rs.ReadOnly, noRun: rs.NoRun, copied: rs.Copied, forked: rs.Forked,
 			start: rs.Start, end: rs.End, kind: rs.Kind, shared: d.shared(rs.SharedID),
 			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched, vmID: rs.VMID, fileMap: rs.FileMap,
-			userWires: rs.UserWires, behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, debugEmpty: rs.DebugEmpty, volatile: rs.Volatile, tag: rs.Tag,
+			userWires: rs.UserWires, behavior: rs.Behavior, inherits: rs.Inherits, ioKit: rs.IOKit, purgeable: rs.Purgeable, debugEmpty: rs.DebugEmpty, volatile: rs.Volatile, tag: rs.Tag,
 		}
 		switch rs.DataKind {
 		case "dyld":
@@ -5748,6 +5764,14 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				p.mapped[ref.VPN] = ref.Source
 			}
 		}
+	}
+	for page, src := range p.mapped {
+		if src != untrackedPage {
+			p.leafPages[page/tableEntries]++
+		}
+	}
+	if p.footprint.Total.Credit == 0 {
+		p.rebuildFootprint()
 	}
 
 	// Threads.

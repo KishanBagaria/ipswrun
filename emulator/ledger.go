@@ -132,10 +132,13 @@ func sysLedger(p *Process, a []uint64) int64 {
 		}
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		now := p.m.clock.ticks()
+		task.settleDirtyTime(now)
 		var buf []byte
 		for i := 0; i < int(n); i++ {
 			var credit, debit, last uint64
+			var footprint bool
 			peak := uint64(math.MaxUint64)
+			limit := uint64(math.MaxInt64)
 			if i < len(counters) {
 				credit = counters[i]
 				if i == 3 {
@@ -146,7 +149,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 				// and stop before copyout on the first unknown account.
 				record := records[i*ledgerRecordSize:][:ledgerRecordSize]
 				name := string(bytes.TrimRight(record[:32], "\x00"))
-				var l pageLedger
+				l := pageLedger{Peak: math.MaxUint64}
 				switch name {
 				case "internal":
 					l = task.internalPages
@@ -154,6 +157,43 @@ func sysLedger(p *Process, a []uint64) int64 {
 					l = task.externalPages
 				case "reusable":
 					l = task.reusablePages
+				case "iokit_mapped":
+					l.Credit = task.footprint.IOKit
+				case "alternate_accounting":
+					l.Credit = task.footprint.Alternate
+				case "conclave_mem":
+					// No guest task can allocate isolated conclave memory or
+					// receive a spawn-time conclave limit.
+					l = pageLedger{}
+				case "phys_footprint":
+					if task.hasEntitlementAny("com.apple.developer.kernel.increased-memory-limit", "com.apple.developer.kernel.increased-debugging-memory-limit", "com.apple.private.memory.legacy_footprint", "com.apple.developer.memory.ios13extended_footprint") {
+						p.unimplemented("ledger footprint limit with memory entitlement", a)
+						return -eNOSYS
+					}
+					if mb := task.defaultTaskMemlimitMB(); mb > 0 {
+						limit = uint64(mb) << 20
+					}
+					l = task.footprint.Total
+					last = task.footprint.Interval
+					footprint = true
+				case "memorystatus_dirty_time":
+					l.Credit = task.footprint.DirtyTime
+				case "page_table":
+					l.Credit = task.footprint.Tables
+				case "pages_grabbed":
+					l.Credit = task.footprint.Grabs
+				case "pages_grabbed_upl":
+					l.Credit = task.footprint.UPL
+				case "pages_grabbed_kern", "pages_grabbed_iopl":
+					// No guest kernel-map allocation or I/O page-list request
+					// calls vm_page_grab on behalf of the current task.
+					l = pageLedger{Peak: math.MaxUint64}
+				case "purgeable_volatile":
+					l.Credit = task.footprint.Volatile
+				case "purgeable_nonvolatile":
+					l.Credit = task.footprint.Nonvolatile
+				case "alternate_accounting_compressed", "purgeable_volatile_compress", "purgeable_nonvolatile_compress":
+					l = pageLedger{Peak: math.MaxUint64}
 				case "internal_compressed":
 					// Guest pages are never transferred to a compressor. Host
 					// compression of the backing store is invisible to the guest.
@@ -165,12 +205,12 @@ func sysLedger(p *Process, a []uint64) int64 {
 				credit, debit, peak = l.Credit, l.Debit, l.Peak
 			}
 			// In ledger.h le_interval_max overlays le_last_refill.
-			// No guest operation resets the interval maximum.
-			if peak != math.MaxUint64 {
+			// Only phys_footprint supports an explicit interval reset.
+			if peak != math.MaxUint64 && !footprint {
 				last = peak
 			}
 			elapsed := uint64(tickDuration(int64(now - last)))
-			buf = append(buf, le64(credit-debit, credit, debit, math.MaxInt64, 0, elapsed)...)
+			buf = append(buf, le64(credit-debit, credit, debit, limit, 0, elapsed)...)
 			if cmd == entryV2 {
 				buf = append(buf, le64(peak, 0, 0, 0, 0)...)
 			}

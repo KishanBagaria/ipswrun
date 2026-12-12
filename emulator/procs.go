@@ -890,10 +890,10 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 	le.PutUint64(full[24:], durationTicks(u.system))
 	le.PutUint64(full[48:], u.major)
 	le.PutUint64(full[64:], rsize)
-	le.PutUint64(full[72:], rsize)
+	le.PutUint64(full[72:], about.footprint.Total.balance())
 	le.PutUint64(full[80:], durationTicks(about.began.Sub(p.m.clock.boot)))
-	le.PutUint64(full[240:], u.most) // ri_lifetime_max_phys_footprint (V4+)
-	le.PutUint64(full[280:], u.most) // ri_interval_max_phys_footprint (V4+)
+	le.PutUint64(full[240:], about.footprint.Total.Peak) // ri_lifetime_max_phys_footprint (V4+)
+	le.PutUint64(full[280:], about.footprint.Interval)   // ri_interval_max_phys_footprint (V4+)
 	p.write(buf, full[:rusageInfoSizes[flavor]])
 	return 0
 }

@@ -451,7 +451,11 @@ func (p *Process) bsd(n int64) {
 	// A successful getpriority is a signed int, including -1 with carry clear.
 	// Keep its low word distinct from a handler's negative errno until here.
 	x0 := uint64(max(r, -r))
-	if base == "__mach_bridge_remote_time" {
+	if base == "lseek" && r == seekBelowZero {
+		// Return the full signed offset with carry clear, including -1.
+		x0 = uint64(p.fds[args[0]].base().status().at)
+		r = 0
+	} else if base == "__mach_bridge_remote_time" {
 		// This syscall returns all 64 bits of the timestamp and cannot fail.
 		x0 = uint64(r)
 		r = 0

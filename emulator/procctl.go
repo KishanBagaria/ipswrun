@@ -128,6 +128,13 @@ func (p *Process) procDirtyControl(pid uint32, flavor, arg uint64, a []uint64) i
 		case has == (with != 0):
 			return -eALREADY
 		}
+		now := p.m.clock.ticks()
+		if with != 0 {
+			p.footprint.DirtyStart = now
+		} else {
+			p.settleDirtyTime(now)
+			p.footprint.DirtyStart = 0
+		}
 		*d ^= dirtyHasWork
 		if *d&(dirtyHasWork|dirtyTerminated) == dirtyTerminated {
 			p.note("  killed, as it was asked to end and has no more work in hand")
@@ -196,6 +203,11 @@ func sysProcRlimitControl(p *Process, a []uint64) int64 {
 		if uint32(a[2])&1 == 0 { // FOOTPRINT_INTERVAL_RESET
 			return -eINVAL
 		}
+		if about == nil {
+			p.unimplemented("resetting launchd footprint interval", a)
+			return -eNOSYS
+		}
+		about.footprint.Interval = about.footprint.Total.balance()
 		return 0
 	case kind > wakeups && kind <= last:
 		p.unimplemented(fmt.Sprintf("proc_rlimit_control of kind %d", kind), a)

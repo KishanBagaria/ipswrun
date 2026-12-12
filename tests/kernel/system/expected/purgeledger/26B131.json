@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "untouched internal 0 alternate 0 footprint 0 table 0 volatile 0 nonvolatile 0 grabs 0/0/0/0\npopulate internal 65536 alternate 65536 footprint 65536 table 0 volatile 0 nonvolatile 65536 grabs 4/0/0/0\nvolatile internal 0 alternate 0 footprint -65536 table 0 volatile 65536 nonvolatile -65536 grabs 0/0/0/0\nnonvolatile internal 0 alternate 0 footprint 65536 table 0 volatile -65536 nonvolatile 65536 grabs 0/0/0/0\nunmap internal -65536 alternate -65536 footprint -65536 table 0 volatile 0 nonvolatile -65536 grabs 0/0/0/0\n",
+  "version": "27.2.1"
+}

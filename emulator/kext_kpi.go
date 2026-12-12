@@ -2721,6 +2721,9 @@ func kpiMDCreateMappingInTask(k *kextHost) {
 			k.setX(0, 0)
 			return
 		}
+		// limit(unmeasured): IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished.
+		proc.findRegion(guestBase).ioKit = true
+		proc.footprint.addIOKit(spanLen)
 		mm.guestAddr = guestBase + inPage
 	} else {
 		// Kernel task mapping.

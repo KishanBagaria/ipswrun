@@ -219,6 +219,8 @@ type Machine struct {
 	clock               *clock
 	deadline            time.Time // of the run, as every time here by the machine's clock
 	settling            time.Time // once the main guest has exited: when the daemons are no longer waited for
+	// Cached pages acquired through guest file writes.
+	uplPages map[hostFile]map[uint64]bool
 	// What the host does for connections beyond the machine (see outbound.go): its sockets
 	// that are open, what goroutines that wait on them post for the machine to do, and what is
 	// closed when the run is over.

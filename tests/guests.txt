@@ -35,9 +35,14 @@ swiftasync	examples	macos,ios
 swiftrt	examples	macos,ios
 
 # Guests that hold the emulated kernel against a Mac's.
+devseek	tests/kernel/files	macos,ios
 fileioctl	tests/kernel/files	macos,ios
 accessfor	tests/kernel/files	macos,ios
 acls	tests/kernel/files	macos,ios
+uplledger	tests/kernel/system	macos,ios
+dirtyledger	tests/kernel/system	macos,ios
+purgeledger	tests/kernel/system	macos,ios
+footledger	tests/kernel/system	macos,ios
 boot	tests/kernel/system	macos,ios
 kernelnames	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos
@@ -89,6 +94,7 @@ ipc	tests/kernel/mach	macos,ios
 iosurface	tests/kernel/mach	macos,ios
 exceptions	tests/kernel/mach	macos
 jobs	tests/kernel/tty	macos,ios
+localdgzero	tests/kernel/sockets	macos,ios
 localdgshutdown	tests/kernel/sockets	macos,ios
 kernevents	tests/kernel/sockets	macos,ios
 kqedge	tests/kernel/io	macos,ios

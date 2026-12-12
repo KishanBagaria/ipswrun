@@ -161,6 +161,7 @@ const (
 
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
+	ioKit      bool   // alternate accounting for an IOMemoryDescriptor mapping
 	userWires  uint16 // nested user mlock requests on this map entry
 	fileMap    bool   // mmap of a private file, distinct from the executable and its BSS
 	vmID       uint32 // identity of the backing object, retained across protection splits
@@ -470,6 +471,8 @@ type Process struct {
 	mapped                                      map[uint64]pageSource
 	dirs                                        taskDirectories
 	internalPages, externalPages, reusablePages pageLedger
+	footprint                                   physicalMemory
+	leafPages                                   map[uint64]uint16
 	along                                       map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
 	pageWise                                    bool                // memory of no file comes in a page at a time: the process has asked mincore
 	brk                                         uint64
@@ -959,6 +962,11 @@ func (p *Process) unmap(start, end uint64) {
 	for _, r := range p.overlaps(start, end) {
 		i := slices.Index(p.regions, r)
 		p.regions = slices.Delete(p.regions, i, i+1)
+		if r.ioKit {
+			n := min(end, r.end) - max(start, r.start)
+			p.footprint.IOKit -= n
+			p.footprint.Total.Debit += n
+		}
 		if r.start < start {
 			head := *r
 			head.end = start
@@ -1231,8 +1239,16 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 		}
 		b1 = min(b1, r.start+(limit-r.off))
 	}
-	if r.fileMap || source == copiedFilePage || r.kind == fileRegion && anon ||
-		(p.pageWise || r.purgeable) && source == anonymousPage {
+	if r.ioKit {
+		source = ioKitPage
+	} else if r.purgeable {
+		source = purgeablePage
+		if r.volatile != 0 {
+			source = volatilePage
+		}
+	}
+	if r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
+		p.pageWise && source == anonymousPage {
 		b0 = addr &^ (pageSize - 1)
 		b1 = min(b0+pageSize, r.end)
 	}

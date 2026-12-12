@@ -11,6 +11,9 @@ const (
 	sharedFilePage
 	copiedFilePage
 	reusablePage
+	ioKitPage
+	purgeablePage
+	volatilePage
 )
 
 // limit(diverge): Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU.
@@ -36,8 +39,12 @@ func (p *Process) ledgerFor(source pageSource) *pageLedger {
 
 func (p *Process) enterPage(page uint64, source pageSource) {
 	p.mapped[page] = source
-	p.dirs.mark(page)
 	if source != untrackedPage {
+		p.enterTranslation(page)
+		p.footprint.enter(source)
+		if source == anonymousPage || source == copiedFilePage || source == purgeablePage || source == volatilePage {
+			p.footprint.Grabs++
+		}
 		p.ledgerFor(source).add()
 	}
 }
@@ -45,6 +52,8 @@ func (p *Process) enterPage(page uint64, source pageSource) {
 func (p *Process) removePage(page uint64) {
 	if source := p.mapped[page]; source != untrackedPage {
 		p.ledgerFor(source).Debit += pageSize
+		p.footprint.leave(source)
+		p.leaveTranslation(page)
 	}
 	delete(p.mapped, page)
 }
@@ -72,6 +81,8 @@ func (p *Process) copyFilePage(page uint64) bool {
 	}
 	p.externalPages.Debit += pageSize
 	p.internalPages.add()
+	p.footprint.enter(copiedFilePage)
+	p.footprint.Grabs++
 	p.mapped[page] = copiedFilePage
 	delete(p.along, page)
 	return true
@@ -147,6 +158,11 @@ func (p *Process) transferReusable(first, last uint64, mark bool) {
 		p.ledgerFor(from).Debit += pageSize
 		p.ledgerFor(to).add()
 		p.mapped[page] = to
+		if mark {
+			p.footprint.Total.Debit += pageSize
+		} else {
+			p.footprint.credit(pageSize)
+		}
 	}
 	if last-first > uint64(len(p.mapped)) {
 		for page := range p.mapped {

@@ -1,0 +1,4 @@
+tracked 1 starts zero 1
+dirty 5 repeat -37 grew 1 settled 1 bounded 1
+clean 1 repeat -37 stable 1
+second interval accumulated 1 formats agree 1

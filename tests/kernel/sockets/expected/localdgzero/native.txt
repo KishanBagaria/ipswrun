@@ -1,0 +1,22 @@
+room 0 peek 0: 0, flags 0x80 name 0 family 0, queued 0 poll 0 payload -1
+room 0 peek 1: 0, flags 0x82 name 0 family 0, queued 0 poll 0 payload -1
+room 8 peek 0: -35, flags 0 name 128 family 0, queued 0 poll 0 payload -1
+empty write 0, queued 16 poll 1 payload 0
+room 0 peek 1: 0, flags 0x92 name 16 family 1, queued 16 poll 1 payload 0
+room 8 peek 1: 0, flags 0x82 name 16 family 1, queued 16 poll 1 payload 0
+room 0 peek 0: 0, flags 0x90 name 16 family 1, queued 0 poll 0 payload -1
+empty send 0, queued 16 poll 1 payload 0
+room 8 peek 0: 0, flags 0x80 name 16 family 1, queued 0 poll 0 payload -1
+empty sendmsg 0, queued 16 poll 1 payload 0
+data send 3, queued 35 poll 1 payload 3
+zero read 0, queued 19 poll 1 payload 3
+room 0 peek 1: 0, flags 0x92 name 16 family 1, queued 19 poll 1 payload 3
+room 0 peek 0: 0, flags 0x90 name 16 family 1, queued 0 poll 0 payload -1
+room 8 peek 0: -35, flags 0 name 128 family 0, queued 0 poll 0 payload -1
+empty queue recvfrom 0 name 0
+room 15 empty writev -55, queued 0 poll 0 payload -1
+room 16 empty writev 0, queued 16 poll 1 payload 0
+room 8 peek 0: 0, flags 0x80 name 16 family 1, queued 0 poll 0 payload -1
+room 0 peek 1: -54, flags 0 name 128 family 0, queued 0 poll 1 payload 0
+room 0 peek 0: -54, flags 0 name 128 family 0, queued 0 poll 0 payload -1
+room 0 peek 0: 0, flags 0x80 name 0 family 0, queued 0 poll 0 payload -1

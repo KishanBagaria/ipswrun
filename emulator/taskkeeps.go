@@ -230,6 +230,9 @@ func (p *Process) setPurgeable(object *region, state uint32) {
 			if !r.purgeable || r.shared != object.shared || (r.shared == nil && r.vmID != object.vmID) {
 				continue
 			}
+			if (next == 0) != (r.volatile == 0) {
+				q.changeVolatility(r, next != 0)
+			}
 			r.volatile, r.debugEmpty = next, debug
 			if next != 2 {
 				continue

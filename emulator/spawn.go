@@ -1281,6 +1281,9 @@ func (p *Process) fork() *Process {
 			}
 			if copied := r.inherited(); copied != nil { // what the process said a copy is to have of it (see inherit.go)
 				child.addRegion(copied)
+				if copied.ioKit {
+					child.footprint.addIOKit(copied.end - copied.start)
+				}
 			}
 		}
 	}

@@ -400,7 +400,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						return
 					}
 					if p2.mapped[fileAddr/pageSize] != privateFilePage || p2.mapped[fileAddr/pageSize+1] != copiedFilePage ||
-						p2.internalPages != p.internalPages || p2.externalPages != p.externalPages {
+						p2.internalPages != p.internalPages || p2.externalPages != p.externalPages || p2.footprint != p.footprint {
 						vErr = fmt.Errorf("%s lost file page accounting", name)
 						return
 					}

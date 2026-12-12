@@ -186,8 +186,9 @@ func (p *Process) share(addr, size uint64) *span {
 				if src := p.mapped[a/pageSize]; src == privateFilePage || src == reusablePage {
 					p.ledgerFor(src).Debit += pageSize
 					p.internalPages.add()
+					p.footprint.credit(pageSize)
+					p.mapped[a/pageSize] = anonymousPage
 				}
-				p.mapped[a/pageSize] = anonymousPage
 				p.uc.memMapHost(a, s.data, offBase+(a-r.start), pageSize, r.prot())
 			} else if r.kind == fileRegion {
 				if o := r.off + (a - r.start); r.file != nil {

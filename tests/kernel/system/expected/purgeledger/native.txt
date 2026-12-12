@@ -1,0 +1,5 @@
+untouched internal 0 alternate 0 footprint 0 table 0 volatile 0 nonvolatile 0 grabs 0/0/0/0
+populate internal 65536 alternate 65536 footprint 65536 table 0 volatile 0 nonvolatile 65536 grabs 4/0/0/0
+volatile internal 0 alternate 0 footprint -65536 table 0 volatile 65536 nonvolatile -65536 grabs 0/0/0/0
+nonvolatile internal 0 alternate 0 footprint 65536 table 0 volatile -65536 nonvolatile 65536 grabs 0/0/0/0
+unmap internal -65536 alternate -65536 footprint -65536 table 0 volatile 0 nonvolatile -65536 grabs 0/0/0/0

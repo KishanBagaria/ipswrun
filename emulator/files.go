@@ -461,18 +461,19 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 		return hostErrno(err)
 	}
 	if n > 0 {
+		p.grabWrittenPages(f.host, int64(a[3]), n)
 		f.wrote()
 	}
 	p.m.fileChangedHost(f.host)
 	return int64(n)
 }
 
-func (f *hostFileFD) lseek(p *Process, off int64, whence int32, a []uint64) int64 {
+func (f *hostFileFD) lseek(p *Process, off int64, whence int32, _ []uint64) int64 {
 	if f.isDirectory() {
 		return f.dirCursor.seek(f, true, p, off, whence)
 	}
 	if f.device() {
-		return p.deviceSeek(f, off, whence, a)
+		return f.deviceSeek(off, whence)
 	}
 	pos, err := syscall.Seek(f.host, off, hostWhence(int(whence)))
 	if err != nil {
@@ -507,6 +508,7 @@ func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
 	r := hostCall(syscall.Ftruncate(f.host, int64(length)))
 	p.m.afterWrite(f.host)
 	if r == 0 {
+		p.m.trimWrittenPages(f.host)
 		f.wrote()
 		p.m.fileChangedHost(f.host)
 	}
@@ -2299,6 +2301,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		opened = &hostFileFD{fdBase: fdBase{path: t.path}, host: h}
 		opened.base().status().descriptors = 1
 		if flags&0x400 != 0 {
+			p.m.trimWrittenPages(h)
 			p.m.fileChangedHost(h)
 		}
 	}
@@ -2798,6 +2801,7 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 		return hostErrno(err)
 	}
 	if n > 0 {
+		p.grabWrittenPages(f.host, -1, n)
 		f.wrote()
 	}
 	if f.device() {
@@ -3038,10 +3042,14 @@ func sysLseek(p *Process, a []uint64) int64 {
 	return f.lseek(p, int64(a[1]), int32(a[2]), a)
 }
 
-// deviceSeek is lseek of such a device, as measured on macOS 27.2.1: where it is counts what
-// was read and written through it, its end is at nothing, and it may be put anywhere.
-func (p *Process) deviceSeek(f *hostFileFD, off int64, whence int32, a []uint64) int64 {
-	at := f.status().at
+// A successful character-device seek can return any signed offset, even
+// -1. Use a value outside the errno range to tell bsd to return status.at.
+const seekBelowZero = -1 << 32
+
+// A device's end is zero. Its shared offset counts bytes read and written.
+func (f *hostFileFD) deviceSeek(off int64, whence int32) int64 {
+	s := f.status()
+	at := s.at
 	switch whence {
 	case 0, 2:
 		at = off
@@ -3052,12 +3060,16 @@ func (p *Process) deviceSeek(f *hostFileFD, off int64, whence int32, a []uint64)
 	default:
 		return -eINVAL
 	}
-	if at < 0 { // a Mac's kernel puts it there and says so, which a call here has no way to say
-		p.unimplemented("lseek of a device to before its start", a)
-		return -eINVAL
+	// XNU lseek checks the sign of the supplied offset and the result.
+	// Even a positive step from -9 to -8 is EOVERFLOW (devseek.c).
+	if off > 0 && at < 0 {
+		return -eOVERFLOW
 	}
-	f.status().at = at
-	f.status().seeks++
+	s.at = at
+	s.seeks++
+	if at < 0 {
+		return seekBelowZero
+	}
 	return at
 }
 
@@ -4500,6 +4512,7 @@ func sysTruncate(p *Process, a []uint64) int64 {
 	}
 	r := hostCall(f.Truncate(int64(a[1])))
 	if r == 0 {
+		p.m.trimWrittenPages(int(f.Fd()))
 		p.m.fileChangedHost(int(f.Fd()))
 	}
 	return r

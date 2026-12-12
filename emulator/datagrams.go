@@ -77,10 +77,6 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
-	if len(data) == 0 && !f.sock.cantSend {
-		p.unimplemented("a send of nothing to a socket", nil)
-		return -eNOSYS
-	}
 	f.sock.lastPID = p.pid
 	return p.datagramSend(f, data, flags, 0, 0)
 }
@@ -415,7 +411,8 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 	if to.cantReceive { // sorflush sets SB_DROP; sbappendaddr then fails with EINVAL
 		return -eINVAL
 	}
-	// Room: for the bytes and the sender's address, in bytes and in memory (see above).
+	// sbappendaddr queues the sender's address even for a zero-byte write
+	// (localdgzero.c). That record takes space and wakes readers.
 	q := to.proto.(*datagrams)
 	need := len(data) + len(address(d.name))
 	least, most := 0, 0
@@ -459,12 +456,8 @@ func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
 	for _, s := range op.into {
 		op.room += s.size
 	}
-	switch {
-	case op.flags&^(messagePeek|messageDontWait) != 0:
+	if op.flags&^(messagePeek|messageDontWait) != 0 {
 		p.unimplemented("a receive from a datagram socket asked for in a way that was not measured", []uint64{op.flags})
-		return -eNOSYS
-	case op.room == 0:
-		p.unimplemented("a receive from a datagram socket into no room", nil)
 		return -eNOSYS
 	}
 	if r, ok := p.tryDatagram(op); ok {
@@ -493,7 +486,9 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 			}
 			return -eCONNRESET, true
 		}
-		if s.cantReceive {
+		// soreceive checks pending errors first, then returns without
+		// waiting when no bytes were requested and no record is queued.
+		if s.cantReceive || op.room == 0 {
 			if op.address != 0 && op.length != 0 && op.message == 0 {
 				p.write(op.length, le32(0))
 			}
@@ -505,7 +500,9 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 	n := min(uint64(len(m.data)), op.room)
 	p.put(op, m.data[:n])
 	op.done = int64(n)
-	if n < uint64(len(m.data)) {
+	// With no room, soreceive skips the entire copy loop. The packet
+	// buffer remains and signals MSG_TRUNC even for an empty datagram.
+	if op.room == 0 || n < uint64(len(m.data)) {
 		op.marks |= messageShort
 	}
 	op.from, op.named = m.from, true

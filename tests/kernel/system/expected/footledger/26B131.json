@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "limits conclave 9223372036854775807 footprint 9223372036854775807\nanon credit 262144 debit 0 peak 1\nreusable credit 0 debit 262144 peak 1\nreuse credit 262144 debit 0 peak 1\nread credit 0 debit 0 peak 1\nsame credit 16384 debit 0 peak 1\nwrite credit 0 debit 0 peak 1\nunmap file credit 0 debit 16384 peak 1\nunmap anon credit 0 debit 262144 peak 1\ngrew 1 held 1 reset 1 lifetime 1\n",
+  "version": "27.2.1"
+}

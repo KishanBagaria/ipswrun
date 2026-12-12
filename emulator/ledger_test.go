@@ -100,6 +100,9 @@ func TestTaskKernelMemory(t *testing.T) {
 	p := &Process{mapped: make(map[uint64]pageSource)}
 	check := func(tables uint64) {
 		t.Helper()
+		if p.footprint.Tables != tables*tableCharge || p.footprint.Total.balance() != p.footprint.Tables+p.internalPages.balance() {
+			t.Errorf("footprint %+v, want %d tables and %d internal bytes", p.footprint, tables, p.internalPages.balance())
+		}
 		if private, shared := p.taskKernelMemory(); private != tables*pageSize || shared != 0 {
 			t.Errorf("private %d shared %d, want %d tables", private, shared, tables)
 		}
