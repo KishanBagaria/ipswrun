@@ -78,6 +78,7 @@ type thread struct {
 	sigwaitOut   uint64            // and where the one it is handed is to be written
 	fixed        bool              // it said it does not share time
 	link         *port             // eventlink being waited on
+	voucher      *port             // thread voucher, independent of its send rights
 	work         *workInterval     // the work interval it is in, if any (see workintervals.go)
 	darwinBG     bool              // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
 	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
@@ -581,6 +582,7 @@ func (p *Process) end(t *thread) {
 	t.suspendCount = 0
 	t.ulockAddr = 0
 	t.ulockObject = nil
+	t.voucher = nil
 	t.exc, t.excFallback = nil, nil
 	t.releaseExcPorts()
 	destroy(t.self) // the names there are for it are dead names now

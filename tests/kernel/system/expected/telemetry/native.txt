@@ -1,0 +1,26 @@
+unknown 22 timer 45 invalid PMI 22
+high command 22
+clear 0 task 22 dead 22 unknown 22
+create 0 nonzero 1
+before: 0 null 1 same 0
+bind 0
+after: 0 null 0 same 1
+other selector: 0 null 0 same 1
+invalid bind 22
+unchanged: 0 null 0 same 1
+set other 4
+worker clear 0
+worker: 0 null 1 same 0
+after worker: 0 null 0 same 1
+MIG clear 0
+cleared: 0 null 1 same 0
+MIG set 0
+set: 0 null 0 same 1
+MIG swap 46
+after swap: 0 null 0 same 1
+MIG task 0
+after task: 0 null 1 same 0
+high name 0
+high bits: 0 null 0 same 1
+after last right 0 nonzero 1
+reset 0

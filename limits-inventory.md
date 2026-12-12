@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 448 / 466 implemented (18 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 453 / 466 implemented (13 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
-| Kernel MIG routines (`migRoutines`) | 65 implemented |
+| Kernel MIG routines (`migRoutines`) | 68 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 765 sites across 96 files |
-| Structured `// limit(...)` annotations | 139 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 769 sites across 99 files |
+| Structured `// limit(...)` annotations | 144 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-18 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+13 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `373` ledger, `424` __mac_mount, `460` necp_match_policy, `489` mremap_encrypted, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `526` fmount
 
 ## Unimplemented Mach traps
 
@@ -35,7 +35,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Kernel MIG routines (`migRoutines`)
 
-`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize, `716200` migEventlinkCreate
+`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `3625` migThreadGetVoucher, `3626` migThreadSetVoucher, `3627` migThreadSwapVoucher, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize, `716200` migEventlinkCreate
 
 ### Kernel-object MIG dispatchers
 
@@ -81,7 +81,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/bsd.go`](emulator/bsd.go) | 49 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
-| [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
+| [`emulator/control.go`](emulator/control.go) | 21 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 12 | unimplemented |
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
@@ -126,6 +126,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
+| [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 2 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
@@ -142,6 +143,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 10 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
+| [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
 | [`emulator/semaphores.go`](emulator/semaphores.go) | 1 | unimplemented |
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
@@ -151,6 +153,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
 | [`emulator/tcp.go`](emulator/tcp.go) | 47 | unimplemented |
+| [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
@@ -419,7 +422,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/control.go</code> (22)</summary>
+<summary><code>emulator/control.go</code> (21)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -443,7 +446,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kernControl.sendmsg` | `unimplemented` | sendmsg |
 | `kernControl.setsockopt` | `unimplemented` | setsockopt |
 | `kernControl.shutdown` | `unimplemented` | shutdown |
-| `kernControl.tryReceive` | `unimplemented` | a receive that waited |
 | `kernControl.trySend` | `unimplemented` | a send that waited |
 
 </details>
@@ -1122,6 +1124,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/netguideline.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysNetQoSGuideline` | `unimplemented` | net_qos_guideline without primary interface flags |
+
+</details>
+
+<details>
 <summary><code>emulator/nexus.go</code> (5)</summary>
 
 | Function | Kind | Message |
@@ -1369,6 +1380,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/searchfs.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysSearchfs` | `unimplemented` | searchfs count fault restart |
+| `sysSearchfs` | `unimplemented` | searchfs options or attributes |
+| `volumeSearch.walk` | `unimplemented` | searchfs cursor depth |
+
+</details>
+
+<details>
 <summary><code>emulator/semaphores.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -1517,6 +1539,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `tcp.setsockopt` | `unimplemented` | setsockopt of a TCP socket whose connection is on its way |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket whose connection is on its way |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket's receiving while more is on its way than it has taken |
+
+</details>
+
+<details>
+<summary><code>emulator/telemetry.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysTelemetry` | `unimplemented` | telemetry performance counter sampling |
 
 </details>
 
@@ -1741,10 +1772,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
+| `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
+| `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
+| `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
@@ -1773,7 +1807,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | the pages of memory that was emptied (VM_PURGABLE_EMPTY) go on being counted as resident by mach_vm_region; a Mac has none of them until one is touched again |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
-| `priority` | [`emulator/bsd.go`](emulator/bsd.go) | newest first approximates group insertion order when processes change groups. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | a machine in which launchd was given an app extension as a job is not snapshotted: the jobs, and whose process each is, are not saved |
@@ -1827,6 +1860,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
+| `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
+| `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | EBUSY for keeping track, or saying there is work, once asked to end, and the SIGKILL when the work is done, are from xnu's source. |
@@ -1837,6 +1872,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
+| `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured |

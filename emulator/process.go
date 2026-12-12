@@ -598,12 +598,13 @@ type Process struct {
 	// Of a process another started (see spawn.go): which, and whether that one has been told
 	// how it ended. ppid is 1, launchd, for a guest of the run's own. stdio is the process whose
 	// standard output and error it writes to: itself, or the one it was started under.
-	parent    *Process
-	vforkDone func()    // wakes parent thread suspended in vfork once child exits or execs
-	pgroup    uint32    // the group it is in, if not one of its own
-	session   uint32    // the session it is in, if not one of its own
-	execed    bool      // it was started as, or has become, another program than its parent
-	began     time.Time // when it was made, by the machine's clock
+	parent     *Process
+	vforkDone  func() // wakes parent thread suspended in vfork once child exits or execs
+	groupOrder uint64
+	pgroup     uint32    // the group it is in, if not one of its own
+	session    uint32    // the session it is in, if not one of its own
+	execed     bool      // it was started as, or has become, another program than its parent
+	began      time.Time // when it was made, by the machine's clock
 	// The port its own task may be read by (task_read_for_pid of itself), while it has a right
 	// to it.
 	taskRead   *port
@@ -831,6 +832,8 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 			p.label = fmt.Sprintf("%s.%d", p.label, p.pid)
 		}
 	}
+	m.groupSeq++
+	p.groupOrder = m.groupSeq
 	m.procs = append(m.procs, p)
 	return p, nil
 }

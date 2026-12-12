@@ -824,6 +824,9 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.endAppInstances()
 	p.exited = true
 	p.reap()
+	if next.group() == p.group() {
+		next.groupOrder = p.groupOrder
+	}
 	m.procs[at] = next
 	if m.running == p {
 		m.running = next
@@ -989,6 +992,11 @@ func sysSetpgid(p *Process, a []uint64) int64 {
 	case to != of.pid && !of.groupThere(to):
 		return -ePERM
 	}
+	if of.group() == to {
+		return 0
+	}
+	p.m.groupSeq++
+	of.groupOrder = p.m.groupSeq
 	if of.pgroup = to; to == of.pid {
 		of.pgroup = 0
 	}

@@ -1,0 +1,3 @@
+null -1 errno 1 SIGSYS 0
+one -1 errno 1 SIGSYS 0
+invalid -1 errno 1 SIGSYS 0

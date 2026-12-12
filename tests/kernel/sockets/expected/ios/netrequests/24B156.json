@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "trigger null: errno 22\ntrigger null short: errno 22\ntrigger short: errno 34\ntrigger long: errno 34\ntrigger wide: errno 34\ntrigger fault: errno 14\ntrigger empty: errno 22\ntrigger unknown: errno 2\nguideline null: errno 22\nguideline short: errno 22\nguideline long: errno 22\nguideline wide: 0\nguideline fault: errno 14\nempty: 0\nbelow 5 MiB: 0\n5 MiB: 1\n5 MiB uplink, any network: 1\nlargest, all bits set: 1\n",
+  "version": "27.2.1"
+}

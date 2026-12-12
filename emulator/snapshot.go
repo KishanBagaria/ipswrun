@@ -686,6 +686,7 @@ type snapThread struct {
 	Fixed        bool
 	DarwinBG     bool
 	Link         uint32
+	Voucher      uint32
 	Work         *snapWorkInterval
 	ExcPorts     map[int]snapExcAction
 	SelfPortID   uint32
@@ -919,6 +920,7 @@ type snapProcess struct {
 	ChildUsed  snapUsed
 
 	ParentID    uint32
+	GroupOrder  uint64
 	PGroup      uint32
 	Session     uint32
 	Execed      bool
@@ -2934,6 +2936,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Most: p.childrenUsed.most, Minor: p.childrenUsed.minor, Major: p.childrenUsed.major, Waits: p.childrenUsed.waits,
 		},
 		ParentID:   e.procID(p.parent),
+		GroupOrder: p.groupOrder,
 		PGroup:     p.pgroup,
 		Session:    p.session,
 		Execed:     p.execed,
@@ -3183,6 +3186,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			Fixed:        th.fixed,
 			DarwinBG:     th.darwinBG,
 			Link:         e.portID(th.link),
+			Voucher:      e.portID(th.voucher),
 			Work:         e.workInterval(th.work),
 			ExcPorts:     map[int]snapExcAction{},
 			SelfPortID:   e.portID(th.self),
@@ -3711,8 +3715,9 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 // ---- Restore / Instantiate ----
 
 type snapDecoder struct {
-	frames     map[int32]uint64 // the frames of saved pages that processes may not write, by their data (BlobIdx), held while decoding (see vmNewFrame)
-	beyond     []*socket        // the guest's ends of connections beyond the machine, reset once restored
+	agentUnits map[uint32]*kernControl // one per unit, shared by the socket and agent registry
+	frames     map[int32]uint64        // the frames of saved pages that processes may not write, by their data (BlobIdx), held while decoding (see vmNewFrame)
+	beyond     []*socket               // the guest's ends of connections beyond the machine, reset once restored
 	snap       *Snapshot
 	m          *Machine
 	cfg        SnapshotRunConfig
@@ -5068,7 +5073,11 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 		}
 	case "kernControl":
 		if sk.Control != nil {
-			s.proto = d.decodeKernControl(sk.Control)
+			kc := d.decodeKernControl(sk.Control)
+			if kc.part == agentsID {
+				kc.agentSocket = s
+			}
+			s.proto = kc
 		}
 	case "route":
 		rs := &routeSock{family: sk.Family}
@@ -5090,6 +5099,15 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 
 func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
 	kc := &kernControl{part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
+	if kc.part == agentsID {
+		if prev := d.agentUnits[kc.unit]; prev != nil {
+			return prev
+		}
+		if d.agentUnits == nil {
+			d.agentUnits = make(map[uint32]*kernControl)
+		}
+		d.agentUnits[kc.unit] = kc
+	}
 	for _, a := range skc.Answers {
 		kc.answers = append(kc.answers, slices.Clone(a))
 	}
@@ -5433,6 +5451,8 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		most: ps.ChildUsed.Most, minor: ps.ChildUsed.Minor, major: ps.ChildUsed.Major, waits: ps.ChildUsed.Waits,
 	}
 	p.parent = d.proc(ps.ParentID)
+	p.groupOrder = ps.GroupOrder
+	d.m.groupSeq = max(d.m.groupSeq, p.groupOrder)
 	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
 	p.began = d.absTime(ps.BeganNs)
 	p.taskRead = d.port(ps.TaskReadID)
@@ -5665,6 +5685,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.importance, th.sigwait, th.sigwaitOut = ts.Importance, ts.SigWait, ts.SigWaitOut
 		th.fixed, th.darwinBG = ts.Fixed, ts.DarwinBG
 		th.link = d.port(ts.Link)
+		th.voucher = d.port(ts.Voucher)
 		th.work = d.workInterval(ts.Work)
 		th.excPorts = map[int]excAction{}
 		for k, ea := range ts.ExcPorts {

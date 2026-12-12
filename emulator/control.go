@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // A control socket is one by which a program talks to a part of the kernel that has a name
@@ -40,8 +41,9 @@ type kernControl struct {
 	holds   uint32   // how much it holds of what it has not received (SO_RCVBUF): 8192 once connected, as measured
 	answers [][]byte // what it was answered and has not received yet
 
-	agents     []*netAgent // what it registered with the network's agents (see netagents.go)
-	manyAgents bool        // whether it may register more than one
+	agentSocket *socket     // where trigger requests for these agents are delivered
+	agents      []*netAgent // what it registered with the network's agents (see netagents.go)
+	manyAgents  bool        // whether it may register more than one
 }
 
 func (*kernControl) acceptsExcept() bool { return false }
@@ -90,8 +92,15 @@ func (c *kernControl) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 }
 
 func (c *kernControl) tryReceive(p *Process, op *pipeOp) (int64, bool) {
-	p.controlStops(op.f.(*socketFD).sock, "a receive that waited", nil)
-	return -eNOSYS, true
+	if len(c.answers) == 0 {
+		return 0, false
+	}
+	answer := c.answers[0]
+	c.answers = c.answers[1:]
+	answer = answer[:min(uint64(len(answer)), op.room)] // what there is no room for is lost, as measured
+	p.put(op, answer)
+	p.socketChanged(op.f.(*socketFD).sock)
+	return int64(len(answer)), true
 }
 
 func (c *kernControl) shutdown(p *Process, s *socket, a []uint64) int64 {
@@ -231,6 +240,7 @@ func (p *Process) controlConnect(s *socket, a []uint64) int64 {
 	p.m.controlUnits++
 	c.part, c.unit, c.holds = id, p.m.controlUnits, 8192
 	if id == agentsID {
+		c.agentSocket = s
 		p.m.agentSessions = append(p.m.agentSessions, c)
 	}
 	return 0
@@ -402,7 +412,7 @@ func (p *Process) controlSend(f *socketFD, data []byte, flags uint64) int64 {
 }
 
 // controlReceive is the next answer. With none there a socket that does not wait is EAGAIN,
-// as measured; one that waits would wait for good, nothing here answering but at once.
+// as measured. An agent may wait for another process to trigger it.
 func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
 	c := f.sock.proto.(*kernControl)
 	for _, part := range op.into {
@@ -416,16 +426,16 @@ func (p *Process) controlReceive(f *socketFD, op *pipeOp) int64 {
 		return -eNOSYS
 	case len(c.answers) == 0 && (f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0):
 		return -eAGAIN
+	case len(c.answers) == 0 && c.part == agentsID:
+		p.current.pipeOp = op
+		p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
+		return 0
 	case len(c.answers) == 0:
 		p.controlStops(f.sock, "a receive that waits with nothing asked", nil)
 		return -eNOSYS
 	}
-	answer := c.answers[0]
-	c.answers = c.answers[1:]
-	answer = answer[:min(uint64(len(answer)), op.room)] // what there is no room for is lost, as measured
-	p.put(op, answer)
-	p.socketChanged(f.sock)
-	return int64(len(answer))
+	n, _ := c.tryReceive(p, op)
+	return n
 }
 
 // waiting is how many bytes of answers wait to be received.

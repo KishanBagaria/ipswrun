@@ -76,6 +76,7 @@ recycle	tests/kernel/files	macos,ios
 files	tests/kernel/files	macos,ios
 fork	tests/kernel/proc	macos,ios
 nice	tests/kernel/proc	macos,ios
+regroup	tests/kernel/proc	macos,ios
 waitfault	tests/kernel/proc	macos,ios
 waitid	tests/kernel/proc	macos,ios
 groups	tests/kernel/signals	macos,ios
@@ -335,3 +336,7 @@ bridgetime	tests/kernel/system	macos,ios
 nexusopts	tests/kernel/system	macos,ios
 nexusctl	tests/kernel/system	macos,ios
 sfi	tests/kernel/system	macos,ios
+netrequests	tests/kernel/sockets	macos,ios
+searchfs	tests/kernel/files	macos,ios
+telemetry	tests/kernel/system	macos,ios
+uexc	tests/kernel/system	macos,ios

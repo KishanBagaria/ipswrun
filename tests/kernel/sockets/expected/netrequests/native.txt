@@ -1,0 +1,18 @@
+trigger null: errno 22
+trigger null short: errno 22
+trigger short: errno 34
+trigger long: errno 34
+trigger wide: errno 34
+trigger fault: errno 14
+trigger empty: errno 22
+trigger unknown: errno 2
+guideline null: errno 22
+guideline short: errno 22
+guideline long: errno 22
+guideline wide: 0
+guideline fault: errno 14
+empty: 0
+below 5 MiB: 0
+5 MiB: 1
+5 MiB uplink, any network: 1
+largest, all bits set: 1

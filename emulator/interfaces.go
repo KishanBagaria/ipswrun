@@ -126,6 +126,34 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 	return 0
 }
 
+const (
+	getConstrained, getExpensive, getUltra = 0xc02069cc, 0xc02069a0, 0xc02069da
+	getEFlags, getXFlags, getZero4_b7      = 0xc020698e, 0xc02069ce, 0xc02069b7
+)
+
+// The marks root puts on an interface, as configd does to those it sets up: by which
+// request, where the interface then says it (a request of its own, and a bit of its flags).
+type interfaceMark struct {
+	get, flags uint32
+	bit        uint64
+}
+
+var interfaceMarks = map[uint32]interfaceMark{
+	0xc02069cd: {getConstrained, getXFlags, 0x200},   // SIOCSIFCONSTRAINED
+	0xc02069b5: {getZero4_b7, getEFlags, 0x40000000}, // SIOCSQOSMARKINGENABLED
+	0xc02069a1: {getExpensive, getEFlags, 0x4000},    // SIOCSIFEXPENSIVE
+	0xc02069db: {getUltra, getXFlags, 0x8000},        // SIOCSIFULTRACONSTRAINED
+}
+
+func (p *Process) interfaceBits(which string, request uint32, flags uint64) uint64 { // an interface's flags with root's marks
+	for by, m := range interfaceMarks {
+		if v, ok := p.m.marks[which][by]; ok && m.flags == request {
+			flags = flags&^m.bit | uint64(truth(v))*m.bit
+		}
+	}
+	return flags
+}
+
 // interfaceIoctl is what a datagram socket of the Internet is asked of an interface by its
 // name, of what the release's ifconfig asks and a little more, as measured on macOS 27.2.1 of
 // the loopback (scratchpad probe io.c, and tests/kernel/sockets/ifaces.c). False is a request
@@ -153,28 +181,27 @@ func (p *Process) sysctlInterfaces(mib []int32, oldp, oldlenp, newp uint64, a []
 // Mac measured; here it is drawn once for all runs. fe80::1 given with another scope stops.
 func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bool) {
 	const (
-		getFlags, getMTU, getMetric, getConstrained, getCap = 0xc0206911, 0xc0206933, 0xc0206917, 0xc02069cc, 0xc020695b
-		getAddress, getBroadcast, getMask                   = 0xc0206921, 0xc0206923, 0xc0206925
-		getTunnel, getTunnel6, getMedia, getStatus          = 0xc020693f, 0xc120693f, 0xc02c6948, 0xc331693d
-		getClat, getNat                                     = 0xc02469c9, 0xc06069c1
-		getAddressFlags6, getNeighbours6, getLifetime6      = 0xc1206949, 0xc030694c, 0xc1206951
+		getFlags, getMTU, getMetric, getCap            = 0xc0206911, 0xc0206933, 0xc0206917, 0xc020695b
+		getAddress, getBroadcast, getMask              = 0xc0206921, 0xc0206923, 0xc0206925
+		getTunnel, getTunnel6, getMedia, getStatus     = 0xc020693f, 0xc120693f, 0xc02c6948, 0xc331693d
+		getClat, getNat                                = 0xc02469c9, 0xc06069c1
+		getAddressFlags6, getNeighbours6, getLifetime6 = 0xc1206949, 0xc030694c, 0xc1206951
 
 		// Measured on macOS 27.2.1 against lo0 (and non-existent interface -> ENXIO), used by
 		// bootpd, tcpdump, rpcsvchost, and iOS ifconfig.
-		addAddress                                         = 0x8040691a // SIOCAIFADDR: struct ifaliasreq
-		getIfConf                                          = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
-		createIf                                           = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
-		getMediaOld, getOpNotSupp44                        = 0xc02c6938, 0xc0206944
-		getNoSuchC3                                        = 0xc06069c3
-		getEFlags, getIfType, getLinkState, getXFlags      = 0xc020698e, 0xc020699f, 0xc02069aa, 0xc02069ce
-		getFuncType, getVal64                              = 0xc02069d9, 0xc020698a
-		getUse                                             = 0xc02069ad // SIOCGIFFUNCTIONALTYPE: what it is used for, the loopback's being 1 (to loop back), as measured
-		getZero4_89, getZero4_9d, getZero4_a7              = 0xc0206989, 0xc020699d, 0xc02069a7
-		getZero4_b6, getZero4_b7, getZero4_ba, getZero4_c7 = 0xc02069b6, 0xc02069b7, 0xc02069ba, 0xc02069c7
-		getZero4_ca, getZero4_e4, getZero4_v4Only          = 0xc02069ca, 0xc02069e4, 0xc02069d1
-		getZero8_a4, getZero16_9c                          = 0xc02069a4, 0xc020699c
-		getExpensive, getUltra                             = 0xc02069a0, 0xc02069da // SIOCGIFEXPENSIVE, SIOCGIFULTRACONSTRAINED: no, until root marks it
-		getZero132_90, getZero96_92, getZero4_v6Only       = 0xc0946990, 0xc1006992, 0xc1206989
+		addAddress                                   = 0x8040691a // SIOCAIFADDR: struct ifaliasreq
+		getIfConf                                    = 0xc00c6924 // SIOCGIFCONF: packed struct ifconf {int32 len; uint64 buf}
+		createIf                                     = 0xc0206978 // SIOCIFCREATE: EPERM for non-root before interface lookup
+		getMediaOld, getOpNotSupp44                  = 0xc02c6938, 0xc0206944
+		getNoSuchC3                                  = 0xc06069c3
+		getIfType, getLinkState                      = 0xc020699f, 0xc02069aa
+		getFuncType, getVal64                        = 0xc02069d9, 0xc020698a
+		getUse                                       = 0xc02069ad // SIOCGIFFUNCTIONALTYPE: what it is used for, the loopback's being 1 (to loop back), as measured
+		getZero4_89, getZero4_9d, getZero4_a7        = 0xc0206989, 0xc020699d, 0xc02069a7
+		getZero4_b6, getZero4_ba, getZero4_c7        = 0xc02069b6, 0xc02069ba, 0xc02069c7
+		getZero4_ca, getZero4_e4, getZero4_v4Only    = 0xc02069ca, 0xc02069e4, 0xc02069d1
+		getZero8_a4, getZero16_9c                    = 0xc02069a4, 0xc020699c
+		getZero132_90, getZero96_92, getZero4_v6Only = 0xc0946990, 0xc1006992, 0xc1206989
 	)
 	if request == getIfConf {
 		return p.ifconfIoctl(at), true
@@ -188,38 +215,18 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		}
 		return 0, false // root not measured; fall through to unimplemented stop
 	}
-	// The marks root puts on an interface, as configd does to those it sets up: by which
-	// request, where the interface then says it (a request of its own, and a bit of its flags).
-	type mark struct {
-		get, flags uint32
-		bit        uint64
-	}
-	marks := map[uint32]mark{
-		0xc02069cd: {getConstrained, getXFlags, 0x200},   // SIOCSIFCONSTRAINED
-		0xc02069b5: {getZero4_b7, getEFlags, 0x40000000}, // SIOCSQOSMARKINGENABLED
-		0xc02069a1: {getExpensive, getEFlags, 0x4000},    // SIOCSIFEXPENSIVE
-		0xc02069db: {getUltra, getXFlags, 0x8000},        // SIOCSIFULTRACONSTRAINED
-	}
 	marked := func(which string, request uint32) (set, is bool) { // root's mark that a request reads, if it reads one
-		for by, m := range marks {
+		for by, m := range interfaceMarks {
 			if v, ok := p.m.marks[which][by]; ok && m.get == request {
 				return true, v
 			}
 		}
 		return false, false
 	}
-	bits := func(which string, request uint32, flags uint64) uint64 { // an interface's flags with root's marks
-		for by, m := range marks {
-			if v, ok := p.m.marks[which][by]; ok && m.flags == request {
-				flags = flags&^m.bit | uint64(truth(v))*m.bit
-			}
-		}
-		return flags
-	}
 	if request == setDefault6 || request == getDefault6 {
 		return p.defaultInterface(six, request == setDefault6, at), true
 	}
-	_, marking := marks[request]
+	_, marking := interfaceMarks[request]
 	switch {
 	case marking:
 	default:
@@ -300,7 +307,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 				le.PutUint32(asked[16:], uint32(truth(is)))
 			}
 			if request == getXFlags || request == getEFlags {
-				le.PutUint64(asked[16:], bits(o.name, request, le.Uint64(asked[16:])))
+				le.PutUint64(asked[16:], p.interfaceBits(o.name, request, le.Uint64(asked[16:])))
 			}
 		}
 		if errno == 0 {
@@ -336,7 +343,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 	case getVal64:
 		p.write(value, le32(0x64))
 	case getEFlags:
-		p.write(value, le64(bits("lo0", request, 0x10000000)))
+		p.write(value, le64(p.interfaceBits("lo0", request, 0x10000000)))
 	case getUse:
 		p.write(value, le32(1))
 	case getIfType:
@@ -345,7 +352,7 @@ func (p *Process) interfaceIoctl(six bool, request uint32, at uint64) (int64, bo
 		p.write(value, []byte{6})
 		p.write(value+2, le16(100))
 	case getXFlags:
-		p.write(value, le64(bits("lo0", request, 0x04000004)))
+		p.write(value, le64(p.interfaceBits("lo0", request, 0x04000004)))
 	case getFuncType:
 		p.write(value, le64(1))
 	case getZero8_a4:

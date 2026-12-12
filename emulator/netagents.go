@@ -40,11 +40,12 @@ type netAgent struct {
 }
 
 const (
-	agentHeader     = 216 // sizeof(struct netagent)
-	agentMostData   = 4096
-	agentMostTokens = 256 // NETAGENT_MAX_TOKEN_COUNT
-	agentRegistered = 1
-	agentActive     = 2
+	agentHeader        = 216 // sizeof(struct netagent)
+	agentMostData      = 4096
+	agentMostTokens    = 256 // NETAGENT_MAX_TOKEN_COUNT
+	agentRegistered    = 1
+	agentActive        = 2
+	agentUserActivated = 8
 )
 
 func (a *netAgent) name() [16]byte { return [16]byte(a.body[:16]) }
@@ -52,14 +53,19 @@ func (a *netAgent) active() bool   { return le.Uint32(a.body[208:])&agentActive 
 
 // agentNamed is the agent of a name, of any connection's.
 func (m *Machine) agentNamed(name [16]byte) *netAgent {
+	_, a := m.agentRegistration(name)
+	return a
+}
+
+func (m *Machine) agentRegistration(name [16]byte) (*kernControl, *netAgent) {
 	for _, s := range m.agentSessions {
 		for _, a := range s.agents {
 			if a.name() == name {
-				return a
+				return s, a
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // agentCount is how many agents there are, or how many say they are active.
@@ -283,5 +289,42 @@ func (p *Process) agentCopied(name, nameLength, to, room uint64) int64 {
 		return -eINVAL
 	}
 	p.write(to, is.body)
+	return 0
+}
+
+// sysNetagentTrigger asks an inactive agent's daemon to activate it. Only the
+// daemon can change the active bit, so each request can produce a new message.
+// limit(unmeasured): Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root.
+func sysNetagentTrigger(p *Process, args []uint64) int64 {
+	if args[0] == 0 {
+		return -eINVAL
+	}
+	if args[1] != 16 {
+		return -eRANGE
+	}
+	name := [16]byte(p.read(args[0], 16))
+	if name == [16]byte{} {
+		return -eINVAL
+	}
+	c, a := p.m.agentRegistration(name)
+	switch {
+	case a == nil:
+		return -eNOENT
+	case le.Uint32(a.body[208:])&agentUserActivated == 0:
+		return -eNOTSUP
+	case a.active():
+		return 0
+	}
+	message := le32(5, 0, 0) // NETAGENT_MESSAGE_TYPE_TRIGGER, no flags, id or error
+	if c.manyAgents {
+		message = append(message, name[:]...)
+	}
+	message = append(message, le32(24, 1, p.pid)...) // payload length, NETAGENT_TRIGGER_FLAG_USER, pid
+	message = append(message, p.lineage.uuid[:]...)
+	if c.waiting()+len(message) > int(c.holds) {
+		return -eNOBUFS
+	}
+	c.answers = append(c.answers, message)
+	p.socketChanged(c.agentSocket)
 	return 0
 }
