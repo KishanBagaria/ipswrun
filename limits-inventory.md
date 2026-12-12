@@ -88,7 +88,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 13 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -147,7 +147,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/prockqueue.go`](emulator/prockqueue.go) | 2 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
-| [`emulator/procsocket.go`](emulator/procsocket.go) | 7 | unimplemented |
+| [`emulator/procsocket.go`](emulator/procsocket.go) | 6 | unimplemented |
 | [`emulator/procudp.go`](emulator/procudp.go) | 2 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
@@ -162,7 +162,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
-| [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
+| [`emulator/sockets.go`](emulator/sockets.go) | 6 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
@@ -533,19 +533,22 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (13)</summary>
+<summary><code>emulator/files.go</code> (16)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.doMknod` | `unimplemented` | mknod of type %#o as root |
-| `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
-| `Process.fcntlMeasured` | `unimplemented` | fcntl request %d of this kind of descriptor |
+| `Process.fcntlCaching` | `unimplemented` | changing cache flags on an inherited host file |
+| `Process.fcntlCaching` | `unimplemented` | syncing a symlink whose original vnode cannot be opened |
+| `Process.fcntlCaching` | `unimplemented` | syncing a symlink without a backing directory |
+| `Process.fcntlMeasured` | `unimplemented` | F_CHECK_LV on a character device other than /dev/null |
+| `Process.fcntlMeasured` | `unimplemented` | fcntl request %d |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
 | `Process.openLocked` | `unimplemented` | O_TRUNC with a lock on an unmeasured device or synthetic file |
 | `Process.openPath` | `unimplemented` | O_TRUNC with a lock on a host file outside a writable mount |
 | `Process.preallocate` | `unimplemented` | F_PREALLOCATE on a special host file |
 | `Process.preallocate` | `unimplemented` | F_PREALLOCATE on a writable host standard file |
-| `Process.readAdvise` | `unimplemented` | fcntl request 44 of this kind of descriptor |
+| `Process.specialControl` | `unimplemented` | fcntl request %d on a special host device |
 | `sysAccessExtended` | `unimplemented` | access_extended by root for uid %d |
 | `sysChroot` | `unimplemented` | chroot as root |
 | `sysFcntl` | `unimplemented` | fcntl request %d |
@@ -1346,7 +1349,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procsocket.go</code> (7)</summary>
+<summary><code>emulator/procsocket.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1356,7 +1359,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.procSocketInfo` | `unimplemented` | proc_info local stream with unknown send buffer charges |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for %T |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for a host descriptor |
-| `Process.writeSocketInfo` | `unimplemented` | proc_info socket with unreadable poll registrations |
 
 </details>
 
@@ -1547,12 +1549,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/sockets.go</code> (8)</summary>
+<summary><code>emulator/sockets.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `baseProto.recvfrom` | `unimplemented` | recvfrom asking whom it is from, on a stream socket |
-| `baseProto.sendto` | `unimplemented` | sendto with an address, on a stream socket |
 | `sysSocket` | `unimplemented` | PF_MULTIPATH socket |
 | `sysSocket` | `unimplemented` | PF_NDRV/PF_KEY socket |
 | `sysSocket` | `unimplemented` | a socket of the system's domain other than the one for the kernel's events |
@@ -1916,7 +1916,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
-| `divergence` | [`emulator/procsocket.go`](emulator/procsocket.go) | Like pollAll, read pending poll requests from guest memory instead of retaining a private copy. |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
@@ -1957,6 +1956,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
