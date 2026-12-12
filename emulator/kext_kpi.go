@@ -164,6 +164,11 @@ func (k *kextHost) installKPITraps() error {
 	}
 
 	// ---- 1. Heap / Zone Allocation ----
+	k.patchAny([]string{"_OSMalloc_Tagalloc", "_OSMalloc_Tagalloc_external"}, kpiOSMallocTagalloc)
+	k.patchAny([]string{"_OSMalloc_Tagfree", "_OSMalloc_Tagfree_external"}, kpiOSMallocTagfree)
+	k.patchAny([]string{"_OSMalloc", "_OSMalloc_external"}, kpiOSMalloc)
+	k.patchAny([]string{"_OSMalloc_nowait", "_OSMalloc_noblock", "_OSMalloc_nowait_external", "_OSMalloc_noblock_external"}, kpiOSMallocNowait)
+	k.patchAny([]string{"_OSFree", "_OSFree_external"}, kpiOSFree)
 	k.patchAddr(internalKallocExt, "_kalloc_ext_internal", kpiKallocExt)
 	k.patchAddr(internalKfreeExt, "_kfree_ext_internal", kpiKfreeExt)
 	k.patchAddr(internalKreallocExt, "_krealloc_ext_internal", kpiKreallocExt)

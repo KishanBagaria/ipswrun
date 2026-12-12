@@ -1,0 +1,3 @@
+_www in everyone: yes
+_www in localaccounts: yes
+_www in _lpoperator: yes
