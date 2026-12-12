@@ -1017,10 +1017,14 @@ func TestMknodFsgetpathExtAndFsctlat(t *testing.T) {
 		if got := p.result(t, "fsgetpath_ext", outPath, 256, sfsBuf+48, ino, 1); got != -eINVAL {
 			t.Errorf("fsgetpath_ext(1) = %d, want -EINVAL", got)
 		}
-		// FSOPT_NOFIRMLINKPATH (0x80) and FSOPT_ISREALFSID (0x200) are valid flags that stop as unimplemented.
-		for _, fl := range []uint64{0x80, 0x200} {
-			if _, _, stopped := p.trap(number(t, "fsgetpath_ext"), outPath, 256, sfsBuf+48, ino, fl); stopped == "" {
-				t.Errorf("fsgetpath_ext(%#x) did not stop", fl)
+		for _, fl := range []uint64{0x80, 0x200, 0x280} {
+			want := GuestHome + "/fsx.txt"
+			if fl&0x80 != 0 {
+				want = dataMount + want
+			}
+			n := p.result(t, "fsgetpath_ext", outPath, 256, sfsBuf+48, ino, fl)
+			if got := p.cstr(outPath); got != want || n != int64(len(want)+1) {
+				t.Errorf("fsgetpath_ext(%#x) = %d, %q, want %q including NUL", fl, n, got, want)
 			}
 		}
 		if got := p.result(t, "fsctlat", atCwd, fPath, fsctlVolumeUUID, uuidBuf, 0); got != 0 {

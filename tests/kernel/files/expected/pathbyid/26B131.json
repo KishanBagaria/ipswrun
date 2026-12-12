@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "file same data same data\nfile by system same data same data\nsystem same same same same\nsystem by file volume same same same same\nroot same same same same\nfile volume root same same data-root data-root\nroot object three same same same same\nfile object three data-root data-root data-root data-root\nignored second word same data same data\nbad volume basic -45 extended -45\ndevice basic -45 extended -45\nmissing object basic -2 extended -2\nobject zero basic -22 extended -22\nobject one basic -2 extended -2\nzero size basic -22 extended -22\nshort basic -28 extended -28\nexact basic 2 extended 2\nlarge basic 2 extended 2\noversize basic -22 extended -22\nbad volume zero id basic -45 extended -45\nmissing short basic -2 extended -2\nbad pointer basic -14 extended -14\nbad pointer short basic -28 extended -28\nnull volume zero size basic -14 extended -14\nbad flags -22 null volume -22\nshort file -28 untouched 1 fit 1\nlocked too small basic -28 extended -28\nlocked fits leaf basic -13 extended -13\nunsearchable -13 -13 -13 -13\ngone -2 -2 -2 -2\n",
+  "version": "27.2.1"
+}

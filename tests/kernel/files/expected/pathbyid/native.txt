@@ -1,0 +1,30 @@
+file same data same data
+file by system same data same data
+system same same same same
+system by file volume same same same same
+root same same same same
+file volume root same same data-root data-root
+root object three same same same same
+file object three data-root data-root data-root data-root
+ignored second word same data same data
+bad volume basic -45 extended -45
+device basic -45 extended -45
+missing object basic -2 extended -2
+object zero basic -22 extended -22
+object one basic -2 extended -2
+zero size basic -22 extended -22
+short basic -28 extended -28
+exact basic 2 extended 2
+large basic 2 extended 2
+oversize basic -22 extended -22
+bad volume zero id basic -45 extended -45
+missing short basic -2 extended -2
+bad pointer basic -14 extended -14
+bad pointer short basic -28 extended -28
+null volume zero size basic -14 extended -14
+bad flags -22 null volume -22
+short file -28 untouched 1 fit 1
+locked too small basic -28 extended -28
+locked fits leaf basic -13 extended -13
+unsearchable -13 -13 -13 -13
+gone -2 -2 -2 -2

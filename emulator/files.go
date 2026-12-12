@@ -5657,68 +5657,116 @@ func (p *Process) mayOpenByID() bool {
 // guest, name.
 func (p *Process) fileByID(volumeAt, numberAt uint64) (string, int64) {
 	id, number := le.Uint32(p.read(volumeAt, 8)), le.Uint64(p.read(numberAt, 8))
-	root, known := "", false
-	for _, v := range volumes {
-		if id == v.fsid || id == v.dev {
-			id, root, known = v.dev, v.mount, true
-		}
-	}
-	if !known {
-		return "", -eNOTSUP
-	}
-	path, ok := p.m.seen[fileID{id, number}]
-	switch {
-	case number == rootInode:
-		path, ok = root, true
-	case ok && number == exeInode:
-		path = p.path
-	}
-	if !ok {
-		return "", -eNOENT
-	}
-	return path, 0
+	// XNU openbyid_np uses FSOPT_ISREALFSID.
+	return p.objectByID(id, number, true)
 }
 
-// sysFsgetpath turns a volume and an inode number back into a path: of a volume's root, or of a
-// file a guest has looked at before. Every process's own program has one number here, so that
-// number is the asker's own program, whoever looked last.
-func sysFsgetpath(p *Process, a []uint64) int64 {
-	id, root := le.Uint32(p.read(a[2], 8)), ""
-	for _, v := range volumes { // a volume by its own id or its device's: its files are known by the device's
-		if id == v.fsid || id == v.dev {
-			id, root = v.dev, v.mount
+// objectByID mirrors vnode_getfromid. The APFS volume group uses one
+// device for objects on either volume. Object 2 normally names the
+// group's root, but ISREALFSID requests the specified mount's own root.
+// Object 3 identifies that root directly (pathbyid.c on macOS).
+// limit(unmeasured): Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks.
+func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, int64) {
+	for _, v := range volumes {
+		if id != v.fsid && id != v.dev {
+			continue
 		}
+		switch {
+		case number == 0:
+			return "", -eINVAL
+		case number == rootInode || number == 3 && v.mount == "/":
+			if id == dataFiles.fsid && !p.cache.Platform.Embedded() && (realFSID || number == 3) {
+				return dataMount, 0
+			}
+			return v.mount, 0
+		}
+		path, ok := p.m.seen[fileID{v.dev, number}]
+		if !ok || path == dataMount && id != dataFiles.fsid {
+			return "", -eNOENT
+		}
+		if number == exeInode {
+			// The executable's number is shared across processes.
+			path = p.path
+		}
+		return path, 0
 	}
-	path, ok := p.m.seen[fileID{id, a[3]}]
-	switch {
-	case a[3] == rootInode && root != "": // which is there whoever has looked
-		path, ok = root, true
-	case ok && a[3] == exeInode:
-		path = p.path
+	return "", -eNOTSUP
+}
+
+const (
+	fsoptNoFirmlinkPath = 0x80
+	fsoptIsRealFSID     = 0x200
+)
+
+// unmergedPath names a data file from the data volume's own mount,
+// following the release's /usr/share/firmlinks mapping in reverse.
+// An embedded image has no such links.
+func (p *Process) unmergedPath(path string) string {
+	if p.cache.Platform.Embedded() || under(path, dataMount) {
+		return path
 	}
-	if !ok || uint64(len(path)) >= a[1] {
+	for _, mt := range p.mounts {
+		if !under(path, mt.guest) {
+			continue
+		}
+		if mt.dataOn == 0 {
+			return path
+		}
+		if rel, ok := strings.CutPrefix(mt.templateAt, dataTemplate+"/"); ok {
+			return pathpkg.Join(dataMount, rel, strings.TrimPrefix(path, mt.guest))
+		}
+		// A separately mounted guest home is also on the data volume.
+		return dataMount + path
+	}
+	return path
+}
+
+func sysFsgetpath(p *Process, a []uint64) int64 {
+	return p.fsgetpath(a, 0)
+}
+
+func sysFsgetpathExt(p *Process, a []uint64) int64 {
+	return p.fsgetpath(a, uint32(a[4]))
+}
+
+// fsgetpath_extended checks flags before copyin and size after it.
+// build_path works backwards, checking space for each component before
+// search permission on its parent. Nothing is copied on failure.
+func (p *Process) fsgetpath(a []uint64, flags uint32) int64 {
+	if flags&^(fsoptNoFirmlinkPath|fsoptIsRealFSID) != 0 {
+		return -eINVAL
+	}
+	id := le.Uint32(p.read(a[2], 8))
+	size := a[1]
+	if size == 0 || size > 8192 { // MAXLONGPATHLEN
+		return -eINVAL
+	}
+	path, errno := p.objectByID(id, a[3], flags&fsoptIsRealFSID != 0)
+	if errno != 0 {
+		return errno
+	}
+	if !strings.HasPrefix(path, "/") {
 		return -eNOENT
+	}
+	// Check access on the actual guest directories. The unmerged
+	// spelling changes what is returned, not which directories are
+	// searched. Count the leaf and its slash before checking its parent.
+	for cur := path; cur != "/"; {
+		parent := pathpkg.Dir(cur)
+		if uint64(len(path)-len(strings.TrimSuffix(parent, "/"))) >= size {
+			return -eNOSPC
+		}
+		if p.uid != 0 && !p.searchable(parent) {
+			return -eACCES
+		}
+		cur = parent
+	}
+	if flags&fsoptNoFirmlinkPath != 0 {
+		path = p.unmergedPath(path)
+	}
+	if uint64(len(path)) >= size {
+		return -eNOSPC
 	}
 	p.write(a[0], str(path))
 	return int64(len(path) + 1)
-}
-
-// sysFsgetpathExt is fsgetpath_ext(buf, bufsize, fsid, objid, flags) (syscall 217): as in XNU
-// bsd/vfs/vfs_syscalls.c and measured on macOS 27.2.1, flags == 0 behaves identically to
-// fsgetpath, FSOPT_NOFIRMLINKPATH (0x80) and FSOPT_ISREALFSID (0x200) are valid flags (stopped
-// as unimplemented here), and any other bit returns EINVAL.
-func sysFsgetpathExt(p *Process, a []uint64) int64 {
-	const (
-		fsoptNoFirmlinkPath = 0x80
-		fsoptIsRealFsid     = 0x200
-	)
-	flags := uint32(a[4])
-	if flags&^(fsoptNoFirmlinkPath|fsoptIsRealFsid) != 0 {
-		return -eINVAL
-	}
-	if flags != 0 {
-		p.unimplemented(fmt.Sprintf("fsgetpath_ext with flags %#x", flags), a)
-		return -eNOSYS
-	}
-	return sysFsgetpath(p, a[:4])
 }
