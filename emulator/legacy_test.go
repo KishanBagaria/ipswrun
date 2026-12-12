@@ -336,6 +336,12 @@ func TestGatedCalls(t *testing.T) {
 				t.Errorf("__mac_set_proc of %q = %d, want EINVAL", list, got)
 			}
 		}
+		for text, want := range map[string]int64{"bad,missing/value": -eINVAL, "missing/value,bad": -eNOPOLICY} {
+			asked(64, text)
+			if got := p.result(t, "__mac_execve", 1, 1, 1, mac); got != want {
+				t.Errorf("__mac_execve of %q with invalid path = %d, want %d", text, got, want)
+			}
+		}
 		asked(64, "?sandbox")
 		p.write(path, str(GuestHome+"/f"))
 		for _, c := range []struct {

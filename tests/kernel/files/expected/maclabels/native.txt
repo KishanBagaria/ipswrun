@@ -1,0 +1,10 @@
+pipe: get 78 unknown 78 set 78 malformed 78
+socket: get 78 unknown 78 set 78 malformed 78
+kqueue: get 78 unknown 78 set 78 malformed 78
+file: get 0 unknown 2 set 103 malformed 22
+missing: get 9 unknown 9 set 9 malformed 9
+shm: get 78 unknown 78 set 78 malformed 78
+semaphore: get 78 unknown 78 set 78 malformed 78
+necp: get 78 unknown 78 set 78 malformed 78
+set process -1/103
+set missing file -1/103

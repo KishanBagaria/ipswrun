@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 442 / 466 implemented (24 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 443 / 466 implemented (23 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 65 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 764 sites across 96 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 763 sites across 96 files |
 | Structured `// limit(...)` annotations | 138 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-24 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+23 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `380` __mac_execve, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -88,7 +88,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
-| [`emulator/gated.go`](emulator/gated.go) | 11 | unimplemented |
+| [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | 4 | unimplemented |
 | [`emulator/iokit.go`](emulator/iokit.go) | 1 | unimplemented |
@@ -543,11 +543,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/gated.go</code> (11)</summary>
+<summary><code>emulator/gated.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.fdLabelled` | `unimplemented` | the labels of a descriptor that is no file (__mac_get_fd, __mac_set_fd) |
 | `Process.unmounted` | `unimplemented` | unmount by root |
 | `refused` | `unimplemented` | <name> by root or a process with private entitlements, which was not measured |
 | `sysCopyfile` | `unimplemented` | copyfile with flags that were not measured |

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "pipe: get 78 unknown 78 set 78 malformed 78\nsocket: get 78 unknown 78 set 78 malformed 78\nkqueue: get 78 unknown 78 set 78 malformed 78\nfile: get 0 unknown 2 set 103 malformed 22\nmissing: get 9 unknown 9 set 9 malformed 9\nshm: get 78 unknown 78 set 78 malformed 78\nsemaphore: get 78 unknown 78 set 78 malformed 78\nnecp: get 78 unknown 78 set 78 malformed 78\nset process -1/103\nset missing file -1/103\n",
+  "version": "27.2.1"
+}

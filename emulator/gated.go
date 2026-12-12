@@ -249,7 +249,7 @@ func sysVMPressureMonitor(p *Process, a []uint64) int64 {
 // buffer holding the names of the policies asked, with commas between. No policy of a Mac's
 // has a label to say or takes one, as measured on macOS 27.2.1: a name is ENOENT unless a ?
 // before it says it may be missing or it is *, for all there are, and then what is said is
-// nothing (an empty string, written back); setting any label is EINVAL. Before that, in the
+// nothing (an empty string, written back); malformed labels are EINVAL and unclaimed ones ENOPOLICY. Before that, in the
 // order xnu's source has: a struct that cannot be read is EFAULT, a length of nothing or above
 // 8192 EINVAL, names that do not end within the length ENAMETOOLONG, and then what is asked of
 // has to be there (ESRCH of a process, EBADF of a descriptor, ENOENT of a file).
@@ -293,13 +293,31 @@ func (p *Process) macGet(addr uint64, there func() int64) int64 {
 
 // macSet is a call to set labels, which no policy takes.
 func (p *Process) macSet(addr uint64, there func() int64) int64 {
-	if _, _, errno := p.macAsked(addr); errno != 0 {
+	text, _, errno := p.macAsked(addr)
+	if errno != 0 {
 		return errno
 	}
 	if errno := there(); errno != 0 {
 		return errno
 	}
+	// mac_internalize in XNU security/mac_base.c stops at the first
+	// element with an error. No policy here takes even the first one.
+	first, _, _ := strings.Cut(text, ",")
+	if strings.Contains(first, "/") {
+		return -eNOPOLICY
+	}
 	return -eINVAL
+}
+
+// __mac_execve checks the requested credential label before looking up
+// the executable. With no label, execve follows this same path in XNU.
+func sysMacExecve(p *Process, a []uint64) int64 {
+	if a[3] != 0 {
+		if errno := p.macSet(a[3], func() int64 { return 0 }); errno != 0 {
+			return errno
+		}
+	}
+	return sysExecve(p, a)
 }
 
 // fileThere is whether the file at a guest's path is there, the path read only once the struct
@@ -311,16 +329,18 @@ func (p *Process) fileThere(path uint64, follow bool) func() int64 {
 	}
 }
 
-// fdLabelled is whether a descriptor is of a file, the only kind whose labels are asked for.
-// What a pipe's or a socket's is told was not measured and stops.
+// MAC label operations require a vnode (tests/kernel/files/maclabels.c).
 func (p *Process) fdLabelled(a []uint64) func() int64 {
 	return func() int64 {
 		f := p.fds[a[0]]
 		if f == nil {
 			return -eBADF
 		}
-		if isNoFileFD(f) {
-			p.unimplemented("the labels of a descriptor that is no file (__mac_get_fd, __mac_set_fd)", a)
+		if noVnode(f) {
+			return -eNOSYS
+		}
+		switch f.(type) {
+		case *semFD, *necpClientFD, *necpSession, *nexusController, *fseWatcher:
 			return -eNOSYS
 		}
 		return 0

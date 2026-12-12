@@ -1,0 +1,11 @@
+none: -1/2
+bad pointer: -1/14
+zero length: -1/22
+oversize: -1/22
+inaccessible: -1/14
+unterminated: -1/63
+empty: -1/22
+wildcard: -1/22
+unclaimed: -1/103
+optional: -1/103
+exec: again passed

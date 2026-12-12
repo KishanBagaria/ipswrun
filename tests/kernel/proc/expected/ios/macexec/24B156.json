@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "none: -1/2\nbad pointer: -1/14\nzero length: -1/22\noversize: -1/22\ninaccessible: -1/14\nunterminated: -1/63\nempty: -1/22\nwildcard: -1/22\nunclaimed: -1/103\noptional: -1/103\nexec: again passed\n",
+  "version": "27.2.1"
+}

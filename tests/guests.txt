@@ -329,3 +329,5 @@ eventlink	tests/kernel/mach	macos,ios
 eventwait	tests/kernel/mach	macos,ios
 macfsstat	tests/kernel/files	macos,ios
 devmount	tests/kernel/files	macos
+maclabels	tests/kernel/files	macos,ios
+macexec	tests/kernel/proc	macos,ios
