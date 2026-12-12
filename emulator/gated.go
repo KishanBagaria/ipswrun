@@ -329,18 +329,23 @@ func (p *Process) fileThere(path uint64, follow bool) func() int64 {
 	}
 }
 
-// MAC label operations require a vnode (tests/kernel/files/maclabels.c).
+// MAC labels and fmount require a vnode, with different errors for
+// other descriptor types (maclabels.c and mountargs.c).
+func hasVnode(f fd) bool {
+	switch f.(type) {
+	case *hostFileFD, *stdioFile, *dirFile, *dataFile, *cacheFile, *symlinkFD, *ttyFD, *fseDeviceFD:
+		return true
+	}
+	return false
+}
+
 func (p *Process) fdLabelled(a []uint64) func() int64 {
 	return func() int64 {
 		f := p.fds[a[0]]
 		if f == nil {
 			return -eBADF
 		}
-		if noVnode(f) {
-			return -eNOSYS
-		}
-		switch f.(type) {
-		case *semFD, *necpClientFD, *necpSession, *nexusController, *fseWatcher:
+		if !hasVnode(f) {
 			return -eNOSYS
 		}
 		return 0

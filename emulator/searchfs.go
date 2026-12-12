@@ -6,10 +6,14 @@ import (
 	"time"
 )
 
+// searchfsRestart asks bsd to reissue the syscall. Searchfs has no
+// positive return values.
+const searchfsRestart = 1
+
 // sysSearchfs follows XNU's searchfs in vfs_syscalls.c. Only the filesystem's
 // errors come back with a match count and the updated search state.
 func sysSearchfs(p *Process, a []uint64) int64 {
-	if p.cache.Platform.Embedded() { // CONFIG_SEARCHFS is off in MASTER.arm64.iPhoneOS
+	if p.cache != nil && p.cache.Platform.Embedded() { // CONFIG_SEARCHFS is off in MASTER.arm64.iPhoneOS
 		return -eNOTSUP
 	}
 	b := p.read(a[1], 104) // user64_fssearchblock
@@ -83,8 +87,9 @@ func sysSearchfs(p *Process, a []uint64) int64 {
 	p.write(a[5], state)
 	// suulong stores eight bytes even though the public prototype says uint32_t *.
 	if !p.writes(a[2], le64(count)) {
-		p.unimplemented("searchfs count fault restart", a)
-		return -eNOSYS
+		// suulong returns -1 on a fault, which XNU treats as ERESTART.
+		// Measured with a page made writable by a second thread.
+		return searchfsRestart
 	}
 	return errno
 }
@@ -147,6 +152,11 @@ mount:
 }
 
 func (s *volumeSearch) emit(c *attrContext) int64 {
+	// XNU tests maxmatches at full width but passes only its low word
+	// to APFS. A truncated zero refuses the first match (searchfs.c).
+	if s.max == 0 {
+		return -eNOBUFS
+	}
 	record, _ := packAttrs(c, s.want, 0)
 	// A buffer that fits the first record exactly is still short, as measured.
 	if uint64(len(record)) >= s.size {
@@ -209,7 +219,7 @@ func (s *volumeSearch) walk(dir string, cursor []byte) int64 {
 				}
 				if c.isDir() {
 					le.PutUint32(cursor, uint32(i)|inside)
-					if s.count >= uint64(s.max) {
+					if s.count != 0 && s.count == uint64(s.max) {
 						return -eAGAIN
 					}
 					if errno := s.walk(child, cursor[4:]); errno != 0 {
@@ -221,7 +231,7 @@ func (s *volumeSearch) walk(dir string, cursor []byte) int64 {
 		s.progress = true
 		at = uint32(i + 1)
 		le.PutUint32(cursor, at)
-		if s.count >= uint64(s.max) {
+		if s.count != 0 && s.count == uint64(s.max) {
 			return -eAGAIN
 		}
 	}

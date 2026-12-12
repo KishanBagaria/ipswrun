@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 455 / 466 implemented (11 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 464 / 466 implemented (2 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 68 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 101 files |
-| Structured `// limit(...)` annotations | 145 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 104 files |
+| Structured `// limit(...)` annotations | 148 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-11 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+2 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `373` ledger, `424` __mac_mount, `489` mremap_encrypted, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `526` fmount
+`185` panic_with_data, `489` mremap_encrypted
 
 ## Unimplemented Mach traps
 
@@ -79,9 +79,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/bsd.go`](emulator/bsd.go) | 49 | unimplemented |
+| [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
-| [`emulator/control.go`](emulator/control.go) | 21 | unimplemented |
+| [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 12 | unimplemented |
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
@@ -117,12 +118,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 43 | unimplemented |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
+| [`emulator/ledger.go`](emulator/ledger.go) | 3 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
+| [`emulator/mount.go`](emulator/mount.go) | 3 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
 | [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
@@ -144,7 +147,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/resources.go`](emulator/resources.go) | 17 | stopKind |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 10 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
-| [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
+| [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/semaphores.go`](emulator/semaphores.go) | 1 | unimplemented |
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
@@ -401,6 +404,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/channel.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysChannelOpen` | `unimplemented` | __channel_open on a Skywalk user pipe |
+
+</details>
+
+<details>
 <summary><code>emulator/clone.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -424,7 +436,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/control.go</code> (21)</summary>
+<summary><code>emulator/control.go</code> (22)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -446,6 +458,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kernControl.getsockopt` | `unimplemented` | getsockopt of an option |
 | `kernControl.listen` | `unimplemented` | listen |
 | `kernControl.sendmsg` | `unimplemented` | sendmsg |
+| `kernControl.setsockopt` | `unimplemented` | a receive timeout beyond the clock's range |
 | `kernControl.setsockopt` | `unimplemented` | setsockopt |
 | `kernControl.shutdown` | `unimplemented` | shutdown |
 | `kernControl.trySend` | `unimplemented` | a send that waited |
@@ -1000,6 +1013,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/ledger.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysLedger` | `unimplemented` | ledger entries beyond task CPU time or for a system task |
+| `sysLedger` | `unimplemented` | ledger task ID and complete entry count |
+| `sysLedger` | `unimplemented` | ledger template beyond wired_mem |
+
+</details>
+
+<details>
 <summary><code>emulator/localsockets.go</code> (16)</summary>
 
 | Function | Kind | Message |
@@ -1090,6 +1114,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.mincorePage` | `unimplemented` | mincore of the page at %#x, |
 | `sysMincore` | `unimplemented` | mincore of this many pages |
+
+</details>
+
+<details>
+<summary><code>emulator/mount.go</code> (3)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.mountRequest` | `unimplemented` | mount image source relocation |
+| `Process.mountRequest` | `unimplemented` | mount of <kind> on a directory |
+| `Process.mountRequest` | `unimplemented` | update of an existing mount |
 
 </details>
 
@@ -1392,11 +1427,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/searchfs.go</code> (3)</summary>
+<summary><code>emulator/searchfs.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysSearchfs` | `unimplemented` | searchfs count fault restart |
 | `sysSearchfs` | `unimplemented` | searchfs options or attributes |
 | `volumeSearch.walk` | `unimplemented` | searchfs cursor depth |
 
@@ -1789,8 +1823,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
+| `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
+| `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
 | `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
@@ -1848,6 +1884,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
+| `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |

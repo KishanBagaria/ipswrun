@@ -1,0 +1,19 @@
+null: 22
+short: 22
+fault: 14
+version zero: 45
+null UUID: 22
+unknown instance: 2
+extra room: 2
+wide size: 22
+event without pool: 22
+event with pool: 2
+key without length: 22
+maximum key: 2
+long key: 22
+length without key: 22
+key fault: 14
+511 missing 9 stdout 19 controller 19 wide 19
+512 missing 9 stdout 19 controller 19 wide 19
+513 missing 9 stdout 19 controller 19 wide 19
+514 missing 9 stdout 19 controller 19 wide 19

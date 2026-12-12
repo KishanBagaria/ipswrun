@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "null type: -1 14\nlong type: -1 63\n15 bytes: -1 63\n14 bytes: -1 2\nnull path: -1 14\ndirectory: -1 19\nfile: -1 19\nempty type: -1 19\nunion: -1 19\nupdate non-root: -1 22\nfollow: -1 62\napfs missing: -1 2\nbad label missing: -1 2\nbad label: -1 14\nshort label: -1 22\nlong label: -1 63\nlabel: -1 19\nbad descriptor: -1 9\nbad type: -1 14\nunion descriptor: -1 1\nroot flag: -1 45\npipe: -1 22\nroot descriptor: -1 16\ndirectory descriptor: -1 19\n",
+  "version": "27.2.1"
+}

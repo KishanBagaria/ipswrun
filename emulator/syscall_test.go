@@ -313,11 +313,16 @@ func TestDispatch(t *testing.T) {
 		}
 
 		// Nothing is guessed: a call with no handler stops the run and says which.
-		for number, want := range map[int64]string{
-			167: "unimplemented syscall 167 mount(",
+		missing := map[int64]string{
 			999: "unimplemented syscall 999 999(",
 			-99: "unimplemented mach trap 99 99(",
-		} {
+		}
+		for n, name := range bsdNames {
+			if _, ok := bsdHandlers[strings.ReplaceAll(name, "_nocancel", "")]; n != 0 && !ok { // 0 dispatches indirectly
+				missing[n] = "unimplemented syscall " + strconv.FormatInt(n, 10) + " " + name + "("
+			}
+		}
+		for number, want := range missing {
 			if _, _, stopped := p.trap(number, 1, 2); !strings.HasPrefix(stopped, want) || !strings.Contains(stopped, "0x1, 0x2, 0x0") {
 				t.Errorf("trap %d stopped with %q, want %q and its arguments", number, stopped, want)
 			}
@@ -328,8 +333,8 @@ func TestDispatch(t *testing.T) {
 		// A survey answers them with an error instead, and keeps count.
 		p.survey = true
 		for i := 0; i < 2; i++ {
-			if x0, carry, stopped := p.trap(167); x0 != eNOSYS || !carry || stopped != "" {
-				t.Errorf("mount under a survey: x0 %d carry %v stopped %q", x0, carry, stopped)
+			if x0, carry, stopped := p.trap(999); x0 != eNOSYS || !carry || stopped != "" {
+				t.Errorf("unknown syscall under a survey: x0 %d carry %v stopped %q", x0, carry, stopped)
 			}
 		}
 		if x0, _, stopped := p.trap(-99); x0 != kernInvalidArg || stopped != "" {
@@ -337,7 +342,7 @@ func TestDispatch(t *testing.T) {
 		}
 		p.unknown[unknownMIG{id: 3400, port: 0x707}] = 5
 		list := strings.Split(p.Unimplemented(), "\n")
-		for i, want := range []string{"2× syscall 167 mount, first from ", "1× mach trap 99 99, first from ", "5× mach message 3400 to port 0x707 from "} {
+		for i, want := range []string{"2× syscall 999 999, first from ", "1× mach trap 99 99, first from ", "5× mach message 3400 to port 0x707 from "} {
 			if i >= len(list) || !strings.Contains(list[i], want) {
 				t.Errorf("survey line %d: want %q in %q", i, want, list)
 			}

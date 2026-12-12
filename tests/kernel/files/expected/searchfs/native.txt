@@ -9,8 +9,11 @@ empty: -1 22 count 0 layer 0
 small: -1 55 count 0 layer 0
 exact fit: -1 55 count 0 layer 0
 unknown option: -1 22 count 0 layer 0
+zero low word: -1 55 count 0 layer 0
+one low word: -1 35 count 1 layer 0 name 1
 first: -1 35 count 1 layer 0 name 1
 resume: -1 35 count 1 layer 0 name 1 next 1
+short first name: -1 22 count -1 layer 9
 negative: -1 22 count -1 layer 9
 outside: -1 22 count -1 layer 9
 short second name: -1 22 count -1 layer 9
