@@ -114,22 +114,6 @@ func (baseProto) tryAccept(*Process, *pipeOp) (int64, bool)  { return 0, false }
 func (baseProto) polled(s *socket, events uint16) uint16     { return s.streamPolled(events) }
 func (baseProto) stat(p *Process, f *socketFD) []byte        { return f.sock.basicStat(p, socketSize) }
 
-func (baseProto) sendto(p *Process, f *socketFD, a []uint64) int64 {
-	if a[4] != 0 {
-		p.unimplemented("sendto with an address, on a stream socket", a)
-		return -eNOSYS
-	}
-	return p.socketSend(f, p.read(a[1], a[2]), a[3], false)
-}
-
-func (baseProto) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
-	if a[4] != 0 {
-		p.unimplemented("recvfrom asking whom it is from, on a stream socket", a)
-		return -eNOSYS
-	}
-	return p.socketReceive(f, []stretch{{a[1], a[2]}}, a[3])
-}
-
 func recvfromWithAddr(p *Process, f *socketFD, a []uint64) int64 {
 	return p.socketReceiveInto(f, &pipeOp{f: f, into: []stretch{{a[1], a[2]}}, flags: a[3], address: a[4], length: a[5]})
 }
@@ -685,6 +669,11 @@ func sysSendto(p *Process, a []uint64) int64 {
 
 // sysRecvfrom is recvfrom(socket, where, room, how, where to say from whom, and how long that is).
 func sysRecvfrom(p *Process, a []uint64) int64 {
+	// recvfrom copies in fromlenaddr before recvit looks up the file,
+	// even when no address was requested (uipc_syscalls.c).
+	if a[5] != 0 && !p.readableAll(a[5], 4) {
+		return -eFAULT
+	}
 	f, errno := p.socketOf(a[0])
 	if errno != 0 {
 		return errno

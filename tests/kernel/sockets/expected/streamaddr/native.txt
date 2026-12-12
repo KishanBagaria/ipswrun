@@ -1,0 +1,36 @@
+invalid fd -14
+local
+destination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14
+empty -35 len64
+peek 1 a len0 untouched1
+null address 1 a len64
+null length 1 b untouched1
+bad length -14 b
+bad length alone -14 b
+readonly -14 c len64
+bad address 1 d len0
+eof 0 len0
+tcp4
+destination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14
+empty -35 len64
+peek 1 a len0 untouched1
+null address 1 a len64
+null length 1 b untouched1
+bad length -14 b
+bad length alone -14 b
+readonly -14 c len64
+bad address 1 d len0
+partial timeout -14 e len64
+eof 0 len0
+tcp6
+destination 0=-22 1=-22 2=1 16=1 128=1 129=1 255=1 256=-63 bad=-14
+empty -35 len64
+peek 1 a len0 untouched1
+null address 1 a len64
+null length 1 b untouched1
+bad length -14 b
+bad length alone -14 b
+readonly -14 c len64
+bad address 1 d len0
+partial timeout -14 e len64
+eof 0 len0

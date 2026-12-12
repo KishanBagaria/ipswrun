@@ -6235,7 +6235,7 @@ func restoreExpired(m *Machine, p *Process, t *thread) {
 					case op.sending && op.done > 0:
 						return result{x0: uint64(op.done)}
 					case !op.sending && op.done > 0:
-						return result{x0: uint64(p.tcpReceived(op))}
+						return p.tcpReceiveResult(op)
 					}
 					return result{x0: eAGAIN, carry: true}
 				}

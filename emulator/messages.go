@@ -178,9 +178,13 @@ func (p *Process) takeRights(op *pipeOp, with *rights) int64 {
 // a place for it, and that nobody is named where there is a place for a name, as measured.
 func (p *Process) received(op *pipeOp) int64 {
 	if op.message == 0 {
-		// recvfrom on a stream returns no sender address (copyout_sa).
-		if op.address != 0 && op.length != 0 && op.f.(*socketFD).sock.local() != nil {
-			p.write(op.length, le32(0))
+		// Stream recvfrom has no sender address. recvit copies out
+		// its zero length after consuming data, including on EOF.
+		if op.address != 0 && op.length != 0 {
+			s := op.f.(*socketFD).sock
+			if s.local() != nil || s.tcpProto() != nil {
+				p.write(op.length, le32(0))
+			}
 		}
 		return op.done
 	}

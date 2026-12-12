@@ -1340,7 +1340,7 @@ func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 			op.done = 1
 		}
 		p.socketChanged(s)
-		return p.tcpReceived(op)
+		return p.received(op)
 	case t.state == tcpFresh, t.state == tcpListening:
 		return -eNOTCONN
 	case t.state == tcpConnecting && waits:
@@ -1355,7 +1355,7 @@ func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 		}
 		return -errno
 	case op.room == 0: // nothing, whatever waits and whether more can come, as measured
-		return p.tcpReceived(op)
+		return p.received(op)
 	}
 	if r, ok := p.tcpTryReceive(op); ok {
 		return r
@@ -1372,13 +1372,17 @@ func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	return 0
 }
 
-// tcpReceived ends a receive. One that asked whom it is from (recvfrom) is told nobody, in
-// the length alone, as measured.
-func (p *Process) tcpReceived(op *pipeOp) int64 {
-	if op.message == 0 && op.address != 0 && op.length != 0 {
-		p.write(op.length, le32(0))
+// A partial timed receive still copies out the sender length. Carry
+// its copyout error through the timeout completion just as on a wakeup.
+func (p *Process) tcpReceiveResult(op *pipeOp) result {
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() { p.checkProt = prev }()
+	var n int64
+	if faultedIn(func() { n = p.received(op) }) {
+		return result{x0: eFAULT, carry: true}
 	}
-	return p.received(op)
+	return result{x0: uint64(n)}
 }
 
 func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
@@ -1414,7 +1418,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 				p.put(op, s.data[:n])
 				op.done += int64(n)
 			}
-			return p.tcpReceived(op), true
+			return p.received(op), true
 		}
 		s.data = s.data[n:]
 		if op.list == nil && u.Before > 0 {
@@ -1429,7 +1433,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 	}
 	switch {
 	case uint64(op.done) == op.room, op.done > 0 && (!waitAll || s.cantReceive || t.failed != 0):
-		return p.tcpReceived(op), true
+		return p.received(op), true
 	case t.failed != 0: // a look (MSG_PEEK) leaves it to be said again, as measured
 		errno := t.failed
 		if op.flags&messagePeek == 0 {
@@ -1437,7 +1441,7 @@ func (p *Process) tcpTryReceive(op *pipeOp) (int64, bool) {
 		}
 		return -errno, true
 	case s.cantReceive:
-		return p.tcpReceived(op), true
+		return p.received(op), true
 	}
 	p.tcpAgain(op, int(op.done))
 	return 0, false
@@ -1504,7 +1508,7 @@ func (p *Process) tcpTimed(op *pipeOp) time.Time {
 		case op.sending && op.done > 0:
 			return result{x0: uint64(op.done)}
 		case !op.sending && op.done > 0:
-			return result{x0: uint64(p.tcpReceived(op))}
+			return p.tcpReceiveResult(op)
 		}
 		return result{x0: eAGAIN, carry: true}
 	}
