@@ -229,7 +229,7 @@ func TestFDDispatchTable(t *testing.T) {
 				fsync:     0,
 				ftruncate: -eBADF,
 				ioctl:     -eNOTTY,
-				fstat:     wantStop,
+				fstat:     -eBADF, // ptyopen.c: revoked replica
 			},
 			{
 				name:      "userKqueue",

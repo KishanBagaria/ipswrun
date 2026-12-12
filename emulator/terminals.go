@@ -19,14 +19,9 @@ import (
 // What the second writes is read at the first, a newline made a return and a newline. As the
 // kernel's source has it (bsd/kern/tty.c, tty_pty.c, tty_ptmx.c) and as measured on macOS
 // 27.2.1 (tests/kernel/tty/pty.c).
-//
-// Not here yet, and stopping the run when asked for: a terminal as a session's own (signals
-// from the keys that interrupt, quit and suspend, the group in front, hanging up), flow
-// control, the keys that discard output and ask for the status, tabs made spaces or rubbed
-// out, more typed than a terminal holds, and what was not measured of the rest.
-
 const (
 	// Input.
+	termIgnoreBreak, termIgnoreParity                                                                 = 0x1, 0x4
 	termMarkParity, termStrip, termNewlineReturn, termNoReturn, termReturnNewline, termFlow, termUTF8 = 0x8, 0x20, 0x40, 0x80, 0x100, 0x200, 0x4000
 	// Output.
 	termProcess, termNewlineBoth, termTabs = 0x1, 0x2, 0x4
@@ -42,13 +37,12 @@ const (
 	ccNone                                                                = 0xFF // _POSIX_VDISABLE
 
 	termiosSize = 72   // four flags of eight bytes, twenty characters and four spare, two speeds
-	inputMost   = 1022 // typed and not read: short of what the kernel holds (1024, MAX_INPUT), past which it was not measured
+	inputMost   = 1024 // MAX_INPUT and TTYHOG in XNU
 	closeWait   = 600 * time.Millisecond
 	// What the second end has written and the first not read: 1024 bytes at most, and the
-	// second can be written, to poll, select and a kqueue, while no more than 256 wait. Both
+	// second can be written, to poll, select and a kqueue, while no more than 256 wait at 9600 baud. Both
 	// as measured.
 	outputMost      = 1024
-	outputWritable  = 256
 	ioctlDeviceType = 0x4004667a // FIODTYPE
 	ioctlFlush      = 0x80047410 // TIOCFLUSH
 	ioctlGetDisc    = 0x4004741a // TIOCGETD
@@ -101,12 +95,15 @@ type terminal struct {
 	// those, and past them shows the line again), and whether the next byte is to be taken
 	// as it is; and what the second end can read, which with lines on is the lines that
 	// have ended.
-	line    []byte
-	echoed  int
-	literal bool
-	typed   []byte
-	lines   []typedLine
-	shown   []byte // what the first end can read: the echo, and what the second wrote
+	column, lineColumn int
+	erasing            bool
+	quoted             map[int]bool // literal bytes in the current canonical line
+	line               []byte
+	echoed             int
+	literal            bool
+	typed              []byte
+	lines              []typedLine
+	shown              []byte // what the first end can read: the echo, and what the second wrote
 	// The session whose own it is, with the group of it that is in front: the one the keys
 	// signal, and that may read it. And that the session's leader has ended with others
 	// still having it open.
@@ -146,6 +143,11 @@ func (t *terminal) reset() {
 func (t *terminal) settle() {
 	if !t.until.IsZero() && (len(t.shown) == 0 || !t.clock.now().Before(t.until)) {
 		t.shown, t.until = nil, time.Time{}
+		// The controller can still type while ptsclose drains the
+		// output. Its echo was visible, but no input survives the close.
+		t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
+		t.quoted = nil
+		t.erasing = false
 	}
 }
 
@@ -153,7 +155,7 @@ func (t *terminal) settle() {
 func (p *Process) terminalNamed(path string) *terminal {
 	digits, ok := strings.CutPrefix(p.absolute(path), "/dev/ttys")
 	n, err := strconv.Atoi(digits)
-	if !ok || err != nil || n >= len(p.m.terminals) || len(digits) != 3 {
+	if !ok || err != nil || n >= len(p.m.terminals) || len(digits) != 3 || digits[0] < '0' {
 		return nil
 	}
 	return p.m.terminals[n]
@@ -174,7 +176,7 @@ func (p *Process) terminalNames() []string {
 // names neither. The second end is root's until grantpt, and nobody else's to open (EACCES);
 // until unlockpt it is EAGAIN; it may be opened to read only or to write only. As measured.
 func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
-	const nonblock, readWrite = 0x4, 2
+	const nonblock = 0x4
 	if p.absolute(path) == ownTerminal {
 		// The session's own terminal, to whoever has one (ENXIO to who has none, as
 		// measured). It is no further opening of the terminal's second end.
@@ -203,9 +205,6 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 	switch {
 	case flags&3 == 3:
 		return -eINVAL, true
-	case first && flags&3 != readWrite:
-		p.unimplemented("the first end of a terminal opened to read only or to write only", []uint64{flags})
-		return -eNOSYS, true
 	case first:
 		p.m.pipes++
 		// The lowest number no terminal has (the source's ptmx_get_ioctl).
@@ -221,43 +220,74 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 		return -eACCES, true
 	case !t.unlocked:
 		return -eAGAIN, true
-	case t.firsts == 0 && flags&nonblock == 0:
-		// With nobody at the first end an open waits for one, which never comes: measured
-		// not to return.
-		p.unimplemented("the second end of a terminal opened, waiting, after the first has closed", nil)
-		return -eNOSYS, true
-	case t.revoked:
-		p.unimplemented("a terminal opened again after it was taken from those who had it, its session's leader having ended", nil)
-		return -eNOSYS, true
-	case !t.until.IsZero():
-		p.unimplemented("the second end of a terminal opened again while what it wrote before its last close waits to be read", nil)
-		return -eNOSYS, true
+	case !t.until.IsZero() || t.firsts == 0 && flags&nonblock == 0:
+		// ptsopen serializes with the previous ptsclose even for O_NONBLOCK.
+		// With no controller left a blocking open waits for carrier, until
+		// interrupted. Reserve the descriptor as for a FIFO, but do not
+		// count this opening until it has actually completed.
+		if flags&(oSharedLock|oExclusiveLock) != 0 {
+			p.unimplemented("opening a waiting terminal with a file lock", []uint64{flags})
+			return -eNOSYS, true
+		}
+		f := &ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, dead: true}
+		n := p.newFD(f)
+		p.cloexec[n] = true
+		p.noFork(n, true)
+		p.current.pipeOp = &pipeOp{f: f, opening: true, number: n, flags: flags, timed: p.current}
+		p.wait(waitPipe, t.id, t.until, result{})
+		if !t.until.IsZero() {
+			p.armTerminalExpiry(p.current)
+		}
+		return 0, true
 	default:
-		if t.seconds == 0 {
-			t.reset()
-		}
-		t.seconds++
-		t.was = true
-		p.terminalChanged(t)
-	}
-	if flags&0x20000 == 0 { // O_NOCTTY
-		// Whether it becomes the session's own terminal is the kernel's to decide for a
-		// process that leads a session and has none.
-		// Opened so by the leader of a session, it becomes the session's own, where
-		// neither has one: as measured of the second end.
-		if p.sessionOf() == p.pid && !p.controlt && t.session == 0 {
-			if first {
-				p.unimplemented("the first end of a terminal opened by the leader of a session without O_NOCTTY", nil)
-				return -eNOSYS, true
-			}
-			p.takeTerminal(t)
-		}
+		p.openReplica(t, flags)
 	}
 	n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, first: first})
 	if flags&0x1000000 != 0 { // O_CLOEXEC
 		p.cloexec[n] = true
 	}
 	return int64(n), true
+}
+
+// Only opening the replica can give the session a controlling terminal.
+// A controller can be opened with any access mode (ptyopen.c).
+func (p *Process) openReplica(t *terminal, flags uint64) {
+	if t.seconds == 0 {
+		t.reset()
+	}
+	t.seconds++
+	t.was, t.revoked = true, false
+	if flags&0x20000 == 0 && p.sessionOf() == p.pid && !p.controlt && t.session == 0 { // O_NOCTTY
+		p.takeTerminal(t)
+	}
+	p.terminalChanged(t)
+}
+
+func (p *Process) tryOpenReplica(op *pipeOp) (int64, bool) {
+	f := op.f.(*ttyFD)
+	t := f.tty
+	t.settle()
+	if !t.until.IsZero() {
+		return 0, false
+	}
+	if t.firsts == 0 && op.flags&flagNonblock == 0 {
+		op.timed.deadline, op.timed.expired = time.Time{}, nil
+		return 0, false
+	}
+	if p.fds[op.number] != f {
+		return -eBADF, true
+	}
+	if t.number >= len(p.m.terminals) || p.m.terminals[t.number] != t {
+		p.unimplemented("terminal controller closed during a pending nonblocking reopen", nil)
+		return -eNOSYS, true
+	}
+	f.dead = false
+	if op.flags&oCloexec == 0 {
+		delete(p.cloexec, op.number)
+	}
+	p.noFork(op.number, op.flags&oClofork != 0)
+	p.openReplica(t, op.flags)
+	return int64(op.number), true
 }
 
 func (p *Process) terminalChanged(t *terminal) {
@@ -303,8 +333,7 @@ func (f *ttyFD) statBytes(p *Process) []byte {
 }
 func (f *ttyFD) fstat(p *Process) ([]byte, int64) {
 	if f.dead {
-		p.unimplemented("fstat of a terminal that was taken from the descriptor", nil)
-		return nil, -eNOSYS
+		return nil, -eBADF
 	}
 	return f.statBytes(p), 0
 }
@@ -320,7 +349,7 @@ func (f *ttyFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
 }
 func (f *ttyFD) told(*Process, int16) uint64 { return f.tty.changes }
 func (f *ttyFD) polled(_ *Process, events uint16) (uint16, bool) {
-	if f.own {
+	if f.own || f.dead {
 		return pollInvalid, true
 	}
 	return f.terminalPolled(events), true
@@ -355,6 +384,8 @@ func (p *Process) terminalClosed(f *ttyFD) {
 		}
 		t.firsts = 0
 		t.line, t.typed, t.lines, t.shown, t.until, t.echoed, t.literal = nil, nil, nil, nil, time.Time{}, 0, false
+		t.quoted = nil
+		t.erasing = false
 	case t.seconds > 1:
 		t.seconds--
 	default:
@@ -373,6 +404,8 @@ func (p *Process) terminalClosed(f *ttyFD) {
 func (p *Process) terminalLastClose(t *terminal) {
 	t.seconds = 0
 	t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
+	t.quoted = nil
+	t.erasing = false
 	if len(t.shown) > 0 && t.firsts > 0 {
 		t.until = t.clock.now().Add(closeWait)
 	}
@@ -426,109 +459,11 @@ func (p *Process) leavesTerminal() *ttyFD {
 	return left
 }
 
-// terminalPut sends a byte the second end wrote, or an echo, on its way to the first, and says
-// whether there was room. A newline is a return and a newline, unless output is left alone;
-// with room for the return alone, the return goes and the newline does not, so that the newline
-// written again brings a second return, as measured.
-func (p *Process) terminalPut(t *terminal, c byte) bool {
-	switch {
-	case t.output&termProcess == 0:
-	case t.output&^(termProcess|termNewlineBoth|termTabs) != 0:
-		p.unimplemented("output to a terminal with settings that were not measured", []uint64{t.output})
-	case c == '\t' && t.output&termTabs != 0:
-		p.unimplemented("a tab written to a terminal set to make tabs spaces", nil)
-	case c == '\n' && t.output&termNewlineBoth != 0:
-		if len(t.shown) == outputMost {
-			p.m.flushHostTTY(t)
-		}
-		if len(t.shown) == outputMost {
-			return false
-		}
-		t.shown = append(t.shown, '\r')
-	}
-	if len(t.shown) == outputMost {
-		p.m.flushHostTTY(t)
-	}
-	if len(t.shown) == outputMost {
-		return false
-	}
-	t.shown = append(t.shown, c)
-	return true
-}
-
-// terminalShow is an echo, on its way out as anything is. There is no waiting for room for
-// one: the kernel lets it go, which was not measured, and here it stops.
-func (p *Process) terminalShow(t *terminal, echo ...byte) {
-	for _, c := range echo {
-		if !p.terminalPut(t, c) {
-			p.unimplemented("typing echoed at a terminal whose first end has not read what waits for it", nil)
-			return
-		}
-	}
-}
-
-// control says whether a byte is one the terminal shows as ^ and a letter.
-func control(c byte) bool { return c < 0x20 && c != '\t' && c != '\n' || c == 0x7f }
-
-// terminalEcho shows the first end a byte that was typed, if the terminal is set to (the
-// source's ttyecho).
-func (p *Process) terminalEcho(t *terminal, c byte) {
-	switch {
-	case !t.is(termEcho) && !(t.is(termEchoNewline) && c == '\n'):
-	case control(c) && t.is(termEchoControl):
-		p.terminalShow(t, '^', c^0x40)
-	default:
-		p.terminalShow(t, c)
-	}
-}
-
-// terminalRetype shows the line again under what is there: the key that asks for it, a newline,
-// and all that was typed and not read (the source's ttyretype; measured of a line not ended).
-func (p *Process) terminalRetype(t *terminal) {
-	if c := t.characters[ccReprint]; c != ccNone {
-		p.terminalEcho(t, c)
-	}
-	p.terminalShow(t, '\n')
-	for _, c := range t.typed {
-		p.terminalEcho(t, c)
-	}
-	for _, c := range t.line {
-		p.terminalEcho(t, c)
-	}
-	t.echoed = len(t.line)
-}
-
-// terminalRub takes the last byte of the line and takes it off the first end's screen (the
-// source's ttyrub): going back over it, or, where the second end has written since it was
-// echoed, showing the line again.
-func (p *Process) terminalRub(t *terminal) {
-	c := t.line[len(t.line)-1]
-	t.line = t.line[:len(t.line)-1]
-	switch {
-	case !t.is(termEcho):
-		return
-	case t.is(termEchoPrint) || c >= 0x80 || c == '\t' || c == '\n':
-		p.unimplemented("a byte rubbed out at a terminal that was not measured: a tab, a newline, one above 127, or with the erased shown between marks", []uint64{uint64(c)})
-		return
-	case !t.is(termEchoErase):
-		p.terminalEcho(t, t.characters[ccErase])
-	case t.echoed == 0:
-		p.terminalRetype(t)
-		return
-	case !control(c):
-		p.terminalShow(t, '\b', ' ', '\b')
-	case t.is(termEchoControl):
-		p.terminalShow(t, '\b', ' ', '\b', '\b', ' ', '\b')
-	}
-	t.echoed--
-}
-
 // terminalType is the first end written to: each byte typed, in the order the source's
 // ttyinput has it.
 func (p *Process) terminalType(t *terminal, data []byte) {
 	cc := t.characters
 	stop := func(what string, c byte) { p.unimplemented(what, []uint64{uint64(c)}) }
-	blank := func(c byte) bool { return c == ' ' || c == '\t' }
 	for _, c := range data {
 		if t.input&termStrip != 0 {
 			c &= 0x7f
@@ -538,6 +473,20 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 		t.literal = false
 		key := func(which int) bool { return !literal && cc[which] != ccNone && c == cc[which] }
 		extended, lines := t.is(termExtended), t.is(termLines)
+		if extended && key(ccDiscard) {
+			if t.is(termFlushOutput) {
+				t.local &^= termFlushOutput
+			} else {
+				t.shown = nil
+				p.terminalEcho(t, c)
+				if len(t.line)+len(t.typed) > 0 {
+					p.terminalRetype(t)
+				}
+				t.local |= termFlushOutput
+			}
+			continue
+		}
+		t.local &^= termFlushOutput
 		switch {
 		case extended && key(ccLiteral):
 			switch {
@@ -549,14 +498,13 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 			}
 			t.literal = true
 			continue
-		case extended && key(ccDiscard):
-			stop("the key that discards output typed at a terminal", c)
-			return
 		case t.is(termSignals) && (key(ccInterrupt) || key(ccQuit)):
 			// What was typed and what waits to be seen are let go, the key is shown, and
 			// the group in front is signalled, if there is one.
 			if !t.is(termNoFlush) {
 				t.line, t.typed, t.lines, t.shown, t.echoed = nil, nil, nil, nil, 0
+				t.quoted = nil
+				t.erasing = false
 			}
 			p.terminalEcho(t, c)
 			sig := uint64(sigInterrupt)
@@ -570,6 +518,8 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 			// and the group in front is sent the stop a terminal asks for. As measured.
 			if !t.is(termNoFlush) {
 				t.line, t.typed, t.lines, t.echoed = nil, nil, nil, 0
+				t.quoted = nil
+				t.erasing = false
 			}
 			p.terminalEcho(t, c)
 			p.m.signalFront(t, sigTerminalStop)
@@ -591,12 +541,12 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 		switch {
 		case !lines:
 		case key(ccErase):
-			if len(t.line) > 0 {
-				if t.input&termUTF8 != 0 && t.line[len(t.line)-1] >= 0x80 {
-					stop("a letter of more bytes than one rubbed out at a terminal", c)
-					return
-				}
+			for len(t.line) > 0 {
+				last := t.line[len(t.line)-1]
 				p.terminalRub(t)
+				if t.input&termUTF8 == 0 || last&0xc0 != 0x80 {
+					break
+				}
 			}
 			continue
 		case key(ccKill):
@@ -610,19 +560,12 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 					p.terminalEcho(t, '\n')
 				}
 				t.line, t.echoed = nil, 0
+				t.quoted = nil
 			}
+			t.erasing = false
 			continue
 		case key(ccWordErase) && extended:
-			if t.is(termAltWordErase) {
-				stop("a word rubbed out at a terminal set to the other meaning of a word", c)
-				return
-			}
-			for len(t.line) > 0 && blank(t.line[len(t.line)-1]) {
-				p.terminalRub(t)
-			}
-			for len(t.line) > 0 && !blank(t.line[len(t.line)-1]) {
-				p.terminalRub(t)
-			}
+			p.terminalEraseWord(t)
 			continue
 		case key(ccReprint) && extended:
 			p.terminalRetype(t)
@@ -631,17 +574,30 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 			stop("the key that asks for the status typed at a terminal", c)
 			return
 		}
-		switch {
-		case len(t.line)+len(t.typed) >= inputMost:
-			stop("more typed at a terminal than it holds unread", c)
-			return
-		case c == 0xff && t.input&termMarkParity != 0:
-			stop("a byte of all ones typed at a terminal that marks errors of parity", c)
-			return
-		case !lines:
-			t.typed = append(t.typed, c)
-			p.terminalEcho(t, c)
+		if len(t.line)+len(t.typed) >= inputMost {
+			if t.input&termInputBell != 0 && len(t.shown) < t.outputHigh() {
+				p.terminalShow(t, 7)
+			}
 			continue
+		}
+		// PARMRK escapes an unstripped 0xff unless both IGNBRK and IGNPAR are set.
+		mark := c == 0xff && t.input&termMarkParity != 0 && t.input&(termIgnoreBreak|termIgnoreParity) != termIgnoreBreak|termIgnoreParity
+		if !lines {
+			if mark {
+				t.typed = append(t.typed, c)
+			}
+			t.typed = append(t.typed, c)
+			p.echoByte(t, c, literal)
+			continue
+		}
+		if mark {
+			t.line = append(t.line, c)
+		}
+		if literal {
+			if t.quoted == nil {
+				t.quoted = make(map[int]bool)
+			}
+			t.quoted[len(t.line)] = true
 		}
 		t.line = append(t.line, c)
 		end := key(ccEnd)
@@ -649,12 +605,23 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 			t.typed = append(t.typed, t.line...)
 			t.lines = append(t.lines, typedLine{len(t.line) - int(truth(end)), end})
 			t.line, t.echoed = nil, 0
+			t.quoted = nil
 		} else {
+			if t.echoed == 0 {
+				t.lineColumn = t.column
+			}
 			t.echoed++
 		}
-		p.terminalEcho(t, c)
-		if end && t.is(termEcho) && control(c) && t.is(termEchoControl) { // the end of input is shown and gone back over
-			p.terminalShow(t, '\b', '\b')
+		if t.erasing {
+			t.erasing = false
+			p.terminalShow(t, '/')
+		}
+		start := t.column
+		p.echoByte(t, c, literal)
+		if end && t.is(termEcho) {
+			for n := min(2, t.column-start); n > 0; n-- {
+				p.terminalShow(t, '\b')
+			}
 		}
 	}
 }
@@ -678,9 +645,6 @@ func (p *Process) terminalWrite(f *ttyFD, data []byte) int64 {
 	}
 	if f.dead || !p.ownDescriptor(f) {
 		return -eIO
-	}
-	if p.terminalTaken(f) {
-		return -eNOSYS
 	}
 	if !f.first && f.tty.is(termStopWrite) {
 		if r := p.terminalBehind(f.tty, sigTerminalOut, false); r != 0 {
@@ -710,22 +674,40 @@ func (p *Process) tryTerminalWrite(op *pipeOp) (int64, bool) {
 		return op.done, true
 	case f.terminalGone():
 		return -eIO, true
-	case f.first && t.seconds == 0 && t.was:
-		p.unimplemented("typing at a terminal whose second end has closed and whose last writing waits to be read", nil)
-		return -eNOSYS, true
-	case f.first && t.seconds == 0:
+	case f.first && !t.was:
 		return 0, false
 	case f.first:
-		p.terminalType(t, op.data)
-		op.done, op.data = int64(len(op.data)), nil
+		for len(op.data) > 0 && t.canType() {
+			p.terminalType(t, op.data[:1])
+			op.data = op.data[1:]
+			op.done++
+		}
+		return op.done, len(op.data) == 0
+	}
+	if t.is(termFlushOutput) {
+		op.done += int64(len(op.data))
+		op.data = nil
 		return op.done, true
 	}
-	if len(op.data) > 0 {
-		t.echoed = 0 // what was echoed of the line is no longer what is on the screen's last line
-	}
-	for len(op.data) > 0 && p.terminalPut(t, op.data[0]) {
-		op.data = op.data[1:]
-		op.done++
+	// ttwrite checks the high mark between OBUFSIZ chunks, after
+	// each run of ordinary bytes and after each special character.
+	const chunk = 100
+	high := t.outputHigh()
+	for len(op.data) > 0 && len(t.shown) <= high {
+		t.echoed = 0
+		for n := chunk - op.done%chunk; n > 0 && len(op.data) > 0; n-- {
+			c := op.data[0]
+			if !p.terminalPut(t, c) {
+				return op.done, false
+			}
+			op.data = op.data[1:]
+			op.done++
+			if t.output&termProcess == 0 {
+				t.column++
+			} else if c < ' ' || c == 127 || len(op.data) > 0 && (op.data[0] < ' ' || op.data[0] == 127) {
+				break
+			}
+		}
 	}
 	return op.done, len(op.data) == 0
 }
@@ -748,6 +730,12 @@ func (t *terminal) waiting() int {
 	return n
 }
 
+// ptcwrite reserves two bytes for input processing, except that a
+// canonical line must still accept editing keys until a line is ready.
+func (t *terminal) canType() bool {
+	return len(t.line)+len(t.typed) < inputMost-2 || t.is(termLines) && len(t.typed) == 0
+}
+
 // terminalReady says whether an end can be read, or written, without waiting, as select has
 // it: either once nobody is at the other end, and neither at the first end before the second
 // is first opened. The second can be written while little waits for the first to read.
@@ -759,9 +747,12 @@ func (f *ttyFD) terminalReady(writing bool) bool {
 	case f.first && !t.was:
 		return false
 	case f.first:
-		return writing || len(t.shown) > 0
+		if writing {
+			return t.canType()
+		}
+		return len(t.shown) > 0
 	case writing:
-		return len(t.shown) <= outputWritable
+		return len(t.shown) <= t.outputLow()
 	}
 	return t.waiting() > 0
 }
@@ -778,9 +769,6 @@ func (p *Process) terminalRead(f *ttyFD, into []stretch) int64 {
 	}
 	if f.dead {
 		return 0
-	}
-	if p.terminalTaken(f) {
-		return -eNOSYS
 	}
 	if !f.first {
 		if r := p.terminalBehind(f.tty, sigTerminalIn, true); r != 0 {
@@ -841,7 +829,9 @@ func (p *Process) armTerminalExpiry(w *thread) {
 		// Like a nonblocking read, take all available bytes even below
 		// VMIN. An empty timeout returns zero. Use the normal deferred
 		// copyout path in case the buffer was unmapped during the wait.
-		op.flags |= flagNonblock
+		if !op.opening {
+			op.flags |= flagNonblock
+		}
 		r, _ := p.tryPipeOp(op.f.(*ttyFD), op)
 		return result{x0: uint64(max(r, -r)), carry: r < 0}
 	}
@@ -850,6 +840,9 @@ func (p *Process) armTerminalExpiry(w *thread) {
 // tryTerminal gives a read, a write or a setting that waits what it can have now, and says
 // whether that is the end of it. What it changes wakes whoever waits on the terminal.
 func (p *Process) tryTerminal(op *pipeOp) (int64, bool) {
+	if op.opening {
+		return p.tryOpenReplica(op)
+	}
 	t := op.f.(*ttyFD).tty
 	defer func(was uint64, shown, typed, lines int) {
 		if len(t.shown) != shown || len(t.typed) != typed || len(t.lines) != lines || t.changes != was {
@@ -931,7 +924,7 @@ func (f *ttyFD) terminalPolled(events uint16) uint16 {
 	switch {
 	case f.terminalGone():
 		answer |= pollHangup
-	case f.terminalReady(true), f.first:
+	case f.terminalReady(true), f.first && !f.tty.was:
 		answer |= events & pollWriting
 	}
 	return answer
@@ -949,11 +942,11 @@ func (f *ttyFD) terminalFiltered(filter int16) (data int64, ended, ready bool) {
 	case f.first && reading:
 		return int64(len(t.shown)), false, len(t.shown) > 0
 	case f.first:
-		return 0, false, true
+		return 0, false, !t.was || t.canType()
 	case reading:
 		return int64(t.waiting()), false, t.waiting() > 0
 	}
-	return int64(outputMost - len(t.shown)), false, len(t.shown) <= outputWritable
+	return int64(outputMost - len(t.shown)), false, len(t.shown) <= t.outputLow()
 }
 
 // terminalIoctl is what is asked of a terminal by ioctl, at either end: its settings read and
@@ -970,9 +963,6 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 	}
 	t.settle()
 	request := uint32(a[1])
-	if request != ioctlGetFront && p.terminalTaken(f) {
-		return -eNOSYS
-	}
 	switch request {
 	case ioctlFlush, ioctlGetDisc, ioctlGetTerm, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlGetSize, ioctlSetSize, ioctlAvailable:
 		if f.first && !t.was {
@@ -992,6 +982,8 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 		// of a terminal or a session that has one, which is from the source.
 		session := p.sessionOf()
 		switch {
+		case f.first && !t.was:
+			return -eNOTTY
 		case f.first || f.own:
 			p.unimplemented("a terminal asked for as a session's own at its first end or through /dev/tty", a)
 			return -eNOSYS
@@ -1041,6 +1033,8 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 		}
 		if flags&1 != 0 {
 			t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
+			t.quoted = nil
+			t.erasing = false
 		}
 		if flags&2 != 0 {
 			t.shown = nil
@@ -1107,6 +1101,9 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	lines := t.is(termLines)
 	local := le.Uint64(b[24:]) &^ 0x800 // EXTPROC is not set this way, by the source
 	var recanon []byte
+	if request == ioctlSetTerm+2 || lines != (local&termLines != 0) {
+		t.quoted, t.erasing = nil, false
+	}
 	switch {
 	case request == ioctlSetTerm+2:
 		t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
@@ -1131,16 +1128,6 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	}
 	t.changes++
 	return 0, true
-}
-
-// terminalTaken stops the run for the first end of a terminal that was taken from those who had
-// its second end open: what it is then was not measured.
-func (p *Process) terminalTaken(f *ttyFD) bool {
-	if f.first && f.tty.revoked {
-		p.unimplemented("the first end of a terminal used after the terminal was taken from those who had it, its session's leader having ended", nil)
-		return true
-	}
-	return false
 }
 
 // takeTerminal makes a terminal the own one of the session p leads, with p's group in front.
@@ -1214,9 +1201,8 @@ func (p *Process) terminalBehind(t *terminal, sig uint64, reading bool) int64 {
 // group in front are told the terminal has hung up, and the terminal is nobody's. If nobody
 // else has its second end open, that is its last close. If somebody has, the terminal is taken
 // from them: their descriptors read nothing, write EIO and are no terminal to a request
-// (measured of the signal, a read, a write, the settings and the group in front; the rest is
-// the source's dead files'), and what the terminal is to its first end, and opened again,
-// after that was not measured through and stops the run.
+// (ctty.c and ptyopen.c). The controller survives and can be paired with
+// another opening of the same replica. Old descriptors remain revoked.
 func (p *Process) leaveSession() {
 	t := p.m.sessionTerminals[p.pid]
 	if t == nil || p.sessionOf() != p.pid {
@@ -1246,6 +1232,8 @@ func (p *Process) leaveSession() {
 	}
 	t.seconds, t.revoked = 0, true
 	t.line, t.typed, t.lines, t.shown, t.until, t.echoed, t.literal = nil, nil, nil, nil, time.Time{}, 0, false
+	t.quoted = nil
+	t.erasing = false
 	p.terminalChanged(t)
 }
 

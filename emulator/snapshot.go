@@ -1205,35 +1205,38 @@ type snapNamedSem struct {
 }
 
 type snapTerminal struct {
-	ObjID    uint32
-	ID       uint64
-	Number   int
-	Input    uint64
-	Output   uint64
-	Control  uint64
-	Local    uint64
-	Chars    [20]byte
-	InSpeed  uint64
-	OutSpeed uint64
-	Size     [4]uint16
-	Line     []byte
-	Echoed   int
-	Literal  bool
-	Typed    []byte
-	Lines    []snapTypedLine
-	Shown    []byte
-	Session  uint32
-	Front    uint32
-	Revoked  bool
-	Pinned   bool
-	Firsts   int
-	Seconds  int
-	Was      bool
-	Granted  bool
-	Owner    uint32
-	Unlocked bool
-	UntilNs  int64
-	Changes  uint64
+	Column, LineColumn int
+	Erasing            bool
+	Quoted             map[int]bool
+	ObjID              uint32
+	ID                 uint64
+	Number             int
+	Input              uint64
+	Output             uint64
+	Control            uint64
+	Local              uint64
+	Chars              [20]byte
+	InSpeed            uint64
+	OutSpeed           uint64
+	Size               [4]uint16
+	Line               []byte
+	Echoed             int
+	Literal            bool
+	Typed              []byte
+	Lines              []snapTypedLine
+	Shown              []byte
+	Session            uint32
+	Front              uint32
+	Revoked            bool
+	Pinned             bool
+	Firsts             int
+	Seconds            int
+	Was                bool
+	Granted            bool
+	Owner              uint32
+	Unlocked           bool
+	UntilNs            int64
+	Changes            uint64
 }
 
 type snapFSEReader struct {
@@ -3785,6 +3788,7 @@ func (e *snapEncoder) encodeTerminals() []snapTerminal {
 		out[id-1] = snapTerminal{
 			ObjID: id, ID: t.id, Number: t.number, Input: t.input, Output: t.output, Control: t.control, Local: t.local,
 			Chars: t.characters, InSpeed: t.inSpeed, OutSpeed: t.outSpeed, Size: t.size,
+			Column: t.column, LineColumn: t.lineColumn, Erasing: t.erasing, Quoted: maps.Clone(t.quoted),
 			Line: slices.Clone(t.line), Echoed: t.echoed, Literal: t.literal, Typed: slices.Clone(t.typed),
 			Lines: lines, Shown: slices.Clone(t.shown),
 			Session: t.session, Front: t.front, Revoked: t.revoked, Pinned: t.pinned,
@@ -4512,6 +4516,7 @@ func (d *snapDecoder) decode() error {
 			id: tr.ID, number: tr.Number, clock: m.clock,
 			input: tr.Input, output: tr.Output, control: tr.Control, local: tr.Local,
 			characters: tr.Chars, inSpeed: tr.InSpeed, outSpeed: tr.OutSpeed, size: tr.Size,
+			column: tr.Column, lineColumn: tr.LineColumn, erasing: tr.Erasing, quoted: maps.Clone(tr.Quoted),
 			line: slices.Clone(tr.Line), echoed: tr.Echoed, literal: tr.Literal,
 			typed: slices.Clone(tr.Typed), lines: lines, shown: slices.Clone(tr.Shown),
 			session: tr.Session, front: tr.Front, revoked: tr.Revoked, pinned: tr.Pinned,
@@ -4519,7 +4524,21 @@ func (d *snapDecoder) decode() error {
 			owner: tr.Owner, unlocked: tr.Unlocked, until: d.absTime(tr.UntilNs), changes: tr.Changes,
 		}
 		d.ttys[tr.ObjID] = t
-		m.terminals = append(m.terminals, t)
+		// Object IDs follow descriptor traversal, not /dev/ttysNNN.
+		// Revoked descriptors can retain a terminal after its number
+		// has been reused. Only live pairs own a slot in the namespace.
+		if t.firsts != 0 || t.seconds != 0 {
+			if t.number < 0 || t.number > 999 { // three digits in XNU's PTSD_TEMPLATE
+				return fmt.Errorf("invalid terminal number %d", t.number)
+			}
+			for len(m.terminals) <= t.number {
+				m.terminals = append(m.terminals, nil)
+			}
+			if m.terminals[t.number] != nil {
+				return fmt.Errorf("duplicate terminal number %d", t.number)
+			}
+			m.terminals[t.number] = t
+		}
 	}
 	for _, sp := range sm.Pipes {
 		if sp.Alloc == 0 && !sp.FIFO {

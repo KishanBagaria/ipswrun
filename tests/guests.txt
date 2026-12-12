@@ -249,6 +249,8 @@ procwatch	tests/kernel/proc	macos
 # profiles asks for a profile a Mac's kernel has by name, which is no iPhone's.
 profiles	tests/kernel/system	macos
 pty	tests/kernel/tty	macos,ios
+ptyout	tests/kernel/tty	macos,ios
+ptyopen	tests/kernel/tty	macos,ios
 reclaimring	tests/kernel/memory	macos,ios
 registered	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
