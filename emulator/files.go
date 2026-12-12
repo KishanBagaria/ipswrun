@@ -4086,11 +4086,11 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	if t2.mt.hasOverlay() {
 		t2.mt.clearWhiteout(t2.rel)
 	}
-	if len(p.m.fifos) != 0 {
-		var st syscall.Stat_t
-		if t2.statRaw(false, &st) == nil && p.m.fifos[hostFileOf(&st)] {
-			p.m.saw(fileID{volumeOf(t2.path).dev, p.listedInode(t2.path, st.Ino)}, t2.path)
-		}
+	var st syscall.Stat_t
+	if t1.statRaw(false, &st) == nil {
+		id := fileID{volumeOf(t1.path).dev, p.listedInode(t1.path, st.Ino)}
+		p.m.saw(id, t2.path)
+		p.m.saw(id, t1.path) // link looks up the source (dirbyid.c)
 	}
 	return 0
 }
@@ -4873,6 +4873,7 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		kind := byte(syscall.DT_DIR)
 		child := pathpkg.Join(b.path, name)
 		ino := p.listedInode(child, dir.entries[name].Ino)
+		known := dir.entries[name].Ino != 0
 		if next < 2 && apfs {
 			// The dot entries name the opened directory and its guest
 			// parent. Never walk ".." on the host across a mount root.
@@ -4897,6 +4898,7 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		} else if rootLinks[child] != "" {
 			// resolveMeta would follow /etc, /tmp and /var.
 			kind = syscall.DT_LNK
+			known = true
 			ino = p.imageInode(child, p.systemFile(child).LinkInode)
 		} else if _, link := standardLink(child); link {
 			kind = syscall.DT_LNK
@@ -4916,15 +4918,18 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 			}
 			if ok {
 				if t.root == nil {
+					known = true
 					ino = p.imageInode(child, t.inode)
 				}
 				switch {
 				case t.link != "" && t.linkInode != nil:
 					kind = syscall.DT_LNK
+					known = true
 					ino = p.imageInode(child, t.linkInode)
 				case t.root != nil:
 					var st syscall.Stat_t
 					if t.statRaw(false, &st) == nil {
+						known = true
 						ino = p.listedInode(child, st.Ino)
 						kind = byte(st.Mode >> 12) // DT_* are the file type bits of a mode
 						if p.m.fifos[hostFileOf(&st)] {
@@ -4941,6 +4946,15 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 		}
 		if ino == 0 || !apfs {
 			ino = crcInode(child) | 1
+		} else if known && next >= 2 {
+			// Reading a directory reveals names without selecting a new
+			// preferred hard link for fsgetpath (dirbyid.c).
+			id := fileID{volumeOf(child).dev, ino}
+			preferred := p.m.seen[id]
+			p.m.saw(id, child)
+			if preferred != "" {
+				p.m.seen[id] = preferred
+			}
 		}
 		if old {
 			le.PutUint32(entry[0:], uint32(ino))
@@ -5831,8 +5845,8 @@ func sysPathconf(p *Process, a []uint64) int64 {
 // number for whoever asks (tests/kernel/proc/spawngroup.c). One no guest has looked at is not found here.
 func (m *Machine) saw(id fileID, path string) {
 	at := m.seenNames()
-	if was, ok := at[path]; ok && was != id && m.seen[was] == path {
-		delete(m.seen, was) // another file had the name, and is gone from it
+	if was, ok := at[path]; ok && was != id {
+		m.unsaw(path, false)
 	}
 	m.seen[id], at[path] = path, id
 }
@@ -5846,7 +5860,7 @@ func (m *Machine) seenNames() map[string]fileID {
 	}
 	if m.seenAt == nil {
 		m.seenAt = make(map[string]fileID, len(m.seen))
-		for id, path := range m.seen { // after a snapshot, which keeps the one name of each
+		for id, path := range m.seen {
 			m.seenAt[path] = id
 		}
 	}
@@ -5858,7 +5872,7 @@ func (m *Machine) seenNames() map[string]fileID {
 // removed (ENOENT, measured on macOS 27.2). One that has another name the machine saw it
 // under is found by that, where last says there is none.
 //
-// limit(divergence): a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked
+// limit(divergence): after unlink, file-ID lookup misses surviving hard links outside the known names.
 func (m *Machine) unsaw(path string, last bool) {
 	at := m.seenNames()
 	id, ok := at[path]

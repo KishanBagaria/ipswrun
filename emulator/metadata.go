@@ -731,6 +731,9 @@ func (p *Process) created(t target) {
 	if t.statRaw(false, &st) != nil {
 		return
 	}
+	if t.path != "" {
+		p.m.saw(fileID{volumeOf(t.path).dev, p.listedInode(t.path, st.Ino)}, t.path)
+	}
 	owner := Owner{p.uid, p.m.user.gid}
 	dirTarget := target{root: t.root, mt: t.mt, rel: filepath.Dir(t.rel)}
 	if dirTarget.statRaw(true, &dir) == nil {

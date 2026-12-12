@@ -902,14 +902,21 @@ func (p *Process) linking(from, to string, a []uint64) func(int64) {
 		if r != 0 {
 			return
 		}
+		// Looking up the destination for event metadata must not change
+		// the preferred name left by link.
+		id, known := p.m.seenAt[p.absolute(to)]
+		if known && !watched {
+			p.noteLinked(id)
+			return
+		}
+		if name := p.m.seen[id]; known && name != "" {
+			defer func() { p.m.seen[id] = name }()
+		}
 		_, now, errno := p.describePath("lstat", to, false)
 		if errno != 0 {
 			return
 		}
-		if p.m.fse.linked == nil {
-			p.m.fse.linked = map[[2]uint64]bool{}
-		}
-		p.m.fse.linked[[2]uint64{uint64(now.dev), uint64(now.ino)}] = true
+		p.noteLinked(fileID{now.dev, now.ino})
 		if !watched {
 			return
 		}
@@ -923,6 +930,13 @@ func (p *Process) linking(from, to string, a []uint64) func(int64) {
 			p.tell(fseStatChanged, part)
 		}
 	}
+}
+
+func (p *Process) noteLinked(id fileID) {
+	if p.m.fse.linked == nil {
+		p.m.fse.linked = map[[2]uint64]bool{}
+	}
+	p.m.fse.linked[[2]uint64{uint64(id.dev), id.ino}] = true
 }
 
 // renaming is rename (3): what was renamed, as it was, and the new path, with what was there

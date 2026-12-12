@@ -1496,6 +1496,7 @@ type snapshotMachine struct {
 	PsetCtlID      uint32
 	PsetPortID     uint32
 	Seen           map[snapFileID]string
+	SeenAliases    map[string]snapFileID
 	Ranges         []snapHostFileKV[[]snapRangeLock]
 	LockNames      map[string]uint64
 	SystemWritten  int64
@@ -2140,6 +2141,14 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for fid, name := range m.seen {
 		sm.Seen[toSnapFileID(fid)] = name
+	}
+	for name, id := range m.seenAt {
+		if m.seen[id] != name {
+			if sm.SeenAliases == nil {
+				sm.SeenAliases = make(map[string]snapFileID)
+			}
+			sm.SeenAliases[name] = toSnapFileID(id)
+		}
 	}
 
 	// Register all shared memory blocks from m.shared and m.named first.
@@ -4325,6 +4334,9 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	}
 	for k, name := range s.state.Seen {
 		m.seen[fromSnapFileID(k)] = name
+	}
+	for name, id := range s.state.SeenAliases {
+		m.seenNames()[name] = fromSnapFileID(id)
 	}
 
 	// Patch moved template inodes if snapshot mountsDir moved across disks/dirs.

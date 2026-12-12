@@ -59,6 +59,10 @@ func (p *Process) imageInode(path string, inode *Inode) uint64 {
 // report it; hostStat is consulted for a hostFD only. The inode number is remembered, so that
 // fsgetpath can turn it back into the path.
 func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, hostStat func(*syscall.Stat_t) error) (fileInfo, int64) {
+	return p.describeFile(kind, path, size, inode, hostStat, true)
+}
+
+func (p *Process) describeFile(kind fdKind, path string, size int64, inode *Inode, hostStat func(*syscall.Stat_t) error, named bool) (fileInfo, int64) {
 	v := volumeOf(path)
 	info := fileInfo{dev: v.dev, mode: modeFile, size: size, ino: p.inodes[path], mtime: fixedMtime}
 	if path == v.mount {
@@ -131,7 +135,7 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 	if info.ino == 0 {
 		info.ino = p.imageInode(path, inode)
 	}
-	if path != "" {
+	if named && path != "" {
 		p.m.saw(fileID{info.dev, info.ino}, path)
 	}
 	return info, 0
@@ -270,7 +274,9 @@ func (p *Process) describeFD(f fd) (fileInfo, int64) {
 	var hostStat func(*syscall.Stat_t) error
 	switch ff := f.(type) {
 	case *hostFileFD:
-		hostStat = func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }
+		// The descriptor can outlive its name. Only a path lookup or
+		// creation proves that this name still identifies this file.
+		return p.describeFile(hostFD, ff.path, f.size(), nil, func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }, false)
 	case *stdioFile:
 		hostStat = func(st *syscall.Stat_t) error { return syscall.Fstat(ff.host, st) }
 	case *dirFile:
