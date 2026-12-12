@@ -812,7 +812,8 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 		dropReady()
 	case ok && c.flags&evAdd == 0 && c.flags&evEnable != 0:
 		if pf, pipe := f.(*pipeFD); pipe && !pf.pipe.fifo {
-			w.ext[0] = 0
+			w.pipeGeneration = 0
+			w.fflags, w.data = c.fflags, c.data
 		}
 		w.flags &^= evDisable
 		q.pipes[key] = w
@@ -825,7 +826,9 @@ func (p *Process) changePipe(q *kqueue, c kevent) bool {
 	case c.filter == filterSock && !hasSockEvents(f):
 		return ok
 	case c.flags&evAdd != 0:
-		c.ext[0] = 0
+		if pf, pipe := f.(*pipeFD); !pipe || pf.pipe.fifo {
+			c.ext[0] = 0
+		}
 		q.pipes[key] = c
 		if _, ok := f.(*stdioFile); ok {
 			p.m.stdinWatched = true
@@ -924,10 +927,11 @@ func (p *Process) watchedPipes(q *kqueue) {
 			// As for a user kqueue, only a new change can rearm an
 			// edge, including EOF. Keep the generation private.
 			generation := pf.pipe.changes + 1
-			if w.ext[0] == generation {
+			if w.pipeGeneration == generation {
 				continue
 			}
-			w.ext[0], event.ext[0] = generation, 0
+			w.pipeGeneration = generation
+			event.pipeGeneration = 0
 			q.pipes[key] = w
 		}
 		q.ready = append(q.ready, event)

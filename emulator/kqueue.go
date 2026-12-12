@@ -310,7 +310,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		return -eINVAL // filt_timertouch cannot change the clock from relative to absolute or back.
 	}
 	n.event.udata = c.udata
-	if c.filter != filterVnode { // filt_vntouch keeps the original data and extension words.
+	_, pipe := p.fds[c.ident].(*pipeFD)
+	pipeWatch := pipe && (c.filter == filterRead || c.filter == filterWrite)
+	if c.filter != filterVnode && !pipeWatch { // vnode and pipe touches retain the original extension words.
 		n.event.ext = c.ext
 	}
 	switch {
@@ -346,10 +348,11 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			n.event.fflags, n.event.data = c.fflags, c.data
 			n.fresh = true
 		}
-		if _, pipe := p.fds[c.ident].(*pipeFD); pipe {
+		if pipeWatch {
 			// filt_pipereadtouch and filt_pipewritetouch replace both
 			// saved fields, even on an EV_ENABLE without EV_ADD.
 			n.event.fflags, n.event.data = c.fflags, c.data
+			n.fresh = true
 		}
 		if n.localRead(p.fds[c.ident]) {
 			// filt_sortouch saves even an EV_ENABLE's new NOTE_LOWAT

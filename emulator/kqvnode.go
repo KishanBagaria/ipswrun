@@ -114,6 +114,7 @@ func (p *Process) touchVnode(w *vnodeWatch, c kevent) {
 		p.unimplemented(fmt.Sprintf("a kqueue's watch of a file for changes that were not measured (fflags %#x)", c.fflags), nil)
 	}
 	w.want = c.fflags
+	w.dispatched = false // filt_vntouch reactivates retained notifications
 }
 
 // vnodeWatches calls each for every watch there is, of every process that runs.

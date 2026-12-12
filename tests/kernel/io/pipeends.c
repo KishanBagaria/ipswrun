@@ -85,7 +85,26 @@ static void capacity(int first) {
 	close(p[0]); close(p[1]); close(kq);
 }
 
+static void extensions(int flags) {
+	int p[2], q = kqueue();
+	if (q < 0 || pipe(p)) exit(13);
+	struct kevent64_s k, event;
+	EV_SET64(&k,p[1],EVFILT_WRITE,EV_ADD|flags,0,0,0,1,45);
+	if (kevent64(q,&k,1,NULL,0,0,NULL)) exit(14);
+	for (int i=0; i<2; i++) {
+		if (i) {
+			EV_SET64(&k,p[1],EVFILT_WRITE,EV_ENABLE,0,0,0,93,94);
+			if (kevent64(q,&k,1,NULL,0,0,NULL)) exit(15);
+		}
+		int n = kevent64(q,NULL,0,&event,1,0,&(struct timespec){0});
+		printf("ext %x %d %d %llu %llu\n",flags,i,n,n==1 ? event.ext[0] : 0,n==1 ? event.ext[1] : 0);
+	}
+	close(q); close(p[0]); close(p[1]);
+}
+
 int main(void) {
+	extensions(0);
+	extensions(EV_CLEAR);
 	for (int i=0; i<2; i++) {
 		wrong(i,0);
 		wrong(i,EV_CLEAR);

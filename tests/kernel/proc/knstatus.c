@@ -89,7 +89,7 @@ int main(void) {
 		}
 		close(q);
 	}
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		char path[1024];
 		snprintf(path, sizeof path, "%s/knstatus.XXXXXX", getenv("TMPDIR") ?: "/tmp");
 		int q = kqueue(), fd = mkstemp(path);
@@ -102,6 +102,12 @@ int main(void) {
 			if (write(fd,"x",1) != 1) return 4;
 			inspect(q, "posted");
 			take(q);
+			if (i == 4) {
+				k.flags = EV_ENABLE|D2;
+				change(q, k, "rearm");
+				k.flags = EV_DISABLE|D2;
+				change(q, k, "disable");
+			}
 			if (i == 3) {
 				if (write(fd,"y",1) != 1) return 5;
 				inspect(q, "again");

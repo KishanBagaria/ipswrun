@@ -17,7 +17,7 @@ func TestPipeWrongEndWorkqueue(t *testing.T) {
 		}
 		p := &Process{fds: map[uint64]fd{3: f}}
 		q := &kqueue{pipes: map[pipeWatch]kevent{}}
-		c := kevent{ident: 3, filter: filter, flags: evAdd | evClear, fflags: noteLowWater, data: 12345}
+		c := kevent{ident: 3, filter: filter, flags: evAdd | evClear, fflags: noteLowWater, data: 12345, ext: [4]uint64{2, 45}}
 		if !p.changePipe(q, c) {
 			t.Fatal("attach rejected")
 		}
@@ -29,7 +29,7 @@ func TestPipeWrongEndWorkqueue(t *testing.T) {
 			}
 			if count != 0 {
 				e := q.ready[0]
-				if e.flags&evEOF == 0 || e.data != 0 || e.fflags != 0 || e.ext[0] != 0 {
+				if e.flags&evEOF == 0 || e.data != 0 || e.fflags != 0 || e.ext != c.ext {
 					t.Fatalf("EOF: %#v", e)
 				}
 			}
@@ -43,6 +43,9 @@ func TestPipeWrongEndWorkqueue(t *testing.T) {
 		}
 		buf.changes++
 		check(1)
+		for key, w := range q.pipes {
+			q.pipes[key] = fromSnapKevent(toSnapKevent(w))
+		}
 		check(0)
 		if filter == filterWrite {
 			buf.data = buf.data[1:]

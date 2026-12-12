@@ -53,6 +53,18 @@ closed 1 flags181 qos0 ff2 data17 saved2 status685 ext0
 enable 1 flags181 qos0 ff2 data17 saved2 status683 ext0
 take 1 192 0
 after 0
+watch 1 flags181 qos0 ff0 data17 saved2 status200 ext0
+posted 1 flags181 qos0 ff2 data17 saved2 status203 ext0
+take 1 181 0
+after 1 flags181 qos0 ff2 data17 saved2 status204 ext0
+rearm 1 flags181 qos0 ff2 data17 saved2 status203 ext0
+disable 1 flags181 qos0 ff2 data17 saved2 status205 ext0
+change 1 36
+delete 1 flags181 qos0 ff2 data17 saved2 status285 ext0
+closed 1 flags181 qos0 ff2 data17 saved2 status685 ext0
+enable 1 flags181 qos0 ff2 data17 saved2 status683 ext0
+take 1 192 0
+after 0
 child 1 flags21 qos0 ff0 data0 saved84000000 status0 ext0
 exited 1 flags8031 qos0 ff84000000 data0 saved84000000 status3 ext0
 take 1 8031 0

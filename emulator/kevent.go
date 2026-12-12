@@ -15,15 +15,16 @@ import (
 
 // kevent is struct kevent_qos_s.
 type kevent struct {
-	ident  uint64
-	filter int16
-	flags  uint16
-	qos    uint32
-	udata  uint64
-	fflags uint32
-	xflags uint32
-	data   int64
-	ext    [4]uint64
+	ident          uint64
+	filter         int16
+	flags          uint16
+	qos            uint32
+	udata          uint64
+	fflags         uint32
+	xflags         uint32
+	data           int64
+	ext            [4]uint64
+	pipeGeneration uint64 // private EV_CLEAR state for workqueue pipe watches
 }
 
 const (
