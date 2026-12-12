@@ -11,11 +11,11 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 466 / 466 have handlers (0 missing) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
-| Kernel-object MIG dispatchers (`*.request`) | 15 object types |
+| Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 738 sites across 122 files |
-| Structured `// limit(...)` annotations | 252 |
+| Structured `// limit(...)` annotations | 251 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -43,13 +43,14 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `interestObject` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2810`, `2856`, `2889` |
 | `ioConnection` | [`emulator/iokit.go`](emulator/iokit.go) | `2816`, `2817`, `2863`, `2865`, `2867`, `2872` |
 | `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |
-| `ioIterator` | [`emulator/iokit.go`](emulator/iokit.go) | `2802`, `2803`, `2834` |
+| `ioIterator` | [`emulator/iokit.go`](emulator/iokit.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `ioMain` | [`emulator/iokit.go`](emulator/iokit.go) | `2860`, `2877`, `2880`, `2881`, `2884` |
 | `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2828`, `2888`, `2889` |
 | `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
 | `ioWalk` | [`emulator/registry.go`](emulator/registry.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `kernelPort` | [`emulator/kernelports.go`](emulator/kernelports.go) | `419`, `420`, `4005`, `4010` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
+| `kextRegistryIterator` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2885`, `2888`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
 | `powerPlaneRoot` | [`emulator/kext_identity.go`](emulator/kext_identity.go) | `2800`, `2801`, `2812`, `2889` |
@@ -2006,7 +2007,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | Without an IOKit boot, drivers loaded outside OSKext lack the optional UUID on their power notifiers. |
-| `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | kernel memory a kext asks kmem for less than a page of is of the kext heap, not pages of its own, and cannot be mapped into a task |
 | `divergence` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out |
 | `divergence` | [`emulator/kext_matching.go`](emulator/kext_matching.go) | a kext that looks for a service by a name its driver gave it (IOService::nameMatching) does not start that driver: only a driver whose class is the name is started |

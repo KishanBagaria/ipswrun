@@ -491,6 +491,8 @@ func (o *ioIterator) request(p *Process, id uint32, body []byte) (migReply, bool
 	case 2803: // io_iterator_reset
 		o.next = 0
 		return migCode(0), true
+	case 2807, 2808: // IOUserClient.cpp CHECKLOCKED requires an IORegistryIterator
+		return migCode(ioReturnBadArgument), true
 	case 2834: // io_iterator_is_valid: no service arrives or goes
 		return migData(le32(1)), true
 	}

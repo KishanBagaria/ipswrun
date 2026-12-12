@@ -237,6 +237,16 @@ func TestRegistry(t *testing.T) {
 		}
 		// Told to, an iterator goes into the entry it handed out last, and back out of it.
 		// Entering before the first next or after draining pushes an empty level (measured on macOS 27.2.1).
+		// A child or parent iterator wraps an ordinary OSIterator. Only
+		// registry walks can change levels (measured on macOS 27.2.1).
+		for _, flat := range []uint32{iterator(product, 2813, dtPlane), iterator(product, 2814, dtPlane)} {
+			for _, id := range []uint32{2808, 2807, 2802, 2807, 2808} {
+				got := ask(flat, id, nil)
+				if id != 2802 && le.Uint32(got[8:]) != ioReturnBadArgument {
+					t.Errorf("flat iterator request %d: % x", id, got)
+				}
+			}
+		}
 		steps := iterator(main, 2806, dtPlane, 0)
 		if enterEmpty := ask(steps, 2807, nil); le.Uint32(enterEmpty[8:]) != 0 {
 			t.Errorf("enter before first next: % x", enterEmpty)

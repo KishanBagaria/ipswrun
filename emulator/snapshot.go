@@ -2583,6 +2583,8 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 		}, nil
 	case *fileport:
 		return snapPortObject{Kind: "fileport", FileportPID: e.procID(v.p), FileportFD: e.fdID(v.file)}, nil
+	case *kextRegistryIterator:
+		return snapPortObject{Kind: "kextRegistryIterator", KextObjPtr: v.obj}, nil
 	case *kextObjPort:
 		return snapPortObject{Kind: "kextObjPort", KextObjPtr: v.objAddr}, nil
 	case *kextInterest:
@@ -5290,6 +5292,8 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		return &ioWalk{from: d.ioEntries[o.IOWalkFrom], plane: o.IOWalkPlane, options: o.IOWalkOpts, level: lvls}, nil
 	case "fileport":
 		return &fileport{p: d.proc(o.FileportPID), file: d.ownedFD(o.FileportFD)}, nil
+	case "kextRegistryIterator":
+		return &kextRegistryIterator{obj: o.KextObjPtr}, nil
 	case "kextObjPort":
 		return &kextObjPort{objAddr: o.KextObjPtr}, nil // k attached via setKextServicePorts
 	case "kextInterest":
@@ -6566,6 +6570,9 @@ func (m *Machine) setKextServicePorts() error {
 				return fmt.Errorf("missing kextInterest notifier %#x during restore", uint64(ref))
 			}
 			q.object = ni
+		}
+		if it, ok := q.object.(*kextRegistryIterator); ok {
+			it.k = m.kext
 		}
 		if kop, ok := q.object.(*kextObjPort); ok {
 			kop.k = m.kext

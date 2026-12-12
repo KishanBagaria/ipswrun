@@ -4622,11 +4622,6 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		}
 		return p.migObject(newIOIterator(p.m, next)), true
 	case 2833: // io_registry_entry_create_iterator
-		// What is under one of a kext's entries in a plane, or over it, each level or all of
-		// them, as the kernel's own iterator of the registry (IORegistryIterator) walks it:
-		// the whole walk is made here, where the kernel makes it as the program asks for the
-		// next.
-		// limit(divergence): an iterator a program makes over the registry from a kext's entry (IORegistryEntryCreateIterator) has what was under it when it was made, the whole walk done then: what attaches afterwards is not in it, and entering or leaving a level of one that is not recursive (IORegistryIteratorEnterEntry) is not the kernel's iterator's
 		plane := r.name()
 		options := r.u32()
 		if r.failed {
@@ -4637,8 +4632,7 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		}
 		getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
 		iterateOver := s.k.symByName["__ZN18IORegistryIterator11iterateOverEP15IORegistryEntryPK15IORegistryPlanej"]
-		nextObject := s.k.symByName["__ZN18IORegistryIterator13getNextObjectEv"]
-		if getPlane == 0 || iterateOver == 0 || nextObject == 0 || s.obj == 0 {
+		if getPlane == 0 || iterateOver == 0 || s.obj == 0 {
 			return migReply{}, false
 		}
 		prev := s.k.caller
@@ -4647,16 +4641,14 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		cs := s.k.allocCString(plane)
 		planePtr := s.k.call(getPlane, cs)
 		s.k.free(cs)
-		var next []ioFound
-		if planePtr != 0 {
-			if iter := s.k.call(iterateOver, s.obj, planePtr, uint64(options)); iter != 0 {
-				for obj := s.k.call(nextObject, iter); obj != 0; obj = s.k.call(nextObject, iter) {
-					next = append(next, kextService{k: s.k, class: s.k.objectClassName(obj), obj: obj})
-				}
-				s.k.releaseOSObject(iter)
-			}
+		if planePtr == 0 {
+			return migCode(ioReturnBadArgument), true
 		}
-		return p.migObject(newIOIterator(p.m, next)), true
+		iter := s.k.call(iterateOver, s.obj, planePtr, uint64(options))
+		if iter == 0 {
+			return migCode(ioReturnBadArgument), true
+		}
+		return p.migObject(&kextRegistryIterator{k: s.k, obj: iter}), true
 	case 2830: // io_object_get_retain_count: IOService link (1) + Mach port (1) + in-flight MIG lookup (1) + iterators + open connections
 		return migData(le32(uint32(3 + p.m.ioKextIterRefs[s.class] + p.m.ioKextConns[s.class]))), true
 	case 2843: // io_registry_entry_get_name_in_plane

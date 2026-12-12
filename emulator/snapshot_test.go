@@ -663,6 +663,7 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 			m, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
 			var k *kextHost
 			var codePage, bufAddr, shAddr, hostIPC uint64
+			var iterator uint32
 			var sh *sharedMemory
 
 			onMain(func() {
@@ -710,6 +711,7 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 					onClose: func() { m.ioKextConns["IOSurfaceRoot"]-- },
 				}
 				p.kernelRight(ucConn)
+				iterator = p.kernelRight(&kextRegistryIterator{k: k, obj: bufAddr})
 				k.loadedKexts["com.apple.iokit.IOSurface"] = true
 			})
 
@@ -757,6 +759,15 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k2 := m2.kext
 				if k2 == nil {
 					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				right := m2.Main().names[iterator]
+				if right == nil || right.port == nil {
+					kvErr = fmt.Errorf("registry iterator port lost on restore")
+					return
+				}
+				if it, ok := right.port.object.(*kextRegistryIterator); !ok || it.k != k2 || it.obj != bufAddr {
+					kvErr = fmt.Errorf("registry iterator lost its kernel or cursor on restore")
 					return
 				}
 				if m2.hostPriv == nil || k2.ipcPorts[hostIPC] != m2.hostPriv || k2.ipcSends[hostIPC] != 1 {
