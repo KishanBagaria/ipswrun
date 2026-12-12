@@ -1,0 +1,39 @@
+bad ports: null 15 dead 15 task 20
+bad wait: 15 count 72057594037927935
+clock first: 4 count 7
+create: none 4 copyin 4 unknown 4
+pair: distinct 1 nonzero 1
+unbound: 4 count 9
+disassociate empty 4
+invalid: no thread 4 thread with wildcard 4 address 4
+associate 0
+duplicate 13 wildcard 0
+empty: 49 count 0
+expired: 49 count 0
+signals: zero 0 large 0
+pending: 0 count 2
+pending again: 0 count 2
+exchange: 49 count 2
+other end: 0 count 1
+bad clock: 4 count 12
+unknown flags: 49 count 2
+bad disassociate 4
+disassociate 0
+unbound again: 4 count 0
+reassociate 0
+old signals: 0 count 2
+destroy 0
+destroyed: type 15/0 signal 15
+peer: type 0/10000 signal 37
+peer wait: 37 count 19
+peer associate 37 disassociate 37
+destroy peer 0
+wild 0
+wild timeout: 49 count 0
+wild retry: 4 count 0
+wild first: 4 count 0
+wild second: 0 count 2
+destroy retained 0
+retained: type 0/100000 signal 15
+last sender gone: type 0/10000 signal 37
+receive only: type 0/20000 signal 17

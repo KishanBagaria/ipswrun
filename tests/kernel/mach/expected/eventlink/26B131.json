@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "bad ports: null 15 dead 15 task 20\nbad wait: 15 count 72057594037927935\nclock first: 4 count 7\ncreate: none 4 copyin 4 unknown 4\npair: distinct 1 nonzero 1\nunbound: 4 count 9\ndisassociate empty 4\ninvalid: no thread 4 thread with wildcard 4 address 4\nassociate 0\nduplicate 13 wildcard 0\nempty: 49 count 0\nexpired: 49 count 0\nsignals: zero 0 large 0\npending: 0 count 2\npending again: 0 count 2\nexchange: 49 count 2\nother end: 0 count 1\nbad clock: 4 count 12\nunknown flags: 49 count 2\nbad disassociate 4\ndisassociate 0\nunbound again: 4 count 0\nreassociate 0\nold signals: 0 count 2\ndestroy 0\ndestroyed: type 15/0 signal 15\npeer: type 0/10000 signal 37\npeer wait: 37 count 19\npeer associate 37 disassociate 37\ndestroy peer 0\nwild 0\nwild timeout: 49 count 0\nwild retry: 4 count 0\nwild first: 4 count 0\nwild second: 0 count 2\ndestroy retained 0\nretained: type 0/100000 signal 15\nlast sender gone: type 0/10000 signal 37\nreceive only: type 0/20000 signal 17\n",
+  "version": "27.2.1"
+}

@@ -213,8 +213,15 @@ type snapMachMessage struct {
 	Once    bool
 }
 
+type snapEventlink struct {
+	Peer, Bound          uint32
+	Associated, Wildcard bool
+	Count, Threshold     uint64
+}
+
 type snapPortObject struct {
-	Kind string
+	Eventlink *snapEventlink
+	Kind      string
 	// Kind-specific fields:
 	IOEntryID       uint32
 	IOMain          bool
@@ -678,6 +685,7 @@ type snapThread struct {
 	SigWaitOut   uint64
 	Fixed        bool
 	DarwinBG     bool
+	Link         uint32
 	Work         *snapWorkInterval
 	ExcPorts     map[int]snapExcAction
 	SelfPortID   uint32
@@ -2389,6 +2397,8 @@ func (e *snapEncoder) encodePortObject(o kernelObject) (snapPortObject, error) {
 		return snapPortObject{Kind: "powerPlaneRoot"}, nil
 	case interestObject:
 		return snapPortObject{Kind: "interestObject"}, nil
+	case *eventlink:
+		return snapPortObject{Kind: "eventlink", Eventlink: &snapEventlink{Peer: e.portID(v.peer), Bound: e.threadID(v.bound), Associated: v.associated, Wildcard: v.wildcard, Count: v.count, Threshold: v.threshold}}, nil
 	case *workInterval:
 		return snapPortObject{Kind: "workInterval", Work: e.workInterval(v)}, nil
 	case *powerConnection:
@@ -3168,6 +3178,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			SigWaitOut:   th.sigwaitOut,
 			Fixed:        th.fixed,
 			DarwinBG:     th.darwinBG,
+			Link:         e.portID(th.link),
 			Work:         e.workInterval(th.work),
 			ExcPorts:     map[int]snapExcAction{},
 			SelfPortID:   e.portID(th.self),
@@ -4799,6 +4810,9 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		return powerPlaneRoot{}, nil
 	case "interestObject":
 		return interestObject{}, nil
+	case "eventlink":
+		s := o.Eventlink
+		return &eventlink{peer: d.port(s.Peer), bound: d.thread(s.Bound), associated: s.Associated, wildcard: s.Wildcard, count: s.Count, threshold: s.Threshold}, nil
 	case "workInterval":
 		return d.workInterval(o.Work), nil
 	case "powerConnection":
@@ -5644,6 +5658,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 		th.importance, th.sigwait, th.sigwaitOut = ts.Importance, ts.SigWait, ts.SigWaitOut
 		th.fixed, th.darwinBG = ts.Fixed, ts.DarwinBG
+		th.link = d.port(ts.Link)
 		th.work = d.workInterval(ts.Work)
 		th.excPorts = map[int]excAction{}
 		for k, ea := range ts.ExcPorts {

@@ -48,9 +48,10 @@ const (
 	waitSysV      // in semop, for a System V semaphore (see sysvsem.go)
 	waitFsevents  // in read, for a change to a file (see fsevents.go)
 	waitException // suspended waiting for a Mach exception handler reply (see signals.go)
+	waitEventlink
 )
 
-var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler"}
+var waitNames = [...]string{"nothing", "a lock word", "a mutex", "a condition", "a semaphore", "a deadline", "a Mach deadline", "its turn on a workloop", "a signal", "a read-write lock", "a Mach message", "a pipe", "a descriptor to be ready", "a child to end", "a process it is starting", "an event of a kqueue", "the kernel to ask who a user is", "a lock on part of a file", "a semaphore with a name", "a System V semaphore or message", "a change to a file", "an exception handler", "a Mach eventlink"}
 
 // excAction is one Mach exception port handler registered on a thread.
 type excAction struct {
@@ -76,6 +77,7 @@ type thread struct {
 	sigwait      uint32            // the signals it waits to be handed, in sigwait
 	sigwaitOut   uint64            // and where the one it is handed is to be written
 	fixed        bool              // it said it does not share time
+	link         *port             // eventlink being waited on
 	work         *workInterval     // the work interval it is in, if any (see workintervals.go)
 	darwinBG     bool              // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG)
 	excPorts     map[int]excAction // per-exception-type handlers set by thread_set_exception_ports
@@ -293,6 +295,7 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 }
 
 func (t *thread) wake() {
+	t.link = nil
 	t.cancel.AtPoint = false
 	if t.state != runnable {
 		t.ready = runnableSeq.Add(1)

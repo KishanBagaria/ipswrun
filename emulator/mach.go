@@ -667,6 +667,9 @@ func init() {
 		3413: migTaskSetExceptionPorts,
 		3414: migTaskGetExceptionPorts,
 		3415: migTaskSwapExceptionPorts,
+
+		716200: migEventlinkCreate,
+
 		3418: migSemaphoreCreate,
 		3419: migSemaphoreDestroy,
 		4802: migVMProtect,

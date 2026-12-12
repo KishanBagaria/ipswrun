@@ -8,10 +8,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 438 / 466 implemented (28 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 441 / 466 implemented (25 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
-| Kernel MIG routines (`migRoutines`) | 64 implemented |
-| Kernel-object MIG dispatchers (`*.request`) | 13 object types |
+| Kernel MIG routines (`migRoutines`) | 65 implemented |
+| Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 764 sites across 96 files |
@@ -21,9 +21,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 ## Unimplemented BSD syscalls
 
-28 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+25 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `496` mach_eventlink_signal, `497` mach_eventlink_wait_until, `498` mach_eventlink_signal_wait_until, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `380` __mac_execve, `424` __mac_mount, `426` __mac_getfsstat, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
 
 ## Unimplemented Mach traps
 
@@ -35,12 +35,13 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Kernel MIG routines (`migRoutines`)
 
-`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize
+`200` migHostInfo, `201` migHostKernelVersion, `202` host_page_size, `204` migHostProcessorInfo, `205` migHostGetIOMain, `206` host_get_clock_service, `213` migHostProcessorSetDefault, `216` migHostStatistics, `217` host_request_notification, `219` migHostStatistics64, `225` migHostSetDiagnosticFlag, `1000` migClockGetTime, `3200` migPortNames, `3205` migPortDestroy, `3207` migPortGetRefs, `3218` migPortSetAttributes, `3228` migPortGetContext, `3229` migPortSetContext, `3240` mach_port_is_connection_for_service, `3402` migTaskThreads, `3403` migPortsRegister, `3404` migPortsLookup, `3405` migTaskInfo, `3409` migTaskGetSpecialPort, `3410` migTaskSetSpecialPort, `3413` migTaskSetExceptionPorts, `3414` migTaskGetExceptionPorts, `3415` migTaskSwapExceptionPorts, `3418` migSemaphoreCreate, `3419` migSemaphoreDestroy, `3420` migTaskPolicySet, `3421` migTaskPolicyGet, `3457` migTaskCreateIdentityToken, `3458` task_identity_token_get_task_port, `3603` migThreadGetState, `3604` migThreadSetState, `3605` migThreadSuspend, `3606` migThreadResume, `3612` migThreadInfo, `3613` migThreadSetExceptionPorts, `3614` migThreadGetExceptionPorts, `3615` migThreadSwapExceptionPorts, `3616` migThreadPolicy, `3617` migThreadPolicySet, `3618` migThreadPolicyGet, `3624` migThreadSetPolicy, `4000` migProcessorSetStatistics, `4009` migProcessorSetInfo, `4802` migVMProtect, `4803` migVMInherit, `4804` migVMRead, `4807` migVMCopy, `4811` migVMMap, `4813` migVMRemap, `4815` migVMRegionRecurse, `4816` migVMRegion, `4817` migMakeMemoryEntry, `4822` migReclaimAllocate, `4823` migReclaimFlush, `4826` migReclaimResize, `4828` migReclaimQuery, `4829` migVMReallocate, `8000` migRestartableRegister, `8001` migRestartableSynchronize, `716200` migEventlinkCreate
 
 ### Kernel-object MIG dispatchers
 
 | Object | File | Routine IDs |
 | --- | --- | --- |
+| `eventlink` | [`emulator/eventlink.go`](emulator/eventlink.go) | `716201`, `716202`, `716203` |
 | `interestObject` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2810`, `2856`, `2889` |
 | `ioConnection` | [`emulator/iokit.go`](emulator/iokit.go) | `2816`, `2817`, `2863`, `2865`, `2867`, `2872` |
 | `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |

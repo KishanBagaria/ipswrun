@@ -210,7 +210,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
 			var sharedAddr uint64
-			var portName uint32
+			var portName, linkA, linkB uint32
 			var kqID uint64
 			var shmFD uint64
 			var openReadFD uint64
@@ -302,11 +302,16 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					memory: []outOfLine{{at: 20, data: []byte("ool-payload")}},
 					sender: 501,
 				})
-				portName = p.nextPort
-				p.nextPort += 0x100
+				portName = p.newPort()
 				p.names[portName] = &right{port: q, receive: true, sends: 1}
 				p.named[q] = portName
 				m.services["com.test.service"] = &service{provider: p, port: q, active: true}
+
+				pair := migEventlinkCreate(p, append(make([]byte, 32), le32(1)...))
+				linkA, linkB = le.Uint32(pair.body[4:]), le.Uint32(pair.body[16:])
+				end := p.names[linkA].port.object.(*eventlink)
+				end.associated, end.bound = true, p.current
+				sysEventlinkSignal(p, []uint64{uint64(linkB), 1})
 
 				// 6. User kqueue with active knote timer + named semaphore.
 				kqID = 0x5555
@@ -389,6 +394,17 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s lost disabled cancellation request: %+v", name, p2.current.cancel)
 						return
 					}
+					if got := p2.eventlinkWait(linkA, 0, 0, 1, 1, false); got != 1 {
+						vErr = fmt.Errorf("%s restored eventlink count = %d, want 1", name, got)
+						return
+					}
+					p2.eventlinkWait(linkA, 1, 0, 1, 0, false)
+					sysEventlinkSignal(p2, []uint64{uint64(linkB), 1})
+					if p2.current.state != runnable || p2.current.answer == nil || p2.current.answer.x0 != 2 {
+						vErr = fmt.Errorf("%s restored eventlink did not wake peer with count 2", name)
+						return
+					}
+					p2.current.answer = nil
 					// Resume ARM64 execution from paused PC (codeAddr+8 -> codeAddr+16)!
 					curPC := p2.uc.contextReg(p2.current.ctx, regPC)
 					if curPC != codeAddr+8 {

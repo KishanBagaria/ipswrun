@@ -1,0 +1,5 @@
+competing 4/9 worker 0/3
+competing 4/9 worker 37/1
+competing 4/9 worker 37/1
+competing 4/9 worker 37/1
+competing 4/9 worker 14/1

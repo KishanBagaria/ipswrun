@@ -36,6 +36,9 @@ type kernelPort struct {
 
 // routineKind is the kind of port a request is for, by the subsystem its number is of.
 func routineKind(id uint32) portKind {
+	if id == 716200 {
+		return kindTask
+	}
 	switch id / 100 {
 	case 2:
 		return kindHost
@@ -111,6 +114,9 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 		return migReply{body: reply, complex: true, memory: []outOfLine{{at: 24 + 4, data: names}}}, true
 	}
 	if k.of != nil && k.of != p {
+		if id == 716200 {
+			return migCode(kernInvalidArg), true
+		}
 		return k.read(p, id, body)
 	}
 	switch {

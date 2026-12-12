@@ -961,6 +961,9 @@ func (p *Process) interrupt4(t *thread, sig uint64) bool {
 	case waitChild, waitResolver, waitRange, waitFsevents: // a read of the files' changes is made again, by the source; // a lock on part of a file as measured (EINTR); // the last from the source (the worker sleeps so that a signal ends it), not measured
 	case waitSelect, waitKevent, waitSleep, waitNamed, waitSysV: // the last as measured of a handler that says calls are to be made again
 		again = false
+	case waitEventlink:
+		again = false
+		t.answer = &result{x0: eventlinkResult(kernAborted, t.late.x0)}
 	case waitMachSleep: // mach_wait_until returns KERN_ABORTED (14) on signal, as measured on macOS 27.2.1
 		again = false
 		t.answer = &result{x0: kernAborted}

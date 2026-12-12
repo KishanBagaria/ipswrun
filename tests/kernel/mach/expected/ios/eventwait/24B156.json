@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "competing 4/9 worker 0/3\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 37/1\ncompeting 4/9 worker 14/1\n",
+  "version": "27.2.1"
+}
