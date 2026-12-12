@@ -126,6 +126,12 @@ func TestOutboundTalks(t *testing.T) {
 	}
 	// The guest sends no more: the other end reads the end, and may still send.
 	o.p.tcpEnds(s)
+	// The reply can arrive before the machine processes the completion
+	// of "hello". Keep servicing host events until settle sends the FIN.
+	o.until("write shutdown", func() bool { return st.host.shut })
+	if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := c.Read(buf); n != 0 || err != io.EOF {
 		t.Fatalf("the other end read %d, %v after the guest sent no more", n, err)
 	}

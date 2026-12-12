@@ -472,8 +472,9 @@ type snapTCP struct {
 }
 
 type snapICMPDatagram struct {
-	Data []byte
-	From []byte
+	Data, From                  []byte
+	Stamp, MonoStamp, ContStamp []byte
+	Beside                      []byte
 }
 
 type snapICMP struct {
@@ -490,6 +491,7 @@ type snapICMP struct {
 	Waiting   []snapICMPDatagram
 	Failed    int64
 	NextID    uint16
+	PGID      uint32
 }
 
 type snapUDP struct {
@@ -2823,12 +2825,16 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		ss.ProtoKind = "icmp"
 		wait := make([]snapICMPDatagram, len(pr.waiting))
 		for i, dg := range pr.waiting {
-			wait[i] = snapICMPDatagram{Data: slices.Clone(dg.data), From: slices.Clone(dg.from)}
+			wait[i] = snapICMPDatagram{
+				Data: slices.Clone(dg.data), From: slices.Clone(dg.from),
+				Stamp: slices.Clone(dg.stamp), MonoStamp: slices.Clone(dg.monoStamp),
+				ContStamp: slices.Clone(dg.contStamp), Beside: slices.Clone(dg.beside),
+			}
 		}
 		ss.ICMP = &snapICMP{
 			Six: pr.six, Sends: pr.sends, Takes: pr.takes, Gives: pr.gives,
 			Bound: pr.bound, Local: slices.Clone(pr.local), Connected: pr.connected, Distant: slices.Clone(pr.distant),
-			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, NextID: pr.nextID,
+			Kept: maps.Clone(pr.kept), Filter6: pr.filter6, Waiting: wait, Failed: pr.failed, NextID: pr.nextID, PGID: pr.pgid,
 		}
 	case *kernControl:
 		ss.ProtoKind = "kernControl"
@@ -5227,12 +5233,16 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 		if ic := sk.ICMP; ic != nil {
 			wait := make([]icmpDatagram, len(ic.Waiting))
 			for i, dg := range ic.Waiting {
-				wait[i] = icmpDatagram{data: slices.Clone(dg.Data), from: slices.Clone(dg.From)}
+				wait[i] = icmpDatagram{
+					data: slices.Clone(dg.Data), from: slices.Clone(dg.From),
+					stamp: slices.Clone(dg.Stamp), monoStamp: slices.Clone(dg.MonoStamp),
+					contStamp: slices.Clone(dg.ContStamp), beside: slices.Clone(dg.Beside),
+				}
 			}
 			s.proto = &icmp{
 				six: ic.Six, sends: ic.Sends, takes: ic.Takes, gives: ic.Gives,
 				bound: ic.Bound, local: slices.Clone(ic.Local), connected: ic.Connected, distant: slices.Clone(ic.Distant),
-				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, nextID: ic.NextID,
+				kept: maps.Clone(ic.Kept), filter6: ic.Filter6, waiting: wait, failed: ic.Failed, nextID: ic.NextID, pgid: ic.PGID,
 			}
 		}
 	case "kernControl":

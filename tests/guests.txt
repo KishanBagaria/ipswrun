@@ -180,6 +180,8 @@ dgrights	tests/kernel/sockets	macos,ios
 udpbind	tests/kernel/sockets	macos,ios
 routeops	tests/kernel/sockets	macos,ios
 udpflags	tests/kernel/sockets	macos,ios
+icmpflags	tests/kernel/sockets	macos,ios
+disconn	tests/kernel/sockets	macos,ios
 dgflags	tests/kernel/sockets	macos,ios
 localbounds	tests/kernel/sockets	macos,ios
 pairtypes	tests/kernel/sockets	macos,ios

@@ -41,7 +41,8 @@ type udp struct {
 	// machine, as one is that was given its port by sending.
 	port uint16
 	any  bool
-	// Whom it is connected to: a port of this machine, and by which domain.
+	// The last peer port and domain. Even after disconnectx, udp6_connect
+	// keeps the PCB in the selected IPv4 or IPv6 domain.
 	connected bool
 	far       uint16
 	farOlder  bool
@@ -600,6 +601,27 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 		return stop("with an address of a size that was not measured")
 	}
 	port, where, family := p.udpWhere(u, addr, size)
+	if what == "connect" && where != toElse && (family == domainSix || family == 0) {
+		// soconnect disconnects the previous peer before udp6_connect
+		// validates the new one. Once selected, the PCB family persists.
+		if u.connected {
+			u.disconnect()
+		}
+		if where == toAny && (u.mapped || u.farOlder) {
+			where = toMapped
+		}
+		if u.far != 0 && u.farOlder != (where == toMapped) {
+			return 0, false, -eINVAL, false
+		}
+		if family == 0 {
+			if where != toMapped {
+				return 0, false, -eAFNOSUPPORT, false
+			}
+			// The mapped address is converted to sockaddr_in before
+			// checking its original family.
+			family = domainSix
+		}
+	}
 	switch {
 	case family != domainSix:
 		return stop("with an address that says another family of itself")
@@ -621,9 +643,15 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 	return port, where == toMapped, 0, false
 }
 
+// udp_disconnect and udp6_disconnect release the local address even if
+// explicitly bound. Keep the port, queued datagrams and pending errors.
+func (u *udp) disconnect() {
+	u.connected, u.any, u.mapped, u.distant = false, true, false, nil
+}
+
 // udpConnect is connect: from then on it sends to that port and takes only what comes from
 // it. As measured: it may be connected again, elsewhere; an address of no family ends the
-// connection and is EAFNOSUPPORT; the port 0 is EADDRNOTAVAIL and gives it no port; no address
+// connection (except for IPv4-mapped IPv6 above); the port 0 is EADDRNOTAVAIL; no address
 // (0.0.0.0, ::) is this machine's.
 func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 	u := s.udpProto()
@@ -635,7 +663,7 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 	case a[1] == 0 || a[2] < 2:
 		p.udpStops(s, "connect with no address", a)
 		return -eNOSYS
-	case a[2] == want && p.read(a[1], 2)[1] == 0 && (!u.six || !u.connected):
+	case !u.six && a[2] == want && p.read(a[1], 2)[1] == 0:
 		if u.host != nil {
 			p.udpStops(s, "connect with an address of no family on an outbound UDP socket", a)
 			return -eNOSYS
@@ -643,12 +671,9 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		// Connected no more, and at every address from then on, whatever it was bound to;
 		// what had gone wrong is still to be said: as measured.
 		if u.connected {
-			u.connected, u.any, u.mapped, u.distant = false, true, false, nil
+			u.disconnect()
 		}
 		return -eAFNOSUPPORT
-	case a[2] == want && p.read(a[1], 2)[1] == 0:
-		p.udpStops(s, "connect with an address of no family, of one of the newer domain that is connected", a)
-		return -eNOSYS
 	}
 	if p.m.cfg.Network && a[2] == want {
 		_, where, family := p.udpWhere(u, a[1], a[2])
@@ -770,6 +795,11 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	for _, r := range held {
 		o := r.udpProto()
 		takes := !o.six && older || o.six && older && (o.mapped || o.any && !o.only) || o.six && !older && !o.mapped
+		if o.six && !o.connected && o.far != 0 {
+			// disconnectx releases the local address but not the PCB's
+			// selected family. Sending to either family remains possible.
+			takes = o.farOlder == older
+		}
 		if takes && (!o.connected || o.far == u.port && o.farOlder == older) {
 			to = append(to, r)
 		}

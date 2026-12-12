@@ -1,5 +1,7 @@
 package emulator
 
+import "time"
+
 // Several messages in one call (sendmsg_x, recvmsg_x) and the end of a connection whose socket
 // stays (disconnectx). As measured on macOS 27.2.1 (tests/kernel/sockets/manymsgs.c) and as the
 // kernel's source has them (sendmsg_x, sendit_x, recvmsg_x and disconnectx in
@@ -276,33 +278,65 @@ func (p *Process) receivedList(op *pipeOp, r int64) (got int64) {
 	return int64(len(records))
 }
 
-// sysDisconnectx is disconnectx(socket, which association, which connection). As measured: a
-// connected UDP socket is connected no more and may be connected again, whichever connection
-// is named; one connected to nobody is ENOTCONN; an association that is neither any nor all is
-// EINVAL; a local socket is EOPNOTSUPP. A TCP socket answers 0 whether it is connected,
-// listens or was never connected, as measured, and what it is after is not, so it stops.
+// XNU sodisconnectxlocked leaves both validation and the connection state
+// to the protocol. Only UDP and TCP of the protocols here implement it.
+// Both ignore the connection ID (disconn.c).
 func sysDisconnectx(p *Process, a []uint64) int64 {
 	f, errno := p.socketOf(a[0])
 	if errno != 0 {
 		return errno
 	}
 	s := f.sock
-	switch u := s.udpProto(); {
-	case u != nil && a[1] != associateAny && a[1] != associateAll:
-		return -eINVAL
-	case u != nil && !u.connected:
-		return -eNOTCONN
-	case u != nil && (u.host != nil || u.six):
-		p.udpStops(s, "disconnectx of one of the newer domain, or connected beyond the machine", a)
-		return -eNOSYS
-	case u != nil:
-		// At every address from then on, as one is that connect has disconnected.
-		u.connected, u.any, u.mapped, u.distant = false, true, false, nil
-		return 0
-	}
-	if _, ok := s.proto.(*datagrams); ok || s.local() != nil {
+	u, t := s.udpProto(), s.tcpProto()
+	if u == nil && t == nil {
 		return -eOPNOTSUPP
 	}
-	p.unimplemented("disconnectx of a socket that is not UDP's or local", a)
-	return -eNOSYS
+	if aid := uint32(a[1]); aid != associateAny && aid != associateAll {
+		return -eINVAL
+	}
+	if u != nil {
+		if !u.connected {
+			return -eNOTCONN
+		}
+		if u.host != nil {
+			p.udpStops(s, "disconnectx beyond the machine", a)
+			return -eNOSYS
+		}
+		u.disconnect()
+		return 0
+	}
+	if t.host != nil || t.state == tcpConnecting {
+		p.unimplemented("disconnectx of an outbound TCP socket", a)
+		return -eNOSYS
+	}
+	// tcp_disconnect closes an embryonic connection immediately. A
+	// listener keeps its accept queue until close, but takes no new calls.
+	switch t.state {
+	case tcpRefused, tcpDropped:
+		return -eINVAL
+	case tcpFresh, tcpListening:
+		if t.port == 0 {
+			t.any = true
+		}
+		p.m.tcpLetGo(s, time.Time{})
+		p.tcpReset(s, 0)
+		return 0
+	}
+	// Unlike close, the descriptor and its unread bytes remain available
+	// after the reset. With nothing unread, drain queued writes before FIN.
+	if len(s.data) != 0 || t.linger[0] != 0 && t.linger[1] == 0 {
+		p.tcpReset(s, 0)
+		if s.peer.tcpProto().state == tcpConnected {
+			p.tcpReset(s.peer, eCONNRESET)
+		}
+		return 0
+	}
+	s.cantReceive, t.deaf = true, true
+	s.tell(true, false)
+	if !s.cantSend {
+		p.tcpEnds(s)
+	} else {
+		p.tcpChanged(s)
+	}
+	return 0
 }

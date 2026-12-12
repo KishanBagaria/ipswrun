@@ -48,6 +48,7 @@ type icmp struct {
 	waiting   []icmpDatagram
 	failed    int64
 	nextID    uint16
+	pgid      uint32 // so_pgid shared by SIOCSPGRP and FIOSETOWN
 	host      *outboundDgram
 }
 
@@ -82,10 +83,16 @@ func (*icmp) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) in
 }
 
 func (*icmp) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	if a[3]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	return p.icmpSend(f, p.read(a[1], a[2]), a[3], a[4], uint64(uint32(a[5])), nil)
 }
 
 func (*icmp) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	var beside []byte
 	if h.beside != 0 && h.room != 0 {
 		beside = p.read(h.beside, uint64(h.room))
@@ -339,9 +346,10 @@ func (p *Process) icmpConnect(s *socket, a []uint64) int64 {
 
 func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, beside []byte) int64 {
 	s, ic := f.sock, f.sock.icmpProto()
-	if flags&^messageDontWait != 0 {
-		p.icmpStops(s, fmt.Sprintf("send with flags %#x", flags), []uint64{flags})
-		return -eNOSYS
+	// XNU sosend rejects out-of-band data on datagrams. An echo
+	// reply is a new packet, so it does not inherit MSG_EOR.
+	if flags&messageOOB != 0 {
+		return -eOPNOTSUPP
 	}
 	if s.cantSend {
 		return p.brokenPipe(f, flags&messageNoSignal != 0)
@@ -426,6 +434,12 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 	} else {
 		return -eDESTADDRREQ
 	}
+	loopback := !ic.six && [4]byte(dst[4:8]) == [4]byte{127, 0, 0, 1} ||
+		ic.six && [16]byte(dst[8:24]) == [16]byte{15: 1} && le.Uint32(dst[24:]) == 0
+	if !loopback && flags&^messageDontWait != 0 {
+		p.icmpStops(s, "outbound send with flags", []uint64{flags})
+		return -eNOSYS
+	}
 
 	// Validate ICMP/ICMPv6 packet as measured on macOS 27.2.1.
 	if !ic.six {
@@ -438,7 +452,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 		if len(data) > int(ic.sends) || len(data) > udpLongest {
 			return -eMSGSIZE
 		}
-		if [4]byte(dst[4:8]) == [4]byte{127, 0, 0, 1} {
+		if loopback {
 			p.icmpLoopbackV4(s, data)
 			return int64(len(data))
 		}
@@ -458,7 +472,7 @@ func (p *Process) icmpSend(f *socketFD, data []byte, flags, addr, size uint64, b
 	if len(data) > int(ic.sends) || len(data) > udpLongest {
 		return -eMSGSIZE
 	}
-	if [16]byte(dst[8:24]) == [16]byte{15: 1} && le.Uint32(dst[24:]) == 0 {
+	if loopback {
 		p.icmpLoopbackV6(s, data, hopsOverride, hasHops, tclassOverride, hasTclass)
 		return int64(len(data))
 	}
@@ -592,23 +606,17 @@ func (ic *icmp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	for _, part := range op.into {
 		op.room += part.size
 	}
-	if op.flags&^(messageDontWait|messagePeek) != 0 {
-		p.icmpStops(s, "a receive with flags", []uint64{op.flags})
+	if op.flags&messageOOB != 0 {
+		return -eOPNOTSUPP
+	}
+	if ic.host != nil && op.flags&^(messageDontWait|messagePeek) != 0 {
+		p.icmpStops(s, "an outbound socket receive with flags", []uint64{op.flags})
 		return -eNOSYS
-	}
-	if s.cantReceive && len(ic.waiting) == 0 && ic.failed == 0 {
-		return 0
-	}
-	if op.room == 0 && len(ic.waiting) == 0 && ic.failed == 0 {
-		if op.message != 0 {
-			p.write(op.message+44, le32(0))
-		}
-		return 0
 	}
 	if r, ok := p.icmpTryReceive(op); ok {
 		return r
 	}
-	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
+	if f.flags&flagNonblock != 0 || op.flags&(messageDontWait|messageNBIO) != 0 {
 		return -eAGAIN
 	}
 	waiter := p.current
@@ -629,7 +637,7 @@ func (ic *icmp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
 	ic := s.icmpProto()
-	if ic.failed != 0 {
+	if ic.failed != 0 && len(ic.waiting) == 0 {
 		r := -ic.failed
 		if op.flags&messagePeek == 0 {
 			ic.failed = 0
@@ -638,8 +646,11 @@ func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {
 		return r, true
 	}
 	if len(ic.waiting) == 0 {
-		if s.cantReceive {
-			return 0, true
+		if s.cantReceive || op.room == 0 {
+			if op.address != 0 && op.length != 0 {
+				p.write(op.length, le32(0))
+			}
+			return p.received(op), true
 		}
 		return 0, false
 	}
@@ -688,7 +699,7 @@ func (p *Process) icmpTryReceive(op *pipeOp) (int64, bool) {
 			marks |= 0x10 // MSG_TRUNC
 		}
 		p.write(op.message+44, le32(marks))
-	case op.address != 0 && op.length != 0 && p.u32(op.length) != 0:
+	case op.address != 0 && op.length != 0:
 		p.write(op.address, d.from[:min(uint64(len(d.from)), uint64(p.u32(op.length)))])
 		p.write(op.length, le32(uint32(len(d.from))))
 	}
@@ -720,6 +731,8 @@ func (p *Process) icmpOption(f *socketFD, a []uint64) (said []byte, errno int64,
 				return le32(uint32(len(ic.waiting[0].data))), 0, true
 			}
 			return le32(0), 0, true
+		case optionDatagramCount:
+			return le32(uint32(len(ic.waiting))), 0, true
 		case optionToSend:
 			return le32(0), 0, true
 		case 0x20, 0x10, optionAlive, optionStamp, optionStampMonotonic, optionNoWakeFromSleep, optionStampContinuous:
@@ -843,11 +856,23 @@ func (ic *icmp) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 func (ic *icmp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	switch uint32(a[1]) {
 	case ioctlAvailable:
+		// limit(unmeasured): ICMP FIONREAD follows XNU sb_cc, including sender addresses and control bytes. Native loopback echo replies were unavailable.
 		var avail uint32
-		if len(ic.waiting) > 0 {
-			avail = uint32(len(ic.waiting[0].data))
+		for _, d := range ic.waiting {
+			avail += uint32(len(d.data) + len(d.from) + len(d.stamp) + len(d.monoStamp) + len(d.contStamp) + len(d.beside))
 		}
 		p.write(a[2], le32(avail))
+		return 0
+	case 0x80047308, 0x8004667c: // SIOCSPGRP, FIOSETOWN
+		ic.pgid = p.u32(a[2])
+		return 0
+	case 0x40047309: // SIOCGPGRP
+		p.write(a[2], le32(ic.pgid))
+		return 0
+	case 0x4004667b: // FIOGETOWN
+		// sys_generic.c handles this in the socket case and breaks
+		// before the default case's copyout. The caller's word stays
+		// unchanged (icmpflags.c), unlike SIOCGPGRP.
 		return 0
 	case ioctlNonblocking:
 		f.setNonblock(p, a[2])

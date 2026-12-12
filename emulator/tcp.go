@@ -648,8 +648,12 @@ func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 	case t.host != nil && t.state != tcpConnected:
 		p.unimplemented("listen on a TCP socket that has tried to connect beyond this machine", a)
 		return -eNOSYS
-	case t.state == tcpRefused:
+	case t.state == tcpRefused || t.state == tcpDropped:
 		return -eINVAL
+	case t.state == tcpConnected && s.cantSend && s.cantReceive && t.deaf:
+		// listen may succeed after the peer acknowledges a disconnectx FIN.
+		p.unimplemented("listen after both sides of a TCP socket were shut down", a)
+		return -eNOSYS
 	case t.state == tcpConnected: // as measured
 		return -eINVAL
 	case t.state != tcpFresh && t.state != tcpListening:
@@ -1061,7 +1065,7 @@ func (p *Process) tcpClosed(s *socket, waits bool) {
 		p.unimplemented("a close told to linger of a TCP socket with more sent than the other has taken", nil)
 	}
 	switch {
-	case t.state == tcpListening:
+	case t.listening: // includes a listener disconnected with accepts still pending
 		for _, end := range t.pending {
 			p.tcpAbort(end)
 		}
@@ -1361,6 +1365,8 @@ func (s *socket) tcpReady(sending bool) bool {
 func (s *socket) tcpPolled(events uint16) uint16 {
 	if t := s.tcpProto(); t.state == tcpConnecting {
 		return 0
+	} else if t.state == tcpDropped && t.listening && len(t.pending) == 0 {
+		return pollHangup
 	} else if t.state == tcpFresh || t.state == tcpListening {
 		if s.tcpReady(false) {
 			return events & (pollIn | pollRdNorm)
@@ -1404,7 +1410,7 @@ func (s *socket) tcpSize(sends bool) uint32 {
 		}
 	}
 	switch {
-	case t.state == tcpFresh, t.state == tcpListening, t.state == tcpRefused:
+	case t.state == tcpFresh, t.state == tcpListening, t.state == tcpRefused, t.state == tcpDropped && s.peer == nil:
 		return tcpUnconnected
 	case sends:
 		return uint32(t.sends())

@@ -1,0 +1,148 @@
+IPv4
+owner initial 0 group 1 getown 0 unchanged 1 negative 1
+available 0 first 0 count 0 mark 0
+receive 20000 room 16 result -35 flags 0 name 32 family 0
+receive 80 room 0 result 0 flags 80 name 0 family 0
+receive 81 room 16 result -102 flags 0 name 32 family 0
+receive 82 room 16 result -35 flags 0 name 32 family 0
+receive 84 room 16 result -35 flags 0 name 32 family 0
+receive 88 room 16 result -35 flags 0 name 32 family 0
+receive 90 room 16 result -35 flags 0 name 32 family 0
+receive a0 room 16 result -35 flags 0 name 32 family 0
+receive c0 room 16 result -35 flags 0 name 32 family 0
+receive 80 room 16 result -35 flags 0 name 32 family 0
+receive 180 room 16 result -35 flags 0 name 32 family 0
+receive 280 room 16 result -35 flags 0 name 32 family 0
+receive 480 room 16 result -35 flags 0 name 32 family 0
+receive 880 room 16 result -35 flags 0 name 32 family 0
+receive 1080 room 16 result -35 flags 0 name 32 family 0
+receive 2080 room 16 result -35 flags 0 name 32 family 0
+receive 4080 room 16 result -35 flags 0 name 32 family 0
+receive 8080 room 16 result -35 flags 0 name 32 family 0
+receive 10080 room 16 result -35 flags 0 name 32 family 0
+receive 20080 room 16 result -35 flags 0 name 32 family 0
+receive 40080 room 16 result -35 flags 0 name 32 family 0
+receive 80080 room 16 result -35 flags 0 name 32 family 0
+receive 100080 room 16 result -35 flags 0 name 32 family 0
+receive 200080 room 16 result -35 flags 0 name 32 family 0
+receive 400080 room 16 result -35 flags 0 name 32 family 0
+receive 800080 room 16 result -35 flags 0 name 32 family 0
+receive 1000080 room 16 result -35 flags 0 name 32 family 0
+receive 2000080 room 16 result -35 flags 0 name 32 family 0
+receive 4000080 room 16 result -35 flags 0 name 32 family 0
+receive 8000080 room 16 result -35 flags 0 name 32 family 0
+receive 10000080 room 16 result -35 flags 0 name 32 family 0
+receive 20000080 room 16 result -35 flags 0 name 32 family 0
+receive 40000080 room 16 result -35 flags 0 name 32 family 0
+receive 80000080 room 16 result -35 flags 0 name 32 family 0
+receive c2 room 0 result 0 flags c2 name 0 family 0
+empty recvfrom 0 name 0
+send 1 result -102
+send 2 result 12
+send 4 result 12
+send 8 result 12
+send 10 result 12
+send 20 result 12
+send 40 result 12
+send 80 result 12
+send 100 result 12
+send 200 result 12
+send 400 result 12
+send 800 result 12
+send 1000 result 12
+send 2000 result 12
+send 4000 result 12
+send 8000 result 12
+send 10000 result 12
+send 20000 result 12
+send 40000 result -1
+send 80000 result 12
+send 100000 result 12
+send 200000 result 12
+send 400000 result 12
+send 800000 result 12
+send 1000000 result 12
+send 2000000 result 12
+send 4000000 result 12
+send 8000000 result 12
+send 10000000 result 12
+send 20000000 result 12
+send 40000000 result 12
+send 80000000 result 12
+send 80008 result 12
+send 84 result 12
+send 20042 result 12
+IPv6
+owner initial 0 group 1 getown 0 unchanged 1 negative 1
+available 0 first 0 count 0 mark 0
+receive 20000 room 16 result -35 flags 0 name 32 family 0
+receive 80 room 0 result 0 flags 80 name 0 family 0
+receive 81 room 16 result -102 flags 0 name 32 family 0
+receive 82 room 16 result -35 flags 0 name 32 family 0
+receive 84 room 16 result -35 flags 0 name 32 family 0
+receive 88 room 16 result -35 flags 0 name 32 family 0
+receive 90 room 16 result -35 flags 0 name 32 family 0
+receive a0 room 16 result -35 flags 0 name 32 family 0
+receive c0 room 16 result -35 flags 0 name 32 family 0
+receive 80 room 16 result -35 flags 0 name 32 family 0
+receive 180 room 16 result -35 flags 0 name 32 family 0
+receive 280 room 16 result -35 flags 0 name 32 family 0
+receive 480 room 16 result -35 flags 0 name 32 family 0
+receive 880 room 16 result -35 flags 0 name 32 family 0
+receive 1080 room 16 result -35 flags 0 name 32 family 0
+receive 2080 room 16 result -35 flags 0 name 32 family 0
+receive 4080 room 16 result -35 flags 0 name 32 family 0
+receive 8080 room 16 result -35 flags 0 name 32 family 0
+receive 10080 room 16 result -35 flags 0 name 32 family 0
+receive 20080 room 16 result -35 flags 0 name 32 family 0
+receive 40080 room 16 result -35 flags 0 name 32 family 0
+receive 80080 room 16 result -35 flags 0 name 32 family 0
+receive 100080 room 16 result -35 flags 0 name 32 family 0
+receive 200080 room 16 result -35 flags 0 name 32 family 0
+receive 400080 room 16 result -35 flags 0 name 32 family 0
+receive 800080 room 16 result -35 flags 0 name 32 family 0
+receive 1000080 room 16 result -35 flags 0 name 32 family 0
+receive 2000080 room 16 result -35 flags 0 name 32 family 0
+receive 4000080 room 16 result -35 flags 0 name 32 family 0
+receive 8000080 room 16 result -35 flags 0 name 32 family 0
+receive 10000080 room 16 result -35 flags 0 name 32 family 0
+receive 20000080 room 16 result -35 flags 0 name 32 family 0
+receive 40000080 room 16 result -35 flags 0 name 32 family 0
+receive 80000080 room 16 result -35 flags 0 name 32 family 0
+receive c2 room 0 result 0 flags c2 name 0 family 0
+empty recvfrom 0 name 0
+send 1 result -102
+send 2 result 12
+send 4 result 12
+send 8 result 12
+send 10 result 12
+send 20 result 12
+send 40 result 12
+send 80 result 12
+send 100 result 12
+send 200 result 12
+send 400 result 12
+send 800 result 12
+send 1000 result 12
+send 2000 result 12
+send 4000 result 12
+send 8000 result 12
+send 10000 result 12
+send 20000 result 12
+send 40000 result -1
+send 80000 result 12
+send 100000 result 12
+send 200000 result 12
+send 400000 result 12
+send 800000 result 12
+send 1000000 result 12
+send 2000000 result 12
+send 4000000 result 12
+send 8000000 result 12
+send 10000000 result 12
+send 20000000 result 12
+send 40000000 result 12
+send 80000000 result 12
+send 80008 result 12
+send 84 result 12
+send 20042 result 12

@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 733 sites across 113 files |
-| Structured `// limit(...)` annotations | 196 |
+| Structured `// limit(...)` annotations | 197 |
 | Source-comment epistemic caveats | 189 (75 source-only, 11 sip-off, 20 ios-unmeasured, 82 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -165,13 +165,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 47 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 48 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 32 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 31 | unimplemented |
 | [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
@@ -579,11 +579,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.icmpSend` | `unimplemented` | send with flags %#x |
+| `Process.icmpSend` | `unimplemented` | outbound send with flags |
 | `Process.icmpSend` | `unimplemented` | sendmsg with control data level %d type %d |
 | `icmp.getsockopt` | `unimplemented` | getsockopt level %d option %#x |
 | `icmp.ioctl` | `unimplemented` | an ioctl |
-| `icmp.receive` | `unimplemented` | a receive with flags |
+| `icmp.receive` | `unimplemented` | an outbound socket receive with flags |
 | `icmp.setsockopt` | `unimplemented` | *(dynamic)* |
 | `icmp.setsockopt` | `unimplemented` | setsockopt level %d option %#x |
 | `icmp.setsockopt` | `unimplemented` | setsockopt with a value that is not four bytes |
@@ -1043,8 +1043,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.receivedList` | `unimplemented` | recvmsg_x with TCP timestamp or service control data |
-| `sysDisconnectx` | `unimplemented` | disconnectx of a socket that is not UDP's or local |
-| `sysDisconnectx` | `unimplemented` | disconnectx of one of the newer domain, or connected beyond the machine |
+| `sysDisconnectx` | `unimplemented` | disconnectx beyond the machine |
+| `sysDisconnectx` | `unimplemented` | disconnectx of an outbound TCP socket |
 | `sysRecvmsgX` | `unimplemented` | recvmsg_x outside local sockets, UDP and TCP |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
 
@@ -1593,7 +1593,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (47)</summary>
+<summary><code>emulator/tcp.go</code> (48)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1628,6 +1628,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysConnectx` | `unimplemented` | connectx with nowhere to go and a place to say which connection |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket that was not measured |
+| `tcp.listen` | `unimplemented` | listen after both sides of a TCP socket were shut down |
 | `tcp.listen` | `unimplemented` | listen on a TCP socket of the newer Internet domain bound to an address of the older, or with a port from a connection to one, or to one of no family, that… |
 | `tcp.listen` | `unimplemented` | listen on a TCP socket that has tried to connect beyond this machine |
 | `tcp.listen` | `unimplemented` | listen on a TCP socket that was connected |
@@ -1713,14 +1714,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (32)</summary>
+<summary><code>emulator/udp.go</code> (31)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.udpConnect` | `unimplemented` | connect that fails, of one that is connected |
 | `Process.udpConnect` | `unimplemented` | connect to a local address on an outbound UDP socket |
 | `Process.udpConnect` | `unimplemented` | connect with an address of no family on an outbound UDP socket |
-| `Process.udpConnect` | `unimplemented` | connect with an address of no family, of one of the newer domain that is connected |
 | `Process.udpConnect` | `unimplemented` | connect with no address |
 | `Process.udpGroup` | `unimplemented` | a group joined or left on no interface, or on the one that leads outside, |
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
@@ -1954,6 +1954,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
+| `unmeasured` | [`emulator/icmp.go`](emulator/icmp.go) | ICMP FIONREAD follows XNU sb_cc, including sender addresses and control bytes. Native loopback echo replies were unavailable. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
