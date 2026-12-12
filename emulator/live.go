@@ -155,7 +155,11 @@ func (v *liveView) frame(w http.ResponseWriter, r *http.Request) {
 	v.encoding.Lock()
 	defer v.encoding.Unlock()
 	width, height, pixels, frames, err := host.frame()
-	if err != nil || pixels == nil {
+	if err != nil {
+		http.Error(w, "the display's frame could not be read: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if pixels == nil {
 		http.Error(w, "the display shows nothing yet", http.StatusServiceUnavailable)
 		return
 	}

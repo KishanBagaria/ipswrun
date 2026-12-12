@@ -4,6 +4,7 @@ package emulator
 
 import (
 	"fmt"
+	"runtime"
 	"structs"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,8 @@ type pgHost struct {
 	onFrameMu      sync.Mutex
 	onFrame        func(uint64)
 	window         atomic.Pointer[pgWindow] // the display's window, if it has one (window_darwin_arm64.go)
+	frameMu        sync.Mutex
+	frameQueue     objc.ID // the command queue frames are read with (frame)
 }
 
 // pgCoord is PGDisplayCoord_t.
@@ -71,6 +74,8 @@ var pgLib struct {
 	msgSend      uintptr
 	metalDefault func() objc.ID
 	createDevice func(descriptor objc.ID) objc.ID
+	poolPush     func() uintptr // objc_autoreleasePoolPush
+	poolPop      func(pool uintptr)
 }
 
 func pgLoad() error {
@@ -99,10 +104,17 @@ func pgLoad() error {
 		if err == nil {
 			pgLib.msgSend, err = purego.Dlsym(lib, "objc_msgSend")
 		}
+		for _, name := range []string{"objc_autoreleasePoolPush", "objc_autoreleasePoolPop"} {
+			if err == nil {
+				_, err = purego.Dlsym(lib, name)
+			}
+		}
 		if err != nil {
 			pgLib.err = fmt.Errorf("the Objective-C runtime: %w", err)
 			return
 		}
+		purego.RegisterLibFunc(&pgLib.poolPush, lib, "objc_autoreleasePoolPush")
+		purego.RegisterLibFunc(&pgLib.poolPop, lib, "objc_autoreleasePoolPop")
 	})
 	return pgLib.err
 }
@@ -272,6 +284,12 @@ func (h *pgHost) frame() (width, height int, pixels []byte, frames uint64, err e
 	if frames == 0 || width == 0 || height == 0 {
 		return 0, 0, nil, frames, nil
 	}
+	// What Metal hands out for the length of a call (the command buffer, and what it keeps
+	// hold of) is let go when a pool of the thread's is: a goroutine has none, and without
+	// one every frame read kept its buffers, until the Mac would make no more.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer pgLib.poolPop(pgLib.poolPush())
 	sel := objc.RegisterName
 	const bgra8 = 80        // MTLPixelFormatBGRA8Unorm
 	const storageShared = 0 // MTLStorageModeShared
@@ -281,12 +299,20 @@ func (h *pgHost) frame() (width, height int, pixels []byte, frames uint64, err e
 	td.Send(sel("setStorageMode:"), storageShared)
 	td.Send(sel("setUsage:"), objc.Send[uint64](h.display, sel("minimumTextureUsage")))
 	texture := h.metal.Send(sel("newTextureWithDescriptor:"), td)
-	queue := h.metal.Send(sel("newCommandQueue"))
+	// One queue for every frame read: a Mac lets a process have only so many.
+	h.frameMu.Lock()
+	if h.frameQueue == 0 {
+		h.frameQueue = h.metal.Send(sel("newCommandQueue"))
+	}
+	queue := h.frameQueue
+	h.frameMu.Unlock()
 	if texture == 0 || queue == 0 {
-		return 0, 0, nil, frames, fmt.Errorf("the host's Metal device made no texture to take the frame in")
+		if texture != 0 {
+			texture.Send(sel("release"))
+		}
+		return 0, 0, nil, frames, fmt.Errorf("the host's Metal device made no texture, or no queue, to take the frame with")
 	}
 	defer texture.Send(sel("release"))
-	defer queue.Send(sel("release"))
 	commands := queue.Send(sel("commandBuffer"))
 	region := pgRegion{width: uint64(width), height: uint64(height), deep: 1}
 	var encode func(id objc.ID, sel objc.SEL, commands, texture objc.ID, region pgRegion) bool
