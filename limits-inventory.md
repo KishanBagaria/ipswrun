@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 727 sites across 120 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 729 sites across 120 files |
 | Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 7 | unimplemented |
+| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 9 | stopKind, unimplemented |
 | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
@@ -1040,7 +1040,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdsockets.go</code> (7)</summary>
+<summary><code>emulator/launchdsockets.go</code> (9)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1049,8 +1049,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unavailable path group <Label>/<name> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unsupported group <Label>/<name> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in outside Aqua for agent <Label> |
+| `Machine.launchSocketJob` | `stopKind` | launchd could not resolve the socket job |
+| `Machine.launchSocketJob` | `unimplemented` | launchd could not resolve the socket job <Label> |
 | `Machine.makeJobUDP` | `unimplemented` | launchd binding a UDP socket to <unmeasured> |
-| `Machine.socketAsked` | `unimplemented` | launchd could not resolve the socket job <Label> |
+| `Process.socketNext` | `stopKind` | launchd socket ThrottleInterval %v for |
 
 </details>
 

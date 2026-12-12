@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The sockets launchd listens at for a job (the Sockets of its plist), which the job asks for
@@ -25,7 +26,7 @@ import (
 // and they stay when the job has ended). Here that is so of the jobs of the build's own
 // that the machine was told to start on demand, by a pattern their label matches
 // (Config.SocketJobs), from when the first program starts; of another job they are made when
-// it starts. A job that has ended is not started a second time by its sockets. For how many
+// it starts. For how many
 // launchd lets wait on a Unix socket was not measured, and is as many as may.
 // Internet listeners use only the guest network stack.
 
@@ -193,28 +194,129 @@ func (m *Machine) loadJobSockets(p *Process) {
 	}
 }
 
-// socketAsked is someone connecting or sending to a socket: launchd starts the job it listens
-// there for, if it has not been started.
+// A job's listeners stay launchd's across exits. On macOS 27.2.1 a
+// loopback UDP agent read one packet per process on the same port. Both
+// an unread packet at exit and a later arrival triggered another launch,
+// no sooner than ten seconds after the previous start (two seconds with
+// ThrottleInterval=2). A successful exit also left the job available.
 func (m *Machine) socketAsked(p *Process, s *socket) {
 	job := m.socketJobs[s]
-	if job == nil || m.jobStarts[jobKey(job.Label, job.Agent)] > 0 {
+	if job == nil {
 		return
 	}
-	delete(m.socketJobs, s)
-	for other, whose := range m.socketJobs {
-		if whose == job {
-			delete(m.socketJobs, other)
+	key := jobKey(job.Label, job.Agent)
+	if _, pending := m.socketDue[key]; pending {
+		return
+	}
+	if m.jobStarts[key] != 0 {
+		prev := m.lastJob(key, nil)
+		if prev == nil || !prev.exited {
+			return
+		}
+		if due := prev.socketNext(); due.After(m.clock.now()) {
+			m.scheduleSocket(key, due)
+			return
 		}
 	}
+	m.launchSocketJob(p, key, job)
+}
+
+// lastJob finds a plist job in its own domain, excluding legacy
+// submissions and independently running instances.
+func (m *Machine) lastJob(key string, skip *Process) *Process {
+	for _, q := range slices.Backward(m.procs) {
+		if q != skip && q.plist != nil && !q.plist.legacy && q.appInstance == "" && jobKey(q.plist.Label, q.plist.Agent) == key {
+			return q
+		}
+	}
+	return nil
+}
+
+func (p *Process) socketNext() time.Time {
+	delay := pathJobThrottle
+	if pl := p.plist.plist; pl != nil {
+		if raw, has := pl.raw["ThrottleInterval"]; has {
+			n, ok := plistInt(raw)
+			if !ok || n < 0 || n > 1<<31-1 {
+				stopKind(StopUnimplemented, "launchd socket ThrottleInterval %v for %s", raw, p.plist.Label)
+			}
+			// A zero interval still separated successive launches by one second.
+			delay = time.Duration(max(n, 1)) * time.Second
+		}
+	}
+	return p.began.Add(delay)
+}
+
+// A zero deadline reserves a launch until the deferred start runs.
+func (m *Machine) scheduleSocket(key string, due time.Time) {
+	if m.socketDue == nil {
+		m.socketDue = make(map[string]time.Time)
+	}
+	m.socketDue[key] = due
+}
+
+func (m *Machine) readySocketJob(key string) *SocketJob {
+	for _, files := range m.jobSockets[key] {
+		for _, f := range files {
+			if job := m.socketJobs[f.sock]; job != nil && !f.sock.cantReceive && f.sock.ready(false) {
+				return job
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Machine) socketJobEnded(p *Process) {
+	if p.plist == nil || p.plist.legacy || p.appInstance != "" || len(m.socketJobs) == 0 {
+		return
+	}
+	key := jobKey(p.plist.Label, p.plist.Agent)
+	if m.readySocketJob(key) != nil {
+		m.scheduleSocket(key, p.socketNext())
+	}
+}
+
+func (m *Machine) startSocketJobs(now time.Time) (until time.Time) {
+	if len(m.socketDue) == 0 {
+		return
+	}
+	main := m.Main()
+	if !m.warming && (main == nil || main.exited) {
+		return
+	}
+	for _, key := range slices.Sorted(maps.Keys(m.socketDue)) {
+		due := m.socketDue[key]
+		if due.IsZero() {
+			continue
+		}
+		if due.After(now) {
+			until = earlier(until, due)
+			continue
+		}
+		delete(m.socketDue, key)
+		if job := m.readySocketJob(key); job != nil {
+			m.launchSocketJob(main, key, job)
+		}
+	}
+	return
+}
+
+func (m *Machine) launchSocketJob(p *Process, key string, job *SocketJob) {
 	g, err := away(m.clock, job.Start)
 	if err != nil {
 		stopf("looking for the build's %s: %v", job.Label, err)
 	}
 	if g == nil {
+		if p == nil {
+			stopKind(StopUnimplemented, "launchd could not resolve the socket job %s", job.Label)
+		}
 		p.unimplemented("launchd could not resolve the socket job "+job.Label, nil)
 		return
 	}
-	p.note("  launchd starts %s for its socket", g.Executable)
+	if p != nil {
+		p.note("  launchd starts %s for its socket", g.Executable)
+	}
+	m.scheduleSocket(key, time.Time{})
 	m.demand(nil, job.Label, g, job.Agent)
 }
 
@@ -455,7 +557,11 @@ func (m *Machine) socketCheckIn(p *Process, reply *xpcDictionary) bool {
 
 func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 	job := p.plist
-	if job == nil || job.plist == nil || job.plist.xpcService || job.plist.submitted != nil || job.plist.ext != nil || !job.legacy && m.jobStarts[jobKey(job.Label, job.Agent)] > 1 {
+	if job == nil || job.plist == nil || job.plist.xpcService || job.plist.submitted != nil || job.plist.ext != nil {
+		return nil
+	}
+	last, ok := p.jobWaitStatus()
+	if !ok {
 		return nil
 	}
 	session := "System"
@@ -491,7 +597,7 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 	for _, name := range names {
 		sockets.set(name, p.takeJobSockets(name, files[name]))
 	}
-	response := p.checkInResponse(session).set("Sockets", sockets)
+	response := p.checkInResponse(session, last).set("Sockets", sockets)
 	for _, name := range []string{"StandardOutPath", "StandardErrorPath"} {
 		if path, ok := job.plist.raw[name].(string); ok {
 			response.set(name, path)

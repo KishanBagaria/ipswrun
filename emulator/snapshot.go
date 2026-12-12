@@ -1425,6 +1425,7 @@ type snapshotMachine struct {
 
 	FIFOs          []snapHostFileKV[bool]
 	SocketJobs     []snapSocketJobItem
+	SocketDue      map[string]int64
 	SocketsLoaded  bool
 	MatchStarted   []string // the daemons an I/O Registry match has started, by label
 	LoadedStarted  bool
@@ -2230,9 +2231,15 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for s, sj := range m.socketJobs {
-		if sj != nil && m.jobStarts[jobKey(sj.Label, sj.Agent)] == 0 {
+		if sj != nil {
 			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: jobKey(sj.Label, sj.Agent)})
 		}
+	}
+	for key, due := range m.socketDue {
+		if sm.SocketDue == nil {
+			sm.SocketDue = map[string]int64{}
+		}
+		sm.SocketDue[key] = e.relTime(due)
 	}
 	for portNum, tp := range m.tcpPorts {
 		if tp == nil {
@@ -4888,7 +4895,7 @@ func (d *snapDecoder) decode() error {
 		if err != nil {
 			return fmt.Errorf("restoring launchd socket jobs: %w", err)
 		}
-		// socketAsked disarms all listeners of a job by pointer identity.
+		// All listeners for a job share its start callback.
 		jobByLabel := map[string]*SocketJob{}
 		for i := range jobs {
 			jobByLabel[jobKey(jobs[i].Label, jobs[i].Agent)] = &jobs[i]
@@ -4904,6 +4911,9 @@ func (d *snapDecoder) decode() error {
 			}
 			m.socketJobs[s] = job
 		}
+	}
+	for key, due := range sm.SocketDue {
+		m.scheduleSocket(key, d.absTime(due))
 	}
 	for pnum, tp := range sm.TCPPorts {
 		out := &tcpPort{held: map[*socket]bool{}, lingers: map[*socket]time.Time{}}

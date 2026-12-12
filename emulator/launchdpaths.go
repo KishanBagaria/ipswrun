@@ -108,6 +108,9 @@ func (m *Machine) pathJobNext(j *pathJob, now time.Time) time.Time {
 
 // pathJobRuns is whether a process of the job's is there, other than one that is ending.
 func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
+	if due, pending := m.socketDue[jobKey(j.Label, j.User)]; pending && due.IsZero() {
+		return true
+	}
 	for _, p := range m.procs {
 		if p != ending && !p.exited && p.plist != nil && !p.plist.legacy && p.plist.Label == j.Label {
 			return true

@@ -42,7 +42,7 @@ func TestLaunchdLoopbackGroup(t *testing.T) {
 		}
 		m.socketAsked(p, files[0].sock)
 		m.socketAsked(p, files[1].sock)
-		if len(m.deferred) != 1 || len(m.socketJobs) != 0 {
+		if len(m.deferred) != 1 || len(m.socketJobs) != 2 {
 			t.Error("expected a single launch for both listeners")
 		}
 		reply := &xpcDictionary{}

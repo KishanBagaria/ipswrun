@@ -89,11 +89,11 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 	restored.socketAsked(restored.Main(), files["first"][0].sock)
 	restored.socketAsked(restored.Main(), files["second"][0].sock)
 	other := restored.jobSockets[jobKey(label, true)]["first"]
-	if len(other) != 1 || len(restored.socketJobs) != 1 || restored.socketJobs[other[0].sock] == nil || !restored.socketJobs[other[0].sock].Agent {
+	if len(other) != 1 || len(restored.socketJobs) != 4 || restored.socketJobs[other[0].sock] == nil || !restored.socketJobs[other[0].sock].Agent {
 		t.Fatal("daemon disarmed same-label agent after restore")
 	}
 	restored.socketAsked(restored.Main(), other[0].sock)
-	if starts != 1 || len(restored.socketJobs) != 0 {
-		t.Fatalf("got %d starts and %d sockets still armed", starts, len(restored.socketJobs))
+	if starts != 1 || len(restored.deferred) != 2 {
+		t.Fatalf("got %d daemon starts and %d launches queued", starts, len(restored.deferred))
 	}
 }

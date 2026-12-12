@@ -107,6 +107,7 @@ type Machine struct {
 	classNumbers         map[string]int         // the number each storage class was given when it was first met
 	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
+	socketDue            map[string]time.Time   // socket launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
@@ -577,7 +578,9 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}
-		m.jobStarts[jobKey(g.Job.Label, g.Job.Agent)]++
+		key := jobKey(g.Job.Label, g.Job.Agent)
+		m.jobStarts[key]++
+		delete(m.socketDue, key)
 		m.pathJobStarted(g.Job.Label)
 	}
 	services := m.services
@@ -775,6 +778,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.childExited(p)
 	m.exitWatched(p)
 	m.jobEnded(p)
+	m.socketJobEnded(p)
 	m.pathJobEnded(p)
 	p.endAppInstances()
 	m.checkExitStop(p, how)
@@ -993,6 +997,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	if len(m.tcpProbes) != 0 {
 		until = earlier(until, m.tcpProbeTimers(now))
 	}
+	until = earlier(until, m.startSocketJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
 	many := m.multiCore()

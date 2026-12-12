@@ -312,12 +312,12 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			}
 		case key == jobLastExit && p.plist != nil && p.plist.legacy:
 			reply.set("out", p.legacyStatus())
-		case key == jobLastExit && p.plist != nil && !p.plist.Agent && m.jobStarts[p.plist.Label] <= 1:
-			// How the job's last run ended, which warmd asks as it starts: 0 of a daemon's
-			// first run, as measured in a virtual machine (macOS 27.2) of two daemons made for
-			// it; of its second, what wait says of the first (768 of one that ended with 3).
-			// A run after the first, and an agent, stop being answered.
-			reply.set("out", int64(0))
+		case key == jobLastExit && p.plist != nil && !p.plist.Agent:
+			last, ok := p.jobWaitStatus()
+			if !ok {
+				return false
+			}
+			reply.set("out", last)
 		case jobRefused[key] != 0 && p.plist == nil && !p.m.job(p):
 			reply.set("error", jobRefused[key])
 		case key == jobOther && p.plist == nil && !p.m.job(p):
@@ -1520,9 +1520,28 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 	return true
 }
 
+// A daemon got zero on its first run and wait status on its second
+// (768 after exit 3 in a macOS 27.2 VM). A socket agent exiting with
+// 7 got 1792 from routine 101 on macOS 27.2.1.
+func (p *Process) jobWaitStatus() (int64, bool) {
+	job := p.plist
+	if job.legacy {
+		return p.legacyStatus(), true
+	}
+	key := jobKey(job.Label, job.Agent)
+	if p.m.jobStarts[key] <= 1 {
+		return 0, true
+	}
+	prev := p.m.lastJob(key, p)
+	if prev == nil || !prev.exited || p.appInstance != "" {
+		return 0, false
+	}
+	return int64(prev.status()), true
+}
+
 // The two legacy check-ins share job metadata. Only routine 100
 // transfers the receive rights for Mach services.
-func (p *Process) checkInResponse(session string) *xpcDictionary {
+func (p *Process) checkInResponse(session string, last int64) *xpcDictionary {
 	job := p.plist
 	arguments := make([]any, len(job.Arguments))
 	for i, argument := range job.Arguments {
@@ -1533,10 +1552,6 @@ func (p *Process) checkInResponse(session string) *xpcDictionary {
 		response.set("EnableTransactions", true)
 	}
 	response.set("LimitLoadToSessionType", session)
-	last := int64(0)
-	if job.legacy {
-		last = p.legacyStatus()
-	}
 	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", last).set("PID", int64(p.pid))
 	response.set("Program", job.Program).set("ProgramArguments", arguments)
 	return response
@@ -1679,6 +1694,9 @@ func (m *Machine) demand(p *Process, name string, g *Guest, user bool) {
 
 // demandThen is demand, and then, once the job's process is made, what is to be done with it.
 func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then func(*Process)) {
+	if g.Job != nil && g.Job.Sockets && !g.Job.legacy {
+		m.scheduleSocket(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
+	}
 	services, asked := m.services, m.asked
 	if user {
 		services, asked = m.userServices, m.askedOfUser
