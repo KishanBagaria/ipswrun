@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 732 sites across 121 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 735 sites across 121 files |
 | Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -117,7 +117,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 47 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
@@ -969,10 +969,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (44)</summary>
+<summary><code>emulator/launchd.go</code> (47)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Machine.armFirstMessage` | `stopKind` | launchd could not restore the provider of |
+| `Machine.armFirstMessage` | `stopKind` | launchd has no loader for the first message to |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name> by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name>, which is another guest's |
 | `Machine.launchd` | `unimplemented` | launchd %d of a handle that was not given for a label: not measured |
@@ -991,6 +993,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 1006 (a job's start) of the extension <label>, whose host has ended: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1006 (a job's start) of the extension <label>, whose service <provided> its host has of another process |
 | `Machine.launchd` | `unimplemented` | launchd 1006 (a job's start) with %v |
+| `Machine.launchd` | `unimplemented` | launchd 1006 of <label> while a start is pending: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1007 (an extension submitted) of <path>: <why> |
 | `Machine.launchd` | `unimplemented` | launchd 1007 (an extension submitted) with %v: only a bundle's service for a process that runs was read |
 | `Machine.launchd` | `unimplemented` | launchd 1009 (a job's attributes by its handle) of a handle launchd has not: not measured |
@@ -1997,7 +2000,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | a block device's DKIOCSETBLOCKSIZE is put to the device and not kept for the vnode (v_specsize, which the kernel's buffer cache reads) |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | opening a device node does not ask the device what the kernel's spec layer asks at an open (its size in 512-byte blocks, its throttling unit), which nothing here reads back |
 | `divergence` | [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | the kernel's files a kext can open by path are the disks' device nodes alone, found by their medium's registry properties (BSD Name, BSD Major, BSD Minor) and not in the kernel's own devfs; any other path stops the run |
-| `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login |
+| `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |

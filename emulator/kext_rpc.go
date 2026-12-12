@@ -29,7 +29,7 @@ func (m *Machine) hostSpecialPort(p *Process, which uint32) *port {
 		return nil
 	}
 	if m.services[name] == nil {
-		m.onDemand(p, name, false)
+		m.onDemand(name, false, false)
 	}
 	s := m.services[name]
 	if s == nil {

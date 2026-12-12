@@ -83,8 +83,8 @@ type Run struct {
 	Trace       bool          // print every system call to stderr
 	TraceFilter TraceConfig   // optional scoped or ring-buffered tracing (see trace.go)
 	// OnDemand are the Mach services, by name or by pattern (as path.Match has them: "*" is
-	// every one), that the build's own daemon or agent is started for when one is first looked
-	// up, from its launchd plist. Those of alwaysOnDemand are started so without being named.
+	// every one), that start the build's daemon or agent on the first message,
+	// from its launchd plist. Those of alwaysOnDemand are started so without being named.
 	OnDemand []string
 	Survey   bool // answer calls nothing implements with an error instead of stopping (see Config.Survey)
 	Network  bool // let the guests connect beyond the machine (see Config.Network)
@@ -1270,6 +1270,25 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	return job, nil
 }
 
+// Use the same service ownership as the lookup index. On macOS 27.2.1
+// a false sibling returned 1102 both before and after lookup of a true
+// service. Private bundles and submitted jobs have their own namespace.
+func (job *launchdJob) serviceNames(daemons, agents map[string]*launchdJob) []string {
+	domain := daemons
+	if job.agent {
+		domain = agents
+	}
+	private := job.application || job.ext != nil || job.submitted != nil
+	var names []string
+	for name, v := range job.MachServices {
+		if v != false && (private || domain[name] == job) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // parseLaunchdBundle splits a /System/Library/xpc/launchd.plist LaunchDaemons dictionary into
 // daemon (*/LaunchDaemons/) and agent (*/LaunchAgents/, and a Mac's */LaunchAngels/) maps, skipping known angel/watch/developer
 // sub-collections and failing on unrecognized key shapes or an empty result from a non-empty bundle.
@@ -1893,7 +1912,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		if len(args) > 0 {
 			args = args[1:]
 		}
-		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: slices.Sorted(maps.Keys(job.MachServices))}
+		g := &Guest{Executable: path, Args: args, Root: !job.agent, SystemSession: isSystemSession(job.LimitLoadToSessionType), Services: job.serviceNames(daemons, agents)}
 		g.Job = jobOf(job)
 		// A job of a user's domain runs as that user, whatever its plist says: UserName is of
 		// the system's domain alone (launchd.plist(5)), and a Mac runs AccessibilityUIServer,
@@ -2066,7 +2085,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 						g.Root = true
 					}
 					return g, err
-				}}, services: slices.Sorted(maps.Keys(job.MachServices))})
+				}}, services: job.serviceNames(daemons, agents)})
 			}
 		}
 		return list, nil
@@ -2479,7 +2498,7 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 	return users, nil
 }
 
-// alwaysOnDemand are the services whose daemon is started when one is looked up in every run,
+// alwaysOnDemand are the services whose daemon is started on a message in every run,
 // as launchd starts every daemon: those that libSystem itself asks, so that a call of the C
 // library answers as on a Mac. dirhelper makes a user's own folders, for temporary files and
 // caches, which confstr asks it for (_CS_DARWIN_USER_TEMP_DIR and its kin) and says cannot be

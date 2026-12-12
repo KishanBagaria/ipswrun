@@ -110,7 +110,8 @@ const (
 // checks in.
 type service struct {
 	provider *Process
-	demanded bool // launchd has it for a job of the build's own, started when it was looked up (see onDemand)
+	demanded bool   // reserved for a job of the build's own
+	first    string // name that selected an idle job awaiting its first message
 	port     *port
 	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
@@ -229,7 +230,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	if routine == routineLookUp || routine == routineLookUpLegacy {
 		user = m.userDomain(p, request)
 		if at := m.serviceIn(name, user); at == nil || user && at.demanded && m.userServices[name] == nil {
-			m.onDemand(p, name, user)
+			m.onDemand(name, user, false)
 		}
 		if m.services[name] == nil && name == dnssdServiceName && m.cfg.Network {
 			m.services[name] = &service{port: &port{m: m, dnssd: &dnssdPort{listener: true}}}
@@ -1013,6 +1014,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("job-handle", m.labelHandle(label))
 			break
 		}
+		if due, pending := m.activationDue[jobKey(label, true)]; pending && due.IsZero() {
+			p.unimplemented("launchd 1006 of "+label+" while a start is pending: not measured", nil)
+			return false
+		}
 		for _, q := range m.procs {
 			if !q.exited && q.plist != nil && q.plist.Agent && q.plist.Label == label {
 				p.unimplemented("launchd 1006 (a job's start) of "+label+", which runs: not measured", nil)
@@ -1236,6 +1241,17 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			}
 		}
 		// The answer waits for the process, which is made between two stretches of emulation.
+		key := jobKey(label, true)
+		if due, pending := m.activationDue[key]; pending && due.IsZero() {
+			m.deferred = append(m.deferred, func() {
+				job := m.lastJob(key, nil)
+				if job == nil || job.exited {
+					stopf("pending launch of %s produced no live process", label)
+				}
+				answer(job)
+			})
+			return true
+		}
 		m.demandThen(p, label, g, true, answer)
 		return true
 	case routine == routineLoginPrompt:
@@ -1254,9 +1270,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// LAUNCH_GLOBAL_ON_DEMAND) and no uid, the caller being the user by then, and takes an
 		// answer without an error as done, reading nothing in it. launchd moves the caller to
 		// the domain of the user at the screen and loads the agents of the Aqua session there.
-		// Here that domain is the guests' user's, whose agents start when one is looked up.
+		// Here that domain is the guests' user's, whose agents start on a message.
 		// limit(unmeasured): launchd's answer to create_and_switch_to_per_session_launchd (routine 823 with flags) is read from libxpc's use of it, not measured: it takes a login at the screen
-		// limit(divergence): a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login
+		// limit(divergence): a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start on a message instead of at login
 		if request.uint("flags") == 2 && p.loginPrompt && p.uid == m.user.uid &&
 			request.uint("type") == 7 && request.uint("handle") == 0 && request.values["uid"] == nil {
 			p.loginPrompt, p.userSession = false, true
@@ -1644,12 +1660,11 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	return true
 }
 
-// onDemand is launchd starting the build's own daemon or agent for a service that is looked up
-// and that no guest provides, if the machine was told to (Config.Launch): the one whose launchd
-// plist names the service. The service is there at once, as launchd has it, and what is sent to
-// it waits for the daemon to check in. The daemon is started between two stretches of
-// emulation (see spawn.go).
-func (m *Machine) onDemand(p *Process, name string, user bool) {
+// onDemand reserves a selected job's services. Only startLoaded asks for
+// an immediate start. On macOS 27.2.1 a Mach agent
+// stayed idle for 1.2 seconds after bootstrap_look_up and started 13 ms
+// after the first send. The message waits on the port for check-in.
+func (m *Machine) onDemand(name string, user, atLoad bool) {
 	if m.cfg.Launch == nil || name == "" {
 		return
 	}
@@ -1677,10 +1692,10 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 	if user && !m.askedOfUser[name] {
 		m.askedOfUser[name] = true
 		if g = launch(false); g != nil && g.Job != nil && g.Job.Agent {
-			if p != nil && g.Job.hides(name) { // looked up, and not a job started as it is loaded (startLoaded)
+			if !atLoad && g.Job.hides(name) { // looked up, and not a job started as it is loaded (startLoaded)
 				return
 			}
-			m.demand(p, name, g, true)
+			m.registerJob(name, g, true, atLoad)
 			return
 		}
 	}
@@ -1691,9 +1706,90 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 	if g == nil || g.Job != nil && g.Job.Agent {
 		g = launch(true)
 	}
-	if g != nil && !(p != nil && g.Job.hides(name)) {
-		m.demand(p, name, g, false)
+	if g != nil && !(!atLoad && g.Job.hides(name)) {
+		m.registerJob(name, g, false, atLoad)
 	}
+}
+
+func (m *Machine) registerJob(name string, g *Guest, user, atLoad bool) {
+	if atLoad {
+		m.demand(nil, name, g, user)
+		return
+	}
+	m.reserveServices(g, user, name)
+}
+
+// Reserving all names lets clients send to any service of the same job.
+// A launch by any trigger disarms them together before the deferred start.
+func (m *Machine) reserveServices(g *Guest, user bool, first string) {
+	services, asked := m.services, m.asked
+	if user {
+		services, asked = m.userServices, m.askedOfUser
+	}
+	for _, provided := range g.Services {
+		asked[provided] = true
+		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
+			at = &service{demanded: true, hidden: g.Job.hides(provided)}
+			services[provided] = at
+			if first != "" {
+				at.first = first
+				at.port = &port{m: m}
+				m.armFirstMessage(at, provided, user, g)
+			}
+		} else if first == "" && at.first != "" {
+			at.first = ""
+			at.port.onPost = nil
+		}
+	}
+	g.userDomain = user
+}
+
+// A snapshot keeps the name that selected the job, not its executable.
+// Resolve it on the first message. A sibling name need not match the
+// original --on-demand pattern.
+func (m *Machine) armFirstMessage(s *service, name string, user bool, g *Guest) {
+	s.port.onPost = func() {
+		if g == nil {
+			find := m.cfg.restart
+			if find == nil {
+				find = m.cfg.Launch
+			}
+			if find == nil {
+				stopKind(StopUnimplemented, "launchd has no loader for the first message to %s", name)
+			}
+			var err error
+			g, err = away(m.clock, func() (*Guest, error) { return find(s.first, !user) })
+			if err != nil {
+				stopf("looking for the provider of %s: %v", s.first, err)
+			}
+			if !m.sameReservation(g, user, s.first) {
+				stopKind(StopUnimplemented, "launchd could not restore the provider of %s", name)
+			}
+		}
+		m.demand(m.running, name, g, user)
+	}
+}
+
+// A changed snapshot loader must not leave an old alias armed or
+// claim a name that belongs to another job.
+func (m *Machine) sameReservation(g *Guest, user bool, first string) bool {
+	if g == nil || (g.Job != nil && g.Job.Agent) != user || !slices.Contains(g.Services, first) {
+		return false
+	}
+	domain := m.services
+	if user {
+		domain = m.userServices
+	}
+	count := 0
+	for name, s := range domain {
+		if s.first == first {
+			if !slices.Contains(g.Services, name) {
+				return false
+			}
+			count++
+		}
+	}
+	return count == len(g.Services)
 }
 
 // demand has launchd hold the services of a job of the build's own, in the user's domain or
@@ -1707,17 +1803,7 @@ func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then 
 	if g.Job != nil && (g.Job.Sockets || len(g.Services) != 0) && !g.Job.legacy && g.instance == "" && g.client == nil {
 		m.scheduleActivation(jobKey(g.Job.Label, g.Job.Agent), time.Time{})
 	}
-	services, asked := m.services, m.asked
-	if user {
-		services, asked = m.userServices, m.askedOfUser
-	}
-	for _, provided := range g.Services {
-		asked[provided] = true
-		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
-			services[provided] = &service{demanded: true, hidden: g.Job.hides(provided)} // the port of a job that ended is gone with it
-		}
-	}
-	g.userDomain = user
+	m.reserveServices(g, user, "")
 	if p != nil {
 		p.note("  launchd starts %s for %s", g.Executable, name)
 	}
@@ -1740,7 +1826,7 @@ func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then 
 // 27.2.1) of a user's program: a name looked up in its own domain is an agent's, or else a
 // daemon's; one looked up in the system's (a connection made privileged) is a daemon's or is
 // not there, an agent's name too. Here the user's domain is the guests' user's, and holds the
-// agents launchd starts when their service is looked up; what a guest was given to provide by
+// agents launchd starts on a message to their service; what a guest was given to provide by
 // a flag is the system's, and so everyone's.
 //
 // userDomain is whether a lookup begins among the user's: one that names the user's domain, or
@@ -1913,7 +1999,7 @@ func bareJobValueRequest(d *xpcDictionary) bool {
 var jobRefused = map[uint64]int64{1: 135, 2: 45, 5: 45, 7: 135, 8: 135, 10: 135, 11: 135, 12: 126}
 
 // job says whether launchd started a process to provide a service: one of the daemons and agents
-// given to the run, or started when its service was first looked up. A copy such a process makes
+// given to the run, or started from a plist. A copy such a process makes
 // of itself is none.
 // setEvent keeps an event a job set for itself on a stream (xpc_set_event), or that it took the
 // event of that name away, given none.

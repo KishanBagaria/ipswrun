@@ -251,6 +251,13 @@ func TestParseLaunchdBundle(t *testing.T) {
 	if daemons["com.apple.disabled"] != nil {
 		t.Errorf("explicitly false MachService should not be registered")
 	}
+	if got := daemons["com.apple.d"].serviceNames(daemons, agents); !slices.Equal(got, []string{"com.apple.d", "com.apple.shared"}) {
+		t.Errorf("disabled alias in guest: %v", got)
+	}
+	other := &launchdJob{MachServices: map[string]any{"com.apple.shared": true}}
+	if got := other.serviceNames(daemons, agents); len(got) != 0 {
+		t.Errorf("duplicate owner acquired %v", got)
+	}
 	for _, svc := range []string{"com.apple.a", "com.apple.ca"} {
 		if agents[svc] == nil || !agents[svc].agent {
 			t.Errorf("expected agent %s (agent=true), got %+v", svc, agents[svc])

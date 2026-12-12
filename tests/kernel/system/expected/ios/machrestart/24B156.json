@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "same Mach port, replacement process answered\n",
+  "output": "lookup stayed idle, first message answered, same Mach port after restart\n",
   "version": "27.2.1"
 }

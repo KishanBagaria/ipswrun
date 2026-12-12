@@ -11,6 +11,22 @@
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
 
+// Compare against the initial count so the probe also runs with an
+// explicitly prewarmed service. The iOS SDK omits libproc.h.
+extern int proc_listpids(uint32_t, uint32_t, void *, int);
+extern int proc_name(int, void *, uint32_t);
+static int providers(void) {
+	pid_t pids[1024];
+	int bytes = proc_listpids(1, 0, pids, sizeof pids); // PROC_ALL_PIDS
+	if (bytes <= 0 || bytes >= sizeof pids) return -1;
+	int count = 0;
+	for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+		char name[64] = "";
+		if (pids[i] > 0 && proc_name(pids[i], name, sizeof name) > 0 && !strcmp(name, "cfprefsd")) count++;
+	}
+	return count;
+}
+
 int main(int argc, char **argv) {
 	if (argc != 2 || strcmp(argv[1], "--guest-only")) return 1;
 	const char *name = TARGET_OS_IPHONE ? "com.apple.cfprefsd.daemon" : "com.apple.cfprefsd.agent";
@@ -22,10 +38,14 @@ int main(int argc, char **argv) {
 	mach_port_t original = MACH_PORT_NULL;
 	pid_t first = 0;
 	for (int i = 0; i < 2; i++) {
+		int before = providers();
+		if (before < 0) return 7;
 		mach_port_t port;
 		if (bootstrap_look_up(bootstrap_port, name, &port)) return 3;
 		if (i && port != original) return 4;
 		original = port;
+		usleep(100000);
+		if (providers() != before) return 8;
 		xpc_connection_t c = service(name, NULL, 0);
 		xpc_connection_set_event_handler(c, ^(xpc_object_t e) {});
 		xpc_connection_resume(c);
@@ -34,6 +54,7 @@ int main(int argc, char **argv) {
 		xpc_object_t reply = xpc_connection_send_message_with_reply_sync(c, m);
 		pid_t pid = peer(c);
 		if (pid <= 1 || pid == getpid() || pid == first || xpc_get_type(reply) != XPC_TYPE_DICTIONARY) return 5;
+		if (providers() < 1) return 9;
 		xpc_connection_cancel(c);
 		if (!i) {
 			first = pid;
@@ -41,6 +62,6 @@ int main(int argc, char **argv) {
 			usleep(200000);
 		}
 	}
-	puts("same Mach port, replacement process answered");
+	puts("lookup stayed idle, first message answered, same Mach port after restart");
 	return 0;
 }

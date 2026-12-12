@@ -234,14 +234,22 @@ func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 		if !slices.ContainsFunc(job.Matching, matches) {
 			continue
 		}
-		g, err := away(m.clock, job.Start)
-		if err != nil || g == nil {
-			stopf("starting %s for a match in the I/O Registry: %v", job.Label, err)
-		}
 		if m.matchStarted == nil {
 			m.matchStarted = map[string]bool{}
 		}
 		m.matchStarted[job.Label] = true
+		// A Mach message or socket may already have triggered the same
+		// daemon, including a launch deferred until the next scheduler turn.
+		if due, pending := m.activationDue[job.Label]; pending && due.IsZero() {
+			continue
+		}
+		if prev := m.lastJob(job.Label, nil); prev != nil && !prev.exited {
+			continue
+		}
+		g, err := away(m.clock, job.Start)
+		if err != nil || g == nil {
+			stopf("starting %s for a match in the I/O Registry: %v", job.Label, err)
+		}
 		m.demand(p, job.Label, g, false)
 	}
 }

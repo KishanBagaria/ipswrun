@@ -504,7 +504,7 @@ type Process struct {
 	pastEnd                      bool                                 // the fault being taken is of a page past the end of a mapped file
 	controlt                     bool                                 // its session's terminal is its own to use (see terminals.go): since it took one, or by coming of one that had
 	detached                     bool                                 // it had launchd move it to the background's session (see routineSession)
-	demanded                     bool                                 // launchd started it when a service of its was first looked up (see onDemand)
+	demanded                     bool                                 // launchd started this job from its plist
 	socketsTaken                 map[string]bool                      // the sockets of its plist it has asked launchd for, by name
 	legacyKillAt                 time.Time                            // RemoveJob deadline, retained after exit to end the registration
 	plist                        *Job                                 // what its launchd plist says of it, of a job started from one
@@ -905,7 +905,7 @@ func (p *Process) ExitCode() (code int, ok bool) {
 func (p *Process) LeftEarly() bool { return p.early }
 
 // OnDemand reports whether the process is a daemon or an agent of the release's that launchd
-// started when a service of its was first looked up, and not one the run was given.
+// started from its plist.
 func (p *Process) OnDemand() bool { return p.demanded }
 
 // Stdout is everything the guest wrote to file descriptor 1.

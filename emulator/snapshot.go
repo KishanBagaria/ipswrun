@@ -837,6 +837,7 @@ type snapXPCDict struct {
 }
 
 type snapService struct {
+	First      string
 	ProviderID uint32
 	Demanded   bool
 	PortID     uint32
@@ -2176,6 +2177,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.Services[name] = snapService{
 			ProviderID: e.procID(svc.provider),
 			Demanded:   svc.demanded,
+			First:      svc.first,
 			PortID:     e.portID(svc.port),
 			HolderID:   e.procID(svc.holder),
 			Given:      svc.given,
@@ -2187,6 +2189,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.UserServices[name] = snapService{
 			ProviderID: e.procID(svc.provider),
 			Demanded:   svc.demanded,
+			First:      svc.first,
 			PortID:     e.portID(svc.port),
 			HolderID:   e.procID(svc.holder),
 			Given:      svc.given,
@@ -4404,9 +4407,11 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		return nil, err
 	}
 
-	for _, domain := range []map[string]*service{m.services, m.userServices} {
+	for i, domain := range []map[string]*service{m.services, m.userServices} {
 		for name, s := range domain {
-			if s.provider != nil && s.provider.exited && s.canRestart(name) && s.port != nil && !s.port.dead && s.port.owner == nil {
+			if s.first != "" && s.provider == nil && s.port != nil && !s.port.dead {
+				m.armFirstMessage(s, name, i == 1, nil)
+			} else if s.provider != nil && s.provider.exited && s.canRestart(name) && s.port != nil && !s.port.dead && s.port.owner == nil {
 				m.watchService(s)
 			}
 		}
@@ -4796,13 +4801,13 @@ func (d *snapDecoder) decode() error {
 	}
 	for name, svc := range sm.Services {
 		m.services[name] = &service{
-			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
+			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
 			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
 		}
 	}
 	for name, svc := range sm.UserServices {
 		m.userServices[name] = &service{
-			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, port: d.port(svc.PortID),
+			provider: d.proc(svc.ProviderID), demanded: svc.Demanded, first: svc.First, port: d.port(svc.PortID),
 			holder: d.proc(svc.HolderID), given: svc.Given, active: svc.Active, hidden: svc.Hidden,
 		}
 	}

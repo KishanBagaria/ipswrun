@@ -329,7 +329,7 @@ type LoadedJob struct {
 }
 
 // startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
-// starts: as if one of each job's services had been looked up in its domain.
+// starts, without waiting for messages to their services.
 func (m *Machine) startLoaded() {
 	if m.loadedStarted || m.cfg.AtLoad == nil {
 		return
@@ -340,7 +340,7 @@ func (m *Machine) startLoaded() {
 		stopf("looking for the build's jobs that start as they are loaded: %v", err)
 	}
 	for _, job := range jobs {
-		m.onDemand(nil, job.Services[0], job.Agent)
+		m.onDemand(job.Services[0], job.Agent, true)
 	}
 }
 
@@ -485,7 +485,9 @@ func (m *Machine) warmIdlePast(now time.Time) bool {
 func (m *Machine) Spawn(g Guest) (p *Process, err error) {
 	defer guard(&err)
 	for _, name := range g.Services {
-		if s := m.services[name]; s != nil && s.provider != nil {
+		if s := m.services[name]; s != nil && s.provider == nil && s.demanded {
+			return nil, fmt.Errorf("the service %s is reserved by launchd", name)
+		} else if s != nil && s.provider != nil {
 			return nil, fmt.Errorf("the service %s is provided by both %s and %s", name, s.provider.exePath, g.Executable)
 		}
 	}
@@ -603,6 +605,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			if s.port != nil {
 				s.port.onPost = nil
 			}
+			s.first = ""
 			s.provider = p
 		} else {
 			services[name] = &service{provider: p}
