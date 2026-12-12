@@ -131,31 +131,47 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	}
 	plist := &launchdJob{Label: label, LimitLoadToSessionType: session, ProgramArguments: args, KeepAlive: true, agent: user, raw: raw}
 	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: true, Agent: user, legacy: true, plist: plist}
-	g := m.legacyGuest(j)
+	g := m.legacyGuest(p, j)
 	if g == nil {
 		return nil, false
 	}
 	return g, status(0)
 }
 
-func (m *Machine) legacyGuest(j *Job) *Guest {
-	if m.cfg.Program == nil {
-		return nil
-	}
+func (m *Machine) legacyGuest(p *Process, j *Job) *Guest {
 	path := j.Program
-	image, dir, err := away3(m.clock, func() ([]byte, bool, error) { return m.cfg.Program(path) })
-	if err != nil {
-		stopf("reading a legacy launchd program: %v", err)
+	var image []byte
+	var dir bool
+	if path == GuestExe && p.path == path {
+		// The run's own executable is visible at its guest path, just as
+		// for exec. It does not exist in the restore image.
+		image = p.exe
+	} else {
+		if m.cfg.Program == nil {
+			return nil
+		}
+		var err error
+		image, dir, err = away3(m.clock, func() ([]byte, bool, error) { return m.cfg.Program(path) })
+		if err != nil {
+			stopf("reading a legacy launchd program: %v", err)
+		}
 	}
 	if _, script := scriptLine(image); dir || len(image) == 0 || script {
 		return nil
 	}
-	// As with jobs loaded from plists, use the build environment.
-	// limit(unmeasured): Legacy jobs use the XPC environment of ordinary launchd jobs.
+	// A submitted Aqua job observed XPC_FLAGS=0x0 in main. Its two
+	// launchd environment entries also appear in routine 301, key 11.
+	// limit(unmeasured): System-domain legacy jobs use ordinary daemon XPC flags.
 	env := slices.DeleteFunc(slices.Clone(m.cfg.jobEnv), func(entry string) bool {
-		return strings.HasPrefix(entry, "XPC_FLAGS=") || strings.HasPrefix(entry, "XPC_SERVICE_NAME=")
+		return strings.HasPrefix(entry, "XPC_FLAGS=") || strings.HasPrefix(entry, "XPC_SERVICE_NAME=") ||
+			(j.Agent && strings.HasPrefix(entry, "OSLogRateLimit="))
 	})
-	env = append(env, "XPC_SERVICE_NAME="+j.Label, "XPC_FLAGS=1")
+	env = append(env, "XPC_SERVICE_NAME="+j.Label)
+	if j.Agent {
+		env = append(env, "OSLogRateLimit=64", "XPC_FLAGS=0x0")
+	} else {
+		env = append(env, "XPC_FLAGS=1")
+	}
 	return &Guest{Job: j, Root: !j.Agent, Executable: path, Image: image, Args: j.Arguments[1:], Env: env}
 }
 
@@ -205,7 +221,7 @@ func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
 			continue
 		}
 		j := p.plist
-		g := m.legacyGuest(j)
+		g := m.legacyGuest(p, j)
 		if g == nil {
 			stopKind(StopUnimplemented, "launchd restart of legacy job %s without its program", j.Label)
 		}
@@ -238,7 +254,7 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 		return false
 	}
 	if q.legacyKillAt.IsZero() {
-		q.legacyKillAt = m.clock.now().Add(5 * time.Second)
+		q.legacyKillAt = m.clock.now().Add(legacyExitTimeout)
 		if q.exited {
 			m.legacyRestarts = slices.DeleteFunc(m.legacyRestarts, func(r *Process) bool { return r == q })
 			reply.set("response", uint64(0))
@@ -249,4 +265,38 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 	}
 	reply.set("response", uint64(eINPROGRESS))
 	return true
+}
+
+// Measured in temporary SubmitJob user jobs on macOS 27.2.1, both with
+// and without HopefullyExitsLast. The second run reported the previous
+// wait status, but otherwise the same values as the first.
+const legacyExitTimeout = 5 * time.Second
+
+func (p *Process) legacyValue(key uint64, reply *xpcDictionary) bool {
+	switch key {
+	case jobLastExit:
+		reply.set("out", p.legacyStatus())
+	case 2, 5, 12:
+		reply.set("error", jobRefused[key])
+	case 7:
+		reply.set("out", int64(1))
+	case 8, jobOther:
+		reply.set("out", int64(0))
+	case 10:
+		reply.set("out", int64(legacyExitTimeout/time.Second))
+	case 11:
+		reply.set("out", (&xpcDictionary{}).set("OSLogRateLimit", "64").set("XPC_SERVICE_NAME", p.plist.Label))
+	default:
+		return false
+	}
+	return true
+}
+
+// Routine 712 called by the submitted job itself. There is no plist
+// path, and the service type differs from a plist-backed user agent.
+func (p *Process) legacyAttrs() *xpcDictionary {
+	return (&xpcDictionary{}).set("label", p.plist.Label).set("program", p.plist.Program).
+		set("run-at-load", false).set("keep-alive", p.plist.KeepAlive).set("enable-transactions", false).
+		set("process-type", uint64(768)).set("service-type", uint64(4)).set("jp-priority", int64(40)).
+		set("extension", false).set("XPCExtensionXPCBundle", false).set("XPCExtensionPID", int64(p.pid))
 }

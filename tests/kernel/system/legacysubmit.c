@@ -43,6 +43,19 @@ static void status(const char *what, const char *key, xpc_object_t value, uint64
 	if (code != expected) exit(3);
 }
 
+// A submitted user job can read its own attributes. Even the submitter
+// gets error 144, measured before and after the first restart.
+static void attributes(int64_t pid) {
+	xpc_object_t msg = xpc_dictionary_create_empty(), reply = NULL;
+	xpc_dictionary_set_int64(msg, "pid", pid);
+	int rc = _xpc_pipe_interface_routine(launchd, 712, msg, &reply, 0);
+	if (rc || !reply || xpc_dictionary_get_value(reply, "attrs") ||
+	    xpc_dictionary_get_int64(reply, "error") != 144) exit(17);
+	printf("submitter attributes error 144\n");
+	xpc_release(msg);
+	xpc_release(reply);
+}
+
 static int64_t lookup(xpc_object_t name) {
 	xpc_object_t job = ask("GetJob", name, XPC_TYPE_DICTIONARY);
 	xpc_object_t args = xpc_dictionary_get_array(job, "ProgramArguments");
@@ -99,6 +112,7 @@ static void restart(xpc_object_t name, xpc_object_t submission, int64_t original
 		if (elapsed > 12 * second) exit(9);
 		if (current) {
 			if (current == original || elapsed < 10 * second) exit(13);
+			attributes(current);
 			printf("restart within 10-12 seconds new PID LastExitStatus 0\n");
 			return;
 		}
@@ -123,10 +137,70 @@ static void remove_running(xpc_object_t name) {
 	exit(16);
 }
 
+// Run this executable as the job. Distinct exit codes let the parent
+// verify both generations without relying on a job inheriting stdout.
+static int child(const char *path) {
+	const char *flags = getenv("XPC_FLAGS"), *service = getenv("XPC_SERVICE_NAME"), *rate = getenv("OSLogRateLimit");
+	if (!flags || strcmp(flags, "0x0") || !service || strcmp(service, label) || !rate || strcmp(rate, "64")) return 21;
+	xpc_object_t msg = xpc_dictionary_create_empty(), reply = NULL;
+	xpc_dictionary_set_int64(msg, "pid", getpid());
+	if (_xpc_pipe_interface_routine(launchd, 712, msg, &reply, 0) || !reply) return 22;
+	xpc_object_t attrs = xpc_dictionary_get_dictionary(reply, "attrs");
+	if (!attrs || xpc_dictionary_get_count(attrs) != 11 || xpc_dictionary_get_int64(attrs, "XPCExtensionPID") != getpid() ||
+	    xpc_dictionary_get_uint64(attrs, "service-type") != 4 || !xpc_dictionary_get_bool(attrs, "keep-alive")) return 23;
+	const char *program = xpc_dictionary_get_string(attrs, "program");
+	if (!program || strcmp(program, path)) return 24;
+	xpc_release(reply);
+	xpc_release(msg);
+	msg = xpc_dictionary_create_empty();
+	xpc_dictionary_set_bool(msg, "get", true);
+	xpc_dictionary_set_uint64(msg, "outgsk", 1);
+	reply = NULL;
+	if (_xpc_pipe_interface_routine(launchd, 301, msg, &reply, 0) || !reply || xpc_dictionary_get_int64(reply, "error") != 22) return 25;
+	xpc_release(reply);
+	reply = NULL;
+	xpc_dictionary_set_bool(msg, "self", true);
+	if (_xpc_pipe_interface_routine(launchd, 301, msg, &reply, 0) || !reply) return 26;
+	xpc_object_t out = xpc_dictionary_get_value(reply, "out");
+	if (!out || xpc_get_type(out) != XPC_TYPE_INT64) return 27;
+	int64_t last = xpc_int64_get_value(out);
+	return last == 0 ? 3 : last == (3 << 8) ? 4 : 28;
+}
+
+static void check_child(xpc_object_t name, xpc_object_t job) {
+	xpc_object_t args = xpc_array_create_empty();
+	xpc_array_set_string(args, XPC_ARRAY_APPEND, "/emu/guest");
+	xpc_array_set_string(args, XPC_ARRAY_APPEND, "--guest-only-child");
+	xpc_dictionary_set_value(job, "ProgramArguments", args);
+	xpc_release(args);
+	status("submit child", "SubmitJob", job, 0);
+	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	int next = 3;
+	while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 15 * second) {
+		if (usleep(250000)) exit(7);
+		xpc_object_t info = ask("GetJob", name, XPC_TYPE_DICTIONARY);
+		int64_t last = xpc_dictionary_get_int64(info, "LastExitStatus");
+		xpc_release(info);
+		if (last == ((int64_t)next << 8)) {
+			printf("child checked environment, attributes and previous status, exit %d\n", next);
+			if (++next == 5) {
+				status("remove child", "RemoveJob", name, 0);
+				return;
+			}
+		} else if (last != 0 && last != (3 << 8)) {
+			printf("unexpected child wait status %lld\n", last);
+			exit(29);
+		}
+	}
+	exit(30);
+}
+
 int main(int argc, char **argv) {
-	if (argc != 2 || strcmp(argv[1], "--guest-only")) return 1;
+	if (argc != 2) return 1;
 	launchd = xpc_pipe_create_from_port(bootstrap_port, 0);
 	if (!launchd) return 1;
+	if (!strcmp(argv[1], "--guest-only-child")) return child(argv[0]);
+	if (strcmp(argv[1], "--guest-only")) return 1;
 	xpc_object_t empty = xpc_string_create(""), job = xpc_dictionary_create_empty(), name = xpc_string_create(label);
 	status("empty string", "SubmitJob", empty, 22);
 	xpc_release(empty);
@@ -149,6 +223,7 @@ int main(int argc, char **argv) {
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	status("submit", "SubmitJob", job, 0);
 	int64_t pid = lookup(name);
+	attributes(pid);
 	status("repeat", "SubmitJob", job, 0);
 	int same = lookup(name) == pid;
 	printf("same PID %d\n", same);
@@ -167,6 +242,7 @@ int main(int argc, char **argv) {
 		if (usleep(500000)) return 7;
 	}
 	status("after restart deadline", "GetJob", name, 3);
+	check_child(name, job);
 	xpc_release(name);
 	xpc_release(args);
 	xpc_release(job);

@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	p.uid, m.user.uid = 501, 501
 	req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
 	job := (&xpcDictionary{}).set("Label", "test.legacy").set("OnDemand", false).set("ProgramArguments", []any{"/bin/sleep", "5"})
-	m.cfg.jobEnv = []string{"XPC_FLAGS=99", "XPC_SERVICE_NAME=another", "OTHER=1"}
+	m.cfg.jobEnv = []string{"XPC_FLAGS=99", "XPC_SERVICE_NAME=another", "OSLogRateLimit=8", "OTHER=1"}
 	m.cfg.JobByLabel = func(string) (*Job, bool, error) { return nil, false, nil }
 	m.cfg.Program = func(path string) ([]byte, bool, error) {
 		if path != "/bin/sleep" {
@@ -33,7 +34,7 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	if g == nil || g.Root || !g.Job.Agent || !g.Job.legacy || len(g.Image) == 0 || !slices.Equal(g.Args, []string{"5"}) {
 		t.Fatalf("user submission: %+v", g)
 	}
-	if !slices.Equal(g.Env, []string{"OTHER=1", "XPC_SERVICE_NAME=test.legacy", "XPC_FLAGS=1"}) {
+	if !slices.Equal(g.Env, []string{"OTHER=1", "XPC_SERVICE_NAME=test.legacy", "OSLogRateLimit=64", "XPC_FLAGS=0x0"}) {
 		t.Fatalf("env %q", g.Env)
 	}
 	saved, err := toSnapJob(g.Job)
@@ -244,4 +245,61 @@ func TestLaunchdLegacyRemoveTracked(t *testing.T) {
 			t.Error("new registration inherited old exit status")
 		}
 	})
+}
+
+func TestLaunchdLegacyUserValues(t *testing.T) {
+	parent := newProcess(t)
+	parent.uid = 501
+	job := &Job{Label: "test.values", Program: "/bin/test", Agent: true, legacy: true, KeepAlive: true, plist: &launchdJob{}}
+	for _, status := range []int64{0, 768} {
+		child := siblingProcess(t, parent, 501)
+		child.plist = job
+		query := (&xpcDictionary{}).set("pid", int64(child.pid))
+		if reply := askLaunchdDictionary(t, parent, routineServiceAttrs, query); reply.values["error"] != int64(144) || reply.values["attrs"] != nil {
+			t.Fatalf("submitter received %v", reply)
+		}
+		reply := askLaunchdDictionary(t, child, routineServiceAttrs, query)
+		attrs, _ := reply.values["attrs"].(*xpcDictionary)
+		want := map[string]any{"label": job.Label, "program": job.Program, "run-at-load": false, "keep-alive": true,
+			"enable-transactions": false, "process-type": uint64(768), "service-type": uint64(4), "jp-priority": int64(40),
+			"extension": false, "XPCExtensionXPCBundle": false, "XPCExtensionPID": int64(child.pid)}
+		if attrs == nil || !maps.Equal(attrs.values, want) {
+			t.Fatalf("self attributes %v", reply)
+		}
+		for _, bare := range []*xpcDictionary{
+			(&xpcDictionary{}).set("get", true).set("outgsk", uint64(jobLastExit)),
+			(&xpcDictionary{}).set("get", true).set("outgsk", uint64(jobLastExit)).set("type", uint64(7)).set("handle", uint64(0)),
+		} {
+			if got := askLaunchdDictionary(t, child, routineJobValue, bare); got.values["error"] != int64(eINVAL) || got.values["out"] != nil {
+				t.Errorf("untargeted query %v: %v", bare, got)
+			}
+		}
+		for key, value := range []any{nil, status, nil, int64(501), int64(1), nil, "Aqua", int64(1), int64(0), int64(0), int64(5), nil, nil} {
+			if key == 0 {
+				continue
+			}
+			req := (&xpcDictionary{}).set("get", true).set("self", true).set("outgsk", uint64(key))
+			got := askLaunchdDictionary(t, child, routineJobValue, req)
+			if got.values["out"] != nil && got.values["error"] != nil {
+				t.Errorf("key %d returned both value and error: %v", key, got)
+			}
+			switch key {
+			case 2, 5, 12:
+				if got.values["error"] != map[int]int64{2: 45, 5: 45, 12: 126}[key] || got.values["out"] != nil {
+					t.Errorf("key %d: %v", key, got)
+				}
+			case 11:
+				env, _ := got.values["out"].(*xpcDictionary)
+				if env == nil || len(env.keys) != 2 || env.string("OSLogRateLimit") != "64" || env.string("XPC_SERVICE_NAME") != job.Label {
+					t.Errorf("environment: %v", got)
+				}
+			default:
+				if got.values["out"] != value {
+					t.Errorf("key %d: %v, want %v", key, got, value)
+				}
+			}
+		}
+		child.exitCode = 3
+		parent.m.exit(child, "with status 3")
+	}
 }

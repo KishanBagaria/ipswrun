@@ -279,28 +279,33 @@ func TestParseLaunchdBundle(t *testing.T) {
 	}
 }
 
+func askLaunchdDictionary(t *testing.T, p *Process, routine uint32, req *xpcDictionary) *xpcDictionary {
+	t.Helper()
+	replyPort := p.newReceive()
+	body, _ := xpcEncode(req)
+	raw := append(header(0x1513, uint32(24+len(body)), replyPort.name, 0x40000000|routine), body...)
+	msg := message{bits: 0x1513, local: replyPort.name, id: 0x40000000 | routine}
+	if !p.m.launchd(p, msg, raw) {
+		t.Fatalf("launchd routine %d returned false for %v", routine, req)
+	}
+	if len(replyPort.queue) != 1 {
+		t.Fatalf("expected 1 reply message, got %d", len(replyPort.queue))
+	}
+	_, payload, ok := xpcBody(le.Uint32(replyPort.queue[0].data), replyPort.queue[0].data)
+	if !ok {
+		t.Fatalf("invalid reply xpc body")
+	}
+	rep, err := xpcDecode(payload, nil)
+	if err != nil {
+		t.Fatalf("xpcDecode reply: %v", err)
+	}
+	return rep
+}
+
 func TestLaunchdRoutineServiceAttrs(t *testing.T) {
 	p := newProcess(t)
 	ask := func(req *xpcDictionary) *xpcDictionary {
-		replyPort := p.newReceive()
-		body, _ := xpcEncode(req)
-		raw := append(header(0x1513, uint32(24+len(body)), replyPort.name, 0x40000000|routineServiceAttrs), body...)
-		msg := message{bits: 0x1513, local: replyPort.name, id: 0x40000000 | routineServiceAttrs}
-		if !p.m.launchd(p, msg, raw) {
-			t.Fatalf("launchd routine 712 returned false for %v", req)
-		}
-		if len(replyPort.queue) != 1 {
-			t.Fatalf("expected 1 reply message, got %d", len(replyPort.queue))
-		}
-		_, payload, ok := xpcBody(le.Uint32(replyPort.queue[0].data), replyPort.queue[0].data)
-		if !ok {
-			t.Fatalf("invalid reply xpc body")
-		}
-		rep, err := xpcDecode(payload, nil)
-		if err != nil {
-			t.Fatalf("xpcDecode reply: %v", err)
-		}
-		return rep
+		return askLaunchdDictionary(t, p, routineServiceAttrs, req)
 	}
 
 	// Missing pid, uint64 pid, or pid 0 -> EINVAL (22).

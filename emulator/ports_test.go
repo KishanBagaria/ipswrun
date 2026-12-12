@@ -152,7 +152,7 @@ func TestPorts(t *testing.T) {
 		// Asked which of its domains a process is in, launchd says the user's, or for root the system's.
 		domain := func() string {
 			reply := allocate()
-			request, _ := xpcEncode((&xpcDictionary{}).set("get", true).set("outgsk", uint64(jobManagerName)))
+			request, _ := xpcEncode((&xpcDictionary{}).set("get", true).set("self", true).set("outgsk", uint64(jobManagerName)))
 			p.m.launchd(p, message{bits: makeSendOnce << 8, id: 0x40000000 | routineJobValue, local: reply}, append(header(0, 0, bootstrapPort, 0), request...))
 			answer := p.owned(reply).queue[0]
 			ports, payload, _ := xpcBody(le.Uint32(answer.data), answer.data)
