@@ -214,6 +214,7 @@ passfd	tests/kernel/sockets	macos,ios
 pipeevents	tests/kernel/io	macos,ios
 pipes	tests/kernel/io	macos,ios
 poll	tests/kernel/io	macos,ios
+hostpoll	tests/kernel/io	macos,ios
 pollcopy	tests/kernel/proc	macos,ios
 fifometa	tests/kernel/io	macos,ios
 maxparallel	tests/kernel/mach	macos,ios

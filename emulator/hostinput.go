@@ -137,6 +137,34 @@ func (f *stdioFile) isWaitableHostStdin() bool {
 	return k == inputPipe || k == inputStream
 }
 
+// XNU poll_nocancel installs an EV_ONESHOT read filter for POLLHUP.
+// Unread data consumes that filter even if poll_callback masks POLLIN
+// out of the result. A later EOF can wake a fresh poll but not this
+// one. Linux poll does not consume the interest, so keep it per guest
+// call and watch the host for POLLIN on both systems.
+func (p *Process) pollEntry(w *polling, n int32, events uint16) (uint16, bool) {
+	f, ok := p.fds[uint64(n)].(*stdioFile)
+	if !ok || events&(pollReading|pollHangup) == 0 || !f.isWaitableHostStdin() {
+		return p.polled(n, events)
+	}
+	hangupOnly := events&pollReading == 0
+	if hangupOnly {
+		if w.stdinHangupSpent {
+			answer, known := p.polled(n, events&^pollHangup)
+			return answer &^ pollHangup, known
+		}
+		events |= pollIn
+	}
+	answer, known := p.polled(n, events)
+	if hangupOnly && answer&pollIn != 0 {
+		w.stdinHangupSpent = true
+		return answer &^ pollIn, known
+	}
+	w.stdinFD = f.host
+	p.m.stdinWatched = true
+	return answer, known
+}
+
 // checkHostStdin checks parked host-stdin waiters before sleeping in hostWait: if a poll/select
 // waiter's stdin already became readable or EOF since parking, it wakes it via streamChanged(0)
 // and returns true; if any waiter is blocked on a currently-empty stdin, it arms hostStdin.
@@ -209,8 +237,8 @@ func (m *Machine) checkHostStdin() bool {
 	return false
 }
 
-// stdinWaiterFD returns the host fd (>= 0) of an active waiter on a currently-empty piped/socket
-// host stdin descriptor, or -1 if no thread or kqueue is waiting or stdin is already readable/EOF
+// stdinWaiterFD returns the host fd (>= 0) of an active waiter on a piped/socket
+// host stdin descriptor, or -1 if no further host notification is needed
 // (preventing level-triggered unix.Poll busy-spins on EV_CLEAR/EOF or NOTE_LOWAT).
 func (m *Machine) stdinWaiterFD() int {
 	empty := func(host int) bool {
@@ -225,8 +253,12 @@ func (m *Machine) stdinWaiterFD() int {
 			if t.state != waiting {
 				continue
 			}
-			if t.polling != nil && t.polling.stdinFD >= 0 && empty(t.polling.stdinFD) {
-				return t.polling.stdinFD
+			if w := t.polling; w != nil && w.stdinFD >= 0 {
+				// Readiness can arrive between checkHostStdin and hostLive.
+				// Keep the outstanding notification alive until it is handled.
+				if m.hostStdin != nil && m.hostStdin.armed || empty(w.stdinFD) {
+					return w.stdinFD
+				}
 			}
 			if t.selecting != nil && t.selecting.stdinFD >= 0 && empty(t.selecting.stdinFD) {
 				return t.selecting.stdinFD

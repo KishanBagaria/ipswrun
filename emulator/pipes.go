@@ -1081,12 +1081,13 @@ func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 
 // polling is a poll that waits: for which descriptors, and where to answer.
 type polling struct {
-	fds     uint64
-	vnodes  map[uint64]*vnodeWatch
-	entries []byte        // private pollfd array, copied out only on success
-	stdinFD int           // host fd >= 0 if waiting on readable host stdin, else -1
-	hasKQ   bool          // at least one polled descriptor is a user kqueue
-	kqs     []*userKqueue // user kqueues being polled (for waking on inner timer deadlines)
+	stdinHangupSpent bool
+	fds              uint64
+	vnodes           map[uint64]*vnodeWatch
+	entries          []byte        // private pollfd array, copied out only on success
+	stdinFD          int           // host fd >= 0 if waiting on readable host stdin, else -1
+	hasKQ            bool          // at least one polled descriptor is a user kqueue
+	kqs              []*userKqueue // user kqueues being polled (for waking on inner timer deadlines)
 }
 
 // poll_nocancel translates the four file events to a one-shot vnode
@@ -1160,18 +1161,13 @@ func (p *Process) pollAll(w *polling) (count int64, known bool) {
 			if events&^pollReading != 0 {
 				p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
 			}
-		case *stdioFile:
-			if events&(pollReading|pollHangup) != 0 && f.isWaitableHostStdin() {
-				w.stdinFD = f.host
-				p.m.stdinWatched = true
-			}
 		case *userKqueue:
 			w.hasKQ = true
 			if !slices.Contains(w.kqs, f) {
 				w.kqs = append(w.kqs, f)
 			}
 		}
-		answer, ok := p.polled(fdNum, events)
+		answer, ok := p.pollEntry(w, fdNum, events)
 		if answer&pollInvalid == 0 && events&pollVnode != 0 {
 			answer |= p.pollFileEvents(w, uint64(fdNum), events)
 			seen[fdNum] |= pollVnode
