@@ -1,0 +1,24 @@
+file read -14/0 spec -14/0 lv -14/-1/1 confined 0/-1
+file duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:0/60000/0/0 sync 0/0
+write read -14/0 spec -14/0 lv -14/-1/1 confined 0/-1
+write duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:0/60000/0/0 sync 0/0
+directory read -14/-22 spec -14/-22 lv -14/-1/1 confined 0/-1
+directory duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync 0/0
+link read -14/-22 spec -14/-22 lv -14/-1/1 confined 0/-1
+link duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync 0/0
+fifo read -14/0 spec -14/0 lv -14/-1/1 confined 0/-1
+fifo duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync 0/0
+null read -14/-19 spec -14/-19 lv -14/-1/1 confined 0/-1
+null duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync -19/-19
+zero read -14/-19 spec -14/-19 lv -14 confined 0/-1
+zero duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync -19/-19
+queue read -9/-9 spec -9/-9 lv -9/-9/0 confined 1/-1
+queue duplicate 0 cache 45:-9/0/-9/0 48:-9/0/-9/0 62:-9/0/-9/0 112:-9/0/-9/0 sync -9/-9
+socket read -9/-9 spec -9/-9 lv -9/-9/0 confined 0/-1
+socket duplicate -35 cache 45:-9/0/-9/0 48:-9/0/-9/0 62:-9/0/-9/0 112:-9/0/-9/0 sync -9/-9
+pipe read -9/-9 spec -9/-9 lv -9/-9/0 confined 0/-1
+pipe duplicate -35 cache 45:-9/0/-9/0 48:-9/0/-9/0 62:-9/0/-9/0 112:-9/0/-9/0 sync -9/-9
+slave read -14/-25 spec -14/-25 lv -14 confined 0/-1
+slave duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync -25/-25
+master read -14/-25 spec -14/-25 lv -14 confined 0/-1
+master duplicate -35 cache 45:0/80000/0/0 48:0/40000/0/0 62:0/800000/0/0 112:-9/0/-9/0 sync -25/-25

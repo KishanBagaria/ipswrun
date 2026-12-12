@@ -8,12 +8,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
 
 const clockUptimeRaw = 8
@@ -432,6 +434,26 @@ func hostAddrInfoReplies(conn io.Reader, asked uint16) ([]resolvedAddress, error
 			return found, nil
 		}
 	}
+}
+
+// Open only the link itself beneath an anchored directory. Root.OpenFile
+// adds O_NOFOLLOW, which conflicts with Darwin's O_SYMLINK.
+func hostSyncLink(link *symlinkFD, cmd uint64) (error, bool) {
+	parent, err := link.root.Open(filepath.Dir(link.rel))
+	if err != nil {
+		return err, false
+	}
+	defer parent.Close()
+	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(link.rel), unix.O_SYMLINK|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err, false
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFLNK || hostFileOf(&st) != link.lockID {
+		return err, false
+	}
+	return hostCacheControl(fd, cmd, false), true
 }
 
 // Only the scalar caching controls and the two sync operations reach here.

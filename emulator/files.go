@@ -5084,9 +5084,6 @@ func sysFcntl(p *Process, a []uint64) int64 {
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
 	case 45, 48, 51, 62, 85, 112: // read-ahead, caching and sync controls
-		if hf, ok := f.(*hostFileFD); ok && hf.device() && (cmd == 51 || cmd == 85) { // as measured
-			return -eNODEV
-		}
 		return p.fcntlCaching(f, cmd, arg, a)
 	case 44: // F_RDADVISE
 		return p.readAdvise(f, arg, a)
@@ -5116,22 +5113,52 @@ func sysFcntl(p *Process, a []uint64) int64 {
 // Cache controls are shared across duplicates. Clearing either form of
 // F_NOCACHE clears both bits, as measured in cacheflags.c and in XNU.
 func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
-	if noVnode(f) || cmd == 112 && !f.isRegularFile() {
+	v, errno := vnodeForControl(f)
+	if errno != 0 {
+		return errno
+	}
+	if cmd == 112 && v.kind != syscall.S_IFREG {
 		return -eBADF
 	}
-	if _, isDir := f.(*dirFile); !isPlainFD(f) && !isDir {
-		p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)
-		return -eINVAL
-	}
 	on := int32(arg) != 0
-	if hf, ok := f.(*hostFileFD); ok {
-		if cmd == 51 || cmd == 85 {
-			p.m.synced(hf.host)
+	sync := cmd == 51 || cmd == 85
+	if sync {
+		switch v.kind {
+		case syscall.S_IFLNK:
+			link, ok := f.(*symlinkFD)
+			if !ok || link.root == nil {
+				p.unimplemented("syncing a symlink without a backing directory", a)
+				return -eNOSYS
+			}
+			err, ok := hostSyncLink(link, cmd)
+			if !ok {
+				p.unimplemented("syncing a symlink whose original vnode cannot be opened", a)
+				return -eNOSYS
+			}
+			if err != nil {
+				return hostErrno(err)
+			}
+			return 0
+		case syscall.S_IFIFO, syscall.S_IFCHR:
+			return p.specialControl(f, v, a)
 		}
-		if err := hostCacheControl(hf.host, cmd, on); err != nil {
+	}
+	if v.host >= 0 && (v.kind == syscall.S_IFREG || v.kind == syscall.S_IFDIR) {
+		if _, inherited := f.(*stdioFile); inherited && !sync {
+			// Altering this shared host description would also change the caller's cache policy.
+			p.unimplemented("changing cache flags on an inherited host file", a)
+			return -eNOSYS
+		}
+		if sync {
+			p.m.synced(v.host)
+		}
+		if err := hostCacheControl(v.host, cmd, on); err != nil {
 			return hostErrno(err)
 		}
-	} else if cmd == 51 || cmd == 85 {
+		if sync {
+			p.flushWrittenPages(v.host)
+		}
+	} else if sync {
 		return f.fsync(p)
 	}
 	var flag uint32
@@ -5148,45 +5175,110 @@ func (p *Process) fcntlCaching(f fd, cmd, arg uint64, a []uint64) int64 {
 	default:
 		return 0 // host sync completed
 	}
-	if s := f.base().status(); on {
-		s.flags |= flag
+	var flags *uint32
+	switch f.(type) {
+	case *pipeFD, *ttyFD: // pipeFcntl reads the open flags directly
+		flags = &f.base().flags
+	default:
+		flags = &f.base().status().flags
+	}
+	if on {
+		*flags |= flag
 	} else {
-		s.flags &^= flag
+		*flags &^= flag
 	}
 	return 0
 }
 
-// These three fcntl requests check DTYPE_VNODE before copying in their
-// argument (XNU kern_descrip.c). A named pipe has a vnode, unlike pipe(2).
-func adviceVnode(f fd) bool {
-	switch ff := f.(type) {
-	case *pipeFD:
-		return ff.pipe.fifo
-	case *symlinkFD, *ttyFD, *fseDeviceFD:
-		return true
-	}
-	return fdKindOf(f) != specialFD
+// XNU checks DTYPE_VNODE before copying in a file control's argument.
+// Inherited streams can be regular files, devices, or either sort of pipe.
+type controlVnode struct {
+	kind uint32
+	host int
+	size int64
 }
 
-// Both read hints issue VNOP_IOCTL with zero file flags after range
-// validation. In XNU fifo_ioctl that selects neither socket of the FIFO.
-func specialReadHint(f fd) (int64, bool) {
+func vnodeForControl(f fd) (controlVnode, int64) {
+	v := controlVnode{host: -1}
 	switch ff := f.(type) {
 	case *pipeFD:
-		return 0, true
-	case *ttyFD:
-		return -eNOTTY, true
-	case *symlinkFD, *dirFile:
-		return -eINVAL, true
-	case *hostFileFD:
-		if ff.device() {
-			return -eNODEV, true
+		if !ff.pipe.fifo {
+			return v, -eBADF
 		}
-		if ff.isDirectory() {
-			return -eINVAL, true
+		v.kind = syscall.S_IFIFO
+	case *symlinkFD:
+		v.kind = syscall.S_IFLNK
+	case *ttyFD, *fseDeviceFD:
+		v.kind = syscall.S_IFCHR
+	case *dirFile:
+		v.kind = syscall.S_IFDIR
+	case *dataFile, *cacheFile:
+		v.kind, v.size = syscall.S_IFREG, f.size()
+	case *hostFileFD:
+		v.host = ff.host
+	case *stdioFile:
+		v.host = ff.host
+	default:
+		return v, -eBADF
+	}
+	if v.kind != 0 {
+		return v, 0
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(v.host, &st); err != nil {
+		return v, hostErrno(err)
+	}
+	v.kind, v.size = uint32(st.Mode)&syscall.S_IFMT, st.Size
+	switch v.kind {
+	case syscall.S_IFSOCK:
+		return v, -eBADF
+	case syscall.S_IFIFO:
+		named, err := hostNamedFIFO(v.host, &st)
+		if err != nil {
+			return v, hostErrno(err)
+		}
+		if !named {
+			return v, -eBADF
 		}
 	}
-	return 0, false
+	return v, 0
+}
+
+func adviceVnode(f fd) bool {
+	_, errno := vnodeForControl(f)
+	return errno == 0
+}
+
+// The read hints and sync requests issue VNOP_IOCTL with zero file flags.
+// In XNU fifo_ioctl that selects neither socket of a named pipe.
+func (p *Process) specialControl(f fd, v controlVnode, a []uint64) int64 {
+	switch v.kind {
+	case syscall.S_IFIFO:
+		return 0
+	case syscall.S_IFDIR, syscall.S_IFLNK:
+		return -eINVAL
+	case syscall.S_IFCHR:
+		switch ff := f.(type) {
+		case *ttyFD:
+			return -eNOTTY
+		case *fseDeviceFD:
+			// limit(unmeasured): Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default.
+			return -eINVAL
+		case *stdioFile:
+			switch ff.input() {
+			case inputNothing:
+				return -eNODEV
+			case inputStream:
+				return -eNOTTY
+			}
+		case *hostFileFD:
+			if ff.device() {
+				return -eNODEV
+			}
+		}
+	}
+	p.unimplemented(fmt.Sprintf("fcntl request %d on a special host device", a[1]), a)
+	return -eNOSYS
 }
 
 // The range-backed reader populates the same cache used by subsequent
@@ -5207,8 +5299,9 @@ func (p *Process) warmImage(f *cacheFile, from, length int64) int64 {
 
 // readAdvise validates the Darwin range before asking the host to read ahead.
 func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
-	if !adviceVnode(f) {
-		return -eBADF
+	v, errno := vnodeForControl(f)
+	if errno != 0 {
+		return errno
 	}
 	// XNU checks for a vnode before copying the argument, then validates
 	// the range before asking the filesystem or device.
@@ -5217,28 +5310,16 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 	if from < 0 || count < 0 {
 		return -eINVAL
 	}
-	if r, ok := specialReadHint(f); ok {
-		return r
+	if v.kind != syscall.S_IFREG {
+		return p.specialControl(f, v, a)
 	}
-	if !isPlainFD(f) {
-		p.unimplemented("fcntl request 44 of this kind of descriptor", a)
-		return -eINVAL
+	if from >= v.size {
+		return -eFBIG
 	}
-	size := f.size()
-	if hf, ok := f.(*hostFileFD); ok {
-		var st syscall.Stat_t
-		if err := syscall.Fstat(hf.host, &st); err != nil {
+	if v.host >= 0 {
+		if err := hostReadAdvice(v.host, advice); err != nil {
 			return hostErrno(err)
 		}
-		size = st.Size
-		if from < size {
-			if err := hostReadAdvice(hf.host, advice); err != nil {
-				return hostErrno(err)
-			}
-		}
-	}
-	if from >= size {
-		return -eFBIG
 	}
 	if image, ok := f.(*cacheFile); ok {
 		return p.warmImage(image, from, int64(count))
@@ -5252,50 +5333,23 @@ func (p *Process) readAdvise(f fd, arg uint64, a []uint64) int64 {
 func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 	// Check DTYPE_VNODE and FWRITE before touching the request. In particular,
 	// a named FIFO has a vnode but an anonymous pipe does not (allocfd.c).
-	var kind uint32
-	var host int
+	v, errno := vnodeForControl(f)
+	if errno != 0 {
+		return errno
+	}
 	switch ff := f.(type) {
 	case *pipeFD:
-		kind = syscall.S_IFIFO
-		if !ff.pipe.fifo || !ff.writes() {
+		if !ff.writes() {
 			return -eBADF
 		}
 	case *ttyFD, *fseDeviceFD:
 		// limit(unmeasured): F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices.
-		kind = syscall.S_IFCHR
 		if ff.base().flags&3 == 0 {
 			return -eBADF
 		}
-	case *symlinkFD:
-		kind = syscall.S_IFLNK
-		if ff.accessMode() == 0 {
-			return -eBADF
-		}
-	case *hostFileFD:
-		host = ff.host
-	case *stdioFile:
-		host = ff.host
 	default:
-		return -eBADF
-	}
-
-	if kind == 0 {
-		var st syscall.Stat_t
-		if e := syscall.Fstat(host, &st); e != nil {
-			return hostErrno(e)
-		}
-		kind = uint32(st.Mode) & syscall.S_IFMT
-		if f.accessMode() == 0 || kind == syscall.S_IFSOCK || kind == syscall.S_IFDIR {
+		if v.kind == syscall.S_IFDIR || f.accessMode() == 0 {
 			return -eBADF
-		}
-		if kind == syscall.S_IFIFO {
-			named, e := hostNamedFIFO(host, &st)
-			if e != nil {
-				return hostErrno(e)
-			}
-			if !named {
-				return -eBADF
-			}
 		}
 	}
 	asked := p.read(arg, 32)
@@ -5305,7 +5359,7 @@ func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 	}
 	clear(asked[24:])
 	var err error
-	switch kind {
+	switch v.kind {
 	case syscall.S_IFLNK:
 		err = syscall.EPERM
 	case syscall.S_IFCHR, syscall.S_IFIFO:
@@ -5315,7 +5369,7 @@ func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 			p.unimplemented("F_PREALLOCATE on a writable host standard file", a)
 			return -eNOSYS
 		}
-		err = hostPreallocate(host, asked)
+		err = hostPreallocate(v.host, asked)
 	default:
 		p.unimplemented("F_PREALLOCATE on a special host file", a)
 		return -eNOSYS
@@ -5335,26 +5389,48 @@ func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 // kernel of macOS 27.2.1 was measured to answer a user's process (tests/kernel/locks/rangelocks.c). What
 // was not measured, of a request or of a kind of descriptor, stops.
 func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
-	file := isPlainFD(f)
+	_, queue := f.(*userKqueue) // born FG_CONFINED (kern_event.c)
 	switch cmd {
-	case 95: // F_SETCONFINED: keeping it from being moved out
-		switch {
-		case int32(arg) != 0: // of a file, a directory and a pipe alike
-			return -eBADF
-		case file:
+	case 95: // F_SETCONFINED
+		if int32(arg) == 0 {
 			return -ePERM
 		}
-	case 96: // F_GETCONFINED
-		if file {
+		if queue {
 			return 0
 		}
-	case 98: // F_CHECK_LV: whether a library is signed
-		if !isStreamFD(f) {
-			return p.checkLibrary(f, arg)
+		// limit(diverge): F_SETCONFINED detects duplicates in this process but can miss references in other processes or in transit.
+		for n, other := range p.fds {
+			if n != a[0] && (other == f || f.base().state != nil && other.base().state == f.base().state) {
+				return -eAGAIN
+			}
 		}
-	case 101: // F_SPECULATIVE_READ
-		if !adviceVnode(f) {
+		if !p.clofork[a[0]] {
 			return -eBADF
+		}
+		p.unimplemented("F_SETCONFINED on a close-on-fork descriptor", a)
+		return -eNOSYS
+	case 96: // F_GETCONFINED
+		return int64(truth(queue))
+	case 98: // F_CHECK_LV
+		v, errno := vnodeForControl(f)
+		if errno != 0 {
+			return errno
+		}
+		if !p.readableAll(arg, 24) {
+			return -eFAULT
+		}
+		if v.kind == syscall.S_IFCHR && f.base().path != "/dev/null" {
+			p.unimplemented("F_CHECK_LV on a character device other than /dev/null", a)
+			return -eNOSYS
+		}
+		if _, ok := f.(*stdioFile); ok && v.kind == syscall.S_IFREG {
+			return p.checkLibrary(&hostFileFD{host: v.host}, arg)
+		}
+		return p.checkLibrary(f, arg)
+	case 101: // F_SPECULATIVE_READ
+		v, errno := vnodeForControl(f)
+		if errno != 0 {
+			return errno
 		}
 		hint := p.read(arg, 24)
 		from, length := int64(le.Uint64(hint[8:])), int64(le.Uint64(hint[16:]))
@@ -5364,22 +5440,19 @@ func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
 		if from+length < 0 {
 			return -eOVERFLOW
 		}
-		if r, ok := specialReadHint(f); ok {
-			return r
+		if v.kind != syscall.S_IFREG {
+			return p.specialControl(f, v, a)
 		}
-		switch f := f.(type) {
-		case *hostFileFD:
-			if err := hostSpeculativeRead(f.host, hint); err != nil {
+		if v.host >= 0 {
+			if err := hostSpeculativeRead(v.host, hint); err != nil {
 				return hostErrno(err)
 			}
-			return 0
-		case *cacheFile:
-			return p.warmImage(f, from, length)
-		case *dataFile:
-			return 0 // already resident
+		} else if image, ok := f.(*cacheFile); ok {
+			return p.warmImage(image, from, length)
 		}
+		return 0 // dataFile already holds its bytes in memory
 	}
-	p.unimplemented(fmt.Sprintf("fcntl request %d of this kind of descriptor", cmd), a)
+	p.unimplemented(fmt.Sprintf("fcntl request %d", cmd), a)
 	return -eINVAL
 }
 

@@ -211,6 +211,9 @@ func hostLookup(ctx context.Context, name string, protocols uint32) ([]resolvedA
 	return found, err
 }
 
+// Linux O_PATH descriptors for symlinks cannot be synced.
+func hostSyncLink(*symlinkFD, uint64) (error, bool) { return nil, false }
+
 // limit(diverge): Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only.
 func hostCacheControl(fd int, cmd uint64, on bool) error {
 	switch cmd {
