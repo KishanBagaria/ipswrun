@@ -878,6 +878,8 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 		mach.sockets[newID] = v
 	}
 	if v, ok := mach.fifoPipes[oldID]; ok {
+		delete(mach.fifoPipes, oldID)
+		v.named = newID
 		mach.fifoPipes[newID] = v
 	}
 	if v, ok := mach.ranges[oldID]; ok {

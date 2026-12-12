@@ -30,6 +30,9 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 	}
 	q := p.m.fifoPipes[id]
 	if q == nil {
+		// The final symlink can itself disappear while the FIFO stays open.
+		path = p.physical(path)
+		p.m.saw(fileID{volumeOf(path).dev, p.listedInode(path, id.ino)}, path)
 		p.m.pipes++
 		now := p.m.clock.now()
 		q = &pipe{id: p.m.pipes, size: fifoSize, made: now, written: now, fifo: true, named: id, mode: mode, path: path}

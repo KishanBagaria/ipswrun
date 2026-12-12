@@ -46,10 +46,11 @@ type pipe struct {
 	owner            [2]int32  // SIGIO recipients by end (read then write)
 	async            [2]bool   // O_ASYNC on each file description
 	// Of a named pipe (see fifos.go): the file that names it, and the file's mode.
-	fifo  bool
-	named hostFile
-	mode  uint16
-	path  string // as it was opened by
+	fifo     bool
+	named    hostFile
+	mode     uint16
+	path     string // as it was opened by
+	detached []byte // stat of a FIFO after its last name was removed
 	// ended is that its last writer has gone and nobody has been told so yet by a read or seen
 	// another come: select then says it can be read (from the source, not measured).
 	ended bool
@@ -136,8 +137,8 @@ func (f *pipeFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
 }
 func (pipeFD) pwrite(*Process, []uint64) int64 { return -eSPIPE }
 func (f *pipeFD) fstat(p *Process) ([]byte, int64) {
-	if q := f.pipe; q.fifo && p.m.fifoPipes[q.named] == q {
-		return p.statOf(q.path, true) // a named pipe is its file, as measured, while it has the name
+	if f.pipe.fifo {
+		return p.fifoStat(f)
 	}
 	return p.pipeStat(f), 0
 }

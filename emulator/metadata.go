@@ -678,6 +678,9 @@ func (p *Process) chmodExtended(id hostFile, a []uint64, change extended, chmod 
 }
 
 func sysFchmod(p *Process, a []uint64) int64 {
+	if f, ok := p.fds[a[0]].(*pipeFD); ok && f.pipe.fifo {
+		return p.fifoChmod(f, uint16(a[1]))
+	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
@@ -759,16 +762,9 @@ func (p *Process) chown(id hostFile, uid, gid uint32, clearIDs func() int64) int
 	if uid == noID && gid == noID {
 		return 0
 	}
-	was := p.m.owned(id)
-	owner := was
-	if uid != noID {
-		owner.UID = uid
-	}
-	if gid != noID {
-		owner.GID = gid
-	}
-	if p.uid != 0 && owner != was && (p.uid != was.UID || owner.UID != was.UID || !p.inGroup(owner.GID)) {
-		return -ePERM
+	owner, errno := p.chownOwner(p.m.owned(id), uid, gid)
+	if errno != 0 {
+		return errno
 	}
 	if clearIDs != nil {
 		if errno := clearIDs(); errno != 0 {
@@ -777,6 +773,20 @@ func (p *Process) chown(id hostFile, uid, gid uint32, clearIDs func() int64) int
 	}
 	p.m.own(id, owner)
 	return 0
+}
+
+func (p *Process) chownOwner(was Owner, uid, gid uint32) (Owner, int64) {
+	owner := was
+	if uid != noID {
+		owner.UID = uid
+	}
+	if gid != noID {
+		owner.GID = gid
+	}
+	if p.uid != 0 && owner != was && (p.uid != was.UID || owner.UID != was.UID || !p.inGroup(owner.GID)) {
+		return was, -ePERM
+	}
+	return owner, 0
 }
 
 func (p *Process) clearSetIDs(id hostFile, t target, follow bool, f *hostFileFD) int64 {
@@ -872,6 +882,9 @@ func sysChown(p *Process, a []uint64) int64  { return p.chownPath(a, true) }
 func sysLchown(p *Process, a []uint64) int64 { return p.chownPath(a, false) }
 
 func sysFchown(p *Process, a []uint64) int64 {
+	if f, ok := p.fds[a[0]].(*pipeFD); ok && f.pipe.fifo {
+		return p.fifoChown(f, uint32(a[1]), uint32(a[2]))
+	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
 		return errno
@@ -1363,6 +1376,17 @@ func (p *Process) forgetting(t target) func() {
 	id, kind := hostFileOf(&st), st.Mode&syscall.S_IFMT
 	last := st.Nlink <= 1 || kind == syscall.S_IFDIR // a directory has the one name
 	return func() {
+		if q := p.m.fifoPipes[id]; last && q != nil {
+			// The host inode may be reused immediately. Keep its final
+			// attributes with the open pipe, outside the inode maps.
+			if info, errno := p.describe(hostFD, t.path, 0, nil, func(out *syscall.Stat_t) error {
+				*out = st
+				return nil
+			}); errno == 0 {
+				q.detached = statBuf(info, p.m.user)
+				le.PutUint16(q.detached[6:], 0)
+			}
+		}
 		p.m.unsaw(t.path, last)
 		if kind != syscall.S_IFREG {
 			p.m.changed() // a directory, or a link that may lead to one

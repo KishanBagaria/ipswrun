@@ -1,0 +1,12 @@
+reader errno 0 same 1 owner 1 links 1 mode 1640 path 1640
+no change errno 0 same 1 owner 1 links 1 mode 1640 path 1640
+owner errno 0 same 1 owner 1 links 1 mode 1640 path 1640
+denied errno 1 same 1 owner 1 links 1 mode 1640 path 1640
+duplicate errno 0 same 1 owner 1 links 1 mode 620 path 620
+group errno 0 same 1 owner 1 links 1 mode 620 path 620
+renamed errno 0 same 1 owner 1 links 1 mode 610 path 600
+new name errno 0 same 1 owner 1 links 1 mode 610 path 610
+unlinked errno 0 same 1 owner 1 links 0 mode 641 path 600
+detached errno 0 same 1 owner 1 links 0 mode 1611 path 600
+detached denied errno 1 same 1 owner 1 links 0 mode 1611 path 600
+detached owner errno 0 same 1 owner 1 links 0 mode 1611 path 600

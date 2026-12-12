@@ -411,6 +411,8 @@ type snapPipe struct {
 	NameLoc hostFileLoc
 	Mode    uint16
 	Path    string
+
+	Detached []byte
 }
 
 type snapSocketPair struct {
@@ -3696,7 +3698,8 @@ func (e *snapEncoder) encodePipes() []snapPipe {
 			Owner: pp.owner, Async: pp.async,
 			ID: id, SysID: pp.id, Data: slices.Clone(pp.data), Size: pp.size, Alloc: pp.alloc, Readers: pp.readers, Writers: pp.writers,
 			MadeNs: e.relTime(pp.made), WritNs: e.relTime(pp.written), ReadNs: e.relTime(pp.read), Changes: pp.changes,
-			FIFO: pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
+			Detached: slices.Clone(pp.detached),
+			FIFO:     pp.fifo, Named: nhf, NameLoc: loc, Mode: pp.mode, Path: pp.path, Ended: pp.ended,
 		}
 	}
 	return out
@@ -4502,7 +4505,8 @@ func (d *snapDecoder) decode() error {
 			owner: sp.Owner, async: sp.Async,
 			id: sp.SysID, data: slices.Clone(sp.Data), size: sp.Size, alloc: sp.Alloc, readers: sp.Readers, writers: sp.Writers,
 			made: d.absTime(sp.MadeNs), written: d.absTime(sp.WritNs), read: d.absTime(sp.ReadNs), changes: sp.Changes,
-			fifo: sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
+			detached: slices.Clone(sp.Detached),
+			fifo:     sp.FIFO, named: d.remapHF(sp.Named, sp.NameLoc), mode: sp.Mode, path: sp.Path, ended: sp.Ended,
 		}
 	}
 	for _, pr := range sm.SockPairs {
