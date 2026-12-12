@@ -12,11 +12,16 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 	job := SocketJob{Label: label, Sockets: map[string]any{
 		"first":  map[string]any{"SockPathName": GuestHome + "/first"},
 		"second": map[string]any{"SockPathName": GuestHome + "/second"},
+		"udp":    map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockType": "dgram", "SockServiceName": "0"},
 	}}
 	m.cfg.SocketJobs = func() ([]SocketJob, error) { return []SocketJob{job}, nil }
 	m.loadJobSockets(p)
-	if len(m.socketJobs) != 2 {
-		t.Fatal("expected two armed sockets")
+	if len(m.socketJobs) != 3 {
+		t.Fatal("expected three armed sockets")
+	}
+	port := m.jobSockets[label]["udp"][0].sock.udpProto().port
+	if port == 0 {
+		t.Fatal("no ephemeral UDP port")
 	}
 	var snap *Snapshot
 	var err error
@@ -61,11 +66,23 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := restored.jobSockets[label]
-	for _, name := range []string{"first", "second"} {
+	for _, name := range []string{"first", "second", "udp"} {
 		if len(files[name]) != 1 || restored.socketJobs[files[name][0].sock] == nil {
 			t.Fatalf("listener %s not restored", name)
 		}
 	}
+	onMain(func() {
+		q := restored.Main()
+		send := q.fds[uint64(sysSocket(q, []uint64{domainInternet, 2, 0}))].(*socketFD)
+		q.write(dataAddr, tcpName(false, port))
+		if n := q.udpSend(send, []byte("probe"), 0, dataAddr, 16, nil); n != 5 || starts != 1 {
+			t.Errorf("restored UDP activation: send %d starts %d", n, starts)
+		}
+		u := files["udp"][0].sock.udpProto()
+		if u.port != port || !u.info.Anonymous || len(u.waiting) != 1 || string(u.waiting[0].data) != "probe" {
+			t.Errorf("restored UDP listener lost port or payload: %+v", u)
+		}
+	})
 	restored.socketAsked(restored.Main(), files["first"][0].sock)
 	restored.socketAsked(restored.Main(), files["second"][0].sock)
 	if starts != 1 || len(restored.socketJobs) != 0 {

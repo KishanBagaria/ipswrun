@@ -199,7 +199,7 @@ type preparedBuild struct {
 	extension    func(path string, service *xpcDictionary) (*Guest, string, error)
 	submitted    func(plist *xpcDictionary) (*Guest, string, error)
 	socketJobs   func() ([]SocketJob, error)
-	tcpService   func(string) (uint16, bool, error)
+	portLookup   func(string, string) (uint16, bool, error)
 	matchJobs    func() ([]MatchJob, error)
 	atLoad       func() ([]LoadedJob, error)
 	pathJobs     func() ([]PathJob, error)
@@ -664,7 +664,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		extension:    extensionOf,
 		submitted:    submittedOf,
 		socketJobs:   socketJobs,
-		tcpService:   launchServiceReader(readFile),
+		portLookup:   launchServiceReader(readFile),
 		matchJobs:    matchJobs,
 		atLoad:       atLoad,
 		pathJobs:     pathJobs,
@@ -791,7 +791,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Extension:       pb.extension,
 		Submitted:       pb.submitted,
 		SocketJobs:      pb.socketJobs,
-		launchService:   pb.tcpService,
+		launchService:   pb.portLookup,
 		MatchJobs:       pb.matchJobs,
 		AtLoad:          pb.atLoad,
 		PathJobs:        pb.pathJobs,

@@ -11,8 +11,8 @@ func TestLaunchdLoopbackGroup(t *testing.T) {
 	onMain(func() {
 		socketCheckInJob(t, p)
 		m := p.m
-		m.cfg.launchService = func(name string) (uint16, bool, error) {
-			return 8201, name == "example", nil
+		m.cfg.launchService = func(name, protocol string) (uint16, bool, error) {
+			return 8201, name == "example" && protocol == "tcp", nil
 		}
 		entry := func(name string) map[string]any {
 			return map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockServiceName": name}
@@ -22,7 +22,7 @@ func TestLaunchdLoopbackGroup(t *testing.T) {
 				t.Errorf("failed group with %q left a listener", bad)
 			}
 		}
-		for key, value := range map[string]string{"SockFamily": "IPv6", "SockNodeName": "*", "SockType": "dgram", "extra": "invalid"} {
+		for key, value := range map[string]string{"SockFamily": "unknown", "SockNodeName": "*", "SockType": "seqpacket", "extra": "invalid"} {
 			bad := entry("8200")
 			bad[key] = value
 			if _, ok := jobSocketsOf(bad); ok {
@@ -121,6 +121,125 @@ func TestLaunchdSocketRollbackOverlay(t *testing.T) {
 		}
 		if files := m.makeJobSocketGroup(p, "test", []any{unix, tcp}); len(files) != 2 {
 			t.Error("could not reuse group after rollback")
+		}
+	})
+}
+
+func TestLaunchdUDPArrival(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		socketCheckInJob(t, p)
+		m := p.m
+		label := p.plist.Label
+		m.cfg.launchService = launchServiceReader(func(string) ([]byte, bool, error) {
+			return []byte("example 8210/tcp\nother 8211/udp example\n"), true, nil
+		})
+		entry := map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockServiceName": "example", "SockType": "dgram"}
+		if files := m.makeJobSocketGroup(p, label, []any{entry, entry}); files != nil || len(m.udpPorts[8211]) != 0 {
+			t.Error("failed group retained UDP port")
+		}
+		p.plist.plist.Sockets["packet"] = entry
+		starts := 0
+		job := SocketJob{Label: label, Sockets: map[string]any{"packet": entry}, Start: func() (*Guest, error) {
+			starts++
+			return &Guest{Executable: "/test"}, nil
+		}}
+		m.cfg.SocketJobs = func() ([]SocketJob, error) { return []SocketJob{job}, nil }
+		m.jobStarts[label] = 0
+		m.loadJobSockets(p)
+		files := m.jobSockets[label]["packet"]
+		if len(files) != 1 || starts != 0 || len(m.deferred) != 0 {
+			t.Error("expected one idle UDP socket")
+			return
+		}
+		f := files[0]
+		u := f.sock.udpProto()
+		if u.port != 8211 || u.any || u.six || !u.reuse || u.share || u.takes != 786896 || u.sends != 9216 || f.flags != 2 || f.sock.lastPID != launchdPID {
+			t.Errorf("unexpected launchd UDP socket: %+v", u)
+		}
+		sender := p.fds[uint64(sysSocket(p, []uint64{domainInternet, 2, 0}))].(*socketFD)
+		send := func(port uint16, data string) {
+			p.write(dataAddr, tcpName(false, port))
+			if n := p.udpSend(sender, []byte(data), 0, dataAddr, 16, nil); n != int64(len(data)) {
+				t.Errorf("send: %d", n)
+			}
+		}
+		send(8210, "unrelated")
+		if starts != 0 {
+			t.Error("wrong port triggered job")
+		}
+		send(8211, "probe")
+		send(8211, "next")
+		if starts != 1 || len(m.deferred) != 1 {
+			t.Errorf("got %d starts and %d deferred", starts, len(m.deferred))
+		}
+		reply := &xpcDictionary{}
+		if !m.activateSocket(p, (&xpcDictionary{}).set("name", "packet"), reply) {
+			t.Error("UDP activation failed")
+			return
+		}
+		checkSocketFiles(t, p, reply.values["port"], f)
+		for _, want := range []string{"probe", "next"} {
+			if n := p.socketReceive(f, []stretch{{dataAddr + 32, 32}}, 0); n != int64(len(want)) || string(p.read(dataAddr+32, uint64(n))) != want {
+				t.Errorf("receive %q: %d", want, n)
+			}
+		}
+	})
+}
+
+func TestLaunchdLoopbackFamilies(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		var jobs []SocketJob
+		var started []string
+		for _, family := range []string{"IPv4", "IPv6"} {
+			for _, kind := range []string{"stream", "dgram"} {
+				entry := map[string]any{"SockFamily": family, "SockNodeName": "localhost", "SockServiceName": "8220", "SockType": kind}
+				label := family + kind
+				jobs = append(jobs, SocketJob{Label: label, Sockets: map[string]any{"net": entry}, Start: func() (*Guest, error) {
+					started = append(started, label)
+					return &Guest{Executable: "/test"}, nil
+				}})
+			}
+		}
+		m.cfg.SocketJobs = func() ([]SocketJob, error) { return jobs, nil }
+		m.loadJobSockets(p)
+		if len(m.socketJobs) != 4 {
+			t.Errorf("armed sockets: %d", len(m.socketJobs))
+			return
+		}
+		for i, job := range jobs {
+			f := m.jobSockets[job.Label]["net"][0]
+			entry := job.Sockets["net"].(map[string]any)
+			six := entry["SockFamily"] == "IPv6"
+			addr := (&udp{six: six}).address(8220, false, false)
+			p.write(dataAddr, addr)
+			if entry["SockType"] == "stream" {
+				l := f.sock.tcpProto()
+				if l.six != six || l.only != six || !l.reuse {
+					t.Errorf("%s flags", job.Label)
+				}
+				fd := uint64(p.tcpSocket(six))
+				defer p.closeFD(fd)
+				if r := p.tcpConnect(p.fds[fd].(*socketFD), []uint64{fd, dataAddr, uint64(len(addr))}, false); r != 0 || len(l.pending) != 1 {
+					t.Errorf("%s connect %d", job.Label, r)
+				}
+			} else {
+				u := f.sock.udpProto()
+				if u.six != six || u.only != six || !u.reuse {
+					t.Errorf("%s flags", job.Label)
+				}
+				fd := uint64(p.udpSocket(six, []uint64{uint64(addr[1]), socketDatagram, 17}))
+				defer p.closeFD(fd)
+				if r := p.udpSend(p.fds[fd].(*socketFD), []byte("a"), 0, dataAddr, uint64(len(addr)), nil); r != 1 || len(u.waiting) != 1 {
+					t.Errorf("%s send %d", job.Label, r)
+				}
+			}
+			if len(started) != i+1 || started[i] != job.Label {
+				t.Errorf("after %s started %v", job.Label, started)
+				return
+			}
 		}
 	})
 }

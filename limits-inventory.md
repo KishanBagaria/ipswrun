@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 726 sites across 120 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 727 sites across 120 files |
 | Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 6 | unimplemented |
+| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 7 | unimplemented |
 | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
@@ -1040,7 +1040,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdsockets.go</code> (6)</summary>
+<summary><code>emulator/launchdsockets.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1049,6 +1049,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for agent <Label> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unavailable path group <Label>/<name> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unsupported group <Label>/<name> |
+| `Machine.makeJobUDP` | `unimplemented` | launchd binding a UDP socket to <unmeasured> |
 | `Machine.socketAsked` | `unimplemented` | launchd could not resolve the socket job <Label> |
 
 </details>
@@ -1993,7 +1994,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Routine 301 for a non-job uses macOS replies on iOS. Guest fixtures on both restores exercise the same libxpc interface. |
 | `ios-unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launch event flags follow the macOS plugin on iOS. |
-| `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | IPv4 launchd listener flags and backlog use macOS measurements on iOS. |
+| `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | TCP and UDP launchd options and TCP backlog use macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | Guest pipe, FIFO and socket SIGIO delivery uses macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `ios-unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO and ownership follow macOS measurements on iOS. |

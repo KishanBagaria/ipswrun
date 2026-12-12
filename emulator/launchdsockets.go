@@ -27,13 +27,14 @@ import (
 // (Config.SocketJobs), from when the first program starts; of another job they are made when
 // it starts. A job that has ended is not started a second time by its sockets. For how many
 // launchd lets wait on a Unix socket was not measured, and is as many as may.
-// For IPv4 TCP, only listeners explicitly bound to localhost are made.
+// For TCP and UDP, only listeners explicitly bound to localhost are made.
 
-// jobSocket describes a Unix path or a TCP service on IPv4 loopback.
+// jobSocket describes a Unix path or a TCP or UDP service on loopback.
 type jobSocket struct {
 	service  string
 	path     string
 	mode     uint32
+	six      bool
 	datagram bool
 }
 
@@ -48,12 +49,14 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		if !isDict {
 			return nil, false
 		}
-		if keys["SockFamily"] == "IPv4" && keys["SockNodeName"] == "localhost" {
+		six := keys["SockFamily"] == "IPv6"
+		if (six || keys["SockFamily"] == "IPv4") && keys["SockNodeName"] == "localhost" {
 			service, ok := keys["SockServiceName"].(string)
-			if !ok || service == "" || !(len(keys) == 3 || len(keys) == 4 && keys["SockType"] == "stream") {
+			dgram := keys["SockType"] == "dgram"
+			if !ok || service == "" || !(len(keys) == 3 || len(keys) == 4 && (dgram || keys["SockType"] == "stream")) {
 				return nil, false
 			}
-			list = append(list, jobSocket{service: service})
+			list = append(list, jobSocket{service: service, datagram: dgram, six: six})
 			continue
 		}
 		s := jobSocket{mode: 0o666}
@@ -180,7 +183,7 @@ func (m *Machine) makeJobSockets(p *Process) {
 
 // A service name comes from the same release as the job. The host's
 // resolver and networking stack are never consulted.
-func (m *Machine) launchPort(service string) (uint16, bool) {
+func (m *Machine) launchPort(service string, datagram bool) (uint16, bool) {
 	if strings.Trim(service, "0123456789") == "" {
 		port, err := strconv.ParseUint(service, 10, 16)
 		return uint16(port), err == nil
@@ -188,9 +191,13 @@ func (m *Machine) launchPort(service string) (uint16, bool) {
 	if m.cfg.launchService == nil {
 		return 0, false
 	}
-	port, ok, err := away3(m.clock, func() (uint16, bool, error) { return m.cfg.launchService(service) })
+	protocol := "tcp"
+	if datagram {
+		protocol = "udp"
+	}
+	port, ok, err := away3(m.clock, func() (uint16, bool, error) { return m.cfg.launchService(service, protocol) })
 	if err != nil {
-		stopf("looking up TCP service %s: %v", service, err)
+		stopf("looking up %s service %s: %v", protocol, service, err)
 	}
 	return port, ok
 }
@@ -235,11 +242,14 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*
 // the creation if a later member of the group cannot bind.
 func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, func()) {
 	if s.service != "" {
-		port, ok := m.launchPort(s.service)
+		port, ok := m.launchPort(s.service, s.datagram)
 		if !ok {
 			return nil, nil
 		}
-		f, _ := m.makeJobTCP(p, port)
+		if s.datagram {
+			return m.makeJobUDP(p, port, s.six), nil
+		}
+		f, _ := m.makeJobTCP(p, port, s.six)
 		return f, nil
 	}
 	t, ok := p.writableTarget(s.path)
@@ -418,4 +428,30 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 		}
 	}
 	return response
+}
+
+// A localhost dgram launch agent on macOS 27.2.1 received a blocking
+// O_RDWR socket with SO_REUSEADDR, no SO_REUSEPORT, ordinary UDP buffers
+// and the first datagram still queued. Both TCP and UDP on ::1 had IPV6_V6ONLY.
+func (m *Machine) makeJobUDP(p *Process, port uint16, six bool) *socketFD {
+	s := m.udpEnd(six, true)
+	s.lastPID = launchdPID
+	u := s.udpProto()
+	u.only, u.reuse = six, true
+	u.info.Anonymous = port == 0
+	if port == 0 {
+		port = m.udpChosen()
+		if port == 0 {
+			return nil
+		}
+	} else if may, unmeasured := m.udpBindable(s, port, false, false); !may {
+		if unmeasured != "" {
+			p.unimplemented("launchd binding a UDP socket to "+unmeasured, []uint64{uint64(port)})
+		}
+		return nil
+	}
+	m.udpHold(s, port, false)
+	p.nstatOpened(s, nstatUDP)
+	const readWrite = 2 // O_RDWR
+	return newSocketFD(s, readWrite)
 }

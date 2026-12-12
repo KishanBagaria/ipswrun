@@ -108,8 +108,14 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 	if p.full() {
 		return -eMFILE
 	}
-	p.m.pipes++
+	s := p.m.udpEnd(six, p.uid == 0)
+	p.nstatOpened(s, nstatUDP)
 	const readWrite = 2 // O_RDWR
+	return int64(p.newFD(newSocketFD(s, readWrite)))
+}
+
+func (m *Machine) udpEnd(six, privileged bool) *socket {
+	m.pipes++
 	u := &udp{six: six, sends: udpSends, takes: udpTakes, kept: map[[2]uint64]uint32{
 		{0, 4}:                            64,         // IP_TTL
 		{0, 10}:                           1,          // IP_MULTICAST_TTL
@@ -120,11 +126,9 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 		{levelSix, 11}:                    1,          // IPV6_MULTICAST_LOOP
 		{levelSix, optionIPv6UseMinMTU}:   0xFFFFFFFF, // IPV6_USE_MIN_MTU (-1)
 	}}
-	p.m.udpGeneration += 2
-	u.info.Generation = p.m.udpGeneration
-	s := &socket{proto: u, pair: &socketPair{id: p.m.pipes}, privileged: p.uid == 0}
-	p.nstatOpened(s, nstatUDP)
-	return int64(p.newFD(newSocketFD(s, readWrite)))
+	m.udpGeneration += 2
+	u.info.Generation = m.udpGeneration
+	return &socket{proto: u, pair: &socketPair{id: m.pipes}, privileged: privileged}
 }
 
 func (u *udp) close(p *Process, s *socket, _ bool)             { p.udpClosed(s) }
@@ -963,6 +967,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, hops)
 	p.m.nstatDatagram(s, r, len(data))
 	ru.waiting = append(ru.waiting, udpDatagram{overhead: ru.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
+	p.m.socketAsked(p, r)
 	// udp_input wakes on every successful append, even below SO_RCVLOWAT.
 	// The network stack delivers SIGIO with zero PID and UID.
 	r.networkWake(p.m, true, false)
