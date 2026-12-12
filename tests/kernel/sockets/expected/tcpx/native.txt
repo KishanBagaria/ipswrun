@@ -1,3 +1,42 @@
+control bound0 r-56 n0 c0 peer0
+control bound1 r-102 n0 c0 peer-57
+local stream 0 r-102 n0 c0 peer-57
+local stream 1 r-56 n0 c0 peer0
+local stream 2 r-56 n0 c0 peer0
+other 1/1/0 pair1 mode4 r-56 n0 c0 peer-22 to-22 reverse0 recv0
+other 1/1/0 pair1 mode5 r-56 n0 c0 peer-22 to-22
+other 1/1/0 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 1/2/0 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair1 mode0 r-56 n0 c0 peer0 to0 reverse0 recv-35
+other 1/2/0 pair1 mode0 r-102 n0 c0 peer0 to-57 reverse0 recv-35
+other 2/2/1 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 30/2/58 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 32/3/1 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 32/2/2 pair0 mode0 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 1/2/0 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair1 mode1 r-56 n0 c0 peer0 to0 reverse0 recv-35
+other 1/2/0 pair1 mode1 r-102 n0 c0 peer0 to-57 reverse0 recv-35
+other 2/2/1 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 30/2/58 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 32/3/1 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 32/2/2 pair0 mode1 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 1/2/0 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair1 mode2 r-56 n0 c0 peer0 to0 reverse0 recv-35
+other 1/2/0 pair1 mode2 r-102 n0 c0 peer0 to-57 reverse0 recv-35
+other 2/2/1 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 30/2/58 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 32/3/1 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 32/2/2 pair0 mode2 r-102 n0 c0 peer-57 to-57
+other 1/1/0 pair0 mode3 r-22 n99 c77 peer-57 to-57
+other 1/2/0 pair0 mode3 r-22 n99 c77 peer-57 to-57
+other 1/1/0 pair1 mode3 r-22 n99 c77 peer0 to0 reverse0 recv-35
+other 1/2/0 pair1 mode3 r-22 n99 c77 peer0 to0 reverse0 recv-35
+other 2/2/1 pair0 mode3 r-22 n99 c77 peer-57 to-57
+other 30/2/58 pair0 mode3 r-22 n99 c77 peer-57 to-57
+other 32/3/1 pair0 mode3 r-22 n99 c77 peer-57 to-57
+other 32/2/2 pair0 mode3 r-22 n99 c77 peer-57 to-57
 2/1/0 r0 n4 c1 port1 peer0 ready1 got4abcd
 30/1/0 r0 n4 c1 port1 peer0 ready1 got4abcd
 2/1/1 r-36 n4 c0 port1 peer0 ready1 got4abcd

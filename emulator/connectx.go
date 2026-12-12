@@ -66,7 +66,31 @@ func (p *Process) connectInitial(f *socketFD, from, to []uint64, scope, flags ui
 	t, u := s.tcpProto(), s.udpProto()
 	switch {
 	case t == nil && u == nil:
-		p.unimplemented("connectx of a socket outside TCP and UDP", to)
+		// soconnectxlocked checks state before calling the protocol's
+		// pru_connectx_notsupp. It disconnects a datagram socket first,
+		// leaving the peer's reverse association intact (tcpx.c).
+		switch v := s.proto.(type) {
+		case *localStream:
+			if !v.listening && !v.defunct && !v.lone {
+				return 0, 0, -eISCONN
+			}
+			return 0, 0, -eOPNOTSUPP
+		case *datagrams:
+			s.disconnect()
+			return 0, 0, -eOPNOTSUPP
+		case *icmp:
+			if !v.connected && v.host == nil {
+				return 0, 0, -eOPNOTSUPP
+			}
+		case *eventSock:
+			return 0, 0, -eOPNOTSUPP
+		case *kernControl:
+			if v.connected() { // PR_CONNREQUIRED even for SOCK_DGRAM
+				return 0, 0, -eISCONN
+			}
+			return 0, 0, -eOPNOTSUPP
+		}
+		p.unimplemented("connectx of an unmeasured socket protocol or connection state", to)
 		return 0, 0, -eNOSYS
 	case t != nil && t.state != tcpFresh:
 		return 0, 0, p.tcpConnect(f, to, true)

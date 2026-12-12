@@ -465,7 +465,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.connectInitial` | `unimplemented` | TCP connectx deferred until read or write |
 | `Process.connectInitial` | `unimplemented` | TCP connectx spanning multiple send buffers |
 | `Process.connectInitial` | `unimplemented` | TCP connectx with initial data beyond loopback |
-| `Process.connectInitial` | `unimplemented` | connectx of a socket outside TCP and UDP |
+| `Process.connectInitial` | `unimplemented` | connectx of an unmeasured socket protocol or connection state |
 | `Process.connectInitial` | `unimplemented` | connectx on an outbound UDP socket |
 | `Process.connectInitial` | `unimplemented` | connectx scoped to an external interface |
 
