@@ -4025,6 +4025,12 @@ func machExclaves(p *Process, a []uint64) int64 {
 	if v, ok := p.os["model"]; ok {
 		model = v
 	}
+	// The virtual platform's kernel determines this independently of the
+	// host CPU. Its trap returns 46 unconditionally, as in XNU's
+	// osfmk/kern/exclaves.c without CONFIG_EXCLAVES.
+	if model == "VirtualMac2,1" {
+		return kernNotSupported
+	}
 	switch chipFamily(model) {
 	case 0, 0x204526d0, 0x75d4acb9, cpuFamilyDonan, cpuFamilyBrava: // not known, or the A18, A18 Pro, M4, M4 Pro/Max
 		p.unimplemented("exclaves_ctl_trap on a chip that may have exclaves", a)

@@ -343,3 +343,12 @@ func TestAMFIQueryBootargState(t *testing.T) {
 		}
 	})
 }
+
+func TestVirtualMacExclaves(t *testing.T) {
+	p := &Process{os: map[string]string{"model": "VirtualMac2,1"}}
+	for _, op := range []uint64{7 << 24, 1 << 24, 0} {
+		if got := machExclaves(p, []uint64{0, op, 0, 0, 0, 0, 0, 0}); got != kernNotSupported {
+			t.Fatalf("operation %#x returned %d", op, got)
+		}
+	}
+}
