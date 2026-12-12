@@ -1303,13 +1303,16 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 				p.along[b/pageSize] = struct{}{}
 			}
 		}
+		prot := p.pageProt(a/pageSize, r.prot())
 		if r.kind == sharedRegion {
 			o := r.off + (a - r.start)
-			p.uc.memMapHost(a, r.shared.data, o, b-a, p.pageProt(a/pageSize, r.prot()))
+			p.uc.memMapHost(a, r.shared.data, o, b-a, prot)
 			a = b
 			continue
 		}
-		if r.kind == cacheRegion && r.prot()&2 == 0 && p.shareCachePages(a, b, r.prot()) {
+		// Even in writable cache regions a read maps clean pages read-only.
+		// The first store takes a private frame when writeFilePage lifts the barrier.
+		if r.kind == cacheRegion && prot&protWrite == 0 && p.shareCachePages(a, b, prot) {
 			read = true
 			a = b
 			continue
@@ -1332,7 +1335,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 				data = r.data[o:min(o+(b-a), uint64(len(r.data)))]
 			}
 		}
-		p.uc.memMapData(a, b-a, data, p.pageProt(a/pageSize, r.prot()))
+		p.uc.memMapData(a, b-a, data, prot)
 		a = b
 	}
 	return true
