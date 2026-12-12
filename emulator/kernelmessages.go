@@ -76,37 +76,113 @@ type eventSock struct {
 
 func (e *eventSock) kernelRoom() int { return int(e.room) }
 
+// XNU's event_usrreqs supplies only attach, detach, control and
+// soreceive. The default protocol operations return EOPNOTSUPP after
+// the socket layer's own checks (tests/kernel/sockets/eventops.c).
+const eventSendRoom = 4096 // KEV_SNDSPACE
+
 func (*eventSock) bind(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
-	return -eNOSYS
-}
-
-func (*eventSock) listen(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
-	return -eNOSYS
-}
-
-func (*eventSock) connect(p *Process, _ *socketFD, a []uint64) int64 {
-	p.unimplemented("connect of the kernel's event socket", a)
-	return -eNOSYS
-}
-
-func (*eventSock) send(*Process, *socketFD, []byte, uint64, bool) int64 { return -eOPNOTSUPP }
-
-func (*eventSock) sendmsg(p *Process, _ *socketFD, h messageHeader, a []uint64) int64 {
-	if h.name != 0 {
-		p.unimplemented("sendmsg to an address, on a stream socket", a)
-		return -eNOSYS
+	if a[1] == 0 {
+		return -eDESTADDRREQ
+	}
+	if errno := streamDestination(p, a[1], uint32(a[2])); errno != 0 {
+		return errno
 	}
 	return -eOPNOTSUPP
 }
 
-func (*eventSock) shutdown(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("shutdown of the kernel's event socket, which was not measured", a)
-	return -eNOSYS
+func (*eventSock) listen(*Process, *socket, []uint64) int64 { return -eOPNOTSUPP }
+
+func (*eventSock) connect(p *Process, _ *socketFD, a []uint64) int64 {
+	// getsockaddr_s rejects a null address directly. Longer addresses
+	// use getsockaddr, which checks the maximum before copyin.
+	if a[1] == 0 {
+		switch n := uint32(a[2]); {
+		case n <= 128:
+			return -eINVAL
+		case n > mostOfAddress:
+			return -eNAMETOOLONG
+		default:
+			return -eFAULT
+		}
+	}
+	if errno := streamDestination(p, a[1], uint32(a[2])); errno != 0 {
+		return errno
+	}
+	return -eOPNOTSUPP
 }
 
-func (e *eventSock) getsockopt(p *Process, _ *socketFD, a []uint64) int64 {
+func (*eventSock) send(*Process, *socketFD, []byte, uint64, bool) int64 { return -eOPNOTSUPP }
+
+func (*eventSock) sendto(p *Process, _ *socketFD, a []uint64) int64 {
+	if a[3]&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	if errno := streamDestination(p, a[4], uint32(a[5])); errno != 0 {
+		return errno
+	}
+	return -eOPNOTSUPP
+}
+
+func (*eventSock) sendmsg(p *Process, _ *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
+		return errno
+	}
+	if h.beside != 0 {
+		// sockargs reserves twice the control payload on LP64.
+		if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
+			return -eINVAL
+		}
+		if !p.readableAll(h.beside, uint64(h.room)) {
+			return -eFAULT
+		}
+	}
+	return -eOPNOTSUPP
+}
+
+func (*eventSock) shutdown(_ *Process, _ *socket, a []uint64) int64 {
+	if uint32(a[1]) > 2 {
+		return -eINVAL
+	}
+	return -eNOTCONN
+}
+
+func (*eventSock) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
+	return recvfromWithAddr(p, f, a)
+}
+
+func (e *eventSock) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	if op.flags&messageOOB != 0 {
+		return -eOPNOTSUPP
+	}
+	// limit(unmeasured): XNU's PR_ATOMIC keeps MSG_WAITALL and MSG_WAITSTREAM within one event. Only the empty queue was measured with these flags.
+	// Even an empty receive returns the source length and recvmsg flags.
+	for _, part := range op.into {
+		if part.size != 0 {
+			waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
+			return p.receiveOp(op, waits)
+		}
+	}
+	if r, ok := p.tryKernelMessage(op, &e.kernelQueue); ok {
+		return r
+	}
+	if op.address != 0 && op.length != 0 {
+		p.write(op.length, le32(0))
+	}
+	return p.received(op)
+}
+
+func (e *eventSock) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
+	if filter == filterWrite {
+		return eventSendRoom, false, socketLeast, true
+	}
+	return e.kernelQueue.filtered(s, filter, least)
+}
+
+func (e *eventSock) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if a[1] != levelSocket {
 		p.unimplemented("getsockopt of an option that was not measured", a)
 		return -eNOSYS
@@ -115,12 +191,26 @@ func (e *eventSock) getsockopt(p *Process, _ *socketFD, a []uint64) int64 {
 	switch a[2] {
 	case optionType:
 		value = socketRaw
+	case optionSendSize:
+		value = eventSendRoom
+	case optionSendLeast:
+		value = socketLeast
+	case optionReceiveLeast:
+		value = 1
+	case optionToSend, optionError:
+		value = 0 // no outgoing queue or asynchronous connection errors
+	case optionNoSignal:
+		value = uint32(truth(f.noSigpipe))
+	case optionDatagramCount:
+		value = uint32(len(e.messages))
+	case 2: // SO_ACCEPTCONN
+		return -eNOPROTOOPT
 	case optionReceiveSize:
 		value = e.room
 	case optionToRead: // the first event that waits, as measured of none and of one
 		value = e.firstKernelMessage()
 	default:
-		p.unimplemented("getsockopt of the kernel's event socket other than its type and what it holds", a)
+		p.unimplemented("getsockopt of an unmeasured event socket option", a)
 		return -eNOSYS
 	}
 	return p.writeSockOptU32(a, value)
@@ -130,34 +220,26 @@ func (e *eventSock) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if f.sock.cantSend && f.sock.cantReceive {
 		return -eINVAL
 	}
-	// Of the kernel's event socket, how much it holds of what has not been read, which
-	// configd sets: at least one byte (EINVAL), as measured. The most a socket may hold is
-	// the machine's own (8 MB on the Mac measured, where more is made that): more stops.
-	if a[1] != levelSocket || a[2] != optionReceiveSize || a[4] != 4 {
+	if a[1] != levelSocket || a[2] != optionReceiveSize {
 		p.unimplemented("setsockopt of the kernel's event socket other than what it holds", a)
 		return -eNOSYS
 	}
-	switch room := int32(p.u32(a[3])); {
-	case room < 1:
-		return -eINVAL
-	case room > 8<<20:
-		p.unimplemented("more room for a socket than was measured to be the most", a)
-		return -eNOSYS
-	default:
-		e.room = uint32(room)
+	room, errno := p.localBufferSize(a, int(e.room))
+	if errno != 0 {
+		return errno
 	}
+	e.room = uint32(room)
 	return 0
 }
 
 func (*eventSock) getsockname(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("the name of the kernel's event socket, which was not measured", a)
-	return -eNOSYS
+	if !p.readableAll(a[2], 4) {
+		return -eFAULT
+	}
+	return -eOPNOTSUPP
 }
 
-func (*eventSock) getpeername(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("the name of what the kernel's event socket is connected to, which was not measured", a)
-	return -eNOSYS
-}
+func (*eventSock) getpeername(*Process, *socket, []uint64) int64 { return -eNOTCONN }
 
 // ioctl is what is asked of an event socket by ioctl: the filter set and read back, as the
 // kernel's source has them and as measured, and ENOTSUP for an event request there is not. Stopping,
@@ -260,7 +342,7 @@ func (p *Process) tryKernelMessage(op *pipeOp, k *kernelQueue) (int64, bool) {
 	if len(k.messages) == 0 {
 		return 0, false
 	}
-	if op.flags&messageWaitAll != 0 {
+	if _, event := s.proto.(*eventSock); !event && op.flags&messageWaitAll != 0 {
 		p.unimplemented("a receive that waits for all it asked for (MSG_WAITALL) of what the kernel tells on a socket of its own", nil)
 		return -eNOSYS, true
 	}
@@ -270,6 +352,9 @@ func (p *Process) tryKernelMessage(op *pipeOp, k *kernelQueue) (int64, bool) {
 	op.done = int64(n)
 	if n < uint64(len(m.data)) {
 		op.marks |= messageShort
+	}
+	if m.from == nil && op.address != 0 && op.length != 0 {
+		p.write(op.length, le32(0))
 	}
 	if m.from != nil {
 		op.from, op.named = m.from, true

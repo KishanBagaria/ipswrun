@@ -257,6 +257,10 @@ type stretch struct{ addr, size uint64 }
 
 // put writes what was read to where a read wants it, after what it has been given already.
 func (p *Process) put(op *pipeOp, data []byte) {
+	if op.list != nil { // recvmsg_x copies out only after taking the batch.
+		op.list.data, op.list.present = data, true
+		return
+	}
 	skip := uint64(op.done)
 	for _, s := range op.into {
 		if skip >= s.size {
@@ -506,8 +510,12 @@ func (m *Machine) streamChanged(id uint64) {
 				continue
 			}
 			op.trying = true
+			var notify func()
+			if op.list != nil {
+				notify = m.holdSocketChanges()
+			}
 			r, done := owner.tryPipeOp(waiter, op)
-			if op.trying = false; done {
+			if done {
 				t.pipeOp = nil
 				if op.list != nil {
 					r = owner.receivedList(op, r)
@@ -525,6 +533,10 @@ func (m *Machine) streamChanged(id uint64) {
 				t.answer = &result{x0: uint64(max(r, -r)), carry: r < 0}
 				t.wake()
 			}
+			if notify != nil {
+				notify()
+			}
+			op.trying = false
 		}
 		for _, t := range owner.waiters(waitSelect, 0) {
 			if t.state == waiting && t.polling != nil {

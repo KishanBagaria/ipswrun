@@ -189,6 +189,7 @@ type localStream struct {
 	backlog              int
 	pending              []*socket
 	sends                int
+	receiveLow           int // SO_RCVLOWAT, zero until set or after SHUT_RD
 	rights               []*rights
 	peerCred, listenCred []byte
 	defunct              bool
@@ -210,6 +211,13 @@ func (l *localStream) sendLeast() int {
 		return l.least
 	}
 	return socketLeast
+}
+
+func (l *localStream) receiveLeast() int {
+	if l.flushed {
+		return l.receiveLow
+	}
+	return max(l.receiveLow, 1)
 }
 
 // size is one of a socket's two sizes: what it was set to, or what a socket is made with.
@@ -448,42 +456,12 @@ func (l *localStream) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint
 	}
 	data := p.readMessage(h)
 	op := &pipeOp{f: f, data: data, sending: true, flags: a[2]}
-	if h.beside != 0 {
-		if h.room < besideHeader || h.room > besideHeader+4*254+4 {
-			return -eINVAL
-		}
-		beside := p.read(h.beside, uint64(h.room))
-		size, level, kind := le.Uint32(beside), le.Uint32(beside[4:]), le.Uint32(beside[8:])
-		if level != levelSocket || kind != rightsKind || (size+3)&^3 != (h.room+3)&^3 || size < besideHeader {
-			return -eINVAL
-		}
-		var numbers []uint64
-		for i := uint32(besideHeader); i+4 <= size; i += 4 {
-			numbers = append(numbers, uint64(int64(int32(le.Uint32(beside[i:])))))
-		}
-		for _, n := range numbers {
-			file := p.fds[n]
-			switch file.(type) {
-			case nil:
-				return -eBADF
-			case *userKqueue:
-				return -eINVAL
-			case *necpSession:
-				p.unimplemented("a session with the network's policy sent over a socket", a)
-				return -eNOSYS
-			}
-		}
-		for _, n := range numbers {
-			dup, err := duplicateFD(p.fds[n])
-			if err != nil {
-				for _, file := range op.files {
-					p.dropFD(file)
-				}
-				return hostErrno(err)
-			}
-			op.files = append(op.files, dup)
-		}
-		op.besideSize = int(h.room)
+	with, errno := p.sendRights(h, a)
+	if errno != 0 {
+		return errno
+	}
+	if with != nil {
+		op.files, op.besideSize = with.files, with.size
 	}
 	return p.sendOp(op, false)
 }
@@ -552,6 +530,18 @@ func (l *localStream) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 		return -eNOTCONN
 	}
 	waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
+	if !waits && op.flags&messageWaitAll != 0 && op.flags&messagePeek == 0 && len(l.rights) == 0 {
+		// XNU checks nonblocking mode only in the initial wait. Once
+		// soreceive starts copying it waits for the rest even with
+		// MSG_DONTWAIT. Never park an empty nonblocking read.
+		available := len(f.sock.data)
+		var room uint64
+		for _, part := range op.into {
+			room += part.size
+		}
+		waits = available > 0 && (op.flags&messageDontWait != 0 ||
+			available >= l.receiveLeast() && room > uint64(l.size(l.takes)))
+	}
 	return p.receiveOp(op, waits)
 }
 
@@ -574,20 +564,23 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 	const waitStream = 0x200 // MSG_WAITSTREAM
 	waitAll := op.flags&(messageWaitAll|waitStream) != 0
 	peek := op.flags&messagePeek != 0
-	// XNU soreceive checks the entire first record, including control
-	// bytes, before taking anything on a short MSG_WAITALL read.
+	// XNU so_should_wait counts control bytes, but only waits before
+	// the first copy and only if there is no following record. A small
+	// request can be satisfied below SO_RCVLOWAT. MSG_DONTWAIT bypasses
+	// the threshold, whereas O_NONBLOCK returns EAGAIN below it.
 	singleRecord := len(l.rights) == 0 || len(l.rights) == 1 && with != nil
-	if waitAll && !s.cantReceive && singleRecord {
+	if !s.cantReceive && singleRecord {
 		available := there
 		if with != nil {
 			available += with.size
 		}
-		if op.flags&messageWaitAll != 0 && op.flags&messageDontWait == 0 &&
-			op.done == 0 && op.room <= uint64(l.size(l.takes)) && uint64(available) < op.room {
+		if op.done == 0 && op.flags&messageDontWait == 0 && uint64(available) < op.room &&
+			(available < l.receiveLeast() || op.flags&messageWaitAll != 0 && op.room <= uint64(l.size(l.takes))) {
 			return 0, false
 		}
-		if available > 0 && uint64(there) < op.room-uint64(op.done) &&
-			(peek || op.flags&(messageDontWait|messageNBIO) != 0 || op.f.(*socketFD).flags&flagNonblock != 0) {
+		nonblocking := op.flags&(messageDontWait|messageNBIO) != 0 || op.f.(*socketFD).flags&flagNonblock != 0
+		if waitAll && available > 0 && uint64(there) < op.room-uint64(op.done) &&
+			(peek || nonblocking && (with != nil || op.flags&messageWaitAll == 0)) {
 			p.unimplemented("partial stream receive with MSG_WAITALL or MSG_WAITSTREAM and peek or nonblocking mode", []uint64{op.flags})
 			return -eNOSYS, true
 		}
@@ -651,6 +644,7 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 		}
 		l.rights = nil
 		l.flushReceive()
+		l.receiveLow = 0
 		s.cantReceive = true
 		s.tell(true, false)
 	}
@@ -704,7 +698,7 @@ func (l *localStream) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	case optionSendLeast:
 		value = uint32(l.sendLeast())
 	case optionReceiveLeast:
-		value = uint32(truth(!l.flushed))
+		value = uint32(l.receiveLeast())
 	case optionError: // nothing here goes wrong with a pair
 	case optionType:
 		value = socketStream
@@ -767,7 +761,24 @@ func (l *localStream) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 			p.socketChanged(f.sock)
 		} else {
 			l.takes = size
+			l.receiveLow = min(l.receiveLow, size)
 		}
+		return 0
+	case a[1] == levelSocket && a[2] == optionReceiveLeast:
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		low := int(int32(p.u32(a[3])))
+		if low < 1 {
+			return -eINVAL
+		}
+		high := l.size(l.takes)
+		if l.flushed {
+			high = l.takes
+		}
+		// A local stream does not wake a blocked read merely because
+		// the threshold was lowered. The next write rechecks it.
+		l.receiveLow = min(low, high)
 		return 0
 	case a[1] == levelSocket && a[2] == optionDefunct:
 		if a[4] < 4 {
@@ -818,7 +829,11 @@ func (l *localStream) ready(s *socket, sending bool) bool {
 	if sending {
 		return s.cantSend || l.space(s) >= l.sendLeast()
 	}
-	return len(s.data) > 0 || len(l.rights) > 0 || s.cantReceive
+	available := len(s.data)
+	for _, r := range l.rights {
+		available += r.size
+	}
+	return available >= l.receiveLeast() || s.cantReceive
 }
 
 func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
@@ -831,7 +846,7 @@ func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, boo
 	if filter == filterRead {
 		// filt_soread_common tests control and data bytes together but
 		// reports only data bytes to the reader.
-		least = min(least, int64(l.size(l.takes)))
+		least = min(max(least, int64(l.receiveLeast())), int64(l.size(l.takes)))
 		for _, r := range l.rights {
 			least -= int64(r.size)
 		}

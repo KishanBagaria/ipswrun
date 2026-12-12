@@ -22,11 +22,11 @@ func localBufferInfo(out []byte, high, low int, flags uint16, resized bool) {
 	le.PutUint16(out[20:], flags|0x100) // SB_UNIX
 }
 
-func (b *localBase) receiveBufferInfo(out []byte, high int) {
+func (b *localBase) receiveBufferInfo(out []byte, high, low int) {
 	if b.flushed {
-		localBufferInfo(out, b.takes, 0, 0x84, b.wasResized || b.takes != 0) // SB_DROP
+		localBufferInfo(out, b.takes, low, 0x84, b.wasResized || b.takes != 0) // SB_DROP
 	} else {
-		localBufferInfo(out, high, 1, 4, b.takes != 0)
+		localBufferInfo(out, high, low, 4, b.takes != 0)
 	}
 }
 
@@ -69,7 +69,7 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 			le.PutUint16(out[198:], uint16(l.backlog))
 		}
 		le.PutUint32(out[176:], socketStream)
-		l.receiveBufferInfo(out[208:], l.size(l.takes))
+		l.receiveBufferInfo(out[208:], l.size(l.takes), l.receiveLeast())
 		localBufferInfo(out[232:], l.size(l.sends), l.sendLeast(), 0, l.sends != 0)
 	case *datagrams:
 		base, peer = &l.localBase, l.to
@@ -85,7 +85,7 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 			room = datagramRoom
 		}
 		le.PutUint32(out[176:], socketDatagram)
-		l.receiveBufferInfo(out[208:], room)
+		l.receiveBufferInfo(out[208:], room, int(truth(!l.flushed)))
 		le.PutUint32(out[208:], uint32(l.bytes))
 		le.PutUint32(out[216:], uint32(l.memory))
 		localBufferInfo(out[232:], datagramMost, max(l.least, 1), 0, false)

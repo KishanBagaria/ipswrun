@@ -1,0 +1,83 @@
+address 0 bind -22 connect -22 sendto -22 sendmsg -22
+null 0 bind -39 connect -22 sendto -102 sendmsg -102
+address 1 bind -22 connect -22 sendto -22 sendmsg -22
+null 1 bind -39 connect -22 sendto -102 sendmsg -102
+address 2 bind -102 connect -102 sendto -102 sendmsg -102
+null 2 bind -39 connect -22 sendto -102 sendmsg -102
+address 16 bind -102 connect -102 sendto -102 sendmsg -102
+null 16 bind -39 connect -22 sendto -102 sendmsg -102
+address 128 bind -102 connect -102 sendto -102 sendmsg -102
+null 128 bind -39 connect -22 sendto -102 sendmsg -102
+address 129 bind -102 connect -102 sendto -102 sendmsg -102
+null 129 bind -39 connect -14 sendto -102 sendmsg -102
+address 255 bind -102 connect -102 sendto -102 sendmsg -102
+null 255 bind -39 connect -14 sendto -102 sendmsg -102
+address 256 bind -63 connect -63 sendto -63 sendmsg -63
+null 256 bind -39 connect -63 sendto -102 sendmsg -102
+listen -102 accept -102
+shutdown -1 -22
+shutdown 0 -57
+shutdown 1 -57
+shutdown 2 -57
+shutdown 3 -22
+name -102 null length -14 peer -57 null length -57
+send -102 empty -102 oob -102 denied -1
+control 0 sendmsg -22
+control 11 sendmsg -22
+control 12 sendmsg -102
+control 1030 sendmsg -102
+control 1031 sendmsg -22
+write ready 1 space 4096
+receive 20000 size 4 from -35/16 msg -35/16/0
+receive 80 size 0 from 0/0 msg 0/0/80
+receive 81 size 4 from -102/16 msg -102/16/0
+receive 82 size 4 from -35/16 msg -35/16/0
+receive 84 size 4 from -35/16 msg -35/16/0
+receive 88 size 4 from -35/16 msg -35/16/0
+receive 90 size 4 from -35/16 msg -35/16/0
+receive a0 size 4 from -35/16 msg -35/16/0
+receive c0 size 4 from -35/16 msg -35/16/0
+receive 80 size 4 from -35/16 msg -35/16/0
+receive 180 size 4 from -35/16 msg -35/16/0
+receive 280 size 4 from -35/16 msg -35/16/0
+receive 480 size 4 from -35/16 msg -35/16/0
+receive 880 size 4 from -35/16 msg -35/16/0
+receive 1080 size 4 from -35/16 msg -35/16/0
+receive 2080 size 4 from -35/16 msg -35/16/0
+receive 4080 size 4 from -35/16 msg -35/16/0
+receive 8080 size 4 from -35/16 msg -35/16/0
+receive 10080 size 4 from -35/16 msg -35/16/0
+receive 20080 size 4 from -35/16 msg -35/16/0
+receive 40080 size 4 from -35/16 msg -35/16/0
+receive 80080 size 4 from -35/16 msg -35/16/0
+receive 100080 size 4 from -35/16 msg -35/16/0
+receive 200080 size 4 from -35/16 msg -35/16/0
+receive 400080 size 4 from -35/16 msg -35/16/0
+receive 800080 size 4 from -35/16 msg -35/16/0
+receive 1000080 size 4 from -35/16 msg -35/16/0
+receive 2000080 size 4 from -35/16 msg -35/16/0
+receive 4000080 size 4 from -35/16 msg -35/16/0
+receive 8000080 size 4 from -35/16 msg -35/16/0
+receive 10000080 size 4 from -35/16 msg -35/16/0
+receive 20000080 size 4 from -35/16 msg -35/16/0
+receive 40000080 size 4 from -35/16 msg -35/16/0
+receive 80000080 size 4 from -35/16 msg -35/16/0
+option 1001 0/4096
+option 1002 0/32768
+option 1003 0/2048
+option 1004 0/1
+option 1020 0/0
+option 1024 0/0
+option 1112 0/0
+option 1008 0/3
+option 1007 0/0
+option 1022 0/0
+option 2 -42/-1
+set 1234 length 3 result -22 size 32768
+set 1234 length 8 result 0 size 1234
+set 0 length 4 result -22 size 1234
+set -1 length 4 result -22 size 1234
+set 8388609 length 4 result 0 size 8388608
+set 8388609 length 4 result -55 size 8388608
+set 8388608 length 4 result 0 size 8388608
+set 4096 length 4 result 0 size 4096

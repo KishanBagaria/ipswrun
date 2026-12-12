@@ -78,23 +78,45 @@ func (d *datagrams) accountQueue(m *Machine) {
 	if err == nil && len(room) == 4 {
 		d.payload = int(le.Uint32(room))
 		for _, msg := range d.messages {
-			d.memory += d.charge(len(msg.data))
+			d.memory += d.charge(msg)
 		}
 	}
+}
+
+func (m datagram) bytes() int {
+	n := len(m.data)
+	if !m.stripped {
+		n += len(address(m.from))
+	}
+	if m.with != nil {
+		n += m.with.size
+	}
+	return n
 }
 
 // sbappendaddr adds an address mbuf even for an empty datagram. sosend
 // uses a cluster when the payload exceeds MHLEN. Measured for all lengths
 // through 2048 on macOS 27.2.1.
 // limit(unmeasured): Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters.
-func (d *datagrams) charge(size int) int {
+func (d *datagrams) charge(m datagram) int {
 	if d.payload <= 0 {
 		return 0
 	}
-	if size > d.payload {
-		return 2*bufferMost + clusterSize
+	memory := bufferMost
+	if len(m.data) > d.payload {
+		memory += clusterSize
 	}
-	return 2 * bufferMost
+	if !m.stripped {
+		memory += bufferMost
+	}
+	if m.with != nil {
+		memory += bufferMost
+		// sockargs doubles the descriptor area before allocating.
+		if 2*m.with.size-besideHeader > d.payload {
+			memory += clusterSize
+		}
+	}
+	return memory
 }
 
 // sbspace compares both budgets before allocating the next record. One

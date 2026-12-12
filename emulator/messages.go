@@ -89,6 +89,56 @@ func sysRecvmsg(p *Process, a []uint64) int64 {
 	return p.socketReceiveInto(f, &pipeOp{f: f, into: p.stretches(h), flags: a[2], message: a[1]})
 }
 
+// sendRights follows sockargs and unp_internalize. The mbuf needs room
+// for a fileglob pointer in place of every 32-bit descriptor, but the
+// length charged to the socket is still the original control length.
+func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
+	if h.beside == 0 {
+		return nil, 0
+	}
+	if h.room < besideHeader || h.room > besideHeader+(clusterSize-besideHeader)/2 {
+		return nil, -eINVAL
+	}
+	b := p.read(h.beside, uint64(h.room))
+	if le.Uint32(b) != h.room || le.Uint32(b[4:]) != levelSocket || le.Uint32(b[8:]) != rightsKind {
+		return nil, -eINVAL
+	}
+	files := make([]fd, (h.room-besideHeader)/4)
+	for i := range files {
+		n := uint64(le.Uint32(b[besideHeader+4*i:]))
+		files[i] = p.fds[n]
+		switch files[i].(type) {
+		case nil:
+			return nil, -eBADF
+		case *userKqueue, *semFD, *fseWatcher:
+			return nil, -eINVAL // fg_sendable in kern_descrip.c
+		}
+		// limit(unmeasured): XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured.
+		const guardSocketIPC = 1 << 2
+		if p.guards[n]&guardSocketIPC != 0 {
+			p.unimplemented("SCM_RIGHTS guard exception for GUARD_SOCKET_IPC", a)
+			return nil, -eNOSYS
+		}
+	}
+	for i, file := range files {
+		dup, err := duplicateFD(file)
+		if err != nil {
+			for _, held := range files[:i] {
+				p.dropFD(held)
+			}
+			return nil, hostErrno(err)
+		}
+		files[i] = dup
+	}
+	return &rights{files: files, size: int(h.room)}, 0
+}
+
+func (r *rights) discard(p *Process) {
+	for _, file := range r.files {
+		p.dropFD(file)
+	}
+}
+
 // XNU sopeek_scm_rights zeroes all descriptor slots in the copy. Only a
 // consuming receive externalizes the record and installs new descriptors.
 func (p *Process) takeRights(op *pipeOp, with *rights) int64 {
@@ -107,9 +157,7 @@ func (p *Process) takeRights(op *pipeOp, with *rights) int64 {
 		next = p.allocFD(next) + 1
 	}
 	if next > limit {
-		for _, file := range with.files {
-			p.dropFD(file)
-		}
+		with.discard(p)
 		if p.fdRoom == fdRoomUnknown {
 			p.unimplemented("descriptor table size missing from an older snapshot", nil)
 			return -eNOSYS

@@ -822,7 +822,7 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 				continue
 			}
 			told := f.told(p, n.event.filter)
-			if n.idleDatagram(f, told) || edge && !n.fresh && n.seen == told {
+			if n.idleLocalRead(f, told) || edge && !n.fresh && n.seen == told {
 				continue
 			}
 			count++

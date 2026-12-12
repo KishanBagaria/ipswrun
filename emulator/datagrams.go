@@ -75,7 +75,7 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 
 func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
 	f.sock.lastPID = p.pid
-	n := p.datagramSend(f, data, flags, 0, 0)
+	n := p.datagramSend(f, data, flags, 0, 0, nil)
 	if written && n > 0 { // FWASWRITTEN in XNU sys_generic.c, unlike send(2)
 		f.flags |= flagWritten
 	}
@@ -88,9 +88,9 @@ func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
 	}
 	f.sock.lastPID = p.pid
 	if a[2] > datagramMost { // too long to be sent: what it holds is not read
-		return p.datagramSend(f, make([]byte, datagramMost+1), a[3], a[4], a[5])
+		return p.datagramSend(f, make([]byte, datagramMost+1), a[3], a[4], a[5], nil)
 	}
-	return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5])
+	return p.datagramSend(f, p.read(a[1], a[2]), a[3], a[4], a[5], nil)
 }
 
 func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
@@ -98,11 +98,19 @@ func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64
 		return -ePERM
 	}
 	f.sock.lastPID = p.pid
-	if h.beside != 0 {
-		p.unimplemented("something beside the bytes of a message sent over a datagram socket", a)
-		return -eNOSYS
+	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
+		return errno
 	}
-	return p.datagramSend(f, p.readMessage(h), a[2], h.name, uint64(h.nameSize))
+	data := p.readMessage(h)
+	with, errno := p.sendRights(h, a)
+	if errno != 0 {
+		return errno
+	}
+	n := p.datagramSend(f, data, a[2], h.name, uint64(h.nameSize), with)
+	if n < 0 && with != nil {
+		with.discard(p)
+	}
+	return n
 }
 
 func (d *datagrams) receive(p *Process, f *socketFD, op *pipeOp) int64 {
@@ -130,8 +138,8 @@ func (d *datagrams) shutdown(p *Process, s *socket, a []uint64) int64 {
 	}
 	if how != 1 {
 		d.flushReceive()
-		d.messages, d.bytes, d.memory = nil, 0, 0
 		s.cantReceive = true
+		d.discardQueue(p)
 		s.tell(true, false)
 	}
 	if how != 0 {
@@ -292,9 +300,11 @@ func (d *datagrams) writeUnreadable(p *Process, f *socketFD, _ []uint64) int64 {
 }
 
 type datagram struct {
-	data []byte
-	from []byte // the sender's address as it was bound, nil of one with no name
-	eor  bool   // M_EOR on the final packet buffer
+	data     []byte
+	from     []byte // the sender's address as it was bound, nil of one with no name
+	eor      bool   // M_EOR on the final packet buffer
+	with     *rights
+	stripped bool // address and control consumed before a failed unp_externalize
 }
 
 // address is a socket's address as it is said: the one it was bound to, or the 16 bytes of one
@@ -377,6 +387,16 @@ func (p *Process) datagramConnect(s *socket, path string) int64 {
 	return 0
 }
 
+func (d *datagrams) discardQueue(p *Process) {
+	messages := d.messages
+	d.messages, d.bytes, d.memory = nil, 0, 0
+	for _, m := range messages {
+		if m.with != nil {
+			m.with.discard(p)
+		}
+	}
+}
+
 // datagramClosed is the last descriptor of a datagram socket closing: what waited in it is
 // gone, and those that sent to it when none was named send to nobody now and have that to
 // say (ECONNRESET, as measured of the other of a pair).
@@ -388,14 +408,15 @@ func (p *Process) datagramClosed(s *socket) {
 		od := other.proto.(*datagrams)
 		od.to, od.reset = nil, true
 	}
-	d.from, d.messages, d.bytes, d.memory, d.closed = nil, nil, 0, 0, true
+	d.from, d.closed = nil, true
+	d.discardQueue(p)
 }
 
 // datagramSend sends one message: to the address named, or to the socket connected to. As
 // measured: with nobody to send to it is EDESTADDRREQ, more than 2048 bytes EMSGSIZE, an
 // address named by one that is connected EISCONN, and a socket with no room ENOBUFS, at once
 // and without waiting. From the source: what went wrong before is said first, and once.
-func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64) int64 {
+func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64, with *rights) int64 {
 	s := f.sock
 	d := s.proto.(*datagrams)
 	// sosend rejects MSG_OOB on datagrams. Only MSG_EOR travels with
@@ -416,6 +437,12 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 		return -eDESTADDRREQ
 	case len(data) > datagramMost:
 		return -eMSGSIZE
+	case with != nil && len(data)+with.size > datagramMost:
+		if f.flags&flagNonblock != 0 || flags&messageNBIO != 0 {
+			return -eAGAIN
+		}
+		p.unimplemented("blocking local datagram larger than SO_SNDBUF including control data", nil)
+		return -eNOSYS
 	case addr != 0 && d.to != nil:
 		return -eISCONN
 	}
@@ -435,7 +462,8 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 	// sbappendaddr queues the sender's address even for a zero-byte write
 	// (localdgzero.c). That record takes space and wakes readers.
 	q := to.proto.(*datagrams)
-	need := len(data) + len(address(d.name))
+	msg := datagram{data: data, from: d.name, eor: flags&messageEOR != 0, with: with}
+	need := msg.bytes()
 	room := q.takes
 	if room == 0 {
 		room = datagramRoom
@@ -454,8 +482,16 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 	if q.payload < 0 {
 		least, most := 0, 0
 		for _, m := range q.messages {
-			least += 2 * bufferLeast
-			most += 2 * bufferMost
+			buffers := 1
+			if !m.stripped {
+				buffers++
+			}
+			if m.with != nil {
+				buffers++
+				most += clusterSize
+			}
+			least += buffers * bufferLeast
+			most += buffers * bufferMost
 			if len(m.data) > 0 {
 				most += clusterSize
 			}
@@ -468,8 +504,8 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 			return -eNOSYS
 		}
 	}
-	q.memory += q.charge(len(data))
-	q.messages = append(q.messages, datagram{data: data, from: d.name, eor: flags&messageEOR != 0})
+	q.memory += q.charge(msg)
+	q.messages = append(q.messages, msg)
 	q.bytes += need
 	to.tell(true, false)
 	p.socketChanged(to)
@@ -523,6 +559,21 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 		return 0, false
 	}
 	m := d.messages[0]
+	// soreceive_addr and soreceive_ctl detach the leading mbufs before
+	// externalizing descriptors or copying payload bytes. Either can fail
+	// while leaving just the payload queued (dgrights.c).
+	if op.flags&messagePeek == 0 && !m.stripped {
+		rest := datagram{data: m.data, eor: m.eor, stripped: true}
+		d.messages[0] = rest
+		d.bytes -= m.bytes() - rest.bytes()
+		d.memory -= d.charge(m) - d.charge(rest)
+	}
+	if m.with != nil {
+		if err := p.takeRights(op, m.with); err != 0 {
+			p.socketChanged(s)
+			return err, true
+		}
+	}
 	n := min(uint64(len(m.data)), op.room)
 	p.put(op, m.data[:n])
 	op.done = int64(n)
@@ -533,18 +584,22 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 	} else if m.eor {
 		op.marks |= messageEOR
 	}
-	op.from, op.named = m.from, true
+	op.from, op.named = m.from, !m.stripped
 	// recvfrom: whom it is from, as much as there is room for, and how long all of it is, as
 	// measured; with nowhere to say how long, nothing.
 	if op.address != 0 && op.length != 0 && op.message == 0 {
-		from := address(m.from)
-		p.write(op.address, from[:min(len(from), int(p.u32(op.length)))])
+		var from []byte
+		if !m.stripped {
+			from = address(m.from)
+			p.write(op.address, from[:min(len(from), int(p.u32(op.length)))])
+		}
 		p.write(op.length, le32(uint32(len(from))))
 	}
 	if op.flags&messagePeek == 0 {
+		d.bytes -= d.messages[0].bytes()
+		d.memory -= d.charge(d.messages[0])
+		d.messages[0] = datagram{}
 		d.messages = d.messages[1:]
-		d.bytes -= len(m.data) + len(address(m.from))
-		d.memory -= d.charge(len(m.data))
 		p.socketChanged(s)
 	}
 	return p.received(op), true

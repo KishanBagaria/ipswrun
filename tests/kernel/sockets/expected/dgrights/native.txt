@@ -1,0 +1,52 @@
+send 1/1 = 1
+held -35 released 0
+send 1/1 = 1
+held -35 released 0
+send 0/0 = 0
+queue 28 memory 1536 readable 28 first 0
+receive 0 first 0 flags 82 name 16 control 12 header 12/ffff/1
+receive 0 first 0 flags 80 name 16 control 12 header 12/ffff/1
+queue 0 memory 0 readable 0 first 0
+send 1/1 = 1
+queue 33 memory 1536 readable 33 first 1
+receive 1 first 116 flags 82 name 16 control 16 header 16/ffff/1
+receive 1 first 116 flags 80 name 16 control 16 header 16/ffff/1
+queue 0 memory 0 readable 0 first 0
+send 2/2 = 2
+queue 38 memory 1536 readable 38 first 2
+receive 2 first 116 flags a2 name 16 control 16 header 20/ffff/1
+receive 2 first 116 flags 80 name 16 control 20 header 20/ffff/1
+queue 0 memory 0 readable 0 first 0
+send 34/3 = 3
+queue 167 memory 1536 readable 167 first 3
+receive 2 first 116 flags b2 name 16 control 16 header 148/ffff/1
+receive 2 first 116 flags 90 name 16 control 148 header 148/ffff/1
+queue 0 memory 0 readable 0 first 0
+send 35/4 = 4
+queue 172 memory 3584 readable 172 first 4
+receive 2 first 116 flags b2 name 16 control 16 header 152/ffff/1
+receive 2 first 116 flags 90 name 16 control 152 header 152/ffff/1
+queue 0 memory 0 readable 0 first 0
+send 1/0 = 0
+receive 0 first 0 flags 90 name 16 control 16 header 16/ffff/1
+send 1/2048 = -35
+queue 0 memory 0 readable 0 first 0
+receive error 35
+send 1/1 = -9
+send 1/1 = -22
+send 1/1 = 1
+transferred NECP client -2
+send 255/1 = -22
+send 1/1 = -55
+send 1/0 = 0
+queue 32 memory 1536 readable 32 first 0
+receive 0 first 0 flags 80 name 16 control 16 header 16/ffff/1
+send 1/4 = 4
+bad output -14 installed 1
+queue 4 memory 512 readable 4 first 4
+receive 4 first 116 flags 80 name 0 control 0
+send 2/4 = 4
+receive error 24
+queue 4 memory 512 readable 4 first 4
+receive 4 first 116 flags 80 name 0 control 0
+queue 0 memory 0 readable 0 first 0

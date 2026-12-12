@@ -857,10 +857,13 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 		}
 	}
 	switch {
-	case op.message != 0:
-		h := p.messageHeader(op.message)
+	case op.message != 0 || op.list != nil:
+		var h messageHeader
+		if op.message != 0 {
+			h = p.messageHeader(op.message)
+		}
 		marks := uint32(op.flags)
-		if h.beside != 0 && h.room != 0 { // as much of what comes beside as there is room for, and that it was cut short (MSG_CTRUNC)
+		if op.list != nil || h.beside != 0 && h.room != 0 {
 			var beside []byte
 			switch asks := u.kept[[2]uint64{levelSocket, optionStamp}] != 0; {
 			case asks && d.stamp == nil:
@@ -877,11 +880,14 @@ func (p *Process) udpTryReceive(op *pipeOp) (int64, bool) {
 				beside = append(beside, d.contStamp...)
 			}
 			beside = append(beside, d.beside...)
-			d.beside = beside
-			fits := min(len(d.beside), int(h.room))
-			p.write(h.beside, d.beside[:fits])
+			if op.list != nil {
+				op.list.from, op.beside = from, beside
+				return op.done, true
+			}
+			fits := min(len(beside), int(h.room))
+			p.write(h.beside, beside[:fits])
 			p.write(op.message+40, le32(uint32(fits)))
-			if fits < len(d.beside) {
+			if fits < len(beside) {
 				marks |= 0x20
 			}
 		}

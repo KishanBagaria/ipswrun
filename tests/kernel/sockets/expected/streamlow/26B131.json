@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "set 0 result -22 low 1\nset -1 result -22 low 1\nset 1000000 result 0 low 8192\nset 5 result 0 low 5\nbelow buffer 8192 low 5 queued 3 select 0 poll 0 kqueue -1/-1/-1\npeek -35 dontwait 3 nbio -35 waitall -35\nread -35 short 2\nthreshold buffer 8192 low 5 queued 5 select 1 poll 1 kqueue 5/5/-1\nwaitall above threshold -35\nshrunk buffer 2 low 2 queued 5 select 1 poll 1 kqueue 5/5/5\ngrown buffer 7 low 2 queued 5 select 1 poll 1 kqueue 5/5/-1\nread above threshold 5\npeer shutdown buffer 7 low 2 queued 1 select 1 poll 11 kqueue 1/1/1\nlast byte 1\neof buffer 7 low 2 queued 0 select 1 poll 11 kqueue 0/0/0\nflushed 0 resized 0 reset 4\nclear 0 initial -1 lower -1 write 4 repeat 4 raise -1 lower -1 readd 4 high -1 enable 4\nclear 1 initial -1 lower -1 write 4 repeat -1 raise -1 lower -1 readd 4 high -1 enable 4\ndelayed flags 0 nonblock 0 buffer 8 received 6 left 0\ndelayed flags 40 nonblock 0 buffer 8 received 6 left 0\ndelayed flags 40 nonblock 1 buffer 2 received 6 left 0\ndelayed flags c0 nonblock 1 buffer 8 received 6 left 0\n",
+  "version": "27.2.1"
+}

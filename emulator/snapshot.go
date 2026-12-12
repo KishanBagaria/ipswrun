@@ -546,6 +546,7 @@ type snapSocket struct {
 	Told       [2]uint64
 	Flushed    bool
 	WasResized bool
+	ReceiveLow int
 	Lone       bool
 	Name       []byte
 	Bound      bool
@@ -658,6 +659,8 @@ type snapPipeOp struct {
 	Marks      uint32
 	FileIDs    []uint32
 	BesideSize int
+	BatchAt    uint64
+	BatchCount uint64
 	Message    uint64
 	Beside     []byte
 	Truncated  bool
@@ -2699,8 +2702,17 @@ func (e *snapEncoder) encodeLocalBase(ss *snapSocket, lb *localBase) {
 	ss.OptShut = lb.optionsWhenShut
 }
 
+func (e *snapEncoder) encodeRights(r *rights) snapRights {
+	ids := make([]uint32, len(r.files))
+	for i, f := range r.files {
+		ids[i] = e.fdID(f)
+	}
+	return snapRights{FDIDs: ids, At: r.at, Size: r.size}
+}
+
 func (e *snapEncoder) encodeLocalStream(ss *snapSocket, l *localStream) {
 	e.encodeLocalBase(ss, &l.localBase)
+	ss.ReceiveLow = l.receiveLow
 	ss.Lone = l.lone
 	ss.Listening = l.listening
 	ss.Backlog = l.backlog
@@ -2712,11 +2724,7 @@ func (e *snapEncoder) encodeLocalStream(ss *snapSocket, l *localStream) {
 		if r == nil {
 			continue
 		}
-		fids := make([]uint32, len(r.files))
-		for i, f := range r.files {
-			fids[i] = e.fdID(f)
-		}
-		ss.Rights = append(ss.Rights, snapRights{FDIDs: fids, At: r.at, Size: r.size})
+		ss.Rights = append(ss.Rights, e.encodeRights(r))
 	}
 	ss.PeerCred = slices.Clone(l.peerCred)
 	ss.ListenCred = slices.Clone(l.listenCred)
@@ -2750,6 +2758,10 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		dgs := make([]snapDatagram, len(pr.messages))
 		for i, m := range pr.messages {
 			dgs[i] = toSnapDatagram(m)
+			if m.with != nil {
+				r := e.encodeRights(m.with)
+				dgs[i].With = &r
+			}
 		}
 		dg := &snapDatagrams{
 			Messages: dgs,
@@ -3333,6 +3345,10 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 				Setting: slices.Clone(po.setting), From: slices.Clone(po.from), Named: po.named,
 				Marks: po.marks, BesideSize: po.besideSize, Message: po.message,
 				Beside: slices.Clone(po.beside), Truncated: po.truncated,
+			}
+			if po.list != nil {
+				// recvmsg_x can sleep only before the first record.
+				spo.BatchAt, spo.BatchCount = po.list.at, po.list.count
 			}
 			for _, f := range po.files {
 				spo.FileIDs = append(spo.FileIDs, e.fdID(f))
@@ -5070,9 +5086,18 @@ func (d *snapDecoder) decodeLocalBase(sk *snapSocket) localBase {
 	}
 }
 
+func (d *snapDecoder) decodeRights(r snapRights) *rights {
+	files := make([]fd, len(r.FDIDs))
+	for i, id := range r.FDIDs {
+		files[i] = d.fds[id]
+	}
+	return &rights{files: files, at: r.At, size: r.Size}
+}
+
 func (d *snapDecoder) decodeLocalStream(sk *snapSocket) localStream {
 	ls := localStream{
 		localBase:  d.decodeLocalBase(sk),
+		receiveLow: sk.ReceiveLow,
 		lone:       sk.Lone,
 		listening:  sk.Listening,
 		backlog:    sk.Backlog,
@@ -5082,11 +5107,7 @@ func (d *snapDecoder) decodeLocalStream(sk *snapSocket) localStream {
 		defunct:    sk.Defunct,
 	}
 	for _, r := range sk.Rights {
-		fids := make([]fd, len(r.FDIDs))
-		for i, fid := range r.FDIDs {
-			fids[i] = d.fds[fid]
-		}
-		ls.rights = append(ls.rights, &rights{files: fids, at: r.At, size: r.Size})
+		ls.rights = append(ls.rights, d.decodeRights(r))
 	}
 	for _, psid := range sk.PendingIDs {
 		ls.pending = append(ls.pending, d.sockets[psid])
@@ -5123,6 +5144,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			msgs := make([]datagram, len(sk.Datagram.Messages))
 			for i, m := range sk.Datagram.Messages {
 				msgs[i] = fromSnapDatagram(m)
+				if m.With != nil {
+					msgs[i].with = d.decodeRights(*m.With)
+				}
 			}
 			dg.messages = msgs
 			dg.bytes = sk.Datagram.Bytes
@@ -5889,6 +5913,9 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				setting: slices.Clone(po.Setting), from: slices.Clone(po.From), named: po.Named,
 				marks: po.Marks, besideSize: po.BesideSize, message: po.Message,
 				beside: slices.Clone(po.Beside), truncated: po.Truncated,
+			}
+			if po.BatchCount != 0 {
+				op.list = &messageList{at: po.BatchAt, count: po.BatchCount}
 			}
 			for _, fid := range po.FileIDs {
 				op.files = append(op.files, d.fds[fid])

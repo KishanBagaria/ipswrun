@@ -32,3 +32,40 @@ func TestDatagramRoomFromGetters(t *testing.T) {
 		}
 	}
 }
+
+func TestDatagramRightsSnapshot(t *testing.T) {
+	// One record lost its header during a failed copyout. Another owns
+	// two references to the same pipe, which must stay shared on restore.
+	pipeEnd := &pipeFD{}
+	q := &datagrams{messages: []datagram{
+		{data: []byte("data"), stripped: true},
+		{eor: true, with: &rights{size: 20, files: []fd{pipeEnd, pipeEnd}}},
+	}}
+	for _, message := range q.messages {
+		q.bytes += message.bytes()
+	}
+	e := snapEncoder{fdIDs: map[fd]uint32{}}
+	saved := e.encodeSocket(&socket{proto: q}, 1)
+	if len(e.fdQueue) != 1 || e.fdQueue[0] != pipeEnd {
+		t.Fatal("queued pipe did not enter the snapshot once")
+	}
+	m := &Machine{clock: &clock{}}
+	m.cfg.KernelReading = func(string, func([]byte) ([]byte, error)) ([]byte, error) {
+		return le32(288), nil
+	}
+	end := &pipeFD{refFD: refFD{refs: 3}}
+	d := snapDecoder{m: m, sockets: map[uint32]*socket{1: {}}, fds: map[uint32]fd{1: end}}
+	d.decodeSocket(&saved)
+	got := d.sockets[1].proto.(*datagrams)
+	if got.bytes != 40 || got.memory != 2048 || !got.messages[0].stripped || !got.messages[1].eor {
+		t.Fatalf("restored queue: %+v", got)
+	}
+	r := got.messages[1].with
+	if r == nil || r.size != 20 || len(r.files) != 2 || r.files[0] != end || r.files[1] != end {
+		t.Fatalf("restored rights: %+v", r)
+	}
+	got.discardQueue(&Process{m: m})
+	if end.refs != 1 || got.bytes != 0 || got.memory != 0 || len(got.messages) != 0 {
+		t.Fatalf("discard left %d references and queue %+v", end.refs, got)
+	}
+}

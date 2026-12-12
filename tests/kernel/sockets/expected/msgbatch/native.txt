@@ -1,0 +1,38 @@
+empty -35 first 99 7 0 0 second 99 left -35
+0 batch 2 first 2 0 0 0 second 6 left 4
+1 batch 2 first 0 0 0 0 second 6 left 4
+2 batch -40 first 99 7 0 0 second 99 left 4
+3 batch -40 first 5 0 0 0 second 99 left 4
+4 batch -14 first 5 0 0 0 second 99 left 4
+5 batch -14 first 99 7 0 0 second 99 left 4
+6 batch 2 first 5 0 0 0 second 6 left 4
+7 batch 2 first 5 0 16 0 second 6 left 4
+8 batch 2 first 5 0 11 12 second 6 left 4
+9 batch -14 first 99 7 0 0 second 99 left 4
+end 0 first 99 7 0 0 second 99 left 0
+empty -35 first 99 7 0 0 second 99 left -35
+0 batch 1 first 2 0 0 0 second 99 left -35
+1 batch 1 first 0 0 0 0 second 99 left -35
+2 batch -40 first 99 7 0 0 second 99 left -35
+3 batch 1 first 8 0 0 0 second 99 left -35
+4 batch 1 first 8 0 0 0 second 99 left -35
+5 batch -14 first 99 7 0 0 second 99 left -35
+6 batch 1 first 8 0 0 0 second 99 left -35
+7 batch 1 first 8 0 0 0 second 99 left -35
+8 batch 1 first 8 0 11 12 second 99 left -35
+9 batch -14 first 99 7 0 0 second 99 left -35
+end 0 first 99 7 0 0 second 99 left 0
+rights sent 2 got 2 controls 16 0 pipe 1
+rights sent 2 got 2 controls 16 0 pipe 1
+tcp 1 first 2 0 0 0 second 99 left -35
+address 1
+named 1 first 8 0 0 0 second 99 left -35
+skip -1
+flags -14
+zero -22
+oversize 1
+before oversize 1 first 8 0 0 0 second 99 left -35
+control -14
+before fault -35 first 99 7 0 0 second 99 left -35
+large 1025
+partial 1 received prefix 1

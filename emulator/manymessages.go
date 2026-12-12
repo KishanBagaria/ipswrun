@@ -9,22 +9,27 @@ package emulator
 
 const (
 	manyHeader   = 56      // a struct msghdr_x
-	manyMost     = 1024    // UIO_MAXIOV: more messages than this are not asked for
+	manyMost     = 1024    // UIO_MAXIOV: receive count and iovec limit
 	manyAtOnce   = 256     // kern.ipc.maxrecvmsgx: more than this are not received in one call
 	messageNBIO  = 0x20000 // MSG_NBIO: not to wait, as the kernel asks of itself
 	associateAny = 0       // SAE_ASSOCID_ANY
 	associateAll = 0xffffffff
 )
 
-// messageList is the rest of a recvmsg_x whose first message had to be waited for: where its
-// messages are described and how many there are.
+// messageList holds one detached record. Its first instance also carries
+// the output array across a wait. present distinguishes an empty record from EOF.
 type messageList struct {
-	at    uint64
-	count uint64
+	at         uint64
+	count      uint64
+	data, from []byte
+	present    bool
 }
 
-// datagramWaits says whether a datagram socket has a datagram to be received.
-func datagramWaits(s *socket) bool {
+// Another local control record starts a new message even on a stream.
+func recordWaits(s *socket) bool {
+	if l := s.local(); l != nil {
+		return len(l.rights) > 0 || len(s.data) > 0
+	}
 	if u := s.udpProto(); u != nil {
 		return len(u.waiting) > 0
 	}
@@ -44,167 +49,183 @@ func sendsAtOnce(s *socket) bool {
 	return false
 }
 
-// sysSendmsgX is sendmsg_x(socket, messages, how many, how): each message sent as sendmsg
-// sends it, and how many were. As measured: none is 0; a connected datagram socket's are all
-// read before any is sent, so that one whose bytes are nowhere is EFAULT with nothing sent,
-// and one after the first with no places for bytes ends the call with nothing sent and the
-// number before it as the answer; a socket connected to nobody sends each to the address its
-// message names. From the source, and not measured: after the first is sent, that the next
-// would wait, is too long or has no places for bytes is no error, and the answer is how many
-// went. One that would have to wait stops the run.
+// internalize_user_msg_x and recvmsg_x copy the entire extended header,
+// then validate the vectors and their aggregate signed length.
+func (p *Process) batchHeader(at uint64) (messageHeader, []stretch, uint64, int64) {
+	h := p.messageHeader(at)
+	p.u64(at + 48)
+	if h.count == 0 || h.count > manyMost {
+		return h, nil, 0, -eMSGSIZE
+	}
+	parts := p.stretches(h)
+	var size uint64
+	for _, part := range parts {
+		if part.size > 1<<63-1-size {
+			return h, nil, 0, -eINVAL
+		}
+		size += part.size
+	}
+	return h, parts, size, 0
+}
+
+// A connected datagram batch wakes readers only after all its messages
+// have arrived. Likewise a reader takes its whole batch before waking peers.
+func (m *Machine) holdSocketChanges() func() {
+	if m.held != nil {
+		return func() {}
+	}
+	var held []uint64
+	m.held = &held
+	return func() {
+		m.held = nil
+		for _, id := range held {
+			m.streamChanged(id)
+		}
+	}
+}
+
+// XNU sendit_x gathers connected datagrams before sending any, ignoring
+// their destination fields. A bad iovec count aborts the whole list but
+// reports the prefix count; a datagram over the high-water mark instead
+// ends the list and sends the prefix (manymsgs.c, msgbatch.c).
 func sysSendmsgX(p *Process, a []uint64) int64 {
+	count, flags := uint64(uint32(a[2])), uint64(uint32(a[3]))
+	if flags&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	f, errno := p.socketOf(a[0])
 	if errno != 0 {
 		return errno
 	}
-	count := a[2]
-	if count == 0 {
-		return 0
-	}
-	// From the source and not measured but for MSG_OOB and MSG_EOR: a list sent at once is to
-	// be asked for in no way but not to wait (sosend_list).
-	if sendsAtOnce(f.sock) && a[3]&^(messageDontWait|messageNBIO) != 0 {
-		return -eINVAL
-	}
-	if count > manyMost {
-		p.unimplemented("sendmsg_x of more than 1024 messages", a)
-		return -eNOSYS
-	}
-	valid := func(h messageHeader) bool { return int32(h.count) > 0 && h.count <= 1024 }
-	if sendsAtOnce(f.sock) {
-		for i := uint64(0); i < count; i++ {
-			h := p.messageHeader(a[1] + manyHeader*i)
-			switch {
-			case !valid(h) && i == 0:
-				return -eMSGSIZE
-			case !valid(h):
-				return int64(i)
-			case h.name != 0 || h.beside != 0:
-				p.unimplemented("sendmsg_x by a connected datagram socket to an address or with something beside the bytes", a)
-				return -eNOSYS
-			}
-			p.readMessage(h)
+	batch := sendsAtOnce(f.sock)
+	if batch {
+		limit := uint64(datagramMost)
+		if u := f.sock.udpProto(); u != nil {
+			limit = uint64(u.sends)
 		}
-		// Whoever waits to receive is woken once all of them are there, and has them all.
-		p.m.held = &[]uint64{}
-		defer func() {
-			held := *p.m.held
-			p.m.held = nil
-			for _, id := range held {
-				p.m.streamChanged(id)
+		for i := uint64(0); i < count; i++ {
+			h, parts, size, err := p.batchHeader(a[1] + manyHeader*i)
+			if err == -eMSGSIZE && i != 0 {
+				return int64(i)
 			}
-		}()
+			if err != 0 {
+				return err
+			}
+			if size > limit {
+				if i == 0 {
+					return -eMSGSIZE
+				}
+				count = i
+				break
+			}
+			for _, part := range parts {
+				p.read(part.addr, part.size)
+			}
+			if h.beside != 0 && h.room != 0 {
+				// sockargs expands 32-bit descriptors to pointers in one 2 KiB cluster.
+				if h.room < besideHeader || besideHeader+2*(uint64(h.room)-besideHeader) > 2048 {
+					return -eINVAL
+				}
+				p.read(h.beside, uint64(h.room))
+			}
+		}
+		if flags&^(messageDontWait|messageNBIO) != 0 {
+			return -eINVAL
+		}
+		defer p.m.holdSocketChanges()()
 	}
-	// Treating MSG_NBIO from the caller as non-blocking is from the source (sosend) and not measured.
-	waits, how := f.flags&flagNonblock == 0 && a[3]&(messageDontWait|messageNBIO) == 0, (a[3]&^messageNBIO)|messageDontWait
-	if f.sock.udpProto() != nil { // which never waits to send, and is not asked not to
+	waits := f.flags&flagNonblock == 0 && flags&(messageDontWait|messageNBIO) == 0
+	how := flags&^messageNBIO | messageDontWait
+	if f.sock.udpProto() != nil {
 		how &^= messageDontWait
 	}
-	sent := int64(0)
 	for i := uint64(0); i < count; i++ {
 		at := a[1] + manyHeader*i
-		h := p.messageHeader(at)
-		r := int64(-eMSGSIZE)
-		if valid(h) {
-			size := uint64(0)
-			for _, part := range p.stretches(h) {
-				size += part.size
+		h, _, size, r := p.batchHeader(at)
+		if r == 0 {
+			if batch {
+				h.name, h.nameSize = 0, 0
+				if h.room == 0 {
+					h.beside = 0
+				}
 			}
 			r = f.sock.proto.sendmsg(p, f, h, []uint64{a[0], at, how})
-			if r >= 0 && uint64(r) < size {
-				p.unimplemented("sendmsg_x of a message that is only partly sent", a)
-				return -eNOSYS
-			}
-			if waits && (r == -eAGAIN || p.current.state == waiting) {
+			if waits && (r == -eAGAIN || r >= 0 && uint64(r) < size || p.current.state == waiting) {
 				p.unimplemented("sendmsg_x that has to wait", a)
 				return -eNOSYS
 			}
 		}
-		switch {
-		case r == -eNOSYS:
-			return r
-		case r < 0 && sent > 0 && (r == -eAGAIN || r == -eMSGSIZE || r == -eNOBUFS || r == -eINTR):
-			return sent
-		case r < 0:
+		if r < 0 {
+			if i != 0 && (r == -eAGAIN || r == -eMSGSIZE || r == -eNOBUFS || r == -eINTR) {
+				return int64(i)
+			}
 			return r
 		}
-		sent++
 	}
-	return sent
+	return int64(count)
 }
 
-// sysRecvmsgX is recvmsg_x(socket, messages, how many, how): the datagrams that wait, one into
-// each message, and how many there were. As measured: it waits for the first only, unless told
-// not to (EAGAIN); each message is told how many bytes it was given and marked with nothing,
-// cut short or not, and whom it was from where it has a place for that; no messages and more
-// than 1024 are EINVAL, and so is any way of asking but not to wait. From the source and not
-// measured: no more than 256 are received at once. Not done, and stopping: a socket that is
-// not of datagrams (a stream's bytes all go into the first message, as measured of what fits
-// there), a message with no places for bytes or with a place for what comes beside them, which
-// the kernel finds only after it has taken the datagrams.
+// soreceive_m_list removes complete records before even looking at the
+// caller's headers. A stream without control boundaries forms one record,
+// even when more than fits in the first iovec was queued.
 func sysRecvmsgX(p *Process, a []uint64) int64 {
 	f, errno := p.socketOf(a[0])
 	if errno != 0 {
 		return errno
 	}
-	count, flags := a[2], a[3]
-	switch {
-	case count == 0 || count > manyMost:
-		return -eINVAL
-	case flags&^(messageDontWait|messageNBIO) != 0:
+	count, flags := uint64(uint32(a[2])), uint64(uint32(a[3]))
+	if count == 0 || count > manyMost || flags&^(messageDontWait|messageNBIO) != 0 {
 		return -eINVAL
 	}
-	if _, ok := f.sock.proto.(*datagrams); !ok && f.sock.udpProto() == nil {
-		p.unimplemented("recvmsg_x of a socket that is not of datagrams", a)
-		return -eNOSYS
-	}
-	count = min(count, manyAtOnce) // limit(unmeasured): the most at once is from the source (somaxrecvmsgx)
-	if !p.readableAll(a[1], manyHeader*count) {
-		p.unimplemented("recvmsg_x with messages that are not all there", a)
+	switch f.sock.proto.(type) {
+	case *datagrams, *udp, *localStream, *tcp:
+	default:
+		p.unimplemented("recvmsg_x outside local sockets, UDP and TCP", a)
 		return -eNOSYS
 	}
 	if flags != 0 {
 		flags = messageDontWait
 	}
-	op, ok := p.listMessage(f, a[1], flags)
-	if !ok {
-		return -eNOSYS
-	}
+	defer p.m.holdSocketChanges()()
+	list := &messageList{at: a[1], count: min(count, manyAtOnce)}
+	op := &pipeOp{f: f, flags: flags, list: list, room: 1<<63 - 1}
 	r := p.socketReceiveInto(f, op)
 	if p.current.state == waiting && p.current.pipeOp == op {
-		op.list = &messageList{at: a[1], count: count}
 		return 0
 	}
-	op.list = &messageList{at: a[1], count: count}
 	return p.receivedList(op, r)
 }
 
-// listMessage is the receive of one message of a list, or that it is one not done here.
-func (p *Process) listMessage(f *socketFD, at, flags uint64) (*pipeOp, bool) {
-	h := p.messageHeader(at)
-	valid, room := int32(h.count) > 0 && h.count <= 1024 && h.beside == 0 && (h.name == 0 || h.nameSize != 0), uint64(0)
-	var into []stretch
-	if valid {
-		into = p.stretches(h)
-		for _, part := range into {
-			room += part.size
-		}
-	}
-	if !valid || room == 0 {
-		p.unimplemented("recvmsg_x with a message of no room for bytes, with a place for what comes beside them, or with a place of no length for a name", []uint64{at})
-		return nil, false
-	}
-	return &pipeOp{f: f, into: into, flags: flags, message: at}, true
-}
-
-// receivedList ends a recvmsg_x whose first message was given r bytes: that message is told
-// so, and the rest are given what waits, none of them waiting for more.
+// receivedList also runs when the first record arrives after a wait.
+// No subsequent record waits. XNU keeps ancillary records in a separate
+// list, advancing one entry for each packet while any remain.
 func (p *Process) receivedList(op *pipeOp, r int64) (got int64) {
-	if r < 0 {
+	if r < 0 || !op.list.present {
 		return r
 	}
-	// It may be the sender's call that this is the end of: memory of the receiver's that is
-	// not there is the receiver's EFAULT, as it is of a receive that did not wait.
+	f, list := op.f.(*socketFD), op.list
+	var records []*messageList
+	var controls [][]byte
+	for {
+		if op.named {
+			op.list.from = address(op.from)
+		}
+		records = append(records, op.list)
+		if len(op.beside) > 0 {
+			controls = append(controls, op.beside)
+		}
+		if uint64(len(records)) >= list.count || !recordWaits(f.sock) {
+			break
+		}
+		op = &pipeOp{f: f, flags: messageDontWait, list: &messageList{}, room: 1<<63 - 1}
+		r = p.socketReceiveInto(f, op)
+		if r < 0 {
+			return r
+		}
+		if !op.list.present {
+			break
+		}
+	}
 	prev := p.checkProt
 	p.checkProt = true
 	defer func() {
@@ -216,29 +237,43 @@ func (p *Process) receivedList(op *pipeOp, r int64) (got int64) {
 			got = -eFAULT
 		}
 	}()
-	f, list := op.f.(*socketFD), op.list
-	for got := uint64(0); ; {
-		at := list.at + manyHeader*got
-		p.write(at+44, le32(0))
-		p.write(at+48, le64(uint64(r)))
-		if got++; got == list.count {
-			return int64(got)
+	for i, record := range records {
+		at := list.at + manyHeader*uint64(i)
+		h, parts, size, err := p.batchHeader(at)
+		if err != 0 {
+			return err
 		}
-		if !datagramWaits(f.sock) { // what has gone wrong meanwhile is left for the next call: from the source
-			return int64(got)
+		// The output buffers can overlap the header. XNU copies back the
+		// original header with only the result fields changed.
+		header := p.read(at, manyHeader)
+		n := min(size, uint64(len(record.data)))
+		p.put(&pipeOp{into: parts}, record.data[:n])
+		if h.name != 0 && h.nameSize != 0 {
+			p.write(h.name, record.from[:min(int(h.nameSize), len(record.from))])
+			le.PutUint32(header[8:], uint32(len(record.from)))
 		}
-		next, ok := p.listMessage(f, at+manyHeader, messageDontWait)
-		if !ok {
-			return -eNOSYS
+		var marks uint32
+		if h.beside != 0 && h.room != 0 {
+			if t := f.sock.tcpProto(); t != nil && (t.stamps || t.service) {
+				p.unimplemented("recvmsg_x with TCP timestamp or service control data", nil)
+				return -eNOSYS
+			}
+			var control []byte
+			if i < len(controls) {
+				control = controls[i]
+			}
+			fits := min(int(h.room), len(control))
+			p.write(h.beside, control[:fits])
+			le.PutUint32(header[40:], uint32(fits))
+			if fits < len(control) {
+				marks = messageCut
+			}
 		}
-		switch r = p.socketReceiveInto(f, next); {
-		case r == -eAGAIN:
-			return int64(got)
-		case r < 0:
-			p.unimplemented("recvmsg_x that fails after its first message", []uint64{uint64(-r)})
-			return -eNOSYS
-		}
+		le.PutUint32(header[44:], marks)
+		le.PutUint64(header[48:], n)
+		p.write(at, header)
 	}
+	return int64(len(records))
 }
 
 // sysDisconnectx is disconnectx(socket, which association, which connection). As measured: a

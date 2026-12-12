@@ -171,6 +171,10 @@ netsrc	tests/kernel/sockets	macos,ios
 ifaces	tests/kernel/sockets	macos,ios
 routesock	tests/kernel/sockets	macos
 nowhere	tests/kernel/sockets	macos,ios
+eventops	tests/kernel/sockets	macos,ios
+msgbatch	tests/kernel/sockets	macos,ios
+streamlow	tests/kernel/sockets	macos,ios
+dgrights	tests/kernel/sockets	macos,ios
 dgflags	tests/kernel/sockets	macos,ios
 localbounds	tests/kernel/sockets	macos,ios
 pairtypes	tests/kernel/sockets	macos,ios

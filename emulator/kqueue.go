@@ -343,9 +343,14 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			// saved fields, even on an EV_ENABLE without EV_ADD.
 			n.event.fflags, n.event.data = c.fflags, c.data
 		}
-		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
+		if n.localRead(p.fds[c.ident]) {
+			// filt_sortouch saves even an EV_ENABLE's new NOTE_LOWAT
+			// parameters and tests readiness again.
+			n.event.fflags, n.event.data = c.fflags, c.data
 			n.fresh = true
-			n.armDatagram(p, p.fds[c.ident])
+			n.armLocalRead(p, p.fds[c.ident])
+		} else if c.flags&evAdd != 0 {
+			n.fresh = true
 		}
 	case filterMachport:
 		if c.flags&evAdd != 0 {
@@ -429,7 +434,7 @@ func (p *Process) newNote(n *knote) int64 {
 				n.never = true
 			} else {
 				n.fresh = true
-				n.armDatagram(p, f)
+				n.armLocalRead(p, f)
 				if f.isRegularFile() {
 					p.m.fileWatched = true
 				}
@@ -541,28 +546,32 @@ func (p *Process) armNote(n *knote) {
 	}
 }
 
-// unp_drop leaves ECONNRESET pending without waking a local datagram
-// reader. Only a watch attached while ready, a still-active level watch
-// or one notified by a new datagram sees it (localdgqueue.c).
-func (n *knote) datagramRead(f fd) bool {
+// Neither unp_drop leaving ECONNRESET pending on a datagram socket nor
+// lowering SO_RCVLOWAT on a local stream wakes an idle read watch.
+// A fresh registration and an active level watch still test readiness
+// (localdgqueue.c and streamlow.c).
+func (n *knote) localRead(f fd) bool {
 	sf, ok := f.(*socketFD)
 	if !ok || n.event.filter != filterRead {
 		return false
 	}
-	_, ok = sf.sock.proto.(*datagrams)
-	return ok
+	switch sf.sock.proto.(type) {
+	case *datagrams, *localStream:
+		return true
+	}
+	return false
 }
 
-func (n *knote) armDatagram(p *Process, f fd) {
-	if n.datagramRead(f) {
-		data, _, least, _ := f.filtered(filterRead, n.event)
-		n.active = data >= least
+func (n *knote) armLocalRead(p *Process, f fd) {
+	if n.localRead(f) {
+		data, ended, least, _ := f.filtered(filterRead, n.event)
+		n.active = ended || data >= least
 		n.seen = f.told(p, filterRead)
 	}
 }
 
-func (n *knote) idleDatagram(f fd, told uint64) bool {
-	return !n.active && n.seen == told && n.datagramRead(f)
+func (n *knote) idleLocalRead(f fd, told uint64) bool {
+	return !n.active && n.seen == told && n.localRead(f)
 }
 
 // pollNotes are the events a kqueue has now, up to as many as there is room for, each taken as
@@ -644,13 +653,13 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			// something has since happened that could make it ready; what happened while
 			// it was not ready is not told later, as measured.
 			told := f.told(p, n.event.filter)
-			if n.idleDatagram(f, told) {
+			if n.idleLocalRead(f, told) {
 				continue
 			}
 			fresh := n.fresh || n.seen != told
 			n.fresh, n.seen = false, told
-			if n.datagramRead(f) {
-				n.active = !edge && data >= least
+			if n.localRead(f) {
+				n.active = !edge && (ended || data >= least)
 			}
 			if event.data = data; !ended && data < least {
 				continue
