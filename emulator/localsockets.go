@@ -530,18 +530,6 @@ func (l *localStream) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 		return -eNOTCONN
 	}
 	waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
-	if !waits && op.flags&messageWaitAll != 0 && op.flags&messagePeek == 0 && len(l.rights) == 0 {
-		// XNU checks nonblocking mode only in the initial wait. Once
-		// soreceive starts copying it waits for the rest even with
-		// MSG_DONTWAIT. Never park an empty nonblocking read.
-		available := len(f.sock.data)
-		var room uint64
-		for _, part := range op.into {
-			room += part.size
-		}
-		waits = available > 0 && (op.flags&messageDontWait != 0 ||
-			available >= l.receiveLeast() && room > uint64(l.size(l.takes)))
-	}
 	return p.receiveOp(op, waits)
 }
 
@@ -569,20 +557,20 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 	// request can be satisfied below SO_RCVLOWAT. MSG_DONTWAIT bypasses
 	// the threshold, whereas O_NONBLOCK returns EAGAIN below it.
 	singleRecord := len(l.rights) == 0 || len(l.rights) == 1 && with != nil
-	if !s.cantReceive && singleRecord {
+	started := op.done != 0 || len(op.beside) != 0
+	if started && with != nil {
+		// A control record arrived while waiting for more data. Leave
+		// it and its descriptors for the next receive (localwait.c).
+		return p.received(op), true
+	}
+	if !started && !s.cantReceive && singleRecord {
 		available := there
 		if with != nil {
 			available += with.size
 		}
-		if op.done == 0 && op.flags&messageDontWait == 0 && uint64(available) < op.room &&
+		if op.flags&messageDontWait == 0 && uint64(available) < op.room &&
 			(available < l.receiveLeast() || op.flags&messageWaitAll != 0 && op.room <= uint64(l.size(l.takes))) {
 			return 0, false
-		}
-		nonblocking := op.flags&(messageDontWait|messageNBIO) != 0 || op.f.(*socketFD).flags&flagNonblock != 0
-		if waitAll && available > 0 && uint64(there) < op.room-uint64(op.done) &&
-			(peek || nonblocking && (with != nil || op.flags&messageWaitAll == 0)) {
-			p.unimplemented("partial stream receive with MSG_WAITALL or MSG_WAITSTREAM and peek or nonblocking mode", []uint64{op.flags})
-			return -eNOSYS, true
 		}
 	}
 	if with != nil {
@@ -600,6 +588,16 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 		p.put(op, s.data[:n])
 		op.done += int64(n)
 		if peek {
+			// soreceive's second wait resumes at the head of a queue
+			// which a peek left intact. A control mbuf at the head or
+			// a following record prevents replay (localwait.c).
+			if waitAll && !s.cantReceive && len(l.rights) == 0 {
+				for n > 0 && uint64(op.done) < op.room {
+					n = min(n, op.room-uint64(op.done))
+					p.put(op, s.data[:n])
+					op.done += int64(n)
+				}
+			}
 			return p.received(op), true
 		}
 		s.data = s.data[n:]

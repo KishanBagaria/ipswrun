@@ -519,7 +519,10 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 	if r, ok := p.tryReceive(op); ok {
 		return r
 	}
-	if !waits {
+	// A local stream checks nonblocking mode only before copying
+	// anything. Once data or control has been taken, soreceive waits
+	// for the rest of MSG_WAITALL or MSG_WAITSTREAM (localwait.c).
+	if !waits && (f.sock.local() == nil || op.done == 0 && len(op.beside) == 0) {
 		return -eAGAIN
 	}
 	p.current.pipeOp = op
