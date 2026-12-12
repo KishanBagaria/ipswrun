@@ -210,9 +210,10 @@ func (p *Process) launch(t *thread, pc, sp uint64, args ...uint64) {
 
 // wait takes the calling thread off the engine until wake, or until the deadline if there is one.
 func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late result) {
-	p.waits++
+	p.waits++ // per-process getrusage accounting
+	p.m.waitSeq++
 	t := p.current
-	t.state, t.kind, t.key, t.order, t.deadline, t.late, t.expired = waiting, kind, key, p.waits, deadline, late, nil
+	t.state, t.kind, t.key, t.order, t.deadline, t.late, t.expired = waiting, kind, key, p.m.waitSeq, deadline, late, nil
 	if waitsOver > 0 {
 		t.waited = &longWait{p: p, began: p.m.clock.now(), kind: kind, key: key, chain: p.backtrace()}
 	}
@@ -232,7 +233,7 @@ func (p *Process) waiters(kind waitKind, key uint64) []*thread {
 
 // A waiter remains counted until it resumes, even after a wake. Shared
 // operations match the backing memory and byte offset across mappings.
-// limit(diverge): ulock wake selection uses wait order within each process, without XNU priority inheritance or adaptive spinning.
+// limit(diverge): ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning.
 func (p *Process) ulockQueue(addr uint64, op uint32, object *sharedMemory, offset uint64, skip *thread) []*thread {
 	var queue []*thread
 	collect := func(q *Process) {

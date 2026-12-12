@@ -5677,6 +5677,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.ulockOwner = ts.UlockOwner
 		th.ulockOp, th.ulockObject, th.ulockOffset = ts.UlockOp, d.shared(ts.UlockObject), ts.UlockOffset
 		th.kind, th.key, th.condSeq, th.ulockAddr, th.order = ts.Kind, ts.Key, ts.CondSeq, ts.UlockAddr, ts.Order
+		d.m.waitSeq = max(d.m.waitSeq, th.order)
 		th.deadline, th.late = d.absTime(ts.DeadlineNs), fromSnapResult(ts.Late)
 		if ts.Answer != nil {
 			a := fromSnapResult(*ts.Answer)

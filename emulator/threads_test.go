@@ -905,3 +905,26 @@ func TestCancellationPoints(t *testing.T) {
 		}
 	})
 }
+
+func TestSharedUlockOrderAcrossProcesses(t *testing.T) {
+	// Older waiter belongs to the process with more previous waits and
+	// appears last in the process table. Neither fact should change priority.
+	m := &Machine{}
+	obj := &sharedMemory{}
+	const addr = 0x4000
+	waiter := func(previous uint64) *Process {
+		th := &thread{ulockAddr: addr, ulockOp: 3, ulockObject: obj}
+		p := &Process{m: m, waits: previous, current: th, threads: []*thread{th}}
+		p.wait(waitUlock, addr, time.Time{}, result{})
+		if p.waits != previous+1 {
+			t.Fatal("lost per-process wait accounting")
+		}
+		return p
+	}
+	first, second := waiter(20), waiter(1)
+	m.procs = []*Process{second, first}
+	waker := &Process{m: m, regions: []*region{{start: addr, end: addr + pageSize, shared: obj}}}
+	if got := sysUlockWake(waker, []uint64{3, addr, 0}); got != 0 || first.current.state != runnable || second.current.state != waiting {
+		t.Fatalf("wake = %d, first %d, second %d", got, first.current.state, second.current.state)
+	}
+}
