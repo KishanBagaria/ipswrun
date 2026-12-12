@@ -3805,6 +3805,17 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	if cfg.Cache != nil && s.state.CacheUUID != ([16]byte{}) && cfg.Cache.UUID != s.state.CacheUUID {
 		return nil, fmt.Errorf("snapshot cache UUID %x does not match open cache %x", s.state.CacheUUID, cfg.Cache.UUID)
 	}
+	// Snapshots predating typed ulock queues cannot identify which wake
+	// operation or owner can release the waiter. Reject before allocating.
+	for i := range s.state.Procs {
+		ps := &s.state.Procs[i]
+		for j := range ps.Threads {
+			t := &ps.Threads[j]
+			if t.UlockAddr != 0 && t.UlockOp == 0 {
+				return nil, fmt.Errorf("snapshot process %d thread %d: missing ulock operation at %#x", ps.PID, t.ThreadNum, t.UlockAddr)
+			}
+		}
+	}
 	backend, cpus, err := machineBackend(cfg.Config)
 	if err != nil {
 		return nil, err

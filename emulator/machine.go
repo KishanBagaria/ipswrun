@@ -673,7 +673,7 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 	} else {
 		m.running = m.procs[0]
 	}
-	if (!m.running.current.canRun() || m.sfi.active()) && !m.schedule() {
+	if !m.running.canContinue() && !m.schedule() {
 		return nil
 	}
 	for {
@@ -855,7 +855,7 @@ func (m *Machine) schedule() bool {
 		if m.stopTriggered() {
 			return false
 		}
-		if p := m.running; did && !m.sfi.active() && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
+		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.canContinue() {
 			p.switchTo(p.current)
 			return true
 		}

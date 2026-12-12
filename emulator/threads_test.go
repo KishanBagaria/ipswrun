@@ -3,6 +3,7 @@ package emulator
 import (
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -893,6 +894,9 @@ func TestCancellationPoints(t *testing.T) {
 			}
 			if got := p.result(t, "read", math.MaxUint64, 0, 0); got != -eINTR {
 				t.Fatalf("pending read: %d", got)
+			}
+			if last := p.log[len(p.log)-1]; !strings.Contains(last, "read(") || !strings.HasSuffix(last, "errno 4") {
+				t.Fatalf("missing cancelled read trace: %s", last)
 			}
 			if got := p.result(t, "__pthread_canceled", 0); got != 0 {
 				t.Fatalf("consume: %d", got)

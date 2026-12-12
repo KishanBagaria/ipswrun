@@ -54,7 +54,13 @@ func TestForcedIdle(t *testing.T) {
 		if _, worker := m.next(); worker != nil {
 			t.Error("dispatched idle class")
 		}
+		if p.canContinue() {
+			t.Error("continued during forced idle")
+		}
 		p.current.darwinBG = true
+		if !p.canContinue() {
+			t.Error("unaffected class lost its turn")
+		}
 		if _, worker := m.next(); worker != p.current {
 			t.Error("unrelated class stalled")
 		}

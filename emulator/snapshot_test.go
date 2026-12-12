@@ -1061,3 +1061,12 @@ func (p *Process) sysWrite(fd uint64, data []byte) int64 {
 	p.write(bufAddr, data)
 	return sysWrite(p, []uint64{fd, bufAddr, uint64(len(data))})
 }
+
+func TestSnapshotRejectsUntypedUlock(t *testing.T) {
+	var snap Snapshot
+	snap.state.Magic = snapshotMagic
+	snap.state.Procs = []snapProcess{{PID: 42, Threads: []snapThread{{UlockAddr: 0x4000}}}}
+	if _, err := snap.Instantiate(SnapshotRunConfig{}); err == nil || !strings.Contains(err.Error(), "missing ulock operation at 0x4000") {
+		t.Fatalf("legacy ulock waiter: %v", err)
+	}
+}

@@ -390,8 +390,7 @@ func (p *Process) bsd(n int64) {
 	// particular, the condition wait first drops its associated mutex.
 	atWait := t.sleeping || name == "psynch_cvwait"
 	if point && !atWait && t.cancel.enabledRequest() {
-		p.setX(0, eINTR)
-		p.carry(true)
+		p.finishBSD(name, args[:h.args], eINTR, -eINTR)
 		return
 	}
 	p.pathWalk.reset()
@@ -444,6 +443,10 @@ func (p *Process) bsd(n int64) {
 	} else if base == "getpriority" && r >= 0 {
 		x0 = uint64(int64(int32(r)))
 	}
+	p.finishBSD(name, args[:h.args], x0, r)
+}
+
+func (p *Process) finishBSD(name string, args []uint64, x0 uint64, r int64) {
 	p.setX(0, x0)
 	p.carry(r < 0)
 	p.deliver()
@@ -451,7 +454,7 @@ func (p *Process) bsd(n int64) {
 	if r < 0 {
 		result = fmt.Sprintf("errno %d", -r)
 	}
-	p.note("%s(%s) = %s", name, hexArgs(args[:h.args]), result)
+	p.note("%s(%s) = %s", name, hexArgs(args), result)
 }
 
 // ---- memory ----

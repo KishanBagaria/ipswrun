@@ -200,6 +200,20 @@ func (m *Machine) sweepSFI(now time.Time) time.Time {
 	return until
 }
 
+// Only an affected class needs to check the SFI timers before continuing
+// its turn after deferred work. A pending resume survives a class reset.
+func (p *Process) canContinue() bool {
+	if !p.current.canRun() {
+		return false
+	}
+	s := &p.m.sfi
+	if !s.active() {
+		return true
+	}
+	class := p.sfiClass(p.current)
+	return s.Resume[class] == 0 && (s.Next == 0 || s.Off[class] == 0)
+}
+
 func (p *Process) dispatchable(t *thread) bool {
 	return t.canRun() && (!p.m.sfi.Paused || p.m.sfi.Resume[p.sfiClass(t)] == 0)
 }
