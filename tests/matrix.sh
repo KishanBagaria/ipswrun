@@ -111,14 +111,14 @@ run_one() {
 	[ -s "$report" ] || echo '{}' >"$report"
 	jq -S --arg version "$version" --arg build "$build" --argjson status "$status" --rawfile output "$out/$build.out" \
 		'{version: (.version // $version), build: (.build // $build), cache_uuid, exit_code: (.exit_code // $status), output: $output}' \
-		"$report" >"$out/$build.json"
+		"$report" >"$out/$build.json" || return 1
 
 	if [ "$status" -eq 70 ] && grep -q 'requires the hypervisor or kvm backend' "$out/$build.err"; then
 		# A guest run on several CPUs (--cpus), where the only backend is unicorn's one: it is
 		# not run here, and nothing is said of it.
 		verdict='skipped (needs several CPUs: the hypervisor or kvm backend)'
 	elif [ -n "$update" ]; then
-		mkdir -p "$expected" && cp "$out/$build.json" "$expected/"
+		mkdir -p "$expected" && cp "$out/$build.json" "$expected/" || return 1
 		verdict=recorded
 	elif [ ! -e "$expected/$build.json" ]; then
 		verdict='no expectation (run with --update)'
@@ -131,11 +131,17 @@ run_one() {
 		printf '%-8s %-8s exit %-3s %s\n' "$version" "$build" "$status" "$verdict"
 		[ "$verdict" != DIFFERS ] || sed 's/^/    /' "$out/$build.diff"
 		[ "$status" -ne 70 ] || [ "$verdict" = ok ] || [ "${verdict#skipped}" != "$verdict" ] || tail -n 5 "$out/$build.err" | sed 's/^/    /'
-	} >"$out/$build.verdict"
+	} >"$out/$build.verdict" || return 1
+	case $verdict in
+	DIFFERS|'no expectation'*) return 1 ;;
+	esac
 }
 
 # Every guest's runs share the $jobs slots, so a guest with fewer releases than processors leaves
 # none idle: at most $jobs at once, and when that many are running, wait for the oldest.
+# Collect only these workers' statuses. RESULTS can also contain verdicts
+# from previous runs for a different platform or release.
+failed=0
 pids=()
 for guest in ${guests//,/ }; do
 	# Where the list has the guest, for this platform, and how it says to run it: ipswrun's flags,
@@ -166,16 +172,17 @@ for guest in ${guests//,/ }; do
 
 	for release in ${releases[@]+"${releases[@]}"}; do
 		if [ ${#pids[@]} -ge "$jobs" ]; then
-			wait "${pids[0]}"
+			wait "${pids[0]}" || failed=1
 			pids=("${pids[@]:1}")
 		fi
 		run_one $release &
 		pids+=($!)
 	done
 done
-wait
+for pid in ${pids[@]+"${pids[@]}"}; do
+	wait "$pid" || failed=1
+done
 
-failed=0
 for guest in ${guests//,/ }; do
 	if [ -z "$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index("," $3 ",", "," platform ",") && $4 != "beside" { print 1; exit }' $list)" ]; then
 		[ -n "$(awk -F'\t' -v name="$guest" '$1 == name { print 1; exit }' $list)" ] || { echo "== $guest: not in $list"; failed=1; continue; }
@@ -185,9 +192,8 @@ for guest in ${guests//,/ }; do
 	[ "$guests" = "$guest" ] || echo "== $guest"
 	out=$results/$guest
 	for release in ${releases[@]+"${releases[@]}"}; do
-		cat "$out/${release#* }.verdict"
+		cat "$out/${release#* }.verdict" || failed=1
 	done
-	! cat "$out"/*.verdict 2>/dev/null | grep -qE 'DIFFERS$|no expectation' || failed=1
 done
 [ ${#skipped[@]} -eq 0 ] || printf '%s\n' "${skipped[@]}"
 
