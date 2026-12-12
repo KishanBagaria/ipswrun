@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 709 sites across 114 files |
-| Structured `// limit(...)` annotations | 211 |
-| Source-comment epistemic caveats | 180 (73 source-only, 11 sip-off, 20 ios-unmeasured, 75 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 711 sites across 115 files |
+| Structured `// limit(...)` annotations | 216 |
+| Source-comment epistemic caveats | 179 (73 source-only, 11 sip-off, 20 ios-unmeasured, 74 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -88,7 +88,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 12 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 13 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -147,7 +147,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/prockqueue.go`](emulator/prockqueue.go) | 2 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 6 | unimplemented |
 | [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
-| [`emulator/procsocket.go`](emulator/procsocket.go) | 6 | unimplemented |
+| [`emulator/procsocket.go`](emulator/procsocket.go) | 7 | unimplemented |
+| [`emulator/procudp.go`](emulator/procudp.go) | 2 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/punch.go`](emulator/punch.go) | 3 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 4 | unimplemented |
@@ -160,7 +161,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
-| [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
+| [`emulator/signals.go`](emulator/signals.go) | 5 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
@@ -532,7 +533,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (12)</summary>
+<summary><code>emulator/files.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -542,7 +543,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
 | `Process.openLocked` | `unimplemented` | O_TRUNC with a lock on an unmeasured device or synthetic file |
 | `Process.openPath` | `unimplemented` | O_TRUNC with a lock on a host file outside a writable mount |
-| `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
+| `Process.preallocate` | `unimplemented` | F_PREALLOCATE on a special host file |
+| `Process.preallocate` | `unimplemented` | F_PREALLOCATE on a writable host standard file |
 | `Process.readAdvise` | `unimplemented` | fcntl request 44 of this kind of descriptor |
 | `sysAccessExtended` | `unimplemented` | access_extended by root for uid %d |
 | `sysChroot` | `unimplemented` | chroot as root |
@@ -1242,7 +1244,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.pipeFcntl` | `unimplemented` | a pipe that signals when it can be read or written (O_ASYNC) |
+| `Process.pipeFcntl` | `unimplemented` | O_ASYNC on a named pipe, terminal or socket |
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
 | `Process.pollAll` | `unimplemented` | poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading |
 | `Process.selectPipes` | `unimplemented` | select of /dev/fsevents or a watcher of the files' changes for anything but reading |
@@ -1344,7 +1346,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procsocket.go</code> (6)</summary>
+<summary><code>emulator/procsocket.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1354,6 +1356,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.procSocketInfo` | `unimplemented` | proc_info local stream with unknown send buffer charges |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for %T |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for a host descriptor |
+| `Process.writeSocketInfo` | `unimplemented` | proc_info socket with unreadable poll registrations |
+
+</details>
+
+<details>
+<summary><code>emulator/procudp.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.procUDPInfo` | `unimplemented` | proc_info UDP with unknown receive mbuf layout |
+| `Process.procUDPInfo` | `unimplemented` | proc_info UDP with unmeasured PCB state |
 
 </details>
 
@@ -1521,12 +1534,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/signals.go</code> (7)</summary>
+<summary><code>emulator/signals.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysBsdthreadCtl` | `unimplemented` | bsdthread_ctl asked for a thread's class of service |
-| `sysBsdthreadCtl` | `unimplemented` | bsdthread_ctl asked how many clusters of processors a class may use |
 | `sysKdebugTypefilter` | `unimplemented` | kdebug_typefilter, the kernel's list of what is traced |
 | `sysKill` | `unimplemented` | a signal to launchd from root |
 | `sysKill` | `unimplemented` | kill of every process |
@@ -1905,8 +1916,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | a login loads no agent of the Aqua session into the user's domain but those --on-demand names, which start when looked up and not at the login |
 | `divergence` | [`emulator/launchd.go`](emulator/launchd.go) | the domain launchd makes for the login window's prompt is the system's here, with the same port: no agent of the LoginWindow session is loaded into it but those a path starts |
 | `divergence` | [`emulator/live.go`](emulator/live.go) | the live display is a page that asks for the display's picture some twenty times a second at most, as JPEGs, and not the display's own frames; keys the browser or the host keeps to itself (Command-Q, Command-Tab) do not reach the guest, and there is no scrolling |
+| `divergence` | [`emulator/procsocket.go`](emulator/procsocket.go) | Like pollAll, read pending poll requests from guest memory instead of retaining a private copy. |
 | `divergence` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | /.nofollow and /.resolve are names in a Mac's root directory, to stat and to open, and are not here: only a path that goes through one as a prefix is known |
 | `divergence` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | a process that joins another audit session keeps its own masks; the kernel's source gives it the session's, which are not kept here |
+| `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
@@ -1943,6 +1956,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/footprint.go`](emulator/footprint.go) | The arm64 table descriptor charge on iOS and older kernels uses the native macOS measurement. Guest tables exclude the root and nested shared-cache tables. |
@@ -1996,6 +2010,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | what the host's framework means by a mode change to a size that is not in the display's list is not documented; it is taken to be of the pointer's picture, which is what a frame asked for at that size held. |
+| `unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | SIGIO to another process or a process group follows XNU. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | Only the unprivileged denial was measured. Root sets P_LVMRSRCOWNER in proc_setcontrol. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | on iOS this is as the source has it (memorystatus_cmd_convert_memlimit_mb) and was measured on no device. |
 | `unmeasured` | [`emulator/procctl.go`](emulator/procctl.go) | that a user's program holding com.apple.rootless.storage.<class> may set that class of storage and check it (the sandbox's rootless calls) is taken from what a Mac's lsd has made, a marked data vault of the user's own, and was not measured: no probe can hold the entitlement |
@@ -2013,6 +2028,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | XNU rejects self-assigned roles and suppression on iOS. Only macOS was measured. |
 | `unmeasured` | [`emulator/tcp.go`](emulator/tcp.go) | root's implicit low TCP ports at listen and connect use the allocator measured for bind, per XNU. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
+| `unmeasured` | [`emulator/threadctl.go`](emulator/threadctl.go) | Explicit override resource counts and dispatch owner checks follow XNU. Thread priorities remained unchanged in threadctl.c. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
@@ -2161,7 +2177,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (75)</summary>
+<summary>Other unmeasured (74)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2218,7 +2234,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | A path with a link in it on that volume was not measured, and stops. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | SANDBOX_EXTENSION_CANONICAL: a path that is not the file's own as it is written is refused, of a link on the way (/tmp) and of a step up (/private/tmp/../tmp), as measured. One relative, or with a letter of another case, was not measured. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | Taken to be ESRCH too, and not measured: a pid no process has. |
-| [`emulator/signals.go`](emulator/signals.go) | how many clusters of processors, and kinds of count that were not measured |
 | [`emulator/spawn.go`](emulator/spawn.go) | Another thread that waits for what there is now no child to tell of is told so, as the source has it (the wait is begun again, and finds none): not measured. |
 | [`emulator/spawn.go`](emulator/spawn.go) | the marks go with the descriptors (not measured: what F_GETFD says of one after) |
 | [`emulator/storageclass.go`](emulator/storageclass.go) | what was not measured: where a file provider has its root, where a volume is mounted, and any other |
