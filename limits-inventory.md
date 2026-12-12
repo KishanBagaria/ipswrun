@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 779 sites across 105 files |
-| Structured `// limit(...)` annotations | 150 |
-| Source-comment epistemic caveats | 213 (86 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 780 sites across 106 files |
+| Structured `// limit(...)` annotations | 155 |
+| Source-comment epistemic caveats | 212 (86 source-only, 11 sip-off, 22 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -68,6 +68,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/acls.go`](emulator/acls.go) | 2 | unimplemented |
 | [`emulator/aio.go`](emulator/aio.go) | 1 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
+| [`emulator/apfsctl.go`](emulator/apfsctl.go) | 1 | unimplemented |
 | [`emulator/attrs.go`](emulator/attrs.go) | 1 | unimplemented |
 | [`emulator/avp.go`](emulator/avp.go) | 12 | stopKind |
 | [`emulator/avp_aes.go`](emulator/avp_aes.go) | 22 | stopKind |
@@ -204,6 +205,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.amfiEvalLWCR` | `unimplemented` | AMFI 102 LWCR <unknown> |
+
+</details>
+
+<details>
+<summary><code>emulator/apfsctl.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.apfsControl` | `unimplemented` | fsctl %#x for unmeasured APFS arguments or volume |
 
 </details>
 
@@ -1799,6 +1809,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/aio.go`](emulator/aio.go) | asynchronous I/O (aio_read[v], aio_write[v], aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns. |
 | `diverge` | [`emulator/aio.go`](emulator/aio.go) | lio_listio completes in list order, so the last accepted block supplies the LIO_WAIT signal even when kernel workers could finish in a different order. |
 | `diverge` | [`emulator/amfi.go`](emulator/amfi.go) | AMFI 102 LWCR validation-category only distinguishes platform (1), ad-hoc (10), and unsigned/other (0); measured on macOS 27.2.1 only. |
+| `diverge` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS internal flags report resource forks, Finder info, fast promotion and directory statistics. Other on-disk flags and the history of hard links across statistics roots are not reproduced. |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | a volume's attributes asked of a file that is not its root come with the file's own common attributes (its name, its kind, its id); the kernel's source answers with the volume's root's (getvolattrlist), which was not measured |
 | `diverge` | [`emulator/attrs.go`](emulator/attrs.go) | image directory sizes count only entries visible to the guest. |
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
@@ -1879,6 +1890,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
+| `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS thresholds use the levels read on a Mac's system and data volumes. iOS volume status assumes the same thresholds. Setter ordering follows APFS and was not changed on the host. |
+| `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS's get-dev-by-role entitlement and the device path for a volume group are from the release kernelcache. Only the refusal was measured natively. |
+| `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | the container statistics options refused on macOS have not been measured on iOS. |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
@@ -1939,6 +1953,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
@@ -2064,7 +2079,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (23)</summary>
+<summary>Unmeasured on iOS (22)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2084,7 +2099,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/process.go`](emulator/process.go) | libxpc has a program that is launchd's own to run (xpcproxy) find launchd by it, on an iPhone too, where it was not measured. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured on iOS. |
-| [`emulator/protection.go`](emulator/protection.go) | Of an iPhone, which keeps such statistics of its apps' containers, not measured: it is answered as on a Mac. |
 | [`emulator/registry.go`](emulator/registry.go) | Which system was started when it is not the usual one (the recovery system's name): the image's zeros on a Mac started as usual, as measured on a Mac and in a virtual machine (macOS 27.2). Not measured on an iPhone, where it stays left out. |
 | [`emulator/routesocket.go`](emulator/routesocket.go) | A message written to it, which a Mac's kernel would answer from its table of routes, stops the run, as does what was not measured. Not measured on an iPhone. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |

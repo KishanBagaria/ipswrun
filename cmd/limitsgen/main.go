@@ -81,7 +81,7 @@ func findRepoRoot(start string) (string, error) {
 
 func printAudit(root string, inv *Inventory) {
 	fmt.Printf("=== Limits Audit ===\n")
-	fmt.Printf("BSD syscalls:   %d / %d implemented (%d unimplemented)\n",
+	fmt.Printf("BSD syscalls:   %d / %d have handlers (%d missing)\n",
 		len(inv.BSDKnown)-len(inv.BSDMissing), len(inv.BSDKnown), len(inv.BSDMissing))
 	fmt.Printf("Mach traps:     %d / %d implemented (%d unimplemented)\n",
 		len(inv.MachKnown)-len(inv.MachMissing), len(inv.MachKnown), len(inv.MachMissing))

@@ -179,3 +179,34 @@ func TestSpawnCredentialOrder(t *testing.T) {
 		t.Fatal("changed parent credentials")
 	}
 }
+
+func TestSetIDStdio(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		out := p.fds[1]
+		p.closeFD(0)
+		p.closeFD(2)
+		p.execIDs(0, nil)
+		p.secureStdio()
+		if p.fds[0] != nil || p.fds[2] != nil {
+			t.Fatal("ordinary exec opened closed descriptors")
+		}
+		p.execIDs(0, &Owner{UID: p.uid + 1, GID: noID})
+		p.secureStdio()
+		if p.fds[1] != out {
+			t.Fatal("replaced inherited stdout")
+		}
+		for n, want := range map[uint64]uint64{0: 0, 2: 1} {
+			f := p.fds[n]
+			if f == nil || f.base().path != "/dev/null" || f.accessMode() != want {
+				t.Fatalf("descriptor %d: %#v", n, f)
+			}
+		}
+		if got := p.result(t, "read", 0, dataAddr, 1); got != 0 {
+			t.Errorf("stdin: %d", got)
+		}
+		if got := p.result(t, "write", 2, dataAddr, 1); got != 1 {
+			t.Errorf("stderr: %d", got)
+		}
+	})
+}

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "original: 0 flags 0 fd 0 same 1\npromote 0\npromoted: 0 flags 20000 fd 0 same 1\nclear 0\ncleared: 0 flags 0 fd 0 same 1\nmaintain file 22 directory 0\norigin: 0 flags 6 fd 0 same 1\nchild: 0 flags 2 fd 0 same 1\nremove: 0 unchanged 1\nremoved: 0 flags 0 fd 0 same 1\nformer child: 0 flags 0 fd 0 same 1\nenable: 0 unchanged 1\nenabled: 0 flags 6 fd 0 same 1\nnew child: 0 flags 2 fd 0 same 1\nwrong type: 22 unchanged 1\nbad version: 22 unchanged 1\ndevfs: 45 unchanged 1\ndevice: 25 unchanged 1\nnull input 14\ndevice by role 1\nstatus /: 0 value 0\nstatus folder: 0 value 0\nstatus /dev: 45 value 123\nstatus /dev/null: 25 value 123\n",
+  "version": "27.2.1"
+}

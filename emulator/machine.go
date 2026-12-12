@@ -168,6 +168,8 @@ type Machine struct {
 	passSeen            uint64                   // and how many of those pass was found after
 	said                map[hostFile]uint16      // the permissions the data volume's template has for a file, where the host's file has others (see data.go)
 	flags               map[hostFile]uint32      // the flags a file carries beside its mode, where it has any (see chflags)
+	apfsFlags           map[hostFile]uint64      // APFS inode flags set by filesystem controls
+	diskLevels          map[string][4]uint32     // free-space thresholds in blocks by volume mount
 	purgeable           map[hostFile]uint64      // APFS purgeable flags (fsctl APFSIOC_MARK_PURGEABLE)
 	logins              map[uint32]string        // the login names root has given sessions (setlogin), by session
 	classes             map[hostFile]int8        // the class of protection of the files and directories that were given one (see protection.go)

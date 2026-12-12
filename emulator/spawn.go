@@ -337,6 +337,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 		return nil, errno
 	}
 	child.execIDs(flags, raising)
+	child.secureStdio()
 	if err := child.load(argv, env); err != nil {
 		p.m.discard(child)
 		return nil, -eNOEXEC
@@ -794,6 +795,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	} else {
 		p.releaseForExec(next)
 	}
+	next.secureStdio()
 	next.policy.role = p.policy.role // the kind of program it said it was goes with it, and not the tiers
 	next.inheritRegistered(p)
 	for _, q := range m.procs {
@@ -1354,6 +1356,27 @@ func (p *Process) execIDs(flags uint16, raising *Owner) {
 	o := p.ids()
 	o.svuid, o.svgid = p.uid, p.gid
 	p.setIDs(p.uid, p.gid, o)
+}
+
+// XNU exec_handle_sugid fills holes after descriptor actions and
+// close-on-exec processing. An existing descriptor is never replaced.
+// limit(unmeasured): set-ID exec opens /dev/null for closed standard descriptors according to XNU.
+func (p *Process) secureStdio() {
+	if !p.sugid {
+		return
+	}
+	for n := uint64(0); n < 3; n++ {
+		if p.fds[n] != nil {
+			continue
+		}
+		flags := uint64(0) // stdin is read-only, stdout and stderr are write-only
+		if n != 0 {
+			flags = 1
+		}
+		if p.doOpen("/dev/null", flags, 0) < 0 {
+			break
+		}
+	}
 }
 
 // raise makes a process that has just become a program, or been started as one, whom the

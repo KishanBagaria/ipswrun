@@ -1379,6 +1379,8 @@ type snapshotMachine struct {
 	Said           []snapHostFileKV[uint16]
 	Flags          []snapHostFileKV[uint32]
 	Xattrs         []snapHostFileKV[map[string][]byte]
+	APFSFlags      []snapHostFileKV[uint64]
+	DiskLevels     map[string][4]uint32
 	Purgeable      []snapHostFileKV[uint64]
 	Logins         map[uint32]string
 	Classes        []snapHostFileKV[int8]
@@ -2202,6 +2204,11 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		}
 		nhf, loc := e.locOf(hf)
 		sm.Xattrs = append(sm.Xattrs, snapHostFileKV[map[string][]byte]{ID: nhf, Loc: loc, Val: xcopy})
+	}
+	sm.DiskLevels = maps.Clone(m.diskLevels)
+	for hf, v := range m.apfsFlags {
+		nhf, loc := e.locOf(hf)
+		sm.APFSFlags = append(sm.APFSFlags, snapHostFileKV[uint64]{ID: nhf, Loc: loc, Val: v})
 	}
 	for hf, v := range m.purgeable {
 		nhf, loc := e.locOf(hf)
@@ -4667,6 +4674,13 @@ func (d *snapDecoder) decode() error {
 			xm[k] = slices.Clone(v)
 		}
 		m.xattrs[d.remapHF(kv.ID, kv.Loc)] = xm
+	}
+	m.diskLevels = maps.Clone(sm.DiskLevels)
+	if len(sm.APFSFlags) > 0 {
+		m.apfsFlags = make(map[hostFile]uint64)
+		for _, kv := range sm.APFSFlags {
+			m.apfsFlags[d.remapHF(kv.ID, kv.Loc)] = kv.Val
+		}
 	}
 	for _, kv := range sm.Purgeable {
 		if m.purgeable == nil {

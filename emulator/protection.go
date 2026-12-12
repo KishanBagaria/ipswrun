@@ -311,7 +311,7 @@ func (p *Process) openProtected(path string, flags, class, dpflags, mode uint64,
 // which copyfile asks): {expected, new, actual}, and what they were is said back whether they
 // were changed or not. The new ones are judged first, whatever the file's are: compressed is
 // refused (EPERM), which chflags takes, and the system's are refused a user.
-func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hostFile, int64), cmd, data, options uint64, a []uint64) int64 {
+func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, id func() (hostFile, int64), cmd, data, options uint64, a []uint64) int64 {
 	if kind == ctlDevice {
 		return -eNOTTY
 	}
@@ -429,21 +429,10 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 			}
 		}
 		return 0
-	case 0xc1104a71: // APFSIOC_DIR_STATS_OP (_IOWR('J', 113, 272 bytes))
-		// Turning a directory's statistics on ({1, 1, 28}, which containermanagerd asks of each
-		// container it makes) is ENOTSUP on a Mac, of a directory, a file and the system
-		// volume alike, for a user and for root (macOS 27.2 and 27.2.1). Of an iPhone, which
-		// keeps such statistics of its apps' containers, not measured: it is answered as on a
-		// Mac. Measured and not built: the other requests
-		// (0, 2 and 3 answer 0 and fill in what they say, 4 and 5 are EINVAL).
-		if kind == ctlDevDir || data == 0 || options != 0 {
-			break
-		}
-		req := p.read(data, 16)
-		if le.Uint32(req) != 1 || le.Uint32(req[4:]) != 1 || le.Uint64(req[8:]) != 28 {
-			break
-		}
-		return -eNOTSUP
+	case fsctlDevByRole, fsctlFastPromote, fsctlDirStats, fsctlMaintainSize, fsctlInternalFlags,
+		fsctlVolumeStatus, fsctlGetDesiredDisk, fsctlSetDesiredDisk, fsctlGetVeryLowDisk, fsctlSetVeryLowDisk,
+		fsctlGetLowDisk, fsctlSetLowDisk, fsctlGetNearLowDisk, fsctlSetNearLowDisk:
+		return p.apfsControl(kind, path, mode, byPath, id, cmd, data, options, a)
 	case 0x80104102: // FSIOC_SET_PACKAGE_EXTS (_IOW('A', 2, a table's address, how many and how wide))
 		// The endings of the names of the directories that are packages, which lsd tells the
 		// kernel as it starts: a table of so many names of one width, kept for the one call
@@ -507,9 +496,6 @@ func (p *Process) fsctlOf(kind ctlKind, path string, byPath bool, id func() (hos
 		p.write(data, make([]byte, 8)) // none, the first, in none, and the padding
 		return 0
 	}
-	// Measured and not built, for what they change was not found: APFS's own requests 2
-	// (0x80084a02, of a directory) and 44 (0x80044a2c), each of which a Mac answers 0 for a
-	// user's own file.
 	p.unimplemented(fmt.Sprintf("fsctl request %#x of a file that is there", cmd), a)
 	return -eNOSYS
 }
@@ -522,7 +508,7 @@ func (p *Process) doFsctl(path string, cmd, data, options uint64, a []uint64) in
 	if errno != 0 {
 		return errno
 	}
-	return p.fsctlOf(p.ctlOfPath(t, info.mode), t.path, true, func() (hostFile, int64) {
+	return p.fsctlOf(p.ctlOfPath(t, info.mode), t.path, info.mode, true, func() (hostFile, int64) {
 		ct, id, errno := p.changeable(path, follow)
 		if errno != 0 {
 			return id, errno
@@ -556,11 +542,11 @@ func sysFfsctl(p *Process, a []uint64) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	kind, _ := p.ctlOf(f)
+	kind, info := p.ctlOf(f)
 	if kind == ctlNoFile {
 		return -eINVAL
 	}
-	return p.fsctlOf(kind, f.base().path, false, func() (hostFile, int64) {
+	return p.fsctlOf(kind, f.base().path, info.mode, false, func() (hostFile, int64) {
 		p.ensureFDUpper(f)
 		_, id, errno := p.changeableFD(a[0])
 		return id, errno

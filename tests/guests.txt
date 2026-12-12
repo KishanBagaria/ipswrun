@@ -351,3 +351,4 @@ controlrecv	tests/kernel/sockets	macos,ios
 remapcheck	tests/kernel/memory	macos,ios
 spawnreset	tests/kernel/system	macos,ios	--root
 chgrp	tests/kernel/files	macos,ios	--root
+apfsctl	tests/kernel/files	macos,ios

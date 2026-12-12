@@ -1,0 +1,110 @@
+package emulator
+
+import (
+	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+// A native test cannot give itself the role entitlement or change the
+// host's disk thresholds. Exercise these paths entirely on guest volumes.
+func TestAPFSVolumeControls(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.system = func(path string) (SystemFile, error) {
+			if path == "/" {
+				return SystemFile{Dir: true, Inode: &Inode{Mode: 0755}}, nil
+			}
+			return SystemFile{}, nil
+		}
+		const (
+			name = dataAddr
+			buf  = dataAddr + 0x100
+		)
+		p.write(name, str("/"))
+		call := func(cmd uint64, want int64) {
+			t.Helper()
+			if got := p.result(t, "fsctl", name, cmd, buf, 0); got != want {
+				t.Errorf("fsctl %#x = %d, want %d", cmd, got, want)
+			}
+		}
+		p.write(buf, le16(1, 0x40))
+		call(fsctlDevByRole, -ePERM)
+		p.entitlements = "<plist><dict><key>com.apple.apfs.get-dev-by-role</key><true/></dict></plist>"
+		call(fsctlDevByRole, 0)
+		if got := p.cstr(buf + 4); got != dataFiles.device {
+			t.Errorf("data device %q, want %q", got, dataFiles.device)
+		}
+		const gib = 1 << 30 / volumeBlockSize
+		for _, test := range []struct {
+			get, set    uint64
+			normal, bad uint32
+		}{
+			{fsctlGetVeryLowDisk, fsctlSetVeryLowDisk, 3 * gib, 10 * gib},
+			{fsctlGetLowDisk, fsctlSetLowDisk, 10 * gib, 11 * gib},
+			{fsctlGetNearLowDisk, fsctlSetNearLowDisk, 11 * gib, 23 * gib / 2},
+			{fsctlGetDesiredDisk, fsctlSetDesiredDisk, 23 * gib / 2, 11 * gib},
+		} {
+			call(test.get, 0)
+			if got := p.u32(buf); got != test.normal {
+				t.Errorf("default %#x = %d, want %d", test.get, got, test.normal)
+			}
+			p.write(buf, le32(test.normal+1))
+			call(test.set, 0)
+			p.write(buf, le32(test.bad))
+			call(test.set, -eINVAL)
+			call(test.get, 0)
+			if got := p.u32(buf); got != test.normal+1 {
+				t.Errorf("threshold %#x = %d, want %d", test.get, got, test.normal+1)
+			}
+		}
+	})
+}
+
+func TestAPFSControlsSnapshot(t *testing.T) {
+	m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+	unicorn := testUnicornForBackend(t, BackendUnicorn)
+	home, data := t.TempDir(), t.TempDir()
+	onMain(func() {
+		const name = "/var/mobile/test/db"
+		fd := p.doOpen(name, 0x202, 0600)
+		if fd < 0 {
+			t.Errorf("create %d", fd)
+			return
+		}
+		p.closeFD(uint64(fd))
+		p.write(dataAddr, str(name))
+		p.write(dataAddr+256, le32(1))
+		if rc := p.result(t, "fsctl", dataAddr, fsctlFastPromote, dataAddr+256, 4); rc != 0 {
+			t.Errorf("promote %d", rc)
+			return
+		}
+		p.write(dataAddr+256, le32(4000000))
+		if rc := p.result(t, "fsctl", dataAddr, fsctlSetDesiredDisk, dataAddr+256, 0); rc != 0 {
+			t.Errorf("set threshold %d", rc)
+			return
+		}
+		snap, err := m.Snapshot()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer snap.Close()
+		restored, err := snap.Instantiate(SnapshotRunConfig{Backend: BackendUnicorn, Unicorn: unicorn, Cache: &dyldcache.Cache{}, Home: home, Data: data, Mounts: []Mount{{Guest: "/var/mobile/test", Host: data, Data: true}}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer restored.Close()
+		q := restored.Main()
+		if rc := q.result(t, "fsctl", dataAddr, fsctlInternalFlags, dataAddr+256, 0); rc != 0 || q.u64(dataAddr+256)&inodeFastPromote == 0 {
+			t.Errorf("restored flags: %d %#x", rc, q.u64(dataAddr+256))
+		}
+		if rc := q.result(t, "fsctl", dataAddr, fsctlGetDesiredDisk, dataAddr+256, 0); rc != 0 || q.u32(dataAddr+256) != 4000000 {
+			t.Errorf("restored threshold: %d %d", rc, q.u32(dataAddr+256))
+		}
+		if rc := q.doUnlink(name, false); rc != 0 || len(restored.apfsFlags) != 0 {
+			t.Errorf("unlink: %d, remaining flags %v", rc, restored.apfsFlags)
+		}
+	})
+}

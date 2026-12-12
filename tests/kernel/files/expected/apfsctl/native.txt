@@ -1,0 +1,24 @@
+original: 0 flags 0 fd 0 same 1
+promote 0
+promoted: 0 flags 20000 fd 0 same 1
+clear 0
+cleared: 0 flags 0 fd 0 same 1
+maintain file 22 directory 0
+origin: 0 flags 6 fd 0 same 1
+child: 0 flags 2 fd 0 same 1
+remove: 0 unchanged 1
+removed: 0 flags 0 fd 0 same 1
+former child: 0 flags 0 fd 0 same 1
+enable: 0 unchanged 1
+enabled: 0 flags 6 fd 0 same 1
+new child: 0 flags 2 fd 0 same 1
+wrong type: 22 unchanged 1
+bad version: 22 unchanged 1
+devfs: 45 unchanged 1
+device: 25 unchanged 1
+null input 14
+device by role 1
+status /: 0 value 0
+status folder: 0 value 0
+status /dev: 45 value 123
+status /dev/null: 25 value 123

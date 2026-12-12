@@ -1239,6 +1239,7 @@ func (p *Process) forgetting(t target) func() {
 			delete(p.m.sockets, id)
 			delete(p.m.said, id)
 			delete(p.m.flags, id)
+			delete(p.m.apfsFlags, id)
 			delete(p.m.classes, id)
 			delete(p.m.containers, id)
 			delete(p.m.acls, id)
