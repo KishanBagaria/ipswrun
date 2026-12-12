@@ -1,0 +1,148 @@
+stream
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+async 0 io 0
+no owner 1 io 0
+set owner 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+async flags 1 1 0
+incoming 2 io 1 code 0 sender 1 uid 1 status 23
+peek 1 io 0
+read 1 io 0
+drain 2 io 0
+empty -35 io 0
+outgoing 3 io 0
+peer peek 1 io 0
+peer read 1 io 1 code 0 sender 1 uid 1 status 23
+peer drain 2 io 1 code 0 sender 1 uid 1 status 23
+peer empty -35 io 0
+incoming zero 0 io 1 code 0 sender 1 uid 1 status 23
+read zero 0 io 0
+drain zero -35 io 0
+outgoing zero 0 io 0
+peer read zero 0 io 0
+peer drain zero -35 io 0
+disable 0 io 0
+async off 0
+disabled write 1 io 0
+disabled read 1 io 0
+reset 0 io 0
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+fio owner 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+clear group 0 io 0
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+set group 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+enable 0 io 0
+async on 1
+close dup 0 io 0
+enabled write 1 io 1 code 0 sender 1 uid 1 status 23
+enabled read 1 io 0
+close peer 0 io 1 code 0 sender 1 uid 1 status 23
+after close 0 io 0
+close self 0 io 1 code 0 sender 1 uid 1 status 23
+side 0 how -1
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 0
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 1
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 2
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 1 how -1
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 0
+shutdown 0 io 0
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 1
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 2
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+dgram
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+async 0 io 0
+no owner 1 io 0
+set owner 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+async flags 1 1 0
+incoming 2 io 1 code 0 sender 1 uid 1 status 23
+peek 1 io 0
+read 1 io 0
+drain 2 io 0
+empty -35 io 0
+outgoing 3 io 0
+peer peek 1 io 0
+peer read 1 io 1 code 0 sender 1 uid 1 status 23
+peer drain -35 io 0
+peer empty -35 io 0
+incoming zero 0 io 1 code 0 sender 1 uid 1 status 23
+read zero 0 io 0
+drain zero -35 io 0
+outgoing zero 0 io 0
+peer read zero 0 io 1 code 0 sender 1 uid 1 status 23
+peer drain zero -35 io 0
+disable 0 io 0
+async off 0
+disabled write 1 io 0
+disabled read 1 io 0
+reset 0 io 0
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+fio owner 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+clear group 0 io 0
+owner 0 fio 0/1234 socket 0/0 tty -102/1234
+set group 0 io 0
+owner 1 fio 0/1234 socket 0/1 tty -102/1234
+enable 0 io 0
+async on 1
+close dup 0 io 0
+enabled write 1 io 1 code 0 sender 1 uid 1 status 23
+enabled read 1 io 0
+close peer 0 io 0
+after close -54 io 0
+close self 0 io 1 code 0 sender 1 uid 1 status 23
+side 0 how -1
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 0
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 1
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 0 how 2
+shutdown 0 io 1 code 0 sender 1 uid 1 status 23
+first close 0 io 1 code 0 sender 1 uid 1 status 23
+last close 0 io 0
+side 1 how -1
+first close 0 io 0
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 0
+shutdown 0 io 0
+first close 0 io 0
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 1
+shutdown 0 io 0
+first close 0 io 0
+last close 0 io 1 code 0 sender 1 uid 1 status 23
+side 1 how 2
+shutdown 0 io 0
+first close 0 io 0
+last close 0 io 1 code 0 sender 1 uid 1 status 23

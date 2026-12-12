@@ -210,6 +210,11 @@ func (p *Process) writeSocketInfo(s *socket, out []byte, buf uint64) int64 {
 	if s.privileged {
 		out[192] |= 0x80
 	}
+	if s.async {
+		out[193] |= 0x02 // SS_ASYNC
+		out[228] |= 0x10 // SB_ASYNC on both buffers
+		out[252] |= 0x10
+	}
 	for i, selected := range s.selecting {
 		if selected {
 			out[228+24*i] |= 8

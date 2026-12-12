@@ -38,7 +38,7 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 		q = &pipe{id: p.m.pipes, size: fifoSize, made: now, written: now, fifo: true, named: id, mode: mode, path: path}
 		p.m.fifoPipes[id] = q
 	}
-	f := &pipeFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & flagNonblock}, refs: 1}, pipe: q}
+	f := &pipeFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (flagNonblock | flagAsync)}, refs: 1}, pipe: q}
 	switch flags & 3 {
 	case writeOnly:
 		if q.readers == 0 && flags&nonblock != 0 {

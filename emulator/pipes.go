@@ -44,7 +44,7 @@ type pipe struct {
 	read             time.Time // when it was last read; zero until then
 	changes          uint64    // how often something has happened to it: written, read, or an end closed
 	owner            [2]int32  // SIGIO recipients by end (read then write)
-	async            [2]bool   // O_ASYNC on each file description
+	async            [2]bool   // notification state per end, shared by FIFO opens
 	// Of a named pipe (see fifos.go): the file that names it, and the file's mode.
 	fifo            bool
 	named           hostFile
@@ -129,7 +129,14 @@ func (f *pipeFD) readv(p *Process, into []stretch) (int64, bool) {
 	return p.pipeRead(f, into), true
 }
 func (f *pipeFD) write(p *Process, a []uint64) int64 {
-	if r, checked := streamWriteCheck(p, a, func() int64 { return p.pipeWrite(f, nil) }); checked {
+	if r, checked := streamWriteCheck(p, a, func() int64 {
+		// A failed copyin must not look like a zero-byte FIFO write,
+		// which would notify readers even on an empty socket.
+		if f.pipe.fifo && f.writes() && f.pipe.readers != 0 {
+			return -eFAULT
+		}
+		return p.pipeWrite(f, nil)
+	}); checked {
 		return r
 	}
 	return p.pipeWrite(f, p.read(a[1], a[2]))
@@ -158,7 +165,14 @@ func (f *pipeFD) end() int {
 }
 
 func (f *pipeFD) setAsync(on bool) {
-	f.pipe.async[f.end()] = on
+	// fifo_ioctl forwards FIOASYNC to each socket this open uses. Its
+	// file status flags, unlike the socket state, belong to this open.
+	if f.reads() {
+		f.pipe.async[pipeReadEnd] = on
+	}
+	if f.writes() {
+		f.pipe.async[pipeWriteEnd] = on
+	}
 	f.flags &^= flagAsync
 	if on {
 		f.flags |= flagAsync
@@ -166,39 +180,107 @@ func (f *pipeFD) setAsync(on bool) {
 }
 
 func (f *pipeFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
-	if !f.pipe.fifo {
-		switch cmd {
-		case 4: // F_SETFL
-			f.setAsync(arg&flagAsync != 0)
-			arg &^= flagAsync
-		case 5: // F_GETOWN negates TIOCGPGRP. Return the signed low word via bsd.
-			return int64(uint32(-f.pipe.owner[f.end()])), true
-		case 6: // F_SETOWN stores a signed PID directly for DTYPE_PIPE.
-			f.pipe.owner[f.end()] = int32(arg)
-			return 0, true
+	switch cmd {
+	case 4: // F_SETFL
+		f.setAsync(arg&flagAsync != 0)
+		arg &^= flagAsync
+	case 5: // F_GETOWN negates TIOCGPGRP. Return the signed low word via bsd.
+		if f.pipe.fifo {
+			return -eOPNOTSUPP, true
 		}
+		return int64(uint32(-f.pipe.owner[f.end()])), true
+	case 6: // F_SETOWN
+		return f.setPipeOwner(p, int32(arg)), true
 	}
 	return p.pipeFcntl(&f.fdBase, f.both, cmd, arg)
 }
-func (f *pipeFD) ioctl(p *Process, a []uint64) int64 {
-	if !f.pipe.fifo {
-		switch uint32(a[1]) {
-		case ioctlAsync:
-			f.setAsync(p.u32(a[2]) != 0)
-			return 0
-		case ioctlSetFront, 0x8004667c: // TIOCSPGRP, FIOSETOWN
-			f.pipe.owner[f.end()] = int32(p.u32(a[2]))
-			return 0
-		case ioctlGetFront: // TIOCGPGRP
-			p.write(a[2], le32(uint32(f.pipe.owner[f.end()])))
-			return 0
-		case 0x4004667b: // FIOGETOWN
-			// sys_generic.c negates the owner in kernel storage but
-			// skips the default branch's copyout (pipeasync.c).
-			return 0
+
+// F_SETOWN and FIOSETOWN pass the signed owner directly for DTYPE_PIPE.
+// For a FIFO (DTYPE_VNODE) XNU first translates a positive PID to a group,
+// then the underlying local socket rejects TIOCSPGRP (fifoasync.c).
+func (f *pipeFD) setPipeOwner(p *Process, owner int32) int64 {
+	if f.pipe.fifo {
+		if owner > 0 && p.m.process(uint32(owner)) == nil {
+			return -eSRCH
 		}
+		return -eOPNOTSUPP
+	}
+	f.pipe.owner[f.end()] = owner
+	return 0
+}
+
+const (
+	ioctlSetOwner       = 0x8004667c // FIOSETOWN
+	ioctlGetOwner       = 0x4004667b // FIOGETOWN
+	ioctlSetSocketGroup = 0x80047308 // SIOCSPGRP
+	ioctlGetSocketGroup = 0x40047309 // SIOCGPGRP
+)
+
+// sys_generic.c copies input words before dispatch, even when the
+// descriptor will reject the operation. Output-only requests differ.
+func (p *Process) badAsyncInput(cmd uint32, addr uint64) bool {
+	switch cmd {
+	case ioctlAsync, ioctlSetOwner, ioctlSetSocketGroup, ioctlSetFront:
+		return !p.readableAll(addr, 4)
+	}
+	return false
+}
+
+func (f *pipeFD) ioctl(p *Process, a []uint64) int64 {
+	if p.badAsyncInput(uint32(a[1]), a[2]) {
+		return -eFAULT
 	}
 	switch uint32(a[1]) {
+	case ioctlAsync:
+		f.setAsync(p.u32(a[2]) != 0)
+		return 0
+	case ioctlSetOwner: // FIOSETOWN
+		return f.setPipeOwner(p, int32(p.u32(a[2])))
+	case ioctlSetFront: // TIOCSPGRP
+		owner := int32(p.u32(a[2]))
+		if f.pipe.fifo {
+			return -eOPNOTSUPP
+		}
+		f.pipe.owner[f.end()] = owner
+		return 0
+	case ioctlGetFront: // TIOCGPGRP
+		if f.pipe.fifo {
+			return -eOPNOTSUPP
+		}
+		if !p.writes(a[2], le32(uint32(f.pipe.owner[f.end()]))) {
+			return -eFAULT
+		}
+		return 0
+	case ioctlGetOwner: // FIOGETOWN
+		if f.pipe.fifo {
+			return -eOPNOTSUPP
+		}
+		// sys_generic.c negates the owner in kernel storage but
+		// skips the default branch's copyout (pipeasync.c).
+		return 0
+	case ioctlSetSocketGroup: // SIOCSPGRP
+		if f.pipe.fifo {
+			owner := int32(p.u32(a[2]))
+			if f.reads() {
+				f.pipe.owner[pipeReadEnd] = owner
+			}
+			if f.writes() {
+				f.pipe.owner[pipeWriteEnd] = owner
+			}
+			return 0
+		}
+	case ioctlGetSocketGroup: // SIOCGPGRP
+		if f.pipe.fifo {
+			// fifo_ioctl visits the writer last for a read/write open.
+			end := pipeReadEnd
+			if f.writes() {
+				end = pipeWriteEnd
+			}
+			if !p.writes(a[2], le32(uint32(f.pipe.owner[end]))) {
+				return -eFAULT
+			}
+			return 0
+		}
 	case ioctlAvailable: // of its own end: nothing waits to be read from the end that is written
 		var n uint32
 		if f.reads() && !(f.pipe.fifo && f.both) { // of a named pipe opened both ways: none, as measured
@@ -406,17 +488,24 @@ func (p *Process) makePipe(flags uint32) int64 {
 	return int64(r)
 }
 
-// pipeSignal follows pipeselwakeup in XNU sys_pipe.c. A positive owner
-// names a process, a negative one a process group. Only guest processes
-// receive signals. Self delivery and siginfo are measured in pipeasync.c.
-// limit(unmeasured): SIGIO to another process or a process group follows XNU.
+// pipeselwakeup signals the owner of the affected pipe end.
 func (p *Process) pipeSignal(q *pipe, end int) {
-	if !q.async[end] || q.owner[end] == 0 || p.m.closing {
+	if q.async[end] {
+		p.signalIO(q.owner[end])
+	}
+}
+
+// SIGIO recipients are looked up at wakeup, so a process changing its
+// group also changes which notifications it receives (pipeowners.c).
+// limit(ios-unmeasured): Guest pipe, FIFO and local socket SIGIO delivery uses macOS measurements on iOS.
+func (p *Process) signalIO(owner int32) {
+	if owner == 0 || p.m.closing {
 		return
 	}
 	const sigIO = 23
-	s := pendingSignal{sig: sigIO, status: sigIO, pid: p.pid, uid: p.uid}
-	if owner := q.owner[end]; owner > 0 {
+	// limit(unmeasured): XNU kern_sig.c reports the sender's real UID for SIGIO. Native tests used matching real and effective UIDs.
+	s := pendingSignal{sig: sigIO, status: sigIO, pid: p.pid, uid: p.ids().ruid}
+	if owner > 0 {
 		if recipient := p.m.process(uint32(owner)); recipient != nil {
 			recipient.sendSignal(s)
 		}
@@ -441,16 +530,25 @@ func (p *Process) pipeClosed(f *pipeFD) {
 	if f.reads() {
 		f.pipe.readers--
 	}
-	if q := f.pipe; q.fifo && q.readers == 0 && q.writers == 0 {
-		// With nobody at either end a named pipe holds nothing, as measured: the next to open
-		// it finds it empty.
-		q.data = nil
-		if p.m.fifoPipes[q.named] == q {
-			delete(p.m.fifoPipes, q.named)
+	if q := f.pipe; q.fifo {
+		last := q.readers == 0 && q.writers == 0
+		if last {
+			// A new open should find a fresh socket pair and no buffered data.
+			q.data = nil
+			if p.m.fifoPipes[q.named] == q {
+				delete(p.m.fifoPipes, q.named)
+			}
 		}
-	}
-	// pipeclose wakes the closing end first, then any surviving peer.
-	if !f.pipe.fifo {
+		// fifo_close marks the opposite socket unable to send or receive
+		// at the last reader or writer. Final teardown wakes both.
+		if last || f.reads() && q.readers == 0 {
+			p.pipeSignal(q, pipeWriteEnd)
+		}
+		if last || f.writes() && q.writers == 0 {
+			p.pipeSignal(q, pipeReadEnd)
+		}
+	} else {
+		// pipeclose wakes the closing end first, then any surviving peer.
 		end := f.end()
 		p.pipeSignal(f.pipe, end)
 		f.pipe.async[end] = false
@@ -471,7 +569,7 @@ func (p *Process) pipeRead(f *pipeFD, into []stretch) int64 {
 		op.room += s.size
 	}
 	if op.room == 0 {
-		if len(f.pipe.data) < f.pipe.alloc {
+		if !f.pipe.fifo && len(f.pipe.data) < f.pipe.alloc {
 			p.pipeSignal(f.pipe, pipeWriteEnd)
 		}
 		return 0
@@ -480,7 +578,9 @@ func (p *Process) pipeRead(f *pipeFD, into []stretch) int64 {
 		return r
 	}
 	if f.flags&flagNonblock != 0 {
-		p.pipeSignal(f.pipe, pipeWriteEnd)
+		if !f.pipe.fifo {
+			p.pipeSignal(f.pipe, pipeWriteEnd)
+		}
 		return -eAGAIN
 	}
 	p.current.pipeOp = op
@@ -553,7 +653,7 @@ func (p *Process) tryWrite(op *pipeOp) (int64, bool) {
 		return p.brokenPipe(f, false), true
 	}
 	if len(op.data) == 0 {
-		if len(q.data) != 0 {
+		if q.fifo || len(q.data) != 0 {
 			p.pipeSignal(q, pipeReadEnd)
 		}
 		return op.done, true
@@ -750,7 +850,7 @@ func (p *Process) pipeFcntl(b *fdBase, both bool, cmd, arg uint64) (int64, bool)
 		return int64(b.flags), true
 	case setFlags:
 		if arg&flagAsync != 0 {
-			p.unimplemented("O_ASYNC on a named pipe, terminal or socket", nil)
+			p.unimplemented("O_ASYNC on a terminal or non-local socket", nil)
 			return -eINVAL, true
 		}
 		const settable = flagNonblock | flagAppend

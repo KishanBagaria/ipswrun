@@ -568,6 +568,8 @@ type snapSocket struct {
 	PeerCred   []byte
 	ListenCred []byte
 	LastPID    uint32
+	IOOwner    int32
+	Async      bool
 	Gone       bool
 	Told       [2]uint64
 	Privileged bool
@@ -2821,6 +2823,8 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		CantRecv:   s.cantReceive,
 		Second:     s.second,
 		LastPID:    s.lastPID,
+		IOOwner:    s.ioOwner,
+		Async:      s.async,
 		Gone:       s.gone,
 		Told:       s.told,
 		Privileged: s.privileged, Selecting: s.selecting,
@@ -5390,6 +5394,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	s.cantReceive = sk.CantRecv
 	s.second = sk.Second
 	s.lastPID = sk.LastPID
+	s.ioOwner, s.async = sk.IOOwner, sk.Async
 	s.gone = sk.Gone
 	s.told = sk.Told
 	s.privileged, s.selecting = sk.Privileged, sk.Selecting

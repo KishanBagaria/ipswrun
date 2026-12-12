@@ -129,6 +129,8 @@ type socket struct {
 	second                bool // of the two, the one made second
 	// lastPID is the process that last used it (see peerPID), and gone that it was closed.
 	lastPID uint32
+	ioOwner int32 // so_pgid, positive for a process and negative for a group
+	async   bool  // SS_ASYNC, shared by duplicate descriptors
 	gone    bool
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
@@ -187,10 +189,65 @@ func (f *socketFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
 	return p.socketSend(f, p.readIovecs(iovAddr, iovcnt), 0, true), true
 }
 func (f *socketFD) fstat(p *Process) ([]byte, int64) { return p.socketStat(f), 0 }
+
+// Local streams and datagrams signal the owner on socket-buffer wakeups
+// (uipc_socket2.c sowakeup). Other protocols have different wakeup paths.
+func (s *socket) localAsync() bool {
+	switch s.proto.(type) {
+	case *localStream, *datagrams:
+		return true
+	}
+	return false
+}
+
+func (f *socketFD) setAsync(on bool) {
+	f.sock.async = on
+	f.flags &^= flagAsync
+	if on {
+		f.flags |= flagAsync
+	}
+}
+
 func (f *socketFD) ioctl(p *Process, a []uint64) int64 {
+	if f.sock.localAsync() {
+		cmd := uint32(a[1])
+		if p.badAsyncInput(cmd, a[2]) {
+			return -eFAULT
+		}
+		switch cmd {
+		case ioctlAsync, ioctlSetOwner, ioctlSetSocketGroup: // FIOASYNC, FIOSETOWN, SIOCSPGRP
+			if cmd == ioctlAsync {
+				f.setAsync(p.u32(a[2]) != 0)
+			} else {
+				f.sock.ioOwner = int32(p.u32(a[2]))
+			}
+			return 0
+		case ioctlGetSocketGroup: // SIOCGPGRP
+			if !p.writes(a[2], le32(uint32(f.sock.ioOwner))) {
+				return -eFAULT
+			}
+			return 0
+		case ioctlGetOwner: // FIOGETOWN skips copyout in sys_generic.c
+			return 0
+		case ioctlGetFront, ioctlSetFront:
+			return -eOPNOTSUPP
+		}
+	}
 	return f.sock.proto.ioctl(p, f, a)
 }
 func (f *socketFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
+	if f.sock.localAsync() {
+		switch cmd {
+		case 4: // F_SETFL
+			f.setAsync(arg&flagAsync != 0)
+			arg &^= flagAsync
+		case 5: // F_GETOWN returns the signed low word without negating it
+			return int64(uint32(f.sock.ioOwner)), true
+		case 6:
+			f.sock.ioOwner = int32(arg)
+			return 0, true
+		}
+	}
 	return p.pipeFcntl(&f.fdBase, false, cmd, arg)
 }
 func (f *socketFD) filtered(filter int16, asked kevent) (int64, bool, int64, bool) {
@@ -461,6 +518,17 @@ func (s *socket) tell(read, write bool) {
 	s.told[1] += uint64(truth(write))
 }
 
+func (s *socket) notifyIO(p *Process) {
+	if s.async && !s.gone {
+		p.signalIO(s.ioOwner)
+	}
+}
+
+func (s *socket) localWake(p *Process, read, write bool) {
+	s.tell(read, write)
+	s.notifyIO(p)
+}
+
 func (p *Process) socketChanged(s *socket) {
 	s.pair.changes++
 	p.m.streamChanged(s.pair.id)
@@ -478,7 +546,7 @@ func (s *socket) closePair(p *Process) {
 	s.cantSend, s.cantReceive = true, true
 	if s.peer != nil {
 		s.peer.cantSend, s.peer.cantReceive = true, true
-		s.peer.tell(true, true)
+		s.peer.localWake(p, true, true)
 	}
 	p.socketChanged(s)
 }
@@ -489,6 +557,7 @@ func (p *Process) socketClosed(f *socketFD) {
 	if f.refs--; f.refs > 0 {
 		return // a duplicate is still open, or another process's
 	}
+	f.sock.notifyIO(p)
 	f.sock.proto.close(p, f.sock, f.flags&flagNonblock == 0)
 }
 

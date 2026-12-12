@@ -264,7 +264,7 @@ func (l *localStream) close(p *Process, s *socket, _ bool) {
 		end.local().discardRights(p)
 		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
-		end.peer.tell(true, true)
+		end.peer.localWake(p, true, true)
 		p.socketChanged(end)
 	}
 	l.pending, l.listening = nil, false
@@ -338,12 +338,15 @@ func (l *localStream) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 		// connected finds the other end gone.
 		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
-		end.peer.tell(true, true)
+		end.peer.localWake(p, true, true)
 		p.socketChanged(end)
 		return -eMFILE, true
 	}
 	const readWrite = 2 // O_RDWR
+	// sonewconn copied the owner at connect. accept synchronizes
+	// SS_ASYNC with the listener's current file flags (asyncaccept.c).
 	accepted := newSocketFD(end, readWrite|f.flags&flagNonblock)
+	accepted.setAsync(f.flags&flagAsync != 0)
 	accepted.noSigpipe = f.noSigpipe
 	n := p.newFD(accepted)
 	if op.address != 0 && op.length != 0 {
@@ -392,12 +395,13 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		peer:       s,
 		lastPID:    to.lastPID,
 		privileged: to.privileged,
+		ioOwner:    to.ioOwner,
 	}
 	s.peer, l.lone = end, false
 	l.peerCred = tl.listenCred
 	tl.pending = append(tl.pending, end)
-	to.tell(true, false)
-	s.tell(false, true)
+	to.localWake(p, true, false)
+	s.localWake(p, false, true)
 	p.socketChanged(to)
 	p.socketChanged(s) // it can be written now, to who watches for that
 	return 0
@@ -483,6 +487,10 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 		op.files = nil
 		return p.brokenPipe(op.f, op.flags&messageNoSignal != 0), true
 	}
+	if len(op.data) == 0 && op.besideSize == 0 && !s.peer.cantReceive {
+		// Even an empty write wakes the peer without queueing data.
+		s.peer.notifyIO(p)
+	}
 	for len(op.data) > 0 || op.besideSize != 0 {
 		// sosendcheck tests the low water mark before subtracting control
 		// space. The first send can therefore contain less than the low
@@ -520,7 +528,7 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 		}
 		if !s.peer.cantReceive {
 			s.peer.data = append(s.peer.data, op.data[:n]...)
-			s.peer.tell(true, false)
+			s.peer.localWake(p, true, false)
 		}
 		op.data, op.done = op.data[n:], op.done+int64(n)
 		p.socketChanged(s)
@@ -595,7 +603,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 		}
 		if err := p.takeRights(op, with); err != 0 {
 			l.buffers.take(0, with, len(s.data) == 0 && len(l.rights) == 0)
-			s.peer.tell(false, true)
+			s.peer.localWake(p, false, true)
 			p.socketChanged(s)
 			return err, true
 		}
@@ -619,7 +627,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 		}
 		s.data = s.data[n:]
 		l.buffers.take(int(n), with, len(s.data) == 0 && len(l.rights) == 0)
-		s.peer.tell(false, true)
+		s.peer.localWake(p, false, true)
 		for _, r := range l.rights {
 			r.at -= int(n)
 		}
@@ -662,7 +670,7 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 		l.flushReceive()
 		l.receiveLow = 0
 		s.cantReceive = true
-		s.tell(true, false)
+		s.localWake(p, true, false)
 	}
 	if how != 0 {
 		if s.cantSend {
@@ -672,8 +680,8 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 			return -eNOTCONN
 		}
 		s.cantSend, s.peer.cantReceive = true, true
-		s.tell(false, true)
-		s.peer.tell(true, false)
+		s.localWake(p, false, true)
+		s.peer.localWake(p, true, false)
 	}
 	p.socketChanged(s)
 	return 0

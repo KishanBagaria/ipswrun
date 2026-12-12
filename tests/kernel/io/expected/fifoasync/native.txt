@@ -1,0 +1,77 @@
+opened 46
+get -102 io 0
+set pid -102 io 0
+set group -102 io 0
+set missing -3 io 0
+fio set pid -102 io 0
+fio set missing -3 io 0
+fio get -102 io 0
+tty set -102 io 0
+tty get -102 io 0
+value 123 owner 0
+bad input -14 io 0
+bad owner -14 io 0
+bad tty -14 io 0
+bad output -14 io 0
+both owner 0 io 0
+both owners -1 -1 -1
+at open write 1 io 0
+at open read 1 io 0
+both enable 0 io 0
+both write 1 io 1
+both read 1 io 1
+reader owner 0 io 0
+split owners 1 -1 -1
+close r 0 io 0
+close w 0 io 0
+close both 0 io 1
+side 0
+owner 0 io 0
+async 0 io 0
+flags 44 4 owners 1 0 1
+empty zero write 0 io 1
+empty read -35 io 0
+write 1 io 1
+write more 1 io 1
+zero write 0 io 1
+zero read 0 io 0
+read 1 io 0
+drain 1 io 0
+disable 0 io 0
+disabled flags 44 4
+off write 1 io 0
+off read 1 io 0
+enable 0 io 0
+enabled flags 44 44
+second close 0 io 0
+on write 1 io 1
+on read 1 io 0
+close peer 0 io 1
+reopen 1 io 0
+close self 0 io 0
+close remaining 0 io 1
+side 1
+owner 0 io 0
+async 0 io 0
+flags 45 5 owners 0 1 1
+empty zero write 0 io 0
+empty read -35 io 0
+write 1 io 0
+write more 1 io 0
+zero write 0 io 0
+zero read 0 io 0
+read 1 io 1
+drain 1 io 1
+disable 0 io 0
+disabled flags 10045 5
+off write 1 io 0
+off read 1 io 0
+enable 0 io 0
+enabled flags 10045 45
+second close 0 io 0
+on write 1 io 0
+on read 1 io 1
+close peer 0 io 1
+reopen 1 io 0
+close self 0 io 0
+close remaining 0 io 1

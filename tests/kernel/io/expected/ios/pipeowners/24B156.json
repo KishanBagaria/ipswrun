@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "leader 1(parent 1 uid 1 code 0 status 23) 0 outside 0\nmember 0 1(parent 1 uid 1 code 0 status 23) outside 0\ngroup 1(parent 1 uid 1 code 0 status 23) 1(parent 1 uid 1 code 0 status 23) outside 0\nmember left 1(parent 1 uid 1 code 0 status 23) 0 outside 0\ncleared 0 0 outside 0\n",
+  "version": "27.2.1"
+}

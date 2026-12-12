@@ -1,0 +1,5 @@
+leader 1(parent 1 uid 1 code 0 status 23) 0 outside 0
+member 0 1(parent 1 uid 1 code 0 status 23) outside 0
+group 1(parent 1 uid 1 code 0 status 23) 1(parent 1 uid 1 code 0 status 23) outside 0
+member left 1(parent 1 uid 1 code 0 status 23) 0 outside 0
+cleared 0 0 outside 0

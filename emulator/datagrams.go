@@ -188,7 +188,7 @@ func (d *datagrams) shutdown(p *Process, s *socket, a []uint64) int64 {
 		d.flushReceive()
 		s.cantReceive = true
 		d.discardQueue(p)
-		s.tell(true, false)
+		s.localWake(p, true, false)
 	}
 	if how != 0 {
 		if s.cantSend {
@@ -198,7 +198,7 @@ func (d *datagrams) shutdown(p *Process, s *socket, a []uint64) int64 {
 			return -eNOTCONN
 		}
 		s.cantSend = true
-		s.tell(false, true)
+		s.localWake(p, false, true)
 	}
 	p.socketChanged(s)
 	return 0
@@ -256,7 +256,7 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if ret, ok := d.setsockoptCommon(p, f, a, d.sendLimit()); ok {
 		if ret == 0 && a[2] == optionSendLeast && d.sendSpace(f.sock) >= d.least {
-			f.sock.tell(false, true)
+			f.sock.localWake(p, false, true)
 			p.socketChanged(f.sock)
 		}
 		return ret
@@ -627,7 +627,7 @@ func (d *datagrams) enqueue(p *Process, data []byte, flags uint64, name []byte, 
 	q.memory += q.charge(msg)
 	q.messages = append(q.messages, msg)
 	q.bytes += need
-	to.tell(true, false)
+	to.localWake(p, true, false)
 	p.socketChanged(to)
 	return int64(len(data))
 }
@@ -720,6 +720,11 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 		d.memory -= d.charge(d.messages[0])
 		d.messages[0] = datagram{}
 		d.messages = d.messages[1:]
+		// uipc_rcvd wakes the connected peer, not necessarily the
+		// sender of this datagram. A peek leaves the record intact.
+		if d.to != nil {
+			d.to.notifyIO(p)
+		}
 		p.socketChanged(s)
 	}
 	return p.received(op), true
