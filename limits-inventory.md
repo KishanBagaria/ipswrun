@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 793 sites across 109 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 792 sites across 110 files |
 | Structured `// limit(...)` annotations | 178 |
-| Source-comment epistemic caveats | 207 (84 source-only, 11 sip-off, 21 ios-unmeasured, 90 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 206 (83 source-only, 11 sip-off, 21 ios-unmeasured, 90 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -83,11 +83,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | 12 | unimplemented |
+| [`emulator/datagrams.go`](emulator/datagrams.go) | 11 | unimplemented |
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 15 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -136,6 +136,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nstat.go`](emulator/nstat.go) | 6 | unimplemented |
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 2 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
+| [`emulator/pageaccount.go`](emulator/pageaccount.go) | 1 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
@@ -483,7 +484,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/datagrams.go</code> (12)</summary>
+<summary><code>emulator/datagrams.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -498,7 +499,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `datagrams.send` | `unimplemented` | a send of nothing to a socket |
 | `datagrams.sendmsg` | `unimplemented` | something beside the bytes of a message sent over a datagram socket |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
-| `datagrams.shutdown` | `unimplemented` | shutdown of a datagram socket |
 
 </details>
 
@@ -532,11 +532,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (16)</summary>
+<summary><code>emulator/files.go</code> (15)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.devIoctl` | `unimplemented` | FIOASYNC ioctl on /dev device |
 | `Process.deviceSeek` | `unimplemented` | lseek of a device to before its start |
 | `Process.doMknod` | `unimplemented` | mknod of type %#o as root |
 | `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
@@ -1250,6 +1249,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.tcpOutbound` | `unimplemented` | a TCP connection beyond this machine from a socket that has a name: not built |
 | `Process.tcpOutbound` | `unimplemented` | a TCP connection beyond this machine that may be on its way no longer than it was told (TCP_CONNECTIONTIMEOUT), which this host has no word for |
+
+</details>
+
+<details>
+<summary><code>emulator/pageaccount.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.adviseReuse` | `unimplemented` | madvise reuse of shared, shadowed or file memory: <name> |
 
 </details>
 
@@ -2030,7 +2038,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (84)</summary>
+<summary>From XNU source (unmeasured) (83)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2042,7 +2050,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/control.go`](emulator/control.go) | Of more than one answer waiting it is all of them, from the source and not measured. |
 | [`emulator/cputimers.go`](emulator/cputimers.go) | cpuBecomes is what a program the process becomes has: its timers, as measured, and all of the limit again, from the source. |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | From the source: what went wrong before is said first, and once. |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | It can always be sent on, as measured, and received from when a message waits, or (from the source) when it has something gone wrong to say. |
 | [`emulator/fifos.go`](emulator/fifos.go) | O_DIRECTORY: from the source |
 | [`emulator/fifos.go`](emulator/fifos.go) | what one holds: from the source (PIPSIZ), not measured |
 | [`emulator/files.go`](emulator/files.go) | A group is the file's if the process is in it at all (from the source). From the source and not measured: root may read and write anything, and run what anyone may run and any directory, whatever a list says. |

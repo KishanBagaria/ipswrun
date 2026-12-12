@@ -466,13 +466,13 @@ type Process struct {
 	survey           bool
 	vaultPassed      bool // the call being answered is one a user may make of a data vault (see describe)
 
-	regions                      []*region // sorted by start
-	mapped                       map[uint64]pageSource
-	dirs                         taskDirectories
-	internalPages, externalPages pageLedger
-	along                        map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
-	pageWise                     bool                // memory of no file comes in a page at a time: the process has asked mincore
-	brk                          uint64
+	regions                                     []*region // sorted by start
+	mapped                                      map[uint64]pageSource
+	dirs                                        taskDirectories
+	internalPages, externalPages, reusablePages pageLedger
+	along                                       map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
+	pageWise                                    bool                // memory of no file comes in a page at a time: the process has asked mincore
+	brk                                         uint64
 
 	fds      map[uint64]fd
 	nextPort uint32

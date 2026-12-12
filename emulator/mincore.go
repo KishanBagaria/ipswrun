@@ -78,6 +78,9 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	_, beside := p.along[at/pageSize]
 	const besideWhy = "which came in with a page beside it that was touched: whether it was too is not known"
 	if r.purgeable || anonymousAt(r, at) {
+		if p.mapped[at/pageSize] == reusablePage {
+			return stops("whose reference and dirty bits since MADV_FREE_REUSABLE are unknown")
+		}
 		if beside {
 			return stops(besideWhy)
 		}

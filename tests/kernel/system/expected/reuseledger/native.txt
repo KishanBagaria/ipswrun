@@ -1,0 +1,10 @@
+untouched reusable +0 -0
+populate internal +65536 -0 reusable +0 -0 peak 1
+reusable internal +0 -65536 reusable +65536 -0 peak 1
+repeat internal +0 -0 reusable +0 -0 peak 1
+read internal +0 -0 reusable +0 -0 peak 1
+write internal +0 -0 reusable +0 -0 peak 1
+reuse internal +16384 -0 reusable +0 -16384 peak 1
+repeat internal +0 -0 reusable +0 -0 peak 1
+unmap tail internal +0 -0 reusable +0 -32768 peak 1
+unmap head internal +0 -16384 reusable +0 -16384 peak 1

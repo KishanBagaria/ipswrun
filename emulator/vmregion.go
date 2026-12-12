@@ -129,10 +129,13 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 	if at.shared != nil {
 		into = at.off
 	}
-	var resident uint32
+	var resident, reusable uint32
 	for a := at.start; a < at.end; a += pageSize {
 		if p.isMapped(a) {
 			resident++
+			if p.mapped[a/pageSize] == reusablePage {
+				reusable++
+			}
 		}
 	}
 	refCount := uint32(1)
@@ -228,7 +231,7 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		le.PutUint32(full[56:], 0)            // object_id
 		le.PutUint16(full[60:], at.userWires) // user_wired_count
 		le.PutUint16(full[62:], 0)            // flags
-		// v1 (64..68): pages_reusable = 0
+		le.PutUint32(full[64:], reusable)     // pages_reusable
 		// v2 (68..76): object_id_full = 0
 		// v3 counts wired pages of the backing object even across
 		// protection and wire-count splits (wireledger.c).

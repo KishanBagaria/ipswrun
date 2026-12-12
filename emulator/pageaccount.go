@@ -10,6 +10,7 @@ const (
 	privateFilePage
 	sharedFilePage
 	copiedFilePage
+	reusablePage
 )
 
 // limit(diverge): Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU.
@@ -26,6 +27,9 @@ func (l *pageLedger) add() {
 func (p *Process) ledgerFor(source pageSource) *pageLedger {
 	if source == privateFilePage || source == sharedFilePage {
 		return &p.externalPages
+	}
+	if source == reusablePage {
+		return &p.reusablePages
 	}
 	return &p.internalPages
 }
@@ -71,4 +75,88 @@ func (p *Process) copyFilePage(page uint64) bool {
 	p.mapped[page] = copiedFilePage
 	delete(p.along, page)
 	return true
+}
+
+// XNU vm_map_{reusable_pages,reuse_pages,can_reuse} checks for holes
+// before processing individual entries. pmap moves the charge without
+// removing the mapping. Even writing the page leaves it reusable.
+func (p *Process) adviseReuse(a []uint64) int64 {
+	const (
+		mark  = 7
+		reuse = 8
+		check = 9
+	)
+	addr, size, advice := a[0]&tbiMask, a[1], a[2]
+	if addr >= vaLimit || size > vaLimit-addr {
+		return -eINVAL
+	}
+	if size == 0 {
+		return 0
+	}
+	start, end := addr&^(pageSize-1), align(addr+size, pageSize)
+	for at := start; at < end; {
+		r := p.findRegion(at)
+		if r == nil {
+			return -eINVAL
+		}
+		at = r.end
+	}
+	for at := start; at < end; {
+		r := p.findRegion(at)
+		next := min(r.end, end)
+		switch r.tag {
+		case 1, 2, 3, 6, 7, 8, 9: // vm_map_entry_is_reusable checks malloc tags more strictly
+			if r.prot() != protRead|protWrite || r.maxProt() != protAll || r.inheritance() != inheritCopy || r.userWires != 0 || r.purgeable || r.kind == fileRegion || r.forked {
+				return -eINVAL
+			}
+		}
+		if advice == mark && r.prot()&protWrite == 0 {
+			return -ePERM
+		}
+		if advice != check {
+			if r.kind != zeroRegion || r.forked || r.purgeable {
+				p.unimplemented("madvise reuse of shared, shadowed or file memory: "+r.name, a)
+				return -eNOSYS
+			}
+			if r.userWires == 0 {
+				if advice == mark {
+					p.mincorePageWise()
+				}
+				p.transferReusable(at/pageSize, next/pageSize, advice == mark)
+			}
+			if advice == mark && (r.tag == 3 || r.tag == 9) {
+				r.tag = 8
+			} else if advice == reuse && r.tag == 8 {
+				r.tag = 9
+			}
+		}
+		at = next
+	}
+	return 0
+}
+
+func (p *Process) transferReusable(first, last uint64, mark bool) {
+	from, to := anonymousPage, reusablePage
+	if !mark {
+		from, to = to, from
+	}
+	move := func(page uint64) {
+		if p.mapped[page] != from {
+			return
+		}
+		p.ledgerFor(from).Debit += pageSize
+		p.ledgerFor(to).add()
+		p.mapped[page] = to
+	}
+	if last-first > uint64(len(p.mapped)) {
+		for page := range p.mapped {
+			if page >= first && page < last {
+				move(page)
+			}
+		}
+	} else {
+		for page := first; page < last; page++ {
+			move(page)
+		}
+	}
 }

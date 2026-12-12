@@ -1,0 +1,39 @@
+unconnected -1: -22
+unconnected 0: -57
+unconnected 1: -57
+unconnected 2: -57
+unconnected 3: -22
+shutdown 0: 0, repeat -57
+select write 1, room 0, poll 11 4 11 0, read 0 eof 1 error 0, write 2048 eof 0 error 0
+select write 0, room 4096, poll 0 0 0 0
+read 0 from 0, sent 1, peer read 1, peer sent -22, read 0
+both after 0: -57
+select write 1, room 0, poll 11 4 11 0, read 0 eof 1 error 0, write 2048 eof 0 error 0
+select write 1, room 0, poll 11 4 11 0, read 0 eof 1 error 54, write 2048 eof 0 error 0
+after close, shutdown -57, read -54, read again 0
+shutdown 1: 0, repeat -57
+select write 1, room 4096, poll 1 10 11 0, read 3 eof 0 error 0, write 2048 eof 1 error 0
+select write 1, room 4096, poll 0 4 4 0, write 2048 eof 0 error 0
+read 3 from 16, sent -32, peer read -35, peer sent 2, read 2
+zero write -32, unreadable write -32
+both after 1: -57
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 0, write 2048 eof 1 error 0
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 54, write 2048 eof 1 error 54
+after close, shutdown -57, read -54, read again 0
+shutdown 2: 0, repeat -57
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 0, write 2048 eof 1 error 0
+select write 0, room 4096, poll 0 0 0 0
+read 0 from 0, sent -32, peer read -35, peer sent -22, read 0
+zero write -32, unreadable write -32
+both after 2: -57
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 0, write 2048 eof 1 error 0
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 54, write 2048 eof 1 error 54
+after close, shutdown -57, read -54, read again 0
+shutdown 3: -22, repeat -22
+select write 1, room 4096, poll 1 4 5 0, read 3 eof 0 error 0, write 2048 eof 0 error 0
+select write 1, room 4096, poll 0 4 4 0, write 2048 eof 0 error 0
+read 3 from 16, sent 1, peer read 1, peer sent 2, read 2
+both after 3: 0
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 0, write 2048 eof 1 error 0
+select write 1, room 0, poll 11 10 11 0, read 0 eof 1 error 54, write 2048 eof 1 error 54
+after close, shutdown -57, read -54, read again 0

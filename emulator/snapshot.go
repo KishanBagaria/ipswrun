@@ -927,6 +927,7 @@ type snapProcess struct {
 	UsagePeak     int
 	InternalPages pageLedger
 	ExternalPages pageLedger
+	ReusablePages pageLedger
 
 	TaskDirs  taskDirectories
 	Charged   [2]time.Duration
@@ -2966,6 +2967,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		UsagePeak:       p.usage.peak,
 		InternalPages:   p.internalPages,
 		ExternalPages:   p.externalPages,
+		ReusablePages:   p.reusablePages,
 
 		TaskDirs: p.dirs,
 		Charged:  p.charged,
@@ -5627,6 +5629,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.inodes = cloneMapOrNew(ps.Inodes)
 	p.slide, p.slideSet, p.imageInfo = ps.Slide, ps.SlideSet, ps.ImageInfo
 	p.internalPages, p.externalPages = ps.InternalPages, ps.ExternalPages
+	p.reusablePages = ps.ReusablePages
 	p.dirs = ps.TaskDirs
 	p.mapped = map[uint64]pageSource{}
 

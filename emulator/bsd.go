@@ -4373,6 +4373,9 @@ func sysMadvise(p *Process, a []uint64) int64 {
 	if a[2] > 11 || p.findRegion(a[0]&tbiMask) == nil {
 		return -eINVAL
 	}
+	if a[2] >= 7 && a[2] <= 9 {
+		return p.adviseReuse(a)
+	}
 	if a[2] == 10 { // MADV_PAGEOUT: ENOTSUP on customer macOS 27.2.1 (XNU #if DEVELOPMENT || DEBUG)
 		return -eNOTSUP
 	}

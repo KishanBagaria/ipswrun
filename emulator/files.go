@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -519,7 +520,7 @@ func (f *hostFileFD) ioctl(p *Process, a []uint64) int64 {
 	case "/dev/random", "/dev/urandom":
 		return p.devIoctl(f, 0, a)
 	}
-	return -eNOTTY
+	return p.fileIoctl(f, a)
 }
 
 func (f *hostFileFD) filtered(filter int16, _ kevent) (int64, bool, int64, bool) {
@@ -2806,33 +2807,78 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 	return int64(n)
 }
 
-// devIoctl answers ioctl on character devices /dev/null, /dev/zero, /dev/random and /dev/urandom
-// (including stdio backed by /dev/null), as measured on macOS 27.2.1: FIODTYPE returns 2 for
-// /dev/null and /dev/zero and 0 for /dev/random and /dev/urandom, FIONBIO updates O_NONBLOCK, and
-// TIOCGETA, TIOCGWINSZ and other ioctls fail with ENODEV (matching XNU spec_ioctl).
-func (p *Process) devIoctl(f fd, dtype uint32, a []uint64) int64 {
+func (f *dirFile) ioctl(p *Process, a []uint64) int64   { return p.fileIoctl(f, a) }
+func (f *dataFile) ioctl(p *Process, a []uint64) int64  { return p.fileIoctl(f, a) }
+func (f *cacheFile) ioctl(p *Process, a []uint64) int64 { return p.fileIoctl(f, a) }
+func (f *symlinkFD) ioctl(p *Process, a []uint64) int64 { return p.fileIoctl(f, a) }
+
+const (
+	ioctlAsync       = 0x8004667d // FIOASYNC
+	ioctlCloseOnExec = 0x20006601 // FIOCLEX
+	ioctlKeepOnExec  = 0x20006602 // FIONCLEX
+)
+
+// XNU sys_generic.c updates the fileglob before vn_ioctl. A symlink
+// therefore keeps both flags even though its ioctl returns ENOTTY.
+// Close-on-exec belongs to the descriptor alone (fileioctl.c).
+func (p *Process) fileIoctl(f fd, a []uint64) int64 {
+	_, link := f.(*symlinkFD)
 	switch uint32(a[1]) {
-	case ioctlDeviceKind: // FIODTYPE
-		p.write(a[2], le32(dtype))
-		return 0
-	case ioctlNonblock: // FIONBIO
+	case ioctlNonblock, ioctlAsync:
+		mask := uint32(flagNonblock)
+		if uint32(a[1]) == ioctlAsync {
+			mask = flagAsync
+		}
 		s := f.base().status()
 		if p.u32(a[2]) != 0 {
-			s.flags |= flagNonblock
+			s.flags |= mask
 		} else {
-			s.flags &^= flagNonblock
+			s.flags &^= mask
+		}
+		if link {
+			return -eNOTTY
 		}
 		return 0
-	case 0x20006601, 0x20006602: // FIOCLEX, FIONCLEX (as measured on macOS 27.2.1)
-		if uint32(a[1]) == 0x20006601 {
+	case ioctlCloseOnExec, ioctlKeepOnExec:
+		if uint32(a[1]) == ioctlCloseOnExec {
 			p.cloexec[a[0]] = true
 		} else {
 			delete(p.cloexec, a[0])
 		}
 		return 0
-	case 0x8004667d: // FIOASYNC: returns 0 on macOS 27.2.1; stop rather than fake or return inaccurate ENODEV
-		p.unimplemented("FIOASYNC ioctl on /dev device", a)
-		return -eNOSYS
+	case ioctlAvailable: // FIONREAD, clamped by vn_ioctl without moving the offset
+		if link {
+			return -eNOTTY
+		}
+		info, errno := p.describeFD(f)
+		if errno != 0 {
+			return errno
+		}
+		at := f.base().pos
+		if hf, ok := f.(*hostFileFD); ok && info.mode&syscall.S_IFMT == syscall.S_IFREG {
+			var err error
+			at, err = syscall.Seek(hf.host, 0, 1)
+			if err != nil {
+				return hostErrno(err)
+			}
+		}
+		p.write(a[2], le32(uint32(min(math.MaxInt32, max(0, info.size-at)))))
+		return 0
+	default:
+		return -eNOTTY
+	}
+}
+
+// FIODTYPE returns 2 for /dev/null and /dev/zero, 0 for /dev/random and
+// /dev/urandom. These devices accept both status flags, but answer ENODEV
+// to FIONREAD and terminal requests (macOS 27.2.1).
+func (p *Process) devIoctl(f fd, dtype uint32, a []uint64) int64 {
+	switch uint32(a[1]) {
+	case ioctlDeviceKind:
+		p.write(a[2], le32(dtype))
+		return 0
+	case ioctlNonblock, ioctlAsync, ioctlCloseOnExec, ioctlKeepOnExec:
+		return p.fileIoctl(f, a)
 	default:
 		return -eNODEV
 	}

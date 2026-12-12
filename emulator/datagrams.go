@@ -77,7 +77,7 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
-	if len(data) == 0 {
+	if len(data) == 0 && !f.sock.cantSend {
 		p.unimplemented("a send of nothing to a socket", nil)
 		return -eNOSYS
 	}
@@ -114,9 +114,34 @@ func (d *datagrams) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 	return p.tryDatagram(op)
 }
 
-func (d *datagrams) shutdown(p *Process, _ *socket, a []uint64) int64 {
-	p.unimplemented("shutdown of a datagram socket", a)
-	return -eNOSYS
+// soshutdownlock_final flushes the receive side first, even when a
+// subsequent write shutdown fails. unp_shutdown only propagates EOF to
+// stream peers. Measured on local socket pairs in localdgshutdown.c.
+func (d *datagrams) shutdown(p *Process, s *socket, a []uint64) int64 {
+	how := uint32(a[1])
+	if how > 2 {
+		return -eINVAL
+	}
+	if d.to == nil || (how != 1 && s.cantReceive) {
+		return -eNOTCONN
+	}
+	if how != 1 {
+		d.messages, d.bytes, d.takes = nil, 0, 0
+		s.cantReceive = true
+		s.tell(true, false)
+	}
+	if how != 0 {
+		if s.cantSend {
+			if how == 2 {
+				p.socketChanged(s)
+			}
+			return -eNOTCONN
+		}
+		s.cantSend = true
+		s.tell(false, true)
+	}
+	p.socketChanged(s)
+	return 0
 }
 
 func (d *datagrams) peerPID() ([]byte, int64) {
@@ -147,7 +172,7 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		value = datagramMost
 	case optionReceiveSize:
 		value = datagramRoom
-		if d.takes != 0 {
+		if d.takes != 0 || f.sock.cantReceive {
 			value = uint32(d.takes)
 		}
 	default:
@@ -191,26 +216,29 @@ func (d *datagrams) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	return d.localIoctl(p, f, uint32(d.bytes), a)
 }
 
-func (d *datagrams) ready(_ *socket, sending bool) bool {
-	// It can always be sent on, as measured, and received from when a message waits, or
-	// (from the source) when it has something gone wrong to say.
-	return sending || len(d.messages) > 0 || d.reset
+func (d *datagrams) ready(s *socket, sending bool) bool {
+	if sending {
+		return s.cantSend || d.reset || d.to == nil || !d.to.cantReceive
+	}
+	return s.cantReceive || len(d.messages) > 0 || d.reset
 }
 
-func (d *datagrams) polled(s *socket, events uint16) uint16 {
-	var answer uint16
-	if d.ready(s, false) {
-		answer |= events & (pollIn | pollRdNorm)
+func (d *datagrams) wrong() uint32 {
+	if d.reset {
+		return eCONNRESET
 	}
-	return answer | events&pollWriting
+	return 0
 }
 
 func (d *datagrams) told(s *socket, filter int16) uint64 {
 	return s.told[truth(filter == filterWrite)]
 }
 
-func (d *datagrams) filtered(_ *socket, filter int16, least int64) (int64, bool, int64, bool) {
+func (d *datagrams) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
 	if filter == filterRead {
+		if s.cantReceive {
+			return 0, true, 0, true
+		}
 		// filt_soread_common tests sb_cc, including sender addresses, but
 		// reports only payload bytes. A pending error is readable without EOF.
 		var data int64
@@ -226,10 +254,16 @@ func (d *datagrams) filtered(_ *socket, filter int16, least int64) (int64, bool,
 		}
 		return data, false, least, true
 	}
-	return datagramMost, false, 1, true
+	if !d.ready(s, true) {
+		return 0, false, 1, true
+	}
+	return datagramMost, s.cantSend, 1, true
 }
 
-func (d *datagrams) writeUnreadable(*Process, *socketFD, []uint64) int64 {
+func (d *datagrams) writeUnreadable(p *Process, f *socketFD, _ []uint64) int64 {
+	if f.sock.cantSend {
+		return p.brokenPipe(f, false)
+	}
 	if d.to == nil {
 		return -eDESTADDRREQ
 	}
@@ -356,6 +390,8 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 		return -eNOSYS
 	}
 	switch {
+	case s.cantSend:
+		return p.brokenPipe(f, flags&messageNoSignal != 0)
 	case d.reset:
 		d.reset = false
 		return -eCONNRESET
@@ -375,6 +411,9 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 		if to, errno = p.datagramAt(path); errno != 0 {
 			return errno
 		}
+	}
+	if to.cantReceive { // sorflush sets SB_DROP; sbappendaddr then fails with EINVAL
+		return -eINVAL
 	}
 	// Room: for the bytes and the sender's address, in bytes and in memory (see above).
 	q := to.proto.(*datagrams)
@@ -453,6 +492,12 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 				d.reset, d.wasReset = false, true
 			}
 			return -eCONNRESET, true
+		}
+		if s.cantReceive {
+			if op.address != 0 && op.length != 0 && op.message == 0 {
+				p.write(op.length, le32(0))
+			}
+			return p.received(op), true
 		}
 		return 0, false
 	}

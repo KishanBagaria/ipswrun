@@ -1712,13 +1712,15 @@ func migTaskInfo(p *Process, body []byte) migReply {
 		le.PutUint64(out[56:], p.internalPages.Peak)      // internal_peak
 		le.PutUint64(out[64:], p.externalPages.balance()) // external
 		le.PutUint64(out[72:], p.externalPages.Peak)      // external_peak
+		le.PutUint64(out[80:], p.reusablePages.balance())
+		le.PutUint64(out[88:], p.reusablePages.Peak)
 		if flavor == 23 {
 			p.purgeableInfo(out[96:120])
 		}
-		le.PutUint64(out[144:], resident) // phys_footprint (rev1)
-		le.PutUint64(out[152:], minAddr)  // min_address (rev2)
-		le.PutUint64(out[160:], maxAddr)  // max_address (rev2)
-		le.PutUint64(out[168:], peak)     // ledger_phys_footprint_peak (rev3)
+		le.PutUint64(out[144:], resident-p.reusablePages.balance()) // phys_footprint (rev1)
+		le.PutUint64(out[152:], minAddr)                            // min_address (rev2)
+		le.PutUint64(out[160:], maxAddr)                            // max_address (rev2)
+		le.PutUint64(out[168:], peak)                               // ledger_phys_footprint_peak (rev3)
 		return counted(out[:words*4])
 	case 0, 8, 9, 14, 24: // no flavours of a Mac's, as measured, and nor is any from 36 on
 		return migCode(kernInvalidArg)

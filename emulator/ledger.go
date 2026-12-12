@@ -152,6 +152,12 @@ func sysLedger(p *Process, a []uint64) int64 {
 					l = task.internalPages
 				case "external":
 					l = task.externalPages
+				case "reusable":
+					l = task.reusablePages
+				case "internal_compressed":
+					// Guest pages are never transferred to a compressor. Host
+					// compression of the backing store is invisible to the guest.
+					l = pageLedger{}
 				default:
 					p.unimplemented("ledger entry "+name, a)
 					return -eNOSYS
