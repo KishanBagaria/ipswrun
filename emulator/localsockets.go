@@ -191,6 +191,9 @@ type localStream struct {
 	sends                int
 	receiveLow           int // SO_RCVLOWAT, zero until set or after SHUT_RD
 	rights               []*rights
+	buffers              streamBuffers
+	sendMBDelta          int // sb_mbmax adjustment for SO_SNDBUF with outstanding data
+	sendMBUnknown        bool
 	peerCred, listenCred []byte
 	defunct              bool
 }
@@ -489,6 +492,7 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 		if space < len(op.data)+op.besideSize && space < l.sendLeast() {
 			return 0, false
 		}
+		control := op.besideSize
 		if op.besideSize != 0 {
 			pl := s.peer.local()
 			if pl.flushed {
@@ -502,6 +506,13 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 			op.files, op.besideSize = nil, 0
 		}
 		n := min(space, len(op.data))
+		if pl := s.peer.local(); pl != nil {
+			if s.peer.cantReceive {
+				pl.buffers = streamBuffers{}
+			} else {
+				pl.buffers.add(p.m, n, control)
+			}
+		}
 		if !s.peer.cantReceive {
 			s.peer.data = append(s.peer.data, op.data[:n]...)
 			s.peer.tell(true, false)
@@ -578,6 +589,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 			l.rights = l.rights[1:]
 		}
 		if err := p.takeRights(op, with); err != 0 {
+			l.buffers.take(0, with, len(s.data) == 0 && len(l.rights) == 0)
 			s.peer.tell(false, true)
 			p.socketChanged(s)
 			return err, true
@@ -601,6 +613,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 			return p.received(op), true
 		}
 		s.data = s.data[n:]
+		l.buffers.take(int(n), with, len(s.data) == 0 && len(l.rights) == 0)
 		s.peer.tell(false, true)
 		for _, r := range l.rights {
 			r.at -= int(n)
@@ -753,6 +766,11 @@ func (l *localStream) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		}
 		if a[2] == optionSendSize {
 			l.sends = size + queued
+			l.sendMBDelta, l.sendMBUnknown = 0, false
+			if peer := f.sock.peer; peer != nil && peer.local() != nil {
+				_, memory, known := peer.local().bufferUsage(p.m, peer)
+				l.sendMBDelta, l.sendMBUnknown = memory-8*queued, !known
+			}
 			if l.sendLeast() > size {
 				l.least = size
 			}

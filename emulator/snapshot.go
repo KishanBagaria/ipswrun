@@ -570,6 +570,10 @@ type snapSocket struct {
 	Listening  bool
 	Backlog    int
 	PendingIDs []uint32
+
+	StreamBuffers streamBuffers
+	SendMBDelta   int
+	SendMBUnknown bool
 }
 
 type snapKernControl struct {
@@ -2736,6 +2740,8 @@ func (e *snapEncoder) encodeRights(r *rights) snapRights {
 func (e *snapEncoder) encodeLocalStream(ss *snapSocket, l *localStream) {
 	e.encodeLocalBase(ss, &l.localBase)
 	ss.ReceiveLow = l.receiveLow
+	ss.StreamBuffers = l.buffers.clone()
+	ss.SendMBDelta, ss.SendMBUnknown = l.sendMBDelta, l.sendMBUnknown
 	ss.Lone = l.lone
 	ss.Listening = l.listening
 	ss.Backlog = l.backlog
@@ -5222,6 +5228,13 @@ func (d *snapDecoder) decodeLocalStream(sk *snapSocket) localStream {
 		peerCred:   slices.Clone(sk.PeerCred),
 		listenCred: slices.Clone(sk.ListenCred),
 		defunct:    sk.Defunct,
+	}
+	ls.buffers = sk.StreamBuffers.clone()
+	ls.sendMBDelta, ls.sendMBUnknown = sk.SendMBDelta, sk.SendMBUnknown
+	if len(sk.Data)+len(sk.Rights) != 0 && len(ls.buffers.Mbufs)+len(ls.buffers.Writes) == 0 {
+		// Older snapshots lack the original boundaries. Reads and writes
+		// continue, but proc_info must wait for the queue to drain.
+		ls.buffers.Unknown = true
 	}
 	for _, r := range sk.Rights {
 		ls.rights = append(ls.rights, d.decodeRights(r))

@@ -225,6 +225,7 @@ keventflags	tests/kernel/io	macos,ios
 prockqueue	tests/kernel/proc	macos,ios
 knstatus	tests/kernel/proc	macos,ios
 procsocket	tests/kernel/proc	macos,ios
+procstream	tests/kernel/proc	macos,ios
 streamstate	tests/kernel/proc	macos,ios
 dirtychild	tests/kernel/proc	macos,ios
 selfcontrol	tests/kernel/proc	macos,ios

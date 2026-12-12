@@ -48,14 +48,17 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 	switch l := s.proto.(type) {
 	case *localStream:
 		base = &l.localBase
+		var sent, debit int
 		if !l.lone {
 			peer = s.peer
 			if peer == nil || peer.local() == nil {
 				p.unimplemented("proc_info local stream with a non-local peer", a)
 				return -eNOSYS
 			}
-			if len(s.data)+len(peer.data)+len(l.rights)+len(peer.local().rights) != 0 {
-				p.unimplemented("proc_info local stream with queued mbufs", a)
+			var known bool
+			sent, debit, known = peer.local().bufferUsage(p.m, peer)
+			if !known || l.sendMBUnknown {
+				p.unimplemented("proc_info local stream with unknown send buffer charges", a)
 				return -eNOSYS
 			}
 			if peer.gone {
@@ -70,7 +73,19 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 		}
 		le.PutUint32(out[176:], socketStream)
 		l.receiveBufferInfo(out[208:], l.size(l.takes), l.receiveLeast())
-		localBufferInfo(out[232:], l.size(l.sends), l.sendLeast(), 0, l.sends != 0)
+		if !l.flushed {
+			count, memory, known := l.bufferUsage(p.m, s)
+			if !known {
+				p.unimplemented("proc_info local stream with unknown receive mbuf layout", a)
+				return -eNOSYS
+			}
+			le.PutUint32(out[208:], uint32(count))
+			le.PutUint32(out[216:], uint32(memory))
+		}
+		// uipc_send and unp_rcvd debit and credit both water marks.
+		high := l.size(l.sends)
+		localBufferInfo(out[232:], high-sent, l.sendLeast(), 0, l.sends != 0)
+		le.PutUint32(out[244:], uint32(8*high+l.sendMBDelta-debit))
 	case *datagrams:
 		base, peer = &l.localBase, l.to
 		if len(l.messages) != 0 && l.payload <= 0 {
