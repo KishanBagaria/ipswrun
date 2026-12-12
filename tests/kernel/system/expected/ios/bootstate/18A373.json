@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "kern.willshutdown: c1e00002 I 0\nkern.willuserspacereboot: c0e00002 I 0\nhostname 0: errno 12 length 0 prefix 0 guard 1\nhostname 1: errno 0 length 1 prefix 1 guard 1\nhostname 2: errno 0 length 2 prefix 1 guard 1\nhostname 3: errno 0 length 3 prefix 1 guard 1\n",
+  "version": "14.0"
+}

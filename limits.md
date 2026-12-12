@@ -131,7 +131,7 @@ Other sysctl differences:
 - No bridge clock supplies timestamps. The zero conversion rate on iOS follows XNU and is unmeasured on hardware.
 - Pre-A14 `chipFeatures` come from LLVM definitions; post-A14 features (`AFP`, `SME`, `SME2`) reflect the host CPU; DIT, SHA-3, and SHA-512 instructions are reported absent (`0`).
 - `kern.boottime` starts at epoch 0 of machine uptime.
-- Privileged sysctl writes are unimplemented. Permission checks on iOS use metadata measured on macOS 27.2.1.
+- Privileged sysctl writes other than `kern.hostname` are unimplemented. Hostname writes and embedded name visibility follow XNU without native privileged or iOS measurements. Permission checks on iOS use metadata measured on macOS 27.2.1.
 
 ## Empirical surveys
 
@@ -143,7 +143,7 @@ Reproducible framework, LaunchDaemon, and binary `--missing` surveys live in [te
 - **iOS 27.2.1 launch daemons (636 of `/System/Library/LaunchDaemons`, `iPhone15,2`, as root, 20s limit, started as the macOS ones are, not compared with an iPhone):** 222 end in `AppleSEPKeyStore` as they open `AppleKeyStore`: once it has registered its MAC policy it asks the kernel for the code-signing configuration, which the kernel reads from what the Trusted Execution Monitor gave it at boot (`txm_cs_config`), a device's own policy that no image has and that is not set here, so the kernel reads through a null pointer. Past that (tried with a policy of all zeroes, not kept) it panics for want of the device tree's `/chosen` node, and beyond that is the Secure Enclave. Missing calls include `ThreadCommissionerService` and `threadradiod` (launchd routine `712`, a job's attributes, not measured on iOS) and `runningboardd` (launchd routine `719`). `nsurlsessiond` and `FileProvider` reach the AppleSEPKeyStore null read. `fileindexerd` traps on first-unlock registration without `notifyd`.
   - **MobileGestalt:** `com.apple.MobileGestalt.plist` keys (`MarketingName`, screen dimensions, `DeviceSupportsFaceID`) and boot-loader IDs (`ChipID`, `BoardId`, `DieId`, `UniqueDeviceID`) return null/fallbacks.
   - **Keychain:** Entitled `SecItemAdd` fails with `errSecNotAvailable` (`-25291`) without `AppleKeyStore`; it runs only on `VirtualMac2,1` ([the I/O Registry](#the-io-registry)).
-- **Everyday tools (`macOS 27.2.1`):** 3 of 533 commands in [tests/commands](tests/commands) differ from a Mac (`host`, `mdfind`, `ps`; exact entries in [tests/commands/known.tsv](tests/commands/known.tsv) and [limits-inventory.md](limits-inventory.md#command-parity-suite-testscommands)). With `--on-demand 'com.apple.metadata.mds*'`, the first `mds` dies with SIGTRAP. Adding Disk Arbitration yields a second `mds` that exits 0 without finding TextEdit. Wildcard activation stopped at a mount update. The cause of the trap is unknown.
+- **Everyday tools (`macOS 27.2.1`):** 3 of 533 commands in [tests/commands](tests/commands) differ from a Mac (`host`, `mdfind`, `ps`; exact entries in [tests/commands/known.tsv](tests/commands/known.tsv) and [limits-inventory.md](limits-inventory.md#command-parity-suite-testscommands)). With `--on-demand 'com.apple.metadata.mds*'`, the first `mds` dies with SIGTRAP. With Disk Arbitration and `configd` activated too, `mds` exits 0 but the query still misses TextEdit. Wildcard activation stopped at a mount update.
 
 ## Platforms, backends and image formats
 

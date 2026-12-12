@@ -1,0 +1,13 @@
+size: errno 0 length 8 unchanged 1
+discard: errno 0 length 0 unchanged 1
+no length: errno 12 length 0 unchanged 1
+zero: errno 12 length 0 unchanged 1
+short: errno 12 length 0 unchanged 1
+exact: errno 0 length 8 unchanged 0 value Darwin
+empty: errno 2 length 8 unchanged 1
+null: errno 2 length 8 unchanged 1
+embedded NUL: errno 0 length 8 unchanged 0 value Darwin
+trailing dot: errno 0 length 8 unchanged 0 value Darwin
+two dots: errno 2 length 8 unchanged 1
+limit minus one: errno 0 length 8 unchanged 0 value Darwin
+limit: errno 63 length 8 unchanged 1

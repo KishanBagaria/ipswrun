@@ -29,6 +29,7 @@ func TestSnapshotBootEntropy(t *testing.T) {
 	dir := t.TempDir()
 	onMain(func() {
 		session, _ := p.sysctlValue("kern.bootsessionuuid")
+		m.bootIdentity.Hostname, m.bootIdentity.HostnameSet = "before.local", true
 		snap, err := m.Snapshot()
 		if err != nil {
 			t.Error(err)
@@ -57,6 +58,10 @@ func TestSnapshotBootEntropy(t *testing.T) {
 			if r.bootIdentity != m.bootIdentity || r.bootIdentity.Session != session {
 				t.Error("restore changed the boot identity")
 			}
+			if name, _ := q.sysctlValue("kern.hostname"); name != "before.local" {
+				t.Error("restore lost the hostname")
+			}
+			r.bootIdentity.Hostname = "after.local"
 			if sysGetentropy(q, []uint64{dataAddr, 256}) != 0 {
 				t.Error("getentropy failed")
 				return

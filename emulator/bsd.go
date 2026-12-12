@@ -3472,19 +3472,32 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.sysctlInterfaces(mib, oldp, oldlenp, newp, a)
 	}
 	if len(mib) >= 2 && mib[0] == 0 && mib[1] == 3 { // name2oid
-		s := strings.TrimRight(string(p.read(newp, newlen)), "\x00")
+		// XNU checks the entire input length before interpreting the
+		// first C string, then removes at most one trailing dot.
+		if newlen >= 1024 { // MAXPATHLEN
+			return -eNAMETOOLONG
+		}
+		if newp == 0 {
+			return -eNOENT
+		}
+		if !p.readableAll(newp, newlen) {
+			return -eFAULT
+		}
+		s, _, _ := strings.Cut(string(p.read(newp, newlen)), "\x00")
+		s = strings.TrimSuffix(s, ".")
 		if _, ok := p.sysctlValue(s); !ok && !p.ipcsName(s) {
 			p.note("  sysctl name2oid ENOENT %s", s)
 			return -eNOENT
+		}
+		if oldp != 0 && oldlenp == 0 {
+			return -eNOMEM
 		}
 		index := slices.Index(p.oids, s)
 		if index < 0 {
 			index = len(p.oids)
 			p.oids = append(p.oids, s)
 		}
-		p.write(oldp, le32(0x7FFF, uint32(index)))
-		p.write(oldlenp, le64(8))
-		return 0
+		return p.sysctlPieces(oldp, oldlenp, le32(0x7FFF, uint32(index)))
 	}
 	asked := mib
 	// What the rest names is called (1) or is (4), not its value: the sysctl tool asks both.
@@ -3664,6 +3677,7 @@ var sysctlFormats = map[string]struct {
 	"kern.usrstack64":                           {0x80e00004, "Q"},
 	"kern.version":                              {0x81e00003, "A"},
 	"kern.willshutdown":                         {0xc1e00002, "I"},
+	"kern.willuserspacereboot":                  {0xc0e00002, "I"},
 	"security.codesigning.monitor":              {0x80600002, "IU"},
 	"security.mac.amfi.developer_mode_resolved": {0x80400002, "I"},
 	"security.mac.amfi.developer_mode_status":   {0x83c00002, "I"},
@@ -3683,15 +3697,53 @@ var sysctlFormats = map[string]struct {
 // handler accepts requests from anybody. Resolve availability first:
 // some entries in the Mac format table are absent on embedded systems.
 func (p *Process) sysctlWrite(name string, args []uint64) int64 {
-	if _, ok := p.sysctlValue(name); !ok {
+	v, ok := p.sysctlValue(name)
+	if !ok {
 		return -eNOENT
 	}
 	const writable, anybody = 0x40000000, 0x10000000
 	if f, known := sysctlFormats[name]; known && (f.kind&writable == 0 || f.kind&anybody == 0 && p.uid != 0) {
 		return -ePERM
 	}
+	if name == "kern.hostname" {
+		if !p.maySeeHostname() {
+			return -ePERM
+		}
+		return p.sysctlHostname(v.(string), args[2], args[3], args[4], args[5])
+	}
 	p.unimplemented("sysctl write "+name, args)
 	return -eNOSYS
+}
+
+// XNU sysctl_hostname hides the device name from ordinary embedded apps.
+func (p *Process) maySeeHostname() bool {
+	return !p.cache.Platform.Embedded() || p.platform || p.hasBoolEntitlement("com.apple.developer.device-information.user-assigned-device-name")
+}
+
+// sysctl_io_string with truncation copies out the old name before taking
+// the new one. A failed write leaves the caller's length unchanged.
+func (p *Process) sysctlHostname(name string, oldp, oldlenp, newp, newlen uint64) int64 {
+	if oldp != 0 {
+		if oldlenp == 0 || p.u64(oldlenp) == 0 {
+			return -eNOMEM
+		}
+		name = name[:min(uint64(len(name)), p.u64(oldlenp)-1)]
+		p.write(oldp, str(name))
+	}
+	if newp != 0 {
+		if newlen >= 256 { // MAXHOSTNAMELEN
+			return -eINVAL
+		}
+		if !p.readableAll(newp, newlen) {
+			return -eFAULT
+		}
+		p.m.bootIdentity.Hostname, _, _ = strings.Cut(string(p.read(newp, newlen)), "\x00")
+		p.m.bootIdentity.HostnameSet = true
+	}
+	if oldlenp != 0 {
+		p.write(oldlenp, le64(uint64(len(name)+1)))
+	}
+	return 0
 }
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {
@@ -4024,6 +4076,15 @@ func (m *Machine) cpuCount() uint64 {
 
 // sysctlValue is a uint64 or a string.
 func (p *Process) sysctlValue(name string) (any, bool) {
+	if name == "kern.hostname" {
+		if !p.maySeeHostname() {
+			return "localhost", true
+		}
+		if p.m != nil && p.m.bootIdentity.HostnameSet {
+			return p.m.bootIdentity.Hostname, true
+		}
+		return "emu.local", true
+	}
 	if p.sysctls == nil {
 		os := func(key, fallback string) string {
 			if v, ok := p.os[key]; ok {
@@ -4053,10 +4114,12 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
 			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
-			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
+			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID), "kern.maxfilesperproc": n(maxFD),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
+			// OSKext reads get_system_inuserspacereboot. No guest reboot is in progress.
+			"kern.willuserspacereboot": n(0),
 			// All supported guest executables are native arm64.
 			"sysctl.proc_cputype": le32(cpuARM64), "sysctl.proc_native": n(1),
 			"kern.hv_vmm_present": n(vmmPresent), "sysctl.proc_translated": n(0), "kern.osrelease": os("release", "22.1.0"),
@@ -4215,6 +4278,9 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 		return -eNOENT
 	}
 	p.note("  sysctl %s", name)
+	if name == "kern.hostname" {
+		return p.sysctlHostname(v.(string), oldp, oldlenp, 0, 0)
+	}
 	var data []byte
 	switch v := v.(type) {
 	case string:

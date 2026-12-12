@@ -10,9 +10,11 @@ import (
 // A restored machine continues the same boot. Only these boot-scoped
 // values survive a snapshot, never a stream of future random bytes.
 type bootIdentity struct {
-	Session  string
-	Sentinel string
-	Salt     [4]byte
+	Hostname    string
+	HostnameSet bool // an explicitly empty name differs from the boot default
+	Session     string
+	Sentinel    string
+	Salt        [4]byte
 }
 
 func newBootIdentity() bootIdentity {
