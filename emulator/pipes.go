@@ -242,7 +242,7 @@ func (f *pipeFD) filtered(filter int16, asked kevent) (int64, bool, int64, bool)
 
 func (f *pipeFD) told(*Process, int16) uint64 { return f.pipe.changes }
 func (f *pipeFD) polled(_ *Process, events uint16) (uint16, bool) {
-	if events&0x1E00 != 0 { // four bits poll has no name for: as measured
+	if events&pollVnode != 0 { // EVFILT_VNODE cannot attach to a pipe
 		return pollInvalid, true
 	}
 	// Each end of a pipe answers for what it is for, and says that the other has gone only to
@@ -657,11 +657,7 @@ func (m *Machine) streamChanged(id uint64) {
 		}
 		for _, t := range owner.waiters(waitSelect, 0) {
 			if t.state == waiting && t.polling != nil {
-				if n, _ := owner.pollAll(t.polling, false); n > 0 {
-					t.polling = nil
-					t.answer = &result{x0: uint64(n)}
-					t.wake()
-				}
+				owner.wakePoll(t)
 				continue
 			}
 			if t.state != waiting || t.selecting == nil {
@@ -1052,6 +1048,11 @@ const (
 	pollRdNorm  = 0x40
 	pollRdBand  = 0x80
 	pollWrBand  = 0x100
+	pollExtend  = 0x200
+	pollAttrib  = 0x400
+	pollNlink   = 0x800
+	pollWrite   = 0x1000
+	pollVnode   = pollExtend | pollAttrib | pollNlink | pollWrite
 
 	pollReading = pollIn | pollPri | pollRdNorm | pollRdBand
 	pollWriting = pollOut | pollWrBand
@@ -1061,34 +1062,97 @@ const (
 // nothing here says when the descriptor can be read or written (e.g. a non-waitable host fd).
 func (p *Process) polled(n int32, events uint16) (uint16, bool) {
 	f := p.fds[uint64(n)]
-	switch {
-	case n < 0:
-		return 0, true
-	case f == nil, f.isDirectory():
+	if f == nil || f.isDirectory() && events&(pollReading|pollWriting|pollHangup) != 0 {
 		return pollInvalid, true
 	}
-	return f.polled(p, events)
+	if events&pollVnode != 0 && noVnode(f) {
+		return pollInvalid, true
+	}
+	if events&(pollReading|pollWriting|pollHangup) == 0 {
+		return 0, true
+	}
+	if events&pollHangup != 0 && events&pollReading == 0 {
+		// POLLHUP registers a read filter even without POLLIN.
+		answer, known := f.polled(p, events&^pollHangup|pollIn)
+		return answer &^ pollIn, known
+	}
+	return f.polled(p, events&^pollHangup)
 }
 
 // polling is a poll that waits: for which descriptors, and where to answer.
 type polling struct {
-	fds, count uint64
-	stdinFD    int           // host fd >= 0 if waiting on readable host stdin, else -1
-	hasKQ      bool          // at least one polled descriptor is a user kqueue
-	kqs        []*userKqueue // user kqueues being polled (for waking on inner timer deadlines)
+	fds     uint64
+	vnodes  map[uint64]*vnodeWatch
+	entries []byte        // private pollfd array, copied out only on success
+	stdinFD int           // host fd >= 0 if waiting on readable host stdin, else -1
+	hasKQ   bool          // at least one polled descriptor is a user kqueue
+	kqs     []*userKqueue // user kqueues being polled (for waking on inner timer deadlines)
+}
+
+// poll_nocancel translates the four file events to a one-shot vnode
+// filter. poll_callback translates only the requested flags back.
+func (p *Process) pollFileEvents(w *polling, n uint64, events uint16) uint16 {
+	masks := [...]struct {
+		poll uint16
+		note uint32
+	}{
+		{pollExtend, noteExtend}, {pollAttrib, noteAttrib},
+		{pollNlink, noteLink}, {pollWrite, noteWrite},
+	}
+	watch := w.vnodes[n]
+	if watch == nil {
+		c := kevent{ident: n, filter: filterVnode}
+		for _, m := range masks {
+			if events&m.poll != 0 {
+				c.fflags |= m.note
+			}
+		}
+		var errno int64
+		watch, errno = p.watchVnode(c)
+		if errno != 0 {
+			return pollInvalid
+		}
+		if w.vnodes == nil {
+			w.vnodes = make(map[uint64]*vnodeWatch)
+		}
+		w.vnodes[n] = watch
+	}
+	var answer uint16
+	for _, m := range masks {
+		if watch.got&m.note != 0 {
+			answer |= events & m.poll
+		}
+	}
+	// A growing ftruncate wakes the one-shot filter on extension
+	// before the attribute notification (pollcopy.c).
+	if answer&pollExtend != 0 {
+		answer &^= pollAttrib
+	}
+	return answer
 }
 
 // pollAll answers a poll's descriptors, and returns how many have something to say; false if
 // one of them is of a kind nothing here answers for.
-func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
+func (p *Process) pollAll(w *polling) (count int64, known bool) {
 	known = true
 	w.stdinFD = -1
 	w.hasKQ = false
 	w.kqs = w.kqs[:0]
-	out := p.read(w.fds, w.count*8)
-	for i := uint64(0); i < w.count; i++ {
+	out := w.entries
+	// kevent_register updates the existing knote's udata (array index)
+	// on a duplicate fd/filter. Failed registrations still report POLLNVAL
+	// individually. Walk backwards to find each filter's final owner.
+	seen := make(map[int32]uint16)
+	for i := len(out)/8 - 1; i >= 0; i-- {
 		fdNum := int32(le.Uint32(out[8*i:]))
 		events := le.Uint16(out[8*i+4:])
+		if fdNum >= 0 && len(out) > 8 {
+			events &^= seen[fdNum]
+		}
+		if fdNum < 0 || events&(pollReading|pollWriting|pollHangup|pollVnode) == 0 {
+			le.PutUint16(out[8*i+6:], 0)
+			continue
+		}
 		switch f := p.fds[uint64(fdNum)].(type) {
 		case *fseDeviceFD:
 			p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
@@ -1097,38 +1161,72 @@ func (p *Process) pollAll(w *polling, write bool) (count int64, known bool) {
 				p.unimplemented("poll of /dev/fsevents, or of a watcher of the files' changes for anything but reading", nil)
 			}
 		case *stdioFile:
-			if fdNum >= 0 && events&pollReading != 0 && f.isWaitableHostStdin() {
+			if events&(pollReading|pollHangup) != 0 && f.isWaitableHostStdin() {
 				w.stdinFD = f.host
 				p.m.stdinWatched = true
 			}
 		case *userKqueue:
-			if fdNum >= 0 {
-				w.hasKQ = true
-				if !slices.Contains(w.kqs, f) {
-					w.kqs = append(w.kqs, f)
-				}
+			w.hasKQ = true
+			if !slices.Contains(w.kqs, f) {
+				w.kqs = append(w.kqs, f)
 			}
 		}
 		answer, ok := p.polled(fdNum, events)
+		if answer&pollInvalid == 0 && events&pollVnode != 0 {
+			answer |= p.pollFileEvents(w, uint64(fdNum), events)
+			seen[fdNum] |= pollVnode
+		}
 		known = known && ok
+		if answer&pollInvalid == 0 && len(out) > 8 {
+			if events&(pollReading|pollHangup) != 0 {
+				seen[fdNum] |= pollReading | pollHangup
+			}
+			if events&pollWriting != 0 {
+				seen[fdNum] |= pollWriting
+			}
+		}
 		le.PutUint16(out[8*i+6:], answer)
 		if answer != 0 {
 			count++
 		}
 	}
-	if write || count > 0 {
-		p.write(w.fds, out)
-	}
 	return count, known
 }
 
-// sysPoll is poll(descriptors, how many, milliseconds to wait: none, or for good if negative).
+// poll_nocancel in sys_generic.c copies out the entire array, even on
+// timeout. An interrupted wait instead leaves the caller's memory alone.
+func (p *Process) finishPoll(t *thread, count int64) result {
+	w := t.polling
+	t.polling = nil
+	// A deadline or another process may complete the wait outside p.call.
+	prev := p.checkProt
+	p.checkProt = true
+	defer func() { p.checkProt = prev }()
+	if !p.writes(w.fds, w.entries) {
+		return result{x0: eFAULT, carry: true}
+	}
+	return result{x0: uint64(count)}
+}
+
+func (p *Process) wakePoll(t *thread) bool {
+	n, _ := p.pollAll(t.polling)
+	if n == 0 {
+		return false
+	}
+	answer := p.finishPoll(t, n)
+	t.answer = &answer
+	t.wake()
+	return true
+}
+
 func sysPoll(p *Process, a []uint64) int64 {
-	w := &polling{fds: a[0], count: a[1], stdinFD: -1}
-	if w.count > maxFD {
+	n := uint64(uint32(a[1]))
+	// XNU allows root up to FD_SETSIZE even with a smaller soft limit.
+	if n > maxFD || n > p.fdLimit() && (p.uid != 0 || n > 1024) {
 		return -eINVAL
 	}
-	count, known := p.pollAll(w, true)
+	w := &polling{fds: a[0], entries: p.read(a[0], n*8)}
+	count, known := p.pollAll(w)
 	timeout := int32(a[2])
 	if count == 0 && timeout == 0 {
 		// Nothing is ready and it will not wait: a program that asks again and again until
@@ -1137,6 +1235,7 @@ func sysPoll(p *Process, a []uint64) int64 {
 		p.yield = p.yield || p.contended()
 	}
 	if count > 0 || timeout == 0 {
+		p.write(w.fds, w.entries)
 		return count
 	}
 	if !known {

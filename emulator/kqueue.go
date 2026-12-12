@@ -824,11 +824,8 @@ func (m *Machine) ended(pid uint32) *Process {
 func (p *Process) serveKevents() (next time.Time) {
 	now := p.m.clock.now()
 	for _, t := range p.threads {
-		if t.state == waiting && t.kind == waitSelect && t.polling != nil && t.polling.hasKQ {
-			if n, _ := p.pollAll(t.polling, false); n > 0 {
-				t.polling = nil
-				t.answer = &result{x0: uint64(n)}
-				t.wake()
+		if t.state == waiting && t.kind == waitSelect && t.polling != nil && (t.polling.hasKQ || len(t.polling.vnodes) != 0) {
+			if p.wakePoll(t) {
 				continue
 			}
 			for _, uq := range t.polling.kqs {

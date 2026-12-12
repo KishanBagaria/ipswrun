@@ -172,5 +172,5 @@ func (p *Process) procUDPInfo(f *socketFD, u *udp, out []byte, buf uint64, a []u
 	udpBufferInfo(out[232:], u.sends, u.kept[[2]uint64{levelSocket, optionSendLeast}], 0, u.info.SendResized, u.gives[0])
 	le.PutUint32(out[256:], 1) // SOCKINFO_IN
 	u.fillPCB(out[264:])
-	return p.writeSocketInfo(s, out, buf, a)
+	return p.writeSocketInfo(s, out, buf)
 }

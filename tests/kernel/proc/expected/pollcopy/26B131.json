@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "case 0 before 55 watch 1/0 poll 1 errno 0 original 1 events 1/1\ncase 1 before 55 watch 1/0 poll 0 errno 0 original 1 events 1/0\ncase 2 before 55 watch 1/0 poll -1 errno 4 original 0 events 4/77\ncase 3 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77\ncase 4 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77\ncase 5 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77\nduplicate 0 count 3 events 5/0/0/20/20\nduplicate 1 count 4 events 4/1/0/20/20\nduplicate 4 count 4 events 1/4/0/20/20\nduplicate 5 count 3 events 0/5/0/20/20\nduplicate 64 count 4 events 4/40/0/20/20\nduplicate 16 count 3 events 4/0/0/20/20\nhangup 1 events 10\nvnode 0 count 1 events 0/1200\nvnode 1 count 1 events 0/400\nvnode 2 count 1 events 0/800\nvnode 3 count 1 events 0/200\nvnode 4 count 1 events 0/1000\ncount 64 poll 0 errno 0\ncount 65 poll -1 errno 22\ncount 1024 poll -1 errno 22\ncount 1025 poll -1 errno 22\ncount 10240 poll -1 errno 22\ncount 10241 poll -1 errno 22\n",
+  "version": "27.2.1"
+}

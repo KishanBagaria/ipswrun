@@ -141,13 +141,13 @@ func (p *Process) procSocketInfo(file fd, header []byte, buf uint64, a []uint64)
 	}
 	le.PutUint16(out[188:], options)
 	le.PutUint16(out[192:], state)
-	return p.writeSocketInfo(s, out[:], buf, a)
+	return p.writeSocketInfo(s, out[:], buf)
 }
 
 // Socket filters are attached to the socket, including disabled filters
 // on duplicate descriptors. XNU poll installs temporary EV_ONESHOT notes
 // (sys_generic.c), whereas soo_select sets SB_SEL until a wakeup.
-func (p *Process) socketNotes(s *socket) (notes [2]bool, known bool) {
+func (p *Process) socketNotes(s *socket) (notes [2]bool) {
 	matches := func(id uint64) bool {
 		f, ok := p.fds[id].(*socketFD)
 		return ok && f.sock == s
@@ -176,7 +176,7 @@ func (p *Process) socketNotes(s *socket) (notes [2]bool, known bool) {
 		}
 	}
 	if !hasSocket {
-		return notes, true
+		return notes
 	}
 	for _, q := range p.kqueues {
 		for key := range q.pipes {
@@ -188,12 +188,8 @@ func (p *Process) socketNotes(s *socket) (notes [2]bool, known bool) {
 		if t.state != waiting || w == nil {
 			continue
 		}
-		if !p.readableAll(w.fds, w.count*8) {
-			return notes, false
-		}
-		// limit(divergence): Like pollAll, read pending poll requests from guest memory instead of retaining a private copy.
-		fds := p.read(w.fds, w.count*8)
-		for i := uint64(0); i < w.count; i++ {
+		fds := w.entries
+		for i := 0; i < len(fds)/8; i++ {
 			if matches(uint64(le.Uint32(fds[i*8:]))) {
 				events := le.Uint16(fds[i*8+4:])
 				if events&(pollReading|pollHangup) != 0 {
@@ -205,10 +201,10 @@ func (p *Process) socketNotes(s *socket) (notes [2]bool, known bool) {
 			}
 		}
 	}
-	return notes, true
+	return notes
 }
 
-func (p *Process) writeSocketInfo(s *socket, out []byte, buf uint64, a []uint64) int64 {
+func (p *Process) writeSocketInfo(s *socket, out []byte, buf uint64) int64 {
 	// socreate sets SS_PRIV for a superuser. Accepted sockets inherit
 	// their listener's state in sonewconn (source only for root).
 	if s.privileged {
@@ -220,12 +216,7 @@ func (p *Process) writeSocketInfo(s *socket, out []byte, buf uint64, a []uint64)
 		}
 	}
 	for _, owner := range p.m.procs {
-		notes, known := owner.socketNotes(s)
-		if !known {
-			p.unimplemented("proc_info socket with unreadable poll registrations", a)
-			return -eNOSYS
-		}
-		for i, attached := range notes {
+		for i, attached := range owner.socketNotes(s) {
 			if attached {
 				out[228+24*i] |= 0x40
 			}

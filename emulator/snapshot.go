@@ -716,6 +716,8 @@ type snapRangeWait struct {
 }
 
 type snapPolling struct {
+	Vnodes     []snapVnodeWatch
+	Entries    []byte
 	FDs, Count uint64
 	StdinFD    int
 	HasKQ      bool
@@ -3375,9 +3377,13 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			sth.Selecting = sel
 		}
 		if th.polling != nil {
-			pl := &snapPolling{FDs: th.polling.fds, Count: th.polling.count, StdinFD: th.polling.stdinFD, HasKQ: th.polling.hasKQ}
+			pl := &snapPolling{FDs: th.polling.fds, Count: uint64(len(th.polling.entries) / 8), Entries: slices.Clone(th.polling.entries), StdinFD: th.polling.stdinFD, HasKQ: th.polling.hasKQ}
 			for _, uq := range th.polling.kqs {
 				pl.KQIDs = append(pl.KQIDs, e.kqID(uq))
+			}
+			for _, w := range th.polling.vnodes {
+				hf, loc := e.locOf(w.file)
+				pl.Vnodes = append(pl.Vnodes, snapVnodeWatch{File: hf, FileLoc: loc, Path: w.path, Ident: w.ident, Want: w.want, Got: w.got})
 			}
 			sth.Polling = pl
 		}
@@ -6062,10 +6068,19 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 			}
 			th.selecting = sel
 		}
-		if ts.Polling != nil {
-			pl := &polling{fds: ts.Polling.FDs, count: ts.Polling.Count, stdinFD: ts.Polling.StdinFD, hasKQ: ts.Polling.HasKQ}
+		if ts.Polling != nil && th.state == waiting && th.kind == waitSelect {
+			if ts.Polling.Count > maxFD || ts.Polling.Count*8 != uint64(len(ts.Polling.Entries)) {
+				return fmt.Errorf("snapshot lacks the private descriptor array for a pending poll")
+			}
+			pl := &polling{fds: ts.Polling.FDs, entries: slices.Clone(ts.Polling.Entries), stdinFD: ts.Polling.StdinFD, hasKQ: ts.Polling.HasKQ}
 			for _, qid := range ts.Polling.KQIDs {
 				pl.kqs = append(pl.kqs, d.kqs[qid])
+			}
+			if len(ts.Polling.Vnodes) != 0 {
+				pl.vnodes = make(map[uint64]*vnodeWatch)
+				for _, w := range ts.Polling.Vnodes {
+					pl.vnodes[w.Ident] = &vnodeWatch{file: d.remapHF(w.File, w.FileLoc), path: w.Path, ident: w.Ident, want: w.Want, got: w.Got}
+				}
 			}
 			th.polling = pl
 		}

@@ -1,0 +1,24 @@
+case 0 before 55 watch 1/0 poll 1 errno 0 original 1 events 1/1
+case 1 before 55 watch 1/0 poll 0 errno 0 original 1 events 1/0
+case 2 before 55 watch 1/0 poll -1 errno 4 original 0 events 4/77
+case 3 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77
+case 4 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77
+case 5 before 55 watch 1/0 poll -1 errno 14 original 0 events 4/77
+duplicate 0 count 3 events 5/0/0/20/20
+duplicate 1 count 4 events 4/1/0/20/20
+duplicate 4 count 4 events 1/4/0/20/20
+duplicate 5 count 3 events 0/5/0/20/20
+duplicate 64 count 4 events 4/40/0/20/20
+duplicate 16 count 3 events 4/0/0/20/20
+hangup 1 events 10
+vnode 0 count 1 events 0/1200
+vnode 1 count 1 events 0/400
+vnode 2 count 1 events 0/800
+vnode 3 count 1 events 0/200
+vnode 4 count 1 events 0/1000
+count 64 poll 0 errno 0
+count 65 poll -1 errno 22
+count 1024 poll -1 errno 22
+count 1025 poll -1 errno 22
+count 10240 poll -1 errno 22
+count 10241 poll -1 errno 22

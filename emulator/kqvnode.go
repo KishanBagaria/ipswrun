@@ -126,6 +126,17 @@ func (m *Machine) vnodeWatches(each func(w *vnodeWatch)) {
 		if p.exited {
 			continue
 		}
+		// poll watches last for a single wait, independently of the cached kqueues.
+		for _, t := range p.threads {
+			if t.state == waiting && t.polling != nil {
+				for _, w := range t.polling.vnodes {
+					got := w.got
+					if each(w); w.got != got {
+						p.quiet = false
+					}
+				}
+			}
+		}
 		// A process's watches are its own to make and to end, so they are looked for again
 		// only once it has done something (see stir).
 		if !p.vnodesKnown || p.vnodesMade != m.vnodesMade { // or a watch was made since, which may be in a queue it shares

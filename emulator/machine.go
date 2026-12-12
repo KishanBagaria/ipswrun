@@ -1019,7 +1019,9 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 			case !t.deadline.After(now):
 				p.timerWake(t.timerDelay)
 				late := t.late
-				if t.expired != nil {
+				if t.kind == waitSelect && t.polling != nil {
+					late = p.finishPoll(t, 0)
+				} else if t.expired != nil {
 					late, t.expired = t.expired(), nil
 				}
 				t.answer = &late
