@@ -588,3 +588,30 @@ func TestPeerReadsGuestExecutable(t *testing.T) {
 		t.Fatal("exposed a system executable as the host guest")
 	}
 }
+
+func TestStartupFileIDsBeforeStat(t *testing.T) {
+	const cache = cryptex + "/System/Library/dyld/cache"
+	p := testMountsProcess(t, "", nil)
+	p.inodes = map[string]uint64{p.path: exeInode, guestDyld: dyldInode, cache: cacheInode}
+	// A daemon resolved its own executable before this process ran.
+	p.m.saw(fileID{deviceID, exeInode}, "/usr/libexec/helper")
+	for _, tc := range []struct {
+		volume uint32
+		id     uint64
+		want   string
+	}{
+		{deviceID, exeInode, GuestExe},
+		{systemFSID, dyldInode, guestDyld},
+		{deviceID, dyldInode, guestDyld},
+		{volumeOf(cache).dev, cacheInode, cache},
+		{deviceID, cacheInode, ""},
+		{volumeOf(cache).dev, dyldInode, ""},
+		{volumeOf(cache).dev, exeInode, ""},
+		{deviceID, cacheInode + 1, ""},
+	} {
+		got, errno := p.objectByID(tc.volume, tc.id, true)
+		if got != tc.want || tc.want == "" && errno != -eNOENT || tc.want != "" && errno != 0 {
+			t.Errorf("volume %#x ID %#x: %q, errno %d, want %q", tc.volume, tc.id, got, errno, tc.want)
+		}
+	}
+}

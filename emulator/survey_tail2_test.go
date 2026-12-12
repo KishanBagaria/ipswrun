@@ -694,6 +694,11 @@ func TestOpenByID(t *testing.T) {
 		if f := p.fds[fd]; f == nil || f.base().path != p.m.user.home+"/byid" {
 			t.Fatalf("openbyid_np opened %+v, want the file", f)
 		}
+		p.write(numberAt, le64(dyldInode))
+		fd, carry, stopped = p.trap(openByID, volumeAt, numberAt, 0)
+		if carry || stopped != "" || p.fds[fd] == nil || p.fds[fd].base().path != guestDyld {
+			t.Fatalf("openbyid_np before stat of dyld: fd %d carry %v stopped %q", fd, carry, stopped)
+		}
 		p.write(numberAt, le64(0x7fffffff12345))
 		if x0, carry, _ := p.trap(openByID, volumeAt, numberAt, 0); !carry || x0 != eNOENT {
 			t.Fatalf("openbyid_np of a number there is no file of = x0:%d carry:%v, want ENOENT", x0, carry)

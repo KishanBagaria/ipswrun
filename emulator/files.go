@@ -5848,7 +5848,7 @@ func sysPathconf(p *Process, a []uint64) int64 {
 
 // saw notes where a file of a number is, for fsgetpath: every file a guest has looked at, which
 // is the machine's to know and so any process's to ask, as a Mac's kernel finds a file by its
-// number for whoever asks (tests/kernel/proc/spawngroup.c). One no guest has looked at is not found here.
+// number for whoever asks (tests/kernel/proc/spawngroup.c). Startup IDs also have a process-local mapping (objectByID).
 func (m *Machine) saw(id fileID, path string) {
 	at := m.seenNames()
 	if was, ok := at[path]; ok && was != id {
@@ -5931,7 +5931,7 @@ func (m *Machine) renamed(from, to string) {
 // here. What is allowed was measured in a virtual machine with System Integrity Protection
 // off, where every program is: the file is opened as its path would be, a number there is no
 // file of is ENOENT, a volume there is none of ENOTSUP, and either that cannot be read EFAULT.
-// As with fsgetpath, only a file some guest has looked at is found.
+// As with fsgetpath, other than startup IDs only names known to a guest are found.
 func sysOpenbyidNp(p *Process, a []uint64) int64 {
 	if !p.mayOpenByID() {
 		return -ePERM
@@ -5976,13 +5976,27 @@ func (p *Process) objectByID(id uint32, number uint64, realFSID bool) (string, i
 			}
 			return v.mount, 0
 		}
+		// The startup strings give dyld these IDs before any stat or
+		// directory lookup. Resolve the executable in the calling process:
+		// different programs share its reserved number. Cache files may
+		// be on Preboot, so a matching number alone is insufficient.
+		if number == exeInode {
+			if volumeOf(p.path).dev != v.dev || p.path == "" {
+				return "", -eNOENT
+			}
+			return p.path, 0
+		}
 		path, ok := p.m.seen[fileID{v.dev, number}]
-		if !ok || path == dataMount && id != dataFiles.fsid {
+		if !ok {
+			for name, ino := range p.inodes {
+				if ino == number && volumeOf(name).dev == v.dev {
+					return name, 0
+				}
+			}
 			return "", -eNOENT
 		}
-		if number == exeInode {
-			// The executable's number is shared across processes.
-			path = p.path
+		if path == dataMount && id != dataFiles.fsid {
+			return "", -eNOENT
 		}
 		return path, 0
 	}

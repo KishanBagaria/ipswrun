@@ -1854,7 +1854,7 @@ func (p *Process) load(argv, env []string) error {
 	guard, malloc, munge := execEntropy()
 	apple := []string{"executable_path=" + p.path, "", "", "", guard, malloc, munge,
 		fmt.Sprintf("main_stack=%#x,%#x,%#x,%#x", uint64(stackTop), uint64(stackSize), uint64(stackTop), uint64(stackSize)),
-		fmt.Sprintf("executable_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(exeInode)),
+		fmt.Sprintf("executable_file=%#x,%#x", uint64(fsTypeAPFS)<<32|uint64(volumeOf(p.path).dev), uint64(exeInode)),
 		fmt.Sprintf("dyld_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(dyldInode))}
 	if cdhash != "" { // an executable with no code signature has none
 		apple = append(apple, "executable_cdhash="+cdhash, "executable_boothash="+p.m.bootIdentity.executableHash(rawHash))
