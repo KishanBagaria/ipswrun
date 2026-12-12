@@ -8,19 +8,13 @@ import "time"
 // in bsd/kern/uipc_usrreq.c; sosend, soreceive and soconnectlock in uipc_socket.c; sbappendaddr
 // in uipc_socket2.c) and as measured on macOS 27.2.1 (tests/kernel/sockets/localdgram.c).
 //
-// How many messages a socket holds is the one thing here not known for every release. A
-// message is taken while there is room for its bytes and its sender's address both in the
-// bytes a socket holds (4096) and in the memory the kernel keeps them in (32768), where each
-// message takes a buffer for the address and one for the bytes, with a larger one when the
-// bytes are many. On macOS 27.2.1 that was measured to fit a buffer of 512 bytes with room for
-// 288 in it; the source has 256 for kernels built another way, and which a release is cannot
-// be read from it. So the bytes always decide, and the memory decides only where the least a
-// message can take and the most agree; where they do not, the run stops and says so.
+// A queue uses both a byte budget and an mbuf budget. datagrambuffers.go
+// reads the release's inline payload capacity. Where the layout is unknown,
+// use bounds on the mbuf charge and stop when they disagree on admission.
 
 const (
 	datagramMost        = 2048   // the most bytes in one message (SO_SNDBUF)
 	datagramRoom        = 4096   // the bytes a socket holds, addresses counted (SO_RCVBUF)
-	datagramMemory      = 32768  // the memory they may take: eight times that
 	bufferLeast         = 256    // what a buffer takes at least, of the two sizes the source has
 	bufferMost          = 512    // and at most
 	clusterSize         = 2048   // the larger buffer for many bytes
@@ -40,12 +34,13 @@ const (
 type datagrams struct {
 	baseProto
 	localBase
-	messages []datagram
-	bytes    int
-	to       *socket
-	from     []*socket
-	reset    bool
-	closed   bool
+	messages        []datagram
+	bytes           int
+	payload, memory int // inline mbuf capacity and allocated receive memory
+	to              *socket
+	from            []*socket
+	reset           bool
+	closed          bool
 }
 
 func newDatagramSocket(pair *socketPair) *socket {
@@ -128,7 +123,8 @@ func (d *datagrams) shutdown(p *Process, s *socket, a []uint64) int64 {
 		return -eNOTCONN
 	}
 	if how != 1 {
-		d.messages, d.bytes, d.takes = nil, 0, 0
+		d.flushReceive()
+		d.messages, d.bytes, d.memory = nil, 0, 0
 		s.cantReceive = true
 		s.tell(true, false)
 	}
@@ -237,7 +233,7 @@ func (d *datagrams) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 
 // sowriteable and filt_sowrite_common take the smaller of local send
 // space and peer receive space. An error bypasses the peer check.
-// limit(diverge): Local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space.
+// limit(diverge): With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space.
 func (d *datagrams) sendSpace(s *socket) int {
 	if s.cantSend || d.reset || d.to == nil {
 		return datagramMost
@@ -247,7 +243,7 @@ func (d *datagrams) sendSpace(s *socket) int {
 	if room == 0 && !d.to.cantReceive {
 		room = datagramRoom
 	}
-	return max(0, min(datagramMost, room-q.bytes))
+	return min(datagramMost, q.space(room))
 }
 
 func (d *datagrams) ready(s *socket, sending bool) bool {
@@ -397,7 +393,7 @@ func (p *Process) datagramClosed(s *socket) {
 		od := other.proto.(*datagrams)
 		od.to, od.reset = nil, true
 	}
-	d.from, d.messages, d.bytes, d.closed = nil, nil, 0, true
+	d.from, d.messages, d.bytes, d.memory, d.closed = nil, nil, 0, 0, true
 }
 
 // datagramSend sends one message: to the address named, or to the socket connected to. As
@@ -455,33 +451,32 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 	// (localdgzero.c). That record takes space and wakes readers.
 	q := to.proto.(*datagrams)
 	need := len(data) + len(address(d.name))
-	least, most := 0, 0
-	for _, m := range q.messages {
-		least += 2 * bufferLeast
-		if most += 2 * bufferMost; len(m.data) > 0 {
-			most += clusterSize
+	room := q.takes
+	if room == 0 {
+		room = datagramRoom
+	}
+	q.accountQueue(p.m)
+	if q.space(room) < need {
+		return -eNOBUFS
+	}
+	if q.payload < 0 {
+		least, most := 0, 0
+		for _, m := range q.messages {
+			least += 2 * bufferLeast
+			most += 2 * bufferMost
+			if len(m.data) > 0 {
+				most += clusterSize
+			}
+		}
+		if 8*room-least < need {
+			return -eNOBUFS
+		}
+		if 8*room-most < need {
+			p.unimplemented("a local datagram queue needing the kernel's mbuf layout", []uint64{uint64(room), uint64(len(q.messages))})
+			return -eNOSYS
 		}
 	}
-	// What it holds is what it was told to (SO_RCVBUF), and the memory eight times that, as
-	// measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the
-	// memory was not measured.
-	room := datagramRoom
-	if q.takes != 0 {
-		room = q.takes
-	}
-	memory := 8 * room
-	switch {
-	case room-q.bytes < need:
-		return -eNOBUFS
-	case room > 1<<20 && memory-most < need:
-		p.unimplemented("a datagram socket told to hold more than 1 MB with this many messages waiting, where the memory they may take was not measured", []uint64{uint64(room), uint64(len(q.messages))})
-		return -eNOSYS
-	case memory-least < need:
-		return -eNOBUFS
-	case memory-most < need:
-		p.unimplemented("a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases", []uint64{uint64(len(q.messages)), uint64(len(data))})
-		return -eNOSYS
-	}
+	q.memory += q.charge(len(data))
 	q.messages = append(q.messages, datagram{data: data, from: d.name})
 	q.bytes += need
 	to.tell(true, false)
@@ -559,6 +554,7 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 	if op.flags&messagePeek == 0 {
 		d.messages = d.messages[1:]
 		d.bytes -= len(m.data) + len(address(m.from))
+		d.memory -= d.charge(len(m.data))
 		p.socketChanged(s)
 	}
 	return p.received(op), true

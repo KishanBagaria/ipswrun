@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "queued bytes 16/4096 memory 1024/32768 writable 1\nqueued bytes 33/4096 memory 2048/32768 writable 1\nqueued bytes 337/4096 memory 3072/32768 writable 1\nqueued bytes 642/4096 memory 6144/32768 writable 1\nqueued bytes 2706/4096 memory 9216/32768 writable 1\npeek bytes 2706/4096 memory 9216/32768 writable 1\ndrained bytes 0/4096 memory 0/32768 writable 1\n32 messages of 1 stopped with 55\nfull bytes 544/4096 memory 32768/32768 writable 0\none removed bytes 527/4096 memory 31744/32768 writable 1\n11 messages of 289 stopped with 55\nfull bytes 3355/4096 memory 33792/32768 writable 0\none removed bytes 3050/4096 memory 30720/32768 writable 1\n2 messages of 100 stopped with 55\nfull bytes 232/256 memory 2048/2048 writable 0\none removed bytes 116/256 memory 1024/2048 writable 1\n2 messages of 0 stopped with 55\nfull bytes 32/130 memory 2048/1040 writable 0\none removed bytes 16/130 memory 1024/1040 writable 1\nlarge bytes 0/8388608 memory 0/67108864 writable 1\n",
+  "version": "27.2.1"
+}

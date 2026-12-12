@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 789 sites across 114 files |
-| Structured `// limit(...)` annotations | 190 |
-| Source-comment epistemic caveats | 204 (83 source-only, 11 sip-off, 21 ios-unmeasured, 88 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 782 sites across 114 files |
+| Structured `// limit(...)` annotations | 191 |
+| Source-comment epistemic caveats | 201 (83 source-only, 11 sip-off, 21 ios-unmeasured, 85 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -83,7 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | 8 | unimplemented |
+| [`emulator/datagrams.go`](emulator/datagrams.go) | 7 | unimplemented |
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
@@ -119,7 +119,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
-| [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
+| [`emulator/localsockets.go`](emulator/localsockets.go) | 10 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
@@ -488,14 +488,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/datagrams.go</code> (8)</summary>
+<summary><code>emulator/datagrams.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.datagramReceive` | `unimplemented` | a receive from a datagram socket asked for in a way that was not measured |
 | `Process.datagramSend` | `unimplemented` | a datagram sent from a socket bound to an address of more than 224 bytes |
-| `Process.datagramSend` | `unimplemented` | a datagram socket told to hold more than 1 MB with this many messages waiting, where the memory they may take was not measured |
-| `Process.datagramSend` | `unimplemented` | a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases |
+| `Process.datagramSend` | `unimplemented` | a local datagram queue needing the kernel's mbuf layout |
 | `Process.datagramSend` | `unimplemented` | a send to a datagram socket asked for in a way that was not measured |
 | `datagrams.getsockopt` | `unimplemented` | getsockopt of a local datagram option that was not measured |
 | `datagrams.sendmsg` | `unimplemented` | something beside the bytes of a message sent over a datagram socket |
@@ -939,7 +938,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.newNote` | `unimplemented` | a kqueue's watch of a socket's own events (EVFILT_SOCK), or of a control socket for what is out of the ordinary |
 | `Process.userKevent` | `unimplemented` | kevent EV_CLEAR/NOTE_LOWAT waiting on a non-empty host stdin pipe |
 | `Process.userKevent` | `unimplemented` | kevent that waits for events of filter %d |
-| `sysKevent64` | `unimplemented` | kevent64 with flags |
+| `Process.userKevent` | `unimplemented` | kevent64 work queue changes |
 
 </details>
 
@@ -1040,26 +1039,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/localsockets.go</code> (16)</summary>
+<summary><code>emulator/localsockets.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.bindLocal` | `unimplemented` | bind of a socket that was accepted |
 | `Process.bindLocal` | `unimplemented` | bind of a socket to no path |
 | `localBase.getsockoptCommon` | `unimplemented` | getsockopt of an option that was not measured |
-| `localStream.bind` | `unimplemented` | bind of a socket that is one of a pair, or the kernel's for events |
-| `localStream.connect` | `unimplemented` | connect of a socket whose other end has gone |
 | `localStream.getsockopt` | `unimplemented` | getsockopt of an option that was not measured |
-| `localStream.listen` | `unimplemented` | listen on a socket that is connected, or the kernel's for events |
 | `localStream.receive` | `unimplemented` | a receive from a socket asked for in a way that was not measured |
 | `localStream.sendmsg` | `unimplemented` | a message with a heading and no descriptors, or descriptors and no bytes |
 | `localStream.sendmsg` | `unimplemented` | a session with the network's policy sent over a socket |
-| `localStream.sendmsg` | `unimplemented` | sendmsg to an address, on a stream socket |
 | `localStream.setsockopt` | `unimplemented` | setsockopt of a size past 8 MB, which is cut to the machine's own most |
 | `localStream.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
 | `localStream.tryReceive` | `unimplemented` | a look at what a socket has to receive (MSG_PEEK) where descriptors came with it |
 | `localStream.tryReceive` | `unimplemented` | a receive that waits for all it asked for (MSG_WAITALL) where descriptors wait with the bytes |
-| `localStream.writeUnreadable` | `unimplemented` | a write from memory that is not there to a socket of the local domain that sends no more |
 
 </details>
 
@@ -1383,9 +1376,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.procSocketInfo` | `unimplemented` | proc_info local datagram with queued mbufs or a flushed receive buffer |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local datagram with unknown mbuf layout |
+| `Process.procSocketInfo` | `unimplemented` | proc_info local stream with a non-local peer |
 | `Process.procSocketInfo` | `unimplemented` | proc_info local stream with queued mbufs |
-| `Process.procSocketInfo` | `unimplemented` | proc_info local stream without a live receive side |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for %T |
 | `Process.procSocketInfo` | `unimplemented` | proc_info socket information for a host descriptor |
 
@@ -1908,7 +1901,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
-| `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | Local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
+| `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | With unidentified mbuf layout, local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files. |
@@ -2008,6 +2001,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
+| `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
@@ -2231,7 +2225,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (88)</summary>
+<summary>Other unmeasured (85)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2251,7 +2245,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/build.go`](emulator/build.go) | plistEnv evaluates launchd plist conditional directives (#IfFeatureFlagEnabled, #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error rather than guessing. |
 | [`emulator/clone.go`](emulator/clone.go) | The copy's list is the original's entries and then what its directory hands down, by the kernel's source; it was not measured. |
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | What it holds is what it was told to (SO_RCVBUF), and the memory eight times that, as measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the memory was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
 | [`emulator/files.go`](emulator/files.go) | Nothing where the place was not measured. |
@@ -2278,9 +2271,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/launchd.go`](emulator/launchd.go) | What it answers a job of its own was not measured, and such a question stops being answered, as before. |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait was not measured, and is as many as may. |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | jobSocketsOf reads the sockets a plist has by a name: ok is false of one that is not a path's alone, or has a key that was not measured. |
-| [`emulator/localsockets.go`](emulator/localsockets.go) | An end that was accepted is named as the one that listened and has no file of its own: the source would bind it, which was not measured. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |
-| [`emulator/localsockets.go`](emulator/localsockets.go) | One whose other end has gone is connected no more, to the source, and may connect again, which was not measured. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | the second waits, on a Mac, and for how long was not measured |
 | [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |

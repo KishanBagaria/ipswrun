@@ -184,8 +184,12 @@ posixipc	tests/kernel/memory	macos,ios
 power	tests/kernel/mach	macos
 procargs	tests/kernel/proc	macos,ios
 rlimitctl	tests/kernel/proc	macos,ios
+procnotes	tests/kernel/proc	macos,ios
+procdgram	tests/kernel/proc	macos,ios
+keventflags	tests/kernel/io	macos,ios
 prockqueue	tests/kernel/proc	macos,ios
 procsocket	tests/kernel/proc	macos,ios
+streamstate	tests/kernel/proc	macos,ios
 dirtychild	tests/kernel/proc	macos,ios
 selfcontrol	tests/kernel/proc	macos,ios
 procctl	tests/kernel/proc	macos,ios

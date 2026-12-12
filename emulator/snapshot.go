@@ -544,6 +544,8 @@ type snapSocket struct {
 	LastPID    uint32
 	Gone       bool
 	Told       [2]uint64
+	Flushed    bool
+	WasResized bool
 	Lone       bool
 	Name       []byte
 	Bound      bool
@@ -2689,6 +2691,7 @@ func (e *snapEncoder) encodeFD(f fd, id uint32) (snapFD, error) {
 func (e *snapEncoder) encodeLocalBase(ss *snapSocket, lb *localBase) {
 	ss.Name = slices.Clone(lb.name)
 	ss.Takes = lb.takes
+	ss.Flushed, ss.WasResized = lb.flushed, lb.wasResized
 	ss.Least = lb.least
 	ss.Bound = lb.bound
 	ss.Reuse = lb.reuse
@@ -5057,6 +5060,8 @@ func (d *snapDecoder) decodeLocalBase(sk *snapSocket) localBase {
 	return localBase{
 		name:            slices.Clone(sk.Name),
 		takes:           sk.Takes,
+		flushed:         sk.Flushed,
+		wasResized:      sk.WasResized,
 		least:           sk.Least,
 		bound:           sk.Bound,
 		reuse:           sk.Reuse,
@@ -5121,6 +5126,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			}
 			dg.messages = msgs
 			dg.bytes = sk.Datagram.Bytes
+			if len(msgs) != 0 {
+				dg.accountQueue(d.m)
+			}
 			dg.to = d.sockets[sk.Datagram.ToID]
 			dg.reset = sk.Datagram.Reset
 			dg.closed = sk.Datagram.Closed

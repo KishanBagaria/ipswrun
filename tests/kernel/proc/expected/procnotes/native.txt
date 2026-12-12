@@ -1,0 +1,14 @@
+vnode flags 21 udata 11 pending 0 ext 33 55 saved 44 mask 3 status 0
+write flags 21 udata 11 pending 2 ext 33 55 saved 44 mask 3 status 3
+change flags 21 udata 22 pending 2 ext 33 55 saved 44 mask 1 status 3
+unlink flags 21 udata 22 pending 13 ext 33 55 saved 44 mask 1 status 3
+drain flags 21 udata 22 pending 0 ext 33 55 saved 44 mask 1 status 0
+relative flags 21 mask 10 status 0 saved 120000000 leeway 2400000 deadline 1
+rearm flags 21 mask 2 status 0 saved 60000000 leeway 0 deadline 1
+ticks flags 21 mask 110 status 0 saved 48000001 leeway 123 deadline 1
+negative flags 21 mask 0 status 5 saved 0 leeway 0 deadline 1
+once flags 31 mask 1 status 0 saved 96000000 leeway 0 deadline 1
+absolute flags 31 mask 108 status 0 saved 0 leeway 0 deadline 1
+change absolute -1 errno 22
+past flags 31 mask 9 status 3 saved 0 leeway 0 deadline 1
+remaining 0

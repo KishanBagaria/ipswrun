@@ -29,12 +29,19 @@ const (
 )
 
 // localBase holds state common to AF_UNIX stream and datagram sockets.
+// sorflush clears both water marks but preserves SB_USRSIZE. A later
+// SO_RCVBUF restores only the high water mark and leaves SB_DROP set.
 type localBase struct {
+	flushed, wasResized     bool
 	name                    []byte
 	takes                   int
 	least                   int
 	bound, reuse, reusePort bool
 	optionsWhenShut         bool
+}
+
+func (b *localBase) flushReceive() {
+	b.flushed, b.wasResized, b.takes = true, b.takes != 0, 0
 }
 
 func (b *localBase) getsockname(p *Process, _ *socket, a []uint64) int64 {
@@ -239,7 +246,7 @@ func (l *localStream) close(p *Process, s *socket, _ bool) {
 	l.rights = nil
 	// Those who connected to one that listened and were never accepted have nobody now.
 	for _, end := range l.pending {
-		end.cantSend, end.cantReceive = true, true
+		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
 		end.peer.tell(true, true)
 		p.socketChanged(end)
@@ -253,26 +260,17 @@ func (l *localStream) writeUnreadable(p *Process, f *socketFD, a []uint64) int64
 		return -eNOTCONN
 	}
 	if f.sock.cantSend {
-		p.unimplemented("a write from memory that is not there to a socket of the local domain that sends no more", a)
-		return -eNOSYS
+		return p.brokenPipe(f, false)
 	}
 	return 0
 }
 
 func (l *localStream) bind(p *Process, s *socket, a []uint64) int64 {
-	if !l.lone && l.name == nil {
-		p.unimplemented("bind of a socket that is one of a pair, or the kernel's for events", a)
-		return -eNOSYS
-	}
 	return p.bindLocal(s, &l.localBase, a)
 }
 
-func (l *localStream) listen(p *Process, _ *socket, a []uint64) int64 {
-	if !l.lone {
-		p.unimplemented("listen on a socket that is connected, or the kernel's for events", a)
-		return -eNOSYS
-	}
-	if !l.bound {
+func (l *localStream) listen(p *Process, s *socket, a []uint64) int64 {
+	if !l.bound || (!l.lone && !s.peer.gone) {
 		return -eINVAL
 	}
 	l.listening, l.backlog = true, clampBacklog(int(int32(a[1])))
@@ -322,7 +320,7 @@ func (l *localStream) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 	if p.full() {
 		// With no descriptor to give, the one that waited is let go, by the source: who
 		// connected finds the other end gone.
-		end.cantSend, end.cantReceive = true, true
+		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
 		end.peer.tell(true, true)
 		p.socketChanged(end)
@@ -347,11 +345,6 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 		return errno
 	case l.listening:
 		return -eOPNOTSUPP
-	case !l.lone && s.cantSend && s.cantReceive:
-		// One whose other end has gone is connected no more, to the source, and may connect
-		// again, which was not measured.
-		p.unimplemented("connect of a socket whose other end has gone", a)
-		return -eNOSYS
 	case !l.lone:
 		return -eISCONN
 	}
@@ -400,11 +393,34 @@ func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, w
 	return p.sendOp(&pipeOp{f: f, data: data, sending: true, flags: flags}, written)
 }
 
+// XNU sendit copies in the address before uipc_send uses the connected
+// stream peer regardless of the supplied destination.
+func streamDestination(p *Process, addr uint64, size uint32) int64 {
+	if addr != 0 {
+		switch {
+		case size < 2:
+			return -eINVAL
+		case size > mostOfAddress:
+			return -eNAMETOOLONG
+		case !p.readableAll(addr, uint64(size)):
+			return -eFAULT
+		}
+	}
+	return 0
+}
+
+func (l *localStream) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	if errno := streamDestination(p, a[4], uint32(a[5])); errno != 0 {
+		return errno
+	}
+	return p.socketSend(f, p.read(a[1], a[2]), a[3], false)
+}
+
 func (l *localStream) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
+		return errno
+	}
 	switch {
-	case h.name != 0:
-		p.unimplemented("sendmsg to an address, on a stream socket", a)
-		return -eNOSYS
 	case l.lone:
 		return -eNOTCONN
 	case f.sock.cantSend:
@@ -579,6 +595,7 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 			}
 		}
 		l.rights = nil
+		l.flushReceive()
 		s.cantReceive = true
 		s.tell(true, false)
 	}
@@ -626,10 +643,13 @@ func (l *localStream) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		value = uint32(l.size(l.sends))
 	case optionReceiveSize:
 		value = uint32(l.size(l.takes))
+		if l.flushed {
+			value = uint32(l.takes)
+		}
 	case optionSendLeast:
 		value = uint32(l.sendLeast())
 	case optionReceiveLeast:
-		value = 1
+		value = uint32(truth(!l.flushed))
 	case optionError: // nothing here goes wrong with a pair
 	case optionType:
 		value = socketStream
@@ -817,13 +837,8 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	switch {
 	case errno != 0:
 		return errno
-	case b.bound:
+	case b.bound || s.cantSend && s.cantReceive:
 		return -eINVAL
-	case b.name != nil:
-		// An end that was accepted is named as the one that listened and has no file of its
-		// own: the source would bind it, which was not measured.
-		p.unimplemented("bind of a socket that was accepted", a)
-		return -eNOSYS
 	case path == "":
 		p.unimplemented("bind of a socket to no path", a)
 		return -eNOSYS

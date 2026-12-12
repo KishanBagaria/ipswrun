@@ -99,10 +99,15 @@ func (p *Process) procKnotes(about *Process, q *userKqueue, buf uint64, size uin
 			return -eNOSYS
 		}
 		saved := e.fflags
+		e.fflags = 0
 		switch e.filter {
 		case filterUser:
 			saved = n.flags
 		case filterRead, filterWrite:
+		case filterVnode:
+			saved, e.fflags = n.vnode.want, n.vnode.got
+		case filterTimer:
+			about.procTimerNote(n, &e)
 		case filterSignal:
 			e.data = 0 // filt_sigattach ignores the incoming data
 		default:
@@ -125,11 +130,41 @@ func (p *Process) procKnotes(about *Process, q *userKqueue, buf uint64, size uin
 		le.PutUint64(b[72:], uint64(e.data))
 		le.PutUint32(b[80:], state)
 		le.PutUint32(b[84:], saved)
-		e.fflags, e.xflags, e.data = 0, 0, 0
+		e.xflags, e.data = 0, 0
 		copy(b, e.bytes())
 	}
 	if !p.writes(buf, out) {
 		return -eFAULT
 	}
 	return int64(len(q.notes))
+}
+
+// XNU filt_timer_set_params stores deadline, leeway and interval in Mach
+// ticks. Even a relative one-shot retains its interval in the record.
+func (p *Process) procTimerNote(n *knote, e *kevent) {
+	const noteLeeway = 0x10
+	c := n.event
+	ticks := func(value uint64) uint64 {
+		if c.fflags&noteMachTime != 0 {
+			return value
+		}
+		return nanosecondsToTicks(uint64(timerDuration(kevent{fflags: c.fflags, data: int64(value)})))
+	}
+	e.ext[0] = nanosecondsToTicks(uint64(max(n.deadline.Sub(p.m.clock.boot), 0)))
+	if c.fflags&noteLeeway != 0 {
+		e.ext[1] = ticks(c.ext[1])
+	} else {
+		e.ext[1] = 0
+	}
+	switch {
+	case c.fflags&noteAbsolute != 0:
+		e.data = 0
+		if c.fflags&noteMachTime != 0 {
+			e.ext[0] = uint64(c.data) // preserve the caller's exact ticks
+		}
+	case c.data < 0:
+		e.ext[0], e.data = 0, 0
+	default:
+		e.data = int64(ticks(uint64(c.data)))
+	}
 }

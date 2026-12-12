@@ -92,20 +92,53 @@ type keventWait struct {
 func sysKevent(p *Process, a []uint64) int64 { return p.userKevent(a, keventSize32, a[5], 0) }
 
 func sysKevent64(p *Process, a []uint64) int64 {
-	if a[5]&^(keventFlagImmediate|keventFlagErrorEvents) != 0 {
-		p.unimplemented("kevent64 with flags", a)
-		return -eNOSYS
+	// kern_event.c rejects KEVENT_ID_FLAG_USER before reading the timeout.
+	// Other unknown bits are masked off. STACK_DATA has no effect without
+	// a data_out buffer, which the legacy interface doesn't take.
+	const idFlags = 0x400 | 0x20000 | 0x40000 // WORKLOOP, MUST_EXIST, MUST_NOT_EXIST
+	if a[5]&idFlags != 0 {
+		return -eINVAL
 	}
-	return p.userKevent(a, keventSize64, a[6], a[5])
+	return p.userKevent(a, keventSize64, a[6], a[5]&(keventFlagImmediate|keventFlagErrorEvents|keventWorkq))
 }
 
 // userKevent is kevent/kevent64/kevent_qos on a user kqueue descriptor.
 func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
+	var deadline time.Time
+	nchanges, room := int(int32(a[2])), int(int32(a[4]))
+	if size == keventSize64 {
+		// kevent_legacy_get_deadline runs before lookup, even with no
+		// events requested. XNU timespec_is_valid accepts exactly 1e9 ns.
+		if timeout != 0 && flags&keventFlagImmediate == 0 {
+			ts := p.read(timeout, 16)
+			sec, ns := le.Uint64(ts), le.Uint64(ts[8:])
+			if sec > math.MaxInt32 || ns > uint64(time.Second) {
+				return -eINVAL
+			}
+			deadline = p.after(relative(sec, ns))
+			if deadline.IsZero() {
+				flags |= keventFlagImmediate
+			}
+		}
+		timeout = 0
+		// kevent_internal loops only while each signed count is positive.
+		nchanges, room = max(0, nchanges), max(0, room)
+		if flags&keventWorkq != 0 {
+			if room > 0 && flags&keventFlagErrorEvents == 0 {
+				return -eINVAL
+			}
+			p.kqueue(0) // kevent_get_kqwq creates the queue regardless of fd.
+			if nchanges > 0 {
+				p.unimplemented("kevent64 work queue changes", a)
+				return -eNOSYS
+			}
+			return 0
+		}
+	}
 	q, ok := p.fds[a[0]].(*userKqueue)
 	if !ok {
 		return -eBADF
 	}
-	nchanges, room := int(int32(a[2])), int(int32(a[4]))
 	if nchanges < 0 || room < 0 || q.eventSize != 0 && q.eventSize != size {
 		return -eINVAL
 	}
@@ -146,7 +179,6 @@ func (p *Process) userKevent(a []uint64, size, timeout, flags uint64) int64 {
 		}
 		return 0
 	}
-	var deadline time.Time
 	if timeout != 0 {
 		if deadline = p.after(relative(p.u64(timeout), p.u64(timeout+8))); deadline.IsZero() {
 			if nchanges > 0 {
@@ -272,7 +304,13 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	}
 	// A note that is there: it keeps the flags it was added with, and is told the rest.
 	n := q.notes[at]
-	n.event.udata, n.event.ext = c.udata, c.ext
+	if c.filter == filterTimer && (n.event.fflags^c.fflags)&noteAbsolute != 0 {
+		return -eINVAL // filt_timertouch cannot change the clock from relative to absolute or back.
+	}
+	n.event.udata = c.udata
+	if c.filter != filterVnode { // filt_vntouch keeps the original data and extension words.
+		n.event.ext = c.ext
+	}
 	switch {
 	case c.flags&evEnable != 0:
 		n.disabled = false
@@ -295,11 +333,10 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			q.changes++
 		}
 	case filterTimer:
-		if c.flags&evAdd != 0 { // set again, from now
-			n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
-			p.armNote(n)
-			q.changes++
-		}
+		// filt_timertouch rearms even on an enable without EV_ADD.
+		n.event.fflags, n.event.data, n.once = c.fflags, c.data, false
+		p.armNote(n)
+		q.changes++
 	case filterRead, filterWrite:
 		if _, pipe := p.fds[c.ident].(*pipeFD); pipe {
 			// filt_pipereadtouch and filt_pipewritetouch replace both
@@ -361,6 +398,9 @@ func (p *Process) newNote(n *knote) int64 {
 		n.active = c.fflags&noteTrigger != 0
 	case filterTimer:
 		n.event.flags |= evClear
+		if c.fflags&noteAbsolute != 0 {
+			n.event.flags |= evOneshot
+		}
 		p.armNote(n)
 	case filterRead, filterWrite:
 		f := p.fds[c.ident]
@@ -485,6 +525,10 @@ func (p *Process) armNote(n *knote) {
 	c := n.event
 	if c.fflags&noteAbsolute != 0 {
 		n.deadline = p.timerDeadline(c)
+		if c.fflags&noteMachTime == 0 && !n.deadline.After(p.m.clock.now()) {
+			// An already expired calendar deadline is stored as zero Mach ticks.
+			n.deadline = p.m.clock.boot
+		}
 		n.period = 0
 		return
 	}

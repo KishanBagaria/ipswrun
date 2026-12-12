@@ -1,0 +1,20 @@
+queued bytes 16/4096 memory 1024/32768 writable 1
+queued bytes 33/4096 memory 2048/32768 writable 1
+queued bytes 337/4096 memory 3072/32768 writable 1
+queued bytes 642/4096 memory 6144/32768 writable 1
+queued bytes 2706/4096 memory 9216/32768 writable 1
+peek bytes 2706/4096 memory 9216/32768 writable 1
+drained bytes 0/4096 memory 0/32768 writable 1
+32 messages of 1 stopped with 55
+full bytes 544/4096 memory 32768/32768 writable 0
+one removed bytes 527/4096 memory 31744/32768 writable 1
+11 messages of 289 stopped with 55
+full bytes 3355/4096 memory 33792/32768 writable 0
+one removed bytes 3050/4096 memory 30720/32768 writable 1
+2 messages of 100 stopped with 55
+full bytes 232/256 memory 2048/2048 writable 0
+one removed bytes 116/256 memory 1024/2048 writable 1
+2 messages of 0 stopped with 55
+full bytes 32/130 memory 2048/1040 writable 0
+one removed bytes 16/130 memory 1024/1040 writable 1
+large bytes 0/8388608 memory 0/67108864 writable 1

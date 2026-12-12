@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "flags 0 queue 0 missing -9\nflags 0x1 queue 0 missing -9\nflags 0x2 queue 0 missing -9\nflags 0x3 queue 0 missing -9\nflags 0x4 queue 0 missing -9\nflags 0x8 queue 0 missing -9\nflags 0x10 queue 0 missing -9\nflags 0x40 queue 0 missing -9\nflags 0x80 queue 0 missing -9\nflags 0x100 queue 0 missing -9\nflags 0x200 queue 0 missing -9\nflags 0x400 queue -22 missing -22\nflags 0x800 queue 0 missing -9\nflags 0x1000 queue 0 missing -9\nflags 0x2000 queue 0 missing -9\nflags 0x4000 queue 0 missing -9\nflags 0x8000 queue 0 missing -9\nflags 0x10000 queue 0 missing -9\nflags 0x20000 queue -22 missing -22\nflags 0x40000 queue -22 missing -22\nflags 0x80000 queue 0 missing -9\nflags 0x80000000 queue 0 missing -9\nflags 0xffffffff queue -22 missing -22\nseconds negative -22 large -22 nanos negative -22 edge 0 over -22\ntimeout bad fd -22 fault -14 immediate 0 errors -14 id -22\nnegative changes 0 events 0\nadd 0 errors 0 event 1 remaining 0\nworkq events -22 bad time -14 workloop -22\nworkq no events 0 errors 0 ignored fd 0\n",
+  "version": "27.2.1"
+}

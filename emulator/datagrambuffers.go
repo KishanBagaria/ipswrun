@@ -1,0 +1,108 @@
+package emulator
+
+import "errors"
+
+// XNU bsd/kern/kpi_mbuf.c exports three adjacent constant getters for
+// MLEN, MHLEN and MINCLSIZE, then (if retained) MSIZE and the traffic class
+// count. Stripped kernels have the same functions, sometimes with BTI c.
+// Only the non-mcache layout in sys/mbuf.h has equal MLEN and MHLEN larger
+// than the entire 256-byte mcache mbuf. Require an unambiguous match.
+func kernelDatagramRoom(kc []byte) ([]byte, error) {
+	k, err := kernelProgram(kc)
+	if err != nil {
+		return nil, err
+	}
+	section := k.Section("__TEXT_EXEC", "__text")
+	if section == nil {
+		return nil, errors.New("no kernel text for mbuf getters")
+	}
+	code, err := section.Data()
+	if err != nil {
+		return nil, err
+	}
+	return datagramRoomFromGetters(code)
+}
+
+func datagramRoomFromGetters(code []byte) ([]byte, error) {
+	const ret = 0xd65f03c0
+	var room uint32
+	for len(code) >= 32 {
+		b := code
+		code = code[4:]
+		get := func() uint32 {
+			if len(b) >= 4 && le.Uint32(b) == 0xd503245f { // BTI c
+				b = b[4:]
+			}
+			if len(b) < 8 || le.Uint32(b)&0xffe0001f != 0x52800000 || le.Uint32(b[4:]) != ret {
+				return 0
+			}
+			value := le.Uint32(b) >> 5 & 0xffff // mov w0, #imm16
+			b = b[8:]
+			return value
+		}
+		mlen := get()
+		if mlen <= bufferLeast || mlen >= bufferMost || get() != mlen || get() != 2*mlen {
+			continue
+		}
+		next := get()
+		if next == bufferMost {
+			next = get()
+		}
+		if next != 4 { // MBUF_TC_MAX
+			continue
+		}
+		if room != 0 && room != mlen {
+			return nil, errors.New("conflicting mbuf getters")
+		}
+		room = mlen
+	}
+	if room == 0 {
+		return nil, errors.New("no matching mbuf getters")
+	}
+	return le32(room), nil
+}
+
+// accountQueue also rebuilds the derived count on snapshot restore.
+// A negative payload means that this kernel's layout is unknown.
+func (d *datagrams) accountQueue(m *Machine) {
+	if d.payload != 0 {
+		return
+	}
+	d.payload = -1
+	if m.cfg.KernelReading == nil {
+		return
+	}
+	room, err := away(m.clock, func() ([]byte, error) {
+		return m.cfg.KernelReading("local datagram mbuf layout, 1", kernelDatagramRoom)
+	})
+	if err == nil && len(room) == 4 {
+		d.payload = int(le.Uint32(room))
+		for _, msg := range d.messages {
+			d.memory += d.charge(len(msg.data))
+		}
+	}
+}
+
+// sbappendaddr adds an address mbuf even for an empty datagram. sosend
+// uses a cluster when the payload exceeds MHLEN. Measured for all lengths
+// through 2048 on macOS 27.2.1.
+// limit(unmeasured): Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters.
+func (d *datagrams) charge(size int) int {
+	if d.payload <= 0 {
+		return 0
+	}
+	if size > d.payload {
+		return 2*bufferMost + clusterSize
+	}
+	return 2 * bufferMost
+}
+
+// sbspace compares both budgets before allocating the next record. One
+// allocation can take the queue past its memory budget.
+func (d *datagrams) space(room int) int {
+	space := room - d.bytes
+	if d.payload > 0 {
+		space = min(space, 8*room-d.memory)
+	}
+	return max(space, 0)
+}
