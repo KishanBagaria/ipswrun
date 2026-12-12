@@ -114,6 +114,26 @@ type service struct {
 	holder   *Process // of a name no job has: the program that checked it in (see checkInUnstarted)
 	given    bool     // its right to receive went to the job that checked in the old way (see launchdCheckIn)
 	active   bool     // its job has checked it in: what launchd calls active (see jobAttrs)
+	hidden   bool     // its plist hides it until the job checks it in (see hides)
+}
+
+// hides is whether a job's plist hides a service of its until the job has checked it in
+// (HideUntilCheckIn). As measured of a Mac's launchd (macOS 27.2, in a virtual machine, of four
+// agents and two daemons that were not running): a lookup of such a service is told there is
+// none (1102) and the job is not started for it. And of a job that runs and has not checked in
+// yet, as the Dock's own log has it there: the Dock looks its com.apple.dock.server up before
+// it checks it in, and is told 1102.
+func (j *Job) hides(name string) bool {
+	if j == nil || j.plist == nil {
+		return false
+	}
+	options, _ := j.plist.MachServices[name].(map[string]any)
+	for key, v := range options {
+		if on, _ := v.(bool); on && strings.EqualFold(key, "HideUntilCheckIn") {
+			return true
+		}
+	}
+	return false
 }
 
 // serviceGivenBack is a job giving up the receive right launchd gave it for a service of its
@@ -184,6 +204,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	}
 	s := m.serviceIn(name, user)
+	if s != nil && s.hidden && !s.active && (routine == routineLookUp || routine == routineLookUpLegacy) {
+		s = nil // not there for a lookup until its job has checked it in (see hides)
+	}
 	// The process's own domain (pid/<pid>), where the lookup a connection makes looks first:
 	// the Application service bundles of the images it loaded (see serviceBundles). A process
 	// started to provide one checks it in there.
@@ -1523,6 +1546,9 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 	if user && !m.askedOfUser[name] {
 		m.askedOfUser[name] = true
 		if g = launch(false); g != nil && g.Job != nil && g.Job.Agent {
+			if p != nil && g.Job.hides(name) { // looked up, and not a job started as it is loaded (startLoaded)
+				return
+			}
 			m.demand(p, name, g, true)
 			return
 		}
@@ -1534,7 +1560,7 @@ func (m *Machine) onDemand(p *Process, name string, user bool) {
 	if g == nil || g.Job != nil && g.Job.Agent {
 		g = launch(true)
 	}
-	if g != nil {
+	if g != nil && !(p != nil && g.Job.hides(name)) {
 		m.demand(p, name, g, false)
 	}
 }
@@ -1554,7 +1580,7 @@ func (m *Machine) demandThen(p *Process, name string, g *Guest, user bool, then 
 	for _, provided := range g.Services {
 		asked[provided] = true
 		if at := services[provided]; at == nil || at.port != nil && at.port.dead {
-			services[provided] = &service{demanded: true} // the port of a job that ended is gone with it
+			services[provided] = &service{demanded: true, hidden: g.Job.hides(provided)} // the port of a job that ended is gone with it
 		}
 	}
 	g.userDomain = user
