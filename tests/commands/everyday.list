@@ -116,7 +116,7 @@ launchctl print system 2>&1 | head -1 | wc -l
 osascript -e '1+1' 2>&1
 say -v '?' 2>&1 | head -1 | wc -l
 open -h 2>&1 | head -1 | wc -l
-mdfind -name nothing-like-this 2>&1 | wc -l
+mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null
 diskutil list 2>&1 | head -1 | wc -l
 ed -s a.txt <<< p
 ex -s -c '%p' -c q a.txt
