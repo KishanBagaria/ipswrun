@@ -497,20 +497,25 @@ func (p *Process) pipeSignal(q *pipe, end int) {
 
 // SIGIO recipients are looked up at wakeup, so a process changing its
 // group also changes which notifications it receives (pipeowners.c).
-// limit(ios-unmeasured): Guest pipe, FIFO and local socket SIGIO delivery uses macOS measurements on iOS.
+// limit(ios-unmeasured): Guest pipe, FIFO and socket SIGIO delivery uses macOS measurements on iOS.
 func (p *Process) signalIO(owner int32) {
-	if owner == 0 || p.m.closing {
+	// limit(unmeasured): XNU kern_sig.c reports the sender's real UID for SIGIO. Native tests used matching real and effective UIDs.
+	p.m.signalIO(owner, p.pid, p.ids().ruid)
+}
+
+// Socket operations run on the caller's behalf. Loopback packet
+// processing runs in the kernel and supplies PID and UID zero.
+func (m *Machine) signalIO(owner int32, pid, uid uint32) {
+	if owner == 0 || m.closing {
 		return
 	}
-	const sigIO = 23
-	// limit(unmeasured): XNU kern_sig.c reports the sender's real UID for SIGIO. Native tests used matching real and effective UIDs.
-	s := pendingSignal{sig: sigIO, status: sigIO, pid: p.pid, uid: p.ids().ruid}
+	s := pendingSignal{sig: sigIO, status: sigIO, pid: pid, uid: uid}
 	if owner > 0 {
-		if recipient := p.m.process(uint32(owner)); recipient != nil {
+		if recipient := m.process(uint32(owner)); recipient != nil {
 			recipient.sendSignal(s)
 		}
 	} else {
-		for _, recipient := range p.m.inGroup(uint32(-owner)) {
+		for _, recipient := range m.inGroup(uint32(-owner)) {
 			recipient.sendSignal(s)
 		}
 	}
@@ -850,7 +855,7 @@ func (p *Process) pipeFcntl(b *fdBase, both bool, cmd, arg uint64) (int64, bool)
 		return int64(b.flags), true
 	case setFlags:
 		if arg&flagAsync != 0 {
-			p.unimplemented("O_ASYNC on a terminal or non-local socket", nil)
+			p.unimplemented("O_ASYNC on an unsupported descriptor", nil)
 			return -eINVAL, true
 		}
 		const settable = flagNonblock | flagAppend

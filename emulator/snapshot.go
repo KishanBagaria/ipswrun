@@ -1209,6 +1209,7 @@ type snapNamedSem struct {
 }
 
 type snapTerminal struct {
+	Async              bool
 	Column, LineColumn int
 	Erasing            bool
 	Quoted             map[int]bool
@@ -3827,7 +3828,7 @@ func (e *snapEncoder) encodeTerminals() []snapTerminal {
 			Column: t.column, LineColumn: t.lineColumn, Erasing: t.erasing, Quoted: maps.Clone(t.quoted),
 			Line: slices.Clone(t.line), Echoed: t.echoed, Literal: t.literal, Typed: slices.Clone(t.typed),
 			Lines: lines, Shown: slices.Clone(t.shown),
-			Session: t.session, Front: t.front, Revoked: t.revoked, Pinned: t.pinned,
+			Async: t.async, Session: t.session, Front: t.front, Revoked: t.revoked, Pinned: t.pinned,
 			Firsts: t.firsts, Seconds: t.seconds, Was: t.was, Granted: t.granted, Owner: t.owner, Unlocked: t.unlocked,
 			UntilNs: e.relTime(t.until), Changes: t.changes,
 		}
@@ -4569,7 +4570,7 @@ func (d *snapDecoder) decode() error {
 			column: tr.Column, lineColumn: tr.LineColumn, erasing: tr.Erasing, quoted: maps.Clone(tr.Quoted),
 			line: slices.Clone(tr.Line), echoed: tr.Echoed, literal: tr.Literal,
 			typed: slices.Clone(tr.Typed), lines: lines, shown: slices.Clone(tr.Shown),
-			session: tr.Session, front: tr.Front, revoked: tr.Revoked, pinned: tr.Pinned,
+			async: tr.Async, session: tr.Session, front: tr.Front, revoked: tr.Revoked, pinned: tr.Pinned,
 			firsts: tr.Firsts, seconds: tr.Seconds, was: tr.Was, granted: tr.Granted,
 			owner: tr.Owner, unlocked: tr.Unlocked, until: d.absTime(tr.UntilNs), changes: tr.Changes,
 		}

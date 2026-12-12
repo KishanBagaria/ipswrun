@@ -791,6 +791,8 @@ func (s pendingSignal) takes(t *thread) bool {
 	return t.state != dead && !t.deaf && s.forThread(t) && (s.sig == sigKill || t.sigmask>>(s.sig-1)&1 == 0)
 }
 
+const sigIO = 23
+
 // sendSignal sends the process a signal. It ends the process or does nothing at once, if that is
 // what it does. One with a handler, or that every thread it could go to blocks, waits for a
 // thread to take it, and a thread that waits in a call a signal interrupts is brought back.
@@ -825,6 +827,11 @@ func (p *Process) sendSignal(s pendingSignal) {
 	// with nobody to see to it, lets go a SIGCONT that waited, as measured.
 	stops := signalsStop[s.sig] && (handler == 0 || s.sig == sigStop)
 	takes := slices.ContainsFunc(p.threads, s.takes)
+	// XNU psignal_internal returns for KERN_SIG_HOLD before recording
+	// sender details. A caught SIGIO unblocked later has zero siginfo fields.
+	if !takes && handler != 0 && s.sig == sigIO {
+		s.pid, s.uid, s.status, s.code = 0, 0, 0, 0
+	}
 	left := stops && s.sig != sigStop && p.m.orphaned(p.group()) && takes
 	if signalsStop[s.sig] && handler != sigIgnore && !left {
 		p.pending = slices.DeleteFunc(p.pending, func(w pendingSignal) bool { return w.sig == sigCont })

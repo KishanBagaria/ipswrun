@@ -69,3 +69,42 @@ func TestAsyncIoctlFaults(t *testing.T) {
 		}
 	})
 }
+
+func TestTCPAsyncAccept(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		f, ok := p.m.makeJobTCP(p, 0)
+		if !ok {
+			t.Error("could not create listener")
+			return
+		}
+		defer p.dropFD(f)
+		l := f.sock.tcpProto()
+		p.write(dataAddr, tcpName(false, l.port))
+		client := uint64(p.tcpSocket(false))
+		defer p.closeFD(client)
+		c := p.fds[client].(*socketFD)
+		f.fcntlSpecial(p, 6, uint64(p.pid))
+		if r := p.tcpConnect(c, []uint64{client, dataAddr, 16}, false); r != 0 {
+			t.Errorf("connect returned %d", r)
+			return
+		}
+		f.fcntlSpecial(p, 6, 0)
+		f.fcntlSpecial(p, 4, flagAsync)
+		n, ok := l.tryAccept(p, &pipeOp{f: f, accepting: true})
+		if !ok || n < 0 {
+			t.Errorf("accept returned %d, ready %t", n, ok)
+			return
+		}
+		defer p.closeFD(uint64(n))
+		end := p.fds[uint64(n)].(*socketFD)
+		if end.sock.ioOwner != int32(p.pid) || !end.sock.async || end.flags&flagAsync == 0 {
+			t.Errorf("accepted owner %d, async %t, flags %#x", end.sock.ioOwner, end.sock.async, end.flags)
+		}
+		p.sigactions[sigIO].handler = dataAddr
+		p.current.sigmask |= 1 << (sigIO - 1)
+		if n := p.socketSend(c, []byte("x"), 0, true); n != 1 || len(p.pending) != 1 || p.pending[0] != (pendingSignal{sig: sigIO}) {
+			t.Errorf("write %d, masked SIGIO %+v", n, p.pending)
+		}
+	})
+}

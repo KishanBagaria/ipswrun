@@ -144,6 +144,9 @@ pipeasync	tests/kernel/io	macos,ios
 pipeowners	tests/kernel/io	macos,ios
 fifoasync	tests/kernel/io	macos,ios
 socketasync	tests/kernel/io	macos,ios
+tcpasync	tests/kernel/io	macos,ios
+udpasync	tests/kernel/io	macos,ios
+ttyasync	tests/kernel/io	macos,ios
 asyncaccept	tests/kernel/io	macos,ios
 links	tests/kernel/files	macos,ios
 listpids	tests/kernel/proc	macos,ios

@@ -1,0 +1,41 @@
+primary get 0/0 fio 0/77 self -25 group -25 zero -25
+primary async 0 io 0
+no session get -1/25 fio -25/77 self -25 group -25 zero -25
+controller get -1/0 fio 0/77 self 0 group 0 zero -1
+replica get -1/0 fio 0/77 self 0 group 0 zero -1
+partial 1 io 0
+newline 1 io 1 pid self uid self code 0 status 23
+read 2 io 0
+output 1 io 0
+disable other 0 io 0
+flags 1 0
+disabled 1 io 0
+dup async 0 io 0
+flags 1 1 1
+close dup 0 io 0
+eof 1 io 1 pid self uid self code 0 status 23
+flush output 0 io 0
+flush input 0 io 1 pid self uid self code 0 status 23
+raw 0 io 1 pid self uid self code 0 status 23
+min 0 io 1 pid self uid self code 0 status 23
+below min 1 io 1 pid self uid self code 0 status 23
+reach min 2 io 1 pid self uid self code 0 status 23
+raw read 3 io 0
+unchanged 0 io 0
+flush 0 io 1 pid self uid self code 0 status 23
+bad async -14 io 0
+bad set -14 io 0
+bad get 0 io 0
+bad group -14 io 0
+disable primary 0 io 0
+flags 0 1
+disabled raw 1 io 0
+enable replica 0 io 0
+close replica 0 io 1 pid self uid self code 0 status 23
+after close get 0/0 fio 0/77 self -25 group -25 zero -25
+open async 1
+open input 1 io 0
+own get -1/0 fio 0/77 self 0 group 0 zero -1
+own async 0 io 0
+own input 1 io 1 pid self uid self code 0 status 23
+close primary 0 io 1 pid self uid self code 0 status 23

@@ -131,6 +131,21 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 			maxRoom = sends
 		}
 		b.least = min(int(p.u32(a[3])), maxRoom)
+		if l := f.sock.local(); l != nil {
+			// sosetopt uses the peer's receive sbspace for a connected
+			// UNIX stream, even when the requested low water is unchanged.
+			if !l.lone && !f.sock.peer.gone {
+				if peer := f.sock.peer.local(); peer != nil && !peer.flushed {
+					if _, _, known := peer.bufferUsage(p.m, f.sock.peer); !known {
+						p.unimplemented("SO_SNDLOWAT with unknown local stream mbuf layout", a)
+						return -eNOSYS, true
+					}
+				}
+			}
+			if l.peerSpace(f.sock) >= b.least {
+				f.sock.wakeIO(p, false, true)
+			}
+		}
 		p.socketChanged(f.sock)
 		return 0, true
 	case a[1] == levelSocket && a[2] == optionReuse:
@@ -245,6 +260,24 @@ func (l *localStream) space(s *socket) int {
 	return room
 }
 
+func (l *localStream) peerSpace(s *socket) int {
+	if l.lone || s.peer.gone || s.peer.local() == nil {
+		return l.size(l.sends)
+	}
+	peer := s.peer.local()
+	if peer.flushed {
+		return 0
+	}
+	high := peer.size(peer.takes)
+	room := high - (l.size(l.sends) - l.space(s))
+	// limit(diverge): Until the queued writes are expanded into mbufs, EVFILT_WRITE uses only the byte limit. SO_SNDLOWAT expands them before checking space.
+	memory := 8 * high
+	for _, mb := range peer.buffers.Mbufs {
+		memory -= mb.Charge
+	}
+	return max(0, min(room, memory))
+}
+
 func (l *localStream) told(s *socket, filter int16) uint64 {
 	return s.told[truth(filter == filterWrite)]
 }
@@ -264,7 +297,7 @@ func (l *localStream) close(p *Process, s *socket, _ bool) {
 		end.local().discardRights(p)
 		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
-		end.peer.localWake(p, true, true)
+		end.peer.wakeIO(p, true, true)
 		p.socketChanged(end)
 	}
 	l.pending, l.listening = nil, false
@@ -338,7 +371,7 @@ func (l *localStream) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 		// connected finds the other end gone.
 		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
-		end.peer.localWake(p, true, true)
+		end.peer.wakeIO(p, true, true)
 		p.socketChanged(end)
 		return -eMFILE, true
 	}
@@ -400,8 +433,8 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 	s.peer, l.lone = end, false
 	l.peerCred = tl.listenCred
 	tl.pending = append(tl.pending, end)
-	to.localWake(p, true, false)
-	s.localWake(p, false, true)
+	to.wakeIO(p, true, false)
+	s.wakeIO(p, false, true)
 	p.socketChanged(to)
 	p.socketChanged(s) // it can be written now, to who watches for that
 	return 0
@@ -528,7 +561,7 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 		}
 		if !s.peer.cantReceive {
 			s.peer.data = append(s.peer.data, op.data[:n]...)
-			s.peer.localWake(p, true, false)
+			s.peer.wakeIO(p, true, false)
 		}
 		op.data, op.done = op.data[n:], op.done+int64(n)
 		p.socketChanged(s)
@@ -603,7 +636,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 		}
 		if err := p.takeRights(op, with); err != 0 {
 			l.buffers.take(0, with, len(s.data) == 0 && len(l.rights) == 0)
-			s.peer.localWake(p, false, true)
+			s.peer.wakeIO(p, false, true)
 			p.socketChanged(s)
 			return err, true
 		}
@@ -627,7 +660,7 @@ func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 		}
 		s.data = s.data[n:]
 		l.buffers.take(int(n), with, len(s.data) == 0 && len(l.rights) == 0)
-		s.peer.localWake(p, false, true)
+		s.peer.wakeIO(p, false, true)
 		for _, r := range l.rights {
 			r.at -= int(n)
 		}
@@ -670,7 +703,7 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 		l.flushReceive()
 		l.receiveLow = 0
 		s.cantReceive = true
-		s.localWake(p, true, false)
+		s.wakeIO(p, true, false)
 	}
 	if how != 0 {
 		if s.cantSend {
@@ -680,8 +713,8 @@ func (l *localStream) shutdown(p *Process, s *socket, a []uint64) int64 {
 			return -eNOTCONN
 		}
 		s.cantSend, s.peer.cantReceive = true, true
-		s.localWake(p, false, true)
-		s.peer.localWake(p, true, false)
+		s.wakeIO(p, false, true)
+		s.peer.wakeIO(p, true, false)
 	}
 	p.socketChanged(s)
 	return 0
@@ -881,7 +914,12 @@ func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, boo
 		}
 		return int64(len(s.data)), s.cantReceive, max(least, 0), true
 	}
-	return int64(l.space(s)), s.cantSend, int64(l.sendLeast()), true
+	space := l.space(s)
+	if !s.cantSend {
+		// filt_sowrite_common limits data by both socket buffers.
+		space = min(space, l.peerSpace(s))
+	}
+	return int64(space), s.cantSend, int64(l.sendLeast()), true
 }
 
 // localSocket is socket(AF_UNIX, SOCK_STREAM, 0): a socket connected to nobody. It has for its

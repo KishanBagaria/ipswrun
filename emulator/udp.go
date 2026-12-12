@@ -233,6 +233,13 @@ func (u *udp) ready(s *socket, sending bool) bool {
 func (u *udp) polled(s *socket, events uint16) uint16 {
 	return dgramSocketPolled(s, events, u.ready(s, false))
 }
+
+// XNU sowakeup posts knotes on one sockbuf. Keep the two EV_CLEAR
+// generations separate even when both filters are ready.
+func (*udp) told(s *socket, filter int16) uint64 {
+	return s.told[truth(filter == filterWrite)]
+}
+
 func (u *udp) filtered(s *socket, filter int16, asked int64) (int64, bool, int64, bool) {
 	if filter != filterRead {
 		return int64(u.sends), s.cantSend, 1, true
@@ -753,6 +760,10 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	}
 	failed := u.failed
 	u.connected, u.far, u.farOlder, u.failed = true, port, older, 0
+	// udp_connect and udp6_connect call soisconnected even on a
+	// reconnect. The caller wakes both socket buffers (udpasync.c).
+	s.wakeIO(p, true, true)
+	p.socketChanged(s)
 	return -failed
 }
 
@@ -892,7 +903,8 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	case len(to) == 0 && u.connected:
 		p.m.nstatDatagram(s, nil, len(data))
 		u.failed = eCONNREFUSED
-		s.tell(true, false)
+		// limit(unmeasured): XNU udp_notify wakes both buffers for ICMP errors. The kernel sender is inferred from loopback input, measured only for delivered datagrams.
+		s.networkWake(p.m, true, true)
 		p.socketChanged(s)
 		return int64(len(data))
 	case len(to) == 0:
@@ -951,7 +963,9 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	stamp, contStamp, rest := p.m.udpBeside(ru, service, hops)
 	p.m.nstatDatagram(s, r, len(data))
 	ru.waiting = append(ru.waiting, udpDatagram{overhead: ru.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: older, stamp: stamp, contStamp: contStamp, beside: rest})
-	r.tell(true, false)
+	// udp_input wakes on every successful append, even below SO_RCVLOWAT.
+	// The network stack delivers SIGIO with zero PID and UID.
+	r.networkWake(p.m, true, false)
 	p.socketChanged(r)
 	return int64(len(data))
 }
@@ -1631,7 +1645,18 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 		if int32(value) <= 0 {
 			return -eINVAL
 		}
-		u.kept[[2]uint64{a[1], a[2]}] = min(value, most)
+		low := min(value, most)
+		u.kept[[2]uint64{a[1], a[2]}] = low
+		// sosetopt checks sb_cc - sb_ctl here, excluding sender
+		// addresses. Loopback UDP keeps no queue on the send side.
+		writing := a[2] == optionSendLeast
+		if !writing {
+			if _, payload := u.queuedBytes(); payload < int64(low) {
+				return 0
+			}
+		}
+		s.wakeIO(p, !writing, writing)
+		p.socketChanged(s)
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six && u.port != 0:
 		return -eINVAL
 	case a[1] == levelSix && a[2] == optionOnlySix && u.six:
@@ -1713,12 +1738,14 @@ func (p *Process) udpShutdown(s *socket, a []uint64) int64 {
 	if how != 0 {
 		if s.cantSend {
 			if how == 2 {
+				s.wakeIO(p, true, false)
 				p.socketChanged(s)
 			}
 			return -eNOTCONN
 		}
 		s.cantSend = true
 	}
+	s.wakeIO(p, how != 1, how != 0)
 	p.socketChanged(s)
 	return 0
 }
@@ -1923,7 +1950,8 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 		}
 		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
 		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
-		r.tell(true, false)
+		// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
+		r.networkWake(p.m, true, false)
 		p.socketChanged(r)
 	}
 	return int64(len(data)), true

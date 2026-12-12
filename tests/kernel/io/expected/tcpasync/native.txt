@@ -1,0 +1,34 @@
+mode 1
+listen 0
+connect 1 code 0 pid zero uid zero status 23
+queued write 0
+accepted owner 1 async 0
+accept 0
+mode 2
+listen 0
+connect 0
+queued write 0
+accepted owner 0 async 1
+accept 0
+mode 4
+listen 0
+connect 1
+queued write 1 code 0 pid zero uid zero status 23
+accepted owner 0 async 0
+accept 0
+listener close 0
+write and drain 1 code 0 pid zero uid zero status 23
+reply and read 1 code 0 pid zero uid zero status 23
+shutdown and eof 0
+close pair 0
+mode 3
+listen 0
+connect 1 code 0 pid zero uid zero status 23
+queued write 0
+accepted owner 1 async 1
+accept 0
+listener close 1 code 0 pid self uid self status 23
+write and drain 1 code 0 pid zero uid zero status 23
+reply and read 1 code 0 pid zero uid zero status 23
+shutdown and eof 1 code 0 pid zero uid zero status 23
+close pair 1

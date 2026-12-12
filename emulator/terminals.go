@@ -108,6 +108,7 @@ type terminal struct {
 	// signal, and that may read it. And that the session's leader has ended with others
 	// still having it open.
 	session, front uint32
+	async          bool // TS_ASYNC is shared by both ends, unlike the file's O_ASYNC.
 	revoked        bool
 	// One of the session has opened /dev/tty: that keeps the second end open, as one
 	// opening of it, until the session's leader ends (as measured).
@@ -177,6 +178,8 @@ func (p *Process) terminalNames() []string {
 // until unlockpt it is EAGAIN; it may be opened to read only or to write only. As measured.
 func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 	const nonblock = 0x4
+	// open preserves O_ASYNC on the file without setting TS_ASYNC.
+	status := uint32(flags) & (3 | flagNonblock | flagAsync)
 	if p.absolute(path) == ownTerminal {
 		// The session's own terminal, to whoever has one (ENXIO to who has none, as
 		// measured). It is no further opening of the terminal's second end.
@@ -187,8 +190,11 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 		case !t.pinned:
 			t.pinned = true
 			t.seconds++
+			if t.firsts > 0 {
+				p.terminalWakeup(t)
+			}
 		}
-		n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, own: true})
+		n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: status}, refs: 1}, tty: t, own: true})
 		if flags&0x1000000 != 0 { // O_CLOEXEC
 			p.cloexec[n] = true
 		}
@@ -229,7 +235,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 			p.unimplemented("opening a waiting terminal with a file lock", []uint64{flags})
 			return -eNOSYS, true
 		}
-		f := &ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, dead: true}
+		f := &ttyFD{refFD: refFD{fdBase: fdBase{flags: status}, refs: 1}, tty: t, dead: true}
 		n := p.newFD(f)
 		p.cloexec[n] = true
 		p.noFork(n, true)
@@ -242,7 +248,7 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 	default:
 		p.openReplica(t, flags)
 	}
-	n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: uint32(flags) & (3 | flagNonblock)}, refs: 1}, tty: t, first: first})
+	n := p.newFD(&ttyFD{refFD: refFD{fdBase: fdBase{flags: status}, refs: 1}, tty: t, first: first})
 	if flags&0x1000000 != 0 { // O_CLOEXEC
 		p.cloexec[n] = true
 	}
@@ -254,6 +260,9 @@ func (p *Process) openTerminal(path string, flags uint64) (int64, bool) {
 func (p *Process) openReplica(t *terminal, flags uint64) {
 	if t.seconds == 0 {
 		t.reset()
+	}
+	if t.firsts > 0 {
+		p.terminalWakeup(t) // ptsopen calls ttymodem with carrier on.
 	}
 	t.seconds++
 	t.was, t.revoked = true, false
@@ -323,8 +332,88 @@ func (f *ttyFD) write(p *Process, a []uint64) int64 {
 }
 func (f *ttyFD) ioctl(p *Process, a []uint64) int64 { return p.terminalIoctl(f, a) }
 func (f *ttyFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
+	switch cmd {
+	case 4: // F_SETFL always forwards FIOASYNC, even when the bit did not change.
+		p.pipeFcntl(&f.fdBase, false, cmd, arg&^flagAsync)
+		return f.setAsync(p, arg&flagAsync != 0), true
+	case 5: // F_GETOWN negates TIOCGPGRP.
+		if err := p.terminalGetFront(f); err != 0 {
+			return err, true
+		}
+		return int64(-f.tty.front), true
+	case 6:
+		return p.terminalSetOwner(f, int32(arg)), true
+	}
 	return p.pipeFcntl(&f.fdBase, false, cmd, arg)
 }
+
+func (f *ttyFD) setAsync(p *Process, on bool) int64 {
+	f.flags &^= flagAsync
+	if on {
+		f.flags |= flagAsync
+	}
+	if !p.ownDescriptor(f) {
+		return -eIO
+	}
+	if f.dead {
+		return -eNOTTY
+	}
+	f.tty.async = on
+	return 0
+}
+
+func (p *Process) terminalGetFront(f *ttyFD) int64 {
+	if !p.ownDescriptor(f) {
+		return -eIO
+	}
+	if f.dead || !f.first && p.ownTerminal() != f.tty {
+		return -eNOTTY
+	}
+	if !f.first && f.tty.front == 0 {
+		p.unimplemented("the group in front asked of a terminal that has none", nil)
+		return -eNOSYS
+	}
+	return 0
+}
+
+// kern_descrip.c and sys_generic.c map a positive PID to its group
+// before asking the terminal to put that group in front.
+func (p *Process) terminalSetOwner(f *ttyFD, owner int32) int64 {
+	group := uint32(-owner)
+	if owner > 0 {
+		id := sysGetpgid(p, []uint64{uint64(owner)})
+		if id < 0 {
+			return id
+		}
+		group = uint32(id)
+	}
+	return p.terminalSetFront(f, group)
+}
+
+func (p *Process) terminalSetFront(f *ttyFD, group uint32) int64 {
+	if !p.ownDescriptor(f) {
+		return -eIO
+	}
+	if f.dead || p.ownTerminal() != f.tty {
+		return -eNOTTY
+	}
+	if r := p.terminalBehind(f.tty, sigTerminalOut, false); r != 0 {
+		return r
+	}
+	if group == 0 || group == launchdPID {
+		return -ePERM
+	}
+	in := p.m.inGroup(group)
+	if len(in) == 0 {
+		return -eINVAL
+	}
+	if in[0].sessionOf() != p.sessionOf() {
+		return -ePERM
+	}
+	f.tty.front = group
+	return 0
+}
+
 func (f *ttyFD) statBytes(p *Process) []byte {
 	if f.own {
 		return ownTerminalStat()
@@ -382,6 +471,12 @@ func (p *Process) terminalClosed(f *ttyFD) {
 		if leader := p.m.process(t.session); leader != nil && t.session != 0 && t.seconds > 0 && t.control&termLocalLine == 0 {
 			leader.sendSignal(pendingSignal{sig: sigHangup, status: sigHangup})
 		}
+		// ttymodem flushes on carrier loss unless CLOCAL. ptcclose
+		// flushes again. Each counts for EVFILT_SIGNAL.
+		if t.control&termLocalLine == 0 {
+			p.terminalWakeup(t)
+		}
+		p.terminalWakeup(t)
 		t.firsts = 0
 		t.line, t.typed, t.lines, t.shown, t.until, t.echoed, t.literal = nil, nil, nil, nil, time.Time{}, 0, false
 		t.quoted = nil
@@ -402,6 +497,9 @@ func (p *Process) terminalClosed(f *ttyFD) {
 // the first end is then told no group in front, /dev/tty is nothing, and the keys signal
 // nobody).
 func (p *Process) terminalLastClose(t *terminal) {
+	p.terminalWakeup(t) // ttylclose
+	p.terminalWakeup(t) // ttyclose
+	t.async = false
 	t.seconds = 0
 	t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
 	t.quoted = nil
@@ -459,6 +557,21 @@ func (p *Process) leavesTerminal() *ttyFD {
 	return left
 }
 
+// XNU ttwakeup posts SIGIO to the foreground group for input wakeups,
+// including flushes, independently of VMIN and output readiness.
+// limit(ios-unmeasured): Terminal SIGIO and ownership follow macOS measurements on iOS.
+// limit(unmeasured): Terminal SIGIO group selection for recipients other than the writer, and a sender whose effective UID differs from its real UID, follow XNU.
+func (p *Process) terminalWakeup(t *terminal) {
+	if !t.async || t.front == 0 || p.m.closing {
+		return
+	}
+	for _, q := range p.m.inGroup(t.front) {
+		if q.ownTerminal() == t {
+			q.sendSignal(pendingSignal{sig: sigIO, status: sigIO, pid: p.pid, uid: p.ids().ruid})
+		}
+	}
+}
+
 // terminalType is the first end written to: each byte typed, in the order the source's
 // ttyinput has it.
 func (p *Process) terminalType(t *terminal, data []byte) {
@@ -505,6 +618,7 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 				t.line, t.typed, t.lines, t.shown, t.echoed = nil, nil, nil, nil, 0
 				t.quoted = nil
 				t.erasing = false
+				p.terminalWakeup(t)
 			}
 			p.terminalEcho(t, c)
 			sig := uint64(sigInterrupt)
@@ -520,6 +634,7 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 				t.line, t.typed, t.lines, t.echoed = nil, nil, nil, 0
 				t.quoted = nil
 				t.erasing = false
+				p.terminalWakeup(t)
 			}
 			p.terminalEcho(t, c)
 			p.m.signalFront(t, sigTerminalStop)
@@ -587,6 +702,7 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 				t.typed = append(t.typed, c)
 			}
 			t.typed = append(t.typed, c)
+			p.terminalWakeup(t)
 			p.echoByte(t, c, literal)
 			continue
 		}
@@ -606,6 +722,7 @@ func (p *Process) terminalType(t *terminal, data []byte) {
 			t.lines = append(t.lines, typedLine{len(t.line) - int(truth(end)), end})
 			t.line, t.echoed = nil, 0
 			t.quoted = nil
+			p.terminalWakeup(t)
 		} else {
 			if t.echoed == 0 {
 				t.lineColumn = t.column
@@ -954,6 +1071,27 @@ func (f *ttyFD) terminalFiltered(filter int16) (data int64, ended, ready bool) {
 // unlockpt and ptsname. Before the second end is first opened the first is no terminal to the
 // requests of one (ENOTTY, as measured of four of them). Any other stops.
 func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
+	request := uint32(a[1])
+	if p.badAsyncInput(request, a[2]) {
+		return -eFAULT
+	}
+	switch request {
+	case ioctlAsync:
+		return f.setAsync(p, p.u32(a[2]) != 0)
+	case ioctlSetOwner:
+		return p.terminalSetOwner(f, int32(p.u32(a[2])))
+	case ioctlSetFront:
+		return p.terminalSetFront(f, p.u32(a[2]))
+	case ioctlGetOwner, ioctlGetFront:
+		if err := p.terminalGetFront(f); err != 0 {
+			return err
+		}
+		// FIOGETOWN skips the normal IOC_OUT copyout in sys_generic.c.
+		if request == ioctlGetFront && !p.writes(a[2], le32(f.tty.front)) {
+			return -eFAULT
+		}
+		return 0
+	}
 	if !p.ownDescriptor(f) {
 		return -eIO
 	}
@@ -962,7 +1100,6 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 		return -eNOTTY
 	}
 	t.settle()
-	request := uint32(a[1])
 	switch request {
 	case ioctlFlush, ioctlGetDisc, ioctlGetTerm, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlGetSize, ioctlSetSize, ioctlAvailable:
 		if f.first && !t.was {
@@ -970,7 +1107,7 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 		}
 	}
 	switch request {
-	case ioctlFlush, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlSetSize, ioctlSetFront:
+	case ioctlFlush, ioctlSetTerm, ioctlSetTerm + 1, ioctlSetTerm + 2, ioctlSetSize:
 		if r := p.terminalBehind(t, sigTerminalOut, false); r != 0 {
 			return r
 		}
@@ -995,35 +1132,11 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 		default:
 			p.takeTerminal(t)
 		}
-	case ioctlGetFront:
-		// At the first end anybody is told (none: 0, from the source); at the second only
-		// those whose own terminal it is.
-		switch {
-		case f.first:
-		case p.ownTerminal() != t:
-			return -eNOTTY
-		case t.front == 0:
-			p.unimplemented("the group in front asked of a terminal that has none", a)
-			return -eNOSYS
-		}
-		p.write(a[2], le32(t.front))
 	case ioctlGetSession: // tcgetsid: the leader of the session whose it is (none: ENOTTY, from the source)
 		if t.session == 0 || p.m.process(t.session) == nil {
 			return -eNOTTY
 		}
 		p.write(a[2], le32(t.session))
-	case ioctlSetFront:
-		group := p.u32(a[2])
-		in := p.m.inGroup(group)
-		switch {
-		case p.ownTerminal() != t:
-			return -eNOTTY
-		case len(in) == 0:
-			return -eINVAL
-		case in[0].sessionOf() != p.sessionOf():
-			return -ePERM
-		}
-		t.front = group
 	case ioctlFlush:
 		// TIOCFLUSH (tcflush): flags == 0 flushes both input and output; FREAD (1) flushes input,
 		// FWRITE (2) flushes output, other bits are ignored. As measured on macOS 27.2.1.
@@ -1035,6 +1148,7 @@ func (p *Process) terminalIoctl(f *ttyFD, a []uint64) int64 {
 			t.line, t.typed, t.lines, t.echoed, t.literal = nil, nil, nil, 0, false
 			t.quoted = nil
 			t.erasing = false
+			p.terminalWakeup(t)
 		}
 		if flags&2 != 0 {
 			t.shown = nil
@@ -1101,7 +1215,14 @@ func (p *Process) trySetTerminal(op *pipeOp) (int64, bool) {
 	lines := t.is(termLines)
 	local := le.Uint64(b[24:]) &^ 0x800 // EXTPROC is not set this way, by the source
 	var recanon []byte
+	if t.control&termLocalLine == 0 && le.Uint64(b[16:])&termLocalLine != 0 {
+		p.terminalWakeup(t)
+	}
+	if t.characters[ccLeast] != b[32+ccLeast] || t.characters[ccTime] != b[32+ccTime] {
+		p.terminalWakeup(t)
+	}
 	if request == ioctlSetTerm+2 || lines != (local&termLines != 0) {
+		p.terminalWakeup(t)
 		t.quoted, t.erasing = nil, false
 	}
 	switch {
@@ -1231,6 +1352,7 @@ func (p *Process) leaveSession() {
 		}
 	}
 	t.seconds, t.revoked = 0, true
+	t.async = false
 	t.line, t.typed, t.lines, t.shown, t.until, t.echoed, t.literal = nil, nil, nil, nil, time.Time{}, 0, false
 	t.quoted = nil
 	t.erasing = false

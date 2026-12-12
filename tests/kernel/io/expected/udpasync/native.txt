@@ -1,0 +1,78 @@
+IPv4
+owner self 1 bind io 0
+sendto 1 io 0
+peer read 1 io 0
+incoming 1 io 1 code 0 sender zero uid zero status 23
+read 1 io 0
+connect 0 io 1 code 0 sender self uid self status 23
+reconnect 0 io 1 code 0 sender self uid self status 23
+disconnect -47 io 0
+connect again 0 io 1 code 0 sender self uid self status 23
+peer connect 0 io 0
+send low 0 io 1 code 0 sender self uid self status 23
+receive low empty 0 io 0
+write 1 io 0
+peer drain 1 io 0
+first 3 io 1 code 0 sender zero uid zero status 23
+second 3 io 1 code 0 sender zero uid zero status 23
+receive low high 0 io 0
+receive low above payload 0 io 0
+receive low equal payload 0 io 1 code 0 sender self uid self status 23
+receive low ready 0 io 1 code 0 sender self uid self status 23
+peek 3 io 0
+truncate 1 io 0
+drain 3 io 0
+empty -35 io 0
+zero 0 io 1 code 0 sender zero uid zero status 23
+drain zero 0 io 0
+disable 0 io 0
+disabled 1 io 0
+enable 0 io 0
+drain dup 1 io 0
+close dup 0 io 0
+enabled 1 io 1 code 0 sender zero uid zero status 23
+shutdown read 0 io 1 code 0 sender self uid self status 23
+discarded 1 io 0
+shutdown write 0 io 1 code 0 sender self uid self status 23
+shutdown again -57 io 0
+peer close 0 io 0
+close 0 io 1 code 0 sender self uid self status 23
+IPv6
+owner self 1 bind io 0
+sendto 1 io 0
+peer read 1 io 0
+incoming 1 io 1 code 0 sender zero uid zero status 23
+read 1 io 0
+connect 0 io 1 code 0 sender self uid self status 23
+reconnect 0 io 1 code 0 sender self uid self status 23
+disconnect -47 io 0
+connect again 0 io 1 code 0 sender self uid self status 23
+peer connect 0 io 0
+send low 0 io 1 code 0 sender self uid self status 23
+receive low empty 0 io 0
+write 1 io 0
+peer drain 1 io 0
+first 3 io 1 code 0 sender zero uid zero status 23
+second 3 io 1 code 0 sender zero uid zero status 23
+receive low high 0 io 0
+receive low above payload 0 io 0
+receive low equal payload 0 io 1 code 0 sender self uid self status 23
+receive low ready 0 io 1 code 0 sender self uid self status 23
+peek 3 io 0
+truncate 1 io 0
+drain 3 io 0
+empty -35 io 0
+zero 0 io 1 code 0 sender zero uid zero status 23
+drain zero 0 io 0
+disable 0 io 0
+disabled 1 io 0
+enable 0 io 0
+drain dup 1 io 0
+close dup 0 io 0
+enabled 1 io 1 code 0 sender zero uid zero status 23
+shutdown read 0 io 1 code 0 sender self uid self status 23
+discarded 1 io 0
+shutdown write 0 io 1 code 0 sender self uid self status 23
+shutdown again -57 io 0
+peer close 0 io 0
+close 0 io 1 code 0 sender self uid self status 23

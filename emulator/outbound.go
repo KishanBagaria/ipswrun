@@ -102,6 +102,10 @@ func (m *Machine) newHostConn(s *socket, six bool, sockType, proto int, name, wh
 }
 
 func (p *Process) openOutboundDgram(s *socket, cfg dgramHostConfig) (*outboundDgram, int64) {
+	if s.async {
+		p.unimplemented("external datagram traffic with O_ASYNC", nil)
+		return nil, -eNOSYS
+	}
 	h, err := p.m.newHostConn(s, cfg.six, unix.SOCK_DGRAM, cfg.proto, cfg.name, cfg.what, cfg.onlySix)
 	if err != nil {
 		if errno, ok := err.(syscall.Errno); ok {
@@ -477,6 +481,10 @@ func hostFailure(errno syscall.Errno) int64 {
 // answering nothing at a port nobody has.
 func (p *Process) tcpOutbound(f *socketFD, to unix.Sockaddr, a []uint64) int64 {
 	s, t, m := f.sock, f.sock.tcpProto(), p.m
+	if s.async {
+		p.unimplemented("external TCP connection with O_ASYNC", a)
+		return -eNOSYS
+	}
 	if t.port != 0 || t.lone != loneNot {
 		p.unimplemented("a TCP connection beyond this machine from a socket that has a name: not built", a)
 		return -eNOSYS

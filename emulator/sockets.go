@@ -190,12 +190,21 @@ func (f *socketFD) writev(p *Process, iovAddr, iovcnt uint64) (int64, bool) {
 }
 func (f *socketFD) fstat(p *Process) ([]byte, int64) { return p.socketStat(f), 0 }
 
-// Local streams and datagrams signal the owner on socket-buffer wakeups
-// (uipc_socket2.c sowakeup). Other protocols have different wakeup paths.
-func (s *socket) localAsync() bool {
+// Protocols with socket-buffer wakeups wired to SIGIO (uipc_socket2.c).
+func (s *socket) supportsAsync() bool {
 	switch s.proto.(type) {
-	case *localStream, *datagrams:
+	case *localStream, *datagrams, *tcp, *udp:
 		return true
+	}
+	return false
+}
+
+func (s *socket) externalIO() bool {
+	switch proto := s.proto.(type) {
+	case *tcp:
+		return proto.host != nil
+	case *udp:
+		return proto.host != nil
 	}
 	return false
 }
@@ -209,7 +218,7 @@ func (f *socketFD) setAsync(on bool) {
 }
 
 func (f *socketFD) ioctl(p *Process, a []uint64) int64 {
-	if f.sock.localAsync() {
+	if f.sock.supportsAsync() {
 		cmd := uint32(a[1])
 		if p.badAsyncInput(cmd, a[2]) {
 			return -eFAULT
@@ -217,7 +226,12 @@ func (f *socketFD) ioctl(p *Process, a []uint64) int64 {
 		switch cmd {
 		case ioctlAsync, ioctlSetOwner, ioctlSetSocketGroup: // FIOASYNC, FIOSETOWN, SIOCSPGRP
 			if cmd == ioctlAsync {
-				f.setAsync(p.u32(a[2]) != 0)
+				on := p.u32(a[2]) != 0
+				if on && f.sock.externalIO() {
+					p.unimplemented("FIOASYNC on a host-backed socket", a)
+					return -eNOSYS
+				}
+				f.setAsync(on)
 			} else {
 				f.sock.ioOwner = int32(p.u32(a[2]))
 			}
@@ -230,15 +244,22 @@ func (f *socketFD) ioctl(p *Process, a []uint64) int64 {
 		case ioctlGetOwner: // FIOGETOWN skips copyout in sys_generic.c
 			return 0
 		case ioctlGetFront, ioctlSetFront:
+			if f.sock.tcpProto() != nil || f.sock.udpProto() != nil {
+				return -eNXIO
+			}
 			return -eOPNOTSUPP
 		}
 	}
 	return f.sock.proto.ioctl(p, f, a)
 }
 func (f *socketFD) fcntlSpecial(p *Process, cmd, arg uint64) (int64, bool) {
-	if f.sock.localAsync() {
+	if f.sock.supportsAsync() {
 		switch cmd {
 		case 4: // F_SETFL
+			if arg&flagAsync != 0 && f.sock.externalIO() {
+				p.unimplemented("O_ASYNC on a host-backed socket", nil)
+				return -eNOSYS, true
+			}
 			f.setAsync(arg&flagAsync != 0)
 			arg &^= flagAsync
 		case 5: // F_GETOWN returns the signed low word without negating it
@@ -524,9 +545,20 @@ func (s *socket) notifyIO(p *Process) {
 	}
 }
 
-func (s *socket) localWake(p *Process, read, write bool) {
+func (s *socket) wakeIO(p *Process, read, write bool) {
 	s.tell(read, write)
 	s.notifyIO(p)
+}
+
+func (s *socket) networkIO(m *Machine) {
+	if s.async && !s.gone {
+		m.signalIO(s.ioOwner, 0, 0)
+	}
+}
+
+func (s *socket) networkWake(m *Machine, read, write bool) {
+	s.tell(read, write)
+	s.networkIO(m)
 }
 
 func (p *Process) socketChanged(s *socket) {
@@ -546,7 +578,7 @@ func (s *socket) closePair(p *Process) {
 	s.cantSend, s.cantReceive = true, true
 	if s.peer != nil {
 		s.peer.cantSend, s.peer.cantReceive = true, true
-		s.peer.localWake(p, true, true)
+		s.peer.wakeIO(p, true, true)
 	}
 	p.socketChanged(s)
 }

@@ -887,7 +887,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
 		*tried += uint32(truth(!placed))
-		s.tell(true, true)
+		s.networkWake(p.m, true, true)
 		p.tcpChanged(s)
 		if !waits {
 			t.failed = eCONNREFUSED
@@ -900,6 +900,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	p.m.tcpHold(end, port, false)
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
+	end.ioOwner = to.ioOwner
 	end.privileged, end.lastPID = to.privileged, to.lastPID // sonewconn
 	et.linkLocal = where == toLinkLocal
 	et.six, et.mapped = with.six, with.six && older // one that came by the older domain to one of the newer is named in the newer's way: as measured
@@ -918,8 +919,8 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	t.state, t.far, s.peer = tcpConnected, port, end
 	*tried, *made = *tried+uint32(truth(!placed)), *made+2
 	with.pending = append(with.pending, end)
-	to.tell(true, false)
-	s.tell(false, true)
+	to.networkWake(p.m, true, false)
+	s.networkWake(p.m, false, true)
 	p.m.socketAsked(p, to)
 	p.socketChanged(to)
 	p.tcpChanged(s)
@@ -995,6 +996,7 @@ func (t *tcp) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 	const readWrite = 2 // O_RDWR
 	end.lastPID = p.pid // soacceptlock updates the new socket, not the listener
 	accepted := newSocketFD(end, readWrite|f.flags&flagNonblock)
+	accepted.setAsync(f.flags&flagAsync != 0)
 	accepted.noSigpipe = f.noSigpipe
 	n := p.newFD(accepted)
 	if op.address != 0 && op.length != 0 {
@@ -1022,7 +1024,7 @@ func (m *Machine) tcpDrop(s *socket, errno int64) {
 	delete(m.tcpProbes, s)
 	m.tcpFree(s)
 	s.cantSend, s.cantReceive = true, true
-	s.tell(true, true)
+	s.networkWake(m, true, true)
 }
 
 // A full receive window does not reopen at SHUT_RD. The first persist
@@ -1077,7 +1079,7 @@ func (p *Process) tcpAbort(s *socket) {
 func (p *Process) tcpEnds(s *socket) {
 	t := s.tcpProto()
 	s.cantSend, t.ending, t.first = true, true, !s.peer.tcpProto().ended
-	s.tell(false, true)
+	s.wakeIO(p, false, true)
 	p.tcpFlush(s)
 }
 
@@ -1085,6 +1087,7 @@ func (p *Process) tcpEnds(s *socket) {
 // all of it, or for as much as goes over at once. Once all is through, an end that sends no
 // more has the other told so; the one of the two that said so second has no connection any
 // more, and the first has its port held for a while from then.
+// limit(diverge): Guest TCP delivers data and ACK wakeups synchronously. Native SIGIO can arrive later and coalesce differently.
 func (p *Process) tcpFlush(s *socket) {
 	t, peer := s.tcpProto(), s.peer
 	pt := peer.tcpProto()
@@ -1108,8 +1111,8 @@ func (p *Process) tcpFlush(s *socket) {
 		}
 		n := min(room, len(t.out))
 		peer.data = append(peer.data, t.out[:n]...)
-		peer.tell(true, false) // more has come to the one
-		s.tell(false, true)    // and the other has room again: its own write tells it so, as measured
+		peer.networkWake(p.m, true, false) // more has come to the one
+		s.networkWake(p.m, false, true)    // and the other has room again: its own write tells it so, as measured
 		t.out = t.out[n:]
 		t.probe = time.Time{}
 	}
@@ -1119,7 +1122,7 @@ func (p *Process) tcpFlush(s *socket) {
 	if len(t.out) == 0 && t.ending && !t.ended {
 		// limit(diverge): loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK.
 		t.ended, t.finDeaf = true, t.deaf
-		peer.tell(true, false)
+		peer.networkWake(p.m, true, false)
 		if t.deaf && len(pt.out) != 0 && t.host == nil {
 			// The FIN advertises the freed receive window immediately.
 			p.tcpFlush(peer)
@@ -1219,6 +1222,10 @@ func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
 		p.unimplemented("TCP urgent send outside one available loopback segment", nil)
 		return -eNOSYS
 	}
+	if peer.ioOwner != 0 {
+		p.unimplemented("TCP urgent data with a SIGURG recipient", nil)
+		return -eNOSYS
+	}
 	u := &peer.tcpProto().urgent
 	// limit(diverge): the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number.
 	u.Before = len(peer.data) + len(data) - 1
@@ -1228,8 +1235,8 @@ func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
 		u.Byte, data = data[n-1], data[:n-1]
 	}
 	peer.data = append(peer.data, data...)
-	peer.tell(true, false)
-	s.tell(false, true)
+	peer.networkWake(p.m, true, false)
+	s.networkWake(p.m, false, true)
 	p.tcpChanged(s)
 	return int64(n)
 }
@@ -1486,7 +1493,7 @@ func (t *tcp) shutdown(p *Process, s *socket, a []uint64) int64 {
 		// end, and the other is told nothing until it sends, which resets the connection.
 		s.cantReceive, s.data, t.deaf = true, nil, true
 		t.urgent = tcpUrgent{Inline: t.urgent.Inline}
-		s.tell(true, false)
+		s.wakeIO(p, true, false)
 	}
 	p.tcpChanged(s)
 	if a[1] == 2 && s.cantSend { // both ways of one that sends no more already: it receives no more, by the source, and is told it is not connected, as measured

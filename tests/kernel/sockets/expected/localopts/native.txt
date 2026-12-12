@@ -1,0 +1,15 @@
+a local stream socket
+  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0
+  TCP_NODELAY    set -1 errno 102
+a local datagram socket
+  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0
+  TCP_NODELAY    set -1 errno 102
+one of a pair
+  SO_REUSEADDR   at first 0 (0 errno 0); set 0 errno 0; then 4 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_REUSEPORT   at first 0 (0 errno 0); set 0 errno 0; then 512 (0 errno 0, 4 bytes); cleared 0, then 0
+  SO_NOSIGPIPE   at first 0 (0 errno 0); set 0 errno 0; then 1 (0 errno 0, 4 bytes); cleared 0, then 0
+  TCP_NODELAY    set -1 errno 102
