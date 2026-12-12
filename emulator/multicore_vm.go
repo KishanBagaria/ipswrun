@@ -403,7 +403,7 @@ func (m *Machine) mcHasRunnableLocked() bool {
 			continue
 		}
 		for _, t := range p.threads {
-			if t.canRun() && t.runningOn == nil {
+			if p.dispatchable(t) && t.runningOn == nil {
 				return true
 			}
 		}
@@ -429,7 +429,7 @@ func (m *Machine) mcNextRunnableLocked() (*Process, *thread) {
 		tStart := p.mcRRThread % tn
 		for i := range tn {
 			ti := (tStart + i) % tn
-			if t := p.threads[ti]; t.canRun() && t.runningOn == nil {
+			if t := p.threads[ti]; p.dispatchable(t) && t.runningOn == nil {
 				p.mcRRThread = (ti + 1) % tn
 				m.mcRRProc = (idx + 1) % n
 				return p, t

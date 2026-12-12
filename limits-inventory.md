@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 446 / 466 implemented (20 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 448 / 466 implemented (18 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 65 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 765 sites across 96 files |
-| Structured `// limit(...)` annotations | 138 |
+| Structured `// limit(...)` annotations | 139 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-20 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+18 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
 
 ## Unimplemented Mach traps
 
@@ -1741,6 +1741,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
+| `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |

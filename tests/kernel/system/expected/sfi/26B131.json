@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "unknown: -1/45 ffffffffffffffff\nwindow: 0/0 0\nwindow class: -1/22 ffffffffffffffff\nwindow time: -1/22 ffffffffffffffff\nwindow null: -1/14 ffffffffffffffff\nset window class: -1/22 ffffffffffffffff\nset window output: -1/22 ffffffffffffffff\nset window overflow: -1/1 ffffffffffffffff\nofftime: 0/0 0\nofftime zero: 0/0 0\nofftime last: 0/0 0\nofftime unknown: 0/0 0\nofftime time: -1/22 ffffffffffffffff\nofftime bad address: -1/14 ffffffffffffffff\nset offtime output: -1/22 ffffffffffffffff\nset offtime invalid: -1/1 ffffffffffffffff\nunknown pid op: -1/45 feed beef\nself: 0/0 2 beef\nlaunchd: 0/0 2 beef\nkernel: -1/22 feed beef\nmissing: -1/3 feed beef\nbad flags: -1/22 feed beef\nbad output: -1/14 feed beef\nset output: -1/22 feed beef\nset neither: -1/22 feed beef\nset both: -1/22 feed beef\nset extra: -1/1 feed beef\nset missing: -1/1 feed beef\nset managed: -1/1 feed beef\nafter set: 0/0 2 beef\nunset: -1/1 feed beef\n",
+  "version": "27.2.1"
+}

@@ -573,6 +573,7 @@ type Process struct {
 	appClient       *Process             // the process an Application service bundle's process was started for
 	appInstance     string               // and which of its client's instances of the service it is, if the client names them
 	appInstances    []*Process           // and those started for this one, which end with it
+	sfiManaged      bool                 // TASK_POLICY_SFI_MANAGED
 	role            int32                // the role it has before the user (PRIO_DARWIN_ROLE)
 	iopolicies      map[[2]uint32]uint32 // iopolicysys's, by {scope, type}
 	threadStart     uint64               // libpthread's entry points, and what it said of a pthread

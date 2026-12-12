@@ -189,6 +189,7 @@ type Machine struct {
 	lockSeq             uint64                   // the last place given in a line of those that wait for such a lock
 	uniques             uint64                   // how many processes were given a number of their own, after launchd's
 	versions            uint32                   // how many versions were given, after launchd's (see lineage)
+	sfi                 forcedIdle               // selective forced idle timers and launchd policy
 	launchdNice         int64                    // nice value of pid 1, which has no Process
 	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
 	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it
@@ -670,7 +671,7 @@ func (m *Machine) run(timeout time.Duration, warm bool, warmTarget *Process) (er
 	} else {
 		m.running = m.procs[0]
 	}
-	if !m.running.current.canRun() && !m.schedule() {
+	if (!m.running.current.canRun() || m.sfi.active()) && !m.schedule() {
 		return nil
 	}
 	for {
@@ -809,7 +810,7 @@ func (m *Machine) next() (*Process, *thread) {
 			continue
 		}
 		for _, t := range p.threads {
-			if t.canRun() && (first == nil || t.ready < first.ready) {
+			if p.dispatchable(t) && (first == nil || t.ready < first.ready) {
 				process, first = p, t
 			}
 		}
@@ -852,7 +853,7 @@ func (m *Machine) schedule() bool {
 		if m.stopTriggered() {
 			return false
 		}
-		if p := m.running; did && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
+		if p := m.running; did && !m.sfi.active() && p != nil && !p.exited && !p.stopped && !p.inKextRPC && p.current.canRun() {
 			p.switchTo(p.current)
 			return true
 		}
@@ -1017,6 +1018,9 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		p.quietUntil, p.quietStuck = next, own
 		until, stuck = earlier(until, next), stuck || own
 		live = live || !p.exited
+	}
+	if m.sfi.active() {
+		until = earlier(until, m.sweepSFI(now))
 	}
 	return until, live, stuck
 }

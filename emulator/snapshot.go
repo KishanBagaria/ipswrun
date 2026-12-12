@@ -883,6 +883,7 @@ type snapProcess struct {
 	Rlimits         map[uint64][2]uint64
 	Cmask           uint32
 	CmaskSet        bool
+	SFIManaged      bool
 	Nice            int64
 	DarwinBG        bool
 	DarwinBGExt     bool
@@ -1397,6 +1398,7 @@ type snapshotMachine struct {
 	LockSeq        uint64
 	Uniques        uint64
 	Versions       uint32
+	SFI            forcedIdle
 	LaunchdNice    int64
 	LaunchdUUID    *[16]byte
 	LaunchdPlat    *uint32
@@ -1975,6 +1977,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.DiagnosticPtrSet = true
 		sm.DiagnosticVal = *m.diagnostic
 	}
+	sm.SFI = m.sfi
 	sm.LaunchdNice = m.launchdNice
 	if m.launchdUUID != nil {
 		u := *m.launchdUUID
@@ -2896,6 +2899,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Rlimits:         maps.Clone(p.rlimits),
 		Cmask:           p.cmask,
 		CmaskSet:        p.cmaskSet,
+		SFIManaged:      p.sfiManaged,
 		Nice:            p.nice,
 		DarwinBG:        p.darwinBG,
 		DarwinBGExt:     p.darwinBGExt,
@@ -3988,6 +3992,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		v := s.state.DiagnosticVal
 		m.diagnostic = &v
 	}
+	m.sfi = s.state.SFI
 	m.launchdNice = s.state.LaunchdNice
 	if s.state.LaunchdUUID != nil {
 		u := *s.state.LaunchdUUID
@@ -5408,6 +5413,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.rlimits = cloneMapOrNew(ps.Rlimits)
 	p.cmask, p.cmaskSet = ps.Cmask, ps.CmaskSet
+	p.sfiManaged = ps.SFIManaged
 	p.nice, p.darwinBG, p.darwinBGExt, p.caClientWork = ps.Nice, ps.DarwinBG, ps.DarwinBGExt, ps.CAClientWork
 	p.kind, p.kindUnknown, p.role = ps.Kind, ps.KindUnknown, ps.Role
 	p.managed = ps.Managed

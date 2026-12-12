@@ -1,0 +1,31 @@
+unknown: -1/45 ffffffffffffffff
+window: 0/0 0
+window class: -1/22 ffffffffffffffff
+window time: -1/22 ffffffffffffffff
+window null: -1/14 ffffffffffffffff
+set window class: -1/22 ffffffffffffffff
+set window output: -1/22 ffffffffffffffff
+set window overflow: -1/1 ffffffffffffffff
+offtime: 0/0 0
+offtime zero: 0/0 0
+offtime last: 0/0 0
+offtime unknown: 0/0 0
+offtime time: -1/22 ffffffffffffffff
+offtime bad address: -1/14 ffffffffffffffff
+set offtime output: -1/22 ffffffffffffffff
+set offtime invalid: -1/1 ffffffffffffffff
+unknown pid op: -1/45 feed beef
+self: 0/0 2 beef
+launchd: 0/0 2 beef
+kernel: -1/22 feed beef
+missing: -1/3 feed beef
+bad flags: -1/22 feed beef
+bad output: -1/14 feed beef
+set output: -1/22 feed beef
+set neither: -1/22 feed beef
+set both: -1/22 feed beef
+set extra: -1/1 feed beef
+set missing: -1/1 feed beef
+set managed: -1/1 feed beef
+after set: 0/0 2 beef
+unset: -1/1 feed beef
