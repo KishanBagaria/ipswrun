@@ -919,6 +919,10 @@ func hostErrno(err error) int64 {
 	if errors.As(err, &errno) && errno != 0 {
 		return -guestErrno(errno)
 	}
+	// An overlay whiteout has no host syscall to supply an errno.
+	if errors.Is(err, fs.ErrNotExist) {
+		return -eNOENT
+	}
 	if err != nil && strings.Contains(err.Error(), "escapes") {
 		return -eACCES
 	}

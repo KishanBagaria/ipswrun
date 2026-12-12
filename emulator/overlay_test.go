@@ -161,6 +161,15 @@ func TestOverlayCopyUpAndWhiteouts(t *testing.T) {
 		if r := p.doUnlink("/Library/OverlayTest/sub/nested/old.txt", false); r != 0 {
 			t.Fatalf("unlink base file = %d", r)
 		}
+		const deleted = "/Library/OverlayTest/sub/nested/old.txt"
+		for _, follow := range []bool{false, true} {
+			if _, _, errno := p.describePath("stat", deleted, follow); errno != -eNOENT {
+				t.Errorf("stat after unlink (follow %t) = %d", follow, errno)
+			}
+		}
+		if r := p.doUnlink(deleted, false); r != -eNOENT {
+			t.Errorf("second unlink = %d", r)
+		}
 		if r := p.doUnlink("/Library/OverlayTest/sub/nested", true); r != 0 {
 			t.Fatalf("rmdir emptied base dir = %d", r)
 		}
