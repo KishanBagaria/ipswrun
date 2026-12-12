@@ -1621,7 +1621,6 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
-	socketed := map[string]*launchdJob{}          // the daemons that have sockets for launchd to listen at, by label
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
@@ -1733,9 +1732,6 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 		}
 		job.path = path
 		job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
-		if !agent && len(job.Sockets) > 0 {
-			socketed[job.Label] = job
-		}
 		label(job)
 		for service, v := range job.MachServices {
 			if b, ok := v.(bool); ok && !b {
@@ -1800,28 +1796,6 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			for _, job := range jobs {
 				job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 			}
-		}
-		// The daemons with sockets, which the maps have only if they have services too.
-		for _, job := range d {
-			if len(job.Sockets) > 0 {
-				socketed[job.Label] = job
-			}
-		}
-		for _, k := range slices.Sorted(maps.Keys(ld)) {
-			raw, _ := ld[k].(map[string]any)
-			if raw == nil || !strings.Contains(k, "/LaunchDaemons/") || raw["Sockets"] == nil {
-				continue
-			}
-			job, err := parseLaunchdJob(raw, false, penv)
-			if err != nil {
-				return nil, nil, false, fmt.Errorf("launchd.plist %s: %w", k, err)
-			}
-			if job == nil || len(job.Sockets) == 0 || socketed[job.Label] != nil {
-				continue
-			}
-			job.path = k
-			job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
-			socketed[job.Label] = job
 		}
 		return d, a, true, nil
 	}
@@ -1996,9 +1970,15 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			return nil, err
 		}
 		var list []SocketJob
-		for _, label := range slices.Sorted(maps.Keys(socketed)) {
-			job := socketed[label]
-			list = append(list, SocketJob{Label: label, Sockets: job.Sockets, Start: func() (*Guest, error) { return guestOf(job) }})
+		// Both plist readers index jobs without Mach services by label too.
+		for _, domain := range labelled {
+			for _, label := range slices.Sorted(maps.Keys(domain)) {
+				job := domain[label]
+				if len(job.Sockets) == 0 || job.agent && !aquaSockets(job, embedded) {
+					continue
+				}
+				list = append(list, SocketJob{Label: label, Agent: job.agent, Sockets: job.Sockets, Start: func() (*Guest, error) { return guestOf(job) }})
+			}
 		}
 		return list, nil
 	}

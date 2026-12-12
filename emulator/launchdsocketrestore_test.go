@@ -14,10 +14,13 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 		"second": map[string]any{"SockPathName": GuestHome + "/second"},
 		"udp":    map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockType": "dgram", "SockServiceName": "0"},
 	}}
-	m.cfg.SocketJobs = func() ([]SocketJob, error) { return []SocketJob{job}, nil }
+	agent := SocketJob{Label: label, Agent: true, Sockets: map[string]any{
+		"first": map[string]any{"SockPathName": GuestHome + "/agent"},
+	}, Start: func() (*Guest, error) { return &Guest{Executable: "/agent"}, nil }}
+	m.cfg.SocketJobs = func() ([]SocketJob, error) { return []SocketJob{job, agent}, nil }
 	m.loadJobSockets(p)
-	if len(m.socketJobs) != 3 {
-		t.Fatal("expected three armed sockets")
+	if len(m.socketJobs) != 4 {
+		t.Fatal("expected four armed sockets")
 	}
 	port := m.jobSockets[label]["udp"][0].sock.udpProto().port
 	if port == 0 {
@@ -61,7 +64,7 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 		starts++
 		return &Guest{Executable: "/test"}, nil
 	}
-	restored, err := restore(func() ([]SocketJob, error) { return []SocketJob{job}, nil })
+	restored, err := restore(func() ([]SocketJob, error) { return []SocketJob{job, agent}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +88,11 @@ func TestSnapshotLaunchdSocketJobs(t *testing.T) {
 	})
 	restored.socketAsked(restored.Main(), files["first"][0].sock)
 	restored.socketAsked(restored.Main(), files["second"][0].sock)
+	other := restored.jobSockets[jobKey(label, true)]["first"]
+	if len(other) != 1 || len(restored.socketJobs) != 1 || restored.socketJobs[other[0].sock] == nil || !restored.socketJobs[other[0].sock].Agent {
+		t.Fatal("daemon disarmed same-label agent after restore")
+	}
+	restored.socketAsked(restored.Main(), other[0].sock)
 	if starts != 1 || len(restored.socketJobs) != 0 {
 		t.Fatalf("got %d starts and %d sockets still armed", starts, len(restored.socketJobs))
 	}

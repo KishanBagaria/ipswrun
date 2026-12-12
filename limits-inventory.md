@@ -1045,10 +1045,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.activateSocket` | `unimplemented` | launchd could not create the declared socket group <Label>/<name> |
-| `Machine.activateSocket` | `unimplemented` | launchd socket activation for agent <Label> |
-| `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for agent <Label> |
+| `Machine.activateSocket` | `unimplemented` | launchd socket activation outside Aqua for agent <Label> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unavailable path group <Label>/<name> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unsupported group <Label>/<name> |
+| `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in outside Aqua for agent <Label> |
 | `Machine.makeJobUDP` | `unimplemented` | launchd binding a UDP socket to <unmeasured> |
 | `Machine.socketAsked` | `unimplemented` | launchd could not resolve the socket job <Label> |
 

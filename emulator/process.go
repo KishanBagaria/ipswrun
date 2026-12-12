@@ -334,7 +334,7 @@ type Config struct {
 	// Submitted is the job launchd makes of an app a manager of processes gives it whole
 	// (routine 1000), from what the manager says of it; and why not, if it makes none.
 	Submitted func(plist *xpcDictionary) (*Guest, string, error)
-	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
+	// SocketJobs are the build's jobs that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs    func() ([]SocketJob, error)
 	launchService func(name, protocol string) (uint16, bool, error) // TCP and UDP service names from the release

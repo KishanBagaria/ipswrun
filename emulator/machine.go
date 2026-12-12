@@ -121,7 +121,7 @@ type Machine struct {
 	matchStarted         map[string]bool                   // and the ones started, by label
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
-	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by its label and their name (see launchdsockets.go)
+	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by domain, label and socket name (see launchdsockets.go)
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
 	tcpProbes            map[*socket]bool                  // blocked TCP senders whose receivers shut down
 	tcpPorts             map[uint16]*tcpPort               // who has each TCP port of this machine (see tcp.go)
@@ -251,7 +251,7 @@ type Machine struct {
 	warmTarget   *Process // temporary warmup guest being waited on during RunUntilIdle
 	warmIdleAt   time.Time
 	ownedDirs    []string
-	// jobStarts is how often a job was started from its plist, by its label.
+	// jobStarts is how often a job was started from its plist, by domain and label.
 	jobStarts       map[string]int
 	events          chan func()
 	quit            chan struct{}
@@ -343,9 +343,10 @@ func (m *Machine) startLoaded() {
 	}
 }
 
-// SocketJob is a daemon of the build's that has sockets launchd listens at: its label, the
+// SocketJob is a daemon or agent of the build's that has sockets launchd listens at: its label, the
 // Sockets of its plist, and how it is found to be started.
 type SocketJob struct {
+	Agent   bool
 	Label   string
 	Sockets map[string]any
 	Start   func() (*Guest, error)
@@ -576,7 +577,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}
-		m.jobStarts[g.Job.Label]++
+		m.jobStarts[jobKey(g.Job.Label, g.Job.Agent)]++
 		m.pathJobStarted(g.Job.Label)
 	}
 	services := m.services

@@ -627,6 +627,9 @@ func (d *datagrams) enqueue(p *Process, data []byte, flags uint64, name []byte, 
 	q.memory += q.charge(msg)
 	q.messages = append(q.messages, msg)
 	q.bytes += need
+	// uipc_send wakes the receiver after sbappendaddr succeeds. A
+	// datagram connect alone leaves no work for the launchd job.
+	p.m.socketAsked(p, to)
 	to.wakeIO(p, true, false)
 	p.socketChanged(to)
 	return int64(len(data))

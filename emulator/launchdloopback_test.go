@@ -18,7 +18,7 @@ func TestLaunchdLoopbackGroup(t *testing.T) {
 			return map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockServiceName": name}
 		}
 		for _, bad := range []string{"65536", "missing", "8200"} {
-			if files := m.makeJobSocketGroup(p, p.plist.Label, []any{entry("8200"), entry(bad)}); files != nil || m.tcpTaken(8200, false) {
+			if files := m.makeJobSocketGroup(p, p.plist.Label, false, []any{entry("8200"), entry(bad)}); files != nil || m.tcpTaken(8200, false) {
 				t.Errorf("failed group with %q left a listener", bad)
 			}
 		}
@@ -69,7 +69,7 @@ func TestLaunchdMixedSockets(t *testing.T) {
 		dgram := map[string]any{"SockPathName": GuestHome + "/two", "SockType": "dgram"}
 		before := len(m.sockets)
 		for _, conflict := range []any{tcp, stream, map[string]any{"SockPathName": GuestHome + "/control"}} {
-			if files := m.makeJobSocketGroup(p, label, []any{stream, tcp, dgram, conflict}); files != nil || m.tcpTaken(8200, false) || len(m.sockets) != before {
+			if files := m.makeJobSocketGroup(p, label, false, []any{stream, tcp, dgram, conflict}); files != nil || m.tcpTaken(8200, false) || len(m.sockets) != before {
 				t.Errorf("failed bind leaked sockets for %v", conflict)
 			}
 			for _, name := range []string{"one", "two"} {
@@ -113,13 +113,13 @@ func TestLaunchdSocketRollbackOverlay(t *testing.T) {
 		}
 		unix := map[string]any{"SockPathName": path}
 		tcp := map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockServiceName": "8201"}
-		if files := m.makeJobSocketGroup(p, "test", []any{unix, tcp, tcp}); files != nil {
+		if files := m.makeJobSocketGroup(p, "test", false, []any{unix, tcp, tcp}); files != nil {
 			t.Error("accepted conflicting listener")
 		}
 		if _, _, errno := p.describePath("stat", path, true); errno != -eNOENT {
 			t.Errorf("rollback exposed deleted file: %d", errno)
 		}
-		if files := m.makeJobSocketGroup(p, "test", []any{unix, tcp}); len(files) != 2 {
+		if files := m.makeJobSocketGroup(p, "test", false, []any{unix, tcp}); len(files) != 2 {
 			t.Error("could not reuse group after rollback")
 		}
 	})
@@ -135,7 +135,7 @@ func TestLaunchdUDPArrival(t *testing.T) {
 			return []byte("example 8210/tcp\nother 8211/udp example\n"), true, nil
 		})
 		entry := map[string]any{"SockFamily": "IPv4", "SockNodeName": "localhost", "SockServiceName": "example", "SockType": "dgram"}
-		if files := m.makeJobSocketGroup(p, label, []any{entry, entry}); files != nil || len(m.udpPorts[8211]) != 0 {
+		if files := m.makeJobSocketGroup(p, label, false, []any{entry, entry}); files != nil || len(m.udpPorts[8211]) != 0 {
 			t.Error("failed group retained UDP port")
 		}
 		p.plist.plist.Sockets["packet"] = entry

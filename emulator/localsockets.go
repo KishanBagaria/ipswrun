@@ -433,6 +433,7 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 	s.peer, l.lone = end, false
 	l.peerCred = tl.listenCred
 	tl.pending = append(tl.pending, end)
+	p.m.socketAsked(p, to)
 	to.wakeIO(p, true, false)
 	s.wakeIO(p, false, true)
 	p.socketChanged(to)
@@ -976,7 +977,7 @@ func localPathBytes(given []byte) (string, []byte, int64) {
 
 // localSocketAt follows unp_connect in bsd/kern/uipc_usrreq.c for both
 // streams and datagrams. Check KAUTH_VNODE_WRITE_DATA after recognizing a
-// socket but before waking a service or checking its type and listener.
+// socket but before checking its type and listener.
 // The order and the owner's mode bits were measured in localperm.c.
 func (p *Process) localSocketAt(path string) (*socket, int64) {
 	t, ok := p.resolve(path)
@@ -1002,7 +1003,6 @@ func (p *Process) localSocketAt(path string) (*socket, int64) {
 	case !p.permits(info, 2):
 		return nil, -eACCES
 	}
-	p.m.socketAsked(p, to)
 	return to, 0
 }
 

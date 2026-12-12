@@ -22,7 +22,7 @@ import (
 // Launchd makes them when the job is loaded, which on a Mac is as it starts up, and starts the
 // job when someone connects to one or sends to it (as measured there of a daemon made for it:
 // the sockets are there before it has run, looking at one starts nothing, a connection does,
-// and they stay when the job has ended). Here that is so of the daemons of the build's own
+// and they stay when the job has ended). Here that is so of the jobs of the build's own
 // that the machine was told to start on demand, by a pattern their label matches
 // (Config.SocketJobs), from when the first program starts; of another job they are made when
 // it starts. A job that has ended is not started a second time by its sockets. For how many
@@ -91,7 +91,20 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 	return list, true
 }
 
-// loadJobSockets has launchd listen for the daemons it starts by their sockets, once, as the
+// Labels are unique within a domain. Keep the existing daemon and
+// snapshot keys. A launchd label cannot contain a NUL.
+func jobKey(label string, agent bool) string {
+	if agent {
+		return "\x00" + label
+	}
+	return label
+}
+
+func aquaSockets(job *launchdJob, embedded bool) bool {
+	return !embedded && (job.LimitLoadToSessionType == nil || isSession(job.LimitLoadToSessionType, "Aqua"))
+}
+
+// loadJobSockets has launchd listen for the jobs it starts by their sockets, once, as the
 // first program starts.
 func (m *Machine) loadJobSockets(p *Process) {
 	if m.socketsLoaded || m.cfg.SocketJobs == nil {
@@ -100,7 +113,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 	m.socketsLoaded = true
 	jobs, err := away(m.clock, m.cfg.SocketJobs)
 	if err != nil {
-		stopf("looking for the build's daemons that have sockets: %v", err)
+		stopf("looking for the build's jobs that have sockets: %v", err)
 	}
 	if m.jobSockets == nil {
 		m.jobSockets = map[string]map[string][]*socketFD{}
@@ -110,15 +123,16 @@ func (m *Machine) loadJobSockets(p *Process) {
 	}
 	for i := range jobs {
 		job := &jobs[i]
+		key := jobKey(job.Label, job.Agent)
 		for _, name := range slices.Sorted(maps.Keys(job.Sockets)) {
-			files := m.makeJobSocketGroup(p, job.Label, job.Sockets[name])
+			files := m.makeJobSocketGroup(p, job.Label, job.Agent, job.Sockets[name])
 			if files == nil {
 				continue
 			}
-			if m.jobSockets[job.Label] == nil {
-				m.jobSockets[job.Label] = map[string][]*socketFD{}
+			if m.jobSockets[key] == nil {
+				m.jobSockets[key] = map[string][]*socketFD{}
 			}
-			m.jobSockets[job.Label][name] = files
+			m.jobSockets[key][name] = files
 			for _, f := range files {
 				m.socketJobs[f.sock] = job
 			}
@@ -130,7 +144,7 @@ func (m *Machine) loadJobSockets(p *Process) {
 // there for, if it has not been started.
 func (m *Machine) socketAsked(p *Process, s *socket) {
 	job := m.socketJobs[s]
-	if job == nil || m.jobStarts[job.Label] > 0 {
+	if job == nil || m.jobStarts[jobKey(job.Label, job.Agent)] > 0 {
 		return
 	}
 	delete(m.socketJobs, s)
@@ -148,35 +162,29 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 		return
 	}
 	p.note("  launchd starts %s for its socket", g.Executable)
-	m.deferred = append(m.deferred, func() {
-		started, err := m.start(*g)
-		if err != nil {
-			stopf("starting %s for its socket: %v", g.Executable, err)
-		}
-		started.demanded = true
-	})
+	m.demand(nil, job.Label, g, job.Agent)
 }
 
 // makeJobSockets supplies a newly started job with any groups that
 // launchd did not already bind while loading the job.
 func (m *Machine) makeJobSockets(p *Process) {
-	if p.plist == nil || p.plist.plist == nil || p.plist.Agent {
+	if p.plist == nil || p.plist.plist == nil || p.plist.Agent && !aquaSockets(p.plist.plist, p.cache.Platform.Embedded()) {
 		return
 	}
 	if m.jobSockets == nil {
 		m.jobSockets = map[string]map[string][]*socketFD{}
 	}
-	label := p.plist.Label
-	if m.jobSockets[label] == nil {
-		m.jobSockets[label] = map[string][]*socketFD{}
+	key := jobKey(p.plist.Label, p.plist.Agent)
+	if m.jobSockets[key] == nil {
+		m.jobSockets[key] = map[string][]*socketFD{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.plist.plist.Sockets)) {
-		if _, made := m.jobSockets[label][name]; made {
+		if _, made := m.jobSockets[key][name]; made {
 			continue
 		}
-		files := m.makeJobSocketGroup(p, label, p.plist.plist.Sockets[name])
+		files := m.makeJobSocketGroup(p, p.plist.Label, p.plist.Agent, p.plist.plist.Sockets[name])
 		if files != nil {
-			m.jobSockets[label][name] = files
+			m.jobSockets[key][name] = files
 		}
 	}
 }
@@ -202,7 +210,7 @@ func (m *Machine) launchPort(service string, datagram bool) (uint16, bool) {
 	return port, ok
 }
 
-func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*socketFD {
+func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, declared any) []*socketFD {
 	list, ok := jobSocketsOf(declared)
 	if !ok {
 		return nil
@@ -225,7 +233,7 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*
 		}
 	}()
 	for _, entry := range list {
-		f, unlink := m.makeJobSocket(p, entry, label)
+		f, unlink := m.makeJobSocket(p, entry, label, agent)
 		if f == nil {
 			return nil
 		}
@@ -240,7 +248,7 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*
 
 // Closing a Unix socket leaves its path behind. Return a way to undo
 // the creation if a later member of the group cannot bind.
-func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, func()) {
+func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string, agent bool) (*socketFD, func()) {
 	if s.service != "" {
 		port, ok := m.launchPort(s.service, s.datagram)
 		if !ok {
@@ -311,7 +319,16 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketF
 	one.peer, nobody.peer = nobody, one
 	m.sockets[hostFileOf(&st)] = one
 	p.created(t)
-	m.own(hostFileOf(&st), Owner{0, 1})
+	// macOS 27.2.1 launchctl print and stat agree on the installed
+	// FilesystemUI agent's listener: user:wheel, present with zero runs.
+	// A hand-loaded agent instead got the user's primary group and ran
+	// at setup. Both the daemon and user probes saw root peer credentials.
+	owner := Owner{0, 1}
+	if agent {
+		owner = Owner{m.user.uid, 0}
+	}
+	m.own(hostFileOf(&st), owner)
+	m.recordOwner(t, hostFileOf(&st))
 	p.note("  launchd listens at %s for %s", s.path, label)
 	const readWrite = 2 // O_RDWR
 	return newSocketFD(one, readWrite), unlink
@@ -333,15 +350,15 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 	case !has:
 		reply.set("error", int64(3))
 		return true
-	case p.plist.Agent:
-		p.unimplemented("launchd socket activation for agent "+p.plist.Label, nil)
+	case p.plist.Agent && !aquaSockets(p.plist.plist, p.cache.Platform.Embedded()):
+		p.unimplemented("launchd socket activation outside Aqua for agent "+p.plist.Label, nil)
 		return false
 	case p.socketsTaken[name]:
 		reply.set("error", int64(37))
 		return true
 	}
 	m.makeJobSockets(p)
-	files := m.jobSockets[p.plist.Label][name]
+	files := m.jobSockets[jobKey(p.plist.Label, p.plist.Agent)][name]
 	if _, ok := jobSocketsOf(declared); !ok || files == nil {
 		p.unimplemented("launchd could not create the declared socket group "+p.plist.Label+"/"+name, nil)
 		return false
@@ -385,13 +402,13 @@ func (m *Machine) socketCheckIn(p *Process, reply *xpcDictionary) bool {
 
 func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 	job := p.plist
-	if job == nil || job.plist == nil || job.plist.xpcService || job.plist.submitted != nil || job.plist.ext != nil || !job.legacy && m.jobStarts[job.Label] > 1 {
+	if job == nil || job.plist == nil || job.plist.xpcService || job.plist.submitted != nil || job.plist.ext != nil || !job.legacy && m.jobStarts[jobKey(job.Label, job.Agent)] > 1 {
 		return nil
 	}
 	session := "System"
 	if job.Agent {
-		if len(job.plist.Sockets) != 0 {
-			p.unimplemented("launchd socket check-in for agent "+job.Label, nil)
+		if len(job.plist.Sockets) != 0 && !aquaSockets(job.plist, p.cache.Platform.Embedded()) {
+			p.unimplemented("launchd socket check-in outside Aqua for agent "+job.Label, nil)
 			return nil
 		}
 		session = "Aqua"
@@ -410,7 +427,7 @@ func (m *Machine) jobCheckInResponse(p *Process) *xpcDictionary {
 	if len(names) > 0 {
 		m.makeJobSockets(p)
 	}
-	files := m.jobSockets[job.Label]
+	files := m.jobSockets[jobKey(job.Label, job.Agent)]
 	for _, name := range names {
 		if files[name] == nil {
 			p.unimplemented("launchd socket check-in for unavailable path group "+job.Label+"/"+name, nil)

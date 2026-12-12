@@ -2230,8 +2230,8 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for s, sj := range m.socketJobs {
-		if sj != nil && m.jobStarts[sj.Label] == 0 {
-			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: sj.Label})
+		if sj != nil && m.jobStarts[jobKey(sj.Label, sj.Agent)] == 0 {
+			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: jobKey(sj.Label, sj.Agent)})
 		}
 	}
 	for portNum, tp := range m.tcpPorts {
@@ -4891,7 +4891,7 @@ func (d *snapDecoder) decode() error {
 		// socketAsked disarms all listeners of a job by pointer identity.
 		jobByLabel := map[string]*SocketJob{}
 		for i := range jobs {
-			jobByLabel[jobs[i].Label] = &jobs[i]
+			jobByLabel[jobKey(jobs[i].Label, jobs[i].Agent)] = &jobs[i]
 		}
 		for _, item := range sm.SocketJobs {
 			job := jobByLabel[item.Label]
