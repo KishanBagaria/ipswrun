@@ -220,21 +220,18 @@ func sysProcRlimitControl(p *Process, a []uint64) int64 {
 // size): proc_info, and for what is asked of a process by its pid (call 2) the process must
 // also be the one with a version (1) or a number of its own (2), as a daemon asks of a client
 // it knows by its audit token. One that is another by then is ESRCH, once it is found; to ask
-// by both is EINVAL, as measured. The other calls take no notice of it, the source says.
+// by both is EINVAL even for other calls. Extra bits are ignored (extidflags.c).
 func sysProcInfoExtendedID(p *Process, a []uint64) int64 {
 	const byVersion, byNumber = 1, 2
-	how := uint32(a[3])
-	switch {
-	case how == byVersion|byNumber:
+	how := uint32(a[3]) & (byVersion | byNumber)
+	if how == byVersion|byNumber {
 		return -eINVAL
-	case how&^(byVersion|byNumber) != 0:
-		p.unimplemented(fmt.Sprintf("proc_info_extended_id told to compare %#x", how), a)
-		return -eNOSYS
-	case a[0] == 2 && how != 0:
-		p.mustBe = &sameProcess{byNumber: how == byNumber, id: a[4]}
-		defer func() { p.mustBe = nil }()
 	}
-	return sysProcInfo(p, []uint64{a[0], a[1], a[2], a[5], a[6], a[7]})
+	var match *sameProcess
+	if how != 0 {
+		match = &sameProcess{byNumber: how == byNumber, id: a[4]}
+	}
+	return p.procInfo([]uint64{a[0], a[1], a[2], a[5], a[6], a[7]}, match)
 }
 
 // sameProcess is what a process asked of by its pid must also be: the one with a version, or

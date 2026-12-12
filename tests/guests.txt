@@ -40,6 +40,7 @@ devseek	tests/kernel/files	macos,ios
 fileioctl	tests/kernel/files	macos,ios
 accessfor	tests/kernel/files	macos,ios
 acls	tests/kernel/files	macos,ios
+systemledger	tests/kernel/system	macos,ios
 writeledger	tests/kernel/system	macos,ios
 wakeledger	tests/kernel/system	macos,ios
 entrycontrol	tests/kernel/system	macos,ios
@@ -68,6 +69,10 @@ kqsignal	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
+prockinds	tests/kernel/proc	macos,ios
+fdtablehigh	tests/kernel/proc	macos,ios
+listkinds	tests/kernel/proc	macos,ios
+extidflags	tests/kernel/proc	macos,ios
 daemonasks	tests/kernel/proc	macos,ios
 introspect	tests/kernel/proc	macos,ios
 # datavolume needs a data volume, which only a macOS release says how to make; it is given a new one.

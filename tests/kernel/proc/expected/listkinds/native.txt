@@ -1,0 +1,6 @@
+on opening without control 0
+after taking control 1, other device 0
+terminal bytes 4, self 1, next untouched 1
+kdebug includes self 0, with own pid as argument 0
+kind 3 estimates room 1, short buffer returns 0 with ENOMEM 1
+kind 7 estimates room 1, short buffer returns 0 with ENOMEM 1

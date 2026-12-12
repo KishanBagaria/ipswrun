@@ -385,25 +385,6 @@ type snapUsed struct {
 	Minor, Major, Waits uint64
 }
 
-type snapSameProcess struct {
-	ByNumber bool
-	ID       uint64
-}
-
-func toSnapSameProcess(s *sameProcess) *snapSameProcess {
-	if s == nil {
-		return nil
-	}
-	return &snapSameProcess{ByNumber: s.byNumber, ID: s.id}
-}
-
-func fromSnapSameProcess(s *snapSameProcess) *sameProcess {
-	if s == nil {
-		return nil
-	}
-	return &sameProcess{byNumber: s.ByNumber, id: s.ID}
-}
-
 type snapTaskPolicy struct {
 	Suppression    [9]uint32
 	Role           uint32

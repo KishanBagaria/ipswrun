@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 792 sites across 111 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 786 sites across 111 files |
 | Structured `// limit(...)` annotations | 187 |
-| Source-comment epistemic caveats | 206 (83 source-only, 11 sip-off, 21 ios-unmeasured, 90 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 204 (83 source-only, 11 sip-off, 21 ios-unmeasured, 88 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -78,7 +78,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 47 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
@@ -118,7 +118,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
-| [`emulator/ledger.go`](emulator/ledger.go) | 5 | unimplemented |
+| [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
@@ -142,8 +142,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/ports.go`](emulator/ports.go) | 4 | unimplemented |
 | [`emulator/portspace.go`](emulator/portspace.go) | 1 | unimplemented |
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
-| [`emulator/procctl.go`](emulator/procctl.go) | 20 | unimplemented |
-| [`emulator/procs.go`](emulator/procs.go) | 11 | unimplemented |
+| [`emulator/procctl.go`](emulator/procctl.go) | 19 | unimplemented |
+| [`emulator/procs.go`](emulator/procs.go) | 8 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
@@ -367,7 +367,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (48)</summary>
+<summary><code>emulator/bsd.go</code> (47)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -380,6 +380,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
 | `Process.nicePriority` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
+| `Process.procInfo` | `unimplemented` | proc_info call %d, flavor %d |
+| `Process.procInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
+| `Process.procInfo` | `unimplemented` | proc_pidinfo flavor %d, of a buffer of %d bytes |
+| `Process.procInfo` | `unimplemented` | proc_pidinfo's unique record of a program with no UUID |
 | `Process.regionPath` | `unimplemented` | proc_pidinfo of the file a region of memory is of, for <name> |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check of the operation <name>, which was not measured to be one |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check%s of pid %d, filter type %#x, argument %#x, flags %#x |
@@ -408,11 +412,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNtpAdjtime` | `unimplemented` | ntp_adjtime with modes != 0 as root or entitled |
 | `sysPersona` | `unimplemented` | persona request %d |
-| `sysProcInfo` | `unimplemented` | proc_info call %d, flavor %d |
-| `sysProcInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
-| `sysProcInfo` | `unimplemented` | proc_info_extended_id of the kernel, pid 0 |
-| `sysProcInfo` | `unimplemented` | proc_pidinfo flavor %d, of a buffer of %d bytes |
-| `sysProcInfo` | `unimplemented` | proc_pidinfo's unique record of a program with no UUID |
 | `sysReboot` | `unimplemented` | <what> |
 | `sysSetrlimit` | `unimplemented` | setrlimit of how much memory a process may have, to a size |
 | `sysSettimeofday` | `unimplemented` | settimeofday as root or entitled |
@@ -1025,11 +1024,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/ledger.go</code> (5)</summary>
+<summary><code>emulator/ledger.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `sysLedger` | `unimplemented` | ledger ID of a system task |
 | `sysLedger` | `unimplemented` | ledger entries for a system task |
 | `sysLedger` | `unimplemented` | ledger entry <name> |
 | `sysLedger` | `unimplemented` | ledger footprint limit with memory entitlement |
@@ -1321,7 +1319,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procctl.go</code> (20)</summary>
+<summary><code>emulator/procctl.go</code> (19)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1339,7 +1337,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of a process whose entitlements raise its limit |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 28 of the kernel or launchd |
 | `sysMemorystatusControl` | `unimplemented` | memorystatus_control command 8 of launchd |
-| `sysProcInfoExtendedID` | `unimplemented` | proc_info_extended_id told to compare %#x |
 | `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of kind %d |
 | `sysProcRlimitControl` | `unimplemented` | proc_rlimit_control of the kernel, pid 0 |
 | `sysProcRlimitControl` | `unimplemented` | resetting launchd footprint interval |
@@ -1349,19 +1346,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/procs.go</code> (11)</summary>
+<summary><code>emulator/procs.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.listFDs` | `unimplemented` | how large the table of descriptors is, of a process that began with one above the first 25 |
-| `Process.listPIDs` | `unimplemented` | proc_info call 1 (the processes there are) of kind %d |
+| `Process.listFDs` | `unimplemented` | descriptor table size missing from an older snapshot |
 | `Process.pidFDInfo` | `unimplemented` | proc_info call 3 of launchd as root, flavor %d |
 | `Process.pidFDInfo` | `unimplemented` | proc_info call 3 of pid 0 as root, flavor %d |
 | `Process.pidFDInfo` | `unimplemented` | proc_info call 3, flavor %d |
-| `Process.pidRusage` | `unimplemented` | proc_info_extended_id of the kernel, pid 0 |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of launchd as root, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of pid 0 as root, flavor %d |
-| `Process.sysctlProcs` | `unimplemented` | sysctl kern.proc of kind %d |
 | `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid by root |
 | `sysTaskReadForPID` | `unimplemented` | task_read_for_pid by root |
 
@@ -2108,7 +2102,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/power.go`](emulator/power.go) | powerClasses are what the power root is, from the kernel's source: a service, so an entry of the registry and an object. |
 | [`emulator/procctl.go`](emulator/procctl.go) | MEMORYSTATUS_CMD_PRIVILEGED_LISTENER_ENABLE (9) and _DISABLE (10): registers or unregisters the current task as a privileged listener for low-memory pressure notifications (from XNU bsd/kern/kern_memorystatus.c, not measured). |
 | [`emulator/procs.go`](emulator/procs.go) | Derived from XNU source (not measured as root on live macOS). |
-| [`emulator/procs.go`](emulator/procs.go) | Not measured, and stopping: those of a terminal, and those the kernel's tracing is on for. From the source and not as it has it here: a process that has become another program is the newest on a Mac, and of those that have ended the last… |
+| [`emulator/procs.go`](emulator/procs.go) | From the source and not as it has it here: a process that has become another program is the newest on a Mac, and of those that have ended the last to end comes first; here each keeps the place it began in. |
 | [`emulator/procs.go`](emulator/procs.go) | One of the system's own that may read every task (ps and top, which are root's by their files' modes): from the source (task_for_pid_posix_check, and the policy for a port to read by), a Mac's own answer to them not being one that can be… |
 | [`emulator/procs.go`](emulator/procs.go) | Root on a Mac whose protection is off is given any process's, launchd's too; with it on that is for the system's own that may read every task, as spindump may, and is so here from the source, as of a port to read by (see sysTaskReadForPID). |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | migVMInherit is mach_vm_inherit (4803): minherit by its Mach name. From the source and not measured: what it refuses is said as an argument that is none. |
@@ -2204,7 +2198,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (90)</summary>
+<summary>Other unmeasured (88)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2261,8 +2255,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/nvram.go`](emulator/nvram.go) | freshBank is a bank with the layout's partitions and no variables. Its generation, which the kernel counts on from as it writes and the guest does not see, is the first: what a new store's is was not measured. |
 | [`emulator/pipes.go`](emulator/pipes.go) | The end that is not read, or not written: what a Mac's kernel says of it to a kqueue was not measured. |
 | [`emulator/power.go`](emulator/power.go) | Of one who has it, what powerd sets as it starts is taken, as the source has it (iokit/Kernel/IOPMrootDomain.cpp), not measured: the kernel hands the time zone on to the drivers that asked to be told of it, and nothing here asked. |
-| [`emulator/procs.go`](emulator/procs.go) | KERN_PROC_LCID (by login context): not measured |
-| [`emulator/procs.go`](emulator/procs.go) | of a process that began with a descriptor above the first 25, which was not measured |
 | [`emulator/protection.go`](emulator/protection.go) | Not measured: asked by an open file, and of a link itself, which is EINVAL where the link was to a file or to nothing. |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | For root querying launchd (pid 1), returns launchd's pid/uniqueid and "/sbin/launchd"; for root querying kernproc (pid 0), returns ENOMEM (derived from Quarantine.kext _identity_create_from_process where proc_getexecutablevnode(kernproc)… |
 | [`emulator/quarantine.go`](emulator/quarantine.go) | quarantineResponsibilityGet3 is Quarantine 182 (__qtn_syscall_responsibility_get3, used by responsibility_get_responsible_audit_token_for_audit_token and responsibility_get_attribution_for_audittoken): a 200-byte (25 uint64) struct… |

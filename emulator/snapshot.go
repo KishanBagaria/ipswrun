@@ -949,7 +949,6 @@ type snapProcess struct {
 	Execed      bool
 	BeganNs     int64
 	TaskReadID  uint32
-	MustBe      *snapSameProcess
 	Policy      snapTaskPolicy
 	TargetTID   uint32
 	Registered  [3]snapCarried
@@ -2998,7 +2997,6 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Execed:     p.execed,
 		BeganNs:    e.relTime(p.began),
 		TaskReadID: e.portID(p.taskRead),
-		MustBe:     toSnapSameProcess(p.mustBe),
 		Policy:     snapTaskPolicy{Suppression: p.policy.suppression, Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
 		TargetTID:  e.threadID(p.target),
 		Dirtying:   uint32(p.dirtying),
@@ -5563,7 +5561,6 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
 	p.began = d.absTime(ps.BeganNs)
 	p.taskRead = d.port(ps.TaskReadID)
-	p.mustBe = fromSnapSameProcess(ps.MustBe)
 	p.policy = taskPolicy{suppression: ps.Policy.Suppression, role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}
 	p.target = d.thread(ps.TargetTID)
 	for i, c := range ps.Registered {

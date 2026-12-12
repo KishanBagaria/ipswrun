@@ -384,6 +384,7 @@ func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 
 }
 
 func (p *Process) inheritFDs(parent *Process, actions []byte, closeAll, forExec bool) int64 {
+	p.inherits(parent)
 	p.fds = map[uint64]fd{}
 	for n, f := range parent.fds {
 		if !forExec && parent.clofork[n] {
@@ -459,7 +460,6 @@ func (p *Process) inheritFDs(parent *Process, actions []byte, closeAll, forExec 
 	for _, n := range slices.Sorted(maps.Keys(p.cloexec)) {
 		p.closeFD(n)
 	}
-	p.inherits() // what it starts with, once it has all it is to have and no more
 	return 0
 }
 
@@ -811,6 +811,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	p.shmEnds()
 	p.semEnds()
 	if !customFDs {
+		next.inherits(p)
 		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
 			_, isKQ := p.fds[n].(*userKqueue)
 			if p.cloexec[n] || isKQ {
@@ -819,7 +820,6 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 		}
 		next.fds, p.fds = p.fds, map[uint64]fd{}
 		next.clofork = p.clofork // the marks go with the descriptors (not measured: what F_GETFD says of one after)
-		next.inherits()
 	} else {
 		p.releaseForExec(next)
 	}
@@ -1356,7 +1356,7 @@ func (p *Process) fork() *Process {
 			child.cloexec[n] = true
 		}
 	}
-	child.inherits()
+	child.inherits(p)
 	child.inheritRegistered(p)
 	p.m.forkWatched(p.pid)
 	p.note("  forked, as pid %d", child.pid)

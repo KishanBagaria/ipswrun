@@ -25,6 +25,7 @@ const (
 	procTTY       = 4 // KERN_PROC_TTY
 	procUID       = 5 // KERN_PROC_UID
 	procRealUID   = 6 // KERN_PROC_RUID
+	procLCID      = 7 // KERN_PROC_LCID
 
 	procRunning = 2      // SRUN
 	procZombie  = 5      // SZOMB
@@ -115,22 +116,28 @@ func (m *Machine) procRecords() []procRecord {
 // sysctlProcs answers kern.proc: mib is what follows {CTL_KERN, KERN_PROC}.
 func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int64 {
 	if len(mib) == 0 {
-		return -eINVAL
+		return -eNOENT
 	}
 	kind, of := mib[0], uint32(0)
 	switch kind {
-	case procAll:
-	case procPID, procGroup, procTTY, procUID, procRealUID:
-		if len(mib) < 2 {
-			return -eINVAL
-		}
-		of = uint32(mib[1])
-	case 7: // KERN_PROC_LCID (by login context): not measured
-		p.unimplemented(fmt.Sprintf("sysctl kern.proc of kind %d", kind), a)
-		return -eNOSYS
+	case procAll, procPID, procGroup, procTTY, procUID, procRealUID, procLCID:
 	default:
 		// Includes KERN_PROC_SESSION (3): XNU registers no _kern_proc node for it and returns ENOENT on macOS 27.2.1.
 		return -eNOENT
+	}
+	// kern_newsysctl.c checks the node's read-only flag before dispatch.
+	if len(a) >= 6 && a[4] != 0 && a[5] != 0 {
+		return -ePERM
+	}
+	if len(mib) == 2 {
+		of = uint32(mib[1])
+	} else if kind != procAll || len(mib) != 1 {
+		return -eINVAL
+	}
+	// XNU registers lcid, but sysctl_prochandle has no LCID filter.
+	// The handler rejects it after checking the argument count.
+	if kind == procLCID {
+		return -eNOTSUP
 	}
 	wanted := func(r procRecord) bool {
 		switch kind {
@@ -302,30 +309,36 @@ func sysTaskInspectForPID(p *Process, a []uint64) int64 {
 // finds what to close), measured on macOS 27.2.1: each as its number and what kind of thing it
 // is of, in order, as many whole ones as there is room for, and ENOMEM into room for less than
 // one. Asked with no room, it says how much the whole table of them would take, which is 20
-// more than the table has places: 25 to begin with, 64 once one of that number or above is
-// opened, and twice as many each time after, never fewer again.
+// more than the table has places: 25 to begin with, then expanded when a descriptor no longer fits.
 
 const (
 	fdRoomAtFirst = 25
-	fdRoomUnknown = -1 // of a process that began with a descriptor above the first 25, which was not measured
+	fdRoomUnknown = -1 // older snapshots omitted the size of an inherited table
 
 	listedFile, listedSocket, listedShared, listedKqueue, listedPipe = 1, 2, 3, 5, 6
 )
 
-// holds notes that a descriptor of a number is opened, for how large the table of them is.
+// The running kernel grows to a power of two, even from a copied table
+// of 50 or 150 entries. Like XNU fdalloc, it caps growth at RLIMIT_NOFILE.
 func (p *Process) holds(n uint64) {
-	for p.fdRoom != fdRoomUnknown && n >= uint64(p.fdRoom) {
-		p.fdRoom = max(64, 2*p.fdRoom)
+	if n < uint64(p.fdRoom) {
+		return
 	}
+	room := 64
+	for n >= uint64(room) {
+		room *= 2
+	}
+	p.fdRoom = min(room, int(p.fdLimit()))
 }
 
-// inherits notes what a new process, or the program one becomes, has open as it starts: a table
-// of the first size, as measured of one with nothing above it.
-func (p *Process) inherits() {
+// XNU copies the table through fd_afterlast before filtering descriptors or
+// applying spawn actions. Above NDFILE it rounds up to a multiple of NDEXTENT.
+// See tests/kernel/proc/fdtablehigh.c for fork, exec and spawn measurements.
+func (p *Process) inherits(parent *Process) {
 	p.fdRoom = fdRoomAtFirst
-	for n := range p.fds {
-		if n >= fdRoomAtFirst {
-			p.fdRoom = fdRoomUnknown
+	for n := range parent.fds {
+		if n >= uint64(p.fdRoom) {
+			p.fdRoom = (int(n)/50 + 1) * 50
 		}
 	}
 }
@@ -335,20 +348,16 @@ func (p *Process) listFDs(about *Process, buf, size uint64, a []uint64) int64 {
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
-	bufsize := int32(size)
-	switch {
-	case buf == 0 && bufsize == 0:
+	if buf == 0 {
 		if about.fdRoom == fdRoomUnknown {
-			p.unimplemented("how large the table of descriptors is, of a process that began with one above the first 25", a)
+			p.unimplemented("descriptor table size missing from an older snapshot", a)
 			return -eNOSYS
 		}
 		return int64(about.fdRoom+20) * 8
-	case bufsize < 8:
-		return -eNOMEM
 	}
 	var out []byte
 	for _, n := range slices.Sorted(maps.Keys(about.fds)) {
-		if int32(len(out))+8 > bufsize {
+		if uint64(len(out))+8 > size {
 			break
 		}
 		out = append(out, le32(uint32(n), fdListed(about.fds[n]))...)
@@ -493,9 +502,6 @@ func (about *Process) fillFileInfo(n uint64, f fd, fdType int32) []byte {
 // vnodePathInfo answers PROC_PIDVNODEPATHINFO (flavor 9, 2352 bytes): cwd and root vnode_info_path.
 func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
 	const length = 2352
-	if int32(size) < length {
-		return -eNOMEM
-	}
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
@@ -515,9 +521,6 @@ func (p *Process) vnodePathInfo(about *Process, buf, size uint64) int64 {
 // with no room, how much room they would take with 20 more, or nothing if there are none. As
 // measured on macOS 27.2.1 (tests/kernel/io/fileport.c, tests/kernel/proc/procinfo.c).
 func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
-	if buf != 0 && int32(size) < 8 {
-		return -eNOMEM
-	}
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
@@ -530,7 +533,7 @@ func (p *Process) listFileports(about *Process, buf, size uint64) int64 {
 	}
 	var out []byte
 	for i, name := range names {
-		if len(out)+8 > int(int32(size)) {
+		if uint64(len(out))+8 > size {
 			break
 		}
 		out = append(out, le32(name, fdListed(files[i]))...)
@@ -561,9 +564,6 @@ func (about *Process) regionFilePath(r *region) string {
 // fill_procregioninfo_onlymappedvnodes does, measured on macOS 27.2.1).
 func (p *Process) regionPathInfo2(about *Process, addr, buf, size uint64) int64 {
 	const length = 1272
-	if int32(size) < length {
-		return -eNOMEM
-	}
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
@@ -628,7 +628,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 		vnodePathSize   = 1200
 		pipeInfoSize    = 184
 	)
-	var need int32
+	var need uint32
 	switch flavor {
 	case fdVnodePathInfo:
 		need = vnodePathSize
@@ -640,7 +640,7 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 	default:
 		return -eINVAL
 	}
-	if int32(size) < need {
+	if uint32(size) < need {
 		return -eNOMEM
 	}
 	if pid == 0 {
@@ -754,15 +754,13 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 // listPIDs is proc_info's first call (PROC_INFO_CALL_LISTPIDS, which proc_listpids makes): the
 // numbers of the processes of a kind, the newest first, as the kernel's source has it
 // (proc_listpids in bsd/kern/proc_info.c) and as measured on macOS 27.2.1
-// (tests/kernel/proc/listpids.c). All of them, those of a group, of a user, of a user as it really is
-// (a process here has one user) and of a parent; a kind there is not has none. With no buffer
+// (tests/kernel/proc/listpids.c and listkinds.c). With no buffer
 // it says how much room they need, which a Mac says is for nineteen more than it then lists
 // (the source has twenty more than there are); with room for less than one number it is
-// ENOMEM, and with room for some it gives those. Not measured, and stopping: those of a
-// terminal, and those the kernel's tracing is on for. From the source and not as it has it
+// ENOMEM, and with room for some it gives those. From the source and not as it has it
 // here: a process that has become another program is the newest on a Mac, and of those that
 // have ended the last to end comes first; here each keeps the place it began in.
-func (p *Process) listPIDs(kind, of uint32, buffer, size uint64, a []uint64) int64 {
+func (p *Process) listPIDs(kind, of uint32, buffer, size uint64) int64 {
 	const all, group, terminal, user, realUser, parent, kdebug, spare = 1, 2, 3, 4, 5, 6, 7, 19
 	size = uint64(uint32(size)) // an int, to the kernel
 	records := p.m.procRecords()
@@ -771,10 +769,6 @@ func (p *Process) listPIDs(kind, of uint32, buffer, size uint64, a []uint64) int
 	}
 	if size < 4 {
 		return -eNOMEM
-	}
-	if kind == terminal || kind == kdebug {
-		p.unimplemented(fmt.Sprintf("proc_info call 1 (the processes there are) of kind %d", kind), a)
-		return -eNOSYS
 	}
 	// Those that have ended and are still to be waited for come after all that run.
 	slices.SortStableFunc(records, func(a, b procRecord) int { return int(a.state) - int(b.state) })
@@ -786,6 +780,12 @@ func (p *Process) listPIDs(kind, of uint32, buffer, size uint64, a []uint64) int
 			wanted = true
 		case group:
 			wanted = r.group == of
+		case terminal:
+			wanted = r.terminal && r.device == of
+		case kdebug:
+			// XNU tests p_kdebug, set only by the kdebug PID inclusion
+			// and exclusion filters. Neither is enabled in the guest.
+			continue
 		case user, realUser:
 			wanted = r.uid == of
 		case parent:
@@ -847,10 +847,6 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 		return -eINVAL
 	}
 	if pid == 0 {
-		if p.mustBe != nil {
-			p.unimplemented("proc_info_extended_id of the kernel, pid 0", a)
-			return -eNOSYS
-		}
 		if p.uid != 0 {
 			return -ePERM
 		}
@@ -858,9 +854,6 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 		return -eNOSYS
 	}
 	if pid == launchdPID {
-		if p.mustBe.another(launchdLineage) {
-			return -eSRCH
-		}
 		if p.uid != 0 {
 			return -ePERM
 		}
@@ -873,7 +866,7 @@ func (p *Process) pidRusage(pid uint32, flavor, buf uint64, a []uint64) int64 {
 			about = e // macOS 27.2.1 answers proc_pid_rusage for an unreaped zombie child
 		}
 	}
-	if about == nil || p.mustBe.another(about.lineage) {
+	if about == nil {
 		return -eSRCH
 	}
 	if p.uid != 0 && about.uid != p.uid {

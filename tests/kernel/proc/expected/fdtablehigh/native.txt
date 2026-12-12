@@ -1,0 +1,15 @@
+fork 24 room 25 after close 25 expanded 64
+fork 25 room 50 after close 50 expanded 64
+fork 49 room 50 after close 50 expanded 64
+fork 50 room 100 after close 100 expanded 128
+fork 99 room 100 after close 100 expanded 128
+fork 100 room 150 after close 150 expanded 256
+fork 149 room 150 after close 150 expanded 256
+fork 150 room 200 after close 200 expanded 256
+fork 199 room 200 after close 200 expanded 256
+fork 200 room 250 after close 250 expanded 256
+parent room 256
+spawn room 150 open 1
+spawn cloexec room 150 open 0
+spawn dup2 room 256 open 1
+exec cloexec room 150 open 0

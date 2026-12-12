@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "0 kernel 56 56 self 56 usage 0\n1 kernel 56 -3 self -3 usage 0\n2 kernel 56 -3 self -3 usage 0\n3 kernel -22 -22 self -22 usage -22\n4 kernel 56 56 self 56 usage 0\n5 kernel 56 -3 self -3 usage 0\n6 kernel 56 -3 self -3 usage 0\n7 kernel -22 -22 self -22 usage -22\n80000000 kernel 56 56 self 56 usage 0\nffffffff kernel -22 -22 self -22 usage -22\nempty queue short -12 unsigned task 96\nshort -12 -12 -12\nflavor 1 short -12 full -3 unsigned -3\nflavor 2 short -12 full -3 unsigned -3\nflavor 3 short -12 full -3 unsigned -3\nflavor 4 short -12 full -3 unsigned -3\nflavor 9 short -12 full -3 unsigned -3\nflavor 11 short -12 full -3 unsigned -84\nflavor 12 short -12 full -3 unsigned -3\nflavor 13 short -12 full -3 unsigned -3\nflavor 14 short -12 full -3 unsigned -3\nflavor 17 short -12 full -3 unsigned -3\nflavor 18 short -12 full -3 unsigned -3\nflavor 19 short -12 full -3 unsigned -3\nflavor 20 short -12 full -3 unsigned -3\nflavor 22 short -12 full -3 unsigned -3\nflavor 27 short -12 full -3 unsigned -3\nflavor 30 short -12 full -3 unsigned -3\nflavor 31 short -12 full -3 unsigned -3\npath -3 -84\n",
+  "version": "27.2.1"
+}

@@ -924,8 +924,8 @@ func TestLsofProcInfo(t *testing.T) {
 			t.Errorf("O_RDWR|O_NONBLOCK fifo fi_openflags = %#x, want %#x", fl, 3|flagNonblock)
 		}
 
-		// Negative int32 buffersize returns ENOMEM across proc_pidinfo and proc_pidfdinfo without writing guest memory.
-		negSize := uint64(0xffffffff) // int32(-1)
+		// A short buffer returns ENOMEM without writing guest memory.
+		const shortSize = 3
 		p.write(buf, le64(0xdeadbeefcafebabe))
 		for _, tc := range []struct {
 			name   string
@@ -944,12 +944,22 @@ func TestLsofProcInfo(t *testing.T) {
 			{"fdvnode", 3, 2, nFile},
 			{"fdpipe", 3, 6, nFifoRW},
 		} {
-			if x0, carry, _ := p.trap(procInfo, tc.call, uint64(p.pid), tc.flavor, tc.arg, buf, negSize); !carry || x0 != eNOMEM {
-				t.Errorf("negative buffersize %s = carry:%v x0:%d, want ENOMEM", tc.name, carry, x0)
+			if x0, carry, _ := p.trap(procInfo, tc.call, uint64(p.pid), tc.flavor, tc.arg, buf, shortSize); !carry || x0 != eNOMEM {
+				t.Errorf("short buffersize %s = carry:%v x0:%d, want ENOMEM", tc.name, carry, x0)
 			}
 		}
 		if got := le.Uint64(p.read(buf, 8)); got != 0xdeadbeefcafebabe {
-			t.Errorf("negative buffersize overwrote guest buffer: got %#x", got)
+			t.Errorf("short buffersize overwrote guest buffer: got %#x", got)
+		}
+
+		// The syscall takes a uint32_t size, including when its high bit is set.
+		for _, tc := range []struct{ call, flavor, arg, want uint64 }{
+			{2, pidPlatformInfo, 0, 4}, {2, pidTaskAllInfo, 0, 232}, {2, pidTaskInfo, 0, 96},
+			{3, 2, nFile, 1200}, {3, 6, nFifoRW, 184},
+		} {
+			if x0, carry, _ := p.trap(procInfo, tc.call, uint64(p.pid), tc.flavor, tc.arg, buf, 0xffffffff); carry || x0 != tc.want {
+				t.Errorf("unsigned buffersize call %d flavor %d = carry:%v x0:%d, want %d", tc.call, tc.flavor, carry, x0, tc.want)
+			}
 		}
 
 		// Pipe fds for flavor 6, with consecutive pipe IDs (2 and 3) to verify distinct handles.

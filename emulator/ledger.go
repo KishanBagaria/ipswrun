@@ -99,16 +99,19 @@ func sysLedger(p *Process, a []uint64) int64 {
 	}
 	switch {
 	case cmd == info:
-		if task == nil {
-			p.unimplemented("ledger ID of a system task", a)
-			return -eNOSYS
-		}
-		// As in ledger_instantiate, the ID is assigned on task creation,
-		// including exec. The task version counts exactly those creations.
+		// ledger_instantiate allocates in creation order. Reserve the first
+		// positive ID for kernel_task. Launchd starts the task version
+		// sequence, which advances on both fork and exec.
 		// limit(diverge): ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations.
+		var version uint32
+		if task != nil {
+			version = task.version
+		} else if uint32(a[1]) == launchdPID {
+			version = launchdLineage.version
+		}
 		buf := make([]byte, 32)
 		copy(buf, "Per-task ledger")
-		p.write(out, append(buf, le64(uint64(task.version), uint64(len(records)/ledgerRecordSize))...))
+		p.write(out, append(buf, le64(1+uint64(version), uint64(len(records)/ledgerRecordSize))...))
 		return 0
 	case cmd == template:
 		n = min(n, int32(len(records)/ledgerRecordSize))

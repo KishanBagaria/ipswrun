@@ -3030,6 +3030,10 @@ func sysOSFaultWithPayload(p *Process, a []uint64) int64 {
 }
 
 func sysProcInfo(p *Process, a []uint64) int64 {
+	return p.procInfo(a, nil)
+}
+
+func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	callnum, flavor, buf, size := a[0], a[2], a[4], a[5]
 	p.note("  proc_info call %d flavor %d size %d", callnum, flavor, size)
 	if callnum == 15 { // PROC_INFO_CALL_SET_DYLD_IMAGES
@@ -3043,7 +3047,7 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	// whatever its second argument is, which is not always a pid.
 	switch callnum {
 	case 1:
-		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size, a)
+		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size)
 	case 2: // answered below
 	case 3: // PROC_INFO_CALL_PIDFDINFO (proc_pidfdinfo)
 		return p.pidFDInfo(uint32(a[1]), flavor, int32(a[3]), buf, size, a)
@@ -3064,33 +3068,35 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 		return -eNOSYS
 	}
 	pid := uint32(a[1])
-	bufsize := int32(size)
-	switch {
-	case flavor == pidWorkqueueInfo && bufsize < 16,
-		flavor == pidPlatformInfo && bufsize < 4,
-		flavor == pidVnodePathInfo && bufsize < 2352,
-		flavor == pidListFileports && buf != 0 && bufsize < 8,
-		flavor == pidRegionPathInfo2 && bufsize < 1272:
-		// XNU proc_info.c checks buffersize < size (ENOMEM) before proc_find(pid).
+	// proc_pidinfo checks buffer sizes before proc_find and the identity
+	// comparison, even for a missing PID (extidflags.c).
+	size = uint64(uint32(size))
+	minimum := pidInfoMinimum[flavor]
+	if buf == 0 && (flavor == pidListFDs || flavor == pidListFileports || flavor == pidListDynKqueues) {
+		minimum = 0
+	}
+	if size < minimum {
 		return -eNOMEM
 	}
-	if pid == 0 && p.mustBe != nil {
-		p.unimplemented("proc_info_extended_id of the kernel, pid 0", a)
-		return -eNOSYS
+	if flavor == pidPathInfo && size > 4096 {
+		return -eOVERFLOW
+	}
+	if pid == 0 && match.another(lineage{}) {
+		return -eSRCH
 	}
 	if pid == launchdPID {
-		if p.mustBe.another(launchdLineage) {
+		if match.another(launchdLineage) {
 			return -eSRCH
 		}
 		if flavor == pidCoalitionInfo {
-			return p.kernelCoalitions(buf, bufsize)
+			return p.kernelCoalitions(buf)
 		}
 		return p.launchdInfo(flavor, buf, size, a)
 	}
 	if pid == 0 && flavor == pidCoalitionInfo {
-		return p.kernelCoalitions(buf, bufsize)
+		return p.kernelCoalitions(buf)
 	}
-	if pid == 0 && flavor == pidUniqueInfo && bufsize >= 56 { // the kernel, of which this much is said: nothing
+	if pid == 0 && flavor == pidUniqueInfo { // the kernel, of which this much is said: nothing
 		p.write(buf, make([]byte, 56))
 		return 56
 	}
@@ -3104,7 +3110,7 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 			about = e // PROC_PIDPLATFORMINFO sets findzomb = 1 in XNU proc_info.c:2143 (unreaped zombies only)
 		}
 	}
-	if about == nil || p.mustBe.another(about.lineage) {
+	if about == nil || match.another(about.lineage) {
 		return -eSRCH
 	}
 	if (flavor == pidUniqueInfo || flavor == pidBSDInfoUnique) && about.uuid == [16]byte{} {
@@ -3114,62 +3120,52 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 	if flavor == pidListFDs {
 		return p.listFDs(about, buf, size, a)
 	}
-	{ // a flavour with too little room for it falls to the stop below, but for those measured
-		switch r := about.record(); {
-		case flavor == pidTaskAllInfo && bufsize < 232:
-			return -eNOMEM
-		case flavor == pidTaskAllInfo:
-			p.write(buf, append(r.bsdInfo(), about.taskInfo()...))
-			return 232
-		case flavor == pidBSDInfo && bufsize >= 136:
-			p.write(buf, r.bsdInfo())
-			return 136
-		case flavor == pidWorkqueueInfo:
-			if !about.wqOpen {
-				return -eSRCH
-			}
-			p.write(buf, about.workqueueInfo())
-			return 16
-		case flavor == pidTaskInfo && bufsize < 96:
-			return -eNOMEM
-		case flavor == pidTaskInfo:
-			p.write(buf, about.taskInfo())
-			return 96
-		case flavor == pidShortBSDInfo && bufsize >= 64:
-			p.write(buf, r.shortInfo(r.infoFlags()))
-			return 64
-		case flavor == pidPathInfo:
-			return p.pathInfo(about.path, buf, size)
-		case flavor == pidVnodePathInfo:
-			return p.vnodePathInfo(about, buf, size)
-		case flavor == pidListFileports:
-			return p.listFileports(about, buf, size)
-		case flavor == pidUniqueInfo && bufsize >= 56:
-			p.write(buf, about.uniqueInfo())
-			return 56
-		case flavor == pidBSDInfoUnique && bufsize < 192:
-			return -eNOMEM
-		case flavor == pidBSDInfoUnique:
-			p.write(buf, append(r.bsdInfo(), about.uniqueInfo()...))
-			return 192
-		case flavor == pidArchInfo && bufsize >= 8: // the CPU's type and its kind
-			p.write(buf, le32(cpuARM64, p.cpuSubtype()))
-			return 8
-		case flavor == pidCoalitionInfo && bufsize < 40:
-			return -eNOMEM
-		case flavor == pidCoalitionInfo: // the coalitions it is in, and three words of nothing
-			p.write(buf, le64(about.coalitionsOf()[0], about.coalitionsOf()[1], 0, 0, 0))
-			return 40
-		case flavor == pidRegionPathInfo2:
-			return p.regionPathInfo2(about, a[3], buf, size)
-		case flavor == pidPlatformInfo:
-			p.write(buf, le32(about.platformID))
-			return 4
-		case flavor == pidRegionPath:
-			return p.regionPath(about, a[3], buf, size)
-		case flavor == pidListDynKqueues:
-			return p.listDynKqueues(about, buf, size)
+	switch r := about.record(); {
+	case flavor == pidTaskAllInfo:
+		p.write(buf, append(r.bsdInfo(), about.taskInfo()...))
+		return 232
+	case flavor == pidBSDInfo:
+		p.write(buf, r.bsdInfo())
+		return 136
+	case flavor == pidWorkqueueInfo:
+		if !about.wqOpen {
+			return -eSRCH
 		}
+		p.write(buf, about.workqueueInfo())
+		return 16
+	case flavor == pidTaskInfo:
+		p.write(buf, about.taskInfo())
+		return 96
+	case flavor == pidShortBSDInfo:
+		p.write(buf, r.shortInfo(r.infoFlags()))
+		return 64
+	case flavor == pidPathInfo:
+		return p.pathInfo(about.path, buf, size)
+	case flavor == pidVnodePathInfo:
+		return p.vnodePathInfo(about, buf, size)
+	case flavor == pidListFileports:
+		return p.listFileports(about, buf, size)
+	case flavor == pidUniqueInfo:
+		p.write(buf, about.uniqueInfo())
+		return 56
+	case flavor == pidBSDInfoUnique:
+		p.write(buf, append(r.bsdInfo(), about.uniqueInfo()...))
+		return 192
+	case flavor == pidArchInfo: // the CPU's type and its kind
+		p.write(buf, le32(cpuARM64, p.cpuSubtype()))
+		return 8
+	case flavor == pidCoalitionInfo: // the coalitions it is in, and three words of nothing
+		p.write(buf, le64(about.coalitionsOf()[0], about.coalitionsOf()[1], 0, 0, 0))
+		return 40
+	case flavor == pidRegionPathInfo2:
+		return p.regionPathInfo2(about, a[3], buf, size)
+	case flavor == pidPlatformInfo:
+		p.write(buf, le32(about.platformID))
+		return 4
+	case flavor == pidRegionPath:
+		return p.regionPath(about, a[3], buf, size)
+	case flavor == pidListDynKqueues:
+		return p.listDynKqueues(about, buf, size)
 	}
 	// The process is there, and what was asked of it is not answered here.
 	p.unimplemented(fmt.Sprintf("proc_pidinfo flavor %d, of a buffer of %d bytes", flavor, size), a)
@@ -3178,12 +3174,19 @@ func sysProcInfo(p *Process, a []uint64) int64 {
 
 // kernelCoalitions is proc_pidinfo's flavour 20 of the kernel and of launchd, which are in the
 // kernel's own two coalitions (see newCoalitions).
-func (p *Process) kernelCoalitions(buf uint64, bufsize int32) int64 {
-	if bufsize < 40 {
-		return -eNOMEM
-	}
+func (p *Process) kernelCoalitions(buf uint64) int64 {
 	p.write(buf, le64(1, 3, 0, 0, 0))
 	return 40
+}
+
+// Minimum buffer sizes of supported PROC_INFO_CALL_PIDINFO records.
+var pidInfoMinimum = map[uint64]uint64{
+	pidListFDs: 8, pidTaskAllInfo: 232, pidBSDInfo: 136, pidTaskInfo: 96,
+	pidVnodePathInfo: 2352, pidPathInfo: 1024, pidWorkqueueInfo: 16,
+	pidShortBSDInfo: 64, pidListFileports: 8, pidUniqueInfo: 56,
+	pidBSDInfoUnique: 192, pidArchInfo: 8, pidCoalitionInfo: 40,
+	pidRegionPathInfo2: 1272, pidListDynKqueues: 8, pidPlatformInfo: 4,
+	pidRegionPath: 1040,
 }
 
 // The flavours of proc_pidinfo that are answered.
@@ -3237,13 +3240,7 @@ func (p *Process) listDynKqueues(about *Process, buf, size uint64) int64 {
 	if buf == 0 {
 		return int64(len(ids))
 	}
-	if int32(size) < 8 {
-		if len(ids) > 0 {
-			return -eNOMEM
-		}
-		return 0
-	}
-	n := min(len(ids), int(int32(size)/8))
+	n := min(len(ids), int(size/8))
 	if n > 0 {
 		p.write(buf, le64(ids[:n]...))
 	}
@@ -3311,9 +3308,8 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		}
 		return of.uniqueInfo(), true
 	}
-	bufsize := int32(size)
 	switch {
-	case flavor == pidShortBSDInfo && bufsize >= 64:
+	case flavor == pidShortBSDInfo:
 		p.write(buf, record.shortInfo(record.infoFlags()|flags))
 		return 64
 	case flavor == pidPathInfo:
@@ -3330,7 +3326,7 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		}
 		p.write(buf, le32(*p.m.launchdPlatform))
 		return 4
-	case flavor == pidUniqueInfo && bufsize >= 56:
+	case flavor == pidUniqueInfo:
 		info, ok := unique()
 		if !ok {
 			return -eNOSYS
@@ -3339,17 +3335,17 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		return 56
 	case (flavor == pidTaskAllInfo || flavor == pidBSDInfo || flavor == pidTaskInfo || flavor == pidBSDInfoUnique || flavor == pidArchInfo || flavor == pidListFDs || flavor == pidVnodePathInfo || flavor == pidListFileports || flavor == pidRegionPathInfo2) && p.uid != 0:
 		return -ePERM
-	case flavor == pidBSDInfo && bufsize >= 136:
+	case flavor == pidBSDInfo:
 		p.write(buf, full())
 		return 136
-	case flavor == pidBSDInfoUnique && bufsize >= 192:
+	case flavor == pidBSDInfoUnique:
 		info, ok := unique()
 		if !ok {
 			return -eNOSYS
 		}
 		p.write(buf, append(full(), info...))
 		return 192
-	case flavor == pidArchInfo && bufsize >= 8:
+	case flavor == pidArchInfo:
 		p.write(buf, le32(cpuARM64, p.cpuSubtype()))
 		return 8
 	}
@@ -3361,10 +3357,7 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 // zero (ENOMEM) and for no more than 4096 bytes (EOVERFLOW), as a Mac's kernel was measured to
 // say; 0, whatever the path's length.
 func (p *Process) pathInfo(path string, buf, size uint64) int64 {
-	switch {
-	case size > 4096:
-		return -eOVERFLOW
-	case size < uint64(len(path))+1:
+	if size < uint64(len(path))+1 {
 		return -eNOMEM
 	}
 	p.write(buf, str(path))
@@ -3377,9 +3370,6 @@ func (p *Process) pathInfo(path string, buf, size uint64) int64 {
 // shared cache) is EINVAL, and too little room ENOMEM, as measured on macOS 27.2.1.
 func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 	const length = 1040
-	if int32(size) < length {
-		return -eNOMEM
-	}
 	at := about.regionFrom(addr)
 	if at == nil {
 		return -eINVAL

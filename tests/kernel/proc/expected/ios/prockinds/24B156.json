@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "node 2\nkind 0 args 0 0 1 0 2 22\nkind 1 args 0 22 1 0 2 22\nkind 2 args 0 22 1 0 2 22\nkind 3 args 0 2 1 2 2 2\nkind 4 args 0 22 1 0 2 22\nkind 5 args 0 22 1 0 2 22\nkind 6 args 0 22 1 0 2 22\nkind 7 args 0 22 1 45 2 22\nkind 8 args 0 2 1 2 2 2\nlcid zero 45 negative 45 data 45 unchanged 1\nreadonly pid 1 empty 0 lcid 1 short 1 unknown 2\n",
+  "version": "27.2.1"
+}
