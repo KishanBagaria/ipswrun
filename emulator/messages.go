@@ -60,9 +60,8 @@ func (p *Process) readMessage(h messageHeader) []byte {
 // descriptors at the socket's level and as long as it is said to be (EINVAL), and each
 // descriptor open (EBADF). From the source: the places are counted before the socket is looked
 // at, what is beside is looked at after the socket is found able to send, a kqueue is not to be
-// sent (EINVAL), nor more than 254 descriptors. Not measured, and stopping: a message to an
-// address, descriptors with no bytes, a heading with no descriptors, and a session with the
-// network's policy sent.
+// sent (EINVAL), nor more than 254 descriptors.
+// See rightsedge.c for empty records, peeking and descriptor exhaustion.
 func sysSendmsg(p *Process, a []uint64) int64 {
 	h := p.messageHeader(a[1])
 	if int32(h.count) <= 0 || h.count > 1024 {
@@ -90,22 +89,40 @@ func sysRecvmsg(p *Process, a []uint64) int64 {
 	return p.socketReceiveInto(f, &pipeOp{f: f, into: p.stretches(h), flags: a[2], message: a[1]})
 }
 
-// takeRights gives the receiving process the descriptors that came with a message, and keeps
-// what a recvmsg is to be told of them.
-func (p *Process) takeRights(op *pipeOp, with *rights) {
-	told := le32(uint32(besideHeader+4*len(with.files)), levelSocket, rightsKind)
-	for _, file := range with.files {
-		n := p.allocFD(0)
-		if n >= p.fdLimit() {
-			p.unimplemented("descriptors received over a socket with no room in the table for them", nil)
-			p.dropFD(file)
-			continue
-		}
-		p.fds[n] = file
-		p.holds(n)
-		told = append(told, le32(uint32(n))...)
+// XNU sopeek_scm_rights zeroes all descriptor slots in the copy. Only a
+// consuming receive externalizes the record and installs new descriptors.
+func (p *Process) takeRights(op *pipeOp, with *rights) int64 {
+	count := len(with.files)
+	op.beside = le32(uint32(besideHeader+4*count), levelSocket, rightsKind)
+	if op.flags&messagePeek != 0 {
+		op.beside = append(op.beside, make([]byte, 4*count)...)
+		return 0
 	}
-	op.beside = told
+	// unp_externalize reserves the whole batch before installing anything.
+	// fdt_available_locked includes slots above a recently lowered limit,
+	// but fdalloc cannot allocate them (EMFILE instead of EMSGSIZE).
+	next := uint64(0)
+	limit := p.fdLimit()
+	for range count {
+		next = p.allocFD(next) + 1
+	}
+	if next > limit {
+		for _, file := range with.files {
+			p.dropFD(file)
+		}
+		if p.fdRoom == fdRoomUnknown {
+			p.unimplemented("descriptor table size missing from an older snapshot", nil)
+			return -eNOSYS
+		}
+		if next > uint64(p.fdRoom) {
+			return -eMSGSIZE
+		}
+		return -eMFILE
+	}
+	for _, file := range with.files {
+		op.beside = append(op.beside, le32(uint32(p.newFD(file)))...)
+	}
+	return 0
 }
 
 // received ends a receive: a recvmsg is told in its message how the receive was asked for and
@@ -113,6 +130,10 @@ func (p *Process) takeRights(op *pipeOp, with *rights) {
 // a place for it, and that nobody is named where there is a place for a name, as measured.
 func (p *Process) received(op *pipeOp) int64 {
 	if op.message == 0 {
+		// recvfrom on a stream returns no sender address (copyout_sa).
+		if op.address != 0 && op.length != 0 && op.f.(*socketFD).sock.local() != nil {
+			p.write(op.length, le32(0))
+		}
 		return op.done
 	}
 	h := p.messageHeader(op.message)

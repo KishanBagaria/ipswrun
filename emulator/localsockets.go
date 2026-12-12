@@ -98,6 +98,10 @@ func (b *localBase) getsockoptCommon(p *Process, f *socketFD, a []uint64, peerCr
 }
 
 func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends int) (int64, bool) {
+	// XNU setsockopt checks a null value before dispatching to sosetopt.
+	if a[3] == 0 && a[4] != 0 {
+		return -eFAULT, true
+	}
 	if f.sock.cantSend && f.sock.cantReceive && !b.optionsWhenShut {
 		return -eINVAL, true
 	}
@@ -117,9 +121,9 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 		return 0, true
 	case a[1] == levelSocket && a[2] == optionSendLeast:
 		// The least room it wants before it is written to, which rsync sets: as measured, no
-		// more than a socket holds, and at least one byte (EINVAL, as for a number of another
-		// size). A thread that waits to send is looked at again, as it may now have room enough.
-		if a[4] != 4 || int32(p.u32(a[3])) < 1 {
+		// more than a socket holds, and at least one byte. XNU sooptcopyin takes
+		// the first integer from a longer value.
+		if a[4] < 4 || int32(p.u32(a[3])) < 1 {
 			return -eINVAL, true
 		}
 		maxRoom := socketSize
@@ -134,9 +138,6 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 		// setsockopt checks NULL optval with nonzero optlen (EFAULT) before
 		// sooptcopyin checks optlen < 4 (EINVAL) and reads the first 4 bytes;
 		// uipc_bind still returns EADDRINUSE on an existing path. Measured on macOS 27.2.1.
-		if a[3] == 0 && a[4] != 0 {
-			return -eFAULT, true
-		}
 		if a[4] < 4 {
 			return -eINVAL, true
 		}
@@ -146,9 +147,6 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 		// SO_REUSEPORT of a local socket (libcups sets it on the one it connects to cupsd by):
 		// kept and said back as 512, as measured of a stream socket, a datagram socket and one
 		// of a pair; what is refused is as of SO_REUSEADDR, the two being one case in the source.
-		if a[3] == 0 && a[4] != 0 {
-			return -eFAULT, true
-		}
 		if a[4] < 4 {
 			return -eINVAL, true
 		}
@@ -158,7 +156,10 @@ func (b *localBase) setsockoptCommon(p *Process, f *socketFD, a []uint64, sends 
 		// TCP_NODELAY of a local socket, which libcups sets too: EOPNOTSUPP, as measured of all
 		// three kinds.
 		return -eOPNOTSUPP, true
-	case a[1] == levelSocket && a[2] == optionNoSignal && (a[4] == 4 || a[4] == 8): // of 8 bytes the first 4 are looked at, as measured (libsystem_dnssd asks so)
+	case a[1] == levelSocket && a[2] == optionNoSignal:
+		if a[4] < 4 {
+			return -eINVAL, true
+		}
 		f.noSigpipe = p.u32(a[3]) != 0
 		return 0, true
 	}
@@ -386,9 +387,25 @@ func (l *localStream) connect(p *Process, f *socketFD, a []uint64) int64 {
 	return 0
 }
 
-func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
-	if l.lone {
+// sosend rejects EOR before sosendcheck tests the connection. uipc_send
+// rejects out-of-band data after those checks. See rightsedge.c.
+func (l *localStream) sendCheck(p *Process, f *socketFD, flags uint64) int64 {
+	switch {
+	case flags&messageEOR != 0:
+		return -eINVAL
+	case l.lone:
 		return -eNOTCONN
+	case f.sock.cantSend:
+		return p.brokenPipe(f, flags&messageNoSignal != 0)
+	case flags&messageOOB != 0:
+		return -eOPNOTSUPP
+	}
+	return 0
+}
+
+func (l *localStream) send(p *Process, f *socketFD, data []byte, flags uint64, written bool) int64 {
+	if errno := l.sendCheck(p, f, flags); errno != 0 {
+		return errno
 	}
 	return p.sendOp(&pipeOp{f: f, data: data, sending: true, flags: flags}, written)
 }
@@ -410,6 +427,9 @@ func streamDestination(p *Process, addr uint64, size uint32) int64 {
 }
 
 func (l *localStream) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	if a[3]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	if errno := streamDestination(p, a[4], uint32(a[5])); errno != 0 {
 		return errno
 	}
@@ -417,14 +437,14 @@ func (l *localStream) sendto(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (l *localStream) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	if errno := streamDestination(p, h.name, h.nameSize); errno != 0 {
 		return errno
 	}
-	switch {
-	case l.lone:
-		return -eNOTCONN
-	case f.sock.cantSend:
-		return p.brokenPipe(f, a[2]&messageNoSignal != 0)
+	if errno := l.sendCheck(p, f, a[2]); errno != 0 {
+		return errno
 	}
 	data := p.readMessage(h)
 	op := &pipeOp{f: f, data: data, sending: true, flags: a[2]}
@@ -453,13 +473,12 @@ func (l *localStream) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint
 				return -eNOSYS
 			}
 		}
-		if len(numbers) == 0 || len(data) == 0 {
-			p.unimplemented("a message with a heading and no descriptors, or descriptors and no bytes", a)
-			return -eNOSYS
-		}
 		for _, n := range numbers {
 			dup, err := duplicateFD(p.fds[n])
 			if err != nil {
+				for _, file := range op.files {
+					p.dropFD(file)
+				}
 				return hostErrno(err)
 			}
 			op.files = append(op.files, dup)
@@ -478,22 +497,31 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 		op.files = nil
 		return p.brokenPipe(op.f, op.flags&messageNoSignal != 0), true
 	}
-	if op.files != nil {
-		// What has descriptors beside it starts a message, and goes in when there is room for
-		// all of it, or for what is beside and for the least a socket takes (the source's
-		// sosend), the rest following as bytes alone do.
+	for len(op.data) > 0 || op.besideSize != 0 {
+		// sosendcheck tests the low water mark before subtracting control
+		// space. The first send can therefore contain less than the low
+		// water mark in data (including none).
 		space := l.space(s)
-		if space < len(op.data)+op.besideSize && (space < l.sendLeast() || space < op.besideSize) {
+		if op.besideSize > space {
+			for _, file := range op.files {
+				p.dropFD(file)
+			}
+			return -eMSGSIZE, true
+		}
+		if space < len(op.data)+op.besideSize && space < l.sendLeast() {
 			return 0, false
 		}
-		pl := s.peer.local()
-		pl.rights = append(pl.rights, &rights{at: len(s.peer.data), files: op.files, size: op.besideSize})
-		op.files = nil
-	}
-	for len(op.data) > 0 {
-		space := l.space(s)
-		if space < len(op.data) && space < l.sendLeast() {
-			return 0, false
+		if op.besideSize != 0 {
+			pl := s.peer.local()
+			if pl.flushed {
+				for _, file := range op.files {
+					p.dropFD(file)
+				}
+				return -eINVAL, true
+			}
+			pl.rights = append(pl.rights, &rights{at: len(s.peer.data), files: op.files, size: op.besideSize})
+			space -= op.besideSize
+			op.files, op.besideSize = nil, 0
 		}
 		n := min(space, len(op.data))
 		if !s.peer.cantReceive {
@@ -509,63 +537,90 @@ func (l *localStream) trySend(p *Process, op *pipeOp) (int64, bool) {
 	return op.done, true
 }
 
-func (l *localStream) receive(p *Process, f *socketFD, op *pipeOp) int64 {
-	flags := op.flags
-	waits := f.flags&flagNonblock == 0 && flags&messageDontWait == 0
-	switch {
-	case l.lone: // connected to nobody, as measured
-		return -eNOTCONN
-	case flags&^(messagePeek|messageWaitAll|messageDontWait) != 0,
-		flags&messageWaitAll != 0 && (flags&messagePeek != 0 || !waits): // the second waits, on a Mac, and for how long was not measured
-		p.unimplemented("a receive from a socket asked for in a way that was not measured", []uint64{flags})
-		return -eNOSYS
+func (l *localStream) recvfrom(p *Process, f *socketFD, a []uint64) int64 {
+	if a[5] != 0 && !p.readableAll(a[5], 4) {
+		return -eFAULT
 	}
+	return recvfromWithAddr(p, f, a)
+}
+
+func (l *localStream) receive(p *Process, f *socketFD, op *pipeOp) int64 {
+	if op.flags&messageOOB != 0 {
+		return -eOPNOTSUPP
+	}
+	if l.lone {
+		return -eNOTCONN
+	}
+	waits := f.flags&flagNonblock == 0 && op.flags&(messageDontWait|messageNBIO) == 0
 	return p.receiveOp(op, waits)
 }
 
 func (l *localStream) tryReceive(p *Process, op *pipeOp) (int64, bool) {
 	s := op.f.(*socketFD).sock
-	// What was sent with descriptors beside it starts a message of its own, as measured: a
-	// receive takes nothing from before it together with it, and the descriptors come with the
-	// first of its bytes. What was sent alone after it is part of it.
-	there, with := len(s.data), (*rights)(nil)
-	switch {
-	case len(l.rights) > 0 && op.flags&messageWaitAll != 0:
-		p.unimplemented("a receive that waits for all it asked for (MSG_WAITALL) where descriptors wait with the bytes", nil)
-		return -eNOSYS, true
-	case len(l.rights) > 0 && l.rights[0].at > 0:
-		there = l.rights[0].at
-	case len(l.rights) > 0:
-		if with = l.rights[0]; len(l.rights) > 1 {
-			there = l.rights[1].at
+	// Each control record starts a new message, including a header with
+	// no descriptors. MSG_WAITALL may not cross the next record boundary.
+	there := len(s.data)
+	var with *rights
+	if len(l.rights) > 0 {
+		if l.rights[0].at > 0 {
+			there = l.rights[0].at
+		} else {
+			with = l.rights[0]
+			if len(l.rights) > 1 {
+				there = l.rights[1].at
+			}
 		}
 	}
-	if n := min(uint64(there), op.room-uint64(op.done)); n > 0 {
-		if with != nil && op.flags&messagePeek != 0 {
-			p.unimplemented("a look at what a socket has to receive (MSG_PEEK) where descriptors came with it", nil)
+	const waitStream = 0x200 // MSG_WAITSTREAM
+	waitAll := op.flags&(messageWaitAll|waitStream) != 0
+	peek := op.flags&messagePeek != 0
+	// XNU soreceive checks the entire first record, including control
+	// bytes, before taking anything on a short MSG_WAITALL read.
+	singleRecord := len(l.rights) == 0 || len(l.rights) == 1 && with != nil
+	if waitAll && !s.cantReceive && singleRecord {
+		available := there
+		if with != nil {
+			available += with.size
+		}
+		if op.flags&messageWaitAll != 0 && op.flags&messageDontWait == 0 &&
+			op.done == 0 && op.room <= uint64(l.size(l.takes)) && uint64(available) < op.room {
+			return 0, false
+		}
+		if available > 0 && uint64(there) < op.room-uint64(op.done) &&
+			(peek || op.flags&(messageDontWait|messageNBIO) != 0 || op.f.(*socketFD).flags&flagNonblock != 0) {
+			p.unimplemented("partial stream receive with MSG_WAITALL or MSG_WAITSTREAM and peek or nonblocking mode", []uint64{op.flags})
 			return -eNOSYS, true
 		}
+	}
+	if with != nil {
+		if !peek {
+			l.rights = l.rights[1:]
+		}
+		if err := p.takeRights(op, with); err != 0 {
+			s.peer.tell(false, true)
+			p.socketChanged(s)
+			return err, true
+		}
+	}
+	n := min(uint64(there), op.room-uint64(op.done))
+	if n > 0 || with != nil {
 		p.put(op, s.data[:n])
-		if op.flags&messagePeek != 0 {
-			return int64(n), true
+		op.done += int64(n)
+		if peek {
+			return p.received(op), true
 		}
 		s.data = s.data[n:]
 		s.peer.tell(false, true)
-		if with != nil {
-			l.rights = l.rights[1:]
-			p.takeRights(op, with)
-		}
 		for _, r := range l.rights {
 			r.at -= int(n)
 		}
-		op.done += int64(n)
+		boundary := len(l.rights) > 0 && l.rights[0].at == 0
 		p.socketChanged(s)
-		if with != nil { // no more is waited for once descriptors have come
+		if boundary || (with != nil && !waitAll) {
 			return p.received(op), true
 		}
 	}
-	switch {
-	case uint64(op.done) == op.room, op.done > 0 && op.flags&messageWaitAll == 0, s.cantReceive:
+	if uint64(op.done) == op.room || op.done > 0 && !waitAll || s.cantReceive {
 		return p.received(op), true
 	}
 	return 0, false
@@ -665,36 +720,62 @@ func (l *localStream) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	return p.writeSockOptU32(a, value)
 }
 
+// XNU sbreserve clamps an oversized request, but fails when the buffer
+// is already at the limit. An exact request for the limit still succeeds.
+// limit(diverge): Local sockets use XNU's default SB_MAX (8 MiB), measured on macOS. A smaller mbuf pool can reduce this cap, unmeasured on iOS.
+func (p *Process) localBufferSize(a []uint64, current int) (int, int64) {
+	const maximum = 8 << 20
+	if a[4] < 4 {
+		return 0, -eINVAL
+	}
+	size := int(int32(p.u32(a[3])))
+	switch {
+	case size < 1:
+		return 0, -eINVAL
+	case size > maximum && current == maximum:
+		return 0, -eNOBUFS
+	}
+	return min(size, maximum), 0
+}
+
 func (l *localStream) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	if ret, ok := l.setsockoptCommon(p, f, a, l.size(l.sends)); ok {
 		return ret
 	}
 	switch {
 	case a[1] == levelSocket && (a[2] == optionSendSize || a[2] == optionReceiveSize):
-		// How much a stream socket sends before the other receives, and how much it says it
-		// takes: at least one byte (EINVAL), and no more than the machine's most, which was
-		// 8 MB on the Mac measured, where more is made that: more stops here. What it sends
-		// is what it then holds for the other; what it takes changes nothing but what it
-		// says, as measured (a pair filled with each set to 4096 and 65536).
-		size := int32(p.u32(a[3]))
-		switch {
-		case a[4] != 4 || size < 1:
-			return -eINVAL
-		case size > 8<<20:
-			p.unimplemented("setsockopt of a size past 8 MB, which is cut to the machine's own most", a)
-			return -eNOSYS
-		case a[2] == optionSendSize:
-			// The least room it wants is no more than it sends, and stays so when the size
-			// grows again: as measured.
-			if l.sends = int(size); l.sendLeast() > int(size) {
-				l.least = int(size)
+		// uipc_send deducts queued bytes from sb_hiwat. SO_SNDBUF
+		// replaces that remaining space, while getsockopt returns
+		// the total including the bytes already held by the peer.
+		current, queued := l.takes, 0
+		if a[2] == optionSendSize {
+			current = l.size(l.sends)
+			if f.sock.peer != nil {
+				current = l.space(f.sock)
+				queued = l.size(l.sends) - current
 			}
-			p.socketChanged(f.sock) // a thread that waits to send may now have room
-		default:
-			l.takes = int(size)
+		}
+		size, errno := p.localBufferSize(a, current)
+		if errno != 0 {
+			return errno
+		}
+		if a[2] == optionSendSize {
+			l.sends = size + queued
+			if l.sendLeast() > size {
+				l.least = size
+			}
+			p.socketChanged(f.sock)
+		} else {
+			l.takes = size
 		}
 		return 0
-	case a[1] == levelSocket && a[2] == optionDefunct && a[4] == 4:
+	case a[1] == levelSocket && a[2] == optionDefunct:
+		if a[4] < 4 {
+			return -eINVAL
+		}
+		if p.u32(a[3]) == 0 && p.uid != 0 {
+			return -ePERM
+		}
 		// That the kernel may take the socket from a process it puts to sleep (SO_DEFUNCTOK),
 		// which libsystem_dnssd says of its own: kept and said back, as measured; nothing here
 		// puts a process to sleep.
@@ -737,7 +818,7 @@ func (l *localStream) ready(s *socket, sending bool) bool {
 	if sending {
 		return s.cantSend || l.space(s) >= l.sendLeast()
 	}
-	return len(s.data) > 0 || s.cantReceive
+	return len(s.data) > 0 || len(l.rights) > 0 || s.cantReceive
 }
 
 func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, bool, int64, bool) {
@@ -748,7 +829,13 @@ func (l *localStream) filtered(s *socket, filter int16, least int64) (int64, boo
 		return 0, false, 1, true // nothing can be sent to nobody
 	}
 	if filter == filterRead {
-		return int64(len(s.data)), s.cantReceive, least, true
+		// filt_soread_common tests control and data bytes together but
+		// reports only data bytes to the reader.
+		least = min(least, int64(l.size(l.takes)))
+		for _, r := range l.rights {
+			least -= int64(r.size)
+		}
+		return int64(len(s.data)), s.cantReceive, max(least, 0), true
 	}
 	return int64(l.space(s)), s.cantSend, int64(l.sendLeast()), true
 }
@@ -773,23 +860,24 @@ func (p *Process) localSocket(datagram bool) int64 {
 	return int64(p.newFD(newSocketFD(one, readWrite)))
 }
 
-// localPath is the path an address of the local domain names, and the address as it was given,
-// with its length said in it as the kernel says it. As measured: an address with nowhere to
-// read it from is EDESTADDRREQ to bind and EINVAL to connect, and one that names no family is
-// taken as one of this domain. From the source: one longer than an address may be is
-// ENAMETOOLONG, one too short to hold a path EINVAL, and one of another family EAFNOSUPPORT.
+// XNU bind rejects a null address first. Connect uses getsockaddr_s
+// through sizeof(sockaddr_storage), then getsockaddr with copyin.
+// unp_bind and unp_connect check the family before the path length.
 func (p *Process) localPath(addr, size uint64, binding bool) (string, []byte, int64) {
 	switch {
-	case size > mostOfAddress:
-		return "", nil, -eNAMETOOLONG
 	case addr == 0 && binding:
 		return "", nil, -eDESTADDRREQ
-	case addr == 0, size < 3:
+	case size > mostOfAddress:
+		return "", nil, -eNAMETOOLONG
+	case size < 2 || addr == 0 && size <= 128:
 		return "", nil, -eINVAL
 	}
 	given := p.read(addr, size)
 	if given[1] != domainLocal && given[1] != 0 {
 		return "", nil, -eAFNOSUPPORT
+	}
+	if size == 2 {
+		return "", nil, -eINVAL
 	}
 	given[0] = byte(size)
 	path := given[2:]
@@ -840,8 +928,7 @@ func (p *Process) bindLocal(s *socket, b *localBase, a []uint64) int64 {
 	case b.bound || s.cantSend && s.cantReceive:
 		return -eINVAL
 	case path == "":
-		p.unimplemented("bind of a socket to no path", a)
-		return -eNOSYS
+		return -eNOENT // namei sees the empty string, including a leading NUL.
 	}
 	t, ok := p.writableTarget(path)
 	if !ok {

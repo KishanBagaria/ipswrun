@@ -71,15 +71,16 @@ func fromSnapEventFilter(e *snapEventFilter) *eventFilter {
 }
 
 type snapDatagram struct {
+	EOR        bool
 	Data, From []byte
 }
 
 func toSnapDatagram(d datagram) snapDatagram {
-	return snapDatagram{Data: slices.Clone(d.data), From: slices.Clone(d.from)}
+	return snapDatagram{EOR: d.eor, Data: slices.Clone(d.data), From: slices.Clone(d.from)}
 }
 
 func fromSnapDatagram(d snapDatagram) datagram {
-	return datagram{data: slices.Clone(d.Data), from: slices.Clone(d.From)}
+	return datagram{eor: d.EOR, data: slices.Clone(d.Data), from: slices.Clone(d.From)}
 }
 
 type snapUDPDatagram struct {

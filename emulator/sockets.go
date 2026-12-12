@@ -22,10 +22,13 @@ const (
 	socketStream   = 1 // SOCK_STREAM
 
 	// How a send or a receive is asked for.
-	messagePeek     = 0x2     // MSG_PEEK: what is received stays to be received
-	messageWaitAll  = 0x40    // MSG_WAITALL: not less than was asked for, while more can come
-	messageDontWait = 0x80    // MSG_DONTWAIT
-	messageNoSignal = 0x80000 // MSG_NOSIGNAL
+	messageOOB        = 1       // MSG_OOB
+	messageEOR        = 8       // MSG_EOR: carried by the last mbuf
+	messageSkipFilter = 0x40000 // MSG_SKIPCFIL: kernel sends only
+	messagePeek       = 0x2     // MSG_PEEK: what is received stays to be received
+	messageWaitAll    = 0x40    // MSG_WAITALL: not less than was asked for, while more can come
+	messageDontWait   = 0x80    // MSG_DONTWAIT
+	messageNoSignal   = 0x80000 // MSG_NOSIGNAL
 
 	levelSocket = 0xFFFF // SOL_SOCKET
 
@@ -351,18 +354,89 @@ func sysSocket(p *Process, a []uint64) int64 {
 
 // sysSocketpair is socketpair(domain, type, protocol, where the two descriptors go).
 func sysSocketpair(p *Process, a []uint64) int64 {
-	domain, kind, protocol := uint64(int64(int32(a[0]))), uint64(int64(int32(a[1]))), uint64(int64(int32(a[2])))
-	switch {
-	case (domain == domainInternet || domain == domainSix) && kind == socketRaw && protocol == 0 && p.uid != 0: // as measured of one who is not root
-		return -ePERM
-	case domain == domainInternet, domain == domainSix && kind == socketDatagram && protocol == 0: // as measured
-		return -eOPNOTSUPP
-	case domain != domainLocal || kind != socketStream && kind != socketDatagram || protocol != 0:
-		p.unimplemented("socketpair of anything but stream or datagram sockets of the local domain", a)
+	domain, kind, protocol := int32(a[0]), int32(a[1]), int32(a[2])
+	// socreate uses pffindtype for protocol zero. Otherwise even a protocol
+	// registered for a different type matters (EPROTOTYPE). Raw wildcards
+	// don't make every protocol known to other types. See pairtypes.c.
+	var matched, known, privileged bool
+	register := func(t int32, protocols ...int32) {
+		if protocol == 0 && t != 0 || protocol != 0 && slices.Contains(protocols, protocol) {
+			matched = matched || kind == t
+			known = protocol != 0
+		}
+	}
+	switch domain {
+	case domainLocal:
+		register(socketStream)
+		register(socketDatagram)
+	case domainInternet:
+		register(socketStream, levelTCP)
+		register(socketDatagram, 1, 17)
+		register(socketRaw, 2, 4, 41, 47, 50, 51, 255)
+		matched = matched || kind == socketRaw
+		privileged = protocol != 50 && protocol != 51
+	case domainSix:
+		register(socketStream, levelTCP)
+		register(socketDatagram, 17, 58)
+		register(0, 41)
+		register(socketRaw, 4, 43, 44, 50, 51, 60, 255)
+		matched = matched || kind == socketRaw
+		privileged = !slices.Contains([]int32{43, 44, 50, 51, 60}, protocol)
+	case 17, 27: // PF_ROUTE, PF_NDRV
+		matched = kind == socketRaw
+		privileged = domain == 27
+	case 29: // PF_KEY
+		register(socketRaw, 2)
+		privileged = true
+	case domainSystem:
+		register(socketStream, protocolControl)
+		register(socketDatagram, protocolControl)
+		register(socketRaw, protocolEvent)
+	case 34: // PF_PPP
+		register(socketDatagram, 18)
+		register(socketRaw, 1)
+	case 39: // PF_MULTIPATH
+		register(socketStream, levelTCP)
+	case 40: // PF_VSOCK
+		register(socketStream, 1)
+		if matched {
+			if protocol == 0 {
+				return -eNODEV
+			}
+			if !p.hasBoolEntitlement("com.apple.private.vsock") {
+				return -ePERM
+			}
+			p.unimplemented("private VSOCK socketpair with entitlement", a)
+			return -eNOSYS
+		}
+	default:
+		return -eAFNOSUPPORT
+	}
+	if !matched {
+		if known {
+			return -ePROTOTYPE
+		}
+		return -ePROTONOSUPPORT
+	}
+	if kind == socketRaw && privileged {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("privileged raw socketpair", a)
 		return -eNOSYS
-	case p.allocFD(p.allocFD(0)+1) >= p.fdLimit():
+	}
+	// XNU reserves both descriptors before calling soconnect2. Only the
+	// local domain implements it. Check copyout before publishing either FD.
+	if p.allocFD(p.allocFD(0)+1) >= p.fdLimit() {
 		return -eMFILE
 	}
+	if domain != domainLocal {
+		return -eOPNOTSUPP
+	}
+	if a[3]&tbiMask > vaLimit-8 {
+		return -eFAULT
+	}
+	p.ensureProt(a[3]&tbiMask, 8, true)
 	if kind == socketDatagram {
 		return p.datagramPair(a[3])
 	}
@@ -441,16 +515,7 @@ func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 	for _, s := range op.into {
 		op.room += s.size
 	}
-	if op.room == 0 {
-		// Into no room nothing is received, but descriptors at the head of what waits are
-		// had all the same, as measured.
-		if l := f.sock.local(); l != nil && len(l.rights) > 0 && l.rights[0].at == 0 {
-			with := l.rights[0]
-			l.rights = l.rights[1:]
-			p.takeRights(op, with)
-			p.socketChanged(f.sock)
-			return p.received(op)
-		}
+	if op.room == 0 && f.sock.local() == nil {
 		return 0
 	}
 	if r, ok := p.tryReceive(op); ok {
@@ -479,22 +544,6 @@ func (p *Process) socketSend(f *socketFD, data []byte, flags uint64, written boo
 func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 	f, flags := op.f.(*socketFD), op.flags
 	f.sock.lastPID = p.pid
-	if flags&^(messageDontWait|messageNoSignal) != 0 {
-		for _, file := range op.files {
-			p.dropFD(file)
-		}
-		op.files = nil
-		p.unimplemented("a send to a socket asked for in a way that was not measured", []uint64{flags})
-		return -eNOSYS
-	}
-	if len(op.data) == 0 {
-		for _, file := range op.files {
-			p.dropFD(file)
-		}
-		op.files = nil
-		p.unimplemented("a send of nothing to a socket", nil)
-		return -eNOSYS
-	}
 	r, ok := p.trySend(op)
 	if written && op.done > 0 {
 		f.flags |= flagWritten
@@ -502,7 +551,7 @@ func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 	if ok {
 		return r
 	}
-	if f.flags&flagNonblock != 0 || flags&messageDontWait != 0 {
+	if f.flags&flagNonblock != 0 || flags&(messageDontWait|messageNBIO) != 0 {
 		if op.done > 0 {
 			return op.done
 		}

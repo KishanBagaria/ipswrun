@@ -1,0 +1,36 @@
+1 length 0 bind 22 connect 22 null 39/22
+1 length 1 bind 22 connect 22 null 39/22
+1 length 2 bind 22 connect 22 null 39/22
+1 length 3 bind 2 connect 2 null 39/22
+1 length 106 bind 2 connect 2 null 39/22
+1 length 128 bind 2 connect 2 null 39/22
+1 length 129 bind 2 connect 2 null 39/14
+1 length 255 bind 2 connect 2 null 39/14
+1 length 256 bind 63 connect 63 null 39/63
+wrong family 47/47
+option 1002 22/8192 22/8192 0/1 0/8388607 0/8388608 55/8388608 0/8388608 55/8388608 0/512
+lengths 1002 22 22 22 22 0 0 0 0 0 null 22/14/14 value 100
+lengths 1003 22 22 22 22 0 0 0 0 0 null 22/14/14 value 100
+lengths 1022 22 22 22 22 0 0 0 0 0 null 22/14/14 value 1
+option 1001 22/8192 22/8192 0/1 0/8388607 0/8388608 55/8388608 0/8388608 55/8388608 0/512
+send low after shrink 1
+lengths 1001 22 22 22 22 0 0 0 0 0 null 22/14/14 value 100
+lengths 1100 22 22 22 22 0 0 0 0 0 null 22/14/14 value 1
+clear defunct 1 value 1
+resize 0 error 0 send 8388613
+resize 1 error 55 send 8388613
+resize 2 error 0 send 8388608
+2 length 0 bind 22 connect 22 null 39/22
+2 length 1 bind 22 connect 22 null 39/22
+2 length 2 bind 22 connect 22 null 39/22
+2 length 3 bind 2 connect 2 null 39/22
+2 length 106 bind 2 connect 2 null 39/22
+2 length 128 bind 2 connect 2 null 39/22
+2 length 129 bind 2 connect 2 null 39/14
+2 length 255 bind 2 connect 2 null 39/14
+2 length 256 bind 63 connect 63 null 39/63
+wrong family 47/47
+option 1002 22/4096 22/4096 0/1 0/8388607 0/8388608 55/8388608 0/8388608 55/8388608 0/512
+lengths 1002 22 22 22 22 0 0 0 0 0 null 22/14/14 value 100
+lengths 1003 22 22 22 22 0 0 0 0 0 null 22/14/14 value 100
+lengths 1022 22 22 22 22 0 0 0 0 0 null 22/14/14 value 1

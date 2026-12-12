@@ -19,8 +19,6 @@ const (
 	bufferMost          = 512    // and at most
 	clusterSize         = 2048   // the larger buffer for many bytes
 	messageShort        = 0x10   // MSG_TRUNC: the message was longer than the room for it
-	datagramOOB         = 1      // MSG_OOB
-	datagramDontRoute   = 4      // MSG_DONTROUTE
 	optionDatagramCount = 0x1112 // SO_NUMRCVPKT
 
 	eCONNRESET = 54
@@ -62,8 +60,10 @@ func (d *datagrams) connect(p *Process, f *socketFD, a []uint64) int64 {
 	switch {
 	case a[2] > mostOfAddress:
 		return -eNAMETOOLONG
-	case a[1] == 0:
+	case a[2] < 2 || a[1] == 0 && a[2] <= 128:
 		return -eINVAL
+	case !p.readableAll(a[1], a[2]):
+		return -eFAULT
 	}
 	f.sock.disconnect()
 	path, _, errno := p.localPath(a[1], a[2], false)
@@ -83,6 +83,9 @@ func (d *datagrams) send(p *Process, f *socketFD, data []byte, flags uint64, wri
 }
 
 func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
+	if a[3]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	f.sock.lastPID = p.pid
 	if a[2] > datagramMost { // too long to be sent: what it holds is not read
 		return p.datagramSend(f, make([]byte, datagramMost+1), a[3], a[4], a[5])
@@ -91,6 +94,9 @@ func (d *datagrams) sendto(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (d *datagrams) sendmsg(p *Process, f *socketFD, h messageHeader, a []uint64) int64 {
+	if a[2]&messageSkipFilter != 0 {
+		return -ePERM
+	}
 	f.sock.lastPID = p.pid
 	if h.beside != 0 {
 		p.unimplemented("something beside the bytes of a message sent over a datagram socket", a)
@@ -189,11 +195,6 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 }
 
 func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
-	// sosetopt accepts at least four bytes and caps SO_SNDLOWAT at
-	// this socket's own high-water mark (localdgopts.c).
-	if a[1] == levelSocket && a[2] == optionSendLeast && a[4] > 4 {
-		a[4] = 4
-	}
 	if ret, ok := d.setsockoptCommon(p, f, a, datagramMost); ok {
 		if ret == 0 && a[2] == optionSendLeast && d.sendSpace(f.sock) >= d.least {
 			f.sock.tell(false, true)
@@ -202,18 +203,11 @@ func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		return ret
 	}
 	if a[1] == levelSocket && a[2] == optionReceiveSize {
-		// How much a datagram socket of the local domain holds, as measured on macOS 27.2.1
-		// (tests/kernel/sockets/dgbuf.c): of at least four bytes, the first four of which are
-		// read, at least 1 (EINVAL), and no more than the machine's most, 8 MB, which more is
-		// made. As many messages then fit as that has room for (see datagramSend).
-		size := int32(0)
-		if a[4] >= 4 {
-			size = int32(p.u32(a[3]))
+		size, errno := p.localBufferSize(a, d.takes)
+		if errno != 0 {
+			return errno
 		}
-		if size < 1 {
-			return -eINVAL
-		}
-		d.takes = int(min(size, 8<<20))
+		d.takes = size
 		return 0
 	}
 	p.unimplemented("setsockopt of an option that was not measured", a)
@@ -300,6 +294,7 @@ func (d *datagrams) writeUnreadable(p *Process, f *socketFD, _ []uint64) int64 {
 type datagram struct {
 	data []byte
 	from []byte // the sender's address as it was bound, nil of one with no name
+	eor  bool   // M_EOR on the final packet buffer
 }
 
 // address is a socket's address as it is said: the one it was bound to, or the 16 bytes of one
@@ -403,23 +398,13 @@ func (p *Process) datagramClosed(s *socket) {
 func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64) int64 {
 	s := f.sock
 	d := s.proto.(*datagrams)
-	// sosend rejects MSG_OOB on datagrams. MSG_DONTROUTE has no
-	// routing table to bypass in the local domain.
-	if flags&datagramOOB != 0 {
+	// sosend rejects MSG_OOB on datagrams. Only MSG_EOR travels with
+	// the data (dgflags.c checks each flag separately).
+	if flags&messageOOB != 0 {
 		return -eOPNOTSUPP
-	}
-	if flags&^(messageDontWait|messageNoSignal|datagramDontRoute) != 0 {
-		p.unimplemented("a send to a datagram socket asked for in a way that was not measured", []uint64{flags})
-		return -eNOSYS
 	}
 	if addr != 0 && size > mostOfAddress {
 		return -eNAMETOOLONG
-	}
-	if len(d.name) > bufferLeast-32 {
-		// An address this long has no room in the smaller of the buffers the source has, where
-		// every send from it would be refused, and has in the larger.
-		p.unimplemented("a datagram sent from a socket bound to an address of more than 224 bytes", nil)
-		return -eNOSYS
 	}
 	switch {
 	case s.cantSend:
@@ -456,6 +441,13 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 		room = datagramRoom
 	}
 	q.accountQueue(p.m)
+	// sbappendaddr requires the whole sender address to fit in MLEN.
+	// On identified non-mcache kernels MLEN equals the inline payload
+	// capacity and fits every sockaddr, including one of 255 bytes.
+	if len(d.name) > bufferLeast-32 && q.payload < 0 {
+		p.unimplemented("a local datagram source address over 224 bytes with unknown mbuf layout", nil)
+		return -eNOSYS
+	}
 	if q.space(room) < need {
 		return -eNOBUFS
 	}
@@ -477,7 +469,7 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 		}
 	}
 	q.memory += q.charge(len(data))
-	q.messages = append(q.messages, datagram{data: data, from: d.name})
+	q.messages = append(q.messages, datagram{data: data, from: d.name, eor: flags&messageEOR != 0})
 	q.bytes += need
 	to.tell(true, false)
 	p.socketChanged(to)
@@ -490,19 +482,15 @@ func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
 	for _, s := range op.into {
 		op.room += s.size
 	}
-	if op.flags&datagramOOB != 0 { // uipc_usrreq.c has no pru_rcvoob
+	if op.flags&messageOOB != 0 { // uipc_usrreq.c has no pru_rcvoob
 		return -eOPNOTSUPP
 	}
-	// soreceive waits for the remaining bytes of MSG_WAITALL only on
-	// non-atomic protocols. A local datagram still ends at one record.
-	if op.flags&^(messagePeek|messageDontWait|messageWaitAll) != 0 {
-		p.unimplemented("a receive from a datagram socket asked for in a way that was not measured", []uint64{op.flags})
-		return -eNOSYS
-	}
+	// MSG_WAITALL and MSG_WAITSTREAM do not cross atomic records.
+	// recvmsg reports the caller's flag bits as well as the marks below.
 	if r, ok := p.tryDatagram(op); ok {
 		return r
 	}
-	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
+	if f.flags&flagNonblock != 0 || op.flags&(messageDontWait|messageNBIO) != 0 {
 		return -eAGAIN
 	}
 	// unp_disconnect clears the peer without shutting down reception.
@@ -542,6 +530,8 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 	// buffer remains and signals MSG_TRUNC even for an empty datagram.
 	if op.room == 0 || n < uint64(len(m.data)) {
 		op.marks |= messageShort
+	} else if m.eor {
+		op.marks |= messageEOR
 	}
 	op.from, op.named = m.from, true
 	// recvfrom: whom it is from, as much as there is room for, and how long all of it is, as
