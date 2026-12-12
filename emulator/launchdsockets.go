@@ -85,12 +85,6 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		}
 		list = append(list, s)
 	}
-	// A mixed group would need to roll back Unix paths on TCP bind failure.
-	for _, entry := range list {
-		if (entry.path == "") != (list[0].path == "") {
-			return nil, false
-		}
-	}
 	return list, true
 }
 
@@ -206,51 +200,82 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*
 	if !ok {
 		return nil
 	}
+	// A temporary launch agent on macOS 27.2.1 received a Unix stream,
+	// IPv4 localhost stream and Unix datagram in reverse declaration order.
+	// Keep declaration order here. takeJobSockets reverses the whole group.
 	var files []*socketFD
+	var cleanup []func()
+	complete := false
+	defer func() {
+		if complete {
+			return
+		}
+		for _, remove := range slices.Backward(cleanup) {
+			remove()
+		}
+		for _, prev := range files {
+			p.dropFD(prev)
+		}
+	}()
 	for _, entry := range list {
-		f, ok := m.makeJobSocket(p, entry, label)
-		if !ok {
-			for _, prev := range files {
-				p.dropFD(prev)
-			}
+		f, unlink := m.makeJobSocket(p, entry, label)
+		if f == nil {
 			return nil
+		}
+		if unlink != nil {
+			cleanup = append(cleanup, unlink)
 		}
 		files = append(files, f)
 	}
+	complete = true
 	return files
 }
 
-// Unix socket paths belong to root and group daemon. TCP sockets have no path.
-func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, bool) {
+// Closing a Unix socket leaves its path behind. Return a way to undo
+// the creation if a later member of the group cannot bind.
+func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, func()) {
 	if s.service != "" {
 		port, ok := m.launchPort(s.service)
 		if !ok {
-			return nil, false
+			return nil, nil
 		}
-		return m.makeJobTCP(p, port)
+		f, _ := m.makeJobTCP(p, port)
+		return f, nil
 	}
 	t, ok := p.writableTarget(s.path)
 	if !ok || len(s.path) > localAddress-3 {
-		return nil, false
+		return nil, nil
 	}
 	if err := t.ensureParentUpper(p); err != nil {
-		return nil, false
+		return nil, nil
 	}
 	if _, err := t.lstat(); err == nil {
-		return nil, false
+		return nil, nil
 	}
 	h, err := openInRoot(t.root, t.rel, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY, 0o600)
 	if err != nil {
 		p.note("  launchd could not make the socket %s: %v", s.path, err)
-		return nil, false
-	}
-	if t.mt.hasOverlay() {
-		t.mt.clearWhiteout(t.rel)
+		return nil, nil
 	}
 	defer syscall.Close(h)
+	wasHidden := t.mt.hasOverlay() && t.mt.whiteouts[cleanRel(t.rel)]
+	unlink := func() {
+		forget := p.forgetting(t)
+		if err := t.root.Remove(t.rel); err != nil {
+			stopf("removing incomplete launchd socket %s: %v", s.path, err)
+		}
+		forget()
+		if wasHidden {
+			t.mt.setWhiteout(t.rel)
+		}
+	}
+	if wasHidden {
+		t.mt.clearWhiteout(t.rel)
+	}
 	var st syscall.Stat_t
 	if syscall.Fstat(h, &st) != nil || syscall.Fchmod(h, s.mode) != nil {
-		return nil, false
+		unlink()
+		return nil, nil
 	}
 	m.pipes++
 	pair := &socketPair{id: m.pipes}
@@ -279,7 +304,7 @@ func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketF
 	m.own(hostFileOf(&st), Owner{0, 1})
 	p.note("  launchd listens at %s for %s", s.path, label)
 	const readWrite = 2 // O_RDWR
-	return newSocketFD(one, readWrite), true
+	return newSocketFD(one, readWrite), unlink
 }
 
 // activateSocket answers a process that asks launchd for its sockets of a name.
