@@ -33,6 +33,19 @@ static void list_binaries(void) {
 	}
 }
 
+// Prefer a name launchd can expose before the job has checked in.
+static BOOL can_trigger(id options) {
+	if ([options isKindOfClass:[NSNumber class]]) return [options boolValue];
+	if (![options isKindOfClass:[NSDictionary class]]) return NO;
+	for (NSString *key in options) {
+		if ([key caseInsensitiveCompare:@"HideUntilCheckIn"] == NSOrderedSame ||
+		    [key isEqualToString:@"_ExperimentalNonLaunching"]) {
+			if ([options[key] isEqual:@YES]) return NO;
+		}
+	}
+	return YES;
+}
+
 static void list_daemons(void) {
 	NSString *dir = @"/System/Library/LaunchDaemons";
 	NSFileManager *fm = [NSFileManager defaultManager];
@@ -64,7 +77,16 @@ static void list_daemons(void) {
 		NSDictionary *services = dict[@"MachServices"];
 		NSString *names = @"-";
 		if ([services isKindOfClass:[NSDictionary class]] && services.count > 0) {
-			names = [[services.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","];
+			NSMutableArray *ordered = [[services.allKeys sortedArrayUsingSelector:@selector(compare:)] mutableCopy];
+			// Keep even a hidden-only job in the Mach survey so failed
+			// lookups stay visible instead of running it outside launchd.
+			for (NSUInteger i = 0; i < ordered.count; i++) {
+				if (can_trigger(services[ordered[i]])) {
+					[ordered exchangeObjectAtIndex:0 withObjectAtIndex:i];
+					break;
+				}
+			}
+			names = [ordered componentsJoinedByString:@","];
 		}
 		printf("%s\t%s", label.UTF8String, names.UTF8String);
 		for (NSString *a in argv) {

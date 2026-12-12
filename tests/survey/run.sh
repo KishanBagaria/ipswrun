@@ -6,16 +6,17 @@
 #
 #   frameworks   Run tests/survey/frameworks.m under `--missing` (and optionally compare with
 #                this Mac via --native).
-#   daemons      Enumerate /System/Library/LaunchDaemons/*.plist in the release, boot each daemon
-#                under `--missing --root`, one with MachServices as launchd starts it (a lookup
-#                of its first service with `--on-demand`), another by its ProgramArguments, and
-#                rank blockers by how many daemons hit each missing call.
+#   daemons      Enumerate /System/Library/LaunchDaemons/*.plist in the release, probe each job
+#                under `--missing --root` by messaging a Mach service with `--on-demand` or
+#                running its ProgramArguments if there are no services. Rank missing calls
+#                by survey runs. A queued message does not establish provider startup.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
 #                arguments under `--missing` and rank missing calls.
 #
 # Options:
 #   --device=PROD   Target device (default: Macmini9,1)
 #   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn
+#   --runner=PATH   Reuse a prebuilt ipswrun (already signed on macOS), relative to repo root or absolute
 #   --jobs=N        Parallel workers for daemons/binaries (default: CPU count)
 #   --timeout=S     Per-target timeout in seconds (default: 15 for daemons/binaries, 60 for frameworks)
 #   --limit=N       Cap number of daemons/binaries surveyed (0 = all; useful for quick checks)
@@ -23,21 +24,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-[ $# -ge 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 2; }
 mode=$1
 shift
 
 device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-timeout= limit=0 native=
+timeout= limit=0 native= executable=
 while [ $# -gt 1 ]; do
 	case $1 in
 	--device=*) device=${1#--device=} ;;
 	--backend=*) backend=${1#--backend=} ;;
+	--runner=*) executable=${1#--runner=}
+		[ -f "$executable" ] && [ -x "$executable" ] || { echo "$0: not an executable: $executable" >&2; exit 2; }
+		case $executable in /*) ;; *) executable=$PWD/$executable ;; esac ;;
 	--jobs=*) jobs=${1#--jobs=} ;;
 	--timeout=*) timeout=${1#--timeout=} ;;
 	--limit=*) limit=${1#--limit=} ;;
 	--native) native=1 ;;
-	-h|--help) sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -55,9 +59,12 @@ cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
 results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-survey.XXXXXX")}
 mkdir -p "$results/bin" "$results/logs"
 
-go build -o "$results/bin/ipswrun" ./cmd/ipswrun
-if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
-	codesign --force --sign - --entitlements hypervisor.entitlements "$results/bin/ipswrun" >/dev/null 2>&1 || true
+if [ -z "$executable" ]; then
+	executable=$results/bin/ipswrun
+	go build -o "$executable" ./cmd/ipswrun
+	if [ "$(uname)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ -f hypervisor.entitlements ]; then
+		codesign --force --sign - --entitlements hypervisor.entitlements "$executable" >/dev/null 2>&1 || true
+	fi
 fi
 
 ipsw_flags=(--cache "$cache" --timeout "$timeout")
@@ -97,7 +104,7 @@ summarize_missing() {
 case $mode in
 frameworks)
 	echo "==> ipswrun --missing (${device:-Macmini9,1} $release)"
-	"$results/bin/ipswrun" "${ipsw_flags[@]}" --missing "$release" tests/survey/frameworks.m 2>"$results/frameworks-missing.txt" | tee "$results/frameworks-guest.txt"
+	"$executable" "${ipsw_flags[@]}" --missing "$release" tests/survey/frameworks.m 2>"$results/frameworks-missing.txt" | tee "$results/frameworks-guest.txt"
 	if [ -s "$results/frameworks-missing.txt" ]; then
 		echo
 		echo "==> missing calls"
@@ -116,7 +123,7 @@ frameworks)
 
 daemons|binaries)
 	listfile="$results/$mode.tsv"
-	"$results/bin/ipswrun" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
+	"$executable" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
 	total=$(wc -l < "$listfile" | tr -d ' ')
 	if [ "$limit" -gt 0 ] && [ "$limit" -lt "$total" ]; then
 		head -n "$limit" "$listfile" > "$listfile.tmp" && mv "$listfile.tmp" "$listfile"
@@ -136,31 +143,53 @@ daemons|binaries)
 		if [ "$mode" = binaries ]; then
 			name=$(basename "$col1")
 			log="$results/logs/${idx}_${name}.log"
-			("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null > "$log" 2>&1 || true) &
+			("$executable" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null > "$log" 2>&1 || true) &
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"
 			# Multiple plists can share a label and advertise different services.
 			log="$results/logs/${idx}_${label}.log"
 			if [ "${argv[0]}" != - ]; then
-				# One with Mach services is started as launchd starts it, as its job and from
-				# its plist, by a lookup of the first of them (tests/survey/lookup.c).
 				name=${argv[0]%%,*}
-				("$results/bin/ipswrun" "${ipsw_flags[@]}" --on-demand "$name" --missing --root "$release" tests/survey/lookup.c "$name" < /dev/null > "$log" 2>&1 || true) &
+				("$executable" "${ipsw_flags[@]}" --on-demand "$name" --missing --root "$release" tests/survey/lookup.c --guest-only "$name" < /dev/null > "$log" 2>&1 || true) &
 			else
 				prog=${argv[1]}
 				args=("${argv[@]:2}")
-				("$results/bin/ipswrun" "${ipsw_flags[@]}" --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
+				("$executable" "${ipsw_flags[@]}" --missing --root "$release" "system:$prog" ${args[@]+"${args[@]}"} < /dev/null > "$log" 2>&1 || true) &
 			fi
 		fi
 		pids+=($!)
 	done < "$listfile"
 	wait
 
+	if [ "$mode" = daemons ]; then
+		# Include probes that stopped before lookup or send returned.
+		awk -F '\t' -v dir="$results/logs" '$2 != "-" {
+			path = dir "/" NR "_" $1 ".log"
+			result = "no probe result"
+			while ((getline line < path) > 0) {
+				if (sub(/^survey: /, "", line)) { result = line; break }
+			}
+			close(path)
+			print $1 "\t" result
+		}' "$listfile" > "$results/messages.tsv"
+		awk -F '\t' '$2 ~ /^queued message / { queued++ }
+			END { printf "Mach probes: %d queued, %d failed or unconfirmed (messages.tsv)\n", queued, NR-queued }' "$results/messages.tsv"
+	fi
+
+	# A kext fault or a timeout can follow "every call made is implemented".
+	awk '/^ipswrun: / && !/every call made is implemented|: not implemented/ {
+		name = FILENAME
+		sub(/^.*\//, "", name)
+		print name "\t" $0
+		nextfile
+	}' "$results/logs"/*.log > "$results/stops.tsv"
+	echo "Runs with other diagnostics: $(wc -l < "$results/stops.tsv" | tr -d ' ') (stops.tsv)"
+
 	summary="$results/blockers.tsv"
 	summarize_missing "$results/logs" > "$summary"
 	hit=$( (grep -l "not implemented" "$results/logs"/*.log 2>/dev/null || true) | wc -l | tr -d ' ')
-	echo "Done: $hit / $total $mode hit at least one unimplemented call."
+	echo "Done: $hit / $total survey runs hit at least one unimplemented call."
 	echo
 	printf "COUNT\tMISSING CALL\tEXAMPLES\n"
 	cat "$summary"
