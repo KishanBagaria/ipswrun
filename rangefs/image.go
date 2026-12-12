@@ -566,9 +566,13 @@ const (
 
 // Entry describes a path in a volume. File is set for regular files only.
 type Entry struct {
-	Kind   Kind
-	Target string
-	File   *File
+	// APFS object numbers are shared by hard links and local to a volume.
+	// Archive entries without an APFS record leave these fields zero.
+	Volume   string
+	ObjectID uint64
+	Kind     Kind
+	Target   string
+	File     *File
 	// Mode is its permission bits, with the sticky and set-id bits, and UID and GID its owner, as
 	// its inode has them.
 	Mode     uint32
@@ -636,6 +640,7 @@ func (m *Image) Stat(vol, path string) (Entry, error) {
 	if err != nil {
 		return fail(err)
 	}
+	out.Volume, out.ObjectID = vol, entry.ID
 	out.Mode, out.UID, out.GID = uint32(info.RawMode)&0o7777, info.UID, info.GID
 	out.Flags, out.Times = info.Flags, [4]int64{info.Accessed, info.Modified, info.Changed, info.Created}
 	return out, nil

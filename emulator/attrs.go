@@ -39,6 +39,22 @@ func (p *Process) listedInode(path string, host uint64) uint64 {
 	return crcInode(path)
 }
 
+// Image directory records, stat and getattrlist use the full APFS
+// number. The mounted root and the executable and cache IDs supplied
+// to dyld keep their overrides. Cryptex graft IDs require translation.
+func (p *Process) imageInode(path string, inode *Inode) uint64 {
+	if path == volumeOf(path).mount {
+		return rootInode
+	}
+	if pinned := p.inodes[path]; pinned != 0 {
+		return pinned
+	}
+	if inode != nil && !inode.Cryptex && inode.ObjectID != 0 {
+		return inode.ObjectID
+	}
+	return crcInode(path)
+}
+
 // describe looks at a resolved path or an open descriptor. Paths with a pinned inode number
 // report it; hostStat is consulted for a hostFD only. The inode number is remembered, so that
 // fsgetpath can turn it back into the path.
@@ -113,7 +129,7 @@ func (p *Process) describe(kind fdKind, path string, size int64, inode *Inode, h
 		}
 	}
 	if info.ino == 0 {
-		info.ino = crcInode(path)
+		info.ino = p.imageInode(path, inode)
 	}
 	if path != "" {
 		p.m.saw(fileID{info.dev, info.ino}, path)

@@ -4881,13 +4881,23 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 				if syscall.Fstat(hf.host, &st) == nil {
 					ino = p.listedInode(child, st.Ino)
 				}
+			} else if df, ok := f.(*dirFile); ok && next == 0 {
+				ino = p.imageInode(child, df.inode)
 			} else if next == 1 {
-				if t, ok := p.resolveMeta(child); ok && t.root != nil && t.statRaw(false, &st) == nil {
-					ino = p.listedInode(child, st.Ino)
+				if t, ok := p.resolveMeta(child); ok {
+					if t.root == nil {
+						ino = p.imageInode(child, t.inode)
+					} else if t.statRaw(false, &st) == nil {
+						ino = p.listedInode(child, st.Ino)
+					}
 				}
 			}
 		} else if b.path == devFDs {
 			kind = 0 // of no kind that is said (DT_UNKNOWN), as measured
+		} else if rootLinks[child] != "" {
+			// resolveMeta would follow /etc, /tmp and /var.
+			kind = syscall.DT_LNK
+			ino = p.imageInode(child, p.systemFile(child).LinkInode)
 		} else if _, link := standardLink(child); link {
 			kind = syscall.DT_LNK
 		} else if next >= 2 && pathpkg.Clean(b.path) == "/dev" && name == "fd" {
@@ -4905,7 +4915,13 @@ func (p *Process) getdirentries(a []uint64, old bool) int64 {
 				t, ok = p.resolveMeta(child)
 			}
 			if ok {
+				if t.root == nil {
+					ino = p.imageInode(child, t.inode)
+				}
 				switch {
+				case t.link != "" && t.linkInode != nil:
+					kind = syscall.DT_LNK
+					ino = p.imageInode(child, t.linkInode)
 				case t.root != nil:
 					var st syscall.Stat_t
 					if t.statRaw(false, &st) == nil {

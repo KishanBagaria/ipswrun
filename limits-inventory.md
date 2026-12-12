@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 736 sites across 121 files |
-| Structured `// limit(...)` annotations | 247 |
+| Structured `// limit(...)` annotations | 246 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1960,7 +1960,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/portspace.go`](emulator/portspace.go) | Guest port indices increase monotonically instead of being reused. Port-space capacity follows the highest allocated guest index, so a task that churns through names can have a larger table than on hardware. |
 | `diverge` | [`emulator/procctl.go`](emulator/procctl.go) | Guest disk I/O and memory pressure do not trigger idle sleep or starvation actions. |
 | `diverge` | [`emulator/prockqueue.go`](emulator/prockqueue.go) | The knote hash table has 64 buckets on the measured Mac. Other kernels may use another CONFIG_KN_HASHSIZE. |
-| `diverge` | [`emulator/rangelocks.go`](emulator/rangelocks.go) | different hard links to one system-volume inode have distinct lock identities. |
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/routesocket.go`](emulator/routesocket.go) | Loopback route metrics use the measured MTU and pipe sizes but do not accumulate TCP timing or packet statistics. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |

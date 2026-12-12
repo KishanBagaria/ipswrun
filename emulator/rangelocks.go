@@ -492,21 +492,43 @@ func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	return 0
 }
 
-// Whole-file and byte-range locks share one identity across independent opens.
-// limit(diverge): different hard links to one system-volume inode have distinct lock identities.
+// Keep image objects disjoint from terminals and path-based locks.
+func (inode *Inode) lockID() (hostFile, bool) {
+	if inode == nil || inode.ObjectID == 0 {
+		return hostFile{}, false
+	}
+	dev := ^uint64(0) - 2
+	if inode.Cryptex {
+		dev--
+	}
+	return hostFile{dev: dev, ino: inode.ObjectID}, true
+}
+
+// Whole-file and range locks follow the APFS vnode, including across
+// hard links. A link opened with O_SYMLINK has its own inode. Keep the
+// path namespace for synthetic files, archives and older snapshots.
 func (m *Machine) imageLockID(f fd, create bool) (hostFile, bool) {
-	switch f.(type) {
-	case *dataFile, *cacheFile, *dirFile:
+	var inode *Inode
+	switch v := f.(type) {
+	case *dataFile:
+		inode = v.inode
+	case *cacheFile:
+		inode = v.inode
+	case *dirFile:
+		inode = v.inode
+	case *symlinkFD:
+		// A legacy path lock always belongs to the target.
+		return v.inode.lockID()
 	default:
 		return hostFile{}, false
 	}
 	path := f.base().path
-	if path == "" {
-		return hostFile{}, false
-	}
 	n, ok := m.lockNames[path]
 	if !ok {
-		if !create {
+		if id, known := inode.lockID(); known {
+			return id, true
+		}
+		if !create || path == "" {
 			return hostFile{}, false
 		}
 		if m.lockNames == nil {
@@ -632,6 +654,9 @@ func (p *Process) lockWhole(a []uint64, opening bool) int64 {
 		id = hostFileOf(&st)
 	case *symlinkFD:
 		id = td.lockID
+		if td.system {
+			id, _ = td.inode.lockID()
+		}
 		if id == (hostFile{}) {
 			p.unimplemented("a whole-file lock on a link without a backing inode", a)
 			return -eNOSYS

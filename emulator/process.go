@@ -287,10 +287,10 @@ type SystemFile struct {
 	Leads string
 }
 
-// Inode is the owner and the permission bits (with the sticky and set-id bits) a volume of the
-// release has for a file or directory. They are said to whoever asks, and nobody is yet refused
-// by them: what a guest may do is the host's to say.
+// Inode carries the metadata of a release file, link or directory.
 type Inode struct {
+	ObjectID uint64 // APFS object number, zero for synthetic or archive entries
+	Cryptex  bool   // the number belongs to SystemOS, independently of the path used to reach it
 	Mode     uint16
 	UID, GID uint32
 	Flags    uint32   // those it carries beside its mode (st_flags)

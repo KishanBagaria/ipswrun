@@ -172,6 +172,7 @@ locks	tests/kernel/locks	macos,ios
 timedrange	tests/kernel/locks	macos,ios
 flockwake	tests/kernel/locks	macos,ios
 imagelocks	tests/kernel/locks	macos,ios
+imagelinks	tests/kernel/locks	macos,ios
 machports	tests/kernel/mach	macos,ios
 reclaimledger	tests/kernel/memory	macos,ios
 inheritmem	tests/kernel/memory	macos,ios
