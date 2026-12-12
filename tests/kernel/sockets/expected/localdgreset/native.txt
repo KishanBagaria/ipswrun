@@ -1,0 +1,6 @@
+peek after close -54
+read after close -54
+nonblocking after reset -35
+blocking after reset -4, interrupted 1
+named peer error 54
+next sender 3 bytes: new

@@ -45,7 +45,6 @@ type datagrams struct {
 	to       *socket
 	from     []*socket
 	reset    bool
-	wasReset bool
 	closed   bool
 }
 
@@ -163,10 +162,7 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	case optionType:
 		value = socketDatagram
 	case optionError: // SO_ERROR reads and clears the pending error.
-		if d.reset {
-			value = eCONNRESET
-			d.reset, d.wasReset = false, true
-		}
+		value, d.reset = d.wrong(), false
 	case optionSendSize:
 		value = datagramMost
 	case optionToRead: // SO_NREAD counts data in the first record only.
@@ -492,7 +488,6 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 // datagramReceive receives one message: as much of it as there is room for, the rest lost, as
 // measured. With none there it waits, or for one that does not wait is EAGAIN.
 func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
-	d := f.sock.proto.(*datagrams)
 	for _, s := range op.into {
 		op.room += s.size
 	}
@@ -508,13 +503,12 @@ func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
 	if r, ok := p.tryDatagram(op); ok {
 		return r
 	}
-	switch {
-	case f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0:
+	if f.flags&flagNonblock != 0 || op.flags&messageDontWait != 0 {
 		return -eAGAIN
-	case d.wasReset && d.to == nil:
-		p.unimplemented("a wait to receive from a datagram socket whose other has gone and said so", nil)
-		return -eNOSYS
 	}
+	// unp_disconnect clears the peer without shutting down reception.
+	// After ECONNRESET is consumed, soreceive can wait for another
+	// sender or be interrupted as usual (localdgreset.c).
 	p.current.pipeOp = op
 	p.wait(waitPipe, f.sock.pair.id, time.Time{}, result{})
 	return 0
@@ -526,8 +520,8 @@ func (p *Process) tryDatagram(op *pipeOp) (int64, bool) {
 	d := s.proto.(*datagrams)
 	if len(d.messages) == 0 {
 		if d.reset {
-			if op.flags&messagePeek == 0 { // a look leaves it to be said again, by the source
-				d.reset, d.wasReset = false, true
+			if op.flags&messagePeek == 0 { // a look leaves it to be said again
+				d.reset = false
 			}
 			return -eCONNRESET, true
 		}

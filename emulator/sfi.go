@@ -181,11 +181,12 @@ func (m *Machine) sweepSFI(now time.Time) time.Time {
 	}
 	var until time.Time
 	for _, p := range m.procs {
-		if p.exited || p.stopped || p.inKextRPC {
+		if p.exited {
 			continue
 		}
 		for _, t := range p.threads {
-			if !t.canRun() {
+			p.accountForced(t, elapsed)
+			if p.stopped || p.inKextRPC || !t.canRun() {
 				continue
 			}
 			class := p.sfiClass(t)

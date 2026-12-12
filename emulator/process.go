@@ -799,6 +799,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
 		fds:      map[uint64]fd{0: &stdioFile{host: 0}, 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
+	p.usage.wakes.Last = m.clock.ticks()
 	p.ppid, p.stdio, p.cloexec, p.clofork, p.began = launchdPID, p, map[uint64]bool{}, map[uint64]bool{}, m.clock.now()
 	// The first of the three ports a task keeps is the port it finds launchd by, which launchd
 	// keeps for whatever it starts and a process hands down: as measured (macOS 27.2) of a

@@ -518,6 +518,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 				continue
 			}
 			// All cores are idle and no thread can run.
+			m.wasIdle = true
 			if !main.exited && m.checkHostStdin() {
 				continue
 			}
@@ -554,6 +555,7 @@ func (m *Machine) vcpuWorker(cpuID int, c *vmVCPU) {
 		}
 
 		// Claim (p, t) on this vCPU.
+		m.wasIdle = false
 		t.runningOn = c
 		curProc, curThread = p, t
 		m.activeCores++

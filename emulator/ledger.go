@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"math/bits"
+	"strings"
 )
 
 // XNU's arm64 pmap_tt_allocate charges each non-root translation table
@@ -135,7 +136,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 		task.settleDirtyTime(now)
 		var buf []byte
 		for i := 0; i < int(n); i++ {
-			var credit, debit, last uint64
+			var credit, debit, last, period uint64
 			var footprint bool
 			peak := uint64(math.MaxUint64)
 			limit := uint64(math.MaxInt64)
@@ -196,12 +197,29 @@ func sysLedger(p *Process, a []uint64) int64 {
 					l = pageLedger{Peak: math.MaxUint64}
 				case "neural_nofootprint_total":
 					l = task.footprint.Tags.NeuralTotal
+				case "platform_idle_wakeups":
+					l.Credit = task.usage.wakes.Idle
+				case "interrupt_wakeups":
+					w := &task.usage.wakes
+					l.Credit, l.Debit = w.Interrupt, w.Debit
+					limit, period, last = wakeLimit, uint64(wakePeriod), w.Last
 				case "est_reclaimable":
 					// vm_deferred_reclamation_settle_ledger reports the last
 					// accounting sample, even after a synchronous ring flush.
 					if task.ring != nil {
 						l.Credit = task.ring.estimate
 					}
+				case "cpu_time_billed_to_me", "cpu_time_billed_to_others", "energy_billed_to_me", "energy_billed_to_others":
+					// bank.c rolls these up when settling a bank account.
+					// Guest vouchers do not establish bank accounts.
+					l.Credit = 0
+				case "physical_writes":
+					l.Credit = task.usage.writes.Physical
+				case "logical_writes":
+					l.Credit, l.Debit = task.usage.writes.Logical, task.usage.writes.Invalidated
+				case "logical_writes_to_external", "fs_metadata_writes":
+					// Guest volumes are internal and have no guest filesystem driver.
+					l.Credit = 0
 				case "swapins", "frozen_to_swap":
 					// XNU charges frozen_to_swap only when the compressor's owner changes. No guest task is frozen or swapped out.
 					l.Credit = 0
@@ -211,7 +229,12 @@ func sysLedger(p *Process, a []uint64) int64 {
 					l = pageLedger{}
 				default:
 					var known bool
-					if l.Credit, known = task.footprint.Tags.lookup(name); !known {
+					if group, ok := strings.CutPrefix(name, "SFI_CLASS_"); ok {
+						l.Credit, known = task.usage.wakes.forcedTime(group)
+					} else {
+						l.Credit, known = task.footprint.Tags.lookup(name)
+					}
+					if !known {
 						p.unimplemented("ledger entry "+name, a)
 						return -eNOSYS
 					}
@@ -224,7 +247,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 				last = peak
 			}
 			elapsed := uint64(tickDuration(int64(now - last)))
-			buf = append(buf, le64(credit-debit, credit, debit, limit, 0, elapsed)...)
+			buf = append(buf, le64(credit-debit, credit, debit, limit, period, elapsed)...)
 			if cmd == entryV2 {
 				buf = append(buf, le64(peak, 0, 0, 0, 0)...)
 			}

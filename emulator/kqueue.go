@@ -765,6 +765,12 @@ func (p *Process) serveKevents() (next time.Time) {
 			continue
 		}
 		if events := p.pollNotes(w.q, int(w.room)); len(events) > 0 {
+			for _, event := range events {
+				if event.filter == filterTimer {
+					p.timerWake(0)
+					break
+				}
+			}
 			p.writeUserKevents(w.events, events, w.q.eventSize)
 			t.kevent = nil
 			t.answer = &result{x0: uint64(len(events))}

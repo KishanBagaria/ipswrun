@@ -100,9 +100,11 @@ type thread struct {
 	ulockOp     uint32
 	ulockObject *sharedMemory
 	ulockOffset uint64
-	ulockAddr   uint64    // non-zero while counted in ulock_wait's remaining-waiter count on this address
-	order       uint64    // waiters on one key are woken in the order they came
-	ready       uint64    // when it came to be able to run, by runnableSeq
+	ulockAddr   uint64 // non-zero while counted in ulock_wait's remaining-waiter count on this address
+	order       uint64 // waiters on one key are woken in the order they came
+	ready       uint64 // when it came to be able to run, by runnableSeq
+	forced      forcedWait
+	timerDelay  time.Duration
 	deadline    time.Time // zero: none
 	late        result    // what the wait returns once the deadline passes
 	// expired, of a wait whose answer at the deadline depends on how far it had got (a timed
@@ -214,6 +216,10 @@ func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late resul
 	p.waits++ // per-process getrusage accounting
 	p.m.waitSeq++
 	t := p.current
+	t.timerDelay = 0
+	if !deadline.IsZero() {
+		t.timerDelay = deadline.Sub(p.m.clock.now())
+	}
 	t.state, t.kind, t.key, t.order, t.deadline, t.late, t.expired = waiting, kind, key, p.m.waitSeq, deadline, late, nil
 	if waitsOver > 0 {
 		t.waited = &longWait{p: p, began: p.m.clock.now(), kind: kind, key: key, chain: p.backtrace()}

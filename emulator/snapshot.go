@@ -423,7 +423,6 @@ type snapDatagrams struct {
 	ToID     uint32
 	FromIDs  []uint32
 	Reset    bool
-	WasReset bool
 	Closed   bool
 }
 
@@ -717,6 +716,8 @@ type snapThread struct {
 	UlockOffset  uint64
 	UlockAddr    uint64
 	Order        uint64
+	TimerDelay   time.Duration
+	Forced       forcedWait
 	DeadlineNs   int64
 	Late         snapResult
 	Answer       *snapResult
@@ -927,6 +928,8 @@ type snapProcess struct {
 	UsageUser     time.Duration
 	UsageSys      time.Duration
 	TaskEvents    taskEvents
+	Wakes         wakeLedger
+	Writes        writeLedger
 	UsageMinor    uint64
 	UsageMajor    uint64
 	UsagePeak     int
@@ -2745,7 +2748,6 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Bytes:    pr.bytes,
 			ToID:     e.sockID(pr.to),
 			Reset:    pr.reset,
-			WasReset: pr.wasReset,
 			Closed:   pr.closed,
 		}
 		for _, f := range pr.from {
@@ -2973,6 +2975,8 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		UsageUser:       p.usage.user,
 		UsageSys:        p.usage.system,
 		TaskEvents:      p.usage.events,
+		Wakes:           p.usage.wakes,
+		Writes:          p.usage.writes,
 		UsageMinor:      p.usage.minor,
 		UsageMajor:      p.usage.major,
 		UsagePeak:       p.usage.peak,
@@ -3257,18 +3261,19 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			UlockOffset:  th.ulockOffset,
 			Order:        th.order,
 			DeadlineNs:   e.relTime(th.deadline),
-			Late:         toSnapResult(th.late),
-			Relaunched:   th.relaunched,
-			Reply:        th.reply,
-			Cwd:          th.cwd,
-			SigMask:      th.sigmask,
-			Deaf:         th.deaf,
-			Cancel:       th.cancel,
-			AltStack:     th.altstack,
-			OnStack:      th.onstack,
-			Sleeping:     th.sleeping,
-			Arg0:         th.arg0,
-			Pthread:      th.pthread,
+			TimerDelay:   th.timerDelay, Forced: th.forced,
+			Late:       toSnapResult(th.late),
+			Relaunched: th.relaunched,
+			Reply:      th.reply,
+			Cwd:        th.cwd,
+			SigMask:    th.sigmask,
+			Deaf:       th.deaf,
+			Cancel:     th.cancel,
+			AltStack:   th.altstack,
+			OnStack:    th.onstack,
+			Sleeping:   th.sleeping,
+			Arg0:       th.arg0,
+			Pthread:    th.pthread,
 		}
 		if th.taken != nil {
 			sth.Taken = &snapTakenPlace{UID: th.taken.uid, GID: th.taken.gid, Groups: slices.Clone(th.taken.groups)}
@@ -5105,7 +5110,6 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 			dg.bytes = sk.Datagram.Bytes
 			dg.to = d.sockets[sk.Datagram.ToID]
 			dg.reset = sk.Datagram.Reset
-			dg.wasReset = sk.Datagram.WasReset
 			dg.closed = sk.Datagram.Closed
 			for _, fid := range sk.Datagram.FromIDs {
 				dg.from = append(dg.from, d.sockets[fid])
@@ -5547,7 +5551,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.entropy = ps.Entropy
 	p.stdout.WriteString(ps.Stdout)
 	p.stderr.WriteString(ps.Stderr)
-	p.usage = usage{events: ps.TaskEvents, user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
+	p.usage = usage{events: ps.TaskEvents, wakes: ps.Wakes, writes: ps.Writes, user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
 	p.charged = ps.Charged
 	p.childrenUsed = used{
 		user: time.Duration(ps.ChildUsed.User), system: time.Duration(ps.ChildUsed.System),
@@ -5815,6 +5819,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		th.ulockOp, th.ulockObject, th.ulockOffset = ts.UlockOp, d.shared(ts.UlockObject), ts.UlockOffset
 		th.kind, th.key, th.condSeq, th.ulockAddr, th.order = ts.Kind, ts.Key, ts.CondSeq, ts.UlockAddr, ts.Order
 		d.m.waitSeq = max(d.m.waitSeq, th.order)
+		th.timerDelay, th.forced = ts.TimerDelay, ts.Forced
 		th.deadline, th.late = d.absTime(ts.DeadlineNs), fromSnapResult(ts.Late)
 		if ts.Answer != nil {
 			a := fromSnapResult(*ts.Answer)

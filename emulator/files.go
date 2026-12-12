@@ -455,13 +455,16 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 		return errno
 	}
 	p.m.beforeRead(f.host)
+	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Pwrite(f.host, p.read(a[1], room), int64(a[3]))
 	p.m.afterWrite(f.host)
 	if err != nil {
 		return hostErrno(err)
 	}
 	if n > 0 {
-		p.grabWrittenPages(f.host, int64(a[3]), n)
+		if regular {
+			p.grabWrittenPages(id, oldSize, f.host, int64(a[3]), n)
+		}
 		f.wrote()
 	}
 	p.m.fileChangedHost(f.host)
@@ -494,6 +497,7 @@ func (f *hostFileFD) fsync(p *Process) int64 {
 	if err := syscall.Fsync(f.host); err != nil {
 		return hostErrno(err)
 	}
+	p.flushWrittenPages(f.host)
 	return 0
 }
 
@@ -508,7 +512,7 @@ func (f *hostFileFD) ftruncate(p *Process, length uint64) int64 {
 	r := hostCall(syscall.Ftruncate(f.host, int64(length)))
 	p.m.afterWrite(f.host)
 	if r == 0 {
-		p.m.trimWrittenPages(f.host)
+		p.trimWrittenPages(f.host)
 		f.wrote()
 		p.m.fileChangedHost(f.host)
 	}
@@ -2293,7 +2297,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		opened = &hostFileFD{fdBase: fdBase{path: t.path}, host: h}
 		opened.base().status().descriptors = 1
 		if flags&0x400 != 0 {
-			p.m.trimWrittenPages(h)
+			p.trimWrittenPages(h)
 			p.m.fileChangedHost(h)
 		}
 	}
@@ -2787,13 +2791,16 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 	}
 	data := p.read(addr, size)
 	p.m.beforeRead(f.host)
+	id, oldSize, regular := fileOf(f.host)
 	n, err := syscall.Write(f.host, data)
 	p.m.afterWrite(f.host)
 	if err != nil {
 		return hostErrno(err)
 	}
 	if n > 0 {
-		p.grabWrittenPages(f.host, -1, n)
+		if regular {
+			p.grabWrittenPages(id, oldSize, f.host, -1, n)
+		}
 		f.wrote()
 	}
 	if f.device() {
@@ -4504,7 +4511,7 @@ func sysTruncate(p *Process, a []uint64) int64 {
 	}
 	r := hostCall(f.Truncate(int64(a[1])))
 	if r == 0 {
-		p.m.trimWrittenPages(int(f.Fd()))
+		p.trimWrittenPages(int(f.Fd()))
 		p.m.fileChangedHost(int(f.Fd()))
 	}
 	return r

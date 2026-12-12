@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "first credit 16384 debit 0\noverwrite credit 1 debit 0\nappend credit 0 debit 0\ngrow credit 0 debit 0\ncross credit 32768 debit 0\nrepeat credit 2 debit 0\nfsync credit 0 debit 0\ncached credit 1 debit 0\nhole credit 16384 debit 0\nshrink credit 0 debit 16384\ntruncate credit 0 debit 0\nrewrite credit 16384 debit 0\n",
+  "version": "27.2.1"
+}

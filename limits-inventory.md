@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 793 sites across 111 files |
-| Structured `// limit(...)` annotations | 186 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 792 sites across 111 files |
+| Structured `// limit(...)` annotations | 187 |
 | Source-comment epistemic caveats | 206 (83 source-only, 11 sip-off, 21 ios-unmeasured, 90 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -83,7 +83,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | 9 | unimplemented |
+| [`emulator/datagrams.go`](emulator/datagrams.go) | 8 | unimplemented |
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
@@ -485,12 +485,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/datagrams.go</code> (9)</summary>
+<summary><code>emulator/datagrams.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.datagramReceive` | `unimplemented` | a receive from a datagram socket asked for in a way that was not measured |
-| `Process.datagramReceive` | `unimplemented` | a wait to receive from a datagram socket whose other has gone and said so |
 | `Process.datagramSend` | `unimplemented` | a datagram sent from a socket bound to an address of more than 224 bytes |
 | `Process.datagramSend` | `unimplemented` | a datagram socket told to hold more than 1 MB with this many messages waiting, where the memory they may take was not measured |
 | `Process.datagramSend` | `unimplemented` | a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases |
@@ -1924,8 +1923,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
+| `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes count guest data flushed by fsync. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
+| `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
@@ -2016,7 +2017,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
-| `unmeasured` | [`emulator/mach.go`](emulator/mach.go) | TASK_POWER_INFO reports CPU time without wakeup attribution to hardware or timer bins. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |

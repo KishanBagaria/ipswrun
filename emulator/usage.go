@@ -8,6 +8,8 @@ import "time"
 // and how often a thread of its gave the CPU up to wait.
 type usage struct {
 	events       taskEvents
+	wakes        wakeLedger
+	writes       writeLedger
 	user, system time.Duration
 	since        time.Time // when the thread that has the CPU got to where it is; zero if none has
 	kernel       bool      // it is in the kernel: a system call, a trap, or a fault

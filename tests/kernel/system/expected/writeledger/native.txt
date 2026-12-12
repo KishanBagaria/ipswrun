@@ -1,0 +1,12 @@
+first credit 16384 debit 0
+overwrite credit 1 debit 0
+append credit 0 debit 0
+grow credit 0 debit 0
+cross credit 32768 debit 0
+repeat credit 2 debit 0
+fsync credit 0 debit 0
+cached credit 1 debit 0
+hole credit 16384 debit 0
+shrink credit 0 debit 16384
+truncate credit 0 debit 0
+rewrite credit 16384 debit 0

@@ -1663,11 +1663,11 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			return migCode(kernInvalidArg)
 		}
 		// XNU leaves the count unchanged within the MIG reply array
-		// (task.h). No hardware interrupt or idle wakeups are modeled.
-		// limit(unmeasured): TASK_POWER_INFO reports CPU time without wakeup attribution to hardware or timer bins.
+		// (task.h). Wakeups include those by threads already gone.
 		p.charge()
 		out := make([]byte, 4*min(room, 94))
-		copy(out, le64(durationTicks(p.charged[0]), durationTicks(p.charged[1])))
+		w := p.usage.wakes
+		copy(out, le64(durationTicks(p.charged[0]), durationTicks(p.charged[1]), w.Interrupt, w.Idle, w.Short, w.Medium))
 		return counted(out)
 	case 1, 3, 18, 20: // TASK_ABSOLUTETIME_INFO, TASK_THREAD_TIMES_INFO and TASK_BASIC_INFO_64_2, as ps asks, and MACH_TASK_BASIC_INFO
 		// The memory it has mapped, and of it what it has touched, now and at the most; the time

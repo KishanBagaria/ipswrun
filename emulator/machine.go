@@ -1006,6 +1006,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 				// users something, may go on for good: that is a service with no client. Any other wait with no end is one that nothing can end.
 				own = own || t.kind != waitPort && t.kind != waitSignal && t.kind != waitResolver
 			case !t.deadline.After(now):
+				p.timerWake(t.timerDelay)
 				late := t.late
 				if t.expired != nil {
 					late, t.expired = t.expired(), nil

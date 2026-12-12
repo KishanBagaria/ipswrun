@@ -72,6 +72,9 @@ func TestForcedIdle(t *testing.T) {
 		if got := m.sweepSFI(resume); !got.IsZero() || !p.dispatchable(p.current) {
 			t.Error("pending wake did not release thread")
 		}
+		if got, ok := p.usage.wakes.forcedTime("MANAGED"); !ok || got != durationTicks(500*time.Microsecond) {
+			t.Errorf("forced wait = %d", got)
+		}
 		ctl(1, 0, 0, 0)
 		pidctl(0, 2, 0)
 		if m.sfi.LaunchdManaged || p.sfiManaged || m.sfi.active() {

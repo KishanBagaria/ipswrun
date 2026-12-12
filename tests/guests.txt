@@ -40,6 +40,8 @@ devseek	tests/kernel/files	macos,ios
 fileioctl	tests/kernel/files	macos,ios
 accessfor	tests/kernel/files	macos,ios
 acls	tests/kernel/files	macos,ios
+writeledger	tests/kernel/system	macos,ios
+wakeledger	tests/kernel/system	macos,ios
 entrycontrol	tests/kernel/system	macos,ios
 namedpurge	tests/kernel/system	macos,ios
 tagledger	tests/kernel/system	macos,ios
@@ -98,6 +100,7 @@ ipc	tests/kernel/mach	macos,ios
 iosurface	tests/kernel/mach	macos,ios
 exceptions	tests/kernel/mach	macos
 jobs	tests/kernel/tty	macos,ios
+localdgreset	tests/kernel/sockets	macos,ios
 localdgopts	tests/kernel/sockets	macos,ios
 localdgzero	tests/kernel/sockets	macos,ios
 localdgshutdown	tests/kernel/sockets	macos,ios
