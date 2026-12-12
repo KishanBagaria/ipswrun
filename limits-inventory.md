@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 786 sites across 111 files |
-| Structured `// limit(...)` annotations | 187 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 788 sites across 112 files |
+| Structured `// limit(...)` annotations | 189 |
 | Source-comment epistemic caveats | 204 (83 source-only, 11 sip-off, 21 ios-unmeasured, 88 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -78,7 +78,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
-| [`emulator/bsd.go`](emulator/bsd.go) | 47 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
@@ -144,6 +144,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/power.go`](emulator/power.go) | 8 | unimplemented |
 | [`emulator/procctl.go`](emulator/procctl.go) | 19 | unimplemented |
 | [`emulator/procs.go`](emulator/procs.go) | 8 | unimplemented |
+| [`emulator/procshm.go`](emulator/procshm.go) | 1 | unimplemented |
 | [`emulator/protection.go`](emulator/protection.go) | 9 | unimplemented |
 | [`emulator/rangelocks.go`](emulator/rangelocks.go) | 3 | unimplemented |
 | [`emulator/reallocate.go`](emulator/reallocate.go) | 2 | unimplemented |
@@ -367,7 +368,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (47)</summary>
+<summary><code>emulator/bsd.go</code> (48)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -383,6 +384,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.procInfo` | `unimplemented` | proc_info call %d, flavor %d |
 | `Process.procInfo` | `unimplemented` | proc_info call 4, flavor %d (as root) |
 | `Process.procInfo` | `unimplemented` | proc_pidinfo flavor %d, of a buffer of %d bytes |
+| `Process.procInfo` | `unimplemented` | proc_pidinfo thread list of pid %d as root |
 | `Process.procInfo` | `unimplemented` | proc_pidinfo's unique record of a program with no UUID |
 | `Process.regionPath` | `unimplemented` | proc_pidinfo of the file a region of memory is of, for <name> |
 | `Process.sandboxCheck` | `unimplemented` | sandbox check of the operation <name>, which was not measured to be one |
@@ -1351,13 +1353,22 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.listFDs` | `unimplemented` | descriptor table size missing from an older snapshot |
-| `Process.pidFDInfo` | `unimplemented` | proc_info call 3 of launchd as root, flavor %d |
-| `Process.pidFDInfo` | `unimplemented` | proc_info call 3 of pid 0 as root, flavor %d |
+| `Process.pidFDInfo` | `unimplemented` | proc_info call %d of pid %d as root, flavor %d |
+| `Process.pidFDInfo` | `unimplemented` | proc_info call %d, socket information |
 | `Process.pidFDInfo` | `unimplemented` | proc_info call 3, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of launchd as root, flavor %d |
 | `Process.pidRusage` | `unimplemented` | proc_pid_rusage of pid 0 as root, flavor %d |
 | `sysTaskInspectForPID` | `unimplemented` | task_inspect_for_pid by root |
 | `sysTaskReadForPID` | `unimplemented` | task_read_for_pid by root |
+
+</details>
+
+<details>
+<summary><code>emulator/procshm.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.procShmInfo` | `unimplemented` | POSIX shared memory record missing from an older snapshot |
 
 </details>
 
@@ -1894,6 +1905,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
@@ -1910,6 +1922,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/resources.go`](emulator/resources.go) | IOResources 2888 returns only IOKit, IOBSD (as "IOService", per IOService::publishResource default), and run-published resources, omitting other boot-published kernel resources. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs folds case with Go Unicode tables, without APFS normalization. |
 | `diverge` | [`emulator/searchfs.go`](emulator/searchfs.go) | searchfs uses guest listing order, elapsed time and directory indices instead of APFS catalog positions. Concurrent changes can move the next match. |
+| `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |

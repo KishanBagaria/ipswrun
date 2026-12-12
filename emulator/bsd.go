@@ -561,6 +561,9 @@ func sysMmap(p *Process, a []uint64) int64 {
 			return -ePERM
 		}
 		r := p.mapShared(sf.shared, addr, length, off, fixed, deny)
+		if r > 0 {
+			sf.status().shmAddr = uint64(r)
+		}
 		if r > 0 && sf.flags&3 == 0 {
 			p.findRegion(uint64(r)).readOnly = true
 		}
@@ -1601,7 +1604,9 @@ func sysSigaltstack(p *Process, a []uint64) int64 {
 	return 0
 }
 
-func sysThreadSelfid(p *Process, a []uint64) int64 { return 0x4242 + int64(p.current.id) }
+func (t *thread) selfID() uint64 { return 0x4242 + uint64(t.id) }
+
+func sysThreadSelfid(p *Process, a []uint64) int64 { return int64(p.current.selfID()) }
 
 // sysGetentropy is reproducible, but never repeats: corecrypto's health checks reject identical
 // blocks. Darwin caps a single call at 256 bytes and answers more with EINVAL (xnu's randomdev.c,
@@ -3049,8 +3054,8 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	case 1:
 		return p.listPIDs(uint32(a[1]), uint32(a[2]), buf, size)
 	case 2: // answered below
-	case 3: // PROC_INFO_CALL_PIDFDINFO (proc_pidfdinfo)
-		return p.pidFDInfo(uint32(a[1]), flavor, int32(a[3]), buf, size, a)
+	case 3, 6: // PROC_INFO_CALL_PIDFDINFO and PROC_INFO_CALL_PIDFILEPORTINFO
+		return p.pidFDInfo(uint32(a[1]), flavor, uint32(a[3]), buf, size, a)
 	case 4: // PROC_INFO_CALL_KERNMSGBUF (dmesg): XNU proc_kernmsgbuf requires suser (EPERM for non-root, measured on macOS 27.2.1)
 		if p.uid != 0 {
 			return -ePERM
@@ -3081,13 +3086,17 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	if flavor == pidPathInfo && size > 4096 {
 		return -eOVERFLOW
 	}
-	if pid == 0 && match.another(lineage{}) {
+	if pid == 0 && match.another(lineage{}) || pid == launchdPID && match.another(launchdLineage) {
 		return -eSRCH
 	}
-	if pid == launchdPID {
-		if match.another(launchdLineage) {
-			return -eSRCH
+	if (pid == 0 || pid == launchdPID) && (flavor == pidListThreads || flavor == pidListThreadIDs) {
+		if p.uid != 0 {
+			return -ePERM
 		}
+		p.unimplemented(fmt.Sprintf("proc_pidinfo thread list of pid %d as root", pid), a)
+		return -eNOSYS
+	}
+	if pid == launchdPID {
 		if flavor == pidCoalitionInfo {
 			return p.kernelCoalitions(buf)
 		}
@@ -3119,6 +3128,9 @@ func (p *Process) procInfo(a []uint64, match *sameProcess) int64 {
 	}
 	if flavor == pidListFDs {
 		return p.listFDs(about, buf, size, a)
+	}
+	if flavor == pidListThreads || flavor == pidListThreadIDs {
+		return p.listThreads(about, flavor, buf, size)
 	}
 	switch r := about.record(); {
 	case flavor == pidTaskAllInfo:
@@ -3186,7 +3198,7 @@ var pidInfoMinimum = map[uint64]uint64{
 	pidShortBSDInfo: 64, pidListFileports: 8, pidUniqueInfo: 56,
 	pidBSDInfoUnique: 192, pidArchInfo: 8, pidCoalitionInfo: 40,
 	pidRegionPathInfo2: 1272, pidListDynKqueues: 8, pidPlatformInfo: 4,
-	pidRegionPath: 1040,
+	pidRegionPath: 1040, pidListThreads: 8, pidListThreadIDs: 8,
 }
 
 // The flavours of proc_pidinfo that are answered.
@@ -3195,6 +3207,7 @@ const (
 	pidTaskAllInfo     = 2  // PROC_PIDTASKALLINFO: struct proc_taskallinfo (bsdinfo + taskinfo)
 	pidBSDInfo         = 3  // PROC_PIDTBSDINFO: struct proc_bsdinfo
 	pidTaskInfo        = 4  // PROC_PIDTASKINFO: struct proc_taskinfo
+	pidListThreads     = 6  // PROC_PIDLISTTHREADS: thread handles
 	pidVnodePathInfo   = 9  // PROC_PIDVNODEPATHINFO: struct proc_vnodepathinfo (cwd + root)
 	pidPathInfo        = 11 // PROC_PIDPATHINFO: where its program is
 	pidWorkqueueInfo   = 12 // PROC_PIDWORKQUEUEINFO
@@ -3206,6 +3219,7 @@ const (
 	pidCoalitionInfo   = 20 // PROC_PIDCOALITIONINFO: the coalitions it is in (see newCoalitions)
 	pidRegionPathInfo2 = 22 // PROC_PIDREGIONPATHINFO2: struct proc_regionwithpathinfo (mapped vnodes only)
 	pidListDynKqueues  = 27 // PROC_PIDLISTDYNKQUEUES: active dynamic kqueue IDs (uint64 each, returns count)
+	pidListThreadIDs   = 28 // PROC_PIDLISTTHREADIDS: thread IDs
 	pidPlatformInfo    = 30 // PROC_PIDPLATFORMINFO: uint32 Darwin platform ID (1=macOS, 2=iOS, ...)
 	pidRegionPath      = 31 // PROC_PIDREGIONPATH: {address, length, path}
 
@@ -3217,10 +3231,10 @@ const (
 )
 
 // bsdInfo is a struct proc_bsdinfo: flags, state, exit status, pid, parent; the user and group
-// three times over; the name twice; how many files, the group, no terminal, how nice; and when
+// (effective, real, saved); the name twice; how many files, the group, no terminal, how nice; and when
 // it started.
 func (r procRecord) bsdInfo() []byte {
-	info := le32(r.infoFlags(), uint32(r.state), 0, r.pid, r.parent, r.uid, r.gid, r.uid, r.gid, r.uid, r.gid, 0)
+	info := le32(r.infoFlags(), uint32(r.state), 0, r.pid, r.parent, r.uid, r.gid, r.ruid, r.rgid, r.svuid, r.svgid, 0)
 	info = append(append(info, fixed(r.name, 16)...), fixed(r.name, 32)...)
 	info = append(info, le32(uint32(r.files), r.group, 0, noTerminal, 0, uint32(int32(r.nice)))...)
 	return append(info, le64(uint64(r.began.Unix()), uint64(r.began.Nanosecond()/1000))...)
@@ -3256,10 +3270,10 @@ func (r procRecord) infoFlags() uint32 {
 }
 
 // shortInfo is a struct proc_bsdshortinfo: pid, parent, group, state, the name, flags, and the
-// user and group three times over.
+// effective, real and saved user and group IDs.
 func (r procRecord) shortInfo(flags uint32) []byte {
 	info := append(le32(r.pid, r.parent, r.group, uint32(r.state)), fixed(r.name, 16)...)
-	return append(info, le32(flags, r.uid, r.gid, r.uid, r.gid, r.uid, r.gid, 0)...)
+	return append(info, le32(flags, r.uid, r.gid, r.ruid, r.rgid, r.svuid, r.svgid, 0)...)
 }
 
 const launchdPath = "/sbin/launchd"

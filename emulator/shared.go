@@ -34,6 +34,7 @@ type sharedMemory struct {
 	home uint64
 	// Of one with a name: what it was made with and whose it is, and that it has been given
 	// its size, which is done once, be it none.
+	shmName  string
 	mode     uint16
 	uid, gid uint32
 	sized    bool
@@ -233,7 +234,16 @@ func (f *shmFile) pread(_ *Process, off, n uint64) ([]byte, int64) {
 	off = min(off, uint64(len(f.shared.data)))
 	return f.shared.data[off:min(off+min(n, 1<<40), uint64(len(f.shared.data)))], 0
 }
-func (f *shmFile) drop(*Process) { f.shared.release() }
+func (f *shmFile) retain() {
+	f.status().descriptors++
+	f.shared.retain()
+}
+func (f *shmFile) release() {
+	f.status().descriptors--
+	f.shared.release()
+}
+func (f *shmFile) isShared() bool { return f.status().descriptors > 1 }
+func (f *shmFile) drop(*Process)  { f.release() }
 func (f *shmFile) ftruncate(_ *Process, length uint64) int64 {
 	return f.shared.resize(length)
 }
@@ -265,6 +275,7 @@ func sysShmOpen(p *Process, a []uint64) int64 {
 		return -eNOENT
 	case s == nil:
 		s = p.m.newShared(0).retain()
+		s.shmName = name
 		s.mode, s.uid, s.gid = uint16(a[2]&0o7777), p.uid, p.gid
 		p.m.named[name] = s
 	case a[1]&truncate != 0 && s.sized: // as measured
@@ -277,8 +288,10 @@ func sysShmOpen(p *Process, a []uint64) int64 {
 	case a[1]&oCreate != 0 && a[1]&oExcl != 0:
 		return -eEXIST
 	}
-	n := p.newFD(&shmFile{fdBase: fdBase{flags: uint32(a[1] & 3)}, shared: s.retain()}) // what it may do, for fcntl
-	p.cloexec[n] = true                                                                 // as measured
+	f := &shmFile{fdBase: fdBase{flags: uint32(a[1] & 3)}, shared: s}
+	f.retain()
+	n := p.newFD(f)
+	p.cloexec[n] = true // as measured
 	return int64(n)
 }
 

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "flavor 6 bytes 16 main 1 worker 1 untouched 1\n15 bytes returned 8 main 1 untouched 1\nbytes/errno for null size 0 and 8, short, missing short, missing, kernel and launchd 0/12 0/14 0/12 0/12 0/3 0/1 0/1\nflavor 28 bytes 16 main 1 worker 1 untouched 1\n15 bytes returned 8 main 1 untouched 1\nbytes/errno for null size 0 and 8, short, missing short, missing, kernel and launchd 0/12 0/14 0/12 0/12 0/3 0/1 0/1\n",
+  "version": "27.2.1"
+}

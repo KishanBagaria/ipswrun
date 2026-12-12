@@ -348,7 +348,7 @@ func (p *Process) sendExceptionMsg(t *thread, exc *pendingException, act excActi
 	}
 	body = append(body, ndr...)
 	if withProtected {
-		body = append(body, le64(0x4242+uint64(t.id))...)
+		body = append(body, le64(t.selfID())...)
 	}
 	body = append(body, le32(uint32(exc.excType), 2)...)
 	if wide || withProtected {

@@ -295,16 +295,15 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					return
 				}
 				copy(sh.data, []byte("shared-slab-payload"))
-				m.named["/snap-shm"] = sh
+				sh.shmName = "/snap-shm"
+				m.named[sh.shmName] = sh
 				sharedAddr = dataAddr + 0x100000
 				p.uc.memMapHost(sharedAddr, sh.data, 0, pageSize, protAll)
 				p.mapped[sharedAddr/pageSize] = untrackedPage
 				p.addRegion(&region{start: sharedAddr, end: sharedAddr + pageSize, kind: sharedRegion, shared: sh, name: "shm"})
 
-				shfdNum := p.allocFD(0)
-				p.fds[shfdNum] = &shmFile{fdBase: fdBase{flags: 2, state: &status{flags: 2, descriptors: 1}}, shared: sh}
-				shmFD = shfdNum
-				_ = shmFD
+				shmFD = p.allocFD(0)
+				p.fds[shmFD] = &shmFile{fdBase: fdBase{flags: 2, state: &status{flags: 2, descriptors: 1, shmAddr: sharedAddr}}, shared: sh}
 
 				// 4. Pipe with buffered unread bytes.
 				pp := &pipe{id: 99, data: []byte("pipe-bytes"), size: 65536, readers: 1, writers: 1}
@@ -340,7 +339,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				if m.semaphores == nil {
 					m.semaphores = map[string]*namedSemaphore{}
 				}
-				m.semaphores["/test-sem"] = &namedSemaphore{id: 1, value: 3, mode: 0o600, uid: 501, gid: 501}
+				m.launchdCPU = 7 * time.Millisecond
+				m.semaphores["/test-sem"] = &namedSemaphore{name: "/test-sem", id: 1, value: 3, mode: 0o600, uid: 501, gid: 501}
 			})
 			if setupErr != nil {
 				t.Fatal(setupErr)
@@ -464,6 +464,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s [dataAddr] = %d, want 42", name, val)
 						return
 					}
+					if f, ok := p2.fds[shmFD].(*shmFile); !ok || f.shared.shmName != "/snap-shm" || f.status().shmAddr != sharedAddr || f.isShared() {
+						vErr = fmt.Errorf("%s lost shared memory descriptor metadata", name)
+						return
+					}
 					// Shared memory visible in guest RAM + mutable per-instance without leaking back to snapshot.
 					if got := string(p2.read(sharedAddr, 19)); got != "shared-slab-payload" {
 						vErr = fmt.Errorf("%s shared VA = %q", name, got)
@@ -532,7 +536,11 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s kqueue missing", name)
 						return
 					}
-					if sem := m2.semaphores["/test-sem"]; sem == nil || sem.value != 3 {
+					if m2.launchdCPU != 7*time.Millisecond {
+						vErr = fmt.Errorf("%s launchd CPU time %v", name, m2.launchdCPU)
+						return
+					}
+					if sem := m2.semaphores["/test-sem"]; sem == nil || sem.name != "/test-sem" || sem.value != 3 {
 						vErr = fmt.Errorf("%s semaphore missing/mismatch: %+v", name, sem)
 						return
 					}

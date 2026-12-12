@@ -865,7 +865,7 @@ func (p *Process) Close() {
 		case *hostFileFD:
 			p.hostClose(td)
 		case *shmFile:
-			td.shared.release()
+			td.release()
 		}
 		delete(p.fds, n)
 	}

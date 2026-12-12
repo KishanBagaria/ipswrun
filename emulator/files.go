@@ -2547,6 +2547,7 @@ func sysGuardedOpen(p *Process, a []uint64) int64 {
 func (p *Process) guarded(r int64, guard, flags uint64) int64 {
 	if r >= 0 && guard != 0 {
 		p.guard(uint64(r), uint32(flags))
+		p.noFork(uint64(r), true) // guarded_open_np and its dprotected variant force O_CLOFORK
 		p.setGuardVal(uint64(r), p.u64(guard))
 	}
 	return r
@@ -4841,8 +4842,6 @@ func duplicateFD(f fd) (fd, error) {
 		return d, nil
 	case *stdioFile:
 		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host}, nil
-	case *shmFile:
-		return &shmFile{fdBase: fdBase{path: ff.path, pos: ff.pos, flags: ff.flags, state: ff.status()}, shared: ff.shared.retain()}, nil
 	case refCounted:
 		ff.retain()
 	}
@@ -4865,9 +4864,6 @@ func inheritFD(f fd, forExec bool) (fd, bool, error) {
 			return nil, false, err
 		}
 		return d, true, nil
-	case *shmFile:
-		ff.shared.retain()
-		return f, true, nil
 	case refCounted:
 		ff.retain()
 	}
@@ -4876,10 +4872,7 @@ func inheritFD(f fd, forExec bool) (fd, bool, error) {
 
 // releaseExecFD drops the temporary retain/ref bump on a non-host descriptor moved to exec's child.
 func releaseExecFD(f fd) {
-	switch ff := f.(type) {
-	case *shmFile:
-		ff.shared.release()
-	case refCounted:
+	if ff, ok := f.(refCounted); ok {
 		ff.release()
 	}
 }

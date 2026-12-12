@@ -13,7 +13,8 @@ import (
 // (tests/kernel/files/fileflags.c). A pipe's and a socket's are their own (see pipes.go).
 type status struct {
 	flags       uint32
-	descriptors int    // of a file of the host's: how many descriptors it has, in every process (see rangelocks.go)
+	descriptors int    // references to a host file or POSIX shared memory open file
+	shmAddr     uint64 // last successful POSIX shared memory mapping through this open file
 	at          int64  // of a device of characters: where it is, which is every descriptor's of the open file (see device in files.go)
 	seeks       uint64 // how often lseek succeeded on this open file, for regular-file EV_CLEAR (as measured)
 	written     bool   // it was written through, which is told when its last descriptor is closed (see fsevents.go)

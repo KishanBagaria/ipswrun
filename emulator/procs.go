@@ -37,7 +37,8 @@ const (
 // procRecord is what a struct kinfo_proc says of one process.
 type procRecord struct {
 	pid, parent, group uint32
-	uid, gid           uint32
+	uid, gid           uint32 // effective
+	otherIDs                  // real and saved
 	name               string
 	began              time.Time
 	state              byte
@@ -58,15 +59,15 @@ func (r procRecord) bytes() []byte {
 	if r.execed {
 		flags |= procExeced
 	}
-	le.PutUint32(b[32:], flags)  // p_flag
-	b[36] = r.state              // p_stat
-	le.PutUint32(b[40:], r.pid)  // p_pid
-	b[242] = byte(r.nice)        // p_nice
-	copy(b[243:243+16], r.name)  // p_comm, 16 bytes and a zero
-	le.PutUint32(b[392:], r.uid) // e_pcred: the real and saved user and group
-	le.PutUint32(b[396:], r.uid)
-	le.PutUint32(b[400:], r.gid)
-	le.PutUint32(b[404:], r.gid)
+	le.PutUint32(b[32:], flags)   // p_flag
+	b[36] = r.state               // p_stat
+	le.PutUint32(b[40:], r.pid)   // p_pid
+	b[242] = byte(r.nice)         // p_nice
+	copy(b[243:243+16], r.name)   // p_comm, 16 bytes and a zero
+	le.PutUint32(b[392:], r.ruid) // e_pcred: the real and saved user and group
+	le.PutUint32(b[396:], r.svuid)
+	le.PutUint32(b[400:], r.rgid)
+	le.PutUint32(b[404:], r.svgid)
 	le.PutUint32(b[420:], r.uid) // e_ucred: the user, and the groups, its own first
 	le.PutUint16(b[424:], 1)
 	le.PutUint32(b[428:], r.gid)
@@ -86,7 +87,8 @@ func (r procRecord) bytes() []byte {
 
 // record is what the kernel says of a process that is there.
 func (p *Process) record() procRecord {
-	r := procRecord{pid: p.pid, parent: p.parentPID(), group: p.group(), uid: p.uid, gid: p.gid, name: p.name, began: p.began, state: procRunning + 2*uint8(truth(p.stopped)), // SSTOP is 4, as measured
+	r := procRecord{pid: p.pid, parent: p.parentPID(), group: p.group(), uid: p.uid, gid: p.gid, otherIDs: p.ids(),
+		name: p.name, began: p.began, state: procRunning + 2*uint8(truth(p.stopped)), // SSTOP is 4, as measured
 		execed: p.execed || p.parent == nil, nice: int8(p.nice), leads: p.sessionOf() == p.pid, files: len(p.fds)}
 	if p.exited {
 		r.state = procZombie
@@ -147,8 +149,10 @@ func (p *Process) sysctlProcs(mib []int32, oldp, oldlenp uint64, a []uint64) int
 			return r.group == of
 		case procTTY:
 			return r.terminal && r.device == of
-		case procUID, procRealUID: // a process here has one user
+		case procUID:
 			return r.uid == of
+		case procRealUID:
+			return r.ruid == of
 		}
 		return true
 	}
@@ -315,7 +319,7 @@ const (
 	fdRoomAtFirst = 25
 	fdRoomUnknown = -1 // older snapshots omitted the size of an inherited table
 
-	listedFile, listedSocket, listedShared, listedKqueue, listedPipe = 1, 2, 3, 5, 6
+	listedFile, listedSocket, listedShared, listedSem, listedKqueue, listedPipe = 1, 2, 3, 4, 5, 6
 )
 
 // The running kernel grows to a power of two, even from a copied table
@@ -448,6 +452,8 @@ func fdListed(f fd) uint32 {
 		return listedKqueue
 	case *shmFile:
 		return listedShared
+	case *semFD:
+		return listedSem
 	case *stdioFile:
 		var st syscall.Stat_t
 		if syscall.Fstat(ff.host, &st) == nil {
@@ -478,24 +484,32 @@ func fdInfoOffset(f fd) int64 {
 	return 0
 }
 
-// fillFileInfo builds struct proc_fileinfo (24 bytes), matching XNU fill_fileinfo.
-func (about *Process) fillFileInfo(n uint64, f fd, fdType int32) []byte {
-	var status uint32
+// XNU proc_fileport_info builds a temporary fileproc from the fileglob.
+// Only the shared bit follows the open file. Close flags and guards belong
+// to a particular descriptor and do not follow a fileport.
+func (about *Process) fillFileInfo(n uint64, f fd, fileport bool) []byte {
+	var status, guard uint32
 	if fdShared(f) {
 		status |= 1 // PROC_FP_SHARED
 	}
-	if about.cloexec[n] {
-		status |= 2 // PROC_FP_CLEXEC
+	if !fileport {
+		if about.cloexec[n] {
+			status |= 2 // PROC_FP_CLEXEC
+		}
+		if about.guards[n] != 0 {
+			status |= 4                   // PROC_FP_GUARDED
+			guard = about.guards[n] & 0xf // CLOSE, DUP, SOCKET_IPC and FILEPORT
+		}
+		if about.clofork[n] {
+			status |= 8 // PROC_FP_CLFORK
+		}
 	}
-	if about.clofork[n] {
-		status |= 8 // PROC_FP_CLFORK
-	}
-	offset := fdInfoOffset(f)
 	b := make([]byte, 24)
 	le.PutUint32(b[0:], fileInfoOpenFlags(f))
 	le.PutUint32(b[4:], status)
-	le.PutUint64(b[8:], uint64(offset))
-	le.PutUint32(b[16:], uint32(fdType))
+	le.PutUint64(b[8:], uint64(fdInfoOffset(f)))
+	le.PutUint32(b[16:], fdListed(f))
+	le.PutUint32(b[20:], guard)
 	return b
 }
 
@@ -619,22 +633,42 @@ func darwinCharRdev(path string) uint32 {
 	return 0
 }
 
-// pidFDInfo answers PROC_INFO_CALL_PIDFDINFO (call 3): flavors 2 (PROC_PIDFDVNODEPATHINFO)
-// and 6 (PROC_PIDFDPIPEINFO), as in XNU proc_pidfdinfo and measured on macOS 27.2.1.
-func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size uint64, a []uint64) int64 {
+// pidFDInfo shares XNU's fileglob records between descriptor and Mach
+// fileport queries. Their flavor validation and lookup errors differ.
+func (p *Process) pidFDInfo(pid uint32, flavor uint64, name uint32, buf, size uint64, a []uint64) int64 {
 	const (
+		fdVnodeInfo     = 1
 		fdVnodePathInfo = 2
+		fdSocketInfo    = 3
+		fdSemInfo       = 4
+		fdShmInfo       = 5
 		fdPipeInfo      = 6
-		vnodePathSize   = 1200
-		pipeInfoSize    = 184
 	)
+	byPort := a[0] == 6
 	var need uint32
 	switch flavor {
+	case fdVnodeInfo:
+		if byPort {
+			return -eINVAL
+		}
+		need = 176
 	case fdVnodePathInfo:
-		need = vnodePathSize
+		need = 1200
+	case fdSocketInfo:
+		need = 792
+	case fdSemInfo:
+		if byPort {
+			return -eINVAL
+		}
+		need = 1184
+	case fdShmInfo:
+		need = 1192
 	case fdPipeInfo:
-		need = pipeInfoSize
-	case 1, 3, 4, 5, 7, 8, 10:
+		need = 184
+	case 7, 8, 10:
+		if byPort {
+			return -eINVAL
+		}
 		p.unimplemented(fmt.Sprintf("proc_info call 3, flavor %d", flavor), a)
 		return -eNOSYS
 	default:
@@ -643,18 +677,11 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 	if uint32(size) < need {
 		return -eNOMEM
 	}
-	if pid == 0 {
+	if pid == 0 || pid == launchdPID {
 		if p.uid != 0 {
 			return -ePERM
 		}
-		p.unimplemented(fmt.Sprintf("proc_info call 3 of pid 0 as root, flavor %d", flavor), a)
-		return -eNOSYS
-	}
-	if pid == launchdPID {
-		if p.uid != 0 {
-			return -ePERM
-		}
-		p.unimplemented(fmt.Sprintf("proc_info call 3 of launchd as root, flavor %d", flavor), a)
+		p.unimplemented(fmt.Sprintf("proc_info call %d of pid %d as root, flavor %d", a[0], pid, flavor), a)
 		return -eNOSYS
 	}
 	about := p.m.process(pid)
@@ -664,21 +691,56 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 	if p.uid != 0 && about.uid != p.uid {
 		return -ePERM
 	}
-	if fdNum < 0 {
-		return -eBADF
-	}
-	n := uint64(fdNum)
-	f := about.fds[n]
-	if f == nil {
-		return -eBADF
-	}
-	switch flavor {
-	case fdVnodePathInfo:
-		if fdListed(f) != listedFile {
+	n := uint64(name)
+	var f fd
+	if byPort {
+		r := about.names[name]
+		if r == nil || r.sends == 0 {
+			return -eINVAL
+		}
+		port, ok := r.port.object.(*fileport)
+		if !ok || port.file == nil {
+			return -eINVAL
+		}
+		f = port.file
+	} else {
+		f = about.fds[n]
+		if f == nil {
 			return -eBADF
 		}
+	}
+	switch flavor {
+	case fdSocketInfo:
+		if fdListed(f) != listedSocket {
+			if byPort {
+				return -eOPNOTSUPP
+			}
+			return -eNOTSOCK
+		}
+		p.unimplemented(fmt.Sprintf("proc_info call %d, socket information", a[0]), a)
+		return -eNOSYS
+	case fdSemInfo:
+		sf, ok := f.(*semFD)
+		if !ok {
+			return -eBADF
+		}
+		return p.procSemInfo(sf.sem, about.fillFileInfo(n, f, false), buf)
+	case fdShmInfo:
+		sf, ok := f.(*shmFile)
+		if !ok {
+			return -eBADF
+		}
+		return p.procShmInfo(about, sf, about.fillFileInfo(n, f, byPort), buf)
+	case fdVnodeInfo, fdVnodePathInfo:
+		vnode := fdListed(f) == listedFile
 		switch f.(type) {
-		case *semFD, *fseWatcher, *necpSession, *necpClientFD:
+		case *fseWatcher, *necpSession, *necpClientFD:
+			vnode = false
+		}
+		if !vnode {
+			if byPort {
+				return -eNOTSUP
+			}
 			return -eBADF
 		}
 		var sb []byte
@@ -705,17 +767,19 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 				le.PutUint32(sb[24:], rdev)
 			}
 		}
-		out := make([]byte, vnodePathSize)
-		copy(out[0:24], about.fillFileInfo(n, f, listedFile))
-		copy(out[24:1200], about.vnodeInfoPath(sb, path))
-		p.write(buf, out)
-		return vnodePathSize
+		out := make([]byte, need)
+		copy(out[0:24], about.fillFileInfo(n, f, byPort))
+		copy(out[24:], about.vnodeInfoPath(sb, path))
+		if !p.writes(buf, out) {
+			return -eFAULT
+		}
+		return int64(need)
 	case fdPipeInfo:
 		if fdListed(f) != listedPipe {
 			return -eBADF
 		}
-		out := make([]byte, pipeInfoSize)
-		copy(out[0:24], about.fillFileInfo(n, f, listedPipe))
+		out := make([]byte, need)
+		copy(out[0:24], about.fillFileInfo(n, f, byPort))
 		if pf, ok := f.(*pipeFD); ok {
 			q := pf.pipe
 			copy(out[24:160], mungeVinfoStat(about.pipeStat(pf)))
@@ -745,8 +809,10 @@ func (p *Process) pidFDInfo(pid uint32, flavor uint64, fdNum int32, buf, size ui
 			copy(out[24:160], mungeVinfoStat(sb))
 			le.PutUint64(out[160:], 0x8000000000000000|n)
 		}
-		p.write(buf, out)
-		return pipeInfoSize
+		if !p.writes(buf, out) {
+			return -eFAULT
+		}
+		return int64(need)
 	}
 	return -eINVAL
 }
@@ -786,8 +852,10 @@ func (p *Process) listPIDs(kind, of uint32, buffer, size uint64) int64 {
 			// XNU tests p_kdebug, set only by the kdebug PID inclusion
 			// and exclusion filters. Neither is enabled in the guest.
 			continue
-		case user, realUser:
+		case user:
 			wanted = r.uid == of
+		case realUser:
+			wanted = r.ruid == of
 		case parent:
 			wanted = r.parent == of
 		}

@@ -9,6 +9,7 @@ import "time"
 // (bsd/kern/posix_sem.c) where it says so.
 
 type namedSemaphore struct {
+	name     string // retained after unlink for PROC_PIDFDPSEMINFO
 	id       uint64 // what a thread that waits for it waits on
 	value    int
 	mode     uint16 // what it was made with, and whose it is
@@ -31,6 +32,7 @@ type semFD struct {
 	sem *namedSemaphore
 }
 
+func (f *semFD) accessMode() uint64          { return uint64(f.flags & 3) }
 func (semFD) write(*Process, []uint64) int64 { return -eBADF }
 
 const (
@@ -56,7 +58,7 @@ func sysSemOpen(p *Process, a []uint64) int64 {
 		return -eNOENT
 	case s == nil:
 		p.m.pipes++
-		s = &namedSemaphore{id: p.m.pipes, value: int(a[3]), mode: uint16(a[2] & 0o7777), uid: p.uid, gid: p.gid}
+		s = &namedSemaphore{name: name, id: p.m.pipes, value: int(a[3]), mode: uint16(a[2] & 0o7777), uid: p.uid, gid: p.gid}
 		if p.m.semaphores == nil {
 			p.m.semaphores = map[string]*namedSemaphore{}
 		}
@@ -66,7 +68,10 @@ func sysSemOpen(p *Process, a []uint64) int64 {
 	case !p.allowed(s.mode, s.uid, s.gid, false): // one that its mode does not let be read is not opened, as measured of its owner
 		return -eACCES
 	}
-	return int64(p.newFD(&semFD{refFD: refFD{refs: 1}, sem: s}))
+	f := &semFD{refFD: refFD{refs: 1}, sem: s}
+	f.flags = uint32(a[1] & 3)
+	f.status().flags = uint32(a[1]) & keptAtOpen
+	return int64(p.newFD(f))
 }
 
 // semaphoreOf is the semaphore a descriptor holds; none for any other descriptor (EBADF, as
@@ -152,4 +157,34 @@ func sysSemPost(p *Process, a []uint64) int64 {
 	}
 	s.value++
 	return 0
+}
+
+// XNU fill_pseminfo exports psem_usecount as vst_size. Each separate
+// sem_open owns one reference, even when the file is duplicated or
+// inherited. The directory owns another until unlink.
+// limit(diverge): Older snapshots lack the original name of an already unlinked semaphore.
+func (p *Process) procSemInfo(s *namedSemaphore, header []byte, buf uint64) int64 {
+	open := make(map[*semFD]bool)
+	for _, task := range p.m.procs {
+		for _, file := range task.fds {
+			if f, ok := file.(*semFD); ok && f.sem == s {
+				open[f] = true
+			}
+		}
+	}
+	refs := len(open)
+	if p.m.semaphores[s.name] == s {
+		refs++
+	}
+	var out [1184]byte
+	copy(out[:24], header)
+	le.PutUint16(out[28:], s.mode)
+	le.PutUint32(out[40:], s.uid)
+	le.PutUint32(out[44:], s.gid)
+	le.PutUint64(out[112:], uint64(refs))
+	copy(out[160:], s.name)
+	if !p.writes(buf, out[:]) {
+		return -eFAULT
+	}
+	return int64(len(out))
 }

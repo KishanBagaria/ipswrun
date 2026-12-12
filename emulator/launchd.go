@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // launchd is what a process asks for the port of a service by its name, and what a service gets
@@ -165,6 +166,26 @@ func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
 	return false
 }
 
+// Attribute bootstrap dispatch to the server. Suspend only the caller's
+// accounting interval while the handler runs, leaving other vCPUs alone.
+// limit(diverge): PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space.
+func (m *Machine) beginLaunchd(p *Process) func() {
+	since := &p.usage.since
+	if m.multiCore() && p.current != nil {
+		since = &p.current.since
+	}
+	start := m.clock.now()
+	previous := *since
+	*since = time.Time{}
+	return func() {
+		elapsed := m.clock.now().Sub(start)
+		m.launchdCPU += elapsed
+		if !previous.IsZero() {
+			*since = previous.Add(elapsed)
+		}
+	}
+}
+
 // launchd answers a message a process sent to its bootstrap port; false if it has no answer.
 func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	ports, payload, ok := xpcBody(msg.bits, raw)
@@ -185,6 +206,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		p.note("  to launchd: %v (message %d, % x)", err, msg.id, payload[:min(len(payload), 64)])
 		return false
 	}
+	defer m.beginLaunchd(p)()
 	routine := uint64(msg.id & 0xFFFF)
 	if r := request.uint("routine"); r != 0 {
 		routine = r

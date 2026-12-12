@@ -200,6 +200,7 @@ type Machine struct {
 	uniques             uint64                   // how many processes were given a number of their own, after launchd's
 	versions            uint32                   // how many versions were given, after launchd's (see lineage)
 	sfi                 forcedIdle               // selective forced idle timers and launchd policy
+	launchdCPU          time.Duration            // bootstrap dispatch time for the task ledger
 	launchdNice         int64                    // nice value of pid 1, which has no Process
 	launchdUUID         *[16]byte                // the UUID of the release's launchd, once a process has asked for it
 	launchdPlatform     *uint32                  // the Mach-O platform of the release's launchd, once a process has asked for it

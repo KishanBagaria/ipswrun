@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "type 6 flags 1 status 1 offset 0 guard 0\nshort -12 fault -14 missing -3 bad name -22 other right -22\ntypes -22 -45 -102 -9\nafter close status 0 same 1\ngone -22\ntype 1 flags 10003 status 1 offset 3 guard 0\nshort -12 fault -14 missing -3 bad name -22 other right -22\ntypes -22 -9 -102 -9\nafter close status 0 same 1\ngone -22\n",
+  "version": "27.2.1"
+}

@@ -572,7 +572,7 @@ func migThreadInfo(p *Process, body []byte) migReply {
 		if room < identifierWords {
 			return migCode(kernInvalidArg)
 		}
-		threadID := 0x4242 + uint64(t.id) // matches sysThreadSelfid (pthread_threadid_np)
+		threadID := t.selfID()
 		var dispatchQ uint64
 		if t.tsd != 0 && p.dispatchQOffset != 0 {
 			dispatchQ = t.tsd + p.dispatchQOffset

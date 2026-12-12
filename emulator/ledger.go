@@ -116,7 +116,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 	case cmd == template:
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		p.write(out, records[:n*ledgerRecordSize])
-	case task == nil:
+	case task == nil && (uint32(a[1]) != launchdPID || n > 1):
 		p.unimplemented("ledger entries for a system task", a)
 		return -eNOSYS
 	default:
@@ -124,19 +124,26 @@ func sysLedger(p *Process, a []uint64) int64 {
 		// the template's ns label. A ledger with no limit has not
 		// refilled, so last_refill is absolute time in nanoseconds.
 		// limit(diverge): ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry.
-		u := task.used()
 		var counters [5]uint64
-		counters[0] = durationTicks(u.user + u.system)
-		if n > 1 {
-			counters[1], counters[2] = task.taskKernelMemory()
-		}
-		counters[3] = uint64(len(task.mapped)) * pageSize
-		if n >= 5 {
-			counters[4] = task.wiredBytes()
-		}
+		var residentPeak uint64
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		now := p.m.clock.ticks()
-		task.settleDirtyTime(now)
+		if task == nil {
+			// Only CPU time is available for launchd.
+			counters[0] = durationTicks(p.m.launchdCPU)
+		} else {
+			u := task.used()
+			counters[0] = durationTicks(u.user + u.system)
+			if n > 1 {
+				counters[1], counters[2] = task.taskKernelMemory()
+			}
+			counters[3] = uint64(len(task.mapped)) * pageSize
+			residentPeak = u.most
+			if n >= 5 {
+				counters[4] = task.wiredBytes()
+			}
+			task.settleDirtyTime(now)
+		}
 		var buf []byte
 		for i := 0; i < int(n); i++ {
 			var credit, debit, last, period uint64
@@ -146,7 +153,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 			if i < len(counters) {
 				credit = counters[i]
 				if i == 3 {
-					peak = u.most
+					peak = residentPeak
 				}
 			} else {
 				// Later entries vary by kernel. Use the release's template,

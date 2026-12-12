@@ -1,0 +1,10 @@
+type 6 flags 1 status 1 offset 0 guard 0
+short -12 fault -14 missing -3 bad name -22 other right -22
+types -22 -45 -102 -9
+after close status 0 same 1
+gone -22
+type 1 flags 10003 status 1 offset 3 guard 0
+short -12 fault -14 missing -3 bad name -22 other right -22
+types -22 -9 -102 -9
+after close status 0 same 1
+gone -22

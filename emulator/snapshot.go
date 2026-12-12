@@ -363,6 +363,7 @@ type snapFD struct {
 }
 
 type snapShared struct {
+	ShmName                         string
 	NamedEntry                      bool
 	OwnerID, LedgerTag, Volatility  uint32
 	Excluded, Purgeable, DebugEmpty bool
@@ -1144,6 +1145,7 @@ type snapNamedWaiter struct {
 }
 
 type snapNamedSem struct {
+	Name     string
 	ObjID    uint32
 	ID       uint64
 	Value    int
@@ -1430,6 +1432,7 @@ type snapshotMachine struct {
 	Uniques        uint64
 	Versions       uint32
 	SFI            forcedIdle
+	LaunchdCPU     time.Duration
 	LaunchdNice    int64
 	LaunchdUUID    *[16]byte
 	LaunchdPlat    *uint32
@@ -1443,6 +1446,7 @@ type snapTCPPort struct {
 }
 
 type snapStatus struct {
+	ShmAddr     uint64
 	ID          uint32
 	Flags       uint32
 	Descriptors int
@@ -2011,6 +2015,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.DiagnosticVal = *m.diagnostic
 	}
 	sm.SFI = m.sfi
+	sm.LaunchdCPU = m.launchdCPU
 	sm.LaunchdNice = m.launchdNice
 	if m.launchdUUID != nil {
 		u := *m.launchdUUID
@@ -3563,7 +3568,7 @@ func (e *snapEncoder) encodeSpans() []snapSpan {
 func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
-		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
+		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized, ShmName: s.shmName}
 		if o := s.owner; o != nil {
 			sh := &out[id-1]
 			sh.NamedEntry = true
@@ -3578,7 +3583,7 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 func (e *snapEncoder) encodeStatuses() []snapStatus {
 	out := make([]snapStatus, len(e.statusIDs))
 	for st, id := range e.statusIDs {
-		out[id-1] = snapStatus{ID: id, Flags: st.flags, Descriptors: st.descriptors, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
+		out[id-1] = snapStatus{ID: id, Flags: st.flags, Descriptors: st.descriptors, ShmAddr: st.shmAddr, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
 	}
 	return out
 }
@@ -3633,7 +3638,7 @@ func (e *snapEncoder) encodeNamedSems() []snapNamedSem {
 		for i, w := range s.waiters {
 			ws[i] = snapNamedWaiter{ProcID: e.procID(w.p), TID: e.threadID(w.t), Order: w.order}
 		}
-		out[id-1] = snapNamedSem{ObjID: id, ID: s.id, Value: s.value, Mode: s.mode, UID: s.uid, GID: s.gid, Waiters: ws}
+		out[id-1] = snapNamedSem{Name: s.name, ObjID: id, ID: s.id, Value: s.value, Mode: s.mode, UID: s.uid, GID: s.gid, Waiters: ws}
 	}
 	return out
 }
@@ -4072,6 +4077,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		m.diagnostic = &v
 	}
 	m.sfi = s.state.SFI
+	m.launchdCPU = s.state.LaunchdCPU
 	m.launchdNice = s.state.LaunchdNice
 	if s.state.LaunchdUUID != nil {
 		u := *s.state.LaunchdUUID
@@ -4325,20 +4331,24 @@ func (d *snapDecoder) decode() error {
 			m.shared = append(m.shared, s)
 		}
 		s.vmID = sh.VMID
+		s.shmName = sh.ShmName
 		s.refs, s.mode, s.uid, s.gid, s.sized = sh.Refs, sh.Mode, sh.UID, sh.GID, sh.Sized
 		d.shareds[sh.ID] = s
 	}
 	for name, shID := range sm.NamedShared {
 		m.named[name] = d.shared(shID)
+		if s := m.named[name]; s != nil {
+			s.shmName = name
+		}
 	}
 	for _, sp := range sm.Spans {
 		d.spans[sp.ID] = &span{of: d.shared(sp.SharedID), off: sp.Off, size: sp.Size, maxProt: sp.MaxProt}
 	}
 	for _, st := range sm.Statuses {
-		d.statuses[st.ID] = &status{flags: st.Flags, descriptors: st.Descriptors, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
+		d.statuses[st.ID] = &status{flags: st.Flags, descriptors: st.Descriptors, shmAddr: st.ShmAddr, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
 	}
 	for _, ns := range sm.NamedSems {
-		s := &namedSemaphore{id: ns.ID, value: ns.Value, mode: ns.Mode, uid: ns.UID, gid: ns.GID}
+		s := &namedSemaphore{name: ns.Name, id: ns.ID, value: ns.Value, mode: ns.Mode, uid: ns.UID, gid: ns.GID}
 		d.sems[ns.ObjID] = s
 	}
 	for _, tr := range sm.Terminals {
@@ -4545,6 +4555,9 @@ func (d *snapDecoder) decode() error {
 	}
 	for name, id := range sm.NamedSemsMap {
 		m.semaphores[name] = d.sems[id]
+		if s := m.semaphores[name]; s != nil {
+			s.name = name
+		}
 	}
 	for sid, tid := range sm.SessTerms {
 		m.sessionTerminals[sid] = d.ttys[tid]

@@ -40,6 +40,7 @@ devseek	tests/kernel/files	macos,ios
 fileioctl	tests/kernel/files	macos,ios
 accessfor	tests/kernel/files	macos,ios
 acls	tests/kernel/files	macos,ios
+launchcpu	tests/kernel/system	macos,ios
 systemledger	tests/kernel/system	macos,ios
 writeledger	tests/kernel/system	macos,ios
 wakeledger	tests/kernel/system	macos,ios
@@ -69,6 +70,12 @@ kqsignal	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
+procsem	tests/kernel/proc	macos,ios
+procshm	tests/kernel/proc	macos,ios
+fileportinfo	tests/kernel/proc	macos,ios
+fdvnode	tests/kernel/proc	macos,ios
+proccreds	tests/kernel/proc	macos,ios
+threadlist	tests/kernel/proc	macos,ios
 prockinds	tests/kernel/proc	macos,ios
 fdtablehigh	tests/kernel/proc	macos,ios
 listkinds	tests/kernel/proc	macos,ios

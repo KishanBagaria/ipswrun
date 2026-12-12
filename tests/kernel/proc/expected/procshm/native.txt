@@ -1,0 +1,16 @@
+new 1192 flags 3 status 2 type 3 mode 600 size 0 owner 1 addr 1 name 1 zero 1
+sized 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+duplicate 1192 flags 3 status 1 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+mapped 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+other 1192 flags 1 status 2 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+fileport 1192 flags 3 status 1 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+unmapped 1192 flags 3 status 3 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+port alone 1192 flags 3 status 0 type 3 mode 600 size 32768 owner 1 addr 1 name 1 zero 1
+short -1 errno 12
+fault -1 errno 14
+closed -1 errno 9
+port short -1 errno 12
+port fault -1 errno 14
+not fileport -1 errno 22
+wrong type -1 errno 9
+port wrong type -1 errno 9
