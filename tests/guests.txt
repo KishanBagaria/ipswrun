@@ -258,6 +258,7 @@ registered	tests/kernel/mach	macos,ios
 interest	tests/kernel/mach	macos,ios
 mapother	tests/kernel/mach	macos,ios
 registry	tests/kernel/mach	macos,ios
+regroot	tests/kernel/mach	macos,ios
 bootpolicy	tests/kernel/mach	macos,ios
 resources	tests/kernel/mach	macos
 resourcesroot	tests/kernel/mach	macos	--root

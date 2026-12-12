@@ -1,0 +1,4 @@
+OSKernelCPUType table 1 direct 1 bytes 0 size 4
+IODeviceMemory table 0 direct 0 bytes 0xe00002be size 4096
+IOInterruptControllers table 0 direct 0 bytes 0xe00002be size 4096
+IOInterruptSpecifiers table 0 direct 0 bytes 0xe00002be size 4096

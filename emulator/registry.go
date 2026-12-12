@@ -55,10 +55,13 @@ var (
 	deviceClasses  = []string{deviceClass, serviceClass, rootClass, "OSObject"}
 	serviceClasses = []string{serviceClass, rootClass, "OSObject"}
 	rootClasses    = []string{rootClass, "OSObject"}
-	// rootAbsent are properties of the registry root that only exist once a GUI session
-	// (WindowServer) or DriverKit extension sets them, or that IOKit queries before reading
-	// a class name (measured absent on macOS 27.2.1 and in XNU source).
-	rootAbsent = []string{"IOClassNameOverride", "IOConsoleUsers", "IOConsoleLocked", "IOUserClasses"}
+	// The registry root is an IORegistryEntry. IOService's memory and
+	// interrupt properties belong to devices below it (see regroot.c).
+	// Session and DriverKit properties require their respective providers.
+	rootAbsent = []string{
+		"IOClassNameOverride", "IOConsoleUsers", "IOConsoleLocked", "IOUserClasses",
+		"IODeviceMemory", "IOInterruptControllers", "IOInterruptSpecifiers",
+	}
 )
 
 type (
