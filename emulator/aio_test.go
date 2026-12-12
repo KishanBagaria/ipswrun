@@ -117,6 +117,14 @@ func TestAio(t *testing.T) {
 		if count, _ := p.userKqueueReadyCount(kq, p.m.clock.now()); count != 1 {
 			t.Errorf("ready count = %d", count)
 		}
+		for _, del := range []kevent{
+			{ident: notify, filter: filterAIO, flags: evDelete, udata: 77},
+			{ident: notify, filter: filterAIO, flags: evDelete | evSpecific, udata: 78},
+		} {
+			if got := p.changeNote(kq, del); got != -eNOENT {
+				t.Errorf("delete with flags %#x udata %d = %d", del.flags, del.udata, got)
+			}
+		}
 		events := p.pollNotes(kq, 2)
 		if len(events) != 1 || events[0] != (kevent{ident: notify, filter: filterAIO, flags: 0x1135, fflags: 1, udata: 77, ext: [4]uint64{0, 4}}) {
 			t.Errorf("completion = %+v", events)
@@ -220,8 +228,14 @@ func TestAioMachineLimit(t *testing.T) {
 		p.write(list, le64(cb))
 		// Model completed requests held by other processes without exhausting
 		// the native machine's shared queue.
+		procs := p.m.procs
+		defer func() { p.m.procs = procs }()
+		p.m.procs = procs[:len(procs):len(procs)]
 		for i := range aioMax / aioProcMax {
 			q := &Process{m: p.m, pid: p.pid + uint32(i) + 1, aio: make([]*aioEntry, aioProcMax)}
+			for j := range q.aio {
+				q.aio[j] = &aioEntry{cb: dataAddr + uint64(j)*aiocbSize}
+			}
 			p.m.procs = append(p.m.procs, q)
 		}
 		if got := p.result(t, "aio_read", cb); got != -eAGAIN {

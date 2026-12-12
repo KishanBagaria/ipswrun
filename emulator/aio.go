@@ -16,9 +16,10 @@ import (
 // So one asked is at once one done, there is none to cancel, and nobody waits for one that is
 // still going.
 //
-// One done stays the process's until aio_return takes it: until then its control block may not
-// be asked again (EAGAIN), and a process has 256 at most. A copy of the process (fork) has none
-// of them, nor has a program it starts.
+// A completion stays until aio_return or the kevent takes it. Closing the queue or deleting
+// its note leaves the request outstanding (filt_aiodetach, unlike filt_aioprocess, does not
+// remove it). Its control block cannot be reused (EAGAIN, aioreap.c) before exec or exit.
+// A process has 256 at most. A copy of the process (fork) has none of them.
 // limit(diverge): asynchronous I/O (aio_read[v], aio_write[v], aio_fsync, lio_listio) is done before the call returns, so aio_error never says EINPROGRESS and its signal comes before the call returns.
 type aioEntry struct {
 	cb       uint64 // where the process has its control block, which is its name
@@ -446,8 +447,10 @@ func sysLioListio(p *Process, a []uint64) int64 {
 		}
 		switch {
 		case mode == lioWait:
-			// No event is registered. A block marked SIGEV_KEVENT
-			// still rejects aio_return, as measured.
+			// Only registration checks the descriptor beyond its range.
+			// WAIT registers nothing, even for an ordinary or closed fd.
+			// A block marked SIGEV_KEVENT still rejects aio_return and
+			// reuse (aioreap.c), so retain its filter.
 			q.queueFD = 0
 		case queueFD != 0 && q.queueFD != 0:
 			return -eINVAL

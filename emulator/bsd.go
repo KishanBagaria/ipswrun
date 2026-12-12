@@ -71,6 +71,7 @@ func init() {
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "settimeofday": {2, sysSettimeofday}, "adjtime": {2, sysAdjtime}, "ntp_gettime": {1, sysNtpGettime}, "ntp_adjtime": {1, sysNtpAdjtime}, "setprivexec": {1, sysSetprivexec}, "pid_suspend": {1, sysPidSuspend}, "pid_resume": {1, sysPidResume}, "pid_shutdown_sockets": {2, sysPidShutdownSockets}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
+		"necp_match_policy": {3, sysNecpMatchPolicy}, "thread_selfcounts": {3, sysThreadSelfcounts},
 		"searchfs":  {6, sysSearchfs},
 		"telemetry": {6, sysTelemetry}, "register_uexc_handler": {0, sysRegisterUEXC},
 		"netagent_trigger": {2, sysNetagentTrigger}, "net_qos_guideline": {2, sysNetQoSGuideline},

@@ -217,7 +217,17 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	if c.filter == filterMachport {
 		c.ident = uint64(uint32(c.ident)) // mach_port_name_t is 32-bit, as measured on macOS 27.2.1
 	}
-	at := slices.IndexFunc(q.notes, func(n *knote) bool { return n.event.ident == c.ident && n.event.filter == c.filter })
+	at := slices.IndexFunc(q.notes, func(n *knote) bool {
+		if n.event.ident != c.ident || n.event.filter != c.filter {
+			return false
+		}
+		// AIO and LIO completions are registered with EV_UDATA_SPECIFIC.
+		// EV_DELETE must name that same note, including its udata (aioreap.c).
+		if c.filter == filterAIO || c.filter == filterLIO {
+			return c.flags&evSpecific != 0 && n.event.udata == c.udata
+		}
+		return true
+	})
 	switch {
 	case c.flags&evDelete != 0:
 		if at < 0 {

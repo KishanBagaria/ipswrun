@@ -337,6 +337,9 @@ nexusopts	tests/kernel/system	macos,ios
 nexusctl	tests/kernel/system	macos,ios
 sfi	tests/kernel/system	macos,ios
 netrequests	tests/kernel/sockets	macos,ios
+necpmatch	tests/kernel/sockets	macos,ios
 searchfs	tests/kernel/files	macos,ios
+aioreap	tests/kernel/files	macos,ios
 telemetry	tests/kernel/system	macos,ios
+selfcounts	tests/kernel/system	macos,ios
 uexc	tests/kernel/system	macos,ios

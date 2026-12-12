@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "kind 0 empty 45 sentinel 42 null 45 bad 45 readonly 45\nkind 1 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 2 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 3 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 4 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 5 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 6 empty 0 sentinel 42 null 0 bad 14 readonly 14\nkind 7 empty 45 sentinel 42 null 45 bad 45 readonly 45\nunknown 45 high bits 0\n",
+  "version": "27.2.1"
+}

@@ -1,0 +1,9 @@
+kind 0 empty 45 sentinel 42 null 45 bad 45 readonly 45
+kind 1 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 2 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 3 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 4 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 5 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 6 empty 0 sentinel 42 null 0 bad 14 readonly 14
+kind 7 empty 45 sentinel 42 null 45 bad 45 readonly 45
+unknown 45 high bits 0

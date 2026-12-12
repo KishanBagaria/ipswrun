@@ -1,0 +1,15 @@
+close 0/0 error 0/0 return -1/22 reuse -1/35
+delete 0/0 delete 0/0 error 0/0 return -1/22 reuse -1/35
+wrong udata 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35
+delete list 0/0 delete 0/0 error 0/0 return -1/22 reuse -1/35
+plain delete list 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35
+plain delete 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35
+wait queue 0/0 error 0/0 return -1/22 reuse -1/35
+wait block file 0/0 error 0/0 return -1/22 reuse -1/35
+wait block closed 0/0 error 0/0 return -1/22 reuse -1/35
+wait list file 0/0 error 0/0 return 1/0 reuse 0/0 error 0/0 return 1/0
+wait list closed 0/0 error 0/0 return 1/0 reuse 0/0 error 0/0 return 1/0
+empty wait 0/0
+empty nowait 0/0
+nowait block file -1/9
+nowait list closed -1/9

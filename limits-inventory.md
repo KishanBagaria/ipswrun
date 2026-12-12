@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 453 / 466 implemented (13 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 455 / 466 implemented (11 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 68 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 769 sites across 99 files |
-| Structured `// limit(...)` annotations | 144 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 772 sites across 101 files |
+| Structured `// limit(...)` annotations | 145 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-13 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+11 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `373` ledger, `424` __mac_mount, `460` necp_match_policy, `489` mremap_encrypted, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `526` fmount
+`167` mount, `185` panic_with_data, `373` ledger, `424` __mac_mount, `489` mremap_encrypted, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `526` fmount
 
 ## Unimplemented Mach traps
 
@@ -125,6 +125,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
+| [`emulator/necpmatch.go`](emulator/necpmatch.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
@@ -144,6 +145,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/routesocket.go`](emulator/routesocket.go) | 10 | unimplemented |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 3 | unimplemented |
+| [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
 | [`emulator/semaphores.go`](emulator/semaphores.go) | 1 | unimplemented |
 | [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
@@ -1115,6 +1117,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/necpmatch.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysNecpMatchPolicy` | `unimplemented` | necp_match_policy requiring an outside route lookup |
+| `sysNecpMatchPolicy` | `unimplemented` | necp_match_policy with policies in a session |
+
+</details>
+
+<details>
 <summary><code>emulator/netagents.go</code> (1)</summary>
 
 | Function | Kind | Message |
@@ -1387,6 +1399,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSearchfs` | `unimplemented` | searchfs count fault restart |
 | `sysSearchfs` | `unimplemented` | searchfs options or attributes |
 | `volumeSearch.walk` | `unimplemented` | searchfs cursor depth |
+
+</details>
+
+<details>
+<summary><code>emulator/selfcounts.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `sysThreadSelfcounts` | `unimplemented` | thread_selfcounts hardware performance counters |
 
 </details>
 
@@ -1860,6 +1881,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
+| `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
 | `unmeasured` | [`emulator/pg_darwin_arm64.go`](emulator/pg_darwin_arm64.go) | the display a guest is given is 1920 by 1080 pixels at 60 Hz, which is what Apple's Virtualization framework documents as a Mac guest's default; the size in millimetres and the name are left as the host's framework has them |

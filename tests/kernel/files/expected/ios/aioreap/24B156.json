@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "close 0/0 error 0/0 return -1/22 reuse -1/35\ndelete 0/0 delete 0/0 error 0/0 return -1/22 reuse -1/35\nwrong udata 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35\ndelete list 0/0 delete 0/0 error 0/0 return -1/22 reuse -1/35\nplain delete list 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35\nplain delete 0/0 delete -1/2 error 0/0 return -1/22 reuse -1/35\nwait queue 0/0 error 0/0 return -1/22 reuse -1/35\nwait block file 0/0 error 0/0 return -1/22 reuse -1/35\nwait block closed 0/0 error 0/0 return -1/22 reuse -1/35\nwait list file 0/0 error 0/0 return 1/0 reuse 0/0 error 0/0 return 1/0\nwait list closed 0/0 error 0/0 return 1/0 reuse 0/0 error 0/0 return 1/0\nempty wait 0/0\nempty nowait 0/0\nnowait block file -1/9\nnowait list closed -1/9\n",
+  "version": "27.2.1"
+}

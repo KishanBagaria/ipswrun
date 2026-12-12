@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "null parameters: errno 22\nnull result: errno 22\nempty: errno 22\ntoo long: errno 22\nwide length: errno 22\nbad parameters: errno 14\nbad result: errno 14\nshort header: 688 bytes, policy id set\nzero length value: 688 bytes, policy id set, same\nmaximum: 688 bytes, policy id set, same\ntruncated address: 688 bytes, policy id set, same\ninvalid address family: 688 bytes, policy id set, same\nunknown parameter: 688 bytes, policy id set, same\n",
+  "version": "27.2.1"
+}
