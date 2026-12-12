@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 728 sites across 115 files |
-| Structured `// limit(...)` annotations | 201 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 716 sites across 115 files |
+| Structured `// limit(...)` annotations | 203 |
 | Source-comment epistemic caveats | 188 (75 source-only, 11 sip-off, 20 ios-unmeasured, 81 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -84,7 +84,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
-| [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
+| [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
@@ -483,31 +483,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/control.go</code> (22)</summary>
+<summary><code>emulator/control.go</code> (10)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.controlConnect` | `unimplemented` | a connect to another kind of address or to a connection of its choosing |
-| `Process.controlConnect` | `unimplemented` | a connect to the part numbered %d |
-| `Process.controlConnect` | `unimplemented` | a connect with an address of another size |
 | `Process.controlIoctl` | `unimplemented` | an ioctl |
 | `Process.controlIoctl` | `unimplemented` | the number of the part <call> |
-| `Process.controlPeer` | `unimplemented` | getpeername before it is connected |
-| `Process.controlReceive` | `unimplemented` | a receive that waits with nothing asked |
-| `Process.controlReceive` | `unimplemented` | a receive with unmeasured flags |
 | `Process.controlSend` | `unimplemented` | a request about a destination that is not this machine's by an interface: from which address it would be reached is the host's to say, which is not built |
 | `Process.controlSend` | `unimplemented` | a request for the interface %d |
-| `Process.controlSend` | `unimplemented` | a request of more than 36 bytes |
-| `Process.controlSend` | `unimplemented` | a send with flags |
 | `Process.controlSend` | `unimplemented` | the request %d of %d bytes to the network's agents |
-| `kernControl.accept` | `unimplemented` | accept |
-| `kernControl.bind` | `unimplemented` | bind |
+| `Process.controlSetup` | `unimplemented` | a request for the part numbered %d |
 | `kernControl.getsockopt` | `unimplemented` | getsockopt of an option |
-| `kernControl.listen` | `unimplemented` | listen |
-| `kernControl.sendmsg` | `unimplemented` | sendmsg |
 | `kernControl.setsockopt` | `unimplemented` | a receive timeout beyond the clock's range |
 | `kernControl.setsockopt` | `unimplemented` | setsockopt |
-| `kernControl.shutdown` | `unimplemented` | shutdown |
 | `kernControl.trySend` | `unimplemented` | a send that waited |
 
 </details>
@@ -1962,6 +1950,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/clone.go`](emulator/clone.go) | XNU clonefile_internal permits only root to copy ownership. Native clone tests run unprivileged. |
+| `unmeasured` | [`emulator/control.go`](emulator/control.go) | XNU netagent_ctl_getopt and netagent_ctl_setopt reject a nil session after bind without connect. |
+| `unmeasured` | [`emulator/control.go`](emulator/control.go) | ctl_setup_kctl stops the automatic search at ctl_maxunit (65536). |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |

@@ -563,6 +563,7 @@ type snapSocket struct {
 }
 
 type snapKernControl struct {
+	BoundOnly   bool
 	Nstat       nstatWatch
 	ReceiveTime time.Duration
 	Part        uint32
@@ -1383,7 +1384,6 @@ type snapshotMachine struct {
 	BoundSockets   []snapHostFileKV[uint32]
 	TCPPorts       map[uint16]*snapTCPPort
 	TCPListeners   map[snapTCPSlot]uint32
-	ControlUnits   uint32
 	TCPTried6      uint32
 	TCPMade6       uint32
 	TCPTried       uint32
@@ -1952,7 +1952,6 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		MatchStarted:      slices.Sorted(maps.Keys(m.matchStarted)),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
-		ControlUnits:      m.controlUnits,
 		TCPTried6:         m.tcpTried6,
 		TCPMade6:          m.tcpMade6,
 		TCPTried:          m.tcpTried,
@@ -2863,6 +2862,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 
 func (e *snapEncoder) encodeKernControl(kc *kernControl) *snapKernControl {
 	out := &snapKernControl{
+		BoundOnly:   kc.boundOnly,
 		Nstat:       kc.nstat.clone(),
 		ReceiveTime: kc.receiveTime,
 		Part:        kc.part,
@@ -4045,7 +4045,6 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		socketJobs:           map[*socket]*SocketJob{},
 		tcpPorts:             map[uint16]*tcpPort{},
 		tcpListeners:         map[tcpSlot]*socket{},
-		controlUnits:         s.state.ControlUnits,
 		tcpTried6:            s.state.TCPTried6,
 		tcpMade6:             s.state.TCPMade6,
 		tcpTried:             s.state.TCPTried,
@@ -4616,6 +4615,9 @@ func (d *snapDecoder) decode() error {
 	// Sockets.
 	for _, sk := range sm.Sockets {
 		d.decodeSocket(&sk)
+		if c, ok := d.sockets[sk.ID].proto.(*kernControl); ok && !sk.Gone && c.unit != 0 {
+			m.reserveControlUnit(c)
+		}
 	}
 	for _, c := range m.agentSessions {
 		if c.agentSocket == nil {
@@ -5252,7 +5254,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	case "kernControl":
 		if sk.Control != nil {
 			kc := d.decodeKernControl(sk.Control)
-			if kc.part == agentsID {
+			if kc.part == agentsID && !kc.boundOnly {
 				kc.agentSocket = s
 			} else if kc.nstat.Providers != 0 {
 				d.m.nstatWatch(s)
@@ -5278,7 +5280,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 }
 
 func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
-	kc := &kernControl{nstat: skc.Nstat.clone(), receiveTime: skc.ReceiveTime, part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
+	kc := &kernControl{boundOnly: skc.BoundOnly, nstat: skc.Nstat.clone(), receiveTime: skc.ReceiveTime, part: skc.Part, unit: skc.Unit, holds: skc.Holds, manyAgents: skc.ManyAgents}
 	if kc.part == agentsID {
 		if prev := d.agentUnits[kc.unit]; prev != nil {
 			return prev

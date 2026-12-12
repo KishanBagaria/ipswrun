@@ -122,7 +122,7 @@ type Machine struct {
 	sockets              map[hostFile]*socket              // the sockets guests have bound to names there (see sysBind)
 	tcpPorts             map[uint16]*tcpPort               // who has each TCP port of this machine (see tcp.go)
 	tcpListeners         map[tcpSlot]*socket               // the TCP sockets that listen, by port
-	controlUnits         uint32                            // how many connections to a part of the kernel were made (see control.go)
+	controlUnits         map[[2]uint32]bool                // reserved controller ID and unit pairs (see control.go)
 	tcpTried6, tcpMade6  uint32                            // and to ::1
 	outsideAsked         bool                              // the host was asked for its way out (outside.go)
 	outsideIs            *outsideInterface

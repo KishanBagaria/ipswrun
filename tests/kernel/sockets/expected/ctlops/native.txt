@@ -1,0 +1,76 @@
+name -102 peer -57 listen -102 accept -22
+options 2 0 -42 0 0 0 0 0 0 control -22 other -22
+poll 1
+resize 0 holds 1024
+flag 0 send -57 receive -57 marks 0 left -57
+flag 0x80 send -57 receive -57 marks 0 left -57
+flag 0x2 send -57 receive -57 marks 0 left -57
+flag 0x1 send -102 receive -102 marks 0 left -57
+flag 0x8 send -57 receive -57 marks 0 left -57
+flag 0x40 send -57 receive -57 marks 0 left -57
+flag 0x4 send -57 receive -57 marks 0 left -57
+flag 0x20000 send -57 receive -57 marks 0 left -57
+flag 0x40000 send -1 receive -57 marks 0 left -57
+address -57 reply -57 sendto -57 reply -57
+unreadable control -14
+control 0 send -22 reply -57
+control 8 send -22 reply -57
+control 16 send -57 reply -57
+size 0 send -57 reply -57
+size 35 send -57 reply -57
+size 37 send -57 reply -57
+size 2048 send -57 reply -57
+size 2049 send -57 reply -57
+shutdown -1 -22
+shutdown 0 -57
+shutdown 1 -57
+shutdown 2 -57
+address ptr 0 bind -39 connect -22
+address ptr 1 bind -14 connect -14
+address length 0 bind -22 connect -22
+address length 1 bind -22 connect -22
+address length 2 bind -22 connect -22
+address length 16 bind -22 connect -22
+address length 31 bind -22 connect -22
+address length 33 bind -22 connect -22
+address length 256 bind -63 connect -63
+bind -22
+name -102 peer -57 listen -102 accept -22
+options 2 0 -42 2048 8192 2048 1 0 0 control -45 other -22
+poll 0
+connect 0
+name -102 peer 1 listen -22 accept -22
+options 2 0 -42 2048 8192 2048 1 0 0 control -45 other -22
+poll 4
+collision -16
+again -56 bind -22
+flag 0 send 36 receive 56 marks 0x88 left -35
+flag 0x80 send 36 receive 56 marks 0x88 left -35
+flag 0x2 send 36 receive 56 marks 0x8a left 56
+flag 0x1 send -102 receive -102 marks 0 left -35
+flag 0x8 send 36 receive 56 marks 0x88 left -35
+flag 0x40 send 36 receive 56 marks 0xc8 left -35
+flag 0x4 send 36 receive 56 marks 0x8c left -35
+flag 0x20000 send 36 receive 56 marks 0x20088 left -35
+flag 0x40000 send -1 receive -35 marks 0 left -35
+address 36 reply 56 sendto 36 reply 56
+unreadable control -14
+control 0 send -22 reply -35
+control 8 send -22 reply -35
+control 16 send 36 reply 56
+size 0 send -22 reply -35
+size 35 send -22 reply -35
+size 37 send 37 reply 56
+size 2048 send 2048 reply 56
+size 2049 send -40 reply -35
+shutdown 2 -102
+shutdown 1 -102
+shutdown 0 -57
+name -102 peer 1 listen -22 accept -22
+options 2 0 -42 2048 0 2048 0 0 0 control -45 other -22
+poll 17
+reuse 0
+same unit 1
+other family 0 peer 1
+statistics 0
+write shutdown -102 read shutdown 0
