@@ -116,8 +116,8 @@ func sysLedger(p *Process, a []uint64) int64 {
 	case cmd == template:
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		p.write(out, records[:n*ledgerRecordSize])
-	case n > 3 || task == nil:
-		p.unimplemented("ledger entries beyond tkm_shared or for a system task", a)
+	case n > 5 || task == nil:
+		p.unimplemented("ledger entries beyond wired_mem or for a system task", a)
 		return -eNOSYS
 	default:
 		// sched_prim.c credits the task in absolute ticks, despite
@@ -125,16 +125,29 @@ func sysLedger(p *Process, a []uint64) int64 {
 		// refilled, so last_refill is absolute time in nanoseconds.
 		// limit(diverge): ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry.
 		u := task.used()
-		credits := [3]uint64{durationTicks(u.user + u.system)}
+		credits := [5]uint64{durationTicks(u.user + u.system)}
 		if n > 1 {
 			credits[1], credits[2] = task.taskKernelMemory()
 		}
-		now := uint64(tickDuration(int64(p.m.clock.ticks())))
+		// phys_mem and wired_mem expose net credits. As in XNU task.c,
+		// the resident balance and lifetime peak also back task_info.
+		credits[3] = uint64(len(task.mapped)) * pageSize
+		if n == 5 {
+			credits[4] = task.wiredBytes()
+		}
+		now := p.m.clock.ticks()
 		var buf []byte
-		for _, credit := range credits[:n] {
-			buf = append(buf, le64(credit, credit, 0, math.MaxInt64, 0, now)...)
+		for i, credit := range credits[:n] {
+			peak, last := uint64(math.MaxUint64), uint64(0)
+			if i == 3 {
+				// In ledger.h le_interval_max overlays le_last_refill.
+				// No guest operation resets the interval maximum.
+				peak, last = u.most, u.most
+			}
+			elapsed := uint64(tickDuration(int64(now - last)))
+			buf = append(buf, le64(credit, credit, 0, math.MaxInt64, 0, elapsed)...)
 			if cmd == entryV2 {
-				buf = append(buf, le64(math.MaxUint64, 0, 0, 0, 0)...)
+				buf = append(buf, le64(peak, 0, 0, 0, 0)...)
 			}
 		}
 		p.write(out, buf)

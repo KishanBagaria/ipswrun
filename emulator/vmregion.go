@@ -15,7 +15,7 @@ import "slices"
 //   - a file's region starts where in the file it was mapped; memory of no file starts as far
 //     into its mapping as it lies, until it is first touched, and from then where the region
 //     touched began;
-//   - the name of what it maps is no port, and it is never said to be shared or wired.
+//   - the name of what it maps is no port.
 //
 // A Mac's kernel makes one region of neighbours that are alike, and here each mapping is its
 // own: a program that maps side by side finds more regions here.
@@ -82,7 +82,7 @@ func (p *Process) regionBasicInfo(addr uint64) (*region, []byte) {
 	if at.shared != nil {
 		into = at.off
 	}
-	return at, slices.Concat(le32(at.prot(), most, inherit, shared, 0), le64(into), le32(at.behavior, 0))[:36]
+	return at, slices.Concat(le32(at.prot(), most, inherit, shared, 0), le64(into), le32(at.behavior, uint32(at.userWires)))[:36]
 }
 
 // migVMRegionRecurse is mach_vm_region_recurse (4815): returns vm_region_submap_short_info_64
@@ -204,9 +204,9 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		info[31] = shareMode
 		le.PutUint32(info[32:], 0) // is_submap
 		le.PutUint32(info[36:], at.behavior)
-		le.PutUint32(info[40:], 0) // object_id
-		le.PutUint16(info[44:], 0) // user_wired_count
-		le.PutUint16(info[46:], 0) // flags
+		le.PutUint32(info[40:], 0)            // object_id
+		le.PutUint16(info[44:], at.userWires) // user_wired_count
+		le.PutUint16(info[46:], 0)            // flags
 	} else {
 		// struct vm_region_submap_info_64 (up to 84 bytes, #pragma pack(4))
 		full := make([]byte, v3Words*4)
@@ -225,12 +225,25 @@ func migVMRegionRecurse(p *Process, body []byte) migReply {
 		full[47] = shareMode
 		le.PutUint32(full[48:], 0) // is_submap
 		le.PutUint32(full[52:], at.behavior)
-		le.PutUint32(full[56:], 0) // object_id
-		le.PutUint16(full[60:], 0) // user_wired_count
-		le.PutUint16(full[62:], 0) // flags
+		le.PutUint32(full[56:], 0)            // object_id
+		le.PutUint16(full[60:], at.userWires) // user_wired_count
+		le.PutUint16(full[62:], 0)            // flags
 		// v1 (64..68): pages_reusable = 0
 		// v2 (68..76): object_id_full = 0
-		// v3 (76..84): pages_wired, wire_tag, padding = 0
+		// v3 counts wired pages of the backing object even across
+		// protection and wire-count splits (wireledger.c).
+		if outWords >= v3Words {
+			var wired uint64
+			for _, r := range p.regions {
+				if r.userWires != 0 && (at == r || at.shared != nil && at.shared == r.shared || at.vmID != 0 && at.vmID == r.vmID) {
+					wired += r.end - r.start
+				}
+			}
+			if wired != 0 {
+				le.PutUint32(full[76:], uint32(wired/pageSize))
+				le.PutUint16(full[80:], 24) // VM_KERN_MEMORY_MLOCK
+			}
+		}
 		info = full[:outWords*4]
 	}
 	return migData(slices.Concat(le64(at.start, at.end-at.start), le32(depth, outWords), info))

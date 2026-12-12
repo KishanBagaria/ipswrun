@@ -42,22 +42,30 @@ func (m *Machine) nstatMulticast(s *socket) {
 // nstat_client_handle_query_request. Individual reports echo the context.
 // An all-source poll sends the latest additions first, aggregating reports
 // with zero context and finishing with one success carrying the caller's tag.
-func (p *Process) nstatCounts(s *socket, refs map[uint64]uint64, ref, context uint64) uint32 {
+func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint32 {
 	const reportSize = 144 // nstat_msg_src_counts, including 112 bytes of nstat_counts
 	all := ref == ^uint64(0)
-	excluded := s.proto.(*kernControl).nstat.Excluded
+	w := &s.proto.(*kernControl).nstat
 	byRef := make(map[uint64]uint64)
-	for id, source := range refs {
-		if (all || source == ref) && excluded&(1<<p.m.nstatSources[id]) == 0 {
+	for id, source := range w.Refs {
+		if (all || source == ref) && w.Excluded&(1<<p.m.nstatSources[id]) == 0 {
 			byRef[source] = id
 		}
 	}
 	if !all && len(byRef) == 0 {
 		return eNOENT
 	}
-	if len(byRef)*reportSize > 4096 { // NSTAT_MAX_MSG_SIZE
-		p.controlStops(s, "network counts spanning multiple messages", nil)
-		return eNOSYS
+	if flags&2 != 0 { // NSTAT_MSG_HDR_FLAG_CONTINUATION
+		// QUERY_CONTINUATION_SRC_COUNT counts even a suppressed zero-byte
+		// report. At the limit, XNU requires another poll with this context.
+		limit := 100
+		if p.cache.Platform.Embedded() {
+			limit = 50
+		}
+		if !all || context == 0 || len(byRef) >= limit {
+			p.controlStops(s, "network counts requiring query continuation state", nil)
+			return eNOSYS
+		}
 	}
 	tag := context
 	if all {
@@ -70,7 +78,8 @@ func (p *Process) nstatCounts(s *socket, refs map[uint64]uint64, ref, context ui
 		copy(msg, le64(tag))
 		copy(msg[8:], le32(10004, reportSize))
 		copy(msg[16:], le64(source))
-		switch provider := p.m.nstatSources[id]; {
+		provider := p.m.nstatSources[id]
+		switch {
 		case provider == nstatUDP && !p.m.cfg.Network && !p.m.udpCounts[id].Multicast:
 			// IFNET_COUNT_TYPE classifies loopback as untracked.
 			c := p.m.udpCounts[id]
@@ -83,10 +92,22 @@ func (p *Process) nstatCounts(s *socket, refs map[uint64]uint64, ref, context ui
 			p.controlStops(s, "network counts outside isolated unicast UDP or idle TCP", []uint64{source})
 			return eNOSYS
 		}
+		// nstat_client_send_counts returns EAGAIN for an individual
+		// zero-byte source. An all-source poll skips it and continues.
+		if w.Nonzero&(1<<provider) != 0 && le.Uint64(msg[40:]) == 0 && le.Uint64(msg[56:]) == 0 {
+			if !all {
+				return eAGAIN
+			}
+			continue
+		}
 		reports = append(reports, msg...)
 	}
-	if len(reports) != 0 {
-		p.nstatQueue(s, reports)
+	// nstat_accumulate_msg allocates one NSTAT_MAX_MSG_SIZE (4096)
+	// cluster at a time and flushes before splitting a record. A single
+	// query can deliver several datagrams before the one success reply.
+	const batch = (4096 / reportSize) * reportSize
+	for chunk := range slices.Chunk(reports, batch) {
+		p.nstatQueue(s, chunk)
 	}
 	if all {
 		p.nstatQueue(s, append(le64(context), le32(0, 16)...))

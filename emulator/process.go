@@ -161,6 +161,7 @@ const (
 
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
+	userWires  uint16 // nested user mlock requests on this map entry
 	vmID       uint32 // identity of the backing object, retained across protection splits
 	noRead     bool   // it may never be read (max_protection lacks VM_PROT_READ)
 	readOnly   bool   // it may never be written: shared memory with a name that was opened to read only

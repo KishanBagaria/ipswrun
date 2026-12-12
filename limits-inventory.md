@@ -13,9 +13,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 99 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 793 sites across 109 files |
-| Structured `// limit(...)` annotations | 174 |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 792 sites across 109 files |
+| Structured `// limit(...)` annotations | 176 |
 | Source-comment epistemic caveats | 210 (85 source-only, 11 sip-off, 21 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -87,7 +87,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 17 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -532,7 +532,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (17)</summary>
+<summary><code>emulator/files.go</code> (16)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -551,7 +551,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysChroot` | `unimplemented` | chroot as root |
 | `sysFcntl` | `unimplemented` | fcntl request %d |
 | `sysFcntl` | `unimplemented` | fcntl request 84 by a program that may handle dataless files |
-| `sysFpathconf` | `unimplemented` | fpathconf of a pipe, a socket or a kqueue, of a limit that was not measured |
 | `sysFsgetpathExt` | `unimplemented` | fsgetpath_ext with flags %#x |
 
 </details>
@@ -1035,7 +1034,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `sysLedger` | `unimplemented` | ledger ID of a system task |
-| `sysLedger` | `unimplemented` | ledger entries beyond tkm_shared or for a system task |
+| `sysLedger` | `unimplemented` | ledger entries beyond wired_mem or for a system task |
 | `sysLedger` | `unimplemented` | ledger template unavailable: <call> |
 
 </details>
@@ -1239,7 +1238,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.nstatCounts` | `unimplemented` | network counts outside isolated unicast UDP or idle TCP |
-| `Process.nstatCounts` | `unimplemented` | network counts spanning multiple messages |
+| `Process.nstatCounts` | `unimplemented` | network counts requiring query continuation state |
 
 </details>
 
@@ -1857,11 +1856,11 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties are serialized in this order and without the ID attributes |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a process that has set SKIP_MTIME_UPDATE (fileproviderd) still moves the modification time of a file it writes: the times are the host's, and where the file system leaves them is not in the kernel's source. |
-| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
@@ -1943,6 +1942,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
+| `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
@@ -1955,6 +1955,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |

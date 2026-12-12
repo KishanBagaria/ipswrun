@@ -67,6 +67,7 @@ func (p *Process) shareRegion(r *region) int64 {
 // or one of its own that starts with what the shared memory holds now.
 func (r *region) inherited() *region {
 	copied := *r
+	copied.userWires = 0
 	switch r.inheritance() {
 	case inheritNone:
 		return nil

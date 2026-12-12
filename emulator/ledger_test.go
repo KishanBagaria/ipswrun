@@ -37,7 +37,7 @@ func TestLedgerUnmodeledData(t *testing.T) {
 			n                     uint32
 		}{
 			{0, uint64(p.pid), out, 0, 0},
-			{1, uint64(p.pid), out, count, 4},
+			{1, uint64(p.pid), out, count, 6},
 			{2, out, count, 0, 6},
 			{4, uint64(p.pid), out, count, 0x7fffffff},
 		} {
@@ -117,4 +117,25 @@ func TestTaskKernelMemory(t *testing.T) {
 	check(4)
 	p.mapTaskPage(1 << 39 / pageSize)
 	check(5)
+}
+
+func TestWireRanges(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const base = dataAddr + 4*pageSize
+		p.rlimits = map[uint64][2]uint64{rlimitMemlock: {pageSize, rlimInfinity}}
+		if got := p.memLock(base, 1, true); got != 0 {
+			t.Fatalf("wire: %d", got)
+		}
+		if got := p.memLock(base, 2*pageSize, true); got != -eAGAIN {
+			t.Fatalf("over limit: %d", got)
+		}
+		r, info := p.regionBasicInfo(base)
+		if r.userWires != 1 || le.Uint16(info[32:]) != 1 || p.wiredBytes() != pageSize || r.inherited().userWires != 0 {
+			t.Fatal("failed wire changed count or fork inherited locks")
+		}
+		if got := p.memLock(base, 1, false); got != 0 || p.wiredBytes() != 0 {
+			t.Fatalf("unwire: %d", got)
+		}
+	})
 }

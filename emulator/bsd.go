@@ -977,7 +977,7 @@ func sysSetauid(p *Process, a []uint64) int64 {
 // as in XNU bsd/vm/vm_unix.c and measured on macOS 27.2.1: zero length is 0; address wraparound
 // is EINVAL; ranges past user VA limit are ENOMEM; mlock exceeding wired limit is EPERM (non-root)
 // or ENOMEM (root) while munlock is ENOMEM. Guest pages are backed in host RAM and never paged out.
-// limit(diverge): mlock and munlock do not pin host memory or enforce a per-task wire limit (beyond guestMemory); VM_MAP_WIRE_HOLESOK returning 0 on unmapped VA holes matches macOS 27.2.1.
+// limit(diverge): Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings.
 func sysMlock(p *Process, a []uint64) int64   { return p.memLock(a[0], a[1], true) }
 func sysMunlock(p *Process, a []uint64) int64 { return p.memLock(a[0], a[1], false) }
 
@@ -1006,7 +1006,74 @@ func (p *Process) memLock(addr, size uint64, lock bool) int64 {
 		}
 		return -eNOMEM
 	}
+	// vm_map_wire_kernel checks the soft limit only on an entry's
+	// first wire. Validate the whole request before changing counts.
+	if p.forbidden(start, end, 0) != 0 {
+		return -eNOMEM
+	}
+	if lock {
+		used := p.wiredBytes()
+		total := uint64(pagesWired * pageSize)
+		for _, q := range p.m.live() {
+			total += q.wiredBytes()
+		}
+		ceiling := p.userWireLimit()
+		for _, r := range p.overlaps(start, end) {
+			if r.userWires == 65535 {
+				return -eNOMEM
+			}
+			if r.userWires == 0 {
+				add := min(end, r.end) - max(start, r.start)
+				used += add
+				total += add
+				if used > min(ceiling, p.rlimit(rlimitMemlock)[0]) || total > ceiling {
+					return -eAGAIN
+				}
+			}
+		}
+	}
+	if lock || p.findRegion(start).userWires != 0 {
+		p.split(start)
+	}
+	if lock || p.findRegion(end-1).userWires != 0 {
+		p.split(end)
+	}
+	if lock {
+		for a := start; a < end; a += pageSize {
+			if !p.isMapped(a) && !p.materialize(a) {
+				return -eNOMEM
+			}
+			delete(p.along, a/pageSize)
+		}
+	}
+	for _, r := range p.overlaps(start, end) {
+		if lock {
+			r.userWires++
+		} else if r.userWires != 0 {
+			r.userWires--
+		}
+	}
 	return 0
+}
+
+// kmem_set_user_wire_limits indexes wire_limit_percents by log2(RAM)
+// minus 32. The 8 GiB guest uses slot 1, below the 32 GiB reserve cap.
+// limit(unmeasured): XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%).
+func (p *Process) userWireLimit() uint64 {
+	if p.cache.Platform.Embedded() {
+		return guestMemory * 80 / 100
+	}
+	return guestMemory * 73 / 100
+}
+
+func (p *Process) wiredBytes() uint64 {
+	var total uint64
+	for _, r := range p.regions {
+		if r.userWires != 0 {
+			total += r.end - r.start
+		}
+	}
+	return total
 }
 
 // sysAuditon is auditon(command, data, length): the audit system's settings, asked for and set.
@@ -2137,12 +2204,13 @@ func sysSetpriority(p *Process, a []uint64) int64 {
 }
 
 const (
-	rlimInfinity = 1<<63 - 1
-	rlimitStack  = 3
-	rlimitNproc  = 7
-	rlimitNofile = 8
-	rlimitCount  = 9      // RLIM_NLIMITS
-	rlimitPOSIX  = 0x1000 // _RLIMIT_POSIX_FLAG: refuse, rather than clamp, a soft limit too high
+	rlimInfinity  = 1<<63 - 1
+	rlimitStack   = 3
+	rlimitMemlock = 6
+	rlimitNproc   = 7
+	rlimitNofile  = 8
+	rlimitCount   = 9      // RLIM_NLIMITS
+	rlimitPOSIX   = 0x1000 // _RLIMIT_POSIX_FLAG: refuse, rather than clamp, a soft limit too high
 )
 
 // rlimit is a resource's {soft, hard} limit: what setrlimit made it, or what a process launchd
@@ -3561,6 +3629,9 @@ var sysctlFormats = map[string]struct {
 	"sysctl.proc_native":                        {0x80e00002, "I"},
 	"sysctl.proc_translated":                    {0x80e00002, "I"},
 	"vm.pagesize":                               {0x80e00002, "I"},
+	"vm.user_wire_limit":                        {0xc0e00004, "Q"},
+	"vm.global_user_wire_limit":                 {0xc0e00004, "Q"},
+	"vm.global_no_user_wire_amount":             {0xc0e00004, "Q"},
 	"vm.vm_page_free_target":                    {0x80e00002, "I"},
 }
 
@@ -3571,7 +3642,8 @@ func (p *Process) checkSysctlWrite(name string, args []uint64) int64 {
 		return -ePERM
 	}
 	switch name {
-	case "kern.maxfilesperproc", "kern.maxproc", "kern.maxprocperuid":
+	case "kern.maxfilesperproc", "kern.maxproc", "kern.maxprocperuid",
+		"vm.global_user_wire_limit", "vm.user_wire_limit", "vm.global_no_user_wire_amount":
 		if p.uid != 0 {
 			return -ePERM
 		}
@@ -3963,6 +4035,8 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(crc), "hw.optional.AdvSIMD": n(1),
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
 			"security.mac.sandbox.sentinel": sandboxSentinel,
+			"vm.user_wire_limit":            p.userWireLimit(), "vm.global_user_wire_limit": p.userWireLimit(),
+			"vm.global_no_user_wire_amount": uint64(guestMemory) - p.userWireLimit(),
 			"vm.vm_page_free_target":        n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
 		}
 		// The board, as the restore image's build manifest names it (J274AP), and less its suffix.
@@ -4112,9 +4186,22 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 			want = p.u64(oldlenp)
 		}
 		data = le64(v)
-		// An integer is four bytes however much room there is, where what it is is known.
-		if want == 4 || (want != 8 && v < 1<<31) || sysctlFormats[name].kind&0xF == 2 {
+		// XNU sysctl_io_number narrows a quad only for an actual
+		// four-byte buffer, and only if it fits a signed int.
+		switch sysctlFormats[name].kind & 0xF {
+		case 2:
 			data = data[:4]
+		case 4:
+			if oldp != 0 && want == 4 {
+				if int64(int32(v)) != int64(v) {
+					return -eRANGE
+				}
+				data = data[:4]
+			}
+		default:
+			if want == 4 || (want != 8 && v < 1<<31) {
+				data = data[:4]
+			}
 		}
 	}
 	// Unlike scalar sysctls, the conversion parameters handler copies a

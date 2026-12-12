@@ -1,6 +1,7 @@
 // Matrix only. The isolated machine has just the UDP and TCP sockets below.
 // Never run on a host: an unrestricted statistics subscription is system-wide.
 #include <netinet/in.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -73,12 +74,48 @@ int main(int argc, char **argv) {
 	if (sendto(tx, "second", 6, 0, (struct sockaddr *)&peer, len) != 6) return 1;
 	if (ask(1004, UINT64_MAX) || recv(fd, r, sizeof r, MSG_DONTWAIT) != sizeof r ||
 	    show(r) || show(r+1) || success()) return 1;
+	// Twenty-eight reports fit in a 4096-byte cluster. The oldest
+	// source must start the next datagram and retain its own counters.
+	int idle[27];
+	struct added a;
+	for (int index = 0; index < 27; index++) {
+		idle[index] = socket(AF_INET, SOCK_DGRAM, 0);
+		if (idle[index] < 0 || recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a ||
+		    a.h.kind != 10001 || a.ref != index + 3 || a.provider != 4) return 1;
+	}
+	struct report batch[29];
+	if (ask(1004, UINT64_MAX) ||
+	    recv(fd, batch, sizeof batch, MSG_DONTWAIT) != 28 * sizeof *batch ||
+	    recv(fd, batch + 28, sizeof *batch, MSG_DONTWAIT) != sizeof *batch ||
+	    memcmp(batch + 27, r, sizeof r) || success()) return 1;
+	for (int index = 0; index < 27; index++) {
+		struct report expected = {.h = {0, 10004, sizeof expected}, .ref = 29 - index};
+		if (memcmp(batch + index, &expected, sizeof expected)) return 1;
+	}
+	puts("29 UDP counts in two datagrams, newest first");
 	close(fd);
+	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
+	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
+	watch.filter = 0x400000; // NSTAT_FILTER_PROVIDER_NOZEROBYTES
+	if (send(fd, &watch, sizeof watch, 0) != sizeof watch) return 1;
+	for (int index = 1; index <= 29; index++) {
+		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
+		    a.ref != index || a.provider != 4) return 1;
+	}
+	struct { struct header h; unsigned error, pad; struct header request; uint64_t ref; } err;
+	if (success() || ask(1004, 1) || recv(fd, &err, sizeof err, MSG_DONTWAIT) != sizeof err ||
+	    err.h.kind != 1 || err.h.context != 77 || err.error != EAGAIN ||
+	    err.request.kind != 1004 || err.ref != 1) return 1;
+	if (ask(1004, UINT64_MAX) || recv(fd, batch, sizeof batch, MSG_DONTWAIT) != sizeof r ||
+	    batch[0].ref != 29 || batch[0].tx_bytes != 11 ||
+	    batch[1].ref != 28 || batch[1].rx_bytes != 11 || success()) return 1;
+	puts("idle source retries, aggregate keeps two active sources");
+	close(fd);
+	for (int index = 0; index < 27; index++) close(idle[index]);
 	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
 	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
 	watch.filter = 4 | 8 | 16; // cellular, Wi-Fi and wired
 	if (send(fd, &watch, sizeof watch, 0) != sizeof watch) return 1;
-	struct added a;
 	for (int index = 1; index <= 2; index++) {
 		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
 		    a.ref != index || a.provider != 4) return 1;

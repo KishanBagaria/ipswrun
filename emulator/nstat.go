@@ -79,6 +79,7 @@ const (
 type nstatWatch struct {
 	Providers uint32
 	Excluded  uint32 // providers whose interface filter excludes all guest traffic
+	Nonzero   uint32 // providers that omit counts until bytes have moved
 	Next      uint64
 	Refs      map[uint64]uint64 // socket ID -> source reference
 }
@@ -184,14 +185,18 @@ func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
 	// time, after SRC_ADDED. Neither loopback nor a socket with no route
 	// can match cellular, Wi-Fi or wired, or have bytes on those interfaces.
 	const external = 4 | 8 | 16
+	const noZeroBytes = 0x400000 // NSTAT_FILTER_PROVIDER_NOZEROBYTES
 	filter, events := le.Uint64(req[16:]), le.Uint64(req[24:])
-	excluded := filter != 0 && filter&^external == 0 && !p.m.cfg.Network && (provider == nstatTCP || provider == nstatUDP)
-	if provider == 1 || provider >= 9 || (filter != 0 && !excluded) || events != 0 {
+	allowFilter := !p.m.cfg.Network && (provider == nstatTCP || provider == nstatUDP) && filter&^(external|noZeroBytes) == 0
+	if provider == 1 || provider >= 9 || (filter != 0 && !allowFilter) || events != 0 {
 		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), filter, events})
 		return eNOSYS
 	}
-	if excluded {
+	if filter&external != 0 {
 		w.Excluded |= 1 << provider
+	}
+	if filter&noZeroBytes != 0 {
+		w.Nonzero |= 1 << provider
 	}
 	p.m.nstatWatch(s)
 	w.Providers |= 1 << provider
@@ -216,7 +221,7 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	ref := le.Uint64(req[16:])
 	refs := s.proto.(*kernControl).nstat.Refs
 	if kind == 1004 && len(refs) != 0 {
-		return p.nstatCounts(s, refs, ref, le.Uint64(req))
+		return p.nstatCounts(s, ref, le.Uint64(req), le.Uint16(req[14:]))
 	}
 	for id, source := range refs {
 		if ref == source && kind == 1003 {

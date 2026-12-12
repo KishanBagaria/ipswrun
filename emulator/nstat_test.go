@@ -105,3 +105,26 @@ func TestNstatGuestSources(t *testing.T) {
 		}
 	})
 }
+
+// A zero-length UDP datagram still increments the packet count. The
+// NOZEROBYTES filter tests the bytes alone, even after a packet arrived.
+func TestNstatNonzeroBytes(t *testing.T) {
+	m := &Machine{nstatSources: map[uint64]uint32{1: nstatUDP}}
+	p := &Process{m: m}
+	udp := &socket{pair: &socketPair{id: 1}}
+	c := &kernControl{holds: 8192, nstat: nstatWatch{
+		Nonzero: 1 << nstatUDP, Refs: map[uint64]uint64{1: 7},
+	}}
+	client := &socket{proto: c}
+	m.nstatDatagram(udp, udp, 0)
+	if code := p.nstatCounts(client, 7, 1, 0); code != eAGAIN || len(c.answers) != 0 {
+		t.Fatalf("zero-byte count returned %d with %d replies", code, len(c.answers))
+	}
+	m.nstatDatagram(udp, udp, 1)
+	if code := p.nstatCounts(client, 7, 1, 0); code != 0 || len(c.answers) != 1 {
+		t.Fatalf("nonzero count returned %d with %d replies", code, len(c.answers))
+	}
+	if got := c.answers[0][32:64]; !bytes.Equal(got, le64(2, 1, 2, 1)) {
+		t.Fatalf("packet and byte totals %x", got)
+	}
+}

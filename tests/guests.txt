@@ -365,7 +365,9 @@ taskstats	tests/kernel/mach	macos,ios
 portspace	tests/kernel/mach	macos,ios
 workqinfo	tests/kernel/proc	macos,ios
 fsizemap	tests/kernel/files	macos,ios
+pathlimits	tests/kernel/files	macos,ios
 mempriority	tests/kernel/proc	macos,ios
 tkm	tests/kernel/system	macos,ios
+wireledger	tests/kernel/system	macos,ios
 nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios

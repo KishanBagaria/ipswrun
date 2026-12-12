@@ -192,8 +192,11 @@ func TestInt32SyscallArgNarrowing(t *testing.T) {
 		if x0, carry, stopped := p.trap(number(t, "lseek"), uint64(fd)|garbage, 0, 1|garbage); stopped != "" || carry || x0 != 0 {
 			t.Errorf("lseek(SEEK_CUR) with garbage = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
 		}
-		if x0, carry, stopped := p.trap(number(t, "fpathconf"), uint64(fd)|garbage, 4|garbage); stopped != "" || carry || x0 != 255 {
-			t.Errorf("fpathconf(_PC_NAME_MAX) with garbage = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
+		if x0, carry, stopped := p.trap(number(t, "fpathconf"), uint64(fd)|garbage, 9|garbage); stopped != "" || carry || x0 != 255 {
+			t.Errorf("fpathconf(_PC_VDISABLE) with garbage = x0:%#x carry:%v stopped:%q", x0, carry, stopped)
+		}
+		if x0, carry, stopped := p.trap(number(t, "fpathconf"), uint64(fd)|garbage, 4|garbage); stopped != "" || !carry || x0 != eINVAL {
+			t.Errorf("fpathconf(_PC_NAME_MAX) of /dev/null = x0:%#x carry:%v stopped:%q, want EINVAL", x0, carry, stopped)
 		}
 	})
 }

@@ -5319,34 +5319,101 @@ func sysFstatfs64(p *Process, a []uint64) int64 {
 	return p.found(a[1], b, errno)
 }
 
-// pathLimits are the answers of pathconf and fpathconf, the same for every file: an APFS volume
-// that preserves case without being sensitive to it.
-var pathLimits = map[uint64]int64{1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 8: 200112, 10: 255, 11: 0, 12: 1, 18: 64, 24: 1024, 26: 64, 27: 4096}
-
-// sysFpathconf is fpathconf. Of a pipe or a socket, as measured: how much is written at once
-// (_PC_PIPE_BUF) is said, and how long a name may be or how many links there may be is EINVAL;
-// of a kqueue all three are.
-func sysFpathconf(p *Process, a []uint64) int64 {
-	name := uint64(int64(int32(a[1])))
-	if f := p.fds[a[0]]; f != nil && isNoFileFD(f) {
-		_, isKQ := f.(*userKqueue)
-		switch {
-		case name == 6 && !isKQ:
-			return 512
-		case name == 6, name == 4, name == 1: // and how many links
-			return -eINVAL
-		}
-		p.unimplemented("fpathconf of a pipe, a socket or a kqueue, of a limit that was not measured", a)
-		return -eNOSYS
+// XNU's vn_pathconf handles the I/O recommendations and symlink
+// limits itself. The rest depend on the mount and its VNOP_PATHCONF.
+// Values measured on macOS 27.2.1 (tests/kernel/files/pathlimits.c).
+// limit(unmeasured): APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases.
+var (
+	vnodeLimits = map[int32]int64{
+		14: 0, 15: 1, 16: 1, 17: 1, 19: 0, 20: 4096, 21: 65536, 22: 4096, 23: 4096, 24: 255, 25: 0,
 	}
-	return sysPathconf(p, a)
-}
+	apfsLimits = map[int32]int64{
+		1: 32767, 4: 255, 5: 1024, 6: 512, 7: 200112, 8: 200112, 10: 255, 11: 0, 12: 1, 13: 1, 18: 56, 26: 56, 27: 4096,
+	}
+	fifoLimits   = map[int32]int64{1: 32767, 6: 512, 7: 200112, 13: 1}
+	deviceLimits = map[int32]int64{1: 32767, 2: 1024, 3: 1024, 6: 512, 7: 200112, 9: 255, 13: 0, 26: 31}
+	devDirLimits = map[int32]int64{1: 32767, 4: 31, 5: 127, 7: 200112, 8: 0, 11: 1, 12: 1, 13: 0, 26: 31}
+)
 
-func sysPathconf(p *Process, a []uint64) int64 {
-	if v, ok := pathLimits[uint64(int64(int32(a[1])))]; ok {
+func vnodePathconf(name int32, limits map[int32]int64) int64 {
+	if v, ok := vnodeLimits[name]; ok {
+		return v
+	}
+	if v, ok := limits[name]; ok {
 		return v
 	}
 	return -eINVAL
+}
+
+// XNU sys_fpathconf checks the descriptor before the selector. Anonymous
+// pipes and sockets support only _PC_PIPE_BUF. A named pipe has a vnode.
+func sysFpathconf(p *Process, a []uint64) int64 {
+	name := int32(a[1])
+	f := p.fds[a[0]]
+	switch ff := f.(type) {
+	case nil:
+		return -eBADF
+	case *pipeFD:
+		if ff.pipe.fifo {
+			return vnodePathconf(name, fifoLimits)
+		}
+	case *ttyFD, *fseDeviceFD:
+		return vnodePathconf(name, deviceLimits)
+	case *symlinkFD:
+		return vnodePathconf(name, apfsLimits)
+	case *stdioFile:
+		info, errno := p.describeFD(f)
+		if errno != 0 {
+			return errno
+		}
+		switch info.mode & syscall.S_IFMT {
+		case syscall.S_IFCHR:
+			return vnodePathconf(name, deviceLimits)
+		case syscall.S_IFIFO, syscall.S_IFSOCK:
+			if name == 6 {
+				return 512
+			}
+			return -eINVAL
+		}
+	}
+	if fdKindOf(f) == specialFD {
+		if isStreamFD(f) && name == 6 {
+			return 512
+		}
+		return -eINVAL
+	}
+	if under(f.base().path, "/dev") {
+		if f.isDirectory() {
+			return vnodePathconf(name, devDirLimits)
+		}
+		return vnodePathconf(name, deviceLimits)
+	}
+	return vnodePathconf(name, apfsLimits)
+}
+
+func sysPathconf(p *Process, a []uint64) int64 {
+	path, name := p.cstr(a[0]), int32(a[1])
+	// /dev/fd/N names the device node, even for a pipe or a file.
+	if n, ok := p.descriptorAt(path); ok {
+		if p.fds[n] == nil {
+			return -eBADF
+		}
+		return vnodePathconf(name, deviceLimits)
+	}
+	t, info, errno := p.describePath("pathconf", path, true)
+	if errno != 0 {
+		return errno
+	}
+	if under(t.path, "/dev") {
+		if info.mode&syscall.S_IFMT == syscall.S_IFDIR {
+			return vnodePathconf(name, devDirLimits)
+		}
+		return vnodePathconf(name, deviceLimits)
+	}
+	if info.mode&syscall.S_IFMT == syscall.S_IFIFO {
+		return vnodePathconf(name, fifoLimits)
+	}
+	return vnodePathconf(name, apfsLimits)
 }
 
 // saw notes where a file of a number is, for fsgetpath: every file a guest has looked at, which
