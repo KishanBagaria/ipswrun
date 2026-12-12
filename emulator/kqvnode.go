@@ -500,17 +500,17 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 	case "lchown":
 		return v.touched(path(0), false)
 	case "fchmodat", "fchflagsat":
-		return v.touched(at(0), a[3]&noFollow == 0)
+		return v.touched(at(0), a[3]&(noFollow|atNoFollowAny) == 0)
 	case "fchownat":
-		return v.touched(at(0), a[4]&noFollow == 0)
+		return v.touched(at(0), a[4]&(noFollow|atNoFollowAny) == 0)
 	case "setxattr":
 		return v.touched(path(0), a[5]&1 == 0)
 	case "removexattr":
 		return v.touched(path(0), a[2]&1 == 0)
 	case "setattrlist":
-		return v.touched(path(0), a[4]&1 == 0)
+		return v.touched(path(0), a[4]&(optNoFollow|optNoFollowAny) == 0)
 	case "setattrlistat":
-		return v.touched(at(0), a[5]&1 == 0)
+		return v.touched(at(0), a[5]&(optNoFollow|optNoFollowAny) == 0)
 	case "chmod_extended":
 		return other.touched(path(0), true)
 	case "fchmod", "fchown", "futimes", "fchflags", "fsetxattr", "fremovexattr", "fsetattrlist":

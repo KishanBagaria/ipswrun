@@ -277,33 +277,17 @@ func sysFchflags(p *Process, a []uint64) int64 {
 	return p.chflags(id, uint32(a[1]), a)
 }
 
+const atNoFollowAny = 0x800 // AT_SYMLINK_NOFOLLOW_ANY
+
 // metadataAt checks the flags before touching the path or redirecting
 // /dev/fd/N to the underlying descriptor. XNU fchmodat and fchownat,
 // and fchflagsat on macOS 27, agree on these bits (atflags.c).
 func (p *Process) metadataAt(dirfd, path, flags uint64, byFD func(uint64) int64, change func(string, bool) int64) int64 {
-	const noFollow, noLinks, beneath = 0x20, 0x800, 0x2000
-	if flags & ^uint64(noFollow|noLinks|beneath) != 0 {
+	const noFollow, beneath = 0x20, 0x2000
+	if flags&^(noFollow|atNoFollowAny|beneath) != 0 {
 		return -eINVAL
 	}
-	name := p.cstr(path)
-	absolute := strings.HasPrefix(name, "/")
-	if absolute && flags&beneath != 0 {
-		return -eNOTCAPABLE
-	}
-	// nameiat checks a relative path's descriptor even for an empty string.
-	if name == "" && int32(dirfd) != atFDCWD {
-		if _, errno := p.descriptorDirectory(uint64(uint32(dirfd))); errno != 0 {
-			return errno
-		}
-	}
-	follow := flags&(noFollow|noLinks) == 0 || asDirectory(name)
-	var resolved string
-	var errno int64
-	if flags&(noLinks|beneath) != 0 {
-		resolved, errno = p.metadataWalk(dirfd, name, follow, flags&noLinks != 0, flags&beneath != 0)
-	} else {
-		resolved, errno = p.at(dirfd, path)
-	}
+	resolved, follow, errno := p.metadataPath(dirfd, path, flags&noFollow != 0, flags&atNoFollowAny != 0, flags&beneath != 0)
 	if errno != 0 {
 		return errno
 	}
@@ -315,6 +299,28 @@ func (p *Process) metadataAt(dirfd, path, flags uint64, byFD func(uint64) int64,
 		return byFD(n)
 	}
 	return change(resolved, follow)
+}
+
+// metadataPath applies nameiat's common rules after decoding either
+// AT_* or FSOPT_* flags. The two families use different bits for BENEATH.
+func (p *Process) metadataPath(dirfd, path uint64, noFollow, noLinks, beneath bool) (string, bool, int64) {
+	name := p.cstr(path)
+	if beneath && strings.HasPrefix(name, "/") {
+		return "", false, -eNOTCAPABLE
+	}
+	// nameiat checks a relative path's descriptor even for an empty string.
+	if name == "" && int32(dirfd) != atFDCWD {
+		if _, errno := p.descriptorDirectory(uint64(uint32(dirfd))); errno != 0 {
+			return "", false, errno
+		}
+	}
+	follow := !noFollow && !noLinks || asDirectory(name)
+	if noLinks || beneath {
+		resolved, errno := p.metadataWalk(dirfd, name, follow, noLinks, beneath)
+		return resolved, follow, errno
+	}
+	resolved, errno := p.at(dirfd, path)
+	return resolved, follow, errno
 }
 
 // metadataWalk tests each component before interpreting a subsequent "..".
@@ -920,21 +926,26 @@ func sysFutimes(p *Process, a []uint64) int64 {
 // setattrlist sets the common attributes a file's dates, owner and mode are, in the order of
 // their bits. Any other attribute stops the run as unimplemented: the emulator has nowhere to
 // keep it.
-func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []uint64) int64 {
+func (p *Process) setattrlist(path string, list, buf, size uint64, follow bool, a []uint64) int64 {
 	b := p.read(list, 24)
 	if le.Uint16(b) != 5 {
 		return -eINVAL
 	}
-	common := le.Uint32(b[4:])
-	if common&^attrSetSupports != 0 || slices.ContainsFunc(b[8:24], func(c byte) bool { return c != 0 }) {
-		p.unimplemented(fmt.Sprintf("setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x)", common&^attrSetSupports, le.Uint32(b[8:]), le.Uint32(b[12:]), le.Uint32(b[16:]), le.Uint32(b[20:])), a)
-		return -eNOSYS
+	// XNU setattrlist_internal checks the settable masks before copying
+	// any values. Volume requests have their own common mask and check
+	// file and fork bits, but not directory bits (setat.c).
+	const commonSet, volumeCommonSet = 0x51c7ff00, 0x00006700
+	const volumeSet, fileSet = 0x80002000, 0x20
+	common, volume := le.Uint32(b[4:]), le.Uint32(b[8:])
+	dir, file, fork := le.Uint32(b[12:]), le.Uint32(b[16:]), le.Uint32(b[20:])
+	if volume != 0 {
+		if volume&^volumeSet != 0 || common&^volumeCommonSet != 0 || file != 0 || fork != 0 {
+			return -eINVAL
+		}
+	} else if common&^commonSet != 0 || file&^fileSet != 0 || dir != 0 || fork != 0 {
+		return -eINVAL
 	}
-	t, id, errno := p.changeable(path, options&optNoFollow == 0)
-	if errno != 0 {
-		return errno
-	}
-	if common == 0 {
+	if common == 0 && volume&^attrVolInfo == 0 && dir == 0 && file == 0 && fork == 0 {
 		return 0
 	}
 	// XNU copies the whole buffer, including padding, before unpacking
@@ -948,6 +959,14 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		return -eNOMEM
 	}
 	values := p.read(buf, size)
+	if common&^attrSetSupports != 0 || volume != 0 || dir != 0 || file != 0 || fork != 0 {
+		p.unimplemented(fmt.Sprintf("setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x)", common&^attrSetSupports, volume, dir, file, fork), a)
+		return -eNOSYS
+	}
+	t, id, errno := p.changeable(path, follow)
+	if errno != 0 {
+		return errno
+	}
 	var fixed uint64
 	for _, part := range []struct{ bit, size uint32 }{
 		{attrCmnCrTime, 16}, {attrCmnModTime, 16}, {attrCmnAccTime, 16}, {attrCmnFndrInfo, 32},
@@ -1002,7 +1021,7 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
 	} else if up {
-		t, id, errno = p.changeable(path, options&optNoFollow == 0)
+		t, id, errno = p.changeable(path, follow)
 		if errno != 0 {
 			return errno
 		}
@@ -1023,7 +1042,7 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 		if err != nil {
 			return hostErrno(err)
 		}
-		err = hostSetMade(dir, name, timespec(), options&optNoFollow == 0)
+		err = hostSetMade(dir, name, timespec(), follow)
 		dir.Close()
 		if errors.Is(err, errors.ErrUnsupported) {
 			p.unimplemented("setattrlist of when a file was made, which this host's file system does not keep", a)
@@ -1060,13 +1079,13 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	}
 	var clearIDs func() int64
 	if common&attrCmnAccMask == 0 {
-		clearIDs = func() int64 { return p.clearSetIDs(id, t, options&optNoFollow == 0, nil) }
+		clearIDs = func() int64 { return p.clearSetIDs(id, t, follow, nil) }
 	}
 	if errno := p.chown(id, uid, gid, clearIDs); errno != 0 {
 		return errno
 	}
 	if common&attrCmnAccMask != 0 {
-		if errno := p.chmodAt(t, fileMode(uint64(le.Uint32(value(4)))), options&optNoFollow == 0); errno != 0 {
+		if errno := p.chmodAt(t, fileMode(uint64(le.Uint32(value(4)))), follow); errno != 0 {
 			return errno
 		}
 	}
@@ -1086,7 +1105,7 @@ func (p *Process) setattrlist(path string, list, buf, size, options uint64, a []
 	switch {
 	case mtime.IsZero() && atime.IsZero():
 		return 0
-	case options&optNoFollow != 0:
+	case !follow:
 		return hostCall(linkTimes(t, atime, mtime))
 	}
 	return hostCall(t.root.Chtimes(t.rel, atime, mtime))
@@ -1109,34 +1128,31 @@ func linkTimes(t target, atime, mtime time.Time) error {
 	return unix.UtimesNanoAt(int(dir.Fd()), name, []unix.Timespec{spec(atime), spec(mtime)}, unix.AT_SYMLINK_NOFOLLOW)
 }
 
-func sysSetattrlist(p *Process, a []uint64) int64 {
-	return p.setattrlist(p.cstr(a[0]), a[1], a[2], a[3], a[4], a)
+const (
+	optNoFollowAny = 0x800  // FSOPT_NOFOLLOW_ANY
+	optBeneath     = 0x1000 // FSOPT_RESOLVE_BENEATH
+)
+
+// XNU setattrlist and setattrlistat resolve the vnode before copying
+// the attribute list. The lookup options are not a validity mask:
+// unrelated bits leave an owner's timestamp request unchanged (setat.c).
+func (p *Process) setNamedAttrs(dirfd, path, list, buf, size, opts uint64, a []uint64) int64 {
+	name, follow, errno := p.metadataPath(dirfd, path, opts&optNoFollow != 0, opts&optNoFollowAny != 0, opts&optBeneath != 0)
+	if errno != 0 {
+		return errno
+	}
+	if _, _, errno := p.describePath("setattrlist", name, follow); errno != 0 {
+		return errno
+	}
+	return p.setattrlist(name, list, buf, size, follow, a)
 }
 
-// sysSetattrlistat is setattrlistat(directory, path, &list, buffer, size, options). Told to keep
-// beneath the directory (FSOPT_RESOLVE_BENEATH, as cp asks), a whole path or one that begins by
-// going up is ENOTCAPABLE; one that goes up further in, or that ends in a link to be followed,
-// stops as unimplemented, for where it would lead has not been worked out.
+func sysSetattrlist(p *Process, a []uint64) int64 {
+	return p.setNamedAttrs(^uint64(1), a[0], a[1], a[2], a[3], a[4], a) // AT_FDCWD
+}
+
 func sysSetattrlistat(p *Process, a []uint64) int64 {
-	const beneath = 0x1000
-	name := p.cstr(a[1])
-	return p.atPath(a[0], a[1], func(path string) int64 {
-		if a[5]&beneath != 0 {
-			switch clean := filepath.Clean(name); {
-			case strings.HasPrefix(clean, "/"), clean == "..", strings.HasPrefix(clean, "../"):
-				return -eNOTCAPABLE
-			case strings.Contains(name, ".."):
-				p.unimplemented("setattrlistat beneath a directory by a path that goes up", a)
-				return -eNOSYS
-			case a[5]&optNoFollow == 0:
-				if t, info, errno := p.describePath("setattrlistat", path, false); errno == 0 && (info.mode&syscall.S_IFMT == syscall.S_IFLNK || t.link != "") {
-					p.unimplemented("setattrlistat beneath a directory through a symbolic link", a)
-					return -eNOSYS
-				}
-			}
-		}
-		return p.setattrlist(path, a[2], a[3], a[4], a[5], a)
-	})
+	return p.setNamedAttrs(a[0], a[1], a[2], a[3], a[4], a[5], a)
 }
 
 func sysFsetattrlist(p *Process, a []uint64) int64 {
@@ -1144,7 +1160,7 @@ func sysFsetattrlist(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	return p.setattrlist(f.path, a[1], a[2], a[3], a[4], a)
+	return p.setattrlist(f.path, a[1], a[2], a[3], a[4]&optNoFollow == 0, a)
 }
 
 // ---- extended attributes ----

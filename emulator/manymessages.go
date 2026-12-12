@@ -256,10 +256,6 @@ func (p *Process) receivedList(op *pipeOp, r int64) (got int64) {
 		}
 		var marks uint32
 		if h.beside != 0 && h.room != 0 {
-			if t := f.sock.tcpProto(); t != nil && (t.stamps || t.service) {
-				p.unimplemented("recvmsg_x with TCP timestamp or service control data", nil)
-				return -eNOSYS
-			}
 			var control []byte
 			if i < len(controls) {
 				control = controls[i]

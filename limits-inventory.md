@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 733 sites across 113 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 722 sites across 115 files |
 | Structured `// limit(...)` annotations | 197 |
-| Source-comment epistemic caveats | 189 (75 source-only, 11 sip-off, 20 ios-unmeasured, 82 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 188 (75 source-only, 11 sip-off, 20 ios-unmeasured, 81 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -78,9 +78,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_hid.go`](emulator/avp_hid.go) | 1 | stopKind |
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
+| [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
 | [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
+| [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
@@ -120,11 +122,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
-| [`emulator/manymessages.go`](emulator/manymessages.go) | 5 | unimplemented |
+| [`emulator/manymessages.go`](emulator/manymessages.go) | 4 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
-| [`emulator/metadata.go`](emulator/metadata.go) | 11 | unimplemented |
+| [`emulator/metadata.go`](emulator/metadata.go) | 9 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 3 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
@@ -165,14 +167,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 48 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 34 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
-| [`emulator/udp.go`](emulator/udp.go) | 31 | unimplemented |
-| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 5 | unimplemented |
+| [`emulator/udp.go`](emulator/udp.go) | 29 | unimplemented |
+| [`emulator/udp_outbound.go`](emulator/udp_outbound.go) | 6 | unimplemented |
 | [`emulator/volume.go`](emulator/volume.go) | 1 | unimplemented |
 | [`emulator/workintervals.go`](emulator/workintervals.go) | 4 | unimplemented |
 | [`rangefs/aea.go`](rangefs/aea.go) | 4 | unsupported |
@@ -369,6 +371,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/boundinterface.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.setBoundInterface` | `unimplemented` | binding an Internet socket to an interface across the host network boundary |
+
+</details>
+
+<details>
 <summary><code>emulator/bsd.go</code> (48)</summary>
 
 | Function | Kind | Message |
@@ -440,6 +451,20 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Process.clone` | `unimplemented` | fclonefileat of a directory whose current name is unknown |
 | `sysFclonefileat` | `unimplemented` | fclonefileat of an anonymous descriptor |
+
+</details>
+
+<details>
+<summary><code>emulator/connectx.go</code> (6)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.connectInitial` | `unimplemented` | TCP connectx deferred until read or write |
+| `Process.connectInitial` | `unimplemented` | TCP connectx spanning multiple send buffers |
+| `Process.connectInitial` | `unimplemented` | TCP connectx with initial data beyond loopback |
+| `Process.connectInitial` | `unimplemented` | connectx of a socket outside TCP and UDP |
+| `Process.connectInitial` | `unimplemented` | connectx on an outbound UDP socket |
+| `Process.connectInitial` | `unimplemented` | connectx scoped to an external interface |
 
 </details>
 
@@ -1038,11 +1063,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/manymessages.go</code> (5)</summary>
+<summary><code>emulator/manymessages.go</code> (4)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.receivedList` | `unimplemented` | recvmsg_x with TCP timestamp or service control data |
 | `sysDisconnectx` | `unimplemented` | disconnectx beyond the machine |
 | `sysDisconnectx` | `unimplemented` | disconnectx of an outbound TCP socket |
 | `sysRecvmsgX` | `unimplemented` | recvmsg_x outside local sockets, UDP and TCP |
@@ -1081,7 +1105,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/metadata.go</code> (11)</summary>
+<summary><code>emulator/metadata.go</code> (9)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1094,8 +1118,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
 | `Process.setattrlist` | `unimplemented` | setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x) |
 | `Process.setattrlist` | `unimplemented` | setattrlist of when a file was made, which this host's file system does not keep |
-| `sysSetattrlistat` | `unimplemented` | setattrlistat beneath a directory by a path that goes up |
-| `sysSetattrlistat` | `unimplemented` | setattrlistat beneath a directory through a symbolic link |
 
 </details>
 
@@ -1593,39 +1615,32 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (48)</summary>
+<summary><code>emulator/tcp.go</code> (34)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket that has tried to connect beyond this machine |
 | `Process.tcpBind` | `unimplemented` | bind of a TCP socket to <unmeasured> |
 | `Process.tcpClosed` | `unimplemented` | a close told to linger of a TCP socket with more sent than the other has taken |
-| `Process.tcpConnect` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
-| `Process.tcpConnect` | `unimplemented` | a TCP connection from a socket with no name that is to have a port below 1024 |
-| `Process.tcpConnect` | `unimplemented` | a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes |
-| `Process.tcpConnect` | `unimplemented` | a TCP connection within this machine from a socket that has tried to connect beyond it |
-| `Process.tcpConnect` | `unimplemented` | a TCP socket bound in one Internet domain and connected in the other |
-| `Process.tcpConnect` | `unimplemented` | a TCP socket of the newer Internet domain connected to an address of no family that is not ::1 or ::ffff:127.0.0.1 |
-| `Process.tcpConnect` | `unimplemented` | a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself |
-| `Process.tcpConnect` | `unimplemented` | a TCP socket of the newer Internet domain with a port from a connection that failed, connected in the other domain |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from a loopback-bound socket |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection from a socket with no name that is to have a port below 1024 |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection within this machine from a socket that has tried to connect beyond it |
+| `Process.tcpConnectData` | `unimplemented` | a TCP socket bound in one Internet domain and connected in the other |
+| `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to an address of no family that is not ::1 or ::ffff:127.0.0.1 |
+| `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself |
+| `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain with a port from a connection that failed, connected in the other domain |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket that was not measured |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket whose connection is on its way, but for what went wrong |
 | `Process.tcpGetsockopt` | `unimplemented` | what TCP says of a connection (TCP_INFO, TCP_CONNECTION_INFO) in state %d %s, which was not measured |
 | `Process.tcpNowhere` | `unimplemented` | a TCP connection to <said>, which is not this machine (127.0.0.1 and ::1), of a kind that was not measured of a Mac with no network: the run was not given the… |
-| `Process.tcpSend` | `unimplemented` | a send to a TCP socket asked for in a way that was not measured |
+| `Process.tcpSend` | `unimplemented` | TCP urgent send |
 | `Process.tcpSet` | `unimplemented` | a time for a TCP socket to wait at most of more than a million seconds |
 | `Process.tcpSet` | `unimplemented` | setsockopt SO_DELEGATED_UUID by root/entitled |
 | `Process.tcpSet` | `unimplemented` | setsockopt of a TCP socket that was not measured |
 | `Process.tcpTrySend` | `unimplemented` | a send of more than a TCP socket holds to one that is closed |
-| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket of the newer Internet domain with an address of no family and another size |
-| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an address of a size that was not measured |
-| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an address of another family |
-| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an address of the older domain said in the newer that is not 127.0.0.1, or with a scope |
-| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with no address |
-| `sysConnectx` | `unimplemented` | connectx from somewhere, with something to send, or asked for in a way that was not measured |
-| `sysConnectx` | `unimplemented` | connectx of a socket that is not of the Internet |
-| `sysConnectx` | `unimplemented` | connectx with no word of where and a place to say which connection |
-| `sysConnectx` | `unimplemented` | connectx with nowhere to go and a place to say which connection |
+| `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an unmeasured mapped or scoped address |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket that was not measured |
 | `tcp.listen` | `unimplemented` | listen after both sides of a TCP socket were shut down |
@@ -1634,14 +1649,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `tcp.listen` | `unimplemented` | listen on a TCP socket that was connected |
 | `tcp.listen` | `unimplemented` | listen on a TCP socket with no name that is to have a port below 1024 |
 | `tcp.listen` | `unimplemented` | two TCP sockets that listen at one port: which of them a connection goes to was not measured |
-| `tcp.receive` | `unimplemented` | a receive from a TCP socket asked for in a way that was not measured |
-| `tcp.receive` | `unimplemented` | a receive of nothing from a TCP socket with something gone wrong to say |
 | `tcp.receive` | `unimplemented` | a receive that waits from a TCP socket whose connection is on its way |
-| `tcp.receive` | `unimplemented` | a recvmsg with room for what comes beside, on a TCP socket told to say when bytes came or their kind of service |
-| `tcp.sendmsg` | `unimplemented` | sendmsg on a TCP socket with a descriptor that is not open |
-| `tcp.sendmsg` | `unimplemented` | sendmsg on a TCP socket with something beside the bytes that is not descriptors |
-| `tcp.sendmsg` | `unimplemented` | sendmsg on a TCP socket with something beside the bytes that was not measured |
-| `tcp.sendmsg` | `unimplemented` | sendmsg to an address of a size that was not measured, on a TCP socket |
 | `tcp.setsockopt` | `unimplemented` | setsockopt of a TCP socket whose connection is on its way |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket whose connection is on its way |
 | `tcp.shutdown` | `unimplemented` | shutdown of a TCP socket's receiving while more is on its way than it has taken |
@@ -1714,14 +1722,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp.go</code> (31)</summary>
+<summary><code>emulator/udp.go</code> (29)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.udpConnect` | `unimplemented` | connect that fails, of one that is connected |
-| `Process.udpConnect` | `unimplemented` | connect to a local address on an outbound UDP socket |
-| `Process.udpConnect` | `unimplemented` | connect with an address of no family on an outbound UDP socket |
-| `Process.udpConnect` | `unimplemented` | connect with no address |
+| `Process.udpConnectAddress` | `unimplemented` | connect that fails, of one that is connected |
+| `Process.udpConnectAddress` | `unimplemented` | connect to a local address on an outbound UDP socket |
+| `Process.udpConnectAddress` | `unimplemented` | connect with an address of no family on an outbound UDP socket |
+| `Process.udpConnectAddress` | `unimplemented` | connect with no address |
 | `Process.udpGroup` | `unimplemented` | a group joined or left on no interface, or on the one that leads outside, |
 | `Process.udpKeeps` | `unimplemented` | *(dynamic)* |
 | `Process.udpKeeps` | `unimplemented` | IP_MULTICAST_IFINDEX of the interface that leads outside |
@@ -1742,8 +1750,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.udpSendGroup` | `unimplemented` | sendmsg to a group with something beside the bytes |
 | `Process.udpTo` | `unimplemented` | *(dynamic)* |
 | `udp.bind` | `unimplemented` | bind to <unmeasured> |
-| `udp.connectx` | `unimplemented` | connectx that fails, with a place to say which connection |
-| `udp.connectx` | `unimplemented` | connectx to an address of no family |
 | `udp.getsockopt` | `unimplemented` | getsockopt of an option |
 | `udp.ioctl` | `unimplemented` | an ioctl |
 | `udp.sendmsg` | `unimplemented` | sendmsg with something beside the bytes that is not one number |
@@ -1753,10 +1759,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/udp_outbound.go</code> (5)</summary>
+<summary><code>emulator/udp_outbound.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
 | `Process.udpOutboundCheck` | `unimplemented` | *(dynamic)* |
@@ -2164,7 +2171,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (82)</summary>
+<summary>Other unmeasured (81)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2231,11 +2238,10 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | Any unmeasured MIG message sent to it stops cleanly via unimplemented. |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac was seen to wait and then give up (ETIMEDOUT); for how long was not measured. |
 | [`emulator/tcp.go`](emulator/tcp.go) | A Mac's sender, held up with more than this end would take, hears of nothing for some seconds and is then reset: when was not measured to the second. |
-| [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and false with a word of what: the rest. |
 | [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and stopping: the rest of 127.0.0.0/8, which a Mac sends to its loopback and waits; an address of no family; and a socket bound by the older domain said in the newer. |
 | [`emulator/tcp.go`](emulator/tcp.go) | a Mac does it; what the connection is then, once made, was not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | not measured: its address said it was of no family |
-| [`emulator/tcp.go`](emulator/tcp.go) | stamps and service are SO_TIMESTAMP and IP_RECVTOS, kept and said back; what a recvmsg is then told beside the bytes was not measured, and stops. |
+| [`emulator/tcp.go`](emulator/tcp.go) | tcpBindable checks other holders of a port. A mapped loopback address competes with native IPv4 binds. Wildcard, connected and lingering sockets have separate sharing rules. Return a reason for unmeasured combinations. |
 | [`emulator/terminals.go`](emulator/terminals.go) | Not here yet, and stopping the run when asked for: a terminal as a session's own (signals from the keys that interrupt, quit and suspend, the group in front, hanging up), flow control, the keys that discard output and ask for the status,… |
 | [`emulator/terminals.go`](emulator/terminals.go) | terminalShow is an echo, on its way out as anything is. There is no waiting for room for one: the kernel lets it go, which was not measured, and here it stops. |
 | [`emulator/terminals.go`](emulator/terminals.go) | typed and not read: short of what the kernel holds (1024, MAX_INPUT), past which it was not measured |

@@ -126,23 +126,6 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 func (u *udp) close(p *Process, s *socket, _ bool)             { p.udpClosed(s) }
 func (*udp) connect(p *Process, f *socketFD, a []uint64) int64 { return p.udpConnect(f.sock, a) }
 
-func (*udp) connectx(p *Process, f *socketFD, ends []byte, to uint64, a []uint64) int64 {
-	size := uint64(le.Uint32(ends[32:]))
-	if size >= 2 && p.read(to, 2)[1] == 0 {
-		p.udpStops(f.sock, "connectx to an address of no family", a)
-		return -eNOSYS
-	}
-	r := p.udpConnect(f.sock, []uint64{a[0], to, size})
-	switch {
-	case r != 0 && r != -eNOSYS && a[7] != 0:
-		p.udpStops(f.sock, "connectx that fails, with a place to say which connection", a)
-		return -eNOSYS
-	case r == 0 && a[7] != 0:
-		p.write(a[7], le32(1))
-	}
-	return r
-}
-
 func (*udp) send(p *Process, f *socketFD, data []byte, flags uint64, _ bool) int64 {
 	return p.udpSend(f, data, flags, 0, 0, nil)
 }
@@ -560,7 +543,7 @@ func (p *Process) udpNowhere(s *socket, addr uint64, what string, stop func(stri
 // udpTo reads where a datagram is to go, or a socket to be connected: the port, and whether by
 // the older domain. Errno is what a Mac says of an address it does not take, as measured, and
 // stopped says the run stopped at one that was not.
-func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16, older bool, errno int64, stopped bool) {
+func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool) (port uint16, older bool, errno int64, stopped bool) {
 	u := s.udpProto()
 	stop := func(of string) (uint16, bool, int64, bool) {
 		p.udpStops(s, what+" "+of, []uint64{addr, size})
@@ -577,7 +560,7 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string) (port uint16,
 		switch {
 		case family == domainSix:
 			return 0, false, -eAFNOSUPPORT, false
-		case family != domainInternet:
+		case family != domainInternet && !(extended && family == 0):
 			return stop("with an address that says another family of itself")
 		case where == toElse:
 			return p.udpNowhere(s, addr, what, stop)
@@ -654,6 +637,10 @@ func (u *udp) disconnect() {
 // connection (except for IPv4-mapped IPv6 above); the port 0 is EADDRNOTAVAIL; no address
 // (0.0.0.0, ::) is this machine's.
 func (p *Process) udpConnect(s *socket, a []uint64) int64 {
+	return p.udpConnectAddress(s, a, false)
+}
+
+func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 {
 	u := s.udpProto()
 	want := uint64(16)
 	if u.six {
@@ -663,7 +650,7 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 	case a[1] == 0 || a[2] < 2:
 		p.udpStops(s, "connect with no address", a)
 		return -eNOSYS
-	case !u.six && a[2] == want && p.read(a[1], 2)[1] == 0:
+	case !extended && !u.six && a[2] == want && p.read(a[1], 2)[1] == 0:
 		if u.host != nil {
 			p.udpStops(s, "connect with an address of no family on an outbound UDP socket", a)
 			return -eNOSYS
@@ -685,7 +672,7 @@ func (p *Process) udpConnect(s *socket, a []uint64) int64 {
 		p.udpStops(s, "connect to a local address on an outbound UDP socket", a)
 		return -eNOSYS
 	}
-	port, older, errno, stopped := p.udpTo(s, a[1], a[2], "connect")
+	port, older, errno, stopped := p.udpTo(s, a[1], a[2], "connect", extended)
 	switch {
 	case stopped:
 		return -eNOSYS
@@ -773,7 +760,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	if addr != 0 {
 		var errno int64
 		var stopped bool
-		if port, older, errno, stopped = p.udpTo(s, addr, size, "a send"); stopped || errno != 0 {
+		if port, older, errno, stopped = p.udpTo(s, addr, size, "a send", false); stopped || errno != 0 {
 			return errno
 		}
 	}
@@ -1249,8 +1236,8 @@ func (p *Process) udpOption(f *socketFD, a []uint64) (said []byte, errno int64, 
 			return nil, -eINVAL, true
 		}
 		return nil, -eNOPROTOOPT, true
-	case a[1] == levelSix && a[2] == optionIPv6BoundIf:
-		if !u.six {
+	case boundInterfaceOption(a):
+		if (a[1] == levelSix) != u.six {
 			return nil, -eINVAL, true
 		}
 		return le32(u.kept[[2]uint64{a[1], a[2]}]), 0, true
@@ -1372,6 +1359,8 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	switch {
 	case a[1] == levelSix && !u.six: // no option of the newer Internet is one of a socket of the older, as measured of fifteen (tests/kernel/sockets/pktinfo.c)
 		return -eINVAL
+	case boundInterfaceOption(a):
+		return p.setBoundInterface(s, a, u.six, u.mapped || u.six && u.farOlder, u.host != nil)
 	case a[1] != levelSix || !u.six:
 	case a[2] == optionIPv6OldPktInfo:
 		if a[4] != 4 {

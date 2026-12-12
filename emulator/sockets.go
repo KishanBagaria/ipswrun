@@ -84,10 +84,6 @@ type sockProto interface {
 	writeUnreadable(p *Process, f *socketFD, a []uint64) int64
 }
 
-type connectxer interface {
-	connectx(p *Process, f *socketFD, ends []byte, to uint64, a []uint64) int64
-}
-
 type localStreamer interface {
 	local() *localStream
 }

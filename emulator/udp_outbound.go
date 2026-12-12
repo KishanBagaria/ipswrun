@@ -86,6 +86,9 @@ func (p *Process) udpOutboundCheck(s *socket, rawAddr []byte, what string) bool 
 		}
 	}
 	switch {
+	case u.kept[u.interfaceKey()] == 1:
+		p.udpStops(s, what+" beyond this machine from a loopback-bound socket", nil)
+		return false
 	case u.host == nil && u.port == 0 && (u.kept[[2]uint64{0, 19}] == 2 || u.kept[[2]uint64{levelSix, 14}] == 2):
 		p.udpStops(s, what+" beyond this machine from a socket that is to have a port below 1024", nil)
 		return false

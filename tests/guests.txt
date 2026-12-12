@@ -70,6 +70,7 @@ kqport	tests/kernel/io	macos,ios
 kqsignal	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios
 atflags	tests/kernel/files	macos,ios
+setat	tests/kernel/files	macos,ios
 cloneacl	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
@@ -182,6 +183,9 @@ routeops	tests/kernel/sockets	macos,ios
 udpflags	tests/kernel/sockets	macos,ios
 icmpflags	tests/kernel/sockets	macos,ios
 disconn	tests/kernel/sockets	macos,ios
+tcpbind	tests/kernel/sockets	macos,ios
+tcpflags	tests/kernel/sockets	macos,ios
+tcpx	tests/kernel/sockets	macos,ios
 dgflags	tests/kernel/sockets	macos,ios
 localbounds	tests/kernel/sockets	macos,ios
 pairtypes	tests/kernel/sockets	macos,ios
