@@ -2204,6 +2204,13 @@ func (p *Process) note(format string, args ...any) {
 	if len(p.log) > 400 {
 		p.log = append(p.log[:0], p.log[200:]...)
 	}
+	if traceTimes && p.m != nil && (p.trace || p.m.traceState != nil) {
+		now := p.m.clock.now()
+		if traceBegan.IsZero() {
+			traceBegan = now
+		}
+		s = fmt.Sprintf("%8.3f %s", now.Sub(traceBegan).Seconds(), s)
+	}
 	if p.m != nil && p.m.traceState != nil {
 		if p.m.traceState.matchesProc(p.label, p.path) {
 			p.m.traceState.emit(raw, s)
@@ -2214,6 +2221,13 @@ func (p *Process) note(format string, args ...any) {
 		fmt.Fprintln(os.Stderr, "  "+s)
 	}
 }
+
+// traceTimes is that a trace's lines begin with the seconds of the machine's clock since the
+// first of them (IPSWRUN_TRACE_TIMES): for finding where a run's time goes.
+var (
+	traceTimes = os.Getenv("IPSWRUN_TRACE_TIMES") != ""
+	traceBegan time.Time
+)
 
 func hexArgs(args []uint64) string {
 	parts := make([]string, len(args))

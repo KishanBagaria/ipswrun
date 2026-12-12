@@ -109,6 +109,7 @@ type thread struct {
 
 	reply     uint32      // the port it waits on for the answer to a synchronous message, once it asked for one
 	receiving *message    // of a thread waiting for a Mach message: where it wants it
+	waited    *longWait   // what it waits for and since when, where long waits are told of (see waits.go)
 	pipeOp    *pipeOp     // of a thread waiting on a pipe: what it is in the middle of
 	leaving   *int        // of a thread whose exit waits for a terminal (see terminals.go): the status to end with
 	rangeWait *rangeWait  // of one waiting for a lock on part of a file: which
@@ -202,6 +203,9 @@ func (p *Process) wait(kind waitKind, key uint64, deadline time.Time, late resul
 	p.waits++
 	t := p.current
 	t.state, t.kind, t.key, t.order, t.deadline, t.late, t.expired = waiting, kind, key, p.waits, deadline, late, nil
+	if waitsOver > 0 {
+		t.waited = &longWait{p: p, began: p.m.clock.now(), kind: kind, key: key, chain: p.backtrace()}
+	}
 }
 
 // waiters are the threads waiting on key, first come first.
@@ -241,6 +245,10 @@ func (p *Process) firstWaiter(kind waitKind, key uint64) *thread {
 func (t *thread) wake() {
 	if t.state != runnable {
 		t.ready = runnableSeq.Add(1)
+	}
+	if w := t.waited; w != nil {
+		t.waited = nil
+		w.ended(t)
 	}
 	t.state = runnable
 }
