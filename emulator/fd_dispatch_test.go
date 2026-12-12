@@ -310,7 +310,7 @@ func TestFDDispatchTable(t *testing.T) {
 				lseek:     -eSPIPE,
 				fsync:     -eINVAL,
 				ftruncate: -eINVAL,
-				ioctl:     wantStop,
+				ioctl:     -eNOTSUP,
 				fstat:     -eBADF,
 			},
 			{

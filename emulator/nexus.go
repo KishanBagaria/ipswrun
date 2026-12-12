@@ -3,6 +3,7 @@ package emulator
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 )
 
 // Skywalk's nexus controller (__nexus_open), the providers registered on it (__nexus_register,
@@ -11,22 +12,64 @@ import (
 // starts, for its channels to its clients. What each call checks and answers is from the
 // kernel's source (bsd/skywalk/nexus) and was measured on macOS 27.2, without entitlements on a
 // Mac and with identityservicesd's in a virtual Mac with SIP off (tests/kernel/system/nexus.c).
-// Only pipes for users are made: switches of flows and network interfaces, the options of a
-// controller and channels stop the run.
+// Only pipes for users are made: switches of flows and network interfaces, provider metadata
+// queries and channels stop the run.
 
 // nexusController is what a controller's descriptor is of: the providers registered on it, by
 // UUID. Its providers and their instances go with it, and nothing else can name them.
 type nexusController struct {
+	order    [][16]byte // instances in creation order
+	bindings map[nexusPort]nexusBinding
 	fdBase
 	providers map[[16]byte]*nexusProvider
 	instances map[[16]byte]*nexusProvider // of each instance, its provider
 }
 
 func (nexusController) selectCheck(bool) (bool, bool) { return true, true }
-func (nexusController) ioctl(p *Process, a []uint64) int64 {
-	p.unimplemented("ioctl of a nexus controller's descriptor", a)
+
+// sys_generic.c copies input and changes the open file flags before
+// nxioctl checks traffic-rule permissions or rejects the command.
+func (nc *nexusController) ioctl(p *Process, a []uint64) int64 {
+	cmd := uint32(a[1])
+	if cmd&0x80000000 != 0 && !p.readableAll(a[2], uint64(cmd>>16&0x1fff)) {
+		return -eFAULT
+	}
+	var entitlement string
+	switch cmd {
+	case 0x20006601, 0x20006602: // FIOCLEX, FIONCLEX
+		p.cloexec[a[0]] = cmd == 0x20006601
+		return 0
+	case 0x8004667e, 0x8004667d: // FIONBIO, FIOASYNC
+		mask := uint32(flagNonblock)
+		if cmd == 0x8004667d {
+			mask = flagAsync
+		}
+		s := nc.status()
+		if p.u32(a[2]) != 0 {
+			s.flags |= mask
+		} else {
+			s.flags &^= mask
+		}
+		return -eNOTSUP
+	case 0x8004667c: // FIOSETOWN looks up a positive PID before dispatch
+		if pid := int32(p.u32(a[2])); pid > 1 && p.m.process(uint32(pid)) == nil {
+			return -eSRCH
+		}
+		return -eNOTSUP
+	case 0xc0606e01, 0x80106e02, 0xc0446e04:
+		entitlement = "com.apple.private.skywalk.traffic_rule.write"
+	case 0xc0186e03:
+		entitlement = "com.apple.private.skywalk.traffic_rule.read"
+	default:
+		return -eNOTSUP
+	}
+	if p.uid != 0 && !p.hasEntitlementAny(entitlement) {
+		return -ePERM
+	}
+	p.unimplemented("privileged Skywalk traffic-rule ioctl", a)
 	return -eNOSYS
 }
+
 func (nexusController) polled(_ *Process, events uint16) (uint16, bool) {
 	return events & (pollReading | pollWriting), true
 }
@@ -298,9 +341,10 @@ func sysNexusDeregister(p *Process, a []uint64) int64 {
 	delete(nc.providers, id)
 	for nx, of := range nc.instances {
 		if of == prov {
-			delete(nc.instances, nx)
+			nc.dropInstance(nx)
 		}
 	}
+	nc.order = slices.DeleteFunc(nc.order, func(id [16]byte) bool { return nc.instances[id] == nil })
 	return 0
 }
 
@@ -323,6 +367,7 @@ func sysNexusCreate(p *Process, a []uint64) int64 {
 		return -eNOENT
 	}
 	nx := nexusUUID()
+	nc.order = append(nc.order, nx)
 	nc.instances[nx] = prov // made before its UUID is written, and kept if it cannot be
 	if !p.writes(a[3], nx[:]) {
 		return -eFAULT
@@ -347,6 +392,257 @@ func sysNexusDestroy(p *Process, a []uint64) int64 {
 	if nc.instances[id] == nil {
 		return -eNOENT
 	}
-	delete(nc.instances, id)
+	nc.dropInstance(id)
+	if i := slices.Index(nc.order, id); i >= 0 {
+		nc.order = slices.Delete(nc.order, i, i+1)
+	}
 	return 0
+}
+
+// The two ports of a user pipe have independent bindings. The key is
+// immutable after copyin. A PID match refers to the process's unique ID.
+type nexusPort struct {
+	Instance [16]byte
+	Port     uint16
+}
+type nexusBinding struct {
+	Flags      uint32
+	Unique     uint64
+	Executable [16]byte
+	Key        string
+}
+
+func (nc *nexusController) dropInstance(id [16]byte) {
+	delete(nc.instances, id)
+	for port := range uint16(2) {
+		delete(nc.bindings, nexusPort{id, port})
+	}
+}
+
+// XNU bsd/skywalk/nexus/nexus_syscalls.c and nexus.c. Check the descriptor
+// before reading the length, and only copy out the length on success.
+func sysNexusGetOpt(p *Process, a []uint64) int64 {
+	nc, errno := p.nexusOf(uint64(uint32(a[0])))
+	if errno != 0 {
+		return errno
+	}
+	opt, at, length := uint32(a[1]), a[2], a[3]
+	if length == 0 {
+		return -eINVAL
+	}
+	var room uint32
+	if at != 0 {
+		room = p.u32(length)
+	}
+	var size uint32
+	switch opt {
+	case 1:
+		size = 16 // nxprov_list_req
+	case 2:
+		size = nxprovRegSize // nxprov_reg_ent
+	case 20, 30:
+		size = 32 // nx_list_req, ch_list_req
+	default:
+		return -eNOPROTOOPT
+	}
+	if room < size {
+		return -eINVAL
+	}
+	req := p.read(at, uint64(size))
+	id := [16]byte(req[:16])
+	if opt != 1 && id == [16]byte{} {
+		return -eINVAL
+	}
+	switch opt {
+	case 1, 2:
+		if opt == 1 {
+			if len(nc.providers) == 0 || le.Uint32(req) == 0 || le.Uint64(req[8:]) == 0 {
+				return -eNOENT
+			}
+		} else if nc.providers[id] == nil {
+			return -eNOENT
+		}
+		p.unimplemented("Skywalk provider parameters including packet metadata size", a)
+		return -eNOSYS
+	case 20, 30:
+		var count uint32
+		if opt == 30 {
+			if nc.instances[id] == nil {
+				return -eNOENT
+			}
+			// __channel_open is still a stop, so no channel exists on this pipe.
+		} else {
+			prov := nc.providers[id]
+			if prov == nil {
+				return -eNOENT
+			}
+			capacity := min(le.Uint32(req[16:]), 4096)
+			dst := le.Uint64(req[24:])
+			// Snapshots predating option support kept only the instance map.
+			// Counting and a single UUID never depend on insertion order.
+			order := nc.order
+			if len(order) != len(nc.instances) {
+				order = nil
+				for nx, owner := range nc.instances {
+					if owner == prov {
+						order = append(order, nx)
+					}
+				}
+				if len(order) > 1 && capacity > 0 && dst != 0 {
+					p.unimplemented("nexus instance order missing from an older snapshot", a)
+					return -eNOSYS
+				}
+			}
+			var ids []byte
+			for _, nx := range order {
+				if nc.instances[nx] != prov {
+					continue
+				}
+				if dst != 0 && count < capacity {
+					ids = append(ids, nx[:]...)
+				}
+				count++
+			}
+			if len(ids) > 0 {
+				p.write(dst, ids)
+			}
+		}
+		le.PutUint32(req[16:], count)
+	}
+	p.write(at, req)
+	p.write(length, le32(size))
+	return 0
+}
+
+func sysNexusSetOpt(p *Process, a []uint64) int64 {
+	var nc *nexusController
+	if int32(a[0]) != -1 { // -1 names the shared user controller
+		var errno int64
+		nc, errno = p.nexusOf(uint64(uint32(a[0])))
+		if errno != 0 {
+			return errno
+		}
+	}
+	opt, at := uint32(a[1]), a[2]
+	var size uint32
+	switch opt {
+	case 21:
+		size = 56 // nx_bind_req
+	case 22:
+		size = 18 // nx_unbind_req
+	case 40:
+		size = 32 // nx_cfg_req
+	default:
+		return -eNOPROTOOPT
+	}
+	if at == 0 || uint32(a[3]) < size {
+		return -eINVAL
+	}
+	req := p.read(at, uint64(size))
+	id := [16]byte(req[:16])
+	if id == [16]byte{} {
+		return -eINVAL
+	}
+	var binding nexusBinding
+	if opt == 21 {
+		var errno int64
+		binding, errno = p.nexusBinding(req, a)
+		if errno != 0 {
+			return errno
+		}
+	}
+	if nc == nil {
+		if opt == 40 {
+			for _, proc := range p.m.procs {
+				for _, f := range proc.fds {
+					if other, ok := f.(*nexusController); ok && other.instances[id] != nil {
+						return -ePERM
+					}
+				}
+			}
+		}
+		return -eNOENT
+	}
+	prov := nc.instances[id]
+	if prov == nil {
+		return -eNOENT
+	}
+	if opt == 40 {
+		return -ePERM
+	} // no configuration callback on a user pipe
+	if prov.params.flags&1 != 0 {
+		return -eNXIO
+	} // NXPF_ANONYMOUS
+	port := nexusPort{id, le.Uint16(req[16:])}
+	if port.Port == 0xffff {
+		if opt == 22 {
+			return -eINVAL
+		}
+		return -ePERM
+	}
+	if port.Port >= 2 {
+		return -eDOM
+	}
+	_, bound := nc.bindings[port]
+	if opt == 22 {
+		if !bound {
+			return -eNOENT
+		}
+		delete(nc.bindings, port)
+		return 0
+	}
+	if bound {
+		return -eEXIST
+	}
+	if nc.bindings == nil {
+		nc.bindings = make(map[nexusPort]nexusBinding)
+	}
+	nc.bindings[port] = binding
+	return 0
+}
+
+func (p *Process) nexusBinding(req []byte, a []uint64) (nexusBinding, int64) {
+	b := nexusBinding{Flags: le.Uint32(req[20:]) & 7}
+	if b.Flags == 0 {
+		return b, -eINVAL
+	}
+	exec := [16]byte(req[24:40])
+	if b.Flags&1 != 0 || b.Flags&2 != 0 && exec == [16]byte{} {
+		pid := le.Uint32(req[52:])
+		var l lineage
+		switch pid {
+		case 0:
+			return b, -eACCES
+		case launchdPID:
+			l = launchdLineage
+			if b.Flags&2 != 0 {
+				var ok bool
+				l, ok = p.launchdIdentity(a)
+				if !ok {
+					return b, -eNOSYS
+				}
+			}
+		default:
+			proc := p.m.process(pid)
+			if proc == nil {
+				return b, -eSRCH
+			}
+			l = proc.lineage
+		}
+		exec = l.uuid
+		if b.Flags&1 != 0 {
+			b.Unique = l.unique
+		}
+	}
+	if b.Flags&2 != 0 {
+		b.Executable = exec
+	}
+	if b.Flags&4 != 0 {
+		key, n := le.Uint64(req[40:]), le.Uint32(req[48:])
+		if key == 0 || n == 0 || n > 1024 {
+			return b, -eINVAL
+		}
+		b.Key = string(p.read(key, uint64(n)))
+	}
+	return b, 0
 }

@@ -71,6 +71,7 @@ func init() {
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "settimeofday": {2, sysSettimeofday}, "adjtime": {2, sysAdjtime}, "ntp_gettime": {1, sysNtpGettime}, "ntp_adjtime": {1, sysNtpAdjtime}, "setprivexec": {1, sysSetprivexec}, "pid_suspend": {1, sysPidSuspend}, "pid_resume": {1, sysPidResume}, "pid_shutdown_sockets": {2, sysPidShutdownSockets}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
+		"__nexus_get_opt": {4, sysNexusGetOpt}, "__nexus_set_opt": {4, sysNexusSetOpt},
 		"__mach_bridge_remote_time": {1, sysBridgeRemoteTime},
 		"mach_eventlink_signal":     {2, sysEventlinkSignal}, "mach_eventlink_wait_until": {5, sysEventlinkWait}, "mach_eventlink_signal_wait_until": {6, sysEventlinkSignalWait},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
@@ -3128,6 +3129,26 @@ func (r procRecord) shortInfo(flags uint32) []byte {
 
 const launchdPath = "/sbin/launchd"
 
+func (p *Process) launchdIdentity(a []uint64) (lineage, bool) {
+	// The first of the machine's processes, with the UUID of the release's own launchd.
+	if p.m.launchdUUID == nil {
+		program, errno := p.fileToRun(launchdPath)
+		if errno != 0 {
+			p.unimplemented("lookup of launchd's UUID, with no launchd in the release to read it from", a)
+			return lineage{}, false
+		}
+		uuid, err := uuidOf(program)
+		if err != nil {
+			p.unimplemented("lookup of launchd's UUID, which its file does not give: "+err.Error(), a)
+			return lineage{}, false
+		}
+		p.m.launchdUUID = &uuid
+	}
+	of := launchdLineage
+	of.uuid = *p.m.launchdUUID
+	return of, true
+}
+
 // launchdInfo is proc_pidinfo of launchd, as a Mac's answers a user (tests/kernel/proc/procinfo.c): the
 // short record, the unique one and the path of its program; the full record, with or without
 // the unique one, and its architecture are EPERM. Root is given those too, as measured in a
@@ -3146,22 +3167,10 @@ func (p *Process) launchdInfo(flavor, buf, size uint64, a []uint64) int64 {
 		return info
 	}
 	unique := func() ([]byte, bool) {
-		// The first of the machine's processes, with the UUID of the release's own launchd.
-		if p.m.launchdUUID == nil {
-			program, errno := p.fileToRun(launchdPath)
-			if errno != 0 {
-				p.unimplemented("proc_pidinfo of launchd's UUID, with no launchd in the release to read it from", a)
-				return nil, false
-			}
-			uuid, err := uuidOf(program)
-			if err != nil {
-				p.unimplemented("proc_pidinfo of launchd's UUID, which its file does not give: "+err.Error(), a)
-				return nil, false
-			}
-			p.m.launchdUUID = &uuid
+		of, ok := p.launchdIdentity(a)
+		if !ok {
+			return nil, false
 		}
-		of := launchdLineage
-		of.uuid = *p.m.launchdUUID
 		return of.uniqueInfo(), true
 	}
 	bufsize := int32(size)

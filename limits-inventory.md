@@ -8,22 +8,22 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 444 / 466 implemented (22 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 446 / 466 implemented (20 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 65 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 763 sites across 96 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 765 sites across 96 files |
 | Structured `// limit(...)` annotations | 138 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
 
-22 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+20 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
 
 ## Unimplemented Mach traps
 
@@ -126,7 +126,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
 | [`emulator/necp_client.go`](emulator/necp_client.go) | 2 | unimplemented |
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
-| [`emulator/nexus.go`](emulator/nexus.go) | 3 | unimplemented |
+| [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 2 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
@@ -346,8 +346,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.bsd` | `unimplemented` | syscall %d |
 | `Process.darwinPriorityTarget` | `unimplemented` | PRIO_DARWIN_PROCESS of launchd as root |
 | `Process.darwinRole` | `unimplemented` | setpriority of the role of <kindUnknown> |
-| `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, which its file does not give: <call> |
-| `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd's UUID, with no launchd in the release to read it from |
+| `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
+| `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, with no launchd in the release to read it from |
 | `Process.launchdInfo` | `unimplemented` | proc_pidinfo of launchd, flavor %d |
 | `Process.nicePriority` | `unimplemented` | getpriority or setpriority of a Darwin kind |
 | `Process.pidControlAuth` | `unimplemented` | <call> as root or entitled |
@@ -1122,11 +1122,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/nexus.go</code> (3)</summary>
+<summary><code>emulator/nexus.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `nexusController.ioctl` | `unimplemented` | ioctl of a nexus controller's descriptor |
+| `nexusController.ioctl` | `unimplemented` | privileged Skywalk traffic-rule ioctl |
+| `sysNexusGetOpt` | `unimplemented` | Skywalk provider parameters including packet metadata size |
+| `sysNexusGetOpt` | `unimplemented` | nexus instance order missing from an older snapshot |
 | `sysNexusRegister` | `unimplemented` | __nexus_register by root without <entitlement>, which was measured only of others |
 | `sysNexusRegister` | `unimplemented` | __nexus_register of a nexus of type %d, of which only pipes for users are made |
 

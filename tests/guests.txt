@@ -332,3 +332,5 @@ devmount	tests/kernel/files	macos
 maclabels	tests/kernel/files	macos,ios
 macexec	tests/kernel/proc	macos,ios
 bridgetime	tests/kernel/system	macos,ios
+nexusopts	tests/kernel/system	macos,ios
+nexusctl	tests/kernel/system	macos,ios

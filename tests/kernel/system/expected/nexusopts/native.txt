@@ -1,0 +1,13 @@
+missing 9/9 other 19/19 shared 22
+null length 22 bad length 14 skipped 42
+opt 1: null 22 short 22 bad 14 zero 2 unknown 2
+opt 2: null 22 short 22 bad 14 zero 22 unknown 2
+opt 20: null 22 short 22 bad 14 zero 22 unknown 2
+opt 30: null 22 short 22 bad 14 zero 22 unknown 2
+opt 21: null 22 short 22 bad 14 zero 22 unknown 22
+opt 22: null 22 short 22 bad 14 zero 22 unknown 2
+opt 40: null 22 short 22 bad 14 zero 22 unknown 2
+opt 99: null 42 short 42 bad 42 zero 42 unknown 42
+opt 100: null 42 short 42 bad 42 zero 42 unknown 42
+pid: kernel 13 missing 3 self 2
+key: null 22 bad 14 long 22 valid 2

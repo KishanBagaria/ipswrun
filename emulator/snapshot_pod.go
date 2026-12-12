@@ -824,6 +824,8 @@ type snapNexusParams struct {
 }
 
 type snapNexusController struct {
+	Order     [][16]byte
+	Bindings  map[nexusPort]nexusBinding
 	Providers map[[16]byte]snapNexusParams
 	Instances map[[16]byte][16]byte // instance UUID -> provider UUID
 }
@@ -833,6 +835,8 @@ func toSnapNexusController(c *nexusController) *snapNexusController {
 		return nil
 	}
 	out := &snapNexusController{
+		Order:     slices.Clone(c.order),
+		Bindings:  maps.Clone(c.bindings),
 		Providers: make(map[[16]byte]snapNexusParams, len(c.providers)),
 		Instances: make(map[[16]byte][16]byte, len(c.instances)),
 	}
@@ -863,6 +867,8 @@ func fromSnapNexusController(c *snapNexusController) *nexusController {
 		return nil
 	}
 	out := &nexusController{
+		order:     slices.Clone(c.Order),
+		bindings:  maps.Clone(c.Bindings),
 		providers: make(map[[16]byte]*nexusProvider, len(c.Providers)),
 		instances: make(map[[16]byte]*nexusProvider, len(c.Instances)),
 	}
