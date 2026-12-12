@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 738 sites across 122 files |
-| Structured `// limit(...)` annotations | 251 |
+| Structured `// limit(...)` annotations | 252 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2045,6 +2045,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the capabilities an iPhone's volume states (ATTR_VOL_CAPABILITIES) were not measured: it is said to keep a file's letters and persistent 64-bit ids, links, sparse files and attribute lists, and nothing else |
 | `unmeasured` | [`emulator/attrs.go`](emulator/attrs.go) | the name and the mount status getattrlist gives of the root of an iPhone's volume were not measured: the name is the directory's and the status says nothing is mounted there |
 | `unmeasured` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the features the device offers and where its capabilities lie in its |
+| `unmeasured` | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | the read-only feature set follows virtio-blk, not measured on a native virtual Mac. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU leaves IGNORE_PERMISSIONS unchanged for other values. The private entitlement is unavailable to native probes. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | XNU normal-boot wire percentages for 8 GiB. Native macOS at 128 GiB confirmed slot 5 (85%). |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |

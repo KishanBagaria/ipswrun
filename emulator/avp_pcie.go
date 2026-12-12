@@ -3,6 +3,7 @@ package emulator
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"syscall"
 )
@@ -853,6 +854,7 @@ const (
 	virtioBlkType        = 2
 	virtioBlkSector      = 512
 	virtioBlkSegMax      = 1 << 2
+	virtioBlkRO          = 1 << 5
 	virtioBlkBlkSize     = 1 << 6
 	virtioBlkFlush       = 1 << 9
 	virtioBlkDiscard     = 1 << 13
@@ -872,19 +874,39 @@ type virtioBlock struct {
 
 // newAuxStorage is the auxiliary storage's device on the bus.
 func (h *pcieHost) newAuxStorage(store *utilStore) *virtioBlock {
-	v := h.newVirtioPCI("auxiliary storage", h.layout.auxDevice, virtioBlkType, 0x018000, 1, 0x10000)
+	return h.newBlock("auxiliary storage", h.layout.auxDevice, virtioBlkRoleAux, store)
+}
+
+func (h *pcieHost) newBlock(name string, device int, role uint32, store *utilStore) *virtioBlock {
+	v := h.newVirtioPCI(name, device, virtioBlkType, 0x018000, 1, 0x10000)
 	v.f.set16(0, pciAppleVendor)
 	v.f.set16(2, 0x1a00)
-	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: virtioBlkRoleAux}
-	b.punch = store.file != nil && hostPunchHole(store.file, 0, 0) == nil
+	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: role}
 	v.blk = b
-	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioBlkFlush | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
-	if b.punch {
-		v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
+	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
+	if store.restore != nil {
+		// limit(unmeasured): the read-only feature set follows virtio-blk, not measured on a native virtual Mac.
+		v.deviceFeatures |= virtioBlkRO
+	} else {
+		v.deviceFeatures |= virtioBlkFlush
+		b.punch = store.file != nil && hostPunchHole(store.file, 0, 0) == nil
+		if b.punch {
+			v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
+		}
 	}
 	v.config = make([]byte, 0x40)
 	b.fill()
 	return b
+}
+
+// The run owns the image. Fetch sectors lazily and exclude any host
+// download or decompression from guest time.
+func (h *pcieHost) newRestoreDisk(src *io.SectionReader) *virtioBlock {
+	store := &utilStore{size: uint64(src.Size())}
+	store.restore = func(p []byte, at int64) (int, error) {
+		return away(h.k.m.clock, func() (int, error) { return src.ReadAt(p, at) })
+	}
+	return h.newBlock("disk", h.layout.diskDevice, virtioBlkRoleDisk, store)
 }
 
 // newDisk is the machine's disk on the bus, over an image the run was given (Config.Disk): the
@@ -895,6 +917,12 @@ func (h *pcieHost) newDisk(path string) *virtioBlock {
 	if err != nil {
 		stopf("the machine's disk: %v", err)
 	}
+	attached := false
+	defer func() {
+		if !attached {
+			f.Close()
+		}
+	}()
 	// The image is one machine's at a time: two would each write it as if the other did not.
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		stopf("the machine's disk: %s is another run's (%v)", path, err)
@@ -906,20 +934,10 @@ func (h *pcieHost) newDisk(path string) *virtioBlock {
 	if st.Size() == 0 || st.Size()%virtioBlkSector != 0 {
 		stopf("the machine's disk: %s is %d bytes, which is not a whole number of %d-byte sectors", path, st.Size(), virtioBlkSector)
 	}
-	v := h.newVirtioPCI("disk", h.layout.diskDevice, virtioBlkType, 0x018000, 1, 0x10000)
-	v.f.set16(0, pciAppleVendor)
-	v.f.set16(2, 0x1a00)
 	store := &utilStore{file: f, size: uint64(st.Size())}
-	b := &virtioBlock{v: v, store: store, sectors: store.size / virtioBlkSector, role: virtioBlkRoleDisk}
-	b.punch = hostPunchHole(f, 0, 0) == nil
-	v.blk = b
-	v.deviceFeatures = virtioBlkSegMax | virtioBlkBlkSize | virtioBlkFlush | virtioFeatIndirect | virtioFeatEventIdx | virtioFeatVersion1 | virtioRingPacked
-	if b.punch {
-		v.deviceFeatures |= virtioBlkDiscard | virtioBlkWriteZeroes
-	}
-	v.config = make([]byte, 0x40)
-	b.fill()
-	return b
+	disk := h.newBlock("disk", h.layout.diskDevice, virtioBlkRoleDisk, store)
+	attached = true
+	return disk
 }
 
 // fill is the device's configuration, as a reset makes it.
@@ -968,7 +986,24 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 	status, written := byte(0), uint32(1)
 	switch typ {
 	case 0, 1: // IN, OUT
+		// Guard the byte offset before multiplying. A guest cannot
+		// enable writes by omitting RO from its negotiated features.
+		if sector >= b.sectors || typ == 1 && b.store.restore != nil {
+			status = 1 // IOERR
+			break
+		}
 		at := sector * virtioBlkSector
+		remaining := b.store.size - at
+		for _, d := range data {
+			if uint64(d.len) > remaining {
+				status = 1
+				break
+			}
+			remaining -= uint64(d.len)
+		}
+		if status != 0 {
+			break
+		}
 		for _, d := range data {
 			// The device reads what it writes out from a buffer the driver marked as one it
 			// may also write: the driver marks a buffer of both directions so (AppleVirtIO's
@@ -978,15 +1013,18 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 			if typ == 0 && !d.write {
 				b.v.stop("a read into a buffer the driver did not mark as one the device may write, whose answer is not known")
 			}
-			buf := make([]byte, d.len)
 			if typ == 0 {
+				buf := make([]byte, d.len)
 				err = b.store.readAt(buf, at)
 				if err == nil {
 					err = k.dmaWrite(d.addr, buf)
 					written += d.len
 				}
-			} else if buf, err = k.dmaRead(d.addr, uint64(d.len)); err == nil {
-				err = b.store.writeAt(buf, at)
+			} else {
+				var buf []byte
+				if buf, err = k.dmaRead(d.addr, uint64(d.len)); err == nil {
+					err = b.store.writeAt(buf, at)
+				}
 			}
 			if err != nil {
 				status = 1
@@ -995,14 +1033,14 @@ func (b *virtioBlock) request(bufs []vringBuf) (uint32, bool) {
 			at += uint64(d.len)
 		}
 	case 4: // FLUSH
-		if !negotiated(virtioBlkFlush) {
+		if b.store.restore != nil || !negotiated(virtioBlkFlush) {
 			return 0, false
 		}
 		if b.store.file != nil && hostFullSync(b.store.file) != nil {
 			status = 1
 		}
 	case 0xb, 0xd: // DISCARD, WRITE_ZEROES: holes punched in the store's file
-		if !negotiated(map[uint32]uint64{0xb: virtioBlkDiscard, 0xd: virtioBlkWriteZeroes}[typ]) {
+		if !b.punch || !negotiated(map[uint32]uint64{0xb: virtioBlkDiscard, 0xd: virtioBlkWriteZeroes}[typ]) {
 			return 0, false
 		}
 		for _, d := range data {
@@ -1045,7 +1083,9 @@ func (k *kextHost) attachPCIe(model string, store *utilStore) {
 	h := newPCIeHost(k, layout)
 	h.newPCIFunction("host bridge", 0, pciAppleVendor, pciHostBridgeDevice, 0, 0x060000)
 	h.newAuxStorage(store)
-	if path := k.m.cfg.Disk; path != "" {
+	if src := k.m.cfg.RestoreDisk; src != nil {
+		h.disk = h.newRestoreDisk(src)
+	} else if path := k.m.cfg.Disk; path != "" {
 		h.disk = h.newDisk(path)
 	}
 	h.hid = h.newHIDBridge()

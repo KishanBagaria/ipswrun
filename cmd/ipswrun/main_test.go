@@ -88,6 +88,9 @@ func TestArgumentsAreCheckedBeforeAnythingIsFetched(t *testing.T) {
 			[]string{"--data=none", "--data-base", "base", url, guest},
 			"--data=none and --data-base are one or the other",
 		},
+		"two disks":                  {[]string{"--restore-disk", "--disk", "image", url, guest}, "--restore-disk and --disk"},
+		"restore disk with snapshot": {[]string{"--restore-disk", "--snapshot", "s", url, guest}, "--restore-disk cannot be used with snapshots"},
+		"restore disk with save":     {[]string{"--restore-disk", "--save-snapshot", "s", url}, "--restore-disk cannot be used with snapshots"},
 		"snapshot and save-snapshot": {
 			[]string{"--snapshot", "s1", "--save-snapshot", "s2", url, guest},
 			"--snapshot and --save-snapshot are one or the other",

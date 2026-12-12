@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // A virtual machine's own storage (Virtualization.framework's auxiliary storage): the NVRAM's
@@ -21,12 +22,13 @@ const utilStoreFile = "auxiliary-storage"
 // utilStoreHeader is what the file holds before the device's first block.
 const utilStoreHeader = 0x4000
 
-// utilStore is the machine's storage: its file, or its memory where there is no data directory.
+// utilStore backs one device with a file, memory or a read-only restore image.
 type utilStore struct {
-	file *os.File
-	mem  []byte
-	size uint64 // the device's
-	head uint64 // where the device's first byte is in the file
+	restore func([]byte, int64) (int, error) // range reads charged to the host clock
+	file    *os.File
+	mem     []byte
+	size    uint64 // the device's
+	head    uint64 // where the device's first byte is in the file
 }
 
 // utilRegion is a region of the storage.
@@ -133,6 +135,16 @@ func (s *utilStore) readAt(b []byte, at uint64) error {
 	if at+uint64(len(b)) > s.size || at+uint64(len(b)) < at {
 		return fmt.Errorf("past the storage's end")
 	}
+	if s.restore != nil {
+		n, err := s.restore(b, int64(at))
+		if n == len(b) && err == io.EOF {
+			return nil
+		}
+		if n != len(b) && err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return err
+	}
 	if s.file == nil {
 		copy(b, s.mem[at:])
 		return nil
@@ -142,6 +154,9 @@ func (s *utilStore) readAt(b []byte, at uint64) error {
 }
 
 func (s *utilStore) writeAt(b []byte, at uint64) error {
+	if s.restore != nil {
+		return syscall.EROFS
+	}
 	if at+uint64(len(b)) > s.size || at+uint64(len(b)) < at {
 		return fmt.Errorf("past the storage's end")
 	}

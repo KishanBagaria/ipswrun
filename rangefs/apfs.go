@@ -15,6 +15,8 @@ import (
 
 type apfsVolume struct {
 	*apfs.Reader
+	disk            *io.SectionReader // whole media, before selecting the APFS partition
+	diskErr         error             // the APFS partition may be usable on its own
 	source          io.ReaderAt
 	size            int64
 	inodes          *inodeSource

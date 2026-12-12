@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/blacktop/go-apfs/pkg/disk/dmg"
 	"github.com/blacktop/go-apfs/pkg/disk/gpt"
@@ -44,6 +45,7 @@ type Image struct {
 	offline        bool
 	identities     []buildIdentity // cached device-filtered identities
 	streaming      bool            // see AllowStreaming
+	volumeMu       sync.Mutex      // serialize first opens shared by filesystem and disk access
 	volumes        map[string]*apfsVolume
 	otaChunks      []otaChunk // payloadv2 chunks in order; empty for an IPSW
 	otaVol         *otaVolume
@@ -452,6 +454,8 @@ func (m *Image) image(name string) (*apfsVolume, error) {
 	if source, size, err = unwrapAEA(source, size, m.cacheDir, m.offline); err != nil {
 		return nil, err
 	}
+	disk := io.NewSectionReader(source, 0, size)
+	var diskErr error
 	if size >= 512 {
 		footer := make([]byte, 4)
 		if _, err := source.ReadAt(footer, size-512); err != nil {
@@ -465,13 +469,19 @@ func (m *Image) image(name string) (*apfsVolume, error) {
 			if err := image.Load(); err != nil {
 				return nil, err
 			}
+			disk, diskErr = udifDisk(image)
 			source, size = image, int64(image.GetSize())
 		}
 	}
 	if source, size, err = apfsPartition(source, size); err != nil {
 		return nil, err
 	}
-	return openVolume(source, size)
+	v, err := openVolume(source, size)
+	if err != nil {
+		return nil, err
+	}
+	v.disk, v.diskErr = disk, diskErr
+	return v, nil
 }
 
 // apfsPartition narrows a GPT image to its APFS partition; a bare container is returned unchanged.
@@ -526,6 +536,8 @@ func (m *Image) deviceIdentities() ([]buildIdentity, error) {
 }
 
 func (m *Image) volume(kind string) (*apfsVolume, error) {
+	m.volumeMu.Lock()
+	defer m.volumeMu.Unlock()
 	if v, ok := m.volumes[kind]; ok {
 		return v, nil
 	}

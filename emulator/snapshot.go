@@ -1675,6 +1675,9 @@ func (e *snapEncoder) locOf(id hostFile) (snapHostFile, hostFileLoc) {
 // Snapshot captures the complete quiescent state of m into a reusable Snapshot that can instantiate
 // new runnable Machine instances in memory or be saved to disk.
 func (m *Machine) Snapshot() (*Snapshot, error) {
+	if m.cfg.RestoreDisk != nil {
+		return nil, errRestoreDiskSnapshot
+	}
 	if m.stepping {
 		return nil, errors.New("cannot snapshot machine mid-instruction step")
 	}
@@ -4063,6 +4066,9 @@ func (d *snapDecoder) remapHF(orig snapHostFile, loc hostFileLoc) hostFile {
 // Instantiate creates a runnable Machine initialized from s using isolated CoW overlays for
 // data/mounts and fresh CPU/memory instances across the requested execution backend.
 func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
+	if cfg.RestoreDisk != nil {
+		return nil, errRestoreDiskSnapshot
+	}
 	if s.state.Magic != snapshotMagic {
 		return nil, errors.New("invalid snapshot")
 	}

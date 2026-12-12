@@ -521,6 +521,7 @@ type runOptions struct {
 	NoData, Root            bool
 	Identity                bool
 	Disk                    string
+	RestoreDisk             bool
 	Input                   string
 	Live                    string // the address the run's display is served at as it runs
 	Window                  bool   // the run's display has a window of the host's
@@ -643,6 +644,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Root:        o.Root,
 		Identity:    o.Identity,
 		Disk:        o.Disk,
+		RestoreDisk: o.RestoreDisk,
 		Input:       input,
 		Live:        o.Live,
 		Window:      o.Window,
@@ -1290,6 +1292,7 @@ watchOS 26+.`)
 	input := flag.String("input", "", "a script of what is done at the machine's keyboard and trackpad (a VirtualMac2,1's), a line each: a time in seconds since the run started, and move <x> <y>, button <left|right|middle> <down|up>, click [button], key <name|character|usage> [down|up], or type <text>")
 	live := flag.Int("live", 0, "a `port` of this computer's own (127.0.0.1) at which the run serves a page that shows the machine's display as it runs and takes the keyboard and the pointer over it for the machine's (a VirtualMac2,1's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge --on-demand): open http://127.0.0.1:<port>/ in a browser. For one release")
 	window := flag.Bool("window", false, "give the machine's display (a VirtualMac2,1's) a window on this Mac, which shows each frame as it is ready and whose keyboard and pointer are the machine's, with com.apple.Virtualization.AppleVirtualPlatformHIDBridge named --on-demand; closing it ends the run. For one release, on a Mac with Apple silicon and the hypervisor backend")
+	restoreDisk := flag.Bool("restore-disk", false, "present the restore image’s system disk read-only to the VirtualMac2,1 storage drivers (cannot be combined with --disk or snapshots)")
 	disk := flag.String("disk", "", "a raw disk image to be the machine's disk (a VirtualMac2,1's): Apple's own drivers read its partitions and its APFS containers and volumes from it, into the I/O Registry. The guests' files are not on it (see --data), and what the drivers write is written to the image")
 	root := flag.Bool("root", false, "run the guest as root, as sudo does")
 	device := flag.String("device", "Macmini9,1", "BuildManifest product used to pick disk images and the releases looked up; an iPhone or iPad (iPhone8,1+, iPad5,1+) runs iOS, an Apple TV or HomePod (AppleTV5,3, AudioAccessory5,1/6,1, HomeAccessory17,1/17,2) runs tvOS, a Vision Pro (RealityDevice14,1/17,1) runs visionOS, and a 64-bit Apple Watch (Watch7,1+, watchOS 26+) runs watchOS")
@@ -1335,6 +1338,12 @@ watchOS 26+.`)
 	}
 	if *identity && noData {
 		return usageErr("--identity is kept with the data volume, which --data=none leaves out")
+	}
+	if *restoreDisk && *disk != "" {
+		return usageErr("--restore-disk and --disk use the same disk slot")
+	}
+	if *restoreDisk && (*snapshotPath != "" || *saveSnapshotPath != "") {
+		return usageErr("--restore-disk cannot be used with snapshots")
 	}
 	if *snapshotPath != "" && *saveSnapshotPath != "" {
 		return usageErr("--snapshot and --save-snapshot are one or the other")
@@ -1582,7 +1591,7 @@ watchOS 26+.`)
 		liveAt = fmt.Sprintf("127.0.0.1:%d", *live)
 	}
 	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
-		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, Input: *input, Live: liveAt, Window: *window, Timeout: *timeout},
+		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, RestoreDisk: *restoreDisk, Input: *input, Live: liveAt, Window: *window, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	code, runErr := o.runAll(releases)
 	return code, runErr

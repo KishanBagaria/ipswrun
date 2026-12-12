@@ -1701,6 +1701,10 @@ func (k *kextHost) runFrom(pc uint64) uint64 {
 }
 
 func (k *kextHost) close() {
+	if k.pcie != nil && k.pcie.disk != nil && k.pcie.disk.store.file != nil {
+		k.pcie.disk.store.file.Close()
+		k.pcie.disk.store.file = nil
+	}
 	if k.auditHits != nil {
 		names := make([]string, 0, len(k.auditHits))
 		for n := range k.auditHits {

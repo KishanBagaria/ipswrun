@@ -402,6 +402,9 @@ type Config struct {
 	Network bool
 	// Disk is a raw disk image that is the machine's disk, where it has one (see Run.Disk).
 	Disk string
+	// RestoreDisk supplies the read-only system image sectors. The caller
+	// keeps the backing image open for the machine's lifetime.
+	RestoreDisk *io.SectionReader
 	// Input is what is done at the machine's keyboard and trackpad, and when (see Run.Input).
 	Input []InputEvent
 	// Live is where the run's display is served as it runs (see Run.Live).

@@ -12,6 +12,8 @@ import (
 	"github.com/KishanBagaria/ipswrun/rangefs"
 )
 
+var errRestoreDiskSnapshot = errors.New("snapshots do not preserve the restore disk attachment")
+
 // WarmOptions configures what WarmBuild boots and exercises before capturing a Snapshot.
 type WarmOptions struct {
 	// Kexts preloads kernel extensions into kextHost before snapshotting (supported: "iosurface", "fairplay").
@@ -56,6 +58,9 @@ func (m *Machine) warmService(name string, g *Guest) (err error) {
 // waits for the machine to settle cleanly into an idle state, captures a reusable Snapshot, and
 // closes the transient warmup Machine.
 func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyldcache.Cache, error) {
+	if run.RestoreDisk {
+		return nil, nil, errRestoreDiskSnapshot
+	}
 	if run.Timeout <= 0 {
 		run.Timeout = 30 * time.Second
 	}
@@ -202,6 +207,9 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 // isolated CoW overlay over snap's base mounts/data), spawns run's Main guest (and any additional
 // Daemons), and executes until Main exits. The returned Machine must be closed by the caller.
 func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *dyldcache.Cache, error) {
+	if run.RestoreDisk {
+		return nil, nil, errRestoreDiskSnapshot
+	}
 	if snap == nil {
 		return nil, nil, errors.New("RunFromSnapshot: nil snapshot")
 	}

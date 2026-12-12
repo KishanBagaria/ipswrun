@@ -94,6 +94,9 @@ type Run struct {
 	// containers and volumes from, into the I/O Registry. The guests' files are not on it (see
 	// Data); what the drivers write to it is written to the image.
 	Disk string
+	// RestoreDisk presents the build's system disk to the virtual Mac's
+	// storage drivers read-only. It occupies the same slot as Disk.
+	RestoreDisk bool
 	// Input is what is done at the machine's keyboard and trackpad, and when (see ParseInput),
 	// for a device that has them: a virtual Mac's.
 	Input []InputEvent
@@ -818,6 +821,17 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 
 // newMachine makes the machine for run on image, with its mounts and identity, and no process yet.
 func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, error) {
+	var disk *io.SectionReader
+	if run.RestoreDisk {
+		if run.Disk != "" {
+			return nil, errors.New("the machine has only one disk slot")
+		}
+		var err error
+		disk, err = image.SystemDisk()
+		if err != nil {
+			return nil, fmt.Errorf("restore disk: %w", err)
+		}
+	}
 	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
 	if err != nil {
 		return nil, err
@@ -834,6 +848,7 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 	}
 	cfg := pb.machineConfig(image, run, mounts)
 	cfg.Identity = identity
+	cfg.RestoreDisk = disk
 	m, err := NewMachine(cfg)
 	if err != nil {
 		removeOverlay()

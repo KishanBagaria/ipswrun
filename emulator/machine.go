@@ -431,7 +431,15 @@ func NewMachine(cfg Config) (*Machine, error) {
 			return nil, err
 		}
 	}
-	if _, has := avpPCIeAt[cfg.OS["model"]]; cfg.Disk != "" && !has {
+	if cfg.RestoreDisk != nil {
+		if cfg.Disk != "" {
+			return nil, fmt.Errorf("the machine has only one disk slot")
+		}
+		if size := cfg.RestoreDisk.Size(); size <= 0 || size%virtioBlkSector != 0 {
+			return nil, fmt.Errorf("restore disk: invalid size %d for %d-byte sectors", size, virtioBlkSector)
+		}
+	}
+	if _, has := avpPCIeAt[cfg.OS["model"]]; (cfg.Disk != "" || cfg.RestoreDisk != nil) && !has {
 		return nil, fmt.Errorf("a disk is given to a machine with a bus it is a device of (VirtualMac2,1), which %s is not", cfg.OS["model"])
 	}
 	var cacheName string
