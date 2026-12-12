@@ -1,0 +1,51 @@
+final link 800 mode 0 owner 0 flags 0
+link mode 640 nodump 1
+file mode 600 nodump 0
+intermediate 800 mode -62 owner -62 flags -62
+intermediate 2800 mode -62 owner -62 flags -62
+intermediate 2000 mode 0 owner 0 flags 0
+directory link slash 800 mode -62 owner -62 flags -62
+directory link dot 800 mode -62 owner -62 flags -62
+link slash 800 mode -62 owner -62 flags -62
+link slash 20 mode -20 owner -20 flags -20
+missing before escape 2000 mode -2 owner -2 flags -2
+file before escape 2000 mode -20 owner -20 flags -20
+locked before parent 2000 mode -13 owner -13 flags -13
+locked before parent 800 mode -13 owner -13 flags -13
+loop 2000 mode -62 owner -62 flags -62
+inside 2000 mode 0 owner 0 flags 0
+outside 2000 mode -107 owner -107 flags -107
+absolute 2000 mode -107 owner -107 flags -107
+absolute symlink 2000 mode -107 owner -107 flags -107
+absolute as prefix 2800 mode -62 owner -62 flags -62
+absolute as prefix 2000 mode -107 owner -107 flags -107
+absolute symlink 2020 mode 0 owner 0 flags 0
+absolute symlink 2800 mode 0 owner 0 flags 0
+file 2820 mode 0 owner 0 flags 0
+relative fd 2800 mode 0 owner 0 flags 0
+absolute fd 800 mode 0 owner 0 flags 0
+absolute fd 2000 mode -107 owner -107 flags -107
+bad fd 800 mode -9 owner -9 flags -9
+bad fd 1 mode -22 owner -22 flags -22
+bad directory 2000 mode -9 owner -9 flags -9
+not a directory 800 mode -20 owner -20 flags -20
+empty 2000 mode -2 owner -2 flags -2
+empty bad directory 800 mode -9 owner -9 flags -9
+missing 2800 mode -2 owner -2 flags -2
+bit 1 mode -22 owner -22 flags -22
+bit 2 mode -22 owner -22 flags -22
+bit 4 mode -22 owner -22 flags -22
+bit 8 mode -22 owner -22 flags -22
+bit 10 mode -22 owner -22 flags -22
+bit 20 mode 0 owner 0 flags 0
+bit 40 mode -22 owner -22 flags -22
+bit 80 mode -22 owner -22 flags -22
+bit 100 mode -22 owner -22 flags -22
+bit 200 mode -22 owner -22 flags -22
+bit 400 mode -22 owner -22 flags -22
+bit 800 mode 0 owner 0 flags 0
+bit 1000 mode -22 owner -22 flags -22
+bit 2000 mode 0 owner 0 flags 0
+bit 4000 mode -22 owner -22 flags -22
+invalid combined 2801 mode -22 owner -22 flags -22
+invalid path 1 mode -22 owner -22 flags -22

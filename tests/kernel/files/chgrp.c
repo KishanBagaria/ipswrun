@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/clonefile.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 static void show(const char *label, int result, int fd, gid_t gid) {
@@ -40,6 +42,24 @@ int main(void) {
 	show("repeat", fchown(fd, -1, getegid()), fd, getegid());
 	show("set again", fchmod(fd, 06600), fd, getegid());
 	show("change", chown(path, -1, other), fd, other);
+	show("chmod", chmod(path, 06600), fd, other);
+	show("write", write(fd, "x", 1), fd, other);
+	fchmod(fd, 06600);
+	show("pwrite", pwrite(fd, "y", 1, 0), fd, other);
+	fchmod(fd, 06600);
+	show("same size", ftruncate(fd, 1), fd, other);
+	fchmod(fd, 06600);
+	show("grow", truncate(path, 8), fd, other);
+	fchmod(fd, 06600);
+	show("shrink", ftruncate(fd, 1), fd, other);
+	char dest[1050];
+	snprintf(dest, sizeof dest, "%s.copy", path);
+	if (clonefile(path, dest, 0)) return 4;
+	int copy = open(dest, O_RDONLY);
+	if (stat(getenv("TMPDIR") ?: "/tmp", &st)) return 5;
+	show("clone", 0, copy, st.st_gid);
+	close(copy);
+	unlink(dest);
 	unlink(path);
 	close(fd);
 	return 0;

@@ -277,25 +277,124 @@ func sysFchflags(p *Process, a []uint64) int64 {
 	return p.chflags(id, uint32(a[1]), a)
 }
 
-// sysFchflagsat is fchflagsat(dirfd, path, flags, atflags) (syscall 214), as measured across
-// every bit 0x1..0x4000 on macOS 27.2.1: AT_SYMLINK_NOFOLLOW (0x20) is handled,
-// AT_SYMLINK_NOFOLLOW_ANY (0x800) and AT_RESOLVE_BENEATH (0x2000) stop as unimplemented, and
-// any other bit returns EINVAL.
-func sysFchflagsat(p *Process, a []uint64) int64 {
-	const (
-		atSymlinkNoFollow    = 0x20
-		atSymlinkNoFollowAny = 0x800
-		atResolveBeneath     = 0x2000
-	)
-	switch {
-	case a[3]&^(atSymlinkNoFollow|atSymlinkNoFollowAny|atResolveBeneath) != 0:
+// metadataAt checks the flags before touching the path or redirecting
+// /dev/fd/N to the underlying descriptor. XNU fchmodat and fchownat,
+// and fchflagsat on macOS 27, agree on these bits (atflags.c).
+func (p *Process) metadataAt(dirfd, path, flags uint64, byFD func(uint64) int64, change func(string, bool) int64) int64 {
+	const noFollow, noLinks, beneath = 0x20, 0x800, 0x2000
+	if flags & ^uint64(noFollow|noLinks|beneath) != 0 {
 		return -eINVAL
-	case a[3]&(atSymlinkNoFollowAny|atResolveBeneath) != 0:
-		p.unimplemented("fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH", a)
-		return -eNOSYS
 	}
-	follow := a[3]&atSymlinkNoFollow == 0
-	return p.atPath(a[0], a[1], func(path string) int64 {
+	name := p.cstr(path)
+	absolute := strings.HasPrefix(name, "/")
+	if absolute && flags&beneath != 0 {
+		return -eNOTCAPABLE
+	}
+	// nameiat checks a relative path's descriptor even for an empty string.
+	if name == "" && int32(dirfd) != atFDCWD {
+		if _, errno := p.descriptorDirectory(uint64(uint32(dirfd))); errno != 0 {
+			return errno
+		}
+	}
+	follow := flags&(noFollow|noLinks) == 0 || asDirectory(name)
+	var resolved string
+	var errno int64
+	if flags&(noLinks|beneath) != 0 {
+		resolved, errno = p.metadataWalk(dirfd, name, follow, flags&noLinks != 0, flags&beneath != 0)
+	} else {
+		resolved, errno = p.at(dirfd, path)
+	}
+	if errno != 0 {
+		return errno
+	}
+	if n, ok := p.descriptorAt(resolved); ok {
+		if _, link := standardLink(p.absoluteLink(resolved)); !follow && link {
+			p.unimplemented("changing a standard descriptor symlink itself", nil)
+			return -eNOSYS
+		}
+		return byFD(n)
+	}
+	return change(resolved, follow)
+}
+
+// metadataWalk tests each component before interpreting a subsequent "..".
+// A missing component or a file in the way thus wins over a later escape.
+// NOFOLLOW_ANY permits a final symlink but never a traversal through it.
+func (p *Process) metadataWalk(dirfd uint64, name string, follow, noLinks, beneath bool) (string, int64) {
+	if name == "" {
+		return "", -eNOENT
+	}
+	base := "/"
+	if !strings.HasPrefix(name, "/") {
+		base = p.workingDirectory()
+		if int32(dirfd) != atFDCWD {
+			var errno int64
+			base, errno = p.descriptorDirectory(uint64(uint32(dirfd)))
+			if errno != 0 {
+				return "", errno
+			}
+		}
+		base = p.physical(base)
+		p.from(base)
+	}
+	cur := base
+	links := 0
+	for name != "" {
+		part, rest, more := strings.Cut(name, "/")
+		name = rest
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if beneath && cur == base {
+				return "", -eNOTCAPABLE
+			}
+			cur = pathpkg.Dir(cur)
+			continue
+		}
+		next := pathpkg.Join(cur, part)
+		if !more && !follow {
+			return next, 0
+		}
+		_, info, errno := p.describePath("lstat", next, false)
+		if errno != 0 {
+			return "", errno
+		}
+		if info.mode&syscall.S_IFMT == syscall.S_IFLNK {
+			if noLinks || links >= 32 {
+				return "", -eLOOP
+			}
+			links++
+			to, ok := p.readLinkGuest(next)
+			if !ok {
+				return "", -eNOENT
+			}
+			if strings.HasPrefix(to, "/") {
+				return "", -eNOTCAPABLE // only BENEATH follows links here
+			}
+			name = to
+			if more {
+				name += "/" + rest
+			}
+			continue
+		}
+		if more {
+			if info.mode&syscall.S_IFMT != syscall.S_IFDIR {
+				return "", -eNOTDIR
+			}
+			if p.uid != 0 && !p.permits(info, 1) {
+				return "", -eACCES
+			}
+		}
+		cur = next
+	}
+	return cur, 0
+}
+
+func sysFchflagsat(p *Process, a []uint64) int64 {
+	return p.metadataAt(a[0], a[1], a[3], func(fd uint64) int64 {
+		return sysFchflags(p, []uint64{fd, a[2]})
+	}, func(path string, follow bool) int64 {
 		_, id, errno := p.changeableMeta(path, follow)
 		if errno != 0 {
 			return errno
@@ -389,9 +488,6 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 		p.m.modeChanged(t, hostFileOf(&st))
 		return 0
 	}
-	if host := p.hostMode(&st, bits); host != bits {
-		mode |= os.FileMode(host &^ bits & 0o777)
-	}
 	if up, err := t.copyUp(p); err != nil {
 		return hostErrno(err)
 	} else if up {
@@ -399,7 +495,9 @@ func (p *Process) chmodAt(t target, mode os.FileMode, follow bool) int64 {
 			return hostErrno(err)
 		}
 	}
-	errno := hostCall(t.root.Chmod(t.rel, mode))
+	errno := p.applyMode(&st, bits, func(host uint32) error {
+		return t.root.Chmod(t.rel, fileMode(uint64(host)))
+	})
 	if errno == 0 {
 		p.m.modeChanged(t, hostFileOf(&st))
 	}
@@ -412,55 +510,63 @@ func (p *Process) chmodFD(host int, mode uint32) int64 {
 	if err := syscall.Fstat(host, &st); err != nil {
 		return hostErrno(err)
 	}
-	return hostCall(syscall.Fchmod(host, p.hostMode(&st, mode)))
+	return p.applyMode(&st, mode, func(bits uint32) error { return syscall.Fchmod(host, bits) })
 }
 
-// hostMode is the mode the host's file is given for the one a guest gives it, which is from
-// then on what the guest is told. They are the same but for a directory its owner may not
-// read or may not search: the host's stays one that may be read and searched, since the host
-// lets nobody who is kept inside a directory (os.Root) pass one that is not, by any way,
-// where a Mac lets a process go on in a directory whose parent was closed to it. What the
-// mode the guest gave refuses is refused here (see sysOpen, sysGetattrlistbulk, blockedAt).
-//
-// A directory of root's stays one that may be filled as well: its owner's bits are root's,
-// whom a Mac's kernel lets past them (from the source and not measured), and the host's
-// refusal would be everyone's. containermanagerd makes its containers' directories with no
-// mode at all and fills them before it gives them one.
-func (p *Process) hostMode(st *syscall.Stat_t, mode uint32) uint32 {
+// applyMode separates guest permissions from those needed by the
+// backing store. Host group membership can silently strip S_ISGID.
+// Never apply the guest's set-ID bits to the backing file.
+func (p *Process) applyMode(st *syscall.Stat_t, mode uint32, chmod func(uint32) error) int64 {
 	id := hostFileOf(st)
+	host := mode &^ 0o6000
+	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+		// os.Root needs owner read and search permission to traverse a
+		// directory. A guest root-owned directory must remain writable.
+		// limit(unmeasured): Guest root bypasses owner write permission on directories as in XNU.
+		host |= 0o500
+		if p.m.owned(id).UID == 0 {
+			host |= 0o200
+		}
+	}
+	if err := chmod(host); err != nil {
+		return hostErrno(err)
+	}
+	if host != mode {
+		p.m.said[id] = uint16(mode & 0o7777)
+	} else {
+		delete(p.m.said, id)
+	}
+	p.m.changed()
+	return 0
+}
+
+// Successful nonempty writes clear set-ID bits. Resizing alone leaves
+// them intact (chgrp.c). The backing file already has the cleared mode.
+func (p *Process) wroteRegular(f *hostFileFD, id hostFile) {
+	if p.m.said[id]&0o6000 == 0 {
+		return
+	}
 	delete(p.m.said, id)
 	p.m.changed()
-	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-		return mode
+	if t, ok := p.writableTarget(f.path); ok {
+		var st syscall.Stat_t
+		if t.statRaw(true, &st) == nil && hostFileOf(&st) == id {
+			p.m.modeChanged(t, id)
+		}
 	}
-	keep := uint32(0o500)
-	if p.m.owned(id).UID == 0 {
-		keep = 0o700
-	}
-	if mode&keep != keep {
-		p.m.said[id] = uint16(mode & 0o7777)
-		return mode | keep
-	}
-	return mode
 }
 
 // sysFchmodat is fchmodat(directory, path, mode, flags): chmod of a path from a directory, of
 // the link itself if asked (AT_SYMLINK_NOFOLLOW).
 func sysFchmodat(p *Process, a []uint64) int64 {
-	const noFollow, flags = 0x20, 0x3FFF // every flag there is for a path from a directory
-	switch {
-	case a[3]&^flags != 0:
-		return -eINVAL
-	case a[3]&^noFollow != 0:
-		p.unimplemented("fchmodat with flags other than AT_SYMLINK_NOFOLLOW", a)
-		return -eNOSYS
-	}
-	return p.atPath(a[0], a[1], func(path string) int64 {
-		t, _, errno := p.changeable(path, a[3]&noFollow == 0)
+	return p.metadataAt(a[0], a[1], a[3], func(fd uint64) int64 {
+		return sysFchmod(p, []uint64{fd, a[2]})
+	}, func(path string, follow bool) int64 {
+		t, _, errno := p.changeable(path, follow)
 		if errno != 0 {
 			return errno
 		}
-		return p.chmodAt(t, fileMode(a[2]), a[3]&noFollow == 0)
+		return p.chmodAt(t, fileMode(a[2]), follow)
 	})
 }
 
@@ -749,12 +855,11 @@ func (p *Process) modeChangedFD(f fd, id hostFile, change func() int64) int64 {
 // sysFchownat is fchownat(directory, path, user, group, flags): chown of a path from a
 // directory, of the link itself if asked (AT_SYMLINK_NOFOLLOW).
 func sysFchownat(p *Process, a []uint64) int64 {
-	const noFollow = 0x20
-	if a[4]&^noFollow != 0 {
-		p.unimplemented("fchownat with flags other than AT_SYMLINK_NOFOLLOW", a)
-		return -eNOSYS
-	}
-	return p.atPath(a[0], a[1], func(path string) int64 { return p.chownAt(path, a[2], a[3], a[4]&noFollow == 0) })
+	return p.metadataAt(a[0], a[1], a[4], func(fd uint64) int64 {
+		return sysFchown(p, []uint64{fd, a[2], a[3]})
+	}, func(path string, follow bool) int64 {
+		return p.chownAt(path, a[2], a[3], follow)
+	})
 }
 
 func sysChown(p *Process, a []uint64) int64  { return p.chownPath(a, true) }

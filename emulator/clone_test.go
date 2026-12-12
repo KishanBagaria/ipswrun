@@ -25,6 +25,9 @@ func TestClone(t *testing.T) {
 		}
 		p.m.xattrs[id] = map[string][]byte{"note": []byte("kept")}
 		p.m.own(id, Owner{0, 0})
+		// XNU copies the source owner only for a privileged clone.
+		uid := p.uid
+		p.uid = 0
 
 		if r := p.clone(GuestHome+"/first", GuestHome+"/copy", 0, nil); r != 0 {
 			t.Fatalf("clone: %d", r)
@@ -38,6 +41,7 @@ func TestClone(t *testing.T) {
 		if copied == id || string(p.m.xattrs[copied]["note"]) != "kept" || p.m.owned(copied) != (Owner{0, 0}) {
 			t.Fatalf("the copy's attributes %v, owner %v", p.m.xattrs[copied], p.m.owned(copied))
 		}
+		p.uid = uid
 		p.m.xattrs[copied]["note"][0] = 'K'
 		if string(p.m.xattrs[id]["note"]) != "kept" {
 			t.Fatal("the copy's attribute is the first's")
@@ -177,7 +181,7 @@ func TestCloneDirAndFlags(t *testing.T) {
 			t.Errorf("clonefileat(RESOLVE_BENEATH ok) = %d, want 0", r)
 		}
 
-		// Cloning a directory containing a Unix domain socket stops via unimplemented and rolls back cleanly.
+		// A cloned socket name is distinct and has no listener.
 		sockPath := filepath.Join(srcDir, "sock")
 		if err := os.WriteFile(sockPath, nil, 0o600); err != nil {
 			t.Errorf("write sock placeholder: %v", err)
@@ -185,15 +189,12 @@ func TestCloneDirAndFlags(t *testing.T) {
 		}
 		_, sockID, _ := p.changeable(GuestHome+"/csrc/sock", false)
 		p.m.sockets[sockID] = &socket{}
-		p.survey = true
-		before := len(p.missing)
-		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst_sock", 0, nil); r != -eNOSYS || len(p.missing) == before {
-			t.Errorf("clone dir with socket = %d missing delta %d, want -ENOSYS + unimplemented", r, len(p.missing)-before)
+		if r := p.clone(GuestHome+"/csrc", GuestHome+"/cdst_sock", 0, nil); r != 0 {
+			t.Errorf("clone dir with socket = %d", r)
 		}
-		p.survey = false
-		delete(p.m.sockets, sockID)
-		if _, err := os.Lstat(filepath.Join(home, "cdst_sock")); !os.IsNotExist(err) {
-			t.Errorf("failed clone dir was not rolled back: %v", err)
+		_, cloned, _ := p.changeable(GuestHome+"/cdst_sock/sock", false)
+		if s := p.m.sockets[cloned]; s == nil || !s.gone || s == p.m.sockets[sockID] {
+			t.Error("cloned socket should be a disconnected name")
 		}
 	})
 }

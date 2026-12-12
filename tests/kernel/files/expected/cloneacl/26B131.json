@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "src 10fd 11ifd\nsrc/file 20 21i\ndst 30fd\nflags 0 plain 0\nplain error 2\nunder dst 0\ndst/file 30i\ntree 0\ndst/tree 30ifd\ndst/tree/file error 2\ndst/tree/sub error 2\ndst/tree/new 30i\nflags 4 plain 0\nplain 20\nunder dst 0\ndst/file 20 30i\ntree 0\ndst/tree 10fd 30ifd\ndst/tree/file error 2\ndst/tree/sub error 2\ndst/tree/new 10i 30i\nsecluded 0\ndst/secluded error 2\nsrc/file no-inherit 50\nprotected 0\ndst/protected 50\nsocket path -22\nspecial tree 0\ntree socket 1\nconnect clone -61\ntree fifo 1\nfifo -22\nbad flags -22\nwrite only -9\npipe -45\nsocket -45\nkqueue -45\nnull -22\nfifo fd -22\nrenamed dir 0 file 1\nrenamed unlinked 0 clone 0 data A offset 1\nrenamed unlinked 1 clone 0 data A offset 1\nlink 0 symlink 1\n",
+  "version": "27.2.1"
+}

@@ -1,0 +1,43 @@
+src 10fd 11ifd
+src/file 20 21i
+dst 30fd
+flags 0 plain 0
+plain error 2
+under dst 0
+dst/file 30i
+tree 0
+dst/tree 30ifd
+dst/tree/file error 2
+dst/tree/sub error 2
+dst/tree/new 30i
+flags 4 plain 0
+plain 20
+under dst 0
+dst/file 20 30i
+tree 0
+dst/tree 10fd 30ifd
+dst/tree/file error 2
+dst/tree/sub error 2
+dst/tree/new 10i 30i
+secluded 0
+dst/secluded error 2
+src/file no-inherit 50
+protected 0
+dst/protected 50
+socket path -22
+special tree 0
+tree socket 1
+connect clone -61
+tree fifo 1
+fifo -22
+bad flags -22
+write only -9
+pipe -45
+socket -45
+kqueue -45
+null -22
+fifo fd -22
+renamed dir 0 file 1
+renamed unlinked 0 clone 0 data A offset 1
+renamed unlinked 1 clone 0 data A offset 1
+link 0 symlink 1

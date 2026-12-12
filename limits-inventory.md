@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 740 sites across 114 files |
-| Structured `// limit(...)` annotations | 194 |
-| Source-comment epistemic caveats | 191 (76 source-only, 11 sip-off, 20 ios-unmeasured, 83 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 733 sites across 113 files |
+| Structured `// limit(...)` annotations | 196 |
+| Source-comment epistemic caveats | 189 (75 source-only, 11 sip-off, 20 ios-unmeasured, 82 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -80,11 +80,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/bsd.go`](emulator/bsd.go) | 48 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
-| [`emulator/clone.go`](emulator/clone.go) | 4 | unimplemented |
+| [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 22 | unimplemented |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
-| [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 13 | unimplemented |
@@ -125,7 +124,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 2 | unimplemented |
-| [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
+| [`emulator/metadata.go`](emulator/metadata.go) | 11 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 1 | unimplemented |
 | [`emulator/mount.go`](emulator/mount.go) | 3 | unimplemented |
 | [`emulator/necp.go`](emulator/necp.go) | 5 | unimplemented |
@@ -435,14 +434,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/clone.go</code> (4)</summary>
+<summary><code>emulator/clone.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.cloneDir` | `unimplemented` | a copy of a directory that has an access control list (clonefile) |
-| `Process.cloneEntry` | `unimplemented` | clonefile of what is not a file, directory, or symbolic link |
-| `Process.copyRegularToTarget` | `unimplemented` | a copy of a file that has an access control list (clonefile) |
-| `sysFclonefileat` | `unimplemented` | fclonefileat of what is not a file of the home's or a mount's |
+| `Process.clone` | `unimplemented` | fclonefileat of a directory whose current name is unknown |
+| `sysFclonefileat` | `unimplemented` | fclonefileat of an anonymous descriptor |
 
 </details>
 
@@ -497,17 +494,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.datagramSend` | `unimplemented` | blocking local datagram larger than SO_SNDBUF including control data |
 | `datagrams.getsockopt` | `unimplemented` | getsockopt of a local datagram option that was not measured |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
-
-</details>
-
-<details>
-<summary><code>emulator/devfd.go</code> (3)</summary>
-
-| Function | Kind | Message |
-| --- | --- | --- |
-| `init` | `unimplemented` | fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH |
-| `init` | `unimplemented` | fchmodat with flags other than AT_SYMLINK_NOFOLLOW |
-| `init` | `unimplemented` | fchownat with flags other than AT_SYMLINK_NOFOLLOW |
 
 </details>
 
@@ -1095,7 +1081,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/metadata.go</code> (13)</summary>
+<summary><code>emulator/metadata.go</code> (11)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1104,12 +1090,10 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.chflags` | `unimplemented` | chflags to %#x, of a file that says how it is compressed |
 | `Process.chmodExtended` | `unimplemented` | a security record that says it has no list, given for a file that has one |
 | `Process.chmodExtended` | `unimplemented` | root giving a file to the user or group that is all ones |
+| `Process.metadataAt` | `unimplemented` | changing a standard descriptor symlink itself |
 | `Process.restricted` | `unimplemented` | a name taken out of a directory that is restricted, by a user, which was not measured |
 | `Process.setattrlist` | `unimplemented` | setattrlist of attributes the emulator cannot keep (common %#x, volume %#x, directory %#x, file %#x, fork %#x) |
 | `Process.setattrlist` | `unimplemented` | setattrlist of when a file was made, which this host's file system does not keep |
-| `sysFchflagsat` | `unimplemented` | fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH |
-| `sysFchmodat` | `unimplemented` | fchmodat with flags other than AT_SYMLINK_NOFOLLOW |
-| `sysFchownat` | `unimplemented` | fchownat with flags other than AT_SYMLINK_NOFOLLOW |
 | `sysSetattrlistat` | `unimplemented` | setattrlistat beneath a directory by a path that goes up |
 | `sysSetattrlistat` | `unimplemented` | setattrlistat beneath a directory through a symbolic link |
 
@@ -1960,6 +1944,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an app's job is taken only as runningboardd was seen to say it of an app opened from the Dock; anything else it says is not known and the job not made |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | what a manager of processes says of an extension's service is taken only as runningboardd was seen to say it (managed by it, joining its host's session, a profile named, which confines nothing here, no watchdog, abandoning its coalition, sandbox parameters left out), and the run stops at anything else. What launchd itself does with the profile and the container it is given is not known: the container in effect on a Mac is another (the user's, where the one submitted is root's), so the process is left to sandbox itself as any does. The environment is an XPC bundle's (XPC_FLAGS as authd's), which no probe could read of an extension |
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
+| `unmeasured` | [`emulator/clone.go`](emulator/clone.go) | XNU clonefile_internal permits only root to copy ownership. Native clone tests run unprivileged. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/datagrambuffers.go`](emulator/datagrambuffers.go) | Local datagrams use XNU's default soreserveheadroom and sb_efficiency on kernels with identified non-mcache mbuf getters. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | APFS pathconf limits including case sensitivity, file size and xattr size use Mac values on iOS and earlier releases. |
@@ -2003,6 +1988,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/messages.go`](emulator/messages.go) | XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured. |
+| `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | Guest root bypasses owner write permission on directories as in XNU. |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
@@ -2038,7 +2024,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (76)</summary>
+<summary>From XNU source (unmeasured) (75)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2071,7 +2057,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/localsockets.go`](emulator/localsockets.go) | connected to nobody: from the source (soshutdown), not measured |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | each time it is told to: from the source (unp_listen) |
 | [`emulator/messages.go`](emulator/messages.go) | From the source: the places are counted before the socket is looked at, what is beside is looked at after the socket is found able to send, a kqueue is not to be sent (EINVAL), nor more than 254 descriptors. |
-| [`emulator/metadata.go`](emulator/metadata.go) | A directory of root's stays one that may be filled as well: its owner's bits are root's, whom a Mac's kernel lets past them (from the source and not measured), and the host's refusal would be everyone's. |
 | [`emulator/metadata.go`](emulator/metadata.go) | From the source and not measured: a list is its owner's and root's to set (EPERM). |
 | [`emulator/necp.go`](emulator/necp.go) | necpPolicyValid is what necp_handle_policy_add checks of a policy before it keeps it, from the source and not measured (only that configd's own were kept was seen): that it has an order of no more than four bytes, a result of 1 to 512… |
 | [`emulator/outbound.go`](emulator/outbound.go) | A connection that fails once it is on its way leaves the socket as one within the machine that was refused, with what the host said for what went wrong: as measured of one that the kernel gave up after the time it was told… |
@@ -2178,7 +2163,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (83)</summary>
+<summary>Other unmeasured (82)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2196,7 +2181,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/build.go`](emulator/build.go) | A build has one such file on a Mac and one for each device elsewhere, which was not measured: there, and where two parts disagree, it is not known. |
 | [`emulator/build.go`](emulator/build.go) | Of the bundles that are everyone's it is still left out, as not measured. |
 | [`emulator/build.go`](emulator/build.go) | plistEnv evaluates launchd plist conditional directives (#IfFeatureFlagEnabled, #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error rather than guessing. |
-| [`emulator/clone.go`](emulator/clone.go) | The copy's list is the original's entries and then what its directory hands down, by the kernel's source; it was not measured. |
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |

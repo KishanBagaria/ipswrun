@@ -463,6 +463,7 @@ func (f *hostFileFD) pwrite(p *Process, a []uint64) int64 {
 	}
 	if n > 0 {
 		if regular {
+			p.wroteRegular(f, id)
 			p.grabWrittenPages(id, oldSize, f.host, int64(a[3]), n)
 		}
 		f.wrote()
@@ -2800,6 +2801,7 @@ func (p *Process) hostWrite(f *hostFileFD, addr, size uint64) int64 {
 	}
 	if n > 0 {
 		if regular {
+			p.wroteRegular(f, id)
 			p.grabWrittenPages(id, oldSize, f.host, -1, n)
 		}
 		f.wrote()
@@ -4426,7 +4428,7 @@ func sysRenameatx(p *Process, a []uint64) int64 {
 				tmpRel := pathpkg.Join(pathpkg.Dir(t2.rel), fmt.Sprintf(".ipswrun-seclude-%d", p.pid))
 				tmpTarget := target{kind: hostFD, path: pathpkg.Join(pathpkg.Dir(t2.path), pathpkg.Base(tmpRel)), root: t2.root, mt: t2.mt, rel: tmpRel}
 				_ = t2.root.Remove(tmpRel)
-				if r := p.copyRegularToTarget(t1, tmpTarget, &st, true, a); r != 0 {
+				if r := p.copyRegularToTarget(t1, tmpTarget, &st, 0, true); r != 0 {
 					return r
 				}
 				p.forgetFile(t2)

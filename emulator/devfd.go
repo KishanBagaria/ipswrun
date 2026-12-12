@@ -91,10 +91,7 @@ type descriptorPath struct {
 
 var descriptorPaths = map[string][]descriptorPath{
 	"chmod": {{as: "fchmod"}}, "chown": {{as: "fchown"}}, "chflags": {{as: "fchflags"}}, "utimes": {{as: "futimes"}},
-	"fchmodat":   {{at: true, dirArg: 0, arg: 1, as: "fchmod"}},
-	"fchownat":   {{at: true, dirArg: 0, arg: 1, as: "fchown"}},
-	"fchflagsat": {{at: true, dirArg: 0, arg: 1, as: "fchflags"}},
-	"setxattr":   {{refuse: ePERM}}, "getxattr": {{refuse: ePERM}}, "listxattr": {{refuse: ePERM}}, "removexattr": {{refuse: ePERM}},
+	"setxattr": {{refuse: ePERM}}, "getxattr": {{refuse: ePERM}}, "listxattr": {{refuse: ePERM}}, "removexattr": {{refuse: ePERM}},
 	"readlink": {{refuse: eINVAL}}, "readlinkat": {{at: true, dirArg: 0, arg: 1, refuse: eINVAL}},
 	"truncate": {{refuse: eINVAL}},
 	"unlink":   {{refuse: ePERM}}, "unlinkat": {{at: true, dirArg: 0, arg: 1, refuse: ePERM}}, "delete": {{refuse: ePERM}},
@@ -149,37 +146,6 @@ func init() {
 						return -eNOTDIR // AT_REMOVEDIR on /dev/fd/N, as measured on macOS 27.2.1
 					}
 					return -rule.refuse
-				}
-				if rule.at {
-					switch call {
-					case "fchmodat":
-						if a[3]&^0x3FFF != 0 {
-							return -eINVAL
-						}
-						if a[3]&^0x20 != 0 {
-							p.unimplemented("fchmodat with flags other than AT_SYMLINK_NOFOLLOW", a)
-							return -eNOSYS
-						}
-						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2]})
-					case "fchownat":
-						if a[4]&^0x3FFF != 0 {
-							return -eINVAL
-						}
-						if a[4]&^0x20 != 0 {
-							p.unimplemented("fchownat with flags other than AT_SYMLINK_NOFOLLOW", a)
-							return -eNOSYS
-						}
-						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2], a[3]})
-					case "fchflagsat":
-						if a[3]&^(0x20|0x800|0x2000) != 0 {
-							return -eINVAL
-						}
-						if a[3]&(0x800|0x2000) != 0 {
-							p.unimplemented("fchflagsat with AT_SYMLINK_NOFOLLOW_ANY or AT_RESOLVE_BENEATH", a)
-							return -eNOSYS
-						}
-						return bsdHandlers[rule.as].fn(p, []uint64{n, a[2]})
-					}
 				}
 				a[rule.arg] = n
 				return bsdHandlers[rule.as].fn(p, a)

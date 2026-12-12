@@ -5,3 +5,10 @@ set bits: 0 errno 0 expected group 1 mode 6600
 repeat: 0 errno 0 expected group 1 mode 600
 set again: 0 errno 0 expected group 1 mode 6600
 change: 0 errno 0 expected group 1 mode 600
+chmod: 0 errno 0 expected group 1 mode 6600
+write: 1 errno 0 expected group 1 mode 600
+pwrite: 1 errno 0 expected group 1 mode 600
+same size: 0 errno 0 expected group 1 mode 6600
+grow: 0 errno 0 expected group 1 mode 6600
+shrink: 0 errno 0 expected group 1 mode 6600
+clone: 0 errno 0 expected group 1 mode 600

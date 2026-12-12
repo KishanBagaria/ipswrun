@@ -69,6 +69,8 @@ kqfiles	tests/kernel/io	macos,ios
 kqport	tests/kernel/io	macos,ios
 kqsignal	tests/kernel/io	macos,ios
 clone	tests/kernel/files	macos,ios
+atflags	tests/kernel/files	macos,ios
+cloneacl	tests/kernel/files	macos,ios
 copied	tests/kernel/files	macos,ios
 ctty	tests/kernel/tty	macos,ios
 procsem	tests/kernel/proc	macos,ios
