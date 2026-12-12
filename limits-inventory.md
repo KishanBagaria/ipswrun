@@ -8,12 +8,12 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 | Surface | Coverage / Count |
 | --- | --- |
-| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 443 / 466 implemented (23 unimplemented) |
+| BSD syscalls (`emulator/names.go` vs `bsdHandlers` + `trivial`) | 444 / 466 implemented (22 unimplemented) |
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 65 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 14 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 93 named keys (+ dynamic prefixes/tables) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 94 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 763 sites across 96 files |
 | Structured `// limit(...)` annotations | 138 |
 | Source-comment epistemic caveats | 214 (87 source-only, 11 sip-off, 23 ios-unmeasured, 92 unmeasured, 1 untested) |
@@ -21,9 +21,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 
 ## Unimplemented BSD syscalls
 
-23 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
+22 syscalls listed in [`emulator/names.go`](emulator/names.go) have no handler in [`emulator/bsd.go`](emulator/bsd.go) (excluding `_nocancel` aliases whose base syscall is implemented). Calling any of these stops the run (or returns `ENOSYS` under `--missing`):
 
-`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount, `531` __mach_bridge_remote_time
+`167` mount, `185` panic_with_data, `186` thread_selfcounts, `225` searchfs, `373` ledger, `424` __mac_mount, `451` telemetry, `456` sfi_ctl, `457` sfi_pidctl, `460` necp_match_policy, `489` mremap_encrypted, `490` netagent_trigger, `508` __nexus_get_opt, `509` __nexus_set_opt, `510` __channel_open, `511` __channel_get_info, `512` __channel_sync, `513` __channel_get_opt, `514` __channel_set_opt, `519` register_uexc_handler, `525` net_qos_guideline, `526` fmount
 
 ## Unimplemented Mach traps
 

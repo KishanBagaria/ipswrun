@@ -71,7 +71,8 @@ func init() {
 		"ptrace": {1, sysPtrace}, "select": {5, sysSelect}, "pselect": {5, sysPselect}, "kqueue": {0, sysKqueue}, "guarded_kqueue_np": {2, sysKqueue}, "csops": {4, sysCsops}, "csops_audittoken": {5, sysCsopsAuditToken}, "csrctl": {3, sysCsrctl}, "getrlimit": {2, sysGetrlimit},
 		"setrlimit": {2, sysSetrlimit}, "gettimeofday": {3, sysGettimeofday}, "settimeofday": {2, sysSettimeofday}, "adjtime": {2, sysAdjtime}, "ntp_gettime": {1, sysNtpGettime}, "ntp_adjtime": {1, sysNtpAdjtime}, "setprivexec": {1, sysSetprivexec}, "pid_suspend": {1, sysPidSuspend}, "pid_resume": {1, sysPidResume}, "pid_shutdown_sockets": {2, sysPidShutdownSockets}, "__mac_syscall": {3, sysMacSyscall},
 		"abort_with_payload": {6, sysAbortWithPayload}, "terminate_with_payload": {6, sysTerminateWithPayload},
-		"mach_eventlink_signal": {2, sysEventlinkSignal}, "mach_eventlink_wait_until": {5, sysEventlinkWait}, "mach_eventlink_signal_wait_until": {6, sysEventlinkSignalWait},
+		"__mach_bridge_remote_time": {1, sysBridgeRemoteTime},
+		"mach_eventlink_signal":     {2, sysEventlinkSignal}, "mach_eventlink_wait_until": {5, sysEventlinkWait}, "mach_eventlink_signal_wait_until": {6, sysEventlinkSignalWait},
 		"os_fault_with_payload": {6, sysOSFaultWithPayload}, "ulock_wait": {4, sysUlockWait}, "ulock_wait2": {5, sysUlockWait2},
 		"ulock_wake": {3, sysUlockWake}, "proc_rlimit_control": {3, sysProcRlimitControl}, "proc_info_extended_id": {8, sysProcInfoExtendedID}, "initgroups": {3, sysInitgroups}, "setgroups": {2, sysSetgroups}, "memorystatus_control": {5, sysMemorystatusControl}, "memorystatus_available_memory": {0, sysMemorystatusAvailableMemory}, "necp_open": {1, sysNecpOpen}, "necp_client_action": {6, sysNecpClientAction}, "__nexus_open": {2, sysNexusOpen}, "__nexus_register": {5, sysNexusRegister}, "__nexus_deregister": {3, sysNexusDeregister}, "__nexus_create": {5, sysNexusCreate}, "__nexus_destroy": {3, sysNexusDestroy}, "proc_info": {6, sysProcInfo}, "getpgrp": {0, sysGetpgrp}, "getsid": {1, sysGetsid}, "task_read_for_pid": {3, sysTaskReadForPID}, "task_inspect_for_pid": {3, sysTaskInspectForPID}, "reboot": {2, sysReboot}, "setsid": {0, sysSetsid}, "setpgid": {2, sysSetpgid}, "clonefileat": {5, sysClonefileat}, "fclonefileat": {4, sysFclonefileat}, "getpgid": {1, sysGetpgid}, "sigreturn": {3, sysSigreturn}, "__pthread_canceled": {1, sysPthreadCanceled}, "sigpending": {1, sysSigpending}, "gethostuuid": {2, sysGethostuuid}, "sysctl": {6, sysSysctl}, "sysctlbyname": {6, sysSysctlbyname},
 		"nfssvc": {2, sysNfssvc}, "acct": {1, sysAcct}, "vfs_purge": {0, sysVfsPurge}, "quotactl": {4, sysQuotactl}, "auditon": {3, sysAuditon}, "process_policy": {7, sysProcessPolicy},
@@ -431,7 +432,11 @@ func (p *Process) bsd(n int64) {
 	// A successful getpriority is a signed int, including -1 with carry clear.
 	// Keep its low word distinct from a handler's negative errno until here.
 	x0 := uint64(max(r, -r))
-	if base == "getpriority" && r >= 0 {
+	if base == "__mach_bridge_remote_time" {
+		// This syscall returns all 64 bits of the timestamp and cannot fail.
+		x0 = uint64(r)
+		r = 0
+	} else if base == "getpriority" && r >= 0 {
 		x0 = uint64(int64(int32(r)))
 	}
 	p.setX(0, x0)
@@ -3424,6 +3429,7 @@ var sysctlFormats = map[string]struct {
 	"kern.bootuuid":                             {0x81e00003, "A"},
 	"kern.apfsprebootuuid":                      {0x81e00003, "A"},
 	"kern.boottime":                             {0x81e00005, "S,timeval"},
+	"machdep.remotetime.conversion_params":      {0x80e00005, "S,bt_params"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
@@ -3943,6 +3949,9 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 	if name == "net.netagent.registered_count" || name == "net.netagent.active_count" {
 		return le32(p.m.agentCount(name == "net.netagent.active_count")), true
 	}
+	if name == "machdep.remotetime.conversion_params" {
+		return p.m.clock.bridge.bytes(), true
+	}
 	if name == "kern.boottime" {
 		// When the machine came up, as a struct timeval: a little after the guests' time since
 		// boot (mach_absolute_time) began to count, as on a Mac (see reportedBoot).
@@ -3993,6 +4002,11 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 		if want == 4 || (want != 8 && v < 1<<31) || sysctlFormats[name].kind&0xF == 2 {
 			data = data[:4]
 		}
+	}
+	// Unlike scalar sysctls, the conversion parameters handler copies a
+	// prefix and reports its actual length (XNU bsd/kern/sys_generic.c).
+	if name == "machdep.remotetime.conversion_params" && oldp != 0 && oldlenp != 0 {
+		data = data[:min(uint64(len(data)), p.u64(oldlenp))]
 	}
 	// Into less room than it takes nothing is written, the room is then said to be none, and
 	// the call fails (ENOMEM): as measured of text and of a number

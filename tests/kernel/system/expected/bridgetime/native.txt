@@ -1,0 +1,10 @@
+zero: 0 carry 0
+one: 0 carry 0
+now: 0 carry 0
+max: 0 carry 0
+format 80e00005 S,bt_params
+write -1/1
+params 0: 0 errno 0 length 24
+params 1: 0 errno 0 length 1 00
+params 8: 0 errno 0 length 8 00 00 00 00 00 00 00 00
+params 128: 0 errno 0 length 24 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

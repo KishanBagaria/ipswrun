@@ -191,3 +191,21 @@ func TestFetchTakesNoneOfTheTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestBridgeTime(t *testing.T) {
+	for _, c := range []struct {
+		b           bridgeTime
+		local, want uint64
+	}{
+		{bridgeTime{}, 123, 0},
+		{bridgeTime{1, 5, 15}, 1<<54 + 1, 1<<54 + 11},
+		{bridgeTime{1.5, 20, 100}, 17, 96},
+		{bridgeTime{2, 20, 100}, 24, 108},
+		{bridgeTime{1, 0, 1<<63 - 1}, 1, 0},
+		{bridgeTime{1, 1, 1 << 63}, 0, 0},
+	} {
+		if got := c.b.convert(c.local); got != c.want {
+			t.Errorf("%+v at %d = %d, want %d", c.b, c.local, got, c.want)
+		}
+	}
+}

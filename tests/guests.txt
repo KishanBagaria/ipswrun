@@ -331,3 +331,4 @@ macfsstat	tests/kernel/files	macos,ios
 devmount	tests/kernel/files	macos
 maclabels	tests/kernel/files	macos,ios
 macexec	tests/kernel/proc	macos,ios
+bridgetime	tests/kernel/system	macos,ios

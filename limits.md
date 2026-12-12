@@ -125,6 +125,7 @@ Unmeasured values return `ENOENT` (implemented keys are counted in [limits-inven
 - `kern.bootuuid` / `kern.apfsprebootuuid` on iOS.
 
 Other sysctl differences:
+- No bridge clock supplies timestamps. The zero conversion rate on iOS follows XNU and is unmeasured on hardware.
 - Pre-A14 `chipFeatures` come from LLVM definitions; post-A14 features (`AFP`, `SME`, `SME2`) reflect the host CPU; DIT, SHA-3, and SHA-512 instructions are reported absent (`0`).
 - `kern.boottime` starts at epoch 0 of machine uptime; `kern.bootsessionuuid` and entropy are constant across runs.
 - Sysctl metadata/flags were measured on macOS 27.2.1; writable sysctls accept and discard new values.

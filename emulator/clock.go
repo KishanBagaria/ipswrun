@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -20,6 +21,7 @@ import (
 // starts at the host's uptime. The emulated CPU's own counter runs at another rate, so the
 // commpage tells libsystem not to read it and to ask the kernel instead (see interrupt).
 type clock struct {
+	bridge  bridgeTime
 	mu      sync.Mutex // the alarm of a stretch of emulation reads the clock from a goroutine of its own
 	lost    time.Duration
 	warped  time.Duration // virtual time jumped ahead while idle under FastClock
@@ -191,4 +193,40 @@ func (c *clock) watch() {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// bridgeTime is XNU's bt_params (osfmk/kern/remote_time.h). Both arm64
+// kernels receive clock samples. Without a bridge supplying samples the
+// conversion rate and bases are zero, as measured by bridgetime.c on macOS.
+type bridgeTime struct {
+	rate          float64
+	local, remote uint64
+}
+
+func (b bridgeTime) bytes() []byte {
+	return le64(math.Float64bits(b.rate), b.local, b.remote)
+}
+
+func (b bridgeTime) convert(local uint64) uint64 {
+	if b.rate == 0 {
+		return 0
+	} // no conversion available
+	delta := int64(local - b.local)
+	if b.rate != 1 {
+		delta = int64(b.rate * float64(delta))
+	}
+	base := int64(b.remote)
+	sum := base + delta
+	if delta > 0 && sum < base || delta < 0 && sum > base {
+		return 0
+	}
+	return uint64(sum)
+}
+
+func sysBridgeRemoteTime(p *Process, a []uint64) int64 {
+	local := a[0]
+	if local == 0 {
+		local = p.m.clock.ticks()
+	}
+	return int64(p.m.clock.bridge.convert(local))
 }
