@@ -1050,6 +1050,7 @@ type snapMappedFile struct {
 	Owed     bool
 	HostID   snapHostFile
 	Unsynced map[int]bool
+	Evicted  map[uint64]bool
 }
 
 type snapIOEntry struct {
@@ -2316,6 +2317,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 			Owed:     mf.owed,
 			HostID:   nhf,
 			Unsynced: maps.Clone(mf.unsynced),
+			Evicted:  maps.Clone(mf.evicted),
 		})
 	}
 
@@ -4884,7 +4886,7 @@ func (d *snapDecoder) decode() error {
 		}
 		m.mappedFiles[nhf] = &mappedFile{
 			shared: d.shared(mf.SharedID), host: hostFDNum, shadow: slices.Clone(mf.Shadow),
-			owed: mf.Owed, id: nhf, unsynced: maps.Clone(mf.Unsynced),
+			owed: mf.Owed, id: nhf, unsynced: maps.Clone(mf.Unsynced), evicted: maps.Clone(mf.Evicted),
 		}
 	}
 

@@ -459,11 +459,17 @@ func hostPreallocate(fd int, request []byte) error {
 
 // hostPunchHole deallocates [off, off+n) of f's blocks (F_PUNCHHOLE), which then read as zeros.
 func hostPunchHole(f *os.File, off, n int64) error {
+	err := hostPunchRange(int(f.Fd()), off, n)
+	runtime.KeepAlive(f)
+	return err
+}
+
+func hostPunchRange(fd int, off, n int64) error {
 	arg := struct {
 		flags, reserved uint32
 		offset, length  int64
 	}{offset: off, length: n}
-	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), 99, uintptr(unsafe.Pointer(&arg))); e != 0 {
+	if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), 99, uintptr(unsafe.Pointer(&arg))); e != 0 {
 		return e
 	}
 	return nil

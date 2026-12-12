@@ -373,23 +373,29 @@ func (f *hostFileFD) unlockOnClose(p *Process) {
 }
 
 func (f *hostFileFD) pread(p *Process, off, n uint64) ([]byte, int64) {
-	p.m.beforeRead(f.host)
+	mf := p.m.beforeRead(f.host)
 	data := hostBuffer(n)
 	got, err := syscall.Pread(f.host, data, int64(off))
 	if err != nil {
 		return nil, hostErrno(err)
 	}
+	mf.cacheRead(f, off, got)
 	return data[:got], 0
 }
 
 func (f *hostFileFD) read(p *Process, a []uint64) int64 {
-	p.m.beforeRead(f.host)
+	mf := p.m.beforeRead(f.host)
 	data := hostBuffer(a[2])
 	n, err := syscall.Read(f.host, data)
 	if err != nil {
 		return hostErrno(err)
 	}
 	data = data[:n]
+	if mf != nil && n > 0 {
+		if end, err := syscall.Seek(f.host, 0, 1); err == nil && end >= int64(n) {
+			mf.cacheRead(f, uint64(end)-uint64(n), n)
+		}
+	}
 	if len(data) > 0 {
 		written := false
 		defer func() {
@@ -4965,6 +4971,8 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		return p.getRange(f, arg, cmd == 7, a)
 	case 90, 91, 8, 9: // F_OFD_SETLK, F_OFD_SETLKW, F_SETLK, F_SETLKW
 		return p.setRange(f, arg, cmd == 91 || cmd == 9, cmd == 8 || cmd == 9, a)
+	case 99: // F_PUNCHHOLE
+		return p.punchHole(f, arg, a)
 	case 42: // F_PREALLOCATE
 		return p.preallocate(f, arg, a)
 	case 45, 48, 51, 62, 85, 112: // read-ahead, caching and sync controls

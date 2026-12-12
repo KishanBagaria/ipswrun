@@ -85,6 +85,9 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 		}
 		dirty, cached := p.m.uplPages[mf.id][page]
 		if !resident && !cached {
+			if mf.evicted[page] {
+				return 0
+			}
 			return stops("whose external file cache residency is unknown")
 		}
 		bits := byte(mincoreIn)

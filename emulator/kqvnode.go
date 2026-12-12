@@ -525,7 +525,7 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 		one, two := other.touched(path(0), true), other.touched(path(1), true)
 		return func(r int64) { one(r); two(r) }
 	case "fcntl":
-		if a[1] == 42 || a[1] == 43 || a[1] == 99 || a[1] == 100 { // F_PREALLOCATE, F_SETSIZE, F_PUNCHHOLE, F_TRIM_ACTIVE_FILE
+		if a[1] == 42 || a[1] == 43 || a[1] == 100 { // F_PREALLOCATE, F_SETSIZE, F_TRIM_ACTIVE_FILE
 			return vnodeTeller{p: p, unmeasured: fmt.Sprintf("fcntl %d", a[1])}.touchedFD(a[0])
 		}
 	case "mmap":

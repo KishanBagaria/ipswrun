@@ -254,6 +254,11 @@ func hostPreallocate(fd int, request []byte) error {
 	return nil
 }
 
+// The guest checks APFS alignment and clips the range to EOF first.
+func hostPunchRange(fd int, off, n int64) error {
+	return unix.Fallocate(fd, unix.FALLOC_FL_KEEP_SIZE|unix.FALLOC_FL_PUNCH_HOLE, off, n)
+}
+
 // hostPunchHole is not offered on Linux, whose hole punching is not F_PUNCHHOLE's.
 func hostPunchHole(f *os.File, off, n int64) error { return syscall.ENOTSUP }
 

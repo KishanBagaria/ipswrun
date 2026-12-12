@@ -209,7 +209,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			dataDir := t.TempDir()
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
-			var sharedAddr, fileAddr, taggedAddr, dirtyAddr uint64
+			var sharedAddr, fileAddr, taggedAddr, dirtyAddr, holeAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
 			var shmFD uint64
@@ -266,6 +266,27 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					openReadFD = uint64(errno)
 					_, _ = syscall.Seek(p.fds[openReadFD].(*hostFileFD).host, 6, 0)
 				}
+				// Evict an already touched page. Restore must distinguish
+				// an absent page from one whose cache state is unknown.
+				hole := p.doOpen("/var/mobile/test/hole", 0x602, 0o600)
+				if hole < 0 || p.sysWrite(uint64(hole), []byte("x")) != 1 {
+					setupErr = fmt.Errorf("create hole: %d", hole)
+					return
+				}
+				holeMap := sysMmap(p, []uint64{0, pageSize, 3, mapShared, uint64(hole), 0})
+				if holeMap < 0 {
+					setupErr = fmt.Errorf("map hole: %d", holeMap)
+					return
+				}
+				holeAddr = uint64(holeMap)
+				p.write(holeAddr, []byte("y"))
+				p.write(dataAddr+64, le32(0, 0, 0, 0, 4096, 0))
+				if errno := sysFcntl(p, []uint64{uint64(hole), 99, dataAddr + 64}); errno != 0 {
+					setupErr = fmt.Errorf("punch hole: %d", errno)
+					return
+				}
+				p.closeFD(uint64(hole))
+
 				// Dirty a shared mapping without changing any bytes. A
 				// snapshot cannot reconstruct this from the file contents.
 				rw := p.doOpen("/var/mobile/test/greeting.txt", 2, 0)
@@ -421,6 +442,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if p2.mapped[fileAddr/pageSize] != privateFilePage || p2.mapped[fileAddr/pageSize+1] != copiedFilePage ||
 						p2.internalPages != p.internalPages || p2.externalPages != p.externalPages || p2.footprint != p.footprint {
 						vErr = fmt.Errorf("%s lost file page accounting", name)
+						return
+					}
+					if p2.mincorePage(holeAddr, nil) != 0 || p2.read(holeAddr, 1)[0] != 0 || p2.mincorePage(holeAddr, nil) != 3 {
+						vErr = fmt.Errorf("%s punched page lost eviction or contents", name)
 						return
 					}
 					if got := p2.mincorePage(dirtyAddr, nil); got != 7 {

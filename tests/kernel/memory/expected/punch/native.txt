@@ -1,0 +1,32 @@
+fd0 null9 valid9
+fd1 null1 valid1
+fd2 null1 valid1
+fd3 null9 valid9
+fd4 null9 valid9
+fd5 null9 valid9
+fd6 null14 valid19
+fd7 null14 valid0
+0 err22 event0 middle07 size49152 data120/97/98/120 sync2
+1 err22 event0 middle07 size49152 data120/97/98/120 sync2
+2 err0 event0 middle07 size49152 data120/97/98/120 sync2
+3 err0 event0 middle07 size49152 data120/97/98/120 sync2
+4 err34 event0 middle07 size49152 data120/97/98/120 sync2
+5 err34 event0 middle07 size49152 data120/97/98/120 sync2
+6 err0 event0 middle07 size49152 data120/97/98/120 sync2
+7 err1 event0 middle07 size49152 data120/97/98/120 sync2
+8 err22 event0 middle07 size49152 data120/97/98/120 sync2
+9 err22 event0 middle07 size49152 data120/97/98/120 sync2
+unaligned mtime 1
+10 err22 event2 middle00 size49152 data120/97/98/120 sync0
+unaligned mtime 1
+11 err22 event2 middle00 size49152 data120/97/98/120 sync0
+12 err0 event2 middle00 size49152 data120/97/0/120 sync0
+13 err0 event2 middle00 size49152 data120/0/0/120 sync0
+14 err0 event0 middle07 size49152 data120/97/98/0 sync2
+15 err0 event2 middle00 size49152 data0/0/0/0 sync0
+refill0 event2 before00 after01 data0
+refill1 event2 before00 after01 data0
+refill2 event2 before00 after05 data122
+refill3 event2 before00 after05 data122
+tail2903 err22 data120
+tail2904 err0 data0

@@ -17,8 +17,7 @@ import (
 //
 // A mapping may reach past the file's end: the pages past the one its last byte is in fault
 // (SIGBUS), and are taken back from whoever has them when the file is cut. A MAP_NORESERVE host
-// reservation backs the file and grows dynamically when the file expands past it. What reads or changes the file by another way than read, pread, write,
-// pwrite and ftruncate (a copy of it, a truncation by its name, the host) does not go by it.
+// reservation backs the file and grows dynamically when the file expands past it.
 
 type mappedFile struct {
 	shared *sharedMemory
@@ -28,10 +27,10 @@ type mappedFile struct {
 
 	id hostFile
 	// unsynced are the pages written through a mapping that no msync has written out yet,
-	// which is what a watch of the file is told of (see sysMsync). A page is known to have
-	// been written by its holding something else than the file did, so that one written with
-	// what it held is not known of, where a Mac knows of it.
+	// which is what a watch of the file is told of (see sysMsync). The first store
+	// faults even if it leaves the bytes unchanged.
 	unsynced map[int]bool
+	evicted  map[uint64]bool // known absent when neither referenced nor cached by descriptor I/O
 }
 
 // mappedInitialRoom is the starting MAP_NORESERVE host virtual address reservation for a newly
@@ -172,9 +171,25 @@ func (m *Machine) mappedOf(host int) *mappedFile {
 }
 
 // beforeRead brings a file up to what was written through its mappings, before it is read.
-func (m *Machine) beforeRead(host int) {
-	if mf := m.mappedOf(host); mf != nil {
+func (m *Machine) beforeRead(host int) *mappedFile {
+	mf := m.mappedOf(host)
+	if mf != nil {
 		mf.store(false)
+	}
+	return mf
+}
+
+// A cached descriptor read brings pages back without setting a VM
+// reference bit (cluster_read_copy, measured after eviction in punch.c).
+func (mf *mappedFile) cacheRead(f *hostFileFD, off uint64, n int) {
+	if mf == nil || n == 0 || mf.shared.references == nil {
+		return
+	}
+	for page := off / pageSize; page*pageSize < off+uint64(n); page++ {
+		delete(mf.evicted, page)
+		if _, present := mf.shared.references[page]; !present && f.status().flags&flagNoCache == 0 {
+			mf.shared.references[page] = false
+		}
 	}
 }
 
@@ -236,6 +251,11 @@ func (m *Machine) reload(mf *mappedFile) {
 	}
 	mf.load()
 	valid := mf.valid()
+	for page := range mf.evicted {
+		if page >= valid/pageSize {
+			delete(mf.evicted, page)
+		}
+	}
 	for page := range mf.shared.references {
 		if page >= valid/pageSize {
 			delete(mf.shared.references, page)
@@ -332,6 +352,11 @@ func (m *Machine) cleanMapped(mf *mappedFile, first, end uint64, fsync bool) boo
 			mf.shared.references[page] = false
 		}
 	}
+	m.resetMappedPages(mf, pages, fsync)
+	return wrote
+}
+
+func (m *Machine) resetMappedPages(mf *mappedFile, pages []uint64, unmap bool) {
 	for _, p := range m.procs {
 		if p.exited || p.uc == nil {
 			continue
@@ -347,7 +372,7 @@ func (m *Machine) cleanMapped(mf *mappedFile, first, end uint64, fsync bool) boo
 					continue
 				}
 				at := r.start + (off - r.off)
-				if fsync && p.isMapped(at) {
+				if unmap && p.isMapped(at) {
 					p.uc.memUnmap(at, pageSize)
 					p.removePage(at / pageSize)
 					changed = true
@@ -365,7 +390,6 @@ func (m *Machine) cleanMapped(mf *mappedFile, first, end uint64, fsync bool) boo
 			p.uc.forgetTranslations()
 		}
 	}
-	return wrote
 }
 
 // sysMsync is msync(address, length, flags): what was written through a mapping of a file is
