@@ -1022,6 +1022,7 @@ type launchdJob struct {
 	xpcService             bool                          // it is a service bundle of a framework's (see serviceBundles)
 	application            bool                          // and of the type Application: each process that has the framework its own
 	instances              bool                          // and one a process may have several of, each by an instance it names (_MultipleInstances)
+	joins                  bool                          // and one whose process is in its client's audit session (JoinExistingSession)
 	service                map[string]any                // and what its Info.plist has as XPCService
 	bundleVersion          string                        // and its bundle's version (CFBundleVersion), if it says one
 	path                   string                        // the plist it is of
@@ -1338,6 +1339,15 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					several, ok := v.(bool)
 					known = known && ok && application
 					job.instances = several
+				case "JoinExistingSession":
+					// The service's process is in its client's audit session, where without
+					// it launchd makes it one of its own, of no user (measured natively,
+					// macOS 27.2, of two service bundles of one app that differ in this alone:
+					// the one's getaudit_addr said the app's session, user and flags, the
+					// other's a new session, the user -1 and no flags).
+					// limit(diverge): an Application service bundle without JoinExistingSession is started in the session a job of its kind is in (the login's), not in a new one of no user as a Mac's launchd starts it
+					known = known && application && reflect.DeepEqual(v, true)
+					job.joins = true
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}
@@ -2043,7 +2053,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 			if job := apps[at][service]; job != nil {
 				g, err := guestOf(job)
 				if g != nil {
-					g.instances = job.instances
+					g.instances, g.joins = job.instances, job.joins
 				}
 				return g, err
 			}
