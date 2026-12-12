@@ -2057,7 +2057,7 @@ func launcher(image *rangefs.Image, program func(string) ([]byte, bool, error), 
 				// limit(divergence): the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are
 				// limit(unmeasured): that the login window's agents run as root is Apple's documentation (TN2083), not a measurement
 				login := job.agent && isSession(job.LimitLoadToSessionType, "LoginWindow")
-				list = append(list, pathed{PathJob: PathJob{Label: label, Paths: at, User: job.agent && !login, Start: func() (*Guest, error) {
+				list = append(list, pathed{PathJob: PathJob{Label: label, Paths: at, User: job.agent && !login, loginWindow: login, Start: func() (*Guest, error) {
 					g, err := guestOf(job)
 					if g != nil && login {
 						g.Root = true

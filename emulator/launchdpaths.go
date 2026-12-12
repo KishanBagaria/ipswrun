@@ -11,7 +11,9 @@ import "time"
 //   - one path of several being as said is enough;
 //   - when the job exits with a path as said it is started again, whatever becomes of the path
 //     after, and with none as said it is not;
-//   - no start is sooner than ten seconds after the job's last.
+//   - starts are at least ten seconds apart by default. With a UDP socket
+//     and ThrottleInterval=2, a PathState restart came 2.02 seconds
+//     after the first launch even though the path was gone by then (27.2.1).
 //
 // The jobs are those of the build's a run names (Config.PathJobs). The paths are looked at as
 // launchd loads the jobs, when a call that makes, removes or renames a name has succeeded, and
@@ -21,22 +23,25 @@ import "time"
 // each path with whether it is to be there, whether it is of the user's domain rather than the
 // system's, and how it is found to be started.
 type PathJob struct {
-	Label string
-	Paths map[string]bool
-	User  bool
-	Start func() (*Guest, error)
+	Label       string
+	Paths       map[string]bool
+	User        bool
+	Start       func() (*Guest, error)
+	loginWindow bool // an agent, even though its services are in the system domain
 }
 
-// pathJob is such a job as launchd has it: when it was last started, when it is to be started
+func (j PathJob) key() string { return jobKey(j.Label, j.User || j.loginWindow) }
+
+// pathJob is such a job as launchd has it: when it is to be started
 // next if it is, and whether a start of it is on its way.
 type pathJob struct {
 	PathJob
-	last, due time.Time
-	starting  bool
-	absent    bool // the build has no program for it, or no user: launchd does not have the job
+	due      time.Time
+	starting bool
+	absent   bool // the build has no program for it, or no user: launchd does not have the job
 }
 
-// pathJobThrottle is how long launchd lets pass between two starts of a job.
+// pathJobThrottle is the default interval between launches.
 const pathJobThrottle = 10 * time.Second
 
 // pathNaming are the calls that make, remove or rename a name, and pathOpening those that make
@@ -82,7 +87,7 @@ func (m *Machine) loadPathJobs() {
 }
 
 // pathsChanged is a name made, removed or renamed: a job that does not run and has a path as
-// its plist says is to be started, now or when ten seconds have passed since its last start.
+// its plist says is to be started, subject to the job's throttle.
 func (m *Machine) pathsChanged() {
 	if len(m.pathJobs) == 0 {
 		return
@@ -97,22 +102,23 @@ func (m *Machine) pathsChanged() {
 	m.startPathJobs(now)
 }
 
-// pathJobNext is when a job that is to be started may be: now, or ten seconds after its last
-// start.
+// All triggers for a job share the same throttle, measured from process start.
 func (m *Machine) pathJobNext(j *pathJob, now time.Time) time.Time {
-	if next := j.last.Add(pathJobThrottle); !j.last.IsZero() && next.After(now) {
-		return next
+	if last := m.lastJob(j.key(), nil); last != nil {
+		if next := last.nextJobStart(); next.After(now) {
+			return next
+		}
 	}
 	return now
 }
 
 // pathJobRuns is whether a process of the job's is there, other than one that is ending.
 func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
-	if due, pending := m.socketDue[jobKey(j.Label, j.User)]; pending && due.IsZero() {
+	if due, pending := m.socketDue[j.key()]; pending && due.IsZero() {
 		return true
 	}
 	for _, p := range m.procs {
-		if p != ending && !p.exited && p.plist != nil && !p.plist.legacy && p.plist.Label == j.Label {
+		if p != ending && !p.exited && p.isJob(j.key()) {
 			return true
 		}
 	}
@@ -170,10 +176,10 @@ func (m *Machine) startPathJobs(now time.Time) (until time.Time) {
 }
 
 // pathJobStarted is a job started from its plist, by its paths or otherwise.
-func (m *Machine) pathJobStarted(label string) {
+func (m *Machine) pathJobStarted(key string) {
 	for _, j := range m.pathJobs {
-		if j.Label == label {
-			j.last, j.starting = m.clock.now(), false
+		if j.key() == key {
+			j.due, j.starting = time.Time{}, false
 		}
 	}
 }
@@ -181,11 +187,11 @@ func (m *Machine) pathJobStarted(label string) {
 // pathJobEnded is a process's end: if it was the job's last and a path is as the plist says,
 // the job is to be started again.
 func (m *Machine) pathJobEnded(p *Process) {
-	if p.plist == nil || p.plist.legacy {
+	if p.plist == nil || p.plist.legacy || p.appInstance != "" || p.appClient != nil {
 		return
 	}
 	for _, j := range m.pathJobs {
-		if j.Label != p.plist.Label || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
+		if j.key() != jobKey(p.plist.Label, p.plist.Agent) || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, m.clock.now())

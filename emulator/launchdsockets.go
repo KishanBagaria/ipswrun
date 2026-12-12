@@ -213,7 +213,12 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 		if prev == nil || !prev.exited {
 			return
 		}
-		if due := prev.socketNext(); due.After(m.clock.now()) {
+		// With SO_RCVLOWAT=128 on a Mac, one byte did not relaunch the
+		// agent after the throttle expired. A further 140 bytes did.
+		if s.cantReceive || !s.ready(false) {
+			return
+		}
+		if due := prev.nextJobStart(); due.After(m.clock.now()) {
 			m.scheduleSocket(key, due)
 			return
 		}
@@ -221,24 +226,29 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 	m.launchSocketJob(p, key, job)
 }
 
+func (p *Process) isJob(key string) bool {
+	return p.plist != nil && !p.plist.legacy && p.appInstance == "" && p.appClient == nil &&
+		jobKey(p.plist.Label, p.plist.Agent) == key
+}
+
 // lastJob finds a plist job in its own domain, excluding legacy
 // submissions and independently running instances.
 func (m *Machine) lastJob(key string, skip *Process) *Process {
 	for _, q := range slices.Backward(m.procs) {
-		if q != skip && q.plist != nil && !q.plist.legacy && q.appInstance == "" && jobKey(q.plist.Label, q.plist.Agent) == key {
+		if q != skip && q.isJob(key) {
 			return q
 		}
 	}
 	return nil
 }
 
-func (p *Process) socketNext() time.Time {
+func (p *Process) nextJobStart() time.Time {
 	delay := pathJobThrottle
 	if pl := p.plist.plist; pl != nil {
 		if raw, has := pl.raw["ThrottleInterval"]; has {
 			n, ok := plistInt(raw)
 			if !ok || n < 0 || n > 1<<31-1 {
-				stopKind(StopUnimplemented, "launchd socket ThrottleInterval %v for %s", raw, p.plist.Label)
+				stopKind(StopUnimplemented, "launchd ThrottleInterval %v for %s", raw, p.plist.Label)
 			}
 			// A zero interval still separated successive launches by one second.
 			delay = time.Duration(max(n, 1)) * time.Second
@@ -267,12 +277,12 @@ func (m *Machine) readySocketJob(key string) *SocketJob {
 }
 
 func (m *Machine) socketJobEnded(p *Process) {
-	if p.plist == nil || p.plist.legacy || p.appInstance != "" || len(m.socketJobs) == 0 {
+	if p.plist == nil || p.plist.legacy || p.appInstance != "" || p.appClient != nil || len(m.socketJobs) == 0 {
 		return
 	}
 	key := jobKey(p.plist.Label, p.plist.Agent)
 	if m.readySocketJob(key) != nil {
-		m.scheduleSocket(key, p.socketNext())
+		m.scheduleSocket(key, p.nextJobStart())
 	}
 }
 

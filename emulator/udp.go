@@ -1955,6 +1955,7 @@ func (p *Process) udpSendGroup(f *socketFD, data []byte, addr, size uint64, besi
 		}
 		stamp, contStamp, rest := p.m.udpBesideTo(o, service, hops, group)
 		o.waiting = append(o.waiting, udpDatagram{overhead: o.recordOverhead(), data: append([]byte(nil), data...), port: u.port, older: !u.six, stamp: stamp, contStamp: contStamp, beside: rest})
+		p.m.socketAsked(p, r)
 		// limit(unmeasured): UDP multicast uses the same kernel SIGIO sender as unicast, per XNU udp_append and udp6_append.
 		r.networkWake(p.m, true, false)
 		p.socketChanged(r)

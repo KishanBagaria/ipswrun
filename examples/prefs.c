@@ -1,6 +1,5 @@
 // Preferences guest: it keeps a count in its preferences, as NSUserDefaults would, and says what
-// it found there. Preferences are kept by a daemon, cfprefsd, which is another process: without
-// one nothing is remembered.
+// it found there. Run twice with the same --home directory to see the saved count.
 //
 // Under ipswrun the release's own cfprefsd is started on demand from its launchd plists, and the
 // two variables are taken away by which ipswrun otherwise has CoreFoundation keep preferences in

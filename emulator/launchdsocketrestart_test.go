@@ -64,19 +64,29 @@ func testSocketRestart(t *testing.T, backend Backend) {
 					t.Errorf("premature launch or wrong deadline: %d %v", starts, m.socketDue)
 					return
 				}
+				paths := func() ([]PathJob, error) {
+					return []PathJob{{Label: label}, {Label: label, User: true}}, nil
+				}
+				m.cfg.PathJobs = paths
+				m.loadPathJobs()
+				m.pathJobs[1].due = m.socketDue[key]
 				snap, err := m.Snapshot()
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				defer snap.Close()
-				r, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Backend: backend, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, SocketJobs: load}})
+				r, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Backend: backend, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, SocketJobs: load, PathJobs: paths}})
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				defer r.Close()
 				due := r.Main().began.Add(8 * time.Second)
+				if len(r.pathJobs) != 2 || r.pathJobs[0].User || !r.pathJobs[1].User || !r.pathJobs[1].due.Equal(due) {
+					t.Error("lost path job domain or deadline")
+					return
+				}
 				if next := r.startSocketJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 {
 					t.Errorf("restored deadline %v want %v", next, due)
 				}
@@ -139,14 +149,29 @@ func TestLaunchdSocketAndPathStartOnce(t *testing.T) {
 		if !m.socketDue[label].Equal(due) {
 			t.Errorf("custom interval: %v", m.socketDue)
 		}
-		m.pathJobs = []*pathJob{{PathJob: PathJob{Label: label, Start: start}, due: due}}
+		path := &pathJob{PathJob: PathJob{Label: label, Paths: map[string]bool{"/": true}, Start: start}}
+		agent := &pathJob{PathJob: PathJob{Label: label, User: true, Start: start}}
+		m.pathJobs = []*pathJob{path, agent}
+		m.pathJobEnded(previous)
+		if !path.due.Equal(due) || !agent.due.IsZero() {
+			t.Errorf("path deadlines: system %v agent %v, want %v and none", path.due, agent.due, due)
+		}
 		m.startSocketJobs(due)
 		m.startPathJobs(due)
 		if starts != 1 || len(m.deferred) != 1 {
 			t.Errorf("overlapping triggers: %d starts, %d deferred", starts, len(m.deferred))
 		}
+		path.due, agent.due = due, due
+		m.pathJobStarted(label)
+		if !path.due.IsZero() || !agent.due.Equal(due) {
+			t.Error("starting the daemon should consume only its own pending path trigger")
+		}
+		previous.exited = false
+		if m.pathJobRuns(agent, nil) {
+			t.Error("daemon masked same-label agent")
+		}
 		j.plist.raw["ThrottleInterval"] = int64(0)
-		if !previous.socketNext().Equal(previous.began.Add(time.Second)) {
+		if !previous.nextJobStart().Equal(previous.began.Add(time.Second)) {
 			t.Error("zero throttle lacked minimum delay")
 		}
 	})

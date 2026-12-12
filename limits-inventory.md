@@ -1052,7 +1052,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchSocketJob` | `stopKind` | launchd could not resolve the socket job |
 | `Machine.launchSocketJob` | `unimplemented` | launchd could not resolve the socket job <Label> |
 | `Machine.makeJobUDP` | `unimplemented` | launchd binding a UDP socket to <unmeasured> |
-| `Process.socketNext` | `stopKind` | launchd socket ThrottleInterval %v for |
+| `Process.nextJobStart` | `stopKind` | launchd ThrottleInterval %v for |
 
 </details>
 

@@ -574,14 +574,14 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	p.systemAudit = g.SystemSession || (g.Job != nil && !g.Job.Agent)
 	p.responsible = responsibleToken{uid: p.uid, gid: p.gid, pid: p.pid, version: p.version, unique: p.unique}
 	p.coalitions = m.newCoalitions()
-	if g.Job != nil && !g.Job.legacy {
+	if g.Job != nil && !g.Job.legacy && g.instance == "" && g.client == nil {
 		if m.jobStarts == nil {
 			m.jobStarts = map[string]int{}
 		}
 		key := jobKey(g.Job.Label, g.Job.Agent)
 		m.jobStarts[key]++
 		delete(m.socketDue, key)
-		m.pathJobStarted(g.Job.Label)
+		m.pathJobStarted(key)
 	}
 	services := m.services
 	if g.userDomain { // an agent launchd started for the user (see userDomain)

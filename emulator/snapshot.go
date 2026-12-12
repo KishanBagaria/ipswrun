@@ -1289,12 +1289,13 @@ type snapSocketJobItem struct {
 	Label  string
 }
 
-// snapPathJob is a job launchd keeps alive by paths: when it was last started, when it is to be
+// snapPathJob is a job launchd keeps alive by paths: when it is to be
 // started next, and whether a start of it is on its way. The job itself is the build's.
 type snapPathJob struct {
-	Label         string
-	LastNs, DueNs int64
-	Starting      bool
+	Label    string
+	Agent    bool
+	DueNs    int64
+	Starting bool
 }
 
 type snapAuditSessionKV struct {
@@ -2228,7 +2229,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.LegacyRestarts = append(sm.LegacyRestarts, e.procID(p))
 	}
 	for _, j := range m.pathJobs {
-		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
+		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, Agent: j.User || j.loginWindow, DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for s, sj := range m.socketJobs {
 		if sj != nil {
@@ -4383,11 +4384,11 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 			return nil, err
 		}
 		for _, saved := range s.state.PathJobs {
-			at := slices.IndexFunc(jobs, func(j PathJob) bool { return j.Label == saved.Label })
+			at := slices.IndexFunc(jobs, func(j PathJob) bool { return j.key() == jobKey(saved.Label, saved.Agent) })
 			if at < 0 {
 				return nil, fmt.Errorf("the snapshot has launchd keeping %s alive by paths, and the run does not name it", saved.Label)
 			}
-			m.pathJobs = append(m.pathJobs, &pathJob{PathJob: jobs[at], last: dec.absTime(saved.LastNs), due: dec.absTime(saved.DueNs), starting: saved.Starting})
+			m.pathJobs = append(m.pathJobs, &pathJob{PathJob: jobs[at], due: dec.absTime(saved.DueNs), starting: saved.Starting})
 		}
 	}
 
