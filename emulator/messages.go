@@ -113,6 +113,9 @@ func (p *Process) sendRights(h messageHeader, a []uint64) (*rights, int64) {
 		case *userKqueue, *semFD, *fseWatcher:
 			return nil, -eINVAL // fg_sendable in kern_descrip.c
 		}
+		if fdConfined(files[i]) {
+			return nil, -eINVAL
+		}
 		// limit(unmeasured): XNU permits DTYPE_NETPOLICY for both NECP sessions and clients. Only client transfers were measured.
 		const guardSocketIPC = 1 << 2
 		if p.guards[n]&guardSocketIPC != 0 {

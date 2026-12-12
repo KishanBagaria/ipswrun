@@ -42,6 +42,9 @@ func sysFileportMakeport(p *Process, a []uint64) int64 {
 	case *semFD, *userKqueue, *fseDeviceFD:
 		return -eINVAL // fg_sendable: none of a kqueue, fsevents or a semaphore
 	}
+	if fdConfined(f) {
+		return -eINVAL
+	}
 	// A descriptor of the network's policy is one a right is made of, a client's
 	// (tests/kernel/io/fileportnecp.c) and a session's (as measured as root in a virtual Mac
 	// with SIP off, of a program signed with the entitlement to open one): the descriptor

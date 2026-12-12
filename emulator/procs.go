@@ -438,12 +438,10 @@ func fileInfoOpenFlags(f fd) uint32 {
 
 func fdShared(f fd) bool {
 	switch ff := f.(type) {
-	case *hostFileFD:
-		return ff.status().descriptors > 1
 	case interface{ isShared() bool }:
 		return ff.isShared()
 	}
-	return false
+	return f.base().state != nil && f.base().state.descriptors > 1
 }
 
 func fdListed(f fd) uint32 {

@@ -1,0 +1,20 @@
+fileport held -35 released 0
+rights queued -35 received -35 closed 0
+unaccepted queued -35 listener closed 0
+lock before none/1 after none/1 self/1 merged self/3
+file initial 0/0 set -9 duplicate -35 alone 0 clear -1
+file setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1
+file dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0
+file fileport -22 send -22
+pipe initial 0/0 set -9 duplicate -35 alone 0 clear -1
+pipe setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1
+pipe dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0
+pipe fileport -22 send -22
+queue initial 3/1 set 0 duplicate 0 alone 0 clear -1
+queue setfd 0: 0/1 0: 1/1 0: 2/1 0: 3/1
+queue dup dup2 F_DUPFD CLOEXEC 0/1 0/1 0/1 1/1 repeat 0
+queue fileport -22 send -22
+parent file pipe queue marked plain 0/1 0/1 0/1 2/0 0/0
+fork file pipe queue marked plain -9/-9 -9/-9 -9/-9 -9/-9 0/0
+spawn file pipe queue marked plain -9/-9 -9/-9 -9/-9 -9/-9 0/0
+exec file pipe queue marked plain -9/-9 -9/-9 -9/-9 2/0 0/0

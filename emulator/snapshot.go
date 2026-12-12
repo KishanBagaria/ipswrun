@@ -1263,10 +1263,11 @@ type snapFSEvents struct {
 }
 
 type snapRangeLock struct {
-	PID, StID uint32
-	Whole     bool
-	From, To  uint64
-	Write     bool
+	ConfinedPID uint32
+	PID, StID   uint32
+	Whole       bool
+	From, To    uint64
+	Write       bool
 }
 
 type snapSocketJobItem struct {
@@ -1490,6 +1491,7 @@ type snapTCPPort struct {
 }
 
 type snapStatus struct {
+	ConfinedPID uint32
 	ShmAddr     uint64
 	ID          uint32
 	Flags       uint32
@@ -2325,12 +2327,13 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		out := make([]snapRangeLock, len(rls))
 		for i, rl := range rls {
 			out[i] = snapRangeLock{
-				PID:   rl.owner.pid,
-				StID:  e.statusID(rl.owner.file),
-				Whole: rl.owner.whole,
-				From:  rl.from,
-				To:    rl.to,
-				Write: rl.write,
+				ConfinedPID: rl.confinedPID,
+				PID:         rl.owner.pid,
+				StID:        e.statusID(rl.owner.file),
+				Whole:       rl.owner.whole,
+				From:        rl.from,
+				To:          rl.to,
+				Write:       rl.write,
 			}
 		}
 		sm.Ranges = append(sm.Ranges, snapHostFileKV[[]snapRangeLock]{ID: nhf, Loc: loc, Val: out})
@@ -3691,7 +3694,7 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 func (e *snapEncoder) encodeStatuses() []snapStatus {
 	out := make([]snapStatus, len(e.statusIDs))
 	for st, id := range e.statusIDs {
-		out[id-1] = snapStatus{ID: id, Flags: st.flags, Descriptors: st.descriptors, ShmAddr: st.shmAddr, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
+		out[id-1] = snapStatus{ID: id, ConfinedPID: st.confinedPID, Flags: st.flags, Descriptors: st.descriptors, ShmAddr: st.shmAddr, At: st.at, Seeks: st.seeks, Written: st.written, Locked: st.locked}
 	}
 	return out
 }
@@ -3906,6 +3909,7 @@ type snapDecoder struct {
 	shareds    map[uint32]*sharedMemory
 	spans      map[uint32]*span
 	fds        map[uint32]fd
+	fdOwners   map[fd]int
 	statuses   map[uint32]*status
 	pipes      map[uint32]*pipe
 	pairs      map[uint32]*socketPair
@@ -4474,7 +4478,7 @@ func (d *snapDecoder) decode() error {
 		d.spans[sp.ID] = &span{of: d.shared(sp.SharedID), off: sp.Off, size: sp.Size, maxProt: sp.MaxProt}
 	}
 	for _, st := range sm.Statuses {
-		d.statuses[st.ID] = &status{flags: st.Flags, descriptors: st.Descriptors, shmAddr: st.ShmAddr, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
+		d.statuses[st.ID] = &status{confinedPID: st.ConfinedPID, flags: st.Flags, descriptors: st.Descriptors, shmAddr: st.ShmAddr, at: st.At, seeks: st.Seeks, written: st.Written, locked: st.Locked}
 	}
 	for _, ns := range sm.NamedSems {
 		s := &namedSemaphore{name: ns.Name, id: ns.ID, value: ns.Value, mode: ns.Mode, uid: ns.UID, gid: ns.GID}
@@ -4739,6 +4743,13 @@ func (d *snapDecoder) decode() error {
 			return err
 		}
 	}
+	// Different stdio descriptors can share one open file description.
+	for f := range d.fdOwners {
+		f.base().status().descriptors = 0
+	}
+	for f, count := range d.fdOwners {
+		f.base().state.descriptors += count
+	}
 	for _, ps := range sm.Procs {
 		for _, ts := range ps.Threads {
 			rw := ts.RangeWait
@@ -4966,8 +4977,9 @@ func (d *snapDecoder) decode() error {
 		list := make([]rangeLock, len(kv.Val))
 		for i, rl := range kv.Val {
 			list[i] = rangeLock{
-				owner: lockOwner{pid: rl.PID, file: d.statuses[rl.StID], whole: rl.Whole},
-				from:  rl.From, to: rl.To, write: rl.Write,
+				confinedPID: rl.ConfinedPID,
+				owner:       lockOwner{pid: rl.PID, file: d.statuses[rl.StID], whole: rl.Whole},
+				from:        rl.From, to: rl.To, write: rl.Write,
 			}
 		}
 		m.ranges[d.remapHF(kv.ID, kv.Loc)] = list
@@ -5128,7 +5140,7 @@ func (d *snapDecoder) decodePortObject(o snapPortObject) (kernelObject, error) {
 		}
 		return &ioWalk{from: d.ioEntries[o.IOWalkFrom], plane: o.IOWalkPlane, options: o.IOWalkOpts, level: lvls}, nil
 	case "fileport":
-		return &fileport{p: d.proc(o.FileportPID), file: d.fds[o.FileportFD]}, nil
+		return &fileport{p: d.proc(o.FileportPID), file: d.ownedFD(o.FileportFD)}, nil
 	case "kextObjPort":
 		return &kextObjPort{objAddr: o.KextObjPtr}, nil // k attached via setKextServicePorts
 	case "kextInterest":
@@ -5238,7 +5250,7 @@ func (d *snapDecoder) decodeLocalBase(sk *snapSocket) localBase {
 func (d *snapDecoder) decodeRights(r snapRights) *rights {
 	files := make([]fd, len(r.FDIDs))
 	for i, id := range r.FDIDs {
-		files[i] = d.fds[id]
+		files[i] = d.ownedFD(id)
 	}
 	return &rights{files: files, at: r.At, size: r.Size}
 }
@@ -5459,6 +5471,23 @@ func (d *snapDecoder) decodeUserKqueue(uq *snapUserKqueue) {
 	}
 }
 
+// Earlier snapshots did not count references to image files or stdio.
+// Count each owner once, including rights in transit. A pipeOp's own
+// descriptor is borrowed, unlike the descriptors it sends.
+func (d *snapDecoder) ownedFD(id uint32) fd {
+	f := d.fds[id]
+	switch f.(type) {
+	case nil, *hostFileFD, interface{ isShared() bool }:
+		// These files already have an independent reference count.
+	default:
+		if d.fdOwners == nil {
+			d.fdOwners = make(map[fd]int)
+		}
+		d.fdOwners[f]++
+	}
+	return f
+}
+
 func (d *snapDecoder) decodeFD(fdS *snapFD) error {
 	f := d.fds[fdS.ID]
 	b := f.base()
@@ -5669,7 +5698,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.brk = ps.Brk
 	p.fds = map[uint64]fd{}
 	for fdNum, fid := range ps.FDs {
-		p.fds[fdNum] = d.fds[fid]
+		p.fds[fdNum] = d.ownedFD(fid)
 	}
 	p.nextPort = ps.NextPort
 	p.exited, p.exitedDone, p.early = ps.Exited, ps.ExitedDone, ps.Early
@@ -6106,7 +6135,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				op.list = &messageList{at: po.BatchAt, count: po.BatchCount}
 			}
 			for _, fid := range po.FileIDs {
-				op.files = append(op.files, d.fds[fid])
+				op.files = append(op.files, d.ownedFD(fid))
 			}
 			th.pipeOp = op
 		}

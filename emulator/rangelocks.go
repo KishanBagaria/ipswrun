@@ -32,9 +32,10 @@ type lockOwner struct {
 }
 
 type rangeLock struct {
-	owner    lockOwner
-	from, to uint64 // to is past its last byte; all ones is to the end of the file, however long it gets
-	write    bool
+	confinedPID uint32 // OFD locks acquired before confinement keep their anonymous holder
+	owner       lockOwner
+	from, to    uint64 // to is past its last byte; all ones is to the end of the file, however long it gets
+	write       bool
 }
 
 // rangeWait is a lock a thread waits to be given.
@@ -252,10 +253,10 @@ func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind 
 		}
 		touched = true
 		if l.from < from {
-			kept = append(kept, rangeLock{owner, l.from, from, l.write})
+			kept = append(kept, rangeLock{l.confinedPID, owner, l.from, from, l.write})
 		}
 		if to < l.to {
-			kept = append(kept, rangeLock{owner, to, l.to, l.write})
+			kept = append(kept, rangeLock{l.confinedPID, owner, to, l.to, l.write})
 		}
 	}
 	if kind != lockNone {
@@ -265,7 +266,10 @@ func (m *Machine) takeRange(id hostFile, owner lockOwner, from, to uint64, kind 
 				owner.file.flags |= flagWasLocked
 			}
 		}
-		mine := rangeLock{owner, from, to, kind == lockWrite}
+		mine := rangeLock{owner: owner, from: from, to: to, write: kind == lockWrite}
+		if owner.file != nil && !owner.whole {
+			mine.confinedPID = owner.file.confinedPID
+		}
 		kept = slices.DeleteFunc(kept, func(l rangeLock) bool {
 			if l.owner != owner || l.write != mine.write || l.to < mine.from || mine.to < l.from {
 				return false
@@ -440,7 +444,7 @@ func (m *Machine) unlockProcess(pid uint32) {
 }
 
 // getRange is F_OFD_GETLK and F_GETLK: the lock that the one asked about would conflict with,
-// which is said to be of the process that holds it, or of none (-1) for an open file's, or that
+// which is said to be of the process that holds it, or of none (-1) for an unconfined open file, or that
 // there is none, with the rest of what was asked left as it was.
 func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	id, from, to, kind, errno := p.rangeAsked(f, arg, a)
@@ -464,6 +468,8 @@ func (p *Process) getRange(f fd, arg uint64, ofProcess bool, a []uint64) int64 {
 	}
 	if l.owner.file == nil {
 		holder = l.owner.pid
+	} else if l.confinedPID != 0 {
+		holder = l.confinedPID
 	}
 	p.write(arg, slices.Concat(le64(l.from, length), le32(holder), le16(is, 0)))
 	return 0

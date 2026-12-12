@@ -385,7 +385,7 @@ func (p *Process) spawn(abs, cwd string, image []byte, argv, env []string, actio
 
 // inherit gives a new process its parent's descriptors, does with them what it was told to, and
 // closes those it is not to have. When forExec is true (POSIX_SPAWN_SETEXEC), O_CLOFORK descriptors
-// are preserved (only kqueues are dropped) and clofork marks carry over.
+// are preserved unless confined and clofork marks carry over.
 func (p *Process) inherit(parent *Process, actions []byte, closeAll bool) int64 {
 	return p.inheritFDs(parent, actions, closeAll, false)
 }
@@ -824,8 +824,7 @@ func (p *Process) execWith(abs, cwd string, image []byte, argv, env []string, ac
 	if !customFDs {
 		next.inherits(p)
 		for _, n := range slices.Sorted(maps.Keys(p.fds)) {
-			_, isKQ := p.fds[n].(*userKqueue)
-			if p.cloexec[n] || isKQ {
+			if p.cloexec[n] || fdConfined(p.fds[n]) {
 				p.closeFD(n)
 			}
 		}
@@ -902,7 +901,7 @@ func (p *Process) releaseForExec(next *Process) {
 			delete(p.clofork, n)
 			p.vnodeClosed(n)
 			p.fdClosedKevents(n)
-			releaseExecFD(f)
+			f.release()
 		} else {
 			p.closeFD(n)
 		}

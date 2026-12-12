@@ -249,15 +249,19 @@ func (l *localStream) told(s *socket, filter int16) uint64 {
 	return s.told[truth(filter == filterWrite)]
 }
 
-func (l *localStream) close(p *Process, s *socket, _ bool) {
-	for _, r := range l.rights { // what was sent to it and never received is nobody's now
-		for _, file := range r.files {
-			p.dropFD(file)
-		}
-	}
+func (l *localStream) discardRights(p *Process) {
+	rights := l.rights
 	l.rights = nil
+	for _, r := range rights {
+		r.discard(p)
+	}
+}
+
+func (l *localStream) close(p *Process, s *socket, _ bool) {
+	l.discardRights(p)
 	// Those who connected to one that listened and were never accepted have nobody now.
 	for _, end := range l.pending {
+		end.local().discardRights(p)
 		end.gone, end.cantSend, end.cantReceive = true, true, true
 		end.peer.cantSend, end.peer.cantReceive = true, true
 		end.peer.tell(true, true)

@@ -66,6 +66,8 @@ const (
 // fd is an open entry in a Process's descriptor table. Concrete implementations are pointers so
 // interface equality identifies shared open descriptors across duplicates and forks.
 type fd interface {
+	retain()
+	release()
 	base() *fdBase
 	accessMode() uint64
 	isRegularFile() bool
@@ -98,11 +100,6 @@ type fd interface {
 // describing the underlying file via describeFD.
 type customStatter interface {
 	fstat(p *Process) ([]byte, int64)
-}
-
-type refCounted interface {
-	retain()
-	release()
 }
 
 func fdKindOf(f fd) fdKind {
@@ -162,12 +159,25 @@ type fdBase struct {
 	state     *status // what fcntl reads and sets of an open file (see fileflags.go)
 }
 
-func (b *fdBase) base() *fdBase                 { return b }
-func (fdBase) accessMode() uint64               { return 0 }
-func (fdBase) isRegularFile() bool              { return false }
-func (fdBase) isDirectory() bool                { return false }
-func (fdBase) watchable() bool                  { return false }
-func (fdBase) drop(*Process)                    {}
+func (b *fdBase) base() *fdBase    { return b }
+func (fdBase) accessMode() uint64  { return 0 }
+func (fdBase) isRegularFile() bool { return false }
+func (fdBase) isDirectory() bool   { return false }
+func (fdBase) watchable() bool     { return false }
+
+// The first reference is implicit until a file is duplicated. Host
+// files, shared memory and refFDs have their own reference lifetimes.
+func (b *fdBase) retain() {
+	s := b.status()
+	s.descriptors = max(1, s.descriptors) + 1
+}
+func (b *fdBase) release() {
+	if b.state != nil && b.state.descriptors > 0 {
+		b.state.descriptors--
+	}
+}
+func (b *fdBase) drop(*Process) { b.release() }
+
 func (fdBase) size() int64                      { return 0 }
 func (fdBase) pwrite(*Process, []uint64) int64  { return -eBADF }
 func (fdBase) fsync(*Process) int64             { return -eINVAL }
@@ -4957,40 +4967,39 @@ func duplicateFD(f fd) (fd, error) {
 		}
 		return d, nil
 	case *stdioFile:
-		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host}, nil
-	case refCounted:
 		ff.retain()
+		return &stdioFile{fdBase: fdBase{path: ff.path, state: ff.status()}, host: ff.host}, nil
 	}
+	f.retain()
 	return f, nil
+}
+
+// Confinement belongs to the open file. A duplicate can clear both
+// descriptor flags and still cannot cross fork, exec or IPC (confined.c).
+func fdConfined(f fd) bool {
+	_, queue := f.(*userKqueue)
+	return queue || f.base().state != nil && f.base().state.confinedPID != 0
 }
 
 // inheritFD returns the descriptor for a child process (or exec), with keep=false if omitted.
 func inheritFD(f fd, forExec bool) (fd, bool, error) {
-	switch ff := f.(type) {
-	case *userKqueue:
+	if fdConfined(f) {
 		return nil, false, nil
+	}
+	switch ff := f.(type) {
 	case *necpSession, *necpClientFD:
 		if !forExec {
 			return nil, false, nil
 		}
-		return f, true, nil
 	case *hostFileFD:
 		d, err := ff.hostDup()
 		if err != nil {
 			return nil, false, err
 		}
 		return d, true, nil
-	case refCounted:
-		ff.retain()
 	}
+	f.retain()
 	return f, true, nil
-}
-
-// releaseExecFD drops the temporary retain/ref bump on a non-host descriptor moved to exec's child.
-func releaseExecFD(f fd) {
-	if ff, ok := f.(refCounted); ok {
-		ff.release()
-	}
 }
 
 // dupFD duplicates oldfd to target (if exact) or to the lowest unused number >= minFD.
@@ -5389,28 +5398,24 @@ func (p *Process) preallocate(f fd, arg uint64, a []uint64) int64 {
 // kernel of macOS 27.2.1 was measured to answer a user's process (tests/kernel/locks/rangelocks.c). What
 // was not measured, of a request or of a kind of descriptor, stops.
 func (p *Process) fcntlMeasured(f fd, cmd, arg uint64, a []uint64) int64 {
-	_, queue := f.(*userKqueue) // born FG_CONFINED (kern_event.c)
 	switch cmd {
 	case 95: // F_SETCONFINED
 		if int32(arg) == 0 {
 			return -ePERM
 		}
-		if queue {
+		if fdConfined(f) {
 			return 0
 		}
-		// limit(diverge): F_SETCONFINED detects duplicates in this process but can miss references in other processes or in transit.
-		for n, other := range p.fds {
-			if n != a[0] && (other == f || f.base().state != nil && other.base().state == f.base().state) {
-				return -eAGAIN
-			}
+		if fdShared(f) {
+			return -eAGAIN
 		}
 		if !p.clofork[a[0]] {
 			return -eBADF
 		}
-		p.unimplemented("F_SETCONFINED on a close-on-fork descriptor", a)
-		return -eNOSYS
+		f.base().status().confinedPID = p.pid
+		return 0
 	case 96: // F_GETCONFINED
-		return int64(truth(queue))
+		return int64(truth(fdConfined(f)))
 	case 98: // F_CHECK_LV
 		v, errno := vnodeForControl(f)
 		if errno != 0 {

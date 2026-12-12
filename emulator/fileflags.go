@@ -13,7 +13,8 @@ import (
 // (tests/kernel/files/fileflags.c). A pipe's and a socket's are their own (see pipes.go).
 type status struct {
 	flags       uint32
-	descriptors int    // references to a host file or POSIX shared memory open file
+	descriptors int    // references to an open file without its own refFD
+	confinedPID uint32 // FG_CONFINED is immutable, independent of descriptor flags
 	shmAddr     uint64 // last successful POSIX shared memory mapping through this open file
 	at          int64  // of a device of characters: where it is, which is every descriptor's of the open file (see device in files.go)
 	seeks       uint64 // how often lseek succeeded on this open file, for regular-file EV_CLEAR (as measured)
