@@ -364,7 +364,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		if inCryptex, ok := strings.CutPrefix(path, cryptex+"/"); ok {
 			vol, rel = rangefs.SystemOS, "/"+inCryptex
 		}
-		if !isAllowed(rel) {
+		if !isAllowed(rel) && !(vol == rangefs.FileSystem && rel == guestDyld) {
 			// A sealed system volume has the directories on the way to every image of the shared
 			// cache, although the images' code is only in the cache, and dyld looks at them: it
 			// finds a framework by its directory, and dlopen walks the path it is given, through

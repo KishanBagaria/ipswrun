@@ -227,9 +227,10 @@ func (m *Machine) materialize(mt *mounted, rel string) {
 // put in its place is its own.
 type kept struct {
 	Owner
-	mode uint16
-	said bool
-	ino  uint64
+	mode  uint16
+	flags uint32
+	said  bool
+	ino   uint64
 }
 
 // ownerLine, deferredLine, and materializedLine start record lines for template metadata;
@@ -256,7 +257,7 @@ func (m *Machine) inherit(mt *mounted, rel string, inode *Inode) {
 	if err != nil {
 		failed("looking at", err)
 	}
-	k := kept{Owner: Owner{inode.UID, inode.GID}, mode: inode.Mode & 0o7777}
+	k := kept{Owner: Owner{inode.UID, inode.GID}, mode: inode.Mode & 0o7777, flags: inode.Flags}
 	if fi.Mode()&os.ModeSymlink == 0 {
 		host := os.FileMode(k.mode&0o777) | 0o600
 		if fi.IsDir() {
@@ -273,23 +274,17 @@ func (m *Machine) inherit(mt *mounted, rel string, inode *Inode) {
 	}
 	k.ino = uint64(st.Ino)
 	m.keep(hostFileOf(&st), k)
-	if mt.record != nil && (k.said || k.Owner != (Owner{m.user.uid, m.user.gid})) {
-		mt.kept[rel] = k
-		mt.ownerLines++
-		said := "-"
-		if k.said {
-			said = strconv.FormatUint(uint64(k.mode), 8)
-		}
-		line := strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(k.UID), 10), strconv.FormatUint(uint64(k.GID), 10), said, strconv.FormatUint(k.ino, 10), rel}, "\t")
-		if _, err := mt.record.WriteString(line + "\n"); err != nil {
-			failed("recording the owner of", err)
-		}
+	if mt.record != nil && (k.said || k.flags != 0 || k.Owner != (Owner{m.user.uid, m.user.gid})) {
+		mt.writeOwner(rel, k)
 	}
 }
 
 // keep has a host file be said to be whose and as the template has it.
 func (m *Machine) keep(id hostFile, k kept) {
 	m.own(id, k.Owner)
+	if k.flags != 0 {
+		m.flags[id] = k.flags
+	}
 	if k.said {
 		m.said[id] = k.mode
 		m.changed()
@@ -305,9 +300,14 @@ func (m *Machine) keep(id hostFile, k kept) {
 func (m *Machine) claim(mt *mounted) {
 	for rel, k := range mt.kept {
 		var st syscall.Stat_t
-		if mt.statRaw(rel, false, &st) == nil && uint64(st.Ino) == k.ino && (k.said || k.Owner != (Owner{m.user.uid, m.user.gid})) {
+		if mt.statRaw(rel, false, &st) != nil || uint64(st.Ino) != k.ino {
+			delete(mt.kept, rel)
+			continue
+		}
+		if k.said || k.flags != 0 || k.Owner != (Owner{m.user.uid, m.user.gid}) {
 			m.keep(hostFileOf(&st), k)
-		} else {
+		} else if st.Nlink <= 1 || st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+			// Keep hard-link names available for a later flag change.
 			delete(mt.kept, rel)
 		}
 	}
@@ -331,6 +331,12 @@ func (mt *mounted) ownerText(rel string, k kept) string {
 	said := "-"
 	if k.said {
 		said = strconv.FormatUint(uint64(k.mode), 8)
+	}
+	// Older records have just the octal mode or "-". Keep the inode
+	// column stable for copy-up, data clones and snapshot relocation.
+	if k.flags != 0 || strings.ContainsAny(rel, "\r\n") {
+		said += ":" + strconv.FormatUint(uint64(k.flags), 16)
+		rel = strconv.Quote(rel)
 	}
 	return strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(k.UID), 10), strconv.FormatUint(uint64(k.GID), 10), said, strconv.FormatUint(k.ino, 10), rel}, "\t")
 }
@@ -378,18 +384,124 @@ func (mt *mounted) compact() error {
 // since been moved or put in another's place is the user's, as claim finds the host's number
 // for it changed.
 func (m *Machine) recordOwner(t target, id hostFile) {
-	for i := range m.mounts {
-		mt := &m.mounts[i]
-		if mt.root != t.root || mt.record == nil {
+	k := kept{Owner: m.owned(id), ino: id.ino, flags: m.flags[id]}
+	k.mode, k.said = m.said[id]
+	// A descriptor may have outlived a rename. Try its current name
+	// when the original path no longer names the same host inode.
+	for _, candidate := range []target{t, {path: m.seen[fileID{volumeOf(t.path).dev, id.ino & 0xffffffff}]}} {
+		for i := range m.mounts {
+			mt := &m.mounts[i]
+			rel := candidate.rel
+			if candidate.root == nil {
+				if !under(candidate.path, mt.guest) {
+					continue
+				}
+				rel = mt.rel(candidate.path)
+			} else if candidate.root != mt.root {
+				continue
+			}
+			if mt.record == nil {
+				// A hard link on the data volume can also have a name in the home.
+				if t.root != nil {
+					return
+				}
+				break
+			}
+			name, aliases := mt.recordName(rel, id)
+			if name != "" {
+				mt.writeOwner(name, k)
+				if !aliases {
+					return
+				}
+				m.recordAliases(id, k)
+				return
+			}
+			break
+		}
+	}
+	m.recordAliases(id, k)
+}
+
+// Resolve directory links so removing a symlink cannot orphan a record.
+// Leave the last name literal for renames and lchflags.
+func (mt *mounted) recordPath(rel string, follow bool) string {
+	dir := "."
+	for links := 0; links <= 32; {
+		part, rest, more := strings.Cut(rel, "/")
+		name := pathpkg.Join(dir, part)
+		if name == ".." || strings.HasPrefix(name, "../") {
+			return ""
+		}
+		if !more && !follow {
+			return name
+		}
+		var st syscall.Stat_t
+		if mt.statRaw(name, false, &st) != nil {
+			return ""
+		}
+		if st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
+			text, err := mt.readlink(name)
+			if err != nil || pathpkg.IsAbs(text) {
+				return ""
+			}
+			rel = text
+			if more {
+				rel += "/" + rest
+			}
+			links++
 			continue
 		}
-		k := kept{Owner: m.owned(id), ino: id.ino}
-		k.mode, k.said = m.said[id]
-		mt.kept[t.rel] = k
-		mt.ownerLines++
-		if _, err := mt.record.WriteString(mt.ownerText(t.rel, k) + "\n"); err != nil {
-			stopf("the data volume: recording the owner of %s: %v", pathpkg.Join(mt.guest, t.rel), err)
+		if !more {
+			return name
 		}
+		dir, rel = name, rest
+	}
+	return ""
+}
+
+func (mt *mounted) recordName(rel string, id hostFile) (string, bool) {
+	name := mt.recordPath(rel, false)
+	var st syscall.Stat_t
+	if name == "" || mt.statRaw(name, false, &st) != nil {
+		return "", false
+	}
+	if hostFileOf(&st) != id && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
+		name = mt.recordPath(name, true)
+		if name == "" || mt.statRaw(name, false, &st) != nil {
+			return "", false
+		}
+	}
+	if hostFileOf(&st) != id {
+		return "", false
+	}
+	return name, st.Mode&syscall.S_IFMT != syscall.S_IFDIR && st.Nlink > 1
+}
+
+func (m *Machine) recordAliases(id hostFile, k kept) {
+	// Every recorded hard link must agree, even after a clear. An old
+	// alias could otherwise restore stale metadata in the next run.
+	for i := range m.mounts {
+		mt := &m.mounts[i]
+		if mt.record == nil {
+			continue
+		}
+		for rel, old := range mt.kept {
+			if old.ino != id.ino || old == k {
+				continue
+			}
+			var st syscall.Stat_t
+			if mt.statRaw(rel, false, &st) == nil && hostFileOf(&st) == id {
+				mt.writeOwner(rel, k)
+			}
+		}
+	}
+}
+
+func (mt *mounted) writeOwner(rel string, k kept) {
+	mt.kept[rel] = k
+	mt.ownerLines++
+	if _, err := mt.record.WriteString(mt.ownerText(rel, k) + "\n"); err != nil {
+		stopf("the data volume: recording the owner of %s: %v", pathpkg.Join(mt.guest, rel), err)
 	}
 }
 
@@ -413,6 +525,16 @@ func (m *Machine) recordMoved(t1, t2 target) {
 	if from == nil {
 		return
 	}
+	t1.rel = from.recordPath(t1.rel, false)
+	if t1.rel == "" {
+		return
+	}
+	if to != nil {
+		t2.rel = to.recordPath(t2.rel, false)
+		if t2.rel == "" {
+			return
+		}
+	}
 	moved := map[string]kept{}
 	for rel, k := range from.kept {
 		if rest, under := strings.CutPrefix(rel, t1.rel); under && (rest == "" || rest[0] == '/') {
@@ -425,12 +547,12 @@ func (m *Machine) recordMoved(t1, t2 target) {
 	}
 	for _, rest := range slices.Sorted(maps.Keys(moved)) {
 		rel := t2.rel + rest
-		to.kept[rel] = moved[rest]
-		to.ownerLines++
-		if _, err := to.record.WriteString(to.ownerText(rel, moved[rest]) + "\n"); err != nil {
-			stopf("the data volume: recording the owner of %s: %v", pathpkg.Join(to.guest, rel), err)
-		}
+		to.writeOwner(rel, moved[rest])
 	}
+}
+
+func (m *Machine) recordFlags(path string, id hostFile) {
+	m.recordOwner(target{path: path}, id)
 }
 
 // modeChanged is a file given a mode: where the record says something of the file, or the mode
@@ -496,8 +618,18 @@ func (mt *mounted) scanRecord(f *os.File) {
 				gid, err2 := strconv.ParseUint(fields[3], 10, 32)
 				ino, err3 := strconv.ParseUint(fields[5], 10, 64)
 				k := kept{Owner: Owner{uint32(uid), uint32(gid)}, ino: ino}
-				if fields[4] != "-" {
-					mode, err := strconv.ParseUint(fields[4], 8, 16)
+				modeText, flags, encoded := strings.Cut(fields[4], ":")
+				if encoded {
+					bits, err := strconv.ParseUint(flags, 16, 32)
+					rel, pathErr := strconv.Unquote(fields[6])
+					if err != nil || pathErr != nil {
+						continue
+					}
+					k.flags = uint32(bits)
+					fields[6] = rel
+				}
+				if modeText != "-" {
+					mode, err := strconv.ParseUint(modeText, 8, 16)
 					k.mode, k.said, err1 = uint16(mode), true, cmp.Or(err1, err)
 				}
 				if fields[1] == mt.guest && err1 == nil && err2 == nil && err3 == nil {

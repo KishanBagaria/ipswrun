@@ -1808,19 +1808,14 @@ func (e *snapEncoder) flattenMounts() ([]snapMount, bool, error) {
 		}
 		for rel, k := range mt.kept {
 			hasFilled = true
-			ino := k.ino
 			var st syscall.Stat_t
-			if mt.statRaw(rel, false, &st) == nil {
-				if nid, ok := e.hostRemap[hostFileOf(&st)]; ok {
-					ino = nid.ino
-				}
+			if mt.statRaw(rel, false, &st) != nil || uint64(st.Ino) != k.ino {
+				continue
 			}
-			said := "-"
-			if k.said {
-				said = fmt.Sprintf("%o", k.mode)
+			if nid, ok := e.hostRemap[hostFileOf(&st)]; ok {
+				k.ino = nid.ino
 			}
-			filledLines = append(filledLines, fmt.Sprintf("%s\t%s\t%d\t%d\t%s\t%d\t%s",
-				ownerLine, mt.guest, k.UID, k.GID, said, ino, rel))
+			filledLines = append(filledLines, mt.ownerText(rel, k))
 		}
 		for oldIno, df := range mt.deferred {
 			hasFilled = true

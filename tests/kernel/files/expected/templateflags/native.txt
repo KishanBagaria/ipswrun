@@ -1,0 +1,11 @@
+/usr/lib/dyld: 0x80020
+/private/var: 0x100000
+/private/var/db: 0x100000
+/private/var/tmp: 0
+/private: 0x108000
+/Library: 0x100000
+/Library/Apple: 0x80000
+/Volumes: 0x8000
+/private/etc/group: 0x20
+/private/etc/passwd: 0x20
+/private/etc/hosts: 0

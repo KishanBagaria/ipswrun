@@ -1,0 +1,7 @@
+{
+  "build": "19A346",
+  "cache_uuid": "6F028D68-85D6-300F-929A-AA58CA8327AA",
+  "exit_code": 0,
+  "output": "file: 0x8\nalias: 0x8\nlink: 0x8000\nsubdir: 0x1\ncleared\nfile: 0\nalias: 0\nlink: 0\nsubdir: 0\n",
+  "version": "15.0"
+}

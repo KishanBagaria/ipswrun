@@ -87,6 +87,28 @@ func (p *Process) changeableMode(path string, follow, materialize bool) (target,
 	return t, hostFileOf(&st), 0
 }
 
+const flagCompressed = 0x20 // UF_COMPRESSED
+
+// APFS clears UF_COMPRESSED on a writable open, even before the
+// first write. Reading a deferred file to populate it is not such an open.
+func (m *Machine) openedForWrite(path string, host int) {
+	if len(m.flags) == 0 {
+		return
+	}
+	var st syscall.Stat_t
+	if syscall.Fstat(host, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return
+	}
+	id := hostFileOf(&st)
+	if m.flags[id]&flagCompressed != 0 {
+		m.flags[id] &^= flagCompressed
+		if m.flags[id] == 0 {
+			delete(m.flags, id)
+		}
+		m.recordFlags(path, id)
+	}
+}
+
 // chflags gives a file under the home or a mount the flags it carries beside its mode, all of
 // them at once, as chflags and setattrlist do. A user's flags (the low 16 bits) are kept and
 // said back by stat and getattrlist, as measured on macOS 27.2.1: hidden, not to be dumped,
@@ -98,20 +120,29 @@ func (p *Process) changeableMode(path string, follow, materialize bool) (target,
 // vault (see flagVault), and the one dirhelper sets on the folders it makes, that a file may not
 // be unlinked: root sets it and still removes the file, as measured in a virtual machine (macOS
 // 27.2, with SIP off there; with it on, whether root still may was not measured).
-func (p *Process) chflags(id hostFile, flags uint32, a []uint64) int64 {
-	const user, compressed, acted = 0xffff, 0x20, 0x2 | 0x4 | 0x40 | 0x80 // UF_SETTABLE; UF_COMPRESSED; UF_IMMUTABLE, UF_APPEND, UF_TRACKED, UF_DATAVAULT
+func (p *Process) chflags(path string, id hostFile, flags uint32, a []uint64) (errno int64) {
+	before := p.m.flags[id]
+	defer func() {
+		if errno == 0 && before != p.m.flags[id] {
+			p.m.recordFlags(path, id)
+		}
+	}()
+
+	const user, acted = 0xffff, 0x2 | 0x4 | 0x40 | 0x80 // UF_SETTABLE; UF_IMMUTABLE, UF_APPEND, UF_TRACKED, UF_DATAVAULT
 	switch {
 	case p.uid != 0 && p.m.owned(id).UID != p.uid:
 		return -ePERM
 	case flags&^user != 0 && p.uid != 0:
 		return -ePERM
-	case flags&compressed != 0 && p.m.xattrs[id]["com.apple.decmpfs"] != nil:
+	case flags&flagCompressed != 0 && before&flagCompressed == 0 && p.m.xattrs[id]["com.apple.decmpfs"] != nil:
 		p.unimplemented(fmt.Sprintf("chflags to %#x, of a file that says how it is compressed", flags), a)
 		return -eNOSYS
 	}
 	// Compressed, of a file with nothing to say how it is, is taken and not kept, as measured
 	// of a file and a directory: it is how tar unpacks every file.
-	flags &^= compressed
+	if before&flagCompressed == 0 {
+		flags &^= flagCompressed
+	}
 	if p.m.flags[id]&(flagVault|flagRestricted) != 0 && p.uid != 0 {
 		p.unimplemented(fmt.Sprintf("chflags to %#x of a file that is restricted or in a data vault, by a user, which was not measured", flags), a)
 		return -eNOSYS
@@ -250,7 +281,7 @@ func sysChflags(p *Process, a []uint64) int64 {
 			return errno
 		}
 	}
-	return p.chflags(id, uint32(a[1]), a)
+	return p.chflags(t.path, id, uint32(a[1]), a)
 }
 
 func sysFchflags(p *Process, a []uint64) int64 {
@@ -262,7 +293,7 @@ func sysFchflags(p *Process, a []uint64) int64 {
 		if err := statInRoot(sf.root, sf.rel, false, &st); err != nil {
 			return hostErrno(err)
 		}
-		return p.chflags(hostFileOf(&st), uint32(a[1]), a)
+		return p.chflags(sf.path, hostFileOf(&st), uint32(a[1]), a)
 	}
 	f, id, errno := p.changeableFD(a[0])
 	if errno != 0 {
@@ -274,7 +305,7 @@ func sysFchflags(p *Process, a []uint64) int64 {
 			return errno
 		}
 	}
-	return p.chflags(id, uint32(a[1]), a)
+	return p.chflags(f.path, id, uint32(a[1]), a)
 }
 
 const atNoFollowAny = 0x800 // AT_SYMLINK_NOFOLLOW_ANY
@@ -401,11 +432,19 @@ func sysFchflagsat(p *Process, a []uint64) int64 {
 	return p.metadataAt(a[0], a[1], a[3], func(fd uint64) int64 {
 		return sysFchflags(p, []uint64{fd, a[2]})
 	}, func(path string, follow bool) int64 {
-		_, id, errno := p.changeableMeta(path, follow)
+		t, id, errno := p.changeableMeta(path, follow)
 		if errno != 0 {
 			return errno
 		}
-		return p.chflags(id, uint32(a[2]), a)
+		if up, err := t.copyUp(p); err != nil {
+			return hostErrno(err)
+		} else if up {
+			t, id, errno = p.changeableMeta(path, follow)
+			if errno != 0 {
+				return errno
+			}
+		}
+		return p.chflags(t.path, id, uint32(a[2]), a)
 	})
 }
 
@@ -742,7 +781,7 @@ func (p *Process) created(t target) {
 		p.inheritFlags(hostFileOf(&st), hostFileOf(&dir))
 	}
 	p.m.own(hostFileOf(&st), owner)
-	if owner != (Owner{p.m.user.uid, p.m.user.gid}) {
+	if owner != (Owner{p.m.user.uid, p.m.user.gid}) || p.m.flags[hostFileOf(&st)] != 0 {
 		p.m.recordOwner(t, hostFileOf(&st))
 	}
 	p.inheritACL(t, &st)
@@ -1106,7 +1145,7 @@ func (p *Process) setattrlist(path string, list, buf, size uint64, follow bool, 
 		}
 	}
 	if common&attrCmnFlags != 0 {
-		if errno := p.chflags(id, le.Uint32(value(4)), a); errno != 0 {
+		if errno := p.chflags(t.path, id, le.Uint32(value(4)), a); errno != 0 {
 			return errno
 		}
 	}

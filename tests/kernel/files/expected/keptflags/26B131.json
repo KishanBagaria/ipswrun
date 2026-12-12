@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "file: 0x8\nalias: 0x8\nlink: 0x8000\nsubdir: 0x1\ncleared\nfile: 0\nalias: 0\nlink: 0\nsubdir: 0\n",
+  "version": "27.2.1"
+}

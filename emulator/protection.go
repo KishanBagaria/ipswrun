@@ -365,7 +365,7 @@ func (p *Process) fsctlOf(kind ctlKind, path string, mode uint16, byPath bool, i
 		}
 		actual := p.m.flags[file]
 		if actual == expected {
-			if errno := p.chflags(file, flags, a); errno != 0 {
+			if errno := p.chflags(path, file, flags, a); errno != 0 {
 				return errno
 			}
 		}

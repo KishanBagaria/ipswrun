@@ -1,0 +1,7 @@
+{
+  "build": "20B29",
+  "cache_uuid": "5B214DF8-6286-3F23-9467-D8050EA7AF75",
+  "exit_code": 0,
+  "output": "file: 0x8\nalias: 0x8\nlink: 0x8000\nsubdir: 0x1\ncleared\nfile: 0\nalias: 0\nlink: 0\nsubdir: 0\n",
+  "version": "11.0.1"
+}

@@ -538,6 +538,7 @@ func (f *hostFileFD) truncateWith(p *Process, writer int, length uint64) int64 {
 	r := hostCall(syscall.Ftruncate(writer, int64(length)))
 	p.m.afterWrite(f.host)
 	if r == 0 {
+		p.m.openedForWrite(f.path, f.host)
 		p.trimWrittenPages(f.host)
 		f.wrote()
 		p.m.fileChangedHost(f.host)
@@ -1258,7 +1259,10 @@ func passwdWithTemplate(tmpl []byte, u user, master bool) string {
 	return base + entry
 }
 
-func (p *Process) passwdData(master bool) []byte {
+// The guest account is added to the release's file. Retain its metadata
+// without reusing the template inode number for the generated copy.
+func (p *Process) passwdTarget(path string) target {
+	master := path == masterPasswdFile
 	var tmpl []byte
 	if p.m != nil && p.m.cfg.Passwd != nil {
 		data, err := away(p.m.clock, func() ([]byte, error) { return p.m.cfg.Passwd(master) })
@@ -1267,7 +1271,23 @@ func (p *Process) passwdData(master bool) []byte {
 		}
 		tmpl = data
 	}
-	return []byte(passwdWithTemplate(tmpl, p.m.user, master))
+	t := target{kind: dataFD, data: []byte(passwdWithTemplate(tmpl, p.m.user, master))}
+	if len(tmpl) != 0 {
+		for _, name := range []string{dataTemplate + path, path} {
+			if inode := p.systemInode(name); inode != nil {
+				copy := *inode
+				copy.ObjectID, copy.Links = 0, 0
+				t.inode = &copy
+				return t
+			}
+		}
+	}
+	if master {
+		t.inode = p.madeUp(0o600)
+	} else {
+		t.inode = p.madeUp(0o644)
+	}
+	return t
 }
 
 func crcInode(path string) uint64 { return uint64(crc32.ChecksumIEEE([]byte(path)) & 0xFFFFFF) }
@@ -1769,12 +1789,9 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case path == p.path: // one of the build's
 		return target{kind: dataFD, data: p.exe, inode: p.systemInode(path)}, true
 	case path == guestDyld:
-		// limit(divergence): /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not)
-		return target{kind: dataFD, data: p.dyld}, true
-	case path == passwdFile:
-		return target{kind: dataFD, data: p.passwdData(false), inode: p.madeUp(0o644)}, true
-	case path == masterPasswdFile:
-		return target{kind: dataFD, data: p.passwdData(true), inode: p.madeUp(0o600)}, true
+		return target{kind: dataFD, data: p.dyld, inode: p.systemInode(path)}, true
+	case path == passwdFile || path == masterPasswdFile:
+		return p.passwdTarget(path), true
 	}
 	if f, ok := p.cachePaths[path]; ok {
 		return target{kind: cacheFD, cache: f}, true
@@ -2412,6 +2429,9 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			syscall.Close(h)
 			p.unimplemented("O_TRUNC with a lock on a host file outside a writable mount", []uint64{flags})
 			return -eNOSYS
+		}
+		if t.root != nil && (flags&3 != 0 || !delayed && flags&oTruncate != 0) {
+			p.m.openedForWrite(t.path, h)
 		}
 		opened = hf
 		opened.base().status().descriptors = 1
@@ -4102,6 +4122,10 @@ func (p *Process) doLink(from, to string, follow bool) int64 {
 	var st syscall.Stat_t
 	if t1.statRaw(false, &st) == nil {
 		id := fileID{volumeOf(t1.path).dev, p.listedInode(t1.path, st.Ino)}
+		// Record both names so a later flag change through either
+		// survives removal of the other name.
+		p.m.recordOwner(t1, hostFileOf(&st))
+		p.m.recordOwner(t2, hostFileOf(&st))
 		p.m.saw(id, t2.path)
 		p.m.saw(id, t1.path) // link looks up the source (dirbyid.c)
 	}
@@ -4399,7 +4423,12 @@ func (p *Process) doRename(from, to string) int64 {
 	}
 	var movedSt, dir syscall.Stat_t
 	if statInRoot(t2.root, t2.rel, false, &movedSt) == nil && statInRoot(t2.root, filepath.Dir(t2.rel), true, &dir) == nil {
-		p.inheritFlags(hostFileOf(&movedSt), hostFileOf(&dir))
+		id := hostFileOf(&movedSt)
+		before := p.m.flags[id]
+		p.inheritFlags(id, hostFileOf(&dir))
+		if before != p.m.flags[id] {
+			p.m.recordFlags(t2.path, id)
+		}
 	}
 	return 0
 }
@@ -4675,6 +4704,7 @@ func sysTruncate(p *Process, a []uint64) int64 {
 	}
 	r := hostCall(f.Truncate(int64(a[1])))
 	if r == 0 {
+		p.m.openedForWrite(t.path, int(f.Fd()))
 		p.trimWrittenPages(int(f.Fd()))
 		p.m.fileChangedHost(int(f.Fd()))
 	}

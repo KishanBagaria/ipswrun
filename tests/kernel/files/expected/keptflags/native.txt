@@ -1,0 +1,9 @@
+file: 0x8
+alias: 0x8
+link: 0x8000
+subdir: 0x1
+cleared
+file: 0
+alias: 0
+link: 0
+subdir: 0

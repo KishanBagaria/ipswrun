@@ -1,0 +1,7 @@
+{
+  "build": "18A373",
+  "cache_uuid": "697D6E36-0D7B-3237-9F15-4777E3A773AE",
+  "exit_code": 0,
+  "output": "/usr/lib/dyld: 0x20\n/private/var: 0\n/private/var/db: 0\n/private/var/tmp: 0\n/private/var/OOPJit/anchor: errno 2\n/private/var/db/DarwinDirectory/local/recordStore.data: errno 2\n",
+  "version": "14.0"
+}

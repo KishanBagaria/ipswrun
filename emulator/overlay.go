@@ -291,8 +291,9 @@ func rewriteFilledRecord(srcPath, dstPath string, remap map[hostFile]hostFile) e
 	bw := bufio.NewWriter(out)
 	for sc.Scan() {
 		raw := sc.Text()
-		fields := strings.Split(raw, "\t")
-		at, ok := filledInodeField[fields[0]]
+		kind, _, _ := strings.Cut(raw, "\t")
+		at, ok := filledInodeField[kind]
+		fields := strings.SplitN(raw, "\t", at[0])
 		if ok && len(fields) == at[0] {
 			if ino, err := strconv.ParseUint(fields[at[1]], 10, 64); err == nil {
 				if mapped, ok := byIno[ino]; ok {
@@ -909,12 +910,11 @@ func (mach *Machine) migrateHostFile(mt *mounted, oldID, newID hostFile, rel str
 	}
 	if k, ok := mt.kept[rel]; ok && k.ino == oldID.ino {
 		k.ino = newID.ino
-		mt.kept[rel] = k
-		said := "-"
-		if k.said {
-			said = strconv.FormatUint(uint64(k.mode), 8)
+		if mt.record != nil {
+			mt.writeOwner(rel, k)
+		} else {
+			mt.kept[rel] = k
 		}
-		mt.appendRecord(strings.Join([]string{ownerLine, mt.guest, strconv.FormatUint(uint64(k.UID), 10), strconv.FormatUint(uint64(k.GID), 10), said, strconv.FormatUint(newID.ino, 10), rel}, "\t"))
 	}
 
 	// Update any live vnode watches pointing at oldID.
