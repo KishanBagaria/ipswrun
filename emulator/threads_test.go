@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -822,5 +823,32 @@ func TestMachWaitUntil(t *testing.T) {
 		}
 		p.current.wake()
 		p.current.answer = nil
+	})
+}
+
+// Threads take their turns in the order they came to be able to run, and the one that gives
+// its turn up while it still can goes behind the rest.
+func TestNextIsFirstInFirstOut(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		main := p.current
+		a, b := p.newThread(), p.newThread()
+		p.launch(a, codeAddr+0x100, dataAddr+0x900)
+		p.launch(b, codeAddr+0x100, dataAddr+0xa00)
+		p.m.running = p
+		// b is made to wait and woken again: it is now behind a, which came before it.
+		b.state = waiting
+		b.wake()
+		for i, want := range []*thread{a, b, main, a} {
+			_, next := p.m.next()
+			if next != want {
+				t.Fatalf("turn %d went to thread %d, want %d", i, slices.Index(p.threads, next), slices.Index(p.threads, want))
+			}
+			p.current = next
+		}
+		a.state = waiting
+		if _, next := p.m.next(); next != b {
+			t.Errorf("with a waiting the turn went to thread %d, want b", slices.Index(p.threads, next))
+		}
 	})
 }
