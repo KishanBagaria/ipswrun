@@ -77,6 +77,7 @@ atflags	tests/kernel/files	macos,ios
 setat	tests/kernel/files	macos,ios
 pathbyid	tests/kernel/files	macos,ios
 execbyid	tests/kernel/files	macos,ios
+unicodename	tests/kernel/files	macos,ios
 dirbyid	tests/kernel/files	macos,ios
 lockcut	tests/kernel/files	macos,ios
 diracl	tests/kernel/files	macos,ios

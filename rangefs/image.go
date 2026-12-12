@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 
-	apfs "github.com/blacktop/go-apfs"
 	"github.com/blacktop/go-apfs/pkg/disk/dmg"
 	"github.com/blacktop/go-apfs/pkg/disk/gpt"
 	"github.com/blacktop/go-apfs/types"
@@ -45,7 +44,7 @@ type Image struct {
 	offline        bool
 	identities     []buildIdentity // cached device-filtered identities
 	streaming      bool            // see AllowStreaming
-	volumes        map[string]*apfs.Reader
+	volumes        map[string]*apfsVolume
 	otaChunks      []otaChunk // payloadv2 chunks in order; empty for an IPSW
 	otaVol         *otaVolume
 	opened         []*os.File // inflated members, closed by Close
@@ -121,7 +120,7 @@ func openArchive(source io.ReaderAt, size int64, cacheDir string, offline bool) 
 	if err != nil {
 		return nil, err
 	}
-	m := &Image{cacheDir: cacheDir, volumes: map[string]*apfs.Reader{}}
+	m := &Image{cacheDir: cacheDir, volumes: map[string]*apfsVolume{}}
 	magic := make([]byte, 4)
 	if size >= 4 {
 		if err := readExactAt(source, magic, 0); err != nil {
@@ -438,7 +437,7 @@ func (m *Image) StreamProgress() (done, total int64) {
 }
 
 // image opens a disk image member as an APFS container, through AEA, UDIF and GPT as needed.
-func (m *Image) image(name string) (*apfs.Reader, error) {
+func (m *Image) image(name string) (*apfsVolume, error) {
 	if m.archive == nil {
 		return nil, errors.New("not a ZIP restore image")
 	}
@@ -472,7 +471,7 @@ func (m *Image) image(name string) (*apfs.Reader, error) {
 	if source, size, err = apfsPartition(source, size); err != nil {
 		return nil, err
 	}
-	return apfs.OpenReader(source, size)
+	return openVolume(source, size)
 }
 
 // apfsPartition narrows a GPT image to its APFS partition; a bare container is returned unchanged.
@@ -526,7 +525,7 @@ func (m *Image) deviceIdentities() ([]buildIdentity, error) {
 	return m.identities, nil
 }
 
-func (m *Image) volume(kind string) (*apfs.Reader, error) {
+func (m *Image) volume(kind string) (*apfsVolume, error) {
 	if v, ok := m.volumes[kind]; ok {
 		return v, nil
 	}
@@ -605,9 +604,9 @@ func (m *Image) Stat(vol, path string) (Entry, error) {
 	if err != nil {
 		return fail(err)
 	}
-	entry, err := v.Lookup(strings.TrimPrefix(path, "/"))
+	entry, err := v.lookup(path)
 	if err != nil {
-		return Entry{Kind: Missing}, nil
+		return fail(err)
 	}
 	out := Entry{Kind: Missing}
 	switch entry.Type {
@@ -665,8 +664,11 @@ func (m *Image) ReadDir(vol, path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s:%s: %w", vol, path, err)
 	}
-	entry, err := v.Lookup(strings.TrimPrefix(path, "/"))
-	if err != nil || entry.Type != uint16(types.DT_DIR) {
+	entry, err := v.lookup(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s:%s: %w", vol, path, err)
+	}
+	if entry.Type != uint16(types.DT_DIR) {
 		return nil, nil
 	}
 	children, err := v.ReadDirID(entry.ID)

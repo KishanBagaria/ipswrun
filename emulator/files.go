@@ -1830,7 +1830,13 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case f.Leads != "" && links < 16:
 		// A link of the system volume to what is not on it (/usr/share/zoneinfo is one into the
 		// data volume): what is there, by the guest's own paths.
-		if t, ok := p.lookupThrough(canonical(f.Leads), links+1, materialize); ok {
+		to := canonical(f.Leads)
+		if t, ok := p.lookupThrough(to, links+1, materialize); ok {
+			// A followed link uses the target volume and inode, even if
+			// the target has no path override of its own (cryptex grafts).
+			if t.path == "" {
+				t.path = to
+			}
 			t.link, t.linkInode = f.Link, f.LinkInode
 			return t, true
 		}
