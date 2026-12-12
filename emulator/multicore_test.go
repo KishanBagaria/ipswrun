@@ -33,9 +33,9 @@ func newMultiCoreProcess(t *testing.T, cpus int) *Process {
 	t.Cleanup(m.Close)
 	p.uc.memMap(codeAddr, pageSize, protAll)
 	p.uc.memMap(dataAddr, 2*pageSize, protAll)
-	p.mapped[codeAddr/pageSize] = struct{}{}
-	p.mapped[dataAddr/pageSize] = struct{}{}
-	p.mapped[(dataAddr+pageSize)/pageSize] = struct{}{}
+	p.mapped[codeAddr/pageSize] = untrackedPage
+	p.mapped[dataAddr/pageSize] = untrackedPage
+	p.mapped[(dataAddr+pageSize)/pageSize] = untrackedPage
 	p.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "code"})
 	p.addRegion(&region{start: dataAddr, end: dataAddr + 2*pageSize, name: "data"})
 	return p

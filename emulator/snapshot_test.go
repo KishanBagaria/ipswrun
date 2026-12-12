@@ -146,8 +146,8 @@ func setupTestProcessBacked(t *testing.T, backend Backend, homeDir, dataDir, dat
 		m.hasMain = true
 		p.uc.memMap(codeAddr, pageSize, protAll)
 		p.uc.memMap(dataAddr, pageSize, protAll)
-		p.mapped[codeAddr/pageSize] = struct{}{}
-		p.mapped[dataAddr/pageSize] = struct{}{}
+		p.mapped[codeAddr/pageSize] = untrackedPage
+		p.mapped[dataAddr/pageSize] = untrackedPage
 		p.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "code"})
 		p.addRegion(&region{start: dataAddr, end: dataAddr + pageSize, name: "data"})
 	})
@@ -209,7 +209,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			dataDir := t.TempDir()
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
-			var sharedAddr uint64
+			var sharedAddr, fileAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
 			var shmFD uint64
@@ -274,6 +274,12 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.xattrs[hf] = map[string][]byte{"user.tag": []byte("warm-v1")}
 				m.owners[hf] = Owner{UID: 501, GID: 501}
 
+				// Keep a clean and a same-byte copied file page through restore.
+				fileAddr, _ = p.alloc(2*pageSize, allocation{kind: fileRegion, data: make([]byte, 2*pageSize), name: "mmap:/sample"})
+				p.findRegion(fileAddr).fileMap = true
+				p.read(fileAddr, 1)
+				p.write(fileAddr+pageSize, []byte{0})
+
 				// 3. Shared memory mapped into guest VA + mmap'd sharedMemory object.
 				sh := m.newSharedUnbounded(pageSize)
 				if sh == nil {
@@ -284,7 +290,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.named["/snap-shm"] = sh
 				sharedAddr = dataAddr + 0x100000
 				p.uc.memMapHost(sharedAddr, sh.data, 0, pageSize, protAll)
-				p.mapped[sharedAddr/pageSize] = struct{}{}
+				p.mapped[sharedAddr/pageSize] = untrackedPage
 				p.addRegion(&region{start: sharedAddr, end: sharedAddr + pageSize, kind: sharedRegion, shared: sh, name: "shm"})
 
 				shfdNum := p.allocFD(0)
@@ -391,6 +397,16 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					p2 := m2.Main()
 					if p2 == nil || len(p2.threads) != 1 {
 						vErr = fmt.Errorf("%s invalid Main/threads: %v", name, p2)
+						return
+					}
+					if p2.mapped[fileAddr/pageSize] != privateFilePage || p2.mapped[fileAddr/pageSize+1] != copiedFilePage ||
+						p2.internalPages != p.internalPages || p2.externalPages != p.externalPages {
+						vErr = fmt.Errorf("%s lost file page accounting", name)
+						return
+					}
+					p2.write(fileAddr+pageSize-1, []byte{0, 0})
+					if p2.externalPages.Debit != p.externalPages.Debit+pageSize || p2.internalPages.Credit != p.internalPages.Credit+pageSize {
+						vErr = fmt.Errorf("%s cross-page copyout charged the wrong pages", name)
 						return
 					}
 					if !p2.sfiManaged || m2.sfi != m.sfi {
@@ -701,7 +717,7 @@ func TestSnapshotDaemonPrewarmAttachMain(t *testing.T) {
 			return
 		}
 		warmP.uc.memMap(codeAddr, pageSize, protAll)
-		warmP.mapped[codeAddr/pageSize] = struct{}{}
+		warmP.mapped[codeAddr/pageSize] = untrackedPage
 		warmP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "warm-code"})
 		warmP.write(codeAddr, le32(0xD2800000, 0xD2800030, 0xD4001001))
 		warmP.current.pc = codeAddr
@@ -789,7 +805,7 @@ func TestSnapshotDaemonPrewarmAttachMain(t *testing.T) {
 		}
 		// Give newly attached Main valid ARM64 exit(7) code and execute m2.Run end-to-end alongside live daemon.
 		mainP.uc.memMap(codeAddr, pageSize, protAll)
-		mainP.mapped[codeAddr/pageSize] = struct{}{}
+		mainP.mapped[codeAddr/pageSize] = untrackedPage
 		mainP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "main-code"})
 		mainP.write(codeAddr, le32(0xD28000E0, 0xD2800030, 0xD4001001)) // mov x0, #7; mov x16, #1; svc #0x80
 		mainP.current.pc = codeAddr
@@ -1020,7 +1036,7 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 					return
 				}
 				mainP.uc.memMap(codeAddr, pageSize, protAll)
-				mainP.mapped[codeAddr/pageSize] = struct{}{}
+				mainP.mapped[codeAddr/pageSize] = untrackedPage
 				mainP.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "main-code"})
 				// mov x0, #0; mov x16, #1 (exit); svc #0x80
 				mainP.write(codeAddr, le32(0xD2800000, 0xD2800030, 0xD4001001))

@@ -479,7 +479,7 @@ func (h kextHooks) interrupt(number uint32) {
 	}
 }
 
-func (h kextHooks) unmapped(address uint64, size int) bool {
+func (h kextHooks) unmapped(address uint64, size int, writing bool) bool {
 	k := h.k
 	pc := k.uc.reg(regPC)
 	// XNU's smr_hash / packed-pointer macros unpack TTBR1 kernel pointers with

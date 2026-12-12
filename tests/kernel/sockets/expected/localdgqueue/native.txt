@@ -1,0 +1,34 @@
+queued 0
+before 0
+write 1 data 2048 flags 0x21 fflags 0
+existing 0
+existing edge 0
+existing write 0
+fresh 1 data 0 flags 0x1 fflags 0
+fresh again 1 data 0 flags 0x1 fflags 0
+fresh write 1 data 2048 flags 0x1 fflags 0
+peek -1 error 54
+after peek 1 data 0 flags 0x1 fflags 0
+pending 54
+pending again 0
+cleared 0
+cleared write 1 data 2048 flags 0x1 fflags 0
+queued 1
+before 0
+write 1 data 2048 flags 0x21 fflags 0
+existing 1 data 3 flags 0x1 fflags 0
+existing edge 1 data 3 flags 0x21 fflags 0
+existing write 0
+fresh 1 data 3 flags 0x1 fflags 0
+fresh again 1 data 3 flags 0x1 fflags 0
+fresh write 1 data 2048 flags 0x1 fflags 0
+received 3
+drained 1 data 0 flags 0x1 fflags 0
+drained edge 0
+drained fresh 1 data 0 flags 0x1 fflags 0
+peek -1 error 54
+after peek 1 data 0 flags 0x1 fflags 0
+pending 54
+pending again 0
+cleared 0
+cleared write 1 data 2048 flags 0x1 fflags 0

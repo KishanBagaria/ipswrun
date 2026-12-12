@@ -97,25 +97,25 @@ func TestProcessCeiling(t *testing.T) {
 }
 
 func TestTaskKernelMemory(t *testing.T) {
-	p := &Process{mapped: make(map[uint64]struct{})}
+	p := &Process{mapped: make(map[uint64]pageSource)}
 	check := func(tables uint64) {
 		t.Helper()
 		if private, shared := p.taskKernelMemory(); private != tables*pageSize || shared != 0 {
 			t.Errorf("private %d shared %d, want %d tables", private, shared, tables)
 		}
 	}
-	p.mapped[commPage/pageSize] = struct{}{}
+	p.mapped[commPage/pageSize] = untrackedPage
 	check(0)
-	p.mapTaskPage(1)
-	p.mapTaskPage(2)
+	p.enterPage(1, anonymousPage)
+	p.enterPage(2, anonymousPage)
 	check(2)
-	p.mapTaskPage(1 << 25 / pageSize)
+	p.enterPage(1<<25/pageSize, anonymousPage)
 	check(3)
-	p.mapTaskPage(1 << 39 / pageSize)
+	p.enterPage(1<<39/pageSize, anonymousPage)
 	check(5)
-	delete(p.mapped, 1<<39/pageSize)
+	p.removePage(1 << 39 / pageSize)
 	check(4)
-	p.mapTaskPage(1 << 39 / pageSize)
+	p.enterPage(1<<39/pageSize, anonymousPage)
 	check(5)
 }
 

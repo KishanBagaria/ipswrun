@@ -138,6 +138,11 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 	switch a[2] {
 	case optionType:
 		value = socketDatagram
+	case optionError: // SO_ERROR reads and clears the pending error.
+		if d.reset {
+			value = eCONNRESET
+			d.reset, d.wasReset = false, true
+		}
 	case optionSendSize:
 		value = datagramMost
 	case optionReceiveSize:
@@ -200,9 +205,26 @@ func (d *datagrams) polled(s *socket, events uint16) uint16 {
 	return answer | events&pollWriting
 }
 
+func (d *datagrams) told(s *socket, filter int16) uint64 {
+	return s.told[truth(filter == filterWrite)]
+}
+
 func (d *datagrams) filtered(_ *socket, filter int16, least int64) (int64, bool, int64, bool) {
-	if filter == filterRead { // the messages that wait and whom each is from, by the source
-		return int64(d.bytes), false, least, true
+	if filter == filterRead {
+		// filt_soread_common tests sb_cc, including sender addresses, but
+		// reports only payload bytes. A pending error is readable without EOF.
+		var data int64
+		for _, m := range d.messages {
+			data += int64(len(m.data))
+		}
+		room := d.takes
+		if room == 0 {
+			room = datagramRoom
+		}
+		if d.reset || int64(d.bytes) >= min(least, int64(room)) {
+			return data, false, 0, true
+		}
+		return data, false, least, true
 	}
 	return datagramMost, false, 1, true
 }
@@ -386,6 +408,7 @@ func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint6
 	}
 	q.messages = append(q.messages, datagram{data: data, from: d.name})
 	q.bytes += need
+	to.tell(true, false)
 	p.socketChanged(to)
 	return int64(len(data))
 }

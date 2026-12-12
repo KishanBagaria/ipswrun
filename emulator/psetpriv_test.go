@@ -116,7 +116,7 @@ func TestTaskPolicyUsesCallerPrivilege(t *testing.T) {
 }
 
 func TestPurgeableTaskInfo(t *testing.T) {
-	p := &Process{mapped: map[uint64]struct{}{1: {}, 2: {}, 3: {}, 4: {}}}
+	p := &Process{mapped: map[uint64]pageSource{1: anonymousPage, 2: anonymousPage, 3: anonymousPage, 4: anonymousPage}}
 	p.regions = []*region{
 		{start: pageSize, end: 2 * pageSize, vmID: 1, purgeable: true, volatile: 1},
 		{start: 2 * pageSize, end: 3 * pageSize, vmID: 1, purgeable: true, volatile: 1, into: pageSize},

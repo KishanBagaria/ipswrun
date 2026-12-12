@@ -598,7 +598,8 @@ func sysMmap(p *Process, a []uint64) int64 {
 	if !ok {
 		return -eNOMEM
 	}
-	p.findRegion(start).into = off
+	r := p.findRegion(start)
+	r.into, r.fileMap = off, true
 	return int64(start)
 }
 

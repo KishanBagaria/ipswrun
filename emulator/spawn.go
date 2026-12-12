@@ -1294,7 +1294,8 @@ func (p *Process) fork() *Process {
 			stopf("fork: the page at %#x is in no region", start)
 		}
 		j := i + 1
-		for j < len(pages) && pages[j] == pages[j-1]+1 && pages[j]*pageSize < r.end {
+		prot := p.pageProt(pages[i], r.prot())
+		for j < len(pages) && pages[j] == pages[j-1]+1 && pages[j]*pageSize < r.end && p.pageProt(pages[j], r.prot()) == prot {
 			j++
 		}
 		run, size := pages[i:j], uint64(j-i)*pageSize
@@ -1303,13 +1304,13 @@ func (p *Process) fork() *Process {
 			continue // a shared one is the same memory in both, mapped when the copy first touches it; and one it has not
 		}
 		for _, page := range run {
-			child.mapTaskPage(page)
+			child.enterPage(page, p.mapped[page])
 		}
 		data, err := p.uc.memRead(start, int(size))
 		if err != nil {
 			stopf("fork: reading the pages at %#x: %v", start, err)
 		}
-		child.uc.memMap(start, size, r.prot())
+		child.uc.memMap(start, size, prot)
 		child.uc.memWrite(start, data)
 	}
 

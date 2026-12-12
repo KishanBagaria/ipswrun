@@ -208,6 +208,7 @@ entrymask	tests/kernel/memory	macos,ios
 vmread	tests/kernel/memory	macos,ios
 purgemap	tests/kernel/memory	macos,ios
 purgestate	tests/kernel/memory	macos,ios
+filecow	tests/kernel/memory	macos,ios
 vmregion	tests/kernel/memory	macos,ios
 # volumes prints how a Mac's volumes are mounted, which is not known of an iPhone's.
 volumes	tests/kernel/files	macos
@@ -360,6 +361,7 @@ dirbirth	tests/kernel/files	macos,ios
 dirstats	tests/kernel/files	macos,ios
 nstatudp	tests/kernel/sockets	macos,ios	--root -- --isolated-guest
 localperm	tests/kernel/sockets	macos,ios
+localdgqueue	tests/kernel/sockets	macos,ios
 proccpu	tests/kernel/proc	macos,ios
 procceiling	tests/kernel/system	macos,ios
 vmtop	tests/kernel/memory	macos,ios
@@ -372,5 +374,6 @@ specialadvice	tests/kernel/files	macos,ios
 mempriority	tests/kernel/proc	macos,ios
 tkm	tests/kernel/system	macos,ios
 wireledger	tests/kernel/system	macos,ios
+fileledger	tests/kernel/system	macos,ios
 nofilelimit	tests/kernel/files	macos,ios
 tasktiers	tests/kernel/mach	macos,ios

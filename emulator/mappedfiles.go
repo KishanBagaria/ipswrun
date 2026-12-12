@@ -219,7 +219,7 @@ func (m *Machine) reload(mf *mappedFile) {
 				for at := r.start; at < r.end; at += pageSize {
 					if p.isMapped(at) {
 						p.uc.memUnmap(at, pageSize)
-						delete(p.mapped, at/pageSize)
+						p.removePage(at/pageSize)
 						taken = true
 					}
 				}
@@ -247,7 +247,7 @@ func (m *Machine) reload(mf *mappedFile) {
 			for at := r.start + (max(valid, r.off) - r.off); at < r.end; at += pageSize {
 				if p.isMapped(at) {
 					p.uc.memUnmap(at, pageSize)
-					delete(p.mapped, at/pageSize)
+					p.removePage(at/pageSize)
 					taken = true
 				}
 			}

@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "queued 0\nbefore 0\nwrite 1 data 2048 flags 0x21 fflags 0\nexisting 0\nexisting edge 0\nexisting write 0\nfresh 1 data 0 flags 0x1 fflags 0\nfresh again 1 data 0 flags 0x1 fflags 0\nfresh write 1 data 2048 flags 0x1 fflags 0\npeek -1 error 54\nafter peek 1 data 0 flags 0x1 fflags 0\npending 54\npending again 0\ncleared 0\ncleared write 1 data 2048 flags 0x1 fflags 0\nqueued 1\nbefore 0\nwrite 1 data 2048 flags 0x21 fflags 0\nexisting 1 data 3 flags 0x1 fflags 0\nexisting edge 1 data 3 flags 0x21 fflags 0\nexisting write 0\nfresh 1 data 3 flags 0x1 fflags 0\nfresh again 1 data 3 flags 0x1 fflags 0\nfresh write 1 data 2048 flags 0x1 fflags 0\nreceived 3\ndrained 1 data 0 flags 0x1 fflags 0\ndrained edge 0\ndrained fresh 1 data 0 flags 0x1 fflags 0\npeek -1 error 54\nafter peek 1 data 0 flags 0x1 fflags 0\npending 54\npending again 0\ncleared 0\ncleared write 1 data 2048 flags 0x1 fflags 0\n",
+  "version": "27.2.1"
+}

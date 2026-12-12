@@ -324,6 +324,7 @@ func kextHandlerName(h kextKPIHandler) (string, error) {
 }
 
 type snapPageRef struct {
+	Source  pageSource
 	VPN     uint64
 	Prot    uint32
 	BlobIdx int32 // -1 means zero page

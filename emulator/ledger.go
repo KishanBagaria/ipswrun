@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"bytes"
 	"math"
 	"math/bits"
 )
@@ -16,11 +17,6 @@ type taskDirectories [vaLimit / pageSize / tableEntries / tableEntries / 64]uint
 func (d *taskDirectories) mark(page uint64) {
 	dir := page / tableEntries / tableEntries
 	d[dir/64] |= 1 << (dir % 64)
-}
-
-func (p *Process) mapTaskPage(page uint64) {
-	p.mapped[page] = struct{}{}
-	p.dirs.mark(page)
 }
 
 // The small ledgers hold net credits and no separate debit. XNU
@@ -92,7 +88,7 @@ func sysLedger(p *Process, a []uint64) int64 {
 		return -eFAULT
 	}
 	records := ledgerPrefix
-	if cmd == info || cmd == template && n > int32(len(records)/ledgerRecordSize) {
+	if cmd == info || n > int32(len(records)/ledgerRecordSize) {
 		var err error
 		records, err = p.m.taskLedgerTemplate()
 		if err != nil {
@@ -116,8 +112,8 @@ func sysLedger(p *Process, a []uint64) int64 {
 	case cmd == template:
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		p.write(out, records[:n*ledgerRecordSize])
-	case n > 5 || task == nil:
-		p.unimplemented("ledger entries beyond wired_mem or for a system task", a)
+	case task == nil:
+		p.unimplemented("ledger entries for a system task", a)
 		return -eNOSYS
 	default:
 		// sched_prim.c credits the task in absolute ticks, despite
@@ -125,27 +121,50 @@ func sysLedger(p *Process, a []uint64) int64 {
 		// refilled, so last_refill is absolute time in nanoseconds.
 		// limit(diverge): ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry.
 		u := task.used()
-		credits := [5]uint64{durationTicks(u.user + u.system)}
+		var counters [5]uint64
+		counters[0] = durationTicks(u.user + u.system)
 		if n > 1 {
-			credits[1], credits[2] = task.taskKernelMemory()
+			counters[1], counters[2] = task.taskKernelMemory()
 		}
-		// phys_mem and wired_mem expose net credits. As in XNU task.c,
-		// the resident balance and lifetime peak also back task_info.
-		credits[3] = uint64(len(task.mapped)) * pageSize
-		if n == 5 {
-			credits[4] = task.wiredBytes()
+		counters[3] = uint64(len(task.mapped)) * pageSize
+		if n >= 5 {
+			counters[4] = task.wiredBytes()
 		}
+		n = min(n, int32(len(records)/ledgerRecordSize))
 		now := p.m.clock.ticks()
 		var buf []byte
-		for i, credit := range credits[:n] {
-			peak, last := uint64(math.MaxUint64), uint64(0)
-			if i == 3 {
-				// In ledger.h le_interval_max overlays le_last_refill.
-				// No guest operation resets the interval maximum.
-				peak, last = u.most, u.most
+		for i := 0; i < int(n); i++ {
+			var credit, debit, last uint64
+			peak := uint64(math.MaxUint64)
+			if i < len(counters) {
+				credit = counters[i]
+				if i == 3 {
+					peak = u.most
+				}
+			} else {
+				// Later entries vary by kernel. Use the release's template,
+				// and stop before copyout on the first unknown account.
+				record := records[i*ledgerRecordSize:][:ledgerRecordSize]
+				name := string(bytes.TrimRight(record[:32], "\x00"))
+				var l pageLedger
+				switch name {
+				case "internal":
+					l = task.internalPages
+				case "external":
+					l = task.externalPages
+				default:
+					p.unimplemented("ledger entry "+name, a)
+					return -eNOSYS
+				}
+				credit, debit, peak = l.Credit, l.Debit, l.Peak
+			}
+			// In ledger.h le_interval_max overlays le_last_refill.
+			// No guest operation resets the interval maximum.
+			if peak != math.MaxUint64 {
+				last = peak
 			}
 			elapsed := uint64(tickDuration(int64(now - last)))
-			buf = append(buf, le64(credit, credit, 0, math.MaxInt64, 0, elapsed)...)
+			buf = append(buf, le64(credit-debit, credit, debit, math.MaxInt64, 0, elapsed)...)
 			if cmd == entryV2 {
 				buf = append(buf, le64(peak, 0, 0, 0, 0)...)
 			}

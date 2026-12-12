@@ -48,8 +48,8 @@ func newNativeProcess(t *testing.T) *Process {
 	p.m.deadline = p.m.clock.now().Add(time.Minute)
 	p.uc.memMap(codeAddr, pageSize, protAll)
 	p.uc.memMap(dataAddr, pageSize, protAll)
-	p.mapped[codeAddr/pageSize] = struct{}{}
-	p.mapped[dataAddr/pageSize] = struct{}{}
+	p.mapped[codeAddr/pageSize] = untrackedPage
+	p.mapped[dataAddr/pageSize] = untrackedPage
 	p.addRegion(&region{start: codeAddr, end: codeAddr + pageSize, name: "code"})
 	p.addRegion(&region{start: dataAddr, end: dataAddr + pageSize, name: "data"})
 	return p
@@ -282,7 +282,7 @@ func (h testVMHooks) interrupt(n uint32) {
 		h.onInterrupt(n)
 	}
 }
-func (testVMHooks) unmapped(uint64, int) bool         { return false }
+func (testVMHooks) unmapped(uint64, int, bool) bool   { return false }
 func (testVMHooks) protected(int32, uint64, int) bool { return false }
 func (testVMHooks) invalid() bool                     { return false }
 

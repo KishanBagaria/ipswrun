@@ -164,6 +164,7 @@ type threadRegsSnap struct {
 }
 
 type regionSnap struct {
+	FileMap                 bool
 	VMID                    uint32
 	NoRead, ReadOnly, NoRun bool
 	Copied, Forked          bool
@@ -913,20 +914,23 @@ type snapProcess struct {
 	PortOffset      uint64
 	DispatchQOffset uint64
 
-	Log        []string
-	SysctlsGob []byte
-	Entropy    int
-	Stdout     string
-	Stderr     string
-	UsageUser  time.Duration
-	UsageSys   time.Duration
-	TaskEvents taskEvents
-	UsageMinor uint64
-	UsageMajor uint64
-	UsagePeak  int
-	TaskDirs   taskDirectories
-	Charged    [2]time.Duration
-	ChildUsed  snapUsed
+	Log           []string
+	SysctlsGob    []byte
+	Entropy       int
+	Stdout        string
+	Stderr        string
+	UsageUser     time.Duration
+	UsageSys      time.Duration
+	TaskEvents    taskEvents
+	UsageMinor    uint64
+	UsageMajor    uint64
+	UsagePeak     int
+	InternalPages pageLedger
+	ExternalPages pageLedger
+
+	TaskDirs  taskDirectories
+	Charged   [2]time.Duration
+	ChildUsed snapUsed
 
 	ParentID    uint32
 	GroupOrder  uint64
@@ -2960,8 +2964,11 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		UsageMinor:      p.usage.minor,
 		UsageMajor:      p.usage.major,
 		UsagePeak:       p.usage.peak,
-		TaskDirs:        p.dirs,
-		Charged:         p.charged,
+		InternalPages:   p.internalPages,
+		ExternalPages:   p.externalPages,
+
+		TaskDirs: p.dirs,
+		Charged:  p.charged,
 		ChildUsed: snapUsed{
 			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
 			Most: p.childrenUsed.most, Minor: p.childrenUsed.minor, Major: p.childrenUsed.major, Waits: p.childrenUsed.waits,
@@ -3152,7 +3159,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		rs := regionSnap{
 			NoRead: r.noRead, ReadOnly: r.readOnly, NoRun: r.noRun, Copied: r.copied, Forked: r.forked,
 			Start: r.start, End: r.end, Kind: r.kind, SharedID: e.sharedID(r.shared),
-			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched, VMID: r.vmID,
+			Off: r.off, Name: r.name, Deny: r.deny, Into: r.into, Touched: r.touched, VMID: r.vmID, FileMap: r.fileMap,
 			UserWires: r.userWires, Behavior: r.behavior, Inherits: r.inherits, Purgeable: r.purgeable, DebugEmpty: r.debugEmpty, Volatile: r.volatile, Tag: r.tag,
 		}
 		if r.file != nil {
@@ -3186,18 +3193,18 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			r := p.findRegion(va)
 			if r != nil && r.kind == sharedRegion && r.shared != nil {
 				// Re-mapped directly via memMapHost from sharedMemory on restore.
-				sp.Pages = append(sp.Pages, snapPageRef{VPN: vpn, Prot: r.prot(), BlobIdx: -2})
+				sp.Pages = append(sp.Pages, snapPageRef{Source: p.mapped[vpn], VPN: vpn, Prot: r.prot(), BlobIdx: -2})
 				continue
 			}
 			var prot uint32 = protAll
 			if r != nil {
-				prot = r.prot()
+				prot = p.pageProt(vpn, r.prot())
 			}
 			if err := p.uc.memReadInto(va, buf); err != nil {
 				return snapProcess{}, fmt.Errorf("snapshot read page %#x (%s): %w", va, p.name, err)
 			}
 			blobIdx := e.pages.add(buf)
-			sp.Pages = append(sp.Pages, snapPageRef{VPN: vpn, Prot: prot, BlobIdx: blobIdx})
+			sp.Pages = append(sp.Pages, snapPageRef{Source: p.mapped[vpn], VPN: vpn, Prot: prot, BlobIdx: blobIdx})
 		}
 	}
 
@@ -5619,8 +5626,9 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.inodes = cloneMapOrNew(ps.Inodes)
 	p.slide, p.slideSet, p.imageInfo = ps.Slide, ps.SlideSet, ps.ImageInfo
+	p.internalPages, p.externalPages = ps.InternalPages, ps.ExternalPages
 	p.dirs = ps.TaskDirs
-	p.mapped = map[uint64]struct{}{}
+	p.mapped = map[uint64]pageSource{}
 
 	for _, sig := range ps.Pending {
 		p.pending = append(p.pending, pendingSignal{
@@ -5637,7 +5645,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		r := &region{
 			noRead: rs.NoRead, readOnly: rs.ReadOnly, noRun: rs.NoRun, copied: rs.Copied, forked: rs.Forked,
 			start: rs.Start, end: rs.End, kind: rs.Kind, shared: d.shared(rs.SharedID),
-			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched, vmID: rs.VMID,
+			off: rs.Off, name: rs.Name, deny: rs.Deny, into: rs.Into, touched: rs.Touched, vmID: rs.VMID, fileMap: rs.FileMap,
 			userWires: rs.UserWires, behavior: rs.Behavior, inherits: rs.Inherits, purgeable: rs.Purgeable, debugEmpty: rs.DebugEmpty, volatile: rs.Volatile, tag: rs.Tag,
 		}
 		switch rs.DataKind {
@@ -5689,7 +5697,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 					r := p.findRegion(va)
 					if r != nil && r.shared != nil {
 						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
-						p.mapped[ref.VPN] = struct{}{}
+						p.mapped[ref.VPN] = ref.Source
 					}
 					continue
 				}
@@ -5709,11 +5717,11 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 						d.frames[ref.BlobIdx] = f
 					}
 					batch = append(batch, vmPageRestore{vpn: ref.VPN, prot: ref.Prot, frame: f})
-					p.mapped[ref.VPN] = struct{}{}
+					p.mapped[ref.VPN] = ref.Source
 					continue
 				}
 				batch = append(batch, vmPageRestore{vpn: ref.VPN, prot: ref.Prot, data: data})
-				p.mapped[ref.VPN] = struct{}{}
+				p.mapped[ref.VPN] = ref.Source
 			}
 			ve.restorePagesBatch(batch)
 		} else {
@@ -5726,7 +5734,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 					r := p.findRegion(va)
 					if r != nil && r.shared != nil {
 						p.uc.memMapHost(va, r.shared.data, r.off+(va-r.start), pageSize, ref.Prot)
-						p.mapped[ref.VPN] = struct{}{}
+						p.mapped[ref.VPN] = ref.Source
 					}
 					continue
 				}
@@ -5734,7 +5742,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				if ref.BlobIdx >= 0 {
 					p.uc.memWrite(va, d.snap.pageBytes(ref.BlobIdx))
 				}
-				p.mapped[ref.VPN] = struct{}{}
+				p.mapped[ref.VPN] = ref.Source
 			}
 		}
 	}

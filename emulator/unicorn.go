@@ -131,8 +131,8 @@ func loadUnicorn(path string) error {
 	api.onInterrupt = purego.NewCallback(func(_ uintptr, number uint32, user uintptr) {
 		hooksFor(user).interrupt(number)
 	})
-	api.onUnmapped = purego.NewCallback(func(_ uintptr, _ int32, address uint64, size int32, _ int64, user uintptr) uintptr {
-		return truth(hooksFor(user).unmapped(address, int(size)))
+	api.onUnmapped = purego.NewCallback(func(_ uintptr, kind int32, address uint64, size int32, _ int64, user uintptr) uintptr {
+		return truth(hooksFor(user).unmapped(address, int(size), kind == 20))
 	})
 	api.onProtected = purego.NewCallback(func(_ uintptr, kind int32, address uint64, size int32, _ int64, user uintptr) uintptr {
 		return truth(hooksFor(user).protected(kind, address, int(size)))
@@ -154,7 +154,7 @@ func truth(b bool) uintptr {
 // hooks receives the engine's callbacks, on the goroutine that called start.
 type hooks interface {
 	interrupt(number uint32)
-	unmapped(address uint64, size int) bool
+	unmapped(address uint64, size int, writing bool) bool
 	protected(kind int32, address uint64, size int) bool
 	invalid() bool
 }

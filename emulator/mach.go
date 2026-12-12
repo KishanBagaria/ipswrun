@@ -189,7 +189,7 @@ func (p *Process) vmProtect(addr, size uint64, setMax bool, rawProt uint32) int6
 					for a := r.start; a < r.end; a += pageSize {
 						if p.isMapped(a) {
 							p.uc.memUnmap(a, pageSize)
-							delete(p.mapped, a/pageSize)
+							p.removePage(a / pageSize)
 						}
 						delete(p.along, a/pageSize)
 					}
@@ -1703,13 +1703,15 @@ func migTaskInfo(p *Process, body []byte) migReply {
 		resident := uint64(len(p.mapped)) * pageSize
 		peak := max(p.used().most, resident)
 		var out [93 * 4]byte
-		le.PutUint64(out[0:], mapped)                 // virtual_size
-		le.PutUint32(out[8:], uint32(len(p.regions))) // region_count
-		le.PutUint32(out[12:], pageSize)              // page_size
-		le.PutUint64(out[16:], resident)              // resident_size
-		le.PutUint64(out[24:], peak)                  // resident_size_peak
-		le.PutUint64(out[48:], resident)              // internal
-		le.PutUint64(out[56:], peak)                  // internal_peak
+		le.PutUint64(out[0:], mapped)                     // virtual_size
+		le.PutUint32(out[8:], uint32(len(p.regions)))     // region_count
+		le.PutUint32(out[12:], pageSize)                  // page_size
+		le.PutUint64(out[16:], resident)                  // resident_size
+		le.PutUint64(out[24:], peak)                      // resident_size_peak
+		le.PutUint64(out[48:], p.internalPages.balance()) // internal
+		le.PutUint64(out[56:], p.internalPages.Peak)      // internal_peak
+		le.PutUint64(out[64:], p.externalPages.balance()) // external
+		le.PutUint64(out[72:], p.externalPages.Peak)      // external_peak
 		if flavor == 23 {
 			p.purgeableInfo(out[96:120])
 		}

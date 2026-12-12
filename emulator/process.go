@@ -162,6 +162,7 @@ const (
 // region is a reserved range of guest address space; its pages reach Unicorn on first touch.
 type region struct {
 	userWires  uint16 // nested user mlock requests on this map entry
+	fileMap    bool   // mmap of a private file, distinct from the executable and its BSS
 	vmID       uint32 // identity of the backing object, retained across protection splits
 	noRead     bool   // it may never be read (max_protection lacks VM_PROT_READ)
 	readOnly   bool   // it may never be written: shared memory with a name that was opened to read only
@@ -465,12 +466,13 @@ type Process struct {
 	survey           bool
 	vaultPassed      bool // the call being answered is one a user may make of a data vault (see describe)
 
-	regions  []*region // sorted by start
-	mapped   map[uint64]struct{}
-	dirs     taskDirectories
-	along    map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
-	pageWise bool                // memory of no file comes in a page at a time: the process has asked mincore
-	brk      uint64
+	regions                      []*region // sorted by start
+	mapped                       map[uint64]pageSource
+	dirs                         taskDirectories
+	internalPages, externalPages pageLedger
+	along                        map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
+	pageWise                     bool                // memory of no file comes in a page at a time: the process has asked mincore
+	brk                          uint64
 
 	fds      map[uint64]fd
 	nextPort uint32
@@ -790,7 +792,7 @@ func (m *Machine) newProcess(executable string, exe []byte, path string) (p *Pro
 	m.started++
 	p = &Process{m: m, fdRoom: fdRoomAtFirst, pid: guestPID + m.started - 1, uid: m.user.uid, gid: m.user.gid, name: filepath.Base(executable), label: filepath.Base(executable), path: path, mounts: m.mounts, cwd: "/", cache: cfg.Cache, dyld: m.dyld, exe: exe, exePath: executable,
 		system: cfg.System, os: cfg.OS, trace: cfg.Trace, survey: cfg.Survey,
-		mapped: map[uint64]struct{}{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
+		mapped: map[uint64]pageSource{}, brk: heapStart(cfg.Cache.Platform), nextPort: 0x1003, unknown: map[unknownMIG]int{}, semaphores: map[uint32]int{}, handoffs: map[uint64]int{}, conds: map[uint64]*condvar{}, kqueues: map[uint64]*kqueue{}, rwlocks: map[uint64]*rwlock{},
 		names: map[uint32]*right{}, named: map[*port]uint32{}, ignored: map[int]int{},
 		fds:      map[uint64]fd{0: &stdioFile{host: 0}, 1: &stdioFile{host: 1}, 2: &stdioFile{host: 2}},
 		cacheDir: cfg.CacheDir, cachePaths: map[string]dyldcache.File{}, inodes: map[string]uint64{path: exeInode, guestDyld: dyldInode}}
@@ -995,7 +997,7 @@ func (p *Process) discardPages(start, end uint64) {
 		b := a
 		p.usage.peak = max(p.usage.peak, len(p.mapped)) // before it has fewer
 		for ; b < end && p.isMapped(b); b += pageSize {
-			delete(p.mapped, b/pageSize)
+			p.removePage(b / pageSize)
 		}
 		p.uc.memUnmap(a, b-a)
 		a = b
@@ -1094,10 +1096,11 @@ func (p *Process) protect(start, end uint64, prot uint32) bool {
 			continue
 		}
 		b := a
-		for b < end && p.isMapped(b) {
+		effective := p.pageProt(a/pageSize, prot)
+		for b < end && p.isMapped(b) && p.pageProt(b/pageSize, prot) == effective {
 			b += pageSize
 		}
-		p.uc.memProtect(a, b-a, prot)
+		p.uc.memProtect(a, b-a, effective)
 		a = b
 	}
 	p.uc.forgetTranslations()
@@ -1185,20 +1188,27 @@ func (p *Process) shareCachePages(a, b uint64, prot uint32) bool {
 	return true
 }
 
-func (p *Process) materialize(addr uint64) bool {
+func (p *Process) materialize(addr uint64) bool { return p.faultPage(addr, false) }
+
+func (p *Process) faultPage(addr uint64, writing bool) bool {
 	r := p.findRegion(addr)
 	if r == nil {
 		return false
 	}
 	b0 := r.start + (addr-r.start)/blockSize*blockSize
 	b1 := min(b0+blockSize, r.end)
-	if p.pageWise || r.purgeable {
-		if anonymousAt(r, addr) || r.shared != nil && p.m.mappedOwner(r.shared) == nil {
-			b0 = addr &^ (pageSize - 1)
-			b1 = min(b0+pageSize, r.end)
-		} else if r.kind == fileRegion && r.file == nil {
-			// Keep trailing anonymous (BSS) pages out of a file-backed fault once pageWise is on.
-			b1 = min(b1, r.start+align(uint64(len(r.data))-r.off, pageSize))
+	anon := anonymousAt(r, addr)
+	if r.kind == fileRegion && r.file == nil && !anon {
+		// An initialized segment and its anonymous tail may share a region.
+		// A file fault must not populate the following BSS pages.
+		b1 = min(b1, r.start+align(uint64(len(r.data))-r.off, pageSize))
+	}
+	source := anonymousPage
+	if r.kind == cacheRegion || r.kind == fileRegion && !anon && (r.fileMap || r.file != nil || p.regionFilePath(r) != "") {
+		source = privateFilePage
+		// An initial store faults directly into internal memory.
+		if writing && r.deny&protWrite == 0 {
+			source = copiedFilePage
 		}
 	}
 	if !r.touched && r.data == nil && r.file == nil && r.shared == nil {
@@ -1213,12 +1223,18 @@ func (p *Process) materialize(addr uint64) bool {
 		limit := uint64(len(r.shared.data))
 		if mf := p.m.mappedOwner(r.shared); mf != nil {
 			limit = mf.valid()
+			source = sharedFilePage
 		}
 		if r.off+(addr&^(pageSize-1)-r.start) >= limit {
 			p.pastEnd = true
 			return false
 		}
 		b1 = min(b1, r.start+(limit-r.off))
+	}
+	if r.fileMap || source == copiedFilePage || r.kind == fileRegion && anon ||
+		(p.pageWise || r.purgeable) && source == anonymousPage {
+		b0 = addr &^ (pageSize - 1)
+		b1 = min(b0+pageSize, r.end)
 	}
 	// A fault, if it brings anything in: a major one if that is read from a file of the build.
 	before, read := len(p.mapped), false
@@ -1238,7 +1254,7 @@ func (p *Process) materialize(addr uint64) bool {
 		}
 		b := a
 		for ; b < b1 && !p.isMapped(b); b += pageSize {
-			p.mapTaskPage(b / pageSize)
+			p.enterPage(b/pageSize, source)
 			if b/pageSize == addr/pageSize {
 				delete(p.along, b/pageSize)
 			} else {
@@ -1277,22 +1293,22 @@ func (p *Process) materialize(addr uint64) bool {
 				data = r.data[o:min(o+(b-a), uint64(len(r.data)))]
 			}
 		}
-		p.uc.memMapData(a, b-a, data, r.prot())
+		p.uc.memMapData(a, b-a, data, p.pageProt(a/pageSize, r.prot()))
 		a = b
 	}
 	return true
 }
 
-func (p *Process) unmapped(addr uint64, size int) (ok bool) {
+func (p *Process) unmapped(addr uint64, size int, writing bool) (ok bool) {
 	defer p.hookGuard(func() { ok = false })
 	if !p.m.multiCore() {
 		p.usage.enter(p.m.clock, true)
 		defer p.usage.enter(p.m.clock, false)
 	}
 	addr &= tbiMask
-	ok = p.materialize(addr)
+	ok = p.faultPage(addr, writing)
 	if last := addr + uint64(size) - 1; ok && last/pageSize != addr/pageSize {
-		ok = p.materialize(last)
+		ok = p.faultPage(last, writing)
 	}
 	if !ok {
 		p.fault = fmt.Sprintf("unmapped access %#x size %d", addr, size)
@@ -1310,6 +1326,15 @@ func (p *Process) unmapped(addr uint64, size int) (ok bool) {
 // would be the end of the process with no handler for its signal.
 func (p *Process) protected(kind int32, addr uint64, size int) bool {
 	defer p.hookGuard(nil)
+	if kind == 22 && p.copyFilePage((addr&tbiMask)/pageSize) {
+		// Unicorn must leave its translated block before retrying
+		// a store after the protection hook changes a mapping.
+		if !p.uc.nativeMMU() {
+			p.resume = true
+			p.uc.stop()
+		}
+		return true
+	}
 	what := map[int32]string{22: "write to", 23: "read of", 24: "instruction fetch from"}[kind]
 	p.fault = fmt.Sprintf("%s protected memory %#x size %d (%s)", what, addr, size, p.where(addr))
 	p.guestFault = &pendingSignal{sig: sigBus, code: codeNoAccess, addr: addr, fault: true, excCode: kernProtFailure}
@@ -1364,7 +1389,7 @@ func (p *Process) ensureProt(addr, n uint64, writing bool) {
 				}
 			}
 		}
-		if !p.isMapped(a) && !p.materialize(a) {
+		if !p.isMapped(a) && !p.faultPage(a, writing) {
 			panic(fault{fmt.Sprintf("kernel access to unmapped guest memory %#x", a)})
 		}
 	}
@@ -1427,6 +1452,9 @@ func (p *Process) write(addr uint64, data []byte) {
 		panic(fault{fmt.Sprintf("kernel access to guest memory %#x+%#x", addr, len(data))})
 	}
 	p.ensureProt(addr, uint64(len(data)), true)
+	for page := addr / pageSize; page <= (addr+uint64(len(data))-1)/pageSize; page++ {
+		p.copyFilePage(page)
+	}
 	p.uc.memWrite(addr, data)
 }
 
@@ -1464,7 +1492,7 @@ func (p *Process) setupMMU() error {
 	p.uc.memMap(l0, size, protAll)
 	p.addRegion(&region{start: l0, end: l0 + size, name: "pagetables"})
 	for a := l0; a < l0+size; a += pageSize {
-		p.mapped[a/pageSize] = struct{}{}
+		p.mapped[a/pageSize] = untrackedPage
 	}
 	top := make([]uint64, n)
 	for i := range top {
@@ -1550,7 +1578,7 @@ func (p *Process) setupCommpage() {
 		}
 		p.uc.memMap(base, pageSize, protAll)
 		p.uc.memWrite(base, page)
-		p.mapped[base/pageSize] = struct{}{}
+		p.mapped[base/pageSize] = untrackedPage
 		p.addRegion(&region{start: base, end: base + pageSize, name: "commpage"})
 	}
 }

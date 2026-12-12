@@ -1725,7 +1725,7 @@ func (e *vmEngine) dispatchVectorTrap(ctx *vmContext, cap vmCapturedExit) error 
 		}
 		switch status := cap.esr & 0x3F; {
 		case status>>2 <= 2 && pg == nil: // translation fault on unmapped page
-			if !e.h.unmapped(far, 1) {
+			if !e.h.unmapped(far, 1, kind == 22) {
 				return vmError("unmapped memory")
 			}
 		case status>>2 <= 2 && prot != 0 && allowed(prot):

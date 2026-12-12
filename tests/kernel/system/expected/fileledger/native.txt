@@ -1,0 +1,7 @@
+task_vm_info balances 1 peaks 1
+anon internal credit 262144 debit 0 peak 1 external credit 0 debit 0 peak 1
+read internal credit 0 debit 0 peak 1 external credit 262144 debit 0 peak 1
+same internal credit 16384 debit 0 peak 1 external credit 0 debit 16384 peak 1
+repeat internal credit 0 debit 0 peak 1 external credit 0 debit 0 peak 1
+unmap file internal credit 0 debit 16384 peak 1 external credit 0 debit 245760 peak 1
+unmap anon internal credit 0 debit 262144 peak 1 external credit 0 debit 0 peak 1

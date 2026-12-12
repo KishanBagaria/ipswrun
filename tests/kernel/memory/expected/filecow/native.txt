@@ -1,0 +1,10 @@
+first touch write c7
+read 03
+same byte c7
+copy inaccessible c7
+copy read-only c7
+kernel same byte c7
+read-only 03
+write enabled 03
+changed c7
+restored c7

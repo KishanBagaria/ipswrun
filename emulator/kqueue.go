@@ -56,7 +56,7 @@ type knote struct {
 	last       bool          // enabled since, so its last event is due
 	vanish     bool          // asked to be told when what it watches is gone (EV_VANISHED)
 	vanished   bool          // its descriptor was closed, which it is to tell once it is enabled (see vnodeClosed)
-	active     bool          // a user's event that was made to happen
+	active     bool          // a triggered user event or an active local datagram read
 	deadline   time.Time     // of a timer: when it is next due,
 	period     time.Duration // how far apart, and
 	once       bool          // whether it is due only once, which it then was
@@ -302,6 +302,7 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 	case filterRead, filterWrite:
 		if c.flags&evAdd != 0 { // watched again: what is ready is told again, as measured
 			n.fresh = true
+			n.armDatagram(p, p.fds[c.ident])
 		}
 	case filterMachport:
 		if c.flags&evAdd != 0 {
@@ -382,6 +383,7 @@ func (p *Process) newNote(n *knote) int64 {
 				n.never = true
 			} else {
 				n.fresh = true
+				n.armDatagram(p, f)
 				if f.isRegularFile() {
 					p.m.fileWatched = true
 				}
@@ -489,6 +491,30 @@ func (p *Process) armNote(n *knote) {
 	}
 }
 
+// unp_drop leaves ECONNRESET pending without waking a local datagram
+// reader. Only a watch attached while ready, a still-active level watch
+// or one notified by a new datagram sees it (localdgqueue.c).
+func (n *knote) datagramRead(f fd) bool {
+	sf, ok := f.(*socketFD)
+	if !ok || n.event.filter != filterRead {
+		return false
+	}
+	_, ok = sf.sock.proto.(*datagrams)
+	return ok
+}
+
+func (n *knote) armDatagram(p *Process, f fd) {
+	if n.datagramRead(f) {
+		data, _, least, _ := f.filtered(filterRead, n.event)
+		n.active = data >= least
+		n.seen = f.told(p, filterRead)
+	}
+}
+
+func (n *knote) idleDatagram(f fd, told uint64) bool {
+	return !n.active && n.seen == told && n.datagramRead(f)
+}
+
 // pollNotes are the events a kqueue has now, up to as many as there is room for, each taken as
 // its note says: once, or until it is enabled again, or as often as it is asked for.
 func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
@@ -568,8 +594,14 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 			// something has since happened that could make it ready; what happened while
 			// it was not ready is not told later, as measured.
 			told := f.told(p, n.event.filter)
+			if n.idleDatagram(f, told) {
+				continue
+			}
 			fresh := n.fresh || n.seen != told
 			n.fresh, n.seen = false, told
+			if n.datagramRead(f) {
+				n.active = !edge && data >= least
+			}
 			if event.data = data; !ended && data < least {
 				continue
 			}

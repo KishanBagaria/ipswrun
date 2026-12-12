@@ -30,15 +30,9 @@ const (
 //     read or run is 0x03, and one it has written is its own copy, 0xc7, though it wrote what
 //     was there.
 //
-// Memory comes in blockSize at a time, and of what comes in only the page touched, by the
-// process or the kernel for it, is known to have been: one that came in beside it stops. What was written is known by what the page holds, so a page
-// that holds what its file does is one read or run only where it may never be written (code,
-// constants), and stops where it may: it may have been written as it was. Of a file's page
-// that this process did not touch a Mac says what its other processes have read (0x03 of the
-// shared cache in use, 0 of a file not read, as measured): that stops, and so does what was
-// not measured to be told from here: memory a copy of the process has or is a copy of, where
-// a page written since the copy is 0xc7 while both live and 0x87 otherwise; memory that is
-// shared between tasks. Purgeable mappings fault one page at a time (purgestate.c).
+// The first private file write is tracked independently of its bytes.
+// An untouched prefetched page can still be ambiguous. File cache
+// residency outside the guest, shared mappings and fork shadows stop.
 func sysMincore(p *Process, a []uint64) int64 {
 	addr, length, vec := a[0], a[1], a[2] // as it is: a tagged address is of no memory
 	if addr+length < addr || align(addr+length, pageSize) < addr {
@@ -83,7 +77,6 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	const touched, copy, read = mincoreAnonymous | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreAnonymous | mincoreCopied | mincoreWritten | mincoreLookedAt | mincoreIn, mincoreLookedAt | mincoreIn
 	_, beside := p.along[at/pageSize]
 	const besideWhy = "which came in with a page beside it that was touched: whether it was too is not known"
-	o := r.off + (at - r.start)
 	if r.purgeable || anonymousAt(r, at) {
 		if beside {
 			return stops(besideWhy)
@@ -96,35 +89,17 @@ func (p *Process) mincorePage(at uint64, a []uint64) byte {
 	if !p.isMapped(at) {
 		return stops("of a file's that this process has not touched: a Mac says what its other processes have read")
 	}
-	held, err := p.uc.memRead(at, pageSize)
-	if err != nil {
-		stopf("mincore: reading the page at %#x: %v", at, err)
-	}
-	var was []byte
-	switch {
-	case r.kind == cacheRegion:
-		was = p.cachePages(at, pageSize)
-	case r.file != nil:
-		data, err := away(p.m.clock, func() ([]byte, error) { return r.file.Pread(int64(o), pageSize) })
-		if err != nil {
-			stopf("mincore: reading %s: %v", r.name, err)
+	switch p.mapped[at/pageSize] {
+	case copiedFilePage:
+		return copy
+	case privateFilePage:
+		if beside {
+			return stops(besideWhy)
 		}
-		if was = data; len(was) == 0 {
-			return stops("past what its file has")
-		}
-	default:
-		was = r.data[o:min(o+pageSize, uint64(len(r.data)))]
-	}
-	if n := len(was); !bytes.Equal(held[:n], was) || !bytes.Equal(held[n:], zeroPage[n:]) {
-		return copy // written by the process, so touched, whether or not it came in beside another
-	}
-	if beside {
-		return stops(besideWhy)
-	}
-	if r.maxProt()&protWrite == 0 {
 		return read
+	default:
+		return stops("without file residency history")
 	}
-	return stops("of a file's as the file has it, which may be written: whether it was written as it was is not known")
 }
 
 var zeroPage [pageSize]byte
@@ -164,7 +139,7 @@ func (p *Process) mincorePageWise() {
 			continue
 		}
 		p.uc.memUnmap(at, pageSize)
-		delete(p.mapped, page)
+		p.removePage(page)
 		gone = true
 	}
 	if gone {

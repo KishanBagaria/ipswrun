@@ -55,7 +55,7 @@ func (p *Process) shareRegion(r *region) int64 {
 	for at := r.start; at < r.end; at += pageSize {
 		if p.isMapped(at) {
 			p.uc.memUnmap(at, pageSize)
-			delete(p.mapped, at/pageSize)
+			p.removePage(at/pageSize)
 		}
 	}
 	p.uc.forgetTranslations()

@@ -183,6 +183,11 @@ func (p *Process) share(addr, size uint64) *span {
 					stopf("share %#x: %v", a, err)
 				}
 				p.uc.memUnmap(a, pageSize)
+				if p.mapped[a/pageSize] == privateFilePage {
+					p.externalPages.Debit += pageSize
+					p.internalPages.add()
+				}
+				p.mapped[a/pageSize] = anonymousPage
 				p.uc.memMapHost(a, s.data, offBase+(a-r.start), pageSize, r.prot())
 			} else if r.kind == fileRegion {
 				if o := r.off + (a - r.start); r.file != nil {

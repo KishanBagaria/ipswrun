@@ -250,7 +250,7 @@ func (k *kextHost) gfxAdopt(s *sharedMemory, at uint64) {
 			for a := r.start; a < r.end; a += pageSize {
 				if p.isMapped(a) {
 					p.uc.memUnmap(a, pageSize)
-					delete(p.mapped, a/pageSize)
+					p.removePage(a/pageSize)
 					taken = true
 				}
 			}
