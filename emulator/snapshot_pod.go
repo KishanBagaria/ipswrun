@@ -121,8 +121,9 @@ type snapIPv6McastKey struct {
 }
 
 type snapTCPSlot struct {
-	Port uint16
-	Six  bool
+	LinkLocal bool
+	Port      uint16
+	Six       bool
 }
 
 type snapNecpSession struct {

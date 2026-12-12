@@ -86,6 +86,7 @@ type tcp struct {
 	// to do with the older (IPV6_V6ONLY), and mapped one of the newer domain whose name or
 	// connection is of the older, which it then says as ::ffff:127.0.0.1.
 	six, only, mapped bool
+	linkLocal         bool // fe80::1%1 on lo0, distinct from ::1
 	// lone is of a socket of the newer domain that has its port from a connection that failed
 	// for where it was to go (tcpUnplaced): which domain it then is of, though it names itself
 	// as at every address and says it has to do with both.
@@ -227,7 +228,7 @@ func (t *tcp) getsockname(p *Process, _ *socket, a []uint64) int64 {
 	if t.local != nil { // as the host says it, of one that has tried to connect beyond the machine
 		return p.socketName(a, t.local)
 	}
-	return p.socketName(a, t.named(t.port, t.any || t.port == 0, p.m.tcpOver(t)))
+	return p.socketName(a, t.named(t.port, t.any || t.port == 0, p.m.tcpOver(t), t.linkLocal))
 }
 
 func (t *tcp) sockEvents(s *socket) (bits uint32, eof bool, data int64, ok bool) {
@@ -274,7 +275,7 @@ func (t *tcp) takes() int { return 25 * t.segment() }
 
 // named is an address as a program reads it of a socket: a sockaddr_in of 16 bytes or a
 // sockaddr_in6 of 28, at this machine or at every address of it.
-func (t *tcp) named(port uint16, any, over bool) []byte {
+func (t *tcp) named(port uint16, any, over, linkLocal bool) []byte {
 	if !t.six {
 		return tcpName(any, port)
 	}
@@ -282,6 +283,9 @@ func (t *tcp) named(port uint16, any, over bool) []byte {
 	name[0], name[1], name[2], name[3] = 28, domainSix, byte(port>>8), byte(port)
 	switch {
 	case any:
+	case linkLocal:
+		name[8], name[9], name[23] = 0xfe, 0x80, 1
+		le.PutUint32(name[24:], 1)
 	case t.mapped && over: // as measured: not ::ffff:127.0.0.1 once it was refused there, or the connection is no more
 		copy(name[20:], []byte{127, 0, 0, 1})
 	case t.mapped:
@@ -302,8 +306,9 @@ func (m *Machine) tcpOver(t *tcp) bool {
 // tcpSlot is where a socket listens: a port, of the older domain or of the newer. One of the
 // newer bound to every address, and not told otherwise, listens at both.
 type tcpSlot struct {
-	port uint16
-	six  bool
+	port      uint16
+	six       bool
+	linkLocal bool
 }
 
 // What a socket that has its port from a connection that failed is of (tcp.lone).
@@ -316,10 +321,12 @@ const (
 
 // Where an address a program gives is.
 const (
-	toLoop   = iota // this machine: 127.0.0.1, or ::1
-	toAny           // no address, or every one: 0.0.0.0, or ::
-	toMapped        // this machine by its older address, said in the newer domain: ::ffff:127.0.0.1
-	toElse          // anywhere else
+	toLoop      = iota // this machine: 127.0.0.1, or ::1
+	toAny              // no address, or every one: 0.0.0.0, or ::
+	toMapped           // this machine by its older address, said in the newer domain: ::ffff:127.0.0.1
+	toElse             // anywhere else
+	toMappedAny        // IPv4 wildcard bind via ::ffff:0.0.0.0
+	toLinkLocal        // fe80::1 on lo0
 )
 
 // tcpWhere follows getsockaddr_s, tcp[6]_usr_bind and tcp_usr_connect_common.
@@ -352,7 +359,14 @@ func (p *Process) tcpWhere(t *tcp, a []uint64, what string) (port uint16, where 
 		port = uint16(b[2])<<8 | uint16(b[3])
 		mapped := [12]byte(at[:12]) == [12]byte{10: 0xff, 11: 0xff}
 		switch {
-		case mapped && t.only && what == "connect":
+		case what == "connect" && mapped && (t.only || t.port != 0 && !t.any && !t.mapped):
+			// tcp_usr_connect_common allows an unspecified IPv6 source
+			// to become IPv4, even after a failed IPv6 connect.
+			return 0, 0, "", -eAFNOSUPPORT
+		case what == "connect" && !mapped && (t.mapped || t.lone == loneOlder):
+			// The converse conversion is forbidden once INP_IPV4 is alone.
+			return 0, 0, "", -eAFNOSUPPORT
+		case b[1] == domainSix && (at[0] == 0xff || mapped && (at[12]&0xf0 == 0xe0 || [4]byte(at[12:]) == [4]byte{255, 255, 255, 255})):
 			return 0, 0, "", -eAFNOSUPPORT
 		case (!mapped || t.only) && size != 28:
 			return 0, 0, "", -eINVAL
@@ -362,14 +376,39 @@ func (p *Process) tcpWhere(t *tcp, a []uint64, what string) (port uint16, where 
 			return 0, 0, "", -eAFNOSUPPORT
 		case at == [16]byte{15: 1}:
 			return port, toLoop, "::1", 0
-		case at == [16]byte{} && scope == 0:
+		case at == [16]byte{}: // in6_embedscope ignores the scope on :: and ::1
 			return port, toAny, "::", 0
 		case mapped && [4]byte(at[12:]) == [4]byte{127, 0, 0, 1}:
 			return port, toMapped, "::ffff:127.0.0.1", 0
-		case mapped && [4]byte(at[12:]) == [4]byte{127, 0, 0, 0} && what == "bind":
+		case mapped && what == "bind" && [4]byte(at[12:]) == [4]byte{}:
+			return port, toMappedAny, "::ffff:0.0.0.0", 0
+		case mapped && what == "bind" && at[12] == 127:
 			return 0, 0, "", -eADDRNOTAVAIL
-		case mapped && [4]byte(at[12:]) == [4]byte{127, 0, 0, 0} && port == 0:
-			return port, toMapped, "::ffff:127.0.0.0", 0
+		case mapped && port == 0 && what == "connect":
+			return port, toMapped, "", 0 // tcp_connect binds before rejecting port zero
+		case at[0] == 0xfe && at[1]&0xc0 == 0x80:
+			// in6_pcbladdr checks the port before in6_embedscope.
+			if what == "connect" && port == 0 {
+				return 0, toElse, "", 0
+			}
+			// An explicit scope replaces the KAME embedded interface
+			// index. lo0 owns exactly fe80::1%1 (interfaces.go).
+			zone := scope
+			if zone == 0 {
+				zone = uint32(at[2])<<8 | uint32(at[3])
+			}
+			at[2], at[3] = 0, 0
+			if zone == 1 && at == [16]byte{0xfe, 0x80, 15: 1} {
+				return port, toLinkLocal, "fe80::1%1", 0
+			}
+			if what == "bind" && (zone == 1 || !p.m.cfg.Network) {
+				if scope > 1 {
+					return 0, 0, "", -eINVAL
+				}
+				return 0, 0, "", -eADDRNOTAVAIL
+			}
+			p.unimplemented(what+" of a TCP link-local address outside lo0", a)
+			return 0, 0, "", -eNOSYS
 		case mapped, scope != 0:
 			p.unimplemented(what+" of a TCP socket with an unmeasured mapped or scoped address", a)
 			return 0, 0, "", -eNOSYS
@@ -445,7 +484,8 @@ func (m *Machine) tcpUse(port uint16) (held, lingers int) {
 // tcpBindable checks other holders of a port. A mapped loopback address
 // competes with native IPv4 binds. Wildcard, connected and lingering sockets
 // have separate sharing rules. Return a reason for unmeasured combinations.
-func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, string) {
+func (m *Machine) tcpBindable(s *socket, port uint16, where int) (bool, string) {
+	any, mapped := where == toAny || where == toMappedAny, where == toMapped || where == toMappedAny
 	t := s.tcpProto()
 	if held, lingers := m.tcpUse(port); held == 0 && lingers == 0 {
 		return true, ""
@@ -465,18 +505,21 @@ func (m *Machine) tcpBindable(s *socket, port uint16, any, mapped bool) (bool, s
 		o := other.tcpProto()
 		joined := o.state == tcpConnected || o.state == tcpDropped
 		switch {
-		case o.lone == loneWhich:
-			return false, "a port that a socket has from a connection to an address of no family"
-		case o.lone == loneOlder && t.six && (any || mapped || t.only || told):
-			return false, "a port that a socket of the newer Internet domain has from a connection to ::ffff:127.0.0.1 that failed, bound to by another of the newer that is not at ::1"
-		case o.lone == loneOlder && t.six: // as measured
-		case o.lone == loneOlder && told:
-			return false, "a port that a socket of the newer Internet domain has from a connection to ::ffff:127.0.0.1 that failed, bound to by one told an address or a port may be used again"
-		case o.lone == loneOlder: // it holds up one of the older, as measured
-			return false, ""
-		case o.lone == loneNewer && !t.six && (any || told):
-			return false, "a port that a socket of the newer Internet domain has from a connection that failed, bound to by one of the older at every address, or told an address or a port may be used again"
-		case o.lone == loneNewer && !t.six: // as measured
+		case o.lone != loneNot:
+			// A failed connect keeps a wildcard port in just one family.
+			// Specific addresses can reuse it. A plain wildcard needs
+			// SO_REUSEPORT on both sockets (tcpfamily.c).
+			v4 := o.lone == loneOlder
+			if any {
+				overlaps := !mapped && (t.six && (!v4 || !t.only) || !t.six && v4)
+				if overlaps && !(t.share && o.share) {
+					return false, ""
+				}
+			} else if v4 == (!t.six || mapped) && !told {
+				return false, ""
+			}
+		case !o.any && !any && o.six && !o.mapped && t.six && !mapped && o.linkLocal != (where == toLinkLocal):
+			// ::1 and fe80::1%lo0 can listen at the same port.
 		case o.state == tcpFresh && !o.any && !any:
 			// Specific loopback binds share a port within the same IP
 			// version only with SO_REUSEPORT on both (tcpbind.c).
@@ -583,8 +626,8 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 	if !until.IsZero() {
 		use.lingers[s] = until
 	}
-	for _, six := range []bool{false, true} {
-		if slot := (tcpSlot{port, six}); m.tcpListeners[slot] == s {
+	for _, slot := range []tcpSlot{{port: port}, {port: port, six: true}, {port: port, six: true, linkLocal: true}} {
+		if m.tcpListeners[slot] == s {
 			delete(m.tcpListeners, slot)
 		}
 	}
@@ -619,6 +662,7 @@ func (p *Process) tcpAutoPort(t *tcp) (uint16, int64) {
 func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 	t := s.tcpProto()
 	port, where, said, errno := p.tcpWhere(t, a, "bind")
+	wildcard, mapped := where == toAny || where == toMappedAny, where == toMapped || where == toMappedAny
 	switch {
 	case errno != 0:
 		return errno
@@ -629,16 +673,16 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eINVAL
 	case where == toElse && t.six && strings.HasPrefix(said, "ff"): // one that many have (ff02::1 was measured)
 		return -eAFNOSUPPORT
-	case where == toElse, where == toMapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
+	case where == toElse, mapped && t.only: // an address that is not the machine's, or not of its domain alone: as measured
 		return -eADDRNOTAVAIL
-	case port != 0 && port < 1024 && p.uid != 0 && where != toAny: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
+	case port != 0 && port < 1024 && p.uid != 0 && !wildcard: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
 		return -eACCES
 	case port == 0:
 		if port, errno = p.tcpAutoPort(t); errno != 0 {
 			return errno
 		}
 	default:
-		switch may, unmeasured := p.m.tcpBindable(s, port, where == toAny, where == toMapped); {
+		switch may, unmeasured := p.m.tcpBindable(s, port, where); {
 		case unmeasured != "":
 			p.unimplemented("bind of a TCP socket to "+unmeasured, a)
 			return -eNOSYS
@@ -646,8 +690,8 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 			return -eADDRINUSE
 		}
 	}
-	t.mapped = where == toMapped
-	p.m.tcpHold(s, port, where == toAny)
+	t.mapped, t.linkLocal = mapped, where == toLinkLocal
+	p.m.tcpHold(s, port, wildcard)
 	return 0
 }
 
@@ -687,9 +731,13 @@ func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 	// One of the newer domain at every address, not told otherwise, takes those who connect
 	// by the older too: as measured.
 	// A mapped bind or failed mapped connect leaves an IPv4 PCB.
-	at := []tcpSlot{{t.port, t.six && !t.mapped && t.lone != loneOlder}}
-	if t.six && t.any && !t.only && t.lone == loneNot {
-		at = append(at, tcpSlot{t.port, false})
+	six := t.six && !t.mapped && t.lone != loneOlder
+	at := []tcpSlot{{port: t.port, six: six, linkLocal: t.linkLocal}}
+	if six && t.any {
+		at = append(at, tcpSlot{port: t.port, six: true, linkLocal: true})
+		if !t.only && t.lone == loneNot {
+			at = append(at, tcpSlot{port: t.port})
+		}
 	}
 	for _, slot := range at {
 		if other := p.m.tcpListeners[slot]; other != nil && other != s {
@@ -716,7 +764,8 @@ func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 // connected already is EISCONN whatever the address, and one that listens EOPNOTSUPP; a
 // socket's own port is EINVAL, and it stays as it was; and where another connection, open or
 // just closed, has the same two ports already, it is EADDRINUSE. Strict is connectx, which
-// unlike connect takes no address of no family (EAFNOSUPPORT).
+// unlike connect rejects an IPv4 address of no family. Both convert a mapped
+// address to AF_INET before validating its family (tcpfamily.c).
 func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 	return p.tcpConnectData(f, a, strict, nil)
 }
@@ -743,21 +792,19 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		return p.tcpUnplaced(s, errno, loneNewer)
 	case errno != 0:
 		return errno
-	case familyless && t.six && where == toLoop: // as measured, of connect and of connectx: and it has a port by then
+	case familyless && t.six && where != toMapped:
 		return p.tcpUnplaced(s, -eAFNOSUPPORT, loneWhich)
-	case familyless && t.six && (where != toMapped || strict):
-		p.unimplemented("a TCP socket of the newer Internet domain connected to an address of no family that is not ::1 or ::ffff:127.0.0.1", a)
-		return -eNOSYS
-	case strict && familyless:
+	case strict && familyless && !t.six:
 		return p.tcpUnplaced(s, -eAFNOSUPPORT, loneOlder)
-	case where == toMapped && t.only: // as measured
-		return -eAFNOSUPPORT
 	case port == 0 && where == toMapped:
 		return p.tcpUnplaced(s, -eADDRNOTAVAIL, loneOlder)
 	case port == 0:
 		return p.tcpUnplaced(s, -eADDRNOTAVAIL, loneNewer)
 	case where == toElse && !p.m.cfg.Network: // to no address is to this machine, as measured
 		return p.tcpNowhere(s, a, familyless, said)
+	case where == toElse && t.linkLocal:
+		p.unimplemented("a TCP connection beyond this machine from fe80::1%lo0", a)
+		return -eNOSYS
 	case where == toElse && t.ifscope != 0:
 		p.unimplemented("a TCP connection beyond this machine from a loopback-bound socket", a)
 		return -eNOSYS
@@ -777,13 +824,6 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	case t.port == port:
 		p.unimplemented("a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself", a)
 		return -eNOSYS
-	case t.lone == loneOlder && where != toMapped, t.lone == loneNewer && where == toMapped, t.lone == loneWhich && where != toLoop:
-		p.unimplemented("a TCP socket of the newer Internet domain with a port from a connection that failed, connected in the other domain", a)
-		return -eNOSYS
-	case t.lone != loneNot:
-	case t.mapped && where != toMapped, t.port != 0 && !t.mapped && where == toMapped:
-		p.unimplemented("a TCP socket bound in one Internet domain and connected in the other", a)
-		return -eNOSYS
 	}
 	if t.port != 0 {
 		p.m.tcpUse(t.port) // forgets the closed ends whose time is over
@@ -799,7 +839,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 			}
 		}
 	}
-	to := p.m.tcpListeners[tcpSlot{port, !older}]
+	to := p.m.tcpListeners[tcpSlot{port: port, six: !older, linkLocal: where == toLinkLocal}]
 	unconnected := 0
 	if use := p.m.tcpPorts[port]; use != nil {
 		for other := range use.held {
@@ -837,6 +877,9 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	}
 	waits := f.flags&flagNonblock == 0
 	t.lone = loneNot
+	if !placed {
+		t.linkLocal = where == toLinkLocal
+	}
 	t.any, t.mapped = false, t.six && older // it is at this machine's own address from now on, as measured, refused or not
 	if to == nil {
 		t.state, s.cantSend, s.cantReceive = tcpRefused, true, true
@@ -854,6 +897,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	p.m.tcpHold(end, port, false)
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
+	et.linkLocal = where == toLinkLocal
 	et.six, et.mapped = with.six, with.six && older // one that came by the older domain to one of the newer is named in the newer's way: as measured
 	// The end made for the one that listens has its options, as measured, but for after how
 	// long it asks whether the other is still there.
@@ -919,9 +963,9 @@ func (p *Process) tcpUnplaced(s *socket, errno int64, lone int) int64 {
 			return problem
 		}
 		p.m.tcpHold(s, chosen, true)
-		if t.six {
-			t.lone = lone
-		}
+	}
+	if t.six && t.any && !t.mapped {
+		t.lone = lone
 	}
 	return errno
 }
@@ -949,7 +993,7 @@ func (t *tcp) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 	n := p.newFD(accepted)
 	if op.address != 0 && op.length != 0 {
 		et := end.tcpProto()
-		p.socketName([]uint64{0, op.address, op.length}, et.named(et.far, false, false))
+		p.socketName([]uint64{0, op.address, op.length}, et.named(et.far, false, false, end.peer.tcpProto().linkLocal))
 	}
 	p.socketChanged(s)
 	return int64(n), true
@@ -1597,11 +1641,11 @@ func (*tcp) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 		}
 		src := t.local
 		if src == nil {
-			src = t.named(t.port, t.any, false)
+			src = t.named(t.port, t.any, false, t.linkLocal)
 		}
 		dst := t.distant
 		if dst == nil && t.state == tcpConnected {
-			dst = t.named(t.far, false, false)
+			dst = t.named(t.far, false, false, f.sock.peer.tcpProto().linkLocal)
 		}
 		le.PutUint32(b[4:], flags)
 		le.PutUint32(b[8:], ifIndex)
@@ -2043,7 +2087,7 @@ func (t *tcp) getpeername(p *Process, s *socket, a []uint64) int64 {
 	case t.distant != nil:
 		return p.socketName(a, t.distant)
 	}
-	return p.socketName(a, t.named(t.far, false, false))
+	return p.socketName(a, t.named(t.far, false, false, s.peer.tcpProto().linkLocal))
 }
 
 // tcp_usr_send drops SCM_RIGHTS and other unsupported controls without

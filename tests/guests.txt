@@ -195,6 +195,7 @@ tcpbind	tests/kernel/sockets	macos,ios
 tcpflags	tests/kernel/sockets	macos,ios
 tcplisten	tests/kernel/sockets	macos,ios
 tcplinger	tests/kernel/sockets	macos,ios
+tcpfamily	tests/kernel/sockets	macos,ios
 tcpoob	tests/kernel/sockets	macos,ios
 tcpx	tests/kernel/sockets	macos,ios
 dgflags	tests/kernel/sockets	macos,ios

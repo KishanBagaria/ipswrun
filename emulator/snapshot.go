@@ -432,6 +432,7 @@ type snapDatagrams struct {
 }
 
 type snapTCP struct {
+	LinkLocal    bool
 	State        tcpState
 	Listening    bool
 	Backlog      int
@@ -2190,7 +2191,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.TCPPorts[portNum] = stp
 	}
 	for slot, s := range m.tcpListeners {
-		sm.TCPListeners[snapTCPSlot{Port: slot.port, Six: slot.six}] = e.sockID(s)
+		sm.TCPListeners[snapTCPSlot{Port: slot.port, Six: slot.six, LinkLocal: slot.linkLocal}] = e.sockID(s)
 	}
 	for portNum, list := range m.udpPorts {
 		ids := make([]uint32, len(list))
@@ -2802,7 +2803,7 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		}
 		ss.TCP = &snapTCP{
 			State: pr.state, Listening: pr.listening, Backlog: pr.backlog, PendingIDs: pending,
-			Six: pr.six, Only: pr.only, Mapped: pr.mapped, Lone: pr.lone,
+			Six: pr.six, Only: pr.only, Mapped: pr.mapped, LinkLocal: pr.linkLocal, Lone: pr.lone,
 			Hops: pr.hops, Class: pr.class, Hopped: pr.hopped, Stamps: pr.stamps, Service: pr.service,
 			Ports: pr.ports, Port: pr.port, Any: pr.any, Far: pr.far, Out: slices.Clone(pr.out),
 			Ending: pr.ending, First: pr.first, Ended: pr.ended, Deaf: pr.deaf,
@@ -4759,7 +4760,7 @@ func (d *snapDecoder) decode() error {
 		m.tcpPorts[pnum] = out
 	}
 	for slot, sid := range sm.TCPListeners {
-		m.tcpListeners[tcpSlot{port: slot.Port, six: slot.Six}] = d.sockets[sid]
+		m.tcpListeners[tcpSlot{port: slot.Port, six: slot.Six, linkLocal: slot.LinkLocal}] = d.sockets[sid]
 	}
 	for pnum, ids := range sm.UDPPorts {
 		list := make([]*socket, len(ids))
@@ -5271,7 +5272,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 		if t := sk.TCP; t != nil {
 			tp := &tcp{
 				state: t.State, listening: t.Listening, backlog: t.Backlog,
-				six: t.Six, only: t.Only, mapped: t.Mapped, lone: t.Lone,
+				six: t.Six, only: t.Only, mapped: t.Mapped, linkLocal: t.LinkLocal, lone: t.Lone,
 				hops: t.Hops, class: t.Class, hopped: t.Hopped, stamps: t.Stamps, service: t.Service,
 				ports: t.Ports, port: t.Port, any: t.Any, far: t.Far, out: slices.Clone(t.Out),
 				ending: t.Ending, first: t.First, ended: t.Ended, deaf: t.Deaf,
