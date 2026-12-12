@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 711 sites across 115 files |
-| Structured `// limit(...)` annotations | 216 |
-| Source-comment epistemic caveats | 179 (73 source-only, 11 sip-off, 20 ios-unmeasured, 74 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 702 sites across 115 files |
+| Structured `// limit(...)` annotations | 218 |
+| Source-comment epistemic caveats | 174 (72 source-only, 11 sip-off, 20 ios-unmeasured, 70 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -85,7 +85,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | 5 | unimplemented |
+| [`emulator/datagrams.go`](emulator/datagrams.go) | 6 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
 | [`emulator/files.go`](emulator/files.go) | 16 | unimplemented |
@@ -169,7 +169,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
 | [`emulator/tcp.go`](emulator/tcp.go) | 32 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
-| [`emulator/terminals.go`](emulator/terminals.go) | 17 | unimplemented |
+| [`emulator/terminals.go`](emulator/terminals.go) | 7 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
 | [`emulator/threads.go`](emulator/threads.go) | 2 | unimplemented |
 | [`emulator/trustcache.go`](emulator/trustcache.go) | 3 | unimplemented |
@@ -502,14 +502,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/datagrams.go</code> (5)</summary>
+<summary><code>emulator/datagrams.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.datagramSend` | `unimplemented` | a local datagram queue needing the kernel's mbuf layout |
-| `Process.datagramSend` | `unimplemented` | a local datagram source address over 224 bytes with unknown mbuf layout |
-| `Process.datagramSend` | `unimplemented` | blocking local datagram larger than SO_SNDBUF including control data |
+| `datagrams.enqueue` | `unimplemented` | a local datagram queue needing the kernel's mbuf layout |
+| `datagrams.enqueue` | `unimplemented` | a local datagram source address over 224 bytes with unknown mbuf layout |
 | `datagrams.getsockopt` | `unimplemented` | getsockopt of a local datagram option that was not measured |
+| `datagrams.sendMessage` | `unimplemented` | sendmsg_x that has to wait |
+| `datagrams.setsockopt` | `unimplemented` | local datagram send timeout beyond the emulated clock range |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
 
 </details>
@@ -1093,7 +1094,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.sendRights` | `unimplemented` | SCM_RIGHTS guard exception for GUARD_SOCKET_IPC |
+| `Process.internalizeRights` | `unimplemented` | SCM_RIGHTS guard exception for GUARD_SOCKET_IPC |
 | `Process.takeRights` | `unimplemented` | descriptor table size missing from an older snapshot |
 
 </details>
@@ -1658,27 +1659,17 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/terminals.go</code> (17)</summary>
+<summary><code>emulator/terminals.go</code> (7)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.openTerminal` | `unimplemented` | a terminal opened again after it was taken from those who had it, its session's leader having ended |
-| `Process.openTerminal` | `unimplemented` | the first end of a terminal opened by the leader of a session without O_NOCTTY |
-| `Process.openTerminal` | `unimplemented` | the first end of a terminal opened to read only or to write only |
-| `Process.openTerminal` | `unimplemented` | the second end of a terminal opened again while what it wrote before its last close waits to be read |
-| `Process.openTerminal` | `unimplemented` | the second end of a terminal opened, waiting, after the first has closed |
+| `Process.openTerminal` | `unimplemented` | opening a waiting terminal with a file lock |
 | `Process.terminalClosed` | `unimplemented` | a terminal set to stop and start on its carrier (MDMBUF) hanging up |
 | `Process.terminalIoctl` | `unimplemented` | a terminal asked for as a session's own at its first end or through /dev/tty |
 | `Process.terminalIoctl` | `unimplemented` | ioctl of a terminal that was not measured |
 | `Process.terminalIoctl` | `unimplemented` | the group in front asked of a terminal that has none |
-| `Process.terminalPut` | `unimplemented` | a tab written to a terminal set to make tabs spaces |
-| `Process.terminalPut` | `unimplemented` | output to a terminal with settings that were not measured |
-| `Process.terminalRub` | `unimplemented` | a byte rubbed out at a terminal that was not measured: a tab, a newline, one above 127, or with the erased shown between marks |
-| `Process.terminalShow` | `unimplemented` | typing echoed at a terminal whose first end has not read what waits for it |
-| `Process.terminalTaken` | `unimplemented` | the first end of a terminal used after the terminal was taken from those who had it, its session's leader having ended |
 | `Process.terminalType` | `unimplemented` | <what> |
-| `Process.tryTerminalWrite` | `unimplemented` | typing at a terminal whose second end has closed and whose last writing waits to be read |
-| `ttyFD.fstat` | `unimplemented` | fstat of a terminal that was taken from the descriptor |
+| `Process.tryOpenReplica` | `unimplemented` | terminal controller closed during a pending nonblocking reopen |
 
 </details>
 
@@ -1887,6 +1878,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | the first TCP segment always sets a mark here. On a Mac it can lose the mark depending on the initial sequence number. |
 | `diverge` | [`emulator/telemetry.go`](emulator/telemetry.go) | binding a voucher does not apply bank ledger, persona or thread group attributes. |
+| `diverge` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | Time constraints affect policy and priority reporting. The guest scheduler does not enforce deadlines, budgets or real-time preemption. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | Workqueue state omits constrained and cooperative pool exhaustion. Guest workers share one pool. |
 | `diverge` | [`emulator/threads.go`](emulator/threads.go) | ulock wake selection uses machine-wide wait order, without XNU priority inheritance or adaptive spinning. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
@@ -2029,6 +2021,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/tcp.go`](emulator/tcp.go) | root's implicit low TCP ports at listen and connect use the allocator measured for bind, per XNU. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/threadctl.go`](emulator/threadctl.go) | Explicit override resource counts and dispatch owner checks follow XNU. Thread priorities remained unchanged in threadctl.c. |
+| `unmeasured` | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | The standard 10 ms quantum was measured on macOS only. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
@@ -2040,7 +2033,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `untested` (excluding pure hard-stop guards already listed above).
 
 <details>
-<summary>From XNU source (unmeasured) (73)</summary>
+<summary>From XNU source (unmeasured) (72)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2051,7 +2044,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/bsd.go`](emulator/bsd.go) | sysGetgroups is getgroups(room, &groups): the groups a process is in, its own first; with no room, how many, and with too little EINVAL (from the source). |
 | [`emulator/control.go`](emulator/control.go) | Of more than one answer waiting it is all of them, from the source and not measured. |
 | [`emulator/cputimers.go`](emulator/cputimers.go) | cpuBecomes is what a program the process becomes has: its timers, as measured, and all of the limit again, from the source. |
-| [`emulator/datagrams.go`](emulator/datagrams.go) | From the source: what went wrong before is said first, and once. |
 | [`emulator/fifos.go`](emulator/fifos.go) | O_DIRECTORY: from the source |
 | [`emulator/fifos.go`](emulator/fifos.go) | what one holds: from the source (PIPSIZ), not measured |
 | [`emulator/files.go`](emulator/files.go) | A group is the file's if the process is in it at all (from the source). From the source and not measured: root may read and write anything, and run what anyone may run and any directory, whatever a list says. |
@@ -2177,7 +2169,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (74)</summary>
+<summary>Other unmeasured (70)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2208,7 +2200,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/interfaces.go`](emulator/interfaces.go) | As measured: a family other than 0 leaves out the addresses of the other families, and one that no address has leaves the interface alone; an interface there is not is nothing, in no bytes; the third number is not looked at; with no room… |
 | [`emulator/interfaces.go`](emulator/interfaces.go) | root not measured; fall through to unimplemented stop |
 | [`emulator/kernelports.go`](emulator/kernelports.go) | A wait of any other kind was not measured. |
-| [`emulator/kernelports.go`](emulator/kernelports.go) | what it says of a thread that does not share time was not measured |
 | [`emulator/kevent.go`](emulator/kevent.go) | What the kernel's source refuses before it looks at the queue's state (not measured): the owner looked for by an event that takes a registration away, a request for a thread that is not named for the workloop, and a wait or a wake that is. |
 | [`emulator/kevent.go`](emulator/kevent.go) | own keeps who owns a workloop, as the kernel's source has it (filt_wlupdate in bsd/kern/kern_event.c; not measured, a kernel's record of it being out of a program's sight). |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | Not measured, and stopping if any of them is watched: a directory renamed over another, a file renamed over one with other names, two exchanged that are directories or in two directories, and a rename told how in any other way. |
@@ -2242,9 +2233,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/tcp.go`](emulator/tcp.go) | Not measured, and stopping: the rest of 127.0.0.0/8, which a Mac sends to its loopback and waits; an address of no family; and a socket bound by the older domain said in the newer. |
 | [`emulator/tcp.go`](emulator/tcp.go) | a Mac does it; what the connection is then, once made, was not measured |
 | [`emulator/tcp.go`](emulator/tcp.go) | tcpBindable checks other holders of a port. A mapped loopback address competes with native IPv4 binds. Wildcard, connected and lingering sockets have separate sharing rules. Return a reason for unmeasured combinations. |
-| [`emulator/terminals.go`](emulator/terminals.go) | Not here yet, and stopping the run when asked for: a terminal as a session's own (signals from the keys that interrupt, quit and suspend, the group in front, hanging up), flow control, the keys that discard output and ask for the status,… |
-| [`emulator/terminals.go`](emulator/terminals.go) | terminalShow is an echo, on its way out as anything is. There is no waiting for room for one: the kernel lets it go, which was not measured, and here it stops. |
-| [`emulator/terminals.go`](emulator/terminals.go) | typed and not read: short of what the kernel holds (1024, MAX_INPUT), past which it was not measured |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | What was not measured of such a thread stops: starting a program, and changing whom the process is (setuid on such a thread was measured to leave the process no longer root's, which is not built). |
 | [`emulator/threadpolicy.go`](emulator/threadpolicy.go) | not measured of sharing time |
 | [`emulator/threads.go`](emulator/threads.go) | migSemaphoreDestroy is semaphore_destroy(task, semaphore). What a thread that waits on it is then told was not measured. |
