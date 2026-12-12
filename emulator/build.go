@@ -199,6 +199,7 @@ type preparedBuild struct {
 	extension    func(path string, service *xpcDictionary) (*Guest, string, error)
 	submitted    func(plist *xpcDictionary) (*Guest, string, error)
 	socketJobs   func() ([]SocketJob, error)
+	tcpService   func(string) (uint16, bool, error)
 	matchJobs    func() ([]MatchJob, error)
 	atLoad       func() ([]LoadedJob, error)
 	pathJobs     func() ([]PathJob, error)
@@ -642,14 +643,14 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 			maps.Copy(osInfo, sv)
 		}
 	}
-	passwdReader := passwdTemplateReader(func(path string) ([]byte, bool, error) {
+	readFile := func(path string) ([]byte, bool, error) {
 		f, err := image.Open(rangefs.FileSystem, path)
 		if err != nil || f == nil {
 			return nil, false, err
 		}
 		data, err := f.ReadAll()
 		return data, err == nil, err
-	})
+	}
 	return &preparedBuild{
 		cache:        cache,
 		guestDir:     guestDir,
@@ -663,13 +664,14 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		extension:    extensionOf,
 		submitted:    submittedOf,
 		socketJobs:   socketJobs,
+		tcpService:   launchServiceReader(readFile),
 		matchJobs:    matchJobs,
 		atLoad:       atLoad,
 		pathJobs:     pathJobs,
 		hostPort:     hostPort,
 		serviceOwner: serviceOwner,
 		jobByLabel:   jobByLabel,
-		passwd:       passwdReader,
+		passwd:       passwdTemplateReader(readFile),
 		osInfo:       osInfo,
 		logsIn:       logsIn,
 		readSystem: func(g Guest, read map[string][]byte) (Guest, error) {
@@ -781,6 +783,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		Extension:       pb.extension,
 		Submitted:       pb.submitted,
 		SocketJobs:      pb.socketJobs,
+		launchService:   pb.tcpService,
 		MatchJobs:       pb.matchJobs,
 		AtLoad:          pb.atLoad,
 		PathJobs:        pb.pathJobs,

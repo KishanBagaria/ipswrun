@@ -336,7 +336,8 @@ type Config struct {
 	Submitted func(plist *xpcDictionary) (*Guest, string, error)
 	// SocketJobs are the build's daemons that launchd is to listen at sockets for from the start,
 	// and start when one is connected or sent to; nil for none.
-	SocketJobs func() ([]SocketJob, error)
+	SocketJobs    func() ([]SocketJob, error)
+	launchService func(name string) (uint16, bool, error) // TCP service names from the release
 	// MatchJobs are the build's daemons that launchd is to start when a service is matched in
 	// the I/O Registry (their events of the com.apple.iokit.matching stream); nil for none.
 	MatchJobs func() ([]MatchJob, error)

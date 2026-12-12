@@ -3,6 +3,8 @@ package emulator
 import (
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -24,18 +26,18 @@ import (
 // that the machine was told to start on demand, by a pattern their label matches
 // (Config.SocketJobs), from when the first program starts; of another job they are made when
 // it starts. A job that has ended is not started a second time by its sockets. For how many
-// launchd lets wait was not measured, and is as many as may. A socket with no path (of the
-// Internet, by a port's name) is not made, and to ask for it stops.
+// launchd lets wait on a Unix socket was not measured, and is as many as may.
+// For IPv4 TCP, only listeners explicitly bound to localhost are made.
 
-// jobSocket is one socket of a job's plist that has a path.
+// jobSocket describes a Unix path or a TCP service on IPv4 loopback.
 type jobSocket struct {
+	service  string
 	path     string
 	mode     uint32
 	datagram bool
 }
 
-// jobSocketsOf reads the sockets a plist has by a name: ok is false of one that is not a
-// path's alone, or has a key that was not measured.
+// Reject an entire group if any entry has options we cannot reproduce.
 func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 	entries, many := declared.([]any)
 	if !many {
@@ -45,6 +47,14 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		keys, isDict := entry.(map[string]any)
 		if !isDict {
 			return nil, false
+		}
+		if keys["SockFamily"] == "IPv4" && keys["SockNodeName"] == "localhost" {
+			service, ok := keys["SockServiceName"].(string)
+			if !ok || service == "" || !(len(keys) == 3 || len(keys) == 4 && keys["SockType"] == "stream") {
+				return nil, false
+			}
+			list = append(list, jobSocket{service: service})
+			continue
 		}
 		s := jobSocket{mode: 0o666}
 		for key, value := range keys {
@@ -75,6 +85,12 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 		}
 		list = append(list, s)
 	}
+	// A mixed group would need to roll back Unix paths on TCP bind failure.
+	for _, entry := range list {
+		if (entry.path == "") != (list[0].path == "") {
+			return nil, false
+		}
+	}
 	return list, true
 }
 
@@ -90,24 +106,15 @@ func (m *Machine) loadJobSockets(p *Process) {
 		stopf("looking for the build's daemons that have sockets: %v", err)
 	}
 	if m.jobSockets == nil {
-		m.jobSockets, m.socketJobs = map[string]map[string][]*socketFD{}, map[*socket]*SocketJob{}
+		m.jobSockets = map[string]map[string][]*socketFD{}
+	}
+	if m.socketJobs == nil {
+		m.socketJobs = map[*socket]*SocketJob{}
 	}
 	for i := range jobs {
 		job := &jobs[i]
 		for _, name := range slices.Sorted(maps.Keys(job.Sockets)) {
-			list, ok := jobSocketsOf(job.Sockets[name])
-			if !ok {
-				continue
-			}
-			var files []*socketFD
-			for _, s := range list {
-				f, ok := m.makeJobSocket(p, s, job.Label)
-				if !ok {
-					files = nil
-					break
-				}
-				files = append(files, f)
-			}
+			files := m.makeJobSocketGroup(p, job.Label, job.Sockets[name])
 			if files == nil {
 				continue
 			}
@@ -140,6 +147,7 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 		stopf("looking for the build's %s: %v", job.Label, err)
 	}
 	if g == nil {
+		p.unimplemented("launchd could not resolve the socket job "+job.Label, nil)
 		return
 	}
 	p.note("  launchd starts %s for its socket", g.Executable)
@@ -152,11 +160,10 @@ func (m *Machine) socketAsked(p *Process, s *socket) {
 	})
 }
 
-// makeJobSockets makes the sockets of a job that has just started, those that have a path and
-// are not there from an earlier run of it. One whose path cannot be had (something is there,
-// or nothing can be made there) is not made, and to ask for it stops.
+// makeJobSockets supplies a newly started job with any groups that
+// launchd did not already bind while loading the job.
 func (m *Machine) makeJobSockets(p *Process) {
-	if p.plist == nil || p.plist.plist == nil {
+	if p.plist == nil || p.plist.plist == nil || p.plist.Agent {
 		return
 	}
 	if m.jobSockets == nil {
@@ -170,28 +177,58 @@ func (m *Machine) makeJobSockets(p *Process) {
 		if _, made := m.jobSockets[label][name]; made {
 			continue
 		}
-		list, ok := jobSocketsOf(p.plist.plist.Sockets[name])
-		if !ok {
-			continue
-		}
-		var files []*socketFD
-		for _, s := range list {
-			f, ok := m.makeJobSocket(p, s, label)
-			if !ok {
-				files = nil
-				break
-			}
-			files = append(files, f)
-		}
+		files := m.makeJobSocketGroup(p, label, p.plist.plist.Sockets[name])
 		if files != nil {
 			m.jobSockets[label][name] = files
 		}
 	}
 }
 
-// makeJobSocket makes one socket as launchd does: bound to its path and, a stream socket,
-// listening, the file root's and the group daemon's with the mode asked.
+// A service name comes from the same release as the job. The host's
+// resolver and networking stack are never consulted.
+func (m *Machine) launchPort(service string) (uint16, bool) {
+	if strings.Trim(service, "0123456789") == "" {
+		port, err := strconv.ParseUint(service, 10, 16)
+		return uint16(port), err == nil
+	}
+	if m.cfg.launchService == nil {
+		return 0, false
+	}
+	port, ok, err := away3(m.clock, func() (uint16, bool, error) { return m.cfg.launchService(service) })
+	if err != nil {
+		stopf("looking up TCP service %s: %v", service, err)
+	}
+	return port, ok
+}
+
+func (m *Machine) makeJobSocketGroup(p *Process, label string, declared any) []*socketFD {
+	list, ok := jobSocketsOf(declared)
+	if !ok {
+		return nil
+	}
+	var files []*socketFD
+	for _, entry := range list {
+		f, ok := m.makeJobSocket(p, entry, label)
+		if !ok {
+			for _, prev := range files {
+				p.dropFD(prev)
+			}
+			return nil
+		}
+		files = append(files, f)
+	}
+	return files
+}
+
+// Unix socket paths belong to root and group daemon. TCP sockets have no path.
 func (m *Machine) makeJobSocket(p *Process, s jobSocket, label string) (*socketFD, bool) {
+	if s.service != "" {
+		port, ok := m.launchPort(s.service)
+		if !ok {
+			return nil, false
+		}
+		return m.makeJobTCP(p, port)
+	}
 	t, ok := p.writableTarget(s.path)
 	if !ok || len(s.path) > localAddress-3 {
 		return nil, false
@@ -261,6 +298,9 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 	case !has:
 		reply.set("error", int64(3))
 		return true
+	case p.plist.Agent:
+		p.unimplemented("launchd socket activation for agent "+p.plist.Label, nil)
+		return false
 	case p.socketsTaken[name]:
 		reply.set("error", int64(37))
 		return true
@@ -268,7 +308,7 @@ func (m *Machine) activateSocket(p *Process, request, reply *xpcDictionary) bool
 	m.makeJobSockets(p)
 	files := m.jobSockets[p.plist.Label][name]
 	if _, ok := jobSocketsOf(declared); !ok || files == nil {
-		p.unimplemented("a socket of a job's that launchd is to listen at and that has no path, or whose path could not be had: "+name, nil)
+		p.unimplemented("launchd could not create the declared socket group "+p.plist.Label+"/"+name, nil)
 		return false
 	}
 	reply.set("port", p.takeJobSockets(name, files))

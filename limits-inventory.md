@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 713 sites across 119 files |
-| Structured `// limit(...)` annotations | 230 |
-| Source-comment epistemic caveats | 171 (72 source-only, 11 sip-off, 19 ios-unmeasured, 68 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 717 sites across 120 files |
+| Structured `// limit(...)` annotations | 232 |
+| Source-comment epistemic caveats | 170 (72 source-only, 11 sip-off, 19 ios-unmeasured, 67 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -120,7 +120,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 44 | stopKind, unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 4 | unimplemented |
+| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 6 | unimplemented |
+| [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 3 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
@@ -171,7 +172,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 32 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 33 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 7 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
@@ -1037,14 +1038,25 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdsockets.go</code> (4)</summary>
+<summary><code>emulator/launchdsockets.go</code> (6)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.activateSocket` | `unimplemented` | a socket of a job's that launchd is to listen at and that has no path, or whose path could not be had: <name> |
+| `Machine.activateSocket` | `unimplemented` | launchd could not create the declared socket group <Label>/<name> |
+| `Machine.activateSocket` | `unimplemented` | launchd socket activation for agent <Label> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for agent <Label> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unavailable path group <Label>/<name> |
 | `Machine.jobCheckInResponse` | `unimplemented` | launchd socket check-in for unsupported group <Label>/<name> |
+| `Machine.socketAsked` | `unimplemented` | launchd could not resolve the socket job <Label> |
+
+</details>
+
+<details>
+<summary><code>emulator/launchdtcp.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.makeJobTCP` | `unimplemented` | launchd binding a TCP listener to <unmeasured> |
 
 </details>
 
@@ -1657,7 +1669,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (32)</summary>
+<summary><code>emulator/tcp.go</code> (33)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1671,6 +1683,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection within this machine from a socket that has tried to connect beyond it |
 | `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself |
+| `Process.tcpGetsockopt` | `unimplemented` | TCP_PEER_PID without a known guest TCP peer |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket that was not measured |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket whose connection is on its way, but for what went wrong |
 | `Process.tcpGetsockopt` | `unimplemented` | what TCP says of a connection (TCP_INFO, TCP_CONNECTION_INFO) in state %d %s, which was not measured |
@@ -1922,6 +1935,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/semaphores.go`](emulator/semaphores.go) | Older snapshots lack the original name of an already unlinked semaphore. |
 | `diverge` | [`emulator/sfi.go`](emulator/sfi.go) | SFI class selection lacks effective thread QoS, coalition foreground counts and runaway mitigation. Forced idle starts at a scheduler boundary. |
 | `diverge` | [`emulator/spawn.go`](emulator/spawn.go) | fork eagerly copies all touched pages instead of copy-on-write, and exited processes retain memory until the run ends. |
+| `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | Guest loopback completes both sides of the handshake synchronously. Native TCP_PEER_PID can briefly return EHOSTUNREACH before the server PCB is visible. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | a datagram socket's port below 1024 of the kernel's choosing goes down from 1023 one at a time, where a Mac's are scattered over 600 to 1023. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK. |
 | `diverge` | [`emulator/tcp.go`](emulator/tcp.go) | no address of this machine goes away, so the option changes nothing; a connection beyond the machine (--network) is the host's socket, which is not told it. |
@@ -1963,6 +1977,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
+| `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | IPv4 launchd listener flags and backlog use macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |
@@ -2227,7 +2242,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (68)</summary>
+<summary>Other unmeasured (67)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2267,8 +2282,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
 | [`emulator/launchd.go`](emulator/launchd.go) | The process that then looks the name up is told there is none (1102), which is what a lookup of a name nobody provides says here; whether another process finds it was not measured, and none does. |
 | [`emulator/launchd.go`](emulator/launchd.go) | What it answers a job of its own was not measured, and such a question stops being answered, as before. |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait was not measured, and is as many as may. |
-| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | jobSocketsOf reads the sockets a plist has by a name: ok is false of one that is not a path's alone, or has a key that was not measured. |
+| [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | Not measured: a name outside the home and the mounts, where nothing can be made here (EACCES, as for a named pipe), and binding one of a pair, which stops. |
 | [`emulator/mach.go`](emulator/mach.go) | migHostProcessorInfo is host_processor_info (Mach routine 204): returns per-CPU info for the machine's single CPU as an out-of-line array, as in XNU osfmk/kern/processor.c:845-880 and measured on macOS 27.2.1: PROCESSOR_BASIC_INFO (1)… |
 | [`emulator/metadata.go`](emulator/metadata.go) | A user may not make a vault of its own file or directory, as measured, but for one it has marked with a class of storage it holds the entitlement for: so a user's lsd makes the vault its database is kept in (see sandboxStorageClass, and… |

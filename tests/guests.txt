@@ -204,6 +204,8 @@ disconn	tests/kernel/sockets	macos,ios
 tcpbind	tests/kernel/sockets	macos,ios
 tcpflags	tests/kernel/sockets	macos,ios
 tcplisten	tests/kernel/sockets	macos,ios
+tcppeerpid	tests/kernel/sockets	macos,ios
+launchloop	tests/kernel/sockets	ios	--on-demand com.apple.PurpleReverseProxy -- --guest-only
 tcplinger	tests/kernel/sockets	macos,ios
 tcpfamily	tests/kernel/sockets	macos,ios
 tcpoob	tests/kernel/sockets	macos,ios

@@ -2227,7 +2227,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, LastNs: e.relTime(j.last), DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for s, sj := range m.socketJobs {
-		if sj != nil {
+		if sj != nil && m.jobStarts[sj.Label] == 0 {
 			sm.SocketJobs = append(sm.SocketJobs, snapSocketJobItem{SockID: e.sockID(s), Label: sj.Label})
 		}
 	}
@@ -4874,22 +4874,28 @@ func (d *snapDecoder) decode() error {
 		m.jobSockets[item.Label] = mp
 	}
 	if len(sm.SocketJobs) > 0 {
-		// Re-link SocketJobs callbacks from SocketJobs loader if available.
-		jobByLabel := map[string]SocketJob{}
-		if d.m.cfg.SocketJobs != nil {
-			if jobs, err := d.m.cfg.SocketJobs(); err == nil {
-				for _, j := range jobs {
-					jobByLabel[j.Label] = j
-				}
-			}
+		if m.cfg.SocketJobs == nil {
+			return errors.New("the snapshot has jobs launchd listens for by socket, and the run names none")
+		}
+		jobs, err := m.cfg.SocketJobs()
+		if err != nil {
+			return fmt.Errorf("restoring launchd socket jobs: %w", err)
+		}
+		// socketAsked disarms all listeners of a job by pointer identity.
+		jobByLabel := map[string]*SocketJob{}
+		for i := range jobs {
+			jobByLabel[jobs[i].Label] = &jobs[i]
 		}
 		for _, item := range sm.SocketJobs {
-			if j, ok := jobByLabel[item.Label]; ok {
-				jj := j
-				m.socketJobs[d.sockets[item.SockID]] = &jj
-			} else {
-				m.socketJobs[d.sockets[item.SockID]] = &SocketJob{Label: item.Label}
+			job := jobByLabel[item.Label]
+			if job == nil || job.Start == nil {
+				return fmt.Errorf("the snapshot has launchd listening for %s, but the run cannot start it", item.Label)
 			}
+			s := d.sockets[item.SockID]
+			if s == nil {
+				return fmt.Errorf("missing snapshot socket %d for launchd job %s", item.SockID, item.Label)
+			}
+			m.socketJobs[s] = job
 		}
 	}
 	for pnum, tp := range sm.TCPPorts {

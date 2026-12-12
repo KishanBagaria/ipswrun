@@ -66,6 +66,7 @@ const (
 	optionOnlySix     = 27         // IPV6_V6ONLY
 	domainSix         = 30         // AF_INET6
 	levelTCP          = 6          // IPPROTO_TCP
+	optionTCPPeerPID  = 0x204      // TCP_PEER_PID
 	optionReuse       = 0x4        // SO_REUSEADDR
 	optionAlive       = 0x8        // SO_KEEPALIVE
 	optionLinger      = 0x80       // SO_LINGER
@@ -166,6 +167,7 @@ func (p *Process) tcpSocket(six bool) int64 {
 	}
 	const readWrite = 2 // O_RDWR
 	end := p.m.tcpEnd()
+	end.lastPID = p.pid
 	end.tcpProto().six = six
 	p.nstatOpened(end, nstatTCP)
 	return int64(p.newFD(newSocketFD(end, readWrite)))
@@ -772,6 +774,7 @@ func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 
 func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial []stretch) int64 {
 	s, t := f.sock, f.sock.tcpProto()
+	s.lastPID = p.pid // soconnectlock and soconnectxlocked
 	switch {
 	case t.state == tcpListening:
 		return -eOPNOTSUPP
@@ -897,6 +900,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	p.m.tcpHold(end, port, false)
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
+	end.privileged, end.lastPID = to.privileged, to.lastPID // sonewconn
 	et.linkLocal = where == toLinkLocal
 	et.six, et.mapped = with.six, with.six && older // one that came by the older domain to one of the newer is named in the newer's way: as measured
 	// The end made for the one that listens has its options, as measured, but for after how
@@ -916,6 +920,7 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 	with.pending = append(with.pending, end)
 	to.tell(true, false)
 	s.tell(false, true)
+	p.m.socketAsked(p, to)
 	p.socketChanged(to)
 	p.tcpChanged(s)
 	if !waits {
@@ -988,6 +993,7 @@ func (t *tcp) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 		return -eMFILE, true
 	}
 	const readWrite = 2 // O_RDWR
+	end.lastPID = p.pid // soacceptlock updates the new socket, not the listener
 	accepted := newSocketFD(end, readWrite|f.flags&flagNonblock)
 	accepted.noSigpipe = f.noSigpipe
 	n := p.newFD(accepted)
@@ -1233,12 +1239,14 @@ func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
 // or reset, EPIPE and the signal; a send of nothing is 0.
 func (p *Process) tcpSend(f *socketFD, data []byte, flags uint64, written bool) int64 {
 	s, t := f.sock, f.sock.tcpProto()
+	if flags&messageSkipFilter != 0 {
+		return -ePERM
+	}
+	s.lastPID = p.pid
 	if t.host != nil {
 		t.host.ask()
 	}
 	switch {
-	case flags&messageSkipFilter != 0:
-		return -ePERM
 	case flags&messageEOR != 0:
 		return -eINVAL
 	case t.state == tcpFresh, t.state == tcpListening, t.state == tcpConnecting:
@@ -1315,6 +1323,7 @@ func (p *Process) tcpTrySend(op *pipeOp) (int64, bool) {
 // wrong is said, once, and then the end.
 func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	s, flags := f.sock, op.flags
+	s.lastPID = p.pid
 	waits := f.flags&flagNonblock == 0 && flags&(messageDontWait|messageNBIO) == 0
 	for _, part := range op.into {
 		op.room += part.size
@@ -1690,6 +1699,19 @@ func (p *Process) tcpGetsockopt(s *socket, a []uint64) (uint32, int64) {
 		t.host.ask()
 	}
 	switch {
+	case a[1] == levelTCP && a[2] == optionTCPPeerPID:
+		// tcp_lookup_peer_pid_locked reads last_pid on the reverse PCB.
+		// A peer FIN leaves that PCB visible in CLOSE_WAIT. Once our
+		// socket has lost SS_ISCONNECTED the lookup fails before probing it.
+		if t.state != tcpConnected || t.finDeaf || !t.waits.IsZero() {
+			return 0, -eNOTCONN
+		}
+		if t.host != nil || s.peer == nil || s.peer.lastPID == 0 {
+			p.unimplemented("TCP_PEER_PID without a known guest TCP peer", a)
+			return 0, -eNOSYS
+		}
+		// limit(diverge): Guest loopback completes both sides of the handshake synchronously. Native TCP_PEER_PID can briefly return EHOSTUNREACH before the server PCB is visible.
+		return s.peer.lastPID, 0
 	case t.state == tcpConnecting && (a[1] != levelSocket || a[2] != optionError):
 		p.unimplemented("getsockopt of a TCP socket whose connection is on its way, but for what went wrong", a)
 		return 0, -eNOSYS
