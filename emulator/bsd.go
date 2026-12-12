@@ -3712,6 +3712,7 @@ var sysctlFormats = map[string]struct {
 	"kern.usrstack64":                           {0x80e00004, "Q"},
 	"kern.version":                              {0x81e00003, "A"},
 	"kern.willshutdown":                         {0xc1e00002, "I"},
+	"security.codesigning.monitor":              {0x80600002, "IU"},
 	"security.mac.amfi.developer_mode_resolved": {0x80400002, "I"},
 	"security.mac.amfi.developer_mode_status":   {0x83c00002, "I"},
 	"security.mac.lockdown_mode_state":          {0x80e00002, "I"},
@@ -4224,6 +4225,13 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 	}
 	if v, ok := p.sysctls[name]; ok {
 		return v, true
+	}
+	if name == "security.codesigning.monitor" && p.m != nil {
+		monitor, ok := p.m.codeSigningMonitor()
+		if ok {
+			p.sysctls[name] = uint64(monitor)
+		}
+		return uint64(monitor), ok
 	}
 	if name == "net.netagent.registered_count" || name == "net.netagent.active_count" {
 		return le32(p.m.agentCount(name == "net.netagent.active_count")), true

@@ -998,7 +998,13 @@ func (k *kextHost) bootKernel(kern *macho.File) error {
 		k.call(actionsInit)
 	}
 	if !k.bootsIOKit() {
-		k.makeDTPlane(registryRoot)
+		if base := k.loadDeviceTree(false); base != 0 {
+			if k.call(k.symByName["__Z17IODeviceTreeAllocPv"], base) == 0 {
+				stopKind(StopUnimplemented, "kext host: IODeviceTreeAlloc failed to build the firmware tree")
+			}
+		} else {
+			k.makeDTPlane(registryRoot)
+		}
 	}
 
 	// InitIOKit: interruptAccountingInit (which has no name the kernel exports: the function

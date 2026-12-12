@@ -13,9 +13,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 702 sites across 115 files |
-| Structured `// limit(...)` annotations | 221 |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 704 sites across 116 files |
+| Structured `// limit(...)` annotations | 223 |
 | Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -85,6 +85,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
 | [`emulator/containers.go`](emulator/containers.go) | 3 | unimplemented |
 | [`emulator/control.go`](emulator/control.go) | 10 | unimplemented |
+| [`emulator/csmonitor.go`](emulator/csmonitor.go) | 1 | stopKind |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | 6 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
@@ -105,7 +106,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 2 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 34 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 35 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_perfcontrol.go`](emulator/kext_perfcontrol.go) | 1 | stopKind |
@@ -502,6 +503,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/csmonitor.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `kpiTXMConfiguration` | `stopKind` | kext code_signing_configuration needs the runtime policy of the code signing monitor |
+
+</details>
+
+<details>
 <summary><code>emulator/datagrams.go</code> (6)</summary>
 
 | Function | Kind | Message |
@@ -769,10 +779,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (34)</summary>
+<summary><code>emulator/kext_kpi.go</code> (35)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `kextHost.bootKernel` | `stopKind` | kext host: IODeviceTreeAlloc failed to build the firmware tree |
 | `kextHost.bootKernel` | `stopKind` | kext host: InitIOKit's interruptAccountingInit, which reads the interrupt_accounting boot argument, was not found in the kernel |
 | `kextHost.bootKernel` | `stopKind` | kext host: the kernel builds its device tree with IODeviceTreeAlloc, and where it keeps the tree (SecureDTInit's globals) or IOPlatformExpertDevice::init was… |
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN registers, and its isEanFormatted or eanFormat, which a restore formats its storage with, is not among the kernel's |
@@ -1849,6 +1860,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOUserClient::clientHasPrivilege("local") always returns kIOReturnNotPrivileged because IOConsoleUsers is never populated on the registry root. |
 | `diverge` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | the kernel's routine leaves out the properties the caller's sandbox |
+| `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
@@ -1913,6 +1925,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/udp.go`](emulator/udp.go) | Count UDP PCB disposal on final close, without XNU's deferred garbage collection. |
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
+| `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | a run's window is for a machine of one CPU (--cpus 1): the one login tried with four showed nothing |
 | `resource` | [`emulator/machine.go`](emulator/machine.go) | on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock. |

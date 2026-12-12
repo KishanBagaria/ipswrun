@@ -117,6 +117,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiTaskReference":                    kpiTaskReference,
 	"kpiTaskDeallocate":                   kpiTaskDeallocate,
 	"kpiCurrentTask":                      kpiCurrentTask,
+	"kpiTXMConfiguration":                 kpiTXMConfiguration,
 	"kpiKernelSysctlByName":               kpiKernelSysctlByName,
 	"kpiCommpagePrivAddress":              kpiCommpagePrivAddress,
 	"kpiVnodeOpen":                        kpiVnodeOpen,

@@ -377,6 +377,7 @@ netagentsroot	tests/kernel/sockets	macos	--root
 agenttokens	tests/kernel/sockets	macos	--root
 udpany	tests/kernel/sockets	macos
 bootuuid	tests/kernel/system	macos
+csmonitor	tests/kernel/system	macos,ios
 socketask	tests/kernel/system	macos
 dgbuf	tests/kernel/sockets	macos,ios
 dgsend	tests/kernel/sockets	macos,ios

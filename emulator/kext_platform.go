@@ -72,7 +72,8 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 		return secureDT{}, false
 	}
 	var dt secureDT
-	for _, g := range k.dtGlobals(iter, 32) {
+	iterGlobals := k.dtGlobals(iter, 32)
+	for _, g := range iterGlobals {
 		switch {
 		case !g.wide && dt.initialized == 0:
 			dt.initialized = g.addr
@@ -83,11 +84,25 @@ func (k *kextHost) findSecureDT() (secureDT, bool) {
 	if dt.root == 0 {
 		return secureDT{}, false
 	}
-	for _, g := range k.dtGlobals(getProp, 64) {
+	props := k.dtGlobals(getProp, 64)
+	for _, g := range props {
 		if g.wide && !g.store && g.addr != dt.root {
 			dt.end = g.addr
 			break
 		}
+	}
+	// On CONFIG_SPTM, SecureDTIsLockedDown is always true. The tree
+	// cannot be freed, so IODeviceTreeAlloc has no SecureDTInit(NULL, 0)
+	// stores. SecureDTGetProperty takes its size from end - root. Verify
+	// both bounds against a second traversal before supplying the tree.
+	if kernelUsesSPTM(k.kernFile) {
+		lookup := k.dtGlobals(k.symByName["_SecureDTLookupEntry"], 128)
+		return dt, dt.end != 0 && dt.initialized != 0 &&
+			slices.Contains(iterGlobals, dtGlobal{addr: dt.root, wide: true}) &&
+			slices.Contains(props, dtGlobal{addr: dt.root, wide: true}) &&
+			slices.Contains(lookup, dtGlobal{addr: dt.initialized}) &&
+			slices.Contains(lookup, dtGlobal{addr: dt.root, wide: true}) &&
+			slices.Contains(lookup, dtGlobal{addr: dt.end, wide: true})
 	}
 	cleared := map[uint64]bool{}
 	for _, g := range k.dtGlobals(alloc, 2048) {
@@ -136,27 +151,55 @@ func (k *kextHost) platformDeviceInit() uint64 {
 	return 0
 }
 
-// makeRootNub makes the root of the service plane as StartIOKit does on a device with a
-// device tree: the tree handed to the kernel as the boot loader hands it, and the platform
-// expert's device made of it and attached as the root. It reports false, having changed
-// nothing, when the kernel or the device does not have what that takes.
-func (k *kextHost) makeRootNub() bool {
+// The kernel retains references into the flattened tree. Until the
+// platform expert can start, only publish firmware metadata. Hardware
+// nodes can make clients wait for drivers that are not running.
+// limit(diverge): Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees.
+func (k *kextHost) loadDeviceTree(full bool) uint64 {
 	if k.m == nil {
-		return false
+		return 0
+	}
+	dt, ok := k.findSecureDT()
+	if !ok || k.m.device() == nil {
+		return 0
 	}
 	device := k.m.device()
-	dt, ok := k.findSecureDT()
-	init := k.platformDeviceInit()
-	if device == nil || !ok || init == 0 {
-		return false
+	if !full {
+		root := *device
+		root.children = nil
+		for _, child := range device.children {
+			switch child.name {
+			case "chosen", "defaults", "options", "product":
+				root.children = append(root.children, child)
+			}
+		}
+		device = &root
 	}
 	blob := device.flatten()
 	base := k.mallocZero(uint64(len(blob)))
 	k.write(base, blob)
 	k.write(dt.root, le64(base))
-	k.write(dt.size, le64(uint64(len(blob))))
+	if dt.size != 0 {
+		k.write(dt.size, le64(uint64(len(blob))))
+	}
 	k.write(dt.end, le64(base+uint64(len(blob))))
 	k.write(dt.initialized, le32(1))
+	return base
+}
+
+// makeRootNub makes the root of the service plane as StartIOKit does on a device with a
+// device tree: the tree handed to the kernel as the boot loader hands it, and the platform
+// expert's device made of it and attached as the root. It reports false, having changed
+// nothing, when the kernel or the device does not have what that takes.
+func (k *kextHost) makeRootNub() bool {
+	init := k.platformDeviceInit()
+	if init == 0 {
+		return false
+	}
+	base := k.loadDeviceTree(true)
+	if base == 0 {
+		return false
+	}
 	dev := k.allocClass("IOPlatformExpertDevice")
 	attach := k.virtualMethod(dev, "__ZTV9IOService", "__ZN9IOService6attachEPS_")
 	if dev == 0 || attach == 0 {
