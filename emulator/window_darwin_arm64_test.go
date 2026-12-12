@@ -40,3 +40,27 @@ func TestWindowKeys(t *testing.T) {
 		seen[usage] = code
 	}
 }
+
+// The window's sizes: a pixel of the display's to a pixel of the screen's at 100, the top left
+// corner kept, and no larger or further than the screen has room for.
+func TestWindowFrame(t *testing.T) {
+	visible := cgRect{x: 0, y: 50, w: 4000, h: 3000}
+	old := cgRect{x: 100, y: 1000, w: 800, h: 500}
+	top := old.y + old.h
+	for _, percent := range []int{50, 100} {
+		got := windowFrame(percent, 2, old, visible)
+		if want := pgWidth / 2 * float64(percent) / 100; got.w != want || got.h != pgHeight/2*float64(percent)/100 || got.x != old.x || got.y+got.h != top {
+			t.Errorf("%d%%: %+v", percent, got)
+		}
+	}
+	small := cgRect{x: 0, y: 50, w: 1000, h: 3000}
+	for _, percent := range []int{0, 200} {
+		got := windowFrame(percent, 2, old, small)
+		if got.w < small.w-0.01 || got.w > small.w+0.01 || got.h < small.w*pgHeight/pgWidth-0.01 || got.h > small.w*pgHeight/pgWidth+0.01 || got.x > small.x+0.01 || got.y < small.y || got.y+got.h > small.y+small.h {
+			t.Errorf("%d%% on a narrow screen: %+v", percent, got)
+		}
+	}
+	if got := windowFrame(100, 1, old, cgRect{}); got.w != pgWidth || got.h != pgHeight {
+		t.Errorf("with no screen known: %+v", got)
+	}
+}

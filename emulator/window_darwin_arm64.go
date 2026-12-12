@@ -77,6 +77,32 @@ func windowPlace(x, y, width, height float64) (float64, float64, bool) {
 	return x / width, 1 - y/height, true
 }
 
+// windowSizes are the sizes the window's menu offers, as QuickTime Player's does: a pixel of the
+// display's to so many hundredths of one of the screen's, and 0 for as large as the screen has
+// room for.
+var windowSizes = []struct {
+	title   string
+	percent int
+}{{"Half Size", 50}, {"Actual Size", 100}, {"Double Size", 200}, {"Fit to Screen", 0}}
+
+// windowFrame is where the window is to be at a size of windowSizes: its top left corner stays
+// where it is, unless the window would then reach beyond what the screen has free (visible),
+// and a size the screen has no room for is the largest it has room for. scale is how many of
+// the screen's pixels a point is.
+func windowFrame(percent int, scale float64, old, visible cgRect) cgRect {
+	width, height := pgWidth/scale*float64(percent)/100, pgHeight/scale*float64(percent)/100
+	if visible.w > 0 && visible.h > 0 && (percent == 0 || width > visible.w || height > visible.h) {
+		fit := min(visible.w/pgWidth, visible.h/pgHeight)
+		width, height = pgWidth*fit, pgHeight*fit
+	}
+	to := cgRect{x: old.x, y: old.y + old.h - height, w: width, h: height}
+	if visible.w > 0 && visible.h > 0 {
+		to.x = max(visible.x, min(to.x, visible.x+visible.w-width))
+		to.y = max(visible.y, min(to.y, visible.y+visible.h-height))
+	}
+	return to
+}
+
 // pgWindow is the one window, of the one display.
 type pgWindow struct {
 	host                  *pgHost
@@ -105,6 +131,7 @@ var windowState struct {
 	once    sync.Once
 	err     error
 	class   objc.Class
+	frame   objc.Class // the window's own class: one with no title bar that the keyboard can be at
 	msgSend uintptr
 	blocks  []objc.Block
 	mu      sync.Mutex
@@ -181,10 +208,28 @@ func windowLoad() error {
 			}},
 		}
 		for _, name := range []string{"mouseMoved:", "mouseDragged:", "rightMouseDragged:", "otherMouseDragged:",
-			"mouseDown:", "mouseUp:", "rightMouseDown:", "rightMouseUp:", "otherMouseDown:", "otherMouseUp:"} {
+			"mouseUp:", "rightMouseDown:", "rightMouseUp:", "otherMouseDown:", "otherMouseUp:"} {
 			methods = append(methods, objc.MethodDef{Cmd: sel(name), Fn: pointer})
 		}
-		windowState.class, windowState.err = objc.RegisterClass("IpswrunDisplayView", objc.GetClass("NSView"), nil, nil, methods)
+		methods = append(methods,
+			// The window has no title bar to be moved by: a drag with Control and Command held
+			// moves it, and is none of the guest's.
+			objc.MethodDef{Cmd: sel("mouseDown:"), Fn: each(func(w *pgWindow, event objc.ID) {
+				const control, command = 1 << 18, 1 << 20
+				if objc.Send[uint64](event, sel("modifierFlags"))&(control|command) == control|command {
+					w.window.Send(sel("performWindowDragWithEvent:"), event)
+					return
+				}
+				w.pointer(event)
+			})},
+			objc.MethodDef{Cmd: sel("displaySize:"), Fn: each(func(w *pgWindow, item objc.ID) { w.resize(int(objc.Send[int64](item, sel("tag")))) })},
+			objc.MethodDef{Cmd: sel("displayClose:"), Fn: each(func(w *pgWindow, _ objc.ID) { w.window.Send(sel("close")) })})
+		if windowState.class, windowState.err = objc.RegisterClass("IpswrunDisplayView", objc.GetClass("NSView"), nil, nil, methods); windowState.err != nil {
+			return
+		}
+		yes := func(objc.ID, objc.SEL) bool { return true }
+		windowState.frame, windowState.err = objc.RegisterClass("IpswrunDisplayWindow", objc.GetClass("NSWindow"), nil, nil,
+			[]objc.MethodDef{{Cmd: sel("canBecomeKeyWindow"), Fn: yes}, {Cmd: sel("canBecomeMainWindow"), Fn: yes}})
 	})
 	return windowState.err
 }
@@ -236,8 +281,11 @@ func (h *pgHost) openWindow(m *Machine, title string) error {
 		content := cgRect{w: pgWidth / scale, h: pgHeight / scale} // a pixel of the display's to one of the screen's
 		var initWindow func(id objc.ID, sel objc.SEL, content cgRect, style uint64, backing uint64, deferred bool) objc.ID
 		purego.RegisterFunc(&initWindow, windowState.msgSend)
-		const titled, closable, miniaturizable, resizable = 1, 2, 4, 8
-		w.window = initWindow(objc.ID(objc.GetClass("NSWindow")).Send(sel("alloc")), sel("initWithContentRect:styleMask:backing:defer:"), content, titled|closable|miniaturizable|resizable, 2, false)
+		// As QuickTime Player's: no title bar, the display to the window's rounded edge, and a
+		// thin border about it. It is resized at its edges, moved by a drag with Control and
+		// Command held, and closed, minimized and sized from the menu bar.
+		const closable, miniaturizable, resizable = 2, 4, 8
+		w.window = initWindow(objc.ID(windowState.frame).Send(sel("alloc")), sel("initWithContentRect:styleMask:backing:defer:"), content, closable|miniaturizable|resizable, 2, false)
 		var initView func(id objc.ID, sel objc.SEL, frame cgRect) objc.ID
 		purego.RegisterFunc(&initView, windowState.msgSend)
 		w.view = initView(objc.ID(windowState.class).Send(sel("alloc")), sel("initWithFrame:"), content)
@@ -258,7 +306,25 @@ func (h *pgHost) openWindow(m *Machine, title string) error {
 		w.window.Send(sel("setTitle:"), name)
 		w.window.Send(sel("setReleasedWhenClosed:"), false)
 		setSize(w.window, sel("setContentAspectRatio:"), cgPoint{x: pgWidth, y: pgHeight})
-		w.window.Send(sel("setContentView:"), w.view)
+		within := initView(objc.ID(objc.GetClass("NSView")).Send(sel("alloc")), sel("initWithFrame:"), content)
+		within.Send(sel("setWantsLayer:"), true)
+		if edge := within.Send(sel("layer")); edge != 0 {
+			var setNumber func(id objc.ID, sel objc.SEL, to float64)
+			purego.RegisterFunc(&setNumber, windowState.msgSend)
+			var grey func(id objc.ID, sel objc.SEL, white, alpha float64) objc.ID
+			purego.RegisterFunc(&grey, windowState.msgSend)
+			setNumber(edge, sel("setCornerRadius:"), 10)
+			setNumber(edge, sel("setBorderWidth:"), 1)
+			edge.Send(sel("setBorderColor:"), grey(objc.ID(objc.GetClass("NSColor")), sel("colorWithWhite:alpha:"), 0.5, 0.6).Send(sel("CGColor")))
+			edge.Send(sel("setMasksToBounds:"), true)
+		}
+		w.view.Send(sel("setAutoresizingMask:"), 2|16) // as wide and as high as what it is within
+		within.Send(sel("addSubview:"), w.view)
+		w.window.Send(sel("setOpaque:"), false)
+		w.window.Send(sel("setBackgroundColor:"), objc.ID(objc.GetClass("NSColor")).Send(sel("clearColor")))
+		w.window.Send(sel("setHasShadow:"), true)
+		w.window.Send(sel("setContentView:"), within)
+		app.Send(sel("setMainMenu:"), w.menus(app))
 		w.window.Send(sel("setAcceptsMouseMovedEvents:"), true)
 		w.window.Send(sel("setDelegate:"), w.view)
 		app.Send(sel("setDelegate:"), w.view)
@@ -276,6 +342,65 @@ func (h *pgHost) openWindow(m *Machine, title string) error {
 		w.draw() // what the display shows already
 	})
 	return nil
+}
+
+// menus is the program's menu bar: to quit, the sizes of windowSizes, and the window's own
+// items, a window with no title bar having no buttons for them. None has a key of its own:
+// every key typed at the window is the guest's.
+func (w *pgWindow) menus(app objc.ID) objc.ID {
+	sel := objc.RegisterName
+	text := func(of string) objc.ID {
+		return objc.ID(objc.GetClass("NSString")).Send(sel("stringWithUTF8String:"), of+"\x00")
+	}
+	menu := func(title string) objc.ID {
+		return objc.ID(objc.GetClass("NSMenu")).Send(sel("alloc")).Send(sel("initWithTitle:"), text(title))
+	}
+	item := func(in objc.ID, title, action string, target objc.ID, tag int) objc.ID {
+		var does objc.SEL
+		if action != "" {
+			does = sel(action)
+		}
+		it := objc.ID(objc.GetClass("NSMenuItem")).Send(sel("alloc")).Send(sel("initWithTitle:action:keyEquivalent:"), text(title), does, text(""))
+		it.Send(sel("setTarget:"), target)
+		it.Send(sel("setTag:"), tag)
+		in.Send(sel("addItem:"), it)
+		return it
+	}
+	bar := menu("")
+	under := func(title string) objc.ID {
+		sub := menu(title)
+		item(bar, title, "", 0, 0).Send(sel("setSubmenu:"), sub)
+		return sub
+	}
+	own := under("ipswrun")
+	item(own, "Quit ipswrun", "terminate:", app, 0)
+	view := under("View")
+	for _, size := range windowSizes {
+		item(view, size.title, "displaySize:", w.view, size.percent)
+	}
+	window := under("Window")
+	item(window, "Minimize", "miniaturize:", w.window, 0)
+	item(window, "Center", "center", w.window, 0)
+	item(window, "Close", "displayClose:", w.view, 0)
+	window.Send(sel("addItem:"), objc.ID(objc.GetClass("NSMenuItem")).Send(sel("separatorItem")))
+	item(window, "Drag with Control-Command to Move", "", 0, 0)
+	return bar
+}
+
+// resize has the window be of a size of windowSizes (see windowFrame).
+func (w *pgWindow) resize(percent int) {
+	sel := objc.RegisterName
+	var visible cgRect
+	if screen := w.window.Send(sel("screen")); screen != 0 {
+		visible = objc.Send[cgRect](screen, sel("visibleFrame"))
+	}
+	scale := objc.Send[float64](w.window, sel("backingScaleFactor"))
+	if scale < 1 {
+		scale = 1
+	}
+	var setFrame func(id objc.ID, sel objc.SEL, frame cgRect, display, animate bool)
+	purego.RegisterFunc(&setFrame, windowState.msgSend)
+	setFrame(w.window, sel("setFrame:display:animate:"), windowFrame(percent, scale, objc.Send[cgRect](w.window, sel("frame")), visible), true, true)
 }
 
 // draw has the host's framework draw the display's frame into the window. It is called as
