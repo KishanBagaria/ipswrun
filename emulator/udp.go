@@ -549,79 +549,90 @@ func (p *Process) udpTo(s *socket, addr, size uint64, what string, extended bool
 		p.udpStops(s, what+" "+of, []uint64{addr, size})
 		return 0, false, -eNOSYS, true
 	}
+	connect := what == "connect"
+	bound := u.port != 0 && !u.any
 	if !u.six {
-		switch {
-		case size == 8, size == 28 && p.read(addr, 2)[1] == domainSix:
-			return 0, false, -eINVAL, false
-		case size != 16:
-			return stop("with an address of a size that was not measured")
+		// udp_output skips in_pcbladdr when the source address is
+		// already selected. It then uses the port and address directly,
+		// even for a wrong length, wrong family or zero port (udpdest.c).
+		direct := !connect && bound
+		if direct && size < 8 {
+			return stop("with a truncated IPv4 destination and a bound source address")
 		}
-		port, where, family := p.udpWhere(u, addr, size)
+		if !direct && size != 16 {
+			return 0, false, -eINVAL, false
+		}
+		port, where, family := p.udpWhere(u, addr, 8)
 		switch {
-		case family == domainSix:
+		case !direct && family != domainInternet && !(family == 0 && (!connect || extended)):
 			return 0, false, -eAFNOSUPPORT, false
-		case family != domainInternet && !(extended && family == 0):
-			return stop("with an address that says another family of itself")
+		case !direct && port == 0:
+			return 0, false, -eADDRNOTAVAIL, false
 		case where == toElse:
 			return p.udpNowhere(s, addr, what, stop)
-		case where == toAny && what != "connect":
-			// A datagram to no address has no way there and nobody hears it, and the socket
-			// has a port for having tried: as measured on two Macs of different networks
-			// (tests/kernel/sockets/udpany.c). Of a Mac with no network it was not measured.
+		case where == toAny && !connect:
+			// A datagram to no address has no way there and nobody hears it,
+			// and the socket has a port for having tried (udpany.c).
 			p.udpPlaced(s)
 			return 0, false, -eHOSTUNREACH, false
-		case port == 0 && what != "connect":
-			return stop("to the port 0")
-		case port == 0:
-			return 0, false, -eADDRNOTAVAIL, false
 		}
 		return port, true, 0, false
 	}
-	switch {
-	case size == 16:
-		return 0, false, -eINVAL, false
-	case size != 28:
-		return stop("with an address of a size that was not measured")
-	}
-	port, where, family := p.udpWhere(u, addr, size)
-	if what == "connect" && where != toElse && (family == domainSix || family == 0) {
-		// soconnect disconnects the previous peer before udp6_connect
-		// validates the new one. Once selected, the PCB family persists.
-		if u.connected {
-			u.disconnect()
-		}
-		if where == toAny && (u.mapped || u.farOlder) {
-			where = toMapped
-		}
-		if u.far != 0 && u.farOlder != (where == toMapped) {
+
+	// udp6_connect converts mapped destinations before checking sockaddr
+	// size or family. udp6_send checks both before handing off to IPv4.
+	var b [28]byte
+	copy(b[:], p.read(addr, min(size, 28)))
+	port = uint16(b[2])<<8 | uint16(b[3])
+	ip := [16]byte(b[8:24])
+	mapped := [12]byte(ip[:12]) == [12]byte{10: 0xff, 11: 0xff}
+	// An existing IPv4 PCB accepts only mapped addresses. For UDP
+	// reconnects an unspecified destination is converted to ::ffff:0:0
+	// even when the supplied sockaddr was shorter than sockaddr_in6.
+	if connect && !u.only && (u.mapped || u.farOlder) && !mapped {
+		if ip != [16]byte{} {
 			return 0, false, -eINVAL, false
 		}
-		if family == 0 {
-			if where != toMapped {
-				return 0, false, -eAFNOSUPPORT, false
-			}
-			// The mapped address is converted to sockaddr_in before
-			// checking its original family.
-			family = domainSix
+		mapped = true
+	}
+	converted := connect && mapped && !u.only
+	if !converted {
+		if size != 28 {
+			return 0, false, -eINVAL, false
+		}
+		if b[1] != domainSix {
+			return 0, false, -eAFNOSUPPORT, false
 		}
 	}
+	if converted && (bound && !u.mapped || u.far != 0 && !u.farOlder) {
+		return 0, false, -eINVAL, false
+	}
+	if port == 0 && !(mapped && !connect && bound && u.mapped) {
+		return 0, false, -eADDRNOTAVAIL, false
+	}
+	var where int
 	switch {
-	case family != domainSix:
-		return stop("with an address that says another family of itself")
+	case converted && ip == [16]byte{}:
+		where = toMapped
+	case converted && size != 28:
+		if [4]byte(ip[12:]) != [4]byte{127, 0, 0, 1} {
+			return stop("with a nonstandard length and a mapped destination other than loopback")
+		}
+		where = toMapped
+	default:
+		_, where, _ = p.udpWhere(u, addr, size)
+	}
+	switch {
 	case where == toElse:
 		return p.udpNowhere(s, addr, what, stop)
-	case where == toAny && what != "connect": // likewise, but that the socket is given no port for it
+	case where == toAny && !connect:
 		return 0, false, -eHOSTUNREACH, false
-	case where == toMapped && u.only:
-		return stop("to ::ffff:127.0.0.1 by one told to have nothing to do with the older domain")
-	case port == 0: // as measured, of connect and of a send, by one with a port and by one with none, which then still has none
-		return 0, false, -eADDRNOTAVAIL, false
-	case u.port != 0 && !u.any && u.mapped && where != toMapped && what != "connect": // from ::ffff:127.0.0.1 to ::1, as measured
+	case where == toMapped && u.only && connect && !bound:
 		return 0, false, -eHOSTUNREACH, false
-	case u.port != 0 && !u.any && !u.mapped && where == toMapped && what != "connect": // from ::1 to ::ffff:127.0.0.1
+	case !connect && bound && u.mapped && where != toMapped:
+		return 0, false, -eHOSTUNREACH, false
+	case !connect && bound && !u.mapped && where == toMapped:
 		return 0, false, -eADDRNOTAVAIL, false
-	case u.port != 0 && !u.any && u.mapped != (where == toMapped):
-		return stop("by a socket bound in one Internet domain, in the other")
 	}
 	return port, where == toMapped, 0, false
 }
@@ -646,38 +657,38 @@ func (p *Process) udpConnectAddress(s *socket, a []uint64, extended bool) int64 
 	if u.six {
 		want = 28
 	}
-	switch {
-	case a[1] == 0 || a[2] < 2:
-		p.udpStops(s, "connect with no address", a)
-		return -eNOSYS
-	case !extended && !u.six && a[2] == want && p.read(a[1], 2)[1] == 0:
-		if u.host != nil {
-			p.udpStops(s, "connect with an address of no family on an outbound UDP socket", a)
-			return -eNOSYS
+	size := uint32(a[2])
+	if a[1] == 0 {
+		switch {
+		case size > mostOfAddress:
+			return -eNAMETOOLONG
+		case size > 128:
+			return -eFAULT
+		default:
+			return -eINVAL
 		}
-		// Connected no more, and at every address from then on, whatever it was bound to;
-		// what had gone wrong is still to be said: as measured.
-		if u.connected {
-			u.disconnect()
-		}
-		return -eAFNOSUPPORT
 	}
-	if p.m.cfg.Network && a[2] == want {
-		_, where, family := p.udpWhere(u, a[1], a[2])
+	if err := streamDestination(p, a[1], size); err != 0 {
+		return err
+	}
+	// soconnectlocked releases the previous association after copyin
+	// succeeds but before the protocol validates the new destination.
+	if u.connected && u.host == nil {
+		u.disconnect()
+	}
+	if p.m.cfg.Network && uint64(size) == want {
+		_, where, family := p.udpWhere(u, a[1], want)
 		if where == toElse && (!u.six && family == domainInternet || u.six && family == domainSix) {
-			return p.udpOutboundConnect(s, a[1], a[2])
+			return p.udpOutboundConnect(s, a[1], want)
 		}
 	}
 	if u.host != nil {
 		p.udpStops(s, "connect to a local address on an outbound UDP socket", a)
 		return -eNOSYS
 	}
-	port, older, errno, stopped := p.udpTo(s, a[1], a[2], "connect", extended)
+	port, older, errno, stopped := p.udpTo(s, a[1], uint64(size), "connect", extended)
 	switch {
 	case stopped:
-		return -eNOSYS
-	case errno != 0 && u.connected:
-		p.udpStops(s, "connect that fails, of one that is connected", a)
 		return -eNOSYS
 	case errno != 0:
 		return errno
@@ -708,6 +719,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	if flags&messageSkipFilter != 0 {
 		return -ePERM
 	}
+	size = uint64(uint32(size))
 	if err := streamDestination(p, addr, uint32(size)); err != 0 {
 		return err
 	}
@@ -726,7 +738,25 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	case len(data) > int(u.sends) || (!u.six || u.connected && u.farOlder) && len(data) > udpLongest:
 		return -eMSGSIZE
 	case addr != 0 && u.connected:
+		// udp6_send validates the destination before udp6_output
+		// checks for an existing peer. A mapped send uses udp_output.
+		if u.six {
+			if size != 28 {
+				return -eINVAL
+			}
+			b := p.read(addr, 28)
+			if b[1] != domainSix {
+				return -eAFNOSUPPORT
+			}
+			if b[2] == 0 && b[3] == 0 && [12]byte(b[8:20]) != [12]byte{10: 0xff, 11: 0xff} {
+				return -eADDRNOTAVAIL
+			}
+		}
 		return -eISCONN
+	case u.connected && u.only && u.farOlder:
+		// A socket explicitly bound at ::1 can connect to a mapped
+		// address even with IPV6_V6ONLY, but cannot send (udpdest.c).
+		return -eINVAL
 	}
 	if addr != 0 && !u.connected {
 		if n, is := p.udpSendGroup(f, data, addr, size, beside); is {
@@ -782,7 +812,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	for _, r := range held {
 		o := r.udpProto()
 		takes := !o.six && older || o.six && older && (o.mapped || o.any && !o.only) || o.six && !older && !o.mapped
-		if o.six && !o.connected && o.far != 0 {
+		if o.six && !o.only && !o.connected && o.far != 0 {
 			// disconnectx releases the local address but not the PCB's
 			// selected family. Sending to either family remains possible.
 			takes = o.farOlder == older
@@ -1360,7 +1390,7 @@ func (p *Process) udpKeeps(f *socketFD, a []uint64) int64 {
 	case a[1] == levelSix && !u.six: // no option of the newer Internet is one of a socket of the older, as measured of fifteen (tests/kernel/sockets/pktinfo.c)
 		return -eINVAL
 	case boundInterfaceOption(a):
-		return p.setBoundInterface(s, a, u.six, u.mapped || u.six && u.farOlder, u.host != nil)
+		return p.setBoundInterface(s, a, u.six, u.mapped || u.six && !u.only && u.farOlder, u.host != nil)
 	case a[1] != levelSix || !u.six:
 	case a[2] == optionIPv6OldPktInfo:
 		if a[4] != 4 {

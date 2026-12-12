@@ -113,6 +113,7 @@ type tcp struct {
 	// ended says that the other has been told so, and deaf that this end receives no more
 	// by its own word (SHUT_RD): what is then sent to it resets the connection.
 	ended, deaf bool
+	finDeaf     bool // reads already shut when our FIN was acknowledged
 	urgent      tcpUrgent
 	// linger is what a close is to do (SO_LINGER, its two numbers): with the first set and the
 	// second 0, to reset the other. gives is how long a send and a receive wait at most
@@ -308,7 +309,7 @@ const (
 	loneNot   = iota
 	loneNewer // the newer domain alone: it was to go to an address of the newer
 	loneOlder // the older alone: it was to go to ::ffff:127.0.0.1
-	loneWhich // not measured: its address said it was of no family
+	loneWhich // no family supplied: listen accepts IPv6 only (tcplisten.c)
 )
 
 // Where an address a program gives is.
@@ -587,6 +588,26 @@ func (m *Machine) tcpLetGo(s *socket, until time.Time) {
 	}
 }
 
+// tcpAutoPort shares in_pcbbind's automatic range selection between
+// bind, listen and connect. A low range requires privilege even when
+// connect will fail for a destination port of zero (tcplisten.c).
+func (p *Process) tcpAutoPort(t *tcp) (uint16, int64) {
+	var port uint16
+	if t.ports == 2 {
+		if p.uid != 0 {
+			return 0, -ePERM
+		}
+		// limit(unmeasured): root's implicit low TCP ports at listen and connect use the allocator measured for bind, per XNU.
+		port = lowChosen(&p.m.tcpLow, func(port uint16) bool { return p.m.tcpTaken(port, false) })
+	} else {
+		port = p.m.tcpChosen()
+	}
+	if port == 0 {
+		return 0, -eADDRNOTAVAIL
+	}
+	return port, 0
+}
+
 // tcpBind is bind: to 127.0.0.1 or to every address of the machine (0.0.0.0), at a port or at
 // one of the kernel's choosing (0). As measured: a socket that has a name already is EINVAL,
 // a port that is taken EADDRINUSE (see tcpBindable), and an address that is not the
@@ -610,15 +631,9 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 		return -eADDRNOTAVAIL
 	case port != 0 && port < 1024 && p.uid != 0 && where != toAny: // non-wildcard bind below 1024 by non-root: EACCES (wildcard 0.0.0.0/:: succeeds, as measured on macOS 27.2.1 and XNU in_pcbbind)
 		return -eACCES
-	case port == 0 && t.ports == 2 && p.uid != 0: // a port below 1024 is root's to have: as measured
-		return -ePERM
-	case port == 0 && t.ports == 2:
-		if port = lowChosen(&p.m.tcpLow, func(port uint16) bool { return p.m.tcpTaken(port, false) }); port == 0 {
-			return -eADDRNOTAVAIL // every one is taken: from the source
-		}
 	case port == 0:
-		if port = p.m.tcpChosen(); port == 0 {
-			return -eADDRNOTAVAIL // every one is taken: from the source
+		if port, errno = p.tcpAutoPort(t); errno != 0 {
+			return errno
 		}
 	default:
 		switch may, unmeasured := p.m.tcpBindable(s, port, where == toAny, where == toMapped); {
@@ -639,30 +654,28 @@ func (p *Process) tcpBind(s *socket, a []uint64) int64 {
 // one whose connection was refused is EINVAL.
 func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 	switch {
-	case t.host != nil && t.state != tcpConnected:
-		p.unimplemented("listen on a TCP socket that has tried to connect beyond this machine", a)
-		return -eNOSYS
-	case t.state == tcpRefused || t.state == tcpDropped:
+	case t.state == tcpConnecting, t.state == tcpRefused, t.state == tcpDropped:
 		return -eINVAL
-	case t.state == tcpConnected && s.cantSend && s.cantReceive && t.deaf:
-		// listen may succeed after the peer acknowledges a disconnectx FIN.
-		p.unimplemented("listen after both sides of a TCP socket were shut down", a)
-		return -eNOSYS
-	case t.state == tcpConnected: // as measured
-		return -eINVAL
-	case t.state != tcpFresh && t.state != tcpListening:
-		p.unimplemented("listen on a TCP socket that was connected", a)
-		return -eNOSYS
-	case t.mapped, t.lone == loneOlder, t.lone == loneWhich:
-		p.unimplemented("listen on a TCP socket of the newer Internet domain bound to an address of the older, or with a port from a connection to one, or to one of no family, that failed", a)
-		return -eNOSYS
-	case t.port == 0 && t.ports == 2:
-		p.unimplemented("listen on a TCP socket with no name that is to have a port below 1024", a)
+	case t.state == tcpConnected:
+		// solisten rejects an active connection. After soisdisconnected
+		// at FIN_WAIT_2 or TIME_WAIT the socket can listen again but its
+		// foreign address is still set: no new client reaches its queue.
+		if t.host != nil && s.cantSend && s.cantReceive {
+			p.unimplemented("listen after an external TCP connection shut down in both directions", a)
+			return -eNOSYS
+		}
+		if !t.finDeaf && t.waits.IsZero() {
+			return -eINVAL
+		}
+		t.listening, t.backlog = true, clampBacklog(int(int32(a[1])))
+		return 0
+	case t.host != nil:
+		p.unimplemented("listen after an external TCP connect failed before its handshake", a)
 		return -eNOSYS
 	case t.port == 0:
-		port := p.m.tcpChosen()
-		if port == 0 {
-			return -eADDRNOTAVAIL
+		port, errno := p.tcpAutoPort(t)
+		if errno != 0 {
+			return errno
 		}
 		p.m.tcpHold(s, port, true)
 	}
@@ -671,7 +684,8 @@ func (t *tcp) listen(p *Process, s *socket, a []uint64) int64 {
 	}
 	// One of the newer domain at every address, not told otherwise, takes those who connect
 	// by the older too: as measured.
-	at := []tcpSlot{{t.port, t.six}}
+	// A mapped bind or failed mapped connect leaves an IPv4 PCB.
+	at := []tcpSlot{{t.port, t.six && !t.mapped && t.lone != loneOlder}}
 	if t.six && t.any && !t.only && t.lone == loneNot {
 		at = append(at, tcpSlot{t.port, false})
 	}
@@ -807,13 +821,9 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		tried, made = &p.m.tcpTried6, &p.m.tcpMade6
 	}
 	if t.port == 0 {
-		if t.ports == 2 {
-			p.unimplemented("a TCP connection from a socket with no name that is to have a port below 1024", a)
-			return -eNOSYS
-		}
-		chosen := p.m.tcpChosen()
-		if chosen == 0 {
-			return -eADDRNOTAVAIL
+		chosen, errno := p.tcpAutoPort(t)
+		if errno != 0 {
+			return errno
 		}
 		p.m.tcpHold(s, chosen, false)
 	}
@@ -902,11 +912,13 @@ func (p *Process) tcpNowhere(s *socket, a []uint64, familyless bool, said string
 func (p *Process) tcpUnplaced(s *socket, errno int64, lone int) int64 {
 	t := s.tcpProto()
 	if t.port == 0 {
-		if chosen := p.m.tcpChosen(); chosen != 0 {
-			p.m.tcpHold(s, chosen, true)
-			if t.six {
-				t.lone = lone
-			}
+		chosen, problem := p.tcpAutoPort(t)
+		if problem != 0 {
+			return problem
+		}
+		p.m.tcpHold(s, chosen, true)
+		if t.six {
+			t.lone = lone
 		}
 	}
 	return errno
@@ -1009,7 +1021,8 @@ func (p *Process) tcpFlush(s *socket) {
 		t.out = t.out[n:]
 	}
 	if len(t.out) == 0 && t.ending && !t.ended {
-		t.ended = true
+		// limit(diverge): loopback FIN acknowledgement is synchronous. Native listen immediately after SHUT_RDWR can race the ACK.
+		t.ended, t.finDeaf = true, t.deaf
 		peer.tell(true, false)
 		if peer.cantReceive = true; !t.first {
 			t.state = tcpDropped
@@ -1039,7 +1052,7 @@ func (p *Process) tcpClosed(s *socket, waits bool) {
 		p.unimplemented("a close told to linger of a TCP socket with more sent than the other has taken", nil)
 	}
 	switch {
-	case t.listening: // includes a listener disconnected with accepts still pending
+	case t.listening && t.state != tcpConnected: // includes a listener disconnected with accepts still pending
 		for _, end := range t.pending {
 			p.tcpAbort(end)
 		}
@@ -1416,7 +1429,7 @@ func (s *socket) tcpReady(sending bool) bool {
 func (s *socket) tcpPolled(events uint16) uint16 {
 	if t := s.tcpProto(); t.state == tcpConnecting {
 		return 0
-	} else if t.state == tcpDropped && t.listening && len(t.pending) == 0 {
+	} else if t.listening && t.state != tcpListening && len(t.pending) == 0 {
 		return pollHangup
 	} else if t.state == tcpFresh || t.state == tcpListening {
 		if s.tcpReady(false) {

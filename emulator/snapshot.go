@@ -450,6 +450,7 @@ type snapTCP struct {
 	First        bool
 	Ended        bool
 	Deaf         bool
+	FinDeaf      bool
 	Urgent       tcpUrgent
 	Linger       [2]uint32
 	Gives        [2]time.Duration
@@ -2794,8 +2795,9 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 			Hops: pr.hops, Class: pr.class, Hopped: pr.hopped, Stamps: pr.stamps, Service: pr.service,
 			Ports: pr.ports, Port: pr.port, Any: pr.any, Far: pr.far, Out: slices.Clone(pr.out),
 			Ending: pr.ending, First: pr.first, Ended: pr.ended, Deaf: pr.deaf,
-			Urgent: pr.urgent,
-			Linger: pr.linger, Gives: pr.gives, Tos: pr.tos, Traffic: pr.traffic, Failed: pr.failed, Closed: pr.closed,
+			FinDeaf: pr.finDeaf,
+			Urgent:  pr.urgent,
+			Linger:  pr.linger, Gives: pr.gives, Tos: pr.tos, Traffic: pr.traffic, Failed: pr.failed, Closed: pr.closed,
 			WaitsNs: e.relTime(pr.waits), Nodelay: pr.nodelay, Ifscope: pr.ifscope, NoGone: pr.noGone, Reuse: pr.reuse, Share: pr.share,
 			Alive: pr.alive, Keep: pr.keep, Local: slices.Clone(pr.local), Distant: slices.Clone(pr.distant),
 			Beyond:   pr.host != nil && pr.host.s == s,
@@ -5204,8 +5206,9 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 				hops: t.Hops, class: t.Class, hopped: t.Hopped, stamps: t.Stamps, service: t.Service,
 				ports: t.Ports, port: t.Port, any: t.Any, far: t.Far, out: slices.Clone(t.Out),
 				ending: t.Ending, first: t.First, ended: t.Ended, deaf: t.Deaf,
-				urgent: t.Urgent,
-				linger: t.Linger, gives: t.Gives, tos: t.Tos, traffic: t.Traffic, failed: t.Failed, closed: t.Closed,
+				finDeaf: t.FinDeaf,
+				urgent:  t.Urgent,
+				linger:  t.Linger, gives: t.Gives, tos: t.Tos, traffic: t.Traffic, failed: t.Failed, closed: t.Closed,
 				waits: d.absTime(t.WaitsNs), nodelay: t.Nodelay, ifscope: t.Ifscope, noGone: t.NoGone, reuse: t.Reuse, share: t.Share,
 				alive: t.Alive, keep: t.Keep, local: slices.Clone(t.Local), distant: slices.Clone(t.Distant),
 				patience: t.Patience, notSentLowat: t.NotSentLowat, necpUUID: t.NecpUUID, delegatedPID: t.DelegatedPID,

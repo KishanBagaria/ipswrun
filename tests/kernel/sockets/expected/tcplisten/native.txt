@@ -1,0 +1,19 @@
+mode 0 setup 0 port 1 listen 0 repeat 0 v4 0 accept 0 mapped 1 v6 -61
+mode 1 setup -49 port 1 listen 0 repeat 0 v4 0 accept 0 mapped 1 v6 -61
+mode 2 setup -47 port 1 listen 0 repeat 0 v4 -61 v6 0 accept 0 mapped 0
+mode 3 setup -49 port 1 listen 0 repeat 0 v4 -61 v6 0 accept 0 mapped 0
+low v4 listen -1 port 0
+low v4 connect -1 port 0
+low v4 port-zero -1 port 0
+low v6 listen -1 port 0
+low v6 connect -1 port 0
+low v6 port-zero -1 port 0
+live 0 client -22 server -22 after -22 peer -22
+live 1 client -22 server -22 after -22 peer -22
+live 2 client -22 server -22 after 0 peer -22
+poll 16 repeat 0 accept -35 reconnect -61
+live 3 client -22 server -22 after -22 peer -22
+live 4 client -22 server -22 after 0 peer -22
+poll 16 repeat 0 accept -35 reconnect -61
+live 5 client -22 server -22 after 0 peer -22
+poll 16 repeat 0 accept -35 reconnect -61
