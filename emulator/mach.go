@@ -463,11 +463,28 @@ func (p *Process) send(m message) int64 {
 		m.bits, m.remote, m.local, m.id = le.Uint32(body), le.Uint32(body[8:]), le.Uint32(body[12:]), le.Uint32(body[20:])
 	}
 	q := p.destination(m.remote, m.bits&0x1F)
-	if q != nil && q.object != nil {
+	if q != nil && (q.object != nil || q.memory != nil) {
 		// A port of the kernel's: it answers at once, and a request it does not know is one
 		// nothing implements.
 		p.asked = m
-		reply, ok := q.object.request(p, m.id, body)
+		var reply migReply
+		var ok bool
+		if q.memory != nil {
+			switch m.id {
+			case 4900:
+				reply, ok = p.entryPurgeable(q.memory, body), true
+			case 4903:
+				reply, ok = p.entryCounts(q.memory, body), true
+			case 4902:
+				reply, ok = p.memoryOwnership(q.memory, body), true
+			default:
+				p.unknown[unknownMIG{m.id, m.remote, p.uc.reg(regLR)}]++
+				p.unimplemented(fmt.Sprintf("Mach request %d to a memory entry", m.id), []uint64{uint64(m.remote), uint64(m.sendSize)})
+				return sendInvalidDest
+			}
+		} else {
+			reply, ok = q.object.request(p, m.id, body)
+		}
 		p.note("  mach_msg id %d to the kernel's port %#x send %d rcv %d", m.id, m.remote, m.sendSize, m.rcvSize)
 		if reply.refused != 0 {
 			return reply.refused
@@ -1198,9 +1215,11 @@ func (p *Process) may(start, size uint64, prot uint32) bool {
 
 // How mach_make_memory_entry is asked for memory that is not the caller's own as it stands.
 const (
-	memNamedCreate = 0x020000 // new memory, of no address
-	memCopy        = 0x200000 // a copy of the caller's, made now
-	protIsMask     = 0x40     // VM_PROT_IS_MASK: as much of what is asked as the memory allows
+	memLedgerTagged = 0x002000
+	memPurgeable    = 0x040000
+	memNamedCreate  = 0x020000 // new memory, of no address
+	memCopy         = 0x200000 // a copy of the caller's, made now
+	protIsMask      = 0x40     // VM_PROT_IS_MASK: as much of what is asked as the memory allows
 )
 
 // migMakeMemoryEntry (mach_make_memory_entry_64) names a stretch of memory with a port, by which
@@ -1264,7 +1283,18 @@ func migMakeMemoryEntry(p *Process, body []byte) migReply {
 			entry.maxProt = reqProt
 		}
 	case how&memNamedCreate != 0:
+		if how&memPurgeable != 0 && reqProt&protWrite == 0 {
+			return migCode(kernInvalidArg)
+		}
 		if s := p.m.newShared(size); s != nil {
+			s.owner = &memoryOwner{}
+			if how&(memLedgerTagged|memPurgeable) != 0 {
+				s.owner.task = p
+				s.owner.purgeable = how&memPurgeable != 0
+				if how&memLedgerTagged != 0 {
+					s.owner.tag = ledgerDefault
+				}
+			}
 			maxP := reqProt
 			if maxP == 0 {
 				maxP = protAll
@@ -1357,6 +1387,10 @@ func (asker *Process) vmMapInto(p *Process, body []byte) migReply {
 		// The tag is the mapping's to be known by, and memory of nothing that is asked to be let
 		// be emptied (VM_FLAGS_PURGABLE) may be, as vm_allocate's: as measured (macOS 27.2).
 		mapped.tag = uint8(flags >> 24)
+		if mapped.shared != nil && mapped.shared.owner != nil {
+			o := mapped.shared.owner
+			mapped.purgeable, mapped.volatile, mapped.debugEmpty = o.purgeable, o.state, o.debug
+		}
 		if what.name == "vm_map" {
 			mapped.purgeable = flags&2 != 0
 			if mapped.purgeable {
@@ -1718,9 +1752,10 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			p.purgeableInfo(out[96:120])
 		}
 		le.PutUint64(out[144:], p.footprint.Total.balance()) // phys_footprint (rev1)
-		le.PutUint64(out[152:], minAddr)                    // min_address (rev2)
-		le.PutUint64(out[160:], maxAddr)                    // max_address (rev2)
+		le.PutUint64(out[152:], minAddr)                     // min_address (rev2)
+		le.PutUint64(out[160:], maxAddr)                     // max_address (rev2)
 		le.PutUint64(out[168:], p.footprint.Total.Peak)      // ledger_phys_footprint_peak (rev3)
+		p.footprint.putTags(out[:])
 		return counted(out[:words*4])
 	case 0, 8, 9, 14, 24: // no flavours of a Mac's, as measured, and nor is any from 36 on
 		return migCode(kernInvalidArg)

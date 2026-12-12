@@ -1,0 +1,6 @@
+alone writer 6 reader 45
+both ends shared 45 exclusive 45 both locks 45 truncate 45 create 17
+connected writer 45 reader 45 flock 45
+slot reusable 1 no reader 6
+waiting reader 45 no reader 6
+waiting writer 45 no reader 6

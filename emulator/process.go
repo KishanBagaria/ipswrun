@@ -1239,7 +1239,12 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 		}
 		b1 = min(b1, r.start+(limit-r.off))
 	}
-	if r.ioKit {
+	if r.shared != nil && r.shared.owner != nil {
+		source = ownedPage
+		if r.shared.owner.task == nil {
+			source = namedPage
+		}
+	} else if r.ioKit {
 		source = ioKitPage
 	} else if r.purgeable {
 		source = purgeablePage
@@ -1247,7 +1252,7 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 			source = volatilePage
 		}
 	}
-	if r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
+	if source == namedPage || source == ownedPage || r.fileMap || r.ioKit || r.purgeable || source == copiedFilePage || r.kind == fileRegion && anon ||
 		p.pageWise && source == anonymousPage {
 		b0 = addr &^ (pageSize - 1)
 		b1 = min(b0+pageSize, r.end)
@@ -1270,6 +1275,9 @@ func (p *Process) faultPage(addr uint64, writing bool) bool {
 		}
 		b := a
 		for ; b < b1 && !p.isMapped(b); b += pageSize {
+			if source == namedPage || source == ownedPage {
+				r.shared.owner.fault(p, r.off+(b-r.start), writing)
+			}
 			p.enterPage(b/pageSize, source)
 			if b/pageSize == addr/pageSize {
 				delete(p.along, b/pageSize)

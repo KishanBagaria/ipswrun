@@ -14,6 +14,8 @@ const (
 	ioKitPage
 	purgeablePage
 	volatilePage
+	ownedPage
+	namedPage // plain named object, billed to each mapping
 )
 
 // limit(diverge): Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU.

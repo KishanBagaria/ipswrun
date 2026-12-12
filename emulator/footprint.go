@@ -6,6 +6,7 @@ package emulator
 // limit(diverge): Page grabs count guest faults, tables and cached writes, excluding kernel heap, device page lists and external file-cache activity.
 // limit(diverge): Guest purgeable objects are charged per materialized view. XNU can charge a different owner for a shared object.
 type physicalMemory struct {
+	Tags                                                      tagBalances
 	Total                                                     pageLedger
 	Interval, Tables, IOKit, Alternate, Volatile, Nonvolatile uint64
 	Grabs, UPL, DirtyStart, DirtyTime                         uint64
@@ -32,7 +33,7 @@ func (m *physicalMemory) addIOKit(n uint64) {
 
 func (m *physicalMemory) enter(src pageSource) {
 	switch src {
-	case ioKitPage:
+	case ioKitPage, ownedPage:
 		m.Alternate += pageSize
 	case volatilePage:
 		m.Alternate += pageSize
@@ -41,14 +42,14 @@ func (m *physicalMemory) enter(src pageSource) {
 		m.Alternate += pageSize
 		m.Nonvolatile += pageSize
 		m.credit(pageSize)
-	case anonymousPage, copiedFilePage:
+	case anonymousPage, copiedFilePage, namedPage:
 		m.credit(pageSize)
 	}
 }
 
 func (m *physicalMemory) leave(src pageSource) {
 	switch src {
-	case ioKitPage:
+	case ioKitPage, ownedPage:
 		m.Alternate -= pageSize
 	case volatilePage:
 		m.Alternate -= pageSize
@@ -57,7 +58,7 @@ func (m *physicalMemory) leave(src pageSource) {
 		m.Alternate -= pageSize
 		m.Nonvolatile -= pageSize
 		m.Total.Debit += pageSize
-	case anonymousPage, copiedFilePage:
+	case anonymousPage, copiedFilePage, namedPage:
 		m.Total.Debit += pageSize
 	}
 }

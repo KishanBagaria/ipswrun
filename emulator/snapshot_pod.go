@@ -419,21 +419,21 @@ type snapLineage struct {
 type snapRestartable struct{ From, To, Back uint64 }
 
 type snapReclaimRing struct {
-	Addr, Size, Header, Length, Sampled uint64
+	Addr, Size, Header, Length, Sampled, Estimate uint64
 }
 
 func toSnapReclaimRing(r *reclaimRing) *snapReclaimRing {
 	if r == nil {
 		return nil
 	}
-	return &snapReclaimRing{Addr: r.addr, Size: r.size, Header: r.header, Length: r.length, Sampled: r.sampled}
+	return &snapReclaimRing{Addr: r.addr, Size: r.size, Header: r.header, Length: r.length, Sampled: r.sampled, Estimate: r.estimate}
 }
 
 func fromSnapReclaimRing(r *snapReclaimRing) *reclaimRing {
 	if r == nil {
 		return nil
 	}
-	return &reclaimRing{addr: r.Addr, size: r.Size, header: r.Header, length: r.Length, sampled: r.Sampled}
+	return &reclaimRing{addr: r.Addr, size: r.Size, header: r.Header, length: r.Length, sampled: r.Sampled, estimate: r.Estimate}
 }
 
 type snapAttachment struct {

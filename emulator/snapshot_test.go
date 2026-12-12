@@ -209,7 +209,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			dataDir := t.TempDir()
 			m, p := setupTestProcessBacked(t, backend, homeDir, dataDir, "")
 
-			var sharedAddr, fileAddr uint64
+			var sharedAddr, fileAddr, taggedAddr uint64
 			var portName, linkA, linkB uint32
 			var kqID uint64
 			var shmFD uint64
@@ -279,6 +279,14 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				p.findRegion(fileAddr).fileMap = true
 				p.read(fileAddr, 1)
 				p.write(fileAddr+pageSize, []byte{0})
+
+				// A read fault leaves a clean, resident page in the named
+				// object. A second page is first faulted by a zero store.
+				tagged := m.newShared(2 * pageSize)
+				tagged.owner = &memoryOwner{task: p, tag: ledgerMedia}
+				taggedAddr, _ = p.alloc(2*pageSize, allocation{kind: sharedRegion, shared: tagged, name: "memory entry"})
+				p.read(taggedAddr, 1)
+				p.write(taggedAddr+pageSize, []byte{0})
 
 				// 3. Shared memory mapped into guest VA + mmap'd sharedMemory object.
 				sh := m.newSharedUnbounded(pageSize)
@@ -404,9 +412,19 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						vErr = fmt.Errorf("%s lost file page accounting", name)
 						return
 					}
+					o := p2.findRegion(taggedAddr).shared.owner
+					if o == nil || o.task != p2 || o.tag != ledgerMedia || len(o.pages) != 2 || o.pages[0] || !o.pages[pageSize] {
+						vErr = fmt.Errorf("%s lost named memory ownership or page counts", name)
+						return
+					}
 					p2.write(fileAddr+pageSize-1, []byte{0, 0})
 					if p2.externalPages.Debit != p.externalPages.Debit+pageSize || p2.internalPages.Credit != p.internalPages.Credit+pageSize {
 						vErr = fmt.Errorf("%s cross-page copyout charged the wrong pages", name)
+						return
+					}
+					p2.unmap(taggedAddr, taggedAddr+2*pageSize)
+					if p2.footprint.Tags.Charged[ledgerMedia] != 0 || p.footprint.Tags.Charged[ledgerMedia] != 2*pageSize {
+						vErr = fmt.Errorf("%s released named memory from the wrong task", name)
 						return
 					}
 					if !p2.sfiManaged || m2.sfi != m.sfi {

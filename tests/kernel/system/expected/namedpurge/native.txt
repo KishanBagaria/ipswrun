@@ -1,0 +1,19 @@
+plain
+map internal 0 alt 0 footprint +0 -0 purge 0/0 tag 0/0 neural 0/0 total 0
+write internal 65536 alt 65536 footprint +65536 -0 purge 0/65536 tag 0/0 neural 0/0 total 0
+volatile internal 0 alt 0 footprint +0 -65536 purge 65536/-65536 tag 0/0 neural 0/0 total 0
+neural internal 0 alt 0 footprint +0 -0 purge -65536/0 tag 0/0 neural 65536/0 total 0
+nonvolatile internal 0 alt 0 footprint +65536 -0 purge 0/0 tag 0/0 neural -65536/65536 total 0
+clear tag internal 0 alt 0 footprint +65536 -65536 purge 0/65536 tag 0/0 neural 0/-65536 total 0
+drop internal 0 alt 0 footprint +0 -0 purge 0/0 tag 0/0 neural 0/0 total 0
+unmap internal -65536 alt -65536 footprint +0 -65536 purge 0/-65536 tag 0/0 neural 0/0 total 0
+tagged
+map internal 0 alt 0 footprint +0 -0 purge 0/0 tag 0/0 neural 0/0 total 0
+write internal 65536 alt 65536 footprint +65536 -0 purge 0/0 tag 0/65536 neural 0/0 total 0
+volatile internal 0 alt 0 footprint +0 -65536 purge 0/0 tag 65536/-65536 neural 0/0 total 0
+neural internal 0 alt 0 footprint +0 -0 purge 0/0 tag -65536/0 neural 65536/0 total 0
+nonvolatile internal 0 alt 0 footprint +65536 -0 purge 0/0 tag 0/0 neural -65536/65536 total 0
+clear tag internal 0 alt 0 footprint +65536 -65536 purge 0/65536 tag 0/0 neural 0/-65536 total 0
+restore internal 0 alt 0 footprint +65536 -65536 purge 0/-65536 tag 0/65536 neural 0/0 total 0
+unmap internal -65536 alt -65536 footprint +0 -0 purge 0/0 tag 0/0 neural 0/0 total 0
+drop internal 0 alt 0 footprint +0 -65536 purge 0/0 tag 0/-65536 neural 0/0 total 0

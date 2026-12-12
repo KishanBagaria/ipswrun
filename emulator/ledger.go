@@ -194,13 +194,27 @@ func sysLedger(p *Process, a []uint64) int64 {
 					l.Credit = task.footprint.Nonvolatile
 				case "alternate_accounting_compressed", "purgeable_volatile_compress", "purgeable_nonvolatile_compress":
 					l = pageLedger{Peak: math.MaxUint64}
+				case "neural_nofootprint_total":
+					l = task.footprint.Tags.NeuralTotal
+				case "est_reclaimable":
+					// vm_deferred_reclamation_settle_ledger reports the last
+					// accounting sample, even after a synchronous ring flush.
+					if task.ring != nil {
+						l.Credit = task.ring.estimate
+					}
+				case "swapins", "frozen_to_swap":
+					// XNU charges frozen_to_swap only when the compressor's owner changes. No guest task is frozen or swapped out.
+					l.Credit = 0
 				case "internal_compressed":
 					// Guest pages are never transferred to a compressor. Host
 					// compression of the backing store is invisible to the guest.
 					l = pageLedger{}
 				default:
-					p.unimplemented("ledger entry "+name, a)
-					return -eNOSYS
+					var known bool
+					if l.Credit, known = task.footprint.Tags.lookup(name); !known {
+						p.unimplemented("ledger entry "+name, a)
+						return -eNOSYS
+					}
 				}
 				credit, debit, peak = l.Credit, l.Debit, l.Peak
 			}

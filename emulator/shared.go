@@ -25,9 +25,10 @@ const (
 // refers to it: a mapping, an open descriptor, a port that names it, or the name shm_open knows
 // it by.
 type sharedMemory struct {
-	vmID uint32
-	data []byte // a whole number of pages
-	refs int
+	owner *memoryOwner
+	vmID  uint32
+	data  []byte // a whole number of pages
+	refs  int
 	// home is the kexts' address of the memory once the host's graphics devices were shown
 	// it: data is then of the devices' memory, not the memory's own (see gfxAdopt).
 	home uint64
@@ -83,6 +84,10 @@ func (s *sharedMemory) release() {
 }
 
 func (s *sharedMemory) free() {
+	if o := s.owner; o != nil {
+		o.charge(uint64(len(o.pages))*pageSize, false)
+		s.owner = nil
+	}
 	switch {
 	case s.data == nil:
 	case s.home != 0:

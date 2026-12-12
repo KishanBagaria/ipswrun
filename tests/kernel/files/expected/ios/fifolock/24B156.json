@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "alone writer 6 reader 45\nboth ends shared 45 exclusive 45 both locks 45 truncate 45 create 17\nconnected writer 45 reader 45 flock 45\nslot reusable 1 no reader 6\nwaiting reader 45 no reader 6\nwaiting writer 45 no reader 6\n",
+  "version": "27.2.1"
+}

@@ -363,15 +363,19 @@ type snapFD struct {
 }
 
 type snapShared struct {
-	VMID  uint32
-	ID    uint32
-	Size  uint64           // what the memory holds room for, all of it zero but Pages
-	Pages []snapStoreChunk // its pages that are not all zero: most of a mapped file's room is never written
-	Refs  int
-	Mode  uint16
-	UID   uint32
-	GID   uint32
-	Sized bool
+	NamedEntry                      bool
+	OwnerID, LedgerTag, Volatility  uint32
+	Excluded, Purgeable, DebugEmpty bool
+	Resident                        map[uint64]bool
+	VMID                            uint32
+	ID                              uint32
+	Size                            uint64           // what the memory holds room for, all of it zero but Pages
+	Pages                           []snapStoreChunk // its pages that are not all zero: most of a mapped file's room is never written
+	Refs                            int
+	Mode                            uint16
+	UID                             uint32
+	GID                             uint32
+	Sized                           bool
 }
 
 type snapSpan struct {
@@ -3557,6 +3561,13 @@ func (e *snapEncoder) encodeShareds() []snapShared {
 	out := make([]snapShared, len(e.sharedIDs))
 	for s, id := range e.sharedIDs {
 		out[id-1] = snapShared{VMID: s.vmID, ID: id, Size: uint64(len(s.data)), Pages: nonZeroPages(s.data), Refs: s.refs, Mode: s.mode, UID: s.uid, GID: s.gid, Sized: s.sized}
+		if o := s.owner; o != nil {
+			sh := &out[id-1]
+			sh.NamedEntry = true
+			sh.OwnerID, sh.LedgerTag, sh.Volatility = e.procID(o.task), o.tag, o.state
+			sh.Excluded, sh.Purgeable, sh.DebugEmpty = o.excluded, o.purgeable, o.debug
+			sh.Resident = maps.Clone(o.pages)
+		}
 	}
 	return out
 }
@@ -4429,6 +4440,11 @@ func (d *snapDecoder) decode() error {
 		for _, ts := range ps.Threads {
 			th := &thread{id: ts.ThreadNum}
 			d.threads[ts.ID] = th
+		}
+	}
+	for _, sh := range sm.Shared {
+		if sh.NamedEntry {
+			d.shared(sh.ID).owner = &memoryOwner{task: d.proc(sh.OwnerID), tag: sh.LedgerTag, state: sh.Volatility, excluded: sh.Excluded, purgeable: sh.Purgeable, debug: sh.DebugEmpty, pages: maps.Clone(sh.Resident)}
 		}
 	}
 	for _, pt := range sm.Ports {

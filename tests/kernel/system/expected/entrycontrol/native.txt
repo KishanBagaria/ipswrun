@@ -1,0 +1,90 @@
+plain
+created get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+control 99 state 0 result 4 returned 0
+control 3 state 0 result 4 returned 0
+control 0 state -1 result 4 returned -1
+control 0 state 3 result 4 returned 3
+control 0 state 1 result 4 returned 1
+unmapped get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 4 returned 0
+mapped get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+read get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+same get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+write after read get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+sparse get 4 state -1 counts 0 resident 2 dirty 1 swapped 0
+first zero write get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 1 result 4 returned 1
+after volatile get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+unmapped again get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+tagged
+created get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+control 99 state 0 result 4 returned 0
+control 3 state 0 result 4 returned 0
+control 0 state -1 result 4 returned -1
+control 0 state 3 result 4 returned 3
+control 0 state 1 result 4 returned 1
+unmapped get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 4 returned 0
+mapped get 4 state -1 counts 0 resident 0 dirty 0 swapped 0
+read get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+same get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+write after read get 4 state -1 counts 0 resident 1 dirty 0 swapped 0
+sparse get 4 state -1 counts 0 resident 2 dirty 1 swapped 0
+first zero write get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 1 result 4 returned 1
+after volatile get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+unmapped again get 4 state -1 counts 0 resident 3 dirty 2 swapped 0
+purgeable
+created get 0 state 0 counts 0 resident 0 dirty 0 swapped 0
+control 99 state 0 result 4 returned 0
+control 3 state 0 result 4 returned 0
+control 0 state -1 result 4 returned -1
+control 0 state 3 result 4 returned 3
+control 0 state 1 result 0 returned 0
+unmapped get 0 state 1 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 0 returned 1
+mapped get 0 state 0 counts 0 resident 0 dirty 0 swapped 0
+read get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+same get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+write after read get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+sparse get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+first zero write get 0 state 0 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 1 result 0 returned 0
+after volatile get 0 state 1 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 2 result 0 returned 1
+empty get 0 state 2 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 1 result 0 returned 2
+still empty get 0 state 2 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 0 returned 2
+contents after empty 0
+refilled get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+unmapped again get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+control 0 state 2 result 0 returned 0
+empty unmapped get 0 state 2 counts 0 resident 0 dirty 0 swapped 0
+tagged purgeable
+created get 0 state 0 counts 0 resident 0 dirty 0 swapped 0
+control 99 state 0 result 4 returned 0
+control 3 state 0 result 4 returned 0
+control 0 state -1 result 4 returned -1
+control 0 state 3 result 4 returned 3
+control 0 state 1 result 0 returned 0
+unmapped get 0 state 1 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 0 returned 1
+mapped get 0 state 0 counts 0 resident 0 dirty 0 swapped 0
+read get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+same get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+write after read get 0 state 0 counts 0 resident 1 dirty 0 swapped 0
+sparse get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+first zero write get 0 state 0 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 1 result 0 returned 0
+after volatile get 0 state 1 counts 0 resident 3 dirty 2 swapped 0
+control 0 state 2 result 0 returned 1
+empty get 0 state 2 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 1 result 0 returned 2
+still empty get 0 state 2 counts 0 resident 0 dirty 0 swapped 0
+control 0 state 0 result 0 returned 2
+contents after empty 0
+refilled get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+unmapped again get 0 state 0 counts 0 resident 2 dirty 1 swapped 0
+control 0 state 2 result 0 returned 0
+empty unmapped get 0 state 2 counts 0 resident 0 dirty 0 swapped 0

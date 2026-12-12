@@ -1,0 +1,24 @@
+low water send 1, receive 1
+first 0, packets 0, sender pending 0, receiver pending 0
+out of band send -102
+recv 0x1 room 8: -102, flags 0, first byte 0
+without routing 3
+first 3, packets 3, sender pending 0, receiver pending 0
+recv 0x3 room 8: -102, flags 0, first byte 0
+recv 0x42 room 8: 3, flags 0xc2, first byte 97
+first 3, packets 3, sender pending 0, receiver pending 0
+recv 0x40 room 8: 3, flags 0xc0, first byte 97
+first 0, packets 2, sender pending 0, receiver pending 0
+recv 0x40 room 8: 0, flags 0xc0, first byte 0
+first 5, packets 1, sender pending 0, receiver pending 0
+recv 0x40 room 2: 2, flags 0xd0, first byte 100
+first 0, packets 0, sender pending 0, receiver pending 0
+recv 0x40 room 8: -35, flags 0, first byte 0
+send low water -1 length 4: -22, now 1, poll 4 space 1024
+send low water 0 length 4: -22, now 1, poll 4 space 1024
+send low water 4 length 4: 0, now 4, poll 4 space 1024
+send low water 10000 length 4: 0, now 2048, poll 0 space 0
+send low water 9 length 8: 0, now 9, poll 4 space 1024
+send low water 10 length 2: -22, now 9, poll 4 space 1024
+receive low water after shutdown 0
+first 0, packets 0, sender pending 0, receiver pending 0

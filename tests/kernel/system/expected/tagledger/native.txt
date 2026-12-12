@@ -1,0 +1,30 @@
+plain before map 4
+create internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+map internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+write internal 65536 alt 0 footprint +65536 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+unmap internal -65536 alt 0 footprint +0 -65536 tagged 0 excluded 0 media 0 graphics 0 neural 0
+drop internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+tagged before map 0
+create internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+map internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+write internal 65536 alt 65536 footprint +65536 -0 tagged 65536 excluded 0 media 0 graphics 0 neural 0
+default 0 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+media 0 internal 0 alt 0 footprint +65536 -65536 tagged -65536 excluded 0 media 65536 graphics 0 neural 0
+graphics 0 internal 0 alt 0 footprint +65536 -65536 tagged 0 excluded 0 media -65536 graphics 65536 neural 0
+neural 0 internal 0 alt 0 footprint +65536 -65536 tagged 0 excluded 0 media 0 graphics -65536 neural 65536
+unchanged 0 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+network 8 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+zero 4 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+invalid 4 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+excluded 8 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+debug 8 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+invalid flag 4 internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+restore 0 internal 0 alt 0 footprint +65536 -65536 tagged 65536 excluded 0 media 0 graphics 0 neural -65536
+unmap internal -65536 alt -65536 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+drop internal 0 alt 0 footprint +0 -65536 tagged -65536 excluded 0 media 0 graphics 0 neural 0
+tagged before map 0
+create internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+map internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+write internal 65536 alt 65536 footprint +65536 -0 tagged 65536 excluded 0 media 0 graphics 0 neural 0
+drop internal 0 alt 0 footprint +0 -0 tagged 0 excluded 0 media 0 graphics 0 neural 0
+unmap internal -65536 alt -65536 footprint +0 -65536 tagged -65536 excluded 0 media 0 graphics 0 neural 0

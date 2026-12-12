@@ -24,6 +24,7 @@ type reclaimRing struct {
 	header     uint64 // 112 or 128
 	length     uint64 // how many entries it is taken to have
 	sampled    uint64 // when the kernel last looked at how much is in it, in Mach time; none yet at first
+	estimate   uint64 // bytes at that sample, reported as est_reclaimable
 }
 
 // indices is where in the header head, busy and tail are, one after the other: at 80 in the
@@ -225,9 +226,12 @@ func machReclaimAccounting(p *Process, a []uint64) int64 {
 		return kernNotFound
 	}
 	if now := p.m.clock.ticks(); r.sampled == 0 || now >= r.sampled+reclaimPeriod {
-		r.sampled = now
 		counts := r.addr + r.indices() - 16 // how much is in it, and the least there was, before head, busy and tail
-		p.write(counts+8, p.read(counts, 8))
+		current := p.u64(counts)
+		p.write(counts+8, le64(current))
+		// vm_deferred_reclamation_settle_ledger credits the last sample,
+		// unchanged by subsequent entries or explicit flushes (reclaimledger.c).
+		r.sampled, r.estimate = now, current
 	}
 	p.write(a[1], le64(0))
 	if r.header == 128 {

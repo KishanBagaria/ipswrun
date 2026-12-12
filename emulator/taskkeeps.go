@@ -266,6 +266,9 @@ func (p *Process) setPurgeable(object *region, state uint32) {
 		}
 		v.task.uc.forgetTranslations()
 	}
+	if object.shared != nil && object.shared.owner != nil {
+		object.shared.owner.setState(next, debug, pinned)
+	}
 	if next == 2 && object.shared != nil {
 		data := object.shared.data
 		for off := uint64(0); off < uint64(len(data)); off += pageSize {

@@ -60,22 +60,37 @@ func (p *Process) openFifo(id hostFile, mode uint16, flags uint64, path string) 
 	if flags&0x1000000 != 0 { // O_CLOEXEC
 		p.cloexec[n] = true
 	}
-	p.pipeChanged(q) // whoever waited to open the other end has someone now
-	op := &pipeOp{f: f, opening: true, number: n}
-	if _, ok := p.tryOpenFifo(op); ok || flags&nonblock != 0 {
-		return int64(n)
+	// A waiter may close its end immediately if its lock fails. Both
+	// endpoints have already met when we wake it (XNU fifo_open).
+	ready := f.hasFifoPeer() || flags&nonblock != 0
+	p.pipeChanged(q)
+	op := &pipeOp{f: f, opening: true, number: n, flags: flags}
+	if ready {
+		return p.finishOpenFifo(op)
 	}
 	p.current.pipeOp = op
 	p.wait(waitPipe, q.id, time.Time{}, result{})
 	return 0
 }
 
-// tryOpenFifo says whether an open that waits for the other end has it: the descriptor then.
-func (p *Process) tryOpenFifo(op *pipeOp) (int64, bool) {
-	f := op.f.(*pipeFD)
+func (f *pipeFD) hasFifoPeer() bool {
 	q := f.pipe
-	if f.both || f.writing() && q.readers > 0 || !f.writing() && q.writers > 0 {
-		return int64(op.number), true
+	return f.both || f.writing() && q.readers > 0 || !f.writing() && q.writers > 0
+}
+
+func (p *Process) tryOpenFifo(op *pipeOp) (int64, bool) {
+	if !op.f.(*pipeFD).hasFifoPeer() {
+		return 0, false
 	}
-	return 0, false
+	return p.finishOpenFifo(op), true
+}
+
+// open1 calls fifo_advlock only after fifo_open has succeeded. The FIFO
+// refuses both lock kinds, even with O_TRUNC (fifolock.c).
+func (p *Process) finishOpenFifo(op *pipeOp) int64 {
+	if op.flags&(oSharedLock|oExclusiveLock) != 0 {
+		p.closeFD(op.number)
+		return -eNOTSUP
+	}
+	return int64(op.number)
 }

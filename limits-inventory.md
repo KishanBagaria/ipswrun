@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 791 sites across 110 files |
-| Structured `// limit(...)` annotations | 183 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 793 sites across 111 files |
+| Structured `// limit(...)` annotations | 186 |
 | Source-comment epistemic caveats | 206 (83 source-only, 11 sip-off, 21 ios-unmeasured, 90 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -87,7 +87,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/devfd.go`](emulator/devfd.go) | 3 | unimplemented |
 | [`emulator/fileflags.go`](emulator/fileflags.go) | 1 | unimplemented |
 | [`emulator/fileports.go`](emulator/fileports.go) | 1 | unimplemented |
-| [`emulator/files.go`](emulator/files.go) | 14 | unimplemented |
+| [`emulator/files.go`](emulator/files.go) | 13 | unimplemented |
 | [`emulator/fsevents.go`](emulator/fsevents.go) | 12 | unimplemented |
 | [`emulator/gated.go`](emulator/gated.go) | 10 | unimplemented |
 | [`emulator/icmp.go`](emulator/icmp.go) | 9 | unimplemented |
@@ -120,8 +120,9 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 5 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
-| [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
+| [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
+| [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
@@ -494,7 +495,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.datagramSend` | `unimplemented` | a datagram socket told to hold more than 1 MB with this many messages waiting, where the memory they may take was not measured |
 | `Process.datagramSend` | `unimplemented` | a datagram socket with this many messages waiting: whether it has room for more is the kernel's own arithmetic of its buffers, which differs between releases |
 | `Process.datagramSend` | `unimplemented` | a send to a datagram socket asked for in a way that was not measured |
-| `datagrams.getsockopt` | `unimplemented` | getsockopt of a datagram socket other than its kind and its sizes |
+| `datagrams.getsockopt` | `unimplemented` | getsockopt of a local datagram option that was not measured |
 | `datagrams.sendmsg` | `unimplemented` | something beside the bytes of a message sent over a datagram socket |
 | `datagrams.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
 
@@ -530,7 +531,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/files.go</code> (14)</summary>
+<summary><code>emulator/files.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -538,7 +539,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.fcntlCaching` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.fcntlMeasured` | `unimplemented` | fcntl request %d of this kind of descriptor |
 | `Process.mayOpen` | `unimplemented` | open to write of a file that is made up here |
-| `Process.openLocked` | `unimplemented` | an open of a named pipe that asks for a lock |
 | `Process.openLocked` | `unimplemented` | an open that asks for a lock and is to cut to nothing what is no file opened to be written |
 | `Process.permits` | `unimplemented` | whether a directory may be written, of which its access control list says one thing of adding a file and another of adding a directory or taking a name out |
 | `Process.preallocate` | `unimplemented` | room asked ahead (F_PREALLOCATE) for what is no file of the home's or a mount's |
@@ -1063,11 +1063,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/mach.go</code> (4)</summary>
+<summary><code>emulator/mach.go</code> (5)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.machTrap` | `unimplemented` | mach trap %d |
+| `Process.send` | `unimplemented` | Mach request %d to a memory entry |
 | `Process.send` | `unimplemented` | Mach request %d to the kernel (a port of kind %T) |
 | `machTaskNameForPid` | `unimplemented` | task_name_for_pid of launchd, by root |
 | `migTaskInfo` | `unimplemented` | task_info flavor %d |
@@ -1089,6 +1090,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSendmsgX` | `unimplemented` | sendmsg_x of a message that is only partly sent |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x of more than 1024 messages |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
+
+</details>
+
+<details>
+<summary><code>emulator/memoryowner.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.entryCounts` | `unimplemented` | mach_memory_entry_get_page_counts of a non-named object |
+| `Process.entryPurgeable` | `unimplemented` | mach_memory_entry_purgable_control VM_PURGABLE_DEBUG_FAULT |
 
 </details>
 
@@ -1874,6 +1885,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | the reason a process is ended with by another (terminate_with_payload) is not kept: what waits for it or reads its crash sees a plain SIGKILL |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | a control character in the text of a bundle's XML Info.plist, which Apple's parser keeps, is left out of what is read of it |
 | `diverge` | [`emulator/build.go`](emulator/build.go) | an app's job that is to wait for a debugger (WaitForDebugger, which a Mac's launchd starts suspended) is started running |
+| `diverge` | [`emulator/datagrams.go`](emulator/datagrams.go) | Local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | Restore-image read hints warm at most one block synchronously. Darwin can schedule longer ranges asynchronously. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | SEEK_HOLE and SEEK_DATA see a contiguous system file because the image reader does not expose sparse extents. |
 | `diverge` | [`emulator/files.go`](emulator/files.go) | devfs statfs reports zero f_blocks/f_files. |
@@ -1896,6 +1908,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | task kernel memory counts the guest's materialized mappings without XNU's nested shared cache tables or large kernel heap allocations. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
+| `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
 | `diverge` | [`emulator/pageaccount.go`](emulator/pageaccount.go) | Page ledgers count materialized guest mappings. Prefetch of adjacent image pages, fork copies and guest cache mappings can differ from XNU. |
@@ -2005,6 +2018,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/mach.go`](emulator/mach.go) | TASK_POWER_INFO reports CPU time without wakeup attribution to hardware or timer bins. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
+| `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |
 | `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
@@ -2212,7 +2226,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/containers.go`](emulator/containers.go) | Whether a program without the entitlement is kept from a container's files was not measured where the protection is on, and here it is not. |
 | [`emulator/datagrams.go`](emulator/datagrams.go) | What it holds is what it was told to (SO_RCVBUF), and the memory eight times that, as measured of 4096 to 1 MB; of more, where the source has the memory stop growing, the memory was not measured. |
 | [`emulator/files.go`](emulator/files.go) | Elsewhere EACCES, which was not measured. |
-| [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: a named pipe, and cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
+| [`emulator/files.go`](emulator/files.go) | Not measured, and stopping: cutting what is no file of the home's or a mount's opened to be written, which the kernel refuses or allows before it asks for the lock. |
 | [`emulator/files.go`](emulator/files.go) | Nothing where the place was not measured. |
 | [`emulator/files.go`](emulator/files.go) | What was not measured, of a request or of a kind of descriptor, stops. |
 | [`emulator/files.go`](emulator/files.go) | as a write where it is; by the source, not measured |

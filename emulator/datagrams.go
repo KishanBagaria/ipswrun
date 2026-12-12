@@ -18,13 +18,16 @@ import "time"
 // message can take and the most agree; where they do not, the run stops and says so.
 
 const (
-	datagramMost   = 2048  // the most bytes in one message (SO_SNDBUF)
-	datagramRoom   = 4096  // the bytes a socket holds, addresses counted (SO_RCVBUF)
-	datagramMemory = 32768 // the memory they may take: eight times that
-	bufferLeast    = 256   // what a buffer takes at least, of the two sizes the source has
-	bufferMost     = 512   // and at most
-	clusterSize    = 2048  // the larger buffer for many bytes
-	messageShort   = 0x10  // MSG_TRUNC: the message was longer than the room for it
+	datagramMost        = 2048   // the most bytes in one message (SO_SNDBUF)
+	datagramRoom        = 4096   // the bytes a socket holds, addresses counted (SO_RCVBUF)
+	datagramMemory      = 32768  // the memory they may take: eight times that
+	bufferLeast         = 256    // what a buffer takes at least, of the two sizes the source has
+	bufferMost          = 512    // and at most
+	clusterSize         = 2048   // the larger buffer for many bytes
+	messageShort        = 0x10   // MSG_TRUNC: the message was longer than the room for it
+	datagramOOB         = 1      // MSG_OOB
+	datagramDontRoute   = 4      // MSG_DONTROUTE
+	optionDatagramCount = 0x1112 // SO_NUMRCVPKT
 
 	eCONNRESET = 54
 	eNOBUFS    = 55
@@ -166,20 +169,40 @@ func (d *datagrams) getsockopt(p *Process, f *socketFD, a []uint64) int64 {
 		}
 	case optionSendSize:
 		value = datagramMost
+	case optionToRead: // SO_NREAD counts data in the first record only.
+		if len(d.messages) != 0 {
+			value = uint32(len(d.messages[0].data))
+		}
+	case optionDatagramCount:
+		value = uint32(len(d.messages))
+	case optionToSend: // uipc_send puts each record directly in the receiver's queue.
+	case optionSendLeast:
+		value = uint32(max(d.least, 1))
+	case optionReceiveLeast:
+		value = uint32(truth(!f.sock.cantReceive))
 	case optionReceiveSize:
 		value = datagramRoom
 		if d.takes != 0 || f.sock.cantReceive {
 			value = uint32(d.takes)
 		}
 	default:
-		p.unimplemented("getsockopt of a datagram socket other than its kind and its sizes", a)
+		p.unimplemented("getsockopt of a local datagram option that was not measured", a)
 		return -eNOSYS
 	}
 	return p.writeSockOptU32(a, value)
 }
 
 func (d *datagrams) setsockopt(p *Process, f *socketFD, a []uint64) int64 {
-	if ret, ok := d.setsockoptCommon(p, f, a, 0); ok {
+	// sosetopt accepts at least four bytes and caps SO_SNDLOWAT at
+	// this socket's own high-water mark (localdgopts.c).
+	if a[1] == levelSocket && a[2] == optionSendLeast && a[4] > 4 {
+		a[4] = 4
+	}
+	if ret, ok := d.setsockoptCommon(p, f, a, datagramMost); ok {
+		if ret == 0 && a[2] == optionSendLeast && d.sendSpace(f.sock) >= d.least {
+			f.sock.tell(false, true)
+			p.socketChanged(f.sock)
+		}
 		return ret
 	}
 	if a[1] == levelSocket && a[2] == optionReceiveSize {
@@ -212,9 +235,24 @@ func (d *datagrams) ioctl(p *Process, f *socketFD, a []uint64) int64 {
 	return d.localIoctl(p, f, uint32(d.bytes), a)
 }
 
+// sowriteable and filt_sowrite_common take the smaller of local send
+// space and peer receive space. An error bypasses the peer check.
+// limit(diverge): Local datagram write readiness uses the peer byte budget when the kernel's mbuf accounting may leave less space.
+func (d *datagrams) sendSpace(s *socket) int {
+	if s.cantSend || d.reset || d.to == nil {
+		return datagramMost
+	}
+	q := d.to.proto.(*datagrams)
+	room := q.takes
+	if room == 0 && !d.to.cantReceive {
+		room = datagramRoom
+	}
+	return max(0, min(datagramMost, room-q.bytes))
+}
+
 func (d *datagrams) ready(s *socket, sending bool) bool {
 	if sending {
-		return s.cantSend || d.reset || d.to == nil || !d.to.cantReceive
+		return d.sendSpace(s) >= max(1, d.least)
 	}
 	return s.cantReceive || len(d.messages) > 0 || d.reset
 }
@@ -250,10 +288,7 @@ func (d *datagrams) filtered(s *socket, filter int16, least int64) (int64, bool,
 		}
 		return data, false, least, true
 	}
-	if !d.ready(s, true) {
-		return 0, false, 1, true
-	}
-	return datagramMost, s.cantSend, 1, true
+	return int64(d.sendSpace(s)), s.cantSend, int64(max(1, d.least)), true
 }
 
 func (d *datagrams) writeUnreadable(p *Process, f *socketFD, _ []uint64) int64 {
@@ -372,7 +407,12 @@ func (p *Process) datagramClosed(s *socket) {
 func (p *Process) datagramSend(f *socketFD, data []byte, flags, addr, size uint64) int64 {
 	s := f.sock
 	d := s.proto.(*datagrams)
-	if flags&^(messageDontWait|messageNoSignal) != 0 {
+	// sosend rejects MSG_OOB on datagrams. MSG_DONTROUTE has no
+	// routing table to bypass in the local domain.
+	if flags&datagramOOB != 0 {
+		return -eOPNOTSUPP
+	}
+	if flags&^(messageDontWait|messageNoSignal|datagramDontRoute) != 0 {
 		p.unimplemented("a send to a datagram socket asked for in a way that was not measured", []uint64{flags})
 		return -eNOSYS
 	}
@@ -456,7 +496,12 @@ func (p *Process) datagramReceive(f *socketFD, op *pipeOp) int64 {
 	for _, s := range op.into {
 		op.room += s.size
 	}
-	if op.flags&^(messagePeek|messageDontWait) != 0 {
+	if op.flags&datagramOOB != 0 { // uipc_usrreq.c has no pru_rcvoob
+		return -eOPNOTSUPP
+	}
+	// soreceive waits for the remaining bytes of MSG_WAITALL only on
+	// non-atomic protocols. A local datagram still ends at one record.
+	if op.flags&^(messagePeek|messageDontWait|messageWaitAll) != 0 {
 		p.unimplemented("a receive from a datagram socket asked for in a way that was not measured", []uint64{op.flags})
 		return -eNOSYS
 	}

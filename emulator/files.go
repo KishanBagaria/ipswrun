@@ -2062,7 +2062,7 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 	if n >= 0 && flags&oClofork != 0 && p.current.state == runnable {
 		p.noFork(uint64(n), true)
 	}
-	if n >= 0 && locks {
+	if n >= 0 && locks && p.current.state == runnable { // a waiting FIFO checks its lock on wake
 		return p.openLocked(uint64(n), flags, cuts != 0)
 	}
 	return n
@@ -2079,19 +2079,11 @@ const (
 // asked for; an open told not to wait is EAGAIN where another has it, and nothing is open; one
 // that waits is given its descriptor when it has the lock; and a file to be cut to nothing is
 // cut only then, the file that was opened whatever has its name by then. Not measured, and
-// stopping: a named pipe, and cutting what is no file of the home's or a mount's opened to be
+// stopping: cutting what is no file of the home's or a mount's opened to be
 // written, which the kernel refuses or allows before it asks for the lock.
 func (p *Process) openLocked(n, flags uint64, cuts bool) int64 {
-	_, pipe := p.fds[n].(*pipeFD)
 	hf, host := p.fds[n].(*hostFileFD)
-	switch {
-	case p.current.state != runnable || pipe:
-		if p.current.state == runnable {
-			p.closeFD(n)
-		}
-		p.unimplemented("an open of a named pipe that asks for a lock", []uint64{flags})
-		return -eNOSYS
-	case cuts && (!host || hf.device() || hf.accessMode() == 0):
+	if cuts && (!host || hf.device() || hf.accessMode() == 0) {
 		p.closeFD(n)
 		p.unimplemented("an open that asks for a lock and is to cut to nothing what is no file opened to be written", []uint64{flags})
 		return -eNOSYS
