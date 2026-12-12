@@ -2,7 +2,7 @@ package emulator
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -1442,23 +1442,6 @@ func sysGetdtablesize(p *Process, _ []uint64) int64 { return int64(p.fdLimit()) 
 // every run and every machine. A Mac's is its platform UUID (see sysGethostuuid).
 var hostUUID = [16]byte{0x1F, 0x5A, 0xE3, 0x70, 0x9C, 0x42, 0x4D, 0x1B, 0x8E, 0x6D, 0x49, 0x50, 0x53, 0x57, 0x52, 0x4E}
 
-// bootSession is what a kernel makes up each time it boots to tell that boot from any other
-// (kern.bootsessionuuid): here the one boot there is, the same on every run.
-var bootSession = func() string {
-	u := sha256.Sum256([]byte("ipswrun boot session"))
-	u[6], u[8] = u[6]&0x0F|0x40, u[8]&0x3F|0x80 // a random UUID, as a kernel's is
-	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:16]))
-}()
-
-// sandboxSentinel is what the Sandbox kext makes up each time it boots, ".sb-" and eight hex
-// digits (security.mac.sandbox.sentinel, measured on macOS 27.2.1; the iPad's Sandbox has the
-// same): libsystem_sandbox names the temporary files of an atomic write after it, which is how
-// the keychain writes its files. Here the one boot there is, the same on every run.
-var sandboxSentinel = func() string {
-	u := sha256.Sum256([]byte("ipswrun sandbox sentinel"))
-	return fmt.Sprintf(".sb-%x", u[:4])
-}()
-
 // sysGethostuuid is the machine's UUID: as xnu's gethostuuid has it (sys_generic.c, by
 // IOBSDGetPlatformUUID), the platform device's IOPlatformUUID, read from its text. That is the
 // device's own when it has an identity (--identity, or an iOS-family device's made-up one), so
@@ -1586,20 +1569,15 @@ func (t *thread) selfID() uint64 { return 0x4242 + uint64(t.id) }
 
 func sysThreadSelfid(p *Process, a []uint64) int64 { return int64(p.current.selfID()) }
 
-// sysGetentropy is reproducible, but never repeats: corecrypto's health checks reject identical
-// blocks. Darwin caps a single call at 256 bytes and answers more with EINVAL (xnu's randomdev.c,
-// and measured on macOS 27.2.1).
+// XNU randomdev.c fills up to 256 bytes from the kernel RNG and
+// copies them out. Each request draws from the host cryptographic RNG.
 func sysGetentropy(p *Process, a []uint64) int64 {
 	if a[1] > 256 {
 		return -eINVAL
 	}
-	var out []byte
-	for uint64(len(out)) < a[1] {
-		p.entropy++
-		sum := sha256.Sum256(fmt.Appendf(nil, "ipswrun entropy %d", p.entropy))
-		out = append(out, sum[:]...)
-	}
-	p.write(a[0], out[:a[1]])
+	out := make([]byte, a[1])
+	rand.Read(out)
+	p.write(a[0], out)
 	return 0
 }
 
@@ -4075,7 +4053,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.cpusubtype": n(uint64(p.cpuSubtype())), "hw.cpu64bit_capable": n(1), "hw.cachelinesize": n(128), "hw.packages": n(1),
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
 			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
-			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
+			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
 			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID), "kern.maxfilesperproc": n(maxFD),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
@@ -4087,10 +4065,13 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.optional.neon": n(1), "hw.optional.armv8_1_atomics": n(lse), "hw.optional.armv8_crc32": n(crc),
 			"hw.optional.arm.FEAT_LSE": n(lse), "hw.optional.arm.FEAT_CRC32": n(crc), "hw.optional.AdvSIMD": n(1),
 			"hw.optional.arm.AdvSIMD": n(1), "security.mac.lockdown_mode_state": n(0), "kern.development": n(0),
-			"security.mac.sandbox.sentinel": sandboxSentinel,
-			"vm.user_wire_limit":            p.userWireLimit(), "vm.global_user_wire_limit": p.userWireLimit(),
+			"vm.user_wire_limit": p.userWireLimit(), "vm.global_user_wire_limit": p.userWireLimit(),
 			"vm.global_no_user_wire_amount": uint64(guestMemory) - p.userWireLimit(),
 			"vm.vm_page_free_target":        n(4000), "kern.memorystatus_level": n(50), // half free, as host_statistics says
+		}
+		if p.m != nil {
+			p.sysctls["kern.bootsessionuuid"] = p.m.bootIdentity.Session
+			p.sysctls["security.mac.sandbox.sentinel"] = p.m.bootIdentity.Sentinel
 		}
 		// The board, as the restore image's build manifest names it (J274AP), and less its suffix.
 		board := os("board", "")

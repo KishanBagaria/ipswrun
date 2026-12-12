@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 736 sites across 121 files |
-| Structured `// limit(...)` annotations | 246 |
+| Structured `// limit(...)` annotations | 247 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1908,6 +1908,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/avp_aes.go`](emulator/avp_aes.go) | VirtualMac2,1 AES security register records hardware-key disable bits without consulting them. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties a guest sets on its keyboard or trackpad are not kept. |
 | `diverge` | [`emulator/avp_hid.go`](emulator/avp_hid.go) | the properties are serialized in this order and without the ID attributes |
+| `diverge` | [`emulator/bootentropy.go`](emulator/bootentropy.go) | Older snapshots have no executable boot hash salt. A new salt on load cannot reproduce hashes in already running processes. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ALTLINK and uncached write block size are readable but do not change host filesystem behavior. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Low-space and reserve access policies are recorded, but host free-space allocation still applies. |

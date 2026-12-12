@@ -36,6 +36,7 @@ type Machine struct {
 	framer         frameSharer
 	coalitions     uint64                         // how many coalitions launchd has made for what it started (see newCoalitions)
 	nfsExports     []nfsExport                    // offline default exports in kernel list order
+	bootIdentity   bootIdentity                   // shared by all processes until the next boot
 	necpIDKey      [32]byte                       // per-boot application ID key (necp_client.go)
 	workIntervals  uint64                         // how many work intervals have been made (see workintervals.go)
 	coalitionsHeld map[uint64]bool                // the coalitions held in the background (see sysCoalitionPolicy)
@@ -456,6 +457,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, traceState: newTraceState(cfg.Trace, cfg.TraceFilter), stopWatch: sw, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
+	m.bootIdentity = newBootIdentity()
 	m.initNecpIDKey()
 	for i := range m.mounts {
 		mt := &m.mounts[i]

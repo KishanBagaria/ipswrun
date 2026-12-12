@@ -5,3 +5,6 @@ ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
 $(BIN)/bastion $(BIN)/nobastion: LIBS = -lsandbox
+
+# XNU supplies executable_boothash only with a code directory.
+$(BIN)/bootentropy: LIBS = -Wl,-adhoc_codesign

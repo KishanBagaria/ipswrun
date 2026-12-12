@@ -53,6 +53,7 @@ dirtyledger	tests/kernel/system	macos,ios
 purgeledger	tests/kernel/system	macos,ios
 footledger	tests/kernel/system	macos,ios
 boot	tests/kernel/system	macos,ios
+bootentropy	tests/kernel/system	macos,ios
 kernelnames	tests/kernel/system	macos,ios
 sysctlwrite	tests/kernel/system	macos,ios
 eventcopy	tests/kernel/system	macos

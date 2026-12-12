@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "same session 1, same sentinel 1, same signed image hash 1\nnew guard 1, second byte zero 1, new entropy 1\n",
+  "version": "27.2.1"
+}

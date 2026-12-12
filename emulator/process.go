@@ -606,7 +606,6 @@ type Process struct {
 	missing      []*missingCall     // in the order first made
 	oids         []string
 	sysctls      map[string]any
-	entropy      int
 	stdout       strings.Builder
 	stderr       strings.Builder
 	usage        usage            // what the process has used of the machine (see usage.go)
@@ -1817,6 +1816,7 @@ func (p *Process) load(argv, env []string) error {
 		return fmt.Errorf("guest executable: %w", err)
 	}
 	p.textOff = textOff
+	var rawHash [20]byte
 	cdhash := ""
 	image, _, _ := p.loadMachO(exe, "guest", 0)
 	p.platformID = machoPlatform(image)
@@ -1835,7 +1835,8 @@ func (p *Process) load(argv, env []string) error {
 			// hash it knows, cut to 20 bytes. dyld checks it against the launch closures the
 			// shared cache has for the system's own executables, and uses one only if it matches.
 			if r := slices.Index([]uint8{1, 3, 2, 4}, uint8(directory.Header.HashType)); r > rank && len(directory.CDHash) >= 40 {
-				if _, err := hex.DecodeString(directory.CDHash); err == nil {
+				if raw, err := hex.DecodeString(directory.CDHash); err == nil {
+					rawHash = [20]byte(raw)
 					rank, cdhash = r, directory.CDHash[:40]
 				}
 			}
@@ -1847,14 +1848,15 @@ func (p *Process) load(argv, env []string) error {
 	}
 	// The kernel's own strings, in a Mac's order where it has them: those the libraries erase
 	// once read (the guard, the entropy, and the first thread's port) before others that stay.
-	apple := []string{"executable_path=" + p.path, "", "", "", "stack_guard=0x5a17c0de5a17c000", "malloc_entropy=0x1122334455667788,0x8877665544332211", "ptr_munge=0x7a3c5e9b1d2f4a68",
+	guard, malloc, munge := execEntropy()
+	apple := []string{"executable_path=" + p.path, "", "", "", guard, malloc, munge,
 		fmt.Sprintf("main_stack=%#x,%#x,%#x,%#x", uint64(stackTop), uint64(stackSize), uint64(stackTop), uint64(stackSize)),
 		fmt.Sprintf("executable_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(exeInode)),
 		fmt.Sprintf("dyld_file=%#x,%#x", uint64(fsTypeAPFS<<32|deviceID), uint64(dyldInode))}
 	if cdhash != "" { // an executable with no code signature has none
-		apple = append(apple, "executable_cdhash="+cdhash)
+		apple = append(apple, "executable_cdhash="+cdhash, "executable_boothash="+p.m.bootIdentity.executableHash(rawHash))
 	}
-	apple = append(apple, "executable_boothash="+strings.Repeat("22", 20), fmt.Sprintf("th_port=%#x", mainThreadPort), "arm64e_abi=os", "ptrauth_disabled=1", "dyld_flags=0x0")
+	apple = append(apple, fmt.Sprintf("th_port=%#x", mainThreadPort), "arm64e_abi=os", "ptrauth_disabled=1", "dyld_flags=0x0")
 	// The strings are at the top of the stack, as a Mac's kernel lays them (tests/kernel/proc/stacktop.c):
 	// the first of its own, which names the program, the arguments, the environment and the
 	// rest of its own, each run of them starting a multiple of 8 above the first and the last

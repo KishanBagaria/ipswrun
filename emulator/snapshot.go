@@ -976,7 +976,6 @@ type snapProcess struct {
 
 	Log           []string
 	SysctlsGob    []byte
-	Entropy       int
 	Stdout        string
 	Stderr        string
 	UsageUser     time.Duration
@@ -1390,6 +1389,7 @@ type snapshotMachine struct {
 	AskedOfUser       map[string]bool
 	Coalitions        uint64
 	NFSExports        []nfsExport
+	BootIdentity      bootIdentity
 	NecpIDKey         [32]byte
 	WorkIntervals     uint64
 	CoalitionsHeld    map[uint64]bool
@@ -1985,6 +1985,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		AskedOfUser:       maps.Clone(m.askedOfUser),
 		Coalitions:        m.coalitions,
 		NFSExports:        slices.Clone(m.nfsExports),
+		BootIdentity:      m.bootIdentity,
 		NecpIDKey:         m.necpIDKey,
 		WorkIntervals:     m.workIntervals,
 		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
@@ -3109,7 +3110,6 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		DispatchQOffset: p.dispatchQOffset,
 		Log:             slices.Clone(p.log),
 		SysctlsGob:      sysBytes,
-		Entropy:         p.entropy,
 		Stdout:          p.stdout.String(),
 		Stderr:          p.stderr.String(),
 		UsageUser:       p.usage.user,
@@ -3933,6 +3933,9 @@ func LoadSnapshot(dir string) (*Snapshot, error) {
 	if st.Magic != snapshotMagic {
 		return nil, fmt.Errorf("unsupported snapshot magic %q", st.Magic)
 	}
+	if st.BootIdentity.Session == "" {
+		st.BootIdentity = legacyBootIdentity()
+	}
 
 	var (
 		pageData   []byte
@@ -4169,6 +4172,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		clock:                clk,
 		coalitions:           s.state.Coalitions,
 		nfsExports:           slices.Clone(s.state.NFSExports),
+		bootIdentity:         s.state.BootIdentity,
 		necpIDKey:            s.state.NecpIDKey,
 		workIntervals:        s.state.WorkIntervals,
 		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),
@@ -5934,7 +5938,6 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.log = slices.Clone(ps.Log)
 	p.unknown = map[unknownMIG]int{}
 	p.sysctls = sysMap
-	p.entropy = ps.Entropy
 	p.stdout.WriteString(ps.Stdout)
 	p.stderr.WriteString(ps.Stderr)
 	p.usage = usage{events: ps.TaskEvents, wakes: ps.Wakes, writes: ps.Writes, user: ps.UsageUser, system: ps.UsageSys, minor: ps.UsageMinor, major: ps.UsageMajor, peak: ps.UsagePeak}
