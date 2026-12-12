@@ -14,9 +14,9 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 102 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 713 sites across 116 files |
-| Structured `// limit(...)` annotations | 208 |
-| Source-comment epistemic caveats | 182 (73 source-only, 11 sip-off, 20 ios-unmeasured, 77 unmeasured, 1 untested) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 710 sites across 114 files |
+| Structured `// limit(...)` annotations | 210 |
+| Source-comment epistemic caveats | 181 (73 source-only, 11 sip-off, 20 ios-unmeasured, 76 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -66,7 +66,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | File | Sites | Kinds |
 | --- | ---: | --- |
 | [`dyldcache/cache.go`](dyldcache/cache.go) | 1 | unsupported |
-| [`emulator/acls.go`](emulator/acls.go) | 2 | unimplemented |
+| [`emulator/acls.go`](emulator/acls.go) | 3 | unimplemented |
 | [`emulator/aio.go`](emulator/aio.go) | 1 | unimplemented |
 | [`emulator/amfi.go`](emulator/amfi.go) | 1 | unimplemented |
 | [`emulator/apfsctl.go`](emulator/apfsctl.go) | 6 | unimplemented |
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 1 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 1 | unimplemented |
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
-| [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
+| [`emulator/localsockets.go`](emulator/localsockets.go) | 3 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 4 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
@@ -160,15 +160,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | 13 | unimplemented |
 | [`emulator/searchfs.go`](emulator/searchfs.go) | 2 | unimplemented |
 | [`emulator/selfcounts.go`](emulator/selfcounts.go) | 1 | unimplemented |
-| [`emulator/semaphores.go`](emulator/semaphores.go) | 1 | unimplemented |
-| [`emulator/shared.go`](emulator/shared.go) | 1 | unimplemented |
 | [`emulator/signals.go`](emulator/signals.go) | 7 | unimplemented |
 | [`emulator/sockets.go`](emulator/sockets.go) | 8 | unimplemented |
 | [`emulator/spawn.go`](emulator/spawn.go) | 6 | unimplemented |
 | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | 6 | unimplemented |
 | [`emulator/sysvshm.go`](emulator/sysvshm.go) | 1 | unimplemented |
 | [`emulator/taskkeeps.go`](emulator/taskkeeps.go) | 1 | unimplemented |
-| [`emulator/tcp.go`](emulator/tcp.go) | 33 | unimplemented |
+| [`emulator/tcp.go`](emulator/tcp.go) | 32 | unimplemented |
 | [`emulator/telemetry.go`](emulator/telemetry.go) | 1 | unimplemented |
 | [`emulator/terminals.go`](emulator/terminals.go) | 18 | unimplemented |
 | [`emulator/threadidentity.go`](emulator/threadidentity.go) | 1 | unimplemented |
@@ -192,12 +190,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/acls.go</code> (2)</summary>
+<summary><code>emulator/acls.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.evaluateACL` | `unimplemented` | an access control list's entry for a user, or a group the process is not in, of which opendirectoryd would say whether it is who asks |
+| `Process.aclDirectoryMode` | `unimplemented` | restoring the backing directory mode after an ACL-authorized name change |
 | `Process.evaluateACL` | `unimplemented` | an access control list's entry of generic rights |
+| `Process.evaluateACL` | `unimplemented` | an access control list's identifier requiring opendirectoryd to resolve membership |
 
 </details>
 
@@ -1029,14 +1028,13 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/localsockets.go</code> (4)</summary>
+<summary><code>emulator/localsockets.go</code> (3)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `localBase.getsockoptCommon` | `unimplemented` | getsockopt of an option that was not measured |
 | `localStream.getsockopt` | `unimplemented` | getsockopt of an option that was not measured |
 | `localStream.setsockopt` | `unimplemented` | setsockopt of an option that was not measured |
-| `localStream.tryReceive` | `unimplemented` | partial stream receive with MSG_WAITALL or MSG_WAITSTREAM and peek or nonblocking mode |
 
 </details>
 
@@ -1523,24 +1521,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/semaphores.go</code> (1)</summary>
-
-| Function | Kind | Message |
-| --- | --- | --- |
-| `sysSemUnlink` | `unimplemented` | sem_unlink of a semaphore made with a mode that lets others write or run it |
-
-</details>
-
-<details>
-<summary><code>emulator/shared.go</code> (1)</summary>
-
-| Function | Kind | Message |
-| --- | --- | --- |
-| `sysShmOpen` | `unimplemented` | shm_open with O_TRUNC of memory that has no size yet |
-
-</details>
-
-<details>
 <summary><code>emulator/signals.go</code> (7)</summary>
 
 | Function | Kind | Message |
@@ -1618,7 +1598,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/tcp.go</code> (33)</summary>
+<summary><code>emulator/tcp.go</code> (32)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1627,13 +1607,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpClosed` | `unimplemented` | a lingering close with unsent data on an external TCP socket |
 | `Process.tcpConnectData` | `unimplemented` | SO_OOBINLINE on an external TCP connection |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from a loopback-bound socket |
+| `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine from fe80::1%lo0 |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection beyond this machine to an address of no family |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection to a port that a socket has and does not listen at, or that has as many waiting as it takes |
 | `Process.tcpConnectData` | `unimplemented` | a TCP connection within this machine from a socket that has tried to connect beyond it |
-| `Process.tcpConnectData` | `unimplemented` | a TCP socket bound in one Internet domain and connected in the other |
-| `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to an address of no family that is not ::1 or ::ffff:127.0.0.1 |
 | `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain connected to its own port, which a Mac connects to itself |
-| `Process.tcpConnectData` | `unimplemented` | a TCP socket of the newer Internet domain with a port from a connection that failed, connected in the other domain |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket that was not measured |
 | `Process.tcpGetsockopt` | `unimplemented` | getsockopt of a TCP socket whose connection is on its way, but for what went wrong |
 | `Process.tcpGetsockopt` | `unimplemented` | what TCP says of a connection (TCP_INFO, TCP_CONNECTION_INFO) in state %d %s, which was not measured |
@@ -1644,6 +1622,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Process.tcpSet` | `unimplemented` | setsockopt SO_DELEGATED_UUID by root/entitled |
 | `Process.tcpSet` | `unimplemented` | setsockopt of a TCP socket that was not measured |
 | `Process.tcpTrySend` | `unimplemented` | a send of more than a TCP socket holds to one that is closed |
+| `Process.tcpWhere` | `unimplemented` | <what> of a TCP link-local address outside lo0 |
 | `Process.tcpWhere` | `unimplemented` | <what> of a TCP socket with an unmeasured mapped or scoped address |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket for its connection (SIOCGCONNINFO), where what TCP says of it is not known |
 | `tcp.ioctl` | `unimplemented` | ioctl of a TCP socket that was not measured |
@@ -1904,13 +1883,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
 | `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
+| `divergence` | [`emulator/acls.go`](emulator/acls.go) | macOS ACL checks lack supplementary groups known only to opendirectoryd. |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the host's graphics devices see the memory of a kext's buffers and of tasks at the physical addresses a kext gives them, and not the kernel's own heap or stacks: a kext that gave them an address there would have it read as memory nothing has written |
 | `divergence` | [`emulator/avp_gfx.go`](emulator/avp_gfx.go) | the paravirtualized GPU and IOSurface mapper are the host's (macOS 15.2 and later, by a part of its ParavirtualizedGraphics framework that Apple does not declare) on another host a kext that touches them stops the run, and a snapshot is not taken of a machine that has used them |
 | `divergence` | [`emulator/build.go`](emulator/build.go) | the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are |
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked |
-| `divergence` | [`emulator/files.go`](emulator/files.go) | adding or removing a name skips the parent directory's ACL. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
@@ -2024,6 +2003,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/protection.go`](emulator/protection.go) | fsctl FSIOC_SET_PACKAGE_EXTS (the endings of packages' names, which lsd sets) is from the kernel's source (bsd/vfs/vfs_syscalls.c, set_package_extensions_table) and was not measured: it needs an entitlement no probe can have |
 | `unmeasured` | [`emulator/resolveprefix.go`](emulator/resolveprefix.go) | the /.nofollow and /.resolve prefixes were measured on macOS 27.2.1 alone and are taken on every release and platform; an older kernel may not have /.resolve |
 | `unmeasured` | [`emulator/resources.go`](emulator/resources.go) | a resource a kext names only in pieces, or that a kext outside the kernelcache publishes, is taken as a program's to publish. |
+| `unmeasured` | [`emulator/semaphores.go`](emulator/semaphores.go) | denied sem_unlink follows XNU. Probing a denial would leave an undeletable semaphore on the measuring host. |
+| `unmeasured` | [`emulator/shared.go`](emulator/shared.go) | POSIX IPC permission checks for other users and root follow XNU. shmstate.c measures the creator and group fallback. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
@@ -2033,7 +2014,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/tcp.go`](emulator/tcp.go) | root's implicit low TCP ports at listen and connect use the allocator measured for bind, per XNU. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
-| `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
+| `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | vm_region share modes for file mappings and the shared cache have not been measured. |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | an application's drawing interval (CA_CLIENT) was measured of a program run by hand, which the kernel's source says macOS marks as ignored for a process that is no application: its flags read back as asked, and a daemon's were not measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | what root, or a program with an entitlement that names work intervals, is let make (every kind, WindowServer's CA_RENDER_SERVER among them) is the kernel's source's: only a user's were measured |
 | `unmeasured` | [`emulator/workintervals.go`](emulator/workintervals.go) | work intervals are answered on every release as macOS 27.2 answers them: which a user may make was measured there alone, and the kernel's source of older releases was not read for it |
@@ -2180,7 +2161,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (77)</summary>
+<summary>Other unmeasured (76)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2238,7 +2219,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | A path with a link in it on that volume was not measured, and stops. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | SANDBOX_EXTENSION_CANONICAL: a path that is not the file's own as it is written is refused, of a link on the way (/tmp) and of a step up (/private/tmp/../tmp), as measured. One relative, or with a letter of another case, was not measured. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | Taken to be ESRCH too, and not measured: a pid no process has. |
-| [`emulator/semaphores.go`](emulator/semaphores.go) | The source asks its mode of the caller as if it were what is wanted, which was not measured: it would leave a semaphore on the measuring Mac until it restarts. |
 | [`emulator/signals.go`](emulator/signals.go) | how many clusters of processors, and kinds of count that were not measured |
 | [`emulator/spawn.go`](emulator/spawn.go) | Another thread that waits for what there is now no child to tell of is told so, as the source has it (the wait is begun again, and finds none): not measured. |
 | [`emulator/spawn.go`](emulator/spawn.go) | the marks go with the descriptors (not measured: what F_GETFD says of one after) |
