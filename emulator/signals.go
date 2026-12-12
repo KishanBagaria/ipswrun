@@ -15,9 +15,9 @@ import (
 // the one it set aside for signals, with what the handler is told, and the thread goes on in
 // libc's trampoline, which calls the handler and gives the kernel the frame back (sigreturn) for
 // the thread to go on where it was. A signal is taken by a thread when it comes back from the
-// kernel, and a thread that waits in a call a signal interrupts is brought back for it. No thread
-// is ever taken off the CPU, so one that makes no system call takes no signal either. What a
-// Mac's kernel does was measured with tests/kernel/signals/signals.c and tests/kernel/signals/handlers.c.
+// kernel, and a thread that waits in a call a signal interrupts is brought back for it. A running
+// thread can also take a signal at preemption or on a multicore guest exit.
+// See tests/kernel/signals/{signals,handlers,cputimers}.c for native measurements.
 
 const (
 	sigAbort = 6

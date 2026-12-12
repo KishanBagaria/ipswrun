@@ -616,6 +616,12 @@ func (m *Machine) mcRunThreadLocked(cpuID int, c *vmVCPU, p *Process, t *thread,
 		if m.mcDone || p.exited || p.stopped || p.inKextRPC || !t.canRun() {
 			return
 		}
+		// A remote signal can kick us between markEnterGuest and run,
+		// skipping dispatchExit. Serving timers can also queue a signal
+		// after the syscall check. Deliver before resetting the kick.
+		if len(p.pending) != 0 && (!takeSignals() || p.stopped || !t.canRun()) {
+			return
+		}
 		now := m.clock.now()
 		limit, settling := m.mcRunLimitLocked(), m.procs[0].exited
 		if !now.Before(limit) || m.mcTimedOut.Load() {
