@@ -1379,17 +1379,8 @@ func sysSetlogin(p *Process, a []uint64) int64 {
 	return errno
 }
 
-// sysGetdtablesize is how many descriptors the process may have: its soft limit, or the system's
-// limit for a process if that is lower. That one (kern.maxfilesperproc) is not known here, and is
-// no lower than the most descriptors the kernel was ever built to give a process.
-func sysGetdtablesize(p *Process, a []uint64) int64 {
-	soft := p.rlimit(rlimitNofile)[0]
-	if soft > maxFD {
-		p.unimplemented("getdtablesize with a limit above the system's own", a)
-		return -eINVAL
-	}
-	return int64(soft)
-}
+// XNU uses proc_limitgetcur_nofile for getdtablesize and fdalloc alike.
+func sysGetdtablesize(p *Process, _ []uint64) int64 { return int64(p.fdLimit()) }
 
 // hostUUID is the machine's identifier when its device has none (IOPlatformUUID): the same on
 // every run and every machine. A Mac's is its platform UUID (see sysGethostuuid).
@@ -3339,7 +3330,7 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 // ---- sysctl ----
 
 var sysctlMIBs = map[[2]int32]string{
-	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
+	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 29}: "kern.maxfilesperproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
 	{6, 1}: "hw.machine", {6, 2}: "hw.model", {6, 3}: "hw.ncpu", {6, 7}: "hw.pagesize", {6, 24}: "hw.memsize",
 	{6, 25}: "hw.activecpu", {6, 26}: "hw.target", {6, 27}: "hw.product", {6, 5}: "hw.physmem", {6, 4}: "hw.byteorder",
@@ -3403,8 +3394,10 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	if about < 0 && p.ipcsName(s) {
 		return p.ipcsSysctl(s, oldp, oldlenp, newp, newlen, a)
 	}
-	if about < 0 && newp != 0 && onlyRead(s) {
-		return -ePERM
+	if about < 0 && newp != 0 {
+		if err := p.checkSysctlWrite(s, a); err != 0 {
+			return err
+		}
 	}
 	switch about {
 	case 1:
@@ -3516,6 +3509,7 @@ var sysctlFormats = map[string]struct {
 	"hw.target":                                 {0x84e00003, "A"},
 	"hw.targettype":                             {0x81e00003, "A"},
 	"kern.argmax":                               {0x81e00002, "I"},
+	"kern.maxfilesperproc":                      {0xc0e00002, "I"},
 	"kern.maxproc":                              {0xc0e00002, "I"},
 	"kern.maxprocperuid":                        {0xc0e00002, "I"},
 	"kern.hostid":                               {0xc1e00002, "I"},
@@ -3570,6 +3564,23 @@ var sysctlFormats = map[string]struct {
 	"vm.vm_page_free_target":                    {0x80e00002, "I"},
 }
 
+// These writable limits lack CTLFLAG_ANYBODY. kern_newsysctl.c checks
+// proc_suser before dispatching a write to the handler.
+func (p *Process) checkSysctlWrite(name string, args []uint64) int64 {
+	if onlyRead(name) {
+		return -ePERM
+	}
+	switch name {
+	case "kern.maxfilesperproc", "kern.maxproc", "kern.maxprocperuid":
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("sysctl write "+name, args)
+		return -eNOSYS
+	}
+	return 0
+}
+
 // onlyRead is whether a sysctl is one that is only read (no CTLFLAG_WR in its kind), which
 // refuses a new value before anything else: by xnu's source, and as measured of kern.bootuuid
 // and kern.bootsessionuuid on macOS 27.2.1.
@@ -3583,8 +3594,10 @@ func sysSysctlbyname(p *Process, a []uint64) int64 {
 	if p.ipcsName(name) {
 		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
 	}
-	if a[4] != 0 && onlyRead(name) {
-		return -ePERM
+	if a[4] != 0 {
+		if err := p.checkSysctlWrite(name, a); err != 0 {
+			return err
+		}
 	}
 	return p.sysctlOut(name, a[2], a[3])
 }
@@ -3938,7 +3951,7 @@ func (p *Process) sysctlValue(name string) (any, bool) {
 			"hw.nperflevels": n(1), "hw.perflevel0.logicalcpu": n(ncpu), "hw.perflevel0.physicalcpu": n(ncpu),
 			"hw.perflevel0.logicalcpu_max": n(ncpu), "hw.perflevel0.physicalcpu_max": n(ncpu), "hw.machine": "arm64", "hw.model": os("model", "Macmini9,1"), "hw.product": os("model", "Macmini9,1"),
 			"kern.ostype": "Darwin", "kern.osrevision": n(199506), "kern.bootsessionuuid": bootSession, "kern.hostname": "emu.local", "kern.argmax": n(1 << 20), "kern.hostid": n(0), "kern.wq_max_threads": n(512),
-			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID),
+			"kern.maxproc": n(maxProc), "kern.maxprocperuid": n(maxProcPerUID), "kern.maxfilesperproc": n(maxFD),
 			"kern.usrstack64": n(stackTop), "kern.safeboot": n(0), "kern.ngroups": n(16),
 			"kern.secure_kernel": n(0), "kern.bootargs": "", "kern.osvariant_status": n(osVariantMac), "kern.willshutdown": n(0),
 			// All supported guest executables are native arm64.

@@ -50,6 +50,8 @@ const (
 	tcpUnconnected = 131072
 	tcpLeast       = 2048 // SO_SNDLOWAT
 
+	tcpInitialRTTVar = 250 // TCP_INFO.tcpi_rttvar on fresh and listening sockets (tcpinfo.c)
+
 	firstChosenPort = 49152 // where the ports the kernel chooses begin (net.inet.ip.portrange.first)
 	// How long a port stays taken after the connection that had it has ended, for the end
 	// that ended it first: this long from when the other ended too, and that long while the
@@ -1633,13 +1635,13 @@ func tcpInfo(t *tcp, option uint64) ([]byte, bool) {
 	}
 	if !whole {
 		b := make([]byte, 112)
-		for at, v := range map[int]uint32{0: listens, 4: 2, 16: segment, 20: 0x3fffc000, 24: 10 * segment, 48: 250} {
+		for at, v := range map[int]uint32{0: listens, 4: 2, 16: segment, 20: 0x3fffc000, 24: 10 * segment, 48: tcpInitialRTTVar} {
 			le.PutUint32(b[at:], v)
 		}
 		return b, true
 	}
 	b := make([]byte, 424)
-	for at, v := range map[int]uint32{0: 0x200 | listens, 12: segment, 16: segment, 28: 250, 36: 0x3fffc000, 40: 10 * segment, 60: listens, 296: 1, 300: 1, 416: ^uint32(0), 420: ^uint32(0)} {
+	for at, v := range map[int]uint32{0: 0x200 | listens, 12: segment, 16: segment, 28: tcpInitialRTTVar, 36: 0x3fffc000, 40: 10 * segment, 60: listens, 296: 1, 300: 1, 416: ^uint32(0), 420: ^uint32(0)} {
 		le.PutUint32(b[at:], v)
 	}
 	return b, true

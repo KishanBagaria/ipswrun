@@ -1,4 +1,4 @@
-// Matrix only. The isolated machine has just the two UDP sockets below.
+// Matrix only. The isolated machine has just the UDP and TCP sockets below.
 // Never run on a host: an unrestricted statistics subscription is system-wide.
 #include <netinet/in.h>
 #include <stdint.h>
@@ -20,8 +20,10 @@ struct header { uint64_t context; uint32_t kind; uint16_t size, flags; };
 struct report {
 	struct header h;
 	uint64_t ref, events, rx_packets, rx_bytes, tx_packets, tx_bytes;
-	unsigned char other[80];
+	unsigned char other[76];
+	uint32_t rttvar;
 };
+struct added { struct header h; uint64_t ref; unsigned provider, reserved; };
 static int fd;
 static int ask(uint32_t kind, uint64_t ref) {
 	struct { struct header h; uint64_t ref; } q = {{77, kind, sizeof q}, ref};
@@ -36,7 +38,7 @@ static int success(void) {
 
 static int show(const struct report *r) {
 	if (r->h.kind != 10004 || r->h.size != sizeof *r || r->h.flags || r->events ||
-	    memcmp(r->other, (unsigned char[80]){0}, 80)) return 1;
+	    memcmp(r->other, (unsigned char[76]){0}, 76) || r->rttvar) return 1;
 	printf("context %llu source %llu: received %llu packets %llu bytes, sent %llu packets %llu bytes\n",
 	    r->h.context, r->ref, r->rx_packets, r->rx_bytes, r->tx_packets, r->tx_bytes);
 	return 0;
@@ -59,7 +61,7 @@ int main(int argc, char **argv) {
 	    watch = {.h = {77, 1002, sizeof watch}, .provider = 4};
 	if (send(fd, &watch, sizeof watch, 0) != sizeof watch) return 1;
 	for (int index = 1; index <= 2; index++) {
-		struct { struct header h; uint64_t ref; unsigned provider, reserved; } a;
+		struct added a;
 		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
 		    a.ref != index || a.provider != 4) return 1;
 	}
@@ -72,7 +74,38 @@ int main(int argc, char **argv) {
 	if (ask(1004, UINT64_MAX) || recv(fd, r, sizeof r, MSG_DONTWAIT) != sizeof r ||
 	    show(r) || show(r+1) || success()) return 1;
 	close(fd);
-	close(rx);
-	close(tx);
+	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
+	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
+	watch.filter = 4 | 8 | 16; // cellular, Wi-Fi and wired
+	if (send(fd, &watch, sizeof watch, 0) != sizeof watch) return 1;
+	struct added a;
+	for (int index = 1; index <= 2; index++) {
+		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
+		    a.ref != index || a.provider != 4) return 1;
+	}
+	if (success() || ask(1004, UINT64_MAX) || success()) return 1;
+	watch.filter = 0;
+	watch.provider = 2;
+	if (send(fd, &watch, sizeof watch, 0) != sizeof watch || success()) return 1;
+	int tcp = socket(AF_INET, SOCK_STREAM, 0);
+	if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
+	    a.ref != 3 || a.provider != 2) return 1;
+	for (int listening = 0; listening <= 1; listening++) {
+		if (listening && listen(tcp, 1)) return 1;
+		struct report expected = {.h = {0, 10004, sizeof expected}, .ref = 3, .rttvar = 250 << 4};
+		if (ask(1004, UINT64_MAX) || recv(fd, r, sizeof r, MSG_DONTWAIT) != sizeof expected ||
+		    memcmp(r, &expected, sizeof expected) || success()) return 1;
+		printf("TCP listening %d, initial RTT variance %u\n", listening, r->rttvar);
+	}
+	for (int index = 1; index <= 2; index++) {
+		struct { struct header h; uint64_t ref; } removed;
+		if (close(index == 1 ? rx : tx) ||
+		    recv(fd, &removed, sizeof removed, MSG_DONTWAIT) != sizeof removed ||
+		    removed.h.kind != 10002 || removed.h.flags != 16 || removed.h.context ||
+		    removed.h.size != sizeof removed || removed.ref != index) return 1;
+		printf("filtered UDP source %llu removed\n", removed.ref);
+	}
+	close(fd);
+	close(tcp);
 	return 0;
 }

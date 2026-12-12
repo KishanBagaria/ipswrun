@@ -37,7 +37,7 @@ func TestLedgerUnmodeledData(t *testing.T) {
 			n                     uint32
 		}{
 			{0, uint64(p.pid), out, 0, 0},
-			{1, uint64(p.pid), out, count, 2},
+			{1, uint64(p.pid), out, count, 4},
 			{2, out, count, 0, 6},
 			{4, uint64(p.pid), out, count, 0x7fffffff},
 		} {
@@ -94,4 +94,27 @@ func TestProcessCeiling(t *testing.T) {
 	if p.processLimitReached() {
 		t.Error("per-user limit applied to root")
 	}
+}
+
+func TestTaskKernelMemory(t *testing.T) {
+	p := &Process{mapped: make(map[uint64]struct{})}
+	check := func(tables uint64) {
+		t.Helper()
+		if private, shared := p.taskKernelMemory(); private != tables*pageSize || shared != 0 {
+			t.Errorf("private %d shared %d, want %d tables", private, shared, tables)
+		}
+	}
+	p.mapped[commPage/pageSize] = struct{}{}
+	check(0)
+	p.mapTaskPage(1)
+	p.mapTaskPage(2)
+	check(2)
+	p.mapTaskPage(1 << 25 / pageSize)
+	check(3)
+	p.mapTaskPage(1 << 39 / pageSize)
+	check(5)
+	delete(p.mapped, 1<<39/pageSize)
+	check(4)
+	p.mapTaskPage(1 << 39 / pageSize)
+	check(5)
 }

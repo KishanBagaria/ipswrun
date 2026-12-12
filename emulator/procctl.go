@@ -273,12 +273,14 @@ func (p *Process) defaultTaskMemlimitMB() int32 {
 // sysMemorystatusControl is memorystatus_control(command, pid, flags, buffer, size), by which
 // daemons ask of and set how processes are ended when memory is short. It is root's, or a
 // program's with the entitlement for it: any other is refused (EPERM), as the source has it
-// and as measured of three commands. What those two are told, and the three commands the
-// source lets anyone ask (whether a process may be frozen), stop.
+// and as measured on macOS. Freeze preference and frozen status skip that permission check.
 func sysMemorystatusControl(p *Process, a []uint64) int64 {
 	const entitlement = "com.apple.private.memorystatus"
-	may := p.uid == 0 || strings.Contains(p.entitlements, entitlement)
+	value, _ := p.targetEntitlements().get(entitlement)
+	may := p.uid == 0 || value == true
 	switch command := uint32(a[0]); {
+	case (command == 1 || command == 35) && may:
+		return p.memoryPriority(command, uint32(a[1]), a[3], a[4], a)
 	case command == 8 && may:
 		// MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES (8): returns memorystatus_memlimit_properties_t
 		// (16 bytes) or memorystatus_memlimit_properties2_t (24 bytes) for pid, per XNU
@@ -394,7 +396,7 @@ func sysMemorystatusControl(p *Process, a []uint64) int64 {
 			return int64(mb)
 		}
 		return 1<<31 - 1 // INT32_MAX
-	case command == 18 || command == 19 || command == 24, p.uid == 0, strings.Contains(p.entitlements, entitlement):
+	case command == 18 || command == 19 || command == 24, may:
 		p.unimplemented(fmt.Sprintf("memorystatus_control command %d", command), a)
 		return -eNOSYS
 	}

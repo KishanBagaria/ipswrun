@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "ceiling agrees 1 format c0e00002/I\nabove ceiling kept 1 table capped 1 fcntl 22\nzero table 0 existing read 1\nopen cache 24 device 24 missing 24\ndup 24 bad 9 fcntl 22 dup2 9\nfull cache 24 dup 24\ncache used last slot 1 next dup 24\nchild inherited 20 cache open ok\nspawn cache open 24\n",
+  "version": "27.2.1"
+}

@@ -272,7 +272,7 @@ func TestMemorystatusAndProcessPolicy(t *testing.T) {
 		if x0, carry, _ := p.trap(msNum, 9, uint64(p.pid), 0, 0, 0); !carry || x0 != ePERM {
 			t.Errorf("unentitled memorystatus 9 = carry:%v x0:%d, want EPERM", carry, x0)
 		}
-		p.entitlements = "<key>com.apple.private.memorystatus</key><true/>"
+		p.entitlements = "<plist><dict><key>com.apple.private.memorystatus</key><true/></dict></plist>"
 		if x0, carry, _ := p.trap(msNum, 9, uint64(p.pid), 0, 0, 0); carry || x0 != 0 {
 			t.Errorf("entitled memorystatus 9 = carry:%v x0:%d", carry, x0)
 		}
@@ -1196,7 +1196,7 @@ func TestMemorystatusManaged(t *testing.T) {
 				t.Errorf("memorystatus %d = carry:%v x0:%d, want EINVAL", command, carry, x0)
 			}
 		}
-		p.entitlements = "<key>com.apple.private.memorystatus</key><true/>"
+		p.entitlements = "<plist><dict><key>com.apple.private.memorystatus</key><true/></dict></plist>"
 		for _, step := range []struct {
 			command, pid, flags, want uint64
 			fails                     bool

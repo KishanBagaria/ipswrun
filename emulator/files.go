@@ -2128,12 +2128,14 @@ func (p *Process) openLocked(n, flags uint64, cuts bool) int64 {
 }
 
 func (p *Process) openPath(path string, flags, mode uint64) int64 {
-	// The shared cache's own files are not held to the limit: dyld opens them here, one
-	// after another, where a Mac's kernel has the cache mapped before a program starts and no
-	// descriptor is spent on it; a process with a low limit starts there, as measured
-	// (ulimit -n 20; sh -c 'ulimit -n').
-	if _, cache := p.cachePaths[p.absolute(path)]; p.full() && !cache {
-		return -eMFILE
+	if p.full() {
+		// During startup dyld opens the cache files to populate the empty
+		// shared region. A Mac already has it mapped, spending no descriptors.
+		// Spawn file actions run before the child gets a turn. Those opens
+		// and all opens after mapping still cost a slot (nofilelimit.c).
+		if _, cache := p.cachePaths[p.absolute(path)]; p.m.running != p || p.slideSet || !cache {
+			return -eMFILE
+		}
 	}
 	if n, ok := p.descriptorAt(path); ok {
 		return p.openDescriptor(n, flags)
@@ -2354,6 +2356,9 @@ func (p *Process) tooLarge(length uint64) int64 {
 	return 0
 }
 
+// XNU starts maxfilesperproc at OPEN_MAX. bsd_scale_setup changes it
+// only at scales above 2, and the guest's 8 GiB gives a scale of 2.
+// limit(unmeasured): kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases.
 const maxFD = 10240
 
 const openExec = 0x40000000 // O_EXEC: with O_DIRECTORY, to search a directory and not read it (O_SEARCH)
@@ -2403,7 +2408,8 @@ func sysSync(p *Process, a []uint64) int64 {
 	return 0
 }
 
-// fdLimit is the first descriptor number a process may not have: RLIMIT_NOFILE's soft limit.
+// fdLimit is the first descriptor number a process may not allocate.
+// Lowering RLIMIT_NOFILE leaves existing descriptors usable.
 func (p *Process) fdLimit() uint64 { return min(p.rlimit(rlimitNofile)[0], maxFD) }
 
 // full says whether the process has as many descriptors as its limit lets it (EMFILE).
@@ -4826,11 +4832,8 @@ func (p *Process) dupFD(oldfd, minFD uint64, exact bool) int64 {
 	if f == nil {
 		return -eBADF
 	}
-	if int64(minFD) < 0 || minFD >= p.fdLimit() {
-		if exact {
-			return -eBADF
-		}
-		return -eINVAL
+	if exact && minFD >= p.fdLimit() {
+		return -eBADF
 	}
 	if exact && oldfd == minFD {
 		return int64(minFD)
@@ -4875,7 +4878,13 @@ func sysFcntl(p *Process, a []uint64) int64 {
 		}
 		p.write(arg, str(path))
 	case 0, 67: // F_DUPFD, F_DUPFD_CLOEXEC
-		n := p.dupFD(a[0], uint64(int64(int32(arg))), false)
+		// fcntl validates the requested minimum first. dup goes straight
+		// to fdalloc and gets EMFILE even when the limit is zero.
+		minFD := uint64(int64(int32(arg)))
+		if minFD >= p.fdLimit() {
+			return -eINVAL
+		}
+		n := p.dupFD(a[0], minFD, false)
 		if n >= 0 && cmd == 67 {
 			p.cloexec[uint64(n)] = true
 		}

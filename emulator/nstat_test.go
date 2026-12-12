@@ -59,6 +59,15 @@ func TestNstatGuestSources(t *testing.T) {
 		if n := q.result(t, "sendto", uint64(udpFD), dataAddr+32, 4, 0, dataAddr, 28); n != 4 {
 			t.Fatalf("sendto: %d", n)
 		}
+		send(1004, ^uint64(0))
+		if n := p.result(t, "read", fd, dataAddr, 300); n != 288 || p.u64(dataAddr+16) != 2 || p.u64(dataAddr+160) != 1 || p.u32(dataAddr+284) != 4000 {
+			t.Fatalf("mixed counts: %d bytes, newest %d, oldest %d, RTT variance %d", n, p.u64(dataAddr+16), p.u64(dataAddr+160), p.u32(dataAddr+284))
+		}
+		expect(7, 0, 0, 16)
+		q.write(dataAddr, tcpName(false, 12345))
+		if r, carry, stop := q.trap(number(t, "connect"), uint64(tcpFD), dataAddr, 16); stop != "" || !carry || r != eCONNREFUSED {
+			t.Fatalf("connect: %d, carry %t, stop %q", r, carry, stop)
+		}
 		p.write(dataAddr, append(append(le64(7), le32(1004, 24)...), le64(^uint64(0))...))
 		if _, _, stop := p.trap(number(t, "write"), fd, dataAddr, 24); !strings.Contains(stop, "outside isolated unicast UDP") {
 			t.Fatalf("poll including TCP: %q", stop)

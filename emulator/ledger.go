@@ -1,6 +1,55 @@
 package emulator
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
+
+// XNU's arm64 pmap_tt_allocate charges each non-root translation table
+// page to tkm_private. A 16 KiB page holds 2048 eight-byte entries.
+// Unmapping the last page in a 32 MiB span releases the leaf but the
+// 64 GiB directory stays charged until task destruction.
+const tableEntries = pageSize / 8
+
+type taskDirectories [vaLimit / pageSize / tableEntries / tableEntries / 64]uint64
+
+func (d *taskDirectories) mark(page uint64) {
+	dir := page / tableEntries / tableEntries
+	d[dir/64] |= 1 << (dir % 64)
+}
+
+func (p *Process) mapTaskPage(page uint64) {
+	p.mapped[page] = struct{}{}
+	p.dirs.mark(page)
+}
+
+// The small ledgers hold net credits and no separate debit. XNU
+// charges tkm_shared for outstanding large kalloc allocations. The
+// guest task does not own any of these in the emulated kernel.
+// limit(diverge): task kernel memory counts the guest's materialized mappings without XNU's nested shared cache tables or large kernel heap allocations.
+func (p *Process) taskKernelMemory() (private, shared uint64) {
+	dirs := p.dirs
+	leaves := make(map[uint64]struct{})
+	for page := range p.mapped {
+		// The commpage uses a shared table. The CPU backend's
+		// own translation tables are not guest task memory.
+		if page == commPage/pageSize || page == commPageRO/pageSize {
+			continue
+		}
+		if page >= pageTables/pageSize {
+			if r := p.findRegion(page * pageSize); r != nil && r.name == "pagetables" {
+				continue
+			}
+		}
+		dirs.mark(page)
+		leaves[page/tableEntries] = struct{}{}
+	}
+	tables := len(leaves)
+	for _, word := range dirs {
+		tables += bits.OnesCount64(word)
+	}
+	return uint64(tables) * pageSize, 0
+}
 
 // sysLedger follows bsd/kern/sys_generic.c. Copy in a signed count of
 // entries before looking up the process. Only a template has no pid.
@@ -67,8 +116,8 @@ func sysLedger(p *Process, a []uint64) int64 {
 	case cmd == template:
 		n = min(n, int32(len(records)/ledgerRecordSize))
 		p.write(out, records[:n*ledgerRecordSize])
-	case n != 1 || task == nil:
-		p.unimplemented("ledger entries beyond task CPU time or for a system task", a)
+	case n > 3 || task == nil:
+		p.unimplemented("ledger entries beyond tkm_shared or for a system task", a)
 		return -eNOSYS
 	default:
 		// sched_prim.c credits the task in absolute ticks, despite
@@ -76,10 +125,17 @@ func sysLedger(p *Process, a []uint64) int64 {
 		// refilled, so last_refill is absolute time in nanoseconds.
 		// limit(diverge): ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry.
 		u := task.used()
-		ticks := durationTicks(u.user + u.system)
-		buf := le64(ticks, ticks, 0, math.MaxInt64, 0, uint64(tickDuration(int64(p.m.clock.ticks()))))
-		if cmd == entryV2 {
-			buf = append(buf, le64(math.MaxUint64, 0, 0, 0, 0)...)
+		credits := [3]uint64{durationTicks(u.user + u.system)}
+		if n > 1 {
+			credits[1], credits[2] = task.taskKernelMemory()
+		}
+		now := uint64(tickDuration(int64(p.m.clock.ticks())))
+		var buf []byte
+		for _, credit := range credits[:n] {
+			buf = append(buf, le64(credit, credit, 0, math.MaxInt64, 0, now)...)
+			if cmd == entryV2 {
+				buf = append(buf, le64(math.MaxUint64, 0, 0, 0, 0)...)
+			}
 		}
 		p.write(out, buf)
 	}

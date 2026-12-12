@@ -92,9 +92,27 @@ func TestTaskPolicyUsesCallerPrivilege(t *testing.T) {
 		t.Fatalf("unprivileged policy result: %+v", r)
 	}
 	caller.uid, target.uid = 0, 501
-	if r, ok = k.request(caller, 3421, body); !ok || !r.none {
-		t.Fatal("unmodeled privileged policy should stop")
+	check := func(req, eff, rawReq, rawEff uint64) {
+		t.Helper()
+		r, ok := k.request(caller, 3421, body)
+		if !ok || r.none || len(r.body) != 84 || le.Uint32(r.body[8:]) != 0 || le.Uint32(r.body[12:]) != 16 ||
+			!slices.Equal(r.body[16:80], le64(req, eff, 0, 0, 0, 0, rawReq, rawEff)) || le.Uint32(r.body[80:]) != le.Uint32(body[40:]) {
+			t.Fatalf("policy state: %+v", r)
+		}
 	}
+	const eff, rawEff = 2<<8 | 5<<28, 2<<7 | 5<<30
+	check(2<<8, eff, 2<<8, rawEff)
+	target.policy.base[0] = latencyTiers + 3
+	target.policy.override[0] = latencyTiers + 2
+	target.policy.role = 1
+	check(2<<8|3<<20|1<<24|2<<40, eff|2<<16|1<<20,
+		2<<8|3<<11|1<<21|2<<26, rawEff|2<<11|1<<20)
+	target.plist = &Job{}
+	if r, ok = k.request(caller, 3421, body); !ok || !r.none {
+		t.Fatal("unmodeled job policy should stop")
+	}
+	body[40] = 1
+	check(0, 0, 0, 0)
 }
 
 func TestPurgeableTaskInfo(t *testing.T) {

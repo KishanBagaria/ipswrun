@@ -1,0 +1,6 @@
+room 0 result 4 count 0 positive 0
+room 7 result 4 count 7 positive 0
+room 8 result 0 count 8 positive 1
+room 9 result 0 count 8 positive 1
+ledger v1 1 v2 1
+grew 1 whole pages 1 released 1 agree 1

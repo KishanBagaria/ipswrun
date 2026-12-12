@@ -13,10 +13,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
-| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 98 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 791 sites across 108 files |
-| Structured `// limit(...)` annotations | 169 |
-| Source-comment epistemic caveats | 211 (85 source-only, 11 sip-off, 22 ios-unmeasured, 92 unmeasured, 1 untested) |
+| Sysctls in `sysctlValue` (`emulator/bsd.go`) | 99 named keys (+ dynamic prefixes/tables) |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 793 sites across 109 files |
+| Structured `// limit(...)` annotations | 174 |
+| Source-comment epistemic caveats | 210 (85 source-only, 11 sip-off, 21 ios-unmeasured, 92 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -122,6 +122,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 16 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 4 | unimplemented |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 10 | unimplemented |
+| [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
 | [`emulator/messages.go`](emulator/messages.go) | 1 | unimplemented |
 | [`emulator/metadata.go`](emulator/metadata.go) | 13 | unimplemented |
 | [`emulator/mincore.go`](emulator/mincore.go) | 2 | unimplemented |
@@ -369,6 +370,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.bsd` | `unimplemented` | syscall %d |
+| `Process.checkSysctlWrite` | `unimplemented` | sysctl write <name> |
 | `Process.darwinPriorityTarget` | `unimplemented` | PRIO_DARWIN_PROCESS of launchd as root |
 | `Process.darwinRole` | `unimplemented` | setpriority of the role of <kindUnknown> |
 | `Process.launchdIdentity` | `unimplemented` | lookup of launchd's UUID, which its file does not give: <call> |
@@ -393,7 +395,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysCsopsWithToken` | `unimplemented` | csops CS_OPS_SET_STATUS of launchd as root |
 | `sysCsopsWithToken` | `unimplemented` | csops operation %d |
 | `sysCsopsWithToken` | `unimplemented` | csops status of a signature of a kind that was not measured |
-| `sysGetdtablesize` | `unimplemented` | getdtablesize with a limit above the system's own |
 | `sysGetlogin` | `unimplemented` | getlogin on iOS, of a process whose session was given no name |
 | `sysIopolicysys` | `unimplemented` | iopolicysys of a policy that changes what files show |
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
@@ -1034,7 +1035,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `sysLedger` | `unimplemented` | ledger ID of a system task |
-| `sysLedger` | `unimplemented` | ledger entries beyond task CPU time or for a system task |
+| `sysLedger` | `unimplemented` | ledger entries beyond tkm_shared or for a system task |
 | `sysLedger` | `unimplemented` | ledger template unavailable: <call> |
 
 </details>
@@ -1090,6 +1091,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysSendmsgX` | `unimplemented` | sendmsg_x of a message that is only partly sent |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x of more than 1024 messages |
 | `sysSendmsgX` | `unimplemented` | sendmsg_x that has to wait |
+
+</details>
+
+<details>
+<summary><code>emulator/mempriority.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.memoryPriority` | `unimplemented` | memorystatus_control priority of launchd |
+| `Process.memoryPriority` | `unimplemented` | memorystatus_control priority with job, aging or memory limit overrides |
 
 </details>
 
@@ -1227,7 +1238,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Process.nstatCounts` | `unimplemented` | network counts outside isolated unicast UDP |
+| `Process.nstatCounts` | `unimplemented` | network counts outside isolated unicast UDP or idle TCP |
 | `Process.nstatCounts` | `unimplemented` | network counts spanning multiple messages |
 
 </details>
@@ -1874,6 +1885,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations. |
+| `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | task kernel memory counts the guest's materialized mappings without XNU's nested shared cache tables or large kernel heap allocations. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
@@ -1944,6 +1956,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/channel.go`](emulator/channel.go) | ch_open checks the user pipe's two-port range before creating a channel, from XNU channel.c. |
 | `unmeasured` | [`emulator/data.go`](emulator/data.go) | what empties /private/var/run and /private/tmp when a Mac starts was not looked for, and a machine here has them emptied before its first process; an iPhone's were not measured and are left as they are |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |
 | `unmeasured` | [`emulator/fsevents.go`](emulator/fsevents.go) | what a watcher of the files' changes (/dev/fsevents) is told of a setattrlist of several attributes at once that are not all times (an owner, a group, a mode, flags, an access list) is from the kernel's source, one telling for them all, and was not measured |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | settid_with_pid giving back looks no process up (measured of a user, who is refused whatever the pid); root giving back with another's pid succeeding is from xnu's source. |
 | `unmeasured` | [`emulator/gated.go`](emulator/gated.go) | the calls a Mac's kernel refuses a user (gated.go) are refused on an iPhone as measured on a Mac; xnu's source has their checks the same for both, and none was measured on a device. |
@@ -1977,6 +1990,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/mach.go`](emulator/mach.go) | TASK_POWER_INFO reports CPU time without wakeup attribution to hardware or timer bins. |
 | `unmeasured` | [`emulator/manymessages.go`](emulator/manymessages.go) | the most at once is from the source (somaxrecvmsgx) |
+| `unmeasured` | [`emulator/mempriority.go`](emulator/mempriority.go) | Privileged memory priority queries follow XNU. Native unprivileged calls were denied for both formats (mempriority.c). |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | that a user's program holding com.apple.rootless.storage.<class> reads and writes a data vault of that class is taken from what a Mac's own programs do (a user's lsd keeps its database in one) and was not measured: no probe can hold the entitlement |
 | `unmeasured` | [`emulator/metadata.go`](emulator/metadata.go) | the larger setattrlist buffer with IOPOL_TYPE_VFS_SUPPORT_LONG_PATHS enabled is from XNU's attr.h and proc_support_long_paths. |
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
@@ -1998,6 +2012,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | kern.maxproc and kern.maxprocperuid use XNU's normal boot scaling at the guest memory size. The limits were measured on macOS, not an iPhone. |
 | `unmeasured` | [`emulator/spawn.go`](emulator/spawn.go) | set-ID exec opens /dev/null for closed standard descriptors according to XNU. |
 | `unmeasured` | [`emulator/syscalls_extra.go`](emulator/syscalls_extra.go) | joining another's audit session by a right to its port is from the kernel's source; only one's own session and names that are no such right were measured |
+| `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | Privileged policy state follows XNU for ordinary guest tasks. No inherited importance donations or assertion transitions are modeled. |
+| `unmeasured` | [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | XNU rejects self-assigned roles and suppression on iOS. Only macOS was measured. |
 | `unmeasured` | [`emulator/telemetry.go`](emulator/telemetry.go) | register_uexc_handler returns ENOSYS on iOS from XNU's public syscall table and the absence of CONFIG_UEXC in the iPhone kernel configuration. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | VM_REGION_TOP_INFO counts guest mappings, without the host's external pager references or shadow chains. File and cache residency is local to guest mappings. |
 | `unmeasured` | [`emulator/vmregion.go`](emulator/vmregion.go) | the share mode vm_region gives of a file's memory, the shared cache's and a named shared memory's was not compared with a Mac's |
@@ -2122,7 +2138,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Unmeasured on iOS (22)</summary>
+<summary>Unmeasured on iOS (21)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2146,7 +2162,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/routesocket.go`](emulator/routesocket.go) | A message written to it, which a Mac's kernel would answer from its table of routes, stops the run, as does what was not measured. Not measured on an iPhone. |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): requires com.apple.private.security.container-manager (EPERM), copies in {bufPtr, bufSize} (1..512 KiB, 8-byte aligned… |
 | [`emulator/sandboxext.go`](emulator/sandboxext.go) | On embedded platforms (iOS), derived from iOS 27.2.1's com.apple.security.sandbox kext (not measured on an iPhone): subsystem 2 (sandbox_user_state_iterate_items) validates target <= 0xffffffff (EINVAL) and… |
-| [`emulator/taskpolicy.go`](emulator/taskpolicy.go) | What was not measured stops: the other flavours it has (the tiers one at a time, and suppression), more words than a message of this kind holds, the port a task is only read by, and on an iPhone the kind of program, which the source has… |
 | [`emulator/terminals.go`](emulator/terminals.go) | The device's number is the terminal's with, above it, which kind of device: 16 for the second ends and 15 for the first, as measured on macOS 27.2.1 (the kernel gives them out as it starts, and they were not measured on iOS). |
 
 </details>

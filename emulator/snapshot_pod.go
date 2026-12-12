@@ -405,6 +405,7 @@ func fromSnapSameProcess(s *snapSameProcess) *sameProcess {
 }
 
 type snapTaskPolicy struct {
+	Suppression    [9]uint32
 	Role           uint32
 	Base, Override [2]uint32
 }

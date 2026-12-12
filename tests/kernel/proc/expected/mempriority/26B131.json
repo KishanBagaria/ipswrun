@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "1 query 0: -1 errno 1\n1 query 65537: -1 errno 1\n1 read 23: -1 errno 1\n1 read 24: -1 errno 1\n1 read 128: -1 errno 1\n35 query 0: -1 errno 1\n35 query 65537: -1 errno 1\n35 read 23: -1 errno 1\n35 read 24: -1 errno 1\n35 read 128: -1 errno 1\n",
+  "version": "27.2.1"
+}

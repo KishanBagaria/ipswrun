@@ -465,6 +465,7 @@ type Process struct {
 
 	regions  []*region // sorted by start
 	mapped   map[uint64]struct{}
+	dirs     taskDirectories
 	along    map[uint64]struct{} // the pages that came in with another touched beside them, not known to be touched (see mincore.go)
 	pageWise bool                // memory of no file comes in a page at a time: the process has asked mincore
 	brk      uint64
@@ -1230,7 +1231,7 @@ func (p *Process) materialize(addr uint64) bool {
 		}
 		b := a
 		for ; b < b1 && !p.isMapped(b); b += pageSize {
-			p.mapped[b/pageSize] = struct{}{}
+			p.mapTaskPage(b / pageSize)
 			if b/pageSize == addr/pageSize {
 				delete(p.along, b/pageSize)
 			} else {

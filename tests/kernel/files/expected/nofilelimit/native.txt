@@ -1,0 +1,9 @@
+ceiling agrees 1 format c0e00002/I
+above ceiling kept 1 table capped 1 fcntl 22
+zero table 0 existing read 1
+open cache 24 device 24 missing 24
+dup 24 bad 9 fcntl 22 dup2 9
+full cache 24 dup 24
+cache used last slot 1 next dup 24
+child inherited 20 cache open ok
+spawn cache open 24

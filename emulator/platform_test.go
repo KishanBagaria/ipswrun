@@ -33,11 +33,13 @@ func TestSysctlsByPlatform(t *testing.T) {
 		}
 		// Values that differ by release or are not known for sure are left out;
 		// hw.cpubrand is no kernel's.
-		for _, name := range []string{"kern.osproductversioncompat", "kern.iossupportversion", "hw.cpubrand", "kern.version",
-			"kern.maxfilesperproc"} {
+		for _, name := range []string{"kern.osproductversioncompat", "kern.iossupportversion", "hw.cpubrand", "kern.version"} {
 			if _, ok := p.sysctlValue(name); ok {
 				t.Errorf("%v: %s is there", c.platform, name)
 			}
+		}
+		if got, _ := p.sysctlValue("kern.maxfilesperproc"); got != uint64(10240) {
+			t.Errorf("%v: kern.maxfilesperproc = %v, want 10240 for 8 GiB", c.platform, got)
 		}
 		if got, _ := p.sysctlValue("hw.perflevel0.physicalcpu_max"); got != uint64(1) {
 			t.Errorf("%v: hw.perflevel0.physicalcpu_max = %v, want 1", c.platform, got)
@@ -378,4 +380,29 @@ func TestMonotonicClockSysctl(t *testing.T) {
 	if _, ok := p.sysctlValue("vfs.generic.maxtypenum"); ok {
 		t.Errorf("vfs.generic.maxtypenum should remain omitted")
 	}
+}
+
+func TestSysctlLimitWrites(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		for oid, name := range map[uint32]string{6: "kern.maxproc", 29: "kern.maxfilesperproc", 30: "kern.maxprocperuid"} {
+			p.write(dataAddr, []byte(name))
+			p.write(dataAddr+64, le32(1, oid))
+			for _, call := range []struct {
+				name         string
+				addr, length uint64
+			}{
+				{"sysctlbyname", dataAddr, uint64(len(name))}, {"sysctl", dataAddr + 64, 2},
+			} {
+				p.uid = 501
+				if got := p.result(t, call.name, call.addr, call.length, 0, 0, dataAddr+128, 4); got != -ePERM {
+					t.Fatalf("%s %s: %d", call.name, name, got)
+				}
+				p.uid = 0
+				if _, _, stop := p.trap(number(t, call.name), call.addr, call.length, 0, 0, dataAddr+128, 4); stop == "" {
+					t.Fatalf("%s %s accepted root write", call.name, name)
+				}
+			}
+		}
+	})
 }

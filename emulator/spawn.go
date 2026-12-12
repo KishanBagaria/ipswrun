@@ -1303,7 +1303,7 @@ func (p *Process) fork() *Process {
 			continue // a shared one is the same memory in both, mapped when the copy first touches it; and one it has not
 		}
 		for _, page := range run {
-			child.mapped[page] = struct{}{}
+			child.mapTaskPage(page)
 		}
 		data, err := p.uc.memRead(start, int(size))
 		if err != nil {

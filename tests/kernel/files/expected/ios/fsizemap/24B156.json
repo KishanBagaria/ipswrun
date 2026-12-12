@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "pwrite error 27 signals 1 size 3000 last a\nmapped before limit error 0 signals 0 size 3000 last c\nclonefile error 0 signals 0 size 3000 last d\nmapped after limit error 0 signals 0 size 3000 last d\nprivate error 0 signals 0 size 3000 last d\nfclonefileat error 0 signals 0 size 3000 last d\ndirectory error 0 signals 0 size 3000 last d\n",
+  "version": "27.2.1"
+}

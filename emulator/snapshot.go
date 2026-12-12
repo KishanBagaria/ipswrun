@@ -922,6 +922,7 @@ type snapProcess struct {
 	UsageMinor uint64
 	UsageMajor uint64
 	UsagePeak  int
+	TaskDirs   taskDirectories
 	Charged    [2]time.Duration
 	ChildUsed  snapUsed
 
@@ -2957,6 +2958,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		UsageMinor:      p.usage.minor,
 		UsageMajor:      p.usage.major,
 		UsagePeak:       p.usage.peak,
+		TaskDirs:        p.dirs,
 		Charged:         p.charged,
 		ChildUsed: snapUsed{
 			User: int64(p.childrenUsed.user), System: int64(p.childrenUsed.system),
@@ -2970,7 +2972,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		BeganNs:    e.relTime(p.began),
 		TaskReadID: e.portID(p.taskRead),
 		MustBe:     toSnapSameProcess(p.mustBe),
-		Policy:     snapTaskPolicy{Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
+		Policy:     snapTaskPolicy{Suppression: p.policy.suppression, Role: p.policy.role, Base: p.policy.base, Override: p.policy.override},
 		TargetTID:  e.threadID(p.target),
 		Dirtying:   uint32(p.dirtying),
 		FDRoom:     p.fdRoom,
@@ -5517,7 +5519,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.began = d.absTime(ps.BeganNs)
 	p.taskRead = d.port(ps.TaskReadID)
 	p.mustBe = fromSnapSameProcess(ps.MustBe)
-	p.policy = taskPolicy{role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}
+	p.policy = taskPolicy{suppression: ps.Policy.Suppression, role: ps.Policy.Role, base: ps.Policy.Base, override: ps.Policy.Override}
 	p.target = d.thread(ps.TargetTID)
 	for i, c := range ps.Registered {
 		p.registered[i] = d.decodeCarried(c)
@@ -5615,6 +5617,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.inodes = cloneMapOrNew(ps.Inodes)
 	p.slide, p.slideSet, p.imageInfo = ps.Slide, ps.SlideSet, ps.ImageInfo
+	p.dirs = ps.TaskDirs
 	p.mapped = map[uint64]struct{}{}
 
 	for _, sig := range ps.Pending {

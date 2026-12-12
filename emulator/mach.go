@@ -1611,10 +1611,12 @@ func migTaskInfo(p *Process, body []byte) migReply {
 			return migCode(kernInvalidArg)
 		}
 		return counted(p.eventInfo())
-	case 7: // TASK_KERNELMEMORY_INFO needs kernel allocation ledgers
+	case 7: // TASK_KERNELMEMORY_INFO
 		if le.Uint32(body[36:]) < 8 {
 			return migCode(kernInvalidArg)
 		}
+		private, shared := p.taskKernelMemory()
+		return counted(le64(private, 0, shared, 0))
 	case 21: // TASK_POWER_INFO
 		room := le.Uint32(body[36:])
 		if room < 12 {

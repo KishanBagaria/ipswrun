@@ -22,8 +22,8 @@ import (
 //     the privilege is the kernel's to grant by rules in no source, symptomsd has that
 //     entitlement and is not root, and it was not measured, as no program made here can carry
 //     the entitlement.
-//   - watching guest TCP and UDP sources and removing them, and queries of
-//     loopback UDP packet and byte counts. Live descriptions stop.
+//   - watching guest TCP and UDP sources, removing them, and reporting
+//     counts for loopback UDP and idle TCP. Live descriptions stop.
 //   - a kind there is none of: EINVAL, as measured of 9999.
 //
 // Every other request stops.
@@ -78,6 +78,7 @@ const (
 // reference numbers in the messages, in contrast, belong to one client.
 type nstatWatch struct {
 	Providers uint32
+	Excluded  uint32 // providers whose interface filter excludes all guest traffic
 	Next      uint64
 	Refs      map[uint64]uint64 // socket ID -> source reference
 }
@@ -126,18 +127,32 @@ func (p *Process) nstatOpened(s *socket, provider uint32) {
 }
 
 func (p *Process) nstatClosed(s *socket) {
+	provider := p.m.nstatSources[s.pair.id]
 	delete(p.m.nstatSources, s.pair.id)
 	delete(p.m.udpCounts, s.pair.id)
 	if p.m.closing {
 		return
 	}
 	for client := range p.m.nstatWatchers {
-		refs := client.proto.(*kernControl).nstat.Refs
-		if _, ok := refs[s.pair.id]; ok {
-			delete(refs, s.pair.id)
+		w := &client.proto.(*kernControl).nstat
+		if ref, ok := w.Refs[s.pair.id]; ok {
+			delete(w.Refs, s.pair.id)
+			if w.Excluded&(1<<provider) != 0 {
+				// nstat_client_send_goodbye omits counts and description
+				// after filtering and sets CLOSED_AFTER_FILTER on removal.
+				p.nstatRemoved(client, ref, 1<<4)
+				p.socketChanged(client)
+				continue
+			}
 			p.controlStops(client, "final network statistics for a closing source", nil)
 		}
 	}
+}
+
+func (p *Process) nstatRemoved(client *socket, ref uint64, flags uint16) {
+	msg := append(le64(0), le32(10002)...)
+	msg = append(msg, le16(24, flags)...)
+	p.nstatQueue(client, append(msg, le64(ref)...))
 }
 
 // limit(unmeasured): Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic.
@@ -165,9 +180,18 @@ func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
 	// Providers 3, 5 and 8 watch userland TCP, UDP and QUIC statistics
 	// registrations (necp_client.c), distinct from ordinary NECP flows.
 	// limit(unmeasured): The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events.
-	if provider == 1 || provider >= 9 || le.Uint64(req[16:]) != 0 || le.Uint64(req[24:]) != 0 {
-		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), le.Uint64(req[16:]), le.Uint64(req[24:])})
+	// nstat_tcpudp_reporting_allowed applies interface filters at report
+	// time, after SRC_ADDED. Neither loopback nor a socket with no route
+	// can match cellular, Wi-Fi or wired, or have bytes on those interfaces.
+	const external = 4 | 8 | 16
+	filter, events := le.Uint64(req[16:]), le.Uint64(req[24:])
+	excluded := filter != 0 && filter&^external == 0 && !p.m.cfg.Network && (provider == nstatTCP || provider == nstatUDP)
+	if provider == 1 || provider >= 9 || (filter != 0 && !excluded) || events != 0 {
+		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), filter, events})
 		return eNOSYS
+	}
+	if excluded {
+		w.Excluded |= 1 << provider
 	}
 	p.m.nstatWatch(s)
 	w.Providers |= 1 << provider
@@ -197,8 +221,7 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	for id, source := range refs {
 		if ref == source && kind == 1003 {
 			delete(refs, id)
-			msg := append(le64(0), le32(10002, 24)...)
-			p.nstatQueue(s, append(msg, le64(ref)...))
+			p.nstatRemoved(s, ref, 0)
 			return 0
 		}
 		if ref == source || (ref == ^uint64(0) && kind != 1003) {
