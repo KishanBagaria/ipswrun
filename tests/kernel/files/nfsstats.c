@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <sys/uio.h>
 
-static int query(int flag, struct iovec *iov) {
+static int query(int flag, void *iov) {
 	register int64_t x0 asm("x0") = flag, x16 asm("x16") = 155;
-	register struct iovec *x1 asm("x1") = iov;
+	register void *x1 asm("x1") = iov;
 	unsigned carry;
 	asm volatile("svc #0x80\n cset %w1, cs" : "+r"(x0), "=r"(carry), "+r"(x1)
 	             : "r"(x16) : "cc", "memory");
@@ -14,6 +14,18 @@ static int query(int flag, struct iovec *iov) {
 }
 
 int main(void) {
+	// NXA_CHECK only asks whether a path is exportable.
+	struct {
+		uint32_t fsid, id;
+		const char *path, *subpath;
+		uint32_t flags, count;
+		void *nets;
+	} check = {.flags = 0x10};
+	printf("check null %d", query(0x200, &check));
+	check.path = "/nonexistent-nfs-volume";
+	printf(" missing %d", query(0x200, &check));
+	check.path = "/usr/bin";
+	printf(" nonroot %d\n", query(0x200, &check));
 	const int flags[] = {0x10, 0x20, 0x40};
 	const size_t sizes[] = {12, 8, 4};
 	for (int i = 0; i < 3; i++) {

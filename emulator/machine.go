@@ -35,6 +35,7 @@ type Machine struct {
 	cacheFrames    map[cachePage]uint64
 	framer         frameSharer
 	coalitions     uint64                         // how many coalitions launchd has made for what it started (see newCoalitions)
+	nfsExports     []nfsExport                    // offline default exports in kernel list order
 	necpIDKey      [32]byte                       // per-boot application ID key (necp_client.go)
 	workIntervals  uint64                         // how many work intervals have been made (see workintervals.go)
 	coalitionsHeld map[uint64]bool                // the coalitions held in the background (see sysCoalitionPolicy)

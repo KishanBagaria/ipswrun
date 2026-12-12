@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 15 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 705 sites across 116 files |
-| Structured `// limit(...)` annotations | 226 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 709 sites across 118 files |
+| Structured `// limit(...)` annotations | 227 |
 | Source-comment epistemic caveats | 172 (72 source-only, 11 sip-off, 19 ios-unmeasured, 69 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -79,7 +79,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 50 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -136,6 +136,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/netagents.go`](emulator/netagents.go) | 1 | unimplemented |
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
+| [`emulator/nfsexport.go`](emulator/nfsexport.go) | 4 | unimplemented |
+| [`emulator/nfsstats.go`](emulator/nfsstats.go) | 1 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 6 | unimplemented |
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 2 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 2 | unimplemented |
@@ -382,7 +384,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (51)</summary>
+<summary><code>emulator/bsd.go</code> (50)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -426,7 +428,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysMacSyscall` | `unimplemented` | __mac_syscall <name> |
 | `sysMacSyscall` | `unimplemented` | putting on a sandbox profile by a name the kernel has none for |
 | `sysMmap` | `unimplemented` | mmap of memory in chunks, or of large pages |
-| `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNfssvc` | `unimplemented` | nfssvc |
 | `sysNtpAdjtime` | `unimplemented` | ntp_adjtime with modes != 0 as root or entitled |
@@ -1210,6 +1211,27 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysNexusGetOpt` | `unimplemented` | nexus instance order missing from an older snapshot |
 | `sysNexusRegister` | `unimplemented` | __nexus_register by root without <entitlement>, which was measured only of others |
 | `sysNexusRegister` | `unimplemented` | __nexus_register of a nexus of type %d, of which only pipes for users are made |
+
+</details>
+
+<details>
+<summary><code>emulator/nfsexport.go</code> (4)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.nfsExport` | `unimplemented` | nfssvc |
+| `Process.nfsExport` | `unimplemented` | nfssvc export network options |
+| `Process.nfsExport` | `unimplemented` | nfssvc export options |
+| `Process.nfsExport` | `unimplemented` | nfssvc export without subpath |
+
+</details>
+
+<details>
+<summary><code>emulator/nfsstats.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Process.nfsStats` | `unimplemented` | nfssvc export statistics with a partial record buffer |
 
 </details>
 
@@ -2014,6 +2036,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/necpmatch.go`](emulator/necpmatch.go) | The no-policy result, loopback exception and entitlement checks follow XNU necp_application_find_policy_match_internal. A booted Mac has its own policies and agents. |
 | `unmeasured` | [`emulator/netagents.go`](emulator/netagents.go) | Trigger delivery to registered agents follows XNU network_agent.c, unmeasured as root. |
 | `unmeasured` | [`emulator/netguideline.go`](emulator/netguideline.go) | Low Internet and cost restrictions follow XNU for the guest's single outside interface. Delegated interface flags are unavailable. |
+| `unmeasured` | [`emulator/nfsexport.go`](emulator/nfsexport.go) | Privileged offline exports follow XNU bsd/nfs/nfs_subs.c (nfsrv_export). Host exports were left untouched. |
 | `unmeasured` | [`emulator/nfsstats.go`](emulator/nfsstats.go) | Privileged NFS statistics follow XNU bsd/nfs/nfs_syscalls.c and nfs.h. Native unprivileged queries were denied before copyin. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |

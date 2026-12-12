@@ -1350,8 +1350,6 @@ func sysNfssvc(p *Process, a []uint64) int64 {
 		nfssvcZeroStats = 0x080
 		nfssvcSrvStats  = 0x100
 		nfssvcExport    = 0x200
-		nxaCheck        = 0x010
-		exportArgsSize  = 40 // sizeof(struct user_nfs_export_args) on arm64 (bsd/nfs/nfs.h)
 	)
 	flag := uint32(a[0])
 	// XNU bsd/nfs/nfs_syscalls.c:603 checks proc_suser for NFSSVC_NFSD/ADDSOCK before MACF.
@@ -1367,16 +1365,7 @@ func sysNfssvc(p *Process, a []uint64) int64 {
 		p.unimplemented("nfssvc", a)
 		return -eNOSYS
 	case flag&nfssvcExport != 0:
-		if a[1] == 0 {
-			return -eFAULT
-		}
-		unxa := p.read(a[1], exportArgsSize)
-		// XNU bsd/nfs/nfs_subs.c:1672,1706: all NFSSVC_EXPORT operations except NXA_CHECK require root.
-		if le.Uint32(unxa[24:28]) != nxaCheck && p.uid != 0 {
-			return -ePERM
-		}
-		p.unimplemented("nfssvc", a)
-		return -eNOSYS
+		return p.nfsExport(a)
 	case flag&(nfssvcExportStats|nfssvcUserStats|nfssvcUserCount) != 0:
 		return p.nfsStats(flag, a[1])
 	case flag&nfssvcZeroStats != 0:

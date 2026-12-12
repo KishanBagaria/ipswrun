@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "flag 0x10 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x20 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x40 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\n",
+  "output": "check null 1 missing 1 nonroot 1\nflag 0x10 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x20 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\nflag 0x40 null 1 size 1/ffffffffffffffff short 1/ffffffffffffffff full 1/ffffffffffffffff words ffffffff ffffffff ffffffff ffffffff\n",
   "version": "27.2.1"
 }

@@ -1382,6 +1382,7 @@ type snapshotMachine struct {
 	Asked             map[string]bool
 	AskedOfUser       map[string]bool
 	Coalitions        uint64
+	NFSExports        []nfsExport
 	NecpIDKey         [32]byte
 	WorkIntervals     uint64
 	CoalitionsHeld    map[uint64]bool
@@ -1974,6 +1975,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Asked:             maps.Clone(m.asked),
 		AskedOfUser:       maps.Clone(m.askedOfUser),
 		Coalitions:        m.coalitions,
+		NFSExports:        slices.Clone(m.nfsExports),
 		NecpIDKey:         m.necpIDKey,
 		WorkIntervals:     m.workIntervals,
 		CoalitionsHeld:    maps.Clone(m.coalitionsHeld),
@@ -4137,6 +4139,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		fifoPipes:            map[hostFile]*pipe{},
 		clock:                clk,
 		coalitions:           s.state.Coalitions,
+		nfsExports:           slices.Clone(s.state.NFSExports),
 		necpIDKey:            s.state.NecpIDKey,
 		workIntervals:        s.state.WorkIntervals,
 		coalitionsHeld:       maps.Clone(s.state.CoalitionsHeld),

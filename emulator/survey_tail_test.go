@@ -184,7 +184,9 @@ func TestNfssvcExportAndFlags(t *testing.T) {
 		if got := sysNfssvc(p, []uint64{0x200, exportAddr}); got != -ePERM {
 			t.Fatalf("entitled non-root NFSSVC_EXPORT(NXA_DELETE_ALL) = %d, want -EPERM", got)
 		}
-		// NFSSVC_EXPORT with NXA_CHECK (0x10) must not be fake-stubbed; it records unimplemented.
+		// NXA_CHECK needs a filesystem file handle at a mount root.
+		p.write(dataAddr+64, []byte("/\x00"))
+		le.PutUint64(unxa[8:], dataAddr+64)
 		le.PutUint32(unxa[24:28], 0x10) // NXA_CHECK
 		p.write(exportAddr, unxa)
 		p.survey = true

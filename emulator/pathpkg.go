@@ -9,25 +9,33 @@ func (p *Process) pathPackageCheck(f fd, addr uint64) int64 {
 	if _, errno := vnodeForControl(f); errno != 0 {
 		return errno
 	}
+	path, errno := p.copyPathBytes(addr)
+	if errno != 0 {
+		return errno
+	}
+	if len(path) == 0 || path[0] != '/' {
+		return -eINVAL
+	}
+	// Return a successful -1 as a low word, like F_GETOWN.
+	return int64(uint32(p.m.packageExts.component(path)))
+}
+
+func (p *Process) copyPathBytes(addr uint64) ([]byte, int64) {
 	var path [1024]byte
 	for used := 0; used < len(path); {
 		at := addr + uint64(used)
 		n := min(len(path)-used, int(pageSize-at&(pageSize-1)))
 		if !p.readableAll(at, uint64(n)) {
-			return -eFAULT
+			return nil, -eFAULT
 		}
 		part := path[used : used+n]
 		p.readInto(part, at)
 		if i := bytes.IndexByte(part, 0); i >= 0 {
-			if path[0] != '/' {
-				return -eINVAL
-			}
-			// Return a successful -1 as a low word, like F_GETOWN.
-			return int64(uint32(p.m.packageExts.component(path[:used+i])))
+			return path[:used+i], 0
 		}
 		used += n
 	}
-	return -eNAMETOOLONG
+	return nil, -eNAMETOOLONG
 }
 
 // vn_path_package_check counts nonempty components, including "." and

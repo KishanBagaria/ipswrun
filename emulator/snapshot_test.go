@@ -224,6 +224,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.powerFlags = map[string]bool{"SleepDisabled": true}
 				m.powerSettings = map[string]any{"PowerByCalendarDate": []byte{1, 2}}
 				m.queuedSleepUUID = "queued"
+				m.nfsExports = []nfsExport{{FSPath: "/offline", Subpath: "docs", FSID: 3, ID: 7}}
 				p.networkUUID = [16]byte{7, 8, 9}
 				expectedTag = m.necpApplicationTag(p.networkUUID)
 				ordinaryHost = p.kernelSelf(&m.host, kindHost)
@@ -497,6 +498,9 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 						m2.hostPriv.object.(kernelPort).at != &m2.hostPriv {
 						vErr = fmt.Errorf("%s lost distinct host rights", name)
 						return
+					}
+					if len(m2.nfsExports) != 1 || m2.nfsExports[0] != m.nfsExports[0] {
+						t.Errorf("restored exports = %+v", m2.nfsExports)
 					}
 					if p2.networkUUID != p.networkUUID || !bytes.Equal(m2.necpApplicationTag(p2.networkUUID), expectedTag) {
 						vErr = fmt.Errorf("%s lost NECP identity or boot key", name)
