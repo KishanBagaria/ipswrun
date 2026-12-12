@@ -66,11 +66,11 @@ ipsw_flags=(--cache "$cache" --timeout "$timeout")
 
 summarize_missing() {
 	local logdir=$1
+	# Process.Unimplemented pads each count to at least four columns.
 	awk '
 	/^ipswrun: .*: not implemented/ { in_block=1; next }
-	in_block && /^  [0-9]+× / {
+	in_block && sub(/^ +[0-9]+× /, "") {
 		line = $0
-		sub(/^  [0-9]+× /, "", line)
 		sub(/, first from .*$/, "", line)
 		sub(/ from .*$/, "", line)
 		key = line
