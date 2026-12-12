@@ -3,3 +3,9 @@ zones on task 22
 named on task 22
 named on host 22
 empty on host 22
+largest on task 22
+largest on host 22
+logged on task 5
+logged on host 5
+records on task 5
+records on host 5

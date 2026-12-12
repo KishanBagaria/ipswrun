@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -63,19 +64,28 @@ func (k kernelPort) request(p *Process, id uint32, body []byte) (migReply, bool)
 	host := k.kind == kindHost || k.kind == kindHostPriv
 	privileged := k.kind == kindHostPriv && p.uid == 0
 	// XNU's zalloc.c accepts either host port for mach_zone_info
-	// and mach_memory_info, but requires the privileged one even to
-	// look up a nonexistent zone by name (hostzones.c). A wrong port
+	// and mach_memory_info, but requires the privileged one to query
+	// a named zone or the largest zone (hostzones.c). A wrong port
 	// is KERN_INVALID_HOST rather than the generic KERN_INVALID_ARGUMENT.
-	if id == 220 || id == 227 || id == 231 {
+	if id == 220 || id == 227 || id >= 231 && id <= 234 {
 		const kernInvalidHost = 22
 		size := 24 // header only
-		if id == 231 {
+		if id == 231 || id == 234 {
 			size += 8 + 80 // NDR and mach_zone_name_t
 		}
 		if len(body) != size || le.Uint32(body)&bitsComplex != 0 {
 			return migReply{}, false
 		}
-		if !host || id == 231 && !privileged {
+		if id == 233 || id == 234 {
+			// zalloc_internal.h disables ZALLOC_ENABLE_LOGGING in release
+			// kernels. Both zlog enumeration and BTLog reads then fail
+			// before checking the port, as measured on macOS 27.2.1.
+			if version, ok := p.m.kernelVersion(); ok && strings.Contains(version, "/RELEASE_") {
+				return migCode(kernFailure), true
+			}
+			return migReply{}, false
+		}
+		if !host || (id == 231 || id == 232) && !privileged {
 			return migCode(kernInvalidHost), true
 		}
 		// Even a redacted reply contains live zone names, element sizes,
