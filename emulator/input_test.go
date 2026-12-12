@@ -106,9 +106,9 @@ func TestMatchJobClass(t *testing.T) {
 		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchLaunchStream": true}, "IOMedia", true},
 		{map[string]any{"IOProviderClass": "IOMedia", "IOPropertyExistsMatch": "BSD Name", "IOMatchAll": true}, "IOMedia", true},
 		{map[string]any{"IOProviderClass": "IOMedia", "IOPropertyExistsMatch": false}, "", false},
-		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchAll": false}, "", false},
-		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchLaunchStream": false}, "", false},
-		{map[string]any{"IOProviderClass": "IOUSBHostDevice", "idVendor": int64(1452)}, "", false},
+		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchAll": false}, "IOMedia", true},
+		{map[string]any{"IOProviderClass": "IOMedia", "IOMatchLaunchStream": false}, "IOMedia", true},
+		{map[string]any{"IOProviderClass": "IOUSBHostDevice", "idVendor": int64(1452)}, "IOUSBHostDevice", true},
 		{map[string]any{"IOMatchLaunchStream": true}, "", false},
 		{nil, "", false},
 	} {

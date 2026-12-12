@@ -252,20 +252,21 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 	if !ok {
 		return nil
 	}
-	if len(d) != 1 {
-		if class, ok := matchJobClass(d); ok && class == resourcesClass {
-			if m.matchesResources(d) {
-				return []ioFound{ioResources{}}
+	if len(d) != 1 || d["IOPropertyMatch"] != nil || d["IOPropertyExistsMatch"] != nil || d["IOPathMatch"] != nil {
+		var found []ioFound
+		if class, valid := matchJobClass(d); valid {
+			found = m.matchBuiltinProperties(d)
+			if class == resourcesClass || class == deviceClass || class == powerClass {
+				return found
 			}
-			return nil
 		}
 		if class, isClass := d["IOProviderClass"].(string); isClass && class != "" && class != deviceClass && class != powerClass && class != resourcesClass {
 			m.startDriverOf(p, class) // as a search for the class alone starts it
 		}
 		if k := m.kext; k != nil {
-			return k.servicesMatching(p, d)
+			return append(found, k.servicesMatching(p, d)...)
 		}
-		return nil
+		return found
 	}
 	if class, isClass := d["IOProviderClass"].(string); isClass && class != "" {
 		var found []ioFound
@@ -303,7 +304,7 @@ func (m *Machine) matching(p *Process, description []byte) []ioFound {
 // matches (IOService::passiveMatch, which has each service's class compare what it compares: a
 // medium its BSD name, which IOBSDNameMatching describes), the earliest made first.
 //
-// limit(divergence): a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources except for a property existence test) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names.
+// limit(divergence): Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class.
 func (k *kextHost) servicesMatching(p *Process, d map[string]any) []ioFound {
 	passive := k.symByName["__ZN9IOService12passiveMatchEP12OSDictionaryb"]
 	if passive == 0 || len(k.registered) == 0 || k.callDepth != 0 {
@@ -932,6 +933,12 @@ func ioUnserialize(data []byte) (val any, isDict, ok bool) {
 }
 
 func ioUnserializeBinary(data []byte) (any, bool) {
+	return readIOBinary(data, false)
+}
+
+const ioBinaryMaxDepth = 32
+
+func readIOBinary(data []byte, matching bool) (any, bool) {
 	r := ioReader{data: data}
 	if r.u32() != ioSerializeMagic {
 		return nil, false
@@ -939,7 +946,7 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 	var objs []any
 	var readVal func(depth int) (any, bool, bool)
 	readVal = func(depth int) (any, bool, bool) {
-		if depth > 32 {
+		if depth > ioBinaryMaxDepth {
 			return nil, false, false
 		}
 		word := r.u32()
@@ -953,11 +960,14 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 			idx := len(objs)
 			objs = append(objs, nil)
 			d := map[string]any{}
-			for range length {
-				k, _, ok1 := readVal(depth + 1)
-				v, _, ok2 := readVal(depth + 1)
+			for i := range length {
+				k, keyLast, ok := readVal(depth + 1)
 				ks, isStr := k.(string)
-				if !ok1 || !ok2 || !isStr {
+				if !ok || !isStr || matching && keyLast {
+					return nil, false, false
+				}
+				v, end, ok := readVal(depth + 1)
+				if !ok || matching && end != (i == length-1) {
 					return nil, false, false
 				}
 				d[ks] = v
@@ -965,12 +975,15 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 			objs[idx] = d
 			return d, last, true
 		case ioArrayType, ioSetType:
+			if matching && word>>24&0x7F == ioSetType {
+				return nil, false, false // goToOSObject would turn the set into an array
+			}
 			idx := len(objs)
 			objs = append(objs, nil)
 			arr := make([]any, 0, min(length, 256))
-			for range length {
-				v, _, ok := readVal(depth + 1)
-				if !ok {
+			for i := range length {
+				v, end, ok := readVal(depth + 1)
+				if !ok || matching && end != (i == length-1) {
 					return nil, false, false
 				}
 				arr = append(arr, v)
@@ -1019,7 +1032,10 @@ func ioUnserializeBinary(data []byte) (any, bool) {
 		}
 		return nil, false, false
 	}
-	v, _, ok := readVal(0)
+	v, last, ok := readVal(0)
+	if matching && (!last || r.at != len(data)) {
+		return nil, false
+	}
 	return v, ok
 }
 
@@ -1146,41 +1162,53 @@ func ioUnserializeXML(data []byte) (any, bool) {
 	}
 }
 
-// ioDictionary reads a serialized dictionary of strings, numbers and booleans; false if it is
-// anything else.
+// ioDictionary reads a binary matching dictionary. All three matching
+// routines take io_struct_inband_t (osfmk/device/device.defs).
 func ioDictionary(data []byte) (map[string]any, bool) {
-	r := ioReader{data: data}
-	head := r.u32()
-	entries := r.u32()
-	if head != ioSerializeMagic || entries>>24&0x7F != ioDictionaryType {
+	if len(data) > ioInbandMax {
 		return nil, false
 	}
-	// value reads one object that is not a collection, and whether its word could be read.
-	value := func() (any, bool) {
-		word := r.u32()
-		switch length := int(word & 0xFFFFFF); word >> 24 & 0x7F {
-		case ioSymbolType: // with the zero that ends it
-			return string(r.bytes(length)[:max(length-1, 0)]), !r.failed
-		case ioStringType:
-			return string(r.bytes(length)), !r.failed
-		case ioNumberType:
-			return r.u64(), !r.failed
-		case ioBooleanType:
-			return length != 0, !r.failed
-		case ioSerializeData:
-			return append([]byte(nil), r.bytes(length)...), !r.failed
-		}
+	v, ok := readIOBinary(data, true)
+	d, dict := v.(map[string]any)
+	if !ok || !dict || !boundedIOMatch(d) {
 		return nil, false
-	}
-	d := map[string]any{}
-	for range entries & 0xFFFFFF {
-		key, ok := value()
-		name, isName := key.(string)
-		v, ok2 := value()
-		if !ok || !ok2 || !isName {
-			return nil, false
-		}
-		d[name] = v
 	}
 	return d, true
+}
+
+// Repeated references can turn a small, shallow input into a deep or
+// exponentially large tree when logging or recreating it as OSObjects.
+// limit(diverge): Matching caps the expanded tree at 32 levels and one in-band message of values.
+func boundedIOMatch(d map[string]any) bool {
+	left := ioInbandMax
+	var fits func(any, int) bool
+	fits = func(v any, depth int) bool {
+		left -= 4 // object header
+		if depth > ioBinaryMaxDepth || left < 0 {
+			return false
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for key, value := range x {
+				left -= 4 + len(key)
+				if !fits(value, depth+1) {
+					return false
+				}
+			}
+		case []any:
+			for _, value := range x {
+				if !fits(value, depth+1) {
+					return false
+				}
+			}
+		case string:
+			left -= len(x)
+		case []byte:
+			left -= len(x)
+		case uint64:
+			left -= 8
+		}
+		return left >= 0
+	}
+	return fits(d, 0)
 }

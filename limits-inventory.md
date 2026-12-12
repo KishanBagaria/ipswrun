@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 103 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 725 sites across 120 files |
-| Structured `// limit(...)` annotations | 241 |
+| Structured `// limit(...)` annotations | 245 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1034,8 +1034,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.loadMatchJobs` | `stopKind` | launchd: %s has an unsupported I/O Registry match %v |
-| `Machine.serviceRegistered` | `stopKind` | launchd: IOService::passiveMatch unavailable for %v |
-| `Machine.serviceRegistered` | `stopKind` | launchd: cannot build I/O Registry match %v |
+| `Machine.serviceEvent` | `stopKind` | launchd: IOService::passiveMatch unavailable for %v |
+| `Machine.serviceEvent` | `stopKind` | launchd: cannot build I/O Registry match %v |
 
 </details>
 
@@ -1912,6 +1912,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only. |
+| `diverge` | [`emulator/iokit.go`](emulator/iokit.go) | Matching caps the expanded tree at 32 levels and one in-band message of values. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the kernel's count of vnodes (desiredvnodes, which APFS sizes its tables by) is made of all the machine's memory, not of the memory less what the kernel's own start takes (a VirtualMac2,1 with 8 GB says kern.maxvnodes is 129791; here the kernel has 132096), and is not set on iOS, whose kernels' most is not known. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the page of the machine's facts a kext reads at the kernel's own address for it is a copy of a program's, taken when a kext first asks: what changes in it after that (the diagnostic flags) it does not see. |
 | `diverge` | [`emulator/kext_fairplay.go`](emulator/kext_fairplay.go) | IOAESAccelerator::performAES derives synthetic per-machine UID keys from hostUUID because silicon fuse keys are inaccessible. |
@@ -1921,6 +1922,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
+| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
@@ -1965,9 +1967,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/clock.go`](emulator/clock.go) | --fast-clock warps the guest virtual clock ahead of host wall time when all threads are idle; with --network, TLS certificate validity checks and remote timestamps see the warped clock |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | /usr/lib/dyld is described as a file of its own making, not the system volume's: it has not the flags a Mac's has (SF_RESTRICTED among them, so the sandbox lets its data be written where a Mac's does not) |
 | `divergence` | [`emulator/files.go`](emulator/files.go) | a file with several names (links) whose last-seen name is removed is found by its number only if a guest has looked at it under one of the others; a Mac finds it under one of them whoever has looked |
+| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | Built-in services lack parent matching. Only IOResources supports matching by path. A search starts only drivers of a named class. |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a path of the registry is looked for among the kexts' services only once a kext runs, and only where the emulator's own registry has nothing there; a path through both (a kext's service under a device of the emulator's) is not found |
 | `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a program's search for a class of service finds a kext's service of a subclass only where the kernelcache has symbols (OSMetaClass::checkMetaCastWithName is not found by its shape on one that has none) |
-| `divergence` | [`emulator/iokit.go`](emulator/iokit.go) | a search by anything but a class or a name (a BSD name, a property) is put to the kernel's own matching of the kexts' registered services only: the services the emulator itself has (the device, the power plane, IOResources except for a property existence test) are not found by one, nor is a driver that has not started yet started for it, but that of the class it names. |
 | `divergence` | [`emulator/kext.go`](emulator/kext.go) | a descriptor of a program's memory that is in several shared memories is walked (DMA, physical segments), read and written, and cannot be mapped into a task or snapshotted |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | every buffer's I/O is of the first tier: no throttling policy is applied to a thread's I/O |
 | `divergence` | [`emulator/kext_bufs.go`](emulator/kext_bufs.go) | the buffer cache keeps nothing: a buffer given back is forgotten, and the block is read from the device again when next asked for |
@@ -1988,6 +1990,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Routine 301 for a non-job uses macOS replies on iOS. Guest fixtures on both restores exercise the same libxpc interface. |
+| `ios-unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launch event flags follow the macOS plugin on iOS. |
 | `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | IPv4 launchd listener flags and backlog use macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | Guest pipe, FIFO and socket SIGIO delivery uses macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
@@ -1999,6 +2002,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
+| `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a write is told to the watches of files (kqueue, /dev/fsevents) as pwrite or write is, once per buffer for vectored writes. |
 | `unmeasured` | [`emulator/apfsctl.go`](emulator/apfsctl.go) | APFS thresholds use the levels read on a Mac's system and data volumes. iOS volume status assumes the same thresholds. Setter ordering follows APFS and was not changed on the host. |
@@ -2041,6 +2045,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
+| `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one |
@@ -2068,7 +2073,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |
-| `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | IOMatchAll=true does not change IOService property existence matching on a Mac. UserEventAgent event delivery with this flag was not measured. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |

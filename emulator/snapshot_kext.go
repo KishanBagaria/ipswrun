@@ -203,6 +203,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiCopyObjectForPortNameInTask":      kpiCopyObjectForPortNameInTask,
 	"kpiExportObjectToClient":             kpiExportObjectToClient,
 	"kpiRegisterService":                  kpiRegisterService,
+	"kpiCopyNotifiers":                    kpiCopyNotifiers,
 	"kpiWorkLoopAlloc":                    kpiWorkLoopAlloc,
 	"kpiWorkLoopOpenGate":                 kpiWorkLoopOpenGate,
 	"kpiCommandGateAlloc":                 kpiCommandGateAlloc,

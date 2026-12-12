@@ -509,6 +509,10 @@ func (k *kextHost) installKPITraps() error {
 
 	// ---- 5. IOKit Registry / Service / WorkLoop / Time / Logging / RPC ----
 	k.patchAny([]string{"__ZN9IOService15registerServiceEj"}, kpiRegisterService)
+	// limit(unmeasured): XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd.
+	if k.symByName["_gIOTerminatedNotification"] != 0 {
+		k.patchSymbol("__ZN9IOService13copyNotifiersEPK8OSSymboljj", kpiCopyNotifiers)
+	}
 	if !k.isIOS {
 		if !k.patchSymbol("__ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec", kpiWaitForService) {
 			return fmt.Errorf("missing required KPI symbol __ZN9IOService14waitForServiceEP12OSDictionaryP13mach_timespec")
@@ -3603,10 +3607,24 @@ func kpiExportObjectToClient(k *kextHost) {
 
 // ---- Registry / WorkLoop / CommandGate / Time / Logging ----
 
+// Observe the notification for each service, including children terminated
+// by a provider. Keep the original kernel notification delivery intact.
+func kpiCopyNotifiers(k *kextHost) {
+	obj, kind := k.x(0), k.x(1)
+	if kind != 0 && k.registered[obj] && kind == k.u64(k.symByName["_gIOTerminatedNotification"]) {
+		delete(k.registered, obj)
+		if k.m != nil {
+			k.m.serviceEvent(k, obj, false, true)
+		}
+	}
+	k.passThrough = true
+}
+
 // kpiRegisterService notes the service IOService::registerService(this, options) registers,
 // and lets the kernel's own run.
 func kpiRegisterService(k *kextHost) {
 	thisObj := k.x(0)
+	first := !k.registered[thisObj]
 	if thisObj != 0 {
 		k.registered[thisObj] = true
 		if name := k.objectClassName(thisObj); name != "" {
@@ -3623,7 +3641,7 @@ func kpiRegisterService(k *kextHost) {
 		k.catalogueDriversOf(thisObj)
 	}
 	if thisObj != 0 && k.m != nil {
-		k.m.serviceRegistered(k, thisObj)
+		k.m.serviceEvent(k, thisObj, first, false)
 	}
 	// The kernel's own registerService runs on: the service is registered, and matched.
 	k.passThrough = true

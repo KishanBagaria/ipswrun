@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -18,25 +19,98 @@ import (
 // after it has exited.
 
 // Validate before subscribing so unknown predicates never become class-only matches.
-// limit(unmeasured): IOMatchAll=true does not change IOService property existence matching on a Mac. UserEventAgent event delivery with this flag was not measured.
-func matchJobClass(matching map[string]any) (string, bool) {
-	class, _ := matching["IOProviderClass"].(string)
-	for key, v := range matching {
+// The macOS IOKit matching plugin removes the two flags and the notification
+// type before calling IOServiceAddMatchingNotification. A non-stream match
+// sets the token state instead of firing a stream event. Both start the job.
+// limit(ios-unmeasured): Launch event flags follow the macOS plugin on iOS.
+func matchJobClass(d map[string]any) (string, bool) {
+	class, _ := d["IOProviderClass"].(string)
+	selector := false
+	for key, v := range d {
 		switch key {
-		case "IOProviderClass":
-		case "IOPropertyExistsMatch":
+		case "IOProviderClass", "IONameMatch", "IOPathMatch":
 			if name, ok := v.(string); !ok || name == "" {
 				return "", false
 			}
+			selector = true
+		case "IOPropertyExistsMatch", "IOPropertyMatch":
+			for _, test := range matchAlternatives(v) {
+				if key == "IOPropertyMatch" {
+					if _, ok := test.(map[string]any); !ok {
+						return "", false
+					}
+				} else if name, ok := test.(string); !ok || name == "" {
+					return "", false
+				}
+			}
+			selector = true
 		case "IOMatchLaunchStream", "IOMatchAll":
-			if on, ok := v.(bool); !ok || !on {
+			if _, ok := v.(bool); !ok {
+				return "", false
+			}
+		case "IONotificationType":
+			switch v {
+			case "IOServiceMatched", "IOServiceFirstMatch", "IOServiceTerminate":
+			default:
+				return "", false
+			}
+		case "IOParentMatch":
+			if _, ok := v.(map[string]any); !ok || class == "" || class == resourcesClass {
+				return "", false
+			}
+		case "IOClass", "IORegistryName":
+			if name, ok := v.(string); !ok || name == "" {
+				return "", false
+			}
+		case "DeviceUsagePairs", "DeviceUsagePage", "DeviceUsage", "VendorID", "ProductID", "ProductIDArray",
+			"idVendor", "idProduct", "bInterfaceClass", "bInterfaceSubClass", "bDeviceClass", "bDeviceProtocol", "bDeviceSubClass":
+			// Only the service's family can interpret these. Never discard
+			// them or apply them to a synthetic service.
+			if class == "" || class == resourcesClass || class == powerClass || class == deviceClass {
 				return "", false
 			}
 		default:
 			return "", false
 		}
 	}
-	return class, class != ""
+	return class, selector
+}
+
+// XNU IOService::matchInternal accepts a single key or dictionary, or
+// alternatives. All the entries within one dictionary must match.
+func matchAlternatives(v any) []any {
+	if list, ok := v.([]any); ok {
+		return list
+	}
+	return []any{v}
+}
+
+func matchProperties(d map[string]any, get func(string) (any, bool)) bool {
+	if keys, ok := d["IOPropertyExistsMatch"]; ok && !slices.ContainsFunc(matchAlternatives(keys), func(key any) bool {
+		_, found := get(key.(string))
+		return found
+	}) {
+		return false
+	}
+	props, ok := d["IOPropertyMatch"]
+	return !ok || slices.ContainsFunc(matchAlternatives(props), func(test any) bool {
+		for key, want := range test.(map[string]any) {
+			got, found := get(key)
+			if !found || !reflect.DeepEqual(got, want) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// Launch stream flags describe the subscription, not driver properties.
+func servicePredicates(d map[string]any) map[string]any {
+	table := maps.Clone(d)
+	delete(table, "IOMatchAll")
+	delete(table, "IOMatchLaunchStream")
+	delete(table, "IONotificationType")
+	return table
 }
 
 // loadMatchJobs has launchd know the daemons it starts by a match in the I/O Registry, once,
@@ -58,24 +132,42 @@ func (m *Machine) loadMatchJobs() {
 		}
 	}
 	m.matchJobs = jobs
-	m.resourcesRegistered(nil)
+	m.startMatching(nil, func(d map[string]any) bool {
+		return wantsServiceEvent(d, true, false) && len(m.matchBuiltinProperties(d)) != 0
+	})
 	if k := m.kext; k != nil {
 		for _, obj := range slices.Sorted(maps.Keys(k.registered)) {
-			m.serviceRegistered(k, obj)
+			m.serviceEvent(k, obj, true, false)
 		}
 	}
 }
 
-// serviceRegistered is a service's registration (IOService::registerService): launchd starts
-// the daemons that a match of it starts.
-func (m *Machine) serviceRegistered(k *kextHost, obj uint64) {
+// XNU doInstallNotification enumerates existing matches for both match
+// kinds. Termination has no initial enumeration.
+func wantsServiceEvent(d map[string]any, first, terminating bool) bool {
+	switch d["IONotificationType"] {
+	case "IOServiceTerminate":
+		return terminating
+	case "IOServiceFirstMatch":
+		return first && !terminating
+	case "IOServiceMatched":
+		return !terminating
+	}
+	return !terminating && (first || d["IOMatchAll"] == true)
+}
+
+// limit(diverge): Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early.
+func (m *Machine) serviceEvent(k *kextHost, obj uint64, first, terminating bool) {
 	m.startMatching(k.caller, func(d map[string]any) bool {
-		class := d["IOProviderClass"].(string)
-		if class == resourcesClass || !k.isSubclassOf(obj, class) {
+		if !wantsServiceEvent(d, first, terminating) {
 			return false
 		}
-		name, exists := d["IOPropertyExistsMatch"]
-		if !exists {
+		class, _ := d["IOProviderClass"].(string)
+		if class == resourcesClass || class != "" && !k.isSubclassOf(obj, class) {
+			return false
+		}
+		table := servicePredicates(d)
+		if class != "" && len(table) == 1 {
 			return true
 		}
 		// Let this release's IOService::passiveMatch obtain the properties
@@ -84,7 +176,7 @@ func (m *Machine) serviceRegistered(k *kextHost, obj uint64) {
 		if passive == 0 {
 			stopKind(StopUnimplemented, "launchd: IOService::passiveMatch unavailable for %v", d)
 		}
-		dict := k.goToOSObject(map[string]any{"IOProviderClass": class, "IOPropertyExistsMatch": name})
+		dict := k.goToOSObject(table)
 		if dict == 0 {
 			stopKind(StopUnimplemented, "launchd: cannot build I/O Registry match %v", d)
 		}
@@ -93,8 +185,44 @@ func (m *Machine) serviceRegistered(k *kextHost, obj uint64) {
 	})
 }
 
+// matchBuiltinProperties is shared by initial job activation and guest
+// searches. Only registered services participate, not arbitrary tree nodes.
+func (m *Machine) matchBuiltinProperties(d map[string]any) []ioFound {
+	if d["IOParentMatch"] != nil {
+		return nil
+	}
+	var found []ioFound
+	class, _ := d["IOProviderClass"].(string)
+	if m.matchesResources(d) {
+		found = append(found, ioResources{})
+	}
+	if d["IONameMatch"] != nil || d["IOPathMatch"] != nil {
+		return found
+	}
+	if class == "" || class == deviceClass {
+		if dev := m.device(); dev != nil && matchProperties(d, dev.propertyValue) {
+			found = append(found, dev)
+		}
+	}
+	if class == "" || class == powerClass {
+		if matchProperties(d, func(name string) (any, bool) {
+			for _, prop := range m.powerProperties() {
+				if prop.name == name {
+					return prop.val, true
+				}
+			}
+			return nil, false
+		}) {
+			found = append(found, powerRoot{})
+		}
+	}
+	return found
+}
+
 func (m *Machine) resourcesRegistered(p *Process) {
-	m.startMatching(p, m.matchesResources)
+	m.startMatching(p, func(d map[string]any) bool {
+		return wantsServiceEvent(d, false, false) && m.matchesResources(d)
+	})
 }
 
 func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {

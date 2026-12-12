@@ -1,2 +1,11 @@
+classless 1 IOClass 1 registry name 1 provider 0 name 0 path 1 wrong path 0
 all 0 absent 0 present 1
+exists mixed 1 missing 0
+properties exact 1 wrong 0 both 1 partial 0
+alternatives either 1 neither 0
+combined both 1 missing 0 wrong 0
 all 1 absent 0 present 1
+exists mixed 1 missing 0
+properties exact 1 wrong 0 both 1 partial 0
+alternatives either 1 neither 0
+combined both 1 missing 0 wrong 0

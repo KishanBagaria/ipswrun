@@ -110,6 +110,7 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 		m.resources = map[string]any{}
 	}
 	m.resources[key] = value
+	// limit(source-only): XNU publishResource registers the existing service again. Late publication after the first match was not measured natively.
 	m.resourcesRegistered(p)
 	k := m.ensureKext(p)
 	if k == nil {
@@ -154,19 +155,28 @@ func (m *Machine) publishResource(p *Process, key string, value any) {
 // before any process is (IOKitBSDInit, from bsd_init).
 var kernelResources = []string{"IOKit", "IOBSD"}
 
-// matchesResources checks a validated class and optional property name.
-// XNU IOService::matchInternal checks presence even for a false value.
-func (m *Machine) matchesResources(d map[string]any) bool {
-	if d["IOProviderClass"] != resourcesClass {
-		return false
+// IOResources publishes the two boot resources before any job starts.
+// Explicit publications, including false, override those values.
+func (m *Machine) resourceValue(name string) (any, bool) {
+	if v, ok := m.resources[name]; ok {
+		return v, true
 	}
-	name, required := d["IOPropertyExistsMatch"].(string)
-	return !required || m.hasResource(name)
+	return "IOService", slices.Contains(kernelResources, name)
 }
 
-func (m *Machine) hasResource(name string) bool {
-	_, published := m.resources[name]
-	return published || slices.Contains(kernelResources, name)
+func (m *Machine) matchesResources(d map[string]any) bool {
+	if class, ok := d["IOProviderClass"]; ok && class != resourcesClass {
+		return false
+	}
+	if name, ok := d["IONameMatch"]; ok && name != resourcesClass {
+		return false
+	}
+	// IOClass and IORegistryName are not generic selectors in matchInternal
+	// and IOResources ignores them (resourcematch.c).
+	if path, ok := d["IOPathMatch"]; ok && path != "IOService:/IOResources" {
+		return false
+	}
+	return matchProperties(d, m.resourceValue)
 }
 
 // serviceAliases maps runtime names registered via IORegistryEntry::setName in driver code
@@ -210,7 +220,7 @@ func (m *Machine) startDriverOf(p *Process, class string) {
 		}
 		waits := false
 		for _, key := range pers.resources {
-			if m.hasResource(key) {
+			if _, exists := m.resourceValue(key); exists {
 				continue
 			}
 			if !info.namedByCode[key] { // only a program publishes it, and none has

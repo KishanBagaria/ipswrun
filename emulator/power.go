@@ -69,7 +69,9 @@ func (powerRoot) found(p *Process) migReply {
 // (iokit/Kernel/IOPMrootDomain.cpp), each as a Mac's has it (measured on macOS 27.2.1) but for
 // the features its drivers publish, of which there are none here. A machine's state (its
 // battery, why it woke, its lid) is omitted.
-func (p *Process) powerProperties() []ioProp {
+func (p *Process) powerProperties() []ioProp { return p.m.powerProperties() }
+
+func (m *Machine) powerProperties() []ioProp {
 	props := []ioProp{
 		{"IOUserClientClass", "RootDomainUserClient"},
 		{"IOSleepSupported", true},
@@ -78,8 +80,8 @@ func (p *Process) powerProperties() []ioProp {
 		{"Supported Features", ioDict{}},
 		{"SystemPowerProfileOverrideDict", ioDict{}},
 	}
-	for _, key := range slices.Sorted(maps.Keys(p.m.powerFlags)) {
-		props = append(props, ioProp{key, p.m.powerFlags[key]})
+	for _, key := range slices.Sorted(maps.Keys(m.powerFlags)) {
+		props = append(props, ioProp{key, m.powerFlags[key]})
 	}
 	return props
 }
