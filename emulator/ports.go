@@ -478,6 +478,13 @@ func (p *Process) portGone(q *port) {
 // reap ends every right of a process that has exited: its ports die, and the ports it could
 // send to lose those senders.
 func (p *Process) reap() {
+	// A returned stream port has no receive right in the task's table.
+	for _, name := range slices.Sorted(maps.Keys(p.eventPorts)) {
+		if s := p.eventPorts[name]; !s.active {
+			destroy(s.port)
+		}
+	}
+	p.eventPorts = nil
 	for _, t := range p.threads {
 		t.abandonSend()
 		t.exc, t.excFallback = nil, nil

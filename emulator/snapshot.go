@@ -943,6 +943,7 @@ type snapProcess struct {
 	LoginPrompt bool
 	UserSession bool
 	StreamsAsk  map[string]bool
+	EventPorts  map[string]snapService
 	Coalitions  [2]uint64
 	SysAudit    bool
 	AIO         []snapAIOEntry
@@ -3302,6 +3303,14 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	for _, su := range p.semUndo {
 		sp.SemUndo = append(sp.SemUndo, snapSemUndo{Set: su.set, By: su.by, Num: su.num})
+	}
+	for _, stream := range slices.Sorted(maps.Keys(p.eventPorts)) {
+		if s := p.eventPorts[stream]; !s.port.dead {
+			if sp.EventPorts == nil {
+				sp.EventPorts = map[string]snapService{}
+			}
+			sp.EventPorts[stream] = snapService{PortID: e.portID(s.port), Active: s.active}
+		}
 	}
 	for k, ev := range p.events {
 		m2 := map[string]*snapXPCDict{}
@@ -6047,6 +6056,16 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.loginPrompt = ps.LoginPrompt
 	p.userSession = ps.UserSession
 	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)
+	if len(ps.EventPorts) != 0 {
+		p.eventPorts = make(map[string]*service, len(ps.EventPorts))
+		for stream, sv := range ps.EventPorts {
+			q := d.port(sv.PortID)
+			if q == nil {
+				return fmt.Errorf("missing port %d for event stream %q", sv.PortID, stream)
+			}
+			p.eventPorts[stream] = &service{provider: p, port: q, active: sv.Active}
+		}
+	}
 	p.coalitions, p.systemAudit, p.auditAsid, p.auditMasks = ps.Coalitions, ps.SysAudit, ps.AuditAsid, ps.AuditMasks
 	p.exitCode, p.exitWhole, p.endSignal = ps.ExitCode, ps.ExitWhole, ps.EndSignal
 	p.crash = ps.Crash

@@ -378,6 +378,8 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				p.named[q] = portName
 				m.services["com.test.service"] = &service{provider: p, port: q, active: true}
 
+				p.checkInStream("com.test.service", &xpcDictionary{})
+
 				pair := migEventlinkCreate(p, append(make([]byte, 32), le32(1)...))
 				linkA, linkB = le.Uint32(pair.body[4:]), le.Uint32(pair.body[16:])
 				end := p.names[linkA].port.object.(*eventlink)
@@ -546,6 +548,22 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					}
 					if !p2.current.deaf || p2.current.cancel != (cancellation{Pending: true, Disabled: true}) {
 						vErr = fmt.Errorf("%s lost disabled cancellation request: %+v", name, p2.current.cancel)
+						return
+					}
+					if !p2.streamActive("com.test.service") {
+						vErr = fmt.Errorf("%s lost active event stream", name)
+						return
+					}
+					stream := p2.eventPorts["com.test.service"].port
+					if stream == p.eventPorts["com.test.service"].port || stream == p2.owned(portName) ||
+						stream.owner != p2 || p2.owned(stream.name) != stream || stream.queueLimit() != 6 || stream.sends != 1 {
+						vErr = fmt.Errorf("%s lost event stream receive right", name)
+						return
+					}
+					repeated := &xpcDictionary{}
+					p2.checkInStream("com.test.service", repeated)
+					if repeated.uint("error") != eALREADY {
+						vErr = fmt.Errorf("%s accepted a duplicate event stream check-in", name)
 						return
 					}
 					pending := p2.current.sending

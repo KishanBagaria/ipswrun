@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 748 sites across 124 files |
-| Structured `// limit(...)` annotations | 254 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 749 sites across 124 files |
+| Structured `// limit(...)` annotations | 256 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -120,7 +120,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
-| [`emulator/launchd.go`](emulator/launchd.go) | 48 | stopKind, unimplemented |
+| [`emulator/launchd.go`](emulator/launchd.go) | 49 | stopKind, unimplemented |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 1 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
@@ -999,7 +999,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchd.go</code> (48)</summary>
+<summary><code>emulator/launchd.go</code> (49)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -1050,6 +1050,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
+| `Machine.launchd` | `unimplemented` | launchd event stream check-in with unknown domain, handle or empty name |
 | `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
 
 </details>
@@ -1981,9 +1982,10 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/kext_platform.go`](emulator/kext_platform.go) | Without platform matching the kext device tree contains only the root and its chosen, defaults, options and product subtrees. |
 | `diverge` | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | Host special port lookup uses the current SDK range even on earlier releases. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
+| `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
-| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. AppleQEMUGuestAgent exits after its stream check-in fails. |
+| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | task kernel memory counts the guest's materialized mappings without XNU's nested shared cache tables or large kernel heap allocations. |
@@ -2048,6 +2050,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
+| `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Event stream check-in follows macOS on iOS. |
 | `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Routine 301 for a non-job uses macOS replies on iOS. Guest fixtures on both restores exercise the same libxpc interface. |
 | `ios-unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launch event flags follow the macOS plugin on iOS. |
 | `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | TCP and UDP launchd options and TCP backlog use macOS measurements on iOS. |

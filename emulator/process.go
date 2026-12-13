@@ -519,6 +519,7 @@ type Process struct {
 	initialDomain                bootstrapKind                        // inherited with the bootstrap port across fork and exec
 	userSession                  bool                                 // the login window had launchd move it to the domain of the user it logged in (see routineLoginPrompt)
 	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
+	eventPorts                   map[string]*service                  // receive ports checked in by event stream name
 	streamsAsked                 map[string]bool                      // the streams of events it has asked launchd for (see jobAttrs)
 	coalitions                   [2]uint64                            // the coalitions it is in, of each kind (see newCoalitions)
 	systemAudit                  bool                                 // belongs to launchd's initial audit session rather than the user's login session (inherited across fork/exec)

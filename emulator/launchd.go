@@ -178,7 +178,7 @@ func (j *Job) hides(name string) bool {
 // service, and the job is given the right again when it checks in again. WindowServer does so
 // with the HID event system's port as it starts. What was sent to the port waits.
 func (m *Machine) serviceGivenBack(p *Process, q *port) bool {
-	for _, services := range []map[string]*service{m.services, m.userServices} {
+	for _, services := range []map[string]*service{p.eventPorts, m.services, m.userServices} {
 		for name, s := range services {
 			if s.port != q || s.provider != p || s.holder != nil || (!s.active && !s.given) || q.owner != p {
 				continue
@@ -202,7 +202,7 @@ func (s *service) returnPort(p *Process, name string) {
 	// limit(unmeasured): that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source
 	q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
 	s.active, s.given = false, false
-	if options := p.plist.serviceOptions(name); options.restart && options.reset {
+	if options := p.plist.serviceOptions(name); s != p.eventPorts[name] && options.restart && options.reset {
 		s.port = p.m.newServicePort()
 		destroy(q)
 		return
@@ -1383,6 +1383,13 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case !checkIn && routine != routineLookUp && routine != routineLookUpLegacy:
 		p.note("  to launchd, routine %d: %v", routine, request)
 		return false
+	case routine == routineCheckIn && request.uint("flags") == 16:
+		if request.uint("type") != 6 || request.uint("handle") != 0 || name == "" {
+			p.unimplemented("launchd event stream check-in with unknown domain, handle or empty name", nil)
+			return false
+		}
+		p.checkInStream(name, reply)
+		bare = true
 	case routine == routineCheckIn && request.uint("flags") == 32 && request.values["type"] == nil:
 		reply.set("error", int64(eINVAL)) // asked of no domain, as measured
 	case routine == routineCheckIn && request.uint("flags") == 32 && request.uint("type") == 6 && request.uint("handle") == 0:
@@ -1465,6 +1472,39 @@ const (
 	Agents                          // an agent's, of a user's
 	QuietAgents                     // an agent's that is never started for it (_ExperimentalNonLaunching)
 )
+
+func (p *Process) streamActive(name string) bool {
+	if p == nil {
+		return false
+	}
+	s := p.eventPorts[name]
+	return p.streamsAsked[name] || s != nil && s.active && !s.port.dead
+}
+
+// On macOS 27.2.1 a job may check in even for an undeclared stream.
+// The receive right is independent of any Mach service with the same name.
+// limit(ios-unmeasured): Event stream check-in follows macOS on iOS.
+// limit(diverge): Stream ports can be checked in immediately after return. Native launchd can still return EALREADY until it processes the loss.
+func (p *Process) checkInStream(name string, reply *xpcDictionary) {
+	if p.plist == nil && !p.m.job(p) {
+		reply.set("error", int64(eNOTSUP))
+		return
+	}
+	if p.eventPorts == nil {
+		p.eventPorts = make(map[string]*service)
+	}
+	s := p.eventPorts[name]
+	if s == nil || s.port.dead {
+		s = &service{provider: p, port: p.m.newServicePort()}
+		p.eventPorts[name] = s
+	}
+	if s.active {
+		reply.set("error", int64(eALREADY))
+		return
+	}
+	s.active = true
+	reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
+}
 
 // launchd holds one send right to the private port it gives the caller.
 func (p *Process) detachedServicePort(reply *xpcDictionary) *port {
@@ -2380,7 +2420,14 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 		}
 		endpoints = append(endpoints, endpoint)
 	}
-	for _, stream := range slices.Sorted(maps.Keys(target.streamsAsked)) {
+	streams := map[string]bool{}
+	maps.Copy(streams, target.streamsAsked)
+	for name := range target.eventPorts {
+		if target.streamActive(name) {
+			streams[name] = true
+		}
+	}
+	for _, stream := range slices.Sorted(maps.Keys(streams)) {
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
 			set("XPCServiceEndpointActive", true).
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
@@ -2485,7 +2532,7 @@ func (m *Machine) plistAttrs(job *launchdJob, target *Process) (*xpcDictionary, 
 	}
 	for _, stream := range slices.Sorted(maps.Keys(job.LaunchEvents)) {
 		endpoints = append(endpoints, (&xpcDictionary{}).set("XPCServiceEndpointName", stream).
-			set("XPCServiceEndpointActive", target != nil && target.streamsAsked[stream]).
+			set("XPCServiceEndpointActive", target.streamActive(stream)).
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", true))
 	}
 	if len(endpoints) > 0 {

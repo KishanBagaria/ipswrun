@@ -168,3 +168,40 @@ func TestLaunchdNonLaunching(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchdStreamAndServiceShareName(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const name = "example.stream"
+		req := func(flags uint64) *xpcDictionary {
+			return askLaunchdDictionary(t, p, routineCheckIn, (&xpcDictionary{}).
+				set("name", name).set("type", uint64(6)).set("handle", uint64(0)).set("flags", flags))
+		}
+		if got := req(16).uint("error"); got != eNOTSUP {
+			t.Fatalf("standalone stream check-in: %d", got)
+		}
+		p.plist = &Job{Label: name, plist: &launchdJob{Label: name, MachServices: map[string]any{name: map[string]any{"ResetAtClose": true}}}}
+		s := &service{provider: p, port: p.m.newServicePort()}
+		p.m.services[name] = s
+		stream := p.owned(req(16).port("port"))
+		if stream == nil || stream == s.port || s.active || !p.streamActive(name) {
+			t.Fatal("event check-in collided with registered Mach service")
+		}
+		if got := p.owned(req(0).port("port")); got != s.port || !s.active {
+			t.Fatal("Mach check-in failed after stream check-in")
+		}
+		p.giveUp(stream)
+		if stream.dead || p.streamActive(name) || !s.active || stream.owner != nil {
+			t.Fatal("returning stream applied Mach service reset or deactivated the service")
+		}
+		if got := p.owned(req(16).port("port")); got != stream {
+			t.Fatal("re-check-in lost the stream port")
+		}
+		p.giveUp(stream)
+		p.exited = true
+		p.reap()
+		if !stream.dead {
+			t.Fatal("returned port survived the end of its job")
+		}
+	})
+}

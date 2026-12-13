@@ -14,7 +14,7 @@ import (
 // keyboard or trackpad is there). A run has launchd do so for the daemons it names
 // (Config.MatchJobs).
 //
-// limit(diverge): Registry matches start jobs directly without UserEventAgent stream delivery. AppleQEMUGuestAgent exits after its stream check-in fails.
+// limit(diverge): Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event.
 // limit(unmeasured): I/O Registry restarts use the interval measured for Mach and socket jobs.
 
 // Validate before subscribing so unknown predicates never become class-only matches.
