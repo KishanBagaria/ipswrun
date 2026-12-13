@@ -2128,11 +2128,18 @@ func (p *Process) noFork(n uint64, marked bool) {
 	p.clofork[n] = true
 }
 
+// XNU vn_open_auth looks up an exclusive creation without following the
+// final symlink. Metadata and event lookups must stop there too, or a
+// permission error on the target can overwrite EEXIST.
+func openFollows(path string, flags uint64) bool {
+	return flags&(oCreate|oExcl) != oCreate|oExcl && (flags&(oNoFollow|oSymlink) == 0 || asDirectory(path))
+}
+
 // doOpen opens a path, and marks the descriptor as one a program the process starts is not to
 // have, if the flags say so.
 func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 	if p.uid != 0 { // a user opens no data vault, whatever for: as measured (see describe)
-		if _, id, errno := p.changeableMeta(path, flags&0x200100 == 0); errno == 0 && p.m.flags[id]&flagVault != 0 && !p.keepsVault(path) {
+		if _, id, errno := p.changeableMeta(path, openFollows(path, flags)); errno == 0 && p.m.flags[id]&flagVault != 0 && !p.keepsVault(path) {
 			return -ePERM
 		}
 	}
@@ -2154,8 +2161,10 @@ func (p *Process) doOpen(path string, flags, mode uint64) int64 {
 }
 
 const (
-	oSharedLock    = 0x10 // O_SHLOCK
-	oExclusiveLock = 0x20 // O_EXLOCK
+	oSharedLock    = 0x10     // O_SHLOCK
+	oExclusiveLock = 0x20     // O_EXLOCK
+	oNoFollow      = 0x100    // O_NOFOLLOW
+	oSymlink       = 0x200000 // O_SYMLINK
 )
 
 // openLocked is the end of an open that asked for a lock on the whole of what it opens
@@ -2270,8 +2279,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		return n
 	}
 	delayed := flags&oTruncate != 0 && flags&(oSharedLock|oExclusiveLock) != 0
-	const noFollow, symlink = 0x100, 0x200000 // O_NOFOLLOW, O_SYMLINK
-	if flags&symlink != 0 && !asDirectory(path) {
+	if flags&oSymlink != 0 && !asDirectory(path) {
 		if sf, errno, matched := p.openSymlink(path, flags); matched {
 			if errno != 0 {
 				return errno
@@ -2283,7 +2291,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 		}
 	}
 	t, ok := p.resolve(path)
-	if (flags&(noFollow|symlink) == 0 || asDirectory(path)) && flags&0xA00 != 0xA00 { // to be made and only if nothing is there: the link is there, wherever it leads, as measured
+	if openFollows(path, flags) {
 		t, ok = p.followed(t, ok)
 	}
 	if asDirectory(path) {
@@ -2342,7 +2350,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 			if !missing && flags&0xA00 == 0xA00 { // to be made only if it is not there: said before what its mode lets be done, as measured
 				return -eEXIST
 			}
-			if flags&0x100 != 0 && !missing && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
+			if flags&oNoFollow != 0 && !missing && st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 				return -eLOOP // told not to follow, and it is a link
 			}
 			if !missing {
@@ -2353,7 +2361,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 					want |= 2
 				}
 				info, errno := p.describe(hostFD, t.path, 0, nil, func(is *syscall.Stat_t) error {
-					return t.statRaw(flags&(noFollow|symlink) == 0, is)
+					return t.statRaw(flags&(oNoFollow|oSymlink) == 0, is)
 				})
 				if errno == 0 && info.mode&syscall.S_IFMT == syscall.S_IFDIR && flags&oTruncate != 0 {
 					return -eISDIR
@@ -2396,7 +2404,7 @@ func (p *Process) openPath(path string, flags, mode uint64) int64 {
 				// A directory that is there is opened to be read whatever O_CREAT says, as
 				// measured on a Mac; Linux says EISDIR, so the host is not asked to make it.
 				var is syscall.Stat_t
-				if t.statRaw(flags&(noFollow|symlink) == 0, &is) == nil && is.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+				if t.statRaw(flags&(oNoFollow|oSymlink) == 0, &is) == nil && is.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 					hostFlags &^= syscall.O_CREAT
 				}
 			}
@@ -2666,7 +2674,7 @@ func sysOpenExtended(p *Process, a []uint64) int64 {
 	path, flags, uid, gid, mode := p.cstr(a[0]), a[1], uint32(a[2]), uint32(a[3]), a[4]
 	creating := false
 	if flags&oCreate != 0 {
-		_, _, err := p.describePath("lstat", path, flags&0x200100 == 0)
+		_, _, err := p.describePath("lstat", path, openFollows(path, flags))
 		creating = err != 0
 		if creating && p.uid != 0 && ((uid != kauthUIDNone && uid != p.uid) || (gid != kauthGIDNone && !p.inGroup(gid))) {
 			// XNU resolves the parent directory before checking non-root uid/gid (measured

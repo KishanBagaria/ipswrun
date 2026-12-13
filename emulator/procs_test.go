@@ -226,6 +226,54 @@ func TestVnodeWatchOfSymlink(t *testing.T) {
 	})
 }
 
+// On macOS 27.2.1 the destination directory gets NOTE_WRITE and only
+// the inode that gained a name gets NOTE_LINK, including the symlink
+// itself for linkat without AT_SYMLINK_FOLLOW.
+func TestHardLinkVnodeEvents(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const home, file, link, dest = dataAddr, dataAddr + 64, dataAddr + 128, dataAddr + 192
+		const cwd = ^uint64(1) // AT_FDCWD
+		p.write(home, str(GuestHome))
+		p.write(file, str(GuestHome+"/f"))
+		p.write(link, str(GuestHome+"/s"))
+		p.write(dest, str("f"))
+		fd := p.result(t, "open", file, oCreate|2, 0600)
+		if fd < 0 || p.result(t, "symlink", dest, link) != 0 {
+			t.Fatal("creating file and symlink")
+		}
+		q := p.kqueue(0)
+		watch := func(fd int64) *vnodeWatch {
+			t.Helper()
+			c := kevent{ident: uint64(fd), filter: filterVnode, flags: evAdd, fflags: vnodeMeasured}
+			p.changeVnode(q, c)
+			s := q.vnodes[pipeWatch{filterVnode, c.ident, 0}]
+			if s == nil || s.watch == nil {
+				t.Fatalf("watching descriptor %d", fd)
+			}
+			return s.watch
+		}
+		f := watch(fd)
+		s := watch(p.result(t, "open", link, oSymlink, 0))
+		dir := watch(p.result(t, "open", home, 0, 0))
+		for _, tc := range []struct {
+			name, call string
+			args       []uint64
+			file, sym  uint32
+		}{
+			{"plain", "link", []uint64{link, dest}, noteLink, 0},
+			{"nofollow", "linkat", []uint64{cwd, link, cwd, dest, 0}, 0, noteLink},
+			{"follow", "linkat", []uint64{cwd, link, cwd, dest, 0x40}, noteLink, 0},
+		} {
+			p.write(dest, str(GuestHome+"/"+tc.name))
+			f.got, s.got, dir.got = 0, 0, 0
+			if r := p.result(t, tc.call, tc.args...); r != 0 || f.got != tc.file || s.got != tc.sym || dir.got != noteWrite {
+				t.Errorf("%s: result %d, file %#x, symlink %#x, parent %#x", tc.name, r, f.got, s.got, dir.got)
+			}
+		}
+	})
+}
+
 func TestEndAppInstances(t *testing.T) {
 	p := newProcess(t)
 	inst := newProcess(t)

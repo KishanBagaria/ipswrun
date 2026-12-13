@@ -788,7 +788,7 @@ func (p *Process) opening(path string, flags uint64) func(int64) {
 	if !watched && flags&0x400 == 0 {
 		return nil
 	}
-	_, _, errno := p.describePath("lstat", path, true)
+	_, _, errno := p.describePath("lstat", path, openFollows(path, flags))
 	there := errno == 0
 	return func(r int64) {
 		if r < 0 {

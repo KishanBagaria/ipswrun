@@ -586,9 +586,9 @@ func (p *Process) vnodeChanges(name string, a []uint64) func(r int64) {
 			}
 		}
 	case "link":
-		return v.linked(path(0), path(1))
+		return v.linked(path(1))
 	case "linkat":
-		return v.linked(at(0), at(2))
+		return v.linked(at(2))
 	case "rename":
 		return v.renamed(path(0), path(1), 0)
 	case "renameat":
@@ -659,11 +659,11 @@ func (v vnodeTeller) resized(path string) func(int64) {
 // that is there and that it empties, the file that what is said of it changed, emptied or not,
 // whether it is opened to write or only to read.
 func (v vnodeTeller) opened(path string, flags uint64) func(int64) {
-	const create, truncate, noFollow, symlink = 0x200, 0x400, 0x100, 0x200000
+	const create, truncate = 0x200, 0x400
 	if flags&(create|truncate) == 0 || path == "" {
 		return nil
 	}
-	st, id, there := v.p.vnodeNamed(path, flags&(noFollow|symlink) == 0)
+	st, id, there := v.p.vnodeNamed(path, openFollows(path, flags))
 	_, _, link := v.p.vnodeNamed(path, false)
 	parent, ok := v.p.vnodeParent(path)
 	return func(r int64) {
@@ -762,22 +762,20 @@ func (v vnodeTeller) made(path string, hint uint32) func(int64) {
 	}
 }
 
-// linked is one more name for a file.
-func (v vnodeTeller) linked(from, to string) func(int64) {
-	st, id, ok := v.p.vnodeNamed(from, false)
+// VNOP_LINK posts NOTE_LINK to the inode that gained a name and NOTE_WRITE
+// to its new parent. Looking up the new name without following it identifies
+// that inode for both link and either mode of linkat (macOS 27.2.1).
+func (v vnodeTeller) linked(to string) func(int64) {
 	parent, in := v.p.vnodeParent(to)
 	return func(r int64) {
-		switch {
-		case r != 0:
-		case ok && st.Mode&syscall.S_IFMT == syscall.S_IFLNK: // which of the link and what it leads to has the name was not measured
-			v.stop()
-		default:
-			if ok {
-				v.told(id, noteLink)
-			}
-			if in {
-				v.told(parent, noteWrite)
-			}
+		if r != 0 {
+			return
+		}
+		if _, id, ok := v.p.vnodeNamed(to, false); ok {
+			v.told(id, noteLink)
+		}
+		if in {
+			v.told(parent, noteWrite)
 		}
 	}
 }

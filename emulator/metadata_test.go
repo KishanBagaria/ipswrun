@@ -272,6 +272,34 @@ func (p *Process) result(t *testing.T, name string, args ...uint64) int64 {
 	return int64(x0)
 }
 
+// macOS 27.2.1 checks the final name before searching the symlink's
+// target only when O_CREAT and O_EXCL are both set.
+func TestExclusiveCreateThroughSymlink(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const dir, target, link = dataAddr, dataAddr + 64, dataAddr + 128
+		p.write(dir, str(GuestHome+"/d"))
+		p.write(target, str(GuestHome+"/d/f"))
+		p.write(link, str(GuestHome+"/s"))
+		if p.result(t, "mkdir", dir, 0700) != 0 || p.result(t, "open", target, oCreate|1, 0600) < 0 {
+			t.Fatal("creating the target")
+		}
+		p.write(target, str("d/f"))
+		if p.result(t, "symlink", target, link) != 0 || p.result(t, "chmod", dir, 0) != 0 {
+			t.Fatal("creating a link into a closed directory")
+		}
+		defer p.result(t, "chmod", dir, 0700)
+		for flags, want := range map[uint64]int64{
+			1 | oCreate | oExcl: -eEXIST, 1 | oCreate | oExcl | oNoFollow: -eEXIST,
+			1 | oCreate: -eACCES, 1 | oExcl: -eACCES, 0: -eACCES,
+		} {
+			if got := p.result(t, "open", link, flags, 0600); got != want {
+				t.Errorf("open flags %#x: %d, want %d", flags, got, want)
+			}
+		}
+	})
+}
+
 // Limits start as launchd gives them, change as the kernel lets a process change them, and the
 // descriptors' is kept to.
 func TestResourceLimits(t *testing.T) {

@@ -16,7 +16,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 126 files |
 | Structured `// limit(...)` annotations | 283 |
-| Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
+| Source-comment epistemic caveats | 167 (71 source-only, 11 sip-off, 19 ios-unmeasured, 65 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
 ## Unimplemented BSD syscalls
@@ -2385,7 +2385,7 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 </details>
 
 <details>
-<summary>Other unmeasured (66)</summary>
+<summary>Other unmeasured (65)</summary>
 
 | File | Comment |
 | --- | --- |
@@ -2421,7 +2421,6 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | Not measured, and stopping if any of them is watched: a directory renamed over another, a file renamed over one with other names, two exchanged that are directories or in two directories, and a rename told how in any other way. |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | stopIfWatched stops for a change of a kind that was not measured, if it is to a watched file. |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | the call, if what it tells was not measured |
-| [`emulator/kqvnode.go`](emulator/kqvnode.go) | which of the link and what it leads to has the name was not measured |
 | [`emulator/launchd.go`](emulator/launchd.go) | A job that has ended already was not measured. |
 | [`emulator/launchd.go`](emulator/launchd.go) | The process that then looks the name up is told there is none (1102), which is what a lookup of a name nobody provides says here; whether another process finds it was not measured, and none does. |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | For how many launchd lets wait on a Unix socket was not measured, and is as many as may. |
