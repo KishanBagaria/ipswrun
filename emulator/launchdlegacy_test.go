@@ -37,6 +37,19 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	if !slices.Equal(g.Env, []string{"OTHER=1", "XPC_SERVICE_NAME=test.legacy", "OSLogRateLimit=64", "XPC_FLAGS=0x0"}) {
 		t.Fatalf("env %q", g.Env)
 	}
+	for _, ignored := range []any{uint64(2), true, "2", 2.0} {
+		job.set("ThrottleInterval", ignored).set("ExitTimeOut", ignored)
+		submitted := submit(true)
+		if submitted == nil {
+			t.Fatal("missing submitted job")
+		}
+		child := &Process{plist: submitted.Job, began: time.Unix(100, 0)}
+		timeout, ok := child.plist.exitTimeout()
+		if !ok || timeout != 5*time.Second || child.nextJobStart().Sub(child.began) != 10*time.Second {
+			t.Errorf("unexpected timer override from %T", ignored)
+		}
+	}
+	job.set("ThrottleInterval", int64(2)).set("ExitTimeOut", int64(1))
 	vars := (&xpcDictionary{}).set("OTHER", "override").set("EMPTY", "").set("OSLogRateLimit", "17").set("BOOL", true)
 	job.set("EnvironmentVariables", vars)
 	g = submit(true)
@@ -54,6 +67,9 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	}
 	child := siblingProcess(t, p, 501)
 	child.plist = restored
+	if timeout, ok := restored.exitTimeout(); !ok || timeout != time.Second || child.nextJobStart().Sub(child.began) != 2*time.Second {
+		t.Error("lost custom timers on restore")
+	}
 	if submit(true) != nil {
 		t.Fatal("duplicate started a second process")
 	}
@@ -378,9 +394,15 @@ func TestLegacyIdleAndStoppingSnapshot(t *testing.T) {
 			t.Error("idle job started at submission")
 		}
 		q := siblingProcess(t, parent, 501)
-		q.plist = &Job{Label: stopping, Agent: true, legacy: true, plist: &launchdJob{Label: stopping}}
+		q.plist = &Job{Label: stopping, Agent: true, legacy: true, plist: &launchdJob{Label: stopping,
+			raw: map[string]any{"ExitTimeOut": int64(0), "ThrottleInterval": int64(3)}}}
 		q.current.sigmask |= 1 << (sigTERM - 1)
+		before := m.clock.now()
 		ask(parent, "StopJob", stopping, 0)
+		if q.legacyKillAt.Before(before) || q.legacyKillAt.After(m.clock.now()) {
+			t.Error("zero timeout scheduled a delayed kill")
+		}
+		q.began = q.legacyKillAt // exercise a zero relative deadline in the snapshot
 		ask(parent, "StopJob", stopping, eALREADY)
 		snap, err := m.Snapshot()
 		if err != nil {
@@ -406,6 +428,9 @@ func TestLegacyIdleAndStoppingSnapshot(t *testing.T) {
 			t.Error("lost stopping state")
 			return
 		}
+		if !live.legacyKillAt.Equal(live.began) {
+			t.Error("zero exit timeout changed on restore")
+		}
 		r.sweep(live.legacyKillAt)
 		r.runDeferred()
 		if live.endSignal != sigKill || r.legacyProcess(stopping, true) != live || len(r.legacyRestarts) != 0 {
@@ -415,6 +440,9 @@ func TestLegacyIdleAndStoppingSnapshot(t *testing.T) {
 		ask(p, "StartJob", stopping, 0)
 		if len(r.legacyRestarts) != 1 {
 			t.Error("expected one throttled start")
+		}
+		if due := r.restartLegacy(live.began.Add(time.Second)); !due.Equal(live.began.Add(3 * time.Second)) {
+			t.Errorf("manual restart delay %v", due.Sub(live.began))
 		}
 		ask(p, "StopJob", stopping, 89)
 		if len(r.legacyRestarts) != 0 {
@@ -427,4 +455,20 @@ func TestLegacyIdleAndStoppingSnapshot(t *testing.T) {
 		ask(parent, "StartJob", idle, eSRCH)
 		ask(parent, "StopJob", idle, eSRCH)
 	})
+}
+
+func TestLegacyTimerBounds(t *testing.T) {
+	for _, tc := range []struct{ value, throttle, timeout int64 }{
+		{-1, 10, 5}, {0, 1, 0}, {2, 2, 2}, {120, 120, 60},
+		{1 << 31, 1 << 31, 5}, {1<<32 - 1, 1<<32 - 1, 5}, {1<<32 + 2, 10, 5},
+	} {
+		raw := map[string]any{"ThrottleInterval": tc.value, "ExitTimeOut": tc.value}
+		p := &Process{began: time.Unix(100, 0), plist: &Job{plist: &launchdJob{raw: raw}}}
+		if delay := p.nextJobStart().Sub(p.began); delay != time.Duration(tc.throttle)*time.Second {
+			t.Errorf("ThrottleInterval %d: delay %s", tc.value, delay)
+		}
+		if d, ok := p.plist.exitTimeout(); !ok || d != time.Duration(tc.timeout)*time.Second {
+			t.Errorf("ExitTimeOut %d: delay %s", tc.value, d)
+		}
+	}
 }

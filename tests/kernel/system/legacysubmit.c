@@ -210,6 +210,11 @@ static int child(void) {
 	int64_t last = xpc_int64_get_value(out);
 	xpc_release(reply);
 	reply = NULL;
+	xpc_dictionary_set_uint64(msg, "outgsk", 10);
+	if (_xpc_pipe_interface_routine(launchd, 301, msg, &reply, 0) || !reply ||
+	    xpc_dictionary_get_int64(reply, "out") != 1) return 43;
+	xpc_release(reply);
+	reply = NULL;
 	xpc_dictionary_set_uint64(msg, "outgsk", 11);
 	if (_xpc_pipe_interface_routine(launchd, 301, msg, &reply, 0) || !reply) return 32;
 	xpc_object_t vars = xpc_dictionary_get_dictionary(reply, "out");
@@ -240,10 +245,12 @@ static void check_child(xpc_object_t name, xpc_object_t job) {
 	xpc_dictionary_set_string(vars, "XPC_FLAGS", "0x1");
 	xpc_dictionary_set_int64(vars, "IPSW_NONSTRING", 42);
 	xpc_dictionary_set_value(job, "EnvironmentVariables", vars);
-	status("submit child", "SubmitJob", job, 0);
+	xpc_dictionary_set_int64(job, "ThrottleInterval", 2);
+	xpc_dictionary_set_int64(job, "ExitTimeOut", 1);
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	status("submit child", "SubmitJob", job, 0);
 	int next = 3;
-	while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 15 * second) {
+	while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 4 * second) {
 		if (usleep(250000)) exit(7);
 		xpc_object_t info = ask("GetJob", name, XPC_TYPE_DICTIONARY);
 		const char *program = xpc_dictionary_get_string(info, "Program");
@@ -253,6 +260,10 @@ static void check_child(xpc_object_t name, xpc_object_t job) {
 		int64_t last = xpc_dictionary_get_int64(info, "LastExitStatus");
 		xpc_release(info);
 		if (last == ((int64_t)next << 8)) {
+			if (next == 4) {
+				if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 2 * second) exit(44);
+				puts("restart after 2 second throttle, exit timeout 1");
+			}
 			printf("child checked argv[0], environment, attributes and previous status, exit %d\n", next);
 			if (++next == 5) {
 				xpc_release(vars);
@@ -295,6 +306,8 @@ int main(int argc, char **argv) {
 	status("empty arguments without program", "SubmitJob", job, 111);
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "/bin/sleep");
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "5");
+	// Native launchd ignores an unsigned timer, retaining the ten-second default.
+	xpc_dictionary_set_uint64(job, "ThrottleInterval", 2);
 	xpc_dictionary_set_bool(job, "HopefullyExitsLast", true);
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	status("submit", "SubmitJob", job, 0);

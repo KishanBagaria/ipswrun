@@ -267,11 +267,14 @@ func (p *Process) nextJobStart() time.Time {
 	if pl := p.plist.plist; pl != nil {
 		if raw, has := pl.raw["ThrottleInterval"]; has {
 			n, ok := plistInt(raw)
-			if !ok || n < 0 || n > 1<<31-1 {
+			if !ok {
 				stopKind(StopUnimplemented, "launchd ThrottleInterval %v for %s", raw, p.plist.Label)
 			}
-			// A zero interval still separated successive launches by one second.
-			delay = time.Duration(max(n, 1)) * time.Second
+			// launchd accepts unsigned 32-bit intervals. On macOS 27.2.1,
+			// -1 and 2^32+2 both gave the default ten seconds. Zero gave one.
+			if n >= 0 && n <= 1<<32-1 {
+				delay = time.Duration(max(n, 1)) * time.Second
+			}
 		}
 	}
 	return p.began.Add(delay)

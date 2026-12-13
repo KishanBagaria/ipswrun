@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 752 sites across 126 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 753 sites across 126 files |
 | Structured `// limit(...)` annotations | 271 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -123,7 +123,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/launchd.go`](emulator/launchd.go) | 49 | stopKind, unimplemented |
 | [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 1 | unimplemented |
-| [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
+| [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 2 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
 | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | 3 | stopKind |
 | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | 9 | stopKind, unimplemented |
@@ -1077,11 +1077,12 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/launchdlegacy.go</code> (1)</summary>
+<summary><code>emulator/launchdlegacy.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Machine.restartLegacy` | `stopKind` | launchd restart of legacy job %s without its program |
+| `Process.signalLegacyStop` | `stopKind` | launchd ExitTimeOut for |
 
 </details>
 

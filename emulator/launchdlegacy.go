@@ -111,8 +111,23 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !user && (!keep || hasRun) {
 		return nil, false
 	}
+	raw := map[string]any{"Label": label, "OnDemand": !keep, "RunAtLoad": run}
 	for _, key := range dict.keys {
 		switch key {
+		case "ThrottleInterval", "ExitTimeOut":
+			if !user {
+				return nil, false
+			}
+			// Unlike a parsed plist, SubmitJob distinguishes signed and
+			// unsigned XPC integers. Only signed timers took effect on 27.2.1.
+			switch v := dict.values[key].(type) {
+			case int64:
+				raw[key] = v
+			case uint64, bool, string, float64:
+				continue
+			default:
+				return nil, false
+			}
 		case "Label", "OnDemand", "RunAtLoad", "HopefullyExitsLast", "Program", "ProgramArguments", "EnvironmentVariables":
 		default:
 			return nil, false
@@ -172,7 +187,8 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	}
 	if j := existing; j != nil {
 		if path != j.Program || !slices.Equal(args, j.Arguments) || j.KeepAlive != keep ||
-			(j.plist.raw["RunAtLoad"] == true) != run || j.plist.raw["HopefullyExitsLast"] != last {
+			(j.plist.raw["RunAtLoad"] == true) != run || j.plist.raw["HopefullyExitsLast"] != last ||
+			j.plist.raw["ThrottleInterval"] != raw["ThrottleInterval"] || j.plist.raw["ExitTimeOut"] != raw["ExitTimeOut"] {
 			return nil, false
 		}
 		// Resubmitting with new variables did not change the next run.
@@ -181,7 +197,6 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !m.legacyLabelFree(label, user) {
 		return nil, false
 	}
-	raw := map[string]any{"Label": label, "OnDemand": !keep, "RunAtLoad": run}
 	if explicit {
 		raw["Program"] = path
 	}
@@ -306,7 +321,7 @@ func (p *Process) legacyStatus() int64 {
 }
 
 // OnDemand=false restarts after both successful and unsuccessful exits.
-// As measured on macOS 27.2.1 the ten seconds start at launch, and a
+// As measured on macOS 27.2.1 the throttle interval starts at launch, and a
 // duplicate submission between runs leaves the original deadline intact.
 // began is preserved across exec and rebased when a snapshot is restored.
 func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
@@ -315,7 +330,7 @@ func (m *Machine) restartLegacy(now time.Time) (until time.Time) {
 	}
 	pending := m.legacyRestarts[:0]
 	for _, p := range m.legacyRestarts {
-		if due := p.began.Add(pathJobThrottle); due.After(now) {
+		if due := p.nextJobStart(); due.After(now) {
 			until = earlier(until, due)
 			pending = append(pending, p)
 			continue
@@ -380,7 +395,7 @@ func (m *Machine) legacyControl(p *Process, request *xpcDictionary, action, labe
 		if !q.exited || slices.Contains(m.legacyRestarts, q) {
 			return status(0)
 		}
-		if m.clock.now().Before(q.began.Add(pathJobThrottle)) {
+		if m.clock.now().Before(q.nextJobStart()) {
 			m.legacyRestarts = append(m.legacyRestarts, q)
 			return status(0)
 		}
@@ -396,7 +411,11 @@ func (m *Machine) legacyControl(p *Process, request *xpcDictionary, action, labe
 }
 
 func (q *Process) signalLegacyStop() {
-	q.legacyKillAt = q.m.clock.now().Add(legacyExitTimeout)
+	timeout, ok := q.plist.exitTimeout()
+	if !ok {
+		stopKind(StopUnimplemented, "launchd ExitTimeOut for %s", q.plist.Label)
+	}
+	q.legacyKillAt = q.m.clock.now().Add(timeout)
 	sig := q.terminate()
 	q.sendSignal(pendingSignal{sig: uint64(sig), status: int32(sig), pid: launchdPID})
 }
@@ -431,7 +450,7 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 	q.legacyStopping = false
 	if q.legacyKillAt.IsZero() {
 		if q.exited {
-			q.legacyKillAt = m.clock.now().Add(legacyExitTimeout)
+			q.legacyKillAt = m.clock.now() // removal marker, no live process to signal
 			m.legacyRestarts = slices.DeleteFunc(m.legacyRestarts, func(r *Process) bool { return r == q })
 			reply.set("response", uint64(0))
 			return true
@@ -441,11 +460,6 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 	reply.set("response", uint64(eINPROGRESS))
 	return true
 }
-
-// Measured in temporary SubmitJob user jobs on macOS 27.2.1, both with
-// and without HopefullyExitsLast. The second run reported the previous
-// wait status, but otherwise the same values as the first.
-const legacyExitTimeout = 5 * time.Second
 
 // Routine 712 called by the submitted job itself. There is no plist
 // path, and the service type differs from a plist-backed user agent.

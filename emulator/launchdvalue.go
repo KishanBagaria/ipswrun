@@ -120,19 +120,11 @@ func (j *Job) plistValue(key uint64, reply *xpcDictionary) bool {
 		}
 		reply.set("out", interval)
 	case 10:
-		// Negative or oversized values are ignored. A request for 120
-		// seconds returned 60, while an explicit zero remained zero.
-		timeout := int64(legacyExitTimeout / time.Second)
-		if v, present := raw["ExitTimeOut"]; present {
-			n, ok := plistInt(v)
-			if !ok {
-				return false
-			}
-			if n >= 0 && n <= 1<<31-1 {
-				timeout = min(n, 60)
-			}
+		timeout, ok := j.exitTimeout()
+		if !ok {
+			return false
 		}
-		reply.set("out", timeout)
+		reply.set("out", int64(timeout/time.Second))
 	case 14:
 		mask, present := raw["Umask"]
 		if !present {
@@ -158,4 +150,23 @@ func (j *Job) plistValue(key uint64, reply *xpcDictionary) bool {
 		return false
 	}
 	return true
+}
+
+// Routine 301 and the StopJob and RemoveJob deadlines agree on macOS
+// 27.2.1. Jobs ignoring SIGTERM were killed immediately for zero, after
+// one or two seconds as requested, and after five for -1 and 2^31.
+// A request for 120 seconds returned 60 in routine 301.
+func (j *Job) exitTimeout() (time.Duration, bool) {
+	if j.plist != nil {
+		if v, present := j.plist.raw["ExitTimeOut"]; present {
+			n, ok := plistInt(v)
+			if !ok {
+				return 0, false
+			}
+			if n >= 0 && n <= 1<<31-1 {
+				return time.Duration(min(n, 60)) * time.Second, true
+			}
+		}
+	}
+	return 5 * time.Second, true
 }

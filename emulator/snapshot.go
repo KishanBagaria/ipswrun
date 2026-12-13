@@ -939,7 +939,8 @@ type snapProcess struct {
 	Detached    bool
 	Demanded    bool
 	SocksTaken  map[string]bool
-	KillDelay   time.Duration // relative to BeganNs, zero before StopJob or RemoveJob
+	KillDelay   time.Duration // relative to BeganNs
+	KillSet     bool          // an immediate deadline can coincide with BeganNs
 	LegacyStop  bool
 	Plist       *snapJob
 	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
@@ -3140,6 +3141,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	sp := snapProcess{
 		KillDelay:       killDelay,
+		KillSet:         !p.legacyKillAt.IsZero(),
 		LegacyStop:      p.legacyStopping,
 		ID:              e.procID(p),
 		Replaced:        replaced,
@@ -6311,7 +6313,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	d.m.groupSeq = max(d.m.groupSeq, p.groupOrder)
 	p.pgroup, p.session, p.execed = ps.PGroup, ps.Session, ps.Execed
 	p.began = d.absTime(ps.BeganNs)
-	if ps.KillDelay != 0 {
+	if ps.KillSet || ps.KillDelay != 0 {
 		p.legacyKillAt = p.began.Add(ps.KillDelay)
 		p.legacyStopping = ps.LegacyStop
 	}
