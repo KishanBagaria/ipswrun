@@ -37,6 +37,13 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	if !slices.Equal(g.Env, []string{"OTHER=1", "XPC_SERVICE_NAME=test.legacy", "OSLogRateLimit=64", "XPC_FLAGS=0x0"}) {
 		t.Fatalf("env %q", g.Env)
 	}
+	vars := (&xpcDictionary{}).set("OTHER", "override").set("EMPTY", "").set("OSLogRateLimit", "17").set("BOOL", true)
+	job.set("EnvironmentVariables", vars)
+	g = submit(true)
+	if g == nil || !slices.Equal(g.Env, []string{"XPC_SERVICE_NAME=test.legacy", "OSLogRateLimit=64", "EMPTY=", "OTHER=override", "XPC_FLAGS=0x0"}) {
+		t.Fatalf("submitted environment: %+v", g)
+	}
+	vars.set("OTHER", "changed")
 	saved, err := toSnapJob(g.Job)
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +57,14 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	if submit(true) != nil {
 		t.Fatal("duplicate started a second process")
 	}
+	restarted := m.legacyGuest(child, restored)
+	if restarted == nil || !slices.Equal(restarted.Env, g.Env) {
+		t.Fatal("restart lost the original environment")
+	}
+	values := &xpcDictionary{}
+	if !restored.plistValue(11, values) || values.values["out"].(*xpcDictionary).string("OSLogRateLimit") != "17" {
+		t.Errorf("restored job environment: %v", values)
+	}
 	asked := (&xpcDictionary{}).set("GetJob", "test.legacy")
 	reply := &xpcDictionary{}
 	if !m.launchdGetJob(p, req, asked, reply) {
@@ -62,6 +77,8 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	job.set("ProgramArguments", []any{"/bin/sleep", "10"})
 	submit(false)
 	p.uid, p.initialDomain = 0, bootstrapSystem
+	submit(false) // system-domain environment overrides have not been measured
+	job = (&xpcDictionary{}).set("Label", "test.legacy").set("OnDemand", false).set("ProgramArguments", []any{"/bin/sleep", "10"})
 	root := submit(true)
 	if root == nil || !root.Root || root.Job.Agent {
 		t.Fatal("system and user jobs shared a label")

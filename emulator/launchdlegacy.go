@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -92,6 +93,30 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if hasLast {
 		expected++
 	}
+	var vars map[string]string
+	if v, present := dict.values["EnvironmentVariables"]; present {
+		env, ok := v.(*xpcDictionary)
+		if !user || !ok {
+			return nil, false
+		}
+		expected++
+		vars = make(map[string]string)
+		for key, value := range env.values {
+			if key == "" || strings.ContainsAny(key, "=\x00") {
+				return nil, false
+			}
+			switch val := value.(type) {
+			case string:
+				if strings.IndexByte(val, 0) >= 0 {
+					return nil, false
+				}
+				vars[key] = val
+			case int64, bool: // omitted from both exec and routine 301 on macOS 27.2.1
+			default:
+				return nil, false
+			}
+		}
+	}
 	if len(dict.keys) != expected || hasLast && last != true || dict.values["OnDemand"] != false {
 		return nil, false
 	}
@@ -116,6 +141,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		if !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
 			return nil, false
 		}
+		// Resubmitting with new variables did not change the next run.
 		return nil, status(0)
 	}
 	if !m.legacyLabelFree(label, user) {
@@ -129,7 +155,7 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if user {
 		session = "Aqua"
 	}
-	plist := &launchdJob{Label: label, LimitLoadToSessionType: session, ProgramArguments: args, KeepAlive: true, agent: user, raw: raw}
+	plist := &launchdJob{EnvironmentVariables: vars, Label: label, LimitLoadToSessionType: session, ProgramArguments: args, KeepAlive: true, agent: user, raw: raw}
 	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: true, Agent: user, legacy: true, plist: plist}
 	g := m.legacyGuest(p, j)
 	if g == nil {
@@ -159,20 +185,37 @@ func (m *Machine) legacyGuest(p *Process, j *Job) *Guest {
 	if _, script := scriptLine(image); dir || len(image) == 0 || script {
 		return nil
 	}
-	// A submitted Aqua job observed XPC_FLAGS=0x0 in main. Its two
-	// launchd environment entries also appear in routine 301, key 11.
 	// limit(unmeasured): System-domain legacy jobs use ordinary daemon XPC flags.
-	env := slices.DeleteFunc(slices.Clone(m.cfg.jobEnv), func(entry string) bool {
-		return strings.HasPrefix(entry, "XPC_FLAGS=") || strings.HasPrefix(entry, "XPC_SERVICE_NAME=") ||
-			(j.Agent && strings.HasPrefix(entry, "OSLogRateLimit="))
-	})
-	env = append(env, "XPC_SERVICE_NAME="+j.Label)
+	flags := "1"
 	if j.Agent {
-		env = append(env, "OSLogRateLimit=64", "XPC_FLAGS=0x0")
-	} else {
-		env = append(env, "XPC_FLAGS=1")
+		flags = "0x0"
 	}
+	env := jobExecEnv(m.cfg.jobEnv, j.legacyEnvironment(true), flags)
 	return &Guest{Job: j, Root: !j.Agent, Executable: path, Image: image, Args: j.Arguments[1:], Env: env}
+}
+
+// A submitted Aqua job on macOS 27.2.1 saw the submitted log rate
+// in routine 301 but 64 at exec. launchd supplied the service name in
+// both places and exposed XPC_FLAGS only at exec.
+func (j *Job) legacyEnvironment(exec bool) []string {
+	entries := []string{"XPC_SERVICE_NAME=" + j.Label}
+	if !j.Agent {
+		return entries
+	}
+	vars := j.plist.EnvironmentVariables
+	rate, supplied := vars["OSLogRateLimit"]
+	if exec || !supplied {
+		rate = "64"
+	}
+	entries = append(entries, "OSLogRateLimit="+rate)
+	for _, key := range slices.Sorted(maps.Keys(vars)) {
+		switch key {
+		case "OSLogRateLimit", "XPC_SERVICE_NAME", "XPC_FLAGS":
+		default:
+			entries = append(entries, key+"="+vars[key])
+		}
+	}
+	return entries
 }
 
 func legacyGetJob(proc *Process, reply *xpcDictionary) bool {

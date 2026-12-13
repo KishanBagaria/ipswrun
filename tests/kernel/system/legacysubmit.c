@@ -140,6 +140,8 @@ static void remove_running(xpc_object_t name) {
 // Run this executable as the job. Distinct exit codes let the parent
 // verify both generations without relying on a job inheriting stdout.
 static int child(const char *path) {
+	const char *check = getenv("CHECK"), *empty = getenv("EMPTY");
+	if (!check || strcmp(check, "alpha=beta") || !empty || *empty || getenv("IPSW_NONSTRING")) return 31;
 	const char *flags = getenv("XPC_FLAGS"), *service = getenv("XPC_SERVICE_NAME"), *rate = getenv("OSLogRateLimit");
 	if (!flags || strcmp(flags, "0x0") || !service || strcmp(service, label) || !rate || strcmp(rate, "64")) return 21;
 	xpc_object_t msg = xpc_dictionary_create_empty(), reply = NULL;
@@ -164,6 +166,20 @@ static int child(const char *path) {
 	xpc_object_t out = xpc_dictionary_get_value(reply, "out");
 	if (!out || xpc_get_type(out) != XPC_TYPE_INT64) return 27;
 	int64_t last = xpc_int64_get_value(out);
+	xpc_release(reply);
+	reply = NULL;
+	xpc_dictionary_set_uint64(msg, "outgsk", 11);
+	if (_xpc_pipe_interface_routine(launchd, 301, msg, &reply, 0) || !reply) return 32;
+	xpc_object_t vars = xpc_dictionary_get_dictionary(reply, "out");
+	if (!vars || xpc_dictionary_get_count(vars) != 4) return 33;
+	const char *keys[] = {"CHECK=alpha", "EMPTY", "OSLogRateLimit", "XPC_SERVICE_NAME"};
+	const char *values[] = {"beta", "", "17", label};
+	for (int i = 0; i < 4; i++) {
+		const char *value = xpc_dictionary_get_string(vars, keys[i]);
+		if (!value || strcmp(value, values[i])) return 34;
+	}
+	xpc_release(reply);
+	xpc_release(msg);
 	return last == 0 ? 3 : last == (3 << 8) ? 4 : 28;
 }
 
@@ -173,6 +189,14 @@ static void check_child(xpc_object_t name, xpc_object_t job) {
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "--guest-only-child");
 	xpc_dictionary_set_value(job, "ProgramArguments", args);
 	xpc_release(args);
+	xpc_object_t vars = xpc_dictionary_create_empty();
+	xpc_dictionary_set_string(vars, "CHECK", "alpha=beta");
+	xpc_dictionary_set_string(vars, "EMPTY", "");
+	xpc_dictionary_set_string(vars, "OSLogRateLimit", "17");
+	xpc_dictionary_set_string(vars, "XPC_SERVICE_NAME", "ignored");
+	xpc_dictionary_set_string(vars, "XPC_FLAGS", "0x1");
+	xpc_dictionary_set_int64(vars, "IPSW_NONSTRING", 42);
+	xpc_dictionary_set_value(job, "EnvironmentVariables", vars);
 	status("submit child", "SubmitJob", job, 0);
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	int next = 3;
@@ -184,9 +208,12 @@ static void check_child(xpc_object_t name, xpc_object_t job) {
 		if (last == ((int64_t)next << 8)) {
 			printf("child checked environment, attributes and previous status, exit %d\n", next);
 			if (++next == 5) {
+				xpc_release(vars);
 				status("remove child", "RemoveJob", name, 0);
 				return;
 			}
+			xpc_dictionary_set_string(vars, "CHECK", "changed");
+			status("repeat with changed environment", "SubmitJob", job, 0);
 		} else if (last != 0 && last != (3 << 8)) {
 			printf("unexpected child wait status %lld\n", last);
 			exit(29);

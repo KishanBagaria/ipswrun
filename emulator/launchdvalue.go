@@ -81,15 +81,15 @@ func (p *Process) jobValue(request, reply *xpcDictionary) bool {
 
 func (j *Job) plistValue(key uint64, reply *xpcDictionary) bool {
 	if key == 11 {
+		entries := j.environment
 		if j.legacy && j.Agent {
-			reply.set("out", (&xpcDictionary{}).set("OSLogRateLimit", "64").set("XPC_SERVICE_NAME", j.Label))
-			return true
+			entries = j.legacyEnvironment(false)
 		}
-		if j.environment == nil {
+		if entries == nil {
 			return false
 		}
 		env := &xpcDictionary{}
-		for _, entry := range j.environment {
+		for _, entry := range entries {
 			// Measured with CHECK=alpha=beta: the returned key is CHECK=alpha.
 			at := strings.LastIndexByte(entry, '=')
 			if at < 0 {
