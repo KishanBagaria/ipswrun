@@ -280,8 +280,21 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		p.answerLaunchd(msg, routine, request, reply, false)
 		return true
 	}
+	macUserLookup := request.uint("type") == 2 && !p.cache.Platform.Embedded()
 	if routine == routineLookUp || routine == routineLookUpLegacy {
 		user = m.userDomain(p, request)
+		if macUserLookup {
+			if err := m.userDomainError(request); err != 0 {
+				p.answerLaunchd(msg, routine, request, reply.set("error", err), true)
+				return true
+			}
+			uid := uint32(request.uint("handle"))
+			user = uid == m.user.uid
+			if !p.canLookupUser(uid) {
+				p.answerLaunchd(msg, routine, request, reply.set("error", int64(144)), false)
+				return true
+			}
+		}
 		if request.uint("type") == 7 {
 			domain := request.port("domain-port")
 			if domain == 0 {
@@ -1394,7 +1407,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// lookup of bootstrap_look_up and the one a connection makes, flags 0 and 8): 1102,
 		// which a connection goes on to call "No such process".
 		m.recordMissingService(p, name, user)
-		reply.set("error", int64(unknownService))
+		if macUserLookup && routine == routineLookUpLegacy {
+			reply.set("error", int64(eSRCH))
+		} else {
+			reply.set("error", int64(unknownService))
+		}
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
 	case checkIn && s.active && s.port.owner == p:

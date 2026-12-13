@@ -54,6 +54,24 @@ func (p *Process) bootstrapDomain(name uint32) (uid uint32, system, known bool) 
 	return 0, false, false
 }
 
+// macOS resolves an explicit user domain before dispatch. The login and
+// root domains exist independently of whether anyone requested their ports.
+// An absent domain returns a bare error, unlike a denied service lookup.
+func (m *Machine) userDomainError(request *xpcDictionary) int64 {
+	handle, ok := request.values["handle"].(uint64)
+	if !ok {
+		return eINVAL
+	}
+	if handle != 0 && handle != uint64(m.user.uid) && (handle > 1<<32-1 || m.userBootstraps[uint32(handle)] == nil) {
+		return ePERM
+	}
+	return 0
+}
+
+func (p *Process) canLookupUser(uid uint32) bool {
+	return p.uid == 0 || p.uid == uid || p.hasBoolEntitlement("com.apple.private.xpc.launchd.per-user-lookup")
+}
+
 // Measured in tests/kernel/system/userbootstrap.c on macOS. The system
 // domain validates the unsigned uid before checking the caller.
 // limit(unmeasured): Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace.
@@ -65,6 +83,12 @@ func (p *Process) lookupUserBootstrap(request, reply *xpcDictionary) (bare bool)
 	case !typed || !named:
 		reply.set("error", int64(eINVAL))
 		return true
+	case kind == 2 && !p.cache.Platform.Embedded():
+		if err := p.m.userDomainError(request); err != 0 {
+			reply.set("error", err)
+			return true
+		}
+		reply.set("error", int64(125))
 	case kind == 7 || kind == 2 && handle == uint64(p.m.user.uid):
 		reply.set("error", int64(125))
 	case kind != 1 || handle != 0:
@@ -72,7 +96,7 @@ func (p *Process) lookupUserBootstrap(request, reply *xpcDictionary) (bare bool)
 		reply.set("error", int64(eNOSYS))
 	case !supplied:
 		reply.set("error", int64(eINVAL))
-	case p.uid != 0 && p.uid != uint32(uid) && !p.hasBoolEntitlement("com.apple.private.xpc.launchd.per-user-lookup"):
+	case !p.canLookupUser(uint32(uid)):
 		reply.set("error", int64(144))
 	case uint32(uid) == ^uint32(0):
 		reply.set("error", int64(ePERM))

@@ -2452,5 +2452,5 @@ Comments mentioning `from source`, `SIP off`, `unmeasured`, `not measured`, or `
 | --- | --- | --- | --- |
 | `everyday` | `differs` | `ps \| wc -l` | ps lists the processes that have a terminal, and the run has none: the Mac's lists its own shells |
 | `everyday` | `differs` | `host localhost 2>&1 \| grep -c "has address"` | host asks a name server, and there is none to reach: no network beyond the machine |
-| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. With mds activated on demand, the first mds dies with SIGTRAP. |
+| `everyday` | `differs` | `mdfind -onlyin /System/Applications -name TextEdit.app 2>/dev/null` | mdfind returns no TextEdit path. |
 
