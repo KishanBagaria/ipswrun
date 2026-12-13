@@ -304,7 +304,9 @@ func (m *Machine) startActivationJobs(now time.Time) (until time.Time) {
 			continue
 		}
 		delete(m.activationDue, key)
-		if job := m.readySocketJob(key); job != nil {
+		if match := m.pendingMatches[key]; match != nil {
+			m.launchMatchJob(main, match)
+		} else if job := m.readySocketJob(key); job != nil {
 			m.launchSocketJob(main, key, job)
 		} else {
 			m.restartMachJob(key)

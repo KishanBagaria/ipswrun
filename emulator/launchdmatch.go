@@ -1,9 +1,11 @@
 package emulator
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 )
 
 // A Mac's launchd starts some daemons when a service appears in the I/O Registry: a job's
@@ -12,11 +14,8 @@ import (
 // keyboard or trackpad is there). A run has launchd do so for the daemons it names
 // (Config.MatchJobs).
 //
-// limit(diverge): on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches
-// the registry and hands launchd the event; here launchd starts the job itself, and the job is
-// not handed the event (none of macOS 27.2 that matches a service of a kext asks for it).
-// limit(diverge): a job is started once in a run; a Mac's is started again by a later match
-// after it has exited.
+// limit(diverge): Registry matches start jobs directly without UserEventAgent stream delivery. AppleQEMUGuestAgent exits after its stream check-in fails.
+// limit(unmeasured): I/O Registry restarts use the interval measured for Mach and socket jobs.
 
 // Validate before subscribing so unknown predicates never become class-only matches.
 // The macOS IOKit matching plugin removes the two flags and the notification
@@ -119,19 +118,13 @@ func (m *Machine) loadMatchJobs() {
 	if m.matchLoaded || m.cfg.MatchJobs == nil {
 		return
 	}
-	m.matchLoaded = true
 	jobs, err := away(m.clock, m.cfg.MatchJobs)
 	if err != nil {
 		stopf("looking for the build's daemons that an I/O Registry match starts: %v", err)
 	}
-	for _, job := range jobs {
-		for _, matching := range job.Matching {
-			if _, ok := matchJobClass(matching); !ok {
-				stopKind(StopUnimplemented, "launchd: %s has an unsupported I/O Registry match %v", job.Label, matching)
-			}
-		}
+	if err := m.installMatchJobs(jobs); err != nil {
+		stopKind(StopUnimplemented, "launchd: unsupported I/O Registry match for %v", err)
 	}
-	m.matchJobs = jobs
 	m.startMatching(nil, func(d map[string]any) bool {
 		return wantsServiceEvent(d, true, false) && len(m.matchBuiltinProperties(d)) != 0
 	})
@@ -140,6 +133,19 @@ func (m *Machine) loadMatchJobs() {
 			m.serviceEvent(k, obj, true, false)
 		}
 	}
+}
+
+// Restoring subscriptions must not replay the existing registry.
+func (m *Machine) installMatchJobs(jobs []MatchJob) error {
+	for _, job := range jobs {
+		for _, matching := range job.Matching {
+			if _, ok := matchJobClass(matching); !ok {
+				return fmt.Errorf("%s: %v", job.Label, matching)
+			}
+		}
+	}
+	m.matchLoaded, m.matchJobs = true, jobs
+	return nil
 }
 
 // XNU doInstallNotification enumerates existing matches for both match
@@ -228,40 +234,38 @@ func (m *Machine) resourcesRegistered(p *Process) {
 func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 	for i := range m.matchJobs {
 		job := &m.matchJobs[i]
-		if m.matchStarted[job.Label] {
-			continue
-		}
-		if !slices.ContainsFunc(job.Matching, matches) {
-			continue
-		}
-		if m.matchStarted == nil {
-			m.matchStarted = map[string]bool{}
-		}
-		m.matchStarted[job.Label] = true
-		// A Mach message or socket may already have triggered the same
-		// daemon, including a launch deferred until the next scheduler turn.
 		if due, pending := m.activationDue[job.Label]; pending && due.IsZero() {
+			continue // a launch is already on its way
+		}
+		if m.pendingMatches[job.Label] != nil || !slices.ContainsFunc(job.Matching, matches) {
 			continue
 		}
-		if prev := m.lastJob(job.Label, nil); prev != nil && !prev.exited {
-			continue
+		if prev := m.lastJob(job.Label, nil); prev != nil {
+			if !prev.exited {
+				continue
+			}
+			if due := prev.nextJobStart(); due.After(m.clock.now()) {
+				// A matching event survives even if a socket or Mach
+				// queue for the same job drains during the throttle.
+				if m.pendingMatches == nil {
+					m.pendingMatches = make(map[string]*MatchJob)
+				}
+				m.pendingMatches[job.Label] = job
+				m.scheduleActivation(job.Label, due)
+				continue
+			}
 		}
-		g, err := away(m.clock, job.Start)
-		if err != nil || g == nil {
-			stopf("starting %s for a match in the I/O Registry: %v", job.Label, err)
-		}
-		m.demand(p, job.Label, g, false)
+		m.launchMatchJob(p, job)
 	}
 }
 
-// matchStartedOf is the set of those labels, as a snapshot keeps the daemons started.
-func matchStartedOf(labels []string) map[string]bool {
-	if len(labels) == 0 {
-		return nil
+func (m *Machine) launchMatchJob(p *Process, job *MatchJob) {
+	g, err := away(m.clock, job.Start)
+	if err != nil || g == nil {
+		stopf("starting %s for a match in the I/O Registry: %v", job.Label, err)
 	}
-	set := map[string]bool{}
-	for _, label := range labels {
-		set[label] = true
-	}
-	return set
+	// Even jobs without sockets or Mach services need a reservation
+	// until the deferred launch runs.
+	m.scheduleActivation(job.Label, time.Time{})
+	m.demand(p, job.Label, g, false)
 }

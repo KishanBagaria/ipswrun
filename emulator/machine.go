@@ -111,7 +111,7 @@ type Machine struct {
 	classNumbers         map[string]int         // the number each storage class was given when it was first met
 	sandboxUsers         *sandboxUserTable      // iOS Sandbox 15/16 per-uid user state (see sandboxext.go)
 	fifos                map[hostFile]bool      // the named pipes guests have made under the home and mounts (see sysMkfifo)
-	activationDue        map[string]time.Time   // socket and Mach launches delayed by launchd, by domain and label
+	activationDue        map[string]time.Time   // socket, registry and Mach launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
@@ -123,7 +123,7 @@ type Machine struct {
 	inputButtons         uint32                            // the trackpad's buttons held, as the input last had them
 	matchLoaded          bool                              // launchd knows the daemons an I/O Registry match starts (launchdmatch.go)
 	matchJobs            []MatchJob                        // those daemons
-	matchStarted         map[string]bool                   // and the ones started, by label
+	pendingMatches       map[string]*MatchJob              // matches waiting for the restart interval
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
 	jobSockets           map[string]map[string][]*socketFD // the sockets launchd listens at for a job, by domain, label and socket name (see launchdsockets.go)
@@ -615,6 +615,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		key := jobKey(g.Job.Label, g.Job.Agent)
 		m.jobStarts[key]++
 		delete(m.activationDue, key)
+		delete(m.pendingMatches, key)
 		m.pathJobStarted(key)
 	}
 	services := m.services

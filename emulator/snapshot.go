@@ -1462,7 +1462,10 @@ type snapshotMachine struct {
 	SocketJobs     []snapSocketJobItem
 	SocketDue      map[string]int64
 	SocketsLoaded  bool
-	MatchStarted   []string // the daemons an I/O Registry match has started, by label
+	MatchStarted   []string // legacy snapshots saved only labels that had already started
+	MatchLoaded    bool
+	MatchLabels    []string
+	PendingMatches []string // throttled I/O Registry launches, with deadlines in SocketDue
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2043,7 +2046,8 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		ClassMapRead:      m.classMapRead,
 		ClassNums:         maps.Clone(m.classNumbers),
 		SocketsLoaded:     m.socketsLoaded,
-		MatchStarted:      slices.Sorted(maps.Keys(m.matchStarted)),
+		MatchLoaded:       m.matchLoaded,
+		PendingMatches:    slices.Sorted(maps.Keys(m.pendingMatches)),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
 		TCPTried6:         m.tcpTried6,
@@ -2286,6 +2290,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for _, j := range m.pathJobs {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, Agent: j.User || j.loginWindow, DueNs: e.relTime(j.due), Starting: j.starting})
+	}
+	for _, job := range m.matchJobs {
+		sm.MatchLabels = append(sm.MatchLabels, job.Label)
 	}
 	for s, sj := range m.socketJobs {
 		if sj != nil {
@@ -4280,7 +4287,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		classMapRead:         s.state.ClassMapRead,
 		classNumbers:         maps.Clone(s.state.ClassNums),
 		socketsLoaded:        s.state.SocketsLoaded,
-		matchStarted:         matchStartedOf(s.state.MatchStarted),
+		matchLoaded:          s.state.MatchLoaded,
 		loadedStarted:        s.state.LoadedStarted,
 		pathsLoaded:          s.state.PathsLoaded,
 		jobSockets:           map[string]map[string][]*socketFD{},
@@ -5042,6 +5049,44 @@ func (d *snapDecoder) decode() error {
 	}
 	for key, due := range sm.SocketDue {
 		m.scheduleActivation(key, d.absTime(due))
+	}
+	// Restore the subscriptions without enumerating already present services
+	// again. Old snapshots recorded past launches, never pending matches.
+	if len(sm.MatchLabels) != 0 || len(sm.MatchStarted) != 0 {
+		if m.cfg.MatchJobs == nil {
+			return errors.New("the snapshot has I/O Registry jobs, and the run names none")
+		}
+		jobs, err := m.cfg.MatchJobs()
+		if err != nil {
+			return fmt.Errorf("restoring launchd I/O Registry jobs: %w", err)
+		}
+		if len(sm.MatchLabels) != 0 {
+			byLabel := make(map[string]MatchJob, len(jobs))
+			for _, job := range jobs {
+				byLabel[job.Label] = job
+			}
+			jobs = make([]MatchJob, 0, len(sm.MatchLabels))
+			for _, label := range sm.MatchLabels {
+				job := byLabel[label]
+				if job.Start == nil {
+					return fmt.Errorf("the snapshot watches the I/O Registry for %s, but the run cannot start it", label)
+				}
+				jobs = append(jobs, job)
+			}
+		}
+		if err := m.installMatchJobs(jobs); err != nil {
+			return fmt.Errorf("restoring launchd I/O Registry jobs: %w", err)
+		}
+	}
+	if len(sm.PendingMatches) != 0 {
+		m.pendingMatches = make(map[string]*MatchJob, len(sm.PendingMatches))
+		for _, label := range sm.PendingMatches {
+			i := slices.IndexFunc(m.matchJobs, func(j MatchJob) bool { return j.Label == label })
+			if i < 0 || m.activationDue[label].IsZero() {
+				return fmt.Errorf("snapshot pending I/O Registry launch for %s lacks its job or deadline", label)
+			}
+			m.pendingMatches[label] = &m.matchJobs[i]
+		}
 	}
 	for pnum, tp := range sm.TCPPorts {
 		out := &tcpPort{held: map[*socket]bool{}, lingers: map[*socket]time.Time{}}

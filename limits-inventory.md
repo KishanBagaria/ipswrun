@@ -1077,7 +1077,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 
 | Function | Kind | Message |
 | --- | --- | --- |
-| `Machine.loadMatchJobs` | `stopKind` | launchd: %s has an unsupported I/O Registry match %v |
+| `Machine.loadMatchJobs` | `stopKind` | launchd: unsupported I/O Registry match for %v |
 | `Machine.serviceEvent` | `stopKind` | launchd: IOService::passiveMatch unavailable for %v |
 | `Machine.serviceEvent` | `stopKind` | launchd: cannot build I/O Registry match %v |
 
@@ -1983,8 +1983,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | PID 1 CPU time covers guest bootstrap request handling. There is no independently scheduled launchd task or address space. |
 | `diverge` | [`emulator/launchd.go`](emulator/launchd.go) | a dictionary a client gives its connection to a service (xpc_connection_set_bootstrap) is not carried to the service, which is told it was given none |
 | `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launchd observes registration before the kernel finishes matching drivers. A service that stalls during matching can start a job too early. |
-| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | a job is started once in a run; a Mac's is started again by a later match |
-| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | on a Mac it is UserEventAgent's com.apple.iokit.matching plugin that watches |
+| `diverge` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Registry matches start jobs directly without UserEventAgent stream delivery. AppleQEMUGuestAgent exits after its stream check-in fails. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger CPU time uses the emulator's CPU accounting at query time, while XNU bills the task on dispatch and quantum expiry. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | ledger IDs count the emulator's tasks, omitting XNU's other ledger allocations. |
 | `diverge` | [`emulator/ledger.go`](emulator/ledger.go) | task kernel memory counts the guest's materialized mappings without XNU's nested shared cache tables or large kernel heap allocations. |
@@ -2141,6 +2140,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |
+| `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | I/O Registry restarts use the interval measured for Mach and socket jobs. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |

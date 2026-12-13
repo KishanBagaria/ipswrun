@@ -3,6 +3,7 @@ package emulator
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestLaunchdResourceMatch(t *testing.T) {
@@ -29,6 +30,89 @@ func TestLaunchdResourceMatch(t *testing.T) {
 	m.publishResource(p, "later", true)
 	if started["IOKit"] != 1 || started["later"] != 1 || len(started) != 2 {
 		t.Errorf("after publication %v", started)
+	}
+}
+
+func TestLaunchdResourceRestart(t *testing.T) {
+	backends := []Backend{BackendUnicorn}
+	if native := NativeBackend(); native != "" && vmSetup() == nil {
+		backends = append(backends, native)
+	}
+	for _, backend := range backends {
+		t.Run(string(backend), func(t *testing.T) {
+			for _, when := range []string{"before snapshot", "after restore"} {
+				t.Run(when, func(t *testing.T) {
+					m, p := setupTestProcessBacked(t, backend, t.TempDir(), t.TempDir(), "")
+					onMain(func() { testResourceRestart(t, m, p, when == "before snapshot") })
+				})
+			}
+		})
+	}
+}
+
+func testResourceRestart(t *testing.T, m *Machine, p *Process, pending bool) {
+	const label = "test.resource"
+	job := &Job{Label: label, plist: &launchdJob{Label: label, raw: map[string]any{"ThrottleInterval": int64(7)}}}
+	starts := 0
+	load := func() ([]MatchJob, error) {
+		return []MatchJob{{Label: label, Matching: []map[string]any{{
+			"IOProviderClass": resourcesClass, "IOPropertyExistsMatch": "later", "IOMatchAll": true,
+		}}, Start: func() (*Guest, error) {
+			starts++
+			return &Guest{Executable: "/test", Job: job}, nil
+		}}}, nil
+	}
+	m.cfg.MatchJobs = load
+	m.loadMatchJobs()
+	child := siblingProcess(t, p, 0)
+	child.plist = job
+	child.began = p.began.Add(-time.Second)
+	m.jobStarts = map[string]int{label: 1}
+	m.publishResource(p, "later", true)
+	m.exit(child, "clean")
+	if starts != 0 || len(m.activationDue) != 0 {
+		t.Error("a match while running must not cause a restart on exit")
+		return
+	}
+	if pending {
+		m.publishResource(p, "later", false)
+		m.publishResource(p, "later", true)
+		if starts != 0 || !m.activationDue[label].Equal(child.nextJobStart()) {
+			t.Errorf("starts %d, deadlines %v", starts, m.activationDue)
+			return
+		}
+	}
+	snap, err := m.Snapshot()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer snap.Close()
+	r, err := snap.Instantiate(SnapshotRunConfig{Config: Config{Backend: m.backend, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache, MatchJobs: load}})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer r.Close()
+	if !pending {
+		// The existing property is not a new event on restore.
+		r.loadMatchJobs()
+		if len(r.activationDue) != 0 || starts != 0 {
+			t.Error("restoring subscriptions replayed the original match")
+			return
+		}
+		r.publishResource(r.Main(), "later", false)
+	}
+	due := r.Main().began.Add(6 * time.Second)
+	if next := r.startActivationJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 {
+		t.Errorf("starts %d, restored deadline %v want %v", starts, next, due)
+		return
+	}
+	r.startActivationJobs(due)
+	r.publishResource(r.Main(), "later", true)
+	r.startActivationJobs(due.Add(time.Second))
+	if reserved, ok := r.activationDue[label]; !ok || !reserved.IsZero() || starts != 1 || len(r.deferred) != 1 {
+		t.Errorf("starts %d, deferred %d, deadlines %v", starts, len(r.deferred), r.activationDue)
 	}
 }
 
