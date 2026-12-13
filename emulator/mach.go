@@ -260,7 +260,7 @@ func machPortType(p *Process, a []uint64) int64 {
 	is := uint32(portSend)
 	switch r := p.names[name]; {
 	case r != nil:
-		is = r.kind()
+		is = r.kind() &^ (portSPRequest | portSPDelayed)
 	case name == bootstrapPort, p.isSemaphore(name): // a semaphore's name is a right to send, as measured
 	default:
 		return kernInvalidName
@@ -294,6 +294,14 @@ func migPortNames(p *Process, body []byte) migReply {
 const portSend, portReceive, portSendOnce, portSet, portDeadName = 0x10000, 0x20000, 0x40000, 0x80000, 0x100000
 
 func (r *right) kind() uint32 {
+	kind := r.rightsType()
+	if r.deadName != nil && !r.port.dead {
+		kind |= portDNRequest | r.sendPossible
+	}
+	return kind
+}
+
+func (r *right) rightsType() uint32 {
 	switch {
 	case r.port.dead:
 		return portDeadName
@@ -530,6 +538,11 @@ func (p *Process) send(m message) int64 {
 		}
 		aux := p.read(m.aux, m.auxSendSize)
 		if q.full(m.bits) {
+			if m.option&machSendNotify != 0 && arriving(m.bits&0x1f) != moveSendOnce {
+				if r := p.names[m.remote]; r != nil && r.sendPossible != 0 {
+					r.armSend()
+				}
+			}
 			return p.waitToSend(q, m, body, aux)
 		}
 		return p.queueMessage(q, m, body, aux, nil, said)

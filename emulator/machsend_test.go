@@ -52,3 +52,33 @@ func TestFullQueueSendTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestMachSendTimeoutPseudoCopyout(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		q, reply := p.newReceive(), p.newReceive()
+		q.zeroLimit = true
+		name := p.sendRight(q)
+		call := message{msg: dataAddr, sendSize: 24, inline: true, remote: name, id: 123, option: machSendMsg | machSendTimeout}
+		for i, how := range []uint32{copySend, makeSend, moveSend} {
+			call.bits = how
+			p.write(call.msg, header(how, 24, 0, 123))
+			if got := p.doMsg(call); got != sendTimedOut {
+				t.Fatalf("send %d: %#x", how, got)
+			}
+			want := []int{2, 3, 3}[i]
+			if p.names[name].sends != want || q.sends != want || p.u32(call.msg) != moveSend || p.u32(call.msg+8) != name {
+				t.Fatalf("send %d: refs %d, sends %d, header %x", how, p.names[name].sends, q.sends, p.read(call.msg, 24))
+			}
+		}
+		call.bits, call.local, call.timeout = copySend|makeSendOnce<<8, reply.name, 2
+		if got := p.doMsg(call); got != 0 || p.current.kind != waitSend {
+			t.Fatalf("expected timeout wait: %#x", got)
+		}
+		p.m.sweep(p.current.deadline.Add(time.Millisecond))
+		once := p.names[p.u32(call.msg+12)]
+		if p.names[name].sends != 4 || p.u32(call.msg) != moveSend|moveSendOnce<<8 || once == nil || !once.once || once.port != reply || reply.onces != 1 {
+			t.Fatalf("timed pseudo-copyout: refs %d, header %x, reply %+v", p.names[name].sends, p.read(call.msg, 24), once)
+		}
+	})
+}

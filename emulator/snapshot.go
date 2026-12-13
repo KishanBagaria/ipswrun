@@ -191,11 +191,12 @@ type regionSnap struct {
 }
 
 type snapRight struct {
-	PortID     uint32
-	Receive    bool
-	Sends      int
-	Once       bool
-	DeadNameID uint32
+	PortID       uint32
+	Receive      bool
+	Sends        int
+	Once         bool
+	DeadNameID   uint32
+	SendPossible uint32
 }
 
 type snapCarried struct {
@@ -3336,11 +3337,12 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 			continue
 		}
 		sp.Names[name] = snapRight{
-			PortID:     e.portID(r.port),
-			Receive:    r.receive,
-			Sends:      r.sends,
-			Once:       r.once,
-			DeadNameID: e.portID(r.deadName),
+			PortID:       e.portID(r.port),
+			Receive:      r.receive,
+			Sends:        r.sends,
+			Once:         r.once,
+			DeadNameID:   e.portID(r.deadName),
+			SendPossible: r.sendPossible,
 		}
 	}
 	for kqID, kq := range p.kqueues {
@@ -6037,7 +6039,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.named = map[*port]uint32{}
 	for name, r := range ps.Names {
 		q := d.port(r.PortID)
-		p.names[name] = &right{port: q, receive: r.Receive, sends: r.Sends, once: r.Once, deadName: d.port(r.DeadNameID)}
+		p.names[name] = &right{port: q, receive: r.Receive, sends: r.Sends, once: r.Once, deadName: d.port(r.DeadNameID), sendPossible: r.SendPossible}
+		if q != nil && r.SendPossible == portSPRequest {
+			q.armedSend = true
+		}
 		if q != nil && (r.Receive || r.Sends > 0) && !r.Once {
 			p.named[q] = name
 		}

@@ -212,7 +212,7 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 			var expectedTag []byte
 			var ordinaryHost, privilegedHost uint32
 			var sharedAddr, fileAddr, taggedAddr, dirtyAddr, holeAddr uint64
-			var portName, linkA, linkB, sendPort uint32
+			var portName, linkA, linkB, sendPort, notifyPort uint32
 			var kqID uint64
 			var shmFD uint64
 			var openReadFD uint64
@@ -402,6 +402,11 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				dst := &port{m: m, owner: p, name: sendPort, zeroLimit: true, sends: 1}
 				p.names[sendPort] = &right{port: dst, receive: true, sends: 1}
 				p.named[dst] = sendPort
+				notifyPort = p.newReceive().name
+				if kr := p.requestNameNotification([]uint64{0, uint64(sendPort), notifySendPossible, 1, uint64(notifyPort), makeSendOnce, dataAddr + 560}); kr != 0 {
+					setupErr = fmt.Errorf("send-possible registration: %#x", kr)
+					return
+				}
 				call := message{msg: dataAddr + 512, sendSize: 28, bits: copySend, remote: sendPort, id: 19,
 					option: machSendMsg, inline: true, aux: dataAddr + 544, auxSendSize: 4}
 				p.write(call.msg, append(header(copySend, 28, 0, 19), "body"...))
@@ -549,6 +554,12 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if p2.current.state != runnable || p2.current.sending != nil || m2.sendWaiters != 0 ||
 						len(dst.queue) != 1 || string(dst.queue[0].data[24:]) != "body" || string(dst.queue[0].aux) != "side" {
 						vErr = fmt.Errorf("%s failed to resume blocked Mach send", name)
+						return
+					}
+					events := p2.owned(notifyPort)
+					if events == nil || len(events.queue) != 0 || p2.hand(dst, message{rcvMsg: dataAddr + 640, rcvSize: 128, auxRcv: dataAddr + 800, auxRcvSize: 4}) != 0 ||
+						len(events.queue) != 1 || le.Uint32(events.queue[0].data[20:]) != notifySendPossible || le.Uint32(events.queue[0].data[32:]) != sendPort {
+						vErr = fmt.Errorf("%s lost send-possible notification", name)
 						return
 					}
 					p2.current.answer = nil
