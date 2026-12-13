@@ -65,7 +65,9 @@ const (
 	routineNames             = 809  // in no source; asked with the labels of jobs
 	routineServiceEnabled    = 811  // query service enabled/loaded state (xpc_domain_is_service_enabled)
 	routineEventCopy         = 401  // a process asking for one event of a stream by its name (xpc_copy_event)
+	routineEventName         = 402  // a publisher resolving a subscription token
 	routineEventStream       = 403  // a daemon asking for the events launchd keeps for it (xpc_set_event_stream_handler)
+	routineEventSession      = 407  // audit session of a subscription
 	routineEventPoll         = 406  // a daemon that publishes events asking to be told when those who subscribe to them change (xpc_event_publisher_activate)
 	routineJobValue          = 301  // a process asking for one of the values launchd keeps about its job, by number
 	routineStarted           = 802  // libxpc of iOS 14 to 16.0 telling launchd of the process as it starts: its environment, where it is from
@@ -260,6 +262,18 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// Whose services a name is looked for among: the user's and then the system's, or the
 	// system's alone (see userDomain). A job that checks in has those of its own domain.
 	name, user := request.string("name"), p.plist != nil && p.plist.Agent
+	if routine == routineLookUpLegacy && request.uint("type") == 7 && request.uint("flags")&16 != 0 {
+		sub, _ := p.eventSubscriber(name, request.uint("lookup-handle"))
+		if p.plist == nil && !m.job(p) {
+			reply.set("error", int64(113))
+		} else if sub != nil && sub.eventPorts[name] != nil && !sub.eventPorts[name].port.dead {
+			reply.set("port", xpcPort{xpcSend, p.sendRight(sub.eventPorts[name].port)})
+		} else {
+			reply.set("error", int64(eSRCH))
+		}
+		p.answerLaunchd(msg, routine, request, reply, false)
+		return true
+	}
 	if routine == routineLookUp || routine == routineLookUpLegacy {
 		user = m.userDomain(p, request)
 		if request.uint("type") == 7 {
@@ -314,23 +328,48 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// Unflagged check-ins still receive independent ports.
 	claimQuiet := quiet && routine == routineCheckIn && request.uint("type") == 6 &&
 		request.uint("handle") == 0 && request.uint("flags") == 512
-	if routine == routineEventPoll {
-		// libxpc sends this with a port to be answered on and goes on: the answer is for when
-		// what subscribes to the stream has changed, after which it asks for the events again
-		// (routine 403) and then this again. Nothing subscribes here, as no plist's LaunchEvents
-		// are acted on, so nothing changes: launchd keeps the right to answer, and does not.
-		m.polls = append(m.polls, p.takeIn(msg.local, msg.bits>>8&0x1F))
-		p.note("  to launchd, routine %d: %v, to be answered when something changes", routine, request)
+	if routine == routineEventPoll || routine == routineEventStream {
+		stream, ok := request.values["stream"].(string)
+		switch {
+		case p.plist == nil && !m.job(p):
+			reply.set("error", int64(ePERM))
+		case !ok || msg.local == 0:
+			reply.set("error", int64(eINVAL))
+		case !p.declaresStream(stream):
+			reply.set("error", int64(eSRCH))
+		case routine == routineEventPoll:
+			p.pollEvents(stream, p.takeIn(msg.local, msg.bits>>8&0x1F))
+			p.note("  to launchd, routine %d: %v", routine, request)
+			return true
+		default:
+			if p.streamsAsked == nil {
+				p.streamsAsked = map[string]bool{}
+			}
+			p.streamsAsked[stream] = true
+			reply.set("events", p.streamEvents(stream)).set("initial-load-completed", true)
+		}
+		p.answerLaunchd(msg, routine, request, reply, false)
 		return true
 	}
 	switch {
-	case routine == routineEventStream:
-		// What launchd has for a daemon on one of its streams of events, by name: nothing.
-		if p.streamsAsked == nil {
-			p.streamsAsked = map[string]bool{}
+	case routine == routineEventName || routine == routineEventSession:
+		stream := request.string("stream")
+		token := request.uint("token")
+		if p.plist == nil && !m.job(p) {
+			reply.set("error", int64(ePERM))
+		} else if stream == "" || token == 0 {
+			reply.set("error", int64(eINVAL))
+		} else if sub, key := p.eventSubscriber(stream, token); sub != nil {
+			if routine == routineEventName {
+				reply.set("name", key)
+			} else {
+				reply.set("asid", int64(sub.auditSessionOf()))
+			}
+		} else if p.eventDirty[stream] {
+			reply.set("error", int64(132))
+		} else {
+			reply.set("error", int64(eSRCH))
 		}
-		p.streamsAsked[request.string("stream")] = true
-		reply.set("events", []any{})
 	case routine == routineStarted, routine == routineUncork, routine == routineImages:
 		// An answer is all the process waits for, and it reads nothing in it. Without one it
 		// stops, or, unanswered after it started, finds no service at all. What launchd keeps
@@ -546,8 +585,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		// xpc_set_event by a job of launchd's, as measured on macOS 27.2.1 of a user's agent: the
 		// event is kept for the stream and name, or taken away given none, and xpc_copy_event
 		// then reads it (or none), whatever the stream. The answer is a token from what publishes
-		// the stream: 0 where nothing does, as of a stream there is not, and nothing publishes
-		// a stream here.
+		// the stream, or zero for removal or an unpublished stream.
 		event, has := request.values["descriptor"]
 		descriptor, isDictionary := event.(*xpcDictionary)
 		switch {
@@ -558,8 +596,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.unimplemented("launchd 400 (xpc_set_event) of an event that is no dictionary, or holds a right", nil)
 			return false
 		}
-		p.setEvent(request.string("stream"), request.string("name"), descriptor)
-		reply.set("token", uint64(0))
+		reply.set("token", p.setEvent(request.string("stream"), request.string("name"), descriptor))
 	case routine == routineManaged && request.uint("type") == 7 && request.uint("handle") == 0:
 		// What launchd is asked by routine 845 of the caller's own domain, which is in no
 		// source: 144, as measured there of all three.
@@ -2106,21 +2143,6 @@ func bareJobValueRequest(d *xpcDictionary) bool {
 // key 5, is one: libxpc answers that itself). Submitted user jobs have their own replies in legacyValue.
 var jobRefused = map[uint64]int64{1: 135, 2: 45, 5: 45, 7: 135, 8: 135, 10: 135, 11: 135, 12: 126}
 
-// job says whether launchd started a process to provide a service: one of the daemons and agents
-// given to the run, or started from a plist. A copy such a process makes
-// of itself is none.
-// setEvent keeps an event a job set for itself on a stream (xpc_set_event), or that it took the
-// event of that name away, given none.
-func (p *Process) setEvent(stream, name string, event *xpcDictionary) {
-	if p.events == nil {
-		p.events = map[string]map[string]*xpcDictionary{}
-	}
-	if p.events[stream] == nil {
-		p.events[stream] = map[string]*xpcDictionary{}
-	}
-	p.events[stream][name] = event
-}
-
 // xpcHoldsRights says whether an XPC object holds a port or a descriptor anywhere in it.
 func xpcHoldsRights(v any) bool {
 	switch v := v.(type) {
@@ -2245,6 +2267,9 @@ func (m *Machine) labelHandle(label string) xpcUUIDValue {
 	return h
 }
 
+// job says whether launchd started a process to provide a service: one of the daemons and agents
+// given to the run, or started from a plist. A copy such a process makes
+// of itself is none.
 func (m *Machine) job(p *Process) bool {
 	is := false
 	m.everyService(func(s *service) { is = is || s.provider == p })

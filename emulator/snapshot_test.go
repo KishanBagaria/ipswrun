@@ -379,6 +379,10 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 				m.services["com.test.service"] = &service{provider: p, port: q, active: true}
 
 				p.checkInStream("com.test.service", &xpcDictionary{})
+				p.setEvent("com.test.service", "subscription", (&xpcDictionary{}).set("Notification", "test"))
+				p.eventToken("com.test.service", "subscription")
+				p.pollEvents("com.test.service", p.takeIn(p.newReceive().name, makeSendOnce))
+				p.eventsChanged("com.test.dirty")
 
 				pair := migEventlinkCreate(p, append(make([]byte, 32), le32(1)...))
 				linkA, linkB = le.Uint32(pair.body[4:]), le.Uint32(pair.body[16:])
@@ -558,6 +562,17 @@ func TestSnapshotRoundTripMemoryDiskAndRelocated(t *testing.T) {
 					if stream == p.eventPorts["com.test.service"].port || stream == p2.owned(portName) ||
 						stream.owner != p2 || p2.owned(stream.name) != stream || stream.queueLimit() != 6 || stream.sends != 1 {
 						vErr = fmt.Errorf("%s lost event stream receive right", name)
+						return
+					}
+					token := p2.eventTokens["com.test.service"]["subscription"]
+					poll := p2.eventPolls["com.test.service"].port
+					if token == 0 || token != m2.nextEventToken || !p2.eventDirty["com.test.dirty"] || poll == nil || poll.owner != p2 {
+						vErr = fmt.Errorf("%s lost event token, dirty stream or pending poll", name)
+						return
+					}
+					p2.eventsChanged("com.test.service")
+					if len(poll.queue) != 1 || len(p.eventPolls["com.test.service"].port.queue) != 0 {
+						vErr = fmt.Errorf("%s failed to wake only the restored publisher", name)
 						return
 					}
 					repeated := &xpcDictionary{}

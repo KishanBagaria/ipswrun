@@ -12,10 +12,10 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Mach traps (`emulator/mach.go` `machNames` vs `machHandlers`) | 50 / 50 implemented (0 unimplemented) |
 | Kernel MIG routines (`migRoutines`) | 69 implemented |
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
-| Launchd routines (`emulator/launchd.go`) | 42 implemented |
+| Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 749 sites across 124 files |
-| Structured `// limit(...)` annotations | 256 |
+| Structured `// limit(...)` annotations | 257 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -58,7 +58,7 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 
 ### Launchd routines
 
-`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `403` routineEventStream, `406` routineEventPoll, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
+`100` routineOldCheckIn, `101` routineSocketCheckIn, `203` routineParent, `204` routineRegister, `206` routineCheckInMach, `207` routineLookUp, `209` routineUserBootstrap, `301` routineJobValue, `400` routineEventSet, `401` routineEventCopy, `402` routineEventName, `403` routineEventStream, `406` routineEventPoll, `407` routineEventSession, `711` routineStartedWith, `712` routineServiceAttrs, `716` routineExtensionLive, `718` routineServiceBundle, `800` routineImages, `802` routineStarted, `803` routineUncork, `804` routineLookUpLegacy, `805` routineCheckIn, `809` routineNames, `811` routineServiceEnabled, `817` routineStart, `823` routineLoginPrompt, `824` routineSession, `829` routineCoalitionInfo, `845` routineManaged, `904` routineUserSessions, `906` routineServiceStatsUnreg, `1000` routineJobSubmit, `1001` routineJobOfHandle, `1002` routineJobMonitorAgain, `1004` routineJobsOfManager, `1005` routineJobOfLabel, `1006` routineJobStart, `1007` routineJobSubmitExt, `1008` routineJobOfPID, `1009` routineJobAttrs, `1010` routineJobInstance, `1012` routineJobOfEndpoint, `1013` routineJobHandleKnown
 
 ## Hard stop sites by file
 
@@ -2140,6 +2140,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
+| `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |

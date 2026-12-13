@@ -195,7 +195,8 @@ type Machine struct {
 	packageExts         packageExtensions        // the endings of the names of packages, as LaunchServices told the kernel (fsctl)
 	resolver            uint32                   // the process that made itself the one the kernel asks who a user or a group is (identitysvc), if one has
 	caches              [2]uint32                // how many users and how many groups' members the kernel is to keep answers for: 500 and 250 at first, as a Mac's kernel says
-	polls               []carried                // the rights launchd keeps to answer those who asked to be told of a change (see launchd.go)
+	nextEventToken      uint64                   // last subscription token assigned by launchd
+	polls               []carried                // unattributed launchd poll rights from older snapshots
 	multicastRoute      bool                     // root added the route for what is sent to many on the local net (see routesocket.go)
 	eventID             uint32                   // how many events the kernel has told of on its event sockets: the last one's number
 	vmObjectID          uint32                   // last opaque VM object name assigned by this machine
@@ -793,6 +794,7 @@ func (m *Machine) exit(p *Process, how string) {
 	p.exited = true
 	p.quiesce(false)
 	p.note("exited %s", how)
+	p.leaveEventStreams()
 	m.returnJobPorts(p, true)
 	p.reap()
 	if m.kext != nil {

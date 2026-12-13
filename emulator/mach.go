@@ -652,6 +652,11 @@ func (p *Process) answer(m message, id uint32, reply migReply, sender uint32) {
 		}
 		return
 	}
+	answerRight(c, id, reply, sender)
+}
+
+func answerRight(c carried, id uint32, reply migReply, sender uint32) {
+	to := c.port
 	// It arrives through the right it was given to answer with, which that uses up: a right to
 	// send once, as a rule.
 	bits := c.disposition << 8

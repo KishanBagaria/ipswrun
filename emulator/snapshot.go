@@ -944,6 +944,9 @@ type snapProcess struct {
 	UserSession bool
 	StreamsAsk  map[string]bool
 	EventPorts  map[string]snapService
+	EventTokens map[string]map[string]uint64
+	EventDirty  map[string]bool
+	EventPolls  map[string]snapCarried
 	Coalitions  [2]uint64
 	SysAudit    bool
 	AIO         []snapAIOEntry
@@ -1521,6 +1524,7 @@ type snapshotMachine struct {
 	Resolver       uint32
 	Caches         [2]uint32
 	Polls          []snapCarried
+	NextEventToken uint64
 	MulticastRoute bool
 	EventID        uint32
 	VMObjectID     uint32
@@ -2088,6 +2092,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		Caches:            m.caches,
 		MulticastRoute:    m.multicastRoute,
 		EventID:           m.eventID,
+		NextEventToken:    m.nextEventToken,
 		VMObjectID:        m.vmObjectID,
 		PipeCounter:       m.pipes,
 		HostPortID:        e.portID(m.host),
@@ -3135,6 +3140,8 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		LoginPrompt:     p.loginPrompt,
 		UserSession:     p.userSession,
 		StreamsAsk:      maps.Clone(p.streamsAsked),
+		EventTokens:     cloneValues(p.eventTokens, maps.Clone),
+		EventDirty:      maps.Clone(p.eventDirty),
 		Coalitions:      p.coalitions,
 		SysAudit:        p.systemAudit,
 		AuditAsid:       p.auditAsid,
@@ -3303,6 +3310,12 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 	}
 	for _, su := range p.semUndo {
 		sp.SemUndo = append(sp.SemUndo, snapSemUndo{Set: su.set, By: su.by, Num: su.num})
+	}
+	if len(p.eventPolls) != 0 {
+		sp.EventPolls = make(map[string]snapCarried, len(p.eventPolls))
+		for _, stream := range slices.Sorted(maps.Keys(p.eventPolls)) {
+			sp.EventPolls[stream] = e.encodeCarried(p.eventPolls[stream])
+		}
 	}
 	for _, stream := range slices.Sorted(maps.Keys(p.eventPorts)) {
 		if s := p.eventPorts[stream]; !s.port.dead {
@@ -4341,6 +4354,7 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 		resolver:             s.state.Resolver,
 		multicastRoute:       s.state.MulticastRoute,
 		eventID:              s.state.EventID,
+		nextEventToken:       s.state.NextEventToken,
 		vmObjectID:           s.state.VMObjectID,
 		pipes:                s.state.PipeCounter,
 		seen:                 map[fileID]string{},
@@ -6056,6 +6070,18 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	p.loginPrompt = ps.LoginPrompt
 	p.userSession = ps.UserSession
 	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)
+	p.eventTokens = cloneValues(ps.EventTokens, maps.Clone)
+	p.eventDirty = maps.Clone(ps.EventDirty)
+	if len(ps.EventPolls) != 0 {
+		p.eventPolls = make(map[string]carried, len(ps.EventPolls))
+		for stream, c := range ps.EventPolls {
+			right := d.decodeCarried(c)
+			if right.port == nil {
+				return fmt.Errorf("missing port %d for event poll %q", c.PortID, stream)
+			}
+			p.eventPolls[stream] = right
+		}
+	}
 	if len(ps.EventPorts) != 0 {
 		p.eventPorts = make(map[string]*service, len(ps.EventPorts))
 		for stream, sv := range ps.EventPorts {
