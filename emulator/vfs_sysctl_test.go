@@ -1,0 +1,102 @@
+package emulator
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/KishanBagaria/ipswrun/dyldcache"
+)
+
+// Measured with sysctlnametomib, sysctlbyname and sysctl on macOS 27.2.1.
+// The reference counts below are for the guest's getfsstat, not the host's.
+func TestGenericVFS(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const size, out, input = dataAddr + 64, dataAddr + 128, dataAddr + 256
+		call := func(mib []uint32, dst, room, src, n uint64, want int64) {
+			t.Helper()
+			p.write(dataAddr, le32(mib...))
+			p.write(size, le64(room))
+			got := p.result(t, "sysctl", dataAddr, uint64(len(mib)), dst, size, src, n)
+			if got != want {
+				t.Fatalf("sysctl %v: %d, want %d", mib, got, want)
+			}
+		}
+		check := func(want []byte) {
+			t.Helper()
+			if n := p.u64(size); n != uint64(len(want)) || !bytes.Equal(p.read(out, n), want) {
+				t.Fatalf("got length %d, bytes %x, want %x", n, p.read(out, uint64(len(want))), want)
+			}
+		}
+		read := func(mib ...uint32) { call(mib, out, 128, 0, 0, 0) }
+		for _, tc := range []struct {
+			name     string
+			id, kind uint32
+			format   string
+			status   int64
+		}{
+			{"vfs.generic.maxtypenum", 1, 0x81e00002, "I", 0},
+			{"vfs.generic.conf", 2, 0x80e00001, "N", -eISDIR},
+		} {
+			p.cache.Platform = dyldcache.MacOS
+			p.write(input, str(tc.name))
+			n := uint64(len(tc.name))
+			call([]uint32{0, 3}, out, 128, input, n, 0)
+			check(le32(3, 0, tc.id))
+			read(0, 1, 3, 0, tc.id)
+			check(str(tc.name))
+			read(0, 4, 3, 0, tc.id)
+			check(append(le32(tc.kind), str(tc.format)...))
+			call([]uint32{3, 0, tc.id}, out, 128, input, 4, -ePERM)
+			p.write(size, le64(128))
+			if got := p.result(t, "sysctlbyname", input, n, out, size, 0, 0); got != tc.status {
+				t.Fatalf("%s: %d, want %d", tc.name, got, tc.status)
+			}
+			if tc.id == 1 {
+				check(le32(30))
+			}
+			p.cache.Platform = dyldcache.IOS
+			call([]uint32{0, 3}, out, 128, input, n, -eNOENT)
+			call([]uint32{3, 0, tc.id}, out, 128, 0, 0, -eNOENT)
+			if got := p.result(t, "sysctlbyname", input, n, out, size, 0, 0); got != -eNOENT {
+				t.Fatalf("%s on iOS: %d", tc.name, got)
+			}
+		}
+		p.cache.Platform = dyldcache.MacOS
+		read(3, 0, 1)
+		check(le32(30))
+		read(0, 1, 3, 0, 2, 26)
+		check(str("vfs.generic.conf.26"))
+		read(0, 4, 3, 0, 2, 26)
+		check(append(le32(0x80e00001), str("N")...))
+		call([]uint32{3, 0, 1, 26}, out, 128, 0, 0, -eISDIR)
+		call([]uint32{3, 0, 2}, out, 128, 0, 0, -eISDIR)
+		call([]uint32{3, 0, 2, 26, 0}, out, 128, 0, 0, -eNOTDIR)
+		for _, typ := range []uint32{0, 17, 30, ^uint32(0)} {
+			call([]uint32{3, 0, 2, typ}, out, 128, 0, 0, -eNOTSUP)
+		}
+		mib := []uint32{3, 0, 2, 26}
+		call(mib, 0, 0, 0, 0, 0)
+		if n := p.u64(size); n != 40 {
+			t.Fatalf("size query: %d", n)
+		}
+		p.write(out, le32(0xabcdef))
+		call(mib, out, 39, 0, 0, -eNOMEM)
+		if p.u64(size) != 0 || p.u32(out) != 0xabcdef {
+			t.Fatal("partial vfsconf written")
+		}
+		for _, fs := range []struct {
+			id, refs, flags uint32
+			name            string
+		}{
+			{2, 0, 0, "nfs"}, {19, 1, 0x4000000, "devfs"}, {22, 0, 0x100001, "nullfs"},
+			{24, 0, 0, "lifs"}, {25, 0, 0x1000, "hfs"}, {26, 3, 0x1000, "apfs"},
+			{27, 0, 0, "lifs"}, {28, 0, 0, "tmpfs"}, {29, 0, 0, "autofs"},
+		} {
+			read(3, 0, 2, fs.id)
+			want := make([]byte, 20)
+			copy(want[4:], fs.name)
+			check(append(want, le32(fs.id, fs.refs, fs.flags, 0, 0)...))
+		}
+	})
+}

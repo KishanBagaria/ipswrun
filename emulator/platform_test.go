@@ -383,10 +383,6 @@ func TestMonotonicClockSysctl(t *testing.T) {
 			t.Errorf("%s should be omitted on iOS", name)
 		}
 	}
-	p.cache = nil
-	if _, ok := p.sysctlValue("vfs.generic.maxtypenum"); ok {
-		t.Errorf("vfs.generic.maxtypenum should remain omitted")
-	}
 }
 
 func TestSysctlLimitWrites(t *testing.T) {

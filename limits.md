@@ -133,7 +133,8 @@ Unmeasured values return `ENOENT` (implemented keys are counted in [limits-inven
 - `hw.cpufamily` / `hw.cpusubfamily` for unlisted devices (commpage family = 0).
 - Cache sizes (`hw.l1*`/`l2*`) and `hw.perflevel0` details beyond core counts on non-M1–M4 devices.
 - `kern.version` / `kern.osrelease` when the kernelcache cannot be read (`osrelease` falls back to build prefix).
-- `kern.monotonicclock` and `kern.monotonicclock_usecs` (on iOS), `kern.monotonicclock_rate_usecs` (30 on a Mac, 1000000 in a VM), `vfs.generic.maxtypenum` and `vfs.generic.conf` (the kernel's filesystem table, with live reference counts).
+- On iOS, `kern.monotonicclock`, `kern.monotonicclock_usecs`, `vfs.generic.maxtypenum` and `vfs.generic.conf`. The macOS filesystem table was measured only on 27.2.1 and does not track driver registration changes.
+- `kern.monotonicclock_rate_usecs` (30 on a Mac, 1000000 in a VM).
 - `security.mac.amfi.developer_mode_status` / `_resolved` on iOS (macOS returns 1 on all releases, measured on 27.2 only).
 - `kern.bootuuid` / `kern.apfsprebootuuid` on iOS.
 

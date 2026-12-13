@@ -3520,12 +3520,17 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		}
 		s, _, _ := strings.Cut(string(p.read(newp, newlen)), "\x00")
 		s = strings.TrimSuffix(s, ".")
-		if _, ok := p.sysctlValue(s); !ok && !p.ipcsName(s) {
+		vfsID := slices.Index(genericVFSNames[:], s)
+		isVFS := vfsID > 0 && p.hasVFSTable()
+		if _, ok := p.sysctlValue(s); !ok && !isVFS && !p.ipcsName(s) {
 			p.note("  sysctl name2oid ENOENT %s", s)
 			return -eNOENT
 		}
 		if oldp != 0 && oldlenp == 0 {
 			return -eNOMEM
+		}
+		if isVFS {
+			return p.sysctlPieces(oldp, oldlenp, le32(3, 0, uint32(vfsID)))
 		}
 		index := slices.Index(p.oids, s)
 		if index < 0 {
@@ -3542,6 +3547,9 @@ func sysSysctl(p *Process, a []uint64) int64 {
 			return -ePERM
 		}
 		about, mib = mib[1], mib[2:]
+	}
+	if len(mib) >= 3 && mib[0] == 3 && mib[1] == 0 && p.hasVFSTable() {
+		return p.sysctlGenericVFS(mib[2:], about, oldp, oldlenp, newp)
 	}
 	var s string
 	switch {
@@ -3567,14 +3575,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 	}
 	switch about {
 	case 1:
-		var pieces [][]byte
-		for i, part := range strings.Split(s, ".") {
-			if i > 0 {
-				pieces = append(pieces, []byte("."))
-			}
-			pieces = append(pieces, []byte(part))
-		}
-		return p.sysctlPieces(oldp, oldlenp, append(pieces, []byte{0})...)
+		return p.sysctlName(s, oldp, oldlenp)
 	case 4:
 		f, known := sysctlFormats[s]
 		if _, ok := p.sysctlValue(s); !ok || !known {
@@ -3591,6 +3592,17 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		}
 	}
 	return p.sysctlOut(s, oldp, oldlenp)
+}
+
+func (p *Process) sysctlName(s string, oldp, oldlenp uint64) int64 {
+	var pieces [][]byte
+	for i, part := range strings.Split(s, ".") {
+		if i > 0 {
+			pieces = append(pieces, []byte("."))
+		}
+		pieces = append(pieces, []byte(part))
+	}
+	return p.sysctlPieces(oldp, oldlenp, append(pieces, []byte{0})...)
 }
 
 // sysctlPieces writes an answer the kernel makes piece by piece: each piece whole or not at all,
@@ -3681,6 +3693,8 @@ var sysctlFormats = map[string]struct {
 	"machdep.remotetime.conversion_params":      {0x80e00005, "S,bt_params"},
 	"kern.monotonicclock":                       {0x81400002, "IU"},
 	"kern.monotonicclock_usecs":                 {0x81400004, "Q"},
+	"vfs.generic.maxtypenum":                    {0x81e00002, "I"},
+	"vfs.generic.conf":                          {0x80e00001, "N"},
 	"vm.loadavg":                                {0x80e00005, "S,loadavg"},
 	"kern.development":                          {0x84600002, "I"},
 	"kern.hostname":                             {0xc0e00003, "A"},
@@ -3784,6 +3798,12 @@ func (p *Process) sysctlHostname(name string, oldp, oldlenp, newp, newlen uint64
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {
 	name := strings.TrimRight(string(p.read(a[0], a[1])), "\x00")
+	if name == "vfs.generic.conf" && p.hasVFSTable() {
+		if a[4] != 0 && a[5] != 0 {
+			return -ePERM
+		}
+		return -eISDIR // sysctlbyname supplies no filesystem number
+	}
 	if p.ipcsName(name) {
 		return p.ipcsSysctl(name, a[2], a[3], a[4], a[5], a)
 	}
@@ -4116,8 +4136,11 @@ func (m *Machine) cpuCount() uint64 {
 	return 1
 }
 
-// sysctlValue is a uint64 or a string.
+// sysctlValue returns a number, a string or the bytes of a kernel value.
 func (p *Process) sysctlValue(name string) (any, bool) {
+	if name == "vfs.generic.maxtypenum" {
+		return uint64(len(macFilesystems)), p.hasVFSTable()
+	}
 	if name == "kern.hostname" {
 		if !p.maySeeHostname() {
 			return "localhost", true

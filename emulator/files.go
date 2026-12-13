@@ -5719,9 +5719,18 @@ func (p *Process) statfsAt(path string) []byte {
 
 const statfsSize = 2168
 
+const fsTypeDevfs = 19
+
+func (v volume) fsType() uint32 {
+	if v.mount == "/dev" {
+		return fsTypeDevfs
+	}
+	return fsTypeAPFS
+}
+
 // mountStatfs is the struct statfs of a volume.
 func (p *Process) mountStatfs(v volume) []byte {
-	if v.mount == "/dev" {
+	if v.fsType() == fsTypeDevfs {
 		return p.devfsStatfs()
 	}
 	b := make([]byte, statfsSize)
@@ -5793,10 +5802,7 @@ func (p *Process) devfsDevice(path string) (fileInfo, bool) {
 
 // devfsStatfs returns the struct statfs for /dev and /dev/fd/*, as measured on macOS 27.2.1.
 func (p *Process) devfsStatfs() []byte {
-	const (
-		fsTypeDevfs = 19        // VT_DEVFS
-		devfsFlags  = 0x4101000 // MNT_LOCAL | MNT_DONTBROWSE | MNT_MULTILABEL | ...
-	)
+	const devfsFlags = 0x4101000 // MNT_LOCAL | MNT_DONTBROWSE | MNT_MULTILABEL | ...
 	b := make([]byte, statfsSize)
 	le.PutUint32(b[0:], 512) // f_bsize
 	le.PutUint32(b[4:], 512) // f_iosize
