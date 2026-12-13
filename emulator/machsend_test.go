@@ -121,3 +121,40 @@ func TestAbandonBlockedMachSend(t *testing.T) {
 		}
 	})
 }
+
+func TestReapMachNameRequests(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		child, err := p.m.newProcess(p.exePath, p.exe, GuestExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, live := p.newReceive(), p.newReceive()
+		send := child.sendRight(live)
+		owned := child.newReceive()
+		child.sendRight(owned)
+		parentName := p.sendRight(owned)
+		for _, r := range []*right{child.names[send], child.names[owned.name], p.names[parentName]} {
+			r.deadName = events
+			events.onces++
+		}
+		child.exited = true
+		child.reap()
+		if len(events.queue) != 3 || live.dead || !owned.dead || live.sends != 0 {
+			t.Fatalf("notifications %d, live dead %t sends %d, owned dead %t", len(events.queue), live.dead, live.sends, owned.dead)
+		}
+		// The parent sees the death of the child's port. The two
+		// requests held by the child report deletion, receive first.
+		for i, want := range [][2]uint32{{notifyDeadName, parentName}, {notifyPortDeleted, owned.name}, {notifyPortDeleted, send}} {
+			if code := p.hand(events, message{rcvMsg: dataAddr, rcvSize: 128}); code != 0 {
+				t.Fatalf("event %d: %#x", i, code)
+			}
+			if got := [2]uint32{p.u32(dataAddr + 20), p.u32(dataAddr + 32)}; got != want {
+				t.Fatalf("event %d: got %#x want %#x", i, got, want)
+			}
+		}
+		if events.onces != 0 {
+			t.Fatalf("leaked %d notification rights", events.onces)
+		}
+	})
+}

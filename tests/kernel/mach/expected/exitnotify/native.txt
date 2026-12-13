@@ -1,0 +1,2 @@
+dead-name on exit: port deleted, child name matched
+send-possible on exit: port deleted, child name matched

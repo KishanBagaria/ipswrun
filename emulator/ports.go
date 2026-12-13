@@ -489,23 +489,32 @@ func (p *Process) reap() {
 		}
 		delete(p.excPorts, k)
 	}
-	for _, name := range slices.Sorted(maps.Keys(p.names)) {
-		r := p.names[name]
-		if r == nil {
-			continue
-		}
-		q := r.port
-		if r.once {
-			notify(q, notifySendOnce, nil)
-		}
-		for ; r.sends > 0; r.sends-- {
-			release(q)
-		}
-		if r.receive {
-			destroy(q)
+	// ipc_space_terminate deactivates the namespace before destroying
+	// receive rights, then cleans up the remaining names. A dying port
+	// must not deliver DEAD_NAME to the space being torn down.
+	rights := p.names
+	p.names, p.named = map[uint32]*right{}, map[*port]uint32{}
+	names := slices.Sorted(maps.Keys(rights))
+	for _, receives := range []bool{true, false} {
+		for _, name := range names {
+			r := rights[name]
+			if r.receive != receives {
+				continue
+			}
+			q := r.port
+			for ; r.sends > 0; r.sends-- {
+				release(q)
+			}
+			if r.receive {
+				destroy(q)
+			} else if r.once {
+				notify(q, notifySendOnce, nil)
+			}
+			// ipc_right_terminate cancels a pending request and sends
+			// PORT_DELETED with the name in the exiting task's space.
+			r.notifyDeleted(name)
 		}
 	}
-	p.names, p.named = map[uint32]*right{}, map[*port]uint32{}
 }
 
 // ---- traps ----
