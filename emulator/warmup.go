@@ -146,6 +146,11 @@ func WarmBuild(image *rangefs.Image, run Run, opts WarmOptions) (*Snapshot, *dyl
 		if g == nil {
 			return nil, pb.cache, fmt.Errorf("warm service %s: no launchd provider found (check --on-demand)", svc)
 		}
+		if g.Job != nil && g.Job.Agent {
+			if s := m.userServices[svc]; s != nil && s.provider != nil && !s.provider.exited && s.provider.isJob(jobKey(g.Job.Label, true)) {
+				continue
+			}
+		}
 		if g.Job != nil && startedLabels[jobKey(g.Job.Label, g.Job.Agent)] {
 			continue
 		}

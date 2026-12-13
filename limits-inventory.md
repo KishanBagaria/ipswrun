@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 264 |
+| Structured `// limit(...)` annotations | 265 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2127,6 +2127,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kext_cred.go`](emulator/kext_cred.go) | kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
+| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one |

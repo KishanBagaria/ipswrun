@@ -1477,6 +1477,7 @@ type snapshotMachine struct {
 	EventJobs      map[string]snapEventJob
 	PendingMatches []string // throttled launch events, with deadlines in SocketDue
 	Overrides      launchOverrides
+	KeepAliveKeys  []string
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2061,6 +2062,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		MatchLoaded:       m.matchLoaded,
 		PendingMatches:    slices.Sorted(maps.Keys(m.pendingMatches)),
 		Overrides:         m.overrides.clone(),
+		KeepAliveKeys:     slices.Sorted(maps.Keys(m.keepAlive)),
 		LoadedStarted:     m.loadedStarted,
 		PathsLoaded:       m.pathsLoaded,
 		TCPTried6:         m.tcpTried6,
@@ -5092,6 +5094,31 @@ func (d *snapDecoder) decode() error {
 				return fmt.Errorf("missing snapshot socket %d for launchd job %s", item.SockID, item.Label)
 			}
 			m.socketJobs[s] = job
+		}
+	}
+	if len(sm.KeepAliveKeys) != 0 {
+		load := m.cfg.allAtLoad
+		if load == nil {
+			load = m.cfg.AtLoad
+		}
+		if load == nil {
+			return errors.New("the snapshot has KeepAlive jobs but no launchd loader")
+		}
+		jobs, err := load()
+		if err != nil {
+			return fmt.Errorf("restoring KeepAlive jobs: %w", err)
+		}
+		m.keepAlive = make(map[string]LoadedJob)
+		for _, job := range jobs {
+			key := jobKey(job.Label, job.Agent)
+			if job.KeepAlive && job.Start != nil && slices.Contains(sm.KeepAliveKeys, key) {
+				m.keepAlive[key] = job
+			}
+		}
+		for _, key := range sm.KeepAliveKeys {
+			if _, ok := m.keepAlive[key]; !ok {
+				return fmt.Errorf("cannot restore KeepAlive job %q", key)
+			}
 		}
 	}
 	for key, due := range sm.SocketDue {

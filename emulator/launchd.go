@@ -2106,6 +2106,17 @@ func jobProgram(p *Process) string {
 // removed. Measured of an exit with 0 and with 3, and of SIGTERM, SIGKILL and SIGABRT; nothing
 // more came when the job was started again or taken away.
 func (m *Machine) jobEnded(p *Process) {
+	// An Aqua agent with KeepAlive=true and no RunAtLoad restarted after
+	// exits 0 and 7, 2.02s between starts with ThrottleInterval=2 (macOS 27.2.1).
+	// limit(unmeasured): KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement.
+	if main := m.Main(); p.plist != nil && len(m.keepAlive) != 0 && (m.warming || main != nil && !main.exited) {
+		key := jobKey(p.plist.Label, p.plist.Agent)
+		if _, keep := m.keepAlive[key]; keep && m.lastJob(key, nil) == p {
+			if _, scheduled := m.activationDue[key]; !scheduled {
+				m.scheduleActivation(key, p.nextJobStart())
+			}
+		}
+	}
 	if main := m.Main(); p.plist != nil && p.plist.legacy && p.legacyKillAt.IsZero() && (m.warming || main != nil && !main.exited) {
 		m.legacyRestarts = append(m.legacyRestarts, p)
 	}

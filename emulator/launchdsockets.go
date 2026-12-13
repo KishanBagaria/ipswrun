@@ -308,6 +308,10 @@ func (m *Machine) startActivationJobs(now time.Time) (until time.Time) {
 			m.launchMatchJob(main, match)
 		} else if job := m.readySocketJob(key); job != nil {
 			m.launchSocketJob(main, key, job)
+		} else if job, keep := m.keepAlive[key]; keep {
+			if prev := m.lastJob(key, nil); prev != nil && prev.exited {
+				m.launchLoaded(job)
+			}
 		} else {
 			m.restartMachJob(key)
 		}

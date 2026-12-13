@@ -1,6 +1,7 @@
 package emulator
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -155,6 +156,70 @@ func TestLaunchdMachPortReturn(t *testing.T) {
 					if len(s.port.queue) != 1 || !m.activationDue[name].Equal(child.nextJobStart()) {
 						t.Error("replacement port did not arm restart")
 					}
+				}
+			})
+		})
+	}
+}
+
+func TestKeepAliveRestart(t *testing.T) {
+	for _, status := range []int{0, 7} {
+		t.Run(fmt.Sprintf("exit%d", status), func(t *testing.T) {
+			m, p := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
+			onMain(func() {
+				const label = "test.keep"
+				key := jobKey(label, true)
+				child := siblingProcess(t, p, m.user.uid)
+				job := &Job{Label: label, Agent: true, KeepAlive: true,
+					plist: &launchdJob{Label: label, agent: true, KeepAlive: true, raw: map[string]any{"ThrottleInterval": int64(2)}}}
+				child.plist, child.began, child.exitCode = job, p.began, status
+				starts := 0
+				agent := LoadedJob{Label: label, Agent: true, KeepAlive: true, Start: func() (*Guest, error) {
+					starts++
+					return &Guest{Executable: "/test", Job: job}, nil
+				}}
+				m.cfg.AtLoad = func() ([]LoadedJob, error) { return []LoadedJob{agent}, nil }
+				m.startLoaded()
+				if starts != 0 {
+					t.Error("started an already running agent")
+				}
+				daemon := siblingProcess(t, p, 0)
+				daemon.plist = &Job{Label: label, KeepAlive: true}
+				m.exit(daemon, "unselected")
+				if len(m.activationDue) != 0 {
+					t.Error("unselected daemon scheduled a restart")
+				}
+				m.exit(child, "exit")
+				if !m.activationDue[key].Equal(p.began.Add(2 * time.Second)) {
+					t.Errorf("wrong deadline %v", m.activationDue)
+					return
+				}
+				snap, err := m.Snapshot()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer snap.Close()
+				cfg := Config{Backend: BackendUnicorn, Unicorn: m.cfg.Unicorn, Cache: m.cfg.Cache}
+				cfg.allAtLoad = func() ([]LoadedJob, error) {
+					other := agent
+					other.Agent = false
+					return []LoadedJob{other, agent}, nil
+				}
+				r, err := snap.Instantiate(SnapshotRunConfig{Config: cfg})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer r.Close()
+				due := r.Main().began.Add(2 * time.Second)
+				if next := r.startActivationJobs(due.Add(-time.Nanosecond)); !next.Equal(due) || starts != 0 || len(r.keepAlive) != 1 {
+					t.Errorf("restored deadline %v, starts %d, jobs %d", next, starts, len(r.keepAlive))
+				}
+				r.startActivationJobs(due)
+				r.startActivationJobs(due.Add(time.Second))
+				if reserved, ok := r.activationDue[key]; !ok || !reserved.IsZero() || starts != 1 || len(r.deferred) != 1 {
+					t.Errorf("starts %d, deferred %d, reservations %v", starts, len(r.deferred), r.activationDue)
 				}
 			})
 		})

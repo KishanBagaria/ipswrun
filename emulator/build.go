@@ -204,6 +204,7 @@ type preparedBuild struct {
 	socketJobs   func() ([]SocketJob, error)
 	portLookup   func(string, string) (uint16, bool, error)
 	matchJobs    func() ([]MatchJob, error)
+	allAtLoad    func() ([]LoadedJob, error)
 	atLoad       func() ([]LoadedJob, error)
 	pathJobs     func() ([]PathJob, error)
 	hostPort     func(uint32) (string, error)
@@ -529,7 +530,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		*overrides = snap.state.Overrides
 	}
 	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobsByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded(), overrides)
-	// RunAtLoad can select a job by label even when it has no Mach service.
+	// A startup pattern can select a job by label even when it has no Mach service.
 	atLoad := func() ([]LoadedJob, error) {
 		if len(run.OnDemand) == 0 {
 			return nil, nil
@@ -679,6 +680,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		socketJobs:   socketJobs,
 		portLookup:   launchServiceReader(readFile),
 		matchJobs:    matchJobs,
+		allAtLoad:    loaded,
 		atLoad:       atLoad,
 		pathJobs:     pathJobs,
 		hostPort:     hostPort,
@@ -812,6 +814,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		SocketJobs:      pb.socketJobs,
 		launchService:   pb.portLookup,
 		MatchJobs:       pb.matchJobs,
+		allAtLoad:       pb.allAtLoad,
 		AtLoad:          pb.atLoad,
 		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
@@ -2179,9 +2182,12 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		var list []LoadedJob
 		for _, domain := range labelled {
 			for _, job := range domain {
-				if job.RunAtLoad {
+				keep := job.KeepAlive == true && (!job.agent || aquaEventAgent(job.LimitLoadToSessionType, embedded) ||
+					!embedded && isSession(job.LimitLoadToSessionType, "Background"))
+				if job.RunAtLoad || keep {
 					list = append(list, LoadedJob{
-						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
+						KeepAlive: keep,
+						Label:     job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
 						Start: func() (*Guest, error) { return guestOf(job) },
 					})
 				}
