@@ -67,6 +67,10 @@ func TestGenericVFS(t *testing.T) {
 		check(le32(30))
 		read(0, 1, 3, 0, 2, 26)
 		check(str("vfs.generic.conf.26"))
+		read(0, 1, 3, 0, 2, 0x7fffffff, 0x80000000)
+		check(str("vfs.generic.conf.214748364.-21474836"))
+		call([]uint32{0, 1, 3, 0, 2, 0x7fffffff}, out, 26, 0, 0, -eNOMEM)
+		check([]byte("vfs.generic.conf.214748364"))
 		read(0, 4, 3, 0, 2, 26)
 		check(append(le32(0x80e00001), str("N")...))
 		call([]uint32{3, 0, 1, 26}, out, 128, 0, 0, -eISDIR)
@@ -97,6 +101,36 @@ func TestGenericVFS(t *testing.T) {
 			want := make([]byte, 20)
 			copy(want[4:], fs.name)
 			check(append(want, le32(fs.id, fs.refs, fs.flags, 0, 0)...))
+		}
+	})
+}
+
+// Direct syscall measurements on macOS 27.2.1. libc may do the lookup
+// through name2oid instead and hide differences in the kernel handlers.
+func TestSysctlByNameInput(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		for _, tc := range []struct {
+			name string
+			want int64
+		}{
+			{"vfs.generic.maxtypenum.\x00more", 0},
+			{"vfs.generic.maxtypenum..", -eNOENT},
+			{"vfs.generic.conf.", -eISDIR},
+			{"vfs.generic.conf.26", -eNOENT},
+			{"kern.ostype.\x00more", 0},
+			{"kern.ostype..", -eNOENT},
+		} {
+			p.write(dataAddr, str(tc.name))
+			for _, n := range []uint64{uint64(len(tc.name)), 1023, 1024} {
+				want := tc.want
+				if n == 1024 {
+					want = -eNAMETOOLONG
+				}
+				if got := p.result(t, "sysctlbyname", dataAddr, n, 0, 0, 0, 0); got != want {
+					t.Errorf("sysctlbyname(%q, %d): %d, want %d", tc.name, n, got, want)
+				}
+			}
 		}
 	})
 }

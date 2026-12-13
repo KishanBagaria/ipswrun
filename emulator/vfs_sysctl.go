@@ -40,7 +40,10 @@ func (p *Process) sysctlGenericVFS(mib []int32, about int32, oldp, oldlenp, newp
 	name, suffix := genericVFSNames[mib[0]], mib[1:]
 	if about == 1 {
 		for _, n := range suffix {
-			name += "." + strconv.Itoa(int(n))
+			// sysctl_sysctl_name prints each number into a ten-byte
+			// buffer including the NUL (measured on macOS 27.2.1).
+			part := strconv.Itoa(int(n))
+			name += "." + part[:min(9, len(part))]
 		}
 		return p.sysctlName(name, oldp, oldlenp)
 	}

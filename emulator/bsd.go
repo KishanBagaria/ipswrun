@@ -3469,6 +3469,15 @@ func (p *Process) regionPath(about *Process, addr, buf, size uint64) int64 {
 
 // ---- sysctl ----
 
+// XNU sys_sysctlbyname and sysctl_sysctl_name2oid bound the entire input
+// before name2oid takes the first C string and removes one trailing dot.
+const sysctlNameLimit = 1024 // MAXPATHLEN
+
+func sysctlKey(raw []byte) string {
+	name, _, _ := strings.Cut(string(raw), "\x00")
+	return strings.TrimSuffix(name, ".")
+}
+
 var sysctlMIBs = map[[2]int32]string{
 	{1, 1}: "kern.ostype", {1, 2}: "kern.osrelease", {1, 3}: "kern.osrevision", {1, 4}: "kern.version", {1, 6}: "kern.maxproc", {1, 29}: "kern.maxfilesperproc", {1, 30}: "kern.maxprocperuid", {1, 8}: "kern.argmax", {1, 10}: "kern.hostname", {1, 11}: "kern.hostid",
 	{1, 65}: "kern.osversion", {1, 21}: "kern.boottime", {2, 2}: "vm.loadavg", {1, 59}: "kern.usrstack64", {1, 66}: "kern.safeboot", {1, 18}: "kern.ngroups", // KERN_NGROUPS, as the headers number it and sysconf asks it
@@ -3510,9 +3519,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		return p.nfsClientStats(mib[3:], oldp, oldlenp, newp, a)
 	}
 	if len(mib) >= 2 && mib[0] == 0 && mib[1] == 3 { // name2oid
-		// XNU checks the entire input length before interpreting the
-		// first C string, then removes at most one trailing dot.
-		if newlen >= 1024 { // MAXPATHLEN
+		if newlen >= sysctlNameLimit {
 			return -eNAMETOOLONG
 		}
 		if newp == 0 {
@@ -3521,8 +3528,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		if !p.readableAll(newp, newlen) {
 			return -eFAULT
 		}
-		s, _, _ := strings.Cut(string(p.read(newp, newlen)), "\x00")
-		s = strings.TrimSuffix(s, ".")
+		s := sysctlKey(p.read(newp, newlen))
 		vfsID := slices.Index(genericVFSNames[:], s)
 		isVFS := vfsID > 0 && p.hasVFSTable()
 		if _, ok := p.sysctlValue(s); !ok && !isVFS && !p.ipcsName(s) {
@@ -3535,6 +3541,7 @@ func sysSysctl(p *Process, a []uint64) int64 {
 		if isVFS {
 			return p.sysctlPieces(oldp, oldlenp, le32(3, 0, uint32(vfsID)))
 		}
+		// limit(diverge): Outside vfs.generic, name2oid assigns process-local numbers. On macOS 27.2.1 kern.ostype and kern.osrelease have fixed MIBs.
 		index := slices.Index(p.oids, s)
 		if index < 0 {
 			index = len(p.oids)
@@ -3805,7 +3812,10 @@ func (p *Process) sysctlHostname(name string, oldp, oldlenp, newp, newlen uint64
 }
 
 func sysSysctlbyname(p *Process, a []uint64) int64 {
-	name := strings.TrimRight(string(p.read(a[0], a[1])), "\x00")
+	if a[1] >= sysctlNameLimit {
+		return -eNAMETOOLONG
+	}
+	name := sysctlKey(p.read(a[0], a[1]))
 	if name == "vfs.generic.conf" && p.hasVFSTable() {
 		if a[4] != 0 && a[5] != 0 {
 			return -ePERM
