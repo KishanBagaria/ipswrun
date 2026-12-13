@@ -1477,11 +1477,18 @@ func (p *Process) detachedServicePort(reply *xpcDictionary) *port {
 //
 // A program that has put a sandbox profile on is refused (1100) any name its profile does not
 // let it register (mach-register), as measured in the virtual machine with profiles that deny
-// it, allow it and allow one name. A profile is not read here, so such a check-in stops.
+// it, allow it and allow one name. The filter here is global-name (tests/kernel/system/sandboxregister.c).
 func (m *Machine) checkInUnstarted(p *Process, name string, s *service, reply *xpcDictionary) bool {
 	if p.extensions != nil {
-		p.unimplemented("a check-in of the service "+name+" by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read", nil)
-		return false
+		allowed, err := p.machRegister(name)
+		if err != nil {
+			p.unimplemented("sandbox mach-register for "+name+": "+err.Error(), nil)
+			return false
+		}
+		if !allowed {
+			reply.set("error", int64(1100))
+			return true
+		}
 	}
 	owner := NoJobs
 	switch {

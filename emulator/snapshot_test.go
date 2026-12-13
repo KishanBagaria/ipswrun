@@ -1123,6 +1123,7 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 		m.hasMain = false
 		m.cfg.Cache.Name = "dyld_shared_cache_arm64"
 		m.mounts[1].templateAt = "/System/Library/Templates/Data/private/var/test"
+		dProc.confine(sandboxProfile{Data: []byte("compiled")})
 		dProc.initialDomain = bootstrapUser
 		dProc.uid = 0
 		userPort = dProc.sendRight(m.userBootstrap(m.user.uid))
@@ -1183,6 +1184,9 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 			}
 			t.Cleanup(func() { onMain(m2.Close) })
 
+			if string(m2.procs[0].profile.Data) != "compiled" || m2.procs[0].extensions == nil {
+				t.Fatal("sandbox profile missing after restore")
+			}
 			if m2.procs[0].initialDomain != bootstrapUser {
 				t.Fatal("restored bootstrap domain changed with credentials")
 			}

@@ -99,14 +99,13 @@ func operationNumber(ext []byte, name string) (int, bool) {
 	return 0, false
 }
 
-// readClassMap is the profile at the start of b, if what is there is one whose operation
-// leads to named classes: with how far it reaches.
-func readClassMap(b []byte, operation int, names *filterNames) (*classMap, int, bool) {
+// compiledEntry locates one operation in a standalone compiled sandbox profile.
+func compiledEntry(b []byte, operation int, names *filterNames) (*classMap, int, bool) {
 	if len(b) < 16 || le.Uint16(b) != 0 {
 		return nil, 0, false
 	}
 	count, operations, vars, regex := int(le.Uint16(b[2:])), int(b[4]), int(b[5]), int(le.Uint16(b[12:]))
-	if count == 0 || operation >= operations {
+	if count == 0 || operation < 0 || operation >= operations {
 		return nil, 0, false
 	}
 	table := 16 + 2*regex + 2*vars
@@ -121,28 +120,32 @@ func readClassMap(b []byte, operation int, names *filterNames) (*classMap, int, 
 		}
 	}
 	end := c.strings
-	text := func(at int) ([]byte, bool) {
-		s, ok := c.text(at)
-		if ok {
-			end = max(end, c.strings+8*at+2+len(s))
-		}
-		return s, ok
-	}
 	for i := range regex {
 		at := int(le.Uint16(b[16+2*i:]))
-		if _, ok := text(at); !ok {
+		if _, ok := c.trackText(&end, at); !ok {
 			return nil, 0, false
 		}
 		c.regex = append(c.regex, at)
 	}
 	for i := range vars {
-		s, ok := text(int(le.Uint16(b[16+2*regex+2*i:])))
+		s, ok := c.trackText(&end, int(le.Uint16(b[16+2*regex+2*i:])))
 		if !ok || len(s) == 0 || s[len(s)-1] != 0 {
 			return nil, 0, false
 		}
 		c.vars = append(c.vars, string(s[:len(s)-1]))
 	}
 	c.entry = int(le.Uint16(b[table+2*operation:]))
+	return c, end, true
+}
+
+// readClassMap is the profile at the start of b, if what is there is one whose operation
+// leads to named classes: with how far it reaches.
+func readClassMap(b []byte, operation int, names *filterNames) (*classMap, int, bool) {
+	c, end, ok := compiledEntry(b, operation, names)
+	if !ok {
+		return nil, 0, false
+	}
+	count := c.count
 	seen, todo, named := map[int]bool{}, []int{c.entry}, 0
 	for len(todo) != 0 {
 		i := todo[len(todo)-1]
@@ -155,7 +158,7 @@ func readClassMap(b []byte, operation int, names *filterNames) (*classMap, int, 
 		switch n[0] {
 		case 1:
 			if le.Uint16(n[2:])&classNamed != 0 {
-				if s, ok := text(int(le.Uint16(n[6:]))); !ok || len(s) < 2 || s[len(s)-1] != 0 {
+				if s, ok := c.trackText(&end, int(le.Uint16(n[6:]))); !ok || len(s) < 2 || s[len(s)-1] != 0 {
 					return nil, 0, false
 				}
 				named++
@@ -167,7 +170,7 @@ func readClassMap(b []byte, operation int, names *filterNames) (*classMap, int, 
 			}
 			switch kind, _ := c.filter(n[1]); kind {
 			case "path", "mount-relative-path":
-				if _, ok := text(int(le.Uint16(n[2:]))); !ok {
+				if _, ok := c.trackText(&end, int(le.Uint16(n[2:]))); !ok {
 					return nil, 0, false
 				}
 			case "regex":
@@ -200,6 +203,15 @@ func (c *classMap) filter(number byte) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// trackText extends the prefix of the profile needed to retain a referenced string.
+func (c *classMap) trackText(end *int, at int) ([]byte, bool) {
+	s, ok := c.text(at)
+	if ok {
+		*end = max(*end, c.strings+8*at+2+len(s))
+	}
+	return s, ok
 }
 
 // text is the string at a place among the strings.

@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 742 sites across 123 files |
-| Structured `// limit(...)` annotations | 254 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 743 sites across 123 files |
+| Structured `// limit(...)` annotations | 253 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -80,7 +80,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/avp_pcie.go`](emulator/avp_pcie.go) | 17 | stopKind |
 | [`emulator/avp_psci.go`](emulator/avp_psci.go) | 2 | stopKind |
 | [`emulator/boundinterface.go`](emulator/boundinterface.go) | 1 | unimplemented |
-| [`emulator/bsd.go`](emulator/bsd.go) | 50 | unimplemented |
+| [`emulator/bsd.go`](emulator/bsd.go) | 51 | unimplemented |
 | [`emulator/channel.go`](emulator/channel.go) | 1 | unimplemented |
 | [`emulator/clone.go`](emulator/clone.go) | 2 | unimplemented |
 | [`emulator/connectx.go`](emulator/connectx.go) | 6 | unimplemented |
@@ -390,7 +390,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/bsd.go</code> (50)</summary>
+<summary><code>emulator/bsd.go</code> (51)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -432,6 +432,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `sysIopolicysys` | `unimplemented` | privileged VFS policy changing case, volume visibility or content protection |
 | `sysMacSyscall` | `unimplemented` | AMFI 90 (the policy for dyld) with the flags %#x |
 | `sysMacSyscall` | `unimplemented` | __mac_syscall <name> |
+| `sysMacSyscall` | `unimplemented` | a compiled sandbox profile larger than 16 MiB |
 | `sysMacSyscall` | `unimplemented` | putting on a sandbox profile by a name the kernel has none for |
 | `sysMmap` | `unimplemented` | mmap of memory in chunks, or of large pages |
 | `sysNfssvc` | `unimplemented` | nfssvc |
@@ -991,8 +992,8 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | --- | --- | --- |
 | `Machine.armFirstMessage` | `stopKind` | launchd could not restore the provider of |
 | `Machine.armFirstMessage` | `stopKind` | launchd has no loader for the first message to |
-| `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name> by a program in a sandbox, which is as its profile lets it register the name, and a profile is not read |
 | `Machine.checkInUnstarted` | `unimplemented` | a check-in of the service <name>, which is another guest's |
+| `Machine.checkInUnstarted` | `unimplemented` | sandbox mach-register for <name>: <call> |
 | `Machine.launchd` | `unimplemented` | launchd %d of a handle that was not given for a label: not measured |
 | `Machine.launchd` | `stopKind` | launchd 1000 (a job submitted and started) of %s: its program's code directory hash %q is none of those its SpawnConstraint allows (%v): not measured |
 | `Machine.launchd` | `unimplemented` | launchd 1000 (a job submitted and started) of %v: |
@@ -1937,9 +1938,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ALTLINK and uncached write block size are readable but do not change host filesystem behavior. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Guest wiring enforces RLIMIT_MEMLOCK but does not pin host RAM. Global pressure uses the guest wired baseline and live user locks, without deduplicating shared mappings. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Low-space and reserve access policies are recorded, but host free-space allocation still applies. |
+| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Profile application lacks full validation and confines only unstarted Mach service check-in. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | SKIP_MTIME_UPDATE still leaves modification times under host filesystem control. |
-| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations. |
-| `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | a device with no IOPlatformUUID (a Mac run without --identity) is given hostUUID, the same for every run and machine; the kernel would wait for the property and, past the caller's timeout, fail (EWOULDBLOCK). |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_adjtime(modes=0) reports a fixed snapshot (500ms error bounds, STA_NANO, TIME_OK) rather than live NTP discipline state. |
 | `diverge` | [`emulator/bsd.go`](emulator/bsd.go) | ntp_gettime reports fixed 500ms maxerror/esterror and TIME_OK rather than growing drift or TIME_ERROR on an unsynced clock. |

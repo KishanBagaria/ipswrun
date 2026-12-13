@@ -22,7 +22,7 @@ import (
 // read it. They are the sandbox extension's calls 5, 6 and 7, in no source, and were measured
 // on macOS 27.2 (tests/kernel/system/sandboxext.c).
 //
-// No process here is confined (see limits.md), so the leave changes nothing: what is kept is
+// File access is not confined here (see limits.md), so the leave changes nothing: what is kept is
 // what a process can ask about, which is whether a token is one this kernel wrote, and, of a
 // process that has put a profile on, which tokens it holds.
 
@@ -41,11 +41,14 @@ type heldExtension struct {
 	times int
 }
 
-// confine is a process putting a sandbox profile on, which confines nothing here: from then
-// on it holds the tokens it takes.
-func (p *Process) confine() {
+// The profile belongs to the process. Its extension table may be shared.
+func (p *Process) confine(profile sandboxProfile) {
+	p.regRules = nil
 	if p.extensions == nil {
 		p.extensions = &extensions{held: map[int64]*heldExtension{}}
+		p.profile = profile
+	} else {
+		p.profile = sandboxProfile{Multiple: true}
 	}
 }
 

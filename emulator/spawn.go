@@ -930,6 +930,7 @@ func (p *Process) handOn(to *Process, threads bool) {
 	to.auditAsid, to.auditMasks = p.auditAsid, p.auditMasks
 	to.sugid = threads && p.sugid // a copy is as its parent; a program started says anew (see raise)
 	to.extensions = p.extensions
+	to.profile = p.profile
 	// The session's terminal is the newcomer's to use if it is p's and the session has one
 	// now (the source's fork; measured of a copy made before the terminal was taken, and of
 	// one made after it was let go).

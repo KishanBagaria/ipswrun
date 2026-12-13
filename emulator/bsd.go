@@ -2059,7 +2059,7 @@ func (p *Process) darwinPriorityTarget(who uint64, a []uint64) (*Process, int64)
 // started begin at 0 again, and what a process becomes keeps its role. A sandbox that allows
 // what it does not name changes none of it, whichever of the operations on processes it
 // denies, as measured; the source asks the sandbox of a process that asks of another, and
-// which profile would refuse it is not known (a profile confines nothing here). The role of a
+// which profile would refuse it is not known. The role of a
 // process whose kind is not known stops. What a role does to a process is the scheduler's,
 // which is not here. Other Darwin kinds (5, 7 and over) stop.
 func (p *Process) darwinRole(a []uint64, set bool) int64 {
@@ -2450,8 +2450,8 @@ func sysPidShutdownSockets(p *Process, a []uint64) int64 {
 // sysMacSyscall answers the __mac_syscall calls guests make as a Mac's kernel answers them for a
 // process that is not sandboxed, as tests/kernel/system/macsyscall.c measures: AMFI's dyld policy, sandbox
 // checks, which allow everything, the sandbox's queries of a process, which find nothing and
-// expect no container, and quarantine, which it takes. Applying a sandbox profile succeeds and
-// confines nothing, by choice (see limits.md). Anything not measured stops.
+// expect no container, and quarantine, which it takes. A profile currently governs only unstarted
+// Mach service check-in (see limits.md). Anything not measured stops.
 func sysMacSyscall(p *Process, a []uint64) int64 {
 	policy := p.cstr(a[0])
 	name := policy + " " + strconv.Itoa(int(uint32(a[1]))) // the policy and its call
@@ -2509,9 +2509,17 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.sandboxContainer(77, a)
 	case "AMFI 102": // LWCR evaluation against audit_token_t (see amfi.go)
 		return p.amfiEvalLWCR(a)
-	case "Sandbox 0": // applying a compiled profile: succeeds, confines nothing, by choice
-		// limit(diverge): Sandbox 0 accepts compiled profiles and marks the process sandboxed without confining any operations.
-		p.confine()
+	case "Sandbox 0": // {compiled bytes, length, ...}, see tests/kernel/system/macsyscall.c
+		// limit(diverge): Profile application lacks full validation and confines only unstarted Mach service check-in.
+		addr, size := p.u64(a[2]), p.u64(a[2]+8)
+		if size > 16<<20 {
+			p.unimplemented("a compiled sandbox profile larger than 16 MiB", a)
+			return -eNOSYS
+		}
+		if !p.readableAll(addr, size) {
+			return -eFAULT
+		}
+		p.confine(sandboxProfile{Data: p.read(addr, size)})
 		return 0
 	case "Sandbox 5":
 		return p.sandboxIssue(a)
@@ -2529,15 +2537,14 @@ func sysMacSyscall(p *Process, a []uint64) int64 {
 		return p.sandboxUserStateSend(a)
 	case "Sandbox 16":
 		return p.sandboxInspect(a)
-	case "Sandbox 1": // putting on a profile the kernel has by name, {its name, ...}: as one that was compiled, it confines nothing
-		// limit(diverge): Sandbox 1 accepts builtin kernel profiles and marks the process sandboxed without confining any operations.
+	case "Sandbox 1": // {name of a kernel profile, ...}
 		name := p.cstr(p.u64(a[2]))
 		p.note("  the profile %q", name)
 		if !p.kernelHasProfile(name, a) {
 			p.unimplemented("putting on a sandbox profile by a name the kernel has none for", a)
 			return -eNOENT
 		}
-		p.confine()
+		p.confine(sandboxProfile{Name: name})
 		return 0
 	case "Sandbox 22": // a profile the kernel has by name; of any other ENOENT, and libsandbox compiles it from its file
 		if p.kernelHasProfile(p.cstr(p.u64(a[2])), a) {

@@ -53,6 +53,52 @@ var errNoProfiles = errors.New("no collection of sandbox profiles was found in t
 // 27.2.1). A collection that can be read as one in two ways, each with a name the other has not,
 // is an error.
 func kernelProfiles(kc []byte) ([]string, error) {
+	c, err := kernelProfileCollection(kc)
+	if err != nil {
+		return nil, err
+	}
+	return c.names, nil
+}
+
+type profileCollection struct {
+	b                      []byte
+	names                  []string
+	start, record, strings int
+	ambiguous              bool
+}
+
+// namedProfileEntry opens the same collection used for the kernel's profile names.
+// The operation table ends at the record boundary. The node array is aligned
+// to eight bytes immediately after the last record and shared by every profile.
+func namedProfileEntry(kc []byte, profile, operation string) (*classMap, error) {
+	from, to := sandboxExtensionRange(kc)
+	op, ok := operationNumber(kc[from:to], operation)
+	if !ok {
+		return nil, fmt.Errorf("kernel sandbox operation %q not found", operation)
+	}
+	c, err := kernelProfileCollection(kc)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.Index(c.names, profile)
+	if i < 0 {
+		return nil, fmt.Errorf("kernel sandbox profile %q not found", profile)
+	}
+	operations := int(c.b[4])
+	head := c.record - 2*operations
+	if c.ambiguous || head < 4 || head > recordHead || op >= operations {
+		return nil, fmt.Errorf("unsupported kernel sandbox profile layout for %q", profile)
+	}
+	count := int(le.Uint16(c.b[2:]))
+	table := c.start + i*c.record + head
+	entry := int(le.Uint16(c.b[table+2*op:]))
+	if entry >= count {
+		return nil, fmt.Errorf("invalid %s entry in kernel sandbox profile %q", operation, profile)
+	}
+	return &classMap{b: c.b, nodes: c.strings - count*nodeBytes, count: count, strings: c.strings, entry: entry}, nil
+}
+
+func kernelProfileCollection(kc []byte) (*profileCollection, error) {
 	from, to := sandboxExtensionRange(kc)
 	for q := from; q+maxCollectionStart < to; q += 2 {
 		if le.Uint16(kc[q:]) != collectionMagic {
@@ -66,15 +112,19 @@ func kernelProfiles(kc []byte) ([]string, error) {
 		// last two of macOS 12.0.1's fourteen are so read): the reading with the most names is
 		// the collection if every other has only names of its. Two that each have a name the
 		// other lacks are two ways of reading it, and an error.
-		most := slices.MaxFunc(readings, func(a, b []string) int { return len(a) - len(b) })
-		for _, names := range readings {
+		most := slices.MaxFunc(readings, func(a, b profileCollection) int { return len(a.names) - len(b.names) })
+		for _, reading := range readings {
+			names := reading.names
+			if len(names) == len(most.names) && (most.start != reading.start || most.record != reading.record) {
+				most.ambiguous = true
+			}
 			for _, name := range names {
-				if !slices.Contains(most, name) {
-					return nil, fmt.Errorf("what looks like the kernelcache's collection of sandbox profiles reads two ways (%d names: %v; or %d: %v)", len(most), most, len(names), names)
+				if !slices.Contains(most.names, name) {
+					return nil, fmt.Errorf("what looks like the kernelcache's collection of sandbox profiles reads two ways (%d names: %v; or %d: %v)", len(most.names), most.names, len(names), names)
 				}
 			}
 		}
-		return most, nil
+		return &most, nil
 	}
 	return nil, errNoProfiles
 }
@@ -130,8 +180,8 @@ func sandboxExtensionRange(kc []byte) (from, to int) {
 // carry larger regex, variable, state and entitlement tables before the profile records (e.g.
 // start = 504 on iOS 14.0, start = 730 on iOS 27.2.1), where byte 4 is the per-profile operation
 // count so each record is head + 2*c[4] bytes for a small record header (4..8 bytes across releases).
-func collectionsAt(c []byte) [][]string {
-	var found [][]string
+func collectionsAt(c []byte) []profileCollection {
+	var found []profileCollection
 	nodes := int(le.Uint16(c[2:]))
 	if nodes == 0 {
 		return nil
@@ -152,7 +202,7 @@ func collectionsAt(c []byte) [][]string {
 					break
 				}
 				if names := profileNames(c, start, record, count, nodes, strings); names != nil {
-					found = append(found, names)
+					found = append(found, profileCollection{b: c, names: names, start: start, record: record, strings: strings})
 				}
 			}
 		}
@@ -172,7 +222,7 @@ func collectionsAt(c []byte) [][]string {
 						break
 					}
 					if names := profileNames(c, start, record, count, nodes, strings); names != nil {
-						found = append(found, names)
+						found = append(found, profileCollection{b: c, names: names, start: start, record: record, strings: strings})
 					}
 				}
 			}
@@ -230,7 +280,7 @@ var profileDirectories = []string{"/System/Library/Sandbox/Profiles", "/usr/shar
 // It has none that is a file of the release's (a Mac's kernel was asked of all 610 that are, on
 // macOS 27.2.1, and had none), so those are told apart without the kernelcache, which is read
 // for the others, once. Were that not so of another release, a guest would be told its kernel has
-// no such profile and compile the file, which here comes to the same: a profile confines nothing.
+// no such profile and compile the file instead.
 func (p *Process) kernelHasProfile(name string, a []uint64) bool {
 	m := p.m
 	if m.cfg.KernelReading == nil {

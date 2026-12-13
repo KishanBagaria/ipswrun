@@ -1034,6 +1034,7 @@ type snapProcess struct {
 	Others      *snapOtherIDs
 	Itself      *snapIdentity
 	Extensions  *snapExtensions
+	Profile     sandboxProfile
 
 	CacheDir   string
 	CachePaths []string
@@ -3228,6 +3229,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		}
 	}
 	sp.Extensions = toSnapExtensions(p.extensions)
+	sp.Profile = p.profile
 	if p.ring != nil {
 		sp.Ring = toSnapReclaimRing(p.ring)
 	}
@@ -6083,6 +6085,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 		}
 	}
 	p.extensions = fromSnapExtensions(ps.Extensions)
+	p.profile = ps.Profile
 	p.cacheDir = ps.CacheDir
 	p.cachePaths = map[string]dyldcache.File{}
 	for _, cpath := range ps.CachePaths {

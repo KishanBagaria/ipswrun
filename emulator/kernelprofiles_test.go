@@ -625,3 +625,65 @@ func TestSandboxSetStorageClassFromCacheWithStrippedKernel(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedProfileEntry(t *testing.T) {
+	const header, operations, nodes = 20, 16, 9
+	for _, head := range []int{4, 8} {
+		record := head + 2*operations
+		col := collection([]string{"first", "second", "third"}, header, record, nodes)
+		col[4] = operations
+		le.PutUint16(col[header+record+head+4:], 6)
+		pool := (header + 3*record + 7) &^ 7
+		col[pool+6*nodeBytes] = 1
+		kc := append(col, []byte("\x00default\x00mach-lookup\x00mach-register\x00")...)
+		got, err := namedProfileEntry(kc, "second", "mach-register")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.entry != 6 || got.count != nodes || got.b[got.nodes+got.entry*nodeBytes] != 1 || got.strings != pool+nodes*nodeBytes {
+			t.Fatalf("header %d: entry %d count %d nodes %d strings %d", head, got.entry, got.count, got.nodes, got.strings)
+		}
+		for _, bad := range [][2]string{{"absent", "mach-register"}, {"first", "absent"}} {
+			if _, err := namedProfileEntry(kc, bad[0], bad[1]); err == nil {
+				t.Errorf("accepted %v", bad)
+			}
+		}
+		col[4] = 1
+		if _, err := namedProfileEntry(kc, "second", "mach-register"); err == nil {
+			t.Error("accepted invalid operation table")
+		}
+	}
+}
+
+func TestNamedProfileImage(t *testing.T) {
+	path := os.Getenv("IPSWRUN_KERNELCACHE")
+	if path == "" {
+		t.Skip("set IPSWRUN_KERNELCACHE to an unpacked kernelcache")
+	}
+	var profile string
+	switch os.Getenv("IPSWRUN_KERNELCACHE_BUILD") {
+	case "24B156":
+		profile = "nlcd"
+	case "26B131":
+		profile = "com.apple.opendirectoryd"
+	default:
+		t.Skip("no measured mach-register entry for this build")
+	}
+	kc, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := namedProfileEntry(kc, profile, "mach-register")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := c.b[c.nodes+c.entry*nodeBytes:][:nodeBytes]
+	if profile == "nlcd" {
+		key, ok := c.text(int(le.Uint16(n[2:])))
+		if n[0] != 0 || !ok || string(key) != "com.apple.security.exception.mach-register.global-name\x00" {
+			t.Fatalf("nlcd mach-register test %x, key %q", n, key)
+		}
+	} else if n[0] != 1 || le.Uint16(n[2:]) != 0 {
+		t.Fatalf("opendirectoryd mach-register terminal %x", n)
+	}
+}

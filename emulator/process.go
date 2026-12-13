@@ -664,7 +664,9 @@ type Process struct {
 	raising     *Owner                // of the program it last looked for to run: whom its file would make it (see program)
 	others      *otherIDs             // the user and group it really is and has saved, where they are not the ones it acts as (see bsd.go)
 	itself      *identity             // whom the process is, kept aside while a call is made by a thread that has taken another's place (see threadidentity.go)
-	extensions  *extensions           // the sandbox extensions it holds, if it has put a profile on (see sandboxext.go)
+	profile     sandboxProfile
+	regRules    *classMap   // decoded lazily from the applied sandbox profile
+	extensions  *extensions // the sandbox extensions it holds, if it has put a profile on (see sandboxext.go)
 
 	cacheDir   string
 	cachePaths map[string]dyldcache.File
