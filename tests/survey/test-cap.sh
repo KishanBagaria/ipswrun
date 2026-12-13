@@ -11,8 +11,8 @@ cat > "$RESULTS/runner" <<'RUNNER'
 case "$*" in
 *tests/survey/list.m*) printf '/bin/probe\n/bin/short\n/bin/binary\n' ;;
 *system:/bin/binary) printf '\377\000\376\nipswrun: test: binary diagnostic\n'; exit 1 ;;
-*system:/bin/short) printf 'prompt> ipswrun: test: not implemented\n     1× missing_test\n'; exit 2 ;;
-*) perl -e 'print "start\nsurvey-exit: 0\n", "> " x 1500000 or die; close STDOUT or die' || exit 141
+*system:/bin/short) printf 'survey-exit: 0\nprompt> ipswrun: test: not implemented\n     1× missing_test\n'; exit 2 ;;
+*) perl -e 'print "start\n", "> " x 1500000 or die; close STDOUT or die' || exit 141
 	echo 'ipswrun: timed out' >&2
 	exit 70 ;;
 esac
