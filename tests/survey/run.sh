@@ -17,6 +17,7 @@
 #   --device=PROD   Target device (default: Macmini9,1)
 #   --backend=NAME  CPU backend: auto, hypervisor, kvm, or unicorn
 #   --runner=PATH   Reuse a prebuilt ipswrun (already signed on macOS), relative to repo root or absolute
+#   --offline       Use only pages already in IPSWRUN_CACHE (defaults to the matrix cache)
 #   --jobs=N        Parallel workers for daemons/binaries (default: CPU count)
 #   --timeout=S     Per-target timeout in seconds (default: 15 for daemons/binaries, 60 for frameworks)
 #   --limit=N       Cap number of daemons/binaries surveyed (0 = all; useful for quick checks)
@@ -24,12 +25,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-[ $# -ge 2 ] || { sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 2; }
 mode=$1
 shift
 
 device= backend= jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-timeout= limit=0 native= executable=
+timeout= limit=0 native= executable= offline=
 while [ $# -gt 1 ]; do
 	case $1 in
 	--device=*) device=${1#--device=} ;;
@@ -40,14 +41,16 @@ while [ $# -gt 1 ]; do
 	--jobs=*) jobs=${1#--jobs=} ;;
 	--timeout=*) timeout=${1#--timeout=} ;;
 	--limit=*) limit=${1#--limit=} ;;
+	--offline) offline=1 ;;
 	--native) native=1 ;;
-	-h|--help) sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
 done
 release=$1
 source tests/workers.sh
+[[ $limit =~ ^[0-9]+$ ]] || { echo "$0: --limit must be a nonnegative integer" >&2; exit 2; }
 
 if [ -z "$timeout" ]; then
 	case $mode in
@@ -69,11 +72,11 @@ if [ -z "$executable" ]; then
 fi
 
 ipsw_flags=(--cache "$cache" --timeout "$timeout")
+[ -z "$offline" ] || ipsw_flags+=(--offline)
 [ -z "$device" ] || ipsw_flags+=(--device "$device")
 [ -z "$backend" ] || ipsw_flags+=(--backend "$backend")
 
 summarize_missing() {
-	local logdir=$1
 	# Process.Unimplemented pads each count to at least four columns.
 	awk '
 	/^ipswrun: .*: not implemented/ { in_block=1; next }
@@ -99,7 +102,7 @@ summarize_missing() {
 			printf "%d\t%s\t%s\n", count[k], k, ex
 		}
 	}
-	' "$logdir"/*.log 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2
+	' "$@" 2>/dev/null | sort -t$'\t' -k1,1nr -k2,2
 }
 
 case $mode in
@@ -124,14 +127,12 @@ frameworks)
 
 daemons|binaries)
 	listfile="$results/$mode.tsv"
-	"$executable" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" > "$listfile"
+	"$executable" "${ipsw_flags[@]}" "$release" tests/survey/list.m "$mode" "$limit" > "$listfile"
 	total=$(wc -l < "$listfile" | tr -d ' ')
-	if [ "$limit" -gt 0 ] && [ "$limit" -lt "$total" ]; then
-		head -n "$limit" "$listfile" > "$listfile.tmp" && mv "$listfile.tmp" "$listfile"
-		total=$limit
-	fi
 	echo "Surveying $total $mode on ${device:-Macmini9,1} ($release), results in $results"
 
+	# RESULTS may contain logs from a larger, earlier survey.
+	logs=(/dev/null)
 	idx=0
 	while IFS=$'\t' read -r col1 rest; do
 		idx=$((idx + 1))
@@ -155,6 +156,7 @@ daemons|binaries)
 			fi
 		fi
 		pids+=($!)
+		logs+=("$log")
 	done < "$listfile"
 	finish_workers
 
@@ -179,12 +181,20 @@ daemons|binaries)
 		sub(/^.*\//, "", name)
 		print name "\t" $0
 		nextfile
-	}' "$results/logs"/*.log > "$results/stops.tsv"
+	}' "${logs[@]}" > "$results/stops.tsv"
 	echo "Runs with other diagnostics: $(wc -l < "$results/stops.tsv" | tr -d ' ') (stops.tsv)"
 
+	if [ -n "$offline" ]; then
+		awk '/^ipswrun: .*not in local cache \(offline\)/ {
+			print FILENAME "\t" $0
+			nextfile
+		}' "${logs[@]}" > "$results/cache-misses.tsv"
+		echo "Runs interrupted by missing restore pages: $(wc -l < "$results/cache-misses.tsv" | tr -d ' ') (cache-misses.tsv)"
+	fi
+
 	summary="$results/blockers.tsv"
-	summarize_missing "$results/logs" > "$summary"
-	hit=$( (grep -l "not implemented" "$results/logs"/*.log 2>/dev/null || true) | wc -l | tr -d ' ')
+	summarize_missing "${logs[@]}" > "$summary"
+	hit=$( (grep -l "not implemented" "${logs[@]}" 2>/dev/null || true) | wc -l | tr -d ' ')
 	echo "Done: $hit / $total survey runs hit at least one unimplemented call."
 	echo
 	printf "COUNT\tMISSING CALL\tEXAMPLES\n"

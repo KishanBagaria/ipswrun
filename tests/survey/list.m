@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,7 +19,7 @@ static int is_macho(const char *path) {
 	return magic == 0xfeedfacf || magic == 0xcffaedfe || magic == 0xbebafeca || magic == 0xcafebabe;
 }
 
-static void list_binaries(void) {
+static void list_binaries(unsigned long limit) {
 	NSArray<NSString *> *dirs = @[@"/bin", @"/sbin", @"/usr/bin", @"/usr/sbin", @"/usr/libexec"];
 	NSFileManager *fm = [NSFileManager defaultManager];
 	for (NSString *dir in dirs) {
@@ -28,6 +29,7 @@ static void list_binaries(void) {
 			NSString *full = [dir stringByAppendingPathComponent:item];
 			if (is_macho(full.UTF8String)) {
 				printf("%s\n", full.UTF8String);
+				if (limit && --limit == 0) return;
 			}
 		}
 	}
@@ -46,7 +48,7 @@ static BOOL can_trigger(id options) {
 	return YES;
 }
 
-static void list_daemons(void) {
+static void list_daemons(unsigned long limit) {
 	NSString *dir = @"/System/Library/LaunchDaemons";
 	NSFileManager *fm = [NSFileManager defaultManager];
 	NSArray<NSString *> *items = [[fm contentsOfDirectoryAtPath:dir error:nil]
@@ -93,19 +95,21 @@ static void list_daemons(void) {
 			printf("\t%s", a.UTF8String);
 		}
 		printf("\n");
+		if (limit && --limit == 0) return;
 	}
 }
 
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		if (argc < 2) {
-			fprintf(stderr, "usage: list <binaries|daemons>\n");
+			fprintf(stderr, "usage: list <binaries|daemons> [limit]\n");
 			return 2;
 		}
+		unsigned long limit = argc > 2 ? strtoul(argv[2], NULL, 10) : 0;
 		if (strcmp(argv[1], "binaries") == 0) {
-			list_binaries();
+			list_binaries(limit);
 		} else if (strcmp(argv[1], "daemons") == 0) {
-			list_daemons();
+			list_daemons(limit);
 		} else {
 			fprintf(stderr, "unknown mode: %s\n", argv[1]);
 			return 2;
