@@ -33,10 +33,10 @@ func (p *Process) setEvent(stream, name string, event *xpcDictionary) uint64 {
 	}
 	old := p.events[stream][name]
 	masked := false
-	if job := p.launchEventJob(); job != nil {
-		p.m.jobStream(p.plist.Label, stream)
-		masked = job.tokens[stream][name] != 0
-		delete(job.tokens[stream], name)
+	if ej := p.launchEventJob(); ej != nil {
+		p.m.jobStream(ej.job.key(), stream)
+		masked = ej.tokens[stream][name] != 0
+		delete(ej.tokens[stream], name)
 	}
 	p.events[stream][name] = event // nil also masks a plist entry
 	delete(p.eventTokens[stream], name)

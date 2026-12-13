@@ -1646,8 +1646,12 @@ func (p *Process) auditSessionOf() uint32 {
 	if p.systemAudit {
 		return auditSession
 	}
-	if p.m.loginAudit != 0 {
-		return p.m.loginAudit
+	return p.m.userAuditSession()
+}
+
+func (m *Machine) userAuditSession() uint32 {
+	if m.loginAudit != 0 {
+		return m.loginAudit
 	}
 	return loginSession
 }

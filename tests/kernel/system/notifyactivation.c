@@ -22,9 +22,7 @@ static int subscriber(const char *process) {
 	return 0;
 }
 
-int main(int argc, char **argv) {
-	if (argc != 4 || strcmp(argv[1], "--guest-only") || !*argv[2] || !*argv[3]) return 1;
-	const char *notification = argv[2], *process = argv[3];
+static int activate(const char *notification, const char *process) {
 	if (subscriber(process) != 0) return 2;
 	// notifyd may still be obtaining its subscriptions on the first post.
 	for (int i = 0; i < 50; i++) {
@@ -38,4 +36,14 @@ int main(int argc, char **argv) {
 		}
 	}
 	return 5;
+}
+
+int main(int argc, char **argv) {
+	if (argc < 4 || argc % 2 || strcmp(argv[1], "--guest-only")) return 1;
+	for (int i = 2; i < argc; i += 2) {
+		if (!*argv[i] || !*argv[i+1]) return 1;
+		int status = activate(argv[i], argv[i+1]);
+		if (status) return status;
+	}
+	return 0;
 }

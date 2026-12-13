@@ -121,9 +121,9 @@ type Machine struct {
 	liveView             *liveView                         // the run's page of its display (live.go)
 	inputLeft            int                               // the run's input not yet given to the machine (input.go)
 	inputButtons         uint32                            // the trackpad's buttons held, as the input last had them
-	eventJobs            map[string]*eventJob              // stream channels retained while a daemon is idle
+	eventJobs            map[string]*eventJob              // stream channels retained while a job is idle
 	matchLoaded          bool                              // launchd has loaded the selected event jobs (launchdmatch.go)
-	matchJobs            []MatchJob                        // those daemons
+	matchJobs            []MatchJob                        // those jobs
 	pendingMatches       map[string]*MatchJob              // matches waiting for the restart interval
 	closing              bool                              // the run is over and its processes are being let go
 	held                 *[]uint64                         // while a list of datagrams is sent (sendmsg_x): the sockets whose waiters are told after
@@ -362,8 +362,11 @@ type SocketJob struct {
 	Start   func() (*Guest, error)
 }
 
-// MatchJob is a daemon selected for I/O Registry matches or published launch events.
+func (j MatchJob) key() string { return jobKey(j.Label, j.Agent) }
+
+// MatchJob is a job selected for I/O Registry matches or published launch events.
 type MatchJob struct {
+	Agent    bool
 	Label    string
 	Matching []map[string]any
 	Events   map[string]any // LaunchEvents from the selected plist

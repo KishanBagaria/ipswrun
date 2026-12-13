@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// limit(unmeasured): Daemon launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent.
+// limit(unmeasured): Launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent.
 // The event channel belongs to the job. A publisher can send to it before
 // the executable starts, and the job receives that same queue at check-in.
 type eventJob struct {
@@ -17,17 +17,21 @@ type eventJob struct {
 // The most recent process holds the job's overrides, including removals,
 // until the next start. Snapshots retain exited processes for job restarts.
 func (p *Process) launchEventJob() *eventJob {
-	if p.plist == nil || !p.isJob(p.plist.Label) {
+	if p.plist == nil {
 		return nil
 	}
-	return p.m.eventJobs[p.plist.Label]
+	key := jobKey(p.plist.Label, p.plist.Agent)
+	if !p.isJob(key) {
+		return nil
+	}
+	return p.m.eventJobs[key]
 }
 
-func (m *Machine) jobStream(label, stream string) *eventJob {
-	ej := m.eventJobs[label]
+func (m *Machine) jobStream(key, stream string) *eventJob {
+	ej := m.eventJobs[key]
 	if ej.ports[stream] == nil {
 		var s *service
-		if sub := m.lastJob(label, nil); sub != nil && !sub.exited {
+		if sub := m.lastJob(key, nil); sub != nil && !sub.exited {
 			s = sub.eventPorts[stream]
 		}
 		if s == nil {
@@ -35,7 +39,7 @@ func (m *Machine) jobStream(label, stream string) *eventJob {
 		}
 		ej.ports[stream] = s
 		ej.tokens[stream] = map[string]uint64{}
-		m.bindEventJob(label)
+		m.bindEventJob(key)
 	}
 	return ej
 }
@@ -48,7 +52,7 @@ func (m *Machine) staticEvents(stream string) []any {
 		if has && !ok {
 			stopKind(StopUnimplemented, "launchd: invalid LaunchEvents stream %s for %s", stream, job.Label)
 		}
-		sub := m.lastJob(job.Label, nil)
+		sub := m.lastJob(job.key(), nil)
 		var overrides map[string]*xpcDictionary
 		if sub != nil {
 			overrides = sub.events[stream]
@@ -56,7 +60,7 @@ func (m *Machine) staticEvents(stream string) []any {
 		if len(entries) == 0 && len(overrides) == 0 {
 			continue
 		}
-		ej := m.jobStream(job.Label, stream)
+		ej := m.jobStream(job.key(), stream)
 		descriptors := make(map[string]*xpcDictionary, len(entries)+len(overrides))
 		maps.Copy(descriptors, overrides)
 		for name, value := range entries {
@@ -84,10 +88,14 @@ func (p *Process) eventTarget(stream string, token uint64) (*service, string, ui
 		return sub.eventPorts[stream], name, sub.auditSessionOf()
 	}
 	if token != 0 && p.publishes(stream) {
-		for _, job := range p.m.eventJobs {
-			for name, t := range job.tokens[stream] {
+		for _, ej := range p.m.eventJobs {
+			for name, t := range ej.tokens[stream] {
 				if t == token {
-					return job.ports[stream], name, auditSession
+					asid := uint32(auditSession)
+					if ej.job.Agent {
+						asid = p.m.userAuditSession()
+					}
+					return ej.ports[stream], name, asid
 				}
 			}
 		}
@@ -95,12 +103,12 @@ func (p *Process) eventTarget(stream string, token uint64) (*service, string, ui
 	return nil, "", 0
 }
 
-func (m *Machine) bindEventJob(label string) {
-	ej := m.eventJobs[label]
+func (m *Machine) bindEventJob(key string) {
+	ej := m.eventJobs[key]
 	if ej == nil {
 		return
 	}
-	if p := m.lastJob(label, nil); p != nil && !p.exited {
+	if p := m.lastJob(key, nil); p != nil && !p.exited {
 		if p.eventPorts == nil {
 			p.eventPorts = map[string]*service{}
 		}
@@ -113,18 +121,18 @@ func (m *Machine) bindEventJob(label string) {
 	}
 	for _, s := range ej.ports {
 		s.provider = nil
-		s.port.onPost = func() { m.queueEventJob(label) }
+		s.port.onPost = func() { m.queueEventJob(key) }
 	}
 }
 
 // Reserve one start for all messages. The same deadline handles Mach
-// services, socket activity and registry matches for this daemon.
-func (m *Machine) queueEventJob(label string) {
-	if due, ok := m.activationDue[label]; ok && due.IsZero() || m.pendingMatches[label] != nil {
+// services, socket activity and registry matches for this job.
+func (m *Machine) queueEventJob(key string) {
+	if due, ok := m.activationDue[key]; ok && due.IsZero() || m.pendingMatches[key] != nil {
 		return
 	}
 	due := m.clock.now()
-	if prev := m.lastJob(label, nil); prev != nil {
+	if prev := m.lastJob(key, nil); prev != nil {
 		if !prev.exited {
 			return
 		}
@@ -133,8 +141,8 @@ func (m *Machine) queueEventJob(label string) {
 	if m.pendingMatches == nil {
 		m.pendingMatches = map[string]*MatchJob{}
 	}
-	m.pendingMatches[label] = m.eventJobs[label].job
-	m.scheduleActivation(label, due)
+	m.pendingMatches[key] = m.eventJobs[key].job
+	m.scheduleActivation(key, due)
 }
 
 func (p *Process) detachEventJob() {
@@ -142,7 +150,7 @@ func (p *Process) detachEventJob() {
 	if ej == nil {
 		return
 	}
-	label := p.plist.Label
+	key := ej.job.key()
 	for name, s := range ej.ports {
 		if s.provider != p {
 			continue
@@ -152,8 +160,8 @@ func (p *Process) detachEventJob() {
 		}
 		delete(p.eventPorts, name)
 		if len(s.port.queue) > 0 {
-			p.m.queueEventJob(label)
+			p.m.queueEventJob(key)
 		}
 	}
-	p.m.bindEventJob(label)
+	p.m.bindEventJob(key)
 }

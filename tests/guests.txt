@@ -397,7 +397,8 @@ coalitioninfo	tests/kernel/system	macos
 darwinrole	tests/kernel/system	macos
 eventport	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventport
 notifystream	tests/kernel/system	macos,ios	--service com.example.ipswrun.notifystream
-notifyactivation	tests/kernel/system	macos,ios	--on-demand com.apple.gamepolicyd -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd
+notifyactivation	tests/kernel/system	macos	--on-demand com.apple.gamepolicyd --on-demand com.apple.GamePolicyAgent -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd com.apple.gamepolicy.agent.launch GamePolicyAgent
+notifyactivation	tests/kernel/system	ios	--on-demand com.apple.gamepolicyd -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd
 serviceport	tests/kernel/system	macos,ios	--service com.example.ipswrun.serviceport
 servicecheckin	tests/kernel/system	macos
 grafts	tests/kernel/files	macos

@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// A Mac's launchd starts some daemons when a service appears in the I/O Registry: a job's
+// A Mac's launchd starts some jobs when a service appears in the I/O Registry: a job's
 // LaunchEvents of the com.apple.iokit.matching stream are matching dictionaries, and the job
 // is started when a service matches one (AppleVirtualPlatformHIDBridge, when a virtual Mac's
-// keyboard or trackpad is there). A run has launchd do so for the daemons it names
+// keyboard or trackpad is there). A run has launchd do so for the jobs it names
 // (Config.MatchJobs).
 //
 // limit(diverge): Registry matches start jobs directly without UserEventAgent stream delivery. The stream port does not receive the matching event.
@@ -112,7 +112,7 @@ func servicePredicates(d map[string]any) map[string]any {
 	return table
 }
 
-// loadMatchJobs has launchd know the daemons it starts by a match in the I/O Registry, once,
+// loadMatchJobs registers selected launch events once,
 // as the first program starts, and starts those whose service is there already.
 func (m *Machine) loadMatchJobs() {
 	if m.matchLoaded || m.cfg.MatchJobs == nil {
@@ -120,7 +120,7 @@ func (m *Machine) loadMatchJobs() {
 	}
 	jobs, err := away(m.clock, m.cfg.MatchJobs)
 	if err != nil {
-		stopf("looking for launch event daemons: %v", err)
+		stopf("looking for launch event jobs: %v", err)
 	}
 	if err := m.installMatchJobs(jobs); err != nil {
 		stopKind(StopUnimplemented, "launchd: unsupported I/O Registry match for %v", err)
@@ -147,7 +147,7 @@ func (m *Machine) installMatchJobs(jobs []MatchJob) error {
 	m.matchLoaded, m.matchJobs = true, jobs
 	m.eventJobs = make(map[string]*eventJob, len(jobs))
 	for i := range jobs {
-		m.eventJobs[jobs[i].Label] = &eventJob{job: &jobs[i], tokens: map[string]map[string]uint64{}, ports: map[string]*service{}}
+		m.eventJobs[jobs[i].key()] = &eventJob{job: &jobs[i], tokens: map[string]map[string]uint64{}, ports: map[string]*service{}}
 	}
 	return nil
 }
@@ -238,13 +238,14 @@ func (m *Machine) resourcesRegistered(p *Process) {
 func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 	for i := range m.matchJobs {
 		job := &m.matchJobs[i]
-		if due, pending := m.activationDue[job.Label]; pending && due.IsZero() {
+		key := job.key()
+		if due, pending := m.activationDue[key]; pending && due.IsZero() {
 			continue // a launch is already on its way
 		}
-		if m.pendingMatches[job.Label] != nil || !slices.ContainsFunc(job.Matching, matches) {
+		if m.pendingMatches[key] != nil || !slices.ContainsFunc(job.Matching, matches) {
 			continue
 		}
-		if prev := m.lastJob(job.Label, nil); prev != nil {
+		if prev := m.lastJob(key, nil); prev != nil {
 			if !prev.exited {
 				continue
 			}
@@ -254,8 +255,8 @@ func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 				if m.pendingMatches == nil {
 					m.pendingMatches = make(map[string]*MatchJob)
 				}
-				m.pendingMatches[job.Label] = job
-				m.scheduleActivation(job.Label, due)
+				m.pendingMatches[key] = job
+				m.scheduleActivation(key, due)
 				continue
 			}
 		}
@@ -270,6 +271,6 @@ func (m *Machine) launchMatchJob(p *Process, job *MatchJob) {
 	}
 	// Even jobs without sockets or Mach services need a reservation
 	// until the deferred launch runs.
-	m.scheduleActivation(job.Label, time.Time{})
-	m.demand(p, job.Label, g, false)
+	m.scheduleActivation(job.key(), time.Time{})
+	m.demand(p, job.Label, g, job.Agent)
 }

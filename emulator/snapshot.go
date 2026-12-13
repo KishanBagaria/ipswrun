@@ -2304,7 +2304,7 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, Agent: j.User || j.loginWindow, DueNs: e.relTime(j.due), Starting: j.starting})
 	}
 	for _, job := range m.matchJobs {
-		sm.MatchLabels = append(sm.MatchLabels, job.Label)
+		sm.MatchLabels = append(sm.MatchLabels, job.key())
 	}
 	if len(m.eventJobs) != 0 {
 		sm.EventJobs = make(map[string]snapEventJob, len(m.eventJobs))
@@ -5107,7 +5107,7 @@ func (d *snapDecoder) decode() error {
 		if len(sm.MatchLabels) != 0 {
 			byLabel := make(map[string]MatchJob, len(jobs))
 			for _, job := range jobs {
-				byLabel[job.Label] = job
+				byLabel[job.key()] = job
 			}
 			jobs = make([]MatchJob, 0, len(sm.MatchLabels))
 			for _, label := range sm.MatchLabels {
@@ -5140,7 +5140,7 @@ func (d *snapDecoder) decode() error {
 	if len(sm.PendingMatches) != 0 {
 		m.pendingMatches = make(map[string]*MatchJob, len(sm.PendingMatches))
 		for _, label := range sm.PendingMatches {
-			i := slices.IndexFunc(m.matchJobs, func(j MatchJob) bool { return j.Label == label })
+			i := slices.IndexFunc(m.matchJobs, func(j MatchJob) bool { return j.key() == label })
 			if i < 0 || m.activationDue[label].IsZero() {
 				return fmt.Errorf("snapshot pending launch event for %s lacks its job or deadline", label)
 			}

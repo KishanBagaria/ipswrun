@@ -1125,6 +1125,18 @@ type pathed struct {
 	services []string
 }
 
+// A launch agent can name more than one session. Register only the
+// subscription in the logged-in user's Aqua domain.
+func aquaEventAgent(session any, embedded bool) bool {
+	if embedded {
+		return false
+	}
+	if list, ok := session.([]any); ok {
+		return slices.Contains(list, any("Aqua"))
+	}
+	return session == nil || session == "Aqua"
+}
+
 // isSystemSession says whether a plist's LimitLoadToSessionType limits the job to the System session.
 func isSystemSession(v any) bool { return isSession(v, "System") }
 
@@ -2091,18 +2103,23 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 			return nil, err
 		}
 		var list []MatchJob
-		for _, label := range slices.Sorted(maps.Keys(labelled[0])) {
-			job := labelled[0][label]
-			events, _ := job.LaunchEvents["com.apple.iokit.matching"].(map[string]any)
-			if len(job.LaunchEvents) == 0 {
-				continue
+		for _, jobs := range labelled {
+			for _, label := range slices.Sorted(maps.Keys(jobs)) {
+				job := jobs[label]
+				if job.agent && !aquaEventAgent(job.LimitLoadToSessionType, embedded) {
+					continue
+				}
+				events, _ := job.LaunchEvents["com.apple.iokit.matching"].(map[string]any)
+				if len(job.LaunchEvents) == 0 {
+					continue
+				}
+				mj := MatchJob{Label: label, Agent: job.agent, Events: job.LaunchEvents, Start: func() (*Guest, error) { return guestOf(job) }}
+				for _, name := range slices.Sorted(maps.Keys(events)) {
+					matching, _ := events[name].(map[string]any)
+					mj.Matching = append(mj.Matching, matching)
+				}
+				list = append(list, mj)
 			}
-			mj := MatchJob{Label: label, Events: job.LaunchEvents, Start: func() (*Guest, error) { return guestOf(job) }}
-			for _, name := range slices.Sorted(maps.Keys(events)) {
-				matching, _ := events[name].(map[string]any)
-				mj.Matching = append(mj.Matching, matching)
-			}
-			list = append(list, mj)
 		}
 		return list, nil
 	}
