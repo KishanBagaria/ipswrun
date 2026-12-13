@@ -100,3 +100,34 @@ func TestGenericVFS(t *testing.T) {
 		}
 	})
 }
+
+func TestNFSClientStats(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const size, out, n = dataAddr + 64, dataAddr + 128, 1872
+		p.write(dataAddr, le32(3, 2, 1, 0))
+		for _, tc := range []struct {
+			dst, room, count, newp uint64
+			want                   int64
+			length                 uint64
+		}{
+			{0, 0, 3, 0, 0, 0},
+			{out, n - 1, 3, 0, -eNOMEM, 0},
+			{out, n, 3, 0, 0, 0},
+			{out, n + 1, 3, 0, 0, 0},
+			{out, n, 4, 0, -eNOTDIR, n},
+			{out, n, 3, out, -ePERM, n},
+		} {
+			p.write(size, le64(tc.room))
+			want := bytes.Repeat([]byte{0xcc}, n+1)
+			p.write(out, want)
+			got := p.result(t, "sysctl", dataAddr, tc.count, tc.dst, size, tc.newp, 1)
+			if tc.dst != 0 && tc.want == 0 {
+				clear(want[:n])
+			}
+			if got != tc.want || p.u64(size) != tc.length || !bytes.Equal(p.read(out, n+1), want) {
+				t.Errorf("%+v: result %d, length %d or unexpected copyout", tc, got, p.u64(size))
+			}
+		}
+	})
+}

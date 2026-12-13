@@ -97,3 +97,34 @@ func (p *Process) nfsStats(flag uint32, addr uint64) int64 {
 	}
 	return 0
 }
+
+// NFS_NFSSTATS, requested once getvfsbyname can find NFS. The legacy
+// vfs_sysctl_node passes the caller's buffer to nfs_vfs_sysctl directly,
+// without advancing the request's output index. Even a full read reports
+// length zero, as measured on macOS 27.2.1. The guest has no NFS client
+// mounts and has issued no NFS RPCs, so every client counter is zero.
+func (p *Process) nfsClientStats(suffix []int32, oldp, oldlenp, newp uint64, args []uint64) int64 {
+	if newp != 0 {
+		if p.uid != 0 {
+			return -ePERM
+		}
+		p.unimplemented("sysctl write NFS_NFSSTATS", args)
+		return -eNOSYS
+	}
+	if len(suffix) != 0 {
+		return -eNOTDIR
+	}
+	const size = 234 * 8 // sizeof(struct nfsclntstats), nfs/nfs.h
+	var result int64
+	if oldp != 0 {
+		if oldlenp == 0 || p.u64(oldlenp) < size {
+			result = -eNOMEM
+		} else if !p.writes(oldp, make([]byte, size)) {
+			return -eFAULT
+		}
+	}
+	if oldlenp != 0 {
+		p.write(oldlenp, le64(0))
+	}
+	return result
+}

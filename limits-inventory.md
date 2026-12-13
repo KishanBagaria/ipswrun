@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 106 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 754 sites across 126 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 755 sites across 126 files |
 | Structured `// limit(...)` annotations | 282 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -146,7 +146,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/netguideline.go`](emulator/netguideline.go) | 1 | unimplemented |
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
 | [`emulator/nfsexport.go`](emulator/nfsexport.go) | 4 | unimplemented |
-| [`emulator/nfsstats.go`](emulator/nfsstats.go) | 1 | unimplemented |
+| [`emulator/nfsstats.go`](emulator/nfsstats.go) | 2 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 8 | unimplemented |
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
@@ -1338,10 +1338,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/nfsstats.go</code> (1)</summary>
+<summary><code>emulator/nfsstats.go</code> (2)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Process.nfsClientStats` | `unimplemented` | sysctl write NFS_NFSSTATS |
 | `Process.nfsStats` | `unimplemented` | nfssvc export statistics with a partial record buffer |
 
 </details>

@@ -11,6 +11,8 @@ func (p *Process) hasVFSTable() bool {
 	return p.cache != nil && !p.cache.Platform.Embedded()
 }
 
+const fsTypeNFS = 2
+
 // The sparse type numbers, including both lifs registrations, and permanent
 // flags measured on macOS 27.2.1. maxvfstypenum is one past the last slot.
 // limit(diverge): macOS VFS registrations use the table measured on 27.2.1. Loading or unloading a filesystem does not change it.
@@ -18,7 +20,7 @@ var macFilesystems = [...]struct {
 	name  string
 	flags uint32
 }{
-	2:           {"nfs", 0},
+	fsTypeNFS:   {"nfs", 0},
 	fsTypeDevfs: {"devfs", 0x04000000},  // MNT_MULTILABEL
 	22:          {"nullfs", 0x00100001}, // MNT_DONTBROWSE | MNT_RDONLY
 	24:          {"lifs", 0},
