@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 753 sites across 126 files |
-| Structured `// limit(...)` annotations | 271 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 754 sites across 126 files |
+| Structured `// limit(...)` annotations | 281 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -108,7 +108,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_identity.go`](emulator/kext_identity.go) | 4 | unimplemented |
 | [`emulator/kext_interest.go`](emulator/kext_interest.go) | 3 | stopKind |
 | [`emulator/kext_interrupts.go`](emulator/kext_interrupts.go) | 9 | stopKind |
-| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 35 | stopKind |
+| [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | 36 | stopKind |
 | [`emulator/kext_matching.go`](emulator/kext_matching.go) | 4 | stopKind |
 | [`emulator/kext_mmio.go`](emulator/kext_mmio.go) | 1 | stopKind |
 | [`emulator/kext_notify.go`](emulator/kext_notify.go) | 4 | stopKind |
@@ -800,7 +800,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_kpi.go</code> (35)</summary>
+<summary><code>emulator/kext_kpi.go</code> (36)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -832,6 +832,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: no service matched %q |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: unsupported matching dictionary |
 | `kpiWaitForService` | `stopKind` | kext IOService::waitForService: unsupported matching dictionary with %d entries |
+| `kpiWaitqWakeAll` | `stopKind` | kext waitq_wakeup64_all event %#x, flags %#x |
 | `kpiWaitqWakeupNThreads` | `stopKind` | kext waitq_wakeup64_nthreads of %d threads |
 | `kpiWorkLoopAlloc` | `stopKind` | kext IOWorkLoop::workLoop: _IORecursiveLockAlloc not found |
 | `kpiWorkLoopAlloc` | `stopKind` | kext IOWorkLoop::workLoop: _IORecursiveLockAlloc returned NULL |
@@ -1994,6 +1995,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/gated.go`](emulator/gated.go) | vm_pressure_monitor says no pages were reclaimed and none are wanted; a Mac's kernel reclaims some all the time. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux fallocate starts at the logical end, lacks APFS placement and contiguity guarantees and can reuse a prior reservation. |
 | `diverge` | [`emulator/host_linux.go`](emulator/host_linux.go) | Linux uses fsync for both Darwin sync modes and keeps cache and direct I/O flags in guest state only. |
+| `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | Redacted Mach zone statistics omit dynamic zones, unmodeled kernel objects, and ports held solely by kernel subsystems. The order is independent of kernel startup order. |
+| `diverge` | [`emulator/hostmemory.go`](emulator/hostmemory.go) | mach_memory_info reports the task ledger's page tables and the machine's managed and wired totals. Other allocation sites and boot counters are absent. |
 | `diverge` | [`emulator/iokit.go`](emulator/iokit.go) | Matching caps the expanded tree at 32 levels and one in-band message of values. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the kernel's count of vnodes (desiredvnodes, which APFS sizes its tables by) is made of all the machine's memory, not of the memory less what the kernel's own start takes (a VirtualMac2,1 with 8 GB says kern.maxvnodes is 129791; here the kernel has 132096), and is not set on iOS, whose kernels' most is not known. |
 | `diverge` | [`emulator/kext_facts.go`](emulator/kext_facts.go) | the page of the machine's facts a kext reads at the kernel's own address for it is a copy of a program's, taken when a kext first asks: what changes in it after that (the diagnostic flags) it does not see. |
@@ -2015,6 +2018,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/localsockets.go`](emulator/localsockets.go) | Until the queued writes are expanded into mbufs, EVFILT_WRITE uses only the byte limit. SO_SNDLOWAT expands them before checking space. |
 | `diverge` | [`emulator/mach.go`](emulator/mach.go) | HOST_VM_INFO64 reuses macOS 27.2.1's 24..104 word count behavior across releases, and fields above word 38 other than active_internal_count/inactive_external_count/max_mem_count are zeroed. |
 | `diverge` | [`emulator/machsend.go`](emulator/machsend.go) | Mach send timeout leaves vouchers and auxiliary data unchanged. |
+| `diverge` | [`emulator/mappedfiles.go`](emulator/mappedfiles.go) | Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest. |
 | `diverge` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Named purgeable memory accounts wired pages at the object's volatility. XNU keeps wired pages in the nonvolatile ledger. |
 | `diverge` | [`emulator/metadata.go`](emulator/metadata.go) | a right to write a file's attributes or its security that its access list gives someone who is not its owner is not looked at by setattrlist |
 | `diverge` | [`emulator/mount.go`](emulator/mount.go) | the guest VFS registry contains only APFS and devfs. Other drivers present on a device can be missing here. |
@@ -2072,10 +2076,12 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `divergence` | [`emulator/window_darwin_arm64.go`](emulator/window_darwin_arm64.go) | the window shows the display's frames without the guest's pointer, which is no part of a frame: the host's own pointer is over the window in its place; there is no scrolling and there are no gestures, and keys the host keeps to itself (Command-Tab, Mission Control's) do not reach the guest |
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
+| `ios-unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | The memoryinfo entitlement check on release iOS follows XNU's mach_memory_info_security_check. |
 | `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Event stream check-in follows macOS on iOS. |
 | `ios-unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launch event flags follow the macOS plugin on iOS. |
 | `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | TCP and UDP launchd options and TCP backlog use macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | Routine 301 uses macOS replies on iOS. The guest fixtures exercise the same libxpc interface on both restores. |
+| `ios-unmeasured` | [`emulator/loadedheaders.go`](emulator/loadedheaders.go) | OSKext::copyInfo excludes OSBundleMachOHeaders on shipping embedded kernels in XNU. Kext metadata there has not been measured on hardware. |
 | `ios-unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | Guest pipe, FIFO and socket SIGIO delivery uses macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `ios-unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO and ownership follow macOS measurements on iOS. |
@@ -2086,6 +2092,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `snapshot` | [`emulator/snapshot.go`](emulator/snapshot.go) | the pinned inode for an unlinked file waiting for O_TRUNC cannot be reopened. |
 | `snapshot` | [`emulator/snapshot_avp.go`](emulator/snapshot_avp.go) | a machine that was given a disk (--disk) is not snapshotted: the image is the user's own file, which a snapshot neither holds nor can put back as it was |
 | `snapshot` | [`emulator/snapshot_kext.go`](emulator/snapshot_kext.go) | a machine whose kexts have a device's node open or a buffer of its blocks out is not snapshotted: what the node and the buffer are of is the device's, which is refused of its own (a disk) |
+| `source-only` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel. |
 | `source-only` | [`emulator/kext_osmalloc.go`](emulator/kext_osmalloc.go) | OSMalloc tag lifetimes and nonblocking refusal follow XNU. Page-sized pageable allocations use aligned resident kext heap storage. |
 | `source-only` | [`emulator/resources.go`](emulator/resources.go) | XNU publishResource registers the existing service again. Late publication after the first match was not measured natively. |
 | `unmeasured` | [`emulator/aio.go`](emulator/aio.go) | a time of more than 2⁶³ nanoseconds is waited for as long as that, and one past 2⁶⁴ (584 years) as what the source's sum of nanoseconds wraps to. |
@@ -2102,6 +2109,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | a sandbox check of writing a restricted file's data is denied whoever asks and on every release, as measured of a user's process on macOS 27.2 with the system's integrity protection on; the other operations that write (file-write-create, which is denied of more than the restricted) are answered as allowed |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | changes to audit session flags through A_SETSFLAGS follow XNU's audit_session_update_check and tests/audit_session.c. Only rejected buffers and reads were measured on the host. |
 | `unmeasured` | [`emulator/bsd.go`](emulator/bsd.go) | kern.osrevision on iOS is the same constant in xnu's source; not measured on a device. |
+| `unmeasured` | [`emulator/build.go`](emulator/build.go) | Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored. |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | a service bundle that tells RunningBoard only not to freeze it (Metal's MTLCompilerService) is started as one RunningBoard has no part in; what RunningBoard does for a process it manages was not measured, and no guest has it running |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | an extension's jetsam priority is 30 as measured of two (the aerials wallpaper's and a widget's, whose extension points the jetsam properties give none); one whose extension point the properties give a priority is given that, which was not measured |
 | `unmeasured` | [`emulator/build.go`](emulator/build.go) | that the login window's agents run as root is Apple's documentation (TN2083), not a measurement |
@@ -2132,11 +2140,13 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | a virtual Mac's first address is taken to end in two zero bits, as the one measured did; only one VM was measured. |
 | `unmeasured` | [`emulator/identity.go`](emulator/identity.go) | an iPhone's or iPad's addresses are taken to be a Mac's: its Wi-Fi's and Bluetooth's, of Apple's, not measured on a device; a Mac with Ethernet (a Mac mini) is not given an Ethernet address, not measured. |
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
+| `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Before Darwin 23 mach_host.defs takes host_priv_t for both calls, without the redacted host_t fallback. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
 | `unmeasured` | [`emulator/kext_cred.go`](emulator/kext_cred.go) | kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
+| `unmeasured` | [`emulator/kqfs.go`](emulator/kqfs.go) | Daemon and iOS mount triggers follow the Mac agent. Disabled watches and mask changes follow XNU. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a submitted job whose program's code directory hash is none of those its SpawnConstraint lists stops the run: what a Mac's launchd and kernel then do (the spawn refused, or the process killed) was not measured |
@@ -2178,6 +2188,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | QueueDirectories on iOS follows native macOS agent measurements. Guest namespace changes are checked synchronously, without FSEvents delivery latency. |
 | `unmeasured` | [`emulator/launchdpaths.go`](emulator/launchdpaths.go) | WatchPaths uses macOS agent behavior on iOS and for daemons. It delivers guest changes synchronously without replaying recent events at load or modeling FSEvents batching. |
 | `unmeasured` | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | Other crash signals follow the macOS launchd binary. Non-signal OS termination reasons are not modeled. |
+| `unmeasured` | [`emulator/launchdrestart.go`](emulator/launchdrestart.go) | Unselected RunAtLoad + LaunchOnlyOnce jobs don't reserve names. The time a native startup job exits varies by boot. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | LoginWindow follows launchd.plist(5) and TN2083 before login. |
 | `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | System plist jobs use the agent measurements for numeric settings. |
