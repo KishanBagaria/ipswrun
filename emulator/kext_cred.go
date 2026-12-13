@@ -24,18 +24,23 @@ type kextCred struct {
 const amfiBundle = "com.apple.driver.AppleMobileFileIntegrity"
 
 func (k *kextHost) newCred(p *Process) uint64 {
-	if p == nil {
-		return 0
-	}
 	off, labeled := k.credLabelOffset()
 	c := k.mallocZero(max(0x100, off+24)) // to the end of cr_audit
-	cred := &kextCred{uid: p.uid, gid: p.gid, ids: p.ids(), refs: 1, auditSession: p.auditSessionOf(), auditMasks: p.auditMasks}
+	// kauth_cred_init uses a zeroed set of IDs for vfs_context0.
+	// bsd_init gives that credential to kernproc.
+	cred := &kextCred{refs: 1}
+	if p != nil {
+		cred.uid, cred.gid, cred.ids = p.uid, p.gid, p.ids()
+		cred.auditSession, cred.auditMasks = p.auditSessionOf(), p.auditMasks
+	}
 	k.creds[c] = cred
 	if labeled {
 		cred.label = k.mallocZero(0x40)
 		k.labels[cred.label] = map[uint32]uint64{}
 		k.write(c+off, le64(cred.label))
-		cred.entitlements = k.labelEntitlements(p, cred.label)
+		if p != nil {
+			cred.entitlements = k.labelEntitlements(p, cred.label)
+		}
 		cred.audit = k.credAudit(p, c+off+8)
 	}
 	return c
@@ -47,15 +52,21 @@ func (k *kextHost) newCred(p *Process) uint64 {
 // user, terminal, number and flags) and the process's own masks (as_mask). The session's own
 // masks, which nothing reads back, are left as none.
 func (k *kextHost) credAudit(p *Process, at uint64) uint64 {
-	session := p.auditSessionOf()
-	info := p.m.auditInfoOf(session)
-	if info == nil {
-		stopKind(StopUnimplemented, "kext host: a credential of %s, whose audit session %d the host does not know", p.name, session)
+	// limit(unmeasured): kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege.
+	var session uint32
+	var masks [2]uint32
+	info := &auditInfo{auid: ^uint32(0), kind: 4}
+	if p != nil {
+		session, masks = p.auditSessionOf(), p.auditMasks
+		info = p.m.auditInfoOf(session)
+		if info == nil {
+			stopKind(StopUnimplemented, "kext host: a credential of %s, whose audit session %d the host does not know", p.name, session)
+		}
 	}
 	aia := k.mallocZero(48)
 	k.write(aia, append(le32(info.auid, 0, 0, info.port, info.kind, info.addr[0], info.addr[1], info.addr[2], info.addr[3], session), le64(info.flags)...))
 	k.write(at, le64(aia))
-	k.write(at+8, le32(p.auditMasks[0], p.auditMasks[1]))
+	k.write(at+8, le32(masks[0], masks[1]))
 	return aia
 }
 
@@ -188,7 +199,11 @@ func kpiMacLabelSet(k *kextHost) {
 // getOSEntitlements(proc) does) still see a live object while p runs.
 func (k *kextHost) credFor(p *Process) uint64 {
 	if p == nil {
-		return 0
+		if k.kernelCred == 0 {
+			k.kernelCred = k.newCred(nil)
+		}
+		k.creds[k.kernelCred].refs++
+		return k.kernelCred
 	}
 	ids := p.ids()
 	session := p.auditSessionOf()
@@ -216,12 +231,12 @@ func (k *kextHost) credFor(p *Process) uint64 {
 
 // kauth_cred_proc_ref(proc): the process's credential, with a reference.
 func kpiKauthCredProcRef(k *kextHost) {
-	k.setX(0, k.credFor(k.bsdToProc[k.x(0)]))
+	k.setX(0, k.credFor(k.processArg("kauth_cred_proc_ref")))
 }
 
 // kauth_cred_get_with_ref(): the calling thread's, with a reference.
 func kpiKauthCredGetWithRef(k *kextHost) {
-	k.setX(0, k.credFor(k.caller))
+	k.setX(0, k.credFor(k.currentProcess()))
 }
 
 func kpiKauthCredRef(k *kextHost) {

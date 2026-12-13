@@ -173,6 +173,8 @@ func (p *Process) setPowerProperties(body []byte) (migReply, bool) {
 func (o powerRoot) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
+	case 2816: // io_service_close requires a connection, not a service
+		return migCode(ioReturnBadArgument), true
 	case 2810: // io_registry_entry_get_name
 		return migName(powerClass), true
 	case 2812: // io_registry_entry_get_property_bytes

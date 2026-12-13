@@ -248,8 +248,8 @@ func kpiZallocROMutAtomic(k *kextHost) {
 }
 
 // giveThreadRO gives a kernel thread its read-only part, as thread_create does: its owner, and
-// its task, the kernel's (a kernel thread's process and credentials are the kernel's, which
-// the host does not have: they are left empty).
+// the kernel task. Raw process and credential fields remain empty. Their
+// KPIs resolve the calling thread's process and credentials separately.
 func (k *kextHost) giveThreadRO(thread uint64) error {
 	if k.ro == nil {
 		return nil

@@ -712,6 +712,10 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				}
 				p.kernelRight(ucConn)
 				iterator = p.kernelRight(&kextRegistryIterator{k: k, obj: bufAddr})
+				k.installCredKPIs()
+				k.credLabelRead = true
+				k.unrefCred(k.credFor(nil))
+				k.csIdentities = map[string]uint64{"app": k.allocCString("app")}
 				k.loadedKexts["com.apple.iokit.IOSurface"] = true
 			})
 
@@ -759,6 +763,14 @@ func TestSnapshotKextHostStateAndTraps(t *testing.T) {
 				k2 := m2.kext
 				if k2 == nil {
 					kvErr = fmt.Errorf("restored m2.kext is nil")
+					return
+				}
+				if c := k2.creds[k2.kernelCred]; c == nil || c.refs != 1 || k2.kernelCred == 0 {
+					kvErr = fmt.Errorf("kernel credential lost on restore")
+					return
+				}
+				if at := k2.csIdentities["app"]; at == 0 || k2.cstr(at) != "app" {
+					kvErr = fmt.Errorf("signing identity lost on restore")
 					return
 				}
 				right := m2.Main().names[iterator]

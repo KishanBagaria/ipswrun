@@ -771,3 +771,13 @@ func TestServiceMatchTableWire(t *testing.T) {
 		}
 	}
 }
+
+func TestIOServiceCloseRejectsServicePorts(t *testing.T) {
+	p := newProcess(t)
+	for _, service := range []kernelObject{&ioEntry{}, ioService{}, powerRoot{}, ioResources{}, kextService{}} {
+		reply, ok := service.request(p, 2816, nil)
+		if !ok || len(reply.body) != 12 || le.Uint32(reply.body[8:]) != ioReturnBadArgument {
+			t.Errorf("%T close: handled=%t body=%x", service, ok, reply.body)
+		}
+	}
+}

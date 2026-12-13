@@ -319,7 +319,9 @@ func (k *kextHost) startIOKitMatching(kern *macho.File) {
 		k.startDeviceDrivers("IOPCIBridge")
 		k.catalogueBusDrivers("IOPCIDevice")
 	}
-	k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
+	if k.m.restoreRoot == nil {
+		k.secureBSDRoot(strings.TrimPrefix(volumes[len(volumes)-1].device, "/dev/"))
+	} // bindRestoreRoot reports the selected medium after enumeration.
 }
 
 // vfsInit is bsd_init's vfsinit, the kernel's own: it numbers the vnode operations, which a

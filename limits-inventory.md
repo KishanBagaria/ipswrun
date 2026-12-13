@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 742 sites across 122 files |
-| Structured `// limit(...)` annotations | 252 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 741 sites across 122 files |
+| Structured `// limit(...)` annotations | 253 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -42,19 +42,19 @@ Any routine ID not listed below stops the run (or returns an error under `--miss
 | `eventlink` | [`emulator/eventlink.go`](emulator/eventlink.go) | `716201`, `716202`, `716203` |
 | `interestObject` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2810`, `2856`, `2889` |
 | `ioConnection` | [`emulator/iokit.go`](emulator/iokit.go) | `2816`, `2817`, `2863`, `2865`, `2867`, `2872` |
-| `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |
+| `ioEntry` | [`emulator/registry.go`](emulator/registry.go) | `2800`, `2801`, `2810`, `2812`, `2813`, `2814`, `2816`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2869`, `2871`, `2888`, `2889` |
 | `ioIterator` | [`emulator/iokit.go`](emulator/iokit.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `ioMain` | [`emulator/iokit.go`](emulator/iokit.go) | `2860`, `2877`, `2880`, `2881`, `2884` |
-| `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2828`, `2888`, `2889` |
-| `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
+| `ioResources` | [`emulator/resources.go`](emulator/resources.go) | `2800`, `2801`, `2816`, `2828`, `2888`, `2889` |
+| `ioService` | [`emulator/iokit.go`](emulator/iokit.go) | `2800`, `2801`, `2810`, `2816`, `2828`, `2830`, `2843`, `2854`, `2856`, `2862`, `2871` |
 | `ioWalk` | [`emulator/registry.go`](emulator/registry.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
 | `kernelPort` | [`emulator/kernelports.go`](emulator/kernelports.go) | `419`, `420`, `4005`, `4010` |
 | `kextInterest` | [`emulator/kext_interest.go`](emulator/kext_interest.go) | `2800` |
 | `kextRegistryIterator` | [`emulator/kext_iterator.go`](emulator/kext_iterator.go) | `2802`, `2803`, `2807`, `2808`, `2834` |
-| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2882`, `2885`, `2888`, `2889` |
+| `kextService` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | `2800`, `2801`, `2810`, `2814`, `2816`, `2826`, `2828`, `2829`, `2830`, `2833`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2882`, `2885`, `2888`, `2889` |
 | `powerConnection` | [`emulator/power.go`](emulator/power.go) | `2816`, `2865` |
 | `powerPlaneRoot` | [`emulator/kext_identity.go`](emulator/kext_identity.go) | `2800`, `2801`, `2812`, `2889` |
-| `powerRoot` | [`emulator/power.go`](emulator/power.go) | `2800`, `2801`, `2810`, `2812`, `2826`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2888`, `2889` |
+| `powerRoot` | [`emulator/power.go`](emulator/power.go) | `2800`, `2801`, `2810`, `2812`, `2816`, `2826`, `2828`, `2829`, `2830`, `2843`, `2854`, `2856`, `2862`, `2869`, `2871`, `2888`, `2889` |
 
 ### Launchd routines
 
@@ -115,7 +115,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
-| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 14 | stopKind |
+| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 13 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
@@ -805,18 +805,18 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN registers, and its isEanFormatted or eanFormat, which a restore formats its storage with, is not among the kernel's |
 | `kextHost.formatEAN` | `stopKind` | kext host: AppleNVMeEAN's eanFormat, as a restore formats the machine's EAN, returned %#x |
 | `kextHost.kmemAlloc` | `stopKind` | kext kmem_alloc of %#x bytes: the host has no memory for it |
+| `kextHost.processArg` | `stopKind` | kext %s for an unknown process (%#x) |
 | `kextHost.threadCall` | `stopKind` | kext %s of a thread call the host did not make (%#x) |
 | `kextUserClient.RegisterNotificationPort` | `stopKind` | kext host: a notification port is set on a user client, and IOUserClient::registerNotificationPort is not among the kernel's |
-| `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash of a process the host did not make (%#x) |
 | `kpiCSGetCDHash` | `stopKind` | kext cs_get_cdhash: %s's code directory hash %q |
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
 | `kpiClientHasPrivilege` | `stopKind` | kext IOUserClient::clientHasPrivilege(%#x, %q) |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
 | `kpiCopyClientEntitlement` | `stopKind` | kext IOUserClient::copyClientEntitlement for held entitlement %q |
+| `kpiCurrentProc` | `stopKind` | current_proc without a kernel process |
 | `kpiMDDMACommandOperation` | `stopKind` | kext a DMA command over memory that is not the kernel's (a program's, %s) |
 | `kpiMDGetPhysicalSegment` | `stopKind` | kext a physical segment of memory that is not the kernel's (a program's, not mapped) |
 | `kpiMachVMRegion` | `stopKind` | kext mach_vm_region of map %#x, flavor %d |
-| `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash of a process the host did not make (%#x) |
 | `kpiProcGetCDHash` | `stopKind` | kext proc_getcdhash: %s's code directory hash %q |
 | `kpiSemaphoreTimedWait` | `stopKind` | kext blocking semaphore_timedwait on %#x (count=%d, timeout=%#x) |
 | `kpiSemaphoreWaitInternal` | `stopKind` | kext semaphore_wait_internal with a semaphore to signal (%#x), a deadline (%#x), options (%#x) or a continuation (%#x) |
@@ -923,7 +923,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_vnodes.go</code> (14)</summary>
+<summary><code>emulator/kext_vnodes.go</code> (13)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
@@ -937,7 +937,6 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `kextHost.mediaProperty` | `stopKind` | kext host: cannot read disk property |
 | `kextHost.mediaString` | `stopKind` | kext host: cannot read disk string |
 | `kextHost.vnodeAt` | `stopKind` | kext %s of %#x, which is not a vnode the host made |
-| `kpiVfsContextUcred` | `stopKind` | kext vfs_context_ucred in a kernel thread: the kernel has no credential of its own here |
 | `kpiVnodeLookup` | `stopKind` | kext vnode_lookup(%q, flags %#x): the kernel has no files of its own here but the disks' device nodes |
 | `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): only an open to read or write is known |
 | `kpiVnodeOpen` | `stopKind` | kext vnode_open(%q, mode %#x): the kernel has no files of its own here but the disks' device nodes |
@@ -2087,6 +2086,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/kernelmessages.go`](emulator/kernelmessages.go) | XNU's PR_ATOMIC limits MSG_WAITALL and MSG_WAITSTREAM to one message. Only MSG_WAITALL was measured with a queued route message and neither with a queued event. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | Privileged host port selection follows XNU without MAC policy restrictions. Only slots 0, 1, 2 and 4 were measured as root on a virtual Mac. |
 | `unmeasured` | [`emulator/kernelports.go`](emulator/kernelports.go) | XNU filters active tasks through mac_task_check_expose_task. Only live guest tasks exist here, without that policy filter. |
+| `unmeasured` | [`emulator/kext_cred.go`](emulator/kext_cred.go) | kernproc uses audit_default_se from audit_session.c. Native auditon(A_GETPINFO_ADDR) for PID 0 requires privilege. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | IOKit accounting follows vm_map_enter for internal descriptors. Tagged device objects with a separate owner are not distinguished. |
 | `unmeasured` | [`emulator/kext_kpi.go`](emulator/kext_kpi.go) | XNU terminatePhase1 copies termination notifiers for each inactive victim. Kernels without these symbols cannot report service removal to launchd. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | a service bundle with _MultipleInstances is given a process for each instance a client's connections name and one more for those that name none, as xpc_connection_set_instance is documented; launchd was not measured doing it, nor what it does of an instance named to a bundle without the key (here: the one process) |

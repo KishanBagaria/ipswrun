@@ -42,6 +42,8 @@ func (ioResources) found(p *Process) migReply {
 func (o ioResources) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
+	case 2816: // io_service_close requires a connection, not a service
+		return migCode(ioReturnBadArgument), true
 	case 2800: // io_object_get_class
 		return migName(resourcesClass), true
 	case 2801: // io_object_conforms_to

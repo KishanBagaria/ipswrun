@@ -118,9 +118,10 @@ type kextHost struct {
 	taskRefs   map[uint64]int
 
 	// Synthetic BSD proc pointers <-> *Process.
-	procToBSD map[*Process]uint64
-	bsdToProc map[uint64]*Process
-	cdhashes  map[string]uint64 // the code directory hashes cs_get_cdhash gave, by hash
+	procToBSD    map[*Process]uint64
+	bsdToProc    map[uint64]*Process
+	csIdentities map[string]uint64 // signing identifiers returned by cs_identity_get
+	cdhashes     map[string]uint64 // the code directory hashes cs_get_cdhash gave, by hash
 
 	// Kext-managed shared memory buffers and IOMemoryDescriptor / IOMemoryMap records.
 	memDescs   map[uint64]*kextMemDesc // IOMemoryDescriptor* -> backing info
@@ -191,6 +192,7 @@ type kextHost struct {
 	kernelCtx         uint64              // vfs_context_kernel, the kernel's own
 	bufs              map[uint64]*kextBuf // the buffers kexts hold (kext_bufs.go)
 	bufNext           uint64
+	kernelCred        uint64                       // kernproc retains its initial credential
 	procCred          map[*Process]uint64          // each process's own credential (p_ucred), holding one reference
 	labels            map[uint64]map[uint32]uint64 // their MAC labels, by slot
 	interests         map[uint64]*kextInterest     // programs' interests in kexts' services, by notifier (kext_interest.go)
@@ -1550,6 +1552,10 @@ func (k *kextHost) call(fn uint64, args ...uint64) uint64 {
 // thread calls entered, the work the event sources have, and the kernel threads that are to run;
 // it says whether anything ran.
 func (k *kextHost) runPending() bool {
+	// Deferred work runs on kernel threads even when a user call queued it.
+	caller := k.caller
+	k.caller = nil
+	defer func() { k.caller = caller }()
 	ran := false
 	for n := 0; len(k.threadCallQueue) > 0; n++ {
 		if n == 1000 {
@@ -1898,7 +1904,7 @@ func (k *kextHost) procForTask(task uint64) *Process {
 // bsdProcFor returns the synthetic kernel proc_t pointer representing a guest Process.
 func (k *kextHost) bsdProcFor(p *Process) uint64 {
 	if p == nil {
-		return 0
+		return k.kernelProc()
 	}
 	if b, ok := k.procToBSD[p]; ok {
 		return b

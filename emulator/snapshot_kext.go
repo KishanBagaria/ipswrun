@@ -122,6 +122,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiMemMapFree":                       kpiMemMapFree,
 	"kpiTaskReference":                    kpiTaskReference,
 	"kpiTaskDeallocate":                   kpiTaskDeallocate,
+	"kpiCurrentProc":                      kpiCurrentProc,
 	"kpiCurrentTask":                      kpiCurrentTask,
 	"kpiTXMConfiguration":                 kpiTXMConfiguration,
 	"kpiKernelSysctlByName":               kpiKernelSysctlByName,
@@ -195,6 +196,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiVMMapPageSize":                    kpiVMMapPageSize,
 	"kpiProcSelf":                         kpiProcSelf,
 	"kpiProcPID":                          kpiProcPID,
+	"kpiProcPIDVersion":                   kpiProcPIDVersion,
 	"kpiProcSelfPID":                      kpiProcSelfPID,
 	"kpiProcName":                         kpiProcName,
 	"kpiProcSelfName":                     kpiProcSelfName,
@@ -240,6 +242,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiMDWithAddress":                       kpiMDWithAddress,
 	"kpiMDDMACommandOperation":               kpiMDDMACommandOperation,
 	"kpiMDGetPhysicalSegment":                kpiMDGetPhysicalSegment,
+	"kpiCSIdentityGet":                       kpiCSIdentityGet,
 	"kpiCSGetCDHash":                         kpiCSGetCDHash,
 	"kpiProcGetCDHash":                       kpiProcGetCDHash,
 	"kpiThreadSetAllocationName":             kpiThreadSetAllocationName,
@@ -497,7 +500,7 @@ type snapKextCmdGate struct {
 }
 
 // kextContextSnap is a saved file context: whose it is, by the process's saved id (0 the
-// kernel's or one whose process ended).
+// kernel's).
 type kextContextSnap struct {
 	At     uint64
 	Proc   uint32
@@ -583,6 +586,7 @@ type kextHostSnap struct {
 	RootNub           uint64
 	RO                *snapKextROZones
 	Creds             map[uint64]snapKextCred
+	KernelCred        uint64
 	ProcCred          map[uint32]uint64
 	Contexts          []kextContextSnap // the file contexts the kexts were given (kext_vnodes.go)
 	ContextNext       uint64
@@ -603,6 +607,7 @@ type kextHostSnap struct {
 	LookedFor         map[string]bool
 	Catalogued        map[string]bool
 	Supers            map[string][2]string
+	CSIdentities      map[string]uint64
 	CdHashes          map[string]uint64
 
 	SP        uint64
@@ -704,6 +709,8 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 		LookedFor:          maps.Clone(k.lookedFor),
 		Catalogued:         maps.Clone(k.catalogued),
 		Supers:             maps.Clone(k.supers),
+		KernelCred:         k.kernelCred,
+		CSIdentities:       maps.Clone(k.csIdentities),
 		CdHashes:           maps.Clone(k.cdhashes),
 		SP:                 k.sp,
 		TaskROBuf:          k.taskROBuf,
@@ -760,6 +767,9 @@ func (e *snapEncoder) encodeKext(k *kextHost) (*kextHostSnap, error) {
 	}
 	ks.ContextNext = k.contextNext
 	for at, c := range k.contexts {
+		if c.p != nil && e.procID(c.p) == 0 {
+			return nil, fmt.Errorf("cannot snapshot a retained VFS context of an exited process")
+		}
 		ks.Contexts = append(ks.Contexts, kextContextSnap{At: at, Proc: e.procID(c.p), Made: c.made, Kernel: c.kernel})
 	}
 	slices.SortFunc(ks.Contexts, func(a, b kextContextSnap) int { return cmp.Compare(a.At, b.At) })
@@ -1083,6 +1093,8 @@ func (d *snapDecoder) decodeKext(ks *kextHostSnap) (*kextHost, error) {
 		lookedFor:          maps.Clone(ks.LookedFor),
 		catalogued:         maps.Clone(ks.Catalogued),
 		supers:             maps.Clone(ks.Supers),
+		kernelCred:         ks.KernelCred,
+		csIdentities:       maps.Clone(ks.CSIdentities),
 		cdhashes:           maps.Clone(ks.CdHashes),
 		sp:                 ks.SP,
 		taskROBuf:          ks.TaskROBuf,

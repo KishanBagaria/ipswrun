@@ -512,6 +512,8 @@ func (o ioService) found(p *Process) migReply { return p.migObject(o) }
 func (o ioService) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
+	case 2816: // io_service_close requires a connection, not a service
+		return migCode(ioReturnBadArgument), true
 	case 2800: // io_object_get_class
 		return migName(o.driver.Class()), true
 	case 2801: // io_object_conforms_to

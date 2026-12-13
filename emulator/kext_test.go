@@ -565,6 +565,23 @@ func TestKextMachineCloseWithRegisteredUserClient(t *testing.T) {
 	})
 }
 
+func TestKextProcPIDVersion(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	onMain(func() {
+		target := &Process{pid: 733, unique: 2143, version: 41}
+		proc := k.bsdProcFor(target)
+		for _, version := range []uint32{41, 42, 0x80000001} {
+			target.version = version
+			k.setX(0, proc)
+			kpiProcPIDVersion(k)
+			if got := k.x(0); got != uint64(version) {
+				t.Fatalf("proc_pidversion = %d, want %d", got, version)
+			}
+		}
+	})
+}
+
 func TestKextTaskAndBSDProcHeapAllocationAndCleanup(t *testing.T) {
 	p := newProcess(t)
 	k := newTestKextHost(t, p)
@@ -957,6 +974,14 @@ func TestKextTaskHasEntitlement(t *testing.T) {
 		if k.call(fn, 0, key) != 1 || k.call(fn, task, key) != 0 || k.call(fn, kextTaskAddr, key) != 0 || k.call(fn, 0, 0) != 0 {
 			t.Error("incorrect task selection or null key handling")
 		}
+		k.thread = &kextKernelThread{}
+		k.setX(0, 0)
+		k.setX(1, key)
+		kpiTaskHasEntitlement(k)
+		if k.x(0) != 0 {
+			t.Error("kernel thread inherited caller entitlement")
+		}
+		k.thread = nil
 		p.entitlementsDER = []byte{0x70}
 		var caught any
 		func() {
@@ -1656,7 +1681,12 @@ func TestKextThreadCallRunsAfterTheCall(t *testing.T) {
 	const outerFn, callbackFn, noteFn, enterFn = codePage, codePage + 0x100, codePage + 0x200, codePage + 0x300
 	k.mapZero(codePage, pageSize, protAll)
 	var notes []uint64
-	k.patchAddr(noteFn, "_test_note", func(k *kextHost) { notes = append(notes, k.x(0)) })
+	k.patchAddr(noteFn, "_test_note", func(k *kextHost) {
+		if k.x(0) == 107 && k.currentProcess() != nil {
+			t.Error("deferred callback inherited the initiating process")
+		}
+		notes = append(notes, k.x(0))
+	})
 	k.patchAddr(enterFn, "_thread_call_enter1", kpiThreadCallEnter)
 	bl := func(from, to uint64) uint32 { return 0x94000000 | uint32((int64(to)-int64(from))/4)&0x03ffffff }
 	// outer(call): thread_call_enter1(call, 7) twice, noting what each said.
@@ -1687,7 +1717,11 @@ func TestKextThreadCallRunsAfterTheCall(t *testing.T) {
 		k.setX(1, 100)
 		kpiThreadCallAlloc(k)
 		call := k.x(0)
+		k.caller = p
 		k.call(outerFn, call)
+		if k.caller != p {
+			t.Error("callback did not restore the initiating process")
+		}
 		if want := []uint64{0, 1, 107}; !slices.Equal(notes, want) {
 			t.Errorf("entered twice and run: noted %v, want %v", notes, want)
 		}
@@ -1758,4 +1792,113 @@ func TestKextServicesOfOneClassHaveTheirOwnPorts(t *testing.T) {
 			t.Errorf("service %#x is the object of %d ports, want 1", s.obj, held)
 		}
 	}
+}
+
+func TestKextCurrentProc(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	onMain(func() {
+		kernel := k.mallocZero(64)
+		global := k.mallocZero(8)
+		k.symByName["_kernproc"] = global
+		k.write(global, le64(kernel))
+		caller := &Process{pid: 123, version: 42, identity: "com.example.test", signed: true}
+		k.caller = caller
+		kpiCurrentProc(k)
+		proc := k.x(0)
+		if k.bsdToProc[proc] != caller {
+			t.Fatal("driver did not see its caller")
+		}
+		identity := func(at uint64) uint64 {
+			k.setX(0, at)
+			kpiCSIdentityGet(k)
+			return k.x(0)
+		}
+		k.kernelCtx = k.mallocZero(16)
+		k.setX(0, k.kernelCtx)
+		kpiVfsContextPid(k)
+		if k.x(0) != 123 {
+			t.Error("context without a thread lost current PID")
+		}
+		at := identity(proc)
+		if at == 0 || identity(proc) != at || k.cstr(at) != caller.identity {
+			t.Fatal("signing identity unavailable or unstable")
+		}
+		caller.signed = false
+		if identity(proc) != 0 {
+			t.Error("unsigned executable retained a signing identity")
+		}
+		k.thread = &kextKernelThread{}
+		kpiCurrentProc(k)
+		if k.x(0) != kernel || identity(kernel) != 0 {
+			t.Fatal("kernel thread inherited a guest identity")
+		}
+		k.setX(0, kernel)
+		kpiProcPIDVersion(k)
+		if k.x(0) != 0 {
+			t.Error("kernel process has nonzero PID version")
+		}
+		kpiProcSelfPID(k)
+		if k.x(0) != 0 {
+			t.Error("kernel thread inherited a guest PID")
+		}
+		k.setX(0, kernel)
+		kpiCSGetCDHash(k)
+		if k.x(0) != 0 {
+			t.Error("kernel has an executable hash")
+		}
+		k.setX(0, kernel)
+		kpiProcGetCDHash(k)
+		if k.x(0) != eINVAL {
+			t.Error("proc_getcdhash accepted kernproc")
+		}
+		k.installCredKPIs()
+		// Supply a label position for this test's synthetic credential.
+		k.credLabelAt, k.credLabelRead = 64, true
+		k.setX(0, kernel)
+		kpiKauthCredProcRef(k)
+		at = k.x(0)
+		kpiKauthCredGetWithRef(k)
+		cred := k.creds[at]
+		if at == 0 || at != k.x(0) || cred == nil || cred.refs != 3 || cred.uid != 0 || cred.gid != 0 {
+			t.Fatalf("kernel credential: %#x %+v", at, cred)
+		}
+		if cred.audit == 0 || k.u32(cred.audit) != ^uint32(0) || k.u32(cred.audit+16) != 4 || k.u32(cred.audit+36) != 0 {
+			t.Error("kernel credential lacks its default audit session")
+		}
+		k.unrefCred(at)
+		k.unrefCred(at)
+		kpiCurrentTask(k)
+		if k.x(0) != kextTaskAddr {
+			t.Error("kernel thread inherited guest task")
+		}
+		kpiGetBSDTaskInfo(k)
+		if k.x(0) != kernel {
+			t.Error("kernel task lost kernel process")
+		}
+		ctx := k.currentContext()
+		k.setX(0, ctx)
+		kpiVfsContextProc(k)
+		if k.x(0) != kernel {
+			t.Error("kernel VFS context lost kernel process")
+		}
+		k.setX(0, ctx)
+		kpiVfsContextUcred(k)
+		if k.x(0) != at {
+			t.Error("kernel VFS context lost kernel credential")
+		}
+		if cred.refs != 1 {
+			t.Error("kernel lost its borrowed credential")
+		}
+		k.thread, k.caller = nil, nil
+		kpiProcSelf(k)
+		if k.x(0) != kernel {
+			t.Error("kernel context has no process")
+		}
+		k.setX(0, 0)
+		kpiProcPID(k)
+		if int32(k.x(0)) != -1 {
+			t.Error("proc_pid(NULL) did not return -1")
+		}
+	})
 }

@@ -486,12 +486,15 @@ func (k *kextHost) installKPITraps() error {
 	k.patchAny([]string{"_get_task_map", "_get_task_map_reference"}, kpiGetTaskMap)
 	k.patchAny([]string{"_vm_map_deallocate"}, kpiLockNoop)
 	k.patchAny([]string{"_vm_map_page_size"}, kpiVMMapPageSize)
+	k.patchAny([]string{"_current_proc"}, kpiCurrentProc)
 	k.patchAny([]string{"_proc_self"}, kpiProcSelf)
 	k.patchAny([]string{"_proc_pid"}, kpiProcPID)
+	k.patchAny([]string{"_proc_pidversion"}, kpiProcPIDVersion)
 	k.patchAny([]string{"_proc_selfpid"}, kpiProcSelfPID)
 	k.patchAny([]string{"_proc_name", "_proc_best_name"}, kpiProcName)
 	k.patchAny([]string{"_proc_selfname"}, kpiProcSelfName)
 	k.patchAny([]string{"_proc_uniqueid"}, kpiProcUniqueID)
+	k.patchAny([]string{"_cs_identity_get"}, kpiCSIdentityGet)
 	k.patchAny([]string{"_cs_get_cdhash"}, kpiCSGetCDHash)
 	k.patchAny([]string{"_proc_getcdhash"}, kpiProcGetCDHash)
 	k.patchAny([]string{"_mach_vm_wire_level_monitor"}, kpiWireLevelMonitor)
@@ -648,6 +651,9 @@ func (k *kextHost) installKPITraps() error {
 	// Initialize well-known kernel global variables if mapped.
 	if addr, ok := k.symByName["_kernel_task"]; ok {
 		k.write(addr, le64(kextTaskAddr))
+	}
+	if addr := k.symByName["_kernproc"]; addr != 0 && k.u64(addr) == 0 {
+		k.write(addr, le64(k.mallocZero(0x40)))
 	}
 	if addr, ok := k.symByName["_kernel_map"]; ok && k.u64(addr) == 0 {
 		k.write(addr, le64(k.mallocZero(256)))
@@ -1483,7 +1489,8 @@ func kpiMemMapTaggedRelease(k *kextHost) {
 }
 
 func kpiCurrentTaskRO(k *kextHost) {
-	k.write(k.taskROBuf, le64(k.taskFor(k.caller), k.bsdProcFor(k.caller)))
+	p := k.currentProcess()
+	k.write(k.taskROBuf, le64(k.taskFor(p), k.bsdProcFor(p)))
 	k.setX(0, k.taskROBuf)
 }
 
@@ -3191,7 +3198,7 @@ func kpiTaskDeallocate(k *kextHost) {
 }
 
 func kpiCurrentTask(k *kextHost) {
-	k.setX(0, k.taskFor(k.caller))
+	k.setX(0, k.taskFor(k.currentProcess()))
 }
 
 func kpiCurrentThread(k *kextHost) {
@@ -3199,7 +3206,15 @@ func kpiCurrentThread(k *kextHost) {
 }
 
 func kpiGetBSDTaskInfo(k *kextHost) {
+	if k.x(0) == kextTaskAddr {
+		k.setX(0, k.kernelProc())
+		return
+	}
 	p := k.procForTask(k.x(0))
+	if p == nil {
+		k.setX(0, 0)
+		return
+	}
 	k.amfiFor(p)
 	k.setX(0, k.bsdProcFor(p))
 }
@@ -3213,21 +3228,74 @@ func kpiVMMapPageSize(k *kextHost) {
 	k.setX(0, pageSize)
 }
 
+func (k *kextHost) kernelProc() uint64 {
+	if addr := k.symByName["_kernproc"]; addr != 0 {
+		return k.u64(addr)
+	}
+	return 0
+}
+
+// processArg recognizes the kernel's own proc as well as guest procs.
+// A nil Process means kernproc, never an unknown or missing argument.
+func (k *kextHost) processArg(call string) *Process {
+	at := k.x(0)
+	p := k.bsdToProc[at]
+	if p == nil && (at == 0 || at != k.kernelProc()) {
+		stopKind(StopUnimplemented, "kext %s for an unknown process (%#x)\n%s", call, at, k.backtrace())
+	}
+	return p
+}
+
+func (k *kextHost) currentProcess() *Process {
+	if k.thread != nil {
+		return nil
+	}
+	return k.caller
+}
+
+// current_proc never returns NULL (bsd/kern/bsd_stubs.c). A separate
+// kernel thread has no user process and uses kernproc.
+func kpiCurrentProc(k *kextHost) {
+	if p := k.currentProcess(); p != nil {
+		k.setX(0, k.bsdProcFor(p))
+		return
+	}
+	if proc := k.kernelProc(); proc != 0 {
+		k.setX(0, proc)
+		return
+	}
+	stopKind(StopUnimplemented, "current_proc without a kernel process")
+}
+
 func kpiProcSelf(k *kextHost) {
-	k.setX(0, k.bsdProcFor(k.caller))
+	kpiCurrentProc(k)
 }
 
 func kpiProcPID(k *kextHost) {
-	if p := k.bsdToProc[k.x(0)]; p != nil {
+	if k.x(0) == 0 {
+		k.setX(0, uint64(^uint32(0))) // proc_pid(PROC_NULL) returns -1
+		return
+	}
+	if p := k.processArg("proc_pid"); p != nil {
 		k.setX(0, uint64(p.pid))
 		return
 	}
 	k.setX(0, 0)
 }
 
+// proc_pidversion returns p_idversion (bsd/kern/kern_proc.c), the
+// version in the audit token. It changes on exec even if the PID is kept.
+func kpiProcPIDVersion(k *kextHost) {
+	if p := k.processArg("proc_pidversion"); p != nil {
+		k.setX(0, uint64(p.version))
+		return
+	}
+	k.setX(0, 0) // PID 0 has version zero (tests/kernel/proc/unique.c).
+}
+
 func kpiProcSelfPID(k *kextHost) {
-	if k.caller != nil {
-		k.setX(0, uint64(k.caller.pid))
+	if p := k.currentProcess(); p != nil {
+		k.setX(0, uint64(p.pid))
 		return
 	}
 	k.setX(0, 0)
@@ -3254,8 +3322,8 @@ func kpiProcName(k *kextHost) {
 func kpiProcSelfName(k *kextHost) {
 	buf, size := k.x(0), int(k.x(1))
 	name := "kernel_task"
-	if k.caller != nil {
-		name = k.caller.name
+	if p := k.currentProcess(); p != nil {
+		name = p.name
 	}
 	if size > 0 && buf != 0 {
 		out := []byte(name)
@@ -3268,22 +3336,36 @@ func kpiProcSelfName(k *kextHost) {
 }
 
 func kpiProcUniqueID(k *kextHost) {
-	if p := k.bsdToProc[k.x(0)]; p != nil {
+	if p := k.processArg("proc_uniqueid"); p != nil {
 		k.setX(0, p.unique)
 		return
 	}
 	k.setX(0, 0)
 }
 
+// cs_identity_get returns the signing identifier in the executable's
+// code directory, or NULL without a signed executable (kern_cs.c).
+func kpiCSIdentityGet(k *kextHost) {
+	p := k.processArg("cs_identity_get")
+	if p == nil || !p.signed || p.identity == "" {
+		k.setX(0, 0)
+		return
+	}
+	if k.csIdentities == nil {
+		k.csIdentities = map[string]uint64{}
+	}
+	if k.csIdentities[p.identity] == 0 {
+		k.csIdentities[p.identity] = k.allocCString(p.identity)
+	}
+	k.setX(0, k.csIdentities[p.identity])
+}
+
 // kpiCSGetCDHash is cs_get_cdhash(proc): the code directory hash of the signature of the
 // process's executable (its code signing blob's csb_cdhash, the one csops says), which stays as
 // long as the blob does, or none if it is not signed (kern_cs.c).
 func kpiCSGetCDHash(k *kextHost) {
-	p := k.bsdToProc[k.x(0)]
-	if p == nil {
-		stopKind(StopUnimplemented, "kext cs_get_cdhash of a process the host did not make (%#x)\n%s", k.x(0), k.backtrace())
-	}
-	if !p.signed || p.cdhash == "" {
+	p := k.processArg("cs_get_cdhash")
+	if p == nil || !p.signed || p.cdhash == "" {
 		k.setX(0, 0)
 		return
 	}
@@ -3353,11 +3435,12 @@ func kpiCopyin(k *kextHost) {
 		k.setX(0, 0)
 		return
 	}
-	if k.caller == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
+	p := k.currentProcess()
+	if p == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
 		k.setX(0, eFAULT)
 		return
 	}
-	data, ok := guardedGuestRead(k.caller, uaddr, length)
+	data, ok := guardedGuestRead(p, uaddr, length)
 	if !ok {
 		k.setX(0, eFAULT)
 		return
@@ -3373,12 +3456,13 @@ func kpiCopyout(k *kextHost) {
 		k.setX(0, 0)
 		return
 	}
-	if k.caller == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
+	p := k.currentProcess()
+	if p == nil || length > copyIOMaxSize || uaddr > ^uint64(0)-length {
 		k.setX(0, eFAULT)
 		return
 	}
 	data := k.read(kaddr, length)
-	if !guardedGuestWrite(k.caller, uaddr, data) {
+	if !guardedGuestWrite(p, uaddr, data) {
 		k.setX(0, eFAULT)
 		return
 	}
@@ -3520,7 +3604,7 @@ func kpiTaskHasEntitlement(k *kextHost) {
 	task, key := k.x(0), k.x(1)
 	p := k.procForTask(task)
 	if task == 0 {
-		p = k.caller
+		p = k.currentProcess()
 	}
 	if p == nil || key == 0 {
 		k.setX(0, 0)
@@ -4475,6 +4559,8 @@ func (s kextService) pathInPlane(p *Process, plane string, room int) (path strin
 func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool) {
 	r := ioReader{data: body, at: 32}
 	switch id {
+	case 2816: // io_service_close requires a connection, not a service
+		return migCode(ioReturnBadArgument), true
 	case 2800: // io_object_get_class
 		return migName(s.class), true
 	case 2882: // io_service_match_property_table_bin
@@ -5283,10 +5369,11 @@ func kpiSetAsyncReference64Task(k *kextHost) {
 // kernel's has no blob for it then (ubc_cs_getcdhash).
 func kpiProcGetCDHash(k *kextHost) {
 	const eBadExec = 85
-	p := k.bsdToProc[k.x(0)]
+	p := k.processArg("proc_getcdhash")
 	switch {
 	case p == nil:
-		stopKind(StopUnimplemented, "kext proc_getcdhash of a process the host did not make (%#x)\n%s", k.x(0), k.backtrace())
+		k.setX(0, eINVAL) // kern_proc.c rejects kernproc
+		return
 	case !p.signed || p.cdhash == "":
 		k.setX(0, eBadExec)
 		return

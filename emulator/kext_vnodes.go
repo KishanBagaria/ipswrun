@@ -270,11 +270,11 @@ func (k *kextHost) newContext(c kextContext) uint64 {
 // currentContext is vfs_context_current: the calling process's, one for each.
 func (k *kextHost) currentContext() uint64 {
 	for at, c := range k.contexts {
-		if !c.made && !c.kernel && c.p == k.caller {
+		if !c.made && !c.kernel && c.p == k.currentProcess() {
 			return at
 		}
 	}
-	return k.newContext(kextContext{p: k.caller})
+	return k.newContext(kextContext{p: k.currentProcess()})
 }
 
 // kernelContext is vfs_context_kernel: the kernel's own, which is the kernel's (its code names
@@ -305,15 +305,18 @@ func (k *kextHost) contextAt(at uint64) *kextContext {
 	return nil
 }
 
-// contextProc is vfs_context_proc: the process a context is of. The kernel's own process there
-// is none of here, as current_proc says in a kernel thread.
+// vfs_context_proc falls back to current_proc without a context thread
+// (bsd/vfs/kpi_vfs.c).
 func (k *kextHost) contextProc(at uint64) uint64 {
 	if at == 0 {
-		return k.bsdProcFor(k.caller) // a call that takes no context takes the current one
+		return k.bsdProcFor(k.currentProcess()) // a call that takes no context takes the current one
 	}
 	c := k.contextAt(at)
 	if c == nil {
 		stopKind(StopUnimplemented, "kext host: a device is opened or asked for a context of the kernel's own making (%#x)\n%s", at, k.backtrace())
+	}
+	if c.kernel {
+		return k.bsdProcFor(k.currentProcess())
 	}
 	return k.bsdProcFor(c.p)
 }
@@ -322,7 +325,7 @@ func kpiVfsContextCurrent(k *kextHost) { k.setX(0, k.currentContext()) }
 
 // kpiVfsContextCreate is vfs_context_create(context): a copy of one, or of the current one.
 func kpiVfsContextCreate(k *kextHost) {
-	of := &kextContext{p: k.caller}
+	of := &kextContext{p: k.currentProcess()}
 	if at := k.x(0); at != 0 {
 		if of = k.contextAt(at); of == nil || of.kernel {
 			k.passThrough = true // the kernel's own, copied by the kernel's own code
@@ -360,8 +363,12 @@ func kpiVfsContextPid(k *kextHost) {
 		k.passThrough = true
 		return
 	}
-	if c.p != nil {
-		k.setX(0, uint64(c.p.pid))
+	p := c.p
+	if c.kernel {
+		p = k.currentProcess()
+	}
+	if p != nil {
+		k.setX(0, uint64(p.pid))
 		return
 	}
 	k.setX(0, 0)
@@ -396,12 +403,9 @@ func kpiVfsContextIsSuser(k *kextHost) {
 // not given (the process keeps it).
 func kpiVfsContextUcred(k *kextHost) {
 	c := k.contextAt(k.x(0))
-	if c == nil || c.kernel {
-		k.passThrough = true // the kernel's own credential, which the kernel's context has
+	if c == nil {
+		k.passThrough = true
 		return
-	}
-	if c.p == nil {
-		stopKind(StopUnimplemented, "kext vfs_context_ucred in a kernel thread: the kernel has no credential of its own here\n%s", k.backtrace())
 	}
 	at := k.credFor(c.p)
 	k.unrefCred(at)
@@ -442,6 +446,10 @@ func (k *kextHost) mediaString(obj uint64, key string) string {
 // The container also publishes a UUID and can share the volume's size.
 func (m *Machine) bindRestoreRoot() {
 	root := m.restoreRoot
+	if root.device != "" {
+		return
+	} // Retrying a failed executable load.
+	var device string
 	want := uuidText([]byte(root.uuid))
 	for _, service := range m.matchKextService(nil, "IOMedia") {
 		s := service.(kextService)
@@ -449,12 +457,14 @@ func (m *Machine) bindRestoreRoot() {
 			continue
 		}
 		name := s.k.mediaString(s.obj, "BSD Name")
-		if name == "" || strings.Contains(name, "/") || root.device != "" {
+		if name == "" || strings.Contains(name, "/") || device != "" {
 			stopKind(StopUnimplemented, "restore volume %s has no unique BSD device", want)
 		}
-		root.device = "/dev/" + name
+		device = name
 	}
-	if root.device == "" {
+	if device == "" {
 		stopKind(StopUnimplemented, "no IOMedia for restore volume %s", want)
 	}
+	m.kext.secureBSDRoot(device)
+	root.device = "/dev/" + device
 }

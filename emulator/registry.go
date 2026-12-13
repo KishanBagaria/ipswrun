@@ -916,6 +916,8 @@ func (e *ioEntry) request(p *Process, id uint32, body []byte) (migReply, bool) {
 		}
 	}
 	switch id {
+	case 2816: // io_service_close requires a connection, not a service
+		return migCode(ioReturnBadArgument), true
 	case 2869: // io_service_add_interest_notification_64
 		return p.serviceInterest(body, serviceInterests)
 	case 2800: // io_object_get_class: DT nodes are allocated by IODeviceTreeAlloc as IOService (measured on macOS 27.2.1)
