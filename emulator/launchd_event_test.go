@@ -61,3 +61,31 @@ func TestLaunchdEventSubscription(t *testing.T) {
 		t.Fatal("publisher missed subscriber exit")
 	}
 }
+
+func TestLaunchdPublisherStreams(t *testing.T) {
+	m := &Machine{}
+	raw := map[string]any{"PublishesEvents": []any{"first", "second"}}
+	pub := &Process{m: m, plist: &Job{plist: &launchdJob{raw: raw}}}
+	sub := &Process{m: m}
+	m.procs = []*Process{pub, sub}
+	waiting := &port{m: m, onces: 1}
+	pub.pollEvents("second", carried{port: waiting, disposition: moveSendOnce})
+	first := sub.setEvent("first", "same", &xpcDictionary{})
+	if first == 0 || len(waiting.queue) != 0 {
+		t.Fatal("first stream did not register independently")
+	}
+	second := sub.setEvent("second", "same", &xpcDictionary{})
+	if second == 0 || second == first || len(waiting.queue) != 1 {
+		t.Fatal("second stream needs its own token and wakeup")
+	}
+	if p, _ := pub.eventSubscriber("second", first); p != nil {
+		t.Fatal("token resolved on the wrong stream")
+	}
+	if sub.setEvent("unknown", "same", &xpcDictionary{}) != 0 {
+		t.Fatal("undeclared stream received a token")
+	}
+	raw["PublishesEvents"] = map[string]any{"first": map[string]any{"RequireTrusted": true}}
+	if !pub.declaresStream("first") || len(pub.streamEvents("first")) != 0 {
+		t.Fatal("restricted declaration must not expose subscriptions")
+	}
+}

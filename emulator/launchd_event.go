@@ -21,7 +21,16 @@ func (p *Process) declaresStream(stream string) bool {
 // Only the job declaring the stream may read its subscriptions or acquire
 // a send right to a subscriber. The publisher sends the event itself.
 func (p *Process) publishes(stream string) bool {
-	return stream != "" && !p.exited && p.plist != nil && p.plist.plist != nil && p.plist.plist.raw["PublishesEvents"] == stream
+	if stream == "" || p.exited || p.plist == nil || p.plist.plist == nil {
+		return false
+	}
+	switch declared := p.plist.plist.raw["PublishesEvents"].(type) {
+	case string:
+		return declared == stream
+	case []any:
+		return slices.Contains(declared, any(stream))
+	}
+	return false
 }
 
 func (p *Process) setEvent(stream, name string, event *xpcDictionary) uint64 {

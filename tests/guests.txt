@@ -396,6 +396,7 @@ pathstate	tests/kernel/system	macos	--root --on-demand com.vix.cron
 coalitioninfo	tests/kernel/system	macos
 darwinrole	tests/kernel/system	macos
 eventport	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventport
+eventpublisher	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventpublisher --on-demand com.apple.uarp.endpoint.control --on-demand com.apple.uarphidd --on-demand com.apple.uarppersonalizationd -- --guest-only
 notifystream	tests/kernel/system	macos,ios	--service com.example.ipswrun.notifystream
 runatload	tests/kernel/system	macos,ios	--on-demand com.apple.DumpPanic -- --guest-only DumpPanic
 notifyactivation	tests/kernel/system	macos	--on-demand com.apple.gamepolicyd --on-demand com.apple.GamePolicyAgent -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd com.apple.gamepolicy.agent.launch GamePolicyAgent
