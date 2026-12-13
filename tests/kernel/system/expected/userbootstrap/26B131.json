@@ -1,0 +1,7 @@
+{
+  "build": "26B131",
+  "cache_uuid": "C208F2EB-29B0-3D9E-BA56-45FD90E37B16",
+  "exit_code": 0,
+  "output": "0 keys 3 error 0 user 1\n1 keys 3 error 144 user 0\n2 keys 3 error 22 user 0\n3 keys 3 error 22 user 0\n4 keys 1 error 22 user 0\n5 keys 3 error 125 user 0\n6 keys 3 error 125 user 0\n7 keys 1 error 22 user 0\n8 keys 3 error 0 user 1\nuser parent of login 1 distinct 1 system stable 1\ncom.apple.cfprefsd.agent 0 0 0 same 1\ncom.apple.cfprefsd.daemon 0 0 0 same 1\ncom.example.nowhere 1102 1102 1102 same 1\n",
+  "version": "27.2.1"
+}

@@ -503,6 +503,15 @@ func (p *Process) send(m message) int64 {
 		}
 		return 0
 	}
+	if _, _, ok := p.m.bootstrapOwner(q); ok {
+		if !p.m.launchd(p, m, body) {
+			return sendInvalidDest
+		}
+		if m.bits&0x1F == moveSend {
+			p.releaseSend(m.remote)
+		}
+		return 0
+	}
 	if q != nil && q.dnssd != nil {
 		return p.dnssdSend(q, m, body)
 	}

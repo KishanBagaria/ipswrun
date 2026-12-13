@@ -1117,11 +1117,16 @@ func TestSnapshotCrossBackendRegisters(t *testing.T) {
 func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 	m, dProc := setupTestProcessBacked(t, BackendUnicorn, t.TempDir(), t.TempDir(), "")
 	var snap *Snapshot
+	var userPort, systemPort uint32
 	var snapErr error
 	onMain(func() {
 		m.hasMain = false
 		m.cfg.Cache.Name = "dyld_shared_cache_arm64"
 		m.mounts[1].templateAt = "/System/Library/Templates/Data/private/var/test"
+		userPort = dProc.sendRight(m.userBootstrap(m.user.uid))
+		reply := &xpcDictionary{}
+		dProc.bootstrapParent(userPort, reply)
+		systemPort = reply.port("parent")
 		// Register an EVFILT_SIGNAL watch for SIGTERM on the daemon so we can observe whether
 		// Main exit delivers SIGTERM and enters settle.
 		kq := dProc.kqueue(0)
@@ -1176,6 +1181,12 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 			}
 			t.Cleanup(func() { onMain(m2.Close) })
 
+			if uid, system, ok := m2.procs[0].bootstrapDomain(userPort); !ok || system || uid != m.user.uid {
+				t.Fatalf("restored user domain = %d system=%t known=%t", uid, system, ok)
+			}
+			if _, system, ok := m2.procs[0].bootstrapDomain(systemPort); !ok || !system {
+				t.Fatal("lost system bootstrap port")
+			}
 			if got := m2.mounts[1].templateAt; got != loaded.state.Mounts[1].TemplateAt {
 				t.Fatalf("restored template path = %q, want %q", got, loaded.state.Mounts[1].TemplateAt)
 			}

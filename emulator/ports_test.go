@@ -255,8 +255,7 @@ func TestPorts(t *testing.T) {
 		}
 		p.cache.Platform, p.systemSession = dyldcache.MacOS, false
 
-		// bootstrap_parent (routine 203): returns bootstrapPort under "parent" for bootstrapPort,
-		// sendInvalidDest for MACH_PORT_NULL, and error 112 for any other port.
+		// bootstrap_parent walks the login, user, and system domains.
 		askParent := func(portName uint32) *xpcDictionary {
 			reply := allocate()
 			req := &xpcDictionary{}
@@ -280,8 +279,10 @@ func TestPorts(t *testing.T) {
 			d, _ := xpcDecode(rpayload, ports)
 			return d
 		}
-		if d := askParent(bootstrapPort); d.port("parent") != bootstrapPort || d.uint("error") != 0 {
-			t.Errorf("bootstrap_parent(bootstrapPort): %v", d)
+		userPort := askParent(bootstrapPort).port("parent")
+		systemPort := askParent(userPort).port("parent")
+		if userPort == 0 || userPort == bootstrapPort || systemPort == 0 || systemPort == userPort || askParent(systemPort).port("parent") != systemPort {
+			t.Errorf("bootstrap parents: user %#x, system %#x", userPort, systemPort)
 		}
 		if d := askParent(0); d.uint("error") != sendInvalidDest {
 			t.Errorf("bootstrap_parent(0): %v, want %#x", d, sendInvalidDest)
@@ -547,6 +548,38 @@ func TestMachPortContextAndHostProcessorSets(t *testing.T) {
 		}
 		if gotPset := p.u32(le.Uint64(rep[4:])); gotPset != defPset {
 			t.Errorf("host_processor_sets[0] = %#x, want default %#x", gotPset, defPset)
+		}
+	})
+}
+
+func TestLaunchdUserBootstrapRights(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		lookup := func(caller *Process, uid uint32) *xpcDictionary {
+			req := (&xpcDictionary{}).set("type", uint64(1)).set("handle", uint64(0)).set("uid", uint64(uid))
+			reply := &xpcDictionary{}
+			caller.lookupUserBootstrap(req, reply)
+			return reply
+		}
+		if d := lookup(p, 89); d.uint("error") != 144 || d.port("port") != 0 || p.m.userBootstraps[89] != nil {
+			t.Fatalf("unauthorized lookup created a domain: %v", d)
+		}
+		root := siblingProcess(t, p, 0)
+		name := lookup(root, 89).port("port")
+		if uid, system, ok := root.bootstrapDomain(name); !ok || system || uid != 89 {
+			t.Fatalf("root lookup: uid %d system=%t known=%t", uid, system, ok)
+		}
+		other := siblingProcess(t, p, 89)
+		own := lookup(other, 89).port("port")
+		if other.names[own].port != root.names[name].port {
+			t.Fatal("one user received two domains")
+		}
+		root.releaseSend(name)
+		if _, _, ok := root.bootstrapDomain(name); ok {
+			t.Fatal("deallocated right still resolves")
+		}
+		if again := lookup(other, 89).port("port"); again != own {
+			t.Fatal("another client releasing its right changed the domain")
 		}
 	})
 }

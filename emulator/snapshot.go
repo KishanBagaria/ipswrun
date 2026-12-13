@@ -1398,6 +1398,8 @@ type snapshotMachine struct {
 	AuditNext         uint32
 	LoginAudit        uint32
 	AuditPorts        map[uint32]uint32
+	UserBootstraps    map[uint32]uint32
+	SystemBootstrap   uint32
 	JobHandles        map[uint32]xpcUUIDValue
 	LabelHandles      map[string]xpcUUIDValue
 	JobMonitors       map[uint32][]uint32
@@ -1992,6 +1994,8 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		AuditNext:         m.auditNext,
 		LoginAudit:        m.loginAudit,
 		AuditPorts:        map[uint32]uint32{},
+		UserBootstraps:    map[uint32]uint32{},
+		SystemBootstrap:   e.portID(m.systemBootstrap),
 		JobHandles:        map[uint32]xpcUUIDValue{},
 		JobMonitors:       map[uint32][]uint32{},
 		Marks:             cloneValues(m.marks, maps.Clone),
@@ -2165,6 +2169,9 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 				Info: snapAuditInfo{Auid: ai.auid, Port: ai.port, Kind: ai.kind, Addr: ai.addr, Flags: ai.flags},
 			})
 		}
+	}
+	for uid, q := range m.userBootstraps {
+		sm.UserBootstraps[uid] = e.portID(q)
 	}
 	for sid, q := range m.auditPorts {
 		sm.AuditPorts[sid] = e.portID(q)
@@ -4808,6 +4815,11 @@ func (d *snapDecoder) decode() error {
 	for _, ai := range sm.AuditSessions {
 		v := auditInfo{auid: ai.Info.Auid, port: ai.Info.Port, kind: ai.Info.Kind, addr: ai.Info.Addr, flags: ai.Info.Flags}
 		m.auditSessions[ai.ID] = &v
+	}
+	m.systemBootstrap = d.port(sm.SystemBootstrap)
+	m.userBootstraps = make(map[uint32]*port)
+	for uid, id := range sm.UserBootstraps {
+		m.userBootstraps[uid] = d.port(id)
 	}
 	for sid, pid := range sm.AuditPorts {
 		m.auditPorts[sid] = d.port(pid)

@@ -86,12 +86,14 @@ type Machine struct {
 	stepping     bool                           // a thread of the running process is on the CPU now, and not between two turns
 	asked        map[string]bool                // the services that were looked for among the build's own, once each
 	// The user's domain of launchd: the agents' services, and which were looked for (see userDomain).
-	userServices map[string]*service
-	askedOfUser  map[string]bool
-	replaced     []*Process // processes that are no longer among procs, to be closed with them
-	deferred     []func()   // what a system call left to be done between stretches of emulation (see spawn.go)
-	login        *Process   // the user's login, while the run's first program waits for it (login.go)
-	loginVerb    string
+	userServices    map[string]*service
+	userBootstraps  map[uint32]*port
+	systemBootstrap *port
+	askedOfUser     map[string]bool
+	replaced        []*Process // processes that are no longer among procs, to be closed with them
+	deferred        []func()   // what a system call left to be done between stretches of emulation (see spawn.go)
+	login           *Process   // the user's login, while the run's first program waits for it (login.go)
+	loginVerb       string
 	// The sandbox profiles the kernel has by name, once its kernelcache has been read for them
 	// (see kernelprofiles.go), or why they could not be.
 	profiles             []string
