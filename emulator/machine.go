@@ -115,6 +115,8 @@ type Machine struct {
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	overrides            launchOverrides        // launchd settings at boot
 	intervalJobs         []intervalJob
+	calendarJobs         []calendarJob
+	calendarZone         *time.Location
 	keepAlive            map[string]LoadedJob // selected KeepAlive jobs with exit triggers by domain and label
 	loadedStarted        bool                 // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process           // exited SubmitJob processes awaiting relaunch
@@ -337,6 +339,7 @@ type Job struct {
 // LoadedJob describes startup and exit triggers for a selected launchd job.
 type LoadedJob struct {
 	StartInterval time.Duration
+	calendar      any  // StartCalendarInterval dictionary or array
 	KeepAlive     bool // evaluate restarts after exit, even without a waiting client
 	waitForDemand bool // no implicit first launch
 	Label         string
@@ -358,8 +361,13 @@ func (m *Machine) startLoaded() {
 	}
 	for _, job := range jobs {
 		key := jobKey(job.Label, job.Agent)
-		if job.Start == nil && (job.KeepAlive || job.StartInterval > 0) {
+		if job.Start == nil && (job.KeepAlive || job.StartInterval > 0 || job.calendar != nil) {
 			stopf("recurring job %q requires Start", job.Label)
+		}
+		if job.calendar != nil {
+			if err := m.addCalendarJob(job, time.Time{}); err != nil {
+				stopKind(StopUnimplemented, "launchd calendar for %s: %v", job.Label, err)
+			}
 		}
 		if job.StartInterval > 0 {
 			m.intervalJobs = append(m.intervalJobs, intervalJob{job, m.clock.now().Add(job.StartInterval)})
@@ -693,6 +701,12 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		for i := range m.intervalJobs {
 			if j := &m.intervalJobs[i]; jobKey(j.Label, j.Agent) == key {
 				j.due = time.Time{}
+			}
+		}
+		// Another trigger can satisfy a calendar launch waiting on the throttle.
+		for i := range m.calendarJobs {
+			if j := &m.calendarJobs[i]; j.throttled && jobKey(j.Label, j.Agent) == key {
+				j.arm(m.clock.now().In(m.calendarZone))
 			}
 		}
 		if m.eventJobs[key] != nil {
@@ -1131,6 +1145,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 	}
 	until = earlier(until, m.startActivationJobs(now))
 	until = earlier(until, m.startIntervalJobs(now))
+	until = earlier(until, m.startCalendarJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
 	many := m.multiCore()

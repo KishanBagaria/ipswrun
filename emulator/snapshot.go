@@ -1479,6 +1479,7 @@ type snapshotMachine struct {
 	Overrides      launchOverrides
 	KeepAliveKeys  []string
 	IntervalDue    map[string]int64
+	CalendarJobs   map[string]int64 // relative throttle delay or noSnapTime for a wall-clock schedule
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2309,6 +2310,18 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 		sm.IntervalDue = make(map[string]int64, len(m.intervalJobs))
 		for _, j := range m.intervalJobs {
 			sm.IntervalDue[jobKey(j.Label, j.Agent)] = e.relTime(j.due)
+		}
+	}
+	// Calendar dates belong to the restored wall clock. Only a launch
+	// already waiting for its throttle has a relative deadline.
+	if len(m.calendarJobs) != 0 {
+		sm.CalendarJobs = make(map[string]int64, len(m.calendarJobs))
+		for _, j := range m.calendarJobs {
+			var pending time.Time
+			if j.throttled || !j.due.After(e.snapNow) {
+				pending = j.due
+			}
+			sm.CalendarJobs[jobKey(j.Label, j.Agent)] = e.relTime(pending)
 		}
 	}
 	for _, j := range m.pathJobs {
@@ -5103,7 +5116,7 @@ func (d *snapDecoder) decode() error {
 			m.socketJobs[s] = job
 		}
 	}
-	if len(sm.KeepAliveKeys) != 0 || len(sm.IntervalDue) != 0 {
+	if len(sm.KeepAliveKeys) != 0 || len(sm.IntervalDue) != 0 || len(sm.CalendarJobs) != 0 {
 		load := m.cfg.allAtLoad
 		if load == nil {
 			load = m.cfg.AtLoad
@@ -5118,12 +5131,20 @@ func (d *snapDecoder) decode() error {
 		m.keepAlive = make(map[string]LoadedJob)
 		for _, job := range jobs {
 			key := jobKey(job.Label, job.Agent)
+			if pending, ok := sm.CalendarJobs[key]; ok && job.calendar != nil && job.Start != nil {
+				if err := m.addCalendarJob(job, d.absTime(pending)); err != nil {
+					return err
+				}
+			}
 			if due, ok := sm.IntervalDue[key]; ok && job.StartInterval > 0 && job.Start != nil {
 				m.intervalJobs = append(m.intervalJobs, intervalJob{job, d.absTime(due)})
 			}
 			if job.KeepAlive && job.Start != nil && slices.Contains(sm.KeepAliveKeys, key) {
 				m.keepAlive[key] = job
 			}
+		}
+		if len(m.calendarJobs) != len(sm.CalendarJobs) {
+			return errors.New("cannot restore all StartCalendarInterval jobs")
 		}
 		if len(m.intervalJobs) != len(sm.IntervalDue) {
 			return errors.New("cannot restore all StartInterval jobs")

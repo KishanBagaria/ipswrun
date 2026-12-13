@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 270 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 752 sites across 126 files |
+| Structured `// limit(...)` annotations | 271 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -131,6 +131,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/ledger.go`](emulator/ledger.go) | 4 | unimplemented |
 | [`emulator/localsockets.go`](emulator/localsockets.go) | 4 | unimplemented |
 | [`emulator/mach.go`](emulator/mach.go) | 5 | unimplemented |
+| [`emulator/machine.go`](emulator/machine.go) | 1 | stopKind |
 | [`emulator/manymessages.go`](emulator/manymessages.go) | 4 | unimplemented |
 | [`emulator/memoryowner.go`](emulator/memoryowner.go) | 2 | unimplemented |
 | [`emulator/mempriority.go`](emulator/mempriority.go) | 2 | unimplemented |
@@ -1170,6 +1171,15 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
+<summary><code>emulator/machine.go</code> (1)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.startLoaded` | `stopKind` | launchd calendar for %s: %v |
+
+</details>
+
+<details>
 <summary><code>emulator/manymessages.go</code> (4)</summary>
 
 | Function | Kind | Message |
@@ -2153,6 +2163,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Dictionary flags follow the macOS launchd parser. Only a true entry was measured with a native subscriber. |
 | `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS. |
 | `unmeasured` | [`emulator/launchd_static.go`](emulator/launchd_static.go) | Launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent. |
+| `unmeasured` | [`emulator/launchdcalendar.go`](emulator/launchdcalendar.go) | Calendar agents on iOS and daemons follow macOS Aqua. Midnight for Day without Hour, the first day for Month without Day, and skipped/repeated DST minutes have not been measured at the boundary. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents. |
 | `unmeasured` | [`emulator/launchdenv.go`](emulator/launchdenv.go) | iOS uses the macOS jetsam environment precedence. MallocMaxMagazines and MallocLargeCache conversions follow the launchd binary. |

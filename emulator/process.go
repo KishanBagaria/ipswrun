@@ -344,7 +344,7 @@ type Config struct {
 	launchService func(name, protocol string) (uint16, bool, error) // TCP and UDP service names from the release
 	// MatchJobs selects jobs for I/O Registry and publisher launch events.
 	MatchJobs func() ([]MatchJob, error)
-	// AtLoad selects RunAtLoad, StartInterval and KeepAlive jobs when the first program starts.
+	// AtLoad selects RunAtLoad, StartInterval, StartCalendarInterval and KeepAlive jobs when the first program starts.
 	AtLoad    func() ([]LoadedJob, error)
 	allAtLoad func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
 	// PathJobs selects jobs with PathState, QueueDirectories, WatchPaths or OtherJobEnabled conditions.

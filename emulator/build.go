@@ -2173,9 +2173,10 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				keep, wait := job.restartPolicy(embedded)
 				seconds, _ := plistInt(job.raw["StartInterval"])
 				interval := time.Duration(uint32(seconds)) * time.Second
-				if job.RunAtLoad || keep || interval != 0 {
+				calendar := job.raw["StartCalendarInterval"]
+				if job.RunAtLoad || keep || interval != 0 || calendar != nil {
 					list = append(list, LoadedJob{
-						KeepAlive: keep, StartInterval: interval, waitForDemand: wait || !keep && !job.RunAtLoad,
+						KeepAlive: keep, StartInterval: interval, calendar: calendar, waitForDemand: wait || !keep && !job.RunAtLoad,
 						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
 						Start: func() (*Guest, error) { return guestOf(job) },
 					})
