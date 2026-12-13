@@ -382,6 +382,7 @@ setgroups	tests/kernel/system	macos	--root
 openbyid	tests/kernel/files	macos
 domains	tests/kernel/system	macos
 machoptions	tests/kernel/system	macos,ios	--on-demand 'com.apple.deviceconfigurationd.*'
+fseventsactivation	tests/kernel/system	macos,ios	-- --guest-only
 machrestart	tests/kernel/system	macos	-- --guest-only
 machrestart	tests/kernel/system	ios	--root -- --guest-only
 jobattrs	tests/kernel/system	macos

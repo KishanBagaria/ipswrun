@@ -2579,6 +2579,7 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 // providers in each domain. iOS preferences also use the system daemon.
 var alwaysOnDemand = []string{
 	"com.apple.bsd.dirhelper",
+	"com.apple.FSEvents",
 	"com.apple.containermanagerd",
 	"com.apple.containermanagerd.system",
 	"com.apple.system.notification_center",
