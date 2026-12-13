@@ -237,8 +237,8 @@ func (k *kextHost) sleepKernelThread(event uint64, what string) {
 
 // wakeKernelThreads is thread_wakeup_prim(event, one_thread, result), which IOLockWakeup
 // calls with THREAD_AWAKENED: the threads asleep on the event, or the first of them, are to run.
-func (k *kextHost) wakeKernelThreads(event uint64, one bool, result uint64) bool {
-	woke := false
+func (k *kextHost) wakeKernelThreads(event uint64, one bool, result uint64) uint64 {
+	var woke uint64
 	for _, f := range k.inPlace {
 		w := f.w
 		switch {
@@ -248,16 +248,17 @@ func (k *kextHost) wakeKernelThreads(event uint64, one bool, result uint64) bool
 		default:
 			continue
 		}
-		w.woken, w.result, woke = true, result, true
+		w.woken, w.result = true, result
+		woke++
 		if one {
-			return true
+			return woke
 		}
 	}
 	for _, t := range k.kernelThreads {
 		if !k.wakeKernelThread(t, event, result) {
 			continue
 		}
-		woke = true
+		woke++
 		if one {
 			break
 		}
@@ -280,10 +281,11 @@ func (k *kextHost) wakeKernelThread(t *kextKernelThread, event, result uint64) b
 	return true
 }
 
+const kernNotWaiting = 48 // mach/kern_return.h
+
 // kpiThreadWakeupThread is thread_wakeup_thread(event, thread): the thread is woken if it waits
 // on the event; KERN_SUCCESS when it did, KERN_NOT_WAITING when it did not.
 func kpiThreadWakeupThread(k *kextHost) {
-	const kernNotWaiting = 4
 	for _, t := range k.kernelThreads {
 		if t.obj == k.x(1) && k.wakeKernelThread(t, k.x(0), 0) {
 			k.setX(0, 0)
@@ -498,8 +500,7 @@ func kpiIOLockWakeup(k *kextHost) {
 // kpiThreadWakeupPrim is thread_wakeup_prim(event, one_thread, result): KERN_SUCCESS when a
 // thread was woken, KERN_NOT_WAITING when none slept on the event.
 func kpiThreadWakeupPrim(k *kextHost) {
-	const kernNotWaiting = 4
-	if k.wakeKernelThreads(k.x(0), k.x(1)&0xff != 0, k.x(2)&0xffffffff) {
+	if k.wakeKernelThreads(k.x(0), k.x(1)&0xff != 0, k.x(2)&0xffffffff) != 0 {
 		k.setX(0, 0)
 		return
 	}

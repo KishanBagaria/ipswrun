@@ -260,6 +260,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiSetAsyncReference64Task":             kpiSetAsyncReference64Task,
 	"kpiCommandGateInit":                     kpiCommandGateInit,
 	"kpiThreadCallLaterInternal":             kpiThreadCallLaterInternal,
+	"kpiWaitqWakeAll":                        kpiWaitqWakeAll,
 	"kpiWaitqWakeupNThreads":                 kpiWaitqWakeupNThreads,
 	"kpiSemaphoreWaitInternal":               kpiSemaphoreWaitInternal,
 	"kpiPRNGGenerate":                        kpiPRNGGenerate,

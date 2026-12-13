@@ -1504,7 +1504,7 @@ func kpiOSLogStripped(k *kextHost) {
 	k.setX(0, 0)
 }
 func kpiReturnOne(k *kextHost)        { k.setX(0, 1) }
-func kpiReturnNotWaiting(k *kextHost) { k.setX(0, 10) } // KERN_NOT_WAITING
+func kpiReturnNotWaiting(k *kextHost) { k.setX(0, kernNotWaiting) } // KERN_NOT_WAITING
 func kpiReturnMinusOne(k *kextHost)   { k.setX(0, ^uint64(0)) }
 func kpiLockNoop(k *kextHost)         { k.setX(0, 0) }
 func kpiIdentityArg0(k *kextHost)     { /* x0 already set */ }
@@ -4376,7 +4376,7 @@ func kpiSemaphoreDestroy(k *kextHost) {
 func kpiSemaphoreSignal(k *kextHost) {
 	// semaphore_signal(semaphore_t semaphore) -> kern_return_t
 	sem := k.x(0)
-	if sem != 0 && !k.wakeKernelThreads(sem, true, 0) {
+	if sem != 0 && k.wakeKernelThreads(sem, true, 0) == 0 {
 		k.semaphores[sem]++
 	}
 	k.setX(0, 0)
@@ -4405,6 +4405,18 @@ func kpiSemaphoreWait(k *kextHost) {
 	k.sleepKernelThread(sem, "semaphore_wait")
 }
 
+// limit(source-only): waitq_wakeup64_all on the global event queues follows XNU's waitq.c. Its result has not been measured inside a live kernel.
+func kpiWaitqWakeAll(k *kextHost) {
+	if k.x(3)&0xffffffff != 0 || k.x(1) == 0 {
+		stopKind(StopUnimplemented, "kext waitq_wakeup64_all event %#x, flags %#x\n%s", k.x(1), k.x(3), k.backtrace())
+	}
+	if k.wakeKernelThreads(k.x(1), false, k.x(2)&0xffffffff) != 0 {
+		k.setX(0, 0)
+	} else {
+		k.setX(0, kernNotWaiting)
+	}
+}
+
 // kpiWaitqWakeupNThreads is waitq_wakeup64_nthreads(waitq, event, result, flags, nthreads):
 // how many threads waiting on the event it woke, one or all.
 func kpiWaitqWakeupNThreads(k *kextHost) {
@@ -4412,11 +4424,7 @@ func kpiWaitqWakeupNThreads(k *kextHost) {
 	if n != 1 && n != -1 {
 		stopKind(StopUnimplemented, "kext waitq_wakeup64_nthreads of %d threads\n%s", n, k.backtrace())
 	}
-	if k.wakeKernelThreads(k.x(1), n == 1, k.x(2)&0xffffffff) {
-		k.setX(0, 1)
-		return
-	}
-	k.setX(0, 0)
+	k.setX(0, k.wakeKernelThreads(k.x(1), n == 1, k.x(2)&0xffffffff))
 }
 
 func kpiSemaphoreWaitInternal(k *kextHost) {

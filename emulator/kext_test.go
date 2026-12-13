@@ -1961,3 +1961,52 @@ func TestStrippedFramedZoneCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestKextWaitqWake(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		const event = 42
+		first := &kextKernelThread{sleeping: true, event: event}
+		second := &kextKernelThread{asserted: event}
+		other := &kextKernelThread{sleeping: true, event: event + 1}
+		k.kernelThreads = []*kextKernelThread{first, second, other}
+		k.setX(1, event)
+		k.setX(2, 2)
+		k.setX(3, 0)
+		kpiWaitqWakeAll(k)
+		if k.x(0) != 0 || first.sleeping || !second.woken || !other.sleeping || first.wakeResult != 2 || second.wakeResult != 2 {
+			t.Error("wake-all should deliver the result to each waiter on the event")
+		}
+		kpiWaitqWakeAll(k)
+		if k.x(0) != 48 {
+			t.Errorf("empty queue returned %d, want KERN_NOT_WAITING", k.x(0))
+		}
+		first.sleeping, second.asserted, second.woken = true, event, false
+		k.setX(4, 0xffffffff)
+		kpiWaitqWakeupNThreads(k)
+		if k.x(0) != 2 {
+			t.Errorf("wake count %d, want 2", k.x(0))
+		}
+	})
+}
+
+func TestStrippedWaitqWakeAll(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		const fn = kextImageBase + 0x10000
+		s := &strippedIdx{k: k, kTextStart: fn}
+		k.mapZero(fn, pageSize, protAll)
+		k.write(fn, le32(
+			0x34000081,                         // cbz w1, all
+			0xaa0803e1, 0x52800003, 0x14000008, // event, flags, tail to wake-one
+			0xaa0803e1, 0x52800003, 0x1400000c, // event, flags, tail to wake-all
+		))
+		if !s.waitqWakeAll(fn+24) || s.waitqWakeAll(fn+12) {
+			t.Error("wake-all must be the tail call selected by one_thread == 0")
+		}
+		k.write(fn+16, le32(0xaa0903e1))
+		if s.waitqWakeAll(fn + 24) {
+			t.Error("different event arguments must not match")
+		}
+	})
+}

@@ -1819,6 +1819,37 @@ func (s *strippedIdx) framedZoneCheck(fn, call uint64) bool {
 	return false
 }
 
+// In XNU before waitq_wakeup64_nthreads, thread_wakeup_prim branches
+// on one_thread (w1) and tail calls two different waitq functions. Both
+// pass the same event in x1 and WAITQ_WAKEUP_DEFAULT in w3. The zero
+// branch is waitq_wakeup64_all.
+func (s *strippedIdx) waitqWakeAll(call uint64) bool {
+	if _, tail, _ := decodeBranch(call, s.u32(call)); !tail {
+		return false
+	}
+	for pc := call - 4; pc >= s.kTextStart && pc+80 >= call; pc -= 4 {
+		w := s.u32(pc)
+		if w&0xff00001f != 0x34000001 {
+			continue
+		}
+		all := pc + uint64(w>>5&0x7ffff)*4
+		one := pc + 4
+		if all <= one+8 || all >= call || call-all != all-4-one {
+			continue
+		}
+		if _, tail, _ := decodeBranch(all-4, s.u32(all-4)); !tail {
+			continue
+		}
+		if s.u32(one)&0xffe0ffff != 0xaa0003e1 || s.u32(one+4) != 0x52800003 {
+			continue
+		}
+		if bytes.Equal(s.k.read(one, all-one-4), s.k.read(all, call-all)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *strippedIdx) resolveAllocatorsAndLocks() {
 	k := s.k
 	kb := s.kernB
@@ -1933,8 +1964,8 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				return true
 			}
 			var regs [32]uint64
-			var saw8080, saw4084 bool
-			var kmapCandidate uint64
+			var saw4084 bool
+			var globals [32]uint64
 			for i := range 120 {
 				pc := fn + uint64(i*4)
 				if !s.mapped4(pc) {
@@ -1947,20 +1978,31 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 				if rd, page, ok := decodeADRP(pc, w); ok {
 					regs[rd] = page
 				} else if rd, rn, off, ok := decodeLDRU64(w); ok {
-					if rd == 0 && regs[rn] != 0 {
-						kmapCandidate = regs[rn] + off
+					globals[rd] = 0
+					if regs[rn] != 0 {
+						globals[rd] = regs[rn] + off
 					}
-				} else if w == 0x52901003 {
-					saw8080 = true
+				} else if w&0xffe0ffe0 == 0xaa0003e0 { // mov xd, xn
+					globals[w&31] = globals[w>>16&31]
 				} else if w == 0x52881084 {
 					saw4084 = true
 				} else if isBL, _, dst := decodeBranch(pc, w); isBL {
-					if saw8080 {
-						k.patchAddr(dst, "_kmem_alloc_guard_stripped", kpiKmemAllocGuard)
-						if kmapCandidate != 0 {
-							k.registerSymbol("_kernel_map", kmapCandidate)
+					// OSSerialize passes kernel_map either directly or via a
+					// saved register. Check the mask, flags and guard arguments
+					// and the store of kmr_address, independent of flag values.
+					if globals[0] != 0 && i >= 3 && s.u32(pc-12) == 0xd2800002 &&
+						s.u32(pc-8)&0xffe0001f == 0x52800003 && s.u32(pc-4) == 0xd2800005 {
+						for j := 1; j <= 6; j++ {
+							at := pc + uint64(j*4)
+							if !s.mapped4(at) || isReturnInsn(s.u32(at)) {
+								break
+							}
+							if s.u32(at)&0xffc0001f == 0xf9000001 {
+								k.patchAddr(dst, "_kmem_alloc_guard_stripped", kpiKmemAllocGuard)
+								k.registerSymbol("_kernel_map", globals[0])
+								break
+							}
 						}
-						saw8080 = false
 					} else if saw4084 {
 						k.patchAddr(dst, "_kmem_realloc_guard_stripped", kpiKmemReallocGuard)
 						saw4084 = false
@@ -2148,8 +2190,12 @@ func (s *strippedIdx) resolveAllocatorsAndLocks() {
 			}
 			seen[fn] = true
 			for _, c := range kb.callers[fn] {
+				if s.waitqWakeAll(c) {
+					k.patchAddr(fn, "_waitq_wakeup64_all_stripped", kpiWaitqWakeAll)
+					break
+				}
 				if c >= s.kTextStart+8 && s.u32(c-8) == 0x52800003 && s.u32(c-4) == 0x12800004 {
-					k.patchAddr(fn, "_waitq_wakeup64_all_stripped", kpiReturnZero)
+					k.patchAddr(fn, "_waitq_wakeup64_nthreads_stripped", kpiWaitqWakeupNThreads)
 					break
 				}
 			}
@@ -2960,7 +3006,7 @@ func (s *strippedIdx) resolveVMCopies(code []byte) {
 func (s *strippedIdx) resolveMetaFactories() {
 	k := s.k
 	want := map[uint64]string{}
-	for _, name := range []string{"IOBufferMemoryDescriptor", "IOCommandGate", "OSNumber", "OSArray", "OSData"} {
+	for _, name := range []string{"IOBufferMemoryDescriptor", "IOCommandGate", "OSNumber", "OSArray", "OSData", "OSDictionary"} {
 		if cls := s.classes[name]; cls != nil && cls.metaAddr != 0 {
 			want[cls.metaAddr] = name
 		}
@@ -3006,6 +3052,38 @@ func (s *strippedIdx) resolveMetaFactories() {
 			}
 		}
 		return s0, s1, hasVCall
+	}
+	// Stripped libkern may inline OSDictionary::withCapacity in
+	// IORegistryEntry::initialize. The standalone factory saves the
+	// capacity from x0 and passes it as x1 to the second virtual call,
+	// after allocating through the metaclass.
+	if k.symByName["__ZN12OSDictionary12withCapacityEj"] == 0 {
+		var factory uint64
+		for _, pc := range xrefs["OSDictionary"] {
+			fn := s.funcEntryOf(pc)
+			if fn == 0 || pc-fn > 48 {
+				continue
+			}
+			if s0, s1, vcall := savedArgs(fn, pc); !s0 || s1 || !vcall {
+				continue
+			}
+			calls := 0
+			init := s.argsAtCalls(fn, func(from *[32]int) string {
+				calls++
+				if calls == 2 && from[1] == 0 {
+					return "init"
+				}
+				return ""
+			})
+			if init != "" {
+				if factory != 0 {
+					factory = 0
+					break
+				}
+				factory = fn
+			}
+		}
+		k.registerSymbol("__ZN12OSDictionary12withCapacityEj", factory)
 	}
 	if k.symByName["__ZN8OSNumber10withNumberEyj"] == 0 {
 		for _, pc := range xrefs["OSNumber"] {
@@ -3752,21 +3830,37 @@ func (s *strippedIdx) resolveBundleIOUserClients(b *strippedBundle, classes []*s
 		// Scan subclass vtable for IOUserClient::getTargetAndTrapForIndex (or a subclass override).
 		var trapSlot uint64
 		s.vtableSlots(cls.classVT, 14, 400, func(slot, fn uint64) bool {
-			hasStrX0, hasMul3 := false, false
+			hasStrX0, indexed := false, false
+			var stride, index [32]bool
+			index[2] = true
 			for j := range 24 {
 				pc := fn + uint64(j*4)
 				if !s.mapped4(pc) {
 					break
 				}
 				w := s.u32(pc)
+				if isReturnInsn(w) {
+					break
+				}
 				if w == 0xF9000020 {
 					hasStrX0 = true
 				}
-				if w == 0x8B090529 { // add x9, x9, x9, lsl #1
-					hasMul3 = true
+				// An IOExternalTrap is three words. The index can be
+				// tripled for a scaled load, or multiplied directly by
+				// the 24-byte stride in a multiply-add.
+				switch {
+				case w == 0x8B090529: // add x9, x9, x9, lsl #1
+					indexed = true
+				case w&0xffffffe0 == 0x2a0203e0: // mov wN, w2
+					index[w&31] = true
+				case w&0x7fffffe0 == 0x52800300: // mov wN/xN, #24
+					stride[w&31] = true
+				case w&0xffe08000 == 0x9ba00000: // umaddl xd, wn, wm, xa
+					n, m := w>>5&31, w>>16&31
+					indexed = indexed || index[n] && stride[m] || index[m] && stride[n]
 				}
 			}
-			if hasStrX0 && hasMul3 {
+			if hasStrX0 && indexed {
 				trapSlot = slot
 				if s.inKernelText(fn) && k.symByName["__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej"] == 0 {
 					k.registerSymbol("__ZN12IOUserClient24getTargetAndTrapForIndexEPP9IOServicej", fn)
@@ -4170,6 +4264,53 @@ func (s *strippedIdx) tellThreadCallAllocators() {
 
 // ---- Stage 4b: Family & Kext-Specific Structural Anchors ----
 
+// Some kernel builds inline both lck_mtx_alloc_init and lck_mtx_free
+// into IOLockAlloc/Free. The latter destroys the lock, then tail-calls
+// the typed free with the allocator's view and the saved lock pointer.
+func (s *strippedIdx) resolveInlineLockFree(b *strippedBundle) {
+	alloc := s.k.symByName["_IOLockAlloc"]
+	if alloc == 0 {
+		return
+	}
+	calls := s.scanFuncBLs(alloc, 20)
+	if len(calls) == 0 {
+		return
+	}
+	view := s.addressIn(0, calls[0].pc)
+	if view == 0 {
+		return
+	}
+	for _, fn := range b.gotTargets {
+		if !s.inKernelText(fn) || !isPrologueStart(s.u32(fn)) {
+			continue
+		}
+		var saved uint32
+		var destroyed, passed bool
+		for pc := fn; pc < fn+96 && s.mapped4(pc); pc += 4 {
+			w := s.u32(pc)
+			if isReturnInsn(w) || (pc > fn && isPrologueStart(w)) {
+				break
+			}
+			if w&0xffffffe0 == 0xaa0003e0 && !destroyed {
+				saved = w & 31
+			}
+			if destroyed && w == 0xaa0003e1|saved<<16 {
+				passed = true
+			}
+			bl, tail, _ := decodeBranch(pc, w)
+			if bl {
+				destroyed = saved >= 19 && saved <= 28
+			}
+			if tail {
+				if passed && s.addressIn(0, pc) == view {
+					s.k.patchAddr(fn, "_IOLockFree_inline", kpiLockFree)
+				}
+				break
+			}
+		}
+	}
+}
+
 func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 	k := s.k
 	svcCls := s.classes["IOService"]
@@ -4495,6 +4636,8 @@ func (s *strippedIdx) resolveIOSurfaceBundle(b *strippedBundle) {
 			}
 		}
 	}
+
+	s.resolveInlineLockFree(b)
 
 	// 8. IOSurfaceRoot::start -> IOService::registerService, thread_call_*, IOWorkLoop, eventSourceMethods.
 	if surfStart != 0 && svcCls != nil && svcCls.classVT != 0 {
