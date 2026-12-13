@@ -268,6 +268,7 @@ func RunFromSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*Machine, *
 		}
 		mainGuest, rerr := pb.readSystem(Guest{
 			Executable: run.Executable,
+			Dir:        run.Dir,
 			Args:       run.Args,
 			Env:        pb.env,
 			Services:   run.Services,

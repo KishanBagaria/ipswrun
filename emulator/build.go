@@ -41,7 +41,25 @@ var cacheLocations = []struct{ volume, dir string }{
 // BaseEnv sets the guest's home and temporary directory. Leave preference
 // routing to CoreFoundation and the release's cfprefsd.
 func BaseEnv(home string) []string {
-	return []string{"MallocNanoZone=0", "HOME=" + home, "TMPDIR=" + home + "/tmp/"}
+	env := []string{"MallocNanoZone=0", "HOME=" + home, "TMPDIR=" + home + "/tmp/"}
+	if home == GuestHome {
+		// getconf PATH on macOS. A command started from a shell inherits
+		// a search path even when invoked by its absolute name.
+		env = append(env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+	}
+	return env
+}
+
+func guestEnv(home string, changes []string) []string {
+	env := BaseEnv(home)
+	for _, change := range changes {
+		name, _, set := strings.Cut(change, "=")
+		env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") })
+		if set {
+			env = append(env, change)
+		}
+	}
+	return env
 }
 
 // ClosedSystem is what a guest may read from the build's system volume when narrowed with --system minimal:
@@ -68,6 +86,7 @@ type Run struct {
 	DataBase   string   // optional read-only base data volume layered beneath Data as a copy-on-write overlay
 	Services   []string // the Mach services the guest provides: the names it may check in with launchd
 	Executable string   // host path of the guest Mach-O (arm64, linked against the cache), or with SystemPrefix its path in the build
+	Dir        string   // initial working directory of the main guest (default /)
 	Args       []string // guest arguments after argv[0]
 	Root       bool     // the guest runs as root, as one started with sudo does
 	// Daemons are more guests, started beside it to provide services: as root, as a daemon of
@@ -515,14 +534,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return entry.File, false, nil
 	}
 
-	env := BaseEnv(HomeOf(cache.Platform))
-	for _, change := range run.Env {
-		if name, _, set := strings.Cut(change, "="); set {
-			env = append(env, change)
-		} else {
-			env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") })
-		}
-	}
+	env := guestEnv(HomeOf(cache.Platform), run.Env)
 	logsIn := LogsIn(image.Device(), cache.Platform)
 	// Restore launchd's boot state before rebuilding any of its indexes.
 	overrides := &launchOverrides{}
@@ -889,7 +901,7 @@ func RunBuild(image *rangefs.Image, run Run) (*Machine, *dyldcache.Cache, error)
 	if err != nil {
 		return nil, pb.cache, err
 	}
-	guests := []Guest{{Executable: run.Executable, Args: run.Args, Env: pb.env, Services: run.Services, Root: run.Root}}
+	guests := []Guest{{Executable: run.Executable, Dir: run.Dir, Args: run.Args, Env: pb.env, Services: run.Services, Root: run.Root}}
 	for _, d := range run.Daemons {
 		d.Env = pb.env
 		guests = append(guests, d)

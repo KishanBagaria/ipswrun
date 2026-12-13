@@ -413,3 +413,26 @@ func TestSysctlLimitWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestGuestSearchPath(t *testing.T) {
+	for _, tc := range []struct {
+		home    string
+		changes []string
+		want    string
+	}{
+		{GuestHome, nil, "PATH=/usr/bin:/bin:/usr/sbin:/sbin"},
+		{GuestHome, []string{"PATH=/bin", "PATH=/usr/bin"}, "PATH=/usr/bin"},
+		{GuestHome, []string{"PATH"}, ""},
+		{GuestHomeIOS, nil, ""},
+	} {
+		var got []string
+		for _, e := range guestEnv(tc.home, tc.changes) {
+			if strings.HasPrefix(e, "PATH=") {
+				got = append(got, e)
+			}
+		}
+		if strings.Join(got, ",") != tc.want {
+			t.Errorf("%s %v: got %v, want %q", tc.home, tc.changes, got, tc.want)
+		}
+	}
+}

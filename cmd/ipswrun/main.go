@@ -499,6 +499,7 @@ type runOptions struct {
 	Backend                 emulator.Backend
 	CPUs                    int
 	Unicorn, Cache, Device  string
+	Dir                     string
 	Home, Report, Data      string // may contain {build} and {version}
 	DataBase                string
 	Snapshot, SaveSnapshot  string
@@ -624,6 +625,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 		Backend:     o.Backend,
 		CPUs:        o.CPUs,
 		Unicorn:     o.Unicorn,
+		Dir:         o.Dir,
 		Home:        home,
 		Data:        data,
 		DataBase:    dataBase,
@@ -659,7 +661,7 @@ func (o *options) runOne(r release, label string) (out outcome) {
 	if saveSnapDir != "" {
 		var warmGuest *emulator.Guest
 		if o.Guest != "" {
-			warmGuest = &emulator.Guest{Executable: o.Guest, Args: o.Args, Services: o.Services, Root: o.Root}
+			warmGuest = &emulator.Guest{Executable: o.Guest, Dir: o.Dir, Args: o.Args, Services: o.Services, Root: o.Root}
 		}
 		for _, svc := range o.WarmServices {
 			if !slices.Contains(runCfg.OnDemand, svc) && !slices.Contains(runCfg.OnDemand, "*") {
@@ -1265,6 +1267,7 @@ watchOS 26+.`)
 	dataBase := flag.String("data-base", "", "read-only host data volume directory layered beneath --data (or an ephemeral upper overlay) using copy-on-write; {build} and {version} in it become the release's")
 	snapshotPath := flag.String("snapshot", "", "load a warm machine snapshot saved by --save-snapshot instead of cold-booting; {build} and {version} in it become the release's")
 	saveSnapshotPath := flag.String("save-snapshot", "", "boot and warm daemons / kernel extensions (and optional guest), then save a reusable machine snapshot to this directory and exit; {build} and {version} in it become the release's")
+	dir := flag.String("cwd", "", "initial working directory of the main guest (default /, ~/ starts at the guest home)")
 	home := flag.String("home", "", "host directory the guest sees as its home, "+emulator.GuestHome+" ("+emulator.GuestHomeIOS+" on iOS, tvOS, visionOS and watchOS); {build} and {version} in it become the release's (default: a temporary one)")
 	var env, system, mountValues, services, daemonValues, agentValues, onDemand, hookValues, warmKexts, warmServices, traceProcs, traceKinds, stopOnExit list
 	flag.Var(&agentValues, "agent", "<service>[,<service>...]=<executable> [arguments]: another guest, started beside the first as the same user, that provides these Mach services to it; its executable may be a source file, as the first's may (repeatable)")
@@ -1590,7 +1593,7 @@ watchOS 26+.`)
 	if *live != 0 {
 		liveAt = fmt.Sprintf("127.0.0.1:%d", *live)
 	}
-	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
+	o := &options{runOptions: runOptions{Backend: backend, CPUs: *cpus, Unicorn: unicorn, Cache: *cache, Device: *device, Home: *home, Dir: *dir, Data: dataDir, DataBase: *dataBase, Snapshot: *snapshotPath, SaveSnapshot: *saveSnapshotPath, WarmKexts: expandedKexts, WarmServices: warmServices, NoData: noData, Report: *reportPath, Guest: guest, Args: guestArgs,
 		Env: env, System: system, Mounts: mounts, Hooks: hooks, Services: services, Daemons: daemons, Stream: *stream, Trace: *trace, TraceFilter: traceFilter, Missing: *missing, MissingServices: *missingServices, Offline: *offline, FastClock: *fastClock, Stop: stopConds, Screenshot: *screenshot, Network: *network, OnDemand: onDemand, Root: *root, Identity: *identity, Disk: *disk, RestoreDisk: *restoreDisk, Input: *input, Live: liveAt, Window: *window, Timeout: *timeout},
 		bisect: *bisect, jobs: *jobs, showStatus: showStatus, jsonOut: *jsonOut}
 	code, runErr := o.runAll(releases)

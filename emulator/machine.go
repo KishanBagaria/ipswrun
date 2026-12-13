@@ -298,6 +298,7 @@ type Machine struct {
 type Guest struct {
 	Executable string   // host path of the Mach-O (arm64, linked against the cache); for RunBuild, with SystemPrefix its path in the build
 	Image      []byte   // the Mach-O itself, if it is one of the build's and not a file of the host's: Executable is then its path in the guest
+	Dir        string   // initial guest directory, with ~/ relative to the guest home
 	Args       []string // after argv[0]
 	Env        []string // its whole environment
 	// Services are the Mach services it provides: the names it may check in with launchd, which
@@ -653,6 +654,14 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
 	p.groups = g.Groups
+	if dir := g.Dir; dir != "" {
+		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+			dir = m.user.home + "/" + rest
+		}
+		if errno := p.changeDirectory(dir); errno != 0 {
+			return nil, fmt.Errorf("chdir %q: guest errno %d", dir, -errno)
+		}
+	}
 	p.initialDomain = initialBootstrap(p.uid, g.Job, g.SystemSession)
 	if g.Image != nil {
 		p.raise(p.raisedBy(path))
