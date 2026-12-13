@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 41 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 738 sites across 122 files |
-| Structured `// limit(...)` annotations | 251 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 742 sites across 122 files |
+| Structured `// limit(...)` annotations | 252 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -115,7 +115,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kext_platform.go`](emulator/kext_platform.go) | 15 | stopKind |
 | [`emulator/kext_rpc.go`](emulator/kext_rpc.go) | 11 | stopKind |
 | [`emulator/kext_threads.go`](emulator/kext_threads.go) | 5 | stopKind |
-| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 10 | stopKind |
+| [`emulator/kext_vnodes.go`](emulator/kext_vnodes.go) | 14 | stopKind |
 | [`emulator/kext_zones.go`](emulator/kext_zones.go) | 6 | stopKind |
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
@@ -923,15 +923,19 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/kext_vnodes.go</code> (10)</summary>
+<summary><code>emulator/kext_vnodes.go</code> (14)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
+| `Machine.bindRestoreRoot` | `stopKind` | no IOMedia for restore volume |
+| `Machine.bindRestoreRoot` | `stopKind` | restore volume %s has no unique BSD device |
 | `kextHost.contextProc` | `stopKind` | kext host: a device is opened or asked for a context of the kernel's own making (%#x) |
-| `kextHost.deviceNode` | `stopKind` | kext host: a device node is found by its medium's properties, and the kernel's calls that read them are not all among its symbols |
+| `kextHost.deviceNode` | `stopKind` | kext host: cannot read the disk device number |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: /dev/%s (device %d, %d) has no entry in the kernel's device switch |
 | `kextHost.deviceSwitch` | `stopKind` | kext host: the kernel's device switch (%s) is not among its symbols |
 | `kextHost.kernelContext` | `stopKind` | kext host: the kernel's vfs_context_kernel is not among its symbols |
+| `kextHost.mediaProperty` | `stopKind` | kext host: cannot read disk property |
+| `kextHost.mediaString` | `stopKind` | kext host: cannot read disk string |
 | `kextHost.vnodeAt` | `stopKind` | kext %s of %#x, which is not a vnode the host made |
 | `kpiVfsContextUcred` | `stopKind` | kext vfs_context_ucred in a kernel thread: the kernel has no credential of its own here |
 | `kpiVnodeLookup` | `stopKind` | kext vnode_lookup(%q, flags %#x): the kernel has no files of its own here but the disks' device nodes |
@@ -2068,6 +2072,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Data and Preboot have no media on the restore system disk. This case was not measured on APFS. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | f_fssubtype is 1 on every APFS volume of a Mac (macOS 27.2.1); an iPhone's was not measured and is left 0. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | kern.maxfilesperproc uses XNU's normal boot defaults. The 8 GiB ceiling was measured on macOS, not on iOS or older releases. |

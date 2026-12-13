@@ -55,37 +55,21 @@ func (k *kextHost) deviceNode(path string) (uint64, *kextVnode) {
 	if raw, isRaw := strings.CutPrefix(name, "rdisk"); isRaw {
 		bsd, kind = "disk"+raw, vnodeChar
 	}
-	copyProp := k.symByName["__ZNK15IORegistryEntry12copyPropertyEPKc"]
-	str := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
 	num := k.symByName["__ZNK8OSNumber18unsigned32BitValueEv"]
-	if copyProp == 0 || str == 0 || num == 0 {
-		stopKind(StopUnimplemented, "kext host: a device node is found by its medium's properties, and the kernel's calls that read them are not all among its symbols")
-	}
-	property := func(obj uint64, key string, class ...string) uint64 {
-		c := k.allocCString(key)
-		defer k.free(c)
-		v := k.call(copyProp, obj, c)
-		if v != 0 && !slices.Contains(class, k.objectClassName(v)) {
-			k.releaseOSObject(v)
-			return 0
-		}
-		return v
+	if num == 0 {
+		stopKind(StopUnimplemented, "kext host: cannot read the disk device number")
 	}
 	for obj, registered := range k.registered {
 		if !registered {
 			continue
 		}
-		n := property(obj, "BSD Name", "OSString", "OSSymbol")
-		if n == 0 {
+		if k.mediaString(obj, "BSD Name") != bsd {
 			continue
 		}
-		is := k.cstr(k.call(str, n)) == bsd
-		k.releaseOSObject(n)
-		if !is {
-			continue
-		}
-		major, minor := property(obj, "BSD Major", "OSNumber"), property(obj, "BSD Minor", "OSNumber")
+		major, minor := k.mediaProperty(obj, "BSD Major", "OSNumber"), k.mediaProperty(obj, "BSD Minor", "OSNumber")
 		if major == 0 || minor == 0 {
+			k.releaseOSObject(major)
+			k.releaseOSObject(minor)
 			return 0, nil
 		}
 		v := &kextVnode{name: name, kind: kind, dev: uint32(k.call(num, major))<<24 | uint32(k.call(num, minor))&0xFFFFFF}
@@ -422,4 +406,55 @@ func kpiVfsContextUcred(k *kextHost) {
 	at := k.credFor(c.p)
 	k.unrefCred(at)
 	k.setX(0, at)
+}
+
+// mediaProperty copies a registry property of an expected type. The caller
+// releases the reference after reading it.
+func (k *kextHost) mediaProperty(obj uint64, key string, classes ...string) uint64 {
+	copyProp := k.symByName["__ZNK15IORegistryEntry12copyPropertyEPKc"]
+	if copyProp == 0 {
+		stopKind(StopUnimplemented, "kext host: cannot read disk property %s", key)
+	}
+	c := k.allocCString(key)
+	defer k.free(c)
+	v := k.call(copyProp, obj, c)
+	if v != 0 && !slices.Contains(classes, k.objectClassName(v)) {
+		k.releaseOSObject(v)
+		return 0
+	}
+	return v
+}
+
+func (k *kextHost) mediaString(obj uint64, key string) string {
+	str := k.symByName["__ZNK8OSString16getCStringNoCopyEv"]
+	if str == 0 {
+		stopKind(StopUnimplemented, "kext host: cannot read disk string %s", key)
+	}
+	v := k.mediaProperty(obj, key, "OSString", "OSSymbol")
+	if v == 0 {
+		return ""
+	}
+	defer k.releaseOSObject(v)
+	return k.cstr(k.call(str, v))
+}
+
+// bindRestoreRoot finds the exact volume that supplies the guest files.
+// The container also publishes a UUID and can share the volume's size.
+func (m *Machine) bindRestoreRoot() {
+	root := m.restoreRoot
+	want := uuidText([]byte(root.uuid))
+	for _, service := range m.matchKextService(nil, "IOMedia") {
+		s := service.(kextService)
+		if !strings.EqualFold(s.k.mediaString(s.obj, "UUID"), want) {
+			continue
+		}
+		name := s.k.mediaString(s.obj, "BSD Name")
+		if name == "" || strings.Contains(name, "/") || root.device != "" {
+			stopKind(StopUnimplemented, "restore volume %s has no unique BSD device", want)
+		}
+		root.device = "/dev/" + name
+	}
+	if root.device == "" {
+		stopKind(StopUnimplemented, "no IOMedia for restore volume %s", want)
+	}
 }

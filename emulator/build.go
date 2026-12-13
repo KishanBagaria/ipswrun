@@ -822,6 +822,7 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 // newMachine makes the machine for run on image, with its mounts and identity, and no process yet.
 func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, error) {
 	var disk *io.SectionReader
+	var root *volume
 	if run.RestoreDisk {
 		if run.Disk != "" {
 			return nil, errors.New("the machine has only one disk slot")
@@ -831,6 +832,13 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 		if err != nil {
 			return nil, fmt.Errorf("restore disk: %w", err)
 		}
+		info, err := image.SystemVolume()
+		if err != nil {
+			return nil, fmt.Errorf("restore volume: %w", err)
+		}
+		v := volumeOf("/")
+		v.device, v.name, v.uuid = "", info.Name, string(info.UUID[:])
+		root = &v
 	}
 	mounts, ownedOverlayDir, err := pb.prepareMounts(image, run)
 	if err != nil {
@@ -857,6 +865,7 @@ func (pb *preparedBuild) newMachine(image *rangefs.Image, run Run) (*Machine, er
 	if ownedOverlayDir != "" {
 		m.ownedDirs = append(m.ownedDirs, ownedOverlayDir)
 	}
+	m.restoreRoot = root
 	return m, nil
 }
 

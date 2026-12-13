@@ -13,6 +13,28 @@ import (
 	"github.com/blacktop/go-apfs/pkg/disk/gpt"
 )
 
+// SystemVolumeInfo identifies the APFS volume that supplies FileSystem.
+type SystemVolumeInfo struct {
+	UUID [16]byte
+	Name string
+}
+
+// SystemVolume returns the identity of the selected APFS volume, distinct
+// from that of the enclosing container or a volume group.
+func (m *Image) SystemVolume() (SystemVolumeInfo, error) {
+	if m.isOTA() || m.archive == nil {
+		return SystemVolumeInfo{}, errors.New("restore archive has no system volume superblock")
+	}
+	v, err := m.volume(FileSystem)
+	if err != nil {
+		return SystemVolumeInfo{}, err
+	}
+	if v.info.UUID == [16]byte{} || v.info.Name == "" {
+		return SystemVolumeInfo{}, errors.New("cannot determine APFS system volume identity")
+	}
+	return v.info, nil
+}
+
 // SystemDisk reads the unwrapped system disk image including its partition
 // table, if any. The caller has an independent cursor until Image.Close.
 // OTAs provide files rather than the sectors of a system disk.

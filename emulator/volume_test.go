@@ -45,3 +45,40 @@ func TestOneDataVolume(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreRootMounts(t *testing.T) {
+	p := testMountsProcess(t, "", []Mount{{Guest: "/private/tmp", Host: t.TempDir(), Data: true}})
+	other := testMountsProcess(t, "", nil)
+	root := volumeOf("/")
+	root.name, root.uuid, root.device = "Restore", "0123456789abcdef", "/dev/disk7s3"
+	p.m.restoreRoot = &root
+	for _, path := range []string{"/", "/System/Applications"} {
+		if got := p.volumeAt(path); got != root {
+			t.Errorf("%s volume = %+v, want %+v", path, got, root)
+		}
+	}
+	for _, path := range []string{preboot, dataMount, "/private/tmp/file"} {
+		if v := p.volumeAt(path); v.device != "" || v.uuid == root.uuid {
+			t.Errorf("%s incorrectly associated with media: %+v", path, v)
+		}
+	}
+	for _, v := range p.mounted() {
+		if v.mount == "/dev" {
+			continue
+		}
+		if got := p.volumeAt(v.mount); got != v {
+			t.Errorf("listed %+v, path returned %+v", v, got)
+		}
+		want := ""
+		if v.mount == "/" {
+			want = root.device
+		}
+		b := p.statfsAt(v.mount)
+		if string(b[1112:1112+len(want)+1]) != want+"\x00" || string(oldStatfs(b)[209:209+len(want)+1]) != want+"\x00" {
+			t.Errorf("%s: statfs mount source differs from %q", v.mount, want)
+		}
+	}
+	if other.volumeAt("/") != volumeOf("/") || other.volumeAt(dataMount) != dataFiles || other.volumeAt(preboot) != volumeOf(preboot) {
+		t.Error("restore attachment leaked to another machine")
+	}
+}

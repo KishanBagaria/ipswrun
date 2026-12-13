@@ -74,7 +74,7 @@ func (p *Process) syncThread(t *thread) {
 
 // mcEnterKext serializes access to the machine's single EL0 kext host across vCPUs.
 func (m *Machine) mcEnterKext() func() {
-	if !m.multiCore() {
+	if !m.multiCore() || m.kextCond == nil { // serial initialization before the workers start
 		return func() {}
 	}
 	if m.kextBusy {

@@ -5627,6 +5627,26 @@ func volumeOf(path string) volume {
 // volume for the home and the paths of the data volume, and otherwise where it is. How an
 // iPhone has its volumes mounted is not known: there it is where the path is, with no flags.
 func (p *Process) volumeAt(path string) volume {
+	return p.mountedVolume(p.pathVolume(path))
+}
+
+// mountedVolume applies only the machine's own attachment. The global
+// volume templates are shared by runs of different releases.
+func (p *Process) mountedVolume(v volume) volume {
+	if p.m == nil || p.m.restoreRoot == nil {
+		return v
+	}
+	switch v.mount {
+	case "/":
+		v.device, v.name, v.uuid = p.m.restoreRoot.device, p.m.restoreRoot.name, p.m.restoreRoot.uuid
+	case dataMount, preboot:
+		// limit(unmeasured): XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Data and Preboot have no media on the restore system disk. This case was not measured on APFS.
+		v.device = ""
+	}
+	return v
+}
+
+func (p *Process) pathVolume(path string) volume {
 	if p.cache.Platform.Embedded() {
 		v := volumeOf(path)
 		v.flags, v.ext, v.caps = 0, 0, [2]uint32{}
@@ -5708,7 +5728,7 @@ func (p *Process) mounted() []volume {
 		return []volume{p.volumeAt("/")}
 	}
 	// On macOS devfs follows the root in both ABIs (devmount.c).
-	return []volume{volumeOf("/"), {mount: "/dev"}, volumeOf(preboot), dataFiles}
+	return []volume{p.mountedVolume(volumeOf("/")), {mount: "/dev"}, p.mountedVolume(volumeOf(preboot)), p.mountedVolume(dataFiles)}
 }
 
 const devfsID = deviceID + 3

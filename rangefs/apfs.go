@@ -15,6 +15,7 @@ import (
 
 type apfsVolume struct {
 	*apfs.Reader
+	info            SystemVolumeInfo
 	disk            *io.SectionReader // whole media, before selecting the APFS partition
 	diskErr         error             // the APFS partition may be usable on its own
 	source          io.ReaderAt
@@ -24,12 +25,13 @@ type apfsVolume struct {
 }
 
 // OpenReader selects one volume and reads its superblock, but does not
-// export the name comparison flags. Observe that block during open only.
+// export its identity or comparison flags. Observe that block during open only.
 // Checkpoints with conflicting volume features are ambiguous.
 type volumeSource struct {
 	io.ReaderAt
 	opening, seen, conflict bool
 	normalize, fold         bool
+	info                    SystemVolumeInfo
 }
 
 func (s *volumeSource) ReadAt(p []byte, off int64) (int, error) {
@@ -49,6 +51,13 @@ func (s *volumeSource) ReadAt(p []byte, off int64) (int, error) {
 		if s.seen && (fold != s.fold || normalize != s.normalize) {
 			s.conflict = true
 		}
+		name, _, terminated := strings.Cut(string(sb.VolumeName[:]), "\x00")
+		info := SystemVolumeInfo{UUID: sb.VolumeUUID, Name: name}
+		// Ambiguous or malformed identity must not prevent reading files.
+		if !terminated || !utf8.ValidString(name) || (s.seen && s.info != info) {
+			info = SystemVolumeInfo{}
+		}
+		s.info = info
 		s.seen, s.fold, s.normalize = true, fold, normalize
 	}
 	return n, err
@@ -64,7 +73,7 @@ func openVolume(src io.ReaderAt, size int64) (*apfsVolume, error) {
 	if !s.seen || s.conflict {
 		return nil, fmt.Errorf("cannot determine APFS name comparison flags")
 	}
-	return &apfsVolume{Reader: r, source: src, size: size, normalize: s.normalize, fold: s.fold}, nil
+	return &apfsVolume{Reader: r, source: src, size: size, normalize: s.normalize, fold: s.fold, info: s.info}, nil
 }
 
 // XNU bsd/vfs/vfs_unicode.c compares canonical decompositions, with

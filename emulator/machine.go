@@ -18,14 +18,15 @@ import (
 // are there to serve it, as the daemons of a real system are, and the run ends when the first
 // exits.
 type Machine struct {
-	cfg     Config
-	cpus    int         // number of virtual CPUs (>= 1)
-	trust   trustCaches // the release's trust caches, read when first asked of
-	backend Backend     // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
-	user    user        // whom the guests run as, and who owns the home: the platform's (see userOf)
-	dyld    []byte      // the build's dyld, as the emulated CPU runs it
-	mounts  []mounted   // the home among them; longest guest path first
-	procs   []*Process
+	cfg         Config
+	cpus        int         // number of virtual CPUs (>= 1)
+	trust       trustCaches // the release's trust caches, read when first asked of
+	backend     Backend     // resolved CPU backend (BackendUnicorn, BackendHypervisor, or BackendKVM)
+	user        user        // whom the guests run as, and who owns the home: the platform's (see userOf)
+	dyld        []byte      // the build's dyld, as the emulated CPU runs it
+	mounts      []mounted   // the home among them; longest guest path first
+	restoreRoot *volume     // selected system APFS volume, bound to its IOMedia before starting jobs
+	procs       []*Process
 	// dumpAsked is set by a signal to the host's process for a dump of the threads (threaddump.go).
 	dumpAsked atomic.Bool
 	// The pages of a shared cache that a process has read from the build (see cachePages).
@@ -535,6 +536,13 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			m.procs[0] = p
 		}
 		m.hasMain = true
+		if m.restoreRoot != nil {
+			if m.backend == BackendUnicorn {
+				m.bindRestoreRoot()
+			} else {
+				vmDo(m.bindRestoreRoot)
+			}
+		}
 	}
 	if mainSlot && m.cfg.Terminal != nil {
 		m.attachHostTTY(p, m.cfg.Terminal)

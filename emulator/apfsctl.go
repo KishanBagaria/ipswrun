@@ -85,7 +85,11 @@ func (p *Process) apfsControl(kind ctlKind, name string, mode uint16, byPath boo
 		if p.cache.Platform.Embedded() || req[0] != 1 || le.Uint16(req[2:]) != 0x40 || p.volumeAt(name).mount != "/" {
 			return unsupported()
 		}
-		copy(req[4:], str(dataFiles.device))
+		device := p.mountedVolume(dataFiles).device
+		if device == "" {
+			return unsupported()
+		}
+		copy(req[4:], str(device))
 		p.write(data, req)
 		return 0
 	case fsctlVolumeStatus, fsctlGetDesiredDisk, fsctlSetDesiredDisk, fsctlSetVeryLowDisk, fsctlGetVeryLowDisk,
