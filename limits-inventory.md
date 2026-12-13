@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 744 sites across 123 files |
-| Structured `// limit(...)` annotations | 255 |
+| Structured `// limit(...)` annotations | 254 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -1037,7 +1037,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 823 asked by uid %d with %v: only the login window's own calls, at its prompt and for the guests' user it logged in, were read |
 | `Machine.launchd` | `unimplemented` | launchd 829 asked of a domain of type %d and handle %d: not measured |
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
-| `Machine.launchd` | `unimplemented` | launchd check-in of a non-launching service outside its own domain or with flags |
+| `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
 
 </details>
 
@@ -2121,7 +2121,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
-| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that launchd's own answer to an XPC listener's second check-in is the 1103 bootstrap_check_in gives was not read, only that the listener is invalid |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |

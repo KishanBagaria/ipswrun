@@ -120,6 +120,13 @@ type service struct {
 	hidden   bool     // its plist hides it until the job checks it in (see hides)
 }
 
+// Launchd retains a send right to a registered Mach service. On macOS
+// 27.2.1 both ordinary and non-launching XPC listeners received queue
+// limit six, even without a preceding lookup (serviceport.c).
+func (m *Machine) newServicePort() *port {
+	return &port{m: m, limit: 6, sends: 1}
+}
+
 // Service options are per name. Keep unknown options out of the
 // restart path: some, such as DrainMessagesOnCrash, affect the queue.
 type machServiceOptions struct {
@@ -196,7 +203,7 @@ func (s *service) returnPort(p *Process, name string) {
 	q.context, q.guarded, q.strict, q.made, q.seqno = 0, false, false, 0, 0
 	s.active, s.given = false, false
 	if options := p.plist.serviceOptions(name); options.restart && options.reset {
-		s.port = &port{m: p.m}
+		s.port = p.m.newServicePort()
 		destroy(q)
 		return
 	}
@@ -274,8 +281,10 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		}
 	}
 	s := m.serviceIn(name, user)
-	if s != nil && s.hidden && !s.active && (routine == routineLookUp || routine == routineLookUpLegacy) {
-		s = nil // not there for a lookup until its job has checked it in (see hides)
+	if s != nil && s.hidden && (routine == routineLookUp || routine == routineLookUpLegacy) {
+		if !s.active || s.provider != nil && s.provider.plist.serviceOptions(name).quiet {
+			s = nil
+		}
 	}
 	// The process's own domain (pid/<pid>), where the lookup a connection makes looks first:
 	// the Application service bundles of the images it loaded (see serviceBundles). A process
@@ -297,9 +306,14 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		s = m.services[name+p.appInstance] // an instance of a daemon (see instanceService)
 	}
 	if s != nil && s.port == nil {
-		s.port = &port{m: m}
+		s.port = m.newServicePort()
 	}
 	checkIn := routine == routineCheckIn || routine == routineCheckInMach
+	quiet := checkIn && p.plist.serviceOptions(name).quiet
+	// A listener can claim the registered port without publishing it.
+	// Unflagged check-ins still receive independent ports.
+	claimQuiet := quiet && routine == routineCheckIn && request.uint("type") == 6 &&
+		request.uint("handle") == 0 && request.uint("flags") == 512
 	if routine == routineEventPoll {
 		// libxpc sends this with a port to be answered on and goes on: the answer is for when
 		// what subscribes to the stream has changed, after which it asks for the events again
@@ -1376,9 +1390,9 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
-	case checkIn && p.plist.serviceOptions(name).quiet:
+	case quiet && !claimQuiet:
 		if kind := request.uint("type"); (kind != 6 && kind != 7) || request.uint("handle") != 0 || request.uint("flags") != 0 {
-			p.unimplemented("launchd check-in of a non-launching service outside its own domain or with flags", nil)
+			p.unimplemented("launchd non-launching service check-in (routine, domain, handle, flags)", []uint64{routine, kind, request.uint("handle"), request.uint("flags")})
 			return false
 		}
 		// On macOS 27.2.1 both 206 and 805 returned a fresh receive
@@ -1399,13 +1413,17 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	case s == nil || s.port.dead || checkIn && s.provider != p:
 		reply.set("error", int64(noSuchService))
 	case checkIn && s.active && s.port.owner == p:
-		// The job has the service's right already. As measured of a Mac's launchd (macOS 27.2,
-		// in a virtual machine): a daemon that checks in again by bootstrap_check_in is told the
-		// service is already active (1103), and a second XPC listener by the name is given
-		// "Connection invalid" while the first goes on serving, as usermanagerd's second is.
-		// limit(unmeasured): that launchd's own answer to an XPC listener's second check-in is the 1103 bootstrap_check_in gives was not read, only that the listener is invalid
-		reply.set("error", int64(1103))
+		if routine == routineCheckIn {
+			bare = true
+			reply.set("error", int64(eALREADY))
+		} else {
+			reply.set("error", int64(1103)) // BOOTSTRAP_SERVICE_ACTIVE
+		}
 	case checkIn:
+		bare = routine == routineCheckIn
+		if claimQuiet {
+			reply.set("non-launching", true)
+		}
 		s.active = true
 		reply.set("port", xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
 	default:
@@ -1587,7 +1605,7 @@ func (m *Machine) launchdCheckIn(p *Process, request, reply *xpcDictionary) bool
 		// only the remaining sibling on macOS 27.2.1.
 		if s := domain[name]; s.provider == p && !s.given && !s.active && !job.serviceOptions(name).quiet {
 			if s.port == nil {
-				s.port = &port{m: m}
+				s.port = m.newServicePort()
 			}
 			s.given, s.active = true, true
 			services.set(name, xpcPort{xpcReceive, p.giveOut(carried{port: s.port, disposition: moveReceive}, nil)})
@@ -1783,7 +1801,7 @@ func (m *Machine) reserveServices(g *Guest, user bool, first string) {
 			services[provided] = at
 			if first != "" {
 				at.first = first
-				at.port = &port{m: m}
+				at.port = m.newServicePort()
 				m.armFirstMessage(at, provided, user, g)
 			}
 		} else if first == "" && at.first != "" {
@@ -2356,7 +2374,7 @@ func (m *Machine) extensionAttrs(target, asker *Process) (*xpcDictionary, string
 			set("XPCServiceEndpointNeedsActivation", true).set("XPCServiceEndpointNonLaunching", false).set("XPCServiceEndpointEvent", false)
 		if s != nil && manager && (job.ext.managed == nil || slices.Contains(job.ext.managed, name)) {
 			if s.port == nil {
-				s.port = &port{m: m}
+				s.port = m.newServicePort()
 			}
 			endpoint.set("XPCServiceEndpointPort", xpcPort{xpcSend, asker.sendRight(s.port)})
 		}

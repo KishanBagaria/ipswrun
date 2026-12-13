@@ -137,14 +137,22 @@ func TestPorts(t *testing.T) {
 		p.m.services["com.example.provided"] = &service{provider: p}
 		ask := func(routine uint32, name string) *xpcDictionary {
 			reply := allocate()
-			request, _ := xpcEncode((&xpcDictionary{}).set("name", name))
+			q := (&xpcDictionary{}).set("name", name)
+			if routine == routineCheckIn {
+				q.set("type", uint64(6)).set("handle", uint64(0)).set("flags", uint64(512))
+			}
+			request, _ := xpcEncode(q)
 			if !p.m.launchd(p, message{bits: makeSendOnce << 8, id: 0x40000000 | routine, local: reply}, append(header(0, 0, bootstrapPort, 0), request...)) {
 				t.Errorf("launchd has no answer to routine %d", routine)
 			}
 			answer := p.owned(reply).queue[0]
 			ports, payload, _ := xpcBody(le.Uint32(answer.data), answer.data)
 			d, err := xpcDecode(payload, ports)
-			if err != nil || answer.sender != launchdPID || d.uint("req_pid") != uint64(p.pid) {
+			wantPID := uint64(p.pid)
+			if routine == routineCheckIn && name == "com.example.provided" {
+				wantPID = 0 // serviceport.c: only the port, or EALREADY
+			}
+			if err != nil || answer.sender != launchdPID || d.uint("req_pid") != wantPID {
 				t.Errorf("launchd's answer: %v %v from pid %d", d, err, answer.sender)
 			}
 			return d
@@ -204,13 +212,13 @@ func TestPorts(t *testing.T) {
 		}
 		checked, _ := ask(routineCheckIn, "com.example.provided").values["port"].(xpcPort)
 		found, _ := ask(routineLookUpLegacy, "com.example.provided").values["port"].(xpcPort)
-		if checked.kind != xpcReceive || found.kind != xpcSend || checked.name != found.name || p.owned(found.name) == nil || p.owned(found.name).sends != 1 {
+		if checked.kind != xpcReceive || found.kind != xpcSend || checked.name != found.name || p.owned(found.name) == nil || p.owned(found.name).sends != 2 || p.names[found.name].sends != 1 {
 			t.Errorf("checked in as %+v, found as %+v", checked, found)
 		}
-		// A service the job has checked in is already active when it checks in again, by
-		// either routine.
-		for _, routine := range []uint32{routineCheckInMach, routineCheckIn} {
-			if d := ask(routine, "com.example.provided"); d.uint("error") != 1103 || d.values["port"] != nil {
+		// A duplicate check-in returns BOOTSTRAP_SERVICE_ACTIVE to
+		// bootstrap_check_in and EALREADY to an XPC listener.
+		for routine, want := range map[uint32]uint64{routineCheckInMach: 1103, routineCheckIn: eALREADY} {
+			if d := ask(routine, "com.example.provided"); d.uint("error") != want || d.values["port"] != nil {
 				t.Errorf("checking in again by routine %d: %v", routine, d)
 			}
 		}

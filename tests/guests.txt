@@ -383,6 +383,7 @@ statusports	tests/kernel/system	macos,ios
 pathstate	tests/kernel/system	macos	--root --on-demand com.vix.cron
 coalitioninfo	tests/kernel/system	macos
 darwinrole	tests/kernel/system	macos
+serviceport	tests/kernel/system	macos,ios	--service com.example.ipswrun.serviceport
 servicecheckin	tests/kernel/system	macos
 grafts	tests/kernel/files	macos
 rootpolicy	tests/kernel/mach	macos	--root

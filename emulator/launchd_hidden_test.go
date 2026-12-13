@@ -138,6 +138,25 @@ func TestLaunchdNonLaunching(t *testing.T) {
 			seen[r.port] = true
 			unknown()
 		}
+		claim := func() *xpcDictionary {
+			return askLaunchdDictionary(t, child, routineCheckIn, request().set("type", uint64(6)).set("flags", uint64(512)))
+		}
+		claimed := claim()
+		q := m.services[name].port
+		if !claimed.bool("non-launching") || len(claimed.values) != 2 || q.owner != child || q.name != claimed.port("port") || q.queueLimit() != 6 || q.sends != 1 {
+			t.Fatalf("non-launching listener: %v", claimed)
+		}
+		unknown()
+		if reply := claim(); reply.uint("error") != eALREADY {
+			t.Errorf("duplicate check-in: %v", reply)
+		}
+		if other := askLaunchdDictionary(t, child, routineCheckIn, request()); other.port("port") == q.name || other.port("port") == 0 {
+			t.Errorf("unflagged check-in: %v", other)
+		}
+		if !m.serviceGivenBack(child, q) || claim().port("port") == 0 || q.owner != child {
+			t.Fatal("listener did not recover its receive right")
+		}
+		unknown()
 		taken := askLaunchdDictionary(t, child, routineCheckInMach, request().set("name", "taken"))
 		if taken.port("port") == 0 {
 			t.Errorf("ordinary check-in: %v", taken)
