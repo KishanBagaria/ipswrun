@@ -210,3 +210,17 @@ func TestSetIDStdio(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidGuestDirectory(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		_, err := m.Spawn(Guest{Executable: p.exePath, Dir: "~/absent"})
+		if err == nil || err.Error() != `chdir "/Users/emu/absent": guest errno 2` {
+			t.Fatalf("starting in absent directory: %v", err)
+		}
+		if m.hasMain || len(m.procs) != 1 || m.procs[0] != p {
+			t.Fatal("failed chdir left a guest running")
+		}
+	})
+}

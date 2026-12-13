@@ -659,6 +659,11 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 			dir = m.user.home + "/" + rest
 		}
 		if errno := p.changeDirectory(dir); errno != 0 {
+			m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
+			if mainSlot {
+				m.hasMain = false
+			}
+			p.Close()
 			return nil, fmt.Errorf("chdir %q: guest errno %d", dir, -errno)
 		}
 	}
