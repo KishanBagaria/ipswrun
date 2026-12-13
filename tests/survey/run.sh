@@ -11,7 +11,8 @@
 #                running its ProgramArguments if there are no services. Rank missing calls
 #                by survey runs. A queued message does not establish provider startup.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
-#                arguments under `--missing` and rank missing calls.
+#                arguments under `--missing` and rank missing calls. Compare the endings with
+#                a real Mac using tests/survey/native.pl and tests/survey/score.py.
 #
 # Options:
 #   --device=PROD   Target device (default: Macmini9,1)
@@ -140,7 +141,10 @@ daemons|binaries)
 		if [ "$mode" = binaries ]; then
 			name=$(basename "$col1")
 			log="$results/logs/${idx}_${name}.log"
-			("$executable" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null > "$log" 2>&1 || true) &
+			# A program like yes writes without end: cap the log and record how the run ended.
+			(set +e
+				"$executable" "${ipsw_flags[@]}" --missing "$release" "system:$col1" < /dev/null 2>&1 | head -c 2000000 > "$log"
+				echo "survey-exit: ${PIPESTATUS[0]}" >> "$log") &
 		else
 			label=$col1
 			IFS=$'\t' read -r -a argv <<< "$rest"
