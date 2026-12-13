@@ -195,6 +195,8 @@ mapdirty	tests/kernel/memory	macos,ios
 punch	tests/kernel/memory	macos,ios
 mapresident	tests/kernel/memory	macos,ios
 fontdiscovery	tests/kernel/system	macos,ios
+dasession	tests/kernel/system	macos
+dynamicstore	tests/kernel/system	macos
 odgroups	tests/kernel/system	macos	--on-demand com.apple.system.opendirectoryd.libinfo
 distnotify	tests/kernel/system	macos,ios
 # notify asks the release's own notifyd, started on the first message.

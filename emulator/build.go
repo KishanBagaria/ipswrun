@@ -595,6 +595,12 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		return named, err
 	}
 	patterns := append(slices.Clone(run.OnDemand), alwaysOnDemand...)
+	// CoreServices opens a Disk Arbitration session, and diskarbitrationd
+	// needs configd's dynamic store before it can serve that session.
+	if !cache.Platform.Embedded() {
+		patterns = append(patterns, "com.apple.CoreServices.coreservicesd",
+			"com.apple.DiskArbitration.diskarbitrationd", "com.apple.SystemConfiguration.configd")
+	}
 	// logd and its helper keep their trace stores under /private/var.
 	// The default temporary data volume works too.
 	if run.hasDataVolume(snap) {
