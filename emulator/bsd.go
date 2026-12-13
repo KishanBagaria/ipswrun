@@ -352,6 +352,7 @@ func cancellationPoint(name string, op uint64) bool {
 }
 
 func (p *Process) bsd(n int64) {
+	p.m.refreshMapped()
 	p.usage.events.Unix++
 	args := p.args()
 	first := args[0]

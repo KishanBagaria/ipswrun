@@ -20,10 +20,11 @@ import (
 // reservation backs the file and grows dynamically when the file expands past it.
 
 type mappedFile struct {
-	shared *sharedMemory
-	host   int    // a descriptor of the file, the machine's own
-	shadow []byte // what the file was last known to hold, to tell what was written through a mapping
-	owed   bool   // what was written through a mapping has reached the file with its time of change left as it was
+	shared       *sharedMemory
+	host         int // a descriptor of the file, the machine's own
+	mtime, ctime int64
+	shadow       []byte // what the file was last known to hold, to tell what was written through a mapping
+	owed         bool   // what was written through a mapping has reached the file with its time of change left as it was
 
 	id hostFile
 	// unsynced are the pages written through a mapping that no msync has written out yet,
@@ -87,7 +88,7 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 	}
 	s.references = make(map[uint64]bool)
 	mf := &mappedFile{shared: s.retain(), host: host, id: id, unsynced: map[int]bool{}}
-	mf.load()
+	mf.load(false)
 	if p.m.mappedFiles == nil {
 		p.m.mappedFiles = map[hostFile]*mappedFile{}
 	}
@@ -96,18 +97,61 @@ func (p *Process) mappedFor(f *hostFileFD) (*mappedFile, int64) {
 }
 
 // load makes the memory what the file holds, with nothing past its end.
-func (mf *mappedFile) load() {
+func (mf *mappedFile) load(preserveStores bool) {
 	data := mf.shared.data
-	_, size, _ := fileOf(mf.host)
+	st := mf.stat()
+	size := st.Size
+	mf.remember(&st)
 	if uint64(size) > uint64(len(data)) {
 		stopf("a mapped file grown to %d bytes without growing its backing (%d bytes)", size, len(data))
 	}
-	held := uint64(size)
-	if n, err := syscall.Pread(mf.host, data[:held], 0); err != nil || uint64(n) != held {
-		stopf("a mapped file could not be read: %d of %d bytes, %v", n, held, err)
+	next := make([]byte, size)
+	if n, err := syscall.Pread(mf.host, next, 0); err != nil || n != len(next) {
+		stopf("a mapped file could not be read: %d of %d bytes, %v", n, size, err)
 	}
-	clear(data[held:max(held, uint64(len(mf.shadow)))])
-	mf.shadow = bytes.Clone(data[:held])
+	// Preserve dirty bytes, not whole pages. A host write to an adjacent
+	// byte must survive the next msync. Discard stores beyond a new EOF.
+	common := 0
+	if preserveStores {
+		common = min(len(next), len(mf.shadow))
+		for i, b := range next[:common] {
+			if b != mf.shadow[i] && data[i] == mf.shadow[i] {
+				data[i] = b
+			}
+		}
+	}
+	copy(data[common:], next[common:])
+	if len(next) < len(mf.shadow) {
+		clear(data[len(next):len(mf.shadow)])
+	}
+	mf.shadow = next
+}
+
+func (mf *mappedFile) stat() syscall.Stat_t {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(mf.host, &st); err != nil {
+		stopf("stat of a mapped file: %v", err)
+	}
+	return st
+}
+
+func (mf *mappedFile) remember(st *syscall.Stat_t) {
+	t := fileTimes(st)
+	mf.mtime, mf.ctime = t[1], t[2]
+}
+
+// Host writes bypass afterWrite. Compare the inode at BSD boundaries, including
+// when a guest synchronizes with an external writer through another file.
+// limit(diverge): Host edits between BSD calls or with unchanged size and timestamps can go unseen. Conflicting unsynced stores to the same byte favor the guest.
+func (m *Machine) refreshMapped() {
+	for _, mf := range m.mappedFiles {
+		st := mf.stat()
+		t := fileTimes(&st)
+		if st.Size == int64(len(mf.shadow)) && t[1] == mf.mtime && t[2] == mf.ctime {
+			continue
+		}
+		m.reloadMapped(mf, true)
+	}
 }
 
 // store writes to the file what was written through a mapping, a page at a time and no further
@@ -129,8 +173,12 @@ func (mf *mappedFile) store(moves bool) {
 		case moves:
 			mf.owed = false
 		}
+		if wrote || moves {
+			st := mf.stat()
+			mf.remember(&st)
+		}
 	}()
-	syscall.Fstat(mf.host, &before)
+	before = mf.stat()
 	for at := 0; at < len(mf.shadow); at += pageSize {
 		end := min(at+pageSize, len(mf.shadow))
 		if bytes.Equal(data[at:end], mf.shadow[at:end]) {
@@ -211,7 +259,9 @@ func (m *Machine) mappedOwner(s *sharedMemory) *mappedFile {
 // its MAP_NORESERVE backing if needed (unmapping live materialized pages first so both Unicorn
 // and Hypervisor cleanly re-fault onto the new backing) and taking from every process the pages
 // that are now past the file's last: touched again, they fault.
-func (m *Machine) reload(mf *mappedFile) {
+func (m *Machine) reload(mf *mappedFile) { m.reloadMapped(mf, false) }
+
+func (m *Machine) reloadMapped(mf *mappedFile, preserveStores bool) {
 	if _, size, ok := fileOf(mf.host); ok && uint64(size) > uint64(len(mf.shared.data)) {
 		// Unmap all materialized pages referencing mf.shared in live processes before replacing
 		// the backing slice. If any exited/replaced process still holds a stale engine mapping
@@ -249,7 +299,7 @@ func (m *Machine) reload(mf *mappedFile) {
 			stopf("a mapped file grown to %d bytes: host could not reserve %d bytes", size, newRoom)
 		}
 	}
-	mf.load()
+	mf.load(preserveStores)
 	valid := mf.valid()
 	for page := range mf.evicted {
 		if page >= valid/pageSize {
@@ -309,6 +359,7 @@ func (m *Machine) afterWrite(host int) {
 func (m *Machine) settleMapped() { m.settle(false) }
 
 func (m *Machine) settle(moves bool) {
+	m.refreshMapped()
 	for id, mf := range m.mappedFiles {
 		mf.store(moves)
 		if mf.shared.refs <= 1 {

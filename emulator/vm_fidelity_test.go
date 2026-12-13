@@ -386,3 +386,47 @@ func TestMincorePageWiseMixedDataAndBSS(t *testing.T) {
 		}
 	})
 }
+
+func TestMappedFileHostChanges(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		path := filepath.Join(t.TempDir(), "host-edits")
+		if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Open(path, syscall.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := p.newFD(&hostFileFD{fdBase: fdBase{path: path, flags: 2}, host: fd})
+		defer p.closeFD(n)
+		start := sysMmap(p, []uint64{0, 2 * pageSize, protRead | protWrite, mapShared, n, 0})
+		if start < 0 {
+			t.Fatalf("mmap: %d", start)
+		}
+		addr := uint64(start)
+		p.write(addr+1, []byte("G"))
+		if _, err := syscall.Pwrite(fd, []byte("H"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Ftruncate(fd, pageSize+1); err != nil {
+			t.Fatal(err)
+		}
+		p.m.refreshMapped()
+		if got := string(p.read(addr, 3)); got != "HGc" {
+			t.Fatalf("after host edit and growth: %q", got)
+		}
+		p.write(addr+pageSize, []byte("Z"))
+		if err := syscall.Ftruncate(fd, 2); err != nil {
+			t.Fatal(err)
+		}
+		p.m.refreshMapped()
+		mf := p.m.beforeRead(fd)
+		if mf.valid() != pageSize || p.isMapped(addr+pageSize) {
+			t.Fatal("truncated page still mapped")
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "HG" {
+			t.Fatalf("after truncation: %q, %v", b, err)
+		}
+	})
+}
