@@ -1176,6 +1176,10 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 			}
 			t.Cleanup(func() { onMain(m2.Close) })
 
+			if got := m2.mounts[1].templateAt; got != loaded.state.Mounts[1].TemplateAt {
+				t.Fatalf("restored template path = %q, want %q", got, loaded.state.Mounts[1].TemplateAt)
+			}
+
 			var runErr error
 			var settlingSet bool
 			var sigCount int64

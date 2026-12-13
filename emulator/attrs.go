@@ -538,8 +538,8 @@ var (
 		{0x10, -4, nil}, {0x20, 4, nil}, {0x200, 8, attrSize}, {0x400, 8, attrAlloc}, {0x1000, 8, nil}, {0x2000, 8, nil},
 	}
 	extendedAttrs = []attr{
-		{0x4, 0, func(c *attrContext) []byte { return str(strings.TrimPrefix(c.path, "/")) }}, {0x8, 8, attrAlloc}, {0x10, 8, attrIno},
-		{0x20, 0, attrPath},
+		{0x4, 0, attrRelativePath}, {0x8, 8, attrAlloc}, {0x10, 8, attrIno},
+		{0x20, 0, func(c *attrContext) []byte { return str(c.p.unmergedPath(c.path)) }},
 		// The volume the file is really on, which statfs names: a file of a Mac's system volume
 		// has the data volume's device everywhere else (measured on macOS 27.2).
 		{0x40, 4, func(c *attrContext) []byte { return le32(c.volume().fsid) }},
@@ -548,6 +548,20 @@ var (
 		{0x800, 8, nil}, {0x1000, 4, nil},
 	}
 )
+
+// ATTR_CMNEXT_RELPATH keeps a leading slash. XNU builds it through
+// firmlinks, stopping at the first mount root it actually encounters.
+func attrRelativePath(c *attrContext) []byte {
+	for _, root := range []string{"/dev", dataMount, preboot} {
+		if c.path == root {
+			return str("/")
+		}
+		if strings.HasPrefix(c.path, root+"/") {
+			return str(c.path[len(root):])
+		}
+	}
+	return str(c.path)
+}
 
 // getvolattrlist has its own common attribute table. The error comes first.
 // Some fields reserve fixed space even when absent from the returned set.

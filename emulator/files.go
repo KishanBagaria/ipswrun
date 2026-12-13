@@ -278,9 +278,14 @@ func (c *dirCursor) list(p *Process, path string, load func() (target, bool)) in
 	if t.root != nil && t.mt != nil && t.leads == "" && pathpkg.Join(t.mt.guest, t.rel) == pathpkg.Clean(path) {
 		c.at = t
 	}
-	for _, m := range p.mounts { // what is on the way to a mount is there, though the volume has no such name
-		if dir := pathpkg.Clean(path); (isDirFD || t.mt.isPreboot()) && m.guest != dir && under(m.guest, dir) {
-			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.guest, dir), "/"), "/")
+	dir := pathpkg.Clean(path)
+	for _, m := range p.mounts { // include the next component of each mounted path
+		at := m.guest
+		if isDirFD && under(dir, dataMount) && !under(at, dir) {
+			at = m.firmlinkTarget()
+		}
+		if (isDirFD || t.mt.isPreboot()) && at != dir && under(at, dir) {
+			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(at, dir), "/"), "/")
 			if !slices.Contains(names, name) {
 				names = append(names, name)
 				slices.Sort(names)
@@ -1643,7 +1648,7 @@ func (p *Process) absolute(path string) string {
 	case from != "":
 		p.from(from) // the name is looked for from here (see blockedAt)
 	}
-	return canonical(path)
+	return p.mergedPath(canonical(path))
 }
 
 // goesUp says whether a path has a step up in it ("..").
@@ -1707,7 +1712,7 @@ func (p *Process) upward(path, from string) string {
 				if p.refusals == nil {
 					p.refusals = map[string]int64{}
 				}
-				p.refusals[canonical(whole)] = -errno
+				p.refusals[p.mergedPath(canonical(whole))] = -errno
 				return done(whole)
 			}
 			if cur = canonical(pathpkg.Dir(p.physical(cur))); top != "" && !under(cur, top) {
@@ -1741,7 +1746,7 @@ func (w *pathWalk) reset() { *w = pathWalk{} }
 
 // physical is the directory a path names when the path is a link to one: where it leads.
 func (p *Process) physical(dir string) string {
-	dir = canonical(dir) // /tmp, /var and /etc are links to the same under /private
+	dir = p.mergedPath(canonical(dir)) // /tmp, /var and /etc are links to the same under /private
 	for links := 0; links < 16; links++ {
 		t, ok := p.lookup(dir)
 		if !ok {
@@ -1764,7 +1769,7 @@ func (p *Process) physical(dir string) string {
 		if goesUp(to) {
 			to = p.upward(to, "")
 		}
-		dir = canonical(to)
+		dir = p.mergedPath(canonical(to))
 	}
 	return dir
 }
@@ -1810,9 +1815,10 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 					return target{}, false
 				}
 				if !last {
-					t, ok := p.lookupThrough(canonical(to), links+1, materialize)
+					to = p.mergedPath(canonical(to))
+					t, ok := p.lookupThrough(to, links+1, materialize)
 					if t.path == "" { // what is there is where the link led, not under the link
-						t.path = canonical(to)
+						t.path = to
 					}
 					return t, ok
 				}
@@ -1825,6 +1831,21 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 				continue
 			}
 			return p.onTheWay(path), true
+		}
+	}
+	// Between Data's root and a firmlink target the directories belong
+	// to Data alone. Use the template's metadata, never its system inode.
+	if strings.HasPrefix(path, dataMount+"/") {
+		for _, mt := range p.mounts {
+			if under(mt.firmlinkTarget(), path) {
+				t := target{kind: dirFD}
+				if inode := p.systemFile(dataTemplate + path[len(dataMount):]).Inode; inode != nil {
+					copy := *inode
+					copy.ObjectID = 0
+					t.inode = &copy
+				}
+				return t, true
+			}
 		}
 	}
 	switch {
@@ -1847,7 +1868,7 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 	case f.Leads != "" && links < 16:
 		// A link of the system volume to what is not on it (/usr/share/zoneinfo is one into the
 		// data volume): what is there, by the guest's own paths.
-		to := canonical(f.Leads)
+		to := p.mergedPath(canonical(f.Leads))
 		if t, ok := p.lookupThrough(to, links+1, materialize); ok {
 			// A followed link uses the target volume and inode, even if
 			// the target has no path override of its own (cryptex grafts).
@@ -6120,6 +6141,41 @@ const (
 	fsoptIsRealFSID     = 0x200
 )
 
+// firmlinkTarget is the name under Data given by the release's
+// /usr/share/firmlinks. Embedded mounts have no Data template prefix.
+func (mt *mounted) firmlinkTarget() string {
+	if mt.dataOn != 0 {
+		if rel, ok := strings.CutPrefix(mt.templateAt, dataTemplate+"/"); ok {
+			return dataMount + "/" + rel
+		}
+	}
+	return ""
+}
+
+// mergedPath gives a firmlink target its ordinary name, as F_GETPATH
+// does. Both spellings share one mount, including its overlay and
+// permission checks. A step up uses the merged parent (vfs_cache.c,
+// measured in tests/kernel/files/firmlinks.c).
+func (p *Process) mergedPath(path string) string {
+	if !strings.HasPrefix(path, dataMount+"/") {
+		return path
+	}
+	var target, source string
+	for i := range p.mounts {
+		mt := &p.mounts[i]
+		if under(path, mt.guest) {
+			return path // an explicit mount at the physical path
+		}
+		if at := mt.firmlinkTarget(); len(at) > len(target) && under(path, at) {
+			target, source = at, mt.guest
+		}
+	}
+	if target == "" {
+		return path
+	}
+	return source + path[len(target):]
+}
+
 // unmergedPath names a data file from the data volume's own mount,
 // following the release's /usr/share/firmlinks mapping in reverse.
 // An embedded image has no such links.
@@ -6134,8 +6190,8 @@ func (p *Process) unmergedPath(path string) string {
 		if mt.dataOn == 0 {
 			return path
 		}
-		if rel, ok := strings.CutPrefix(mt.templateAt, dataTemplate+"/"); ok {
-			return pathpkg.Join(dataMount, rel, strings.TrimPrefix(path, mt.guest))
+		if at := mt.firmlinkTarget(); at != "" {
+			return at + path[len(mt.guest):]
 		}
 		// A separately mounted guest home is also on the data volume.
 		return dataMount + path

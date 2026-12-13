@@ -82,3 +82,37 @@ func TestRestoreRootMounts(t *testing.T) {
 		t.Error("restore attachment leaked to another machine")
 	}
 }
+
+func TestFirmlinkNames(t *testing.T) {
+	host := t.TempDir()
+	p := testMountsProcess(t, "", []Mount{
+		{Guest: "/usr/local", Host: host, Data: true, TemplateAt: dataTemplate + "/other/local"},
+		{Guest: "/private/var", Host: t.TempDir(), Data: true, TemplateAt: "/private/var"},
+		{Guest: dataMount + "/other/local/override", Host: t.TempDir()},
+	})
+	const raw = dataMount + "/other/local"
+	if err := os.WriteFile(filepath.Join(host, "file"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.unmergedPath("/usr/local/file"); got != raw+"/file" {
+		t.Errorf("physical path %q", got)
+	}
+	for input, want := range map[string]string{
+		raw + "/file":              "/usr/local/file",
+		raw + "/..":                "/usr",
+		raw + "/override/file":     raw + "/override/file",
+		raw + "ity":                raw + "ity",
+		dataMount + "/other":       dataMount + "/other",
+		dataMount + "/private/var": dataMount + "/private/var",
+	} {
+		if got := p.absolute(input); got != want {
+			t.Errorf("%s resolved to %s, want %s", input, got, want)
+		}
+	}
+	if got := p.doRename(raw+"/file", "/usr/local/moved"); got != 0 {
+		t.Fatalf("rename returned %d", got)
+	}
+	if contents, err := os.ReadFile(filepath.Join(host, "moved")); err != nil || string(contents) != "data" {
+		t.Fatalf("moved file %q: %v", contents, err)
+	}
+}

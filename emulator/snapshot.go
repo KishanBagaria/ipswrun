@@ -4494,10 +4494,11 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 			}
 		}
 		mtSpec := Mount{
-			Guest: sm.Guest,
-			Host:  upperHost,
-			Base:  baseSub,
-			Data:  sm.Data,
+			Guest:      sm.Guest,
+			Host:       upperHost,
+			Base:       baseSub,
+			Data:       sm.Data,
+			TemplateAt: sm.TemplateAt,
 		}
 		if s.state.MountsData {
 			mtSpec.BaseRecord = filepath.Join(s.mountsDir, "filled")
@@ -4511,13 +4512,15 @@ func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Moun
 			mtSpec.Template = tmpl
 		} else if !sm.HasHome && sm.Data && cfg.Cache != nil && cfg.System != nil {
 			// Fallback template callback from cfg.System if cfg.Templates is unset.
-			guestMount := canonical(sm.Guest)
-			tmplPrefix := dataTemplate
-			if cfg.Cache.Platform.Embedded() {
-				tmplPrefix = ""
+			tmplPrefix := sm.TemplateAt
+			if tmplPrefix == "" {
+				tmplPrefix = canonical(sm.Guest)
+				if !cfg.Cache.Platform.Embedded() {
+					tmplPrefix = pathpkg.Join(dataTemplate, tmplPrefix)
+				}
 			}
 			mtSpec.Template = func(rel string) (TemplateEntry, error) {
-				sf, err := cfg.System(pathpkg.Join(tmplPrefix, guestMount, rel))
+				sf, err := cfg.System(pathpkg.Join(tmplPrefix, rel))
 				if err != nil {
 					if errors.Is(err, fs.ErrNotExist) {
 						return TemplateEntry{}, nil
