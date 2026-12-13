@@ -130,12 +130,13 @@ func kpiKernelSysctlByName(k *kextHost) {
 	}
 	if oldp != 0 && oldlenp != 0 {
 		k.write(oldp, data)
+		// A size query alone does not show that the kext got the value.
+		if k.caller != nil {
+			k.caller.note("  kext kernel_sysctlbyname(%q): %d bytes", name, len(data))
+		}
 	}
 	if oldlenp != 0 {
 		k.write(oldlenp, le64(uint64(len(data))))
-	}
-	if k.caller != nil {
-		k.caller.note("  kext kernel_sysctlbyname(%q): %d bytes", name, len(data))
 	}
 	k.setX(0, 0)
 }

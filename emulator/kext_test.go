@@ -2047,3 +2047,36 @@ func TestFixedTypeZoneIdentity(t *testing.T) {
 		}
 	})
 }
+
+func TestKernelSysctlReadTrace(t *testing.T) {
+	p := newProcess(t)
+	k := newTestKextHost(t, p)
+	k.caller = p
+	onMain(func() {
+		name := k.allocCString("kern.monotonicclock")
+		out, size := k.mallocZero(8), k.mallocZero(8)
+		k.write(out, le64(^uint64(0)))
+		read := func(dst, n uint64) {
+			k.write(size, le64(n))
+			k.setX(0, name)
+			k.setX(1, dst)
+			k.setX(2, size)
+			k.setX(3, 0)
+			kpiKernelSysctlByName(k)
+		}
+		start := len(p.log)
+		read(0, 0)
+		if k.x(0) != 0 || k.u64(size) != 4 || len(p.log) != start {
+			t.Fatal("a size query must not report a clock read")
+		}
+		read(out, 3)
+		if k.x(0) != eNOMEM || k.u64(size) != 0 || k.u64(out) != ^uint64(0) || len(p.log) != start {
+			t.Fatal("a short buffer must not get a value or a read trace")
+		}
+		read(out, 8)
+		if k.x(0) != 0 || k.u64(size) != 4 || k.u32(out) == ^uint32(0) || k.u32(out+4) != ^uint32(0) ||
+			len(p.log) != start+1 || !strings.Contains(p.log[start], `kernel_sysctlbyname("kern.monotonicclock"): 4 bytes`) {
+			t.Fatal("expected one traced four-byte clock copy")
+		}
+	})
+}
