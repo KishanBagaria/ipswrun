@@ -1442,9 +1442,9 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 					// macOS 27.2, of two service bundles of one app that differ in this alone:
 					// the one's getaudit_addr said the app's session, user and flags, the
 					// other's a new session, the user -1 and no flags).
-					// limit(diverge): an Application service bundle without JoinExistingSession is started in the session a job of its kind is in (the login's), not in a new one of no user as a Mac's launchd starts it
-					known = known && application && reflect.DeepEqual(v, true)
-					job.joins = true
+					join, ok := v.(bool)
+					known = known && application && ok
+					job.joins = join
 				case "EnvironmentVariables":
 					vars, _ := v.(map[string]any)
 					job.EnvironmentVariables = map[string]string{}

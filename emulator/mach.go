@@ -1587,11 +1587,14 @@ func migHostStatistics64(p *Process, body []byte) migReply {
 	return hostFlavor(p, body, "host_statistics64", hostStatistics(true))
 }
 
-// auditToken is who a process is, as the kernel says it: its audit user (none), its user and
-// group twice over, effective and real, its pid, its audit session, and which of its executions
-// this is.
-func auditToken(uid, gid, pid, version, session uint32) []byte {
-	return le32(0, uid, gid, uid, gid, pid, session, version)
+// proc_calc_audit_token (XNU kern_prot.c) takes the audit user and
+// session ID from the same record, independently of the effective UID.
+func (p *Process) auditToken(uid, gid, pid, version, session uint32) []byte {
+	var auid uint32
+	if pid != 0 && (p.cache == nil || !p.cache.Platform.Embedded()) {
+		auid = p.m.auditInfoOf(session).auid
+	}
+	return le32(auid, uid, gid, uid, gid, pid, session, version)
 }
 
 // auditSession is the audit session launchd and the system's daemons are in: the first number
@@ -1649,7 +1652,7 @@ func migTaskInfo(p *Process, body []byte) migReply {
 	case 17: // TASK_DYLD_INFO
 		return counted(append(le64(p.imageInfo[:]...), le32(1)...))
 	case 15: // TASK_AUDIT_TOKEN
-		return counted(auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
+		return counted(p.auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf()))
 	case 10: // TASK_SCHED_TIMESHARE_INFO, of which a Mac's kernel gives one word: the task's priority, 31 less how nice it is (measured at 0 and at 5)
 		if le.Uint32(body[36:]) < 1 {
 			return migCode(kernInvalidArg)

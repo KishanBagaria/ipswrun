@@ -1210,13 +1210,45 @@ type auditInfo struct {
 // auditInfoOf is a session by its number: the one launchd and the system's daemons are in, the
 // one the user logged in to, and those processes have made since (see sysSetauditAddr).
 func (m *Machine) auditInfoOf(session uint32) *auditInfo {
-	if m.auditSessions == nil {
+	if len(m.auditSessions) == 0 {
 		m.auditSessions = map[uint32]*auditInfo{
 			auditSession: {auid: ^uint32(0), kind: 4, flags: 1},
 			loginSession: {auid: m.user.uid, port: 0x3000002, kind: 4, flags: 0x6030},
 		}
 	}
 	return m.auditSessions[session]
+}
+
+// newAuditSession shares XNU's automatic ASID sequence between launchd
+// and setaudit_addr, skipping sessions created with explicit numbers.
+func (m *Machine) newAuditSession(info auditInfo) uint32 {
+	m.auditInfoOf(auditSession) // initialize the reserved sessions
+	if m.auditNext == 0 {
+		m.auditNext = loginSession + 1
+	}
+	for {
+		if m.auditNext == ^uint32(0) { // audit_session_nextid wraps before AU_ASSIGN_ASID
+			m.auditNext = auditSession
+		}
+		id := m.auditNext
+		m.auditNext++
+		if m.auditSessions[id] == nil {
+			m.auditSessions[id] = &info
+			return id
+		}
+	}
+}
+
+// On macOS 27.2.1 two Application services of one client each got a
+// separate session with no audit user, terminal address or flags. An
+// explicit false behaved like an omitted JoinExistingSession. Extensions
+// also have a client but are managed separately by RunningBoard.
+func (p *Process) serviceAuditSession(g Guest) {
+	if g.joins {
+		p.systemAudit, p.auditAsid, p.auditMasks = g.client.systemAudit, g.client.auditSessionOf(), g.client.auditMasks
+	} else if g.Job != nil && g.Job.plist != nil && g.Job.plist.application && g.Job.plist.ext == nil && !p.cache.Platform.Embedded() {
+		p.auditAsid = p.m.newAuditSession(auditInfo{auid: ^uint32(0), kind: 4})
+	}
 }
 
 // auditRecord is a session as getaudit_addr says it to p, with the masks p is told: its own
@@ -1285,15 +1317,10 @@ func sysSetauditAddr(p *Process, a []uint64) int64 {
 	}
 	assigned := session == 0 || session == ^uint32(0)
 	if assigned {
-		if m.auditNext == 0 {
-			m.auditNext = loginSession + 1
-		}
-		for ; m.auditSessions[m.auditNext] != nil; m.auditNext++ {
-		}
-		session = m.auditNext
-		m.auditNext++
+		session = m.newAuditSession(said)
+	} else {
+		m.auditSessions[session] = &said
 	}
-	m.auditSessions[session] = &said
 	p.auditAsid, p.auditMasks = session, [2]uint32{w(1), w(2)}
 	if assigned {
 		if n := min(a[1], 48); n > 0 && !p.writes(a[0], p.auditRecord(session)[:n]) {

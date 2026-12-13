@@ -147,7 +147,7 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Fatalf("Quarantine 182 (valid) = carry:%v x0:%d", carry, x0)
 		}
-		wantTok := auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf())
+		wantTok := p.auditToken(p.uid, p.gid, p.pid, p.version, p.auditSessionOf())
 		if got := p.read(outAddr, 32); !bytes.Equal(got, wantTok) {
 			t.Errorf("Quarantine 182 token = %x, want %x", got, wantTok)
 		}
@@ -201,7 +201,7 @@ func TestQuarantine182AndSandbox28_29(t *testing.T) {
 		if x0, carry, _ := p.trap(macSys, qPol, 182, argAddr); carry || x0 != 0 {
 			t.Errorf("Quarantine 182 (root launchd) = carry:%v x0:%d, want 0", carry, x0)
 		}
-		if got := p.read(outAddr, 32); !bytes.Equal(got, auditToken(0, 0, launchdPID, launchdLineage.version, auditSession)) {
+		if got := p.read(outAddr, 32); !bytes.Equal(got, le32(^uint32(0), 0, 0, 0, 0, launchdPID, auditSession, launchdLineage.version)) {
 			t.Errorf("Quarantine 182 (root launchd) token = %x", got)
 		}
 		// Root querying another user's process succeeds

@@ -513,7 +513,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 		case p.appClient != nil:
 			// limit(unmeasured): an app extension that asks what it was started with (routine 711) is told its host had it started, as an app's own service is told of its client; without an answer ViewBridge ends the extension, and launchd's was not measured of one
 			c := p.appClient
-			reply.set("creator", auditToken(c.uid, c.gid, c.pid, c.version, c.auditSessionOf()))
+			reply.set("creator", p.auditToken(c.uid, c.gid, c.pid, c.version, c.auditSessionOf()))
 		default:
 			p.unimplemented("launchd 711 (what a service was started with) of "+p.plist.Label+", which is no service of an app's own: not measured", nil)
 			return false

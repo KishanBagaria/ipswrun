@@ -47,3 +47,52 @@ func TestAuditSessionFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestApplicationAuditSessions(t *testing.T) {
+	m := &Machine{user: user{uid: 501}}
+	client := &Process{m: m, uid: 501, auditMasks: [2]uint32{7, 8}}
+	job := &launchdJob{application: true, xpcService: true}
+	g := Guest{client: client, Job: &Job{Agent: true, plist: job}}
+	start := func() *Process {
+		p := &Process{m: m, cache: &dyldcache.Cache{Platform: dyldcache.MacOS}, uid: client.uid}
+		p.serviceAuditSession(g)
+		return p
+	}
+	// An explicitly assigned session must survive automatic allocation.
+	m.auditInfoOf(loginSession)
+	m.auditSessions[loginSession+1] = &auditInfo{auid: 502}
+	first, second := start(), start()
+	if first.auditSessionOf() == second.auditSessionOf() || m.auditInfoOf(loginSession+1).auid != 502 {
+		t.Fatal("reused a live session")
+	}
+	for _, p := range []*Process{first, second} {
+		id := p.auditSessionOf()
+		if got := *m.auditInfoOf(id); got != (auditInfo{auid: ^uint32(0), kind: 4}) || p.auditMasks != [2]uint32{} {
+			t.Fatalf("private session %d: %+v, masks %v", id, got, p.auditMasks)
+		}
+		token := p.auditToken(p.uid, 20, 42, 1, id)
+		if le.Uint32(token) != ^uint32(0) || le.Uint32(token[4:]) != 501 || le.Uint32(token[24:]) != id {
+			t.Fatalf("private service token: %x", token)
+		}
+	}
+	g.joins = true
+	joined := start()
+	m.loginAudit = second.auditSessionOf()
+	if joined.auditSessionOf() != loginSession || joined.auditMasks != client.auditMasks {
+		t.Fatalf("joined session %d, masks %v", joined.auditSessionOf(), joined.auditMasks)
+	}
+	g.joins = false
+	job.ext = &extensionBundle{}
+	if p := start(); p.auditAsid != 0 {
+		t.Errorf("extension was assigned a private service session %d", p.auditAsid)
+	}
+}
+
+func TestAuditSessionWrap(t *testing.T) {
+	m := &Machine{auditNext: ^uint32(0) - 1}
+	last := m.newAuditSession(auditInfo{})
+	next := m.newAuditSession(auditInfo{})
+	if last != ^uint32(0)-1 || next != auditSession+1 {
+		t.Fatalf("assigned sessions %d then %d", last, next)
+	}
+}

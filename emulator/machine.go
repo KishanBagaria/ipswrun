@@ -622,9 +622,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	}
 	if g.client != nil { // an Application service bundle's, its client's alone
 		services, p.appClient, p.appInstance = g.client.appServices, g.client, g.instance
-		if g.joins {
-			p.systemAudit, p.auditAsid, p.auditMasks = g.client.systemAudit, g.client.auditAsid, g.client.auditMasks
-		}
+		p.serviceAuditSession(g)
 		g.client.appInstances = append(g.client.appInstances, p)
 	}
 	if g.client == nil {

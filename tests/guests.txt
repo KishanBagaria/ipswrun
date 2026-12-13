@@ -511,6 +511,7 @@ nfsstats	tests/kernel/files	macos,ios
 nfsstatsroot	tests/kernel/files	macos,ios	--root
 pathpkg	tests/kernel/files	macos,ios
 auditflags	tests/kernel/system	macos,ios
+auditidentity	tests/kernel/system	macos
 nstatquery	tests/kernel/sockets	macos,ios
 psetpriv	tests/kernel/mach	macos,ios
 dirbirth	tests/kernel/files	macos,ios
