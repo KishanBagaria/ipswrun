@@ -101,7 +101,7 @@ const (
 	jobManagerName = 6 // and the name of that domain
 	jobManagerPID  = 4 // the launchd that manages it
 	jobLastExit    = 1 // how its last run ended
-	jobOther       = 9 // what it is of is not known: 0, of a program started from a shell
+	jobOther       = 9 // launchd returns a literal zero for this key
 
 	noSuchService  = 3    // ESRCH, as launchd says it
 	unknownService = 1102 // BOOTSTRAP_UNKNOWN_SERVICE, as it says of a name
@@ -383,47 +383,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			}
 		}
 	case routine == routineJobValue:
-		// limit(ios-unmeasured): Routine 301 for a non-job uses macOS replies on iOS. Guest fixtures on both restores exercise the same libxpc interface.
-		// Which of launchd's domains the process is in: the system's, or the one of a user who is
-		// logged in at the screen. A program that serves both takes from it which it is to be.
-		switch key := request.uint("outgsk"); {
-		case !request.bool("get"):
-			reply.set("error", int64(noSuchService))
-		case !request.bool("self"):
-			// A bare get without a target returned EINVAL for keys 1 through
-			// 12 both from a shell and inside a submitted user job.
-			if key < 1 || key > 12 || !bareJobValueRequest(request) {
-				return false
-			}
-			reply.set("error", int64(eINVAL))
-		case key == jobManagerName && p.loginPrompt:
-			// limit(unmeasured): that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement
-			reply.set("out", "LoginWindow")
-		case key == jobManagerName && p.uid == 0 && !p.userSession:
-			reply.set("out", "System")
-		case key == jobManagerName:
-			reply.set("out", "Aqua")
-		case key == jobManagerUID:
-			reply.set("out", int64(p.uid))
-		case key == jobManagerPID:
-			reply.set("out", int64(launchdPID))
-		case p.plist != nil && p.plist.legacy && p.plist.Agent:
-			if !p.legacyValue(key, reply) {
-				return false
-			}
-		case key == jobLastExit && p.plist != nil && p.plist.legacy:
-			reply.set("out", p.legacyStatus())
-		case key == jobLastExit && p.plist != nil && !p.plist.Agent:
-			last, ok := p.jobWaitStatus()
-			if !ok {
-				return false
-			}
-			reply.set("out", last)
-		case jobRefused[key] != 0 && p.plist == nil && !p.m.job(p):
-			reply.set("error", jobRefused[key])
-		case key == jobOther && p.plist == nil && !p.m.job(p):
-			reply.set("out", int64(0))
-		default:
+		if !p.jobValue(request, reply) {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
@@ -2108,20 +2068,6 @@ func (p *Process) endAppInstances() {
 	}
 	p.appInstances = nil
 }
-
-// Only the two measured forms of an untargeted get are known to
-// return EINVAL. A query targeting a different job needs its own reply.
-func bareJobValueRequest(d *xpcDictionary) bool {
-	if len(d.keys) == 2 {
-		return true // get and outgsk
-	}
-	return len(d.keys) == 4 && d.uint("type") == 7 && d.values["handle"] == uint64(0)
-}
-
-// jobRefused is what launchd answers a program started from a shell that asks it for the values
-// it does not give, by key, as measured on macOS 27.2.1 (whether launchd manages the process,
-// key 5, is one: libxpc answers that itself). Submitted user jobs have their own replies in legacyValue.
-var jobRefused = map[uint64]int64{1: 135, 2: 45, 5: 45, 7: 135, 8: 135, 10: 135, 11: 135, 12: 126}
 
 // xpcHoldsRights says whether an XPC object holds a port or a descriptor anywhere in it.
 func xpcHoldsRights(v any) bool {

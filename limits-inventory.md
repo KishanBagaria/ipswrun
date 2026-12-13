@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 261 |
+| Structured `// limit(...)` annotations | 262 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2062,9 +2062,9 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `host:linux` | [`emulator/icmp_outbound.go`](emulator/icmp_outbound.go) | Outbound ICMPv4 on Linux synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires ping_group_range permission. |
 | `ios-unmeasured` | [`emulator/csmonitor.go`](emulator/csmonitor.go) | security.codesigning.monitor is derived from the kernel build. Its sysctl format was measured on macOS only. |
 | `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Event stream check-in follows macOS on iOS. |
-| `ios-unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | Routine 301 for a non-job uses macOS replies on iOS. Guest fixtures on both restores exercise the same libxpc interface. |
 | `ios-unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | Launch event flags follow the macOS plugin on iOS. |
 | `ios-unmeasured` | [`emulator/launchdtcp.go`](emulator/launchdtcp.go) | TCP and UDP launchd options and TCP backlog use macOS measurements on iOS. |
+| `ios-unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | Routine 301 uses macOS replies on iOS. The guest fixtures exercise the same libxpc interface on both restores. |
 | `ios-unmeasured` | [`emulator/pipes.go`](emulator/pipes.go) | Guest pipe, FIFO and socket SIGIO delivery uses macOS measurements on iOS. |
 | `ios-unmeasured` | [`emulator/protection.go`](emulator/protection.go) | APFS snapshot query validation uses macOS 27.2.1 measurements on iOS. |
 | `ios-unmeasured` | [`emulator/terminals.go`](emulator/terminals.go) | Terminal SIGIO and ownership follow macOS measurements on iOS. |
@@ -2145,7 +2145,6 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1005, 1013 and 1006 are from the code that reads them and a Mac's log of what it read, not from the messages: no probe may hold the entitlement that manages jobs. What it says of a label that is no agent's, of a handle it does not have, of any domain but the user's at the screen, and of the start of a job that runs or was not found by its label, was not found, and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | launchd's answers to routines 1007 and 1010, and to 1006 of an extension, are from the code that reads them and a Mac's log and launchctl's account of the jobs, not from the messages: no probe may hold the entitlement that manages jobs. An extension whose process has ended is kept as a job that does not run (launchctl, of the aerials extension killed in a virtual Mac), and its start then is taken to run it again, which was not seen. An instance with a profile, an environment or a constraint of its own, the start of a job that runs or that takes instances, and a host that has ended, were not seen and each stops the run |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | routine 1002 was read of its sender's code and not measured, for no probe may hold the entitlement that manages jobs but in a virtual Mac whose protections are off: a job started again, which is another process here, says nothing to the monitor of the one that ended. |
-| `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a process of the login window's domain is told its session is LoginWindow is Apple's documentation (launchd.plist(5), and TN2083 of launchctl managername before a login), not a measurement |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | that a service's port given back to launchd loses its guard, its context and its counts is from the kernel's source |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | the start of an extension that runs is answered as the start that ran it was, with the process it has: the code that reads the answer takes no error and a job that runs, and launchd's own answer could not be measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
@@ -2160,6 +2159,8 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | I/O Registry restarts use the interval measured for Mach and socket jobs. |
 | `unmeasured` | [`emulator/launchdoverrides.go`](emulator/launchdoverrides.go) | Override paths on iOS follow macOS. Shared XPC bundle filtering follows plist jobs. Nested Disabled dictionaries follow the macOS launchd binary. |
 | `unmeasured` | [`emulator/launchdsockets.go`](emulator/launchdsockets.go) | Routine 101 was measured in Aqua. Daemons use their System session and the same socket transfer as the measured launch_activate_socket. |
+| `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | LoginWindow follows launchd.plist(5) and TN2083 before login. |
+| `unmeasured` | [`emulator/launchdvalue.go`](emulator/launchdvalue.go) | System plist jobs use the agent measurements for numeric settings. |
 | `unmeasured` | [`emulator/legacy.go`](emulator/legacy.go) | the calls of before 64-bit file numbers were measured on a Mac; an iPhone's kernel is taken to answer them alike, as xnu's source has them for both. |
 | `unmeasured` | [`emulator/machine.go`](emulator/machine.go) | Native macOS started a service-less RunAtLoad agent once. Ordering relative to the foreground guest and iOS timing are unmeasured. |
 | `unmeasured` | [`emulator/memoryowner.go`](emulator/memoryowner.go) | Cross-task ownership and the privileged no-footprint flags follow XNU. Self and null owners were measured without the transfer entitlement. |

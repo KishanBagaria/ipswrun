@@ -11,7 +11,7 @@ int _xpc_pipe_interface_routine(xpc_pipe_t pipe, uint64_t routine, xpc_object_t 
 int main(void) {
 	xpc_pipe_t pipe = xpc_pipe_create_from_port(bootstrap_port, 0);
 	for (int self = 0; self <= 1; self++) {
-		for (int key = 1; key <= 12; key++) {
+		for (int key = 1; key <= 26; key++) {
 			xpc_object_t msg = xpc_dictionary_create_empty(), reply = NULL;
 			xpc_dictionary_set_bool(msg, "get", true);
 			xpc_dictionary_set_uint64(msg, "outgsk", key);

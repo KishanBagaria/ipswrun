@@ -272,26 +272,6 @@ func (m *Machine) legacyRemove(p *Process, request *xpcDictionary, label string,
 // wait status, but otherwise the same values as the first.
 const legacyExitTimeout = 5 * time.Second
 
-func (p *Process) legacyValue(key uint64, reply *xpcDictionary) bool {
-	switch key {
-	case jobLastExit:
-		reply.set("out", p.legacyStatus())
-	case 2, 5, 12:
-		reply.set("error", jobRefused[key])
-	case 7:
-		reply.set("out", int64(1))
-	case 8, jobOther:
-		reply.set("out", int64(0))
-	case 10:
-		reply.set("out", int64(legacyExitTimeout/time.Second))
-	case 11:
-		reply.set("out", (&xpcDictionary{}).set("OSLogRateLimit", "64").set("XPC_SERVICE_NAME", p.plist.Label))
-	default:
-		return false
-	}
-	return true
-}
-
 // Routine 712 called by the submitted job itself. There is no plist
 // path, and the service type differs from a plist-backed user agent.
 func (p *Process) legacyAttrs() *xpcDictionary {
