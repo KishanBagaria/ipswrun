@@ -1,5 +1,5 @@
-// Guest only. Start the release's uarpd by messaging its Mach service.
-// Both entries in its PublishesEvents array should supply tokens to a
+// Guest only. Start the release's uarpd and remoted through their Mach services.
+// The array and dictionary forms of PublishesEvents supply tokens to a
 // subscriber. The descriptor shapes come from the shipped subscriber jobs.
 #include <mach/mach.h>
 #include <stdio.h>
@@ -34,6 +34,14 @@ static int subscription(xpc_pipe_t pipe, const char *stream, xpc_object_t descri
 int main(int argc, char **argv) {
 	if (argc != 2 || strcmp(argv[1], "--guest-only")) return 1;
 	mach_port_t dest, reply;
+	// remoted also declares domain-internal streams. Only subscribe to
+	// the unrestricted boolean entry in its publisher dictionary.
+	if (bootstrap_look_up(bootstrap_port, "com.apple.remoted", &dest)) return 7;
+	mach_msg_header_t trigger = {
+		.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
+		.msgh_remote_port = dest, .msgh_size = sizeof trigger,
+	};
+	if (mach_msg_send(&trigger)) return 8;
 	if (bootstrap_look_up(bootstrap_port, "com.apple.uarp.endpoint.control", &dest)) return 2;
 	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &reply)) return 3;
 	// Wait until the server processes the message and drops its reply right.
@@ -62,6 +70,12 @@ int main(int argc, char **argv) {
 	}
 	for (int i = 0; i < 3; i++)
 		if (subscription(pipe, streams[i], NULL, 0)) return 6;
-	puts("two published streams, one unpublished, all removed");
+	const char *stream = "com.apple.remoteservicediscovery.events";
+	xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
+	xpc_dictionary_set_string(event, "AvailableService", "com.example.ipswrun.none");
+	if (subscription(pipe, stream, event, 1)) return 9;
+	xpc_release(event);
+	if (subscription(pipe, stream, NULL, 0)) return 10;
+	puts("three published streams, one unpublished, all removed");
 	return 0;
 }

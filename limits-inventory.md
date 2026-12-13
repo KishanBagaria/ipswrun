@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 263 |
+| Structured `// limit(...)` annotations | 264 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2150,6 +2150,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says an extension's XPCService dictionary is (routine 718) is taken to be the bundle's with the whole of what its manager submitted over it; libxpc is seen to need the submission's _AdditionalSubServices there, and the rest was not measured |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
+| `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Dictionary flags follow the macOS launchd parser. Only a true entry was measured with a native subscriber. |
 | `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS. |
 | `unmeasured` | [`emulator/launchd_static.go`](emulator/launchd_static.go) | Launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |

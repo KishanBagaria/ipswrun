@@ -89,3 +89,39 @@ func TestLaunchdPublisherStreams(t *testing.T) {
 		t.Fatal("restricted declaration must not expose subscriptions")
 	}
 }
+
+func TestPublisherDictionary(t *testing.T) {
+	m := &Machine{}
+	streams := map[string]any{
+		"enabled":  true,
+		"disabled": false,
+		"empty":    map[string]any{},
+		"open":     map[string]any{"domaininternal": false, "RequireTrusted": false},
+		"internal": map[string]any{"DomainInternal": true},
+		"trusted":  map[string]any{"RequireTrusted": true, "DomainInternal": false},
+		"unknown":  map[string]any{"Other": false},
+		"invalid":  map[string]any{"RequireTrusted": "false"},
+	}
+	pub := &Process{m: m, plist: &Job{plist: &launchdJob{raw: map[string]any{"PublishesEvents": streams}}}}
+	sub := &Process{m: m}
+	m.procs = []*Process{pub, sub}
+	for _, name := range []string{"enabled", "empty", "open"} {
+		event := &xpcDictionary{}
+		token := sub.setEvent(name, "test", event)
+		events := pub.streamEvents(name)
+		if !pub.declaresStream(name) || token == 0 || len(events) != 2 || events[0] != token || events[1] != event {
+			t.Fatalf("%s: token %d, events %v", name, token, events)
+		}
+		if target, _ := pub.eventSubscriber(name, token); target != sub {
+			t.Fatalf("%s: lost subscriber", name)
+		}
+	}
+	for _, name := range []string{"disabled", "missing", "internal", "trusted", "unknown", "invalid"} {
+		if pub.declaresStream(name) != (name != "disabled" && name != "missing") {
+			t.Errorf("%s: wrong declaration status", name)
+		}
+		if sub.setEvent(name, "test", &xpcDictionary{}) != 0 || len(pub.streamEvents(name)) != 0 {
+			t.Errorf("%s: exposed subscription", name)
+		}
+	}
+}

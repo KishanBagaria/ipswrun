@@ -3,34 +3,46 @@ package emulator
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 // limit(unmeasured): Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS.
-// A dictionary can impose additional constraints such as RequireTrusted.
-// Recognize the publisher for enumeration and polling, but do not forward
-// dynamic descriptors without enforcing those constraints.
-func (p *Process) declaresStream(stream string) bool {
-	if p.plist == nil || p.plist.plist == nil {
-		return false
+// limit(unmeasured): Dictionary flags follow the macOS launchd parser. Only a true entry was measured with a native subscriber.
+// A restricted stream can be polled, but its subscribers must remain
+// hidden until the corresponding domain or trust check is implemented.
+func (p *Process) publisherStream(stream string) (declared, unrestricted bool) {
+	if stream == "" || p.exited || p.plist == nil || p.plist.plist == nil {
+		return false, false
 	}
-	streams, _ := p.plist.plist.raw["PublishesEvents"].(map[string]any)
-	_, listed := streams[stream]
-	return listed || p.publishes(stream)
+	switch streams := p.plist.plist.raw["PublishesEvents"].(type) {
+	case string:
+		declared = streams == stream
+	case []any:
+		declared = slices.Contains(streams, any(stream))
+	case map[string]any:
+		switch value := streams[stream].(type) {
+		case bool:
+			declared = value
+		case map[string]any:
+			for key, flag := range value {
+				if flag != false || !(strings.EqualFold(key, "DomainInternal") || strings.EqualFold(key, "RequireTrusted")) {
+					return true, false
+				}
+			}
+			declared = true
+		}
+	}
+	return declared, declared
 }
 
-// Only the job declaring the stream may read its subscriptions or acquire
-// a send right to a subscriber. The publisher sends the event itself.
+func (p *Process) declaresStream(stream string) bool {
+	declared, _ := p.publisherStream(stream)
+	return declared
+}
+
 func (p *Process) publishes(stream string) bool {
-	if stream == "" || p.exited || p.plist == nil || p.plist.plist == nil {
-		return false
-	}
-	switch declared := p.plist.plist.raw["PublishesEvents"].(type) {
-	case string:
-		return declared == stream
-	case []any:
-		return slices.Contains(declared, any(stream))
-	}
-	return false
+	_, unrestricted := p.publisherStream(stream)
+	return unrestricted
 }
 
 func (p *Process) setEvent(stream, name string, event *xpcDictionary) uint64 {
