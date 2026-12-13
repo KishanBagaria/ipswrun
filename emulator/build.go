@@ -547,25 +547,13 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		all, err := pathed()
 		var named []PathJob
-	jobs:
 		for _, job := range all {
 			if !slices.ContainsFunc(append([]string{job.Label}, job.services...), func(name string) bool {
 				return slices.ContainsFunc(run.OnDemand, func(pattern string) bool { ok, _ := pathpkg.Match(pattern, name); return ok })
 			}) {
 				continue
 			}
-			at := map[string]bool{}
-			for path, there := range job.Paths {
-				if rest, home := strings.CutPrefix(path, "~/"); home || path == "~" {
-					if !job.User {
-						// limit(unmeasured): a job that is not a user's agent and has a PathState path that begins with a tilde is not started by its paths: whose home launchd means was not measured (no job of macOS 27.2 has one)
-						continue jobs
-					}
-					path = pathpkg.Join(HomeOf(cache.Platform), rest)
-				}
-				at[path] = there
-			}
-			job.Paths = at
+			job.expandPaths(HomeOf(cache.Platform))
 			named = append(named, job.PathJob)
 		}
 		return named, err
@@ -2209,7 +2197,14 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				when, _ := job.KeepAlive.(map[string]any)
 				paths := keepAliveFlags(when["PathState"])
 				other := keepAliveFlags(when["OtherJobEnabled"])
-				if len(paths) == 0 && len(other) == 0 {
+				var queues []string
+				dirs, _ := job.raw["QueueDirectories"].([]any)
+				for _, dir := range dirs {
+					if path, ok := dir.(string); ok && path != "" {
+						queues = append(queues, path)
+					}
+				}
+				if len(paths) == 0 && len(other) == 0 && len(queues) == 0 {
 					continue
 				}
 				_, after := when["AfterInitialDemand"].(bool)
@@ -2219,7 +2214,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				// limit(unmeasured): that the login window's agents run as root is Apple's documentation (TN2083), not a measurement
 				login := job.agent && isSession(job.LimitLoadToSessionType, "LoginWindow")
 				list = append(list, pathed{PathJob: PathJob{
-					Label: label, Paths: paths, OtherJobEnabled: other, afterDemand: after,
+					Label: label, Paths: paths, QueueDirectories: queues, OtherJobEnabled: other, afterDemand: after,
 					User: job.agent && !login, loginWindow: login, Start: func() (*Guest, error) {
 						g, err := guestOf(job)
 						if g != nil && login {

@@ -1,6 +1,11 @@
 package emulator
 
-import "time"
+import (
+	pathpkg "path"
+	"strings"
+	"syscall"
+	"time"
+)
 
 // launchd keeps a job alive by what paths are there when its plist's KeepAlive is a dictionary
 // with PathState: each path with whether it is to be there. As measured of a Mac's launchd
@@ -19,16 +24,44 @@ import "time"
 // launchd loads the jobs, when a call that makes, removes or renames a name has succeeded, and
 // when a job exits.
 
-// PathJob watches the presence or absence of paths and launchd labels.
-// Either condition can start the same job, under one throttle.
+// PathJob watches paths, nonempty directories and launchd labels.
+// Any condition can start the same job, under one throttle.
 type PathJob struct {
-	Label           string
-	Paths           map[string]bool
-	OtherJobEnabled map[string]bool
-	afterDemand     bool // gates label conditions only
-	User            bool
-	Start           func() (*Guest, error)
-	loginWindow     bool // an agent, even though its services are in the system domain
+	Label            string
+	Paths            map[string]bool
+	OtherJobEnabled  map[string]bool
+	QueueDirectories []string
+	afterDemand      bool // gates label conditions only
+	User             bool
+	Start            func() (*Guest, error)
+	loginWindow      bool // an agent, even though its services are in the system domain
+}
+
+// limit(unmeasured): PathState and QueueDirectories ignore relative paths and tilde expansion outside user agents.
+func (j *PathJob) expandPaths(home string) {
+	expand := func(path string) string {
+		if pathpkg.IsAbs(path) {
+			return path
+		}
+		if rest, tilde := strings.CutPrefix(path, "~/"); j.User && (tilde || path == "~") {
+			return pathpkg.Join(home, rest)
+		}
+		return ""
+	}
+	paths := make(map[string]bool, len(j.Paths))
+	for name, want := range j.Paths {
+		if path := expand(name); path != "" {
+			paths[path] = want
+		}
+	}
+	j.Paths = paths
+	var queues []string
+	for _, name := range j.QueueDirectories {
+		if path := expand(name); path != "" {
+			queues = append(queues, path)
+		}
+	}
+	j.QueueDirectories = queues
 }
 
 func (j PathJob) key() string { return jobKey(j.Label, j.User || j.loginWindow) }
@@ -168,7 +201,7 @@ func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
 // pathsHold is whether one of a job's paths is as its plist says: there, or not there. launchd
 // is root, so it is a root's process that looks if there is one.
 func (m *Machine) pathsHold(j *pathJob) bool {
-	if len(j.Paths) == 0 {
+	if len(j.Paths) == 0 && len(j.QueueDirectories) == 0 {
 		return false
 	}
 	var p *Process
@@ -184,6 +217,15 @@ func (m *Machine) pathsHold(j *pathJob) bool {
 	defer func() { p.pathWalk = saved }()
 	for path, wanted := range j.Paths {
 		if _, _, errno := p.describePath("stat", path, true); (errno == 0) == wanted {
+			return true
+		}
+	}
+	// On macOS 27.2.1 a single hidden file, subdirectory or dangling
+	// symlink was enough. A symlink to the queue itself was followed.
+	// limit(unmeasured): QueueDirectories on iOS follows native macOS agent measurements. Guest namespace changes are checked synchronously, without FSEvents delivery latency.
+	for _, path := range j.QueueDirectories {
+		t, info, errno := p.describePath("stat", path, true)
+		if errno == 0 && info.mode&syscall.S_IFMT == syscall.S_IFDIR && p.dirEntryCount(t) > 0 {
 			return true
 		}
 	}
