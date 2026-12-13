@@ -279,6 +279,7 @@ func TestPorts(t *testing.T) {
 			d, _ := xpcDecode(rpayload, ports)
 			return d
 		}
+		p.initialDomain = bootstrapUser
 		userPort := askParent(bootstrapPort).port("parent")
 		systemPort := askParent(userPort).port("parent")
 		if userPort == 0 || userPort == bootstrapPort || systemPort == 0 || systemPort == userPort || askParent(systemPort).port("parent") != systemPort {
@@ -581,5 +582,40 @@ func TestLaunchdUserBootstrapRights(t *testing.T) {
 		if again := lookup(other, 89).port("port"); again != own {
 			t.Fatal("another client releasing its right changed the domain")
 		}
+	})
+}
+
+func TestBootstrapInheritance(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		p.cache.Platform = dyldcache.MacOS
+		check := func(q *Process, user bool) {
+			t.Helper()
+			d := &xpcDictionary{}
+			q.bootstrapParent(bootstrapPort, d)
+			parent := d.port("parent")
+			if user {
+				if uid, system, ok := q.bootstrapDomain(parent); !ok || system || uid != q.m.user.uid {
+					t.Errorf("expected user parent, got %v", d)
+				}
+			} else if parent != bootstrapPort {
+				t.Errorf("expected system parent, got %v", d)
+			}
+			if q.m.userDomain(q, &xpcDictionary{}) != user {
+				t.Error("default lookup disagrees with inherited domain")
+			}
+		}
+		p.initialDomain = initialBootstrap(guestUID, nil, false)
+		check(p, true)
+		p.uid = 0
+		check(p, true)
+		daemon := siblingProcess(t, p, 89)
+		daemon.plist = &Job{}
+		daemon.initialDomain = initialBootstrap(daemon.uid, daemon.plist, false)
+		child := siblingProcess(t, p, 89)
+		daemon.handOn(child, false)
+		check(child, false)
+		child.systemSession, child.userSession = true, true
+		check(child, true)
 	})
 }

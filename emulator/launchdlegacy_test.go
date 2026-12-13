@@ -10,7 +10,7 @@ import (
 func TestLaunchdLegacySubmit(t *testing.T) {
 	p := newProcess(t)
 	m := p.m
-	p.uid, m.user.uid = 501, 501
+	p.uid, m.user.uid, p.initialDomain = 501, 501, bootstrapUser
 	req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
 	job := (&xpcDictionary{}).set("Label", "test.legacy").set("OnDemand", false).set("ProgramArguments", []any{"/bin/sleep", "5"})
 	m.cfg.jobEnv = []string{"XPC_FLAGS=99", "XPC_SERVICE_NAME=another", "OSLogRateLimit=8", "OTHER=1"}
@@ -61,7 +61,7 @@ func TestLaunchdLegacySubmit(t *testing.T) {
 	}
 	job.set("ProgramArguments", []any{"/bin/sleep", "10"})
 	submit(false)
-	p.uid = 0
+	p.uid, p.initialDomain = 0, bootstrapSystem
 	root := submit(true)
 	if root == nil || !root.Root || root.Job.Agent {
 		t.Fatal("system and user jobs shared a label")
@@ -165,7 +165,7 @@ func TestLaunchdLegacyRemovalSnapshot(t *testing.T) {
 			unicorn := testUnicornForBackend(t, backend)
 			home, data := t.TempDir(), t.TempDir()
 			onMain(func() {
-				m.user.uid, p.uid = 501, 501
+				m.user.uid, p.uid, p.initialDomain = 501, 501, bootstrapUser
 				req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
 				const label = "test.remove"
 				q := siblingProcess(t, p, 501)
@@ -224,7 +224,7 @@ func TestLaunchdLegacyRemoveTracked(t *testing.T) {
 	p := newProcess(t)
 	onMain(func() {
 		m := p.m
-		m.user.uid, p.uid = 501, 501
+		m.user.uid, p.uid, p.initialDomain = 501, 501, bootstrapUser
 		req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
 		const label = "test.tracked"
 		system := siblingProcess(t, p, 0)

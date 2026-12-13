@@ -1123,6 +1123,8 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 		m.hasMain = false
 		m.cfg.Cache.Name = "dyld_shared_cache_arm64"
 		m.mounts[1].templateAt = "/System/Library/Templates/Data/private/var/test"
+		dProc.initialDomain = bootstrapUser
+		dProc.uid = 0
 		userPort = dProc.sendRight(m.userBootstrap(m.user.uid))
 		reply := &xpcDictionary{}
 		dProc.bootstrapParent(userPort, reply)
@@ -1181,6 +1183,9 @@ func TestSnapshotSkipSettleAndMetadata(t *testing.T) {
 			}
 			t.Cleanup(func() { onMain(m2.Close) })
 
+			if m2.procs[0].initialDomain != bootstrapUser {
+				t.Fatal("restored bootstrap domain changed with credentials")
+			}
 			if uid, system, ok := m2.procs[0].bootstrapDomain(userPort); !ok || system || uid != m.user.uid {
 				t.Fatalf("restored user domain = %d system=%t known=%t", uid, system, ok)
 			}

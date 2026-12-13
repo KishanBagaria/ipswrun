@@ -561,6 +561,7 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		p.uid, p.gid = g.Owner.UID, g.Owner.GID
 	}
 	p.groups = g.Groups
+	p.initialDomain = initialBootstrap(p.uid, g.Job, g.SystemSession)
 	if g.Image != nil {
 		p.raise(p.raisedBy(path))
 	}

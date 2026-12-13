@@ -1883,7 +1883,7 @@ func (m *Machine) userDomain(p *Process, request *xpcDictionary) bool {
 	case kind == ofUser && request.uint("handle") == uint64(m.user.uid):
 		return true
 	}
-	return p.userSession || p.uid != 0 && !(p.plist != nil && !p.plist.Agent)
+	return p.inUserDomain()
 }
 
 // serviceIn is what launchd has of a name: the user's if it is looked for there and the user

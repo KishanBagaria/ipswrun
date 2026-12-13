@@ -912,6 +912,7 @@ type snapProcess struct {
 	Plist       *snapJob
 	Events      map[string]map[string]*snapXPCDict // serialized xpcDictionary per key
 	BootNames   map[string]bool
+	BootDomain  bootstrapKind
 	SysSession  bool
 	LoginPrompt bool
 	UserSession bool
@@ -3072,6 +3073,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 		Plist:           jobSnap,
 		Events:          map[string]map[string]*snapXPCDict{},
 		BootNames:       maps.Clone(p.bootstrapNames),
+		BootDomain:      p.initialDomain,
 		SysSession:      p.systemSession,
 		LoginPrompt:     p.loginPrompt,
 		UserSession:     p.userSession,
@@ -5899,6 +5901,10 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 	}
 	p.bootstrapNames = cloneMapOrNew(ps.BootNames)
 	p.systemSession = ps.SysSession
+	p.initialDomain = ps.BootDomain
+	if p.initialDomain == 0 { // snapshots predating stored bootstrap domains
+		p.initialDomain = initialBootstrap(p.uid, p.plist, p.systemSession)
+	}
 	p.loginPrompt = ps.LoginPrompt
 	p.userSession = ps.UserSession
 	p.streamsAsked = cloneMapOrNew(ps.StreamsAsk)

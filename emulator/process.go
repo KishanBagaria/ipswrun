@@ -516,6 +516,7 @@ type Process struct {
 	events                       map[string]map[string]*xpcDictionary // the events a job of launchd's set itself on each stream, by name: nil for one it took away (see launchd.go)
 	bootstrapNames               map[string]bool                      // the names it gave ports of its own with launchd (bootstrap_register)
 	loginPrompt                  bool                                 // it is in the domain launchd made for the login window's prompt (see routineLoginPrompt)
+	initialDomain                bootstrapKind                        // inherited with the bootstrap port across fork and exec
 	userSession                  bool                                 // the login window had launchd move it to the domain of the user it logged in (see routineLoginPrompt)
 	systemSession                bool                                 // launchd started it in the System session rather than a user's (see routineUserSessions)
 	streamsAsked                 map[string]bool                      // the streams of events it has asked launchd for (see jobAttrs)

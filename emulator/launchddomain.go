@@ -1,5 +1,24 @@
 package emulator
 
+type bootstrapKind uint8
+
+const (
+	bootstrapSystem bootstrapKind = iota + 1
+	bootstrapUser
+)
+
+// Select the domain before set-ID execution changes credentials.
+func initialBootstrap(uid uint32, job *Job, systemSession bool) bootstrapKind {
+	if systemSession || uid == 0 || job != nil && !job.Agent {
+		return bootstrapSystem
+	}
+	return bootstrapUser
+}
+
+func (p *Process) inUserDomain() bool {
+	return p.userSession || p.initialDomain == bootstrapUser
+}
+
 // A per-user bootstrap is shared by processes in that domain. The
 // system domain is its own parent. Neither right belongs to a job.
 func (m *Machine) userBootstrap(uid uint32) *port {
@@ -67,7 +86,7 @@ func (p *Process) bootstrapParent(name uint32, reply *xpcDictionary) {
 	case 0:
 		reply.set("error", int64(sendInvalidDest))
 	case bootstrapPort:
-		if !p.cache.Platform.Embedded() && !p.systemSession && m.userDomain(p, &xpcDictionary{}) {
+		if !p.cache.Platform.Embedded() && p.inUserDomain() {
 			reply.set("parent", xpcPort{xpcSend, p.sendRight(m.userBootstrap(m.user.uid))})
 		} else {
 			reply.set("parent", xpcPort{xpcSend, bootstrapPort})
