@@ -2182,12 +2182,11 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		var list []LoadedJob
 		for _, domain := range labelled {
 			for _, job := range domain {
-				keep := job.KeepAlive == true && (!job.agent || aquaEventAgent(job.LimitLoadToSessionType, embedded) ||
-					!embedded && isSession(job.LimitLoadToSessionType, "Background"))
+				keep, wait := job.restartPolicy(embedded)
 				if job.RunAtLoad || keep {
 					list = append(list, LoadedJob{
-						KeepAlive: keep,
-						Label:     job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
+						KeepAlive: keep, waitForDemand: wait,
+						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
 						Start: func() (*Guest, error) { return guestOf(job) },
 					})
 				}
@@ -2196,8 +2195,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		slices.SortStableFunc(list, func(a, b LoadedJob) int { return strings.Compare(a.Label, b.Label) })
 		return list, nil
 	}
-	// The jobs launchd keeps alive by what paths are there: those whose KeepAlive says nothing
-	// but PathState, each path with whether it is to be there.
+	// PathState is an independent trigger, even alongside an exit condition.
 	paths := func() ([]pathed, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
@@ -2208,7 +2206,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				job := jobs[label]
 				when, _ := job.KeepAlive.(map[string]any)
 				states, _ := when["PathState"].(map[string]any)
-				if len(when) != 1 || len(states) == 0 {
+				if len(states) == 0 || when["AfterInitialDemand"] == true {
 					continue
 				}
 				at := map[string]bool{}

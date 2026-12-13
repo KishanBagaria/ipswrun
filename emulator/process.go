@@ -344,8 +344,7 @@ type Config struct {
 	launchService func(name, protocol string) (uint16, bool, error) // TCP and UDP service names from the release
 	// MatchJobs selects jobs for I/O Registry and publisher launch events.
 	MatchJobs func() ([]MatchJob, error)
-	// AtLoad are the build's jobs that launchd starts as it loads them (RunAtLoad or KeepAlive), for it to
-	// start as the first program starts; nil for none.
+	// AtLoad selects RunAtLoad and KeepAlive jobs when the first program starts.
 	AtLoad    func() ([]LoadedJob, error)
 	allAtLoad func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
 	// PathJobs are the build's jobs that launchd keeps alive by what paths are there (KeepAlive

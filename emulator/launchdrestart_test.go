@@ -225,3 +225,67 @@ func TestKeepAliveRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestKeepAliveConditions(t *testing.T) {
+	// Native Aqua launches and restarts on macOS 27.2.1.
+	type conditions = map[string]any
+	for _, tc := range []struct {
+		when         conditions
+		run, initial bool
+		// Match exits 0 and 7, then SIGTERM, SIGKILL and SIGABRT.
+		restart [5]bool
+	}{
+		{conditions{"SuccessfulExit": true}, false, true, [5]bool{true, false, false, false, false}},
+		{conditions{"SuccessfulExit": false}, false, true, [5]bool{false, true, true, true, true}},
+		{conditions{"Crashed": true}, false, false, [5]bool{false, false, false, false, true}},
+		{conditions{"Crashed": false}, false, true, [5]bool{true, true, true, true, false}},
+		{conditions{"Crashed": true, "PathState": conditions{"/test": true}}, false, false, [5]bool{false, false, false, false, true}},
+		{conditions{"Crashed": false, "SuccessfulExit": false}, false, true, [5]bool{true, true, true, true, true}},
+		{conditions{"Crashed": true, "SuccessfulExit": false, "AfterInitialDemand": true}, false, false, [5]bool{false, true, true, true, true}},
+		{conditions{"SuccessfulExit": false, "AfterInitialDemand": true}, true, true, [5]bool{false, true, true, true, true}},
+	} {
+		pl := &launchdJob{agent: true, KeepAlive: tc.when, RunAtLoad: tc.run}
+		keep, wait := pl.restartPolicy(false)
+		if !keep || !wait != tc.initial {
+			t.Errorf("%v run=%v: keep=%v wait=%v", tc.when, tc.run, keep, wait)
+		}
+		for i, code := range []int{0, 7, -sigTERM, -sigKill, -sigAbort} {
+			p := Process{plist: &Job{plist: pl}, exitCode: max(0, code), endSignal: max(0, -code)}
+			if p.matchesExitCondition() != tc.restart[i] {
+				t.Errorf("%v exit %d: want restart=%v", tc.when, code, tc.restart[i])
+			}
+		}
+	}
+}
+
+func TestKeepAliveAfterDemand(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		m.hasMain = true
+		const label = "test.conditional"
+		pl := &launchdJob{Label: label, KeepAlive: map[string]any{"SuccessfulExit": false, "AfterInitialDemand": true}}
+		job := &Job{Label: label, plist: pl}
+		keep, wait := pl.restartPolicy(false)
+		starts := 0
+		m.cfg.AtLoad = func() ([]LoadedJob, error) {
+			return []LoadedJob{{Label: label, KeepAlive: keep, waitForDemand: wait, Start: func() (*Guest, error) {
+				starts++
+				return &Guest{Executable: "/test", Job: job}, nil
+			}}}, nil
+		}
+		m.startLoaded()
+		if starts != 0 || len(m.keepAlive) != 1 {
+			t.Error("expected an idle job with exit triggers")
+		}
+		for _, status := range []int{0, 7} {
+			child := siblingProcess(t, p, m.user.uid)
+			child.plist, child.began, child.exitCode = job, p.began, status
+			m.exit(child, "exit")
+			m.startActivationJobs(child.nextJobStart())
+			if starts != int(truth(status != 0)) {
+				t.Errorf("exit %d: starts=%d", status, starts)
+			}
+		}
+	})
+}

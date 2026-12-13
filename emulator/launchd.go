@@ -2111,7 +2111,7 @@ func (m *Machine) jobEnded(p *Process) {
 	// limit(unmeasured): KeepAlive restarts for daemons, Background agents and iOS follow the macOS Aqua measurement.
 	if main := m.Main(); p.plist != nil && len(m.keepAlive) != 0 && (m.warming || main != nil && !main.exited) {
 		key := jobKey(p.plist.Label, p.plist.Agent)
-		if _, keep := m.keepAlive[key]; keep && m.lastJob(key, nil) == p {
+		if _, keep := m.keepAlive[key]; keep && m.lastJob(key, nil) == p && p.matchesExitCondition() {
 			if _, scheduled := m.activationDue[key]; !scheduled {
 				m.scheduleActivation(key, p.nextJobStart())
 			}

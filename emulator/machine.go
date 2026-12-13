@@ -114,7 +114,7 @@ type Machine struct {
 	activationDue        map[string]time.Time   // socket, registry and Mach launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	overrides            launchOverrides        // launchd settings at boot
-	keepAlive            map[string]LoadedJob   // selected, unconditional KeepAlive jobs by domain and label
+	keepAlive            map[string]LoadedJob   // selected KeepAlive jobs with exit triggers by domain and label
 	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
 	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
 	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
@@ -332,14 +332,14 @@ type Job struct {
 	plist        *launchdJob // the plist it was read from (see jobAttrs)
 }
 
-// LoadedJob is a job of the build's that launchd starts as it loads it (RunAtLoad or KeepAlive): its label,
-// the Mach services launchd has it for, and whether it is an agent, of the user's domain.
+// LoadedJob describes startup and exit triggers for a selected launchd job.
 type LoadedJob struct {
-	KeepAlive bool // restart after exit, even without a waiting client
-	Label     string
-	Services  []string
-	Agent     bool
-	Start     func() (*Guest, error) // resolve the selected plist, including jobs without services
+	KeepAlive     bool // evaluate restarts after exit, even without a waiting client
+	waitForDemand bool // no implicit first launch for this exit condition
+	Label         string
+	Services      []string
+	Agent         bool
+	Start         func() (*Guest, error) // resolve the selected plist, including jobs without services
 }
 
 // startLoaded has launchd start the jobs it starts as it loads them, once, as the first program
@@ -363,6 +363,9 @@ func (m *Machine) startLoaded() {
 				m.keepAlive = make(map[string]LoadedJob)
 			}
 			m.keepAlive[key] = job
+			if job.waitForDemand {
+				continue
+			}
 		}
 		if due, reserved := m.activationDue[key]; reserved && due.IsZero() {
 			continue

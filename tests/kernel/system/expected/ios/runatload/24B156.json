@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "DumpPanic at startup: 1\ndistnoted at startup: 1\n",
+  "output": "DumpPanic at startup: 1\ndistnoted at startup: 1\nmediaremoted at startup: 1\n",
   "version": "27.2.1"
 }
