@@ -1517,22 +1517,23 @@ func kpiMallocAligned(k *kextHost) {
 	k.setX(0, k.mallocAlignedZero(k.x(0), k.x(1)))
 }
 
+func kallocSignature(s string) bool {
+	if len(s) == 0 || len(s) > 256 {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // discoverKallocTypeSizeOff dynamically derives the byte offset of kt_size inside
 // struct kalloc_type_view from the binary's own __DATA_CONST,__kalloc_type entries
 // (where each entry carries a "site." name pointer and a digit-only kt_signature string whose
 // length * 8 equals kt_size in bytes).
 func (k *kextHost) discoverKallocTypeSizeOff(subs ...*macho.File) {
-	isDigits := func(s string) bool {
-		if len(s) == 0 || len(s) > 256 {
-			return false
-		}
-		for i := range len(s) {
-			if s[i] < '0' || s[i] > '9' {
-				return false
-			}
-		}
-		return true
-	}
 	for _, sub := range subs {
 		if sub == nil {
 			continue
@@ -1579,7 +1580,7 @@ func (k *kextHost) discoverKallocTypeSizeOff(subs ...*macho.File) {
 				ptr := k.u64(entry + f)
 				if ptr >= kextImageBase {
 					if _, ok := k.mapped[ptr/pageSize]; ok {
-						if s := k.cstr(ptr); isDigits(s) {
+						if s := k.cstr(ptr); kallocSignature(s) {
 							sigLen = uint64(len(s))
 							sigOff = f
 							break
@@ -1613,6 +1614,42 @@ func (k *kextHost) discoverKallocTypeSizeOff(subs ...*macho.File) {
 	}
 }
 
+// XNU kalloc_type_assign_zone_fixed puts views of the same size class,
+// signature and type name together. Keep other views separate, even when
+// they have the same size. Unidentified views keep their own zone.
+// limit(source-only): Typed zone sharing follows XNU for identical types. Placement of different types across randomized buckets is not modeled or measured.
+type kallocTypeKey struct {
+	name, signature string
+	size            uint64
+}
+
+func (k *kextHost) fixedTypeZone(view, size uint64, zones map[kallocTypeKey]uint64) uint64 {
+	key := kallocTypeKey{size: size}
+	for f := uint64(0); f+8 <= k.ktSizeOff; f += 8 {
+		ptr := k.u64(view + f)
+		if ptr < kextImageBase || !k.mappedRange(ptr, 1) {
+			continue
+		}
+		s := k.cstr(ptr)
+		switch {
+		case strings.HasPrefix(s, "site."):
+			key.name = s
+		case kallocSignature(s) && uint64(len(s))*8 == size:
+			key.signature = s
+		}
+	}
+	if z := zones[key]; z != 0 {
+		return z
+	}
+	z := k.mallocZero(0x40)
+	k.write(z, le64(z))
+	k.zoneSizes[z] = size
+	if key.name != "" && key.signature != "" {
+		zones[key] = z
+	}
+	return z
+}
+
 // initKallocTypeViews gives each of the kernel's own kalloc_type views (its
 // __DATA_CONST,__kalloc_type entries, each beginning with its zone view, whose first field is
 // the zone) a zone of the view's size, as kalloc_type_view_init does at boot: the kernel inlines
@@ -1622,6 +1659,7 @@ func (k *kextHost) initKallocTypeViews(kern *macho.File) {
 	if sec == nil || k.ktStride == 0 || k.ktSizeOff == 0 {
 		return
 	}
+	zones := make(map[kallocTypeKey]uint64)
 	base := k.toEL0(sec.Addr)
 	for off := uint64(0); off+k.ktStride <= sec.Size; off += k.ktStride {
 		view := base + off
@@ -1629,14 +1667,11 @@ func (k *kextHost) initKallocTypeViews(kern *macho.File) {
 		if size == 0 || k.u64(view) != 0 {
 			continue
 		}
-		z := k.mallocZero(0x40)
-		k.write(z, le64(z))
-		k.zoneSizes[z] = size
-		k.write(view, le64(z))
+		k.write(view, le64(k.fixedTypeZone(view, size, zones)))
 		// Its zone_view's zv_stats, the zone's statistics, per CPU (kalloc_type_assign_zone_fixed),
 		// which an allocation inlined from the view reads: the kexts run on one CPU, whose
 		// statistics are the first page. The kernel has no early zone here, so the view allocates
-		// from its own zone from the first (zs_alloc_not_early, struct zone_stats in
+		// from its assigned zone from the first (zs_alloc_not_early, struct zone_stats in
 		// osfmk/kern/zalloc_internal.h, set for every CPU as kalloc_type_assign_zone_fixed does
 		// when there is no early zone).
 		if k.u64(view+8) == 0 {
@@ -1693,21 +1728,28 @@ func (k *kextHost) discoverSMRPCPUOff(kern *macho.File, smrAddr uint64) {
 	}
 }
 
+// A fixed-size kalloc_type_view starts with a zone_view. XNU's
+// kalloc_type_impl_internal allocates from its zv_zone after early boot.
+func (k *kextHost) allocationZone(view uint64) uint64 {
+	if k.zoneSizes[view] != 0 {
+		return view
+	}
+	if view != 0 && k.mappedRange(view, 8) {
+		if zone := k.u64(view); k.zoneSizes[zone] != 0 {
+			return zone
+		}
+	}
+	return 0
+}
+
 // kallocTypeSize resolves the allocation byte size for a synthetic zone_t, zone_view, or
 // kalloc_type_view without hardcoded struct offsets or guessed fallback sizes.
 func (k *kextHost) kallocTypeSize(view uint64, caller string) uint64 {
 	if view == 0 {
 		stopf("kext %s: NULL zone/kalloc_type_view pointer\n%s", caller, k.backtrace())
 	}
-	if sz, ok := k.zoneSizes[view]; ok && sz > 0 {
-		return sz
-	}
-	if _, ok := k.mapped[view/pageSize]; ok && k.mapped[(view+7)/pageSize] != 0 {
-		if z := k.u64(view); z != 0 {
-			if sz, ok := k.zoneSizes[z]; ok && sz > 0 {
-				return sz
-			}
-		}
+	if zone := k.allocationZone(view); zone != 0 {
+		return k.zoneSizes[zone]
 	}
 	if k.ktSizeOff != 0 {
 		addr := view + k.ktSizeOff
@@ -1764,8 +1806,13 @@ func kpiKallocExt(k *kextHost) {
 }
 
 func kpiKallocTypeImpl(k *kextHost) {
-	size := k.kallocTypeSize(k.x(0), "kalloc_type_impl")
-	k.setX(0, k.mallocZero(size))
+	view := k.x(0)
+	if zone := k.allocationZone(view); zone != 0 {
+		k.setX(0, k.zoneAlloc(zone, "kalloc_type_impl"))
+		return
+	}
+	// Unassigned views have a size but no owning zone.
+	k.setX(0, k.mallocZero(k.kallocTypeSize(view, "kalloc_type_impl")))
 }
 
 func kpiKallocTypeVarImpl(k *kextHost) {

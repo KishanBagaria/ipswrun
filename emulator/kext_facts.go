@@ -134,6 +134,9 @@ func kpiKernelSysctlByName(k *kextHost) {
 	if oldlenp != 0 {
 		k.write(oldlenp, le64(uint64(len(data))))
 	}
+	if k.caller != nil {
+		k.caller.note("  kext kernel_sysctlbyname(%q): %d bytes", name, len(data))
+	}
 	k.setX(0, 0)
 }
 

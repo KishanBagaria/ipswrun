@@ -1937,6 +1937,21 @@ func TestKextZoneRequire(t *testing.T) {
 		addr = k.x(0)
 		check(other, false)
 		check(zone, true)
+
+		// A typed allocation belongs to the zone installed in the view.
+		// A different zone of the same size cannot claim the allocation.
+		view := k.mallocZero(64)
+		k.write(view, le64(zone))
+		k.setX(0, view)
+		kpiKallocTypeImpl(k)
+		addr = k.x(0)
+		check(zone, false)
+		check(other, true)
+		check(view, true)
+		k.setX(0, view)
+		k.setX(1, addr)
+		kpiKfreeTypeImpl(k)
+		check(zone, true)
 	})
 }
 
@@ -2007,6 +2022,28 @@ func TestStrippedWaitqWakeAll(t *testing.T) {
 		k.write(fn+16, le32(0xaa0903e1))
 		if s.waitqWakeAll(fn + 24) {
 			t.Error("different event arguments must not match")
+		}
+	})
+}
+
+func TestFixedTypeZoneIdentity(t *testing.T) {
+	k := newTestKextHost(t, newProcess(t))
+	onMain(func() {
+		zones := make(map[kallocTypeKey]uint64)
+		k.ktSizeOff = 40
+		zone := func(name, sig string, size uint64) uint64 {
+			view := k.mallocZero(64)
+			k.write(view+16, le64(k.allocCString(name)))
+			k.write(view+32, le64(k.allocCString(sig)))
+			return k.fixedTypeZone(view, size, zones)
+		}
+		first := zone("site.example", "2112", 32)
+		if first == 0 || k.zoneSizes[first] != 32 || zone("site.example", "2112", 32) != first {
+			t.Fatal("identical types in separate views need the same zone")
+		}
+		if zone("site.other", "2112", 32) == first || zone("site.example", "1112", 32) == first ||
+			zone("site.example", "2112", 64) == first || zone("site.example", "", 32) == zone("site.example", "", 32) {
+			t.Fatal("unrelated or incomplete views shared a zone")
 		}
 	})
 }
