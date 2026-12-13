@@ -5,17 +5,15 @@ use warnings;
 
 # Leave room for the omission marker and survey-exit line.
 my $half = 999_960;
-my $left = $half;
+my $head = '';
 my $tail = '';
 my $dropped = 0;
 while (1) {
 	my $n = sysread STDIN, my $buf, 65536;
 	die "read survey output: $!" unless defined $n;
 	last unless $n;
-	if ($left) {
-		my $head = substr($buf, 0, $left, '');
-		print $head or die "write survey output: $!";
-		$left -= length $head;
+	if (length($head) < $half) {
+		$head .= substr($buf, 0, $half - length($head), '');
 	}
 	$tail .= $buf;
 	if (length($tail) > $half) {
@@ -23,8 +21,9 @@ while (1) {
 		substr($tail, 0, length($tail) - $half, '');
 	}
 }
-print "\n[$dropped bytes omitted]\n" if $dropped;
+$head .= "\n[$dropped bytes omitted]\n" if $dropped;
+$head .= $tail;
 # A prompt without a newline can hide the first diagnostic from awk.
-$tail =~ s/(?<=[^\n])ipswrun: /\nipswrun: /;
-print $tail;
+$head =~ s/(?<=[^\n])ipswrun: /\nipswrun: /;
+print $head or die "write survey output: $!";
 close STDOUT or die "write survey output: $!";

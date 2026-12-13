@@ -3,12 +3,14 @@
 # nonzero runner exit. No restore image or native survey needed.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export RESULTS=$(mktemp -d)
+RESULTS=$(mktemp -d)
+export RESULTS
 trap 'rm -rf "$RESULTS"' EXIT
 cat > "$RESULTS/runner" <<'RUNNER'
 #!/bin/bash
 case "$*" in
-*tests/survey/list.m*) echo /bin/probe ;;
+*tests/survey/list.m*) printf '/bin/probe\n/bin/short\n' ;;
+*system:/bin/short) printf 'prompt> ipswrun: test: not implemented\n     1× missing_test\n'; exit 2 ;;
 *) perl -e 'print "start\nsurvey-exit: 0\n", "> " x 1500000 or die; close STDOUT or die' || exit 141
 	echo 'ipswrun: timed out' >&2
 	exit 70 ;;
@@ -21,5 +23,7 @@ log="$RESULTS/logs/1_probe.log"
 grep -q '^start$' "$log"
 grep -q '^ipswrun: timed out$' "$log"
 grep -q '^survey-exit: 70$' "$log"
+grep -q $'^1\tmissing_test\t' "$RESULTS/blockers.tsv"
 python3 tests/survey/score.py "$RESULTS"
 grep -q $'^/bin/probe\twait\t' "$RESULTS/scored.tsv"
+grep -q $'^/bin/short\texit 2\t' "$RESULTS/scored.tsv"
