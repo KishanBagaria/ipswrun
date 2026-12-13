@@ -39,6 +39,26 @@ func (m *Machine) nstatMulticast(s *socket) {
 	m.udpCounts[s.pair.id] = c
 }
 
+const nstatContinuation = 1 << 1
+
+// nstat_client_begin_query shares the sequence across query kinds. When
+// a fragment replaces an unfinished query, nstat_send_error sends a bare
+// error for the old context before any reply to the new one.
+func (p *Process) nstatBeginQuery(s *socket, context uint64, flags uint16) bool {
+	if flags&nstatContinuation == 0 {
+		return false
+	}
+	w := &s.proto.(*kernControl).nstat
+	if context != w.Context {
+		if w.Context != 0 {
+			p.nstatQueue(s, append(le64(w.Context), le32(1, 24, eAGAIN, 0)...))
+		}
+		w.Context = context
+		w.Sequence++
+	}
+	return true
+}
+
 // nstat_client_handle_query_request. Individual reports echo the context.
 // An all-source poll sends the latest additions first, aggregating reports
 // with zero context and finishing with one success carrying the caller's tag.
@@ -46,8 +66,14 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 	const reportSize = 144 // nstat_msg_src_counts, including 112 bytes of nstat_counts
 	all := ref == ^uint64(0)
 	w := &s.proto.(*kernControl).nstat
+	partial := p.nstatBeginQuery(s, context, flags)
 	byRef := make(map[uint64]uint64)
 	for id, source := range w.Refs {
+		// Both client and source sequences start at zero. This also
+		// handles a first continuation request with a zero context.
+		if all && partial && w.Seen[source] == w.Sequence {
+			continue
+		}
 		if (all || source == ref) && w.Excluded&(1<<p.m.nstatSources[id]) == 0 {
 			byRef[source] = id
 		}
@@ -55,24 +81,26 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 	if !all && len(byRef) == 0 {
 		return eNOENT
 	}
-	if flags&2 != 0 { // NSTAT_MSG_HDR_FLAG_CONTINUATION
-		// QUERY_CONTINUATION_SRC_COUNT counts even a suppressed zero-byte
-		// report. At the limit, XNU requires another poll with this context.
-		limit := 100
-		if p.cache.Platform.Embedded() {
-			limit = 50
-		}
-		if !all || context == 0 || len(byRef) >= limit {
-			p.controlStops(s, "network counts requiring query continuation state", nil)
-			return eNOSYS
-		}
-	}
 	tag := context
+	sources := slices.Sorted(maps.Keys(byRef))
+	var replyFlags uint16
 	if all {
 		tag = 0
+		if partial {
+			// XNU breaks on reaching QUERY_CONTINUATION_SRC_COUNT,
+			// even if that source is the last or reports zero bytes.
+			limit := 100
+			if p.cache.Platform.Embedded() {
+				limit = 50
+			}
+			if len(sources) >= limit {
+				sources = sources[len(sources)-limit:]
+				replyFlags = nstatContinuation
+			}
+		}
 	}
 	var reports []byte
-	for _, source := range slices.Backward(slices.Sorted(maps.Keys(byRef))) {
+	for _, source := range slices.Backward(sources) {
 		id := byRef[source]
 		msg := make([]byte, reportSize)
 		copy(msg, le64(tag))
@@ -92,6 +120,12 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 			p.controlStops(s, "network counts outside isolated unicast UDP or idle TCP", []uint64{source})
 			return eNOSYS
 		}
+		if partial {
+			if w.Seen == nil {
+				w.Seen = make(map[uint64]uint64)
+			}
+			w.Seen[source] = w.Sequence
+		}
 		// nstat_client_send_counts returns EAGAIN for an individual
 		// zero-byte source. An all-source poll skips it and continues.
 		if w.Nonzero&(1<<provider) != 0 && le.Uint64(msg[40:]) == 0 && le.Uint64(msg[56:]) == 0 {
@@ -110,7 +144,11 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 		p.nstatQueue(s, chunk)
 	}
 	if all {
-		p.nstatQueue(s, append(le64(context), le32(0, 16)...))
+		if replyFlags == 0 {
+			w.Context = 0
+		}
+		header := append(le64(context), le32(0)...)
+		p.nstatQueue(s, append(header, le16(16, replyFlags)...))
 	}
 	return 0
 }

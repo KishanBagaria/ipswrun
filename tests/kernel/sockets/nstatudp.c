@@ -114,14 +114,23 @@ int main(int argc, char **argv) {
 	for (int index = 0; index < 27; index++) close(idle[index]);
 	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
 	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
-	watch.filter = 4 | 8 | 16; // cellular, Wi-Fi and wired
+	watch.filter = 4 | 8 | 16 | 0x20 | 0x40 | 0x10000; // external links only
+	watch.events = 0x20; // state change events are filtered too
 	if (send(fd, &watch, sizeof watch, 0) != sizeof watch) return 1;
 	for (int index = 1; index <= 2; index++) {
 		if (recv(fd, &a, sizeof a, MSG_DONTWAIT) != sizeof a || a.h.kind != 10001 ||
 		    a.ref != index || a.provider != 4) return 1;
 	}
-	if (success() || ask(1004, UINT64_MAX) || success()) return 1;
-	watch.filter = 0;
+	if (success()) return 1;
+	const unsigned queries[] = {1004, 1005, 1007, 1009};
+	for (unsigned i = 0; i < sizeof queries / sizeof *queries; i++) {
+		if (ask(queries[i], UINT64_MAX) || success()) return 1;
+		if (ask(queries[i], 1) || recv(fd, &err, sizeof err, MSG_DONTWAIT) != sizeof err ||
+		    err.h.kind != 1 || err.error != ENOENT || err.request.kind != queries[i] || err.ref != 1) return 1;
+	}
+	puts("filtered counts, descriptions, updates and details");
+	watch.filter = 1 | 2 | 8; // unknown or loopback or Wi-Fi
+	watch.events = 0;
 	watch.provider = 2;
 	if (send(fd, &watch, sizeof watch, 0) != sizeof watch || success()) return 1;
 	int tcp = socket(AF_INET, SOCK_STREAM, 0);
@@ -144,5 +153,36 @@ int main(int argc, char **argv) {
 	}
 	close(fd);
 	close(tcp);
+
+	// Suppression hides the additions, not the sources. Poll 101
+	// sockets across the platform's page boundary without subscribing
+	// to any host traffic. Each silent zero-byte source consumes a slot.
+	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
+	if (connect(fd, (struct sockaddr *)&to, sizeof to)) return 1;
+	watch.filter = 0x100000 | 0x400000;
+	watch.provider = 4;
+	if (send(fd, &watch, sizeof watch, 0) != sizeof watch || success()) return 1;
+	int sources[101];
+	for (int i = 0; i < 101; i++) {
+		sources[i] = socket(AF_INET, SOCK_DGRAM, 0);
+		if (sources[i] < 0) return 1;
+	}
+	if (sendto(sources[0], "a", 1, 0, (struct sockaddr *)&peer, len) != 1) return 1;
+	struct { struct header h; uint64_t ref; } poll = {{78, 1004, sizeof poll, 2}, UINT64_MAX};
+	unsigned pages = 0;
+	for (;;) {
+		if (++pages > 3 || send(fd, &poll, sizeof poll, 0) != sizeof poll) return 1;
+		ssize_t n = recv(fd, r, sizeof r, MSG_DONTWAIT);
+		if (n == sizeof r[0]) {
+			if (r->ref != 1 || r->tx_bytes != 1 || r->tx_packets != 1 || r->h.kind != 10004) return 1;
+			struct header h;
+			if (recv(fd, &h, sizeof h, MSG_DONTWAIT) != sizeof h || h.context != 78 || h.kind || h.flags) return 1;
+			break;
+		}
+		if (n != sizeof(struct header) || r->h.kind || r->h.flags != 2 || r->h.context != 78) return 1;
+	}
+	printf("101 silent additions, one active source in %u pages\n", pages);
+	close(fd);
+	for (int i = 0; i < 101; i++) close(sources[i]);
 	return 0;
 }

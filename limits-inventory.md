@@ -14,7 +14,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 743 sites across 123 files |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 742 sites across 123 files |
 | Structured `// limit(...)` annotations | 253 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
@@ -145,7 +145,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nfsexport.go`](emulator/nfsexport.go) | 4 | unimplemented |
 | [`emulator/nfsstats.go`](emulator/nfsstats.go) | 1 | unimplemented |
 | [`emulator/nstat.go`](emulator/nstat.go) | 6 | unimplemented |
-| [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 2 | unimplemented |
+| [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
 | [`emulator/pageaccount.go`](emulator/pageaccount.go) | 1 | unimplemented |
 | [`emulator/pipes.go`](emulator/pipes.go) | 6 | unimplemented |
@@ -1324,12 +1324,11 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/nstat_udp.go</code> (2)</summary>
+<summary><code>emulator/nstat_udp.go</code> (1)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.nstatCounts` | `unimplemented` | network counts outside isolated unicast UDP or idle TCP |
-| `Process.nstatCounts` | `unimplemented` | network counts requiring query continuation state |
 
 </details>
 

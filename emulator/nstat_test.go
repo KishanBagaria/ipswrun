@@ -128,3 +128,25 @@ func TestNstatNonzeroBytes(t *testing.T) {
 		t.Fatalf("packet and byte totals %x", got)
 	}
 }
+
+func TestNstatInterfaceFilter(t *testing.T) {
+	for _, test := range []struct {
+		mask                     uint64
+		network, excluded, known bool
+	}{
+		{0, true, false, true},
+		{4 | 8 | 16, false, true, true},
+		{1 | 2 | 8, false, false, true},
+		{0x7ffff, false, false, true},
+		{2 | 8, false, false, false},
+		{1, false, false, false},
+		{0x800, false, false, false},
+		{4, true, false, false},
+		{0x80000, false, false, false},
+	} {
+		excluded, known := nstatInterfaceFilter(test.mask, test.network)
+		if excluded != test.excluded || known != test.known {
+			t.Errorf("mask %#x network %t: excluded %t known %t", test.mask, test.network, excluded, known)
+		}
+	}
+}

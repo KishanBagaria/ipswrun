@@ -26,7 +26,7 @@ Frameworks silently lose services because most release daemons still require `--
 ## What to fix first
 
 1. **Everyday tool gaps (macOS 27.2.1):** 3 of 533 commands in [tests/commands](tests/commands) differ (`mdfind`, `ps`, `host`). `mdfind` misses TextEdit even though the bundle is present.
-2. **Release-binary startup blockers ([surveys below](#empirical-surveys)):** iOS sandbox registration filters, host request `227`, `com.apple.network.statistics` provider filters and event subscriptions, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
+2. **Release-binary startup blockers ([surveys below](#empirical-surveys)):** iOS sandbox registration filters, host request `227`, `com.apple.network.statistics` per-socket filters and live event reports, and further real kexts (`AppleKeyStore`, `Sandbox`, `AMFI`).
 
 ## Silent divergences and deliberate exceptions
 
@@ -113,7 +113,7 @@ Only the restore image's device tree (`IODeviceTree`), `IOPMrootDomain` (macOS),
 
 With `--network` (tested manually, not in `tests/matrix.sh`):
 
-- **Buffering & timing:** Network statistics watches, idle TCP counts and isolated UDP counts follow XNU and are unmeasured. Established TCP, multicast, external and unfiltered final reports still stop. Guest TCP buffers stack on top of host buffers; resets while not reading surface on the next syscall rather than `poll`/`kevent` (dropping unread host bytes); closing a socket with pending host writes delays reset; run shutdown waits up to 5s to drain host writes; `com.apple.netsrc` counts only loopback connections; UDP `SIOCGCONNINFO` omits pending errors.
+- **Buffering & timing:** Network statistics watches, filter decisions, count page sizes and guest traffic counts follow XNU without live host subscriptions. Polls do not yield early on kernel lock contention. Established TCP, multicast, external and unfiltered final reports still stop. Guest TCP buffers stack on top of host buffers; resets while not reading surface on the next syscall rather than `poll`/`kevent` (dropping unread host bytes); closing a socket with pending host writes delays reset; run shutdown waits up to 5s to drain host writes; `com.apple.netsrc` counts only loopback connections; UDP `SIOCGCONNINFO` omits pending errors.
 - **External interface, DNS & ICMP:** On macOS hosts, the external interface comes from the host (omitting MAC address/signatures; `SIOCGIFCONF` lists `lo0` only; interface marks are guest-only); on Linux hosts, the external interface is absent. DNS is served directly by ipswrun (not the release's `mDNSResponder`): macOS hosts omit interface/cache/negative-TTL metadata; Linux hosts use the host resolver with 60s TTL and answer only `A`/`AAAA`. On Linux hosts, outbound ICMPv4 synthesizes the stripped 20-byte IPv4 header with fixed TTL 64 and requires host `ping_group_range` permission; real IPv6 external connections are unit-tested only, and the Linux host outbound TCP path is untested (socket buffer sizes report doubled).
 
 ## Sysctls left out

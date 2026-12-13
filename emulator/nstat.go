@@ -77,15 +77,19 @@ const (
 // Socket IDs are assigned in creation order and survive a snapshot. The
 // reference numbers in the messages, in contrast, belong to one client.
 type nstatWatch struct {
-	Providers uint32
-	Excluded  uint32 // providers whose interface filter excludes all guest traffic
-	Nonzero   uint32 // providers that omit counts until bytes have moved
-	Next      uint64
-	Refs      map[uint64]uint64 // socket ID -> source reference
+	Providers         uint32
+	Excluded          uint32            // providers whose interface filter excludes all guest traffic
+	Silent            uint32            // suppress SRC_ADDED, but still assign source references
+	Nonzero           uint32            // providers that omit counts until bytes have moved
+	Context, Sequence uint64            // shared across partial polls of this client
+	Seen              map[uint64]uint64 // source reference -> last poll sequence
+	Next              uint64
+	Refs              map[uint64]uint64 // socket ID -> source reference
 }
 
 func (w nstatWatch) clone() nstatWatch {
 	w.Refs = maps.Clone(w.Refs)
+	w.Seen = maps.Clone(w.Seen)
 	return w
 }
 
@@ -109,6 +113,9 @@ func (p *Process) nstatAddSource(s *socket, id uint64, provider uint32) {
 	w := &s.proto.(*kernControl).nstat
 	w.Next++
 	w.Refs[id] = w.Next
+	if w.Silent&(1<<provider) != 0 {
+		return
+	}
 	msg := append(le64(0), le32(10001, 32)...)
 	msg = append(msg, le64(w.Next)...)
 	p.nstatQueue(s, append(msg, le32(provider, 0)...))
@@ -151,9 +158,34 @@ func (p *Process) nstatClosed(s *socket) {
 }
 
 func (p *Process) nstatRemoved(client *socket, ref uint64, flags uint16) {
+	delete(client.proto.(*kernControl).nstat.Seen, ref)
 	msg := append(le64(0), le32(10002)...)
 	msg = append(msg, le16(24, flags)...)
 	p.nstatQueue(client, append(msg, le64(ref)...))
+}
+
+// nstat_tcpudp_reporting_allowed tests for any common interface bit at
+// report time. In an isolated guest the last outbound interface is either
+// absent (unknown) or loopback. Neither carries traffic on an external
+// interface. A filter that distinguishes the two needs per-PCB state.
+func nstatInterfaceFilter(mask uint64, network bool) (excluded, known bool) {
+	const (
+		unknownOrLoopback = 1 | 2
+		ifnetFlags        = 0x7ffff        // NSTAT_FILTER_IFNET_FLAGS
+		locality          = 0x800 | 0x1000 // IS_LOCAL, IS_NON_LOCAL
+	)
+	switch {
+	case mask == 0:
+		return false, true
+	case network || mask&^ifnetFlags != 0:
+		return false, false
+	case mask&unknownOrLoopback == unknownOrLoopback:
+		return false, true
+	case mask&(unknownOrLoopback|locality) == 0:
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 // limit(unmeasured): Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic.
@@ -181,18 +213,21 @@ func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
 	// Providers 3, 5 and 8 watch userland TCP, UDP and QUIC statistics
 	// registrations (necp_client.c), distinct from ordinary NECP flows.
 	// limit(unmeasured): The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events.
-	// nstat_tcpudp_reporting_allowed applies interface filters at report
-	// time, after SRC_ADDED. Neither loopback nor a socket with no route
-	// can match cellular, Wi-Fi or wired, or have bytes on those interfaces.
-	const external = 4 | 8 | 16
-	const noZeroBytes = 0x400000 // NSTAT_FILTER_PROVIDER_NOZEROBYTES
+	const suppressAdded = 0x100000 // NSTAT_FILTER_SUPPRESS_SRC_ADDED
+	const noZeroBytes = 0x400000   // NSTAT_FILTER_PROVIDER_NOZEROBYTES
 	filter, events := le.Uint64(req[16:]), le.Uint64(req[24:])
-	allowFilter := !p.m.cfg.Network && (provider == nstatTCP || provider == nstatUDP) && filter&^(external|noZeroBytes) == 0
-	if provider == 1 || provider >= 9 || (filter != 0 && !allowFilter) || events != 0 {
+	excluded, known := nstatInterfaceFilter(filter&^(suppressAdded|noZeroBytes), p.m.cfg.Network)
+	kernelSocket := provider == nstatTCP || provider == nstatUDP
+	if provider == 1 || provider >= 9 || (!kernelSocket && filter != 0) || !known || (events != 0 && !excluded) {
 		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), filter, events})
 		return eNOSYS
 	}
-	if filter&external != 0 {
+	if filter&suppressAdded != 0 {
+		w.Silent |= 1 << provider
+	}
+	// nstat_pcb_event uses the same reporting filter. An excluded
+	// provider still sends additions and removals, but never events.
+	if excluded {
 		w.Excluded |= 1 << provider
 	}
 	if filter&noZeroBytes != 0 {
@@ -219,15 +254,21 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 		return eINVAL
 	}
 	ref := le.Uint64(req[16:])
-	refs := s.proto.(*kernControl).nstat.Refs
-	if kind == 1004 && len(refs) != 0 {
+	w := &s.proto.(*kernControl).nstat
+	if kind == 1004 {
 		return p.nstatCounts(s, ref, le.Uint64(req), le.Uint16(req[14:]))
 	}
-	for id, source := range refs {
+	partial := kind != 1003 && p.nstatBeginQuery(s, le.Uint64(req), le.Uint16(req[14:]))
+	for id, source := range w.Refs {
 		if ref == source && kind == 1003 {
-			delete(refs, id)
+			delete(w.Refs, id)
 			p.nstatRemoved(s, ref, 0)
 			return 0
+		}
+		// Filtering applies to descriptions, updates and details as well
+		// as counts. Removing an excluded source still works.
+		if w.Excluded&(1<<p.m.nstatSources[id]) != 0 || (partial && ref == ^uint64(0) && w.Seen[source] == w.Sequence) {
+			continue
 		}
 		if ref == source || (ref == ^uint64(0) && kind != 1003) {
 			p.controlStops(s, "network statistics for a live source", []uint64{uint64(kind), ref})
@@ -237,6 +278,7 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	if ref != ^uint64(0) || kind == 1003 {
 		return eNOENT
 	}
+	w.Context = 0
 	p.nstatQueue(s, append(le64(le.Uint64(req)), le32(0, 16)...))
 	return 0
 }

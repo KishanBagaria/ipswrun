@@ -32,6 +32,23 @@ static int ask(int kind, unsigned size, unsigned provider, uint64_t source) {
 	return 0;
 }
 
+// A partial individual poll leaves a context even for an absent source.
+// Switching query type and context sends a bare EAGAIN for the old one.
+static int interrupt_poll(unsigned kind, uint64_t context) {
+	struct { struct header h; uint64_t ref; } q = {{context, kind, sizeof q, 2}, 1};
+	struct { struct header h; uint32_t error, pad; struct header echoed; uint64_t ref; } reply;
+	if (send(fd, &q, sizeof q, 0) != sizeof q) return 1;
+	if (context > 1) {
+		ssize_t n = recv(fd, &reply, sizeof reply, MSG_DONTWAIT);
+		if (n != 24 || reply.h.length != n || reply.h.kind != 1 || reply.h.flags ||
+		    reply.h.context != context - 1 || reply.error != EAGAIN || reply.pad) return 1;
+		printf("interrupted context %llu: error %u length %zd\n", reply.h.context, reply.error, n);
+	}
+	return recv(fd, &reply, sizeof reply, MSG_DONTWAIT) != sizeof reply ||
+	    reply.h.context != context || reply.h.kind != 1 || reply.error != ENOENT ||
+	    memcmp(&q.h, &reply.echoed, sizeof q.h) || q.ref != reply.ref;
+}
+
 int main(void) {
 	fd = socket(PF_SYSTEM, SOCK_DGRAM, 2);
 	struct ctl_info i = {.name = "com.apple.network.statistics"};
@@ -49,5 +66,6 @@ int main(void) {
 		int k = kinds[j];
 		if (ask(k, 23, 0, 0) || ask(k, 24, 0, 1) || ask(k, 24, 0, UINT64_MAX)) return 1;
 	}
-	return 0;
+	return interrupt_poll(1004, 1) || interrupt_poll(1005, 2) ||
+	       interrupt_poll(1007, 3) || interrupt_poll(1009, 4);
 }
