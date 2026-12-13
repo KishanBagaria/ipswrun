@@ -209,6 +209,7 @@ func TestNfssvcExportAndFlags(t *testing.T) {
 
 func TestKextRequestLoadedFull(t *testing.T) {
 	p := newProcess(t)
+	machHeader := le32(machHeader64, cpuARM64, 0, 2, 0, 0, 0, 0)
 	uuid := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00}
 	layout := make([]byte, 24)
 	le.PutUint64(layout[0:8], 0xfffffe0007004000)
@@ -224,6 +225,8 @@ func TestKextRequestLoadedFull(t *testing.T) {
 			return le32(cpuARM64, 0xc0000002), nil
 		case layoutReading:
 			return layout, nil
+		case kernelHeadersReading:
+			return machHeader, nil
 		}
 		return nil, nil
 	}
@@ -293,9 +296,27 @@ func TestKextRequestLoadedFull(t *testing.T) {
 		t.Fatalf("non-kernel query: ok=%v got=%q", ok, string(rep.memory[0].data))
 	}
 
+	// CoreSymbolication asks for the header bytes, not a full kextstat
+	// record. The kernel has no bundle or executable path.
+	const filtered = "<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleLoadAddress</string><string>OSBundleMachOHeaders</string><string>OSBundleExecutablePath</string><string>OSBundlePath</string><string>OSBundleUUID</string><string>CFBundleIdentifier</string></array></dict></dict>"
+	rep, ok = ask(filtered)
+	if !ok || len(rep.memory) != 2 {
+		t.Fatalf("header query: %+v", rep)
+	}
+	xml := string(rep.memory[0].data)
+	for _, want := range []string{"__kernel__", base64.StdEncoding.EncodeToString(machHeader), b64UUID, "0xfffffe0007004000"} {
+		if !strings.Contains(xml, want) {
+			t.Errorf("missing %q in %s", want, xml)
+		}
+	}
+	for _, omit := range []string{"OSBundlePath", "OSBundleExecutablePath", "OSBundleLoadTag"} {
+		if strings.Contains(xml, omit) {
+			t.Errorf("unexpected %q in %s", omit, xml)
+		}
+	}
 	// Unknown info-key filtered query must not match full-info branch.
-	if _, ok := ask("<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleMachOHeaders</string></array><key>CFBundleIdentifier</key><array><string>__kernel__</string></array></dict></dict>"); ok {
-		t.Fatalf("filtered query with unimplemented OSBundleMachOHeaders unexpectedly succeeded")
+	if _, ok := ask("<dict><key>Kext Request Predicate</key><string>Get Loaded Kext Info</string><key>Kext Request Arguments</key><dict><key>Kext Request Info Keys</key><array><string>OSBundleMachOHeaders</string><string>UnknownKey</string></array><key>CFBundleIdentifier</key><array><string>__kernel__</string></array></dict></dict>"); ok {
+		t.Fatalf("filtered query with unknown key unexpectedly succeeded")
 	}
 
 	// When layout cannot be read, omit load address/size rather than fabricating 0x0.

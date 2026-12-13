@@ -19,6 +19,10 @@ type prelinkedQuery struct {
 }
 
 func parsePrelinkedQuery(question string) (prelinkedQuery, bool) {
+	return parseKextQuery(question, true)
+}
+
+func parseKextQuery(question string, allPrelinked bool) (prelinkedQuery, bool) {
 	q := prelinkedQuery{map[string]bool{}, map[string]bool{}}
 	v, ok := ioUnserializeXML([]byte(question))
 	d, _ := v.(map[string]any)
@@ -40,6 +44,15 @@ func parsePrelinkedQuery(question string) (prelinkedQuery, bool) {
 				q.ids[key] = true
 				continue
 			}
+			if !allPrelinked {
+				switch key {
+				case "CFBundleIdentifier", "OSBundleLoadAddress", "OSBundleMachOHeaders", "OSBundleUUID", "OSBundlePath", "OSBundleExecutablePath":
+					q.keys[key] = true
+					continue
+				default:
+					return q, false
+				}
+			}
 			switch key {
 			case "OSBundleAllPrelinked", "OSBundleKextsInKernelText", "OSBundleCacheLoadAddress",
 				"CFBundleIdentifier", "CFBundlePackageType", "OSBundleExecutablePath", "OSBundleLogStrings",
@@ -50,7 +63,10 @@ func parsePrelinkedQuery(question string) (prelinkedQuery, bool) {
 			}
 		}
 	}
-	return q, q.keys["OSBundleAllPrelinked"]
+	if allPrelinked {
+		return q, q.keys["OSBundleAllPrelinked"]
+	}
+	return q, q.keys["OSBundleMachOHeaders"]
 }
 
 // logd_helper asks for this same catalog on every boot. Cache only

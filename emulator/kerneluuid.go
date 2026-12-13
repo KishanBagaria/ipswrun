@@ -258,6 +258,11 @@ func (p *Process) kextRequest(body []byte) (migReply, bool) {
 			}
 			stopf("reading prelinked bundles: %v", err)
 		}
+	case isGetLoaded && strings.Contains(question, "<string>OSBundleMachOHeaders</string>") && p.cache != nil:
+		q, valid := parseKextQuery(question, false)
+		if valid {
+			answer = p.m.loadedHeaders(q, p.cache.Platform.Embedded())
+		}
 	case question == loaded:
 		answer = `<dict ID="0"><key>__kernel__</key><dict ID="1"><key>CFBundleIdentifier</key><string ID="2">__kernel__</string><key>OSBundleTextUUID</key><data ID="3">` + number + "</data></dict></dict>"
 	case question == loadedAll || question == loadedNoArgs ||
