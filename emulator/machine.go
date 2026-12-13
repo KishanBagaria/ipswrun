@@ -121,7 +121,8 @@ type Machine struct {
 	liveView             *liveView                         // the run's page of its display (live.go)
 	inputLeft            int                               // the run's input not yet given to the machine (input.go)
 	inputButtons         uint32                            // the trackpad's buttons held, as the input last had them
-	matchLoaded          bool                              // launchd knows the daemons an I/O Registry match starts (launchdmatch.go)
+	eventJobs            map[string]*eventJob              // stream channels retained while a daemon is idle
+	matchLoaded          bool                              // launchd has loaded the selected event jobs (launchdmatch.go)
 	matchJobs            []MatchJob                        // those daemons
 	pendingMatches       map[string]*MatchJob              // matches waiting for the restart interval
 	closing              bool                              // the run is over and its processes are being let go
@@ -361,11 +362,11 @@ type SocketJob struct {
 	Start   func() (*Guest, error)
 }
 
-// MatchJob is a daemon launchd starts when a service is matched in the I/O Registry: its
-// label, the matching dictionary of each of its events, and what makes its guest.
+// MatchJob is a daemon selected for I/O Registry matches or published launch events.
 type MatchJob struct {
 	Label    string
 	Matching []map[string]any
+	Events   map[string]any // LaunchEvents from the selected plist
 	Start    func() (*Guest, error)
 }
 
@@ -618,6 +619,12 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		delete(m.activationDue, key)
 		delete(m.pendingMatches, key)
 		m.pathJobStarted(key)
+		if m.eventJobs[key] != nil {
+			if prev := m.lastJob(key, p); prev != nil && prev.exited {
+				p.events, prev.events = prev.events, nil
+			}
+			m.bindEventJob(key)
+		}
 	}
 	services := m.services
 	if g.userDomain { // an agent launchd started for the user (see userDomain)
@@ -795,6 +802,7 @@ func (m *Machine) exit(p *Process, how string) {
 	p.quiesce(false)
 	p.note("exited %s", how)
 	p.leaveEventStreams()
+	p.detachEventJob()
 	m.returnJobPorts(p, true)
 	p.reap()
 	if m.kext != nil {

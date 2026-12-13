@@ -263,11 +263,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 	// system's alone (see userDomain). A job that checks in has those of its own domain.
 	name, user := request.string("name"), p.plist != nil && p.plist.Agent
 	if routine == routineLookUpLegacy && request.uint("type") == 7 && request.uint("flags")&16 != 0 {
-		sub, _ := p.eventSubscriber(name, request.uint("lookup-handle"))
+		channel, _, _ := p.eventTarget(name, request.uint("lookup-handle"))
 		if p.plist == nil && !m.job(p) {
 			reply.set("error", int64(113))
-		} else if sub != nil && sub.eventPorts[name] != nil && !sub.eventPorts[name].port.dead {
-			reply.set("port", xpcPort{xpcSend, p.sendRight(sub.eventPorts[name].port)})
+		} else if channel != nil && !channel.port.dead {
+			reply.set("port", xpcPort{xpcSend, p.sendRight(channel.port)})
 		} else {
 			reply.set("error", int64(eSRCH))
 		}
@@ -359,11 +359,11 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(ePERM))
 		} else if stream == "" || token == 0 {
 			reply.set("error", int64(eINVAL))
-		} else if sub, key := p.eventSubscriber(stream, token); sub != nil {
+		} else if _, key, asid := p.eventTarget(stream, token); key != "" {
 			if routine == routineEventName {
 				reply.set("name", key)
 			} else {
-				reply.set("asid", int64(sub.auditSessionOf()))
+				reply.set("asid", int64(asid))
 			}
 		} else if p.eventDirty[stream] {
 			reply.set("error", int64(132))

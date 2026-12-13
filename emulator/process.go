@@ -342,8 +342,7 @@ type Config struct {
 	// and start when one is connected or sent to; nil for none.
 	SocketJobs    func() ([]SocketJob, error)
 	launchService func(name, protocol string) (uint16, bool, error) // TCP and UDP service names from the release
-	// MatchJobs are the build's daemons that launchd is to start when a service is matched in
-	// the I/O Registry (their events of the com.apple.iokit.matching stream); nil for none.
+	// MatchJobs selects daemons for I/O Registry and publisher launch events.
 	MatchJobs func() ([]MatchJob, error)
 	// AtLoad are the build's jobs that launchd starts as it loads them (RunAtLoad), for it to
 	// start as the first program starts; nil for none.

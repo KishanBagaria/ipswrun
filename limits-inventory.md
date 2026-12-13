@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 749 sites across 124 files |
-| Structured `// limit(...)` annotations | 257 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
+| Structured `// limit(...)` annotations | 258 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -121,6 +121,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/kqueue.go`](emulator/kqueue.go) | 4 | unimplemented |
 | [`emulator/kqvnode.go`](emulator/kqvnode.go) | 6 | unimplemented |
 | [`emulator/launchd.go`](emulator/launchd.go) | 49 | stopKind, unimplemented |
+| [`emulator/launchd_static.go`](emulator/launchd_static.go) | 2 | stopKind |
 | [`emulator/launchddomain.go`](emulator/launchddomain.go) | 1 | unimplemented |
 | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | 1 | stopKind |
 | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | 3 | stopKind |
@@ -1052,6 +1053,16 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | `Machine.launchd` | `unimplemented` | launchd 829 of coalition %d, which is the kernel's other, or of something launchd did not start from a plist, or of a job that has ended: not measured |
 | `Machine.launchd` | `unimplemented` | launchd event stream check-in with unknown domain, handle or empty name |
 | `Machine.launchd` | `unimplemented` | launchd non-launching service check-in (routine, domain, handle, flags) |
+
+</details>
+
+<details>
+<summary><code>emulator/launchd_static.go</code> (2)</summary>
+
+| Function | Kind | Message |
+| --- | --- | --- |
+| `Machine.staticEvents` | `stopKind` | launchd: invalid LaunchEvents stream %s for |
+| `Machine.staticEvents` | `stopKind` | launchd: unsupported LaunchEvents entry %s/%s for |
 
 </details>
 
@@ -2141,6 +2152,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says of a job that does not run was not measured (it takes the entitlement that manages jobs): it is what the plist says, as of one that runs, with no process's number and no endpoint active |
 | `unmeasured` | [`emulator/launchd.go`](emulator/launchd.go) | what launchd says to its manager of an app's job is launchctl's account of the job under the names the manager's code reads, and the service type that code takes an app by; its path, which that code reads too and uses of no app, is left out, and no probe may ask as the manager |
 | `unmeasured` | [`emulator/launchd_event.go`](emulator/launchd_event.go) | Publisher polling, token lookup errors and audit-session replies follow the macOS launchd binary. Native delivery was measured only on macOS. |
+| `unmeasured` | [`emulator/launchd_static.go`](emulator/launchd_static.go) | Daemon launch event restarts follow Mach service throttling. Channel reuse was not measured. Persistence of additions, replacements and removals follows a native macOS agent. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |

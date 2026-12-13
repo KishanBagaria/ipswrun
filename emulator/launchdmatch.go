@@ -120,7 +120,7 @@ func (m *Machine) loadMatchJobs() {
 	}
 	jobs, err := away(m.clock, m.cfg.MatchJobs)
 	if err != nil {
-		stopf("looking for the build's daemons that an I/O Registry match starts: %v", err)
+		stopf("looking for launch event daemons: %v", err)
 	}
 	if err := m.installMatchJobs(jobs); err != nil {
 		stopKind(StopUnimplemented, "launchd: unsupported I/O Registry match for %v", err)
@@ -145,6 +145,10 @@ func (m *Machine) installMatchJobs(jobs []MatchJob) error {
 		}
 	}
 	m.matchLoaded, m.matchJobs = true, jobs
+	m.eventJobs = make(map[string]*eventJob, len(jobs))
+	for i := range jobs {
+		m.eventJobs[jobs[i].Label] = &eventJob{job: &jobs[i], tokens: map[string]map[string]uint64{}, ports: map[string]*service{}}
+	}
 	return nil
 }
 
@@ -262,7 +266,7 @@ func (m *Machine) startMatching(p *Process, matches func(map[string]any) bool) {
 func (m *Machine) launchMatchJob(p *Process, job *MatchJob) {
 	g, err := away(m.clock, job.Start)
 	if err != nil || g == nil {
-		stopf("starting %s for a match in the I/O Registry: %v", job.Label, err)
+		stopf("starting %s for a launch event: %v", job.Label, err)
 	}
 	// Even jobs without sockets or Mach services need a reservation
 	// until the deferred launch runs.

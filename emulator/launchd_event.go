@@ -32,9 +32,15 @@ func (p *Process) setEvent(stream, name string, event *xpcDictionary) uint64 {
 		p.events[stream] = map[string]*xpcDictionary{}
 	}
 	old := p.events[stream][name]
+	masked := false
+	if job := p.launchEventJob(); job != nil {
+		p.m.jobStream(p.plist.Label, stream)
+		masked = job.tokens[stream][name] != 0
+		delete(job.tokens[stream], name)
+	}
 	p.events[stream][name] = event // nil also masks a plist entry
 	delete(p.eventTokens[stream], name)
-	if old == nil && event == nil {
+	if old == nil && event == nil && !masked {
 		return 0
 	}
 	var token uint64
@@ -50,17 +56,24 @@ func (p *Process) setEvent(stream, name string, event *xpcDictionary) uint64 {
 }
 
 func (p *Process) eventToken(stream, name string) uint64 {
+	if job := p.launchEventJob(); job != nil {
+		return p.m.subscriptionToken(job.tokens[stream], name)
+	}
 	if p.eventTokens == nil {
 		p.eventTokens = map[string]map[string]uint64{}
 	}
 	if p.eventTokens[stream] == nil {
 		p.eventTokens[stream] = map[string]uint64{}
 	}
-	if p.eventTokens[stream][name] == 0 {
-		p.m.nextEventToken++
-		p.eventTokens[stream][name] = p.m.nextEventToken
+	return p.m.subscriptionToken(p.eventTokens[stream], name)
+}
+
+func (m *Machine) subscriptionToken(tokens map[string]uint64, name string) uint64 {
+	if tokens[name] == 0 {
+		m.nextEventToken++
+		tokens[name] = m.nextEventToken
 	}
-	return p.eventTokens[stream][name]
+	return tokens[name]
 }
 
 // A subscriber can set an event before its publisher starts. Assign a token
@@ -69,8 +82,9 @@ func (p *Process) streamEvents(stream string) []any {
 	var events []any
 	delete(p.eventDirty, stream)
 	if p.publishes(stream) {
+		events = p.m.staticEvents(stream)
 		for _, sub := range p.m.procs {
-			if sub.exited {
+			if sub.exited || sub.launchEventJob() != nil {
 				continue
 			}
 			for _, name := range slices.Sorted(maps.Keys(sub.events[stream])) {

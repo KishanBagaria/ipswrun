@@ -579,8 +579,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 		return named, err
 	}
-	// The daemons launchd starts when a service is matched in the I/O Registry are those a
-	// pattern names by their label.
+	// Select launch event jobs by label, independently of Mach service lookup.
 	matchJobs := func() ([]MatchJob, error) {
 		if len(run.OnDemand) == 0 {
 			return nil, nil
@@ -2086,8 +2085,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		}
 		return list, nil
 	}
-	// The daemons launchd starts when a service is matched in the I/O Registry: those with
-	// events of the com.apple.iokit.matching stream, each event a matching dictionary.
+	// Keep published events with the job even before its executable is loaded.
 	matched := func() ([]MatchJob, error) {
 		if err := ensureLoaded(); err != nil {
 			return nil, err
@@ -2096,10 +2094,10 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		for _, label := range slices.Sorted(maps.Keys(labelled[0])) {
 			job := labelled[0][label]
 			events, _ := job.LaunchEvents["com.apple.iokit.matching"].(map[string]any)
-			if len(events) == 0 {
+			if len(job.LaunchEvents) == 0 {
 				continue
 			}
-			mj := MatchJob{Label: label, Start: func() (*Guest, error) { return guestOf(job) }}
+			mj := MatchJob{Label: label, Events: job.LaunchEvents, Start: func() (*Guest, error) { return guestOf(job) }}
 			for _, name := range slices.Sorted(maps.Keys(events)) {
 				matching, _ := events[name].(map[string]any)
 				mj.Matching = append(mj.Matching, matching)

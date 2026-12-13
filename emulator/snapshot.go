@@ -873,6 +873,11 @@ type snapService struct {
 	Hidden     bool
 }
 
+type snapEventJob struct {
+	Tokens map[string]map[string]uint64
+	Ports  map[string]snapService
+}
+
 type snapJobSocketMap struct {
 	Label string
 	Names map[string][]uint32
@@ -1469,7 +1474,8 @@ type snapshotMachine struct {
 	MatchStarted   []string // legacy snapshots saved only labels that had already started
 	MatchLoaded    bool
 	MatchLabels    []string
-	PendingMatches []string // throttled I/O Registry launches, with deadlines in SocketDue
+	EventJobs      map[string]snapEventJob
+	PendingMatches []string // throttled launch events, with deadlines in SocketDue
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2299,6 +2305,21 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for _, job := range m.matchJobs {
 		sm.MatchLabels = append(sm.MatchLabels, job.Label)
+	}
+	if len(m.eventJobs) != 0 {
+		sm.EventJobs = make(map[string]snapEventJob, len(m.eventJobs))
+		for _, label := range slices.Sorted(maps.Keys(m.eventJobs)) {
+			job := m.eventJobs[label]
+			if len(job.ports) == 0 {
+				continue
+			}
+			ports := make(map[string]snapService, len(job.ports))
+			for _, stream := range slices.Sorted(maps.Keys(job.ports)) {
+				s := job.ports[stream]
+				ports[stream] = snapService{PortID: e.portID(s.port), Active: s.active}
+			}
+			sm.EventJobs[label] = snapEventJob{Tokens: cloneValues(job.tokens, maps.Clone), Ports: ports}
+		}
 	}
 	for s, sj := range m.socketJobs {
 		if sj != nil {
@@ -5077,11 +5098,11 @@ func (d *snapDecoder) decode() error {
 	// again. Old snapshots recorded past launches, never pending matches.
 	if len(sm.MatchLabels) != 0 || len(sm.MatchStarted) != 0 {
 		if m.cfg.MatchJobs == nil {
-			return errors.New("the snapshot has I/O Registry jobs, and the run names none")
+			return errors.New("the snapshot has launch event jobs, and the run names none")
 		}
 		jobs, err := m.cfg.MatchJobs()
 		if err != nil {
-			return fmt.Errorf("restoring launchd I/O Registry jobs: %w", err)
+			return fmt.Errorf("restoring launch event jobs: %w", err)
 		}
 		if len(sm.MatchLabels) != 0 {
 			byLabel := make(map[string]MatchJob, len(jobs))
@@ -5092,21 +5113,36 @@ func (d *snapDecoder) decode() error {
 			for _, label := range sm.MatchLabels {
 				job := byLabel[label]
 				if job.Start == nil {
-					return fmt.Errorf("the snapshot watches the I/O Registry for %s, but the run cannot start it", label)
+					return fmt.Errorf("the snapshot watches launch events for %s, but the run cannot start it", label)
 				}
 				jobs = append(jobs, job)
 			}
 		}
 		if err := m.installMatchJobs(jobs); err != nil {
-			return fmt.Errorf("restoring launchd I/O Registry jobs: %w", err)
+			return fmt.Errorf("restoring launch event jobs: %w", err)
 		}
+	}
+	for label, saved := range sm.EventJobs {
+		job := m.eventJobs[label]
+		if job == nil {
+			return fmt.Errorf("snapshot event streams lack launchd job %q", label)
+		}
+		job.tokens = cloneValues(saved.Tokens, maps.Clone)
+		for stream, sv := range saved.Ports {
+			q := d.port(sv.PortID)
+			if q == nil {
+				return fmt.Errorf("missing port %d for launchd job %q stream %q", sv.PortID, label, stream)
+			}
+			job.ports[stream] = &service{port: q, active: sv.Active}
+		}
+		m.bindEventJob(label)
 	}
 	if len(sm.PendingMatches) != 0 {
 		m.pendingMatches = make(map[string]*MatchJob, len(sm.PendingMatches))
 		for _, label := range sm.PendingMatches {
 			i := slices.IndexFunc(m.matchJobs, func(j MatchJob) bool { return j.Label == label })
 			if i < 0 || m.activationDue[label].IsZero() {
-				return fmt.Errorf("snapshot pending I/O Registry launch for %s lacks its job or deadline", label)
+				return fmt.Errorf("snapshot pending launch event for %s lacks its job or deadline", label)
 			}
 			m.pendingMatches[label] = &m.matchJobs[i]
 		}
