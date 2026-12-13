@@ -11,8 +11,8 @@
 #                running its ProgramArguments if there are no services. Rank missing calls
 #                by survey runs. A queued message does not establish provider startup.
 #   binaries     Run every Mach-O in /bin, /sbin, /usr/bin, /usr/sbin, /usr/libexec with no
-#                arguments in a fresh writable directory under `--missing` and rank missing calls. Compare the endings with
-#                a real Mac using tests/survey/native.pl and tests/survey/score.py.
+#                arguments in a fresh writable directory under `--missing` and rank missing calls.
+#                Compare with a macOS VM using tests/survey/native.pl and tests/survey/score.py.
 #
 # Options:
 #   --device=PROD   Target device (default: Macmini9,1)
@@ -166,6 +166,9 @@ daemons|binaries)
 	done < "$listfile"
 	finish_workers
 
+	# Logs contain raw binary output (e.g. bzip2). Parse bytes so a malformed
+	# multibyte sequence cannot abort awk before the runner's diagnostics.
+	export LC_ALL=C
 	if [ "$mode" = daemons ]; then
 		# Include probes that stopped before lookup or send returned.
 		awk -F '\t' -v dir="$results/logs" '$2 != "-" {
