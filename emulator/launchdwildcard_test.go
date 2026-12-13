@@ -73,3 +73,70 @@ func TestLaunchdWildcardRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchdDualStack(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		socketCheckInJob(t, p)
+		m := p.m
+		p.plist.plist.Sockets["dual"] = []any{
+			map[string]any{"SockFamily": "IPv4v6", "SockProtocol": "TCP", "SockServiceName": "0"},
+			map[string]any{"SockFamily": "IPv4v6", "SockProtocol": "UDP", "SockType": "dgram", "SockServiceName": "0"},
+		}
+		reply := &xpcDictionary{}
+		if !m.activateSocket(p, (&xpcDictionary{}).set("name", "dual"), reply) {
+			t.Error("could not activate dual-stack group")
+			return
+		}
+		files := m.jobSockets[p.plist.Label]["dual"]
+		if len(files) != 2 {
+			t.Errorf("got %d sockets", len(files))
+			return
+		}
+		checkSocketFiles(t, p, reply.values["port"], files[1], files[0])
+		l, u := files[0].sock.tcpProto(), files[1].sock.udpProto()
+		if !l.six || l.only || !l.any || l.port == 0 || !u.six || u.only || !u.any || u.port == 0 {
+			t.Error("expected two IPv6 wildcard sockets with V6ONLY off")
+		}
+		for i, six := range []bool{false, true} {
+			addr := (&udp{six: six}).address(l.port, false, false)
+			p.write(dataAddr, addr)
+			fd := uint64(p.tcpSocket(six))
+			defer p.closeFD(fd)
+			if r := p.tcpConnect(p.fds[fd].(*socketFD), []uint64{fd, dataAddr, uint64(len(addr))}, false); r != 0 || len(l.pending) != i+1 {
+				t.Errorf("IPv6=%t connect %d pending %d", six, r, len(l.pending))
+			}
+			p.write(dataAddr, (&udp{six: six}).address(u.port, false, false))
+			send := uint64(p.udpSocket(six, []uint64{uint64(addr[1]), socketDatagram, 17}))
+			defer p.closeFD(send)
+			if n := p.udpSend(p.fds[send].(*socketFD), []byte("probe"), 0, dataAddr, uint64(len(addr)), nil); n != 5 || len(u.waiting) != i+1 {
+				t.Errorf("IPv6=%t sent %d waiting %d", six, n, len(u.waiting))
+			}
+		}
+	})
+}
+
+func TestLaunchdSocketConflicts(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		socketCheckInJob(t, p)
+		conflicts := []any{
+			map[string]any{"SockFamily": "IPv4v6", "SockNodeName": "127.0.0.1", "SockServiceName": "0"},
+			map[string]any{"SockFamily": "IPv4", "SockNodeName": "::", "SockServiceName": "0"},
+			map[string]any{"SockProtocol": "TCP", "SockType": "dgram", "SockServiceName": "0"},
+			map[string]any{"SockProtocol": "UDP", "SockServiceName": "0"},
+		}
+		p.plist.plist.Sockets["empty"] = conflicts
+		p.plist.plist.Sockets["mixed"] = append(conflicts, map[string]any{"SockFamily": "IPv4v6", "SockNodeName": "localhost", "SockServiceName": "0"})
+		reply := &xpcDictionary{}
+		if !p.m.activateSocket(p, (&xpcDictionary{}).set("name", "empty"), reply) {
+			t.Error("conflicting entries should yield an empty group")
+			return
+		}
+		checkSocketFiles(t, p, reply.values["port"])
+		files := p.m.jobSockets[p.plist.Label]["mixed"]
+		if len(files) != 1 || files[0].sock.tcpProto().any || files[0].sock.tcpProto().only || !files[0].sock.tcpProto().six {
+			t.Error("expected only the IPv6 loopback listener")
+		}
+	})
+}

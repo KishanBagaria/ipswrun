@@ -9,7 +9,7 @@ func (m *Machine) makeJobTCP(p *Process, port uint16, spec jobSocket) (*socketFD
 	s := m.tcpEnd()
 	s.lastPID, s.privileged = launchdPID, true
 	t := s.tcpProto()
-	t.six, t.only, t.reuse = spec.six, spec.six, true
+	t.six, t.only, t.reuse = spec.six, spec.six && !spec.dual, true
 	where := toLoop
 	if spec.wildcard {
 		where = toAny

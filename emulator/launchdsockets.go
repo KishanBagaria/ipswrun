@@ -39,6 +39,7 @@ type jobSocket struct {
 	secureKey  string
 	mode       uint32
 	six        bool
+	dual       bool
 	wildcard   bool
 	packetInfo bool
 	datagram   bool
@@ -49,6 +50,9 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 	entries, many := declared.([]any)
 	if !many {
 		entries = []any{declared}
+	}
+	if len(entries) == 0 {
+		return nil, false
 	}
 	for _, entry := range entries {
 		keys, isDict := entry.(map[string]any)
@@ -103,12 +107,12 @@ func jobSocketsOf(declared any) (list []jobSocket, ok bool) {
 // takeJobSockets reverses the whole list when returning descriptors.
 func internetJobSockets(keys map[string]any) ([]jobSocket, bool) {
 	var s jobSocket
-	var family, node string
+	var family, node, protocol string
 	for key, value := range keys {
 		switch text, _ := value.(string); {
 		case key == "SockServiceName" && text != "":
 			s.service = text
-		case key == "SockFamily" && (text == "IPv4" || text == "IPv6"):
+		case key == "SockFamily" && (text == "IPv4" || text == "IPv6" || text == "IPv4v6"):
 			family = text
 		case key == "SockNodeName" && text != "":
 			node = text
@@ -116,7 +120,8 @@ func internetJobSockets(keys map[string]any) ([]jobSocket, bool) {
 			s.datagram = true
 		case key == "ReceivePacketInfo" && value == true:
 			s.packetInfo = true
-		case key == "SockProtocol" && text == "UDP" && keys["SockType"] == "dgram":
+		case key == "SockProtocol" && (text == "TCP" || text == "UDP"):
+			protocol = text
 		case key == "SockType" && text == "stream", key == "SockPassive" && value == true:
 		default:
 			return nil, false
@@ -125,17 +130,24 @@ func internetJobSockets(keys map[string]any) ([]jobSocket, bool) {
 	if s.packetInfo && !s.datagram {
 		return nil, false
 	}
+	// macOS 27.2.1 skipped conflicting entries, retaining the other
+	// sockets in a group. A group with only conflicts returned zero FDs.
+	if protocol != "" && (protocol == "UDP") != s.datagram {
+		return nil, true
+	}
 	switch node {
 	case "0.0.0.0", "127.0.0.1":
-		if family == "IPv6" {
-			return nil, false
+		if family == "IPv6" || family == "IPv4v6" {
+			return nil, true
 		}
 		family = "IPv4"
 	case "::", "::1":
 		if family == "IPv4" {
-			return nil, false
+			return nil, true
 		}
-		family = "IPv6"
+		if family == "" {
+			family = "IPv6"
+		}
 	case "", "localhost":
 	default:
 		return nil, false
@@ -146,7 +158,10 @@ func internetJobSockets(keys map[string]any) ([]jobSocket, bool) {
 		v6.six = true
 		return []jobSocket{s, v6}, true
 	}
-	s.six = family == "IPv6"
+	// Explicit IPv4v6 gave a single IPv6 socket with IPV6_V6ONLY off
+	// for both streams and datagrams on macOS 27.2.1.
+	s.dual = family == "IPv4v6"
+	s.six = family == "IPv6" || s.dual
 	return []jobSocket{s}, true
 }
 
@@ -392,7 +407,7 @@ func (m *Machine) makeJobSocketGroup(p *Process, label string, agent bool, name 
 	// A temporary launch agent on macOS 27.2.1 received a Unix stream,
 	// IPv4 localhost stream and Unix datagram in reverse declaration order.
 	// Keep declaration order here. takeJobSockets reverses the whole group.
-	var files []*socketFD
+	files := make([]*socketFD, 0, len(list)) // nil signals failure, empty is a valid reply
 	var cleanup []func()
 	complete := false
 	defer func() {
@@ -712,7 +727,7 @@ func (m *Machine) makeJobUDP(p *Process, port uint16, spec jobSocket) *socketFD 
 	s := m.udpEnd(spec.six, true)
 	s.lastPID = launchdPID
 	u := s.udpProto()
-	u.only, u.reuse = spec.six, true
+	u.only, u.reuse = spec.six && !spec.dual, true
 	// Measured on macOS 27.2.1. IPv4 uses IP_RECVDSTADDR and
 	// IP_RECVIF separately. IPv6 uses IPV6_RECVPKTINFO.
 	if spec.packetInfo {
