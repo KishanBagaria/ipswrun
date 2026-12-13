@@ -414,6 +414,7 @@ inspectport	tests/kernel/mach	macos,ios
 sandboxops	tests/kernel/system	macos
 # appservice connects to a framework's XPC service of the type Application, which launchd starts for it alone.
 appservice	tests/kernel/system	macos
+appdefault	tests/kernel/system	macos,ios
 kqlater	tests/kernel/io	macos,ios
 ifmark	tests/kernel/sockets	macos
 ifmarkroot	tests/kernel/sockets	macos	--root

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "before FindMyDevice is loaded, bootstrap_look_up: 1102\nbefore FindMyDevice is loaded, a connection: Connection invalid\nafter, bootstrap_look_up: 1102\nafter, a connection: Connection interrupted\n",
+  "version": "27.2.1"
+}

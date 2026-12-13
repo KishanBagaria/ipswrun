@@ -4,6 +4,8 @@ WHERE = tests/kernel/system
 ROOT = ../../..
 include $(ROOT)/tests/guests.mk
 
+$(BIN)/appservice $(BIN)/appdefault: appservice.h
+
 $(BIN)/fontdiscovery: LIBS = -framework CoreText
 
 $(BIN)/bastion $(BIN)/nobastion: LIBS = -lsandbox

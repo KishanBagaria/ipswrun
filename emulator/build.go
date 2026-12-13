@@ -1399,7 +1399,15 @@ func serviceBundles(tree map[string]any, daemons, agents map[string]*launchdJob,
 			info, _ := b["_infoPlist"].(map[string]any)
 			name, _ := info["CFBundleIdentifier"].(string)
 			service, _ := info["XPCService"].(map[string]any)
+			if service == nil {
+				continue
+			}
+			// xpcservice.plist(5) defaults an omitted ServiceType to
+			// Application. Keep the dictionary as written for routine 718.
 			kind, _ := service["ServiceType"].(string)
+			if _, present := service["ServiceType"]; !present {
+				kind = "Application"
+			}
 			if program == "" || name == "" || kind != "System" && kind != "User" && kind != "Application" {
 				continue
 			}
