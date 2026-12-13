@@ -1,6 +1,7 @@
 // Build with clang -framework DiskArbitration -framework IOKit -framework CoreFoundation -o mountmedia tests/survey/mountmedia.c
 // Run natively or with --device VirtualMac2,1 --restore-disk --identity --root
 // --on-demand com.apple.DiskArbitration.diskarbitrationd --on-demand com.apple.SystemConfiguration.configd
+// macOS 27.2.1 native and VirtualMac root: media=1 uuidMatch=1 description=1
 #include <CoreFoundation/CoreFoundation.h>
 #include <DiskArbitration/DiskArbitration.h>
 #include <IOKit/IOKitLib.h>
@@ -47,9 +48,10 @@ static int check(DASessionRef session, const char *path) {
 		IOObjectRelease(media);
 	}
 	printf("%s from=%s media=%d uuidMatch=%d description=%d\n", path, device, !!media, matched, !!description);
+	int failed = *device ? (!matched || !description) : (media != 0 || !strcmp(path, "/"));
 	if (description) CFRelease(description);
 	if (disk) CFRelease(disk);
-	return *device ? !matched : (media != 0 || !strcmp(path, "/"));
+	return failed;
 }
 
 int main(void) {

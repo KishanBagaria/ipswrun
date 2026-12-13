@@ -4670,9 +4670,8 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 						planePtr = s.k.call(getPlane, cs)
 						s.k.free(cs)
 					}
-					if plane != "" && planePtr == 0 {
-						return migData(le32(0)), true
-					}
+					// inPlane(NULL) asks about membership in any plane,
+					// including when getPlane did not recognize the name.
 					return migData(le32(uint32(s.k.call(inPlane, s.obj, planePtr) & 1))), true
 				}
 			}
@@ -4686,40 +4685,16 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		default:
 			return migData(le32(1)), true
 		}
-	case 2814: // io_registry_entry_get_parent_iterator
-		// limit(divergence): the parents of a kext's service that a program iterates are its first in the plane (IORegistryEntry::getParentEntry): one attached under several has the others left out
+	case 2813, 2814: // io_registry_entry_get_child_iterator, io_registry_entry_get_parent_iterator
 		plane := r.name()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		if !isPlane(plane) {
-			return migPort(0), true
-		}
-		getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
-		getParent := s.k.symByName["__ZNK15IORegistryEntry14getParentEntryEPK15IORegistryPlane"]
-		if getPlane == 0 || getParent == 0 || s.obj == 0 {
-			return migReply{}, false
-		}
-		prev := s.k.caller
-		s.k.caller = p
-		defer func() { s.k.caller = prev }()
-		cs := s.k.allocCString(plane)
-		planePtr := s.k.call(getPlane, cs)
-		s.k.free(cs)
-		var next []ioFound
-		if planePtr != 0 {
-			if parent := s.k.call(getParent, s.obj, planePtr); parent != 0 {
-				next = append(next, kextService{k: s.k, class: s.k.objectClassName(parent), obj: parent})
-			}
-		}
-		return p.migObject(newIOIterator(p.m, next)), true
+		return s.linkIterator(p, plane, id == 2814)
 	case 2833: // io_registry_entry_create_iterator
 		plane := r.name()
 		options := r.u32()
 		if r.failed {
-			return migCode(migBadArguments), true
-		}
-		if !isPlane(plane) {
 			return migCode(migBadArguments), true
 		}
 		getPlane := s.k.symByName["__ZN15IORegistryEntry8getPlaneEPKc"]
@@ -4821,22 +4796,19 @@ func (s kextService) request(p *Process, id uint32, body []byte) (migReply, bool
 		p.note("  IOKit kext properties of %s: %d bytes", s.class, len(data))
 		return p.migSerialized(data, buf, room), true
 	case 2889: // io_registry_entry_get_property_bin_buf
-		_, name := r.name(), r.name()
-		_ = r.u32() // options
+		plane, name := r.name(), r.name()
+		options := r.u32()
 		buf, room := r.u64(), r.u64()
 		if r.failed {
 			return migCode(migBadArguments), true
 		}
-		copyProp := s.k.symByName["__ZNK15IORegistryEntry12copyPropertyEPKc"]
-		if copyProp == 0 {
-			return migReply{}, false
-		}
 		prev := s.k.caller
 		s.k.caller = p
 		defer func() { s.k.caller = prev }()
-		keyCStr := s.k.allocCString(name)
-		obj := s.k.call(copyProp, s.obj, keyCStr)
-		s.k.free(keyCStr)
+		obj, ok := s.copyRegistryProperty(plane, name, options)
+		if !ok {
+			return migReply{}, false
+		}
 		if obj == 0 {
 			p.note("  IOKit kext property %s of %s: not found", name, s.class)
 			return migCode(ioReturnNotFound), true

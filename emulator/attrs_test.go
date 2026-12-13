@@ -615,3 +615,94 @@ func TestStartupFileIDsBeforeStat(t *testing.T) {
 		}
 	}
 }
+
+// getvolattrlist measured on macOS 27.2.1. Skipping invalid fields
+// compacts the fixed values but leaves the strings at the same offset.
+func TestPackVolumeCommonAttrs(t *testing.T) {
+	p := testMountsProcess(t, "", []Mount{{Guest: "/private/tmp", Host: t.TempDir(), Data: true}})
+	const objects = attrCmnName | attrCmnObjType | 0x10 | 0x20 | 0x40 | 0x80
+	const mount = 0x1000
+	for _, tc := range []struct {
+		path, name, mount string
+	}{
+		{"/usr/lib/dyld", "dyld", "/"},
+		{"/private/tmp/file", "Data", dataMount},
+		{preboot + "/Cryptexes", "Preboot", preboot},
+	} {
+		c := &attrContext{fileInfo: fileInfo{mode: syscall.S_IFREG, ino: 77}, p: p, path: tc.path}
+		for _, q := range []struct {
+			mask            uint32
+			opt             uint64
+			start, tag, ref int
+		}{
+			{objects, 0, 4, 12, 40},
+			{objects | attrReturned, 0, 24, 8, 12},
+			{objects | attrReturned, optPackInvalid, 24, 12, 40},
+		} {
+			out, ok := packAttrs(c, [5]uint32{q.mask, attrVolInfo | mount}, q.opt)
+			if !ok || len(out) < q.start+48 {
+				t.Fatalf("%s mask %#x options %#x: %x", tc.path, q.mask, q.opt, out)
+			}
+			if q.start == 24 && !bytes.Equal(out[4:24], le32(attrReturned|0x11, mount, 0, 0, 0)) {
+				t.Errorf("returned %x", out[4:24])
+			}
+			if n := reference(t, out, q.start); string(n) != tc.name+"\x00" || le.Uint32(out[q.start:]) != 48 {
+				t.Errorf("%s name %q at %d", tc.path, n, le.Uint32(out[q.start:]))
+			}
+			if m := reference(t, out, q.start+q.ref); string(m) != tc.mount+"\x00" {
+				t.Errorf("%s mount %q", tc.path, m)
+			}
+			fixed := out[q.start : q.start+48]
+			if le.Uint32(fixed[q.tag:]) != 25 {
+				t.Errorf("%s tag %d", tc.path, le.Uint32(fixed[q.tag:]))
+			}
+			for _, gap := range [][]byte{fixed[8:q.tag], fixed[q.tag+4 : q.ref], fixed[q.ref+8:]} {
+				if !bytes.Equal(gap, make([]byte, len(gap))) {
+					t.Errorf("%s nonzero object or padding: %x", tc.path, fixed)
+				}
+			}
+		}
+	}
+}
+
+func TestPackVolumeCommonInvalid(t *testing.T) {
+	c := testFile(syscall.S_IFREG)
+	for _, bit := range []uint32{attrCmnSecurity, 0x800000, 0x1000000, attrCmnFileID, 0x4000000} {
+		if _, ok := packAttrs(c, [5]uint32{bit, attrVolInfo}, 0); ok {
+			t.Errorf("accepted %#x without returned set", bit)
+		}
+	}
+	if _, ok := packAttrs(c, [5]uint32{attrCmnObjType, attrVolInfo}, optPackInvalid); ok {
+		t.Error("packed invalid fields without a returned set")
+	}
+	for _, bit := range []uint32{0x80000, 0x100000, 0x8000000, 0x10000000, 0x40000000} {
+		if _, ok := packAttrs(c, [5]uint32{attrReturned | bit, attrVolInfo}, 0); ok {
+			t.Errorf("accepted unsupported volume field %#x", bit)
+		}
+	}
+	for _, opt := range []uint64{0, optPackInvalid} {
+		out, ok := packAttrs(c, [5]uint32{attrReturned | volumeInvalid | 0x20000000 | 0x100, attrVolInfo}, opt)
+		want := append(le32(88, attrReturned|0x20000100, 0, 0, 0, 0, 0, 0x7e), make([]byte, 56)...)
+		if opt == optPackInvalid {
+			le.PutUint32(want[32:], 56)
+		}
+		if !ok || !bytes.Equal(out, want) {
+			t.Errorf("options %#x got %x, want %x", opt, out, want)
+		}
+	}
+}
+
+func TestPackVolumeUserAccess(t *testing.T) {
+	p := testMountsProcess(t, "", []Mount{{Guest: "/private/tmp", Host: t.TempDir(), Data: true}})
+	p.uid, p.gid = 501, 20
+	for _, tc := range []struct {
+		path string
+		mode uint16
+		want uint32
+	}{{"/usr/lib/dyld", syscall.S_IFREG | 0755, 5}, {"/private/tmp", syscall.S_IFDIR | 01777, 7}, {"/private/tmp/private", syscall.S_IFREG | 0600, 0}} {
+		c := &attrContext{fileInfo: fileInfo{mode: tc.mode, owner: &Owner{}}, p: p, path: tc.path}
+		if out, ok := packAttrs(c, [5]uint32{0x200000, attrVolInfo}, 0); !ok || !bytes.Equal(out, le32(8, tc.want)) {
+			t.Errorf("%s user access %x, want %d", tc.path, out, tc.want)
+		}
+	}
+}

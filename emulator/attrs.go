@@ -8,21 +8,20 @@ import (
 
 // fileInfo is what the emulator knows about a file, however the guest asks: stat or getattrlist.
 type fileInfo struct {
-	dev      uint32
-	rdev     uint32 // device number of a special file
-	mode     uint16
-	size     int64
-	ino      uint64
-	mtime    int64
-	times    [4]int64 // when it was last read, written, changed and made, in nanoseconds: of a host file, and of a file of the system volume as the image has them
-	timed    bool     // times says them; mtime, in seconds, is all four otherwise
-	blocks   int64    // of a host file, the 512-byte blocks the host has set aside for it
-	counted  bool     // the host supplied blocks and links, including a possible zero
-	links    uint32   // the names it has
-	owner    *Owner   // if it is not the guests' user's (see Machine.owners)
-	flags    uint32   // those it carries beside its mode (see chflags)
-	acl      *acl     // its access control list, if it has one (see acls.go)
-	ofVolume bool     // asked of with a volume's attributes
+	dev     uint32
+	rdev    uint32 // device number of a special file
+	mode    uint16
+	size    int64
+	ino     uint64
+	mtime   int64
+	times   [4]int64 // when it was last read, written, changed and made, in nanoseconds: of a host file, and of a file of the system volume as the image has them
+	timed   bool     // times says them; mtime, in seconds, is all four otherwise
+	blocks  int64    // of a host file, the 512-byte blocks the host has set aside for it
+	counted bool     // the host supplied blocks and links, including a possible zero
+	links   uint32   // the names it has
+	owner   *Owner   // if it is not the guests' user's (see Machine.owners)
+	flags   uint32   // those it carries beside its mode (see chflags)
+	acl     *acl     // its access control list, if it has one (see acls.go)
 }
 
 // An open file can lose its last name (linkcount.c). Only default to
@@ -419,20 +418,7 @@ var (
 			}
 			return str(pathpkg.Base(c.path))
 		}},
-		// Its device and its volume, which asked with a volume's attributes are the volume's own
-		// as statfs has it: the system volume's then, not the data volume's its files have.
-		{0x2, 4, func(c *attrContext) []byte {
-			if c.ofVolume {
-				return le32(c.volume().fsid)
-			}
-			return attrDevID(c)
-		}},
-		{0x4, 8, func(c *attrContext) []byte {
-			if c.ofVolume {
-				return le32(c.volume().fsid, fsTypeAPFS)
-			}
-			return attrFSID(c)
-		}},
+		{0x2, 4, attrDevID}, {0x4, 8, attrFSID},
 		{0x8, 4, func(c *attrContext) []byte { // object type, as the kernel numbers them: VREG, VDIR, VBLK, VCHR, VLNK, VSOCK or VFIFO
 			switch c.mode & syscall.S_IFMT {
 			case syscall.S_IFDIR:
@@ -563,11 +549,81 @@ var (
 	}
 )
 
+// getvolattrlist has its own common attribute table. The error comes first.
+// Some fields reserve fixed space even when absent from the returned set.
+const (
+	volumeInvalid = attrCmnSecurity | 0x800000 | 0x1000000 | attrCmnFileID | 0x4000000 // security, UUIDs and 64-bit IDs
+	volumeAbsent  = volumeInvalid | attrCmnObjType | 0x20 | 0x40 | 0x80 | 0x800 | attrCmnFndrInfo
+)
+
+// limit(diverge): APFS volume timestamps use file timestamps. The restore image's volume times are not yet exposed.
+var volumeCommonAttrs = []attr{{0x20000000, 4, nil}} // ATTR_CMN_ERROR
+
+// getvolattrlist checks each requested access independently. Writing a
+// directory requires adding files, adding subdirectories and deleting children.
+func volumeUserAccess(c *attrContext) []byte {
+	writes := uint32(rightWriteData)
+	if c.isDir() {
+		writes |= rightAppendData | rightDeleteChild
+	}
+	var access uint32
+	for _, bit := range []uint16{1, 2, 4} {
+		if bit == 2 && c.volume().flags&1 != 0 { // MNT_RDONLY
+			continue
+		}
+		if c.p.permitsRights(c.fileInfo, bit, writes) {
+			access |= uint32(bit)
+		}
+	}
+	return le32(access)
+}
+
+func volumeName(c *attrContext) []byte {
+	// Measured on macOS 27.2.1. The boot volume keeps the vnode's
+	// name. Other volumes supply the last component of the mount path.
+	if v := c.volume(); v.mount != "/" {
+		return str(pathpkg.Base(v.mount))
+	} else if c.mounted() {
+		return str(v.name)
+	}
+	return str(pathpkg.Base(c.path))
+}
+
 // supportedAttrs is the volume saying which attributes are valid, then which are native: all the
 // emulator knows.
 var supportedAttrs []byte
 
 func init() {
+	for _, a := range commonAttrs {
+		switch a.bit {
+		case attrCmnName:
+			a.value = volumeName
+		case 0x2:
+			a.value = func(c *attrContext) []byte { return le32(c.volume().fsid) }
+		case 0x4:
+			a.value = func(c *attrContext) []byte { return le32(c.volume().fsid, fsTypeAPFS) }
+		case 0x10:
+			a.value = always(le32(25)) // VT_APFS, distinct from the file system type
+		case 0x100:
+			a.value = always(le32(0x7e)) // kTextEncodingMacUnicode
+		case 0x800:
+			a.value = attrTimeOf(1) // change time falls back to modification time
+		case attrCmnFndrInfo:
+			a.size, a.value = 32, nil
+		case 0x200000:
+			a.value = volumeUserAccess
+		case attrCmnSecurity:
+			a.size, a.value = 0, nil // empty reference when packing invalid attributes
+		case attrCmnObjType, 0x20, 0x40, 0x80, attrCmnFileID, 0x4000000:
+			a.value = nil
+		case attrCmnCrTime, attrCmnModTime, attrCmnAccTime, 0x2000, attrCmnOwnerID, attrCmnGroupID,
+			attrCmnAccMask, attrCmnFlags, 0x800000, 0x1000000:
+			// Shared layout and values.
+		default:
+			continue
+		}
+		volumeCommonAttrs = append(volumeCommonAttrs, a)
+	}
 	set := [5]uint32{attrReturned, attrVolInfo}
 	for i, group := range [][]attr{commonAttrs, volumeAttrs, dirAttrs, fileAttrs} {
 		for _, a := range group {
@@ -603,9 +659,10 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 	groups := [5][]attr{commonAttrs}
 	ignore := [5]uint32{attrReturned, attrVolInfo} // bits that are not attributes
 	if want[1] != 0 {
-		groups[1] = volumeAttrs
-		// limit(diverge): a volume's attributes asked of a file that is not its root come with the file's own common attributes (its name, its kind, its id); the kernel's source answers with the volume's root's (getvolattrlist), which was not measured
-		c.ofVolume = true
+		if want[0]&attrReturned == 0 && (want[0]&volumeInvalid != 0 || options&optPackInvalid != 0) {
+			return nil, false
+		}
+		groups[0], groups[1] = volumeCommonAttrs, volumeAttrs
 	}
 	if c.isDir() { // a file has no directory attributes and a directory no file attributes
 		groups[2], ignore[3] = dirAttrs, ^uint32(0)
@@ -620,6 +677,7 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 		data []byte
 	}
 	var fixed, variable []byte
+	var reserved int
 	var references []reference
 	var returned [5]uint32
 	for g, group := range groups {
@@ -627,6 +685,16 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 		for _, a := range group {
 			known |= a.bit
 			if want[g]&a.bit == 0 {
+				continue
+			}
+			if g == 0 && want[1] != 0 && a.bit&volumeAbsent != 0 && want[0]&attrReturned != 0 && options&optPackInvalid == 0 {
+				// XNU advances the variable cursor by the full requested
+				// size, but compacts the fixed fields actually returned.
+				if a.size == 0 {
+					reserved += 8
+				} else {
+					reserved += a.size
+				}
 				continue
 			}
 			if a.size < 0 {
@@ -665,6 +733,10 @@ func packAttrs(c *attrContext, want [5]uint32, options uint64) (out []byte, ok b
 			c.p.note("  getattrlist: unknown attribute %#x in group %d", unknown, g)
 			return nil, false
 		}
+	}
+	if want[1] != 0 {
+		returned[0] &^= volumeAbsent
+		fixed = append(fixed, make([]byte, reserved)...)
 	}
 	for _, r := range references { // the offset from the reference itself, and the length
 		le.PutUint32(fixed[r.at:], uint32(len(fixed)-r.at+len(variable)))
