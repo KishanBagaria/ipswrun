@@ -1478,6 +1478,7 @@ type snapshotMachine struct {
 	PendingMatches []string // throttled launch events, with deadlines in SocketDue
 	Overrides      launchOverrides
 	KeepAliveKeys  []string
+	IntervalDue    map[string]int64
 	LoadedStarted  bool
 	PathsLoaded    bool
 	LegacyRestarts []uint32
@@ -2303,6 +2304,12 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 	for _, p := range m.legacyRestarts {
 		sm.LegacyRestarts = append(sm.LegacyRestarts, e.procID(p))
+	}
+	if len(m.intervalJobs) != 0 {
+		sm.IntervalDue = make(map[string]int64, len(m.intervalJobs))
+		for _, j := range m.intervalJobs {
+			sm.IntervalDue[jobKey(j.Label, j.Agent)] = e.relTime(j.due)
+		}
 	}
 	for _, j := range m.pathJobs {
 		sm.PathJobs = append(sm.PathJobs, snapPathJob{Label: j.Label, Agent: j.User || j.loginWindow, DueNs: e.relTime(j.due), Starting: j.starting})
@@ -5096,24 +5103,30 @@ func (d *snapDecoder) decode() error {
 			m.socketJobs[s] = job
 		}
 	}
-	if len(sm.KeepAliveKeys) != 0 {
+	if len(sm.KeepAliveKeys) != 0 || len(sm.IntervalDue) != 0 {
 		load := m.cfg.allAtLoad
 		if load == nil {
 			load = m.cfg.AtLoad
 		}
 		if load == nil {
-			return errors.New("the snapshot has KeepAlive jobs but no launchd loader")
+			return errors.New("the snapshot has recurring jobs but no launchd loader")
 		}
 		jobs, err := load()
 		if err != nil {
-			return fmt.Errorf("restoring KeepAlive jobs: %w", err)
+			return fmt.Errorf("restoring recurring jobs: %w", err)
 		}
 		m.keepAlive = make(map[string]LoadedJob)
 		for _, job := range jobs {
 			key := jobKey(job.Label, job.Agent)
+			if due, ok := sm.IntervalDue[key]; ok && job.StartInterval > 0 && job.Start != nil {
+				m.intervalJobs = append(m.intervalJobs, intervalJob{job, d.absTime(due)})
+			}
 			if job.KeepAlive && job.Start != nil && slices.Contains(sm.KeepAliveKeys, key) {
 				m.keepAlive[key] = job
 			}
+		}
+		if len(m.intervalJobs) != len(sm.IntervalDue) {
+			return errors.New("cannot restore all StartInterval jobs")
 		}
 		for _, key := range sm.KeepAliveKeys {
 			if _, ok := m.keepAlive[key]; !ok {

@@ -2183,9 +2183,11 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		for _, domain := range labelled {
 			for _, job := range domain {
 				keep, wait := job.restartPolicy(embedded)
-				if job.RunAtLoad || keep {
+				seconds, _ := plistInt(job.raw["StartInterval"])
+				interval := time.Duration(uint32(seconds)) * time.Second
+				if job.RunAtLoad || keep || interval != 0 {
 					list = append(list, LoadedJob{
-						KeepAlive: keep, waitForDemand: wait,
+						KeepAlive: keep, StartInterval: interval, waitForDemand: wait || !keep && !job.RunAtLoad,
 						Label: job.Label, Agent: job.agent, Services: job.serviceNames(daemons, agents),
 						Start: func() (*Guest, error) { return guestOf(job) },
 					})

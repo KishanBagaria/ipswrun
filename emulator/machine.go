@@ -114,10 +114,11 @@ type Machine struct {
 	activationDue        map[string]time.Time   // socket, registry and Mach launches delayed by launchd, by domain and label
 	socketJobs           map[*socket]*SocketJob // whose each such socket is, of the jobs listened for from the start
 	overrides            launchOverrides        // launchd settings at boot
-	keepAlive            map[string]LoadedJob   // selected KeepAlive jobs with exit triggers by domain and label
-	loadedStarted        bool                   // whether the jobs that start as they are loaded were started
-	legacyRestarts       []*Process             // exited SubmitJob processes awaiting relaunch
-	pathJobs             []*pathJob             // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
+	intervalJobs         []intervalJob
+	keepAlive            map[string]LoadedJob // selected KeepAlive jobs with exit triggers by domain and label
+	loadedStarted        bool                 // whether the jobs that start as they are loaded were started
+	legacyRestarts       []*Process           // exited SubmitJob processes awaiting relaunch
+	pathJobs             []*pathJob           // the jobs launchd keeps alive by what paths are there (see launchdpaths.go)
 	pathsLoaded          bool
 	socketsLoaded        bool
 	liveView             *liveView                         // the run's page of its display (live.go)
@@ -334,8 +335,9 @@ type Job struct {
 
 // LoadedJob describes startup and exit triggers for a selected launchd job.
 type LoadedJob struct {
+	StartInterval time.Duration
 	KeepAlive     bool // evaluate restarts after exit, even without a waiting client
-	waitForDemand bool // no implicit first launch for this exit condition
+	waitForDemand bool // no implicit first launch
 	Label         string
 	Services      []string
 	Agent         bool
@@ -355,22 +357,22 @@ func (m *Machine) startLoaded() {
 	}
 	for _, job := range jobs {
 		key := jobKey(job.Label, job.Agent)
+		if job.Start == nil && (job.KeepAlive || job.StartInterval > 0) {
+			stopf("recurring job %q requires Start", job.Label)
+		}
+		if job.StartInterval > 0 {
+			m.intervalJobs = append(m.intervalJobs, intervalJob{job, m.clock.now().Add(job.StartInterval)})
+		}
 		if job.KeepAlive {
-			if job.Start == nil {
-				stopf("KeepAlive job %q requires Start", job.Label)
-			}
 			if m.keepAlive == nil {
 				m.keepAlive = make(map[string]LoadedJob)
 			}
 			m.keepAlive[key] = job
-			if job.waitForDemand {
-				continue
-			}
 		}
-		if due, reserved := m.activationDue[key]; reserved && due.IsZero() {
+		if job.waitForDemand {
 			continue
 		}
-		if prev := m.lastJob(key, nil); prev != nil && !prev.exited {
+		if m.jobRunningOrStarting(key) {
 			continue
 		}
 		if job.Start == nil {
@@ -382,6 +384,14 @@ func (m *Machine) startLoaded() {
 		}
 		m.launchLoaded(job)
 	}
+}
+
+func (m *Machine) jobRunningOrStarting(key string) bool {
+	if due, reserved := m.activationDue[key]; reserved && due.IsZero() {
+		return true
+	}
+	prev := m.lastJob(key, nil)
+	return prev != nil && !prev.exited
 }
 
 func (m *Machine) launchLoaded(job LoadedJob) {
@@ -679,6 +689,11 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 		delete(m.activationDue, key)
 		delete(m.pendingMatches, key)
 		m.pathJobStarted(key)
+		for i := range m.intervalJobs {
+			if j := &m.intervalJobs[i]; jobKey(j.Label, j.Agent) == key {
+				j.due = time.Time{}
+			}
+		}
 		if m.eventJobs[key] != nil {
 			if prev := m.lastJob(key, p); prev != nil && prev.exited {
 				p.events, prev.events = prev.events, nil
@@ -890,6 +905,7 @@ func (m *Machine) exit(p *Process, how string) {
 	m.childExited(p)
 	m.exitWatched(p)
 	m.jobEnded(p)
+	m.intervalJobEnded(p)
 	m.socketJobEnded(p)
 	m.pathJobEnded(p)
 	p.endAppInstances()
@@ -1113,6 +1129,7 @@ func (m *Machine) sweep(now time.Time) (until time.Time, live, stuck bool) {
 		m.resumeSends(now)
 	}
 	until = earlier(until, m.startActivationJobs(now))
+	until = earlier(until, m.startIntervalJobs(now))
 	until = earlier(until, m.startPathJobs(now)) // the jobs launchd held back
 	// limit(resource): on more than one CPU every process is looked at each time: a thread of one runs while the look is made, and what it does then would have to end the process's quiet under the machine's lock.
 	many := m.multiCore()

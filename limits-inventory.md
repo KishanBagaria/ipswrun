@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 44 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 751 sites across 125 files |
-| Structured `// limit(...)` annotations | 267 |
+| Structured `// limit(...)` annotations | 268 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2157,6 +2157,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Root and entitled per-user lookups follow macOS launchd's policy. Only the logged-in user has an agent namespace. |
 | `unmeasured` | [`emulator/launchddomain.go`](emulator/launchddomain.go) | Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents. |
 | `unmeasured` | [`emulator/launchdenv.go`](emulator/launchdenv.go) | iOS uses the macOS jetsam environment precedence. MallocMaxMagazines and MallocLargeCache conversions follow the launchd binary. |
+| `unmeasured` | [`emulator/launchdinterval.go`](emulator/launchdinterval.go) | Daemon and iOS StartInterval timing follows macOS Aqua. The throttle uses the exact process start time, without launchd timer coalescing. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain SubmitJob for root uses the user-domain validation and immediate start observed for OnDemand=false. The System session follows ordinary daemon jobs. Shutdown ordering for HopefullyExitsLast was not measured. |
 | `unmeasured` | [`emulator/launchdlegacy.go`](emulator/launchdlegacy.go) | System-domain legacy jobs use ordinary daemon XPC flags. |
 | `unmeasured` | [`emulator/launchdmatch.go`](emulator/launchdmatch.go) | I/O Registry restarts use the interval measured for Mach and socket jobs. |
