@@ -15,7 +15,7 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
 | Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 744 sites across 123 files |
-| Structured `// limit(...)` annotations | 254 |
+| Structured `// limit(...)` annotations | 255 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -2081,6 +2081,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Before a hard link is observed, use the stored APFS inode name. Cold lookup was measured for a single-link file. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Embedded APFS object 3 is treated as the mounted root as on a Mac. Embedded restores have no firmlinks. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | F_PREALLOCATE on /dev/fsevents follows XNU's specfs default, measured on other character devices. |
+| `unmeasured` | [`emulator/files.go`](emulator/files.go) | Preboot write access as root was not measured. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | Read hints and sync on /dev/fsevents follow XNU's fseventsioctl default. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | XNU leaves f_mntfromname empty without a device path unless the filesystem sets one. Data and Preboot have no media on the restore system disk. This case was not measured on APFS. |
 | `unmeasured` | [`emulator/files.go`](emulator/files.go) | devfs object sizes follow arm64 XNU. The PTY allocation delta was measured on macOS 27.2.1 only. |

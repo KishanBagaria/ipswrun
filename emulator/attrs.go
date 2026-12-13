@@ -446,9 +446,7 @@ var (
 		{0x20000, 4, func(c *attrContext) []byte { return le32(uint32(c.mode)) }},
 		{0x40000, 4, func(c *attrContext) []byte { return le32(c.flags) }}, // flags
 		{0x80000, 4, nil}, {0x100000, 4, nil}, // generation, document id
-		{0x200000, 4, func(c *attrContext) []byte { // user access: what the owner bits allow
-			return le32(uint32(c.mode) >> 6 & 7)
-		}},
+		{0x200000, 4, attrUserAccess},
 		// Its security record, by reference, if it has an access list: the list, and no owner's
 		// or group's identifiers (tests/kernel/files/listsec.c).
 		{0x400000, attrReferenceIfAny, func(c *attrContext) []byte {
@@ -573,16 +571,17 @@ const (
 // limit(diverge): APFS volume timestamps use file timestamps. The restore image's volume times are not yet exposed.
 var volumeCommonAttrs = []attr{{0x20000000, 4, nil}} // ATTR_CMN_ERROR
 
-// getvolattrlist checks each requested access independently. Writing a
-// directory requires adding files, adding subdirectories and deleting children.
-func volumeUserAccess(c *attrContext) []byte {
+// XNU checks each requested access independently for file and volume
+// attributes (vfs_attrlist.c). Directory writes require adding files,
+// adding subdirectories and deleting children.
+func attrUserAccess(c *attrContext) []byte {
 	writes := uint32(rightWriteData)
 	if c.isDir() {
 		writes |= rightAppendData | rightDeleteChild
 	}
 	var access uint32
 	for _, bit := range []uint16{1, 2, 4} {
-		if bit == 2 && c.volume().flags&1 != 0 { // MNT_RDONLY
+		if bit == 2 && (c.volume().flags&1 != 0 || c.p.prebootWriteDenied(c.path)) {
 			continue
 		}
 		if c.p.permitsRights(c.fileInfo, bit, writes) {
@@ -624,14 +623,12 @@ func init() {
 			a.value = attrTimeOf(1) // change time falls back to modification time
 		case attrCmnFndrInfo:
 			a.size, a.value = 32, nil
-		case 0x200000:
-			a.value = volumeUserAccess
 		case attrCmnSecurity:
 			a.size, a.value = 0, nil // empty reference when packing invalid attributes
 		case attrCmnObjType, 0x20, 0x40, 0x80, attrCmnFileID, 0x4000000:
 			a.value = nil
 		case attrCmnCrTime, attrCmnModTime, attrCmnAccTime, 0x2000, attrCmnOwnerID, attrCmnGroupID,
-			attrCmnAccMask, attrCmnFlags, 0x800000, 0x1000000:
+			attrCmnAccMask, attrCmnFlags, 0x200000, 0x800000, 0x1000000:
 			// Shared layout and values.
 		default:
 			continue

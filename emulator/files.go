@@ -1892,6 +1892,9 @@ func (p *Process) lookupThrough(path string, links int, materialize bool) (targe
 func (p *Process) onTheWay(path string) target {
 	f := p.systemFile(path)
 	t := target{kind: dirFD, inode: f.Inode}
+	if path == preboot+"/Cryptexes" && t.inode == nil {
+		t.inode = p.madeUp(0o777)
+	}
 	if f.Dir {
 		t.readDir = f.ReadDir
 	}
@@ -3311,6 +3314,9 @@ func (p *Process) accessFor(path string, mode uint64, follow bool) int64 {
 	case want == 0, info.mode&syscall.S_IFMT == syscall.S_IFLNK:
 		return 0
 	}
+	if want&2 != 0 && !isDescriptor && p.prebootWriteDenied(t.path) {
+		return -ePERM
+	}
 	if want&2 != 0 && !isDescriptor && p.onSystem(t) {
 		return systemRefusal(t)
 	}
@@ -3352,6 +3358,17 @@ func (p *Process) unwritable(path string, making bool) int64 {
 		}
 	}
 	return 0
+}
+
+// A non-root macOS caller gets EPERM at both directories despite the
+// writable Preboot volume. The Cryptexes graft itself has mode 0777.
+// limit(unmeasured): Preboot write access as root was not measured.
+func (p *Process) prebootWriteDenied(path string) bool {
+	if p.uid == 0 || p.cache.Platform.Embedded() || (path != preboot && path != preboot+"/Cryptexes") {
+		return false
+	}
+	v := p.volumeAt(path)
+	return v.mount == preboot && v.flags != 0 // exclude guest-supplied mounts
 }
 
 // systemRefusal is why what is on the system volume is not written: what carries the flag that

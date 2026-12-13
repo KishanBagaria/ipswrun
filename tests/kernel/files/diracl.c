@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/acl.h>
+#include <sys/attr.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <uuid/uuid.h>
@@ -25,6 +26,14 @@ static int extended(const char *name, unsigned rights) {
 	return carry ? -x0 : error;
 }
 
+static unsigned user_access(const char *path, int volume) {
+	struct attrlist a = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_USERACCESS,
+	    .volattr = volume ? ATTR_VOL_INFO | ATTR_VOL_MOUNTPOINT : 0};
+	unsigned buf[1024];
+	if (getattrlist(path, &a, buf, sizeof buf, 0)) exit(3);
+	return buf[1];
+}
+
 static void check(const char *name, int mode, int rights) {
 	acl_t list = acl_init(1);
 	acl_entry_t e;
@@ -34,6 +43,7 @@ static void check(const char *name, int mode, int rights) {
 	    acl_set_qualifier(e, everyone) || acl_set_permset_mask_np(e, rights) ||
 	    chmod(name, mode) || acl_set_file(name, ACL_TYPE_EXTENDED, list)) exit(2);
 	acl_free(list);
+	printf("user access %u volume %u\n", user_access(name, 0), user_access(name, 1));
 	char child[1030];
 	snprintf(child, sizeof child, "%s/file", name);
 	printf("individual %d %d %d delete file %d\n", extended(name, ACL_ADD_FILE),

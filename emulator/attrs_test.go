@@ -692,17 +692,24 @@ func TestPackVolumeCommonInvalid(t *testing.T) {
 	}
 }
 
-func TestPackVolumeUserAccess(t *testing.T) {
+func TestPackUserAccess(t *testing.T) {
 	p := testMountsProcess(t, "", []Mount{{Guest: "/private/tmp", Host: t.TempDir(), Data: true}})
 	p.uid, p.gid = 501, 20
 	for _, tc := range []struct {
 		path string
 		mode uint16
 		want uint32
-	}{{"/usr/lib/dyld", syscall.S_IFREG | 0755, 5}, {"/private/tmp", syscall.S_IFDIR | 01777, 7}, {"/private/tmp/private", syscall.S_IFREG | 0600, 0}} {
+	}{
+		{"/usr/lib/dyld", syscall.S_IFREG | 0755, 5},
+		{"/private/tmp", syscall.S_IFDIR | 01777, 7},
+		{"/private/tmp/private", syscall.S_IFREG | 0600, 0},
+		{preboot + "/Cryptexes", syscall.S_IFDIR | 0777, 5},
+	} {
 		c := &attrContext{fileInfo: fileInfo{mode: tc.mode, owner: &Owner{}}, p: p, path: tc.path}
-		if out, ok := packAttrs(c, [5]uint32{0x200000, attrVolInfo}, 0); !ok || !bytes.Equal(out, le32(8, tc.want)) {
-			t.Errorf("%s user access %x, want %d", tc.path, out, tc.want)
+		for _, vol := range []uint32{0, attrVolInfo} {
+			if out, ok := packAttrs(c, [5]uint32{0x200000, vol}, 0); !ok || !bytes.Equal(out, le32(8, tc.want)) {
+				t.Errorf("%s volume %#x user access %x, want %d", tc.path, vol, out, tc.want)
+			}
 		}
 	}
 }
