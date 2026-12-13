@@ -397,8 +397,7 @@ func TestLaunchdServiceEnabled(t *testing.T) {
 			t.Fatalf("811 target domain unloaded: ok=%v rep=%v", ok, rep)
 		}
 
-		// A loaded daemon job reports loaded=true in System (type 1) and target (type 7),
-		// but loaded=false in User domain (type 2).
+		// A daemon is loaded in System (type 1), outside the User domain (type 2).
 		daemon := &Process{plist: &Job{Label: "com.apple.logd", Agent: false}}
 		p.m.procs = append(p.m.procs, daemon)
 		defer func() { p.m.procs = p.m.procs[:len(p.m.procs)-1] }()
@@ -410,6 +409,22 @@ func TestLaunchdServiceEnabled(t *testing.T) {
 		if !ok || rep.bool("loaded") {
 			t.Fatalf("811 daemon queried in User domain should be unloaded: ok=%v rep=%v", ok, rep)
 		}
+
+		p.m.cfg.JobByLabel = func(label string) (*Job, bool, error) {
+			if label == "idle" {
+				return &Job{Label: label}, false, nil
+			}
+			return nil, false, nil
+		}
+		rep, ok = send((&xpcDictionary{}).set("type", uint64(1)).set("name", "idle"))
+		if !ok || !rep.bool("loaded") {
+			t.Fatalf("811 idle daemon: ok=%v rep=%v", ok, rep)
+		}
+		p.uid = 0
+		if _, ok := send((&xpcDictionary{}).set("type", uint64(8)).set("handle", uint64(0)).set("name", "gui")); ok {
+			t.Fatal("811 queried the logged-in user's GUI namespace for uid 0")
+		}
+		p.uid = p.m.user.uid
 
 		// Unmeasured domain/handle combo (e.g. type 7 with nonzero handle) remains unhandled.
 		if _, ok := send((&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(1234)).set("name", "com.apple.smbd")); ok {

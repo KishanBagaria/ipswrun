@@ -207,7 +207,7 @@ type preparedBuild struct {
 	pathJobs     func() ([]PathJob, error)
 	hostPort     func(uint32) (string, error)
 	serviceOwner func(string) (ServiceOwner, error)
-	jobByLabel   func(string) (*Job, bool, error)
+	jobsByLabel  jobLookup
 	passwd       func(master bool) ([]byte, error)
 	osInfo       map[string]string
 	logsIn       bool
@@ -522,7 +522,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		}
 	}
 	logsIn := LogsIn(image.Device(), cache.Platform)
-	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded())
+	find, hostPort, serviceOwner, socketed, loaded, pathed, application, jobsByLabel, agentOf, extensionOf, submittedOf, matched := launcher(image, openProgram, env, cache.Platform.Embedded())
 	// RunAtLoad can select a job by label even when it has no Mach service.
 	atLoad := func() ([]LoadedJob, error) {
 		if len(run.OnDemand) == 0 {
@@ -676,7 +676,7 @@ func prepareBuildWithSnapshot(image *rangefs.Image, run Run, snap *Snapshot) (*p
 		pathJobs:     pathJobs,
 		hostPort:     hostPort,
 		serviceOwner: serviceOwner,
-		jobByLabel:   jobByLabel,
+		jobsByLabel:  jobsByLabel,
 		passwd:       passwdTemplateReader(readFile),
 		osInfo:       osInfo,
 		logsIn:       logsIn,
@@ -767,6 +767,10 @@ func resolveRunIdentity(run Run, device, ownedOverlayDir string) (*Identity, err
 
 // machineConfig is the Config of a machine for run on image, with mounts.
 func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []Mount) Config {
+	byLabel := func(label string) (*Job, bool, error) {
+		daemon, agent, err := pb.jobsByLabel(label, false)
+		return daemon, agent != nil, err
+	}
 	return Config{
 		Backend:         run.Backend,
 		CPUs:            run.CPUs,
@@ -805,7 +809,8 @@ func (pb *preparedBuild) machineConfig(image *rangefs.Image, run Run, mounts []M
 		PathJobs:        pb.pathJobs,
 		HostSpecialPort: pb.hostPort,
 		ServiceOwner:    pb.serviceOwner,
-		JobByLabel:      pb.jobByLabel,
+		jobsByLabel:     pb.jobsByLabel,
+		JobByLabel:      byLabel,
 		Trace:           run.Trace,
 		TraceFilter:     run.TraceFilter,
 		Survey:          run.Survey,
@@ -1749,7 +1754,7 @@ func (g *Guest) prepareProgram(open programOpener, lazy bool) (bool, error) {
 // in, as launchd does unless the plist says InitGroups is false (launchd.plist(5)), the system's
 // library reading users and groups from those files there. On a Mac they are opendirectoryd's
 // to say, and it is in its own group only.
-func launcher(image *rangefs.Image, openProgram programOpener, env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), func(string) (*Job, bool, error), func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
+func launcher(image *rangefs.Image, openProgram programOpener, env []string, embedded bool) (func(string, bool) (*Guest, error), func(uint32) (string, error), func(string) (ServiceOwner, error), func() ([]SocketJob, error), func() ([]LoadedJob, error), func() ([]pathed, error), func([]string, string) (*Guest, error), jobLookup, func(string) (*Guest, error), func(string, *xpcDictionary) (*Guest, string, error), func(*xpcDictionary) (*Guest, string, error), func() ([]MatchJob, error)) {
 	var daemons, agents map[string]*launchdJob
 	labelled := [2]map[string]*launchdJob{{}, {}} // the daemons and the agents by label, the first of each
 	apps := map[string]map[string]*launchdJob{}   // the service bundles of the type Application, by image (see serviceBundles)
@@ -1994,6 +1999,9 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		return makeGuest(job, true)
 	}
 	jobOf := func(job *launchdJob) *Job {
+		if job == nil {
+			return nil
+		}
 		path := job.Program
 		if path == "" && len(job.ProgramArguments) > 0 {
 			path = job.ProgramArguments[0]
@@ -2002,16 +2010,21 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		session, _ := job.LimitLoadToSessionType.(string)
 		return &Job{Label: job.Label, Program: path, Arguments: job.ProgramArguments, Transactions: job.EnableTransactions, KeepAlive: always, Sockets: len(job.Sockets) > 0, Agent: job.agent, Session: session, events: job.LaunchEvents, plist: job}
 	}
-	// The daemon of a label, or that the label is an agent's.
-	byLabel := func(label string) (*Job, bool, error) {
+	// A single label may identify jobs in both domains.
+	byLabel := func(label string, bundles bool) (*Job, *Job, error) {
 		if err := ensureLoaded(); err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
-		agent := labelled[1][label] != nil
-		if job := labelled[0][label]; job != nil {
-			return jobOf(job), agent, nil
+		daemon, agent := labelled[0][label], labelled[1][label]
+		if bundles {
+			if job := daemons[label]; daemon == nil && job != nil && job.xpcService {
+				daemon = job
+			}
+			if job := agents[label]; agent == nil && job != nil && job.xpcService {
+				agent = job
+			}
 		}
-		return nil, agent, nil
+		return jobOf(daemon), jobOf(agent), nil
 	}
 	makeGuest = func(job *launchdJob, lazy bool) (*Guest, error) {
 		args := job.ProgramArguments

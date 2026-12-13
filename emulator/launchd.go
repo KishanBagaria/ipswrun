@@ -621,7 +621,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(ePERM))
 			break
 		}
-		if domType != 1 && !((domType == 6 || domType == 7) && handle == 0) && !((domType == 2 || domType == 8) && handle == uint64(p.uid)) {
+		if domType != 1 && !((domType == 6 || domType == 7) && handle == 0) && !((domType == 2 || domType == 8) && handle == uint64(p.uid) && handle == uint64(m.user.uid)) {
 			p.note("  to launchd, routine %d: %v", routine, request)
 			return false
 		}
@@ -630,29 +630,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			reply.set("error", int64(eINVAL))
 			break
 		}
-		loaded := false
-		if name != "" {
-			for _, proc := range m.procs {
-				if proc.exited || proc.plist == nil || proc.plist.Label != name {
-					continue
-				}
-				if domType == 1 && proc.plist.Agent || (domType == 2 || domType == 8) && !proc.plist.Agent {
-					continue
-				}
-				loaded = true
-				break
-			}
-			if !loaded {
-				if svc := m.serviceIn(name, domType == 2 || domType == 8); svc != nil && (svc.port == nil || !svc.port.dead) {
-					switch {
-					case domType == 1 && svc.provider != nil && svc.provider.uid != 0:
-					case (domType == 2 || domType == 8) && svc.provider != nil && svc.provider.uid != p.uid:
-					default:
-						loaded = true
-					}
-				}
-			}
-		}
+		loaded := m.jobLoaded(p, domType, name)
 		enabled := true
 		if def, ok := request.values["default-enabled"].(bool); ok {
 			enabled = def

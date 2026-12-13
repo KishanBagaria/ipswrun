@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "com.apple.uarphidd 1:11/10\ncom.apple.uarpd 1:11/10\ncom.apple.uarp.endpoint.control 1:01/00\ncom.example.ipswrun.unknown 1:01/00\n",
+  "version": "27.2.1"
+}

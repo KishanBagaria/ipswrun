@@ -1,5 +1,7 @@
 package emulator
 
+import "slices"
+
 type bootstrapKind uint8
 
 const (
@@ -101,4 +103,76 @@ func (p *Process) bootstrapParent(name uint32, reply *xpcDictionary) {
 		}
 		reply.set("parent", xpcPort{xpcSend, p.sendRight(m.systemBootstrap)})
 	}
+}
+
+type jobLookup func(label string, bundles bool) (daemon, agent *Job, err error)
+
+// Routine 811 looks up a job label, not a Mach service name. An idle job
+// is loaded too. On macOS the user domain (2) holds Background agents,
+// while the GUI domain (8) holds Aqua agents, including the default session.
+// limit(unmeasured): Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents.
+func (m *Machine) jobLoaded(p *Process, domain uint64, label string) bool {
+	if label == "" {
+		return false
+	}
+	if domain == 6 || domain == 7 {
+		domain = 1
+		if p.inUserDomain() {
+			domain = 8
+			if p.plist != nil && p.plist.inLaunchDomain(2) {
+				domain = 2
+			}
+		}
+	}
+	if m.cfg.jobsByLabel != nil {
+		daemon, agent, err := m.cfg.jobsByLabel(label, true)
+		if err != nil {
+			stopf("the build's launchd jobs: %v", err)
+		}
+		if daemon != nil && daemon.inLaunchDomain(domain) || agent != nil && agent.inLaunchDomain(domain) {
+			return true
+		}
+	} else if domain == 1 && m.cfg.JobByLabel != nil {
+		daemon, _, err := m.cfg.JobByLabel(label)
+		if err != nil {
+			stopf("the build's launchd jobs: %v", err)
+		}
+		if daemon != nil {
+			return true
+		}
+	}
+	if proc := m.legacyProcess(label, domain != 1); proc != nil && proc.plist.inLaunchDomain(domain) {
+		return true
+	}
+	for _, proc := range m.procs {
+		if j := proc.plist; !proc.exited && j != nil && !j.legacy && j.Label == label && j.inLaunchDomain(domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *Job) inLaunchDomain(domain uint64) bool {
+	if j.plist != nil && j.plist.xpcService {
+		return !j.plist.application && (j.Agent && domain == 2 || !j.Agent && domain == 1)
+	}
+	if !j.Agent {
+		return domain == 1
+	}
+	var session any
+	if j.plist != nil {
+		session = j.plist.LimitLoadToSessionType
+	} else if j.Session != "" {
+		session = j.Session
+	}
+	switch domain {
+	case 2:
+		if list, ok := session.([]any); ok {
+			return slices.Contains(list, any("Background"))
+		}
+		return session == "Background"
+	case 8:
+		return aquaEventAgent(session, false)
+	}
+	return false
 }
