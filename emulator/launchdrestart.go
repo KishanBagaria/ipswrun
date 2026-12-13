@@ -5,6 +5,20 @@ import (
 	"slices"
 )
 
+func (job *launchdJob) launchOnlyOnce() bool {
+	return job != nil && job.raw["LaunchOnlyOnce"] == true
+}
+
+// Only persistent registrations can be inferred from a plist in a
+// logged-in session. A LoginWindow-only service belongs to the prelogin
+// session. A one-shot startup job owns its names while actually running
+// (checkInUnstarted checks live providers first), not for the rest of boot.
+// limit(unmeasured): Unselected RunAtLoad + LaunchOnlyOnce jobs don't reserve names. The time a native startup job exits varies by boot.
+func (job *launchdJob) reservesService(embedded bool) bool {
+	return job != nil && !(job.RunAtLoad && job.launchOnlyOnce()) &&
+		(embedded || !job.agent || !isSession(job.LimitLoadToSessionType, "LoginWindow"))
+}
+
 // A Mac agent (27.2.1, MachServices set to true, ThrottleInterval=2)
 // received one message and exited with 7. The next process got the
 // second queued message two seconds later. Looking up the service
@@ -33,6 +47,16 @@ func (m *Machine) returnJobPorts(p *Process, exiting bool) {
 				continue
 			}
 			q := s.port
+			// launchd removes a LaunchOnlyOnce job on exit (job_useless).
+			// On macOS 27.2.1 its agent's check-in went from 1100 while
+			// running to success and then 1103 after exit.
+			if exiting && p.plist != nil && p.plist.plist.launchOnlyOnce() {
+				delete(domain, name)
+				if q != nil && q.owner == nil && !q.dead {
+					destroy(q)
+				}
+				continue
+			}
 			if !s.canRestart(name) {
 				if exiting && q != nil && q.owner == nil && !s.active && !q.dead {
 					destroy(q)

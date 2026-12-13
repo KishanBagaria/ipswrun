@@ -1157,20 +1157,59 @@ func isSession(v any, name string) bool {
 // #IfFeatureFlagDisabled, #IfVariant). Unknown directives or unmeasured shapes return an error
 // rather than guessing.
 type plistEnv struct {
+	model     string
 	overrides *launchOverrides
 	flag      func(string) (bool, error)
 	variant   func(string) (bool, error)
 	angels    bool // a Mac's: the jobs of /System/Library/LaunchAngels are the user's (see parseLaunchdBundle)
 }
 
-// customerVariant answers launchd's #IfVariant for customer restore images.
-// HasInternalContent was measured as false via os_variant_has_internal_content("com.apple.xpc.launchd")
-// on macOS 27.2.1; any other variant stops with an error.
+// On macOS 27.2.1 launchd accepted a probe agent requiring HasFullLogging
+// and rejected one for each of the other variants. A list is an OR.
 func customerVariant(name string) (bool, error) {
-	if name == "HasInternalContent" {
+	switch name {
+	case "HasFullLogging":
+		return true, nil
+	case "HasInternalContent", "IsDarwinOS", "HasFactoryContent", "IsRecovery":
 		return false, nil
 	}
 	return false, fmt.Errorf("launchd plist #IfVariant %q is not measured", name)
+}
+
+// limit(unmeasured): Launch variant and model selection on iOS follows macOS. Hardware keys other than model are ignored.
+func (env plistEnv) permitsJob(raw map[string]any) (bool, error) {
+	for _, direction := range []string{"To", "From"} {
+		exclude := direction == "From"
+		hardware, _ := raw["LimitLoad"+direction+"Hardware"].(map[string]any)
+		if models, ok := hardware["model"].([]any); ok && env.model != "" && slices.Contains(models, any(env.model)) == exclude {
+			return false, nil
+		}
+		key := "_LimitLoad" + direction + "Variant"
+		variants, set := raw[key]
+		if !set {
+			continue
+		}
+		names, ok := variants.([]any)
+		if !ok {
+			names = []any{variants}
+		}
+		match := false
+		for _, value := range names {
+			name, ok := value.(string)
+			if !ok || env.variant == nil {
+				return false, fmt.Errorf("launchd plist %s %v cannot be evaluated", key, value)
+			}
+			enabled, err := env.variant(name)
+			if err != nil {
+				return false, err
+			}
+			match = match || enabled
+		}
+		if match == exclude {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // resolvePlist evaluates launchd's #If* conditional dictionaries recursively. Any dictionary
@@ -1281,6 +1320,9 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	if disabled {
 		return nil, nil
 	}
+	if allowed, err := env.permitsJob(m); !allowed || err != nil {
+		return nil, err
+	}
 	job := &launchdJob{agent: agent, Label: label}
 	job.Program, _ = m["Program"].(string)
 	if args, ok := m["ProgramArguments"].([]any); ok {
@@ -1291,7 +1333,14 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 		}
 	}
 	if ms, ok := m["MachServices"].(map[string]any); ok {
-		job.MachServices = ms
+		// macOS 27.2.1 accepted true and dictionaries. A string "YES"
+		// and integer 1 left the names free, just like false.
+		job.MachServices = make(map[string]any, len(ms))
+		for name, value := range ms {
+			if _, dictionary := value.(map[string]any); dictionary || value == true {
+				job.MachServices[name] = value
+			}
+		}
 	}
 	if ev, ok := m["EnvironmentVariables"].(map[string]any); ok {
 		job.EnvironmentVariables = make(map[string]string, len(ev))
@@ -1315,6 +1364,18 @@ func parseLaunchdJob(raw map[string]any, agent bool, env plistEnv) (*launchdJob,
 	}
 	job.raw = m
 	return job, nil
+}
+
+// A LoginWindow job may share a Mach name with a regular user agent.
+// Keep the prelogin job accessible by label without letting its path
+// sort it ahead of the logged-in user's provider.
+func (job *launchdJob) indexServices(index map[string]*launchdJob) {
+	for name := range job.MachServices {
+		prev := index[name]
+		if prev == nil || prev.agent && isSession(prev.LimitLoadToSessionType, "LoginWindow") && !isSession(job.LimitLoadToSessionType, "LoginWindow") {
+			index[name] = job
+		}
+	}
 }
 
 // Use the same service ownership as the lookup index. On macOS 27.2.1
@@ -1377,14 +1438,7 @@ func parseLaunchdBundle(ld map[string]any, env plistEnv, each ...func(*launchdJo
 		for _, tell := range each { // every job, with services or without
 			tell(job)
 		}
-		for service, v := range job.MachServices {
-			if b, ok := v.(bool); ok && !b {
-				continue
-			}
-			if target[service] == nil {
-				target[service] = job
-			}
-		}
+		job.indexServices(target)
 	}
 	if len(ld) > 0 && len(daemons) == 0 && len(agents) == 0 {
 		return nil, nil, fmt.Errorf("launchd.plist: LaunchDaemons (%d entries) yielded no jobs", len(ld))
@@ -1765,7 +1819,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 	var specialPorts map[uint32]string
 	users := map[string]Owner{}
 	var memberOf map[string][]uint32
-	penv := plistEnv{overrides: overrides, flag: featureFlags(image), variant: customerVariant, angels: !embedded}
+	penv := plistEnv{model: image.Device(), overrides: overrides, flag: featureFlags(image), variant: customerVariant, angels: !embedded}
 	// The priority launchd gives a job is the one the build's jetsam properties have for its
 	// label, in whichever of their parts, or 40: as held against launchd's own account of 433
 	// jobs of a Mac (macOS 27.2.1). A build has one such file on a Mac and one for each device
@@ -1879,14 +1933,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		job.path = path
 		job.jetsam = func(app bool) (int64, error) { return jetsam(job.Label, app) }
 		label(job)
-		for service, v := range job.MachServices {
-			if b, ok := v.(bool); ok && !b {
-				continue
-			}
-			if jobs[service] == nil { // the first by name, for a run to repeat
-				jobs[service] = job
-			}
-		}
+		job.indexServices(jobs)
 		return nil
 	}
 	read := func(dir string, agent bool) (map[string]*launchdJob, error) {
@@ -2109,13 +2156,13 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 		if err := ensureLoaded(); err != nil {
 			return NoJobs, err
 		}
-		if job := agents[service]; job != nil {
+		if job := agents[service]; job.reservesService(embedded) {
 			if serviceOptions(job.MachServices[service]).quiet {
 				return QuietAgents, nil
 			}
 			return Agents, nil
 		}
-		if daemons[service] != nil {
+		if daemons[service].reservesService(embedded) {
 			return Daemons, nil
 		}
 		return NoJobs, nil
