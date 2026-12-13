@@ -347,7 +347,7 @@ type Config struct {
 	// AtLoad selects RunAtLoad, StartInterval, StartCalendarInterval and KeepAlive jobs when the first program starts.
 	AtLoad    func() ([]LoadedJob, error)
 	allAtLoad func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
-	// PathJobs selects jobs with PathState, QueueDirectories, WatchPaths or OtherJobEnabled conditions.
+	// PathJobs selects jobs with PathState, QueueDirectories, WatchPaths, StartOnMount or OtherJobEnabled conditions.
 	PathJobs func() ([]PathJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.

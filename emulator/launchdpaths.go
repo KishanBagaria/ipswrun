@@ -32,6 +32,7 @@ type PathJob struct {
 	OtherJobEnabled  map[string]bool
 	QueueDirectories []string
 	WatchPaths       []string
+	StartOnMount     bool
 	afterDemand      bool // gates label conditions only
 	User             bool
 	Start            func() (*Guest, error)

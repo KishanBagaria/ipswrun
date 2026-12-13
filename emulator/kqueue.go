@@ -64,9 +64,10 @@ type knote struct {
 	fresh      bool          // and that it was just watched, or watched again: what is ready then is told, as measured
 	never      bool          // nothing here says when it happens (see sysKevent)
 	signals    int64         // of a signal watch: how many times the signal was sent since it was last told
-	procEvents uint32        // pending EVFILT_PROC NOTE_FORK / NOTE_EXEC bits
-	vnode      *vnodeWatch   // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
-	port       *port         // of a port watched for its messages: which it was when it was last looked at
+	fsEvents   uint32
+	procEvents uint32      // pending EVFILT_PROC NOTE_FORK / NOTE_EXEC bits
+	vnode      *vnodeWatch // of a file watched for its changes: which, and what has happened to it (see kqvnode.go)
+	port       *port       // of a port watched for its messages: which it was when it was last looked at
 }
 
 func sysKqueue(p *Process, a []uint64) int64 {
@@ -246,6 +247,12 @@ func (p *Process) writeUserKevents(addr uint64, events []kevent, size uint64) {
 // changeNote makes one change to a kqueue: a note added, deleted, or told something. It returns
 // the error the change fails with.
 func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
+	// knote_reset_priority discards submitted priorities on a descriptor kqueue.
+	c.qos = 0
+	return p.registerNote(q, c)
+}
+
+func (p *Process) registerNote(q *userKqueue, c kevent) int64 {
 	if c.filter == filterMachport {
 		c.ident = uint64(uint32(c.ident)) // mach_port_name_t is 32-bit, as measured on macOS 27.2.1
 	}
@@ -255,6 +262,9 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		}
 		// AIO and LIO completions are registered with EV_UDATA_SPECIFIC.
 		// EV_DELETE must name that same note, including its udata (aioreap.c).
+		if c.filter == filterFS && (n.event.flags|c.flags)&evSpecific != 0 {
+			return n.event.flags&c.flags&evSpecific != 0 && n.event.udata == c.udata
+		}
 		if c.filter == filterAIO || c.filter == filterLIO {
 			return c.flags&evSpecific != 0 && n.event.udata == c.udata
 		}
@@ -288,8 +298,6 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 		// its events carry (xnu's kevent_register, and measured, tests/kernel/io/kqlater.c).
 		vanish := c.flags&evVanished != 0 && c.flags&dispatched == dispatched
 		c.flags &^= evVanished
-		// knote_reset_priority discards submitted priorities on a descriptor kqueue.
-		c.qos = 0
 		n := &knote{event: c, flags: c.fflags, disabled: c.flags&evDisable != 0, vanish: vanish}
 		if c.filter == filterMachport {
 			n.port = p.owned(uint32(c.ident))
@@ -373,6 +381,8 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 			n.flags = c.fflags
 			n.never = c.fflags == 0 || c.fflags&^(noteExit|noteExitStatus|noteExec|noteFork) != 0
 		}
+	case filterFS:
+		n.event.fflags = c.fflags
 	case filterVnode:
 		if n.vnode != nil { // not one whose descriptor is gone (vanished)
 			p.touchVnode(n.vnode, c)
@@ -479,14 +489,12 @@ func (p *Process) newNote(n *knote) int64 {
 		}
 		n.fresh = true
 	case filterFS:
-		// The file systems themselves: a mount, an unmount, a volume low on room. A watch is
-		// taken of any number and any kinds of change, as measured, and is told nothing: nothing
-		// here mounts or unmounts a volume or fills one, so that is no gap.
-		n.never = true
+		n.event.flags |= evClear
+		n.event.data = 0
 	default:
 		return -eINVAL
 	}
-	if n.never && c.filter != filterFS {
+	if n.never {
 		p.ignored[int(c.filter)]++
 	}
 	return 0
@@ -690,6 +698,11 @@ func (p *Process) pollNotes(q *userKqueue, room int) []kevent {
 					event.fflags |= sf.sock.proto.wrong()
 				}
 			}
+		case filterFS:
+			if n.fsEvents == 0 {
+				continue
+			}
+			event.fflags, n.fsEvents = n.fsEvents, 0
 		case filterVnode:
 			// What has happened to the file since it was last told, or, of a watch that is not
 			// only for what is new, ever: with nothing counted, as measured.
@@ -847,6 +860,9 @@ func (p *Process) serveKevents() (next time.Time) {
 					p.timerWake(0)
 					break
 				}
+			}
+			if w.q.eventSize == 0 {
+				stopf("snapshot lacks the event size for a blocked kevent call")
 			}
 			p.writeUserKevents(w.events, events, w.q.eventSize)
 			t.answer = &result{x0: uint64(len(events))}

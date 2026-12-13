@@ -170,6 +170,7 @@ var kextHandlers = map[string]kextKPIHandler{
 	"kpiBufattrSetCpOff":                  kpiBufattrSetCpOff,
 	"kpiBufattrCpx":                       kpiBufattrCpx,
 	"kpiBufattrCpOff":                     kpiBufattrCpOff,
+	"kpiVfsEventSignal":                   kpiVfsEventSignal,
 	"kpiZoneRequire":                      kpiZoneRequire,
 	"kpiVfsContextCurrent":                kpiVfsContextCurrent,
 	"kpiVfsContextCreate":                 kpiVfsContextCreate,

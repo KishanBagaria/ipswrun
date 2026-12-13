@@ -155,7 +155,7 @@ The run is the first guest's: its output and its exit status. When it exits, the
 | `--save-snapshot <dir>` | warm requested daemons/services (`--warm-service`, `--daemon`, `--agent`, `--on-demand`), kexts (`--warm-kext`), and an optional warmup guest, settle, and save a reusable snapshot directory to disk then exit. `{build}` and `{version}` as in `--home` |
 | `--warm-kext <name>` | kernel extension to preload inside `--save-snapshot`: `iosurface` or `fairplay` (`macOS 11+` / `iOS 16+` `MH_FILESET` kernelcaches; repeatable) |
 | `--warm-service <name>` | Mach service whose launchd daemon or agent is pre-launched and settled inside `--save-snapshot` (repeatable) |
-| `--mount <guest dir>=<host dir>` | another host directory the guest sees and may change, at that guest path, such as `--mount /var/db=out/db` (repeatable). `{build}` and `{version}` in the host directory as in `--home` |
+| `--mount <guest dir>=<host dir>` | another host directory the guest sees and may change, at that guest path, such as `--mount /var/db=out/db` (repeatable). When resuming a snapshot, a new mount path sends `VQ_MOUNT` to existing filesystem watches and triggers selected `StartOnMount` jobs. `{build}` and `{version}` in the host directory as in `--home` |
 | `--service <name>` | a Mach service the guest provides, as a daemon started by launchd does: it can check that name in, and look it up as a client (repeatable). Without it no name can be checked in, as for any program run by hand |
 | `--agent <service>[,<service>…]=<executable> [arguments]` | another guest, started beside the first as the same user, that provides these Mach services (repeatable). Arguments are separated by spaces |
 | `--daemon <service>[,<service>…]=<executable> [arguments]` | the same, as root |

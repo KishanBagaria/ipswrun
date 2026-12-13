@@ -121,6 +121,9 @@ func (p *Process) procKnotes(about *Process, q *userKqueue, buf uint64, size uin
 		case filterFS, filterProc:
 			e.data = 0
 			e.flags |= evClear
+			if e.filter == filterFS {
+				e.fflags = n.fsEvents
+			}
 			if e.filter == filterProc {
 				saved, e.fflags = n.flags, n.procEvents
 				if about.m.ended(uint32(e.ident)) != nil {

@@ -2247,7 +2247,8 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				other := keepAliveFlags(when["OtherJobEnabled"])
 				queues := launchPaths(job.raw["QueueDirectories"])
 				watches := launchPaths(job.raw["WatchPaths"])
-				if len(paths) == 0 && len(other) == 0 && len(queues) == 0 && len(watches) == 0 {
+				mount, _ := job.raw["StartOnMount"].(bool)
+				if !mount && len(paths) == 0 && len(other) == 0 && len(queues) == 0 && len(watches) == 0 {
 					continue
 				}
 				_, after := when["AfterInitialDemand"].(bool)
@@ -2257,7 +2258,7 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 				// limit(unmeasured): that the login window's agents run as root is Apple's documentation (TN2083), not a measurement
 				login := job.agent && isSession(job.LimitLoadToSessionType, "LoginWindow")
 				list = append(list, pathed{PathJob: PathJob{
-					Label: label, Paths: paths, QueueDirectories: queues, WatchPaths: watches,
+					Label: label, Paths: paths, QueueDirectories: queues, WatchPaths: watches, StartOnMount: mount,
 					OtherJobEnabled: other, afterDemand: after,
 					User: job.agent && !login, loginWindow: login, Start: func() (*Guest, error) {
 						g, err := guestOf(job)

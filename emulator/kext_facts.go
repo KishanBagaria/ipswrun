@@ -53,6 +53,7 @@ func (k *kextHost) hookKernelFacts() {
 	k.patchSymbol("_bufattr_setcpoff", kpiBufattrSetCpOff)
 	k.patchSymbol("_bufattr_cpx", kpiBufattrCpx)
 	k.patchSymbol("_bufattr_cpoff", kpiBufattrCpOff)
+	k.patchSymbol("_vfs_event_signal", kpiVfsEventSignal)
 	k.patchSymbol("_vfs_context_current", kpiVfsContextCurrent)
 	k.patchSymbol("_vfs_context_create", kpiVfsContextCreate)
 	k.patchSymbol("_vfs_context_rele", kpiVfsContextRele)

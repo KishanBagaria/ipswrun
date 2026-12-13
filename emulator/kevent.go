@@ -122,6 +122,7 @@ type kqueue struct {
 	ports   map[watchKey]kevent        // the ports and sets it watches (see ports.go)
 	pipes   map[pipeWatch]kevent       // the ends of pipes it watches, to read or to write (see pipes.go)
 	kqs     map[pipeWatch]kevent       // user kqueue descriptors watched for readability (EVFILT_READ)
+	fs      *userKqueue                // EVFILT_FS shares descriptor-queue knote semantics
 	vnodes  map[pipeWatch]*vnodeSource // the files it watches for their changes (see kqvnode.go)
 	procs   map[watchKey]kevent        // the processes it is to be told the end of, by pid (see spawn.go)
 	errors  []kevent                   // changes that were refused, to be answered with the next events asked for
@@ -169,7 +170,7 @@ func (q *kqueue) released(t *thread) {
 // idle is whether a kqueue holds nothing: no event to watch for, none that has happened or was
 // refused, and no thread asked for or given.
 func (q *kqueue) idle() bool {
-	return len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.kqs)+len(q.vnodes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
+	return (q.fs == nil || len(q.fs.notes) == 0) && len(q.timers)+len(q.users)+len(q.signals)+len(q.ports)+len(q.pipes)+len(q.kqs)+len(q.vnodes)+len(q.procs)+len(q.errors)+len(q.ready)+len(q.woken) == 0 && q.request == nil && q.servicer == nil && q.owner == nil
 }
 
 type timer struct {
@@ -374,7 +375,14 @@ func (p *Process) change(q *kqueue, changes []kevent) {
 		case filterVnode:
 			p.changeVnode(q, c)
 		case filterMemory:
-		case filterFS: // nothing here mounts, unmounts or fills a volume: see newNote
+		case filterFS:
+			if q.fs == nil {
+				q.fs = &userKqueue{}
+			}
+			if err := p.registerNote(q.fs, c); err != 0 {
+				c.flags, c.data = c.flags|evError, -err
+				q.errors = append(q.errors, c)
+			}
 		default:
 			p.ignored[int(c.filter)]++
 		}
@@ -695,6 +703,12 @@ func (p *Process) serve(now time.Time) (next time.Time) {
 		p.watchedPipes(q)
 		next = earlier(next, p.watchedKQs(q, now))
 		p.watchedVnodes(q)
+		if q.fs != nil {
+			for _, event := range p.pollNotes(q.fs, len(q.fs.notes)) {
+				event.flags &^= evAdd | evEnable
+				q.ready = append(q.ready, event)
+			}
+		}
 		if q.servicer != nil || q.owner != nil || q.request == nil && len(q.ready) == 0 {
 			continue
 		}
@@ -833,6 +847,10 @@ func (p *Process) userKqueueReadyCountVisited(uq *userKqueue, now time.Time, vis
 				continue
 			}
 			count++
+		case filterFS:
+			if n.fsEvents != 0 {
+				count++
+			}
 		case filterVnode:
 			if n.vanished || n.vnode != nil && n.vnode.got != 0 {
 				count++

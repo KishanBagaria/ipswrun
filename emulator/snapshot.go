@@ -631,6 +631,7 @@ type snapKnote struct {
 	Fresh      bool
 	Never      bool
 	Signals    int64
+	FSEvents   uint32
 	ProcEvents uint32
 	Vnode      *snapVnodeWatch
 	PortID     uint32
@@ -649,10 +650,11 @@ type snapVnodeWatch struct {
 }
 
 type snapUserKqueue struct {
-	ID      uint32
-	Notes   []snapKnote
-	Size    uint64
-	Changes uint64
+	EventSize uint64
+	ID        uint32
+	Notes     []snapKnote
+	Size      uint64
+	Changes   uint64
 }
 
 type snapKqueueTimer struct {
@@ -669,6 +671,7 @@ type snapKqueueVnode struct {
 }
 
 type snapKqueue struct {
+	FSQueue    uint32
 	ID         uint64
 	Timers     map[uint64]snapKqueueTimer
 	Users      map[uint64]snapKevent
@@ -3721,6 +3724,7 @@ func writeEngineRegs(uc engine, ctx uintptr, r threadRegsSnap) {
 
 func (e *snapEncoder) encodeProcKqueue(kq *kqueue) snapKqueue {
 	sk := snapKqueue{
+		FSQueue:    e.kqID(kq.fs),
 		ID:         kq.id,
 		Timers:     map[uint64]snapKqueueTimer{},
 		Users:      map[uint64]snapKevent{},
@@ -3978,11 +3982,11 @@ func (e *snapEncoder) encodeUserKqueues() []snapUserKqueue {
 			notes[i] = snapKnote{
 				Event: toSnapKevent(kn.event), Flags: kn.flags, Disabled: kn.disabled, Deferred: kn.deferred, Last: kn.last, Active: kn.active,
 				DeadlineNs: e.relTime(kn.deadline), Period: kn.period, Once: kn.once, Seen: kn.seen, Fresh: kn.fresh, Never: kn.never,
-				Signals: kn.signals, ProcEvents: kn.procEvents, Vnode: sv, PortID: e.portID(kn.port),
+				Signals: kn.signals, FSEvents: kn.fsEvents, ProcEvents: kn.procEvents, Vnode: sv, PortID: e.portID(kn.port),
 				Vanish: kn.vanish, Vanished: kn.vanished,
 			}
 		}
-		out[id-1] = snapUserKqueue{ID: id, Notes: notes, Changes: kq.changes}
+		out[id-1] = snapUserKqueue{ID: id, EventSize: kq.eventSize, Notes: notes, Changes: kq.changes}
 	}
 	return out
 }
@@ -4606,7 +4610,52 @@ func (s *Snapshot) Instantiate(cfg SnapshotRunConfig) (m *Machine, err error) {
 	}
 	cleanupOwned = false
 	m.warming = false
+	if err := m.attachNewMounts(cfg.Mounts); err != nil {
+		m.Close()
+		return nil, err
+	}
 	return m, nil
+}
+
+// Existing mount paths select writable overlays. A new --mount attaches
+// a volume to the running system. Wait until decoding finishes because
+// saved file locations refer to the original mount order by index.
+func (m *Machine) attachNewMounts(specs []Mount) (err error) {
+	if len(specs) == 0 {
+		return nil
+	}
+	if err := CheckMounts(specs, m.user.home); err != nil {
+		return err
+	}
+	var added []Mount
+	for _, spec := range specs {
+		path := canonical(spec.Guest)
+		if !slices.ContainsFunc(m.mounts, func(mt mounted) bool { return mt.guest == path }) {
+			added = append(added, spec)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	opened, err := openMounts(added)
+	if err != nil {
+		return err
+	}
+	defer guard(&err)
+	m.mounts = append(m.mounts, opened...)
+	for i := len(m.mounts) - len(opened); i < len(m.mounts); i++ {
+		m.claim(&m.mounts[i])
+	}
+	slices.SortStableFunc(m.mounts, func(a, b mounted) int { return len(b.guest) - len(a.guest) })
+	for _, p := range m.procs {
+		p.mounts = m.mounts
+	}
+	for _, spec := range added {
+		if !spec.Data {
+			m.filesystemEvent(vqMount)
+		}
+	}
+	return nil
 }
 
 func (s *Snapshot) prepareInstantiateMounts(cfg SnapshotRunConfig) (specs []Mount, owned []string, relocated []bool, err error) {
@@ -5924,7 +5973,14 @@ func (d *snapDecoder) decodeKernControl(skc *snapKernControl) *kernControl {
 
 func (d *snapDecoder) decodeUserKqueue(uq *snapUserKqueue) {
 	k := d.kqs[uq.ID]
+	k.eventSize = uq.EventSize
 	for _, n := range uq.Notes {
+		// Older snapshots marked all filesystem watches permanently idle.
+		if n.Event.Filter == filterFS {
+			n.Never = false
+			n.Event.Flags |= evClear
+			n.Event.Data = 0
+		}
 		var vw *vnodeWatch
 		if n.Vnode != nil {
 			vw = &vnodeWatch{
@@ -5935,7 +5991,7 @@ func (d *snapDecoder) decodeUserKqueue(uq *snapUserKqueue) {
 		k.notes = append(k.notes, &knote{
 			event: fromSnapKevent(n.Event), flags: n.Flags, disabled: n.Disabled, deferred: n.Deferred, last: n.Last, active: n.Active,
 			deadline: d.absTime(n.DeadlineNs), period: n.Period, once: n.Once, seen: n.Seen, fresh: n.Fresh, never: n.Never,
-			signals: n.Signals, procEvents: n.ProcEvents, vnode: vw, port: d.port(n.PortID),
+			signals: n.Signals, fsEvents: n.FSEvents, procEvents: n.ProcEvents, vnode: vw, port: d.port(n.PortID),
 			vanish: n.Vanish, vanished: n.Vanished,
 		})
 	}
@@ -6696,6 +6752,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 
 func (d *snapDecoder) decodeProcKqueue(sk snapKqueue) *kqueue {
 	kq := &kqueue{
+		fs:       d.kqs[sk.FSQueue],
 		id:       sk.ID,
 		timers:   map[uint64]*timer{},
 		users:    map[uint64]kevent{},
