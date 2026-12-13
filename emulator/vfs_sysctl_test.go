@@ -131,3 +131,32 @@ func TestNFSClientStats(t *testing.T) {
 		}
 	})
 }
+
+// macOS 27.2.1, with no output length pointer. The bridge-time handler
+// limits its own write to the available space, unlike a scalar or vfsconf.
+func TestSysctlWithoutLength(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		const out = dataAddr + 128
+		p.write(out, le32(0xabcdef))
+		for _, mib := range [][]uint32{{3, 0, 1}, {3, 0, 2, 26}, {0, 1, 3, 0, 2}, {0, 4, 3, 0, 1}, {3, 2, 1}, {1, 1}} {
+			p.write(dataAddr, le32(mib...))
+			n := uint64(len(mib))
+			if got := p.result(t, "sysctl", dataAddr, n, 0, 0, 0, 0); got != 0 {
+				t.Errorf("%v without buffer: %d", mib, got)
+			}
+			if got := p.result(t, "sysctl", dataAddr, n, out, 0, 0, 0); got != -eNOMEM {
+				t.Errorf("%v without length: %d", mib, got)
+			}
+		}
+		for name, want := range map[string]int64{"vfs.generic.maxtypenum": -eNOMEM, "machdep.remotetime.conversion_params": 0} {
+			p.write(dataAddr, str(name))
+			if got := p.result(t, "sysctlbyname", dataAddr, uint64(len(name)), out, 0, 0, 0); got != want {
+				t.Errorf("%s without length: %d, want %d", name, got, want)
+			}
+		}
+		if p.u32(out) != 0xabcdef {
+			t.Fatal("a zero-capacity request modified the buffer")
+		}
+	})
+}

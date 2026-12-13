@@ -3613,6 +3613,11 @@ func (p *Process) sysctlName(s string, oldp, oldlenp uint64) int64 {
 // it is the whole length.
 func (p *Process) sysctlPieces(oldp, oldlenp uint64, pieces ...[]byte) int64 {
 	if oldlenp == 0 {
+		// sysctl_create_user_req starts with zero room when the length
+		// pointer is absent. A caller with no buffer can still query.
+		if oldp != 0 {
+			return -eNOMEM
+		}
 		return 0
 	}
 	room, n := p.u64(oldlenp), uint64(0)
@@ -4386,23 +4391,13 @@ func (p *Process) sysctlOut(name string, oldp, oldlenp uint64) int64 {
 	}
 	// Unlike scalar sysctls, the conversion parameters handler copies a
 	// prefix and reports its actual length (XNU bsd/kern/sys_generic.c).
-	if name == "machdep.remotetime.conversion_params" && oldp != 0 && oldlenp != 0 {
+	if name == "machdep.remotetime.conversion_params" && oldp != 0 {
+		if oldlenp == 0 {
+			return 0 // the handler asks to copy a zero-byte prefix
+		}
 		data = data[:min(uint64(len(data)), p.u64(oldlenp))]
 	}
-	// Into less room than it takes nothing is written, the room is then said to be none, and
-	// the call fails (ENOMEM): as measured of text and of a number
-	// (tests/kernel/system/kernelnames.c).
-	if oldp != 0 && oldlenp != 0 && p.u64(oldlenp) < uint64(len(data)) {
-		p.write(oldlenp, le64(0))
-		return -eNOMEM
-	}
-	if oldp != 0 && oldlenp != 0 {
-		p.write(oldp, data)
-	}
-	if oldlenp != 0 {
-		p.write(oldlenp, le64(uint64(len(data))))
-	}
-	return 0
+	return p.sysctlPieces(oldp, oldlenp, data)
 }
 
 // sysMadvise is madvise(address, length, advice): advice the emulator has no use for, taken of

@@ -14,8 +14,8 @@ func (p *Process) hasVFSTable() bool {
 const fsTypeNFS = 2
 
 // The sparse type numbers, including both lifs registrations, and permanent
-// flags measured on macOS 27.2.1. maxvfstypenum is one past the last slot.
-// limit(diverge): macOS VFS registrations use the table measured on 27.2.1. Loading or unloading a filesystem does not change it.
+// flags measured on macOS 27.2 and 27.2.1. maxvfstypenum is one past the last slot.
+// limit(diverge): macOS VFS registrations use the table measured on 27.2 and 27.2.1. Loading or unloading a filesystem does not change it.
 var macFilesystems = [...]struct {
 	name  string
 	flags uint32

@@ -2047,7 +2047,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | Physical writes charge guest descriptor data at fsync, msync or hole punching. MS_ASYNC and hole-punch accounting timing is unmeasured. Host background writeback and filesystem metadata I/O are not attributed to guest tasks. |
 | `diverge` | [`emulator/upl.go`](emulator/upl.go) | UPL accounting treats guest writes as cached until truncation or last unlink. It omits read-ahead, mapped I/O and cache eviction. |
 | `diverge` | [`emulator/usage.go`](emulator/usage.go) | Guest copies are eager, so no hardware copy-on-write faults arise. Context switches count waits, excluding preemption. |
-| `diverge` | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | macOS VFS registrations use the table measured on 27.2.1. Loading or unloading a filesystem does not change it. |
+| `diverge` | [`emulator/vfs_sysctl.go`](emulator/vfs_sysctl.go) | macOS VFS registrations use the table measured on 27.2 and 27.2.1. Loading or unloading a filesystem does not change it. |
 | `diverge` | [`emulator/wakeledger.go`](emulator/wakeledger.go) | Wakeup attribution covers guest wait deadlines and timer events. Host interrupts and driver callout chains are not observable in the scheduler. |
 | `diverge` | [`rangefs/apfs.go`](rangefs/apfs.go) | Name comparison uses the Unicode tables in x/text across releases. ASCII-only lookups do not scan for equivalent non-ASCII names. |
 | `divergence` | [`emulator/acls.go`](emulator/acls.go) | macOS ACL checks lack supplementary groups known only to opendirectoryd. |
