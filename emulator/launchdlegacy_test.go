@@ -320,3 +320,39 @@ func TestLaunchdLegacyUserValues(t *testing.T) {
 		parent.m.exit(child, "with status 3")
 	}
 }
+
+func TestLaunchdLegacyProgram(t *testing.T) {
+	p := newProcess(t)
+	m := p.m
+	p.uid, m.user.uid, p.initialDomain = 501, 501, bootstrapUser
+	m.cfg.JobByLabel = func(string) (*Job, bool, error) { return nil, false, nil }
+	m.cfg.Program = func(path string) ([]byte, bool, error) {
+		if path != "/bin/test" {
+			t.Fatalf("looked up argv[0] as executable: %q", path)
+		}
+		return p.exe, false, nil
+	}
+	req := (&xpcDictionary{}).set("type", uint64(7)).set("handle", uint64(0))
+	for _, args := range [][]any{nil, {}, {"", "arg"}, {"alias", "arg"}} {
+		job := (&xpcDictionary{}).set("Label", "test.program").set("OnDemand", false).set("Program", "/bin/test")
+		if args != nil {
+			job.set("ProgramArguments", args)
+		}
+		reply := &xpcDictionary{}
+		g, known := m.legacySubmit(p, req, job, reply)
+		if !known || g == nil || reply.values["response"] != uint64(0) || g.Executable != "/bin/test" {
+			t.Fatalf("submit %v: %+v, %v", args, g, reply)
+		}
+		if len(args) == 0 && len(g.Args) != 0 || len(args) > 0 && !slices.Equal(g.Args, []string{"arg"}) {
+			t.Fatalf("arguments after argv[0]: %q", g.Args)
+		}
+		child := &Process{m: m, plist: g.Job}
+		legacyGetJob(child, reply)
+		for _, info := range []*xpcDictionary{reply.values["response"].(*xpcDictionary), child.checkInResponse("Aqua", 0)} {
+			got, present := info.values["ProgramArguments"].([]any)
+			if info.string("Program") != "/bin/test" || present != (len(args) > 0) || !slices.Equal(got, args) {
+				t.Errorf("args %v: %v", args, info)
+			}
+		}
+	}
+}

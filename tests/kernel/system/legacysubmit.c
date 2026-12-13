@@ -1,5 +1,6 @@
 // Guest only. A successful SubmitJob starts a process in the caller's domain.
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 #include <servers/bootstrap.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -139,7 +140,10 @@ static void remove_running(xpc_object_t name) {
 
 // Run this executable as the job. Distinct exit codes let the parent
 // verify both generations without relying on a job inheriting stdout.
-static int child(const char *path) {
+static int child(void) {
+	char path[1024];
+	uint32_t size = sizeof path;
+	if (_NSGetExecutablePath(path, &size) || strcmp(path, "/emu/guest")) return 35;
 	const char *check = getenv("CHECK"), *empty = getenv("EMPTY");
 	if (!check || strcmp(check, "alpha=beta") || !empty || *empty || getenv("IPSW_NONSTRING")) return 31;
 	const char *flags = getenv("XPC_FLAGS"), *service = getenv("XPC_SERVICE_NAME"), *rate = getenv("OSLogRateLimit");
@@ -185,7 +189,8 @@ static int child(const char *path) {
 
 static void check_child(xpc_object_t name, xpc_object_t job) {
 	xpc_object_t args = xpc_array_create_empty();
-	xpc_array_set_string(args, XPC_ARRAY_APPEND, "/emu/guest");
+	xpc_dictionary_set_string(job, "Program", "/emu/guest");
+	xpc_array_set_string(args, XPC_ARRAY_APPEND, "child-alias");
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "--guest-only-child");
 	xpc_dictionary_set_value(job, "ProgramArguments", args);
 	xpc_release(args);
@@ -203,10 +208,14 @@ static void check_child(xpc_object_t name, xpc_object_t job) {
 	while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 15 * second) {
 		if (usleep(250000)) exit(7);
 		xpc_object_t info = ask("GetJob", name, XPC_TYPE_DICTIONARY);
+		const char *program = xpc_dictionary_get_string(info, "Program");
+		xpc_object_t reported = xpc_dictionary_get_array(info, "ProgramArguments");
+		const char *first = reported ? xpc_array_get_string(reported, 0) : NULL;
+		if (!program || strcmp(program, "/emu/guest") || !first || strcmp(first, "child-alias")) exit(36);
 		int64_t last = xpc_dictionary_get_int64(info, "LastExitStatus");
 		xpc_release(info);
 		if (last == ((int64_t)next << 8)) {
-			printf("child checked environment, attributes and previous status, exit %d\n", next);
+			printf("child checked argv[0], environment, attributes and previous status, exit %d\n", next);
 			if (++next == 5) {
 				xpc_release(vars);
 				status("remove child", "RemoveJob", name, 0);
@@ -226,7 +235,7 @@ int main(int argc, char **argv) {
 	if (argc != 2) return 1;
 	launchd = xpc_pipe_create_from_port(bootstrap_port, 0);
 	if (!launchd) return 1;
-	if (!strcmp(argv[1], "--guest-only-child")) return child(argv[0]);
+	if (!strcmp(argv[1], "--guest-only-child")) return strcmp(argv[0], "child-alias") ? 37 : child();
 	if (strcmp(argv[1], "--guest-only")) return 1;
 	xpc_object_t empty = xpc_string_create(""), job = xpc_dictionary_create_empty(), name = xpc_string_create(label);
 	status("empty string", "SubmitJob", empty, 22);
@@ -242,10 +251,12 @@ int main(int argc, char **argv) {
 	status("before submission", "GetJob", name, 3);
 	status("remove unknown", "RemoveJob", name, 3);
 
+	xpc_dictionary_set_bool(job, "OnDemand", false);
+	status("no program", "SubmitJob", job, 111);
+	xpc_dictionary_set_value(job, "ProgramArguments", args);
+	status("empty arguments without program", "SubmitJob", job, 111);
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "/bin/sleep");
 	xpc_array_set_string(args, XPC_ARRAY_APPEND, "5");
-	xpc_dictionary_set_value(job, "ProgramArguments", args);
-	xpc_dictionary_set_bool(job, "OnDemand", false);
 	xpc_dictionary_set_bool(job, "HopefullyExitsLast", true);
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	status("submit", "SubmitJob", job, 0);

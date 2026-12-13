@@ -89,9 +89,15 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		return nil, status(111)
 	}
 	last, hasLast := dict.values["HopefullyExitsLast"]
-	expected := 3
-	if hasLast {
-		expected++
+	if hasLast && last != true || dict.values["OnDemand"] != false {
+		return nil, false
+	}
+	for _, key := range dict.keys {
+		switch key {
+		case "Label", "OnDemand", "HopefullyExitsLast", "Program", "ProgramArguments", "EnvironmentVariables":
+		default:
+			return nil, false
+		}
 	}
 	var vars map[string]string
 	if v, present := dict.values["EnvironmentVariables"]; present {
@@ -99,7 +105,6 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		if !user || !ok {
 			return nil, false
 		}
-		expected++
 		vars = make(map[string]string)
 		for key, value := range env.values {
 			if key == "" || strings.ContainsAny(key, "=\x00") {
@@ -117,12 +122,15 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 			}
 		}
 	}
-	if len(dict.keys) != expected || hasLast && last != true || dict.values["OnDemand"] != false {
-		return nil, false
-	}
-	argv, ok := dict.values["ProgramArguments"].([]any)
-	if !ok || len(argv) == 0 {
-		return nil, false
+	// Program selects the executable independently of argv[0]. A missing
+	// or empty array defaults to the program at exec, but is absent from
+	// GetJob and CheckIn (macOS 27.2.1).
+	program, explicit := dict.values["Program"]
+	path, _ := program.(string)
+	arguments, hasArgs := dict.values["ProgramArguments"]
+	argv, array := arguments.([]any)
+	if explicit && path == "" || hasArgs && !array || !explicit && len(argv) == 0 {
+		return nil, status(111)
 	}
 	args := make([]string, len(argv))
 	for i, v := range argv {
@@ -132,13 +140,15 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 		}
 		args[i] = s
 	}
-	path := args[0]
-	if !strings.HasPrefix(path, "/") || canonical(path) != path {
+	if !explicit {
+		path = args[0]
+	}
+	if !strings.HasPrefix(path, "/") || strings.IndexByte(path, 0) >= 0 || canonical(path) != path {
 		return nil, false
 	}
 	if proc := m.legacyProcess(label, user); proc != nil {
 		j := proc.plist
-		if !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
+		if path != j.Program || !slices.Equal(args, j.Arguments) || j.plist.raw["HopefullyExitsLast"] != last {
 			return nil, false
 		}
 		// Resubmitting with new variables did not change the next run.
@@ -147,7 +157,13 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if !m.legacyLabelFree(label, user) {
 		return nil, false
 	}
-	raw := map[string]any{"Label": label, "ProgramArguments": argv, "OnDemand": false}
+	raw := map[string]any{"Label": label, "OnDemand": false}
+	if explicit {
+		raw["Program"] = path
+	}
+	if hasArgs {
+		raw["ProgramArguments"] = argv
+	}
 	if hasLast {
 		raw["HopefullyExitsLast"] = true
 	}
@@ -155,7 +171,10 @@ func (m *Machine) legacySubmit(p *Process, request *xpcDictionary, value any, re
 	if user {
 		session = "Aqua"
 	}
-	plist := &launchdJob{EnvironmentVariables: vars, Label: label, LimitLoadToSessionType: session, ProgramArguments: args, KeepAlive: true, agent: user, raw: raw}
+	plist := &launchdJob{
+		Label: label, LimitLoadToSessionType: session, Program: dict.string("Program"), ProgramArguments: args,
+		EnvironmentVariables: vars, KeepAlive: true, agent: user, raw: raw,
+	}
 	j := &Job{Label: label, Session: session, Program: path, Arguments: args, KeepAlive: true, Agent: user, legacy: true, plist: plist}
 	g := m.legacyGuest(p, j)
 	if g == nil {
@@ -191,7 +210,11 @@ func (m *Machine) legacyGuest(p *Process, j *Job) *Guest {
 		flags = "0x0"
 	}
 	env := jobExecEnv(m.cfg.jobEnv, j.legacyEnvironment(true), flags)
-	return &Guest{Job: j, Root: !j.Agent, Executable: path, Image: image, Args: j.Arguments[1:], Env: env}
+	g := &Guest{Job: j, Root: !j.Agent, Executable: path, Image: image, Env: env}
+	if len(j.Arguments) > 0 {
+		g.Args = j.Arguments[1:]
+	}
+	return g
 }
 
 // A submitted Aqua job on macOS 27.2.1 saw the submitted log rate
@@ -220,12 +243,9 @@ func (j *Job) legacyEnvironment(exec bool) []string {
 
 func legacyGetJob(proc *Process, reply *xpcDictionary) bool {
 	j := proc.plist
-	args := make([]any, len(j.Arguments))
-	for i, arg := range j.Arguments {
-		args[i] = arg
-	}
 	response := (&xpcDictionary{}).set("LimitLoadToSessionType", j.Session).set("Label", j.Label).set("OnDemand", false).
-		set("LastExitStatus", proc.legacyStatus()).set("Program", j.Program).set("ProgramArguments", args)
+		set("LastExitStatus", proc.legacyStatus())
+	j.describeProgram(response)
 	if !proc.exited {
 		response.set("PID", int64(proc.pid))
 	}

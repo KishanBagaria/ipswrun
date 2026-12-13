@@ -745,7 +745,13 @@ func (m *Machine) start(g Guest) (p *Process, err error) {
 	if p.plist != nil && p.plist.Agent && p.plist.Sockets {
 		m.makeJobSockets(p)
 	}
-	err = p.load(append([]string{p.path}, g.Args...), p.socketEnvironment(g.Env))
+	argv0 := p.path
+	// ProgramArguments can name the process independently of Program.
+	// For a script, prepareProgram has already replaced it with the interpreter.
+	if g.Job != nil && g.Job.Program == g.Executable && len(g.Job.Arguments) > 0 {
+		argv0 = g.Job.Arguments[0]
+	}
+	err = p.load(append([]string{argv0}, g.Args...), p.socketEnvironment(g.Env))
 	if err != nil && mainSlot {
 		m.procs = slices.DeleteFunc(m.procs, func(x *Process) bool { return x == p })
 		m.hasMain = false

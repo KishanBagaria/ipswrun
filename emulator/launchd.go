@@ -1659,21 +1659,28 @@ func (p *Process) jobWaitStatus() (int64, bool) {
 	return int64(prev.status()), true
 }
 
+func (job *Job) describeProgram(response *xpcDictionary) {
+	response.set("Program", job.Program)
+	if len(job.Arguments) > 0 {
+		arguments := make([]any, len(job.Arguments))
+		for i, argument := range job.Arguments {
+			arguments[i] = argument
+		}
+		response.set("ProgramArguments", arguments)
+	}
+}
+
 // The two legacy check-ins share job metadata. Only routine 100
 // transfers the receive rights for Mach services.
 func (p *Process) checkInResponse(session string, last int64) *xpcDictionary {
 	job := p.plist
-	arguments := make([]any, len(job.Arguments))
-	for i, argument := range job.Arguments {
-		arguments[i] = argument
-	}
 	response := &xpcDictionary{}
 	if job.Transactions {
 		response.set("EnableTransactions", true)
 	}
 	response.set("LimitLoadToSessionType", session)
 	response.set("Label", job.Label).set("OnDemand", !job.KeepAlive).set("LastExitStatus", last).set("PID", int64(p.pid))
-	response.set("Program", job.Program).set("ProgramArguments", arguments)
+	job.describeProgram(response)
 	return response
 }
 
@@ -1729,10 +1736,6 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	for _, name := range slices.Sorted(maps.Keys(job.plist.MachServices)) {
 		services.set(name, xpcPort{xpcSend, 0})
 	}
-	arguments := make([]any, len(job.Arguments))
-	for i, argument := range job.Arguments {
-		arguments[i] = argument
-	}
 	transactions, _ := job.plist.raw["EnablePressuredExit"].(bool)
 	if said, is := job.plist.raw["EnableTransactions"]; is {
 		transactions, _ = said.(bool)
@@ -1749,7 +1752,7 @@ func (m *Machine) launchdGetJob(p *Process, request, asked, reply *xpcDictionary
 	if pid != 0 {
 		response.set("PID", pid)
 	}
-	response.set("Program", job.Program).set("ProgramArguments", arguments)
+	job.describeProgram(response)
 	reply.set("response", response)
 	return true
 }
