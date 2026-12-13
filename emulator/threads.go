@@ -1518,13 +1518,17 @@ func (p *Process) startWorker(priority uint64, q *kqueue, events []kevent) *thre
 		if t = p.newThread(); t == nil {
 			return nil
 		}
-		// Lowest first: a guard page, the stack, and the pthread libpthread fills in.
+		// libpthread's workq_create_threadstack maps the stack and pthread
+		// read/write, with one inaccessible page below (workguard.c).
 		size := pageSize + workerStackSize + align(p.pthreadSize, pageSize)
-		base, ok := p.alloc(size, allocation{name: fmt.Sprintf("thread %d", t.id)})
+		base, ok := p.alloc(size, allocation{name: fmt.Sprintf("thread %d", t.id), deny: denied(protRead | protWrite)})
 		if !ok {
 			p.end(t)
 			return nil
 		}
+		// No pages of the new allocation have been materialized yet.
+		p.split(base + pageSize)
+		p.findRegion(base).deny = denied(0)
 		t.pthread = base + pageSize + workerStackSize
 		t.sigmask = workqBlocked
 		p.wqOpen = true

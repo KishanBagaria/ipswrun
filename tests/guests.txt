@@ -518,6 +518,7 @@ vmtop	tests/kernel/memory	macos,ios
 taskstats	tests/kernel/mach	macos,ios
 portspace	tests/kernel/mach	macos,ios
 workqinfo	tests/kernel/proc	macos,ios
+workguard	tests/kernel/proc	macos,ios
 fsizemap	tests/kernel/files	macos,ios
 pathlimits	tests/kernel/files	macos,ios
 specialadvice	tests/kernel/files	macos,ios
