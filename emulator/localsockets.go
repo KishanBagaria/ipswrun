@@ -1064,7 +1064,7 @@ func sysBind(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	return f.sock.proto.bind(p, f.sock, a)
 }
 
@@ -1077,7 +1077,7 @@ func sysListen(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	return f.sock.proto.listen(p, f.sock, a)
 }
 
@@ -1092,7 +1092,7 @@ func sysConnect(p *Process, a []uint64) int64 {
 	if errno != 0 {
 		return errno
 	}
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	return f.sock.proto.connect(p, f, a)
 }
 

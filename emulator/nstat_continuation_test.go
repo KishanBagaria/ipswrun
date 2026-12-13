@@ -11,10 +11,10 @@ import (
 // The synthetic watch has only guest UDP sources. Keep source references
 // distinct from socket IDs so that a sequence keyed by the wrong one fails.
 func continuationClient(platform dyldcache.Platform, n int) (*Process, *socket, *kernControl) {
-	m := &Machine{nstatSources: map[uint64]uint32{}}
+	m := &Machine{nstatSources: map[uint64]nstatSource{}}
 	c := &kernControl{holds: 65536, nstat: nstatWatch{Refs: map[uint64]uint64{}}}
 	for ref := uint64(1); ref <= uint64(n); ref++ {
-		m.nstatSources[ref+200] = nstatUDP
+		m.nstatSources[ref+200] = nstatSource{provider: nstatUDP}
 		c.nstat.Refs[ref+200] = ref
 	}
 	return &Process{m: m, cache: &dyldcache.Cache{Platform: platform}}, &socket{proto: c}, c
@@ -71,7 +71,7 @@ func TestNstatCountContinuation(t *testing.T) {
 		snap := c.nstat.clone()
 		// New sources are visible mid-query, even ahead of sources
 		// already reported. A snapshot keeps the old sequence marks.
-		p.m.nstatSources[500] = nstatUDP
+		p.m.nstatSources[500] = nstatSource{provider: nstatUDP}
 		c.nstat.Refs[500] = 300
 		poll(9, nstatContinuation)
 		expectCountPage(t, c, 9, 0, 300, 1)

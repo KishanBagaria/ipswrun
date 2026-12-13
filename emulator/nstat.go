@@ -74,9 +74,62 @@ const (
 	nstatUDP = 4
 )
 
+// Retain the live endpoint even when its only reference is queued for
+// accept or in a message carrying descriptors. A snapshot reconnects the
+// socket by pair ID.
+type nstatSource struct {
+	provider uint32
+	sock     *socket
+}
+
+const (
+	nstatByPID  = 1 << 32
+	nstatByUUID = 1 << 34
+)
+
+type nstatOwnerFilter struct {
+	Flags uint64
+	PID   uint32
+	UUID  [16]byte
+}
+
+// nstat_tcpudp_reporting_allowed tests the last socket user at report
+// time. PID and executable UUID are alternatives, after interface checks.
+// limit(unmeasured): Socket attribution follows XNU uipc_socket.c and ntstat.c without a native system-wide subscription.
+func (p *Process) nstatAllowed(w *nstatWatch, src nstatSource) bool {
+	if w.Excluded&(1<<src.provider) != 0 {
+		return false
+	}
+	filter, ok := w.Owners[src.provider]
+	if !ok {
+		return true
+	}
+	s := src.sock
+	if s == nil || s.lastPID == 0 {
+		p.unimplemented("network statistics with no saved socket owner", nil)
+		return false
+	}
+	if filter.Flags&nstatByPID != 0 && s.lastPID == filter.PID {
+		return true
+	}
+	if filter.Flags&nstatByUUID == 0 {
+		return false
+	}
+	if s.lastPID == launchdPID {
+		owner, ok := p.launchdIdentity(nil)
+		return ok && owner.uuid == filter.UUID
+	}
+	if s.lastUnique == 0 {
+		p.unimplemented("network statistics with no saved executable identity", nil)
+		return false
+	}
+	return s.lastUUID == filter.UUID
+}
+
 // Socket IDs are assigned in creation order and survive a snapshot. The
 // reference numbers in the messages, in contrast, belong to one client.
 type nstatWatch struct {
+	Owners            map[uint32]nstatOwnerFilter
 	Providers         uint32
 	Excluded          uint32            // providers whose interface filter excludes all guest traffic
 	Silent            uint32            // suppress SRC_ADDED, but still assign source references
@@ -88,6 +141,7 @@ type nstatWatch struct {
 }
 
 func (w nstatWatch) clone() nstatWatch {
+	w.Owners = maps.Clone(w.Owners)
 	w.Refs = maps.Clone(w.Refs)
 	w.Seen = maps.Clone(w.Seen)
 	return w
@@ -123,9 +177,9 @@ func (p *Process) nstatAddSource(s *socket, id uint64, provider uint32) {
 
 func (p *Process) nstatOpened(s *socket, provider uint32) {
 	if p.m.nstatSources == nil {
-		p.m.nstatSources = make(map[uint64]uint32)
+		p.m.nstatSources = make(map[uint64]nstatSource)
 	}
-	p.m.nstatSources[s.pair.id] = provider
+	p.m.nstatSources[s.pair.id] = nstatSource{provider, s}
 	for client := range p.m.nstatWatchers {
 		if client.proto.(*kernControl).nstat.Providers&(1<<provider) != 0 {
 			p.nstatAddSource(client, s.pair.id, provider)
@@ -135,7 +189,7 @@ func (p *Process) nstatOpened(s *socket, provider uint32) {
 }
 
 func (p *Process) nstatClosed(s *socket) {
-	provider := p.m.nstatSources[s.pair.id]
+	src := p.m.nstatSources[s.pair.id]
 	delete(p.m.nstatSources, s.pair.id)
 	delete(p.m.udpCounts, s.pair.id)
 	if p.m.closing {
@@ -145,7 +199,7 @@ func (p *Process) nstatClosed(s *socket) {
 		w := &client.proto.(*kernControl).nstat
 		if ref, ok := w.Refs[s.pair.id]; ok {
 			delete(w.Refs, s.pair.id)
-			if w.Excluded&(1<<provider) != 0 {
+			if !p.nstatAllowed(w, src) {
 				// nstat_client_send_goodbye omits counts and description
 				// after filtering and sets CLOSED_AFTER_FILTER on removal.
 				p.nstatRemoved(client, ref, 1<<4)
@@ -216,11 +270,18 @@ func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
 	const suppressAdded = 0x100000 // NSTAT_FILTER_SUPPRESS_SRC_ADDED
 	const noZeroBytes = 0x400000   // NSTAT_FILTER_PROVIDER_NOZEROBYTES
 	filter, events := le.Uint64(req[16:]), le.Uint64(req[24:])
-	excluded, known := nstatInterfaceFilter(filter&^(suppressAdded|noZeroBytes), p.m.cfg.Network)
+	ownerFlags := filter & (nstatByPID | nstatByUUID)
+	excluded, known := nstatInterfaceFilter(filter&^(suppressAdded|noZeroBytes|ownerFlags), p.m.cfg.Network)
 	kernelSocket := provider == nstatTCP || provider == nstatUDP
 	if provider == 1 || provider >= 9 || (!kernelSocket && filter != 0) || !known || (events != 0 && !excluded) {
 		p.controlStops(s, "network statistics for another provider, a filter or events", []uint64{uint64(provider), filter, events})
 		return eNOSYS
+	}
+	if ownerFlags != 0 {
+		if w.Owners == nil {
+			w.Owners = make(map[uint32]nstatOwnerFilter)
+		}
+		w.Owners[provider] = nstatOwnerFilter{Flags: ownerFlags, PID: le.Uint32(req[36:]), UUID: [16]byte(req[40:56])}
 	}
 	if filter&suppressAdded != 0 {
 		w.Silent |= 1 << provider
@@ -241,7 +302,7 @@ func (p *Process) nstatAddAll(s *socket, req []byte) uint32 {
 	// XNU inserts each PCB at the head of its provider's list.
 	ids := slices.Sorted(maps.Keys(p.m.nstatSources))
 	for _, id := range slices.Backward(ids) {
-		if p.m.nstatSources[id] == provider {
+		if p.m.nstatSources[id].provider == provider {
 			p.nstatAddSource(s, id, provider)
 		}
 	}
@@ -260,20 +321,21 @@ func (p *Process) nstatQuery(s *socket, req []byte, kind uint32) uint32 {
 	}
 	partial := kind != 1003 && p.nstatBeginQuery(s, le.Uint64(req), le.Uint16(req[14:]))
 	for id, source := range w.Refs {
-		if ref == source && kind == 1003 {
+		if ref != source && (ref != ^uint64(0) || kind == 1003) {
+			continue
+		}
+		if kind == 1003 {
 			delete(w.Refs, id)
 			p.nstatRemoved(s, ref, 0)
 			return 0
 		}
 		// Filtering applies to descriptions, updates and details as well
 		// as counts. Removing an excluded source still works.
-		if w.Excluded&(1<<p.m.nstatSources[id]) != 0 || (partial && ref == ^uint64(0) && w.Seen[source] == w.Sequence) {
+		if !p.nstatAllowed(w, p.m.nstatSources[id]) || (partial && ref == ^uint64(0) && w.Seen[source] == w.Sequence) {
 			continue
 		}
-		if ref == source || (ref == ^uint64(0) && kind != 1003) {
-			p.controlStops(s, "network statistics for a live source", []uint64{uint64(kind), ref})
-			return eNOSYS
-		}
+		p.controlStops(s, "network statistics for a live source", []uint64{uint64(kind), ref})
+		return eNOSYS
 	}
 	if ref != ^uint64(0) || kind == 1003 {
 		return eNOENT

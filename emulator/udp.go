@@ -109,6 +109,7 @@ func (p *Process) udpSocket(six bool, a []uint64) int64 {
 		return -eMFILE
 	}
 	s := p.m.udpEnd(six, p.uid == 0)
+	s.usedBy(p)
 	p.nstatOpened(s, nstatUDP)
 	const readWrite = 2 // O_RDWR
 	return int64(p.newFD(newSocketFD(s, readWrite)))
@@ -787,6 +788,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 	if err := streamDestination(p, addr, uint32(size)); err != 0 {
 		return err
 	}
+	s.usedBy(p)
 	switch {
 	case flags&messageOOB != 0:
 		return -eOPNOTSUPP
@@ -983,6 +985,7 @@ func (p *Process) udpSend(f *socketFD, data []byte, flags, addr, size uint64, be
 // (SO_RCVTIMEO) too.
 func (u *udp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	s := f.sock
+	s.usedBy(p)
 	for _, part := range op.into {
 		op.room += part.size
 	}

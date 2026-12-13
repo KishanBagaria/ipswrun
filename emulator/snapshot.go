@@ -568,6 +568,8 @@ type snapSocket struct {
 	PeerCred   []byte
 	ListenCred []byte
 	LastPID    uint32
+	LastUnique uint64
+	LastUUID   [16]byte
 	IOOwner    int32
 	Async      bool
 	Gone       bool
@@ -673,6 +675,9 @@ type snapKqueue struct {
 }
 
 type snapPipeOp struct {
+	SendfileLen uint64
+	TrailerAt   int64
+
 	FDID       uint32
 	Into       []snapStretch
 	Room       uint64
@@ -2222,7 +2227,12 @@ func (e *snapEncoder) encode() (snapshotMachine, error) {
 	}
 
 	// Agent sessions & controls.
-	sm.NstatSources = maps.Clone(m.nstatSources)
+	if len(m.nstatSources) != 0 {
+		sm.NstatSources = make(map[uint64]uint32, len(m.nstatSources))
+		for id, src := range m.nstatSources {
+			sm.NstatSources[id] = src.provider
+		}
+	}
 	sm.UDPCounts = maps.Clone(m.udpCounts)
 	for _, kc := range m.agentSessions {
 		sm.AgentSessions = append(sm.AgentSessions, e.encodeKernControl(kc))
@@ -2859,6 +2869,8 @@ func (e *snapEncoder) encodeSocket(s *socket, id uint32) snapSocket {
 		CantRecv:   s.cantReceive,
 		Second:     s.second,
 		LastPID:    s.lastPID,
+		LastUnique: s.lastUnique,
+		LastUUID:   s.lastUUID,
 		IOOwner:    s.ioOwner,
 		Async:      s.async,
 		Gone:       s.gone,
@@ -3485,6 +3497,7 @@ func (e *snapEncoder) encodeProcess(p *Process, replaced bool) (snapProcess, err
 				intos[i] = snapStretch{Addr: st.addr, Size: st.size}
 			}
 			spo := &snapPipeOp{
+				SendfileLen: po.sendfileLen, TrailerAt: po.trailerAt,
 				FDID: e.fdID(po.f), Into: intos, Room: po.room,
 				Data: slices.Clone(po.data), Done: po.done, TimedID: e.threadID(po.timed),
 				Had: po.had, Sending: po.sending, Flags: po.flags,
@@ -4854,7 +4867,9 @@ func (d *snapDecoder) decode() error {
 	for _, c := range sm.Polls {
 		m.polls = append(m.polls, d.decodeCarried(c))
 	}
-	m.nstatSources = maps.Clone(sm.NstatSources)
+	if len(sm.NstatSources) != 0 {
+		m.nstatSources = make(map[uint64]nstatSource, len(sm.NstatSources))
+	}
 	m.udpCounts = maps.Clone(sm.UDPCounts)
 	for _, skc := range sm.AgentSessions {
 		m.agentSessions = append(m.agentSessions, d.decodeKernControl(skc))
@@ -4884,6 +4899,11 @@ func (d *snapDecoder) decode() error {
 	// Sockets.
 	for _, sk := range sm.Sockets {
 		d.decodeSocket(&sk)
+		if s := d.sockets[sk.ID]; s.pair != nil {
+			if provider, ok := sm.NstatSources[s.pair.id]; ok {
+				m.nstatSources[s.pair.id] = nstatSource{provider, s}
+			}
+		}
 		if c, ok := d.sockets[sk.ID].proto.(*kernControl); ok && !sk.Gone && c.unit != 0 {
 			m.reserveControlUnit(c)
 		}
@@ -5465,7 +5485,7 @@ func (d *snapDecoder) decodeSocket(sk *snapSocket) {
 	s.cantSend = sk.CantSend
 	s.cantReceive = sk.CantRecv
 	s.second = sk.Second
-	s.lastPID = sk.LastPID
+	s.lastPID, s.lastUnique, s.lastUUID = sk.LastPID, sk.LastUnique, sk.LastUUID
 	s.ioOwner, s.async = sk.IOOwner, sk.Async
 	s.gone = sk.Gone
 	s.told = sk.Told
@@ -6308,6 +6328,7 @@ func (d *snapDecoder) decodeProcess(ps *snapProcess) error {
 				intos[i] = stretch{addr: st.Addr, size: st.Size}
 			}
 			op := &pipeOp{
+				sendfileLen: po.SendfileLen, trailerAt: po.TrailerAt,
 				f: d.fds[po.FDID], into: intos, room: po.Room, data: slices.Clone(po.Data),
 				done: po.Done, timed: d.thread(po.TimedID), had: po.Had, sending: po.Sending, flags: po.Flags,
 				accepting: po.Accepting, address: po.Addr, length: po.Len, connecting: po.Connecting,

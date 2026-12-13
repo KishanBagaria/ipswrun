@@ -2,6 +2,6 @@
   "build": "24B156",
   "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
   "exit_code": 0,
-  "output": "fresh error 57 size 4 self 0\nlistening error 57 size 4 self 0\nqueued error 0 size 4 self 1\nclient error 0 size 4 self 1\nserver error 0 size 4 self 1\neof error 0 size 4 self 1\n",
+  "output": "fresh error 57 size 4 self 0\nlistening error 57 size 4 self 0\nqueued error 0 size 4 self 1\nclient error 0 size 4 self 1\nserver error 0 size 4 self 1\nchild file error 0 size 4 self 1\nchild header error 0 size 4 self 0\nempty header error 0 size 4 self 0\ntrailer error 0 size 4 self 0\nvnode error 0 size 4 self 0\neof error 0 size 4 self 0\n",
   "version": "27.2.1"
 }

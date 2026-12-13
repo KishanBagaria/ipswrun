@@ -74,7 +74,7 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 		if all && partial && w.Seen[source] == w.Sequence {
 			continue
 		}
-		if (all || source == ref) && w.Excluded&(1<<p.m.nstatSources[id]) == 0 {
+		if (all || source == ref) && p.nstatAllowed(w, p.m.nstatSources[id]) {
 			byRef[source] = id
 		}
 	}
@@ -106,7 +106,7 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 		copy(msg, le64(tag))
 		copy(msg[8:], le32(10004, reportSize))
 		copy(msg[16:], le64(source))
-		provider := p.m.nstatSources[id]
+		provider := p.m.nstatSources[id].provider
 		switch {
 		case provider == nstatUDP && !p.m.cfg.Network && !p.m.udpCounts[id].Multicast:
 			// IFNET_COUNT_TYPE classifies loopback as untracked.
@@ -157,13 +157,10 @@ func (p *Process) nstatCounts(s *socket, ref, context uint64, flags uint16) uint
 // or RTT samples. Accepted connections have their own source. A queued
 // connection with no descriptor is never treated as an idle socket.
 func (m *Machine) nstatIdleTCP(id uint64) bool {
-	for _, p := range m.procs {
-		for _, f := range p.fds {
-			if fd, ok := f.(*socketFD); ok && fd.sock.pair != nil && fd.sock.pair.id == id {
-				t := fd.sock.tcpProto()
-				return t != nil && t.host == nil && (t.state == tcpFresh || t.state == tcpListening)
-			}
-		}
+	s := m.nstatSources[id].sock
+	if s == nil {
+		return false
 	}
-	return false
+	t := s.tcpProto()
+	return t != nil && t.host == nil && (t.state == tcpFresh || t.state == tcpListening)
 }

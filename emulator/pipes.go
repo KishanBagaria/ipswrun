@@ -72,6 +72,7 @@ type pipeOp struct {
 	// Of a socket's (see sockets.go): that it sends, and how it was asked to.
 	sending     bool
 	flags       uint64
+	trailerAt   int64  // sendfile bytes before the pending trailer writev, zero when absent
 	sendfileLen uint64 // non-zero for sendfile(2): user address of off_t *len out-parameter
 	// Of an accept: that it is one, and where the address of who connected is wanted.
 	accepting       bool

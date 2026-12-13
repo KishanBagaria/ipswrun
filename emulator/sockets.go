@@ -128,16 +128,26 @@ type socket struct {
 	cantSend, cantReceive bool
 	second                bool // of the two, the one made second
 	// lastPID is the process that last used it (see peerPID), and gone that it was closed.
-	lastPID uint32
-	ioOwner int32 // so_pgid, positive for a process and negative for a group
-	async   bool  // SS_ASYNC, shared by duplicate descriptors
-	gone    bool
+	lastPID    uint32
+	lastUnique uint64
+	lastUUID   [16]byte
+	ioOwner    int32 // so_pgid, positive for a process and negative for a group
+	async      bool  // SS_ASYNC, shared by duplicate descriptors
+	gone       bool
 	// told is how often something has happened that a kqueue watching for what is new is
 	// told of: to read, and to write (see fd.told).
 	told [2]uint64
 	// socreate records SS_PRIV at creation, before any descriptor transfers.
 	privileged bool
 	selecting  [2]bool // SB_SEL, retained past a select timeout until sowakeup
+}
+
+// XNU so_update_last_owner_locked updates the executable UUID on a
+// process change. An exec that keeps both process IDs leaves it alone.
+func (s *socket) usedBy(p *Process) {
+	if s.lastPID != p.pid || s.lastUnique != p.unique {
+		s.lastPID, s.lastUnique, s.lastUUID = p.pid, p.unique, p.uuid
+	}
 }
 
 func (s *socket) tcpProto() *tcp   { t, _ := s.proto.(*tcp); return t }
@@ -279,7 +289,7 @@ func (f *socketFD) told(_ *Process, filter int16) uint64 {
 	return f.sock.proto.told(f.sock, filter)
 }
 func (f *socketFD) polled(p *Process, events uint16) (uint16, bool) {
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	if events&0x1E00 != 0 {
 		return pollInvalid, true
 	}
@@ -608,7 +618,7 @@ func (p *Process) socketReceiveInto(f *socketFD, op *pipeOp) int64 {
 // bytes is wanted (recvmsg).
 func (p *Process) receiveOp(op *pipeOp, waits bool) int64 {
 	f := op.f.(*socketFD)
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	for _, s := range op.into {
 		op.room += s.size
 	}
@@ -643,7 +653,7 @@ func (p *Process) socketSend(f *socketFD, data []byte, flags uint64, written boo
 // sendOp is socketSend for an operation that may have descriptors to go with the bytes (sendmsg).
 func (p *Process) sendOp(op *pipeOp, written bool) int64 {
 	f, flags := op.f.(*socketFD), op.flags
-	f.sock.lastPID = p.pid
+	f.sock.usedBy(p)
 	r, ok := p.trySend(op)
 	if written && op.done > 0 {
 		f.flags |= flagWritten
@@ -973,7 +983,7 @@ func sysSendfile(p *Process, a []uint64) int64 {
 		return out, 0
 	}
 	var payload []byte
-	var hdrLen int64
+	var hdrLen, trailerAt int64
 	var trlAddr uint64
 	var trlCnt int32
 	if hdtr := a[4]; hdtr != 0 {
@@ -984,6 +994,10 @@ func sysSendfile(p *Process, a []uint64) int64 {
 		hdrs, err := readIOVs(hdrAddr, hdrCnt)
 		if err != 0 {
 			return err
+		}
+		if hdrAddr != 0 && sf.sock.tcpProto() != nil {
+			// XNU uses writev even for a zero-byte header.
+			sf.sock.usedBy(p)
 		}
 		payload = append(payload, hdrs...)
 		hdrLen = int64(len(hdrs))
@@ -1015,6 +1029,12 @@ func sysSendfile(p *Process, a []uint64) int64 {
 		if err != 0 {
 			return err
 		}
+		if trlAddr != 0 && sf.sock.tcpProto() != nil {
+			trailerAt = int64(len(payload))
+			if trailerAt == 0 {
+				sf.sock.usedBy(p)
+			}
+		}
 		payload = append(payload, trls...)
 	}
 	if len(payload) == 0 {
@@ -1028,7 +1048,12 @@ func sysSendfile(p *Process, a []uint64) int64 {
 		p.write(lenAddr, le64(0))
 		return 0
 	}
-	r := p.socketSend(sf, payload, 0, false)
+	var r int64
+	if sf.sock.tcpProto() != nil {
+		r = p.tcpSendPayload(sf, payload, 0, false, trailerAt)
+	} else {
+		r = p.socketSend(sf, payload, 0, false)
+	}
 	if p.current.state == waiting && p.current.pipeOp != nil {
 		p.current.pipeOp.sendfileLen = lenAddr
 		return 0

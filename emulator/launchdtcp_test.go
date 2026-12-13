@@ -20,7 +20,7 @@ func TestLaunchdTCPListener(t *testing.T) {
 	if _, ok := m.makeJobTCP(p, 631, jobSocket{}); ok {
 		t.Fatal("duplicate listener")
 	}
-	if m.tcpListeners[tcpSlot{port: 631}] != s || len(m.tcpPorts[631].held) != 1 || m.nstatSources[s.pair.id] != nstatTCP {
+	if m.tcpListeners[tcpSlot{port: 631}] != s || len(m.tcpPorts[631].held) != 1 || m.nstatSources[s.pair.id].provider != nstatTCP {
 		t.Fatal("duplicate bind changed the first listener")
 	}
 	p.dropFD(f)

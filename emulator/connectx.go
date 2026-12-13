@@ -63,6 +63,7 @@ func sysConnectx(p *Process, a []uint64) int64 {
 // before the handshake finishes, even on a nonblocking socket.
 func (p *Process) connectInitial(f *socketFD, from, to []uint64, scope, flags uint32, parts []stretch, size uint64) (uint64, uint32, int64) {
 	s := f.sock
+	s.usedBy(p)
 	t, u := s.tcpProto(), s.udpProto()
 	switch {
 	case t == nil && u == nil:

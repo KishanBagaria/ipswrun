@@ -109,7 +109,7 @@ func TestNstatGuestSources(t *testing.T) {
 // A zero-length UDP datagram still increments the packet count. The
 // NOZEROBYTES filter tests the bytes alone, even after a packet arrived.
 func TestNstatNonzeroBytes(t *testing.T) {
-	m := &Machine{nstatSources: map[uint64]uint32{1: nstatUDP}}
+	m := &Machine{nstatSources: map[uint64]nstatSource{1: {provider: nstatUDP}}}
 	p := &Process{m: m}
 	udp := &socket{pair: &socketPair{id: 1}}
 	c := &kernControl{holds: 8192, nstat: nstatWatch{
@@ -148,5 +148,39 @@ func TestNstatInterfaceFilter(t *testing.T) {
 		if excluded != test.excluded || known != test.known {
 			t.Errorf("mask %#x network %t: excluded %t known %t", test.mask, test.network, excluded, known)
 		}
+	}
+}
+
+func TestNstatOwnerIdentity(t *testing.T) {
+	p := &Process{pid: 71}
+	p.unique = 3
+	p.uuid[0] = 9
+	s := &socket{proto: &udp{}, pair: &socketPair{id: 1}}
+	s.usedBy(p)
+	w := nstatWatch{Owners: map[uint32]nstatOwnerFilter{nstatUDP: {Flags: nstatByUUID, UUID: p.uuid}}}
+	src := nstatSource{nstatUDP, s}
+	p.uuid[0] = 10
+	s.usedBy(p)
+	if !p.nstatAllowed(&w, src) {
+		t.Fatal("exec with unchanged PID and unique ID lost previous socket UUID")
+	}
+	e := snapEncoder{pairIDs: map[*socketPair]uint32{}}
+	saved := e.encodeSocket(s, 1)
+	copyWatch := w.clone()
+	w.Owners[nstatUDP] = nstatOwnerFilter{Flags: nstatByPID, PID: 72}
+	p.unique++
+	s.usedBy(p)
+	if p.nstatAllowed(&copyWatch, src) || p.nstatAllowed(&w, src) {
+		t.Fatal("PID reuse did not change executable owner")
+	}
+	d := snapDecoder{sockets: map[uint32]*socket{1: {}}, pairs: map[uint32]*socketPair{saved.PairID: {id: 1}}}
+	d.decodeSocket(&saved)
+	restored := nstatSource{nstatUDP, d.sockets[1]}
+	if !p.nstatAllowed(&copyWatch, restored) || p.nstatAllowed(&w, restored) {
+		t.Fatal("snapshot lost owner or shared filter state")
+	}
+	copyWatch.Excluded = 1 << nstatUDP
+	if p.nstatAllowed(&copyWatch, restored) {
+		t.Fatal("UUID match overrode interface exclusion")
 	}
 }

@@ -1,0 +1,7 @@
+{
+  "build": "24B156",
+  "cache_uuid": "151C628E-9A73-3F69-BD30-3FA1FAF475D8",
+  "exit_code": 0,
+  "output": "creator sees UDP counts\nchild receive hides counts for both parent watches\nchild executable UUID matches despite different PID\nboth watches receive filtered removal\n",
+  "version": "27.2.1"
+}

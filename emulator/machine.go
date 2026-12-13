@@ -51,7 +51,7 @@ type Machine struct {
 	extensionProcs map[*Process]*extensionJob     // and whose each of their processes is
 	jobMonitors    map[*Process][]*port           // the ports that are told when a job ends (see jobEnded)
 	marks          map[string]map[uint32]bool     // what root marked an interface as, by its name and the request that marks (see interfaceIoctl)
-	nstatSources   map[uint64]uint32              // guest TCP/UDP sockets by socket pair ID (see nstat.go)
+	nstatSources   map[uint64]nstatSource         // guest TCP/UDP sockets by socket pair ID (see nstat.go)
 	udpCounts      map[uint64]udpCounters         // UDP traffic by socket pair ID (see nstat.go)
 	nstatWatchers  map[*socket]bool               // control sockets watching these sources
 	agentSessions  []*kernControl                 // the connections to the network's agents (see netagents.go)

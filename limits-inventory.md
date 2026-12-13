@@ -14,8 +14,8 @@ Mechanically extracted from the source tree to complement the curated [limits.md
 | Kernel-object MIG dispatchers (`*.request`) | 16 object types |
 | Launchd routines (`emulator/launchd.go`) | 42 implemented |
 | Sysctls in `sysctlValue` (`emulator/bsd.go`) | 104 named keys (+ dynamic prefixes/tables) |
-| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 742 sites across 123 files |
-| Structured `// limit(...)` annotations | 253 |
+| Hard stop sites (`unimplemented` / `stopKind` / format `unsupported`) | 744 sites across 123 files |
+| Structured `// limit(...)` annotations | 254 |
 | Source-comment epistemic caveats | 168 (71 source-only, 11 sip-off, 19 ios-unmeasured, 66 unmeasured, 1 untested) |
 | Command parity suite (`tests/commands`) | 530 / 533 match macOS (3 known differences) |
 
@@ -144,7 +144,7 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 | [`emulator/nexus.go`](emulator/nexus.go) | 5 | unimplemented |
 | [`emulator/nfsexport.go`](emulator/nfsexport.go) | 4 | unimplemented |
 | [`emulator/nfsstats.go`](emulator/nfsstats.go) | 1 | unimplemented |
-| [`emulator/nstat.go`](emulator/nstat.go) | 6 | unimplemented |
+| [`emulator/nstat.go`](emulator/nstat.go) | 8 | unimplemented |
 | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | 1 | unimplemented |
 | [`emulator/outbound.go`](emulator/outbound.go) | 4 | unimplemented |
 | [`emulator/pageaccount.go`](emulator/pageaccount.go) | 1 | unimplemented |
@@ -1310,12 +1310,14 @@ Every call site that invokes `unimplemented(...)`, `stopKind(StopUnimplemented, 
 </details>
 
 <details>
-<summary><code>emulator/nstat.go</code> (6)</summary>
+<summary><code>emulator/nstat.go</code> (8)</summary>
 
 | Function | Kind | Message |
 | --- | --- | --- |
 | `Process.nstatAdd` | `unimplemented` | statistics for an individual route or interface |
 | `Process.nstatAddAll` | `unimplemented` | network statistics for another provider, a filter or events |
+| `Process.nstatAllowed` | `unimplemented` | network statistics with no saved executable identity |
+| `Process.nstatAllowed` | `unimplemented` | network statistics with no saved socket owner |
 | `Process.nstatClosed` | `unimplemented` | final network statistics for a closing source |
 | `Process.nstatQuery` | `unimplemented` | network statistics for a live source |
 | `Process.nstatQueue` | `unimplemented` | network statistics exceeding the receive buffer |
@@ -2141,6 +2143,7 @@ Comments of the form `// limit(<kind>): <note>` (e.g. `diverge`, `source-only`, 
 | `unmeasured` | [`emulator/nfsexport.go`](emulator/nfsexport.go) | Privileged offline exports follow XNU bsd/nfs/nfs_subs.c (nfsrv_export). Host exports were left untouched. |
 | `unmeasured` | [`emulator/nfsstats.go`](emulator/nfsstats.go) | Privileged NFS statistics follow XNU bsd/nfs/nfs_syscalls.c and nfs.h. Native unprivileged queries were denied before copyin. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Active statistics watches follow XNU ntstat.c, including the iOS privilege check. Native tests do not subscribe to host traffic. |
+| `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | Socket attribution follows XNU uipc_socket.c and ntstat.c without a native system-wide subscription. |
 | `unmeasured` | [`emulator/nstat.go`](emulator/nstat.go) | The guest has no registered userland statistics buffers. Only kernel TCP/UDP sockets produce source events. |
 | `unmeasured` | [`emulator/nstat_udp.go`](emulator/nstat_udp.go) | UDP counts follow XNU udp_usrreq.c, udp6_usrreq.c and udp6_output.c. Native tests do not subscribe to traffic. |
 | `unmeasured` | [`emulator/panicdata.go`](emulator/panicdata.go) | panic_with_data follows XNU source only. The guest stops with a diagnostic and does not generate a machine panic log or stackshot. |

@@ -167,7 +167,7 @@ func (p *Process) tcpSocket(six bool) int64 {
 	}
 	const readWrite = 2 // O_RDWR
 	end := p.m.tcpEnd()
-	end.lastPID = p.pid
+	end.usedBy(p)
 	end.tcpProto().six = six
 	p.nstatOpened(end, nstatTCP)
 	return int64(p.newFD(newSocketFD(end, readWrite)))
@@ -774,7 +774,7 @@ func (p *Process) tcpConnect(f *socketFD, a []uint64, strict bool) int64 {
 
 func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial []stretch) int64 {
 	s, t := f.sock, f.sock.tcpProto()
-	s.lastPID = p.pid // soconnectlock and soconnectxlocked
+	s.usedBy(p) // soconnectlock and soconnectxlocked
 	switch {
 	case t.state == tcpListening:
 		return -eOPNOTSUPP
@@ -896,12 +896,13 @@ func (p *Process) tcpConnectData(f *socketFD, a []uint64, strict bool, initial [
 		return -eCONNREFUSED
 	}
 	end := p.m.tcpEnd()
-	p.nstatOpened(end, nstatTCP)
 	p.m.tcpHold(end, port, false)
 	et, with := end.tcpProto(), to.tcpProto()
 	et.state, et.far, end.peer = tcpConnected, t.port, s
 	end.ioOwner = to.ioOwner
 	end.privileged, end.lastPID = to.privileged, to.lastPID // sonewconn
+	end.lastUnique, end.lastUUID = to.lastUnique, to.lastUUID
+	p.nstatOpened(end, nstatTCP)
 	et.linkLocal = where == toLinkLocal
 	et.six, et.mapped = with.six, with.six && older // one that came by the older domain to one of the newer is named in the newer's way: as measured
 	// The end made for the one that listens has its options, as measured, but for after how
@@ -994,7 +995,7 @@ func (t *tcp) tryAccept(p *Process, op *pipeOp) (int64, bool) {
 		return -eMFILE, true
 	}
 	const readWrite = 2 // O_RDWR
-	end.lastPID = p.pid // soacceptlock updates the new socket, not the listener
+	end.usedBy(p)       // soacceptlock updates the new socket, not the listener
 	accepted := newSocketFD(end, readWrite|f.flags&flagNonblock)
 	accepted.setAsync(f.flags&flagAsync != 0)
 	accepted.noSigpipe = f.noSigpipe
@@ -1245,11 +1246,17 @@ func (p *Process) tcpSendUrgent(s *socket, data []byte) int64 {
 // that listens, it is ENOTCONN; of one that sends no more, or whose connection was refused
 // or reset, EPIPE and the signal; a send of nothing is 0.
 func (p *Process) tcpSend(f *socketFD, data []byte, flags uint64, written bool) int64 {
-	s, t := f.sock, f.sock.tcpProto()
 	if flags&messageSkipFilter != 0 {
 		return -ePERM
 	}
-	s.lastPID = p.pid
+	f.sock.usedBy(p)
+	return p.tcpSendPayload(f, data, flags, written, 0)
+}
+
+// sendfile reaches the protocol directly for the file bytes, bypassing
+// sosend's owner update. See tests/kernel/sockets/tcppeerpid.c.
+func (p *Process) tcpSendPayload(f *socketFD, data []byte, flags uint64, written bool, trailerAt int64) int64 {
+	s, t := f.sock, f.sock.tcpProto()
 	if t.host != nil {
 		t.host.ask()
 	}
@@ -1265,7 +1272,7 @@ func (p *Process) tcpSend(f *socketFD, data []byte, flags uint64, written bool) 
 	case flags&messageOOB != 0:
 		return p.tcpSendUrgent(s, data)
 	}
-	op := &pipeOp{f: f, data: data, sending: true, flags: flags}
+	op := &pipeOp{f: f, data: data, sending: true, flags: flags, trailerAt: trailerAt}
 	r, ok := p.tcpTrySend(op)
 	if written && op.done > 0 {
 		f.flags |= flagWritten
@@ -1293,7 +1300,15 @@ func (p *Process) tcpTrySend(op *pipeOp) (int64, bool) {
 	f := op.f.(*socketFD)
 	s, t := f.sock, f.sock.tcpProto()
 	quiet := op.flags&messageNoSignal != 0
-	for len(op.data) > 0 {
+	for {
+		// A blocked file transfer has not reached the trailer writev yet.
+		if op.trailerAt != 0 && op.done == op.trailerAt {
+			s.usedBy(p)
+			op.trailerAt = 0
+		}
+		if len(op.data) == 0 {
+			break
+		}
 		if s.cantSend && op.done > 0 && (f.flags&flagNonblock != 0 || op.flags&messageNBIO != 0) {
 			return op.done, true // one that does not wait says what went before it was reset, as measured
 		}
@@ -1313,11 +1328,15 @@ func (p *Process) tcpTrySend(op *pipeOp) (int64, bool) {
 			p.tcpReset(s, eCONNRESET)
 			break
 		}
-		if space < len(op.data) && space < tcpLeast {
+		remaining := len(op.data)
+		if op.trailerAt != 0 {
+			remaining = int(op.trailerAt - op.done)
+		}
+		if space < remaining && space < tcpLeast {
 			p.tcpAgain(op, int(op.done))
 			return 0, false
 		}
-		n := min(space, len(op.data))
+		n := min(space, remaining)
 		t.out = append(t.out, op.data[:n]...)
 		op.data, op.done = op.data[n:], op.done+int64(n)
 		p.tcpFlush(s)
@@ -1330,7 +1349,7 @@ func (p *Process) tcpTrySend(op *pipeOp) (int64, bool) {
 // wrong is said, once, and then the end.
 func (t *tcp) receive(p *Process, f *socketFD, op *pipeOp) int64 {
 	s, flags := f.sock, op.flags
-	s.lastPID = p.pid
+	s.usedBy(p)
 	waits := f.flags&flagNonblock == 0 && flags&(messageDontWait|messageNBIO) == 0
 	for _, part := range op.into {
 		op.room += part.size

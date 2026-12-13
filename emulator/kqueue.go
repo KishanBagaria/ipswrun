@@ -384,8 +384,8 @@ func (p *Process) changeNote(q *userKqueue, c kevent) int64 {
 // newNote sets up a note that was just asked for.
 func (p *Process) newNote(n *knote) int64 {
 	c := n.event
-	if sf, ok := p.fds[c.ident].(*socketFD); ok && (c.filter == -1 || c.filter == -2) { // EVFILT_READ, EVFILT_WRITE
-		sf.sock.lastPID = p.pid // from the source (soo_kqfilter; see peerPID)
+	if sf, ok := p.fds[c.ident].(*socketFD); ok && (c.filter == filterRead || c.filter == filterWrite || c.filter == filterSock || c.filter == filterExcept || c.filter == filterVnode) {
+		sf.sock.usedBy(p) // from the source (soo_kqfilter; see peerPID)
 	}
 	// The watches that are of a descriptor and not for reading or writing, as measured of
 	// fifteen kinds: of a file's changes (EVFILT_VNODE), a pipe, a socket and a kqueue are none
