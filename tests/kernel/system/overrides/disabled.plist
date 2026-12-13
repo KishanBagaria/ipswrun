@@ -3,5 +3,6 @@
 <dict>
 	<key>com.apple.ftp-proxy</key><false/>
 	<key>com.apple.ftpd</key><true/>
+	<key>com.apple.smbd</key><false/>
 </dict>
 </plist>

@@ -400,7 +400,8 @@ darwinrole	tests/kernel/system	macos
 eventport	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventport
 eventpublisher	tests/kernel/system	macos,ios	--service com.example.ipswrun.eventpublisher --on-demand com.apple.uarp.endpoint.control --on-demand com.apple.uarphidd --on-demand com.apple.uarppersonalizationd --on-demand com.apple.remoted -- --guest-only
 notifystream	tests/kernel/system	macos,ios	--service com.example.ipswrun.notifystream
-runatload	tests/kernel/system	macos,ios	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted -- --guest-only DumpPanic distnoted mediaremoted
+runatload	tests/kernel/system	macos	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted --mount /private/var/db/com.apple.xpc.launchd=tests/kernel/system/overrides --on-demand com.apple.Kerberos.kdc -- --guest-only DumpPanic distnoted mediaremoted kdc
+runatload	tests/kernel/system	ios	--on-demand com.apple.DumpPanic --on-demand com.apple.distnoted.xpc.daemon --on-demand com.apple.mediaremoted -- --guest-only DumpPanic distnoted mediaremoted
 notifyactivation	tests/kernel/system	macos	--on-demand com.apple.gamepolicyd --on-demand com.apple.GamePolicyAgent -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd com.apple.gamepolicy.agent.launch GamePolicyAgent
 notifyactivation	tests/kernel/system	ios	--on-demand com.apple.gamepolicyd -- --guest-only com.apple.gamepolicy.daemon.launch gamepolicyd
 serviceport	tests/kernel/system	macos,ios	--service com.example.ipswrun.serviceport

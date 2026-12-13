@@ -423,6 +423,7 @@ func (m *Machine) launchd(p *Process, msg message, raw []byte) bool {
 			if g != nil {
 				// GetJob may follow immediately. Reply only once the PID exists.
 				m.demandThen(p, g.Job.Label, g, g.Job.Agent, func(_ *Process) {
+					m.checkKeepAlive(m.otherJobsHold)
 					if !p.exited {
 						p.answerLaunchd(msg, routine, request, reply, false)
 					}

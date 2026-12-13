@@ -120,7 +120,8 @@ func (m *Machine) restartExitedJob(key string) {
 
 // On macOS 27.2.1 either value of SuccessfulExit starts an Aqua job at
 // load. Crashed=false also starts it, while Crashed=true waits for demand.
-// AfterInitialDemand suppresses this implicit start, but not RunAtLoad.
+// Even an explicit false AfterInitialDemand suppresses the implicit
+// start. RunAtLoad and PathState still trigger the first launch.
 func (job *launchdJob) restartPolicy(embedded bool) (keep, waitForDemand bool) {
 	if job.agent && !aquaEventAgent(job.LimitLoadToSessionType, embedded) &&
 		(embedded || !isSession(job.LimitLoadToSessionType, "Background")) {
@@ -135,7 +136,8 @@ func (job *launchdJob) restartPolicy(embedded bool) (keep, waitForDemand bool) {
 	if !success && !crash {
 		return false, false
 	}
-	wait := when["AfterInitialDemand"] == true || !success && crashed
+	_, after := when["AfterInitialDemand"].(bool)
+	wait := after || !success && crashed
 	return true, wait && !job.RunAtLoad
 }
 

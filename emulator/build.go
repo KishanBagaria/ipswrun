@@ -2205,34 +2205,26 @@ func launcher(image *rangefs.Image, openProgram programOpener, env []string, emb
 			for _, label := range slices.Sorted(maps.Keys(jobs)) {
 				job := jobs[label]
 				when, _ := job.KeepAlive.(map[string]any)
-				states, _ := when["PathState"].(map[string]any)
-				if len(states) == 0 || when["AfterInitialDemand"] == true {
+				paths := keepAliveFlags(when["PathState"])
+				other := keepAliveFlags(when["OtherJobEnabled"])
+				if len(paths) == 0 && len(other) == 0 {
 					continue
 				}
-				at := map[string]bool{}
-				for path, v := range states {
-					there, ok := v.(bool)
-					if !ok {
-						at = nil
-						break
-					}
-					at[path] = there
-				}
-				if at == nil {
-					continue
-				}
+				_, after := when["AfterInitialDemand"].(bool)
 				// An agent of the login window's session alone is not a user's: the login window's
 				// agents run as root (Apple's Technical Note TN2083, "pre-login trust agents").
 				// limit(divergence): the login window's domain is the system's here: an agent of the login window's session alone that launchd starts by a path has its services where the daemons' are
 				// limit(unmeasured): that the login window's agents run as root is Apple's documentation (TN2083), not a measurement
 				login := job.agent && isSession(job.LimitLoadToSessionType, "LoginWindow")
-				list = append(list, pathed{PathJob: PathJob{Label: label, Paths: at, User: job.agent && !login, loginWindow: login, Start: func() (*Guest, error) {
-					g, err := guestOf(job)
-					if g != nil && login {
-						g.Root = true
-					}
-					return g, err
-				}}, services: job.serviceNames(daemons, agents)})
+				list = append(list, pathed{PathJob: PathJob{
+					Label: label, Paths: paths, OtherJobEnabled: other, afterDemand: after,
+					User: job.agent && !login, loginWindow: login, Start: func() (*Guest, error) {
+						g, err := guestOf(job)
+						if g != nil && login {
+							g.Root = true
+						}
+						return g, err
+					}}, services: job.serviceNames(daemons, agents)})
 			}
 		}
 		return list, nil

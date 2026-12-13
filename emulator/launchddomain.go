@@ -112,9 +112,6 @@ type jobLookup func(label string, bundles bool) (daemon, agent *Job, err error)
 // while the GUI domain (8) holds Aqua agents, including the default session.
 // limit(unmeasured): Routine 811 uses macOS session selection on iOS and treats the caller's user bootstrap as Aqua outside Background agents.
 func (m *Machine) jobLoaded(p *Process, domain uint64, label string) bool {
-	if label == "" {
-		return false
-	}
 	if domain == 6 || domain == 7 {
 		domain = 1
 		if p.inUserDomain() {
@@ -123,6 +120,13 @@ func (m *Machine) jobLoaded(p *Process, domain uint64, label string) bool {
 				domain = 2
 			}
 		}
+	}
+	return m.jobLoadedIn(domain, label)
+}
+
+func (m *Machine) jobLoadedIn(domain uint64, label string) bool {
+	if label == "" {
+		return false
 	}
 	if m.cfg.jobsByLabel != nil {
 		daemon, agent, err := m.cfg.jobsByLabel(label, true)

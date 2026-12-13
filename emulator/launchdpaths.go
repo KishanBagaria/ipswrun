@@ -19,15 +19,16 @@ import "time"
 // launchd loads the jobs, when a call that makes, removes or renames a name has succeeded, and
 // when a job exits.
 
-// PathJob is a job of the build's that launchd keeps alive by what paths are there: its label,
-// each path with whether it is to be there, whether it is of the user's domain rather than the
-// system's, and how it is found to be started.
+// PathJob watches the presence or absence of paths and launchd labels.
+// Either condition can start the same job, under one throttle.
 type PathJob struct {
-	Label       string
-	Paths       map[string]bool
-	User        bool
-	Start       func() (*Guest, error)
-	loginWindow bool // an agent, even though its services are in the system domain
+	Label           string
+	Paths           map[string]bool
+	OtherJobEnabled map[string]bool
+	afterDemand     bool // gates label conditions only
+	User            bool
+	Start           func() (*Guest, error)
+	loginWindow     bool // an agent, even though its services are in the system domain
 }
 
 func (j PathJob) key() string { return jobKey(j.Label, j.User || j.loginWindow) }
@@ -65,7 +66,7 @@ var pathOpening = map[string]int{
 func (m *Machine) pathsNamed(call string, a []uint64) {
 	const create = 0x200 // O_CREAT
 	if flags, opens := pathOpening[call]; pathNaming[call] || opens && flags < len(a) && a[flags]&create != 0 {
-		m.pathsChanged()
+		m.checkKeepAlive(m.pathsHold)
 	}
 }
 
@@ -83,18 +84,57 @@ func (m *Machine) loadPathJobs() {
 	for _, job := range jobs {
 		m.pathJobs = append(m.pathJobs, &pathJob{PathJob: job})
 	}
-	m.pathsChanged()
+	m.checkKeepAlive(m.conditionsHold)
 }
 
-// pathsChanged is a name made, removed or renamed: a job that does not run and has a path as
-// its plist says is to be started, subject to the job's throttle.
-func (m *Machine) pathsChanged() {
+// OtherJobActive is obsolete. On macOS 27.2.1 it was ignored even
+// with the target running. OtherJobEnabled matches loaded labels,
+// including idle jobs. Aqua and Background see one another but not
+// system jobs. Both bootstrap and submit woke waiting jobs.
+// limit(unmeasured): OtherJobEnabled for daemons and iOS follows the macOS launchd binary.
+func (m *Machine) otherJobsHold(j *pathJob) bool {
+	if j.afterDemand && m.jobStarts[j.key()] == 0 {
+		return false
+	}
+	for label, want := range j.OtherJobEnabled {
+		var loaded bool
+		if j.User {
+			loaded = m.jobLoadedIn(8, label) || m.jobLoadedIn(2, label)
+		} else {
+			loaded = m.jobLoadedIn(1, label)
+		}
+		if loaded == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Machine) conditionsHold(j *pathJob) bool {
+	return m.otherJobsHold(j) || m.pathsHold(j)
+}
+
+func keepAliveFlags(v any) map[string]bool {
+	raw, _ := v.(map[string]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	flags := make(map[string]bool, len(raw))
+	for name, value := range raw {
+		if b, ok := value.(bool); ok {
+			flags[name] = b
+		}
+	}
+	return flags
+}
+
+func (m *Machine) checkKeepAlive(matches func(*pathJob) bool) {
 	if len(m.pathJobs) == 0 {
 		return
 	}
 	now := m.clock.now()
 	for _, j := range m.pathJobs {
-		if j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, nil) || !m.pathsHold(j) {
+		if j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, nil) || !matches(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, now)
@@ -128,6 +168,9 @@ func (m *Machine) pathJobRuns(j *pathJob, ending *Process) bool {
 // pathsHold is whether one of a job's paths is as its plist says: there, or not there. launchd
 // is root, so it is a root's process that looks if there is one.
 func (m *Machine) pathsHold(j *pathJob) bool {
+	if len(j.Paths) == 0 {
+		return false
+	}
 	var p *Process
 	for _, q := range m.procs {
 		if !q.exited && (p == nil || p.uid != 0 && q.uid == 0) {
@@ -184,14 +227,14 @@ func (m *Machine) pathJobStarted(key string) {
 	}
 }
 
-// pathJobEnded is a process's end: if it was the job's last and a path is as the plist says,
+// pathJobEnded is a process's end: if it was the job's last and a condition holds,
 // the job is to be started again.
 func (m *Machine) pathJobEnded(p *Process) {
 	if p.plist == nil || p.plist.legacy || p.appInstance != "" || p.appClient != nil {
 		return
 	}
 	for _, j := range m.pathJobs {
-		if j.key() != jobKey(p.plist.Label, p.plist.Agent) || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.pathsHold(j) {
+		if j.key() != jobKey(p.plist.Label, p.plist.Agent) || j.absent || j.starting || !j.due.IsZero() || m.pathJobRuns(j, p) || !m.conditionsHold(j) {
 			continue
 		}
 		j.due = m.pathJobNext(j, m.clock.now())

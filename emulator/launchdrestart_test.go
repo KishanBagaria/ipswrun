@@ -242,6 +242,7 @@ func TestKeepAliveConditions(t *testing.T) {
 		{conditions{"Crashed": true, "PathState": conditions{"/test": true}}, false, false, [5]bool{false, false, false, false, true}},
 		{conditions{"Crashed": false, "SuccessfulExit": false}, false, true, [5]bool{true, true, true, true, true}},
 		{conditions{"Crashed": true, "SuccessfulExit": false, "AfterInitialDemand": true}, false, false, [5]bool{false, true, true, true, true}},
+		{conditions{"SuccessfulExit": false, "AfterInitialDemand": false}, false, false, [5]bool{false, true, true, true, true}},
 		{conditions{"SuccessfulExit": false, "AfterInitialDemand": true}, true, true, [5]bool{false, true, true, true, true}},
 	} {
 		pl := &launchdJob{agent: true, KeepAlive: tc.when, RunAtLoad: tc.run}

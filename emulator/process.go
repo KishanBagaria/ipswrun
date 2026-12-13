@@ -347,8 +347,7 @@ type Config struct {
 	// AtLoad selects RunAtLoad and KeepAlive jobs when the first program starts.
 	AtLoad    func() ([]LoadedJob, error)
 	allAtLoad func() ([]LoadedJob, error) // unfiltered, to rebind jobs selected when saving a snapshot
-	// PathJobs are the build's jobs that launchd keeps alive by what paths are there (KeepAlive
-	// with PathState), for it to start when a path is as their plist says; nil for none.
+	// PathJobs selects jobs with PathState or OtherJobEnabled conditions.
 	PathJobs func() ([]PathJob, error)
 	// HostSpecialPort, if not nil, resolves a launchd HostSpecialPort number declared in the
 	// build's launchd plists to its Mach service name.

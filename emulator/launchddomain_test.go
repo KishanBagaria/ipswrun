@@ -56,3 +56,71 @@ func TestJobLoadedBetweenLegacyStarts(t *testing.T) {
 		t.Fatal("removed registration still loaded")
 	}
 }
+
+func TestOtherJobEnabled(t *testing.T) {
+	m := &Machine{services: map[string]*service{"alias": {demanded: true}}}
+	m.cfg.jobsByLabel = func(label string, bundles bool) (*Job, *Job, error) {
+		switch label {
+		case "daemon":
+			return &Job{}, nil, nil
+		case "gui":
+			return nil, &Job{Agent: true}, nil
+		case "background":
+			return nil, &Job{Agent: true, Session: "Background"}, nil
+		}
+		return nil, nil, nil
+	}
+	for _, tc := range []struct {
+		user  bool
+		want  map[string]bool
+		match bool
+	}{
+		{false, map[string]bool{"daemon": true}, true},
+		{false, map[string]bool{"daemon": false}, false},
+		{false, map[string]bool{"gui": true, "alias": true}, false},
+		{false, map[string]bool{"missing": false}, true},
+		{true, map[string]bool{"daemon": true}, false},
+		{true, map[string]bool{"daemon": true, "gui": true}, true},
+		{true, map[string]bool{"background": true}, true},
+	} {
+		j := &pathJob{PathJob: PathJob{User: tc.user, OtherJobEnabled: tc.want}}
+		if m.otherJobsHold(j) != tc.match {
+			t.Errorf("user=%t labels=%v: want match %t", tc.user, tc.want, tc.match)
+		}
+	}
+}
+
+func TestOtherJobRegistration(t *testing.T) {
+	p := newProcess(t)
+	onMain(func() {
+		m := p.m
+		const label = "test.watcher"
+		starts := 0
+		watch := PathJob{Label: label, User: true, OtherJobEnabled: map[string]bool{"other": true}, Start: func() (*Guest, error) {
+			starts++
+			return &Guest{Job: &Job{Label: label, Agent: true}, Executable: "/test"}, nil
+		}}
+		m.cfg.PathJobs = func() ([]PathJob, error) { return []PathJob{watch}, nil }
+		m.loadPathJobs()
+		if starts != 0 {
+			t.Error("started without the target")
+		}
+		target := siblingProcess(t, p, m.user.uid)
+		target.plist = &Job{Label: "other", Agent: true, legacy: true}
+		j := m.pathJobs[0]
+		j.afterDemand = true
+		if m.conditionsHold(j) {
+			t.Error("AfterInitialDemand did not delay the label condition")
+		}
+		j.Paths = map[string]bool{"/": true}
+		if !m.conditionsHold(j) {
+			t.Error("AfterInitialDemand blocked a matching path")
+		}
+		m.jobStarts = map[string]int{j.key(): 1}
+		m.checkKeepAlive(m.otherJobsHold)
+		m.checkKeepAlive(m.pathsHold)
+		if starts != 1 || len(m.deferred) != 1 {
+			t.Errorf("overlapping triggers: %d starts, %d deferred", starts, len(m.deferred))
+		}
+	})
+}
