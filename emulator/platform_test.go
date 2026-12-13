@@ -283,6 +283,9 @@ func TestUserByPlatform(t *testing.T) {
 		if env := BaseEnv(HomeOf(c.platform)); !slices.Contains(env, "HOME="+c.home) || !slices.Contains(env, "TMPDIR="+c.home+"/tmp/") {
 			t.Errorf("%v: environment %q", c.platform, env)
 		}
+		if env := BaseEnv(c.home); slices.Contains(env, "SHELL="+userOf(c.platform).shell) != (c.platform == dyldcache.MacOS) {
+			t.Errorf("%v: unexpected login shell in %q", c.platform, env)
+		}
 		if got := passwd(userOf(c.platform), false); !strings.HasSuffix(got, c.entry) {
 			t.Errorf("%v: passwd %q, want it to end in %q", c.platform, got, c.entry)
 		}

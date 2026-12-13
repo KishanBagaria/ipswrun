@@ -45,7 +45,7 @@ func BaseEnv(home string) []string {
 	if home == GuestHome {
 		// getconf PATH on macOS. A command started from a shell inherits
 		// a search path even when invoked by its absolute name.
-		env = append(env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+		env = append(env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "SHELL="+macUser.shell)
 	}
 	return env
 }
