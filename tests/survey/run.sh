@@ -47,6 +47,7 @@ while [ $# -gt 1 ]; do
 	shift
 done
 release=$1
+source tests/workers.sh
 
 if [ -z "$timeout" ]; then
 	case $mode in
@@ -131,15 +132,10 @@ daemons|binaries)
 	fi
 	echo "Surveying $total $mode on ${device:-Macmini9,1} ($release), results in $results"
 
-	# At most $jobs at once; when that many are running, wait for the oldest (as tests/matrix.sh).
-	pids=()
 	idx=0
 	while IFS=$'\t' read -r col1 rest; do
 		idx=$((idx + 1))
-		if [ ${#pids[@]} -ge "$jobs" ]; then
-			wait "${pids[0]}"
-			pids=("${pids[@]:1}")
-		fi
+		wait_for_slot
 		if [ "$mode" = binaries ]; then
 			name=$(basename "$col1")
 			log="$results/logs/${idx}_${name}.log"
@@ -160,7 +156,7 @@ daemons|binaries)
 		fi
 		pids+=($!)
 	done < "$listfile"
-	wait
+	finish_workers
 
 	if [ "$mode" = daemons ]; then
 		# Include probes that stopped before lookup or send returned.

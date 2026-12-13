@@ -42,6 +42,7 @@ for arg; do
 	esac
 done
 
+source tests/workers.sh || exit
 cache=${IPSWRUN_CACHE:-$HOME/Library/Caches/ipswrun/matrix}
 results=${RESULTS:-$(mktemp -d "${TMPDIR:-/tmp}/ipswrun-matrix.XXXXXX")} || exit
 if [ -z "$executable" ]; then
@@ -154,12 +155,10 @@ run_one() {
 	esac
 }
 
-# Every guest's runs share the $jobs slots, so a guest with fewer releases than processors leaves
-# none idle: at most $jobs at once, and when that many are running, wait for the oldest.
+# Every guest's runs share the $jobs slots.
 # Collect only these workers' statuses. RESULTS can also contain verdicts
 # from previous runs for a different platform or release.
 failed=0
-pids=()
 for guest in ${guests//,/ }; do
 	# Where the list has the guest, for this platform, and how it says to run it: ipswrun's flags,
 	# and after -- the guest's own arguments. A guest it has not for the platform is not run.
@@ -188,17 +187,12 @@ for guest in ${guests//,/ }; do
 	done
 
 	for release in ${releases[@]+"${releases[@]}"}; do
-		if [ ${#pids[@]} -ge "$jobs" ]; then
-			wait "${pids[0]}" || failed=1
-			pids=("${pids[@]:1}")
-		fi
+		wait_for_slot || failed=1
 		run_one $release &
 		pids+=($!)
 	done
 done
-for pid in ${pids[@]+"${pids[@]}"}; do
-	wait "$pid" || failed=1
-done
+finish_workers || failed=1
 
 for guest in ${guests//,/ }; do
 	if [ -z "$(awk -F'\t' -v name="$guest" -v platform=$platform '$1 == name && index("," $3 ",", "," platform ",") && $4 != "beside" { print 1; exit }' $list)" ]; then
