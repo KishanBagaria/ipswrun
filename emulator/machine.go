@@ -543,6 +543,17 @@ func NewMachine(cfg Config) (*Machine, error) {
 	m := &Machine{cfg: cfg, cpus: cpus, backend: backend, user: u, dyld: dyld, mounts: mounts, skipSettle: cfg.SkipSettle, traceState: newTraceState(cfg.Trace, cfg.TraceFilter), stopWatch: sw, services: map[string]*service{}, userServices: map[string]*service{}, asked: map[string]bool{}, askedOfUser: map[string]bool{}, named: map[string]*sharedMemory{}, xattrs: map[hostFile]map[string][]byte{}, owners: map[hostFile]Owner{}, said: map[hostFile]uint16{}, flags: map[hostFile]uint32{}, classes: map[hostFile]int8{}, acls: map[hostFile]*acl{}, caches: [2]uint32{100, 100}, fifos: map[hostFile]bool{}, sockets: map[hostFile]*socket{}, fifoPipes: map[hostFile]*pipe{}, clock: newClock()}
 	m.bootIdentity = newBootIdentity()
 	m.initNecpIDKey()
+	if err := m.bootMounts(); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// Reading a data template can stop before the first process exists,
+// for example when an offline image lacks part of /private/var/db.
+func (m *Machine) bootMounts() (err error) {
+	defer guard(&err)
 	for i := range m.mounts {
 		mt := &m.mounts[i]
 		if mt.hasOverlay() && mt.baseRootID != (hostFile{}) && mt.upperRootID != (hostFile{}) {
@@ -558,11 +569,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err == nil {
 		m.overrides.User, err = m.readLaunchOverrides(fmt.Sprintf("disabled.%d.plist", m.user.uid))
 	}
-	if err != nil {
-		m.Close()
-		return nil, err
-	}
-	return m, nil
+	return err
 }
 
 func (m *Machine) warmIdlePast(now time.Time) bool {

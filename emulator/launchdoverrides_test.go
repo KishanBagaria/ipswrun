@@ -69,3 +69,18 @@ func TestLaunchOverrideTemplateError(t *testing.T) {
 		t.Fatalf("template error = %v", err)
 	}
 }
+
+func TestBootMountTemplateError(t *testing.T) {
+	mounts, err := openMounts([]Mount{{
+		Guest: "/private", Host: t.TempDir(), Data: true,
+		Template: func(string) (TemplateEntry, error) { return TemplateEntry{}, errors.New("missing boot template") },
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeMounts(mounts)
+	m := &Machine{mounts: mounts, clock: newClock()}
+	if err := m.bootMounts(); err == nil || !strings.Contains(err.Error(), "missing boot template") {
+		t.Fatalf("boot error = %v", err)
+	}
+}
