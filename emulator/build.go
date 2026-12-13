@@ -2566,7 +2566,7 @@ func loadPasswd(readFile func(string) ([]byte, bool, error)) (map[string]Owner, 
 	return users, nil
 }
 
-// alwaysOnDemand names the services that libSystem, CoreFoundation and CoreText
+// alwaysOnDemand names the services that system libraries and frameworks
 // can message without a run opting in. The release's plists select the
 // providers in each domain. iOS preferences also use the system daemon.
 var alwaysOnDemand = []string{
@@ -2578,6 +2578,9 @@ var alwaysOnDemand = []string{
 	"com.apple.fonts",
 	"com.apple.fontservicesd",
 	"com.apple.cfprefsd.*",
+	"com.apple.systemstatus",
+	"com.apple.systemstatus.publisher",
+	"com.apple.systemstatus.activityattribution",
 }
 
 // plistInt is a number of a plist, whichever kind of whole number it was read as.

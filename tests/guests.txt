@@ -379,6 +379,7 @@ machrestart	tests/kernel/system	ios	--root -- --guest-only
 jobattrs	tests/kernel/system	macos
 jobvalues	tests/kernel/system	macos,ios
 userbootstrap	tests/kernel/system	macos
+statusports	tests/kernel/system	macos,ios
 pathstate	tests/kernel/system	macos	--root --on-demand com.vix.cron
 coalitioninfo	tests/kernel/system	macos
 darwinrole	tests/kernel/system	macos
